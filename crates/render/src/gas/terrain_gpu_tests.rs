@@ -27,6 +27,16 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     if all(id.xy==vec2(0u)) {
         let ridge=trace_distant(vec3(6.0,510.0,6.0),rd,60.0);
         probes[20000u]=vec4(ridge.normal.yz,ridge.t,f32(ridge.material));
+        let leaf=trace_terrain(vec3(2.5,27.0,2.5),rd,30.0,false);
+        let pane=trace_terrain(vec3(18.5,27.0,2.5),rd,30.0,false);
+        probes[20001u]=vec4(f32(leaf.material&15u), f32(pane.material&15u),
+                          f32(bricks[4361600u]&32767u),f32(bricks[4361600u]>>16u));
+    }
+    // Same grazing rays before and after the cache shifts vertically.
+    if id.y==0u && id.x<32u {
+        let y=27.125+f32(id.x)*.25;
+        let edge=trace_terrain(vec3(15.5,y,39.5),vec3(0.,0.,1.),16.,false);
+        probes[20002u+id.x]=vec4(edge.normal.yz,edge.t,f32(edge.material));
     }
 }
 "#;
@@ -141,9 +151,9 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     let pipeline = cache
         .get_compute_pipeline(id)
         .expect("terrain readback pipeline");
-    let window = TerrainWindow {
+    let mut window = TerrainWindow {
         origin: [0; 3],
-        dims: [32; 3],
+        dims: [32, 32, 64],
     };
     let buffer = |size, usage| {
         device.create_buffer(&BufferDescriptor {
@@ -155,18 +165,20 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     };
     // Translate the PG2 (5514,4530) stencil to a 3x3 distant grid above
     // the local window. A buried cavity moves one neighbour to slot 1.
-    let grid = Vec4::new(3., 3., 4., 1.);
-    let bounds = Vec4::new(12., 1024., 12., window.words() as f32);
+    // Beyond the crater, a planar rock face (Y = 2Z - 56) crosses the
+    // cache ceiling at Z = 44. Sample its exact height at both cell sizes.
+    let grid = Vec4::new(8., 16., 4., 1.);
+    let bounds = Vec4::new(32., 1024., 64., window.words() as f32);
     let terrain = buffer(
-        (window.words() + 9 * distant::MAX_COLUMN_WORDS) as u64 * 4,
+        (window.words() + 8 * 16 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let bytes = 320000 + 16;
+    let bytes = 320000 + 32 + 32 * 16;
     let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
     let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
-        terrain: Vec4::splat(32.),
-        terrain_origin: Vec4::W * 16.,
+        terrain: Vec4::new(32., 32., 64., 0.),
+        terrain_origin: Vec4::W * 32.,
         world_quality: Vec4::X,
         distant: grid,
         distant_bounds: bounds,
@@ -184,8 +196,20 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         )),
     );
     let mut previous = vec![0u32; window.words()];
-    for cut in [false, true] {
-        let mut ridge = Vec::new();
+    let mut forest = canopy::CanopyGrid::new(window.dims);
+    forest.paint([0,0], [4,4], 4, true);
+    // Last pass retires the tree mesh with no voxel upload. Both the
+    // visibility test and fitted bound must restore its solid immediately.
+    for (cut, covered, shifted) in [
+        (false, true, false), (true, true, false), (true, false, false), (true, false, true),
+    ] {
+        if shifted {
+            window.origin[1] = 8;
+            params.get_mut().terrain_origin = Vec4::new(0., 8., 0., 40.);
+            params.get_mut().terrain_wrap.y = 8.;
+            params.write_buffer(&device, &queue);
+        }
+        let mut ridge = vec![0u32; 8 * 16 * distant::MAX_COLUMN_WORDS];
         for (i, top) in [477, 477, 478, 483, 484, 484, 490, 490, 491].into_iter().enumerate() {
             let mut column = [0; 1024];
             column[..top - 1].fill(1);
@@ -196,20 +220,40 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
                     column[top] = 2; // adjoining wall must veto the patch
                 }
             }
-            ridge.extend(distant::encode_presentation(&column));
+            let offset = (i % 3 + 8 * (i / 3)) * distant::MAX_COLUMN_WORDS;
+            ridge[offset..offset + distant::MAX_COLUMN_WORDS]
+                .copy_from_slice(&distant::encode_presentation(&column));
+        }
+        for z in 8..14 {
+            let mut column = [0; 1024];
+            column[..(8*z+4-56).max(16)].fill(1);
+            let record = distant::encode_presentation(&column);
+            for x in 0..8 {
+                let offset = (x + 8*z) * distant::MAX_COLUMN_WORDS;
+                ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
+            }
         }
         queue.write_buffer(&terrain, window.words() as u64 * 4, bytemuck::cast_slice(&ridge));
         let mut words = vec![0u32; window.words()];
-        for z in 0..32 {
-            for x in 0..32 {
-                for y in 0..height(x, z, cut) {
+        for z in window.span(2) {
+            for x in window.span(0) {
+                // Leave the wrapped 8-cell halo of the canopy test alone.
+                let ramp = if z < 56 { 2*z-55 } else { 0 };
+                let top = height(x, z, cut).max(ramp).min(window.span(1).end);
+                for y in window.origin[1]..top {
                     let i = window.index([x, y, z]).unwrap();
                     words[i / 8] |= 1 << (4 * (i % 8));
                 }
             }
         }
+        // Identical material index. One leaf covered by a mesh, one
+        // unmasked pane. Both are off the 100 x 100 crater probe grid.
+        for x in [2,18] {
+            let i = window.index([x, 25, 2]).unwrap();
+            words[i/8] |= 4 << (4 * (i%8));
+        }
         let mut patches = vec![];
-        if cut {
+        if cut && !shifted {
             for (i, w) in words.iter().enumerate() {
                 if *w != previous[i] {
                     patches.push(i..i + 1);
@@ -221,6 +265,11 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             patches.push(0..words.len());
         }
         previous = words;
+        if !covered && !shifted {
+            assert!(patches.is_empty());
+            forest = default();
+        }
+        accel.sync_canopy(&forest, &queue);
         accel.prepare(
             window,
             &patches,
@@ -252,7 +301,23 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         let mut max_angle = 0f64;
         let mut max_dt = 0f64;
         let (local, far) = data.split_at(320000);
-        let hit = bytemuck::cast_slice::<u8, f32>(far);
+        let (hit,rest) = bytemuck::cast_slice::<u8, f32>(far).split_at(4);
+        let (visibility,edge) = rest.split_at(4);
+        for (i, ray) in edge.chunks_exact(4).enumerate() {
+            let y = 27.125 + i as f32 * 0.25;
+            let t = (y + 56.) * 0.5 - 39.5;
+            let cos = (ray[0]-2.*ray[1]) / 5f32.sqrt();
+            assert!(ray[3] == 17. && (ray[2]-t).abs() < 0.03 && cos > 0.999,
+                "shifted={shifted} clipped plane Y={y} t={t} cos={cos} {ray:?}");
+        }
+        println!("Vulkan height seam 32/32 shifted={shifted}");
+        if shifted {
+            drop(data);
+            staging.unmap();
+            continue;
+        }
+        let expected = if covered { [1.,4.,16.,26.] } else { [4.,4.,26.,26.] };
+        assert_eq!(visibility,expected);
         if cut {
             assert_eq!(hit, &[1., 0., 26., 6.]);
         } else {

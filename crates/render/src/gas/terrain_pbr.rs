@@ -25,6 +25,7 @@ pub struct ParsedTerrainPbr {
 }
 
 /// GPU-resident terrain PBR `D2Array` textures and 16x anisotropic repeat sampler.
+#[derive(Resource)]
 pub struct TerrainPbrGpu {
     _albedo_h: Texture,
     pub albedo_h_view: TextureView,
@@ -277,6 +278,48 @@ fn load_from_disk() -> Option<(PathBuf, ParsedTerrainPbr)> {
     None
 }
 
+// The standard TPBR file is shared by every map. Append the local layers in
+// memory before the optional software expansion, without changing that ABI.
+// BC5 and BC7 both occupy exactly one byte per padded texel in a 4x4 block.
+const RANGE_SIDE: u32 = 1024;
+const RANGE_LAYERS: u32 = 8;
+const RANGE_MAPS: [&[u8]; 3] = [
+    include_bytes!("../../../../data/asset-studio/world/range-earth-color.ktx2"),
+    include_bytes!("../../../../data/asset-studio/world/range-earth-normal.ktx2"),
+    include_bytes!("../../../../data/asset-studio/world/range-earth-surface.ktx2"),
+];
+
+fn append_range_layers(pack: &mut ParsedTerrainPbr) -> Option<()> {
+    if pack.tile_size != RANGE_SIDE {
+        return None;
+    }
+    let decode = |index: usize, vk| {
+        let bytes = RANGE_MAPS[index];
+        bc::valid_array(bytes, vk, RANGE_SIDE, RANGE_LAYERS)?;
+        bc::decode_array(bytes, RANGE_LAYERS, vk == 146, vk != 141)
+    };
+    // Finish validating the entire set before changing any of the arrays.
+    let extras = [decode(0, 146)?, decode(1, 141)?, decode(2, 145)?];
+    let targets = [&mut pack.albedo_h, &mut pack.normal, &mut pack.rough_ao];
+    for (dst, src) in targets.into_iter().zip(extras) {
+        let original = dst.data.as_deref().expect("decoded TPBR");
+        let extra = src.data.as_deref().expect("decoded range surface");
+        let mut bytes = Vec::with_capacity(original.len() + extra.len());
+        let (mut base, mut local) = (0, 0);
+        for level in 0..dst.texture_descriptor.mip_level_count {
+            let area = (RANGE_SIDE >> level).max(4).pow(2) as usize;
+            let a = base + area * LAYER_COUNT as usize;
+            let b = local + area * RANGE_LAYERS as usize;
+            bytes.extend_from_slice(&original[base..a]);
+            bytes.extend_from_slice(&extra[local..b]);
+            (base, local) = (a, b);
+        }
+        dst.data = Some(bytes);
+        dst.texture_descriptor.size.depth_or_array_layers += RANGE_LAYERS;
+    }
+    Some(())
+}
+
 fn upload_d2_array(
     device: &RenderDevice,
     queue: &RenderQueue,
@@ -366,7 +409,10 @@ impl TerrainPbrGpu {
             anisotropy_clamp: 16,
             ..default()
         });
-        if let Some((path, parsed)) = load_from_disk() {
+        if let Some((path, mut parsed)) = load_from_disk() {
+            if append_range_layers(&mut parsed).is_none() {
+                bevy::log::warn!("Local quarry materials unavailable, keeping the base TPBR layers");
+            }
             bevy::log::info!(
                 "Loaded terrain PBR pack {} ({}x{}, macro {}x{})",
                 path.display(),
@@ -605,6 +651,33 @@ mod tests {
         let digest = sha256(&blob);
         blob.extend_from_slice(&digest);
         blob
+    }
+
+    #[test]
+    fn local_layers_preserve_base_and_mip_order() {
+        let mut small = parse(&build_tpbr(16, 16)).unwrap();
+        assert_eq!(append_range_layers(&mut small), None);
+        assert_eq!(small.albedo_h.texture_descriptor.size.depth_or_array_layers, LAYER_COUNT);
+        let mut pack = parse(&build_tpbr(RANGE_SIDE, 16)).unwrap();
+        let base = pack.albedo_h.data.clone().unwrap();
+        let local = bc::decode_array(RANGE_MAPS[0], RANGE_LAYERS, true, true)
+            .unwrap().data.unwrap();
+        append_range_layers(&mut pack).expect("all 3 local arrays must be present");
+        let merged = pack.albedo_h.data.as_deref().unwrap();
+        let (mut a, mut b) = (0, 0);
+        for level in 0..=RANGE_SIDE.ilog2() {
+            let area = (RANGE_SIDE >> level).max(4).pow(2) as usize;
+            let (n, m) = (area * LAYER_COUNT as usize, area * RANGE_LAYERS as usize);
+            assert_eq!(merged[a+b..a+b+n], base[a..a+n]);
+            assert_eq!(merged[a+b+n..a+b+n+m], local[b..b+m]);
+            a += n;
+            b += m;
+        }
+        assert_eq!(merged.len(), a+b);
+        for map in [&pack.albedo_h, &pack.normal, &pack.rough_ao] {
+            assert_eq!(map.texture_descriptor.size.depth_or_array_layers, LAYER_COUNT + RANGE_LAYERS);
+        }
+        assert_eq!(pack.macro_tread.texture_descriptor.size.depth_or_array_layers, 2);
     }
 
     #[test]

@@ -4,6 +4,12 @@ Run from the repository root with Python, NumPy, SciPy and Pillow. The offline
 [converter](../../../scripts/terrain_relief_v6.py) freezes geometry before Asset Studio
 or the game reads it. Keep a fresh output directory for each bake.
 
+For an existing playable RON, use the [world survey workflow](../../../docs/world-survey.md)
+to sample the simulator after grading and road cuts. It produces a separate
+surface pack, an offline inspector with editable PNG masks, optional native
+captures and a reproducibility check. To compare mesh and voxel lighting,
+use the neutral target in `scripts/world_light_meter.py`.
+
 ```powershell
 $py = 'D:\rts-vox-tools\venv\Scripts\python.exe'
 $env:OPENBLAS_NUM_THREADS = '1'

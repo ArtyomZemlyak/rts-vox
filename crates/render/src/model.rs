@@ -74,6 +74,9 @@ mod scars;
 pub use scars::finish_damage;
 pub use raster::{imported_body_to_mesh, raster_body_to_mesh, segment_micro, FaceOwner, Owners};
 
+#[path = "model/clod.rs"]
+pub mod clod;
+
 #[path = "model/rubble.rs"]
 mod rubble;
 pub use rubble::{

@@ -1,0 +1,177 @@
+{
+  "boulder_01": {
+    "authors": [
+      "Rico Cilliers"
+    ],
+    "files": {
+      "Models/gltf/1k/boulder_01/boulder_01.bin": "7f5b06503d62bd95bfe9c6b8a354a5cc8ff04a4d271a8cf87a3e3125db4232d7",
+      "Models/gltf/1k/boulder_01/boulder_01_1k.gltf": "51487934db898b4c24072780a451e34eca5c02e3ada24a62bbc600bbc4019e92",
+      "Models/png/1k/boulder_01/boulder_01_arm_1k.png": "0331492ba0d02f2ee01e4dbd9f53d1f30593f26f20941abda844b8fcca9b2dd0",
+      "Models/png/1k/boulder_01/boulder_01_diff_1k.png": "a76c2a70725eb8c1d0229bf00b1b8a1d6b671ec3e4e9c9e8c263918e88a9a3f9",
+      "Models/png/1k/boulder_01/boulder_01_nor_gl_1k.png": "ffae6e5d760cbea120538459263c49d393105499e715181b721ac1c69d5b7ad9"
+    }
+  },
+  "namaqualand_boulder_05": {
+    "authors": [
+      "Jenelle van Heerden",
+      "Dario Barresi"
+    ],
+    "files": {
+      "Models/gltf/1k/namaqualand_boulder_05/namaqualand_boulder_05.bin": "a60ade71de8612c873f9112159ed5d93dcba58979007a0915bc10d551a9ed03c",
+      "Models/gltf/1k/namaqualand_boulder_05/namaqualand_boulder_05_1k.gltf": "f8e5fd8fd981e889d621ba4e53170a52c47cd3053b8748ee7025ed1083f36a5f",
+      "Models/png/1k/namaqualand_boulder_05/namaqualand_boulder_05_arm_1k.png": "d6b4720f72ee3be7411472b59e40f8d6b0eedd6fcf48b462d4628b2a8843b14e",
+      "Models/png/1k/namaqualand_boulder_05/namaqualand_boulder_05_diff_1k.png": "69766768c70b3f2ced927f99d6182ddeaa1a109faae956be44d9cce6a1c6df9e",
+      "Models/png/1k/namaqualand_boulder_05/namaqualand_boulder_05_nor_gl_1k.png": "9560535ef2d28fe4da34447541cc354f4c6b2bb86536ad984c81fb43b0ae650e"
+    }
+  },
+  "shrub_02": {
+    "authors": [
+      "Rico Cilliers"
+    ],
+    "files": {
+      "Models/png/1k/shrub_02/shrub_02_alpha_1k.png": "5c2c31bac311051db77443e1780078403c2df0a832c40fe6ed7bcd982695cdf0",
+      "Models/png/1k/shrub_02/shrub_02_diff_1k.png": "d6f8bcbd221e9229bc8d831a0819717dd74d327cd7f66219de942b7d60d01876"
+    }
+  },
+  "grass_medium_01": {
+    "authors": [
+      "Rob Tuytel",
+      "Rico Cilliers"
+    ],
+    "files": {
+      "Models/png/1k/grass_medium_01/grass_medium_01_alpha_1k.png": "711a8e49af758d6a6ce1f610db858899a27be19da6d1866bd35c13bc7b8ffeff",
+      "Models/png/1k/grass_medium_01/grass_medium_01_diff_1k.png": "420dfd0fe7392244360b6f9ae1ada8893512941f73091d94718c8409e8658106"
+    }
+  },
+  "island_tree_01": {
+    "authors": [
+      "Rob Tuytel",
+      "Rico Cilliers"
+    ],
+    "files": {
+      "Models/png/1k/island_tree_01/island_tree_01_leaves_alpha_1k.png": "f4341f147988dbe6b58d9ca841a8f0e4bcff25bc40d05f9877da82006d489c39",
+      "Models/png/1k/island_tree_01/island_tree_01_leaves_diff_1k.png": "63d3563a22a62151f338ceb4e992de7c31b62e8e3582e2762d5071f02d286349"
+    }
+  },
+  "aerial_grass_rock": {
+    "authors": [
+      "Rob Tuytel"
+    ],
+    "width_m": 15,
+    "files": {
+      "Textures/jpg/1k/aerial_grass_rock/aerial_grass_rock_diff_1k.jpg": "57b8041bfe0d0f01430e4dbaad45e7ddddf0a9fc97317f90dbc51f7b0d9e1b5d",
+      "Textures/jpg/1k/aerial_grass_rock/aerial_grass_rock_nor_gl_1k.jpg": "1aa3e23bff453f152e089b9f83aa36b4901651e019f7e2ca01d5331a9bbbda78",
+      "Textures/jpg/1k/aerial_grass_rock/aerial_grass_rock_disp_1k.jpg": "c2eb4b602346c28c1641b9976704e177542cca0452d5d96900c790cb58685d46",
+      "Textures/jpg/1k/aerial_grass_rock/aerial_grass_rock_rough_1k.jpg": "b9f3f76aba74007f708333c0dbe73c52eb83ea0c4187a13e2e994f888a25114a",
+      "Textures/jpg/1k/aerial_grass_rock/aerial_grass_rock_ao_1k.jpg": "4ad3b0c6d03f3a427a2195c115bb3a9c05924383d04309c7f2b1b14086aa4b9d"
+    }
+  },
+  "rocky_terrain": {
+    "authors": [
+      "Amal Kumar"
+    ],
+    "width_m": 90,
+    "files": {
+      "Textures/jpg/1k/rocky_terrain/rocky_terrain_diff_1k.jpg": "429315865fd89c150272592f6d93def174c6f69804a565ff08e53627a885579b",
+      "Textures/jpg/1k/rocky_terrain/rocky_terrain_nor_gl_1k.jpg": "a6556e1220c6e6c822e68ceeb9589719e4db8c87340199657cc705fea6ecf391",
+      "Textures/jpg/1k/rocky_terrain/rocky_terrain_disp_1k.jpg": "df925d6e5eca6ef893f6cfe8d7c4346a42895f646ef782ded7161235bfab9d5e",
+      "Textures/jpg/1k/rocky_terrain/rocky_terrain_rough_1k.jpg": "b37dfff29fff10a219bfe73886940625df63b345289ea6b71ec5f6ddadc8adcb",
+      "Textures/jpg/1k/rocky_terrain/rocky_terrain_ao_1k.jpg": "dfa28db589585f799d5904adda6ba394bf998f54cb8be1eef2a822e589cd7e1a"
+    }
+  },
+  "tree_bark_03": {
+    "authors": [
+      "Rob Tuytel"
+    ],
+    "files": {
+      "Textures/jpg/1k/tree_bark_03/tree_bark_03_diff_1k.jpg": "2b48c669a1787d708b1c10b3c726fddf9007099d5eb8873e316d388a8079a12b",
+      "Textures/jpg/1k/tree_bark_03/tree_bark_03_nor_gl_1k.jpg": "36d355a7cb1d5158aa4ae8d36792ec1a4e47434063d7d13d0c56dfeb805c237f",
+      "Textures/jpg/1k/tree_bark_03/tree_bark_03_arm_1k.jpg": "1f8ee91fdd8b57b2f2d6cec3b630daefb354b2d2cc0d2d520c71f6f890d3b9fd"
+    }
+  },
+  "mountainside": {
+    "authors": [
+      "Dario Barresi",
+      "Rico Cilliers"
+    ],
+    "files": {
+      "Models/gltf/1k/mountainside/mountainside.bin": "08e4ca60e050045de8224d12d23af84f9406bc558943038114d81e184158d953",
+      "Models/gltf/1k/mountainside/mountainside_1k.gltf": "73241a50748582e6a13b2462afbd57d18a1bae5ffef777b3119d064709604fcd",
+      "Models/png/1k/mountainside/mountainside_arm_1k.png": "c74dce3b66244a313259a25ee10174fa0da9e2d034688e0818f2c63b9204fa48",
+      "Models/png/1k/mountainside/mountainside_diff_1k.png": "6e805e3cb6da603f114ac166a015227d7ce8a201b86e73d1aaa87a54982242af",
+      "Models/png/1k/mountainside/mountainside_nor_gl_1k.png": "a14161a9e8c48cc31c1943dda5ca3efbde8d82fd1b791485c6aaffaf4df95925"
+    }
+  },
+  "namaqualand_cliff_02": {
+    "authors": [
+      "Dario Barresi",
+      "Rico Cilliers"
+    ],
+    "files": {
+      "Models/gltf/1k/namaqualand_cliff_02/namaqualand_cliff_02.bin": "da05a038b3a1f3b46cd8cf074d20b8d3e2b2148d30806e1feb0309e941200595",
+      "Models/gltf/1k/namaqualand_cliff_02/namaqualand_cliff_02_1k.gltf": "025d245c7bbd0dfeb061c95a03a79699b5e39c9b3b04e7f0c8f729d2b99830cf",
+      "Models/png/1k/namaqualand_cliff_02/namaqualand_cliff_02_arm_1k.png": "929c8acd882f56e49f75c04983d9ae5ddac2e1759caa40e7291fe692790601c2",
+      "Models/png/1k/namaqualand_cliff_02/namaqualand_cliff_02_diff_1k.png": "24974f3bd12c5d03160c3268334116fc43eca191320c6a564bb0accb1212844d",
+      "Models/png/1k/namaqualand_cliff_02/namaqualand_cliff_02_nor_gl_1k.png": "3e284394ba85b372389ec50b3c93475a0187d901f6a113a82f395a9df5737fd2"
+    }
+  },
+  "cliff_side": {
+    "authors": [
+      "Dario Barresi",
+      "James Ray Cock",
+      "Jenelle van Heerden"
+    ],
+    "files": {
+      "Textures/jpg/1k/cliff_side/cliff_side_ao_1k.jpg": "726a57a786c5130a8bcb7c78d81657b68652dd4ee424a7e4683225cfdbb00dfc",
+      "Textures/jpg/1k/cliff_side/cliff_side_diff_1k.jpg": "5c6858541108fc34e5726ecf4d8d942d6301155c489e7341619260f2909570c5",
+      "Textures/jpg/1k/cliff_side/cliff_side_disp_1k.jpg": "ea5b276f7ecc84e0f8052229499d0db2af56907e26a66768509047fdff3507bd",
+      "Textures/jpg/1k/cliff_side/cliff_side_nor_gl_1k.jpg": "28583860810a7d6d8ffddeaaff463408fc580338fd5a92c67b058207e75375a3",
+      "Textures/jpg/1k/cliff_side/cliff_side_rough_1k.jpg": "9d62079c5fc52d1a0dc659d2ad7f807e489dea18b5cb1a130bcea276fdc9f550"
+    }
+  },
+  "marble_cliff_02": {
+    "authors": [
+      "Amal Kumar"
+    ],
+    "files": {
+      "Textures/jpg/1k/marble_cliff_02/marble_cliff_02_ao_1k.jpg": "48c8d91d9764affb8dec8f5eb37215bfb2d88e74187dd3ca3f58c8ee2ced764a",
+      "Textures/jpg/1k/marble_cliff_02/marble_cliff_02_diff_1k.jpg": "a1ca15e1b5cd7d0d03cb7abb93d44a18feb4bf6757ec3458805518f51f3ae1f1",
+      "Textures/jpg/1k/marble_cliff_02/marble_cliff_02_disp_1k.jpg": "9c43f52ded9237aa6c59faa68d60dde93158870052143816b26a28805e9ec97a",
+      "Textures/jpg/1k/marble_cliff_02/marble_cliff_02_nor_gl_1k.jpg": "046d22b521c769de9f52fe38cf99a34ad842687da53ce782fd6f3d48475f70a6",
+      "Textures/jpg/1k/marble_cliff_02/marble_cliff_02_rough_1k.jpg": "702aefde0af04a7a64fd94994f9a2ff2d40260840fad7f9a16f551c6e438e342"
+    }
+  },
+  "kloofendal_38d_partly_cloudy_puresky": {
+    "authors": [
+      "Greg Zaal",
+      "Jarod Guest"
+    ],
+    "files": {
+      "HDRIs/hdr/4k/kloofendal_38d_partly_cloudy_puresky_4k.hdr": "257fa01e23f33197156c4d69234a89111b143f747c8f1a356846256b747d150e"
+    }
+  },
+  "withered_grass": {
+    "authors": [
+      "Charlotte Baglioni"
+    ],
+    "files": {
+      "Textures/jpg/1k/withered_grass/withered_grass_diff_1k.jpg": "8bebfb639ef74f651bc445526c46c845beee52a86d831848b82eb2bbbf2d98ee",
+      "Textures/jpg/1k/withered_grass/withered_grass_nor_gl_1k.jpg": "5afc122862b4c91fa5fc4d4290e1b61d5abfdfa36a2ae05b754b5a8e32e9a110",
+      "Textures/jpg/1k/withered_grass/withered_grass_disp_1k.jpg": "a49673e103a735d0ffecae1cd63d2bb7aba76316bab6dc50b12051537271cbee",
+      "Textures/jpg/1k/withered_grass/withered_grass_rough_1k.jpg": "81057bab0a684eed0ea2189ee522d4a982f65eec5a40b4b8762a28d217c1ac75",
+      "Textures/jpg/1k/withered_grass/withered_grass_ao_1k.jpg": "ca155891bdfe490aa925e4751e4e5645c70c88f5b16b19e3b0639155a2f6ee91"
+    }
+  },
+  "dry_river_pebbles": {
+    "authors": [
+      "Amal Kumar"
+    ],
+    "files": {
+      "Textures/jpg/1k/dry_river_pebbles/dry_river_pebbles_diff_1k.jpg": "fee6e37afda0396857e0b7ae79fb7eaf3aa40eab71fba0cbb66d43f258f564a6",
+      "Textures/jpg/1k/dry_river_pebbles/dry_river_pebbles_nor_gl_1k.jpg": "6e266f6cde5ed79b103533bd14bb4a29fbb5966c00782790bd5db41d12ab4e97",
+      "Textures/jpg/1k/dry_river_pebbles/dry_river_pebbles_disp_1k.jpg": "0356b989d8875c6c061ed78ff1f4e0551ffab11ab563e2fe9c50f8c988f726aa",
+      "Textures/jpg/1k/dry_river_pebbles/dry_river_pebbles_rough_1k.jpg": "2a108753c134f2d755613b45dff51f65193b609ffe5277498350befcbf190a5a",
+      "Textures/jpg/1k/dry_river_pebbles/dry_river_pebbles_ao_1k.jpg": "9f5da92bb29f1712d71252af1588dc1347b9e43b5c0d43c4213506d867a28801"
+    }
+  }
+}

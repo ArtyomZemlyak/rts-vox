@@ -21,6 +21,7 @@ pub mod footing;
 pub mod fragment_gpu;
 pub mod gait;
 pub mod gas;
+pub mod ground_survey;
 pub mod geom;
 pub mod gpu_profile;
 pub mod look;

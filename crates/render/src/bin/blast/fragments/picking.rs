@@ -110,11 +110,7 @@ pub(super) fn pick_with(scene: &Scene, ray: Ray3d, limit: f32, polygonal: impl F
                 .collect::<Vec<_>>()
         } else {
             let variant = rubble_variant(f);
-            vec![if variant == 0 {
-                render::model::fragment_to_mesh(f.shape, f.side, [1.0; 4])
-            } else {
-                variant_mesh_buf(variant, [1.0; 4])
-            }]
+            vec![loose_mesh_buf(f, variant, [1.0; 4])]
         };
         for buf in buffers {
             for indices in buf.idx.chunks_exact(3) {
@@ -153,11 +149,7 @@ pub fn surface(scene: &Scene, f: &Fragment, polygonal: bool) -> Vec<render::geom
             .collect()
     } else {
         let variant = rubble_variant(f);
-        vec![if variant == 0 {
-            render::model::fragment_to_mesh(f.shape, f.side, [1.0; 4])
-        } else {
-            variant_mesh_buf(variant, [1.0; 4])
-        }]
+        vec![loose_mesh_buf(f, variant, [1.0; 4])]
     }
 }
 pub fn pose(f: &Fragment) -> Transform {

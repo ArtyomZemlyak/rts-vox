@@ -3,18 +3,21 @@
 //! Pure presentation layer (`docs/13-gpu.md` render mode): reads authoritative
 //! `sim_core::burst::Fragment` state without writing back to the simulation.
 
-use crate::gas::{shadows, GasCamera, GasInput, GasSystems};
+use crate::gas::{shadows, GasCamera, GasInput, GasSystems, WorldSky};
 use crate::geom::MeshBuf;
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::deferred::node::late_deferred_prepass;
 use bevy::core_pipeline::prepass::{ViewPrepassTextures, NORMAL_PREPASS_FORMAT};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::pbr::{
+    generate::RenderEnvironmentMap, resources::AtmosphereTextures, ExtractedAtmosphere,
     ExtractedDirectionalLight, GpuLights, LightEntity, LightMeta, ShadowSamplers, ShadowView,
     ViewLightEntities, ViewLightsUniformOffset, ViewShadowBindings,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::texture::FallbackImage;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
@@ -265,6 +268,8 @@ pub struct MegaMesh {
     /// Deterministic chipped irregular single-voxel debris shard variants (`65..=70`).
     shard_ids: [u32; 6],
     shard_radii: [f32; 6],
+    // Solid prisms of equal dimensions share the same local origin.
+    clods: HashMap<([u8; 3], u8), (u32, f32)>,
     shapes: HashMap<(u64, u8), (u32, f32)>,
     lod1_boxes: HashMap<[i16; 6], u32>,
 }
@@ -286,6 +291,7 @@ impl MegaMesh {
             organic_radii: [0.0; 48],
             shard_ids: [0; 6],
             shard_radii: [0.0; 6],
+            clods: HashMap::default(),
             shapes: HashMap::default(),
             lod1_boxes: HashMap::default(),
         };
@@ -436,6 +442,22 @@ impl MegaMesh {
             let idx = (rubble_variant - 65) as usize;
             return (self.shard_ids[idx], self.shard_radii[idx]);
         }
+        use crate::model::clod::{clod_span, clod_to_mesh, CLOD_FORMS, FIRST_CLOD};
+        if (FIRST_CLOD..FIRST_CLOD + CLOD_FORMS).contains(&rubble_variant) {
+            if let Some(span) = clod_span(shape, side) {
+                let key = (span, rubble_variant);
+                if let Some(&known) = self.clods.get(&key) {
+                    return known;
+                }
+                let buf = clod_to_mesh(span, rubble_variant - FIRST_CLOD, [1.0; 4]);
+                let (start, groups, triangles, radius) = self.append_raw_meshlets(&buf);
+                let (lo, hi) = shape_aabb(shape, side);
+                let fallback = self.ensure_lod1_meshlet(lo, hi);
+                let id = self.push_mesh_info(start, groups, triangles, fallback);
+                self.clods.insert(key, (id, radius));
+                return (id, radius);
+            }
+        }
         let key = (shape, side.clamp(1, 4));
         if let Some(&entry) = self.shapes.get(&key) {
             return entry;
@@ -481,7 +503,8 @@ impl MegaMesh {
     }
 }
 
-/// Deduplicated append-only linear RGBA palette table indexed by `colour_id: u16`.
+/// Deduplicated linear RGB palette with a fourth finish channel. In opaque
+/// rendering a zero marks unpainted earth eligible for the shared texture.
 pub struct PaletteTable {
     colours: Vec<[f32; 4]>,
     lookup: HashMap<[u32; 4], u16>,
@@ -971,6 +994,7 @@ struct FragmentShadeParams {
     section: vec4<f32>,
     world_quality: vec4<f32>,
     sky_sh: array<vec4<f32>, 7>,
+    scene_sky: WorldSky,
 };
 
 @group(0) @binding(0) var<uniform> p: FragmentShadeParams;
@@ -978,7 +1002,8 @@ struct FragmentShadeParams {
 
 pub(crate) fn shade_shader_source() -> String {
     format!(
-        "{SHADE_HEADER_WGSL}\n{}\n{}",
+        "{SHADE_HEADER_WGSL}\n{}\n{}\n{}",
+        include_str!("world_irradiance.wgsl"),
         shadows::source(include_str!("mesh_shadows.wgsl")),
         include_str!("fragment_shade.wgsl")
     )
@@ -1041,6 +1066,7 @@ struct FragmentShadeParams {
     section: Vec4,
     world_quality: Vec4,
     sky_sh: [Vec4; 7],
+    scene_sky: WorldSky,
 }
 
 struct FragmentShadeSpecializer;
@@ -1127,7 +1153,8 @@ struct FragmentGpuPipeline {
     cached_upload_group: Option<([BufferId; 3], BindGroup)>,
     cached_cull_group: Option<([BufferId; 6], BindGroup)>,
     cached_geom_group: Option<([BufferId; 6], BindGroup)>,
-    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], TextureViewId, SamplerId, BindGroup)>>,
+    sky_filter: Sampler,
+    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 4], [SamplerId; 2], BindGroup)>>,
 
     slots_revision: u64,
     active_revision: u64,
@@ -1356,6 +1383,7 @@ fn init_fragment_gpu(
         ..default()
     });
 
+    let sky_sample = TextureSampleType::Float { filterable: true };
     let shade_layout = BindGroupLayoutDescriptor::new(
         "fragment shade",
         &BindGroupLayoutEntries::with_indices(
@@ -1384,6 +1412,11 @@ fn init_fragment_gpu(
                     11,
                     uniform_buffer::<GpuLights>(true).visibility(ShaderStages::FRAGMENT),
                 ),
+                (24, texture_2d_array(sky_sample).visibility(ShaderStages::FRAGMENT)),
+                (28, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
+                (35, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
+                (36, texture_cube(sky_sample).visibility(ShaderStages::FRAGMENT)),
+                (37, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
             ),
         ),
     );
@@ -1528,6 +1561,7 @@ fn init_fragment_gpu(
         cached_upload_group: None,
         cached_cull_group: None,
         cached_geom_group: None,
+        sky_filter: WorldSky::sampler(&device),
         cached_shade_group: std::sync::Mutex::new(None),
         slots_revision: 0,
         active_revision: 0,
@@ -1595,7 +1629,11 @@ fn prepare_fragments(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
-    views: Query<(Entity, &ExtractedView, Option<&ViewLightEntities>), With<GasCamera>>,
+    views: Query<(
+        Entity, &ExtractedView, Option<&ViewLightEntities>,
+        Option<&bevy::render::camera::TemporalJitter>, &ExtractedCamera,
+        Option<&ExtractedAtmosphere>, Option<&AtmosphereTextures>, Option<&RenderEnvironmentMap>,
+    ), With<GasCamera>>,
     dir_lights: Query<(Entity, &ExtractedDirectionalLight)>,
     light_entities: Query<&LightEntity>,
 ) -> Result<(), BevyError> {
@@ -1951,11 +1989,14 @@ fn prepare_fragments(
     // detached shadow even on paused frames without interpolation data.
     let chip_radius = 0.095 * units_per_metre;
 
-    for (view_entity, view, maybe_view_lights) in &views {
-        let world_from_clip = view.world_from_view.to_matrix() * view.clip_from_view.inverse();
-        let clip_from_world = view
-            .clip_from_world
-            .unwrap_or_else(|| world_from_clip.inverse());
+    for (view_entity, view, maybe_view_lights, jitter, camera, atmosphere, luts, environment) in &views {
+        let sampled = crate::gas::temporal::sampled_projection(view, jitter);
+        let world_from_clip = view.world_from_view.to_matrix() * sampled.inverse();
+        let clip_from_world = if jitter.is_some() {
+            world_from_clip.inverse()
+        } else {
+            view.clip_from_world.unwrap_or_else(|| world_from_clip.inverse())
+        };
         let is_ortho = if view.clip_from_view.w_axis.w.abs() > 0.5 {
             1.0
         } else {
@@ -2095,6 +2136,7 @@ fn prepare_fragments(
             section: section_vec,
             world_quality: gas_params.map_or(Vec4::ZERO, |p| p.world_quality),
             sky_sh: gas_params.map_or([Vec4::ZERO; 7], |p| p.sky_sh),
+            scene_sky: WorldSky::from_view(camera.exposure, atmosphere.filter(|_| luts.is_some()), environment),
         };
         let shade_offset = pipeline.shade_uniforms.push(&shade_params);
 
@@ -2401,6 +2443,8 @@ fn fragments_shade(
             &ViewShadowBindings,
             &ViewLightsUniformOffset,
             &FragmentViewDraw,
+            Option<&AtmosphereTextures>,
+            Option<&RenderEnvironmentMap>,
         ),
         With<GasCamera>,
     >,
@@ -2408,12 +2452,14 @@ fn fragments_shade(
     cache: Res<PipelineCache>,
     lights: Res<LightMeta>,
     samplers: Res<ShadowSamplers>,
+    fallback: Res<FallbackImage>,
+    pbr: Option<Res<crate::gas::terrain_pbr::TerrainPbrGpu>>,
     mut ctx: RenderContext,
 ) {
     if pipeline.high_water == 0 {
         return;
     }
-    let (target, depth, shadows, lights_offset, draw_info) = view.into_inner();
+    let (target, depth, shadows, lights_offset, draw_info, luts, environment) = view.into_inner();
     let (
         Some(shade_pipe),
         Some(shade_buf),
@@ -2441,37 +2487,24 @@ fn fragments_shade(
         pipeline.visible_meshlets_buf.id(),
         lights_buf.id(),
     ];
-    let tex_id = shadows.directional_light_depth_texture_view.id();
-    let samp_id = samplers.directional_light_comparison_sampler.id();
+    let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
+    let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
+    // Standalone fragment viewers may omit GasPlugin and the shared PBR pack.
+    // The fallback has one layer, so the shader keeps the original palette.
+    let colour = pbr.as_ref().map_or(&fallback.d2_array.texture_view, |v| &v.albedo_h_view);
+    let tiling = pbr.as_ref().map_or(&pipeline.sky_filter, |v| &v.sampler);
+    let tex_id = [shadows.directional_light_depth_texture_view.id(), transmission.id(), irradiance.id(), colour.id()];
+    let samp_id = [samplers.directional_light_comparison_sampler.id(), tiling.id()];
 
     let group = {
         let mut guard = pipeline
             .cached_shade_group
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some((old_bufs, old_tex, old_samp, ref bg)) = *guard {
-            if old_bufs == buf_key && old_tex == tex_id && old_samp == samp_id {
-                bg.clone()
-            } else {
-                let bg = ctx.render_device().create_bind_group(
-                    "fragment shade",
-                    &cache.get_bind_group_layout(&pipeline.shade_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, shade_binding),
-                        (1, pipeline.slots_buf.as_entire_binding()),
-                        (2, pipeline.active_motion_buf.as_entire_binding()),
-                        (3, pipeline.mesh_infos_buf.as_entire_binding()),
-                        (4, pipeline.mesh_vertices_buf.as_entire_binding()),
-                        (5, pipeline.palette_buf.as_entire_binding()),
-                        (6, pipeline.visible_meshlets_buf.as_entire_binding()),
-                        (9, &shadows.directional_light_depth_texture_view),
-                        (10, &samplers.directional_light_comparison_sampler),
-                        (11, lights_binding),
-                    )),
-                );
-                *guard = Some((buf_key, tex_id, samp_id, bg.clone()));
-                bg
-            }
+        if let Some((_, _, _, hit)) = guard.as_ref().filter(|(bufs, tex, sampler, _)| {
+            *bufs == buf_key && *tex == tex_id && *sampler == samp_id
+        }) {
+            hit.clone()
         } else {
             let bg = ctx.render_device().create_bind_group(
                 "fragment shade",
@@ -2487,6 +2520,11 @@ fn fragments_shade(
                     (9, &shadows.directional_light_depth_texture_view),
                     (10, &samplers.directional_light_comparison_sampler),
                     (11, lights_binding),
+                    (24, colour),
+                    (28, tiling),
+                    (35, transmission),
+                    (36, irradiance),
+                    (37, &pipeline.sky_filter),
                 )),
             );
             *guard = Some((buf_key, tex_id, samp_id, bg.clone()));

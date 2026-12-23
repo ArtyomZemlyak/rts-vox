@@ -75,11 +75,7 @@ impl Batches {
             .entry(((f.material, f.shape, f.side, f.paint), variant, tone_key))
             .or_insert_with(|| {
                 let colour = piece_colour_with_tone(f, Some(tone_key));
-                if variant == 0 {
-                    render::model::fragment_to_mesh(f.shape, f.side, colour)
-                } else {
-                    variant_mesh_buf(variant, colour)
-                }
+                loose_mesh_buf(f, variant, colour)
             })
     }
     fn retire(

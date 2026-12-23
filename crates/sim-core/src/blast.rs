@@ -2731,6 +2731,14 @@ struct Column {
     tree: Option<(u32, u32, i32, i32)>,
     rock: Option<(u32, i32, i32)>,
 }
+impl Column {
+    fn soil_height(&self) -> u32 {
+        if let Some(ramp) = self.ramp {
+            return ramp.max(0) as u32;
+        }
+        self.cut.map_or(self.ground, |floor| self.ground.min(floor.max(0) as u32))
+    }
+}
 
 /// The smallest contiguous edit after preserving equal ordered ends. This
 /// also confines insertions and removals in the middle of an authored list:
@@ -2836,6 +2844,36 @@ fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> bool
 }
 
 impl RangeTerrain {
+    /// Read-only sampling of the same columns that build the simulation.
+    /// No world, actors, simulation clock or rendering resources are needed.
+    /// Values are soil height, surface material, highest seeded water plane,
+    /// and flags (bit 0 tree habitat, bit 1 road). A cell is sampled centrally.
+    pub fn survey_layout(layout: RangeLayout) -> Vec<[u16; 4]> {
+        let size = layout.size;
+        let pitch = modding::ground_survey::PITCH;
+        let terrain = Self::new(true, Some(layout)).with_tree_cache(size);
+        let map = terrain.layout.as_ref().unwrap();
+        let mut rows = Vec::with_capacity(((size[0] / pitch) * (size[2] / pitch)) as usize);
+        for j in 0..size[2] / pitch {
+            let z = j * pitch + pitch / 2;
+            for i in 0..size[0] / pitch {
+                let x = i * pitch + pitch / 2;
+                let c = terrain.column_of(x, z);
+                let height = c.soil_height();
+                let mat = height.checked_sub(1).map_or(0, |y| terrain.at(&c, x, y, z));
+                let water = terrain.index.at(x, z).blocks.iter()
+                    .map(|&id| &map.blocks[id])
+                    .filter(|b| b.material == modding::water::MATERIAL
+                        && b.max[1] > height as i32
+                        && b.contains([x as i32, b.min[1], z as i32]))
+                    .map(|b| b.max[1]).max().unwrap_or(0);
+                let flags = u16::from(c.tree.is_some()) | (u16::from(c.road) << 1);
+                rows.push([height as u16, mat, water as u16, flags]);
+            }
+        }
+        rows
+    }
+
     fn uniform_subsoil(&self, min: [u32; 3], max: [u32; 3]) -> Option<u16> {
         // Natural terrain, roads and courses never cut below the base plane.
         // Stay below its surface material and reject every authored overlap.
@@ -3124,13 +3162,13 @@ impl RangeTerrain {
             tree_cache: None,
         }
     }
-    fn tree_selected(&self, tx: u32, tz: u32, seed: u32) -> bool {
+    fn tree_height(&self, tx: u32, tz: u32, seed: u32) -> Option<u32> {
         self.layout
             .as_ref()
             .and_then(|r| r.forest_regions.as_ref())
             .map_or_else(
-                || !seed.is_multiple_of(5),
-                |regions| regions.iter().any(|f| f.admits(tx as i32, tz as i32, seed)),
+                || (!seed.is_multiple_of(5)).then(|| 19 + (seed >> 13) % 18),
+                |regions| modding::range::RangeForest::height_at(regions, tx as i32, tz as i32, seed),
             )
     }
     fn tree_cell(&self, cx: u32, cz: u32) -> Option<(u32, u32, u32, u32)> {
@@ -3145,17 +3183,19 @@ impl RangeTerrain {
         });
         let unit_trees = self.extended && (328..425).contains(&tx) && (273..332).contains(&tz);
         let shift = if self.extended { 160 } else { 0 };
-        (!layout_tree
-            && !unit_trees
-            && !self.road_at(tx, tz, 10)
-            && self.canyon_floor(tx, tz).is_none()
-            && self.canyon_ramp_height(tx, tz).is_none()
-            && !(tx < 288 + shift && (298..=386).contains(&tz))
-            && self.tree_selected(tx, tz, seed))
-        .then(|| {
+        if layout_tree
+            || unit_trees
+            || self.road_at(tx, tz, 10)
+            || self.canyon_floor(tx, tz).is_some()
+            || self.canyon_ramp_height(tx, tz).is_some()
+            || (tx < 288 + shift && (298..=386).contains(&tz))
+        {
+            return None;
+        }
+        self.tree_height(tx, tz, seed).map(|height| {
             (
                 self.road_ground(tx, tz, self.relief_ground(tx, tz)),
-                19 + (seed >> 13) % 18,
+                height,
                 tx,
                 tz,
             )
@@ -3648,15 +3688,7 @@ impl Generator for RangeTerrain {
         Some(material)
     }
     fn soil_height(&self, x: u32, z: u32) -> Option<u32> {
-        let c = self.column_of(x, z);
-        if let Some(ramp) = c.ramp {
-            return Some(ramp.max(0) as u32);
-        }
-        let mut h = c.ground;
-        if let Some(floor) = c.cut {
-            h = h.min(floor.max(0) as u32);
-        }
-        Some(h)
+        Some(self.column_of(x, z).soil_height())
     }
     fn batches_columns(&self) -> bool {
         true
@@ -4094,29 +4126,8 @@ impl Generator for RangeTerrain {
             return 2;
         }
         // Voxel trees are actual matter: rays, shadows and gas see the same tree.
-        // Leave the vehicle, firing lane and immediate target readable.
-        let cx = x / 28;
-        let cz = z / 28;
-        let seed = cx.wrapping_mul(73856093) ^ cz.wrapping_mul(19349663);
-        let tx = cx * 28 + 8 + seed % 11;
-        let tz = cz * 28 + 8 + (seed >> 7) % 11;
-        let layout_tree = self.layout.as_ref().is_some_and(|r| {
-            tx as i32 >= r.clear_min[0] - 10
-                && (tx as i32) < r.clear_max[0] + 10
-                && tz as i32 >= r.clear_min[1] - 10
-                && (tz as i32) < r.clear_max[1] + 10
-        });
-        let unit_trees = self.extended && (328..425).contains(&tx) && (273..332).contains(&tz);
-        if !layout_tree
-            && !unit_trees
-            && !self.road_at(tx, tz, 10)
-            && self.canyon_floor(tx, tz).is_none()
-            && self.canyon_ramp_height(tx, tz).is_none()
-            && !(tx < 288 + shift && (298..=386).contains(&tz))
-            && self.tree_selected(tx, tz, seed)
-        {
-            let base = self.road_ground(tx, tz, self.relief_ground(tx, tz));
-            let tall = 19 + (seed >> 13) % 18;
+        // Use the same height and exclusion tests as the cached columns.
+        if let Some((base, tall, tx, tz)) = self.tree_cell(x / 28, z / 28) {
             let dx = x as i32 - tx as i32;
             let dz = z as i32 - tz as i32;
             let dy = y as i32 - base as i32;
@@ -20629,6 +20640,74 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn forest_habitat_and_height_agree_for_cached_columns_and_point_queries() {
+        let mut layout = RangeLayout::from_ron(include_str!(
+            "../../../data/fixture-turn.ron"
+        )).unwrap();
+        layout.clear_min = [0, 0];
+        layout.clear_max = [200, 200];
+        layout.ground_level = 32;
+        layout.procedural_relief = false;
+        layout.authored_surface = true;
+        layout.forest_regions = Some(vec![modding::range::RangeForest {
+            min: [560, 560],
+            max: [616, 588],
+            density: 100,
+            fade_at_edge: false,
+            habitat: "f0".into(),
+            tree_height: Some([64, 64]),
+        }]);
+        let size = layout.size;
+        let terrain = RangeTerrain::new(false, Some(layout));
+        let (base, tall, x, z) = terrain.tree_cell(20, 20).unwrap();
+        assert_eq!((base, tall), (32, 64));
+        assert_eq!(terrain.tree_cell(21, 20), None);
+        let cached = terrain.with_tree_cache(size);
+        for offset in [0, 4, 8, 28] {
+            let mut column = [0; 70];
+            cached.column(x + offset, z, base, &mut column);
+            for (dy, &mat) in column.iter().enumerate() {
+                assert_eq!(mat, cached.material(x + offset, base + dy as u32, z),
+                    "tree offset {offset}, height {dy}");
+            }
+            if offset == 0 {
+                assert!(column[..60].iter().all(|&m| m == 5));
+                assert_eq!(&column[60..64], &[4; 4]);
+                assert_eq!(&column[64..], &[0; 6]);
+                let high = [x, base + 63, z];
+                let end = [x + 1, base + 64, z + 1];
+                assert!(cached.material_candidates(high, end).unwrap().contains(&4));
+            } else if offset == 28 {
+                assert_eq!(column, [0; 70]);
+            }
+        }
+    }
+
+    #[test]
+    fn ground_survey_matches_game_soil_through_road_cuts_and_ramps() {
+        let map = RangeLayout::from_ron(include_str!("../../../data/range-quarries.ron")).unwrap();
+        let stride = modding::ground_survey::PITCH;
+        let width = map.size[0] / stride;
+        let terrain = RangeTerrain::new(true, Some(map.clone()));
+        let survey = RangeTerrain::survey_layout(map);
+        let mut cuts = 0;
+        let mut ramps = 0;
+        let mut roads = 0;
+        for (index, &[h, m, _, flags]) in survey.iter().enumerate().step_by(23) {
+            let x = index as u32 % width * stride + stride / 2;
+            let z = index as u32 / width * stride + stride / 2;
+            assert_eq!(terrain.soil_height(x, z), Some(u32::from(h)), "at {x} {z}");
+            if h > 0 {
+                assert_eq!(terrain.material(x, u32::from(h) - 1, z), m, "at {x} {z}");
+            }
+            cuts += usize::from(h < 256);
+            ramps += usize::from(terrain.canyon_ramp_height(x, z).is_some());
+            roads += usize::from(flags & 2 != 0);
+        }
+        assert!(cuts > 100 && ramps > 2 && roads > 20);
+    }
+
     #[test]
     fn quarries_map_has_deep_cuts_solid_bridges_rock_peaks_and_local_forests() {
         let source = std::fs::read_to_string(concat!(

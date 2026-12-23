@@ -8,13 +8,76 @@ use sim_core::blast::{water::Water, BlastRange, RangeUnit};
 use std::sync::{atomic::AtomicU64, Arc};
 
 pub const MAX_STAMPS: usize = 2048;
-pub const STAMP_GRID_SIDE: usize = 128;
-pub const STAMP_CELL_UNITS: f32 = 16.0;
-pub const INV_STAMP_CELL_UNITS: f32 = 1.0 / STAMP_CELL_UNITS;
 pub const MAX_CELL_REFS: usize = 12;
 pub const MAX_STAMP_REFS: usize = 65536;
 
-pub const WATER_GRID_SIDE: usize = 256;
+// Both indices cover the full layout limit of 16384 dm. A page at the
+// finest resolution spans 128 dm for either kind of detail. The directory
+// maps world pages to dense, one-based slots. Zero always means absent.
+// Coarsen only under real allocation pressure, never due to separation.
+const WORLD_SIDE: u32 = 1 << 14;
+const DIR_SIDE: usize = 128;
+const DIR_WORDS: usize = DIR_SIDE * DIR_SIDE;
+const STAMP_LOG: u32 = 3; // 8x8 cells per page, initially 16 dm per cell
+const STAMP_PAGES: usize = 1024;
+const WATER_LOG: u32 = 6; // 64x64 cells per page, initially 2 dm per cell
+const WATER_PAGES: usize = 64;
+const WATER_STRIDE: usize = 1 << (2 * WATER_LOG);
+
+#[derive(Clone, Default)]
+struct PageTable {
+    slots: Vec<u32>,
+    used: usize,
+}
+
+impl PageTable {
+    fn reset(&mut self) {
+        self.slots.resize(DIR_WORDS, 0);
+        self.slots.fill(0);
+        self.used = 0;
+    }
+
+    /// Bounds are inclusive in world dm. Clip before converting to pages
+    /// so the halo of a corner lake cannot wrap to the opposite border.
+    fn reserve(&mut self, lo: [u32; 2], hi: [u32; 2], log_dm: u32, limit: usize) -> bool {
+        let [x0, z0] = lo.map(|v| v >> log_dm);
+        let [x1, z1] = hi.map(|v| v.min(WORLD_SIDE - 1) >> log_dm);
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let slot = &mut self.slots[x as usize + DIR_SIDE * z as usize];
+                if *slot == 0 {
+                    if self.used == limit { return false; }
+                    self.used += 1;
+                    *slot = self.used as u32;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
+    fn address(&self, x: u32, z: u32, log: u32) -> Option<usize> {
+        let [px, pz] = [x, z].map(|v| (v >> log) as usize);
+        if px >= DIR_SIDE || pz >= DIR_SIDE { return None; }
+        let page = self.slots[px + DIR_SIDE * pz].checked_sub(1)?;
+        let mask = (1 << log) - 1;
+        Some(((page << (2 * log)) + ((z & mask) << log) + (x & mask)) as usize)
+    }
+}
+
+fn shore_radius(shift: u32) -> u32 {
+    if shift == 1 { 2 } else { 1 }
+}
+
+fn stamp_bounds(s: &GroundStamp) -> ([u32; 2], [u32; 2]) {
+    let reach = match s.kind {
+        StampKind::Tread => (s.extent + 0.8).hypot(s.secondary * 1.38),
+        StampKind::Hover | StampKind::Blast => s.extent + 0.5,
+    };
+    let p = [s.pos.x, s.pos.z];
+    // Saturating float-to-unsigned casts also handle negative halo bounds.
+    (p.map(|v| (v - reach) as u32), p.map(|v| ((v + reach) as u32).min(WORLD_SIDE - 1)))
+}
 
 fn stamp_quota(counts: &[u8]) -> usize {
     let mut histogram = [0usize; MAX_CELL_REFS + 1];
@@ -31,21 +94,28 @@ fn stamp_quota(counts: &[u8]) -> usize {
 
 #[test]
 fn uniform_pressure_keeps_the_southernmost_tile() {
-    assert_eq!(stamp_quota(&vec![12; GRID_WORDS]), 4);
+    assert_eq!(stamp_quota(&vec![12; GRID_WORDS]), 1);
+    assert_eq!(stamp_quota(&vec![12; GRID_WORDS / 4]), 4);
     assert_eq!(stamp_quota(&[12, 0, 3]), 12);
 }
 
-pub const HEADER_WORDS: usize = 4;
-pub const GRID_WORDS: usize = STAMP_GRID_SIDE * STAMP_GRID_SIDE; // 16384
+pub const HEADER_WORDS: usize = 5;
+pub const GRID_WORDS: usize = STAMP_PAGES << (2 * STAMP_LOG);
 pub const REFS_WORDS: usize = MAX_STAMP_REFS;
-pub const STAMPS_WORDS: usize = MAX_STAMPS * 8; // 16384
-pub const WATER_WORDS: usize = (WATER_GRID_SIDE * WATER_GRID_SIDE) / 2; // 32768
+pub const STAMPS_WORDS: usize = MAX_STAMPS * 8;
+pub const WATER_WORDS: usize = WATER_PAGES * WATER_STRIDE / 2;
 
-pub const GRID_BASE: usize = HEADER_WORDS;
+pub const STAMP_DIR_BASE: usize = HEADER_WORDS;
+pub const GRID_BASE: usize = STAMP_DIR_BASE + DIR_WORDS;
 pub const REFS_BASE: usize = GRID_BASE + GRID_WORDS;
 pub const STAMPS_BASE: usize = REFS_BASE + REFS_WORDS;
 pub const WATER_BASE: usize = STAMPS_BASE + STAMPS_WORDS;
-pub const TOTAL_WORDS: usize = WATER_BASE + WATER_WORDS;
+pub const WATER_DATA_BASE: usize = WATER_BASE + DIR_WORDS;
+pub const TOTAL_WORDS: usize = WATER_DATA_BASE + WATER_WORDS;
+
+pub fn water_end(header: u32) -> usize {
+    WATER_DATA_BASE + (header as usize & 255).min(WATER_PAGES) * (WATER_STRIDE / 2)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StampKind {
@@ -86,6 +156,7 @@ struct UnitCursor {
 
 #[derive(Clone, Default)]
 struct StampScratch {
+    pages: PageTable,
     pending: Vec<GroundStamp>,
     cell_lists: Vec<[u16; MAX_CELL_REFS]>,
     cell_counts: Vec<u8>,
@@ -100,6 +171,7 @@ pub struct GroundDetail {
     pub revision: u64,
     pub stamps_revision: u64,
     pub water_gpu_revision: u64,
+    pub active_grid: usize,
     pub active_refs: u32,
     pub active_stamps: u32,
     pub uploaded: Arc<AtomicU64>,
@@ -108,7 +180,8 @@ pub struct GroundDetail {
     total_emitted: u64,
     stamps_dirty: bool,
     scratch: StampScratch,
-    water_origin: [u32; 2],
+    water_pages: PageTable,
+    water_quantum: u32,
     water_shift: u32,
     water_raw: Vec<u16>,
     water_dilated: Vec<u16>,
@@ -132,6 +205,7 @@ impl Default for GroundDetail {
             revision: 1,
             stamps_revision: 1,
             water_gpu_revision: 1,
+            active_grid: 0,
             active_refs: 0,
             active_stamps: 0,
             uploaded: Arc::new(AtomicU64::new(0)),
@@ -140,10 +214,11 @@ impl Default for GroundDetail {
             total_emitted: 0,
             stamps_dirty: false,
             scratch: StampScratch::default(),
-            water_origin: [0; 2],
+            water_pages: PageTable::default(),
+            water_quantum: 0,
             water_shift: 1,
-            water_raw: vec![0u16; WATER_GRID_SIDE * WATER_GRID_SIDE],
-            water_dilated: vec![0u16; WATER_GRID_SIDE * WATER_GRID_SIDE],
+            water_raw: Vec::new(),
+            water_dilated: Vec::new(),
             water_active: false,
             water_revision: u64::MAX,
             water_dirty: false,
@@ -153,26 +228,6 @@ impl Default for GroundDetail {
             units: Vec::new(),
             gun_cursor: UnitCursor::default(),
         }
-    }
-}
-
-#[inline]
-pub fn grid_cell_coord(v: f32) -> usize {
-    (((v * INV_STAMP_CELL_UNITS).floor() as i32 as u32) & ((STAMP_GRID_SIDE as u32) - 1)) as usize
-}
-
-// Bounds are half-open in world voxels. Align before testing the span so
-// rounding the origin down cannot wrap the final column onto the first.
-fn water_window(lo: [u32; 2], hi: [u32; 2]) -> (u32, [u32; 2]) {
-    let mut shift = 1;
-    loop {
-        let origin = lo.map(|x| x.saturating_sub(16) >> shift);
-        if (0..2).all(|i| origin[i] <= u16::MAX as u32
-            && ((hi[i] + 15) >> shift) - origin[i] < WATER_GRID_SIDE as u32)
-        {
-            return (shift, origin);
-        }
-        shift += 1;
     }
 }
 
@@ -265,6 +320,7 @@ impl GroundDetail {
             revision: self.revision,
             stamps_revision: self.stamps_revision,
             water_gpu_revision: self.water_gpu_revision,
+            active_grid: self.active_grid,
             active_refs: self.active_refs,
             active_stamps: self.active_stamps,
             uploaded: self.uploaded.clone(),
@@ -273,7 +329,8 @@ impl GroundDetail {
             total_emitted: 0,
             stamps_dirty: false,
             scratch: StampScratch::default(),
-            water_origin: self.water_origin,
+            water_pages: PageTable::default(),
+            water_quantum: self.water_quantum,
             water_shift: self.water_shift,
             water_raw: Vec::new(),
             water_dilated: Vec::new(),
@@ -293,8 +350,9 @@ impl GroundDetail {
         self.write_cursor = 0;
         self.total_emitted = 0;
         self.stamps_dirty = true;
-        self.water_raw.fill(0);
-        self.water_dilated.fill(0);
+        self.water_raw.clear();
+        self.water_dilated.clear();
+        self.water_pages.reset();
         self.water_active = false;
         self.water_revision = u64::MAX;
         self.water_dirty = true;
@@ -677,90 +735,102 @@ impl GroundDetail {
         })
     }
 
-    /// Build an adaptive `256x256` water surface height table
-    /// whenever `water.revision()` advances, dilated by 1-2 cells so adjacent
-    /// terrain shoreline cells know the exact local waterline height.
+    /// Track the top of each active water column, including the halo used by
+    /// the wet bank. A second basin across the map costs only its own pages.
     pub fn update_water_shoreline(&mut self, water: &Water) {
         let rev = water.revision();
-        if self.water_revision == rev {
-            return;
-        }
+        if self.water_revision == rev { return; }
         self.water_revision = rev;
         self.water_dirty = true;
+        self.water_shift = 1;
         let side = sim_core::blast::water::MESH_SIDE;
-        let mut min_xz = [u32::MAX; 2];
-        let mut max_xz = [0; 2];
-        for (chunk, _) in water.chunks() {
-            for (i, axis) in [0, 2].into_iter().enumerate() {
-                min_xz[i] = min_xz[i].min(chunk[axis] * side);
-                max_xz[i] = max_xz[i].max((chunk[axis] + 1) * side);
-            }
+        let mut max_top;
+        loop {
+            self.water_pages.reset();
+            max_top = 0;
+            let pad = (shore_radius(self.water_shift) + 1) << self.water_shift;
+            if water.chunks().all(|(chunk, _)| {
+                max_top = max_top.max((chunk[1] + 1) * side);
+                let lo = [chunk[0], chunk[2]].map(|v| (v * side).saturating_sub(pad));
+                let hi = [chunk[0], chunk[2]].map(|v| (v + 1) * side - 1 + pad);
+                self.water_pages.reserve(lo, hi, self.water_shift + WATER_LOG, WATER_PAGES)
+            }) { break; }
+            self.water_shift += 1;
+            // 8 x 8 pages at shift 5 cover the entire largest legal map.
+            debug_assert!(self.water_shift <= 5);
         }
-        if max_xz[0] == 0 {
-            if self.water_active {
-                self.water_raw.fill(0);
-                self.water_dilated.fill(0);
-                self.water_active = false;
-            }
-            return;
-        }
+        let len = self.water_pages.used * WATER_STRIDE;
+        self.water_raw.resize(len, 0);
         self.water_raw.fill(0);
+        self.water_dilated.resize(len, 0);
+        self.water_dilated.fill(0);
+        self.water_active = false;
+        if len == 0 { return; }
         let cap_f32 = water.tuning.units_per_voxel.max(1) as f32;
-        (self.water_shift, self.water_origin) = water_window(min_xz, max_xz);
-        let mut any = false;
+        // Preserve the usual Q4 precision and avoid clipping above 4096 dm.
+        self.water_quantum = max_top.ilog2().saturating_sub(11);
+        let scale = 16.0 / (1 << self.water_quantum) as f32;
         for (chunk, _) in water.chunks() {
             let Some((lo, hi, cells)) = water.chunk_cells(chunk) else {
                 continue;
             };
             let origin = chunk.map(|v| v * side);
             for lz in lo[2]..=hi[2] {
-                let z_u = origin[2] + u32::from(lz);
-                let gz = ((z_u >> self.water_shift) - self.water_origin[1]) as usize;
+                let gz = (origin[2] + u32::from(lz)) >> self.water_shift;
                 for lx in lo[0]..=hi[0] {
-                    let x_u = origin[0] + u32::from(lx);
-                    let gx = ((x_u >> self.water_shift) - self.water_origin[0]) as usize;
+                    let gx = (origin[0] + u32::from(lx)) >> self.water_shift;
                     let col_base = (usize::from(lx) << 6) | (usize::from(lz) << 3);
                     for ly in (lo[1]..=hi[1]).rev() {
                         let amt = cells[col_base | usize::from(ly)];
-                        if amt == 0 {
-                            continue;
-                        }
-                        let y_u = origin[1] + u32::from(ly);
+                        if amt == 0 { continue; }
+                        let Some(i) = self.water_pages.address(gx, gz, WATER_LOG) else { break; };
+                        let y = (origin[1] + u32::from(ly)) as f32;
                         let h = (amt as f32 / cap_f32).clamp(0.05, 1.0);
-                        let top_fp = ((y_u as f32 + h) * 16.0).round().clamp(1.0, 65535.0) as u16;
-                        let slot = &mut self.water_raw[gx + gz * WATER_GRID_SIDE];
-                        if top_fp > *slot {
-                            *slot = top_fp;
-                        }
-                        any = true;
+                        let top = ((y + h) * scale).round().clamp(1.0, 65535.0) as u16;
+                        self.water_raw[i] = self.water_raw[i].max(top);
+                        self.water_active = true;
                         break;
                     }
                 }
             }
         }
-        self.water_active = any;
-        if !any {
-            self.water_dilated.fill(0);
-            return;
+        if self.water_active {
+            self.extend_banks();
         }
-        // A separable max filter extends the shore by 40 cm at either fine scale.
-        // Reuse the raw map for the final vertical pass.
-        let radius = if self.water_shift == 1 { 2 } else { 1 };
-        let n = WATER_GRID_SIDE;
-        for (src, dst) in self.water_raw.chunks_exact(n).zip(self.water_dilated.chunks_exact_mut(n)) {
-            for (x, height) in dst.iter_mut().enumerate() {
-                *height = *src[x.saturating_sub(radius)..=(x + radius).min(n - 1)].iter().max().unwrap();
-            }
-        }
-        for (z, row) in self.water_raw.chunks_exact_mut(n).enumerate() {
-            row.fill(0);
-            for k in z.saturating_sub(radius)..=(z + radius).min(n - 1) {
-                for (height, &h) in row.iter_mut().zip(&self.water_dilated[k*n..(k+1)*n]) {
-                    *height = (*height).max(h);
+    }
+
+    /// Splat a 40 cm fringe at either fine scale. Interior rows are contiguous
+    /// in memory. Use the directory only when crossing a page boundary.
+    fn extend_banks(&mut self) {
+        const SIDE: u32 = 1 << WATER_LOG;
+        let radius = shore_radius(self.water_shift);
+        let edge = (WORLD_SIDE >> self.water_shift) - 1;
+        for (id, &slot) in self.water_pages.slots.iter().enumerate() {
+            if slot == 0 { continue; }
+            let start = (slot as usize - 1) * WATER_STRIDE;
+            let x0 = (id % DIR_SIDE) as u32 * SIDE;
+            let z0 = (id / DIR_SIDE) as u32 * SIDE;
+            let raw = &self.water_raw[start..start + WATER_STRIDE];
+            for (i, &h) in raw.iter().enumerate() {
+                if h == 0 { continue; }
+                let x = x0 + i as u32 % SIDE;
+                let z = z0 + i as u32 / SIDE;
+                let lo = x.saturating_sub(radius);
+                let hi = (x + radius).min(edge);
+                for row in z.saturating_sub(radius)..=(z + radius).min(edge) {
+                    let mut a = lo;
+                    while a <= hi {
+                        let b = hi.min(a | (SIDE - 1));
+                        if let Some(first) = self.water_pages.address(a, row, WATER_LOG) {
+                            for target in &mut self.water_dilated[first..=first + (b - a) as usize] {
+                                *target = (*target).max(h);
+                            }
+                        }
+                        a = b + 1;
+                    }
                 }
             }
         }
-        std::mem::swap(&mut self.water_raw, &mut self.water_dilated);
     }
 
     pub fn flush_words_if_dirty(&mut self) {
@@ -776,34 +846,20 @@ impl GroundDetail {
             let front_w = self.water_gpu_revision;
             let need_sync_stamps = !self.stamps_dirty && self.back_stamps_rev != front_s;
             let need_sync_water = !self.water_dirty && self.back_water_rev != front_w;
-            if need_sync_stamps || need_sync_water {
-                let prev = &*self.words;
-                let back = Arc::make_mut(&mut self.words_back);
-                if need_sync_stamps {
-                    back[0] = prev[0];
-                    back[GRID_BASE..REFS_BASE].copy_from_slice(&prev[GRID_BASE..REFS_BASE]);
-                    let refs_end = REFS_BASE + (self.active_refs as usize).min(REFS_WORDS);
-                    back[REFS_BASE..refs_end].copy_from_slice(&prev[REFS_BASE..refs_end]);
-                    let stamps_end =
-                        STAMPS_BASE + ((self.active_stamps as usize) * 8).min(STAMPS_WORDS);
-                    back[STAMPS_BASE..stamps_end].copy_from_slice(&prev[STAMPS_BASE..stamps_end]);
-                }
-                if need_sync_water {
-                    back[1] = prev[1];
-                    back[3] = prev[3];
-                    let water_end = WATER_BASE + WATER_WORDS;
-                    back[WATER_BASE..water_end].copy_from_slice(&prev[WATER_BASE..water_end]);
-                }
-            } else {
-                let prev = &*self.words;
-                let back = Arc::make_mut(&mut self.words_back);
-                if !self.stamps_dirty {
-                    back[0] = prev[0];
-                }
-                if !self.water_dirty {
-                    back[1] = prev[1];
-                    back[3] = prev[3];
-                }
+            let prev = &*self.words;
+            let back = Arc::make_mut(&mut self.words_back);
+            back[..HEADER_WORDS].copy_from_slice(&prev[..HEADER_WORDS]);
+            if need_sync_stamps {
+                let grid_end = GRID_BASE + self.active_grid;
+                back[STAMP_DIR_BASE..grid_end].copy_from_slice(&prev[STAMP_DIR_BASE..grid_end]);
+                let refs_end = REFS_BASE + self.active_refs as usize;
+                back[REFS_BASE..refs_end].copy_from_slice(&prev[REFS_BASE..refs_end]);
+                let stamps_end = STAMPS_BASE + (self.active_stamps as usize) * 8;
+                back[STAMPS_BASE..stamps_end].copy_from_slice(&prev[STAMPS_BASE..stamps_end]);
+            }
+            if need_sync_water {
+                let end = water_end(prev[1]);
+                back[WATER_BASE..end].copy_from_slice(&prev[WATER_BASE..end]);
             }
             std::mem::swap(&mut self.words, &mut self.words_back);
             self.back_stamps_rev = front_s;
@@ -816,7 +872,6 @@ impl GroundDetail {
 
         if self.stamps_dirty {
             self.stamps_dirty = false;
-            buf[GRID_BASE..REFS_BASE].fill(0);
             let count = self.ring.len();
             for (idx, stamp) in self.ring.iter().enumerate() {
                 let eff = effective_strength_of(total_emitted, stamp);
@@ -832,34 +887,34 @@ impl GroundDetail {
                 buf[base + 7] = encoded_kind.to_bits();
             }
 
-            let StampScratch { cell_lists, cell_counts, .. } = &mut self.scratch;
-            cell_lists.resize(GRID_WORDS, [0; MAX_CELL_REFS]);
-            cell_counts.resize(GRID_WORDS, 0);
+            let StampScratch { pages, cell_lists, cell_counts, .. } = &mut self.scratch;
+            let mut shift = 4;
+            loop {
+                pages.reset();
+                if self.ring.iter().all(|s| {
+                    let (lo, hi) = stamp_bounds(s);
+                    effective_strength_of(total_emitted, s) <= 0.001
+                        || pages.reserve(lo, hi, shift + STAMP_LOG, STAMP_PAGES)
+                }) { break; }
+                shift += 1;
+                // At the coarsest scale 32 x 32 pages suffice for any layout.
+                debug_assert!(shift <= 6);
+            }
+            buf[4] = shift;
+            buf[STAMP_DIR_BASE..GRID_BASE].copy_from_slice(&pages.slots);
+            self.active_grid = pages.used << (2 * STAMP_LOG);
+            cell_lists.resize(self.active_grid, [0; MAX_CELL_REFS]);
+            cell_counts.resize(self.active_grid, 0);
             cell_counts.fill(0);
 
-            // The ring is already chronological. Reverse both sides of the wrap
-            // to give new stamps priority without allocating or sorting indices.
+            // Walk newest first on both sides of the wrap.
             for idx in (0..self.write_cursor).rev().chain((self.write_cursor..count).rev()) {
                 let s = &self.ring[idx];
-                if effective_strength_of(total_emitted, s) <= 0.001 {
-                    continue;
-                }
-                let reach = match s.kind {
-                    StampKind::Tread => (s.extent + 0.8).hypot(s.secondary * 1.38),
-                    StampKind::Hover | StampKind::Blast => s.extent + 0.5,
-                };
-                let min_cx = ((s.pos.x - reach) * INV_STAMP_CELL_UNITS).floor() as i32;
-                let max_cx = ((s.pos.x + reach) * INV_STAMP_CELL_UNITS).floor() as i32;
-                let min_cz = ((s.pos.z - reach) * INV_STAMP_CELL_UNITS).floor() as i32;
-                let max_cz = ((s.pos.z + reach) * INV_STAMP_CELL_UNITS).floor() as i32;
-                // Clamp span to grid side so huge stamps never wrap around twice.
-                let span_x = (max_cx - min_cx).min(STAMP_GRID_SIDE as i32 - 1);
-                let span_z = (max_cz - min_cz).min(STAMP_GRID_SIDE as i32 - 1);
-                for dz in 0..=span_z {
-                    let gz = ((min_cz + dz) as u32 & (STAMP_GRID_SIDE as u32 - 1)) as usize;
-                    for dx in 0..=span_x {
-                        let gx = ((min_cx + dx) as u32 & (STAMP_GRID_SIDE as u32 - 1)) as usize;
-                        let cell = gx + gz * STAMP_GRID_SIDE;
+                if effective_strength_of(total_emitted, s) <= 0.001 { continue; }
+                let ([x0, z0], [x1, z1]) = stamp_bounds(s);
+                for z in (z0 >> shift)..=(z1 >> shift) {
+                    for x in (x0 >> shift)..=(x1 >> shift) {
+                        let cell = pages.address(x, z, STAMP_LOG).expect("reserved stamp page");
                         let c = usize::from(cell_counts[cell]);
                         if c < MAX_CELL_REFS {
                             cell_lists[cell][c] = idx as u16;
@@ -869,11 +924,10 @@ impl GroundDetail {
                 }
             }
 
-            // Water-fill the budget. Every occupied tile keeps at least
-            // four newest entries before any tile gets a fifth.
-            let quota = stamp_quota(&cell_counts);
+            // Even under full-map pressure every occupied cell retains its newest stamp.
+            let quota = stamp_quota(cell_counts);
             let mut ref_cursor = 0usize;
-            for cell in 0..GRID_WORDS {
+            for cell in 0..self.active_grid {
                 let c = usize::from(cell_counts[cell]);
                 if c == 0 {
                     buf[GRID_BASE + cell] = 0;
@@ -894,18 +948,15 @@ impl GroundDetail {
 
         if self.water_dirty {
             self.water_dirty = false;
-            buf[1] = self.water_origin[0] | (self.water_origin[1] << 16);
-            buf[3] = if self.water_active {
-                (1.0 / (1u32 << self.water_shift) as f32).to_bits()
-            } else { 0 };
+            buf[1] = 0;
+            buf[3] = 0;
+            buf[WATER_BASE..WATER_DATA_BASE].copy_from_slice(&self.water_pages.slots);
             if self.water_active {
-                for i in 0..WATER_WORDS {
-                    let lo = u32::from(self.water_dilated[i * 2]);
-                    let hi = u32::from(self.water_dilated[i * 2 + 1]);
-                    buf[WATER_BASE + i] = lo | (hi << 16);
+                buf[1] = self.water_pages.used as u32 | (self.water_quantum << 8);
+                buf[3] = (1.0 / (1u32 << self.water_shift) as f32).to_bits();
+                for (i, pair) in self.water_dilated.chunks_exact(2).enumerate() {
+                    buf[WATER_DATA_BASE + i] = u32::from(pair[0]) | (u32::from(pair[1]) << 16);
                 }
-            } else {
-                buf[WATER_BASE..WATER_BASE + WATER_WORDS].fill(0);
             }
             self.water_gpu_revision = self.water_gpu_revision.wrapping_add(1);
         }
@@ -1068,54 +1119,122 @@ mod tests {
         }
     }
 
-    #[test]
-    fn water_window_follows_remote_basin_and_resets_when_dry() {
-        let mut detail = GroundDetail::default();
-        let mut water = Water::new();
-        let p = [9400, 20, 8800];
-        assert!(water.edit_volume(p, true));
-        detail.update_water_shoreline(&water);
-        detail.flush_words_if_dirty();
-        assert_eq!(detail.words[1], 4692 | (4392 << 16));
-        assert_eq!(detail.words[3], 0.5f32.to_bits());
-        assert_eq!(detail.water_dilated[8 + 8 * WATER_GRID_SIDE], 21 * 16);
-        assert!(water.edit_volume(p, false));
-        detail.update_water_shoreline(&water);
-        detail.flush_words_if_dirty();
-        assert_eq!(detail.words[3], 0);
-        assert_eq!(water_window([9000, 9000], [9512, 9512]).0, 2);
-        assert_eq!(water_window([0, 0], [10000, 10000]).0, 6);
+    // Decode the uploaded bytes independently of the CPU allocation helpers.
+    fn water_at(w: &[u32], x: usize, z: usize) -> f32 {
+        if w[3] == 0 { return 0.0; }
+        let [x, z] = [x, z].map(|v| (v as f32 * f32::from_bits(w[3])) as usize);
+        let slot = w[WATER_BASE + x / 64 + (z / 64) * 128] as usize;
+        if slot == 0 { return 0.0; }
+        let i = (slot - 1) * 4096 + x % 64 + (z % 64) * 64;
+        let h = w[WATER_DATA_BASE + i / 2] >> ((i % 2) * 16);
+        (h & 65535) as f32 * (1 << (w[1] >> 8)) as f32 / 16.0
+    }
+
+    fn refs_at(w: &[u32], x: usize, z: usize) -> &[u32] {
+        let [x, z] = [x, z].map(|v| v >> w[4]);
+        let slot = w[STAMP_DIR_BASE + x / 8 + (z / 8) * 128] as usize;
+        if slot == 0 { return &[]; }
+        let i = (slot - 1) * 64 + x % 8 + (z % 8) * 8;
+        let word = w[GRID_BASE + i] as usize;
+        let begin = REFS_BASE + (word >> 8);
+        &w[begin..begin + (word & 255)]
+    }
+
+    fn track(x: f32, z: f32) -> GroundStamp {
+        GroundStamp {
+            pos: Vec3::new(x, 16.0, z), extent: 3.0, dir: Vec2::X, secondary: 2.0,
+            kind: StampKind::Tread, strength: 0.75, serial: 0,
+        }
     }
 
     #[test]
-    fn water_shoreline_table_activates_only_when_water_exists_and_dilates_to_bank() {
+    fn distant_tracks_do_not_compete_for_the_same_quota() {
+        let mut detail = GroundDetail::default();
+        detail.push_stamp(track(2148.0, 100.0));
+        for _ in 0..16 { detail.push_stamp(track(100.0, 100.0)); }
+        detail.flush_words_if_dirty();
+        assert_eq!(detail.words[4], 4);
+        assert_eq!(refs_at(&detail.words, 2148, 100), [0]);
+        assert_eq!(refs_at(&detail.words, 100, 100), [16,15,14,13,12,11,10,9,8,7,6,5]);
+        assert_eq!(refs_at(&detail.words, 4196, 100), &[] as &[u32]);
+    }
+
+    #[test]
+    fn shoreline_keeps_distant_basins_seams_and_map_corners_distinct() {
         let mut detail = GroundDetail::default();
         let mut water = Water::new();
+        let points = [[0, 20, 0], [127, 40, 127], [9400, 85, 8800], [16383, 61, 16383]];
+        for p in points { assert!(water.edit_volume(p, true)); }
+        detail.update_water_shoreline(&water);
+        detail.flush_words_if_dirty();
+        let w = &detail.words;
+        assert!(detail.water_active());
+        assert_eq!(w[3], 0.5f32.to_bits());
+        for [x, y, z] in points {
+            assert_eq!(water_at(w, x as usize, z as usize), (y + 1) as f32);
+        }
+        assert_eq!(water_at(w, 130, 130), 41.0);
+        assert_eq!(water_at(w, 132, 130), 0.0);
+        assert_eq!(water_at(w, 9404, 8800), 86.0);
+        assert_eq!(water_at(w, 9406, 8800), 0.0);
+        assert_eq!(water_at(w, 0, 16383), 0.0);
+        assert_eq!(water_at(w, 16383, 0), 0.0);
+        for p in points { assert!(water.edit_volume(p, false)); }
         detail.update_water_shoreline(&water);
         detail.flush_words_if_dirty();
         assert!(!detail.water_active());
         assert_eq!(detail.words[1], 0);
+        assert_eq!(detail.words[3], 0);
+        assert_eq!(water_at(&detail.words, 9400, 8800), 0.0);
+    }
 
-        assert!(water.edit_volume([40, 20, 40], true));
+    #[test]
+    fn sparse_pressure_coarsens_both_indices_and_keeps_remote_heights() {
+        let mut detail = GroundDetail::default();
+        let mut water = Water::new();
+        for z in 0..9 {
+            for x in 0..9 { assert!(water.edit_volume([64 + x * 2000, 5318, 64 + z * 2000], true)); }
+        }
+        detail.update_water_shoreline(&water);
+        detail.push_stamp(GroundStamp {
+            kind: StampKind::Blast, extent: 12000.0, ..track(8192.0, 8192.0)
+        });
+        detail.flush_words_if_dirty();
+        let w = &detail.words;
+        assert_eq!(w[4], 6);
+        assert_eq!(w[3], (1.0 / 32.0f32).to_bits());
+        assert_eq!(detail.active_refs as usize, MAX_STAMP_REFS);
+        for [x, z] in [[0, 0], [16383, 16383], [0, 16383], [16383, 0]] {
+            assert_eq!(refs_at(w, x, z), [0]);
+        }
+        assert!(water_end(w[1]) <= TOTAL_WORDS);
+        assert_eq!(water_at(w, 16064, 16064), 5319.0);
+        assert_eq!(water_at(w, 7000, 7000), 0.0);
+        assert_eq!(water_at(w, 64, 64), 5319.0);
+    }
+
+    #[test]
+    fn independent_updates_preserve_the_other_page_table_in_render_snapshots() {
+        let mut detail = GroundDetail::default();
+        let mut water = Water::new();
+        detail.push_stamp(track(124.0, 127.0));
+        detail.flush_words_if_dirty();
+        let first = detail.extract_snapshot();
+        assert!(water.edit_volume([8460, 20, 4000], true));
         detail.update_water_shoreline(&water);
         detail.flush_words_if_dirty();
-        assert!(detail.water_active());
-        assert_eq!(detail.words[3], 0.5f32.to_bits());
-        assert_eq!(detail.words[1], 12 | (12 << 16));
-        // x=44 is two cells from the wet column, x=46 is dry.
-        let adj_idx = 10 + 8 * WATER_GRID_SIDE;
-        assert_eq!(detail.water_dilated[adj_idx + 1], 0);
-        let word = detail.words[WATER_BASE + adj_idx / 2];
-        let unpacked = if adj_idx % 2 == 0 {
-            (word & 0xffff) as u16
-        } else {
-            (word >> 16) as u16
-        };
-        assert_eq!(unpacked, 21 * 16);
-        assert!(water.edit_volume([0, 20, 0], true));
-        detail.update_water_shoreline(&water);
-        assert_eq!(detail.water_dilated[WATER_GRID_SIDE - 1], 0);
-        assert_eq!(detail.water_dilated[WATER_GRID_SIDE * (WATER_GRID_SIDE - 1)], 0);
+        let second = detail.extract_snapshot();
+        assert_eq!(refs_at(&second.words, 128, 128), [0]);
+        drop(first);
+        detail.push_stamp(track(15121.0, 70.0));
+        detail.flush_words_if_dirty();
+        assert_eq!(water_at(&detail.words, 8460, 4000), 21.0);
+        assert_eq!(refs_at(&detail.words, 15121, 70), [1]);
+        assert!(refs_at(&second.words, 15121, 70).is_empty());
+        detail.clear();
+        detail.flush_words_if_dirty();
+        assert!(refs_at(&detail.words, 128, 128).is_empty());
+        assert_eq!(water_at(&detail.words, 8460, 4000), 0.0);
     }
 
     #[test]
@@ -1162,7 +1281,7 @@ mod tests {
             let cur_ptr = detail.words.as_ptr();
             assert!(
                 cur_ptr == ptr_a || cur_ptr == ptr_b,
-                "tick {i} allocated a new 512 KiB buffer instead of ping-ponging"
+                "tick {i} allocated a new backing buffer instead of ping-ponging"
             );
             held = detail.extract_snapshot();
         }

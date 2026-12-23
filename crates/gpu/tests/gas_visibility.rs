@@ -1,6 +1,12 @@
 //! Visibility shortcuts use the actual rendering functions on Vulkan.
 use gpu::Gpu;
 
+const TERRAIN: &str = concat!(
+    include_str!("../../render/src/terrain_common.wgsl"),
+    "\n",
+    include_str!("../../render/src/terrain_surface.wgsl")
+);
+
 #[test]
 fn empty_smoke_rejection_never_discards_a_visible_noisy_cell() {
     let Some(g) = Gpu::new(wgpu::Backends::VULKAN) else {
@@ -29,7 +35,7 @@ fn test(@builtin(global_invocation_id) id:vec3<u32>) {
 "#;
     let shader = format!(
         "{}\n{helpers}\n{query}",
-        include_str!("../../render/src/terrain_common.wgsl")
+        TERRAIN
     );
     let pipe = g.pipeline(&shader, "test", "gas visibility bound");
     let counts = g.storage(12, "visible, rejected, mistakes");
@@ -71,13 +77,19 @@ fn weak_impact_light_is_bounded_continuous_and_keeps_bright_light() {
         .replace("$RECT", "1");
     let shader = format!(
         "{}\n{}\n{}\n{}\n{}\n{}",
-        include_str!("../../render/src/terrain_common.wgsl"),
+        TERRAIN,
         include_str!("../../render/src/gas_sampling.wgsl"),
         include_str!("../../render/src/energy.wgsl"),
         mesh_shadows,
-        include_str!("../../render/src/gas_draw.wgsl"),
+        concat!(
+            include_str!("../../render/src/voxel_gi_common.wgsl"), "\n",
+            include_str!("../../render/src/gas_plume_sampling.wgsl"), "\n",
+            include_str!("../../render/src/world_irradiance.wgsl"), "\n",
+            include_str!("../../render/src/gas_draw.wgsl"), "\n",
+            include_str!("../../render/src/water_optics.wgsl")
+        ),
         r#"
-@group(0) @binding(9) var<storage,read_write> weights:array<f32>;
+@group(0) @binding(39) var<storage,read_write> weights:array<f32>;
 @compute @workgroup_size(64)
 fn check_light(@builtin(global_invocation_id) id:vec3<u32>) {
     // Dense threshold sweep, plus bright HDR values, in each colour channel.
@@ -95,7 +107,7 @@ fn check_light(@builtin(global_invocation_id) id:vec3<u32>) {
         label: None,
         layout: &pipe.get_bind_group_layout(0),
         entries: &[wgpu::BindGroupEntry {
-            binding: 9,
+            binding: 39,
             resource: weights.as_entire_binding(),
         }],
     });
@@ -143,7 +155,7 @@ fn finite_segment_bound_preserves_visible_bolt_when_wake_extends_behind_camera()
     };
     let shader = format!(
         "{}\n{}\n{}",
-        include_str!("../../render/src/terrain_common.wgsl"),
+        TERRAIN,
         include_str!("../../render/src/energy.wgsl"),
         r#"
 @group(0) @binding(9) var<storage,read_write> out_vals:array<vec4<f32>>;

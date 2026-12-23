@@ -1,0 +1,122 @@
+"""Offline checks for review choreography, baseline framing and scale fixtures."""
+import json
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+if __package__:
+    from . import range_session as session, range_scale as scale
+else:
+    import range_session as session
+    import range_scale as scale
+
+
+class RangeReviewSession(unittest.TestCase):
+    def test_scale_deployment_preserves_terrain_enemy_and_neutral_units(self):
+        battle = session.SCENE.read_bytes()
+        column = scale.column_scene(battle)
+        marker = b"    units: ["
+        self.assertEqual(column.partition(marker)[0], battle.partition(marker)[0])
+        def untouched(scene):
+            return [line for line in scene.partition(marker)[2].splitlines()
+                    if b"allied: true" not in line]
+        self.assertEqual(untouched(battle), untouched(column))
+        self.assertEqual(column.count(b"allied: true"), battle.count(b"allied: true"))
+        for _, _, kind, (x,z) in scale.DEPLOYMENT:
+            key = f"(kind: {kind}, allied: true, at: ({x},{scale.GROUND},{z}))".encode()
+            self.assertEqual(column.count(key), 1)
+        self.assertEqual(scale.VIEWS["fp"], session.VIEWS["live"][1])
+        with self.assertRaises(ValueError):
+            scale.column_scene(column)
+        with self.assertRaises(ValueError):
+            scale.column_scene(b"no roster")
+
+    def test_measurement_never_takes_over_an_existing_folder(self):
+        with TemporaryDirectory() as tmp, patch.object(session.shutil, "which", return_value="pwsh"):
+            out = Path(tmp)
+            session.preflight(["front-1080"], out, None)
+            old = out/"performance/front-1080"
+            old.mkdir(parents=True)
+            (old/"evidence").write_bytes(b"old")
+            with self.assertRaisesRegex(ValueError, "overwrite"):
+                session.preflight(["front-1080"], out, None)
+            self.assertEqual((old/"evidence").read_bytes(), b"old")
+            with self.assertRaisesRegex(ValueError, "only once"):
+                session.preflight(["scale", "scale"], out, None)
+
+    def test_comparison_requires_all_three_baseline_frames_at_the_correct_size(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            def photo(name, width):
+                (out/(name+".png")).write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII",13,b"IHDR",width,1080))
+            with self.assertRaises(ValueError):
+                session.preflight(["views"], out, None)
+            photo("steppe", 1920)
+            photo("pond", 1920)
+            with self.assertRaisesRegex(ValueError, "ridge"):
+                session.preflight(["views"], out, out)
+            photo("ridge", 960)
+            with self.assertRaisesRegex(ValueError, "1920x1080"):
+                session.preflight(["views"], out, out)
+            photo("ridge", 1920)
+            refs = {k: dict(camera=list(session.review.scale.VIEWS["fp"][:7])+[75],
+                            sha256=session.fingerprint(out/f"{k}.png"))
+                    for k in ("steppe","pond","ridge")}
+            def save():
+                info = dict(inputs=dict(exe="123", scene="456"), title="Old", look="golden", images=refs)
+                (out/"baseline.json").write_text(json.dumps(info), encoding="utf-8")
+            save()
+            with self.assertRaisesRegex(ValueError, "camera"):
+                session.preflight(["views"], out, out)
+            for k, item in refs.items():
+                item["camera"] = [*session.VIEWS[k][1][:7],75]
+            save()
+            session.preflight(["views"], out, out)
+            photo("steppe", 1920)
+            with (out/"steppe.png").open("ab") as f:
+                f.write(b"changed")
+            with self.assertRaisesRegex(ValueError, "reference"):
+                session.preflight(["views"], out, out)
+
+    def test_four_profiles_are_native_and_do_not_inherit_artist_overrides(self):
+        with TemporaryDirectory() as tmp, patch.dict(session.os.environ, {
+            "RTS_VOX_SHADER_DIR": "stale", "RTS_VOX_MODEL": "voxel",
+            "RTS_VOX_WORLD_CAMERA": "0", "RTS_VOX_WORLD_FOV": "75",
+        }), patch.object(session, "run") as call, patch.object(session.review, "read"), \
+                patch.object(session.review, "check_profile"):
+            out = Path(tmp)
+            (out/"frontline.ron").write_bytes(b"front")
+            exe = out/"game.exe"
+            exe.write_bytes(b"example")
+            self.assertEqual(len(session.TIMINGS), 4)
+            for name, (scene,w,h) in session.TIMINGS.items():
+                with self.subTest(name=name):
+                    call.reset_mock()
+                    session.measure(name, out, exe)
+                    self.assertEqual(len(call.call_args_list), 2)
+                    command, env = call.call_args_list[0].args
+                    def argument(name):
+                        return command[command.index(name)+1]
+                    self.assertEqual((argument("-WindowWidth"), argument("-WindowHeight")), (w,h))
+                    self.assertEqual(argument("-FpsLimit"), 200)
+                    self.assertEqual(argument("-Seconds"), 26)
+                    self.assertEqual(argument("-Scenarios"), "world-battle")
+                    self.assertNotIn("-Foreground", command)
+                    self.assertIn("-SkipBuild", command)
+                    self.assertNotIn("RTS_VOX_SHADER_DIR", env)
+                    self.assertEqual(env["RTS_VOX_MODEL"], "mesh")
+                    if scene == "front":
+                        self.assertEqual(env["RTS_VOX_WORLD_FOV"], "41")
+                        self.assertEqual(argument("-ScenePath"), out/"frontline.ron")
+                        self.assertNotIn("-SceneZone", command)
+                    else:
+                        self.assertNotIn("RTS_VOX_WORLD_FOV", env)
+                        self.assertNotIn("RTS_VOX_WORLD_CAMERA", env)
+                        self.assertEqual(argument("-SceneZone"), 7)
+                    self.assertIn("--require-valid", call.call_args_list[1].args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

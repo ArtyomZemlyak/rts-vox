@@ -810,6 +810,75 @@ fn paused_frames_run_single_cleanup_pass_then_cache_until_scene_or_render_seq_ch
 }
 
 #[test]
+fn soil_prisms_use_survey_texels_only_for_unpainted_minerals() {
+    let mut app = gpu_app();
+    let mut pieces = Vec::new();
+    for material in [1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 16] {
+        for paint in [None, Some([1, 5, 0])] {
+            let mut f = lifecycle_tests::piece(pieces.len() as u64 + 1);
+            f.position = V3::new(Fx::from_int(pieces.len() as i32), Fx::from_int(14), Fx::ZERO);
+            f.material = material;
+            f.paint = paint;
+            pieces.push(f);
+        }
+    }
+    app.world_mut().resource_mut::<Scene>().sim.matter.debris.fragments = pieces;
+    app.update();
+    let gpu = app.world().resource::<FragmentGpuInput>();
+    let palette = gpu.palette.colours();
+    let pieces = &app.world().resource::<Scene>().sim.matter.debris.fragments;
+    assert_eq!(gpu.cpu_mirror().iter().filter(|s| s.is_live()).count(), pieces.len());
+    for slot in gpu.cpu_mirror().iter().filter(|s| s.is_live()) {
+        let f = &pieces[slot.pos_scale[0].round() as usize];
+        assert_eq!(slot.material(), f.material);
+        let mineral = f.paint.is_none() && matches!(f.material, 1 | 6 | 7 | 8);
+        assert_eq!(palette[slot.colour_id() as usize][3] < 0.5, mineral);
+    }
+}
+
+#[test]
+fn soil_prisms_match_shared_gpu_meshes_and_picking_without_affecting_hulls() {
+    use render::model::clod::{CLOD_FORMS, FIRST_CLOD};
+    let app = lifecycle_tests::app();
+    let scene = app.world().resource::<Scene>();
+    let mut mega = render::fragment_gpu::MegaMesh::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for id in 1..=96 {
+        let mut f = lifecycle_tests::piece(id);
+        f.paint = None;
+        f.material = 1;
+        f.shape = 0x33;
+        f.side = 4;
+        let var = rubble_variant(&f);
+        assert!((FIRST_CLOD..FIRST_CLOD + CLOD_FORMS).contains(&var));
+        seen.insert(var);
+        let mesh = mega.ensure_shape(f.shape, f.side, var);
+        f.resting = !f.resting;
+        f.count = 500;
+        assert_eq!(rubble_variant(&f), var);
+        f.shape <<= 42;
+        assert_eq!(mega.ensure_shape(f.shape, f.side, var), mesh);
+        let picked = picking::surface(scene, &f, false).pop().unwrap();
+        assert_eq!(mega.mesh_triangle_count(mesh.0), picked.idx.len() / 3);
+        for (&i, vertex) in picked.idx.iter().zip(mega.mesh_vertices(mesh.0)) {
+            let at = i as usize;
+            assert_eq!(picked.pos[at], vertex.pos_shade[..3]);
+            assert_eq!(picked.nrm[at], vertex.normal_pad[..3]);
+            assert_eq!(picked.col[at][0], vertex.pos_shade[3]);
+        }
+        f.paint = Some([1, 0, 0]);
+        assert_eq!(rubble_variant(&f), 0);
+        f.paint = None;
+        f.material = 3;
+        assert_eq!(rubble_variant(&f), 0);
+        f.material = 1;
+        f.shape = 0x23;
+        assert_eq!(rubble_variant(&f), 0);
+    }
+    assert_eq!(seen.len(), usize::from(CLOD_FORMS));
+}
+
+#[test]
 fn chipped_irregular_debris_shards_are_watertight_bounded_distinct_and_match_gpu_and_picking() {
     let mut seen_positions = Vec::new();
     let count = render::model::DEBRIS_SHARD_VARIANTS;

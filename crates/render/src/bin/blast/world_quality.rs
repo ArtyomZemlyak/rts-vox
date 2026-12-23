@@ -3,7 +3,75 @@ use super::*;
 use bevy::camera::Exposure;
 use bevy::light::{AtmosphereEnvironmentMapLight, SunDisk};
 use bevy::render::view::ColorGrading;
+use render::ground_survey::{GroundSurvey, MAX_BYTES};
 use render::world_light::Mood;
+use std::sync::{Arc, OnceLock};
+
+#[derive(Resource, Default)]
+pub(super) struct SurveyOverride(Option<Arc<GroundSurvey>>);
+
+impl SurveyOverride {
+    /// Only the command line may name an external file. Reject the wrong
+    /// scene before paying for simulation initialization or a native window.
+    pub(super) fn load(path: Option<&str>, layout: Option<&RangeLayout>) -> Result<Self, String> {
+        use std::io::Read;
+        let Some(path) = path else {
+            return Ok(Self::default());
+        };
+        let map = layout.ok_or("--ground-survey requires a map")?;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("{path}: {e}"))?;
+        let pack = GroundSurvey::decode(bytes.into())?;
+        pack.validate_for(map)?;
+        eprintln!(
+            "Loaded ground survey {:016x} {:?} from {path}",
+            pack.key,
+            pack.grid()
+        );
+        Ok(Self(Some(Arc::new(pack))))
+    }
+}
+
+pub(super) fn built_in() -> &'static Arc<GroundSurvey> {
+    static PACK: OnceLock<Arc<GroundSurvey>> = OnceLock::new();
+    PACK.get_or_init(|| {
+        let bytes = include_bytes!("../../../../../data/asset-studio/world/range-ground.bin");
+        Arc::new(GroundSurvey::decode(bytes.as_slice().into()).expect("built-in ground survey"))
+    })
+}
+
+fn select_survey(map: &RangeLayout, custom: Option<&SurveyOverride>) -> Option<Arc<GroundSurvey>> {
+    // Re-check at a scene change, including workshop edits and restored saves.
+    let explicit = custom.and_then(|cfg| cfg.0.as_ref());
+    let builtin = built_in();
+    let candidate = |p: &&Arc<GroundSurvey>| p.size == [map.size[0], map.size[2]];
+    let mut choices = explicit
+        .into_iter()
+        .chain([builtin])
+        .filter(candidate)
+        .peekable();
+    choices.peek()?;
+    let key = modding::ground_survey::terrain_key(map);
+    choices.find(|pack| pack.key == key).cloned()
+}
+
+fn survey_uniforms(pack: &GroundSurvey, sun: Vec3) -> (Vec4, Vec4) {
+    // Only use a mask near its captured direction. A change in azimuth matters
+    // just as much as elevation. Fade out over the first degree of motion.
+    let mut weights = pack.suns.map(|[el, az]| {
+        let axis = -Vec3::from(look::sun_dir_at(el, az));
+        ((sun.dot(axis) - 0.99985) / 0.00014).clamp(0.0, 1.0)
+    });
+    let gain = (weights[0] + weights[1]).max(1.0);
+    weights.iter_mut().for_each(|v| *v /= gain);
+    let [x, z] = pack.size.map(|v| 1.0 / v as f32);
+    (
+        Vec4::new(x, z, weights[0], weights[1]),
+        Vec4::from_array(pack.apron),
+    )
+}
 
 /// Apply local lighting on map entry and restore the stock mood on exit,
 /// including for sessions started in the menu. Keeping the scene override
@@ -12,14 +80,34 @@ pub fn sync_lighting(
     scene: Res<Scene>,
     mood: Res<Mood>,
     mut gas: ResMut<GasInput>,
+    custom: Option<Res<SurveyOverride>>,
     mut last: Local<Option<(u64, Mood, bool)>>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform), With<SunDisk>>,
-    mut cameras: Query<(&mut Exposure, &mut AtmosphereEnvironmentMapLight, &mut ColorGrading), With<GasCamera>>,
+    mut cameras: Query<
+        (
+            &mut Exposure,
+            &mut AtmosphereEnvironmentMapLight,
+            &mut ColorGrading,
+        ),
+        With<GasCamera>,
+    >,
 ) {
     if last.is_some_and(|(generation, prev, _)| generation == scene.generation && prev == *mood) {
         return;
     }
-    let active = *mood != Mood::Legacy && scene.sim.layout.as_ref().is_some_and(world_bindings::proving_ground);
+    if last.is_none_or(|(generation, _, _)| generation != scene.generation) {
+        gas.ground_survey = scene
+            .sim
+            .layout
+            .as_ref()
+            .and_then(|map| select_survey(map, custom.as_deref()));
+    }
+    let active = *mood != Mood::Legacy
+        && scene
+            .sim
+            .layout
+            .as_ref()
+            .is_some_and(world_bindings::proving_ground);
     let was_active = last.is_some_and(|(_, _, enabled)| enabled);
     *last = Some((scene.generation, *mood, active));
     if !active && !was_active {
@@ -38,30 +126,67 @@ pub fn sync_lighting(
     }
 }
 
-pub fn publish(
-    scene: Res<Scene>,
-    mood: Res<Mood>,
-    mut gas: ResMut<GasInput>,
-) {
+pub fn publish(scene: Res<Scene>, mood: Res<Mood>, mut gas: ResMut<GasInput>) {
+    let gas = &mut *gas;
     let p = &mut gas.params;
     let modern = *mood != Mood::Legacy;
     // Decouple F3 unit model mode (`PolygonModels`) from world rendering so
     // switching units to Classic voxels keeps 3D WKM3 props, PBR terrain,
     // optical water, village/combat lights, and heat-haze intact (`NEW-P1-06`).
-    p.world_quality.x =
-        if modern && p.look.y == 0.0 && p.section.truncate().length_squared() < 0.5 {
-            1.0
-        } else {
-            0.0
-        };
+    p.world_quality.x = if modern && p.look.y == 0.0 && p.section.truncate().length_squared() < 0.5
+    {
+        1.0
+    } else {
+        0.0
+    };
     p.world_quality.y = water::water_sim_time(&scene);
+    (p.survey_grid, p.survey_apron) = gas
+        .ground_survey
+        .as_ref()
+        .filter(|_| p.world_quality.x > 0.5)
+        .map_or((Vec4::ZERO, Vec4::ZERO), |pack| {
+            survey_uniforms(pack, p.sun.truncate())
+        });
     p.world_quality.z = if !modern {
         0.0
     } else if p.world_quality.x > 0.5
-        && scene.sim.layout.as_ref().is_some_and(world_bindings::proving_ground)
+        && scene
+            .sim
+            .layout
+            .as_ref()
+            .is_some_and(world_bindings::proving_ground)
     {
         2.0
     } else {
         1.0
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sun_direction_and_terrain_decide_whether_to_use_baked_shadows() {
+        let pack = built_in();
+        for (index, [e, a]) in pack.suns.into_iter().enumerate() {
+            let dir = |e, a| -Vec3::from(look::sun_dir_at(e, a));
+            let (on, _) = survey_uniforms(pack, dir(e, a));
+            assert!(on[2 + index] > 0.999);
+            assert_eq!(on[3 - index], 0.0);
+            let (rotated, _) = survey_uniforms(pack, dir(e, a + 1.0));
+            assert_eq!(rotated.z + rotated.w, 0.0);
+            let (overcast, _) = survey_uniforms(pack, dir(0.63, -2.12));
+            assert_eq!(overcast.z + overcast.w, 0.0);
+        }
+        let mut map = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-proving-ground-v2.ron"
+        ))
+        .unwrap();
+        let first = select_survey(&map, None).unwrap();
+        map.units.clear();
+        assert!(Arc::ptr_eq(&first, &select_survey(&map, None).unwrap()));
+        map.heightfield.as_mut().unwrap().heights[0] += 1;
+        assert!(select_survey(&map, None).is_none());
+    }
 }

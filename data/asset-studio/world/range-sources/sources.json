@@ -1,0 +1,66 @@
+{
+  "normal_tool": "https://github.com/HugoTini/DeepBump/tree/fad19ba87daed12b1d0410a57e74f3d79e82f78d",
+  "model_sha256": "3a2ababc5fa652b19040a0f3d639b71826368e52ad805cf70ffb0e7c96a54d67",
+  "overlap": "LARGE",
+  "onnxruntime": "1.32.0",
+  "materials": [
+    {
+      "id": "ochre-soil",
+      "width_m": 4,
+      "provider": "OpenAI ImageGen (built-in)",
+      "image": "ochre-soil.png",
+      "image_sha256": "c62ff8f4244f9bbd2ffe9eb7cc616215f36482c36e03532f425f3179fb416549",
+      "normal_sha256": "24133eef83f103cd891e0fb5d42f95ffdf19a10eb9508278f3bace9efe1c03fd"
+    },
+    {
+      "id": "sandstone-beds",
+      "width_m": 6,
+      "provider": "Nano Banana (Antigravity image-generator)",
+      "image": "sandstone-beds.jpg",
+      "image_sha256": "ff2f682f1d0ea4a30b9e868fae781f5f87f425657c29d6366d9ceb7f9fda16c9",
+      "normal_sha256": "1c581987d7cbb670c0baca7d5e5760be4ff7bf512aead4ea4433a0f33ec3e74f"
+    }
+  ],
+  "cutouts": [
+    {
+      "id": "ponderosa",
+      "provider": "OpenAI ImageGen (built-in)",
+      "image": "ponderosa.png",
+      "grid": [
+        4,
+        2
+      ],
+      "image_sha256": "40da6caf1e2d0b62541e5d366e6ba5a4221c620553b286464ac8539034495694"
+    },
+    {
+      "id": "boughs",
+      "provider": "OpenAI ImageGen (built-in)",
+      "image": "boughs.png",
+      "grid": [
+        2,
+        2
+      ],
+      "image_sha256": "a65801261ef6128fae391ee9d94c3f9458932bc6bd74abed60d8ae9b778cda48"
+    },
+    {
+      "id": "steppe",
+      "provider": "OpenAI ImageGen (built-in)",
+      "image": "steppe.png",
+      "grid": [
+        2,
+        2
+      ],
+      "image_sha256": "18e2b82bd1267ea7106dc37a1157d8800017a0269c17486258f397d0a6279d59"
+    },
+    {
+      "id": "groundcover",
+      "provider": "OpenAI ImageGen (built-in)",
+      "image": "groundcover.png",
+      "grid": [
+        2,
+        2
+      ],
+      "image_sha256": "e1e9bc768c3c37eee3293b67834c044550eac614f09d59a09013ceea3eb26c11"
+    }
+  ]
+}

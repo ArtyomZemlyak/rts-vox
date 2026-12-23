@@ -9,8 +9,10 @@ from hashlib import sha256
 import json
 from math import cos, hypot, sin
 import os
+from pathlib import Path
 import subprocess
-from uuid import uuid4
+from tempfile import TemporaryDirectory
+import zlib
 
 if __package__:
     from . import world_kit as kit
@@ -22,6 +24,8 @@ SLUG = "proving-ground-v2"
 DATA = kit.ROOT / "data"
 HOME = DATA / "asset-studio/world"
 MAP = DATA / f"range-{SLUG}.ron"
+EROSION = HOME / "range-erosion.bin"
+MASSIF = HOME / "range-massif.bin"
 RECIPE = HOME / f"{SLUG}-kit.json"
 BINDINGS = HOME / f"{SLUG}.bin"
 OUTPUT = kit.ROOT / "out" / SLUG
@@ -54,10 +58,10 @@ SHORE_ROCKS = (
 # Backstop outcrops in dm. Crest X/Z, widths on either side of the
 # fracture, horizontal drift towards the toe, and uplift above the bank.
 RIDGE_SPURS = (
-    (5240,4504, 80,48, -56,66),
-    (5512,4616,  48,80,  64,39),
-    (5784,4520,  64,40, -32,68),
-    (5960,4600,  40,96,  72,43),
+    (5240,4504, 124,72, -56,48),
+    (5512,4616,  74,98,  64,102),
+    (5784,4520,  62,62, -32,29),
+    (5960,4600,  80,115, 72,135),
 )
 
 # Gullies descend diagonally from saddles between the surviving rock ribs.
@@ -91,12 +95,18 @@ ROADS = (
 
 # Feathered ellipses leave gaps for the tank route and both deployment squares.
 WOODS = (
-    (220,2870,1790,5020,78), (620,4880,2220,6770,62), (1260,6890,3180,9250,80),
-    (3220,7380,5400,9720,68), (5240,8070,7080,9580,54), (3240,5830,3910,6490,67),
-    (2800,160,4520,1580,72), (4600,740,6390,2500,66), (6560,320,9060,2680,78),
-    (7610,3200,9780,5100,73), (8030,5160,9740,7100,58), (6080,3990,6840,4890,94),
-    (4530,3440,4870,4200,89), (4780,3860,5310,4510,96),
-    (5830,3910,6120,4480,97), (6300,3400,6710,4090,88),
+    (320,2490,2660,6440,78), (1350,6000,5370,9590,70),
+    (2650,160,5300,2190,76), (5360,540,9290,2720,81),
+    (7670,3040,9730,7450,71),
+    # Quarry. The basin itself is open to the sky. Pines follow the
+    # terraces on the west wall, the broken rim and an isolated south spur.
+    (2070,3470,3440,5470,99), (2470,4200,4560,5390,99),
+    (2890,3610,3560,4210,99), (3450,4180,4130,4970,94),
+    # Slopes of the range. Leave gaps down the faces of the buttresses.
+    (6060,3890,7190,5450,96), (3780,3140,4910,4010,93),
+    (4750,3850,5370,4700,96), (3450,4470,6910,6760,91),
+    (5300,4310,6250,4880,96), (6210,3290,6830,4090,93),
+    (5490,2850,6200,3230,83),
 )
 
 
@@ -127,27 +137,202 @@ def fault_blocks(x, z):
         v = (dz - strike*dx) / length
         if abs(u) >= 1 or abs(v) >= 1:
             continue
-        crest = .14*sin(5*u) + .065*sin(17*u + .8)
-        flank = abs(v - crest) * (1.35 if v < crest else .94)
-        ribs = abs(sin(16*u + 3*v + .48*sin(33*u - 5*v)))
-        ribs += .4*abs(sin(37*u - 9*v + cos(28*v)))
-        lobe = 1 - max(abs(u), flank) - .32*min(abs(u), flank)
-        taper = smooth((1-max(abs(u),abs(v)))*4)
-        peak = max(peak, lift * taper * max(0, lobe) * (1.16-.24*ribs))
+        crest = .084*sin(4*u+strike) + .045*sin(11*u + .8)
+        flank = abs(v - crest) * (1.19 if v < crest else .95)
+        # Eroded fault blocks retain broad asymmetric shoulders. High
+        # frequency cuts start beneath the cap and widen into the fan.
+        fold = u + .18*v + .027*sin(v*15+u*7)
+        cracks = abs(sin(fold*13.4 + .44*sin(30*u)))
+        joint = abs(sin(49*u - 9*v + cos(16*v)))
+        boundary = max(abs(u+.09*v), flank) + .24*min(abs(u),flank)
+        bench = smooth((1-boundary)/.85)
+        crown = smooth((.81-boundary-.072*cracks)/.27)
+        skirt = smooth((1-max(abs(u),abs(v)))*4)
+        gullies = smooth((.44-cracks)/.40) * smooth(flank*4)
+        plate = (.78*bench+.22*crown)*(1.05-.12*cracks-.042*joint-.17*gullies-.11*u)
+        peak = max(peak, lift * skirt * plate)
     return peak
 
 
-def rock_scarp(x, z, bank, crown):
-    # Jointed shelves on the exposed front. Keep the four buttresses
-    # dominant in silhouette while breaking the straight fall to the yard.
-    toe = smooth((z-4310)/105) * smooth((4640-z)/155)
-    slip = x + .32*z + 12*sin(z/51) + 4*sin(x/19)
-    split = abs(sin(slip/32 + .6*sin(slip/69)))
-    cuts = abs(sin((x-.27*z)/16.5 + .52*cos(z/19)))
-    ledge = smooth((sin((crown+.24*x-.13*z)/19)+.34)*1.45)
-    flank = .45 + .55*smooth((x-5250)/380)
-    return bank * (toe*(26*ledge - 45*split - 16*cuts)
-                   + flank*(17-14*split-8*cuts))
+def terrace(h, reference, thickness, strength):
+    """Project a weathered slope onto harder beds with a tilted datum."""
+    t = ((h-reference) % thickness) / thickness
+    sill = .18*t + .82*smooth((t-.36)/.27)
+    return h + strength*(sill-t)*thickness
+
+
+def rock_scarp(x, z, grain):
+    """Stepped sedimentary escarpment behind the firing lanes, in dm."""
+    # The long wall is a series of benches set back from the target line.
+    # Its axes are skewed relative to the shooting lanes. The stone cap
+    # continues between ribs, so the four high points are not four cones.
+    strike = x - .24*(z-4460)
+    joint = abs(sin(strike/66 + .53*sin(z/48) + .27*sin(x/31)))
+    split = abs(sin((x+.62*z)/29 + .48*cos(strike/72)))
+    face = 4320 + 29*sin(x/113) + 22*cos(x/57) + 19*sin(strike/41) + grain*9
+    front = z-face
+    footing = smooth((z-4298)/81)
+    width = smooth((x-4780)/543) * smooth((6720-x)/610)
+    reverse = smooth((5150-z)/(415+50*cos(x/145)))
+    cap = 168 + 21*sin(x/131) + 13*cos(x/68) + 7*grain
+    cut = 32*smooth((.44-joint)/.44)+11*(1-split)
+    bank = .17*smooth((front+42)/198)
+    bank += .32*smooth((front-21-cut)/28) + .28*smooth((front-89-.68*cut)/24)
+    bank += .23*smooth((front-173+40*grain-cut)/48)
+    ridge = (cap - .65*cut) * bank * width * reverse
+    # Each spur is bounded by two near-vertical joint families and by
+    # a shallow bedding plane. Their offsets are in dm in a skew frame.
+    # The crests have distinct width, lean and inclination. The fractured
+    # cap is allowed to retreat independently of the two lower shelves.
+    for index, (cx, cz, left, right, drift, lift) in enumerate(RIDGE_SPURS):
+        dz = z-cz
+        reach = cz-4310 if dz < 0 else 218 + right*.8
+        dx = x-cx + drift*dz/reach
+        span = left if dx < 0 else right
+        if abs(dx)>span+110 or abs(dz)>reach:
+            continue
+        along = (.26, -.18, .38, -.35)[index]
+        across = (-.11, .26, -.16, .21)[index]
+        # Three oblique cuts bound the silhouette. Short fractures turn
+        # across the bedding rather than producing a repeated radial crown.
+        v = dz - across*dx
+        u = dx + along*dz
+        top = 170 + lift
+        dent = smooth((.29-joint)/.28)*smooth(abs(x-cx)/43)
+        lip = max(abs(u)-.73*span, -v-(.32+.065*index)*reach,
+                  v-.54*reach, abs(.79*dx-.60*dz)-span*.81)
+        lip += 18*dent + 4*grain + 3*split
+        steep = smooth((20-lip)/24)
+        second = smooth((57-lip-11*grain)/21)
+        bed = smooth((92-lip+14*grain)/47)
+        base = (top-46)*(steep*.32 + second*.32 + bed*.36)
+        # A split cap with a broad face and tilted top, near-vertical
+        # on one side and gradually disintegrating toward the reverse.
+        nib = (1.,-1.,-1.,1.)[index]
+        tip = max(abs(u+5*nib)-.38*span, -.23*reach-v, v-.34*reach,
+                  abs(.72*dx+.39*dz)-36)
+        cap = smooth((9-tip-7*dent-4*grain)/15)
+        block = base + (top-base)*cap*steep
+        # Wind-cut slots expose the next resistant bed on both flanks.
+        cut_x = abs(dx -.41*dz - (.57*right if nib>0 else -.54*left))
+        slot = smooth((21-cut_x)/16)*smooth(abs(dx)/35)
+        top_bias = .11*abs(dx) + .064*abs(dz) + .037*dx*nib
+        broken = (9*split+17*dent+4*grain)*smooth((abs(dx)+abs(dz))/49)
+        block -= min(block, (top_bias + broken + 39*slot) * (.41+.59*second))
+        toe = smooth((span+111-abs(dx))/51) * smooth((reach-abs(dz))/(reach*.33))
+        ridge = max(ridge, block*toe)
+    return ridge*footing
+
+
+# A flooded cut in the western sandstone. The drainage channel and the
+# abandoned haul road meet on the low eastern side. All dimensions in dm.
+LAKE_X, LAKE_Z, LAKE_Y = 3448, 4328, 313
+
+
+def quarry(x, z, ground, material):
+    a, b = x-LAKE_X, z-LAKE_Z
+    edge = smooth((x-2480)/345)*smooth((4080-x)/402)
+    edge *= smooth((z-3490)/392)*smooth((5140-z)/494)
+    edge *= smooth((z-x-130)/215)
+    if edge < 1e-6:
+        return ground, material
+    small = sin(.066*x+.032*z) * cos(.043*z-.007*x)
+    fold = 22*sin(x/66+z/124) + 10*sin(z/48-.027*x) + 6*small
+    chute = 26*sin(z/125-x/180)+14*cos(z/74+x/80) + 7*cos(x/24)
+    # The north face is stepped by extraction. The surviving west side
+    # curves south into a series of shorter outcrops and drainage cuts.
+    north = b - 196 - .00068*a*a + .24*a + fold
+    west = -a - 244 - .00062*b*b - .29*b + chute
+    spur = 137 - hypot(.86*(a+214),1.25*(b+349))+.46*fold
+    bench = max(north, west, spur)
+    relief = 48 + 4*sin(x/125+z/92) + 3*cos(x/52+.004*z) + 1.65*small
+    relief += 22*smooth((bench+118)/171)
+    fissure = smooth((.38-abs(sin((x+.42*z+fold*.39)/54)))/.4)
+    crest = .76+.06*cos(.009*x-.004*z)+.05*sin(.018*z+.012*x)
+    for level, lift, width in ((0,51,23), (93,58,21), (158,64,28), (285,69,39)):
+        run = bench - level + .37*fold*sin(level+1) - 25*fissure
+        relief += lift*smooth(run/width)*crest
+    relief += smooth(bench/62)*(5*small+.32*fold+.22*chute)
+    # One surviving buttress cuts across the excavation. A collapsed
+    # return wall forms the narrow saddle behind it.
+    notch = abs(b+135+.48*a+fold*.54)
+    relief -= 62*smooth((71-notch)/52)*smooth((-a-240)/92)
+    # A joint set breaks the long upper rib into dipping blocks. The
+    # stepped tip also exposes the lower, softer unit below the cap.
+    joint = abs(a + 269 - .72*b + 4*small)
+    joint_cut = smooth((29-joint)/23)*smooth((b+104)/71)
+    finger = min(-a-182+.23*b + 7*small, 87-abs(b+110+.36*a+chute*.31))
+    toe = 33*smooth((finger+3)/18) + 10*smooth((finger-15)/13)
+    crown = 39*smooth((finger-46+13*sin(.051*a-.073*b))/14)
+    if finger > 0:
+        relief = max(relief, 54 + toe + (1.-.86*joint_cut)*crown + 4.7*small)
+        relief -= 17*joint_cut*smooth(finger/34)
+        # Retreat the fractured lip into a bench. Leave a talus apron
+        # across the gully instead of a one-sample horn.
+        tip = smooth(1-hypot((a+245)/47,(b+28)/53))
+        relief -= 38*tip
+        rubble = smooth(1-hypot((a+216)/64,(b-35)/58))
+        relief = max(relief, 62 + 20*rubble)
+    # A second fault steps the cut on the far side of the water.
+    fracture = smooth((152-abs(a-12))/58)*smooth((b-135)/30)*smooth((320-b)/60)
+    if fracture:
+        run = b - 192 + .31*a + 16*sin(.053*a) + 11*small
+        relief += fracture*(22*smooth(run/14) - 13*smooth((run-30)/25)
+                            - 17*smooth(1-abs(a-33-.23*run)/34) + 4*small)
+    tilt = 70-.029*b+.032*a+3.1*small
+    relief = terrace(relief,tilt,48.,.86*smooth((relief-63)/45))
+    # A spoil tip and two fans of pebbles soften the toe of the old quarry.
+    relief += 43*smooth(1-hypot((a-233)/133,(b-161)/168))
+    relief += 16*smooth(1-hypot((a+162)/112,(b+102)/151))
+    if bench > -11 + 12*small or finger > -8 or (fracture and relief > 65):
+        material = 6
+    elif bench < -55:
+        material = 7 if small+.6*sin(.011*x-.018*z) > .27 else 0
+    else:
+        material = 10
+    # Low ground follows the spillway from the bay to a chain of puddles.
+    drain = b + .53*a + 18*sin(a/37)
+    marsh = smooth((88-abs(drain))/65)*smooth(a/128)*smooth((382-a)/110)
+    relief += (44+small-relief)*marsh
+    # The notches in the rim produce small bays. Maintain a dry lip, even
+    # after integer bilinear resampling, to keep water in a closed basin.
+    u = a + 12*sin(b/42)+.21*b
+    r = hypot(u/129, b/83) + .073*sin(a/26+b/17) + .052*cos(.08*a-.04*b)
+    # Two spits with a quiet backwater between them, gravel islands and
+    # a rough-edged outflow. Keep the deeper pocket well inside the shelf.
+    r += .62*smooth(1-hypot((a-52+.41*b)/48,(b+63)/61))
+    r += .53*smooth(1-hypot((a+59+.29*b)/43,(b-70)/50))
+    r += .33*smooth(1-hypot((a+118)/56,(b+37)/38))
+    r -= .33*smooth(1-hypot((a-77)/54,(b-54)/34))
+    r -= .23*smooth(1-hypot((a+69)/43,(b+62)/37))
+    r += .072*sin(.14*b+.051*a)*cos(.15*a-.039*b)
+    if r < 1.79:
+        shelf = LAKE_Y-GROUND + (r-.98)*8.4
+        bed = max(-9., min(-1., -9.6+10.4*r+.54*small))
+        shore = LAKE_Y-GROUND+bed if r<.98 else shelf
+        relief = shore + (relief-shore)*smooth((r-1.11)/.68)
+        if r < 1.27+.11*small:
+            material = 10
+    return ground + (relief-ground)*edge, material
+
+
+def spillway(x, z, h, mat):
+    """A shallow oxbow and two rain pools on the low side of the lake."""
+    a, b = x-3664, z-4224
+    if abs(a)>92 or not -132<=b<=76:
+        return h, mat
+    edge = 2.7*sin(x/9+z/19)-2.5*cos(z/14-x/29)
+    r = hypot((a+.61*b+.006*b*b+edge)/29,b/40)
+    r = min(r, hypot((a-29+.35*b)/19,(b+2)/26)+.25)
+    r += .47*smooth(1-hypot((a-15)/16,(b-18)/20))
+    for cx, cz, width, length in ((3720,4160,23,19),(3688,4118,25,19)):
+        r = min(r,hypot((x-cx-.67*(z-cz)+edge)/width, (z-cz)/length))
+    if r<1.78:
+        clay = LAKE_Y-1 + max(-2, (r-.98)*3.9)
+        h = round(clay + (h-clay)*smooth((r-1.10)/.68))
+        if r < 1.22:
+            mat = 10
+    return h,mat
 
 
 def sample(x, z):
@@ -170,30 +355,22 @@ def sample(x, z):
     # Range fan. A scalloped rock face behind an earthen catch bank,
     # with four tapered berms isolating the three different target distances.
     if 4800 < x < 6730 and 3380 < z < 5160:
-        crest = 4560 + 46*sin(x/108) + 22*sin(x/51)
-        bank = smooth((z-4290)/(crest-4290)) * smooth((5140-z)/(5140-crest))
-        bank *= smooth((x-4860)/490) * smooth((6720-x)/720)
-        crown = bank * (209 + 29*grain + 52*sin(x/170) + 32*sin(x/93))
-        crown += rock_scarp(x, z, bank, crown)
-        # A long, slanting talus fan faces the bays. The shorter reverse
-        # slope rejoins the existing skyline just behind each broken rib.
-        for cx, cz, left, right, drift, lift in RIDGE_SPURS:
-            t = (cz-z) / (cz-4344 if z < cz else 96)
-            if -1 < t < 1:
-                dx = x - cx - drift*t
-                flank = abs(dx) / (left if dx < 0 else right)
-                crown += (lift+13) * (1-abs(t)) * max(0, 1-flank)
+        crown = rock_scarp(x, z, grain)
         debris = 0.
         for cx, cz, drift, width, depth in GULLIES:
             t = (cz-z) / (cz-4290)
             if 0 < t < 1:
                 dx = x - cx - drift*t - 9*sin(7*t)
-                channel = smooth(1-abs(dx)/(width*(.62 + .64*t)))
-                crown -= depth * channel * smooth(t/.32) * smooth((1-t)/.55)
+                channel = smooth(1-abs(dx)/(width*(.37 + .88*t)))
+                crown -= 1.52 * depth * channel * smooth(t/.24) * smooth((1-t)/.48)
                 # The apron spreads beyond the cut, biased to its outside bank.
-                fan = smooth(1-abs(dx-.32*drift)/(width*1.74))
-                debris += .49 * depth * fan * smooth((t-.42)/.4) * smooth((1-t)/.22)
-        crown += debris
+                fan = smooth(1-abs(dx-.31*drift)/(width*(.31+1.57*t)))
+                debris += .72 * depth * fan * smooth((t-.29)/.42) * smooth((1-t)/.27)
+        beds = 89 - .025*(x-5490) - .046*(z-4370) + 4*grain
+        tip = max(smooth(1-hypot(x-cx,z-cz)/84) for cx,cz,*_ in RIDGE_SPURS)
+        crown = terrace(crown,beds,51,.90*smooth((crown-16)/65)*(1-tip)) + debris
+        # A low tongue of sediment under the lone willow at the mouth.
+        crown += 5*smooth(1.-hypot((x-5656)/73,(z-4328)/29))
         if crown > 0:
             rise = max(rise, crown)
             if crown > 89 + 43*grain + .9*debris:
@@ -245,6 +422,31 @@ def sample(x, z):
             # surrounding bank reach into dry corners of the bed stencil.
             if bed <= 1 or (dx > 0 and bed == 3):
                 mat = 6 if bed <= -17 else 10
+    if 2480 < x < 4080 and 3490 < z < 5140:
+        rise, mat = quarry(x, z, rise, mat)
+    # Sandstone exposed in the road cut across from the quarry. The
+    # saddle routes runoff between two sills, leaving flanking fans.
+    if 3660<x<4680 and 2930<z<4180 and rise>14:
+        erode = 0.
+        for cx, cz, width, length, angle in (
+            (3876,3338,88,174,.6), (4238,3496,127,245,-.71),
+            (4379,3680,88,237,-.36), (4058,3075,150,123,.37)
+        ):
+            dx, dz = x-cx, z-cz
+            side = dx*cos(angle)+dz*sin(angle)
+            run = dz*cos(angle)-dx*sin(angle)
+            cut = abs(side+12*sin(run/38)+6*grain)
+            fall = smooth(1-abs(run/length))
+            nick = smooth((29-abs(side+15+.51*run))/18)
+            erode += fall*(18*smooth((width-cut)/62)
+                           + 19*smooth((width*.52-cut)/21)
+                           - 23*nick + 3.7*grain)
+        approach = smooth((x-3660)/95)*smooth((4680-x)/103)
+        approach *= smooth((z-2930)/104)*smooth((4180-z)/95)
+        approach *= smooth((rise-14)/41)*smooth((x-z-178)/127)
+        rise += erode*approach
+        if erode*approach>16 and rise>53:
+            mat = 6
     return GROUND + round(rise), mat
 
 
@@ -261,17 +463,123 @@ def road_distances(road, margin):
                 yield i, j, hypot(a-t*dx, b-t*dz) - width/2
 
 
-def heightfield():
+def erosion_for(packed):
+    """Read the fixed V6 residual and its support masks without NumPy."""
+    raw = zlib.decompress(EROSION.read_bytes())
+    count = (SIDE//CELL)**2
+    if len(raw) != 32+3*count or raw[:32] != sha256(packed).digest():
+        raise ValueError("Surface changed. Rebuild with scripts/range_survey.py --erode")
+    return memoryview(raw)[32:32+count].cast("b"), raw[32+count:]
+
+
+def hinterland(x, z, value, uplift, spur):
+    """Keep authored approaches open, let the measured ridges form the skyline."""
+    h, m = value
+    village = max(abs(x-5600)-875, abs(z-3700)-690)
+    firing = max(abs(x-5620)-835, abs(z-4400)-371)
+    pit = max(abs(x-LAKE_X)-453, abs(z-LAKE_Z)-426)
+    preserve = min(village, firing, pit)
+    home = min(max(x,z),max(SIDE-x,SIDE-z))
+    west = hypot(x-3380,z-5540)
+    # Let the measured spurs advance over the talus while the gullies
+    # reach further back into the massif. The play area remains intact.
+    spread = .99-.00135*spur+.105*sin(x/277+z/374)
+    w = smooth((home-2570)/(940*spread))*smooth((abs(x-z)-285)/(1020*spread))
+    w *= smooth((preserve-10)/(552*spread))*smooth((west-685)/(533*spread))
+    if not w:
+        return value
+    # Keep a share of the designed hills. The high ridges shed weathered
+    # rock down the slope. Vegetation suitability is computed separately.
+    h += round((GROUND+uplift-h)*.92*w)
+    # Fluted headlands beyond the range. Follow the debris channels
+    # only above the approaches, keeping the central tank route open.
+    if 3230<x<6810 and 4660<z<6960 and h>GROUND+48:
+        cover = smooth((x-3230)/705)*smooth((6810-x)/602)
+        cover *= smooth((z-4660)/468)*smooth((6960-z)/590)
+        cover *= smooth((h-GROUND-48)/94)*smooth((west-642)/244)
+        fissure = abs(sin(x/51+z/129+.83*cos(z/71+x/117)))
+        strata = 8*sin(x/74+z/105)+.068*(x-4710)-.044*(z-5600)
+        split = smooth((.37-fissure)/.37)
+        y = min(h-GROUND, 277+.23*max(0,h-GROUND-277))
+        y += 0.41*spur-29*split+9*sin(z/47-x/39)
+        h += round(cover*(terrace(y,strata,68,.93)-(h-GROUND)))
+    if h>GROUND+234 and w>.4:
+        m = 6
+    return h,m
+
+
+def weather_faces(grid):
+    """Erode isolated needles and over-steepened breaks along the outer cuts.
+
+    The DEM and the approach grade can both rise in one sample. Restrict
+    the resulting rise to 6:1 across each diagonal and 4:1 along an axis.
+    This only retreats exposed rock. A road, shelf or pond is never filled.
+    """
+    n = len(grid)
+    steps = ((-1,0,64),(1,0,64),(0,-1,64),(0,1,64),
+             (-1,-1,96),(1,-1,96),(-1,1,96),(1,1,96))
+    # Work outwards from the few unstable points after the initial pass.
+    active = ((i,j) for j in range(1,n-1) for i in range(1,n-1))
+    for _ in range(12):
+        cuts = {}
+        for i,j in active:
+            h, mat = grid[j][i]
+            if h <= GROUND+69 or (293 < i < 422 and 206 < j < 309):
+                continue
+            ceiling = min(grid[j+v][i+u][0]+d for u,v,d in steps)
+            if h>ceiling:
+                cuts[i,j] = max(GROUND+69,ceiling), mat
+        if not cuts:
+            break
+        for (i,j), value in cuts.items():
+            grid[j][i] = value
+        active = {(i+u,j+v) for i,j in cuts for u,v,_ in steps
+                  if 0<i+u<n-1 and 0<j+v<n-1}
+
+
+def heightfield(apply_erosion=True):
     axis = range(CELL // 2, SIDE, CELL)
-    grid = [[sample(x, z) for x in axis] for z in axis]
-    # Blend the acceleration loop into the hills outside the engine's
-    # short road grade. Sample only the neighbourhood of each segment.
+    topo = zlib.decompress(MASSIF.read_bytes())
+    count = len(axis)**2
+    if len(topo) != 3*count:
+        raise ValueError("Rebuild range-massif.bin with range_massif.py")
+    ridges = memoryview(topo)[2*count:].cast("b")
+    values = iter((hi<<8)+lo for hi,lo in zip(topo[:2*count:2],topo[1:2*count:2]))
+    grid = [[hinterland(x,z,sample(x,z),next(values),ridges[i+j*len(axis)])
+             for i,x in enumerate(axis)] for j,z in enumerate(axis)]
+    # Only the closest segment cuts the hills. Applying every segment at
+    # a bend used to erase entire spurs and left parallel retaining walls.
+    cuts = {}
     for road in ROADS[1:3]:
-        for i, j, d in road_distances(road, 400):
-            if d < 340:
-                h, m = grid[j][i]
-                h = GROUND + round((h-GROUND)*smooth((d-34)/306))
-                grid[j][i] = h, 10 if d < 28+6*sin(i+j) else (0 if d < 150 else m)
+        for i,j,d in road_distances(road, 1472):
+            cuts[i,j] = min(d, cuts.get((i,j), 1472))
+    for (i,j), d in cuts.items():
+        h, m = grid[j][i]
+        x, z = axis[i], axis[j]
+        rise = h-GROUND
+        # The range and the engineered quarry have their own faces.
+        # Maintain the 8 m shoulders and the existing grade near those.
+        bluff = smooth((rise-72)/146)
+        bluff *= smooth((hypot(x-LAKE_X,z-LAKE_Z)-744)/278)
+        # The two western routes share a narrow, traversable saddle.
+        bluff *= smooth((hypot(x-3380,z-5540)-665)/336)
+        bluff *= smooth((max(abs(x-5600)-875,abs(z-3880)-832)-10)/384)
+        fold = ridges[i+j*len(axis)]
+        tilt = sin(x/183+z/427) + .47*cos(z/95-x/289)
+        span = 306 + bluff * (.97*rise+82*tilt-1.6*fold)
+        t = (d-34)/max(266,span)
+        if t>=1:
+            continue
+        shoulder = smooth(t)
+        lens = smooth(t*5)*smooth((1-t)*4)*bluff
+        # Two hard beds separated by a slumped slope, then talus. The
+        # signed DEM residual opens gullies with lateral tributaries.
+        ledges = .22*smooth((t-.12)/.12)+.37*smooth((t-.33)/.24)+.41*smooth((t-.64)/.30)
+        shoulder += (ledges-shoulder)*bluff*.49
+        uplift = max(0.,rise*shoulder + lens*(.33*fold + 8.5*tilt))
+        uplift = terrace(uplift, .043*x-.051*z+5*tilt, 76, lens*.69)
+        h = GROUND + round(uplift)
+        grid[j][i] = h, 10 if d < 28+6*sin(i+j) else (0 if d < 150 or h < 345 else m)
 
     # The western spur crosses a ridge almost 30 m above the road. Give
     # it a broad, varying valley beyond the engine's 8 m grading shoulder.
@@ -283,9 +591,28 @@ def heightfield():
         span = 620 + 80*sin(axis[i]/243) + 60*cos(axis[j]/319)
         if d < 80 + span:
             h, m = grid[j][i]
-            h = GROUND + round((h-GROUND)*smooth((d-80)/span))
-            grid[j][i] = h, 0 if m == 6 and h < GROUND+180 else m
-    return "".join(f"{h << 4 | m:04x}" for row in grid for h, m in row)
+            bank = hypot((axis[i]-LAKE_X)/184, (axis[j]-LAKE_Z)/140)
+            protection = 1-smooth((bank-1.10)/.75)
+            h = GROUND + round((h-GROUND)*max(protection,smooth((d-80)/span)))
+            # Only the graded alluvium buries bedrock. The quarry rim
+            # used to lose its mineral layer far above the road grade.
+            silt = d < 145 or h <= GROUND+52
+            grid[j][i] = h, 0 if m == 6 and silt else m
+    weather_faces(grid)
+    # Cut the apron after road grading. There is a dry perimeter, including
+    # the bilinear footprint, separating each pool from the haul road.
+    for i,x in enumerate(axis):
+        if abs(x-3664) <= 92:
+            for j,z in enumerate(axis):
+                if 4092<=z<=4300:
+                    grid[j][i] = spillway(x,z,*grid[j][i])
+    packed = "".join(f"{h << 4 | m:04x}" for row in grid for h, m in row)
+    if not apply_erosion:
+        return packed
+    residual, _ = erosion_for(bytes.fromhex(packed))
+    return "".join(f"{(h+dh)<<4|m:04x}"
+                   for row, offset in zip(grid, range(0, len(residual), len(axis)), strict=True)
+                   for (h,m), dh in zip(row, residual[offset:offset+len(row)], strict=True))
 
 
 # Mature trees in small groups along the drainage course, at the ends of
@@ -301,9 +628,9 @@ GROVES = (
     (5180,4122,58), (5240,4182,68), (5286,4254,49), (5336,4282,61),
     (5478,4258,53), (5522,4294,60), (5606,4298,51), (5654,4324,68),
     (5806,4292,64), (5852,4236,68), (5920,4184,55), (5976,4226,58),
-    (5902,4094,67), (5905,4026,58), (5926,3970,52), (5994,3964,66),
-    (6068,4036,60), (6120,4076,57), (6216,4052,67), (6318,3998,57),
-    (6344,3890,58), (6380,3830,68), (6366,3768,63), (6336,3606,52),
+    (3308,4356,49), (3290,4407,63), (3546,4435,51), (3490,4456,65),
+    (3276,4246,47), (3200,4262,55), (3312,4094,55), (3366,4068,50),
+    (3408,4116,59), (3664,4276,54), (3618,4248,63), (3244,4426,52),
     (6304,3530,68), (6252,3502,56), (6200,3452,49), (6188,3382,61),
     (6130,3350,53), (6018,3412,49), (5978,3464,64), (5932,3420,52),
     (5892,3354,55), (5818,3400,50), (5754,3366,59), (5660,3352,54),
@@ -311,7 +638,7 @@ GROVES = (
 )
 
 
-def tree_root(field, x, z):
+def surface_y(field, x, z):
     # Sample the final field, including road grading. The raw sample()
     # can be one or more voxels higher on the sloping road shoulder.
     u, du = divmod(x - CELL//2, CELL)
@@ -320,7 +647,34 @@ def tree_root(field, x, z):
         i = 4*(j*(SIDE//CELL)+u)
         a,b = int(field[i:i+4],16)>>4, int(field[i+4:i+8],16)>>4
         return a*(CELL-du)+b*du
-    return (row(v)*(CELL-dv)+row(v+1)*dv+CELL*CELL//2)//(CELL*CELL) - GROUND
+    return (row(v)*(CELL-dv)+row(v+1)*dv+CELL*CELL//2)//(CELL*CELL)
+
+
+POND_BOX = (POND_X-44, POND_Z-55, POND_X+44, POND_Z+55)
+LAKE_BOX = (3308, 4236, 3592, 4424)
+BASINS = (
+    (POND_BOX, GROUND+WATERLINE, (2,4,7,10,14,18,21,24,27)),
+    (LAKE_BOX, LAKE_Y, tuple(range(1,10))),
+    ((3632,4192,3708,4253), LAKE_Y-1, (1,2)),
+    ((3701,4144,3745,4177), LAKE_Y-1, (1,2)),
+    ((3664,4102,3708,4129), LAKE_Y-1, (1,2)),
+)
+
+
+def water_boxes(field, basin):
+    """Keep dry corners out of the seed budget as the basin narrows."""
+    (x,z,u,w), level, cuts = basin
+    wet = [(a,b,level-surface_y(field,a,b)) for a in range(x,u) for b in range(z,w)]
+    start = 0
+    for end in cuts:
+        # The dry perimeter belongs to the terrain, even on the first
+        # layer. Budget only the smallest box containing each wet set.
+        wet = [(a,b,d) for a,b,d in wet if d > start]
+        xs, zs, _ = zip(*wet)
+        x,z,u,w = min(xs),min(zs),max(xs)+1,max(zs)+1
+        yield x,level-end,z,u,level-start,w,11
+        start = end
+    assert max(d for _,_,d in wet) == start
 
 
 def structures(field):
@@ -381,11 +735,10 @@ def structures(field):
         add("wall_plain", 2, x,0,z, x+72,25,z+10)
         add("rail", 3, x,25,z, x+72,28,z+10)
 
-    # Solid terrain clips the fill at seed time. The loader budgets the
-    # entire bounding box (88 x 110 x 27), including its dry corners.
-    add("", 11, POND_X-44,WATERLINE-27,POND_Z-55, POND_X+44,WATERLINE,POND_Z+55)
+    for basin in BASINS:
+        blocks.extend(list(box) for box in water_boxes(field, basin))
     for x, z, h in GROVES:
-        foot = tree_root(field, x, z)
+        foot = surface_y(field, x, z) - GROUND
         stem = foot + h*4//10
         radius = h*27//100
         add("pine", 5, x-2,foot,z-2, x+2,stem,z+2)
@@ -405,6 +758,67 @@ def solo_scene(battle):
     return prefix + b"    battle: false,\n    units: [],\n)\n"
 
 
+def frontline_scene(battle):
+    """Keep the entire playable scene, advancing two mixed squads for visual QA."""
+    header, marker, roster = battle.partition(b"    units: [")
+    if not marker:
+        raise ValueError("Missing range roster")
+    # Stock T1 to T4 bodies on the same road, within engagement range.
+    # A revision to the opening formation must be reviewed before reusing it.
+    kinds = ("EclipseT1", "AegisVortexT1", "BehemothT3", "NimbusT4")
+    for team, starts, targets in (
+        ("true", ((1500,1900), (1600,1900), (1700,1900), (1800,2100)),
+         ((3610,3580), (3640,3480), (3500,3500), (3380,3380))),
+        ("false", ((8500,8100), (8400,8100), (8300,8100), (8200,7900)),
+         ((3890,3905), (4050,3880), (4010,4010), (4120,4120))),
+    ):
+        for src, dst, kind, old in zip(starts, targets, kinds, ("Tank",)*3 + ("Strider",), strict=True):
+            def unit(name, pos):
+                x, z = pos
+                return f"(kind: {name}, allied: {team}, at: ({x},{GROUND},{z}))".encode()
+            seed = unit(old, src)
+            if roster.count(seed) != 1:
+                raise ValueError(f"Expected a unique opening unit {old} at {src}")
+            roster = roster.replace(seed, unit(kind, dst))
+    return header + marker + roster
+
+
+def woodland(field, rect):
+    """Bias the world's real 2.8 m tree lattice towards pockets of soil.
+
+    The same optional map field feeds the authoritative tree predicate and
+    the far renderer. No visual-only trees are introduced by this mask.
+    """
+    x, z, end_x, end_z, _ = rect
+    data = []
+    for cz in range(z//28, (end_z+27)//28):
+        for cx in range(x//28, (end_x+27)//28):
+            seed = (cx*73856093 ^ cz*19349663) & 0xffffffff
+            u, v = cx*28+8+seed%11, cz*28+8+(seed>>7)%11
+            dx = surface_y(field, u+10, v)-surface_y(field, u-10, v)
+            dz = surface_y(field, u, v+10)-surface_y(field, u, v-10)
+            grade = hypot(dx, dz)/20
+            soil = 1-smooth((grade-.30)/.54)
+            # Patches of pine, clearings on the crests and short bands
+            # of growth along the contour. Break up both ellipse axes.
+            k = .50 + .21*sin(u/97+v/71) + .21*cos(v/87-u/44)
+            k += .20*sin(v/56+.54*cos(u/35)) + .11*cos(u/23+v/42)
+            bowl = sum(surface_y(field,u+a,v+b) for a,b in
+                       ((41,0),(-41,0),(0,41),(0,-41)))*.25 - surface_y(field,u,v)
+            # Keep full patches of canopy together. Thin only at the rim
+            # with a broken outer margin, as well as over exposed ridges.
+            radial = hypot((2*u-x-end_x)/(end_x-x),(2*v-z-end_z)/(end_z-z))
+            clump = .11*cos(u/114-v/156)+.12*sin(u/173+v/87)
+            canopy = smooth((k+.007*bowl+clump-.20)/.33)
+            canopy *= smooth((1.0-radial+clump*.34)/.29)
+            if z>=4400 and v>5160:
+                canopy *= .18+.82*smooth((surface_y(field,u,v)-GROUND-38)/61)
+            if (3220<u<3770 and 4070<v<4520 and surface_y(field,u,v) <= LAKE_Y+1):
+                soil = 0.
+            data.append(format(round(15*soil*canopy),'x'))
+    return "".join(data)
+
+
 def scenes():
     # Share the proven 26-unit opening and production balance at the same
     # datum. The distributed RON remains self-contained.
@@ -421,8 +835,9 @@ def scenes():
     rocks = [f"        (min: ({POND_X+dx-rx},{GROUND+WATERLINE},{POND_Z+dz-rz}), "
              f"max: ({POND_X+dx+rx},{GROUND+h},{POND_Z+dz+rz})),"
              for dx,dz,rx,rz,h in SHORE_ROCKS]
-    woods = [f"        (min: ({x},{z}), max: ({u},{w}), density: {d}, fade_at_edge: true),"
-             for x,z,u,w,d in WOODS]
+    woods = [f'        (min: ({x},{z}), max: ({u},{w}), density: {d}, fade_at_edge: false, '
+             f'tree_height: Some({(29,64) if z>2800 and 2100<x<7000 else (22,48)}), '
+             f'habitat: "{woodland(field,(x,z,u,w,d))}"),' for x,z,u,w,d in WOODS]
     n = SIDE // CELL
     lines = "\n".join
     common = f"""// Полигон v2 · 1 км² · 100 мм. Generated by scripts/proving_ground.py.
@@ -447,6 +862,7 @@ def scenes():
         (name: "Ангары хранения", min: (5850,3390), max: (6360,4020), spawn: (5984,290,3510), target: (5984,321,3748), level: Some(272)),
         (name: "Южная база", min: (550,550), max: (2370,2300), spawn: (1200,272,1500), target: (2120,272,2140), level: Some(272)),
         (name: "Северная база", min: (7630,7700), max: (9450,9450), spawn: (8800,272,8500), target: (7880,272,7860), level: Some(272)),
+        (name: "Затопленный карьер", min: (3300,4170), max: (3560,4460), spawn: (3460,346,4216), target: (3370,314,4412)),
     ],
     roads: [
 {lines(roads)}
@@ -480,34 +896,40 @@ def external_kit(folder):
     (folder / "solo.ron").write_bytes(solo_scene((folder / "scene.ron").read_bytes()))
 
 
-def publish(path, raw):
-    """Replace a complete artifact atomically, inheriting its parent's ACL."""
-    pending = path.with_name(f".{path.name}.{uuid4().hex}")
-    try:
-        pending.write_bytes(raw)
-        pending.replace(path)
-    finally:
-        pending.unlink(missing_ok=True)
-
-
 def build(verify=False):
     scene, solo, spec = scenes()
     parts = kit.compile_kit(spec, scene, 1)
     if parts["mesh.bin"] != (HOME / "mesh.bin").read_bytes():
         raise ValueError("Generated WKM3 library differs from the published kit")
-    publish(MAP, scene)
-    publish(RECIPE, (json.dumps(spec, indent=2) + "\n").encode())
-    kit.build(RECIPE, OUTPUT, 1, verify)
+    recipe = (json.dumps(spec, indent=2) + "\n").encode()
+    if verify:
+        # A check must detect a stale publication before writing anything.
+        # A fresh checkout may lack out/. Validate a disposable kit as well.
+        for path, expected in ((MAP, scene), (RECIPE, recipe), (BINDINGS, parts["owners.bin"])):
+            if expected != path.read_bytes():
+                raise ValueError(f"{path}: stale publication. Rebuild with scripts/proving_ground.py")
+        target = Path(os.environ.get("CARGO_TARGET_DIR", kit.ROOT / "target")).resolve()
+        checker = target / "sim-test" / ("asset-studio-check.exe" if os.name == "nt" else "asset-studio-check")
+        with TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            kit.build(RECIPE, stage, 1, True)
+            if (stage / "owners.bin").read_bytes() != parts["owners.bin"]:
+                raise ValueError("External kit and map owners differ")
+            (stage / "solo.ron").write_bytes(solo)
+            (stage / "frontline.ron").write_bytes(frontline_scene(scene))
+            for path in (MAP, stage / "solo.ron", stage / "frontline.ron"):
+                subprocess.run([checker, path], cwd=kit.ROOT, check=True, timeout=300,
+                               env=dict(os.environ, RAYON_NUM_THREADS="2"))
+        return
+    kit.publish(MAP, scene)
+    kit.publish(RECIPE, recipe)
+    kit.build(RECIPE, OUTPUT, 1, False)
     kit.verify(OUTPUT)
     if (OUTPUT / "owners.bin").read_bytes() != parts["owners.bin"]:
         raise ValueError("External kit and map owners differ")
-    publish(BINDINGS, parts["owners.bin"])
-    publish(OUTPUT / "solo.ron", solo)
-    if verify:
-        checker = kit.ROOT / "target/sim-test/asset-studio-check.exe"
-        for path in (MAP, OUTPUT / "solo.ron"):
-            subprocess.run([checker, path], cwd=kit.ROOT, check=True, timeout=300,
-                           env=dict(os.environ, RAYON_NUM_THREADS="2"))
+    kit.publish(BINDINGS, parts["owners.bin"])
+    kit.publish(OUTPUT / "solo.ron", solo)
+    kit.publish(OUTPUT / "frontline.ron", frontline_scene(scene))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RTS Vox · Поля ландшафта</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10181c;color:#eef3ec;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1450px,96%);margin:1rem auto}header,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+small,a,#info,.value{color:#a7c7c7}h1{font-size:clamp(20px,2.4vw,36px);margin:0;font-weight:600}
+section{display:grid;grid-template-columns:minmax(230px,24%) 1fr;gap:24px;margin-top:1.5em}
+nav{display:grid;gap:4px;align-content:start}button{background:#1b292e;color:inherit;font:inherit;text-align:left;border:1px solid #28373b;padding:5px 12px;border-radius:4px;cursor:pointer}
+button[aria-pressed=true]{background:#e2c482;color:#172125}
+figure{margin:0;min-width:0}img{background:#19262d;object-fit:contain;display:block;max-height:76vh;width:auto;max-width:100%;margin:12px auto;image-rendering:pixelated}
+figcaption{display:grid;gap:.45em}.scale{height:6px;border-radius:4px;background:linear-gradient(to right,#101d2a,#1d5b72,#80b293,#ffe299)}#value{font-variant-numeric:tabular-nums}p{margin:.4em 0}
+@media(min-width:781px){nav{max-height:calc(100vh - 136px);overflow-y:auto;padding-right:6px;scrollbar-color:#45666f #19262d}figure{position:sticky;align-self:start;top:8px}img{max-height:max(260px,calc(100vh - 264px))}}
+@media(max-width:780px){section{display:flex;flex-direction:column-reverse}nav{grid-template-columns:repeat(2,minmax(0,1fr))}button{padding:4px 8px}img{max-height:52vh}}
+#stage{position:relative;width:fit-content;max-width:100%;margin:12px auto;line-height:0;isolation:isolate}
+#stage img{margin:0}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair;image-rendering:pixelated}
+#brush{position:absolute;border-radius:50%;border:1px solid white;box-shadow:0 0 0 1px #1119;pointer-events:none;transform:translate(-50%,-50%)}
+#tools{margin:.5rem 0;background:#172329;padding:10px;border-radius:6px;border:1px solid #2b3c43}
+.row[hidden],#tools[hidden]{display:none}
+#tools .row{justify-content:flex-start;font-size:13px;gap:8px 14px}
+#tools label{display:flex;align-items:center;gap:7px}output{color:#e2c482;font-variant-numeric:tabular-nums}
+input{accent-color:#e2c482;max-width:100%}input[type=range]{width:90px}
+button:disabled{opacity:.5;cursor:default}#tools p{font-size:13px;color:#a7c7c7}
+#tools a{color:#ebc98e}#tools :focus-visible{outline:2px solid #e2c482}
+#tools #save{display:inline-flex;align-items:center;gap:8px;background:#e2c482;color:#172125;padding:4px 10px;border-radius:4px;text-decoration:none}
+#save:not([href]){opacity:.55}#save img{width:26px;height:24px;object-fit:contain;margin:0;background:#334048}#paint{opacity:.85}#coords{font-variant-numeric:tabular-nums}
+</style>
+<main><header><div><small>RTS VOX &nbsp; / &nbsp; ЛАНДШАФТ</small><h1 id="title"></h1></div>
+<div><div id="info"></div><a href="manifest.json">Состав слоёв и контрольные суммы</a></div></header>
+<section><nav aria-label="Слой"></nav>
+<figure><div class="row"><strong id="name"></strong><span id="value"></span></div>
+<div id="tools" hidden>
+<div class="row"><label><input id="edit" type="checkbox">Кисть</label>
+<label><input id="relief" type="checkbox">Фон рельефа</label>
+<label><input id="erase" type="checkbox">Ластик</label>
+<button id="undo" disabled>Отменить</button>
+<button id="open">Загрузить PNG</button><input id="file" type="file" hidden accept="image/png">
+<a id="save"><img alt="" id="swatch" title="PNG маски" hidden><span id="filename">Скачать маску</span></a></div>
+<div class="row">
+<label>Радиус <input id="radius" type="range" min="1" max="40" value="6"><output id="metres"></output></label>
+<label>Значение <input id="level" type="range" min="0" max="255" value="255"><output id="amount"></output></label>
+<label>Плавность <input id="falloff" type="range" min="0" max="100" value="55"><output id="soft"></output></label></div>
+<p id="message" aria-live="polite"></p>
+</div>
+<div id="stage"><img id="map" alt=""><canvas hidden id="paint" aria-label="Художественная маска"></canvas><div id="brush" hidden></div></div>
+<div class="row"><small id="coords">Наведите на карту для координат</small><small id="status"></small></div>
+<figcaption><div class="scale"></div><div class="row"><span id="min"></span><span id="mean"></span><span id="max"></span></div>
+<small>Цветовая шкала охватывает диапазон выбранного слоя. Ось X направлена вправо, Z вниз. Столбцы и строки отсчитываются от начала координат карты. Выберите слой слева или клавишами ↑ и ↓.</small></figcaption>
+</figure></section></main>
+<script>
+const data=/*DATA*/;
+const names={height_dm:'Рельеф',water_dm:'Зеркало воды',surface_id:'Материал поверхности',normal_x:'Нормаль X',normal_z:'Нормаль Z',verge:'Обочина',road_axis:'Ось дороги',drainage:'Водосбор',cavity:'Углубления',grass:'Дёрн',bedrock:'Порода',moisture:'Влажность',sky:'Открытость неба',golden:'Прямой свет · день',dusk:'Прямой свет · сумерки',shore:'Влажный грунт у воды',wash:'Русло',forest_litter:'Лесной опад',scree:'Осыпь',water_margin:'Близость к воде',leeward:'Защищённость от ветра',traffic:'Проезды техники',embankment:'Насыпь',apron:'Площадка',oxidation:'Оксиды железа',
+    extinction_r:'Вода · ослабление красного',extinction_g:'Вода · ослабление зелёного',extinction_b:'Вода · ослабление синего',mineral:'Вода · взвесь',
+    through:'Проезд прямо',turn_left:'Левый поворот',turn_right:'Правый поворот',junction:'Развилка'};
+const el=id=>document.getElementById(id),keys=Object.keys(data.fields),nav=document.querySelector('nav'),map=el('map');
+el('title').textContent=data.scene;
+el('info').textContent=data.size_dm.map(d=>d/10).join(' × ')+' м · шаг '+(data.step_dm/10).toLocaleString('ru')+' м';
+// The photograph and heat map stay separate from the transparent author layer.
+// No pixel reads from file:// assets, so export also works completely offline.
+const width=data.size_dm[0]/data.step_dm,height=data.size_dm[1]/data.step_dm;
+const canvas=el('paint'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+canvas.width=width;canvas.height=height;
+const edits=new Map(),history=[],brush=el('brush');
+let field,stroke=null;
+function active(){return data.editable.includes(field)}
+function image(){return ctx.getImageData(0,0,width,height)}
+function state(){
+    const m=edits.get(field);
+    const save=el('save');
+    save.download=field+'.png';el('filename').textContent='Скачать '+save.download;
+    el('swatch').hidden=!m;
+    if(m){save.href=canvas.toDataURL('image/png');el('swatch').src=save.href;}
+    else{save.removeAttribute('href');el('swatch').removeAttribute('src');}
+    el('undo').disabled=!history.some(h=>h.field===field);
+    const dirty=[...edits].filter(([_,v])=>v.dirty).map(([k])=>names[k]);
+    el('status').textContent=dirty.length?'Без экспорта · '+dirty.join(', '):'';
+    el('message').textContent='Белый задаёт максимум, чёрный минимум. Ластик возвращает расчётное значение. Сохраните PNG нужных слоёв в одной папке для --paint.';
+}
+function background(){
+    const editing=active()&&el('edit').checked;
+    map.src=(active()&&el('relief').checked?'height_dm':field)+'.png';
+    canvas.hidden=!active()||(!editing&&!edits.has(field));
+    canvas.style.pointerEvents=editing?'auto':'none';brush.hidden=true;
+}
+function selectField(k){
+    finish();
+    field=k;
+    el('tools').hidden=!active();
+    ctx.clearRect(0,0,width,height);
+    if(edits.has(k))ctx.putImageData(edits.get(k).pixels,0,0);
+    background();state();
+}
+function updateSliders(){
+    el('metres').textContent=(el('radius').value*data.step_dm/10).toLocaleString('ru')+' м';
+    el('amount').textContent=el('level').value;
+    el('soft').textContent=el('falloff').value+'%';
+    brush.style.width=(200*el('radius').value/width)+'%';
+    brush.style.height=(200*el('radius').value/height)+'%';
+}
+function coordinates(e){
+    const box=el('stage').getBoundingClientRect();
+    const x=(e.clientX-box.left)*width/box.width,z=(e.clientY-box.top)*height/box.height;
+    return [Math.max(0,Math.min(width-.001,x)),Math.max(0,Math.min(height-.001,z))];
+}
+function mark(pos){
+    const [x,z]=pos,r=+el('radius').value,level=+el('level').value;
+    const g=ctx.createRadialGradient(x,z,0,x,z,r);
+    const colour='rgb('+level+','+level+','+level+')';
+    g.addColorStop(1-(+el('falloff').value/100),colour);
+    g.addColorStop(1,'rgba('+level+','+level+','+level+',0)');
+    ctx.globalCompositeOperation=el('erase').checked?'destination-out':'source-over';
+    ctx.fillStyle=g;ctx.fillRect(x-r,z-r,2*r,2*r);
+}
+function remember(){
+    history.push({field,previous:edits.get(field)});
+    if(history.length>12)history.shift();
+}
+function finish(){
+    if(!stroke)return;
+    stroke=null;
+    edits.set(field,{pixels:image(),dirty:true});
+    state();
+}
+canvas.onpointerdown=e=>{
+    if(e.button!==0||stroke||!el('edit').checked)return;
+    canvas.setPointerCapture(e.pointerId);remember();
+    stroke={id:e.pointerId,pos:coordinates(e)};mark(stroke.pos);
+};
+el('stage').onpointermove=e=>{
+    const [x,z]=coordinates(e),d=data.step_dm;
+    el('coords').textContent='X '+(x*d/10).toFixed(1)+' м · Z '+(z*d/10).toFixed(1)+' м · ячейка '+Math.floor(x)+', '+Math.floor(z);
+    brush.hidden=!active()||!el('edit').checked;
+    brush.style.left=(100*x/width)+'%';brush.style.top=(100*z/height)+'%';
+    if(!stroke||stroke.id!==e.pointerId)return;
+    const [a,b]=stroke.pos,n=Math.ceil(Math.hypot(x-a,z-b)/Math.max(.5,el('radius').value*.32));
+    for(let i=1;i<=n;i++)mark([a+(x-a)*i/n,b+(z-b)*i/n]);
+    stroke.pos=[x,z];
+};
+el('stage').onpointerleave=()=>{brush.hidden=true};
+canvas.onlostpointercapture=canvas.onpointercancel=canvas.onpointerup=finish;
+el('undo').onclick=()=>{
+    for(let i=history.length-1;i>=0;i--)if(history[i].field===field){
+        const {previous}=history.splice(i,1)[0];
+        if(previous)edits.set(field,previous);else edits.delete(field);
+        selectField(field);break;
+    }
+};
+el('save').onclick=()=>{
+    if(!edits.has(field))return;
+    edits.get(field).dirty=false;
+    setTimeout(()=>{
+        state();
+        el('message').textContent='Если браузер не запустил загрузку, сохраните миниатюру маски через контекстное меню в формате PNG.';
+    },0);
+};
+el('open').onclick=()=>el('file').click();
+el('file').onchange=async e=>{
+    const f=e.target.files[0],target=field;e.target.value='';
+    if(!f)return;
+    try{
+        const bitmap=await createImageBitmap(f);
+        if(field!==target||bitmap.width!==width||bitmap.height!==height||f.type!=='image/png')throw Error();
+        const tmp=document.createElement('canvas');tmp.width=width;tmp.height=height;
+        const c=tmp.getContext('2d');c.drawImage(bitmap,0,0);bitmap.close();
+        const pixels=c.getImageData(0,0,width,height),a=pixels.data;
+        for(let i=0;i<a.length;i+=4)if(a[i]!==a[i+1]||a[i]!==a[i+2])throw Error();
+        remember();edits.set(field,{pixels,dirty:false});selectField(field);
+    }catch{el('message').textContent='Нужна маска PNG в градациях серого размером '+width+' × '+height+'.'}
+};
+for(const id of ['edit','relief'])el(id).onchange=background;
+for(const id of ['radius','level','falloff'])el(id).oninput=updateSliders;
+updateSliders();
+window.addEventListener('beforeunload',e=>{
+    if([...edits.values()].some(v=>v.dirty)){e.preventDefault();e.returnValue=true;}
+});
+let current=0;
+function show(i){
+    current=(i+keys.length)%keys.length;
+    const k=keys[current],f=data.fields[k];
+    const fmt=v=>k.endsWith('_dm')?(v/10).toFixed(2).replace('.',',')+' м':v.toFixed(3).replace('.',',');
+    for(const [j,item] of [...nav.children].entries())item.setAttribute('aria-pressed',j===current);
+    el('name').textContent=names[k];
+    el('value').textContent='Ненулевых ячеек '+f.nonzero.toLocaleString('ru');
+    el('min').textContent='Мин. '+fmt(f.min);
+    el('mean').textContent=k==='surface_id'?'Каждый цвет обозначает отдельный материал':'Среднее '+fmt(f.mean);
+    el('max').textContent='Макс. '+fmt(f.max);
+    document.querySelector('.scale').hidden=k==='surface_id';
+    map.alt=names[k];selectField(k);
+}
+keys.forEach((key,i)=>{const b=document.createElement('button');b.textContent=names[key];b.onclick=()=>show(i);nav.appendChild(b)});
+document.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement)return;if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();show(current+(e.key==='ArrowDown'?1:-1));nav.children[current].focus()}});
+show(0);
+</script></html>

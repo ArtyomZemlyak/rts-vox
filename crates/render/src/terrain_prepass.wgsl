@@ -1,6 +1,6 @@
 @group(0) @binding(2) var mesh_depth: texture_depth_2d;
 struct Out { @location(1) surface_id:u32, @location(0) normal: vec4<f32>, @builtin(frag_depth) depth: f32 };
-@fragment fn fragment(input:In) -> Out {
+fn intersect_world(input:In) -> Out {
     let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
     let near=p.world_from_clip*vec4(ndc,1.0,1.0);
     let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
@@ -42,6 +42,31 @@ struct Out { @location(1) surface_id:u32, @location(0) normal: vec4<f32>, @built
     if cut_entry && hit.t<0.01 {hit.normal=-p.section.xyz;}
     let clip=p.clip_from_world*vec4(ro+rd*hit.t,1.0);
     return Out(hit.material,vec4(hit.normal*0.5+vec3(0.5),1.0),clip.z/clip.w);
+}
+
+@fragment fn fragment(input:In) -> Out {
+    return intersect_world(input);
+}
+
+struct MotionOut {
+    @location(0) normal:vec4<f32>,
+    @location(1) surface_id:u32,
+    @location(2) velocity:vec2<f32>,
+    @builtin(frag_depth) depth:f32,
+}
+
+// Only write where the physical hit wins the same reverse-Z test as colour.
+// The raster velocity of a tree, chassis or turret in front remains intact.
+@fragment fn motion_fragment(input:In) -> MotionOut {
+    let hit = intersect_world(input);
+    let clip = vec4(input.uv*vec2(2.0,-2.0)+vec2(-1.0,1.0),hit.depth,1.0);
+    let now = p.stable_from_clip*clip;
+    let prev = p.previous_from_clip*clip;
+    var velocity = vec2(2.0); // off-screen history for points behind the old eye
+    if prev.w>1e-6 && now.w>1e-6 {
+        velocity = (now.xy/now.w-prev.xy/prev.w)*vec2(0.5,-0.5);
+    }
+    return MotionOut(hit.normal,hit.surface_id,velocity,hit.depth);
 }
 
 // The second depth target uses the very same water batch as section mode.

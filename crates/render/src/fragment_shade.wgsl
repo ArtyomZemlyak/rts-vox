@@ -24,6 +24,9 @@ struct GpuMeshVertex {
 @group(0) @binding(5) var<storage, read> palette: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> visible_meshlets: array<u32>;
 
+@group(0) @binding(24) var mineral_colour: texture_2d_array<f32>;
+@group(0) @binding(28) var mineral_sampler: sampler;
+
 struct ShadeVertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
@@ -31,6 +34,7 @@ struct ShadeVertexOut {
     @location(2) albedo: vec3<f32>,
     @location(3) @interpolate(flat) material: u32,
     @location(4) local_pos: vec3<f32>,
+    @location(5) grain: vec3<f32>,
 };
 
 fn eval_sky_sh(n: vec3<f32>) -> vec3<f32> {
@@ -117,7 +121,7 @@ fn vs_shade(
     let vert_len = arrayLength(&mesh_vertices);
     let pal_len = arrayLength(&palette);
     if vis_len == 0u || slots_len == 0u || info_len == 0u || vert_len == 0u || pal_len == 0u {
-        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u, vec3<f32>(0.0));
+        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u, vec3<f32>(0.0), vec3<f32>(0.0));
     }
 
     let packed = visible_meshlets[min(instance_index, vis_len - 1u)];
@@ -128,7 +132,7 @@ fn vs_shade(
     let slot = slots[min(slot_idx, slots_len - 1u)];
     let scale = slot.pos_scale.w;
     if scale <= 0.0 {
-        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u, vec3<f32>(0.0));
+        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u, vec3<f32>(0.0), vec3<f32>(0.0));
     }
 
     var pos = slot.pos_scale.xyz;
@@ -149,10 +153,10 @@ fn vs_shade(
 
     let colour_id = slot.packed_meta.y & 0xffffu;
     let material = slot.packed_meta.y >> 16u;
-    let base_col = palette[min(colour_id, pal_len - 1u)].rgb;
+    let base_col = palette[min(colour_id, pal_len - 1u)];
     let metric_mode = u32(max(p.look.y, 0.0));
     let shade = select(v.pos_shade.w, 1.0, metric_mode > 0u);
-    let albedo = base_col * shade;
+    let albedo = base_col.rgb * shade;
 
     let local_scaled = v.pos_shade.xyz * scale;
     let seed_off = vec3<f32>(
@@ -164,11 +168,25 @@ fn vs_shade(
     let world_pos = pos + quat_rotate(rot, local_scaled);
     let world_nrm = safe_normalize_v3(quat_rotate(rot, v.normal_pad.xyz));
     let clip_pos = p.clip_from_world * vec4<f32>(world_pos, 1.0);
-    return ShadeVertexOut(clip_pos, world_pos, world_nrm, albedo, material, local_pos);
+    // A flat fracture gets one projection in the original local frame.
+    // No camera or world-space projection can slide over a tumbling face.
+    var grain = vec3(0.);
+    if p.world_quality.z > 1.5 && base_col.w < 0.5 && metric_mode == 0u {
+        let n = abs(v.normal_pad.xyz);
+        let xy = select(local_pos.xy, local_pos.xz, n.y >= n.z);
+        let uv = select(xy, local_pos.zy, n.x > max(n.y,n.z));
+        // Scales are shared with the quarry soil and the joint layer.
+        let stone = material == 6u;
+        let size = select(40., 18., stone);
+        grain = vec3(uv / size, select(12., 16., stone));
+    }
+    return ShadeVertexOut(clip_pos, world_pos, world_nrm, albedo, material, local_pos, grain);
 }
 
 @fragment
 fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
+    let gx = dpdx(in.grain.xy);
+    let gy = dpdy(in.grain.xy);
     if dot(p.section.xyz, p.section.xyz) > 0.5 {
         if dot(in.world_pos, p.section.xyz) + p.section.w < 0.0 {
             discard;
@@ -202,18 +220,34 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let hemi = 0.5 + 0.5 * normal.y;
     let sky_hemi = select(vec3<f32>(0.26, 0.34, 0.44), p.sky.rgb, p.key_rgb.w > 0.0);
     let ground_hemi = vec3<f32>(0.15, 0.11, 0.075);
-    let ambient = select(mix(ground_hemi, sky_hemi, hemi), eval_sky_sh(normal), use_sh);
-    let sun_colour = p.key_rgb.rgb * p.sun.w;
+    let indirect = select(mix(ground_hemi, sky_hemi, hemi), eval_sky_sh(normal), use_sh);
+    let ambient = surface_irradiance(p.scene_sky, normal, indirect);
+    let shared_light = p.world_quality.z > 0.5 && p.scene_sky.info.x > 0.0;
+    let sun_colour = surface_sun(p.scene_sky, in.world_pos, sun);
 
     // Local-space procedural micro-roughness breakup so tumbling steel and masonry
     // fragments keep stable surface grain instead of swimming in world space (`NEW-P2-01`).
     let micro_n = frag_noise3(in.local_pos * 1.45) * 0.65
         + frag_noise3(in.local_pos * 4.10 + vec3<f32>(3.7, 9.2, 5.1)) * 0.35;
+    // Neutral diffuse standard from --light-meter. Zero specular like its Bevy counterpart.
+    let neutral = in.material == 65535u;
+    var albedo = in.albedo;
+    if in.grain.z > 0.5 && textureNumLayers(mineral_colour) >= 18u {
+        let layer = i32(round(in.grain.z));
+        let sample = textureSampleGrad(mineral_colour, mineral_sampler, in.grain.xy, layer, gx, gy);
+        // Keep a darker, moist interior and some of the original material
+        // (soil, sod, sand, rock). Unlike the sky these values are reflectance.
+        let exposure = smoothstep(.18, .83, .67 * micro_n + .33 * sample.a);
+        let freshly_broken = sample.rgb * mix(.49, 1.03, exposure);
+        albedo = mix(albedo, freshly_broken, .83);
+    }
     let is_steel = in.material == 3u;
     let is_damaged_steel = in.material == 9u || in.material == 10u;
     var metallic = 0.0;
     var roughness = clamp(mix(0.78, 0.94, micro_n), 0.78, 0.94);
-    if is_steel {
+    if neutral {
+        roughness = 0.9;
+    } else if is_steel {
         metallic = 0.78;
         roughness = clamp(mix(0.26, 0.48, micro_n), 0.26, 0.48);
     } else if is_damaged_steel {
@@ -236,22 +270,25 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let vis_l = n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2);
     let vis_ggx = 0.5 / max(vis_v + vis_l, 1e-4);
 
-    let f0 = mix(vec3<f32>(0.04), in.albedo, metallic);
-    let f_spec = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - v_dot_h, 5.0);
+    let f0 = select(mix(vec3<f32>(0.04), albedo, metallic), vec3(0.), neutral);
+    let f_spec = select(f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - v_dot_h, 5.0), vec3(0.), neutral);
     let spec_brdf = min(vec3<f32>(8.0), d_ggx * vis_ggx * f_spec);
     let kd = (vec3<f32>(1.0) - f_spec) * (1.0 - metallic);
 
-    let direct_vis = mix(0.04, 1.0, visibility);
-    let direct_diff = kd * in.albedo * sun_colour * (n_dot_l * direct_vis);
-    let direct_spec = spec_brdf * sun_colour * (n_dot_l * visibility);
+    // The solar term includes the diffuse 1/pi. Undo it exactly once
+    // for the microfacet lobe. The later composite handles cloud cover.
+    let scatter = select(1.0, diffuse_scatter(normal, view_dir, sun, roughness), shared_light);
+    let direct_vis = select(mix(0.04, 1.0, visibility), visibility, shared_light);
+    let direct_diff = kd * albedo * sun_colour * (n_dot_l * direct_vis * scatter);
+    let direct_spec = spec_brdf * sun_colour * (n_dot_l * visibility * select(1., 3.14159265, shared_light));
 
     let fresnel_v = pow(1.0 - n_dot_v, 5.0);
     let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * fresnel_v;
     let refl_dir = reflect(-view_dir, normal);
     let refl_hemi = 0.5 + 0.5 * refl_dir.y;
     let env_sky = select(mix(ground_hemi, sky_hemi * 1.15, refl_hemi), eval_sky_sh(refl_dir), use_sh);
-    let env_diff = in.albedo * (1.0 - metallic) * ambient;
-    let env_spec = f_env * env_sky * mix(1.0, 0.35, roughness * roughness);
+    let env_diff = albedo * (1.0 - metallic) * ambient;
+    let env_spec = select(f_env * env_sky * mix(1.0, 0.35, roughness * roughness), vec3(0.), neutral);
 
     var lit = env_diff + env_spec + direct_diff + direct_spec;
 

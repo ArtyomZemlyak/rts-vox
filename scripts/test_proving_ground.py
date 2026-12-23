@@ -28,6 +28,18 @@ class ProvingGroundTests(unittest.TestCase):
         raw = bytes.fromhex(field[1])
         cls.samples = [int.from_bytes(raw[i:i+2], "big") for i in range(0, len(raw), 2)]
 
+    def test_combat_camera_fixture_only_changes_two_squads(self):
+        trial = pg.frontline_scene(self.scene)
+        old, new = self.scene.splitlines(), trial.splitlines()
+        changes = [(a, b) for a, b in zip(old, new, strict=True) if a != b]
+        self.assertEqual(len(changes), 8)
+        self.assertTrue(all(b"allied:" in a and b"allied:" in b for a, b in changes))
+        for kind in (b"EclipseT1", b"AegisVortexT1", b"BehemothT3", b"NimbusT4"):
+            for team in (b"true", b"false"):
+                self.assertEqual(trial.count(b"kind: " + kind + b", allied: " + team), 1)
+        with self.assertRaisesRegex(ValueError, "opening unit"):
+            pg.frontline_scene(trial)
+
     def test_published_scene_and_owners(self):
         battle, solo, recipe = pg.scenes()
         self.assertEqual(sha256(self.scene).digest(), sha256(battle).digest())
@@ -41,7 +53,7 @@ class ProvingGroundTests(unittest.TestCase):
         blocks, ground = kit.legacy._parse_scene_blocks_and_ground(self.text)
         self.assertEqual(self.owners["blocks"], blocks)
         self.assertEqual(self.owners["ground"], ground)
-        self.assertEqual(len(blocks), 98 + 4*len(pg.GROVES))
+        self.assertEqual(len(blocks), 97 + sum(len(b[2]) for b in pg.BASINS) + 4*len(pg.GROVES))
         self.assertLessEqual(len(blocks), 384)
         self.assertEqual(sum(bool(k) for k in self.owners["kinds"]), 89 + 4*len(pg.GROVES))
         for block, kind in zip(blocks, self.owners["kinds"], strict=True):
@@ -80,6 +92,77 @@ class ProvingGroundTests(unittest.TestCase):
         for x in (5304,5480,5640,5816):
             self.assertGreater(min(self.heights(x,3890,x+1,3900)), 292)
 
+    def test_ownership_preflight_rejects_a_shifted_stem(self):
+        table = json.loads(pg.BINDINGS.read_bytes())
+        scene = pg.MAP.read_bytes()
+        self.assertEqual(kit.check_bindings(scene, pg.BINDINGS.read_bytes()), len(table["blocks"]))
+        index = table["kinds"].index("pine")
+        table["blocks"][index][1] += 3
+        with self.assertRaisesRegex(ValueError, f"owner {index} "):
+            kit.check_bindings(scene, json.dumps(table))
+
+    def test_survey_and_erosion_follow_terrain(self):
+        source = bytes.fromhex(pg.heightfield(apply_erosion=False))
+        residual, masks = pg.erosion_for(source)
+        stride = pg.SIDE//pg.CELL
+        count = stride**2
+        self.assertEqual(len(residual), count)
+        self.assertEqual(len(masks), 2*count)
+        self.assertLessEqual(max(map(abs, residual)), 14)
+        self.assertGreater(sum(d != 0 for d in residual), count//30)
+        for k, dh in enumerate(residual):
+            v = (source[2*k]<<8 | source[2*k+1]) + (dh<<4)
+            if self.samples[k] != v:
+                self.fail(f"Stale physical relief at {k%stride}, {k//stride}")
+        for road in pg.ROADS:
+            self.assertTrue(all(residual[j*stride+i] == 0
+                                for i,j,d in pg.road_distances(road,96)))
+        for (x,z,u,w), *_ in pg.BASINS:
+            for j in range(z//pg.CELL-1,w//pg.CELL+2):
+                for i in range(x//pg.CELL-1,u//pg.CELL+2):
+                    self.assertEqual(residual[j*stride+i], 0)
+        # The shader reads the ground survey as eight RGBA layers.
+        survey = (pg.HOME/'range-ground.bin').read_bytes()
+        self.assertEqual(survey[:8], b'RTSVGS03')
+        self.assertEqual(len(survey), 80 + count*32)
+        survey = survey[80:]
+        floor = survey[16*count:20*count]
+        water = survey[24*count:28*count]
+        for x,z,values in [(pg.LAKE_X,pg.LAKE_Z,[220,163,115,255]),
+                           (pg.POND_X,pg.POND_Z,[69,42,35,0])]:
+            first = 4*(z//16*stride+x//16)
+            self.assertEqual(list(water[first:first+4]),values)
+        for channel in range(4):
+            self.assertGreater(max(floor[channel::4]), 155)
+        for x,z in [(pg.LAKE_X,pg.LAKE_Z),(pg.POND_X,pg.POND_Z)]:
+            self.assertEqual(floor[4*(z//16*stride+x//16)+2], 255)
+        for cx, cz, *_ in pg.RIDGE_SPURS:
+            k = cz//pg.CELL*stride + cx//pg.CELL
+            self.assertEqual(int.from_bytes(survey[4*k+2:4*k+4],'little'), self.samples[k]>>4)
+
+    def test_forest_mask_avoids_vertical_faces(self):
+        masks = re.findall(r'habitat: "([0-9a-f]+)"', self.text)
+        self.assertEqual(len(masks),len(pg.WOODS))
+        covered = cliffs = 0
+        for rect, cover in zip(pg.WOODS,masks,strict=True):
+            x,z,x1,z1,_ = rect
+            w = (x1+27)//28 - x//28
+            self.assertEqual(len(cover),w*((z1+27)//28-z//28))
+            if not (2480 <= x < 6400 and 2800 < z < 4960):
+                continue
+            for i, density in enumerate(cover):
+                cx,cz = x//28+i%w, z//28+i//w
+                seed = (cx*73856093 ^ cz*19349663) & 0xFFFFFFFF
+                u,v = 28*cx+8+seed%11, 28*cz+8+(seed>>7)%11
+                dx = self.ground_at(u+10,v)-self.ground_at(u-10,v)
+                dz = self.ground_at(u,v+10)-self.ground_at(u,v-10)
+                if dx*dx+dz*dz > 17**2:
+                    self.assertEqual(density, "0")
+                    cliffs += 1
+                covered += int(density != "0")
+        self.assertGreater(cliffs, 100)
+        self.assertGreater(covered, 500)
+
     def test_backstop_spurs(self):
         # Sample the published surface. Each rib should crest in exposed
         # rock and fall away on both sides within 4.8 m.
@@ -108,9 +191,33 @@ class ProvingGroundTests(unittest.TestCase):
         self.assertGreater(bank.count(7), len(bank)*.6)
         self.assertTrue({6, 10}.issubset(bank))
 
+    def test_contiguous_water_fills(self):
+        boxes = [b for b in self.owners["blocks"] if b[6] == 11]
+        self.assertLessEqual(sum((u-x)*(v-y)*(w-z) for x,y,z,u,v,w,_ in boxes), 262144)
+        for (x,z,u,w), level, cuts in pg.BASINS:
+            layers, boxes = boxes[:len(cuts)], boxes[len(cuts):]
+            depth = {(a,b): level-self.ground_at(a,b) for a in range(x,u) for b in range(z,w)}
+            wet = {p for p,d in depth.items() if d > 0}
+            self.assertTrue(all(x < a < u-1 and z < b < w-1 for a,b in wet))
+            self.assertEqual(max(depth.values()), cuts[-1])
+            self.assertGreater(len(wet), (u-x)*(w-z)//2)
+            for (a,y,b,c,v,d,_), start, end in zip(layers, (0,)+cuts[:-1], cuts, strict=True):
+                self.assertEqual((v,y), (level-start,level-end))
+                self.assertTrue(x <= a < c <= u and z <= b < d <= w)
+                self.assertTrue(all(a <= i < c and b <= j < d for (i,j),h in depth.items() if h>start))
+            todo = [next(iter(wet))]
+            while todo:
+                a,b = todo.pop()
+                if (a,b) in wet:
+                    wet.remove((a,b))
+                    todo.extend(((a-1,b), (a+1,b), (a,b-1), (a,b+1)))
+            self.assertEqual(len(wet), 0)
+        self.assertFalse(boxes)
+
     def test_shelved_pond(self):
-        water, = [b for b in self.owners["blocks"] if b[6] == 11]
-        x,y,z,u,v,w,_ = water
+        x,z,u,w = pg.POND_BOX
+        v = pg.GROUND+pg.WATERLINE
+        y = v-27
         self.assertLess(v, pg.GROUND)
         self.assertLessEqual((u-x)*(v-y)*(w-z), 262144)
         # Seeding skips solid terrain. A dry border on every side means
@@ -143,7 +250,8 @@ class ProvingGroundTests(unittest.TestCase):
         self.assertLess(east[1]+6, min(east[0],east[2]))
 
     def test_shore_rocks(self):
-        (x,_,z,u,v,w,_), = [b for b in self.owners["blocks"] if b[6] == 11]
+        x,z,u,w = pg.POND_BOX
+        v = pg.GROUND+pg.WATERLINE
         mounds = self.text.split("    mounds: [", 1)[1].split("],", 1)[0]
         rocks = re.findall(r'min: \((\d+),(\d+),(\d+)\), max: \((\d+),(\d+),(\d+)\)', mounds)
         self.assertEqual(len(rocks), 8)
@@ -188,7 +296,7 @@ class ProvingGroundTests(unittest.TestCase):
         blocks = self.owners["blocks"]
         self.assertEqual(len(pg.GROVES), 64)
         for i, (x,z,h) in enumerate(pg.GROVES):
-            start = 98 + i*4
+            start = len(blocks) - 4*len(pg.GROVES) + i*4
             tree = blocks[start:start+4]
             self.assertEqual([box[-1] for box in tree], [5,4,4,4])
             self.assertEqual(self.owners["kinds"][start:start+4], ["pine"]*4)
@@ -219,6 +327,29 @@ class ProvingGroundTests(unittest.TestCase):
         self.assertEqual(packed, range_industrial.DEST.read_bytes())
         self.assertLess(len(packed), 6_000_000)
         self.assertEqual((pg.HOME / 'range-sky.bin').stat().st_size, 4096*1024*2)
+
+    def test_open_conifer_keeps_the_stem_pivot_and_lod_envelopes(self):
+        if __package__:
+            from .world_recipes import conifers, nature
+        else:
+            from world_recipes import conifers, nature
+        budgets = [(624, 324, 48), (702, 354, 48), (396, 210, 36)]
+        for form, counts in enumerate(budgets):
+            for lod, envelope in enumerate(nature.PINE_BOUNDS):
+                x, y, z = envelope
+                scale = (1., .91, .97)[form]
+                bounds = (tuple(c * scale for c in x), ((y[0], .035, .224)[form], y[1]),
+                          tuple(c * scale for c in z))
+                verts = conifers.pine(lod, form)
+                self.assertEqual(len(verts), counts[lod] * 3)
+                for axis, (low, high) in enumerate(bounds):
+                    self.assertAlmostEqual(min(v[axis] for v in verts), low)
+                    self.assertAlmostEqual(max(v[axis] for v in verts), high)
+                for v in verts:
+                    self.assertAlmostEqual(sum(c*c for c in v[3:6]), 1.)
+                    self.assertTrue(all(.0 < c < 1. for c in v[6:8]))
+        with self.assertRaises(ValueError):
+            conifers.pine(0, 3)
 
     def test_gallery_pair(self):
         scene, = [s for s in gallery.SCENES if s.path == pg.MAP]

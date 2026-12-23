@@ -405,6 +405,7 @@ pub fn begin(
     mut runtime_log: Option<ResMut<RuntimeLog>>,
     mut sim_worker: Option<ResMut<super::sim_worker::SimWorkerClient>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    temporal: Query<(), (With<super::GasCamera>, With<bevy::anti_alias::taa::TemporalAntiAliasing>)>,
 ) {
     if p.output.is_none()
         || !gas.ready.load(Ordering::Relaxed)
@@ -439,6 +440,10 @@ pub fn begin(
             "PROFILE schema=3 frame_ms_scope=bevy_time_delta_render_pipeline_lag observed_frame_ms_scope=previous_profile_begin_to_current_profile_begin cpu_time_scope=thread_kernel_plus_user"
         );
         println!("PROFILE workload_capture_schema=1 counter_scope=frame_snapshot fragment_count=records sample_clock=wall");
+        println!("PROFILE world_aa={}", if temporal.is_empty() { "spatial" } else { "temporal" });
+        if let Some(camera) = super::world_bindings::profile_camera() {
+            println!("PROFILE world_camera={camera:?}");
+        }
         println!(
             "PROFILE tick_rate={} epoch_unix_ns={}",
             sim_core::TICKS_PER_SECOND,
@@ -919,6 +924,10 @@ pub fn end(
                 .map(|u| u.revision)
                 .collect::<Vec<_>>()
         );
+    }
+    println!("PROFILE removed_materials={:?}", scene.sim.removed_materials);
+    if !scene.sim.water.is_empty() {
+        println!("PROFILE water={:?}", scene.sim.water.stats());
     }
     println!("PROFILE render_context_schema=2");
     if let Some((_, context)) = p.render_contexts.first() {

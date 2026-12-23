@@ -23,6 +23,12 @@ struct PolygonModels(bool);
 
 #[path = "blast/world_bindings.rs"]
 mod world_bindings;
+#[path = "blast/range_landscape.rs"]
+mod range_landscape;
+#[path = "blast/range_woods.rs"]
+mod range_woods;
+#[path = "blast/range_scrub.rs"]
+mod range_scrub;
 #[path = "blast/model_grid.rs"]
 mod model_grid;
 #[path = "blast/model_atlas.rs"]
@@ -73,6 +79,10 @@ mod gun_art;
 mod interaction_tests;
 #[path = "blast/knobs.rs"]
 mod knobs;
+#[path = "blast/light_meter.rs"]
+mod light_meter;
+#[path = "blast/world_aa.rs"]
+mod world_aa;
 #[path = "blast/world_quality.rs"]
 mod world_quality;
 #[path = "blast/laboratory.rs"]
@@ -689,6 +699,7 @@ fn main() {
     let mut menu_capture_page = None;
     let mut stock_tuning = false;
     let mut layout_file = None;
+    let mut survey_file = None;
     let mut studio_dir = None;
     let mut world_kit = None;
     let mut load_file: Option<String> = None;
@@ -708,6 +719,9 @@ fn main() {
     let mut ai_vs_ai = false;
     let mut skirmish = None;
     let mut hud_drawer = 0;
+    let mut clean_capture = false;
+    let mut temporal_aa = false;
+    let mut meter = None;
     let mut camera_zoom = 1.0;
     let mut projectile_markers = true;
     let mut window_size = [1600, 900];
@@ -924,6 +938,23 @@ fn main() {
                     "--zoom 0.0001..=32"
                 );
             }
+            "--clean-capture" => clean_capture = true,
+            "--world-aa" => {
+                i += 1;
+                temporal_aa = match args.get(i).map(String::as_str) {
+                    Some("temporal") => true,
+                    Some("spatial") => false,
+                    _ => panic!("--world-aa spatial|temporal"),
+                };
+            }
+            "--light-meter" => {
+                i += 1;
+                meter = args.get(i).and_then(|s| light_meter::LightMeter::parse(s));
+                if meter.is_none() {
+                    eprintln!("--light-meter needs the centre of a flat patch as X,Y,Z (dm)");
+                    std::process::exit(2);
+                }
+            }
             "--hud-drawer" => {
                 i += 1;
                 hud_drawer = args[i].parse::<u8>().expect("drawer number");
@@ -994,6 +1025,13 @@ fn main() {
                     std::process::exit(2);
                 };
                 studio_dir = Some(std::path::PathBuf::from(dir));
+            }
+            "--ground-survey" => {
+                i += 1;
+                survey_file = Some(args.get(i).unwrap_or_else(|| {
+                    eprintln!("--ground-survey requires a file");
+                    std::process::exit(2)
+                }).clone());
             }
             "--range" | "--scene" => {
                 i += 1;
@@ -1164,6 +1202,11 @@ fn main() {
         "--record needs one realtime session, without --capture/--shots/--loop/--edit"
     );
     let recording = Recording::new(record_dir, record_seconds).expect("record setup");
+    assert!(!clean_capture || out.is_some(), "--clean-capture requires --capture or --shots");
+    if meter.is_some() && out.is_none() {
+        eprintln!("--light-meter is for captures only");
+        std::process::exit(2);
+    }
     realtime |= out.is_none();
     assert!(
         !(realtime && all_frames),
@@ -1320,6 +1363,12 @@ fn main() {
     if hud.mission.is_none() || args.iter().any(|arg| arg == "--zoom") {
         workshop.zoom = camera_zoom;
     }
+    let survey_override = world_quality::SurveyOverride::load(
+        survey_file.as_deref(), workshop.layout.as_ref(),
+    ).unwrap_or_else(|message| {
+        eprintln!("Cannot load --ground-survey: {message}");
+        std::process::exit(2)
+    });
     let mut sim = match loaded {
         Some(sim) => sim,
         None => range_sim(
@@ -1596,6 +1645,12 @@ fn main() {
     let headless_audio_silent = out.is_some() || profile_background || profile_output.is_some();
     let default_plugins = DefaultPlugins
         .set(compute::plugin(compute_workers))
+        // Offline camera cuts can expose a newly specialised mesh depth pass
+        // before its matching colour pass is compiled. Never record that frame.
+        .set(bevy::render::RenderPlugin {
+            synchronous_pipeline_compilation: out.is_some() && !realtime && profile_output.is_none(),
+            ..default()
+        })
         .set(log_plugin)
         .set(WindowPlugin {
             primary_window: Some(primary_window),
@@ -1735,7 +1790,8 @@ fn main() {
         .insert_resource(studio_maps)
         .insert_resource(preloaded_faction)
         .insert_resource(mood)
-        .add_systems(PostUpdate, (world_quality::sync_lighting, world_quality::publish, world_bindings::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
+        .insert_resource(survey_override)
+        .add_systems(PostUpdate, (world_quality::sync_lighting, world_quality::publish, world_bindings::publish, range_landscape::publish, range_woods::publish, range_scrub::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
             .chain().before(bevy::transform::TransformSystems::Propagate))
         .insert_resource(PolygonModels(polygon_models))
         .init_resource::<ModelFeedback>()
@@ -1870,6 +1926,26 @@ fn main() {
         );
     laboratory::training_spatial_register(&mut app);
     laboratory::register_support_markers(&mut app);
+    if let Some(meter) = meter {
+        app.insert_resource(meter).add_systems(
+            PostUpdate,
+            light_meter::publish
+                .after(world_quality::sync_lighting)
+                .before(bevy::transform::TransformSystems::Propagate),
+        );
+    }
+    if temporal_aa {
+        world_aa::configure(&mut app);
+    }
+    if clean_capture {
+        // Keep the entire scene and simulation running. Suppress only the
+        // transparent panel layer for native reference renders.
+        app.add_systems(PostStartup, |mut ui: Query<&mut Camera, With<Camera2d>>| {
+            for mut camera in &mut ui {
+                camera.is_active = false;
+            }
+        });
+    }
     app.run();
 }
 #[derive(Default)]
@@ -4414,7 +4490,8 @@ fn framing(
             }
         }
         // Reproducible world-space witnesses, including maps with no controllable unit.
-        if (scene.out.is_some() || scene.realtime) && world_bindings::witness(&mut transform, &mut projection, aspect) {
+        let view = if scene.paused && scene.out.is_some() { scene.captured } else { 0 };
+        if (scene.out.is_some() || scene.realtime) && world_bindings::witness(&mut transform, &mut projection, aspect, view) {
             continue;
         }
         if pilot.camera(&scene, &visual, &mut transform, &mut projection, aspect) {
@@ -4468,6 +4545,16 @@ fn framing(
                     .map_or(16.0 / 9.0, |v| v.x / v.y.max(1.0));
                 if workshop.sector().is_some() {
                     offset.y = 420.0;
+                }
+                // Face the open rim of the quarry. The default eye behind
+                // the west wall hides the banks at low pitch. This is only
+                // the starting orbit. Zoom, panning and clearance still apply.
+                if scene.view == 1 && !workshop.editing && world_bindings::proving_ground(layout) {
+                    offset = match workshop.zone {
+                        6 => Vec3::new(575.0, 765.0, -1040.0),
+                        0..=2 => Vec3::new(162.0, 692.0, -1110.0),
+                        _ => offset,
+                    };
                 }
                 offset = orbit_offset_mode(
                     offset,
@@ -4797,6 +4884,37 @@ fn capture(
     if usability.enabled(){usability.mark_ready();return;}
     if motion_sequence.enabled {motion_sequence.ready(&dir);return;}
     if sequence.enabled {sequence.capture(&dir,&spatial,&mut commands,&mut exit);return;}
+    // Let camera moves publish their new window, LODs, shadows and history
+    // before each frame. Share a single physical world across the whole set.
+    if scene.paused && scene.captured < world_bindings::camera_count()
+        && world_bindings::settle_camera(scene.captured) {
+        if !streaming.at_camera_target(gas.window) {
+            scene.wait = 0;
+            return;
+        }
+        // Single poses have no multi-view branch to warm them up. A moving
+        // rail settles only its first pose and retains its exact frame cadence.
+        if world_bindings::camera_count() == 1 {
+            scene.wait += 1;
+            if (scene.wait as usize) < world_bindings::camera_delay(0) { return; }
+            scene.wait = 0;
+        }
+    }
+    if scene.paused && world_bindings::camera_count() > 1 {
+        scene.wait += 1;
+        if scene.captured < world_bindings::camera_count() {
+            if scene.wait as usize >= world_bindings::camera_delay(scene.captured) {
+                let path = format!("{dir}/{:04}.png", scene.captured);
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+                scene.captured += 1;
+                scene.wait = 0;
+            }
+        } else if scene.wait >= 35 {
+            println!("CAPTURE complete: {} images", scene.captured);
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
     // Editor captures have no simulation ticks. Save the actual paused UI
     // once and give the asynchronous screenshot writer time to finish.
     if scene.paused {

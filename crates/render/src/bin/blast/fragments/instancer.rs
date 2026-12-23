@@ -137,7 +137,12 @@ impl Instancer {
         if let Some(&id) = colour_cache.get(&cache_key) {
             return id;
         }
-        let c = super::piece_colour_with_tone(f, Some(foliage_tone));
+        let mut c = super::piece_colour_with_tone(f, Some(foliage_tone));
+        // Opaque shader reads RGB for the legacy path. Only an unpainted
+        // natural surface may sample a terrain scan. Metric colours bypass this.
+        if f.paint.is_none() && matches!(f.material, 1 | 6 | 7 | 8) {
+            c[3] = 0.;
+        }
         let id = gpu.palette.intern(c);
         colour_cache.insert(cache_key, id);
         id

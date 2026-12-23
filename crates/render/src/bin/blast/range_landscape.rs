@@ -1,0 +1,645 @@
+//! Surface dressing for the two escarpments on the proving ground.
+//! The collision surface and gameplay remain the deformable heightfield.
+//! A scar that takes out an anchor also takes its visual relief with it.
+use super::*;
+use render::ground_survey::GroundSurvey;
+use render::world_props::pack;
+
+const STONE: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-rocks.bin");
+const DIFFUSE: &[u8] =
+    include_bytes!("../../../../../data/asset-studio/world/range-rocks-diff.rgba");
+const NORMAL: &[u8] =
+    include_bytes!("../../../../../data/asset-studio/world/range-rocks-nor_gl.rgba");
+const ORM: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-rocks-arm.rgba");
+
+struct Stone {
+    entity: Entity,
+    anchor: [i32; 3],
+    kind: usize,
+    near_radius_sq: f32,
+    fine: bool,
+}
+
+struct Library {
+    shapes: [[Handle<Mesh>; 2]; 4],
+    materials: [Handle<StandardMaterial>; 6],
+}
+
+impl Library {
+    fn load(
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Self {
+        let mut entries = pack::decode(STONE).expect("baked range outcrops");
+        let shapes = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let name = format!("outcrop_{i}_{j}");
+                meshes.add(entries.remove(&name).expect("rock mesh").mesh)
+            })
+        });
+        let mut add = |rgba: &[u8], srgb| {
+            images.add(render::tex::tile_image(
+                render::look::Tile {
+                    size: 1024,
+                    mips: 11,
+                    rgba: rgba.to_vec(),
+                },
+                srgb,
+            ))
+        };
+        let albedo = add(DIFFUSE, true);
+        let normal = add(NORMAL, false);
+        let orm = add(ORM, false);
+        let materials = [
+            [0.91, 0.68, 0.54],
+            [0.82, 0.59, 0.48],
+            [0.88, 0.77, 0.65],
+            [0.81, 0.71, 0.62],
+            // Iron-depleted split faces, and dark rubble with a damp patina.
+            [0.76, 0.69, 0.61],
+            [0.57, 0.52, 0.43],
+        ]
+        .map(|[r, g, b]| {
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(r, g, b),
+                base_color_texture: Some(albedo.clone()),
+                normal_map_texture: Some(normal.clone()),
+                metallic_roughness_texture: Some(orm.clone()),
+                occlusion_texture: Some(orm.clone()),
+                perceptual_roughness: 1.0,
+                reflectance: 0.32,
+                ..default()
+            })
+        });
+        Self { shapes, materials }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Landscape {
+    generation: Option<u64>,
+    library: Option<Library>,
+    rocks: Vec<Stone>,
+    removed: usize,
+    tick: u32,
+}
+
+pub(super) fn hash(mut h: u32) -> u32 {
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^ (h >> 16)
+}
+
+pub(super) fn roll(seed: u32, salt: u32) -> f32 {
+    (hash(seed ^ salt) >> 8) as f32 * (1.0 / 16_777_216.0)
+}
+
+#[derive(Clone, Copy)]
+struct Placement {
+    anchor: [i32; 3],
+    pose: Transform,
+    kind: usize,
+    tone: usize,
+}
+
+fn natural(sim: &BlastRange, [x, y, z]: [i32; 3]) -> bool {
+    matches!(
+        sim_core::blast::material(&sim.world, [x, y - 1, z]),
+        1 | 6 | 7 | 8 | 10
+    )
+}
+
+pub(super) fn ground(sim: &BlastRange, x: i32, z: i32) -> i32 {
+    sim.world.soil_height(x as u32, z as u32).unwrap_or(0) as i32
+}
+
+pub(super) fn downhill(sim: &BlastRange, x: i32, z: i32, r: i32) -> Vec2 {
+    Vec2::new(
+        (ground(sim, x - r, z) - ground(sim, x + r, z)) as f32,
+        (ground(sim, x, z - r) - ground(sim, x, z + r)) as f32,
+    ) / (2 * r) as f32
+}
+
+fn place(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placement)) {
+    // The small elliptical rock mounds around the eastern pool have
+    // real collision and extend below the water line. Fit a closed scan
+    // to the volume of each one, keyed to its own destructible crest.
+    if let Some(layout) = &sim.layout {
+        for &idx in &layout.rock_mounds {
+            let Some(mound) = layout.mounds.get(idx as usize) else {
+                continue;
+            };
+            let [x, _, z] = std::array::from_fn(|i| (mound.min[i] + mound.max[i]) / 2);
+            let top = mound.max[1];
+            let anchor = [x, top, z];
+            if ground(sim, x, z) != top || !natural(sim, anchor) {
+                continue;
+            }
+            let seed = hash((x as u32) ^ (z as u32).rotate_left(16));
+            let size = Vec3::from_array(std::array::from_fn(|i| {
+                (mound.max[i] - mound.min[i]) as f32
+            }));
+            let yaw = (roll(seed, 1) - 0.5) * 1.33
+                + if seed & 1 == 1 {
+                    std::f32::consts::PI
+                } else {
+                    0.
+                };
+            // Keep the widest ring of each scan in contact with the
+            // ground on both sides, including the low water-facing edge.
+            let sign = if seed & 2 == 0 { 1. } else { -1. };
+            let roll_x = sign * (0.12 + roll(seed, 2) * 0.23);
+            let roll_z = (roll(seed, 3) - 0.5) * 0.47;
+            let scale = size * Vec3::new(0.97, 1.08, 0.88);
+            let centre = Vec3::new(x as f32 + 0.5, top as f32 - 0.52 * size.y, z as f32 + 0.5);
+            emit(Placement {
+                anchor,
+                pose: Transform {
+                    translation: centre,
+                    rotation: Quat::from_euler(EulerRot::YXZ, yaw, roll_x, roll_z),
+                    scale,
+                },
+                kind: 2 + ((seed >> 5) & 1) as usize,
+                tone: [3, 4, 5, 5][(seed >> 11) as usize % 4],
+            });
+        }
+    }
+    let mut stone = |x: i32, z: i32, length: f32, seed: u32, face: bool| {
+        let y = ground(sim, x, z);
+        let anchor = [x, y, z];
+        if y < 1 || !natural(sim, anchor) {
+            return;
+        }
+        let r = |i| roll(seed, i);
+        let slope = downhill(sim, x, z, (length * 0.26).clamp(3., 25.) as i32);
+        let steep = slope.length();
+        let kind = (if face { 0 } else { 2 }) + (seed as usize & 1);
+        let mut centre = Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
+        let (rotation, scale) = if face {
+            // The scans face local +Z, the lip towards -Z. Fit the
+            // vertical fall to the backing slope and overlap the edges.
+            if steep < 0.48 {
+                return;
+            }
+            // A broad fractured sill and a narrower band of dipping beds.
+            // Fit dimensions along the slope rather than pulling a flat
+            // patch vertically across the top of the cliff.
+            let span = if kind == 0 { 0.89 } else { 0.52 };
+            let depth = length * span * (0.91 + r(7) * 0.24) / (1. + steep * steep).sqrt();
+            let height = (depth * steep).clamp(length * 0.22, length * 1.05);
+            let yaw = slope.x.atan2(slope.y) + (r(8) - 0.5) * 0.14;
+            // Open scans have no underside. Require a solid back at both
+            // shoulders so they never cantilever across a summit or gully.
+            let forward = Vec2::new(yaw.sin(), yaw.cos());
+            let roll = (r(5) - 0.5) * 0.12;
+            let pitch = (steep.atan() - (height / depth).atan()).clamp(-0.25, 0.44);
+            let rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
+            let scale = Vec3::new(length, height, depth);
+            centre.y -= height * (0.007 + r(9) * 0.018);
+            centre += Vec3::new(forward.x, 0., forward.y) * depth * 0.018;
+            // Where a summit levels off the top of an open scan needs
+            // more support than its middle. Check the tilted lip, not a
+            // fraction of the rise at the centre, and sink the entire
+            // formation a little when the backing slope almost fits.
+            let mut sink = 0.0f32;
+            for side in [-0.38, -0.21, 0., 0.21, 0.38] {
+                let edge = centre + rotation * (scale * Vec3::new(side, 0.37, -0.52));
+                let under = ground(sim, edge.x.floor() as i32, edge.z.floor() as i32) as f32;
+                sink = sink.max(edge.y + 1. - under);
+            }
+            if sink > height * 0.19 {
+                return;
+            }
+            centre.y -= sink;
+            (rotation, scale)
+        } else {
+            // Loose stone comes to rest on shelves or at the foot of the wall.
+            // High-angle faces are occupied by the bedrock mesh alone.
+            if steep > 0.78 || (length > 32. && steep > 0.52) {
+                return;
+            }
+            let up = Vec3::new(slope.x, 1., slope.y).normalize();
+            let tilt = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(up, 0.70).normalize());
+            let h = length * (0.28 + 0.29 * r(2));
+            let size = Vec3::new(length, h, length * (0.48 + 0.51 * r(4)));
+            centre.y -= h * (r(3) * 0.11 + 0.065) + length * steep * 0.048;
+            let turn = Quat::from_euler(
+                EulerRot::YXZ,
+                r(1) * std::f32::consts::TAU,
+                r(8) * 0.55 - 0.27,
+                r(9) * 0.34 - 0.17,
+            );
+            (tilt * turn, size)
+        };
+        let margin = fields.channel(x, z, 4, 2);
+        let tone = if !face && r(169) < 0.16 + 0.53 * margin {
+            4 + (hash(seed ^ 202) % 2) as usize
+        } else if fields.channel(x, z, 5, 3) > 0.64 {
+            (hash(seed) % 2) as usize
+        } else {
+            2 + (hash(seed) % 2) as usize
+        };
+        emit(Placement {
+            anchor,
+            pose: Transform {
+                translation: centre,
+                rotation,
+                scale,
+            },
+            kind,
+            tone,
+        });
+    };
+    // The cleft on the west wall and the low northern bench are
+    // exposed to the water. Overlap the broken beds along their strike.
+    for (x, z, span) in [
+        (3170, 4355, 66.),
+        (3163, 4338, 59.),
+        (3190, 4388, 44.),
+        (3194, 4318, 32.),
+        (3204, 4286, 64.),
+        (3213, 4299, 28.),
+        (3166, 4354, 48.),
+        (3175, 4358, 33.),
+        (3220, 4310, 46.),
+        (3206, 4324, 32.),
+        (3246, 4306, 53.),
+        (3243, 4265, 70.),
+        (3247, 4251, 44.),
+        (3245, 4364, 43.),
+        (3356, 4548, 49.),
+        (3385, 4542, 63.),
+        (3406, 4538, 52.),
+        (3426, 4518, 46.),
+        (3446, 4505, 64.),
+        (3466, 4496, 34.),
+        (3483, 4509, 43.),
+        (3519, 4531, 48.),
+        (3569, 4482, 44.),
+    ] {
+        let seed = hash(x as u32 * 1871 + z as u32);
+        stone(x, z, span, seed, true);
+        stone(x + 7, z - 5, span * 0.66, hash(seed), true);
+    }
+    for (x0, z0, x1, z1) in [(2640, 3760, 3880, 4920), (4470, 4220, 6810, 5060)] {
+        for z0 in (z0..z1).step_by(43) {
+            for x0 in (x0..x1).step_by(46) {
+                let seed = hash(x0 as u32 ^ (z0 as u32 * 65536));
+                let x = x0 + (seed % 43) as i32;
+                let z = z0 + ((seed >> 8) % 41) as i32;
+                if (5200..5850).contains(&x) && z < 4330 {
+                    continue;
+                }
+                let y = ground(sim, x, z);
+                let cliff = downhill(sim, x, z, 20);
+                let slope = cliff.length();
+                if y < 311 || slope < 0.115 {
+                    continue;
+                }
+                let r = |i| roll(seed, i);
+                let down = cliff.normalize();
+                if slope > 0.50 && r(20) < 0.96 {
+                    let span = 57. + 81. * r(24);
+                    stone(x, z, span, seed, true);
+                    let step = down.perp() * span * (r(33) - 0.5);
+                    stone(
+                        x + step.x as i32,
+                        z + step.y as i32,
+                        span * (0.39 + 0.33 * r(34)),
+                        hash(seed ^ 220),
+                        true,
+                    );
+                }
+                // Follow the fall line until the slope eases. Stalled
+                // stones make a skirt of debris instead of studs on the rock.
+                let mut centre = Vec2::new(x as f32, z as f32);
+                if slope > 0.55 {
+                    for _ in 0..10 {
+                        let grad = downhill(sim, centre.x as i32, centre.y as i32, 10);
+                        if grad.length_squared() < 0.28 {
+                            break;
+                        }
+                        centre += 10. * grad.normalize();
+                    }
+                }
+                let (x, z) = (centre.x as i32, centre.y as i32);
+                let slope = downhill(sim, x, z, 11).length();
+                if slope > 0.73
+                    || ground(sim, x, z) <= 308
+                    || ((5180..5860).contains(&x) && z < 4310)
+                    || r(21) > 0.32 + 0.36 * slope + 0.26 * cliff.length().min(1.0)
+                {
+                    continue;
+                }
+                let size = 9. + 36. * r(32).powi(2);
+                stone(x, z, size, hash(seed), false);
+                for i in 0..(5 + seed % 6) {
+                    let dist = size * (0.26 + r(78 + i) * 0.94);
+                    let across = size * (r(110 + i) - 0.5) * 1.7;
+                    let a = x + (down.x * dist - down.y * across) as i32;
+                    let b = z + (down.y * dist + down.x * across) as i32;
+                    if ground(sim, a, b) > 298 && !((5180..5860).contains(&a) && b < 4310) {
+                        stone(
+                            a,
+                            b,
+                            size * (0.09 + r(160 + i).powi(2) * 0.41),
+                            hash(seed ^ i ^ 41),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // Follow the deposited mass, including pockets midway down a cliff.
+    // The survey already excludes deep water and graded roads. Recheck
+    // individual pebbles against the live substrate at their own anchors.
+    for (x0, z0, x1, z1) in [(2610, 3720, 3950, 4860), (4470, 4220, 6810, 5060)] {
+        for u in (x0..x1).step_by(23) {
+            for v in (z0..z1).step_by(23) {
+                let key = hash(u as u32 * 65536 + v as u32 + 9191);
+                let r = |i| roll(key, i);
+                let x = u + (23. * r(1)) as i32;
+                let z = v + (23. * r(2)) as i32;
+                let mass = fields.channel(x, z, 4, 1);
+                if mass < 0.23 + 0.68 * r(3) || fields.channel(x, z, 1, 0) < 0.58 {
+                    continue;
+                }
+                // Follow the steep wall behind the deposit. Use a random
+                // rotation only for detached deposits on a flat terrace.
+                let fall = downhill(sim, x, z, 26)
+                    .try_normalize()
+                    .unwrap_or_else(|| Vec2::from_angle(r(11) * std::f32::consts::TAU));
+                let span = (14. + 24. * mass) * (0.32 + 0.81 * r(7).powi(2));
+                for k in 0..(5 + key % 6) {
+                    let travel = if k == 0 { 0. } else { r(40 + k).sqrt() };
+                    let at = fall * (travel - 0.23) * 36.
+                        + fall.perp() * (r(70 + k) - 0.5) * (7. + 44. * travel);
+                    let a = x + at.x as i32;
+                    let b = z + at.y as i32;
+                    let size = if k == 0 {
+                        span
+                    } else {
+                        span * (0.13 + r(100 + k).powi(2) * 0.61) * (1. - 0.38 * travel)
+                    };
+                    let clear = fields.channel(a, b, 1, 0) * 144. - 64.;
+                    if clear < size * 0.71
+                        || fields.channel(a, b, 4, 2) > 0.95
+                        || ground(sim, a, b) < 282
+                        || ((5180..5860).contains(&a) && b < 4310)
+                    {
+                        continue;
+                    }
+                    stone(a, b, size, hash(key ^ (k + 311)), false);
+                }
+            }
+        }
+    }
+    // Continue the road cuts above the valley. The wide open scans are
+    // reserved for the steepest parts, with small closed stones below.
+    for (x0, z0, x1, z1) in [
+        (1460, 3260, 2670, 6740),
+        (2540, 4940, 7100, 7700),
+        (3630, 4100, 4580, 4920),
+        (3650, 3020, 4560, 3720),
+    ] {
+        for z0 in (z0..z1).step_by(93) {
+            for x0 in (x0..x1).step_by(86) {
+                let seed = hash(x0 as u32 * 65536 + z0 as u32);
+                let x = x0 + (seed % 85) as i32;
+                let z = z0 + ((seed >> 13) % 91) as i32;
+                let y = ground(sim, x, z);
+                if y < 350 || fields.channel(x, z, 1, 0) < 0.79 {
+                    continue;
+                }
+                let fall = downhill(sim, x, z, 27);
+                if fall.length_squared() > 0.36 {
+                    let span = 78. + 102. * roll(seed, 451);
+                    stone(x, z, span, seed, true);
+                    let step = fall.normalize().perp() * span * (roll(seed, 77) - 0.5);
+                    stone(
+                        x + step.x as i32,
+                        z + step.y as i32,
+                        span * 0.52,
+                        hash(seed ^ 125),
+                        true,
+                    );
+                } else if fields.channel(x, z, 4, 1) > 0.26 {
+                    stone(x, z, 19. + 29. * roll(seed, 9), seed, false);
+                }
+            }
+        }
+    }
+    // A fan of angular gravel follows each hollow. Leave the hard
+    // running surface, foundations and firing lanes clear.
+    for (x0, z0, x1, z1, spacing) in [
+        (2230, 3080, 4540, 5750, 48),
+        (3090, 4100, 3760, 4540, 18),
+        (3820, 3080, 4330, 3730, 32),
+        (4780, 3670, 5100, 3940, 22),
+        (4340, 4720, 6890, 6310, 69),
+    ] {
+        for z0 in (z0..z1).step_by(spacing) {
+            for x0 in (x0..x1).step_by(spacing) {
+                let seed = hash(x0 as u32 * 65536 + z0 as u32 + 1319);
+                let r = |i| roll(seed, i);
+                let x = x0 + (r(1) * spacing as f32) as i32;
+                let z = z0 + (r(2) * spacing as f32) as i32;
+                let shore = fields.channel(x, z, 4, 2);
+                let debris = fields.channel(x, z, 4, 1);
+                let verge = fields.channel(x, z, 1, 0);
+                if verge < 0.44 || r(7) > 0.062 + 0.29 * debris + 0.41 * shore {
+                    continue;
+                }
+                let direction = r(8) * std::f32::consts::TAU;
+                let axis = Vec2::from_angle(direction);
+                let size = 3.8 + (8.5 + debris * 10.0 + shore * 5.0) * r(9).powi(2);
+                let count = 3 + seed % 6;
+                for i in 0..count {
+                    let length = if i == 0 {
+                        size
+                    } else {
+                        size * (0.14 + 0.66 * r(11 + i).powi(3))
+                    };
+                    let spread = axis * ((r(24 + i) - 0.5) * size * 4.8)
+                        + axis.perp() * ((r(48 + i) - 0.5) * size * 2.7);
+                    let a = x + spread.x as i32;
+                    let b = z + spread.y as i32;
+                    let edge = (fields.channel(a, b, 1, 0) * 144.0 - 64.0).max(0.);
+                    if edge < length * 0.67
+                        || ground(sim, a, b) < 255
+                        || grass::on_layout_road(sim.layout.as_ref(), a, b)
+                    {
+                        continue;
+                    }
+                    stone(a, b, length, hash(seed ^ (i + 621)), false);
+                }
+            }
+        }
+    }
+    // Loose scree along the firing berms. Sizes stay below the height
+    // of a tyre, keeping the top of each bank and the lanes readable.
+    for z in (3730..4270).step_by(19) {
+        for x in (5250..5870).step_by(24) {
+            let seed = hash(x as u32 * 65536 + z as u32);
+            if roll(seed, 1) > 0.21 || !range_scrub::disturbed_bank(x, z) {
+                continue;
+            }
+            for i in 0..(2 + seed % 5) {
+                let key = hash(seed ^ i);
+                let px = x + (roll(key, 10) * 31.0 - 15.0) as i32;
+                let pz = z + (roll(key, 11) * 64.0 - 32.0) as i32;
+                if range_scrub::disturbed_bank(px, pz) && ground(sim, px, pz) > 273 {
+                    stone(px, pz, 2.1 + 8.7 * roll(key, 12).powi(2), key, false);
+                }
+            }
+        }
+    }
+    // A few asymmetric spits, not a continuous necklace around the water.
+    for (x, z, scale) in [
+        (3321, 4314, 26),
+        (3359, 4250, 13),
+        (3470, 4414, 17),
+        (3550, 4357, 31),
+        (3579, 4286, 20),
+        (3338, 4376, 29),
+        (3276, 4244, 19),
+        (3623, 4210, 12),
+        (4917, 3776, 13),
+        (5009, 3798, 10),
+        (4941, 3857, 13),
+        (5019, 3836, 8),
+    ] {
+        let seed = hash(x as u32 + z as u32 * 10000);
+        for i in 0..21 {
+            let r = |n| roll(hash(seed ^ i), n);
+            let a = (r(2) - 0.5) * scale as f32 * 3.0;
+            let b = (r(3) - 0.5) * scale as f32 * 1.4;
+            let length = if i == 0 {
+                scale as f32
+            } else {
+                scale as f32 * (0.065 + 0.61 * r(4).powi(3))
+            };
+            stone(
+                x + a as i32,
+                z + (b + a * 0.4) as i32,
+                length,
+                hash(seed ^ i),
+                false,
+            );
+        }
+    }
+}
+
+pub(super) fn publish(
+    mut commands: Commands,
+    scene: Res<Scene>,
+    gas: Res<GasInput>,
+    streaming: Res<streaming::Streaming>,
+    camera: Query<(&Transform, &Projection), With<GasCamera>>,
+    mut state: Local<Landscape>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let cut = streaming.rebase_lod(gas.window);
+    let fields = gas
+        .ground_survey
+        .as_deref()
+        .filter(|_| gas.params.world_quality.z > 1.5);
+    let active = fields.is_some();
+    let generation = active.then_some(scene.generation);
+    let state = &mut *state;
+    if generation != state.generation || scene.sim.tick < state.tick {
+        for stone in state.rocks.drain(..) {
+            commands.entity(stone.entity).despawn();
+        }
+        state.generation = generation;
+        if let Some(fields) = fields {
+            let lib = state
+                .library
+                .get_or_insert_with(|| Library::load(&mut meshes, &mut materials, &mut images));
+            place(&scene.sim, fields, |rock| {
+                let entity = commands
+                    .spawn((
+                        Mesh3d(lib.shapes[rock.kind][1].clone()),
+                        MeshMaterial3d(lib.materials[rock.tone].clone()),
+                        rock.pose,
+                    ))
+                    .id();
+                state.rocks.push(Stone {
+                    entity,
+                    anchor: rock.anchor,
+                    kind: rock.kind,
+                    near_radius_sq: (rock.pose.scale.x * 12.).clamp(95., 980.).powi(2),
+                    fine: false,
+                });
+            });
+            state.removed = scene.sim.removed;
+        }
+    }
+    state.tick = scene.sim.tick;
+    if !active {
+        return;
+    }
+    if scene.sim.removed != state.removed {
+        state.removed = scene.sim.removed;
+        state.rocks.retain(|rock| {
+            let alive = natural(&scene.sim, rock.anchor);
+            if !alive {
+                commands.entity(rock.entity).despawn();
+            }
+            alive
+        });
+    }
+    let Some((pose, projection)) = camera.iter().next() else {
+        return;
+    };
+    let lib = state.library.as_ref().unwrap();
+    let eye = pose.translation;
+    let focus = eye
+        + *pose.forward()
+            * ((scene.sim.ground_level() as f32 - eye.y) / pose.forward().y.min(-0.01)).max(0.);
+    let ortho = matches!(projection, Projection::Orthographic(_));
+    for rock in &mut state.rocks {
+        let origin = Vec3::from_array(rock.anchor.map(|i| i as f32));
+        let distance_sq = if ortho {
+            origin.distance_squared(focus) + 360. * 360.
+        } else {
+            origin.distance_squared(eye)
+        };
+        let fine = distance_sq < rock.near_radius_sq * if rock.fine && !cut { 1.21 } else { 1.0 };
+        if fine != rock.fine {
+            rock.fine = fine;
+            commands
+                .entity(rock.entity)
+                .insert(Mesh3d(lib.shapes[rock.kind][usize::from(!fine)].clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_outcrops_have_two_real_lods_and_complete_mips() {
+        let lib = pack::decode(STONE).unwrap();
+        assert_eq!(lib.len(), 8);
+        for i in 0..4 {
+            let high = &lib[&format!("outcrop_{i}_0")].mesh;
+            let low = &lib[&format!("outcrop_{i}_1")].mesh;
+            assert!(low.count_vertices() * 3 < high.count_vertices());
+            assert!(high.count_vertices() <= 15000);
+        }
+        for image in [NORMAL, DIFFUSE, ORM] {
+            assert_eq!(
+                image.len(),
+                (0..=10).map(|lod| 4usize << (2 * lod)).sum::<usize>()
+            );
+        }
+    }
+}

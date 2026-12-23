@@ -435,6 +435,16 @@ class ReportTests(unittest.TestCase):
         after['workload_snapshots'] = dict(status='observed')
         self.assertIn('different:workload_observation_mode', profile.compare(before, after)['reasons'])
 
+    def test_compare_rejects_different_world_lighting_and_camera(self):
+        self.write()
+        before = profile.analyze(self.path)
+        before["manifest"]["WorldView"] = dict(Zone=7, Look="golden", Camera="1,2,3,4,5,6,0", Fov=38)
+        self.assertTrue(profile.compare(before, before)["eligible"])
+        for key, value in [("Look", "dusk"), ("Zone", 1), ("Camera", None), ("Fov", 75)]:
+            after = json.loads(json.dumps(before))
+            after["manifest"]["WorldView"][key] = value
+            self.assertIn("different:WorldView", profile.compare(before, after)["reasons"])
+
     def test_build_context_is_explicit_and_compares_toolchain_flags_and_refresh(self):
         self.write()
         before = profile.analyze(self.path)

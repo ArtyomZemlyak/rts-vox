@@ -108,6 +108,7 @@ pub(super) struct Bricks {
     filter: CachedComputePipelineId,
     relief_indices: Buffer,
     relief_pending: u32,
+    canopy: canopy::CanopyGrid,
     origin: UniformBuffer<ReliefWindow>,
     previous_origin: Option<[i32; 3]>,
     distant_config: UniformBuffer<DistantMipConfig>,
@@ -216,7 +217,7 @@ impl Bricks {
             buffer: make_buffer(
                 "terrain occupied bricks and distant mip",
                 RELIEF_BASE + 2 * RELIEF_COLUMNS + 2 * (RELIEF_COLUMNS / 64)
-                    + crate::world_props::damage::CAP,
+                    + crate::world_props::damage::CAP + canopy::WORDS,
             ),
             indices: make_buffer("terrain dirty bricks", DISTANT_MIP_BASE),
             coarse_indices: make_buffer("terrain dirty coarse bricks", DISTANT_MIP_BASE),
@@ -229,6 +230,7 @@ impl Bricks {
             filter,
             relief_indices: make_buffer("dirty relief tiles", RELIEF_COLUMNS / 64),
             relief_pending: 0,
+            canopy: default(),
             origin: UniformBuffer::from(ReliefWindow::default()),
             previous_origin: None,
             distant_config: UniformBuffer::from(DistantMipConfig::default()),
@@ -250,6 +252,19 @@ impl Bricks {
             full: false,
             dims: [0; 3],
         }
+    }
+
+    // Coverage changes on a new forest or presentation mode, including
+    // transitions without any terrain upload. Reclassify the occupied
+    // columns before the very next query; panning does not touch the grid.
+    pub fn sync_canopy(&mut self, next: &canopy::CanopyGrid, queue: &RenderQueue) {
+        if self.canopy.same_upload(next) {
+            return;
+        }
+        queue.write_buffer(&self.buffer, (4 * canopy::BASE) as u64,
+            super::le_bytes(next.upload()).as_ref());
+        self.canopy = next.clone();
+        self.full = true;
     }
 
     pub fn is_ready(&self) -> bool {
@@ -278,6 +293,11 @@ impl Bricks {
         let wide = u32::from(distant_bounds.y > 255.0);
         let word_offset = distant_bounds.w.max(0.0) as u32;
         let next_key = [cols[0], cols[1], wide, word_offset];
+        // The fit at the upper boundary depends on whether it is a
+        // moving cache edge or the top of the actual world.
+        if (self.distant_key[0] != 0) != (cols[0] != 0) {
+            self.full = true;
+        }
         if cols[0] == 0 || cols[1] == 0 {
             self.distant_key = [0; 4];
             self.distant_full = false;
@@ -486,7 +506,7 @@ impl Bricks {
         self.previous_origin = Some(window.origin);
         let [ox, oy, oz] = window.origin.map(|v| v as u32);
         self.origin.set(ReliefWindow {
-            origin: UVec4::new(ox, oy, oz, u32::from(full_replace)),
+            origin: UVec4::new(ox, oy, oz, u32::from(cols[0] != 0 && oy + window.dims[1] < distant_bounds.y as u32)),
             keep,
         });
         self.origin.write_buffer(device, queue);

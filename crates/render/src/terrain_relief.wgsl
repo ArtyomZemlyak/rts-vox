@@ -17,6 +17,23 @@ fn tile_pixel(group:u32,lane:vec3<u32>)->vec2<u32> {
     let nx=config.x>>3u;
     return vec2(id%nx,id/nx)*8u+lane.xy;
 }
+// Same two bits per 40 cm cell for fitted relief, visible rays, and the
+// distant cap. See gas/canopy.rs. A missing grid leaves every cell solid.
+fn canopy_cell(xz:vec2<u32>,m:u32)->bool {
+    if m!=4u && m!=5u {return false;}
+    let base=6050176u;
+    if arrayLength(&bricks)<base+3u {return false;}
+    let shift=bricks[base];
+    if shift==0u {return false;}
+    let size=vec2(bricks[base+1u],bricks[base+2u]);
+    let c=xz>>vec2(min(shift,31u));
+    if any(c>=size) {return false;}
+    let idx=c.x+size.x*c.y;
+    let addr=base+3u+(idx>>4u);
+    if addr>=arrayLength(&bricks) {return false;}
+    return ((bricks[addr]>>((idx&15u)*2u+(m-4u)))&1u)!=0u;
+}
+
 fn column_material(v:vec2<u32>,y:u32)->u32 {
     let i=v.x+config.x*((y%config.y)+config.y*v.y);
     return (terrain[i>>3u]>>((i&7u)*4u))&15u;
@@ -42,6 +59,9 @@ fn relief_columns(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_i
     workgroupBarrier();
     let wy=relief_window.origin.y;
     let y_ceil=wy+config.y;
+    let dims_xz=config.xz;
+    let q_xz=(v+dims_xz-relief_window.origin.xz%dims_xz)%dims_xz;
+    let world_xz=relief_window.origin.xz+q_xz;
     var top=y_ceil;
     var word=0u;
     while top>wy {
@@ -52,13 +72,12 @@ fn relief_columns(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_i
         if height<(y&7u)+1u {top=(y&~7u)+height;continue;}
         let m=column_material(v,y);
         if m!=0u {atomicMax(&top_all,top);}
-        if m!=0u && m!=15u {
+        // Keep the all-occupant bound unchanged for actor queries. Only
+        // the visible-ground bound can pass through a replaced canopy.
+        if m!=0u && m!=15u && !canopy_cell(world_xz,m) {
             atomicMax(&top_static,top);
             if soil(m) && top<65536u && supported_soil(v,y,wy) {
                 let old=bricks[at];
-                let dims_xz=config.xz;
-                let q_xz=(v+dims_xz-relief_window.origin.xz%dims_xz)%dims_xz;
-                let world_xz=relief_window.origin.xz+q_xz;
                 let keep_history=all(world_xz>=relief_window.keep.xy) && all(world_xz<relief_window.keep.zw);
                 let scar=keep_history && ((top<y_ceil && (old&65535u)>top) || ((old&65535u)==top && (old&0x100000u)!=0u));
                 if scar {atomicOr(&tile_scar,0x8000u);}
@@ -113,6 +132,8 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
     var mass=25.0;
     var valid=true;
     var flat_tile=true;
+    let room=i32(relief_window.origin.y+config.y)-h;
+    let scroll_top=relief_window.origin.w!=0u;
     // Bilateral opposite-pair relief filter: smooths continuous natural slopes up
     // to ~68 deg (where opposite pairs cancel and second differences stay small)
     // while keeping vertical cliffs, non-earth walls, overhangs, and sharp blast
@@ -154,7 +175,9 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
                 }
                 let step_jump=min(sec,max(abs(dp),abs(dm)));
                 let pair_w=select(1.0-smoothstep(6.0,9.0,f32(step_jump)),1.0,cheb<=2u);
-                let pw=w*pair_w;
+                // The streaming ceiling can censor just one member of a
+                // symmetric pair. Neither member should then tilt the fit.
+                let pw=select(w*pair_w,0.0,scroll_top && max(dp,dm)==room);
                 sum+=pw*f32(dp+dm);
                 mass+=2.0*pw;
             } else if ok_p {
@@ -179,7 +202,33 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
         curv+=max(0.0,curv-4.5)*0.5;
     }
     let steep_taper=1.0-smoothstep(5.5,9.5,curv);
-    let delta=clamp(sum/max(mass,1.0),-2.9,2.9)*min(zero_taper,steep_taper);
+    var delta=clamp(sum/max(mass,1.0),-2.9,2.9)*min(zero_taper,steep_taper);
+    // A clipped sample is only a lower bound. Near the upper Y plane,
+    // a symmetric average would fold a rising face into a horizontal lid.
+    // Extrapolate the last two measured heights along the downhill rays.
+    // No new surface is added above the window, only the end coefficients
+    // of the spline change. Do not extrapolate cliffs or damaged rims.
+    if scroll_top && valid && !flat_tile && room==0 && !scar_edge {
+        var rise=0.0;
+        var count=0.0;
+        for(var k=0u;k<9u;k++) {
+            if k==4u {continue;}
+            let row=k/3u;
+            let d=vec2<i32>(i32(k-3u*row)-1,i32(row)-1);
+            let a=vec2<u32>(vec2<i32>(v+dims)+d)%dims;
+            let b=vec2<u32>(vec2<i32>(v+dims)+2*d)%dims;
+            let c=vec2<u32>(vec2<i32>(v+dims)+3*d)%dims;
+            let r1=h-i32(bricks[RAW_HEIGHT+a.x+config.x*a.y]&65535u);
+            let r2=h-i32(bricks[RAW_HEIGHT+b.x+config.x*b.y]&65535u);
+            let r3=h-i32(bricks[RAW_HEIGHT+c.x+config.x*c.y]&65535u);
+            if r2>0 && r3>r2 && r3<19 {
+                let add=select(2*r3-3*r2,r2-2*r1,r1>0);
+                rise+=clamp(f32(add),0.,3.8);
+                count+=1.0;
+            }
+        }
+        delta=rise/max(count,1.)*zero_taper;
+    }
     let encoded=u32(round(delta*128.0+512.0))<<21u;
     bricks[FIT_HEIGHT+id]=select(0u,centre|encoded|select(0u,0x80000000u,flat_tile),valid);
 }

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Полигон v2 · RTS Vox</title>
+<style>
+:root{color-scheme:dark;--base:#121513;--text:#f2f1e9;--soft:#aab1a9;--accent:#f6cb84;--edge:#38403b}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);background:var(--base);font:15px/1.35 "Segoe UI",sans-serif}
+button,a{color:inherit;background:none;border:0;text-decoration:none;font:inherit;cursor:pointer}
+button:hover,a:hover{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+main{width:min(1700px,96vw,calc((100svh - 224px) * 1.7778));min-width:min(900px,96vw);margin:auto}
+header,nav,footer,.row,.actions{display:flex;align-items:center;gap:14px}
+header{height:66px;justify-content:space-between}
+.brand{font-size:17px;font-weight:650;letter-spacing:-.3px;white-space:nowrap}
+.mark{height:18px;width:26px;margin-right:10px;display:inline-block;vertical-align:-2px;
+background:var(--accent);clip-path:polygon(0 100%,42% 0,58% 39%,68% 13%,100% 100%,86% 100%,67% 49%,57% 74%,42% 37%,17% 100%)}
+nav{position:relative;gap:4px;overflow-x:auto;padding-block:5px}
+nav button{white-space:nowrap;color:var(--soft);border-radius:5px;padding:7px 12px;font-weight:500}
+nav button[aria-pressed=true]{color:var(--accent);background:#383124}
+figure{margin:0;position:relative;overflow:hidden;border-radius:6px;isolation:isolate;background:#060806;aspect-ratio:16/9}
+figure img,figure input{position:absolute;width:100%;height:100%;inset:0;object-fit:contain;user-select:none;pointer-events:none}
+#earlier{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+figure input{opacity:0;pointer-events:auto;cursor:ew-resize;margin:0}
+figure:has(input:focus-visible){outline:2px solid var(--accent)}
+figure:fullscreen{border-radius:0;background:#050605}
+#handle{position:absolute;inset-block:0;left:var(--split);background:white;width:2px;box-shadow:0 0 6px #0006;pointer-events:none}
+#handle:before{content:"‹  ›";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;white-space:pre;
+width:40px;height:40px;line-height:36px;font-size:23px;border:2px solid;border-radius:50%;background:#121513aa}
+.tag{position:absolute;bottom:14%;background:#111713d9;padding:5px 10px;font-weight:600;letter-spacing:.5px;
+border-radius:4px;font-size:12px;pointer-events:none;left:16px}
+#current{left:auto;right:16px}
+#expand{position:absolute;top:16px;right:16px;display:grid;place-items:center;
+background:#111713bb;border-radius:5px;padding:9px}
+.row{height:73px;justify-content:space-between}
+h1{font-size:clamp(17px,1.3vw,23px);font-weight:550;letter-spacing:-.35px;margin:0}
+#count{font-variant-numeric:tabular-nums;color:var(--accent);font-size:14px;letter-spacing:.6px}
+#description,footer{font-size:13px;color:var(--soft)}
+.actions{gap:8px;white-space:nowrap}
+.actions button,.actions a{padding:7px 11px;font-size:14px;border:1px solid var(--edge);border-radius:5px}
+.actions button{font-size:19px;line-height:1;height:35px}
+#strip{position:relative;display:flex;gap:9px;overflow-x:auto;scrollbar-color:#555d55 #191d19;scrollbar-width:thin;padding:4px 2px 10px}
+#strip button{padding:0;border-radius:4px;opacity:.65;position:relative;flex:0 0 clamp(88px,8.5vw,143px);aspect-ratio:16/9}
+#strip img{display:block;width:100%;height:100%;object-fit:cover;border-radius:4px}
+#strip button:hover,#strip button[aria-pressed=true]{opacity:1}
+#strip button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:1px}
+footer{padding:7px 0 18px;font-size:12px;justify-content:space-between}
+[hidden]{display:none!important}
+@media(max-width:800px){header{height:auto;align-items:start;gap:4px;flex-direction:column;padding:10px 0}
+nav{width:100%}nav button{padding:6px 9px}.row{height:auto;gap:9px;flex-wrap:wrap;padding:10px 0}.actions{margin-left:auto}
+#expand{right:7px;top:7px}.tag{font-size:10px;padding:4px 7px}footer{flex-wrap:wrap;gap:5px}}
+</style>
+<main>
+<header>
+<div class="brand"><i class="mark"></i><span id="brand">Полигон v2</span></div>
+<nav id="modes" aria-label="Режим просмотра"></nav>
+<span id="count"></span>
+</header>
+<figure id="frame" style="--split:46%">
+<img id="latest" alt="">
+<div id="comparison" hidden>
+<img id="earlier" alt="">
+<div id="handle"></div><span class="tag" id="previous">Исходник</span><span class="tag" id="current">Сейчас</span>
+<input id="split" type="range" min="0" max="100" value="46" aria-label="Доля исходного кадра">
+</div>
+<button id="expand" type="button" aria-label="Полный экран" title="Полный экран">
+<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 8V2h6m4 0h6v6m0 4v6h-6m-4 0H2v-6"/></svg>
+</button>
+</figure>
+<div class="row"><div aria-live="polite"><h1 id="subject"></h1><div id="description"></div></div>
+<div class="actions">
+<a id="old" target="_blank" rel="noopener" hidden>До ↗</a>
+<a id="full" target="_blank" rel="noopener">Открыть PNG ↗</a>
+<button id="prev" aria-label="Предыдущий кадр">←</button>
+<button id="next" aria-label="Следующий кадр">→</button>
+</div></div>
+<div id="strip" aria-label="Выбор ракурса"></div>
+<footer><span id="note">Кадры из игры · 1 км² · 10 см на воксель</span><span id="keys">← → Ракурс &nbsp; · &nbsp; 1–5 Режим</span></footer>
+</main>
+<script>
+"use strict";
+const gallery = /*GALLERY*/[];
+const el = id => document.getElementById(id);
+let group, position;
+const modes = el("modes"), strip = el("strip"), split = el("split");
+if (gallery[0]?.brand) {
+  el("brand").textContent=gallery[0].brand;
+  document.title=gallery[0].brand+" · RTS Vox";
+  el("note").textContent=gallery[0].note;
+  el("keys").textContent="← → Ракурс";
+}
+
+function button(bar, text, callback) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.title = text;
+  b.setAttribute("aria-label", text);
+  b.addEventListener("click", callback);
+  return bar.appendChild(b);
+}
+function mark(bar, index) {
+  Array.from(bar.children).forEach((b, i) => b.setAttribute("aria-pressed", i === index));
+  const b = bar.children[index];
+  if (b.offsetLeft < bar.scrollLeft || b.offsetLeft + b.offsetWidth > bar.clientWidth + bar.scrollLeft)
+    bar.scrollLeft = b.offsetLeft - (bar.clientWidth - b.offsetWidth) * 0.5;
+}
+function setSplit() {
+  const pct = +split.value;
+  el("frame").style.setProperty("--split", pct + "%");
+  el("previous").hidden = pct < 16;
+  el("current").hidden = pct > 84;
+}
+function display(node, photo, title) {
+  // Start with a lightweight preview. Only reveal the PNG if still on this frame.
+  const key = photo.image;
+  node.alt = title;
+  node.dataset.key = key;
+  node.src = photo.preview;
+  const png = new Image();
+  png.onload = () => { if (node.dataset.key === key) node.src = key; };
+  png.src = key;
+}
+function show(index) {
+  const n = group.images.length;
+  position = (index+n)%n;
+  const photo = group.images[position];
+  const comparing = Boolean(photo.before);
+  display(el("latest"), photo, photo.title + " · " + group.title);
+  el("comparison").hidden = el("old").hidden = !comparing;
+  if (comparing) {
+    el("previous").textContent=group.previous || "Исходник";
+    el("current").textContent=group.current || "Сейчас";
+    display(el("earlier"), photo.before, photo.title + " · " + el("previous").textContent);
+    el("old").href = photo.before.image;
+    setSplit();
+  }
+  el("subject").textContent = photo.title;
+  el("count").textContent = (position+1).toString().padStart(2,"0") + " / " + n.toString().padStart(2,"0");
+  const info = comparing ? (photo.description || el("previous").textContent+" слева, новая версия справа. Перетащите границу.") :
+      group.id === "battle" ? "Живой бой · встречный сценарий с тяжёлой техникой" :
+      group.title + " · " + (photo.camera[6] ? "Ортографическая камера" : "Угол обзора " + photo.camera[7] + "°");
+  el("description").textContent = info + " · " + photo.size.join(" × ");
+  el("full").textContent = comparing ? "После ↗" : "Открыть PNG ↗";
+  el("full").href = photo.image;
+  mark(strip, position);
+  const target = "#" + group.id + "/" + photo.id;
+  if (location.hash !== target) location.replace(target);
+}
+function select(next, id) {
+  if (group !== next) {
+    group = next;
+    mark(modes, gallery.indexOf(next));
+    strip.replaceChildren();
+    group.images.forEach((photo, i) => {
+      const t = button(strip, photo.title, () => show(i));
+      const image = new Image();
+      image.src = photo.preview;
+      image.alt = "";
+      t.append(image);
+    });
+  }
+  show(Math.max(0, group.images.findIndex(p => p.id === id)));
+}
+function navigate() {
+  const [mode, id] = location.hash.slice(1).split("/");
+  if (mode === group?.id && id === group?.images[position]?.id) return;
+  select(gallery.find(m => m.id === mode) || gallery[0], id);
+}
+gallery.forEach(m => {
+  button(modes, m.title, () => select(m, group.images[position].id)).textContent = m.title;
+});
+split.addEventListener("input", setSplit);
+el("prev").onclick = () => show(position - 1);
+el("next").onclick = () => show(position + 1);
+el("expand").hidden = !document.fullscreenEnabled;
+el("expand").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else el("frame").requestFullscreen();
+};
+document.addEventListener("fullscreenchange", () => {
+  const label = document.fullscreenElement ? "Свернуть" : "Полный экран";
+  el("expand").title = label;
+  el("expand").setAttribute("aria-label", label);
+});
+window.addEventListener("hashchange", navigate);
+window.addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.target === split) return;
+  if (event.key === "ArrowLeft") show(position - 1);
+  if (event.key === "ArrowRight") show(position + 1);
+  if (/^[1-5]$/.test(event.key) && gallery[+event.key-1])
+    select(gallery[+event.key-1], group.images[position].id);
+});
+if (gallery.length) navigate();
+</script>
+</html>

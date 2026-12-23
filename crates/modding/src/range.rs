@@ -502,8 +502,47 @@ pub struct RangeForest {
     pub density: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fade_at_edge: bool,
+    /// Optional density multiplier (0..f) per 28-voxel forest cell.
+    /// Row-major over cells touching [min, max), aligned to the world.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub habitat: String,
+    /// Inclusive trunk + crown height range in voxels. Unspecified stands
+    /// retain the original procedural height distribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_height: Option<[u32; 2]>,
 }
 impl RangeForest {
+    pub fn height(&self, seed: u32) -> u32 {
+        let [lo, hi] = self.tree_height.unwrap_or([19, 36]);
+        lo + ((seed >> 13) % (hi - lo + 1))
+    }
+
+    /// The first stand to admit this cell owns the tree. Resolve overlaps
+    /// identically in occupancy generation, damage queries and both mesh LODs.
+    pub fn height_at(regions: &[Self], x: i32, z: i32, seed: u32) -> Option<u32> {
+        regions.iter().find(|f| f.admits(x, z, seed)).map(|f| f.height(seed))
+    }
+
+    fn span(&self, axis: usize) -> usize {
+        ((self.max[axis]-1) / 28 - self.min[axis] / 28 + 1) as usize
+    }
+
+    fn habitat_valid(&self) -> bool {
+        self.habitat.is_empty() || (self.habitat.len() == self.span(0) * self.span(1)
+            && self.habitat.as_bytes().iter().all(u8::is_ascii_hexdigit))
+    }
+
+    fn local_density(&self, x: i32, z: i32) -> u32 {
+        if self.habitat.is_empty() {
+            return self.density;
+        }
+        let i = (x / 28 - self.min[0] / 28) as usize;
+        let j = (z / 28 - self.min[1] / 28) as usize;
+        let cover = self.habitat.as_bytes().get(j * self.span(0) + i)
+            .and_then(|b| char::from(*b).to_digit(16)).unwrap_or(0);
+        (self.density * cover + 7) / 15
+    }
+
     pub fn contains(&self, x: i32, z: i32) -> bool {
         if x < self.min[0] || x >= self.max[0] || z < self.min[1] || z >= self.max[1] {
             return false;
@@ -521,8 +560,9 @@ impl RangeForest {
         if !self.contains(x, z) {
             return false;
         }
+        let density = self.local_density(x, z);
         if !self.fade_at_edge {
-            return seed % 100 < self.density;
+            return seed % 100 < density;
         }
         // The layout validator bounds both widths to 16,384, so even the
         // squared width product times 100 fits i64.
@@ -532,7 +572,7 @@ impl RangeForest {
         let dz = 2 * i64::from(z) - i64::from(self.min[1]) - i64::from(self.max[1]);
         let edge = (width * depth).pow(2);
         let distance = (dx * depth).pow(2) + (dz * width).pow(2);
-        let density = i64::from(self.density) * (edge - distance).max(0) / edge;
+        let density = i64::from(density) * (edge - distance).max(0) / edge;
         i64::from(seed.rotate_right(11) % 100) < density
     }
 }
@@ -1595,6 +1635,8 @@ impl RangeLayout {
                                     || f.max[a] < f.min[a]
                                     || i64::from(f.max[a]) - i64::from(f.min[a]) < 56
                             })
+                            || !f.habitat_valid()
+                            || f.tree_height.is_some_and(|[lo, hi]| lo < 16 || lo > hi || hi > 70)
                     })
             })
             || r.roads.len() > 16
@@ -1926,6 +1968,8 @@ mod tests {
             max: [320, 352],
             density: 45,
             fade_at_edge: false,
+            habitat: String::new(),
+            tree_height: None,
         };
         assert!(forest.contains(192, 224));
         assert!(!forest.contains(64, 96));
@@ -1939,6 +1983,50 @@ mod tests {
         layout.forest_regions.as_mut().unwrap()[0].density = 45;
         layout.forest_regions.as_mut().unwrap()[0].max[0] = i32::MIN;
         assert!(layout.validate().is_err());
+    }
+
+    #[test]
+    fn canopy_mask_is_optional_world_aligned_and_validated() {
+        let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        let mut patch = RangeForest {
+            min: [83, 83],
+            max: [168, 168],
+            density: 100,
+            fade_at_edge: false,
+            habitat: String::new(),
+            tree_height: None,
+        };
+        assert!(!ron::to_string(&patch).unwrap().contains("habitat"));
+        assert!(!ron::to_string(&patch).unwrap().contains("tree_height"));
+        assert_eq!(patch.height(17 << 13), 36);
+        assert_eq!(patch.height(18 << 13), 19);
+        assert!(patch.admits(119, 124, 99));
+        patch.tree_height = Some([34, 62]);
+        let mut taller = patch.clone();
+        taller.tree_height = Some([67, 67]);
+        let stands = [patch.clone(), taller];
+        assert_eq!(RangeForest::height_at(&stands, 119, 124, 28 << 13), Some(62));
+        assert_eq!(RangeForest::height_at(&stands, 119, 124, 29 << 13), Some(34));
+        assert_eq!(RangeForest::height_at(&stands, 81, 124, 99), None);
+        // Covers cells 2..=5, with a clearing at col 4 and row 4.
+        patch.habitat = "fffffffff70fffff".into();
+        assert!(patch.admits(111, 124, 46));
+        assert!(!patch.admits(111, 124, 47));
+        assert!(!patch.admits(112, 124, 0));
+        patch.fade_at_edge = true;
+        assert!(!patch.admits(119, 124, 0));
+        assert!(patch.admits(146, 124, 0));
+        layout.forest_regions = Some(vec![patch]);
+        assert_eq!(RangeLayout::from_ron(&layout.to_ron().unwrap()).unwrap(), layout);
+        for invalid in [[14, 53], [44, 37], [35, 71]] {
+            layout.forest_regions.as_mut().unwrap()[0].tree_height = Some(invalid);
+            assert!(layout.validate().is_err());
+        }
+        layout.forest_regions.as_mut().unwrap()[0].tree_height = None;
+        for invalid in ["fff", "fffffffZffffffff", "fffffffffffffffff"] {
+            layout.forest_regions.as_mut().unwrap()[0].habitat = invalid.into();
+            assert!(layout.validate().is_err());
+        }
     }
 
     #[test]

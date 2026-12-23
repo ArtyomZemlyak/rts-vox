@@ -47,7 +47,7 @@ function Get-RangeCompetingProcesses {
 }
 
 function Get-RangeInputHashes {
-    param([string]$Repo, [switch]$SavedTuning, [string]$SnapshotPath)
+    param([string]$Repo, [switch]$SavedTuning, [string]$SnapshotPath, [string]$ScenePath, [string]$GroundSurvey)
     # Ordinal ordering is identical in Windows PowerShell5 and PowerShell7,
     # regardless of current culture or punctuation collation rules.
     $paths = [string[]]@(Get-ChildItem -LiteralPath (Join-Path $Repo 'data') -Recurse -File -Filter '*.ron' | ForEach-Object { $_.FullName })
@@ -64,6 +64,17 @@ function Get-RangeInputHashes {
             Path = 'profile-snapshot'
             SourcePath = $snapshotFile
             Sha256 = (Get-FileHash -LiteralPath $snapshotFile -Algorithm SHA256).Hash
+        }
+    }
+
+    # A generated roster can live outside data/. Equal scenes in separate
+    # QA directories must compare by content, with their roles preserved.
+    foreach ($inputFile in @(@('profile-scene', $ScenePath), @('ground-survey', $GroundSurvey))) {
+        if ($inputFile[1]) {
+            [pscustomobject]@{
+                Path = $inputFile[0]
+                Sha256 = (Get-FileHash -LiteralPath $inputFile[1] -Algorithm SHA256).Hash
+            }
         }
     }
 

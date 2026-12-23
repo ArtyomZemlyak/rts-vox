@@ -245,11 +245,11 @@ fn prepare_uniforms(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     mut uniforms: ResMut<OcclusionUniforms>,
-    views: Query<(Entity, &ExtractedView, &Occlusion)>,
+    views: Query<(Entity, &ExtractedView, &Occlusion, Option<&bevy::render::camera::TemporalJitter>)>,
 ) {
     uniforms.0.clear();
-    for (entity, view, o) in &views {
-        let clip_from_view = view.clip_from_view;
+    for (entity, view, o, jitter) in &views {
+        let clip_from_view = crate::gas::temporal::sampled_projection(view, jitter);
         let u = OcclusionUniform {
             view_from_clip: clip_from_view.inverse(),
             clip_from_view,

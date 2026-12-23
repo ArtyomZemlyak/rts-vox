@@ -231,6 +231,10 @@ $hashCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
 try {
     New-Item -ItemType Directory -Path $hashData -Force | Out-Null
     foreach ($name in $hashFiles) { Set-Content -LiteralPath (Join-Path $hashData $name) -Value 'fixture' }
+    $chosenScene = Join-Path $hashData 'ab.ron'
+    $selected = @(Get-RangeInputHashes -Repo $hashRepo -ScenePath $chosenScene -GroundSurvey $chosenScene)
+    Assert-Profile ($selected.Count -eq 5 -and $selected[3].Path -eq 'profile-scene' -and $selected[4].Path -eq 'ground-survey') 'Scene/survey role missing from input hashes'
+    Assert-Profile ($selected[3].Sha256 -eq (Get-FileHash -LiteralPath $chosenScene).Hash) 'Scene content hash mismatch'
     foreach ($culture in 'ru-RU', 'en-US', 'tr-TR') {
         [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo($culture)
         $hashes = @(Get-RangeInputHashes -Repo $hashRepo)

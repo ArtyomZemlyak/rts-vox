@@ -5,6 +5,12 @@ param(
     [string]$Output = '',
     # Reproduce an explicit saved simulation, including its queued commands.
     [string]$SnapshotPath = '',
+    # Authored or generated battlefield with its own roster. World-battle only.
+    [string]$ScenePath = '',
+    [string]$GroundSurvey = '',
+    [ValidateRange(0, 65535)][int]$SceneZone = 0,
+    [ValidateSet('golden', 'overcast', 'dusk')][string]$SceneLook = 'golden',
+    [ValidateSet('spatial', 'temporal')][string]$WorldAA = 'spatial',
     [switch]$SkipBuild,
     # Reproduce the ordinary player's persisted knobs; stock remains default.
     [switch]$SavedTuning,
@@ -56,6 +62,27 @@ try {
     if ($RayonWorkers -gt 0) { $env:RAYON_NUM_THREADS = "$RayonWorkers" }
     if (($SnapshotPath -and ($Scenarios.Count -ne 1 -or $Scenarios[0] -ne 'snapshot')) -or ($Scenarios -contains 'snapshot' -and -not $SnapshotPath)) { throw '-SnapshotPath requires exactly the snapshot scenario.' }
     if ($SnapshotPath) { $SnapshotPath = (Resolve-Path -LiteralPath $SnapshotPath).Path }
+    if ($ScenePath) {
+        if ($Scenarios.Count -ne 1 -or $Scenarios[0] -ne 'world-battle') { throw '-ScenePath requires exactly the world-battle scenario.' }
+        $ScenePath = (Resolve-Path -LiteralPath $ScenePath).Path
+        if ($GroundSurvey) { $GroundSurvey = (Resolve-Path -LiteralPath $GroundSurvey).Path }
+    } elseif ($GroundSurvey -or $SceneZone -or $PSBoundParameters.ContainsKey('SceneLook') -or $PSBoundParameters.ContainsKey('WorldAA')) {
+        throw '-GroundSurvey, -SceneZone, -SceneLook and -WorldAA require -ScenePath.'
+    }
+    if ($env:RTS_VOX_WORLD_CAMERA -and $CameraTour) { throw 'A world camera would override the camera tour.' }
+    if ($env:RTS_VOX_WORLD_CAMERA -like '*|*') { throw 'Multiple world views are only available for captures.' }
+    $worldView = if ($ScenePath -or $env:RTS_VOX_WORLD_CAMERA) {
+        [ordered]@{
+            Zone = $SceneZone
+            Look = if ($ScenePath) { $SceneLook } else { $null }
+            AA = $WorldAA
+            Camera = $env:RTS_VOX_WORLD_CAMERA
+            Fov = $env:RTS_VOX_WORLD_FOV
+            Model = $env:RTS_VOX_MODEL
+            Atlas = $env:RTS_VOX_MODEL_ATLAS
+        }
+    } else { $null }
+    $inputs = @{Repo=$repo; SavedTuning=$SavedTuning; SnapshotPath=$SnapshotPath; ScenePath=$ScenePath; GroundSurvey=$GroundSurvey}
     if ($CorePhases -and $TriggerMilliseconds -gt 0) { throw '-CorePhases and -TriggerMilliseconds are separate diagnostic modes.' }
     if ($BinaryPath -and -not $SkipBuild) { throw '-BinaryPath requires -SkipBuild.' }
     if (-not $Foreground -and ($Maximized -or $LaunchWindowStyle -ne 'Hidden')) { throw 'Background profiling does not activate/maximize windows. Use explicit -WindowWidth/-WindowHeight; -Foreground is required for an activating launch.' }
@@ -100,7 +127,8 @@ try {
                 SourceProvenance = 'SourceAtLaunch is not proof of the source used to build this binary; BinarySha256 identifies the measured executable.'
                 BinaryPath = $binary; BinarySha256 = $binaryHash; BuildEvidence = $buildEvidence
                 TuningMode = if ($SavedTuning) { 'saved' } else { 'stock' }
-                InputHashes = @(Get-RangeInputHashes -Repo $repo -SavedTuning:$SavedTuning -SnapshotPath $SnapshotPath)
+                InputHashes = @(Get-RangeInputHashes @inputs)
+                WorldView = $worldView
                 RayonEnvironment = $env:RAYON_NUM_THREADS; NavigationWorkers = $NavigationWorkers
                 PhysicsWorkers = $PhysicsWorkers; LaunchWindowStyle = $LaunchWindowStyle
                 ComputeWorkers = $ComputeWorkers
@@ -127,7 +155,14 @@ try {
                 'actions'     { @('--drive', '--view', 'overview', '--realtime', '--profile-actions') }
                 'battle'       { @('--battle') }
                 'battle-eight' { @('--battle-eight') }
-                'world-battle' { @('--world-battle', '--ai-vs-ai') }
+                'world-battle' {
+                    if ($ScenePath) {
+                        @('--scene', ('"' + $ScenePath + '"'), '--ai-vs-ai', '--start-battle', '--view', 'overview', '--look', $SceneLook, '--mute')
+                        if ($SceneZone) { @('--zone', $SceneZone) }
+                        if ($WorldAA -eq 'temporal') { @('--world-aa', $WorldAA) }
+                        if ($GroundSurvey) { @('--ground-survey', ('"' + $GroundSurvey + '"')) }
+                    } else { @('--world-battle', '--ai-vs-ai') }
+                }
                 'snapshot'     { @('--load', ('"' + $SnapshotPath + '"'), '--view', 'overview') }
                 'canister'     { @('--skirmish', '4') }
                 'siege'        { @('--skirmish', '5', '--ai-vs-ai') }
@@ -142,7 +177,7 @@ try {
             if ($scenario -eq 'actions' -and $Seconds -lt 15) { throw 'The actions scenario needs at least 15 seconds.' }
             $log = Join-Path $directory "$scenario.log"
             $err = Join-Path $directory "$scenario.err"
-            $rangeArgs = if ($scenario -eq 'snapshot') { @() } else { @('--range', 'data/range-km.ron') }
+            $rangeArgs = if ($scenario -eq 'snapshot' -or $ScenePath) { @() } else { @('--range', 'data/range-km.ron') }
             $arguments = $rangeArgs + @('--window', "$WindowWidth,$WindowHeight", '--profile', ('"' + $csv + '"'), '--profile-seconds', $Seconds) + $extra
             $arguments += @('--fps-limit', $FpsLimit)
             if (-not $Foreground) { $arguments += '--profile-background' }
@@ -197,10 +232,15 @@ try {
                 if (@(Import-Csv -LiteralPath $environmentPath).Count -gt 0) { $reasons.Add('competing_process_during_run') }
             } else { $reasons.Add('environment_observations_missing') }
             if ((Get-FileHash -LiteralPath $binary).Hash -ne $manifest.BinarySha256) { $reasons.Add('binary_changed_during_run') }
-            if ((@(Get-RangeInputHashes -Repo $repo -SavedTuning:$SavedTuning -SnapshotPath $SnapshotPath) | ConvertTo-Json -Compress) -ne ($manifest.InputHashes | ConvertTo-Json -Compress)) { $reasons.Add('inputs_changed_during_run') }
+            if ((@(Get-RangeInputHashes @inputs) | ConvertTo-Json -Compress) -ne ($manifest.InputHashes | ConvertTo-Json -Compress)) { $reasons.Add('inputs_changed_during_run') }
             if ((Get-RangeShaderOverride -Directory $env:RTS_VOX_SHADER_DIR | ConvertTo-Json -Depth 5 -Compress) -ne ($shaderOverride | ConvertTo-Json -Depth 5 -Compress)) { $reasons.Add('shader_inputs_changed_during_run') }
             $rows = if (Test-Path -LiteralPath $csv) { @(Import-Csv -LiteralPath $csv) } else { @() }
             $content = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+            $errors = if (Test-Path -LiteralPath $err) { Get-Content -LiteralPath $err -Raw } else { '' }
+            if (($content + $errors) -match 'DeviceLost|panicked at|\bERROR\b') { $reasons.Add('native_runtime_error') }
+            if ($GroundSurvey -and ($content + $errors) -notmatch 'Loaded ground survey ') { $reasons.Add('ground_survey_unconfirmed') }
+            if ($ScenePath -and $env:RTS_VOX_WORLD_CAMERA -and $content -notmatch '(?m)^PROFILE world_camera=\[') { $reasons.Add('world_camera_unconfirmed') }
+            if ($ScenePath -and $content -notmatch "(?m)^PROFILE world_aa=$WorldAA\s*$") { $reasons.Add('world_aa_unconfirmed') }
             if ($content -notmatch "(?m)^PROFILE fps_limit=$FpsLimit\r?$") { $reasons.Add('fps_limit_unconfirmed') }
             $backgroundValue = if ($Foreground) { 'false' } else { 'true' }
             if ($content -notmatch "(?m)^PROFILE background=$backgroundValue\r?$") { $reasons.Add('background_mode_unconfirmed') }
@@ -225,7 +265,7 @@ try {
             $validity = Get-RangeValidity -Rows $rows -Reasons $reasons.ToArray() -Scenario $scenario -Log $content -CorePhases:$CorePhases -TriggerPhases:($TriggerMilliseconds -gt 0) -RenderTimeline:$RenderTimeline -RenderSpanLimit $renderBudget -RenderTasks:$RenderTasks -ComputeWorkers $ComputeWorkers -PhysicsWorkers $PhysicsWorkers -NavigationWorkers $NavigationWorkers -CameraTour:$CameraTour -OsPressure:$OsPressure -Maximized:$Maximized -Gpu:$Gpu -ShaderOverride:($null -ne $shaderOverride)
             $manifest.Validity = $validity
             if (-not $Foreground) { $validity.AcceptanceEligible = $false; $validity.Mode = 'background_diagnostic' }
-            $manifest.RuntimeEvidence = @($content -split '\r?\n' | Where-Object { $_ -match '^PROFILE (schema=|background=|fps_limit=|runtime_status_dropped=|core_trace_schema=|stall_capture_schema=|stall_windows=|stall_frame_signal|stall_peak_signal|render_timeline_schema|render_tasks_|stall_retained_frame|physics_task_sampling=|tick_rate=|camera_tour_|adapter|state_hash=|battle=|compute_workers=|compute_override=|physics_workers=|physics_override=|navigation_override=|simulation_ticks=|render_context|window_maximize_requested=|gpu_capture_schema=)' })
+            $manifest.RuntimeEvidence = @($content -split '\r?\n' | Where-Object { $_ -match '^PROFILE (schema=|world_camera=|world_aa=|removed_materials=|water=|background=|fps_limit=|runtime_status_dropped=|core_trace_schema=|stall_capture_schema=|stall_windows=|stall_frame_signal|stall_peak_signal|render_timeline_schema|render_tasks_|stall_retained_frame|physics_task_sampling=|tick_rate=|camera_tour_|adapter|state_hash=|battle=|compute_workers=|compute_override=|physics_workers=|physics_override=|navigation_override=|simulation_ticks=|render_context|window_maximize_requested=|gpu_capture_schema=)' })
             $manifest.Status = 'completed'
             $manifest.FinishedUtc = (Get-Date).ToUniversalTime().ToString('o')
             Save-RangeManifest $manifest $manifestPath

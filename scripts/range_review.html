@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Полигон 02 · Западный карьер</title>
+<style>
+:root{color-scheme:dark;--ink:#111713;--text:#f4f3e8;--soft:#bec5b9;--line:#354039;--gold:#ffcf80;--measure:1320px;--gutter:clamp(20px,5.6vw,104px)}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:18px}
+body{margin:0;background:var(--ink);color:var(--text);font:16px/1.55 "Segoe UI",Arial,sans-serif}
+main,footer{max-width:calc(var(--measure) + 2 * var(--gutter));margin:auto;padding-inline:var(--gutter)}
+::selection{background:var(--gold);color:var(--ink)}
+button,a{font:inherit;color:inherit;cursor:pointer;text-decoration:none}
+button{border:0;background:transparent;padding:0}
+a:hover,button:hover{color:var(--gold)}
+a:focus-visible,button:focus-visible,input:focus-visible,video:focus-visible{outline:3px solid var(--gold);outline-offset:5px}
+img{display:block;width:100%;height:auto}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3{font-weight:550;letter-spacing:-.043em;line-height:1.04;text-wrap:balance}
+h1{font-size:clamp(54px,7vw,116px);max-width:12em;text-shadow:0 2px 32px #10171440}
+h2{font-size:clamp(34px,4vw,60px)}
+h3{font-size:clamp(23px,2.1vw,32px);line-height:1.21;letter-spacing:-.027em}
+p{color:var(--soft);max-width:64ch;text-wrap:pretty}
+small{font-size:14px;color:var(--soft)}
+label,.key,thead{font:600 12px/1.3 "Segoe UI",Arial,sans-serif;letter-spacing:.13em;text-transform:uppercase}
+.key{color:var(--gold);display:block;margin-bottom:18px}
+.row{display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+.between{justify-content:space-between}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:14px;padding:13px 22px;min-height:50px;border-radius:4px;background:var(--gold);color:var(--ink);font-weight:600;transition:background .16s}
+.btn:hover{background:#ffe5b6;color:#111713}
+.arrow:after{content:"↗";font-family:"Segoe UI Symbol",sans-serif;font-size:.95em;margin-left:.44em}
+.link{display:inline-block;color:var(--gold);font-weight:500;line-height:1.6;border-bottom:1px solid #ffcf8066}
+.link:hover{color:var(--text);border-color:currentColor}
+.hero{isolation:isolate;position:relative;display:flex;flex-direction:column;justify-content:space-between;background:#151e18;min-height:clamp(640px,86svh,1060px);padding:30px var(--gutter) clamp(48px,6.6vh,100px)}
+.hero:after,.back{position:absolute;inset:0;height:100%;z-index:-1}
+.back{object-fit:cover;object-position:49% 46%}
+.hero:after{content:"";background:linear-gradient(180deg,#071109b8,transparent 23%,transparent 42%,#0b150f57 62%,#09110cca 100%),linear-gradient(50deg,#08130d91,transparent 56%)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+.brand{font:600 13px/1.2 "Segoe UI",Arial,sans-serif;display:flex;align-items:center;gap:13px;text-transform:uppercase;letter-spacing:.17em}
+.logo{color:var(--gold);width:46px;height:36px}
+nav{display:flex;align-items:center;gap:clamp(20px,3vw,54px);font-size:15px;font-weight:500;text-shadow:0 1px 5px #111713}
+.hero p{font-size:clamp(16px,1.3vw,20px);color:#e7e8e2;max-width:45ch;margin:18px 0 30px}
+.hero .key{margin-bottom:13px}
+.hero .action{color:var(--text);font-weight:600}
+.hero .action:hover{color:var(--gold)}
+.play{width:0;height:0;border-left:11px solid;border-top:7px solid transparent;border-bottom:7px solid transparent}
+.panel{padding-block:clamp(48px,7vw,96px);border-bottom:1px solid var(--line)}
+.head{display:flex;align-items:end;justify-content:space-between;gap:20px 36px;margin-bottom:34px}
+.head p{max-width:48ch}
+.pictures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(14px,2vw,28px)}
+.pictures a{position:relative}
+.pictures figure{overflow:hidden;background:#1a221d;border-radius:5px;aspect-ratio:1.5}
+.pictures img{height:100%;object-fit:cover;transition:transform .65s}
+.pictures a:hover img{transform:scale(1.035)}
+.pictures b{display:block;margin:14px 0 2px;font-weight:500;font-size:clamp(18px,1.8vw,25px);letter-spacing:-.024em}
+.scale{margin-top:clamp(35px,5vw,70px)}
+.scale figure{aspect-ratio:16/9}
+.scale p{max-width:76ch;margin:12px 0 25px}
+.scale h3{font-size:clamp(24px,2.4vw,36px);font-weight:500;letter-spacing:-.03em}
+.stage{position:relative;overflow:hidden;border-radius:6px;isolation:isolate;aspect-ratio:16/9;background:#080e0b}
+video{width:100%;height:100%;display:block}
+.switch{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+.switch button{padding:9px 16px;border-radius:4px;background:#1e2822;color:var(--soft);border:1px solid transparent}
+.switch button:hover{border-color:var(--soft);color:var(--text)}
+.switch [aria-pressed=true]{color:var(--ink);background:var(--text)}
+.switch [aria-pressed=true]:hover{color:var(--ink)}
+.caption{display:flex;justify-content:space-between;gap:12px 26px;align-items:baseline;margin-top:18px;flex-wrap:wrap}
+.caption p{max-width:66ch}
+.split{--cut:39%}
+.split img,.split input,.divider{position:absolute;inset:0;width:100%;height:100%;margin:0}
+.split input{opacity:0;cursor:ew-resize}
+.split:focus-within{outline:3px solid var(--gold);outline-offset:4px}
+#old{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+.pill{position:absolute;top:17px;padding:6px 12px;background:#0c130ddd;color:var(--text);border-radius:3px;letter-spacing:.02em;pointer-events:none}
+.left{left:16px}
+.right{right:16px}
+.divider{pointer-events:none;width:2px;left:var(--cut);margin-left:-1px;background:var(--text);box-shadow:0 0 4px #0f2016}
+.divider:after{content:"‹  ›";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);white-space:pre;font:600 22px/1 "Segoe UI",sans-serif;color:var(--ink);border-radius:50%;display:grid;place-items:center;width:45px;height:45px;background:var(--text)}
+.work{display:grid;grid-template-columns:1fr 1.18fr;gap:clamp(36px,6vw,100px);align-items:center}
+.work h2,.work p{margin-bottom:24px}
+.layers{position:relative;border-radius:5px;overflow:hidden;background:#1c251f;aspect-ratio:1.45}
+.layers img{height:100%;object-fit:cover}
+.layers .pill{top:auto;bottom:15px}
+.launch{display:flex;align-items:center;justify-content:space-between;gap:14px;background:#202a24;padding:18px 22px;border-radius:5px;margin-top:26px}
+code,.mono{font:14px/1.6 Consolas,"Courier New",monospace;overflow-wrap:anywhere;letter-spacing:0}
+.launch button{color:var(--gold);font-size:14px}
+#machine{font-size:15px;color:var(--soft)}
+.tablewrap{overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.35}
+thead{color:var(--soft);letter-spacing:.045em}
+th,td{text-align:right;border-bottom:1px solid var(--line);padding:15px 20px}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+td:first-child{font-weight:500}
+td strong{color:var(--gold);font-size:19px;font-weight:500}
+.metrics p{font-size:15px;max-width:90ch;margin:18px 0 26px}
+details{border-top:1px solid var(--line);padding:18px 0}
+summary{cursor:pointer;font-size:19px;font-weight:500}
+summary:hover{color:var(--gold)}
+summary::marker{color:var(--gold)}
+#evidence{padding-bottom:32px}
+footer{padding-block:36px 64px;font-size:14px;color:var(--soft)}
+footer a{color:var(--text)}
+@media(max-width:850px){
+.head,.work{display:flex;align-items:flex-start;flex-direction:column}
+.work{gap:26px}.layers{width:100%}
+.hero{min-height:73svh}
+nav{gap:16px;font-size:14px}
+.pictures figure{aspect-ratio:1.22}.head{margin-bottom:22px}
+th,td{padding:12px}
+}
+@media(max-width:580px){
+.hero{padding-top:20px;min-height:max(590px,80svh)}.top{gap:14px;align-items:start;flex-direction:column}
+.hero .row{gap:16px}.hero h1{max-width:9ch}
+nav{width:100%;justify-content:space-between;gap:7px}
+.btn{min-height:44px;padding:11px 15px}
+.pictures{grid-template-columns:1fr;gap:28px}
+.pictures figure{aspect-ratio:16/9}
+.pictures b{font-size:22px;margin-top:10px}
+.switch{gap:4px}.switch button{padding:9px 11px;font-size:14px}
+.pill{top:9px;font-size:12px;padding:4px 8px}
+.left{left:8px}.right{right:8px}
+.divider:after{width:34px;height:34px;font-size:18px}
+.caption,.head{gap:15px}.launch{flex-wrap:wrap}th,td{font-size:14px;padding:12px 10px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="hero" id="start">
+<img class="back" alt="Хвойный лес спускается по уступам западного карьера к воде" src="4K/golden/steppe.png" fetchpriority="high">
+<div class="top">
+<div class="brand">
+<svg class="logo" viewBox="0 0 48 36" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"><path d="M2 32 19 3 28 16 34 8 46 32Z"/><path d="m8 32 11-19 9 13 6-9 7 15M14 32l5-9 6 9m6 0 3-5 3 5"/></svg>
+RTS VOX &nbsp; / &nbsp; Полигон 02
+</div>
+<nav aria-label="Разделы"><a href="#motion">Видео</a><a href="#compare">Сравнение</a><a href="#maps">Слои</a><a href="#evidence">Замеры</a></nav>
+</div>
+<div>
+<span class="key">Зона 07 &nbsp; / &nbsp; 1 км² &nbsp; / &nbsp; Золотой час</span>
+<h1>Западный карьер</h1>
+<p>Пройдите от хребта к мелководью и посмотрите, как меняется долина после первых залпов.</p>
+<div class="row"><a class="btn" href="#motion" id="watch"><i class="play" aria-hidden="true"></i>Смотреть облёт</a><a class="arrow action" href="4K/Proving-Ground-Gallery.html#golden/steppe">Открыть в 4K</a></div>
+</div>
+</header>
+<main>
+<section class="panel" id="views">
+<div class="head"><div><span class="key">01 &nbsp; / &nbsp; Галерея</span><h2>С высоты и с берега</h2></div>
+<a class="link arrow" href="gallery/Proving-Ground-Gallery.html#golden/steppe" id="gallery">Все ракурсы</a></div>
+<div class="pictures">
+<a href="4K/Proving-Ground-Gallery.html#golden/glade"><figure><img alt="Лесистая лощина с заводями" loading="lazy" src="4K/golden/glade.preview.jpg"></figure><b class="arrow">Лощина</b><small>День · 4K</small></a>
+<a href="4K/Proving-Ground-Gallery.html#golden/wet"><figure><img alt="Каменистый берег у восточного пруда" loading="lazy" src="4K/golden/wet.preview.jpg"></figure><b class="arrow">Восточный пруд</b><small>День · 4K</small></a>
+<a href="4K/Proving-Ground-Gallery.html#dusk/highpass"><figure><img alt="Весь карьер с перевала в закатном свете" loading="lazy" src="4K/dusk/highpass.preview.jpg"></figure><b class="arrow">Перевал</b><small>Закат · 4K</small></a>
+</div>
+<div class="scale" id="scale">
+<h3>Командир у кромки леса</h3>
+<p>Для проверки масштаба четыре машины выставлены на одной высоте у развилки. В этой отдельной сцене можно сравнить командира и технику первого уровня с соснами и скальным уступом.</p>
+<div class="pictures">
+<a href="scale/fp.png"><figure><img alt="Колонна машин на фоне озера и каменной гряды" loading="lazy" src="scale/fp.preview.jpg"></figure><b class="arrow">Игровая камера</b><small>4K</small></a>
+<a href="scale/trees.png"><figure><img alt="Командир рядом с молодыми соснами" loading="lazy" src="scale/trees.preview.jpg"></figure><b class="arrow">С земли</b><small>4K</small></a>
+<a href="scale/road.png"><figure><img alt="Командир и танк у развилки, на заднем плане уступы" loading="lazy" src="scale/road.preview.jpg"></figure><b class="arrow">Вдоль дороги</b><small>4K</small></a>
+</div></div>
+</section>
+<section class="panel" id="motion">
+<div class="head"><div><span class="key">02 &nbsp; / &nbsp; Видео из игры</span><h2>Долина в движении</h2></div>
+<div class="switch" role="group" aria-label="Ролик">
+<button type="button" aria-pressed="true" data-film="landscape">Облёт</button>
+<button type="button" aria-pressed="false" data-film="battle">Бой двух отрядов</button>
+</div></div>
+<figure><div class="stage"><video id="film" playsinline controls muted preload="none" src="film/landscape.mp4" poster="gallery/golden/elm.preview.jpg" aria-label="Облёт Полигона"></video></div>
+<figcaption class="caption"><p id="description" aria-live="polite"></p><div class="row"><a class="link arrow" href="gallery/Proving-Ground-Gallery.html#battle/04-exchange">Бой по кадрам</a><a class="link arrow" id="raw" href="film/landscape.mp4">Файл MP4</a></div></figcaption></figure>
+</section>
+<section class="panel" id="compare">
+<div class="head"><div><span class="key">03 &nbsp; / &nbsp; Один ракурс</span><h2>До и после</h2></div>
+<div class="switch" id="pairs" role="group" aria-label="Ракурс сравнения">
+<button type="button" aria-pressed="true" data-view="steppe">Карьер</button>
+<button type="button" aria-pressed="false" data-view="pond">Пруд</button>
+<button type="button" aria-pressed="false" data-view="ridge">Хребет</button>
+</div></div>
+<figure><div class="stage split" id="split">
+<img src="gallery/after/steppe.png" alt="Новый вид карьера" id="new" loading="lazy">
+<img src="gallery/before/steppe.png" alt="Исходный вид карьера" id="old" loading="lazy">
+<span class="pill left" id="earlier-title">Исходник</span><span class="pill right">Сейчас</span>
+<div class="divider"></div>
+<input type="range" min="0" max="100" value="39" id="wipe" aria-label="Доля исходного кадра">
+</div>
+<figcaption class="caption"><p>Перетащите границу или выберите её клавишей Tab и двигайте стрелками. Камера, угол обзора 75° и разрешение 1920 × 1080 совпадают.</p>
+<a class="link arrow" id="pairs-link" href="gallery/Proving-Ground-Gallery.html#compare/steppe">Все сравнения</a></figcaption></figure>
+</section>
+<section class="panel" id="maps">
+<div class="work">
+<div><span class="key">04 &nbsp; / &nbsp; Подготовка карт</span><h2>От высоты до травинки</h2>
+<p id="fields"></p>
+<p>Выберите канал, пройдите кистью по участку и сохраните маску PNG. Изменения попадут в игру после сборки карты. Для проверки метода тот же редактор собран и для Альпийского перевала.</p>
+<div class="row"><a class="btn arrow" href="maps/proving-ground/index.html">Открыть Полигон</a><a class="link arrow" href="maps/alpine/index.html">Альпийский перевал</a></div>
+<p id="proof"></p>
+<div class="row"><a class="link arrow" href="proof/quarry/index.html#compare/slope">Сравнить воду</a><a class="link arrow" href="proof/alpine/index.html">Проверить поля в Альпах</a></div>
+</div>
+<figure><div class="layers"><img id="field" loading="lazy" src="maps/proving-ground/height_dm.png" alt="Поле высот Полигона"><span class="pill left">Полигон · вид сверху</span></div>
+<figcaption class="caption"><div class="switch" role="group" aria-label="Поля карты">
+<button data-layer="height_dm" aria-pressed="true">Высоты</button><button data-layer="grass" aria-pressed="false">Трава</button><button data-layer="moisture" aria-pressed="false">Влага</button><button data-layer="cavity" aria-pressed="false">Впадины</button>
+</div></figcaption></figure>
+</div>
+</section>
+<section class="panel metrics" id="evidence">
+<div class="head"><div><span class="key">05 &nbsp; / &nbsp; Нативное разрешение</span><h2>Кадр во время боя</h2></div><span id="machine"></span></div>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Замеры быстродействия">
+<table><thead><tr><th>Сцена</th><th>Окно</th><th>Ср. FPS</th><th>p99, мс</th><th>Макс., мс</th><th>Такты</th><th>Темп</th></tr></thead><tbody id="profiles"></tbody></table>
+</div>
+<p>Две армии под управлением ИИ в фоновом окне, без паузы и захвата кадров. Пространственное сглаживание, лимит 200 FPS. Во второй расстановке бой начинается у перекрёстка. В каждой паре совпали число тактов и итоговое состояние симуляции. Темп 1,00× означает, что симуляция идёт в реальном времени. У 99% кадров время не превышает p99. Фоновые замеры подходят для сравнения сборок. В активном окне результаты могут отличаться.</p>
+<details><summary>Свет на земле, моделях и обломках</summary>
+<p id="light"></p>
+<div class="row"><a class="link arrow" href="meter/golden/target.png">День</a><a class="link arrow" href="meter/dusk/target.png">Закат</a><a class="link arrow" href="meter/overcast/target.png">Облачно</a><a class="link arrow" href="meter/meter.json">Данные</a></div>
+</details>
+<details><summary>Движение и возврат камеры</summary>
+<p id="returns"></p>
+<p>В тесте движения камера смещается на четверть пикселя за кадр. Меньшая ошибка между соседними кадрами означает более плавный результат. Для сохранения деталей смотрите и на отношение к эталону 4K. Оно ближе к единице, когда контраст мелких деталей ближе к эталонному.</p>
+<div class="tablewrap"><table><thead><tr><th>Камера</th><th>Сглаживание</th><th>Ошибка движения</th><th>Детали / эталон</th></tr></thead><tbody id="movement"></tbody></table></div>
+<p class="row"><a class="link arrow" href="revisit/revisit.json">Возврат</a><a class="link arrow" href="motion/steppe/motion.json">Перспектива</a><a class="link arrow" href="motion/basin/motion.json">Ортографическая камера</a></p>
+</details>
+<details><summary>Запуск и проверка сборки</summary>
+<p>Выполните команду в PowerShell из папки проекта. Зона 7 открывает западный карьер.</p>
+<div class="launch"><code id="launch">.\target\release\blast.exe --scene data\range-proving-ground-v2.ron --zone 7 --look golden</code><button type="button" id="copy" aria-live="polite">Скопировать</button></div>
+<p id="binary" class="mono"></p>
+<div class="row"><a class="link arrow" href="review.json">Сводка и хеши</a><a class="link arrow" href="../../docs/world-rendering.md">Исследование</a><a class="link arrow" href="../../docs/world-survey.md">Сборка карт</a><a class="link arrow" href="../../docs/landscape-production.md">Источники и материалы</a></div>
+</details>
+</section>
+</main>
+<footer class="row between"><span>RTS VOX &nbsp; / &nbsp; Полигон 02</span><a href="#start">К началу ↑</a></footer>
+<script>
+"use strict";
+const report = /*REVIEW*/{};
+const $ = id => document.getElementById(id);
+const fmt = (n,k=2) => n.toLocaleString("ru-RU", {minimumFractionDigits:k,maximumFractionDigits:k});
+const set = (id, value) => { $(id).textContent=value };
+const active = btn => btn.parentElement.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(btn===b)));
+const link = (href,label) => {const a=document.createElement("a");a.textContent=label;a.href=href;a.className="arrow";return a};
+const row = (table, values) => {
+  const r = $(table).insertRow();
+  for(const item of values) r.insertCell().append(item);
+};
+const aa = key => key === "temporal" ? "Временное" : "Пространственное";
+set("gallery",report.gallery.cameras+" ракурсов · "+report.gallery.lighting.length+" варианта света");
+const film=$("film");
+function playFilm(){
+  film.play().catch(()=>{ $("raw").textContent="Открыть MP4 отдельно" });
+}
+function movie(key,play){
+  const shot=report.movies[key], battle=key==="battle";
+  const src="film/"+key+".mp4";
+  if(film.getAttribute("src")!==src){
+    film.pause();film.poster=battle?"gallery/battle/04-exchange.preview.jpg":"gallery/golden/elm.preview.jpg";
+    film.src=src;film.setAttribute("aria-label",battle?"Бой двух отрядов":"Облёт Полигона");
+    film.load();
+  }
+  $("raw").href=src;set("raw","Файл MP4");
+  set("description",String(shot.seconds).replace(".",",")+" с · "+shot.frames+" кадров · "+shot.rate+" кадр/с. "+(battle?"Один кадр на каждый такт ИИ.":"Четыре прохода камеры. Симуляция на паузе.")+" "+aa(shot.aa)+" сглаживание. Покадровая запись.");
+  if(play) playFilm();
+}
+document.querySelectorAll("[data-film]").forEach(b=>b.onclick=()=>{active(b);movie(b.dataset.film,true)});
+$("watch").onclick=()=>{active(document.querySelector('[data-film="landscape"]'));movie("landscape",true)};
+movie("landscape",false);
+$("wipe").oninput=()=>{$("split").style.setProperty("--cut",$("wipe").value+"%")};
+document.querySelectorAll("[data-view]").forEach(b=>{
+  const id=b.dataset.view;
+  b.hidden=!report.gallery.comparisons.includes(id);
+  b.onclick=()=>{
+    active(b);
+    for(const [which,dir] of [["new","after"],["old","before"]]) {
+      $(which).src="gallery/"+dir+"/"+id+".png";
+      $(which).alt=b.textContent+" · "+(dir==="after"?"после":"до");
+    }
+    $("pairs-link").href="gallery/Proving-Ground-Gallery.html#compare/"+id;
+  };
+});
+set("earlier-title",report.gallery.reference.title);
+set("pairs-link","Все сравнения ("+report.gallery.comparisons.length+")");
+const map=report.maps["proving-ground"];
+set("fields","В редакторе "+map.layers+" поля. Для "+map.editable+" из них доступны ручные маски. Можно изменить травостой, обнажить породу или добавить взвесь у берега.");
+const pool=report.proof.quarry.edit;
+set("proof","На копии карты осветлили воду в карьере. Маска затронула "+pool.cells+" ячеек. В момент съёмки под водой было "+pool.focus+". Обе версии сняты с одинаковых камер.");
+document.querySelectorAll("[data-layer]").forEach(b=>b.onclick=()=>{
+  active(b);$("field").alt=b.textContent;$("field").src="maps/proving-ground/"+b.dataset.layer+".png";
+});
+set("machine",report.profiles[0].adapter);
+for(const line of report.profiles){
+  const fps=document.createElement("strong");fps.textContent=fmt(line.fps,1);
+  row("profiles",[link("performance/"+line.id+"/world-battle.analysis.md",line.title),
+      line.size.join(" × "),fps,fmt(line.p99),fmt(line.longest),String(line.ticks),fmt(line.pace,3)+"×"]);
+}
+const {terrain,fragment}=report.meter;
+set("light","Каждый материал проверен на "+terrain.pairs+" парах серых образцов с тремя уровнями отражения на свету и в тени. Средняя абсолютная разница яркости относительно обычной модели составила "+fmt(terrain.mean)+" у земли и "+fmt(fragment.mean)+" у фрагментов по шкале 0–255. Измерение выполнено после цветокоррекции.");
+const r=report.revisit;
+set("returns","В "+r.count+" повторах на паузе наибольшее число пикселей с разницей более 12 уровней хотя бы в одном цветовом канале составило "+fmt(r.peak,0)+" из "+fmt(r.pixels,0)+". Каждый повтор сравнивается с первым снимком из той же точки.");
+for(const [id,title] of [["steppe","Перспектива"],["basin","Сверху"]]) for(const key of ["spatial","temporal"]){
+  const m=report.motion[id][key];
+  row("movement",[title,aa(key),fmt(m.temporal_error,3),fmt(m.detail_ratio,3)]);
+}
+set("binary","SHA-256 · "+Object.values(report.inputs)[0]);
+$("copy").onclick=async()=>{
+  try{await navigator.clipboard.writeText($("launch").textContent);set("copy","Скопировано")}
+  catch{
+    const selection=window.getSelection();
+    selection.removeAllRanges();
+    const range=document.createRange();range.selectNodeContents($("launch"));selection.addRange(range);
+    set("copy","Нажмите Ctrl+C");
+  }
+};
+</script>
+</body>
+</html>

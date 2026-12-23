@@ -1685,7 +1685,7 @@ def compare(a, b):
         if not run["meets_simulation_rate"]:
             problems.append(f"{label}:simulation_not_realtime")
     keys = ["Scenario", "RequestedSeconds", "TargetFps", "RayonEnvironment", "NavigationWorkers", "GpuTimestamps",
-            "CpuThreads", "CorePhases", "EnvironmentSampleIntervalMs", "RequestedWindow", "RustLog"]
+            "CpuThreads", "CorePhases", "EnvironmentSampleIntervalMs", "RequestedWindow", "RustLog", "WorldView"]
     if int((a["manifest"] or {}).get("FpsLimit") or 0) != int((b["manifest"] or {}).get("FpsLimit") or 0):
         problems.append("different:FpsLimit")
     if bool((a["manifest"] or {}).get("Background")) != bool((b["manifest"] or {}).get("Background")):

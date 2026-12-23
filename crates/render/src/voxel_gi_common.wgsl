@@ -1,4 +1,8 @@
-// Shared by the half-resolution pass and the terrain edge fallback.
+// Shared by the reduced-resolution pass and the terrain edge fallback.
+// Derive pitch from the actual allocation, including odd-sized views.
+fn gi_pitch(full: vec2<i32>, reduced: vec2<i32>) -> i32 {
+    return select(2, 3, any(full > 2 * reduced));
+}
 struct VoxelGi {
     sky_filter: vec3<f32>,
     bounce: vec3<f32>,
@@ -13,9 +17,14 @@ fn sample_coarse_voxel(q: vec3<i32>) -> u32 {
             return select(0u,(col>>16u)&15u,f32(dy)+0.5<dh);
         }
     }
-    let skip = brick_space(q);
-    if q.y >= skip.x { return 0u; }
-    return raw_material(q);
+    // A single probe cannot advance across empty space. The packed word
+    // is cheaper than traversing both levels of brick bounds first.
+    // Replacement crowns already cast raster shadows and transmit light.
+    // Probing the hidden scaffold as well would light them a second time,
+    // but only at bilateral hits. Keep non-forest wood and windows intact.
+    let material = raw_material(q);
+    if canopy_cell(vec2<u32>(q.xz), material) { return 0u; }
+    return material;
 }
 fn ground_bounce_tint(hm: u32) -> vec3<f32> {
     if hm == 2u { return vec3(0.46, 0.43, 0.37); }

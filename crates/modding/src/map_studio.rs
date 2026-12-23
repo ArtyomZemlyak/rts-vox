@@ -303,6 +303,8 @@ pub fn generate_feature(
                     max: [clamp(at[0] + radius), clamp(at[1] + radius)],
                     density: strength.clamp(1, 100) as u32,
                     fade_at_edge: false,
+                    habitat: String::new(),
+                    tree_height: None,
                 });
         }
         Feature::Road => layout.roads.push(RangeRoad {
@@ -423,6 +425,8 @@ pub fn stamp_object(
                     ],
                     density: 45,
                     fade_at_edge: false,
+                    habitat: String::new(),
+                    tree_height: None,
                 });
         }
     }

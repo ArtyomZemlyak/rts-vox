@@ -13,6 +13,9 @@ struct Params {
     key_rgb:vec4<f32>, world_quality:vec4<f32>, ripples:array<vec4<f32>,8>,
     pressure:array<vec4<f32>,8>, pressure_age:array<vec4<f32>,2>,
     terrain_pbr:vec4<f32>, sky_sh:array<vec4<f32>,7>,
+    survey_grid:vec4<f32>, survey_apron:vec4<f32>,
+    light_meter:vec4<f32>,
+    stable_from_clip:mat4x4<f32>, previous_from_clip:mat4x4<f32>,
 };
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(5) var<storage, read> terrain: array<u32>;
@@ -83,11 +86,6 @@ fn brick_step(q:vec3<i32>)->BrickStep {
     }
     return occupied;
 }
-fn brick_space(q:vec3<i32>)->vec2<i32> {
-    let s=brick_step(q);
-    if s.empty {return vec2<i32>(q.y,8);}
-    return vec2<i32>(q.y+1,8);
-}
 struct In { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
 fn packed_material(q: vec3<i32>) -> vec2<u32> {
     let dims=vec3<i32>(p.terrain.xyz);
@@ -98,8 +96,27 @@ fn packed_material(q: vec3<i32>) -> vec2<u32> {
     let word=terrain[i/8u];
     return vec2(word,(word>>((i&7u)*4u))&15u);
 }
-// Same sparse owner mask for camera and sun. GI, volume and physics keep raw occupancy.
+// Same two bits per 40 cm cell for fitted relief, visible rays, and the
+// distant cap. See gas/canopy.rs. A missing grid leaves every cell solid.
+fn canopy_cell(xz:vec2<u32>,m:u32)->bool {
+    if m!=4u && m!=5u {return false;}
+    let base=6050176u;
+    if arrayLength(&bricks)<base+3u {return false;}
+    let shift=bricks[base];
+    if shift==0u {return false;}
+    let size=vec2(bricks[base+1u],bricks[base+2u]);
+    let c=xz>>vec2(min(shift,31u));
+    if any(c>=size) {return false;}
+    let idx=c.x+size.x*c.y;
+    let addr=base+3u+(idx>>4u);
+    if addr>=arrayLength(&bricks) {return false;}
+    return ((bricks[addr]>>((idx&15u)*2u+(m-4u)))&1u)!=0u;
+}
+
+// Camera and sun use both masks. Sky and bounce ignore only replaced trees.
+// Volumes and physics keep raw occupancy.
 fn visible_material(q:vec3<i32>, material:u32)->u32 {
+    if canopy_cell(vec2<u32>(q.xz),material) {return 0u;}
     if p.terrain.w<0.5 || p.world_quality.x<0.5 || material<2u || material==15u {return material;}
     let dims=vec3<u32>(p.terrain.xyz);
     let cell=wrap_voxel(vec3<u32>(q),dims);
@@ -203,6 +220,14 @@ struct DistantSkip {
     q:vec2<i32>,
 };
 
+// The maximum offset of a B-spline patch is bounded by the largest
+// neighbouring rise times 1 - bw(t).y*bw(s).y <= 3/4. The measured
+// canyon has continuous steep beds up to eight column widths high.
+// Use the same conservative bound for tile skipping and span rejection.
+fn distant_headroom(edge:f32)->f32 {
+    return edge*select(3.5,6.0,p.world_quality.z>1.5);
+}
+
 // Exact integer Amanatides-Woo tile skipper: advances `q` across the exiting
 // tile face without reconstructing `q` from `floor((ro + rd * t) / edge)`,
 // eliminating 1-ULP f32 stalls on axis-grazing rays (|rd.x| or |rd.z| < 0.054).
@@ -233,7 +258,7 @@ fn distant_tile_step(
     var ty_target=-1.0;
     if !do_exit {
         let pos_y=ro.y+rd.y*t;
-        let max_y=f32(mip_word>>16u)+select(0.0,3.5*edge,p.world_quality.x>0.5);
+        let max_y=f32(mip_word>>16u)+select(0.0,distant_headroom(edge),p.world_quality.x>0.5);
         if pos_y>max_y+0.01 {
             if rd.y>=0.0 {
                 do_exit=true;
@@ -288,7 +313,10 @@ fn distant_surface(q:vec2<u32>)->vec2<u32> {
     var w=distant_word(q,0u);
     if p.distant_bounds.y>255.0 {
         let slot=w.y>>24u;
-        if slot!=0u {w=distant_word(q,slot);}
+        if slot!=0u {
+            let top=distant_word(q,slot);
+            if !canopy_cell(vec2<u32>((vec2<f32>(q)+0.5)*p.distant.z),(top.y>>4u)&15u) {w=top;}
+        }
     } else {
         for(var i=1u;i<4u;i++) {
             let next=distant_word(q,i);
@@ -312,12 +340,12 @@ fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f3
         let y=f32(w.x>>16u);
         let dh=(y-top)/edge;
         let base=f32(w.x&65535u);
-        if abs(dh)>4.5 || !distant_natural((w.y>>4u)&15u) || !distant_natural(w.y&15u)
+        if abs(dh)>select(4.5,8.0,p.world_quality.z>1.5) || !distant_natural((w.y>>4u)&15u) || !distant_natural(w.y&15u)
             || y-base<2.0*edge || min(y,top)-max(base,bottom)<edge {return fallback;}
         h[i/3u][i%3u]=dh;low=min(low,dh);high=max(high,dh);
     }
     // Bilateral continuity check: allow smooth steep slopes and convex alpine
-    // ridge crests (abs(dh)<=4.5), vetoing only asymmetric sheer cliffs where
+    // ridge crests within the supported envelope, vetoing only asymmetric sheer cliffs where
     // an opposite pair jumps sharply on one side with high curvature.
     let c_x=abs(h[1][0]+h[1][2]);
     let c_z=abs(h[0][1]+h[2][1]);
@@ -426,12 +454,17 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
             let y_lo=f32(word.x&65535u);
             let y_hi=f32(word.x>>16u);
             let cap=(word.y>>4u)&15u;
+            if canopy_cell(vec2<u32>(lo+edge*0.5),cap) {continue;}
             let stop=min(column_end,min(end,best.t));
             if p.world_quality.x>0.5 && distant_natural(cap) && distant_natural(word.y&15u)
                && all(q>vec2(0)) && all(vec2<u32>(q)+vec2(1u)<cols)
                && stop>t && (ro.y+rd.y*t)>y_lo && y_hi-y_lo>=2.0*edge {
-                if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+3.5*edge {continue;}
+                if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+distant_headroom(edge) {continue;}
                 var exposed=k==(word.y>>24u);
+                if !exposed && p.distant_bounds.y>255.0 && k==0u {
+                    let upper=distant_word(vec2<u32>(q),word.y>>24u);
+                    exposed=canopy_cell(vec2<u32>(lo+edge*0.5),(upper.y>>4u)&15u);
+                }
                 if p.distant_bounds.y<=255.0 {
                     exposed=k==3u || distant_word(vec2<u32>(q),k+1u).x==0u;
                 }

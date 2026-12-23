@@ -8,7 +8,8 @@ from pathlib import Path
 from random import Random
 import struct
 
-from .geometry import box, quad, shade, triangle
+from .geometry import box, quad, shade, triangle, weld_normals
+from . import conifers
 
 DEST = Path(__file__).resolve().parents[2] / "data/asset-studio/world/range-industrial.bin"
 STEEL, SLATE, PALE = 0x7B8A8D, 0x39464E, 0xE5ECEA
@@ -226,21 +227,72 @@ def deciduous(seed, weeping):
         scale = 1/hypot(*v)
         return tuple(k*scale for k in v)
 
-    def branch(a, b, ra, rb, sides=6):
-        # Rings around the local axis keep secondary branches tapered even
-        # where they grow almost horizontally out from the main stem.
-        x,y,z = normalized(tuple(t-s for s,t in zip(a,b)))
-        u,v,w = normalized((y,-x,0.))
-        p,q,r = -v*z, u*z, v*x-u*y
-        def radial(i):
-            c, s = cos(tau*i/sides), sin(tau*i/sides)
-            return (u*c+p*s, v*c+q*s, w*c+r*s)
-        for i in range(sides):
-            l, h = radial(i), radial(i+1)
-            col = shade(0xC4C9CA if weeping else 0x8B8A7B, rng.uniform(.79,1.1))
-            quad(bark, offset(a,l,ra), offset(a,h,ra),
-                 offset(b,h,rb), offset(b,l,rb), col,
-                 uvs=((i/sides,1), ((i+1)/sides,1), ((i+1)/sides,0), (i/sides,0)))
+    # Keep bark and canopy random streams separate so adding a twig does
+    # not accidentally move all subsequent leaf sprays.
+    stem_rng = Random(seed ^ 0x3271D)
+    def cross(a, b):
+        x,y,z = a
+        u,v,w = b
+        return y*w-z*v, z*u-x*w, x*v-y*u
+
+    def along(a, b, t):
+        return tuple(v + (w-v)*t for v,w in zip(a,b))
+
+    def branch(a, b, ra, rb, sides=6, twig=False):
+        # Bend in two planes and transport a common radial frame along
+        # the local tangents. Arc length keeps bark off the UV singularity
+        # that a horizontal branch would have with world-height mapping.
+        step = tuple(t-s for s,t in zip(a,b))
+        length = hypot(*step)
+        tangent = normalized(step)
+        side = normalized(cross(tangent, (0,0,1) if abs(tangent[2]) < .88 else (1,0,0)))
+        back = cross(tangent, side)
+        secondary = sides < 7 or ra < .029
+        n = 2 if twig or length < .1 else 4 if secondary else 3
+        bias = length * (.13 if secondary else .051)
+        q = stem_rng.uniform(-1,1)*bias
+        r = stem_rng.uniform(-1,1)*bias
+        phase = stem_rng.uniform(0,tau)
+        points = [a]
+        for j in range(1,n):
+            t = j/n
+            arc = sin(t*tau*.5)
+            p = offset(along(a,b,t), side, arc*(q+stem_rng.uniform(-.31,.31)*bias))
+            p = offset(p, back, arc*r)
+            # Uneven droop, recovery and scars on the longer branches.
+            p = offset(p, (0,1,0), (.7 if weeping else -.64)*arc*bias if secondary else 0)
+            points.append(p)
+        points.append(b)
+        rings = []
+        distance = a[1]
+        cols = []
+        base = 0xDDD9CF if weeping else 0xB49F92
+        for j, p in enumerate(points):
+            t = j/n
+            l, h = points[max(0,j-1)], points[min(n,j+1)]
+            axis = normalized(tuple(v-u for u,v in zip(l,h)))
+            back = normalized(cross(axis,side))
+            side = cross(back,axis)
+            radius = (ra + (rb-ra)*t) * (1.11 if j==0 else stem_rng.uniform(.95,1.04))
+            if j:
+                distance += hypot(*(v-u for u,v in zip(points[j-1],p)))
+            ring = []
+            for i in range(sides):
+                angle = tau*i/sides
+                swell = 1+.115*cos(angle*3+phase)+.055*cos(angle*5+phase*.6+t*.8)
+                limb = offset(p,side,radius*swell*cos(angle))
+                ring.append(offset(limb,back,radius*swell*sin(angle)))
+            tone = .65 if p[1] < .05 else (.81 if j == 0 else .98)
+            cols.append(shade(base,tone*stem_rng.uniform(.94,1.04)))
+            rings.append((ring, -distance*7))
+        for j, ((one,v0),(two,v1)) in enumerate(zip(rings,rings[1:])):
+            for i in range(sides):
+                k = (i+1)%sides
+                u0,u1 = i/sides,(i+1)/sides
+                lo,hi = cols[j],cols[j+1]
+                quad(bark, one[i], one[k], two[k], two[i], hi,
+                     uvs=((u0,v0),(u1,v0),(u1,v1),(u0,v1)), colors=(lo,lo,hi,hi))
+        return points[n//2]
 
     def corymb(center, span, nod):
         for j in range(19):
@@ -268,30 +320,52 @@ def deciduous(seed, weeping):
                                 .62*(v[2]-center[2]) + .26*v[2]))
                 leaves[idx] = v[:3] + n + v[6:]
 
-    foot, fork = (0, -.024, 0), (.018,.276,-.027)
+    foot, fork = (0, -.075, 0), (.018,.276,-.027)
     middle, top = (-.03,.524,.048), (.06,.851,-.005)
-    branch(foot, fork, .047, .035, 10)
-    branch(fork, middle, .036, .026, 8)
+    knee = (-.006,.082,.009)
+    butt = (.003, .021, -.003)
+    branch(foot, butt, .082, .061, 12)
+    branch(butt, knee, .062, .043, 12)
+    branch(knee, fork, .044, .034, 12)
+    branch(fork, middle, .036, .026, 10)
     branch(middle, top, .027, .009, 7)
-    for i in range(6):
-        a = i*tau/6
-        branch((0,.086,0), (.106*cos(a),-.02,.106*sin(a)), .034,.019)
+    # The first roots support the stem above the soil line. Each bends
+    # once over the ground before diving beneath the heightfield.
+    for i in range(7):
+        a = i*tau/7 + rng.uniform(-.26,.26)
+        end = rng.uniform(.13,.21)
+        shoulder = (end*.46*cos(a), rng.uniform(-.002,.021), end*.46*sin(a))
+        start = (0,rng.uniform(.042,.077),0)
+        branch(start, shoulder, .031, .016, 7)
+        b = a + rng.uniform(-.26,.26)
+        branch(shoulder, (end*cos(b),-.044,end*sin(b)), .018, .003, 7)
     # Stagger the outside of each crown along a phyllotactic spiral.
     for i in range(17):
         t = i/17
         a = i*2.39996 + rng.uniform(-.32,.32)
         radius = (.47 if weeping else .56)*(1.-.53*t*t)*rng.uniform(.82,1.09)
-        base = fork if i < 7 else middle
-        node = (.52*radius*cos(a-.22), .427+.32*t, .52*radius*sin(a-.22))
-        branch(base, node, .016-.007*t,.008)
+        start = .16+.45*t+rng.uniform(-.035,.035)
+        root, end = (knee,fork) if start < fork[1] else (fork,middle) if start < middle[1] else (middle,top)
+        base = along(root,end,(start-root[1])/(end[1]-root[1]))
+        direction = a+rng.uniform(-.35,.24)
+        node = (.54*radius*cos(direction), start+rng.uniform(.106,.212), .54*radius*sin(direction))
+        elbow = branch(base, node, .016-.007*t,.008)
+        if i%3 != 1:
+            heading = a+stem_rng.uniform(.44,1.17)
+            knot = offset(elbow,(cos(heading),stem_rng.uniform(.17,.95),sin(heading)),radius*.19)
+            branch(elbow,knot,.0058,.0016,4,True)
         for sign in (-1,1):
             direction = a+sign*rng.uniform(.09,.39)
             length = radius*(1. if sign>0 else .71)
             height = .53+.35*t+rng.uniform(-.07,.04)
             tip = (length*cos(direction),height,length*sin(direction))
-            branch(node, tip, .008,.0025, 5)
+            spur = branch(node, tip, .008,.0025, 5)
+            heading = direction+sign*stem_rng.uniform(.43,.86)
+            twig = offset(spur,(cos(heading),stem_rng.uniform(-.24,.84),sin(heading)),radius*.24)
+            branch(spur,twig,.0039,.001,4,True)
             corymb(tip, rng.uniform(.125,.218), .42 if weeping and sign>0 else 0.)
     corymb(top, .185, -.34)
+    weld_normals(bark, crease_cos=.68)
     return bark, leaves
 
 
@@ -314,6 +388,9 @@ def build():
     for i in range(4):
         key = "masonry_windows" + (f"_{i}" if i else "")
         parts.append((key, .3, .25, 8, 2, glazing(i)))
+    for form, family in enumerate(("pine", "range_fir", "range_veteran")):
+        for lod, suffix in enumerate(("", "_mid", "_far")):
+            parts.append((family + suffix, .93, 0, 6, 1, conifers.pine(lod, form)))
     for name, seed, weeping in (("range_ash", 594, False), ("range_birch", 714, True)):
         bark, leaves = deciduous(seed, weeping)
         parts.append((name + "_bark", .88, 0, 5, 0, bark))

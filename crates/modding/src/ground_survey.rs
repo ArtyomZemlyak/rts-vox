@@ -1,0 +1,78 @@
+//! Stable identity and sample pitch of the authoritative map.
+//! Visual metadata and texture sampling belong exclusively to presentation.
+use crate::range::RangeLayout;
+
+pub const PITCH: u32 = 16;
+
+// FNV-1a is a deterministic cache key and accidental-corruption check.
+// This is not authentication. All length and format checks are independent.
+pub fn checksum<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> u64 {
+    chunks
+        .into_iter()
+        .flatten()
+        .fold(0xcbf29ce484222325, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        })
+}
+
+/// Only inputs to the ground, hydrology and planting pass. Roster, camera,
+/// weapons, editor labels and the current battle are deliberately absent.
+pub fn terrain_key(map: &RangeLayout) -> u64 {
+    let terrain = (
+        (
+            map.size,
+            map.ground_level,
+            map.authored_surface,
+            map.subsoil_material,
+            map.procedural_relief,
+            map.clear_min,
+            map.clear_max,
+        ),
+        (
+            &map.course,
+            &map.roads,
+            &map.mounds,
+            &map.rock_mounds,
+            &map.peaks,
+            &map.ridges,
+        ),
+        (
+            &map.canyons,
+            &map.canyon_ramps,
+            &map.necks,
+            &map.heightfield,
+            &map.forest_regions,
+        ),
+        &map.blocks,
+        map.zones
+            .iter()
+            .map(|z| (z.min, z.max, z.level))
+            .collect::<Vec<_>>(),
+    );
+    let text = ron::to_string(&terrain).expect("serializable ground inputs");
+    checksum([b"surface/1\0".as_slice(), text.as_bytes()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ground_identity_includes_terrain_and_trees_but_ignores_roster() {
+        let mut map =
+            RangeLayout::from_ron(include_str!("../../../data/range-alpine-pass.ron")).unwrap();
+        let k = terrain_key(&map);
+        map.gun[0] += 100;
+        map.units.clear();
+        map.battle = false;
+        map.zones[0].name.clear();
+        assert_eq!(terrain_key(&map), k);
+        map.roads[0].width += 1;
+        assert_ne!(terrain_key(&map), k);
+        map.roads[0].width -= 1;
+        map.blocks[0].max[1] += 1;
+        assert_ne!(terrain_key(&map), k);
+        map.blocks[0].max[1] -= 1;
+        map.forest_regions = Some(Vec::new());
+        assert_ne!(terrain_key(&map), k);
+    }
+}

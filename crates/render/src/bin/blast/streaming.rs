@@ -173,6 +173,8 @@ pub struct Streaming {
     job: Option<Job>,
     displayed: Option<(Transform, Projection)>,
     prev_want: Option<TerrainWindow>,
+    last_view: Option<(Vec3, Quat, f32)>,
+    cut_pending: bool,
     spare: Vec<u32>,
     spare_tops: Vec<u16>,
 }
@@ -199,7 +201,38 @@ impl Streaming {
     pub fn loading(&self) -> bool {
         self.invalid
     }
+    /// A valid window can still be hundreds of cells away, gliding toward
+    /// the request or waiting on a staging job. The strategic map explicitly
+    /// drops its request when only the distant columns are displayed.
+    pub(super) fn at_camera_target(&self, published: TerrainWindow) -> bool {
+        !self.invalid && self.prev_want.map_or(self.map_scale, |want| want == published)
+    }
+
+    /// Cut once the requested terrain arrives. A large jump can span
+    /// several updates and interactive movement still uses hysteresis.
+    pub(super) fn rebase_lod(&self, published: TerrainWindow) -> bool {
+        self.cut_pending && self.at_camera_target(published)
+    }
+
+    fn observe_view(&mut self, published: TerrainWindow, pose: Transform, projection: &Projection) {
+        // A signed scale also catches transitions between camera types.
+        let scale = match projection {
+            Projection::Perspective(lens) => (0.5 * lens.fov).tan().recip(),
+            Projection::Orthographic(lens) => -match lens.scaling_mode {
+                bevy::camera::ScalingMode::FixedVertical { viewport_height } => viewport_height,
+                _ => lens.scale,
+            },
+            _ => 1.,
+        };
+        let jumped = self.last_view.replace((pose.translation, pose.rotation, scale))
+            .is_none_or(|(eye, dir, old)| world_aa::camera_cut(
+                eye, pose.translation, dir, pose.rotation, scale / old,
+            ));
+        self.cut_pending = jumped || (self.cut_pending && !self.at_camera_target(published));
+    }
+
     pub fn invalidate(&mut self) {
+        self.last_view = None;
         self.invalid = true;
         self.prev_want = None;
     }
@@ -757,6 +790,7 @@ pub fn camera(
     let Ok((mut transform, mut projection, camera)) = camera.single_mut() else {
         return;
     };
+    stream.observe_view(gas.window, *transform, &projection);
     let started = profile.camera_tour.then(std::time::Instant::now);
     let mut work = profile::CameraWork {
         enabled: started.is_some(),
@@ -1276,6 +1310,55 @@ mod tests {
         assert!(!stream.loading());
         stream.invalidate();
         assert!(stream.loading());
+    }
+
+    #[test]
+    fn large_camera_cut_rebases_once_after_publication() {
+        let start = TerrainWindow { origin: [400, 200, 320], dims: [1280, 192, 1280] };
+        let mut target = start;
+        target.origin[2] += WINDOW_STEP * 80;
+        let mut stream = Streaming { prev_want: Some(start), ..default() };
+        let projection = Projection::Perspective(PerspectiveProjection::default());
+        let initial = Transform::from_xyz(450., 230., 380.);
+        stream.observe_view(start, initial, &projection);
+        assert!(stream.rebase_lod(start));
+        stream.observe_view(start, initial, &projection);
+        assert!(!stream.rebase_lod(start));
+        let next = Transform::from_xyz(450., 230., 1020.);
+        stream.observe_view(start, next, &projection);
+        stream.prev_want = Some(target);
+        for _ in 0..4 {
+            stream.observe_view(start, next, &projection);
+            assert!(!stream.rebase_lod(start));
+        }
+        assert!(stream.rebase_lod(target));
+        stream.observe_view(target, next, &projection);
+        assert!(!stream.rebase_lod(target));
+        stream.observe_view(target, Transform::from_xyz(451., 230., 1021.), &projection);
+        assert!(!stream.rebase_lod(target));
+        stream.observe_view(target, next, &Projection::Orthographic(OrthographicProjection::default_3d()));
+        assert!(stream.rebase_lod(target));
+    }
+
+    #[test]
+    fn paused_captures_wait_for_staging_and_glide_but_allow_the_strategic_map() {
+        let start = TerrainWindow { origin: [400, 200, 320], dims: [1280, 192, 1280] };
+        let mut target = start;
+        target.origin[2] += WINDOW_STEP * 80;
+        let mut stream = Streaming::default();
+        assert!(!stream.at_camera_target(start));
+        stream.prev_want = Some(target);
+        let mut actual = start;
+        for i in 1..=20 {
+            actual = glide_step_window(actual, target, WINDOW_STEP * ACTIVE_SHIFT_STEPS).unwrap();
+            assert_eq!(stream.at_camera_target(actual), i == 20);
+        }
+        stream.map_scale = true;
+        assert!(!stream.at_camera_target(start));
+        stream.prev_want = None;
+        assert!(stream.at_camera_target(start));
+        stream.invalidate();
+        assert!(!stream.at_camera_target(start));
     }
 
     #[test]

@@ -261,6 +261,20 @@ pub(super) fn variant_mesh_buf(variant: u8, colour: [f32; 4]) -> render::geom::M
         _ => render::model::rubble_pile_to_mesh(0, colour),
     }
 }
+fn loose_mesh_buf(
+    f: &sim_core::burst::Fragment, variant: u8, colour: [f32; 4],
+) -> render::geom::MeshBuf {
+    use render::model::clod::{clod_span, clod_to_mesh, FIRST_CLOD};
+    if variant >= FIRST_CLOD {
+        if let Some(span) = clod_span(f.shape, f.side) {
+            return clod_to_mesh(span, variant - FIRST_CLOD, colour);
+        }
+    } else if variant != 0 {
+        return variant_mesh_buf(variant, colour);
+    }
+    render::model::fragment_to_mesh(f.shape, f.side, colour)
+}
+
 fn rubble_variant(f: &sim_core::burst::Fragment) -> u8 {
     if f.chunk.is_some() {
         return 0;
@@ -285,6 +299,12 @@ fn rubble_variant(f: &sim_core::burst::Fragment) -> u8 {
     {
         // Stable per-piece variety, with just sixteen shared meshes per material.
         return 1 + (h & 15) as u8;
+    }
+    if f.paint.is_none() && matches!(f.material, 1 | 6 | 7 | 8)
+        && render::model::clod::clod_span(f.shape, f.side).is_some()
+    {
+        use render::model::clod::{CLOD_FORMS, FIRST_CLOD};
+        return FIRST_CLOD + (h % u64::from(CLOD_FORMS)) as u8;
     }
     // Single-voxel non-foliage/non-wood debris (concrete, earth, rock, armor steel,
     // painted hull chips, molten slag shrapnel): 6 deterministic chipped irregular shards.
@@ -896,7 +916,7 @@ pub fn draw(
                 meshes.add(if variant == 0 {
                     piece_mesh(f.shape, f.side, colour)
                 } else {
-                    let mut buf = variant_mesh_buf(variant, colour);
+                    let mut buf = loose_mesh_buf(f, variant, colour);
                     if diagnostic {
                         buf.col.fill([1.0; 4]);
                     }

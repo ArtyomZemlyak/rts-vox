@@ -270,7 +270,8 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
             let m=visible_material(q,raw);
             let solid=m>0u && (m!=15u || actors);
             var bits=0x80000000u;
-            if all(qf>=lo+vec3(2.0)) && all(qf<hi-vec3(2.0)) && (raw==0u || earth(raw)) {
+            let complete=qf.y<hi.y-2.0;
+            if all(qf>=lo+vec3(2.0)) && all(qf.xz<hi.xz-vec2(2.0)) && (complete || p.distant.w>0.5) && (raw==0u || earth(raw)) {
                 if any(q.xz!=cache_xz) {
                     cache_xz=q.xz;
                     cache_col=relief_at(vec2<u32>(q.xz));
@@ -357,7 +358,7 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                         bits=0u;
                     }
                 }
-                if use_volume && (!shadow || t<=3.5) {bits=stencil(q);}
+                if complete && use_volume && (!shadow || t<=3.5) {bits=stencil(q);}
             }
             if bits==0x80000000u || protected_cell(bits) || bits==0x7ffffffu || bits==0x3ffffu || bits==0x1ffu {
                 if solid {

@@ -109,30 +109,100 @@ impl Recipes {
     }
 }
 
-pub(super) fn witness(transform: &mut Transform, projection: &mut Projection, aspect: f32) -> bool {
-    static CAMERA: std::sync::OnceLock<Option<[f32; 7]>> = std::sync::OnceLock::new();
-    let Some(c) = CAMERA.get_or_init(|| {
-        let text = std::env::var("RTS_VOX_WORLD_CAMERA").ok()?;
-        let values: [f32; 7] = text
-            .split(',')
-            .map(str::parse)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?
-            .try_into()
-            .ok()?;
+fn parse_cameras(text: &str, fov: f32) -> Option<Vec<[f32; 8]>> {
+    let parse = |point: &str| {
+        let mut values: Vec<f32> = point.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
+        if values.len() == 7 {
+            values.push(fov);
+        }
+        let mut values: [f32; 8] = values.try_into().ok()?;
         let dir = Vec3::from_slice(&values) - Vec3::from_slice(&values[3..]);
-        (values.iter().all(|n| n.is_finite())
-            && dir.cross(Vec3::Y).length() > 0.01
-            && values[6] >= 0.0)
-            .then_some(values)
-    }) else {
+        if !values.iter().all(|n| n.is_finite())
+            || dir.cross(Vec3::Y).length() <= 0.01
+            || values[6] < 0.0
+        {
+            return None;
+        }
+        // The entire orthographic near plane must clear the plane through
+        // the aim point. Pull back on the optical axis, so centring, scale,
+        // shadow cascade signs and the target stay intact. Oblique survey
+        // views otherwise show a black section through the soil at the foot.
+        if values[6] > 0. && dir.y > 0. {
+            let up_y = dir.xz().length() / dir.length();
+            let clearance = values[6] * 0.5 * up_y + 24.;
+            if clearance > dir.y {
+                let delta = dir * (clearance / dir.y - 1.);
+                // Leave headroom for the far plane on nearly level views.
+                let shifted = Vec3::from_slice(&values)
+                    + delta.clamp_length_max((18000. - dir.length()).max(0.));
+                if !shifted.is_finite() {
+                    return None;
+                }
+                values[..3].copy_from_slice(&shifted.to_array());
+            }
+        }
+        values[7] = values[7].clamp(20.,90.);
+        Some(values)
+    };
+    text.split('|').map(parse).collect()
+}
+
+fn witnesses() -> &'static [[f32; 8]] {
+    static CAMERAS: std::sync::OnceLock<Vec<[f32; 8]>> = std::sync::OnceLock::new();
+    CAMERAS.get_or_init(|| {
+        let fov = std::env::var("RTS_VOX_WORLD_FOV")
+            .ok().and_then(|s| s.parse::<f32>().ok())
+            .filter(|f| f.is_finite()).unwrap_or(75.0);
+        std::env::var("RTS_VOX_WORLD_CAMERA")
+            .ok().and_then(|s| parse_cameras(&s, fov)).unwrap_or_default()
+    })
+}
+
+pub(super) fn camera_count() -> usize {
+    witnesses().len()
+}
+
+pub(super) fn profile_camera() -> Option<[f32; 8]> {
+    witnesses().first().copied()
+}
+
+/// Gallery views settle independently. For a continuity test, warm up only
+/// the first view and then take consecutive native frames as the eye moves.
+fn camera_interval() -> Option<usize> {
+    static STEP: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *STEP.get_or_init(|| {
+        std::env::var("RTS_VOX_WORLD_INTERVAL")
+            .ok().and_then(|v| v.parse().ok()).filter(|v| (1..=240).contains(v))
+    })
+}
+
+pub(super) fn settle_camera(index: usize) -> bool {
+    index == 0 || camera_interval().is_none()
+}
+
+pub(super) fn camera_delay(index: usize) -> usize {
+    match camera_interval() {
+        Some(_) if index == 0 => 32,
+        Some(n) => n,
+        None => 12,
+    }
+}
+
+pub(super) fn witness(
+    transform: &mut Transform,
+    projection: &mut Projection,
+    aspect: f32,
+    index: usize,
+) -> bool {
+    let cameras = witnesses();
+    let Some(c) = cameras.get(index).or_else(|| cameras.last()) else {
         return false;
     };
     *transform = Transform::from_translation(Vec3::from_slice(c))
         .looking_at(Vec3::from_slice(&c[3..]), Vec3::Y);
     *projection = if c[6] == 0. {
         Projection::Perspective(PerspectiveProjection {
-            fov: 75_f32.to_radians(),
+            fov: c[7].to_radians(),
             aspect_ratio: aspect,
             near: 0.15,
             far: 20000.,
@@ -165,11 +235,15 @@ const fn terrain_nibble(mat: u16) -> u32 {
 
 /// Match both the playable range and the solo kit by their destructible
 /// owners, independent of file name, active camera and current zone.
-pub(super) fn proving_ground(map: &RangeLayout) -> bool {
+pub(super) fn proving_ground_kit(map: &RangeLayout) -> Option<&'static pack::Kit> {
     static KIT: std::sync::OnceLock<pack::Kit> = std::sync::OnceLock::new();
     let kit = KIT.get_or_init(|| serde_json::from_slice(pack::PROVING_GROUND)
         .expect("built-in proving ground kit"));
-    matches_map(kit, map)
+    matches_map(kit, map).then_some(kit)
+}
+
+pub(super) fn proving_ground(map: &RangeLayout) -> bool {
+    proving_ground_kit(map).is_some()
 }
 
 fn matches_map(kit: &pack::Kit, map: &RangeLayout) -> bool {
@@ -401,6 +475,41 @@ struct LibraryAsset {
 
 type AssetsByName = BTreeMap<String, LibraryAsset>;
 
+const PINE_FORMS: [[&str; 3]; 3] = [
+    ["pine", "pine_mid", "pine_far"],
+    ["range_fir", "range_fir_mid", "range_fir_far"],
+    ["range_veteran", "range_veteran_mid", "range_veteran_far"],
+];
+
+/// Nearby trees often share a crown habit, but a stand is not a monoculture.
+/// Anchor to world space so the form survives a window shift, damage to a
+/// neighbour and all three projected-size thresholds.
+fn conifer_form(root: Vec3) -> usize {
+    let x = root.x.floor() as u32;
+    let z = root.z.floor() as u32;
+    let grove = range_landscape::hash((x / 112).rotate_left(16) ^ (z / 112));
+    let specimen = range_landscape::hash(x.rotate_left(16) ^ z);
+    let sample = if (specimen >> 24) < 126 { grove } else { specimen };
+    match sample % 100 {
+        0..=45 => 0,
+        46..=77 => 1,
+        _ => 2,
+    }
+}
+
+fn conifer_at(library: &AssetsByName, root: Vec3, lod: usize) -> Option<&LibraryAsset> {
+    library.get(PINE_FORMS[conifer_form(root)][lod])
+        .or_else(|| library.get(PINE_FORMS[0][lod]))
+}
+
+/// Decide at library load, so spawning a tree directly at a coarser LOD and
+/// switching to it later give the same silhouette. The surveyed woodland
+/// replaces its physical canopy in the sun traversal as well as in colour.
+/// Without the matching caster every mid-distance tree shadows only its pole.
+fn casts_shadow(kind: &str, authored: bool, range_library: bool) -> bool {
+    authored && (range_library || !matches!(kind, "pine_mid" | "pine_far"))
+}
+
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub(super) struct WorldProp;
 
@@ -447,6 +556,64 @@ pub(super) struct Batch {
     entities: Vec<Entity>,
     masked_distant: BTreeSet<[u32; 2]>,
     distant_ready: bool,
+}
+
+impl Batch {
+    /// Full mesh representation when a tree is horizontally near the camera,
+    /// but the scrolling voxel window clips its roots or its crown. The
+    /// interactive slot still has priority, including when it holds a stump.
+    pub(super) fn elevated_budget(&self) -> usize {
+        if !self.range_library || !self.library.contains_key("pine")
+            || !self.library.contains_key("pine_trunk")
+        {
+            return 0;
+        }
+        let active = self.slots.iter().map(|s| s.entities.len()).sum::<usize>();
+        MAX_PROPS.saturating_sub(active + self.entities.len()) / 2
+    }
+
+    pub(super) fn elevated_tree(&self, x: i32, z: i32, previous: bool) -> bool {
+        let margin = if previous { 128 } else { 64 };
+        [x, z].into_iter().zip([0, 2]).all(|(p, axis)| {
+            let start = self.window.origin[axis];
+            p >= start - margin && p < start + self.window.dims[axis] as i32 + margin
+        })
+    }
+
+    pub(super) fn spawn_elevated_tree(
+        &self,
+        commands: &mut Commands,
+        [x, y, z]: [i32; 3],
+        height: i32,
+        planted_width: Option<f32>,
+    ) -> [Entity; 2] {
+        let mut instances = Vec::with_capacity(1);
+        let width = planted_width.unwrap_or_else(|| (height as f32 * 0.61).min(18.));
+        let base = Vec3::new(x as f32, y as f32, z as f32);
+        let anchor = if planted_width.is_some() { base } else { base + Vec3::new(0.5, -0.65, 0.5) };
+        plant_pine(&mut instances, anchor, width, height as f32, pine_variation(x, z));
+        if planted_width.is_some() {
+            let tree = planted_species(instances.pop().unwrap(), &self.library);
+            instances.push(tree);
+        }
+        let mut entities = Vec::with_capacity(2);
+        spawn_instances(commands, &self.library, instances, &mut entities);
+        entities.try_into().expect("paired crown and trunk")
+    }
+
+    /// Roots already drawn by interactive near meshes, including stumps.
+    pub(super) fn tree_cells(&self) -> impl Iterator<Item = [i32; 2]> + '_ {
+        self.slots.iter().filter_map(|s| {
+            if s.entities.is_empty() {
+                return None;
+            }
+            match s.spec {
+                SlotSpec::ForestCell { cx, cz, .. } => Some([cx, cz]),
+                SlotSpec::PlantedTree { origin, .. } => Some([-origin[0], -origin[2]]),
+                _ => None,
+            }
+        })
+    }
 }
 
 #[derive(Component)]
@@ -1020,6 +1187,7 @@ fn planted_species(mut inst: Instance, library: &AssetsByName) -> Instance {
         // Keep the mature canopy below the commander, even on a tall
         // seed. The two parts of the tree share this transform.
         inst.pose.scale.y = inst.pose.scale.y.min(70.0);
+        inst.pose.translation.y -= 0.72;
     }
     inst
 }
@@ -1066,6 +1234,9 @@ fn spawn_instances(
             "pine_far" => 2,
             _ => 0,
         };
+        let asset = if is_pine {
+            conifer_at(library, i.pose.translation, initial_lod).unwrap_or(asset)
+        } else { asset };
         let material = if let Some(tones) = asset.foliage_tones.as_ref() {
             let tone = pack::foliage_tone_index(
                 i.pose.translation.x.floor() as i32,
@@ -1095,11 +1266,13 @@ fn spawn_instances(
             spawn_pose,
             Visibility::Inherited,
         ));
+        if bark.is_some() && library.contains_key("range_fir") {
+            entity.insert(bevy::light::TransmittedShadowReceiver);
+        }
         if i.kind.starts_with("rubble_skirt") {
             entity.insert(BreachRubble);
         }
-        // Cascade-0 foliage shadow optimization: skip distant shadows on mid/far alpha crowns & NO_CAST_SHADOW clutter.
-        if !asset.cast_shadow || (is_pine && initial_lod > 0) {
+        if !asset.cast_shadow {
             entity.insert(bevy::light::NotShadowCaster);
         }
         let is_boulder = i.kind.starts_with("boulder");
@@ -1403,6 +1576,7 @@ fn eval_forest_cell(
     mask: &Mask,
     tops: &[u16],
     zones: &[modding::range::RangeZone],
+    regions: Option<&[modding::range::RangeForest]>,
     cx: i32,
     cz: i32,
 ) -> Option<ForestEval> {
@@ -1410,7 +1584,10 @@ fn eval_forest_cell(
     let seed = (cx as u32).wrapping_mul(73856093) ^ (cz as u32).wrapping_mul(19349663);
     let x = cx * 28 + 8 + (seed % 11) as i32;
     let z = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
-    let h = 19 + ((seed >> 13) % 18) as i32;
+    let h = match regions {
+        Some(stands) => modding::range::RangeForest::height_at(stands, x, z, seed)? as i32,
+        None => 19 + ((seed >> 13) % 18) as i32,
+    };
     // Validate horizontal X/Z footprint BEFORE indexing toroidal `tops` (`P2-1.3`).
     if !w.holds([x - 8, w.origin[1], z - 8]) || !w.holds([x + 8, w.origin[1], z + 8]) {
         return None;
@@ -1710,7 +1887,7 @@ fn forest(
     let w = mask.window;
     for cz in w.origin[2].div_euclid(28)..=(w.span(2).end - 1).div_euclid(28) {
         for cx in w.origin[0].div_euclid(28)..=(w.span(0).end - 1).div_euclid(28) {
-            if let Some(ev) = eval_forest_cell(mask, tops, zones, cx, cz) {
+            if let Some(ev) = eval_forest_cell(mask, tops, zones, None, cx, cz) {
                 for (p, end) in ev.rows {
                     mask.mark_row(p, end);
                 }
@@ -2794,19 +2971,72 @@ pub(super) fn publish(
                 let leaves = imgs.add(foliage_cutout(include_bytes!(
                     "../../../../../data/asset-studio/world/range-leaves.rgba"
                 )));
-                for name in ["range_ash", "range_birch"] {
+                let needles = imgs.add(render::tex::tile_image(render::look::Tile {
+                    size: 1024,
+                    mips: 11,
+                    rgba: include_bytes!(
+                        "../../../../../data/asset-studio/world/range-needles.rgba"
+                    ).to_vec(),
+                }, true));
+                // The bark uses the trunk's arc length in metres. Only the
+                // colour is sRGB. ARM and the tangent-space normal are linear.
+                let mut bark_map = |rgba: &[u8], srgb| {
+                    imgs.add(render::tex::tile_image(render::look::Tile {
+                        size: 512,
+                        mips: 10,
+                        rgba: rgba.to_vec(),
+                    }, srgb))
+                };
+                let bark = bark_map(include_bytes!(
+                    "../../../../../data/asset-studio/world/range-bark-diff.rgba"
+                ), true);
+                let normal = bark_map(include_bytes!(
+                    "../../../../../data/asset-studio/world/range-bark-nor_gl.rgba"
+                ), false);
+                let arm = bark_map(include_bytes!(
+                    "../../../../../data/asset-studio/world/range-bark-arm.rgba"
+                ), false);
+                for name in ["range_ash_bark", "range_birch_bark", "pine_trunk", "pine_stump"] {
+                    let Some(entry) = lib.get_mut(name) else { continue };
+                    let mat = &mut entry.material;
+                    mat.base_color = if name.starts_with("pine_") {
+                        Color::srgb(0.57, 0.48, 0.43)
+                    } else {
+                        Color::srgb(0.78, 0.75, 0.71)
+                    };
+                    mat.base_color_texture = Some(bark.clone());
+                    mat.normal_map_texture = Some(normal.clone());
+                    mat.metallic_roughness_texture = Some(arm.clone());
+                    mat.occlusion_texture = Some(arm.clone());
+                    mat.perceptual_roughness = 1.0;
+                    mat.reflectance = 0.24;
+                }
+                for name in ["range_ash", "range_birch", "pine", "pine_mid", "pine_far"] {
                     let mat = &mut lib.get_mut(name).expect("range canopy").material;
-                    mat.base_color_texture = Some(leaves.clone());
+                    let conifer = name.starts_with("pine");
+                    mat.base_color_texture = Some(if conifer { needles.clone() } else { leaves.clone() });
                     mat.normal_map_texture = None;
                     mat.metallic_roughness_texture = None;
                     mat.occlusion_texture = None;
-                    mat.reflectance = 0.30;
+                    mat.reflectance = 0.19;
+                    mat.perceptual_roughness = 0.88;
+                    mat.alpha_mode = AlphaMode::Mask(0.42);
+                    mat.diffuse_transmission = if conifer { 0.095 } else { 0.19 };
+                    mat.base_color = Color::srgb(0.89, 0.94, 0.84);
                     // Soft normals point away from the crown on both faces.
                     mat.double_sided = false;
                 }
             }
         }
         batch.pine_tris = pack::pine_lod_triangles(&lib);
+        for names in &PINE_FORMS[1..] {
+            for (lod, &name) in names.iter().enumerate() {
+                if let Some(entry) = lib.get(name) {
+                    batch.pine_tris[lod] =
+                        batch.pine_tris[lod].max(pack::mesh_triangles(&entry.mesh));
+                }
+            }
+        }
         batch.last_mood = Some(active_mood);
         let shared_window_mat = lib
             .get("window")
@@ -2832,8 +3062,11 @@ pub(super) fn publish(
                 entry.material.occlusion_texture = None;
                 entry.material.reflectance = 0.72;
             }
-            let is_foliage = pack::is_woodland_foliage_kind(&k);
-            let foliage_tones = if matches!(k.as_str(), "range_ash" | "range_birch") {
+            let is_foliage = pack::is_woodland_foliage_kind(&k)
+                || PINE_FORMS[1..].iter().any(|form| form.contains(&k.as_str()));
+            let foliage_tones = if matches!(k.as_str(), "range_ash" | "range_birch")
+                || (range && k == "shrub")
+            {
                 Some(pack::foliage_tone_materials(&entry.material)
                     .map(|variant| materials.add(variant)))
             } else if is_foliage {
@@ -2872,6 +3105,7 @@ pub(super) fn publish(
             } else {
                 materials.add(entry.material)
             };
+            let cast_shadow = casts_shadow(&k, entry.cast_shadow, range);
             batch.library.insert(
                 k,
                 LibraryAsset {
@@ -2879,7 +3113,7 @@ pub(super) fn publish(
                     material,
                     foliage_tones,
                     arch_variants,
-                    cast_shadow: entry.cast_shadow,
+                    cast_shadow,
                     is_window: entry.is_window,
                 },
             );
@@ -3333,6 +3567,10 @@ pub(super) fn publish(
     //    AND layout-less default Полигон `BlastRange::new`!)
     if source.has_procedural_nature() {
         let zones = source.zones();
+        let regions = match source {
+            BindingSource::Layout(map, _) => map.forest_regions.as_deref(),
+            BindingSource::DefaultRange { .. } => None,
+        };
         let pine_entities = 1 + usize::from(batch.library.contains_key("pine_trunk"));
         if batch.library.contains_key("pine") {
             for cz in w.origin[2].div_euclid(28)..=(w.span(2).end - 1).div_euclid(28) {
@@ -3344,7 +3582,7 @@ pub(super) fn publish(
                         continue;
                     }
                     if let Some(ev) =
-                        eval_forest_cell(&mask, &gas.terrain_column_top, zones, cx, cz)
+                        eval_forest_cell(&mask, &gas.terrain_column_top, zones, regions, cx, cz)
                     {
                         if !mask_fits_rows(&mask, &ev.rows) {
                             continue;
@@ -3384,41 +3622,51 @@ pub(super) fn publish(
             }
         }
         let ground_env = source.ground_env();
-        for j in w.origin[2].div_euclid(16)..w.span(2).end.div_euclid(16) {
-            for i in w.origin[0].div_euclid(16)..w.span(0).end.div_euclid(16) {
-                if total_instances >= MAX_PROPS {
-                    break;
-                }
-                if retained_ground.contains(&(i, j)) {
-                    continue;
-                }
-                if let Some((inst, anchor, support_mat)) = eval_ground_cell(
-                    ground_env,
-                    &batch.library,
-                    &mask,
-                    &gas.terrain_column_top,
-                    i,
-                    j,
-                ) {
-                    if !batch.library.contains_key(&inst.kind) {
+        // Surveyed outcrops and clustered debris replace the stock stone
+        // primitives. Keep the old kit when the survey isn't available.
+        let surveyed = range && gas.ground_survey.is_some() && gas.params.world_quality.z > 1.5;
+        if !surveyed {
+            for j in w.origin[2].div_euclid(16)..w.span(2).end.div_euclid(16) {
+                for i in w.origin[0].div_euclid(16)..w.span(0).end.div_euclid(16) {
+                    if total_instances >= MAX_PROPS {
+                        break;
+                    }
+                    if retained_ground.contains(&(i, j)) {
                         continue;
                     }
-                    let xz = [[anchor[0] - 4, anchor[2] - 4], [anchor[0] + 5, anchor[2] + 5]];
-                    let slot_id = slots.len();
-                    total_instances += 1;
-                    slots.push(Slot {
-                        spec: SlotSpec::GroundProp {
-                            cell: [i, j],
-                            anchor,
-                            support_mat,
-                        },
-                        footprint_xz: xz,
-                        out_of_window_y: false,
-                        masked_rows: Vec::new(),
-                        entities: Vec::new(),
-                        visit_stamp: 0,
-                    });
-                    pending_instances.push((slot_id, vec![inst]));
+                    if let Some((inst, anchor, support_mat)) = eval_ground_cell(
+                        ground_env,
+                        &batch.library,
+                        &mask,
+                        &gas.terrain_column_top,
+                        i,
+                        j,
+                    ) {
+                        // This map has a continuous, damage-aware meadow and
+                        // scrub pass of its own. Do not mix in stock cross cards.
+                        if range && matches!(inst.kind.as_str(), "grass" | "shrub") {
+                            continue;
+                        }
+                        if !batch.library.contains_key(&inst.kind) {
+                            continue;
+                        }
+                        let xz = [[anchor[0] - 4, anchor[2] - 4], [anchor[0] + 5, anchor[2] + 5]];
+                        let slot_id = slots.len();
+                        total_instances += 1;
+                        slots.push(Slot {
+                            spec: SlotSpec::GroundProp {
+                                cell: [i, j],
+                                anchor,
+                                support_mat,
+                            },
+                            footprint_xz: xz,
+                            out_of_window_y: false,
+                            masked_rows: Vec::new(),
+                            entities: Vec::new(),
+                            visit_stamp: 0,
+                        });
+                        pending_instances.push((slot_id, vec![inst]));
+                    }
                 }
             }
         }
@@ -3485,6 +3733,16 @@ pub(super) fn publish(
     sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
 }
 
+fn choose_pine_detail(pixels: f32, previous: usize, cut: bool) -> usize {
+    if !cut {
+        return pine_lod(pixels, previous);
+    }
+    use render::world_props::instances::{PINE_LOD_MID_PX, PINE_LOD_NEAR_PX};
+    if pixels > PINE_LOD_NEAR_PX { 0 }
+    else if pixels > PINE_LOD_MID_PX { 1 }
+    else { 2 }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn animate(
     mut commands: Commands,
@@ -3506,8 +3764,10 @@ pub(super) fn animate(
         (Without<GasCamera>, Without<Plant>),
     >,
     batch: Res<Batch>,
+    streaming: Option<Res<streaming::Streaming>>,
 ) {
     let sim_t = gas.params.world_quality.y;
+    let cut = streaming.is_some_and(|s| s.rebase_lod(gas.window));
     for (entity, mut fp, mut tr) in &mut falling {
         let dt = (sim_t - fp.last_sim_t).clamp(0.0, 0.1);
         if dt <= 0.0 {
@@ -3554,7 +3814,6 @@ pub(super) fn animate(
         })
         .unwrap_or(1080.0);
 
-    let lod_names = ["pine", "pine_mid", "pine_far"];
     let lod_weights = if batch.pine_tris[0] > 0 {
         batch.pine_tris
     } else {
@@ -3579,7 +3838,7 @@ pub(super) fn animate(
             Projection::Orthographic(p) => viewport_px / p.area.height().max(1.0),
             _ => 1.0,
         } * plant.base_scale.x;
-        match pine_lod(px, plant.lod) {
+        match choose_pine_detail(px, plant.lod, cut) {
             0 => bucket_near += 1,
             1 => bucket_mid += 1,
             _ => {}
@@ -3613,7 +3872,7 @@ pub(super) fn animate(
         } * plant.base_scale.x;
 
         if plant.pine {
-            let mut lod = pine_lod(pixels, plant.lod);
+            let mut lod = choose_pine_detail(pixels, plant.lod, cut);
             if lod == 0 {
                 if force_near_demote && (pixels < 100.0 || near_used >= allow_near) {
                     lod = 1;
@@ -3629,7 +3888,7 @@ pub(super) fn animate(
                 }
             }
             if plant.lod != lod {
-                if let Some(asset) = batch.library.get(lod_names[lod]) {
+                if let Some(asset) = conifer_at(&batch.library, pose.translation, lod) {
                     mesh.0 = asset.mesh.clone();
                     if let Some(mut mat) = mat_opt {
                         mat.0 = if let Some(tones) = asset.foliage_tones.as_ref() {
@@ -3650,9 +3909,7 @@ pub(super) fn animate(
                         plant.base_scale.y,
                         plant.base_scale.z * xz_boost,
                     );
-                    // Only near Cascade-0 `pine` crowns cast foliage shadows; `pine_mid`/`pine_far` skip shadow pass
-                    // while the opaque paired `pine_trunk` continues casting crisp shadows.
-                    if lod == 0 && asset.cast_shadow {
+                    if asset.cast_shadow {
                         commands
                             .entity(entity)
                             .remove::<bevy::light::NotShadowCaster>();
@@ -3666,7 +3923,9 @@ pub(super) fn animate(
             }
         } else if !plant.trunk {
             // 20% hysteresis band (`< 2.6` hide / `> 3.4` show) prevents small-prop pop flickering during zoom.
-            let vis = if *visibility == Visibility::Hidden {
+            let vis = if cut {
+                if pixels >= 3.0 { Visibility::Inherited } else { Visibility::Hidden }
+            } else if *visibility == Visibility::Hidden {
                 if pixels > 3.4 {
                     Visibility::Inherited
                 } else {
@@ -3915,6 +4174,31 @@ pub(super) fn sync_village_lights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_bindings_camera_list_keeps_single_view_defaults() {
+        assert_eq!(parse_cameras("2,1,7,5,4,0,0", 75.).unwrap()[0][7],75.);
+        let views = parse_cameras("1,2,3,4,5,6,0,39|2,1,7,5,4,0,845",54.).unwrap();
+        assert_eq!(views[0][7],39.);
+        assert_eq!(views[1][6],845.);
+        assert_eq!(views[1][7],54.);
+        assert!(parse_cameras("1,2,3,1,1,3,0",45.).is_none());
+        assert!(parse_cameras("1,2,3,4,5,6,0|NaN,2,3,4,5,6,0",45.).is_none());
+    }
+
+    #[test]
+    fn world_bindings_camera_ortho_clears_the_aim_plane_and_keeps_framing() {
+        let camera = parse_cameras("3950,644,3600,3310,367,4370,850", 40.).unwrap()[0];
+        let axis = Vec3::from_slice(&camera) - Vec3::from_slice(&camera[3..]);
+        let original = Vec3::new(640.,277.,-770.);
+        assert!(axis.normalize().distance(original.normalize()) < 1e-6);
+        assert!(axis.y - camera[6] * 0.5 * axis.normalize().xz().length() >= 23.99);
+        assert_eq!(&camera[3..], &[3310.,367.,4370.,850.,40.]);
+        for span in [0, 100] {
+            let input = format!("3950,644,3600,3310,367,4370,{span}");
+            assert_eq!(&parse_cameras(&input,40.).unwrap()[0][..3], &[3950.,644.,3600.]);
+        }
+    }
 
     #[test]
     fn world_bindings_oriented_box_rotations_preserve_exact_bounds() {
@@ -4537,7 +4821,88 @@ mod tests {
     }
 
     #[test]
+    fn conifer_forms_reuse_owner_pivots_and_follow_all_lods() {
+        let mut library = AssetsByName::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut pack = pack::decode(include_bytes!(
+            "../../../../../data/asset-studio/world/range-industrial.bin"
+        )).unwrap();
+        for name in PINE_FORMS.into_iter().flatten() {
+            let item = pack.remove(name).unwrap();
+            library.insert(name.into(), LibraryAsset {
+                mesh: meshes.add(item.mesh), material: Handle::default(), foliage_tones: None,
+                arch_variants: None, cast_shadow: item.cast_shadow, is_window: false,
+            });
+        }
+        let mut counts = [0; 3];
+        for i in 0..400 {
+            let root = Vec3::new((i*37) as f32, 217., (i*23) as f32);
+            let form = conifer_form(root);
+            counts[form] += 1;
+            for lod in 0..=2 {
+                let crown = conifer_at(&library, root + Vec3::Y*4., lod).unwrap();
+                assert_eq!(library[PINE_FORMS[form][lod]].mesh, crown.mesh);
+                assert!(crown.cast_shadow);
+            }
+        }
+        assert!(counts.into_iter().all(|n| n > 40));
+        library.retain(|name, _| name.starts_with("pine"));
+        for lod in 0..=2 {
+            let fallback = conifer_at(&library, Vec3::new(415., 20., 504.), lod).unwrap();
+            assert_eq!(fallback.mesh, library[PINE_FORMS[0][lod]].mesh);
+        }
+    }
+
+    #[test]
+    fn cut_ignores_lod_history_while_continuous_travel_keeps_it() {
+        for (extent, lod) in [(16., 2), (19., 1), (58., 1), (65., 0)] {
+            for old in 0..=2 {
+                assert_eq!(choose_pine_detail(extent, old, true), lod);
+            }
+        }
+        assert_eq!(choose_pine_detail(58., 0, false), 0);
+        assert_eq!(choose_pine_detail(58., 1, false), 1);
+    }
+
+    #[test]
+    fn elevated_trees_follow_horizontal_window_with_hysteresis() {
+        let mut batch = Batch::default();
+        batch.window = TerrainWindow { origin: [400, 200, 320], dims: [1280, 192, 1280] };
+        batch.range_library = true;
+        assert_eq!(batch.elevated_budget(), 0);
+        for name in ["pine", "pine_trunk"] {
+            batch.library.insert(name.into(), LibraryAsset {
+                mesh: Handle::default(),
+                material: Handle::default(),
+                foliage_tones: None,
+                arch_variants: None,
+                cast_shadow: true,
+                is_window: false,
+            });
+        }
+        let root = [411, 610, 380];
+        assert!(!batch.window.holds(root));
+        assert!(batch.elevated_tree(root[0], root[2], false));
+        assert!(!batch.elevated_tree(310, 380, false));
+        assert!(batch.elevated_tree(310, 380, true));
+        assert!(!batch.elevated_tree(310, 1800, true));
+        assert_eq!(batch.elevated_budget(), MAX_PROPS / 2);
+        let mut world = World::new();
+        let [crown, trunk] = batch.spawn_elevated_tree(&mut world.commands(), root, 38, None);
+        world.flush();
+        assert_eq!(world.get::<Transform>(crown).unwrap(), world.get::<Transform>(trunk).unwrap());
+        assert!(world.get::<Plant>(crown).unwrap().pine);
+        assert!(world.get::<Plant>(trunk).unwrap().trunk);
+    }
+
+    #[test]
     fn world_bindings_pine_trunk_pairs_and_lod_toggles_crown_shadow_caster() {
+        pine_shadow_transitions(false);
+        pine_shadow_transitions(true);
+        assert!(!casts_shadow("pine_far", false, true));
+    }
+
+    fn pine_shadow_transitions(range: bool) {
         let mut app = App::new();
         app.insert_resource(GasInput::default());
         app.init_resource::<Batch>();
@@ -4583,7 +4948,7 @@ mod tests {
                         material: mat,
                         foliage_tones: None,
                         arch_variants: None,
-                        cast_shadow: shadow,
+                        cast_shadow: casts_shadow(name, shadow, range),
                         is_window: false,
                     },
                 );
@@ -4630,6 +4995,7 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 1);
         assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_mid);
+        assert_eq!(app.world().get::<bevy::light::NotShadowCaster>(crown).is_none(), range);
         let mid_scale = app.world().get::<Transform>(crown).unwrap().scale;
         assert!((mid_scale.x - 12.0 * pine_lod_xz_boost(1)).abs() < 1e-4);
         assert!((mid_scale.y - 28.0).abs() < 1e-4);
@@ -4640,7 +5006,7 @@ mod tests {
             "opaque pine_trunk must not inherit lateral canopy LOD boost"
         );
 
-        // Place camera far away so pine switches to LOD 2 (`pine_far`) -> crown gains lateral XZ canopy boost + `NotShadowCaster`, trunk keeps casting shadows!
+        // At LOD 2 the conventional kit culls alpha shadows. The range keeps them.
         app.world_mut().get_mut::<Transform>(cam).unwrap().translation =
             Vec3::new(0.0, 20.0, 1200.0);
         app.update();
@@ -4654,10 +5020,7 @@ mod tests {
             app.world().get::<Transform>(trunk).unwrap().scale,
             Vec3::new(12.0, 28.0, 12.0)
         );
-        assert!(
-            app.world().get::<bevy::light::NotShadowCaster>(crown).is_some(),
-            "distant pine_far crown must skip shadows"
-        );
+        assert_eq!(app.world().get::<bevy::light::NotShadowCaster>(crown).is_none(), range);
         assert!(
             app.world().get::<bevy::light::NotShadowCaster>(trunk).is_none(),
             "opaque pine_trunk must keep casting shadows"

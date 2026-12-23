@@ -42,7 +42,79 @@ fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
         let cloud_lit=mix(sh_dir*1.12,p.key_rgb.rgb*(0.52+0.55*sun_scale)+sh_dir*0.72,0.35+0.65*mie_broad);
         sky_col=mix(sky_col,cloud_lit,c_mask*0.65);
     }
+    if p.world_quality.z>1.5 && p.key_rgb.r>p.key_rgb.b {
+        // Match the visible HDR cloudbank wherever a ray leaves the
+        // screen. Retain the low-frequency sky for ripple roughness.
+        let dome=range_sky(refl,sun,sky_col);
+        // The art sky is graded for the visible background. Set the
+        // reflected clouds on the irradiance scale and keep the direct
+        // solar lobe exclusively in the GGX term below.
+        let up=eval_sky_sh(vec3(0.,1.,0.));
+        let diffuse=mix(up,sh_dir,.47);
+        let reflected_dome=dome*diffuse;
+        let exposure=1.+dot(reflected_dome,vec3(.27,.57,.16))*.88;
+        let soft=mix(diffuse*.79,reflected_dome/exposure,.54);
+        let angle_w=smoothstep(.04,.31,refl.y);
+        sky_col=mix(sky_col,soft,angle_w);
+    }
     return max(sky_col,vec3(0.0));
+}
+
+// For screen-space misses, test the reflected ray against the same
+// columns as the far terrain. A ridge can hide the sky while the face
+// of that ridge is outside the viewport or occluded in the depth buffer.
+fn water_relief(pw:vec3<f32>,refl:vec3<f32>,dims:vec2<f32>,irrad:vec3<f32>)->WaterSsrHit {
+    if p.distant.w<0.5 || refl.y>0.88 {
+        return WaterSsrHit(vec3(0.),0.);
+    }
+    var solid=0.;
+    var tint=vec3(0.);
+    var blocker=pw;
+    var travel=0.;
+    let cell=max(1.,p.distant.z);
+    for(var i=1u;i<=22u;i++) {
+        let u=f32(i);
+        let t=u*(5.+2.35*u);
+        let pos=pw+refl*t;
+        if any(pos<vec3(0.)) || any(pos>=p.distant_bounds.xyz) {break;}
+        let q=min(vec2<u32>(pos.xz/cell),vec2<u32>(p.distant.xy)-vec2(1u));
+        let span=distant_surface(q);
+        let h=f32(span.x>>16u);
+        if h<=pw.y+.6 || pos.y<f32(span.x&65535u) {continue;}
+        // Integrate an angular cone rather than alternating sky / terrain
+        // every time the surface normal crosses a single column edge.
+        let blur=cell*.58+.027*t;
+        let cover=smoothstep(-blur,blur,h-pos.y);
+        if cover>solid {
+            blocker=pos;
+            travel=t;
+            tint=ground_bounce_tint(span_material(span,h-.5));
+            solid=cover;
+        }
+        if solid>.99 {break;}
+    }
+    if solid<=0. {return WaterSsrHit(vec3(0.),0.);}
+    // The fallback colour is a diffuse estimate of the actual blocker.
+    // Reuse a lit pixel only after comparing depths in world space.
+    var reflected=tint*irrad*.36;
+    let clip=p.clip_from_world*vec4(blocker,1.);
+    if clip.w>0.001 {
+        let ndc=clip.xyz/clip.w;
+        let uv=ndc.xy*vec2(.5,-.5)+vec2(.5);
+        if all(uv>vec2(0.)) && all(uv<vec2(1.)) {
+            let pixel=vec2<i32>(uv*dims);
+            let d=textureLoad(depth,pixel,0);
+            if d>water_front(pixel) {
+                let world=p.world_from_clip*vec4(ndc.xy,d,1.);
+                let delta=length(world.xyz/max(abs(world.w),1e-6)-blocker);
+                let width=2.*cell+travel*.13;
+                let confidence=1.-smoothstep(width*.18,width,delta);
+                let radiance=clamp(textureLoad(scene,pixel,0).rgb,vec3(0.),vec3(2.5));
+                reflected=mix(reflected,radiance,confidence);
+            }
+        }
+    }
+    return WaterSsrHit(reflected,solid);
 }
 
 fn trace_water_ssr(pw:vec3<f32>,refl:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,dims:vec2<f32>)->WaterSsrHit {
@@ -163,6 +235,17 @@ fn bank_deposit(xz:vec2<f32>)->f32 {
     return smoothstep(0.24,0.76,noise2_grad(xz*0.063+vec2(4.3,1.7)).x);
 }
 
+// RGB extinction in inverse metres, A is the mineral scattering mix.
+// Older six-layer packs and maps without authoring use clear water.
+fn water_medium(xz:vec2<f32>)->vec4<f32> {
+    if p.survey_grid.x<=0. || textureNumLayers(range_ground_tex)<7u {
+        return vec4(1.40,.55,.42,0.);
+    }
+    let inset=.5/vec2<f32>(textureDimensions(range_ground_tex,0));
+    let uv=clamp(xz*p.survey_grid.xy,inset,vec2(1.)-inset);
+    return textureSampleLevel(range_ground_tex,vfx_sampler,uv,6,0.)*vec4(8.,8.,8.,1.);
+}
+
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
                 rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>)->vec3<f32> {
     let time=p.world_quality.y;
@@ -249,12 +332,21 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let transmitted=refract(rd,n,select(1.333,1.0/1.333,above));
     let has_refract=dot(transmitted,transmitted)>0.001;
     let cos_i=clamp(dot(n,-rd),0.0,1.0);
-    // Physical Schlick Fresnel for air-water dielectric interface (F0 = 0.02).
-    let f=select(1.0,0.02+0.98*pow(1.0-cos_i,5.0),has_refract);
+    // Fresnel reflectance for unpolarised light at an air-water boundary.
+    let eta=select(1.333,1./1.333,above);
+    let cos_t=abs(dot(n,transmitted));
+    let r_s=(eta*cos_i-cos_t)/max(eta*cos_i+cos_t,1.e-5);
+    let r_p=(cos_i-eta*cos_t)/max(cos_i+eta*cos_t,1.e-5);
+    let f=select(1.,.5*(r_s*r_s+r_p*r_p),has_refract);
 
-    // True physical Beer-Lambert depth absorption (red fastest, green medium, blue slowest).
-    let sigma_rgb=vec3(0.140,0.055,0.042);
-    let absorption=exp(-sigma_rgb*water_depth);
+    // Beer-Lambert extinction acts along the refracted path. The world's
+    // unit is one decimetre, one tenth of the unit in the survey.
+    let medium=water_medium(pw.xz);
+    let sigma_rgb=medium.rgb*.10;
+    // The ray bends at the surface. Grazing views see down into the
+    // column rather than through an arbitrarily long wedge of water.
+    let distance_in_water=select(water_depth,min(water_depth,col_depth/max(.10,abs(transmitted.y))),horiz_top);
+    let absorption=exp(-sigma_rgb*distance_in_water);
 
     // Bounded depth-guarded refraction tap (dampened smoothly at shallow shoreline).
     let refr_dist=min(water_depth,min(60.0,col_depth/max(0.20,abs(transmitted.y))));
@@ -292,12 +384,16 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     if horiz_top && col_depth<7.0 {
         sediment=bank_deposit(pw.xz)*(1.0-smoothstep(1.2,7.0,col_depth));
     }
-    let floor_wet=floor_rgb*wet_darken*caustic_mul*(vec3(1.0)+vec3(0.18,0.10,0.025)*sediment);
+    let mud_film=select(vec3(1.),mix(vec3(1.),vec3(.42,.39,.29),
+        (1.-smoothstep(.3,3.8,col_depth))*(.77+.23*sediment)),p.survey_grid.x>0.);
+    let floor_wet=floor_rgb*wet_darken*caustic_mul*mud_film*(vec3(1.0)+vec3(0.18,0.10,0.025)*sediment);
 
     // Mid-depth (0.5-2.0 m) dark olive-teal volume scatter -> deep basin (2.5+ m) dark slate-navy.
     let deep_t=smoothstep(8.0,28.0,col_depth);
     let scatter_albedo=mix(vec3(0.018,0.044,0.040),vec3(0.005,0.014,0.024),deep_t);
-    let water_scatter=scatter_albedo*irrad;
+    let silt=mix(vec3(.016,.043,.039),vec3(.045,.044,.020),sediment);
+    let lagoon=mix(silt,vec3(0.009,0.069,0.125),smoothstep(0.85,6.8,col_depth));
+    let water_scatter=mix(scatter_albedo,lagoon,medium.a)*irrad;
     let body=mix(water_scatter,floor_wet,absorption);
 
     // Bounded reverse-Z SSR blended cleanly into sky + horizon + cloud-glow fallback.
@@ -305,7 +401,11 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     var env_refl=sky_refl;
     if above {
         let ssr=trace_water_ssr(pw,refl,rd,size,dims);
-        env_refl=mix(sky_refl,ssr.rgb,ssr.weight);
+        if ssr.weight<.99 && p.world_quality.x>.5 {
+            let ridge=water_relief(pw,refl,dims,irrad);
+            env_refl=mix(sky_refl,ridge.rgb,ridge.weight);
+        }
+        env_refl=mix(env_refl,ssr.rgb,ssr.weight);
     }
     var surface_rgb=mix(body,env_refl,f);
     if !above {
@@ -377,7 +477,9 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let foam_lit=vec3(0.78,0.80,0.81)*(sky_irr*0.92+sun_irr*0.42);
 
     let bank_tint=mix(vec3(0.72,0.72,0.69),vec3(0.54,0.55,0.54),sediment);
-    let wet_bank_rgb=under*bank_tint+env_refl*(f*0.32)+glitter*0.35;
+    let bank_depth=select(1.0,0.29+0.18*a.x,p.survey_grid.x>0.);
+    let bank_mud=mix(vec3(1.),vec3(.69,.64,.41),medium.a*(0.43+0.57*sediment));
+    let wet_bank_rgb=under*bank_tint*bank_depth*bank_mud+env_refl*(f*0.32)+glitter*0.35;
     let water_lit=mix(wet_bank_rgb,surface_rgb+glitter,shore_feather);
     return mix(water_lit,foam_lit,foam_alpha);
 }

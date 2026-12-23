@@ -34,7 +34,7 @@ const GRID_STEP: i32 = 8;
 pub const MAX_TRIS_PER_TILE: usize = 4_800;
 /// Maximum tiles built per frame during live interactive camera panning.
 const LIVE_BUILD_BUDGET: usize = 6;
-/// Maximum forward look lead (in world voxels = `32 m`) for perspective camera focus.
+/// Ground-level forward look lead (in world voxels = `32 m`) for perspective camera focus.
 const PERSPECTIVE_GRASS_LEAD: f32 = 320.0;
 /// Border detection radii in voxels (`0.7 m` close edge, `1.6 m` outer verge).
 const BORDER_CLOSE_RADIUS: i32 = 7;
@@ -64,6 +64,7 @@ struct TileRecord {
     mesh: Option<Handle<Mesh>>,
     triangles: usize,
     tufts: usize,
+    edge: [i32; 2],
     dirty: bool,
 }
 
@@ -332,7 +333,7 @@ fn sample_ground_y(sim: &BlastRange, x: i32, z: i32) -> Option<i32> {
 }
 
 /// True if `(x, y, z)` is submerged in or immediately wetted by cellular water.
-fn is_water_submerged(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
+pub(super) fn is_water_submerged(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
     if sim.water.is_empty() || x < 0 || y <= 0 || z < 0 {
         return false;
     }
@@ -345,7 +346,7 @@ fn is_water_submerged(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
 }
 
 /// True if `(x, z)` sits inside a road corridor declared by the active layout.
-fn on_layout_road(layout: Option<&RangeLayout>, x: i32, z: i32) -> bool {
+pub(super) fn on_layout_road(layout: Option<&RangeLayout>, x: i32, z: i32) -> bool {
     let Some(layout) = layout else {
         return false;
     };
@@ -430,13 +431,13 @@ fn border_proximity(sim: &BlastRange, x: i32, y: i32, z: i32) -> f32 {
 
 /// Evaluate whether `(x, z)` is a valid natural site for a grass tuft, returning its surface sample
 /// and local slope normal tilt.
-fn validate_site(sim: &BlastRange, x: i32, z: i32) -> Option<GroundSample> {
+fn validate_site(sim: &BlastRange, x: i32, z: i32, bank: bool) -> Option<GroundSample> {
     let layout = sim.layout.as_ref();
     if in_stock_firing_lane(layout, x, z) || on_layout_road(layout, x, z) {
         return None;
     }
     let sample = sample_ground(sim, x, z)?;
-    if !is_grass_substrate(sample.mat) {
+    if !is_grass_substrate(sample.mat) && !(bank && matches!(sample.mat, MAT_ROAD_SAND | 10)) {
         return None;
     }
 
@@ -622,34 +623,100 @@ fn choose_tuft_style(
     }
 }
 
-/// Two intersecting cutouts per site. This keeps the original triangle budget
-/// even with dense grass. Shade towards the ground and lean into the light so
-/// the same clumps read as a continuous canopy from above.
-fn emit_meadow(out: &mut TileGeometry, at: Vec3, clump: f32, trimmed: bool, seed: u32) {
+/// Germination at a smaller scale than the moisture/forest survey. Several
+/// tufts occupy each bed, leaving irregular dry gaps between colonies.
+fn seed_pocket(x: i32, z: i32, verge: f32, ecology: Vec2) -> f32 {
+    let a = (x as f32 * 0.8 - z as f32 * 0.6) / 17.;
+    let b = (x as f32 * 0.6 + z as f32 * 0.8) / 11.;
+    let inner = value_noise_2d(a, b, 0x7d36_a834);
+    let margin = value_noise_2d(a * 2.25, b * 1.83, 0x75af_ddc3);
+    let mix = inner * 0.60 + margin * 0.23 + verge * 0.17;
+    let t = ((mix - 0.46 + 0.08 * ecology.x + 0.025 * ecology.y) * 5.2).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Keep dry grassland connected through the gaps between larger herbs.
+/// The far PBR layer and this geometry use the same fractional cover.
+fn stand_density(turf: f32, wild: f32, wet: f32, pocket: f32, debris: f32, rooted: f32) -> f32 {
+    let bed = (0.04 + 0.61 * turf + 0.21 * wet).max(0.67 * wild);
+    let density = bed * (0.36 + 1.06 * pocket) * (1.0 - 0.87 * debris);
+    (density * (0.025 + 0.975 * rooted)).clamp(0., 1.)
+}
+
+/// Three splayed fans from one root system. Dense herbs use a second
+/// segment per fan. Both stay within the existing per-tile triangle cap.
+fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, clump: f32, trimmed: bool, seed: u32, ecology: Vec2) {
     let roll = |s| hash_u01(mix32(seed ^ s));
-    let high = (1.8 + 2.45 * clump) * (0.77 + 0.75 * roll(1)) * if trimmed { 0.77 } else { 1.0 };
-    let width = 3.9 + 1.65 * clump + roll(2) * 1.9;
-    let hay = ((0.60 - clump) * 1.55 + roll(3) * 0.22).clamp(0.0, 1.0);
-    let color = Vec3::new(0.29, 0.42, 0.49).lerp(Vec3::new(0.62, 0.44, 0.44), hay)
-        * (0.81 + 0.34 * roll(4));
-    let base = at - Vec3::Y * 0.52;
-    let tip = base + Vec3::new(0.34, 1.0, 0.16) * high;
-    let heading = roll(5) * std::f32::consts::PI;
-    for angle in [heading, heading + 1.34 + roll(6) * 0.5] {
+    let wet = ecology.x.clamp(0.,1.);
+    let forest = ecology.y.clamp(0.,1.);
+    let patch = roll(44);
+    // Eight 256 x 512 tiles. Sparse grasses keep their stem silhouettes,
+    // dense herbs spread almost horizontally over the soil in their shade.
+    let herb = if patch < forest*0.53 {
+        4
+    } else if patch < wet*0.46 {
+        7
+    } else if roll(45) < 0.075 + clump*0.08 {
+        if roll(46) < 0.43 { 6 } else { 5 }
+    } else if roll(47) < 0.34 {
+        if wet>0.42 || roll(48)<clump { 1 } else { 2 }
+    } else if roll(49)<0.48 { 0 } else { 3 };
+    let spreading = herb >= 4;
+    let high = (2.25 + 2.97 * clump) * (0.65 + 0.69 * roll(1)) * if trimmed { 0.77 } else { 1.0 };
+    let width = (3.53 + 2.61 * clump + roll(2) * 1.46) * if trimmed { 0.83 } else { 1. };
+    // Match the water and shelter response of the far thatch layer. A
+    // dense dry colony remains straw coloured even at its tallest points.
+    let hay = (0.88 - wet * 0.92 - forest * 0.38 + roll(3) * 0.24 - clump * 0.18)
+        .clamp(0.0, 1.0);
+    let pigment = if spreading {
+        Vec3::new(0.42, 0.52, 0.41).lerp(Vec3::new(0.47, 0.43, 0.33), hay)
+    } else {
+        Vec3::new(0.29, 0.40, 0.14).lerp(Vec3::new(0.62, 0.46, 0.30), hay)
+    };
+    let color = pigment * (0.61 + 0.52 * roll(4));
+    let heading = roll(5) * std::f32::consts::TAU;
+    for j in 0..3 {
+        let angle = heading + 2.0944 * (j as f32) + 0.63 * roll(10+j);
         let (s, c) = angle.sin_cos();
         let axis = Vec3::new(s, 0.0, c);
-        let lean = Vec3::new(-c, 0.0, s) * high * 0.37;
+        let along = Vec3::new(-c, 0.0, s);
+        let base = at - Vec3::Y * 0.51 + along * (0.05 + 0.37 * roll(20+j));
+        let extent = width * (0.54 + 0.68 * roll(25+j));
+        // Bend the whole spray across its width. The centre stands up
+        // while the outer leaves fall back and down. An arch along the
+        // vertical texture axis would fold the leaf tips over the stem.
+        let width0 = if spreading { 0.64 } else { 0.42 };
+        let reach = if spreading { 0.32 } else { 0.49 };
+        let lean = along * high * (reach + 0.28*roll(35+j));
+        let height = (high*(0.78+0.58*roll(30+j))).max(2.23);
+        let columns = if spreading { 3u32 } else { 2u32 };
         let i = out.positions.len() as u32;
-        for (u, v) in [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
-            let side = axis * (u * 2.0 - 1.0);
-            let pos = if v > 0.5 { base + side * width } else { tip + lean + side * width };
-            let n = (Vec3::Y + side * 0.28 + lean * 0.08).normalize();
-            out.positions.push(pos.to_array());
-            out.normals.push(n.to_array());
-            out.colors.push((color * (1.12 - 0.72 * v)).extend(1.0).to_array());
-            out.uvs.push([u, v]);
+        let mirror = roll(51 + j)<0.5;
+        for column in 0..columns {
+            let u = column as f32 / (columns-1) as f32;
+            let x = u * 2.0 - 1.0;
+            let edge = if spreading { x.abs() } else { 0.0 };
+            for t in [0.,1.] {
+                let span = width0 + (0.85-width0)*t;
+                let lift = t*height*(1.0-edge*(0.23+0.21*roll(56+j)));
+                let mut pos = base + Vec3::Y*lift + lean*(t - edge*(0.29+0.61*t))
+                    + axis*extent*span*x + Vec3::new(0.13,0.,0.07)*(height*t);
+                let follow = grade.dot((pos - at).xz()) * if t < 0.5 { 1.0 } else { 0.65 };
+                pos.y += follow;
+                let n = (Vec3::Y + axis * (0.45*x) + along*(0.36*t)).normalize();
+                out.positions.push(pos.to_array());
+                out.normals.push(n.to_array());
+                let light = (0.29 + 0.78*t)*(1.0 - 0.23*edge);
+                out.colors.push((color*light).extend(1.0).to_array());
+                let tx = if mirror {1.-u} else {u};
+                out.uvs.push([((herb%4) as f32 + 0.011 + 0.978*tx)*0.25,
+                    ((herb/4) as f32 + 0.006 + 0.988*(1.-t))*0.5]);
+            }
+            if column>0 {
+                let k=i+2*(column-1);
+                out.indices.extend([k,k+2,k+3,k,k+3,k+1]);
+            }
         }
-        out.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
     }
 }
 
@@ -759,7 +826,30 @@ fn emit_tuft(
 
 /// Deterministically build all grass & wild verge weed geometry for tile `(tx, tz)`.
 /// Vertices are expressed in tile-local XZ (`[0..TILE_SIZE]`) with world Y for crisp f32 precision.
+#[cfg(test)]
 pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
+    build_ring_tile(sim, tx, tz, [0; 2], None)
+}
+
+// Thin the outer 16 m by a continuous probability at anchored world sites.
+// Crossing a tile line changes only the entering and trailing edges.
+fn edge_cover(pos: [i32; 2], edge: [i32; 2]) -> f32 {
+    let mut density = 1.;
+    for (x, side) in pos.into_iter().zip(edge) {
+        let t = match side {
+            -1 => x as f32 / TILE_SIZE as f32,
+            1 => 1. - x as f32 / TILE_SIZE as f32,
+            _ => continue,
+        };
+        density *= t * t * (3. - 2. * t);
+    }
+    density
+}
+
+fn build_ring_tile(
+    sim: &BlastRange, tx: i32, tz: i32, edge: [i32; 2],
+    fields: Option<&render::ground_survey::GroundSurvey>,
+) -> TileGeometry {
     let mut out = TileGeometry::default();
     let size = sim.size();
     let origin_x = tx * TILE_SIZE;
@@ -773,29 +863,46 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
     }
 
     let layout = sim.layout.as_ref();
-    let meadow = layout.is_some_and(super::world_bindings::proving_ground);
+    let meadow = fields.is_some();
     let step = if meadow { 5 } else { GRID_STEP };
     let cells = TILE_SIZE / step;
 
     for gz in 0..cells {
         for gx in 0..cells {
+            // Visit every meadow site in a deterministic permutation so a
+            // dense tile that reaches its budget has no straight cutoff.
+            let (gx,gz) = if meadow {
+                let key = ((gz*cells+gx)*683) % (cells*cells);
+                (key%cells,key/cells)
+            } else {
+                (gx,gz)
+            };
             if out.triangle_count() + 15 > MAX_TRIS_PER_TILE {
                 return out;
             }
             let cell_x = tx * cells + gx;
             let cell_z = tz * cells + gz;
             let seed = hash2i(cell_x, cell_z, 0x6c8e_9cf5);
-            let jx = 1 + (seed % (step as u32 - 2)) as i32;
-            let jz = 1 + ((seed >> 6) % (step as u32 - 2)) as i32;
+            // Use the entire stratum. A one-voxel inset on both sides
+            // left unplantable 20 cm stripes down every surveyed slope.
+            let inset = i32::from(!meadow);
+            let sites = (step - 2 * inset) as u32;
+            let jx = inset + (seed % sites) as i32;
+            let jz = inset + ((seed >> 6) % sites) as i32;
             let wx = origin_x + gx * step + jx;
             let wz = origin_z + gz * step + jz;
 
             // The narrow expansion joints between the slabs expose soil.
             // Keep the entire firing apron and access aisles clear.
-            if meadow && (5312..5808).contains(&wx) && (3456..3692).contains(&wz) {
+            if fields.is_some_and(|f| {
+                let [cx, z, pitch, len] = f.apron;
+                pitch > 0. && (wx as f32 - cx).abs() < pitch * 1.55
+                    && (z-4.0..z+len+4.0).contains(&(wz as f32))
+            }) {
                 continue;
             }
-            let Some(sample) = validate_site(sim, wx, wz) else {
+            let bank = fields.is_some_and(|f| f.channel(wx, wz, 3, 2) > 0.22);
+            let Some(sample) = validate_site(sim, wx, wz, bank) else {
                 continue;
             };
 
@@ -805,8 +912,33 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
             let shelter = if sample.under_canopy { 0.65 } else { 0.0 };
             let verge = border.max(shelter) * (0.38 + 0.62 * site.verge);
             let fertility = if sample.mat == MAT_GRASS { 1.0 } else { 0.46 };
-            let cover = if meadow { 0.54 + 0.55 * site.cover } else { site.cover };
-            if spawn_roll >= (cover * fertility).max(verge) {
+            let cover = if meadow { 0.24 + 0.72 * site.cover } else { site.cover };
+            // Low ground cover follows the same wet margins and shelter
+            // as the shrubs. Leave intermittent muddy gaps at the water.
+            let mut ecology = Vec2::ZERO;
+            let wet_grass = if let Some(fields) = fields {
+                let moisture = fields.filtered(wx, wz, 2, 2);
+                let forest = fields.filtered(wx, wz, 4, 0);
+                let scree = fields.filtered(wx, wz, 4, 1);
+                ecology = Vec2::new(moisture,forest);
+                let growth = (moisture * 0.92).max(forest * 0.71) * (1.0 - 0.79 * scree);
+                let seed_bed = 0.17 + site.clump * 0.35 + site.verge * 0.61;
+                if bank { growth * seed_bed } else { growth * seed_bed * 0.72 }
+            } else { 0. };
+            let mut density = (cover * fertility).max(verge).max(wet_grass);
+            let mut pocket = 0.;
+            if let Some(fields) = fields {
+                let debris = fields.filtered(wx, wz, 4, 1);
+                let turf = fields.filtered(wx, wz, 2, 0);
+                // Keep the drivable area clear. A wheel-worn verge has gaps
+                // over several metres, with taller tufts in sheltered bays.
+                let shoulder = fields.filtered(wx, wz, 1, 0) * 144. - 64.;
+                let wear = 2. + (1. - site.verge) * 6. + (1. - site.clump) * 11.;
+                let rooted = ((shoulder - wear) / 12. + 0.42).clamp(0., 1.);
+                pocket = seed_pocket(wx, wz, site.verge, ecology);
+                density = stand_density(turf, density, wet_grass, pocket, debris, rooted);
+            }
+            if spawn_roll >= density * edge_cover([wx - origin_x, wz - origin_z], edge) {
                 continue;
             }
 
@@ -815,9 +947,11 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
             let sub_x = (wx - origin_x) as f32 + 0.5 + (hash_u01(mix32(seed ^ 0x101)) - 0.5) * 0.6;
             let sub_z = (wz - origin_z) as f32 + 0.5 + (hash_u01(mix32(seed ^ 0x202)) - 0.5) * 0.6;
 
-            if meadow {
+            if let Some(fields) = fields {
                 let at = Vec3::new(sub_x, sample.y as f32, sub_z);
-                emit_meadow(&mut out, at, clump, trimmed && border < 0.5, seed);
+                let growth = 0.48 * clump.max(wet_grass) + 0.32 * pocket +
+                    0.20 * fields.filtered(wx, wz, 2, 0);
+                emit_meadow(&mut out, at, super::range_scrub::plant_grade(fields,wx,wz), growth, trimmed && border < 0.5, seed, ecology);
                 out.tuft_count += 1;
                 out.border_tuft_count += usize::from(border > 0.0);
                 continue;
@@ -846,7 +980,7 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
                         && wz2 >= origin_z
                         && wz2 < origin_z + TILE_SIZE
                     {
-                        if let Some(sample2) = validate_site(sim, wx2, wz2) {
+                        if let Some(sample2) = validate_site(sim, wx2, wz2, false) {
                             let border2 = border_proximity(sim, wx2, sample2.y, wz2).max(border * 0.85);
                             let style2 = choose_tuft_style(sample2, clump, border2, trimmed, seed2);
                             let sub_x2 = (wx2 - origin_x) as f32 + 0.5;
@@ -895,7 +1029,12 @@ fn camera_focus_xz(
                 0.0
             } else if forward.y < -0.01 {
                 let ground_dist = ((ground_y - eye.y) / forward.y).max(0.0);
-                (ground_dist * horiz_len).clamp(0.0, PERSPECTIVE_GRASS_LEAD)
+                // Pull the centre towards the visible foothills when
+                // flying higher. A constant 32 m lead placed the whole
+                // detailed ring behind the near edge of a tactical view.
+                let altitude = (eye.y - ground_y - 135.).clamp(0., 1200.);
+                let lead = PERSPECTIVE_GRASS_LEAD + 0.62 * altitude;
+                (ground_dist * horiz_len).clamp(0.0, lead)
             } else {
                 PERSPECTIVE_GRASS_LEAD
             };
@@ -1003,7 +1142,7 @@ fn sync_grass(
     // 1. Cleanly despawn everything on scene generation reset (map switch / restart).
     if field.generation != Some(scene.generation) {
         despawn_all_tiles(&mut commands, &mut field, &mut meshes);
-        let meadow = scene.sim.layout.as_ref().is_some_and(super::world_bindings::proving_ground);
+        let meadow = gas.ground_survey.is_some();
         if field.meadow != meadow {
             field.material = None;
             field.meadow = meadow;
@@ -1085,6 +1224,18 @@ fn sync_grass(
     let focus_xz = camera_focus_xz(cam_ref, &scene.sim);
     let desired = desired_tile_ring(focus_xz, scene.sim.size());
     let desired_set: BTreeSet<[i32; 2]> = desired.iter().copied().collect();
+    let meadow = field.meadow;
+    let start = desired.first().copied().unwrap_or_default();
+    let edge_of = |coord: [i32; 2]| -> [i32; 2] {
+        std::array::from_fn(|axis| {
+            if !meadow { return 0; }
+            let at = coord[axis] - start[axis];
+            i32::from(at == RING_SIDE - 1) - i32::from(at == 0)
+        })
+    };
+    for (&coord, tile) in &mut field.tiles {
+        tile.dirty |= tile.edge != edge_of(coord);
+    }
 
     let to_remove: Vec<[i32; 2]> = field
         .tiles
@@ -1131,17 +1282,21 @@ fn sync_grass(
         LIVE_BUILD_BUDGET
     };
 
-    let meadow = field.meadow;
     let shared_mat = field
         .material
         .get_or_insert_with(|| {
             let mut mat = grass_material();
             if let (true, Some(imgs)) = (meadow, images.as_mut()) {
-                let atlas = super::world_bindings::foliage_cutout(include_bytes!(
+                let rgba: &[u8; 5_592_404] = include_bytes!(
                     "../../../../../data/asset-studio/world/range-meadow.rgba"
-                ));
+                );
+                let atlas = render::tex::tile_image(render::look::Tile {
+                    size: 1024, mips: 11, rgba: rgba.to_vec(),
+                }, true);
                 mat.base_color_texture = Some(imgs.add(atlas));
                 mat.double_sided = false;
+                mat.perceptual_roughness = 0.96;
+                mat.reflectance = 0.05;
                 mat.alpha_mode = AlphaMode::Mask(0.42);
             }
             materials.add(mat)
@@ -1149,7 +1304,8 @@ fn sync_grass(
         .clone();
 
     for (coord, _) in pending.into_iter().take(budget) {
-        let geom = build_tile_geometry(&scene.sim, coord[0], coord[1]);
+        let edge = edge_of(coord);
+        let geom = build_ring_tile(&scene.sim, coord[0], coord[1], edge, gas.ground_survey.as_deref());
         let tris = geom.triangle_count();
         let tufts = geom.tuft_count;
         // Bevy cannot allocate a zero-byte mesh. Keep the ring entry so a
@@ -1163,6 +1319,7 @@ fn sync_grass(
             }
             existing.triangles = tris;
             existing.tufts = tufts;
+            existing.edge = edge;
             existing.dirty = false;
             let mut entity = commands.entity(existing.entity);
             if let Some(mesh) = mesh_handle {
@@ -1187,6 +1344,7 @@ fn sync_grass(
             field.tiles.insert(
                 coord,
                 TileRecord {
+                    edge,
                     entity,
                     mesh: mesh_handle,
                     triangles: tris,
@@ -1203,6 +1361,70 @@ mod tests {
     use super::*;
     use modding::range::{RangeBlock, RangeLayout};
     use voxel::Edit;
+
+    #[test]
+    fn seed_pockets_are_continuous_across_tiles_with_wetter_margins() {
+        let mut gaps = 0;
+        let mut thick = 0;
+        let mut edges = [0.; 2];
+        for x in (2960..3690).step_by(5) {
+            for z in (3390..4500).step_by(5) {
+                let bed = |x, ecology| seed_pocket(x, z, habitat(x, z).verge, ecology);
+                let dry = bed(x, Vec2::ZERO);
+                assert!(bed(x, Vec2::X) >= dry);
+                gaps += usize::from(dry < 0.1);
+                thick += usize::from(dry > 0.9);
+                edges[0] += (dry - bed(x + 2, Vec2::ZERO)).abs();
+                edges[1] += (dry - bed(x + 25, Vec2::ZERO)).abs();
+            }
+        }
+        assert!(gaps > 4000 && thick > 2000);
+        assert!(edges[0] < edges[1] * 0.5);
+    }
+
+    #[test]
+    fn connected_dry_coverage_thins_at_scree_and_worn_shoulders() {
+        let d = |t, p, s, w| stand_density(t, 0.20, 0., p, s, w);
+        assert!(d(0.9, 0., 0., 1.) > 0.20);
+        assert!(d(0.9, 1., 0., 1.) > 0.80);
+        assert!(d(0.9, 1., 1., 1.) < 0.15);
+        assert!(d(0.9, 1., 0., 0.) < 0.03);
+        assert!(d(0.1, 0.5, 0., 1.) < d(0.8, 0.5, 0., 1.));
+    }
+
+    #[test]
+    fn meadow_sprays_stay_in_one_atlas_cell_and_follow_the_footing() {
+        let root = Vec3::new(77.0, 320.0, 65.0);
+        let grade = Vec2::new(0.35,-0.52);
+        let mut kinds = [false; 8];
+        for seed in 0..512 {
+            let mut geo = TileGeometry::default();
+            let ecology = [Vec2::ZERO, Vec2::X, Vec2::Y][seed as usize % 3];
+            emit_meadow(&mut geo,root,grade,0.68,false,seed,ecology);
+            assert!(matches!(geo.triangle_count(), 6 | 12));
+            assert!(geo.indices.iter().all(|i| (*i as usize) < geo.positions.len()));
+            let island = |[u,v]:[f32;2]| (4.*u) as usize + 4*(2.*v) as usize;
+            let chosen = island(geo.uvs[0]);
+            kinds[chosen] = true;
+            for (p,uv) in geo.positions.iter().zip(&geo.uvs) {
+                assert_eq!(island(*uv),chosen);
+                let d = Vec3::from_array(*p) - root;
+                if (uv[1] * 2.).fract() > 0.9 {
+                    assert!(d.y < grade.dot(d.xz()));
+                }
+            }
+        }
+        assert!(kinds.into_iter().all(|seen| seen));
+    }
+
+    #[test]
+    fn ring_fades_both_sides_and_corners_only() {
+        assert_eq!(edge_cover([0, 0], [0, 0]), 1.0);
+        assert_eq!(edge_cover([0, 30], [-1, 0]), 0.0);
+        assert_eq!(edge_cover([80, 80], [-1, 1]), 0.25);
+        assert_eq!(edge_cover([160, 90], [1, 0]), 0.0);
+        assert_eq!(edge_cover([160, 0], [-1, 1]), 1.0);
+    }
 
     fn test_layout(blocks: Vec<RangeBlock>) -> RangeLayout {
         let mut layout = RangeLayout::from_ron(include_str!("../../../../../data/fixture-turn.ron"))

@@ -9,12 +9,13 @@ from pathlib import Path
 import re
 import struct
 import tempfile
-from uuid import uuid4
 
 if __package__:
+    from .world_files import publish
     from .world_recipes import architecture, nature
     from . import world_kit_readback as legacy
 else:
+    from world_files import publish
     from world_recipes import architecture, nature
     import world_kit_readback as legacy
 
@@ -107,6 +108,24 @@ def extract_ground_level(scene):
     source = strip_ron_comments(scene.decode("utf8") if isinstance(scene, (bytes, bytearray)) else scene)
     match = re.search(r"\bground_level\s*:\s*(\d+)\b", source)
     return int(match[1]) if match else 16
+
+
+def check_bindings(scene, table):
+    """Match the renderer before previewing with an already compiled owner table."""
+    physical = blocks(scene)
+    key = json.loads(table)
+    expected, names = key["blocks"], key["kinds"]
+    if key.get("schema") != "world-kit/1" or not expected or len(expected) != len(names):
+        raise ValueError("invalid world-kit ownership table")
+    dy = extract_ground_level(scene) - key["ground"]
+    for i, (bounds, kind) in enumerate(zip(expected, names)):
+        u, y, v, a, top, b, mat = bounds
+        need = [u, y + dy, v, a, top + dy, b, mat]
+        got = physical[i] if i < len(physical) else None
+        if got != need or (kind and mat not in ALLOWED_OWNER_MATERIALS):
+            raise ValueError(f"world-kit owner {i} ({kind!r}) expected {need}, got {got}. "
+                             "Recompile the matching world kit before previewing this scene.")
+    return len(expected)
 
 
 def mesh(name):
@@ -294,13 +313,7 @@ def build(path, output, jobs, check):
         for name in [*parts, "manifest.json"]:
             # A Windows TemporaryDirectory can have a private ACL. Renaming a file
             # out of it preserves that ACL, making it unreadable by the renderer.
-            target = output / name
-            pending = target.with_name(f".{target.name}.{uuid4().hex}")
-            try:
-                pending.write_bytes((stage / name).read_bytes())
-                pending.replace(target)
-            finally:
-                pending.unlink(missing_ok=True)
+            publish(output / name, (stage / name).read_bytes())
     print(f"{spec['map']}  {len(blocks(scene))} blocks  {len(MATERIALS)} meshes  {hashes['mesh.bin']}")
 
 

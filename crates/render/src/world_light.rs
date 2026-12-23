@@ -183,25 +183,25 @@ impl Mood {
                 return s;
             }
             Self::Golden if range => (
-                0.61,
-                -1.86,
-                108000.,
-                12.77,
-                1.15,
-                [1., 0.932, 0.809],
-                [1., 0.971, 0.926],
-                [0.193, 0.267, 0.39],
-                0.43,
+                0.448,
+                -1.18,
+                112000.,
+                12.03,
+                1.69,
+                [1., 0.806, 0.588],
+                [1., 0.909, 0.792],
+                [0.237, 0.306, 0.436],
+                0.29,
             ),
             Self::Dusk if range => (
                 0.245,
                 -0.75,
                 48000.,
-                11.59,
-                1.24,
+                11.43,
+                1.47,
                 [1., 0.69, 0.39],
                 [1., 0.855, 0.691],
-                [0.16, 0.193, 0.305],
+                [0.188, 0.236, 0.363],
                 0.30,
             ),
             Self::Golden => (
@@ -276,9 +276,10 @@ impl Mood {
         };
         s.bloom = 0.038;
         if range {
-            s.grade.post_saturation = if self == Self::Dusk { 1.16 } else { 1.22 };
-            s.grade.midtones.contrast = 1.08;
-            s.grade.shadows.gamma = 1.015;
+            s.grade.post_saturation = if self == Self::Dusk { 1.07 } else { 1.09 };
+            s.grade.midtones.contrast = 1.04;
+            s.grade.shadows.gamma = if self == Self::Dusk { 1.12 } else { 1.08 };
+            s.grade.shadows.lift = 0.011;
         }
         s.dof_f_stops = 0.0;
         // Match Bevy's exposed Lambert response to the same incident lux.

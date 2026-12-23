@@ -1,0 +1,121 @@
+"""Native, bounded, background captures used by map QA and galleries."""
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+EXE = ROOT / "target/release" / ("blast.exe" if os.name == "nt" else "blast")
+
+
+FAILURES = (b"panicked", b"ERROR", b"DeviceLost")
+
+
+def run_capture(cmd, env, log, timeout=600):
+    """Stop only this child on a fatal shader/device error, including mid-line."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with log.open("wb") as stream, log.open("rb") as reader, subprocess.Popen(
+            cmd, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
+            creationflags=flags) as child:
+        deadline = time.monotonic() + timeout
+        tail = b""
+        overlap = max(map(len, FAILURES)) - 1
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise RuntimeError(f"Native capture timed out after {timeout} s. See {log}")
+                try:
+                    child.wait(timeout=min(.5, left))
+                except subprocess.TimeoutExpired:
+                    pass
+                while chunk := reader.read(65536):
+                    block = tail + chunk
+                    for needle in FAILURES:
+                        if needle in block:
+                            raise RuntimeError(f"Native capture reported {needle.decode()}. See {log}")
+                    tail = block[-overlap:]
+                if child.returncode is not None:
+                    if child.returncode:
+                        raise RuntimeError(f"Native capture failed ({child.returncode}). See {log}")
+                    return
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+def png_size(file):
+    with file.open("rb") as f:
+        header = f.read(24)
+    if len(header) != 24 or not header.startswith(b"\x89PNG\r\n\x1a\n") or header[12:16] != b"IHDR":
+        raise ValueError(f"Expected a PNG capture: {file}")
+    return struct.unpack(">II", header[16:])
+
+
+def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
+                  zone=1, meter=None, survey=None, interval=None, aa="spatial",
+                  battle_frames=None):
+    """Run one native load per light rig and verify every new PNG."""
+    out.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL="mesh")
+    env.pop("RTS_VOX_SHADER_DIR", None)
+    env.pop("RTS_VOX_WORLD_FOV", None)
+    env.pop("RTS_VOX_WORLD_INTERVAL", None)
+    env.pop("RTS_VOX_WORLD_INSPECT", None)
+    env.pop("RTS_VOX_FX_SHOTS", None)
+    if not route or aa not in {"spatial", "temporal"}:
+        raise ValueError("Expected a camera and a supported AA mode")
+    if battle_frames is not None:
+        if (len(route) != 1 or meter is not None or interval is not None
+                or not isinstance(battle_frames, int) or not 1 <= battle_frames <= 9999):
+            raise ValueError("Battle film needs one camera and 1..9999 ticks")
+        env["RTS_VOX_FX_SHOTS"] = "battle"
+    if interval is not None:
+        if not (isinstance(interval, int) and 1 <= interval <= 240 and len(route) > 1):
+            raise ValueError("A multi-camera route needs an interval in 1..240 frames")
+        env["RTS_VOX_WORLD_INTERVAL"] = str(interval)
+    if route == {"zone": None}:
+        env.pop("RTS_VOX_WORLD_CAMERA", None)
+    else:
+        env["RTS_VOX_WORLD_CAMERA"] = "|".join(",".join(map(str, c)) for c in route.values())
+    log = out / "capture.log"
+    print(f"{look} · {len(route)} views · {dimensions}", flush=True)
+    with tempfile.TemporaryDirectory(dir=out) as folder:
+        cmd = [str(exe), "--scene", str(scene), "--view", "overview", "--zone", str(zone),
+               "--look", look, "--capture", folder,
+               "--window", dimensions, "--profile-background", "--fps-limit", "200",
+               "--mute", "--compute-workers", "2", "--nav-workers", "2", "--physics-workers", "2"]
+        if battle_frames is not None:
+            cmd.extend(["--ai-vs-ai", "--start-battle", "--frames", str(battle_frames+1)])
+        else:
+            cmd.extend(["--paused", "--frames", "5"])
+        if aa != "spatial":
+            cmd.extend(["--world-aa", aa])
+        if meter is not None:
+            cmd.extend(["--light-meter", ",".join(map(str, meter))])
+        if survey is not None:
+            cmd.extend(["--ground-survey", str(survey)])
+        if not hud:
+            cmd.append("--clean-capture")
+        run_capture(cmd, env, log)
+        data = log.read_text(encoding="utf-8", errors="replace")
+        if "CAPTURE complete" not in data:
+            raise RuntimeError(f"Incomplete native capture. See {log}")
+        if meter is not None and "LIGHT_METER centre=" not in data:
+            raise RuntimeError(f"No light meter in capture. See {log}")
+        if survey is not None and "Loaded ground survey " not in data:
+            raise RuntimeError(f"Native capture did not load the requested survey. See {log}")
+        files = sorted(Path(folder).glob("*.png"))
+        names = list(route) if battle_frames is None else [f"{i:04}" for i in range(1, battle_frames+1)]
+        if len(files) != len(names):
+            raise RuntimeError(f"Expected {len(names)} frames, got {len(files)}. See {log}")
+        if battle_frames and [p.stem for p in files] != names:
+            raise RuntimeError(f"Battle did not produce consecutive ticks. See {log}")
+        for src in files:
+            if png_size(src) != tuple(map(int, dimensions.split(","))):
+                raise ValueError(f"Unexpected resolution {png_size(src)} in {src}")
+        for src, name in zip(files, names, strict=True):
+            src.replace(out / f"{name}.png")

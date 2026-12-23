@@ -1,4 +1,4 @@
-// Half-resolution coarse voxel sky occlusion and single-bounce radiosity pass.
+// Reduced-resolution coarse voxel sky occlusion and single-bounce radiosity pass.
 // `terrain_common.wgsl` is prepended by the host.
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(6) var normals: texture_2d<f32>;
@@ -16,7 +16,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let full_dims = vec2<i32>(textureDimensions(depth));
-    let fp = min(hp * 2, full_dims - vec2(1));
+    let fp = min(hp * gi_pitch(full_dims, half_dims), full_dims - vec2(1));
     let d = textureLoad(depth, fp, 0);
     if d <= 0.0 {
         textureStore(gi_sky_out, hp, vec4(0.0));
@@ -43,7 +43,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gi = voxel_sky_and_bounce(pos, normal, sun, m);
     // Reuse gi_sky_out.w (rgba16float) to store `1.0 + soft_sun_vis` (0 new textures):
     // 2 strictly spatial IGN-rotated solar-disk cone rays (+-0.011 rad) give contact-hardening
-    // soft penumbra while halving 4K sun-ray count (0.75 signals F3 exact fallback).
+    // soft penumbra with a bounded UHD sun-ray count (0.75 signals F3 exact fallback).
     var sky_w = 0.75;
     if p.world_quality.x > 0.5 {
         let geom_facing = dot(normal, sun);
@@ -66,7 +66,10 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ign = fract(52.9829189 * fract(dot(vec2<f32>(hp), vec2(0.06711056, 0.00583715))));
             let angle = ign * 3.14159265;
             let disk_off = (sun_t * cos(angle) + sun_b * sin(angle)) * 0.011;
-            let origin = pos + normal * surface_offset;
+            let soil = m == 1u || (m >= 6u && m <= 8u);
+            let bias = select(surface_offset, max(surface_offset, 0.55 + 0.34 * min(fp_w, 3.0)),
+                soil && p.world_quality.z > 1.5);
+            let origin = pos + normal * bias;
             let vis_a = select(0.0, 1.0, trace_ground_sun(origin, safe_direction(sun + disk_off), 240.0).material == 0u);
             let vis_b = select(0.0, 1.0, trace_ground_sun(origin, safe_direction(sun - disk_off), 240.0).material == 0u);
             soft_sun_vis = 0.5 * (vis_a + vis_b);
