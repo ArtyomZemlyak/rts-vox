@@ -23,9 +23,9 @@ struct MeshLights {
 @group(0) @binding(10) var mesh_shadow_sampler:sampler_comparison;
 @group(0) @binding(11) var<uniform> mesh_lights:MeshLights;
 
-// Castaño 2013, separable [1 3 4 3 1] PCF as in Bevy 0.19.1 Gaussian.
-// The linear comparison sampler combines pairs of adjacent texels.
-fn sample_cascade_pcf(uv:vec2<f32>,layer:i32,depth:f32)->f32 {
+// Castaño 2013, separable [1 3 4 3 1] PCF with cascade-scaled spatial IGN spread
+// (1.0..1.75 texels, damped by 1.0 - crevice_occ, 0 extra texture taps).
+fn sample_cascade_pcf(uv:vec2<f32>,layer:i32,depth:f32,spread:f32,jitter:vec2<f32>)->f32 {
     let dims=vec2<f32>(textureDimensions(mesh_shadow_maps));
     let centre=uv*dims+vec2(0.5);
     let base=floor(centre)-vec2(0.5);
@@ -34,10 +34,12 @@ fn sample_cascade_pcf(uv:vec2<f32>,layer:i32,depth:f32)->f32 {
     let w2=1.0+3.0*f;
     let offsets=array<vec2<f32>,3>((3.0-2.0*f)/w0-2.0,(3.0+f)/7.0,f/w2+2.0);
     let weights=array<vec2<f32>,3>(w0,vec2(7.0),w2);
+    let c_off=vec2(offsets[1].x,offsets[1].y);
     var sum=0.0;
     for(var y=0u;y<3u;y++) {
         for(var x=0u;x<3u;x++) {
-            let at=(base+vec2(offsets[x].x,offsets[y].y))/dims;
+            let rel=vec2(offsets[x].x,offsets[y].y)-c_off;
+            let at=(base+c_off+rel*spread+jitter)/dims;
             sum+=weights[x].x*weights[y].y*textureSampleCompareLevel(
                 mesh_shadow_maps,mesh_shadow_sampler,at,layer,depth);
         }
@@ -45,10 +47,24 @@ fn sample_cascade_pcf(uv:vec2<f32>,layer:i32,depth:f32)->f32 {
     return sum/144.0;
 }
 
-fn mesh_cascade_shadow(light_id:u32,cascade_id:u32,pos:vec3<f32>,normal:vec3<f32>)->f32 {
+fn mesh_cascade_shadow(
+    light_id:u32,
+    cascade_id:u32,
+    pos:vec3<f32>,
+    normal:vec3<f32>,
+    px:vec2<f32>,
+    crevice_occ:f32,
+)->f32 {
     let light=&mesh_lights.directional_lights[light_id];
     let cascade=&(*light).cascades[cascade_id];
-    let biased=pos+normal*((*light).shadow_normal_bias*(*cascade).texel_size)
+    let ign=fract(52.9829189*fract(dot(px,vec2(0.06711056,0.00583715))));
+    let cascade_scale=mix(1.75,1.15,clamp(f32(cascade_id)*0.45,0.0,1.0));
+    let raw_spread=mix(1.0,cascade_scale,clamp(1.0-crevice_occ,0.0,1.0));
+    let spread=clamp(mix(1.0,raw_spread,0.78+0.22*ign),1.0,1.75);
+    let angle=ign*6.2831853;
+    let jitter=vec2(cos(angle),sin(angle))*(0.35*(spread-1.0));
+    let normal_bias_scale=1.0+0.35*(spread-1.0);
+    let biased=pos+normal*((*light).shadow_normal_bias*(*cascade).texel_size*normal_bias_scale)
         +(*light).direction_to_light*(*light).shadow_depth_bias;
     let clip=(*cascade).clip_from_world*vec4(biased,1.0);
     if clip.w<=0.0 {return 1.0;}
@@ -56,13 +72,13 @@ fn mesh_cascade_shadow(light_id:u32,cascade_id:u32,pos:vec3<f32>,normal:vec3<f32
     if any(ndc.xy<vec2(-1.0)) || any(ndc>vec3(1.0)) || ndc.z<0.0 {return 1.0;}
     let uv=ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
     return sample_cascade_pcf(uv,
-        i32((*light).depth_texture_base_index+cascade_id),ndc.z);
+        i32((*light).depth_texture_base_index+cascade_id),ndc.z,spread,jitter);
 }
 
 fn shadow_direction(v:vec3<f32>)->vec3<f32> {
     return v*inverseSqrt(max(1e-12,dot(v,v)));
 }
-fn mesh_sun_visibility(pos:vec3<f32>,normal:vec3<f32>)->f32 {
+fn mesh_sun_visibility_soft(pos:vec3<f32>,normal:vec3<f32>,px:vec2<f32>,crevice_occ:f32)->f32 {
     // Two finite centre-ray points work for both orthographic and perspective
     // cameras, including projections whose far NDC point lies at infinity.
     let a=p.world_from_clip*vec4(0.0,0.0,1.0,1.0);
@@ -76,11 +92,11 @@ fn mesh_sun_visibility(pos:vec3<f32>,normal:vec3<f32>)->f32 {
         for(var i=0u;i<count;i++) {
             let far=(*light).cascades[i].far_bound;
             if view_depth>=far {continue;}
-            let visibility=mesh_cascade_shadow(l,i,pos,normal);
+            let visibility=mesh_cascade_shadow(l,i,pos,normal,px,crevice_occ);
             if i+1u<count {
                 let near=(1.0-(*light).cascades_overlap_proportion)*far;
                 if view_depth>=near {
-                    let next=mesh_cascade_shadow(l,i+1u,pos,normal);
+                    let next=mesh_cascade_shadow(l,i+1u,pos,normal,px,crevice_occ);
                     return mix(visibility,next,clamp((view_depth-near)/max(far-near,0.0001),0.0,1.0));
                 }
             }
@@ -88,4 +104,7 @@ fn mesh_sun_visibility(pos:vec3<f32>,normal:vec3<f32>)->f32 {
         }
     }
     return 1.0;
+}
+fn mesh_sun_visibility(pos:vec3<f32>,normal:vec3<f32>)->f32 {
+    return mesh_sun_visibility_soft(pos,normal,pos.xz*10.0,0.25);
 }

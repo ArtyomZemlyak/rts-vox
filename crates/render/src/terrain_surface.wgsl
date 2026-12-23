@@ -141,10 +141,16 @@ fn patch_hit(u:vec3<f32>,rd:vec3<f32>,span:f32,h:mat3x3<f32>,low:f32,high:f32,co
     if f0.y<=0.00001 {b=0.0;}
     else {
         var bracketed=false;
+        var fa=f0.y;
+        var fb=0.0;
         if abs(rd.y)>=0.72 && span<=1.05 {
             let mid=span*0.5;
-            if patch_field(u+rd*mid,h).y<=0.0 {b=mid;bracketed=true;}
-            else if patch_field(u+rd*span,h).y<=0.0 {a=mid;b=span;bracketed=true;}
+            let fm=patch_field(u+rd*mid,h).y;
+            if fm<=0.0 {b=mid;fb=fm;bracketed=true;}
+            else {
+                let fe=patch_field(u+rd*span,h).y;
+                if fe<=0.0 {a=mid;fa=fm;b=span;fb=fe;bracketed=true;}
+            }
         } else {
             // Test four front-to-back quarters plus any interior Hermite minimum on grazing chords.
             var ta=0.0;
@@ -154,22 +160,30 @@ fn patch_hit(u:vec3<f32>,rd:vec3<f32>,span:f32,h:mat3x3<f32>,low:f32,high:f32,co
                 let tb=span*(0.25*f32(s));
                 let pb=patch_field(u+rd*tb,h);
                 if pb.y<=0.0 {
-                    a=ta;b=tb;bracketed=true;break;
+                    a=ta;fa=pa.y;b=tb;fb=pb.y;bracketed=true;break;
                 }
                 let dfb=dot(rd,vec3(pb.x,1.0,pb.z));
                 if dfa< -1e-5 && dfb>1e-5 {
                     let te=mix(ta,tb,clamp(dfa/(dfa-dfb),0.15,0.85));
-                    if patch_field(u+rd*te,h).y<=0.0 {
-                        a=ta;b=te;bracketed=true;break;
+                    let pe=patch_field(u+rd*te,h).y;
+                    if pe<=0.0 {
+                        a=ta;fa=pa.y;b=te;fb=pe;bracketed=true;break;
                     }
                 }
                 ta=tb;pa=pb;dfa=dfb;
             }
         }
         if !bracketed {return miss;}
-        for(var i=0u;i<8u;i++) {
+        // 4-step bisection + 1-step clamped secant refinement halves patch_field
+        // evaluations while improving root precision on smooth quadratic patches.
+        for(var i=0u;i<4u;i++) {
             let t=0.5*(a+b);
-            if patch_field(u+rd*t,h).y>0.0 {a=t;} else {b=t;}
+            let ft=patch_field(u+rd*t,h).y;
+            if ft>0.0 {a=t;fa=ft;} else {b=t;fb=ft;}
+        }
+        let denom=fa-fb;
+        if denom>1e-6 {
+            b=clamp(a+(b-a)*(fa/denom),a,b);
         }
     }
     let g=patch_field(u+rd*b,h);
@@ -270,29 +284,71 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                     use_volume=false;
                     if solid {bits=0x80000000u;} else {bits=0u;}
                 } else if col!=0u && ((dy>= -4 || (dy>= -14 && solid && packed_material(q-vec3(0,1,0)).y!=0u)) && dy<=14) {
+                    let span_t=max(0.0,next-t);
+                    let u0=clamp(pos-qf,vec3(0.0),vec3(1.0));
+                    let rel_y=f32(dy)+u0.y;
+                    let min_ray_y=min(rel_y,rel_y+rd.y*span_t);
+                    var skipped_high=false;
                     if cache_state==0 {
-                        cache_state=1;
-                        cache_low=32.0;
-                        cache_high= -32.0;
-                        for(var k=0u;k<3u;k++) {
-                            for(var jj=0u;jj<3u;jj++) {
-                                let code_n=relief_at(vec2<u32>(q.xz)+vec2(jj,k)-vec2(1u));
-                                let dy_n=i32(code_n&65535u)-y0;
-                                if code_n==0u || abs(dy_n)>18 {cache_state= -1;break;}
-                                let delta_n=f32(i32((code_n>>21u)&1023u)-512)/128.0;
-                                let v_rel=f32(dy_n)+delta_n;
-                                cache_low=min(cache_low,v_rel);
-                                cache_high=max(cache_high,v_rel);
-                                cache_h[k][jj]=v_rel;
+                        // Fetch center (already loaded in `col`) + 4 cardinals first; when dy>3
+                        // and the ray stays safely above center/cardinal heights, skip the 4 corner
+                        // relief_at loads and patch/stencil work without caching an incomplete cell.
+                        let v_c=f32(i32((col>>21u)&1023u)-512)/128.0;
+                        let c_xm=relief_at(vec2<u32>(q.xz+vec2(-1,0)));
+                        let c_xp=relief_at(vec2<u32>(q.xz+vec2(1,0)));
+                        let c_zm=relief_at(vec2<u32>(q.xz+vec2(0,-1)));
+                        let c_zp=relief_at(vec2<u32>(q.xz+vec2(0,1)));
+                        let dy_xm=i32(c_xm&65535u)-y0;
+                        let dy_xp=i32(c_xp&65535u)-y0;
+                        let dy_zm=i32(c_zm&65535u)-y0;
+                        let dy_zp=i32(c_zp&65535u)-y0;
+                        if c_xm==0u || c_xp==0u || c_zm==0u || c_zp==0u ||
+                           abs(dy_xm)>18 || abs(dy_xp)>18 || abs(dy_zm)>18 || abs(dy_zp)>18 {
+                            cache_state= -1;
+                        } else {
+                            let v_xm=f32(dy_xm)+f32(i32((c_xm>>21u)&1023u)-512)/128.0;
+                            let v_xp=f32(dy_xp)+f32(i32((c_xp>>21u)&1023u)-512)/128.0;
+                            let v_zm=f32(dy_zm)+f32(i32((c_zm>>21u)&1023u)-512)/128.0;
+                            let v_zp=f32(dy_zp)+f32(i32((c_zp>>21u)&1023u)-512)/128.0;
+                            let card_high=max(v_c,max(max(v_xm,v_xp),max(v_zm,v_zp)));
+                            if dy>3 && !solid && min_ray_y>card_high+2.5 {
+                                skipped_high=true;
+                                use_volume=false;
+                                bits=0u;
+                            } else {
+                                let c_mm=relief_at(vec2<u32>(q.xz+vec2(-1,-1)));
+                                let c_pm=relief_at(vec2<u32>(q.xz+vec2(1,-1)));
+                                let c_mp=relief_at(vec2<u32>(q.xz+vec2(-1,1)));
+                                let c_pp=relief_at(vec2<u32>(q.xz+vec2(1,1)));
+                                let dy_mm=i32(c_mm&65535u)-y0;
+                                let dy_pm=i32(c_pm&65535u)-y0;
+                                let dy_mp=i32(c_mp&65535u)-y0;
+                                let dy_pp=i32(c_pp&65535u)-y0;
+                                if c_mm==0u || c_pm==0u || c_mp==0u || c_pp==0u ||
+                                   abs(dy_mm)>18 || abs(dy_pm)>18 || abs(dy_mp)>18 || abs(dy_pp)>18 {
+                                    cache_state= -1;
+                                } else {
+                                    let v_mm=f32(dy_mm)+f32(i32((c_mm>>21u)&1023u)-512)/128.0;
+                                    let v_pm=f32(dy_pm)+f32(i32((c_pm>>21u)&1023u)-512)/128.0;
+                                    let v_mp=f32(dy_mp)+f32(i32((c_mp>>21u)&1023u)-512)/128.0;
+                                    let v_pp=f32(dy_pp)+f32(i32((c_pp>>21u)&1023u)-512)/128.0;
+                                    cache_h=mat3x3<f32>(
+                                        vec3(v_mm,v_zm,v_pm),
+                                        vec3(v_xm,v_c,v_xp),
+                                        vec3(v_mp,v_zp,v_pp),
+                                    );
+                                    let card_low=min(v_c,min(min(v_xm,v_xp),min(v_zm,v_zp)));
+                                    let corn_low=min(min(v_mm,v_pm),min(v_mp,v_pp));
+                                    let corn_high=max(max(v_mm,v_pm),max(v_mp,v_pp));
+                                    cache_low=min(card_low,corn_low);
+                                    cache_high=max(card_high,corn_high);
+                                    cache_state=1;
+                                }
                             }
-                            if cache_state<0 {break;}
                         }
                     }
-                    if cache_state>0 {
-                        let span_t=max(0.0,next-t);
-                        let u0=clamp(pos-qf,vec3(0.0),vec3(1.0));
-                        let rel_y=f32(dy)+u0.y;
-                        if cache_high>=min(rel_y,rel_y+rd.y*span_t) {
+                    if !skipped_high && cache_state>0 {
+                        if cache_high>=min_ray_y {
                             let hit_code=((col>>16u)&15u)|16u;
                             let fitted=patch_hit(vec3(u0.x,rel_y,u0.z),rd,span_t,cache_h,cache_low,cache_high,hit_code);
                             if fitted.t>=0.0 {return TerrainHit(t+fitted.t,fitted.normal,fitted.material);}

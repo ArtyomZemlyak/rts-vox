@@ -1,3 +1,4 @@
+@group(0) @binding(2) var mesh_depth: texture_depth_2d;
 struct Out { @location(1) surface_id:u32, @location(0) normal: vec4<f32>, @builtin(frag_depth) depth: f32 };
 @fragment fn fragment(input:In) -> Out {
     let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
@@ -8,6 +9,16 @@ struct Out { @location(1) surface_id:u32, @location(0) normal: vec4<f32>, @built
     // front of the terrain ray. Normal rendering keeps this offset at zero.
     var ro=base+rd*p.look.z;
     var limit=length(far.xyz/far.w-ro);
+    // Mesh-Depth Early-Z Ray Cap: stop raymarching terrain behind already-rendered
+    // PBR buildings, tanks, walkers, and trees while letting coplanar intersections pass.
+    let px=clamp(vec2<i32>(input.position.xy),vec2(0),vec2<i32>(textureDimensions(mesh_depth))-vec2(1));
+    let md=textureLoad(mesh_depth,px,0);
+    if md>0.0 {
+        let mesh_w=p.world_from_clip*vec4(ndc,md,1.0);
+        let mesh_t=dot(mesh_w.xyz/mesh_w.w-ro,rd);
+        if mesh_t<=0.0 {discard;}
+        limit=min(limit,mesh_t+0.02);
+    }
     var cut_entry=false;
     if dot(p.section.xyz,p.section.xyz)>0.5 {
         let side=dot(ro,p.section.xyz)+p.section.w;

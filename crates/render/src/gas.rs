@@ -1839,7 +1839,7 @@ struct Pipeline {
     patch_spans_buf: Option<(Buffer, usize)>,
     patch_values_buf: Option<(Buffer, usize)>,
     cached_upload_group: Option<([BufferId; 3], BindGroup)>,
-    cached_prepass_group: Option<([BufferId; 3], BindGroup)>,
+    cached_prepass_group: Option<(TextureViewId, [BufferId; 3], BindGroup)>,
     cached_tile_lights_group: Option<([TextureViewId; 2], [BufferId; 4], BindGroup)>,
     cached_gi_group: Option<([TextureViewId; 5], [BufferId; 3], BindGroup)>,
     cached_colour_group: Option<([TextureViewId; 7], SamplerId, [BufferId; 6], BindGroup)>,
@@ -2084,6 +2084,21 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
     )
 }
 
+fn terrain_prepass_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "terrain prepass",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
+            ),
+        ),
+    )
+}
+
 fn init(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -2265,17 +2280,7 @@ fn init(
     // The shared shader has two fragment entry points.
     let mut desc = desc;
     desc.fragment.as_mut().unwrap().entry_point = Some("fragment".into());
-    let terrain_layout = BindGroupLayoutDescriptor::new(
-        "terrain prepass",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (3, uniform_buffer::<GasParams>(false)),
-                (5, storage_buffer_read_only::<Vec<u32>>(false)),
-                (7, storage_buffer_read_only::<Vec<u32>>(false)),
-            ),
-        ),
-    );
+    let terrain_layout = terrain_prepass_layout();
     let terrain_prepass = cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("voxel world depth and normals".into()),
         layout: vec![terrain_layout.clone()],
@@ -2957,29 +2962,39 @@ fn terrain_prepass(
     ) else {
         return;
     };
+    // Snapshot mesh-only depth into prepass.depth before terrain-prepass so the
+    // terrain raymarcher caps rays at mesh_t + 0.02 behind buildings/tanks/trees.
+    ctx.command_encoder().copy_texture_to_texture(
+        depth.texture.as_image_copy(),
+        copy.texture.texture.as_image_copy(),
+        prepass.size,
+    );
     let uniform_id = pipeline.uniform.buffer().expect("gas uniform buffer").id();
+    let mesh_depth_view = &copy.texture.default_view;
+    let mesh_depth_id = mesh_depth_view.id();
     let prepass_ids = [uniform_id, pipeline.terrain.id(), pipeline.bricks.buffer.id()];
     if pipeline
         .cached_prepass_group
         .as_ref()
-        .is_none_or(|(k, _)| *k != prepass_ids)
+        .is_none_or(|(tk, bk, _)| *tk != mesh_depth_id || *bk != prepass_ids)
     {
         let bg = ctx.render_device().create_bind_group(
             "voxel prepass",
             &cache.get_bind_group_layout(&pipeline.terrain_layout),
             &BindGroupEntries::with_indices((
+                (2, mesh_depth_view),
                 (3, pipeline.uniform.binding().unwrap()),
                 (5, pipeline.terrain.as_entire_binding()),
                 (7, pipeline.bricks.buffer.as_entire_binding()),
             )),
         );
-        pipeline.cached_prepass_group = Some((prepass_ids, bg));
+        pipeline.cached_prepass_group = Some((mesh_depth_id, prepass_ids, bg));
     }
     pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-prepass");
     {
         let targets = pipeline.half_targets.as_ref().expect("half-res targets");
-        let (_, group) = pipeline
+        let (_, _, group) = pipeline
             .cached_prepass_group
             .as_ref()
             .expect("cached prepass group");
@@ -4160,7 +4175,7 @@ mod lighting_tests {
         assert!(!draw.contains("mix(bg.rgb,lit,exp(-distance*0.00022))"));
         assert!(draw.contains("fn horizon_sky_radiance("));
         assert!(draw.contains("smoothstep(0.0,0.018,-rd.y)"));
-        assert!(draw.contains("let stride=2.0;"));
+        assert!(draw.contains("let stride=3.5;"));
         assert!(draw.contains("terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ)"));
 
         let water = include_str!("water_optics.wgsl");
@@ -4285,22 +4300,22 @@ mod lighting_tests {
         assert!(relief.contains("let steep_taper=1.0-smoothstep(5.5,9.5,curv);"));
         assert!(relief.contains("clamp(sum/max(mass,1.0),-2.9,2.9)"));
 
-        assert!(surface.contains("abs(dy_n)>18"));
+        assert!(surface.contains("abs(dy_xm)>18"));
         assert!(surface.contains("abs(dy)>18"));
-        assert!(surface.contains("cache_low=32.0;"));
+        assert!(surface.contains("if dy>3 && !solid && min_ray_y>card_high+2.5"));
         assert!(surface.contains("if use_volume && (!shadow || t<=3.5) {bits=stencil(q);}"));
 
         assert!(common.contains("var low=16.0;var high= -16.0;"));
         assert!(common.contains("abs(dh)>4.5"));
-        assert!(common.contains("if max(abs(low),abs(high))>2.0 && max_curv>3.2 {return fallback;}"));
+        assert!(common.contains("let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;"));
         assert!(common.contains("y_hi+3.5*edge"));
         assert!(common.contains("select(0.0,3.5*edge,p.world_quality.x>0.5)"));
         // Shadow rays must use the elevation-aware bounded smooth near-field handoff
-        // (wider for grazing Dusk rays, tight 3.5 for Golden/Overcast) and preserve
-        // fast brick-accelerated trace_local_voxel for the remainder of the ray.
+        // (14 voxels for grazing Dusk rays, 7.5 voxels for Golden/Overcast ridges)
+        // and preserve fast brick-accelerated trace_local_voxel for the remainder.
         let sun_fn = common.split_once("fn trace_ground_sun(").unwrap().1;
         let sun_body = sun_fn.split_once("fn safe_direction(").unwrap().0;
-        assert!(sun_body.contains("let near_len=mix(14.0,3.5,smoothstep(0.18,0.40,rd.y));"));
+        assert!(sun_body.contains("let near_len=mix(14.0,7.5,smoothstep(0.18,0.55,rd.y));"));
         assert!(sun_body.contains("if rd.y>=0.0 && limit>near_len"));
         assert!(sun_body.contains("trace_local(ro,rd,near_len,true,false)"));
         assert!(sun_body.contains("trace_local_voxel(ro+rd*near_len,rd,limit-near_len,true,false)"));
@@ -4510,11 +4525,12 @@ mod lighting_tests {
             }
         }
 
-        // 5. Elevation-aware smooth shadow handoff distance: Dusk gets >= 13 voxels
-        //    (>= 2.5 voxels vertical rise), while Golden and Overcast switch at 3.5.
+        // 5. Elevation-aware smooth shadow handoff distance: Dusk gets >= 13.5 voxels
+        //    (>= 2.5 voxels vertical rise), while Golden/Overcast keep >= 7.5 voxels
+        //    so steep alpine ridges never cast horizontal raw-voxel self-shadow ledges.
         let shadow_near_len = |rd_y: f32| -> f32 {
-            let t = smoothstep(0.18, 0.40, rd_y);
-            14.0 + (3.5 - 14.0) * t
+            let t = smoothstep(0.18, 0.55, rd_y);
+            14.0 + (7.5 - 14.0) * t
         };
         let dusk_y = 0.19_f32.sin();
         let golden_y = 0.42_f32.sin();
@@ -4522,8 +4538,9 @@ mod lighting_tests {
         let dusk_near = shadow_near_len(dusk_y);
         assert!(dusk_near >= 13.5 && dusk_near <= 14.0, "dusk near_len={dusk_near}");
         assert!(dusk_near * dusk_y >= 2.5, "dusk vertical rise={}", dusk_near * dusk_y);
-        assert!((shadow_near_len(golden_y) - 3.5).abs() < 1e-6);
-        assert!((shadow_near_len(overcast_y) - 3.5).abs() < 1e-6);
+        let golden_near = shadow_near_len(golden_y);
+        assert!(golden_near >= 9.0 && golden_near <= 12.0, "golden near_len={golden_near}");
+        assert!((shadow_near_len(overcast_y) - 7.5).abs() < 1e-6);
     }
 
     #[test]
@@ -4666,5 +4683,154 @@ mod lighting_tests {
         assert!(depth_w(0.01, 0.00667, false) < 0.001);
         // Smooth ground neighbor at dist=100 vs dist=101: strongly accepted (> 0.70).
         assert!(depth_w(0.01, 0.0099, false) > 0.70);
+    }
+
+    #[test]
+    fn phase23a_ridge_soft_penumbra_verge_and_earlyz_invariants() {
+        let relief = include_str!("terrain_relief.wgsl");
+        let common = include_str!("terrain_common.wgsl");
+        let surface = include_str!("terrain_surface.wgsl");
+        let prepass = include_str!("terrain_prepass.wgsl");
+        let voxel_gi = include_str!("voxel_gi.wgsl");
+        let mesh_sh = include_str!("mesh_shadows.wgsl");
+        let draw = include_str!("gas_draw.wgsl");
+        let occ = include_str!("occlusion.wgsl");
+
+        // 1. Ridge anti-striping invariants (terrain_relief, terrain_common, gas_draw).
+        assert!(relief.contains("if sign(dp)==sign(dm)"));
+        assert!(relief.contains("f32(curv2_sym)*select(0.60,1.0,scar_edge)"));
+        assert!(common.contains("let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;"));
+        assert!(common.contains("let near_len=mix(14.0,7.5,smoothstep(0.18,0.55,rd.y));"));
+        assert!(draw.contains("let dip=select(vec2(0.0),vec2(0.08,-0.05),is_rock);"));
+        assert!(draw.contains("dot(pos.xz,dip)+(macro_r-0.5)*14.0"));
+        assert!(draw.contains("let dbed_dx=derivs.dpos_dx.y+dot(derivs.dpos_dx.xz,dip);"));
+
+        // Numerical mirror: convex natural ridge crest keeps steep_taper == 1.0 while
+        // blast scar rim and 90-deg cliff stay crisp.
+        let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let ridge_taper = |curv1: i32, curv2: i32, curv2_sym: i32, scar_edge: bool| -> f32 {
+            let curv2_eff = (curv2 as f32).max(curv2_sym as f32 * if scar_edge { 1.0 } else { 0.60 });
+            let mut curv = (curv1 as f32 * 1.25).max(curv2_eff);
+            if scar_edge {
+                curv += (curv - 4.5).max(0.0) * 0.5;
+            }
+            1.0 - smoothstep(5.5, 9.5, curv)
+        };
+        // Symmetric 60-deg ridge crest (dp=-2,dm=-2 at cheb=1; dp=-4,dm=-4 at cheb=2):
+        assert_eq!(ridge_taper(4, 0, 8, false), 1.0);
+        // Same curvature on a blast scar rim stays strongly damped:
+        assert!(ridge_taper(4, 0, 8, true) < 0.05);
+        // 90-deg 12-voxel vertical cliff (asymmetric dp=0,dm=-12):
+        assert_eq!(ridge_taper(12, 12, 0, false), 0.0);
+
+        // Numerical mirror: distant_cap accepts convex alpine ridge crest & sloping ridge spine,
+        // while still rejecting asymmetric sheer quarry cliffs.
+        let distant_accepts = |h: [[f32; 3]; 3]| -> bool {
+            for row in h {
+                for dh in row {
+                    if dh.abs() > 4.5 {
+                        return false;
+                    }
+                }
+            }
+            let pairs = [
+                (h[1][0], h[1][2]),
+                (h[0][1], h[2][1]),
+                (h[0][0], h[2][2]),
+                (h[0][2], h[2][0]),
+            ];
+            !pairs.iter().any(|&(a, b)| (a - b).abs() > 3.5 && (a + b).abs() > 3.8)
+        };
+        let alpine_crest = [[-2.5, -2.2, -2.5], [-2.2, 0.0, -2.2], [-2.5, -2.2, -2.5]];
+        let sloping_spine = [[-3.7, -1.9, -3.7], [-1.8, 0.0, -1.8], [0.1, 1.9, 0.1]];
+        let quarry_top = [[0.0, 0.0, -4.0], [0.0, 0.0, -4.0], [0.0, 0.0, -4.0]];
+        let quarry_bot = [[4.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+        assert!(distant_accepts(alpine_crest));
+        assert!(distant_accepts(sloping_spine));
+        assert!(!distant_accepts(quarry_top) && !distant_accepts(quarry_bot));
+
+        // 2. Half-res contact-hardening soft sun penumbra + soft mesh CSM + omni grounding AO.
+        assert!(voxel_gi.contains("sky_w = 1.0 + soft_sun_vis;"));
+        assert!(voxel_gi.contains("* 0.011;"));
+        assert!(voxel_gi.contains("trace_ground_sun(origin, safe_direction(sun + disk_off), 240.0)"));
+        assert!(voxel_gi.contains("trace_ground_sun(origin, safe_direction(sun - disk_off), 240.0)"));
+        assert!(!voxel_gi.contains("world_quality.y"), "IGN in voxel_gi must stay spatially frozen");
+        assert!(draw.contains("struct VoxelGiSun"));
+        assert!(draw.contains("let s_sun=clamp(s_sky.w-1.0,0.0,1.0);"));
+        assert!(draw.contains("mesh_sun_visibility_soft(pos,normal,vec2<f32>(px),crevice_occ)"));
+        assert!(mesh_sh.contains("fn mesh_sun_visibility_soft("));
+        assert!(mesh_sh.contains("clamp(1.0-crevice_occ,0.0,1.0)"));
+        assert!(mesh_sh.contains("clamp(mix(1.0,raw_spread,0.78+0.22*ign),1.0,1.75)"));
+        // Omni contact AO runs without geom_facing > -0.05 gate and occlusion raises crevice floor to 0.58.
+        let (terrain_part, _) = draw.split_once("@fragment fn fragment(").unwrap();
+        assert!(!terrain_part.contains("p.terrain_pbr.y>0.01 && geom_facing>-0.05"));
+        assert!(occ.contains("let crevice_t = 1.0 - smoothstep(0.45, 0.65, ao);"));
+        assert!(occ.contains("let shadow_floor = mix(0.32, 0.58, crevice_t);"));
+
+        // 3. Horizontal concrete planar PBR + height-aware RAW_HEIGHT verge blending + P2-3 slag fix.
+        assert!(draw.contains("fn planar_neighbor_material("));
+        assert!(draw.contains("bricks[1059200u+v.x+dims.x*v.z]"));
+        assert!(draw.contains("if abs(top_y-by)<=4"));
+        assert!(draw.contains("let pbr_eligible=terrain_splat_eligible(code) && (code!=2u || face_n.y>=0.78);"));
+        assert!(draw.contains("let verge=4.0*blend_t*(1.0-blend_t);"));
+        assert!(draw.contains("vec3(0.75)"));
+        assert!(draw.contains("pow(crack,2.2)"));
+        assert!(draw.contains("let breakup=smoothstep(0.16,0.82,ring_n0*0.62+ring_n1*0.38);"));
+        // Verify P2-3: slag diffuse albedo strictly <= 0.75 for all slag codes and crevice values.
+        for code in [13u32, 14, 16] {
+            for i in 0..=20 {
+                let crevice = i as f32 / 20.0;
+                let crack = crevice.powf(2.2);
+                let glow_max = if code == 16 { 1.42_f32 } else if code == 13 { 1.38 } else { 1.15 };
+                let vit = (glow_max * 0.34).min(0.75);
+                let alb = (0.16 + (vit - 0.16) * (crack * 0.45)).clamp(0.02, 0.75);
+                assert!(alb <= 0.75, "P2-3 slag diffuse albedo exceeded 0.75: {alb}");
+            }
+        }
+
+        // 4. 4K GPU headroom recovery: Early-Z mesh_depth cap, hot-loop trim, clip hoist, far normal skip.
+        let prepass_layout = terrain_prepass_layout();
+        assert_eq!(
+            prepass_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
+            [2, 3, 5, 7]
+        );
+        assert!(matches!(
+            prepass_layout.entries[0].ty,
+            BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            }
+        ));
+        assert!(prepass.contains("@group(0) @binding(2) var mesh_depth: texture_depth_2d;"));
+        assert!(prepass.contains("limit=min(limit,mesh_t+0.02);"));
+        assert!(surface.contains("for(var i=0u;i<4u;i++)"));
+        assert!(surface.contains("b=clamp(a+(b-a)*(fa/denom),a,b);"));
+        assert!(surface.contains("if dy>3 && !solid && min_ray_y>card_high+2.5"));
+        assert!(draw.contains("if strength<=0.01 || px_fp>2.2"));
+        assert!(draw.contains("let p0_clip=p.clip_from_world*vec4(p0,1.0);"));
+        assert!(draw.contains("let sun_clip=p.clip_from_world*vec4(probe_dir,0.0);"));
+        assert!(draw.contains("if px_fp<=0.85"));
+
+        // Verify 4-step bisection + 1-step clamped secant accuracy on quadratic chords (< 1e-3 error).
+        for &(c2, c1, c0) in &[(0.8_f32, -1.9, 0.6), (-0.6, -1.2, 0.75), (1.4, -2.8, 0.42)] {
+            let f = |t: f32| c2 * t * t + c1 * t + c0;
+            let (mut a, mut b) = (0.0_f32, 0.5_f32);
+            let (mut fa, mut fb) = (f(a), f(b));
+            assert!(fa > 0.0 && fb <= 0.0);
+            for _ in 0..4 {
+                let m = 0.5 * (a + b);
+                let fm = f(m);
+                if fm > 0.0 { a = m; fa = fm; } else { b = m; fb = fm; }
+            }
+            let t_est = (a + (b - a) * (fa / (fa - fb))).clamp(a, b);
+            assert!(f(t_est).abs() < 1e-3, "4-bisect+secant residual too large: {}", f(t_est));
+        }
+
+        // 5. Naga validation of every modified WGSL pass with ValidateShader::Enabled.
+        naga_validates_composed_lighting_passes();
     }
 }

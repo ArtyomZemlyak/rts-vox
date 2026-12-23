@@ -197,7 +197,9 @@ fn fragment(in: In) -> @location(0) vec4<f32> {
     let peak = max(colour.r, max(colour.g, colour.b));
     let luma = dot(colour.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let hdr_protect = 1.0 - smoothstep(0.95, 2.05, peak);
-    let shadow_protect = mix(0.32, 1.0, smoothstep(0.018, 0.11, luma));
+    let crevice_t = 1.0 - smoothstep(0.45, 0.65, ao);
+    let shadow_floor = mix(0.32, 0.58, crevice_t);
+    let shadow_protect = mix(shadow_floor, 1.0, smoothstep(0.018, 0.11, luma));
     let eff_strength = cfg.strength * hdr_protect * shadow_protect;
 
     let k = mix(1.0, pow(max(ao, 1e-5), cfg.power), eff_strength);

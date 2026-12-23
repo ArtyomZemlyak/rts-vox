@@ -107,6 +107,7 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
     var min_zero_dist=min(5u,border_dist-2u);
     var curv1=0;
     var curv2=0;
+    var curv2_sym=0;
     var scar_edge=false;
     var sum=0.0;
     var mass=25.0;
@@ -144,7 +145,11 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
                     let sm=(wm&0x100000u)!=0u;
                     if sp!=sm || sp!=centre_scar {scar_edge=true;}
                 } else if cheb==2u {
-                    curv2=max(curv2,sec);
+                    if sign(dp)==sign(dm) {
+                        curv2_sym=max(curv2_sym,sec);
+                    } else {
+                        curv2=max(curv2,sec);
+                    }
                     if ((wp^wm)&0x100000u)!=0u {scar_edge=true;}
                 }
                 let step_jump=min(sec,max(abs(dp),abs(dm)));
@@ -165,7 +170,11 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
     if min_zero_dist<=2u {zero_taper=0.0;}
     else if min_zero_dist==3u {zero_taper=0.25;}
     else if min_zero_dist==4u {zero_taper=0.65;}
-    var curv=max(f32(curv1)*1.25,f32(curv2));
+    // Smooth convex natural ridge crests (sign(dp)==sign(dm) && !scar_edge) damp
+    // curv2 to 0.60x so steep_taper stays active across granite ridge crests while
+    // 90-deg vertical cliffs, engineered walls, and blast scar rims stay crisp.
+    let curv2_eff=max(f32(curv2),f32(curv2_sym)*select(0.60,1.0,scar_edge));
+    var curv=max(f32(curv1)*1.25,curv2_eff);
     if scar_edge {
         curv+=max(0.0,curv-4.5)*0.5;
     }

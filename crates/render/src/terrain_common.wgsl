@@ -295,14 +295,18 @@ fn distant_cap(q:vec2<u32>,k:u32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,mat
         if abs(dh)>4.5 || !earth(span_material(w,y-0.5)) || y-f32(w.x&65535u)<2.0*edge {return fallback;}
         h[i/3u][i%3u]=dh;low=min(low,dh);high=max(high,dh);
     }
-    // Bilateral continuity check: smooth steep mountain slopes cancel across
-    // opposite neighbours, whereas sheer vertical cliffs have high curvature.
+    // Bilateral continuity check: allow smooth steep slopes and convex alpine
+    // ridge crests (abs(dh)<=4.5), vetoing only asymmetric sheer cliffs where
+    // an opposite pair jumps sharply on one side with high curvature.
     let c_x=abs(h[1][0]+h[1][2]);
     let c_z=abs(h[0][1]+h[2][1]);
     let c_d1=abs(h[0][0]+h[2][2]);
     let c_d2=abs(h[0][2]+h[2][0]);
-    let max_curv=max(max(c_x,c_z),max(c_d1,c_d2));
-    if max(abs(low),abs(high))>2.0 && max_curv>3.2 {return fallback;}
+    let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;
+    let sheer_z=abs(h[0][1]-h[2][1])>3.5 && c_z>3.8;
+    let sheer_d1=abs(h[0][0]-h[2][2])>3.5 && c_d1>3.8;
+    let sheer_d2=abs(h[0][2]-h[2][0])>3.5 && c_d2>3.8;
+    if sheer_x || sheer_z || sheer_d1 || sheer_d2 {return fallback;}
     let off=org/edge-vec3(f32(q.x),top/edge,f32(q.y));
     let entry=patch_hit(off,rd,span/edge,h,low,high,material|16u);
     if entry.material==0u {return entry;}
@@ -468,10 +472,9 @@ fn trace_shadow_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,actors:bool)->bool {
 fn trace_ground_sun(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     var close:TerrainHit;
     // Bounded elevation-aware near-field smooth relief shadow trace: grazing Dusk
-    // rays keep ~14 voxels of smooth patch_hit (>= 2.5 voxels vertical rise above
-    // adjacent hillside steps), while Golden/Overcast rays switch to fast
-    // brick-accelerated trace_local_voxel after 3.5 voxels.
-    let near_len=mix(14.0,3.5,smoothstep(0.18,0.40,rd.y));
+    // rays keep 14 voxels of smooth patch_hit, while Golden/Overcast keep 7.5
+    // voxels so steep alpine ridges never cast horizontal raw-voxel self-shadow ledges.
+    let near_len=mix(14.0,7.5,smoothstep(0.18,0.55,rd.y));
     if rd.y>=0.0 && limit>near_len {
         let near=trace_local(ro,rd,near_len,true,false);
         if near.material>0u {
