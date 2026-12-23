@@ -1,0 +1,32 @@
+{
+  "scan": "namaqualand_boulder_05",
+  "blender": "5.0.1",
+  "vertices": 46185,
+  "triangles": 89618,
+  "held_out": 4096,
+  "sphere_directions": 1024,
+  "origin_offset": 0.002,
+  "arm_sha256": "f9e5a99ec0d58a607ab8fa41ecc4e433821ae6394d88c0ff825dcb3621a9f2f5",
+  "raw_centres_below_ten": 21272,
+  "shipped_centres_below_ten": 24,
+  "source_ao": {
+    "mae": 0.310902,
+    "bias": -0.259874,
+    "correlation": 0.07808
+  },
+  "geometric_access": {
+    "mae": 0.011134,
+    "bias": -0.005257,
+    "correlation": 0.983701
+  },
+  "uv_access": {
+    "mae": 0.01275,
+    "bias": -0.003097,
+    "correlation": 0.969291
+  },
+  "shipped_with_micro_normals": {
+    "mae": 0.034117,
+    "bias": -0.024793,
+    "correlation": 0.942659
+  }
+}

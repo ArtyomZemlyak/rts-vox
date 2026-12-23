@@ -160,6 +160,17 @@ def atlas(home, kind):
             weathered = rgb.mean(axis=2,keepdims=True) * [1.01, .943,.89]
             rgb = (.46*rgb+.54*weathered).clip(0,1)**2.2
         if kind == "arm":
+            if name == "namaqualand_boulder_05":
+                # In the pinned ARM, 23.7% of the triangle centres land
+                # on black AO, including open, upward-facing facets.
+                # Preserve roughness. Rebuild only this one channel.
+                if __package__:
+                    from . import scan_visibility
+                else:
+                    import scan_visibility
+                with Image.open(home / f"{name}_nor_gl_1k.png") as img:
+                    normal = unit(np.asarray(img.convert("RGB"), "f4") / 127.5 - 1.)
+                rgb[:, :, 0] = scan_visibility.bake(read_mesh(home, name), normal[:, :, 2])
             rgb[:,:,1] = rgb[:,:,1].clip(.42,.99)
             rgb[:,:,2] = 0.
         x,z = (i%2)*1024, (i//2)*1024
