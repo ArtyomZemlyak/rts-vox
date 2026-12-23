@@ -5,6 +5,12 @@ use super::*;
 use render::ground_survey::GroundSurvey;
 use render::world_props::pack;
 
+#[path = "range_landscape/foreland.rs"]
+mod foreland;
+#[path = "range_landscape/gravel.rs"]
+mod gravel;
+#[path = "range_landscape/rim.rs"]
+mod rim;
 #[path = "range_landscape/talus.rs"]
 mod talus;
 
@@ -24,6 +30,7 @@ struct Stone {
 }
 
 struct Library {
+    profiles: [rim::Profile; 2],
     shapes: [[Handle<Mesh>; 2]; 4],
     debris: talus::Palette,
     materials: [Handle<StandardMaterial>; 6],
@@ -36,6 +43,7 @@ impl Library {
         images: &mut Assets<Image>,
     ) -> Self {
         let mut entries = pack::decode(STONE).expect("baked range outcrops");
+        let profiles = std::array::from_fn(|kind| rim::Profile::load(&entries, kind));
         let chips = [
             entries.remove("talus").expect("low detail scree").mesh,
             entries["outcrop_2_1"].mesh.clone(),
@@ -84,7 +92,7 @@ impl Library {
         };
         let materials = colors.map(&mut stone);
         let debris = talus::Palette::new(chips, colors, stone(Color::WHITE));
-        Self { shapes, materials, debris }
+        Self { profiles, shapes, materials, debris }
     }
 }
 
@@ -94,6 +102,7 @@ pub(super) struct Landscape {
     library: Option<Library>,
     rocks: Vec<Stone>,
     apron: talus::Debris,
+    gravel: gravel::Gravel,
     removed: usize,
     tick: u32,
 }
@@ -276,7 +285,12 @@ fn road_cut(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placem
     }
 }
 
-fn place(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placement)) {
+fn place(
+    sim: &BlastRange,
+    fields: &GroundSurvey,
+    profiles: &[rim::Profile; 2],
+    mut emit: impl FnMut(Placement),
+) {
     road_cut(sim, fields, &mut emit);
     // The small elliptical rock mounds around the eastern pool have
     // real collision and extend below the water line. Fit a closed scan
@@ -354,20 +368,11 @@ fn place(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placement
             let scale = Vec3::new(length, height, depth);
             centre.y -= height * (0.007 + r(9) * 0.018);
             centre += Vec3::new(forward.x, 0., forward.y) * depth * 0.018;
-            // Where a summit levels off the top of an open scan needs
-            // more support than its middle. Check the tilted lip, not a
-            // fraction of the rise at the centre, and sink the entire
-            // formation a little when the backing slope almost fits.
-            let mut sink = 0.0f32;
-            for side in [-0.38, -0.21, 0., 0.21, 0.38] {
-                let edge = centre + rotation * (scale * Vec3::new(side, 0.37, -0.52));
-                let under = ground(sim, edge.x.floor() as i32, edge.z.floor() as i32) as f32;
-                sink = sink.max(edge.y + 1. - under);
-            }
-            if sink > height * 0.19 {
+            let Some(scale) = profiles[kind].fit(&mut centre, rotation, scale, |u, v| {
+                ground(sim, u, v)
+            }) else {
                 return;
-            }
-            centre.y -= sink;
+            };
             (rotation, scale)
         } else {
             // Loose stone comes to rest on shelves or at the foot of the wall.
@@ -656,6 +661,10 @@ fn place(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placement
             }
         }
     }
+    foreland::scatter(
+        |x, z| (ground(sim, x, z) - sim.ground_level(), downhill(sim, x, z, 10)),
+        &mut stone,
+    );
     // A few asymmetric spits, not a continuous necklace around the water.
     for (x, z, scale) in [
         (3321, 4314, 26),
@@ -711,7 +720,11 @@ pub(super) fn publish(
     let active = fields.is_some();
     let generation = active.then_some(scene.generation);
     let state = &mut *state;
-    if generation != state.generation || scene.sim.tick < state.tick {
+    let reset = generation != state.generation || scene.sim.tick < state.tick;
+    let missed = scene.sim.tick > state.tick.saturating_add(1);
+    let damage = scene.sim.removed != state.removed;
+    if reset {
+        state.gravel.clear(&mut commands);
         for stone in state.rocks.drain(..) {
             commands.entity(stone.entity).despawn();
         }
@@ -720,7 +733,10 @@ pub(super) fn publish(
             let lib = state
                 .library
                 .get_or_insert_with(|| Library::load(&mut meshes, &mut materials, &mut images));
-            place(&scene.sim, fields, |rock| {
+            place(&scene.sim, fields, &lib.profiles, |rock| {
+                if state.gravel.take(rock) {
+                    return;
+                }
                 let entity = commands
                     .spawn((
                         Mesh3d(lib.shapes[rock.kind][1].clone()),
@@ -739,12 +755,25 @@ pub(super) fn publish(
             state.removed = scene.sim.removed;
         }
     }
+    // The edit stream covers only the latest tick. An earlier terrain
+    // change may already be gone when the renderer catches up.
+    let edited = scene.sim.tick != state.tick && !scene.sim.world.edits().is_empty();
+    if active && (reset || missed || damage || edited) {
+        state.gravel.publish(
+            &state.library.as_ref().unwrap().debris,
+            &scene.sim,
+            reset,
+            missed,
+            &mut commands,
+            &mut meshes,
+        );
+    }
     state.apron.sync(&mut commands, state.library.as_ref(), &gas, &mut meshes);
     state.tick = scene.sim.tick;
     if !active {
         return;
     }
-    if scene.sim.removed != state.removed {
+    if missed || scene.sim.removed != state.removed {
         state.removed = scene.sim.removed;
         state.rocks.retain(|rock| {
             let alive = natural(&scene.sim, rock.anchor);

@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub(super) struct Palette {
     shapes: [Mesh; 3],
     colors: [Vec3; 6],
-    material: Handle<StandardMaterial>,
+    pub(super) material: Handle<StandardMaterial>,
 }
 
 impl Palette {
@@ -37,21 +37,34 @@ impl Palette {
         }
     }
 
+    fn mesh(&self, piece: Piece) -> Mesh {
+        let mut m = self.shapes[piece.kind].clone().transformed_by(piece.pose);
+        let tint = self.colors[piece.tone];
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            m.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+        else {
+            unreachable!("rock scan tint")
+        };
+        for rgba in colors {
+            *rgba = (Vec3::from_slice(rgba) * tint).extend(rgba[3]).to_array();
+        }
+        m
+    }
+
+    pub(super) fn chip(&self, pose: Transform, tone: usize) -> Mesh {
+        self.mesh(Piece {
+            pose,
+            kind: 0,
+            tone,
+        })
+    }
+
     fn patches(&self, fields: &GroundSurvey) -> BTreeMap<[i32; 2], Mesh> {
         let mut tiles = BTreeMap::<[i32; 2], Mesh>::new();
         scatter(fields, |piece| {
             let xz = piece.pose.translation.xz();
             let key = (xz / 960.).floor().as_ivec2().to_array();
-            let mut m = self.shapes[piece.kind].clone().transformed_by(piece.pose);
-            let tint = self.colors[piece.tone];
-            let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-                m.attribute_mut(Mesh::ATTRIBUTE_COLOR)
-            else {
-                unreachable!("rock scan tint")
-            };
-            for rgba in colors {
-                *rgba = (Vec3::from_slice(rgba) * tint).extend(rgba[3]).to_array();
-            }
+            let m = self.mesh(piece);
             match tiles.entry(key) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(m);
