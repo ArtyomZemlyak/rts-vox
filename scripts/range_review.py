@@ -4,6 +4,7 @@ This never launches the game. It refuses to attach old footage or timings
 from a different executable, scenario or camera to the candidate.
 """
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -153,6 +154,41 @@ def profiles(folder, binary, scenarios):
     return rows
 
 
+def frame_timeline(rows, profile):
+    """Match the start-to-start interval to the update at its start, as in the profiler."""
+    previous = None
+    samples = []
+    by_tick = [None] * (profile["ticks"]+1)
+    for row in rows:
+        if previous is not None:
+            span = (int(row["frame_start_ns"]) - int(previous["frame_start_ns"])) / 1e6
+            tick = int(previous["tick"])
+            require(0 <= tick < len(by_tick) and math.isclose(span, float(row["observed_frame_ms"]),
+                    abs_tol=.000002, rel_tol=0) and span > 0, "frame interval")
+            samples.append(span)
+            current = by_tick[tick]
+            if current is None:
+                current = by_tick[tick] = [0., 0, 0]
+            current[0] = max(current[0], round(span, 3))
+            current[1] += 1
+            current[2] = max(current[2], int(previous["live_waves"]))
+        previous = row
+    require(len(samples) == profile["frames"] and samples, "number of frame intervals")
+    require(math.isclose(len(samples)*1000/sum(samples), profile["fps"], rel_tol=1e-6)
+            and math.isclose(max(samples), profile["longest"], abs_tol=.000002), "frame times")
+    return dict(by_tick=by_tick, over_50=sum(dt > 50 for dt in samples),
+                within_budget=round(sum(dt <= 1000/60 for dt in samples)*100/len(samples), 2))
+
+
+def curves(folder, tests):
+    results = {}
+    for test in tests:
+        data = folder/test["id"]/"world-battle.csv"
+        with data.open("r", encoding="utf-8-sig", newline="") as stream:
+            results[test["id"]] = dict(**frame_timeline(csv.DictReader(stream), test), sha256=fingerprint(data))
+    return results
+
+
 def check_survey(folder, scene):
     record = read(folder/"build.json")
     report = read(folder/"manifest.json")
@@ -223,6 +259,7 @@ def assemble(folder, exe):
     large = check_gallery(folder/"4K", main, SIZES["4K"], ["golden", "dusk"])
     tests = profiles(folder/"performance", inputs[exe.name],
                      {"zone7": inputs[SCENE.name], "front": inputs["frontline.ron"]})
+    timelines = curves(folder/"performance", tests)
     meters = check_meter(folder/"meter", clean)
     repeat = read(folder/"revisit/revisit.json")
     check_inputs(repeat["inputs"], clean, "revisit")
@@ -251,7 +288,7 @@ def assemble(folder, exe):
                                       folder/"maps/alpine/survey.bin"))
     return dict(inputs=inputs, gallery=gallery, large=large, movies=movies, profiles=tests, proof=proof,
                 meter=meters, revisit=returns, motion=motion, maps=maps,
-                scale=check_scale(folder/"scale", exe))
+                scale=check_scale(folder/"scale", exe), timelines=timelines)
 
 
 def build(folder, exe, verify=False):

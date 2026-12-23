@@ -100,6 +100,22 @@ summary{cursor:pointer;font-size:19px;font-weight:500}
 summary:hover{color:var(--gold)}
 summary::marker{color:var(--gold)}
 #evidence{padding-bottom:32px}
+#timing{margin-block:36px;font-variant-numeric:tabular-nums}
+#timing .row{gap:14px 26px}
+#timing .stats{margin-block:24px 12px}
+#timing output{display:block;color:var(--text);font-size:17px}
+#timing .numbers{display:flex;gap:6px 24px;flex-wrap:wrap;font-size:15px;font-weight:600}
+#timing .low{color:#8ed2c0}
+#timing .high{color:var(--gold)}
+#timing .plot{position:relative;margin:0 6px 0 52px}
+#timing .plot span{position:absolute;left:-52px;font:12px/1.1 Consolas,monospace;color:var(--soft);transform:translateY(-50%)}
+#curve{width:100%;height:192px;display:block;touch-action:pan-y;cursor:crosshair}
+#cursor{display:block;accent-color:var(--gold);width:calc(100% + 16px);margin:7px -8px 0;cursor:ew-resize}
+#timing .ticks{display:flex;justify-content:space-between;font-size:13px;color:var(--soft)}
+#timing .ticks span{position:static;transform:none}
+#timing .ticks span:first-child{margin-left:-6px}
+#timing .ticks span:last-child{margin-right:-6px}
+#timing .waves{display:inline-block;height:10px;width:10px;border-radius:50%;background:#cba8fb;margin-right:6px}
 footer{padding-block:36px 64px;font-size:14px;color:var(--soft)}
 footer a{color:var(--text)}
 @media(max-width:850px){
@@ -209,6 +225,28 @@ RTS VOX &nbsp; / &nbsp; Полигон 02
 <table><thead><tr><th>Сцена</th><th>Окно</th><th>Ср. FPS</th><th>p99, мс</th><th>Макс., мс</th><th>Такты</th><th>Темп</th></tr></thead><tbody id="profiles"></tbody></table>
 </div>
 <p>Две армии под управлением ИИ в фоновом окне, без паузы и захвата кадров. Пространственное сглаживание, лимит 200 FPS. Во второй расстановке бой начинается у перекрёстка. В каждой паре совпали число тактов и итоговое состояние симуляции. Темп 1,00× означает, что симуляция идёт в реальном времени. У 99% кадров время не превышает p99. Фоновые замеры подходят для сравнения сборок. В активном окне результаты могут отличаться.</p>
+<section id="timing">
+<div class="row between"><h3>Когда кадр задерживается</h3>
+<div class="switch" role="group" aria-label="Сценарий графика">
+<button data-test="zone7" aria-pressed="false">Карьер</button>
+<button data-test="front" aria-pressed="true">Ближний бой</button></div></div>
+<div class="row between stats"><output id="time" for="cursor"></output>
+<div class="numbers"><span class="low" id="low"></span><span class="high" id="high"></span></div></div>
+<div class="plot">
+<span id="top-ms"></span><span id="middle-ms">50</span><span id="budget-ms">16,7</span>
+<svg xmlns="http://www.w3.org/2000/svg" id="curve" role="img" aria-label="Длительность самого долгого кадра по тактам симуляции, мс" preserveAspectRatio="none">
+<path id="grid" stroke="#516457" fill="none" vector-effect="non-scaling-stroke" />
+<path id="wave" stroke="#cba8fb" fill="none" opacity=".8" vector-effect="non-scaling-stroke" stroke-width="2"/>
+<path id="curve4k" stroke="#ffcf80" fill="none" vector-effect="non-scaling-stroke" stroke-width="1.5" />
+<path id="curveHD" stroke="#8ed2c0" fill="none" vector-effect="non-scaling-stroke" stroke-width="1.6" />
+<path id="marker" stroke="#fff" vector-effect="non-scaling-stroke" stroke-width="1.35" />
+</svg>
+<input type="range" min="0" step="1" id="cursor" aria-label="Выбрать такт симуляции">
+<div class="ticks" id="ticks"></div>
+</div>
+<p id="late"></p>
+<p><i class="waves"></i>Сверху отмечены активные взрывные волны хотя бы в одном прогоне. Потяните ползунок или нажмите на график. По горизонтали идёт время симуляции. Каждый отсчёт показывает самый длинный интервал между началами кадров на этом такте. Пробел означает, что кадр на этом такте не начинался. Совпадение задержки с событием ещё не указывает на причину.</p>
+</section>
 <details><summary>Свет на земле, моделях и обломках</summary>
 <p id="light"></p>
 <div class="row"><a class="link arrow" href="meter/golden/target.png">День</a><a class="link arrow" href="meter/dusk/target.png">Закат</a><a class="link arrow" href="meter/overcast/target.png">Облачно</a><a class="link arrow" href="meter/meter.json">Данные</a></div>
@@ -289,6 +327,58 @@ for(const line of report.profiles){
   row("profiles",[link("performance/"+line.id+"/world-battle.analysis.md",line.title),
       line.size.join(" × "),fps,fmt(line.p99),fmt(line.longest),String(line.ticks),fmt(line.pace,3)+"×"]);
 }
+const trace=$("curve"), cursor=$("cursor");
+let lines, ceiling;
+function markTick(t){
+  cursor.value=t;
+  const tick=+cursor.value;
+  $("marker").setAttribute("d","M"+tick+" 0V"+ceiling);
+  const title="Такт "+tick+" · "+fmt(tick/20,2)+" с";
+  set("time",title);
+  cursor.setAttribute("aria-valuetext",title);
+  ["low","high"].forEach((id,j)=>{
+    const sample=lines[j].by_tick[tick];
+    set(id,(j?"4K":"1080p")+" · "+(sample?fmt(sample[0],2)+" мс":"нет кадра"));
+  });
+}
+function timeline(test) {
+  lines=["1080","2160"].map(size=>report.timelines[test+"-"+size]);
+  const count=lines[0].by_tick.length-1;
+  cursor.max=count;
+  const peaks=lines[0].by_tick.map((v,i)=>Math.max(v?.[0]||0,lines[1].by_tick[i]?.[0]||0));
+  const peak=Math.max(...peaks);
+  ceiling=Math.max(80,Math.ceil((peak+6)/20)*20);
+  trace.setAttribute("viewBox","0 0 "+count+" "+ceiling);
+  set("top-ms",ceiling+" мс");
+  $("budget-ms").style.top=100*(1-1000/60/ceiling)+"%";
+  $("middle-ms").style.top=100*(1-50/ceiling)+"%";
+  $("grid").setAttribute("d",[0,50,1000/60].map(y=>"M0 "+(ceiling-y)+"H"+count).join(""));
+  $("wave").setAttribute("d",peaks.map((v,i)=>lines.some(s=>s.by_tick[i]?.[2]>0)?"M"+i+" 1v2":"").join(""));
+  ["curveHD","curve4k"].forEach((id,j)=>{
+    const data=lines[j].by_tick;
+    $(id).setAttribute("d",data.map((v,i)=>{
+      if(!v)return "";
+      const y=ceiling-v[0];
+      return (data[i-1]?"L":"M")+i+" "+y+(!data[i-1]&&!data[i+1]?"v.8":"");
+    }).join(""));
+  });
+  const labels=Array.from({length:5},(_,i)=>{
+    const el=document.createElement("span");el.textContent=fmt(count*i/80,1)+" с";return el;
+  });
+  $("ticks").replaceChildren(...labels);
+  const [a,b]=lines;
+  set("late","Дольше 50 мс · "+a.over_50+" кадров в 1080p и "+b.over_50+" в 4K. В бюджет 16,67 мс уложились "+fmt(a.within_budget,1)+"% и "+fmt(b.within_budget,1)+"% кадров соответственно.");
+  markTick(peaks.indexOf(peak));
+}
+cursor.oninput=()=>markTick(cursor.value);
+function pointAt(e){
+  const box=trace.getBoundingClientRect();
+  markTick(Math.round((e.clientX-box.left)*cursor.max/box.width));
+}
+trace.onpointerdown=e=>{trace.setPointerCapture(e.pointerId);pointAt(e)};
+trace.onpointermove=e=>{if(trace.hasPointerCapture(e.pointerId))pointAt(e)};
+document.querySelectorAll("[data-test]").forEach(b=>b.onclick=()=>{active(b);timeline(b.dataset.test)});
+timeline("front");
 const {terrain,fragment}=report.meter;
 set("light","Каждый материал проверен на "+terrain.pairs+" парах серых образцов с тремя уровнями отражения на свету и в тени. Средняя абсолютная разница яркости относительно обычной модели составила "+fmt(terrain.mean)+" у земли и "+fmt(fragment.mean)+" у фрагментов по шкале 0–255. Измерение выполнено после цветокоррекции.");
 const r=report.revisit;

@@ -30,6 +30,22 @@ class ReviewInputs(unittest.TestCase):
         return review.check_profile(data or self.tested, info or self.info,
                                     key, self.size, "fb", "ae")
 
+    def test_timeline_assigns_intervals_to_the_update_at_their_start(self):
+        def row(tick, ms, dt, waves):
+            return dict(tick=str(tick), frame_start_ns=str(ms*10**6),
+                        observed_frame_ms=str(dt), live_waves=str(waves))
+        rows = [row(0,0,"",0), row(1,10,10,2), row(1,74,64,1), row(3,84,10,0), row(4,100,16,0)]
+        p = dict(frames=4, fps=40, longest=64., ticks=4)
+        result = review.frame_timeline(rows, p)
+        self.assertEqual(result["by_tick"], [[10.,1,0], [64.,2,2], None, [16.,1,0], None])
+        self.assertEqual(result["over_50"], 1)
+        self.assertEqual(result["within_budget"], 75.)
+        with self.assertRaises(ValueError):
+            review.frame_timeline(rows, {**p, "fps": 45})
+        rows[1]["observed_frame_ms"] = "27"
+        with self.assertRaises(ValueError):
+            review.frame_timeline(rows, p)
+
     def test_require_matched_build_scene_camera_and_render_context(self):
         self.assertEqual(self.check()["fps"], 100)
         for override in [dict(Scenario="paused"), dict(BinarySha256="0a"), dict(InputHashes=[]),
