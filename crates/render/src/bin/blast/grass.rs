@@ -703,7 +703,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, clump: f32, trimme
     } else {
         Vec3::new(0.29, 0.40, 0.14).lerp(Vec3::new(0.62, 0.46, 0.30), hay)
     };
-    let color = pigment * (0.61 + 0.52 * roll(4));
+    let color = pigment * (0.72 + 0.41 * roll(4));
     let heading = roll(5) * std::f32::consts::TAU;
     for j in 0..3 {
         let angle = heading + 2.0944 * (j as f32) + 0.63 * roll(10+j);
@@ -736,7 +736,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, clump: f32, trimme
                 let n = (Vec3::Y + axis * (0.45*x) + along*(0.36*t)).normalize();
                 out.positions.push(pos.to_array());
                 out.normals.push(n.to_array());
-                let light = (0.29 + 0.78*t)*(1.0 - 0.23*edge);
+                let light = (0.46 + 0.59*t)*(1.0 - 0.17*edge);
                 out.colors.push((color*light).extend(1.0).to_array());
                 let tx = if mirror {1.-u} else {u};
                 out.uvs.push([((herb%4) as f32 + 0.011 + 0.978*tx)*0.25,

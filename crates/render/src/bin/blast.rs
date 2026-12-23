@@ -89,6 +89,8 @@ mod water_probe;
 mod world_aa;
 #[path = "blast/world_quality.rs"]
 mod world_quality;
+#[path = "blast/range_probe.rs"]
+mod range_probe;
 #[path = "blast/laboratory.rs"]
 mod laboratory;
 #[path = "blast/moving.rs"]
@@ -1844,7 +1846,7 @@ fn main() {
         .insert_resource(preloaded_faction)
         .insert_resource(mood)
         .insert_resource(survey_override)
-        .add_systems(PostUpdate, (world_quality::sync_lighting, world_quality::publish, world_bindings::publish, range_landscape::publish, range_woods::publish, range_scrub::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
+        .add_systems(PostUpdate, (world_quality::sync_lighting, world_quality::publish, range_probe::synchronize, world_bindings::publish, range_landscape::publish, range_woods::publish, range_scrub::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
             .chain().before(bevy::transform::TransformSystems::Propagate))
         .insert_resource(PolygonModels(polygon_models))
         .init_resource::<ModelFeedback>()

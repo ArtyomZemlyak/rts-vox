@@ -2078,9 +2078,11 @@ struct DrawId {
 
 /// Upper 90 degrees of the Kloofendal sky. Immutable for the pipeline's
 /// lifetime, like the water normals, so cached bind groups can share it.
+pub static RANGE_SKY: &[u8; 4096 * 1024 * 2] =
+    include_bytes!("../../../data/asset-studio/world/range-sky.bin");
+
 fn range_sky_view(device: &RenderDevice, queue: &RenderQueue) -> TextureView {
-    let pixels: &[u8; 4096 * 1024 * 2] =
-        include_bytes!("../../../data/asset-studio/world/range-sky.bin");
+    let pixels = RANGE_SKY;
     let desc = TextureDescriptor {
         label: Some("range sky log radiance / warmth"),
         size: Extent3d { width: 4096, height: 1024, depth_or_array_layers: 1 },

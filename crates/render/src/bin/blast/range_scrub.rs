@@ -98,8 +98,11 @@ impl Bush {
                 // by both its neighbours and the plant itself.
                 let front = out / (self.radius * spread);
                 let normal = (Vec3::Y + forward * (0.49 + 0.48 * front) + edge * 0.51).normalize();
+                // The cutouts already contain pigment variation. Preserve
+                // some diffuse return at the root where the spray also
+                // receives a real shadow from the adjacent plants.
                 let tint =
-                    colour * (1.02 - 0.89 * v) * (0.62 + 0.39 * r(uid + 6)) * (0.53 + 0.48 * front);
+                    colour * (1.03 - 0.66 * v) * (0.74 + 0.28 * r(uid + 6)) * (0.69 + 0.32 * front);
                 geo.positions.push(point.to_array());
                 geo.normals.push(normal.to_array());
                 geo.colors.push(tint.extend(1.).to_array());
@@ -170,7 +173,7 @@ fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
                 .push((base + offset + Vec3::Y * lift).to_array());
             geo.normals.push(normal.to_array());
             geo.colors
-                .push((tint * (0.32 + t * 0.73)).extend(1.).to_array());
+                .push((tint * (0.45 + t * 0.61)).extend(1.).to_array());
             geo.uvs.push([
                 ((variant & 3) as f32 + 0.012 + u * 0.976) * 0.25,
                 (variant / 4) as f32 * 0.5 + 0.003 + (1. - t) * 0.494,
