@@ -11,6 +11,10 @@ use bevy::{
 const SHADER: Handle<Shader> = uuid_handle!("e84bc830-8407-4ee3-bc77-544ec93dae91");
 pub const DEFAULT_DETAIL_SCALE: f32 = 0.45;
 pub const SHIELD_IMPACT_IDLE: Vec4 = Vec4::new(0.0, 0.0, 0.0, -1.0);
+/// Opaque-unit `impact` sentinel for turrets and elevated articulated child segments (`SegFrame`):
+/// sets `hull_base_y = -64.0` (`w = -1.0` idle) so upper turrets, gun barrels, and raised limbs
+/// never pick up false lower-hull ground mud (`P2-2`).
+pub const NO_GROUND_MUD_IMPACT: Vec4 = Vec4::new(0.0, 0.0, -64.0, -1.0);
 pub type ArmorMaterial = ExtendedMaterial<StandardMaterial, ArmorExt>;
 
 /// Pack opaque-unit living vehicle kinematics into the shared `@binding(108)` `impact`
@@ -232,6 +236,30 @@ mod tests {
         assert_eq!(kin, Vec4::new(42.5, 1.0, -0.5, 1.0));
         let sanitized = vehicle_kinematics(f32::NAN, f32::NEG_INFINITY, f32::INFINITY);
         assert_eq!(sanitized, Vec4::new(0.0, 0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn armor_ext_no_ground_mud_impact_gates_turrets_and_elevated_segments_unconditionally() {
+        let shader = include_str!("armor_ext.wgsl");
+        // Both VXM1 and VXM2 branches read `impact.z` directly as `hull_base_y` so
+        // `NO_GROUND_MUD_IMPACT` (`z = -64.0`, `w = -1.0`) suppresses lower-hull mud
+        // without activating track scroll or engine-vent heat.
+        assert_eq!(SHIELD_IMPACT_IDLE, Vec4::new(0.0, 0.0, 0.0, -1.0));
+        assert_eq!(NO_GROUND_MUD_IMPACT, Vec4::new(0.0, 0.0, -64.0, -1.0));
+        assert!(NO_GROUND_MUD_IMPACT.w < 0.0);
+        assert!(NO_GROUND_MUD_IMPACT.z <= -64.0);
+        assert!(!shader.contains("select(0.0, impact.z, kin_active"));
+
+        let (before_vxm2, vxm2_branch) = shader.split_once("if params.y < 0.5").unwrap();
+        let (_, vxm1_branch) = before_vxm2.split_once("} else if params.y >= 0.5 {").unwrap();
+        assert!(
+            vxm1_branch.contains("let hull_base_y = impact.z;"),
+            "VXM1 must read hull_base_y unconditionally from impact.z"
+        );
+        assert!(
+            vxm2_branch.contains("let hull_base_y2 = impact.z;"),
+            "VXM2 must read hull_base_y2 unconditionally from impact.z"
+        );
     }
 
     #[test]

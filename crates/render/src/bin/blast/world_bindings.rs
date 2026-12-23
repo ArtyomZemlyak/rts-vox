@@ -226,6 +226,22 @@ fn oriented_box_pose(b: Bounds, yaw: BoxYaw) -> Transform {
 struct Instance {
     kind: String,
     pose: Transform,
+    weather_anchor: [i32; 2],
+    bay_index: u32,
+}
+
+impl Instance {
+    fn simple(kind: impl Into<String>, pose: Transform) -> Self {
+        Self {
+            kind: kind.into(),
+            weather_anchor: [
+                pose.translation.x.floor() as i32,
+                pose.translation.z.floor() as i32,
+            ],
+            pose,
+            bay_index: 0,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -369,6 +385,7 @@ struct LibraryAsset {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     foliage_tones: Option<[Handle<StandardMaterial>; pack::FOLIAGE_TONE_COUNT]>,
+    arch_variants: Option<[Handle<StandardMaterial>; pack::ARCH_WEATHER_COUNT]>,
     cast_shadow: bool,
     is_window: bool,
 }
@@ -763,10 +780,29 @@ fn segment_with_world(
         wall_pose_and_module(b, orig, k, depth > 0)
     };
 
+    let bay_step_x = extent[0].max(1);
+    let bay_step_y = extent[1].max(1);
+    let bay_step_z = extent[2].max(1);
+    let bx = ((b.lo[0] - orig.lo[0]).max(0) / bay_step_x) as u32;
+    let by = ((b.lo[1] - orig.lo[1]).max(0) / bay_step_y) as u32;
+    let bz = ((b.lo[2] - orig.lo[2]).max(0) / bay_step_z) as u32;
+    // Step by +1 along the wall's primary horizontal run and +2 across the perpendicular
+    // axis so both 1D multi-bay facades and 2x2 watchtower window grids visit distinct
+    // consecutive indices without adjacent repeats.
+    let bay_index = if extent[2] > extent[0] {
+        bz.wrapping_add(bx.wrapping_mul(2))
+            .wrapping_add(by.wrapping_mul(3))
+    } else {
+        bx.wrapping_add(bz.wrapping_mul(2))
+            .wrapping_add(by.wrapping_mul(3))
+    };
+
     cover_clipped_rows(mask, b, recorded_rows);
     out.push(Instance {
         kind: name.into(),
         pose,
+        weather_anchor: [orig.lo[0], orig.lo[2]],
+        bay_index,
     });
 }
 
@@ -903,23 +939,57 @@ fn try_detect_roof_stack(
     Some((end, envelope, pitched_kind.into(), yaw))
 }
 
+fn pose_yaw_slot(rot: Quat) -> u32 {
+    let fwd = rot * Vec3::Z;
+    if fwd.z > 0.5 {
+        0
+    } else if fwd.x > 0.5 {
+        1
+    } else if fwd.z < -0.5 {
+        2
+    } else {
+        3
+    }
+}
+
+fn building_window_seed(weather_anchor: [i32; 2]) -> u32 {
+    mix32(
+        (weather_anchor[0] as u32).wrapping_mul(0x9e37_79b9)
+            ^ (weather_anchor[1] as u32).wrapping_mul(0xc2b2_ae3d),
+    )
+}
+
+fn standalone_window_asset<'a>(
+    library: &'a AssetsByName,
+    weather_anchor: [i32; 2],
+    bay_index: u32,
+) -> Option<&'a LibraryAsset> {
+    let base_seed = building_window_seed(weather_anchor) as usize;
+    let idx = base_seed.wrapping_add(bay_index as usize) % pack::WINDOW_INTERIOR_VARIANTS.len();
+    library
+        .get(pack::WINDOW_INTERIOR_VARIANTS[idx])
+        .or_else(|| library.get("window"))
+}
+
 fn facade_window_asset<'a>(
     library: &'a AssetsByName,
     kind: &str,
     pose: Transform,
+    weather_anchor: [i32; 2],
+    bay_index: u32,
 ) -> Option<&'a LibraryAsset> {
-    let seed = mix32(
-        (pose.translation.x.round() as i32 as u32).wrapping_mul(0x9e37_79b9)
-            ^ (pose.translation.y.round() as i32 as u32).wrapping_mul(0x85eb_ca6b)
-            ^ (pose.translation.z.round() as i32 as u32).wrapping_mul(0xc2b2_ae3d),
-    ) as usize;
+    let base_seed = building_window_seed(weather_anchor) as usize;
+    let face_slot = pose_yaw_slot(pose.rotation) as usize;
+    let slot = base_seed
+        .wrapping_add(bay_index as usize)
+        .wrapping_add(face_slot);
     match kind {
         "wall" => {
-            let name = pack::WALL_WINDOW_VARIANTS[seed % pack::WALL_WINDOW_VARIANTS.len()];
+            let name = pack::WALL_WINDOW_VARIANTS[slot % pack::WALL_WINDOW_VARIANTS.len()];
             library.get(name).or_else(|| library.get("wall_windows"))
         }
         "masonry" => {
-            let name = pack::MASONRY_WINDOW_VARIANTS[seed % pack::MASONRY_WINDOW_VARIANTS.len()];
+            let name = pack::MASONRY_WINDOW_VARIANTS[slot % pack::MASONRY_WINDOW_VARIANTS.len()];
             library
                 .get(name)
                 .or_else(|| library.get("masonry_windows"))
@@ -936,7 +1006,11 @@ fn spawn_instances(
     out_entities: &mut Vec<Entity>,
 ) {
     for i in instances {
-        let Some(asset) = library.get(&i.kind) else {
+        let Some(asset) = (if i.kind == "window" {
+            standalone_window_asset(library, i.weather_anchor, i.bay_index)
+        } else {
+            library.get(&i.kind)
+        }) else {
             continue;
         };
         let is_pine = matches!(i.kind.as_str(), "pine" | "pine_mid" | "pine_far");
@@ -951,6 +1025,9 @@ fn spawn_instances(
                 i.pose.translation.z.floor() as i32,
             );
             tones[tone].clone()
+        } else if let Some(variants) = asset.arch_variants.as_ref() {
+            let idx = pack::arch_weather_index(i.weather_anchor[0], i.weather_anchor[1]);
+            variants[idx].clone()
         } else {
             asset.material.clone()
         };
@@ -992,7 +1069,9 @@ fn spawn_instances(
         }
         // Pair `wall` and `masonry` bays with synthesized `WindowInterior` casement panes
         // as a child entity so transforms, damage teardown, and F3 voxel toggles stay in lockstep.
-        if let Some(win_asset) = facade_window_asset(library, &i.kind, i.pose) {
+        if let Some(win_asset) =
+            facade_window_asset(library, &i.kind, i.pose, i.weather_anchor, i.bay_index)
+        {
             let window_center = i.pose.transform_point(Vec3::new(0.5, 0.55, 1.0));
             let outward = i.pose.rotation * Vec3::Z;
             let spill_pos = window_center + outward * 4.5;
@@ -1189,16 +1268,16 @@ fn append_breach_rubble_skirts(
         let height = 2.6 + ((s >> 21) & 15) as f32 * 0.22;
         let yaw = ((s >> 3) & 1023) as f32 * (std::f32::consts::TAU / 1024.0);
         let chosen = rubble_kinds[(pi + ((s >> 25) as usize)) % rubble_kinds.len()];
-        out.push(Instance {
-            kind: chosen.into(),
-            pose: Transform::from_translation(Vec3::new(
+        out.push(Instance::simple(
+            chosen,
+            Transform::from_translation(Vec3::new(
                 px as f32 + 0.5,
                 ground_y as f32 - 0.15,
                 pz as f32 + 0.5,
             ))
             .with_rotation(Quat::from_rotation_y(yaw))
             .with_scale(Vec3::new(width, height, depth)),
-        });
+        ));
     }
 }
 
@@ -1213,12 +1292,12 @@ fn plant(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, height: f32,
     } else {
         (width, width)
     };
-    out.push(Instance {
-        kind: kind.into(),
-        pose: Transform::from_translation(at)
+    out.push(Instance::simple(
+        kind,
+        Transform::from_translation(at)
             .with_rotation(Quat::from_rotation_y((seed & 1023) as f32 * 0.00614))
             .with_scale(Vec3::new(sx, height, sz)),
-    });
+    ));
 }
 
 fn plant_pine(
@@ -1238,12 +1317,12 @@ fn plant_pine(
     );
     let width = base_width * var.width_scale;
     let height = base_height * var.height_scale;
-    out.push(Instance {
-        kind: "pine".into(),
-        pose: Transform::from_translation(at)
+    out.push(Instance::simple(
+        "pine",
+        Transform::from_translation(at)
             .with_rotation(var.rest_rotation())
             .with_scale(Vec3::new(width, height, width)),
-    });
+    ));
 }
 
 fn plant_boulder(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, height: f32, seed: u32) {
@@ -1252,12 +1331,12 @@ fn plant_boulder(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, heig
     }
     let sx = width * (0.88 + ((seed >> 17) & 15) as f32 * 0.018);
     let sz = width * (0.88 + ((seed >> 21) & 15) as f32 * 0.018);
-    out.push(Instance {
-        kind: kind.into(),
-        pose: Transform::from_translation(at)
+    out.push(Instance::simple(
+        kind,
+        Transform::from_translation(at)
             .with_rotation(Quat::from_rotation_y((seed & 1023) as f32 * 0.00614))
             .with_scale(Vec3::new(sx, height, sz)),
-    });
+    ));
 }
 
 struct ForestEval {
@@ -1528,16 +1607,16 @@ fn eval_stump(
     } else {
         return None;
     };
-    let inst = Instance {
-        kind: kind.into(),
-        pose: Transform::from_translation(Vec3::new(
+    let inst = Instance::simple(
+        kind,
+        Transform::from_translation(Vec3::new(
             ax as f32 + 0.5 + var.jitter_xz.x,
             root as f32 + var.base_sink,
             az as f32 + 0.5 + var.jitter_xz.y,
         ))
         .with_rotation(Quat::from_rotation_y(var.yaw))
         .with_scale(Vec3::new(sx, sy, sx)),
-    };
+    );
     Some((inst, rows))
 }
 
@@ -2642,6 +2721,10 @@ pub(super) fn publish(
                 pack::foliage_tone_materials(&entry.material)
                     .map(|variant| materials.add(variant))
             });
+        let mut shared_arch_variants: BTreeMap<
+            (render::world_props::surface::SurfaceKind, u32, u32),
+            [Handle<StandardMaterial>; pack::ARCH_WEATHER_COUNT],
+        > = BTreeMap::new();
         for (k, entry) in lib {
             let is_foliage = pack::is_woodland_foliage_kind(&k);
             let foliage_tones = if is_foliage {
@@ -2649,8 +2732,30 @@ pub(super) fn publish(
             } else {
                 None
             };
+            let arch_variants = if !is_foliage
+                && !entry.is_window
+                && pack::is_weathered_arch_surface(entry.surface)
+            {
+                let key = (
+                    entry.surface,
+                    entry.material.perceptual_roughness.to_bits(),
+                    entry.material.metallic.to_bits(),
+                );
+                let variants = shared_arch_variants
+                    .entry(key)
+                    .or_insert_with(|| {
+                        pack::arch_weather_materials(&entry.material)
+                            .map(|variant| materials.add(variant))
+                    })
+                    .clone();
+                Some(variants)
+            } else {
+                None
+            };
             let material = if let Some(ref tones) = foliage_tones {
                 tones[1].clone()
+            } else if let Some(ref variants) = arch_variants {
+                variants[0].clone()
             } else if entry.is_window {
                 shared_window_mat
                     .clone()
@@ -2664,6 +2769,7 @@ pub(super) fn publish(
                     mesh: meshes.add(entry.mesh),
                     material,
                     foliage_tones,
+                    arch_variants,
                     cast_shadow: entry.cast_shadow,
                     is_window: entry.is_window,
                 },
@@ -2881,6 +2987,8 @@ pub(super) fn publish(
                     let inst = Instance {
                         kind: pitched_kind.clone(),
                         pose: oriented_box_pose(envelope, yaw),
+                        weather_anchor: [envelope.lo[0], envelope.lo[2]],
+                        bay_index: 0,
                     };
                     let out_y = envelope.lo[1] < y_span.start || envelope.hi[1] > y_span.end;
                     let xz = [[envelope.lo[0], envelope.lo[2]], [envelope.hi[0], envelope.hi[2]]];
@@ -4224,6 +4332,7 @@ mod tests {
                         mesh: dummy_mesh.clone(),
                         material: dummy_mat.clone(),
                         foliage_tones: None,
+                        arch_variants: None,
                         cast_shadow: true,
                         is_window: false,
                     },
@@ -4352,6 +4461,7 @@ mod tests {
                         mesh,
                         material: mat,
                         foliage_tones: None,
+                        arch_variants: None,
                         cast_shadow: shadow,
                         is_window: false,
                     },
@@ -4370,10 +4480,7 @@ mod tests {
             spawn_instances(
                 &mut commands,
                 &lib,
-                vec![Instance {
-                    kind: "pine".into(),
-                    pose,
-                }],
+                vec![Instance::simple("pine", pose)],
                 &mut spawned,
             );
         }
@@ -4484,6 +4591,7 @@ mod tests {
                 mesh: Handle::default(),
                 material: win_handle.clone(),
                 foliage_tones: None,
+                arch_variants: None,
                 cast_shadow: true,
                 is_window: true,
             },
@@ -4494,6 +4602,7 @@ mod tests {
                 mesh: Handle::default(),
                 material: wall_handle.clone(),
                 foliage_tones: None,
+                arch_variants: None,
                 cast_shadow: true,
                 is_window: false,
             },
@@ -4988,11 +5097,11 @@ mod tests {
                 let idx = (row * 6 + col) as usize;
                 let x = 10 + col * 7;
                 let z = 13 + row * 11;
-                instances.push(Instance {
-                    kind: kinds[idx % kinds.len()].into(),
-                    pose: Transform::from_xyz(x as f32 + 0.5, 16.0, z as f32 + 0.5)
+                instances.push(Instance::simple(
+                    kinds[idx % kinds.len()],
+                    Transform::from_xyz(x as f32 + 0.5, 16.0, z as f32 + 0.5)
                         .with_scale(Vec3::new(12.0, 24.0, 12.0)),
-                });
+                ));
             }
         }
         let mut spawned = Vec::new();
@@ -5725,6 +5834,182 @@ mod tests {
                 .iter(app.world())
                 .count(),
             0
+        );
+    }
+
+    #[test]
+    fn world_bindings_arch_four_variant_weathering_and_watchtower_window_diversity() {
+        let sim = BlastRange::new(super::super::config(false, false));
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        let win = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [64, 64, 64],
+        };
+        gas.terrain_words = Arc::new(vec![0u32; win.words()]);
+        gas.terrain_column_top = vec![0; (win.dims[0] * win.dims[2]) as usize];
+        super::super::write_window(&sim, &mut gas, win, None);
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(test_scene(sim));
+        app.insert_resource(Recipes {
+            maps: Vec::new(),
+            shapes: pack::SHAPES.to_vec(),
+        });
+        app.insert_resource(gas);
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.insert_resource(render::world_light::Mood::Dusk);
+        app.add_systems(Update, publish);
+        app.update();
+
+        let lib = app.world().resource::<Batch>().library.clone();
+        // 1. All 5 architectural families carry 4 deterministic shared weathering variants,
+        //    and siblings (`wall`/`wall_plain`, `roof`/`gable_roof`/`hip_roof`) share the exact handles.
+        for k in ["roof", "gable_roof", "hip_roof", "zinc", "hangar", "wall", "wall_plain", "masonry"] {
+            let variants = lib[k]
+                .arch_variants
+                .as_ref()
+                .unwrap_or_else(|| panic!("{k} missing 4-variant architectural weathering"));
+            assert_eq!(variants.len(), pack::ARCH_WEATHER_COUNT);
+        }
+        assert_eq!(
+            lib["wall"].arch_variants.as_ref(),
+            lib["wall_plain"].arch_variants.as_ref()
+        );
+        assert_eq!(
+            lib["roof"].arch_variants.as_ref(),
+            lib["gable_roof"].arch_variants.as_ref()
+        );
+        assert!(lib["window"].arch_variants.is_none());
+
+        // 2. Spawn 16 buildings across distinct (x, z) origins + 2 bays of the same building:
+        //    same building bays share 1 exact material handle, across buildings all 4 variants appear.
+        let mut arch_instances = Vec::new();
+        for gz in 0..4i32 {
+            for gx in 0..4i32 {
+                let anchor = [4000 + gx * 120, 2600 + gz * 120];
+                for bay in 0..2u32 {
+                    arch_instances.push(Instance {
+                        kind: "wall".into(),
+                        pose: Transform::from_xyz(
+                            (anchor[0] + (bay as i32) * 72) as f32,
+                            272.0,
+                            anchor[1] as f32,
+                        )
+                        .with_scale(Vec3::new(72.0, 54.0, 8.0)),
+                        weather_anchor: anchor,
+                        bay_index: bay,
+                    });
+                }
+            }
+        }
+        let mut spawned_arch = Vec::new();
+        {
+            let mut commands = app.world_mut().commands();
+            spawn_instances(&mut commands, &lib, arch_instances, &mut spawned_arch);
+        }
+        app.world_mut().flush();
+
+        let mut unique_wall_mats = BTreeSet::new();
+        for pair in spawned_arch.chunks_exact(2) {
+            let m0 = app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(pair[0])
+                .unwrap()
+                .0
+                .id();
+            let m1 = app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(pair[1])
+                .unwrap()
+                .0
+                .id();
+            assert_eq!(m0, m1, "two bays of the same building must share one weathering variant");
+            unique_wall_mats.insert(m0);
+
+            // Adjacent bays of the same facade must pick DIFFERENT synthesized wall_windows meshes!
+            let c0 = app.world().get::<Children>(pair[0]).unwrap()[0];
+            let c1 = app.world().get::<Children>(pair[1]).unwrap()[0];
+            let wmesh0 = app.world().get::<Mesh3d>(c0).unwrap().0.id();
+            let wmesh1 = app.world().get::<Mesh3d>(c1).unwrap().0.id();
+            assert_ne!(
+                wmesh0, wmesh1,
+                "adjacent facade bays on the same house must not clone identical window interiors"
+            );
+            // Yet both share the single Dusk-glowing WindowInterior material!
+            let wmat0 = app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(c0)
+                .unwrap()
+                .0
+                .id();
+            let wmat1 = app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(c1)
+                .unwrap()
+                .0
+                .id();
+            assert_eq!(wmat0, wmat1);
+        }
+        assert_eq!(
+            unique_wall_mats.len(),
+            pack::ARCH_WEATHER_COUNT,
+            "16 buildings must span all 4 architectural weathering variants"
+        );
+
+        // 3. Replicate the Proving Ground watchtower 2x1x2 `"window"` grid (4 adjacent windows):
+        //    all 4 must spawn 4 DISTINCT window mesh handles while sharing 1 WindowInterior material!
+        let watchtower_anchor = [5160, 3734];
+        let mut wt_instances = Vec::new();
+        for bz in 0..2u32 {
+            for bx in 0..2u32 {
+                wt_instances.push(Instance {
+                    kind: "window".into(),
+                    pose: Transform::from_xyz(
+                        (5160 + bx * 40) as f32,
+                        383.0,
+                        (3734 + bz * 40) as f32,
+                    )
+                    .with_scale(Vec3::new(40.0, 24.0, 40.0)),
+                    weather_anchor: watchtower_anchor,
+                    bay_index: bx + bz * 2,
+                });
+            }
+        }
+        let mut spawned_wt = Vec::new();
+        {
+            let mut commands = app.world_mut().commands();
+            spawn_instances(&mut commands, &lib, wt_instances, &mut spawned_wt);
+        }
+        app.world_mut().flush();
+        assert_eq!(spawned_wt.len(), 4);
+        let wt_meshes: BTreeSet<_> = spawned_wt
+            .iter()
+            .map(|&e| app.world().get::<Mesh3d>(e).unwrap().0.id())
+            .collect();
+        assert_eq!(
+            wt_meshes.len(),
+            4,
+            "all 4 Proving Ground watchtower windows must use distinct interior mesh variants"
+        );
+        let wt_mats: BTreeSet<_> = spawned_wt
+            .iter()
+            .map(|&e| {
+                app.world()
+                    .get::<MeshMaterial3d<StandardMaterial>>(e)
+                    .unwrap()
+                    .0
+                    .id()
+            })
+            .collect();
+        assert_eq!(
+            wt_mats.len(),
+            1,
+            "all watchtower window variants must share 1 WindowInterior material (0 extra VRAM)"
         );
     }
 }

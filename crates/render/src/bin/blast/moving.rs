@@ -77,7 +77,6 @@ impl Visual {
     /// Pack live opaque-vehicle kinematics (`track_distance`, `load_heat`, `hull_base_y = 0.0`)
     /// into the shared `ArmorExt::impact` uniform slot (`layered_mode < 1.5`), or return
     /// [`render::model::armor_ext::SHIELD_IMPACT_IDLE`] for non-vehicles / out-of-range units.
-    #[allow(dead_code)]
     pub fn vehicle_kinematics(&self, unit_id: usize) -> Vec4 {
         let Some(frame) = self.frame_poses.get(unit_id) else {
             return render::model::armor_ext::SHIELD_IMPACT_IDLE;
@@ -86,6 +85,23 @@ impl Visual {
             return render::model::armor_ext::SHIELD_IMPACT_IDLE;
         }
         render::model::armor_ext::vehicle_kinematics(frame.track_distance, frame.load_heat, 0.0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_vehicle_kinematics(
+        &mut self,
+        unit_id: usize,
+        active: bool,
+        track_distance: f32,
+        load_heat: f32,
+    ) {
+        if self.frame_poses.len() <= unit_id {
+            self.frame_poses.resize_with(unit_id + 1, ActorFrame::default);
+        }
+        let frame = &mut self.frame_poses[unit_id];
+        frame.has_vehicle_suspension = active;
+        frame.track_distance = track_distance;
+        frame.load_heat = load_heat;
     }
 }
 

@@ -108,6 +108,62 @@ pub fn foliage_tone_materials(base: &StandardMaterial) -> [StandardMaterial; FOL
     })
 }
 
+/// Number of pre-baked architectural weathering variants sharing the exact same PBR textures (0 extra VRAM).
+pub const ARCH_WEATHER_COUNT: usize = 4;
+
+/// 4 subtle architectural weathering variants (`[r, g, b]` linear albedo tint multiplier +
+/// `±0.06` perceptual roughness offset) for `RoofTile`, `MetalSeam`, `HangarTrim`, `Stucco`,
+/// and `Masonry` so neighboring buildings break up uniform repetition with zero extra VRAM.
+pub const ARCH_WEATHER_VARIANTS: [([f32; 3], f32); ARCH_WEATHER_COUNT] = [
+    ([1.00, 1.00, 1.00], 0.00),  // 0: neutral weathered baseline
+    ([1.04, 1.01, 0.95], -0.05), // 1: sun-warmed / dry cured
+    ([0.93, 0.94, 0.96], 0.06),  // 2: cool damp / overcast aged
+    ([0.96, 0.93, 0.88], 0.04),  // 3: warm dust / soot patinated
+];
+
+/// True for architectural surface families that receive 4-variant deterministic weathering.
+#[inline]
+pub const fn is_weathered_arch_surface(surface: surface::SurfaceKind) -> bool {
+    matches!(
+        surface,
+        surface::SurfaceKind::RoofTile
+            | surface::SurfaceKind::MetalSeam
+            | surface::SurfaceKind::HangarTrim
+            | surface::SurfaceKind::Stucco
+            | surface::SurfaceKind::Masonry
+    )
+}
+
+/// Deterministic 4-variant architectural weathering index keyed by building origin `(x, z)`.
+#[inline]
+pub const fn arch_weather_index(x: i32, z: i32) -> usize {
+    let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (z as u32).wrapping_mul(0x85eb_ca77);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^= h >> 16;
+    (h % ARCH_WEATHER_COUNT as u32) as usize
+}
+
+/// Build 4 pre-baked `StandardMaterial` architectural weathering variants from a base material,
+/// sharing 100% of texture handles (0 extra VRAM) while applying subtle albedo tint and
+/// `±0.06` perceptual roughness offsets.
+pub fn arch_weather_materials(base: &StandardMaterial) -> [StandardMaterial; ARCH_WEATHER_COUNT] {
+    let base_lin = base.base_color.to_linear();
+    ARCH_WEATHER_VARIANTS.map(|([r, g, b], rough_off)| {
+        let mut m = base.clone();
+        m.base_color = Color::LinearRgba(LinearRgba::new(
+            base_lin.red * r,
+            base_lin.green * g,
+            base_lin.blue * b,
+            base_lin.alpha,
+        ));
+        m.perceptual_roughness = (base.perceptual_roughness + rough_off).clamp(0.08, 1.0);
+        m
+    })
+}
+
 fn fallback_uv(p: [f32; 3], n: [f32; 3]) -> [f32; 2] {
     let [ax, ay, az] = n.map(f32::abs);
     if ay >= ax && ay >= az {
@@ -284,6 +340,144 @@ fn remap_legacy_surface(name: &str, surface: surface::SurfaceKind) -> surface::S
     }
 }
 
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArchVertexWeathering {
+    None,
+    WallPlinthAndEave,
+    RoofEaveToRidge,
+}
+
+fn arch_vertex_weathering_mode(
+    name: &str,
+    surface: surface::SurfaceKind,
+    is_window: bool,
+    alpha_mask: bool,
+) -> ArchVertexWeathering {
+    if is_window || alpha_mask {
+        return ArchVertexWeathering::None;
+    }
+    match surface {
+        surface::SurfaceKind::Stucco | surface::SurfaceKind::Masonry => {
+            ArchVertexWeathering::WallPlinthAndEave
+        }
+        surface::SurfaceKind::HangarTrim => {
+            if name.contains("roof") || name == "frame" {
+                ArchVertexWeathering::RoofEaveToRidge
+            } else {
+                ArchVertexWeathering::WallPlinthAndEave
+            }
+        }
+        surface::SurfaceKind::RoofTile => ArchVertexWeathering::RoofEaveToRidge,
+        surface::SurfaceKind::MetalSeam => {
+            if name == "rail" {
+                ArchVertexWeathering::None
+            } else {
+                ArchVertexWeathering::RoofEaveToRidge
+            }
+        }
+        _ => ArchVertexWeathering::None,
+    }
+}
+
+/// Bake vertical architectural vertex-color weathering into `Mesh::ATTRIBUTE_COLOR`
+/// (multiplied with existing linear vertex colors, strictly clamped to `[0.0, 1.0]`):
+/// - Wall/facade/masonry/stucco/hangar meshes: bottom plinth ground-contact grime & rising-damp
+///   AO skirt (`ny in 0.0..0.28`) + upper roofline eave shadow (`ny in 0.84..1.0`).
+/// - Roof meshes (`RoofTile`, `MetalSeam`, `HangarTrim` roofs/trims): eave-to-ridge weathering
+///   gradient (`~0.80` mossy/sooty eaves -> `1.02` sunlit weathered ridge, clamped `<= 1.0`).
+/// - Leaves `FoliageCards`, `WindowInterior`, and emissive window meshes untouched.
+fn bake_architectural_vertex_weathering(
+    mesh: &mut Mesh,
+    name: &str,
+    surface: surface::SurfaceKind,
+    is_window: bool,
+    alpha_mask: bool,
+) {
+    let mode = arch_vertex_weathering_mode(name, surface, is_window, alpha_mask);
+    if mode == ArchVertexWeathering::None {
+        return;
+    }
+    let positions: Vec<[f32; 3]> = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
+        _ => return,
+    };
+    if positions.is_empty() {
+        return;
+    }
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in &positions {
+        min_y = min_y.min(p[1]);
+        max_y = max_y.max(p[1]);
+    }
+    let y_span = max_y - min_y;
+    if !y_span.is_finite() || y_span < 1e-4 {
+        return;
+    }
+    let Some(VertexAttributeValues::Float32x4(colors)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+    else {
+        return;
+    };
+    if colors.len() != positions.len() {
+        return;
+    }
+
+    match mode {
+        ArchVertexWeathering::None => {}
+        ArchVertexWeathering::WallPlinthAndEave => {
+            for (p, col) in positions.iter().zip(colors.iter_mut()) {
+                let ny = ((p[1] - min_y) / y_span).clamp(0.0, 1.0);
+                // Organic horizontal modulation from (p[0], p[2]) so rising damp is never ruler-flat.
+                let wave = (0.5
+                    + 0.28 * (p[0] * 11.3 + p[2] * 7.9).sin()
+                    + 0.22 * (p[0] * 23.1 - p[2] * 17.3).cos())
+                .clamp(0.0, 1.0);
+                let plinth_top = 0.23 + 0.07 * wave;
+                let plinth_t = smoothstep(0.0, plinth_top, ny);
+                let damp_var = 1.0 - (1.0 - plinth_t) * 0.05 * (1.0 - wave);
+                // Warm dark earth grime & rising-damp AO at base (0.62..1.0).
+                let plinth_r = (0.70 + 0.30 * plinth_t) * damp_var;
+                let plinth_g = (0.66 + 0.34 * plinth_t) * damp_var;
+                let plinth_b = (0.60 + 0.40 * plinth_t) * damp_var;
+                // Subtle upper roofline eave shadow (0.85..1.0 over ny in 0.84..1.0).
+                let eave_t = smoothstep(0.84, 1.0, ny);
+                let eave_r = 1.0 - 0.14 * eave_t;
+                let eave_g = 1.0 - 0.145 * eave_t;
+                let eave_b = 1.0 - 0.13 * eave_t;
+
+                col[0] = (col[0] * plinth_r * eave_r).clamp(0.0, 1.0);
+                col[1] = (col[1] * plinth_g * eave_g).clamp(0.0, 1.0);
+                col[2] = (col[2] * plinth_b * eave_b).clamp(0.0, 1.0);
+            }
+        }
+        ArchVertexWeathering::RoofEaveToRidge => {
+            for (p, col) in positions.iter().zip(colors.iter_mut()) {
+                let ny = ((p[1] - min_y) / y_span).clamp(0.0, 1.0);
+                let wave = (0.5
+                    + 0.30 * (p[0] * 9.7 + p[2] * 13.3).sin()
+                    + 0.20 * (p[0] * 19.1 - p[2] * 11.7).cos())
+                .clamp(0.0, 1.0);
+                let grad = smoothstep(0.0, 1.0, ny);
+                let moss = (1.0 - grad) * 0.04 * (wave - 0.5);
+                // Darker mossy/sooty eaves (~0.80) -> sunlit weathered ridge (~1.02, clamped <= 1.0).
+                let r_mul = (0.79 + 0.23 * grad - moss).clamp(0.76, 1.02);
+                let g_mul = (0.81 + 0.21 * grad + moss * 0.5).clamp(0.78, 1.02);
+                let b_mul = (0.78 + 0.22 * grad - moss).clamp(0.75, 1.02);
+
+                col[0] = (col[0] * r_mul).clamp(0.0, 1.0);
+                col[1] = (col[1] * g_mul).clamp(0.0, 1.0);
+                col[2] = (col[2] * b_mul).clamp(0.0, 1.0);
+            }
+        }
+    }
+}
+
 fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<Library> {
     const STRIDE: usize = 36;
     let mut library = Library::default();
@@ -325,11 +519,12 @@ fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<
         };
         let surface_kind = remap_legacy_surface(name, raw_surface);
         let payload_end = meta_end.checked_add(count.checked_mul(STRIDE)?)?;
-        let mesh = decode_vertices(src.get(meta_end..payload_end)?, count, STRIDE)?;
+        let mut mesh = decode_vertices(src.get(meta_end..payload_end)?, count, STRIDE)?;
 
         let alpha_mask = (mat_flags & MAT_FLAG_ALPHA_MASK) != 0;
         let is_window = (mat_flags & MAT_FLAG_EMISSIVE_WINDOW) != 0;
         let cast_shadow = (mat_flags & MAT_FLAG_NO_CAST_SHADOW) == 0;
+        bake_architectural_vertex_weathering(&mut mesh, name, surface_kind, is_window, alpha_mask);
 
         let mut material = StandardMaterial {
             perceptual_roughness: if is_window { 0.08 } else { rough },
@@ -393,16 +588,44 @@ pub fn decode(bytes: &[u8]) -> Option<Library> {
 }
 
 /// Built-in facade casement window-pane variants synthesized in code so village
-/// `wall` and `masonry` bays glow warm amber at `Mood::Dusk` with zero `.vpak`
-/// or `WKM3` binary format changes.
-pub const WALL_WINDOW_VARIANTS: [&str; 4] = [
+/// `wall`, `masonry`, and standalone `window` bays (Proving Ground watchtower, hangars,
+/// Alpine houses) glow warm amber at `Mood::Dusk` with rich per-window interior variety
+/// and zero `.vpak` or `WKM3` binary format changes.
+pub const WALL_WINDOW_VARIANTS: [&str; 6] = [
     "wall_windows",
     "wall_windows_1",
     "wall_windows_2",
     "wall_windows_3",
+    "wall_windows_4",
+    "wall_windows_5",
 ];
 
-pub const MASONRY_WINDOW_VARIANTS: [&str; 2] = ["masonry_windows", "masonry_windows_1"];
+pub const MASONRY_WINDOW_VARIANTS: [&str; 4] = [
+    "masonry_windows",
+    "masonry_windows_1",
+    "masonry_windows_2",
+    "masonry_windows_3",
+];
+
+/// Standalone `"window"` mesh variants sharing the exact same `WindowInterior` material
+/// and texture set (0 extra VRAM) while assigning distinct 4x4 interior atlas tiles,
+/// horizontal flips, and curtain/dimming vertex-color shading across adjacent windows.
+pub const WINDOW_INTERIOR_VARIANTS: [&str; 6] = [
+    "window",
+    "window_1",
+    "window_2",
+    "window_3",
+    "window_4",
+    "window_5",
+];
+
+#[derive(Clone, Copy)]
+struct WindowPaneSpec {
+    cell: (u8, u8),
+    flip_u: bool,
+    top_tint: [f32; 3],
+    bot_tint: [f32; 3],
+}
 
 fn push_window_pane_quad(
     positions: &mut Vec<[f32; 3]>,
@@ -415,12 +638,20 @@ fn push_window_pane_quad(
     y1: f32,
     z: f32,
     front_pos_z: bool,
-    cell: (u8, u8),
+    spec: WindowPaneSpec,
 ) {
-    let u0 = f32::from(cell.0) * 0.25 + 0.008;
-    let u1 = f32::from(cell.0 + 1) * 0.25 - 0.008;
-    let v0 = f32::from(cell.1) * 0.25 + 0.008;
-    let v1 = f32::from(cell.1 + 1) * 0.25 - 0.008;
+    let raw_u0 = f32::from(spec.cell.0) * 0.25 + 0.008;
+    let raw_u1 = f32::from(spec.cell.0 + 1) * 0.25 - 0.008;
+    let (u0, u1) = if spec.flip_u {
+        (raw_u1, raw_u0)
+    } else {
+        (raw_u0, raw_u1)
+    };
+    let v0 = f32::from(spec.cell.1) * 0.25 + 0.008;
+    let v1 = f32::from(spec.cell.1 + 1) * 0.25 - 0.008;
+    let bot_c = [spec.bot_tint[0], spec.bot_tint[1], spec.bot_tint[2], 1.0];
+    let top_c = [spec.top_tint[0], spec.top_tint[1], spec.top_tint[2], 1.0];
+    let quad_col = [bot_c, bot_c, top_c, top_c];
     let (n, quad_pos, quad_uv) = if front_pos_z {
         (
             [0.0, 0.0, 1.0],
@@ -438,13 +669,13 @@ fn push_window_pane_quad(
         positions.push(quad_pos[idx]);
         normals.push(n);
         uvs.push(quad_uv[idx]);
-        colors.push([1.0, 1.0, 1.0, 1.0]);
+        colors.push(quad_col[idx]);
     }
 }
 
 fn build_facade_window_entry(
-    front_cells: [(u8, u8); 2],
-    back_cells: Option<[(u8, u8); 2]>,
+    front_panes: [WindowPaneSpec; 2],
+    back_panes: Option<[WindowPaneSpec; 2]>,
 ) -> MeshEntry {
     // Matches the exact casement glass insets of `wall` and `masonry` in `mesh.bin`
     // (`wx in {0.125, 0.605}`, `w = 0.27`, `win_y = 0.34`, `win_h = 0.42`, glass inset
@@ -456,14 +687,14 @@ fn build_facade_window_entry(
     const FRONT_Z: f32 = 1.0165;
     const BACK_Z: f32 = -0.0215;
 
-    let quad_count = if back_cells.is_some() { 4 } else { 2 };
+    let quad_count = if back_panes.is_some() { 4 } else { 2 };
     let vcap = quad_count * 6;
     let mut positions = Vec::with_capacity(vcap);
     let mut normals = Vec::with_capacity(vcap);
     let mut uvs = Vec::with_capacity(vcap);
     let mut colors = Vec::with_capacity(vcap);
 
-    for (&(x0, x1), &cell) in PANES.iter().zip(front_cells.iter()) {
+    for (&(x0, x1), &spec) in PANES.iter().zip(front_panes.iter()) {
         push_window_pane_quad(
             &mut positions,
             &mut normals,
@@ -475,11 +706,11 @@ fn build_facade_window_entry(
             Y1,
             FRONT_Z,
             true,
-            cell,
+            spec,
         );
     }
-    if let Some(back) = back_cells {
-        for (&(x0, x1), &cell) in PANES.iter().zip(back.iter()) {
+    if let Some(back) = back_panes {
+        for (&(x0, x1), &spec) in PANES.iter().zip(back.iter()) {
             push_window_pane_quad(
                 &mut positions,
                 &mut normals,
@@ -491,7 +722,7 @@ fn build_facade_window_entry(
                 Y1,
                 BACK_Z,
                 false,
-                cell,
+                spec,
             );
         }
     }
@@ -527,30 +758,269 @@ fn build_facade_window_entry(
     }
 }
 
-/// Insert built-in `wall_windows*` and `masonry_windows*` companion meshes into a decoded
-/// `Library` before `attach_surfaces` / `attach_surface_sets` so village house facades
-/// receive `WindowInterior` textures and warm `Mood::Dusk` glow without changing `.vpak`/`WKM3`.
-pub fn insert_facade_windows(library: &mut Library) {
-    let wall_specs: [(&str, [(u8, u8); 2]); 4] = [
-        (WALL_WINDOW_VARIANTS[0], [(0, 0), (2, 2)]),
-        (WALL_WINDOW_VARIANTS[1], [(1, 0), (3, 0)]),
-        (WALL_WINDOW_VARIANTS[2], [(0, 2), (2, 0)]),
-        (WALL_WINDOW_VARIANTS[3], [(3, 2), (1, 3)]),
-    ];
-    for (name, cells) in wall_specs {
-        library
-            .entry(name.to_owned())
-            .or_insert_with(|| build_facade_window_entry(cells, None));
+/// Clone the standalone `"window"` mesh from `mesh.bin` and remap its front/back glass-pane
+/// quads (keeping frame & mullion quads intact) to a distinct 4x4 interior atlas cell,
+/// optional horizontal U flip, and subtle top-to-bottom curtain/dimming vertex-color shading.
+fn build_standalone_window_variant(
+    base: &MeshEntry,
+    front: WindowPaneSpec,
+    back: WindowPaneSpec,
+) -> Option<MeshEntry> {
+    let positions = match base.mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
+        _ => return None,
+    };
+    let normals = match base.mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
+        _ => return None,
+    };
+    let mut uvs = match base.mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(VertexAttributeValues::Float32x2(v)) => v.clone(),
+        _ => return None,
+    };
+    let mut colors = match base.mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(VertexAttributeValues::Float32x4(v)) => v.clone(),
+        _ => return None,
+    };
+    if positions.len() != normals.len()
+        || positions.len() != uvs.len()
+        || positions.len() != colors.len()
+        || !positions.len().is_multiple_of(6)
+    {
+        return None;
     }
 
-    let masonry_specs: [(&str, [(u8, u8); 2], [(u8, u8); 2]); 2] = [
-        (MASONRY_WINDOW_VARIANTS[0], [(2, 0), (0, 2)], [(1, 0), (3, 2)]),
-        (MASONRY_WINDOW_VARIANTS[1], [(3, 0), (1, 2)], [(0, 0), (2, 2)]),
+    for q in (0..positions.len()).step_by(6) {
+        let slice_uv = &uvs[q..q + 6];
+        let mut min_u = f32::INFINITY;
+        let mut max_u = f32::NEG_INFINITY;
+        let mut min_v = f32::INFINITY;
+        let mut max_v = f32::NEG_INFINITY;
+        for &[u, v] in slice_uv {
+            min_u = min_u.min(u);
+            max_u = max_u.max(u);
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+        }
+        // Frame/mullion quads sample a tiny dark metal swatch (~0.03 UV span); glass-pane
+        // quads span a full 1/4x1/4 interior atlas cell (~0.238 UV span).
+        let u_span = max_u - min_u;
+        let v_span = max_v - min_v;
+        if u_span < 0.15 || v_span < 0.15 {
+            continue;
+        }
+        let spec = if normals[q][2] >= 0.0 { front } else { back };
+        let dst_u0 = f32::from(spec.cell.0) * 0.25 + 0.008;
+        let dst_u1 = f32::from(spec.cell.0 + 1) * 0.25 - 0.008;
+        let dst_v0 = f32::from(spec.cell.1) * 0.25 + 0.008;
+        let dst_v1 = f32::from(spec.cell.1 + 1) * 0.25 - 0.008;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in &positions[q..q + 6] {
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        let y_span = (max_y - min_y).max(1e-4);
+        for k in 0..6 {
+            let tu = ((uvs[q + k][0] - min_u) / u_span).clamp(0.0, 1.0);
+            let tv = ((uvs[q + k][1] - min_v) / v_span).clamp(0.0, 1.0);
+            let u_mapped = if spec.flip_u {
+                dst_u1 + (dst_u0 - dst_u1) * tu
+            } else {
+                dst_u0 + (dst_u1 - dst_u0) * tu
+            };
+            let v_mapped = dst_v0 + (dst_v1 - dst_v0) * tv;
+            uvs[q + k] = [u_mapped, v_mapped];
+
+            let ty = ((positions[q + k][1] - min_y) / y_span).clamp(0.0, 1.0);
+            for c in 0..3 {
+                let tint = spec.bot_tint[c] + (spec.top_tint[c] - spec.bot_tint[c]) * ty;
+                colors[q + k][c] = (colors[q + k][c] * tint).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    let tangents = compute_tangents(&positions, &normals, &uvs);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+
+    Some(MeshEntry {
+        mesh,
+        material: base.material.clone(),
+        surface: base.surface,
+        cast_shadow: base.cast_shadow,
+        is_window: base.is_window,
+        alpha_mask: base.alpha_mask,
+    })
+}
+
+/// Insert built-in `wall_windows*`, `masonry_windows*`, and diverse standalone `window_*`
+/// companion meshes into a decoded `Library` before `attach_surfaces` / `attach_surface_sets`
+/// so Alpine houses, watchtowers, and hangars show varied room interiors and warm `Mood::Dusk`
+/// glow with zero `.vpak`/`WKM3` binary format changes.
+pub fn insert_facade_windows(library: &mut Library) {
+    const fn pane(
+        cell: (u8, u8),
+        flip_u: bool,
+        top_tint: [f32; 3],
+        bot_tint: [f32; 3],
+    ) -> WindowPaneSpec {
+        WindowPaneSpec {
+            cell,
+            flip_u,
+            top_tint,
+            bot_tint,
+        }
+    }
+
+    let wall_specs: [(&str, [WindowPaneSpec; 2]); 6] = [
+        (
+            WALL_WINDOW_VARIANTS[0],
+            [
+                pane((0, 0), false, [0.94, 0.92, 0.88], [1.00, 0.98, 0.94]),
+                pane((2, 2), true, [0.74, 0.76, 0.80], [0.86, 0.86, 0.88]),
+            ],
+        ),
+        (
+            WALL_WINDOW_VARIANTS[1],
+            [
+                pane((1, 0), true, [0.76, 0.74, 0.70], [0.96, 0.93, 0.88]),
+                pane((3, 0), false, [0.92, 0.89, 0.82], [0.98, 0.95, 0.90]),
+            ],
+        ),
+        (
+            WALL_WINDOW_VARIANTS[2],
+            [
+                pane((0, 2), false, [0.72, 0.77, 0.82], [0.84, 0.88, 0.92]),
+                pane((2, 0), true, [0.96, 0.94, 0.88], [1.00, 0.98, 0.94]),
+            ],
+        ),
+        (
+            WALL_WINDOW_VARIANTS[3],
+            [
+                pane((3, 2), true, [0.84, 0.80, 0.74], [0.94, 0.90, 0.84]),
+                pane((1, 3), false, [0.64, 0.66, 0.70], [0.76, 0.78, 0.82]),
+            ],
+        ),
+        (
+            WALL_WINDOW_VARIANTS[4],
+            [
+                pane((1, 1), false, [0.82, 0.88, 0.94], [0.92, 0.95, 0.98]),
+                pane((3, 1), true, [0.70, 0.72, 0.74], [0.88, 0.86, 0.82]),
+            ],
+        ),
+        (
+            WALL_WINDOW_VARIANTS[5],
+            [
+                pane((2, 1), true, [0.78, 0.74, 0.68], [0.90, 0.86, 0.80]),
+                pane((0, 3), false, [0.66, 0.68, 0.72], [0.80, 0.80, 0.82]),
+            ],
+        ),
+    ];
+    for (name, panes) in wall_specs {
+        library
+            .entry(name.to_owned())
+            .or_insert_with(|| build_facade_window_entry(panes, None));
+    }
+
+    let masonry_specs: [(&str, [WindowPaneSpec; 2], [WindowPaneSpec; 2]); 4] = [
+        (
+            MASONRY_WINDOW_VARIANTS[0],
+            [
+                pane((2, 0), false, [0.92, 0.90, 0.86], [0.99, 0.97, 0.92]),
+                pane((0, 2), true, [0.76, 0.78, 0.82], [0.88, 0.88, 0.90]),
+            ],
+            [
+                pane((1, 0), true, [0.82, 0.80, 0.76], [0.94, 0.91, 0.86]),
+                pane((3, 2), false, [0.86, 0.82, 0.76], [0.96, 0.92, 0.86]),
+            ],
+        ),
+        (
+            MASONRY_WINDOW_VARIANTS[1],
+            [
+                pane((3, 0), true, [0.80, 0.78, 0.74], [0.96, 0.92, 0.86]),
+                pane((1, 2), false, [0.74, 0.79, 0.85], [0.86, 0.90, 0.94]),
+            ],
+            [
+                pane((0, 0), false, [0.94, 0.92, 0.88], [1.00, 0.98, 0.94]),
+                pane((2, 2), true, [0.68, 0.70, 0.74], [0.82, 0.82, 0.84]),
+            ],
+        ),
+        (
+            MASONRY_WINDOW_VARIANTS[2],
+            [
+                pane((1, 1), false, [0.80, 0.86, 0.92], [0.92, 0.94, 0.98]),
+                pane((3, 3), true, [0.64, 0.66, 0.70], [0.78, 0.78, 0.80]),
+            ],
+            [
+                pane((2, 1), true, [0.84, 0.80, 0.74], [0.94, 0.90, 0.84]),
+                pane((0, 3), false, [0.66, 0.68, 0.72], [0.80, 0.80, 0.82]),
+            ],
+        ),
+        (
+            MASONRY_WINDOW_VARIANTS[3],
+            [
+                pane((0, 1), true, [0.74, 0.78, 0.82], [0.90, 0.92, 0.94]),
+                pane((2, 3), false, [0.68, 0.68, 0.70], [0.82, 0.80, 0.78]),
+            ],
+            [
+                pane((3, 1), false, [0.78, 0.82, 0.86], [0.90, 0.92, 0.94]),
+                pane((1, 3), true, [0.62, 0.64, 0.68], [0.76, 0.78, 0.80]),
+            ],
+        ),
     ];
     for (name, front, back) in masonry_specs {
         library
             .entry(name.to_owned())
             .or_insert_with(|| build_facade_window_entry(front, Some(back)));
+    }
+
+    let standalone_specs: [(&str, WindowPaneSpec, WindowPaneSpec); 5] = [
+        (
+            WINDOW_INTERIOR_VARIANTS[1],
+            pane((0, 0), true, [0.82, 0.80, 0.74], [0.98, 0.95, 0.90]),
+            pane((3, 0), false, [0.86, 0.84, 0.78], [0.96, 0.93, 0.88]),
+        ),
+        (
+            WINDOW_INTERIOR_VARIANTS[2],
+            pane((1, 2), false, [0.74, 0.80, 0.86], [0.88, 0.92, 0.96]),
+            pane((0, 2), true, [0.76, 0.80, 0.84], [0.90, 0.92, 0.94]),
+        ),
+        (
+            WINDOW_INTERIOR_VARIANTS[3],
+            pane((3, 1), true, [0.70, 0.68, 0.64], [0.94, 0.90, 0.84]),
+            pane((2, 2), false, [0.74, 0.74, 0.76], [0.90, 0.88, 0.86]),
+        ),
+        (
+            WINDOW_INTERIOR_VARIANTS[4],
+            pane((0, 3), false, [0.62, 0.64, 0.68], [0.78, 0.78, 0.82]),
+            pane((1, 0), true, [0.80, 0.78, 0.72], [0.94, 0.90, 0.84]),
+        ),
+        (
+            WINDOW_INTERIOR_VARIANTS[5],
+            pane((2, 1), true, [0.90, 0.86, 0.78], [1.00, 0.97, 0.90]),
+            pane((3, 2), true, [0.84, 0.80, 0.74], [0.96, 0.92, 0.86]),
+        ),
+    ];
+    let mut extras = Vec::new();
+    if let Some(base_window) = library.get("window") {
+        for (name, front, back) in standalone_specs {
+            if !library.contains_key(name) {
+                if let Some(entry) = build_standalone_window_variant(base_window, front, back) {
+                    extras.push((name.to_owned(), entry));
+                }
+            }
+        }
+    }
+    for (name, entry) in extras {
+        library.insert(name, entry);
     }
 }
 
@@ -909,4 +1379,240 @@ fn world_props_foliage_six_tone_variants_share_textures_and_hash_deterministical
     }
     assert!(!is_woodland_foliage_kind("grass"));
     assert!(!is_woodland_foliage_kind("pine_trunk"));
+}
+
+#[test]
+fn world_props_wkm3_plinth_and_roof_vertex_weathering_bounds_and_exclusions() {
+    // Wall quad with bottom (y=0.0), mid (y=0.5), and top roofline (y=1.0) vertices in pure white.
+    let wall_verts = [
+        ([0.1f32, 0.0, 0.2], [0.0, 0.0, 1.0], [0.0, 0.0], 0x00ff_ffff),
+        ([0.8, 0.0, 0.7], [0.0, 0.0, 1.0], [1.0, 0.0], 0x00ff_ffff),
+        ([0.5, 0.5, 0.5], [0.0, 0.0, 1.0], [0.5, 0.5], 0x00ff_ffff),
+        ([0.5, 0.5, 0.5], [0.0, 0.0, 1.0], [0.5, 0.5], 0x00ff_ffff),
+        ([0.2, 1.0, 0.3], [0.0, 0.0, 1.0], [0.2, 1.0], 0x00ff_ffff),
+        ([0.9, 1.0, 0.4], [0.0, 0.0, 1.0], [0.9, 1.0], 0x00ff_ffff),
+    ];
+    // Roof vertices in mid-bright gray (linear ~0.52) so ridge lift `1.02` is measurable and <= 1.0.
+    let roof_verts = [
+        ([0.1f32, 0.0, 0.2], [0.0, 1.0, 0.0], [0.0, 0.0], 0x00c0_c0c0),
+        ([0.9, 0.0, 0.8], [0.0, 1.0, 0.0], [1.0, 0.0], 0x00c0_c0c0),
+        ([0.5, 1.0, 0.5], [0.0, 1.0, 0.0], [0.5, 1.0], 0x00c0_c0c0),
+    ];
+    let mut wkm3 = Vec::from(&b"WKM3"[..]);
+    encode_wkm3_entry(&mut wkm3, "wall", 0.85, 0.0, 0, 0, &wall_verts);
+    encode_wkm3_entry(&mut wkm3, "masonry", 0.88, 0.0, 1, 0, &wall_verts);
+    encode_wkm3_entry(&mut wkm3, "hangar", 0.72, 0.2, 10, 0, &wall_verts);
+    encode_wkm3_entry(&mut wkm3, "roof", 0.80, 0.0, 2, 0, &roof_verts);
+    encode_wkm3_entry(&mut wkm3, "zinc", 0.50, 0.7, 3, 0, &roof_verts);
+    encode_wkm3_entry(&mut wkm3, "hangar_roof", 0.60, 0.3, 10, 0, &roof_verts);
+    encode_wkm3_entry(&mut wkm3, "pine", 0.78, 0.0, 6, MAT_FLAG_ALPHA_MASK, &wall_verts);
+    encode_wkm3_entry(
+        &mut wkm3,
+        "window",
+        0.10,
+        0.1,
+        8,
+        MAT_FLAG_EMISSIVE_WINDOW,
+        &wall_verts,
+    );
+    encode_wkm3_entry(&mut wkm3, "rail", 0.40, 0.8, 3, 0, &wall_verts);
+
+    let lib = decode(&wkm3).expect("valid WKM3");
+
+    for wall_name in ["wall", "masonry", "hangar"] {
+        let Some(VertexAttributeValues::Float32x4(cols)) =
+            lib[wall_name].mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("{wall_name} missing COLOR");
+        };
+        for c in cols {
+            assert!(
+                c.iter().all(|v| (0.0..=1.0).contains(v)),
+                "{wall_name} color out of [0,1]: {c:?}"
+            );
+        }
+        // Bottom plinth vertices darkened warmly (R > B, luma in 0.62..0.72) and modulated horizontally.
+        assert!(cols[0][0] > cols[0][2], "{wall_name} plinth must be warm earth tinted");
+        assert!(
+            (0.58..=0.74).contains(&cols[0][1]),
+            "{wall_name} plinth base green out of bounds: {:?}",
+            cols[0]
+        );
+        assert!(
+            (cols[0][0] - cols[1][0]).abs() > 1e-4,
+            "{wall_name} plinth must show organic horizontal modulation"
+        );
+        // Mid-wall untouched (1.0).
+        assert!((cols[2][0] - 1.0).abs() < 1e-5 && (cols[2][1] - 1.0).abs() < 1e-5);
+        // Upper roofline eave shadow in 0.84..0.90.
+        assert!(
+            (0.84..=0.90).contains(&cols[4][0]) && (0.84..=0.90).contains(&cols[4][1]),
+            "{wall_name} upper eave shadow out of bounds: {:?}",
+            cols[4]
+        );
+    }
+
+    for roof_name in ["roof", "zinc", "hangar_roof"] {
+        let Some(VertexAttributeValues::Float32x4(cols)) =
+            lib[roof_name].mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("{roof_name} missing COLOR");
+        };
+        for c in cols {
+            assert!(
+                c.iter().all(|v| (0.0..=1.0).contains(v)),
+                "{roof_name} color out of [0,1]: {c:?}"
+            );
+        }
+        // Eaves darker (~0.80) than sunlit weathered ridge (~1.02 clamped <= 1.0).
+        assert!(
+            cols[0][0] < cols[2][0] * 0.85,
+            "{roof_name} eaves must be darker than ridge: eave={:?} ridge={:?}",
+            cols[0],
+            cols[2]
+        );
+    }
+
+    // FoliageCards, emissive window meshes, and rails stay completely untouched (all 1.0).
+    for excluded in ["pine", "window", "rail"] {
+        let Some(VertexAttributeValues::Float32x4(cols)) =
+            lib[excluded].mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("{excluded} missing COLOR");
+        };
+        for c in cols {
+            assert!(
+                (c[0] - 1.0).abs() < 1e-5 && (c[1] - 1.0).abs() < 1e-5 && (c[2] - 1.0).abs() < 1e-5,
+                "{excluded} must NOT receive wall plinth darkening: {c:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn world_props_arch_four_variant_materials_share_textures_and_hash_deterministically() {
+    let mut lib = decode(SHAPES).expect("builtin SHAPES");
+    let mut images = Assets::<Image>::default();
+    let sets = surface::SurfaceKind::ALL.map(surface::build_surface);
+    attach_surface_sets(&mut lib, sets, &mut images, Mood::Golden);
+
+    for (mesh_name, expected_surface) in [
+        ("roof", surface::SurfaceKind::RoofTile),
+        ("zinc", surface::SurfaceKind::MetalSeam),
+        ("hangar", surface::SurfaceKind::HangarTrim),
+        ("wall", surface::SurfaceKind::Stucco),
+        ("masonry", surface::SurfaceKind::Masonry),
+    ] {
+        let entry = &lib[mesh_name];
+        assert_eq!(entry.surface, expected_surface);
+        assert!(is_weathered_arch_surface(entry.surface));
+        let variants = arch_weather_materials(&entry.material);
+        assert_eq!(variants.len(), ARCH_WEATHER_COUNT);
+        assert_eq!(ARCH_WEATHER_COUNT, 4);
+        for (i, mat) in variants.iter().enumerate() {
+            assert_eq!(mat.base_color_texture, entry.material.base_color_texture);
+            assert_eq!(mat.normal_map_texture, entry.material.normal_map_texture);
+            assert_eq!(
+                mat.metallic_roughness_texture,
+                entry.material.metallic_roughness_texture
+            );
+            assert_eq!(mat.occlusion_texture, entry.material.occlusion_texture);
+            let lin = mat.base_color.to_linear();
+            let (tint, rough_off) = ARCH_WEATHER_VARIANTS[i];
+            assert!((lin.red - tint[0]).abs() < 1e-5);
+            assert!((lin.green - tint[1]).abs() < 1e-5);
+            assert!((lin.blue - tint[2]).abs() < 1e-5);
+            let expected_rough = (entry.material.perceptual_roughness + rough_off).clamp(0.08, 1.0);
+            assert!((mat.perceptual_roughness - expected_rough).abs() < 1e-5);
+        }
+    }
+    assert!(!is_weathered_arch_surface(surface::SurfaceKind::FoliageCards));
+    assert!(!is_weathered_arch_surface(surface::SurfaceKind::WindowInterior));
+
+    let mut seen = [false; ARCH_WEATHER_COUNT];
+    for z in -12..20 {
+        for x in -12..20 {
+            let idx = arch_weather_index(x * 64, z * 64);
+            assert!(idx < ARCH_WEATHER_COUNT);
+            assert_eq!(idx, arch_weather_index(x * 64, z * 64));
+            seen[idx] = true;
+        }
+    }
+    assert!(seen.iter().all(|&v| v), "hash must cover all 4 arch variants");
+}
+
+#[test]
+fn world_props_multi_window_interior_variants_have_distinct_uvs_flips_and_curtain_shading() {
+    let mut lib = decode(SHAPES).expect("builtin SHAPES");
+    insert_facade_windows(&mut lib);
+
+    // Verify all 6 standalone `window` variants exist, preserve exact triangle count,
+    // and assign distinct front glass-pane UV cells & curtain/dimming shading.
+    let base_tris = mesh_triangles(&lib["window"].mesh);
+    let mut front_uv_signatures = std::collections::BTreeSet::new();
+    for name in WINDOW_INTERIOR_VARIANTS {
+        let entry = lib.get(name).unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(entry.surface, surface::SurfaceKind::WindowInterior);
+        assert!(entry.is_window);
+        assert_eq!(mesh_triangles(&entry.mesh), base_tris);
+        let Some(VertexAttributeValues::Float32x2(uvs)) = entry.mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("{name} missing UV_0");
+        };
+        assert!(uvs.iter().all(|[u, v]| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v)));
+        // Quad 36 is the front glass pane (vertices 216..222) in `mesh.bin`.
+        let q36 = &uvs[216..222];
+        let sig: Vec<(i32, i32)> = q36
+            .iter()
+            .map(|&[u, v]| ((u * 1000.0).round() as i32, (v * 1000.0).round() as i32))
+            .collect();
+        front_uv_signatures.insert(sig);
+    }
+    assert_eq!(
+        front_uv_signatures.len(),
+        WINDOW_INTERIOR_VARIANTS.len(),
+        "every standalone window variant must have a unique interior UV layout"
+    );
+
+    // Verify all 6 wall_windows and 4 masonry_windows variants differ in UV/color between
+    // left and right panes of the same bay AND across variants.
+    let mut facade_sigs = std::collections::BTreeSet::new();
+    for name in WALL_WINDOW_VARIANTS
+        .iter()
+        .chain(MASONRY_WINDOW_VARIANTS.iter())
+    {
+        let entry = &lib[*name];
+        let Some(VertexAttributeValues::Float32x2(uvs)) = entry.mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("{name} missing UV_0");
+        };
+        let Some(VertexAttributeValues::Float32x4(cols)) =
+            entry.mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("{name} missing COLOR");
+        };
+        // Pane 0 (verts 0..6) vs Pane 1 (verts 6..12) on the same bay must never share the same cell.
+        let p0_center = (uvs[0][0] + uvs[2][0]) * 0.5;
+        let p1_center = (uvs[6][0] + uvs[8][0]) * 0.5;
+        let p0_vc = (uvs[0][1] + uvs[2][1]) * 0.5;
+        let p1_vc = (uvs[6][1] + uvs[8][1]) * 0.5;
+        assert!(
+            (p0_center - p1_center).abs() > 0.10 || (p0_vc - p1_vc).abs() > 0.10,
+            "{name} left & right panes must sample different atlas cells"
+        );
+        // Subtle curtain/dimming variation: all channels strictly in [0.55, 1.0].
+        assert!(cols
+            .iter()
+            .all(|c| (0.55..=1.0).contains(&c[0]) && (0.55..=1.0).contains(&c[1]) && (0.55..=1.0).contains(&c[2])));
+        let sig: Vec<(i32, i32)> = uvs[..12]
+            .iter()
+            .map(|&[u, v]| ((u * 1000.0).round() as i32, (v * 1000.0).round() as i32))
+            .collect();
+        facade_sigs.insert(sig);
+    }
+    assert_eq!(
+        facade_sigs.len(),
+        WALL_WINDOW_VARIANTS.len() + MASONRY_WINDOW_VARIANTS.len(),
+        "every wall/masonry window variant must have a unique interior pair"
+    );
 }

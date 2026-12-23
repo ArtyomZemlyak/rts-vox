@@ -23,10 +23,12 @@
 // Dual-purpose uniform slot (zero extra bindings):
 // - When layered_mode >= 1.5 (Surface::Energy shield): xyz = freshest blast/hit world position,
 //   w = simulation-time age in seconds (< 0.0 when idle, active window [0.0, 0.75]).
-// - When layered_mode < 1.5 (opaque units): when w >= 0.0, x = accumulated track travel distance
-//   (world units), y = normalized engine load / thermal heat [0..1], z = chassis bottom local y
-//   reference (default 0.0). Default idle vec4(0, 0, 0, -1) keeps static units at 0 scroll/heat
-//   while still applying the vertical lower-hull mud/dust weathering gradient.
+// - When layered_mode < 1.5 (opaque units): z = chassis bottom local y reference (always
+//   active; 0.0 on default SHIELD_IMPACT_IDLE keeps lower-hull mud on grounded hulls, while
+//   NO_GROUND_MUD_IMPACT sets z = -64.0 to suppress mud on turrets & elevated child segments).
+//   When w >= 0.0, x = accumulated track travel distance (world units) and y = normalized
+//   engine load / thermal heat [0..1]. Default idle vec4(0, 0, 0, -1) keeps static hulls at
+//   0 scroll/heat while applying the vertical lower-hull mud/dust weathering gradient.
 @group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> impact: vec4<f32>;
 
 fn armor_unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -413,7 +415,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let kin_active = impact.w >= 0.0;
         let track_scroll = select(0.0, impact.x, kin_active);
         let vent_heat = select(0.0, clamp(impact.y, 0.0, 1.0), kin_active);
-        let hull_base_y = select(0.0, impact.z, kin_active);
+        let hull_base_y = impact.z;
         let glass_guard_v1 = select(1.0, 0.0, is_glass);
         let pre_mud_luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let mud = compute_lower_hull_mud(
@@ -562,7 +564,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let kin_active2 = impact.w >= 0.0;
             let track_scroll2 = select(0.0, impact.x, kin_active2);
             let vent_heat2 = select(0.0, clamp(impact.y, 0.0, 1.0), kin_active2);
-            let hull_base_y2 = select(0.0, impact.z, kin_active2);
+            let hull_base_y2 = impact.z;
             let wear_fade2 = 1.0 - smoothstep(0.6, 2.2, px_world2);
             let edge_wear2 = clamp((length(dwn2_dx) + length(dwn2_dy)) * 1.15 * wear_fade2 * (0.45 + 0.55 * grime_tri.b), 0.0, 0.55);
             let pre_mud_luma2 = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));

@@ -79,7 +79,10 @@ pub fn kind_for_mesh(name: &str) -> SurfaceKind {
         "asphalt" | "road" => SurfaceKind::AsphaltDeck,
         n if n.starts_with("asphalt") || n.starts_with("road") => SurfaceKind::AsphaltDeck,
         "window" => SurfaceKind::WindowInterior,
-        n if n.starts_with("wall_windows") || n.starts_with("masonry_windows") => {
+        n if n.starts_with("window_")
+            || n.starts_with("wall_windows")
+            || n.starts_with("masonry_windows") =>
+        {
             SurfaceKind::WindowInterior
         }
         "roof" | "gable_roof" | "hip_roof" => SurfaceKind::RoofTile,
@@ -388,7 +391,8 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
             (h * 0.95, [lum * 1.01, lum, lum * 0.98], ao, rough, [0.0; 3])
         }
         SurfaceKind::WindowInterior => {
-            // 4x4 interior room grid with dark mullions and warm/cool lit interior depth.
+            // 4x4 diverse interior room grid with dark mullions, per-cell drapes/blinds,
+            // furniture silhouettes, and varied warm/cool lit interior depth.
             let gx = u * 4.0;
             let gy = v * 4.0;
             let cell_x = gx.floor() as i32;
@@ -400,23 +404,70 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
             let glass = frame_x.min(frame_y);
             let grain = value_noise(u, v, 32, 32, 809);
             let room_seed = hash2(cell_x, cell_y, 4, 4, 811);
+            let room_style = ((cell_x + cell_y * 3) & 3) as i32;
+            // Per-cell curtain / roller-blind occlusion so adjacent atlas cells never look identical.
+            let curtain_mask = match room_style {
+                0 => {
+                    // Left-drawn pleated curtain
+                    let fold = 0.5 + 0.5 * (fx * std::f32::consts::TAU * 6.0).sin();
+                    if fx < 0.28 + 0.06 * room_seed {
+                        0.36 + 0.14 * fold
+                    } else {
+                        1.0
+                    }
+                }
+                1 => {
+                    // Upper venetian blind partially lowered
+                    let blind_h = 0.24 + 0.22 * room_seed;
+                    if fy < blind_h {
+                        let slat = 0.5 + 0.5 * (fy * std::f32::consts::TAU * 18.0).sin();
+                        0.42 + 0.16 * slat
+                    } else {
+                        1.0
+                    }
+                }
+                2 => {
+                    // Paired side drapes framing center glow
+                    let side = fx.min(1.0 - fx);
+                    if side < 0.18 + 0.05 * room_seed {
+                        0.44 + 0.12 * (fx * std::f32::consts::TAU * 8.0).cos().abs()
+                    } else {
+                        1.0
+                    }
+                }
+                _ => {
+                    // Right-side curtain + subtle lower sill silhouette
+                    if fx > 0.72 - 0.05 * room_seed {
+                        0.40 + 0.12 * (fx * std::f32::consts::TAU * 7.0).sin().abs()
+                    } else if fy > 0.78 && (fx - 0.35).abs() < 0.16 {
+                        0.68
+                    } else {
+                        1.0
+                    }
+                }
+            };
             let lit = if cell_y == 3 {
-                0.08
+                0.08 + 0.12 * room_seed
             } else {
                 0.35 + 0.65 * room_seed
             };
             let warm = cell_y != 1;
+            let lamp_y = 0.26 + 0.38 * hash2(cell_x, cell_y, 4, 4, 823);
+            let lamp_x = 0.25 + 0.50 * hash2(cell_x, cell_y, 4, 4, 827);
+            let lamp_dist = ((fx - lamp_x) * (fx - lamp_x) + (fy - lamp_y) * (fy - lamp_y)).sqrt();
+            let lamp_pool = (1.0 - (lamp_dist / 0.65).clamp(0.0, 1.0)).powf(1.3);
+            let pane_lit = lit * curtain_mask * (0.72 + 0.36 * lamp_pool);
             let pane_rgb = if warm {
-                [0.44 * lit + 0.08, 0.34 * lit + 0.08, 0.22 * lit + 0.09]
+                [0.44 * pane_lit + 0.08, 0.34 * pane_lit + 0.08, 0.22 * pane_lit + 0.09]
             } else {
-                [0.18 * lit + 0.07, 0.36 * lit + 0.09, 0.44 * lit + 0.12]
+                [0.18 * pane_lit + 0.07, 0.36 * pane_lit + 0.09, 0.44 * pane_lit + 0.12]
             };
             let rgb = [
                 0.14 * (1.0 - glass) + pane_rgb[0] * glass,
                 0.15 * (1.0 - glass) + pane_rgb[1] * glass,
                 0.17 * (1.0 - glass) + pane_rgb[2] * glass,
             ];
-            let glow_mask = glass * (0.55 + 0.45 * (1.0 - (fy - 0.42).abs() * 1.6).clamp(0.0, 1.0));
+            let glow_mask = glass * curtain_mask * (0.48 + 0.52 * lamp_pool);
             let emissive = if warm {
                 [
                     glow_mask * lit * 0.95,
@@ -430,7 +481,7 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
                     glow_mask * lit * 0.92,
                 ]
             };
-            let h = (1.0 - glass) * 0.85 + glass * (0.18 + 0.16 * grain);
+            let h = (1.0 - glass) * 0.85 + glass * (0.18 + 0.14 * grain + 0.08 * (1.0 - curtain_mask));
             let ao = (0.72 + 0.28 * (1.0 - glass)).clamp(0.0, 1.0);
             let rough = (0.62 * (1.0 - glass) + 0.12 * glass + 0.04 * grain).clamp(0.08, 0.92);
             (h * 0.80, rgb, ao, rough, emissive)

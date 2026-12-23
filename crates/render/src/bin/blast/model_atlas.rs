@@ -138,6 +138,10 @@ pub(super) struct ArmorSyncLocals {
     grain: Option<Handle<Image>>,
     fallback_faction: Option<FactionPbrHandles>,
     cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
+    no_mud_cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
+    vehicle_armor: std::collections::BTreeMap<(usize, AssetId<StandardMaterial>), Handle<Armor>>,
+    active_vehicle_keys: std::collections::BTreeSet<(usize, AssetId<StandardMaterial>)>,
+    vehicle_generation: Option<u64>,
     shield_positions: Vec<Vec3>,
     hits: ShieldHitHistory,
 }
@@ -277,12 +281,157 @@ fn dome_charge_appearance(charge_ratio: f32) -> (Color, LinearRgba) {
     (base_color, emissive)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmorBaseKind {
+    EnergyPowered,
+    Vxm1 { burned: bool },
+    Vxm2 { burned: bool },
+}
+
+fn classify_base_material(
+    handle: &Handle<StandardMaterial>,
+    bank: &PbrMaterialBank,
+    atlas: Option<&Atlas>,
+) -> Option<ArmorBaseKind> {
+    if bank.energy.as_ref().is_some_and(|v| v.clean == *handle) {
+        return Some(ArmorBaseKind::EnergyPowered);
+    }
+    if let Some(a) = atlas {
+        if *handle == a.clean {
+            return Some(ArmorBaseKind::Vxm1 { burned: false });
+        }
+        if *handle == a.burned {
+            return Some(ArmorBaseKind::Vxm1 { burned: true });
+        }
+    }
+    for v in bank.entries.values().flatten() {
+        if v.burned == *handle {
+            return Some(ArmorBaseKind::Vxm2 { burned: true });
+        }
+        if v.clean == *handle || v.unpowered == *handle {
+            return Some(ArmorBaseKind::Vxm2 { burned: false });
+        }
+    }
+    None
+}
+
+fn armor_params_for(kind: ArmorBaseKind, sim_time: f32) -> Vec4 {
+    use render::model::armor_ext::DEFAULT_DETAIL_SCALE;
+    match kind {
+        ArmorBaseKind::EnergyPowered => Vec4::new(0.0, 2.0, 0.0, sim_time),
+        ArmorBaseKind::Vxm1 { burned } => Vec4::new(
+            if burned { 0.0 } else { 1.0 },
+            1.0,
+            if burned { 1.0 } else { 0.0 },
+            DEFAULT_DETAIL_SCALE,
+        ),
+        ArmorBaseKind::Vxm2 { burned } => Vec4::new(
+            if burned { 0.0 } else { 1.0 },
+            0.0,
+            if burned { 1.0 } else { 0.0 },
+            DEFAULT_DETAIL_SCALE,
+        ),
+    }
+}
+
+/// True for turrets (`w.3`) and elevated child `SegFrame` segments (`w.2.is_some()` except
+/// ground-contact walker feet and ground-level tread pods/bases), which receive the shared
+/// `NO_GROUND_MUD_IMPACT` handle so upper turrets and articulated barrels never get false
+/// lower-hull mud (`P2-2`).
+fn is_elevated_witness_part(w: &Witness, scene: Option<&Scene>) -> bool {
+    if w.3 {
+        return true;
+    }
+    let Some(seg) = w.2 else {
+        return false;
+    };
+    if matches!(
+        seg,
+        witness::FOUNDRY_CANNON_0_SEG..=witness::FOUNDRY_CANNON_1_SEG
+            | witness::FOUNDRY_CRAWLER_BORE_SEG..=witness::FOUNDRY_CRAWLER_DRUM_SEG
+    ) {
+        return true;
+    }
+    let Some(unit) = scene.and_then(|s| s.sim.units.get(w.0)) else {
+        return true;
+    };
+    if unit
+        .body
+        .legs
+        .iter()
+        .any(|leg| leg.foot.is_some_and(|f| usize::from(f) == seg))
+    {
+        return false;
+    }
+    if unit.body.legs.iter().any(|leg| {
+        usize::from(leg.thigh) == seg
+            || usize::from(leg.shin) == seg
+            || leg.knee_ball.is_some_and(|k| usize::from(k) == seg)
+            || leg.ankle_ball.is_some_and(|a| usize::from(a) == seg)
+    }) {
+        return true;
+    }
+    let Some(segment) = unit.body.segments.get(seg) else {
+        return true;
+    };
+    if segment.attach.turret || segment.attach.parent != 0 {
+        return true;
+    }
+    let bottom_y = i32::from(segment.attach.at.1) - i32::from(segment.attach.pivot.1);
+    bottom_y > 2
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_armor_material(
+    base: &StandardMaterial,
+    grain: &mut Option<Handle<Image>>,
+    fallback_faction: &mut Option<FactionPbrHandles>,
+    faction: Option<&FactionPbrHandles>,
+    images: &mut Assets<Image>,
+    extended: &mut Assets<Armor>,
+    params: Vec4,
+    impact: Vec4,
+) -> Handle<Armor> {
+    use render::model::armor_ext::{ArmorExt, detail_image};
+    let grain = grain
+        .get_or_insert_with(|| images.add(detail_image()))
+        .clone();
+    let bank_tex = faction.cloned().unwrap_or_else(|| {
+        fallback_faction
+            .get_or_insert_with(|| FactionPbrHandles::fallback(images))
+            .clone()
+    });
+    extended.add(Armor {
+        base: base.clone(),
+        extension: ArmorExt {
+            grain,
+            params,
+            faction_albedo: bank_tex.albedo,
+            faction_normal: bank_tex.normal,
+            faction_orm: bank_tex.orm,
+            faction_grime: bank_tex.grime,
+            impact,
+        },
+    })
+}
+
+fn vehicle_impact_changed(prev: Vec4, next: Vec4) -> bool {
+    (prev.x - next.x).abs() > 0.02
+        || (prev.y - next.y).abs() > 0.01
+        || (prev.z - next.z).abs() > 1e-4
+        || (prev.w < 0.0) != (next.w < 0.0)
+}
+
 /// Resolve only new draws and material changes, including diagnostic restoration.
 /// Wraps `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`), `Atlas` hulls
 /// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
 /// `Powered` shields onto `ArmorMaterial` while sharing the single micro-grain image
 /// and 4 Shared Faction PBR Bank textures. `Unpowered`/`Burned` shields, Lab metric
 /// diagnostics, and `F3` stay on static opaque non-emissive `StandardMaterial`.
+/// Live moving-eligible vehicles (`Visual::vehicle_kinematics`) share one pooled
+/// `Handle<Armor>` per `(unit_id, base_material)` mutated in-place only on track/heat
+/// deltas; turrets and elevated child segments share a single `NO_GROUND_MUD_IMPACT`
+/// handle per base material (`P2-1`, `P2-2`).
 /// Pooled 3D field shield domes (`sim.shields`) are synced separately in `PostUpdate`
 /// via `sync_field_shield_domes` before transform and visibility propagation.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -292,17 +441,25 @@ pub(super) fn sync_armor(
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
     scene: Option<Res<Scene>>,
+    visual: Option<Res<moving::Visual>>,
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
     mut locals: Local<ArmorSyncLocals>,
     changes: Query<
-        (Entity, Option<&Standard>, Option<&ShellBase>),
+        (Entity, Option<&Standard>, Option<&ShellBase>, Option<&Witness>),
         (
             Or<(With<Witness>, With<fragments::Surface>, With<Gun>)>,
             Or<(Changed<Standard>, Changed<ShellBase>)>,
         ),
     >,
+    witness_shells: Query<(
+        Entity,
+        &Witness,
+        &ShellBase,
+        Option<&Standard>,
+        Option<&MeshMaterial3d<Armor>>,
+    )>,
     shield_entities: Query<
         (&ShellBase, Option<&GlobalTransform>, Option<&Transform>),
         (
@@ -311,9 +468,16 @@ pub(super) fn sync_armor(
         ),
     >,
 ) {
-    use render::model::armor_ext::{
-        ArmorExt, DEFAULT_DETAIL_SCALE, SHIELD_IMPACT_IDLE, detail_image,
-    };
+    use render::model::armor_ext::{NO_GROUND_MUD_IMPACT, SHIELD_IMPACT_IDLE};
+    let current_gen = scene.as_deref().map(|s| s.generation);
+    if locals.vehicle_generation != current_gen {
+        let stale = std::mem::take(&mut locals.vehicle_armor);
+        for (_, handle) in stale {
+            let _ = extended.remove(handle.id());
+        }
+        locals.vehicle_generation = current_gen;
+    }
+
     if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() {
         return;
     }
@@ -345,28 +509,22 @@ pub(super) fn sync_armor(
             }
         }
     }
-    let shield_impact = select_shield_impact(sim_time, &locals.hits.shield_hits, &locals.shield_positions);
+    let shield_impact =
+        select_shield_impact(sim_time, &locals.hits.shield_hits, &locals.shield_positions);
 
-    for (entity, plain, source) in &changes {
+    let unit_alive = |uid: usize| -> bool {
+        scene
+            .as_deref()
+            .is_none_or(|s| s.sim.units.get(uid).is_some_and(|u| u.status.alive))
+    };
+
+    locals.active_vehicle_keys.clear();
+
+    for (entity, plain, source, witness) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else {
             continue;
         };
-        let vxm2_shell = bank
-            .entries
-            .values()
-            .flatten()
-            .any(|v| [&v.clean, &v.unpowered, &v.burned].contains(&&current.0));
-        let vxm1_atlas = atlas.as_deref().and_then(|a| {
-            if current.0 == a.clean {
-                Some(false)
-            } else if current.0 == a.burned {
-                Some(true)
-            } else {
-                None
-            }
-        });
-        let energy_powered = bank.energy.as_ref().is_some_and(|v| v.clean == current.0);
-        if !vxm2_shell && vxm1_atlas.is_none() && !energy_powered {
+        let Some(kind) = classify_base_material(&current.0, &bank, atlas.as_deref()) else {
             if source.is_some() {
                 commands
                     .entity(entity)
@@ -374,72 +532,235 @@ pub(super) fn sync_armor(
                     .insert(current.clone());
             }
             continue;
-        }
+        };
         let Some(base) = materials.get(&current.0) else {
             continue;
         };
+        let params = armor_params_for(kind, sim_time);
         let ArmorSyncLocals {
             ref mut grain,
             ref mut fallback_faction,
             ref mut cache,
+            ref mut no_mud_cache,
+            ref mut vehicle_armor,
+            ref mut active_vehicle_keys,
             ..
         } = *locals;
-        let handle = cache.entry(current.0.id()).or_insert_with(|| {
-            let grain = grain
-                .get_or_insert_with(|| images.add(detail_image()))
-                .clone();
-            let bank_tex = faction.as_deref().cloned().unwrap_or_else(|| {
-                fallback_faction
-                    .get_or_insert_with(|| FactionPbrHandles::fallback(&mut images))
-                    .clone()
-            });
-            let (params, impact) = if energy_powered {
-                (Vec4::new(0.0, 2.0, 0.0, sim_time), shield_impact)
-            } else if let Some(burned) = vxm1_atlas {
-                (
-                    Vec4::new(
-                        if burned { 0.0 } else { 1.0 },
-                        1.0,
-                        if burned { 1.0 } else { 0.0 },
-                        DEFAULT_DETAIL_SCALE,
-                    ),
-                    SHIELD_IMPACT_IDLE,
-                )
-            } else {
-                let burned = bank
-                    .entries
-                    .values()
-                    .flatten()
-                    .any(|v| v.burned == current.0);
-                (
-                    Vec4::new(
-                        if burned { 0.0 } else { 1.0 },
-                        0.0,
-                        if burned { 1.0 } else { 0.0 },
-                        DEFAULT_DETAIL_SCALE,
-                    ),
-                    SHIELD_IMPACT_IDLE,
-                )
-            };
-            extended.add(Armor {
-                base: base.clone(),
-                extension: ArmorExt {
-                    grain,
-                    params,
-                    faction_albedo: bank_tex.albedo,
-                    faction_normal: bank_tex.normal,
-                    faction_orm: bank_tex.orm,
-                    faction_grime: bank_tex.grime,
-                    impact,
-                },
-            })
-        });
+
+        let handle = match kind {
+            ArmorBaseKind::EnergyPowered => cache
+                .entry(current.0.id())
+                .or_insert_with(|| {
+                    build_armor_material(
+                        base,
+                        grain,
+                        fallback_faction,
+                        faction.as_deref(),
+                        &mut images,
+                        &mut extended,
+                        params,
+                        shield_impact,
+                    )
+                })
+                .clone(),
+            ArmorBaseKind::Vxm1 { burned } | ArmorBaseKind::Vxm2 { burned } => {
+                let elevated =
+                    witness.is_some_and(|w| is_elevated_witness_part(w, scene.as_deref()));
+                let live_kin = if !burned && !elevated {
+                    witness
+                        .filter(|w| unit_alive(w.0))
+                        .and_then(|w| {
+                            visual
+                                .as_deref()
+                                .map(|v| (w.0, v.vehicle_kinematics(w.0)))
+                        })
+                        .filter(|(_, kin)| kin.w >= 0.0)
+                } else {
+                    None
+                };
+                if let Some((unit_id, kin)) = live_kin {
+                    let key = (unit_id, current.0.id());
+                    active_vehicle_keys.insert(key);
+                    let h = vehicle_armor
+                        .entry(key)
+                        .or_insert_with(|| {
+                            build_armor_material(
+                                base,
+                                grain,
+                                fallback_faction,
+                                faction.as_deref(),
+                                &mut images,
+                                &mut extended,
+                                params,
+                                kin,
+                            )
+                        })
+                        .clone();
+                    if extended
+                        .get(&h)
+                        .is_some_and(|m| vehicle_impact_changed(m.extension.impact, kin))
+                    {
+                        if let Some(mut mat) = extended.get_mut(&h) {
+                            mat.extension.impact = kin;
+                        }
+                    }
+                    h
+                } else if elevated {
+                    no_mud_cache
+                        .entry(current.0.id())
+                        .or_insert_with(|| {
+                            build_armor_material(
+                                base,
+                                grain,
+                                fallback_faction,
+                                faction.as_deref(),
+                                &mut images,
+                                &mut extended,
+                                params,
+                                NO_GROUND_MUD_IMPACT,
+                            )
+                        })
+                        .clone()
+                } else {
+                    cache
+                        .entry(current.0.id())
+                        .or_insert_with(|| {
+                            build_armor_material(
+                                base,
+                                grain,
+                                fallback_faction,
+                                faction.as_deref(),
+                                &mut images,
+                                &mut extended,
+                                params,
+                                SHIELD_IMPACT_IDLE,
+                            )
+                        })
+                        .clone()
+                }
+            }
+        };
         let mut draw = commands.entity(entity);
         if plain.is_some() {
             draw.remove::<Standard>().insert(ShellBase(current.clone()));
         }
-        draw.insert(MeshMaterial3d(handle.clone()));
+        draw.insert(MeshMaterial3d(handle));
     }
+
+    // Sync live moving-eligible vehicles: bind newly-eligible hulls once, update `impact`
+    // in-place ONLY when `|Δtrack_dist| > 0.02 || |Δload_heat| > 0.01` (strictly frozen on
+    // pause/park), and revert vehicles that die or become ineligible back to shared idle.
+    for (entity, w, shell_base, plain, cur_armor) in &witness_shells {
+        if plain.is_some() {
+            continue;
+        }
+        let Some(kind) = classify_base_material(&shell_base.0.0, &bank, atlas.as_deref()) else {
+            continue;
+        };
+        let burned = match kind {
+            ArmorBaseKind::EnergyPowered => continue,
+            ArmorBaseKind::Vxm1 { burned } | ArmorBaseKind::Vxm2 { burned } => burned,
+        };
+        if burned || is_elevated_witness_part(w, scene.as_deref()) {
+            continue;
+        }
+        let kin = if unit_alive(w.0) {
+            visual
+                .as_deref()
+                .map_or(SHIELD_IMPACT_IDLE, |v| v.vehicle_kinematics(w.0))
+        } else {
+            SHIELD_IMPACT_IDLE
+        };
+        let key = (w.0, shell_base.0.0.id());
+        if kin.w >= 0.0 {
+            locals.active_vehicle_keys.insert(key);
+            let ArmorSyncLocals {
+                ref mut grain,
+                ref mut fallback_faction,
+                ref mut vehicle_armor,
+                ..
+            } = *locals;
+            let handle = if let Some(existing) = vehicle_armor.get(&key) {
+                existing.clone()
+            } else {
+                let Some(base) = materials.get(&shell_base.0.0) else {
+                    continue;
+                };
+                let params = armor_params_for(kind, sim_time);
+                let h = build_armor_material(
+                    base,
+                    grain,
+                    fallback_faction,
+                    faction.as_deref(),
+                    &mut images,
+                    &mut extended,
+                    params,
+                    kin,
+                );
+                vehicle_armor.insert(key, h.clone());
+                h
+            };
+            if cur_armor.map(|a| a.0.id()) != Some(handle.id()) {
+                commands.entity(entity).insert(MeshMaterial3d(handle.clone()));
+            }
+            if extended
+                .get(&handle)
+                .is_some_and(|m| vehicle_impact_changed(m.extension.impact, kin))
+            {
+                if let Some(mut mat) = extended.get_mut(&handle) {
+                    mat.extension.impact = kin;
+                }
+            }
+        } else if cur_armor.is_some_and(|cur| {
+            locals
+                .vehicle_armor
+                .get(&key)
+                .is_some_and(|vh| vh.id() == cur.0.id())
+        }) {
+            let Some(base) = materials.get(&shell_base.0.0) else {
+                continue;
+            };
+            let params = armor_params_for(kind, sim_time);
+            let ArmorSyncLocals {
+                ref mut grain,
+                ref mut fallback_faction,
+                ref mut cache,
+                ..
+            } = *locals;
+            let idle_h = cache
+                .entry(shell_base.0.0.id())
+                .or_insert_with(|| {
+                    build_armor_material(
+                        base,
+                        grain,
+                        fallback_faction,
+                        faction.as_deref(),
+                        &mut images,
+                        &mut extended,
+                        params,
+                        SHIELD_IMPACT_IDLE,
+                    )
+                })
+                .clone();
+            commands.entity(entity).insert(MeshMaterial3d(idle_h));
+        }
+    }
+
+    // Reclaim pooled vehicle handles cleanly when units die, despawn, or switch materials.
+    let ArmorSyncLocals {
+        ref mut vehicle_armor,
+        ref active_vehicle_keys,
+        ..
+    } = *locals;
+    vehicle_armor.retain(|key, handle| {
+        if active_vehicle_keys.contains(key) {
+            true
+        } else {
+            let _ = extended.remove(handle.id());
+            false
+        }
+    });
+
     // Strictly frozen while paused or idle: only touch `Assets<Armor>` when authoritative
     // sim_time or the live shield impact ripple uniform meaningfully changes.
     if let Some(energy) = bank.energy.as_ref() {
@@ -3031,5 +3352,237 @@ mod tests {
             let em_img = images_hw.get(em_h).unwrap();
             assert_eq!(em_img.width(), raw_em_side / 2);
         }
+    }
+
+    #[test]
+    fn sync_armor_pools_live_vehicle_kinematics_zero_churn_freezes_on_pause_and_gates_turrets() {
+        use render::model::armor_ext::{NO_GROUND_MUD_IMPACT, SHIELD_IMPACT_IDLE};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_resource::<PbrMaterialBank>()
+            .init_resource::<moving::Visual>()
+            .add_systems(Last, sync_armor);
+
+        let clean = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let unpowered = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let burned = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        app.world_mut().resource_mut::<PbrMaterialBank>().insert_variants(
+            1,
+            clean.clone(),
+            unpowered,
+            burned.clone(),
+        );
+
+        // Build a live Scene containing unit 0 (Tank) and unit 1 (Strider walker with legs & feet).
+        let mut sim = BlastRange::new(config(false, false));
+        sim.units.clear();
+        sim.units
+            .push(sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Tank, [120, 20, 120]));
+        sim.units.push(sim_core::blast::RangeUnit::of_kind(
+            RangeUnitKind::Strider,
+            [180, 20, 120],
+        ));
+        let walker_thigh = usize::from(sim.units[1].body.legs[0].thigh);
+        let walker_foot = usize::from(sim.units[1].body.legs[0].foot.expect("strider foot"));
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+
+        // Drive live vehicle kinematics for unit 0 (Tank); walker unit 1 remains inactive.
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, true, 12.5, 0.45);
+
+        let hull = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let turret = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, true),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let cannon = app
+            .world_mut()
+            .spawn((
+                Witness(
+                    0,
+                    Transform::IDENTITY,
+                    Some(witness::FOUNDRY_CANNON_0_SEG),
+                    true,
+                ),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let walker_limb = app
+            .world_mut()
+            .spawn((
+                Witness(1, Transform::IDENTITY, Some(walker_thigh), false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let walker_foot_e = app
+            .world_mut()
+            .spawn((
+                Witness(1, Transform::IDENTITY, Some(walker_foot), false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+
+        app.update();
+
+        let hull_h = app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.clone();
+        let turret_h = app.world().get::<MeshMaterial3d<Armor>>(turret).unwrap().0.clone();
+        let cannon_h = app.world().get::<MeshMaterial3d<Armor>>(cannon).unwrap().0.clone();
+        let limb_h = app
+            .world()
+            .get::<MeshMaterial3d<Armor>>(walker_limb)
+            .unwrap()
+            .0
+            .clone();
+        let foot_h = app
+            .world()
+            .get::<MeshMaterial3d<Armor>>(walker_foot_e)
+            .unwrap()
+            .0
+            .clone();
+
+        // 1. Turret, cannon, and elevated walker thigh all share ONE `NO_GROUND_MUD_IMPACT` handle!
+        assert_eq!(turret_h.id(), cannon_h.id());
+        assert_eq!(turret_h.id(), limb_h.id());
+        assert_ne!(hull_h.id(), turret_h.id());
+        assert_ne!(foot_h.id(), turret_h.id());
+        assert_ne!(foot_h.id(), hull_h.id());
+        {
+            let ext = app.world().resource::<Assets<Armor>>();
+            assert_eq!(ext.get(&turret_h).unwrap().extension.impact, NO_GROUND_MUD_IMPACT);
+            assert_eq!(ext.get(&foot_h).unwrap().extension.impact, SHIELD_IMPACT_IDLE);
+            let hull_imp = ext.get(&hull_h).unwrap().extension.impact;
+            assert_eq!(hull_imp, Vec4::new(12.5, 0.45, 0.0, 1.0));
+        }
+
+        // 2. Paused / sub-threshold deltas MUST NOT mutate `Assets<Armor>` or churn handles!
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<Armor>>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, true, 12.51, 0.455); // |Δx|=0.01 <= 0.02, |Δy|=0.005 <= 0.01
+        app.update();
+        assert_eq!(
+            app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.id(),
+            hull_h.id(),
+            "vehicle handle must not churn"
+        );
+        let modified_while_paused = app
+            .world()
+            .resource::<Messages<AssetEvent<Armor>>>()
+            .iter_current_update_messages()
+            .filter(|ev| matches!(ev, AssetEvent::Modified { .. }))
+            .count();
+        assert_eq!(
+            modified_while_paused, 0,
+            "sub-threshold / paused frame must perform zero Assets<Armor> mutations"
+        );
+
+        // 3. Real travel / load-heat delta mutates the SAME pooled handle in-place (zero handle churn!).
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, true, 14.25, 0.72);
+        app.update();
+        assert_eq!(
+            app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.id(),
+            hull_h.id(),
+            "in-place kinematics update must reuse the exact same pooled handle"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Armor>>()
+                .get(&hull_h)
+                .unwrap()
+                .extension
+                .impact,
+            Vec4::new(14.25, 0.72, 0.0, 1.0)
+        );
+
+        // 4. Unit death reclaims the pooled handle cleanly and reverts to shared idle/burned.
+        app.world_mut().resource_mut::<Scene>().sim.units[0].status.alive = false;
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, false, 14.25, 0.0);
+        app.update();
+        assert!(
+            app.world().resource::<Assets<Armor>>().get(&hull_h).is_none(),
+            "dead vehicle's pooled Armor handle must be reclaimed"
+        );
+        assert_eq!(
+            app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.id(),
+            foot_h.id(),
+            "reverted hull must share the idle cache handle"
+        );
+
+        // 5. Generation change cleans up any live pooled vehicle handles cleanly.
+        app.world_mut().resource_mut::<Scene>().sim.units[0].status.alive = true;
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, true, 3.0, 0.3);
+        app.update();
+        let hull_h2 = app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.clone();
+        assert!(app.world().resource::<Assets<Armor>>().get(&hull_h2).is_some());
+        app.world_mut().entity_mut(hull).despawn();
+        app.world_mut().resource_mut::<Scene>().generation = 2;
+        app.update();
+        assert!(
+            app.world().resource::<Assets<Armor>>().get(&hull_h2).is_none(),
+            "generation change + despawn must reclaim pooled vehicle Armor handle"
+        );
     }
 }
