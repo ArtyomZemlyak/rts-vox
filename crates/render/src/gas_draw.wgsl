@@ -2519,6 +2519,7 @@ fn terrain_pbr_specular(
 
 fn cloud_light(pos:vec3<f32>)->f32 {
     if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
+    if projected_light() {return projected_sun(pos);}
     if p.world_quality.z>1.5 {
         // Two moving cloud scales cast common pools of shade across both
         // voxel surfaces and forward-lit meshes. Units are decimetres.
@@ -3361,7 +3362,11 @@ fn mesh_edge_sun(origin:vec3<f32>, sun:vec3<f32>)->f32 {
             }
         }
         let bounce=armor_albedo(base,world_normal)*gi.bounce*(1.15*mask);
-        ambient*=mix(1.0,cloud_light(mesh_pos),mask*saturate(facing*1.65));
+        // Native projected sunlight already affected diffuse and specular.
+        // Never dim the indirect light or emissive channels a second time.
+        if !projected_light() {
+            ambient*=mix(1.0,cloud_light(mesh_pos),mask*saturate(facing*1.65));
+        }
         bg=vec4(bg.rgb*ambient+bounce,bg.a);
     }
     // The PBR shadow maps do not include the raymarched wall. Add the range's

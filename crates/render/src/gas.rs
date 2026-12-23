@@ -12,6 +12,7 @@ pub mod ground_detail;
 pub mod water_waves;
 pub mod sky_mask;
 pub mod canopy;
+pub mod clouds;
 pub(crate) mod temporal;
 mod regions;
 pub(crate) mod shadows;
@@ -1973,6 +1974,7 @@ struct Pipeline {
     exterior: hinterland::Exterior,
     water: crate::water_optics::WaterDepth,
     range_sky: TextureView,
+    clouds: clouds::Deck,
     terrain_sky: UniformBuffer<WorldSky>,
     sky_filter: Sampler,
     range_ground: TextureView,
@@ -2157,8 +2159,11 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
                 (31, texture_3d(TextureSampleType::Float { filterable: true })),
                 (32, sampler(SamplerBindingType::Filtering)),
                 (33, texture_2d(TextureSampleType::Float { filterable: true })),
-                // Optical coefficients for pixels containing simulated water.
+                // Optical coefficients for simulated water. Solar transmission
+                // uses the same clamped bilinear sampler as the sky lookup.
                 (34, texture_2d_array(TextureSampleType::Float { filterable: true })),
+                (37, sampler(SamplerBindingType::Filtering)),
+                (40, texture_2d(TextureSampleType::Float { filterable: true })),
             ),
         ),
     )
@@ -2221,7 +2226,7 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (21, texture_2d(TextureSampleType::Uint)),
                 (23, texture_depth_2d()),
                 // Scanned CC0 terrain PBR arrays + 16x anisotropic repeat sampler.
-                // Terrain pass including the survey, sky and understory (15/16 textures).
+                // Terrain pass including survey, sky, understory and solar transmission (16/16).
                 (
                     24,
                     texture_2d_array(TextureSampleType::Float { filterable: true }),
@@ -2244,10 +2249,8 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (36, texture_cube(TextureSampleType::Float { filterable: true })),
                 (37, sampler(SamplerBindingType::Filtering)),
                 (38, uniform_buffer::<WorldSky>(false)),
-                (
-                    39,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                ),
+                (39, texture_2d(TextureSampleType::Float { filterable: true })),
+                (40, texture_2d(TextureSampleType::Float { filterable: true })),
             ),
         ),
     )
@@ -2532,7 +2535,10 @@ fn init(
     commands.insert_resource(terrain_pbr::TerrainPbrGpu::with_preview(
         &device, &queue, preview,
     ));
+    let clouds = clouds::Deck::upload(&device, &queue);
+    commands.insert_resource(clouds.clone());
     commands.insert_resource(Pipeline {
+        clouds,
         mask_layout,
         mask_build,
         upload_layout,
@@ -3948,6 +3954,7 @@ fn shade_terrain(
                     (37, &pipeline.sky_filter),
                     (38, pipeline.terrain_sky.binding().unwrap()),
                     (39, &pipeline.plant_cover.view),
+                    (40, &pipeline.clouds.0),
                 )),
             );
             pipeline.cached_colour_group = Some((col_tex, col_smp, col_buf, bg));
@@ -4078,6 +4085,8 @@ fn composite(
                     (32, &pipeline.world_vfx.sampler),
                     (33, &pipeline.range_sky),
                     (34, &pipeline.range_ground),
+                    (37, &pipeline.sky_filter),
+                    (40, &pipeline.clouds.0),
                 )),
             );
             pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_smp, comp_buf, bg));
@@ -4166,7 +4175,7 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 29, 30, 31, 32, 33, 34]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 29, 30, 31, 32, 33, 34, 37, 40]);
         let stores = layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
         })).map(|e| e.binding).collect::<Vec<_>>();
@@ -4176,7 +4185,7 @@ mod lighting_tests {
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(comp_textures, 15, "13 scene/VFX textures, sky and optical survey");
+        assert_eq!(comp_textures, 16, "13 scene/VFX textures, sky, optical survey and solar transmission");
         let plume_layout = plume_half_layout();
         assert_eq!(
             plume_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
@@ -4198,7 +4207,7 @@ mod lighting_tests {
         let terrain_layout = terrain_colour_layout();
         assert_eq!(
             terrain_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38, 39]
+            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38, 39, 40]
         );
         let terrain_textures = terrain_layout
             .entries
@@ -4206,7 +4215,7 @@ mod lighting_tests {
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
         assert_eq!(
-            terrain_textures, 15,
+            terrain_textures, 16,
             "terrain_colour_layout must stay <= 16 sampled textures"
         );
         // Verify fragment entry point never references terrain_pbr bindings 24..28,

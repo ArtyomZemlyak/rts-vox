@@ -91,6 +91,8 @@ mod world_aa;
 mod world_quality;
 #[path = "blast/range_probe.rs"]
 mod range_probe;
+#[path = "blast/range_clouds.rs"]
+mod range_clouds;
 #[path = "blast/laboratory.rs"]
 mod laboratory;
 #[path = "blast/moving.rs"]
@@ -1846,14 +1848,14 @@ fn main() {
         .insert_resource(preloaded_faction)
         .insert_resource(mood)
         .insert_resource(survey_override)
-        .add_systems(PostUpdate, (world_quality::sync_lighting, world_quality::publish, range_probe::synchronize, world_bindings::publish, range_landscape::publish, range_woods::publish, range_scrub::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
+        .add_systems(PostUpdate, (world_quality::sync_lighting, world_quality::publish, range_probe::synchronize, range_clouds::synchronize, world_bindings::publish, range_landscape::publish, range_woods::publish, range_scrub::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
             .chain().before(bevy::transform::TransformSystems::Propagate))
         .insert_resource(PolygonModels(polygon_models))
         .init_resource::<ModelFeedback>()
         .insert_resource(model_grid::Grid(std::env::var("RTS_VOX_GRID").as_deref() == Ok("1")))
         .add_systems(PreUpdate, model_shortcut.after(bevy::input::InputSystems))
         .add_plugins(ui_layout::install)
-        .add_systems(Startup, (setup, workbench::setup, panel::setup))
+        .add_systems(Startup, (setup, workbench::setup, panel::setup, range_clouds::detect))
         .add_systems(
             PreUpdate,
             laboratory::training_keyboard.after(bevy::input::InputSystems),

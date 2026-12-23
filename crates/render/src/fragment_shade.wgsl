@@ -223,7 +223,8 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let indirect = select(mix(ground_hemi, sky_hemi, hemi), eval_sky_sh(normal), use_sh);
     let ambient = surface_irradiance(p.scene_sky, normal, indirect);
     let shared_light = p.world_quality.z > 0.5 && p.scene_sky.info.x > 0.0;
-    let sun_colour = surface_sun(p.scene_sky, in.world_pos, sun);
+    var sun_colour = surface_sun(p.scene_sky, in.world_pos, sun);
+    if projected_light() { sun_colour *= projected_sun(in.world_pos); }
 
     // Local-space procedural micro-roughness breakup so tumbling steel and masonry
     // fragments keep stable surface grain instead of swimming in world space (`NEW-P2-01`).
@@ -276,7 +277,7 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let kd = (vec3<f32>(1.0) - f_spec) * (1.0 - metallic);
 
     // The solar term includes the diffuse 1/pi. Undo it exactly once
-    // for the microfacet lobe. The later composite handles cloud cover.
+    // for the microfacet lobe. The composite only handles fallback clouds.
     let scatter = select(1.0, diffuse_scatter(normal, view_dir, sun, roughness), shared_light);
     let direct_vis = select(mix(0.04, 1.0, visibility), visibility, shared_light);
     let direct_diff = kd * albedo * sun_colour * (n_dot_l * direct_vis * scatter);

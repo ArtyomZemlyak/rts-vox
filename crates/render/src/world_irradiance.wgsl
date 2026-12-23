@@ -8,6 +8,28 @@ struct WorldSky {
 @group(0) @binding(35) var solar_lut:texture_2d<f32>;
 @group(0) @binding(36) var sky_diffuse:texture_cube<f32>;
 @group(0) @binding(37) var sky_filter:sampler;
+@group(0) @binding(40) var solar_transmission:texture_2d<f32>;
+
+// Only replace the composite approximation when Bevy attached the
+// projector to the same sun. Other sites and unsupported adapters keep
+// the earlier path.
+fn projected_light()->bool {
+    return p.world_quality.z>1.5 && mesh_lights.n_directional_lights>0u &&
+        mesh_lights.directional_lights[0].decal_index!=0xffffffffu;
+}
+
+// Inverse of the tiled projector in gas/clouds.rs. Travel down the
+// sunlight ray to the horizontal reference plane, then rotate into the
+// Bevy light's right and projected up axes. Moving up the ray must never
+// move a shadow on the ground. Clamp the sampler after periodic wrapping.
+fn projected_sun(pos:vec3<f32>)->f32 {
+    let sun=p.sun.xyz;
+    let az=normalize(sun.xz);
+    let pivot=vec2(6900.,1750.)+vec2(21.,12.)*p.world_quality.y;
+    let q=pos.xz-pivot-sun.xz*((pos.y-272.)/sun.y);
+    let uv=0.5-vec2(dot(q,vec2(az.y,-az.x)),dot(q,az))/13600.;
+    return textureSampleLevel(solar_transmission,sky_filter,fract(uv),0.).r;
+}
 
 // Exposed direct irradiance divided by pi. Use the same sunlight and
 // transmittance field as Bevy's opaque pass. The height mapping follows

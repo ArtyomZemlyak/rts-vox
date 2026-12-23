@@ -1154,7 +1154,7 @@ struct FragmentGpuPipeline {
     cached_cull_group: Option<([BufferId; 6], BindGroup)>,
     cached_geom_group: Option<([BufferId; 6], BindGroup)>,
     sky_filter: Sampler,
-    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 4], [SamplerId; 2], BindGroup)>>,
+    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 5], [SamplerId; 2], BindGroup)>>,
 
     slots_revision: u64,
     active_revision: u64,
@@ -1417,6 +1417,7 @@ fn init_fragment_gpu(
                 (35, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
                 (36, texture_cube(sky_sample).visibility(ShaderStages::FRAGMENT)),
                 (37, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
+                (40, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
             ),
         ),
     );
@@ -2454,6 +2455,7 @@ fn fragments_shade(
     samplers: Res<ShadowSamplers>,
     fallback: Res<FallbackImage>,
     pbr: Option<Res<crate::gas::terrain_pbr::TerrainPbrGpu>>,
+    clouds: Option<Res<crate::gas::clouds::Deck>>,
     mut ctx: RenderContext,
 ) {
     if pipeline.high_water == 0 {
@@ -2493,7 +2495,8 @@ fn fragments_shade(
     // The fallback has one layer, so the shader keeps the original palette.
     let colour = pbr.as_ref().map_or(&fallback.d2_array.texture_view, |v| &v.albedo_h_view);
     let tiling = pbr.as_ref().map_or(&pipeline.sky_filter, |v| &v.sampler);
-    let tex_id = [shadows.directional_light_depth_texture_view.id(), transmission.id(), irradiance.id(), colour.id()];
+    let solar = clouds.as_ref().map_or(&fallback.d2.texture_view, |deck| &deck.0);
+    let tex_id = [shadows.directional_light_depth_texture_view.id(), transmission.id(), irradiance.id(), colour.id(), solar.id()];
     let samp_id = [samplers.directional_light_comparison_sampler.id(), tiling.id()];
 
     let group = {
@@ -2525,6 +2528,7 @@ fn fragments_shade(
                     (35, transmission),
                     (36, irradiance),
                     (37, &pipeline.sky_filter),
+                    (40, solar),
                 )),
             );
             *guard = Some((buf_key, tex_id, samp_id, bg.clone()));
