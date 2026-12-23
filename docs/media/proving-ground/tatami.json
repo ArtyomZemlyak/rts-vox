@@ -1,0 +1,1018 @@
+{
+  "camera": {
+    "before": {
+      "bank": "f7a1e95b8c46c04b517cfe3ef6109ce1e515a4be896955bcbb8ec58d67c892fb",
+      "dirt": "01699b1ea384414b787a57c011d3364d7ec4b4fe2427e5e93f7c5e2795401549",
+      "glade": "fd596ab6a99e56266210f388195d78b48aa42aae2dd47e2a196e371fb68f1632",
+      "highpass": "432719f7d1b839c1607b9af459eb357d5ea72941b9133abfad599fef20f73de6",
+      "main": "d414b2ac0a44fcdbbd1e3c570cd55e5602d82454090c4d7b6434d5e827604aa2",
+      "pond": "911d6840322c1edbad416590aaecfcc31ddc524efac33322a4854a6963b8873d",
+      "ridge": "d0b0489ee15eddab48844d59dc7cddacfdcc38a102cfbf2dcb1cbb2772587485",
+      "steppe": "b11da461dabec27d3d56b96449af535f8075d83429a7009c2dfc3419a0b52eef"
+    },
+    "change": "max(abs(A-B)) > 12 out of 255 per pixel",
+    "inputs": {
+      "exe": "bdb57b5778a5f647e3764f90daedd1b3852dc0b64eb8bfd9b294630edc8095c2",
+      "scene": "f85348e59608885b784d75366d80121030dc370a14515e20b8423bbfa17c2fe5",
+      "survey": "13a45e07c353565a87746fc2c1db5425448363a7306c3bfc902252f6d0df15f1"
+    },
+    "look": "golden",
+    "mean_rgb_delta": "mean abs difference per channel in 8-bit values",
+    "mode": "paused",
+    "pose": {
+      "bank": [
+        3595,
+        362,
+        4100,
+        3420,
+        324,
+        4320,
+        0,
+        40
+      ],
+      "dirt": [
+        3920,
+        344,
+        3515,
+        3655,
+        305,
+        3820,
+        0,
+        42
+      ],
+      "glade": [
+        4110,
+        639,
+        3710,
+        3490,
+        317,
+        4180,
+        0,
+        42
+      ],
+      "highpass": [
+        4510,
+        1210,
+        2930,
+        3340,
+        361,
+        4370,
+        0,
+        30
+      ],
+      "main": [
+        5670,
+        495,
+        3160,
+        5590,
+        292,
+        3920,
+        0,
+        40
+      ],
+      "pond": [
+        4810,
+        334,
+        3695,
+        4988,
+        296,
+        3810,
+        0,
+        54
+      ],
+      "ridge": [
+        5370,
+        342,
+        3850,
+        5540,
+        387,
+        4530,
+        0,
+        48
+      ],
+      "steppe": [
+        4090,
+        913,
+        3440,
+        3430,
+        323,
+        4135,
+        0,
+        38
+      ]
+    },
+    "resolution": [
+      1920,
+      1080
+    ],
+    "zone": 7
+  },
+  "date": "2026-12-23",
+  "format": "rts-vox-material-study-1",
+  "jobs": {
+    "ochre-soil:1024": {
+      "comfy_commit": "81ede5430d11d1b4020e8bf0d84fbf990896696e",
+      "device": "NVIDIA GeForce RTX 5090",
+      "free_before_bytes": 32496418816,
+      "graph_seconds": 20.078,
+      "graph_sha256": "88eb314b3acf2b00a34e1dc8aa68d291954ed2246d54846be060f189c9581b12",
+      "input_sha256": "c62ff8f4244f9bbd2ffe9eb7cc616215f36482c36e03532f425f3179fb416549",
+      "lock_sha256": "911954be7e7b2290c2df5b7c6d4e6cf2b8c0caa1abdb38fc4b2e7804d25c07d8",
+      "maps": {
+        "ao": {
+          "file": "tatami_ao_00001.png",
+          "sha256": "c7ecff7cdaa2a1ed223c2c77e659c4d16541df417fbff2d170abc51757c20f1a"
+        },
+        "basecolor": {
+          "file": "tatami_basecolor_00001.png",
+          "sha256": "ac4f2cceb9f9c2c3cfc094b7dff72d04018ab35524b7cc7c5f3eb320962bc269"
+        },
+        "height": {
+          "file": "tatami_height_00001.png",
+          "sha256": "8dce041ac735b7052003da31bd56fc68960edda8a4805e0c0ca1fb8d37bd7425"
+        },
+        "normal": {
+          "file": "tatami_normal_00001.png",
+          "sha256": "06b2cbeda4ba942f79b57399e154f5c9204edddc57f13d63e314aaf359f69806"
+        },
+        "roughness": {
+          "file": "tatami_roughness_00001.png",
+          "sha256": "fc169c19df8bb2e07758fc30ddc1ec722d8d8fb45cb7967fe01a2a73b9210726"
+        }
+      },
+      "model": "https://huggingface.co/Comfy-Org/Comfy-Tatami/tree/d80a590524a01086eb7b2dd6af3bdcbc0a3dd085",
+      "reserve_gib": 8.0,
+      "runner_sha256": "ad8623dce88edf5ede5ff6917a7bc4a9a9176d7865a9d752e1481c576efa5630",
+      "side": 1024,
+      "source": "ochre-soil.png",
+      "source_side": 1254,
+      "template": "https://github.com/Comfy-Org/workflow_templates/blob/7ee25ce4459f546c2b336958a3bc98a100bde9d2/templates/image_tatami_i2mat.json",
+      "torch_allocated_bytes": 2318410752,
+      "torch_limit_bytes": 22548578304,
+      "torch_reserved_bytes": 3317694464,
+      "torch_version": "2.14.1+cu130",
+      "total_bytes": 34190458880
+    },
+    "ochre-soil:2048": {
+      "comfy_commit": "81ede5430d11d1b4020e8bf0d84fbf990896696e",
+      "device": "NVIDIA GeForce RTX 5090",
+      "free_before_bytes": 32496418816,
+      "graph_seconds": 44.172,
+      "graph_sha256": "5231587117102ba30e77ff06f5225602495a54feb0713b483ca0dee94f1001eb",
+      "input_sha256": "c62ff8f4244f9bbd2ffe9eb7cc616215f36482c36e03532f425f3179fb416549",
+      "lock_sha256": "911954be7e7b2290c2df5b7c6d4e6cf2b8c0caa1abdb38fc4b2e7804d25c07d8",
+      "maps": {
+        "ao": {
+          "file": "tatami_ao_00001.png",
+          "sha256": "720ead1adc8a24a26da82200a1bcc7abfa6bd56fabae186cb5df2bb97a5d3f5a"
+        },
+        "basecolor": {
+          "file": "tatami_basecolor_00001.png",
+          "sha256": "cb689f85edb81bc249805bad15169f56e2dcfe54bc64c1d65930ccd15c8f0a3c"
+        },
+        "height": {
+          "file": "tatami_height_00001.png",
+          "sha256": "6b1f188afa8863f3c299867017e50701083aa91553f64492c661aa78f8dd9bbf"
+        },
+        "normal": {
+          "file": "tatami_normal_00001.png",
+          "sha256": "0e20a2e1e8a9dcc8888d52b8309810dbc540af2c5253ab39d8ec8d5c84e91ee5"
+        },
+        "roughness": {
+          "file": "tatami_roughness_00001.png",
+          "sha256": "b9c28a926a3f7871fa4334199a338ac7679bdf0ad2d9710659454c899b0f36ab"
+        }
+      },
+      "model": "https://huggingface.co/Comfy-Org/Comfy-Tatami/tree/d80a590524a01086eb7b2dd6af3bdcbc0a3dd085",
+      "reserve_gib": 7.0,
+      "runner_sha256": "ad8623dce88edf5ede5ff6917a7bc4a9a9176d7865a9d752e1481c576efa5630",
+      "side": 2048,
+      "source": "ochre-soil.png",
+      "source_side": 1254,
+      "template": "https://github.com/Comfy-Org/workflow_templates/blob/7ee25ce4459f546c2b336958a3bc98a100bde9d2/templates/image_tatami_i2mat.json",
+      "torch_allocated_bytes": 7028626432,
+      "torch_limit_bytes": 18253611008,
+      "torch_reserved_bytes": 10680795136,
+      "torch_version": "2.14.1+cu130",
+      "total_bytes": 34190458880
+    },
+    "sandstone-beds:1024": {
+      "comfy_commit": "81ede5430d11d1b4020e8bf0d84fbf990896696e",
+      "device": "NVIDIA GeForce RTX 5090",
+      "free_before_bytes": 32496418816,
+      "graph_seconds": 20.234,
+      "graph_sha256": "8a8ca347896fb193ec69c5eea8039277b0ffd97a839eb497b8b113bbaebb062a",
+      "input_sha256": "ff2f682f1d0ea4a30b9e868fae781f5f87f425657c29d6366d9ceb7f9fda16c9",
+      "lock_sha256": "911954be7e7b2290c2df5b7c6d4e6cf2b8c0caa1abdb38fc4b2e7804d25c07d8",
+      "maps": {
+        "ao": {
+          "file": "tatami_ao_00001.png",
+          "sha256": "2d80fe10aa834aba31f74e010620d82ce77c521ac3da997751e55a9d898fec43"
+        },
+        "basecolor": {
+          "file": "tatami_basecolor_00001.png",
+          "sha256": "240b77278317363dee51d509b17bd077218c1cb9cd022d079882bfea68904caf"
+        },
+        "height": {
+          "file": "tatami_height_00001.png",
+          "sha256": "765d719b1b54c36762b4df81f2aa9cd7c0846349b39154d14111238bea2054c0"
+        },
+        "normal": {
+          "file": "tatami_normal_00001.png",
+          "sha256": "50403142a7b498d579906ecceda3cfef6157c0941a49b66ffc1a641b0d48f2da"
+        },
+        "roughness": {
+          "file": "tatami_roughness_00001.png",
+          "sha256": "55670062b072be7e8a180bcadc19dcce435289ec8fd4c8a8583510d76a11f089"
+        }
+      },
+      "model": "https://huggingface.co/Comfy-Org/Comfy-Tatami/tree/d80a590524a01086eb7b2dd6af3bdcbc0a3dd085",
+      "reserve_gib": 8.0,
+      "runner_sha256": "ad8623dce88edf5ede5ff6917a7bc4a9a9176d7865a9d752e1481c576efa5630",
+      "side": 1024,
+      "source": "sandstone-beds.jpg",
+      "source_side": 1024,
+      "template": "https://github.com/Comfy-Org/workflow_templates/blob/7ee25ce4459f546c2b336958a3bc98a100bde9d2/templates/image_tatami_i2mat.json",
+      "torch_allocated_bytes": 2318410752,
+      "torch_limit_bytes": 22548578304,
+      "torch_reserved_bytes": 3317694464,
+      "torch_version": "2.14.1+cu130",
+      "total_bytes": 34190458880
+    },
+    "sandstone-beds:2048": {
+      "comfy_commit": "81ede5430d11d1b4020e8bf0d84fbf990896696e",
+      "device": "NVIDIA GeForce RTX 5090",
+      "free_before_bytes": 32496418816,
+      "graph_seconds": 44.765,
+      "graph_sha256": "ba5cfafb5de0288cc3f89457d9be117d89325c597c3c035e2961f06b2e48bbdc",
+      "input_sha256": "ff2f682f1d0ea4a30b9e868fae781f5f87f425657c29d6366d9ceb7f9fda16c9",
+      "lock_sha256": "911954be7e7b2290c2df5b7c6d4e6cf2b8c0caa1abdb38fc4b2e7804d25c07d8",
+      "maps": {
+        "ao": {
+          "file": "tatami_ao_00001.png",
+          "sha256": "f7ed4b2597269c8fa63417ba3b3f760aee01a1f71a8f29884d4708b48ce04b39"
+        },
+        "basecolor": {
+          "file": "tatami_basecolor_00001.png",
+          "sha256": "9100c3a70b7430bfc345db89fd5e301b345fbd76e20ce614b7f3c4ca2395b207"
+        },
+        "height": {
+          "file": "tatami_height_00001.png",
+          "sha256": "ef46b0aae57a18e9a974a4894b68575c4958559c3ae16997501ddcc08a0a0dbe"
+        },
+        "normal": {
+          "file": "tatami_normal_00001.png",
+          "sha256": "ee2369997204f7ded94004ae8fd581fffe1e6d2266c5f9f5410cd3f9253c2ef6"
+        },
+        "roughness": {
+          "file": "tatami_roughness_00001.png",
+          "sha256": "983644c037309cf2fd54b6d686dd61a5da8025054f3ec4a306a54958f3506b73"
+        }
+      },
+      "model": "https://huggingface.co/Comfy-Org/Comfy-Tatami/tree/d80a590524a01086eb7b2dd6af3bdcbc0a3dd085",
+      "reserve_gib": 7.0,
+      "runner_sha256": "ad8623dce88edf5ede5ff6917a7bc4a9a9176d7865a9d752e1481c576efa5630",
+      "side": 2048,
+      "source": "sandstone-beds.jpg",
+      "source_side": 1024,
+      "template": "https://github.com/Comfy-Org/workflow_templates/blob/7ee25ce4459f546c2b336958a3bc98a100bde9d2/templates/image_tatami_i2mat.json",
+      "torch_allocated_bytes": 7028626432,
+      "torch_limit_bytes": 18253611008,
+      "torch_reserved_bytes": 10680795136,
+      "torch_version": "2.14.1+cu130",
+      "total_bytes": 34190458880
+    }
+  },
+  "layers": {
+    "ochre-soil": {
+      "ao": [
+        0.93725,
+        0.99216,
+        1.0
+      ],
+      "colour_x": -0.04491,
+      "colour_y": 0.36099,
+      "height": [
+        0.10196,
+        0.3451,
+        0.72549
+      ],
+      "mean_y": 0.179836,
+      "normal_height_xy": [
+        0.94713,
+        0.94318
+      ],
+      "reflectance": [
+        0.06249,
+        0.16498,
+        0.353
+      ],
+      "roughness": [
+        0.78039,
+        0.80784,
+        0.83922
+      ],
+      "seam_max": 0.9042,
+      "side": 1024,
+      "tilt_degrees": [
+        2.5627,
+        11.64662,
+        37.43462
+      ]
+    },
+    "sandstone-beds": {
+      "ao": [
+        0.96471,
+        1.0,
+        1.0
+      ],
+      "colour_x": 0.12233,
+      "colour_y": 0.48156,
+      "height": [
+        0.27059,
+        0.62745,
+        0.86275
+      ],
+      "mean_y": 0.193991,
+      "normal_height_xy": [
+        0.85314,
+        0.92917
+      ],
+      "reflectance": [
+        0.1099,
+        0.19385,
+        0.27657
+      ],
+      "roughness": [
+        0.74118,
+        0.75686,
+        0.79216
+      ],
+      "seam_max": 0.87635,
+      "side": 1024,
+      "tilt_degrees": [
+        1.58893,
+        6.98629,
+        26.89516
+      ]
+    }
+  },
+  "percentiles": [
+    5,
+    50,
+    95
+  ],
+  "repeat": {
+    "comfy_commit": "81ede5430d11d1b4020e8bf0d84fbf990896696e",
+    "device": "NVIDIA GeForce RTX 5090",
+    "free_before_bytes": 32496418816,
+    "graph_seconds": 20.672,
+    "graph_sha256": "8a8ca347896fb193ec69c5eea8039277b0ffd97a839eb497b8b113bbaebb062a",
+    "input_sha256": "ff2f682f1d0ea4a30b9e868fae781f5f87f425657c29d6366d9ceb7f9fda16c9",
+    "lock_sha256": "911954be7e7b2290c2df5b7c6d4e6cf2b8c0caa1abdb38fc4b2e7804d25c07d8",
+    "maps": {
+      "ao": {
+        "file": "tatami_ao_00001.png",
+        "sha256": "2d80fe10aa834aba31f74e010620d82ce77c521ac3da997751e55a9d898fec43"
+      },
+      "basecolor": {
+        "file": "tatami_basecolor_00001.png",
+        "sha256": "240b77278317363dee51d509b17bd077218c1cb9cd022d079882bfea68904caf"
+      },
+      "height": {
+        "file": "tatami_height_00001.png",
+        "sha256": "765d719b1b54c36762b4df81f2aa9cd7c0846349b39154d14111238bea2054c0"
+      },
+      "normal": {
+        "file": "tatami_normal_00001.png",
+        "sha256": "50403142a7b498d579906ecceda3cfef6157c0941a49b66ffc1a641b0d48f2da"
+      },
+      "roughness": {
+        "file": "tatami_roughness_00001.png",
+        "sha256": "55670062b072be7e8a180bcadc19dcce435289ec8fd4c8a8583510d76a11f089"
+      }
+    },
+    "model": "https://huggingface.co/Comfy-Org/Comfy-Tatami/tree/d80a590524a01086eb7b2dd6af3bdcbc0a3dd085",
+    "reserve_gib": 7.0,
+    "runner_sha256": "ad8623dce88edf5ede5ff6917a7bc4a9a9176d7865a9d752e1481c576efa5630",
+    "side": 1024,
+    "source": "sandstone-beds.jpg",
+    "source_side": 1024,
+    "template": "https://github.com/Comfy-Org/workflow_templates/blob/7ee25ce4459f546c2b336958a3bc98a100bde9d2/templates/image_tatami_i2mat.json",
+    "torch_allocated_bytes": 2318410752,
+    "torch_limit_bytes": 18253611008,
+    "torch_reserved_bytes": 3317694464,
+    "torch_version": "2.14.1+cu130",
+    "total_bytes": 34190458880
+  },
+  "variants": {
+    "native-1024": {
+      "candidate": "04e1bf0159643efe0e74fead83a6944c9c5619850c012e4b529bfe43f12c861e",
+      "layers": {
+        "ochre-soil": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "wrap": false
+          },
+          "input_job": "ochre-soil:1024",
+          "microsurface": {
+            "ao": [
+              0.85882,
+              0.93725,
+              0.98039
+            ],
+            "colour_x": 0.10015,
+            "colour_y": 0.29182,
+            "height": [
+              0.0549,
+              0.24706,
+              0.74902
+            ],
+            "mean_y": 0.179872,
+            "normal_height_xy": [
+              0.82772,
+              0.8767
+            ],
+            "reflectance": [
+              0.12213,
+              0.16779,
+              0.28405
+            ],
+            "roughness": [
+              0.78824,
+              0.80784,
+              0.84314
+            ],
+            "seam_max": 1.09086,
+            "side": 1024,
+            "tilt_degrees": [
+              1.14569,
+              5.14041,
+              19.37147
+            ]
+          }
+        },
+        "sandstone-beds": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "wrap": false
+          },
+          "input_job": "sandstone-beds:1024",
+          "microsurface": {
+            "ao": [
+              0.89412,
+              0.96863,
+              0.98039
+            ],
+            "colour_x": 0.09724,
+            "colour_y": 0.3905,
+            "height": [
+              0.32941,
+              0.69804,
+              0.9098
+            ],
+            "mean_y": 0.194056,
+            "normal_height_xy": [
+              0.8154,
+              0.8945
+            ],
+            "reflectance": [
+              0.14094,
+              0.19111,
+              0.25762
+            ],
+            "roughness": [
+              0.74118,
+              0.76078,
+              0.78039
+            ],
+            "seam_max": 1.2011,
+            "side": 1024,
+            "tilt_degrees": [
+              1.71144,
+              7.07335,
+              26.35852
+            ]
+          }
+        }
+      },
+      "mean_rgb_delta": 1.13923,
+      "outputs": {
+        "range-earth-color.ktx2": "5d4bdef83a4c97308d83d7c4e084770fc9dc9d4a20d094c4285c82229aa92290",
+        "range-earth-normal.ktx2": "823886b0fb2f0af942a7230e02d197f74aa51887ca4315df271ef502c7788d16",
+        "range-earth-surface.ktx2": "235b51a9730abc90850e47e4b47de6e9bc25499747e24f1aa69333f04fbdfb1e"
+      },
+      "percent_over_12": 2.37667,
+      "shots": {
+        "bank": {
+          "after": "a9a4570c33ea18671794f6c5d03b98678bca3d1fc12643a9616cfcb6f9b4b484",
+          "changed": 53441,
+          "mean_rgb_delta": 1.08063
+        },
+        "dirt": {
+          "after": "e85fabde2385d47444917b820b3e5fb937189598578d00ca037fb551c45391ec",
+          "changed": 98274,
+          "mean_rgb_delta": 1.9792
+        },
+        "glade": {
+          "after": "77d926c3f8d36b8cca5b53527cde10ec21eda51ea05a4896b35d76eba47ae43f",
+          "changed": 53184,
+          "mean_rgb_delta": 1.22072
+        },
+        "highpass": {
+          "after": "c55f0297c5cab6e1523ef33a737ec15befee85d040a45132776e4e8556a829fa",
+          "changed": 14944,
+          "mean_rgb_delta": 0.72332
+        },
+        "main": {
+          "after": "42997c5281fe2af189f1b477150a66b7eb29d5beb53b35983470f8123e72a056",
+          "changed": 44076,
+          "mean_rgb_delta": 1.16445
+        },
+        "pond": {
+          "after": "8e2ba11e3177198904dbc554254ddbc5f35987451cb6d39f92505bea88b5b9ad",
+          "changed": 18819,
+          "mean_rgb_delta": 0.46217
+        },
+        "ridge": {
+          "after": "fe460da961176ad6380686cb257f87ace3bc9d794ba831fbe3f37ce9ecba2fec",
+          "changed": 71807,
+          "mean_rgb_delta": 1.42067
+        },
+        "steppe": {
+          "after": "7919c90fe7bf5cd2587bfc9fb169f11069358aa5a16bffa97c46199daeeeeaf6",
+          "changed": 39716,
+          "mean_rgb_delta": 1.06266
+        }
+      }
+    },
+    "native-2048": {
+      "candidate": "36a557d669341e7f76039bc965e4b6df18d9164a161825c957cb80b1944d9f85",
+      "layers": {
+        "ochre-soil": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "wrap": false
+          },
+          "input_job": "ochre-soil:2048",
+          "microsurface": {
+            "ao": [
+              0.80392,
+              0.88235,
+              0.9451
+            ],
+            "colour_x": 0.16741,
+            "colour_y": 0.39372,
+            "height": [
+              0.06667,
+              0.26275,
+              0.69412
+            ],
+            "mean_y": 0.17976,
+            "normal_height_xy": [
+              0.88054,
+              0.91817
+            ],
+            "reflectance": [
+              0.11199,
+              0.16498,
+              0.30172
+            ],
+            "roughness": [
+              0.78431,
+              0.80784,
+              0.84314
+            ],
+            "seam_max": 1.14894,
+            "side": 1024,
+            "tilt_degrees": [
+              0.71052,
+              3.13107,
+              9.77407
+            ]
+          }
+        },
+        "sandstone-beds": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "wrap": false
+          },
+          "input_job": "sandstone-beds:2048",
+          "microsurface": {
+            "ao": [
+              0.89804,
+              0.9451,
+              0.96078
+            ],
+            "colour_x": 0.16507,
+            "colour_y": 0.40983,
+            "height": [
+              0.42353,
+              0.78039,
+              0.92941
+            ],
+            "mean_y": 0.193976,
+            "normal_height_xy": [
+              0.67469,
+              0.76997
+            ],
+            "reflectance": [
+              0.13965,
+              0.19067,
+              0.25927
+            ],
+            "roughness": [
+              0.73333,
+              0.75686,
+              0.79216
+            ],
+            "seam_max": 2.02391,
+            "side": 1024,
+            "tilt_degrees": [
+              0.71052,
+              2.71592,
+              10.08531
+            ]
+          }
+        }
+      },
+      "mean_rgb_delta": 1.36505,
+      "outputs": {
+        "range-earth-color.ktx2": "2b938ad3d5b0819b12cd1ab4ea36dc5c2eb469c9fb183e2645945bef83241ac1",
+        "range-earth-normal.ktx2": "e0134f2e9f154d602fd720fc97af62133dd5a9c323ae9ce8b67d6059b13e8c9d",
+        "range-earth-surface.ktx2": "7ad3892ed2a7de6fc7898dd1146a1f750db470322d5cf173463a1f15ed0d8c9f"
+      },
+      "percent_over_12": 3.1687,
+      "shots": {
+        "bank": {
+          "after": "6aa59807f06619b258dde654d823455945ebf28a4b33107e0f6294ee12aff10d",
+          "changed": 61689,
+          "mean_rgb_delta": 1.19209
+        },
+        "dirt": {
+          "after": "d3b9ca8f0012388c0c3c6f1335c7c607a56835cf7ec30c3d6adb543a441a2d9e",
+          "changed": 111878,
+          "mean_rgb_delta": 2.15556
+        },
+        "glade": {
+          "after": "375dcb08ba02cd6aa6b58fcad29c08882e7232994175084f2ee0d68df244eb03",
+          "changed": 75195,
+          "mean_rgb_delta": 1.51207
+        },
+        "highpass": {
+          "after": "f76eeee089c3f2958b95c01ea3359e8a23d43512a5285b1e776b52660d637f60",
+          "changed": 24825,
+          "mean_rgb_delta": 0.93364
+        },
+        "main": {
+          "after": "dc4064fc2fa7293416b25e65ef24745f976767f6b5ed0fbe5791ed156de7281a",
+          "changed": 59311,
+          "mean_rgb_delta": 1.44021
+        },
+        "pond": {
+          "after": "97f88c40fb2c0fe351a318d2b7aedfb9e06824c831cd6da0a9531daeb181c649",
+          "changed": 30355,
+          "mean_rgb_delta": 0.60566
+        },
+        "ridge": {
+          "after": "1b0aa28e5919bee695a8192218b4769361c0b4757941237637c633309a77e9a1",
+          "changed": 101841,
+          "mean_rgb_delta": 1.7535
+        },
+        "steppe": {
+          "after": "67feadf7cccbc3db1d28be8426154b7a55af50cde5b46bdfb5ed48011458ddae",
+          "changed": 60555,
+          "mean_rgb_delta": 1.32771
+        }
+      }
+    },
+    "native-detail": {
+      "candidate": "6f6b0d900863b3a02a25664671c12c285c6db6810bd61d5a1fc19d90ae763208",
+      "layers": {
+        "ochre-soil": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "source_detail": {
+              "colour": "c62ff8f4244f9bbd2ffe9eb7cc616215f36482c36e03532f425f3179fb416549",
+              "grain_corr": 0.71037,
+              "height_gain": 0.97343,
+              "job": "79176af22420ad9ac2729edf898830fde2cbc3f9a088c9459ec1ea665a3f8832",
+              "normal": "24133eef83f103cd891e0fb5d42f95ffdf19a10eb9508278f3bace9efe1c03fd",
+              "radius_px": 9.728,
+              "slope_corr": 0.53643,
+              "slope_gain": 2.5
+            },
+            "wrap": true
+          },
+          "input_job": "ochre-soil:1024",
+          "microsurface": {
+            "ao": [
+              0.85882,
+              0.93725,
+              0.98039
+            ],
+            "colour_x": 0.03589,
+            "colour_y": 0.16936,
+            "height": [
+              0.06667,
+              0.27059,
+              0.71373
+            ],
+            "mean_y": 0.179841,
+            "normal_height_xy": [
+              0.94113,
+              0.94954
+            ],
+            "reflectance": [
+              0.09405,
+              0.16645,
+              0.31742
+            ],
+            "roughness": [
+              0.78824,
+              0.80784,
+              0.84314
+            ],
+            "seam_max": 0.89957,
+            "side": 1024,
+            "tilt_degrees": [
+              2.48254,
+              10.64298,
+              35.41286
+            ]
+          }
+        },
+        "sandstone-beds": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "source_detail": {
+              "colour": "ff2f682f1d0ea4a30b9e868fae781f5f87f425657c29d6366d9ceb7f9fda16c9",
+              "grain_corr": 0.76647,
+              "height_gain": 0.46875,
+              "job": "87e2108da256866ba6411f4e62679c91319594e7c67bdb6a161e24256dd7221a",
+              "normal": "1c581987d7cbb670c0baca7d5e5760be4ff7bf512aead4ea4433a0f33ec3e74f",
+              "radius_px": 6.4853,
+              "slope_corr": 0.66772,
+              "slope_gain": 1.01927
+            },
+            "wrap": true
+          },
+          "input_job": "sandstone-beds:1024",
+          "microsurface": {
+            "ao": [
+              0.8902,
+              0.96863,
+              0.98039
+            ],
+            "colour_x": 0.04973,
+            "colour_y": 0.36544,
+            "height": [
+              0.32549,
+              0.69804,
+              0.9098
+            ],
+            "mean_y": 0.194026,
+            "normal_height_xy": [
+              0.86795,
+              0.9326
+            ],
+            "reflectance": [
+              0.13488,
+              0.19157,
+              0.26215
+            ],
+            "roughness": [
+              0.74118,
+              0.76078,
+              0.78039
+            ],
+            "seam_max": 1.19663,
+            "side": 1024,
+            "tilt_degrees": [
+              1.58893,
+              6.71852,
+              26.1542
+            ]
+          }
+        }
+      },
+      "mean_rgb_delta": 0.7716,
+      "outputs": {
+        "range-earth-color.ktx2": "a5ef48bafe177688cfc119987fae624f3955d25bbd7a78c1b04e85c140966dd7",
+        "range-earth-normal.ktx2": "8fd4e93ff43e11400253aaa5de4ede6d154b6859c4a7429744df8a67fef61a6b",
+        "range-earth-surface.ktx2": "962a041c0cc97427a748ca74b95e3887f6879e82a69828422e99d6e6ad393c74"
+      },
+      "percent_over_12": 0.89906,
+      "shots": {
+        "bank": {
+          "after": "62068a08bcaa45cf321b2bde56f4a042836881d8a5c63cfb9bddf21bcac18bac",
+          "changed": 15065,
+          "mean_rgb_delta": 0.57685
+        },
+        "dirt": {
+          "after": "ceadefd8764e896d15c6d307658600316831e6c0121714481d1e0283ea5f4265",
+          "changed": 23831,
+          "mean_rgb_delta": 1.15564
+        },
+        "glade": {
+          "after": "84c32440ada47bd360e89029ae84cc3fb7e3e44992f40ccecce1a424ec923896",
+          "changed": 22188,
+          "mean_rgb_delta": 0.86636
+        },
+        "highpass": {
+          "after": "37cad1d9ba5939d86e0d002f9d308733bfe78c3c6d2c693185b99698363984bb",
+          "changed": 8390,
+          "mean_rgb_delta": 0.58476
+        },
+        "main": {
+          "after": "f754eda6a2e187520faf934250b9a99e6d2eba1657656b702b2fc69260d6fb7b",
+          "changed": 14513,
+          "mean_rgb_delta": 0.84996
+        },
+        "pond": {
+          "after": "ae457fa1d6d03858cf308c1e182d1edd2329c9a150c7ce1c4d22dba0b3d865fa",
+          "changed": 9970,
+          "mean_rgb_delta": 0.34308
+        },
+        "ridge": {
+          "after": "a20fb68e0474b697698c59877b0c974db8dc108b5f9604b6e73e9f9b7bd31f00",
+          "changed": 35387,
+          "mean_rgb_delta": 0.99589
+        },
+        "steppe": {
+          "after": "959600d02d5babbacc4659c1f5380b5eed81d3adcbe60141196dc2c9b2e335b9",
+          "changed": 19800,
+          "mean_rgb_delta": 0.80022
+        }
+      }
+    },
+    "native-detail-2048": {
+      "candidate": "c10164cfbf3422f1ae944990767be6e626aae12603c860a3cc0cc976384aca31",
+      "layers": {
+        "ochre-soil": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "source_detail": {
+              "colour": "c62ff8f4244f9bbd2ffe9eb7cc616215f36482c36e03532f425f3179fb416549",
+              "grain_corr": 0.89132,
+              "height_gain": 0.81383,
+              "job": "0b12781e03ea98baf2a03e79be45d2512c817f65a97e5b3545d8b1d292efcaa1",
+              "normal": "24133eef83f103cd891e0fb5d42f95ffdf19a10eb9508278f3bace9efe1c03fd",
+              "radius_px": 9.728,
+              "slope_corr": 0.4906,
+              "slope_gain": 2.5
+            },
+            "wrap": true
+          },
+          "input_job": "ochre-soil:2048",
+          "microsurface": {
+            "ao": [
+              0.80392,
+              0.88235,
+              0.9451
+            ],
+            "colour_x": 0.02949,
+            "colour_y": 0.17517,
+            "height": [
+              0.07843,
+              0.28235,
+              0.71765
+            ],
+            "mean_y": 0.179834,
+            "normal_height_xy": [
+              0.93667,
+              0.94433
+            ],
+            "reflectance": [
+              0.08784,
+              0.16433,
+              0.33052
+            ],
+            "roughness": [
+              0.78431,
+              0.80784,
+              0.84314
+            ],
+            "seam_max": 0.87577,
+            "side": 1024,
+            "tilt_degrees": [
+              2.22484,
+              10.20727,
+              34.07304
+            ]
+          }
+        },
+        "sandstone-beds": {
+          "conversion": {
+            "inverted_green": false,
+            "normal_y": "opengl",
+            "source_detail": {
+              "colour": "ff2f682f1d0ea4a30b9e868fae781f5f87f425657c29d6366d9ceb7f9fda16c9",
+              "grain_corr": 0.87375,
+              "height_gain": 0.49909,
+              "job": "77fd5aa1b968ddc9c9bdb89019426f209f9864d29564722a29cf73189b766e71",
+              "normal": "1c581987d7cbb670c0baca7d5e5760be4ff7bf512aead4ea4433a0f33ec3e74f",
+              "radius_px": 6.4853,
+              "slope_corr": 0.67553,
+              "slope_gain": 2.5
+            },
+            "wrap": true
+          },
+          "input_job": "sandstone-beds:2048",
+          "microsurface": {
+            "ao": [
+              0.89412,
+              0.9451,
+              0.96078
+            ],
+            "colour_x": 0.07514,
+            "colour_y": 0.36716,
+            "height": [
+              0.42353,
+              0.78431,
+              0.93725
+            ],
+            "mean_y": 0.194006,
+            "normal_height_xy": [
+              0.8127,
+              0.87378
+            ],
+            "reflectance": [
+              0.13349,
+              0.19169,
+              0.26308
+            ],
+            "roughness": [
+              0.73333,
+              0.75686,
+              0.79216
+            ],
+            "seam_max": 0.98953,
+            "side": 1024,
+            "tilt_degrees": [
+              1.58893,
+              6.14873,
+              24.08124
+            ]
+          }
+        }
+      },
+      "mean_rgb_delta": 1.05989,
+      "outputs": {
+        "range-earth-color.ktx2": "7cd152770e0d2247f8d4bc1ef41a20f216c4e942406adfae75f8d8e86b97af95",
+        "range-earth-normal.ktx2": "3e3b546748f965386a59371dbf71d81ed3a643fdbe88dc434e378355bfd324f4",
+        "range-earth-surface.ktx2": "4a5953ebae8f06c3d95bb19b5ede465fe2f6da1a9aff6df8c683176eba70f283"
+      },
+      "percent_over_12": 1.81237,
+      "shots": {
+        "bank": {
+          "after": "f331c9e0e05956b2f2de7dbf5d5afcaeb21178ffda4eff5eaa26b13f906a2cbc",
+          "changed": 27758,
+          "mean_rgb_delta": 0.75596
+        },
+        "dirt": {
+          "after": "041f502164d127138b17909683cbd9dc0a8afbbf2110ffaf7eb0d6c31d026499",
+          "changed": 44730,
+          "mean_rgb_delta": 1.42844
+        },
+        "glade": {
+          "after": "ff4914f2cde32ac85331808cd49b3ce5ba9ae449016be106d76b08272eff63b1",
+          "changed": 46635,
+          "mean_rgb_delta": 1.23335
+        },
+        "highpass": {
+          "after": "ef5b955b90ea717e435deb3d135f67fd3155a2737e22ab2bd293c7910b64607e",
+          "changed": 18608,
+          "mean_rgb_delta": 0.82358
+        },
+        "main": {
+          "after": "b90ca4b0c3343fe08d13f98374d9f99f9d44798869962801d54c773d021d085c",
+          "changed": 28933,
+          "mean_rgb_delta": 1.17061
+        },
+        "pond": {
+          "after": "9b278fd3164a4f08d09d4aba1e984a498717a2fa49e420807fb7dfb1522556ac",
+          "changed": 23163,
+          "mean_rgb_delta": 0.51728
+        },
+        "ridge": {
+          "after": "8eb86f4de9adfdc874cf627ebf04b265c2b033817918d53f872537097d88cd85",
+          "changed": 68737,
+          "mean_rgb_delta": 1.43171
+        },
+        "steppe": {
+          "after": "ceda62ed1c0cea71452869a48239f54c90786493f31985071943a66cb6e2d40d",
+          "changed": 42087,
+          "mean_rgb_delta": 1.11818
+        }
+      }
+    }
+  }
+}

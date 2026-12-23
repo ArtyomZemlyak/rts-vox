@@ -124,38 +124,56 @@ def evaluate(name, original, decoded):
     if (not np.isfinite(y) or abs(y-GRADES[name][0]) > .006 or max(seams) > 2.2
             or height < 68 or min(psnr) < 22 or tilt.max() > .025):
         raise ValueError(f'Material verification failed: {name}, seam {seams}')
+    return dict(reflectance=float(y), seam_ratio=[float(v) for v in seams],
+                height_p95_p05=float(height), normal_bias=[float(v) for v in tilt],
+                psnr_db=[float(v) if np.isfinite(v) else None for v in psnr])
+
+
+def calibrate(name, maps):
+    y, tint, chroma, rough, gain = GRADES[name]
+    calibrated = codec.calibrate(maps, dict(
+        reflectance=y, tint=tint, saturation=chroma, roughness=rough,
+        normal_gain=gain, flatten=.22, height_percentiles=(1.,99.)))
+    # Re-normalisation after gain is nonlinear. On straw with strongly
+    # skewed relief this reintroduces an approximately 3% mean tilt.
+    # Remove it in unit-vector space before computing any mip moments.
+    albedo, n, surface = calibrated
+    for _ in range(3):
+        slope = n[..., :2].mean((0, 1), dtype='d').astype('f')
+        if np.abs(slope).max() < .012:
+            break
+        n[..., :2] -= slope
+        n = codec.unit(n)
+    calibrated = albedo, n, surface
+    if not all(np.isfinite(a).all() for a in calibrated):
+        raise ValueError(f'Nonfinite map: {name}')
+    return calibrated
+
+
+def encode_layer(name, maps):
+    # Candidate intake and the eight-layer bake must agree at every mip.
+    calibrated = calibrate(name, maps)
+    chains = [[] for _ in CHANNELS]
+    for mip, images in enumerate(codec.terrain_mips(*calibrated)):
+        decoded = []
+        for slot, pixels in enumerate(images):
+            fmt = codec.PROFILES[slot][0]
+            block = codec.compress(pixels, fmt, opaque=slot==2, periodic=True)
+            chains[slot].append(block)
+            if mip == 0:
+                decoded.append(codec.decode(block, SIDE, fmt))
+        if mip == 0:
+            rating = evaluate(name, images, decoded)
+    return chains, rating
 
 
 def bake(cache):
     chains = [[bytearray() for _ in range(SIDE.bit_length())] for _ in CHANNELS]
     for name, maps in materials(cache):
-        y, tint, chroma, rough, gain = GRADES[name]
-        calibrated = codec.calibrate(maps, dict(
-            reflectance=y, tint=tint, saturation=chroma, roughness=rough,
-            normal_gain=gain, flatten=.22, height_percentiles=(1.,99.)))
-        # Re-normalisation after gain is nonlinear. On straw with strongly
-        # skewed relief this reintroduces an approximately 3% mean tilt.
-        # Remove it in unit-vector space before computing any mip moments.
-        albedo, n, surface = calibrated
-        for _ in range(3):
-            slope = n[..., :2].mean((0, 1), dtype='d').astype('f')
-            if np.abs(slope).max() < .012:
-                break
-            n[..., :2] -= slope
-            n = codec.unit(n)
-        calibrated = albedo, n, surface
-        if not all(np.isfinite(a).all() for a in calibrated):
-            raise ValueError(f'Nonfinite map: {name}')
-        for mip, images in enumerate(codec.terrain_mips(*calibrated)):
-            decoded = []
-            for slot, pixels in enumerate(images):
-                fmt = codec.PROFILES[slot][0]
-                block = codec.compress(pixels, fmt, opaque=slot==2, periodic=True)
-                chains[slot][mip].extend(block)
-                if mip == 0:
-                    decoded.append(codec.decode(block, SIDE, fmt))
-            if mip == 0:
-                evaluate(name, images, decoded)
+        layer, _ = encode_layer(name, maps)
+        for channel, levels in zip(chains, layer, strict=True):
+            for dst, src in zip(channel, levels, strict=True):
+                dst.extend(src)
     return {DEST/f'range-earth-{key}.ktx2':
             codec.ktx((codec.PROFILES[i][0], SIDE, len(GRADES)), chains[i])
             for i, key in enumerate(CHANNELS)}

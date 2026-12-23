@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Свет на поверхности · RTS Vox</title>
+<style>
+:root{color-scheme:dark;--bg:#111713;--text:#f4f3e8;--soft:#c2cabc;--line:#3a463d;--gold:#ffcf80}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font:16px/1.48 "Segoe UI",sans-serif;margin:0}
+main{max-width:1540px;padding:clamp(18px,3vw,54px) clamp(18px,4vw,82px);margin:auto}
+button,select{font:inherit;background:transparent;color:inherit;border:0;border-bottom:1px solid var(--line);padding:10px 0;cursor:pointer}
+select{max-width:100%;border:1px solid var(--line);padding:10px 12px;border-radius:4px;background:var(--bg)}
+button[aria-pressed=true]{border-bottom-color:var(--gold);color:var(--gold)}
+button:hover,a:hover{color:var(--gold)}
+:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+h1,p,figure{margin:0}
+h1{font-size:clamp(36px,4vw,62px);letter-spacing:-.05em;line-height:1;font-weight:550}
+small,p{color:var(--soft)}
+small{font-size:14px}
+.row{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap}
+.spread{justify-content:space-between}
+.key{color:var(--gold);font-size:12px;font-weight:600;letter-spacing:.15em;text-transform:uppercase;margin-bottom:12px}
+header{margin-bottom:26px}
+.work{display:grid;grid-template-columns:minmax(0,1fr) clamp(240px,21vw,295px);gap:clamp(20px,3vw,42px)}
+figure{position:relative;overflow:hidden;background:#1e2620;border-radius:4px;aspect-ratio:8 / 5;user-select:none;touch-action:pan-y}
+canvas{display:block;width:100%;height:100%}
+figure.split{cursor:ew-resize}
+figure b{font-size:14px;font-weight:500;position:absolute;top:14px;padding:6px 12px;border-radius:3px;background:#0d110fce}
+#lhs{left:14px}#rhs{right:14px}
+#line{position:absolute;background:var(--text);top:0;bottom:0;width:2px;box-shadow:0 0 6px #000;pointer-events:none}
+#line::after{content:"↔";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);border-radius:50%;width:36px;height:36px;line-height:33px;text-align:center;background:var(--text);color:var(--bg);font-size:20px}
+.caption{margin-top:11px;gap:4px 14px}
+aside{display:flex;flex-direction:column;gap:19px}
+label{display:block}
+output{color:var(--gold);font-variant-numeric:tabular-nums}
+input{width:100%;accent-color:var(--gold);margin:10px 0 0;cursor:pointer}
+input[type=range]{height:20px}
+select{width:100%;margin-top:7px}
+#lights{display:grid;gap:19px}
+.muted{opacity:.55}
+.check{display:flex;align-items:center;gap:10px}
+.check input{width:17px;height:17px;margin:0}
+footer{border-top:1px solid var(--line);margin-top:28px;padding-top:18px}
+p{font-size:14px;max-width:88ch}
+[hidden]{display:none!important}
+@media(max-width:850px){.work{display:block}aside{margin-top:20px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));align-content:start}#lights{display:contents}header{margin-bottom:16px}figure b{top:8px;font-size:12px;padding:4px 6px}#lhs{left:8px}#rhs{right:8px}}
+</style>
+</head>
+<body>
+<main>
+<header class="row spread">
+<div><div class="key">RTS Vox　 /　Полигон</div><h1>Свет на поверхности</h1></div>
+<nav class="row" id="layers" aria-label="Материал"></nav>
+</header>
+<div class="work">
+<section>
+<figure id="surface">
+<canvas id="image" width="1024" height="640" aria-label="Материал с верхней точки при выбранном направлении света"></canvas>
+<b id="lhs" hidden>В игре</b><b id="rhs" hidden></b><span id="line" hidden></span>
+</figure>
+<div class="row spread caption" aria-live="polite"><small id="status">Загружаем поверхность…</small><small id="scale"></small></div>
+</section>
+<aside>
+<label>Вид
+<select id="view"><option value="lit">Под светом</option><option value="color">Базовый цвет</option><option value="normal">Нормали</option><option value="height">Высота</option><option value="rough">Шероховатость</option><option value="ao">Затенение в углублениях</option><option value="water">Удержание влаги</option></select>
+</label>
+<div id="lights">
+<label><span class="row spread">Азимут <output id="angleOut"></output></span><input id="angle" type="range" min="-180" max="180" value="140" aria-label="Азимут солнца"></label>
+<label><span class="row spread">Высота солнца <output id="tiltOut"></output></span><input id="tilt" type="range" min="5" max="85" value="22" aria-label="Высота солнца"></label>
+</div>
+<label><span class="row spread">Повтор по ширине <output id="lodOut"></output></span><input id="lod" type="range" min="0" max="3" value="0" aria-label="Число повторов"></label>
+<label id="balance" hidden><span class="row spread">Граница <output id="splitOut"></output></span><input id="split" type="range" min="0" max="100" value="50" aria-label="Доля исходной версии"></label>
+<label class="check" id="yCheck"><input id="flip" type="checkbox">Инвертировать Y</label>
+<label class="check"><input id="seam" type="checkbox">Стык по центру</label>
+</aside>
+</div>
+<footer><p>Данные декодированы из игровых KTX2. При каждом удвоении числа повторов включается следующий уровень детализации. Свет в этом просмотре расчётный. Цвет в игре зависит также от неба, теней, грунтовых масок и экспозиции.</p></footer>
+</main>
+<script>
+"use strict";
+const data=/*DATA*/null;
+const $=id=>document.getElementById(id);
+const canvas=$("image"), ctx=canvas.getContext("2d",{alpha:false});
+const w=canvas.width, h=canvas.height, output=ctx.createImageData(w,h);
+let left,right,side=1024,which=0,level=0,revision=0,painted=false;
+const linear=Float32Array.from({length:256},(_,i)=>i<=10 ? i/3294.6 : ((i/255+.055)/1.055)**2.4);
+const display=Uint8ClampedArray.from({length:4097},(_,i)=>{
+  const x=i/4096;
+  return 255*(x<=.0031308 ? x*12.92 : 1.055*x**(1/2.4)-.055);
+});
+const encode=x=>display[Math.min(4096,Math.max(0,Math.round(4096*x)))];
+function schedule(){
+  if(!painted){
+    painted=true;
+    requestAnimationFrame(()=>{painted=false;redraw()});
+  }
+}
+function redraw(){
+  if(!left)return;
+  const view=$("view").value,angle=Number($("angle").value), tilt=Number($("tilt").value);
+  $("lights").classList.toggle("muted",view!=="lit");
+  $("angle").disabled=$("tilt").disabled=view!=="lit";
+  $("angleOut").value=angle+"°";
+  $("tiltOut").value=tilt+"°";
+  $("lodOut").value=(1<<level)+"×";
+  $("yCheck").hidden=view!=="lit"&&view!=="normal";
+  const rad=Math.PI/180;
+  const lx=Math.cos(angle*rad)*Math.cos(tilt*rad);
+  const ly=Math.sin(angle*rad)*Math.cos(tilt*rad);
+  const lz=Math.sin(tilt*rad);
+  const half=1/Math.sqrt(2+2*lz), hx=half*lx,hy=half*ly,hz=half*(1+lz);
+  const fresnel=.04+.96*(1-hz)**5, flip=$("flip").checked?-1:1;
+  const split=Number($("split").value);
+  const cut=Math.round(split*w/100), dst=output.data;
+  $("splitOut").value=split+"%";
+  $("line").style.left=split+"%";
+  $("line").hidden=!right || split<1 || split>99;
+  $("lhs").hidden=!right || split<25;
+  $("rhs").hidden=!right || split>75;
+  const offset=$("seam").checked?0:side/2;
+  const channel=({height:3,rough:6,ao:7,water:8})[view];
+  const mask=side-1;
+  for(let y=0,d=0;y<h;y++){
+    const row=((y-h/2+offset)&mask)*side;
+    for(let x=0;x<w;x++,d+=4){
+      const src=right&&x>=cut?right:left;
+      const i=9*(row+((x-w/2+offset)&mask));
+      dst[d+3]=255;
+      if(view==="color"){
+        dst[d]=src[i];dst[d+1]=src[i+1];dst[d+2]=src[i+2];continue;
+      }
+      if(channel!==undefined){
+        dst[d]=dst[d+1]=dst[d+2]=src[i+channel];continue;
+      }
+      const nx=src[i+4]/127.5-1, ny=flip*(src[i+5]/127.5-1);
+      const nz=Math.sqrt(Math.max(0,1-nx*nx-ny*ny));
+      if(view==="normal"){
+        dst[d]=src[i+4];dst[d+1]=(ny+1)*127.5;dst[d+2]=(nz+1)*127.5;continue;
+      }
+      const ndl=Math.max(0,nx*lx+ny*ly+nz*lz);
+      const ndh=Math.max(0,nx*hx+ny*hy+nz*hz);
+      const rough=src[i+6]/255, ao=src[i+7]/255;
+      const a2=Math.max(.0016,rough**4),k=(rough+1)**2/8;
+      const d0=ndh*ndh*(a2-1)+1;
+      const spec=fresnel*a2/(4*d0*d0*(ndl*(1-k)+k)*(nz*(1-k)+k));
+      const sky=ao*(.16+.19*nz);
+      const sun=1.65*ndl;
+      const refl=spec*sun;
+      const diffuse=(1-fresnel)*sun;
+      dst[d]=encode(linear[src[i]]*(.79*sky+diffuse)+refl);
+      dst[d+1]=encode(linear[src[i+1]]*(.95*sky+.92*diffuse)+.92*refl);
+      dst[d+2]=encode(linear[src[i+2]]*(1.12*sky+.79*diffuse)+.79*refl);
+    }
+  }
+  ctx.putImageData(output,0,0);
+}
+async function pixels(raw,n){
+  if(!raw)return null;
+  const s=atob(raw), b=new Uint8Array(s.length);
+  for(let i=0;i<b.length;i++) b[i]=s.charCodeAt(i);
+  const stream=new Blob([b]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const decoded=new Uint8Array(await new Response(stream).arrayBuffer());
+  if(decoded.length!==9*n*n) throw new Error("Повреждены данные слоя");
+  return decoded;
+}
+async function load(){
+  const rev=++revision, item=data.layers[which], mip=Number($("lod").value),n=1024>>mip;
+  $("status").textContent="Загружаем поверхность…";
+  [...$("layers").children].forEach((btn,idx)=>btn.setAttribute("aria-pressed",idx===which));
+  try{
+    const arrays=await Promise.all([pixels(item.stock[mip],n),pixels(item.candidate?.[mip],n)]);
+    if(rev!==revision)return;
+    [left,right]=arrays;
+    level=mip;side=n;
+    $("status").textContent=item.title+" · "+n+" × "+n+" · LOD "+mip;
+    $("scale").textContent=item.width?(item.width*(1<<level))+" м по ширине":"";
+    $("rhs").textContent=data.label;
+    $("balance").hidden=!right;
+    $("surface").classList.toggle("split",Boolean(right));
+    schedule();
+  }catch(e){
+    if(rev!==revision)return;
+    $("status").setAttribute("role","alert");
+    $("status").textContent="Ошибка чтения текстуры. "+e.message;
+  }
+}
+data.layers.forEach((item,idx)=>{
+  const b=document.createElement("button");
+  b.textContent=item.title;
+  b.type="button";
+  b.onclick=()=>{which=idx;load()};
+  $("layers").append(b);
+});
+for(const id of ["angle","tilt","view","split","flip","seam"])$(id).oninput=schedule;
+$("lod").oninput=load;
+function drag(e){
+  const rect=canvas.getBoundingClientRect();
+  $("split").value=String(Math.round((e.clientX-rect.left)*100/rect.width));
+  schedule();
+}
+$("surface").onpointerdown=e=>{
+  if(right){$("surface").setPointerCapture(e.pointerId);drag(e)}
+};
+$("surface").onpointermove=e=>{if(right&&$("surface").hasPointerCapture(e.pointerId))drag(e)};
+load();
+</script>
+</body>
+</html>
