@@ -162,6 +162,26 @@ fn encode_inner(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
     words
 }
 
+/// Bits 24..25 of a wide material word index the last solid run. Bit
+/// 31 records that a pristine natural top agrees with a fine heightfield.
+/// Never attach it to the compact format, walls, or a suspended roof.
+pub const AUTHORED_SURFACE: u32 = 1 << 31;
+
+pub fn mark_surface(words: &mut [u32], height: u32) {
+    if words.len() != MAX_COLUMN_WORDS || height == 0 {
+        return;
+    }
+    for pair in words.chunks_exact_mut(2) {
+        let natural = |m| matches!(m, 1 | 6..=8);
+        let y = pair[0];
+        let m = pair[1];
+        if y >> 16 == height && y & 65535 == 0 && natural(m & 15) && natural((m >> 4) & 15) {
+            pair[1] |= AUTHORED_SURFACE;
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +206,41 @@ mod tests {
             }
         }
         0
+    }
+    #[test]
+    fn only_a_matching_supported_top_receives_the_continuity_bit() {
+        let mut column = [0; 1024];
+        column[..387].fill(1);
+        column[386] = 6;
+        column[427..431].fill(2);
+        let mut words = encode_presentation(&column);
+        let original = words;
+        for bad in [0, 386, 388, 431] {
+            mark_surface(&mut words, bad);
+            assert_eq!(words, original);
+        }
+        mark_surface(&mut words, 387);
+        assert_eq!(words[1], original[1] | AUTHORED_SURFACE);
+        assert_eq!((words[1] >> 24) & 3, 1);
+        words[1] &= !AUTHORED_SURFACE;
+        assert_eq!(words, original);
+        for bad in [2, 4, 9, 10, 11, 12] {
+            column[386] = bad;
+            words = encode_presentation(&column);
+            let unchanged = words;
+            mark_surface(&mut words, 387);
+            assert_eq!(words, unchanged);
+        }
+        column[386] = 6;
+        column[112] = 0;
+        words = encode_presentation(&column);
+        let unchanged = words;
+        mark_surface(&mut words, 387);
+        assert_eq!(words, unchanged);
+        let mut compact = encode_presentation(&[1; 64]);
+        let unchanged = compact;
+        mark_surface(&mut compact[..SPANS], 64);
+        assert_eq!(compact, unchanged);
     }
     #[test]
     fn distant_pg2_granite_has_full_support_at_the_ridge_stencil() {

@@ -312,7 +312,7 @@ fn distant_tile_step(
 fn distant_surface(q:vec2<u32>)->vec2<u32> {
     var w=distant_word(q,0u);
     if p.distant_bounds.y>255.0 {
-        let slot=w.y>>24u;
+        let slot=(w.y>>24u)&3u;
         if slot!=0u {
             let top=distant_word(q,slot);
             if !canopy_cell(vec2<u32>((vec2<f32>(q)+0.5)*p.distant.z),(top.y>>4u)&15u) {w=top;}
@@ -330,13 +330,15 @@ fn distant_natural(m:u32)->bool {return m==1u || (m>=6u && m<=8u);}
 
 // Fit only the exposed natural interface. The solids must overlap below
 // both caps, so a nearby roof across a void cannot become a slope.
-fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32)->TerrainHit {
+fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32,authored:bool)->TerrainHit {
     let edge=p.distant.z;
+    var continuous=authored;
     let fallback=TerrainHit(-2.0,vec3(0.0),0u);
     var h:mat3x3<f32>;var low=0.0;var high=0.0;
     for(var i=0u;i<9u;i++) {
         if i==4u {h[1][1]=0.0;continue;}
         let w=distant_surface(q+vec2(i%3u,i/3u)-vec2(1u));
+        continuous=continuous && (w.y&0x80000000u)!=0u;
         let y=f32(w.x>>16u);
         let dh=(y-top)/edge;
         let base=f32(w.x&65535u);
@@ -354,14 +356,16 @@ fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f3
     // a continuous incline or a convex ridge with two descending flanks.
     let shelf_x=c_x>=1.5 && min(abs(h[1][0]),abs(h[1][2]))<0.125;
     let shelf_z=c_z>=1.5 && min(abs(h[0][1]),abs(h[2][1]))<0.125;
-    if shelf_x || shelf_z {return fallback;}
+    if !continuous && (shelf_x || shelf_z) {return fallback;}
     let c_d1=abs(h[0][0]+h[2][2]);
     let c_d2=abs(h[0][2]+h[2][0]);
     let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;
     let sheer_z=abs(h[0][1]-h[2][1])>3.5 && c_z>3.8;
     let sheer_d1=abs(h[0][0]-h[2][2])>3.5 && c_d1>3.8;
     let sheer_d2=abs(h[0][2]-h[2][0])>3.5 && c_d2>3.8;
-    if sheer_x || sheer_z || sheer_d1 || sheer_d2 {return fallback;}
+    // Only nine matching pristine samples may override the curvature veto.
+    // Material, overlap, maximum rise and traversal bounds still apply.
+    if !continuous && (sheer_x || sheer_z || sheer_d1 || sheer_d2) {return fallback;}
     let off=org/edge-vec3(f32(q.x),top/edge,f32(q.y));
     let entry=patch_hit(off,rd,span/edge,h,low,high,material|16u);
     if entry.material==0u {return entry;}
@@ -460,16 +464,16 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
                && all(q>vec2(0)) && all(vec2<u32>(q)+vec2(1u)<cols)
                && stop>t && (ro.y+rd.y*t)>y_lo && y_hi-y_lo>=2.0*edge {
                 if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+distant_headroom(edge) {continue;}
-                var exposed=k==(word.y>>24u);
+                var exposed=k==((word.y>>24u)&3u);
                 if !exposed && p.distant_bounds.y>255.0 && k==0u {
-                    let upper=distant_word(vec2<u32>(q),word.y>>24u);
+                    let upper=distant_word(vec2<u32>(q),(word.y>>24u)&3u);
                     exposed=canopy_cell(vec2<u32>(lo+edge*0.5),(upper.y>>4u)&15u);
                 }
                 if p.distant_bounds.y<=255.0 {
                     exposed=k==3u || distant_word(vec2<u32>(q),k+1u).x==0u;
                 }
                 if exposed {
-                    let c=distant_cap(vec2<u32>(q),y_lo,y_hi,ro+rd*t,rd,stop-t,cap);
+                    let c=distant_cap(vec2<u32>(q),y_lo,y_hi,ro+rd*t,rd,stop-t,cap,(word.y&0x80000000u)!=0u);
                     if c.t> -1.5 {
                         if c.material!=0u && !local_contains(ro+rd*(t+c.t)) {best=TerrainHit(t+c.t,c.normal,c.material);}
                         continue;

@@ -61,6 +61,11 @@ impl Serialize for ReliefPatch {
 }
 
 impl ReliefPatch {
+    /// First and last nodes in world space, both inclusive.
+    pub fn node_bounds(&self) -> [[i32; 2]; 2] {
+        [self.origin, self.last]
+    }
+
     /// Samples are row-major along X. The outer ring must taper to zero.
     pub fn new(
         origin: [i32; 2],

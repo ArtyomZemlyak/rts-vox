@@ -27,6 +27,8 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     if all(id.xy==vec2(0u)) {
         let ridge=trace_distant(vec3(6.0,510.0,6.0),rd,60.0);
         probes[20000u]=vec4(ridge.normal.yz,ridge.t,f32(ridge.material));
+        let bed=trace_distant(vec3(22.0,510.0,6.0),rd,60.0);
+        probes[20034u]=vec4(bed.normal.x,bed.normal.y,bed.t,f32(bed.material));
         let leaf=trace_terrain(vec3(2.5,27.0,2.5),rd,30.0,false);
         let pane=trace_terrain(vec3(18.5,27.0,2.5),rd,30.0,false);
         probes[20001u]=vec4(f32(leaf.material&15u), f32(pane.material&15u),
@@ -173,7 +175,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         (window.words() + 8 * 16 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let bytes = 320000 + 32 + 32 * 16;
+    let bytes = 320000 + 32 + 33 * 16;
     let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
     let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
@@ -223,6 +225,23 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             let offset = (i % 3 + 8 * (i / 3)) * distant::MAX_COLUMN_WORDS;
             ridge[offset..offset + distant::MAX_COLUMN_WORDS]
                 .copy_from_slice(&distant::encode_presentation(&column));
+        }
+        // A 1.2 m step beside a shelf. Every node has to agree with the
+        // authored surface. Even removing the tag from one corner after
+        // a cut must revoke the exception on the very next query.
+        for z in 0..3 {
+            for x in 4..7 {
+                let top = if x == 6 { 496 } else { 484 };
+                let mut column = [0; 1024];
+                column[..top].fill(1);
+                column[top - 1] = 6;
+                let mut record = distant::encode_presentation(&column);
+                if !cut || (x, z) != (4, 0) {
+                    distant::mark_surface(&mut record, top as u32);
+                }
+                let offset = (x + 8*z) * distant::MAX_COLUMN_WORDS;
+                ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
+            }
         }
         for z in 8..14 {
             let mut column = [0; 1024];
@@ -302,7 +321,17 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         let mut max_dt = 0f64;
         let (local, far) = data.split_at(320000);
         let (hit,rest) = bytemuck::cast_slice::<u8, f32>(far).split_at(4);
-        let (visibility,edge) = rest.split_at(4);
+        let (visibility,more) = rest.split_at(4);
+        let (edge,bed) = more.split_at(32 * 4);
+        if cut {
+            assert_eq!(bed, &[0., 1., 26., 6.]);
+        } else {
+            // Centre weights in X are 1/8, 3/4, 1/8. Rise 12 dm.
+            assert_eq!(bed[3], 22., "{bed:?}");
+            assert!((bed[2] - 24.5).abs() < 0.02, "{bed:?}");
+            assert!((bed[0] + 1.5 * bed[1]).abs() < 0.01, "{bed:?}");
+        }
+        println!("Vulkan continuous bed cut={cut} {bed:?}");
         for (i, ray) in edge.chunks_exact(4).enumerate() {
             let y = 27.125 + i as f32 * 0.25;
             let t = (y + 56.) * 0.5 - 39.5;

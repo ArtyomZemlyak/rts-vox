@@ -162,6 +162,44 @@ fn build(source: OverviewSource, size: [u32; 3], cancel: &AtomicBool) -> Vec<u32
     build_parallel(&source, size, bounded_workers(), cancel)
 }
 
+// A pristine height patch provides stronger evidence of continuity than
+// the diagonal slope of nine distant cells. Tag its matching surface only.
+// Updates come from dirty_column without this tag, including crater cuts.
+fn mark_relief(
+    words: &mut [u32],
+    size: [u32; 3],
+    field: &modding::range::RangeHeightfield,
+    cancel: &AtomicBool,
+) {
+    if words.is_empty() || size[1] <= 255 || !field.interpolated {
+        return;
+    }
+    let [nx, nz, step] = distant::grid(size);
+    let stride = distant::column_words(size[1]);
+    for patch in &field.relief {
+        let [lo, hi] = patch.node_bounds();
+        let indices = |a: usize, n: u32| {
+            (lo[a] as u32 / step).min(n)..(hi[a] as u32 / step + 1).min(n)
+        };
+        for j in indices(1, nz) {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let z = (j * step + step / 2).min(size[2] - 1) as i32;
+            for i in indices(0, nx) {
+                let x = (i * step + step / 2).min(size[0] - 1) as i32;
+                if x < lo[0] || z < lo[1] || x > hi[0] || z > hi[1] {
+                    continue;
+                }
+                let index = (j * nx + i) as usize * stride;
+                if let Some(y) = field.height(x, z) {
+                    distant::mark_surface(&mut words[index..index + stride], y as u32);
+                }
+            }
+        }
+    }
+}
+
 pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInput>) {
     let size = scene.sim.size();
     let key = (size, scene.generation);
@@ -194,6 +232,10 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
             columns: Columns::capture(&scene.sim.world),
             palette: super::SurfacePalette::capture(&scene.sim),
         };
+        let relief = scene.sim.layout.as_ref()
+            .and_then(|map| map.heightfield.as_ref())
+            .filter(|field| !field.relief.is_empty() && size[1] > 255)
+            .cloned();
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
@@ -201,7 +243,10 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
             .name("distant-terrain".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
-                let words = build(source, size, &worker_cancel);
+                let mut words = build(source, size, &worker_cancel);
+                if let Some(field) = relief {
+                    mark_relief(&mut words, size, &field, &worker_cancel);
+                }
                 if !worker_cancel.load(Ordering::Relaxed) {
                     println!(
                         "DISTANT built {} columns in {:.2}s",
@@ -334,6 +379,40 @@ mod tests {
         }
         0
     }
+    #[test]
+    fn relief_tag_is_clipped_to_the_patch_and_requires_the_published_elevation() {
+        use modding::range::{RangeHeightfield, ReliefPatch};
+        let size = [32, 1024, 32];
+        let field = RangeHeightfield {
+            origin: [0; 2],
+            cell: 16,
+            size: [2; 2],
+            heights: vec![421; 4],
+            materials: vec![6; 4],
+            interpolated: true,
+            relief: vec![ReliefPatch::new([2; 2], [3; 2], 4, vec![0,0,0,0,3,0,0,0,0]).unwrap()],
+        };
+        let stride = distant::MAX_COLUMN_WORDS;
+        let mut column = vec![0; 1024];
+        column[..421].fill(1);
+        let mut words = distant::encode_presentation(&column).repeat(8 * 8);
+        let original = words.clone();
+        let cancel = AtomicBool::new(true);
+        mark_relief(&mut words, size, &field, &cancel);
+        assert_eq!(words, original);
+        cancel.store(false, Ordering::Relaxed);
+        mark_relief(&mut words, size, &field, &cancel);
+        for (i, w) in words.chunks_exact(stride).enumerate() {
+            let in_patch = (i % 8) < 3 && i / 8 < 3;
+            assert_eq!(w[1] & distant::AUTHORED_SURFACE != 0, in_patch && i != 9);
+        }
+        let k = 9 * stride;
+        column[421..424].fill(6);
+        words[k..k + stride].copy_from_slice(&distant::encode_presentation(&column));
+        mark_relief(&mut words, size, &field, &cancel);
+        assert_ne!(words[k + 1] & distant::AUTHORED_SURFACE, 0);
+    }
+
     #[test]
     fn distant_columns_read_authored_materials_and_actual_destruction() {
         use voxel::world::{Edit, Generator, World};
