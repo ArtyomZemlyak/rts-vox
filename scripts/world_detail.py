@@ -23,9 +23,9 @@ HEADER = struct.Struct("<8sQ4I")
 MAX_COLUMNS = 2_000_000
 
 
-def validate(box):
+def validate(box, *, limit=MAX_COLUMNS):
     x, z, width, depth = box
-    if (min(x, z) < 0 or min(width, depth) < 1 or width*depth > MAX_COLUMNS
+    if (min(x, z) < 0 or min(width, depth) < 1 or width*depth > limit
             or max(x+width, z+depth) > 0xffff_ffff):
         raise ValueError(f"Invalid native terrain window {box}")
 
@@ -36,10 +36,11 @@ def decode(raw, box):
     if len(raw) != HEADER.size + width*depth*8:
         raise ValueError("Unexpected terrain window length")
     sig, key, *bounds = HEADER.unpack_from(raw)
-    if sig != b"RTSWIND1" or tuple(bounds) != tuple(box):
+    if sig != b"RTSWIND2" or tuple(bounds) != tuple(box):
         raise ValueError("Wrong terrain window or format")
     data = np.frombuffer(raw, dtype="<u2", offset=HEADER.size).reshape(depth, width, 4)
-    if np.any(data[..., 3] > 3):
+    flags = data[..., 3]
+    if np.any(flags > 7) or np.any((flags & 5) == 4):
         raise ValueError("Unknown terrain window flags")
     return f"{key:016x}", data
 
@@ -55,8 +56,31 @@ def sample(scene, box, exe):
     return dict(terrain_key=key, window_sha256=sha256(raw).hexdigest()), data
 
 
-def quantify(before, after, box, pins=()):
-    validate(box)
+def sample_region(scene, box, exe):
+    """Keep the per-process limit. Join strips before checking edges or pins."""
+    validate(box, limit=2*MAX_COLUMNS)
+    x,z,w,d = box
+    if w*d<=MAX_COLUMNS:
+        return sample(scene,box,exe)
+    if w>MAX_COLUMNS:
+        raise ValueError("A single row exceeds the native column budget")
+    rows = MAX_COLUMNS//w
+    parts = []
+    output = np.empty((d,w,4), "<u2")
+    for offset in range(0,d,rows):
+        size = min(rows,d-offset)
+        patch = (x,z+offset,w,size)
+        info, data = sample(scene,patch,exe)
+        if parts and info["terrain_key"]!=parts[0]["terrain_key"]:
+            raise ValueError("Terrain key changed between strips")
+        output[offset:offset+size] = data
+        parts.append(dict(box=list(patch),**info))
+    return dict(terrain_key=parts[0]["terrain_key"], strips=parts,
+                columns_sha256=sha256(memoryview(output).cast("B")).hexdigest()), output
+
+
+def quantify(before, after, box, pins=(), root_pins=()):
+    validate(box, limit=2*MAX_COLUMNS)
     x, z, w, d = box
     shape = d, w, 4
     if before.shape != shape or after.shape != shape:
@@ -81,15 +105,24 @@ def quantify(before, after, box, pins=()):
         return round(float(distance_transform_edt(~mask)[changed].min()), 4)
 
     pin_list = []
-    for u, v, radius in pins:
-        if radius < 0 or min(u-radius-x, v-radius-z, x+w-1-u-radius, z+d-1-v-radius) < 0:
-            raise ValueError("Protected disc must fit inside the terrain window")
-        pin_list.append(dict(x=u, z=v, radius=radius,
-                             changed=count(np.hypot(xs-u, zs-v) <= radius)))
+    roots = (flags & 4) != 0
+    physical = terrain | (before[..., 2] != after[..., 2]) | ((flags & 6) != 0)
+    for mode, group in (("cell", pins), ("root", root_pins)):
+        for u, v, radius in group:
+            if radius < 0 or min(u-radius-x, v-radius-z, x+w-1-u-radius, z+d-1-v-radius) < 0:
+                raise ValueError("Protected disc must fit inside the terrain window")
+            inside = np.hypot(xs-u, zs-v) <= radius
+            indices = rows[inside], cols[inside]
+            pin_list.append(dict(x=u, z=v, radius=radius, mode=mode,
+                                 tree_cells=count(flags[indices] & 1), roots=count(roots[indices]),
+                                 terrain=count(terrain[indices]),
+                                 changed=count(physical[indices] if mode == "root" else inside)))
     guard = dict(road=count(changed & roads), water=count(changed & wet),
                  rim=count(changed & rim), pins=sum(p["changed"] for p in pin_list))
     return dict(columns=w*d, changed=count(changed), height=count(delta),
                 top_material=count(material), tree_cell=count(flags & 1),
+                roots_added=count(roots & ((after[..., 3] & 4) != 0)),
+                roots_removed=count(roots & ((before[..., 3] & 4) != 0)),
                 road_flag=count(flags & 2), water_level=count(before[..., 2] != after[..., 2]),
                 terrain=count(terrain), minimum_dm=int(delta.min()), maximum_dm=int(delta.max()),
                 added_voxels=int(delta[delta > 0].sum(dtype=np.int64)),
@@ -100,19 +133,20 @@ def quantify(before, after, box, pins=()):
                 protected=pin_list, violations=guard)
 
 
-def review(first, second, box, *, pins=(), sampler=None):
+def review(first, second, box, *, pins=(), root_pins=(), sampler=None):
     exe = ws.sampler(sampler)
     paths = [Path(p).resolve(strict=True) for p in (first, second, exe)]
     def inputs():
         return dict(zip(("before", "after", "sampler"),
                         (sha256(p.read_bytes()).hexdigest() for p in paths)))
     hashes = inputs()
-    a, left = sample(paths[0], box, exe)
-    b, right = sample(paths[1], box, exe)
+    a, left = sample_region(paths[0], box, exe)
+    b, right = sample_region(paths[1], box, exe)
     if hashes != inputs():
         raise ValueError("Inputs changed during native terrain sampling")
-    return dict(schema="terrain-window/1", box=list(box), inputs=hashes, before=a, after=b,
-                changes=quantify(left, right, box, pins))
+    schema = "terrain-window/3" if "strips" in a else "terrain-window/2"
+    return dict(schema=schema, box=list(box), inputs=hashes, before=a, after=b,
+                changes=quantify(left, right, box, pins, root_pins))
 
 
 def main():
@@ -120,15 +154,20 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--window", nargs=4, type=int, required=True,
-                        metavar=("X", "Z", "WIDTH", "DEPTH"))
+                        metavar=("X", "Z", "WIDTH", "DEPTH"),
+                        help="Up to 4M columns. The native sampler reads at most 2M at once.")
     parser.add_argument("--protect", type=int, nargs=3, action="append", default=[],
-                        metavar=("X", "Z", "RADIUS"))
+                        metavar=("X", "Z", "RADIUS"), help="Guard all channels including tree tiles")
+    parser.add_argument("--protect-root", type=int, nargs=3, action="append", default=[],
+                        metavar=("X", "Z", "RADIUS"),
+                        help="Guard ground, material, water, road and exact root columns in this disc")
     parser.add_argument("--sampler", type=Path)
     parser.add_argument("--out", type=Path, help="New JSON report")
     parser.add_argument("--allow", choices=["road", "water", "rim"], action="append", default=[],
                         help="Allow deliberate edits to this class and still report them")
     args = parser.parse_args()
-    report = review(args.before, args.after, args.window, pins=args.protect, sampler=args.sampler)
+    report = review(args.before, args.after, args.window, pins=args.protect,
+                    root_pins=args.protect_root, sampler=args.sampler)
     report["allowed"] = sorted(set(args.allow))
     failures = [k for k, n in report["changes"]["violations"].items() if n and k not in args.allow]
     report["passed"] = not failures

@@ -25,6 +25,8 @@ struct PolygonModels(bool);
 mod world_bindings;
 #[path = "blast/range_landscape.rs"]
 mod range_landscape;
+#[path = "blast/range_fringes.rs"]
+mod range_fringes;
 #[path = "blast/range_woods.rs"]
 mod range_woods;
 #[path = "blast/range_scrub.rs"]
@@ -700,6 +702,7 @@ fn main() {
     let mut stock_tuning = false;
     let mut layout_file = None;
     let mut survey_file = None;
+    let mut material_folder = None;
     let mut studio_dir = None;
     let mut world_kit = None;
     let mut load_file: Option<String> = None;
@@ -1025,6 +1028,14 @@ fn main() {
                     std::process::exit(2);
                 };
                 studio_dir = Some(std::path::PathBuf::from(dir));
+            }
+            "--ground-materials" => {
+                i += 1;
+                let Some(dir) = args.get(i).filter(|s| !s.starts_with("--")) else {
+                    eprintln!("--ground-materials requires a candidate directory");
+                    std::process::exit(2);
+                };
+                material_folder = Some(std::path::PathBuf::from(dir));
             }
             "--ground-survey" => {
                 i += 1;
@@ -1363,6 +1374,14 @@ fn main() {
     if hud.mission.is_none() || args.iter().any(|arg| arg == "--zoom") {
         workshop.zoom = camera_zoom;
     }
+    let material_preview = material_folder
+        .as_deref()
+        .map(render::gas::terrain_pbr::MaterialPreview::load)
+        .transpose()
+        .unwrap_or_else(|message| {
+            eprintln!("Cannot load --ground-materials: {message}");
+            std::process::exit(2)
+        });
     let survey_override = world_quality::SurveyOverride::load(
         survey_file.as_deref(), workshop.layout.as_ref(),
     ).unwrap_or_else(|message| {
@@ -1667,6 +1686,10 @@ fn main() {
         app.add_plugins(default_plugins.disable::<bevy::audio::AudioPlugin>());
     } else {
         app.add_plugins(default_plugins);
+    }
+    if let Some(preview) = material_preview {
+        app.sub_app_mut(bevy::render::RenderApp)
+            .insert_resource(preview);
     }
     if profile_render {
         app.add_plugins(render::timeline::TimelinePlugin {

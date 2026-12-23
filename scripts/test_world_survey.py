@@ -30,11 +30,39 @@ class GroundFields(unittest.TestCase):
         layers = ws.compile_layers(t)
         self.assertEqual(layers[0, -1, -1, 2:].tolist(), [9, 3])
         payload = ws.encode(t, layers)
-        self.assertEqual(len(payload), 80 + 32*19*37)
+        self.assertEqual(len(payload), 80 + 48*19*37)
         header = ws.HEADER.unpack_from(payload)
-        self.assertEqual(header[:8], (b"RTSVGS03", 592, 304, 16, 8, 0, 0, 0xabcd))
+        self.assertEqual(header[:8], (b"RTSVGS04", 592, 304, 16, 12, 0, 0, 0xabcd))
         self.assertEqual(header[8], ws.checksum(payload[:40], payload[48:]))
         self.assertEqual(payload, ws.encode(t, ws.compile_layers(t)))
+
+    def test_coarse_surroundings_are_visual_only_and_store_absolute_heights(self):
+        t = sample_map()
+        before = ws.compile_layers(t)
+        self.assertFalse(before[11].any())
+        z,x = np.indices(t.height.shape)
+        outside = (x*8+z*2+259).astype("f")
+        def fn(*args):
+            return dict(ws.ecological_fields(*args),hinterland=outside)
+        after = ws.compile_layers(t, recipe=fn)
+        np.testing.assert_array_equal(before[:11],after[:11])
+        packed = ws.unorm_bytes(ws.outer_relief(outside, t.height.shape))
+        np.testing.assert_array_equal(after[11], packed)
+        h = after[11,...,0].astype(int)+256*after[11,...,1]
+        np.testing.assert_array_equal(h,outside)
+        norm = after[11,...,2:].astype(float)/127.5-1.
+        self.assertAlmostEqual(norm[4,5,0],-.1,delta=.005)
+        self.assertAlmostEqual(norm[4,5,1],-.025,delta=.005)
+        for bad in (outside[:1],-outside,outside*1000,np.full(outside.shape,np.nan)):
+            with self.assertRaises(ValueError):
+                ws.outer_relief(bad,t.height.shape)
+
+    def test_normals_just_off_the_half_step_match_stacked_bakes(self):
+        # Three values from the actual outer terrain, plus both endpoints.
+        n = np.asarray([0., 110.5/255., 235.5/255., 223.5/255., 1.], "f")
+        packed = ws.unorm_bytes(n)
+        self.assertEqual(packed.tolist(), [0,111,235,223,255])
+        np.testing.assert_array_equal(ws.unorm_bytes(n.astype("d")), packed)
 
     def test_no_phantom_water_or_training_apron(self):
         layers = ws.compile_layers(sample_map())

@@ -7,10 +7,12 @@ use modding::{
 };
 use std::borrow::Cow;
 
-pub const LAYERS: u32 = 8;
+// Surface masks 0..7, diffuse transfer 8..10, outlying terrain 11.
+pub const LAYERS: u32 = 12;
 pub const HEADER: usize = 80;
 pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * LAYERS as usize * 4;
-const MAGIC: &[u8; 8] = b"RTSVGS03";
+const MAGIC: &[u8; 8] = b"RTSVGS04";
+const TRACK_MAGIC: &[u8; 8] = b"RTSVGS03";
 const OPTICS_MAGIC: &[u8; 8] = b"RTSVGS02";
 const LEGACY_MAGIC: &[u8; 8] = b"RTSVGS01";
 
@@ -20,6 +22,9 @@ pub struct GroundSurvey {
     layers: u32,
     pub key: u64,
     pub size: [u32; 2],
+    /// Bounds of the optional visual extension including the inner join.
+    /// A blank last plane keeps maps without an extension on the usual sky.
+    pub exterior: Option<[u16; 2]>,
     /// Elevation and azimuth in radians. Attenuation is valid only for
     /// the actual sun direction for which each channel was baked.
     pub suns: [[f32; 2]; 2],
@@ -34,6 +39,7 @@ impl GroundSurvey {
         }
         let layers = match &bytes[..8] {
             v if v == MAGIC => LAYERS,
+            v if v == TRACK_MAGIC => 8,
             v if v == OPTICS_MAGIC => 7,
             v if v == LEGACY_MAGIC => 6,
             _ => return Err("unsupported ground survey version".into()),
@@ -78,7 +84,28 @@ impl GroundSurvey {
         {
             return Err("invalid ground survey apron".into());
         }
+        let exterior = if layers >= 12 {
+            let plane = (nx * nz * 4) as usize;
+            let values = &bytes[HEADER + 11 * plane..HEADER + 12 * plane];
+            let mut limits = [u16::MAX, 0];
+            for c in values.chunks_exact(4) {
+                let h = u16::from_le_bytes([c[0], c[1]]);
+                limits = [limits[0].min(h), limits[1].max(h)];
+            }
+            if limits[1] > 0 {
+                for c in bytes[HEADER..HEADER + plane].chunks_exact(4) {
+                    let h = u16::from_le_bytes([c[2], c[3]]);
+                    limits = [limits[0].min(h), limits[1].max(h)];
+                }
+                Some(limits)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Self {
+            exterior,
             apron,
             layers,
             bytes,
@@ -139,6 +166,99 @@ impl GroundSurvey {
         (row(z0) * (1. - dz) + row(z1) * dz) / 255.
     }
 
+    /// Position and slopes on a triangle emitted by exterior_vertex. Sampling
+    /// the coarse field directly would place a tree above an interpolated
+    /// saddle. Match the diagonal and the varying spacing of the actual strip.
+    /// This visual query deliberately returns None within the playable area.
+    pub fn exterior_surface(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
+        self.exterior?;
+        let [w, d] = self.size.map(|v| v as f32);
+        let [nx, nz] = self.grid();
+        let uv = [x / w, z / d];
+        let outside = uv.map(|v| (-v).max(v - 1.));
+        let axis = usize::from(outside[1] > outside[0]);
+        let run = outside[axis];
+        if !x.is_finite() || !z.is_finite() || !(0.0..2.0).contains(&run) || run == 0. {
+            return None;
+        }
+        let sign = if uv[axis] > 1. { 1. } else { -1. };
+        let n = nx.max(nz) as f32;
+        let row = run * n;
+        let r0 = if row < 10. {
+            row.floor()
+        } else {
+            10. + ((row - 10.) / 5.).floor() * 5.
+        };
+        let r1 = (r0 + if r0 < 10. { 1. } else { 5. }).min(2. * n);
+        if r0 >= r1 {
+            return None;
+        }
+        let (a, b) = (r0 / n, r1 / n);
+        let t = (row - r0) / (r1 - r0);
+        let along = uv[1 - axis];
+        let column = (((along + run) * n / (1. + 2. * run)).floor()).clamp(0., n - 1.);
+        let left = |r| column / n * (1. + 2. * r) - r;
+        let (p0, p1) = (left(a), left(b));
+        let (width0, width1) = ((1. + 2. * a) / n, (1. + 2. * b) / n);
+        let height = |p: f32, r: f32| {
+            let outer = if sign < 0. { -r } else { 1. + r };
+            let [u, v] = if axis == 0 { [outer, p] } else { [p, outer] };
+            let h = self.sample_height(u * 0.2 + 0.4, v * 0.2 + 0.4, 11, 0);
+            let f = (r * n * 0.1).min(1.);
+            if f >= 1. {
+                return h;
+            }
+            let edge = self.sample_height(u, v, 0, 2);
+            edge + (h - edge) * (f * f * (3. - 2. * f))
+        };
+        let local = along - (p0 + (p1 - p0) * t);
+        let h1 = height(p1, b);
+        let h2 = height(p0 + width0, a);
+        let (y, dx, dv) = if local <= (1. - t) * width0 {
+            let h0 = height(p0, a);
+            let grad = (h2 - h0) / width0;
+            (
+                h0 + t * (h1 - h0) + local * grad,
+                grad,
+                h1 - h0 - grad * (p1 - p0),
+            )
+        } else {
+            let h3 = height(p1 + width1, b);
+            let grad = (h3 - h1) / width1;
+            let right = width0 + t * (width1 - width0);
+            (
+                h2 + t * (h3 - h2) + (local - right) * grad,
+                grad,
+                h3 - h2 - grad * (p1 + width1 - p0 - width0),
+            )
+        };
+        let dy = sign * dv / (b - a);
+        let slopes = if axis == 0 {
+            [dy / w, dx / d]
+        } else {
+            [dx / w, dy / d]
+        };
+        Some((y, slopes))
+    }
+
+    fn sample_height(&self, u: f32, v: f32, layer: u32, offset: usize) -> f32 {
+        let [nx, nz] = self.grid();
+        let span = |u: f32, n: u32| {
+            let p = (u * n as f32 - 0.5).clamp(0., n as f32 - 1.);
+            let low = p as u32;
+            (low, (low + 1).min(n - 1), p - low as f32)
+        };
+        let (x0, x1, tx) = span(u, nx);
+        let (z0, z1, tz) = span(v, nz);
+        let pixels = self.pixels();
+        let height = |x, z| {
+            let i = 4 * ((layer * nz + z) * nx + x) as usize + offset;
+            f32::from(u16::from_le_bytes([pixels[i], pixels[i + 1]]))
+        };
+        let row = |z| height(x0, z) * (1. - tx) + height(x1, z) * tx;
+        row(z0) * (1. - tz) + row(z1) * tz
+    }
+
     pub fn cell(&self, x: i32, z: i32, layer: u32) -> Option<[u8; 4]> {
         if x as u32 >= self.size[0] || z as u32 >= self.size[1] || layer >= self.layers {
             return None;
@@ -174,6 +294,72 @@ mod tests {
     }
 
     #[test]
+    fn blank_exterior_is_disabled_and_real_bounds_include_the_seam() {
+        let mut bytes = miniature();
+        let stride = 12 * 8 * 4;
+        bytes[HEADER + 2..HEADER + 4].copy_from_slice(&1900u16.to_le_bytes());
+        seal(&mut bytes);
+        assert_eq!(
+            GroundSurvey::decode(bytes.clone().into()).unwrap().exterior,
+            None
+        );
+        for layer in [0, 11] {
+            for i in 0..96 {
+                let at = HEADER + stride * layer + i * 4 + if layer == 0 { 2 } else { 0 };
+                let y = if layer == 0 && i == 48 {
+                    1900u16
+                } else if layer == 11 {
+                    500
+                } else {
+                    270
+                };
+                bytes[at..at + 2].copy_from_slice(&y.to_le_bytes());
+            }
+        }
+        seal(&mut bytes);
+        assert_eq!(
+            GroundSurvey::decode(bytes.into()).unwrap().exterior,
+            Some([270, 1900])
+        );
+    }
+
+    #[test]
+    fn rectangular_ring_samples_both_triangles_and_rejects_the_map() {
+        let mut bytes = miniature();
+        let stride = 12 * 8 * 4;
+        for i in 0..96 {
+            let at = HEADER + stride * 11 + i * 4;
+            let y = 3000 + 80 * (i % 12) + 160 * (i / 12);
+            bytes[at..at + 2].copy_from_slice(&(y as u16).to_le_bytes());
+        }
+        seal(&mut bytes);
+        let s = GroundSurvey::decode(bytes.into()).unwrap();
+        for [x, z] in [
+            [0., 0.],
+            [8., 44.],
+            [192., 128.],
+            [f32::NAN, -12.],
+            [1e30, -12.],
+        ] {
+            assert!(s.exterior_surface(x, z).is_none());
+        }
+        for [x, z] in [
+            [-195., 63.],
+            [-234., 81.],
+            [-213., -136.],
+            [407., 37.],
+            [30., -132.],
+            [65., -154.],
+            [52., 286.],
+            [61., 301.],
+        ] {
+            let (y, slope) = s.exterior_surface(x, z).unwrap();
+            assert!((y - (3776. + x + 2. * z)).abs() < 0.01, "{x},{z}: {y}");
+            assert!((slope[0] - 1.).abs() < 0.001 && (slope[1] - 2.).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn rectangular_fields_have_no_wrapped_texels() {
         let p = GroundSurvey::decode(miniature().into()).unwrap();
         assert_eq!(p.grid(), [12, 8]);
@@ -183,9 +369,26 @@ mod tests {
         assert_eq!(p.cell(-1, 0, 0), None);
         assert_eq!(p.cell(0, 128, 0), None);
         assert_eq!(p.cell(192, 127, 5), None);
-        assert_eq!(p.cell(191, 127, 8), None);
+        assert_eq!(p.cell(191, 127, 10), Some([0; 4]));
+        assert_eq!(p.cell(191, 127, 11), Some([0; 4]));
+        assert_eq!(p.cell(191, 127, LAYERS), None);
         assert_eq!(p.cell(0, 0, 6), Some([70, 42, 34, 128]));
         assert_eq!(p.cell(0, 0, 7), Some([11, 34, 157, 176]));
+    }
+
+    #[test]
+    fn track_pack_keeps_its_channels_without_fake_light() {
+        let mut b = miniature();
+        b[..8].copy_from_slice(TRACK_MAGIC);
+        seal(&mut b);
+        assert!(GroundSurvey::decode(b.clone().into()).is_err());
+        b[20..24].copy_from_slice(&8u32.to_le_bytes());
+        b.truncate(HEADER + 8 * 12 * 8 * 4);
+        seal(&mut b);
+        let old = GroundSurvey::decode(b.into()).unwrap();
+        assert_eq!(old.layers(), 8);
+        assert_eq!(old.cell(0, 0, 7), Some([11, 34, 157, 176]));
+        assert_eq!(old.cell(0, 0, 8), None);
     }
 
     #[test]

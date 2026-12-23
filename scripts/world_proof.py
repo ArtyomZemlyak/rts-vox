@@ -2,6 +2,7 @@
 
 Supply --base to frame the edited region automatically. Without it, compare a
 zone with the game's default ground to the same zone with the requested pack.
+Pass --views for established gallery viewpoints or repeat --camera for any map.
 """
 import argparse
 import json
@@ -15,42 +16,103 @@ from PIL import Image
 
 if __package__:
     from . import world_survey as ws
-    from .range_views import LOOKS, fingerprint, write_page
+    from .range_views import LOOKS, VIEWS, fingerprint, write_page
     from .world_capture import EXE, ROOT, capture_scene, png_size
     from .world_files import publish
 else:
     import world_survey as ws
-    from range_views import LOOKS, fingerprint, write_page
+    from range_views import LOOKS, VIEWS, fingerprint, write_page
     from world_capture import EXE, ROOT, capture_scene, png_size
     from world_files import publish
 
 TITLES = {"zone": "Игровая камера", "top": "Вид сверху", "slope": "Со склона", "reverse": "Обратная сторона"}
 
 
+def route_for(views=None, cameras=None):
+    """Use a stable prescribed route when comparing changes across an entire map."""
+    if views and cameras:
+        raise ValueError("Choose named views or manual cameras")
+    if views:
+        if len(set(views)) != len(views) or not all(v in VIEWS for v in views):
+            raise ValueError("Expected distinct named views")
+        return {key: VIEWS[key][1] for key in views}
+    if not cameras:
+        return None
+    route = {}
+    for i, text in enumerate(cameras):
+        pose = tuple(float(n) for n in text.split(","))
+        if (len(pose) != 8 or not all(math.isfinite(v) for v in pose)
+                or math.hypot(pose[0]-pose[3], pose[2]-pose[5]) <= .01
+                or pose[6] < 0 or not 20 <= pose[7] <= 90):
+            raise ValueError("Expected eye xyz, aim xyz, ortho span >= 0 and FOV 20..90, looking off vertical")
+        route[f"view-{i+1:02d}"] = pose
+    return route
+
+
 def changes(before, after, terrain):
     """Only compare packs for the same physical surface, projections and suns."""
+    if min(len(before),len(after)) < ws.HEADER.size:
+        raise ValueError("Truncated ground survey header")
     first = ws.HEADER.unpack_from(before)
     nz, nx = terrain.height.shape
-    if (first[:5] != (b"RTSVGS03", nx*ws.PITCH, nz*ws.PITCH, ws.PITCH, len(ws.LAYERS))
+    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12}.get(first[0])
+    if (not count or first[1:7] != (nx*ws.PITCH, nz*ws.PITCH, ws.PITCH, count, 0, 0)
             or first[7] != terrain.key or before[:40] != after[:40]
             or before[48:ws.HEADER.size] != after[48:ws.HEADER.size]):
         raise ValueError("The two surveys must use the same map, format, lights and apron")
 
     def layers(raw):
-        return np.frombuffer(raw, "u1", offset=ws.HEADER.size).reshape(len(ws.LAYERS), nz, nx, 4)
+        if len(raw) != ws.HEADER.size+count*nz*nx*4:
+            raise ValueError("Invalid byte counts for a ground survey")
+        return np.frombuffer(raw, "u1", offset=ws.HEADER.size).reshape(count, nz, nx, 4)
 
     delta = layers(before) != layers(after)
     counts = delta.sum(axis=(1, 2))
-    fields = {key: int(counts[i,j]) for i, names in enumerate(ws.LAYERS)
+    fields = {key: int(counts[i,j]) for i, names in enumerate(ws.LAYERS[:count])
               for j, key in enumerate(names) if counts[i,j]}
     if not fields:
         raise ValueError("The ground packs are identical")
-    changed = delta.any(axis=(0,3))
+    # Plane 11 occupies a different domain. Never aim at an unrelated patch
+    # of playable soil because a distant ridge shares its texel index.
+    changed = delta[:11].any(axis=(0,3))
+    exterior = int(delta[11].any(axis=-1).sum()) if count==12 else 0
     # Material properties also live in dry cells for future flooding. Prefer
     # the current free surface when the artist has changed only the medium.
     wet = changed & (terrain.water > 0)
     focus = wet if set(fields).issubset(ws.LAYERS[6]) and wet.any() else changed
-    return dict(cells=int(changed.sum()), focus=int(focus.sum()), fields=fields), focus
+    return dict(cells=int(changed.sum())+exterior, exterior_cells=exterior,
+                focus=int(focus.sum()), fields=fields), focus
+
+
+def exterior_cameras(terrain, before, after):
+    """Look outward from inside play on the affected sides of the map."""
+    nz,nx = terrain.height.shape
+    prefix = ws.HEADER.size+11*nz*nx*4
+    def layer(raw):
+        return np.frombuffer(raw,"u1",offset=prefix).reshape(nz,nx,4)
+    a,b = layer(before),layer(after)
+    z,x = np.where((a!=b).any(axis=-1))
+    u,v = (x+.5)*5/nx-2.,(z+.5)*5/nz-2.
+    side = np.argmax(np.stack([-u,u-1.,-v,v-1.]),axis=0)
+    size = np.array([nx,nz])*ws.PITCH
+    top = float(np.maximum(terrain.height,terrain.water).max())
+    heights = np.maximum(*(c[:,:,0].astype("f")+256.*c[:,:,1] for c in (a,b)))
+    routes = {}
+    for k,name in enumerate(("west","east","north","south")):
+        select = np.where(side==k)[0]
+        if not len(select):
+            continue
+        samples = np.stack([u[select],v[select]],axis=1)
+        at = np.argmin(np.sum((samples-np.median(samples,axis=0))**2,axis=1))
+        idx = select[at]
+        goal = samples[at]*size
+        eye = samples[at].clip(.14,.86)*size
+        if np.linalg.norm(goal-eye)<ws.PITCH:
+            eye[k//2] = size[k//2]*(.7 if k%2==0 else .3)
+        y = float(heights[z[idx],x[idx]])
+        routes["rim-"+name] = (round(eye[0],2),round(top+120.,2),round(eye[1],2),
+                               round(goal[0],2),y,round(goal[1],2),0,49)
+    return routes
 
 
 def cameras(terrain, focus):
@@ -94,22 +156,35 @@ def difference(a, b):
             "mean_rgb_delta": round(float(delta.mean()), 5)}
 
 
-def build(scene, exe, out, survey, base, look, zone, sampler=None):
+def build(scene, exe, out, survey, base, look, zone, sampler=None, *, route=None, labels=None,
+          materials=None):
+    if materials is not None and base:
+        raise ValueError("Compare either two surveys or one material candidate with a fixed survey")
     if base:
         terrain = ws.sample(scene, sampler)
         for pack in (base, survey):
             subprocess.run([ws.sampler(sampler), scene, "--check", pack], check=True)
-        edit, focus = changes(base.read_bytes(), survey.read_bytes(), terrain)
-        route = cameras(terrain, focus)
+        before, after = base.read_bytes(), survey.read_bytes()
+        edit, focus = changes(before, after, terrain)
+        if not route:
+            route = cameras(terrain, focus) if focus.any() else {}
+            if edit["exterior_cells"]:
+                route.update(exterior_cameras(terrain, before, after))
+        del before, after
     else:
-        edit, route = None, {"zone": None}
+        edit, route = None, route or {"zone": None}
     sources = {"scene": scene, "exe": exe, "survey": survey}
     if base:
         sources["base"] = base
+    if materials is not None:
+        sources["candidate"] = materials / "candidate.json"
+        subprocess.run([ws.sampler(sampler), scene, "--check", survey], check=True)
     hashes = {key: fingerprint(p) for key,p in sources.items()}
-    for side, pack in (("before", base), ("after", survey)):
+    reference = survey if materials is not None else base
+    for side, pack in (("before", reference), ("after", survey)):
         folder = out/side
-        capture_scene(scene, exe, folder, look, route, "1920,1080", zone=zone, survey=pack)
+        capture_scene(scene, exe, folder, look, route, "1920,1080", zone=zone, survey=pack,
+                      materials=materials if side == "after" else None)
         subprocess.run([sys.executable, "-B", str(ROOT/"scripts/image-preview.py"),
                         *(str(folder/f"{key}.png") for key in route), "--max-dimension", "1440"],
                        check=True, stdout=subprocess.DEVNULL)
@@ -125,14 +200,19 @@ def build(scene, exe, out, survey, base, look, zone, sampler=None):
         def photo(path):
             return dict(image=path.relative_to(out).as_posix(), size=png_size(path),
                         preview=path.with_suffix(".preview.jpg").relative_to(out).as_posix())
-        images.append(dict(id=key, title=TITLES[key], description=message,
+        title = VIEWS[key][0] if key in VIEWS else TITLES.get(key, f"Камера {len(images)+1}")
+        images.append(dict(id=key, title=title, description=message,
                            camera=pose, before=photo(first), **photo(second)))
     report = dict(scene=scene.name, inputs=hashes, zone=zone, look=look, edit=edit, shots=shots)
     publish(out/"proof.json", (json.dumps(report, indent=2, ensure_ascii=False)+"\n").encode())
     note = scene.name + (" · Ячеек с правкой " + str(edit["cells"]) + " · " +
                          ", ".join(edit["fields"]) if edit else " · Штатная поверхность и подключённые поля")
+    previous, current = labels or (("До правки", "После") if base else ("Игра", "С полями"))
+    if materials is not None:
+        note = scene.name + " · Подмена материала · " + hashes["candidate"][:12]
+        previous, current = labels or ("Штатный", "Вариант")
     write_page(out/"index.html", [dict(id="compare", title=LOOKS[look], images=images,
-                                       previous="До правки" if base else "Игра", current="С полями" if not base else "После",
+                                       previous=previous, current=current,
                                        brand="Проверка рельефа", note=note)])
 
 
@@ -140,13 +220,24 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scene", type=Path)
     parser.add_argument("--survey", required=True, type=Path)
-    parser.add_argument("--base", type=Path)
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--base", type=Path)
+    comparison.add_argument("--materials", type=Path, help="Compare candidate KTX2 arrays on a fixed survey")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--exe", type=Path, default=EXE)
     parser.add_argument("--zone", type=int, default=1)
     parser.add_argument("--look", choices=LOOKS, default="golden")
     parser.add_argument("--sampler", type=Path)
+    parser.add_argument("--labels", nargs=2, metavar=("BEFORE", "AFTER"))
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument("--views", nargs="+", choices=VIEWS, help="Reuse named Proving Ground cameras")
+    route.add_argument("--camera", action="append", help="Eye x,y,z and aim x,y,z in dm, ortho span, FOV")
     args = parser.parse_args()
+    try:
+        shots = route_for(args.views, args.camera)
+    except ValueError as exc:
+        parser.error(str(exc))
     build(args.scene.resolve(strict=True), args.exe.resolve(strict=True), args.out.resolve(),
           args.survey.resolve(strict=True), args.base.resolve(strict=True) if args.base else None,
-          args.look, args.zone, args.sampler)
+          args.look, args.zone, args.sampler, route=shots, labels=args.labels,
+          materials=args.materials.resolve(strict=True) if args.materials else None)

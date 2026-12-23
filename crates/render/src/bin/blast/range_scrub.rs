@@ -2,10 +2,10 @@
 //! margin. Clumps are anchored to simulation columns and grouped by tile.
 use super::range_landscape::{downhill, ground, hash, roll};
 use super::*;
+use render::gas::plant_cover::{PlantCover, TILE};
 use render::ground_survey::GroundSurvey;
 use std::collections::{BTreeMap, HashSet};
-
-const TILE: i32 = 320;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 struct Bush {
@@ -25,6 +25,10 @@ impl Bush {
     }
 
     fn emit(&self, geo: &mut grass::TileGeometry, fields: &GroundSurvey) {
+        self.emit_on(geo,plant_grade(fields,self.base[0],self.base[2]));
+    }
+
+    fn emit_on(&self,geo:&mut grass::TileGeometry,grade:Vec2) {
         let r = |i| roll(self.seed, i);
         let wet = self.moisture;
         let variant = if wet > 0.54 && r(36) < 0.78 {
@@ -52,7 +56,6 @@ impl Bush {
         } else {
             gold.lerp(olive, (0.53 * r(4) + 0.61 * wet).min(1.0))
         } * (0.74 + r(8) * 0.59);
-        let grade = plant_grade(fields, self.base[0], self.base[2]);
         let base = Vec3::from_array(self.base.map(|c| c as f32)) + Vec3::new(0.5, -1.02, 0.5);
         let rays = if narrow {
             3
@@ -114,10 +117,13 @@ impl Bush {
 /// oblique fans rather than a camera-facing quad keep the footprint readable
 /// from the RTS view. The crown tilts with the surface at its root.
 fn emit_bunch(geo: &mut grass::TileGeometry, site: &Bush, fields: &GroundSurvey) {
+    emit_bunch_at(geo,site,plant_grade(fields,site.base[0],site.base[2]));
+}
+
+fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
     let r = |i| roll(site.seed, i);
     let [x, y, z] = site.base;
     let base = Vec3::new(x as f32 + 0.5, y as f32 - 0.48, z as f32 + 0.5);
-    let grade = plant_grade(fields, x, z);
     let wet = site.moisture;
     let variant = if r(8) < 0.78 {
         3u32
@@ -255,6 +261,134 @@ fn site(sim: &BlastRange, x: i32, z: i32) -> Option<i32> {
     Some(y)
 }
 
+// A stream or pond supports thickets beyond the last wet column. Spread
+// this influence in both directions across a survey, losing it quickly on
+// a rise or at a quarry wall. This is a fixed-cost approximate distance
+// transform for planting only. It never writes the hydrology of the map.
+fn spread_margin(values: &mut [f32], heights: &[u16], width: usize) {
+    let n = values.len();
+    let loss = |i: usize, j: usize, distance: f32| {
+        0.034 * distance + 0.013 * f32::from(heights[i].abs_diff(heights[j]))
+    };
+    for reverse in [false, true] {
+        let index = |i| if reverse { n - 1 - i } else { i };
+        for cell in 0..n {
+            let at = index(cell);
+            let col = cell % width;
+            let mut best = values[at];
+            let mut visit = |neighbour, distance| {
+                let j = index(neighbour);
+                best = best.max(values[j] - loss(at, j, distance));
+            };
+            if col > 0 {
+                visit(cell - 1, 1.);
+            }
+            if cell >= width {
+                visit(cell - width, 1.);
+                if col > 0 {
+                    visit(cell - width - 1, std::f32::consts::SQRT_2);
+                }
+                if col + 1 < width {
+                    visit(cell - width + 1, std::f32::consts::SQRT_2);
+                }
+            }
+            values[at] = best;
+        }
+    }
+}
+
+fn margin(fields: &GroundSurvey) -> Vec<f32> {
+    let [nx, nz] = fields.grid().map(|n| n as usize);
+    let len = nx * nz;
+    let layer = |i: usize| fields.pixels()[4 * i * len..4 * (i + 1) * len].chunks_exact(4);
+    let heights: Vec<_> = layer(0).map(|p| u16::from_le_bytes([p[2], p[3]])).collect();
+    let mut reach: Vec<_> = layer(3)
+        .zip(layer(4))
+        .map(|(water, soil)| f32::from(water[2].max(water[3]).max(soil[2])) / 255.)
+        .collect();
+    spread_margin(&mut reach, &heights, nx);
+    reach
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Thicket {
+    x: i32,
+    z: i32,
+    seed: u32,
+    patch: f32,
+    moisture: f32,
+    bank: bool,
+}
+
+// A stable lottery per 1.6 m cell replaces overlapping rectangular plots.
+// Children of a colony can cross any number of render-tile boundaries.
+// Editing one gully must not perturb the random sequence in another.
+fn thickets(fields: &GroundSurvey, mut plant: impl FnMut(Thicket)) {
+    const PITCH: i32 = modding::ground_survey::PITCH as i32;
+    let [nx, _] = fields.grid().map(|n| n as usize);
+    let [w, d] = fields.size.map(|n| n as i32);
+    for (i, reach) in margin(fields).into_iter().enumerate() {
+        let u = (i % nx) as i32 * PITCH;
+        let v = (i / nx) as i32 * PITCH;
+        let colony = hash(((u as u32) << 16 | v as u32) ^ 0x564f_9cad);
+        let turf = fields.channel(u, v, 2, 0);
+        let litter = fields.channel(u, v, 4, 0);
+        let drainage = fields.channel(u, v, 1, 2);
+        let wind = fields.channel(u, v, 4, 3);
+        let wash = fields.channel(u, v, 3, 3);
+        let fringe = fields.channel(u, v, 4, 2);
+        let shore = fields.channel(u, v, 3, 2);
+        let fresh = (0.87 * shore + 0.66 * wash + fringe).min(1.);
+        let sheltered = ((wind - 0.45) * 2.).clamp(0., 1.);
+        let soil = 0.032
+            + 0.018 * turf
+            + 0.118 * litter * litter
+            + 0.053 * wind * drainage
+            + 0.105 * turf * sheltered;
+        let rich = 1.16 * reach + 0.95 * fresh + 0.42 * wash;
+        let berm = if disturbed_bank(u + PITCH / 2, v + PITCH / 2) {
+            1.12
+        } else {
+            0.
+        };
+        // Stochastic rounding, so fractional changes do not leave bands.
+        let trials = (soil + rich + berm + roll(colony, 6)) as u32;
+        for trial in 0..trials {
+            let seed = hash(colony ^ trial.wrapping_mul(0x24da_197f));
+            let x = u + (roll(seed, 1) * PITCH as f32) as i32;
+            let z = v + (roll(seed, 2) * PITCH as f32) as i32;
+            if x >= w
+                || z >= d
+                || fields.filtered(x, z, 1, 0) < 0.42
+                || fields.filtered(x, z, 5, 2) > 0.09
+            {
+                continue;
+            }
+            let moisture = fields.filtered(x, z, 2, 2);
+            let rock = fields.filtered(x, z, 2, 1);
+            let habitat = grass::habitat(x, z);
+            let lowland = (0.25 + moisture - 0.62 * rock).clamp(0., 1.);
+            let scree = fields.filtered(x, z, 4, 1);
+            let patch =
+                (0.58 * habitat.cover + 0.32 * habitat.clump + 0.54 * lowland + 0.31 * wind
+                    - 0.27
+                    - 0.39 * scree)
+                    .clamp(0., 1.);
+            let chance = 0.028 + 0.61 * patch * patch + 0.13 * shore + 0.06 * habitat.edge;
+            if roll(seed, 3) <= chance {
+                plant(Thicket {
+                    x,
+                    z,
+                    seed,
+                    patch,
+                    moisture,
+                    bank: disturbed_bank(x, z),
+                });
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Tile {
     plants: Vec<Bush>,
@@ -264,6 +398,7 @@ struct Tile {
 
 #[derive(Default)]
 pub(super) struct Understory {
+    fringe: range_fringes::Patches,
     generation: Option<u64>,
     last_tick: u32,
     last_removed: usize,
@@ -334,102 +469,66 @@ impl Understory {
                 }
             }
         }
-        // A sparse ground layer across the whole kilometre. Denser plots
-        // occupy sheltered gullies and bands along the two shorelines.
-        for (x0, z0, x1, z1, step) in [
-            (85, 85, 9915, 9915, 65),
-            (2580, 3630, 3980, 4870, 18),
-            (3120, 3000, 4530, 4130, 25),
-            (2700, 4740, 4290, 5680, 32),
-            (4390, 2910, 6830, 4910, 24),
-            (3180, 4100, 3710, 4540, 10),
-            (3170, 4080, 3750, 4550, 19),
-            (4810, 3650, 5110, 4010, 9),
-            (5260, 3730, 5870, 4270, 11),
-        ] {
-            for z0 in (z0..z1).step_by(step) {
-                for x0 in (x0..x1).step_by(step) {
-                    let seed = hash((x0 as u32) * 65536 + z0 as u32);
-                    let r = |i| roll(seed, i);
-                    let x = x0 + (r(1) * step as f32) as i32;
-                    let z = z0 + (r(2) * step as f32) as i32;
-                    let moisture = fields.channel(x, z, 2, 2);
-                    let rock = fields.channel(x, z, 2, 1);
-                    let verge = fields.filtered(x, z, 1, 0);
-                    let shore = fields.channel(x, z, 3, 2);
-                    let habitat = grass::habitat(x, z);
-                    let lowland = (0.25 + moisture - 0.62 * rock).clamp(0.0, 1.0);
-                    let leeward = fields.channel(x, z, 4, 3);
-                    let scree = fields.filtered(x, z, 4, 1);
-                    let bank = disturbed_bank(x, z);
-                    if step == 11 && !bank {
+        thickets(
+            fields,
+            |Thicket {
+                 x,
+                 z,
+                 seed,
+                 patch,
+                 moisture,
+                 bank,
+             }| {
+                let r = |i| roll(seed, i);
+                let extent = 6. + 27. * r(8);
+                let max = if bank {
+                    2.6 + 3.1 * r(6)
+                } else {
+                    3.6 + 8.6 * r(6).powi(2) + 1.4 * moisture + 2.8 * patch
+                };
+                let along = downhill(sim, x, z, 15)
+                    .try_normalize()
+                    .map(Vec2::perp)
+                    .unwrap_or_else(|| Vec2::from_angle(r(11) * std::f32::consts::TAU));
+                let count = 4 + seed % 5 + (6. * patch) as u32;
+                for i in 0..count {
+                    let angle = r(12 + i) * std::f32::consts::TAU;
+                    let radius = r(29 + i).powf(0.78) * extent;
+                    let radial = along * angle.cos() + along.perp() * angle.sin() * 0.54;
+                    let px = x + (radial.x * radius) as i32;
+                    let pz = z + (radial.y * radius) as i32;
+                    if bank && !disturbed_bank(px, pz) {
                         continue;
                     }
-                    // Broad contiguous patches on the sheltered side of
-                    // each watershed, with clean gaps between them. Heavy
-                    // scree buries seedlings. Fine alluvium retains water.
-                    let patch = (0.58 * habitat.cover
-                        + 0.32 * habitat.clump
-                        + 0.54 * lowland
-                        + 0.31 * leeward
-                        - 0.27
-                        - 0.39 * scree)
-                        .clamp(0., 1.);
-                    let chance =
-                        (0.028 + 0.61 * patch * patch + 0.13 * shore + 0.06 * habitat.edge)
-                            * if step <= 19 { 0.65 } else { 1.0 };
-                    if r(3) > chance || verge < 0.42 || (step <= 10 && moisture < 0.24) {
+                    let Some(y) = site(sim, px, pz) else {
                         continue;
-                    }
-                    let extent = 6. + 27. * r(8);
-                    let max = if bank {
-                        2.6 + 3.1 * r(6)
-                    } else {
-                        3.6 + 8.6 * r(6).powi(2) + 1.4 * moisture + 2.8 * patch
                     };
-                    let along = downhill(sim, x, z, 15)
-                        .try_normalize()
-                        .map(Vec2::perp)
-                        .unwrap_or_else(|| Vec2::from_angle(r(11) * std::f32::consts::TAU));
-                    let count = 4 + seed % 5 + (6. * patch) as u32;
-                    for i in 0..count {
-                        let angle = r(12 + i) * std::f32::consts::TAU;
-                        let radius = r(29 + i).powf(0.78) * extent;
-                        let radial = along * angle.cos() + along.perp() * angle.sin() * 0.54;
-                        let px = x + (radial.x * radius) as i32;
-                        let pz = z + (radial.y * radius) as i32;
-                        if bank && !disturbed_bank(px, pz) {
-                            continue;
-                        }
-                        let Some(y) = site(sim, px, pz) else {
-                            continue;
-                        };
-                        let distance = radius / extent;
-                        let scale = (0.44 + 0.76 * r(50 + i)) * (1.0 - 0.61 * distance);
-                        let bush = Bush {
-                            base: [px, y, pz],
-                            radius: (max * scale).max(2.4),
-                            moisture: fields.channel(px, pz, 2, 2),
-                            seed: hash(seed ^ i),
-                        };
-                        if bush.present(sim) {
-                            self.tiles
-                                .entry([px / TILE, pz / TILE])
-                                .or_default()
-                                .plants
-                                .push(bush);
-                        }
+                    let distance = radius / extent;
+                    let scale = (0.44 + 0.76 * r(50 + i)) * (1.0 - 0.61 * distance);
+                    let bush = Bush {
+                        base: [px, y, pz],
+                        radius: (max * scale).max(2.4),
+                        moisture: fields.channel(px, pz, 2, 2),
+                        seed: hash(seed ^ i),
+                    };
+                    if bush.present(sim) {
+                        self.tiles
+                            .entry([px / TILE, pz / TILE])
+                            .or_default()
+                            .plants
+                            .push(bush);
                     }
                 }
-            }
-        }
+            },
+        );
     }
 }
 
 pub(super) fn publish(
     mut commands: Commands,
     scene: Res<Scene>,
-    gas: Res<GasInput>,
+    mut gas: ResMut<GasInput>,
+    camera: Query<&Projection, With<GasCamera>>,
     mut state: Local<Understory>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -438,8 +537,10 @@ pub(super) fn publish(
     let state = &mut *state;
     let fields = gas
         .ground_survey
-        .as_deref()
-        .filter(|_| gas.params.world_quality.x > 0.5);
+        .as_ref()
+        .filter(|_| gas.params.world_quality.x > 0.5)
+        .cloned();
+    let fields = fields.as_deref();
     let active = fields.is_some();
     let generation = active.then_some(scene.generation);
     let reset = generation != state.generation || scene.sim.tick < state.last_tick;
@@ -451,8 +552,12 @@ pub(super) fn publish(
         }
         state.tiles.clear();
         state.generation = generation;
+        let authored = gas.params.world_quality.z > 1.5;
+        gas.plant_cover = fields
+            .filter(|_| authored)
+            .map(|s| Arc::new(PlantCover::new(s.size)));
         if let Some(fields) = fields {
-            state.seed(&scene.sim, fields, gas.params.world_quality.z > 1.5);
+            state.seed(&scene.sim, fields, authored);
         }
     }
     let damage = scene.sim.removed != state.last_removed;
@@ -462,15 +567,9 @@ pub(super) fn publish(
     state.last_tick = scene.sim.tick;
     state.last_removed = scene.sim.removed;
     let Some(fields) = fields else {
+        state.fringe.clear(&mut commands);
         return;
     };
-    if !reset && !damage && (current || edits.is_empty()) {
-        return;
-    }
-    let dirty: HashSet<_> = edits
-        .iter()
-        .map(|pos| [pos.x as i32 / TILE, pos.z as i32 / TILE])
-        .collect();
     let mat = state.material.get_or_insert_with(|| {
         let pixels: &[u8; 5_592_404] =
             include_bytes!("../../../../../data/asset-studio/world/range-scrub.rgba");
@@ -491,6 +590,41 @@ pub(super) fn publish(
             ..default()
         })
     });
+    state.fringe.sync(range_fringes::Layer::Brush,&gas,&camera,&mut commands,&mut meshes,mat,
+        |geo,site| {
+            let bush=Bush{base:site.base,seed:site.seed,radius:site.size,moisture:site.moisture};
+            if roll(site.seed,19)<0.14 && site.size>4.9 {
+                bush.emit_on(geo,site.grade);
+            } else {
+                emit_bunch_at(geo,&bush,site.grade);
+            }
+            // Small satellite tufts follow the cove instead of a uniform dot field.
+            for k in 0..1+(site.seed>>24)%3 {
+                let key=hash(site.seed^k.wrapping_add(407));
+                let arc=Vec2::from_angle(roll(key,27)*std::f32::consts::TAU);
+                let mut offset=arc*(3.75+roll(key,3)*10.);
+                offset-=site.grade*site.grade.dot(offset);
+                let x=site.base[0]+offset.x.round() as i32;
+                let z=site.base[2]+offset.y.round() as i32;
+                let Some((height,grade))=fields.exterior_surface(x as f32+0.5,z as f32+0.5) else {continue;};
+                let slope=Vec2::from_array(grade);
+                if slope.length_squared()>0.51 {continue;}
+                let child=Bush{
+                    base:[x,height.round() as i32,z],
+                    radius:site.size*(0.62+0.31*roll(key,19)),
+                    seed:key, moisture:site.moisture,
+                };
+                emit_bunch_at(geo,&child,slope);
+            }
+        });
+    if !reset && !damage && (current || edits.is_empty()) {
+        return;
+    }
+    let dirty: HashSet<_> = edits
+        .iter()
+        .map(|pos| [pos.x as i32 / TILE, pos.z as i32 / TILE])
+        .collect();
+    let mut changed = Vec::new();
     for (&coord, t) in &mut state.tiles {
         if !reset {
             if !dirty.contains(&coord) && !(damage && (missed || dirty.is_empty())) {
@@ -503,6 +637,7 @@ pub(super) fn publish(
                 continue;
             }
         }
+        changed.push(coord);
         let mut geo = grass::TileGeometry::default();
         for b in &t.plants {
             b.emit(&mut geo, fields);
@@ -525,11 +660,84 @@ pub(super) fn publish(
             );
         }
     }
+    if !changed.is_empty() {
+        if let Some(cover) = &mut gas.plant_cover {
+            Arc::make_mut(cover).repaint(&changed, |coord, bed| {
+                if let Some(t) = state.tiles.get(&coord) {
+                    for b in &t.plants {
+                        bed.root(b.base, b.radius, true);
+                    }
+                    for b in &t.bunches {
+                        bed.root(b.base, b.radius, false);
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wet_margin_stops_at_ridges_and_grid_edges() {
+        let w = 89;
+        let mut flat = vec![0.; w * 5];
+        let mut ground = vec![22; flat.len()];
+        // A bank in the left half, a second wet seed in the top-right.
+        flat[2 * w + 23] = 1.;
+        flat[w - 1] = 1.;
+        let mut barrier = flat.clone();
+        spread_margin(&mut flat, &ground, w);
+        assert!(flat[w] < 0.23, "opposite row must not leak");
+        assert_eq!(flat[2 * w + 54], 0.);
+        for dx in 0..21 {
+            assert_eq!(flat[2 * w + 23 - dx], flat[2 * w + 23 + dx]);
+        }
+        for row in ground.chunks_exact_mut(w) {
+            row[28] = 125;
+        }
+        spread_margin(&mut barrier, &ground, w);
+        assert!(flat[2 * w + 29] > 0.73);
+        assert_eq!(barrier[2 * w + 29], 0.);
+        assert_eq!(flat[2 * w + 19], barrier[2 * w + 19]);
+        assert!(barrier.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn thickets_have_local_seeds_and_do_not_occupy_the_apron() {
+        let map = world_quality::built_in();
+        let generate = || {
+            let mut list = Vec::new();
+            thickets(&map, |place| list.push(place));
+            list
+        };
+        let groups = generate();
+        assert_eq!(groups, generate());
+        let mut shore = 0;
+        let mut tiles = BTreeMap::new();
+        for p in &groups {
+            assert!(map.filtered(p.x, p.z, 1, 0) >= 0.42);
+            assert!(map.filtered(p.x, p.z, 5, 2) <= 0.09);
+            assert!(p.patch.is_finite() && p.moisture.is_finite());
+            if map.filtered(p.x, p.z, 3, 2) > 0.25 {
+                shore += 1;
+            }
+            *tiles.entry([p.x / TILE, p.z / TILE]).or_insert(0) += 1;
+        }
+        let max = *tiles.values().max().unwrap();
+        println!(
+            "{} colonies, {} close to water, {} tiles, peak {} candidate colonies per tile",
+            groups.len(),
+            shore,
+            tiles.len(),
+            max
+        );
+        assert!((2000..12000).contains(&groups.len()));
+        assert!(shore > 200);
+        assert!(max < 640);
+    }
+
     #[test]
     fn perennial_bunches_are_stable_bounded_and_clear_the_road() {
         let map = world_quality::built_in();

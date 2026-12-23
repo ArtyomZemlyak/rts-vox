@@ -90,6 +90,75 @@ def ease(a, b, x):
     return t*t*(3-2*t)
 
 
+def hinterland(ground):
+    """Continue the Zion relief outside the operational map.
+
+    One 8 m sample per texel over a 5 km square. Heights stay in absolute
+    decimetres and the inner kilometre is used only to join the edges.
+    """
+    import zlib
+    from scipy.ndimage import map_coordinates
+
+    raw = zlib.decompress(pg.MASSIF.read_bytes())
+    if len(raw) != N*N*3 or ground.shape != (N,N):
+        raise ValueError("Invalid terrain extent for the open horizon")
+    uplift = np.frombuffer(raw,'>u2',N*N).reshape(N,N).astype('f')
+    ledges = np.frombuffer(raw,'i1',N*N,2*N*N).reshape(N,N).astype('f')
+    def at(grid,x,z):
+        return map_coordinates(grid,(z,x),mode='reflect',order=1)
+    z,x = np.indices((N,N),dtype='f')
+    # Wedge the branches of the same drainage network into a series of
+    # staggered mesas. Use independent rotations for the different scales.
+    u,v = x-312.,z-312.
+    a,b = 307.+.81*u+.56*v, 292.-.56*u+.81*v
+    high = at(uplift,a,b)
+    spurs = at(ledges,a,b)
+    mid = at(uplift,198.-1.59*u+.93*v,318.-.93*u-1.59*v)
+    toes = at(uplift,512.+2.65*u-3.52*v,98.+3.52*u+2.65*v)
+    toe = at(ledges,512.+2.65*u-3.52*v,98.+3.52*u+2.65*v)
+    micro = at(ledges,106.-1.89*v+4.82*u,286.-1.89*u-4.82*v)
+    pitch = pg.CELL*5
+    i,j = 312.+5.*u,312.+5.*v
+    # Blend back to the real edge, including the flat deployment zones.
+    edge = map_coordinates(ground,(j,i),mode='nearest',order=1)-pg.GROUND
+    dx = np.maximum(0.,np.abs(u)*pitch-pg.SIDE/2)
+    dz = np.maximum(0.,np.abs(v)*pitch-pg.SIDE/2)
+    run = np.hypot(dx,dz)
+    land = run*(1.+.17*np.sin(u*.031+v*.025)+.13*np.cos(v*.033-u*.014))
+    wall = np.maximum(.25*edge, .63*toes+.35*mid+.48*toe+.85*micro)
+    wall *= (.54+.82*ease(1800.,4770.,land))
+    valley = .76+.19*np.sin(u*.084-v*.029)+.18*np.cos(u*.019+v*.059)
+    terrace = wall*(.42+.59*valley)
+    crest = .84*mid+.66*high+1.67*spurs+.90*micro+.53*toes
+    alpine = 3.64*high+.96*mid+2.13*spurs+1.26*toe
+    # The low break behind each base leaves a band of open plain before
+    # the first headland. The far silhouette rises into cooler high rock.
+    relief = edge + (terrace-edge)*ease(255.,1870.,land)
+    relief += (np.maximum(crest,relief)-relief)*ease(2280.,7300.,land)
+    relief += (np.maximum(alpine,relief)-relief)*ease(7800.,15500.,land)
+    # Secondary watersheds inset stair-stepped rock into the broad shoulders.
+    cut = at(uplift,316.+4.02*u-2.81*v,124.-2.81*u-4.02*v)
+    cap = at(ledges,316.+4.02*u-2.81*v,124.-2.81*u-4.02*v)
+    skirt = at(uplift,190.+7.11*u+1.77*v,291.-1.77*u+7.11*v)
+    scarp = .78*cut+1.54*cap+.31*skirt+.65*micro
+    # Retain low, broken shelves near the plain and a few clear valleys
+    # in the distance. The rock beds rise gradually with the local dome.
+    envelope = .26+.32*ease(2400.,7130.,land)
+    apron = ease(420.,2490.,land)
+    fingers = np.maximum(0.,skirt-115.)*.31+.42*micro
+    knolls = np.maximum(relief,scarp*envelope)
+    relief += (knolls-relief)*apron
+    relief += (np.minimum(80.,fingers)*.23+.46*cap+.25*toe)*ease(190.,1210.,run)
+    # Cohesive upper beds protrude over the eroded talus below. Dip and
+    # resistance come from the secondary watershed, avoiding level contours.
+    dip = 119.+.13*mid+22.*np.sin(.041*v+.032*u)
+    strength = ease(55.,228.,cut+.25*skirt+cap)
+    bedding = 70.*ease(-50.,43.,relief-dip)+53.*ease(-64.,85.,relief-dip-169.)
+    relief += apron*strength*bedding*(1.-.84*ease(3200.,6380.,land))
+    relief = np.maximum(0.,relief)
+    return pg.GROUND+np.minimum(relief,4250.)
+
+
 def art_fields(terrain, x, z, verge):
     height = terrain.height
     _, masks = pg.erosion_for(bytes.fromhex(pg.heightfield(apply_erosion=False)))
@@ -114,7 +183,8 @@ def art_fields(terrain, x, z, verge):
     # Feather between basins on land so overspill has no hard optical seam.
     mineral = (1.-ease(3875.,4460.,x))*ease(3690.,3990.,z)*(1.-ease(4680.,5120.,z))
     extinction = [a + (b-a)*mineral for a,b in zip((2.18,1.33,1.09),(6.9,5.1,3.6))]
-    return dict(extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
+    return dict(hinterland=hinterland(height),
+                extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
                 mineral=mineral, shore=np.maximum(shore, base["shore"]), wash=wash, wear=wear, deposit=deposit,
                 litter=forest_floor(x,z,verge), traffic=traffic, embankment=bank, apron=aisle,
                 oxidation=.31+.69*(1-ease(3950,4580,x)))
@@ -123,7 +193,8 @@ def art_fields(terrain, x, z, verge):
 def recipe():
     pg.kit.check_bindings(pg.MAP.read_bytes(), pg.BINDINGS.read_bytes())
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
-                inputs=(Path(__file__), Path(pg.__file__), pg.EROSION, pg.MASSIF, pg.BINDINGS))
+                inputs=(Path(__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
+                        pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 
 def bake(verify=False, report=None, exe=None):

@@ -13,6 +13,7 @@ figcaption{display:grid;gap:.45em}.scale{height:6px;border-radius:4px;background
 @media(min-width:781px){nav{max-height:calc(100vh - 136px);overflow-y:auto;padding-right:6px;scrollbar-color:#45666f #19262d}figure{position:sticky;align-self:start;top:8px}img{max-height:max(260px,calc(100vh - 264px))}}
 @media(max-width:780px){section{display:flex;flex-direction:column-reverse}nav{grid-template-columns:repeat(2,minmax(0,1fr))}button{padding:4px 8px}img{max-height:52vh}}
 #stage{position:relative;width:fit-content;max-width:100%;margin:12px auto;line-height:0;isolation:isolate}
+#playable{position:absolute;box-sizing:border-box;border:1px solid #fff9d6;box-shadow:0 0 0 1px #11222bd9,inset 0 0 0 1px #11222bd9;pointer-events:none}
 #stage img{margin:0}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair;image-rendering:pixelated}
 #brush{position:absolute;border-radius:50%;border:1px solid white;box-shadow:0 0 0 1px #1119;pointer-events:none;transform:translate(-50%,-50%)}
 #tools{margin:.5rem 0;background:#172329;padding:10px;border-radius:6px;border:1px solid #2b3c43}
@@ -42,19 +43,26 @@ button:disabled{opacity:.5;cursor:default}#tools p{font-size:13px;color:#a7c7c7}
 <label>Плавность <input id="falloff" type="range" min="0" max="100" value="55"><output id="soft"></output></label></div>
 <p id="message" aria-live="polite"></p>
 </div>
-<div id="stage"><img id="map" alt=""><canvas hidden id="paint" aria-label="Художественная маска"></canvas><div id="brush" hidden></div></div>
+<div id="stage"><img id="map" alt=""><canvas hidden id="paint" aria-label="Художественная маска"></canvas><div id="brush" hidden></div><div id="playable" hidden></div></div>
 <div class="row"><small id="coords">Наведите на карту для координат</small><small id="status"></small></div>
 <figcaption><div class="scale"></div><div class="row"><span id="min"></span><span id="mean"></span><span id="max"></span></div>
-<small>Цветовая шкала охватывает диапазон выбранного слоя. Ось X направлена вправо, Z вниз. Столбцы и строки отсчитываются от начала координат карты. Выберите слой слева или клавишами ↑ и ↓.</small></figcaption>
+<small id="footprint" hidden>Рамка показывает игровую область. Внутри неё движок использует подробный рельеф. Окружающие горы видны за рамкой.</small>
+<small>Цветовая шкала охватывает диапазон выбранного слоя. Ось X направлена вправо, Z вниз. Ячейки отсчитываются от левого верхнего угла слоя. Выберите слой слева или клавишами ↑ и ↓.</small></figcaption>
 </figure></section></main>
 <script>
 const data=/*DATA*/;
 const names={height_dm:'Рельеф',water_dm:'Зеркало воды',surface_id:'Материал поверхности',normal_x:'Нормаль X',normal_z:'Нормаль Z',verge:'Обочина',road_axis:'Ось дороги',drainage:'Водосбор',cavity:'Углубления',grass:'Дёрн',bedrock:'Порода',moisture:'Влажность',sky:'Открытость неба',golden:'Прямой свет · день',dusk:'Прямой свет · сумерки',shore:'Влажный грунт у воды',wash:'Русло',forest_litter:'Лесной опад',scree:'Осыпь',water_margin:'Близость к воде',leeward:'Защищённость от ветра',traffic:'Проезды техники',embankment:'Насыпь',apron:'Площадка',oxidation:'Оксиды железа',
     extinction_r:'Вода · ослабление красного',extinction_g:'Вода · ослабление зелёного',extinction_b:'Вода · ослабление синего',mineral:'Вода · взвесь',
-    through:'Проезд прямо',turn_left:'Левый поворот',turn_right:'Правый поворот',junction:'Развилка'};
+    through:'Проезд прямо',turn_left:'Левый поворот',turn_right:'Правый поворот',junction:'Развилка',
+    out_height_dm:'За границей карты · высота',out_normal_x:'За границей карты · нормаль X',out_normal_z:'За границей карты · нормаль Z',
+    sky_access:'Открытая часть неба с учётом наклона',sky_direction_x:'Открытое небо по X',sky_direction_z:'Открытое небо по Z'};
+for(const [key,source] of [['sky','небо'],['golden','низкое солнце'],['dusk','закат']])
+    for(const channel of ['r','g','b']) names[key+'_return_'+channel]='Рассеянный свет · '+source+' · '+channel.toUpperCase();
 const el=id=>document.getElementById(id),keys=Object.keys(data.fields),nav=document.querySelector('nav'),map=el('map');
 el('title').textContent=data.scene;
-el('info').textContent=data.size_dm.map(d=>d/10).join(' × ')+' м · шаг '+(data.step_dm/10).toLocaleString('ru')+' м';
+function extent(key){
+    return key.startsWith('out_')?[data.out_step_dm,...data.out_origin_dm]:[data.step_dm,...data.origin_dm];
+}
 // The photograph and heat map stay separate from the transparent author layer.
 // No pixel reads from file:// assets, so export also works completely offline.
 const width=data.size_dm[0]/data.step_dm,height=data.size_dm[1]/data.step_dm;
@@ -127,8 +135,8 @@ canvas.onpointerdown=e=>{
     stroke={id:e.pointerId,pos:coordinates(e)};mark(stroke.pos);
 };
 el('stage').onpointermove=e=>{
-    const [x,z]=coordinates(e),d=data.step_dm;
-    el('coords').textContent='X '+(x*d/10).toFixed(1)+' м · Z '+(z*d/10).toFixed(1)+' м · ячейка '+Math.floor(x)+', '+Math.floor(z);
+    const [x,z]=coordinates(e),[d,ox,oz]=extent(field);
+    el('coords').textContent='X '+((x*d+ox)/10).toFixed(1)+' м · Z '+((z*d+oz)/10).toFixed(1)+' м · ячейка '+Math.floor(x)+', '+Math.floor(z);
     brush.hidden=!active()||!el('edit').checked;
     brush.style.left=(100*x/width)+'%';brush.style.top=(100*z/height)+'%';
     if(!stroke||stroke.id!==e.pointerId)return;
@@ -179,6 +187,15 @@ function show(i){
     const k=keys[current],f=data.fields[k];
     const fmt=v=>k.endsWith('_dm')?(v/10).toFixed(2).replace('.',',')+' м':v.toFixed(3).replace('.',',');
     for(const [j,item] of [...nav.children].entries())item.setAttribute('aria-pressed',j===current);
+    const [d,ox,oz]=extent(k),box=el('playable');
+    box.hidden=el('footprint').hidden=!k.startsWith('out_');
+    if(!box.hidden){
+        const [x,z]=data.origin_dm,[w,h]=data.size_dm;
+        Object.assign(box.style,{left:100*(x-ox)/(width*d)+'%',top:100*(z-oz)/(height*d)+'%',
+            width:100*w/(width*d)+'%',height:100*h/(height*d)+'%'});
+    }
+    el('info').textContent=[width,height].map(n=>n*d/10).join(' × ')+' м · шаг '+(d/10).toLocaleString('ru')+' м';
+    el('coords').textContent='';
     el('name').textContent=names[k];
     el('value').textContent='Ненулевых ячеек '+f.nonzero.toLocaleString('ru');
     el('min').textContent='Мин. '+fmt(f.min);

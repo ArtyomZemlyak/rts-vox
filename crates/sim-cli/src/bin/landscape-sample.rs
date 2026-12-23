@@ -58,7 +58,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let count = [coord(5)?, coord(6)?];
         let rows = RangeTerrain::survey_window(map, origin, count)?;
         let mut out = BufWriter::new(fs::File::create_new(&args[2])?);
-        out.write_all(b"RTSWIND1")?;
+        out.write_all(b"RTSWIND2")?;
         out.write_all(&key.to_le_bytes())?;
         for value in origin.into_iter().chain(count) {
             out.write_all(&value.to_le_bytes())?;

@@ -1,4 +1,5 @@
 """Native, bounded, background captures used by map QA and galleries."""
+from hashlib import sha256
 import os
 from pathlib import Path
 import struct
@@ -57,7 +58,7 @@ def png_size(file):
 
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
-                  battle_frames=None):
+                  battle_frames=None, materials=None):
     """Run one native load per light rig and verify every new PNG."""
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL="mesh")
@@ -98,6 +99,10 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             cmd.extend(["--light-meter", ",".join(map(str, meter))])
         if survey is not None:
             cmd.extend(["--ground-survey", str(survey)])
+        if materials is not None:
+            materials = Path(materials).resolve(strict=True)
+            stamp = sha256((materials / "candidate.json").read_bytes()).hexdigest()
+            cmd.extend(["--ground-materials", str(materials)])
         if not hud:
             cmd.append("--clean-capture")
         run_capture(cmd, env, log)
@@ -108,6 +113,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             raise RuntimeError(f"No light meter in capture. See {log}")
         if survey is not None and "Loaded ground survey " not in data:
             raise RuntimeError(f"Native capture did not load the requested survey. See {log}")
+        if materials is not None and f"Loaded earth candidate {stamp}" not in data:
+            raise RuntimeError(f"Native capture did not load the requested materials. See {log}")
         files = sorted(Path(folder).glob("*.png"))
         names = list(route) if battle_frames is None else [f"{i:04}" for i in range(1, battle_frames+1)]
         if len(files) != len(names):

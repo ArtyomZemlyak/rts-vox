@@ -523,7 +523,8 @@ fn signed_relief_window_matches_cell_centres_and_validates_edges() {
     for (k, h) in [39, 99, 87].into_iter().enumerate() {
         let col = patch[6 * 49 + 12 + k * 16];
         assert_eq!(col[0], h);
-        assert_eq!(col, coarse[10 * 32 + 10 + k]);
+        let [h, mat, water, flags] = col;
+        assert_eq!([h, mat, water, flags & 3], coarse[10 * 32 + 10 + k]);
     }
     for (xy, wh) in [
         ([512, 1], [1, 1]),
@@ -540,4 +541,26 @@ fn signed_relief_window_matches_cell_centres_and_validates_edges() {
             .len(),
         1
     );
+}
+
+#[test]
+fn survey_window_marks_one_root_per_admitted_habitat_tile() {
+    let mut scene = modding::map_studio::plain(1024, 80).unwrap();
+    scene.clear_min = [0; 2];
+    scene.clear_max = [200; 2];
+    scene.forest_regions = Some(vec![modding::range::RangeForest {
+        min: [560, 560],
+        max: [616, 588],
+        density: 100,
+        fade_at_edge: false,
+        habitat: "f0".into(),
+        tree_height: Some([64, 64]),
+    }]);
+    let terrain = RangeTerrain::new(true, Some(scene.clone()));
+    let (_, _, x, z) = terrain.tree_cell(20, 20).unwrap();
+    let patch = RangeTerrain::survey_window(scene.clone(), [560; 2], [56, 28]).unwrap();
+    assert_eq!(patch.iter().filter(|c| c[3] & 1 != 0).count(), 28 * 28);
+    assert_eq!(patch.iter().filter(|c| c[3] & 4 != 0).count(), 1);
+    assert_eq!(patch[((z - 560) * 56 + x - 560) as usize][3] & 5, 5);
+    assert!(RangeTerrain::survey_layout(scene).iter().all(|c| c[3] < 4));
 }

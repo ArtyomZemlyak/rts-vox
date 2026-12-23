@@ -1,0 +1,489 @@
+{
+  "banks": {
+    "after": {
+      "terrain_key": "dfe045fa40224375",
+      "window_sha256": "f378affd1dfc542e807cbc3a2623f88962e5091ac3ace4fc317baec4deb12931"
+    },
+    "allowed": [],
+    "before": {
+      "terrain_key": "c89ce1221139635a",
+      "window_sha256": "27a50f3af4ab6fa04a819b4bc69300948e0726ebb54dcd6a1f1edf561b5e8f8e"
+    },
+    "box": [
+      5150,
+      3640,
+      763,
+      730
+    ],
+    "changes": {
+      "added_voxels": 70657,
+      "changed": 86231,
+      "changed_bounds": [
+        5208,
+        3731,
+        5880,
+        4304
+      ],
+      "columns": 556990,
+      "height": 85447,
+      "maximum_dm": 5,
+      "minimum_dm": -7,
+      "nearest_road_dm": null,
+      "nearest_water_dm": null,
+      "protected": [
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 25,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5246,
+          "z": 3968
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 27,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5286,
+          "z": 4254
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 29,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5336,
+          "z": 4282
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 25,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5654,
+          "z": 4324
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 40,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5400,
+          "z": 4030
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 40,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5560,
+          "z": 4140
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 40,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5720,
+          "z": 4210
+        }
+      ],
+      "removed_voxels": 70657,
+      "road_flag": 0,
+      "roots_added": 0,
+      "roots_removed": 1,
+      "terrain": 85447,
+      "top_material": 0,
+      "tree_cell": 784,
+      "violations": {
+        "pins": 0,
+        "rim": 0,
+        "road": 0,
+        "water": 0
+      },
+      "water_level": 0
+    },
+    "inputs": {
+      "after": "662787d81051c240a0a040bc93203a322b8ea57183461d1db750ebc4ede0337d",
+      "before": "38889c06a899f3f47b47b3c60a732e06295c65a3a08c7e4400401b42d57798be",
+      "sampler": "6cfd4ac11821c8320d571f85e4f4878c72476d5b9e12d58621c7da830dc1f513"
+    },
+    "passed": true,
+    "schema": "terrain-window/2"
+  },
+  "east": {
+    "after": {
+      "columns_sha256": "538be0a4718fd02e77b3b6c0b477f5cc2e864e0957cca895cb623f8c2f68970c",
+      "strips": [
+        {
+          "box": [
+            4840,
+            3640,
+            1760,
+            1136
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "3fe7daf1f719d28a8cb7a776b4400d4500b023928a5a1c16ac159eb2a37310e7"
+        },
+        {
+          "box": [
+            4840,
+            4776,
+            1760,
+            454
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "375e53edba4f0e2c6cbb22d93151272e74a3dc218b8965a34a59b50fad43b735"
+        }
+      ],
+      "terrain_key": "dfe045fa40224375"
+    },
+    "allowed": [],
+    "before": {
+      "columns_sha256": "eaa1ad8fbee8560f44ce7ef7730d393e0c40bdd94009862ff34fe9f0ee8c7132",
+      "strips": [
+        {
+          "box": [
+            4840,
+            3640,
+            1760,
+            1136
+          ],
+          "terrain_key": "3dee2ef03aa4bd10",
+          "window_sha256": "3ab5d049374bf571ce7110635535b83431fd05c7afef3e13355030ae905cc1d6"
+        },
+        {
+          "box": [
+            4840,
+            4776,
+            1760,
+            454
+          ],
+          "terrain_key": "3dee2ef03aa4bd10",
+          "window_sha256": "e5c197426decdd9ab18914bae6c32a527c05d3530882d8774ba00ad675d0223c"
+        }
+      ],
+      "terrain_key": "3dee2ef03aa4bd10"
+    },
+    "box": [
+      4840,
+      3640,
+      1760,
+      1590
+    ],
+    "changes": {
+      "added_voxels": 6323560,
+      "changed": 683370,
+      "changed_bounds": [
+        4961,
+        3731,
+        6524,
+        5096
+      ],
+      "columns": 2798400,
+      "height": 646089,
+      "maximum_dm": 78,
+      "minimum_dm": -48,
+      "nearest_road_dm": 87.818,
+      "nearest_water_dm": 235.9364,
+      "protected": [
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 25,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5654,
+          "z": 4324
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 26,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5522,
+          "z": 4294
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 28,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5806,
+          "z": 4292
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 5,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5240,
+          "z": 4504
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 5,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5784,
+          "z": 4520
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 5,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5960,
+          "z": 4600
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 25,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5246,
+          "z": 3968
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 27,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5286,
+          "z": 4254
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 29,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5336,
+          "z": 4282
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 40,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5400,
+          "z": 4030
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 40,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5560,
+          "z": 4140
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 40,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 5720,
+          "z": 4210
+        },
+        {
+          "changed": 0,
+          "mode": "root",
+          "radius": 5,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 8,
+          "x": 5512,
+          "z": 4616
+        }
+      ],
+      "removed_voxels": 1421743,
+      "road_flag": 0,
+      "roots_added": 58,
+      "roots_removed": 108,
+      "terrain": 646089,
+      "top_material": 0,
+      "tree_cell": 130144,
+      "violations": {
+        "pins": 0,
+        "rim": 0,
+        "road": 0,
+        "water": 0
+      },
+      "water_level": 0
+    },
+    "inputs": {
+      "after": "662787d81051c240a0a040bc93203a322b8ea57183461d1db750ebc4ede0337d",
+      "before": "72f23aa59bd66b8b5f0ec61e6cd1fa6929df68cbc09370e62586239a4801045f",
+      "sampler": "4341779ca7943c6ba6015989e923b1650d4ca9764ee0f257f1565bfda2ca5d10"
+    },
+    "passed": true,
+    "schema": "terrain-window/3"
+  },
+  "note": "west and east compare the previous published scene to the new scene. banks isolates just the last change from an intermediate scene, inside east. Do not sum it again.",
+  "west": {
+    "after": {
+      "columns_sha256": "129643a3b1bd5357b023e0ac3a89640c96b16f0babf7030c71c9cf33d6a855d0",
+      "strips": [
+        {
+          "box": [
+            2460,
+            3500,
+            1660,
+            1204
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "976f4617e7cc3489c92aefa10fecee5d20d628a4fa65439b8cb8cb82e86826f9"
+        },
+        {
+          "box": [
+            2460,
+            4704,
+            1660,
+            336
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "d9e8cc0683a881e901a15fb86a6ba551d3db6d70336263243469d36666cdbc52"
+        }
+      ],
+      "terrain_key": "dfe045fa40224375"
+    },
+    "allowed": [],
+    "before": {
+      "columns_sha256": "3b9190ef2dabf362ab3dea12a54aacb0b7bf3647302909f89b196c1db43d1967",
+      "strips": [
+        {
+          "box": [
+            2460,
+            3500,
+            1660,
+            1204
+          ],
+          "terrain_key": "3dee2ef03aa4bd10",
+          "window_sha256": "c6f49f327eb1ffba92318a9d3a30e09241b235a84e92cd7e4c895c14ab2a4126"
+        },
+        {
+          "box": [
+            2460,
+            4704,
+            1660,
+            336
+          ],
+          "terrain_key": "3dee2ef03aa4bd10",
+          "window_sha256": "ddd8118d5631b1ecd3c62eb87a389187f81f3f6e77d56de55279629352ca1965"
+        }
+      ],
+      "terrain_key": "3dee2ef03aa4bd10"
+    },
+    "box": [
+      2460,
+      3500,
+      1660,
+      1540
+    ],
+    "changes": {
+      "added_voxels": 887448,
+      "changed": 267286,
+      "changed_bounds": [
+        2492,
+        3529,
+        4088,
+        4956
+      ],
+      "columns": 2556400,
+      "height": 143502,
+      "maximum_dm": 43,
+      "minimum_dm": -30,
+      "nearest_road_dm": 46.0977,
+      "nearest_water_dm": 19.0,
+      "protected": [
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 54,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 3312,
+          "z": 4094
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 56,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 3366,
+          "z": 4068
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 60,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 3408,
+          "z": 4116
+        }
+      ],
+      "removed_voxels": 435909,
+      "road_flag": 0,
+      "roots_added": 53,
+      "roots_removed": 118,
+      "terrain": 145805,
+      "top_material": 84992,
+      "tree_cell": 133504,
+      "violations": {
+        "pins": 0,
+        "rim": 0,
+        "road": 0,
+        "water": 0
+      },
+      "water_level": 0
+    },
+    "inputs": {
+      "after": "662787d81051c240a0a040bc93203a322b8ea57183461d1db750ebc4ede0337d",
+      "before": "72f23aa59bd66b8b5f0ec61e6cd1fa6929df68cbc09370e62586239a4801045f",
+      "sampler": "4341779ca7943c6ba6015989e923b1650d4ca9764ee0f257f1565bfda2ca5d10"
+    },
+    "passed": true,
+    "schema": "terrain-window/3"
+  }
+}

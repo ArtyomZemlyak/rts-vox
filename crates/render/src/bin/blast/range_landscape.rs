@@ -123,7 +123,148 @@ pub(super) fn downhill(sim: &BlastRange, x: i32, z: i32, r: i32) -> Vec2 {
     ) / (2 * r) as f32
 }
 
+// Sample a transect from the road towards the old quarry. A shelf is
+// the actual break in slope, not a row of props at a fixed elevation.
+#[derive(Clone, Copy, Debug)]
+struct Break {
+    toe: i32,
+    face: i32,
+    rise: f32,
+}
+
+fn slope_break(mut elevation: impl FnMut(i32) -> i32) -> Option<Break> {
+    let line: [i32; 42] = std::array::from_fn(|i| elevation(103 + 5 * i as i32));
+    let rise = |i: usize| line[i + 2] - line[i - 2];
+    let edge = (4..38).max_by_key(|&i| rise(i))?;
+    if rise(edge) < 10 {
+        return None;
+    }
+    let foot = (3..edge).rev().find(|&i| rise(i) < 7).unwrap_or(3);
+    Some(Break {
+        toe: 103 + 5 * foot as i32,
+        face: 103 + 5 * edge as i32,
+        rise: rise(edge) as f32 / 20.,
+    })
+}
+
+// Closed boulders are normalized to a unit box before packing. Test a
+// footprint inside both scans, in the tilted local frame. Deep ledges
+// which would expose a slab's underside are unsuitable for loose rubble.
+fn seat_boulder(pose: &mut Transform, mut elevation: impl FnMut(i32, i32) -> i32) -> bool {
+    if pose.scale.x < 4. {
+        return true;
+    }
+    let h = pose.scale.y;
+    let mut sink = 0.0f32;
+    for (u, v) in [
+        (-0.30, 0.),
+        (0.30, 0.),
+        (0., -0.31),
+        (0., 0.31),
+        (-0.21, -0.19),
+        (-0.21, 0.19),
+        (0.21, -0.19),
+        (0.21, 0.19),
+    ] {
+        let base = pose.transform_point(Vec3::new(u, -0.13, v));
+        let floor = elevation(base.x.floor() as i32, base.z.floor() as i32);
+        sink = sink.max(base.y - floor as f32 + 0.45);
+    }
+    if sink > 0.28 * h + 0.4 {
+        return false;
+    }
+    pose.translation.y -= sink;
+    true
+}
+
+fn rockfall_size(i: u32, key: u32, size: f32) -> (f32, f32) {
+    let fraction = roll(key, 24);
+    let scale = roll(key, 30);
+    let (progress, proportion) = match i {
+        0 => (0.50 + 0.42 * fraction, 1.0),
+        1..=4 => (0.24 + 0.72 * fraction, 0.38 + 0.44 * scale),
+        5..=15 => (fraction, 0.19 + 0.41 * scale * scale),
+        _ => (fraction * fraction, 0.09 + 0.27 * scale * scale),
+    };
+    (progress, (size * proportion).max(1.7))
+}
+
+fn road_cut(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placement)) {
+    let along = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
+    let toward = along.perp();
+    let centre = Vec2::splat(3760.);
+    let place = |s: f32, t: f32| (centre + along * s + toward * t).round().as_ivec2();
+    let point = |s, t| {
+        let a = place(s, t);
+        ground(sim, a.x, a.y)
+    };
+    for station in (-448i32..382).step_by(18) {
+        let seed = hash((station + 1584) as u32 * 24583);
+        let r = |k| roll(seed, k);
+        let s = station as f32 + 12. * r(1);
+        let Some(profile) = slope_break(|t| point(s, t as f32)) else {
+            continue;
+        };
+        let fractured = (profile.rise - 0.45).clamp(0.15, 1.);
+        if r(20) > 0.40 + 0.53 * fractured {
+            continue;
+        }
+        // Use the entire runout between the face and the flattening toe.
+        // On a broad scree apron those lines can be several metres apart.
+        // The first few plates outlast the smaller chips on the slope.
+        let size = 9. + (6. + 10. * fractured) * r(21);
+        let total = 31 + seed % 29;
+        let width = (profile.face - profile.toe) as f32;
+        for i in 0..total {
+            let key = hash(seed ^ (i + 301));
+            let (runout, length) = rockfall_size(i, key, size);
+            let across = s + (roll(key, 25) - 0.5) * (13. + runout * (24. + 18. * r(28)));
+            let dist = profile.face as f32 - 4. - runout * (width + 9. + 14. * r(23))
+                + (roll(key, 22) - 0.5) * 11.;
+            if dist < 99. + 0.55 * length {
+                continue;
+            }
+            let [x, z] = place(across, dist).to_array();
+            let y = ground(sim, x, z);
+            let anchor = [x, y, z];
+            if fields.filtered(x, z, 1, 0) * 144. - 64. < length * 0.72 + 11.
+                || !natural(sim, anchor)
+            {
+                continue;
+            }
+            let slope = downhill(sim, x, z, (length * 0.31).max(4.) as i32);
+            if slope.length_squared() > 0.87 {
+                continue;
+            }
+            let normal = Vec3::new(slope.x, 1., slope.y).normalize();
+            let rotation = Quat::from_rotation_arc(Vec3::Y, normal)
+                * Quat::from_euler(
+                    EulerRot::YXZ,
+                    roll(key, 31) * std::f32::consts::TAU,
+                    roll(key, 32) * 0.37 - 0.14,
+                    roll(key, 33) * 0.45 - 0.18,
+                );
+            let h = length * (0.36 + 0.32 * roll(key, 34));
+            let mut pose = Transform {
+                translation: Vec3::new(x as f32 + 0.5, y as f32 - h * 0.18, z as f32 + 0.5),
+                rotation,
+                scale: Vec3::new(length, h, length * (0.53 + 0.4 * roll(key, 35))),
+            };
+            if !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
+                continue;
+            }
+            emit(Placement {
+                anchor,
+                pose,
+                kind: 2 + (key as usize & 1),
+                tone: if roll(key, 44) < 0.77 { (key as usize >> 1) & 1 } else { 2 + (key as usize & 1) },
+            });
+        }
+    }
+}
+
 fn place(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placement)) {
+    road_cut(sim, fields, &mut emit);
     // The small elliptical rock mounds around the eastern pool have
     // real collision and extend below the water line. Fit a closed scan
     // to the volume of each one, keyed to its own destructible crest.
@@ -242,13 +383,17 @@ fn place(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placement
         } else {
             2 + (hash(seed) % 2) as usize
         };
+        let mut pose = Transform {
+            translation: centre,
+            rotation,
+            scale,
+        };
+        if !face && !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
+            return;
+        }
         emit(Placement {
             anchor,
-            pose: Transform {
-                translation: centre,
-                rotation,
-                scale,
-            },
+            pose,
             kind,
             tone,
         });
@@ -624,6 +769,59 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_plates_reach_the_apron_and_fines_cluster_near_the_face() {
+        let mut sums = [0.; 2];
+        for i in 0..256 {
+            let key = hash(i);
+            let (far, plate) = rockfall_size(0, key, 18.);
+            let (near, grit) = rockfall_size(19, key, 18.);
+            assert!(far >= 0.50 && far <= 1. && (0.0..=1.0).contains(&near));
+            assert!(grit >= 1.7 && grit < plate);
+            sums[0] += far;
+            sums[1] += near;
+        }
+        assert!(sums[0] > sums[1] * 1.75);
+    }
+
+    #[test]
+    fn toe_follows_the_local_profile_and_rejects_flat_or_reversed_slopes() {
+        assert!(slope_break(|_| 513).is_none());
+        assert!(slope_break(|x| 900 - x).is_none());
+        let cut = |offset: i32| slope_break(|x| 23 + 2 * (x - offset).clamp(0, 39)).unwrap();
+        let lower = cut(153);
+        let higher = cut(198);
+        assert!(lower.toe < lower.face && lower.rise == 2.);
+        assert_eq!(higher.toe - lower.toe, 45);
+        assert_eq!(higher.face - lower.face, 45);
+        let raised = slope_break(|x| 723 + 2 * (x - 153).clamp(0, 39)).unwrap();
+        assert_eq!((raised.toe, raised.face), (lower.toe, lower.face));
+    }
+
+    #[test]
+    fn loose_stones_rest_on_a_shelf_and_skip_unsupported_edges() {
+        let shape = Transform {
+            translation: Vec3::new(22.5, 30., 34.5),
+            scale: Vec3::new(20., 8., 10.),
+            ..default()
+        };
+        let mut flat = shape;
+        assert!(seat_boulder(&mut flat, |_, _| 30));
+        assert_eq!(flat.translation.y, 30.);
+        let mut low = shape;
+        assert!(seat_boulder(&mut low, |x, _| if x < 20 { 28 } else { 30 }));
+        assert!((28.0..29.0).contains(&low.translation.y));
+        assert!(!seat_boulder(&mut low, |x, _| if x > 26 { 18 } else { 30 }));
+        let mut tilted = shape;
+        tilted.rotation = Quat::from_rotation_z(0.25);
+        assert!(seat_boulder(&mut tilted, |x, _| 30 + (x - 22) / 4));
+        assert!(!seat_boulder(&mut tilted, |_, z| if z < 32 {
+            17
+        } else {
+            30
+        }));
+    }
 
     #[test]
     fn range_outcrops_have_two_real_lods_and_complete_mips() {

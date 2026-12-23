@@ -3,6 +3,7 @@
 
 mod bounds;
 mod bricks;
+mod hinterland;
 #[cfg(test)]
 mod terrain_gpu_tests;
 mod display;
@@ -12,6 +13,7 @@ pub mod canopy;
 pub(crate) mod temporal;
 mod regions;
 pub(crate) mod shadows;
+pub mod plant_cover;
 pub mod terrain_pbr;
 pub mod world_vfx;
 pub use regions::{Atmosphere, SuspendedAtmosphere};
@@ -275,6 +277,7 @@ pub struct GasInput {
     pub prop_mask: Arc<Vec<u32>>,
     pub canopy: canopy::CanopyGrid,
     pub ground_survey: Option<Arc<GroundSurvey>>,
+    pub plant_cover: Option<Arc<plant_cover::PlantCover>>,
     pub prop_revision: u64,
     pub prop_dirty: bool,
     /// Bounded sparse heat/burn table used only by laboratory diagnostics.
@@ -340,6 +343,7 @@ impl Default for GasInput {
             prop_mask: default(),
             canopy: default(),
             ground_survey: None,
+            plant_cover: None,
             prop_revision: 0,
             prop_dirty: false,
             metric_revision: 0,
@@ -427,6 +431,7 @@ impl ExtractResource for GasInput {
             prop_mask: source.prop_mask.clone(),
             canopy: source.canopy.clone(),
             ground_survey: source.ground_survey.clone(),
+            plant_cover: source.plant_cover.clone(),
             prop_revision: source.prop_revision,
             prop_dirty: false,
             metric_revision: source.metric_revision,
@@ -1928,7 +1933,12 @@ struct Pipeline {
     cached_prepass_group: Option<(TextureViewId, [BufferId; 3], BindGroup)>,
     cached_tile_lights_group: Option<([TextureViewId; 2], [BufferId; 4], BindGroup)>,
     cached_gi_group: Option<([TextureViewId; 5], [BufferId; 3], BindGroup)>,
-    cached_colour_group: Option<([TextureViewId; 14], [SamplerId; 2], [BufferId; 7], BindGroup)>,
+    cached_colour_group: Option<(
+        [TextureViewId; 15],
+        [SamplerId; 2],
+        [BufferId; 7],
+        BindGroup,
+    )>,
     cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
     cached_plume_half_group: Option<([TextureViewId; 3], [BufferId; 7], BindGroup)>,
     cached_composite_groups: [Option<([TextureViewId; 10], SamplerId, [BufferId; 9], BindGroup)>; 2],
@@ -1950,11 +1960,13 @@ struct Pipeline {
     terrain_layout: BindGroupLayoutDescriptor,
     terrain_prepass: CachedRenderPipelineId,
     terrain_motion: Option<CachedRenderPipelineId>,
+    exterior: hinterland::Exterior,
     water: crate::water_optics::WaterDepth,
     range_sky: TextureView,
     terrain_sky: UniformBuffer<WorldSky>,
     sky_filter: Sampler,
     range_ground: TextureView,
+    plant_cover: plant_cover::Gpu,
     installed_survey: Option<Arc<GroundSurvey>>,
     world_vfx: world_vfx::WorldVfxGpu,
 }
@@ -2196,7 +2208,7 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (21, texture_2d(TextureSampleType::Uint)),
                 (23, texture_depth_2d()),
                 // Scanned CC0 terrain PBR arrays + 16x anisotropic repeat sampler.
-                // Terrain colour pass, including the shared survey and sky (14/16 textures).
+                // Terrain pass including the survey, sky and understory (15/16 textures).
                 (
                     24,
                     texture_2d_array(TextureSampleType::Float { filterable: true }),
@@ -2219,6 +2231,10 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (36, texture_cube(TextureSampleType::Float { filterable: true })),
                 (37, sampler(SamplerBindingType::Filtering)),
                 (38, uniform_buffer::<WorldSky>(false)),
+                (
+                    39,
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                ),
             ),
         ),
     )
@@ -2246,6 +2262,7 @@ fn init(
     cache: Res<PipelineCache>,
     shaders: Res<Shaders>,
     fullscreen: Res<FullscreenShader>,
+    preview: Option<ResMut<terrain_pbr::MaterialPreview>>,
 ) {
     let mask_layout = BindGroupLayoutDescriptor::new(
         "gas occupancy build",
@@ -2421,7 +2438,7 @@ fn init(
     let mut desc = desc;
     desc.fragment.as_mut().unwrap().entry_point = Some("fragment".into());
     let terrain_layout = terrain_prepass_layout();
-    let terrain_prepass = cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let prepass_desc = RenderPipelineDescriptor {
         label: Some("voxel world depth and normals".into()),
         layout: vec![terrain_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
@@ -2447,7 +2464,9 @@ fn init(
             bias: default(),
         }),
         ..default()
-    });
+    };
+    let exterior = hinterland::Exterior::new(&cache, &prepass_desc, &shaders.terrain);
+    let terrain_prepass = cache.queue_render_pipeline(prepass_desc);
     let terrain = device.create_buffer(&BufferDescriptor {
         label: Some("packed terrain materials"),
         size: ((TERRAIN_WORDS + distant::WORDS) * 4) as u64,
@@ -2497,7 +2516,9 @@ fn init(
         mapped_at_creation: false,
     });
     // Upload once. Airborne material and the intact surface share the same texels.
-    commands.insert_resource(terrain_pbr::TerrainPbrGpu::load(&device, &queue));
+    commands.insert_resource(terrain_pbr::TerrainPbrGpu::with_preview(
+        &device, &queue, preview,
+    ));
     commands.insert_resource(Pipeline {
         mask_layout,
         mask_build,
@@ -2573,11 +2594,13 @@ fn init(
         terrain_layout,
         terrain_prepass,
         terrain_motion: None,
+        exterior,
         water: crate::water_optics::WaterDepth::new(&device,&cache,shaders.terrain.clone()),
         range_sky: range_sky_view(&device, &queue),
         terrain_sky: UniformBuffer::from(WorldSky::default()),
         sky_filter: WorldSky::sampler(&device),
         range_ground: range_ground_view(&device, &queue, None),
+        plant_cover: plant_cover::Gpu::new(&device, &queue, None),
         installed_survey: None,
         world_vfx: world_vfx::WorldVfxGpu::load(&device, &queue),
     });
@@ -2609,6 +2632,7 @@ fn prepare(
 ) -> Result<(), BevyError> {
     let (device, queue) = gpu;
     pipeline.water.prepare(&device,&queue,&input.water_regions);
+    pipeline.plant_cover.prepare(&device,&queue,input.plant_cover.as_ref());
     let same_survey = match (&pipeline.installed_survey, &input.ground_survey) {
         (None, None) => true,
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -2735,6 +2759,7 @@ fn prepare(
                 temporal::reprojection(view.clip_from_view, sampled, view_from_world, previous);
         }
         params.camera = view.world_from_view.translation().extend(1.0);
+        pipeline.exterior.prepare(&params, input.ground_survey.as_deref());
         let key = Key {
             format: view.target_format,
         };
@@ -3179,6 +3204,11 @@ fn terrain_prepass(
         pipeline.cached_prepass_group = Some((mesh_depth_id, prepass_ids, bg));
     }
     pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    let pipeline = &mut *pipeline;
+    let exterior = pipeline.exterior.bind(
+        &cache, ctx.render_device(), &pipeline.uniform,
+        &pipeline.range_ground, &pipeline.world_vfx.sampler, velocity.is_some(),
+    ).and_then(|id| cache.get_render_pipeline(id));
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-prepass");
     {
         let targets = pipeline.half_targets.as_ref().expect("half-res targets");
@@ -3223,6 +3253,15 @@ fn terrain_prepass(
         pass.set_pipeline(draw);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
+        // Share depth and normals with the atmosphere and the real trees.
+        // The hull is entirely outside play, with a separate surface flag.
+        if let Some(draw) = exterior {
+            pass.set_pipeline(draw);
+            pass.set_bind_group(0, pipeline.exterior.group(), &[]);
+            for (columns, rings) in &pipeline.exterior.draws {
+                pass.draw(columns.clone(), rings.clone());
+            }
+        }
     }
     span.end(ctx.command_encoder());
     ctx.command_encoder().copy_texture_to_texture(
@@ -3822,6 +3861,7 @@ fn shade_terrain(
             transmission.id(),
             irradiance.id(),
             pipeline.range_ground.id(),
+            pipeline.plant_cover.view.id(),
             pipeline.water.view.id(),
             half_targets.surface_id.id(),
             depth.id(),
@@ -3874,6 +3914,7 @@ fn shade_terrain(
                     (36, irradiance),
                     (37, &pipeline.sky_filter),
                     (38, pipeline.terrain_sky.binding().unwrap()),
+                    (39, &pipeline.plant_cover.view),
                 )),
             );
             pipeline.cached_colour_group = Some((col_tex, col_smp, col_buf, bg));
@@ -4119,20 +4160,26 @@ mod lighting_tests {
         let terrain_layout = terrain_colour_layout();
         assert_eq!(
             terrain_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38]
+            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38, 39]
         );
         let terrain_textures = terrain_layout
             .entries
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(terrain_textures, 14, "terrain_colour_layout must stay <= 16 sampled textures");
+        assert_eq!(
+            terrain_textures, 15,
+            "terrain_colour_layout must stay <= 16 sampled textures"
+        );
         // Verify fragment entry point never references terrain_pbr bindings 24..28,
         // and terrain_fragment never references world_vfx bindings 29..32.
         let draw = include_str!("gas_draw.wgsl");
         let (terrain_part, composite) = draw.split_once("@fragment fn fragment(").unwrap();
         let (_, terrain_body) = terrain_part.split_once("@fragment fn terrain_fragment(").unwrap();
         for forbidden in [
+            "surface_sun(",
+            "surface_irradiance(",
+            "scene_sky",
             "terrain_albedo_h",
             "terrain_normal",
             "terrain_rough_ao",
@@ -4450,7 +4497,11 @@ mod lighting_tests {
         assert!(draw.contains("terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,solar*"));
         assert!(draw.contains("diffuse_scatter(shade_n,v,sun,pbr.roughness)"));
         assert!(draw.contains("let solar=surface_sun(scene_sky,pos,sun)"));
-        assert!(draw.contains("surface_irradiance(scene_sky,shade_n,eval_sky_sh(shade_n))"));
+        assert!(draw.contains("surface_irradiance(scene_sky,sky_n,eval_sky_sh(sky_n))"));
+        assert!(draw.contains("exchanged=use_survey>0.0 && textureNumLayers(range_ground_tex)>=11u"));
+        assert!(draw.contains("gi_bounce_raw=mix(gi_bounce_raw,max(gi_bounce_raw,coupled),use_survey)"));
+        assert!(draw.contains("sky_shift*use_survey"));
+        assert!(draw.contains("bounce_sun*solar*cloud_vis+bounce_sky*sky_energy"));
 
         let water = include_str!("water_optics.wgsl");
         assert_eq!(water.matches("textureSampleGrad(").count(), 4);
@@ -4641,7 +4692,11 @@ mod lighting_tests {
 
         assert!(draw.contains("(is_natural && face_n.y>=0.88) || (!is_natural && abs(face_n.y)>=0.78)"));
         assert!(draw.contains("(is_natural && face_n.y<=0.42) || !is_natural"));
-        assert!(draw.contains("smoothstep(0.44,0.86,face_n.y+((macro_s.g-0.5)*0.14-alt_scree)*edge_env)"));
+        assert!(draw.contains(
+            "smoothstep(0.44,0.86,face_n.y+((macro_s.g-0.5)*0.14-alt_scree-ledge)*edge_env)"
+        ));
+        assert!(draw.contains("let ledge=bed*(.089+.066*(cliff.height-.5));"));
+        assert!(draw.contains("let bed=select(0.,1.-smoothstep(.0,.22,stamps.blast_fracture),p.survey_grid.x>0. && p.world_quality.z>1.5);"));
         assert!(draw.contains("let alt_scree=smoothstep(130.0,320.0,pos.y)*0.08;"));
 
         for (name, src) in [
@@ -4821,23 +4876,42 @@ mod lighting_tests {
         for macro_g in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
             for pos_y in [60.0_f32, 160.0, 260.0, 400.0] {
                 let alt_scree = smoothstep(130.0, 320.0, pos_y) * 0.08;
-                let eval_blend = |ny: f32, ch: f32, th: f32| -> (f32, f32) {
-                    let band_t = ((ny - 0.42) / 0.46).clamp(0.0, 1.0);
-                    let edge_env = 4.0 * band_t * (1.0 - band_t);
-                    let top_w = smoothstep(0.44, 0.86, ny + ((macro_g - 0.5) * 0.14 - alt_scree) * edge_env);
-                    let t = height_blend_t(0.5 + (ch - 0.5) * edge_env, 0.5 + (th - 0.5) * edge_env, top_w, 0.22);
-                    (top_w, t)
-                };
-                for (ch, th) in [(0.0, 1.0), (1.0, 0.0), (0.3, 0.7)] {
-                    let (w_lo, t_lo) = eval_blend(0.42, ch, th);
-                    let (w_hi, t_hi) = eval_blend(0.88, ch, th);
-                    assert_eq!(w_lo, 0.0);
-                    assert_eq!(t_lo, 0.0);
-                    assert_eq!(w_hi, 1.0);
-                    assert_eq!(t_hi, 1.0);
+                for bed in [0.0_f32, 0.5, 1.0] {
+                    let eval_blend = |ny: f32, ch: f32, th: f32| -> (f32, f32) {
+                        let band_t = ((ny - 0.42) / 0.46).clamp(0.0, 1.0);
+                        let edge_env = 4.0 * band_t * (1.0 - band_t);
+                        let ledge = bed * (0.089 + 0.066 * (ch - 0.5));
+                        let top_w = smoothstep(
+                            0.44,
+                            0.86,
+                            ny + ((macro_g - 0.5) * 0.14 - alt_scree - ledge) * edge_env,
+                        );
+                        let t = height_blend_t(
+                            0.5 + (ch - 0.5) * edge_env,
+                            0.5 + (th - 0.5) * edge_env,
+                            top_w,
+                            0.22,
+                        );
+                        (top_w, t)
+                    };
+                    for (ch, th) in [(0.0, 1.0), (1.0, 0.0), (0.3, 0.7)] {
+                        let (w_lo, t_lo) = eval_blend(0.42, ch, th);
+                        let (w_hi, t_hi) = eval_blend(0.88, ch, th);
+                        assert_eq!(w_lo, 0.0);
+                        assert_eq!(t_lo, 0.0);
+                        assert_eq!(w_hi, 1.0);
+                        assert_eq!(t_hi, 1.0);
+                        let mut previous = 0.0;
+                        for k in 0..=92 {
+                            let (w, mix) = eval_blend(0.42 + 0.005 * k as f32, ch, th);
+                            assert!(w >= previous && w <= 1.0);
+                            assert!(mix.is_finite() && (0.0..=1.0).contains(&mix));
+                            previous = w;
+                        }
+                    }
+                    let (w_mid_low, _) = eval_blend(0.65, 0.5, 0.5);
+                    assert!(w_mid_low.is_finite() && (0.0..=1.0).contains(&w_mid_low));
                 }
-                let (w_mid_low, _) = eval_blend(0.65, 0.5, 0.5);
-                assert!(w_mid_low.is_finite() && (0.0..=1.0).contains(&w_mid_low));
             }
         }
 

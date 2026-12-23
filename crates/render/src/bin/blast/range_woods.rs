@@ -62,19 +62,22 @@ impl Tree {
     }
 
     fn emit(&self, geo: &mut grass::TileGeometry) {
-        let [x, y, z] = self.root;
+        Self::silhouette(geo,self.root,self.height,self.seed)
+    }
+
+    fn silhouette(geo:&mut grass::TileGeometry, [x,y,z]:[i32;3], height:i32, seed:u32) {
         let var = pine_variation(x, z);
         let base = Vec3::new(
             x as f32 + 0.5 + var.jitter_xz.x,
             y as f32 + var.base_sink - 0.65,
             z as f32 + 0.5 + var.jitter_xz.y,
         );
-        let height = (self.height as f32 * var.height_scale + 0.65).min(70.);
-        let width = (self.height as f32 * 0.61).min(28.) * var.width_scale;
+        let width = (height as f32 * 0.61).min(28.) * var.width_scale;
+        let height = (height as f32 * var.height_scale + 0.65).min(70.);
         let rot = var.rest_rotation();
-        let tile = (self.seed >> 18) & 7;
+        let tile = (seed >> 18) & 7;
         let pivot = root_pivots()[tile as usize];
-        let tone = 0.66 + (self.seed & 255) as f32 * (0.50 / 255.);
+        let tone = 0.66 + (seed & 255) as f32 * (0.50 / 255.);
         let tone = Vec3::new(0.68, 0.79, 0.69) * tone;
         let n = 3;
         for i in 0..n {
@@ -114,6 +117,7 @@ struct Tile {
 
 #[derive(Default)]
 pub(super) struct Woods {
+    fringe: range_fringes::Patches,
     generation: Option<u64>,
     canopy: Option<Handle<StandardMaterial>>,
     tiles: BTreeMap<[i32; 2], Tile>,
@@ -217,6 +221,7 @@ pub(super) fn publish(
     mut gas: ResMut<GasInput>,
     batch: Res<world_bindings::Batch>,
     streaming: Res<streaming::Streaming>,
+    camera: Query<&Projection, With<GasCamera>>,
     mut woods: Local<Woods>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -245,25 +250,10 @@ pub(super) fn publish(
         }
         gas.canopy = grid;
     }
-    let damaged = scene.sim.removed != woods.removed;
-    let cut = streaming.rebase_lod(gas.window);
-    let changed = reset || cut || woods.revision != gas.prop_revision;
-    if !active || (!changed && !damaged && woods.tick == scene.sim.tick) {
+    if !active {
+        woods.fringe.clear(&mut commands);
         return;
     }
-    let missed = scene.sim.tick > woods.tick.saturating_add(1);
-    woods.tick = scene.sim.tick;
-    woods.removed = scene.sim.removed;
-    woods.revision = gas.prop_revision;
-    let edits = scene.sim.world.edits();
-    if !changed && !damaged && edits.is_empty() {
-        return;
-    }
-    let dirty: HashSet<_> = edits
-        .iter()
-        .map(|pos| tile(pos.x as i32, pos.z as i32))
-        .collect();
-    let near: HashSet<_> = batch.tree_cells().collect();
     let canopy = woods.canopy.get_or_insert_with(|| {
         let tex = images.add(render::tex::tile_image(
             render::look::Tile {
@@ -282,6 +272,27 @@ pub(super) fn publish(
             ..default()
         })
     });
+    woods.fringe.sync(range_fringes::Layer::Trees,&gas,&camera,&mut commands,&mut meshes,canopy,
+        |geo,site|Tree::silhouette(geo,site.base,site.size.round() as i32,site.seed));
+    let damaged = scene.sim.removed != woods.removed;
+    let cut = streaming.rebase_lod(gas.window);
+    let changed = reset || cut || woods.revision != gas.prop_revision;
+    if !changed && !damaged && woods.tick == scene.sim.tick {
+        return;
+    }
+    let missed = scene.sim.tick > woods.tick.saturating_add(1);
+    woods.tick = scene.sim.tick;
+    woods.removed = scene.sim.removed;
+    woods.revision = gas.prop_revision;
+    let edits = scene.sim.world.edits();
+    if !changed && !damaged && edits.is_empty() {
+        return;
+    }
+    let dirty: HashSet<_> = edits
+        .iter()
+        .map(|pos| tile(pos.x as i32, pos.z as i32))
+        .collect();
+    let near: HashSet<_> = batch.tree_cells().collect();
     let mut budget = batch.elevated_budget();
     if !changed {
         let reserved = woods
@@ -385,3 +396,7 @@ mod tests {
             .all(|&n| (Vec3::from_array(n).length_squared() - 1.).abs() < 1e-5));
     }
 }
+
+#[cfg(test)]
+#[path = "range_woods_survey.rs"]
+mod survey;

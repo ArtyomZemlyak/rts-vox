@@ -185,23 +185,23 @@ impl Mood {
             Self::Golden if range => (
                 0.448,
                 -1.18,
-                112000.,
+                109000.,
                 12.03,
-                1.69,
+                1.96,
                 [1., 0.806, 0.588],
                 [1., 0.909, 0.792],
-                [0.237, 0.306, 0.436],
+                [0.275, 0.355, 0.506],
                 0.29,
             ),
             Self::Dusk if range => (
                 0.245,
                 -0.75,
-                48000.,
+                47700.,
                 11.43,
-                1.47,
+                2.46,
                 [1., 0.69, 0.39],
                 [1., 0.855, 0.691],
-                [0.188, 0.236, 0.363],
+                [0.313, 0.395, 0.579],
                 0.30,
             ),
             Self::Golden => (
@@ -275,10 +275,22 @@ impl Mood {
             ..Grade::NEUTRAL
         };
         s.bloom = 0.038;
-        if range {
-            s.grade.post_saturation = if self == Self::Dusk { 1.07 } else { 1.09 };
+        if range && matches!(self, Self::Golden | Self::Dusk) {
+            // Bevy grades exposed linear light before AgX. A contrast pivot at
+            // 0.5 clips weak skylight. Use a single continuous response with
+            // a true zero at black, including the transitions between zones.
+            let response = Section {
+                gamma: if self == Self::Dusk { 1.132 } else { 1.043 },
+                ..Section::NEUTRAL
+            };
+            s.grade.shadows = response;
+            s.grade.midtones = response;
+            s.grade.highlights = response;
+            s.grade.post_saturation = if self == Self::Dusk { 1.045 } else { 1.06 };
+        } else if range {
+            s.grade.post_saturation = 1.09;
             s.grade.midtones.contrast = 1.04;
-            s.grade.shadows.gamma = if self == Self::Dusk { 1.12 } else { 1.08 };
+            s.grade.shadows.gamma = 1.08;
             s.grade.shadows.lift = 0.011;
         }
         s.dof_f_stops = 0.0;
@@ -296,6 +308,30 @@ impl Mood {
         };
         gas.sky_sh = compute_sky_sh(self, sun_dir, Vec3::from(rgb), Vec3::from(fill), ibl);
         s
+    }
+}
+
+#[test]
+fn range_retains_low_skylight_without_a_lift_at_black() {
+    for mood in [Mood::Golden, Mood::Dusk] {
+        let mut gas = crate::gas::GasParams::default();
+        let grade = mood.for_site(crate::look::scene(), &mut gas, true).grade;
+        // Sectional grading operates on linear light, before the AgX curve.
+        // A black offset can hide true darkness or erase several f-stops.
+        for s in [grade.shadows, grade.midtones, grade.highlights] {
+            let response = |v: f32| {
+                let linear = (0.5 + (v - 0.5) * s.contrast) * s.gain + s.lift;
+                linear.max(0.0).powf(1.0 / s.gamma)
+            };
+            assert_eq!(response(0.0), 0.0);
+            assert!(response(0.0005) > 0.0);
+            assert!(response(0.003) > response(0.0005));
+            assert!((response(1.0) - 1.0).abs() < 1e-6);
+            assert_eq!(s.gamma, grade.shadows.gamma);
+            assert_eq!(s.gain, grade.shadows.gain);
+            assert_eq!(s.contrast, grade.shadows.contrast);
+            assert_eq!(s.lift, grade.shadows.lift);
+        }
     }
 }
 

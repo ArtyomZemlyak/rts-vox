@@ -93,3 +93,67 @@ struct MotionOut {
     }
     return p.clip_from_world*vec4(at,1.0);
 }
+
+// Only these entries read the outer survey. The four sides of a ring
+// have identical endpoints. pitch and steps() are paired with hinterland.rs.
+@group(0) @binding(32) var outer_sampler:sampler;
+@group(0) @binding(34) var outer_survey:texture_2d_array<f32>;
+struct OuterVertex {
+    @builtin(position) clip:vec4<f32>,
+    @location(0) normal:vec3<f32>,
+    @location(1) projected:vec4<f32>,
+}
+
+@vertex fn exterior_vertex(@builtin(vertex_index) vertex:u32,
+                           @builtin(instance_index) strip:u32)->OuterVertex {
+    let dim=textureDimensions(outer_survey,0);
+    let n=max(dim.x,dim.y);
+    let steps=(2u*n+4u)/5u+8u;
+    let row=strip%steps+(vertex&1u);
+    let side=strip/steps;
+    let run=min(2u*n,min(row,10u)+5u*(max(row,10u)-10u));
+    let radial=f32(run)/f32(n);
+    let along=f32(vertex>>1u)/f32(n)*(1.+2.*radial)-radial;
+    let crosswise=select(-radial,1.+radial,(side&1u)!=0u);
+    let uv=select(vec2(along,crosswise),vec2(crosswise,along),side>=2u);
+    let xz=uv/p.survey_grid.xy;
+    let inset=vec2(.5)/vec2<f32>(dim);
+    let far=textureSampleLevel(outer_survey,outer_sampler,clamp(uv*.2+vec2(.4),inset,vec2(1.)-inset),11,0.);
+    let weights=vec2(255.,65280.);
+    var y=dot(far.xy,weights);
+    var tilt=far.zw*2.-1.;
+    if row<10u {
+        let join=clamp(uv,inset,vec2(1.)-inset);
+        let edge=textureSampleLevel(outer_survey,outer_sampler,join,0,0.);
+        let w=smoothstep(0.,10.,f32(row));
+        y=mix(dot(edge.zw,weights),y,w);
+        tilt=mix(edge.xy*2.-1.,tilt,w);
+    }
+    let up=sqrt(max(.002,1.-dot(tilt,tilt)));
+    let clip=p.clip_from_world*vec4(xz.x,y,xz.y,1.);
+    return OuterVertex(clip,vec3(tilt.x,up,tilt.y),clip);
+}
+
+struct OuterDepth {
+    @location(0) normal:vec4<f32>,
+    @location(1) surface_id:u32,
+}
+struct OuterMotion {
+    @location(0) normal:vec4<f32>,
+    @location(1) surface_id:u32,
+    @location(2) velocity:vec2<f32>,
+}
+
+@fragment fn exterior_fragment(input:OuterVertex)->OuterDepth {
+    // The upper bit keeps the visual extension out of GI and gameplay stamps.
+    return OuterDepth(vec4(normalize(input.normal)*.5+vec3(.5),1.),32u|8u);
+}
+@fragment fn exterior_motion(input:OuterVertex)->OuterMotion {
+    let now=p.stable_from_clip*input.projected;
+    let prev=p.previous_from_clip*input.projected;
+    var flow=vec2(2.);
+    if now.w>1e-6 && prev.w>1e-6 {
+        flow=(now.xy/now.w-prev.xy/prev.w)*vec2(.5,-.5);
+    }
+    return OuterMotion(vec4(normalize(input.normal)*.5+vec3(.5),1.),32u|8u,flow);
+}

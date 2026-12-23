@@ -98,6 +98,16 @@ fn occlusion_tap(
     let pos_px = vec2<f32>(p) + vec2<f32>(0.5, 0.5);
     let uv = pos_px / dimsf;
     let pos = view_pos(uv, d0);
+    // As the projected radius falls below a pixel, the hemisphere starts
+    // sampling the receiver itself. The random rotation then stains even an
+    // empty, sunlit cliff. Fade by screen coverage in both projection modes.
+    let center_clip = cfg.clip_from_view * vec4<f32>(pos, 1.0);
+    let radius_px = cfg.radius * 0.5 * abs(cfg.clip_from_view[1][1]) * dimsf.y
+        / max(center_clip.w, 1e-5);
+    let coverage = smoothstep(0.82, 2.85, radius_px);
+    if coverage <= 0.0 {
+        return AoTap(0.0, pos.z, vec3<f32>(0.0, 0.0, 1.0), 0.0);
+    }
     let nw = textureLoad(normal_tex, p, 0).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
     let nv = (cfg.view_from_world * vec4<f32>(nw, 0.0)).xyz;
     let nv_len2 = dot(nv, nv);
@@ -134,6 +144,9 @@ fn occlusion_tap(
             continue;
         }
         valid += 1.0; // Sky is open, off-screen samples are unknown.
+        // Count an unresolved direction as open. Its quantised depth can
+        // never establish the presence of a second surface.
+        if all(sp == p) { continue; }
         let ds = depth_at(sp, hi);
         if (ds <= 0.0) {
             continue;
@@ -148,7 +161,7 @@ fn occlusion_tap(
             occ = occ + range_w;
         }
     }
-    return AoTap(occ / max(valid, 1.0), pos.z, n, 1.0);
+    return AoTap(coverage * occ / max(valid, 1.0), pos.z, n, 1.0);
 }
 
 fn bilateral_weight(center: AoTap, nb: AoTap, depth_tol: f32) -> f32 {

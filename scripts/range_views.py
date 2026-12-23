@@ -42,6 +42,16 @@ VIEWS = {
     "cliffs": ("Дальний массив", (5385,1160,3360,5080,437,6440,0,36)),
     "above": ("Площадка сверху", (5810,880,3460,5560,277,3850,670,40)),
     "basin": ("Карта выработки", (4462,865.6,2984,3310,367,4370,850,40)),
+    "crown": ("Каменные зубцы", (5354,608,4062,5733,439,4540,0,49)),
+    "front": ("Стенка уступа", (5920,427,3938,5804,439,4515,0,50)),
+    "top": ("Профиль хребта", (6094,965,4124,5579,320,4607,0,39)),
+    "north": ("Лес у ущелья", (4810,1016,6924,3630,564,9336,0,32)),
+    "skyline": ("Дальние хребты", (5940,1032,5782,8080,671,7444,0,45)),
+    "delta": ("Западная долина", (4700,872,5232,2380,446,2676,0,40)),
+    "mesa": ("Восточные отроги", (5080,908,3640,7735,638,2960,0,36)),
+    "line": ("Горизонт за базой", (7580,505,7780,9512,336,9535,0,30)),
+    "rim": ("У края долины", (746,608,801,284,349,234,0,38)),
+    "fork": ("Вид к перевалу", (7874,638,8174,5942,501,6501,0,41)),
 }
 EVENTS = {
     "00-ready": "На позиции", "01-aim": "Наведение", "01-heavy": "Тяжёлые орудия",
@@ -135,22 +145,68 @@ def manifest(out, looks, pairs):
                                     camera=list(baseline(VIEWS[k][1]))) for k in pairs})
 
 
-def record_reference(out, scene, exe, zone, names, title):
+def record_reference(out, scene, exe, zone, names, title, *, resume=False):
     """Single camera per launch also works on the archived seven-coordinate renderer."""
-    if not names or not title or any(out.iterdir()):
-        raise ValueError("Record a named reference in an empty directory")
-    sources = {"scene": fingerprint(scene), "exe": fingerprint(exe)}
+    names = list(names)
+    checkpoint = out / "baseline.partial.json"
+    final = out / "baseline.json"
+    if not title or not names or len(set(names)) != len(names):
+        raise ValueError("Record a named reference with distinct cameras")
+    if final.exists() or (not resume and any(out.iterdir())):
+        raise ValueError("Use an empty directory or resume an interrupted reference")
+
+    def inputs():
+        return {"scene": fingerprint(scene), "exe": fingerprint(exe)}
+
+    plan = dict(inputs=inputs(), title=title, look="golden", zone=zone,
+                route={k: list(baseline(VIEWS[k][1])) for k in names})
     images = {}
-    for name in names:
+
+    def save():
+        publish(checkpoint, (json.dumps(dict(plan=plan, images=images),
+                                       indent=2, ensure_ascii=False)+"\n").encode())
+
+    if resume:
+        data = json.loads(checkpoint.read_bytes())
+        images = data["images"]
+        # --exclude may drop a pending camera incompatible with the earlier
+        # renderer. The camera, order and hash of every completed pair stay fixed.
+        previous = data["plan"]
+        previous["route"] = {k: v for k, v in previous["route"].items() if k in names}
+        if (previous != plan or list(previous["route"]) != names
+                or list(images) != names[:len(images)]
+                or {p.stem for p in out.glob("*.png")} != set(images)):
+            raise ValueError("Archive inputs, cameras or completed frames changed")
+        check_reference(dict(plan, images=images), out, images)
+        for key in images:
+            if png_size(out/f"{key}.png") != (1920, 1080):
+                raise ValueError(f"Bad size in saved reference: {key}")
+        # Keep the error log even if the retry fails for a different reason.
+        log = out / "capture.log"
+        if log.exists():
+            for n in range(1, 10000):
+                saved = out / f"interrupted-{n}.log"
+                if not saved.exists():
+                    log.rename(saved)
+                    break
+            else:
+                raise ValueError("Archive has too many interrupted logs")
+    save()
+    for name in names[len(images):]:
         pose = baseline(VIEWS[name][1])
         print(name, flush=True)
         capture_scene(scene, exe, out, "golden", {name: pose[:7]}, "1920,1080", hud=True, zone=zone)
         (out/"capture.log").replace(out/f"{name}.log")
+        if plan["inputs"] != inputs():
+            raise ValueError("Archive changed during capture")
         images[name] = dict(camera=list(pose), sha256=fingerprint(out/f"{name}.png"))
-    if sources != {"scene": fingerprint(scene), "exe": fingerprint(exe)}:
+        save()
+    if plan["inputs"] != inputs():
         raise ValueError("Archive changed during capture")
-    report = dict(inputs=sources, title=title, look="golden", zone=zone, images=images)
-    publish(out/"baseline.json", (json.dumps(report, indent=2, ensure_ascii=False)+"\n").encode())
+    report = dict(inputs=plan["inputs"], title=title, look="golden", zone=zone, images=images)
+    check_reference(report, out, names)
+    publish(final, (json.dumps(report, indent=2, ensure_ascii=False)+"\n").encode())
+    checkpoint.unlink()
 
 
 def check_reference(info, folder, keys):
@@ -171,6 +227,7 @@ def main():
     parser.add_argument("--dimensions", default="1920,1080")
     parser.add_argument("--before", type=Path, help="Original PNGs with the same eye/aim and 75° FOV")
     parser.add_argument("--record-reference", type=Path, help="Record a complete earlier .ron using --exe")
+    parser.add_argument("--resume-reference", action="store_true", help="Validate and resume a partial --record-reference")
     parser.add_argument("--reference-title", default="Исходник")
     parser.add_argument("--reference-zone", type=int, default=1)
     parser.add_argument("--exclude", nargs="+", choices=VIEWS, default=[])
@@ -185,10 +242,12 @@ def main():
             parser.error("Record the earlier version separately, at 1920,1080")
         record_reference(out, args.record_reference.resolve(strict=True), args.exe.resolve(strict=True),
                          args.reference_zone, [k for k in VIEWS if k not in args.exclude],
-                         args.reference_title)
+                         args.reference_title, resume=args.resume_reference)
         return
-    if args.exclude:
-        parser.error("--exclude only applies to --record-reference")
+    if args.exclude or args.resume_reference:
+        parser.error("--exclude and --resume-reference only apply to --record-reference")
+    if args.before and (args.before/"baseline.partial.json").exists():
+        parser.error("Incomplete baseline. Resume recording before using --before.")
     reference = None
     if args.before and (args.before/"baseline.json").is_file():
         reference = json.loads((args.before/"baseline.json").read_bytes())

@@ -1,0 +1,264 @@
+//! Static groups beyond the battlefield. Share the authored silhouettes
+//! and actual rasterised slopes, never the active root or destruction lists.
+use super::range_landscape::{hash, roll};
+use super::*;
+use render::ground_survey::GroundSurvey;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct Patches {
+    installed: Option<Arc<GroundSurvey>>,
+    visible: bool,
+    entities: Vec<Entity>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Site {
+    pub base: [i32; 3],
+    pub seed: u32,
+    pub size: f32,
+    pub moisture: f32,
+    pub grade: Vec2,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub(super) enum Layer {
+    Trees,
+    Brush,
+}
+
+// Match noise2_grad and the exterior ground shader. The soil colour lives
+// in the same hollows as the visible tree groups on either side of zero.
+fn patch(x: i32, z: i32, step: i32, offset: [i32; 2]) -> f32 {
+    let curve = |a: i32| {
+        let v = (a.rem_euclid(step) as f32 + 0.5) / step as f32;
+        v * v * v * (v * (v * 6. - 15.) + 10.)
+    };
+    let (u, v) = (curve(x), curve(z));
+    let (a, b) = (
+        x.div_euclid(step) + offset[0],
+        z.div_euclid(step) + offset[1],
+    );
+    let value = |i: i32, j: i32| {
+        let h = (i as u32)
+            .wrapping_mul(374761393)
+            .wrapping_add((j as u32).wrapping_mul(668265263));
+        let h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+        ((h ^ (h >> 16)) & 65535) as f32 / 65535.
+    };
+    let at = |j| value(a, j) * (1. - u) + value(a + 1, j) * u;
+    at(b) * (1. - v) + at(b + 1) * v
+}
+
+fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
+    if s.exterior.is_none() {
+        return;
+    }
+    let [w, d] = s.size.map(|v| v as i32);
+    let pine = layer == Layer::Trees;
+    let (pitch, reach, salt) = if pine {
+        (35, 9300, 0x6847ad03u32)
+    } else {
+        (16, 1030, 0x345fcd18u32)
+    };
+    let limit = reach.min(w.min(d) * 19 / 10);
+    for j in (-limit..d + limit).step_by(pitch as usize) {
+        for i in (-limit..w + limit).step_by(pitch as usize) {
+            if i >= 0 && j >= 0 && i + pitch <= w && j + pitch <= d {
+                continue;
+            }
+            let key = (i as u32).wrapping_mul(65536) ^ (j as u32);
+            let seed = hash(key ^ salt);
+            let r = |index| roll(seed, index);
+            let x = i + (pitch as f32 * (0.11 + 0.78 * r(3))) as i32;
+            let z = j + (pitch as f32 * (0.11 + 0.78 * r(4))) as i32;
+            let u = x.clamp(0, w - 1);
+            let v = z.clamp(0, d - 1);
+            let distance = ((x - u) as f32).hypot((z - v) as f32);
+            if distance >= limit as f32 || distance < if pine { 29. } else { 5. } {
+                continue;
+            }
+            let fade = ((limit as f32 - distance) / (limit as f32 * 0.41)).min(1.);
+            let basin = patch(x, z, 580, [5, 11]);
+            let group = patch(x, z, 221, [17, 23]);
+            let field = patch(x, z, 67, [31, 43]);
+            let mixture = 0.42 * basin + 0.43 * group + 0.15 * field;
+            let cover = if pine {
+                ((mixture - 0.524) * 4.12).clamp(0., 0.96) * (distance / 720.).min(1.)
+            } else {
+                let turf = s.filtered(
+                    (2 * u - x).clamp(0, w - 1),
+                    (2 * v - z).clamp(0, d - 1),
+                    2,
+                    0,
+                );
+                let live = (1. - distance / 420.).max(0.);
+                let mix = 0.32 * mixture + 0.68 * field;
+                let chance =
+                    0.62 * live * turf + (0.005 + (mix - 0.42).max(0.) * 1.14) * (1. - 0.5 * live);
+                chance.min(0.84)
+            };
+            if r(8) > cover * fade {
+                continue;
+            }
+            let Some((height, gradient)) = s.exterior_surface(x as f32 + 0.5, z as f32 + 0.5)
+            else {
+                continue;
+            };
+            let grade = Vec2::from_array(gradient);
+            let slope = grade.length();
+            let rocky = if pine {
+                0.37 + r(12) * 0.46
+            } else {
+                0.51 + r(13) * 0.19
+            };
+            if slope > rocky {
+                continue;
+            }
+            let moisture = (mixture + 0.16 * r(14) - 0.25 * slope - 0.12).clamp(0.08, 0.64);
+            let size = if pine {
+                // A hollow below the broad shoulders can sustain older conifers.
+                let altitude = (height - 270.).max(0.);
+                if altitude > 1650. + r(15) * 320. {
+                    continue;
+                }
+                let grade_factor = (0.74 + 0.5 * moisture - 0.23 * slope).clamp(0.68, 1.1);
+                (16. + 57. * r(6).sqrt() + 5. * (group - 0.5)) * grade_factor
+            } else {
+                2.83 + 4.32 * r(7) + moisture * 1.31
+            };
+            place(Site {
+                base: [x, height.round() as i32, z],
+                seed,
+                size,
+                moisture,
+                grade,
+            });
+        }
+    }
+}
+
+impl Patches {
+    pub(super) fn clear(&mut self, commands: &mut Commands) {
+        for e in self.entities.drain(..) {
+            commands.entity(e).despawn();
+        }
+        self.installed = None;
+        self.visible = false;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sync(
+        &mut self,
+        layer: Layer,
+        gas: &GasInput,
+        camera: &Query<&Projection, With<GasCamera>>,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        material: &Handle<StandardMaterial>,
+        emit: impl Fn(&mut grass::TileGeometry, Site),
+    ) {
+        let Some(s) = gas.ground_survey.as_ref().filter(|s| s.exterior.is_some()) else {
+            self.clear(commands);
+            return;
+        };
+        let p = &gas.params;
+        let enabled = p.world_quality.z > 1.5
+            && p.survey_grid.x > 0.
+            && p.look.y == 0.
+            && p.section.truncate().length_squared() <= 0.5
+            && matches!(camera.single(), Ok(Projection::Perspective(_)));
+        if self
+            .installed
+            .as_ref()
+            .is_some_and(|old| !Arc::ptr_eq(old, s))
+        {
+            self.clear(commands);
+        }
+        if self.visible != enabled {
+            self.visible = enabled;
+            for &e in &self.entities {
+                commands.entity(e).insert(if enabled {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
+        }
+        if !enabled || self.installed.is_some() {
+            return;
+        }
+        let mut tiles = BTreeMap::<[i32; 2], grass::TileGeometry>::new();
+        let tile = if layer == Layer::Trees { 1568 } else { 800 };
+        sites(s, layer, |site| {
+            let [x, _, z] = site.base;
+            let key = [x.div_euclid(tile), z.div_euclid(tile)];
+            emit(tiles.entry(key).or_default(), site);
+        });
+        for geometry in tiles.into_values() {
+            if !geometry.indices.is_empty() {
+                let entity = commands
+                    .spawn((
+                        Mesh3d(meshes.add(geometry.into_mesh())),
+                        MeshMaterial3d(material.clone()),
+                        Transform::IDENTITY,
+                    ))
+                    .id();
+                self.entities.push(entity);
+            }
+        }
+        self.installed = Some(s.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn neighbouring_groves_follow_the_raster_and_stay_out_of_play() {
+        let map = world_quality::built_in();
+        assert!(map.exterior.is_some());
+        let [w, d] = map.size.map(|v| v as i32);
+        for layer in [Layer::Trees, Layer::Brush] {
+            let one = || {
+                let mut roots = Vec::new();
+                sites(map, layer, |site| {
+                    let [x, y, z] = site.base;
+                    assert!(x < 0 || x >= w || z < 0 || z >= d);
+                    let h = map
+                        .exterior_surface(x as f32 + 0.5, z as f32 + 0.5)
+                        .unwrap()
+                        .0;
+                    assert!((h - y as f32).abs() <= 0.501);
+                    assert!(site.grade.length() <= 0.85);
+                    assert!((0.08..=0.64).contains(&site.moisture));
+                    assert!(site.size > 0. && site.size < 85.);
+                    roots.push((x, z, site.seed));
+                });
+                roots
+            };
+            let roots = one();
+            assert_eq!(roots, one());
+            let mut corners = [0; 4];
+            for &(x, z, _) in &roots {
+                let bank = if x < 0 {
+                    0
+                } else if x >= w {
+                    1
+                } else if z < 0 {
+                    2
+                } else {
+                    3
+                };
+                corners[bank] += 1;
+            }
+            println!(
+                "{layer:?} across the boundary: {} sites, {corners:?}",
+                roots.len()
+            );
+            assert!((1000..110000).contains(&roots.len()));
+            assert!(corners.iter().all(|n| *n > 100));
+        }
+    }
+}

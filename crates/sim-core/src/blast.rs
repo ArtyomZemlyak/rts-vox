@@ -2861,6 +2861,8 @@ impl RangeTerrain {
 
     /// The same column survey at one world cell per sample. For checking
     /// individual roads, relief joins and shorelines without allocating a world.
+    /// Alongside the two survey bits, bit 2 marks the procedural tree's actual
+    /// root column. The surrounding 28 x 28 habitat tile only sets bit 0.
     pub fn survey_window(
         layout: RangeLayout,
         origin: [u32; 2],
@@ -2902,7 +2904,10 @@ impl RangeTerrain {
                         && b.max[1] > height as i32
                         && b.contains([x as i32, b.min[1], z as i32]))
                     .map(|b| b.max[1]).max().unwrap_or(0);
-                let flags = u16::from(c.tree.is_some()) | (u16::from(c.road) << 1);
+                let root = pitch == 1 && matches!(c.tree, Some((_, _, 0, 0)));
+                let flags = u16::from(c.tree.is_some())
+                    | (u16::from(c.road) << 1)
+                    | (u16::from(root) << 2);
                 rows.push([height as u16, mat, water as u16, flags]);
             }
         }

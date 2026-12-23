@@ -22,6 +22,26 @@ class ProofCameras(unittest.TestCase):
         self.layers = np.zeros((len(ws.LAYERS), *shape, 4), dtype="u1")
         self.before = ws.encode(self.terrain, self.layers)
 
+    def test_named_and_manual_routes_preserve_angles_and_order(self):
+        self.assertIsNone(proof.route_for())
+        names = ["glade", "basin", "pond"]
+        shots = proof.route_for(names)
+        self.assertEqual(list(shots), names)
+        self.assertEqual(shots["basin"], proof.VIEWS["basin"][1])
+        a = "200,1200,160,50,360,240,480,38"
+        b = "60,1100,10,250,513,50,0,45"
+        route = proof.route_for(cameras=[a, b])
+        self.assertEqual(list(route), ["view-01", "view-02"])
+        self.assertEqual(route["view-01"][-2:], (480, 38))
+        self.assertEqual(route["view-02"][-2:], (0, 45))
+        for args in [(["pond", "pond"], []), (["typo"], []), (names, [a])]:
+            with self.assertRaises(ValueError):
+                proof.route_for(*args)
+        for text in ["1", "nan,1100,10,250,513,50,0,45", a[:-2]+"95",
+                     a.replace("480","-1"), "1,200,0,1,7,0,0,47"]:
+            with self.assertRaises(ValueError):
+                proof.route_for(cameras=[text])
+
     def test_isolated_wet_cells_set_target_height_for_optics_only(self):
         self.layers[6, 8:16, 11:20] = 77
         self.terrain.water[12, 16] = 318
@@ -47,6 +67,41 @@ class ProofCameras(unittest.TestCase):
             self.assertIn("top", views)
             for x, y, z, *_ in views.values():
                 self.assertTrue(0 <= x < 58*16 and 0 <= z < 36*16 and y > 280)
+
+    def test_outer_cells_frame_a_mountain_and_never_aim_at_a_matching_soil_texel(self):
+        self.layers[11, 12, 49, :2] = [8, 3]
+        after = ws.encode(self.terrain, self.layers)
+        impact, mask = proof.changes(self.before, after, self.terrain)
+        self.assertEqual((impact["cells"], impact["exterior_cells"]), (1, 1))
+        self.assertFalse(mask.any())
+        shots = proof.exterior_cameras(self.terrain, self.before, after)
+        self.assertEqual(set(shots), {"rim-east"})
+        x,y,z,cx,cy,cz,span,_ = shots["rim-east"]
+        self.assertTrue(0 < x < 58*16 and 0 < z < 36*16 and y > 280)
+        self.assertEqual((cx, cy, cz, span), (49.5*80-2*58*16,776,12.5*80-2*36*16,0))
+        self.layers[1, 12, 49, 0] = 50
+        mixed = ws.encode(self.terrain, self.layers)
+        stats, mask = proof.changes(self.before, mixed, self.terrain)
+        self.assertEqual((stats["cells"], int(mask.sum())), (2,1))
+
+    def test_legacy_pairs_use_only_their_own_planes(self):
+        def pack(magic,n):
+            header = list(ws.HEADER.unpack_from(self.before))
+            header[0],header[4] = magic,n
+            payload = self.layers[:n].tobytes()
+            raw = ws.HEADER.pack(*header)
+            header[8] = ws.checksum(raw[:40],raw[48:],payload)
+            return ws.HEADER.pack(*header)+payload
+        for version,count in enumerate((6,7,8),1):
+            magic = f"RTSVGS0{version}".encode()
+            self.layers.fill(0)
+            first = pack(magic,count)
+            self.layers[count-1,2,2,0] = 5
+            edit, mask = proof.changes(first, pack(magic,count), self.terrain)
+            self.assertTrue(mask[2,2])
+            self.assertEqual(edit["fields"],{ws.LAYERS[count-1][0]:1})
+            with self.assertRaises(ValueError):
+                proof.changes(first,self.before,self.terrain)
 
     def test_noop_different_light_or_different_scene_not_a_paint_comparison(self):
         with self.assertRaisesRegex(ValueError, "identical"):

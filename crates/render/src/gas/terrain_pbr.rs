@@ -289,12 +289,84 @@ const RANGE_MAPS: [&[u8]; 3] = [
     include_bytes!("../../../../data/asset-studio/world/range-earth-surface.ktx2"),
 ];
 
+/// An explicit, per-process material preview. Validate the complete candidate
+/// and base before opening a window. Store the resulting images rather than
+/// paths so a concurrent artist edit cannot replace bytes after validation.
+#[derive(Resource)]
+pub struct MaterialPreview {
+    pack: Option<(PathBuf, ParsedTerrainPbr)>,
+    signature: String,
+}
+
+fn signature(data: &[u8]) -> String {
+    sha256(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn limited(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let file = std::fs::File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::other("expected a file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(max + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max {
+            return Err(std::io::Error::other("file too large"));
+        }
+        Ok(bytes)
+    };
+    read().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+const MAP_NAMES: [&str; 3] = [
+    "range-earth-color.ktx2",
+    "range-earth-normal.ktx2",
+    "range-earth-surface.ktx2",
+];
+
+fn checked_maps<'a>(manifest: &[u8], maps: [&'a [u8]; 3]) -> Result<[&'a [u8]; 3], String> {
+    let report: serde_json::Value = serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
+    if report["schema"] != "earth-candidate/1"
+        || report["outputs"].as_object().is_none_or(|o| o.len() != 3)
+    {
+        return Err("expected earth-candidate/1 with exactly three outputs".into());
+    }
+    for (name, bytes) in MAP_NAMES.into_iter().zip(maps) {
+        if report["outputs"][name] != signature(bytes) {
+            return Err(format!("candidate hash mismatch: {name}"));
+        }
+    }
+    Ok(maps)
+}
+
+impl MaterialPreview {
+    pub fn load(folder: &Path) -> Result<Self, String> {
+        let manifest = limited(&folder.join("candidate.json"), 256 * 1024)?;
+        // Fixed relative names only. Never follow filenames from the report.
+        let [color, normal, surface] =
+            MAP_NAMES.map(|name| limited(&folder.join(name), 16 * 1024 * 1024));
+        let (color, normal, surface) = (color?, normal?, surface?);
+        let maps = checked_maps(&manifest, [&color, &normal, &surface])?;
+        let (path, mut pack) = load_from_disk().ok_or("no valid base terrain_pbr.vpak")?;
+        append_maps(&mut pack, maps).ok_or("invalid or incompatible terrain arrays")?;
+        Ok(Self {
+            pack: Some((path, pack)),
+            signature: signature(&manifest),
+        })
+    }
+}
+
 fn append_range_layers(pack: &mut ParsedTerrainPbr) -> Option<()> {
+    append_maps(pack, RANGE_MAPS)
+}
+
+fn append_maps(pack: &mut ParsedTerrainPbr, maps: [&[u8]; 3]) -> Option<()> {
     if pack.tile_size != RANGE_SIDE {
         return None;
     }
     let decode = |index: usize, vk| {
-        let bytes = RANGE_MAPS[index];
+        let bytes = maps[index];
         bc::valid_array(bytes, vk, RANGE_SIDE, RANGE_LAYERS)?;
         bc::decode_array(bytes, RANGE_LAYERS, vk == 146, vk != 141)
     };
@@ -398,6 +470,14 @@ impl TerrainPbrGpu {
     /// Load `assets/packs/terrain_pbr.vpak` if present and valid; otherwise synthesize
     /// clean 12-layer 16x16 + 2-layer 16x16 fallback `D2Array` textures (`loaded = false`).
     pub fn load(device: &RenderDevice, queue: &RenderQueue) -> Self {
+        Self::with_preview(device, queue, None)
+    }
+
+    pub(super) fn with_preview(
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        preview: Option<ResMut<MaterialPreview>>,
+    ) -> Self {
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("terrain pbr anisotropic repeat"),
             address_mode_u: AddressMode::Repeat,
@@ -409,10 +489,26 @@ impl TerrainPbrGpu {
             anisotropy_clamp: 16,
             ..default()
         });
-        if let Some((path, mut parsed)) = load_from_disk() {
-            if append_range_layers(&mut parsed).is_none() {
-                bevy::log::warn!("Local quarry materials unavailable, keeping the base TPBR layers");
-            }
+        let mut preview_hash = None;
+        let source = if let Some(mut pending) = preview {
+            preview_hash = Some(pending.signature.clone());
+            Some(
+                pending
+                    .pack
+                    .take()
+                    .expect("material preview consumed twice"),
+            )
+        } else {
+            load_from_disk().map(|(path, mut parsed)| {
+                if append_range_layers(&mut parsed).is_none() {
+                    bevy::log::warn!(
+                        "Local quarry materials unavailable, keeping the base TPBR layers"
+                    );
+                }
+                (path, parsed)
+            })
+        };
+        if let Some((path, parsed)) = source {
             bevy::log::info!(
                 "Loaded terrain PBR pack {} ({}x{}, macro {}x{})",
                 path.display(),
@@ -433,6 +529,9 @@ impl TerrainPbrGpu {
                 "terrain pbr macro_tread",
                 parsed.macro_tread,
             );
+            if let Some(hash)=preview_hash {
+                println!("Loaded earth candidate {hash}");
+            }
             return Self {
                 _albedo_h: albedo_h,
                 albedo_h_view,
@@ -654,12 +753,37 @@ mod tests {
     }
 
     #[test]
+    fn preview_matches_fixed_map_names_and_exact_bytes() {
+        let values: [&[u8]; 3] = [b"red", b"normal", b"single source"];
+        let mut report = serde_json::json!({"schema":"earth-candidate/1","outputs":{}});
+        for (name, bytes) in MAP_NAMES.into_iter().zip(values) {
+            report["outputs"][name] = signature(bytes).into();
+        }
+        let bytes = serde_json::to_vec(&report).unwrap();
+        assert_eq!(checked_maps(&bytes, values).unwrap(), values);
+        let mut changed = values;
+        changed.swap(1, 2);
+        assert!(checked_maps(&bytes, changed).is_err());
+        assert!(checked_maps(b"{}", values).is_err());
+        report["outputs"]["unexpected"] = signature(b"other").into();
+        assert!(checked_maps(&serde_json::to_vec(&report).unwrap(), values).is_err());
+    }
+
+    #[test]
     fn local_layers_preserve_base_and_mip_order() {
         let mut small = parse(&build_tpbr(16, 16)).unwrap();
         assert_eq!(append_range_layers(&mut small), None);
         assert_eq!(small.albedo_h.texture_descriptor.size.depth_or_array_layers, LAYER_COUNT);
         let mut pack = parse(&build_tpbr(RANGE_SIDE, 16)).unwrap();
         let base = pack.albedo_h.data.clone().unwrap();
+        let mut wrong = RANGE_MAPS;
+        wrong[2] = RANGE_MAPS[0];
+        assert_eq!(append_maps(&mut pack, wrong), None);
+        assert!(pack.albedo_h.data.as_deref() == Some(base.as_slice()));
+        assert_eq!(
+            pack.normal.texture_descriptor.size.depth_or_array_layers,
+            LAYER_COUNT
+        );
         let local = bc::decode_array(RANGE_MAPS[0], RANGE_LAYERS, true, true)
             .unwrap().data.unwrap();
         append_range_layers(&mut pack).expect("all 3 local arrays must be present");

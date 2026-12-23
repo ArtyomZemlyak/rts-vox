@@ -22,9 +22,11 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter as blur, map_c
 
 if __package__:
     from .world_files import publish
+    from . import terrain_light
     from . import terrain_relief_v6 as relief
 else:
     from world_files import publish
+    import terrain_light
     import terrain_relief_v6 as relief
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +41,10 @@ LAYERS = (
     ("traffic", "embankment", "apron", "oxidation"),
     ("extinction_r", "extinction_g", "extinction_b", "mineral"),
     ("through", "turn_right", "turn_left", "junction"),
+    ("sky_return_r", "sky_return_g", "sky_return_b", "sky_access"),
+    ("golden_return_r", "golden_return_g", "golden_return_b", "sky_direction_x"),
+    ("dusk_return_r", "dusk_return_g", "dusk_return_b", "sky_direction_z"),
+    ("out_low", "out_high", "out_normal_x", "out_normal_z"),
 )
 NO_APRON = (0., 0., 0., 0.)
 SUNS = ((.42, -2.24), (.19, -2.60))
@@ -324,6 +330,30 @@ def meadow_cover(turf, moist, leeward, verge, wet):
     return clip(turf*(.23+.82*canopy)*(.17+.83*bare))*(~wet)
 
 
+def outer_relief(height, shape):
+    """Pack a colour-only hinterland at five times the survey pitch."""
+    if height is None:
+        return np.zeros((*shape,4),dtype='f')
+    if (height.shape!=shape or not np.isfinite(height).all()
+            or height.min()<0. or height.max()>65535.):
+        raise ValueError("Invalid outline heightfield")
+    y = np.rint(height).astype('f')
+    gz,gx = np.gradient(y,PITCH*5)
+    inv = 1./np.sqrt(1.+gx*gx+gz*gz)
+    return np.stack([(y%256)/255.,np.floor(y/256.)/255.,
+                     .5-.5*gx*inv,.5-.5*gz*inv],axis=2)
+
+
+def unorm_bytes(data):
+    """Keep single-layer rebakes identical to a stack of mixed precision.
+
+    Multiplication in float32 can round a number just above or below the
+    half-step to an exact tie. Round only once, after scaling in float64.
+    """
+    scaled = np.multiply(clip(data), 255., dtype=np.float64)
+    return np.rint(scaled, out=scaled).astype("u1")
+
+
 def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     x, z = terrain.coordinates()
     height, mat = terrain.height, terrain.mat
@@ -383,16 +413,20 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         np.stack(surface, axis=-1),
         np.stack(optics, axis=-1),
         junctions(terrain.roads, x, z),
+        *terrain_light.transfer(r, mat, wet, PITCH, suns, (golden,dusk)),
+        outer_relief(extra.get("hinterland"),height.shape),
     ])
     if data.shape != (len(LAYERS), *height.shape, 4) or not np.isfinite(data).all():
         raise ValueError("inconsistent or nonfinite ground fields")
-    return np.rint(clip(data)*255).astype("u1")
+    return unorm_bytes(data)
 
 
 def encode(terrain, layers, suns=SUNS, apron=NO_APRON):
     nz, nx = terrain.height.shape
+    if layers.shape != (len(LAYERS), nz, nx, 4) or layers.dtype != np.uint8:
+        raise ValueError("Invalid byte counts for a ground survey")
     payload = layers.tobytes()
-    header = HEADER.pack(b"RTSVGS03", nx*PITCH, nz*PITCH, PITCH, len(LAYERS),
+    header = HEADER.pack(b"RTSVGS04", nx*PITCH, nz*PITCH, PITCH, len(LAYERS),
                          0, 0, terrain.key, 0, *suns[0], *suns[1], *apron)
     integrity = checksum(header[:40], header[48:], payload)
     return header[:40] + struct.pack("<Q", integrity) + header[48:] + payload
@@ -404,7 +438,8 @@ def source_name(path):
 
 
 def provenance(scene, inputs):
-    sources = [scene, Path(__file__), Path(relief.__file__), ROOT / "data/range-editor.ron",
+    sources = [scene, Path(__file__), Path(relief.__file__), Path(terrain_light.__file__),
+               ROOT / "data/range-editor.ron",
                ROOT / "crates/sim-cli/src/bin/landscape-sample.rs",
                ROOT / "crates/sim-core/src/blast.rs", ROOT / "crates/modding/src/ground_survey.rs",
                ROOT / "crates/render/src/ground_survey.rs",
@@ -413,7 +448,7 @@ def provenance(scene, inputs):
 
 
 def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
-    """Visible channel audit and provenance. All measurements use raw texels."""
+    """Channel audit with height, transfer and sky direction decoded as in WGSL."""
     from PIL import Image
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -422,8 +457,15 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
     fields = {"height_dm": height, "water_dm": terrain.water, "surface_id": terrain.mat}
     for l, channels in enumerate(LAYERS):
         for k, name in enumerate(channels):
-            if name not in ("height_low", "height_high"):
-                fields[name] = layers[l, :, :, k].astype("f") / 255.
+            if name in ("height_low", "height_high", "out_low", "out_high"):
+                continue
+            value = layers[l,:,:,k].astype("f") / 255.
+            if "_return_" in name:
+                value *= value
+            elif name.startswith(("sky_direction_","out_normal_")):
+                value = value*2.-1.
+            fields[name] = value
+    fields["out_height_dm"] = layers[11,:,:,0].astype("f")+256.*layers[11,:,:,1]
     for name, field in fields.items():
         low, high = map(float, [field.min(), field.max()])
         stats[name] = {"min": low, "max": high, "mean": float(field.mean()), "nonzero": int(np.count_nonzero(field))}
@@ -435,7 +477,9 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
             rgb = np.stack([np.interp(t, [0., .33, .66, 1.], a) for a in
                             ([16, 29, 128, 255], [29, 91, 178, 226], [42, 114, 147, 153])], axis=-1)
         Image.fromarray(rgb.astype("u1")).save(folder / (name + ".png"))
-    manifest = dict(format="RTSVGS03", scene=scene.name, ground_key=f"{terrain.key:016x}",
+    manifest = dict(format="RTSVGS04", scene=scene.name,
+                    out_origin_dm=[-2*v*PITCH for v in reversed(height.shape)], out_step_dm=PITCH*5,
+                    ground_key=f"{terrain.key:016x}",
                     size_dm=[v*PITCH for v in reversed(height.shape)], step_dm=PITCH,
                     origin_dm=[0, 0], apron_dm=HEADER.unpack_from(data)[-4:], layer_layout=LAYERS, suns_radians=suns, fields=stats,
                     sha256=sha256(data).hexdigest(), editable=EDITABLE,

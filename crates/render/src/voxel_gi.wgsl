@@ -34,7 +34,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let section_face = dot(p.section.xyz, p.section.xyz) > 0.5
         && abs(dot(pos, p.section.xyz) + p.section.w) < 0.04
         && dot(normal, -p.section.xyz) > 0.98;
-    if section_face {
+    if section_face || (sid_raw & 32u) != 0u {
         textureStore(gi_sky_out, hp, vec4(0.0));
         textureStore(gi_bounce_out, hp, vec4(0.0));
         return;

@@ -20,7 +20,7 @@ class WindowTests(unittest.TestCase):
         self.a[..., 1] = 1
 
     def encode(self, *box):
-        return wd.HEADER.pack(b"RTSWIND1", 0xFF, *(box or self.box))+self.a.tobytes()
+        return wd.HEADER.pack(b"RTSWIND2", 0xFF, *(box or self.box))+self.a.tobytes()
 
     def test_roundtrip_and_bounds(self):
         self.a[5, 3] = 289, 7, 318, 2
@@ -36,7 +36,7 @@ class WindowTests(unittest.TestCase):
         raw = self.encode()
         self.a[0, 0, 3] = 4
         for bad in (b"\x00"*8+raw[8:], raw[:-1], raw+b"x", self.encode(),
-                    wd.HEADER.pack(b"RTSWIND1", 0, 125, 232, 7, 9)+raw[32:]):
+                    wd.HEADER.pack(b"RTSWIND2", 0, 125, 232, 7, 9)+raw[32:]):
             with self.assertRaises(ValueError):
                 wd.decode(bad, self.box)
         with self.assertRaises(ValueError):
@@ -76,6 +76,28 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(r["road_flag"], 2)
             self.assertEqual(r["nearest_water_dm"], 0)
 
+    def test_root_pin_checks_the_exact_trunk_and_still_guards_water_roads_and_material(self):
+        pin = (129, 235, 1)
+        b = self.a.copy()
+        b[1:6, 2:7, 3] = 1
+        b[1, 2, 3] = 5
+        for first, last in ((self.a, b), (b, self.a)):
+            r = wd.quantify(first, last, self.box, [pin], [pin])
+            tile, root = r["protected"]
+            self.assertEqual((tile["changed"], root["changed"], root["tree_cells"]), (5, 0, 5))
+            self.assertEqual(r["roots_added"], int(first is self.a))
+            self.assertEqual(r["roots_removed"], int(last is self.a))
+        for channel, value in ((0, 269), (1, 2), (2, 271), (3, 5), (3, 3)):
+            c = b.copy()
+            c[3, 4, channel] = value
+            r = wd.quantify(self.a, c, self.box, root_pins=[pin])
+            self.assertEqual(r["violations"]["pins"], 1)
+        self.a[0, 0, 3] = 5
+        wd.decode(self.encode(), self.box)
+        self.a[0, 0, 3] = 8
+        with self.assertRaises(ValueError):
+            wd.decode(self.encode(), self.box)
+
     def test_absence_is_not_zero_distance(self):
         r = wd.quantify(self.a, self.a, self.box)
         self.assertIsNone(r["nearest_road_dm"])
@@ -84,6 +106,30 @@ class WindowTests(unittest.TestCase):
         b = self.a.copy()
         b[3, 2, 0] += 1
         self.assertIsNone(wd.quantify(self.a, b, self.box)["nearest_water_dm"])
+
+    def test_stitched_region_checks_internal_edges_and_all_protected_discs(self):
+        x,z,w,d = self.box
+        b = self.a.copy()
+        b[3:5,3,0] += 5
+        def part(scene, box, exe):
+            start = box[1]-z
+            return {"terrain_key":"aa","window_sha256":"test"}, b[start:start+box[3]]
+        with patch.object(wd, "MAX_COLUMNS", 36), patch.object(wd, "sample", side_effect=part):
+            info, result = wd.sample_region(None,self.box,None)
+            self.assertEqual([p["box"] for p in info["strips"]], [[x,z,w,4],[x,z+4,w,3]])
+            self.assertTrue(np.array_equal(result,b))
+            audit = wd.quantify(self.a,result,self.box,[(x+3,z+3,1)])
+            self.assertEqual(audit["violations"]["pins"],2)
+            self.assertEqual(audit["violations"]["rim"],0)
+            self.assertEqual(audit["added_voxels"],10)
+            with self.assertRaises(ValueError):
+                wd.sample_region(None,(x,z,w,9),None)
+
+    def test_stitched_samples_must_come_from_the_same_surface(self):
+        parts = [({"terrain_key":"a"},self.a[:4]),({"terrain_key":"b"},self.a[4:])]
+        with patch.object(wd, "MAX_COLUMNS", 36), patch.object(wd, "sample", side_effect=parts):
+            with self.assertRaisesRegex(ValueError,"key changed"):
+                wd.sample_region(None,self.box,None)
 
     def test_mutation_during_native_read_invalidates_evidence(self):
         with TemporaryDirectory() as work:

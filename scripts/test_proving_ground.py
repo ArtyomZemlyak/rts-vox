@@ -25,6 +25,11 @@ class ProvingGroundTests(unittest.TestCase):
                           cls.text)
         if not field or len(field[1]) != 625 * 625 * 4:
             raise ValueError("Expected a complete packed kilometre heightfield")
+        cls.packed = field[1]
+        cls.patches = tuple(pg.cliffs.Patch((int(x),int(z)),int(cell),(int(w),int(d)),bytes.fromhex(data))
+                            for x,z,cell,w,d,data in re.findall(
+                                r'origin: \((\d+),(\d+)\), cell: (\d+), size: \((\d+),(\d+)\), offsets: "([0-9a-f]+)"',
+                                cls.text))
         raw = bytes.fromhex(field[1])
         cls.samples = [int.from_bytes(raw[i:i+2], "big") for i in range(0, len(raw), 2)]
 
@@ -78,7 +83,133 @@ class ProvingGroundTests(unittest.TestCase):
         def row(index):
             return (self.samples[index] >> 4)*(16-dx) + (self.samples[index+1] >> 4)*dx
 
-        return (row(k)*(16-dz) + row(k+625)*dz + 128)//256
+        return (row(k)*(16-dz) + row(k+625)*dz + 128)//256 + sum(p.at(x,z) for p in self.patches)
+
+    def test_patch_rounding_and_validation(self):
+        for centre in (-127, -3, -1, 1, 3, 127):
+            p = pg.cliffs.Patch.from_samples((8, 24), 2, (3, 3), [0]*4+[centre]+[0]*4)
+            self.assertEqual(p.at(10,26),centre)
+            self.assertEqual(p.at(9,26), (1 if centre > 0 else -1)*((abs(centre)+1)//2))
+            self.assertEqual(p.at(8,26),0)
+            self.assertEqual(p.at(10,24),0)
+            self.assertEqual(p.at(12,26),0)
+            self.assertEqual(p.at(100,300),0)
+        for k in (0, 1, 3, 5, 6, 8):
+            bad = [0]*9
+            bad[k] = 1
+            with self.assertRaisesRegex(ValueError, "outer ring"):
+                pg.cliffs.Patch.from_samples((8,24),2,(3,3),bad)
+        with self.assertRaisesRegex(ValueError, "signed byte"):
+            pg.cliffs.Patch.from_samples((8,24),2,(3,3),[0]*4+[128]+[0]*4)
+
+    def test_patch_face_limits_retain_anchors_and_do_not_steepen_old_breaks(self):
+        w = 17
+        base = [250 + (38 if i%w > 10 else 0) + (i//w) for i in range(w*7)]
+        source = [0 if i%5 == 0 else 126 - (i * 43)%254 for i in range(len(base))]
+        offsets = list(source)
+        pg.cliffs.bound_faces(base, offsets, w, 2)
+        twice = offsets.copy()
+        pg.cliffs.bound_faces(base, twice, w, 2)
+        self.assertEqual(offsets, twice)
+        for i,k in enumerate(offsets):
+            self.assertTrue(min(0,source[i]) <= k <= max(0,source[i]))
+            for dx,dz,jump in ((1,0,10),(0,1,10),(1,1,16),(-1,1,16)):
+                j = i+dz*w+dx
+                if 0 <= i%w+dx < w and j < len(base):
+                    old = base[i]-base[j]
+                    self.assertLessEqual(abs(old + k-offsets[j]),max(abs(old),jump))
+
+    def test_published_relief_is_local_smooth_and_matches_the_generator(self):
+        authored = pg.finished_terrain(self.packed)
+        self.assertEqual(authored.patches,self.patches)
+        self.assertEqual([p.cell for p in self.patches],[2,2,1])
+        for p in self.patches:
+            self.assertGreater(sum(n != 0 for n in p.offsets),20_000)
+            self.assertIn(p.ron(),self.text)
+        for x,z,_ in pg.GROVES:
+            self.assertEqual(authored.offset(x,z),0)
+        for rect,_,_ in pg.BASINS:
+            x,z,u,v = rect
+            for i in range(x,u,3):
+                for j in range(z,v,3):
+                    self.assertEqual(authored.offset(i,j),0)
+        # Match the 40 cm far stencil. A diagonal rise above 8 times the
+        # spacing would force a return to the block outline.
+        p = self.patches[1]
+        x,z = p.origin
+        w,d = p.size
+        rows = [[self.ground_at(i,j) for i in range(x+2,x+w*2-2,4)]
+                for j in range(z+2,z+d*2-2,4)]
+        biggest = max(abs(a-b) for r0,r1 in zip(rows,rows[1:])
+                      for pair in ((r0,r1),(r0,r1[1:]),(r0[1:],r1),(r0[1:],r0))
+                      for a,b in zip(*pair))
+        self.assertLessEqual(biggest, 32)
+
+    def test_runoff_conserves_each_bank_and_leaves_clearance(self):
+        p = self.patches[2]
+        x,z = p.origin
+        w,d = p.size
+        self.assertEqual(p.cell,1)
+        self.assertEqual(x+w-1,5880)
+        self.assertEqual(z+d-1,4340)
+        signed = p.offsets.translate(bytes((v+128) % 256 for v in range(256)))
+        values = [b-128 for b in signed]
+        self.assertLess(min(values),-3)
+        self.assertGreater(max(values),3)
+        self.assertGreater(sum(k for k in values if k>0),60_000)
+        centres = (5400,5560,5720)
+        for j in range(d):
+            v = z+j
+            row = values[j*w:(j+1)*w]
+            # Test the final decimetre topology, including interpolated
+            # rows and both ends of a cross-section at the firing lane.
+            for left,right in zip((x,*centres),(*centres,x+w)):
+                self.assertEqual(sum(row[left-x:right-x]),0)
+            for cx,cz in zip(centres,(4030,4140,4210)):
+                gap = 55 if cz-18<=v<=cz+70 else 32
+                self.assertFalse(any(row[cx-gap-x:cx+gap+1-x]))
+            if v < 4020:
+                self.assertFalse(any(row[5850-x:]))
+            if v <= 3826:
+                self.assertFalse(any(row[:5257-x]))
+        for cx,cz,_ in pg.GROVES:
+            if x<=cx<x+w and z<=cz<z+d:
+                self.assertFalse(any(p.at(i,j)
+                                     for i in range(cx-4,cx+5) for j in range(cz-4,cz+5)))
+
+    def test_upland_forest_checks_root_support_and_manual_stem_clearance(self):
+        masks = re.findall(r'habitat: "([0-9a-f]+)"',self.text)
+        admitted = set()
+        for (x,z,x1,_,_),cover in zip(pg.WOODS,masks,strict=True):
+            w = (x1+27)//28 - x//28
+            for i, density in enumerate(cover):
+                if density=="0":
+                    continue
+                cx,cz = x//28+i%w, z//28+i//w
+                seed = (cx*73856093 ^ cz*19349663) & 0xFFFFFFFF
+                u,v = 28*cx+8+seed%11, 28*cz+8+(seed>>7)%11
+                if (4690<u<6520 and 4260<v<5080) or (2460<u<4110 and 3500<v<5020):
+                    admitted.add((u,v))
+        self.assertGreater(len(admitted),300)
+        for u,v in admitted:
+            self.assertGreater(min((u-x)**2+(v-z)**2 for x,z,_ in pg.GROVES),24**2)
+            here = self.ground_at(u,v)
+            rel = [self.ground_at(u+a,v+b)-here for a,b in
+                   ((11,0),(-11,0),(0,11),(0,-11),(8,8),(-8,8),(8,-8),(-8,-8))]
+            self.assertGreater(min(rel),-16)
+            self.assertLess(max(rel),29)
+
+    def test_scree_moves_only_available_material_on_the_bake_grid(self):
+        origin, size = (3610,3850), (12,12)
+        # Centre of the cut in a synthetic 2 m patch. The movable part
+        # occupies high ground only, the outer ring must stay fixed.
+        samples = [0]*144
+        samples[6*12+6] = 14
+        pg.cliffs.settle_scree(lambda x,z: 0,samples,origin,2,size)
+        self.assertEqual(sum(samples),14)
+        self.assertLess(samples[6*12+6],14)
+        self.assertGreaterEqual(min(samples),0)
+        pg.cliffs.Patch.from_samples(origin,2,size,samples)
 
     def test_terrain(self):
         self.assertIn("authored_surface: true", self.text)
@@ -121,10 +252,10 @@ class ProvingGroundTests(unittest.TestCase):
             for j in range(z//pg.CELL-1,w//pg.CELL+2):
                 for i in range(x//pg.CELL-1,u//pg.CELL+2):
                     self.assertEqual(residual[j*stride+i], 0)
-        # The shader reads the ground survey as eight RGBA layers.
+        # The shader reads the ground survey as twelve RGBA layers.
         survey = (pg.HOME/'range-ground.bin').read_bytes()
-        self.assertEqual(survey[:8], b'RTSVGS03')
-        self.assertEqual(len(survey), 80 + count*32)
+        self.assertEqual(survey[:8], b'RTSVGS04')
+        self.assertEqual(len(survey), 80 + count*48)
         survey = survey[80:]
         floor = survey[16*count:20*count]
         water = survey[24*count:28*count]

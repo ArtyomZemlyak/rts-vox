@@ -18,7 +18,28 @@ class CaptureTest(unittest.TestCase):
         self.log = Path(tree.name) / "capture.log"
 
     def run_child(self, code, timeout=5):
-        capture.run_capture([sys.executable, "-B", "-c", code], os.environ.copy(), self.log, timeout)
+        # On Windows sys.executable in a venv can be a redirector that
+        # spawns a second process holding stdout, unlike the native client.
+        # Test the child that actually owns the log and runs the payload.
+        interpreter = getattr(sys, "_base_executable", None) if os.name == "nt" else None
+        capture.run_capture([interpreter or sys.executable, "-B", "-c", code],
+                            os.environ.copy(), self.log, timeout)
+
+    def test_material_proof_requires_uploaded_manifest_and_preserves_input(self):
+        from unittest.mock import patch
+        import hashlib
+        root = self.log.parent
+        data = b'{"schema":"earth-candidate/1"}'
+        (root / "candidate.json").write_bytes(data)
+        signature = hashlib.sha256(data).hexdigest()
+        def render(args, env, log):
+            self.assertEqual(args[args.index("--ground-materials") + 1], str(root.resolve()))
+            log.write_text("CAPTURE complete\nLoaded earth candidate " + "0"*64)
+        with patch.object(capture, "run_capture", render):
+            with self.assertRaisesRegex(RuntimeError, "requested materials"):
+                capture.capture_scene("scene", "exe", root/"result", "golden", {"zone": None},
+                                      "1920,1080", materials=root)
+        self.assertEqual(hashlib.sha256((root/"candidate.json").read_bytes()).hexdigest(), signature)
 
     def test_log_is_fresh_and_combines_stderr(self):
         self.log.write_text("ERROR from an old run")

@@ -15,9 +15,10 @@ from tempfile import TemporaryDirectory
 import zlib
 
 if __package__:
-    from . import world_kit as kit
+    from . import world_kit as kit, range_cliffs as cliffs
 else:
     import world_kit as kit
+    import range_cliffs as cliffs
 
 
 SLUG = "proving-ground-v2"
@@ -110,9 +111,7 @@ WOODS = (
 )
 
 
-def smooth(t):
-    t = min(1., max(0., t))
-    return t * t * (3 - 2 * t)
+smooth = cliffs.smooth
 
 
 # Fault blocks behind the firing range. The road and base grading masks
@@ -423,7 +422,7 @@ def sample(x, z):
             if bed <= 1 or (dx > 0 and bed == 3):
                 mat = 6 if bed <= -17 else 10
     if 2480 < x < 4080 and 3490 < z < 5140:
-        rise, mat = quarry(x, z, rise, mat)
+        rise, mat = cliffs.quarry_cut(x, z, *quarry(x, z, rise, mat))
     # Sandstone exposed in the road cut across from the quarry. The
     # saddle routes runoff between two sills, leaving flanking fans.
     if 3660<x<4680 and 2930<z<4180 and rise>14:
@@ -641,13 +640,17 @@ GROVES = (
 def surface_y(field, x, z):
     # Sample the final field, including road grading. The raw sample()
     # can be one or more voxels higher on the sloping road shoulder.
+    detail = 0
+    if isinstance(field, cliffs.Surface):
+        detail = field.offset(x, z)
+        field = field.packed
     u, du = divmod(x - CELL//2, CELL)
     v, dv = divmod(z - CELL//2, CELL)
     def row(j):
         i = 4*(j*(SIDE//CELL)+u)
         a,b = int(field[i:i+4],16)>>4, int(field[i+4:i+8],16)>>4
         return a*(CELL-du)+b*du
-    return (row(v)*(CELL-dv)+row(v+1)*dv+CELL*CELL//2)//(CELL*CELL)
+    return (row(v)*(CELL-dv)+row(v+1)*dv+CELL*CELL//2)//(CELL*CELL) + detail
 
 
 POND_BOX = (POND_X-44, POND_Z-55, POND_X+44, POND_Z+55)
@@ -813,10 +816,74 @@ def woodland(field, rect):
             canopy *= smooth((1.0-radial+clump*.34)/.29)
             if z>=4400 and v>5160:
                 canopy *= .18+.82*smooth((surface_y(field,u,v)-GROUND-38)/61)
+            # Highland forest needs a ledge with soil at the roots. A
+            # summit can have zero central slope even above a sheer drop.
+            hills = 4690 < u < 6520 and 4260 < v < 5080
+            pit = 2460 < u < 4110 and 3500 < v < 5020
+            if (hills or pit) and soil > 0.:
+                # Blend the edge of the painted area into existing stands.
+                x0,z0,x1,z1 = (4690,4260,6520,5080) if hills else (2460,3500,4110,5020)
+                region = smooth(min(u-x0, v-z0, x1-u, z1-v)/94.)
+                initial = canopy
+                here = surface_y(field, u, v)
+                near = [surface_y(field,u+a,v+b)-here for a,b in
+                        ((11,0),(-11,0),(0,11),(0,-11),(8,8),(-8,8),(8,-8),(-8,-8))]
+                fall = -min(near)
+                head = max(near)
+                bare = smooth((here-GROUND-149)/69)
+                exposed = smooth((-bowl-4.)/21.)
+                # Low wet benches can carry dense groves, a bare mesa
+                # with a thin cap carries only the occasional older pine.
+                soil *= (1.-smooth((fall-7)/9))*(1.-smooth((head-14)/15))
+                soil *= 1.-bare*(.32+.68*exposed)
+                if hills:
+                    soil *= 1.-smooth((here-GROUND-202)/33)*(1.-smooth((bowl-9)/15))
+                shelter = smooth((bowl+3)/18) * smooth((grade-.04)/.28)
+                pockets = .46+.29*sin(u/42+v/61)+.25*sin(v/25-u/49)
+                margin = smooth((1.04-radial+clump*.34)/.22)
+                bench = smooth((here-GROUND-28)/34)*(1.-smooth((here-GROUND-159)/42))
+                groove = smooth((bowl+12.)/23.)*bench
+                outcrop = smooth((pockets-.01)/.62)
+                shelter = max(shelter, groove)
+                canopy = max(canopy, margin*.93*shelter*outcrop)
+                if hills:
+                    # Small, irregular fir stands trace the talus cones
+                    # and the mouth of the ravine, below the high rock cap.
+                    low = min(hypot((u-5382+.41*(v-4486))/96,(v-4486)/106),
+                              hypot((u-5610-.32*(v-4520))/67,(v-4520)/108),
+                              hypot((u-5670+.31*(v-4474))/73,(v-4474)/91),
+                              hypot((u-5835+.59*(v-4468))/106,(v-4468)/89),
+                              hypot((u-6145+.39*(v-4461))/84,(v-4461)/108))
+                    cluster = smooth((1.24-low+.44*(pockets-.39))/.53)
+                    canopy = max(canopy,cluster*bench*(.47+.53*outcrop))
+                if pit and v<4200 and u<3360:
+                    # A diagonal seam of scrub opening into the marsh.
+                    draw = abs(u-3038 + .46*(v-3950) + 32*sin(v/54))
+                    gap = smooth((102-draw)/68)
+                    canopy *= 1.-.91*gap
+                    canopy *= .31+.69*smooth((pockets+.09)/.47)
+                # The broadleaf grove has a closed crown and a shaded margin.
+                # It may lose pines on exposed slopes, but a new fir stand
+                # shouldn't grow into it. Exclude overlapping roots altogether.
+                dist = min((hypot(u-xg, v-zg) for xg,zg,h in GROVES
+                            if abs(xg-u)<107 and abs(zg-v)<107), default=107.)
+                growth = region*smooth((dist-72)/35) if canopy > initial else region
+                canopy = initial + growth*(canopy-initial)
+                soil *= smooth((dist-24)/11)
             if (3220<u<3770 and 4070<v<4520 and surface_y(field,u,v) <= LAKE_Y+1):
                 soil = 0.
             data.append(format(round(15*soil*canopy),'x'))
     return "".join(data)
+
+
+def finished_terrain(packed):
+    def rise(x, z):
+        return surface_y(packed, x, z) - GROUND
+    return cliffs.Surface(packed, (
+        cliffs.quarry_patch(rise),
+        cliffs.ridge_patch(rise, RIDGE_SPURS),
+        cliffs.bank_patch(rise, BERMS, GROVES),
+    ))
 
 
 def scenes():
@@ -825,7 +892,7 @@ def scenes():
     alpine = (DATA / "range-alpine-pass.ron").read_text("utf8")
     roster = alpine[alpine.index("    units: ["):alpine.index("    roads: [")]
     economy = alpine[alpine.index("    ready:"):alpine.index("    shields:")]
-    field = heightfield()
+    field = finished_terrain(heightfield())
     blocks, owners = structures(field)
     spec = dict(schema="world-kit/1", world_mm=100, map=MAP.relative_to(kit.ROOT).as_posix(),
                 blocks_sha256=sha256(json.dumps(blocks).encode()).hexdigest(), owners=owners)
@@ -879,7 +946,8 @@ def scenes():
     ],
     heightfield: Some((
         origin: (0,0), cell: {CELL}, size: ({n},{n}),
-        packed: "{field}",
+        packed: "{field.packed}",
+        relief: [{field.relief()}],
     )),
     shields: [],
     power_milli: [500,1000,2000,4000],
