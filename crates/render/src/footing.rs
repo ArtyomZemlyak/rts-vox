@@ -26,6 +26,15 @@ impl Sole {
         }
     }
 
+    /// Bounds of the occupied support points in foot-pivot coordinates.
+    /// Used for ground lighting only, including while a foot is airborne.
+    pub fn support_bounds(&self) -> (Vec3, Vec3) {
+        self.probes.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), &p| (lo.min(p), hi.max(p)),
+        )
+    }
+
     /// Nine representative occupied bottom cells, cached once per template.
     /// Empty space between toes must not act as a supporting surface.
     pub fn of(segment: &voxel::unit::Segment, per_mm: f32) -> Self {

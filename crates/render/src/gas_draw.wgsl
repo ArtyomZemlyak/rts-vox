@@ -1423,6 +1423,62 @@ fn contact_shadow_probe(
     return vec3(sun_w,mesh_w,crevice_w);
 }
 
+// Projected cosine-weighted solid angle of one upright box over a level
+// receiver. Each horizontal edge contributes d / (2 pi) times the integral
+// of 1/(h^2+d^2+s^2) along it. A visible side replaces its bottom edge
+// with its top edge. Local tilt adjusts the gap at the nearest point.
+// Four lanes correspond to +X, +Z, -X, -Z after folding into a quadrant.
+fn box_occlusion(q:vec2<f32>,half:vec2<f32>,low:f32,high:f32)->f32 {
+    let d=vec4(half-q,half+q);
+    let r=half.yxyx;
+    let s=q.yxyx;
+    let h=select(vec4(low),vec4(high),d<vec4(0.));
+    let l2=d*d+h*h;
+    let t=sqrt(l2);
+    let angles=atan2(2.*r*t,l2+s*s-r*r);
+    return saturate(dot(d/t,angles)*.159154943);
+}
+
+const MASK_BASE:u32=WAVE_BASE+1u+WAVE_COUNT*WAVE_STRIDE;
+
+fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->f32 {
+    if normal.y<=.43 || p.survey_grid.x<=0. || p.world_quality.z<=1.5
+        || any(pos.xz<vec2(0.)) || any(pos.xz>=vec2(16384.)) { return 1.; }
+    if arrayLength(&ground_detail)<=MASK_BASE || ground_detail[MASK_BASE]==0u {return 1.;}
+    let tile=vec2<u32>(pos.xz)>>vec2(7u);
+    let e=ground_detail[MASK_BASE+1u+tile.x+(tile.y<<7u)];
+    let count=e&255u;
+    var blocked=0.;
+    for(var i=0u;i<count;i++){
+        let b=MASK_BASE+ground_detail[MASK_BASE+(e>>8u)+i];
+        let bottom=vec3(bitcast<f32>(ground_detail[b]),bitcast<f32>(ground_detail[b+1u]),bitcast<f32>(ground_detail[b+2u]));
+        let height=bitcast<f32>(ground_detail[b+3u]);
+        let half=vec2(bitcast<f32>(ground_detail[b+4u]),bitcast<f32>(ground_detail[b+5u]));
+        let axis=vec2(bitcast<f32>(ground_detail[b+6u]),bitcast<f32>(ground_detail[b+7u]));
+        let tilt=vec2(bitcast<f32>(ground_detail[b+8u]),bitcast<f32>(ground_detail[b+9u]));
+        let weight=bitcast<f32>(ground_detail[b+10u]);
+        let reach=bitcast<f32>(ground_detail[b+11u]);
+        let rel=pos.xz-bottom.xz;
+        let across=vec2(-axis.y,axis.x);
+        let local=vec2(dot(rel,axis),dot(rel,across));
+        let q=abs(local);
+        let gap=length(max(q-half,vec2(0.)));
+        if gap>=reach {continue;}
+        let closest=clamp(local,-half,half);
+        let clearance=bottom.y+dot(closest.x*axis+closest.y*across,tilt)-pos.y;
+        let top=clearance+height;
+        if top<=0. || clearance>=reach {continue;}
+        let filter_width=.2+min(.52*fp,4.);
+        let low=max(clearance,filter_width);
+        let occ=box_occlusion(q,half,low,max(low,top));
+        let limit=(1.-smoothstep(.64*reach,reach,max(gap,clearance)))*smoothstep(0.,filter_width,top);
+        // The hull, four feet and fittings may overlap significantly. Their
+        // projected solid angles must not be added as independent shadows.
+        blocked=max(blocked,weight*limit*occ);
+    }
+    return 1.-blocked*smoothstep(.43,.88,normal.y);
+}
+
 // 6-step screen-space contact shadow raymarch + 2-tap normal/tangent-offset penumbra
 // softening and crisp <=1.2m omni crevice contact AO against the full-res depth buffer.
 // Hoists p0_clip/sun_clip out of the loop and skips far terrain (px_fp > 2.2).
@@ -2854,6 +2910,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         contact_vis=contact.x;
         contact_ambient=contact.y;
         crevice_occ=contact.z;
+        contact_ambient=min(contact_ambient,body_visibility(pos,normal,footprint));
     }
     var visibility=0.0;
     // Consume bilateral-upsampled half-res contact-hardening soft sun penumbra when

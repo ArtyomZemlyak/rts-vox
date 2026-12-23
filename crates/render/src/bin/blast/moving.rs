@@ -670,6 +670,8 @@ pub fn aegis_hover_glow(
 
 #[path = "moving/buildings.rs"]
 pub(crate) mod buildings;
+#[path = "moving/sky_mask.rs"]
+pub(crate) mod sky_mask;
 #[path = "moving/pryaha.rs"]
 pub(crate) mod pryaha;
 #[path = "moving/kupel.rs"]

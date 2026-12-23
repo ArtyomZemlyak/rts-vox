@@ -10,6 +10,7 @@ mod display;
 pub mod distant;
 pub mod ground_detail;
 pub mod water_waves;
+pub mod sky_mask;
 pub mod canopy;
 pub(crate) mod temporal;
 mod regions;
@@ -288,6 +289,7 @@ pub struct GasInput {
     pub ground_detail: ground_detail::GroundDetail,
     pub water_regions: Arc<crate::water_optics::Regions>,
     pub water_waves: water_waves::Snapshot,
+    pub sky_mask: sky_mask::Field,
     /// Conservative occupied height per toroidal x/z slot. Main-world only;
     /// extraction uploads words and does not copy this CPU work cache.
     pub terrain_column_top: Vec<u16>,
@@ -352,6 +354,7 @@ impl Default for GasInput {
             ground_detail: ground_detail::GroundDetail::default(),
             water_regions: default(),
             water_waves: default(),
+            sky_mask: default(),
             terrain_column_top: Vec::new(),
             terrain_revision: 0,
             distant_uploads: default(),
@@ -441,6 +444,7 @@ impl ExtractResource for GasInput {
             ground_detail: source.ground_detail.extract_snapshot(),
             water_regions: source.water_regions.clone(),
             water_waves: source.water_waves.clone(),
+            sky_mask: source.sky_mask.clone(),
             terrain_column_top: Vec::new(),
             // One contiguous payload, even for 245760 disjoint rows of a
             // streamed x slab. A Vec allocation per row stalled extraction.
@@ -1953,6 +1957,7 @@ struct Pipeline {
     prop_revision: u64,
     ground_detail_buf: Buffer,
     last_water_waves: water_waves::Snapshot,
+    last_sky_mask: sky_mask::Field,
     ground_detail_revision: u64,
     ground_detail_stamps_rev: u64,
     ground_detail_water_rev: u64,
@@ -2517,7 +2522,7 @@ fn init(
     });
     let ground_detail_buf = device.create_buffer(&BufferDescriptor {
         label: Some("ground stamps and water shoreline"),
-        size: ((ground_detail::TOTAL_WORDS + water_waves::WORDS) * 4) as u64,
+        size: ((sky_mask::BASE + sky_mask::WORDS) * 4) as u64,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -2592,6 +2597,7 @@ fn init(
         prop_revision: u64::MAX,
         ground_detail_buf,
         last_water_waves: default(),
+        last_sky_mask: default(),
         ground_detail_revision: 0,
         ground_detail_stamps_rev: 0,
         ground_detail_water_rev: 0,
@@ -2648,6 +2654,14 @@ fn prepare(
             le_bytes(input.water_waves.words()).as_ref(),
         );
         pipeline.last_water_waves.clone_from(&input.water_waves);
+    }
+    if input.sky_mask.changed(&pipeline.last_sky_mask) {
+        queue.write_buffer(
+            &pipeline.ground_detail_buf,
+            (sky_mask::BASE * 4) as u64,
+            le_bytes(input.sky_mask.words()).as_ref(),
+        );
+        pipeline.last_sky_mask.clone_from(&input.sky_mask);
     }
     pipeline.plant_cover.prepare(&device,&queue,input.plant_cover.as_ref());
     let same_survey = match (&pipeline.installed_survey, &input.ground_survey) {

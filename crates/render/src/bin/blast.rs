@@ -1893,6 +1893,7 @@ fn main() {
                     profile::stamp,
                     (
                         moving::animate,
+                        moving::sky_mask::publish,
                         moving::buildings::animate,
                         moving::crawler_mechanisms,
                         moving::skoba_thrusters,
