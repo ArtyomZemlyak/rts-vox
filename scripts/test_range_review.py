@@ -13,6 +13,67 @@ else:
 
 
 class ReviewInputs(unittest.TestCase):
+    def test_water_matches_page_sky_and_exact_scene(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"index.html").write_bytes(b"water")
+            names = ("water_lab.html", "water_lab.frag", "water_waves.js",
+                     "range-earth-color.ktx2", "range-earth-normal.ktx2", "range-sky.bin")
+            data = dict(scene="abc", key="123", cells=100,
+                        inputs={n: "sha" for n in names}, page="sha",
+                        basins=[dict(litres=20, wet=15) for _ in range(5)])
+            path = root/"water.json"
+            path.write_text(json.dumps(data))
+            with patch.object(review, "fingerprint", return_value="sha"):
+                self.assertEqual(review.check_water(root, "abc", "123")["cells"], 100)
+                for scene, key in [("def", "123"), ("abc", "456")]:
+                    with self.assertRaises(ValueError):
+                        review.check_water(root, scene, key)
+                for change in (dict(cells=99), dict(inputs={}), dict(page="old"),
+                               dict(inputs={**data["inputs"], "range-sky.bin": "old"})):
+                    path.write_text(json.dumps({**data, **change}))
+                    with self.assertRaises(ValueError):
+                        review.check_water(root, "abc", "123")
+
+    def test_action_includes_last_exposure_and_rejects_stale_frames(self):
+        from hashlib import sha256
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root/"action"
+            stage.mkdir()
+            (stage/"index.html").write_bytes(b"output")
+            mode = dict(changing=3, changing_mae=2., earlier_share=0.)
+            rows = [dict(tick=t, changing=1, changing_error=2., previous_preferred=0) for t in (2,3,4)]
+            combat = dict(count=4)
+            seq = {}
+            for key, path in [("spatial", root/"film"), ("temporal", stage/"history"), ("high",stage/"high")]:
+                folder = path/"battle"
+                folder.mkdir(parents=True)
+                chain = sha256()
+                for n in range(1,5):
+                    frame = folder/f"{n:04}.png"
+                    frame.write_bytes(f"{key}{n}".encode())
+                    chain.update(bytes.fromhex(review.fingerprint(frame)))
+                seq[key] = chain.hexdigest()
+            report = dict(inputs={"blast":"aa"}, page=review.fingerprint(stage/"index.html"),
+                          combat=combat, sequence_sha256=seq,
+                          settings=dict(block_size=4, reference_scale=2, change_above=24,
+                                        stable_at_most=1, preference_margin=3, skip_first_tick=True),
+                          results=dict(spatial=mode, temporal=mode),
+                          rows=dict(spatial=rows, temporal=rows))
+            (stage/"motion.json").write_text(json.dumps(report))
+            with patch.object(review, "validate_clip", return_value=combat):
+                self.assertEqual(review.check_action(root,report["inputs"]), report["results"])
+                broken = deepcopy(report)
+                broken["rows"]["spatial"] = rows[:-1]
+                (stage/"motion.json").write_text(json.dumps(broken))
+                with self.assertRaisesRegex(ValueError, "spatial ticks"):
+                    review.check_action(root,report["inputs"])
+                (stage/"motion.json").write_text(json.dumps(report))
+                (stage/"history/battle/0004.png").write_bytes(b"stale")
+                with self.assertRaisesRegex(ValueError, "temporal sequence"):
+                    review.check_action(root,report["inputs"])
+
     def setUp(self):
         self.size = (1920, 1080)
         self.info = dict(Scenario="world-battle", BinarySha256="FB",

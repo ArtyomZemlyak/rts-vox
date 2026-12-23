@@ -30,7 +30,9 @@ else:
 TIMINGS = {f"{key}-{h}": (key, w, h)
            for key in review.SCENES for w, h in review.SIZES.values()}
 STAGES = ("maps", *TIMINGS, "battle", "landscape", "views", "large", "scale",
-          "light", "revisit", "motion", "proof", "publish")
+          "light", "revisit", "motion", "proof", "seasons", "materials", "water", "action", "publish")
+# The two extra battle movies need several GB. Opt in alongside the ordinary film.
+DEFAULT_STAGES = tuple(s for s in STAGES if s != "action")
 
 
 def environment():
@@ -76,12 +78,12 @@ def preflight(stages, out, before):
     if "views" in stages:
         if before is None:
             raise ValueError("Use --before with historical captures at FOV 75")
-        for key in ("steppe", "pond", "ridge"):
+        available = [k for k in VIEWS if (before/f"{k}.png").is_file()]
+        for key in review.comparison_set(available):
             image = before/f"{key}.png"
             if not image.is_file() or png_size(image) != review.SIZES["gallery"]:
                 raise ValueError(f"Expected a baseline at 1920x1080 in {image}")
-        check_reference(review.read(before/"baseline.json"), before,
-                        [k for k in VIEWS if (before/f"{k}.png").is_file()])
+        check_reference(review.read(before/"baseline.json"), before, available)
     for name in set(stages).intersection(TIMINGS):
         folder = out/"performance"/name
         if folder.exists() and any(folder.iterdir()):
@@ -127,13 +129,13 @@ def main():
     parser.add_argument("--before", type=Path, help="PNG baseline from the same views at FOV 75")
     parser.add_argument("--exe", type=Path, default=EXE)
     parser.add_argument("--ffmpeg", type=Path)
-    parser.add_argument("--stages", nargs="+", choices=STAGES, default=STAGES)
+    parser.add_argument("--stages", nargs="+", choices=STAGES, default=DEFAULT_STAGES)
     args = parser.parse_args()
     out, stages = args.out.resolve(), args.stages
     before = args.before.resolve(strict=True) if args.before else None
     preflight(stages, out, before)
-    encoder = ffmpeg_binary(args.ffmpeg) if {"landscape", "battle"}.intersection(stages) else None
-    exe = args.exe.resolve(strict=set(stages) != {"maps"})
+    encoder = ffmpeg_binary(args.ffmpeg) if {"landscape", "battle", "action"}.intersection(stages) else None
+    exe = args.exe.resolve(strict=not set(stages).issubset({"maps", "water", "materials"}))
     solo, front = out/"solo.ron", out/"frontline.ron"
     out.mkdir(exist_ok=True, parents=True)
     if set(stages) != {"publish"}:
@@ -176,6 +178,29 @@ def main():
                        "--out", out/"motion"/view)
         elif name == "proof":
             surface_examples(out, exe)
+        elif name == "seasons":
+            root = out / "seasons"
+            for season in ("dry", "spring"):
+                cmd = ("world_growth", SCENE, "--season", season, "--out", root/season)
+                script(*cmd)
+                script(*cmd, "--verify")
+            script("world_proof", SCENE, "--exe", exe, "--out", root, "--zone", 7,
+                   "--base", root/"dry/survey.bin", "--survey", root/"spring/survey.bin",
+                   "--views", *review.SEASON_VIEWS, "--labels", "Засушливо", "После дождей")
+        elif name == "materials":
+            script("material_lab", "--out", out/"materials/index.html")
+        elif name == "water":
+            script("water_lab", "--out", out/"water")
+        elif name == "action":
+            inputs = {p.name: fingerprint(p) for p in (exe, front)}
+            stock = review.check_movie(out/"film", "battle", inputs)
+            if stock["aa"] != "spatial" or stock["frames"] != 180:
+                raise ValueError("Recreate the spatial reference first with --stages battle action")
+            for key, aa, size in (("history", "temporal", "1920,1080"), ("high", "spatial", "3840,2160")):
+                script("range_film", "--mode", "battle", "--scene", front, "--aa", aa,
+                       "--dimensions", size, "--ffmpeg", encoder, "--exe", exe,
+                       "--out", out/"action"/key)
+            script("world_action", "--out", out, "--exe", exe)
         elif name == "publish":
             review.build(out, exe)
             review.build(out, exe, verify=True)

@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Волна и берег · Полигон</title>
+<style>
+:root{color-scheme:dark;--bg:#111713;--text:#f4f3e8;--soft:#c2cabc;--line:#3a463d;--gold:#ffcf80}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font:16px/1.48 "Segoe UI",sans-serif;margin:0}
+main{max-width:1540px;padding:clamp(18px,3vw,54px) clamp(18px,4vw,82px);margin:auto}
+button{font:inherit;background:transparent;color:inherit;border:0;border-bottom:1px solid var(--line);padding:10px 0;cursor:pointer}
+button[aria-pressed=true]{border-bottom-color:var(--gold);color:var(--gold)}
+button:hover{color:var(--gold)}
+:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+h1,h2,p,figure,dl,dd{margin:0}
+h1{font-size:clamp(36px,4vw,62px);letter-spacing:-.05em;line-height:1;font-weight:550}
+h2{font-size:22px;font-weight:500;line-height:1.15}
+small,p,dt{color:var(--soft);font-size:14px}
+.row{display:flex;align-items:center;gap:6px 20px;flex-wrap:wrap}
+.spread{justify-content:space-between}
+.key{color:var(--gold);font-size:12px;font-weight:600;letter-spacing:.15em;text-transform:uppercase;margin-bottom:12px}
+header{margin-bottom:26px}
+.work{display:grid;grid-template-columns:minmax(0,1fr) clamp(249px,23vw,304px);gap:clamp(20px,3vw,42px)}
+figure{position:relative;overflow:hidden;background:#1e2620;border-radius:4px;aspect-ratio:8 / 5;user-select:none;touch-action:pan-y}
+canvas{display:block;width:100%;height:100%;cursor:crosshair}
+figure b{font-size:14px;font-weight:500;position:absolute;top:14px;padding:6px 12px;border-radius:3px;background:#0d110fce;pointer-events:none}
+#tip{left:14px}#ruler{right:14px;min-width:40px;text-align:center;padding:6px 0;border-radius:0;border-bottom:1px solid white}
+#ruler::after,#ruler::before{content:"";position:absolute;bottom:0;background:white;width:1px;height:7px}
+#ruler::after{right:0}#ruler::before{left:0}
+#point{border-radius:50%;width:23px;height:23px;position:absolute;transform:translate(-50%,-50%);pointer-events:none;border:1.5px solid white;
+box-shadow:0 0 0 2px #1a2c2b9e,inset 0 0 0 2px #1a2c2b9e;transition:opacity .2s}
+#key{display:flex;align-items:center;gap:7px;font-size:13px;font-variant-numeric:tabular-nums;position:absolute;left:14px;bottom:14px;padding:5px 10px;background:#0d110fce;border-radius:3px;pointer-events:none}
+#bar{display:inline-block;width:94px;height:6px}
+aside{display:flex;flex-direction:column;gap:21px}
+.group{display:grid;gap:8px;align-content:start}
+label{display:block}
+output{color:var(--gold);font-variant-numeric:tabular-nums}
+input{width:100%;accent-color:var(--gold);margin:8px 0 0;cursor:pointer}
+input[type=range]{height:20px}
+select{font:inherit;width:100%;margin-top:7px;border:1px solid var(--line);padding:10px 12px;border-radius:4px;background:var(--bg)}
+footer{border-top:1px solid var(--line);margin-top:26px;padding-top:16px;display:grid;grid-template-columns:1.4fr 1fr;gap:12px 32px}
+p{max-width:88ch}
+[hidden]{display:none!important}
+#play{background:var(--gold);color:#18211b;min-width:126px;padding:10px 17px;border-radius:4px;font-weight:600;border:0}
+#play:hover{background:#ffdfaa}
+#progress{margin-top:16px;display:grid;grid-template-columns:auto 1fr auto;align-items:center;column-gap:18px}
+#progress input{margin:0}#clock{min-width:82px;text-align:right}
+#site{font-size:14px}
+#details{display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:6px 8px;padding-top:5px}
+dd{font-variant-numeric:tabular-nums;text-align:right}
+.hint{margin-top:11px}
+#preset{display:grid;grid-template-columns:1fr 1fr;gap:0 15px}
+#preset button{font-size:15px;text-align:left}
+#preset button:last-child{grid-column:span 2}
+#legend{min-height:1.48em}
+@media(max-width:850px){
+  .work,footer{grid-template-columns:1fr}
+  aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));align-content:start}
+  header{margin-bottom:16px}
+  figure b,#key{font-size:12px;padding:4px 6px}
+  figure b{top:8px}
+  #tip,#key{left:8px}#key{bottom:8px}#ruler{right:8px}
+  #progress{column-gap:11px}#play{min-width:97px;font-size:14px;padding:9px}
+  #clock{min-width:61px;font-size:14px}
+  nav{font-size:14px}
+}
+</style>
+</head>
+<body>
+<main>
+<header class="row spread">
+<div><div class="key">RTS Vox　 /　Полигон　 /　Опыт</div><h1>Волна и берег</h1></div>
+<nav id="sites" class="row" aria-label="Водоём"></nav>
+</header>
+<div class="work">
+<section>
+<figure id="surface">
+<canvas id="water" width="1024" height="640" aria-label="Участок водоёма. Нажмите на воду для удара или выберите точку справа."></canvas>
+<b id="tip">Загружаем рельеф…</b>
+<b id="ruler" hidden></b>
+<span id="point" hidden></span>
+<div id="key" hidden><span id="low"></span><i id="bar"></i><span id="high"></span></div>
+</figure>
+<div id="progress">
+<button id="play" type="button">Пустить</button>
+<input id="time" type="range" min="0" max="120" value="0" step="1" aria-label="Время после первого удара">
+<output id="clock" for="time">0,00 с</output>
+</div>
+<div class="row spread hint"><small id="legend"></small><small id="position"></small></div>
+</section>
+<aside>
+<section class="group">
+<h2 id="siteName">Восточный пруд</h2>
+<p id="site"></p>
+<div id="preset">
+<button id="deep" type="button">В глубине</button>
+<button id="rim" type="button">У берега</button>
+<button id="pair" type="button">Два удара с интервалом 0,45 с</button>
+</div>
+</section>
+<section class="group">
+<label>Что показать
+<select id="view"><option value="0">Свет на воде</option><option value="1">Подъём и впадина</option><option value="2">Глубина</option><option value="3">Пена и мокрый берег</option></select>
+</label>
+<label id="light"><span class="row spread">Направление солнца <output for="angle" id="degrees"></output></span>
+<input id="angle" type="range" min="-180" max="180" value="-12" step="1"></label>
+</section>
+<section class="group">
+<h2>На этом шаге</h2>
+<dl id="details">
+<dt>Верх волны</dt><dd id="peak">—</dd>
+<dt>Впадина</dt><dd id="trough">—</dd>
+<dt>Мокрая суша</dt><dd id="soaked">—</dd>
+<dt>Баланс воды</dt><dd id="balance">—</dd>
+</dl>
+<p id="status" role="status"></p>
+</section>
+</aside>
+</div>
+<footer>
+<p>Пять водоёмов взяты из игры до первого такта. В сетке 10 × 10 см волна переходит между соседними столбиками воды с учётом их глубины. Один шаг на шкале занимает 50 мс. Перетащите ползунок, чтобы сравнить отражения от разных берегов.</p>
+<p>Это отдельный опыт с неподвижной береговой линией. Пена и потемнение суши служат визуальными метками. Берег считается мокрым при интенсивности метки выше 2%. Здесь нет переноса грунта, выброса брызг и расчёта мощности снаряда.</p>
+</footer>
+</main>
+<script>
+"use strict";
+/*MODEL*/
+const data=/*DATA*/null;
+
+const $=id=>document.getElementById(id);
+const canvas=$("water");
+const fmt=(x,n=1)=>x.toLocaleString("ru-RU",{minimumFractionDigits:n,maximumFractionDigits:n});
+const list=data.basins;
+const last=Number($("time").max);
+let scene,sim,crop,draw,events=[],playing=false,anim=0,base=0;
+const menu=$("view");
+
+async function unpack(input){
+  const block=Uint8Array.from(atob(input),c=>c.charCodeAt(0));
+  const stream=new Blob([block]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function renderer(gl,g,color,normal,dome){
+  function shader(kind,source){
+    const s=gl.createShader(kind);
+    gl.shaderSource(s,source);
+    gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  const prog=gl.createProgram();
+  gl.attachShader(prog,shader(gl.VERTEX_SHADER,`#version 300 es
+    out vec2 uv;
+    void main(){
+      vec2 p=vec2(gl_VertexID==1?2.:0.,gl_VertexID==2?2.:0.);
+      gl_Position=vec4(p*2.-1.,0.,1.);
+      uv=vec2(p.x,1.-p.y);
+    }`));
+  gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,`/*FRAGMENT*/`));
+  gl.linkProgram(prog);
+  if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const uniform=name=>gl.getUniformLocation(prog,name);
+  const slots=["shore","waves","gravel","normals","sky"];
+  slots.forEach((name,i)=>{
+    const tex=gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0+i);
+    const target=i===2||i===3?gl.TEXTURE_2D_ARRAY:gl.TEXTURE_2D;
+    gl.bindTexture(target,tex);
+    gl.uniform1i(uniform(name),i);
+    for(const dir of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T]){
+      const repeat=i===2||i===3||(i===4&&dir===gl.TEXTURE_WRAP_S);
+      gl.texParameteri(target,dir,repeat?gl.REPEAT:gl.CLAMP_TO_EDGE);
+    }
+    const filter=i===2||i===3?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR;
+    gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,filter);
+    gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  });
+  const image=(slot,w,h,bytes,two=false)=>{
+    const array=slot===2||slot===3;
+    if(bytes&&bytes.length!==w*h*(two?2:4)*(array?3:1))throw Error("Размер данных не совпадает с сеткой");
+    gl.activeTexture(gl.TEXTURE0+slot);
+    if(array){
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,two?gl.RG8:gl.RGBA8,w,h,3,0,two?gl.RG:gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    }else{
+      gl.texImage2D(gl.TEXTURE_2D,0,two?gl.RG8:gl.RGBA8,w,h,0,two?gl.RG:gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+    }
+  };
+  image(2,g.size,g.size,color);
+  image(3,g.size,g.size,normal,true);
+  image(4,1024,256,dome,true);
+  let current=null,pixels;
+  const mode=uniform("mode"),angle=uniform("angle"),time=uniform("time");
+  return ()=>{
+    if(current!==scene){
+      current=scene;
+      const n=scene.cells.length;
+      const soil=new Uint8Array(n*4);
+      pixels=new Uint8Array(n*4);
+      for(let i=0;i<n;i++){
+        const d=scene.cells[i],h=scene.cm[i]+32768;
+        soil[4*i]=d;
+        soil[4*i+1]=d>0?255:0;
+        soil[4*i+2]=h>>8;
+        soil[4*i+3]=h&255;
+      }
+      image(0,scene.nx,scene.nz,soil);
+      image(1,scene.nx,scene.nz,null);
+      gl.uniform2f(uniform("size"),scene.nx,scene.nz);
+      gl.uniform2f(uniform("offset"),crop.x,crop.z);
+      gl.uniform2f(uniform("span"),crop.w,crop.h);
+      gl.uniform1f(uniform("deepest"),scene.max_dm*.1);
+      gl.activeTexture(gl.TEXTURE1);
+    }
+    for(let i=0;i<sim.eta.length;i++){
+      const code=Math.min(65535,Math.max(0,Math.round(sim.eta[i]*65536)+32768));
+      pixels[4*i]=code>>8;
+      pixels[4*i+1]=code&255;
+      pixels[4*i+2]=Math.round(255*sim.foam[i]);
+      pixels[4*i+3]=Math.round(255*sim.stain[i]);
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,scene.nx,scene.nz,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    gl.uniform1i(mode,Number(menu.value));
+    gl.uniform1f(angle,Number($("angle").value)*Math.PI/180);
+    gl.uniform1f(time,sim.tick/20);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+  };
+}
+
+// A numerical view still works when hardware rendering is disabled.
+function flat(){
+  const ctx=canvas.getContext("2d");
+  const field=document.createElement("canvas");
+  const temp=field.getContext("2d");
+  menu.options[0].disabled=true;
+  menu.value="1";
+  $("status").textContent="WebGL 2 недоступен. Доступны три схемы.";
+  return ()=>{
+    const {nx,nz,cells,max_dm}=scene;
+    field.width=nx;field.height=nz;
+    const frame=temp.createImageData(nx,nz);
+    const dst=frame.data;
+    const set=(i,r,g,b)=>{
+      dst[i*4]=r;dst[i*4+1]=g;dst[i*4+2]=b;dst[i*4+3]=255;
+    };
+    for(let i=0;i<cells.length;i++){
+      const stain=menu.value==="3"?Math.sqrt(sim.stain[i]):0;
+      if(!cells[i]){set(i,50+205*stain,55+111*stain,44+20*stain);continue}
+      const h=Math.min(Math.abs(sim.eta[i])/.012,1),t=cells[i]/max_dm;
+      const foam=Math.sqrt(sim.foam[i]);
+      if(menu.value==="2"){
+        const a=Math.min(1,t*2),b=Math.max(0,t*2-1);
+        set(i,194-163*a-23*b,230-85*a-109*b,196-43*a-82*b);
+      }else if(menu.value==="3")set(i,13+201*foam,43+209*foam,59+196*foam);
+      else if(sim.eta[i]>0)set(i,15+240*h,36+155*h,46+25*h);
+      else set(i,15+44*h,36+125*h,46+209*h);
+    }
+    temp.putImageData(frame,0,0);
+    ctx.drawImage(field,crop.x,crop.z,crop.w,crop.h,0,0,canvas.width,canvas.height);
+  };
+}
+
+function frameBasin(){
+  const {nx,nz}=scene;
+  let l=nx,t=nz,r=0,b=0;
+  for(const i of sim.wet){
+    const x=i%nx,z=Math.floor(i/nx);
+    l=Math.min(l,x);r=Math.max(r,x+1);
+    t=Math.min(t,z);b=Math.max(b,z+1);
+  }
+  // An orthographic, slightly inclined view. Each hit maps back to one column.
+  const w=Math.min(nx,Math.max(r-l+18,(b-t+18)*.98));
+  const h=Math.min(nz,Math.max(b-t+18,w*.69));
+  return {x:Math.min(nx-w,Math.max(0,(l+r-w)/2)),
+          z:Math.min(nz-h,Math.max(0,(t+b-h)/2)),w,h};
+}
+
+function repaint(){
+  const time=sim.tick/20;
+  $("time").value=sim.tick;
+  $("clock").value=fmt(time,2)+" с";
+  $("degrees").value=$("angle").value+"°";
+  $("light").hidden=menu.value!=="0";
+  const values=[
+    ["Нажмите на воду, чтобы поставить удар."],
+    ["Высота относительно уровня покоя","≤ −12 мм","≥ +12 мм","#3ba1ff,#0f242e,#ffbf47"],
+    ["Линии идут с шагом "+fmt(scene.max_dm*2,0)+" см","0 м",fmt(scene.max_dm/10)+" м","#c2e6c4,#1f9199,#082447"],
+    ["Яркость показывает интенсивность метки.","Мокрый берег","Пена","#ffa840,#25343a,#d6fcff"]
+  ][Number(menu.value)];
+  $("key").hidden=values.length===1;
+  $("legend").textContent=values[0];
+  if(values.length>1){
+    $("low").textContent=values[1];
+    $("high").textContent=values[2];
+    $("bar").style.background="linear-gradient(90deg,"+values[3]+")";
+  }
+  const hit=events.filter(e=>e.tick<=sim.tick).at(-1);
+  $("point").hidden=!hit||sim.tick-hit.tick>10;
+  if(hit){
+    $("point").style.left=100*(hit.x+.5-crop.x)/crop.w+"%";
+    $("point").style.top=100*(hit.z+.5-crop.z)/crop.h+"%";
+    $("point").style.opacity=Math.min(1,(11-sim.tick+hit.tick)*.17);
+  }
+  let hi=0,lo=0,vol=0,bank=0;
+  for(let k=0;k<sim.wet.length;k++){
+    const a=sim.eta[sim.wet[k]];
+    hi=Math.max(hi,a);lo=Math.min(lo,a);vol+=10*a;
+  }
+  for(const i of sim.bank)if(sim.stain[i]>.02)++bank;
+  $("peak").textContent=fmt(hi*1000)+" мм";
+  $("trough").textContent=fmt(lo*1000)+" мм";
+  $("soaked").textContent=fmt(bank/100,2)+" м²";
+  $("balance").textContent=Math.abs(vol)<.000001?"< 0,001 мл":fmt(vol*1000,3)+" мл";
+  draw();
+}
+
+function step(){
+  sim.advance();
+  for(const hit of events)if(hit.tick===sim.tick)sim.impact(hit.x,hit.z);
+}
+function seek(t,replay=false){
+  if(replay||t<sim.tick||t===0){
+    sim.reset();
+    for(const hit of events)if(hit.tick===0)sim.impact(hit.x,hit.z);
+  }
+  while(sim.tick<t)step();
+  repaint();
+}
+
+function pause(){
+  playing=false;
+  cancelAnimationFrame(anim);
+  $("play").textContent=sim.tick>=last?"Повторить":"Пустить";
+}
+function loop(now){
+  if(!playing)return;
+  // Never accumulate an unbounded queue of simulation work on a slow device.
+  const target=Math.min(last,sim.tick+4,Math.floor((now-base)/50));
+  if(target>sim.tick)seek(target);
+  if(sim.tick>=last){pause();return}
+  anim=requestAnimationFrame(loop);
+}
+function play(){
+  if(sim.tick>=last)seek(0);
+  base=performance.now()-50*sim.tick;
+  playing=true;
+  $("play").textContent="Пауза";
+  anim=requestAnimationFrame(loop);
+}
+
+function strike(id,at,auto=true){
+  pause();
+  const [x,z]=at;
+  events=[{x,z,tick:0}];
+  if(id==="pair")events.push({x:scene.rim[0],z:scene.rim[1],tick:9});
+  for(const e of $("preset").children)e.setAttribute("aria-pressed",String(id===e.id));
+  $("position").textContent="Глубина удара "+fmt(sim.depth[x+z*scene.nx])+" м";
+  seek(auto?0:6,true);
+  if(auto)play();
+}
+function select(index){
+  scene=list[index];
+  sim=new LocalWaves(scene.nx,scene.nz,Float32Array.from(scene.cells,x=>x*.1));
+  crop=frameBasin();
+  const measure=crop.w>=145?5:crop.w>=83?2:1;
+  $("ruler").style.width=measure*1000/crop.w+"%";
+  $("ruler").textContent=measure+" м";
+  $("ruler").hidden=false;
+  $("tip").textContent="Макс. "+fmt(scene.max_dm/10)+" м";
+  $("siteName").textContent=scene.title;
+  $("site").textContent=fmt(scene.wet*.01,2)+" м²  ·  "+fmt(scene.litres,0)+" л";
+  Array.from($("sites").children).forEach((el,i)=>el.setAttribute("aria-pressed",String(i===index)));
+  strike("deep",scene.deep,false);
+}
+function point(e){
+  const box=canvas.getBoundingClientRect();
+  const x=Math.floor(crop.x+(e.clientX-box.left)*crop.w/box.width);
+  const z=Math.floor(crop.z+(e.clientY-box.top)*crop.h/box.height);
+  return x>=0&&x<scene.nx&&z>=0&&z<scene.nz&&scene.cells[x+scene.nx*z]?[x,z]:null;
+}
+
+async function start(){
+  const gl=canvas.getContext("webgl2",{alpha:false,antialias:false,depth:false,stencil:false});
+  await Promise.all(list.map(async b=>{
+    b.cells=await unpack(b.depth);
+    b.cm=new Int16Array((await unpack(b.land)).buffer);
+    if(b.cells.length!==b.nx*b.nz||b.cm.length!==b.cells.length)throw Error("Неполный рельеф");
+  }));
+  if(gl){
+    const g=data.gravel;
+    draw=renderer(gl,g,...await Promise.all([g.color,g.normal,data.sky].map(unpack)));
+  }else draw=flat();
+  list.forEach((s,i)=>{
+    const b=document.createElement("button");
+    b.textContent=s.title;
+    b.onclick=()=>select(i);
+    $("sites").appendChild(b);
+  });
+  $("deep").onclick=()=>strike("deep",scene.deep);
+  $("rim").onclick=()=>strike("rim",scene.rim);
+  $("pair").onclick=()=>strike("pair",scene.deep);
+  canvas.onmousemove=e=>canvas.style.cursor=point(e)?"crosshair":"default";
+  canvas.onclick=e=>{
+    const hit=point(e);
+    if(hit)strike("manual",hit);
+    else $("position").textContent="Здесь суша. Нажмите на воду.";
+  };
+  $("play").onclick=()=>playing?pause():play();
+  $("time").oninput=()=>{seek(Number($("time").value));pause()};
+  $("angle").oninput=repaint;
+  menu.onchange=repaint;
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)pause()});
+  select(0);
+}
+
+start().catch(e=>{$("tip").textContent="Не удалось показать опыт";$("status").textContent=e.message});
+</script>
+</body>
+</html>

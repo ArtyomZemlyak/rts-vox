@@ -7,10 +7,11 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
-    from . import range_session as session, range_scale as scale
+    from . import range_session as session, range_scale as scale, range_views as views
 else:
     import range_session as session
     import range_scale as scale
+    import range_views as views
 
 
 class RangeReviewSession(unittest.TestCase):
@@ -45,6 +46,78 @@ class RangeReviewSession(unittest.TestCase):
             self.assertEqual((old/"evidence").read_bytes(), b"old")
             with self.assertRaisesRegex(ValueError, "only once"):
                 session.preflight(["scale", "scale"], out, None)
+
+    def test_interrupted_reference_only_resumes_intact_frames_from_the_same_run(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "captures"
+            out.mkdir()
+            scene, exe = root / "scene", root / "exe"
+            scene.write_bytes(b"map")
+            exe.write_bytes(b"archived client")
+            args = (out, scene, exe, 1, ["steppe", "ridge"], "Archive")
+            recorded = []
+
+            def camera(*pos, **kw):
+                name, = pos[4]
+                recorded.append(name)
+                (out / "capture.log").write_text(name, encoding="utf-8")
+                if len(recorded) == 2:
+                    raise RuntimeError("interrupted")
+                frame = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 1920, 1080)
+                (out / f"{name}.png").write_bytes(frame)
+
+            with patch.object(views, "capture_scene", side_effect=camera):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    views.record_reference(*args)
+                self.assertFalse((out / "baseline.json").exists())
+                with self.assertRaisesRegex(ValueError, "empty"):
+                    views.record_reference(*args)
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    views.record_reference(out, scene, exe, 2, *args[4:], resume=True)
+                exe.write_bytes(b"other client")
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    views.record_reference(*args, resume=True)
+                exe.write_bytes(b"archived client")
+                image = out / "steppe.png"
+                original = image.read_bytes()
+                image.write_bytes(original + b"edited")
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    views.record_reference(*args, resume=True)
+                image.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    views.record_reference(out, scene, exe, 1, ["ridge"], "Archive", resume=True)
+                views.record_reference(*args, resume=True)
+                with self.assertRaisesRegex(ValueError, "empty"):
+                    views.record_reference(*args, resume=True)
+            self.assertEqual(recorded, ["steppe", "ridge", "ridge"])
+            self.assertEqual((out / "interrupted-1.log").read_text(), "ridge")
+            self.assertFalse((out / "baseline.partial.json").exists())
+            views.check_reference(json.loads((out / "baseline.json").read_bytes()), out, args[4])
+
+    def test_only_new_cameras_may_be_omitted_from_a_partial_reference(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "baseline"
+            out.mkdir()
+            source = Path(tmp) / "source"
+            source.write_bytes(b"fixture")
+            initial = [*session.review.comparison_set({"highpass"}), "ridge"]
+            self.assertEqual(initial, ["steppe", "pond", "highpass", "ridge"])
+
+            def capture(*pos, **kw):
+                name, = pos[4]
+                if name == "ridge":
+                    raise RuntimeError("unsupported")
+                (out / "capture.log").write_bytes(b"ok")
+                header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 1920, 1080)
+                (out/f"{name}.png").write_bytes(header)
+
+            with patch.object(views, "capture_scene", side_effect=capture):
+                with self.assertRaisesRegex(RuntimeError, "unsupported"):
+                    views.record_reference(out, source, source, 1, initial, "old")
+                views.record_reference(out, source, source, 1, initial[:-1], "old", resume=True)
+            session.preflight(["views"], out, out)
+            self.assertEqual(session.review.comparison_set(initial), ("steppe", "pond", "ridge"))
 
     def test_comparison_requires_all_three_baseline_frames_at_the_correct_size(self):
         with TemporaryDirectory() as tmp:

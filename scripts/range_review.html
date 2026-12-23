@@ -108,10 +108,14 @@ summary::marker{color:var(--gold)}
 #timing .low{color:#8ed2c0}
 #timing .high{color:var(--gold)}
 #timing .plot{position:relative;margin:0 6px 0 52px}
-#timing .plot span{position:absolute;left:-52px;font:12px/1.1 Consolas,monospace;color:var(--soft);transform:translateY(-50%)}
+#timing .axis{position:relative}
+#timing .axis span{position:absolute;left:-52px;font:12px/1.1 Consolas,monospace;color:var(--soft);transform:translateY(-50%)}
 #curve{width:100%;height:192px;display:block;touch-action:pan-y;cursor:crosshair}
 #cursor{display:block;accent-color:var(--gold);width:calc(100% + 16px);margin:7px -8px 0;cursor:ew-resize}
-#timing .ticks{display:flex;justify-content:space-between;font-size:13px;color:var(--soft)}
+#seasons{margin-top:30px}
+#season-select{margin-top:16px}
+#season-select[hidden]{display:none}
+#timing .ticks{margin-top:6px;display:flex;justify-content:space-between;font-size:13px;color:var(--soft)}
 #timing .ticks span{position:static;transform:none}
 #timing .ticks span:first-child{margin-left:-6px}
 #timing .ticks span:last-child{margin-right:-6px}
@@ -193,6 +197,7 @@ RTS VOX &nbsp; / &nbsp; Полигон 02
 <button type="button" aria-pressed="true" data-view="steppe">Карьер</button>
 <button type="button" aria-pressed="false" data-view="pond">Пруд</button>
 <button type="button" aria-pressed="false" data-view="ridge">Хребет</button>
+<button type="button" aria-pressed="false" data-view="highpass">Перевал</button>
 </div></div>
 <figure><div class="stage split" id="split">
 <img src="gallery/after/steppe.png" alt="Новый вид карьера" id="new" loading="lazy">
@@ -211,7 +216,16 @@ RTS VOX &nbsp; / &nbsp; Полигон 02
 <p>Выберите канал, пройдите кистью по участку и сохраните маску PNG. Изменения попадут в игру после сборки карты. Для проверки метода тот же редактор собран и для Альпийского перевала.</p>
 <div class="row"><a class="btn arrow" href="maps/proving-ground/index.html">Открыть Полигон</a><a class="link arrow" href="maps/alpine/index.html">Альпийский перевал</a></div>
 <p id="proof"></p>
+<div id="material-lab" hidden><p>Поверните солнце над песчаником и охрой. Посмотрите, как меняются блики и стыки в четырёх уровнях детализации.</p>
+<a class="link arrow" href="materials/index.html">Проверить материалы под светом</a></div>
 <div class="row"><a class="link arrow" href="proof/quarry/index.html#compare/slope">Сравнить воду</a><a class="link arrow" href="proof/alpine/index.html">Проверить поля в Альпах</a></div>
+<div id="water-lab" hidden><p>Поставьте удар в одном из пяти водоёмов карты. Можно менять свет, сравнивать форму волны и перематывать расчёт. Это отдельный опыт с неподвижной береговой линией.</p>
+<a class="link arrow" href="water/index.html">Испытать волну у берега</a></div>
+<div id="seasons" hidden>
+<p>Как меняется лощина после дождей? При подготовке карты учитываем сток со склонов и защиту от ветра. Эти два варианта меняют только травостой и видимую влажность почвы.</p>
+<div class="row"><a class="link arrow" href="seasons/index.html#compare/glade">Сравнить растительность</a>
+<a class="link arrow" href="seasons/dry/index.html">Сухой склон</a><a class="link arrow" href="seasons/spring/index.html">После дождей</a></div>
+</div>
 </div>
 <figure><div class="layers"><img id="field" loading="lazy" src="maps/proving-ground/height_dm.png" alt="Поле высот Полигона"><span class="pill left">Полигон · вид сверху</span></div>
 <figcaption class="caption"><div class="switch" role="group" aria-label="Поля карты">
@@ -233,6 +247,7 @@ RTS VOX &nbsp; / &nbsp; Полигон 02
 <div class="row between stats"><output id="time" for="cursor"></output>
 <div class="numbers"><span class="low" id="low"></span><span class="high" id="high"></span></div></div>
 <div class="plot">
+<div class="axis">
 <span id="top-ms"></span><span id="middle-ms">50</span><span id="budget-ms">16,7</span>
 <svg xmlns="http://www.w3.org/2000/svg" id="curve" role="img" aria-label="Длительность самого долгого кадра по тактам симуляции, мс" preserveAspectRatio="none">
 <path id="grid" stroke="#516457" fill="none" vector-effect="non-scaling-stroke" />
@@ -241,11 +256,12 @@ RTS VOX &nbsp; / &nbsp; Полигон 02
 <path id="curveHD" stroke="#8ed2c0" fill="none" vector-effect="non-scaling-stroke" stroke-width="1.6" />
 <path id="marker" stroke="#fff" vector-effect="non-scaling-stroke" stroke-width="1.35" />
 </svg>
+</div>
 <input type="range" min="0" step="1" id="cursor" aria-label="Выбрать такт симуляции">
 <div class="ticks" id="ticks"></div>
 </div>
 <p id="late"></p>
-<p><i class="waves"></i>Сверху отмечены активные взрывные волны хотя бы в одном прогоне. Потяните ползунок или нажмите на график. По горизонтали идёт время симуляции. Каждый отсчёт показывает самый длинный интервал между началами кадров на этом такте. Пробел означает, что кадр на этом такте не начинался. Совпадение задержки с событием ещё не указывает на причину.</p>
+<p><i class="waves"></i>Сверху отмечены такты, в которые хотя бы в одном из двух прогонов распространялась ударная волна. Потяните ползунок или нажмите на график. По горизонтали идёт время симуляции. Каждый отсчёт показывает самый длинный интервал между началами кадров на этом такте. Пробел означает, что кадр на этом такте не начинался. Совпадение задержки с событием ещё не указывает на причину.</p>
 </section>
 <details><summary>Свет на земле, моделях и обломках</summary>
 <p id="light"></p>
@@ -257,8 +273,19 @@ RTS VOX &nbsp; / &nbsp; Полигон 02
 <div class="tablewrap"><table><thead><tr><th>Камера</th><th>Сглаживание</th><th>Ошибка движения</th><th>Детали / эталон</th></tr></thead><tbody id="movement"></tbody></table></div>
 <p class="row"><a class="link arrow" href="revisit/revisit.json">Возврат</a><a class="link arrow" href="motion/steppe/motion.json">Перспектива</a><a class="link arrow" href="motion/basin/motion.json">Ортографическая камера</a></p>
 </details>
+<details id="aa-review" hidden><summary>Сглаживание в бою</summary>
+<p id="aa-evidence"></p>
+<p>Берём участки 4 × 4 пикселя, где средняя яркость в эталонной записи изменилась больше чем на 24 из 255 за один такт. Сравниваем с тем же участком в 4K. Меньшая ошибка означает более близкую яркость.</p>
+<div class="row"><a class="link arrow" href="action/index.html#compare/04-exchange">Сравнить восемь моментов</a>
+<a class="link arrow" href="action/motion.json">Результаты по тактам</a></div>
+</details>
 <details><summary>Запуск и проверка сборки</summary>
 <p>Выполните команду в PowerShell из папки проекта. Зона 7 открывает западный карьер.</p>
+<div id="season-select" class="switch" role="group" aria-label="Травостой при запуске" hidden>
+<button type="button" aria-pressed="true" data-season="">Основная карта</button>
+<button type="button" aria-pressed="false" data-season="dry">Засушливо</button>
+<button type="button" aria-pressed="false" data-season="spring">После дождей</button>
+</div>
 <div class="launch"><code id="launch">.\target\release\blast.exe --scene data\range-proving-ground-v2.ron --zone 7 --look golden</code><button type="button" id="copy" aria-live="polite">Скопировать</button></div>
 <p id="binary" class="mono"></p>
 <div class="row"><a class="link arrow" href="review.json">Сводка и хеши</a><a class="link arrow" href="../../docs/world-rendering.md">Исследование</a><a class="link arrow" href="../../docs/world-survey.md">Сборка карт</a><a class="link arrow" href="../../docs/landscape-production.md">Источники и материалы</a></div>
@@ -317,7 +344,7 @@ set("pairs-link","Все сравнения ("+report.gallery.comparisons.length
 const map=report.maps["proving-ground"];
 set("fields","В редакторе "+map.layers+" поля. Для "+map.editable+" из них доступны ручные маски. Можно изменить травостой, обнажить породу или добавить взвесь у берега.");
 const pool=report.proof.quarry.edit;
-set("proof","На копии карты осветлили воду в карьере. Маска затронула "+pool.cells+" ячеек. В момент съёмки под водой было "+pool.focus+". Обе версии сняты с одинаковых камер.");
+set("proof","На копии карты осветлили воду в карьере. Маска охватывает участок из "+pool.cells+" ячеек. Во время съёмки под водой находились "+pool.focus+" из них. Обе версии сняты с одинаковых камер.");
 document.querySelectorAll("[data-layer]").forEach(b=>b.onclick=()=>{
   active(b);$("field").alt=b.textContent;$("field").src="maps/proving-ground/"+b.dataset.layer+".png";
 });
@@ -367,7 +394,7 @@ function timeline(test) {
   });
   $("ticks").replaceChildren(...labels);
   const [a,b]=lines;
-  set("late","Дольше 50 мс · "+a.over_50+" кадров в 1080p и "+b.over_50+" в 4K. В бюджет 16,67 мс уложились "+fmt(a.within_budget,1)+"% и "+fmt(b.within_budget,1)+"% кадров соответственно.");
+  set("late","Кадры дольше 50 мс · 1080p — "+a.over_50+", 4K — "+b.over_50+". В бюджет 16,67 мс уложились "+fmt(a.within_budget,1)+"% и "+fmt(b.within_budget,1)+"% кадров соответственно.");
   markTick(peaks.indexOf(peak));
 }
 cursor.oninput=()=>markTick(cursor.value);
@@ -388,6 +415,23 @@ for(const [id,title] of [["steppe","Перспектива"],["basin","Свер�
   row("movement",[title,aa(key),fmt(m.temporal_error,3),fmt(m.detail_ratio,3)]);
 }
 set("binary","SHA-256 · "+Object.values(report.inputs)[0]);
+$("material-lab").hidden=!report.proof.materials;
+$("water-lab").hidden=!report.proof.water;
+$("aa-review").hidden=!report.motion.battle;
+if(report.motion.battle){
+  const aa=report.motion.battle;
+  set("aa-evidence","На "+fmt(aa.spatial.changing,0)+" быстро меняющихся участках средняя ошибка яркости без истории составила "+fmt(aa.spatial.changing_mae)+" из 255, с TAA — "+fmt(aa.temporal.changing_mae)+" из 255.");
+}
+$("seasons").hidden=!report.proof.seasons;
+$("season-select").hidden=!report.proof.seasons || !report.output;
+const originalLaunch=$("launch").textContent;
+document.querySelectorAll("[data-season]").forEach(b=>b.onclick=()=>{
+  active(b);
+  const option=b.dataset.season;
+  const path=(report.output+"/seasons/"+option+"/survey.bin").replaceAll("'","''");
+  set("launch",originalLaunch+(option?" --ground-survey '"+path+"'":""));
+  set("copy","Скопировать");
+});
 $("copy").onclick=async()=>{
   try{await navigator.clipboard.writeText($("launch").textContent);set("copy","Скопировано")}
   catch{

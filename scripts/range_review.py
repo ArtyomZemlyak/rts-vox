@@ -5,6 +5,7 @@ from a different executable, scenario or camera to the candidate.
 """
 import argparse
 import csv
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
@@ -24,6 +25,7 @@ else:
     from world_files import finish
 
 OUT = ROOT / "out/proving-ground-v2"
+SEASON_VIEWS = ("glade", "elm", "steppe", "dirt", "wet", "pond", "live", "marsh")
 SIZES = {"gallery": (1920, 1080), "4K": (3840, 2160)}
 SCENES = {"zone7": "Западный карьер", "front": "Ближний бой"}
 
@@ -42,11 +44,16 @@ def check_inputs(found, expected, label):
         require(found.get(name, "").lower() == value.lower(), f"{label} / {name}")
 
 
+def comparison_set(available):
+    """Require a quarry, a shore and a readable mountain view in the old renderer."""
+    return ("steppe", "pond", "highpass" if "ridge" not in available and "highpass" in available else "ridge")
+
+
 def check_gallery(folder, inputs, size, looks, events_dir=None):
     info = read(folder / "build.json")
     check_inputs(info, inputs, folder)
     pairs = list(info["comparison"])
-    require({"steppe", "pond", "ridge"} <= set(pairs) if events_dir else not pairs,
+    require(set(comparison_set(pairs)) <= set(pairs) if events_dir else not pairs,
             folder / "comparison")
     if events_dir:
         require(info.get("reference"), folder/"before")
@@ -81,12 +88,12 @@ def check_scale(folder, exe):
     return info
 
 
-def check_movie(folder, key, inputs):
+def check_movie(folder, key, inputs, *, size=SIZES["gallery"]):
     film = folder / f"{key}.mp4"
     report = read(film.with_suffix(".json"))
     check_inputs(report["sha256"], {**inputs, film.name: fingerprint(film)}, film)
     frames, count, rate = report["frames"], report["count"], report["rate"]
-    require(report["dimensions"] == list(SIZES["gallery"]), film)
+    require(report["dimensions"] == list(size), film)
     if key == "battle":
         require(count >= 150 and rate == 20 and report["simulation"] == "ai-vs-ai", film)
         require(len(frames) == 1 and frames[0]["camera"] == list(VIEWS["live"][1]), film)
@@ -106,6 +113,73 @@ def check_movie(folder, key, inputs):
             start += len(rail["cameras"])
         require(start == count and count > 0, film)
     return dict(frames=count, seconds=count/rate, rate=rate, aa=report["aa"])
+
+
+def validate_clip(folder, inputs, mode, size):
+    info = check_movie(folder, "battle", inputs, size=size)
+    record = read(folder/"battle.json")
+    log = (folder/"battle"/"capture.log").read_text(encoding="utf-8", errors="replace")
+    matches = re.findall(r"^CAPTURE complete: (\d+) images, (\d+) removed voxels", log, re.M)
+    require(len(matches) == 1 and int(matches[0][0]) == info["frames"]
+            and info["aa"] == mode and record["frames"][0]["look"] == "golden", folder)
+    stats = re.findall(r"^frame=(\d+) .*? removed=(\d+) pending_edits=(\d+)", log, re.M)
+    require(stats and int(matches[0][1]) > 0, folder)
+    return dict(count=info["frames"], timeline=record["frames"], removed=int(matches[0][1]),
+                samples=[list(row) for row in stats])
+
+
+def check_materials(folder):
+    record = read(folder/"index.json")
+    require(record["page"] == fingerprint(folder/"index.html"), folder)
+    maps = ROOT/"data/asset-studio/world"
+    hashes = {f.name: fingerprint(f) for f in
+              [maps/f"range-earth-{channel}.ktx2" for channel in ("color", "normal", "surface")]}
+    require(record["original"] == hashes and not record["candidates"]
+            and record["layers"] == ["sandstone-beds", "ochre-soil"], folder)
+    return record["page"]
+
+
+def check_water(folder, scene_hash, ground_key):
+    record = read(folder/"water.json")
+    require(record["page"] == fingerprint(folder/"index.html"), folder)
+    maps = ROOT/"data/asset-studio/world"
+    files = [maps/name for name in ("range-earth-color.ktx2", "range-earth-normal.ktx2", "range-sky.bin")]
+    files += [ROOT/"scripts"/name for name in ("water_lab.html", "water_lab.frag", "water_waves.js")]
+    require(record["inputs"] == {p.name: fingerprint(p) for p in files}, folder)
+    require(record["scene"] == scene_hash and record["key"] == ground_key, folder)
+    basins = record["basins"]
+    require(len(basins) == 5 and all(b["litres"] >= b["wet"] > 0 for b in basins)
+            and sum(b["litres"] for b in basins) == record["cells"], folder)
+    return dict(page=record["page"], cells=record["cells"], basins=len(basins))
+
+def check_action(folder, inputs):
+    home = folder/"action"
+    packet = read(home/"motion.json")
+    check_inputs(packet["inputs"], inputs, home)
+    require(packet["page"] == fingerprint(home/"index.html"), home)
+    combat = packet["combat"]
+    for key, path in [("spatial", folder/"film"), ("temporal", home/"history"), ("high", home/"high")]:
+        size = SIZES["4K" if key == "high" else "gallery"]
+        source = validate_clip(path, inputs, "temporal" if key == "temporal" else "spatial", size)
+        require(source == combat, f"{key} timeline")
+        sequence = sha256()
+        for tick in range(1, source["count"]+1):
+            sequence.update(bytes.fromhex(fingerprint(path/"battle"/f"{tick:04}.png")))
+        require(sequence.hexdigest() == packet["sequence_sha256"][key], f"{key} sequence")
+    require(packet["settings"] == dict(block_size=4, reference_scale=2, change_above=24,
+                                       stable_at_most=1, preference_margin=3, skip_first_tick=True), home)
+    results = packet["results"]
+    for mode in ("spatial", "temporal"):
+        rows = packet["rows"][mode]
+        require([r["tick"] for r in rows] == list(range(2, combat["count"]+1)), f"{mode} ticks")
+        total = sum(r["changing"] for r in rows)
+        require(total > 0 and results[mode]["changing"] == total
+                and results[mode]["changing_mae"] == round(sum(r["changing_error"] for r in rows)/total, 5)
+                and results[mode]["earlier_share"] == round(sum(r["previous_preferred"] for r in rows)/total, 5),
+                f"{mode} results")
+    require([r["changing"] for r in packet["rows"]["spatial"]] ==
+            [r["changing"] for r in packet["rows"]["temporal"]], "Common 4K reference")
+    return results
 
 
 def check_profile(data, info, scene, size, binary_hash, map_hash):
@@ -203,7 +277,7 @@ def check_survey(folder, scene):
     return dict(layers=len(report["fields"]), editable=len(report["editable"]), pack=report["sha256"])
 
 
-def check_surface(folder, scene, exe, survey, base=None):
+def check_surface(folder, scene, exe, survey, base=None, *, views=None):
     report = read(folder/"proof.json")
     inputs = dict(scene=fingerprint(scene), exe=fingerprint(exe), survey=fingerprint(survey))
     if base:
@@ -212,8 +286,12 @@ def check_surface(folder, scene, exe, survey, base=None):
     require(report["look"] == "golden" and report["zone"] == (7 if base else 1), folder)
     require((folder/"index.html").stat().st_size, folder)
     shots = report["shots"]
-    require(set(shots) == ({"top", "slope", "reverse"} if base else {"zone"}), folder)
-    if base:
+    if views:
+        require(list(shots) == list(views) and all(shots[k]["pose"] == list(VIEWS[k][1]) for k in views), folder)
+        require(set(report["edit"]["fields"]) == {"grass", "moisture"}, folder)
+    else:
+        require(set(shots) == ({"top", "slope", "reverse"} if base else {"zone"}), folder)
+    if base and not views:
         edit = report["edit"]
         require(set(edit["fields"]) == {"extinction_r", "extinction_g", "extinction_b", "mineral"}
                 and 0 < edit["focus"] <= edit["cells"], folder)
@@ -225,6 +303,25 @@ def check_surface(folder, scene, exe, survey, base=None):
             require(image.with_suffix(".preview.jpg").stat().st_size, image)
     require(any(s["changed"] > 0 for s in shots.values()), folder)
     return report
+
+
+def check_seasons(folder, exe, base_hash):
+    """Both packs must come from this precise base and use only editable herb masks."""
+    expected = {"grass", "moisture"}
+    for season in ("dry", "spring"):
+        directory = folder/season
+        check_survey(directory, SCENE)
+        meta = read(directory/"season.json")
+        require(meta["season"] == season and meta["scene"] == fingerprint(SCENE)
+                and meta["base"] == base_hash and set(meta["fields"]) == expected
+                and meta["generator"] == fingerprint(Path(__file__).with_name("world_growth.py")),
+                directory/"season.json")
+        for field in expected:
+            mask = directory/"generated"/f"{field}.png"
+            require(fingerprint(mask) == meta["fields"][field]["png"], mask)
+    result = check_surface(folder, SCENE, exe, folder/"spring/survey.bin",
+                           folder/"dry/survey.bin", views=SEASON_VIEWS)
+    return result
 
 
 def check_meter(folder, inputs):
@@ -286,7 +383,17 @@ def assemble(folder, exe):
                                       folder/"maps/proving-ground/survey.bin"),
                  alpine=check_surface(folder/"proof/alpine", ROOT/"data/range-alpine-pass.ron", exe,
                                       folder/"maps/alpine/survey.bin"))
-    return dict(inputs=inputs, gallery=gallery, large=large, movies=movies, profiles=tests, proof=proof,
+    if (folder/"seasons").is_dir():
+        proof["seasons"] = check_seasons(folder/"seasons", exe, maps["proving-ground"]["pack"])
+    if (folder/"materials/index.json").exists():
+        proof["materials"] = check_materials(folder/"materials")
+    if (folder/"water/water.json").exists():
+        key = read(folder/"maps/proving-ground/manifest.json")["ground_key"]
+        proof["water"] = check_water(folder/"water", inputs[SCENE.name], key)
+    if (folder/"action/motion.json").exists():
+        motion["battle"] = check_action(folder, pair("frontline.ron"))
+    output = folder.relative_to(ROOT).as_posix() if folder.is_relative_to(ROOT) else None
+    return dict(output=output, inputs=inputs, gallery=gallery, large=large, movies=movies, profiles=tests, proof=proof,
                 meter=meters, revisit=returns, motion=motion, maps=maps,
                 scale=check_scale(folder/"scale", exe), timelines=timelines)
 
