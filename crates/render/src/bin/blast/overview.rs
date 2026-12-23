@@ -51,6 +51,32 @@ struct OverviewSource {
     palette: super::SurfacePalette,
 }
 
+// Both publication paths receive raw material IDs. Apply the snapshot or live
+// palette exactly once, before deciding which solid interfaces can coalesce.
+fn encode_column(
+    column: &mut [u16],
+    x: u32,
+    z: u32,
+    map: impl Fn([i32; 3], u16) -> u16,
+) -> [u32; distant::MAX_COLUMN_WORDS] {
+    for (y, m) in column.iter_mut().enumerate() {
+        if *m != 0 {
+            *m = map([x as i32, y as i32, z as i32], *m);
+        }
+    }
+    distant::encode_presentation(column)
+}
+
+fn dirty_column(
+    sim: &BlastRange,
+    column: &mut [u16],
+    x: u32,
+    z: u32,
+) -> [u32; distant::MAX_COLUMN_WORDS] {
+    sim.world.column(x, z, 0, column);
+    encode_column(column, x, z, |p, m| surface_material(sim, p, m) as u16)
+}
+
 fn build_rows(
     source: &OverviewSource,
     size: [u32; 3],
@@ -77,12 +103,7 @@ fn build_rows(
             }
             let wx = (x as u32 * step + step / 2).min(size[0] - 1);
             source.columns.column(wx, z, &mut column);
-            for (y, m) in column.iter_mut().enumerate() {
-                if *m != 0 {
-                    *m = source.palette.map([wx as i32, y as i32, z as i32], *m);
-                }
-            }
-            let encoded: [u32; distant::MAX_COLUMN_WORDS] = distant::encode_presentation(&column);
+            let encoded = encode_column(&mut column, wx, z, |p, m| source.palette.map(p, m));
             dst.copy_from_slice(&encoded[..stride]);
         }
     }
@@ -224,12 +245,8 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
         }
         let x = (q[0] * step + step / 2).min(size[0] - 1);
         let z = (q[1] * step + step / 2).min(size[2] - 1);
-        scene.sim.world.column(x, z, 0, &mut column);
-        for (y, m) in column.iter_mut().enumerate() {
-            *m = surface_material(&scene.sim, [x as i32, y as i32, z as i32], *m) as u16;
-        }
+        let next = dirty_column(&scene.sim, &mut column, x, z);
         let i = (q[0] + nx * q[1]) as usize * stride;
-        let next = distant::encode_presentation(&column);
         if far.words[i..i + stride] != next[..stride] {
             far.words[i..i + stride].copy_from_slice(&next[..stride]);
             if i < far.upload {
@@ -299,7 +316,7 @@ mod tests {
                     chunk[0] >> 16,
                     chunk[1] & 15,
                     (chunk[1] >> 4) & 15,
-                    chunk[1] >> 8,
+                    (chunk[1] >> 8) & 65535,
                 )
             } else {
                 let w = chunk[0];
@@ -563,6 +580,11 @@ mod tests {
         let col0 = [step / 2, step / 2];
         let col1 = [step + step / 2, step / 2];
         let col2 = [2 * step + step / 2, step / 2];
+        let col3 = [3 * step + step / 2, step / 2];
+        for y in 0..30 {
+            sim.world.queue_edit(Edit::put(col3[0], y, col3[1], 1));
+        }
+        sim.world.queue_edit(Edit::put(col3[0], 30, col3[1], 6));
         sim.world.queue_edit(Edit::put(col0[0], 30, col0[1], 10));
         sim.world.queue_edit(Edit::put(col0[0], 35, col0[1], 12));
         sim.world.queue_edit(Edit::put(col0[0], 40, col0[1], 16));
@@ -601,15 +623,15 @@ mod tests {
             "worn concrete must keep presentation 12 instead of remapping to 11"
         );
 
-        // Verify sparse `sync` column encoding produces the exact same encoded words!
-        for (qx, wx, wz) in [(0u32, col0[0], col0[1]), (1, col1[0], col1[1]), (2, col2[0], col2[1])] {
-            let mut column = vec![0u16; size[1] as usize];
-            sim.world.column(wx, wz, 0, &mut column);
-            for (y, m) in column.iter_mut().enumerate() {
-                *m = super::super::surface_material(&sim, [wx as i32, y as i32, wz as i32], *m) as u16;
-            }
-            let sparse = distant::encode_presentation(&column);
-            let off = (qx + nx * 0) as usize * stride;
+        let granite = &full_words[3 * stride..4 * stride];
+        assert_eq!(material(granite, size[1], 29), 1);
+        assert_eq!(material(granite, size[1], 30), 6);
+        let top_shift = if size[1] > 255 { 16 } else { 8 };
+        assert_eq!((granite[0] >> top_shift) & 255, 31);
+        let mut column = vec![0u16; size[1] as usize];
+        for [wx, wz] in [col0, col1, col2, col3] {
+            let sparse = dirty_column(&sim, &mut column, wx, wz);
+            let off = (wx / step + wz / step * nx) as usize * stride;
             assert_eq!(&full_words[off..off + stride], &sparse[..stride]);
         }
     }

@@ -356,6 +356,19 @@ class Container(unittest.TestCase):
                 if not real:
                     continue
                 stride = len(raw)//count
+                if j == 0 and side >> m >= 16:
+                    # Check decoded BC7 levels while three lines are resolvable.
+                    # Measure three equally spaced depressions together at every
+                    # phase. A single broad mineral streak is not a joint grid.
+                    slab = t.decode(raw[10*stride:11*stride], side >> m, fmt)
+                    for signal in (slab[..., 3], slab[..., 1]):
+                        for axis in (0, 1):
+                            profile = signal.mean(axis)
+                            pitch = round(len(profile) / 3)
+                            triplet = (profile + np.roll(profile, pitch) + np.roll(profile, -pitch)) / 3
+                            self.assertGreater(triplet.min(), .85 * profile.mean(), (m, axis))
+                            if m == 0:
+                                self.assertGreater(signal.astype("f").std(), 10)
                 if j in (2, 3):
                     words = np.frombuffer(raw if j == 2 else raw[:stride], "<u8").reshape(-1, 2)
                     self.assertTrue(np.all(words[:, 0] >> 49 == 32767))
@@ -383,12 +396,11 @@ class Container(unittest.TestCase):
                         self.assertAlmostEqual(y.mean(), t.GRADES[name].reflectance, delta=.003)
                         lo, hi = np.percentile(y, (5, 95))
                         self.assertGreater(hi - lo, (.35 if name == "dry_sand" else .45)*y.mean(), name)
-                        if name == "concrete_rubble":
-                            # Three recessed slab joints in both directions.
-                            for axis in (0, 1):
-                                cuts = p[..., 3].mean(axis) < 93
-                                self.assertEqual(np.count_nonzero(cuts & ~np.roll(cuts, 1)), 3)
-                                self.assertLess(y.mean(axis)[cuts].mean(), .15)
+                        if name == "quarry_basalt":
+                            self.assertLess(y.mean(), .085)
+                            self.assertLess(lo, .035)
+                            # Local rust staining against a neutral charcoal matrix.
+                            self.assertGreater(np.percentile(rgb[..., 0].astype("f") - rgb[..., 2], 99), 8)
                         if name in ("charred_ash", "cooled_slag"):
                             self.assertLess(np.ptp(rgb.mean((0, 1))), 3)
                         if name == "meadow_turf":

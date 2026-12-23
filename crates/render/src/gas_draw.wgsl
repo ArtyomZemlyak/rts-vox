@@ -734,6 +734,16 @@ fn layer_inv_scale(layer:u32)->f32 {
     return base*(1.0/48.0);
 }
 
+// Low valley floors (Caldera) expose extrusive rock. Deep cuts below
+// upland ground level expose the same dark basement in quarry walls.
+fn volcanic_mass(y:f32,macro_g:f32)->f32 {
+    let datum=max(0.0,p.terrain_wrap.w-1.0);
+    let lowland=1.0-smoothstep(42.0,190.0,datum);
+    let cut=smoothstep(24.0,128.0,datum-y+(0.5-macro_g)*62.0);
+    let outcrop=smoothstep(12.0,115.0,y-datum+(0.5-macro_g)*58.0);
+    return max(cut,lowland*(0.68+0.32*outcrop));
+}
+
 fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32 {
     if code==1u {
         if canopy_w>0.55 {return 2u;}
@@ -748,7 +758,7 @@ fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32
         return select(4u,3u,water_near>0.12);
     }
     if code==2u {return 10u;}
-    if code==6u {return 6u;}
+    if code==6u {return select(6u,7u,p.terrain_wrap.w<=43.0);}
     if code==12u {return 10u;}
     if code==13u || code==14u || code==16u {return 11u;}
     return 0u;
@@ -978,10 +988,13 @@ fn sample_planar_ground(
         s=height_blend_pbr(s,ss,sand_w,0.22);
     }
     // Smoothly height-blend quarry basalt (7) into sedimentary rock (6) instead of a hard binary macro cut.
-    if code==6u && macro_g<0.58 {
-        let sc_b=layer_inv_scale(7u);
-        let sb=sample_pbr_layer(7u,uv_base*sc_b,ddx_base*sc_b,ddy_base*sc_b);
-        s=height_blend_pbr(s,sb,1.0-smoothstep(0.30,0.58,macro_g),0.24);
+    if code==6u && center_layer==6u {
+        let basalt=max(volcanic_mass(pos.y,macro_g),0.64*(1.0-smoothstep(0.17,0.42,macro_g)));
+        if basalt>0.01 {
+            let sc_b=layer_inv_scale(7u);
+            let sb=sample_pbr_layer(7u,uv_base*sc_b,ddx_base*sc_b,ddy_base*sc_b);
+            s=height_blend_pbr(s,sb,basalt,0.24);
+        }
     }
 
     // Softly feather pine-needle forest floor (layer 2) around forest canopy fringes.
@@ -1008,7 +1021,7 @@ fn sample_triplanar_cliff(
     pos:vec3<f32>,
     normal:vec3<f32>,
     derivs:WorldDerivs,
-    macro_r:f32,
+    geology:vec2<f32>,
 )->TriplanarCliff {
     let sc=layer_inv_scale(layer);
     let ax=abs(normal.x);
@@ -1021,9 +1034,18 @@ fn sample_triplanar_cliff(
     let tx_w=wx4/w_sum;
     let tz_w=wz4/w_sum;
 
-    let is_rock=layer!=10u;
-    let dip=select(vec2(0.0),vec2(0.08,-0.05),is_rock);
-    let bed_y=pos.y+select(0.0,dot(pos.xz,dip)+(macro_r-0.5)*14.0,is_rock);
+    let is_rock=layer==6u || layer==7u;
+    var dip=vec2(0.0);
+    var bed_y=pos.y;
+    var warp=0.0;
+    if is_rock {
+        // A continuous displacement and its analytic gradient rotate bedding
+        // over ~14 m blocks without seams or offsets proportional to world XZ.
+        let mass=noise2_grad(pos.xz*(1.0/144.0)+vec2(7.31,13.57));
+        warp=(mass.x-0.5)*54.0;
+        dip=vec2(0.07,-0.04)+mass.yz*(54.0/144.0);
+        bed_y+=dot(pos.xz,vec2(0.07,-0.04))+warp;
+    }
     let dbed_dx=derivs.dpos_dx.y+dot(derivs.dpos_dx.xz,dip);
     let dbed_dy=derivs.dpos_dy.y+dot(derivs.dpos_dy.xz,dip);
 
@@ -1062,12 +1084,105 @@ fn sample_triplanar_cliff(
         // Right-handed OpenGL NormalGL basis for +-Z cliff face: T=(sz,0,0), B=(0,1,0).
         n_perturb+=(vec3(sz,0.0,0.0)*sz_samp.normal_xy.x+vec3(0.0,1.0,0.0)*sz_samp.normal_xy.y)*tz_w;
     }
+    if is_rock {
+        // Two oblique shear families cross the warped bedding. Suppress
+        // individual seams below a pixel and break them up with scanned relief.
+        let planes=vec3(bed_y+0.26*pos.x,
+            dot(pos,vec3(0.82,0.29,-0.54))-0.46*warp,
+            dot(pos,vec3(0.41,-0.37,0.89))+0.71*warp);
+        let period=vec3(37.0,56.0,81.0);
+        let gap=abs(fract((planes+(height-0.5)*2.6)/period+0.5)-0.5)*period;
+        let d=min(gap.x,min(gap.y,gap.z));
+        let fp=max(length(derivs.dpos_dx),length(derivs.dpos_dy));
+        let aa=max(0.28,fp*0.64);
+        let broken=smoothstep(0.21,0.63,0.72-height*0.57+0.27*(geology.x-0.5));
+        let edge=(1.0-smoothstep(0.85-aa,0.85+aa,d))*min(1.0,1.1/aa)*broken;
+        let rust=(1.0-smoothstep(0.9,3.8+aa,d))*broken*(1.0-edge)*min(1.0,3.0/aa);
+        albedo*=mix(vec3(1.0),vec3(1.52,0.86,0.57),rust*geology.y);
+        albedo*=1.0-0.54*edge;
+        ao*=1.0-0.29*edge;
+        roughness+=0.09*edge;
+    }
     let n_world=safe_direction(normal+n_perturb*0.82);
     return TriplanarCliff(
         TerrainPbr(albedo,n_world,clamp(roughness,0.14,0.96),0.044,clamp(ao,0.48,1.0)),
         height,
         wet_bias,
     );
+}
+
+// Keep both steep paths on the same material selection. Only the narrow
+// transition between rock types needs a second pair of projections.
+fn sample_rock_face(layer:u32,pos:vec3<f32>,normal:vec3<f32>,derivs:WorldDerivs,macro_s:vec2<f32>)->TriplanarCliff {
+    let volcanic=volcanic_mass(pos.y,macro_s.g);
+    let geology=vec2(macro_s.r,0.22+0.78*volcanic);
+    let basalt=select(0.0,smoothstep(0.32,0.56,volcanic+(0.5-macro_s.g)*0.46),layer==6u);
+    var a=sample_triplanar_cliff(select(layer,7u,basalt>=1.0),pos,normal,derivs,geology);
+    if basalt>0.0 && basalt<1.0 {
+        let b=sample_triplanar_cliff(7u,pos,normal,derivs,geology);
+        a.pbr.albedo=mix(a.pbr.albedo,b.pbr.albedo,basalt);
+        a.pbr.normal=safe_direction(mix(a.pbr.normal,b.pbr.normal,basalt));
+        a.pbr.roughness=mix(a.pbr.roughness,b.pbr.roughness,basalt);
+        a.pbr.ao=mix(a.pbr.ao,b.pbr.ao,basalt);
+        a.height=mix(a.height,b.height,basalt);
+        a.wet_bias=mix(a.wet_bias,b.wet_bias,basalt);
+    }
+    return a;
+}
+
+// Decimetres. Integrate each 28 mm joint over the projected pixel interval,
+// independently on X and Z so grazing views retain the resolved direction.
+fn apron_finish(base:PbrLayerSample,xz:vec2<f32>,derivs:WorldDerivs)->PbrLayerSample {
+    let grid=xz/60.0;
+    let cell=vec2<i32>(floor(grid));
+    let local=(fract(grid)-0.5)*60.0;
+    let border=vec2(30.0)-abs(local);
+    let footprint=max(abs(derivs.dpos_dx.xz)+abs(derivs.dpos_dy.xz),vec2(0.055));
+    let half_px=0.5*footprint;
+    let visibility=1.0-smoothstep(vec2(12.0),vec2(30.0),footprint);
+    let overlap=min(border+half_px,vec2(0.14))-max(border-half_px,vec2(-0.14));
+    let joints=clamp(overlap/footprint,vec2(0.0),vec2(1.0))*visibility;
+    let joint=joints.x+joints.y-joints.x*joints.y;
+    let fp=max(footprint.x,footprint.y);
+    let seed=hash2_u(cell);
+    let side=hash2_u(cell+vec2(41,-17));
+    let grit=base.height-0.5;
+    // Feather the discrete pours within a pixel of their boundary. Fine
+    // effects disappear well before the projected slab is subpixel.
+    let interior=clamp(border/half_px,vec2(0.0),vec2(1.0));
+    let pour=interior.x*interior.y*visibility.x*visibility.y;
+    let detail=1.0-smoothstep(0.8,4.0,fp);
+    let drain=(1.0-smoothstep(0.0,8.0,min(border.x,border.y)))*
+        smoothstep(0.22,0.84,side-0.55*grit);
+    var value=1.0+(seed-0.5)*0.17-0.16*drain;
+    var rough=(side-0.5)*0.16-0.065*drain;
+    var chip=0.0;
+    if detail>0.0 {
+        chip=(1.0-smoothstep(0.55,1.8+fp,border.x+border.y+1.6*grit))*
+            smoothstep(0.54,0.86,seed)*detail;
+        if seed>0.89 {
+            let rect=abs(local-vec2((side-0.5)*25.0,8.0))-vec2(8.0+side*7.0,5.0);
+            let repair=1.0-smoothstep(-fp,fp,max(rect.x,rect.y)+grit*0.72);
+            value+=(0.12-0.27*repair)*detail;
+            rough+=0.05*repair*detail;
+        } else if side<0.16 {
+            let spill=(local-vec2((seed-0.5)*36.0,side*140.0-12.0))*vec2(0.24,0.39);
+            let oil=(1.0-smoothstep(0.25,1.45,dot(spill,spill)+grit*0.91))*detail;
+            value-=0.38*oil;
+            rough-=0.23*oil;
+        }
+        // Paired scuffs traverse successive pours along service lanes.
+        let lane=abs(fract((xz.x+0.12*xz.y)/97.0)-0.5)*97.0;
+        let scuff=(1.0-smoothstep(0.85,2.4+fp,abs(lane-9.5)+grit))*
+            smoothstep(0.18,0.68,seed+0.25*grit)*detail;
+        value-=0.115*scuff;
+        rough-=0.052*scuff;
+    }
+    var s=base;
+    s.albedo*=mix(1.0,value,pour)*(1.0-0.68*joint)*(1.0-0.37*chip);
+    s.roughness=clamp(s.roughness+rough*pour+0.08*joint,0.12,0.96);
+    s.ao*=1.0-0.34*joint-0.18*chip;
+    return s;
 }
 
 fn evaluate_planar_pbr_sample(
@@ -1083,6 +1198,11 @@ fn evaluate_planar_pbr_sample(
     water_near:f32,
 )->PbrLayerSample {
     var samp=sample_planar_ground(code,pos,face_n,derivs,macro_g,canopy_w,water_near,px_fp);
+    // Only the surviving concrete receiver owns the finish. Cut floors,
+    // damaged concrete, slag and the entire blast deposit bypass it.
+    if code==2u && face_n.y>=0.78 && stamps.blast_fracture==0.0 && stamps.scorch_matte==0.0 {
+        samp=apron_finish(samp,pos.xz,derivs);
+    }
     let uv_xz=vec2(pos.x,-pos.z);
     let ddx_xz=vec2(derivs.dpos_dx.x,-derivs.dpos_dx.z);
     let ddy_xz=vec2(derivs.dpos_dy.x,-derivs.dpos_dy.z);
@@ -1504,11 +1624,11 @@ fn evaluate_terrain_pbr(
         n_world=safe_direction(face_n+n_xz-vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y));
     } else if (is_natural && face_n.y<=0.42) || !is_natural {
         // Pure 2-axis triplanar cliff / steep crater wall / crisp architectural wall fast path.
-        var cliff_layer=select(6u,7u,(code==6u && macro_s.g<0.44) || (is_natural && pos.y>240.0 && macro_s.g<0.36));
+        var cliff_layer=6u;
         if code==2u || code==12u {cliff_layer=10u;}
         else if code==13u || code==14u || code==16u {cliff_layer=11u;}
         else if stamps.blast_fracture>0.48 && code!=6u {cliff_layer=8u;}
-        let cliff=sample_triplanar_cliff(cliff_layer,pos,face_n,derivs,macro_s.r);
+        let cliff=sample_rock_face(cliff_layer,pos,face_n,derivs,macro_s.rg);
         albedo=cliff.pbr.albedo;
         n_world=cliff.pbr.normal;
         roughness=cliff.pbr.roughness;
@@ -1535,9 +1655,9 @@ fn evaluate_terrain_pbr(
             -vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y),
         );
 
-        var cliff_layer=select(6u,7u,(code==6u && macro_s.g<0.44) || (pos.y>240.0 && macro_s.g<0.36));
+        var cliff_layer=6u;
         if stamps.blast_fracture>0.48 && code!=6u {cliff_layer=8u;}
-        let cliff=sample_triplanar_cliff(cliff_layer,pos,face_n,derivs,macro_s.r);
+        let cliff=sample_rock_face(cliff_layer,pos,face_n,derivs,macro_s.rg);
         var cliff_albedo=cliff.pbr.albedo;
         var cliff_rough=cliff.pbr.roughness;
         var cliff_ao=cliff.pbr.ao;
@@ -1572,6 +1692,14 @@ fn evaluate_terrain_pbr(
         let blended=height_blend_pbr(cliff_samp,top_samp,top_w,0.22);
         albedo=blended.albedo;
         roughness=blended.roughness;
+        if code==6u || code==8u {
+            // Fine scree settles between protruding rock ribs. Reuse the
+            // two filtered heights and vanish at both projection boundaries.
+            let fines=smoothstep(0.06,0.58,samp.height-cliff.height+0.32*macro_rough);
+            let talus=fines*edge_env*edge_env*top_w;
+            albedo*=mix(vec3(1.0),vec3(1.19,1.02,0.79),talus);
+            roughness=min(0.96,roughness+0.11*talus);
+        }
         ao=blended.ao;
         wet_bias=blended.wet_bias;
         height_val=mix(cliff.height,samp.height,top_w);
@@ -1584,6 +1712,15 @@ fn evaluate_terrain_pbr(
         let warm_shift=vec3(1.0+0.18*macro_tint,1.0+0.06*macro_tint,1.0-0.16*macro_tint);
         albedo*=warm_shift*(1.0+0.26*macro_luma);
         roughness=clamp(roughness+0.16*macro_rough,0.10,0.96);
+        if code==7u {
+            // Exposed clods on inclined turf. Leave level meadow and forest intact.
+            let batter=smoothstep(0.04,0.25,1.0-face_n.y)*(1.0-canopy_w);
+            let disturbed=batter*smoothstep(0.12,0.74,0.72-height_val*0.41+0.38*macro_tint);
+            let earth_y=dot(albedo,vec3(0.2126,0.7152,0.0722));
+            let ochre=vec3(1.14,0.71,0.40)*min(0.145,earth_y*0.81);
+            albedo=mix(albedo,ochre,disturbed);
+            roughness=min(0.96,roughness+0.075*disturbed);
+        }
     }
 
     // Dark carbonized/vitrified slag crust (diffuse albedo strictly <= 0.75);

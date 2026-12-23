@@ -126,7 +126,7 @@ fn distant_word(q:vec2<u32>,span:u32)->vec2<u32> {
         ((word>>16u)&15u)|(((word>>20u)&15u)<<4u)|((word>>24u)<<8u));
 }
 fn span_material(word:vec2<u32>,y:f32)->u32 {
-    return select(word.y&15u,(word.y>>4u)&15u,y>=f32(word.y>>8u));
+    return select(word.y&15u,(word.y>>4u)&15u,y>=f32((word.y>>8u)&65535u));
 }
 fn raw_material(q:vec3<i32>)->u32 {
     if local_contains(vec3<f32>(q)) {return packed_material(q).y;}
@@ -135,6 +135,7 @@ fn raw_material(q:vec3<i32>)->u32 {
     let cell=min(vec2<u32>(vec2<f32>(q.xz)/max(p.distant.z,1.0)),max_cell);
     for(var i=0u;i<4u;i++) {
         let word=distant_word(cell,i);
+        if word.x==0u {break;}
         if q.y>=i32(word.x&65535u) && q.y<i32(word.x>>16u) {return span_material(word,f32(q.y));}
     }
     return 0u;
@@ -281,18 +282,38 @@ fn distant_tile_step(
     return DistantSkip(0u,t,q);
 }
 
-// Preserve the span bottoms, windows and gaps of the distant proxy.
-// A natural cap with matching neighbours uses the local B-spline basis
-// in coarse-grid units. A missing or architectural neighbour vetoes it.
-fn distant_cap(q:vec2<u32>,k:u32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32)->TerrainHit {
+// Wide columns publish the exposed slot in the spare byte. Compact columns
+// have no spare bits, so walk the contiguous prefix only in that format.
+fn distant_surface(q:vec2<u32>)->vec2<u32> {
+    var w=distant_word(q,0u);
+    if p.distant_bounds.y>255.0 {
+        let slot=w.y>>24u;
+        if slot!=0u {w=distant_word(q,slot);}
+    } else {
+        for(var i=1u;i<4u;i++) {
+            let next=distant_word(q,i);
+            if next.x==0u {break;}
+            w=next;
+        }
+    }
+    return w;
+}
+fn distant_natural(m:u32)->bool {return m==1u || (m>=6u && m<=8u);}
+
+// Fit only the exposed natural interface. The solids must overlap below
+// both caps, so a nearby roof across a void cannot become a slope.
+fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32)->TerrainHit {
     let edge=p.distant.z;
     let fallback=TerrainHit(-2.0,vec3(0.0),0u);
-    var h:mat3x3<f32>;var low=16.0;var high= -16.0;
+    var h:mat3x3<f32>;var low=0.0;var high=0.0;
     for(var i=0u;i<9u;i++) {
-        let w=distant_word(q+vec2(i%3u,i/3u)-vec2(1u),k);
+        if i==4u {h[1][1]=0.0;continue;}
+        let w=distant_surface(q+vec2(i%3u,i/3u)-vec2(1u));
         let y=f32(w.x>>16u);
         let dh=(y-top)/edge;
-        if abs(dh)>4.5 || !earth(span_material(w,y-0.5)) || y-f32(w.x&65535u)<2.0*edge {return fallback;}
+        let base=f32(w.x&65535u);
+        if abs(dh)>4.5 || !distant_natural((w.y>>4u)&15u) || !distant_natural(w.y&15u)
+            || y-base<2.0*edge || min(y,top)-max(base,bottom)<edge {return fallback;}
         h[i/3u][i%3u]=dh;low=min(low,dh);high=max(high,dh);
     }
     // Bilateral continuity check: allow smooth steep slopes and convex alpine
@@ -300,6 +321,12 @@ fn distant_cap(q:vec2<u32>,k:u32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,mat
     // an opposite pair jumps sharply on one side with high curvature.
     let c_x=abs(h[1][0]+h[1][2]);
     let c_z=abs(h[0][1]+h[2][1]);
+    // Exposed cut rims can be much shorter than a quarry cliff. Keep a
+    // step against a level shelf sharp on both sides, without rejecting
+    // a continuous incline or a convex ridge with two descending flanks.
+    let shelf_x=c_x>=1.5 && min(abs(h[1][0]),abs(h[1][2]))<0.125;
+    let shelf_z=c_z>=1.5 && min(abs(h[0][1]),abs(h[2][1]))<0.125;
+    if shelf_x || shelf_z {return fallback;}
     let c_d1=abs(h[0][0]+h[2][2]);
     let c_d2=abs(h[0][2]+h[2][0]);
     let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;
@@ -395,18 +422,25 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
         var best=miss;
         for(var k=0u;k<4u;k++) {
             let word=distant_word(vec2<u32>(q),k);
-            if word.x==0u {continue;}
+            if word.x==0u {break;}
             let y_lo=f32(word.x&65535u);
             let y_hi=f32(word.x>>16u);
-            let cap=span_material(word,y_hi-0.5);
+            let cap=(word.y>>4u)&15u;
             let stop=min(column_end,min(end,best.t));
-            if p.world_quality.x>0.5 && earth(cap) && all(q>vec2(0)) && all(vec2<u32>(q)+vec2(1u)<cols)
+            if p.world_quality.x>0.5 && distant_natural(cap) && distant_natural(word.y&15u)
+               && all(q>vec2(0)) && all(vec2<u32>(q)+vec2(1u)<cols)
                && stop>t && (ro.y+rd.y*t)>y_lo && y_hi-y_lo>=2.0*edge {
                 if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+3.5*edge {continue;}
-                let c=distant_cap(vec2<u32>(q),k,y_hi,ro+rd*t,rd,stop-t,cap);
-                if c.t> -1.5 {
-                    if c.material!=0u && !local_contains(ro+rd*(t+c.t)) {best=TerrainHit(t+c.t,c.normal,c.material);}
-                    continue;
+                var exposed=k==(word.y>>24u);
+                if p.distant_bounds.y<=255.0 {
+                    exposed=k==3u || distant_word(vec2<u32>(q),k+1u).x==0u;
+                }
+                if exposed {
+                    let c=distant_cap(vec2<u32>(q),y_lo,y_hi,ro+rd*t,rd,stop-t,cap);
+                    if c.t> -1.5 {
+                        if c.material!=0u && !local_contains(ro+rd*(t+c.t)) {best=TerrainHit(t+c.t,c.normal,c.material);}
+                        continue;
+                    }
                 }
             }
             let ys=(vec2(y_lo,y_hi)-vec2(ro.y))*inv.y;

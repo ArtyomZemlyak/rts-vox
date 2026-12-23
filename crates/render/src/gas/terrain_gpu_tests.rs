@@ -24,6 +24,10 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     let i=2u*(id.x+100u*id.y);
     probes[i]=vec4(primary.normal,primary.t);
     probes[i+1u]=vec4(shadow.t,exact.t,f32(primary.material&15u),f32(shadow.material&15u));
+    if all(id.xy==vec2(0u)) {
+        let ridge=trace_distant(vec3(6.0,510.0,6.0),rd,60.0);
+        probes[20000u]=vec4(ridge.normal.yz,ridge.t,f32(ridge.material));
+    }
 }
 "#;
 
@@ -149,16 +153,23 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             mapped_at_creation: false,
         })
     };
+    // Translate the PG2 (5514,4530) stencil to a 3x3 distant grid above
+    // the local window. A buried cavity moves one neighbour to slot 1.
+    let grid = Vec4::new(3., 3., 4., 1.);
+    let bounds = Vec4::new(12., 1024., 12., window.words() as f32);
     let terrain = buffer(
-        window.words() as u64 * 4,
+        (window.words() + 9 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let output = buffer(320000, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
-    let staging = buffer(320000, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
+    let bytes = 320000 + 16;
+    let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
+    let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
         terrain: Vec4::splat(32.),
         terrain_origin: Vec4::W * 16.,
         world_quality: Vec4::X,
+        distant: grid,
+        distant_bounds: bounds,
         ..default()
     });
     params.write_buffer(&device, &queue);
@@ -174,6 +185,20 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     );
     let mut previous = vec![0u32; window.words()];
     for cut in [false, true] {
+        let mut ridge = Vec::new();
+        for (i, top) in [477, 477, 478, 483, 484, 484, 490, 490, 491].into_iter().enumerate() {
+            let mut column = [0; 1024];
+            column[..top - 1].fill(1);
+            column[top - 1] = 6;
+            if i == 1 {
+                column[100..113].fill(0);
+                if cut {
+                    column[top] = 2; // adjoining wall must veto the patch
+                }
+            }
+            ridge.extend(distant::encode_presentation(&column));
+        }
+        queue.write_buffer(&terrain, window.words() as u64 * 4, bytemuck::cast_slice(&ridge));
         let mut words = vec![0u32; window.words()];
         for z in 0..32 {
             for x in 0..32 {
@@ -199,10 +224,10 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         accel.prepare(
             window,
             &patches,
-            false,
-            &[],
-            Vec4::ZERO,
-            Vec4::ZERO,
+            true,
+            &[(0, ridge.into())],
+            grid,
+            bounds,
             &terrain,
             &device,
             &queue,
@@ -216,7 +241,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(10, 10, 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, 320000);
+        encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, bytes);
         queue.submit([encoder.finish()]);
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -226,7 +251,16 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         let data = slice.get_mapped_range();
         let mut max_angle = 0f64;
         let mut max_dt = 0f64;
-        for (i, ray) in bytemuck::cast_slice::<u8, [f32; 8]>(&data)
+        let (local, far) = data.split_at(320000);
+        let hit = bytemuck::cast_slice::<u8, f32>(far);
+        if cut {
+            assert_eq!(hit, &[1., 0., 26., 6.]);
+        } else {
+            assert_eq!(hit[3], 22.); // granite | fitted-surface bit
+            assert!(hit[0] > 0.4 && hit[0] < 0.7 && hit[1] < -0.75, "{hit:?}");
+            assert!((hit[2] - 26.1875).abs() < 0.02, "{hit:?}");
+        }
+        for (i, ray) in bytemuck::cast_slice::<u8, [f32; 8]>(local)
             .iter()
             .enumerate()
         {

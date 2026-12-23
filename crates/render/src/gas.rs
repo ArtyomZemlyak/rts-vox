@@ -4305,7 +4305,9 @@ mod lighting_tests {
         assert!(surface.contains("if dy>3 && !solid && min_ray_y>card_high+2.5"));
         assert!(surface.contains("if use_volume && (!shadow || t<=3.5) {bits=stencil(q);}"));
 
-        assert!(common.contains("var low=16.0;var high= -16.0;"));
+        assert!(common.contains("var low=0.0;var high=0.0;"));
+        assert!(common.contains("let w=distant_surface("));
+        assert!(common.contains("min(y,top)-max(base,bottom)<edge"));
         assert!(common.contains("abs(dh)>4.5"));
         assert!(common.contains("let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;"));
         assert!(common.contains("y_hi+3.5*edge"));
@@ -4686,6 +4688,32 @@ mod lighting_tests {
     }
 
     #[test]
+    fn apron_joints_track_world_scale_pixel_coverage_and_intact_concrete() {
+        let draw = include_str!("gas_draw.wgsl");
+        assert!(draw.contains("let grid=xz/60.0;"));
+        assert!(draw.contains("code==2u && face_n.y>=0.78 && stamps.blast_fracture==0.0 && stamps.scorch_matte==0.0"));
+        assert!(draw.contains("let joints=clamp(overlap/footprint"));
+        // Mirror the one-axis interval intersection. Integrating a complete
+        // repeat should recover one 28 mm joint regardless of subpixel phase.
+        let coverage = |x: f64, width: f64| {
+            let d = 30.0 - (x.rem_euclid(60.0) - 30.0).abs();
+            let overlap = (d + width * 0.5).min(0.14) - (d - width * 0.5).max(-0.14);
+            (overlap / width).clamp(0.0, 1.0)
+        };
+        for width in [0.0625, 0.25, 1.0, 4.0, 12.0] {
+            for phase in [0.0, 0.17, 0.5, 0.95] {
+                let area: f64 = (0..(60.0 / width) as usize)
+                    .map(|i| width * coverage((i as f64 + phase) * width, width))
+                    .sum();
+                assert!((area - 0.28).abs() < 1e-8);
+            }
+        }
+        for i in -5..=5 {
+            assert_eq!(coverage(f64::from(i * 12), 0.1), if i % 5 == 0 { 1.0 } else { 0.0 });
+        }
+    }
+
+    #[test]
     fn phase23a_ridge_soft_penumbra_verge_and_earlyz_invariants() {
         let relief = include_str!("terrain_relief.wgsl");
         let common = include_str!("terrain_common.wgsl");
@@ -4701,8 +4729,8 @@ mod lighting_tests {
         assert!(relief.contains("f32(curv2_sym)*select(0.60,1.0,scar_edge)"));
         assert!(common.contains("let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;"));
         assert!(common.contains("let near_len=mix(14.0,7.5,smoothstep(0.18,0.55,rd.y));"));
-        assert!(draw.contains("let dip=select(vec2(0.0),vec2(0.08,-0.05),is_rock);"));
-        assert!(draw.contains("dot(pos.xz,dip)+(macro_r-0.5)*14.0"));
+        assert!(draw.contains("warp=(mass.x-0.5)*54.0;"));
+        assert!(draw.contains("mass.yz*(54.0/144.0)"));
         assert!(draw.contains("let dbed_dx=derivs.dpos_dx.y+dot(derivs.dpos_dx.xz,dip);"));
 
         // Numerical mirror: convex natural ridge crest keeps steep_taper == 1.0 while
@@ -4742,7 +4770,10 @@ mod lighting_tests {
                 (h[0][0], h[2][2]),
                 (h[0][2], h[2][0]),
             ];
-            !pairs.iter().any(|&(a, b)| (a - b).abs() > 3.5 && (a + b).abs() > 3.8)
+            let shelf = pairs[..2].iter().any(|&(a, b)| {
+                (a + b).abs() >= 1.5 && a.abs().min(b.abs()) < 0.125
+            });
+            !shelf && !pairs.iter().any(|&(a, b)| (a - b).abs() > 3.5 && (a + b).abs() > 3.8)
         };
         let alpine_crest = [[-2.5, -2.2, -2.5], [-2.2, 0.0, -2.2], [-2.5, -2.2, -2.5]];
         let sloping_spine = [[-3.7, -1.9, -3.7], [-1.8, 0.0, -1.8], [0.1, 1.9, 0.1]];
@@ -4750,6 +4781,8 @@ mod lighting_tests {
         let quarry_bot = [[4.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
         assert!(distant_accepts(alpine_crest));
         assert!(distant_accepts(sloping_spine));
+        assert!(!distant_accepts([[0.0, 0.0, -1.5]; 3]));
+        assert!(!distant_accepts([[1.5, 0.0, 0.0]; 3]));
         assert!(!distant_accepts(quarry_top) && !distant_accepts(quarry_bot));
 
         // 2. Half-res contact-hardening soft sun penumbra + soft mesh CSM + omni grounding AO.

@@ -55,8 +55,8 @@ GRADES = {
     "dry_sand":          Grade(.249, .34, .22, .06),
     "road_gravel":       Grade(.157, .36, .18, .18),
     "weathered_road":    Grade(.092, .44, .22, .14),
-    "sedimentary_cliff": Grade(.207, .35, .18, .22),
-    "quarry_basalt":     Grade(.098, .36, .19, .21),
+    "sedimentary_cliff": Grade(.182, .35, .20, .24),
+    "quarry_basalt":     Grade(.078, .36, .22, .25),
     "wet_mud":           Grade(.078, .40, .10, .08),
     "charred_ash":       Grade(.042, .44, .12, .09),
     "concrete_rubble":   Grade(.221, .38, .15, .14),
@@ -268,37 +268,37 @@ def synthesize(name, calibrated):
         rough = rough + .06 * dry + .046 * clods
         ao = ao - .085 * (1 - clods) * (1 - dry)
     elif name == "concrete_rubble":
-        y, x = np.indices(h.shape, dtype="f")
-        u, v = (x + 73) * 3 / side, (y + 139) * 3 / side
-        slab = rng.uniform(-1, 1, (3, 3)).astype("f")[v.astype(int) % 3, u.astype(int) % 3]
-        dist = np.minimum(abs(u - np.rint(u)), abs(v - np.rint(v))) * (side / 3)
-        joint = ramp((3.3 - dist + .67 * grit) / 2)
-        dust = ramp(1 - dist/17) * ramp(.64 + .57 * field(43) + .19 * grit)
-        oil = ramp(1.6 * (patch + .26 * field(52) - .85))
-        path = abs(x - .53 * side + 45 * np.sin(y * (2*np.pi / side)))
-        wear = ramp((37 - abs(path - 168))/14) * ramp(.36 + field(13, 19))
-        wear *= .83 + .17 * np.cos(.73 * path)
-        aggregate = ramp(.25 + .64 * field(37) + .23 * grit)
-        value = (.221 + .018 * slab + .019 * patch + .009 * grit
-                 - .11 * joint - .048 * dust - .079 * oil - .063 * wear)
-        rgb = tone(value, [1.012, 1, .968]) + (rgb - .221) * (.28 + .56 * aggregate[..., None])
-        relief = -1.32 * joint - .29 * dust + .14 * aggregate
-        h = .31 + .45 * h + .34 * relief - .055 * wear
-        slope *= (.31 + .54 * aggregate[..., None])
-        rough = rough + .084 * dust - .16 * oil - .106 * wear
-        ao = ao - .46 * joint - .12 * dust
+        # 3.6 m repeat, ~3.5 mm per texel. Keep only the cement finish here.
+        # Pour boundaries and operational wear are anchored in world space.
+        aggregate = ramp(.34 + .67 * field(42) + .25 * grit)
+        pores = ramp(2.4 * (field(462) - 1.53))
+        chips = ramp(1.8 * (field(108) + .34 * grit - 1.41))
+        hairline = cracks(43)**3
+        spall = .60 * pores + .74 * chips + .54 * hairline
+        value = .221 + .017 * patch + .013 * grit - .128 * spall
+        rgb = tone(value, [1.012, 1, .968]) + (rgb - .221) * (.34 + .49 * aggregate[..., None])
+        relief = .14 * aggregate - .76 * spall + .056 * grit
+        h = .27 + .48 * h + .40 * relief
+        slope *= (.36 + .52 * aggregate[..., None])
+        rough = rough + .092 * spall + .025 * patch
+        ao = ao - .31 * spall
     else:
         carbon = name in ("cooled_slag", "charred_ash")
         split = ramp(3.5 * (uniform_filter(h, 23, mode="wrap") - h - .09))
-        if name != "sedimentary_cliff":
-            split = np.maximum(split, cracks(320 if carbon else 118))
+        split = np.maximum(split, cracks(320 if carbon else 118))
         if carbon:
             rgb = tone((rgb @ LUMA) * (1 + .12 * patch - .57 * split), [.992, 1, 1.017])
             rough = .82 + .24 * (rough - rough.mean()) + .039 * patch + .07 * split
         else:
-            beds = field(7, 45) if name == "sedimentary_cliff" else field(17)
-            rgb = rgb * (tone(1 + .11 * patch - .53 * split, [1, 1, 1])
-                         + tone(np.tanh(beds), [.205, .116, .026]))
+            basalt = name == "quarry_basalt"
+            beds = field(17) if basalt else field(11, 26)
+            # Iron oxides collect on broken edges, leaving the fissure core dark.
+            rim = (uniform_filter(split, 13, mode="wrap") - split).clip(0, 1)
+            oxide = ramp(3.2 * rim) * ramp(.55 + .72 * patch)
+            stone = tone(rgb @ LUMA, [.94, .99, 1.04]) if basalt else rgb
+            rgb = stone * (tone(1 + .14 * patch - .68 * split, [1, 1, 1])
+                           + tone(np.tanh(beds), [.14, .10, .052])
+                           + tone(oxide, [1.12, .23, -.28] if basalt else [.34, .08, -.12]))
             rough = rough + .05 * patch + .094 * split
         relief = -.95 * split + .13 * grit
         h = h + .21 * relief

@@ -115,8 +115,10 @@ fn encode_inner(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
             u32::from(mat).min(14)
         };
         if let Some(last) = runs.last_mut() {
-            let ground = |m| matches!(m, 1 | 7 | 8);
-            if last[1] == y && (last[3] == mat || (ground(last[2]) && ground(mat))) {
+            // Geometry follows uninterrupted natural support, including thin
+            // granite paint. Raw sand is now 8. Palette 10 is damaged steel.
+            let ground = |m| matches!(m, 1 | 6 | 7 | 8);
+            if last[1] == y && (last[3] == mat || (ground(last[3]) && ground(mat))) {
                 if last[3] != mat {
                     last[4] = y;
                 }
@@ -146,11 +148,13 @@ fn encode_inner(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
         }
     }
     let mut words = [0; MAX_COLUMN_WORDS];
+    let surface = runs.len().saturating_sub(1) as u32;
     for (i, r) in runs.into_iter().enumerate() {
         if column.len() > 255 {
-            // Exact u16 heights; retain both materials and their boundary.
+            // The spare byte indexes the exposed interface. A buried cave
+            // or foundation can change its slot independently in each column.
             words[i * 2] = r[0] | r[1] << 16;
-            words[i * 2 + 1] = r[2] | r[3] << 4 | r[4] << 8;
+            words[i * 2 + 1] = r[2] | r[3] << 4 | r[4] << 8 | surface << 24;
         } else {
             words[i] = r[0] | r[1] << 8 | r[2] << 16 | r[3] << 20 | r[4] << 24;
         }
@@ -166,7 +170,7 @@ mod tests {
             let [bottom, top, body, cap, boundary] = if height > 255 {
                 let lo = words[i * 2];
                 let hi = words[i * 2 + 1];
-                [lo & 65535, lo >> 16, hi & 15, (hi >> 4) & 15, hi >> 8]
+                [lo & 65535, lo >> 16, hi & 15, (hi >> 4) & 15, (hi >> 8) & 65535]
             } else {
                 let w = words[i];
                 [
@@ -183,6 +187,55 @@ mod tests {
         }
         0
     }
+    #[test]
+    fn distant_pg2_granite_has_full_support_at_the_ridge_stencil() {
+        // Exclusive surface heights around (5514, 4530), sampled every 4 voxels.
+        let heights = [477, 477, 478, 483, 484, 484, 490, 490, 491];
+        let mut dh = [0.0_f32; 9];
+        for (i, top) in heights.into_iter().enumerate() {
+            let mut column = [0; 1024];
+            column[..top - 1].fill(1);
+            column[top - 1] = 6;
+            let words = encode_presentation(&column);
+            assert_eq!(words, encode(&column));
+            assert_eq!(words[0], (top as u32) << 16);
+            assert_eq!(words[1], 0x61 | ((top as u32 - 1) << 8));
+            assert_eq!(words[2..], [0; 6]);
+            assert_eq!(material(words, 1024, top as u32 - 2), 1);
+            assert_eq!(material(words, 1024, top as u32 - 1), 6);
+            assert_eq!(material(words, 1024, top as u32), 0);
+            let depth = (words[0] >> 16) - (words[0] & 65535);
+            assert!(depth >= 2 * 4);
+            dh[i] = ((words[0] >> 16) as f32 - 484.0) / 4.0;
+            assert!(dh[i].abs() <= 4.5);
+        }
+        for i in 0..4 {
+            let (a, b) = (dh[i], dh[8 - i]);
+            assert!((a - b).abs() <= 3.5 || (a + b).abs() <= 3.8);
+        }
+    }
+
+    #[test]
+    fn distant_caps_stop_at_air_architecture_and_damage() {
+        for height in [192, 1024] {
+            for barrier in [0, 2, 3, 5, 9, 10, 12, 13, 14] {
+                let mut column = vec![0; height];
+                column[..32].fill(1);
+                column[32] = 6;
+                column[33..37].fill(barrier);
+                column[37..48].fill(6);
+                column[48] = 7;
+                column[55] = 8; // unsupported overhang
+                let words = encode_presentation(&column);
+                let first_top = if height > 255 { words[0] >> 16 } else { (words[0] >> 8) & 255 };
+                assert_eq!(first_top, 33);
+                for (y, &m) in column.iter().enumerate() {
+                    assert_eq!(material(words, height as u32, y as u32), u32::from(m));
+                }
+            }
+        }
+    }
+
     #[test]
     fn physical_sand_keeps_ochre_presentation_in_distant_columns() {
         let mut column = [0; 192];
