@@ -7,18 +7,22 @@
 mod ground_survey;
 use ground_survey::{GroundSurvey, MAX_BYTES};
 use modding::{
+    explosion::ExplosionConfig,
     ground_survey::{terrain_key, PITCH},
     range::{RangeEditor, RangeLayout},
 };
-use sim_core::blast::{RangeTerrain, FLOOR};
+use sim_core::blast::{BlastRange, RangeTerrain, FLOOR};
 use std::io::{BufWriter, Read, Write};
 use std::{env, fs, path::Path};
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.len() != 3 || !(args[1] == "--samples" || args[1] == "--check") {
+    if !((args.len() == 3
+        && (args[1] == "--samples" || args[1] == "--check" || args[1] == "--water"))
+        || (args.len() == 7 && args[1] == "--window"))
+    {
         return Err(
-            "usage: landscape-sample MAP.ron (--samples OUT.bin | --check SURVEY.bin)".into(),
+            "usage: landscape-sample MAP.ron (--samples OUT.bin | --water OUT.bin | --check SURVEY.bin | --window OUT.bin X Z WIDTH DEPTH)".into(),
         );
     }
     let raw = RangeLayout::from_ron(&fs::read_to_string(&args[0])?)?;
@@ -48,6 +52,50 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("input and output must be different".into());
     }
     let key = terrain_key(&map);
+    if args[1] == "--window" {
+        let coord = |i: usize| args[i].to_string_lossy().parse::<u32>();
+        let origin = [coord(3)?, coord(4)?];
+        let count = [coord(5)?, coord(6)?];
+        let rows = RangeTerrain::survey_window(map, origin, count)?;
+        let mut out = BufWriter::new(fs::File::create_new(&args[2])?);
+        out.write_all(b"RTSWIND1")?;
+        out.write_all(&key.to_le_bytes())?;
+        for value in origin.into_iter().chain(count) {
+            out.write_all(&value.to_le_bytes())?;
+        }
+        for value in rows.into_iter().flatten() {
+            out.write_all(&value.to_le_bytes())?;
+        }
+        out.flush()?;
+        println!("window {key:016x} {origin:?} {count:?}");
+        return Ok(());
+    }
+    if args[1] == "--water" {
+        // Only this opt-in export allocates the real voxel world. Reading
+        // seed boxes directly would count solid corners as liquid.
+        let config = ExplosionConfig::from_ron(include_str!("../../../../data/explosion.ron"))?;
+        let sim = BlastRange::with_layout(config, map)?;
+        let mut out = BufWriter::new(fs::File::create_new(&args[2])?);
+        out.write_all(b"RTSWATR1")?;
+        out.write_all(&key.to_le_bytes())?;
+        for n in sim
+            .size()
+            .into_iter()
+            .chain([sim.water.tuning.units_per_voxel])
+        {
+            out.write_all(&n.to_le_bytes())?;
+        }
+        let mut count = 0usize;
+        for ([x, y, z], amount) in sim.water.cells() {
+            for n in [x, y, z, amount] {
+                out.write_all(&n.to_le_bytes())?;
+            }
+            count += 1;
+        }
+        out.flush()?;
+        println!("water {key:016x} cells={count} tick={}", sim.tick);
+        return Ok(());
+    }
     let [nx, _, nz] = map.size.map(|v| v / PITCH);
     let mut out = BufWriter::new(fs::File::create_new(&args[2])?);
     out.write_all(b"RTSVGSMP")?;

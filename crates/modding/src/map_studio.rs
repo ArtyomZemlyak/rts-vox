@@ -223,6 +223,11 @@ pub fn apply_brush(
             }
         }
     }
+    if matches!(brush, Brush::Erase | Brush::Flatten) {
+        field
+            .relief
+            .retain_mut(|p| p.retain_outside(|pt| inside(shape, pt, at, radius)));
+    }
     if brush == Brush::Erase {
         layout.blocks.retain(|b| {
             !inside(
@@ -436,6 +441,60 @@ pub fn stamp_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flatten_uses_visible_height_once_and_erase_clears_the_remaining_cut() {
+        let mut map = plain(512, 80).unwrap();
+        let field = map.heightfield.as_mut().unwrap();
+        field.interpolated = true;
+        let mut offsets = vec![0; 20 * 3];
+        offsets[21] = 24;
+        offsets[38] = -9;
+        let patch = crate::range::ReliefPatch::new([108, 108], [20, 3], 4, offsets).unwrap();
+        field.relief.push(patch);
+        let height = |m: &RangeLayout, x| m.heightfield.as_ref().unwrap().height(x, 112).unwrap();
+        assert_eq!(height(&map, 112), 104);
+        apply_brush(
+            &mut map,
+            Brush::Material,
+            BrushShape::Square,
+            [112, 112],
+            32,
+            12,
+            10,
+            7,
+        )
+        .unwrap();
+        assert_eq!(height(&map, 112), 104);
+        apply_brush(
+            &mut map,
+            Brush::Flatten,
+            BrushShape::Circle,
+            [112, 112],
+            32,
+            12,
+            10,
+            7,
+        )
+        .unwrap();
+        assert_eq!(height(&map, 112), 104);
+        assert_eq!(height(&map, 180), 71);
+        let f = map.heightfield.as_ref().unwrap();
+        assert_eq!(f.relief[0].depression_in([170, 108], [190, 120]), 9);
+        apply_brush(
+            &mut map,
+            Brush::Erase,
+            BrushShape::Square,
+            [180, 112],
+            32,
+            12,
+            10,
+            7,
+        )
+        .unwrap();
+        assert_eq!(height(&map, 180), 80);
+        assert!(map.heightfield.as_ref().unwrap().relief.is_empty());
+    }
+
     #[test]
     fn templates_and_height_brushes_are_valid_deterministic_and_roundtrip() {
         let plain = plain(2048, 80).unwrap();

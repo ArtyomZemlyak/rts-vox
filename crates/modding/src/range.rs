@@ -4,6 +4,11 @@ use std::collections::BTreeMap;
 
 pub const MAX_RANGE_BLOCKS: usize = 384;
 const MAX_PACKED_HEIGHT_SAMPLES: u64 = 2_000_000;
+
+#[path = "range_relief.rs"]
+mod relief;
+pub use relief::ReliefPatch;
+
 /// Machines a range layout places, both sides together (ADR-487).
 pub const MAX_RANGE_UNITS: usize = 128;
 pub const MAX_RANGE_ZONES: usize = 16;
@@ -621,6 +626,8 @@ pub struct RangeHeightfield {
     pub materials: Vec<u16>,
     /// Baked image samples at cell centres. Between samples the height is linear.
     pub interpolated: bool,
+    /// Signed relief in world cells, applied after coarse height interpolation.
+    pub relief: Vec<ReliefPatch>,
 }
 
 #[derive(Deserialize)]
@@ -635,13 +642,23 @@ struct HeightfieldInput {
     materials: Vec<u16>,
     #[serde(default)]
     packed: String,
+    #[serde(default, deserialize_with = "relief::deserialize")]
+    relief: Vec<ReliefPatch>,
 }
 
 impl TryFrom<HeightfieldInput> for RangeHeightfield {
     type Error = &'static str;
 
     fn try_from(raw: HeightfieldInput) -> Result<Self, Self::Error> {
-        let HeightfieldInput { origin, cell, size, mut heights, mut materials, packed } = raw;
+        let HeightfieldInput {
+            origin,
+            cell,
+            size,
+            mut heights,
+            mut materials,
+            packed,
+            relief,
+        } = raw;
         let interpolated = !packed.is_empty();
         if interpolated {
             let count = u64::from(size[0]) * u64::from(size[1]);
@@ -661,14 +678,23 @@ impl TryFrom<HeightfieldInput> for RangeHeightfield {
                 materials.push(value & 15);
             }
         }
-        Ok(Self { origin, cell, size, heights, materials, interpolated })
+        Ok(Self {
+            origin,
+            cell,
+            size,
+            heights,
+            materials,
+            interpolated,
+            relief,
+        })
     }
 }
 
 impl Serialize for RangeHeightfield {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut out = serializer.serialize_struct("RangeHeightfield", if self.interpolated { 4 } else { 5 })?;
+        let fields = (if self.interpolated { 4 } else { 5 }) + usize::from(!self.relief.is_empty());
+        let mut out = serializer.serialize_struct("RangeHeightfield", fields)?;
         out.serialize_field("origin", &self.origin)?;
         out.serialize_field("cell", &self.cell)?;
         out.serialize_field("size", &self.size)?;
@@ -682,6 +708,9 @@ impl Serialize for RangeHeightfield {
         } else {
             out.serialize_field("heights", &self.heights)?;
             out.serialize_field("materials", &self.materials)?;
+        }
+        if !self.relief.is_empty() {
+            out.serialize_field("relief", &self.relief)?;
         }
         out.end()
     }
@@ -841,6 +870,7 @@ impl RangeHeightfield {
             heights: vec![ground; count],
             materials: vec![0; count],
             interpolated: false,
+            relief: Vec::new(),
         }
     }
     pub fn index(&self, x: i32, z: i32) -> Option<usize> {
@@ -871,7 +901,8 @@ impl RangeHeightfield {
         let top = self.heights[z0 * width + x0] * (self.cell - dx) + self.heights[z0 * width + x1] * dx;
         let bottom = self.heights[z1 * width + x0] * (self.cell - dx) + self.heights[z1 * width + x1] * dx;
         let area = self.cell * self.cell;
-        Some((top * (self.cell - dz) + bottom * dz + area / 2) / area)
+        let base = (top * (self.cell - dz) + bottom * dz + area / 2) / area;
+        Some(base + self.residual(x, z))
     }
     pub fn material(&self, x: i32, z: i32) -> Option<u16> {
         self.index(x, z)
@@ -1590,6 +1621,7 @@ impl RangeLayout {
                     })
                     || f.heights.iter().any(|&h| h <= 0 || h >= size[1] || (f.interpolated && h > 4095))
                     || f.materials.iter().any(|m| ![0, 6, 7, 8, 10].contains(m))
+                    || !f.valid_relief(size)
             })
             || r.peaks.len() > 12
             || r.peaks.iter().any(|p| {

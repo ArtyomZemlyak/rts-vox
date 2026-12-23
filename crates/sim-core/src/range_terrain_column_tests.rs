@@ -477,3 +477,67 @@ fn raised_canyon_ramp_extends_the_fast_column_ceiling() {
     assert_eq!(column[287], 8);
     assert_eq!(column[288], 0);
 }
+
+#[test]
+fn signed_relief_cuts_solid_chunks_and_agrees_with_columns() {
+    use modding::range::ReliefPatch;
+    let mut layout = modding::map_studio::plain(512, 80).unwrap();
+    let f = layout.heightfield.as_mut().unwrap();
+    f.interpolated = true;
+    let n = f.index(163, 165).unwrap();
+    f.materials[n] = 6;
+    let mut offsets = vec![0; 5 * 3];
+    offsets[6..9].copy_from_slice(&[-41, -11, 33]);
+    f.relief = vec![ReliefPatch::new([159, 161], [5, 3], 4, offsets).unwrap()];
+    layout.validate().unwrap();
+    let soil = layout.subsoil_material;
+    let gen = RangeTerrain::new(true, Some(layout));
+    assert_eq!(gen.uniform_chunk([160, 32, 160], [192, 64, 192]), None);
+    assert_eq!(gen.uniform_chunk([160, 0, 160], [192, 32, 192]), Some(soil));
+    assert_eq!(
+        gen.uniform_chunk([192, 32, 160], [224, 64, 192]),
+        Some(soil)
+    );
+    assert_eq!(gen.column_of(163, 165).ground, 39);
+    assert_eq!(gen.material(163, 38, 165), 6);
+    assert_eq!(gen.material(163, 39, 165), 0);
+    assert_eq!(gen.column_of(171, 165).ground, 113);
+    assert_eq!(gen.material(171, 112, 165), 6);
+    let points = (158..=176)
+        .flat_map(|x| (160..=170).map(move |z| (x, z)))
+        .collect();
+    compare(&gen, &points);
+}
+
+#[test]
+fn signed_relief_window_matches_cell_centres_and_validates_edges() {
+    let mut scene = modding::map_studio::plain(512, 80).unwrap();
+    let f = scene.heightfield.as_mut().unwrap();
+    f.interpolated = true;
+    let mut offsets = vec![0; 11 * 3];
+    offsets[12..21].copy_from_slice(&[-41, -11, 33, 18, 19, 3, 10, 0, 7]);
+    f.relief = vec![modding::range::ReliefPatch::new([164, 164], [11, 3], 4, offsets).unwrap()];
+    let coarse = RangeTerrain::survey_layout(scene.clone());
+    let patch = RangeTerrain::survey_window(scene.clone(), [156, 162], [49, 14]).unwrap();
+    assert_eq!(patch.len(), 49 * 14);
+    for (k, h) in [39, 99, 87].into_iter().enumerate() {
+        let col = patch[6 * 49 + 12 + k * 16];
+        assert_eq!(col[0], h);
+        assert_eq!(col, coarse[10 * 32 + 10 + k]);
+    }
+    for (xy, wh) in [
+        ([512, 1], [1, 1]),
+        ([1, 511], [1, 2]),
+        ([0, 0], [0, 2]),
+        ([u32::MAX, 0], [1, 1]),
+        ([0, 0], [u32::MAX, u32::MAX]),
+    ] {
+        assert!(RangeTerrain::survey_window(scene.clone(), xy, wh).is_err());
+    }
+    assert_eq!(
+        RangeTerrain::survey_window(scene, [511, 511], [1, 1])
+            .unwrap()
+            .len(),
+        1
+    );
+}

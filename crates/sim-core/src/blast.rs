@@ -2851,13 +2851,48 @@ impl RangeTerrain {
     pub fn survey_layout(layout: RangeLayout) -> Vec<[u16; 4]> {
         let size = layout.size;
         let pitch = modding::ground_survey::PITCH;
+        Self::sample_columns(
+            layout,
+            [pitch / 2; 2],
+            [size[0] / pitch, size[2] / pitch],
+            pitch,
+        )
+    }
+
+    /// The same column survey at one world cell per sample. For checking
+    /// individual roads, relief joins and shorelines without allocating a world.
+    pub fn survey_window(
+        layout: RangeLayout,
+        origin: [u32; 2],
+        count: [u32; 2],
+    ) -> Result<Vec<[u16; 4]>, &'static str> {
+        if count.contains(&0)
+            || u64::from(count[0]) * u64::from(count[1]) > 2_000_000
+            || (0..2).any(|a| {
+                origin[a]
+                    .checked_add(count[a])
+                    .is_none_or(|n| n > layout.size[2 * a])
+            })
+        {
+            return Err("invalid terrain window");
+        }
+        Ok(Self::sample_columns(layout, origin, count, 1))
+    }
+
+    fn sample_columns(
+        layout: RangeLayout,
+        origin: [u32; 2],
+        count: [u32; 2],
+        pitch: u32,
+    ) -> Vec<[u16; 4]> {
+        let size = layout.size;
         let terrain = Self::new(true, Some(layout)).with_tree_cache(size);
         let map = terrain.layout.as_ref().unwrap();
-        let mut rows = Vec::with_capacity(((size[0] / pitch) * (size[2] / pitch)) as usize);
-        for j in 0..size[2] / pitch {
-            let z = j * pitch + pitch / 2;
-            for i in 0..size[0] / pitch {
-                let x = i * pitch + pitch / 2;
+        let mut rows = Vec::with_capacity((count[0] * count[1]) as usize);
+        for j in 0..count[1] {
+            let z = j * pitch + origin[1];
+            for i in 0..count[0] {
+                let x = i * pitch + origin[0];
                 let c = terrain.column_of(x, z);
                 let height = c.soil_height();
                 let mat = height.checked_sub(1).map_or(0, |y| terrain.at(&c, x, y, z));
@@ -3674,12 +3709,25 @@ impl Generator for RangeTerrain {
                 (edge(min[world]) - pad).clamp(0, end) as usize
                     ..(edge(max[world] - 1) + 1 + pad).clamp(0, end) as usize
             };
+            // A signed local cut can cross a solid chunk even when every
+            // coarse sample is above it. Patches only share zero edges.
+            let depression = field
+                .relief
+                .iter()
+                .map(|p| {
+                    p.depression_in(
+                        [min[0] as i32, min[2] as i32],
+                        [max[0] as i32, max[2] as i32],
+                    )
+                })
+                .max()
+                .unwrap_or_default();
             let xs = span(0, 0);
             for z in span(2, 1) {
                 let row = z * field.size[0] as usize;
                 if field.heights[row + xs.start..row + xs.end]
                     .iter()
-                    .any(|&h| h <= max[1] as i32)
+                    .any(|&h| h - depression <= max[1] as i32)
                 {
                     return None;
                 }
