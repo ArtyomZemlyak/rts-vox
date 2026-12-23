@@ -35,10 +35,10 @@ fn column_and_pristine_reset_match_material_bits_and_old_snapshots() {
         }
     }
     world.queue_dig(7, 3, 7);
-    let pointer = world.bits.as_ptr();
+    let pointer = world.bits().as_ptr();
     world.restore_pristine();
-    assert_eq!(world.bits.as_ptr(), pointer, "keep the dense allocation");
-    assert_eq!(world.bits, pristine.bits);
+    assert_eq!(world.bits().as_ptr(), pointer, "keep the dense allocation");
+    assert_eq!(world.bits(), pristine.bits());
     assert_eq!(world.ceiling, pristine.ceiling);
     assert_eq!(world.queued(), 0);
     assert_eq!(world.touched_chunks(), 0);
@@ -72,7 +72,7 @@ fn changing_generator_regions_updates_bounds_and_preserves_old_snapshot() {
         &[([31, 33], [67, 100]), ([-3, -2], [0, 0])],
     );
     let fresh = World::new(73, 67, 45, 100, Box::new(Changed));
-    assert_eq!(world.bits, fresh.bits);
+    assert_eq!(world.bits(), fresh.bits());
     assert_eq!(world.ceiling, fresh.ceiling);
     assert_eq!(old.material([40, 62, 35]), 0);
     assert_eq!(world.material(40, 62, 35), 3);
@@ -96,7 +96,7 @@ fn sparse_reset_restores_several_heights_in_one_column() {
     }
     assert!(world.reset_dirty.as_ref().is_some_and(|p| p.len() >= 4));
     world.restore_pristine();
-    assert_eq!(world.bits, pristine.bits);
+    assert_eq!(world.bits(), pristine.bits());
     assert_eq!(world.ceiling, pristine.ceiling);
     assert_eq!(world.touched_chunks(), 0);
 }
@@ -114,14 +114,14 @@ fn loaded_or_untracked_chunks_take_the_full_reset_path() {
     assert!(loaded.load(&mut fx::blob::Scan::new(&blob.v)));
     assert!(loaded.reset_dirty.is_none());
     loaded.restore_pristine();
-    assert_eq!(loaded.bits, pristine.bits);
+    assert_eq!(loaded.bits(), pristine.bits());
     assert_eq!(loaded.ceiling, pristine.ceiling);
     assert_eq!(loaded.touched_chunks(), 0);
 
     // Exhaustion of the optional hint takes the same conservative path.
     world.reset_dirty = None;
     world.restore_pristine();
-    assert_eq!(world.bits, pristine.bits);
+    assert_eq!(world.bits(), pristine.bits());
     assert_eq!(world.ceiling, pristine.ceiling);
 }
 

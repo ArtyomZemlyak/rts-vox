@@ -405,18 +405,7 @@ impl BlastRange {
     /// Creates a lightweight client read-replica without building a duplicate
     /// world-scale `CollapseLayer` or spawning Rayon pools.
     pub fn build_replica(&self) -> Result<Self, String> {
-        let mut replica = if self.world.touched_chunks() == 0 {
-            let size = self.size;
-            let world = voxel::World::new(
-                size[0],
-                size[1],
-                size[2],
-                self.config.edits_per_tick,
-                Box::new(
-                    super::RangeTerrain::new(self.extended, self.layout.clone())
-                        .with_tree_cache(size),
-                ),
-            );
+        let mut replica = if let Some(world) = self.world.pristine_reader(self.config.edits_per_tick) {
             Self::build_in_world_observed_for(
                 self.config,
                 self.layout.clone(),
@@ -427,7 +416,9 @@ impl BlastRange {
                 &mut |_| {},
             )
         } else {
-            self.fork_for_worker()?
+            let mut reader = self.fork_for_worker()?;
+            reader.world.compact_reader();
+            reader
         };
         let [physics, navigation] = self.worker_counts();
         replica.set_replica_mode(true);

@@ -21,6 +21,9 @@ use std::sync::Arc;
 
 #[path = "columns.rs"]
 pub mod columns;
+#[path = "occupancy.rs"]
+mod occupancy;
+use occupancy::Occupancy;
 #[path = "navigation_floor.rs"]
 mod navigation_floor;
 #[cfg(test)]
@@ -1651,8 +1654,9 @@ pub struct World {
     reset_dirty: Option<Vec<[u32; 3]>>,
     cx: u32,
     cy: u32,
-    /// Битовый объём занятости, плотный. Слово на 64 воксела по X.
-    bits: Vec<u64>,
+    /// Logical occupancy word covers 64 voxels on X. Only large readers
+    /// opt in to a page directory. Simulation keeps its dense hot path.
+    bits: Occupancy,
     /// Потолок колонки: на единицу выше самого высокого занятого
     /// воксела, ноль у пустой (ADR-313). Считается из битового объёма
     /// при сборке мира и правится вместе с ним. Это **сводка**, а не
@@ -1956,12 +1960,51 @@ impl World {
         g: Box<dyn Generator + Send + Sync>,
         bits: Vec<u64>,
     ) -> World {
+        let ceiling = fill_ceiling(nx, ny, nz, nx.div_ceil(64), &bits);
+        Self::with_occupancy(
+            [nx, ny, nz],
+            max_edits_per_tick,
+            Arc::from(g),
+            Occupancy::Dense(bits),
+            ceiling,
+        )
+    }
+
+    /// Build just the unchanged procedural base of a second reader, with
+    /// independent edits and queues. The immutable generator is shared.
+    /// A touched world needs the normal snapshot/restore path instead.
+    pub fn pristine_reader(&self, max_edits_per_tick: usize) -> Option<World> {
+        if self.touched_chunks() != 0 {
+            return None;
+        }
+        let size = [self.nx, self.ny, self.nz];
+        Some(Self::with_occupancy(
+            size,
+            max_edits_per_tick,
+            self.gen.clone(),
+            self.bits.copy_for_reader(size),
+            self.ceiling.clone(),
+        ))
+    }
+
+    /// Optional, one-time conversion after loading a reader from a snapshot.
+    /// Layout is a local choice and never enters a save or a state hash.
+    pub fn compact_reader(&mut self) {
+        self.bits.compact([self.nx, self.ny, self.nz]);
+    }
+
+    fn with_occupancy(
+        [nx, ny, nz]: [u32; 3],
+        max_edits_per_tick: usize,
+        gen: Arc<dyn Generator + Send + Sync>,
+        bits: Occupancy,
+        ceiling: Vec<u16>,
+    ) -> World {
         let (cx, cy, cz) = (
             nx.div_ceil(CS as u32),
             ny.div_ceil(CS as u32),
             nz.div_ceil(CS as u32),
         );
-        let ceiling = fill_ceiling(nx, ny, nz, nx.div_ceil(64), &bits);
         World {
             nx,
             ny,
@@ -1976,7 +2019,7 @@ impl World {
             in_tick: false,
             applied_in_tick: 0,
             examined_in_tick: 0,
-            gen: Arc::from(g),
+            gen,
             chunks: (0..(cx * cy * cz) as usize).map(|_| None).collect(),
             touched_indices: std::collections::BTreeSet::new(),
             reset_dirty: Some(Vec::new()),
@@ -2603,8 +2646,27 @@ impl World {
         if !self.inside(x, y, z) {
             return false;
         }
-        let (w, m) = self.bit_index(x, y, z);
-        self.bits[w] & m != 0
+        self.word_at(x >> 6, y, z) & (1u64 << (x & 63)) != 0
+    }
+
+    /// A complete aligned word. Rows outside the world read as air.
+    #[inline]
+    pub fn occupancy_word(&self, xw: u32, y: u32, z: u32) -> u64 {
+        if xw >= self.wx || y >= self.ny || z >= self.nz {
+            return 0;
+        }
+        self.word_at(xw, y, z)
+    }
+
+    #[inline]
+    fn word_at(&self, xw: u32, y: u32, z: u32) -> u64 {
+        self.bits.word(
+            xw as usize,
+            y as usize,
+            z as usize,
+            self.wx as usize,
+            self.nz as usize,
+        )
     }
 
     /// До 64 вокселей занятости подряд вдоль `+X`, начиная с `x`:
@@ -2620,11 +2682,10 @@ impl World {
         if x >= self.nx || y >= self.ny || z >= self.nz || n == 0 {
             return 0;
         }
-        let (w, _) = self.bit_index(x, y, z);
         let sh = x & 63;
-        let lo = self.bits[w] >> sh;
+        let lo = self.word_at(x >> 6, y, z) >> sh;
         let hi = if sh != 0 && (x >> 6) + 1 < self.wx {
-            self.bits[w + 1] << (64 - sh)
+            self.word_at((x >> 6) + 1, y, z) << (64 - sh)
         } else {
             0
         };
@@ -2670,9 +2731,7 @@ impl World {
                 let mut row = (y as usize * self.nz as usize + lo[2] as usize) * stride;
                 for _ in lo[2]..=hi[2] {
                     if self.bits[row + first] & low_mask != 0
-                        || self.bits[row + first + 1..row + last]
-                            .iter()
-                            .any(|&v| v != 0)
+                        || (row + first + 1..row + last).any(|i| self.bits[i] != 0)
                         || self.bits[row + last] & high_mask != 0
                     {
                         return true;
@@ -3095,8 +3154,13 @@ impl World {
                 for &(y0, y1) in &segments {
                     for y in y0..y1 {
                         let (i, _) = self.bit_index(x0, y, z);
-                        self.bits[i] =
-                            (self.bits[i] & !mask) | (u64::from(rows[y as usize]) << shift);
+                        let old = self.bits[i];
+                        let next = (old & !mask) | (u64::from(rows[y as usize]) << shift);
+                        // A generator reset may cover full height including
+                        // unchanged air and bedrock. Keep common pages shared.
+                        if old != next {
+                            self.bits[i] = next;
+                        }
                     }
                 }
                 if !full_height {
@@ -3158,10 +3222,8 @@ impl World {
             self.chunk_epoch[ci] = self.chunk_epoch[ci].wrapping_add(1);
             let solid = self.gen.material(x, y, z) != AIR;
             let (word, mask) = self.bit_index(x, y, z);
-            if solid {
-                self.bits[word] |= mask;
-            } else {
-                self.bits[word] &= !mask;
+            if (self.bits[word] & mask != 0) != solid {
+                self.bits[word] ^= mask;
             }
         }
         if let Some((x, z)) = column {
@@ -3973,9 +4035,10 @@ impl World {
         &self.taken
     }
 
-    /// Битовый объём целиком — для пирамиды и марша.
+    /// Explicit flat export, e.g. for the map cache. This materializes the
+    /// entire logical volume on a paged reader. Use occupancy_word for lookups.
     pub fn bits(&self) -> &[u64] {
-        &self.bits
+        self.bits.as_slice()
     }
 
     pub fn bit_words_per_row(&self) -> u32 {
@@ -4061,8 +4124,9 @@ impl World {
             .sum()
     }
 
+    /// Heap capacity in bytes, excluding per-allocation headers.
     pub fn bit_bytes(&self) -> usize {
-        self.bits.len() * 8
+        self.bits.bytes()
     }
 
     /// Записать **слой изменений** в буфер (ADR-229).
@@ -4232,10 +4296,8 @@ impl World {
                         .get(lx as usize, ly as usize, lz as usize)
                         != AIR;
                     let (w, m) = self.bit_index(x, y, z);
-                    if solid {
-                        self.bits[w] |= m;
-                    } else {
-                        self.bits[w] &= !m;
+                    if (self.bits[w] & m != 0) != solid {
+                        self.bits[w] ^= m;
                     }
                 }
             }

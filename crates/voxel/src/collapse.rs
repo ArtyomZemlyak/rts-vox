@@ -599,18 +599,14 @@ impl CollapseLayer {
             return c;
         }
         let mask = u32::MAX >> (32 - width);
-        let wx = w.bit_words_per_row() as usize;
         let z_end = w.nz.saturating_sub(oz).min(cs) as usize;
         let y_end = w.ny.saturating_sub(oy).min(cs) as usize;
-        let word_idx = (ox / 64) as usize;
+        let word_idx = ox / 64;
         let shift = ox % 64;
-        let bits = w.bits();
-        let wz = w.nz as usize;
         for y in 0..y_end {
-            let y_base = (oy as usize + y) * wz;
             for z in 0..z_end {
-                let row = (y_base + (oz as usize + z)) * wx;
-                c.cols[z * CS + y] = ((bits[row + word_idx] >> shift) as u32) & mask;
+                let word = w.occupancy_word(word_idx, oy + y as u32, oz + z as u32);
+                c.cols[z * CS + y] = ((word >> shift) as u32) & mask;
             }
         }
         c

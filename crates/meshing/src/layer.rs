@@ -52,7 +52,8 @@ pub enum Fill {
 /// остаётся видимой, и сплошным такой чанк не считается.
 fn fill_bits(w: &World, cx: u32, cy: u32, cz: u32, b: &mut BitVolume) -> Fill {
     let (ox, oy, oz) = (cx * MCS as u32, cy * MCS as u32, cz * MCS as u32);
-    let src = w.bits();
+    // Keep requests in world coordinates. A flat export of a paged reader
+    // would allocate the equivalent of a second complete simulation.
     let wpr = w.bit_words_per_row() as i64;
     let (nx, ny, nz) = (w.nx as i64, w.ny as i64, w.nz as i64);
     // Локальный ноль — паддинг, то есть воксел **перед** чанком.
@@ -78,12 +79,11 @@ fn fill_bits(w: &World, cx: u32, cy: u32, cz: u32, b: &mut BitVolume) -> Fill {
             let word = if !row_ok || wz < 0 || wz >= nz {
                 0
             } else {
-                let base = (wy * nz + wz) * wpr;
-                let lo = if wi < 0 { 0 } else { src[(base + wi) as usize] };
-                let hi = if wi + 1 >= wpr {
+                let lo = w.occupancy_word(wi as u32, wy as u32, wz as u32);
+                let hi = if wi + 1 >= wpr || sh == 0 {
                     0
                 } else {
-                    src[(base + wi + 1) as usize]
+                    w.occupancy_word((wi + 1) as u32, wy as u32, wz as u32)
                 };
                 let v = if sh == 0 {
                     lo

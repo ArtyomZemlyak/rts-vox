@@ -1583,6 +1583,13 @@ fn main() {
             recipes.join().expect("world recipes worker"),
         )
     });
+    if profile_output.is_some() {
+        println!(
+            "OCCUPANCY simulation_bytes={} reader_bytes={}",
+            sim.world.bit_bytes(),
+            replica_sim.world.bit_bytes()
+        );
+    }
     let lighting = mood.apply(look::scene(), &mut gas.params);
     look::override_scene(Some(lighting));
     if requested_pack.is_some() {
