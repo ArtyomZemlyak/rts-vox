@@ -152,6 +152,37 @@ def check_water(folder, scene_hash, ground_key):
             and sum(b["litres"] for b in basins) == record["cells"], folder)
     return dict(page=record["page"], cells=record["cells"], basins=len(basins))
 
+def check_contact(folder, inputs):
+    """Match both probe positions and re-measure all four native sequences."""
+    if __package__:
+        from . import water_contact as contact
+    else:
+        import water_contact as contact
+    packet = read(folder/"results.json")
+    check_inputs(packet["inputs"], inputs, folder)
+    require(packet["page"] == fingerprint(folder/"index.html"), folder)
+    require(packet["size"] == list(contact.SIZE) and packet["fps"] == contact.RATE
+            and packet["first"] == contact.FIRST and packet["end"] == contact.END
+            and packet["samples"] == contact.N and packet["threshold"] == 12
+            and packet["row_split"] == 336, folder)
+    require(set(packet["trials"]) == set(contact.TESTS), "both water probes")
+    for name, trial in packet["trials"].items():
+        root = folder/name
+        _, cell, pose = contact.TESTS[name]
+        require(trial["cell"] == list(cell) and trial["pose"] == list(pose), root)
+        for mode in contact.METHODS:
+            log = (root/mode/"capture.log").read_text(encoding="utf-8", errors="replace")
+            require(contact.capture.contact_logged(log, (*cell,mode)) and "CAPTURE complete" in log, root)
+            require(fingerprint(root/f"{mode}.mp4") == trial["movies"][mode], root)
+            for i in contact.MARKS:
+                path = contact.frame(root,mode,i).with_suffix(".preview.jpg")
+                require(path.is_file() and path.stat().st_size>0, path)
+        require(contact.analyze(root,name) == trial["rows"], root)
+    split = packet["trials"]["split"]["rows"]
+    return dict(frames=contact.N, ring=split["ring"][46]["upper_changed"],
+                flux=split["flux"][46]["upper_changed"], page=packet["page"])
+
+
 def check_action(folder, inputs):
     home = folder/"action"
     packet = read(home/"motion.json")
@@ -390,6 +421,8 @@ def assemble(folder, exe):
     if (folder/"water/water.json").exists():
         key = read(folder/"maps/proving-ground/manifest.json")["ground_key"]
         proof["water"] = check_water(folder/"water", inputs[SCENE.name], key)
+    if (folder/"contact").is_dir():
+        proof["contact"] = check_contact(folder/"contact", main)
     if (folder/"action/motion.json").exists():
         motion["battle"] = check_action(folder, pair("frontline.ron"))
     output = folder.relative_to(ROOT).as_posix() if folder.is_relative_to(ROOT) else None

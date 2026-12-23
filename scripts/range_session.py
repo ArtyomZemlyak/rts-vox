@@ -30,9 +30,10 @@ else:
 TIMINGS = {f"{key}-{h}": (key, w, h)
            for key in review.SCENES for w, h in review.SIZES.values()}
 STAGES = ("maps", *TIMINGS, "battle", "landscape", "views", "large", "scale",
-          "light", "revisit", "motion", "proof", "seasons", "materials", "water", "action", "publish")
-# The two extra battle movies need several GB. Opt in alongside the ordinary film.
-DEFAULT_STAGES = tuple(s for s in STAGES if s != "action")
+          "light", "revisit", "motion", "proof", "seasons", "materials", "water", "contact",
+          "action", "publish")
+# Keep the extra full-frame contact and battle sequences opt-in.
+DEFAULT_STAGES = tuple(s for s in STAGES if s not in ("action", "contact"))
 
 
 def environment():
@@ -134,7 +135,8 @@ def main():
     out, stages = args.out.resolve(), args.stages
     before = args.before.resolve(strict=True) if args.before else None
     preflight(stages, out, before)
-    encoder = ffmpeg_binary(args.ffmpeg) if {"landscape", "battle", "action"}.intersection(stages) else None
+    movies = {"landscape", "battle", "action", "contact"}
+    encoder = ffmpeg_binary(args.ffmpeg) if movies.intersection(stages) else None
     exe = args.exe.resolve(strict=not set(stages).issubset({"maps", "water", "materials"}))
     solo, front = out/"solo.ron", out/"frontline.ron"
     out.mkdir(exist_ok=True, parents=True)
@@ -191,6 +193,8 @@ def main():
             script("material_lab", "--out", out/"materials/index.html")
         elif name == "water":
             script("water_lab", "--out", out/"water")
+        elif name == "contact":
+            script("water_contact", "--out", out/"contact", "--exe", exe, "--ffmpeg", encoder)
         elif name == "action":
             inputs = {p.name: fingerprint(p) for p in (exe, front)}
             stock = review.check_movie(out/"film", "battle", inputs)

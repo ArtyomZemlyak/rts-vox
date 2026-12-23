@@ -41,6 +41,36 @@ class CaptureTest(unittest.TestCase):
                                       "1920,1080", materials=root)
         self.assertEqual(hashlib.sha256((root/"candidate.json").read_bytes()).hexdigest(), signature)
 
+    def test_water_study_is_paused_only_and_checks_the_native_contact(self):
+        from unittest.mock import patch
+        out = self.log.parent / "result"
+        def capture_study(contact, count=7, **kwargs):
+            route = {str(i): (1,5,8,2,2,0,0,45) for i in range(count)}
+            capture.capture_scene("scene", "exe", out, "golden", route,
+                                  "1280,720", water_contact=contact, **kwargs)
+        def render(args, env, log):
+            self.assertIn("--paused", args)
+            self.assertEqual(args[args.index("--water-contact")+1], "60,12,64,flux")
+            log.write_text("CAPTURE complete\nWATER_CONTACT mode=ring pos=[60.5, 12.0, 64.5]")
+        hit = (60,12,64,"flux")
+        with patch.object(capture, "run_capture", render):
+            for args in [(hit, 4), ((0,0,4,"flux"),), ((-1,3,7,"ring"),),
+                         ((1,4,8,"other"),), ((1,3,8.0,"flux"),)]:
+                with self.assertRaises(ValueError):
+                    capture_study(*args)
+            with self.assertRaises(ValueError):
+                capture_study(hit, battle_frames=10)
+            with self.assertRaisesRegex(RuntimeError, "No water contact"):
+                capture_study(hit)
+
+    def test_water_log_rejects_wrong_cell_or_duplicate_marker(self):
+        pos = (60, 12, 64, "flux")
+        hit = "WATER_CONTACT mode=flux pos=[60.5, 11.75, 64.5]"
+        self.assertTrue(capture.contact_logged(hit, pos))
+        for stale in (hit+hit, hit.replace("60.5", "60"), hit.replace("11.75", "11"),
+                      hit.replace("11.75", "12.5"), hit.replace("64.5", "NaN")):
+            self.assertFalse(capture.contact_logged(stale, pos))
+
     def test_log_is_fresh_and_combines_stderr(self):
         self.log.write_text("ERROR from an old run")
         self.run_child("import sys; print('CAPTURE complete', file=sys.stderr)")

@@ -221,6 +221,10 @@ RTS VOX &nbsp; / &nbsp; Полигон 02
 <div class="row"><a class="link arrow" href="proof/quarry/index.html#compare/slope">Сравнить воду</a><a class="link arrow" href="proof/alpine/index.html">Проверить поля в Альпах</a></div>
 <div id="water-lab" hidden><p>Поставьте удар в одном из пяти водоёмов карты. Можно менять свет, сравнивать форму волны и перематывать расчёт. Это отдельный опыт с неподвижной береговой линией.</p>
 <a class="link arrow" href="water/index.html">Испытать волну у берега</a></div>
+<div id="water-contact" hidden><p id="contact-result"></p>
+<div class="row"><a class="btn arrow" href="contact/index.html#split/0046">Удар рядом с сухой перемычкой</a>
+<a class="link arrow" href="contact/pond/flux.mp4">Волна в пруду</a>
+<a class="link arrow" href="contact/split/flux.mp4">Две лужи</a></div></div>
 <div id="seasons" hidden>
 <p>Как меняется лощина после дождей? При подготовке карты учитываем сток со склонов и защиту от ветра. Эти два варианта меняют только травостой и видимую влажность почвы.</p>
 <div class="row"><a class="link arrow" href="seasons/index.html#compare/glade">Сравнить растительность</a>
@@ -417,6 +421,11 @@ for(const [id,title] of [["steppe","Перспектива"],["basin","Свер�
 set("binary","SHA-256 · "+Object.values(report.inputs)[0]);
 $("material-lab").hidden=!report.proof.materials;
 $("water-lab").hidden=!report.proof.water;
+if(report.proof.contact){
+ const t=report.proof.contact;
+ $("water-contact").hidden=false;
+ $("contact-result").textContent=`Проверка в игре на паузе. На отметке 2,05 с старая рябь изменила ${fmt(t.ring,0)} пикселей над сухой полосой. После учёта глубины разница в той же области — ${fmt(t.flux,0)} пикселей. В каждом опыте проверено ${t.frames} кадра.`;
+}
 $("aa-review").hidden=!report.motion.battle;
 if(report.motion.battle){
   const aa=report.motion.battle;

@@ -9,6 +9,7 @@ mod terrain_gpu_tests;
 mod display;
 pub mod distant;
 pub mod ground_detail;
+pub mod water_waves;
 pub mod canopy;
 pub(crate) mod temporal;
 mod regions;
@@ -286,6 +287,7 @@ pub struct GasInput {
     /// Persistent bounded ring buffer of world-space ground stamps + water shoreline map.
     pub ground_detail: ground_detail::GroundDetail,
     pub water_regions: Arc<crate::water_optics::Regions>,
+    pub water_waves: water_waves::Snapshot,
     /// Conservative occupied height per toroidal x/z slot. Main-world only;
     /// extraction uploads words and does not copy this CPU work cache.
     pub terrain_column_top: Vec<u16>,
@@ -349,6 +351,7 @@ impl Default for GasInput {
             metric_revision: 0,
             ground_detail: ground_detail::GroundDetail::default(),
             water_regions: default(),
+            water_waves: default(),
             terrain_column_top: Vec::new(),
             terrain_revision: 0,
             distant_uploads: default(),
@@ -437,6 +440,7 @@ impl ExtractResource for GasInput {
             metric_revision: source.metric_revision,
             ground_detail: source.ground_detail.extract_snapshot(),
             water_regions: source.water_regions.clone(),
+            water_waves: source.water_waves.clone(),
             terrain_column_top: Vec::new(),
             // One contiguous payload, even for 245760 disjoint rows of a
             // streamed x slab. A Vec allocation per row stalled extraction.
@@ -1948,6 +1952,7 @@ struct Pipeline {
     metric_revision: u64,
     prop_revision: u64,
     ground_detail_buf: Buffer,
+    last_water_waves: water_waves::Snapshot,
     ground_detail_revision: u64,
     ground_detail_stamps_rev: u64,
     ground_detail_water_rev: u64,
@@ -2136,6 +2141,7 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
                 ),
                 (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
                 (19, texture_2d(TextureSampleType::Uint)),
+                (20, storage_buffer_read_only::<Vec<u32>>(false)),
                 (21, texture_2d(TextureSampleType::Uint)),
                 (23, texture_depth_2d()),
                 // Phase 5 WFX1 world VFX textures + linear-repeat sampler (10 + 3 = 13/16 sampled textures).
@@ -2511,7 +2517,7 @@ fn init(
     });
     let ground_detail_buf = device.create_buffer(&BufferDescriptor {
         label: Some("ground stamps and water shoreline"),
-        size: (ground_detail::TOTAL_WORDS * 4) as u64,
+        size: ((ground_detail::TOTAL_WORDS + water_waves::WORDS) * 4) as u64,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -2585,6 +2591,7 @@ fn init(
         metric_revision: u64::MAX,
         prop_revision: u64::MAX,
         ground_detail_buf,
+        last_water_waves: default(),
         ground_detail_revision: 0,
         ground_detail_stamps_rev: 0,
         ground_detail_water_rev: 0,
@@ -2632,6 +2639,16 @@ fn prepare(
 ) -> Result<(), BevyError> {
     let (device, queue) = gpu;
     pipeline.water.prepare(&device,&queue,&input.water_regions);
+    // The local contact pages follow the shoreline atlas in the same buffer.
+    // Header zero retires old data. No copy for identical paused frames.
+    if input.water_waves.changed(&pipeline.last_water_waves) {
+        queue.write_buffer(
+            &pipeline.ground_detail_buf,
+            (ground_detail::TOTAL_WORDS * 4) as u64,
+            le_bytes(input.water_waves.words()).as_ref(),
+        );
+        pipeline.last_water_waves.clone_from(&input.water_waves);
+    }
     pipeline.plant_cover.prepare(&device,&queue,input.plant_cover.as_ref());
     let same_survey = match (&pipeline.installed_survey, &input.ground_survey) {
         (None, None) => true,
@@ -4038,6 +4055,7 @@ fn composite(
                     (17, &half_targets.plume_half_view),
                     (18, pipeline.tile_lights.as_entire_binding()),
                     (19, &half_targets.surf_half_view),
+                    (20, pipeline.ground_detail_buf.as_entire_binding()),
                     (29, &pipeline.world_vfx.water_normal_view),
                     (30, &pipeline.world_vfx.water_foam_view),
                     (31, &pipeline.world_vfx.curl_worley_3d_view),
@@ -4132,7 +4150,11 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 29, 30, 31, 32, 33, 34]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 29, 30, 31, 32, 33, 34]);
+        let stores = layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
+            ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
+        })).map(|e| e.binding).collect::<Vec<_>>();
+        assert_eq!(stores, [4, 5, 7, 8, 12, 18, 20], "waves share the shoreline buffer");
         let comp_textures = layout
             .entries
             .iter()
@@ -4509,6 +4531,10 @@ mod lighting_tests {
         assert!(water.contains("textureSampleLevel(range_ground_tex,vfx_sampler,uv,6,0.)"));
         assert!(water.contains("textureNumLayers(range_ground_tex)<7u"));
         assert!(water.contains("water_relief(pw,refl,dims,irrad)"));
+        assert_eq!(water.matches("trace_shadow_voxel(").count(), 1);
+        assert!(water.contains("cloud_vis=incident*select(1.,direct,calm)"));
+        assert!(water.contains("col_depth+irregular"));
+        assert!(water.contains("p.sun.w*direct*incident*nl_w*spec_w"));
         assert!(!water.contains("pw.x<4000."));
         assert!(!water.contains("pow(align,380.0)"));
 

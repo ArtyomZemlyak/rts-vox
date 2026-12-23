@@ -2,6 +2,7 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -12,6 +13,19 @@ EXE = ROOT / "target/release" / ("blast.exe" if os.name == "nt" else "blast")
 
 
 FAILURES = (b"panicked", b"ERROR", b"DeviceLost")
+
+
+def contact_logged(data, expected):
+    """Allow a fractional fill but require the probe's own wet cell and mode."""
+    x, y, z, method = expected
+    hits = re.findall(r"WATER_CONTACT mode=(\w+) pos=\[([^\]]+)\]", data)
+    if len(hits) != 1 or hits[0][0] != method:
+        return False
+    try:
+        u, v, w = map(float, hits[0][1].split(","))
+    except ValueError:
+        return False
+    return u == x + .5 and w == z + .5 and y - 1 < v <= y
 
 
 def run_capture(cmd, env, log, timeout=600):
@@ -58,7 +72,7 @@ def png_size(file):
 
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
-                  battle_frames=None, materials=None):
+                  battle_frames=None, materials=None, water_contact=None):
     """Run one native load per light rig and verify every new PNG."""
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL="mesh")
@@ -69,6 +83,12 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     env.pop("RTS_VOX_FX_SHOTS", None)
     if not route or aa not in {"spatial", "temporal"}:
         raise ValueError("Expected a camera and a supported AA mode")
+    if water_contact is not None:
+        if (len(water_contact) != 4 or water_contact[3] not in ("ring","flux")
+                or not all(type(v) is int and 0 <= v <= 16384 for v in water_contact[:3])
+                or water_contact[1] == 0 or len(route) < 6
+                or battle_frames is not None or meter is not None):
+            raise ValueError("Water contact needs X,Y,Z,ring|flux and at least six paused frames")
     if battle_frames is not None:
         if (len(route) != 1 or meter is not None or interval is not None
                 or not isinstance(battle_frames, int) or not 1 <= battle_frames <= 9999):
@@ -97,6 +117,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             cmd.extend(["--world-aa", aa])
         if meter is not None:
             cmd.extend(["--light-meter", ",".join(map(str, meter))])
+        if water_contact is not None:
+            cmd.extend(["--water-contact", ",".join(map(str, water_contact))])
         if survey is not None:
             cmd.extend(["--ground-survey", str(survey)])
         if materials is not None:
@@ -111,6 +133,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             raise RuntimeError(f"Incomplete native capture. See {log}")
         if meter is not None and "LIGHT_METER centre=" not in data:
             raise RuntimeError(f"No light meter in capture. See {log}")
+        if water_contact is not None and not contact_logged(data, water_contact):
+            raise RuntimeError(f"No water contact in capture. See {log}")
         if survey is not None and "Loaded ground survey " not in data:
             raise RuntimeError(f"Native capture did not load the requested survey. See {log}")
         if materials is not None and f"Loaded earth candidate {stamp}" not in data:

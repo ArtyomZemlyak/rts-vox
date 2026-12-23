@@ -247,7 +247,7 @@ fn water_medium(xz:vec2<f32>)->vec4<f32> {
 }
 
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
-                rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>)->vec3<f32> {
+                rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>,bed_mesh:bool)->vec3<f32> {
     let time=p.world_quality.y;
     let dims=max(vec2<f32>(size),vec2(1.0));
     let max_px=max(size-vec2(1),vec2(0));
@@ -296,11 +296,27 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let b=noise2_grad(pw.xz*0.48-vec2(time*0.22,time*0.74));
     var swell=vec2(0.0);
     var crest=0.0;
+    var breaking=0.0;
+    let windows=wave_count();
     for(var i=0u;i<8u;i++) {
         let pulse=p.ripples[i];
         if pulse.w<=0.0 {break;}
         let life_fade=1.0-smoothstep(2.35,3.20,pulse.z);
         if life_fade<=0.001 {continue;}
+        if i<windows {
+            // Block analytic transmission across dry cells. The local flux
+            // solver can return energy from a shore or turn around a point.
+            let surface=wave_sample(i,pw,false);
+            let resolved=life_fade*(1.0-smoothstep(1.0,4.0,water_fp));
+            let tilt=length(surface.xy);
+            let broken=surface.z*0.68+min(0.52,tilt*1.35);
+            // Small capillary ridges riding the pressure front. Their
+            // envelope cannot cross a dry gap even at a narrow inlet.
+            let rough=a.yz*0.058+b.yz*0.039;
+            swell+=(surface.xy*1.24+rough*broken)*resolved;
+            breaking+=broken*life_fade;
+            continue;
+        }
         let delta=pw.xz-pulse.xy;
         let r=length(delta);
         let r_warp=r+(a.x-0.5)*0.65+(b.x-0.5)*0.28;
@@ -364,10 +380,27 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     }
 
     // Actual incident sky + sun irradiance (never artificially over-brightened).
-    let cloud_vis=cloud_light(pw);
+    // The survey stores horizons on the *bed*, which can be several metres
+    // below the water. Use a single live test from the surface for the sun,
+    // reflected highlight, suspended sediment and foam. The bottom is already lit.
+    let v_w=-rd;
+    let nl_w=saturate(dot(n,sun));
+    let nv_w=max(0.04,saturate(dot(n,v_w)));
+    let h_w=safe_direction(sun+v_w);
+    let nh_w=saturate(dot(n,h_w));
+    let calm=p.survey_grid.x>0.;
+    let specular=nl_w>0. && nh_w>.55;
+    let daylight=above && p.sun.w>0. && sun.y>0.;
+    var direct=1.;
+    if daylight && (calm || specular) {
+        direct=mesh_sun_visibility(pw,vec3(0.,1.,0.));
+        if direct>0. && !trace_shadow_voxel(pw+base_n*.22,sun,240.,true) {direct=0.;}
+    }
+    let incident=cloud_light(pw);
+    let cloud_vis=incident*select(1.,direct,calm);
     let sky_irr=select(p.sky.rgb,eval_sky_sh(vec3(0.0,1.0,0.0)),p.world_quality.z>0.5 && p.sky_sh[6].w>0.5);
     let sun_irr=p.key_rgb.rgb*(p.sun.w*max(0.0,sun.y)*cloud_vis);
-    let irrad=sky_irr*0.65+sun_irr*0.20;
+    let volume_irradiance=sky_irr*0.65+sun_irr*0.20;
 
     // Angstrom wet darkening of submerged gravel/sand bed + subtle shallow sunlight caustics.
     let wet_darken=mix(vec3(0.58,0.60,0.62),vec3(0.46,0.50,0.54),smoothstep(0.0,5.0,col_depth));
@@ -393,7 +426,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let scatter_albedo=mix(vec3(0.018,0.044,0.040),vec3(0.005,0.014,0.024),deep_t);
     let silt=mix(vec3(.016,.043,.039),vec3(.045,.044,.020),sediment);
     let lagoon=mix(silt,vec3(0.009,0.069,0.125),smoothstep(0.85,6.8,col_depth));
-    let water_scatter=mix(scatter_albedo,lagoon,medium.a)*irrad;
+    let water_scatter=mix(scatter_albedo,lagoon,medium.a)*volume_irradiance;
     let body=mix(water_scatter,floor_wet,absorption);
 
     // Bounded reverse-Z SSR blended cleanly into sky + horizon + cloud-glow fallback.
@@ -402,6 +435,8 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     if above {
         let ssr=trace_water_ssr(pw,refl,rd,size,dims);
         if ssr.weight<.99 && p.world_quality.x>.5 {
+            // A shadow over the water need not extend to the opposite ridge.
+            let irrad=volume_irradiance+p.key_rgb.rgb*(p.sun.w*max(0.,sun.y)*(incident-cloud_vis)*.20);
             let ridge=water_relief(pw,refl,dims,irrad);
             env_refl=mix(sky_refl,ridge.rgb,ridge.weight);
         }
@@ -415,14 +450,8 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         surface_rgb=mix(sky_snell,tir_under,f);
     }
 
-    let v_w=-rd;
-    let nl_w=saturate(dot(n,sun));
-    let nv_w=max(0.04,saturate(dot(n,v_w)));
-    let h_w=safe_direction(sun+v_w);
-    let nh_w=saturate(dot(n,h_w));
     var glitter=vec3(0.0);
-    if above && nl_w>0.0 && nh_w>0.55 && p.sun.w>0.0 && sun.y>0.0 {
-        let sun_vis=select(0.0,mesh_sun_visibility(pw,vec3(0.0,1.0,0.0)),trace_shadow_voxel(pw+base_n*0.22,sun,240.0,true));
+    if daylight && specular && direct>0. {
         // Footprint-broadened GGX solar specular (anti-aliased across distance).
         let r_w=sqrt(clamp(0.062*0.062+clamp(water_fp*0.024,0.0,0.28),0.004,0.45));
         let a_w=r_w*r_w;
@@ -433,7 +462,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let f_w=0.02+0.98*pow(1.0-vh_w,5.0);
         let vis_w=0.5/(nl_w*sqrt(nv_w*nv_w*(1.0-a2_w)+a2_w)+nv_w*sqrt(nl_w*nl_w*(1.0-a2_w)+a2_w));
         let spec_w=min(d_ggx_w*vis_w*f_w,2.2);
-        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_vis*nl_w*spec_w);
+        glitter=p.key_rgb.rgb*(p.sun.w*direct*incident*nl_w*spec_w);
     }
 
     // Detect nearby dry shoreline contact (bounded 4-tap neighbor check).
@@ -473,13 +502,32 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let edge_patch=edge*smoothstep(0.38,0.84,lap*0.65+a.x*0.45)*smoothstep(0.08,0.45,col_depth);
     let shore_foam=max(shallow_band*0.58,edge_patch*0.42)*breakup*smoothstep(0.26,0.74,foam_tex+lap*0.24);
     let wake_foam=crest*(0.48+0.64*foam_tex+0.22*b.x);
-    let foam_alpha=saturate(shore_foam*(0.10+0.16*sediment)+wake_foam*0.85);
+    // Bubble clusters open into transparent holes at the front. Let the
+    // normal carry weak return waves instead of whitening the entire disk.
+    let bubbles=foam_fine*.36+foam_base*.28+a.x*.22+b.x*.14;
+    let froth=breaking*(.12+.92*smoothstep(.35,.68,bubbles+.085*breaking));
+    let resting=select(1.,.15,calm);
+    let foam_alpha=saturate(resting*shore_foam*(0.10+0.16*sediment)+wake_foam*0.85+froth);
     let foam_lit=vec3(0.78,0.80,0.81)*(sky_irr*0.92+sun_irr*0.42);
 
     let bank_tint=mix(vec3(0.72,0.72,0.69),vec3(0.54,0.55,0.54),sediment);
     let bank_depth=select(1.0,0.29+0.18*a.x,p.survey_grid.x>0.);
     let bank_mud=mix(vec3(1.),vec3(.69,.64,.41),medium.a*(0.43+0.57*sediment));
-    let wet_bank_rgb=under*bank_tint*bank_depth*bank_mud+env_refl*(f*0.32)+glitter*0.35;
+    let classic_bank=under*bank_tint*bank_depth*bank_mud+env_refl*(f*0.32)+glitter*0.35;
+    let meniscus=smoothstep(.02,.85,col_depth);
+    // The terrain receiver already samples a wet sediment blend. Mesh
+    // stones on the bank have no soil layer and still need a dark wet film.
+    let thin_wet=smoothstep(.002,.18,water_depth);
+    let dark_silt=select(mix(vec3(1.),bank_tint*bank_mud,meniscus*.81),
+        mix(vec3(1.),bank_tint*bank_mud*.61,thin_wet),bed_mesh);
+    let wet_bank_rgb=select(classic_bank,under*dark_silt+meniscus*(env_refl*(f*.29)+glitter*.35),p.survey_grid.x>0. && horiz_top);
     let water_lit=mix(wet_bank_rgb,surface_rgb+glitter,shore_feather);
-    return mix(water_lit,foam_lit,foam_alpha);
+    let lit=mix(water_lit,foam_lit,foam_alpha);
+    if !horiz_top || col_depth>2.6 || p.survey_grid.x<=0. {return lit;}
+    let pore=noise2_grad(pw.xz*.57+vec2(.81,3.8)).x;
+    let sand=noise2_grad(pw.xz*.21+vec2(4.3,1.3)).x;
+    let irregular=(pore-.5)*.49+(sand-.5)*.58;
+    let coverage=smoothstep(.02,.61,col_depth+irregular)*smoothstep(.01,.26,col_depth);
+    let fade_edge=edge*(1.-smoothstep(.35,1.9,col_depth));
+    return mix(under,lit,select(coverage*(1.-fade_edge*.48),thin_wet,bed_mesh));
 }

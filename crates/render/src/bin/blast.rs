@@ -83,6 +83,8 @@ mod interaction_tests;
 mod knobs;
 #[path = "blast/light_meter.rs"]
 mod light_meter;
+#[path = "blast/water_probe.rs"]
+mod water_probe;
 #[path = "blast/world_aa.rs"]
 mod world_aa;
 #[path = "blast/world_quality.rs"]
@@ -725,6 +727,7 @@ fn main() {
     let mut clean_capture = false;
     let mut temporal_aa = false;
     let mut meter = None;
+    let mut water_study = None;
     let mut camera_zoom = 1.0;
     let mut projectile_markers = true;
     let mut window_size = [1600, 900];
@@ -949,6 +952,14 @@ fn main() {
                     Some("spatial") => false,
                     _ => panic!("--world-aa spatial|temporal"),
                 };
+            }
+            "--water-contact" => {
+                i += 1;
+                water_study = args.get(i).and_then(|s| water_probe::Settings::parse(s));
+                if water_study.is_none() {
+                    eprintln!("--water-contact expects X,Y,Z,ring or X,Y,Z,flux at the water surface (dm)");
+                    std::process::exit(2);
+                }
             }
             "--light-meter" => {
                 i += 1;
@@ -1214,6 +1225,11 @@ fn main() {
     );
     let recording = Recording::new(record_dir, record_seconds).expect("record setup");
     assert!(!clean_capture || out.is_some(), "--clean-capture requires --capture or --shots");
+    if water_study.is_some() && (!all_frames || out.is_none() || !pause_at_start
+        || meter.is_some() || world_bindings::camera_count() < 6) {
+        eprintln!("--water-contact needs --paused --capture and at least six camera samples, without --light-meter");
+        std::process::exit(2);
+    }
     if meter.is_some() && out.is_none() {
         eprintln!("--light-meter is for captures only");
         std::process::exit(2);
@@ -1701,6 +1717,13 @@ fn main() {
     }
     if profile_gpu {
         app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+    }
+    if let Some(settings) = water_study {
+        let Some(probe) = settings.contact(&sim) else {
+            eprintln!("--water-contact missed the surface of the simulation water");
+            std::process::exit(2);
+        };
+        app.insert_resource(probe);
     }
     let sim_worker_client = sim_worker::SimWorkerClient::spawn(sim, 0);
     let sim = replica_sim;
@@ -4139,6 +4162,8 @@ fn weapon_art(
 fn animate_energy(
     effects: Res<fire::Effects>,
     scene: Res<Scene>,
+    mut waves: Local<render::gas::water_waves::Player>,
+    water_study: Option<Res<water_probe::Probe>>,
     mut smoothed_fps: Local<Option<f32>>,
     mut cached_biome: Local<Option<(u64, f32)>>,
     visual: Res<moving::Visual>,
@@ -4219,6 +4244,15 @@ fn animate_energy(
     effects.battle_energy(&scene.sim, fraction, &mut gas.params);
     let visual_tick = fire::timeline::ticks(scene.sim.tick, fraction);
     gas.params.weapon.y = visual_tick / sim_core::TICKS_PER_SECOND as f32;
+    if let Some(probe) = water_study {
+        probe.publish(&scene, &mut gas, &mut waves);
+    } else if gas.params.world_quality.w > 0.5 && gas.params.ripples[0].w > 0.0 {
+        let now = gas.params.weapon.y;
+        gas.water_waves = waves.sample(scene.generation, &scene.sim.water, now, effects.shell_splashes(now));
+    } else {
+        waves.reset();
+        gas.water_waves = default();
+    }
     let emitter =
         visible_muzzle(&scene, &visual) + visible_gun_rotation(&scene, &visual) * Vec3::X * 2.0;
     gas.params.beam = emitter.extend(gas.params.beam.w);

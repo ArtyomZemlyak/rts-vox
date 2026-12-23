@@ -451,6 +451,49 @@ fn unpack_water_height(slot:u32,q:vec2<u32>)->f32 {
     return f32((word>>((idx&1u)*16u))&65535u);
 }
 
+// The last part of the detail buffer is a bounded set of active wet windows.
+// Each pair of 10 cm samples carries signed slopes, breaking foam and a bank
+// contact term. Decoding 128 as zero avoids introducing a tilt at rest.
+const WAVE_BASE:u32=311301u;
+const WAVE_SIDE:u32=160u;
+const WAVE_COUNT:u32=3u;
+const WAVE_AREA:u32=WAVE_SIDE*WAVE_SIDE;
+const WAVE_STRIDE:u32=4u+2u*WAVE_AREA;
+
+fn wave_count()->u32 {
+    if p.ripples[0].w<=0.0 || arrayLength(&ground_detail)<WAVE_BASE+1u+WAVE_COUNT*WAVE_STRIDE {return 0u;}
+    return min(ground_detail[WAVE_BASE],WAVE_COUNT);
+}
+
+fn decode_wave(word:u32)->vec4<f32> {
+    let v=vec4<f32>(unpack4xU8(word));
+    // Decode before interpolation so all four channels stay exactly zero
+    // in a separate pool, even on the last bit of an SSR lookup.
+    return vec4((v.xy-vec2(128.0))/254.0,v.zw/255.0);
+}
+fn wave_texel(start:u32,t:f32)->vec4<f32> {
+    return mix(decode_wave(ground_detail[start]),decode_wave(ground_detail[start+WAVE_AREA]),t);
+}
+
+fn wave_sample(i:u32,at:vec3<f32>,bank:bool)->vec4<f32> {
+    let h=WAVE_BASE+1u+WAVE_STRIDE*i;
+    let level=bitcast<f32>(ground_detail[h+2u]);
+    if abs(at.y-level)>select(0.7,2.4,bank) {return vec4(0.0);}
+    let origin=vec2<f32>(f32(ground_detail[h]),f32(ground_detail[h+1u]));
+    let q=at.xz-origin-vec2(0.5);
+    if any(q<vec2(0.0)) || any(q>=vec2(f32(WAVE_SIDE-1u))) {return vec4(0.0);}
+    let t=saturate((p.ripples[i].z-bitcast<f32>(ground_detail[h+3u]))*20.0);
+    let cell=vec2<u32>(q);
+    let k=h+4u+cell.x+cell.y*WAVE_SIDE;
+    let f=fract(q);
+    let a=mix(wave_texel(k,t),wave_texel(k+1u,t),f.x);
+    let b=mix(wave_texel(k+WAVE_SIDE,t),wave_texel(k+WAVE_SIDE+1u,t),f.x);
+    let sample=mix(a,b,f.y);
+    let border=min(q,vec2(f32(WAVE_SIDE-1u))-q);
+    let weight=smoothstep(0.0,9.0,min(border.x,border.y));
+    return sample*weight;
+}
+
 // Wet dark glossy shoreline band adjacent to water volumes (`ground_detail[3u] != 0u`).
 fn sample_water_wetness(pos:vec3<f32>,code:u32)->f32 {
     if arrayLength(&ground_detail)<=WATER_BASE || ground_detail[3u]==0u {
@@ -503,7 +546,14 @@ fn sample_water_wetness(pos:vec3<f32>,code:u32)->f32 {
     let rel_y=pos.y-water_y+meniscus_wave;
     let above_fade=1.0-smoothstep(0.08,wick_hi,rel_y);
     let below_fade=smoothstep(-5.5,-0.35,rel_y);
-    return above_fade*below_fade*lateral_reach*mix(0.36,1.0,deposit);
+    let base=above_fade*below_fade*lateral_reach*mix(0.36,1.0,deposit);
+    var contact=0.0;
+    let windows=wave_count();
+    for(var i=0u;i<windows;i++) {
+        let age=p.ripples[i].z;
+        contact=max(contact,wave_sample(i,pos,true).w*(1.0-smoothstep(2.4,3.2,age)));
+    }
+    return max(base,contact*above_fade*below_fade*lateral_reach);
 }
 
 struct GroundStampSample {
@@ -2042,13 +2092,14 @@ fn evaluate_terrain_pbr(
     face_n:vec3<f32>,
     px_fp:f32,
     stamps:GroundStampSample,
-    submerged:bool,
+    immersion:f32,
     wet:f32,
     derivs:WorldDerivs,
     canopy_w:f32,
 )->TerrainPbr {
     // Preserve crisp F3 voxel cells, Legacy mood, vertical architectural concrete walls,
     // non-terrain voxel materials, and safe headless fallback when terrain_pbr.vpak is absent.
+    let submerged=immersion>=1.0;
     let pbr_eligible=terrain_splat_eligible(code) && (code!=2u || face_n.y>=0.78);
     if p.terrain_pbr.x<0.5 || p.world_quality.x<0.5 || !pbr_eligible {
         return evaluate_terrain_pbr_procedural(code,pos,face_n,px_fp,stamps,submerged,wet);
@@ -2066,7 +2117,7 @@ fn evaluate_terrain_pbr(
     let macro_tint=macro_s.r-0.5;
     let macro_luma=macro_s.g-0.5;
     let macro_rough=macro_s.b-0.5;
-    let water_near=select(wet,0.85,submerged);
+    let water_near=mix(wet,0.85,immersion);
 
     var albedo:vec3<f32>;
     var n_world:vec3<f32>;
@@ -2210,12 +2261,12 @@ fn evaluate_terrain_pbr(
         f0=mix(0.040,0.068,crack);
     }
 
-    if p.survey_grid.x>0.0 && is_natural && stamps.blast_fracture<0.92 && !submerged {
+    if p.survey_grid.x>0.0 && is_natural && stamps.blast_fracture<0.92 && immersion<1.0 {
         let local=range_ground(TerrainPbr(albedo,n_world,roughness,f0,ao,crevice),
             code,pos,face_n,derivs,px_fp,height_val,wet);
         // Progressively bury the surveyed surface under the ejected soil.
         // A hard threshold here printed the outline of each pressure cell.
-        let cover=smoothstep(0.06,0.92,stamps.blast_fracture);
+        let cover=max(immersion,smoothstep(0.06,0.92,stamps.blast_fracture));
         albedo=mix(local.albedo,albedo,cover);
         n_world=safe_direction(mix(local.normal,n_world,cover));
         roughness=mix(local.roughness,roughness,cover);
@@ -2593,7 +2644,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     if away<470. {
         let join=1.-smoothstep(70.,470.,away);
         let blank=GroundStampSample(1.,0.,0.,0.,vec2(0.));
-        let near=evaluate_terrain_pbr(8u,pos,n,foot/max(.18,abs(dot(n,rd))),blank,false,0.,d,0.);
+        let near=evaluate_terrain_pbr(8u,pos,n,foot/max(.18,abs(dot(n,rd))),blank,0.,0.,d,0.);
         albedo=mix(albedo,near.albedo,join);
         lit_n=safe_direction(mix(lit_n,near.normal,join));
         ao=mix(ao,near.ao,join);
@@ -2743,8 +2794,14 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
                 shade_m=biome_material(m,pos,footprint);
             }
         }
-        let submerged=water_front(px)>d;
-        let wet=select(sample_water_wetness(pos,shade_m),0.0,submerged);
+        let interface_depth=water_front(px);
+        let submerged=interface_depth>d;
+        var immersion=select(0.,1.,submerged);
+        if submerged && p.survey_grid.x>0. && natural_ground(shade_m) {
+            let surface=p.world_from_clip*vec4(ndc,interface_depth,1.);
+            immersion=smoothstep(0.2,2.1,surface.y/surface.w-pos.y);
+        }
+        let wet=select(sample_water_wetness(pos,shade_m),0.0,immersion>=1.);
         var stamps=sample_ground_stamps(pos,normal,footprint,derivs.dpos_dx.xz,derivs.dpos_dy.xz);
         if submerged {
             stamps=GroundStampSample(1.0,0.0,0.0,0.0,vec2(0.0));
@@ -2756,7 +2813,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             stamps.albedo_mul*=1.0-0.11*scar;
             stamps.roughness_delta+=0.12*scar;
         }
-        pbr=evaluate_terrain_pbr(shade_m,pos,shade_geo,footprint,stamps,submerged,wet,derivs,canopy_w);
+        pbr=evaluate_terrain_pbr(shade_m,pos,shade_geo,footprint,stamps,immersion,wet,derivs,canopy_w);
         // A distant span retains only its body and cap. The turf immediately
         // under a shoulder stone can be absent, so use visible coverage. Three
         // or more turf neighbours distinguish tiny flecks from a long ridge.
@@ -3156,7 +3213,7 @@ fn mesh_edge_sun(origin:vec3<f32>, sun:vec3<f32>)->f32 {
     }
     if wet_pixel {
         let bed=p.world_from_clip*vec4(ndc,max(bed_depth,0.00001),1.0);
-        let water=liquid_light(input.uv,px,full_dims,world_pos,bed.xyz/bed.w,rd,sun,bg.rgb);
+        let water=liquid_light(input.uv,px,full_dims,world_pos,bed.xyz/bed.w,rd,sun,bg.rgb,bed_mesh);
         bg=vec4(physical_aerial_haze(water,world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho),1.0);
     } else if mesh {
         bg=vec4(physical_aerial_haze(bg.rgb,world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho),bg.a);

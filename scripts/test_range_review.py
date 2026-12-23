@@ -13,6 +13,50 @@ else:
 
 
 class ReviewInputs(unittest.TestCase):
+    def test_native_contacts_are_a_matched_pair(self):
+        if __package__:
+            from . import water_contact as c
+        else:
+            import water_contact as c
+        with TemporaryDirectory() as tmp, patch.object(c, "analyze") as measure:
+            root = Path(tmp)
+            (root/"index.html").write_bytes(b"native")
+            inputs = {"engine": "ae", "field": "bc"}
+            data = dict(inputs=inputs, size=list(c.SIZE), fps=c.RATE, first=c.FIRST,
+                        end=c.END, samples=c.N, threshold=12, row_split=336,
+                        page=review.fingerprint(root/"index.html"), trials={})
+            rows = {k: [{"upper_changed": int(k == "ring")}]*c.N for k in c.METHODS}
+            measure.return_value = rows
+            for name, (_,cell,pose) in c.TESTS.items():
+                movies = {}
+                x,y,z = cell
+                for mode in c.METHODS:
+                    folder = root/name/mode
+                    folder.mkdir(parents=True)
+                    (folder/"capture.log").write_text(
+                        f"WATER_CONTACT mode={mode} pos={[x+.5, y, z+.5]}\nCAPTURE complete")
+                    movie = root/name/f"{mode}.mp4"
+                    movie.write_bytes(mode.encode())
+                    movies[mode] = review.fingerprint(movie)
+                    for i in c.MARKS:
+                        (folder/f"{i:04}.preview.jpg").write_bytes(b"preview")
+                data["trials"][name] = dict(cell=cell,pose=pose,rows=rows,movies=movies)
+            path = root/"results.json"
+            path.write_text(json.dumps(data))
+            result = review.check_contact(root, inputs)
+            self.assertEqual((result["ring"],result["flux"]), (1,0))
+            self.assertEqual(measure.call_count, 2)
+            with self.assertRaises(ValueError):
+                review.check_contact(root, dict(inputs,engine="aa"))
+            measure.return_value = {"different": []}
+            with self.assertRaises(ValueError):
+                review.check_contact(root, inputs)
+            measure.return_value = rows
+            data["trials"].pop("split")
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                review.check_contact(root, inputs)
+
     def test_water_matches_page_sky_and_exact_scene(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

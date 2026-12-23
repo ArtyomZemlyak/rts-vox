@@ -168,7 +168,16 @@ pub(super) fn position(sim: &BlastRange, p: &Particle, age: f32, raw: Vec3) -> O
 }
 
 impl Effects {
-    pub(super) fn publish_surface(
+    /// Matches the leading ordnance slots in publish_surface. Keep the
+    /// physical contact height here even though analytic rings only need XZ.
+    pub(crate) fn shell_splashes(&self, now: f32) -> impl Iterator<Item=render::gas::water_waves::Impact> + '_ {
+        use render::gas::water_waves::{Impact, LIFE};
+        self.timeline.events.iter().rev()
+            .filter(move |e| e.kind == Kind::Splash && now - e.born < LIFE)
+            .map(|e| Impact { at: e.at.to_array(), born: e.born, seed: e.seed })
+    }
+
+    pub(crate) fn publish_surface(
         &self,
         sim: &BlastRange,
         params: &mut render::gas::GasParams,
@@ -182,7 +191,7 @@ impl Effects {
         for e in self.timeline.events.iter().rev() {
             let age = (now - e.born).max(0.0);
             match e.kind {
-                Kind::Splash if age < 3.2 && rings < 6 => {
+                Kind::Splash if age < render::gas::water_waves::LIFE && rings < 6 => {
                     params.ripples[rings] = Vec4::new(e.at.x, e.at.z, age, e.radius);
                     rings += 1;
                 }
@@ -263,7 +272,7 @@ impl Effects {
         // does not trigger a second column or a dry blast.
         self.water_entry(sim, from, to, now) || submerged_contact(sim, from, to)
     }
-    pub(super) fn water_entry(&mut self, sim: &BlastRange, from: Vec3, to: Vec3, now: f32) -> bool {
+    pub(crate) fn water_entry(&mut self, sim: &BlastRange, from: Vec3, to: Vec3, now: f32) -> bool {
         if sim.water.is_empty() {
             return false;
         }
@@ -490,6 +499,13 @@ mod tests {
         }
         let mut params = render::gas::GasParams::default();
         fx.publish_surface(&sim, &mut params, 0.3);
+        let hits: Vec<_> = fx.shell_splashes(0.3).collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].at, [120.5,121.0,120.5]);
+        assert_eq!(params.ripples[0].x, hits[0].at[0]);
+        assert_eq!(params.ripples[0].y, hits[0].at[2]);
+        let mut player = render::gas::water_waves::Player::default();
+        let _ = player.sample(0, &sim.water, 0.3, hits.into_iter());
         assert!(params.ripples.iter().all(|r| r.w > 0.0));
         assert!(
             params.ripples.iter().any(|r| (r.w - 0.64).abs() < 1e-5),
