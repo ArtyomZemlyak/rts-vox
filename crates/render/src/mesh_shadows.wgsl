@@ -58,8 +58,10 @@ fn mesh_cascade_shadow(
     let light=&mesh_lights.directional_lights[light_id];
     let cascade=&(*light).cascades[cascade_id];
     let ign=fract(52.9829189*fract(dot(px,vec2(0.06711056,0.00583715))));
-    let cascade_scale=mix(1.75,1.15,clamp(f32(cascade_id)*0.45,0.0,1.0));
-    let raw_spread=mix(1.0,cascade_scale,clamp(1.0-crevice_occ,0.0,1.0));
+    // Keep PCF compact at contact, open the existing kernel on exposed receivers.
+    let cascade_scale=mix(1.75,1.32,clamp(f32(cascade_id)*0.45,0.0,1.0));
+    let openness=clamp(1.0-crevice_occ,0.0,1.0);
+    let raw_spread=mix(1.0,cascade_scale,openness*openness);
     let spread=clamp(mix(1.0,raw_spread,0.78+0.22*ign),1.0,1.75);
     let angle=ign*6.2831853;
     let jitter=vec2(cos(angle),sin(angle))*(0.35*(spread-1.0));

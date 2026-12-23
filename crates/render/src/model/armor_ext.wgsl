@@ -78,8 +78,8 @@ fn apply_mud_albedo(rgb: vec3<f32>, mud: LowerHullMud, iff_guard: f32) -> vec3<f
 }
 
 fn apply_mud_roughness(rough: f32, mud: LowerHullMud) -> f32 {
-    let mud_rough = mix(0.79, 0.92, mud.wet_low * 0.35 + mud.noise * 0.65);
-    return mix(rough, max(rough, mud_rough), mud.amount * 0.86);
+    let mud_rough = mix(0.87, 0.96, mud.noise) - 0.10 * mud.wet_low;
+    return mix(rough, max(rough, mud_rough), mud.amount);
 }
 
 fn apply_mud_metallic(metallic: f32, mud: LowerHullMud) -> f32 {
@@ -241,6 +241,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     var p = pbr_input_from_standard_material(in, front);
     let emissive_peak = max(p.material.emissive.r, max(p.material.emissive.g, p.material.emissive.b));
     let coat = 1.0 - smoothstep(0.05, 0.35, emissive_peak);
+    var hull_fill = 0.0;
 
     if params.y >= 1.5 {
         let ndotv = saturate(abs(dot(p.N, p.V)));
@@ -424,13 +425,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let iff_mud_guard = select(1.0, 0.82, is_livery);
         let rubber_or_dark_outer = max(
             select(0.0, 1.0, is_rubber),
-            smoothstep(4.5, 8.5, abs(lp.z)) * smoothstep(0.30, 0.12, pre_mud_luma),
+            smoothstep(4.5, 8.5, abs(lp.z)) * (1.0 - smoothstep(0.12, 0.30, pre_mud_luma)),
         );
         let track_gate = select(0.0, 1.0, kin_active) * coat * (1.0 - burned) * glass_guard_v1;
         let track = compute_track_scroll(
             lp, hull_base_y, track_scroll, px_world, rubber_or_dark_outer, track_gate,
         );
         rgb = apply_mud_albedo(rgb, mud, iff_mud_guard) * track.albedo_mul;
+        hull_fill = (1.0 - smoothstep(2.0, 13.0, lp.y - hull_base_y))
+            * coat * (1.0 - burned) * glass_guard_v1 * iff_mud_guard;
         rgb = rgb * mix(1.0, 0.50, burned * 0.85 * coat);
         p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
@@ -478,7 +481,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 0.16,
                 0.98,
             );
-            let r_weathered = clamp(apply_mud_roughness(r_base, mud) + track.rough_add, 0.16, 0.98);
+            let brushed = (layer == 1 || layer == 2) && !is_livery;
+            let finish_r = select(r_base, clamp(r_base, 0.30, 0.58), brushed);
+            let dry_r = mix(r_base, select(finish_r, max(0.72, r_base), is_rubber), coat);
+            let r_weathered = clamp(apply_mud_roughness(dry_r, mud) + track.rough_add, 0.16, 0.98);
             let dist_floor = mix(0.16, 0.34, smoothstep(0.8, 3.5, px_world));
             r_new = max(sqrt(clamp(r_weathered * r_weathered + spec_aa_var, 0.0, 1.0)), dist_floor);
             if is_rubber {
@@ -572,13 +578,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 lp, ln, grime_tri, hull_base_y2, edge_wear2, burned, coat * params.x, glass_guard,
             );
             let dark_outer2 = smoothstep(4.5, 8.5, abs(lp.z))
-                * smoothstep(0.32, 0.12, pre_mud_luma2)
+                * (1.0 - smoothstep(0.12, 0.32, pre_mud_luma2))
                 * smoothstep(0.42, 0.72, rough);
             let track_gate2 = select(0.0, 1.0, kin_active2) * macro_mask;
             let track2 = compute_track_scroll(
                 lp, hull_base_y2, track_scroll2, px_world2, dark_outer2, track_gate2,
             );
             rgb = apply_mud_albedo(rgb, mud2, iff_guard) * track2.albedo_mul;
+            hull_fill = (1.0 - smoothstep(2.0, 13.0, lp.y - hull_base_y2)) * macro_mask * iff_guard;
             p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
             if abs(track2.local_slope_x) > 0.001 {
@@ -611,7 +618,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let rough_delta = clamp(rough_jitter, -0.05, 0.05) * macro_mask;
             let floor_macro = select(0.12, 0.78, rough >= 0.78);
             let r_macro = clamp(rough + rough_delta, floor_macro, 0.98);
-            r_cur = clamp(apply_mud_roughness(r_macro, mud2) + track2.rough_add, floor_macro, 0.98);
+            let track_r = mix(r_macro, max(0.72, r_macro), dark_outer2 * macro_mask);
+            r_cur = clamp(apply_mud_roughness(track_r, mud2) + track2.rough_add, floor_macro, 0.98);
         }
         // Geometric Specular AA & distance roughness floor keep metallic VXM2 hulls shimmer-free.
         let dist_floor2 = mix(0.12, 0.30, smoothstep(0.8, 3.5, px_world2)) * glass_guard;
@@ -656,6 +664,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     }
 
     var out: FragmentOutput;
-    out.color = main_pass_post_lighting_processing(p, apply_pbr_lighting(p));
+    let lit = apply_pbr_lighting(p);
+    // Two hemispheres in exposed linear space, before fog and tone mapping.
+    // Gate on received light and preserve contact occlusion and paint chroma.
+    let sky_weight = saturate(0.5 + 0.5 * p.N.y);
+    let fill = mix(vec3<f32>(0.118, 0.089, 0.061), vec3<f32>(0.054, 0.076, 0.106), sky_weight);
+    let shade = 1.0 - smoothstep(0.025, 0.19, dot(lit.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let reflected = p.material.base_color.rgb * p.diffuse_occlusion * fill * (hull_fill * shade);
+    out.color = main_pass_post_lighting_processing(p, vec4<f32>(lit.rgb + reflected, lit.a));
     return out;
 }

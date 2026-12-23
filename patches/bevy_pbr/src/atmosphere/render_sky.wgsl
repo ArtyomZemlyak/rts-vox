@@ -50,11 +50,12 @@ fn cloud_rot(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(p.x * 0.80 - p.y * 0.60, p.x * 0.60 + p.y * 0.80);
 }
 
-fn cloud_fbm4(p_in: vec2<f32>) -> f32 {
+// Return the broad weather cell alongside its detail, using the same four samples.
+fn cloud_fbm4(p_in: vec2<f32>) -> vec2<f32> {
     var p = p_in;
-    var sum = 0.0;
     var amp = 0.52;
-    sum += amp * cloud_noise(p);
+    let group = cloud_noise(p);
+    var sum = amp * group;
     p = cloud_rot(p * 2.06) + vec2<f32>(13.7, 7.3);
     amp *= 0.50;
     sum += amp * cloud_noise(p);
@@ -64,7 +65,7 @@ fn cloud_fbm4(p_in: vec2<f32>) -> f32 {
     p = cloud_rot(p * 2.04) + vec2<f32>(21.1, 3.8);
     amp *= 0.50;
     sum += amp * cloud_noise(p);
-    return sum * (1.0 / 0.975);
+    return vec2<f32>(sum * (1.0 / 0.975), group);
 }
 
 fn cloud_fbm3(p_in: vec2<f32>) -> f32 {
@@ -137,7 +138,7 @@ fn shade_sky_clouds(
     let cirrus_streak = cloud_fbm3(vec2<f32>(c_uv.x * 0.65 + 4.1, c_uv.y * 2.15 - 3.7));
     let cirrus_raw = smoothstep(0.51, 0.84, cirrus_macro) * smoothstep(0.32, 0.78, cirrus_streak);
     let cirrus_horiz = smoothstep(0.015, 0.14, ray_dir_ws.y);
-    let cirrus_alpha = clamp(cirrus_raw * cirrus_horiz * mix(0.48, 0.24, overcast_t), 0.0, 0.54);
+    let cirrus_alpha = clamp(cirrus_raw * cirrus_horiz * mix(0.32, 0.21, overcast_t), 0.0, 0.54);
 
     let r_cirrus = min(atmosphere.inner_radius + 7500.0, atmosphere.outer_radius - 100.0);
     let sun_t2 = sample_transmittance_lut(r_cirrus, max(sun_elev, 0.015));
@@ -154,11 +155,14 @@ fn shade_sky_clouds(
     let t1 = cloud_shell_dist(r, ray_dir_ws.y, 2200.0);
     let p1_m = world_pos.xz + ray_dir_ws.xz * t1;
     let p1_uv = p1_m * 0.000285 + vec2<f32>(3.4, -5.1);
-    let cum_base = cloud_fbm4(p1_uv);
+    let field = cloud_fbm4(p1_uv);
+    let cum_base = field.x;
+    let group_cover = smoothstep(0.26, 0.62, field.y);
     let cum_billow = 1.0 - abs(cloud_noise(p1_uv * 2.85 + vec2<f32>(17.3, 9.1)) * 2.0 - 1.0);
     let cum_cov = mix(mix(0.46, 0.48, dusk_t), 0.34, overcast_t);
-    let cum_eroded = cum_base - cum_cov - (1.0 - cum_billow) * 0.13;
-    let cum_density = smoothstep(0.0, 0.27, cum_eroded);
+    let erosion = (1.0 - cum_billow) * mix(0.14, 0.055, group_cover);
+    let cum_eroded = cum_base - cum_cov - erosion - (1.0 - group_cover) * (0.12 - 0.09 * overcast_t);
+    let cum_density = smoothstep(0.0, 0.21, cum_eroded);
     let cum_horiz = smoothstep(0.015, 0.11, ray_dir_ws.y);
     let cum_alpha = clamp(cum_density * (0.80 + 0.20 * cum_billow) * cum_horiz * mix(0.92, 0.96, overcast_t), 0.0, 0.95);
 
@@ -173,7 +177,10 @@ fn shade_sky_clouds(
         let sun_step = select(sun_proj, sun_proj * (2.6 / max(proj_len, 1e-4)), proj_len > 2.6);
         let sh_base = cloud_fbm3(p1_uv + sun_step * 0.17);
         let sh_density = max(sh_base - cum_cov, 0.0);
-        let optical_depth = sh_density * 3.9 + cum_density * 1.45;
+        // Flatten the dense base. Keep the smaller lobes in the sunward cap.
+        let underside = smoothstep(0.32, 0.86, cum_density) * group_cover;
+        let thickness = cum_density * (1.22 + 0.58 * cum_billow) + underside * 0.42;
+        let optical_depth = sh_density * 4.4 + thickness;
         let beer = exp(-optical_depth * 1.15);
         let beer_ms = exp(-optical_depth * 0.32) * 0.54;
         let powder = 1.0 - 0.52 * exp(-cum_density * 4.5);
@@ -183,8 +190,9 @@ fn shade_sky_clouds(
         let hg_back = cloud_hg(cos_theta, -0.22);
         let phase = mix(hg_back, hg_fwd, 0.62);
         let hg_gain = clamp(0.46 + phase * 2.55, 0.38, 3.6);
-        let rim_mask = (1.0 - cum_density * 0.65) * smoothstep(0.03, 0.28, cum_density);
-        let silver_rim = clamp(hg_fwd * 1.85, 0.0, 2.2) * rim_mask * (1.0 - overcast_t * 0.65);
+        let sunward = smoothstep(-0.09, 0.13, cum_base - sh_base);
+        let rim_mask = smoothstep(0.015, 0.24, cum_density) * (1.0 - smoothstep(0.32, 0.82, cum_density));
+        let silver_rim = clamp(0.12 + hg_fwd * 2.15, 0.0, 2.2) * rim_mask * sunward * (1.0 - overcast_t * 0.76);
 
         let r_cumulus = min(atmosphere.inner_radius + 2200.0, atmosphere.outer_radius - 100.0);
         let sun_t1 = sample_transmittance_lut(r_cumulus, max(sun_elev, 0.02));
@@ -194,8 +202,8 @@ fn shade_sky_clouds(
         let cum_direct = sun_lum1 * top_tint * (direct_att * hg_gain * 0.82 + silver_rim * 0.55);
 
         let cool_base = mix(vec3<f32>(0.80, 0.88, 1.04), vec3<f32>(0.76, 0.78, 0.98), dusk_t);
-        let amb_depth = mix(0.42, 0.92, 1.0 - cum_density * 0.55);
-        let ground_bounce = sun_lum1 * atmosphere.ground_albedo * max(sun_elev, 0.06) * 0.42;
+        let amb_depth = mix(0.92, 0.49, underside);
+        let ground_bounce = sun_lum1 * atmosphere.ground_albedo * max(sun_elev, 0.06) * (0.42 - 0.16 * underside);
         let cum_amb = mix(sky_zenith * 0.72, sky_base * 0.78, 0.42) * cool_base * amb_depth + ground_bounce;
 
         let aero_t1 = exp(-t1 * mix(0.000024, 0.000038, dusk_t));

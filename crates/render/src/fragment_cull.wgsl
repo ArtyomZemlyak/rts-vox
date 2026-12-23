@@ -82,7 +82,8 @@ fn cull_fragments(
 
     var pos = slot.pos_scale.xyz;
     let active_idx = slot.packed_meta.z;
-    if active_idx != 0xffffffffu && active_idx < arrayLength(&active_motion) {
+    let moving = active_idx != 0xffffffffu && active_idx < arrayLength(&active_motion);
+    if moving {
         let motion = active_motion[active_idx];
         pos = pos - motion.delta_pos.xyz * (1.0 - cull.params.x);
     }
@@ -115,13 +116,19 @@ fn cull_fragments(
     }
 
     // Views 1..=num_cascades: Directional shadow cascades.
+    // The main draw above keeps every visible chip. Moving fragments (including
+    // the landing interpolation tick) must cover more of a shadow texel.
+    let chip_radius = cull.params.w;
+    if radius < chip_radius * select(1.0, 1.45, moving) { return; }
+    let far_radius = cull.params.z * select(1.0, 1.20, moving);
+    let min_texels = select(1.25, 1.85, moving && radius < far_radius);
     let n_cascades = min(cull.counts.y, 4u);
     for (var c = 0u; c < n_cascades; c = c + 1u) {
-        if c >= 2u && radius < cull.params.z {
+        if c >= 2u && radius < far_radius {
             continue;
         }
         let c_scale = cull.cascade_scales[c];
-        if diameter < c_scale.w * 1.25 {
+        if diameter < c_scale.w * min_texels {
             continue;
         }
         let c_clip = cull.cascade_clip_from_world[c] * vec4<f32>(pos, 1.0);

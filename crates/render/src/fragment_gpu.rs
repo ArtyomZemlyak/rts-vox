@@ -1945,7 +1945,11 @@ fn prepare_fragments(
     let sun_dir = sun_vec.truncate().normalize_or_zero();
     let sky_vec = gas_params.map_or(Vec4::new(0.075, 0.105, 0.145, 0.00065), |p| p.sky);
     let section_vec = gas_params.map_or(Vec4::ZERO, |p| p.section);
-    let min_far_cascade_radius = 0.30 * (1000.0 / f32::from(voxel::unit::WORLD_MM));
+    let units_per_metre = 1000.0 / f32::from(voxel::unit::WORLD_MM);
+    let min_far_cascade_radius = 0.30 * units_per_metre;
+    // A single 100 mm cube has an 87 mm bounding radius. Ignore its
+    // detached shadow even on paused frames without interpolation data.
+    let chip_radius = 0.095 * units_per_metre;
 
     for (view_entity, view, maybe_view_lights) in &views {
         let world_from_clip = view.world_from_view.to_matrix() * view.clip_from_view.inverse();
@@ -2049,7 +2053,7 @@ fn prepare_fragments(
                 input.alpha,
                 proj_px_scale,
                 min_far_cascade_radius,
-                0.0,
+                chip_radius,
             ),
             section: section_vec,
             counts: UVec4::new(

@@ -195,11 +195,34 @@ fn value_noise_2d(x: f32, z: f32, salt: u32) -> f32 {
     ab + (cd - ab) * uz
 }
 
-/// 2-octave deterministic value noise in `[0.0, 1.0]` for organic meadow clumping.
-fn clump_noise(x: f32, z: f32) -> f32 {
-    let coarse = value_noise_2d(x * (1.0 / 95.0), z * (1.0 / 95.0), 0x1357_9bdf);
-    let fine = value_noise_2d(x * (1.0 / 28.0) + 7.3, z * (1.0 / 28.0) - 4.1, 0x2468_ace0);
-    (0.64 * coarse + 0.36 * fine).clamp(0.0, 1.0)
+/// Shared by the 0.8 m tuft grid and the 1.6 m prop grid. No dependence on
+/// tile origin, streaming order, or which neighbouring props are resident.
+pub(super) struct Habitat {
+    pub cover: f32,
+    pub edge: f32,
+    pub clump: f32,
+    verge: f32,
+}
+
+pub(super) fn habitat(x: i32, z: i32) -> Habitat {
+    let (x, z) = (x as f32, z as f32);
+    // 38 m moisture basins, 9.5 m hummocks and 2.8 m verge clusters.
+    let moisture = value_noise_2d(
+        (0.8 * x + 0.6 * z) / 380.0,
+        (0.8 * z - 0.6 * x) / 380.0,
+        0xa531_8bc9,
+    );
+    let clump = value_noise_2d(x / 95.0, z / 95.0, 0x1357_9bdf);
+    let verge = value_noise_2d(x / 28.0 + 7.3, z / 28.0 - 4.1, 0x2468_ace0);
+    let meadow = ((moisture - 0.32) * 3.6).clamp(0.0, 1.0);
+    let edge = 4.0 * meadow * (1.0 - meadow);
+    let patch = ((clump * 0.70 + verge * 0.30 - 0.26) * 2.4).clamp(0.0, 1.0);
+    Habitat {
+        cover: meadow * patch,
+        edge,
+        clump,
+        verge,
+    }
 }
 
 /// True for hard non-grass architectural/road/rock materials that induce wild border weeds.
@@ -372,6 +395,9 @@ fn border_proximity(sim: &BlastRange, x: i32, y: i32, z: i32) -> f32 {
         let wall_mat = sim_core::blast::material(&sim.world, [px, y + 1, pz]);
         if is_border_material(wall_mat) {
             return 1.0;
+        }
+        if is_grass_substrate(wall_mat) {
+            return 0.55; // Rising turf within 0.7 m marks an embankment foot.
         }
         let flush_mat = sim_core::blast::material(&sim.world, [px, y - 1, pz]);
         if is_border_material(flush_mat) {
@@ -729,25 +755,17 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
                 continue;
             };
 
-            let clump = clump_noise(wx as f32, wz as f32);
+            let site = habitat(wx, wz);
             let border = border_proximity(sim, wx, sample.y, wz);
             let spawn_roll = hash_u01(mix32(seed ^ 0x7777_3333));
-
-            let should_spawn = if border > 0.0 {
-                // Always hug concrete/stone/road/wall borders with wild verge weeds!
-                true
-            } else if sample.mat == MAT_GRASS {
-                // Organic clumped meadow patches + sparser short patches (never a uniform carpet).
-                clump > 0.24 || spawn_roll < 0.34
-            } else {
-                // Natural undisturbed loam/earth: sparser dry steppe grass & weeds.
-                clump > 0.44 && spawn_roll < 0.56
-            };
-
-            if !should_spawn {
+            let shelter = if sample.under_canopy { 0.65 } else { 0.0 };
+            let verge = border.max(shelter) * (0.38 + 0.62 * site.verge);
+            let fertility = if sample.mat == MAT_GRASS { 1.0 } else { 0.46 };
+            if spawn_roll >= (site.cover * fertility).max(verge) {
                 continue;
             }
 
+            let clump = (0.68 * site.cover + 0.32 * site.clump).max(verge);
             let trimmed = in_cleared_range_apron(layout, wx, wz);
             let style = choose_tuft_style(sample, clump, border, trimmed, seed);
             let sub_x = (wx - origin_x) as f32 + 0.5 + (hash_u01(mix32(seed ^ 0x101)) - 0.5) * 0.6;
@@ -762,11 +780,11 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
                 }
             }
 
-            // Border density boost: plant a companion wild verge weed clump right next to
-            // concrete/stone/road/wall/rock borders to erase sterile rectangular edges.
-            if border > 0.0 && out.triangle_count() + 15 <= MAX_TRIS_PER_TILE {
+            // Spend companion blades only on sheltered verges and dense patch cores.
+            let companion = (0.80 * verge).max((clump - 0.72).max(0.0) * 0.65);
+            if companion > 0.0 && out.triangle_count() + 15 <= MAX_TRIS_PER_TILE {
                 let seed2 = mix32(seed ^ 0xb5ad_4ec1);
-                if hash_u01(seed2) < 0.62 {
+                if hash_u01(seed2) < companion {
                     let dx = if (seed2 & 1) == 0 { 3 } else { -3 };
                     let dz = if (seed2 & 2) == 0 { 3 } else { -3 };
                     let wx2 = wx + dx;
@@ -785,7 +803,7 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
                             emit_tuft(&mut out, sub_x2, sample2.y as f32, sub_z2, style2, seed2);
                             if out.triangle_count() > before2 {
                                 out.tuft_count += 1;
-                                out.border_tuft_count += 1;
+                                out.border_tuft_count += usize::from(border2 > 0.0);
                             }
                         }
                     }
@@ -1169,6 +1187,27 @@ mod tests {
     }
 
     #[test]
+    fn grass_habitat_has_open_clearings_and_correlated_dense_patches() {
+        let mut bare = 0;
+        let mut dense = 0;
+        let mut near_delta = 0.0;
+        let mut far_delta = 0.0;
+        for z in 0..128 {
+            for x in 0..128 {
+                let (x, z) = (x * 32, z * 32);
+                let h = habitat(x, z);
+                assert!((0.0..=1.0).contains(&h.cover));
+                bare += usize::from(h.cover == 0.0);
+                dense += usize::from(h.cover > 0.75);
+                near_delta += (h.cover - habitat(x + GRID_STEP, z).cover).abs();
+                far_delta += (h.cover - habitat(x + 380, z).cover).abs();
+            }
+        }
+        assert!(bare > 1600 && dense > 600, "bare={bare} dense={dense}");
+        assert!(near_delta * 3.0 < far_delta);
+    }
+
+    #[test]
     fn grass_tile_geometry_valid_on_natural_meadow_and_empty_on_concrete_road_water_cliff() {
         // 1. Natural meadow grass tile (`mat == 7`): non-zero tufts, valid finite unit normals,
         //    valid indices, bounded triangle count, and 100% deterministic output.
@@ -1341,6 +1380,11 @@ mod tests {
         }
         app.update();
         let tris_after = app.world().resource::<GrassField>().total_triangles();
+        assert_eq!(
+            app.world().resource::<Assets<Mesh>>().len(),
+            app.world().resource::<GrassField>().tile_count(),
+            "rebuilding a dirty tile must release its previous mesh"
+        );
         assert!(
             tris_after < tris_before,
             "ECS sync_grass must rebuild dirty tile and reduce triangles after crater ({tris_after} < {tris_before})"
@@ -1420,6 +1464,8 @@ mod tests {
             .iter(app.world())
             .collect();
         assert!(!new_entities.is_empty());
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), new_entities.len());
+        assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 1);
         assert!(
             old_entities.is_disjoint(&new_entities),
             "generation reset must despawn old tile entities and spawn fresh ones"

@@ -477,12 +477,13 @@ fn sample_water_wetness(pos:vec3<f32>,code:u32)->f32 {
     let water_y=(h00*w00+h10*w10+h01*w01+h11*w11)/w_sum;
     let lateral_reach=smoothstep(0.02,0.42,w_sum);
     let porous=(code==1u || code==5u || code==7u || code==8u);
-    let wick_hi=select(2.65,4.35,porous);
+    let deposit=bank_deposit(pos.xz);
+    let wick_hi=select(2.65,4.35,porous)*mix(0.42,1.18,deposit);
     let meniscus_wave=(noise2_grad(pos.xz*0.42).x-0.5)*0.42;
     let rel_y=pos.y-water_y+meniscus_wave;
     let above_fade=1.0-smoothstep(0.08,wick_hi,rel_y);
     let below_fade=smoothstep(-5.5,-0.35,rel_y);
-    return clamp(above_fade*below_fade*lateral_reach,0.0,1.0);
+    return above_fade*below_fade*lateral_reach*mix(0.36,1.0,deposit);
 }
 
 struct GroundStampSample {
@@ -638,7 +639,7 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32,dpos_dx_xz:vec2
             let rim=smoothstep(secondary*0.38,secondary*0.98,r)*(1.0-smoothstep(secondary*1.05,max(secondary*1.12,outer_mod),r));
             let w=strength*max(h_gate*n_gate*rim,pit*(0.62+0.38*ash_grit));
             let is_energy=sdir.y>0.5;
-            let soot_cap=select(0.74,0.30,is_energy);
+            let soot_cap=select(0.74,0.34,is_energy)+rim*(0.08+0.10*ray_n);
             darkening=max(darkening,w*soot_cap*(0.68+0.32*ash_grit));
             out.blast_fracture=max(out.blast_fracture,max(pit,w));
             out.scorch_matte=max(out.scorch_matte,w*select(1.0,0.65,is_energy));
@@ -646,7 +647,7 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32,dpos_dx_xz:vec2
             out.roughness_delta+=0.16*w;
         }
     }
-    out.albedo_mul=1.0-clamp(darkening,0.0,0.76);
+    out.albedo_mul=1.0-clamp(darkening,0.0,0.82);
     out.normal_xz=clamp(out.normal_xz,vec2(-0.48),vec2(0.48));
     return out;
 }
@@ -657,6 +658,7 @@ struct TerrainPbr {
     roughness:f32,
     f0:f32,
     ao:f32,
+    crevice:f32,
 };
 
 struct WorldDerivs {
@@ -886,8 +888,10 @@ fn sample_planar_ground(
     px_fp:f32,
 )->PbrLayerSample {
     let uv_base=vec2(pos.x,-pos.z);
-    let ddx_base=vec2(derivs.dpos_dx.x,-derivs.dpos_dx.z);
-    let ddy_base=vec2(derivs.dpos_dy.x,-derivs.dpos_dy.z);
+    // Broaden only natural detail mips. Keep the macro tint and stamps sharp.
+    let detail_filter=select(1.0,1.0+0.72*smoothstep(0.48,2.4,px_fp),natural_ground(code));
+    let ddx_base=vec2(derivs.dpos_dx.x,-derivs.dpos_dx.z)*detail_filter;
+    let ddy_base=vec2(derivs.dpos_dy.x,-derivs.dpos_dy.z)*detail_filter;
     let center_layer=voxel_to_terrain_layer(code,macro_g,canopy_w,water_near);
 
     var s:PbrLayerSample;
@@ -1105,7 +1109,7 @@ fn sample_triplanar_cliff(
     }
     let n_world=safe_direction(normal+n_perturb*0.82);
     return TriplanarCliff(
-        TerrainPbr(albedo,n_world,clamp(roughness,0.14,0.96),0.044,clamp(ao,0.48,1.0)),
+        TerrainPbr(albedo,n_world,clamp(roughness,0.14,0.96),0.044,clamp(ao,0.48,1.0),0.0),
         height,
         wet_bias,
     );
@@ -1333,7 +1337,7 @@ fn slag_crevice_mask(pos:vec3<f32>,height_val:f32)->f32 {
     let r0=max(1.0-abs(n0*2.0-1.0),0.0);
     let r1=max(1.0-abs(n1*2.0-1.0),0.0);
     let ridge=clamp(r0*r0*0.64+r1*r1*0.46,0.0,1.0);
-    return smoothstep(0.46,0.86,(1.0-height_val)*0.52+ridge*0.58);
+    return smoothstep(0.52,0.89,(1.0-height_val)*0.52+ridge*0.58);
 }
 
 // Physically bounded cooling slag incandescence (deep crimson -> molten amber -> warm gold)
@@ -1384,6 +1388,7 @@ fn evaluate_terrain_pbr_procedural(
     }
 
     var grad_uv=vec2(0.0);
+    var crevice=0.0;
     var micro_ao=1.0;
     var roughness=0.76;
     var f0=0.04;
@@ -1518,7 +1523,7 @@ fn evaluate_terrain_pbr_procedural(
             grad_uv+=wd.yz*vec2(0.18,0.85)*(0.32*w_wd);
         }
     } else if code==13u || code==14u || code==16u {
-        let crevice=slag_crevice_mask(pos,0.45);
+        crevice=slag_crevice_mask(pos,0.45);
         let crack=pow(crevice,2.2);
         let crust=clamp(albedo*vec3(0.16,0.15,0.14),vec3(0.02),vec3(0.14));
         let vitrified=clamp(slag_cooling_glow(code,crevice)*0.32,vec3(0.0),vec3(0.75));
@@ -1560,7 +1565,7 @@ fn evaluate_terrain_pbr_procedural(
         n_world=safe_direction(mix(n_world,face_n,wet*0.55));
     }
 
-    return TerrainPbr(albedo,n_world,roughness,f0,clamp(micro_ao,0.52,1.0));
+    return TerrainPbr(albedo,n_world,roughness,f0,clamp(micro_ao,0.52,1.0),crevice);
 }
 
 // Scanned CC0 12-layer PBR evaluation with 1-layer fast path, Frostbite height-splat
@@ -1604,9 +1609,11 @@ fn evaluate_terrain_pbr(
     var ao:f32;
     var wet_bias=0.5;
     var height_val=0.5;
+    var crevice=0.0;
     var f0=0.042;
 
     let is_natural=natural_ground(code);
+    let n_gain=mix(0.95,select(0.55,0.26,is_natural),smoothstep(0.35,2.2,px_fp));
     if (is_natural && face_n.y>=0.88) || (!is_natural && abs(face_n.y)>=0.78) {
         // Pure planar ground fast path (flat plains, valley floors, architectural roofs).
         let samp=evaluate_planar_pbr_sample(
@@ -1619,7 +1626,6 @@ fn evaluate_terrain_pbr(
         height_val=samp.height;
         // Right-handed OpenGL NormalGL basis on horizontal ground: T=(1,0,0), B=(0,0,-1).
         // Gently attenuate high-frequency micro-normal gain with pixel footprint to prevent shimmer.
-        let n_gain=mix(0.95,0.55,smoothstep(0.35,2.2,px_fp));
         let n_xz=vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*n_gain;
         n_world=safe_direction(face_n+n_xz-vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y));
     } else if (is_natural && face_n.y<=0.42) || !is_natural {
@@ -1649,7 +1655,6 @@ fn evaluate_terrain_pbr(
         let samp=evaluate_planar_pbr_sample(
             code,pos,face_n,px_fp,stamps,wet,derivs,macro_s.g,canopy_w,water_near,
         );
-        let n_gain=mix(0.95,0.55,smoothstep(0.35,2.2,px_fp));
         let top_n=safe_direction(
             face_n+vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*n_gain
             -vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y),
@@ -1726,7 +1731,7 @@ fn evaluate_terrain_pbr(
     // Dark carbonized/vitrified slag crust (diffuse albedo strictly <= 0.75);
     // hot incandescence lives in narrow fracture crevices via additive emissive.
     if code==13u || code==14u || code==16u {
-        let crevice=slag_crevice_mask(pos,height_val);
+        crevice=slag_crevice_mask(pos,height_val);
         let crack=pow(crevice,2.2);
         let crust=clamp(albedo*vec3(0.24,0.22,0.21),vec3(0.02),vec3(0.16));
         let vitrified=clamp(slag_cooling_glow(code,crevice)*0.34,vec3(0.0),vec3(0.75));
@@ -1746,8 +1751,9 @@ fn evaluate_terrain_pbr(
     // Shoreline Angstrom wet darkening + specular water-film gloss modulated by cavity wetness bias.
     if wet>0.001 {
         let w_eff=clamp(wet*(0.78+0.32*wet_bias),0.0,1.0);
-        albedo*=mix(1.0,0.44,w_eff);
-        roughness=mix(roughness,0.095,w_eff*0.88);
+        let fines=w_eff*(1.0-w_eff)*smoothstep(0.60,0.94,face_n.y)*(1.0-height_val);
+        albedo*=mix(1.0,0.54,w_eff)*(vec3(1.0)+vec3(0.48,0.26,0.07)*fines);
+        roughness=mix(roughness,0.13,w_eff*0.84);
         f0=mix(f0,0.046,w_eff);
         let cliff_keep=select(0.28,0.52,face_n.y>0.85);
         n_world=safe_direction(mix(n_world,face_n,w_eff*cliff_keep));
@@ -1764,7 +1770,7 @@ fn evaluate_terrain_pbr(
         }
     }
 
-    return TerrainPbr(albedo,n_world,roughness,f0,clamp(ao,0.48,1.0));
+    return TerrainPbr(albedo,n_world,roughness,f0,clamp(ao,0.48,1.0),crevice);
 }
 
 // Toksvig-broadened GGX solar micro-specular + Schlick grazing Fresnel sky reflection,
@@ -2015,7 +2021,7 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
     var shade_m=m;
     var pbr:TerrainPbr;
     if section_face {
-        pbr=TerrainPbr(surface_colour(m,pos,normal,footprint),normal,0.78,0.04,1.0);
+        pbr=TerrainPbr(surface_colour(m,pos,normal,footprint),normal,0.78,0.04,1.0,0.0);
     } else {
         if metric_mode==0u && normal.y>0.5 {
             if p.terrain_pbr.x<0.5 || p.world_quality.x<0.5 {
@@ -2035,6 +2041,23 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
             stamps.roughness_delta+=0.12*scar;
         }
         pbr=evaluate_terrain_pbr(shade_m,pos,normal,footprint,stamps,submerged,wet,derivs,canopy_w);
+        // A distant span retains only its body and cap. The turf immediately
+        // under a shoulder stone can be absent, so use visible coverage. Three
+        // or more turf neighbours distinguish tiny flecks from a long ridge.
+        if m==6u && gi_footprint>0.65 && p.world_quality.x>0.5 && !submerged {
+            let lo=max(px-vec2(2),vec2(0));
+            let hi=min(px+vec2(2),full_dims-vec2(1));
+            let neighbours=vec4(
+                surface_material(vec2(lo.x,px.y)),surface_material(vec2(hi.x,px.y)),
+                surface_material(vec2(px.x,lo.y)),surface_material(vec2(px.x,hi.y)),
+            );
+            let coverage=dot(select(vec4(0.0),vec4(0.25),neighbours==vec4(7u)),vec4(1.0));
+            let blend=0.68*smoothstep(0.50,1.0,coverage)*smoothstep(0.65,3.8,gi_footprint);
+            let turf=mix(vec3(0.095,0.142,0.063),vec3(0.067,0.074,0.038),canopy_w);
+            pbr.albedo=mix(pbr.albedo,turf*stamps.albedo_mul,blend);
+            pbr.normal=safe_direction(mix(pbr.normal,vec3(0.0,1.0,0.0),blend));
+            pbr.roughness=mix(pbr.roughness,0.84,blend);
+        }
     }
     let c=pbr.albedo;
     let shade_n=pbr.normal;
@@ -2083,8 +2106,8 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
         let bounce_tint=select(vec3(0.06,0.042,0.025),vec3(0.012,0.008,0.0045)*sky_vis,p.world_quality.z>0.5);
         lit+=c*bounce_tint*(1.0-saturate(shade_n.y))*pbr.ao*contact_ambient;
         if metric_mode==0u && (shade_m==13u || shade_m==14u || shade_m==16u) {
-            let crack=slag_crevice_mask(pos,0.35);
-            lit+=slag_cooling_glow(shade_m,crack)*(pow(crack,2.2)*0.85)*p.look.x;
+            let crack=pbr.crevice;
+            lit+=slag_cooling_glow(shade_m,crack)*(pow(crack,2.2)*0.62)*p.look.x;
         }
     }
     if metric_mode==0u && !section_face && p.world_quality.z<0.5 && shade_m==6u {
@@ -2381,7 +2404,7 @@ fn sample_plume_bilateral(
         let albedo=surface_colour(horizon_m,plain,up,fp/max(0.18,-rd.y));
         let ambient=select(vec3(0.26,0.34,0.44),select(p.sky.rgb,eval_sky_sh(up),p.sky_sh[6].w>0.5),p.world_quality.z>0.5);
         let vis_h=cloud_light(plain);
-        let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0);
+        let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0,0.0);
         let lit=albedo*(ambient+p.key_rgb.rgb*max(0.0,sun.y)*vis_h*p.sun.w)
             +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0);
         // In modern moods (p.sky.w == 0.0), Bevy render_sky renders a dark planet ground disc
@@ -2643,8 +2666,10 @@ fn sample_plume_bilateral(
             }
             if ground.material==1u && age>0.25 && r<24.0 {
                 let fissure=smoothstep(0.73,0.82,noise(pos*0.6));
-                let residual=select(vec3(1.5,0.10,0.002),vec3(0.22,0.32,0.5),reg.weapon.x>0.5);
-                lit+=residual*fissure*exp(-age*0.38)*(1.0-r/24.0)*p.look.x;
+                let hot=select(vec3(1.5,0.10,0.002),vec3(0.22,0.32,0.5),reg.weapon.x>0.5);
+                let residual=select(hot,vec3(0.105,0.080,0.145),reg.weapon.x>1.5);
+                let cooling=select(0.58,2.4,reg.weapon.x>1.5);
+                lit+=residual*fissure*exp(-age*cooling)*(1.0-r/24.0)*p.look.x;
             }
             bg=vec4(bg.rgb+lit*reg.control.z*fog_atten,bg.a);
         }

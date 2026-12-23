@@ -4133,8 +4133,24 @@ mod lighting_tests {
         let frag_shade = crate::fragment_gpu::shade_shader_source();
         assert!(!frag_shade.contains("energy_sources"));
         assert!(!frag_shade.contains("physical_aerial_haze("));
+        // Type-check the patched cloud functions in isolation. Keep Bevy's
+        // private atmosphere imports and pipeline defines out of this pass.
+        let sky = include_str!("../../../patches/bevy_pbr/src/atmosphere/render_sky.wgsl");
+        let clouds = &sky[sky.find("fn cloud_hash(").unwrap()..sky.find("@fragment").unwrap()];
+        let sky_inputs = r#"
+            struct Camera { clip_from_view: mat4x4<f32> }
+            struct Air { inner_radius: f32, outer_radius: f32, ground_albedo: vec3<f32> }
+            struct Sun { direction_to_light: vec3<f32>, color: vec4<f32> }
+            struct Lights { n_directional_lights: u32, directional_lights: array<Sun, 1> }
+            var<private> view: Camera;
+            var<private> atmosphere: Air;
+            var<private> lights: Lights;
+            fn sample_sky_view_lut(r:f32, d:vec3<f32>)->vec3<f32> {return d;}
+            fn sample_transmittance_lut(r:f32, mu:f32)->vec3<f32> {return vec3(mu);}
+        "#;
         let mut cache = ShaderCache::<(), ()>::new((), WgpuFeatures::empty(), DownlevelFlags::all(), |_, _, _| Ok(()));
         for (i, (name, src)) in [
+            ("sky_clouds.wgsl", format!("{sky_inputs}\n{clouds}")),
             ("terrain_bricks.wgsl", concat!(include_str!("terrain_bricks.wgsl"),"\n",include_str!("terrain_relief.wgsl")).to_owned()),
             ("terrain_prepass.wgsl", format!("{common}\n{}",include_str!("terrain_prepass.wgsl"))),
             ("gas_draw.wgsl", draw),
@@ -4811,6 +4827,12 @@ mod lighting_tests {
         assert!(draw.contains("let verge=4.0*blend_t*(1.0-blend_t);"));
         assert!(draw.contains("vec3(0.75)"));
         assert!(draw.contains("pow(crack,2.2)"));
+        assert!(draw.contains("let crack=pbr.crevice;"));
+        assert!(!draw.contains("slag_crevice_mask(pos,0.35)"));
+        assert!(draw.contains("crevice=slag_crevice_mask(pos,height_val);"));
+        assert!(draw.contains("let deposit=bank_deposit(pos.xz);"));
+        assert!(draw.contains("neighbours==vec4(7u)"));
+        assert!(draw.contains("smoothstep(0.50,1.0,coverage)"));
         assert!(draw.contains("let breakup=smoothstep(0.16,0.82,ring_n0*0.62+ring_n1*0.38);"));
         // Verify P2-3: slag diffuse albedo strictly <= 0.75 for all slag codes and crevice values.
         for code in [13u32, 14, 16] {

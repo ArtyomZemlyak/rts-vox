@@ -52,6 +52,7 @@ struct Particle {
     floor_y: f32,
     seed: u32,
     smoke: bool,
+    cold_vapor: bool,
     steam: bool,
     trail_smoke: bool,
     burst_dust: bool,
@@ -137,8 +138,8 @@ fn flame_colour(p: &Particle, t: f32, now: f32) -> [f32; 4] {
         )
     } else {
         (
-            Vec4::new(5.8, 3.2, 0.55, 0.88),
-            Vec4::new(3.2, 0.75, 0.035, 0.82),
+            Vec4::new(4.6, 1.85, 0.30, 0.80),
+            Vec4::new(2.9, 0.58, 0.035, 0.74),
             Vec4::new(1.3, 0.12, 0.009, 0.36),
         )
     };
@@ -322,6 +323,65 @@ impl Effects {
                 .map(|u| u.status.alive),
         );
     }
+    // A kill has no weapon tag. Match the core position
+    // against live waves and recent impacts, including the last wave's exit tick.
+    // A nearer conventional blast wins when weapons overlap.
+    fn annihilation_at(&self, sim: &BlastRange, core: Vec3) -> bool {
+        let distance = |at: [i32; 3]| core.distance_squared(Vec3::from(at.map(|v| v as f32)));
+        let recent = |tick| sim.tick.saturating_sub(tick) <= sim_core::TICKS_PER_SECOND as u32 / 3;
+        if !sim.battle_mode() {
+            let c = &sim.config;
+            let radius = c.half_cells as f32 * c.cell_units as f32;
+            return c.delivery == Delivery::Blast
+                && c.material_energy_j == 0
+                && c.heat_units == 0
+                && c.gas_fuel_milli == 0
+                && recent(sim.impact_tick)
+                && sim.impact.is_some_and(|at| distance(at) <= radius * radius);
+        }
+        let waves = sim.battle.wave_progress().map(|w| (w.weapon, w.at));
+        let impacts = sim.battle.impacts.iter().map(|i| (i.weapon, i.at));
+        let tail = self
+            .energy_impacts
+            .iter()
+            .filter(|(_, tick)| recent(*tick) && *tick != sim.tick)
+            .map(|(i, _)| (i.weapon, i.at));
+        waves
+            .chain(impacts)
+            .chain(tail)
+            .filter(|(weapon, _)| weapon.bursts())
+            .filter_map(|(weapon, at)| {
+                let c = sim.battle.config(weapon);
+                let radius = c.half_cells as f32 * c.cell_units as f32;
+                let d = distance(at);
+                (d <= radius * radius).then_some((d, weapon))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .is_some_and(|(_, weapon)| weapon == BattleWeapon::Annihilation)
+    }
+
+    fn cold_aftermath(&mut self, at: Vec3, now: f32) {
+        // No death light, hot particles or generic wreck flash. Real reservoirs
+        // and spills are rendered separately by the combustion source pass.
+        for _ in 0..7 {
+            if self.particles.len() >= CAP {
+                break;
+            }
+            let seed = self.serial;
+            let drift = Vec3::new(noise(seed) - 0.5, 0.0, noise(seed.wrapping_add(17)) - 0.5);
+            let size = noise(seed.wrapping_add(31));
+            self.add(
+                at + drift * 10.0,
+                drift * 6.0 + Vec3::Y * (5.0 + size * 6.0),
+                now,
+                0.85 + size * 0.75,
+                3.5 + size * 3.0,
+                true,
+            );
+            self.particles.last_mut().unwrap().cold_vapor = true;
+        }
+    }
+
     fn destruction(&mut self, at: Vec3, now: f32) {
         let needed = self
             .particles
@@ -397,6 +457,7 @@ impl Effects {
             floor_y: 0.0,
             seed,
             smoke,
+            cold_vapor: false,
             steam: false,
             trail_smoke: false,
             burst_dust: false,
@@ -907,7 +968,11 @@ impl Effects {
                     hit,
                     now,
                 ) {
-                    self.shell_burst(hit, now, sim.config.energy, sim.config.gas_source_radius);
+                    if self.annihilation_at(sim, hit) {
+                        self.cold_aftermath(hit, now);
+                    } else {
+                        self.shell_burst(hit, now, sim.config.energy, sim.config.gas_source_radius);
+                    }
                 }
             }
         }
@@ -940,7 +1005,13 @@ impl Effects {
             if dead && self.alive.get(id) == Some(&true) {
                 let at = destruction_origin(u);
                 self.shock_contact(at, now);
-                self.destruction(at, now);
+                let (x, y, z) = u.body.core;
+                let cell = u.world_pos([x, y, z].map(usize::from));
+                if self.annihilation_at(sim, Vec3::from(cell.map(|v| v as f32))) {
+                    self.cold_aftermath(at, now);
+                } else {
+                    self.destruction(at, now);
+                }
             }
             if id >= self.alive.len() {
                 self.alive.push(u.status.alive);
@@ -2955,6 +3026,60 @@ mod tests {
             assert!(destruction_origin(&u).y > top);
         }
     }
+    #[test]
+    fn annihilation_death_leaves_only_cold_vapor_and_does_not_mask_nearby_blasts() {
+        use sim_core::blast::battle::Impact;
+        let layout = effects_battle_layout();
+        let mut sim = range_sim(config(false, false), Some(&layout), false, None).unwrap();
+        let mut effects = Effects::default();
+        effects.before(&sim);
+        let unit = &sim.units[0];
+        let (x, y, z) = unit.body.core;
+        let at = unit.world_pos([x, y, z].map(usize::from));
+        sim.battle.impacts.push(Impact {
+            at,
+            from: at,
+            weapon: BattleWeapon::Annihilation,
+        });
+        effects.capture(&sim);
+        sim.tick += 1;
+        sim.battle.impacts.clear();
+        sim.units[0].status.alive = false;
+        effects.capture(&sim);
+        assert!(effects.deaths.is_empty());
+        assert_eq!(
+            effects.particles.iter().filter(|p| p.cold_vapor && p.smoke).count(),
+            7
+        );
+        assert!(!effects.particles.iter().any(|p| p.burst_flame || p.burst_flash));
+
+        let neighbour = [at[0] + 12, at[1], at[2]];
+        let pos = Vec3::from(neighbour.map(|v| v as f32));
+        assert!(effects.annihilation_at(&sim, pos));
+        sim.battle.impacts.push(Impact {
+            at: neighbour,
+            from: at,
+            weapon: BattleWeapon::Blast,
+        });
+        assert!(!effects.annihilation_at(&sim, pos));
+        assert!(effects.annihilation_at(&sim, Vec3::from(at.map(|v| v as f32))));
+        sim.tick += sim_core::TICKS_PER_SECOND as u32;
+        assert!(!effects.annihilation_at(&sim, Vec3::from(at.map(|v| v as f32))));
+    }
+
+    #[test]
+    fn range_annihilation_requires_a_recent_cold_impact() {
+        let mut sim = BlastRange::new(config(true, true));
+        let effects = Effects::default();
+        let at = Vec3::new(192.0, 20.0, 320.0);
+        assert!(!effects.annihilation_at(&sim, at));
+        sim.impact = Some([192, 20, 320]);
+        assert!(effects.annihilation_at(&sim, at));
+        assert!(!effects.annihilation_at(&sim, at + Vec3::X * 100.0));
+        sim.config = config(true, false);
+        assert!(!effects.annihilation_at(&sim, at));
+    }
+
     #[test]
     fn destruction_is_one_bounded_burst_not_an_endless_fuel_source() {
         let mut r = BlastRange::new(config(true, false));

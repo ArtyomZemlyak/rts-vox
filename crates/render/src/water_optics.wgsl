@@ -158,6 +158,11 @@ fn trace_water_ssr(pw:vec3<f32>,refl:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,dims:
     return WaterSsrHit(refl_rgb,clamp(edge_fade*dist_fade*cam_fade,0.0,1.0));
 }
 
+// Sediment stays anchored as ripples move across the shore.
+fn bank_deposit(xz:vec2<f32>)->f32 {
+    return smoothstep(0.24,0.76,noise2_grad(xz*0.063+vec2(4.3,1.7)).x);
+}
+
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
                 rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>)->vec3<f32> {
     let time=p.world_quality.y;
@@ -283,7 +288,11 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let c_ridge=pow(saturate(1.0-abs(c1+c2)*0.5),3.0);
         caustic_mul+=p.key_rgb.rgb*(0.16*caustic_env*c_ridge*ripple_fade_a);
     }
-    let floor_wet=floor_rgb*wet_darken*caustic_mul;
+    var sediment=0.0;
+    if horiz_top && col_depth<7.0 {
+        sediment=bank_deposit(pw.xz)*(1.0-smoothstep(1.2,7.0,col_depth));
+    }
+    let floor_wet=floor_rgb*wet_darken*caustic_mul*(vec3(1.0)+vec3(0.18,0.10,0.025)*sediment);
 
     // Mid-depth (0.5-2.0 m) dark olive-teal volume scatter -> deep basin (2.5+ m) dark slate-navy.
     let deep_t=smoothstep(8.0,28.0,col_depth);
@@ -364,10 +373,11 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let edge_patch=edge*smoothstep(0.38,0.84,lap*0.65+a.x*0.45)*smoothstep(0.08,0.45,col_depth);
     let shore_foam=max(shallow_band*0.58,edge_patch*0.42)*breakup*smoothstep(0.26,0.74,foam_tex+lap*0.24);
     let wake_foam=crest*(0.48+0.64*foam_tex+0.22*b.x);
-    let foam_alpha=saturate(shore_foam*0.46+wake_foam*0.85);
+    let foam_alpha=saturate(shore_foam*(0.10+0.16*sediment)+wake_foam*0.85);
     let foam_lit=vec3(0.78,0.80,0.81)*(sky_irr*0.92+sun_irr*0.42);
 
-    let wet_bank_rgb=under*vec3(0.56,0.58,0.60)+env_refl*(f*0.32)+glitter*0.35;
+    let bank_tint=mix(vec3(0.72,0.72,0.69),vec3(0.54,0.55,0.54),sediment);
+    let wet_bank_rgb=under*bank_tint+env_refl*(f*0.32)+glitter*0.35;
     let water_lit=mix(wet_bank_rgb,surface_rgb+glitter,shore_feather);
     return mix(water_lit,foam_lit,foam_alpha);
 }

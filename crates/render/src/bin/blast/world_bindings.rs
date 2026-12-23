@@ -1749,6 +1749,18 @@ fn eval_ground_cell(
                 w.holds(p) && mask.cell(p) == 6
             });
 
+    let site = super::grass::habitat(x, z);
+    let roll = (mix32(seed ^ 0xa754_b6e1) >> 8) as f32 / 16_777_216.0;
+    let family = site.clump * site.clump;
+    // Probe only columns inside the already validated footprint. The raw top
+    // survives replacement of tree voxels by their WKM3 canopy.
+    let woodland = mat == 7
+        && [(6, 0), (-6, 0), (0, 6), (0, -6)].iter().any(|&(dx, dz)| {
+            let tip = [x + dx, height(x + dx, z + dz) - 1, z + dz];
+            tip[1] > y + 3 && w.holds(tip) && matches!(mask.cell(tip), 4 | 5)
+        });
+    let shelter = if woodland || shelf { 0.45 } else { 0.0 };
+    let shrub = family * (0.20 * site.edge + 0.12 * site.cover + shelter);
     let mut boulder_kinds = [""; 5];
     let mut boulder_len = 0usize;
     for cand in [
@@ -1769,12 +1781,12 @@ fn eval_ground_cell(
         "boulder"
     };
     let (kind, width, h, is_rock) = match mat {
-        _ if shelf && seed % 4 == 0 => (b_kind, 7.2, 4.4, true),
-        6 if (slope > 0 || y > env.ground_level + 3) && slope <= 6 && seed % 5 == 0 => {
+        _ if shelf && roll < 0.06 + 0.66 * family => (b_kind, 7.2, 4.4, true),
+        6 if (slope > 0 || y > env.ground_level + 3) && slope <= 6 && roll < 0.04 + 0.54 * family => {
             (b_kind, 5.4, 3.3, true)
         }
-        7 if slope <= 2 && seed % 17 == 0 => ("shrub", 6.0, 4.0, false),
-        7 if slope <= 2 && seed % 3 == 0 => ("grass", 4.0, 2.8, false),
+        7 if slope <= 2 && roll > 1.0 - shrub => ("shrub", 6.0, 4.0, false),
+        7 if slope <= 2 && roll < 0.58 * site.cover => ("grass", 4.0, 2.8, false),
         _ => return None,
     };
 
@@ -5275,6 +5287,15 @@ mod tests {
             .iter(app.world())
             .collect();
         let retained = before.intersection(&after).count();
+        let batch = app.world().resource::<Batch>();
+        let mut ground_cells = BTreeSet::new();
+        for slot in &batch.slots {
+            if let SlotSpec::GroundProp { cell, .. } = &slot.spec {
+                assert!(ground_cells.insert(*cell), "duplicate ground prop after pan");
+            }
+        }
+        assert!(!ground_cells.is_empty(), "pan must exercise ground dressing");
+        assert!(batch.slots.len() <= MAX_PROPS);
         assert!(
             retained * 2 >= before.len(),
             "incremental window shift must retain surviving entities instead of full teardown (retained={retained}, before={})",

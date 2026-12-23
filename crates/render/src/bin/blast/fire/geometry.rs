@@ -802,18 +802,20 @@ fn hot(input: Input<'_>) -> MeshBuf {
                 at,
                 eye,
                 cam_up,
-                Vec2::new(0.94, 1.35) * edge,
+                Vec2::new(0.62 - 0.22 * t, 1.42) * edge,
                 lean,
                 col,
                 phase,
             );
         } else {
             let phase = noise(p.seed) * std::f32::consts::TAU + t * 3.2;
-            let lean = Vec3::new(phase.sin(), 0.0, phase.cos()) * 0.24;
-            soft_billows(&mut hot, at, eye, cam_up, Vec2::new(0.61, 1.10) * edge, lean, col, phase);
+            let lean = Vec3::new(phase.sin(), 0.0, phase.cos()) * 0.38;
+            let tongue = Vec2::new(0.46 - 0.16 * t, 1.38 + 0.22 * phase.sin());
+            soft_billows(&mut hot, at, eye, cam_up, tongue * edge, lean, col, phase);
         }
     }
-    let mut wreck_flames = 0;
+    // Hot metal radiates at its surviving cells. Only the combustion pass
+    // knows whether there is fuel for sustained flame above a wreck.
     for &(cell, heat) in &fx.heat_spots {
         let id = usize::from(cell.unit);
         let seg = cell.part.checked_sub(1).map(usize::from);
@@ -836,21 +838,6 @@ fn hot(input: Input<'_>) -> MeshBuf {
         let local = (Vec3::from(cell.at.map(|v| v as f32)) + Vec3::splat(0.5) - Vec3::from(pivot))
             * (body.mm as f32 / voxel::unit::WORLD_MM as f32);
         let centre = tr.translation + tr.rotation * local;
-        if !unit.status.alive && level > 0.4 && wreck_flames < 12 {
-            let phase = now * 5.0 + id as f32 + local.x;
-            let size = level.min(2.0) * (2.2 + 0.5 * phase.sin());
-            soft_billows(
-                &mut hot,
-                centre + Vec3::Y * size,
-                eye,
-                cam_up,
-                Vec2::new(size, size * 1.9),
-                Vec3::X * (0.22 * phase.cos()),
-                [3.4, 0.54, 0.018, 0.56],
-                phase,
-            );
-            wreck_flames += 1;
-        }
         let start = hot.pos.len();
         cube(
             &mut hot,
@@ -997,6 +984,19 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
                 p.velocity.with_y(0.0).normalize_or_zero() * 0.21,
                 [0.82, 0.92, 0.98, fade],
                 noise(p.seed) * 6.28 + t,
+            );
+        } else if p.cold_vapor {
+            let soot = Vec3::new(0.145, 0.122, 0.185).lerp(Vec3::splat(0.055), smooth01(t * 1.6));
+            let fade = smooth01(t * 9.0) * (1.0 - t).powi(2);
+            puff(
+                input.eye,
+                input.cam_up,
+                &mut smoke,
+                at,
+                p.edge * (0.75 + 1.4 * t),
+                soot.extend(0.31 * fade).to_array(),
+                p,
+                t,
             );
         } else if p.trail_smoke {
             let fade = (t * 12.0).min(1.0) * (1.0 - t).powi(2);
@@ -2275,6 +2275,7 @@ mod tests {
             edge: 0.9,
             seed: 42,
             smoke: false,
+            cold_vapor: false,
             trail_smoke: false,
             steam: false,
             stream: false,
