@@ -184,13 +184,12 @@ class PackTests(unittest.TestCase):
         data = w.OUTPUT.read_bytes()
         rows = w.unpack(data)
         self.assertEqual(len(rows), 13)
-        # Phase 18 WPK3, excluding the changing header and trailing digest.
-        # Hash all eleven original table records followed by their 34 KTX2s.
-        legacy = sha256(data[32:296])
-        for row in rows[:11]:
-            for blob in row:
-                legacy.update(blob)
-        self.assertEqual(legacy.hexdigest(), "0e0dc494e00ba464796fbb0de7ca533dd41eb220b46724779ddc0fb98fc7bfc4")
+        # Pin the original KTX2s independently of the weathered finishes.
+        for indices, digest in (
+            ((4, 5, 6, 7, 8, 9, 11), "4972c3cd505e71d2c2da7d9f26bfa9fe7311a85f12da54a95f1398fbf4d4ef19"),
+            ((0, 1, 2, 3, 10, 12), "e8f23b1d12c8b7b508939f8d76d6394254c5d16dcda6d08fdb67744ccf56d6bc"),
+        ):
+            self.assertEqual(sha256(b"".join(blob for i in indices for blob in rows[i])).hexdigest(), digest)
         for i, row in enumerate(rows):
             for j, blob in enumerate(row):
                 with self.subTest(surface=i, channel=j):
@@ -201,6 +200,25 @@ class PackTests(unittest.TestCase):
         for row in np.split(emission, 4)[:3]:
             self.assertGreater(row.max(), 200)
             self.assertLess(np.mean(row.max(axis=2) > 40), .32)
+
+    def test_weathering_preserves_geometry_and_coverage(self):
+        rgb = np.full((128, 128, 4), [.6, .59, .54, 1], "f")
+        normal = np.full((128, 128, 3), [0, 0, 1], "f")
+        for i in (0, 1, 2, 3, 10):
+            orm = np.full_like(normal, [.96, .55, float(i in (3, 10))])
+            orm[::16, :, 0] = .42
+            maps = rgb, normal, orm, None
+            a, n, s, e = w.weather_architecture(w.NAMES[i], maps)
+            np.testing.assert_array_equal(a[..., 3], rgb[..., 3])
+            np.testing.assert_array_equal(n, normal)
+            self.assertIsNone(e)
+            self.assertGreater(a[..., 0].std(), .005)
+            self.assertGreater(s[..., 1].std(), .003)
+            if i in (3, 10):
+                self.assertLess(s[..., 2].min(), .8)
+                self.assertGreater(s[..., 1][s[..., 2] < .8].mean(), .61)
+            else:
+                self.assertFalse(s[..., 2].any())
 
     def test_ground_generation_is_repeatable(self):
         # A flat scan isolates the seeded layout, pitting and weathering.

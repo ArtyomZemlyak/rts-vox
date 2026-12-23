@@ -60,6 +60,16 @@ RIDGE_SPURS = (
     (5960,4600,  40,96,  72,43),
 )
 
+# Gullies descend diagonally from saddles between the surviving rock ribs.
+# Head X/Z, drift to the toe, half-width and incision depth in dm.
+GULLIES = (
+    (5136,4540, -68,46,22), (5408,4624, -62,58,43),
+    (5628,4592,  76,60,55), (5880,4576, -32,39,32),
+    (6096,4632, 104,86,44), (6336,4496, -56,62,29),
+)
+
+BERMS = ((5304,45,4280), (5480,28,4100), (5640,32,4180), (5816,49,4300))
+
 # Road centre lines are graded by the engine. A broad central advance,
 # two flanking routes and a return loop through the acceleration straight.
 VALLEY_ROAD = (56, [(2900,6160), (3270,5740), (3540,5340), (3860,4960), (4430,4430)])
@@ -122,15 +132,43 @@ def sample(x, z):
                 dx = x - cx - drift*t
                 flank = abs(dx) / (left if dx < 0 else right)
                 crown += lift * (1-abs(t)) * max(0, 1-flank)
+        debris = 0.
+        for cx, cz, drift, width, depth in GULLIES:
+            t = (cz-z) / (cz-4290)
+            if 0 < t < 1:
+                dx = x - cx - drift*t - 9*sin(7*t)
+                channel = smooth(1-abs(dx)/(width*(.62 + .64*t)))
+                crown -= depth * channel * smooth(t/.32) * smooth((1-t)/.55)
+                # The apron spreads beyond the cut, biased to its outside bank.
+                fan = smooth(1-abs(dx-.32*drift)/(width*1.74))
+                debris += .49 * depth * fan * smooth((t-.42)/.4) * smooth((1-t)/.22)
+        crown += debris
         if crown > 0:
             rise = max(rise, crown)
-            if crown > 53 + 21*grain:
+            if crown > 65 + 31*grain + .9*debris:
                 mat = 6
-        for axis, height, end in ((5304,45,4280), (5480,28,4100), (5640,32,4180), (5816,49,4300)):
-            cross = smooth((62-abs(x-axis))/52)
-            rise += height * cross * smooth((z-3690)/145) * smooth((end+90-z)/135)
-        if 3690 < z < 4250 and min(abs(x-c) for c in (5400,5560,5720)) < 34 + 6*grain:
-            mat = 10
+            elif debris > 6 + 3*grain:
+                mat = 8
+        for axis, height, end in BERMS:
+            if abs(x-axis) >= 64 or not 3690 < z < end+90:
+                continue
+            phase = axis / 53
+            lean = 6*sin(z/72+phase) + 2*cos(z/31-phase)
+            dx = x - axis - lean
+            shoulder = 54 + (1 if dx < 0 else -1) * (4*sin(z/48+phase)+lean)
+            # A broad, nearly straight batter keeps the shoulder out of
+            # the steep rock blend. Round off only the crest and toe.
+            cap = 8 if height < 35 else 0
+            batter = min(1., max(0., (shoulder-abs(dx))/(shoulder-cap)))
+            cross = .76*batter + .24*smooth(batter)
+            nick = smooth((cos(z/29+phase) + .43*sin(z/17-phase) - .56)/.79)
+            profile = (1 + .058*sin(z/62-phase) - .14*nick)
+            lift = height * profile * cross * smooth((z-3690)/145) * smooth((end+90-z)/135)
+            rise += lift
+            if lift > 1:
+                mat = 7
+        if 3690 < z < 4250 and min(abs(x-c) for c in (5400,5560,5720)) < 20 + 6*grain:
+            mat = 8
 
     # Keep the winding swale above the waterline on both sides of the pond.
     if 4500 < x < 5160 and 3170 < z < 4250:
@@ -140,13 +178,22 @@ def sample(x, z):
         shore = hypot(dx - 12*sin(dz/37), dz*.78)
         bank = max(cut, smooth((166-shore)/92))
         rise = rise*(1-bank) - 2*bank
-        gravel = bank + .13*sin(dx/17 + dz/29) + .09*cos(dz/13)
-        if gravel > .32:
-            mat = 10 if gravel > .66 else 6
+        # Restrict silt to the actual shoreline and broken deposits along
+        # the swale. Leave turf between them instead of a concentric rock ring.
+        deposit = .54*sin(dx/17 + dz/29) + .37*cos(dz/13) + .31*grain
+        if bank > .24:
+            mat = 7
+            if shore < 52 + 16*deposit or (cut > .84 and deposit > .62):
+                mat = 10
+            elif bank > .54 and deposit < -.72:
+                mat = 6
         if abs(dx) <= 3*CELL and abs(dz) <= 4*CELL:
             bed = POND_BED[4 + dz//CELL][3 + dx//CELL]
             rise = WATERLINE + bed
-            mat = 6 if bed <= -17 else 10
+            # Only the wet shelf needs a continuous mineral rim. Let the
+            # surrounding bank reach into dry corners of the bed stencil.
+            if bed <= 1 or (dx > 0 and bed == 3):
+                mat = 6 if bed <= -17 else 10
     return GROUND + round(rise), mat
 
 

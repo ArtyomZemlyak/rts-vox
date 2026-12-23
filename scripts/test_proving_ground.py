@@ -5,8 +5,10 @@ import re
 import unittest
 
 if __package__:
+    from . import aaa_live_gallery as live
     from . import aaa_world_gallery as gallery, proving_ground as pg, world_kit as kit
 else:
+    import aaa_live_gallery as live
     import aaa_world_gallery as gallery
     import proving_ground as pg
     import world_kit as kit
@@ -88,6 +90,23 @@ class ProvingGroundTests(unittest.TestCase):
                 for dx in (-48,48):
                     self.assertGreaterEqual(crest - self.ground_at(x+dx,z), 16)
 
+    def test_broken_crests_and_grassed_pond_banks(self):
+        for axis, _, end in pg.BERMS:
+            rows = range(3848, end-54, pg.CELL)
+            crests = [self.ground_at(axis, z) for z in rows]
+            self.assertGreaterEqual(max(crests) - min(crests), 5)
+            self.assertGreater(min(crests), pg.GROUND + 20)
+            shoulders = [self.ground_at(axis-32, z) - self.ground_at(axis+32, z) for z in rows]
+            self.assertLess(min(shoulders), -3)
+            self.assertGreater(max(shoulders), 3)
+            self.assertEqual({self.samples[z//16*625+axis//16] & 15 for z in rows}, {7})
+        bank = [self.samples[z//16*625+x//16] & 15
+                for x in range(pg.POND_X-160, pg.POND_X+161, pg.CELL)
+                for z in range(pg.POND_Z-160, pg.POND_Z+161, pg.CELL)
+                if 76**2 < (x-pg.POND_X)**2 + (z-pg.POND_Z)**2 < 145**2]
+        self.assertGreater(bank.count(7), len(bank)*.6)
+        self.assertTrue({6, 10}.issubset(bank))
+
     def test_shelved_pond(self):
         water, = [b for b in self.owners["blocks"] if b[6] == 11]
         x,y,z,u,v,w,_ = water
@@ -100,7 +119,7 @@ class ProvingGroundTests(unittest.TestCase):
         self.assertTrue(all(x < a < u-1 and z < b < w-1 for a,b in wet))
         self.assertGreater(len(wet), (u-x)*(w-z)//2)
         self.assertEqual(max(depth.values()), v-y)
-        self.assertTrue(25 <= depth[pg.POND_X,pg.POND_Z] <= 35)
+        self.assertEqual(depth[pg.POND_X,pg.POND_Z], 27)
         self.assertGreater(sum(0 < d <= 5 for d in depth.values()), len(wet)//4)
         self.assertGreater(sum(d >= 20 for d in depth.values()), len(wet)//20)
 
@@ -126,7 +145,7 @@ class ProvingGroundTests(unittest.TestCase):
         (x,_,z,u,v,w,_), = [b for b in self.owners["blocks"] if b[6] == 11]
         mounds = self.text.split("    mounds: [", 1)[1].split("],", 1)[0]
         rocks = re.findall(r'min: \((\d+),(\d+),(\d+)\), max: \((\d+),(\d+),(\d+)\)', mounds)
-        self.assertTrue(3 <= len(rocks) <= 16)
+        self.assertEqual(len(rocks), 8)
         self.assertIn(f"rock_mounds: {list(range(len(rocks)))}", self.text)
         for rock in rocks:
             a,lo,b,c,hi,d = map(int, rock)
@@ -173,6 +192,39 @@ class ProvingGroundTests(unittest.TestCase):
         self.assertLess(len(page), gallery.LIMIT)
         for look in scene.looks:
             self.assertIn(f'{scene.title} · {look.title()}'.encode(), page)
+
+
+class LiveGalleryTests(unittest.TestCase):
+    def test_concrete_apron_preserves_overview(self):
+        # Original formation bounds projected onto the two overview axes.
+        # Express them in the same integer basis as the pours. Flagship's
+        # vertical bounds fit the viewport, so its original aim stays fixed.
+        reference = {
+            "titans-parade": (-19384.43, 55771.49, -548, 36387.06),
+            "flagship-armada": (-8728.43, 12376.77, 1255, 3742.18),
+            "citadel-industrial": (-25254.43, 53173.77, -778.5, 27919.34),
+            "live-battle-dusk": (-15509.93, 15277.03, 1337.5, -232.9),
+        }
+        for scene in live.SCENES:
+            with self.subTest(scene=scene.slug):
+                floor = live.APRON[scene.slug]
+                ron = live.scenario(scene)
+                self.assertEqual(ron.count("material:2)"), len(floor))
+                half = scene.side // 2
+                limit = half if scene.battle else half - 128
+                for a, b, c, d in floor:
+                    self.assertTrue(-limit <= a < b <= limit and -limit <= c < d <= limit)
+                for _, x, z, _ in scene.units:
+                    self.assertTrue(any(a <= x-half < b and c <= z-half < d for a, b, c, d in floor))
+                bottom, top, across, up = reference[scene.slug]
+                corners = [(x, z) for a,b,c,d in floor for x in (a,b) for z in (c,d)]
+                right = [64*x + 31*z for x,z in corners]
+                vertical = [31*x - 64*z for x,z in corners]
+                # The slab spans one voxel in Y, centred at 79.5 dm.
+                dy = .5 * (64**2 + 31**2) / 50
+                self.assertAlmostEqual(min(right) + max(right), across, delta=.51)
+                self.assertAlmostEqual(min(bottom, min(vertical)-dy) + max(top, max(vertical)+dy),
+                                       up, delta=.51)
 
 
 if __name__ == "__main__":

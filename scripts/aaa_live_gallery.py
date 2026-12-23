@@ -68,6 +68,40 @@ SCENES = (
 )
 
 
+# The overview camera fits every block, even a flush slab. The pours keep
+# the centre of the original projected bounds for the (-155,250,320) view.
+# Across-screen and forward distances are proportional to 64x+31z and
+# 31x-64z respectively. A single square would recenter the shot on the map.
+APRON = {
+    # Bounds are relative to the centre, in dm. Each row is a contiguous
+    # pour (left, right, back, front), with the service edge stepped around
+    # the formation. The exposed margins are compacted gravel.
+    "titans-parade": (
+        (-507, -360, -512, 54), (-360, -218, -512, 126),
+        (-218, -181, -512, 196), (-181, -142, -512, 214),
+        (-142, -60, -512, 232),
+        (-60, 44, -512, 272), (44, 178, -512, 322),
+        (178, 294, -512, 386), (294, 386, -512, 444),
+        (386, 512, -512, 484),
+    ),
+    "flagship-armada": (
+        (-361, -350, -384, 336), (-350, -264, -384, 342),
+        (-264, 384, -384, 377),
+    ),
+    "citadel-industrial": (
+        (-640, -498, -630, 82), (-498, -396, -630, 152),
+        (-396, -306, -630, 216), (-306, -160, -630, 244),
+        (-160, -16, -630, 314), (-16, 136, -630, 384),
+        (136, 288, -630, 458), (288, 400, -630, 532),
+        (400, 541, -582, 586), (541, 623, -528, 640),
+    ),
+    "live-battle-dusk": (
+        (-375, -366, -358, 384), (-366, 376, -378, 384),
+        (376, 384, -376, 384),
+    ),
+}
+
+
 def scenario(scene: Scene) -> str:
     side = scene.side
     centre = side // 2
@@ -79,7 +113,13 @@ def scenario(scene: Scene) -> str:
         for x in range(cells):
             rim = min(x, z, cells - x - 1, cells - z - 1)
             heights.append(80 if scene.battle else (48, 64, 80)[min(rim, 2)])
-            materials.append(10 if scene.battle or rim >= 2 else 6)
+            materials.append(8 if scene.battle or rim >= 2 else 6)
+    # RangeHeightfield accepts natural materials only. Replace the top voxel
+    # of the plateau with a flush concrete pour, leaving the rock rim exposed.
+    apron = [
+        f"        (min:({centre+left},79,{centre+back}),max:({centre+right},80,{centre+front}),material:2),"
+        for left, right, back, front in APRON[scene.slug]
+    ]
     trees = "" if scene.battle else (
         f"(min:(96,96),max:({side-96},184),density:35,fade_at_edge:true),"
         f"(min:({side-182},212),max:({side-96},{side-168}),density:28,fade_at_edge:true)"
@@ -106,7 +146,9 @@ def scenario(scene: Scene) -> str:
     ],
     unit_yaws:{[u[3] for u in scene.units]},
     shields:[{','.join(shields)}],
-    blocks:[],power_milli:[1000],unit_resistance:180,
+    blocks:[
+{chr(10).join(apron)}
+    ],power_milli:[1000],unit_resistance:180,
 )
 """
 

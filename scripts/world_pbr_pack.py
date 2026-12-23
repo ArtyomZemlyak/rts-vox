@@ -46,21 +46,21 @@ class Grade(NamedTuple):
     relief: float        # High-frequency XY and displacement gain.
 
 
-# Phase 15 art direction, separate from the immutable CC0 source calibration.
+# Art direction, separate from the immutable CC0 source calibration.
 # Insertion order is the TPBR layer order, checked against the lock at build time.
 GRADES = {
-    "steppe_loam":       Grade(.108, .36, .08, .14),
-    "meadow_turf":       Grade(.152, .41, .15, .10),
+    "steppe_loam":       Grade(.094, .36, .13, .17),
+    "meadow_turf":       Grade(.127, .41, .19, .13),
     "forest_floor":      Grade(.085, .38, .14, .12),
-    "dry_sand":          Grade(.315, .34, .32, .06),
-    "road_gravel":       Grade(.204, .36, .18, .18),
+    "dry_sand":          Grade(.249, .34, .22, .06),
+    "road_gravel":       Grade(.157, .36, .18, .18),
     "weathered_road":    Grade(.092, .44, .22, .14),
-    "sedimentary_cliff": Grade(.237, .35, .16, .20),
-    "quarry_basalt":     Grade(.112, .36, .16, .18),
+    "sedimentary_cliff": Grade(.207, .35, .18, .22),
+    "quarry_basalt":     Grade(.098, .36, .19, .21),
     "wet_mud":           Grade(.078, .40, .10, .08),
-    "charred_ash":       Grade(.050, .44, .09, .06),
+    "charred_ash":       Grade(.042, .44, .12, .09),
     "concrete_rubble":   Grade(.221, .38, .15, .14),
-    "cooled_slag":       Grade(.087, .39, .14, .12),
+    "cooled_slag":       Grade(.061, .39, .16, .15),
 }
 NAMES = tuple(GRADES)
 
@@ -137,6 +137,8 @@ def calibrate(maps, c, layer_name=None):
     lum = (rgb * LUMA).sum(2)
     chroma = c["saturation"] * (rgb - lum[..., None])
     tint = c["tint"]
+    if layer_name == "steppe_loam":
+        tint = (1.16, .97, .81)
     if layer_name == "meadow_turf":
         limit = .18 * np.maximum(.001, lum[..., None])
         chroma = limit * np.tanh(chroma / limit)
@@ -148,14 +150,7 @@ def calibrate(maps, c, layer_name=None):
     grain = log_y - uniform_filter(log_y, 7, mode="wrap")
     correction = grade.flatten * (exposure.mean() - exposure) + grade.contrast * grain
     rgb *= np.exp(correction)[..., None]
-    # Solve for the mean *after* the soft shoulder. Leave headroom for BC7.
-    gain = grade.reflectance / (rgb * LUMA).sum(2).mean()
-    for _ in range(12):
-        albedo = .006 + .84 * np.tanh(rgb * (gain / .84))
-        mean = (albedo * LUMA).sum(2).mean(dtype="d")
-        if abs(mean - grade.reflectance) < .00001:
-            break
-        gain *= grade.reflectance / mean
+    albedo = expose(rgb, grade.reflectance)
 
     normal = 2 * norm - 1
     detail = grade.relief
@@ -181,6 +176,144 @@ def calibrate(maps, c, layer_name=None):
         rough = rough + .28 * (rough - uniform_filter(rough, 7, mode="wrap"))
     rough = (c["roughness"] + .72 * (rough - rough.mean()) - .07 * (wet - wet.mean())).clip(.18, .98)
     return np.dstack((albedo, h)), normal, np.dstack((rough**4, ao, wet))
+
+
+def expose(rgb, target):
+    # Solve for the mean *after* the soft shoulder. Leave headroom for BC7.
+    gain = target / (rgb * LUMA).sum(2).mean()
+    for _ in range(12):
+        albedo = .006 + .84 * np.tanh(rgb * (gain / .84))
+        mean = (albedo * LUMA).sum(2).mean(dtype="d")
+        if abs(mean - target) < .00001:
+            break
+        gain *= target / mean
+    return albedo
+
+
+def synthesize(name, calibrated):
+    """Author periodic material features in texture space, before Toksvig filtering."""
+    if name in ("forest_floor", "weathered_road", "wet_mud"):
+        return calibrated
+    a, n, s = calibrated
+    rgb, h = a[..., :3], a[..., 3]
+    rough, ao = s[..., 0]**.25, s[..., 1]
+    target = .82 if name == "cooled_slag" else rough.mean()
+    side = len(h)
+    rng = np.random.default_rng(23000 + NAMES.index(name))
+
+    def field(cols, rows=None):
+        rows = rows or cols
+        samples = rng.standard_normal((rows, cols), dtype="f")
+        return zoom(samples, (side/rows, side/cols), mode="grid-wrap", grid_mode=True)
+
+    def ramp(x):
+        t = x.clip(0, 1)
+        return t*t*(3 - 2*t)
+
+    def tone(value, tint):
+        return value[..., None] * np.array(tint, "f")
+
+    def cracks(count):
+        # Domain-warped distance to cell boundaries. Break the network into
+        # individual splits so it never reads as a complete polygon lattice.
+        from scipy.spatial import cKDTree
+        sites = rng.uniform(0, side, (count, 2))
+        coords = np.indices(h.shape, dtype="f")
+        for axis in coords:
+            axis += 6 * field(19) + 1.65 * field(74) + .56 * field(195)
+        d, _ = cKDTree(sites, boxsize=side).query(coords.transpose(1, 2, 0), k=2, workers=1)
+        gap = (d[..., 1] - d[..., 0]).astype("f")
+        return ramp(1 - gap/5) * ramp(.65 + .67 * field(14) + .23 * field(87))
+
+    patch = .74 * field(8) + .41 * field(19) + .22 * field(49)
+    grit = field(235)
+    # Delta in height texels drives only the added tangent slopes. None of
+    # these masks use a light vector or the sign of a surface normal.
+    slope = n[..., :2] / np.maximum(.25, n[..., 2:])
+    if name == "dry_sand":
+        # Keep only scan micrograin. Ground055S has wind ridges even in its
+        # AO and XY channels, so rebuild all four relief/finish signals.
+        grain = rgb @ LUMA
+        grain -= uniform_filter(grain, 3, mode="wrap")
+        grain = (grain / max(.0001, grain.std())).clip(-3, 3)
+        drift = .58 * field(9, 21) + .3 * field(33, 54) + .14 * grit
+        compact = ramp(.32 + .75 * patch + .31 * drift)
+        pebbles = ramp(1.7 * (field(124) + .19 * grit - 1.26))
+        specks = ramp(2 * (field(334) + .34 * patch - 1.46))
+        value = (1 + .091 * drift - .16 * compact + .047 * grain + .038 * grit
+                 - .31 * pebbles - .48 * specks)
+        rgb = tone(value, [1.13, 1, .79]) + tone(pebbles, [-.08, 0, .068])
+        h = .46 + .12 * drift - .14 * compact + .4 * pebbles - .11 * specks + .04 * grain
+        relief = .91 * pebbles + .52 * drift - .22 * specks + .067 * grain
+        slope = 0
+        rough = .82 - .104 * compact + .031 * grit - .12 * specks - .05 * pebbles
+        ao = .966 - .14 * specks - .17 * (uniform_filter(pebbles, 7, mode="wrap") - pebbles).clip(0, 1)
+    elif name == "road_gravel":
+        # Prepared firing zones and quarry benches also use this layer.
+        # Fines collect between stones, muting the pale crushed aggregate.
+        fines = ramp(.31 + .74 * patch + .42 * (1 - h) + .11 * grit)
+        rgb = rgb * (1 - tone(fines, [.19, .29, .39]))
+        relief = .32 * fines * (1 - h)
+        h = h + .42 * relief
+        rough = rough + .074 * fines
+        ao = ao + .18 * fines * (1 - ao)
+        slope *= 1 - .29 * fines[..., None]
+    elif name in ("steppe_loam", "meadow_turf"):
+        dry = ramp(.26 + patch + .14 * grit)
+        clods = ramp(.36 + .64 * field(68) + .18 * grit + .86 * (h - .5))
+        tint = [.31, .12, .04] if name == "meadow_turf" else [.22, .2, .17]
+        rgb = rgb * (tone(.82 + .25 * clods + .12 * patch, [1, 1, 1]) + tone(dry, tint))
+        relief = .56 * clods - .19 * dry
+        h = h + .23 * relief
+        rough = rough + .06 * dry + .046 * clods
+        ao = ao - .085 * (1 - clods) * (1 - dry)
+    elif name == "concrete_rubble":
+        y, x = np.indices(h.shape, dtype="f")
+        u, v = (x + 73) * 3 / side, (y + 139) * 3 / side
+        slab = rng.uniform(-1, 1, (3, 3)).astype("f")[v.astype(int) % 3, u.astype(int) % 3]
+        dist = np.minimum(abs(u - np.rint(u)), abs(v - np.rint(v))) * (side / 3)
+        joint = ramp((3.3 - dist + .67 * grit) / 2)
+        dust = ramp(1 - dist/17) * ramp(.64 + .57 * field(43) + .19 * grit)
+        oil = ramp(1.6 * (patch + .26 * field(52) - .85))
+        path = abs(x - .53 * side + 45 * np.sin(y * (2*np.pi / side)))
+        wear = ramp((37 - abs(path - 168))/14) * ramp(.36 + field(13, 19))
+        wear *= .83 + .17 * np.cos(.73 * path)
+        aggregate = ramp(.25 + .64 * field(37) + .23 * grit)
+        value = (.221 + .018 * slab + .019 * patch + .009 * grit
+                 - .11 * joint - .048 * dust - .079 * oil - .063 * wear)
+        rgb = tone(value, [1.012, 1, .968]) + (rgb - .221) * (.28 + .56 * aggregate[..., None])
+        relief = -1.32 * joint - .29 * dust + .14 * aggregate
+        h = .31 + .45 * h + .34 * relief - .055 * wear
+        slope *= (.31 + .54 * aggregate[..., None])
+        rough = rough + .084 * dust - .16 * oil - .106 * wear
+        ao = ao - .46 * joint - .12 * dust
+    else:
+        carbon = name in ("cooled_slag", "charred_ash")
+        split = ramp(3.5 * (uniform_filter(h, 23, mode="wrap") - h - .09))
+        if name != "sedimentary_cliff":
+            split = np.maximum(split, cracks(320 if carbon else 118))
+        if carbon:
+            rgb = tone((rgb @ LUMA) * (1 + .12 * patch - .57 * split), [.992, 1, 1.017])
+            rough = .82 + .24 * (rough - rough.mean()) + .039 * patch + .07 * split
+        else:
+            beds = field(7, 45) if name == "sedimentary_cliff" else field(17)
+            rgb = rgb * (tone(1 + .11 * patch - .53 * split, [1, 1, 1])
+                         + tone(np.tanh(beds), [.205, .116, .026]))
+            rough = rough + .05 * patch + .094 * split
+        relief = -.95 * split + .13 * grit
+        h = h + .21 * relief
+        ao = ao - .29 * split
+
+    dx = np.roll(relief, 1, 1) - np.roll(relief, -1, 1)
+    dy = np.roll(relief, -1, 0) - np.roll(relief, 1, 0)
+    normals = unit(np.dstack((slope + .5 * np.dstack((dx, dy)), np.ones_like(h))))
+    lo, hi = np.percentile(h, [.5, 99.5])
+    h = ((h - lo) / max(.001, hi - lo)).clip(0, 1)
+    ao = ao.clip(.24, 1)
+    wet = .62 * (1 - h) + .38 * (1 - ao)
+    rough = (rough + target - rough.mean()).clip(.18, .98)
+    rgb = expose(rgb.clip(.001, None), GRADES[name].reflectance)
+    return np.dstack((rgb, h)), normals, np.dstack((rough**4, ao, wet))
 
 
 def terrain_mips(albedo, normals, surface):
@@ -526,7 +659,7 @@ The two authored {MACRO_SIDE}² tiles score {extra_scores[0]:.2f} dB for macro v
 [ambientCG](https://docs.ambientcg.com/license/) supplies the capitalized IDs.
 [Poly Haven](https://polyhaven.com/license) supplies sparse_grass and asphalt_04.
 All sources are CC0-1.0. The lockfile records each URL, SHA-256 and base calibration.
-The packer's GRADES table sets the Phase 15 exposure, contrast and relief.
+The packer's GRADES table sets exposure, contrast and relief before the authored material pass.
 The selections replace procedural or mismatched suggestions with soil, turf, pine litter,
 sand, crushed gravel, cracked asphalt, layered stone, wet clay and construction debris.
 Rock041 uses periodic vertical resampling from 1024×512. The 2×2 views use diffuse
@@ -539,7 +672,7 @@ Pass `--report-dir` to regenerate the sheet and report. The KTX2 arrays use the 
     (directory / "ASTRA_PHASE15_VISUALS_REPORT.md").write_text(summary, encoding="utf-8")
 
 
-def build(cache, offline, report_dir):
+def build(cache, offline, report_dir, verify=False):
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
     layers = lock["layers"]
     if lock["version"] != 1 or [(l["index"], l["name"]) for l in layers] != list(enumerate(NAMES)):
@@ -550,6 +683,7 @@ def build(cache, offline, report_dir):
     for layer in layers:
         maps = load_maps(layer, cache, offline)
         calibrated = calibrate(maps, layer["calibration"], layer["name"])
+        calibrated = synthesize(layer["name"], calibrated)
         for m, images in enumerate(terrain_mips(*calibrated)):
             decoded = []
             for j, image in enumerate(images):
@@ -581,10 +715,15 @@ def build(cache, offline, report_dir):
 
     pack = package([ktx(p, chain) for p, chain in zip(PROFILES, levels)])
     unpack(pack)
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    tmp = OUTPUT.with_suffix(".tmp.vpak")
-    tmp.write_bytes(pack)
-    tmp.replace(OUTPUT)
+    if verify:
+        if pack != OUTPUT.read_bytes():
+            raise ValueError("Published TPBR differs from the locked source rebuild")
+        print("Verified byte-identical TPBR rebuild")
+    else:
+        OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+        tmp = OUTPUT.with_suffix(".tmp.vpak")
+        tmp.write_bytes(pack)
+        tmp.replace(OUTPUT)
     print(f"{OUTPUT}  {len(pack)} bytes  sha256={hashlib.sha256(pack).hexdigest()}", flush=True)
     if report_dir:
         report(report_dir, sheet, rows, pack, extra_scores)
@@ -594,6 +733,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=CACHE)
     parser.add_argument("--offline", action="store_true", help="Require all locked inputs in cache")
+    parser.add_argument("--verify", action="store_true", help="Rebuild in memory and compare to the published pack")
     parser.add_argument("--report-dir", type=Path)
     args = parser.parse_args()
-    build(args.cache, args.offline, args.report_dir)
+    build(args.cache, args.offline or args.verify, args.report_dir, args.verify)

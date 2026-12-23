@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy.ndimage import distance_transform_edt, gaussian_filter, sobel
+from scipy.ndimage import distance_transform_edt, gaussian_filter, label, sobel
 import zstandard as zstd
 
 if __package__:
@@ -172,6 +172,59 @@ def field(rng, side, columns, rows=None):
     return along[y] * (1 - fy[:, None]) + along[y1] * fy[:, None]
 
 
+def weather_architecture(name, maps):
+    """Weather the finish in linear light, retaining the scan's GL relief."""
+    albedo, normal, orm, emissive = maps
+    rgb = codec.linear(albedo[..., :3])
+    ao, rough, metal = orm.transpose(2, 0, 1)
+    side = len(ao)
+    rng = np.random.default_rng(2300 + NAMES.index(name))
+
+    def noise(cols, rows=None):
+        return field(rng, side, cols, rows)
+
+    def tint(color):
+        return np.array(color, "f")
+
+    deposits = noise(7) + .43 * noise(23) + .16 * noise(83)
+    streaks = smooth(.85 * noise(71, 5) + .46 * noise(187, 11) + .42 * deposits)
+    pores = smooth(3 * (1 - ao))
+    if name in ("Stucco", "Masonry"):
+        # Dissolved minerals migrate down the wall and settle in mortar.
+        stain = smooth(.32 + deposits + .32 * pores)
+        runoff = (.24 if name == "Stucco" else .18) * streaks
+        rgb *= 1 - stain[..., None] * tint([.17, .205, .26]) - runoff[..., None]
+        rgb += smooth(-deposits - .35)[..., None] * tint([.028, .031, .034])
+        rough = rough + .085 * stain - .11 * runoff
+        ao = ao * (1 - .055 * stain * pores)
+    elif name == "RoofTile":
+        # Fired clay varies by piece. Use the actual scanned contact lines to
+        # separate tile cores, extending each firing colour to its nearest edge.
+        labels, count = label(gaussian_filter(ao, 2, mode="wrap") > .85)
+        values = rng.uniform(-.17, .18, count + 1).astype("f")
+        # A core cut by the wrap belongs to one tile on both sides.
+        values[labels[[0, -1]]] = values[labels[:, [0, -1]]] = 0
+        labels = np.pad(labels, 64, mode="wrap")
+        nearest = distance_transform_edt(labels == 0, return_distances=False, return_indices=True)
+        firing = values[labels[tuple(nearest)]][64:-64, 64:-64]
+        moss = smooth(deposits + .65 * pores + .28 * noise(145) - .53)
+        rgb *= (1 + firing * (1 - pores) + .085 * noise(24, 13))[..., None]
+        rgb = rgb * (1 - .54 * moss[..., None]) + moss[..., None] * tint([.017, .021, .007])
+        rough = rough + .042 * moss - .07 * firing
+    else:
+        # Patina starts at fasteners and recessed seams. Keep the painted
+        # warnings and the non-metal trim strip intact.
+        pits = gaussian_filter(pores, 2.8, mode="wrap")
+        rust = smooth(.87 * deposits + .94 * pits + .36 * noise(111) - .46) * metal
+        bleed = smooth(.65 * noise(97, 8) + .55 * deposits) * metal
+        oxide = rust * .64 + bleed * .18
+        rgb = rgb * (1 - oxide[..., None]) + oxide[..., None] * tint([.163, .069, .027])
+        rough = rough + .34 * oxide
+        metal = metal * (1 - oxide)
+    color = np.dstack((codec.srgb(rgb.clip(0, 1)), albedo[..., 3]))
+    return color, normal, np.dstack((ao, rough.clip(.18, .99), metal)), emissive
+
+
 def ground_maps(rgb, height, slopes, ao, rough):
     # Height in texels. Central differences cross the tile boundary and follow
     # OpenGL's +Y up convention. Keep the scan's sub-texel normal detail.
@@ -250,15 +303,21 @@ def concrete_pad(scans):
     # A broken pair of wheel paths with longitudinal ribs and oily patches.
     path = abs(x - .48 * side + 32 * np.sin(y * (2 * np.pi / side)))
     tread = smooth((36 - abs(path - 151)) / 9) * (.8 + .2 * np.cos(path * .77))
-    wear = tread * smooth(.53 + field(rng, side, 8, 15) + .22 * grain)
-    oil = smooth(3 * (clouds + .32 * field(rng, side, 35) - .81))
+    wear = tread * smooth(.59 + field(rng, side, 8, 15) + .22 * grain)
+    oil = smooth(3 * (clouds + .32 * field(rng, side, 35) - .69))
+    # Faded turning scuff and capillary staining along chipped cuts.
+    arc = np.hypot(x - .29 * side, y - .57 * side)
+    turn = smooth((24 - abs(arc - 242)) / 13) * smooth(field(rng, side, 17) + .23)
+    wear = np.maximum(wear, turn)
+    grime = smooth(1 - dist / 19) * smooth(.63 + field(rng, side, 41) + .2 * cavity)
     grit = rng.standard_normal(grain.shape, dtype="f")
-    value = (.242 + .013 * slab + .019 * grain + .009 * grit + .014 * clouds
-             - .014 * rain - .032 * wear - .033 * oil - .066 * joint)
-    rgb = (value[..., None] * np.array([1.019, 1., .967], "f")).clip(.18, .30)
+    value = (.24 + .018 * slab + .019 * grain + .009 * grit + .019 * clouds
+             - .019 * rain - .049 * wear - .056 * oil - .066 * joint - .032 * grime)
+    tint = np.array([1.019, 1., .967], "f") + grime[..., None] * np.array([.054, 0, -.063], "f")
+    rgb = (value[..., None] * tint).clip(.18, .30)
     height = 2.3 * bevel - .6 * joint + .15 * grain + .064 * grit + .24 * slab * bevel
     ao = .966 - .39 * joint - .12 * (1 - bevel) - .049 * cavity
-    rough = .763 + .061 * finish + .022 * grit + .08 * joint - .064 * wear - .11 * oil
+    rough = .763 + .061 * finish + .022 * grit + .08 * joint + .04 * grime - .096 * wear - .14 * oil
     return ground_maps(rgb, height, .41 * detail[..., 3:], ao, rough.clip(.64, .88))
 
 
@@ -423,6 +482,8 @@ def build(cache, sheets, offline):
         maps = material(entry, cache, sheets, offline)
         if entry["id"] in GROUND_SCANS:
             scans[entry["id"]] = ground_detail(maps)
+        if entry["name"] in ("Stucco", "Masonry", "RoofTile", "MetalSeam", "HangarTrim"):
+            maps = weather_architecture(entry["name"], maps)
         rows.append(encode(maps, i == 6))
     # Derived rows consume only the hash-checked scans already in memory.
     for generate in (paving_cobble, concrete_pad):

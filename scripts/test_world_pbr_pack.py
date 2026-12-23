@@ -195,8 +195,8 @@ class Codec(unittest.TestCase):
             shifted = [np.roll(v, (7, 11), axis=(0, 1)) for v in maps]
             for result, original in zip(t.calibrate(shifted, c, name), (a, n, s)):
                 np.testing.assert_allclose(result, np.roll(original, (7, 11), axis=(0, 1)), atol=1e-6)
-        self.assertAlmostEqual(min(means.values()), .05, delta=.005)
-        self.assertAlmostEqual(max(means.values()), .32, delta=.01)
+        self.assertAlmostEqual(min(means.values()), .042, delta=.005)
+        self.assertAlmostEqual(max(means.values()), .249, delta=.01)
         self.assertLess(means["forest_floor"], means["steppe_loam"])
         self.assertLess(means["steppe_loam"], means["meadow_turf"])
         self.assertGreater(means["sedimentary_cliff"], 1.7 * means["quarry_basalt"])
@@ -382,15 +382,31 @@ class Container(unittest.TestCase):
                         y = (t.linear(rgb.astype("f")/255)*t.LUMA).sum(2)
                         self.assertAlmostEqual(y.mean(), t.GRADES[name].reflectance, delta=.003)
                         lo, hi = np.percentile(y, (5, 95))
-                        self.assertGreater(hi - lo, (.05 if name == "dry_sand" else .45)*y.mean(), name)
+                        self.assertGreater(hi - lo, (.35 if name == "dry_sand" else .45)*y.mean(), name)
+                        if name == "concrete_rubble":
+                            # Three recessed slab joints in both directions.
+                            for axis in (0, 1):
+                                cuts = p[..., 3].mean(axis) < 93
+                                self.assertEqual(np.count_nonzero(cuts & ~np.roll(cuts, 1)), 3)
+                                self.assertLess(y.mean(axis)[cuts].mean(), .15)
+                        if name in ("charred_ash", "cooled_slag"):
+                            self.assertLess(np.ptp(rgb.mean((0, 1))), 3)
                         if name == "meadow_turf":
                             r, g, b = rgb.mean((0, 1))
                             self.assertTrue(b < r < g)
                             self.assertTrue(np.all(rgb.min(2) >= .45*rgb.max(2)))
                         self.assertGreaterEqual(np.ptp(p[..., 3]), 250)
                         self.assertLess(t.seam_ratio(p[..., 3]), 2.2)
+                    if j == 1 and i == 3:
+                        # The former scan produced coherent bands across rows.
+                        # An isotropic granular relief has little row-average energy.
+                        xy = p.astype("f") - 127.5
+                        for axis in (0, 1):
+                            self.assertLess(xy.mean(axis).std(), .16 * xy.std())
+                        self.assertGreater(xy.std(), 4)
                     if j == 2:
-                        self.assertAlmostEqual(p[..., 0].mean()/255, layers[i]["calibration"]["roughness"], delta=.01)
+                        target = .82 if i == 11 else layers[i]["calibration"]["roughness"]
+                        self.assertAlmostEqual(p[..., 0].mean()/255, target, delta=.01)
                     if j == 3 and i == 0:
                         self.assertTrue(np.all(p[..., :3].std((0, 1)) > 20))
                         self.assertTrue(np.all(p[..., 3] == 255))
