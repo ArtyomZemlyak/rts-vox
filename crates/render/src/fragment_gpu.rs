@@ -1226,7 +1226,7 @@ impl Plugin for FragmentGpuPlugin {
                 .in_set(Core3dSystems::MainPass)
                 // Bevy's private render_sky runs after opaque. Write debris
                 // against prepass depth before both, just like terrain.
-                .after(GasSystems::ShadeTerrain)
+                .after(GasSystems::CastTerrain)
                 .before(main_opaque_pass_3d),
         );
     }

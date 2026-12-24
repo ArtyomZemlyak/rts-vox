@@ -4,6 +4,7 @@
 mod bounds;
 mod bricks;
 mod hinterland;
+mod terrain_cast;
 #[cfg(test)]
 mod terrain_gpu_tests;
 mod display;
@@ -58,6 +59,7 @@ pub const GAS_CELLS: usize = GAS_N * GAS_N * GAS_N;
 pub enum GasSystems {
     TerrainPrepass,
     ShadeTerrain,
+    CastTerrain,
     Composite,
 }
 const GAS_SLICE_BYTES: u64 = (GAS_CELLS * 32) as u64;
@@ -1572,6 +1574,7 @@ struct Shaders {
     upload: Handle<Shader>,
     compute: Handle<Shader>,
     draw: Handle<Shader>,
+    terrain_cast: Handle<Shader>,
     terrain: Handle<Shader>,
     tile_lights: Handle<Shader>,
     voxel_gi: Handle<Shader>,
@@ -1644,6 +1647,12 @@ impl Plugin for GasPlugin {
             ),
             "render/src/gas_draw.wgsl",
         ));
+        let terrain_cast = assets.add(Shader::from_wgsl(
+            format!("{common}\n{}\n{}",
+                shadows::source(&source("mesh_shadows.wgsl", include_str!("mesh_shadows.wgsl"))),
+                shadows::source(&source("terrain_cast.wgsl", include_str!("terrain_cast.wgsl")))),
+            "render/src/terrain_cast.wgsl",
+        ));
         let terrain = assets.add(Shader::from_wgsl(
             format!(
                 "{}\n{}",
@@ -1705,6 +1714,7 @@ impl Plugin for GasPlugin {
             upload,
             compute,
             draw,
+            terrain_cast,
             terrain,
             tile_lights,
             voxel_gi,
@@ -1712,6 +1722,14 @@ impl Plugin for GasPlugin {
             surf_half,
         })
         .add_systems(RenderStartup, init)
+        .add_systems(
+            Core3d,
+            terrain_cast::project
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::CastTerrain)
+                .after(GasSystems::ShadeTerrain)
+                .before(main_opaque_pass_3d),
+        )
         // After the camera generates its Halton phase, before Bevy, AO and
         // the voxel/fragment passes consume the same sample.
         .add_systems(Render, temporal::stabilise_jitter.in_set(RenderSystems::Queue))
@@ -1904,6 +1922,7 @@ impl WorldSky {
 
 #[derive(Resource)]
 struct Pipeline {
+    terrain_cast: terrain_cast::TerrainCast,
     mask_layout: BindGroupLayoutDescriptor,
     mask_build: CachedComputePipelineId,
     upload_layout: BindGroupLayoutDescriptor,
@@ -2538,6 +2557,7 @@ fn init(
     let clouds = clouds::Deck::upload(&device, &queue);
     commands.insert_resource(clouds.clone());
     commands.insert_resource(Pipeline {
+        terrain_cast: terrain_cast::TerrainCast::new(&cache, shaders.terrain_cast.clone()),
         clouds,
         mask_layout,
         mask_build,
@@ -4510,6 +4530,7 @@ mod lighting_tests {
             ("sky_clouds.wgsl", format!("{sky_inputs}\n{clouds}")),
             ("terrain_bricks.wgsl", concat!(include_str!("terrain_bricks.wgsl"),"\n",include_str!("terrain_relief.wgsl")).to_owned()),
             ("terrain_prepass.wgsl", format!("{common}\n{}",include_str!("terrain_prepass.wgsl"))),
+            ("terrain_cast.wgsl", format!("{common}\n{shadow}\n{}", shadows::source(include_str!("terrain_cast.wgsl")))),
             ("gas_draw.wgsl", draw),
             ("gas_plume_half.wgsl", format!("{common}\n{sampling}\n{plume_sampling}\n{}", include_str!("gas_plume_half.wgsl"))),
             ("gas_display.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_display.wgsl"))),
@@ -4762,6 +4783,7 @@ mod lighting_tests {
             ("terrain_relief.wgsl", relief),
             ("terrain_surface.wgsl", surface),
             ("terrain_common.wgsl", common),
+            ("terrain_cast.wgsl", include_str!("terrain_cast.wgsl")),
             ("gas_draw.wgsl", draw),
         ] {
             for (line_no, line) in src.lines().enumerate() {
