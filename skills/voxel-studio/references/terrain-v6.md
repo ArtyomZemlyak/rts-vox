@@ -110,3 +110,60 @@ the frozen recipe and integer layers enter the compiler. Inspect the sheet
 preview and a hidden native capture with `--range PATH --skip-menu --view overview`
 and the [shared flags](../SKILL.md#shared-checks). Before gameplay approval,
 separately exercise vehicle routes, actual ore yield, digging and replay.
+
+## Visual review at RTS scale
+
+Use [the terrain workflow](../../../docs/world-survey.md) for executable
+commands and [the graphics evaluation](../../../docs/graphics-radar.md) for
+the scope and licensing of optional research tools. Work on one named
+playable map. Compare the same lens, lighting, scene key and ground sample
+pitch at ground level, at the normal command height and from the far side.
+
+* Start with the untextured profile. Check cut faces parallel and normal to
+  the strike. A straight grading mask can leave an apparent vegetation
+  seam even with plausible individual plants. Trace several transects from
+  the road to the crest and keep the playable lane and water perimeter clear.
+* In an RTSVGS05 survey, treat plane 12 as a work-surface mask shared
+  by tracks and groundcover. A change to this mask must leave navigation
+  intact. For a distant ridge inspect both plane 11 (5 km square on the
+  range) and plane 13 (four widening strips). Photograph the internal
+  join, an outer join and a corner. For an exterior-only change verify
+  the playable columns independently. A large change in the survey hash
+  alone does not establish a gameplay change.
+* Keep source rights, dimensions per repeat in metres and the immutable
+  source hash with each material. For a single RGB tile,
+  [material_tatami.py](../../../scripts/material_tatami.py) can prepare the
+  optional local ComfyUI job. Preserve the 16-bit height until filtering.
+  [material_intake.py](../../../scripts/material_intake.py) checks orientation
+  against both height derivatives, packages a candidate and records any
+  convention conversion. Inspect the decoded KTX2 against the existing
+  layer with [material_lab.py](../../../scripts/material_lab.py) under
+  opposing light, on a seam and at a distance. Verify the same scene in
+  the client before replacing any shipped layer. Retain the source of
+  individual metallic regions separately for a painted machine.
+  For a candidate from the same registered source, compare plain processing
+  with `--source-detail` in separate directories. The latter also blends the
+  seams and requires the original Tatami result and matching file hashes.
+  Chain layers with `--base` and check each with `--verify`. Run
+  `world_proof.py <scene> --materials <candidate> --views ...` with a
+  fixed survey, light, binary and cameras. See the [map workflow](../../../docs/world-survey.md#оценить-два-новых-слоя-в-игровом-клиенте).
+  Retain the shipped layers unless inspection in the client supports the
+  change. A larger normal tilt or higher source resolution alone is insufficient.
+* Test ecological paint with [world_growth.py](../../../scripts/world_growth.py)
+  and identical cameras in [world_proof.py](../../../scripts/world_proof.py).
+  Retain the source digest so another edit cannot silently be overwritten.
+  Check coverage across a tile corner and after removing its supporting cells.
+* Use the native liquid sample and [water_lab.py](../../../scripts/water_lab.py)
+  for a separate, fixed-bed wave experiment. A water normal test cannot
+  approve liquid conservation or a crater in the simulation. Keep those
+  checks in the native client. Run [water_contact.py](../../../scripts/water_contact.py)
+  for the native response to a shell. Compare the entire lifetime on a deep
+  pond and separated puddles, including the dry strip. Inspect resting and
+  submerged rock, sediment and specular response at a grazing angle.
+  Measure [CPU cost](../../../crates/render/src/gas/water_waves_budget.rs)
+  separately using the same volume sample.
+* Verify large worlds through the publication path with
+  [landscape-budget](../../../crates/sim-cli/src/bin/landscape-budget.rs)
+  and `--client`. Record the tick count and state hash. Compare an actual
+  running battle independently of paused captures. Inspect the native
+  frame sequence during motion with [world_action.py](../../../scripts/world_action.py).
