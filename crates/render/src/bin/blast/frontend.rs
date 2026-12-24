@@ -45,6 +45,7 @@ pub enum Destination {
     Battle,
     CommanderBattle,
     CommanderSpectate,
+    SandboxMap,
     Laboratory,
     Spectate,
 }
@@ -55,6 +56,7 @@ impl Destination {
             Self::Battle => panel::Action::BattleWorld,
             Self::CommanderBattle => panel::Action::BattleCommanders,
             Self::CommanderSpectate => panel::Action::BattleCommandersAuto,
+            Self::SandboxMap => panel::Action::SandboxMap,
             Self::Laboratory => panel::Action::Laboratory,
             Self::Spectate => panel::Action::BattleWorldAuto,
         }
@@ -67,6 +69,7 @@ pub struct BattleSetup {
     pub player_stock: u64,
     pub enemy_stock: u64,
     pub spectator: bool,
+    pub sandbox: bool,
 }
 impl Default for BattleSetup {
     fn default() -> Self {
@@ -76,6 +79,7 @@ impl Default for BattleSetup {
             player_stock: modding::range_economy::Balance::stock().initial_matter,
             enemy_stock: modding::range_economy::Balance::stock().initial_matter,
             spectator: false,
+            sandbox: false,
         }
     }
 }
@@ -86,6 +90,30 @@ impl BattleSetup {
     fn step_map(&mut self, forward: bool) {
         let n = battle_maps::FIELDS.len();
         self.map = (self.map + if forward { 1 } else { n - 1 }) % n;
+    }
+    fn step_mode(&mut self, forward: bool) {
+        let next = match (self.spectator, self.sandbox, forward) {
+            (false, false, true) | (false, true, false) => (true, false),
+            (true, false, true) | (false, false, false) => (false, true),
+            _ => (false, false),
+        };
+        (self.spectator, self.sandbox) = next;
+    }
+}
+
+pub(super) fn step_mood(current: render::world_light::Mood, forward: bool) -> render::world_light::Mood {
+    use render::world_light::Mood;
+    const CYCLE: [Mood; 3] = [Mood::Golden, Mood::Dusk, Mood::Overcast];
+    let i = CYCLE.iter().position(|&m| m == current).unwrap_or(0);
+    CYCLE[(i + if forward { 1 } else { CYCLE.len() - 1 }) % CYCLE.len()]
+}
+pub(super) fn mood_label(mood: render::world_light::Mood) -> &'static str {
+    use render::world_light::Mood;
+    match mood {
+        Mood::Golden => "ДЕНЬ",
+        Mood::Dusk => "ЗАКАТ",
+        Mood::Overcast => "ОБЛАЧНО",
+        Mood::Legacy => "КЛАССИКА",
     }
 }
 
@@ -230,6 +258,7 @@ pub enum Action {
     RoomPlayerStock,
     RoomEnemyStock,
     RoomSpectator,
+    RoomLook,
     Settings,
     Help,
     Back,
@@ -245,6 +274,7 @@ impl Action {
                 | Self::RoomPlayerStock
                 | Self::RoomEnemyStock
                 | Self::RoomSpectator
+                | Self::RoomLook
         )
     }
 }
@@ -283,7 +313,10 @@ pub fn input(
     all_buttons: Query<(&Action, &Interaction)>,
     mut cursors: Query<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
-    catalog: Option<Res<construction::Catalog>>,
+    (catalog, mut mood): (
+        Option<Res<construction::Catalog>>,
+        Option<ResMut<render::world_light::Mood>>,
+    ),
 ) {
     menu.panel_command = None;
     menu.lab_command = None;
@@ -395,7 +428,9 @@ pub fn input(
                 menu.notice.clear();
             }
             Action::StartPreparedBattle => {
-                menu.pending = Some(if menu.battle_setup.spectator {
+                menu.pending = Some(if menu.battle_setup.sandbox {
+                    Destination::SandboxMap
+                } else if menu.battle_setup.spectator {
                     Destination::CommanderSpectate
                 } else {
                     Destination::CommanderBattle
@@ -407,7 +442,12 @@ pub fn input(
                 1 => menu.battle_setup.player_stock = step_stock(menu.battle_setup.player_stock, false),
                 2 => menu.battle_setup.enemy_stock = step_stock(menu.battle_setup.enemy_stock, false),
                 4 => menu.battle_setup.step_map(false),
-                _ => menu.battle_setup.spectator = !menu.battle_setup.spectator,
+                6 => {
+                    if let Some(m) = mood.as_deref_mut() {
+                        *m = step_mood(*m, false);
+                    }
+                }
+                _ => menu.battle_setup.step_mode(false),
             },
             Action::RoomMap => menu.battle_setup.step_map(room_forward),
             Action::RoomPosition => {
@@ -422,7 +462,12 @@ pub fn input(
                     step_stock(menu.battle_setup.enemy_stock, room_forward);
             }
             Action::RoomSpectator => {
-                menu.battle_setup.spectator = !menu.battle_setup.spectator;
+                menu.battle_setup.step_mode(room_forward);
+            }
+            Action::RoomLook => {
+                if let Some(m) = mood.as_deref_mut() {
+                    *m = step_mood(*m, room_forward);
+                }
             }
             Action::Settings => {
                 menu.page = Page::Settings;
@@ -667,6 +712,7 @@ fn start_battle_button(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Te
     .with_children(|p| {
         panel::theme::corners(p);
         p.spawn((
+            RoomValue(7),
             skin::ReadableInk(16.),
             Text::new("НАЧАТЬ БОЙ"),
             TextLayout::no_wrap(),
@@ -833,6 +879,7 @@ fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, en
         );
         if enemy {
             room_option_row(p, font, pixel, "МАССА", "500", Action::RoomEnemyStock, 2);
+            room_option_row(p, font, pixel, "ОСВЕЩЕНИЕ", "ДЕНЬ", Action::RoomLook, 6);
             p.spawn((
                 Node {
                     width: percent(100),
@@ -1510,10 +1557,11 @@ pub fn sync(
         (&RoomSpawnTag, &mut Text, &mut TextColor),
         (Without<Notice>, Without<RoomValue>),
     >,
-    (mut cameras, mut cursors, mut menu_target): (
+    (mut cameras, mut cursors, mut menu_target, mood): (
         Query<(&mut Camera, Option<&GasCamera>, &mut RenderTarget), With<Camera3d>>,
         Query<&mut CursorOptions>,
         ResMut<MenuTarget>,
+        Option<Res<render::world_light::Mood>>,
     ),
 ) {
     let size = windows
@@ -1685,7 +1733,16 @@ pub fn sync(
             5 => format!("КАРТА  {:02} / {:02}", menu.battle_setup.map + 1, battle_maps::FIELDS.len()),
             1 => economy_display::mass(menu.battle_setup.player_stock),
             2 => economy_display::mass(menu.battle_setup.enemy_stock),
-            _ => if menu.battle_setup.spectator {
+            6 => mood_label(mood.as_deref().copied().unwrap_or_default()).into(),
+            7 => if menu.battle_setup.sandbox {
+                "ОТКРЫТЬ ПЕСОЧНИЦУ"
+            } else {
+                "НАЧАТЬ БОЙ"
+            }
+            .into(),
+            _ => if menu.battle_setup.sandbox {
+                "ПЕСОЧНИЦА"
+            } else if menu.battle_setup.spectator {
                 "ИИ × ИИ"
             } else {
                 "ИГРОК"
@@ -1704,7 +1761,9 @@ pub fn sync(
     }
     for (tag, mut text, mut color) in &mut spawn_tags {
         let player_here = tag.0 == menu.battle_setup.second_start;
-        let role = if player_here {
+        let role = if menu.battle_setup.sandbox {
+            if player_here { "БАЗА" } else { "БАЗА 2" }
+        } else if player_here {
             if menu.battle_setup.spectator {
                 "ИИ 1"
             } else {
@@ -2056,6 +2115,65 @@ mod tests {
                 assert_eq!(layout.ground_level,field.layout().unwrap().ground_level);
             }
         }
+    }
+
+    #[test]
+    fn battle_room_proving_ground_v2_sandbox_preserves_survey_and_cycles_lighting() {
+        let mut app = app(true);
+        app.insert_resource(render::world_light::Mood::Golden);
+        app.add_systems(PostUpdate, sync);
+        let mode_text = app.world_mut().spawn((RoomValue(3), Text::default())).id();
+        let look_text = app.world_mut().spawn((RoomValue(6), Text::default())).id();
+        let start_text = app.world_mut().spawn((RoomValue(7), Text::default())).id();
+
+        let pg2_index = battle_maps::FIELDS
+            .iter()
+            .position(|f| f.name == "Полигон v2")
+            .expect("Proving Ground v2 must be in battle_maps::FIELDS");
+        let raw_pg2 =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-proving-ground-v2.ron"))
+                .unwrap();
+
+        click(&mut app, Action::Start(Destination::Battle));
+        // Step back once from map 0 to reach the last entry (Полигон v2)
+        click(&mut app, Action::RoomBack(4));
+        assert_eq!(app.world().resource::<Menu>().battle_setup().map, pg2_index);
+
+        // Mode cycles: ИГРОК -> ИИ × ИИ -> ПЕСОЧНИЦА
+        assert_eq!(app.world().get::<Text>(mode_text).unwrap().0, "ИГРОК");
+        assert_eq!(app.world().get::<Text>(start_text).unwrap().0, "НАЧАТЬ БОЙ");
+        click(&mut app, Action::RoomSpectator);
+        assert_eq!(app.world().get::<Text>(mode_text).unwrap().0, "ИИ × ИИ");
+        click(&mut app, Action::RoomSpectator);
+        assert_eq!(app.world().get::<Text>(mode_text).unwrap().0, "ПЕСОЧНИЦА");
+        assert_eq!(app.world().get::<Text>(start_text).unwrap().0, "ОТКРЫТЬ ПЕСОЧНИЦУ");
+
+        // Lighting cycles: ДЕНЬ -> ЗАКАТ -> ОБЛАЧНО -> ДЕНЬ
+        assert_eq!(app.world().get::<Text>(look_text).unwrap().0, "ДЕНЬ");
+        click(&mut app, Action::RoomLook);
+        assert_eq!(*app.world().resource::<render::world_light::Mood>(), render::world_light::Mood::Dusk);
+        assert_eq!(app.world().get::<Text>(look_text).unwrap().0, "ЗАКАТ");
+        click(&mut app, Action::RoomLook);
+        assert_eq!(*app.world().resource::<render::world_light::Mood>(), render::world_light::Mood::Overcast);
+        assert_eq!(app.world().get::<Text>(look_text).unwrap().0, "ОБЛАЧНО");
+        click(&mut app, Action::RoomBack(6));
+        assert_eq!(*app.world().resource::<render::world_light::Mood>(), render::world_light::Mood::Dusk);
+
+        // Launch sandbox on Полигон v2 and verify terrain_key + proving_ground + free_placement
+        click(&mut app, Action::StartPreparedBattle);
+        let panel = app.world().resource::<panel::Panel>();
+        assert!(panel.sandbox && panel.free_placement && panel.free_launch && panel.sandbox_placement);
+        let (_, layout) = app.world().resource::<Workshop>().pending.as_ref().unwrap();
+        assert!(layout.idle_enemies && layout.endless_battle);
+        assert_eq!(
+            modding::ground_survey::terrain_key(layout),
+            modding::ground_survey::terrain_key(&raw_pg2),
+            "Proving Ground v2 from menu must keep the exact range-ground.bin survey key"
+        );
+        assert!(
+            world_bindings::proving_ground(layout),
+            "Proving Ground v2 from menu must keep the proving-ground-v2 world kit match"
+        );
     }
 
     #[test]

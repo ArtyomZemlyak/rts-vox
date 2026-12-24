@@ -372,6 +372,7 @@ pub struct Panel {
     pub projectile_markers: bool,
     pub battle_launch: bool,
     pub free_launch: bool,
+    pub sandbox_placement: bool,
     crawler_charges: Option<usize>,
     pub battle_auto: bool,
     pub battle_name: String,
@@ -429,6 +430,7 @@ impl Panel {
             projectile_markers: true,
             battle_launch: false,
             free_launch: false,
+            sandbox_placement: false,
             crawler_charges: None,
             battle_auto: false,
             battle_name: String::new(),
@@ -490,6 +492,8 @@ pub enum Action {
     BattleWorldAuto,
     BattleCommanders,
     BattleCommandersAuto,
+    SandboxMap,
+    CycleMood,
     RangeMode,
     BattleStart,
     FreeControl,
@@ -1056,9 +1060,10 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                 false,
                 vec![
                     ("Свободная расстановка +", Action::FreePlacement),
-                    ("Сброс сцены", Action::Reset),
+                    ("Сменить свет", Action::CycleMood),
                 ],
             ),
+            (false, vec![("Сброс сцены", Action::Reset)]),
             (
                 false,
                 vec![
@@ -1407,11 +1412,12 @@ pub fn actions(
     mut scrolls: Query<&mut ScrollPosition, With<DrawerBody>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut gas: ResMut<GasInput>,
-    (scale, mut overrides, laboratory, menu): (
+    (scale, mut overrides, laboratory, menu, mut mood): (
         Option<ResMut<UiScale>>,
         Option<ResMut<knobs::Overrides>>,
         Option<Res<laboratory::Laboratory>>,
         Option<Res<frontend::Menu>>,
+        Option<ResMut<render::world_light::Mood>>,
     ),
     (pilot, catalog, mut mouse, cameras): (
         Option<Res<pilot::Pilot>>,
@@ -1563,6 +1569,7 @@ pub fn actions(
                 | Action::ScenarioMenu
                 | Action::Pause
                 | Action::FreePlacement
+                | Action::CycleMood
                 | Action::Orbit(_)
                 | Action::Pitch(_)
                 | Action::Zoom(_)
@@ -1585,6 +1592,7 @@ pub fn actions(
                 | Action::BattleWorldAuto
                 | Action::BattleCommanders
                 | Action::BattleCommandersAuto
+                | Action::SandboxMap
                 | Action::BattlePreset
                 | Action::FreeRange
                 | Action::Skirmish(_)
@@ -1607,12 +1615,14 @@ pub fn actions(
                 | Action::BattleWorldAuto
                 | Action::BattleCommanders
                 | Action::BattleCommandersAuto
+                | Action::SandboxMap
                 | Action::BattlePreset
                 | Action::RangeMode
                 | Action::Skirmish(_)
                 | Action::Scenario(_)
         ) {
             panel.free_launch = false;
+            panel.sandbox_placement = false;
             panel.free_placement = false;
             panel.crawler_charges = None;
             panel.script.clear();
@@ -1624,7 +1634,11 @@ pub fn actions(
             | Action::BattleCommandersAuto
             | Action::BattlePreset
             | Action::Skirmish(_) => panel.sandbox = false,
-            Action::RangeMode | Action::FreeRange | Action::FreeControl | Action::Scenario(_) => {
+            Action::RangeMode
+            | Action::FreeRange
+            | Action::FreeControl
+            | Action::SandboxMap
+            | Action::Scenario(_) => {
                 panel.sandbox = true
             }
             _ => {}
@@ -1820,6 +1834,33 @@ pub fn actions(
                         panel.roster_grouped = None;
                     }
                     Err(e) => scene.notice = e,
+                }
+            }
+            Action::SandboxMap => {
+                let setup = menu.as_ref().map_or_else(Default::default, |m| m.battle_setup());
+                match edit.sandbox_map(scene.sim.config.clone(), setup) {
+                    Ok(briefing) => {
+                        panel.battle_name = format!("Песочница · {}", setup.field().name);
+                        panel.briefing = briefing;
+                        panel.free_launch = true;
+                        panel.sandbox_placement = true;
+                        panel.free_placement = true;
+                        panel.drawer = 0;
+                        panel.pending = None;
+                        panel.drive = true;
+                        scene.view = 1;
+                        scene.repeat = false;
+                        panel.demo = false;
+                        panel.clear_ground_modes();
+                        panel.roster_grouped = None;
+                    }
+                    Err(e) => scene.notice = e,
+                }
+            }
+            Action::CycleMood => {
+                if let Some(m) = mood.as_deref_mut() {
+                    *m = frontend::step_mood(*m, true);
+                    scene.notice = format!("Освещение: {}", frontend::mood_label(*m));
                 }
             }
             Action::BattlePreset | Action::FreeRange => {
@@ -2683,8 +2724,14 @@ pub fn scenario_progress(
     keys: Res<ButtonInput<KeyCode>>,
 ) {
     if panel.free_launch && edit.pending.is_none() && scene.sim.battle_mode() {
+        let keep_placement = panel.sandbox_placement;
         enter_free_control(&mut panel, &mut scene, &mut edit);
         panel.free_launch = false;
+        panel.sandbox_placement = false;
+        if keep_placement {
+            panel.free_placement = true;
+            scene.notice = "Песочница: выберите юнит или постройку внизу, ЛКМ — поставить, ПКМ — переместить, Space — пауза.".into();
+        }
         if panel.crawler_charges.is_some() && scene.sim.patrols_running {
             let _ = scene.sim.battle_order(
                 0,

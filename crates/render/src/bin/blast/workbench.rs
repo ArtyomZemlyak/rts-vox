@@ -587,6 +587,31 @@ impl Workshop {
         self.pitch = 0.0;
         Ok("По одному командиру на сторону. Стройте заводы и добывайте массу; поражение командира завершает бой.".into())
     }
+    /// Open any menu battlefield in free-placement sandbox mode with AI and
+    /// auto-firing disabled and the full unit catalogue ready immediately.
+    pub fn sandbox_map(&mut self, config: ExplosionConfig, setup: super::frontend::BattleSetup) -> Result<String, String> {
+        let field = setup.field();
+        let layout = battle_maps::prepare_sandbox(
+            field.layout()?,
+            Some(field),
+            setup.second_start,
+            [setup.player_stock, setup.enemy_stock],
+        )?;
+        let focus = layout.units[0].at;
+        self.commit_inner(layout, config, false)?;
+        self.leave_studio();
+        self.initial_commander_focus = Some(focus);
+        self.editing = false;
+        self.allied = true;
+        self.controlled = Some(0);
+        self.selected = Some(Selection::Unit(0));
+        self.selected_units = vec![0];
+        self.pan = Vec2::ZERO;
+        self.zoom = 1.0;
+        self.orbit = 0.0;
+        self.pitch = 0.0;
+        Ok("Песочница: выбирайте юниты и постройки внизу. ЛКМ — поставить, ПКМ — переместить, Space — пауза.".into())
+    }
     /// Rebuild the current authored battle without changing its placements or
     /// adding a no-op entry to the editor undo stack.
     pub fn replay_battle(&mut self, config: ExplosionConfig) -> Result<(), String> {

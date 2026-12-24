@@ -6,6 +6,7 @@ pub const SIDE: usize = 220;
 pub struct Field {
     pub name: &'static str,
     pub starts: [[i32; 2]; 2],
+    pub preserve_terrain: bool,
     source: &'static str,
 }
 
@@ -14,6 +15,7 @@ macro_rules! field {
         Field {
             name: $name,
             starts: [$a, $b],
+            preserve_terrain: false,
             source: include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../data/range-",
@@ -39,6 +41,15 @@ pub const FIELDS: &[Field] = &[
         [8730, 4960]
     ),
     field!("caldera", "Кальдера", [1050, 5000], [8950, 5000]),
+    Field {
+        name: "Полигон v2",
+        starts: [[1200, 1500], [8800, 8500]],
+        preserve_terrain: true,
+        source: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/range-proving-ground-v2.ron"
+        )),
+    },
 ];
 
 impl Field {
@@ -96,33 +107,36 @@ pub fn prepare(
     if swap {
         starts.swap(0, 1);
     }
+    let preserve = field.is_some_and(|map| map.preserve_terrain);
     for (side, [x, z]) in starts.into_iter().enumerate() {
-        // Imported relief can drop below the nominal ground. Blend flat pads
-        // into the valley so there is no vertical lip at the edge of a base.
-        if let Some(grid) = layout.heightfield.as_mut().filter(|_| field.is_some()) {
-            for (i, height) in grid.heights.iter_mut().enumerate() {
-                let col = i as i32 % grid.size[0] as i32;
-                let row = i as i32 / grid.size[0] as i32;
-                let dx = grid.origin[0] + col * grid.cell + grid.cell / 2 - x;
-                let dz = grid.origin[1] + row * grid.cell + grid.cell / 2 - z;
-                let t = (dx.abs().max(dz.abs()) - 620).clamp(0, 300);
-                *height = y + (*height - y) * t / 300;
+        if !preserve {
+            // Imported relief can drop below the nominal ground. Blend flat pads
+            // into the valley so there is no vertical lip at the edge of a base.
+            if let Some(grid) = layout.heightfield.as_mut().filter(|_| field.is_some()) {
+                for (i, height) in grid.heights.iter_mut().enumerate() {
+                    let col = i as i32 % grid.size[0] as i32;
+                    let row = i as i32 / grid.size[0] as i32;
+                    let dx = grid.origin[0] + col * grid.cell + grid.cell / 2 - x;
+                    let dz = grid.origin[1] + row * grid.cell + grid.cell / 2 - z;
+                    let t = (dx.abs().max(dz.abs()) - 620).clamp(0, 300);
+                    *height = y + (*height - y) * t / 300;
+                }
             }
+            let radius = if layout.heightfield.is_some() && field.is_some() {
+                600
+            } else {
+                850
+            };
+            layout.blocks.push(RangeBlock {
+                min: [(x - radius).max(1), y, (z - radius).max(1)],
+                max: [
+                    (x + radius).min(width - 1),
+                    (y + 220).min(layout.size[1] as i32),
+                    (z + radius).min(depth - 1),
+                ],
+                material: 0,
+            });
         }
-        let radius = if layout.heightfield.is_some() && field.is_some() {
-            600
-        } else {
-            850
-        };
-        layout.blocks.push(RangeBlock {
-            min: [(x - radius).max(1), y, (z - radius).max(1)],
-            max: [
-                (x + radius).min(width - 1),
-                (y + 220).min(layout.size[1] as i32),
-                (z + radius).min(depth - 1),
-            ],
-            material: 0,
-        });
         layout.units.push(RangeUnitDef {
             kind: RangeUnitKind::Commander,
             allied: side == 0,
@@ -136,5 +150,20 @@ pub fn prepare(
         enemy_commander_stock: Some(stock[1]),
         ..Default::default()
     });
+    Ok(layout)
+}
+
+/// Free-placement sandbox on any menu battlefield: preserves terrain/survey identity,
+/// keeps AI and auto-fire off, and opens the full unit catalogue immediately.
+#[allow(dead_code)] // Used by blast binary; battle-atlas example shares this module.
+pub fn prepare_sandbox(
+    layout: RangeLayout,
+    field: Option<&Field>,
+    swap: bool,
+    stock: [u64; 2],
+) -> Result<RangeLayout, String> {
+    let mut layout = prepare(layout, field, swap, stock)?;
+    layout.endless_battle = true;
+    layout.idle_enemies = true;
     Ok(layout)
 }
