@@ -219,11 +219,8 @@ pub(super) fn synchronize(
 ) {
     let range = matches!(*mood, Mood::Golden | Mood::Dusk) && gas.params.world_quality.z > 1.5;
     for (entity, sky, mut source, filtered, active) in &mut cameras {
-        if !range && active.is_none() {
-            continue;
-        }
-        let key = (*mood, sky.size.x);
         if range {
+            let key = (*mood, sky.size.x);
             if active.is_none_or(|a| a.key != key || a.panorama != source.environment_map) {
                 let original = active
                     .filter(|a| a.panorama == source.environment_map)

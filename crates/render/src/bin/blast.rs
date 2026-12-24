@@ -4792,6 +4792,7 @@ fn framing(
                 // cloud. Explicit views, zoom and pan keep the player's framing.
                 if scene.view == 1
                     && layout.idle_enemies
+                    && !layout.endless_battle
                     && (zoom - 1.0).abs() < 0.01
                     && pan.length_squared() < 1.0
                 {

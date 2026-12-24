@@ -154,7 +154,7 @@ pub fn prepare(
 }
 
 /// Free-placement sandbox on any menu battlefield: preserves terrain/survey identity,
-/// keeps AI and auto-fire off, and opens the full unit catalogue immediately.
+/// keeps enemies idle and battle endless, and opens the full unit catalogue immediately.
 #[allow(dead_code)] // Used by blast binary; battle-atlas example shares this module.
 pub fn prepare_sandbox(
     layout: RangeLayout,

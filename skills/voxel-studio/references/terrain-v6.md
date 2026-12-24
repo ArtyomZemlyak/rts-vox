@@ -4,7 +4,7 @@ Run from the repository root with Python, NumPy, SciPy and Pillow. The offline
 [converter](../../../scripts/terrain_relief_v6.py) freezes geometry before Asset Studio
 or the game reads it. Keep a fresh output directory for each bake.
 
-For an existing playable RON, use the [world survey workflow](../../../docs/world-survey.md)
+For an existing playable RON, use the [world survey workflow](../../../docs/22-world-survey.md)
 to sample the simulator after grading and road cuts. It produces a separate
 surface pack, an offline inspector with editable PNG masks, optional native
 captures and a reproducibility check. To compare mesh and voxel lighting,
@@ -113,8 +113,8 @@ separately exercise vehicle routes, actual ore yield, digging and replay.
 
 ## Visual review at RTS scale
 
-Use [the terrain workflow](../../../docs/world-survey.md) for executable
-commands and [the graphics evaluation](../../../docs/graphics-radar.md) for
+Use [the terrain workflow](../../../docs/22-world-survey.md) for executable
+commands and [the graphics evaluation](../../../docs/24-graphics-radar.md) for
 the scope and licensing of optional research tools. Work on one named
 playable map. Compare the same lens, lighting, scene key and ground sample
 pitch at ground level, at the normal command height and from the far side.
@@ -146,7 +146,7 @@ pitch at ground level, at the normal command height and from the far side.
   seams and requires the original Tatami result and matching file hashes.
   Chain layers with `--base` and check each with `--verify`. Run
   `world_proof.py <scene> --materials <candidate> --views ...` with a
-  fixed survey, light, binary and cameras. See the [map workflow](../../../docs/world-survey.md#оценить-два-новых-слоя-в-игровом-клиенте).
+  fixed survey, light, binary and cameras. See the [map workflow](../../../docs/22-world-survey.md#оценить-два-новых-слоя-в-игровом-клиенте).
   Retain the shipped layers unless inspection in the client supports the
   change. A larger normal tilt or higher source resolution alone is insufficient.
 * Test ecological paint with [world_growth.py](../../../scripts/world_growth.py)

@@ -104,8 +104,11 @@ impl BattleSetup {
 pub(super) fn step_mood(current: render::world_light::Mood, forward: bool) -> render::world_light::Mood {
     use render::world_light::Mood;
     const CYCLE: [Mood; 3] = [Mood::Golden, Mood::Dusk, Mood::Overcast];
-    let i = CYCLE.iter().position(|&m| m == current).unwrap_or(0);
-    CYCLE[(i + if forward { 1 } else { CYCLE.len() - 1 }) % CYCLE.len()]
+    match CYCLE.iter().position(|&m| m == current) {
+        Some(i) => CYCLE[(i + if forward { 1 } else { CYCLE.len() - 1 }) % CYCLE.len()],
+        None if forward => CYCLE[0],
+        None => *CYCLE.last().unwrap(),
+    }
 }
 pub(super) fn mood_label(mood: render::world_light::Mood) -> &'static str {
     use render::world_light::Mood;
@@ -2148,7 +2151,9 @@ mod tests {
         assert_eq!(app.world().get::<Text>(mode_text).unwrap().0, "ПЕСОЧНИЦА");
         assert_eq!(app.world().get::<Text>(start_text).unwrap().0, "ОТКРЫТЬ ПЕСОЧНИЦУ");
 
-        // Lighting cycles: ДЕНЬ -> ЗАКАТ -> ОБЛАЧНО -> ДЕНЬ
+        // Lighting cycles: ДЕНЬ -> ЗАКАТ -> ОБЛАЧНО -> ДЕНЬ (and Legacy -> ДЕНЬ / ОБЛАЧНО)
+        assert_eq!(step_mood(render::world_light::Mood::Legacy, true), render::world_light::Mood::Golden);
+        assert_eq!(step_mood(render::world_light::Mood::Legacy, false), render::world_light::Mood::Overcast);
         assert_eq!(app.world().get::<Text>(look_text).unwrap().0, "ДЕНЬ");
         click(&mut app, Action::RoomLook);
         assert_eq!(*app.world().resource::<render::world_light::Mood>(), render::world_light::Mood::Dusk);

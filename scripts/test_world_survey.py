@@ -49,7 +49,7 @@ class GroundFields(unittest.TestCase):
         np.testing.assert_array_equal(before[:11],after[:11])
         packed = ws.unorm_bytes(ws.outer_relief(outside, t.height.shape))
         np.testing.assert_array_equal(after[11], packed)
-        h = after[11,...,0].astype(int)+256*after[11,...,1]
+        h = after[11,...,0].astype(int)+256*after[11,...,1].astype(int)
         np.testing.assert_array_equal(h,outside)
         norm = after[11,...,2:].astype(float)/127.5-1.
         self.assertAlmostEqual(norm[4,5,0],-.1,delta=.005)
@@ -73,7 +73,7 @@ class GroundFields(unittest.TestCase):
         for i,j,ii,jj in [(0,0,2,0),(0,-1,3,0),(1,0,2,-1),(1,-1,3,-1)]:
             np.testing.assert_array_equal(sides[i,:,j],sides[ii,:,jj])
         u,v = ws.terrain_belt.coordinates(z,x,nz,nx)
-        actual = a[:,:,0].astype(int)+256*a[:,:,1]
+        actual = a[:,:,0].astype(int)+256*a[:,:,1].astype(int)
         expect = plane(nx*(.4+.2*u)-.5,nz*(.4+.2*v)-.5)
         np.testing.assert_allclose(actual,expect,atol=.51)
         for side in sides:
@@ -90,7 +90,7 @@ class GroundFields(unittest.TestCase):
             return ws.terrain_belt.encode(plain,shape,ws.PITCH,fn)
         field = ws.unorm_bytes(encode(lambda x,z: 410.+0.*x))
         self.assertFalse(field[-1].any())
-        y = (field[:,:,0].astype(int)+256*field[:,:,1])[:-1].reshape(4,25,96)
+        y = (field[:,:,0].astype(int)+256*field[:,:,1].astype(int))[:-1].reshape(4,25,96)
         self.assertTrue((y[:,3]==410).all())
         self.assertTrue((y[:,-1]==310).all())
         self.assertTrue((np.diff(y,axis=1)<=0.).all())

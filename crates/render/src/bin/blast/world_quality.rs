@@ -102,6 +102,7 @@ pub fn sync_lighting(
             .as_ref()
             .and_then(|map| select_survey(map, custom.as_deref()));
     }
+    let mood_changed = last.is_some_and(|(_, prev, _)| prev != *mood);
     let active = *mood != Mood::Legacy
         && scene
             .sim
@@ -110,7 +111,7 @@ pub fn sync_lighting(
             .is_some_and(world_bindings::proving_ground);
     let was_active = last.is_some_and(|(_, _, enabled)| enabled);
     *last = Some((scene.generation, *mood, active));
-    if !active && !was_active {
+    if !active && !was_active && !mood_changed {
         return;
     }
     let sc = mood.for_site(look::scene(), &mut gas.params, active);
@@ -188,5 +189,96 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &select_survey(&map, None).unwrap()));
         map.heightfield.as_mut().unwrap().heights[0] += 1;
         assert!(select_survey(&map, None).is_none());
+    }
+
+    #[test]
+    fn sync_lighting_updates_sun_and_exposure_on_non_proving_ground_maps() {
+        let mut app = App::new();
+        let mut gas = GasInput::default();
+        let initial = Mood::Golden.apply(look::scene(), &mut gas.params);
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-alpine-pass.ron"
+        ))
+        .unwrap();
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        let scene = Scene {
+            sim,
+            generation: 0,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        app.insert_resource(scene);
+        app.insert_resource(Mood::Golden);
+        app.insert_resource(gas);
+        let sun_entity = app
+            .world_mut()
+            .spawn((
+                DirectionalLight {
+                    illuminance: initial.sun_lux,
+                    ..default()
+                },
+                Transform::default(),
+                SunDisk::default(),
+            ))
+            .id();
+        let cam_entity = app
+            .world_mut()
+            .spawn((
+                Exposure {
+                    ev100: initial.ev100,
+                },
+                AtmosphereEnvironmentMapLight {
+                    intensity: initial.sky_ibl,
+                    ..default()
+                },
+                presentation::grading(initial.grade),
+                GasCamera,
+            ))
+            .id();
+        app.add_systems(Update, sync_lighting);
+        app.update();
+
+        *app.world_mut().resource_mut::<Mood>() = Mood::Dusk;
+        app.update();
+
+        let mut expected_gas = render::gas::GasParams::default();
+        let expected = Mood::Dusk.for_site(look::scene(), &mut expected_gas, false);
+        let sun = app.world().get::<DirectionalLight>(sun_entity).unwrap();
+        let exp = app.world().get::<Exposure>(cam_entity).unwrap();
+        let sky = app
+            .world()
+            .get::<AtmosphereEnvironmentMapLight>(cam_entity)
+            .unwrap();
+        let actual_gas = app.world().resource::<GasInput>();
+        assert!((sun.illuminance - expected.sun_lux).abs() < 1.0);
+        assert!((exp.ev100 - expected.ev100).abs() < 1e-4);
+        assert!((sky.intensity - expected.sky_ibl).abs() < 1e-4);
+        assert!((actual_gas.params.sun - expected_gas.sun).length() < 1e-4);
     }
 }
