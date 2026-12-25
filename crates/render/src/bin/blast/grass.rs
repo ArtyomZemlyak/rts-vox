@@ -131,6 +131,9 @@ pub struct TileGeometry {
     pub normals: Vec<[f32; 3]>,
     pub colors: Vec<[f32; 4]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Per-vertex `[above_ground_dm, plant_height_dm]` bound to `Mesh::ATTRIBUTE_UV_1`
+    /// so `FoliageExt` clamps vertical compression and horizontal bend to actual plant height.
+    pub uvs_b: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub tuft_count: usize,
     pub border_tuft_count: usize,
@@ -154,6 +157,9 @@ impl TileGeometry {
         .with_inserted_indices(Indices::U32(self.indices));
         if !self.uvs.is_empty() {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
+        }
+        if !self.uvs_b.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, self.uvs_b);
         }
         mesh
     }
@@ -730,6 +736,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, clump: f32, trimme
                     + axis*extent*span*x + Vec3::new(0.13,0.,0.07)*(height*t);
                 let follow = grade.dot((pos - at).xz()) * if t < 0.5 { 1.0 } else { 0.65 };
                 pos.y += follow;
+                let above_ground = (pos.y - (at.y + follow)).max(0.0);
                 let n = (Vec3::Y + axis * (0.45*x) + along*(0.36*t)).normalize();
                 out.positions.push(pos.to_array());
                 out.normals.push(n.to_array());
@@ -738,6 +745,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, clump: f32, trimme
                 let tx = if mirror {1.-u} else {u};
                 out.uvs.push([((herb%4) as f32 + 0.011 + 0.978*tx)*0.25,
                     ((herb/4) as f32 + 0.006 + 0.988*(1.-t))*0.5]);
+                out.uvs_b.push([above_ground, height]);
             }
             if column>0 {
                 let k=i+2*(column-1);
@@ -843,6 +851,13 @@ fn emit_tuft(
             [0.0, 0.46],
             [1.0, 0.46],
             [0.5, 0.0],
+        ]);
+        out.uvs_b.extend_from_slice(&[
+            [(p0.y - ground_y).max(0.0), h],
+            [(p1.y - ground_y).max(0.0), h],
+            [(p2.y - ground_y).max(0.0), h],
+            [(p3.y - ground_y).max(0.0), h],
+            [(tip_p.y - ground_y).max(0.0), h],
         ]);
         // 2-segment tapered blade: lower quad (2 tris) + upper tip triangle (1 tri) = 3 tris.
         out.indices.extend_from_slice(&[
@@ -1096,21 +1111,49 @@ pub(self) fn camera_focus_xz(
     ]
 }
 
-/// Compute the bounded `<= 36` tile coordinates (`6×6` ring) around `focus_xz`, clamped to map bounds.
-pub fn desired_tile_ring(focus_xz: [f32; 2], world_size: [u32; 3]) -> Vec<[i32; 2]> {
+/// Compute `(start_tx, start_tz, span_x, span_z)` of the bounded `<= 6×6` tile ring around `focus_xz`.
+/// Rounding the anchor tile keeps `focus_xz` within `±0.5` tile (`±8 m`) of the ring's geometric center.
+fn desired_tile_ring_bounds(
+    focus_xz: [f32; 2],
+    world_size: [u32; 3],
+) -> Option<(i32, i32, i32, i32)> {
     if world_size[0] == 0 || world_size[2] == 0 {
-        return Vec::new();
+        return None;
     }
     let max_tx = ((world_size[0] as i32 - 1) / TILE_SIZE).max(0);
     let max_tz = ((world_size[2] as i32 - 1) / TILE_SIZE).max(0);
 
-    let center_tx = (focus_xz[0].floor() as i32).div_euclid(TILE_SIZE).clamp(0, max_tx);
-    let center_tz = (focus_xz[1].floor() as i32).div_euclid(TILE_SIZE).clamp(0, max_tz);
-
     let span_x = (max_tx + 1).min(RING_SIDE);
     let span_z = (max_tz + 1).min(RING_SIDE);
-    let start_tx = (center_tx - span_x / 2).clamp(0, (max_tx + 1 - span_x).max(0));
-    let start_tz = (center_tz - span_z / 2).clamp(0, (max_tz + 1 - span_z).max(0));
+    let anchor_tx = (focus_xz[0] / TILE_SIZE as f32).round() as i32;
+    let anchor_tz = (focus_xz[1] / TILE_SIZE as f32).round() as i32;
+    let start_tx = (anchor_tx - span_x / 2).clamp(0, (max_tx + 1 - span_x).max(0));
+    let start_tz = (anchor_tz - span_z / 2).clamp(0, (max_tz + 1 - span_z).max(0));
+    Some((start_tx, start_tz, span_x, span_z))
+}
+
+/// Geometric world-space XZ center (dm) of `desired_tile_ring(focus_xz, world_size)`.
+/// For a full `6×6` ring (`960 × 960 dm`), all four tile boundaries lie exactly `480 dm`
+/// from this center so the `420..480 dm` fade disc stays strictly inscribed inside the live ring.
+pub(self) fn tile_ring_center_xz(focus_xz: [f32; 2], world_size: [u32; 3]) -> [f32; 2] {
+    let Some((start_tx, start_tz, span_x, span_z)) =
+        desired_tile_ring_bounds(focus_xz, world_size)
+    else {
+        return focus_xz;
+    };
+    [
+        (start_tx as f32 + span_x as f32 * 0.5) * TILE_SIZE as f32,
+        (start_tz as f32 + span_z as f32 * 0.5) * TILE_SIZE as f32,
+    ]
+}
+
+/// Compute the bounded `<= 36` tile coordinates (`6×6` ring) around `focus_xz`, clamped to map bounds.
+pub fn desired_tile_ring(focus_xz: [f32; 2], world_size: [u32; 3]) -> Vec<[i32; 2]> {
+    let Some((start_tx, start_tz, span_x, span_z)) =
+        desired_tile_ring_bounds(focus_xz, world_size)
+    else {
+        return Vec::new();
+    };
 
     let mut coords = Vec::with_capacity((span_x * span_z) as usize);
     for tz in start_tz..start_tz + span_z {
@@ -1263,8 +1306,9 @@ fn sync_grass(
     // 4. Compute desired 6×6 ring around camera focus and evict out-of-ring tiles.
     let cam_ref = camera.iter().next();
     let focus_xz = camera_focus_xz(cam_ref, &scene.sim);
+    let ring_center_xz = tile_ring_center_xz(focus_xz, scene.sim.size());
     if let Some(shared) = foliage.as_deref_mut() {
-        shared.set_focus_xz(focus_xz);
+        shared.set_ring_center_xz(ring_center_xz);
     }
     let desired = desired_tile_ring(focus_xz, scene.sim.size());
     let desired_set: BTreeSet<[i32; 2]> = desired.iter().copied().collect();
@@ -1938,6 +1982,74 @@ mod tests {
         assert!(
             tris_after < tris_before,
             "craters dug while hidden must rebuild grass on re-show ({tris_after} < {tris_before})"
+        );
+    }
+
+    #[test]
+    fn grass_radial_fade_is_centered_on_ring_and_inscribed_in_6x6_square() {
+        let world_size = [10_000, 1024, 10_000];
+        // Test interior tile edges (including +159 dm upper half), tile centers, and clamped corners.
+        for focus in [
+            [5000.0, 5000.0],
+            [5119.0, 5119.0],
+            [5121.0, 4959.0],
+            [50.0, 50.0],
+            [9950.0, 9950.0],
+        ] {
+            let ring = desired_tile_ring(focus, world_size);
+            assert_eq!(ring.len(), MAX_TILES);
+            let min_tx = ring.iter().map(|c| c[0]).min().unwrap();
+            let max_tx = ring.iter().map(|c| c[0]).max().unwrap();
+            let min_tz = ring.iter().map(|c| c[1]).min().unwrap();
+            let max_tz = ring.iter().map(|c| c[1]).max().unwrap();
+            let min_x = (min_tx * TILE_SIZE) as f32;
+            let max_x = ((max_tx + 1) * TILE_SIZE) as f32;
+            let min_z = (min_tz * TILE_SIZE) as f32;
+            let max_z = ((max_tz + 1) * TILE_SIZE) as f32;
+            let center = tile_ring_center_xz(focus, world_size);
+            assert_eq!(center, [0.5 * (min_x + max_x), 0.5 * (min_z + max_z)]);
+            // Every border of the 6×6 live square must lie at exactly 480 dm == GRASS_FADE_OUTER_DM
+            // from the fade center so `foliage_ring_fade == 0.0` at every tile edge (zero pop-in).
+            assert_eq!(center[0] - min_x, foliage_ext::GRASS_FADE_OUTER_DM);
+            assert_eq!(max_x - center[0], foliage_ext::GRASS_FADE_OUTER_DM);
+            assert_eq!(center[1] - min_z, foliage_ext::GRASS_FADE_OUTER_DM);
+            assert_eq!(max_z - center[1], foliage_ext::GRASS_FADE_OUTER_DM);
+        }
+
+        // Verify ECS `sync_grass` + `sync_foliage_env` keep `ring_fade.xy` locked to the ring center,
+        // NEVER overwritten by raw `camera_focus_xz` when camera focus sits off-center in a tile!
+        let mut layout = test_layout(vec![]);
+        layout.size = [1920, 128, 1920];
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Mesh>();
+        app.init_asset::<StandardMaterial>();
+        app.insert_resource(test_scene(sim));
+        let mut gas = GasInput::default();
+        gas.terrain_valid = true;
+        gas.params.world_quality.x = 1.0;
+        app.insert_resource(gas);
+        app.add_plugins(plugin);
+        // Camera looking directly down at off-center tile coordinates `(879, 32, 959)`.
+        app.world_mut().spawn((
+            GasCamera,
+            Transform::from_xyz(879.0, 200.0, 959.0).looking_at(Vec3::new(879.0, 32.0, 959.0), Vec3::NEG_Z),
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+        ));
+        app.update();
+        let expected_center = tile_ring_center_xz([879.0, 959.0], [1920, 128, 1920]);
+        assert_ne!(expected_center, [879.0, 959.0]);
+        let (_, fmat) = app
+            .world()
+            .resource::<Assets<FoliageMaterial>>()
+            .iter()
+            .next()
+            .expect("grass FoliageMaterial");
+        assert_eq!(
+            [fmat.extension.env.ring_fade.x, fmat.extension.env.ring_fade.y],
+            expected_center,
+            "sync_foliage_env must keep ring_fade.xy on desired_tile_ring center, not raw focus_xz"
         );
     }
 }

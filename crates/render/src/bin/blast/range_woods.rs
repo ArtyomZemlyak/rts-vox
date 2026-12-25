@@ -175,7 +175,9 @@ impl Tree {
                 // The three intersecting sheets represent one crown. Keep
                 // the backlit edge out of the near-horizontal GGX lobe.
                 let normal = Vec3::Y * (0.84 + t * 0.64) + side * 0.82;
-                geo.positions.push((base + rot * local).to_array());
+                let world_pos = base + rot * local;
+                let above_ground = (world_pos.y - floor).max(0.0);
+                geo.positions.push(world_pos.to_array());
                 geo.normals.push((rot * normal.normalize()).to_array());
                 geo.colors
                     .push((tone * (0.62 + 0.57 * t)).extend(1.).to_array());
@@ -183,6 +185,7 @@ impl Tree {
                     ((tile % 4) as f32 + 0.008 + u * 0.984) * 0.25,
                     ((tile / 4) as f32 + 0.004 + v * (pivot.y - 0.004)) * 0.5,
                 ]);
+                geo.uvs_b.push([above_ground, height.max(1.0)]);
             };
             add(0., 1.);
             add(1., 1.);
@@ -234,20 +237,175 @@ fn tile(x: i32, z: i32) -> [i32; 2] {
     [x / TILE, z / TILE]
 }
 
+/// Exact integer segment-capsule test matching `sim-core/src/blast.rs` & `auto_survey.rs`.
+fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> bool {
+    let dx = i128::from(b[0]) - i128::from(a[0]);
+    let dz = i128::from(b[1]) - i128::from(a[1]);
+    let px = i128::from(x) - i128::from(a[0]);
+    let pz = i128::from(z) - i128::from(a[1]);
+    let len2 = dx * dx + dz * dz;
+    if len2 == 0 {
+        return true;
+    }
+    let radius2 = radius * radius;
+    let dot = px * dx + pz * dz;
+    if dot <= 0 {
+        px * px + pz * pz <= radius2
+    } else if dot >= len2 {
+        let qx = px - dx;
+        let qz = pz - dz;
+        qx * qx + qz * qz <= radius2
+    } else {
+        let cross = px * dz - pz * dx;
+        cross * cross <= radius2 * len2
+    }
+}
+
+/// Precomputed AABB acceleration for `sim-core::RangeTerrain::tree_cell` exclusions
+/// (`road_at(..., 10)`, `canyon_floor`, `canyon_ramp_height`, clear/unit/firing-lane boxes).
+struct TreeExclusions {
+    roads: Vec<([i32; 2], [i32; 2], i128, [i32; 2], [i32; 2])>,
+    canyons: Vec<(usize, [i32; 2], [i32; 2])>,
+    necks: Vec<(usize, [i32; 2], [i32; 2])>,
+    ramps: Vec<(usize, [i32; 2], [i32; 2])>,
+}
+
+impl TreeExclusions {
+    fn new(map: &RangeLayout) -> Self {
+        let mut roads = Vec::new();
+        for road in &map.roads {
+            let rad_i32 = road.width / 2 + 10;
+            let rad = i128::from(rad_i32);
+            for seg in road.points.windows(2) {
+                let (a, b) = (seg[0], seg[1]);
+                let lo = [a[0].min(b[0]) - rad_i32, a[1].min(b[1]) - rad_i32];
+                let hi = [a[0].max(b[0]) + rad_i32, a[1].max(b[1]) + rad_i32];
+                roads.push((a, b, rad, lo, hi));
+            }
+        }
+        let canyons = map
+            .canyons
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let (lo, hi) = c.bounds();
+                (i, lo, hi)
+            })
+            .collect();
+        let necks = map
+            .necks
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let (lo, hi) = n.bounds();
+                (i, lo, hi)
+            })
+            .collect();
+        let ramps = map
+            .canyon_ramps
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let (lo, hi) = r.bounds();
+                (i, lo, hi)
+            })
+            .collect();
+        Self {
+            roads,
+            canyons,
+            necks,
+            ramps,
+        }
+    }
+
+    fn road_at(&self, x: u32, z: u32) -> bool {
+        let (xi, zi) = (x as i32, z as i32);
+        self.roads.iter().any(|&(a, b, rad, lo, hi)| {
+            if a != b && (xi < lo[0] || xi > hi[0] || zi < lo[1] || zi > hi[1]) {
+                return false;
+            }
+            road_contains(x, z, a, b, rad)
+        })
+    }
+
+    fn canyon_floor(&self, map: &RangeLayout, x: i32, z: i32) -> Option<i32> {
+        if self.necks.iter().any(|&(i, lo, hi)| {
+            x >= lo[0] && x < hi[0] && z >= lo[1] && z < hi[1] && map.necks[i].contains(x, z)
+        }) {
+            return None;
+        }
+        let mut floor: Option<i32> = None;
+        for &(i, lo, hi) in &self.canyons {
+            if x < lo[0] || x >= hi[0] || z < lo[1] || z >= hi[1] {
+                continue;
+            }
+            if let Some(cf) = map.canyons[i].floor(x, z, map.ground_level) {
+                floor = Some(floor.map_or(cf, |old| old.min(cf)));
+            }
+        }
+        floor
+    }
+
+    fn canyon_ramp_height(&self, map: &RangeLayout, x: i32, z: i32) -> Option<i32> {
+        let mut top: Option<i32> = None;
+        for &(i, lo, hi) in &self.ramps {
+            if x < lo[0] || x >= hi[0] || z < lo[1] || z >= hi[1] {
+                continue;
+            }
+            if let Some(rh) = map.canyon_ramps[i].height(x, z) {
+                top = Some(top.map_or(rh, |old| old.max(rh)));
+            }
+        }
+        top
+    }
+
+    /// Exact match for `sim-core::RangeTerrain::tree_cell` exclusion predicates
+    /// (`extended = true` whenever `sim.layout.is_some()`).
+    fn excluded(&self, map: &RangeLayout, tx: u32, tz: u32) -> bool {
+        let (xi, zi) = (tx as i32, tz as i32);
+        if (xi >= map.clear_min[0] - 10
+            && xi < map.clear_max[0] + 10
+            && zi >= map.clear_min[1] - 10
+            && zi < map.clear_max[1] + 10)
+            || ((328..425).contains(&tx) && (273..332).contains(&tz))
+            || (tx < 448 && (298..=386).contains(&tz))
+        {
+            return true;
+        }
+        self.road_at(tx, tz)
+            || self.canyon_floor(map, xi, zi).is_some()
+            || self.canyon_ramp_height(map, xi, zi).is_some()
+    }
+}
+
 impl Woods {
     fn seed(&mut self, sim: &BlastRange, grid: &mut CanopyGrid) {
         let Some(map) = sim.layout.as_ref() else {
             return;
         };
         *grid = CanopyGrid::new(map.size);
+        self.seed_with_paint(sim, |lo, hi, mat, covered| {
+            grid.paint(lo, hi, mat, covered);
+        });
+    }
+
+    fn seed_with_paint(
+        &mut self,
+        sim: &BlastRange,
+        mut paint: impl FnMut([i32; 2], [i32; 2], u16, bool),
+    ) {
+        let Some(map) = sim.layout.as_ref() else {
+            return;
+        };
         let mut plant = |t: Tree| {
             let [x, _, z] = t.root;
             if t.standing(sim) {
                 self.tiles.entry(tile(x, z)).or_default().trees.push(t);
             }
         };
-        // Same immutable 2.8 m lattice as the terrain generator (`sim-core/src/blast.rs` &
-        // `auto_survey.rs:616`). Supports both explicit `forest_regions` and `None` (`km`, `caldera`).
+        let exclusions = TreeExclusions::new(map);
+        // Same immutable 2.8 m lattice & exclusions as the terrain generator
+        // (`sim-core/src/blast.rs::tree_cell` & `auto_survey.rs:597-622`).
         for cz in 0..map.size[2].div_ceil(28) {
             for cx in 0..map.size[0].div_ceil(28) {
                 let seed = cx.wrapping_mul(73_856_093) ^ cz.wrapping_mul(19_349_663);
@@ -256,18 +414,14 @@ impl Woods {
                 let (xi, zi) = (x as i32, z as i32);
                 let height = match map.forest_regions.as_deref() {
                     Some(regions) => modding::range::RangeForest::height_at(regions, xi, zi, seed),
-                    None => {
-                        let cleared = (xi >= map.clear_min[0] - 10
-                            && xi < map.clear_max[0] + 10
-                            && zi >= map.clear_min[1] - 10
-                            && zi < map.clear_max[1] + 10)
-                            || grass::on_layout_road(Some(map), xi, zi);
-                        (!cleared && !seed.is_multiple_of(5)).then(|| 19 + (seed >> 13) % 18)
-                    }
+                    None => (!seed.is_multiple_of(5)).then(|| 19 + (seed >> 13) % 18),
                 };
                 let Some(height) = height else {
                     continue;
                 };
+                if exclusions.excluded(map, x, z) {
+                    continue;
+                }
                 let Some(y) = sim.world.soil_height(x, z) else {
                     continue;
                 };
@@ -275,7 +429,7 @@ impl Woods {
                 // The generator confines both crown and trunk to their
                 // lattice cell. Retain ownership across felling and reload.
                 for material in [4, 5] {
-                    grid.paint([a, b], [a + 28, b + 28], material, true);
+                    paint([a, b], [a + 28, b + 28], material, true);
                 }
                 plant(Tree {
                     key: [cx as i32, cz as i32],
@@ -314,7 +468,7 @@ impl Woods {
         for own in [true, false] {
             for (b, &tree) in map.blocks.iter().zip(&planted) {
                 if tree == own {
-                    grid.paint([b.min[0], b.min[2]], [b.max[0], b.max[2]], b.material, own);
+                    paint([b.min[0], b.min[2]], [b.max[0], b.max[2]], b.material, own);
                 }
             }
         }
@@ -765,6 +919,96 @@ mod tests {
             .collect();
         assert_eq!(p_trees.len(), 1, "expected exactly 1 standing 4-block planted tree");
         assert_eq!(p_trees[0].root, [205, gl, 205]);
+    }
+
+    #[test]
+    fn woods_seed_matches_sim_core_exclusions_before_painting_canopy_grid() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.size = [1024, 192, 1024];
+        layout.ground_level = 48;
+        layout.procedural_relief = false;
+        layout.course = None;
+        layout.gun_point = true;
+        layout.forest_regions = None;
+        layout.blocks.clear();
+        layout.units.clear();
+        layout.clear_min = [64, 64];
+        layout.clear_max = [160, 160];
+        layout.gun = [100, 48, 100];
+        layout.target = [140, 48, 100];
+        // Add a road, a canyon, and a canyon ramp across the procedural forest.
+        layout.roads = vec![modding::range::RangeRoad {
+            width: 24,
+            points: vec![[500, 100], [500, 900]],
+        }];
+        layout.canyons = vec![modding::range::RangeCanyon {
+            depth: 32,
+            terrace: 16,
+            seed: 1,
+            points: vec![[700, 200, 40], [700, 800, 40]],
+        }];
+        layout.canyon_ramps = vec![modding::range::RangeCanyonRamp {
+            points: vec![[700, 480, 30, 16], [860, 480, 30, 48]],
+        }];
+
+        let exclusions = TreeExclusions::new(&layout);
+        let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+        let mut woods = Woods::default();
+        let mut painted_cells: std::collections::BTreeSet<[i32; 2]> = Default::default();
+        woods.seed_with_paint(&sim, |lo, _hi, mat, covered| {
+            if covered && matches!(mat, 4 | 5) {
+                painted_cells.insert([lo[0] / 28, lo[1] / 28]);
+            }
+        });
+
+        // Verify EVERY excluded procedural lattice cell (road margin 10, canyon floor,
+        // canyon ramp, clear box, unit-tree box, firing-lane box) is NOT painted in CanopyGrid
+        // and has no standing trunk in `sim.world`!
+        let mut checked_excluded = 0usize;
+        let mut checked_included = 0usize;
+        for cz in 0..layout.size[2].div_ceil(28) {
+            for cx in 0..layout.size[0].div_ceil(28) {
+                let seed = cx.wrapping_mul(73_856_093) ^ cz.wrapping_mul(19_349_663);
+                if seed.is_multiple_of(5) {
+                    continue;
+                }
+                let x = cx * 28 + 8 + seed % 11;
+                let z = cz * 28 + 8 + (seed >> 7) % 11;
+                if x >= layout.size[0] || z >= layout.size[2] {
+                    continue;
+                }
+                let cell = [cx as i32, cz as i32];
+                if exclusions.excluded(&layout, x, z) {
+                    checked_excluded += 1;
+                    assert!(
+                        !painted_cells.contains(&cell),
+                        "excluded cell ({cx},{cz}) at ({x},{z}) must not be painted in CanopyGrid"
+                    );
+                    if let Some(y) = sim.world.soil_height(x, z) {
+                        assert_ne!(
+                            sim_core::blast::material(&sim.world, [x as i32, y as i32, z as i32]),
+                            5,
+                            "excluded cell ({cx},{cz}) at ({x},{z}) should not have a sim-core trunk"
+                        );
+                    }
+                } else {
+                    checked_included += 1;
+                    assert!(
+                        painted_cells.contains(&cell),
+                        "admitted cell ({cx},{cz}) at ({x},{z}) must be painted in CanopyGrid"
+                    );
+                }
+            }
+        }
+        assert!(checked_excluded > 40, "expected >= 40 excluded cells, got {checked_excluded}");
+        assert!(checked_included > 100, "expected >= 100 admitted cells, got {checked_included}");
+        // Verify Tree::silhouette emits matching per-vertex `uvs_b` heights.
+        let mut geo = grass::TileGeometry::default();
+        Tree::silhouette(&mut geo, [600, 48, 600], 19, 1 << 18, None);
+        assert_eq!(geo.uvs_b.len(), geo.positions.len());
+        assert!(geo.uvs_b.iter().any(|uv| uv[0] == 0.0));
+        assert!(geo.uvs_b.iter().any(|uv| uv[0] > 14.0 && uv[0] < 24.0));
     }
 }
 

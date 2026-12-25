@@ -45,12 +45,18 @@ struct FoliageEnv {
     sss_tint: vec4<f32>,
     // xy = near-ring center XZ (dm), z = fade inner radius (dm), w = fade outer radius (dm, <= 0 disables).
     ring_fade: vec4<f32>,
-    // x = sway amplitude scale, y = flutter freq scale, z = atlas row count (1 or 2), w = pivot height (dm).
+    // x = sway amplitude scale, y = flutter freq scale, z = atlas row count (1 or 2), w = conservative pivot height (dm).
     canopy: vec4<f32>,
     // Mirrored from GasParams::pressure: xyz = world pos (dm), w > 0 blast radius, w < 0 hover cushion.
     pressure: array<vec4<f32>, 8>,
     // Mirrored from GasParams::pressure_age (8 ages in seconds packed across two vec4s).
     pressure_age: array<vec4<f32>, 2>,
+    // Previous-frame wind (xy = dir, z = wind speed, w = prev_sim_time) for MOTION_VECTOR_PREPASS.
+    prev_wind: vec4<f32>,
+    // Previous-frame GasParams::pressure slots for MOTION_VECTOR_PREPASS.
+    prev_pressure: array<vec4<f32>, 8>,
+    // Previous-frame GasParams::pressure_age slots for MOTION_VECTOR_PREPASS.
+    prev_pressure_age: array<vec4<f32>, 2>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> foliage: FoliageEnv;
@@ -93,12 +99,16 @@ fn foliage_height_weight(uv: vec2<f32>) -> f32 {
     }
     let raw_h = clamp(1.0 - local_v, 0.0, 1.0);
     // Pine atlas tiles carry root pivots in [0.90, 1.0]; lock roots strictly at h = 0.
-    let deadzone = select(0.02, 0.11, foliage.canopy.w > 20.0);
+    let deadzone = select(0.02, 0.11, foliage.canopy.w > 10.0);
     return smoothstep(deadzone, 0.98, raw_h);
 }
 
-fn pressure_age_at(slot: u32) -> f32 {
-    let v = foliage.pressure_age[slot >> 2u];
+fn pressure_age_at(slot: u32, use_prev: bool) -> f32 {
+    let v = select(
+        foliage.pressure_age[slot >> 2u],
+        foliage.prev_pressure_age[slot >> 2u],
+        use_prev,
+    );
     let lane = slot & 3u;
     if lane == 0u {
         return v.x;
@@ -200,7 +210,7 @@ fn sample_foliage_stamps(wp: vec3<f32>) -> StampSample {
         } else if encoded >= 1.0 {
             // Hover ground-effect residual press and dust smudge.
             let strength = clamp(encoded - 1.0, 0.0, 1.0);
-            if dy > max(14.0, foliage.canopy.w * 1.1) {
+            if dy > select(14.0, 48.0, foliage.canopy.w > 10.0) {
                 continue;
             }
             let d = wp.xz - sa.xz;
@@ -217,7 +227,7 @@ fn sample_foliage_stamps(wp: vec3<f32>) -> StampSample {
         } else if encoded > 0.005 {
             // Tracked vehicle rut: flatten blades and splay outward from track centerline.
             let strength = clamp(encoded, 0.0, 1.0);
-            if dy > max(12.0, foliage.canopy.w * 1.15) {
+            if dy > select(12.0, 48.0, foliage.canopy.w > 10.0) {
                 continue;
             }
             let d = wp.xz - sa.xz;
@@ -246,18 +256,23 @@ struct FoliageDisp {
     normal_tilt: vec3<f32>,
 }
 
-fn compute_foliage_displacement(wp: vec3<f32>, h: f32) -> FoliageDisp {
-    if h <= 0.0005 {
+fn compute_foliage_displacement(
+    wp: vec3<f32>,
+    h: f32,
+    vert_above_ground: f32,
+    use_prev: bool,
+) -> FoliageDisp {
+    if h <= 0.0005 || vert_above_ground <= 0.0005 {
         return FoliageDisp(vec3<f32>(0.0), vec3<f32>(0.0));
     }
 
-    let sim_t = foliage.wind.w;
-    let wind_dir = foliage_unit2(foliage.wind.xy, vec2<f32>(0.832, 0.555));
+    let wind_v = select(foliage.wind, foliage.prev_wind, use_prev);
+    let sim_t = wind_v.w;
+    let wind_dir = foliage_unit2(wind_v.xy, vec2<f32>(0.832, 0.555));
     let wind_perp = vec2<f32>(-wind_dir.y, wind_dir.x);
-    let wind_speed = max(foliage.wind.z, 0.0);
+    let wind_speed = max(wind_v.z, 0.0);
     let sway_scale = foliage.canopy.x;
     let freq_scale = max(foliage.canopy.y, 0.2);
-    let pivot_len = max(foliage.canopy.w, 1.0);
 
     // 1. Multi-frequency traveling wind gusts + fine high-frequency flutter.
     let gust_coord = dot(wp.xz, wind_dir) * 0.032 - sim_t * (1.75 + wind_speed * 0.85);
@@ -273,7 +288,7 @@ fn compute_foliage_displacement(wp: vec3<f32>, h: f32) -> FoliageDisp {
     // 2. Live blast shockwaves (pressure[i].w > 0) + Hover downwash cushions (pressure[i].w < 0).
     let shock_gain = mix(0.45, 1.0, clamp(sway_scale, 0.0, 1.0));
     for (var i: u32 = 0u; i < 8u; i = i + 1u) {
-        let p = foliage.pressure[i];
+        let p = select(foliage.pressure[i], foliage.prev_pressure[i], use_prev);
         if abs(p.w) < 1e-4 {
             continue;
         }
@@ -281,7 +296,7 @@ fn compute_foliage_displacement(wp: vec3<f32>, h: f32) -> FoliageDisp {
         if p.w > 0.0 {
             // Expanding Kind::Blast shockwave with radial bend up to 65 deg + damped elastic rebound.
             let r0 = p.w;
-            let age = max(pressure_age_at(i), 0.0);
+            let age = max(pressure_age_at(i, use_prev), 0.0);
             let max_reach = max(r0 * 4.5, 45.0);
             let r2 = dot(delta.xz, delta.xz);
             if age > 4.8 || abs(delta.y) > max(r0 * 1.45, 34.0) || r2 > max_reach * max_reach {
@@ -325,28 +340,33 @@ fn compute_foliage_displacement(wp: vec3<f32>, h: f32) -> FoliageDisp {
 
     // 3. Persistent track crush/splay and crater blast lean/defoliation from FoliageStampBuffer.
     let st = sample_foliage_stamps(wp);
-    let crush_guard = select(1.0, 0.14, foliage.canopy.w > 20.0);
-    let crush = st.crush * crush_guard;
-    let defol = st.blast_defol * select(1.0, 0.55, foliage.canopy.w > 20.0);
+    let is_woods = foliage.canopy.w > 10.0;
+    let crush_guard = select(1.0, 0.14, is_woods);
+    let crush = clamp(st.crush * crush_guard, 0.0, 1.0);
+    let defol = clamp(st.blast_defol * select(1.0, 0.55, is_woods), 0.0, 1.0);
     bend_vec += st.blast_lean * (0.65 * shock_gain);
 
-    // Clamp total deflection angle strictly to <= 65 degrees and preserve arc length via sin/cos.
+    // Clamp total deflection angle strictly to <= 65 degrees and scale all deformation by
+    // actual/conservative vertex height above terrain so foliage compresses toward y >= root_y
+    // and NEVER plunges underground even under combined 65 deg blast + track crush + defoliation.
     let bend_len2 = dot(bend_vec, bend_vec);
     let theta = min(sqrt(max(bend_len2, 0.0)), MAX_BEND_RAD);
     let bend_dir = foliage_unit2(bend_vec, wind_dir);
 
-    let arc = pivot_len * h * h;
-    var dxz = bend_dir * (sin(theta) * arc);
-    var dy = -(1.0 - cos(theta)) * arc;
+    let bend_reach = vert_above_ground * h;
+    var dxz = bend_dir * (sin(theta) * bend_reach);
 
-    // Apply vehicle track crush + splay and crater blast shriveling.
+    // Unified multiplicative vertical compression clamped strictly to <= 0.88 of above-ground height.
+    let bend_keep = 1.0 - (1.0 - cos(theta)) * h;
+    let crush_keep = 1.0 - crush * 0.62;
+    let defol_keep_y = 1.0 - defol * 0.36;
+    let keep_y = max(bend_keep * crush_keep * defol_keep_y, 0.12);
+    let dy = -min(vert_above_ground * (1.0 - keep_y), vert_above_ground * 0.88);
+
+    // Apply vehicle track crush horizontal splay proportional to actual vertex height.
     if crush > 0.001 {
         let splay = foliage_unit2(st.splay_dir, wind_perp);
-        dxz += splay * (crush * pivot_len * 0.55 * h);
-        dy -= crush * pivot_len * 0.68 * h;
-    }
-    if defol > 0.001 {
-        dy -= defol * pivot_len * 0.42 * h;
+        dxz += splay * (crush * vert_above_ground * 0.55);
     }
 
     let tilt = vec3<f32>(bend_dir.x, 0.0, bend_dir.y) * (sin(theta) * 0.42 * h);
@@ -377,11 +397,13 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     out.uv = vertex.uv;
     h = foliage_height_weight(vertex.uv);
 #endif
+    var vert_above_ground = max(foliage.canopy.w, 0.5) * h;
 #ifdef VERTEX_UVS_B
     out.uv_b = vertex.uv_b;
+    vert_above_ground = max(vertex.uv_b.x, 0.0);
 #endif
 
-    let disp = compute_foliage_displacement(base_wp.xyz, h);
+    let disp = compute_foliage_displacement(base_wp.xyz, h, vert_above_ground, false);
     out.world_position = vec4<f32>(base_wp.xyz + disp.offset, 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 
@@ -416,7 +438,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         prev_model,
         vec4<f32>(vertex.position, 1.0),
     );
-    out.previous_world_position = vec4<f32>(prev_base.xyz + disp.offset, 1.0);
+    let prev_disp = compute_foliage_displacement(prev_base.xyz, h, vert_above_ground, true);
+    out.previous_world_position = vec4<f32>(prev_base.xyz + prev_disp.offset, 1.0);
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
@@ -483,11 +506,14 @@ fn foliage_prepass_alpha_discard(in: VertexOutput) {
         if ring <= 0.001 || output_color.a < alpha_cutoff {
             discard;
         }
-    } else if ring < 0.999 && ring < foliage_ign(in.position.xy) {
+    } else if ring <= 0.001 || (ring < 0.999 && ring < foliage_ign(in.position.xy)) {
         discard;
     }
 #else
     let ring = foliage_ring_fade(in.world_position.xz);
+    if ring <= 0.001 {
+        discard;
+    }
     if ring < 0.999 && ring < foliage_ign(in.position.xy) {
         discard;
     }
@@ -558,8 +584,10 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     out.uv = vertex.uv;
     h = foliage_height_weight(vertex.uv);
 #endif
+    var vert_above_ground = max(foliage.canopy.w, 0.5) * h;
 #ifdef VERTEX_UVS_B
     out.uv_b = vertex.uv_b;
+    vert_above_ground = max(vertex.uv_b.x, 0.0);
 #endif
 
     var disp = FoliageDisp(vec3<f32>(0.0), vec3<f32>(0.0));
@@ -568,7 +596,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         world_from_local,
         vec4<f32>(vertex.position, 1.0),
     );
-    disp = compute_foliage_displacement(base_wp.xyz, h);
+    disp = compute_foliage_displacement(base_wp.xyz, h, vert_above_ground, false);
     out.world_position = vec4<f32>(base_wp.xyz + disp.offset, 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 #endif

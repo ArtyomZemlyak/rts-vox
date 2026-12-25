@@ -95,6 +95,7 @@ impl Bush {
                 let relative = point - base;
                 let follow = grade.dot(relative.xz()) * if v > 0.5 { 1. } else { 0.49 };
                 let point = point + Vec3::Y * follow;
+                let above_ground = (point.y - (self.base[1] as f32 + follow)).max(0.0);
                 // The outer spray is sunlit while the inner branch is occluded
                 // by both its neighbours and the plant itself.
                 let front = out / (self.radius * spread);
@@ -111,6 +112,7 @@ impl Bush {
                     ((variant & 3) as f32 + 0.012 + u * 0.976) * 0.25,
                     (variant / 4) as f32 * 0.5 + 0.003 + v * 0.494,
                 ]);
+                geo.uvs_b.push([above_ground, h.max(0.5)]);
             }
             geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
         }
@@ -168,10 +170,12 @@ fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
         for (u, t) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
             let side = axis * (u * 2. - 1.);
             let offset = width * (side * (0.27 + 0.52 * t) + wind * (0.033 + 0.49 * t));
-            let lift = height * t * (0.84 + 0.33 * r(11 + i)) + grade.dot(offset.xz());
+            let slope_y = grade.dot(offset.xz());
+            let lift = height * t * (0.84 + 0.33 * r(11 + i)) + slope_y;
+            let pos = base + offset + Vec3::Y * lift;
+            let above_ground = (pos.y - (y as f32 + slope_y)).max(0.0);
             let normal = (Vec3::Y + side * 0.44 + wind * 0.59 * t).normalize();
-            geo.positions
-                .push((base + offset + Vec3::Y * lift).to_array());
+            geo.positions.push(pos.to_array());
             geo.normals.push(normal.to_array());
             geo.colors
                 .push((tint * (0.45 + t * 0.61)).extend(1.).to_array());
@@ -179,6 +183,7 @@ fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
                 ((variant & 3) as f32 + 0.012 + u * 0.976) * 0.25,
                 (variant / 4) as f32 * 0.5 + 0.003 + (1. - t) * 0.494,
             ]);
+            geo.uvs_b.push([above_ground, height.max(0.5)]);
         }
         geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
     }

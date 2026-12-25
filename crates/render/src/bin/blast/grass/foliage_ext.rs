@@ -37,6 +37,22 @@ pub const STAMP_DATA_BASE: usize = STAMP_REFS_BASE + STAMP_REFS_VEC4S;
 pub const STAMP_BUFFER_VEC4S: usize = STAMP_DATA_BASE + STAMP_DATA_VEC4S;
 pub const STAMP_BUFFER_BYTES: usize = STAMP_BUFFER_VEC4S * 16;
 
+/// Active camera-centered ROI for `FoliageStampBuffer` (`32 × 80 dm = 256 m × 256 m`,
+/// `8 m` spatial cells instead of global 1 km² `25 m` cells so tank ruts & blasts stay sharp).
+pub const STAMP_ROI_CELL_DM: f32 = 80.0;
+pub const STAMP_ROI_SPAN_DM: f32 = STAMP_ROI_CELL_DM * STAMP_GRID_SIDE as f32;
+
+/// Compute the snapped integer ROI cell origin centering the `32×32` (`256 m × 256 m`)
+/// `FoliageStampBuffer` window around `focus_xz`.
+#[inline]
+pub fn stamp_roi_origin_cell(focus_xz: [f32; 2]) -> [i32; 2] {
+    let half = (STAMP_GRID_SIDE / 2) as i32;
+    [
+        (focus_xz[0] / STAMP_ROI_CELL_DM).floor() as i32 - half,
+        (focus_xz[1] / STAMP_ROI_CELL_DM).floor() as i32 - half,
+    ]
+}
+
 const _: () = assert!(STAMP_BUFFER_BYTES <= 64 * 1024);
 
 pub type FoliageMaterial = ExtendedMaterial<StandardMaterial, FoliageExt>;
@@ -175,11 +191,14 @@ pub(crate) enum FoliageLayer {
 impl FoliageLayer {
     const fn canopy_vec(self) -> Vec4 {
         match self {
-            // (sway_amp, flutter_freq, atlas_rows, pivot_height_dm)
-            Self::GrassMeadow => Vec4::new(1.0, 1.0, 2.0, 4.5),
-            Self::GrassBlades => Vec4::new(1.0, 1.15, 1.0, 3.8),
-            Self::Scrub => Vec4::new(0.62, 0.85, 2.0, 8.5),
-            Self::Woods => Vec4::new(0.28, 0.55, 2.0, 42.0),
+            // (sway_amp, flutter_freq, atlas_rows, conservative_min_height_dm)
+            // Conservative per-layer fallback heights guarantee `y >= root_y` even without `UV_1`;
+            // real foliage meshes supply exact per-vertex above-ground heights via `ATTRIBUTE_UV_1`.
+            // Woods keeps `w > 10.0` as the shader woods-layer discriminator.
+            Self::GrassMeadow => Vec4::new(1.0, 1.0, 2.0, 0.80),
+            Self::GrassBlades => Vec4::new(1.0, 1.15, 1.0, 1.05),
+            Self::Scrub => Vec4::new(0.62, 0.85, 2.0, 1.20),
+            Self::Woods => Vec4::new(0.28, 0.55, 2.0, 16.0),
         }
     }
 
@@ -205,12 +224,18 @@ pub struct FoliageEnv {
     pub sss_tint: Vec4,
     /// `xy` = near-ring center XZ (dm), `z` = fade inner radius (dm), `w` = fade outer radius (dm, `<= 0` off).
     pub ring_fade: Vec4,
-    /// `x` = sway amp, `y` = flutter freq, `z` = atlas rows (`1.0` or `2.0`), `w` = pivot height (dm).
+    /// `x` = sway amp, `y` = flutter freq, `z` = atlas rows (`1.0` or `2.0`), `w` = conservative pivot height (dm).
     pub canopy: Vec4,
     /// Mirrored `GasParams::pressure` (`w > 0`: expanding blast wave; `w < 0`: Hover downwash cushion).
     pub pressure: [Vec4; 8],
     /// Mirrored `GasParams::pressure_age` (8 ages in seconds across 2 `Vec4`s).
     pub pressure_age: [Vec4; 2],
+    /// Previous-frame wind (`xy` = dir, `z` = wind speed, `w` = `prev_sim_time`) for `MOTION_VECTOR_PREPASS`.
+    pub prev_wind: Vec4,
+    /// Previous-frame `GasParams::pressure` for `MOTION_VECTOR_PREPASS`.
+    pub prev_pressure: [Vec4; 8],
+    /// Previous-frame `GasParams::pressure_age` for `MOTION_VECTOR_PREPASS`.
+    pub prev_pressure_age: [Vec4; 2],
 }
 
 impl Default for FoliageEnv {
@@ -231,24 +256,46 @@ impl FoliageEnv {
         layer: FoliageLayer,
         biome: BiomeKind,
         sim_time: f32,
-        focus_xz: [f32; 2],
+        ring_center_xz: [f32; 2],
         pressure: [Vec4; 8],
         pressure_age: [Vec4; 2],
     ) -> Self {
         let tint = biome.sss_tint();
         let ring_fade = if layer.uses_near_ring_fade() {
-            Vec4::new(focus_xz[0], focus_xz[1], GRASS_FADE_INNER_DM, GRASS_FADE_OUTER_DM)
+            Vec4::new(
+                ring_center_xz[0],
+                ring_center_xz[1],
+                GRASS_FADE_INNER_DM,
+                GRASS_FADE_OUTER_DM,
+            )
         } else {
             Vec4::ZERO
         };
+        let wind = Vec4::new(0.832, 0.555, biome.wind_speed(), sim_time);
         Self {
-            wind: Vec4::new(0.832, 0.555, biome.wind_speed(), sim_time),
+            wind,
             sss_tint: Vec4::new(tint[0], tint[1], tint[2], layer.sss_strength().min(0.35)),
             ring_fade,
             canopy: layer.canopy_vec(),
             pressure,
             pressure_age,
+            prev_wind: wind,
+            prev_pressure: pressure,
+            prev_pressure_age: pressure_age,
         }
+    }
+
+    pub(crate) fn with_previous(
+        mut self,
+        prev_wind_speed: f32,
+        prev_sim_time: f32,
+        prev_pressure: [Vec4; 8],
+        prev_pressure_age: [Vec4; 2],
+    ) -> Self {
+        self.prev_wind = Vec4::new(self.wind.x, self.wind.y, prev_wind_speed, prev_sim_time);
+        self.prev_pressure = prev_pressure;
+        self.prev_pressure_age = prev_pressure_age;
+        self
     }
 }
 
@@ -333,10 +380,11 @@ fn encode_kind_strength(kind: StampKind, strength: f32) -> f32 {
     }
 }
 
-/// Pack active `GroundDetail` stamps into the fixed `48 KiB` (`<= 64 KiB`) spatial table.
+/// Pack active `GroundDetail` stamps intersecting the camera-centered `256 m × 256 m` ROI
+/// (`8 m` cells across `32×32`) into the fixed `48 KiB` (`<= 64 KiB`) spatial table.
 /// Prioritizes `StampKind::Blast` craters ahead of `Hover`/`Tread` so heavy track traffic
 /// can never evict crater scorch or defoliation from foliage cells.
-pub fn pack_foliage_stamps_into(detail: &GroundDetail, out: &mut Vec<u8>) {
+pub fn pack_foliage_stamps_into(detail: &GroundDetail, focus_xz: [f32; 2], out: &mut Vec<u8>) {
     out.resize(STAMP_BUFFER_BYTES, 0);
     out.fill(0);
 
@@ -345,11 +393,25 @@ pub fn pack_foliage_stamps_into(detail: &GroundDetail, out: &mut Vec<u8>) {
         return;
     }
 
-    // Prioritize Blast craters first (newest-first), then Hover/Tread (newest-first).
+    // Window the 32×32 grid tightly around `focus_xz` (`256 m × 256 m`, `8 m` cells)
+    // snapped to cell multiples so distant stamps never bloat cell size or consume slots.
+    let origin_cell = stamp_roi_origin_cell(focus_xz);
+    let min_x = origin_cell[0] as f32 * STAMP_ROI_CELL_DM;
+    let min_z = origin_cell[1] as f32 * STAMP_ROI_CELL_DM;
+    let max_x = min_x + STAMP_ROI_SPAN_DM;
+    let max_z = min_z + STAMP_ROI_SPAN_DM;
+    let inv_cell = 1.0 / STAMP_ROI_CELL_DM;
+
+    let intersects_roi = |s: &GroundStamp| -> bool {
+        let r = stamp_reach(s);
+        s.pos.x + r >= min_x && s.pos.x - r < max_x && s.pos.z + r >= min_z && s.pos.z - r < max_z
+    };
+
+    // Prioritize Blast craters first (newest-first), then Hover/Tread (newest-first), within ROI.
     let mut selected: Vec<GroundStamp> = Vec::with_capacity(raw.len().min(STAMP_MAX_COUNT));
     let mut blasts: Vec<&GroundStamp> = raw
         .iter()
-        .filter(|s| s.kind == StampKind::Blast && s.strength > 0.005)
+        .filter(|s| s.kind == StampKind::Blast && s.strength > 0.005 && intersects_roi(s))
         .collect();
     blasts.sort_by(|a, b| b.serial.cmp(&a.serial));
     for s in blasts.into_iter().take(STAMP_MAX_COUNT) {
@@ -359,7 +421,7 @@ pub fn pack_foliage_stamps_into(detail: &GroundDetail, out: &mut Vec<u8>) {
     if selected.len() < STAMP_MAX_COUNT {
         let mut others: Vec<&GroundStamp> = raw
             .iter()
-            .filter(|s| s.kind != StampKind::Blast && s.strength > 0.005)
+            .filter(|s| s.kind != StampKind::Blast && s.strength > 0.005 && intersects_roi(s))
             .collect();
         others.sort_by(|a, b| b.serial.cmp(&a.serial));
         let rem = STAMP_MAX_COUNT - selected.len();
@@ -372,23 +434,7 @@ pub fn pack_foliage_stamps_into(detail: &GroundDetail, out: &mut Vec<u8>) {
         return;
     }
 
-    // Compute XZ bounding box enclosing all selected stamps + reach halos.
-    let mut min_x = f32::INFINITY;
-    let mut min_z = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_z = f32::NEG_INFINITY;
-    for s in &selected {
-        let r = stamp_reach(s);
-        min_x = min_x.min(s.pos.x - r);
-        min_z = min_z.min(s.pos.z - r);
-        max_x = max_x.max(s.pos.x + r);
-        max_z = max_z.max(s.pos.z + r);
-    }
-    let span = (max_x - min_x).max(max_z - min_z).max(16.0);
-    let cell_size = (span / STAMP_GRID_SIDE as f32).max(1.0);
-    let inv_cell = 1.0 / cell_size;
-
-    // Bin stamp indices into the 32x32 grid (Blast stamps already come first in `selected`).
+    // Bin ROI stamp indices into the 32x32 8m-cell grid (Blast stamps already come first).
     let mut cells: Vec<[u16; STAMP_MAX_CELL_REFS]> =
         vec![[0u16; STAMP_MAX_CELL_REFS]; STAMP_GRID_CELLS];
     let mut counts: Vec<u8> = vec![0u8; STAMP_GRID_CELLS];
@@ -542,20 +588,22 @@ pub(crate) fn castano_coverage_mips(
         }
         if non_zero {
             let max_scale = if n <= 4 { 2.2_f32 } else { 3.5_f32 };
-            let mut lo = 0.75_f32;
+            let mut lo = 0.25_f32;
             let mut hi = max_scale;
             let inv_pixels = 1.0 / pixels as f32;
+            let non_zero_pixels: u32 = hist[1..].iter().sum();
             for _ in 0..16 {
                 let mid = 0.5 * (lo + hi);
                 let threshold = cutoff_255 / mid;
-                let cov = if threshold <= 0.0 {
-                    1.0
+                let cov = if threshold <= 1.0 {
+                    // Zero-alpha texels (`hist[0]`) are left untouched at 0 and never pass.
+                    non_zero_pixels as f32 * inv_pixels
                 } else if threshold >= 255.5 {
                     0.0
                 } else {
-                    let bin = threshold.floor() as usize;
-                    let frac = threshold - bin as f32;
-                    let mut count = (1.0 - frac) * hist[bin.min(255)] as f32;
+                    let bin = (threshold.floor() as usize).clamp(1, 255);
+                    let frac = (threshold - bin as f32).clamp(0.0, 1.0);
+                    let mut count = (1.0 - frac) * hist[bin] as f32;
                     for &h in hist.iter().skip((bin + 1).min(256)) {
                         count += h as f32;
                     }
@@ -604,41 +652,58 @@ pub(crate) fn measure_mip_coverage(
 }
 
 /// Shared Main-World foliage state coordinating the single `48 KiB` `FoliageStampBuffer`
-/// and all registered `FoliageMaterial` handles (`grass`, `range_scrub`, `range_woods`).
+/// and all registered `FoliageMaterial` asset IDs (`grass`, `range_scrub`, `range_woods`).
+/// Uses weak `AssetId`s rather than strong `Handle`s so dropped materials & textures free on map switch.
 #[derive(Resource)]
 pub(crate) struct FoliageShared {
     pub(crate) stamp_buffer: Handle<ShaderBuffer>,
-    handles: Vec<(FoliageLayer, Handle<FoliageMaterial>)>,
+    handles: Vec<(FoliageLayer, AssetId<FoliageMaterial>)>,
     last_stamps_rev: u64,
+    last_stamp_roi_cell: Option<[i32; 2]>,
     last_generation: Option<u64>,
+    last_motion: Option<FoliageFrameMotion>,
     last_sync_key: Option<FoliageSyncKey>,
-    focus_xz: [f32; 2],
+    ring_center_xz: [f32; 2],
     dirty_handles: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct FoliageFrameMotion {
+    biome: BiomeKind,
+    sim_time: f32,
+    pressure: [Vec4; 8],
+    pressure_age: [Vec4; 2],
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct FoliageSyncKey {
     biome: BiomeKind,
     sim_time_bits: u32,
-    focus_bits: [u32; 2],
+    prev_wind_speed_bits: u32,
+    prev_sim_time_bits: u32,
+    ring_center_bits: [u32; 2],
     pressure_bits: [[u32; 4]; 8],
     pressure_age_bits: [[u32; 4]; 2],
+    prev_pressure_bits: [[u32; 4]; 8],
+    prev_pressure_age_bits: [[u32; 4]; 2],
 }
 
 impl FoliageSyncKey {
     fn from_inputs(
-        biome: BiomeKind,
-        sim_time: f32,
-        focus_xz: [f32; 2],
-        pressure: [Vec4; 8],
-        pressure_age: [Vec4; 2],
+        curr: FoliageFrameMotion,
+        prev: FoliageFrameMotion,
+        ring_center_xz: [f32; 2],
     ) -> Self {
         Self {
-            biome,
-            sim_time_bits: sim_time.to_bits(),
-            focus_bits: [focus_xz[0].to_bits(), focus_xz[1].to_bits()],
-            pressure_bits: pressure.map(|v| v.to_array().map(f32::to_bits)),
-            pressure_age_bits: pressure_age.map(|v| v.to_array().map(f32::to_bits)),
+            biome: curr.biome,
+            sim_time_bits: curr.sim_time.to_bits(),
+            prev_wind_speed_bits: prev.biome.wind_speed().to_bits(),
+            prev_sim_time_bits: prev.sim_time.to_bits(),
+            ring_center_bits: [ring_center_xz[0].to_bits(), ring_center_xz[1].to_bits()],
+            pressure_bits: curr.pressure.map(|v| v.to_array().map(f32::to_bits)),
+            pressure_age_bits: curr.pressure_age.map(|v| v.to_array().map(f32::to_bits)),
+            prev_pressure_bits: prev.pressure.map(|v| v.to_array().map(f32::to_bits)),
+            prev_pressure_age_bits: prev.pressure_age.map(|v| v.to_array().map(f32::to_bits)),
         }
     }
 }
@@ -649,15 +714,17 @@ impl FoliageShared {
             stamp_buffer: buffers.add(default_foliage_stamp_buffer()),
             handles: Vec::new(),
             last_stamps_rev: 0,
+            last_stamp_roi_cell: None,
             last_generation: None,
+            last_motion: None,
             last_sync_key: None,
-            focus_xz: [0.0, 0.0],
+            ring_center_xz: [0.0, 0.0],
             dirty_handles: true,
         }
     }
 
-    pub(crate) fn set_focus_xz(&mut self, focus_xz: [f32; 2]) {
-        self.focus_xz = focus_xz;
+    pub(crate) fn set_ring_center_xz(&mut self, ring_center_xz: [f32; 2]) {
+        self.ring_center_xz = ring_center_xz;
     }
 
     /// Create and register a `FoliageMaterial` sharing the global `FoliageStampBuffer`.
@@ -673,7 +740,7 @@ impl FoliageShared {
             layer,
             biome,
             gas.params.world_quality.y,
-            self.focus_xz,
+            self.ring_center_xz,
             gas.params.pressure,
             gas.params.pressure_age,
         );
@@ -684,7 +751,7 @@ impl FoliageShared {
                 stamps: self.stamp_buffer.clone(),
             },
         });
-        self.handles.push((layer, handle.clone()));
+        self.handles.push((layer, handle.id()));
         self.dirty_handles = true;
         handle
     }
@@ -762,8 +829,9 @@ impl Plugin for FoliagePlugin {
     }
 }
 
-/// Sync `FoliageStampBuffer` (only on `stamps_revision` / generation change) and `FoliageEnv`
-/// uniforms (only when wind, sim_time, focus, biome, or pressure slots change).
+/// Sync `FoliageStampBuffer` (on `stamps_revision`, generation change, or >= 1 ROI cell shift)
+/// and `FoliageEnv` uniforms (including previous-frame motion state for `MOTION_VECTOR_PREPASS`
+/// and geometric `desired_tile_ring` center for `ring_fade.xy`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_foliage_env(
     scene: Option<Res<Scene>>,
@@ -777,56 +845,83 @@ pub(crate) fn sync_foliage_env(
         return;
     };
 
-    // 1. Sync compact 48 KiB FoliageStampBuffer ONLY when stamps_revision or scene generation changed.
-    let stamps_changed = shared.last_generation != Some(scene.generation)
-        || shared.last_stamps_rev != gas.ground_detail.stamps_revision;
+    let focus_xz = super::camera_focus_xz(camera.iter().next(), &scene.sim);
+    let ring_center_xz = super::tile_ring_center_xz(focus_xz, scene.sim.size());
+    shared.ring_center_xz = ring_center_xz;
+
+    // 1. Sync compact 48 KiB FoliageStampBuffer windowed around `focus_xz` when stamps change,
+    //    generation changes, or `focus_xz` shifts by >= 1 ROI cell (`8 m`) with active stamps.
+    let generation_changed = shared.last_generation != Some(scene.generation);
+    let roi_cell = stamp_roi_origin_cell(focus_xz);
+    let roi_shifted = shared.last_stamp_roi_cell != Some(roi_cell);
+    let rev_changed = shared.last_stamps_rev != gas.ground_detail.stamps_revision;
+    let stamps_changed =
+        generation_changed || rev_changed || (roi_shifted && !gas.ground_detail.stamps().is_empty());
     if stamps_changed {
         if let Some(mut buf) = buffers.get_mut(&shared.stamp_buffer) {
             let bytes = buf.data.get_or_insert_with(|| vec![0u8; STAMP_BUFFER_BYTES]);
-            pack_foliage_stamps_into(&gas.ground_detail, bytes);
+            pack_foliage_stamps_into(&gas.ground_detail, focus_xz, bytes);
         }
         shared.last_generation = Some(scene.generation);
         shared.last_stamps_rev = gas.ground_detail.stamps_revision;
     }
+    shared.last_stamp_roi_cell = Some(roi_cell);
 
-    // 2. Keep near-ring fade center synced with camera focus (matches `grass.rs`).
-    let focus_xz = super::camera_focus_xz(camera.iter().next(), &scene.sim);
-    shared.focus_xz = focus_xz;
-
+    // 2. Track current & previous-frame deformation inputs for TAA `MOTION_VECTOR_PREPASS`,
+    //    snapping previous state to current on reset, pause, biome change, or time rewind.
     let biome = classify_biome(scene.sim.layout.as_ref());
     let sim_time = gas.params.world_quality.y;
-    let key = FoliageSyncKey::from_inputs(
+    let curr_motion = FoliageFrameMotion {
         biome,
         sim_time,
-        focus_xz,
-        gas.params.pressure,
-        gas.params.pressure_age,
-    );
+        pressure: gas.params.pressure,
+        pressure_age: gas.params.pressure_age,
+    };
+    let prev_motion = match shared.last_motion {
+        Some(prev)
+            if !generation_changed
+                && !scene.paused
+                && prev.biome == curr_motion.biome
+                && curr_motion.sim_time >= prev.sim_time =>
+        {
+            prev
+        }
+        _ => curr_motion,
+    };
+    shared.last_motion = Some(curr_motion);
 
+    // Prune any dropped weak material AssetIds immediately so stale entries never linger.
+    shared
+        .handles
+        .retain(|&(_, id)| materials.contains(id));
+
+    let key = FoliageSyncKey::from_inputs(curr_motion, prev_motion, ring_center_xz);
     if shared.last_sync_key == Some(key) && !shared.dirty_handles {
         return;
     }
 
-    // Prune any dropped material handles and update live ones.
-    shared
-        .handles
-        .retain(|(_, h)| materials.contains(h.id()));
     let handles = shared.handles.clone();
-    for (layer, handle) in &handles {
+    for (layer, id) in handles {
         let next_env = FoliageEnv::for_layer(
-            *layer,
+            layer,
             biome,
             sim_time,
-            focus_xz,
+            ring_center_xz,
             gas.params.pressure,
             gas.params.pressure_age,
+        )
+        .with_previous(
+            prev_motion.biome.wind_speed(),
+            prev_motion.sim_time,
+            prev_motion.pressure,
+            prev_motion.pressure_age,
         );
-        if let Some(mat) = materials.get(handle) {
+        if let Some(mat) = materials.get(id) {
             if mat.extension.env == next_env {
                 continue;
             }
         }
-        if let Some(mut mat) = materials.get_mut(handle) {
+        if let Some(mut mat) = materials.get_mut(id) {
             mat.extension.env = next_env;
         }
     }
@@ -862,19 +957,34 @@ mod tests {
         assert!(wgsl.contains("@binding(100) var<uniform> foliage: FoliageEnv;"));
         assert!(wgsl.contains("@binding(101) var<storage, read> foliage_stamps: array<vec4<f32>>;"));
         assert!(wgsl.contains("#ifdef PREPASS_PIPELINE"));
+        assert!(wgsl.contains("prev_wind: vec4<f32>"));
+        assert!(wgsl.contains("prev_pressure: array<vec4<f32>, 8>"));
+        assert!(wgsl.contains("prev_pressure_age: array<vec4<f32>, 2>"));
+        assert!(wgsl.contains("compute_foliage_displacement(prev_base.xyz, h, vert_above_ground, true)"));
         assert!(wgsl.contains("if p.w > 0.0"));
         assert!(wgsl.contains("MAX_BEND_RAD"));
         assert!(wgsl.contains("min(foliage.sss_tint.a, 0.35)"));
         assert!(wgsl.contains("min(sss_raw, 0.35)"));
         assert!(wgsl.contains("foliage_ring_fade("));
         assert!(wgsl.contains("sample_foliage_stamps("));
+        // P2-9: both MAY_DISCARD and !MAY_DISCARD prepass paths must guard `ring <= 0.001`.
+        let prepass_else = wgsl
+            .split("fn foliage_prepass_alpha_discard")
+            .nth(1)
+            .and_then(|s| s.split("#ifdef PREPASS_FRAGMENT").next())
+            .and_then(|s| s.rsplit("#else").next())
+            .expect("foliage_prepass_alpha_discard #else branch");
+        assert!(
+            prepass_else.contains("if ring <= 0.001"),
+            "prepass !MAY_DISCARD branch must explicitly discard ring <= 0.001"
+        );
         assert!(STAMP_BUFFER_BYTES <= 64 * 1024);
     }
 
     #[test]
     fn foliage_stamp_buffer_stays_under_64kib_and_prioritizes_blasts_over_treads() {
         let mut detail = GroundDetail::default();
-        // Push 1,200 tread stamps to exceed STAMP_MAX_COUNT (1,024), then push 4 Blast craters.
+        // Push 1,200 tread stamps to exceed STAMP_MAX_COUNT (1,024), then push a Blast crater.
         for i in 0..1200u32 {
             detail.push_stamp(GroundStamp {
                 pos: Vec3::new(100.0 + (i % 60) as f32 * 4.0, 32.0, 200.0 + (i / 60) as f32 * 4.0),
@@ -897,13 +1007,17 @@ mod tests {
         });
 
         let mut bytes = Vec::new();
-        pack_foliage_stamps_into(&detail, &mut bytes);
+        pack_foliage_stamps_into(&detail, [180.0, 240.0], &mut bytes);
         assert_eq!(bytes.len(), STAMP_BUFFER_BYTES);
         assert!(bytes.len() <= 64 * 1024);
 
         let header = read_vec4(&bytes, 0);
         assert_eq!(header.w as usize, STAMP_MAX_COUNT);
-        assert!(header.z > 0.0);
+        assert!(
+            (header.z - 1.0 / STAMP_ROI_CELL_DM).abs() < 1e-6,
+            "ROI grid must use 8 m (80 dm) cells, got inv_cell={}",
+            header.z
+        );
 
         // Slot 0 of STAMP_DATA_BASE must be the prioritized Blast crater (encoded >= 2.0).
         let s0_a = read_vec4(&bytes, STAMP_DATA_BASE);
@@ -925,6 +1039,417 @@ mod tests {
         let rv = read_vec4(&bytes, STAMP_REFS_BASE + (start >> 2));
         let first_idx = rv.to_array()[start & 3] as usize;
         assert_eq!(first_idx, 0, "Blast stamp must occupy first spatial slot in its cell");
+    }
+
+    #[test]
+    fn foliage_stamp_roi_window_keeps_8m_cells_filters_distant_and_reindexes_on_shift() {
+        let mut detail = GroundDetail::default();
+        // Distant battle spawns 9 km apart that previously stretched the global grid to >= 25 m cells.
+        for &(x, z) in &[(400.0, 400.0), (9600.0, 9600.0), (500.0, 9500.0)] {
+            detail.push_stamp(GroundStamp {
+                pos: Vec3::new(x, 32.0, z),
+                extent: 22.0,
+                dir: Vec2::X,
+                secondary: 10.0,
+                kind: StampKind::Blast,
+                strength: 0.9,
+                serial: 0,
+            });
+        }
+        // Active tank column driving 30 m across camera focus at (5000, 5000): 12 tread stamps
+        // spaced 25 dm apart span 4 different 8 m cells instead of saturating one 25 m cell!
+        for i in 0..12u32 {
+            detail.push_stamp(GroundStamp {
+                pos: Vec3::new(4880.0 + i as f32 * 25.0, 32.0, 5000.0),
+                extent: 6.0,
+                dir: Vec2::X,
+                secondary: 2.5,
+                kind: StampKind::Tread,
+                strength: 0.78,
+                serial: 0,
+            });
+        }
+
+        let mut bytes = Vec::new();
+        pack_foliage_stamps_into(&detail, [5000.0, 5000.0], &mut bytes);
+        let header = read_vec4(&bytes, 0);
+        // Only the 12 local ROI stamps are packed (all 3 distant 9 km blasts are filtered out).
+        assert_eq!(header.w as usize, 12);
+        assert!((header.z - 1.0 / STAMP_ROI_CELL_DM).abs() < 1e-6);
+
+        // Every cell along the 30 m tank track stays strictly below saturation (`< 8` refs).
+        let mut max_cell_refs = 0usize;
+        let mut non_empty_cells = 0usize;
+        for ci in 0..STAMP_GRID_CELLS {
+            let pair = read_vec4(&bytes, STAMP_GRID_BASE + (ci >> 1));
+            let count = if (ci & 1) == 0 {
+                pair.y as usize
+            } else {
+                pair.w as usize
+            };
+            if count > 0 {
+                non_empty_cells += 1;
+                max_cell_refs = max_cell_refs.max(count);
+            }
+        }
+        assert!(non_empty_cells >= 4, "expected track spread across >= 4 8 m cells, got {non_empty_cells}");
+        assert!(
+            max_cell_refs <= 5,
+            "8 m ROI cells must not saturate STAMP_MAX_CELL_REFS (8), got {max_cell_refs}"
+        );
+
+        // Shifting focus by >= 1 cell (`+85 dm`) updates the ROI origin cell cleanly.
+        let mut bytes_shifted = Vec::new();
+        pack_foliage_stamps_into(&detail, [5085.0, 5000.0], &mut bytes_shifted);
+        let h2 = read_vec4(&bytes_shifted, 0);
+        assert_eq!(
+            h2.x - header.x,
+            STAMP_ROI_CELL_DM,
+            "focus shift >= 1 cell must advance ROI origin by 1 cell (80 dm)"
+        );
+    }
+
+    #[test]
+    fn foliage_motion_vectors_track_previous_frame_and_snap_on_pause_and_reset() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../../data/fixture-turn.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.units.clear();
+        let sim =
+            sim_core::blast::BlastRange::with_layout(super::super::config(false, false), layout)
+                .unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<StandardMaterial>();
+        app.add_plugins(FoliagePlugin);
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+        let mut gas = GasInput::default();
+        gas.params.world_quality.y = 1.0;
+        gas.params.pressure[0] = Vec4::new(100.0, 32.0, 100.0, 20.0);
+        gas.params.pressure_age[0].x = 0.10;
+        app.insert_resource(gas);
+
+        let mat_handle = {
+            let world = app.world_mut();
+            let gas = world.resource::<GasInput>().clone();
+            let mut shared = world.remove_resource::<FoliageShared>().unwrap();
+            let mut materials = world.resource_mut::<Assets<FoliageMaterial>>();
+            let h = shared.create_material(
+                FoliageLayer::Woods,
+                StandardMaterial::default(),
+                BiomeKind::TemperateLimestone,
+                &gas,
+                &mut materials,
+            );
+            world.insert_resource(shared);
+            h
+        };
+
+        // Frame 0 (initial): previous snaps to current (zero startup velocity).
+        app.update();
+        let env0 = app
+            .world()
+            .resource::<Assets<FoliageMaterial>>()
+            .get(&mat_handle)
+            .unwrap()
+            .extension
+            .env;
+        assert_eq!(env0.wind.w, 1.0);
+        assert_eq!(env0.prev_wind.w, 1.0);
+        assert_eq!(env0.prev_pressure[0], env0.pressure[0]);
+
+        // Frame 1 (unpaused step): prev retains Frame 0 while curr reflects Frame 1.
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.params.world_quality.y = 1.25;
+            gas.params.pressure[0] = Vec4::new(100.0, 32.0, 100.0, 24.0);
+            gas.params.pressure_age[0].x = 0.35;
+        }
+        app.update();
+        let env1 = app
+            .world()
+            .resource::<Assets<FoliageMaterial>>()
+            .get(&mat_handle)
+            .unwrap()
+            .extension
+            .env;
+        assert_eq!(env1.wind.w, 1.25);
+        assert_eq!(env1.prev_wind.w, 1.0);
+        assert_eq!(env1.pressure[0].w, 24.0);
+        assert_eq!(env1.prev_pressure[0].w, 20.0);
+        assert_eq!(env1.pressure_age[0].x, 0.35);
+        assert_eq!(env1.prev_pressure_age[0].x, 0.10);
+
+        // Frame 2 (same sim_time without advance): prev catches up to 1.25 (zero false smear).
+        app.update();
+        let env2 = app
+            .world()
+            .resource::<Assets<FoliageMaterial>>()
+            .get(&mat_handle)
+            .unwrap()
+            .extension
+            .env;
+        assert_eq!(env2.prev_wind.w, 1.25);
+        assert_eq!(env2.prev_pressure[0].w, 24.0);
+
+        // Frame 3 (paused): prev snaps immediately to current even if sim_time jumped.
+        app.world_mut().resource_mut::<Scene>().paused = true;
+        app.world_mut().resource_mut::<GasInput>().params.world_quality.y = 2.0;
+        app.update();
+        let env3 = app
+            .world()
+            .resource::<Assets<FoliageMaterial>>()
+            .get(&mat_handle)
+            .unwrap()
+            .extension
+            .env;
+        assert_eq!(env3.wind.w, 2.0);
+        assert_eq!(env3.prev_wind.w, 2.0);
+
+        // Frame 4 (unpaused + generation reset): prev snaps immediately to current.
+        {
+            let mut sc = app.world_mut().resource_mut::<Scene>();
+            sc.paused = false;
+            sc.generation += 1;
+        }
+        app.world_mut().resource_mut::<GasInput>().params.world_quality.y = 3.0;
+        app.update();
+        let env4 = app
+            .world()
+            .resource::<Assets<FoliageMaterial>>()
+            .get(&mat_handle)
+            .unwrap()
+            .extension
+            .env;
+        assert_eq!(env4.wind.w, 3.0);
+        assert_eq!(env4.prev_wind.w, 3.0);
+    }
+
+    #[test]
+    fn foliage_height_clamped_deformation_never_plunges_below_terrain() {
+        const MAX_BEND_RAD: f32 = 1.134464;
+        // Mirror `foliage_ext.wgsl` unified height-clamped deformation math.
+        let eval_dy_and_dxz = |vert_above_ground: f32, h: f32, theta: f32, crush: f32, defol: f32| {
+            let bend_reach = vert_above_ground * h;
+            let dxz = theta.sin() * bend_reach + crush * vert_above_ground * 0.55;
+            let bend_keep = 1.0 - (1.0 - theta.cos()) * h;
+            let crush_keep = 1.0 - crush * 0.62;
+            let defol_keep = 1.0 - defol * 0.36;
+            let keep_y = (bend_keep * crush_keep * defol_keep).max(0.12);
+            let dy = -(vert_above_ground * (1.0 - keep_y)).min(vert_above_ground * 0.88);
+            (dxz, dy)
+        };
+
+        // Test every real minimum/typical plant height from Review #129 P1-4:
+        let cases = [
+            ("meadow_spreading_leaf", 0.74_f32, FoliageLayer::GrassMeadow),
+            ("grass_blades_short", 0.97_f32, FoliageLayer::GrassBlades),
+            ("scrub_short_bunch_1.9dm", 1.06_f32, FoliageLayer::Scrub),
+            ("woods_short_tree_19dm", 17.5_f32, FoliageLayer::Woods),
+            ("woods_tall_pine_65dm", 63.0_f32, FoliageLayer::Woods),
+        ];
+        for (label, actual_above_ground, layer) in cases {
+            // 1. With per-vertex `UV_1` exact height: worst-case 65° bend + full crush + full defol.
+            let (dxz, dy) = eval_dy_and_dxz(actual_above_ground, 1.0, MAX_BEND_RAD, 1.0, 1.0);
+            assert!(
+                actual_above_ground + dy >= 0.11 * actual_above_ground,
+                "{label} (UV_1): plunged below ground! y0={actual_above_ground} dy={dy}"
+            );
+            assert!(
+                dxz <= actual_above_ground * 1.5,
+                "{label} (UV_1): excessive sideways stretch dxz={dxz} vs h={actual_above_ground}"
+            );
+
+            // 2. With conservative per-layer `canopy.w` fallback (no UV_1): STILL never below ground!
+            let fallback_h = layer.canopy_vec().w;
+            let (_, dy_fb) = eval_dy_and_dxz(fallback_h, 1.0, MAX_BEND_RAD, 1.0, 1.0);
+            assert!(
+                actual_above_ground + dy_fb >= 0.0,
+                "{label} (fallback canopy.w={fallback_h}): plunged below ground! y0={actual_above_ground} dy={dy_fb}"
+            );
+        }
+    }
+
+    #[test]
+    fn foliage_shared_weak_asset_ids_free_dropped_meadow_material_and_texture() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../../data/fixture-turn.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.units.clear();
+        let sim =
+            sim_core::blast::BlastRange::with_layout(super::super::config(false, false), layout)
+                .unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<StandardMaterial>();
+        app.init_asset::<Image>();
+        app.add_plugins(FoliagePlugin);
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+        app.insert_resource(GasInput::default());
+
+        let mat_handle = {
+            let world = app.world_mut();
+            let img = world.resource_mut::<Assets<Image>>().add(render::tex::tile_image(
+                render::look::Tile {
+                    size: 4,
+                    mips: 1,
+                    rgba: vec![200u8; 4 * 4 * 4],
+                },
+                true,
+            ));
+            let gas = world.resource::<GasInput>().clone();
+            let mut shared = world.remove_resource::<FoliageShared>().unwrap();
+            let mut materials = world.resource_mut::<Assets<FoliageMaterial>>();
+            let h = shared.create_material(
+                FoliageLayer::GrassMeadow,
+                StandardMaterial {
+                    base_color_texture: Some(img),
+                    ..default()
+                },
+                BiomeKind::ProvingGround,
+                &gas,
+                &mut materials,
+            );
+            world.insert_resource(shared);
+            h
+        };
+
+        app.update();
+        assert_eq!(app.world().resource::<Assets<FoliageMaterial>>().len(), 1);
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
+        assert_eq!(app.world().resource::<FoliageShared>().handles.len(), 1);
+
+        // Dropping the caller's handle must free BOTH the FoliageMaterial and its meadow Image.
+        drop(mat_handle);
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().resource::<Assets<FoliageMaterial>>().len(),
+            0,
+            "FoliageShared must not hold strong Handles that leak dropped materials"
+        );
+        assert_eq!(
+            app.world().resource::<Assets<Image>>().len(),
+            0,
+            "meadow texture must be freed when its FoliageMaterial is dropped"
+        );
+        assert_eq!(
+            app.world().resource::<FoliageShared>().handles.len(),
+            0,
+            "dropped AssetIds must be pruned from FoliageShared::handles"
+        );
+    }
+
+    #[test]
+    fn castano_coverage_mips_ignores_hist0_at_low_cutoff_and_scales_down_to_quarter() {
+        // 1. Very low cutoff (`0.01` -> `cutoff_255 = 2.55`): `hist[0]` (75% empty texels)
+        //    must NEVER be counted toward coverage, and `px[3] == 0` stays strictly 0.
+        //    Use `base_size = 16` (`mip 1` = `8×8`, `n = 8 > 4` -> `max_scale = 3.5`).
+        let mut low = Vec::new();
+        // Mip 0 (16×16 = 256 px): 64 covered pixels (`alpha = 200`, 25% coverage), 192 zero pixels.
+        for i in 0..256 {
+            low.extend_from_slice(&[100, 120, 80, if i < 64 { 200 } else { 0 }]);
+        }
+        // Mip 1 (8×8 = 64 px): 15 pixels at `alpha = 1`, 49 pixels at `alpha = 0` (< 25% non-zero).
+        // Excluding `hist[0]` keeps `cov <= 15/64 < 0.25`, driving scale to `max_scale = 3.5` so
+        // `1 * 3.5 -> 4 >= 3` passes cutoff while every zero pixel stays strictly 0.
+        for i in 0..64 {
+            low.extend_from_slice(&[100, 120, 80, if i < 15 { 1 } else { 0 }]);
+        }
+        let out_low = castano_coverage_mips(&low, 16, 2, 0.01);
+        let mip1_low = &out_low[256 * 4..];
+        for (i, px) in mip1_low.chunks_exact(4).enumerate() {
+            if i < 15 {
+                assert!(
+                    px[3] >= 3,
+                    "non-zero pixel {i} must scale up to pass cutoff without hist[0] interference, got {}",
+                    px[3]
+                );
+            } else {
+                assert_eq!(px[3], 0, "zero-alpha pixel {i} must stay strictly 0");
+            }
+        }
+
+        // 2. Over-covered coarse mip: mip 0 has 25% coverage at cutoff 0.50 (`127.5`), while
+        //    mip 1 has 4 pixels `[250, 200, 160, 140]` (100% covered at scale=1.0; at scale=0.75
+        //    still 50% covered `[188, 150, 120, 105]`, needs `scale ~ 0.57 < 0.75` to hit 25%!).
+        let mut over = Vec::new();
+        for i in 0..16 {
+            over.extend_from_slice(&[90, 140, 70, if i < 4 { 255 } else { 0 }]);
+        }
+        for a in [250u8, 200, 160, 140] {
+            over.extend_from_slice(&[90, 140, 70, a]);
+        }
+        let out_over = castano_coverage_mips(&over, 4, 2, 0.50);
+        let cov1 = measure_mip_coverage(&out_over, 4, 1, 0.50);
+        assert!(
+            (cov1 - 0.25).abs() < 0.01,
+            "lo = 0.25 must allow downward rescaling below 0.75 to match 25% base coverage, got {cov1}"
+        );
     }
 
     #[test]
@@ -1096,10 +1621,16 @@ mod tests {
             true,
         ));
 
-        let mut quad = Mesh::from(Rectangle::new(2.0, 2.0));
-        let vc = quad.count_vertices();
-        quad.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.4, 0.6, 0.25, 1.0]; vc]);
-        let mesh = world.resource_mut::<Assets<Mesh>>().add(quad);
+        let mut quad_uv_b = Mesh::from(Rectangle::new(2.0, 2.0));
+        let vc = quad_uv_b.count_vertices();
+        quad_uv_b.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.4, 0.6, 0.25, 1.0]; vc]);
+        quad_uv_b.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[1.5, 2.0]; vc]);
+        let mesh_uv_b = world.resource_mut::<Assets<Mesh>>().add(quad_uv_b);
+
+        let mut quad_plain = Mesh::from(Rectangle::new(2.0, 2.0));
+        let vc_p = quad_plain.count_vertices();
+        quad_plain.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.4, 0.6, 0.25, 1.0]; vc_p]);
+        let mesh_plain = world.resource_mut::<Assets<Mesh>>().add(quad_plain);
 
         let stamp_buf = world.resource::<FoliageShared>().stamp_buffer.clone();
         let masked_mat = world
@@ -1157,14 +1688,15 @@ mod tests {
                 },
             });
 
-        // Shadow-casting masked foliage (like `range_woods`) + non-shadow-casting opaque blades.
+        // Shadow-casting masked foliage WITH UV_1 (exact per-vertex height) + non-shadow-casting
+        // opaque blades WITHOUT UV_1 (conservative fallback) so BOTH shader permutations compile!
         world.spawn((
-            Mesh3d(mesh.clone()),
+            Mesh3d(mesh_uv_b),
             MeshMaterial3d(masked_mat),
             Transform::from_xyz(-0.8, 0.0, 0.0),
         ));
         world.spawn((
-            Mesh3d(mesh),
+            Mesh3d(mesh_plain),
             MeshMaterial3d(opaque_mat),
             bevy::light::NotShadowCaster,
             Transform::from_xyz(0.8, 0.0, 0.0),

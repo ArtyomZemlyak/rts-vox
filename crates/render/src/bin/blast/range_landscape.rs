@@ -348,16 +348,82 @@ fn in_cleared_zone(layout: Option<&RangeLayout>, x: i32, z: i32) -> bool {
         .any(|zone| zone.level.is_some() && zone.contains([x, z], 0))
 }
 
+fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn coprime_near(n: usize, target: usize) -> usize {
+    if n <= 1 {
+        return 1;
+    }
+    let start = target.clamp(1, n - 1);
+    for delta in 0..n {
+        let cand = (start + delta) % n;
+        if cand > 0 && gcd_usize(cand, n) == 1 {
+            return cand;
+        }
+    }
+    1
+}
+
+/// Deterministic 2D coprime permutation parameters over `[0..nx) × [0..nz)` so any prefix
+/// visits North/South/East/West quadrants uniformly without scanline cutoff bands.
+fn grid_permutation_params(nx: usize, nz: usize) -> (usize, usize, usize) {
+    let total = nx * nz;
+    let sx = coprime_near(nx, ((nx as f64) * 0.618_033_988_7) as usize);
+    let sz = coprime_near(nz, ((nz as f64) * 0.381_966_011_3) as usize);
+    let target = ((total as f64) * 0.618_033_988_7) as usize;
+    let mut stride = coprime_near(total, target);
+    if nx > 4 && total > 1 {
+        let lo = nx / 4;
+        let hi = nx - lo;
+        for delta in 0..total {
+            let cand = (target + delta) % total;
+            if cand > 0 && gcd_usize(cand, total) == 1 {
+                let rem = cand % nx;
+                if rem >= lo && rem <= hi {
+                    stride = cand;
+                    break;
+                }
+            }
+        }
+    }
+    (stride, sx, sz)
+}
+
+#[inline]
+fn permuted_grid_index(
+    k: usize,
+    nx: usize,
+    nz: usize,
+    stride: usize,
+    sx: usize,
+    sz: usize,
+) -> (usize, usize) {
+    let total = (nx * nz) as u64;
+    let p = ((k as u64 * stride as u64) % total) as usize;
+    let gx = (((p % nx) as u64 * sx as u64) % nx as u64) as usize;
+    let gz = (((p / nx) as u64 * sz as u64) % nz as u64) as usize;
+    (gx, gz)
+}
+
 /// Survey-driven cliff outcrop, talus skirt, and scree-fan rock placement for all non-PG maps.
-/// Uses map-relative elevation (`sim.ground_level()`) and actual `fields.size` — zero hardcoded
-/// `y < 311` / `10_000` PG coordinates — so it works across `Basalt Rift` (`ground=80`),
-/// `Alpine Pass`, `Wind Ridge`, `Quarries`, `Ore Junction`, `Caldera`, `Kamenets`, and `KM`.
+/// Uses map-relative elevation (`sim.ground_level()`), separate cliff vs scree budgets, per-tile
+/// quotas, and 2D coprime grid permutations so 1 km² rocky maps receive uniform coverage across
+/// all four quadrants without North-to-South scanline starvation.
 fn place_survey_rocks(
     sim: &BlastRange,
     fields: &GroundSurvey,
     stone: &mut impl FnMut(i32, i32, f32, u32, bool) -> bool,
 ) {
     const MAX_SURVEY_STONES: usize = 12_000;
+    const MAX_CLIFF_STONES: usize = 5_000;
+    const QUOTA_TILE: i32 = 512;
     let [w, d] = fields.size.map(|v| v as i32);
     if w < 96 || d < 96 {
         return;
@@ -365,41 +431,68 @@ fn place_survey_rocks(
     let layout = sim.layout.as_ref();
     let base_y = sim.ground_level();
     let volcanic_low = base_y <= 96;
-    let mut emitted = 0usize;
+    let tiles_x = ((w + QUOTA_TILE - 1) / QUOTA_TILE).max(1) as usize;
+    let tiles_z = ((d + QUOTA_TILE - 1) / QUOTA_TILE).max(1) as usize;
+    let tile_count = (tiles_x * tiles_z).max(1);
 
-    let mut try_stone =
-        |emitted: &mut usize, x: i32, z: i32, length: f32, seed: u32, face: bool| -> bool {
-            if *emitted >= MAX_SURVEY_STONES
-                || x < 8
-                || z < 8
-                || x >= w - 8
-                || z >= d - 8
-                || in_cleared_zone(layout, x, z)
-                || grass::on_layout_road(layout, x, z)
-                || fields.channel(x, z, 5, 2) > 0.08
-                || fields.service_wear(x, z) > 0.16
-            {
-                return false;
-            }
-            let road_clear = fields.channel(x, z, 1, 0) * 144.0 - 64.0;
-            if road_clear < length * 0.65 + 4.0 {
-                return false;
-            }
-            if stone(x, z, length, seed, face) {
-                *emitted += 1;
-                true
-            } else {
-                false
-            }
-        };
+    let mut try_stone = |emitted: &mut usize,
+                         budget: usize,
+                         tile_counts: &mut [u16],
+                         tile_cap: u16,
+                         x: i32,
+                         z: i32,
+                         length: f32,
+                         seed: u32,
+                         face: bool|
+     -> bool {
+        if *emitted >= budget
+            || x < 8
+            || z < 8
+            || x >= w - 8
+            || z >= d - 8
+            || in_cleared_zone(layout, x, z)
+            || grass::on_layout_road(layout, x, z)
+            || fields.channel(x, z, 5, 2) > 0.08
+            || fields.service_wear(x, z) > 0.16
+        {
+            return false;
+        }
+        let ti = ((z / QUOTA_TILE) as usize) * tiles_x + (x / QUOTA_TILE) as usize;
+        if tile_counts[ti] >= tile_cap {
+            return false;
+        }
+        let road_clear = fields.channel(x, z, 1, 0) * 144.0 - 64.0;
+        if road_clear < length * 0.65 + 4.0 {
+            return false;
+        }
+        if stone(x, z, length, seed, face) {
+            *emitted += 1;
+            tile_counts[ti] = tile_counts[ti].saturating_add(1);
+            true
+        } else {
+            false
+        }
+    };
 
     // 1. Steep cliff, canyon-wall, peak, and volcanic-rift rock faces + cliff-foot talus skirts.
+    //    Bounded by its own `MAX_CLIFF_STONES` budget, per-tile quota, and 2D coprime permutation.
     let cliff_step = 58i32;
-    for z0 in (24..d - 24).step_by(cliff_step as usize) {
-        for x0 in (24..w - 24).step_by(cliff_step as usize) {
-            if emitted >= MAX_SURVEY_STONES {
-                return;
+    let cliff_nx = (((w - 48) + cliff_step - 1) / cliff_step).max(0) as usize;
+    let cliff_nz = (((d - 48) + cliff_step - 1) / cliff_step).max(0) as usize;
+    let mut cliff_emitted = 0usize;
+    let mut cliff_tiles = vec![0u16; tile_count];
+    let cliff_tile_cap = ((MAX_CLIFF_STONES / tile_count) * 4)
+        .max(80)
+        .min(u16::MAX as usize) as u16;
+    if cliff_nx > 0 && cliff_nz > 0 {
+        let (stride, sx, sz) = grid_permutation_params(cliff_nx, cliff_nz);
+        for k in 0..(cliff_nx * cliff_nz) {
+            if cliff_emitted >= MAX_CLIFF_STONES {
+                break;
             }
+            let (gx, gz) = permuted_grid_index(k, cliff_nx, cliff_nz, stride, sx, sz);
+            let x0 = 24 + gx as i32 * cliff_step;
+            let z0 = 24 + gz as i32 * cliff_step;
             let seed = hash((x0 as u32).wrapping_mul(65536) ^ (z0 as u32) ^ 0x41a7_3c19);
             let r = |i| roll(seed, i);
             let x = x0 + (r(1) * (cliff_step - 4) as f32) as i32;
@@ -416,10 +509,23 @@ fn place_survey_rocks(
             let down = cliff / slope;
             if slope > 0.48 && rock > 0.42 && r(20) < 0.88 {
                 let span = 44.0 + 70.0 * r(24);
-                try_stone(&mut emitted, x, z, span, seed, true);
+                try_stone(
+                    &mut cliff_emitted,
+                    MAX_CLIFF_STONES,
+                    &mut cliff_tiles,
+                    cliff_tile_cap,
+                    x,
+                    z,
+                    span,
+                    seed,
+                    true,
+                );
                 let step = down.perp() * span * (r(33) - 0.5);
                 try_stone(
-                    &mut emitted,
+                    &mut cliff_emitted,
+                    MAX_CLIFF_STONES,
+                    &mut cliff_tiles,
+                    cliff_tile_cap,
                     x + step.x as i32,
                     z + step.y as i32,
                     span * (0.42 + 0.30 * r(34)),
@@ -444,14 +550,27 @@ fn place_survey_rocks(
                 && r(21) < 0.24 + 0.38 * rock + 0.22 * slope.min(1.0)
             {
                 let size = 8.5 + 30.0 * r(32).powi(2);
-                try_stone(&mut emitted, fx, fz, size, hash(seed ^ 71), false);
+                try_stone(
+                    &mut cliff_emitted,
+                    MAX_CLIFF_STONES,
+                    &mut cliff_tiles,
+                    cliff_tile_cap,
+                    fx,
+                    fz,
+                    size,
+                    hash(seed ^ 71),
+                    false,
+                );
                 for i in 0..(3 + seed % 5) {
                     let dist = size * (0.28 + r(78 + i) * 0.96);
                     let across = size * (r(110 + i) - 0.5) * 1.6;
                     let a = fx + (down.x * dist - down.y * across) as i32;
                     let b = fz + (down.y * dist + down.x * across) as i32;
                     try_stone(
-                        &mut emitted,
+                        &mut cliff_emitted,
+                        MAX_CLIFF_STONES,
+                        &mut cliff_tiles,
+                        cliff_tile_cap,
                         a,
                         b,
                         (size * (0.11 + r(160 + i).powi(2) * 0.42)).max(2.1),
@@ -464,12 +583,26 @@ fn place_survey_rocks(
     }
 
     // 2. Survey scree fans, rocky shorelines, and footslope angular gravel clusters.
+    //    Always receives `>= 7,000` guaranteed stones (`MAX_SURVEY_STONES - cliff_emitted`)
+    //    distributed uniformly via 2D coprime permutation and independent per-tile quotas.
+    let scree_budget = MAX_SURVEY_STONES.saturating_sub(cliff_emitted);
     let scree_step = 42i32;
-    for z0 in (24..d - 24).step_by(scree_step as usize) {
-        for x0 in (24..w - 24).step_by(scree_step as usize) {
-            if emitted >= MAX_SURVEY_STONES {
-                return;
+    let scree_nx = (((w - 48) + scree_step - 1) / scree_step).max(0) as usize;
+    let scree_nz = (((d - 48) + scree_step - 1) / scree_step).max(0) as usize;
+    let mut scree_emitted = 0usize;
+    let mut scree_tiles = vec![0u16; tile_count];
+    let scree_tile_cap = ((scree_budget / tile_count) * 4)
+        .max(112)
+        .min(u16::MAX as usize) as u16;
+    if scree_nx > 0 && scree_nz > 0 {
+        let (stride, sx, sz) = grid_permutation_params(scree_nx, scree_nz);
+        for k in 0..(scree_nx * scree_nz) {
+            if scree_emitted >= scree_budget {
+                break;
             }
+            let (gx, gz) = permuted_grid_index(k, scree_nx, scree_nz, stride, sx, sz);
+            let x0 = 24 + gx as i32 * scree_step;
+            let z0 = 24 + gz as i32 * scree_step;
             let key = hash((x0 as u32).wrapping_mul(65536) ^ (z0 as u32) ^ 0x9191_5d37);
             let r = |i| roll(key, i);
             let x = x0 + (r(1) * scree_step as f32) as i32;
@@ -489,18 +622,28 @@ fn place_survey_rocks(
                 .unwrap_or_else(|| Vec2::from_angle(r(11) * std::f32::consts::TAU));
             let span = (6.0 + 18.0 * supply) * (0.38 + 0.72 * r(7).powi(2));
             let count = 3 + key % 5;
-            for k in 0..count {
-                let travel = if k == 0 { 0.0 } else { r(40 + k).sqrt() };
+            for j in 0..count {
+                let travel = if j == 0 { 0.0 } else { r(40 + j).sqrt() };
                 let at = fall * (travel - 0.20) * 28.0
-                    + fall.perp() * (r(70 + k) - 0.5) * (6.0 + 32.0 * travel);
+                    + fall.perp() * (r(70 + j) - 0.5) * (6.0 + 32.0 * travel);
                 let a = x + at.x as i32;
                 let b = z + at.y as i32;
-                let size = if k == 0 {
+                let size = if j == 0 {
                     span
                 } else {
-                    (span * (0.14 + r(100 + k).powi(2) * 0.58) * (1.0 - 0.35 * travel)).max(2.0)
+                    (span * (0.14 + r(100 + j).powi(2) * 0.58) * (1.0 - 0.35 * travel)).max(2.0)
                 };
-                try_stone(&mut emitted, a, b, size, hash(key ^ (k + 311)), false);
+                try_stone(
+                    &mut scree_emitted,
+                    scree_budget,
+                    &mut scree_tiles,
+                    scree_tile_cap,
+                    a,
+                    b,
+                    size,
+                    hash(key ^ (j + 311)),
+                    false,
+                );
             }
         }
     }
@@ -2197,5 +2340,114 @@ mod tests {
                 s.blue >= s.red
             });
         assert!(cool_granite, "AlpineGranite rock palette must use cool granite/slate tints");
+    }
+
+    #[test]
+    fn place_survey_rocks_covers_all_four_quadrants_uniformly_under_budget_cap() {
+        // 1. Verify 2D coprime grid permutation is a true bijection AND uniformly covers
+        //    all 4 quadrants even on a small 10% prefix of a 1 km² (`238×238`) scree grid.
+        let (nx, nz) = (238usize, 238usize);
+        let (stride, sx, sz) = grid_permutation_params(nx, nz);
+        let mut seen = vec![false; nx * nz];
+        let mut prefix_quads = [0usize; 4];
+        let prefix_len = (nx * nz) / 10;
+        for k in 0..(nx * nz) {
+            let (gx, gz) = permuted_grid_index(k, nx, nz, stride, sx, sz);
+            let slot = gz * nx + gx;
+            assert!(!seen[slot], "duplicate cell ({gx},{gz}) at k={k}");
+            seen[slot] = true;
+            if k < prefix_len {
+                let q = usize::from(gx >= nx / 2) + 2 * usize::from(gz >= nz / 2);
+                prefix_quads[q] += 1;
+            }
+        }
+        assert!(seen.into_iter().all(|v| v));
+        for (qi, &cnt) in prefix_quads.iter().enumerate() {
+            let expected = prefix_len / 4;
+            assert!(
+                cnt > expected * 8 / 10 && cnt < expected * 12 / 10,
+                "10% prefix quadrant {qi} unbalanced: {cnt} vs ~{expected}"
+            );
+        }
+
+        // 2. Run `place_survey_rocks` on a uniformly rocky 3,072×3,072 map with steep ridges
+        //    across all four quadrants so BOTH cliff and scree saturate the 12,000 cap.
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.size = [3072, 512, 3072];
+        layout.ground_level = 80;
+        layout.procedural_relief = false;
+        layout.course = None;
+        layout.gun_point = true;
+        layout.authored_surface = true;
+        layout.forest_regions = Some(Vec::new());
+        layout.blocks.clear();
+        layout.units.clear();
+        layout.zones.clear();
+        layout.roads.clear();
+        layout.clear_min = [0, 0];
+        layout.clear_max = [16, 16];
+        layout.gun = [64, 80, 64];
+        layout.target = [96, 80, 64];
+        let (gw, gh) = (192usize, 192usize); // 192 * 16 = 3072
+        let mut heights = vec![80i32; gw * gh];
+        let mut mats = vec![6u16; gw * gh];
+        for cz in 0..gh {
+            for cx in 0..gw {
+                // Periodic steep rocky ridges across the entire map (north, south, east, west).
+                let wave = (((cx % 12) as i32 - 6).abs() + ((cz % 12) as i32 - 6).abs()) * 7;
+                heights[cz * gw + cx] = 80 + wave;
+                mats[cz * gw + cx] = 6;
+            }
+        }
+        layout.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0],
+            cell: 16,
+            size: [gw as u32, gh as u32],
+            heights,
+            materials: mats,
+            interpolated: true,
+            relief: Vec::new(),
+        });
+        let survey = render::auto_survey::synthesize(&layout).unwrap();
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+
+        let mut total = 0usize;
+        let mut faces = 0usize;
+        let mut non_faces = 0usize;
+        let mut quads = [0usize; 4];
+        let mut face_quads = [0usize; 4];
+        place_survey_rocks(&sim, &survey, &mut |x, z, _len, _seed, face| {
+            total += 1;
+            let q = usize::from(x >= 1536) + 2 * usize::from(z >= 1536);
+            quads[q] += 1;
+            if face {
+                faces += 1;
+                face_quads[q] += 1;
+            } else {
+                non_faces += 1;
+            }
+            true
+        });
+
+        assert_eq!(total, 12_000, "test fixture must saturate the 12,000 survey stone cap");
+        assert!(faces > 500, "cliff pass must emit cliff faces, got {faces}");
+        assert!(non_faces > 5_000, "scree pass must retain its own budget, got {non_faces}");
+        let south_total = quads[2] + quads[3];
+        let north_total = quads[0] + quads[1];
+        assert!(
+            south_total >= 4_500 && north_total >= 4_500,
+            "southern half must never be starved: north={north_total} south={south_total} quads={quads:?}"
+        );
+        for (qi, &cnt) in quads.iter().enumerate() {
+            assert!(
+                cnt >= 2_000,
+                "quadrant {qi} starved under 12,000 cap: quads={quads:?}"
+            );
+            assert!(
+                face_quads[qi] >= 100,
+                "cliff faces in quadrant {qi} starved: face_quads={face_quads:?}"
+            );
+        }
     }
 }
