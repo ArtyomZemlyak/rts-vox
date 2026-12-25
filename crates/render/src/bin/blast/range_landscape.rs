@@ -104,6 +104,17 @@ impl Library {
             debris,
         }
     }
+
+    /// Update the 6 shared geological rock-tone `StandardMaterial` colors in-place
+    /// to match the active map's biome while keeping `Assets<StandardMaterial>` at 6 entries.
+    fn apply_biome(&self, biome: grass::BiomeKind, materials: &mut Assets<StandardMaterial>) {
+        let palette = biome.rock_palette_srgb();
+        for (handle, [r, g, b]) in self.materials.iter().zip(palette) {
+            if let Some(mut mat) = materials.get_mut(handle) {
+                mat.base_color = Color::srgb(r, g, b);
+            }
+        }
+    }
 }
 
 type EditStamp = (usize, u64);
@@ -318,16 +329,196 @@ fn road_cut(sim: &BlastRange, fields: &GroundSurvey, mut emit: impl FnMut(Placem
     }
 }
 
+/// True when `(x, z)` sits inside a cleared/leveled deployment zone or firing apron
+/// where procedural non-PG rocks must stay clear of buildings and unit spawn lanes.
+fn in_cleared_zone(layout: Option<&RangeLayout>, x: i32, z: i32) -> bool {
+    let Some(layout) = layout else {
+        return false;
+    };
+    if x >= layout.clear_min[0]
+        && x < layout.clear_max[0]
+        && z >= layout.clear_min[1]
+        && z < layout.clear_max[1]
+    {
+        return true;
+    }
+    layout
+        .zones
+        .iter()
+        .any(|zone| zone.level.is_some() && zone.contains([x, z], 0))
+}
+
+/// Survey-driven cliff outcrop, talus skirt, and scree-fan rock placement for all non-PG maps.
+/// Uses map-relative elevation (`sim.ground_level()`) and actual `fields.size` — zero hardcoded
+/// `y < 311` / `10_000` PG coordinates — so it works across `Basalt Rift` (`ground=80`),
+/// `Alpine Pass`, `Wind Ridge`, `Quarries`, `Ore Junction`, `Caldera`, `Kamenets`, and `KM`.
+fn place_survey_rocks(
+    sim: &BlastRange,
+    fields: &GroundSurvey,
+    stone: &mut impl FnMut(i32, i32, f32, u32, bool) -> bool,
+) {
+    const MAX_SURVEY_STONES: usize = 12_000;
+    let [w, d] = fields.size.map(|v| v as i32);
+    if w < 96 || d < 96 {
+        return;
+    }
+    let layout = sim.layout.as_ref();
+    let base_y = sim.ground_level();
+    let volcanic_low = base_y <= 96;
+    let mut emitted = 0usize;
+
+    let mut try_stone =
+        |emitted: &mut usize, x: i32, z: i32, length: f32, seed: u32, face: bool| -> bool {
+            if *emitted >= MAX_SURVEY_STONES
+                || x < 8
+                || z < 8
+                || x >= w - 8
+                || z >= d - 8
+                || in_cleared_zone(layout, x, z)
+                || grass::on_layout_road(layout, x, z)
+                || fields.channel(x, z, 5, 2) > 0.08
+                || fields.service_wear(x, z) > 0.16
+            {
+                return false;
+            }
+            let road_clear = fields.channel(x, z, 1, 0) * 144.0 - 64.0;
+            if road_clear < length * 0.65 + 4.0 {
+                return false;
+            }
+            if stone(x, z, length, seed, face) {
+                *emitted += 1;
+                true
+            } else {
+                false
+            }
+        };
+
+    // 1. Steep cliff, canyon-wall, peak, and volcanic-rift rock faces + cliff-foot talus skirts.
+    let cliff_step = 58i32;
+    for z0 in (24..d - 24).step_by(cliff_step as usize) {
+        for x0 in (24..w - 24).step_by(cliff_step as usize) {
+            if emitted >= MAX_SURVEY_STONES {
+                return;
+            }
+            let seed = hash((x0 as u32).wrapping_mul(65536) ^ (z0 as u32) ^ 0x41a7_3c19);
+            let r = |i| roll(seed, i);
+            let x = x0 + (r(1) * (cliff_step - 4) as f32) as i32;
+            let z = z0 + (r(2) * (cliff_step - 4) as f32) as i32;
+            let rock = fields.channel(x, z, 2, 1);
+            if rock < 0.34 {
+                continue;
+            }
+            let cliff = downhill(sim, x, z, 20);
+            let slope = cliff.length();
+            if slope < 0.24 {
+                continue;
+            }
+            let down = cliff / slope;
+            if slope > 0.48 && rock > 0.42 && r(20) < 0.88 {
+                let span = 44.0 + 70.0 * r(24);
+                try_stone(&mut emitted, x, z, span, seed, true);
+                let step = down.perp() * span * (r(33) - 0.5);
+                try_stone(
+                    &mut emitted,
+                    x + step.x as i32,
+                    z + step.y as i32,
+                    span * (0.42 + 0.30 * r(34)),
+                    hash(seed ^ 220),
+                    true,
+                );
+            }
+            // Trace fall line down to the shelf/toe for natural talus boulder skirts.
+            let mut centre = Vec2::new(x as f32, z as f32);
+            if slope > 0.50 {
+                for _ in 0..8 {
+                    let grad = downhill(sim, centre.x as i32, centre.y as i32, 10);
+                    if grad.length_squared() < 0.24 {
+                        break;
+                    }
+                    centre += 10.0 * grad.normalize();
+                }
+            }
+            let (fx, fz) = (centre.x as i32, centre.y as i32);
+            let foot_slope = downhill(sim, fx, fz, 11).length();
+            if foot_slope <= 0.72
+                && r(21) < 0.24 + 0.38 * rock + 0.22 * slope.min(1.0)
+            {
+                let size = 8.5 + 30.0 * r(32).powi(2);
+                try_stone(&mut emitted, fx, fz, size, hash(seed ^ 71), false);
+                for i in 0..(3 + seed % 5) {
+                    let dist = size * (0.28 + r(78 + i) * 0.96);
+                    let across = size * (r(110 + i) - 0.5) * 1.6;
+                    let a = fx + (down.x * dist - down.y * across) as i32;
+                    let b = fz + (down.y * dist + down.x * across) as i32;
+                    try_stone(
+                        &mut emitted,
+                        a,
+                        b,
+                        (size * (0.11 + r(160 + i).powi(2) * 0.42)).max(2.1),
+                        hash(seed ^ i ^ 41),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Survey scree fans, rocky shorelines, and footslope angular gravel clusters.
+    let scree_step = 42i32;
+    for z0 in (24..d - 24).step_by(scree_step as usize) {
+        for x0 in (24..w - 24).step_by(scree_step as usize) {
+            if emitted >= MAX_SURVEY_STONES {
+                return;
+            }
+            let key = hash((x0 as u32).wrapping_mul(65536) ^ (z0 as u32) ^ 0x9191_5d37);
+            let r = |i| roll(key, i);
+            let x = x0 + (r(1) * scree_step as f32) as i32;
+            let z = z0 + (r(2) * scree_step as f32) as i32;
+            let scree = fields.channel(x, z, 4, 1);
+            let rock = fields.channel(x, z, 2, 1);
+            let fringe = fields.channel(x, z, 4, 2);
+            let y = ground(sim, x, z);
+            let rel_elev = (y - base_y).abs();
+            let rocky_shelf = (volcanic_low && rock > 0.48) || (rel_elev >= 16 && rock > 0.36);
+            let supply = scree.max(rock * 0.72).max(fringe * rock * 0.95);
+            if (supply < 0.22 && !rocky_shelf) || r(3) > 0.08 + 0.42 * supply {
+                continue;
+            }
+            let fall = downhill(sim, x, z, 20)
+                .try_normalize()
+                .unwrap_or_else(|| Vec2::from_angle(r(11) * std::f32::consts::TAU));
+            let span = (6.0 + 18.0 * supply) * (0.38 + 0.72 * r(7).powi(2));
+            let count = 3 + key % 5;
+            for k in 0..count {
+                let travel = if k == 0 { 0.0 } else { r(40 + k).sqrt() };
+                let at = fall * (travel - 0.20) * 28.0
+                    + fall.perp() * (r(70 + k) - 0.5) * (6.0 + 32.0 * travel);
+                let a = x + at.x as i32;
+                let b = z + at.y as i32;
+                let size = if k == 0 {
+                    span
+                } else {
+                    (span * (0.14 + r(100 + k).powi(2) * 0.58) * (1.0 - 0.35 * travel)).max(2.0)
+                };
+                try_stone(&mut emitted, a, b, size, hash(key ^ (k + 311)), false);
+            }
+        }
+    }
+}
+
 fn place(
     sim: &BlastRange,
     fields: &GroundSurvey,
     profiles: &[rim::Profile; 2],
+    pg_authored: bool,
     mut emit: impl FnMut(Placement),
 ) {
-    road_cut(sim, fields, &mut emit);
-    // The small elliptical rock mounds around the eastern pool have
-    // real collision and extend below the water line. Fit a closed scan
-    // to the volume of each one, keyed to its own destructible crest.
+    if pg_authored {
+        road_cut(sim, fields, &mut emit);
+    }
+    // The small elliptical rock mounds around the eastern pool (PG) or quarry
+    // outcrops (`range-quarries.ron`) have real collision. Fit a closed scan
+    // to each one, keyed to its own destructible crest.
     if let Some(layout) = &sim.layout {
         for &idx in &layout.rock_mounds {
             let Some(mound) = layout.mounds.get(idx as usize) else {
@@ -368,11 +559,11 @@ fn place(
             });
         }
     }
-    let mut stone = |x: i32, z: i32, length: f32, seed: u32, face: bool| {
+    let mut stone = |x: i32, z: i32, length: f32, seed: u32, face: bool| -> bool {
         let y = ground(sim, x, z);
         let anchor = [x, y, z];
         if y < 1 || !natural(sim, anchor) {
-            return;
+            return false;
         }
         let r = |i| roll(seed, i);
         let slope = downhill(sim, x, z, (length * 0.26).clamp(3., 25.) as i32);
@@ -383,7 +574,7 @@ fn place(
             // The scans face local +Z, the lip towards -Z. Fit the
             // vertical fall to the backing slope and overlap the edges.
             if steep < 0.48 {
-                return;
+                return false;
             }
             // A broad fractured sill and a narrower band of dipping beds.
             // Fit dimensions along the slope rather than pulling a flat
@@ -404,14 +595,14 @@ fn place(
             let Some(scale) = profiles[kind].fit(&mut centre, rotation, scale, |u, v| {
                 ground(sim, u, v)
             }) else {
-                return;
+                return false;
             };
             (rotation, scale)
         } else {
             // Loose stone comes to rest on shelves or at the foot of the wall.
             // High-angle faces are occupied by the bedrock mesh alone.
             if steep > 0.78 || (length > 32. && steep > 0.52) {
-                return;
+                return false;
             }
             let up = Vec3::new(slope.x, 1., slope.y).normalize();
             let tilt = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(up, 0.70).normalize());
@@ -440,7 +631,7 @@ fn place(
             scale,
         };
         if !face && !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
-            return;
+            return false;
         }
         emit(Placement {
             anchor,
@@ -448,7 +639,12 @@ fn place(
             kind,
             tone,
         });
+        true
     };
+    if !pg_authored {
+        place_survey_rocks(sim, fields, &mut stone);
+        return;
+    }
     // The cleft on the west wall and the low northern bench are
     // exposed to the water. Overlap the broken beds along their strike.
     for (x, z, span) in [
@@ -694,9 +890,13 @@ fn place(
             }
         }
     }
-    foreland::scatter(
+    let map_size = [sim.size()[0] as i32, sim.size()[2] as i32];
+    foreland::scatter_in(
+        map_size,
         |x, z| (ground(sim, x, z) - sim.ground_level(), downhill(sim, x, z, 10)),
-        &mut stone,
+        |x, z, size, seed, face| {
+            let _ = stone(x, z, size, seed, face);
+        },
     );
     // A few asymmetric spits, not a continuous necklace around the water.
     for (x, z, scale) in [
@@ -747,16 +947,22 @@ pub(super) fn publish(
     mut images: ResMut<Assets<Image>>,
 ) {
     let mut cut = streaming.rebase_lod(gas.window);
-    let legacy = gas.params.world_quality.z <= 0.5
+    let legacy = (gas.params.world_quality.z <= 0.5 && gas.params.world_quality.x <= 0.5)
         || mood.as_deref() == Some(&render::world_light::Mood::Legacy);
     let survey = gas.ground_survey.as_ref().filter(|_| !legacy);
     let visible = survey.is_some()
-        && gas.params.world_quality.z > 1.5
+        && gas.params.world_quality.x > 0.5
         && gas.params.look.y == 0.0
         && gas.params.section.truncate().length_squared() < 0.5;
+    let pg_authored = gas.params.world_quality.z > 1.5
+        || scene
+            .sim
+            .layout
+            .as_ref()
+            .is_some_and(world_bindings::proving_ground);
     let state = &mut *state;
     // Mirror `range_fringes::Patches::sync`: keep boulders, gravel, and talus
-    // installed when `world_quality::publish` drops `world_quality.z` to `1.0`
+    // installed when `world_quality::publish` drops `world_quality.x` to `0.0`
     // on metric overlays (`look.y != 0.0`) or laboratory section cuts, tearing
     // down only on `scene.generation` / `GroundSurvey` change, rewind, or `Mood::Legacy`.
     let teardown = state.generation.is_some()
@@ -790,7 +996,11 @@ pub(super) fn publish(
         let lib = state
             .library
             .get_or_insert_with(|| Library::load(&mut meshes, &mut materials, &mut images));
-        place(&scene.sim, fields, &lib.profiles, |rock| {
+        lib.apply_biome(
+            grass::classify_biome(scene.sim.layout.as_ref()),
+            &mut materials,
+        );
+        place(&scene.sim, fields, &lib.profiles, pg_authored, |rock| {
             if state.gravel.take_on(&scene.sim, rock) {
                 return;
             }
@@ -1836,5 +2046,156 @@ mod tests {
             (0, 0),
             "paused batch differing only at interior index 1 must immediately prune dug gravel"
         );
+    }
+
+    #[test]
+    fn non_pg_survey_placement_populates_basalt_rift_ground_80_and_alpine_pass_with_biome_tints() {
+        // 1. Basalt Rift-style low-altitude map (`ground_level = 80`, well below PG's old `y < 311` cutoff!)
+        let mut basalt =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        basalt.size = [640, 512, 640];
+        basalt.ground_level = 80;
+        basalt.procedural_relief = false;
+        basalt.course = None;
+        basalt.gun_point = true;
+        basalt.authored_surface = true;
+        basalt.forest_regions = Some(Vec::new());
+        basalt.blocks.clear();
+        basalt.units.clear();
+        basalt.clear_min = [0, 0];
+        basalt.clear_max = [160, 160];
+        basalt.gun = [100, 80, 100];
+        basalt.target = [140, 80, 100];
+        let mut heights = vec![80i32; 40 * 40];
+        let mut mats = vec![0u16; 40 * 40];
+        for cz in 0..40_i32 {
+            for cx in 0..40_i32 {
+                let wx = cx * 16;
+                let wz = cz * 16;
+                if (200..=520).contains(&wx) && (200..=520).contains(&wz) {
+                    let dist = (wx - 360).abs().max((wz - 360).abs());
+                    let rise = ((160 - dist).max(0) * 10) / 16;
+                    heights[(cz * 40 + cx) as usize] = 80 + rise;
+                    if rise > 12 {
+                        mats[(cz * 40 + cx) as usize] = 6;
+                    }
+                }
+            }
+        }
+        basalt.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0],
+            cell: 16,
+            size: [40, 40],
+            heights: heights.clone(),
+            materials: mats.clone(),
+            interpolated: true,
+            relief: Vec::new(),
+        });
+        assert_eq!(
+            grass::classify_biome(Some(&basalt)),
+            grass::BiomeKind::VolcanicBasalt
+        );
+        let basalt_survey = Arc::new(render::auto_survey::synthesize(&basalt).unwrap());
+        let basalt_sim = BlastRange::with_layout(config(false, false), basalt).unwrap();
+
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(basalt_survey);
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 1.0; // Non-PG modern map quality!
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(basalt_sim, 1))
+            .insert_resource(gas)
+            .init_resource::<streaming::Streaming>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, publish);
+        app.update();
+
+        let (basalt_rocks, basalt_gravel) = {
+            let world = app.world_mut();
+            let mut q = world.query::<(&Transform, Has<instancing::GravelInstance>)>();
+            let (mut r, mut g) = (0usize, 0usize);
+            for (tf, is_gravel) in q.iter(world) {
+                assert!(
+                    tf.translation.y < 250.0,
+                    "Basalt Rift rocks must anchor at low altitude ~80..180, got y={}",
+                    tf.translation.y
+                );
+                if is_gravel {
+                    g += 1;
+                } else {
+                    r += 1;
+                }
+            }
+            (r, g)
+        };
+        assert!(
+            basalt_rocks > 0 && basalt_gravel > 0,
+            "Basalt Rift (ground=80, world_quality.z=1.0) must spawn survey rocks ({basalt_rocks}) & gravel ({basalt_gravel})"
+        );
+        assert_eq!(
+            app.world().resource::<Assets<StandardMaterial>>().len(),
+            6,
+            "biome tint updates must keep exactly 6 shared rock materials"
+        );
+        let dark_basalt = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .iter()
+            .all(|(_, m)| m.base_color.to_srgba().red <= 0.45);
+        assert!(dark_basalt, "VolcanicBasalt rock palette must use dark volcanic charcoal tints");
+
+        // 2. Switch generation to an Alpine Pass-style map (`size.y = 1280`): materials retint in-place.
+        let mut alpine =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        alpine.size = [640, 1280, 640];
+        alpine.ground_level = 272;
+        alpine.subsoil_material = 6;
+        alpine.procedural_relief = false;
+        alpine.course = None;
+        alpine.gun_point = true;
+        alpine.authored_surface = true;
+        alpine.forest_regions = Some(Vec::new());
+        alpine.blocks.clear();
+        alpine.units.clear();
+        alpine.clear_min = [0, 0];
+        alpine.clear_max = [160, 160];
+        alpine.gun = [100, 272, 100];
+        alpine.target = [140, 272, 100];
+        alpine.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0],
+            cell: 16,
+            size: [40, 40],
+            heights: heights.iter().map(|&h| h + 192).collect(),
+            materials: mats,
+            interpolated: true,
+            relief: Vec::new(),
+        });
+        assert_eq!(
+            grass::classify_biome(Some(&alpine)),
+            grass::BiomeKind::AlpineGranite
+        );
+        let alpine_survey = Arc::new(render::auto_survey::synthesize(&alpine).unwrap());
+        let alpine_sim = BlastRange::with_layout(config(false, false), alpine).unwrap();
+        *app.world_mut().resource_mut::<Scene>() = test_scene(alpine_sim, 2);
+        app.world_mut().resource_mut::<GasInput>().ground_survey = Some(alpine_survey);
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<Assets<StandardMaterial>>().len(),
+            6,
+            "switching biomes must reuse the 6 shared rock materials in-place"
+        );
+        let cool_granite = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .iter()
+            .all(|(_, m)| {
+                let s = m.base_color.to_srgba();
+                s.blue >= s.red
+            });
+        assert!(cool_granite, "AlpineGranite rock palette must use cool granite/slate tints");
     }
 }

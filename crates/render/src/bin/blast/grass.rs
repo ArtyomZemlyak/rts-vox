@@ -20,7 +20,15 @@ use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::Indices;
 use bevy::render::render_resource::PrimitiveTopology;
+use bevy::render::storage::ShaderBuffer;
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "grass/foliage_ext.rs"]
+pub(super) mod foliage_ext;
+pub(super) use foliage_ext::{
+    castano_coverage_mips, classify_biome, make_foliage_material, BiomeKind, FoliageLayer,
+    FoliageMaterial, FoliageShared,
+};
 
 /// Tile edge length in world voxels (`160` voxels = `16.0 m` at `100 mm/voxel`).
 pub const TILE_SIZE: i32 = 160;
@@ -71,7 +79,7 @@ struct TileRecord {
 /// Persistent ring state for batched 3D meadow grass & verge weeds.
 #[derive(Resource, Default)]
 pub struct GrassField {
-    material: Option<Handle<StandardMaterial>>,
+    material: Option<Handle<FoliageMaterial>>,
     meadow: bool,
     tiles: BTreeMap<[i32; 2], TileRecord>,
     generation: Option<u64>,
@@ -151,17 +159,20 @@ impl TileGeometry {
     }
 }
 
-/// Register the batched 3D grass resource and `PostUpdate` synchronization system.
+/// Register the batched 3D grass resource, `FoliageExt` PBR material plugin,
+/// and `PostUpdate` synchronization systems.
 pub fn plugin(app: &mut App) {
-    app.init_resource::<GrassField>().add_systems(
-        PostUpdate,
-        sync_grass
-            .after(world_quality::publish)
-            .before(bevy::transform::TransformSystems::Propagate)
-            .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
-            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-            .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-    );
+    app.add_plugins(foliage_ext::FoliagePlugin)
+        .init_resource::<GrassField>()
+        .add_systems(
+            PostUpdate,
+            sync_grass
+                .after(world_quality::publish)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+        );
 }
 
 #[inline]
@@ -652,25 +663,11 @@ fn stand_density(turf: f32, wild: f32, wet: f32, pocket: f32, debris: f32, roote
     (density * (0.025 + 0.975 * rooted)).clamp(0., 1.)
 }
 
-/// Preserve the woody and herbaceous silhouettes in range_scrub. This
-/// atlas adds individual blades, disappearing when the spray shrinks to
-/// a few pixels. Filter the alpha coverage along with the texel footprint
-/// instead of screen-door dithering over a 16 m square.
+/// Preserve alpha-test silhouette coverage across mips 1..10 via Castaño (2010),
+/// paired with smooth radial ring-edge alpha fade (`42..48 m`) in `FoliageExt` so the
+/// bounded 96×96 m blade ring never shows a hard square pop-in border.
 fn detail_sprays(rgba: &[u8]) -> Vec<u8> {
-    let mut tex = rgba.to_vec();
-    let mut pos = 0;
-    for (level, alpha) in [255u16,255,255,242,196,111,59,25,0,0,0].into_iter().enumerate() {
-        let n = 1024 >> level;
-        let end = pos + n * n * 4;
-        if alpha < 255 {
-            for rgba in tex[pos..end].chunks_exact_mut(4) {
-                rgba[3] = ((u16::from(rgba[3]) * alpha + 127) / 255) as u8;
-            }
-        }
-        pos = end;
-    }
-    debug_assert_eq!(pos,tex.len());
-    tex
+    castano_coverage_mips(rgba, 1024, 11, 0.42)
 }
 
 /// Three splayed fans from one root system. Dense herbs use a second
@@ -839,6 +836,14 @@ fn emit_tuft(
         ]);
         out.colors
             .extend_from_slice(&[root_col, root_col, mid_col, mid_col, tip_col]);
+        // Root uv.y = 1.0 (locked at h = 0), mid = 0.46, tip = 0.0 (full wind/shockwave bend).
+        out.uvs.extend_from_slice(&[
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.0, 0.46],
+            [1.0, 0.46],
+            [0.5, 0.0],
+        ]);
         // 2-segment tapered blade: lower quad (2 tris) + upper tip triangle (1 tri) = 3 tris.
         out.indices.extend_from_slice(&[
             base_idx,
@@ -1036,7 +1041,7 @@ fn build_ring_tile(
 }
 
 /// Compute clamped camera ground focus `(x, z)` for both `Orthographic` and `Perspective` cameras.
-fn camera_focus_xz(
+pub(self) fn camera_focus_xz(
     camera: Option<(&Transform, &Projection)>,
     sim: &BlastRange,
 ) -> [f32; 2] {
@@ -1170,7 +1175,9 @@ fn sync_grass(
     mut tile_vis: Query<&mut Visibility, With<GrassTile>>,
     mut field: ResMut<GrassField>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<FoliageMaterial>>,
+    mut foliage: Option<ResMut<FoliageShared>>,
+    mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut images: Option<ResMut<Assets<Image>>>,
 ) {
     // 1. Cleanly despawn everything on scene generation reset (map switch / restart).
@@ -1256,6 +1263,9 @@ fn sync_grass(
     // 4. Compute desired 6×6 ring around camera focus and evict out-of-ring tiles.
     let cam_ref = camera.iter().next();
     let focus_xz = camera_focus_xz(cam_ref, &scene.sim);
+    if let Some(shared) = foliage.as_deref_mut() {
+        shared.set_focus_xz(focus_xz);
+    }
     let desired = desired_tile_ring(focus_xz, scene.sim.size());
     let desired_set: BTreeSet<[i32; 2]> = desired.iter().copied().collect();
     let meadow = field.meadow;
@@ -1320,6 +1330,7 @@ fn sync_grass(
         .material
         .get_or_insert_with(|| {
             let mut mat = grass_material();
+            let mut layer = FoliageLayer::GrassBlades;
             if let (true, Some(imgs)) = (meadow, images.as_mut()) {
                 let rgba: &[u8; 5_592_404] = include_bytes!(
                     "../../../../../data/asset-studio/world/range-meadow.rgba"
@@ -1336,8 +1347,17 @@ fn sync_grass(
                 mat.perceptual_roughness = 0.96;
                 mat.reflectance = 0.05;
                 mat.alpha_mode = AlphaMode::Mask(0.42);
+                layer = FoliageLayer::GrassMeadow;
             }
-            materials.add(mat)
+            make_foliage_material(
+                layer,
+                mat,
+                scene.sim.layout.as_ref(),
+                &gas,
+                foliage.as_deref_mut(),
+                &mut materials,
+                buffers.as_deref_mut(),
+            )
         })
         .clone();
 
@@ -1460,17 +1480,38 @@ mod tests {
         let src = include_bytes!("../../../../../data/asset-studio/world/range-meadow.rgba");
         let filtered = detail_sprays(src);
         let mut start = 0;
+        let cov0 = foliage_ext::measure_mip_coverage(src, 1024, 0, 0.42);
         for i in 0..11 {
             let end = start + (1024 >> i) * (1024 >> i) * 4;
-            if i<3 { assert_eq!(src[start..end],filtered[start..end]); }
-            for (p,q) in src[start..end].chunks_exact(4).zip(filtered[start..end].chunks_exact(4)) {
-                assert_eq!(&p[..3],&q[..3]);
-                assert!(q[3]<=p[3]);
-                if i>=6 {assert!(q[3]<107);}
+            if i == 0 {
+                assert_eq!(src[start..end], filtered[start..end]);
             }
-            start=end;
+            for (p, q) in src[start..end]
+                .chunks_exact(4)
+                .zip(filtered[start..end].chunks_exact(4))
+            {
+                assert_eq!(&p[..3], &q[..3]);
+            }
+            if (1..=5).contains(&i) {
+                let c_out = foliage_ext::measure_mip_coverage(&filtered, 1024, i, 0.42);
+                assert!(
+                    (c_out - cov0).abs() < 0.06,
+                    "mip {i} coverage drift: cov0={cov0:.4} castano={c_out:.4}"
+                );
+            }
+            start = end;
         }
-        assert_eq!(start,src.len());
+        assert_eq!(start, src.len());
+        // Paired with smooth 42..48 m radial ring-edge fade in FoliageExt.
+        let env = foliage_ext::FoliageEnv::for_layer(
+            FoliageLayer::GrassMeadow,
+            BiomeKind::ProvingGround,
+            0.0,
+            [1000.0, 1000.0],
+            [Vec4::ZERO; 8],
+            [Vec4::ZERO; 2],
+        );
+        assert_eq!(env.ring_fade, Vec4::new(1000.0, 1000.0, 420.0, 480.0));
     }
 
     #[test]
@@ -1826,7 +1867,15 @@ mod tests {
             .collect();
         assert!(!new_entities.is_empty());
         assert_eq!(app.world().resource::<Assets<Mesh>>().len(), new_entities.len());
-        assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 1);
+        assert_eq!(app.world().resource::<Assets<FoliageMaterial>>().len(), 1);
+        let (_, fmat) = app
+            .world()
+            .resource::<Assets<FoliageMaterial>>()
+            .iter()
+            .next()
+            .expect("shared grass FoliageMaterial");
+        assert_eq!(fmat.extension.env.ring_fade.z, foliage_ext::GRASS_FADE_INNER_DM);
+        assert_eq!(fmat.extension.env.ring_fade.w, foliage_ext::GRASS_FADE_OUTER_DM);
         assert!(
             old_entities.is_disjoint(&new_entities),
             "generation reset must despawn old tile entities and spawn fresh ones"

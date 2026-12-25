@@ -2,6 +2,7 @@
 //! margin. Clumps are anchored to simulation columns and grouped by tile.
 use super::range_landscape::{downhill, ground, hash, roll};
 use super::*;
+use bevy::render::storage::ShaderBuffer;
 use render::gas::plant_cover::{PlantCover, TILE};
 use render::ground_survey::GroundSurvey;
 use std::collections::{BTreeMap, HashSet};
@@ -276,12 +277,15 @@ pub(super) fn plant_grade(fields: &GroundSurvey, x: i32, z: i32) -> Vec2 {
     rise.clamp_length_max(0.90)
 }
 
-fn site(sim: &BlastRange, x: i32, z: i32) -> Option<i32> {
-    if (5300..5830).contains(&x) && (3420..4300).contains(&z) && !disturbed_bank(x, z)
-        || (5850..6360).contains(&x) && (3390..4020).contains(&z)
-        || (5130..5262).contains(&x) && (3683..3826).contains(&z)
-        || grass::on_layout_road(sim.layout.as_ref(), x, z)
+fn site(sim: &BlastRange, x: i32, z: i32, pg_authored: bool) -> Option<i32> {
+    if pg_authored
+        && ((5300..5830).contains(&x) && (3420..4300).contains(&z) && !disturbed_bank(x, z)
+            || (5850..6360).contains(&x) && (3390..4020).contains(&z)
+            || (5130..5262).contains(&x) && (3683..3826).contains(&z))
     {
+        return None;
+    }
+    if grass::on_layout_road(sim.layout.as_ref(), x, z) {
         return None;
     }
     let y = ground(sim, x, z);
@@ -353,7 +357,7 @@ struct Thicket {
 // A stable lottery per 1.6 m cell replaces overlapping rectangular plots.
 // Children of a colony can cross any number of render-tile boundaries.
 // Editing one gully must not perturb the random sequence in another.
-fn thickets(fields: &GroundSurvey, mut plant: impl FnMut(Thicket)) {
+fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thicket)) {
     const PITCH: i32 = modding::ground_survey::PITCH as i32;
     let [nx, _] = fields.grid().map(|n| n as usize);
     let [w, d] = fields.size.map(|n| n as i32);
@@ -376,7 +380,7 @@ fn thickets(fields: &GroundSurvey, mut plant: impl FnMut(Thicket)) {
             + 0.053 * wind * drainage
             + 0.105 * turf * sheltered;
         let rich = 1.16 * reach + 0.95 * fresh + 0.42 * wash;
-        let berm = if disturbed_bank(u + PITCH / 2, v + PITCH / 2) {
+        let berm = if pg_authored && disturbed_bank(u + PITCH / 2, v + PITCH / 2) {
             1.12
         } else {
             0.
@@ -412,7 +416,7 @@ fn thickets(fields: &GroundSurvey, mut plant: impl FnMut(Thicket)) {
                     seed,
                     patch,
                     moisture,
-                    bank: disturbed_bank(x, z),
+                    bank: pg_authored && disturbed_bank(x, z),
                 });
             }
         }
@@ -453,11 +457,11 @@ pub(super) struct Understory {
     last_terrain_revision: u64,
     last_window: TerrainWindow,
     tiles: BTreeMap<[i32; 2], Tile>,
-    material: Option<Handle<StandardMaterial>>,
+    material: Option<Handle<grass::FoliageMaterial>>,
 }
 
 impl Understory {
-    fn seed(&mut self, sim: &BlastRange, fields: &GroundSurvey, authored: bool) {
+    fn seed(&mut self, sim: &BlastRange, fields: &GroundSurvey, pg_authored: bool) {
         seed_bunches(fields, |x, z, radius, seed| {
             let y = ground(sim, x, z);
             if y <= 1 {
@@ -487,13 +491,12 @@ impl Understory {
                 .push(bunch);
             true
         });
-        if !authored {
-            return;
-        }
-        // A few sheltered plants under each surviving group of mature
-        // trees. Test the soil and water separately at each offset.
+        // A few sheltered plants under each surviving hand-planted 4-block tree.
+        // Strictly filters `mat == 5` to verified 4-block tree stems (#113 Trap 3.4)
+        // so wooden houses, barn roofs, and bridges NEVER receive understory bushes.
         if let Some(layout) = sim.layout.as_ref() {
-            for stem in layout.blocks.iter().filter(|b| b.material == 5) {
+            for stem_idx in range_woods::planted_tree_indices(layout) {
+                let stem = &layout.blocks[stem_idx];
                 let x = (stem.min[0] + stem.max[0]) / 2;
                 let z = (stem.min[2] + stem.max[2]) / 2;
                 let seed = hash(x as u32 * 65536 + z as u32);
@@ -503,7 +506,7 @@ impl Understory {
                     let radius = 4.1 + roll(s, 2).powi(2) * 13.0;
                     let px = x + (angle.cos() * radius) as i32;
                     let pz = z + (angle.sin() * radius) as i32;
-                    let Some(y) = site(sim, px, pz) else {
+                    let Some(y) = site(sim, px, pz, pg_authored) else {
                         continue;
                     };
                     let bush = Bush {
@@ -524,6 +527,7 @@ impl Understory {
         }
         thickets(
             fields,
+            pg_authored,
             |Thicket {
                  x,
                  z,
@@ -553,7 +557,7 @@ impl Understory {
                     if (bank && !disturbed_bank(px, pz)) || fields.service_wear(px, pz) > 0.16 {
                         continue;
                     }
-                    let Some(y) = site(sim, px, pz) else {
+                    let Some(y) = site(sim, px, pz, pg_authored) else {
                         continue;
                     };
                     let distance = radius / extent;
@@ -577,6 +581,7 @@ impl Understory {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn publish(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -584,7 +589,9 @@ pub(super) fn publish(
     camera: Query<&Projection, With<GasCamera>>,
     mut state: Local<Understory>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<grass::FoliageMaterial>>,
+    mut foliage: Option<ResMut<grass::FoliageShared>>,
+    mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let state = &mut *state;
@@ -595,8 +602,8 @@ pub(super) fn publish(
         .cloned();
     let fields = fields.as_deref();
     let active = fields.is_some();
-    let authored = gas.params.world_quality.z > 1.5;
-    let generation = active.then_some((scene.generation, authored));
+    let pg_authored = gas.params.world_quality.z > 1.5;
+    let generation = active.then_some((scene.generation, pg_authored));
     let reset = generation != state.generation || scene.sim.tick < state.last_tick;
     if reset {
         for t in state.tiles.values() {
@@ -606,11 +613,9 @@ pub(super) fn publish(
         }
         state.tiles.clear();
         state.generation = generation;
-        gas.plant_cover = fields
-            .filter(|_| authored)
-            .map(|s| Arc::new(PlantCover::new(s.size)));
+        gas.plant_cover = fields.map(|s| Arc::new(PlantCover::new(s.size)));
         if let Some(fields) = fields {
-            state.seed(&scene.sim, fields, authored);
+            state.seed(&scene.sim, fields, pg_authored);
         }
     }
     let damage = scene.sim.removed != state.last_removed;
@@ -639,18 +644,27 @@ pub(super) fn publish(
             render::look::Tile {
                 size: 1024,
                 mips: 11,
-                rgba: pixels.to_vec(),
+                rgba: grass::castano_coverage_mips(pixels, 1024, 11, 0.41),
             },
             true,
         );
-        materials.add(StandardMaterial {
+        let base = StandardMaterial {
             base_color_texture: Some(images.add(image)),
             reflectance: 0.06,
             perceptual_roughness: 0.93,
             alpha_mode: AlphaMode::Mask(0.41),
             cull_mode: None,
             ..default()
-        })
+        };
+        grass::make_foliage_material(
+            grass::FoliageLayer::Scrub,
+            base,
+            scene.sim.layout.as_ref(),
+            &gas,
+            foliage.as_deref_mut(),
+            &mut materials,
+            buffers.as_deref_mut(),
+        )
     });
     state.fringe.sync(range_fringes::Layer::Brush,&gas,&camera,&mut commands,&mut meshes,mat,
         |geo,site| {
@@ -739,6 +753,7 @@ pub(super) fn publish(
                         Mesh3d(meshes.add(geo.into_mesh())),
                         MeshMaterial3d(mat.clone()),
                         Transform::IDENTITY,
+                        bevy::light::NotShadowCaster,
                     ))
                     .id(),
             );
@@ -793,7 +808,7 @@ mod tests {
         let map = world_quality::built_in();
         let generate = || {
             let mut list = Vec::new();
-            thickets(&map, |place| list.push(place));
+            thickets(&map, true, |place| list.push(place));
             list
         };
         let groups = generate();
@@ -909,11 +924,29 @@ mod tests {
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
         layout.procedural_relief = false;
-        layout.blocks.push(modding::range::RangeBlock {
-            min: [320, 16, 320],
-            max: [324, 36, 324],
-            material: 5,
-        });
+        // 4-block hand-planted tree stem + 3 crown tiers.
+        layout.blocks.extend([
+            modding::range::RangeBlock {
+                min: [320, 16, 320],
+                max: [324, 36, 324],
+                material: 5,
+            },
+            modding::range::RangeBlock {
+                min: [308, 36, 308],
+                max: [336, 44, 336],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [312, 44, 312],
+                max: [332, 50, 332],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [316, 50, 316],
+                max: [328, 56, 328],
+                material: 4,
+            },
+        ]);
         let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
         let survey = miniature_scrub_survey([sim.size()[0], sim.size()[2]], 16);
         let scene = Scene {
@@ -951,20 +984,30 @@ mod tests {
         let mut gas = GasInput::default();
         gas.ground_survey = Some(survey);
         gas.params.world_quality.x = 1.0;
-        gas.params.world_quality.z = 1.0;
+        gas.params.world_quality.z = 1.0; // Non-PG modern map quality!
 
         let mut app = App::new();
         app.insert_resource(scene)
             .insert_resource(gas)
             .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<grass::FoliageMaterial>>()
+            .init_resource::<Assets<ShaderBuffer>>()
             .init_resource::<Assets<Image>>()
             .add_systems(Update, publish);
 
         let total_indices = |app: &mut App| -> usize {
             let world = app.world_mut();
-            let mut q = world.query::<&Mesh3d>();
-            let handles: Vec<_> = q.iter(world).map(|m| m.0.clone()).collect();
+            let mut q = world.query::<(&Mesh3d, Has<bevy::light::NotShadowCaster>)>();
+            let handles: Vec<_> = q
+                .iter(world)
+                .map(|(m, not_shadow)| {
+                    assert!(
+                        not_shadow,
+                        "range_scrub cross-cards must carry NotShadowCaster"
+                    );
+                    m.0.clone()
+                })
+                .collect();
             let meshes = world.resource::<Assets<Mesh>>();
             handles
                 .iter()
@@ -974,24 +1017,14 @@ mod tests {
                 .sum()
         };
 
+        // Non-PG modern quality (`x = 1.0, z = 1.0`) ALREADY populates plant_cover + bunches + thickets!
         app.update();
-        let non_authored_indices = total_indices(&mut app);
-        assert!(non_authored_indices > 0);
-        assert!(app.world().resource::<GasInput>().plant_cover.is_none());
-
-        // Toggling world_quality.z across 1.5 at the same generation must re-seed authored thickets & plant_cover.
-        app.world_mut()
-            .resource_mut::<GasInput>()
-            .params
-            .world_quality
-            .z = 2.0;
-        app.update();
-        let authored_indices = total_indices(&mut app);
+        let initial_indices = total_indices(&mut app);
+        assert!(initial_indices > 0);
         assert!(
-            authored_indices > non_authored_indices,
-            "authored thickets should add geometry: {authored_indices} vs {non_authored_indices}"
+            app.world().resource::<GasInput>().plant_cover.is_some(),
+            "non-PG modern maps must enable gas.plant_cover"
         );
-        assert!(app.world().resource::<GasInput>().plant_cover.is_some());
 
         // Paused live terrain edit (`tick` stays 0, `removed` stays 0): bury surface columns in one tile patch first,
         // verify dirty-tile paused invalidation + idle paused idempotence, then bury all remaining columns.
@@ -1016,8 +1049,8 @@ mod tests {
         app.update();
         let partial_indices = total_indices(&mut app);
         assert!(
-            partial_indices > 0 && partial_indices < authored_indices,
-            "partial paused terrain edit must prune affected tiles: {partial_indices} vs {authored_indices}"
+            partial_indices > 0 && partial_indices < initial_indices,
+            "partial paused terrain edit must prune affected tiles: {partial_indices} vs {initial_indices}"
         );
         // Idle paused frame must remain stable.
         app.update();
@@ -1047,13 +1080,99 @@ mod tests {
             "paused terrain edit must clear buried scrub without advancing sim.tick"
         );
 
-        // Toggling world_quality.z back below 1.5 clears plant_cover cleanly.
+        // Dropping world_quality.x below 0.5 (legacy / metric overlay) clears plant_cover cleanly.
         app.world_mut()
             .resource_mut::<GasInput>()
             .params
             .world_quality
-            .z = 1.0;
+            .x = 0.0;
         app.update();
         assert!(app.world().resource::<GasInput>().plant_cover.is_none());
+    }
+
+    #[test]
+    fn under_tree_shrubs_skip_wooden_houses_and_only_seed_four_block_trees() {
+        use modding::ground_survey::{checksum, PITCH};
+        use render::ground_survey::{HEADER, LAYERS};
+
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.blocks.clear();
+        layout.forest_regions = Some(Vec::new());
+        let gl = layout.ground_level;
+        // Wooden building / bridge (`mat=5` NOT part of a 4-block tree) at (120, 120).
+        layout.blocks.push(modding::range::RangeBlock {
+            min: [100, gl, 100],
+            max: [140, gl + 24, 140],
+            material: 5,
+        });
+        // Real 4-block hand-planted tree at (360, 360).
+        layout.blocks.extend([
+            modding::range::RangeBlock {
+                min: [358, gl, 358],
+                max: [362, gl + 20, 362],
+                material: 5,
+            },
+            modding::range::RangeBlock {
+                min: [346, gl + 20, 346],
+                max: [374, gl + 30, 374],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [350, gl + 30, 350],
+                max: [370, gl + 38, 370],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [354, gl + 38, 354],
+                max: [366, gl + 44, 366],
+                material: 4,
+            },
+        ]);
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+
+        // Construct a barren survey (hard_pad=255 everywhere so thickets & bunches emit 0)
+        // isolating ONLY the under-tree shrub seeding loop!
+        let size = [sim.size()[0], sim.size()[2]];
+        let [nx, nz] = size.map(|v| (v / PITCH) as usize);
+        let plane = nx * nz * 4;
+        let mut bytes = vec![0u8; HEADER + plane * LAYERS as usize];
+        bytes[..8].copy_from_slice(b"RTSVGS05");
+        for (i, n) in [size[0], size[1], PITCH, LAYERS].into_iter().enumerate() {
+            bytes[8 + i * 4..12 + i * 4].copy_from_slice(&n.to_le_bytes());
+        }
+        let h = (gl as u16).to_le_bytes();
+        for c in 0..nx * nz {
+            bytes[HEADER + c * 4..HEADER + c * 4 + 4].copy_from_slice(&[128, 128, h[0], h[1]]);
+            // Layer 5 channel 2 = hard_pad = 255 -> suppresses bunches & thickets completely.
+            let p5 = HEADER + 5 * plane + c * 4;
+            bytes[p5..p5 + 4].copy_from_slice(&[0, 0, 255, 0]);
+        }
+        let integrity = checksum([&bytes[..40], &bytes[48..]]);
+        bytes[40..48].copy_from_slice(&integrity.to_le_bytes());
+        let barren = GroundSurvey::decode(bytes.into()).unwrap();
+
+        let mut understory = Understory::default();
+        understory.seed(&sim, &barren, false);
+        let plants: Vec<&Bush> = understory
+            .tiles
+            .values()
+            .flat_map(|t| t.plants.iter())
+            .collect();
+        assert!(!plants.is_empty(), "expected under-tree shrubs around 4-block tree");
+        for b in &plants {
+            let near_house = (b.base[0] - 120).abs() < 60 && (b.base[2] - 120).abs() < 60;
+            assert!(
+                !near_house,
+                "wooden house at (120,120) must NEVER spawn shrubs, found bush at {:?}",
+                b.base
+            );
+            assert!(
+                (b.base[0] - 360).abs() <= 20 && (b.base[2] - 360).abs() <= 20,
+                "shrub must belong to 4-block tree at (360,360), found {:?}",
+                b.base
+            );
+        }
     }
 }

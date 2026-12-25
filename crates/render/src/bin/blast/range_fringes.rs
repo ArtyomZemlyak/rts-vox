@@ -164,7 +164,7 @@ impl Patches {
         camera: &Query<&Projection, With<GasCamera>>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
-        material: &Handle<StandardMaterial>,
+        material: &Handle<grass::FoliageMaterial>,
         emit: impl Fn(&mut grass::TileGeometry, Site),
     ) {
         let Some(s) = gas.ground_survey.as_ref().filter(|s| s.exterior.is_some()) else {
@@ -172,7 +172,7 @@ impl Patches {
             return;
         };
         let p = &gas.params;
-        let enabled = p.world_quality.z > 1.5
+        let enabled = p.world_quality.x > 0.5
             && p.survey_grid.x > 0.
             && p.look.y == 0.
             && p.section.truncate().length_squared() <= 0.5
@@ -211,6 +211,7 @@ impl Patches {
                         Mesh3d(meshes.add(geometry.into_mesh())),
                         MeshMaterial3d(material.clone()),
                         Transform::IDENTITY,
+                        bevy::light::NotShadowCaster,
                     ))
                     .id();
                 self.entities.push(entity);
@@ -268,5 +269,71 @@ mod tests {
             assert!((1000..110000).contains(&roots.len()));
             assert!(corners.iter().all(|n| *n > 100));
         }
+    }
+
+    #[test]
+    fn fringe_cross_cards_carry_not_shadow_caster_and_activate_on_modern_quality() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<grass::FoliageMaterial>>();
+
+        let mat = app
+            .world_mut()
+            .resource_mut::<Assets<grass::FoliageMaterial>>()
+            .add(grass::FoliageMaterial::default());
+        app.world_mut().spawn((
+            GasCamera,
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+        ));
+
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(Arc::clone(world_quality::built_in()));
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 1.0; // non-PG modern map quality
+        gas.params.survey_grid.x = 1.0 / 10_000.0;
+
+        #[derive(Resource)]
+        struct Probe {
+            patches: Patches,
+            mat: Handle<grass::FoliageMaterial>,
+        }
+        app.insert_resource(gas);
+        app.insert_resource(Probe {
+            patches: Patches::default(),
+            mat,
+        });
+        app.add_systems(
+            Update,
+            |mut commands: Commands,
+             gas: Res<GasInput>,
+             camera: Query<&Projection, With<GasCamera>>,
+             mut probe: ResMut<Probe>,
+             mut meshes: ResMut<Assets<Mesh>>| {
+                let mat = probe.mat.clone();
+                probe
+                    .patches
+                    .sync(Layer::Brush, &gas, &camera, &mut commands, &mut meshes, &mat, |geo, site| {
+                        let base = Vec3::from_array(site.base.map(|c| c as f32));
+                        let j = geo.positions.len() as u32;
+                        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (1.0, 2.0), (-1.0, 2.0)] {
+                            geo.positions.push((base + Vec3::new(dx, dy, 0.0)).to_array());
+                            geo.normals.push([0.0, 1.0, 0.0]);
+                            geo.colors.push([0.5, 0.6, 0.3, 1.0]);
+                            geo.uvs.push([0.5, if dy > 0.0 { 0.0 } else { 1.0 }]);
+                        }
+                        geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
+                    });
+            },
+        );
+        app.update();
+
+        let world = app.world_mut();
+        let mut q = world.query::<(&Mesh3d, Has<bevy::light::NotShadowCaster>)>();
+        let mut count = 0usize;
+        for (_, not_shadow) in q.iter(world) {
+            assert!(not_shadow, "range_fringes cross-card must carry NotShadowCaster");
+            count += 1;
+        }
+        assert!(count > 0, "expected spawned exterior fringe tiles");
     }
 }

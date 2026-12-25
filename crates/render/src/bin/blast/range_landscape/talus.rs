@@ -215,7 +215,7 @@ impl Debris {
         // `2.0` to `1.0` during metric overlays (`look.y != 0.0`) or section cuts,
         // tearing down only when `GroundSurvey` changes/disappears or `Mood::Legacy`
         // drops `world_quality.z` to `0.0`.
-        let legacy = gas.params.world_quality.z <= 0.5;
+        let legacy = gas.params.world_quality.z <= 0.5 && gas.params.world_quality.x <= 0.5;
         let field = gas
             .ground_survey
             .as_ref()
@@ -230,7 +230,7 @@ impl Debris {
         let (Some(s), Some(lib)) = (field, lib) else {
             return;
         };
-        let visible = gas.params.world_quality.z > 1.5
+        let visible = (gas.params.world_quality.x > 0.5 || gas.params.world_quality.z > 1.5)
             && gas.params.look.y == 0.
             && gas.params.section.truncate().length_squared() < 0.5;
         if visible != self.visible {

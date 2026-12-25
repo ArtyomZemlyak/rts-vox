@@ -636,7 +636,7 @@ mod tests {
         );
         let mut field = Gravel::default();
         let mut other = 0;
-        place(&sim, &survey, &lib.profiles, |rock| {
+        place(&sim, &survey, &lib.profiles, true, |rock| {
             if !field.take_on(&sim, rock) {
                 other += 1;
             }

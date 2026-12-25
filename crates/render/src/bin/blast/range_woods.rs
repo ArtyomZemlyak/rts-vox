@@ -2,11 +2,85 @@
 //! Every tree has a physical root. Interactive world-kit trees replace these
 //! grouped silhouettes while their cells are owned by the active window.
 use super::*;
+use bevy::render::storage::ShaderBuffer;
 use render::{gas::canopy::CanopyGrid, world_props::instances::pine_variation};
 use std::collections::{BTreeMap, HashSet};
 
 const TILE: i32 = 448;
 const PINES: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-pines.rgba");
+
+/// True when `b[0..4]` form a hand-planted 4-block tree (`mat=5` slender upright trunk
+/// topped by 3 stacked `mat=4` foliage crown tiers centered over the trunk).
+/// Strictly rejects wooden houses, barn roofs, bridges, and window glazing.
+pub(super) fn is_planted_tree_quad(b: &[modding::range::RangeBlock]) -> bool {
+    if b.len() < 4 || b[0].material != 5 || b[1..4].iter().any(|p| p.material != 4) {
+        return false;
+    }
+    let trunk = &b[0];
+    let tw_x = trunk.max[0] - trunk.min[0];
+    let tw_y = trunk.max[1] - trunk.min[1];
+    let tw_z = trunk.max[2] - trunk.min[2];
+    if !(1..=16).contains(&tw_x) || !(1..=16).contains(&tw_z) || tw_y < 6 {
+        return false;
+    }
+    let cx = (trunk.min[0] + trunk.max[0]) / 2;
+    let cz = (trunk.min[2] + trunk.max[2]) / 2;
+    let mut prev_min_y = trunk.min[1];
+    for (tier, crown) in b[1..4].iter().enumerate() {
+        let cw_x = crown.max[0] - crown.min[0];
+        let cw_z = crown.max[2] - crown.min[2];
+        if cw_x <= tw_x && cw_z <= tw_z {
+            return false;
+        }
+        if tier == 0 && crown.min[1] < trunk.min[1] + 2 {
+            return false;
+        }
+        if crown.min[1] < prev_min_y {
+            return false;
+        }
+        if cx < crown.min[0] || cx > crown.max[0] || cz < crown.min[2] || cz > crown.max[2] {
+            return false;
+        }
+        prev_min_y = crown.min[1];
+    }
+    true
+}
+
+/// Return starting indices of every 4-block hand-planted tree in `map.blocks`.
+/// On Proving Ground v2 uses the authoritative `world-kit/1` owner table; on all
+/// other maps matches strict 4-block tree geometry so timber houses/bridges are never
+/// misclassified as tree stems.
+pub(super) fn planted_tree_indices(map: &RangeLayout) -> Vec<usize> {
+    let mut out = Vec::new();
+    if let Some(kit) = world_bindings::proving_ground_kit(map) {
+        let kinds = kit.kinds.as_slice();
+        let mut i = 0;
+        while i + 4 <= map.blocks.len().min(kinds.len()) {
+            let b = &map.blocks[i..i + 4];
+            let names = &kinds[i..i + 4];
+            if names.iter().all(|k| k == "pine")
+                && b[0].material == 5
+                && b[1..4].iter().all(|p| p.material == 4)
+            {
+                out.push(i);
+                i += 4;
+            } else {
+                i += 1;
+            }
+        }
+        return out;
+    }
+    let mut i = 0;
+    while i + 4 <= map.blocks.len() {
+        if is_planted_tree_quad(&map.blocks[i..i + 4]) {
+            out.push(i);
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
 
 // The root on a photographed or generated silhouette is rarely centred.
 // Measure it once in the last narrow strip of each actual atlas tile.
@@ -43,6 +117,7 @@ struct Tree {
     key: [i32; 2],
     root: [i32; 3],
     height: i32,
+    stem_height: Option<i32>,
     seed: u32,
     visible: bool,
     elevated: Option<[Entity; 2]>,
@@ -53,10 +128,12 @@ impl Tree {
     fn standing(&self, sim: &BlastRange) -> bool {
         let [x, y, z] = self.root;
         let mat = |h| sim_core::blast::material(&sim.world, [x, y + h, z]);
-        let stem = if self.key[0] < 0 {
-            self.height * 4 / 10
+        let stem = if let Some(s) = self.stem_height {
+            s.max(1)
+        } else if self.key[0] < 0 {
+            (self.height * 4 / 10).max(1)
         } else {
-            self.height - 4
+            (self.height - 4).max(1)
         };
         mat(stem - 1) == 5 && (0..stem - 1).all(|offset| mat(offset) == 5)
     }
@@ -143,7 +220,7 @@ fn edit_stamp(edits: &[voxel::Edit]) -> EditStamp {
 pub(super) struct Woods {
     fringe: range_fringes::Patches,
     generation: Option<u64>,
-    canopy: Option<Handle<StandardMaterial>>,
+    canopy: Option<Handle<grass::FoliageMaterial>>,
     tiles: BTreeMap<[i32; 2], Tile>,
     revision: u64,
     tick: u32,
@@ -162,9 +239,6 @@ impl Woods {
         let Some(map) = sim.layout.as_ref() else {
             return;
         };
-        let Some(regions) = map.forest_regions.as_ref() else {
-            return;
-        };
         *grid = CanopyGrid::new(map.size);
         let mut plant = |t: Tree| {
             let [x, _, z] = t.root;
@@ -172,16 +246,26 @@ impl Woods {
                 self.tiles.entry(tile(x, z)).or_default().trees.push(t);
             }
         };
-        // Same immutable 2.8 m lattice as the terrain generator. A material
-        // probe also rejects clearings, cut roads and trees lost in saves.
+        // Same immutable 2.8 m lattice as the terrain generator (`sim-core/src/blast.rs` &
+        // `auto_survey.rs:616`). Supports both explicit `forest_regions` and `None` (`km`, `caldera`).
         for cz in 0..map.size[2].div_ceil(28) {
             for cx in 0..map.size[0].div_ceil(28) {
                 let seed = cx.wrapping_mul(73_856_093) ^ cz.wrapping_mul(19_349_663);
                 let x = cx * 28 + 8 + seed % 11;
                 let z = cz * 28 + 8 + (seed >> 7) % 11;
-                let Some(height) =
-                    modding::range::RangeForest::height_at(regions, x as i32, z as i32, seed)
-                else {
+                let (xi, zi) = (x as i32, z as i32);
+                let height = match map.forest_regions.as_deref() {
+                    Some(regions) => modding::range::RangeForest::height_at(regions, xi, zi, seed),
+                    None => {
+                        let cleared = (xi >= map.clear_min[0] - 10
+                            && xi < map.clear_max[0] + 10
+                            && zi >= map.clear_min[1] - 10
+                            && zi < map.clear_max[1] + 10)
+                            || grass::on_layout_road(Some(map), xi, zi);
+                        (!cleared && !seed.is_multiple_of(5)).then(|| 19 + (seed >> 13) % 18)
+                    }
+                };
+                let Some(height) = height else {
                     continue;
                 };
                 let Some(y) = sim.world.soil_height(x, z) else {
@@ -195,8 +279,9 @@ impl Woods {
                 }
                 plant(Tree {
                     key: [cx as i32, cz as i32],
-                    root: [x as i32, y as i32, z as i32],
+                    root: [xi, y as i32, zi],
                     height: height as i32,
+                    stem_height: None,
                     seed,
                     visible: false,
                     elevated: None,
@@ -205,25 +290,19 @@ impl Woods {
             }
         }
         // Hand-planted trees have four owned blocks rather than a lattice cell.
-        let kinds = world_bindings::proving_ground_kit(map)
-            .map(|kit| kit.kinds.as_slice())
-            .unwrap_or_default();
         let mut planted = vec![false; map.blocks.len()];
-        for (i, (b, names)) in map.blocks.windows(4).zip(kinds.windows(4)).enumerate() {
-            if names.iter().any(|k| k != "pine")
-                || b[0].material != 5
-                || b[1..].iter().any(|p| p.material != 4)
-            {
-                continue;
-            }
+        for i in planted_tree_indices(map) {
+            let b = &map.blocks[i..i + 4];
             planted[i..i + 4].fill(true);
             let x = (b[0].min[0] + b[0].max[0]) / 2;
             let z = (b[0].min[2] + b[0].max[2]) / 2;
             let y = b[0].min[1];
+            let exposed_stem = (b[1].min[1].min(b[0].max[1]) - y).max(1);
             plant(Tree {
                 key: [-x, -z],
                 root: [x, y, z],
                 height: b[3].max[1] - y,
+                stem_height: Some(exposed_stem),
                 seed: (i as u32).wrapping_mul(73_856_093),
                 visible: false,
                 elevated: None,
@@ -242,6 +321,7 @@ impl Woods {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn publish(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -251,11 +331,13 @@ pub(super) fn publish(
     camera: Query<&Projection, With<GasCamera>>,
     mut woods: Local<Woods>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<grass::FoliageMaterial>>,
+    mut foliage: Option<ResMut<grass::FoliageShared>>,
+    mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let woods = &mut *woods;
-    let active = gas.params.world_quality.z > 1.5;
+    let active = gas.params.world_quality.x > 0.5;
     let generation = active.then_some(scene.generation);
     let reset = generation != woods.generation || scene.sim.tick < woods.tick;
     if reset {
@@ -286,18 +368,27 @@ pub(super) fn publish(
             render::look::Tile {
                 size: 1024,
                 mips: 11,
-                rgba: PINES.to_vec(),
+                rgba: grass::castano_coverage_mips(PINES, 1024, 11, 0.42),
             },
             true,
         ));
-        materials.add(StandardMaterial {
+        let base = StandardMaterial {
             base_color_texture: Some(tex),
             reflectance: 0.08,
             perceptual_roughness: 1.0,
             alpha_mode: AlphaMode::Mask(0.42),
             cull_mode: None,
             ..default()
-        })
+        };
+        grass::make_foliage_material(
+            grass::FoliageLayer::Woods,
+            base,
+            scene.sim.layout.as_ref(),
+            &gas,
+            foliage.as_deref_mut(),
+            &mut materials,
+            buffers.as_deref_mut(),
+        )
     });
     woods.fringe.sync(range_fringes::Layer::Trees,&gas,&camera,&mut commands,&mut meshes,canopy,
         |geo,site|Tree::silhouette(geo,site.base,site.size.round() as i32,site.seed,
@@ -430,6 +521,7 @@ mod tests {
                 key: [21, 5],
                 root: [600, 272, 151],
                 height: 34,
+                stem_height: None,
                 seed: i << 18,
                 visible: true,
                 elevated: None,
@@ -510,7 +602,7 @@ mod tests {
         };
         let mut gas = GasInput::default();
         gas.params.world_quality.x = 1.0;
-        gas.params.world_quality.z = 2.0;
+        gas.params.world_quality.z = 1.0; // Non-PG modern map quality now activates range_woods!
 
         let mut app = App::new();
         app.insert_resource(scene)
@@ -518,14 +610,25 @@ mod tests {
             .init_resource::<world_bindings::Batch>()
             .init_resource::<streaming::Streaming>()
             .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<grass::FoliageMaterial>>()
+            .init_resource::<Assets<ShaderBuffer>>()
             .init_resource::<Assets<Image>>()
             .add_systems(Update, publish);
 
         let total_indices = |app: &mut App| -> usize {
             let world = app.world_mut();
-            let mut q = world.query::<&Mesh3d>();
-            let handles: Vec<_> = q.iter(world).map(|m| m.0.clone()).collect();
+            let mut q = world.query::<(&Mesh3d, Has<bevy::light::NotShadowCaster>)>();
+            let handles: Vec<_> = q
+                .iter(world)
+                .map(|(m, not_shadow)| {
+                    // Trap 2 (#113): range_woods MUST keep CSM shadow casting!
+                    assert!(
+                        !not_shadow,
+                        "range_woods canopy tiles must NOT carry NotShadowCaster"
+                    );
+                    m.0.clone()
+                })
+                .collect();
             let meshes = world.resource::<Assets<Mesh>>();
             handles
                 .iter()
@@ -558,6 +661,110 @@ mod tests {
             (roots.len() - 1) * 18,
             "paused trunk edit must immediately remove felled canopy silhouette"
         );
+    }
+
+    #[test]
+    fn woods_supports_forest_regions_none_and_non_pg_four_block_planted_trees() {
+        // 1. `forest_regions: None` (`km`, `caldera`, stock range) uses `!seed.is_multiple_of(5)`.
+        let mut none_layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        none_layout.procedural_relief = false;
+        none_layout.course = None;
+        none_layout.gun_point = true;
+        none_layout.forest_regions = None;
+        none_layout.blocks.clear();
+        none_layout.units.clear();
+        none_layout.clear_min = [64, 64];
+        none_layout.clear_max = [256, 256];
+        none_layout.gun = [128, none_layout.ground_level, 128];
+        none_layout.target = [192, none_layout.ground_level, 128];
+        let sim_none = BlastRange::with_layout(config(false, false), none_layout).unwrap();
+        let mut woods_none = Woods::default();
+        woods_none.seed(&sim_none, &mut CanopyGrid::default());
+        let none_count: usize = woods_none.tiles.values().map(|t| t.trees.len()).sum();
+        assert!(
+            none_count > 10,
+            "forest_regions=None must seed procedural trees, got {none_count}"
+        );
+
+        // 2. Non-PG 4-block hand-planted trees (`kamenets-km`) are detected & standing,
+        //    while non-tree `mat=5` wooden roofs/buildings (`alpine-pass`, `kamenets-km`) are rejected!
+        let pg = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-proving-ground-v2.ron"
+        ))
+        .unwrap();
+        assert_eq!(planted_tree_indices(&pg).len(), 64);
+
+        let kamenets =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-kamenets-km.ron"))
+                .unwrap();
+        assert_eq!(
+            planted_tree_indices(&kamenets).len(),
+            12,
+            "kamenets-km must detect all 12 4-block trees and reject all 58 timber building blocks"
+        );
+
+        let alpine =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-alpine-pass.ron"))
+                .unwrap();
+        assert_eq!(
+            planted_tree_indices(&alpine).len(),
+            0,
+            "alpine-pass timber roofs (42 mat=5 blocks) must never match 4-block trees"
+        );
+
+        // Verify a Kamenets-style overlapping-crown 4-block tree is standing & masked in CanopyGrid.
+        let mut planted_layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        planted_layout.procedural_relief = false;
+        planted_layout.course = None;
+        planted_layout.gun_point = true;
+        planted_layout.forest_regions = Some(Vec::new());
+        planted_layout.blocks.clear();
+        planted_layout.units.clear();
+        let gl = planted_layout.ground_level;
+        planted_layout.gun = [128, gl, 128];
+        planted_layout.target = [192, gl, 128];
+        // 4-block tree matching Kamenets geometry (crown starts 2 voxels above base)
+        planted_layout.blocks.extend([
+            modding::range::RangeBlock {
+                min: [200, gl, 200],
+                max: [210, gl + 16, 210],
+                material: 5,
+            },
+            modding::range::RangeBlock {
+                min: [170, gl + 2, 170],
+                max: [240, gl + 8, 240],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [180, gl + 8, 180],
+                max: [230, gl + 14, 230],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [190, gl + 14, 190],
+                max: [220, gl + 20, 220],
+                material: 4,
+            },
+            // Wooden house (wide mat=5 block) that must NOT be treated as a tree.
+            modding::range::RangeBlock {
+                min: [300, gl, 300],
+                max: [380, gl + 30, 380],
+                material: 5,
+            },
+        ]);
+        let sim_planted = BlastRange::with_layout(config(false, false), planted_layout).unwrap();
+        let mut woods_p = Woods::default();
+        let mut grid_p = CanopyGrid::default();
+        woods_p.seed(&sim_planted, &mut grid_p);
+        let p_trees: Vec<_> = woods_p
+            .tiles
+            .values()
+            .flat_map(|t| t.trees.iter())
+            .collect();
+        assert_eq!(p_trees.len(), 1, "expected exactly 1 standing 4-block planted tree");
+        assert_eq!(p_trees[0].root, [205, gl, 205]);
     }
 }
 
