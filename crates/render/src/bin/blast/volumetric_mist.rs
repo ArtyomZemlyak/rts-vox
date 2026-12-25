@@ -1,0 +1,873 @@
+//! Cloud-synced half-resolution temporal volumetric valley mist & god-rays
+//! with depth-aware bilateral upsampling. Scheduled in `Core3d` after
+//! `GasSystems::SkyBackground` / `GasSystems::Composite` and before
+//! `EarlyPostProcess` (TAA) / `Bloom` / `Tonemapping` / `Upscaling`.
+
+use super::super::{GasCamera, GasInput, Scene};
+use bevy::{
+    core_pipeline::{
+        prepass::PreviousViewData, tonemapping::tonemapping, Core3d, Core3dSystems,
+        FullscreenShader,
+    },
+    post_process::bloom::bloom,
+    prelude::*,
+    render::{
+        camera::{ExtractedCamera, TemporalJitter},
+        diagnostic::RecordDiagnostics,
+        extract_resource::{ExtractResource, ExtractResourcePlugin},
+        render_resource::{
+            binding_types::{
+                sampler, texture_2d, texture_depth_2d, texture_storage_2d, uniform_buffer,
+            },
+            AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+            CachedComputePipelineId, CachedRenderPipelineId, Canonical, ColorTargetState,
+            ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor, DynamicUniformBuffer,
+            Extent3d, FilterMode, FragmentState, MipmapFilterMode, Operations, PipelineCache,
+            RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+            RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+            ShaderType, Specializer, SpecializerKey, StorageTextureAccess, Texture,
+            TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat,
+            TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+            TextureViewDimension, Variants,
+        },
+        renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+        view::{ExtractedView, ViewDepthTexture, ViewTarget},
+        Render, RenderApp, RenderStartup, RenderSystems,
+    },
+    shader::Shader,
+};
+use render::{
+    gas::{clouds, GasParams, GasSystems},
+    world_light::Mood,
+};
+
+/// Shader binding slot counts for `volumetric_mist.wgsl` (asserted in tests).
+#[cfg(test)]
+pub(super) const RAYMARCH_SAMPLED_TEXTURES: usize = 4;
+#[cfg(test)]
+pub(super) const RAYMARCH_STORAGE_BUFFERS: usize = 0;
+#[cfg(test)]
+pub(super) const UPSAMPLE_SAMPLED_TEXTURES: usize = 4;
+#[cfg(test)]
+pub(super) const UPSAMPLE_STORAGE_BUFFERS: usize = 0;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(super) struct MistProfile {
+    pub enabled: bool,
+    pub base_density: f32,
+    pub scale_height_dm: f32,
+    pub max_opacity: f32,
+    pub hg_g: f32,
+    pub god_ray_gain: f32,
+    pub ambient_gain: f32,
+    pub wisp_amp: f32,
+    pub cloud_contrast: f32,
+    pub near_clear_dm: f32,
+    pub max_march_dm: f32,
+}
+
+/// Compute mood-calibrated volumetric mist parameters.
+/// Cleanly disables on `Mood::Legacy`, diagnostic overlays (`look.y != 0`),
+/// and studio pack mode (`terrain_wrap.w < 0`), while scaling gently on
+/// close-up orthographic tactical views so unit silhouettes remain razor sharp.
+pub(super) fn mist_profile(
+    mood: Mood,
+    params: &GasParams,
+    is_ortho: bool,
+    ortho_span_dm: f32,
+) -> MistProfile {
+    let legacy = mood == Mood::Legacy
+        || (params.look.y as u32) != 0
+        || params.world_quality.z < 0.5
+        || params.terrain_wrap.w < -0.5;
+    if legacy {
+        return MistProfile::default();
+    }
+
+    let (base_density, scale_height_dm, max_opacity, hg_g, god_ray_gain, ambient_gain, wisp_amp) =
+        match mood {
+            Mood::Golden => (0.00013, 96.0, 0.34, 0.72, 0.24, 0.20, 0.28),
+            Mood::Dusk => (0.00023, 118.0, 0.44, 0.76, 0.36, 0.26, 0.32),
+            Mood::Overcast => (0.00019, 112.0, 0.38, 0.42, 0.08, 0.28, 0.34),
+            Mood::Legacy => unreachable!(),
+        };
+
+    // Dry / high-clarity scenes without cloud shadows keep minimal god-ray contrast.
+    let cloud_contrast = if matches!(mood, Mood::Golden | Mood::Dusk)
+        && params.key_rgb.w > 0.01
+        && params.sun.y > 0.08
+    {
+        (params.key_rgb.w * 2.2).clamp(0.25, 0.92)
+    } else {
+        0.0
+    };
+
+    // Scale gently for close-up tactical orthographic micro so units stay ultra crisp.
+    let ortho_scale = if is_ortho {
+        let t = ((ortho_span_dm - 120.0) / 480.0).clamp(0.0, 1.0);
+        0.22 + 0.78 * (t * t * (3.0 - 2.0 * t))
+    } else {
+        1.0
+    };
+
+    MistProfile {
+        enabled: true,
+        base_density: base_density * ortho_scale,
+        scale_height_dm,
+        max_opacity: max_opacity * (0.45 + 0.55 * ortho_scale),
+        hg_g,
+        god_ray_gain,
+        ambient_gain,
+        wisp_amp,
+        cloud_contrast,
+        near_clear_dm: if is_ortho { 180.0 } else { 150.0 },
+        max_march_dm: if is_ortho { 2800.0 } else { 4400.0 },
+    }
+}
+
+/// Match `range_clouds::active_pivot` so volumetric god-rays lock onto the exact
+/// projected cloud shadow deck across PG and non-PG maps.
+pub(super) fn mist_cloud_pivot(p: &GasParams, ground_y: f32) -> Vec3 {
+    if p.world_quality.z > 1.5 {
+        return clouds::PIVOT;
+    }
+    if p.distant.w >= 0.5 && p.distant_bounds.x > 0.0 && p.distant_bounds.z > 0.0 {
+        Vec3::new(p.distant_bounds.x * 0.5, ground_y, p.distant_bounds.z * 0.5)
+    } else if p.terrain.x > 0.0 && p.terrain.z > 0.0 {
+        Vec3::new(
+            p.terrain_origin.x + p.terrain.x * 0.5,
+            ground_y,
+            p.terrain_origin.z + p.terrain.z * 0.5,
+        )
+    } else {
+        clouds::map_pivot(modding::range::stock_size(), ground_y)
+    }
+}
+
+/// CPU helper mirroring WGSL exponential height attenuation for unit verification.
+#[cfg(test)]
+#[inline]
+pub(super) fn valley_height_attenuation(y_dm: f32, valley_y_dm: f32, scale_height_dm: f32) -> f32 {
+    let alt = (y_dm - valley_y_dm).max(0.0);
+    (-alt / scale_height_dm.max(12.0)).exp()
+}
+
+/// CPU mirror of WGSL normalized Henyey-Greenstein phase function (isotropic = 1.0).
+#[cfg(test)]
+#[inline]
+pub(super) fn hg_phase_norm(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = (1.0 + g2 - 2.0 * g * cos_theta).max(0.002);
+    (1.0 - g2) / (denom * denom.sqrt())
+}
+
+#[derive(Resource, Clone, Copy, Default, ExtractResource)]
+pub(super) struct VolumetricMistContext {
+    pub mood: Mood,
+    pub generation: u64,
+    pub ground_y: f32,
+}
+
+fn sync_mist_context(
+    scene: Res<Scene>,
+    mood: Res<Mood>,
+    gas: Res<GasInput>,
+    mut ctx: ResMut<VolumetricMistContext>,
+) {
+    let ground_y = if gas.params.terrain_wrap.w > 0.5 {
+        gas.params.terrain_wrap.w - 1.0
+    } else {
+        scene.sim.ground_level() as f32
+    };
+    ctx.mood = *mood;
+    ctx.generation = scene.generation;
+    ctx.ground_y = ground_y;
+}
+
+#[derive(Clone, Copy, Default, ShaderType)]
+struct VolumetricMistUniform {
+    world_from_clip: Mat4,
+    prev_clip_from_world: Mat4,
+    camera: Vec4,
+    sun: Vec4,
+    key_rgb: Vec4,
+    sky: Vec4,
+    cloud_pivot: Vec4,
+    valley_cfg: Vec4,
+    march_cfg: Vec4,
+    mist_cfg: Vec4,
+    scatter_cfg: Vec4,
+    temporal_cfg: Vec4,
+}
+
+#[derive(Resource)]
+struct VolumetricMistShader(Handle<Shader>);
+
+struct UpsampleSpecializer;
+
+#[derive(PartialEq, Eq, Hash, Clone, Copy, SpecializerKey)]
+struct UpsampleKey {
+    target_format: TextureFormat,
+}
+
+impl Specializer<RenderPipeline> for UpsampleSpecializer {
+    type Key = UpsampleKey;
+
+    fn specialize(
+        &self,
+        key: Self::Key,
+        descriptor: &mut RenderPipelineDescriptor,
+    ) -> Result<Canonical<Self::Key>, BevyError> {
+        descriptor.fragment_mut()?.set_target(
+            0,
+            ColorTargetState {
+                format: key.target_format,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            },
+        );
+        Ok(key)
+    }
+}
+
+#[derive(Component)]
+struct ViewVolumetricMist {
+    full_size: Extent3d,
+    half_size: Extent3d,
+    _mist_tex: [Texture; 2],
+    mist_views: [TextureView; 2],
+    _depth_tex: [Texture; 2],
+    depth_views: [TextureView; 2],
+    read_idx: usize,
+    frame_index: u32,
+    history_valid: bool,
+    enabled: bool,
+    prev_unjittered_clip_from_world: Mat4,
+    prev_scene_sig: Option<(u64, Mood, bool)>,
+    uniform_offset: u32,
+    upsample_pipe: CachedRenderPipelineId,
+}
+
+impl ViewVolumetricMist {
+    fn new(
+        device: &RenderDevice,
+        full_size: Extent3d,
+        upsample_pipe: CachedRenderPipelineId,
+    ) -> Self {
+        let full_size = Extent3d {
+            width: full_size.width.max(1),
+            height: full_size.height.max(1),
+            depth_or_array_layers: 1,
+        };
+        let half_size = Extent3d {
+            width: full_size.width.div_ceil(2).max(1),
+            height: full_size.height.div_ceil(2).max(1),
+            depth_or_array_layers: 1,
+        };
+        let make_pair = |label: &'static str, format: TextureFormat| {
+            let mk = || {
+                let t = device.create_texture(&TextureDescriptor {
+                    label: Some(label),
+                    size: half_size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
+                });
+                let v = t.create_view(&TextureViewDescriptor {
+                    dimension: Some(TextureViewDimension::D2),
+                    ..default()
+                });
+                (t, v)
+            };
+            let (t0, v0) = mk();
+            let (t1, v1) = mk();
+            ([t0, t1], [v0, v1])
+        };
+        let (mist_tex, mist_views) = make_pair("volumetric_mist_half", TextureFormat::Rgba16Float);
+        let (depth_tex, depth_views) =
+            make_pair("volumetric_mist_depth_half", TextureFormat::R32Float);
+        Self {
+            full_size,
+            half_size,
+            _mist_tex: mist_tex,
+            mist_views,
+            _depth_tex: depth_tex,
+            depth_views,
+            read_idx: 0,
+            frame_index: 0,
+            history_valid: false,
+            enabled: false,
+            prev_unjittered_clip_from_world: Mat4::IDENTITY,
+            prev_scene_sig: None,
+            uniform_offset: 0,
+            upsample_pipe,
+        }
+    }
+
+    fn resize_if_needed(&mut self, device: &RenderDevice, full_size: Extent3d) {
+        let wanted = Extent3d {
+            width: full_size.width.max(1),
+            height: full_size.height.max(1),
+            depth_or_array_layers: 1,
+        };
+        if self.full_size != wanted {
+            let pipe = self.upsample_pipe;
+            *self = Self::new(device, wanted, pipe);
+        }
+    }
+}
+
+#[derive(Resource)]
+struct VolumetricMistGpu {
+    raymarch_layout: BindGroupLayoutDescriptor,
+    raymarch_pipe: CachedComputePipelineId,
+    upsample_layout: BindGroupLayoutDescriptor,
+    upsample_variants: Variants<RenderPipeline, UpsampleSpecializer>,
+    linear_clamp: Sampler,
+    _cloud_tex: Texture,
+    cloud_view: TextureView,
+    uniforms: DynamicUniformBuffer<VolumetricMistUniform>,
+}
+
+fn init_volumetric_mist_gpu(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    cache: Res<PipelineCache>,
+    shader: Res<VolumetricMistShader>,
+    fullscreen: Res<FullscreenShader>,
+) {
+    let raymarch_layout = BindGroupLayoutDescriptor::new(
+        "volumetric_mist_raymarch_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (0, uniform_buffer::<VolumetricMistUniform>(true)),
+                (1, texture_depth_2d()),
+                (2, texture_2d(TextureSampleType::Float { filterable: true })),
+                (3, texture_2d(TextureSampleType::Float { filterable: false })),
+                (4, texture_2d(TextureSampleType::Float { filterable: true })),
+                (5, sampler(SamplerBindingType::Filtering)),
+                (
+                    6,
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+                (
+                    7,
+                    texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                ),
+            ),
+        ),
+    );
+    let raymarch_pipe = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("volumetric_mist_raymarch".into()),
+        layout: vec![raymarch_layout.clone()],
+        shader: shader.0.clone(),
+        entry_point: Some("raymarch_mist".into()),
+        zero_initialize_workgroup_memory: true,
+        ..default()
+    });
+
+    let upsample_layout = BindGroupLayoutDescriptor::new(
+        "volumetric_mist_upsample_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (10, texture_2d(TextureSampleType::Float { filterable: false })),
+                (11, texture_depth_2d()),
+                (12, texture_2d(TextureSampleType::Float { filterable: false })),
+                (13, texture_2d(TextureSampleType::Float { filterable: false })),
+                (14, uniform_buffer::<VolumetricMistUniform>(true)),
+            ),
+        ),
+    );
+    let upsample_desc = RenderPipelineDescriptor {
+        label: Some("volumetric_mist_upsample".into()),
+        layout: vec![upsample_layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader: shader.0.clone(),
+            entry_point: Some("upsample_mist".into()),
+            targets: vec![Some(ColorTargetState {
+                format: TextureFormat::Rgba16Float,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+            ..default()
+        }),
+        ..default()
+    };
+
+    let linear_clamp = device.create_sampler(&SamplerDescriptor {
+        label: Some("volumetric_mist_linear_clamp"),
+        address_mode_u: AddressMode::ClampToEdge,
+        address_mode_v: AddressMode::ClampToEdge,
+        address_mode_w: AddressMode::ClampToEdge,
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        mipmap_filter: MipmapFilterMode::Nearest,
+        ..default()
+    });
+
+    // Upload the exact same periodic R8 cloud transmission mask used by `clouds.rs`
+    // so volumetric sun shafts remain locked to ground cloud shadows.
+    let cookie = clouds::cookie();
+    let cloud_tex = device.create_texture_with_data(
+        &queue,
+        &TextureDescriptor {
+            label: Some("volumetric_mist_cloud_deck"),
+            size: cookie.texture_descriptor.size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        TextureDataOrder::MipMajor,
+        cookie.data.as_deref().unwrap_or(&[255]),
+    );
+    let cloud_view = cloud_tex.create_view(&TextureViewDescriptor::default());
+
+    commands.insert_resource(VolumetricMistGpu {
+        raymarch_layout,
+        raymarch_pipe,
+        upsample_layout,
+        upsample_variants: Variants::new(UpsampleSpecializer, upsample_desc),
+        linear_clamp,
+        _cloud_tex: cloud_tex,
+        cloud_view,
+        uniforms: DynamicUniformBuffer::default(),
+    });
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn prepare_volumetric_mist(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    cache: Res<PipelineCache>,
+    gas: Option<Res<GasInput>>,
+    mist_ctx: Option<Res<VolumetricMistContext>>,
+    gpu: Option<ResMut<VolumetricMistGpu>>,
+    mut views: Query<
+        (
+            Entity,
+            &ExtractedView,
+            &ExtractedCamera,
+            Option<&TemporalJitter>,
+            Option<&PreviousViewData>,
+            Option<&mut ViewVolumetricMist>,
+        ),
+        With<GasCamera>,
+    >,
+) -> Result<(), BevyError> {
+    let (Some(gas), Some(mist_ctx), Some(mut gpu)) = (gas, mist_ctx, gpu) else {
+        return Ok(());
+    };
+    gpu.uniforms.clear();
+    let params = &gas.params;
+    let pivot = mist_cloud_pivot(params, mist_ctx.ground_y);
+    let sun_dir = params.sun.truncate().normalize_or_zero();
+    let sun_vis = if params.sun.w > 0.01 && sun_dir.y > 0.02 {
+        ((sun_dir.y - 0.02) / 0.14).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    for (entity, view, camera, jitter, prev_view, existing) in &mut views {
+        let mut sampled_proj = view.clip_from_view;
+        if let Some(j) = jitter {
+            let sz = view.viewport.zw().max(UVec2::ONE).as_vec2();
+            j.jitter_projection(&mut sampled_proj, sz);
+        }
+        let world_from_view = view.world_from_view.to_matrix();
+        let view_from_world = world_from_view.inverse();
+        let unjittered_clip_from_world = view.clip_from_view * view_from_world;
+        let world_from_clip = world_from_view * sampled_proj.inverse();
+        let is_ortho = view.clip_from_view.w_axis.w.abs() > 0.5;
+        let ortho_span = if is_ortho {
+            2.0 / view.clip_from_view.y_axis.y.abs().max(1e-5)
+        } else {
+            0.0
+        };
+        let prof = mist_profile(mist_ctx.mood, params, is_ortho, ortho_span);
+        let dims = camera
+            .physical_target_size
+            .or(camera.physical_viewport_size)
+            .unwrap_or_else(|| view.viewport.zw().max(UVec2::ONE));
+        let full_size = Extent3d {
+            width: dims.x.max(1),
+            height: dims.y.max(1),
+            depth_or_array_layers: 1,
+        };
+        let upsample_pipe = gpu.upsample_variants.specialize(
+            &cache,
+            UpsampleKey {
+                target_format: view.target_format,
+            },
+        )?;
+
+        let scene_sig = (mist_ctx.generation, mist_ctx.mood, is_ortho);
+        let (history_valid, prev_clip, frame_idx) = if let Some(mut v) = existing {
+            v.resize_if_needed(&device, full_size);
+            v.upsample_pipe = upsample_pipe;
+            v.enabled = prof.enabled;
+            let continuous = v.history_valid && v.prev_scene_sig == Some(scene_sig);
+            let prev_c = if continuous {
+                prev_view.map_or(v.prev_unjittered_clip_from_world, |p| p.clip_from_world)
+            } else {
+                unjittered_clip_from_world
+            };
+            v.prev_scene_sig = Some(scene_sig);
+            v.prev_unjittered_clip_from_world = unjittered_clip_from_world;
+            v.frame_index = v.frame_index.wrapping_add(1);
+            let fi = v.frame_index;
+            let u = VolumetricMistUniform {
+                world_from_clip,
+                prev_clip_from_world: prev_c,
+                camera: view.world_from_view.translation().extend(params.world_quality.y),
+                sun: params.sun,
+                key_rgb: params.key_rgb,
+                sky: params.sky,
+                cloud_pivot: pivot.extend(prof.cloud_contrast),
+                valley_cfg: Vec4::new(
+                    mist_ctx.ground_y,
+                    prof.scale_height_dm,
+                    prof.wisp_amp,
+                    if is_ortho { 1.0 } else { 0.0 },
+                ),
+                march_cfg: Vec4::new(
+                    prof.max_march_dm,
+                    prof.near_clear_dm,
+                    full_size.width as f32,
+                    full_size.height as f32,
+                ),
+                mist_cfg: Vec4::new(
+                    prof.base_density,
+                    prof.max_opacity,
+                    if prof.enabled { 1.0 } else { 0.0 },
+                    1.0,
+                ),
+                scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
+                temporal_cfg: Vec4::new(
+                    if continuous { 1.0 } else { 0.0 },
+                    0.16,
+                    (fi & 63) as f32,
+                    v.half_size.width as f32,
+                ),
+            };
+            v.uniform_offset = gpu.uniforms.push(&u);
+            continue;
+        } else {
+            (false, unjittered_clip_from_world, 0u32)
+        };
+
+        let mut created = ViewVolumetricMist::new(&device, full_size, upsample_pipe);
+        created.enabled = prof.enabled;
+        created.prev_scene_sig = Some(scene_sig);
+        created.prev_unjittered_clip_from_world = unjittered_clip_from_world;
+        let u = VolumetricMistUniform {
+            world_from_clip,
+            prev_clip_from_world: prev_clip,
+            camera: view.world_from_view.translation().extend(params.world_quality.y),
+            sun: params.sun,
+            key_rgb: params.key_rgb,
+            sky: params.sky,
+            cloud_pivot: pivot.extend(prof.cloud_contrast),
+            valley_cfg: Vec4::new(
+                mist_ctx.ground_y,
+                prof.scale_height_dm,
+                prof.wisp_amp,
+                if is_ortho { 1.0 } else { 0.0 },
+            ),
+            march_cfg: Vec4::new(
+                prof.max_march_dm,
+                prof.near_clear_dm,
+                full_size.width as f32,
+                full_size.height as f32,
+            ),
+            mist_cfg: Vec4::new(
+                prof.base_density,
+                prof.max_opacity,
+                if prof.enabled { 1.0 } else { 0.0 },
+                1.0,
+            ),
+            scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
+            temporal_cfg: Vec4::new(
+                if history_valid { 1.0 } else { 0.0 },
+                0.16,
+                (frame_idx & 63) as f32,
+                created.half_size.width as f32,
+            ),
+        };
+        created.uniform_offset = gpu.uniforms.push(&u);
+        commands.entity(entity).insert(created);
+    }
+
+    gpu.uniforms.write_buffer(&device, &queue);
+    Ok(())
+}
+
+fn draw_volumetric_mist(
+    view: ViewQuery<(&ViewTarget, &ViewDepthTexture, &mut ViewVolumetricMist), With<GasCamera>>,
+    gpu: Option<Res<VolumetricMistGpu>>,
+    cache: Res<PipelineCache>,
+    mut ctx: RenderContext,
+) {
+    let Some(gpu) = gpu else {
+        return;
+    };
+    let (target, view_depth, mut vm) = view.into_inner();
+    if !vm.enabled {
+        vm.history_valid = false;
+        return;
+    }
+    if !view_depth
+        .texture
+        .usage()
+        .contains(TextureUsages::TEXTURE_BINDING)
+    {
+        return;
+    }
+    let (Some(raymarch_pipe), Some(upsample_pipe), Some(u_binding)) = (
+        cache.get_compute_pipeline(gpu.raymarch_pipe),
+        cache.get_render_pipeline(vm.upsample_pipe),
+        gpu.uniforms.binding(),
+    ) else {
+        return;
+    };
+
+    let read_i = vm.read_idx;
+    let write_i = 1 - read_i;
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "volumetric-mist");
+
+    // 1. Half-res temporal volumetric raymarch compute pass.
+    let rm_bg = ctx.render_device().create_bind_group(
+        "volumetric_mist_raymarch_bg",
+        &cache.get_bind_group_layout(&gpu.raymarch_layout),
+        &BindGroupEntries::with_indices((
+            (0, u_binding.clone()),
+            (1, view_depth.view()),
+            (2, &vm.mist_views[read_i]),
+            (3, &vm.depth_views[read_i]),
+            (4, &gpu.cloud_view),
+            (5, &gpu.linear_clamp),
+            (6, &vm.mist_views[write_i]),
+            (7, &vm.depth_views[write_i]),
+        )),
+    );
+    {
+        let mut pass = ctx
+            .command_encoder()
+            .begin_compute_pass(&ComputePassDescriptor {
+                label: Some("volumetric_mist_raymarch"),
+                timestamp_writes: None,
+            });
+        pass.set_pipeline(raymarch_pipe);
+        pass.set_bind_group(0, &rm_bg, &[vm.uniform_offset]);
+        pass.dispatch_workgroups(
+            vm.half_size.width.div_ceil(8),
+            vm.half_size.height.div_ceil(8),
+            1,
+        );
+    }
+
+    // 2. Depth-aware bilateral upsample + linear HDR composite onto ViewTarget.
+    let post = target.post_process_write();
+    let up_bg = ctx.render_device().create_bind_group(
+        "volumetric_mist_upsample_bg",
+        &cache.get_bind_group_layout(&gpu.upsample_layout),
+        &BindGroupEntries::with_indices((
+            (10, post.source),
+            (11, view_depth.view()),
+            (12, &vm.mist_views[write_i]),
+            (13, &vm.depth_views[write_i]),
+            (14, u_binding),
+        )),
+    );
+    {
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("volumetric_mist_upsample"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: post.destination,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations::default(),
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        pass.set_pipeline(upsample_pipe);
+        pass.set_bind_group(0, &up_bg, &[vm.uniform_offset]);
+        pass.draw(0..3, 0..1);
+    }
+
+    vm.read_idx = write_i;
+    vm.history_valid = true;
+    span.end(ctx.command_encoder());
+}
+
+pub(super) struct VolumetricMistPlugin;
+
+impl Plugin for VolumetricMistPlugin {
+    fn build(&self, app: &mut App) {
+        let shader = app
+            .world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .add(Shader::from_wgsl(
+                include_str!("volumetric_mist.wgsl"),
+                "render/src/bin/blast/volumetric_mist.wgsl",
+            ));
+        app.init_resource::<VolumetricMistContext>()
+            .add_plugins(ExtractResourcePlugin::<VolumetricMistContext>::default())
+            .add_systems(
+                PostUpdate,
+                sync_mist_context.after(super::super::world_quality::publish),
+            );
+
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .insert_resource(VolumetricMistShader(shader))
+            .add_systems(RenderStartup, init_volumetric_mist_gpu)
+            .add_systems(
+                Render,
+                prepare_volumetric_mist.in_set(RenderSystems::PrepareBindGroups),
+            )
+            .add_systems(
+                Core3d,
+                draw_volumetric_mist
+                    .after(GasSystems::SkyBackground)
+                    .after(GasSystems::Composite)
+                    .before(Core3dSystems::EarlyPostProcess)
+                    .before(bloom)
+                    .before(tonemapping),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_mood_and_diagnostic_look_bypass_volumetric_mist() {
+        let mut p = GasParams::default();
+        Mood::Golden.for_site(render::look::scene(), &mut p, true);
+        p.world_quality.z = 2.0;
+
+        assert!(!mist_profile(Mood::Legacy, &p, false, 0.0).enabled);
+
+        p.look.y = 1.0;
+        assert!(!mist_profile(Mood::Golden, &p, false, 0.0).enabled);
+        p.look.y = 0.0;
+
+        p.world_quality.z = 0.0;
+        assert!(!mist_profile(Mood::Golden, &p, false, 0.0).enabled);
+        p.world_quality.z = 2.0;
+
+        // Studio pack mode (`terrain_wrap.w < 0`) cleanly bypasses valley mist.
+        p.terrain_wrap.w = -1.0;
+        assert!(!mist_profile(Mood::Golden, &p, false, 0.0).enabled);
+    }
+
+    #[test]
+    fn valley_height_attenuation_and_cloud_sync_scale_cleanly_across_moods_and_ortho_zoom() {
+        let mut p = GasParams::default();
+        Mood::Golden.for_site(render::look::scene(), &mut p, true);
+        p.world_quality = Vec4::new(1.0, 0.0, 2.0, 0.0);
+        let golden = mist_profile(Mood::Golden, &p, false, 0.0);
+        assert!(golden.enabled);
+        assert!(golden.cloud_contrast > 0.25);
+        assert!(golden.max_opacity <= 0.40);
+
+        let mut p_dusk = GasParams::default();
+        Mood::Dusk.for_site(render::look::scene(), &mut p_dusk, true);
+        p_dusk.world_quality = Vec4::new(1.0, 0.0, 2.0, 0.0);
+        let dusk = mist_profile(Mood::Dusk, &p_dusk, false, 0.0);
+        assert!(dusk.enabled && dusk.god_ray_gain > golden.god_ray_gain);
+
+        let mut p_over = GasParams::default();
+        Mood::Overcast.for_site(render::look::scene(), &mut p_over, false);
+        p_over.world_quality = Vec4::new(1.0, 0.0, 1.0, 0.0);
+        let over = mist_profile(Mood::Overcast, &p_over, false, 0.0);
+        assert!(over.enabled && over.cloud_contrast == 0.0 && over.god_ray_gain < golden.god_ray_gain);
+
+        // Orthographic zoomed-in micro scales density down vs wide overview.
+        let ortho_near = mist_profile(Mood::Golden, &p, true, 140.0);
+        let ortho_far = mist_profile(Mood::Golden, &p, true, 900.0);
+        assert!(ortho_near.base_density < ortho_far.base_density * 0.4);
+
+        // Exponential valley height falloff pools in lowlands and clears over high ridges.
+        let floor = valley_height_attenuation(272.0, 272.0, golden.scale_height_dm);
+        let ridge = valley_height_attenuation(520.0, 272.0, golden.scale_height_dm);
+        assert!((floor - 1.0).abs() < 1e-6);
+        assert!(ridge < 0.12);
+
+        // Forward Henyey-Greenstein phase peaks strongly toward sun vs back-scatter.
+        let fwd = hg_phase_norm(0.95, golden.hg_g);
+        let back = hg_phase_norm(-0.95, golden.hg_g);
+        assert!(fwd > back * 25.0);
+        assert!((hg_phase_norm(0.2, 0.0) - 1.0).abs() < 1e-6);
+
+        // Cloud pivot matches PG clouds::PIVOT on tier 2 and map center on non-PG maps.
+        assert_eq!(mist_cloud_pivot(&p, 272.0), clouds::PIVOT);
+        p.world_quality.z = 1.0;
+        p.distant = Vec4::new(625.0, 625.0, 16.0, 1.0);
+        p.distant_bounds = Vec4::new(10000.0, 1024.0, 10000.0, 1.0);
+        assert_eq!(mist_cloud_pivot(&p, 272.0), Vec3::new(5000.0, 272.0, 5000.0));
+    }
+
+    #[test]
+    fn volumetric_mist_wgsl_validates_in_naga_and_respects_slot_and_syntax_invariants() {
+        use bevy::render::render_resource::{DownlevelFlags, WgpuFeatures};
+        use bevy::shader::{ShaderCache, ValidateShader};
+        let src = include_str!("volumetric_mist.wgsl");
+        for (line_no, line) in src.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            assert!(
+                !code.trim_start().starts_with('#'),
+                "volumetric_mist.wgsl:{line_no} contains forbidden directive"
+            );
+            assert!(
+                !code.contains('%'),
+                "volumetric_mist.wgsl:{line_no} contains forbidden modulo op: `{code}`"
+            );
+            assert!(
+                !code.contains("normalize("),
+                "volumetric_mist.wgsl:{line_no} contains unguarded normalize(): `{code}`"
+            );
+        }
+        assert!(RAYMARCH_SAMPLED_TEXTURES <= 16);
+        assert!(RAYMARCH_STORAGE_BUFFERS <= 8);
+        assert!(UPSAMPLE_SAMPLED_TEXTURES <= 16);
+        assert!(UPSAMPLE_STORAGE_BUFFERS <= 8);
+
+        let mut cache = ShaderCache::<(), ()>::new(
+            (),
+            WgpuFeatures::empty(),
+            DownlevelFlags::all(),
+            |_, _, _| Ok(()),
+        );
+        let id = AssetId::<Shader>::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(0x74B3_0003),
+        };
+        let mut shader = Shader::from_wgsl(src.to_owned(), "volumetric_mist.wgsl");
+        shader.validate_shader = ValidateShader::Enabled;
+        cache.set_shader(id, shader);
+        cache
+            .get(0, id, &[])
+            .unwrap_or_else(|e| panic!("volumetric_mist.wgsl failed Naga validation: {e:?}"));
+    }
+}

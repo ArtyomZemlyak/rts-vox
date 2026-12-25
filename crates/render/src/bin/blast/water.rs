@@ -56,6 +56,23 @@ pub(super) fn water_sim_time(scene: &Scene) -> f32 {
     fire::timeline::seconds(scene.sim.tick, scene.visual_fraction())
 }
 
+/// Read-only vertical column probe against authoritative finite-volume water
+/// used to gate wading/hover Kelvin V-wake emitters and blast splash impulses.
+#[inline]
+pub(super) fn has_water_in_column(water: &Water, pos: Vec3, up: i32, down: i32) -> bool {
+    if water.is_empty() {
+        return false;
+    }
+    let q = pos.floor().as_ivec3();
+    for dy in -down..=up {
+        let p = q + IVec3::Y * dy;
+        if p.min_element() >= 0 && water.amount(p.as_uvec3().to_array()) > 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Multi-frequency crossing gravity + capillary wave normal pyramid (`128..16`).
 /// Driven strictly by simulation time so water ripples freeze 100% on pause.
 fn fill_wave_normal_pyramid(sim_time: f32, out: &mut Vec<u8>, slopes: &mut Vec<[f32; 2]>) {

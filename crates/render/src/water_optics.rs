@@ -198,11 +198,88 @@ impl WaterDepth {
     }
 }
 
-#[test]
-fn absorption_preserves_shallow_bed_and_reddens_the_loss() {
-    let transmission = |d: f32| Vec3::new(-0.96 * d, -0.39 * d, -0.19 * d).exp();
-    let shallow = transmission(0.4);
-    let deep = transmission(3.0);
-    assert!(shallow.abs_diff_eq(Vec3::new(0.681, 0.856, 0.927), 0.001));
-    assert!(deep.cmplt(shallow).all() && deep.x < deep.y && deep.y < deep.z);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absorption_preserves_shallow_bed_and_reddens_the_loss() {
+        let transmission = |d: f32| Vec3::new(-0.96 * d, -0.39 * d, -0.19 * d).exp();
+        let shallow = transmission(0.4);
+        let deep = transmission(3.0);
+        assert!(shallow.abs_diff_eq(Vec3::new(0.681, 0.856, 0.927), 0.001));
+        assert!(deep.cmplt(shallow).all() && deep.x < deep.y && deep.y < deep.z);
+    }
+
+    #[test]
+    fn water_pass_and_gas_display_wgsl_validate_in_naga_within_hardware_slots() {
+        use bevy::shader::{Shader, ShaderCache, ValidateShader};
+        let common = format!(
+            "{}\n{}",
+            include_str!("terrain_common.wgsl"),
+            include_str!("terrain_surface.wgsl"),
+        );
+        let sampling = include_str!("gas_sampling.wgsl");
+        let gi_common = include_str!("voxel_gi_common.wgsl");
+        let world_irradiance = include_str!("world_irradiance.wgsl");
+        let shadows = crate::gas::shadows::source(include_str!("mesh_shadows.wgsl"));
+
+        let water_src = format!(
+            "{common}\n{shadows}\n{gi_common}\n{world_irradiance}\n{}\n{}",
+            include_str!("water_pass.wgsl"),
+            include_str!("water_optics.wgsl"),
+        );
+        let display_src = format!("{common}\n{sampling}\n{}", include_str!("gas_display.wgsl"));
+
+        // Verify hardware resource slot budgets (<= 16 sampled textures, <= 8 storage buffers).
+        let count_bindings = |src: &str| -> (usize, usize) {
+            let mut tex = 0usize;
+            let mut ssbo = 0usize;
+            for line in src.lines() {
+                let code = line.split("//").next().unwrap_or("");
+                if code.contains("@binding(") {
+                    if code.contains("var<storage") {
+                        ssbo += 1;
+                    } else if code.contains(":texture_") || code.contains(": texture_") {
+                        tex += 1;
+                    }
+                }
+            }
+            (tex, ssbo)
+        };
+        let (water_tex, water_ssbo) = count_bindings(&water_src);
+        assert!(
+            water_tex <= 16 && water_ssbo <= 8,
+            "water_pass.wgsl exceeded hardware limits: tex={water_tex}/16 ssbo={water_ssbo}/8"
+        );
+        let (disp_tex, disp_ssbo) = count_bindings(&display_src);
+        assert!(
+            disp_tex <= 16 && disp_ssbo <= 8,
+            "gas_display.wgsl exceeded hardware limits: tex={disp_tex}/16 ssbo={disp_ssbo}/8"
+        );
+
+        let mut cache = ShaderCache::<(), ()>::new(
+            (),
+            WgpuFeatures::empty(),
+            DownlevelFlags::all(),
+            |_, _, _| Ok(()),
+        );
+        for (idx, (name, src)) in [
+            ("water_pass.wgsl", water_src),
+            ("gas_display.wgsl", display_src),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = AssetId::<Shader>::Uuid {
+                uuid: bevy::asset::uuid::Uuid::from_u128(0x74B3_1000 + idx as u128),
+            };
+            let mut shader = Shader::from_wgsl(src, name);
+            shader.validate_shader = ValidateShader::Enabled;
+            cache.set_shader(id, shader);
+            cache
+                .get(idx, id, &[])
+                .unwrap_or_else(|e| panic!("{name} failed Naga validation: {e:?}"));
+        }
+    }
 }
