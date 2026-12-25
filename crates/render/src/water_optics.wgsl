@@ -14,10 +14,11 @@ fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
     let modern=p.world_quality.z>0.5 && p.sky_sh[6].w>0.5;
     let up_t=saturate(refl.y);
     let hor_band=pow(1.0-up_t,3.0);
+    let solar=surface_sun(scene_sky,pw,sun);
     var sh_dir=p.sky.rgb;
     var base_sky:vec3<f32>;
     if modern {
-        sh_dir=eval_sky_sh(refl);
+        sh_dir=surface_irradiance(scene_sky,refl,eval_sky_sh(refl));
         let h_rad=horizon_sky_radiance(refl,sun,p.sun.w);
         base_sky=mix(sh_dir*1.42,h_rad*0.92,hor_band);
     } else {
@@ -28,8 +29,8 @@ fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
     let mie_broad=pow(saturate(cos_sun*0.5+0.5),4.0);
     let mie_halo=pow(max(0.0,cos_sun),16.0);
     let sun_vis_h=smoothstep(-0.04,0.14,sun.y);
-    let sun_scale=clamp(p.sun.w*(1.0/3.0),0.15,1.25)*sun_vis_h;
-    var sky_col=base_sky+p.key_rgb.rgb*((0.14*mie_broad+0.34*mie_halo)*sun_scale);
+    let mie_sun=clamp(solar*(1.0/3.0),vec3(0.08),vec3(1.25))*sun_vis_h;
+    var sky_col=base_sky+mie_sun*(0.14*mie_broad+0.34*mie_halo);
     // Synchronized sunlit cloud-glow reflection on the y=1600 cloud deck
     // matching `cloud_light(pos)` in `gas_draw.wgsl`.
     if p.key_rgb.w>0.01 && refl.y>0.03 {
@@ -39,7 +40,7 @@ fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
         let c_hi=noise2_grad(cloud_uv*(1.0/2300.0)).x;
         let c_cov=mix(c_lo,c_hi,0.38);
         let c_mask=smoothstep(0.42,0.74,c_cov)*smoothstep(0.03,0.22,refl.y)*clamp(p.key_rgb.w*2.4,0.0,0.85);
-        let cloud_lit=mix(sh_dir*1.12,p.key_rgb.rgb*(0.52+0.55*sun_scale)+sh_dir*0.72,0.35+0.65*mie_broad);
+        let cloud_lit=mix(sh_dir*1.12,mie_sun*1.35+sh_dir*0.72,0.35+0.65*mie_broad);
         sky_col=mix(sky_col,cloud_lit,c_mask*0.65);
     }
     if p.world_quality.z>1.5 && p.key_rgb.r>p.key_rgb.b {
@@ -49,7 +50,8 @@ fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
         // The art sky is graded for the visible background. Set the
         // reflected clouds on the irradiance scale and keep the direct
         // solar lobe exclusively in the GGX term below.
-        let up=eval_sky_sh(vec3(0.,1.,0.));
+        let up_dir=vec3(0.,1.,0.);
+        let up=surface_irradiance(scene_sky,up_dir,eval_sky_sh(up_dir));
         let diffuse=mix(up,sh_dir,.47);
         let reflected_dome=dome*diffuse;
         let exposure=1.+dot(reflected_dome,vec3(.27,.57,.16))*.88;
@@ -398,8 +400,11 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     }
     let incident=cloud_light(pw);
     let cloud_vis=incident*select(1.,direct,calm);
-    let sky_irr=select(p.sky.rgb,eval_sky_sh(vec3(0.0,1.0,0.0)),p.world_quality.z>0.5 && p.sky_sh[6].w>0.5);
-    let sun_irr=p.key_rgb.rgb*(p.sun.w*max(0.0,sun.y)*cloud_vis);
+    let up_sky=vec3(0.0,1.0,0.0);
+    let sky_fb=select(p.sky.rgb,eval_sky_sh(up_sky),p.world_quality.z>0.5 && p.sky_sh[6].w>0.5);
+    let sky_irr=surface_irradiance(scene_sky,up_sky,sky_fb);
+    let solar=surface_sun(scene_sky,pw,sun);
+    let sun_irr=solar*(max(0.0,sun.y)*cloud_vis);
     let volume_irradiance=sky_irr*0.65+sun_irr*0.20;
 
     // Angstrom wet darkening of submerged gravel/sand bed + subtle shallow sunlight caustics.
@@ -411,7 +416,8 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let c1=sin(dot(cuv,vec2(0.62,0.39))+time*1.85+a.x*3.1);
         let c2=sin(dot(cuv,vec2(-0.44,0.71))-time*1.45+b.x*2.9);
         let c_ridge=pow(saturate(1.0-abs(c1+c2)*0.5),3.0);
-        caustic_mul+=p.key_rgb.rgb*(0.16*caustic_env*c_ridge*ripple_fade_a);
+        let caustic_sun=clamp(solar*0.42,vec3(0.0),vec3(1.25));
+        caustic_mul+=caustic_sun*(0.16*caustic_env*c_ridge*ripple_fade_a);
     }
     var sediment=0.0;
     if horiz_top && col_depth<7.0 {
@@ -436,7 +442,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let ssr=trace_water_ssr(pw,refl,rd,size,dims);
         if ssr.weight<.99 && p.world_quality.x>.5 {
             // A shadow over the water need not extend to the opposite ridge.
-            let irrad=volume_irradiance+p.key_rgb.rgb*(p.sun.w*max(0.,sun.y)*(incident-cloud_vis)*.20);
+            let irrad=volume_irradiance+solar*(max(0.,sun.y)*(incident-cloud_vis)*.20);
             let ridge=water_relief(pw,refl,dims,irrad);
             env_refl=mix(sky_refl,ridge.rgb,ridge.weight);
         }
@@ -462,7 +468,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let f_w=0.02+0.98*pow(1.0-vh_w,5.0);
         let vis_w=0.5/(nl_w*sqrt(nv_w*nv_w*(1.0-a2_w)+a2_w)+nv_w*sqrt(nl_w*nl_w*(1.0-a2_w)+a2_w));
         let spec_w=min(d_ggx_w*vis_w*f_w,2.2);
-        glitter=p.key_rgb.rgb*(p.sun.w*direct*incident*nl_w*spec_w);
+        glitter=solar*(direct*incident*nl_w*spec_w);
     }
 
     // Detect nearby dry shoreline contact (bounded 4-tap neighbor check).

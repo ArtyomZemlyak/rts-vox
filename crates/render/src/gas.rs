@@ -1969,7 +1969,7 @@ struct Pipeline {
     )>,
     cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
     cached_plume_half_group: Option<([TextureViewId; 3], [BufferId; 7], BindGroup)>,
-    cached_composite_groups: [Option<([TextureViewId; 10], SamplerId, [BufferId; 9], BindGroup)>; 2],
+    cached_composite_groups: [Option<([TextureViewId; 12], SamplerId, [BufferId; 10], BindGroup)>; 2],
     composite_cursor: usize,
     metric: Buffer,
     metric_bytes: usize,
@@ -2141,50 +2141,61 @@ fn range_ground_view(
         .create_view(&TextureViewDescriptor::default())
 }
 
+fn frag_entry(binding: u32, entry: BindGroupLayoutEntryBuilder) -> BindGroupLayoutEntry {
+    entry.build(binding, ShaderStages::FRAGMENT)
+}
+
+fn bg_entry<'a>(binding: u32, resource: impl IntoBinding<'a>) -> BindGroupEntry<'a> {
+    BindGroupEntry {
+        binding,
+        resource: resource.into_binding(),
+    }
+}
+
 fn composite_layout() -> BindGroupLayoutDescriptor {
     BindGroupLayoutDescriptor::new(
         "gas composite",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (2, texture_depth_2d()),
-                (3, uniform_buffer::<GasParams>(false)),
-                (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
-                (5, storage_buffer_read_only::<Vec<u32>>(false)),
-                (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                (7, storage_buffer_read_only::<Vec<u32>>(false)),
-                (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
-                (9, texture_2d_array(TextureSampleType::Depth)),
-                (10, sampler(SamplerBindingType::Comparison)),
-                (11, uniform_buffer::<GpuLights>(true)),
-                (12, storage_buffer_read_only::<Vec<u32>>(false)),
-                (14, uniform_buffer::<GpuRegionsUniform>(false)),
-                (15, texture_2d(TextureSampleType::Float { filterable: false })),
-                (16, texture_2d(TextureSampleType::Float { filterable: false })),
-                (
-                    17,
-                    texture_2d_array(TextureSampleType::Float { filterable: false }),
-                ),
-                (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
-                (19, texture_2d(TextureSampleType::Uint)),
-                (20, storage_buffer_read_only::<Vec<u32>>(false)),
-                (21, texture_2d(TextureSampleType::Uint)),
-                (23, texture_depth_2d()),
-                // Phase 5 WFX1 world VFX textures + linear-repeat sampler (10 + 3 = 13/16 sampled textures).
-                (29, texture_2d(TextureSampleType::Float { filterable: true })),
-                (30, texture_2d(TextureSampleType::Float { filterable: true })),
-                (31, texture_3d(TextureSampleType::Float { filterable: true })),
-                (32, sampler(SamplerBindingType::Filtering)),
-                (33, texture_2d(TextureSampleType::Float { filterable: true })),
-                // Optical coefficients for simulated water. Solar transmission
-                // uses the same clamped bilinear sampler as the sky lookup.
-                (34, texture_2d_array(TextureSampleType::Float { filterable: true })),
-                (37, sampler(SamplerBindingType::Filtering)),
-                (40, texture_2d(TextureSampleType::Float { filterable: true })),
+        &[
+            frag_entry(0, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(1, sampler(SamplerBindingType::Filtering)),
+            frag_entry(2, texture_depth_2d()),
+            frag_entry(3, uniform_buffer::<GasParams>(false)),
+            frag_entry(4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+            frag_entry(5, storage_buffer_read_only::<Vec<u32>>(false)),
+            frag_entry(6, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(7, storage_buffer_read_only::<Vec<u32>>(false)),
+            frag_entry(8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+            frag_entry(9, texture_2d_array(TextureSampleType::Depth)),
+            frag_entry(10, sampler(SamplerBindingType::Comparison)),
+            frag_entry(11, uniform_buffer::<GpuLights>(true)),
+            frag_entry(12, storage_buffer_read_only::<Vec<u32>>(false)),
+            frag_entry(14, uniform_buffer::<GpuRegionsUniform>(false)),
+            frag_entry(15, texture_2d(TextureSampleType::Float { filterable: false })),
+            frag_entry(16, texture_2d(TextureSampleType::Float { filterable: false })),
+            frag_entry(
+                17,
+                texture_2d_array(TextureSampleType::Float { filterable: false }),
             ),
-        ),
+            frag_entry(18, storage_buffer_read_only::<Vec<UVec4>>(false)),
+            frag_entry(19, texture_2d(TextureSampleType::Uint)),
+            frag_entry(20, storage_buffer_read_only::<Vec<u32>>(false)),
+            frag_entry(21, texture_2d(TextureSampleType::Uint)),
+            frag_entry(23, texture_depth_2d()),
+            // Phase 5 WFX1 world VFX textures + linear-repeat sampler.
+            frag_entry(29, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(30, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(31, texture_3d(TextureSampleType::Float { filterable: true })),
+            frag_entry(32, sampler(SamplerBindingType::Filtering)),
+            frag_entry(33, texture_2d(TextureSampleType::Float { filterable: true })),
+            // Optical coefficients for simulated water + unified WorldSky
+            // solar transmittance / diffuse cubemap / uniform bindings.
+            frag_entry(34, texture_2d_array(TextureSampleType::Float { filterable: true })),
+            frag_entry(35, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(36, texture_cube(TextureSampleType::Float { filterable: true })),
+            frag_entry(37, sampler(SamplerBindingType::Filtering)),
+            frag_entry(38, uniform_buffer::<WorldSky>(false)),
+            frag_entry(40, texture_2d(TextureSampleType::Float { filterable: true })),
+        ],
     )
 }
 
@@ -3596,10 +3607,16 @@ fn step_gas_regions(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_gas(
+    fallback: Res<FallbackImage>,
     view: ViewQuery<
         (
             Entity,
+            &ExtractedCamera,
+            Option<&ExtractedAtmosphere>,
+            Option<&AtmosphereTextures>,
+            Option<&RenderEnvironmentMap>,
             &ViewTarget,
             &ViewPrepassTextures,
             &DrawId,
@@ -3616,7 +3633,8 @@ fn draw_gas(
     samplers: Res<ShadowSamplers>,
     mut ctx: RenderContext,
 ) {
-    let (entity, target, prepass, id, shadows, offset) = view.into_inner();
+    let (entity, camera, atmosphere, luts, environment, target, prepass, id, shadows, offset) =
+        view.into_inner();
     if !pipeline.bricks.is_ready() {
         return;
     }
@@ -3781,6 +3799,13 @@ fn draw_gas(
         }
         plume_span.end(ctx.command_encoder());
     }
+    let sky = WorldSky::from_view(camera.exposure, atmosphere.filter(|_| luts.is_some()), environment);
+    if pipeline.terrain_sky.buffer().is_none() || pipeline.terrain_sky.get() != &sky {
+        pipeline.terrain_sky.set(sky);
+        pipeline.terrain_sky.write_buffer(ctx.render_device(), &queue);
+    }
+    let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
+    let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
     // Projectile/refraction effects and all plumes follow the completed opaque,
     // sky and transparent passes in a single postprocess write.
     composite(
@@ -3794,6 +3819,8 @@ fn draw_gas(
         offset,
         &lights,
         &samplers,
+        transmission,
+        irradiance,
     );
 }
 
@@ -4013,6 +4040,8 @@ fn composite(
     offset: &ViewLightsUniformOffset,
     lights: &LightMeta,
     samplers: &ShadowSamplers,
+    transmission: &TextureView,
+    irradiance: &TextureView,
 ) {
     let (Some(draw), Some(depth), Some(normals)) = (
         cache.get_render_pipeline(id.gas),
@@ -4021,10 +4050,11 @@ fn composite(
     ) else {
         return;
     };
-    let (Some(u_buf), Some(r_buf), Some(lights_buf)) = (
+    let (Some(u_buf), Some(r_buf), Some(lights_buf), Some(sky_buf)) = (
         pipeline.uniform.buffer(),
         pipeline.regions_uniform.buffer(),
         lights.view_gpu_lights.buffer(),
+        pipeline.terrain_sky.buffer(),
     ) else {
         return;
     };
@@ -4039,6 +4069,8 @@ fn composite(
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
         let comp_tex = [
             pipeline.range_ground.id(),
+            transmission.id(),
+            irradiance.id(),
             pipeline.water.view.id(),
             half_targets.surface_id.id(),
             post.source.id(),
@@ -4051,6 +4083,7 @@ fn composite(
         ];
         let comp_smp = samplers.directional_light_comparison_sampler.id();
         let comp_buf = [
+            sky_buf.id(),
             u_buf.id(),
             pipeline.gas_pools[0].id(),
             pipeline.terrain.id(),
@@ -4076,38 +4109,41 @@ fn composite(
             let bg = ctx.render_device().create_bind_group(
                 "gas draw",
                 &cache.get_bind_group_layout(&pipeline.draw_layout),
-                &BindGroupEntries::with_indices((
-                    (23, &pipeline.water.view),
-                    (21, &half_targets.surface_id),
-                    (0, post.source),
-                    (1, &pipeline.sampler),
-                    (2, depth),
-                    (3, pipeline.uniform.binding().unwrap()),
-                    (4, pipeline.gas_pools[0].as_entire_binding()),
-                    (5, pipeline.terrain.as_entire_binding()),
-                    (6, normals),
-                    (7, pipeline.bricks.buffer.as_entire_binding()),
-                    (8, pipeline.display_pool.as_entire_binding()),
-                    (9, &shadows.directional_light_depth_texture_view),
-                    (10, &samplers.directional_light_comparison_sampler),
-                    (11, lights.view_gpu_lights.binding().unwrap()),
-                    (12, pipeline.bounds_pool.as_entire_binding()),
-                    (14, pipeline.regions_uniform.binding().unwrap()),
-                    (15, &half_targets.gi_sky_view),
-                    (16, &half_targets.gi_bounce_view),
-                    (17, &half_targets.plume_half_view),
-                    (18, pipeline.tile_lights.as_entire_binding()),
-                    (19, &half_targets.surf_half_view),
-                    (20, pipeline.ground_detail_buf.as_entire_binding()),
-                    (29, &pipeline.world_vfx.water_normal_view),
-                    (30, &pipeline.world_vfx.water_foam_view),
-                    (31, &pipeline.world_vfx.curl_worley_3d_view),
-                    (32, &pipeline.world_vfx.sampler),
-                    (33, &pipeline.range_sky),
-                    (34, &pipeline.range_ground),
-                    (37, &pipeline.sky_filter),
-                    (40, &pipeline.clouds.0),
-                )),
+                &[
+                    bg_entry(23, &pipeline.water.view),
+                    bg_entry(21, &half_targets.surface_id),
+                    bg_entry(0, post.source),
+                    bg_entry(1, &pipeline.sampler),
+                    bg_entry(2, depth),
+                    bg_entry(3, pipeline.uniform.binding().unwrap()),
+                    bg_entry(4, pipeline.gas_pools[0].as_entire_binding()),
+                    bg_entry(5, pipeline.terrain.as_entire_binding()),
+                    bg_entry(6, normals),
+                    bg_entry(7, pipeline.bricks.buffer.as_entire_binding()),
+                    bg_entry(8, pipeline.display_pool.as_entire_binding()),
+                    bg_entry(9, &shadows.directional_light_depth_texture_view),
+                    bg_entry(10, &samplers.directional_light_comparison_sampler),
+                    bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
+                    bg_entry(12, pipeline.bounds_pool.as_entire_binding()),
+                    bg_entry(14, pipeline.regions_uniform.binding().unwrap()),
+                    bg_entry(15, &half_targets.gi_sky_view),
+                    bg_entry(16, &half_targets.gi_bounce_view),
+                    bg_entry(17, &half_targets.plume_half_view),
+                    bg_entry(18, pipeline.tile_lights.as_entire_binding()),
+                    bg_entry(19, &half_targets.surf_half_view),
+                    bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
+                    bg_entry(29, &pipeline.world_vfx.water_normal_view),
+                    bg_entry(30, &pipeline.world_vfx.water_foam_view),
+                    bg_entry(31, &pipeline.world_vfx.curl_worley_3d_view),
+                    bg_entry(32, &pipeline.world_vfx.sampler),
+                    bg_entry(33, &pipeline.range_sky),
+                    bg_entry(34, &pipeline.range_ground),
+                    bg_entry(35, transmission),
+                    bg_entry(36, irradiance),
+                    bg_entry(37, &pipeline.sky_filter),
+                    bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
+                    bg_entry(40, &pipeline.clouds.0),
+                ],
             );
             pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_smp, comp_buf, bg));
             idx
@@ -4195,7 +4231,7 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 29, 30, 31, 32, 33, 34, 37, 40]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40]);
         let stores = layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
         })).map(|e| e.binding).collect::<Vec<_>>();
@@ -4205,7 +4241,7 @@ mod lighting_tests {
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(comp_textures, 16, "13 scene/VFX textures, sky, optical survey and solar transmission");
+        assert_eq!(comp_textures, 18, "13 scene/VFX textures, sky, optical survey, WorldSky LUT/cubemap and solar transmission");
         let plume_layout = plume_half_layout();
         assert_eq!(
             plume_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
@@ -4238,21 +4274,21 @@ mod lighting_tests {
             terrain_textures, 16,
             "terrain_colour_layout must stay <= 16 sampled textures"
         );
-        // Verify fragment entry point never references terrain_pbr bindings 24..28,
-        // and terrain_fragment never references world_vfx bindings 29..32.
+        // Verify fragment entry point never references terrain_pbr/understory bindings 24..28/39,
+        // while unifying water/smoke/horizon lighting via WorldSky (`scene_sky`).
         let draw = include_str!("gas_draw.wgsl");
         let (terrain_part, composite) = draw.split_once("@fragment fn fragment(").unwrap();
         let (_, terrain_body) = terrain_part.split_once("@fragment fn terrain_fragment(").unwrap();
+        assert!(composite.contains("surface_sun(scene_sky"));
+        assert!(composite.contains("surface_irradiance(scene_sky"));
         for forbidden in [
-            "surface_sun(",
-            "surface_irradiance(",
-            "scene_sky",
             "terrain_albedo_h",
             "terrain_normal",
             "terrain_rough_ao",
             "terrain_macro_tread",
             "terrain_pbr_sampler",
             "evaluate_terrain_pbr(",
+            "root_cover",
         ] {
             assert!(
                 !composite.contains(forbidden),
@@ -4588,7 +4624,7 @@ mod lighting_tests {
         assert_eq!(water.matches("trace_shadow_voxel(").count(), 1);
         assert!(water.contains("cloud_vis=incident*select(1.,direct,calm)"));
         assert!(water.contains("col_depth+irregular"));
-        assert!(water.contains("p.sun.w*direct*incident*nl_w*spec_w"));
+        assert!(water.contains("solar*(direct*incident*nl_w*spec_w)"));
         assert!(!water.contains("pw.x<4000."));
         assert!(!water.contains("pow(align,380.0)"));
 

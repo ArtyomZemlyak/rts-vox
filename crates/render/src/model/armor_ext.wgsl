@@ -5,6 +5,7 @@
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_functions::get_local_from_world,
+    mesh_view_bindings as view_bindings,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 }
@@ -669,11 +670,62 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     var out: FragmentOutput;
     let lit = apply_pbr_lighting(p);
     // Two hemispheres in exposed linear space, before fog and tone mapping.
-    // Gate on received light and preserve contact occlusion and paint chroma.
-    let sky_weight = saturate(0.5 + 0.5 * p.N.y);
-    let fill = mix(vec3<f32>(0.118, 0.089, 0.061), vec3<f32>(0.054, 0.076, 0.106), sky_weight);
-    let shade = 1.0 - smoothstep(0.025, 0.19, dot(lit.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
-    let reflected = p.material.base_color.rgb * p.diffuse_occlusion * fill * (hull_fill * shade);
+    // Derive ground bounce and sky fill from live exposed scene sun + environment
+    // irradiance so Dusk, Overcast, and unlit scenes never receive hardcoded Golden fill.
+    var reflected = vec3<f32>(0.0);
+    if hull_fill > 0.001 {
+        let exposure = max(view_bindings::view.exposure, 0.0);
+        var env_up = max(view_bindings::lights.ambient_color.rgb, vec3<f32>(0.0)) * exposure;
+        var env_down = env_up * 0.45;
+#ifdef ENVIRONMENT_MAP
+        let probe_idx = view_bindings::light_probes.view_cubemap_index;
+        let probe_scale = max(view_bindings::light_probes.intensity_for_view, 0.0) * exposure;
+        if probe_idx >= 0 && probe_scale > 0.0 {
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+            env_up += textureSampleLevel(
+                view_bindings::diffuse_environment_maps[probe_idx],
+                view_bindings::environment_map_sampler,
+                vec3<f32>(0.0, 1.0, 0.0),
+                0.0,
+            ).rgb * probe_scale;
+            env_down += textureSampleLevel(
+                view_bindings::diffuse_environment_maps[probe_idx],
+                view_bindings::environment_map_sampler,
+                vec3<f32>(0.0, -1.0, 0.0),
+                0.0,
+            ).rgb * probe_scale;
+#else
+            env_up += textureSampleLevel(
+                view_bindings::diffuse_environment_map,
+                view_bindings::environment_map_sampler,
+                vec3<f32>(0.0, 1.0, 0.0),
+                0.0,
+            ).rgb * probe_scale;
+            env_down += textureSampleLevel(
+                view_bindings::diffuse_environment_map,
+                view_bindings::environment_map_sampler,
+                vec3<f32>(0.0, -1.0, 0.0),
+                0.0,
+            ).rgb * probe_scale;
+#endif
+        }
+#endif
+        var sun_horiz = vec3<f32>(0.0);
+        if view_bindings::lights.n_directional_lights > 0u {
+            let sun_l = view_bindings::lights.directional_lights[0u];
+            sun_horiz = max(sun_l.color.rgb, vec3<f32>(0.0))
+                * (exposure * 0.318309886 * max(sun_l.direction_to_light.y, 0.0));
+        }
+        let ground_fill = min(
+            (sun_horiz + env_up) * vec3<f32>(0.034, 0.031, 0.027) + env_down * 0.15,
+            vec3<f32>(0.135),
+        );
+        let sky_fill = min(env_up * 0.22 + sun_horiz * 0.010, vec3<f32>(0.115));
+        let sky_weight = saturate(0.5 + 0.5 * p.N.y);
+        let fill = mix(ground_fill, sky_fill, sky_weight);
+        let shade = 1.0 - smoothstep(0.025, 0.19, dot(lit.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        reflected = p.material.base_color.rgb * p.diffuse_occlusion * fill * (hull_fill * shade);
+    }
     out.color = main_pass_post_lighting_processing(p, vec4<f32>(lit.rgb + reflected, lit.a));
     return out;
 }

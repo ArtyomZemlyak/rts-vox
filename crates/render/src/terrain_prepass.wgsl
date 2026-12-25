@@ -131,12 +131,18 @@ struct OuterVertex {
     let weights=vec2(255.,65280.);
     var y=dot(far.xy,weights);
     var tilt=far.zw*2.-1.;
-    if row<10u {
+    let seam=select(6u,3u,fine>10u);
+    if row<seam {
         let join=clamp(uv,inset,vec2(1.)-inset);
-        let edge=textureSampleLevel(outer_survey,outer_sampler,join,0,0.);
-        let w=smoothstep(0.,10.,f32(row));
-        y=mix(dot(edge.zw,weights),y,w);
-        tilt=mix(edge.xy*2.-1.,tilt,w);
+        let spread=f32(row)*.85/f32(n);
+        let tang=select(vec2(spread,0.),vec2(0.,spread),side>=2u);
+        let e0=textureSampleLevel(outer_survey,outer_sampler,clamp(join-tang,inset,vec2(1.)-inset),0,0.);
+        let e1=textureSampleLevel(outer_survey,outer_sampler,clamp(join+tang,inset,vec2(1.)-inset),0,0.);
+        let edge=.5*(e0+e1);
+        let wy=smoothstep(0.,f32(seam),f32(row));
+        let wn=smoothstep(0.,select(4.,2.,fine>10u),f32(row));
+        y=mix(dot(edge.zw,weights),y,wy);
+        tilt=mix(edge.xy*2.-1.,tilt,wn);
     }
     let up=sqrt(max(.002,1.-dot(tilt,tilt)));
     let clip=p.clip_from_world*vec4(xz.x,y,xz.y,1.);

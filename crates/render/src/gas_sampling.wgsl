@@ -263,9 +263,54 @@ fn plume_dynamic_illumination(
     return dyn_light;
 }
 
-// Unified organic volumetric smoke & fire sample shader (used identically by
-// half-res `gas_plume_half.wgsl` and full-res edge fallback in `gas_draw.wgsl`).
-fn shade_organic_plume_sample(
+fn eval_sky_sh(n:vec3<f32>)->vec3<f32> {
+    let v=vec4(n,1.0);
+    let q=vec4(n.x*n.y,n.y*n.z,n.z*n.z,n.z*n.x);
+    let c1=n.x*n.x-n.y*n.y;
+    let r=dot(p.sky_sh[0],v)+dot(p.sky_sh[3],q)+p.sky_sh[6].x*c1;
+    let g=dot(p.sky_sh[1],v)+dot(p.sky_sh[4],q)+p.sky_sh[6].y*c1;
+    let b=dot(p.sky_sh[2],v)+dot(p.sky_sh[5],q)+p.sky_sh[6].z*c1;
+    return max(vec3(r,g,b),vec3(0.0));
+}
+
+fn plume_hash2(q:vec2<i32>)->f32 {
+    var h=u32(q.x)*374761393u+u32(q.y)*668265263u;
+    h=(h^(h>>13u))*1274126177u;
+    return f32((h^(h>>16u))&65535u)*(1.0/65535.0);
+}
+
+fn plume_noise2(uv:vec2<f32>)->f32 {
+    let i=vec2<i32>(floor(uv));
+    let f=fract(uv);
+    let u=f*f*f*(f*(f*6.0-15.0)+10.0);
+    let a=plume_hash2(i);
+    let b=plume_hash2(i+vec2(1,0));
+    let c=plume_hash2(i+vec2(0,1));
+    let d=plume_hash2(i+vec2(1,1));
+    return mix(mix(a,b,u.x),mix(c,d,u.x),u.y);
+}
+
+// Analytic moving cloud shadow fallback matching `cloud_light(pos)` in `gas_draw.wgsl`
+// for half-res compute passes (`gas_plume_half.wgsl`) that do not bind `WorldSky`.
+fn plume_cloud_light(pos:vec3<f32>)->f32 {
+    if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
+    if p.world_quality.z>1.5 {
+        let track=pos.xz+vec2(14.0,6.0)*p.world_quality.y;
+        let rot=vec2(track.x*0.7986355-track.y*0.6018150,track.x*0.6018150+track.y*0.7986355);
+        let banks=plume_noise2(rot*0.0016+vec2(11.9,3.8));
+        let wisps=plume_noise2(track*0.0043+vec2(6.7,1.9));
+        return 1.0-p.key_rgb.w*smoothstep(0.39,0.72,banks*0.74+wisps*0.26);
+    }
+    let uv=pos.xz+p.sun.xz*((2200.0-pos.y)/max(0.16,p.sun.y))+vec2(11.0,4.0)*p.world_quality.y;
+    let uv_rot=vec2(uv.x*0.7986355-uv.y*0.6018150,uv.x*0.6018150+uv.y*0.7986355)*(1.0/2900.0);
+    let cover=mix(plume_noise2(uv*(1.0/1180.0)),plume_noise2(uv_rot),0.40);
+    return 1.0-p.key_rgb.w*smoothstep(0.36,0.70,cover);
+}
+
+// Unified organic volumetric smoke & fire sample shader taking resolved scene
+// direct solar radiance (`sun_col`, including cloud transmittance) and upper/lower
+// sky irradiance (`sky_up`, `sky_down`).
+fn shade_organic_plume_sample_lit(
     sample:DisplayCell,
     gas_base:u32,
     gas_pos:vec3<f32>,
@@ -281,6 +326,9 @@ fn shade_organic_plume_sample(
     is_steam:bool,
     light_mask:u32,
     curl_worley:vec2<f32>,
+    sun_col:vec3<f32>,
+    sky_up:vec3<f32>,
+    sky_down:vec3<f32>,
 )->vec4<f32> {
     let worley=curl_worley.x;
     let curl=curl_worley.y;
@@ -303,9 +351,9 @@ fn shade_organic_plume_sample(
     let raw_phase=smoke_phase_sun(cos_sun);
     let phase=raw_phase/(1.0+0.12*raw_phase);
     let powder=1.0-0.50*exp(-density*2.8);
-    let sun_col=p.key_rgb.rgb*p.sun.w;
-    let sky_amb=vec3(0.20,0.27,0.37)*(0.48+0.52*clamp(0.5+0.5*lobe_up,0.0,1.0));
-    let ground_amb=vec3(0.14,0.10,0.065)*(0.55-0.45*clamp(lobe_up,-1.0,1.0));
+    let up_w=clamp(0.5+0.5*lobe_up,0.0,1.0);
+    let sky_amb=sky_up*(0.48+0.52*up_w);
+    let ground_amb=sky_down*(1.0-0.82*up_w);
 
     let dust=1.0-smoothstep(24.0,50.0,world_pos.y);
     // Deep charcoal-grey pyroclastic soot mantle aloft with cauliflower crevice depth,
@@ -354,6 +402,36 @@ fn shade_organic_plume_sample(
     return vec4(colour,density);
 }
 
+// Compute-pass entry point (`gas_plume_half.wgsl`): uses `eval_sky_sh` and
+// analytic `plume_cloud_light` when `WorldSky` (`scene_sky`) is not bound.
+fn shade_organic_plume_sample(
+    sample:DisplayCell,
+    gas_base:u32,
+    gas_pos:vec3<f32>,
+    world_pos:vec3<f32>,
+    rd:vec3<f32>,
+    sun:vec3<f32>,
+    origin_w:f32,
+    source_xyz:vec3<f32>,
+    source_w:f32,
+    charge_w:f32,
+    weapon_x:f32,
+    age:f32,
+    is_steam:bool,
+    light_mask:u32,
+    curl_worley:vec2<f32>,
+)->vec4<f32> {
+    let use_sh=p.world_quality.z>0.5 && p.sky_sh[6].w>0.5;
+    let sky_up=select(p.sky.rgb*0.75,eval_sky_sh(vec3(0.0,1.0,0.0)),use_sh);
+    let sky_down=select(p.sky.rgb*vec3(0.50,0.28,0.14),eval_sky_sh(vec3(0.0,-1.0,0.0)),use_sh);
+    let sun_col=p.key_rgb.rgb*(p.sun.w*plume_cloud_light(world_pos));
+    return shade_organic_plume_sample_lit(
+        sample,gas_base,gas_pos,world_pos,rd,sun,origin_w,
+        source_xyz,source_w,charge_w,weapon_x,age,is_steam,light_mask,curl_worley,
+        sun_col,sky_up,sky_down
+    );
+}
+
 // Compress only the dense part of the smoke response. Scale premultiplied
 // radiance with coverage so silhouettes and the half-res interior agree.
 fn plume_result(light:vec3<f32>, transmit:f32, steam:bool)->vec4<f32> {
@@ -365,12 +443,13 @@ fn plume_result(light:vec3<f32>, transmit:f32, steam:bool)->vec4<f32> {
 // Strictly bounded Henyey-Greenstein (g = 0.62) backlit silver-lining rim on
 // optically thin sunlit smoke wisps when viewing toward a low Golden/Dusk sun.
 // Dense soot cores (low transmit or low sunlit rim exposure) stay dark charcoal.
-fn plume_silver_lining(
+fn plume_silver_lining_sun(
     rd:vec3<f32>,
     sun:vec3<f32>,
     transmit:f32,
     rim_exposure:f32,
     is_steam:bool,
+    sun_col:vec3<f32>,
 )->vec3<f32> {
     if rim_exposure<=0.001 || transmit<=0.05 {return vec3(0.0);}
     let cos_sun=dot(rd,sun);
@@ -379,8 +458,18 @@ fn plume_silver_lining(
     if phase<=0.001 {return vec3(0.0);}
     let low_sun=1.0-smoothstep(0.18,0.62,sun.y);
     let rim_gate=smoothstep(0.06,0.42,transmit)*min(rim_exposure,0.75);
-    let sun_col=p.key_rgb.rgb*p.sun.w;
     let warm_tint=mix(vec3(0.92,0.86,0.78),vec3(1.18,0.72,0.32),low_sun);
     let strength=select(0.55,0.30,is_steam)*mix(0.65,1.35,low_sun);
     return min(sun_col*warm_tint*phase*rim_gate*strength,vec3(1.10));
+}
+
+fn plume_silver_lining(
+    rd:vec3<f32>,
+    sun:vec3<f32>,
+    transmit:f32,
+    rim_exposure:f32,
+    is_steam:bool,
+)->vec3<f32> {
+    let sun_col=p.key_rgb.rgb*(p.sun.w*plume_cloud_light(p.camera.xyz+rd*220.0));
+    return plume_silver_lining_sun(rd,sun,transmit,rim_exposure,is_steam,sun_col);
 }

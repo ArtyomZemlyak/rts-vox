@@ -47,6 +47,11 @@ fn sample_cascade_pcf(uv:vec2<f32>,layer:i32,depth:f32,spread:f32,jitter:vec2<f3
     return sum/144.0;
 }
 
+struct CascadeSample {
+    visibility:f32,
+    weight:f32,
+};
+
 fn mesh_cascade_shadow(
     light_id:u32,
     cascade_id:u32,
@@ -54,7 +59,7 @@ fn mesh_cascade_shadow(
     normal:vec3<f32>,
     px:vec2<f32>,
     crevice_occ:f32,
-)->f32 {
+)->CascadeSample {
     let light=&mesh_lights.directional_lights[light_id];
     let cascade=&(*light).cascades[cascade_id];
     let ign=fract(52.9829189*fract(dot(px,vec2(0.06711056,0.00583715))));
@@ -69,12 +74,19 @@ fn mesh_cascade_shadow(
     let biased=pos+normal*((*light).shadow_normal_bias*(*cascade).texel_size*normal_bias_scale)
         +(*light).direction_to_light*(*light).shadow_depth_bias;
     let clip=(*cascade).clip_from_world*vec4(biased,1.0);
-    if clip.w<=0.0 {return 1.0;}
+    if clip.w<=0.0 {return CascadeSample(1.0,0.0);}
     let ndc=clip.xyz/clip.w;
-    if any(ndc.xy<vec2(-1.0)) || any(ndc>vec3(1.0)) || ndc.z<0.0 {return 1.0;}
     let uv=ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
-    return sample_cascade_pcf(uv,
+    if any(uv<vec2(0.0)) || any(uv>vec2(1.0)) || ndc.z<0.0 || ndc.z>1.0 {
+        return CascadeSample(1.0,0.0);
+    }
+    let border_uv=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+    let border_z=min(ndc.z,1.0-ndc.z);
+    let weight=smoothstep(0.0,0.03,border_uv)*smoothstep(0.0,0.02,border_z);
+    if weight<=0.0 {return CascadeSample(1.0,0.0);}
+    let visibility=sample_cascade_pcf(uv,
         i32((*light).depth_texture_base_index+cascade_id),ndc.z,spread,jitter);
+    return CascadeSample(visibility,weight);
 }
 
 fn shadow_direction(v:vec3<f32>)->vec3<f32> {
@@ -94,15 +106,21 @@ fn mesh_sun_visibility_soft(pos:vec3<f32>,normal:vec3<f32>,px:vec2<f32>,crevice_
         for(var i=0u;i<count;i++) {
             let far=(*light).cascades[i].far_bound;
             if view_depth>=far {continue;}
-            let visibility=mesh_cascade_shadow(l,i,pos,normal,px,crevice_occ);
-            if i+1u<count {
-                let near=(1.0-(*light).cascades_overlap_proportion)*far;
-                if view_depth>=near {
-                    let next=mesh_cascade_shadow(l,i+1u,pos,normal,px,crevice_occ);
-                    return mix(visibility,next,clamp((view_depth-near)/max(far-near,0.0001),0.0,1.0));
+            let cur=mesh_cascade_shadow(l,i,pos,normal,px,crevice_occ);
+            // Fall through to cascade i + 1 when receiver lies outside cascade i's tightened XY/Z box.
+            if cur.weight<=0.0 {continue;}
+            let near=(1.0-(*light).cascades_overlap_proportion)*far;
+            let depth_t=select(0.0,clamp((view_depth-near)/max(far-near,0.0001),0.0,1.0),view_depth>=near);
+            let cur_share=cur.weight*(1.0-depth_t);
+            if cur_share<0.999 {
+                for(var k=i+1u;k<count;k++) {
+                    let next=mesh_cascade_shadow(l,k,pos,normal,px,crevice_occ);
+                    if next.weight>0.0 {
+                        return mix(next.visibility,cur.visibility,cur_share);
+                    }
                 }
             }
-            return visibility;
+            return cur.visibility;
         }
     }
     return 1.0;
