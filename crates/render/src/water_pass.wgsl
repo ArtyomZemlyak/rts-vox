@@ -1,8 +1,8 @@
 // Dedicated optical water surface pass (`GasSystems::Water`), scheduled in
-// `Core3d` strictly after `main_opaque_pass_3d` (and `render_sky`) and before
-// `main_transparent_pass_3d` so air-space Transparent3d meshes (holographic
-// shields, splat particles, glass) render cleanly on top of optical water
-// instead of being refracted and Beer-Lambert-darkened as submerged riverbed.
+// `Core3d` strictly after `main_opaque_pass_3d` (and `Contact` AO) and before
+// `render_sky` and `main_transparent_pass_3d`. Writes `@builtin(frag_depth) water_d`
+// to `ViewDepthTexture` so `render_sky` fogs the water surface (not the riverbed)
+// and air-space Transparent3d meshes occlude cleanly against the water surface.
 // `terrain_common.wgsl`, `terrain_surface.wgsl`, `mesh_shadows.wgsl`,
 // `voxel_gi_common.wgsl`, `world_irradiance.wgsl`, and `water_optics.wgsl`
 // are composed by `gas.rs`.
@@ -491,7 +491,105 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
     return light;
 }
 
-@fragment fn water_fragment(input:In)->@location(0) vec4<f32> {
+fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
+    let a=p.world_from_clip*vec4(0.0,0.0,1.0,1.0);
+    let b=p.world_from_clip*vec4(0.0,0.0,0.5,1.0);
+    let forward=shadow_direction(b.xyz/b.w-a.xyz/a.w);
+    let view_depth=dot(pos-p.camera.xyz,forward);
+    for(var l=0u;l<min(mesh_lights.n_directional_lights,10u);l++) {
+        let light=&mesh_lights.directional_lights[l];
+        if ((*light).flags&1u)==0u || dot((*light).direction_to_light,sun)<0.999 {continue;}
+        let count=min((*light).num_cascades,4u);
+        for(var i=0u;i<count;i++) {
+            if view_depth<(*light).cascades[i].far_bound {
+                let cas=&(*light).cascades[i];
+                let biased=pos+normal*((*light).shadow_normal_bias*(*cas).texel_size)
+                    +(*light).direction_to_light*(*light).shadow_depth_bias;
+                let clip=(*cas).clip_from_world*vec4(biased,1.0);
+                if clip.w<=0.0 {return false;}
+                let ndc=clip.xyz/clip.w;
+                return all(ndc.xy>=vec2(-1.0)) && all(ndc.xy<=vec2(1.0)) && ndc.z>=0.0 && ndc.z<=1.0;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+fn shade_bed_mesh(
+    tp:vec2<i32>,
+    tp_depth:f32,
+    tp_base:vec3<f32>,
+    full_dims:vec2<i32>,
+    rd:vec3<f32>,
+    sun:vec3<f32>,
+)->vec3<f32> {
+    let dims_f=max(vec2<f32>(full_dims),vec2(1.0));
+    let tp_uv=(vec2<f32>(tp)+vec2(0.5))/dims_f;
+    let tp_ndc=vec2(tp_uv.x*2.0-1.0,1.0-tp_uv.y*2.0);
+    let tp_op=p.world_from_clip*vec4(tp_ndc,max(tp_depth,0.00001),1.0);
+    let tp_pos=tp_op.xyz/tp_op.w;
+    let tp_normal=textureLoad(normals,tp,0).xyz*2.0-vec3(1.0);
+    let dy=p.world_from_clip*vec4(tp_ndc+vec2(0.0,2.0/dims_f.y),max(tp_depth,0.00001),1.0);
+    let gi=sample_voxel_gi(tp,full_dims,tp_pos,tp_normal,sun,0u,length(dy.xyz/dy.w-tp_pos));
+    let mask=flash_mask(tp_base);
+    let sky=dot(gi.sky_filter,vec3(1.0/3.0));
+    var ambient=mix(1.0,mix(0.56,1.0,sky),0.85*mask);
+    let facing=dot(tp_normal,sun);
+    let terrain_cast_active=p.world_quality.z>0.5 && p.survey_grid.x>0.0 && p.distant.w>0.5 && sun.y>=0.08
+        && mesh_in_sun_cascade(tp_pos,tp_normal,sun);
+    if facing>0.05 && !terrain_cast_active {
+        var sun_vis=gi.sun_vis;
+        if sun_vis<0.0 || p.world_quality.x<0.5 {
+            if p.survey_grid.x>0.0 && p.world_quality.x>0.5 {
+                sun_vis=mesh_edge_sun(tp_pos+tp_normal*0.25,sun);
+            } else {
+                sun_vis=select(0.0,1.0,trace_ground_sun(tp_pos+tp_normal*0.25,sun,240.0).material==0u);
+            }
+        }
+        if sun_vis<0.999 {
+            let full_shadow=mix(1.0,0.48,mask*smoothstep(0.05,0.32,facing));
+            ambient*=mix(full_shadow,1.0,sun_vis);
+        }
+    }
+    let bounce=armor_albedo(tp_base,tp_normal)*gi.bounce*(1.15*mask);
+    if !projected_light() {
+        ambient*=mix(1.0,cloud_light(tp_pos),mask*saturate(facing*1.65));
+    }
+    var out_under=tp_base*ambient+bounce;
+    if p.weapon.z>0.5 {
+        let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
+        let delta=centre-tp_pos;let dist=length(delta);
+        let pulse=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
+        var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),p.weapon.x>0.5);
+        if p.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);}
+        let direct=armor_flash_response(tp_base,tp_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist));
+        let weight=impact_light_weight(direct);
+        if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
+            let visible=dist<=0.25 || trace_shadow_voxel(tp_pos+tp_normal*0.15,safe_direction(delta),max(0.0,dist-0.25),false);
+            if visible {out_under+=direct*weight;}
+        }
+    }
+    if p.energy_count.x>0.0 {
+        let tiles_x=(u32(full_dims.x)+15u)>>4u;
+        let tile_idx=(u32(tp.x)>>4u)+tiles_x*(u32(tp.y)>>4u);
+        var mesh_light_mask=0x00ffffffu;
+        if tile_idx<arrayLength(&tile_lights) {
+            mesh_light_mask=tile_lights[tile_idx].y;
+        }
+        if mesh_light_mask!=0u {
+            out_under+=battle_energy_light(mesh_light_mask,tp_pos,tp_normal,tp_base,-rd,0.15);
+        }
+    }
+    return out_under;
+}
+
+struct WaterOut {
+    @location(0) color:vec4<f32>,
+    @builtin(frag_depth) depth:f32,
+};
+
+@fragment fn water_fragment(input:In)->WaterOut {
     if u32(p.look.y)!=0u {discard;}
     let px=vec2<i32>(input.position.xy);
     let water_d=water_front(px);
@@ -521,56 +619,7 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
     let bed_op=p.world_from_clip*vec4(ndc,max(bed_depth,0.00001),1.0);
     let bed_pos=bed_op.xyz/bed_op.w;
     if bed_mesh {
-        let dy=p.world_from_clip*vec4(ndc+vec2(0.0,2.0/max(f32(full_dims.y),1.0)),bed_depth,1.0);
-        let gi=sample_voxel_gi(px,full_dims,bed_pos,world_normal,sun,0u,length(dy.xyz/dy.w-bed_pos));
-        let mask=flash_mask(base);
-        let sky=dot(gi.sky_filter,vec3(1.0/3.0));
-        var ambient=mix(1.0,mix(0.56,1.0,sky),0.85*mask);
-        let facing=dot(world_normal,sun);
-        let terrain_cast_active=p.world_quality.z>0.5 && p.survey_grid.x>0.0 && sun.y>=0.08;
-        if facing>0.05 && !terrain_cast_active {
-            var sun_vis=gi.sun_vis;
-            if sun_vis<0.0 || p.world_quality.x<0.5 {
-                if p.survey_grid.x>0.0 && p.world_quality.x>0.5 {
-                    sun_vis=mesh_edge_sun(bed_pos+world_normal*0.25,sun);
-                } else {
-                    sun_vis=select(0.0,1.0,trace_ground_sun(bed_pos+world_normal*0.25,sun,240.0).material==0u);
-                }
-            }
-            if sun_vis<0.999 {
-                let full_shadow=mix(1.0,0.48,mask*smoothstep(0.05,0.32,facing));
-                ambient*=mix(full_shadow,1.0,sun_vis);
-            }
-        }
-        let bounce=armor_albedo(base,world_normal)*gi.bounce*(1.15*mask);
-        if !projected_light() {
-            ambient*=mix(1.0,cloud_light(bed_pos),mask*saturate(facing*1.65));
-        }
-        under=under*ambient+bounce;
-        if p.weapon.z>0.5 {
-            let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
-            let delta=centre-bed_pos;let dist=length(delta);
-            let pulse=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
-            var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),p.weapon.x>0.5);
-            if p.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);}
-            let direct=armor_flash_response(base,world_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist));
-            let weight=impact_light_weight(direct);
-            if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
-                let visible=dist<=0.25 || trace_shadow_voxel(bed_pos+world_normal*0.15,safe_direction(delta),max(0.0,dist-0.25),false);
-                if visible {under+=direct*weight;}
-            }
-        }
-        if p.energy_count.x>0.0 {
-            let tiles_x=(u32(full_dims.x)+15u)>>4u;
-            let tile_idx=(u32(px.x)>>4u)+tiles_x*(u32(px.y)>>4u);
-            var mesh_light_mask=0x00ffffffu;
-            if tile_idx<arrayLength(&tile_lights) {
-                mesh_light_mask=tile_lights[tile_idx].y;
-            }
-            if mesh_light_mask!=0u {
-                under+=battle_energy_light(mesh_light_mask,bed_pos,world_normal,base,-rd,0.15);
-            }
-        }
+        under=shade_bed_mesh(px,bed_depth,base,full_dims,rd,sun);
     }
 
     let proj_w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
@@ -578,5 +627,5 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
     let vertical_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
     let water=liquid_light(input.uv,px,full_dims,world_pos,bed_pos,rd,sun,under,bed_mesh);
     let out_rgb=physical_aerial_haze(water,world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho);
-    return vec4(out_rgb,1.0);
+    return WaterOut(vec4(out_rgb,1.0),water_d);
 }

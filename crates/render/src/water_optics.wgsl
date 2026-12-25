@@ -375,9 +375,17 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let shift=(projected-uv)*dims;
         let offset=shift*min(1.0,(dims.y/200.0)/max(0.0001,length(shift)))*shore_feather;
         let tap=clamp(px+vec2<i32>(round(offset)),vec2(0),max_px);
-        let tap_d=textureLoad(depth,tap,0);
-        if tap_d>0.0 && water_front(tap)>tap_d {
-            floor_rgb=textureLoad(scene,tap,0).rgb;
+        if any(tap!=px) {
+            let tap_d=textureLoad(depth,tap,0);
+            if tap_d>0.0 && water_front(tap)>tap_d {
+                let tap_raw=textureLoad(scene,tap,0).rgb;
+                let tap_m=surface_material(tap);
+                if tap_m==0u || tap_m==15u {
+                    floor_rgb=shade_bed_mesh(tap,tap_d,tap_raw,size,rd,sun);
+                } else {
+                    floor_rgb=tap_raw;
+                }
+            }
         }
     }
 

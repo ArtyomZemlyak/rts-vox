@@ -1,6 +1,7 @@
 // Skimming-light visibility uses the same packed terrain binding as the full pass.
 // Half-resolution per-region organic volumetric plume integration `(L_i.rgb, T_i)`.
-// `terrain_common.wgsl` and `gas_sampling.wgsl` are prepended by the host.
+// `terrain_common.wgsl`, `gas_sampling.wgsl`, `mesh_shadows.wgsl`,
+// `gas_plume_sampling.wgsl`, and `world_irradiance.wgsl` are prepended by the host.
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(8) var<storage, read> display: array<DisplayCell>;
 @group(0) @binding(12) var<storage, read> gas_bounds: array<u32>;
@@ -20,6 +21,13 @@ struct GasRegions {
 @group(0) @binding(17) var plume_out: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(31) var curl_worley_3d: texture_3d<f32>;
 @group(0) @binding(32) var vfx_sampler: sampler;
+@group(0) @binding(38) var<uniform> scene_sky: WorldSky;
+
+fn cloud_light(pos: vec3<f32>) -> f32 {
+    if p.key_rgb.w <= 0.0 || p.look.y != 0.0 { return 1.0; }
+    if projected_light() { return projected_sun(scene_sky, pos); }
+    return plume_cloud_light(pos);
+}
 
 @compute @workgroup_size(8, 8, 1)
 fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -87,6 +95,13 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let reg_cells = max(vec3(1), vec3<i32>(round(vec3(f32(N) * reg.origin.w / edge))));
     let ro_rel = ro - reg.origin.xyz;
     let light_mask = plume_ray_energy_mask(ro, rd, t, seg_end);
+    let plume_use_sh = p.world_quality.z > 0.5 && p.sky_sh[6].w > 0.5;
+    let plume_up_dir = vec3(0.0, 1.0, 0.0);
+    let plume_dn_dir = vec3(0.0, -1.0, 0.0);
+    let plume_up_fb = select(p.sky.rgb * 0.75, eval_sky_sh(plume_up_dir), plume_use_sh);
+    let plume_dn_fb = select(p.sky.rgb * vec3(0.50, 0.28, 0.14), eval_sky_sh(plume_dn_dir), plume_use_sh);
+    let plume_sky_up = surface_irradiance(scene_sky, plume_up_dir, plume_up_fb);
+    let plume_sky_down = surface_irradiance(scene_sky, plume_dn_dir, plume_dn_fb);
 
     var light = vec3(0.0);
     var transmit = 1.0;
@@ -142,7 +157,8 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             world_pos * 0.011 + reg_noise_off + vec3(0.0, -p.world_quality.y * 0.025, 0.0),
             0.0,
         ).rg;
-        let shaded = shade_organic_plume_sample(
+        let sample_sun = surface_sun(scene_sky, world_pos, sun) * cloud_light(world_pos);
+        let shaded = shade_organic_plume_sample_lit(
             sample,
             reg.offsets.x,
             gas_pos,
@@ -158,6 +174,9 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             is_steam,
             light_mask,
             cw,
+            sample_sun,
+            plume_sky_up,
+            plume_sky_down,
         );
         if shaded.w > 0.0015 {
             let ext_scale = select(select(0.58, 0.78, reg.weapon.x > 0.5), 0.36, is_steam);
@@ -168,6 +187,12 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         t += dt;
     }
-    light += plume_silver_lining(rd, sun, transmit, rim_exposure, is_steam);
+    let rim_pos = ro + rd * (0.5 * (seg_start + seg_end));
+    let rim_sun = surface_sun(scene_sky, rim_pos, sun) * cloud_light(rim_pos);
+    light += select(
+        plume_silver_lining(rd, sun, transmit, rim_exposure, is_steam),
+        plume_silver_lining_sun(rd, sun, transmit, rim_exposure, is_steam, rim_sun),
+        p.world_quality.z > 0.5,
+    );
     textureStore(plume_out, hp, i32(ri), plume_result(light, transmit, is_steam));
 }

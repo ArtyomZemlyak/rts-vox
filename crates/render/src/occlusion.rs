@@ -20,8 +20,10 @@
 //! **Числа живут в `look`, а не здесь** (ADR-175).
 
 use bevy::asset::Assets;
+use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass, ViewPrepassTextures};
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::pbr::main_transmissive_pass_3d;
 use bevy::post_process::bloom::bloom;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
@@ -82,13 +84,60 @@ struct OcclusionOffset(u32);
 pub struct OcclusionPlugin;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-struct Contact;
+pub(crate) struct Contact;
 
-fn contact_order() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::schedule::InternedSystemSet> {
+pub(crate) fn contact_order(
+) -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::schedule::InternedSystemSet> {
     Contact
-        .after(Core3dSystems::MainPass)
+        .in_set(Core3dSystems::MainPass)
+        .after(main_opaque_pass_3d)
+        .before(crate::gas::GasSystems::Water)
+        .before(crate::gas::GasSystems::SkyBackground)
+        .before(main_transmissive_pass_3d)
+        .before(main_transparent_pass_3d)
         .before(crate::gas::GasSystems::Composite)
         .before(Core3dSystems::EarlyPostProcess)
+}
+
+pub(crate) fn order_contact_before_sky_passes(schedule: &mut Schedule) {
+    use bevy::ecs::schedule::{IntoSystemSet, NodeId};
+    let sets = &schedule.graph().system_sets;
+    let (Some(opaque_key), Some(transparent_key), Some(contact_key)) = (
+        sets.get_key(main_opaque_pass_3d.into_system_set().intern()),
+        sets.get_key(main_transparent_pass_3d.into_system_set().intern()),
+        sets.get_key(Contact.intern()),
+    ) else {
+        return;
+    };
+    let water_key = sets.get_key(crate::gas::GasSystems::Water.intern());
+    let sky_bg_key = sets.get_key(crate::gas::GasSystems::SkyBackground.intern());
+    let transmissive_set = main_transmissive_pass_3d.into_system_set().intern();
+    let transmissive_key = sets.get_key(transmissive_set);
+    let hier = schedule.graph().hierarchy().graph();
+    let dep = schedule.graph().dependency().graph();
+    let sky_sets: Vec<_> = schedule
+        .graph()
+        .systems
+        .iter()
+        .filter_map(|(key, sys, _)| {
+            let node = NodeId::System(key);
+            if hier.contains_edge(NodeId::Set(contact_key), node)
+                || water_key.is_some_and(|wk| hier.contains_edge(NodeId::Set(wk), node))
+                || sky_bg_key.is_some_and(|sk| hier.contains_edge(NodeId::Set(sk), node))
+                || transmissive_key.is_some_and(|tk| hier.contains_edge(NodeId::Set(tk), node))
+                || !dep.contains_edge(NodeId::Set(opaque_key), node)
+                || !dep.contains_edge(node, NodeId::Set(transparent_key))
+            {
+                return None;
+            }
+            sys.default_system_sets()
+                .into_iter()
+                .find(|set| set.system_type().is_some() && *set != transmissive_set)
+        })
+        .collect();
+    for sky_set in sky_sets {
+        schedule.configure_sets(Contact.before(sky_set));
+    }
 }
 
 /// Шейдер прохода. Встроен в двоичный файл: каталога ассетов
@@ -125,6 +174,13 @@ impl Plugin for OcclusionPlugin {
                 Core3d,
                 draw_occlusion.in_set(Contact).before(bloom),
             );
+    }
+
+    fn cleanup(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app.edit_schedule(Core3d, order_contact_before_sky_passes);
     }
 }
 
@@ -360,17 +416,49 @@ mod tests {
     struct Order(Vec<u8>);
 
     #[test]
-    fn contact_runs_between_opaque_and_plumes() {
+    fn contact_runs_after_opaque_and_before_water_sky_transparent_and_plumes() {
         let mut world = World::new();
         world.init_resource::<Order>();
         let mut schedule = Schedule::default();
+        schedule.configure_sets(
+            (
+                Core3dSystems::Prepass,
+                Core3dSystems::MainPass,
+                Core3dSystems::EarlyPostProcess,
+            )
+                .chain(),
+        );
         schedule.configure_sets(contact_order());
+        let sky = |mut o: ResMut<Order>| o.0.push(4);
         schedule.add_systems((
-            (|mut o: ResMut<Order>| o.0.push(3)).in_set(crate::gas::GasSystems::Composite),
+            (|mut o: ResMut<Order>| o.0.push(6))
+                .in_set(crate::gas::GasSystems::Composite)
+                .after(Core3dSystems::MainPass),
+            (|mut o: ResMut<Order>| o.0.push(5))
+                .in_set(Core3dSystems::MainPass)
+                .after(main_opaque_pass_3d)
+                .after(crate::gas::GasSystems::Water)
+                .before(main_transparent_pass_3d)
+                .in_set(crate::gas::GasSystems::SkyBackground),
+            sky.after(main_opaque_pass_3d)
+                .after(crate::gas::GasSystems::Water)
+                .before(crate::gas::GasSystems::SkyBackground)
+                .before(main_transparent_pass_3d),
+            (|mut o: ResMut<Order>| o.0.push(3))
+                .in_set(Core3dSystems::MainPass)
+                .in_set(crate::gas::GasSystems::Water)
+                .after(main_opaque_pass_3d)
+                .before(main_transparent_pass_3d),
             (|mut o: ResMut<Order>| o.0.push(2)).in_set(Contact),
-            (|mut o: ResMut<Order>| o.0.push(1)).in_set(Core3dSystems::MainPass),
+            (|mut o: ResMut<Order>| o.0.push(1))
+                .in_set(Core3dSystems::MainPass)
+                .before(Contact)
+                .in_set(bevy::ecs::schedule::IntoSystemSet::into_system_set(
+                    main_opaque_pass_3d,
+                )),
         ));
+        order_contact_before_sky_passes(&mut schedule);
         schedule.run(&mut world);
-        assert_eq!(world.resource::<Order>().0, [1, 2, 3]);
+        assert_eq!(world.resource::<Order>().0, [1, 2, 3, 4, 5, 6]);
     }
 }

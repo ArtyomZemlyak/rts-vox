@@ -253,6 +253,8 @@ impl GroundSurvey {
         let left = |r| column / n * (1. + 2. * r) - r;
         let (p0, p1) = (left(a), left(b));
         let (width0, width1) = ((1. + 2. * a) / n, (1. + 2. * b) / n);
+        let seam = if fine > 10. { 3. } else { 6. };
+        let [inset_u, inset_v] = [0.5 / nx as f32, 0.5 / nz as f32];
         let height = |p: f32, r: f32| {
             let outer = if sign < 0. { -r } else { 1. + r };
             let [u, v] = if axis == 0 { [outer, p] } else { [p, outer] };
@@ -266,11 +268,20 @@ impl GroundSurvey {
             } else {
                 self.sample_height(u * 0.2 + 0.4, v * 0.2 + 0.4, 11, 0)
             };
-            let f = (r * n * 0.1).min(1.);
+            let f = (r * n / seam).min(1.);
             if f >= 1. {
                 return h;
             }
-            let edge = self.sample_height(u, v, 0, 2);
+            let ju = u.clamp(inset_u, 1. - inset_u);
+            let jv = v.clamp(inset_v, 1. - inset_v);
+            let spread = (r * n) * 0.85 / n;
+            let edge = if axis == 0 {
+                0.5 * (self.sample_height(ju, jv - spread, 0, 2)
+                    + self.sample_height(ju, jv + spread, 0, 2))
+            } else {
+                0.5 * (self.sample_height(ju - spread, jv, 0, 2)
+                    + self.sample_height(ju + spread, jv, 0, 2))
+            };
             edge + (h - edge) * (f * f * (3. - 2. * f))
         };
         let local = along - (p0 + (p1 - p0) * t);
@@ -427,6 +438,74 @@ mod tests {
         let far = s.exterior_surface(500., -240.).unwrap();
         assert!((far.0 - 540.).abs() < 0.001);
         assert!(s.exterior_surface(512., 512.).is_none());
+    }
+
+    #[test]
+    fn exterior_seam_rows_and_tangential_edge_average_match_gpu_strip() {
+        let prepass = include_str!("terrain_prepass.wgsl");
+        assert!(prepass.contains("let seam=select(6u,3u,fine>10u);"));
+        assert!(prepass.contains("let spread=f32(row)*.85/f32(n);"));
+
+        // 1. fine > 10 (`n = 64`, `fine = 15`, `seam = 3`): row = 3 is already 100% far height,
+        //    and row = 1..2 averages 2 tangential layer-0 taps at +-0.85 * row / n.
+        let n = 64usize;
+        let cells = n * n;
+        let mut bytes = miniature();
+        bytes.resize(HEADER + cells * LAYERS as usize * 4, 0);
+        for at in [8, 12] {
+            bytes[at..at + 4].copy_from_slice(&((n as u32) * PITCH).to_le_bytes());
+        }
+        for z in 0..n {
+            for x in 0..n {
+                let id = z * n + x;
+                // Quadratic profile along X so 2-tap +-spread differs strictly from 1-tap center.
+                let rim = (200 + ((x as i32 - 32).pow(2))) as u16;
+                let i0 = HEADER + id * 4 + 2;
+                bytes[i0..i0 + 2].copy_from_slice(&rim.to_le_bytes());
+                for layer in [11usize, 13] {
+                    let ih = HEADER + (layer * cells + id) * 4;
+                    bytes[ih..ih + 2].copy_from_slice(&900u16.to_le_bytes());
+                }
+            }
+        }
+        seal(&mut bytes);
+        let s = GroundSurvey::decode(bytes.into()).unwrap();
+        assert_eq!(s.fine_rings(), 15);
+        // At row = 3 (`z = -3 * 16 = -48`), wy == 1.0 -> exact far height 900.0 (not 10-row 0.216 blend).
+        let (y_row3, _) = s.exterior_surface(512.0, -48.0).unwrap();
+        assert!((y_row3 - 900.0).abs() < 1e-3, "row 3 must reach 100% far height: {y_row3}");
+        // At row = 2 (`z = -32.0`, column vertex `x = 32/64*(1024+64)-32 = 512.0 -> u = 0.5`):
+        // 1-tap center rim height at u = 0.5 (`x = 31.5`) is 200.5, while 2-tap +-2*0.85/64
+        // shifts by +-1.7 texels (`+ 1.7^2 = +2.89`), and wy = smoothstep(0, 3, 2) = 20/27.
+        let (y_row2, _) = s.exterior_surface(512.0, -32.0).unwrap();
+        let wy2 = (2.0_f32 / 3.0).powi(2) * (3.0 - 4.0 / 3.0);
+        let u0 = 0.5_f32;
+        let spread2 = 2.0 * 0.85 / 64.0;
+        let edge2 = 0.5
+            * (s.sample_height(u0 - spread2, 0.5 / 64.0, 0, 2)
+                + s.sample_height(u0 + spread2, 0.5 / 64.0, 0, 2));
+        let expected_row2 = edge2 + (900.0 - edge2) * wy2;
+        assert!((y_row2 - expected_row2).abs() < 1e-3, "got {y_row2}, expected {expected_row2}");
+        let one_tap = s.sample_height(u0, 0.5 / 64.0, 0, 2);
+        assert!((edge2 - one_tap) > 2.0, "quadratic rim must distinguish 2-tap from 1-tap");
+
+        // 2. fine == 10 (`12x8` miniature, `n = 12`, `seam = 6`): row = 6 reaches 100% far height,
+        //    while row = 3 is halfway (`wy = 0.5`).
+        let mut legacy = miniature();
+        let stride = 12 * 8 * 4;
+        for i in 0..96 {
+            let i0 = HEADER + i * 4 + 2;
+            legacy[i0..i0 + 2].copy_from_slice(&200u16.to_le_bytes());
+            let i11 = HEADER + stride * 11 + i * 4;
+            legacy[i11..i11 + 2].copy_from_slice(&800u16.to_le_bytes());
+        }
+        seal(&mut legacy);
+        let old = GroundSurvey::decode(legacy.into()).unwrap();
+        assert_eq!(old.fine_rings(), 10);
+        let (y_old6, _) = old.exterior_surface(96.0, -6.0 / 12.0 * 128.0).unwrap();
+        assert!((y_old6 - 800.0).abs() < 1e-3, "legacy row 6 must reach 100% far height: {y_old6}");
+        let (y_old3, _) = old.exterior_surface(96.0, -3.0 / 12.0 * 128.0).unwrap();
+        assert!((y_old3 - 500.0).abs() < 1e-3, "legacy row 3 must be 50% seam blend: {y_old3}");
     }
 
     #[test]

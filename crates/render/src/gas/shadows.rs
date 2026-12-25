@@ -65,7 +65,7 @@ fn slab(o: &OrthographicProjection, pose: &GlobalTransform, gas: &GasParams) -> 
     if local.y <= 0.0 {
         return None;
     }
-    let full = size.min_element() > 0.0;
+    let full = gas.distant.w >= 0.5 && size.min_element() > 0.0;
     let extent = if full { size } else { local };
     let origin = if full {
         Vec3::ZERO
@@ -79,8 +79,7 @@ fn slab(o: &OrthographicProjection, pose: &GlobalTransform, gas: &GasParams) -> 
     // it only when viewport rays leave the local window; when the active
     // frustum stays inside the local window, clamp sky headroom tightly.
     let clamp_local_ceil = gas.terrain_origin.w > local_origin.y
-        && (gas.distant.w < 0.5
-            || viewport_inside_local(o, pose, local_origin, local, gas.terrain_origin.w));
+        && (!full || viewport_inside_local(o, pose, local_origin, local, gas.terrain_origin.w));
     if clamp_local_ceil {
         hi.y = hi.y.min(gas.terrain_origin.w);
     }
@@ -122,36 +121,69 @@ fn linear_config(start: f32, end: f32, count: usize) -> CascadeShadowConfig {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FocusSlab {
+    near: f32,
+    local_near: f32,
+    far: f32,
+}
+
 /// Compute the tight depth interval where active visible ground, units, and
-/// structures intersect the orthographic viewport ray bundle.
+/// structures intersect the orthographic viewport ray bundle. Mirrors `slab`'s
+/// `!viewport_inside_local` distant-ceiling logic so elevated distant ridges
+/// visible in the viewport are included in `c0_start` / `c0_corners` for Bevy
+/// PBR `fetch_directional_shadow`, while anchoring `c0_end` around the local
+/// ground band so the viewport center stays inside Cascade 0.
 fn viewport_focus_slab(
     o: &OrthographicProjection,
     pose: &GlobalTransform,
     gas: &GasParams,
     start: f32,
     end: f32,
-) -> Option<(f32, f32)> {
+) -> Option<FocusSlab> {
     let forward = *pose.forward();
     if forward.y >= -0.05 {
         return None;
     }
-    let local_y0 = gas.terrain_origin.y;
-    let ceil_y = if gas.terrain_origin.w > local_y0 {
+    let size = gas.distant_bounds.truncate();
+    let local = gas.terrain.truncate();
+    let local_origin = gas.terrain_origin.truncate();
+    let local_y0 = local_origin.y;
+    let full = gas.distant.w >= 0.5 && size.min_element() > 0.0;
+    let local_ceil_y = if gas.terrain_origin.w > local_y0 {
         gas.terrain_origin.w + 8.0
-    } else if gas.terrain.y > 0.0 {
-        local_y0 + gas.terrain.y
+    } else if local.y > 0.0 {
+        local_y0 + local.y
     } else {
         return None;
     };
-    let floor_y = if gas.terrain_wrap.w > 1.0 {
-        (gas.terrain_wrap.w - 1.0 - 16.0).clamp(local_y0, ceil_y - 1.0)
+    let clamp_local_ceil = gas.terrain_origin.w > local_y0
+        && (!full || viewport_inside_local(o, pose, local_origin, local, gas.terrain_origin.w));
+    let ceil_y = if clamp_local_ceil {
+        local_ceil_y
+    } else if full {
+        size.y.max(local_ceil_y - 8.0) + 8.0
+    } else if local.y > 0.0 {
+        local_y0 + local.y
     } else {
-        local_y0.min(ceil_y - 1.0)
+        local_ceil_y
     };
+    let base_y0 = if full && !clamp_local_ceil {
+        0.0_f32.min(local_y0)
+    } else {
+        local_y0
+    };
+    let floor_y = if gas.terrain_wrap.w > 1.0 {
+        (gas.terrain_wrap.w - 1.0 - 16.0).clamp(base_y0, ceil_y - 1.0)
+    } else {
+        base_y0.min(ceil_y - 1.0)
+    };
+    let local_band_ceil = local_ceil_y.max(floor_y + 1.0);
     let right = *pose.right();
     let up = *pose.up();
     let eye = pose.translation();
     let mut near = f32::INFINITY;
+    let mut local_near_raw = f32::INFINITY;
     let mut far = f32::NEG_INFINITY;
     for sx in [o.area.min.x, o.area.max.x] {
         for sy in [o.area.min.y, o.area.max.y] {
@@ -161,6 +193,10 @@ fn viewport_focus_slab(
                 near = near.min(d);
                 far = far.max(d);
             }
+            for y in [floor_y, local_band_ceil] {
+                let d = (y - ray.y) / forward.y;
+                local_near_raw = local_near_raw.min(d);
+            }
         }
     }
     if !near.is_finite() || !far.is_finite() || far <= near {
@@ -168,10 +204,16 @@ fn viewport_focus_slab(
     }
     // Quantise to 16-voxel steps so panning across flat ground stays stable.
     let q_near = ((near - 8.0) / 16.0).floor() * 16.0;
+    let q_local_near = ((local_near_raw - 8.0) / 16.0).floor() * 16.0;
     let q_far = ((far + 8.0) / 16.0).ceil() * 16.0;
     let focus_near = q_near.clamp(start, end - 16.0);
-    let focus_far = q_far.clamp(focus_near + 16.0, end);
-    Some((focus_near, focus_far))
+    let local_near = q_local_near.clamp(focus_near, end - 16.0);
+    let focus_far = q_far.clamp(local_near + 16.0, end);
+    Some(FocusSlab {
+        near: focus_near,
+        local_near,
+        far: focus_far,
+    })
 }
 
 /// Allocate a tight foreground Cascade 0 depth slice around the visible ground
@@ -179,24 +221,30 @@ fn viewport_focus_slab(
 fn ortho_config(
     start: f32,
     end: f32,
-    focus: Option<(f32, f32)>,
+    focus: Option<FocusSlab>,
     viewport_diag: f32,
     count: usize,
 ) -> CascadeShadowConfig {
     if count <= 1 {
         return linear_config(start, end, count);
     }
-    let (c0_start, c0_end) = if let Some((fn_near, fn_far)) = focus {
-        let focus_span = fn_far - fn_near;
+    let (c0_start, c0_end) = if let Some(f) = focus {
         // Cover the active viewport ground band tightly (capped so distant-only
-        // wide views still split smoothly across all cascades).
+        // wide views still split smoothly across all cascades), while extending
+        // `c0_start` forward to `f.near` whenever elevated distant ridges enter
+        // the viewport so Bevy PBR `fetch_directional_shadow` never misses Cascade 0.
         let cap = if viewport_diag > 1.0 {
             (viewport_diag * 0.95).max(64.0)
         } else {
             (end - start) * 0.35
         };
-        let c0_span = focus_span.min(cap).max(16.0).min(end - fn_near);
-        (fn_near, (fn_near + c0_span).min(end))
+        let ground_span = (f.far - f.local_near)
+            .min(cap)
+            .max(16.0)
+            .min(end - f.local_near);
+        let c0_end = (f.local_near + ground_span).min(end);
+        let c0_start = f.near.min((c0_end - 16.0).max(start)).max(start);
+        (c0_start, c0_end)
     } else {
         let span = end - start;
         let raw = if viewport_diag > 1.0 {
@@ -348,7 +396,7 @@ pub(super) fn fit(
     let mut start = f32::INFINITY;
     let mut end = 0.0_f32;
     let mut viewport_diag = 0.0_f32;
-    let mut focus: Option<(f32, f32)> = None;
+    let mut focus: Option<FocusSlab> = None;
     let mut perspective = false;
     for (projection, pose) in &cameras {
         let (near, far) = match projection {
@@ -357,12 +405,16 @@ pub(super) fn fit(
                 if let Some((pose, gas)) = pose.zip(gas.as_deref()) {
                     let bounds = slab(o, pose, &gas.params)
                         .unwrap_or((1.0, shadow_distance(o.far)));
-                    if let Some((fn_near, fn_far)) =
+                    if let Some(f) =
                         viewport_focus_slab(o, pose, &gas.params, bounds.0, bounds.1)
                     {
                         focus = Some(match focus {
-                            Some((a, b)) => (a.min(fn_near), b.max(fn_far)),
-                            None => (fn_near, fn_far),
+                            Some(cur) => FocusSlab {
+                                near: cur.near.min(f.near),
+                                local_near: cur.local_near.min(f.local_near),
+                                far: cur.far.max(f.far),
+                            },
+                            None => f,
                         });
                     }
                     bounds
@@ -659,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn ortho_cascade0_near_gap_falls_through_to_expanded_cascade1() {
+    fn ortho_cascade0_includes_visible_distant_ridges_for_pbr_and_keeps_cascade1_fallthrough() {
         let shader = include_str!("../mesh_shadows.wgsl");
         assert!(
             shader.contains("if cur.weight<=0.0 {continue;}"),
@@ -680,9 +732,12 @@ mod tests {
         gas.distant_bounds = Vec4::new(1600.0, 320.0, 1600.0, 0.0);
 
         let proj = Projection::Orthographic(o.clone());
-        // Place ortho camera at standard RTS pitch where viewport edges extend past the local
-        // window into distant highlands (`start < focus.0`), creating a real near-gap
-        // `[start .. config.minimum_distance]` closer than Cascade 0's tightened ground band.
+        // Ortho camera at standard RTS pitch whose viewport extends past the local window
+        // into distant highlands (`!viewport_inside_local`). `viewport_focus_slab` must
+        // include the distant ceiling in `c0_start` so Bevy PBR `fetch_directional_shadow`
+        // (which selects Cascade 0 solely via `-view_z < bounds[0]` without falling through
+        // on `world_to_directional_light_local.w == 0.0`) shadows elevated ridge trees/units,
+        // while still keeping the active battle ground center inside Cascade 0.
         let eye = Vec3::new(350.0, 260.0, 520.0);
         let target = Vec3::new(350.0, 40.0, 350.0);
         let cam_pose = Transform::from_translation(eye).looking_at(target, Vec3::Y);
@@ -690,10 +745,16 @@ mod tests {
         let (start, end) = slab(&o, &gpose, &gas).unwrap();
         let focus = viewport_focus_slab(&o, &gpose, &gas, start, end).unwrap();
         let config = ortho_config(start, end, Some(focus), o.area.size().length(), 4);
+        assert_eq!(
+            config.minimum_distance, start,
+            "c0_start must extend to conservative slab start when viewport leaves local window"
+        );
+        let target_depth = eye.distance(target);
         assert!(
-            start < config.minimum_distance,
-            "expected near-gap between conservative slab start={start} and c0_start={}",
-            config.minimum_distance
+            (config.minimum_distance..=config.bounds[0]).contains(&target_depth),
+            "battle ground center {target_depth} must remain inside cascade 0 [{}..{}]",
+            config.minimum_distance,
+            config.bounds[0]
         );
 
         let light_pose = Transform::default()
@@ -725,15 +786,61 @@ mod tests {
         )
         .expect("expanded cascade 1");
 
-        // Elevated receiver along the top viewport ray inside the near-gap `[start .. c0_start]`:
-        // `view_depth < config.bounds[0]` selects Cascade 0 first by `far_bound`, but projects
-        // outside Cascade 0's tightened XY box and must fall through cleanly into Cascade 1.
         let forward = *gpose.forward();
         let up = *gpose.up();
-        let near_gap_depth = (start + 32.0).min(config.minimum_distance - 16.0);
-        assert!(near_gap_depth < config.bounds[0]);
-        let ridge_receiver = eye + up * (o.area.max.y * 0.92) + forward * near_gap_depth;
+        let ridge_depth = start + 32.0;
+        assert!(ridge_depth < focus.local_near && ridge_depth < config.bounds[0]);
+        let ridge_receiver = eye + up * (o.area.max.y * 0.92) + forward * ridge_depth;
 
+        let in_bevy_pbr_cascade = |cascade: &Cascade, world_pt: Vec3| -> bool {
+            let clip = cascade.clip_from_world * world_pt.extend(1.0);
+            if clip.w <= 0.0 {
+                return false;
+            }
+            let ndc = clip.truncate() / clip.w;
+            ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z)
+        };
+        let fetch_bevy_pbr_shadow = |world_pt: Vec3| -> f32 {
+            let view_depth = (world_pt - eye).dot(forward);
+            let cascades = [(&c0, config.bounds[0], 0.15_f32), (&c1, config.bounds[1], 0.25_f32)];
+            for &(cas, far, vis) in &cascades {
+                if view_depth < far {
+                    return if in_bevy_pbr_cascade(cas, world_pt) {
+                        vis
+                    } else {
+                        1.0
+                    };
+                }
+            }
+            1.0
+        };
+        assert_eq!(
+            fetch_bevy_pbr_shadow(ridge_receiver),
+            0.15,
+            "Bevy PBR fetch_directional_shadow must shadow elevated ridge meshes in Cascade 0 (never 1.0)"
+        );
+        assert_eq!(
+            fetch_bevy_pbr_shadow(target),
+            0.15,
+            "Bevy PBR fetch_directional_shadow must shadow viewport ground center in Cascade 0"
+        );
+
+        // Also verify `expand_cascade1_near_gap` + `mesh_shadows.wgsl` fallthrough when a
+        // receiver lies outside a local-only Cascade 0 box.
+        let narrow_c0_corners = proj.get_frustum_corners(-focus.local_near, -config.bounds[0]);
+        let narrow_diag = (narrow_c0_corners[0] - narrow_c0_corners[6])
+            .length_squared()
+            .max((narrow_c0_corners[4] - narrow_c0_corners[6]).length_squared())
+            .sqrt()
+            .ceil();
+        let narrow_c0 = tighten_cascade0_box(
+            narrow_c0_corners,
+            map_size,
+            world_from_light,
+            light_from_cam,
+            narrow_diag / map_size,
+        )
+        .expect("narrow cascade 0");
         let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
             let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
@@ -753,54 +860,8 @@ mod tests {
             let border_z = ndc.z.min(1.0 - ndc.z);
             smoothstep(0.0, 0.03, border_uv) * smoothstep(0.0, 0.02, border_z)
         };
-        let eval_cascades = |world_pt: Vec3| -> f32 {
-            let view_depth = (world_pt - eye).dot(forward);
-            let cascades = [(&c0, config.bounds[0], 0.15_f32), (&c1, config.bounds[1], 0.25_f32)];
-            for i in 0..cascades.len() {
-                let (cas, far, vis) = cascades[i];
-                if view_depth >= far {
-                    continue;
-                }
-                let w = sample_weight(cas, world_pt);
-                if w <= 0.0 {
-                    continue;
-                }
-                let near = (1.0 - config.overlap_proportion) * far;
-                let depth_t = if view_depth >= near {
-                    ((view_depth - near) / (far - near).max(0.0001)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let share = w * (1.0 - depth_t);
-                if share < 0.999 {
-                    for &(next_cas, _, next_vis) in &cascades[i + 1..] {
-                        if sample_weight(next_cas, world_pt) > 0.0 {
-                            return next_vis * (1.0 - share) + vis * share;
-                        }
-                    }
-                }
-                return vis;
-            }
-            1.0
-        };
-
-        assert_eq!(
-            sample_weight(&c0, ridge_receiver),
-            0.0,
-            "near-gap elevated receiver should lie outside tightened cascade 0 XY box"
-        );
-        assert!(
-            sample_weight(&c1, ridge_receiver) > 0.9,
-            "expanded cascade 1 must cover the near-gap receiver"
-        );
-        assert!(
-            (eval_cascades(ridge_receiver) - 0.25).abs() < 1e-5,
-            "near-gap receiver must fall through to cascade 1 shadow instead of returning 1.0"
-        );
-        assert!(
-            (eval_cascades(target) - 0.15).abs() < 1e-5,
-            "viewport ground center must still sample sharp cascade 0"
-        );
+        assert_eq!(sample_weight(&narrow_c0, ridge_receiver), 0.0);
+        assert!(sample_weight(&c1, ridge_receiver) > 0.9);
 
         // Panning must keep expanded Cascade 1's texel size invariant.
         let panned = cam_pose.with_translation(eye + Vec3::new(11.3, 0.0, -7.9));
@@ -812,5 +873,37 @@ mod tests {
         )
         .expect("panned expanded cascade 1");
         assert_eq!(c1.texel_size, c1_pan.texel_size);
+    }
+
+    #[test]
+    fn stale_distant_bounds_ignored_when_distant_inactive() {
+        let o = OrthographicProjection {
+            near: 1.0,
+            far: 4000.0,
+            area: Rect::new(-80.0, -45.0, 80.0, 45.0),
+            ..OrthographicProjection::default_3d()
+        };
+        let eye = Vec3::new(192.0, 260.0, 380.0);
+        let target = Vec3::new(192.0, 16.0, 192.0);
+        let gpose: GlobalTransform = Transform::from_translation(eye)
+            .looking_at(target, Vec3::Y)
+            .into();
+
+        let mut clean_small = GasParams::default();
+        clean_small.terrain = Vec4::new(384.0, 192.0, 384.0, 0.0);
+        clean_small.terrain_origin = Vec4::new(0.0, 0.0, 0.0, 48.0);
+        clean_small.terrain_wrap = Vec4::new(0.0, 0.0, 0.0, 17.0);
+
+        let mut stale_switch = clean_small;
+        stale_switch.distant = Vec4::ZERO;
+        stale_switch.distant_bounds = Vec4::new(10000.0, 1280.0, 10000.0, TERRAIN_WORDS as f32);
+
+        let slab_clean = slab(&o, &gpose, &clean_small).unwrap();
+        let slab_stale = slab(&o, &gpose, &stale_switch).unwrap();
+        assert_eq!(slab_clean, slab_stale, "stale distant_bounds must not inflate ortho slab when distant.w < 0.5");
+
+        let focus_clean = viewport_focus_slab(&o, &gpose, &clean_small, slab_clean.0, slab_clean.1).unwrap();
+        let focus_stale = viewport_focus_slab(&o, &gpose, &stale_switch, slab_stale.0, slab_stale.1).unwrap();
+        assert_eq!((focus_clean.near, focus_clean.local_near, focus_clean.far), (focus_stale.near, focus_stale.local_near, focus_stale.far));
     }
 }

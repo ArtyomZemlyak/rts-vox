@@ -2263,6 +2263,7 @@ struct TerrainPom {
 fn sample_pom_height(
     layer_idx:i32,
     uv_sc:vec2<f32>,
+    breakup_w:f32,
     ash_idx:i32,
     ash_sc:vec2<f32>,
     ash_w:f32,
@@ -2271,14 +2272,35 @@ fn sample_pom_height(
     ddx_xz:vec2<f32>,
     ddy_xz:vec2<f32>,
 )->f32 {
+    let uv1=xz*uv_sc;
+    let ddx1=ddx_xz*uv_sc;
+    let ddy1=ddy_xz*uv_sc;
     var h=textureSampleGrad(
         terrain_albedo_h,
         terrain_pbr_sampler,
-        xz*uv_sc,
+        uv1,
         layer_idx,
-        ddx_xz*uv_sc,
-        ddy_xz*uv_sc,
+        ddx1,
+        ddy1,
     ).a;
+    if breakup_w>0.001 {
+        let s2_scale=0.382;
+        let uv2=rot_anti_tile(uv1*s2_scale)+vec2(0.37,0.71);
+        let h2=textureSampleGrad(
+            terrain_albedo_h,
+            terrain_pbr_sampler,
+            uv2,
+            layer_idx,
+            rot_anti_tile(ddx1*s2_scale),
+            rot_anti_tile(ddy1*s2_scale),
+        ).a;
+        let ha=h+(1.0-breakup_w);
+        let hb=h2+breakup_w;
+        let ma=max(ha,hb)-0.22;
+        let ba=max(ha-ma,0.0);
+        let bb=max(hb-ma,0.0);
+        h=mix(h,h2,bb/max(ba+bb,1e-4));
+    }
     if ash_w>0.01 {
         let h_ash=textureSampleGrad(
             terrain_albedo_h,
@@ -2314,53 +2336,139 @@ fn evaluate_terrain_pom(
     immersion:f32,
     wet:f32,
     derivs:WorldDerivs,
+    macro_g:f32,
+    canopy_w:f32,
     water_near:f32,
 )->TerrainPom {
     if !(px_fp<0.25 && face_n.y>0.72 && p.world_quality.x>0.5 && p.terrain_pbr.x>0.5) {
         return TerrainPom(pos,1.0,1.0);
     }
+    // Proving Ground v2 natural ground uses multi-material surveyed `range_plain` /
+    // `range_ground` splats (gravel roads, rotated sandstone shelves, meadows, pebbles);
+    // never cast single-layer soil clod shadows across those multi-material splats.
+    if p.survey_grid.x>0.0 && p.world_quality.z>1.5 && natural_ground(code) {
+        return TerrainPom(pos,1.0,1.0);
+    }
     let dist_fade=1.0-smoothstep(0.10,0.25,px_fp);
     let slope_fade=smoothstep(0.72,0.86,face_n.y);
     let dry_fade=(1.0-clamp(immersion,0.0,1.0))*(1.0-0.65*clamp(wet,0.0,1.0));
-    let pom_w=dist_fade*slope_fade*dry_fade;
+    var pom_w=dist_fade*slope_fade*dry_fade;
     if pom_w<=0.001 {
         return TerrainPom(pos,1.0,1.0);
     }
 
-    let max_layer=textureNumLayers(terrain_albedo_h)-1u;
-    let pg_plain=p.survey_grid.x>0.0 && p.world_quality.z>1.5 && natural_ground(code) && max_layer>=17u;
-    var layer=0u;
-    var pom_depth=0.18;
-    if code==2u || code==12u {
-        layer=10u;
-        pom_depth=select(0.15,0.22,code==12u);
-    } else if code==13u || code==14u || code==16u {
-        layer=11u;
-        pom_depth=0.24;
-    } else if pg_plain {
-        layer=12u;
-        pom_depth=select(0.19,0.23,code==6u || code==8u);
-    } else if code==6u {
-        layer=select(6u,7u,p.terrain_wrap.w<=43.0);
-        pom_depth=0.26;
-    } else if code==8u {
-        layer=4u;
-        pom_depth=mix(0.24,0.11,smoothstep(0.05,0.30,water_near));
-    } else if code==7u {
-        layer=1u;
-        pom_depth=0.15;
-    } else {
-        layer=0u;
-        pom_depth=0.18;
+    var dom_code=code;
+    var layer=voxel_to_terrain_layer(code,macro_g,canopy_w,water_near);
+    let do_splat=natural_ground(code) || code==2u;
+    if do_splat {
+        // Match `sample_planar_ground`'s 3.5-voxel domain-warped 2x2 neighbor splat
+        // and smoothly attenuate POM across multi-material concrete/road/grass verges.
+        let warp=clamp(
+            noise2_grad(pos.xz*0.048+vec2(4.1,9.7)).yz*1.65+noise2_grad(pos.xz*0.16+vec2(11.3,2.7)).yz*0.55,
+            vec2(-2.0),
+            vec2(2.0),
+        );
+        let stride=3.5;
+        let spos=(pos.xz+warp)/stride-vec2(0.5);
+        let cell=floor(spos);
+        let f=fract(spos);
+        let b0=vec2<i32>(round(cell*stride));
+        let b1=vec2<i32>(round((cell+vec2(1.0))*stride));
+        let by=i32(floor(pos.y-face_n.y*0.18));
+
+        let m00=planar_neighbor_material(b0.x,by,b0.y);
+        let m10=planar_neighbor_material(b1.x,by,b0.y);
+        let m01=planar_neighbor_material(b0.x,by,b1.y);
+        let m11=planar_neighbor_material(b1.x,by,b1.y);
+
+        let c00=select(code,m00,terrain_splat_eligible(m00));
+        let c10=select(code,m10,terrain_splat_eligible(m10));
+        let c01=select(code,m01,terrain_splat_eligible(m01));
+        let c11=select(code,m11,terrain_splat_eligible(m11));
+
+        let l00=voxel_to_terrain_layer(c00,macro_g,canopy_w,water_near);
+        let l10=voxel_to_terrain_layer(c10,macro_g,canopy_w,water_near);
+        let l01=voxel_to_terrain_layer(c01,macro_g,canopy_w,water_near);
+        let l11=voxel_to_terrain_layer(c11,macro_g,canopy_w,water_near);
+
+        if l00==l10 && l00==l01 && l00==l11 {
+            layer=l00;
+            dom_code=c00;
+        } else {
+            let w00=(1.0-f.x)*(1.0-f.y);
+            let w10=f.x*(1.0-f.y);
+            let w01=(1.0-f.x)*f.y;
+            let w11=f.x*f.y;
+            let la=l00;
+            let ca=c00;
+            var wa=w00;
+            var lb=255u;
+            var cb=code;
+            var wb=0.0;
+            if l10==la {wa+=w10;} else {lb=l10;cb=c10;wb+=w10;}
+            if l01==la {wa+=w01;}
+            else if lb==255u || l01==lb {lb=l01;cb=c01;wb+=w01;}
+            else if w01>wb {lb=l01;cb=c01;wb=w01;} else {wa+=w01;}
+            if l11==la {wa+=w11;}
+            else if lb==255u || l11==lb {lb=l11;cb=c11;wb+=w11;}
+            else if w11>wb {lb=l11;cb=c11;wb=w11;} else {wa+=w11;}
+
+            let dom_w=max(wa,wb)/max(wa+wb,1e-4);
+            layer=select(la,lb,wb>wa && lb!=255u);
+            dom_code=select(ca,cb,wb>wa && lb!=255u);
+            pom_w*=smoothstep(0.78,0.96,dom_w);
+        }
     }
 
+    // Smoothly attenuate single-layer POM where secondary biome overlays override the base layer.
+    var overlay_w=0.0;
+    if dom_code==1u && canopy_w<=0.55 && water_near<=0.35 && macro_g>0.60 {
+        overlay_w=max(overlay_w,smoothstep(0.60,0.88,macro_g)*0.72);
+    }
+    if dom_code==8u && water_near<=0.12 && (water_near>0.02 || macro_g>0.56) {
+        overlay_w=max(overlay_w,max(smoothstep(0.02,0.12,water_near),smoothstep(0.56,0.86,macro_g)*0.55));
+    }
+    if dom_code==6u && layer==6u {
+        overlay_w=max(overlay_w,max(volcanic_mass(pos.y,macro_g),0.64*(1.0-smoothstep(0.17,0.42,macro_g))));
+    }
+    if (dom_code==7u || dom_code==1u) && canopy_w>0.06 && canopy_w<0.62 {
+        overlay_w=max(overlay_w,smoothstep(0.06,0.52,canopy_w));
+    }
+    pom_w*=1.0-clamp(overlay_w,0.0,1.0);
+    if pom_w<=0.001 {
+        return TerrainPom(pos,1.0,1.0);
+    }
+
+    var pom_depth=0.18;
+    if layer==10u {
+        pom_depth=select(0.15,0.22,dom_code==12u);
+    } else if layer==11u {
+        pom_depth=0.24;
+    } else if layer==6u || layer==7u {
+        pom_depth=0.26;
+    } else if layer==4u {
+        pom_depth=0.24;
+    } else if layer==3u {
+        pom_depth=0.11;
+    } else if layer==2u {
+        pom_depth=0.16;
+    } else if layer==1u {
+        pom_depth=0.15;
+    }
+
+    let max_layer=textureNumLayers(terrain_albedo_h)-1u;
     let layer_idx=i32(min(layer,max_layer));
     let base_sc=layer_inv_scale(layer);
-    let uv_sc=select(vec2(base_sc,-base_sc),vec2(1.0/40.0,1.0/40.0),pg_plain);
+    let uv_sc=vec2(base_sc,-base_sc);
+    let breakup_w=select(
+        0.0,
+        clamp(0.24+0.30*smoothstep(0.20,0.80,macro_g)+0.14*smoothstep(0.45,2.4,px_fp),0.20,0.58),
+        natural_ground(dom_code),
+    );
     let ash_idx=i32(min(9u,max_layer));
     let ash_s=layer_inv_scale(9u);
     let ash_sc=vec2(ash_s,-ash_s);
-    let can_ash=code!=2u && code!=13u && code!=14u && code!=16u;
+    let can_ash=dom_code!=2u && dom_code!=13u && dom_code!=14u && dom_code!=16u;
     let ash_w=select(0.0,smoothstep(0.08,0.72,stamps.blast_fracture)*0.82,can_ash);
     pom_depth=mix(pom_depth,0.25,ash_w);
     let intact_concrete=code==2u && face_n.y>=0.78 && stamps.blast_fracture==0.0 && stamps.scorch_matte==0.0;
@@ -2380,7 +2488,7 @@ fn evaluate_terrain_pom(
     // 4-step POM raymarch + secant linear intersection refinement.
     var prev_u=0.0;
     var prev_d=1.0-sample_pom_height(
-        layer_idx,uv_sc,ash_idx,ash_sc,ash_w,intact_concrete,pos.xz,ddx_xz,ddy_xz,
+        layer_idx,uv_sc,breakup_w,ash_idx,ash_sc,ash_w,intact_concrete,pos.xz,ddx_xz,ddy_xz,
     );
     var hit_u=0.0;
     if prev_d>0.001 {
@@ -2389,7 +2497,7 @@ fn evaluate_terrain_pom(
         for(var k=1u;k<=4u;k++) {
             cur_u=f32(k)*0.25;
             cur_d=1.0-sample_pom_height(
-                layer_idx,uv_sc,ash_idx,ash_sc,ash_w,intact_concrete,
+                layer_idx,uv_sc,breakup_w,ash_idx,ash_sc,ash_w,intact_concrete,
                 pos.xz+disp_3d.xz*cur_u,ddx_xz,ddy_xz,
             );
             if cur_u>=cur_d {
@@ -2405,7 +2513,17 @@ fn evaluate_terrain_pom(
     }
 
     let pom_pos=pos+disp_3d*(hit_u*pom_w);
-    let h_hit=clamp(1.0-hit_u,0.0,1.0);
+    let h_hit=clamp(
+        max(
+            1.0-hit_u,
+            sample_pom_height(
+                layer_idx,uv_sc,breakup_w,ash_idx,ash_sc,ash_w,intact_concrete,
+                pom_pos.xz,ddx_xz,ddy_xz,
+            ),
+        ),
+        0.0,
+        1.0,
+    );
     let cavity_ao=mix(1.0,1.0-0.14*hit_u,pom_w);
 
     // 3-tap directional height self-shadow along the sun vector at exact physical sun elevation.
@@ -2426,7 +2544,7 @@ fn evaluate_terrain_pom(
             let step_len=exit_len*fk;
             let ray_h=h_hit+(step_len*tan_sun)/pom_depth;
             let sample_h=sample_pom_height(
-                layer_idx,uv_sc,ash_idx,ash_sc,ash_w,intact_concrete,
+                layer_idx,uv_sc,breakup_w,ash_idx,ash_sc,ash_w,intact_concrete,
                 pom_xz+sun_dir_xz*step_len,ddx_xz,ddy_xz,
             );
             occ=max(occ,(sample_h-ray_h)*(1.15-0.40*fk));
@@ -2472,7 +2590,7 @@ fn evaluate_terrain_pbr(
     let macro_rough=macro_s.b-0.5;
     let water_near=mix(wet,0.85,immersion);
     let pom=evaluate_terrain_pom(
-        code,pos,face_n,v,safe_direction(p.sun.xyz),px_fp,stamps,immersion,wet,derivs,water_near,
+        code,pos,face_n,v,safe_direction(p.sun.xyz),px_fp,stamps,immersion,wet,derivs,macro_s.g,canopy_w,water_near,
     );
     let shade_pos=pom.pos;
 
@@ -2618,7 +2736,7 @@ fn evaluate_terrain_pbr(
         f0=mix(0.040,0.068,crack);
     }
 
-    if p.survey_grid.x>0.0 && is_natural && stamps.blast_fracture<0.92 && immersion<1.0 {
+    if p.survey_grid.x>0.0 && p.world_quality.z>1.5 && is_natural && stamps.blast_fracture<0.92 && immersion<1.0 {
         let local=range_ground(TerrainPbr(albedo,n_world,roughness,f0,ao,crevice,pom.self_shadow),
             code,shade_pos,face_n,derivs,px_fp,height_val,wet);
         // Progressively bury the surveyed surface under the ejected soil.
@@ -2638,7 +2756,7 @@ fn evaluate_terrain_pbr(
     }
 
     // Shoreline Angstrom wet darkening + specular water-film gloss modulated by cavity wetness bias.
-    let raw_wet_shade=p.survey_grid.x<=0.0 || submerged || !is_natural || stamps.blast_fracture>=0.92;
+    let raw_wet_shade=p.survey_grid.x<=0.0 || p.world_quality.z<=1.5 || submerged || !is_natural || stamps.blast_fracture>=0.92;
     let overcast_damp=smoothstep(0.34,0.41,p.key_rgb.w)*select(0.0,1.0,p.world_quality.x>0.5);
     let w_eff=clamp(wet*(0.78+0.32*wet_bias),0.0,1.0);
     if wet>0.001 && raw_wet_shade {
@@ -3490,6 +3608,31 @@ fn mesh_edge_sun(origin:vec3<f32>, sun:vec3<f32>)->f32 {
     return 1.0;
 }
 
+fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
+    let a=p.world_from_clip*vec4(0.0,0.0,1.0,1.0);
+    let b=p.world_from_clip*vec4(0.0,0.0,0.5,1.0);
+    let forward=shadow_direction(b.xyz/b.w-a.xyz/a.w);
+    let view_depth=dot(pos-p.camera.xyz,forward);
+    for(var l=0u;l<min(mesh_lights.n_directional_lights,10u);l++) {
+        let light=&mesh_lights.directional_lights[l];
+        if ((*light).flags&1u)==0u || dot((*light).direction_to_light,sun)<0.999 {continue;}
+        let count=min((*light).num_cascades,4u);
+        for(var i=0u;i<count;i++) {
+            if view_depth<(*light).cascades[i].far_bound {
+                let cas=&(*light).cascades[i];
+                let biased=pos+normal*((*light).shadow_normal_bias*(*cas).texel_size)
+                    +(*light).direction_to_light*(*light).shadow_depth_bias;
+                let clip=(*cas).clip_from_world*vec4(biased,1.0);
+                if clip.w<=0.0 {return false;}
+                let ndc=clip.xyz/clip.w;
+                return all(ndc.xy>=vec2(-1.0)) && all(ndc.xy<=vec2(1.0)) && ndc.z>=0.0 && ndc.z<=1.0;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
 @fragment fn fragment(input:In)->@location(0) vec4<f32> {
     var bg=textureSampleLevel(scene,scene_sampler,input.uv,0.0);
     if u32(p.look.y)!=0u {return bg;}
@@ -3565,7 +3708,8 @@ fn mesh_edge_sun(origin:vec3<f32>, sun:vec3<f32>)->f32 {
         // When `terrain_cast` already wrote terrain relief into Bevy's sun shadow cascades,
         // direct sun is already shadowed in the main pass — never halve indirect sky IBL here.
         let facing=dot(world_normal,sun);
-        let terrain_cast_active=p.world_quality.z>0.5 && p.survey_grid.x>0.0 && sun.y>=0.08;
+        let terrain_cast_active=p.world_quality.z>0.5 && p.survey_grid.x>0.0 && p.distant.w>0.5 && sun.y>=0.08
+            && mesh_in_sun_cascade(mesh_pos,world_normal,sun);
         if facing>0.05 && !terrain_cast_active {
             var sun_vis=gi.sun_vis;
             if sun_vis<0.0 || p.world_quality.x<0.5 {
@@ -3621,43 +3765,13 @@ fn mesh_edge_sun(origin:vec3<f32>, sun:vec3<f32>)->f32 {
     }
     let vertical_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
     var horizon_dist=maxdist;
-    if p.world_quality.z>1.5 && !is_ortho && d<=0.0 && rd.y>=0.0 && p.key_rgb.r>p.key_rgb.b {
-        bg=vec4(range_sky(rd,sun,bg.rgb),bg.a);
-    }
-    // Optical water (`liquid_light`) already resolved in `GasSystems::Water` before
-    // `main_transparent_pass_3d`, so air-space shields and particles sit cleanly above it.
+    // Optical water (`liquid_light`) and sky/horizon backdrops (`range_sky`, `pilot_ground`)
+    // already resolved before `main_transparent_pass_3d`, so air-space `Transparent3d`
+    // meshes, shields and particles sit cleanly above water, sky and the horizon plain.
     if mesh && (is_ortho || p.sky.w>0.0 || p.world_quality.z<=1.5) {
         bg=vec4(physical_aerial_haze(bg.rgb,world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho),bg.a);
     } else if !wet_pixel && pilot_ground && (d<=0.0 || beyond_map) {
-        // Colour only. Preserve reverse-Z depth and the sky at the tangent.
-        let distance=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);
-        horizon_dist=distance;
-        let plain=ro+rd*distance;
-        let fp=2.0*distance/max(vertical_scale*f32(full_dims.y),1e-4);
-        let up=vec3(0.0,1.0,0.0);
-        let raw_hm=u32(round(clamp(p.gi_knobs.w,0.0,15.0)));
-        let horizon_m=select(8u,raw_hm,natural_ground(raw_hm));
-        let albedo=surface_colour(horizon_m,plain,up,fp/max(0.18,-rd.y));
-        let sh_up=select(p.sky.rgb,eval_sky_sh(up),p.sky_sh[6].w>0.5);
-        let ambient=select(vec3(0.26,0.34,0.44),surface_irradiance(scene_sky,up,sh_up),p.world_quality.z>0.5);
-        let vis_h=cloud_light(plain);
-        let solar_h=surface_sun(scene_sky,plain,sun);
-        let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0,0.0,1.0);
-        let lit=albedo*(ambient+solar_h*max(0.0,sun.y)*vis_h)
-            +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,solar_h);
-        // In modern moods (p.sky.w == 0.0), Bevy render_sky renders a dark planet ground disc
-        // below rd.y == 0.0, so never blend into sub-horizon bg.rgb. Fade into true atmospheric
-        // horizon radiance (eval_sky_sh along the horizontal ray + warm solar Mie glow).
-        let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
-        let horizon_col=horizon_sky_radiance(rd,sun,p.sun.w);
-        let far_trans=exp(-max(distance-1400.0,0.0)*0.00028);
-        let haze=select(
-            physical_aerial_haze(lit,plain,ro,sun,p.sun.w,p.sky,vertical_scale,false),
-            mix(horizon_col,lit,far_trans),
-            modern_sky,
-        );
-        let tangent_col=select(bg.rgb,horizon_col,modern_sky);
-        bg=vec4(mix(tangent_col,haze,smoothstep(0.0,0.018,-rd.y)),bg.a);
+        horizon_dist=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);
     }
     // Restrict ray-based effects and smoke to the retained half-space, just
     // as the terrain prepass does. The underlying simulation is untouched.
@@ -4133,4 +4247,79 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     // radiance. Match its tangent to the panorama even at high altitudes.
     let tangent=horizon_sky_radiance(rd,sun,p.sun.w);
     return mix(tangent,mix(air,max(atmosphere,air),disc),smoothstep(0.0,0.094,rd.y));
+}
+
+// Pre-transparent sky/horizon background pass (`GasSystems::SkyBackground`).
+// Runs after `render_sky` and before `main_transmissive_pass_3d` / `main_transparent_pass_3d`
+// so `range_sky` and `pilot_ground` never overwrite `Transparent3d` objects in `Composite`.
+@fragment fn sky_background_fragment(input:In)->@location(0) vec4<f32> {
+    if u32(p.look.y)!=0u {discard;}
+    let proj_w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
+    let is_ortho=dot(proj_w,proj_w)<0.25;
+    if is_ortho {discard;}
+    let px=vec2<i32>(input.position.xy);
+    let bed_depth=textureLoad(depth,px,0);
+    let water_d=water_front(px);
+    let wet_pixel=water_d>bed_depth;
+    let d=max(water_d,bed_depth);
+    let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
+    let near=p.world_from_clip*vec4(ndc,1.0,1.0);
+    let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
+    let ro=near.xyz/near.w;
+    let rd=safe_direction(far.xyz/far.w-ro);
+    let d_pos=select(0.00001,d,d>0.0);
+    let opaque=p.world_from_clip*vec4(ndc,d_pos,1.0);
+    let world_pos=opaque.xyz/opaque.w;
+    let world_normal=textureLoad(normals,px,0).xyz*2.0-vec3(1.0);
+    let section_face=dot(p.section.xyz,p.section.xyz)>0.5 &&
+        abs(dot(world_pos,p.section.xyz)+p.section.w)<0.04 && dot(world_normal,-p.section.xyz)>0.98;
+    if section_face {discard;}
+    let use_range_sky=p.world_quality.z>1.5 && d<=0.0 && rd.y>=0.0 && p.key_rgb.r>p.key_rgb.b;
+    let ground_y=p.terrain_wrap.w-1.0;
+    let pilot_ground=!wet_pixel && rd.y<0.0 && p.terrain_wrap.w>0.0 && ro.y>ground_y &&
+        dot(p.section.xyz,p.section.xyz)<=0.5;
+    var use_pilot_ground=false;
+    if pilot_ground {
+        let m=surface_material(px);
+        let map_size=select(p.terrain.xz,p.distant_bounds.xz,p.distant.w>=0.5);
+        let map_low=select(p.terrain_origin.xz,vec2(0.0),p.distant.w>=0.5);
+        let outside=any(world_pos.xz<map_low) || any(world_pos.xz>=map_low+map_size);
+        let beyond_map=m==0u && outside && world_pos.y<ground_y;
+        use_pilot_ground=d<=0.0 || beyond_map;
+    }
+    if !use_range_sky && !use_pilot_ground {discard;}
+    let full_dims=vec2<i32>(textureDimensions(depth));
+    let sun=safe_direction(p.sun.xyz);
+    var bg=textureLoad(scene,px,0);
+    if use_range_sky {
+        bg=vec4(range_sky(rd,sun,bg.rgb),bg.a);
+    }
+    if use_pilot_ground {
+        let vertical_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
+        let distance=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);
+        let plain=ro+rd*distance;
+        let fp=2.0*distance/max(vertical_scale*f32(full_dims.y),1e-4);
+        let up=vec3(0.0,1.0,0.0);
+        let raw_hm=u32(round(clamp(p.gi_knobs.w,0.0,15.0)));
+        let horizon_m=select(8u,raw_hm,natural_ground(raw_hm));
+        let albedo=surface_colour(horizon_m,plain,up,fp/max(0.18,-rd.y));
+        let sh_up=select(p.sky.rgb,eval_sky_sh(up),p.sky_sh[6].w>0.5);
+        let ambient=select(vec3(0.26,0.34,0.44),surface_irradiance(scene_sky,up,sh_up),p.world_quality.z>0.5);
+        let vis_h=cloud_light(plain);
+        let solar_h=surface_sun(scene_sky,plain,sun);
+        let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0,0.0,1.0);
+        let lit=albedo*(ambient+solar_h*max(0.0,sun.y)*vis_h)
+            +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,solar_h);
+        let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
+        let horizon_col=horizon_sky_radiance(rd,sun,p.sun.w);
+        let far_trans=exp(-max(distance-1400.0,0.0)*0.00028);
+        let haze=select(
+            physical_aerial_haze(lit,plain,ro,sun,p.sun.w,p.sky,vertical_scale,false),
+            mix(horizon_col,lit,far_trans),
+            modern_sky,
+        );
+        let tangent_col=select(bg.rgb,horizon_col,modern_sky);
+        bg=vec4(mix(tangent_col,haze,smoothstep(0.0,0.018,-rd.y)),bg.a);
+    }
+    return bg;
 }

@@ -291,7 +291,7 @@ fn plume_noise2(uv:vec2<f32>)->f32 {
 }
 
 // Analytic moving cloud shadow fallback matching `cloud_light(pos)` in `gas_draw.wgsl`
-// for half-res compute passes (`gas_plume_half.wgsl`) that do not bind `WorldSky`.
+// when `projected_light()` is inactive (no Bevy sun cookie decal attached).
 fn plume_cloud_light(pos:vec3<f32>)->f32 {
     if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
     if p.world_quality.z>1.5 {
