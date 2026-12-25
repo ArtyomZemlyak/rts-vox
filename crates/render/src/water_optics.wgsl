@@ -119,91 +119,147 @@ fn water_relief(pw:vec3<f32>,refl:vec3<f32>,dims:vec2<f32>,irrad:vec3<f32>)->Wat
     return WaterSsrHit(reflected,solid);
 }
 
-fn trace_water_ssr(pw:vec3<f32>,refl:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,dims:vec2<f32>)->WaterSsrHit {
+fn trace_water_ssr(
+    pw:vec3<f32>,
+    refl:vec3<f32>,
+    rd:vec3<f32>,
+    size:vec2<i32>,
+    dims:vec2<f32>,
+    roughness:f32,
+)->WaterSsrHit {
     let cam_align=dot(refl,-rd);
     if cam_align>0.94 {
         return WaterSsrHit(vec3(0.0),0.0);
     }
     let max_px=max(size-vec2(1),vec2(0));
-    // 14-step exponential reverse-Z march spanning 3.5..420 voxels (0.35..42 m).
-    let growth=1.44505;
-    var t=3.5;
-    var prev_t=0.5;
-    var hit=false;
-    var hit_t=0.0;
-    var hit_prev_t=0.0;
-    var hit_thick=6.0;
-    var best_px=vec2(0,0);
-    var best_uv=vec2(0.5,0.5);
-    for(var i=0u;i<14u;i++) {
-        let sample_pos=pw+refl*t;
-        let clip=p.clip_from_world*vec4(sample_pos,1.0);
-        if clip.w<=0.001 {break;}
-        let ray_ndc=clip.xyz/clip.w;
-        let ray_uv=ray_ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
-        if any(ray_uv<vec2(0.0)) || any(ray_uv>vec2(1.0)) || ray_ndc.z<=0.0 || ray_ndc.z>=1.0 {break;}
-        let sample_px=clamp(vec2<i32>(ray_uv*dims),vec2(0),max_px);
-        let scene_z=textureLoad(depth,sample_px,0);
-        if scene_z>0.0 && ray_ndc.z<=scene_z && scene_z>=water_front(sample_px) {
-            let hw=p.world_from_clip*vec4(ray_ndc.xy,scene_z,1.0);
-            let hpos=hw.xyz/max(abs(hw.w),1e-6);
-            let step_len=max(t-prev_t,2.5);
-            let thick=clamp(step_len*2.15,5.5,110.0);
-            if length(sample_pos-hpos)<=thick && hpos.y>=pw.y-1.2 {
-                hit=true;
-                hit_t=t;
-                hit_prev_t=prev_t;
-                hit_thick=thick;
-                best_px=sample_px;
-                best_uv=ray_uv;
-                break;
-            }
+    // 28-step reverse-Z Hi-Z DDA spanning 0.15..150 m (1.5..1500 decimetres),
+    // identical for orthographic and perspective cameras via projective screen UVZ.
+    let start_dist=1.5;
+    let max_dist=1500.0;
+    let p0=pw+refl*start_dist;
+    var end_dist=max_dist;
+    let clip0=p.clip_from_world*vec4(p0,1.0);
+    if clip0.w<=0.001 {
+        return WaterSsrHit(vec3(0.0),0.0);
+    }
+    var clip1=p.clip_from_world*vec4(pw+refl*end_dist,1.0);
+    let min_w=max(0.05,clip0.w*0.05);
+    if clip1.w<min_w {
+        let denom_w=clip0.w-clip1.w;
+        if denom_w<=1e-6 {
+            return WaterSsrHit(vec3(0.0),0.0);
         }
-        prev_t=t;
-        t*=growth;
+        let s_near=clamp((clip0.w-min_w)/denom_w,0.0,1.0);
+        end_dist=mix(start_dist,max_dist,s_near);
+        clip1=mix(clip0,clip1,s_near);
+    }
+    let ndc0=clip0.xyz/clip0.w;
+    let ndc1=clip1.xyz/clip1.w;
+    let uv0=ndc0.xy*vec2(0.5,-0.5)+vec2(0.5);
+    let uv1=ndc1.xy*vec2(0.5,-0.5)+vec2(0.5);
+    if any(uv0<vec2(0.0)) || any(uv0>vec2(1.0)) || ndc0.z<=0.0 || ndc0.z>=1.0 {
+        return WaterSsrHit(vec3(0.0),0.0);
+    }
+    let duv=uv1-uv0;
+    let dz=ndc1.z-ndc0.z;
+    var s_end=1.0;
+    if duv.x>1e-7 {s_end=min(s_end,(1.0-uv0.x)/duv.x);}
+    else if duv.x<-1e-7 {s_end=min(s_end,-uv0.x/duv.x);}
+    if duv.y>1e-7 {s_end=min(s_end,(1.0-uv0.y)/duv.y);}
+    else if duv.y<-1e-7 {s_end=min(s_end,-uv0.y/duv.y);}
+    if dz>1e-7 {s_end=min(s_end,(0.99999-ndc0.z)/dz);}
+    else if dz<-1e-7 {s_end=min(s_end,(0.00001-ndc0.z)/dz);}
+    let px_span=max(abs(duv.x)*dims.x,abs(duv.y)*dims.y);
+    if s_end<=1e-5 || px_span<1.0 {
+        return WaterSsrHit(vec3(0.0),0.0);
+    }
+    let inv_w0=1.0/clip0.w;
+    let inv_w1=1.0/clip1.w;
+    let s_per_px=1.0/max(px_span,1.0);
+    let s_eps=max(1e-5,0.25*s_per_px);
+    var s=min(1.35*s_per_px,s_end*0.5);
+    let hiz_ok=textureDimensions(hiz_depth,0).x>1u;
+    let max_hiz_mip=select(-1,clamp(i32(round(water_ssr.ssr_params.y)),0,5),hiz_ok);
+    var mip=select(-1,0,max_hiz_mip>=0);
+
+    var hit=false;
+    var hit_dist=max_dist;
+    var hit_world=p0;
+    var best_px=vec2(0,0);
+    var best_uv=uv0;
+
+    for(var step=0u;step<28u;step++) {
+        if s>=s_end {break;}
+        let cur_uv=uv0+duv*s;
+        let cur_z=ndc0.z+dz*s;
+        var grid_i=size;
+        var grid_f=dims;
+        if mip>=0 {
+            grid_i=vec2<i32>(textureDimensions(hiz_depth,mip));
+            grid_f=max(vec2<f32>(grid_i),vec2(1.0));
+        }
+        let cell=clamp(vec2<i32>(floor(cur_uv*grid_f)),vec2(0),grid_i-vec2(1));
+        let edge_x=(f32(cell.x)+select(0.0,1.0,duv.x>=0.0))/grid_f.x;
+        let edge_y=(f32(cell.y)+select(0.0,1.0,duv.y>=0.0))/grid_f.y;
+        let sx=select(1e9,(edge_x-uv0.x)/duv.x,abs(duv.x)>1e-7);
+        let sy=select(1e9,(edge_y-uv0.y)/duv.y,abs(duv.y)>1e-7);
+        let seg_end=min(max(min(sx,sy),s),s_end);
+        let s_advance=seg_end+s_eps;
+        let next_z=ndc0.z+dz*seg_end;
+        let ray_z_far=min(cur_z,next_z);
+        let ray_z_near=max(cur_z,next_z);
+
+        if mip>=0 {
+            let hiz_z=textureLoad(hiz_depth,cell,mip).r;
+            if hiz_z<=0.0 || ray_z_far>hiz_z {
+                s=s_advance;
+                mip=min(mip+1,max_hiz_mip);
+            } else {
+                mip-=1;
+            }
+        } else {
+            let scene_z=textureLoad(depth,cell,0);
+            if scene_z>0.0 && ray_z_far<=scene_z && scene_z>=water_front(cell) {
+                let cross_s=select(0.5*(s+seg_end),clamp((scene_z-ndc0.z)/dz,s,seg_end),abs(dz)>1e-7);
+                let hit_uv=clamp(uv0+duv*cross_s,vec2(0.0),vec2(1.0));
+                let inv_w=mix(inv_w0,inv_w1,cross_s);
+                let u_world=clamp((cross_s*inv_w1)/max(inv_w,1e-7),0.0,1.0);
+                let ray_dist=mix(start_dist,end_dist,u_world);
+                let ray_pos=pw+refl*ray_dist;
+                let hit_ndc=vec2(hit_uv.x*2.0-1.0,1.0-hit_uv.y*2.0);
+                let hw=p.world_from_clip*vec4(hit_ndc,scene_z,1.0);
+                let hpos=hw.xyz/max(abs(hw.w),1e-6);
+                let thick=clamp(5.5+ray_dist*0.11,5.5,165.0);
+                if length(ray_pos-hpos)<=thick && hpos.y>=pw.y-1.5 {
+                    hit=true;
+                    hit_dist=ray_dist;
+                    hit_world=hpos;
+                    best_px=cell;
+                    best_uv=hit_uv;
+                    break;
+                }
+                if scene_z>ray_z_near {
+                    // Foreground occluder strictly closer than the ray segment: skip past cleanly.
+                    s=max(s_advance,s+3.5*s_per_px);
+                    mip=select(-1,0,max_hiz_mip>=0);
+                    continue;
+                }
+            }
+            s=s_advance;
+            mip=select(-1,0,max_hiz_mip>=0);
+        }
     }
     if !hit {
         return WaterSsrHit(vec3(0.0),0.0);
     }
-    // 2 binary-refinement steps tighten the intersection to sub-step accuracy.
-    var lo_t=hit_prev_t;
-    var hi_t=hit_t;
-    for(var b=0u;b<2u;b++) {
-        let mid_t=0.5*(lo_t+hi_t);
-        let mid_pos=pw+refl*mid_t;
-        let mid_clip=p.clip_from_world*vec4(mid_pos,1.0);
-        if mid_clip.w<=0.001 {
-            lo_t=mid_t;
-            continue;
-        }
-        let mid_ndc=mid_clip.xyz/mid_clip.w;
-        let mid_uv=mid_ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
-        if any(mid_uv<vec2(0.0)) || any(mid_uv>vec2(1.0)) || mid_ndc.z<=0.0 || mid_ndc.z>=1.0 {
-            lo_t=mid_t;
-            continue;
-        }
-        let mid_px=clamp(vec2<i32>(mid_uv*dims),vec2(0),max_px);
-        let mid_sz=textureLoad(depth,mid_px,0);
-        if mid_sz>0.0 && mid_ndc.z<=mid_sz && mid_sz>=water_front(mid_px) {
-            let mid_hw=p.world_from_clip*vec4(mid_ndc.xy,mid_sz,1.0);
-            let mid_hp=mid_hw.xyz/max(abs(mid_hw.w),1e-6);
-            if length(mid_pos-mid_hp)<=hit_thick && mid_hp.y>=pw.y-1.2 {
-                hi_t=mid_t;
-                best_px=mid_px;
-                best_uv=mid_uv;
-            } else {
-                lo_t=mid_t;
-            }
-        } else {
-            lo_t=mid_t;
-        }
-    }
-    // Depth-aware 2x2 bilinear textureLoad prevents silhouette bleed and stairstepping.
+
+    // Current-frame depth-aware 2x2 bilinear sample from `scene` (`ViewTarget::main_texture_other_view`),
+    // serving as the disocclusion fallback whenever `prev_hdr_color` is invalid or off-screen.
     let fpos=clamp(best_uv,vec2(0.0),vec2(1.0))*dims-vec2(0.5);
-    let p0=clamp(vec2<i32>(floor(fpos)),vec2(0),max_px);
-    let p1=min(p0+vec2(1,1),max_px);
-    let frac=clamp(fpos-vec2<f32>(p0),vec2(0.0),vec2(1.0));
-    let tap_pts=array<vec2<i32>,4>(p0,vec2(p1.x,p0.y),vec2(p0.x,p1.y),p1);
+    let p0_i=clamp(vec2<i32>(floor(fpos)),vec2(0),max_px);
+    let p1_i=min(p0_i+vec2(1,1),max_px);
+    let frac=clamp(fpos-vec2<f32>(p0_i),vec2(0.0),vec2(1.0));
+    let tap_pts=array<vec2<i32>,4>(p0_i,vec2(p1_i.x,p0_i.y),vec2(p0_i.x,p1_i.y),p1_i);
     let tap_w=array<f32,4>(
         (1.0-frac.x)*(1.0-frac.y),
         frac.x*(1.0-frac.y),
@@ -224,10 +280,38 @@ fn trace_water_ssr(pw:vec3<f32>,refl:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,dims:
         }
     }
     let fallback_c=clamp(textureLoad(scene,best_px,0).rgb,vec3(0.0),vec3(8.0));
-    let refl_rgb=select(fallback_c,col_acc/max(w_acc,1e-4),w_acc>1e-4);
+    let curr_rgb=select(fallback_c,col_acc/max(w_acc,1e-4),w_acc>1e-4);
+
+    // Reproject hit into previous-frame post-composite HDR (`prev_hdr_color` mips 0..3)
+    // so explosions, smoke plumes, tracers, hills, and trees reflect up to 150 m with
+    // roughness-matched cone pre-filtering, falling back to `curr_rgb` on disocclusion.
+    var refl_rgb=curr_rgb;
+    if water_ssr.ssr_params.x>0.5 {
+        let prev_clip=water_ssr.prev_clip_from_world*vec4(hit_world,1.0);
+        if prev_clip.w>0.001 {
+            let prev_ndc=prev_clip.xyz/prev_clip.w;
+            let prev_uv=prev_ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
+            if all(prev_uv>=vec2(0.004)) && all(prev_uv<=vec2(0.996))
+                && prev_ndc.z>0.0 && prev_ndc.z<1.0 {
+                let prev_border=min(min(prev_uv.x,1.0-prev_uv.x),min(prev_uv.y,1.0-prev_uv.y));
+                let prev_in_screen=smoothstep(0.0,0.04,prev_border);
+                let motion_uv=length(prev_uv-best_uv);
+                let pan_trust=1.0-smoothstep(0.12,0.28,motion_uv);
+                let max_hdr_mip=clamp(water_ssr.ssr_params.z,0.0,3.0);
+                let cone_mip=clamp(roughness*4.5+smoothstep(180.0,1400.0,hit_dist)*1.15,0.0,max_hdr_mip);
+                let prev_rgb=clamp(textureSampleLevel(prev_hdr_color,sky_filter,prev_uv,cone_mip).rgb,vec3(0.0),vec3(12.0));
+                let prev_luma=dot(prev_rgb,vec3(0.2126,0.7152,0.0722));
+                let curr_luma=dot(curr_rgb,vec3(0.2126,0.7152,0.0722));
+                let valid_history=select(1.0,0.0,prev_luma<1e-4 && curr_luma>0.05);
+                let prev_w=clamp(prev_in_screen*pan_trust*valid_history,0.0,1.0);
+                refl_rgb=mix(curr_rgb,prev_rgb,prev_w);
+            }
+        }
+    }
+
     let border=min(min(best_uv.x,1.0-best_uv.x),min(best_uv.y*0.85,1.0-best_uv.y));
     let edge_fade=smoothstep(0.0,0.085,border);
-    let dist_fade=1.0-smoothstep(260.0,420.0,hi_t);
+    let dist_fade=1.0-smoothstep(1050.0,1500.0,hit_dist);
     let cam_fade=1.0-smoothstep(0.55,0.92,cam_align);
     return WaterSsrHit(refl_rgb,clamp(edge_fade*dist_fade*cam_fade,0.0,1.0));
 }
@@ -329,8 +413,8 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         swell+=delta/max(r,0.001)*env*(x*cos(phase)/9.0+1.208305*sin(phase));
         crest+=env*smoothstep(0.25,1.0,cos(phase));
     }
-    let wn1=textureSampleGrad(water_normal_tex,vfx_sampler,pw.xz*0.075+vec2(time*0.032,time*0.017),wx_dx*0.075,wx_dy*0.075).xy*2.0-vec2(1.0);
-    let wn2=textureSampleGrad(water_normal_tex,vfx_sampler,pw.xz*0.135-vec2(time*0.021,time*0.039),wx_dx*0.135,wx_dy*0.135).xy*2.0-vec2(1.0);
+    let wn1=textureSampleGrad(water_norm_foam_tex,vfx_sampler,pw.xz*0.075+vec2(time*0.032,time*0.017),wx_dx*0.075,wx_dy*0.075).xy*2.0-vec2(1.0);
+    let wn2=textureSampleGrad(water_norm_foam_tex,vfx_sampler,pw.xz*0.135-vec2(time*0.021,time*0.039),wx_dx*0.135,wx_dy*0.135).xy*2.0-vec2(1.0);
     let ripple_fade_a=octave_fade(0.19,water_fp);
     let ripple_fade_b=octave_fade(0.48,water_fp);
     let cap_wave=(wn1*0.62+wn2*0.48)*0.105;
@@ -443,11 +527,12 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let water_scatter=mix(scatter_albedo,lagoon,medium.a)*volume_irradiance;
     let body=mix(water_scatter,floor_wet,absorption);
 
-    // Bounded reverse-Z SSR blended cleanly into sky + horizon + cloud-glow fallback.
+    // 28-step 150 m reverse-Z Hi-Z SSR blended cleanly into sky + horizon + cloud-glow fallback.
     let sky_refl=water_sky_reflection(refl,pw,sun);
+    let water_rough=sqrt(clamp(0.062*0.062+clamp(water_fp*0.024,0.0,0.28)+dot(wave,wave)*0.32,0.004,0.45));
     var env_refl=sky_refl;
     if above {
-        let ssr=trace_water_ssr(pw,refl,rd,size,dims);
+        let ssr=trace_water_ssr(pw,refl,rd,size,dims,water_rough);
         if ssr.weight<.99 && p.world_quality.x>.5 {
             // A shadow over the water need not extend to the opposite ridge.
             let irrad=volume_irradiance+solar*(max(0.,sun.y)*(incident-cloud_vis)*.20);
@@ -508,8 +593,8 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let lap=0.60*lap_a+0.40*lap_b;
     let shore_reach=0.72+0.58*lap+(a.x-0.5)*0.45;
     let shallow_band=select(0.0,smoothstep(0.05,0.34,col_depth)*(1.0-smoothstep(0.28,shore_reach,col_depth)),horiz_top);
-    let foam_base=textureSampleGrad(water_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),wx_dx*0.09,wx_dy*0.09).r;
-    let foam_fine=textureSampleGrad(water_foam_tex,vfx_sampler,pw.xz*0.21-vec2(time*0.016,time*0.011)+a.yz*0.18,wx_dx*0.21,wx_dy*0.21).r;
+    let foam_base=textureSampleGrad(water_norm_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),wx_dx*0.09,wx_dy*0.09).b;
+    let foam_fine=textureSampleGrad(water_norm_foam_tex,vfx_sampler,pw.xz*0.21-vec2(time*0.016,time*0.011)+a.yz*0.18,wx_dx*0.21,wx_dy*0.21).b;
     let foam_tex=select(foam_base,clamp(foam_base*0.62+foam_fine*0.54,0.0,1.0),vfx_smooth);
     // Strong organic breakup ensures calm pond shorelines stay subtle & patchy.
     let breakup=smoothstep(0.46,0.82,foam_tex*0.72+a.x*0.32+b.x*0.22);

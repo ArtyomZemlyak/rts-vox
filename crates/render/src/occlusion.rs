@@ -41,6 +41,7 @@ use bevy::render::render_resource::{
     TextureViewId, Variants,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::texture::FallbackImage;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
@@ -184,7 +185,7 @@ impl Plugin for OcclusionPlugin {
     }
 }
 
-type OcclusionBindKey = ([TextureViewId; 3], BufferId);
+type OcclusionBindKey = ([TextureViewId; 4], BufferId);
 
 #[derive(Resource)]
 struct OcclusionPipeline {
@@ -239,6 +240,7 @@ fn init_pipeline(
                 texture_depth_2d(),
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 uniform_buffer::<OcclusionUniform>(true),
+                texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -330,16 +332,18 @@ fn draw_occlusion(
         &ViewPrepassTextures,
         &OcclusionOffset,
         &OcclusionPipelineId,
+        Option<&crate::gas::hiz::ViewPrelightAo>,
     )>,
     pipeline: Option<ResMut<OcclusionPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     uniforms: Res<OcclusionUniforms>,
+    fallback: Res<FallbackImage>,
     mut ctx: RenderContext,
 ) {
     let Some(mut pipeline) = pipeline else {
         return;
     };
-    let (target, prepass, offset, id) = view.into_inner();
+    let (target, prepass, offset, id, prelight_ao) = view.into_inner();
     let Some(render_pipeline) = pipeline_cache.get_render_pipeline(id.0) else {
         return;
     };
@@ -351,10 +355,11 @@ fn draw_occlusion(
     };
     let depth = depth.clone();
     let normal = normal.clone();
+    let prelight_view = prelight_ao.map_or(&fallback.d2.texture_view, |v| &v.prelight_ao_view);
 
     let post = target.post_process_write();
     let key: OcclusionBindKey = (
-        [post.source.id(), depth.id(), normal.id()],
+        [post.source.id(), depth.id(), normal.id(), prelight_view.id()],
         uniform_buf.id(),
     );
     let slot_idx = if let Some(found) = pipeline
@@ -375,6 +380,7 @@ fn draw_occlusion(
                 &depth,
                 &normal,
                 binding,
+                prelight_view,
             )),
         );
         pipeline.cached_groups[idx] = Some((key, bg));
@@ -452,10 +458,8 @@ mod tests {
             (|mut o: ResMut<Order>| o.0.push(2)).in_set(Contact),
             (|mut o: ResMut<Order>| o.0.push(1))
                 .in_set(Core3dSystems::MainPass)
-                .before(Contact)
-                .in_set(bevy::ecs::schedule::IntoSystemSet::into_system_set(
-                    main_opaque_pass_3d,
-                )),
+                .before(main_opaque_pass_3d)
+                .before(Contact),
         ));
         order_contact_before_sky_passes(&mut schedule);
         schedule.run(&mut world);

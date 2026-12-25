@@ -164,6 +164,18 @@ impl Mood {
         })
     }
 
+    /// Tangent of the effective solar/sky-lobe angular half-width used by orthographic
+    /// blocker-search PCSS (`mesh_shadows.wgsl` and Bevy cascade sampling): crisp contact
+    /// hardening in `Golden`, wider warm penumbra at low `Dusk`, and broad soft overcast penumbra.
+    pub fn sun_angular_tan(self) -> f32 {
+        match self {
+            Self::Legacy => 0.012,
+            Self::Golden => 0.016,
+            Self::Dusk => 0.026,
+            Self::Overcast => 0.058,
+        }
+    }
+
     pub fn apply(self, s: Scene, gas: &mut crate::gas::GasParams) -> Scene {
         self.for_site(s, gas, false)
     }
@@ -251,54 +263,33 @@ impl Mood {
         s.vignette.intensity = s.vignette.intensity.min(0.20);
         s.vignette.radius = s.vignette.radius.max(0.88);
         s.vignette.smoothness = s.vignette.smoothness.max(0.58);
-        // Photorealistic filmic AgX curve without crushing outdoor shadows or frying foliage.
+        // Unified zero-black continuous gamma AgX grade across ALL 9 battle maps.
+        // Bevy grades exposed linear light before AgX; a sectional contrast pivot at
+        // linear 0.5 (`contrast > 1.0`) clips weak skylight (`< 0.015`) straight to black.
+        // A uniform continuous gamma with `contrast = 1.0`, `gain = 1.0`, `lift = 0.0`
+        // preserves true zero at black and smooth shadow detail on every map.
+        let response = Section {
+            gamma: match self {
+                Self::Dusk => 1.132,
+                Self::Overcast => 1.040,
+                Self::Golden => 1.043,
+                Self::Legacy => 1.0,
+            },
+            ..Section::NEUTRAL
+        };
         s.grade = Grade {
-            post_saturation: if self == Self::Overcast { 1.00 } else { 1.03 },
-            shadows: Section {
-                contrast: 1.03,
-                saturation: 1.00,
-                gamma: 0.98,
-                lift: 0.0,
-                ..Section::NEUTRAL
+            post_saturation: match self {
+                Self::Dusk => 1.045,
+                Self::Overcast => 1.04,
+                Self::Golden => 1.06,
+                Self::Legacy => 1.0,
             },
-            midtones: Section {
-                contrast: 1.05,
-                saturation: 1.01,
-                gamma: 0.99,
-                ..Section::NEUTRAL
-            },
-            highlights: Section {
-                contrast: 1.02,
-                saturation: 0.98,
-                ..Section::NEUTRAL
-            },
+            shadows: response,
+            midtones: response,
+            highlights: response,
             ..Grade::NEUTRAL
         };
         s.bloom = 0.038;
-        if range && matches!(self, Self::Golden | Self::Dusk) {
-            // Bevy grades exposed linear light before AgX. A contrast pivot at
-            // 0.5 clips weak skylight. Use a single continuous response with
-            // a true zero at black, including the transitions between zones.
-            let response = Section {
-                gamma: if self == Self::Dusk { 1.132 } else { 1.043 },
-                ..Section::NEUTRAL
-            };
-            s.grade.shadows = response;
-            s.grade.midtones = response;
-            s.grade.highlights = response;
-            s.grade.post_saturation = if self == Self::Dusk { 1.045 } else { 1.06 };
-        } else if range {
-            // Keep Overcast on the same continuous zero-black response as Golden/Dusk
-            // so the linear 0.5 contrast pivot never crushes overcast shadow skylight.
-            let response = Section {
-                gamma: 1.04,
-                ..Section::NEUTRAL
-            };
-            s.grade.shadows = response;
-            s.grade.midtones = response;
-            s.grade.highlights = response;
-            s.grade.post_saturation = 1.04;
-        }
         s.dof_f_stops = 0.0;
         // Match Bevy's exposed Lambert response to the same incident lux.
         let key = lux * bevy::camera::Exposure { ev100: ev }.exposure() / std::f32::consts::PI;
@@ -319,26 +310,34 @@ impl Mood {
 
 #[test]
 fn range_retains_low_skylight_without_a_lift_at_black() {
-    for mood in [Mood::Golden, Mood::Dusk] {
-        let mut gas = crate::gas::GasParams::default();
-        let grade = mood.for_site(crate::look::scene(), &mut gas, true).grade;
-        // Sectional grading operates on linear light, before the AgX curve.
-        // A black offset can hide true darkness or erase several f-stops.
-        for s in [grade.shadows, grade.midtones, grade.highlights] {
-            let response = |v: f32| {
-                let linear = (0.5 + (v - 0.5) * s.contrast) * s.gain + s.lift;
-                linear.max(0.0).powf(1.0 / s.gamma)
-            };
-            assert_eq!(response(0.0), 0.0);
-            assert!(response(0.0005) > 0.0);
-            assert!(response(0.003) > response(0.0005));
-            assert!((response(1.0) - 1.0).abs() < 1e-6);
-            assert_eq!(s.gamma, grade.shadows.gamma);
-            assert_eq!(s.gain, grade.shadows.gain);
-            assert_eq!(s.contrast, grade.shadows.contrast);
-            assert_eq!(s.lift, grade.shadows.lift);
+    for range in [false, true] {
+        for mood in [Mood::Golden, Mood::Overcast, Mood::Dusk] {
+            let mut gas = crate::gas::GasParams::default();
+            let grade = mood.for_site(crate::look::scene(), &mut gas, range).grade;
+            // Sectional grading operates on linear light, before the AgX curve.
+            // A black offset or linear-0.5 contrast pivot crushes weak skylight on non-PG maps.
+            for s in [grade.shadows, grade.midtones, grade.highlights] {
+                let response = |v: f32| {
+                    let linear = (0.5 + (v - 0.5) * s.contrast) * s.gain + s.lift;
+                    linear.max(0.0).powf(1.0 / s.gamma)
+                };
+                assert_eq!(response(0.0), 0.0, "{mood:?} range={range}");
+                assert!(response(0.0005) > 0.0, "{mood:?} range={range} crushed 0.0005");
+                assert!(response(0.003) > response(0.0005), "{mood:?} range={range}");
+                assert!((response(1.0) - 1.0).abs() < 1e-6, "{mood:?} range={range}");
+                assert_eq!(s.contrast, 1.0, "{mood:?} range={range} must not use linear-0.5 contrast");
+                assert_eq!(s.gain, 1.0);
+                assert_eq!(s.lift, 0.0);
+                assert_eq!(s.gamma, grade.shadows.gamma);
+                assert_eq!(s.gain, grade.shadows.gain);
+                assert_eq!(s.contrast, grade.shadows.contrast);
+                assert_eq!(s.lift, grade.shadows.lift);
+            }
         }
     }
+    assert!(Mood::Legacy.sun_angular_tan() < Mood::Golden.sun_angular_tan());
+    assert!(Mood::Golden.sun_angular_tan() < Mood::Dusk.sun_angular_tan());
+    assert!(Mood::Dusk.sun_angular_tan() < Mood::Overcast.sun_angular_tan());
 }
 
 #[test]

@@ -7,7 +7,9 @@ use crate::gas::{shadows, GasCamera, GasInput, GasSystems, WorldSky};
 use crate::geom::MeshBuf;
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::deferred::node::late_deferred_prepass;
-use bevy::core_pipeline::prepass::{ViewPrepassTextures, NORMAL_PREPASS_FORMAT};
+use bevy::core_pipeline::prepass::{
+    PreviousViewData, ViewPrepassTextures, MOTION_VECTOR_PREPASS_FORMAT, NORMAL_PREPASS_FORMAT,
+};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::pbr::{
     generate::RenderEnvironmentMap, resources::AtmosphereTextures, ExtractedAtmosphere,
@@ -1050,6 +1052,8 @@ struct FragmentCullUniform {
 #[derive(Clone, Copy, Default, ShaderType)]
 struct FragmentViewUniform {
     clip_from_world: Mat4,
+    unjittered_clip_from_world: Mat4,
+    prev_clip_from_world: Mat4,
     params: Vec4,
     section: Vec4,
 }
@@ -1125,6 +1129,7 @@ struct FragmentGpuPipeline {
     cull_pipeline: CachedComputePipelineId,
     clamp_pipeline: CachedComputePipelineId,
     prepass_pipeline: CachedRenderPipelineId,
+    prepass_motion_pipeline: CachedRenderPipelineId,
     shadow_pipeline: CachedRenderPipelineId,
     shade_variants: Variants<RenderPipeline, FragmentShadeSpecializer>,
 
@@ -1154,10 +1159,12 @@ struct FragmentGpuPipeline {
     cached_cull_group: Option<([BufferId; 6], BindGroup)>,
     cached_geom_group: Option<([BufferId; 6], BindGroup)>,
     sky_filter: Sampler,
-    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 5], [SamplerId; 2], BindGroup)>>,
+    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 6], [SamplerId; 2], BindGroup)>>,
 
     slots_revision: u64,
     active_revision: u64,
+    prev_active_revision: u64,
+    prev_alpha: f32,
     gpu_infos_len: usize,
     gpu_verts_len: usize,
     gpu_palette_len: usize,
@@ -1247,6 +1254,64 @@ fn slice_capacity_for_slots(slots_capacity: usize) -> u32 {
     ((slots_capacity * 3).clamp(196_608, 2_097_152)) as u32
 }
 
+fn fragment_shade_layout() -> BindGroupLayoutDescriptor {
+    let sky_sample = TextureSampleType::Float { filterable: true };
+    BindGroupLayoutDescriptor::new(
+        "fragment shade",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::VERTEX,
+            (
+                (
+                    0,
+                    uniform_buffer::<FragmentShadeParams>(true)
+                        .visibility(ShaderStages::VERTEX_FRAGMENT),
+                ),
+                (1, storage_buffer_read_only::<Vec<ShaderSlot>>(false)),
+                (2, storage_buffer_read_only::<Vec<ShaderMotion>>(false)),
+                (3, storage_buffer_read_only::<Vec<UVec4>>(false)),
+                (4, storage_buffer_read_only::<Vec<ShaderMeshVertex>>(false)),
+                (5, storage_buffer_read_only::<Vec<Vec4>>(false)),
+                (6, storage_buffer_read_only::<Vec<u32>>(false)),
+                (
+                    9,
+                    texture_2d_array(TextureSampleType::Depth).visibility(ShaderStages::FRAGMENT),
+                ),
+                (
+                    10,
+                    sampler(SamplerBindingType::Comparison).visibility(ShaderStages::FRAGMENT),
+                ),
+                (
+                    11,
+                    uniform_buffer::<GpuLights>(true).visibility(ShaderStages::FRAGMENT),
+                ),
+                (
+                    16,
+                    texture_2d(TextureSampleType::Float { filterable: false })
+                        .visibility(ShaderStages::FRAGMENT),
+                ),
+                (
+                    24,
+                    texture_2d_array(sky_sample).visibility(ShaderStages::FRAGMENT),
+                ),
+                (
+                    28,
+                    sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT),
+                ),
+                (35, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
+                (
+                    36,
+                    texture_cube(sky_sample).visibility(ShaderStages::FRAGMENT),
+                ),
+                (
+                    37,
+                    sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT),
+                ),
+                (40, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
+            ),
+        ),
+    )
+}
+
 fn init_fragment_gpu(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -1323,7 +1388,7 @@ fn init_fragment_gpu(
             ),
         ),
     );
-    let prepass_pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let prepass_desc = RenderPipelineDescriptor {
         label: Some("fragment depth and normal prepass".into()),
         layout: vec![geom_layout.clone()],
         vertex: VertexState {
@@ -1354,7 +1419,19 @@ fn init_fragment_gpu(
             bias: default(),
         }),
         ..default()
-    });
+    };
+    let prepass_pipeline = cache.queue_render_pipeline(prepass_desc.clone());
+    let mut prepass_motion_desc = prepass_desc;
+    prepass_motion_desc.label = Some("fragment depth normal and motion prepass".into());
+    if let Some(fs) = prepass_motion_desc.fragment.as_mut() {
+        fs.entry_point = Some("fs_prepass_motion".into());
+        fs.targets.push(Some(ColorTargetState {
+            format: MOTION_VECTOR_PREPASS_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::RED | ColorWrites::GREEN,
+        }));
+    }
+    let prepass_motion_pipeline = cache.queue_render_pipeline(prepass_motion_desc);
     let shadow_pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("fragment directional shadow".into()),
         layout: vec![geom_layout.clone()],
@@ -1383,44 +1460,7 @@ fn init_fragment_gpu(
         ..default()
     });
 
-    let sky_sample = TextureSampleType::Float { filterable: true };
-    let shade_layout = BindGroupLayoutDescriptor::new(
-        "fragment shade",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::VERTEX,
-            (
-                (
-                    0,
-                    uniform_buffer::<FragmentShadeParams>(true)
-                        .visibility(ShaderStages::VERTEX_FRAGMENT),
-                ),
-                (1, storage_buffer_read_only::<Vec<ShaderSlot>>(false)),
-                (2, storage_buffer_read_only::<Vec<ShaderMotion>>(false)),
-                (3, storage_buffer_read_only::<Vec<UVec4>>(false)),
-                (4, storage_buffer_read_only::<Vec<ShaderMeshVertex>>(false)),
-                (5, storage_buffer_read_only::<Vec<Vec4>>(false)),
-                (6, storage_buffer_read_only::<Vec<u32>>(false)),
-                (
-                    9,
-                    texture_2d_array(TextureSampleType::Depth).visibility(ShaderStages::FRAGMENT),
-                ),
-                (
-                    10,
-                    sampler(SamplerBindingType::Comparison).visibility(ShaderStages::FRAGMENT),
-                ),
-                (
-                    11,
-                    uniform_buffer::<GpuLights>(true).visibility(ShaderStages::FRAGMENT),
-                ),
-                (24, texture_2d_array(sky_sample).visibility(ShaderStages::FRAGMENT)),
-                (28, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
-                (35, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
-                (36, texture_cube(sky_sample).visibility(ShaderStages::FRAGMENT)),
-                (37, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
-                (40, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
-            ),
-        ),
-    );
+    let shade_layout = fragment_shade_layout();
     let shade_desc = RenderPipelineDescriptor {
         label: Some("fragment zero-overdraw shade".into()),
         layout: vec![shade_layout.clone()],
@@ -1536,6 +1576,7 @@ fn init_fragment_gpu(
         cull_pipeline,
         clamp_pipeline,
         prepass_pipeline,
+        prepass_motion_pipeline,
         shadow_pipeline,
         shade_variants: Variants::new(FragmentShadeSpecializer, shade_desc),
         slots_buf,
@@ -1566,6 +1607,8 @@ fn init_fragment_gpu(
         cached_shade_group: std::sync::Mutex::new(None),
         slots_revision: 0,
         active_revision: 0,
+        prev_active_revision: 0,
+        prev_alpha: 1.0,
         gpu_infos_len: 0,
         gpu_verts_len: 0,
         gpu_palette_len: 0,
@@ -1631,9 +1674,15 @@ fn prepare_fragments(
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     views: Query<(
-        Entity, &ExtractedView, Option<&ViewLightEntities>,
-        Option<&bevy::render::camera::TemporalJitter>, &ExtractedCamera,
-        Option<&ExtractedAtmosphere>, Option<&AtmosphereTextures>, Option<&RenderEnvironmentMap>,
+        Entity,
+        &ExtractedView,
+        Option<&PreviousViewData>,
+        Option<&ViewLightEntities>,
+        Option<&bevy::render::camera::TemporalJitter>,
+        &ExtractedCamera,
+        Option<&ExtractedAtmosphere>,
+        Option<&AtmosphereTextures>,
+        Option<&RenderEnvironmentMap>,
     ), With<GasCamera>>,
     dir_lights: Query<(Entity, &ExtractedDirectionalLight)>,
     light_entities: Query<&LightEntity>,
@@ -1990,7 +2039,26 @@ fn prepare_fragments(
     // detached shadow even on paused frames without interpolation data.
     let chip_radius = 0.095 * units_per_metre;
 
-    for (view_entity, view, maybe_view_lights, jitter, camera, atmosphere, luts, environment) in &views {
+    let prev_alpha_eff = if pipeline.prev_active_revision == 0 {
+        input.alpha
+    } else if pipeline.prev_active_revision == input.active_revision {
+        pipeline.prev_alpha.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    for (
+        view_entity,
+        view,
+        prev_view,
+        maybe_view_lights,
+        jitter,
+        camera,
+        atmosphere,
+        luts,
+        environment,
+    ) in &views
+    {
         let sampled = crate::gas::temporal::sampled_projection(view, jitter);
         let world_from_clip = view.world_from_view.to_matrix() * sampled.inverse();
         let clip_from_world = if jitter.is_some() {
@@ -1998,6 +2066,15 @@ fn prepare_fragments(
         } else {
             view.clip_from_world.unwrap_or_else(|| world_from_clip.inverse())
         };
+        let view_from_world = view.world_from_view.to_matrix().inverse();
+        let unjittered_clip_from_world = view.clip_from_view * view_from_world;
+        let prev_clip_from_world = prev_view.map_or(unjittered_clip_from_world, |prev| {
+            if prev.view_from_world == view_from_world && prev.clip_from_view == view.clip_from_view {
+                unjittered_clip_from_world
+            } else {
+                prev.clip_from_world
+            }
+        });
         let is_ortho = if view.clip_from_view.w_axis.w.abs() > 0.5 {
             1.0
         } else {
@@ -2108,7 +2185,9 @@ fn prepare_fragments(
 
         let prepass_offset = pipeline.view_uniforms.push(&FragmentViewUniform {
             clip_from_world,
-            params: Vec4::new(input.alpha, 0.0, 0.0, 0.0),
+            unjittered_clip_from_world,
+            prev_clip_from_world,
+            params: Vec4::new(input.alpha, prev_alpha_eff, 0.0, 0.0),
             section: section_vec,
         });
 
@@ -2116,7 +2195,9 @@ fn prepare_fragments(
         for i in 0..4 {
             cascade_offsets[i] = pipeline.view_uniforms.push(&FragmentViewUniform {
                 clip_from_world: cascade_mats[i],
-                params: Vec4::new(input.alpha, 1.0, 0.0, 0.0),
+                unjittered_clip_from_world: cascade_mats[i],
+                prev_clip_from_world: cascade_mats[i],
+                params: Vec4::new(input.alpha, input.alpha, 1.0, 0.0),
                 section: Vec4::ZERO,
             });
         }
@@ -2166,6 +2247,9 @@ fn prepare_fragments(
             base_array_layer,
         });
     }
+
+    pipeline.prev_alpha = input.alpha;
+    pipeline.prev_active_revision = input.active_revision;
 
     pipeline.cull_uniforms.write_buffer(&device, &queue);
     pipeline.view_uniforms.write_buffer(&device, &queue);
@@ -2311,19 +2395,39 @@ fn fragments_cull_and_prepass(
 
     let prepass_span = diagnostics.time_span(ctx.command_encoder(), "fragments-prepass");
     {
+        let motion_view = prepass
+            .motion_vectors
+            .as_ref()
+            .map(|t| &t.texture.default_view);
+        let motion_pipe = motion_view
+            .and_then(|_| cache.get_render_pipeline(pipeline.prepass_motion_pipeline));
+        let active_pipe = motion_pipe.unwrap_or(prepass_pipe);
+        fn make_att(view: &TextureView) -> RenderPassColorAttachment<'_> {
+            RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                },
+            }
+        }
+        let color_attachments_two = [
+            Some(make_att(&normals.texture.default_view)),
+            motion_view.map(make_att),
+        ];
+        let color_attachments_one = [Some(make_att(&normals.texture.default_view))];
+        let color_attachments: &[Option<RenderPassColorAttachment>] = if motion_pipe.is_some() {
+            &color_attachments_two
+        } else {
+            &color_attachments_one
+        };
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
                 label: Some("fragment depth and normals"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &normals.texture.default_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Load,
-                        store: StoreOp::Store,
-                    },
-                })],
+                color_attachments,
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: depth.view(),
                     depth_ops: Some(Operations {
@@ -2336,7 +2440,7 @@ fn fragments_cull_and_prepass(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-        pass.set_pipeline(prepass_pipe);
+        pass.set_pipeline(active_pipe);
         pass.set_bind_group(0, geom_group, &[draw_info.prepass_offset]);
         pass.draw_indirect(&pipeline.indirect_buf, 0);
     }
@@ -2453,6 +2557,7 @@ fn fragments_shade(
             &FragmentViewDraw,
             Option<&AtmosphereTextures>,
             Option<&RenderEnvironmentMap>,
+            Option<&crate::gas::hiz::ViewPrelightAo>,
         ),
         With<GasCamera>,
     >,
@@ -2468,7 +2573,8 @@ fn fragments_shade(
     if pipeline.high_water == 0 {
         return;
     }
-    let (target, depth, shadows, lights_offset, draw_info, luts, environment) = view.into_inner();
+    let (target, depth, shadows, lights_offset, draw_info, luts, environment, prelight_ao) =
+        view.into_inner();
     let (
         Some(shade_pipe),
         Some(shade_buf),
@@ -2503,7 +2609,16 @@ fn fragments_shade(
     let colour = pbr.as_ref().map_or(&fallback.d2_array.texture_view, |v| &v.albedo_h_view);
     let tiling = pbr.as_ref().map_or(&pipeline.sky_filter, |v| &v.sampler);
     let solar = clouds.as_ref().map_or(&fallback.d2.texture_view, |deck| &deck.0);
-    let tex_id = [shadows.directional_light_depth_texture_view.id(), transmission.id(), irradiance.id(), colour.id(), solar.id()];
+    let prelight_ao_view =
+        prelight_ao.map_or(&fallback.d2.texture_view, |ao| &ao.prelight_ao_view);
+    let tex_id = [
+        shadows.directional_light_depth_texture_view.id(),
+        prelight_ao_view.id(),
+        transmission.id(),
+        irradiance.id(),
+        colour.id(),
+        solar.id(),
+    ];
     let samp_id = [samplers.directional_light_comparison_sampler.id(), tiling.id()];
 
     let group = {
@@ -2530,6 +2645,7 @@ fn fragments_shade(
                     (9, &shadows.directional_light_depth_texture_view),
                     (10, &samplers.directional_light_comparison_sampler),
                     (11, lights_binding),
+                    (16, prelight_ao_view),
                     (24, colour),
                     (28, tiling),
                     (35, transmission),
@@ -2587,6 +2703,38 @@ mod tests {
         assert_eq!(ShaderMotion::min_size().get(), 32);
         assert_eq!(ShaderMeshVertex::min_size().get(), 32);
         assert_eq!(ShaderIndirectArgs::min_size().get(), 16);
+        assert_eq!(FragmentViewUniform::min_size().get(), 224);
+    }
+
+    #[test]
+    fn fragment_shade_layout_respects_stage_binding_budgets_and_binds_prelight_ao() {
+        let layout = fragment_shade_layout();
+        let sampled_textures = layout
+            .entries
+            .iter()
+            .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
+            .count();
+        let storage_buffers = layout
+            .entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.ty,
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Storage { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(sampled_textures, 6, "fragment_shade sampled textures");
+        assert!(sampled_textures <= 16);
+        assert_eq!(storage_buffers, 6, "fragment_shade storage buffers");
+        assert!(storage_buffers <= 8);
+        assert!(
+            layout.entries.iter().any(|e| e.binding == 16),
+            "prelight_ao_contact binding 16 must be present in fragment_shade"
+        );
     }
 
     #[test]
@@ -2605,10 +2753,24 @@ mod tests {
             |_, _, _| Ok(()),
         );
 
+        let prepass_src = include_str!("fragment_prepass.wgsl");
+        assert!(!prepass_src.contains('%'), "fragment_prepass.wgsl must not use %");
+        assert!(
+            prepass_src.contains("fn fs_prepass_motion")
+                && prepass_src.contains("prev_clip_from_world")
+                && prepass_src.contains("unjittered_clip_from_world"),
+            "fragment_prepass.wgsl must output debris motion vectors from active_motion"
+        );
         let shade_src = include_str!("fragment_shade.wgsl");
         assert!(!shade_src.contains("pow(n_dot_h, 18.0)"), "legacy Phong removed");
         assert!(shade_src.contains("d_ggx") && shade_src.contains("vis_ggx"));
         assert!(shade_src.contains("molten_blackbody("));
+        assert!(
+            shade_src.contains("prelight_ao_contact")
+                && shade_src.contains("lagarde_spec_occ(")
+                && shade_src.contains("oct_decode_bent("),
+            "fragment_shade.wgsl must consume prelight_ao_contact"
+        );
         assert!(!shade_src.contains('%'), "fragment_shade.wgsl must not use %");
         assert!(
             shade_src.contains("let n_dot_v = clamp(dot(normal, view_dir), 0.001, 1.0);"),

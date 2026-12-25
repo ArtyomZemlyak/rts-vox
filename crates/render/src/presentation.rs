@@ -3,18 +3,144 @@
 use crate::{look, occlusion::Occlusion};
 use bevy::anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa};
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
-use bevy::camera::Exposure;
+use bevy::camera::{CameraMainTextureUsages, Exposure};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, SunDisk};
+use bevy::math::cubic_splines::LinearSpline;
 use bevy::pbr::{
     AtmosphereSettings, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
 };
+use bevy::post_process::auto_exposure::{AutoExposure, AutoExposureCompensationCurve};
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
 use bevy::post_process::effect_stack::Vignette;
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureUsages;
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+
+/// Bounded tactical auto-exposure configuration (`mood_ev100 + [-0.65, +0.75] EV`)
+/// with asymmetric eye adaptation (`speed_brighten > speed_darken`).
+///
+/// Bevy's `AutoExposure` meters already-exposed linear HDR (`log2(luminance)`),
+/// adding `compensation - avg_log2_lum` onto `ColorGrading::global.exposure`.
+/// Centering the metering range around `REF_LOG2_LUMINANCE = log2(0.18)` keeps
+/// calibrated middle-grey scenes at `0.0` EV shift while bounding dynamic shifts
+/// strictly inside `[EV_MIN_OFFSET, EV_MAX_OFFSET] = [-0.65, +0.75]` EV.
+///
+/// Disabled by default so deterministic golden captures and calibrated viewers
+/// stay bit-stable unless explicitly opted in.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct TacticalAutoExposure {
+    pub enabled: bool,
+    pub base_ev100: f32,
+    pub ev_min_offset: f32,
+    pub ev_max_offset: f32,
+    pub speed_brighten: f32,
+    pub speed_darken: f32,
+    pub filter: std::ops::RangeInclusive<f32>,
+}
+
+impl TacticalAutoExposure {
+    pub const EV_MIN_OFFSET: f32 = -0.65;
+    pub const EV_MAX_OFFSET: f32 = 0.75;
+    /// `0.18_f32.log2()`: neutral middle-grey anchor in exposed linear HDR.
+    pub const REF_LOG2_LUMINANCE: f32 = -2.473_931_2;
+    pub const SPEED_BRIGHTEN: f32 = 2.8;
+    pub const SPEED_DARKEN: f32 = 0.9;
+
+    pub fn for_ev100(base_ev100: f32) -> Self {
+        Self {
+            enabled: false,
+            base_ev100,
+            ev_min_offset: Self::EV_MIN_OFFSET,
+            ev_max_offset: Self::EV_MAX_OFFSET,
+            speed_brighten: Self::SPEED_BRIGHTEN,
+            speed_darken: Self::SPEED_DARKEN,
+            filter: 0.15..=0.88,
+        }
+    }
+
+    pub fn set_base_ev100(&mut self, base_ev100: f32) {
+        self.base_ev100 = base_ev100;
+    }
+
+    /// Physical EV100 envelope (`mood_ev100 + [-0.65, +0.75] EV`).
+    pub fn ev100_range(&self) -> std::ops::RangeInclusive<f32> {
+        (self.base_ev100 + self.ev_min_offset)..=(self.base_ev100 + self.ev_max_offset)
+    }
+
+    /// Exposed linear `log2(luminance)` metering histogram range for Bevy `AutoExposure`.
+    pub fn log2_luminance_range(&self) -> std::ops::RangeInclusive<f32> {
+        (Self::REF_LOG2_LUMINANCE + self.ev_min_offset)
+            ..=(Self::REF_LOG2_LUMINANCE + self.ev_max_offset)
+    }
+
+    /// CPU mirror of Bevy's `auto_exposure.wgsl` target exposure shift (in EV) for a
+    /// uniform exposed-linear scene luminance.
+    pub fn exposure_shift_for_luminance(&self, linear_luma: f32) -> f32 {
+        let range = self.log2_luminance_range();
+        let avg_log2 = linear_luma
+            .max(1e-6)
+            .log2()
+            .clamp(*range.start(), *range.end());
+        Self::REF_LOG2_LUMINANCE - avg_log2
+    }
+
+    /// Build the Bevy `AutoExposure` component with a flat `REF_LOG2_LUMINANCE`
+    /// compensation curve so calibrated `0.18` scenes produce `0.0` EV shift.
+    pub fn to_bevy_auto_exposure(
+        &self,
+        curves: &mut Assets<AutoExposureCompensationCurve>,
+    ) -> AutoExposure {
+        let range = self.log2_luminance_range();
+        let lo = *range.start();
+        let hi = *range.end();
+        let compensation_curve = AutoExposureCompensationCurve::from_curve(LinearSpline::new([
+            Vec2::new(lo, Self::REF_LOG2_LUMINANCE),
+            Vec2::new(hi, Self::REF_LOG2_LUMINANCE),
+        ]))
+        .map(|curve| curves.add(curve))
+        .unwrap_or_default();
+        AutoExposure {
+            range,
+            filter: self.filter.clone(),
+            speed_brighten: self.speed_brighten,
+            speed_darken: self.speed_darken,
+            exponential_transition_distance: 0.6,
+            compensation_curve,
+            ..default()
+        }
+    }
+}
+
+/// Synchronize Bevy's `AutoExposure` component from `TacticalAutoExposure` when enabled.
+pub fn sync_tactical_auto_exposure(
+    mut commands: Commands,
+    mut curves: Option<ResMut<Assets<AutoExposureCompensationCurve>>>,
+    mut cameras: Query<
+        (Entity, &TacticalAutoExposure, Option<&mut AutoExposure>),
+        Changed<TacticalAutoExposure>,
+    >,
+) {
+    for (entity, cfg, existing) in &mut cameras {
+        if !cfg.enabled {
+            if existing.is_some() {
+                commands.entity(entity).remove::<AutoExposure>();
+            }
+            continue;
+        }
+        let Some(curves) = curves.as_deref_mut() else {
+            continue;
+        };
+        let next = cfg.to_bevy_auto_exposure(curves);
+        if let Some(mut ae) = existing {
+            *ae = next;
+        } else {
+            commands.entity(entity).insert(next);
+        }
+    }
+}
 
 fn rgb(c: [f32; 3]) -> Color {
     Color::srgb(c[0], c[1], c[2])
@@ -62,6 +188,8 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
     commands.entity(entity).insert((
         tone,
         Exposure { ev100: sc.ev100 },
+        TacticalAutoExposure::for_ev100(sc.ev100),
+        CameraMainTextureUsages::default().with(TextureUsages::COPY_DST),
         grading(g),
         Bloom {
             intensity: sc.bloom,
@@ -256,6 +384,47 @@ mod tests {
             (atmo.ground_albedo - Vec3::new(0.22, 0.20, 0.17)).length() < 1e-5,
             "unexpected ground_albedo: {:?}",
             atmo.ground_albedo
+        );
+    }
+
+    #[test]
+    fn tactical_auto_exposure_bounds_ev_shifts_and_anchors_middle_grey() {
+        let mut cfg = TacticalAutoExposure::for_ev100(13.0);
+        assert!(!cfg.enabled, "gated off by default for golden calibration stability");
+        assert_eq!(cfg.ev100_range(), 12.35..=13.75);
+        assert!(cfg.speed_brighten > cfg.speed_darken);
+
+        // Calibrated 0.18 middle-grey scene -> 0.0 EV shift.
+        assert!(cfg.exposure_shift_for_luminance(0.18).abs() < 1e-4);
+        // Pitch dark scene -> clamped strictly to +0.65 EV brightening (EV100 >= mood - 0.65).
+        assert!((cfg.exposure_shift_for_luminance(0.001) - 0.65).abs() < 1e-4);
+        // Blinding explosion flash -> clamped strictly to -0.75 EV darkening (EV100 <= mood + 0.75).
+        assert!((cfg.exposure_shift_for_luminance(12.0) - (-0.75)).abs() < 1e-4);
+
+        // Enabling sync inserts Bevy AutoExposure; disabling removes it cleanly.
+        let mut app = App::new();
+        app.init_resource::<Assets<AutoExposureCompensationCurve>>();
+        app.add_systems(Update, sync_tactical_auto_exposure);
+        cfg.enabled = true;
+        let cam = app.world_mut().spawn(cfg).id();
+        app.update();
+        let ae = app
+            .world()
+            .get::<AutoExposure>(cam)
+            .expect("AutoExposure inserted when TacticalAutoExposure enabled");
+        assert_eq!(ae.speed_brighten, TacticalAutoExposure::SPEED_BRIGHTEN);
+        assert_eq!(ae.speed_darken, TacticalAutoExposure::SPEED_DARKEN);
+        assert!((*ae.range.start() - (TacticalAutoExposure::REF_LOG2_LUMINANCE - 0.65)).abs() < 1e-5);
+        assert!((*ae.range.end() - (TacticalAutoExposure::REF_LOG2_LUMINANCE + 0.75)).abs() < 1e-5);
+
+        app.world_mut()
+            .get_mut::<TacticalAutoExposure>(cam)
+            .unwrap()
+            .enabled = false;
+        app.update();
+        assert!(
+            app.world().get::<AutoExposure>(cam).is_none(),
+            "AutoExposure removed when TacticalAutoExposure disabled"
         );
     }
 }

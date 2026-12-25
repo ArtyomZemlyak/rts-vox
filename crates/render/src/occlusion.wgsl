@@ -28,6 +28,7 @@ struct Occlusion {
 @group(0) @binding(2) var depth_tex: texture_depth_2d;
 @group(0) @binding(3) var normal_tex: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> cfg: Occlusion;
+@group(0) @binding(5) var prelight_ao_tex: texture_2d<f32>;
 
 // Выход полноэкранной вершинной программы Bevy: тот же набор мест,
 // но объявленный у себя, а не притянутый импортом.
@@ -173,6 +174,22 @@ fn bilateral_weight(center: AoTap, nb: AoTap, depth_tol: f32) -> f32 {
     return w_depth * w_norm;
 }
 
+// Jimenez 2016 multi-bounce ambient occlusion approximation (prevents dark colored
+// materials from crushing to muddy grey in crevices).
+fn gtao_multibounce(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
+    let a = 2.0404 * albedo - vec3<f32>(0.3324);
+    let b = -4.7951 * albedo + vec3<f32>(0.6417);
+    let c = 2.7552 * albedo + vec3<f32>(0.6903);
+    let x = vec3<f32>(visibility);
+    return max(x, ((x * a + b) * x + c) * x);
+}
+
+// Lagarde & Rousiers 2014 specular occlusion (keeps highlights & grazing metallic
+// edges crisp while grounding shadowed contact crevices).
+fn lagarde_spec_occlusion(ndotv: f32, ao: f32, roughness: f32) -> f32 {
+    return clamp(pow(ndotv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+}
+
 @fragment
 fn fragment(in: In) -> @location(0) vec4<f32> {
     // Sample in uniform control flow before any sky early-out.
@@ -181,14 +198,46 @@ fn fragment(in: In) -> @location(0) vec4<f32> {
     let hi = dims - vec2<i32>(1, 1);
     let p = clamp(vec2<i32>(floor(in.position.xy)), vec2<i32>(0, 0), hi);
 
-    // Center tap: 8 stratified samples across the full radius range (sharp even on 1px edges).
+    // Fast path: consume already-computed pre-lighting XeGTAO + bent-normal + 8-step
+    // contact shadow in 1 single fetch instead of 24 uncached depth/normal loads.
+    let ao_dims = vec2<i32>(textureDimensions(prelight_ao_tex));
+    if (ao_dims.x > 1 && ao_dims.y > 1) {
+        let ao_p = clamp(p, vec2<i32>(0, 0), ao_dims - vec2<i32>(1, 1));
+        let prelight = textureLoad(prelight_ao_tex, ao_p, 0);
+        let ao = clamp(prelight.z, 0.0, 1.0);
+        let contact_sun = clamp(prelight.w, 0.0, 1.0);
+        if (ao >= 0.999 && contact_sun >= 0.999) {
+            return colour;
+        }
+        let peak = max(colour.r, max(colour.g, colour.b));
+        let luma = dot(colour.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let hdr_protect = 1.0 - smoothstep(0.95, 2.05, peak);
+        let crevice_t = 1.0 - smoothstep(0.45, 0.65, ao);
+        let shadow_floor = mix(0.32, 0.58, crevice_t);
+        let shadow_protect = mix(shadow_floor, 1.0, smoothstep(0.018, 0.11, luma));
+        let eff_strength = cfg.strength * hdr_protect * shadow_protect;
+
+        let shaped_ao = pow(max(ao, 1e-5), cfg.power);
+        let est_albedo = clamp(colour.rgb / max(luma, 0.25) * 0.35, vec3<f32>(0.04), vec3<f32>(0.85));
+        let diff_occ = gtao_multibounce(shaped_ao, est_albedo);
+        let spec_occ = lagarde_spec_occlusion(0.55, shaped_ao, 0.42);
+        let spec_share = smoothstep(0.35, 1.15, peak);
+        let combined_ao = mix(diff_occ, vec3<f32>(spec_occ), spec_share * 0.65);
+        let k_ao = mix(vec3<f32>(1.0), combined_ao, eff_strength);
+
+        // Apply pre-computed 8-step sun contact shadow strictly on sunlit receivers
+        // without crushing deep ambient shadow regions or bright specular glints.
+        let sun_lit = smoothstep(0.06, 0.22, luma) * hdr_protect;
+        let k_contact = mix(1.0, 0.64 + 0.36 * contact_sun, sun_lit * cfg.strength);
+        return vec4<f32>(colour.rgb * k_ao * k_contact, colour.a);
+    }
+
+    // Fallback for standalone viewers without GasPlugin / prelight_ao_contact.
     let center = occlusion_tap(p, dims, hi, 0, 2);
     if (center.valid < 0.5) {
         return colour;
     }
 
-    // 4 cardinal neighbors with complementary stratified 4-sample subsets -> 24 combined
-    // depth-and-normal-aware bilateral samples on smooth surfaces with zero silhouette bleed.
     let depth_tol = max(0.30, cfg.radius * 0.28);
     let n_l = occlusion_tap(p + vec2<i32>(-1, 0), dims, hi, 1, 4);
     let n_r = occlusion_tap(p + vec2<i32>(1, 0), dims, hi, 3, 4);
@@ -205,8 +254,6 @@ fn fragment(in: In) -> @location(0) vec4<f32> {
     let w_sum = w_center + wl + wr + wu + wd;
     let ao = clamp(1.0 - occ_sum / w_sum, 0.0, 1.0);
 
-    // Attenuate post-lighting AO smoothly on bright emissives/highlights AND already deeply
-    // shadowed dark armor hulls, while keeping full crisp contact crevices under tracks & walls.
     let peak = max(colour.r, max(colour.g, colour.b));
     let luma = dot(colour.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let hdr_protect = 1.0 - smoothstep(0.95, 2.05, peak);

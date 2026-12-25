@@ -1,5 +1,5 @@
-// Depth + normal prepass and directional shadow cascade vertex/fragment passes.
-// Self-contained WGSL: no imports, no preprocessor directives, clamped array indices.
+// Depth + normal + motion-vector prepass and directional shadow cascade passes.
+// Self-contained WGSL: no imports, no preprocessor directives, zero signed remainder, clamped indices.
 
 struct GpuFragmentSlot {
     pos_scale: vec4<f32>,
@@ -19,6 +19,8 @@ struct GpuMeshVertex {
 
 struct FragmentViewUniform {
     clip_from_world: mat4x4<f32>,
+    unjittered_clip_from_world: mat4x4<f32>,
+    prev_clip_from_world: mat4x4<f32>,
     params: vec4<f32>,
     section: vec4<f32>,
 };
@@ -34,6 +36,12 @@ struct PrepassOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) world_pos: vec3<f32>,
+    @location(2) prev_world_pos: vec3<f32>,
+};
+
+struct PrepassMotionOut {
+    @location(0) normal: vec4<f32>,
+    @location(1) motion: vec2<f32>,
 };
 
 fn safe_normalize_v3(v: vec3<f32>) -> vec3<f32> {
@@ -57,13 +65,20 @@ fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
-fn eval_vertex(vertex_index: u32, instance_index: u32, out_pos: ptr<function, vec3<f32>>, out_nrm: ptr<function, vec3<f32>>) -> bool {
+fn eval_vertex(
+    vertex_index: u32,
+    instance_index: u32,
+    out_pos: ptr<function, vec3<f32>>,
+    out_prev_pos: ptr<function, vec3<f32>>,
+    out_nrm: ptr<function, vec3<f32>>,
+) -> bool {
     let vis_len = arrayLength(&visible_meshlets);
     let slots_len = arrayLength(&slots);
     let info_len = arrayLength(&mesh_infos);
     let vert_len = arrayLength(&mesh_vertices);
     if vis_len == 0u || slots_len == 0u || info_len == 0u || vert_len == 0u {
         *out_pos = vec3<f32>(0.0);
+        *out_prev_pos = vec3<f32>(0.0);
         *out_nrm = vec3<f32>(0.0, 1.0, 0.0);
         return false;
     }
@@ -76,18 +91,26 @@ fn eval_vertex(vertex_index: u32, instance_index: u32, out_pos: ptr<function, ve
     let scale = slot.pos_scale.w;
     if scale <= 0.0 {
         *out_pos = vec3<f32>(0.0);
+        *out_prev_pos = vec3<f32>(0.0);
         *out_nrm = vec3<f32>(0.0, 1.0, 0.0);
         return false;
     }
 
-    var pos = slot.pos_scale.xyz;
-    var rot = slot.rot_curr;
+    let base_pos = slot.pos_scale.xyz;
+    let base_rot = slot.rot_curr;
+    var pos = base_pos;
+    var rot = base_rot;
+    var prev_pos = base_pos;
+    var prev_rot = base_rot;
     let active_idx = slot.packed_meta.z;
     let alpha = view_uni.params.x;
+    let prev_alpha = view_uni.params.y;
     if active_idx != 0xffffffffu && active_idx < arrayLength(&active_motion) {
         let motion = active_motion[active_idx];
-        pos = pos - motion.delta_pos.xyz * (1.0 - alpha);
-        rot = safe_normalize_q(mix(motion.rot_prev, rot, alpha));
+        pos = base_pos - motion.delta_pos.xyz * (1.0 - alpha);
+        rot = safe_normalize_q(mix(motion.rot_prev, base_rot, alpha));
+        prev_pos = base_pos - motion.delta_pos.xyz * (1.0 - prev_alpha);
+        prev_rot = safe_normalize_q(mix(motion.rot_prev, base_rot, prev_alpha));
     }
 
     let mesh_id = slot.packed_meta.x;
@@ -96,7 +119,9 @@ fn eval_vertex(vertex_index: u32, instance_index: u32, out_pos: ptr<function, ve
     let v_idx = (first_meshlet + local_meshlet) * 48u + (vertex_index & 63u);
     let v = mesh_vertices[min(v_idx, vert_len - 1u)];
 
-    *out_pos = pos + quat_rotate(rot, v.pos_shade.xyz * scale);
+    let local_scaled = v.pos_shade.xyz * scale;
+    *out_pos = pos + quat_rotate(rot, local_scaled);
+    *out_prev_pos = prev_pos + quat_rotate(prev_rot, local_scaled);
     *out_nrm = safe_normalize_v3(quat_rotate(rot, v.normal_pad.xyz));
     return true;
 }
@@ -107,12 +132,18 @@ fn vs_prepass(
     @builtin(instance_index) instance_index: u32,
 ) -> PrepassOut {
     var world_pos: vec3<f32>;
+    var prev_world_pos: vec3<f32>;
     var world_nrm: vec3<f32>;
-    if !eval_vertex(vertex_index, instance_index, &world_pos, &world_nrm) {
-        return PrepassOut(vec4<f32>(0.0, 0.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0));
+    if !eval_vertex(vertex_index, instance_index, &world_pos, &prev_world_pos, &world_nrm) {
+        return PrepassOut(
+            vec4<f32>(0.0, 0.0, 0.0, 0.0),
+            vec3<f32>(0.0, 1.0, 0.0),
+            vec3<f32>(0.0),
+            vec3<f32>(0.0),
+        );
     }
     let clip_pos = view_uni.clip_from_world * vec4<f32>(world_pos, 1.0);
-    return PrepassOut(clip_pos, world_nrm, world_pos);
+    return PrepassOut(clip_pos, world_nrm, world_pos, prev_world_pos);
 }
 
 @fragment
@@ -126,14 +157,32 @@ fn fs_prepass(in: PrepassOut) -> @location(0) vec4<f32> {
     return vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0);
 }
 
+@fragment
+fn fs_prepass_motion(in: PrepassOut) -> PrepassMotionOut {
+    if dot(view_uni.section.xyz, view_uni.section.xyz) > 0.5 {
+        if dot(in.world_pos, view_uni.section.xyz) + view_uni.section.w < 0.0 {
+            discard;
+        }
+    }
+    let n = safe_normalize_v3(in.world_normal);
+    let curr_clip = view_uni.unjittered_clip_from_world * vec4<f32>(in.world_pos, 1.0);
+    let prev_clip = view_uni.prev_clip_from_world * vec4<f32>(in.prev_world_pos, 1.0);
+    var motion = vec2<f32>(2.0, 2.0);
+    if curr_clip.w > 1e-6 && prev_clip.w > 1e-6 {
+        motion = (curr_clip.xy / curr_clip.w - prev_clip.xy / prev_clip.w) * vec2<f32>(0.5, -0.5);
+    }
+    return PrepassMotionOut(vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0), motion);
+}
+
 @vertex
 fn vs_shadow(
     @builtin(vertex_index) vertex_index: u32,
     @builtin(instance_index) instance_index: u32,
 ) -> @builtin(position) vec4<f32> {
     var world_pos: vec3<f32>;
+    var prev_world_pos: vec3<f32>;
     var world_nrm: vec3<f32>;
-    if !eval_vertex(vertex_index, instance_index, &world_pos, &world_nrm) {
+    if !eval_vertex(vertex_index, instance_index, &world_pos, &prev_world_pos, &world_nrm) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     var clip_pos = view_uni.clip_from_world * vec4<f32>(world_pos, 1.0);

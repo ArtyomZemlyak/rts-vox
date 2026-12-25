@@ -133,6 +133,7 @@ pub fn sync_lighting(
             &mut ColorGrading,
             Option<&mut Bloom>,
             Option<&mut Vignette>,
+            Option<&mut presentation::TacticalAutoExposure>,
         ),
         With<GasCamera>,
     >,
@@ -176,10 +177,16 @@ pub fn sync_lighting(
         sun.illuminance = sc.sun_lux;
         pose.look_to(-gas.params.sun.truncate(), Vec3::Y);
     }
-    for (mut exposure, mut sky, mut grade, bloom, vignette) in &mut cameras {
+    for (mut exposure, mut sky, mut grade, bloom, vignette, tactical_ae) in &mut cameras {
         exposure.ev100 = sc.ev100;
         sky.intensity = sc.sky_ibl;
         *grade = presentation::grading(sc.grade);
+        if let Some(mut ae) = tactical_ae {
+            ae.set_base_ev100(sc.ev100);
+            if *mood == Mood::Legacy {
+                ae.enabled = false;
+            }
+        }
         if let Some(mut bloom) = bloom {
             bloom.intensity = sc.bloom;
             bloom.prefilter.threshold = if sc.tonemap == look::Tonemap::AgX {
@@ -357,6 +364,7 @@ mod tests {
                     ..default()
                 },
                 presentation::grading(initial.grade),
+                presentation::TacticalAutoExposure::for_ev100(initial.ev100),
                 GasCamera,
             ))
             .id();
@@ -374,10 +382,24 @@ mod tests {
             .world()
             .get::<AtmosphereEnvironmentMapLight>(cam_entity)
             .unwrap();
+        let grade = app.world().get::<ColorGrading>(cam_entity).unwrap();
+        let tactical_ae = app
+            .world()
+            .get::<presentation::TacticalAutoExposure>(cam_entity)
+            .unwrap();
         let actual_gas = app.world().resource::<GasInput>();
         assert!((sun.illuminance - expected.sun_lux).abs() < 1.0);
         assert!((exp.ev100 - expected.ev100).abs() < 1e-4);
         assert!((sky.intensity - expected.sky_ibl).abs() < 1e-4);
+        assert_eq!(grade.shadows.contrast, 1.0, "non-PG maps must use unified zero-black AgX grade");
+        assert_eq!(grade.shadows.gamma, grade.midtones.gamma);
+        assert_eq!(grade.midtones.gamma, grade.highlights.gamma);
+        assert!((tactical_ae.base_ev100 - expected.ev100).abs() < 1e-4);
+        assert!(
+            (*tactical_ae.ev100_range().start() - (expected.ev100 - 0.65)).abs() < 1e-4
+                && (*tactical_ae.ev100_range().end() - (expected.ev100 + 0.75)).abs() < 1e-4
+        );
+        assert!(!tactical_ae.enabled);
         assert!((actual_gas.params.sun - expected_gas.sun).length() < 1e-4);
         assert!(actual_gas.ground_survey.is_some());
         assert_eq!(actual_gas.params.world_quality.z, 1.0);

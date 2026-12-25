@@ -15,6 +15,7 @@ pub mod water_waves;
 pub mod sky_mask;
 pub mod canopy;
 pub mod clouds;
+pub(crate) mod hiz;
 pub(crate) mod temporal;
 mod regions;
 pub(crate) mod shadows;
@@ -35,6 +36,7 @@ use bevy::pbr::{
     ExtractedAtmosphere, GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset,
     ViewShadowBindings,
 };
+use bevy::camera::CameraMainTextureUsages;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::texture::FallbackImage;
 use bevy::post_process::bloom::bloom;
@@ -741,8 +743,32 @@ fn merge_ranges(spans: &mut [std::ops::Range<usize>]) -> usize {
     used
 }
 
+pub(crate) fn gas_main_texture_usages() -> CameraMainTextureUsages {
+    CameraMainTextureUsages::default().with(TextureUsages::COPY_DST)
+}
+
+fn ensure_gas_camera_main_texture_usages(
+    mut cameras: Query<
+        &mut CameraMainTextureUsages,
+        (
+            With<GasCamera>,
+            Or<(Added<GasCamera>, Changed<CameraMainTextureUsages>)>,
+        ),
+    >,
+) {
+    for mut usages in &mut cameras {
+        if !usages.0.contains(TextureUsages::COPY_DST) {
+            usages.0 |= TextureUsages::COPY_DST;
+        }
+    }
+}
+
 #[derive(Component, Clone, Copy, ExtractComponent)]
-#[require(DepthPrepass, NormalPrepass)]
+#[require(
+    DepthPrepass,
+    NormalPrepass,
+    CameraMainTextureUsages = gas_main_texture_usages()
+)]
 pub struct GasCamera;
 
 pub struct GasPlugin;
@@ -1697,6 +1723,14 @@ impl Plugin for GasPlugin {
             ),
             "render/src/gas_surf_half.wgsl",
         ));
+        let hiz_build = assets.add(Shader::from_wgsl(
+            source("hiz_build.wgsl", include_str!("hiz_build.wgsl")),
+            "render/src/hiz_build.wgsl",
+        ));
+        let prelight_ao = assets.add(Shader::from_wgsl(
+            source("prelight_ao.wgsl", include_str!("prelight_ao.wgsl")),
+            "render/src/prelight_ao.wgsl",
+        ));
         app.init_resource::<GasInput>().add_plugins((
             ExtractResourcePlugin::<GasInput>::default(),
             ExtractComponentPlugin::<GasCamera>::default(),
@@ -1704,6 +1738,8 @@ impl Plugin for GasPlugin {
         app.add_systems(
             PostUpdate,
             (
+                ensure_gas_camera_main_texture_usages,
+                crate::presentation::sync_tactical_auto_exposure,
                 (crate::presentation::sync_ssao, shadows::fit)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .after(bevy::camera::CameraUpdateSystems)
@@ -1733,7 +1769,11 @@ impl Plugin for GasPlugin {
             plume_half,
             surf_half,
         })
-        .add_systems(RenderStartup, init)
+        .insert_resource(hiz::HizShaders {
+            build: hiz_build,
+            prelight_ao,
+        })
+        .add_systems(RenderStartup, (init, hiz::init))
         .add_systems(
             Core3d,
             terrain_cast::project
@@ -1745,13 +1785,22 @@ impl Plugin for GasPlugin {
         // After the camera generates its Halton phase, before Bevy, AO and
         // the voxel/fragment passes consume the same sample.
         .add_systems(Render, temporal::stabilise_jitter.in_set(RenderSystems::Queue))
-        .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
+        .add_systems(
+            Render,
+            (prepare, hiz::prepare).in_set(RenderSystems::PrepareBindGroups),
+        )
         .add_systems(
             Core3d,
             terrain_prepass
                 .in_set(Core3dSystems::Prepass)
                 .in_set(GasSystems::TerrainPrepass)
                 .after(late_deferred_prepass),
+        )
+        .add_systems(
+            Core3d,
+            hiz::build_hiz_and_prelight_ao
+                .in_set(Core3dSystems::Prepass)
+                .after(GasSystems::TerrainPrepass),
         )
         .add_systems(
             Core3d,
@@ -1984,6 +2033,7 @@ impl WorldSky {
             label: Some("world sky clamp"),
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
             ..default()
         })
     }
@@ -2039,13 +2089,6 @@ impl WorldSky {
     }
 }
 
-struct WaterSceneCopy {
-    size: Extent3d,
-    format: TextureFormat,
-    texture: Texture,
-    view: TextureView,
-}
-
 #[derive(Resource)]
 struct Pipeline {
     terrain_cast: terrain_cast::TerrainCast,
@@ -2083,7 +2126,6 @@ struct Pipeline {
     tile_lights_built_for: Option<Entity>,
     gas_regions_stepped: bool,
     half_targets: Option<HalfResTargets>,
-    water_scene: Option<WaterSceneCopy>,
     regions: [Option<GpuRegion>; REGIONS],
     terrain: Buffer,
     patch_spans_buf: Option<(Buffer, usize)>,
@@ -2098,7 +2140,7 @@ struct Pipeline {
         [BufferId; 8],
         BindGroup,
     )>,
-    cached_water_group: Option<([TextureViewId; 15], SamplerId, [BufferId; 7], BindGroup)>,
+    cached_water_group: Option<([TextureViewId; 16], SamplerId, [BufferId; 8], BindGroup)>,
     cached_sky_bg_group: Option<([TextureViewId; 9], [BufferId; 3], BindGroup)>,
     cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
     cached_plume_half_group: Option<([TextureViewId; 6], [BufferId; 9], BindGroup)>,
@@ -2149,38 +2191,6 @@ impl Pipeline {
             self.half_targets = Some(HalfResTargets::new(device, wanted, full_size));
         }
         self.half_targets.as_ref().expect("half-res targets")
-    }
-
-    fn ensure_water_scene(
-        &mut self,
-        device: &RenderDevice,
-        size: Extent3d,
-        format: TextureFormat,
-    ) -> &WaterSceneCopy {
-        if self
-            .water_scene
-            .as_ref()
-            .is_none_or(|s| s.size != size || s.format != format)
-        {
-            let texture = device.create_texture(&TextureDescriptor {
-                label: Some("water optical scene snapshot"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&TextureViewDescriptor::default());
-            self.water_scene = Some(WaterSceneCopy {
-                size,
-                format,
-                texture,
-                view,
-            });
-        }
-        self.water_scene.as_ref().expect("water scene copy")
     }
 }
 struct GpuRegion {
@@ -2398,13 +2408,16 @@ fn water_layout() -> BindGroupLayoutDescriptor {
             frag_entry(9, texture_2d_array(TextureSampleType::Depth)),
             frag_entry(10, sampler(SamplerBindingType::Comparison)),
             frag_entry(11, uniform_buffer::<GpuLights>(true)),
+            frag_entry(12, uniform_buffer::<hiz::WaterSsrUniform>(false)),
             frag_entry(15, texture_2d(TextureSampleType::Float { filterable: false })),
             frag_entry(16, texture_2d(TextureSampleType::Float { filterable: false })),
+            frag_entry(17, texture_2d(TextureSampleType::Float { filterable: false })),
             frag_entry(18, storage_buffer_read_only::<Vec<UVec4>>(false)),
             frag_entry(20, storage_buffer_read_only::<Vec<u32>>(false)),
             frag_entry(21, texture_2d(TextureSampleType::Uint)),
             frag_entry(23, texture_depth_2d()),
-            // Dedicated optical water normal/foam/survey/sky bindings (15/16 textures).
+            // Packed water_norm_foam (29) + half-res 4-mip prev_hdr_color (30) + Hi-Z (17):
+            // exact 16/16 sampled textures, 4/8 storage buffers.
             frag_entry(29, texture_2d(TextureSampleType::Float { filterable: true })),
             frag_entry(30, texture_2d(TextureSampleType::Float { filterable: true })),
             frag_entry(32, sampler(SamplerBindingType::Filtering)),
@@ -2856,7 +2869,6 @@ fn init(
         tile_lights_built_for: None,
         gas_regions_stepped: false,
         half_targets: None,
-        water_scene: None,
         regions: std::array::from_fn(|_| None),
         bricks: bricks::Bricks::new(
             &device,
@@ -3901,17 +3913,19 @@ fn draw_gas(
             &ViewPrepassTextures,
             &DrawId,
             &ViewLightsUniformOffset,
+            Option<&mut hiz::ViewPrelightAo>,
         ),
         With<GasCamera>,
     >,
     mut pipeline: ResMut<Pipeline>,
+    hiz: Res<hiz::HizPipeline>,
     input: Res<GasInput>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     lights: Res<LightMeta>,
     mut ctx: RenderContext,
 ) {
-    let (entity, camera, atmosphere, luts, environment, target, prepass, id, offset) =
+    let (entity, camera, atmosphere, luts, environment, target, prepass, id, offset, mut view_hiz) =
         view.into_inner();
     if !pipeline.bricks.is_ready() || !pipeline.distant_mip.is_ready() {
         return;
@@ -4107,6 +4121,8 @@ fn draw_gas(
     composite(
         &mut ctx,
         &mut pipeline,
+        &hiz,
+        view_hiz.as_deref_mut(),
         &cache,
         target,
         prepass,
@@ -4327,9 +4343,10 @@ fn shade_terrain(
 }
 /// Resolve simulated optical water after `main_opaque_pass_3d` and `Contact`
 /// and strictly before `render_sky` and `main_transparent_pass_3d`. Snapshotting
-/// `main_texture` into `water_scene` and writing wet fragments + `@builtin(frag_depth)`
-/// `water_d` into `ViewDepthTexture` (`discard` on dry pixels) avoids flipping
-/// `ViewTarget::post_process_write` mid-`MainPass`, costs 0.00 ms on dry maps,
+/// `main_texture` into `ViewTarget::main_texture_other` (reusing Bevy's ping-pong
+/// HDR buffer without calling `post_process_write`, saving ~63.3 MiB VRAM at 4K)
+/// and writing wet fragments + `@builtin(frag_depth)` `water_d` into
+/// `ViewDepthTexture` (`discard` on dry pixels) keeps dry pixels intact,
 /// lets `render_sky` fog the water surface rather than the submerged bed, and
 /// lets air-space shields/particles depth-test and draw cleanly over water.
 #[allow(clippy::too_many_arguments)]
@@ -4348,10 +4365,12 @@ fn draw_water(
             &DrawId,
             &ViewShadowBindings,
             &ViewLightsUniformOffset,
+            Option<&hiz::ViewPrelightAo>,
         ),
         With<GasCamera>,
     >,
     mut pipeline: ResMut<Pipeline>,
+    mut hiz: ResMut<hiz::HizPipeline>,
     input: Res<GasInput>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
@@ -4377,6 +4396,7 @@ fn draw_water(
         id,
         shadows,
         offset,
+        view_hiz,
     ) = view.into_inner();
     if !pipeline.bricks.is_ready() || !pipeline.distant_mip.is_ready() {
         return;
@@ -4411,36 +4431,56 @@ fn draw_water(
     let Some(sky_buf) = pipeline.terrain_sky.buffer().cloned() else {
         return;
     };
+    hiz::ensure_water_norm_foam(&mut ctx, &cache, &mut hiz, &pipeline);
+    let ssr_uniform = match view_hiz {
+        Some(vh) => hiz::WaterSsrUniform {
+            prev_clip_from_world: vh.prev_clip_from_world,
+            ssr_params: Vec4::new(
+                if vh.prev_hdr_valid { 1.0 } else { 0.0 },
+                vh.hiz_mip_count.saturating_sub(1) as f32,
+                vh.prev_hdr_mip_count.saturating_sub(1) as f32,
+                0.0,
+            ),
+        },
+        None => hiz::WaterSsrUniform {
+            prev_clip_from_world: pipeline.uniform.get().clip_from_world,
+            ssr_params: Vec4::ZERO,
+        },
+    };
+    hiz.water_ssr_uniform.set(ssr_uniform);
+    hiz.water_ssr_uniform
+        .write_buffer(ctx.render_device(), &queue);
+    let Some(ssr_buf) = hiz.water_ssr_uniform.buffer().cloned() else {
+        return;
+    };
     let copy_size = target.main_texture().size();
-    let format = target.main_texture_format();
-    pipeline.ensure_water_scene(ctx.render_device(), copy_size, format);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "water-optics");
-    {
-        let water_scene = pipeline.water_scene.as_ref().expect("water scene copy");
-        ctx.command_encoder().copy_texture_to_texture(
-            target.main_texture().as_image_copy(),
-            water_scene.texture.as_image_copy(),
-            copy_size,
-        );
-    }
+    ctx.command_encoder().copy_texture_to_texture(
+        target.main_texture().as_image_copy(),
+        target.main_texture_other().as_image_copy(),
+        copy_size,
+    );
+    let scene_copy_view = target.main_texture_other_view();
+    let hiz_view = view_hiz.map_or(&fallback.d2.texture_view, |vh| &vh.hiz_view);
+    let prev_hdr_view = view_hiz.map_or(&fallback.d2.texture_view, |vh| &vh.prev_hdr_view);
     let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
     {
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
-        let water_scene = pipeline.water_scene.as_ref().expect("water scene copy");
         let water_tex = [
-            water_scene.view.id(),
+            scene_copy_view.id(),
             depth.id(),
             normals.id(),
             shadows.directional_light_depth_texture_view.id(),
             half_targets.gi_sky_view.id(),
             half_targets.gi_bounce_view.id(),
+            hiz_view.id(),
             half_targets.surface_id.id(),
             pipeline.water.view.id(),
-            pipeline.world_vfx.water_normal_view.id(),
-            pipeline.world_vfx.water_foam_view.id(),
+            hiz.water_norm_foam_view.id(),
+            prev_hdr_view.id(),
             pipeline.range_sky.id(),
             pipeline.range_ground.id(),
             transmission.id(),
@@ -4454,6 +4494,7 @@ fn draw_water(
             pipeline.terrain.id(),
             pipeline.bricks.buffer.id(),
             lights_buf.id(),
+            ssr_buf.id(),
             pipeline.tile_lights.id(),
             pipeline.ground_detail_buf.id(),
         ];
@@ -4466,7 +4507,7 @@ fn draw_water(
                 "water optical pass",
                 &cache.get_bind_group_layout(&pipeline.water_layout),
                 &[
-                    bg_entry(0, &water_scene.view),
+                    bg_entry(0, scene_copy_view),
                     bg_entry(2, depth),
                     bg_entry(3, pipeline.uniform.binding().unwrap()),
                     bg_entry(5, pipeline.terrain.as_entire_binding()),
@@ -4475,14 +4516,16 @@ fn draw_water(
                     bg_entry(9, &shadows.directional_light_depth_texture_view),
                     bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
+                    bg_entry(12, hiz.water_ssr_uniform.binding().unwrap()),
                     bg_entry(15, &half_targets.gi_sky_view),
                     bg_entry(16, &half_targets.gi_bounce_view),
+                    bg_entry(17, hiz_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
                     bg_entry(21, &half_targets.surface_id),
                     bg_entry(23, &pipeline.water.view),
-                    bg_entry(29, &pipeline.world_vfx.water_normal_view),
-                    bg_entry(30, &pipeline.world_vfx.water_foam_view),
+                    bg_entry(29, &hiz.water_norm_foam_view),
+                    bg_entry(30, prev_hdr_view),
                     bg_entry(32, &pipeline.world_vfx.sampler),
                     bg_entry(33, &pipeline.range_sky),
                     bg_entry(34, &pipeline.range_ground),
@@ -4595,26 +4638,21 @@ fn draw_sky_background(
         return;
     };
     let copy_size = target.main_texture().size();
-    let format = target.main_texture_format();
-    pipeline.ensure_water_scene(ctx.render_device(), copy_size, format);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "sky-background");
-    {
-        let water_scene = pipeline.water_scene.as_ref().expect("water scene copy");
-        ctx.command_encoder().copy_texture_to_texture(
-            target.main_texture().as_image_copy(),
-            water_scene.texture.as_image_copy(),
-            copy_size,
-        );
-    }
+    ctx.command_encoder().copy_texture_to_texture(
+        target.main_texture().as_image_copy(),
+        target.main_texture_other().as_image_copy(),
+        copy_size,
+    );
+    let scene_copy_view = target.main_texture_other_view();
     let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
     {
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
-        let water_scene = pipeline.water_scene.as_ref().expect("water scene copy");
         let sky_tex = [
-            water_scene.view.id(),
+            scene_copy_view.id(),
             depth.id(),
             normals.id(),
             half_targets.surface_id.id(),
@@ -4634,7 +4672,7 @@ fn draw_sky_background(
                 "sky and horizon background",
                 &cache.get_bind_group_layout(&pipeline.sky_bg_layout),
                 &[
-                    bg_entry(0, &water_scene.view),
+                    bg_entry(0, scene_copy_view),
                     bg_entry(2, depth),
                     bg_entry(3, pipeline.uniform.binding().unwrap()),
                     bg_entry(6, normals),
@@ -4678,6 +4716,8 @@ fn draw_sky_background(
 fn composite(
     ctx: &mut RenderContext,
     pipeline: &mut Pipeline,
+    hiz: &hiz::HizPipeline,
+    view_hiz: Option<&mut hiz::ViewPrelightAo>,
     cache: &PipelineCache,
     target: &ViewTarget,
     prepass: &ViewPrepassTextures,
@@ -4809,6 +4849,16 @@ fn composite(
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
+    if let Some(view_hiz) = view_hiz {
+        hiz::update_prev_hdr(
+            ctx,
+            cache,
+            hiz,
+            view_hiz,
+            post.destination,
+            pipeline.uniform.get().clip_from_world,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -4897,7 +4947,7 @@ mod lighting_tests {
         let w_layout = water_layout();
         assert_eq!(
             w_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 2, 3, 5, 6, 7, 9, 10, 11, 15, 16, 18, 20, 21, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40]
+            [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 15, 16, 17, 18, 20, 21, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40]
         );
         let w_stores = w_layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
@@ -4908,7 +4958,7 @@ mod lighting_tests {
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(water_textures, 15, "water_layout must stay <= 16 sampled textures");
+        assert_eq!(water_textures, 16, "water_layout must stay <= 16 sampled textures");
         assert!(water_textures <= 16);
 
         let plume_layout = plume_half_layout();
@@ -5338,6 +5388,8 @@ mod lighting_tests {
             ("splat.wgsl", include_str!("splat.wgsl").to_owned()),
             ("gas.wgsl", include_str!("gas.wgsl").to_owned()),
             ("occlusion.wgsl", include_str!("occlusion.wgsl").to_owned()),
+            ("hiz_build.wgsl", include_str!("hiz_build.wgsl").to_owned()),
+            ("prelight_ao.wgsl", include_str!("prelight_ao.wgsl").to_owned()),
         ].into_iter().enumerate() {
             assert!(!src.lines().any(|line| line.trim_start().starts_with('#')) && !src.contains('$'), "{name}");
             let id = AssetId::<Shader>::Uuid {
@@ -5378,8 +5430,12 @@ mod lighting_tests {
 
         let water = include_str!("water_optics.wgsl");
         assert_eq!(water.matches("textureSampleGrad(").count(), 4);
-        assert_eq!(water.matches("textureSampleLevel(").count(), 1);
+        assert_eq!(water.matches("textureSampleLevel(").count(), 2);
         assert!(water.contains("textureSampleLevel(range_ground_tex,vfx_sampler,uv,6,0.)"));
+        assert!(water.contains("textureSampleLevel(prev_hdr_color,sky_filter,prev_uv,cone_mip)"));
+        assert!(water.contains("for(var step=0u;step<28u;step++)"));
+        assert!(water.contains("let max_dist=1500.0;"));
+        assert!(water.contains("textureLoad(hiz_depth,cell,mip)"));
         assert!(water.contains("textureNumLayers(range_ground_tex)<7u"));
         assert!(water.contains("water_relief(pw,refl,dims,irrad)"));
         assert_eq!(water.matches("trace_shadow_voxel(").count(), 1);
@@ -6071,7 +6127,10 @@ mod lighting_tests {
         assert!(draw.contains("mesh_sun_visibility_soft(pos,normal,vec2<f32>(px),crevice_occ)"));
         assert!(mesh_sh.contains("fn mesh_sun_visibility_soft("));
         assert!(mesh_sh.contains("clamp(1.0-crevice_occ,0.0,1.0)"));
-        assert!(mesh_sh.contains("clamp(mix(1.0,raw_spread,0.78+0.22*ign),1.0,1.75)"));
+        assert!(mesh_sh.contains("clamp(mix(1.0,raw_spread,0.80+0.20*ign),1.0,3.25)"));
+        assert!(mesh_sh.contains("PCSS_DISK"));
+        assert!(mesh_sh.contains("fn pcss_sun_angular_tan("));
+        assert!(mesh_sh.contains("let cascade_depth_range=1.0/max(length(z_row),1e-6);"));
         // Omni contact AO runs without geom_facing > -0.05 gate and occlusion raises crevice floor to 0.58.
         let (terrain_part, _) = draw.split_once("@fragment fn fragment(").unwrap();
         assert!(!terrain_part.contains("p.terrain_pbr.y>0.01 && geom_facing>-0.05"));
@@ -6308,6 +6367,103 @@ mod lighting_tests {
                 "main_transmissive_pass_3d",
                 "main_transparent_pass_3d",
                 "gas_composite",
+            ]
+        );
+    }
+
+    #[test]
+    fn gas_camera_requires_copy_dst_on_main_texture_for_view_target_ping_pong() {
+        let mut world = World::new();
+        let e1 = world.spawn(GasCamera).id();
+        let u1 = world.get::<CameraMainTextureUsages>(e1).expect("usages on GasCamera");
+        assert!(
+            u1.0.contains(TextureUsages::COPY_DST),
+            "GasCamera #[require] must include TextureUsages::COPY_DST"
+        );
+
+        let e2 = world.spawn((Camera3d::default(), GasCamera)).id();
+        let mut sched = Schedule::default();
+        sched.add_systems(ensure_gas_camera_main_texture_usages);
+        sched.run(&mut world);
+        let u2 = world
+            .get::<CameraMainTextureUsages>(e2)
+            .expect("usages on Camera3d + GasCamera");
+        assert!(
+            u2.0.contains(TextureUsages::COPY_DST)
+                && u2.0.contains(TextureUsages::COPY_SRC)
+                && u2.0.contains(TextureUsages::TEXTURE_BINDING)
+                && u2.0.contains(TextureUsages::RENDER_ATTACHMENT),
+            "Camera3d + GasCamera must retain full ViewTarget ping-pong usages: {:?}",
+            u2.0
+        );
+    }
+
+    #[test]
+    fn hiz_and_prelight_ao_schedule_after_terrain_prepass_and_before_main_pass() {
+        use bevy::ecs::schedule::{IntoSystemSet, Schedule};
+
+        let mut schedule = Schedule::new(Core3d);
+        schedule.configure_sets(
+            (
+                Core3dSystems::Prepass,
+                Core3dSystems::MainPass,
+                Core3dSystems::EarlyPostProcess,
+            )
+                .chain(),
+        );
+        schedule.add_systems(late_deferred_prepass.in_set(Core3dSystems::Prepass));
+        schedule.add_systems(
+            terrain_prepass
+                .in_set(Core3dSystems::Prepass)
+                .in_set(GasSystems::TerrainPrepass)
+                .after(late_deferred_prepass),
+        );
+        schedule.add_systems(
+            hiz::build_hiz_and_prelight_ao
+                .in_set(Core3dSystems::Prepass)
+                .after(GasSystems::TerrainPrepass),
+        );
+        schedule.add_systems(
+            shade_terrain
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::ShadeTerrain)
+                .before(main_opaque_pass_3d),
+        );
+        schedule.add_systems(main_opaque_pass_3d.in_set(Core3dSystems::MainPass));
+
+        let mut world = World::new();
+        schedule
+            .initialize(&mut world)
+            .expect("Core3d schedule with Hi-Z + PrelightAo must initialize cleanly");
+
+        let known = [
+            (late_deferred_prepass.into_system_set().intern(), "late_deferred_prepass"),
+            (terrain_prepass.into_system_set().intern(), "terrain_prepass"),
+            (
+                hiz::build_hiz_and_prelight_ao.into_system_set().intern(),
+                "build_hiz_and_prelight_ao",
+            ),
+            (shade_terrain.into_system_set().intern(), "shade_terrain"),
+            (main_opaque_pass_3d.into_system_set().intern(), "main_opaque_pass_3d"),
+        ];
+        let compiled_order: Vec<&'static str> = schedule
+            .systems()
+            .expect("initialized schedule")
+            .filter_map(|(_, sys)| {
+                let sets = sys.default_system_sets();
+                known
+                    .iter()
+                    .find_map(|(set, label)| sets.contains(set).then_some(*label))
+            })
+            .collect();
+        assert_eq!(
+            compiled_order,
+            vec![
+                "late_deferred_prepass",
+                "terrain_prepass",
+                "build_hiz_and_prelight_ao",
+                "shade_terrain",
+                "main_opaque_pass_3d",
             ]
         );
     }

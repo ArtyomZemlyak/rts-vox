@@ -28,7 +28,7 @@ fn sample_shadow_map_hardware(light_local: vec2<f32>, depth: f32, array_index: i
 }
 
 // Does a single sample of the blocker search, a part of the PCSS algorithm.
-// This is the variant used for directional lights.
+// Uses textureLoad (zero extra linear samplers, works even without experimental_pbr_pcss).
 fn search_for_blockers_in_shadow_map_hardware(
     light_local: vec2<f32>,
     depth: f32,
@@ -39,32 +39,55 @@ fn search_for_blockers_in_shadow_map_hardware(
     // with different samplers, or it'll blow up.
     return vec2(0.0);
 #else   // WEBGL2
-
-#ifdef PCSS_SAMPLERS_AVAILABLE
-
+    let dims = vec2<i32>(textureDimensions(view_bindings::directional_shadow_textures));
+    let coord = clamp(
+        vec2<i32>(floor(light_local * vec2<f32>(dims))),
+        vec2<i32>(0),
+        max(dims - vec2<i32>(1), vec2<i32>(0)),
+    );
 #ifdef NO_ARRAY_TEXTURES_SUPPORT
-    let sampled_depth = textureSampleLevel(
+    let sampled_depth = textureLoad(
         view_bindings::directional_shadow_textures,
-        view_bindings::directional_shadow_textures_linear_sampler,
-        light_local,
-        0u,
+        coord,
+        0,
     );
 #else   // NO_ARRAY_TEXTURES_SUPPORT
-    let sampled_depth = textureSampleLevel(
+    let sampled_depth = textureLoad(
         view_bindings::directional_shadow_textures,
-        view_bindings::directional_shadow_textures_linear_sampler,
-        light_local,
+        coord,
         array_index,
-        0u,
+        0,
     );
 #endif  // NO_ARRAY_TEXTURES_SUPPORT
-    return select(vec2(0.0), vec2(sampled_depth, 1.0), sampled_depth >= depth);
-
-#else   // PCSS_SAMPLERS_AVAILABLE
-    return vec2(0.0);
-#endif  // PCSS_SAMPLERS_AVAILABLE
-
+    return select(vec2(0.0), vec2(sampled_depth, 1.0), sampled_depth > depth + 0.00025);
 #endif  // WEBGL2
+}
+
+// Recover orthographic cascade depth span and mood-aware solar angular tangent
+// for directional shadow cascades (`vec2(0.0)` for perspective spot lights).
+fn ortho_cascade_pcss_info(array_index: i32) -> vec2<f32> {
+    if (array_index >= view_bindings::lights.spot_light_shadowmap_offset) {
+        return vec2<f32>(0.0);
+    }
+    let n_dir = min(view_bindings::lights.n_directional_lights, #{MAX_DIRECTIONAL_LIGHTS}u);
+    for (var l: u32 = 0u; l < n_dir; l = l + 1u) {
+        let light = &view_bindings::lights.directional_lights[l];
+        let base = i32((*light).depth_texture_base_index);
+        let count = i32(min((*light).num_cascades, #{MAX_CASCADES_PER_LIGHT}u));
+        if (array_index >= base && array_index < base + count) {
+            let c_idx = u32(array_index - base);
+            let m = (*light).cascades[c_idx].clip_from_world;
+            let z_row = vec3<f32>(m[0].z, m[1].z, m[2].z);
+            let cascade_depth_range = 1.0 / max(length(z_row), 1e-6);
+            let col_max = max(max((*light).color.r, (*light).color.g), max((*light).color.b, 1e-4));
+            let col_norm = (*light).color.rgb / col_max;
+            let overcast_t = smoothstep(0.02, 0.08, col_norm.b - col_norm.r);
+            let dusk_t = 1.0 - smoothstep(0.18, 0.36, (*light).direction_to_light.y);
+            let sun_angular_tan = mix(mix(0.016, 0.026, dusk_t), 0.058, overcast_t);
+            return vec2<f32>(cascade_depth_range, sun_angular_tan);
+        }
+    }
+    return vec2<f32>(0.0);
 }
 
 // Numbers determined by trial and error that gave nice results.
@@ -253,6 +276,67 @@ fn search_for_blockers_in_shadow_map(
     return sum.x / sum.y;
 }
 
+// Orthographic blocker-search PCSS variant of Castaño '13 separable PCF for
+// directional cascades (tight contact shadows + contact-hardening distant penumbrae).
+fn sample_shadow_map_castano_pcss(
+    light_local: vec2<f32>,
+    depth: f32,
+    array_index: i32,
+    frag_coord_xy: vec2<f32>,
+    texel_size: f32,
+) -> f32 {
+    let ortho_info = ortho_cascade_pcss_info(array_index);
+    if (ortho_info.x <= 0.0) {
+        return sample_shadow_map_castano_thirteen(light_local, depth, array_index);
+    }
+    let shadow_map_size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
+    let inv_shadow_map_size = 1.0 / shadow_map_size;
+    let cascade_depth_range = ortho_info.x;
+    let sun_angular_tan = ortho_info.y;
+    let ign = interleaved_gradient_noise(frag_coord_xy, 1u);
+    let angle = 2.0 * PI * ign;
+    let cs = cos(angle);
+    let sn = sin(angle);
+    let search_texels = clamp(sun_angular_tan * 220.0 / max(texel_size, 0.02), 2.0, 10.0);
+    let search_uv = search_texels * inv_shadow_map_size;
+
+    var bsum = vec2<f32>(0.0);
+    for (var k: u32 = 0u; k < 8u; k = k + 1u) {
+        let d = D3D_SAMPLE_POINT_POSITIONS[k];
+        let rot_off = vec2<f32>(d.x * cs - d.y * sn, d.x * sn + d.y * cs) * search_uv;
+        bsum += search_for_blockers_in_shadow_map_hardware(light_local + rot_off, depth, array_index);
+    }
+    var spread = 1.0;
+    if (bsum.y > 0.0) {
+        let z_blocker = bsum.x / bsum.y;
+        let penumbra_world = max(z_blocker - depth, 0.0) * cascade_depth_range * sun_angular_tan;
+        let penumbra_texels = penumbra_world / max(texel_size, 0.01);
+        spread = clamp(1.0 + penumbra_texels * 0.75, 1.0, 3.25);
+    }
+    let eff_spread = clamp(mix(1.0, spread, 0.80 + 0.20 * ign), 1.0, 3.25);
+    let jitter = vec2<f32>(cs, sn) * (0.32 * min(eff_spread - 1.0, 1.5));
+    let receiver_z = min(depth + 0.25 * texel_size * (eff_spread - 1.0) / max(cascade_depth_range, 1.0), 1.0);
+
+    let uv = light_local * shadow_map_size + vec2<f32>(0.5);
+    let base_uv = floor(uv) - vec2<f32>(0.5);
+    let f = fract(uv);
+    let w0 = 4.0 - 3.0 * f;
+    let w2 = 1.0 + 3.0 * f;
+    let offsets = array<vec2<f32>, 3>((3.0 - 2.0 * f) / w0 - 2.0, (3.0 + f) / 7.0, f / w2 + 2.0);
+    let weights = array<vec2<f32>, 3>(w0, vec2<f32>(7.0), w2);
+    let c_off = vec2<f32>(offsets[1].x, offsets[1].y);
+
+    var sum = 0.0;
+    for (var y: u32 = 0u; y < 3u; y = y + 1u) {
+        for (var x: u32 = 0u; x < 3u; x = x + 1u) {
+            let rel = vec2<f32>(offsets[x].x, offsets[y].y) - c_off;
+            let at = (base_uv + c_off + rel * eff_spread + jitter) * inv_shadow_map_size;
+            sum += weights[x].x * weights[y].y * sample_shadow_map_hardware(at, receiver_z, array_index);
+        }
+    }
+    return sum * (1.0 / 144.0);
+}
+
 fn sample_shadow_map(
     light_local: vec2<f32>,
     depth: f32,
@@ -261,7 +345,7 @@ fn sample_shadow_map(
     texel_size: f32,
 ) -> f32 {
 #ifdef SHADOW_FILTER_METHOD_GAUSSIAN
-    return sample_shadow_map_castano_thirteen(light_local, depth, array_index);
+    return sample_shadow_map_castano_pcss(light_local, depth, array_index, frag_coord_xy, texel_size);
 #else ifdef SHADOW_FILTER_METHOD_TEMPORAL
     return sample_shadow_map_jimenez_fourteen(
         light_local, depth, array_index, frag_coord_xy, texel_size, 1.0, true);
@@ -278,15 +362,6 @@ fn sample_shadow_map(
 
 // Samples the shadow map for a directional light when percentage-closer soft
 // shadows are being used.
-//
-// We first search for a *blocker*, which is the average depth value of any
-// shadow map samples that are adjacent to the sample we're considering. That
-// allows us to determine the penumbra size; a larger gap between the blocker
-// and the depth of this sample results in a wider penumbra. Finally, we sample
-// the shadow map the same way we do in PCF, using that penumbra width.
-//
-// A good overview of the technique:
-// <https://medium.com/@varunm100/soft-shadows-for-mobile-ar-9e8da2e6f4ba>
 fn sample_shadow_map_pcss(
     light_local: vec2<f32>,
     depth: f32,
@@ -299,8 +374,18 @@ fn sample_shadow_map_pcss(
     let z_blocker = search_for_blockers_in_shadow_map(
         light_local, depth, array_index, texel_size, light_size);
 
-    // Don't let the blur size go below 0.5, or shadows will look unacceptably aliased.
-    let blur_size = max((z_blocker - depth) * light_size / depth, 0.5);
+    // Orthographic directional cascades use linear depth range instead of perspective `/ depth`
+    // so penumbra width never explodes to infinity near cascade far planes.
+    let ortho_info = ortho_cascade_pcss_info(array_index);
+    var blur_size = 0.5;
+    if (ortho_info.x > 0.0) {
+        if (z_blocker > depth) {
+            let penumbra_world = (z_blocker - depth) * ortho_info.x * ortho_info.y;
+            blur_size = clamp(penumbra_world / max(texel_size, 0.005), 0.5, 6.0);
+        }
+    } else if (z_blocker > depth) {
+        blur_size = clamp((z_blocker - depth) * light_size / max(depth, 1e-4), 0.5, 8.0);
+    }
 
     // FIXME: We can't use Castano '13 here because that has a hard-wired fixed
     // size. So we instead use Jimenez '14 unconditionally. In the non-temporal

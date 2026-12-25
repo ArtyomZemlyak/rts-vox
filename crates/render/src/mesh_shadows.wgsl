@@ -23,8 +23,28 @@ struct MeshLights {
 @group(0) @binding(10) var mesh_shadow_sampler:sampler_comparison;
 @group(0) @binding(11) var<uniform> mesh_lights:MeshLights;
 
-// Castaño 2013, separable [1 3 4 3 1] PCF with cascade-scaled spatial IGN spread
-// (1.0..1.75 texels, damped by 1.0 - crevice_occ, 0 extra texture taps).
+const PCSS_DISK: array<vec2<f32>, 8> = array<vec2<f32>, 8>(
+    vec2<f32>( 0.125, -0.375),
+    vec2<f32>(-0.125,  0.375),
+    vec2<f32>( 0.625,  0.125),
+    vec2<f32>(-0.375, -0.625),
+    vec2<f32>(-0.625,  0.625),
+    vec2<f32>(-0.875, -0.125),
+    vec2<f32>( 0.375,  0.875),
+    vec2<f32>( 0.875, -0.875),
+);
+
+// Mood-aware effective solar angular tangent for orthographic blocker-search PCSS:
+// Golden (~0.016), Dusk (~0.026), Overcast (~0.058).
+fn pcss_sun_angular_tan()->f32 {
+    let overcast_t=smoothstep(0.02,0.08,p.key_rgb.b-p.key_rgb.r);
+    let dusk_t=1.0-smoothstep(0.18,0.36,p.sun.y);
+    let clear_tan=mix(0.016,0.026,dusk_t);
+    return mix(clear_tan,0.058,overcast_t);
+}
+
+// Castaño 2013, separable [1 3 4 3 1] PCF with orthographic PCSS blocker-search spread
+// (1.0 texels at tight contact -> up to 3.25 texels on distant elevated penumbrae).
 fn sample_cascade_pcf(uv:vec2<f32>,layer:i32,depth:f32,spread:f32,jitter:vec2<f32>)->f32 {
     let dims=vec2<f32>(textureDimensions(mesh_shadow_maps));
     let centre=uv*dims+vec2(0.5);
@@ -63,15 +83,8 @@ fn mesh_cascade_shadow(
     let light=&mesh_lights.directional_lights[light_id];
     let cascade=&(*light).cascades[cascade_id];
     let ign=fract(52.9829189*fract(dot(px,vec2(0.06711056,0.00583715))));
-    // Keep PCF compact at contact, open the existing kernel on exposed receivers.
-    let cascade_scale=mix(1.75,1.32,clamp(f32(cascade_id)*0.45,0.0,1.0));
     let openness=clamp(1.0-crevice_occ,0.0,1.0);
-    let raw_spread=mix(1.0,cascade_scale,openness*openness);
-    let spread=clamp(mix(1.0,raw_spread,0.78+0.22*ign),1.0,1.75);
-    let angle=ign*6.2831853;
-    let jitter=vec2(cos(angle),sin(angle))*(0.35*(spread-1.0));
-    let normal_bias_scale=1.0+0.35*(spread-1.0);
-    let biased=pos+normal*((*light).shadow_normal_bias*(*cascade).texel_size*normal_bias_scale)
+    let biased=pos+normal*((*light).shadow_normal_bias*(*cascade).texel_size)
         +(*light).direction_to_light*(*light).shadow_depth_bias;
     let clip=(*cascade).clip_from_world*vec4(biased,1.0);
     if clip.w<=0.0 {return CascadeSample(1.0,0.0);}
@@ -84,8 +97,52 @@ fn mesh_cascade_shadow(
     let border_z=min(ndc.z,1.0-ndc.z);
     let weight=smoothstep(0.0,0.03,border_uv)*smoothstep(0.0,0.02,border_z);
     if weight<=0.0 {return CascadeSample(1.0,0.0);}
-    let visibility=sample_cascade_pcf(uv,
-        i32((*light).depth_texture_base_index+cascade_id),ndc.z,spread,jitter);
+
+    let layer=i32((*light).depth_texture_base_index+cascade_id);
+    let dims_f=vec2<f32>(textureDimensions(mesh_shadow_maps));
+    let dims_i=vec2<i32>(dims_f);
+    let hi=max(dims_i-vec2<i32>(1),vec2<i32>(0));
+
+    // Orthographic cascade depth span in world units (never divides by perspective depth).
+    let z_row=vec3<f32>(
+        (*cascade).clip_from_world[0].z,
+        (*cascade).clip_from_world[1].z,
+        (*cascade).clip_from_world[2].z,
+    );
+    let cascade_depth_range=1.0/max(length(z_row),1e-6);
+    let sun_tan=pcss_sun_angular_tan();
+    let search_texels=clamp(sun_tan*220.0/max((*cascade).texel_size,0.02),2.0,10.0);
+
+    // IGN-rotated 8-tap reverse-Z blocker search via textureLoad (zero extra samplers).
+    let angle=ign*6.2831853;
+    let cs=cos(angle);
+    let sn=sin(angle);
+    let centre_px=uv*dims_f;
+    let blocker_eps=0.00025;
+    var blocker_sum=0.0;
+    var blocker_count=0.0;
+    for(var k=0u;k<8u;k++) {
+        let d=PCSS_DISK[k];
+        let off=vec2<f32>(d.x*cs-d.y*sn,d.x*sn+d.y*cs)*search_texels;
+        let tap_px=clamp(vec2<i32>(floor(centre_px+off)),vec2<i32>(0),hi);
+        let sd=textureLoad(mesh_shadow_maps,tap_px,layer,0);
+        if sd>ndc.z+blocker_eps {
+            blocker_sum+=sd;
+            blocker_count+=1.0;
+        }
+    }
+
+    var raw_spread=1.0;
+    if blocker_count>0.0 {
+        let z_blocker=blocker_sum/blocker_count;
+        let blocker_dist=max(z_blocker-ndc.z,0.0)*cascade_depth_range;
+        let penumbra_texels=(blocker_dist*sun_tan)/max((*cascade).texel_size,0.01);
+        raw_spread=clamp(1.0+penumbra_texels*(0.45+0.55*openness),1.0,3.25);
+    }
+    let spread=clamp(mix(1.0,raw_spread,0.80+0.20*ign),1.0,3.25);
+    let jitter=vec2(cs,sn)*(0.32*min(spread-1.0,1.5));
+    let receiver_z=min(ndc.z+0.25*(*cascade).texel_size*(spread-1.0)/max(cascade_depth_range,1.0),1.0);
+    let visibility=sample_cascade_pcf(uv,layer,receiver_z,spread,jitter);
     return CascadeSample(visibility,weight);
 }
 

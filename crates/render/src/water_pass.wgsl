@@ -7,15 +7,22 @@
 // `voxel_gi_common.wgsl`, `world_irradiance.wgsl`, and `water_optics.wgsl`
 // are composed by `gas.rs`.
 
+struct WaterSsrUniform {
+    prev_clip_from_world:mat4x4<f32>,
+    ssr_params:vec4<f32>,
+};
+
 @group(0) @binding(0) var scene:texture_2d<f32>;
 @group(0) @binding(2) var depth:texture_depth_2d;
 @group(0) @binding(6) var normals:texture_2d<f32>;
+@group(0) @binding(12) var<uniform> water_ssr:WaterSsrUniform;
 @group(0) @binding(15) var gi_sky_tex:texture_2d<f32>;
 @group(0) @binding(16) var gi_bounce_tex:texture_2d<f32>;
+@group(0) @binding(17) var hiz_depth:texture_2d<f32>;
 @group(0) @binding(18) var<storage,read> tile_lights:array<vec4<u32>>;
 @group(0) @binding(20) var<storage,read> ground_detail:array<u32>;
-@group(0) @binding(29) var water_normal_tex:texture_2d<f32>;
-@group(0) @binding(30) var water_foam_tex:texture_2d<f32>;
+@group(0) @binding(29) var water_norm_foam_tex:texture_2d<f32>;
+@group(0) @binding(30) var prev_hdr_color:texture_2d<f32>;
 @group(0) @binding(32) var vfx_sampler:sampler;
 @group(0) @binding(33) var range_sky_tex:texture_2d<f32>;
 @group(0) @binding(34) var range_ground_tex:texture_2d_array<f32>;

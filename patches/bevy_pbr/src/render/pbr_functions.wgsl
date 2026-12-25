@@ -303,11 +303,14 @@ fn calculate_contact_shadow(
 ) -> f32 {
 #ifdef BLUE_NOISE_TEXTURE
     let noise_size = textureDimensions(view_bindings::blue_noise_texture, 0);
-    let noise_layers = textureNumLayers(view_bindings::blue_noise_texture);
+    let noise_layers = max(textureNumLayers(view_bindings::blue_noise_texture), 1u);
+    let frag_u = vec2<u32>(max(frag_coord, vec2<f32>(0.0)));
+    let noise_xy = vec2<i32>(frag_u - (frag_u / max(noise_size, vec2<u32>(1u))) * max(noise_size, vec2<u32>(1u)));
+    let noise_layer = i32(view_bindings::globals.frame_count - (view_bindings::globals.frame_count / noise_layers) * noise_layers);
     let noise = textureLoad(
         view_bindings::blue_noise_texture,
-        vec2<i32>(frag_coord) % vec2<i32>(noise_size),
-        i32(view_bindings::globals.frame_count % noise_layers),
+        noise_xy,
+        noise_layer,
         0
     ).x;
 #else
