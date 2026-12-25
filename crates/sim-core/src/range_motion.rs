@@ -9270,6 +9270,53 @@ impl Motion {
             c.search.save(b);
         }
     }
+    fn valid_coarse_goal(&self, goal: [i32; 2]) -> bool {
+        let Some(dest) = self.active_search_destination() else {
+            return false;
+        };
+        if goal == dest {
+            return true;
+        }
+        if self.rigs.is_empty() {
+            return false;
+        }
+        let d = [goal[0] - dest[0], goal[1] - dest[1]];
+        matches!(
+            d,
+            [-16, 0]
+                | [16, 0]
+                | [0, -16]
+                | [0, 16]
+                | [-24, 0]
+                | [24, 0]
+                | [0, -24]
+                | [0, 24]
+                | [-16, -16]
+                | [16, -16]
+                | [-16, 16]
+                | [16, 16]
+                | [-32, 0]
+                | [32, 0]
+                | [0, -32]
+                | [0, 32]
+                | [-24, -24]
+                | [24, -24]
+                | [-24, 24]
+                | [24, 24]
+                | [-32, -32]
+                | [32, -32]
+                | [-32, 32]
+                | [32, 32]
+                | [-40, 0]
+                | [40, 0]
+                | [0, -40]
+                | [0, 40]
+                | [-48, 0]
+                | [48, 0]
+                | [0, -48]
+                | [0, 48]
+        )
+    }
     /// Read a whole-map search in flight back; `false` when the bytes do
     /// not describe one this hull could own.
     pub(super) fn load_coarse(&mut self, s: &mut Scan, size: [u32; 2]) -> bool {
@@ -9281,7 +9328,7 @@ impl Motion {
             self.navigation.grade_exit_slack_mm,
             voxel::unit::WORLD_MM as i32,
         ));
-        if !self.enabled || self.active_search_destination() != Some(search.goal()) {
+        if !self.enabled || !self.valid_coarse_goal(search.goal()) {
             return false;
         }
         self.coarse = Some(std::sync::Arc::new(CoarsePending { search, waited }));
@@ -14399,7 +14446,7 @@ impl Motion {
                 .recovery_origin
                 .iter()
                 .all(|p| *p >= Fx::ZERO && *p < Fx::from_int(MAX_SIDE))
-            && self.escape_left <= self.navigation.escape_ticks
+            && self.escape_left <= self.navigation.escape_ticks.saturating_mul(4)
             && (0..angle::FULL).contains(&self.recovery_head)
             && self.pos[0] >= Fx::ZERO
             && self.pos[0] < Fx::from_int(MAX_SIDE)

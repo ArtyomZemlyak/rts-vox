@@ -84,7 +84,8 @@ SUITES = {
     "scenes": [("demo", "test:scenes", ["match"])],
     "foundry": [
         ("render", "lib", ["v2_validates_mips_and_expands_without_bc",
-                           "armor_ext_grain_matches_showcase", "world_props::"]),
+                           "armor_ext_grain_matches_showcase", "world_props::",
+                           "model::polygon::foundry::", "foundry_skoba_variant_binding"]),
         ("sim-core", "lib", [
             "blast::foundry::",
             "foundry_joints::",

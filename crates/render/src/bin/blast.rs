@@ -1180,6 +1180,34 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        if let Some(path) = render::world_props::vpak::candidate_paths()
+            .into_iter()
+            .find(|p| p.exists())
+        {
+            match std::fs::read(&path)
+                .map_err(|e| format!("{e}"))
+                .and_then(|bytes| {
+                    render::world_props::vpak::parse(&bytes).map_err(|e| format!("{e:?}"))
+                }) {
+                Ok(pack) => {
+                    println!(
+                        "VERIFY_PACKS ok world_props={} surfaces={}",
+                        path.display(),
+                        pack.surfaces.len()
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "VERIFY_PACKS failed world_props={} error={err}",
+                        path.display()
+                    );
+                    std::process::exit(2);
+                }
+            }
+        } else {
+            println!("VERIFY_PACKS ok world_props=absent");
+        }
+        std::process::exit(0);
     }
     if let Some(p) = &out {
         std::fs::create_dir_all(p).expect("capture directory");

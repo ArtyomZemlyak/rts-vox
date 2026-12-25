@@ -225,3 +225,42 @@ fn a_local_leg_search_restores_and_short_orders_keep_their_original_target() {
         assert_eq!(a.v, b.v, "restored local leg diverged at {tick}");
     }
 }
+
+#[test]
+fn walker_corridor_offset_coarse_search_restores_and_rejects_bogus_goals() {
+    let body = voxel::unit::spider();
+    let mut m = Motion::new([200, 16, 500], RangeUnitKind::Spider, &body);
+    m.enabled = true;
+    let dest = [1800, 500];
+    m.destination = Some(dest);
+    let shape = m.shape(&body);
+    let cfg = m.coarse_config();
+
+    // Legal corridor-offset goal produced for walkers when the primary goal corridor is blocked.
+    let alt = [dest[0] + 24, dest[1] - 24];
+    let search = nav::vehicle::coarse::Search::new([4096, 1024], shape, [m.pos[0], m.pos[2]], alt, cfg)
+        .expect("alt walker search");
+    m.coarse = Some(std::sync::Arc::new(CoarsePending { search, waited: 2 }));
+    let mut bytes = Blob::new();
+    m.save(&mut bytes);
+    m.save_coarse(&mut bytes);
+
+    let mut restored = Motion::new([200, 16, 500], RangeUnitKind::Spider, &body);
+    let mut scan = Scan::new(&bytes.v);
+    assert!(restored.load(&mut scan));
+    assert!(restored.load_coarse(&mut scan, [4096, 1024]));
+    assert_eq!(restored.coarse_waited(), Some(2));
+
+    // Random unrelated goal must still be rejected.
+    let bogus = [dest[0] + 100, dest[1] + 100];
+    let bad_search = nav::vehicle::coarse::Search::new([4096, 1024], shape, [m.pos[0], m.pos[2]], bogus, cfg)
+        .expect("bogus search");
+    m.coarse = Some(std::sync::Arc::new(CoarsePending { search: bad_search, waited: 1 }));
+    let mut bad_bytes = Blob::new();
+    m.save(&mut bad_bytes);
+    m.save_coarse(&mut bad_bytes);
+    let mut restored_bad = Motion::new([200, 16, 500], RangeUnitKind::Spider, &body);
+    let mut scan_bad = Scan::new(&bad_bytes.v);
+    assert!(restored_bad.load(&mut scan_bad));
+    assert!(!restored_bad.load_coarse(&mut scan_bad, [4096, 1024]));
+}

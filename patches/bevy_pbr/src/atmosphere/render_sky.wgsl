@@ -107,9 +107,9 @@ fn shade_sky_clouds(
     sky_base: vec3<f32>,
     sun_radiance: vec3<f32>,
     transmittance: vec3<f32>,
-) -> vec3<f32> {
+) -> vec4<f32> {
     if view.clip_from_view[3].w == 1.0 || ray_dir_ws.y <= 0.015 || lights.n_directional_lights == 0u {
-        return sky_base + sun_radiance * transmittance;
+        return vec4<f32>(sky_base + sun_radiance * transmittance, 1.0);
     }
 
     let light0 = &lights.directional_lights[0u];
@@ -211,7 +211,8 @@ fn shade_sky_clouds(
         out_col = mix(out_col, cum_col, cum_alpha);
     }
 
-    return out_col;
+    let cloud_trans = (1.0 - cirrus_alpha) * (1.0 - cum_alpha);
+    return vec4<f32>(out_col, cloud_trans);
 }
 
 @fragment
@@ -241,7 +242,9 @@ fn main(in: FullscreenVertexOutput) -> RenderSkyOutput {
             inscattering = result.inscattering;
             transmittance = result.transmittance;
         }
-        inscattering = shade_sky_clouds(world_pos, r, ray_dir_ws, inscattering, sun_radiance, transmittance);
+        let sky_clouds = shade_sky_clouds(world_pos, r, ray_dir_ws, inscattering, sun_radiance, transmittance);
+        inscattering = sky_clouds.rgb;
+        transmittance *= sky_clouds.a;
     } else {
         let t = ndc_to_camera_dist(vec3(uv_to_ndc(in.uv), depth));
         inscattering = sample_aerial_view_lut(in.uv, t);

@@ -268,6 +268,11 @@ impl RangeUnit {
         let Some(spec) = modding::assembly::stock(self.kind) else {
             return;
         };
+        if let Some(root) = spec.grids.iter().find(|g| g.frame == 0) {
+            if self.body.mm != root.mm || self.body.vol.solid_and_hash().1 != root.shape {
+                return;
+            }
+        }
         let plan = CACHE[self.kind.index()].get_or_init(|| {
             let mut plan = compile(&self.body, spec).expect("registered mechanical joints");
             stock_rig::extend_plan(&self.body, &mut plan).expect("stock rig mechanical joints");

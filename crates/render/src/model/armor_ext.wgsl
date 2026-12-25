@@ -471,7 +471,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         var r_new = p.material.perceptual_roughness;
         var m_new = p.material.metallic;
         if is_glass {
-            r_new = clamp(sqrt(clamp(mix(r_new, scan.orm.g, 0.35 * coat) * mix(r_new, scan.orm.g, 0.35 * coat) + spec_aa_var, 0.0, 1.0)), 0.10, 0.38);
+            // `p.material.perceptual_roughness` already includes Bevy's geometric specular AA;
+            // apply `spec_aa_var` only for the un-AA'd `scan.orm.g` blend weight (`0.35 * coat`).
+            let g_mix = mix(r_new, scan.orm.g, 0.35 * coat);
+            r_new = clamp(sqrt(clamp(g_mix * g_mix + spec_aa_var * (0.35 * coat), 0.0, 1.0)), 0.10, 0.38);
             m_new = 0.0;
         } else {
             let r_base = clamp(
@@ -486,7 +489,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let dry_r = mix(r_base, select(finish_r, max(0.72, r_base), is_rubber), coat);
             let r_weathered = clamp(apply_mud_roughness(dry_r, mud) + track.rough_add, 0.16, 0.98);
             let dist_floor = mix(0.16, 0.34, smoothstep(0.8, 3.5, px_world));
-            r_new = max(sqrt(clamp(r_weathered * r_weathered + spec_aa_var, 0.0, 1.0)), dist_floor);
+            r_new = max(sqrt(clamp(r_weathered * r_weathered + spec_aa_var * (0.65 * coat), 0.0, 1.0)), dist_floor);
             if is_rubber {
                 m_new = min(m_new, 0.08);
             } else {
@@ -526,7 +529,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let dwn2_dx = dpdx(wn_vxm2);
         let dwn2_dy = dpdy(wn_vxm2);
         let px_world2 = max(length(dwp_dx), length(dwp_dy));
-        let spec_aa2 = min(0.25 * (dot(dwn2_dx, dwn2_dx) + dot(dwn2_dy, dwn2_dy)), 0.14);
         let burned = select(0.0, 1.0, params.z >= 0.5);
         // Protect dielectric glass/optics while keeping painted armor and bare metal active.
         let glass_guard = max(smoothstep(0.14, 0.22, rough), smoothstep(0.20, 0.55, p.material.metallic));
@@ -621,9 +623,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let track_r = mix(r_macro, max(0.72, r_macro), dark_outer2 * macro_mask);
             r_cur = clamp(apply_mud_roughness(track_r, mud2) + track2.rough_add, floor_macro, 0.98);
         }
-        // Geometric Specular AA & distance roughness floor keep metallic VXM2 hulls shimmer-free.
+        // Distance roughness floor keeps metallic VXM2 hulls shimmer-free (`pbr_fragment.wgsl`
+        // already applied Kaplanyan geometric specular AA to `rough` once).
         let dist_floor2 = mix(0.12, 0.30, smoothstep(0.8, 3.5, px_world2)) * glass_guard;
-        r_cur = max(sqrt(clamp(r_cur * r_cur + spec_aa2, 0.0, 1.0)), dist_floor2);
+        r_cur = max(r_cur, dist_floor2);
         p.material.perceptual_roughness = r_cur;
 #endif
 #ifdef VERTEX_TANGENTS

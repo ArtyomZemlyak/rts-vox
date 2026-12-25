@@ -290,3 +290,48 @@ fn the_reference_battle_hashes_what_was_recorded() {
         "intentional current reference hash"
     );
 }
+
+#[cfg(feature = "foundry")]
+#[test]
+fn foundry_mid_battle_snapshot_restores_across_coarse_searches() {
+    let mut sim = reference();
+    sim.set_physics_workers(2);
+    sim.set_navigation_workers(2);
+    for tick in 1..=300 {
+        sim.step();
+        if tick == 219 || tick == 300 {
+            let bytes = sim.snapshot();
+            let mut last_sec = ("", 0usize, None);
+            let restored = BlastRange::restore_observed(sim.config, &bytes, |sec, off, idx| {
+                last_sec = (sec, off, idx);
+            });
+            let mut restored = restored.unwrap_or_else(|| {
+                let unit_info = last_sec.2.and_then(|uid| sim.units.get(uid).map(|u| (uid, u))).map(|(uid, u)| {
+                    let m = &u.motion;
+                    format!(
+                        "id={uid} kind={:?} alive={} pos={:?} vel={:?} speed={} descend={} up={:?} load={:?} rec={:?} dest={:?} partial={} cursor={} path_len={} route_len={} wp={} rigs={} feet={} searching={} coarse={:?}",
+                        u.kind, u.status.alive, m.pos, m.drive.vel, m.speed, m.chassis.descend, m.hull.up, m.hull.load, m.recovery_state(), m.destination, m.partial_path, m.cursor, m.path.len(), m.route.len(), m.waypoint, m.rigs().len(), m.feet.len(), m.searching(), m.coarse_waited()
+                    )
+                });
+                panic!(
+                    "foundry snapshot restore failed at tick {tick} last_sec={last_sec:?} unit={unit_info:?}"
+                );
+            });
+            restored.set_physics_workers(2);
+            restored.set_navigation_workers(2);
+            assert_eq!(restored.state_hash(), sim.state_hash(), "hash mismatch at tick {tick}");
+            if tick == 300 {
+                for extra in 1..=10 {
+                    sim.step();
+                    restored.step();
+                    assert_eq!(
+                        restored.state_hash(),
+                        sim.state_hash(),
+                        "post-restore divergence at tick {}",
+                        tick + extra
+                    );
+                }
+            }
+        }
+    }
+}
