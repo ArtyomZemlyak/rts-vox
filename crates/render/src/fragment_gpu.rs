@@ -1664,6 +1664,27 @@ fn resize_visibility_buffers(
     );
 }
 
+pub(crate) fn compute_prev_alpha_eff(
+    prev_active_revision: u64,
+    active_revision: u64,
+    prev_alpha: f32,
+    curr_alpha: f32,
+) -> f32 {
+    let curr = curr_alpha.clamp(0.0, 1.0);
+    let prev = prev_alpha.clamp(0.0, 1.0);
+    if prev_active_revision == 0 {
+        curr
+    } else if prev_active_revision == active_revision {
+        prev
+    } else if active_revision == prev_active_revision.wrapping_add(1) {
+        // Preserve prior frame's remaining `(1.0 - prev_alpha)` travel before the tick
+        // boundary so linear position extrapolation keeps full velocity `(curr + 1 - prev) * delta_pos`.
+        prev - 1.0
+    } else {
+        0.0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_fragments(
     mut commands: Commands,
@@ -2039,13 +2060,12 @@ fn prepare_fragments(
     // detached shadow even on paused frames without interpolation data.
     let chip_radius = 0.095 * units_per_metre;
 
-    let prev_alpha_eff = if pipeline.prev_active_revision == 0 {
-        input.alpha
-    } else if pipeline.prev_active_revision == input.active_revision {
-        pipeline.prev_alpha.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let prev_alpha_eff = compute_prev_alpha_eff(
+        pipeline.prev_active_revision,
+        input.active_revision,
+        pipeline.prev_alpha,
+        input.alpha,
+    );
 
     for (
         view_entity,
@@ -2609,8 +2629,9 @@ fn fragments_shade(
     let colour = pbr.as_ref().map_or(&fallback.d2_array.texture_view, |v| &v.albedo_h_view);
     let tiling = pbr.as_ref().map_or(&pipeline.sky_filter, |v| &v.sampler);
     let solar = clouds.as_ref().map_or(&fallback.d2.texture_view, |deck| &deck.0);
-    let prelight_ao_view =
-        prelight_ao.map_or(&fallback.d2.texture_view, |ao| &ao.prelight_ao_view);
+    let prelight_ao_view = prelight_ao
+        .filter(|ao| ao.prelight_ao_valid)
+        .map_or(&fallback.d2.texture_view, |ao| &ao.prelight_ao_view);
     let tex_id = [
         shadows.directional_light_depth_texture_view.id(),
         prelight_ao_view.id(),
@@ -2738,6 +2759,25 @@ mod tests {
     }
 
     #[test]
+    fn prev_alpha_rollover_preserves_full_frame_velocity_without_clamping_position() {
+        // Initial frame: zero false motion.
+        assert_eq!(compute_prev_alpha_eff(0, 1, 1.0, 0.25), 0.25);
+        // Intra-tick frame at 60 FPS / 20 Hz sim: delta_alpha = 0.58 - 0.25 = 0.33.
+        let intra = compute_prev_alpha_eff(5, 5, 0.25, 0.58);
+        assert!((0.58 - intra - 0.33).abs() < 1e-6);
+        // Sim-tick rollover: prev_alpha = 0.91 -> curr_alpha = 0.24 => travel = 0.24 + 0.09 = 0.33.
+        let rollover = compute_prev_alpha_eff(5, 6, 0.91, 0.24);
+        assert!((rollover - (-0.09)).abs() < 1e-6);
+        assert!(
+            ((0.24 - rollover) - 0.33).abs() < 1e-6,
+            "rollover must preserve full (alpha + 1 - prev_alpha) travel, got {}",
+            0.24 - rollover
+        );
+        // Multi-tick jump / clear+respawn: does not extrapolate across unrelated ticks.
+        assert_eq!(compute_prev_alpha_eff(5, 7, 0.91, 0.24), 0.0);
+    }
+
+    #[test]
     fn all_fragment_wgsl_shaders_are_self_contained_and_validate_cleanly_in_naga() {
         let sources = [
             ("fragment_upload.wgsl", include_str!("fragment_upload.wgsl").to_string()),
@@ -2758,8 +2798,9 @@ mod tests {
         assert!(
             prepass_src.contains("fn fs_prepass_motion")
                 && prepass_src.contains("prev_clip_from_world")
-                && prepass_src.contains("unjittered_clip_from_world"),
-            "fragment_prepass.wgsl must output debris motion vectors from active_motion"
+                && prepass_src.contains("unjittered_clip_from_world")
+                && prepass_src.contains("let prev_rot_t = clamp(prev_alpha, 0.0, 1.0);"),
+            "fragment_prepass.wgsl must output debris motion vectors with clamped rotation mix"
         );
         let shade_src = include_str!("fragment_shade.wgsl");
         assert!(!shade_src.contains("pow(n_dot_h, 18.0)"), "legacy Phong removed");
@@ -2767,9 +2808,11 @@ mod tests {
         assert!(shade_src.contains("molten_blackbody("));
         assert!(
             shade_src.contains("prelight_ao_contact")
-                && shade_src.contains("lagarde_spec_occ(")
-                && shade_src.contains("oct_decode_bent("),
-            "fragment_shade.wgsl must consume prelight_ao_contact"
+                && shade_src.contains("oct_decode_bent(")
+                && !shade_src.contains("gtao_multibounce(")
+                && !shade_src.contains("lagarde_spec_occ(")
+                && !shade_src.contains("* contact_sun"),
+            "fragment_shade.wgsl must use prelight_ao_contact for bent-normal IBL without duplicating occlusion.wgsl darkening"
         );
         assert!(!shade_src.contains('%'), "fragment_shade.wgsl must not use %");
         assert!(

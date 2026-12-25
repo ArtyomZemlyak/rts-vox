@@ -1,6 +1,7 @@
 //! Publish camera-independent rendering choices before extraction, including paused F3.
 use super::*;
 use bevy::camera::Exposure;
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{AtmosphereEnvironmentMapLight, SunDisk};
 use bevy::post_process::bloom::Bloom;
 use bevy::post_process::effect_stack::Vignette;
@@ -131,6 +132,7 @@ pub fn sync_lighting(
             &mut Exposure,
             &mut AtmosphereEnvironmentMapLight,
             &mut ColorGrading,
+            Option<&mut Tonemapping>,
             Option<&mut Bloom>,
             Option<&mut Vignette>,
             Option<&mut presentation::TacticalAutoExposure>,
@@ -177,10 +179,16 @@ pub fn sync_lighting(
         sun.illuminance = sc.sun_lux;
         pose.look_to(-gas.params.sun.truncate(), Vec3::Y);
     }
-    for (mut exposure, mut sky, mut grade, bloom, vignette, tactical_ae) in &mut cameras {
+    for (mut exposure, mut sky, mut grade, tonemap, bloom, vignette, tactical_ae) in &mut cameras {
         exposure.ev100 = sc.ev100;
         sky.intensity = sc.sky_ibl;
         *grade = presentation::grading(sc.grade);
+        if let Some(mut tonemap) = tonemap {
+            let desired = presentation::tonemapping(sc.tonemap);
+            if *tonemap != desired {
+                *tonemap = desired;
+            }
+        }
         if let Some(mut ae) = tactical_ae {
             ae.set_base_ev100(sc.ev100);
             if *mood == Mood::Legacy {
@@ -466,6 +474,7 @@ mod tests {
                     ..default()
                 },
                 presentation::grading(legacy_sc.grade),
+                presentation::tonemapping(legacy_sc.tonemap),
                 Vignette {
                     intensity: 0.70,
                     radius: 0.70,
@@ -479,6 +488,10 @@ mod tests {
             .id();
         app.add_systems(Update, sync_lighting);
         app.update();
+        assert_eq!(
+            *app.world().get::<Tonemapping>(cam_entity).unwrap(),
+            presentation::tonemapping(legacy_sc.tonemap)
+        );
 
         // Transition out of `--look legacy` into `Mood::Golden`.
         *app.world_mut().resource_mut::<Mood>() = Mood::Golden;
@@ -487,6 +500,11 @@ mod tests {
         let mut scratch = render::gas::GasParams::default();
         let expected_golden =
             Mood::Golden.for_site(look::scene_of(look::active()), &mut scratch, false);
+        assert_eq!(
+            *app.world().get::<Tonemapping>(cam_entity).unwrap(),
+            Tonemapping::AgX,
+            "leaving Mood::Legacy must switch Tonemapping to AgX"
+        );
         let vig = app.world().get::<Vignette>(cam_entity).unwrap();
         assert!((vig.intensity - expected_golden.vignette.intensity).abs() < 1e-5);
         assert!(vig.intensity <= 0.20 + 1e-5);
@@ -503,10 +521,16 @@ mod tests {
             )
         );
 
-        // Transition back to `Mood::Legacy` restores the preset vignette.
+        // Transition back to `Mood::Legacy` restores the preset vignette and tonemapping.
         *app.world_mut().resource_mut::<Mood>() = Mood::Legacy;
         app.update();
-        let base_vig = look::scene_of(look::active()).vignette;
+        let base_sc = look::scene_of(look::active());
+        let base_vig = base_sc.vignette;
+        assert_eq!(
+            *app.world().get::<Tonemapping>(cam_entity).unwrap(),
+            presentation::tonemapping(base_sc.tonemap),
+            "returning to Mood::Legacy must restore preset Tonemapping"
+        );
         let vig_back = app.world().get::<Vignette>(cam_entity).unwrap();
         assert!((vig_back.intensity - base_vig.intensity).abs() < 1e-5);
         assert!((vig_back.radius - base_vig.radius).abs() < 1e-5);

@@ -355,7 +355,9 @@ fn draw_occlusion(
     };
     let depth = depth.clone();
     let normal = normal.clone();
-    let prelight_view = prelight_ao.map_or(&fallback.d2.texture_view, |v| &v.prelight_ao_view);
+    let prelight_view = prelight_ao
+        .filter(|v| v.prelight_ao_valid)
+        .map_or(&fallback.d2.texture_view, |v| &v.prelight_ao_view);
 
     let post = target.post_process_write();
     let key: OcclusionBindKey = (
@@ -464,5 +466,36 @@ mod tests {
         order_contact_before_sky_passes(&mut schedule);
         schedule.run(&mut world);
         assert_eq!(world.resource::<Order>().0, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn occlusion_wgsl_early_outs_sky_before_prelight_ao_and_validates_in_naga() {
+        use bevy::shader::{ShaderCache, ValidateShader};
+        let src = include_str!("occlusion.wgsl");
+        let sky_guard = src
+            .find("if (depth_at(p, hi) <= 0.0)")
+            .expect("sky depth early-out missing in occlusion.wgsl");
+        let prelight_branch = src
+            .find("if (ao_dims.x > 1 && ao_dims.y > 1)")
+            .expect("prelight_ao_tex fast path missing in occlusion.wgsl");
+        assert!(
+            sky_guard < prelight_branch,
+            "sky early-out must precede prelight_ao_tex consumption so sky is never darkened"
+        );
+        let mut cache = ShaderCache::<(), ()>::new(
+            (),
+            bevy::render::render_resource::WgpuFeatures::empty(),
+            bevy::render::render_resource::DownlevelFlags::all(),
+            |_, _, _| Ok(()),
+        );
+        let id = bevy::asset::AssetId::<Shader>::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(0x7411_0001),
+        };
+        let mut shader = Shader::from_wgsl(src.to_owned(), "occlusion.wgsl");
+        shader.validate_shader = ValidateShader::Enabled;
+        cache.set_shader(id, shader);
+        cache
+            .get(0, id, &[])
+            .unwrap_or_else(|e| panic!("occlusion.wgsl failed Naga validation: {e:?}"));
     }
 }

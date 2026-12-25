@@ -1731,6 +1731,13 @@ impl Plugin for GasPlugin {
             source("prelight_ao.wgsl", include_str!("prelight_ao.wgsl")),
             "render/src/prelight_ao.wgsl",
         ));
+        if !app.is_plugin_added::<bevy::post_process::auto_exposure::AutoExposurePlugin>()
+            && app
+                .world()
+                .contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
+        {
+            app.add_plugins(bevy::post_process::auto_exposure::AutoExposurePlugin);
+        }
         app.init_resource::<GasInput>().add_plugins((
             ExtractResourcePlugin::<GasInput>::default(),
             ExtractComponentPlugin::<GasCamera>::default(),
@@ -1738,7 +1745,8 @@ impl Plugin for GasPlugin {
         app.add_systems(
             PostUpdate,
             (
-                ensure_gas_camera_main_texture_usages,
+                ensure_gas_camera_main_texture_usages
+                    .after(bevy::camera::CameraUpdateSystems),
                 crate::presentation::sync_tactical_auto_exposure,
                 (crate::presentation::sync_ssao, shadows::fit)
                     .after(bevy::transform::TransformSystems::Propagate)
@@ -2408,7 +2416,7 @@ fn water_layout() -> BindGroupLayoutDescriptor {
             frag_entry(9, texture_2d_array(TextureSampleType::Depth)),
             frag_entry(10, sampler(SamplerBindingType::Comparison)),
             frag_entry(11, uniform_buffer::<GpuLights>(true)),
-            frag_entry(12, uniform_buffer::<hiz::WaterSsrUniform>(false)),
+            frag_entry(12, uniform_buffer::<hiz::WaterSsrUniform>(true)),
             frag_entry(15, texture_2d(TextureSampleType::Float { filterable: false })),
             frag_entry(16, texture_2d(TextureSampleType::Float { filterable: false })),
             frag_entry(17, texture_2d(TextureSampleType::Float { filterable: false })),
@@ -4432,27 +4440,24 @@ fn draw_water(
         return;
     };
     hiz::ensure_water_norm_foam(&mut ctx, &cache, &mut hiz, &pipeline);
-    let ssr_uniform = match view_hiz {
-        Some(vh) => hiz::WaterSsrUniform {
-            prev_clip_from_world: vh.prev_clip_from_world,
-            ssr_params: Vec4::new(
-                if vh.prev_hdr_valid { 1.0 } else { 0.0 },
-                vh.hiz_mip_count.saturating_sub(1) as f32,
-                vh.prev_hdr_mip_count.saturating_sub(1) as f32,
-                0.0,
-            ),
-        },
-        None => hiz::WaterSsrUniform {
-            prev_clip_from_world: pipeline.uniform.get().clip_from_world,
-            ssr_params: Vec4::ZERO,
-        },
-    };
-    hiz.water_ssr_uniform.set(ssr_uniform);
-    hiz.water_ssr_uniform
-        .write_buffer(ctx.render_device(), &queue);
-    let Some(ssr_buf) = hiz.water_ssr_uniform.buffer().cloned() else {
+    let (Some(ssr_buf), Some(ssr_binding)) = (
+        hiz.water_ssr_uniforms.buffer().cloned(),
+        hiz.water_ssr_uniforms.binding(),
+    ) else {
         return;
     };
+    let ssr_offset = view_hiz.map_or(0, |vh| vh.ssr_uniform_offset);
+    if !target
+        .main_texture_other()
+        .usage()
+        .contains(TextureUsages::COPY_DST)
+        || !target
+            .main_texture()
+            .usage()
+            .contains(TextureUsages::COPY_SRC)
+    {
+        return;
+    }
     let copy_size = target.main_texture().size();
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -4463,8 +4468,12 @@ fn draw_water(
         copy_size,
     );
     let scene_copy_view = target.main_texture_other_view();
-    let hiz_view = view_hiz.map_or(&fallback.d2.texture_view, |vh| &vh.hiz_view);
-    let prev_hdr_view = view_hiz.map_or(&fallback.d2.texture_view, |vh| &vh.prev_hdr_view);
+    let hiz_view = view_hiz
+        .filter(|vh| vh.hiz_valid)
+        .map_or(&fallback.d2.texture_view, |vh| &vh.hiz_view);
+    let prev_hdr_view = view_hiz
+        .filter(|vh| vh.prev_hdr_valid)
+        .map_or(&fallback.d2.texture_view, |vh| &vh.prev_hdr_view);
     let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
     {
@@ -4516,7 +4525,7 @@ fn draw_water(
                     bg_entry(9, &shadows.directional_light_depth_texture_view),
                     bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
-                    bg_entry(12, hiz.water_ssr_uniform.binding().unwrap()),
+                    bg_entry(12, ssr_binding),
                     bg_entry(15, &half_targets.gi_sky_view),
                     bg_entry(16, &half_targets.gi_bounce_view),
                     bg_entry(17, hiz_view),
@@ -4554,7 +4563,7 @@ fn draw_water(
             multiview_mask: None,
         });
     pass.set_pipeline(draw);
-    pass.set_bind_group(0, group, &[offset.offset]);
+    pass.set_bind_group(0, group, &[offset.offset, ssr_offset]);
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
@@ -4637,6 +4646,17 @@ fn draw_sky_background(
     let Some(sky_buf) = pipeline.terrain_sky.buffer().cloned() else {
         return;
     };
+    if !target
+        .main_texture_other()
+        .usage()
+        .contains(TextureUsages::COPY_DST)
+        || !target
+            .main_texture()
+            .usage()
+            .contains(TextureUsages::COPY_SRC)
+    {
+        return;
+    }
     let copy_size = target.main_texture().size();
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -4850,13 +4870,14 @@ fn composite(
     drop(pass);
     span.end(ctx.command_encoder());
     if let Some(view_hiz) = view_hiz {
+        let unjittered_clip_from_world = view_hiz.curr_unjittered_clip_from_world;
         hiz::update_prev_hdr(
             ctx,
             cache,
             hiz,
             view_hiz,
             post.destination,
-            pipeline.uniform.get().clip_from_world,
+            unjittered_clip_from_world,
         );
     }
 }
@@ -4960,6 +4981,22 @@ mod lighting_tests {
             .count();
         assert_eq!(water_textures, 16, "water_layout must stay <= 16 sampled textures");
         assert!(water_textures <= 16);
+        assert!(
+            matches!(
+                w_layout.entries.iter().find(|e| e.binding == 12).unwrap().ty,
+                BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    ..
+                }
+            ),
+            "water_ssr_uniform binding 12 must use a dynamic uniform buffer for multi-view safety"
+        );
+        let shadow_patch = include_str!("../../../patches/bevy_pbr/src/render/shadow_sampling.wgsl");
+        assert!(
+            shadow_patch.contains("let sun_angular_tan = ortho_info.y * max(light_size, 0.0);"),
+            "sample_shadow_map_pcss ortho path must scale sun_angular_tan by light_size"
+        );
 
         let plume_layout = plume_half_layout();
         assert_eq!(
@@ -7164,5 +7201,38 @@ mod lighting_tests {
                 step_reduction * 100.0
             );
         }
+    }
+
+    #[test]
+    fn ensure_gas_camera_main_texture_usages_adds_copy_dst_on_camera_default_and_overwrite() {
+        let mut app = App::new();
+        app.add_systems(
+            PostUpdate,
+            ensure_gas_camera_main_texture_usages.after(bevy::camera::CameraUpdateSystems),
+        );
+        // Spawning `(Camera::default(), GasCamera)` collides on required `CameraMainTextureUsages`.
+        let cam = app.world_mut().spawn((Camera::default(), GasCamera)).id();
+        app.update();
+        assert!(
+            app.world()
+                .get::<CameraMainTextureUsages>(cam)
+                .unwrap()
+                .0
+                .contains(TextureUsages::COPY_DST),
+            "GasCamera must acquire TextureUsages::COPY_DST after PostUpdate"
+        );
+        // Overwriting CameraMainTextureUsages without COPY_DST is also healed.
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(CameraMainTextureUsages::default());
+        app.update();
+        assert!(
+            app.world()
+                .get::<CameraMainTextureUsages>(cam)
+                .unwrap()
+                .0
+                .contains(TextureUsages::COPY_DST),
+            "Overwritten CameraMainTextureUsages must regain COPY_DST"
+        );
     }
 }

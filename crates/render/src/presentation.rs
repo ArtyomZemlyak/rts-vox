@@ -30,7 +30,7 @@ use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 ///
 /// Disabled by default so deterministic golden captures and calibrated viewers
 /// stay bit-stable unless explicitly opted in.
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Component, Clone, Debug)]
 pub struct TacticalAutoExposure {
     pub enabled: bool,
     pub base_ev100: f32,
@@ -39,6 +39,20 @@ pub struct TacticalAutoExposure {
     pub speed_brighten: f32,
     pub speed_darken: f32,
     pub filter: std::ops::RangeInclusive<f32>,
+    cached_curve: Option<Handle<AutoExposureCompensationCurve>>,
+    cached_curve_key: Option<(u32, u32)>,
+}
+
+impl PartialEq for TacticalAutoExposure {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.base_ev100 == other.base_ev100
+            && self.ev_min_offset == other.ev_min_offset
+            && self.ev_max_offset == other.ev_max_offset
+            && self.speed_brighten == other.speed_brighten
+            && self.speed_darken == other.speed_darken
+            && self.filter == other.filter
+    }
 }
 
 impl TacticalAutoExposure {
@@ -58,6 +72,8 @@ impl TacticalAutoExposure {
             speed_brighten: Self::SPEED_BRIGHTEN,
             speed_darken: Self::SPEED_DARKEN,
             filter: 0.15..=0.88,
+            cached_curve: None,
+            cached_curve_key: None,
         }
     }
 
@@ -70,10 +86,20 @@ impl TacticalAutoExposure {
         (self.base_ev100 + self.ev_min_offset)..=(self.base_ev100 + self.ev_max_offset)
     }
 
-    /// Exposed linear `log2(luminance)` metering histogram range for Bevy `AutoExposure`.
+    /// Active exposed linear `log2(luminance)` envelope around `0.18` middle grey.
     pub fn log2_luminance_range(&self) -> std::ops::RangeInclusive<f32> {
         (Self::REF_LOG2_LUMINANCE + self.ev_min_offset)
             ..=(Self::REF_LOG2_LUMINANCE + self.ev_max_offset)
+    }
+
+    /// Histogram metering range passed to Bevy's `AutoExposure`.
+    /// Always includes `0.0` so Bevy's `prepare_buffers` initializes GPU exposure
+    /// state to `0.0f32.clamp(min_log_lum, max_log_lum) == 0.0` EV (avoiding a
+    /// `-1.724` EV dark flash on enable), while the piecewise-linear compensation
+    /// curve clamps the EV shift strictly to `[-ev_max_offset, -ev_min_offset]`.
+    pub fn bevy_metering_range(&self) -> std::ops::RangeInclusive<f32> {
+        let active = self.log2_luminance_range();
+        active.start().min(0.0)..=active.end().max(0.0)
     }
 
     /// CPU mirror of Bevy's `auto_exposure.wgsl` target exposure shift (in EV) for a
@@ -87,23 +113,28 @@ impl TacticalAutoExposure {
         Self::REF_LOG2_LUMINANCE - avg_log2
     }
 
-    /// Build the Bevy `AutoExposure` component with a flat `REF_LOG2_LUMINANCE`
-    /// compensation curve so calibrated `0.18` scenes produce `0.0` EV shift.
-    pub fn to_bevy_auto_exposure(
-        &self,
-        curves: &mut Assets<AutoExposureCompensationCurve>,
-    ) -> AutoExposure {
-        let range = self.log2_luminance_range();
-        let lo = *range.start();
-        let hi = *range.end();
-        let compensation_curve = AutoExposureCompensationCurve::from_curve(LinearSpline::new([
-            Vec2::new(lo, Self::REF_LOG2_LUMINANCE),
-            Vec2::new(hi, Self::REF_LOG2_LUMINANCE),
-        ]))
-        .map(|curve| curves.add(curve))
-        .unwrap_or_default();
+    fn build_compensation_curve(&self) -> Option<AutoExposureCompensationCurve> {
+        let active = self.log2_luminance_range();
+        let lo = *active.start();
+        let hi = *active.end();
+        let range = self.bevy_metering_range();
+        let range_lo = *range.start();
+        let range_hi = *range.end();
+        let mut pts = Vec::with_capacity(4);
+        if range_lo < lo - 1e-5 {
+            pts.push(Vec2::new(range_lo, range_lo - self.ev_min_offset));
+        }
+        pts.push(Vec2::new(lo, Self::REF_LOG2_LUMINANCE));
+        pts.push(Vec2::new(hi, Self::REF_LOG2_LUMINANCE));
+        if range_hi > hi + 1e-5 {
+            pts.push(Vec2::new(range_hi, range_hi - self.ev_max_offset));
+        }
+        AutoExposureCompensationCurve::from_curve(LinearSpline::new(pts)).ok()
+    }
+
+    fn build_auto_exposure(&self, compensation_curve: Handle<AutoExposureCompensationCurve>) -> AutoExposure {
         AutoExposure {
-            range,
+            range: self.bevy_metering_range(),
             filter: self.filter.clone(),
             speed_brighten: self.speed_brighten,
             speed_darken: self.speed_darken,
@@ -112,6 +143,67 @@ impl TacticalAutoExposure {
             ..default()
         }
     }
+
+    /// Build the Bevy `AutoExposure` component with a clamped compensation curve
+    /// so calibrated `0.18` scenes produce `0.0` EV shift and GPU initial state starts at `0.0` EV.
+    pub fn to_bevy_auto_exposure(
+        &self,
+        curves: &mut Assets<AutoExposureCompensationCurve>,
+    ) -> AutoExposure {
+        let compensation_curve = self
+            .build_compensation_curve()
+            .map(|curve| curves.add(curve))
+            .unwrap_or_default();
+        self.build_auto_exposure(compensation_curve)
+    }
+
+    /// Cached variant used by `sync_tactical_auto_exposure`: allocates at most one
+    /// `AutoExposureCompensationCurve` asset per camera and updates it in place.
+    pub fn to_bevy_auto_exposure_cached(
+        &mut self,
+        curves: &mut Assets<AutoExposureCompensationCurve>,
+    ) -> AutoExposure {
+        let key = (self.ev_min_offset.to_bits(), self.ev_max_offset.to_bits());
+        let handle = if let Some(existing) = self.cached_curve.clone() {
+            let needs_rebuild =
+                self.cached_curve_key != Some(key) || curves.get(&existing).is_none();
+            if needs_rebuild {
+                let mut pending = self.build_compensation_curve();
+                let updated = {
+                    if let Some(mut slot) = curves.get_mut(&existing) {
+                        if let Some(curve) = pending.take() {
+                            *slot = curve;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    self.cached_curve_key = Some(key);
+                    existing
+                } else if let Some(curve) = pending {
+                    let next = curves.add(curve);
+                    self.cached_curve = Some(next.clone());
+                    self.cached_curve_key = Some(key);
+                    next
+                } else {
+                    existing
+                }
+            } else {
+                existing
+            }
+        } else {
+            let next = self
+                .build_compensation_curve()
+                .map(|curve| curves.add(curve))
+                .unwrap_or_default();
+            self.cached_curve = Some(next.clone());
+            self.cached_curve_key = Some(key);
+            next
+        };
+        self.build_auto_exposure(handle)
+    }
 }
 
 /// Synchronize Bevy's `AutoExposure` component from `TacticalAutoExposure` when enabled.
@@ -119,11 +211,11 @@ pub fn sync_tactical_auto_exposure(
     mut commands: Commands,
     mut curves: Option<ResMut<Assets<AutoExposureCompensationCurve>>>,
     mut cameras: Query<
-        (Entity, &TacticalAutoExposure, Option<&mut AutoExposure>),
+        (Entity, &mut TacticalAutoExposure, Option<&mut AutoExposure>),
         Changed<TacticalAutoExposure>,
     >,
 ) {
-    for (entity, cfg, existing) in &mut cameras {
+    for (entity, mut cfg, existing) in &mut cameras {
         if !cfg.enabled {
             if existing.is_some() {
                 commands.entity(entity).remove::<AutoExposure>();
@@ -133,7 +225,9 @@ pub fn sync_tactical_auto_exposure(
         let Some(curves) = curves.as_deref_mut() else {
             continue;
         };
-        let next = cfg.to_bevy_auto_exposure(curves);
+        let next = cfg
+            .bypass_change_detection()
+            .to_bevy_auto_exposure_cached(curves);
         if let Some(mut ae) = existing {
             *ae = next;
         } else {
@@ -174,17 +268,21 @@ pub fn grading(g: look::Grade) -> ColorGrading {
         highlights: section(g.highlights),
     }
 }
+pub fn tonemapping(t: look::Tonemap) -> Tonemapping {
+    match t {
+        look::Tonemap::Aces => Tonemapping::AcesFitted,
+        look::Tonemap::AgX => Tonemapping::AgX,
+        look::Tonemap::Tony => Tonemapping::TonyMcMapface,
+        look::Tonemap::Filmic => Tonemapping::BlenderFilmic,
+    }
+}
+
 pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
     let sc = look::scene();
     let g = sc.grade;
     let v = sc.vignette;
     let o = sc.occlusion;
-    let tone = match sc.tonemap {
-        look::Tonemap::Aces => Tonemapping::AcesFitted,
-        look::Tonemap::AgX => Tonemapping::AgX,
-        look::Tonemap::Tony => Tonemapping::TonyMcMapface,
-        look::Tonemap::Filmic => Tonemapping::BlenderFilmic,
-    };
+    let tone = tonemapping(sc.tonemap);
     commands.entity(entity).insert((
         tone,
         Exposure { ev100: sc.ev100 },
@@ -415,7 +513,55 @@ mod tests {
         assert_eq!(ae.speed_brighten, TacticalAutoExposure::SPEED_BRIGHTEN);
         assert_eq!(ae.speed_darken, TacticalAutoExposure::SPEED_DARKEN);
         assert!((*ae.range.start() - (TacticalAutoExposure::REF_LOG2_LUMINANCE - 0.65)).abs() < 1e-5);
-        assert!((*ae.range.end() - (TacticalAutoExposure::REF_LOG2_LUMINANCE + 0.75)).abs() < 1e-5);
+        assert_eq!(*ae.range.end(), 0.0);
+        // Bevy's `prepare_buffers` initializes GPU exposure state to `0.0.clamp(min, max)`.
+        assert_eq!(
+            0.0_f32.clamp(*ae.range.start(), *ae.range.end()),
+            0.0,
+            "metering range must include 0.0 so Bevy auto_exposure starts at 0.0 EV without a dark flash"
+        );
+        let initial_handle = ae.compensation_curve.clone();
+        let initial_curve_count = app
+            .world()
+            .resource::<Assets<AutoExposureCompensationCurve>>()
+            .len();
+        assert_eq!(initial_curve_count, 1);
+
+        // Mood changes update base_ev100 without leaking new compensation curve assets.
+        for ev in [12.5_f32, 11.4, 13.8, 12.1, 13.0] {
+            app.world_mut()
+                .get_mut::<TacticalAutoExposure>(cam)
+                .unwrap()
+                .set_base_ev100(ev);
+            app.update();
+            let cur_ae = app.world().get::<AutoExposure>(cam).unwrap();
+            assert_eq!(cur_ae.compensation_curve, initial_handle);
+            assert_eq!(
+                app.world()
+                    .resource::<Assets<AutoExposureCompensationCurve>>()
+                    .len(),
+                initial_curve_count,
+                "mood changes must reuse the cached AutoExposureCompensationCurve handle"
+            );
+        }
+
+        // Updating offset bounds mutates the cached curve asset in place (zero leak).
+        {
+            let mut t = app.world_mut().get_mut::<TacticalAutoExposure>(cam).unwrap();
+            t.ev_min_offset = -0.50;
+            t.ev_max_offset = 0.60;
+        }
+        app.update();
+        assert_eq!(
+            app.world().get::<AutoExposure>(cam).unwrap().compensation_curve,
+            initial_handle
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<AutoExposureCompensationCurve>>()
+                .len(),
+            initial_curve_count
+        );
 
         app.world_mut()
             .get_mut::<TacticalAutoExposure>(cam)
@@ -426,5 +572,7 @@ mod tests {
             app.world().get::<AutoExposure>(cam).is_none(),
             "AutoExposure removed when TacticalAutoExposure disabled"
         );
+        assert_eq!(tonemapping(look::Tonemap::AgX), Tonemapping::AgX);
+        assert_eq!(tonemapping(look::Tonemap::Aces), Tonemapping::AcesFitted);
     }
 }

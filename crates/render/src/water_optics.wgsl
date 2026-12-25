@@ -286,7 +286,7 @@ fn trace_water_ssr(
     // so explosions, smoke plumes, tracers, hills, and trees reflect up to 150 m with
     // roughness-matched cone pre-filtering, falling back to `curr_rgb` on disocclusion.
     var refl_rgb=curr_rgb;
-    if water_ssr.ssr_params.x>0.5 {
+    if water_ssr.ssr_params.x>0.5 && textureDimensions(prev_hdr_color,0).x>1u {
         let prev_clip=water_ssr.prev_clip_from_world*vec4(hit_world,1.0);
         if prev_clip.w>0.001 {
             let prev_ndc=prev_clip.xyz/prev_clip.w;
@@ -302,9 +302,18 @@ fn trace_water_ssr(
                 let prev_rgb=clamp(textureSampleLevel(prev_hdr_color,sky_filter,prev_uv,cone_mip).rgb,vec3(0.0),vec3(12.0));
                 let prev_luma=dot(prev_rgb,vec3(0.2126,0.7152,0.0722));
                 let curr_luma=dot(curr_rgb,vec3(0.2126,0.7152,0.0722));
-                let valid_history=select(1.0,0.0,prev_luma<1e-4 && curr_luma>0.05);
+                let luma_hi=max(curr_luma,0.08);
+                let luma_ratio=prev_luma/luma_hi;
+                // Validate history on disocclusion: reject dark stale ghosts and mismatched
+                // non-HDR colors while preserving bright post-composite HDR explosions/plumes.
+                let color_diff=length(prev_rgb-curr_rgb)/(luma_hi+0.25);
+                let is_hdr_vfx=smoothstep(0.95,2.2,prev_luma);
+                let consistency=mix(1.0-smoothstep(0.65,1.85,color_diff),1.0,is_hdr_vfx*0.65);
+                let dark_ghost=smoothstep(0.25,0.65,luma_ratio);
+                let clamped_prev=clamp(prev_rgb,curr_rgb*0.35,max(curr_rgb*3.0+vec3(0.35),prev_rgb*is_hdr_vfx));
+                let valid_history=select(consistency*dark_ghost,0.0,prev_luma<1e-4 && curr_luma>0.05);
                 let prev_w=clamp(prev_in_screen*pan_trust*valid_history,0.0,1.0);
-                refl_rgb=mix(curr_rgb,prev_rgb,prev_w);
+                refl_rgb=mix(curr_rgb,clamped_prev,prev_w);
             }
         }
     }

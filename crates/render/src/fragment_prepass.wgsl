@@ -107,10 +107,14 @@ fn eval_vertex(
     let prev_alpha = view_uni.params.y;
     if active_idx != 0xffffffffu && active_idx < arrayLength(&active_motion) {
         let motion = active_motion[active_idx];
+        let rot_t = clamp(alpha, 0.0, 1.0);
+        let prev_rot_t = clamp(prev_alpha, 0.0, 1.0);
         pos = base_pos - motion.delta_pos.xyz * (1.0 - alpha);
-        rot = safe_normalize_q(mix(motion.rot_prev, base_rot, alpha));
+        rot = safe_normalize_q(mix(motion.rot_prev, base_rot, rot_t));
+        // Preserve linear velocity extrapolation across sim-tick rollover (`prev_alpha` in `[-1, 0]`)
+        // while keeping quaternion interpolation strictly within `[0, 1]`.
         prev_pos = base_pos - motion.delta_pos.xyz * (1.0 - prev_alpha);
-        prev_rot = safe_normalize_q(mix(motion.rot_prev, base_rot, prev_alpha));
+        prev_rot = safe_normalize_q(mix(motion.rot_prev, base_rot, prev_rot_t));
     }
 
     let mesh_id = slot.packed_meta.x;

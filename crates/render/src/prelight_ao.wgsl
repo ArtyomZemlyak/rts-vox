@@ -15,12 +15,11 @@ struct PrelightAoUniform {
 
 @group(0) @binding(0) var<uniform> cfg: PrelightAoUniform;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
-@group(0) @binding(2) var hiz_tex: texture_2d<f32>;
-@group(0) @binding(3) var normal_tex: texture_2d<f32>;
-@group(0) @binding(4) var out_ao: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var normal_tex: texture_2d<f32>;
+@group(0) @binding(3) var out_ao: texture_storage_2d<rgba16float, write>;
 
 const PI: f32 = 3.14159265;
-const HALF_PI: f32 = 1.57079633;
+const HALF_PI: f32 = 1.57079637;
 
 var<workgroup> tile_ao: array<vec4<f32>, 64>;
 var<workgroup> tile_zn: array<vec4<f32>, 64>;
@@ -68,17 +67,10 @@ fn view_pos_from_depth(uv: vec2<f32>, d: f32) -> vec3<f32> {
     return p.xyz / p.w;
 }
 
-fn sample_depth_hier(uv: vec2<f32>, step_px: f32, full_dims: vec2<i32>, max_hiz_mip: i32) -> f32 {
-    if step_px < 3.0 || max_hiz_mip < 0 {
-        let hi = max(full_dims - vec2<i32>(1), vec2<i32>(0));
-        let p = clamp(vec2<i32>(floor(uv * vec2<f32>(full_dims))), vec2<i32>(0), hi);
-        return textureLoad(depth_tex, p, 0);
-    }
-    let raw_mip = i32(floor(log2(max(step_px * 0.45, 1.0))));
-    let mip = clamp(raw_mip, 0, min(max_hiz_mip, 3));
-    let mdims = max(vec2<i32>(textureDimensions(hiz_tex, mip)), vec2<i32>(1));
-    let mp = clamp(vec2<i32>(floor(uv * vec2<f32>(mdims))), vec2<i32>(0), mdims - vec2<i32>(1));
-    return textureLoad(hiz_tex, mp, mip).r;
+fn sample_depth_full(uv: vec2<f32>, full_dims: vec2<i32>) -> f32 {
+    let hi = max(full_dims - vec2<i32>(1), vec2<i32>(0));
+    let p = clamp(vec2<i32>(floor(uv * vec2<f32>(full_dims))), vec2<i32>(0), hi);
+    return textureLoad(depth_tex, p, 0);
 }
 
 fn integrate_arc(h: f32, n: f32) -> f32 {
@@ -97,7 +89,6 @@ fn trace_sun_contact_shadow(
     jitter: f32,
     full_dims: vec2<i32>,
     dimsf: vec2<f32>,
-    max_hiz_mip: i32,
 ) -> f32 {
     if cfg.sun_dir_world.w <= 0.0 || dot(n_world, sun_world) <= 0.03 {
         return 1.0;
@@ -125,7 +116,6 @@ fn trace_sun_contact_shadow(
         return 1.0;
     }
 
-    let step_px = screen_span * (1.0 / 8.0);
     var shadow_occ = 0.0;
     for (var i = 0u; i < 8u; i = i + 1u) {
         let t = (f32(i) + 0.30 + 0.65 * jitter) * (1.0 / 8.0);
@@ -137,7 +127,7 @@ fn trace_sun_contact_shadow(
         if ray_d <= 0.0 || ray_d >= 1.0 {
             break;
         }
-        let sample_z = sample_depth_hier(suv, step_px * f32(i + 1u) * 0.35, full_dims, max_hiz_mip);
+        let sample_z = sample_depth_full(suv, full_dims);
         if sample_z <= 0.0 {
             continue;
         }
@@ -169,6 +159,15 @@ fn main(
     let in_bounds = i32(gid.x) < full_dims.x && i32(gid.y) < full_dims.y;
     let hi = max(full_dims - vec2<i32>(1), vec2<i32>(0));
     let p = clamp(vec2<i32>(gid.xy), vec2<i32>(0), hi);
+
+    // Uniform short-circuit to neutral when Occlusion is disabled (`strength <= 0`)
+    // or in `Mood::Legacy` (`modern < 0.5`). Placed before `workgroupBarrier()`.
+    if cfg.params.y <= 0.0 || cfg.params.w < 0.5 {
+        if in_bounds {
+            textureStore(out_ao, p, vec4<f32>(0.0, 0.0, 1.0, 1.0));
+        }
+        return;
+    }
 
     var raw_out = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     var zn_meta = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -205,7 +204,6 @@ fn main(
             let raw_screen_r = radius_w * px_per_unit;
             let coverage = smoothstep(0.85, 2.65, raw_screen_r);
             let screen_r = clamp(raw_screen_r, 1.25, 48.0);
-            let max_hiz_mip = i32(textureNumLevels(hiz_tex)) - 1;
 
             let noise = ign(pos_px);
             let step_jitter = fract(noise * 7.31 + 0.17);
@@ -231,9 +229,11 @@ fn main(
                         continue;
                     }
                     let proj_u = proj_n / proj_len;
-                    let cos_n = clamp(dot(proj_u, view_dir), -1.0, 1.0);
+                    // Clamp cos_n to [0, 1] and n_angle to [-HALF_PI, HALF_PI] so
+                    // grazing/backfacing normals never violate WGSL clamp(x, low <= high).
+                    let cos_n = clamp(dot(proj_u, view_dir), 0.0, 1.0);
                     let sin_n_sign = select(-1.0, 1.0, dot(proj_u, slice_dir) >= 0.0);
-                    let n_angle = sin_n_sign * acos(cos_n);
+                    let n_angle = clamp(sin_n_sign * acos(cos_n), -HALF_PI, HALF_PI);
 
                     var max_cos_pos = -1.0;
                     var max_cos_neg = -1.0;
@@ -242,10 +242,10 @@ fn main(
                         let s_px = max(1.0, s_frac * s_frac * screen_r);
                         let duv = (omega * s_px) / dimsf;
 
-                        // +slice_dir side
+                        // +slice_dir side (full-res depth avoids reverse-Z MAX Hi-Z halo bias)
                         let uv_p = uv + duv;
                         if all(uv_p >= vec2<f32>(0.0)) && all(uv_p <= vec2<f32>(1.0)) {
-                            let dp = sample_depth_hier(uv_p, s_px, full_dims, max_hiz_mip);
+                            let dp = sample_depth_full(uv_p, full_dims);
                             if dp > 0.0 {
                                 let delta = view_pos_from_depth(uv_p, dp) - view_pos;
                                 let dlen = length(delta);
@@ -261,7 +261,7 @@ fn main(
                         // -slice_dir side
                         let uv_m = uv - duv;
                         if all(uv_m >= vec2<f32>(0.0)) && all(uv_m <= vec2<f32>(1.0)) {
-                            let dm = sample_depth_hier(uv_m, s_px, full_dims, max_hiz_mip);
+                            let dm = sample_depth_full(uv_m, full_dims);
                             if dm > 0.0 {
                                 let delta = view_pos_from_depth(uv_m, dm) - view_pos;
                                 let dlen = length(delta);
@@ -312,7 +312,6 @@ fn main(
                 noise,
                 full_dims,
                 dimsf,
-                max_hiz_mip,
             );
 
             raw_out = vec4<f32>(oct_bent.x, oct_bent.y, ao_vis, contact_sun);

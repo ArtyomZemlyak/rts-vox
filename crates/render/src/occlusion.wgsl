@@ -197,6 +197,9 @@ fn fragment(in: In) -> @location(0) vec4<f32> {
     let dims = vec2<i32>(textureDimensions(screen_tex));
     let hi = dims - vec2<i32>(1, 1);
     let p = clamp(vec2<i32>(floor(in.position.xy)), vec2<i32>(0, 0), hi);
+    if (depth_at(p, hi) <= 0.0) {
+        return colour;
+    }
 
     // Fast path: consume already-computed pre-lighting XeGTAO + bent-normal + 8-step
     // contact shadow in 1 single fetch instead of 24 uncached depth/normal loads.

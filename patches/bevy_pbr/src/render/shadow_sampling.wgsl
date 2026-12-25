@@ -380,7 +380,8 @@ fn sample_shadow_map_pcss(
     var blur_size = 0.5;
     if (ortho_info.x > 0.0) {
         if (z_blocker > depth) {
-            let penumbra_world = (z_blocker - depth) * ortho_info.x * ortho_info.y;
+            let sun_angular_tan = ortho_info.y * max(light_size, 0.0);
+            let penumbra_world = (z_blocker - depth) * ortho_info.x * sun_angular_tan;
             blur_size = clamp(penumbra_world / max(texel_size, 0.005), 0.5, 6.0);
         }
     } else if (z_blocker > depth) {

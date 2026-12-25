@@ -107,18 +107,6 @@ fn oct_decode_bent(e: vec2<f32>) -> vec3<f32> {
     return safe_normalize_v3(v);
 }
 
-fn gtao_multibounce(visibility: f32, alb: vec3<f32>) -> vec3<f32> {
-    let a = 2.0404 * alb - vec3<f32>(0.3324);
-    let b = -4.7951 * alb + vec3<f32>(0.6417);
-    let c = 2.7552 * alb + vec3<f32>(0.6903);
-    let x = vec3<f32>(visibility);
-    return max(x, ((x * a + b) * x + c) * x);
-}
-
-fn lagarde_spec_occ(ndotv: f32, ao: f32, rough: f32) -> f32 {
-    return clamp(pow(ndotv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
-}
-
 fn molten_blackbody(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, mat_id: u32) -> vec3<f32> {
     // Two-octave ridged cellular fracture pattern: blazing white-hot seams inside cooling slag crust.
     let n0 = frag_noise3(world_pos * 1.15);
@@ -236,16 +224,17 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
         view_dir = to_cam / max(ray_dist, 1e-4);
     }
 
-    // Pre-lighting XeGTAO + octahedral bent normal + 8-step sun contact shadow (zero extra pass).
+    // Pre-lighting XeGTAO octahedral bent normal for directional IBL steering and
+    // PCSS contact-hardening openness. Diffuse/specular AO and contact-shadow
+    // attenuation are applied once per pixel by the post-opaque `occlusion.wgsl` pass
+    // so GPU debris is never darkened twice.
     let ao_dims = vec2<i32>(textureDimensions(prelight_ao_contact));
     var ao_vis = 1.0;
-    var contact_sun = 1.0;
     var bent_normal = normal;
     if ao_dims.x > 1 && ao_dims.y > 1 {
         let ao_px = clamp(vec2<i32>(floor(in.clip_pos.xy)), vec2<i32>(0), ao_dims - vec2<i32>(1));
         let ao_texel = textureLoad(prelight_ao_contact, ao_px, 0);
         ao_vis = clamp(ao_texel.z, 0.0, 1.0);
-        contact_sun = clamp(ao_texel.w, 0.0, 1.0);
         let bent_raw = oct_decode_bent(ao_texel.xy);
         bent_normal = safe_normalize_v3(mix(normal, bent_raw, (1.0 - ao_vis) * 0.65));
     }
@@ -253,7 +242,7 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let n_dot_l = max(0.0, dot(normal, sun));
     var visibility = 0.0;
     if n_dot_l > 0.0 {
-        visibility = mesh_sun_visibility_soft(in.world_pos, normal, in.clip_pos.xy, 1.0 - ao_vis) * contact_sun;
+        visibility = mesh_sun_visibility_soft(in.world_pos, normal, in.clip_pos.xy, 1.0 - ao_vis);
     }
 
     let use_sh = p.world_quality.z > 0.5 && p.sky_sh[6].w > 0.5;
@@ -328,10 +317,8 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let refl_dir = reflect(-view_dir, bent_normal);
     let refl_hemi = 0.5 + 0.5 * refl_dir.y;
     let env_sky = select(mix(ground_hemi, sky_hemi * 1.15, refl_hemi), eval_sky_sh(refl_dir), use_sh);
-    let diff_ao = gtao_multibounce(mix(1.0, ao_vis, 0.72), albedo);
-    let spec_ao = lagarde_spec_occ(n_dot_v, ao_vis, roughness);
-    let env_diff = albedo * (1.0 - metallic) * ambient * diff_ao;
-    let env_spec = select(f_env * env_sky * mix(1.0, 0.35, roughness * roughness) * spec_ao, vec3(0.), neutral);
+    let env_diff = albedo * (1.0 - metallic) * ambient;
+    let env_spec = select(f_env * env_sky * mix(1.0, 0.35, roughness * roughness), vec3(0.), neutral);
 
     var lit = env_diff + env_spec + direct_diff + direct_spec;
 
