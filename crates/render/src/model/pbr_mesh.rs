@@ -44,6 +44,55 @@ pub struct PbrTextures {
     pub metallic_scale: f32,
 }
 
+pub struct EvictedPbrKtx2 {
+    pub albedo: Box<[u8]>,
+    pub normal: Box<[u8]>,
+    pub orm: Box<[u8]>,
+    pub burned_orm: Box<[u8]>,
+}
+
+impl EvictedPbrKtx2 {
+    pub fn byte_len(&self) -> usize {
+        self.albedo.len() + self.normal.len() + self.orm.len() + self.burned_orm.len()
+    }
+}
+
+impl PbrTextures {
+    /// True when this VXM2 v2/v3 BC/KTX2 pack released its multi-megabyte KTX2 blobs
+    /// from permanent `OnceLock<Pack>` heap storage after validation/upload.
+    pub fn has_evicted_ktx2(&self) -> bool {
+        self.burned_orm.is_some() && self.albedo.is_empty()
+    }
+
+    /// Resident CPU heap bytes currently occupied by BC/KTX2 texture blobs on this struct.
+    pub fn resident_ktx2_bytes(&self) -> usize {
+        if self.burned_orm.is_none() {
+            return 0;
+        }
+        self.albedo.len()
+            + self.normal.as_ref().map_or(0, |b| b.len())
+            + self.orm.as_ref().map_or(0, |b| b.len())
+            + self.burned_orm.as_ref().map_or(0, |b| b.len())
+    }
+
+    pub(super) fn take_ktx2_blobs(&mut self) -> Option<EvictedPbrKtx2> {
+        self.burned_orm.as_ref()?;
+        if self.albedo.is_empty() {
+            return None;
+        }
+        let albedo = std::mem::take(&mut self.albedo);
+        let normal = self.normal.replace(Box::new([]))?;
+        let orm = self.orm.replace(Box::new([]))?;
+        let burned_orm = self.burned_orm.replace(Box::new([]))?;
+        Some(EvictedPbrKtx2 {
+            albedo,
+            normal,
+            orm,
+            burned_orm,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct PbrVertex {
     pub pos: [f32; 3],
@@ -535,6 +584,70 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
     })
 }
 
+/// Stream-parse only the validated KTX2 texture blobs from the front of a VXM2 v2/v3
+/// stream without re-parsing any trailing mesh frames (used for on-demand KTX2 reload
+/// after permanent CPU heap blobs have been released).
+pub(super) fn parse_vxm2_ktx2_blobs(bytes: &[u8]) -> Option<EvictedPbrKtx2> {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let mut r = Reader { data: bytes, at: 0 };
+    if r.take(4)? != MAGIC {
+        return None;
+    }
+    let version = r.byte()?;
+    if !matches!(version, 2 | 3) {
+        return None;
+    }
+    let flags = r.byte()?;
+    let mm = r.short()?;
+    let _turret_y = r.byte()?;
+    let frame_count = r.byte()?;
+    if !matches!(mm, 100 | 200 | 250 | 300 | 400 | 500) || frame_count == 0 || flags & !1 != 0 {
+        return None;
+    }
+    let emissive_strength = read_f32(&mut r)?;
+    let roughness_scale = read_f32(&mut r)?;
+    let metallic_scale = read_f32(&mut r)?;
+    if !(0.0..=MAX_EMISSIVE_STRENGTH).contains(&emissive_strength)
+        || !(0.0..=2.0).contains(&roughness_scale)
+        || !(0.0..=2.0).contains(&metallic_scale)
+    {
+        return None;
+    }
+    let _title = read_label(&mut r)?;
+    let _callsign = read_label(&mut r)?;
+
+    let block = |r: &mut Reader<'_>, vk, side| {
+        let len = r.number()?;
+        let data = r.take(len)?;
+        super::bc::valid(data, vk, side)?;
+        Some(Box::<[u8]>::from(data))
+    };
+    let a_len = r.number()?;
+    let a_data = r.take(a_len)?;
+    let side = u32::from_le_bytes(a_data.get(20..24)?.try_into().ok()?);
+    if !matches!(side, 2048 | 4096) {
+        return None;
+    }
+    super::bc::valid(a_data, 146, side)?;
+    let albedo = Box::<[u8]>::from(a_data);
+    let normal = block(&mut r, 141, side)?;
+    let orm = block(&mut r, 145, side)?;
+    let mut total_tex_pixels = 0usize;
+    let _emissive = read_qoi_blob(&mut r, true, &mut total_tex_pixels)??;
+    if total_tex_pixels != 256 * 256 {
+        return None;
+    }
+    let burned_orm = block(&mut r, 145, side / 2)?;
+    Some(EvictedPbrKtx2 {
+        albedo,
+        normal,
+        orm,
+        burned_orm,
+    })
+}
+
 pub(super) fn matches(pack: &Pack, body: &UnitBody) -> bool {
     if pack.pbr.is_none()
         || body.mm != pack.mm
@@ -682,11 +795,42 @@ fn emit_scar_quad(
         let e1 = pts[1] - pts[0];
         let e2 = pts[3] - pts[0];
         let qn = nrm_override.unwrap_or_else(|| e1.cross(e2).normalize());
-        let tu = tan_axis_override.unwrap_or_else(|| e1.normalize());
-        let handedness = if qn.cross(tu).dot(e2) < 0.0 {
-            -1.0
+        let du1 = uvs[1][0] - uvs[0][0];
+        let dv1 = uvs[1][1] - uvs[0][1];
+        let du2 = uvs[3][0] - uvs[0][0];
+        let dv2 = uvs[3][1] - uvs[0][1];
+        let det = du1 * dv2 - dv1 * du2;
+        let (tu, handedness) = if let Some(override_tu) = tan_axis_override {
+            let h = if qn.cross(override_tu).dot(e2) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            (override_tu, h)
+        } else if det.abs() > 1e-12 {
+            let inv_det = 1.0 / det;
+            let dp_du = (e1 * dv2 - e2 * dv1) * inv_det;
+            let dp_dv = (e2 * du1 - e1 * du2) * inv_det;
+            let tu_proj = (dp_du - qn * qn.dot(dp_du)).normalize_or_zero();
+            let tu_unit = if tu_proj.length_squared() > 0.5 {
+                tu_proj
+            } else {
+                e1.normalize()
+            };
+            let h = if qn.cross(tu_unit).dot(dp_dv) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            (tu_unit, h)
         } else {
-            1.0
+            let tu_unit = e1.normalize();
+            let h = if qn.cross(tu_unit).dot(e2) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            (tu_unit, h)
         };
         let qn_arr = qn.to_array();
         let tan = tu.extend(handedness).to_array();
@@ -736,6 +880,9 @@ struct Scratch {
     touched: Vec<usize>,
     masks: Vec<u8>,
     sparse: HashMap<u32, u32>,
+    dense_remap: Vec<u32>,
+    dense_touched: Vec<usize>,
+    energy_remap: HashMap<u32, u32>,
 }
 
 thread_local! {
@@ -757,7 +904,11 @@ impl Scratch {
             self.state[i] = MISSING;
             self.masks[i] = 0;
         }
+        for i in self.dense_touched.drain(..) {
+            self.dense_remap[i] = u32::MAX;
+        }
         self.sparse.clear();
+        self.energy_remap.clear();
         SCRATCH.with(|slot| slot.replace(self));
     }
 }
@@ -891,25 +1042,52 @@ fn pos_key(p: [f32; 3]) -> [u32; 3] {
 }
 
 enum VertexRemap {
-    Dense { table: Vec<u32>, stride: usize },
+    Dense {
+        table: Vec<u32>,
+        touched: Vec<usize>,
+        stride: usize,
+    },
     Sparse(HashMap<u32, u32>),
 }
 
 impl VertexRemap {
     #[inline]
-    fn get_mut(&mut self, vi: u32, below_split: bool, team_tinted: bool) -> &mut u32 {
+    fn get_or_insert_with(
+        &mut self,
+        vi: u32,
+        below_split: bool,
+        team_tinted: bool,
+        insert: impl FnOnce() -> u32,
+    ) -> u32 {
         match self {
-            Self::Dense { table, stride } => {
+            Self::Dense {
+                table,
+                touched,
+                stride,
+            } => {
                 let sub = if *stride == 4 {
                     (usize::from(below_split) << 1) | usize::from(team_tinted)
                 } else {
                     usize::from(team_tinted)
                 };
-                &mut table[(vi as usize) * *stride + sub]
+                let idx = (vi as usize) * *stride + sub;
+                let cur = table[idx];
+                if cur != u32::MAX {
+                    return cur;
+                }
+                let val = insert();
+                table[idx] = val;
+                touched.push(idx);
+                val
             }
             Self::Sparse(map) => {
                 let key = (vi << 2) | (u32::from(below_split) << 1) | u32::from(team_tinted);
-                map.entry(key).or_insert(u32::MAX)
+                if let Some(&cur) = map.get(&key) {
+                    return cur;
+                }
+                let val = insert();
+                map.insert(key, val);
+                val
             }
         }
     }
@@ -1091,6 +1269,443 @@ impl Pack {
         .filter(|(_, b)| !b.is_empty())
     }
 
+    /// Single-pass multi-partition VXM2 surface emitter for articulated sub-parts
+    /// sharing one voxel volume (`part_count` in `1..=4`, e.g. `[Turret, Cannon0, Cannon1]`
+    /// or `[Hull, Drum, Mast, Bore]`), scanning `rigid.cells` and `intact.tris` / CSR
+    /// owners once and reusing thread-local `Scratch` remap storage without repeated
+    /// `vec![u32::MAX; ...]` or `HashMap` allocations across sub-parts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pbr_surfaces_partitioned_multi(
+        &self,
+        segment: Option<usize>,
+        pivot: [f32; 3],
+        tint: [f32; 3],
+        present: impl Fn(Cell) -> bool,
+        partition: impl Fn(Cell) -> u8,
+        part_count: usize,
+        want_mask: u8,
+        dent: impl Fn(Cell) -> f32,
+    ) -> [Vec<(Surface, MeshBuf)>; 4] {
+        let mut out: [Vec<(Surface, MeshBuf)>; 4] = std::array::from_fn(|_| Vec::new());
+        let k_count = part_count.clamp(1, 4);
+        let active_mask = want_mask & (((1u16 << k_count) - 1) as u8);
+        if active_mask == 0 {
+            return out;
+        }
+        let Some(pbr) = &self.pbr else {
+            return out;
+        };
+        let group_idx = segment.map_or(0, |s| s.saturating_add(1));
+        let Some(rigid) = self.groups.get(group_idx) else {
+            return out;
+        };
+        let pgroup = &pbr.groups[group_idx];
+        let split = if segment.is_none() { self.turret_y } else { 0 };
+        let pivot_v = Vec3::from(pivot);
+        let [nx_u8, ny_u8, nz_u8] = rigid.origin;
+        let [nx, ny, _] = rigid.origin.map(usize::from);
+        let grid = &pgroup.cell_grid;
+
+        let mut present_cells = [0usize; 2];
+        let mut any_dented = false;
+        let mut scratch = Scratch::acquire(rigid.cells.len());
+        {
+            let Scratch {
+                state,
+                touched: sel_owners,
+                ..
+            } = &mut scratch;
+            for (i, &(p, _)) in rigid.cells.iter().enumerate() {
+                if state[i] == MISSING && present(p) {
+                    let d = dent(p).clamp(0., 1.);
+                    any_dented |= d > 0.;
+                    state[i] = d;
+                    present_cells[usize::from(p[1] < split)] += 1;
+                    sel_owners.push(i);
+                }
+            }
+        }
+
+        let pristine =
+            (0..2).all(|i| present_cells[i] == 0 || present_cells[i] == rigid.frame_cells[i]);
+        let peak = tint.into_iter().fold(0.001_f32, f32::max);
+        let team_srgb = tint.map(|v| {
+            let c = (v / peak).clamp(0.0, 1.0);
+            let p = c * (0.45 + 0.55 * c);
+            0.20 + 0.80 * p
+        });
+        let team_col = look::to_linear(team_srgb);
+
+        let mut pbr_bufs: [MeshBuf; 4] = std::array::from_fn(|_| MeshBuf::default());
+        let mut energy_bufs: [MeshBuf; 4] = std::array::from_fn(|_| MeshBuf::default());
+        let mut scar_bufs: [MeshBuf; 4] = std::array::from_fn(|_| MeshBuf::default());
+
+        if let Some(intact) = &pgroup.intact {
+            let any_present = present_cells[0] > 0 || present_cells[1] > 0;
+            if !any_dented && pristine && any_present {
+                let emit_layer = if split == 0 {
+                    [present_cells[0] > 0, false]
+                } else {
+                    [present_cells[1] > 0, present_cells[0] > 0]
+                };
+                let both_layers = emit_layer[0] && emit_layer[1];
+                let stride = if both_layers { 4 } else { 2 };
+                let needed = intact.vertices.len() * k_count * stride;
+                if scratch.dense_remap.len() < needed {
+                    scratch.dense_remap.resize(needed, u32::MAX);
+                }
+                let Scratch {
+                    dense_remap,
+                    dense_touched,
+                    energy_remap,
+                    ..
+                } = &mut scratch;
+
+                for tri in intact.tris.iter() {
+                    if !emit_layer[usize::from(tri.layer)] {
+                        continue;
+                    }
+                    let cell =
+                        intact_tri_cell(tri, &intact.vertices, split, rigid.origin, grid);
+                    let part = usize::from(partition(cell));
+                    if part >= k_count || (active_mask & (1u8 << part)) == 0 {
+                        continue;
+                    }
+                    let below_split = split != 0 && tri.layer == 0;
+                    let team_tinted = (tri.flags & TEAM_TINT_FLAG) != 0;
+                    let base_col = if team_tinted {
+                        team_col
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    };
+                    if (tri.flags & ENERGY_SHIELD_FLAG) != 0 {
+                        let ebuf = &mut energy_bufs[part];
+                        let mut out_tri = [0u32; 3];
+                        for (corner, &vi) in tri.v.iter().enumerate() {
+                            let key = (vi << 4)
+                                | ((part as u32) << 2)
+                                | (u32::from(below_split) << 1)
+                                | u32::from(team_tinted);
+                            let slot = energy_remap.entry(key).or_insert(u32::MAX);
+                            if *slot != u32::MAX {
+                                out_tri[corner] = *slot;
+                                continue;
+                            }
+                            let v = intact.vertices[vi as usize];
+                            let emitted_idx = ebuf.pos.len() as u32;
+                            ebuf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                            ebuf.nrm.push(v.nrm);
+                            ebuf.uv.push(v.uv);
+                            ebuf.tan.push(v.tan);
+                            ebuf.col.push(base_col);
+                            *slot = emitted_idx;
+                            out_tri[corner] = emitted_idx;
+                        }
+                        ebuf.idx.extend_from_slice(&out_tri);
+                        continue;
+                    }
+                    let pbuf = &mut pbr_bufs[part];
+                    let mut out_tri = [0u32; 3];
+                    for (corner, &vi) in tri.v.iter().enumerate() {
+                        let sub = if stride == 4 {
+                            (usize::from(below_split) << 1) | usize::from(team_tinted)
+                        } else {
+                            usize::from(team_tinted)
+                        };
+                        let idx = ((vi as usize) * k_count + part) * stride + sub;
+                        let cur = dense_remap[idx];
+                        if cur != u32::MAX {
+                            out_tri[corner] = cur;
+                            continue;
+                        }
+                        let v = intact.vertices[vi as usize];
+                        let emitted_idx = pbuf.pos.len() as u32;
+                        pbuf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                        pbuf.nrm.push(v.nrm);
+                        pbuf.uv.push(v.uv);
+                        pbuf.tan.push(v.tan);
+                        pbuf.col.push(base_col);
+                        dense_remap[idx] = emitted_idx;
+                        dense_touched.push(idx);
+                        out_tri[corner] = emitted_idx;
+                    }
+                    pbuf.idx.extend_from_slice(&out_tri);
+                }
+                scratch.release();
+                let cat = self.catalog_index();
+                for p in 0..k_count {
+                    if (active_mask & (1u8 << p)) == 0 {
+                        continue;
+                    }
+                    let sbuf = std::mem::take(&mut pbr_bufs[p]);
+                    let ebuf = std::mem::take(&mut energy_bufs[p]);
+                    if !sbuf.is_empty() {
+                        out[p].push((Surface::Shell(cat), sbuf));
+                    }
+                    if !ebuf.is_empty() {
+                        out[p].push((Surface::Energy(cat), ebuf));
+                    }
+                }
+                return out;
+            }
+        }
+
+        // CSR damaged/dented single-pass multi-partition fallback.
+        {
+            let Scratch {
+                state,
+                touched: sel_owners,
+                masks,
+                dense_remap,
+                dense_touched,
+                energy_remap,
+                ..
+            } = &mut scratch;
+
+            if !pristine {
+                let mut corners: [HashMap<(Cell, bool), (u32, u32)>; 4] =
+                    std::array::from_fn(|_| HashMap::new());
+                let mut keys: [Vec<(Cell, bool)>; 4] = std::array::from_fn(|_| Vec::new());
+                for &i in sel_owners.iter() {
+                    let mask = open_mask(rigid, i, split, |j| state[j] >= 0.);
+                    masks[i] = mask;
+                    if mask == 0 {
+                        continue;
+                    }
+                    let (cell, code) = rigid.cells[i];
+                    let part = usize::from(partition(cell));
+                    if part >= k_count || (active_mask & (1u8 << part)) == 0 {
+                        continue;
+                    }
+                    let role = code & 15;
+                    let depth = pgroup.depth[i];
+                    let weight = 82 + 5 * mask.count_ones() - 9 * u32::from(depth);
+                    let sbuf = &mut scar_bufs[part];
+                    for side in 0..6 {
+                        if mask & (1 << side) == 0 {
+                            continue;
+                        }
+                        let base = sbuf.pos.len();
+                        emit_scar_quad(sbuf, cell, side, pivot_v, [1.; 4], self.mm, role, depth);
+                        for &p in &sbuf.pos[base..] {
+                            let key = (
+                                (Vec3::from(p) + pivot_v)
+                                    .to_array()
+                                    .map(|x| x.round() as u8),
+                                cell[1] < split,
+                            );
+                            let entry = corners[part].entry(key).or_default();
+                            entry.0 += weight;
+                            entry.1 += 1;
+                            keys[part].push(key);
+                        }
+                    }
+                }
+                for p in 0..k_count {
+                    if (active_mask & (1u8 << p)) == 0 {
+                        continue;
+                    }
+                    for (col, key) in scar_bufs[p].col.iter_mut().zip(&keys[p]) {
+                        let (sum, count) = corners[p][key];
+                        let v = sum as f32 / (100 * count) as f32;
+                        *col = [col[0] * v, col[1] * v, col[2] * v, 1.];
+                    }
+                }
+            }
+
+            let smooth_vertex_dent = |pos: [f32; 3], below_split: bool, fallback: f32| -> f32 {
+                if !any_dented {
+                    return 0.0;
+                }
+                let mut sum = 0.0f32;
+                let mut count = 0u32;
+                let probe = |v: f32, lim: u8| -> (u8, u8) {
+                    let max_c = f32::from(lim.saturating_sub(1));
+                    let lo = (v - 0.06).floor().clamp(0.0, max_c) as u8;
+                    let hi = (v + 0.06).floor().clamp(0.0, max_c) as u8;
+                    (lo, hi)
+                };
+                let (x0, x1) = probe(pos[0], nx_u8);
+                let (y0, y1) = probe(pos[1], ny_u8);
+                let (z0, z1) = probe(pos[2], nz_u8);
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        if split != 0 && (y < split) != below_split {
+                            continue;
+                        }
+                        for z in z0..=z1 {
+                            let owner =
+                                grid[usize::from(x) + nx * (usize::from(y) + ny * usize::from(z))];
+                            if owner != OUTSIDE {
+                                let sd = state[usize::from(owner)];
+                                if sd >= 0.0 {
+                                    sum += sd;
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if count > 0 {
+                    sum / (count as f32)
+                } else {
+                    fallback
+                }
+            };
+
+            let both_layers = present_cells[0] > 0 && present_cells[1] > 0;
+            let stride = if both_layers { 4 } else { 2 };
+            let needed = pgroup.vertices.len() * k_count * stride;
+            if dense_remap.len() < needed {
+                dense_remap.resize(needed, u32::MAX);
+            }
+            let mut dented_verts: [Vec<(usize, ([u32; 3], bool))>; 4] =
+                std::array::from_fn(|_| Vec::new());
+            let mut dent_shared: [HashMap<([u32; 3], bool), (Vec3, f32)>; 4] =
+                std::array::from_fn(|_| HashMap::new());
+            let mut rims = HashMap::new();
+
+            for &owner_idx in sel_owners.iter() {
+                let d = state[owner_idx];
+                if d < 0.0 {
+                    continue;
+                }
+                let cell = rigid.cells[owner_idx].0;
+                let part = usize::from(partition(cell));
+                if part >= k_count || (active_mask & (1u8 << part)) == 0 {
+                    continue;
+                }
+                let tri_start = pgroup.owner_offsets[owner_idx] as usize;
+                let tri_end = pgroup.owner_offsets[owner_idx + 1] as usize;
+                if tri_start == tri_end {
+                    continue;
+                }
+                let below_split = cell[1] < split;
+                for tri in &pgroup.tris[tri_start..tri_end] {
+                    let team_tinted = (tri.flags & TEAM_TINT_FLAG) != 0;
+                    let base_col = if team_tinted {
+                        team_col
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    };
+                    if (tri.flags & ENERGY_SHIELD_FLAG) != 0 {
+                        let ebuf = &mut energy_bufs[part];
+                        let mut out_tri = [0u32; 3];
+                        for (corner, &vi) in tri.v.iter().enumerate() {
+                            let key = (vi << 4)
+                                | ((part as u32) << 2)
+                                | (u32::from(below_split) << 1)
+                                | u32::from(team_tinted);
+                            let slot = energy_remap.entry(key).or_insert(u32::MAX);
+                            if *slot != u32::MAX {
+                                out_tri[corner] = *slot;
+                                continue;
+                            }
+                            let v = pgroup.vertices[vi as usize];
+                            let emitted_idx = ebuf.pos.len() as u32;
+                            ebuf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                            ebuf.nrm.push(v.nrm);
+                            ebuf.uv.push(v.uv);
+                            ebuf.tan.push(v.tan);
+                            ebuf.col.push(base_col);
+                            *slot = emitted_idx;
+                            out_tri[corner] = emitted_idx;
+                        }
+                        ebuf.idx.extend_from_slice(&out_tri);
+                        continue;
+                    }
+                    let pbuf = &mut pbr_bufs[part];
+                    let mut out_tri = [0u32; 3];
+                    for (corner, &vi) in tri.v.iter().enumerate() {
+                        let sub = if stride == 4 {
+                            (usize::from(below_split) << 1) | usize::from(team_tinted)
+                        } else {
+                            usize::from(team_tinted)
+                        };
+                        let idx = ((vi as usize) * k_count + part) * stride + sub;
+                        let cur = dense_remap[idx];
+                        if cur != u32::MAX {
+                            out_tri[corner] = cur;
+                            continue;
+                        }
+                        let v = pgroup.vertices[vi as usize];
+                        let rim = if pristine {
+                            0.
+                        } else {
+                            *rims
+                                .entry((pos_key(v.pos), below_split))
+                                .or_insert_with(|| {
+                                    pgroup.rim(v.pos, below_split, split, rigid.origin, masks)
+                                })
+                        };
+                        let vd = smooth_vertex_dent(v.pos, below_split, d) * (1. - rim);
+                        let pos = (Vec3::from(v.pos) - pivot_v).to_array();
+                        let mut col = if vd > 0.0 {
+                            [
+                                base_col[0] * (1.0 - 0.42 * vd),
+                                base_col[1] * (1.0 - 0.46 * vd),
+                                base_col[2] * (1.0 - 0.50 * vd),
+                                1.0,
+                            ]
+                        } else {
+                            base_col
+                        };
+                        let emitted_idx = pbuf.pos.len() as u32;
+                        pbuf.pos.push(pos);
+                        pbuf.nrm.push(v.nrm);
+                        pbuf.uv.push(v.uv);
+                        pbuf.tan.push(v.tan);
+                        if rim > 0. {
+                            pbr_cut::scorch(&mut col, rim);
+                            let i = emitted_idx as usize;
+                            pbuf.scars.push((i..i + 1, rim));
+                        }
+                        pbuf.col.push(col);
+                        if vd > 0.0 {
+                            let key = (pos_key(v.pos), below_split);
+                            let entry = dent_shared[part].entry(key).or_insert((Vec3::ZERO, 0.0));
+                            entry.0 += Vec3::from(v.nrm);
+                            entry.1 = entry.1.max(vd);
+                            dented_verts[part].push((emitted_idx as usize, key));
+                        }
+                        dense_remap[idx] = emitted_idx;
+                        dense_touched.push(idx);
+                        out_tri[corner] = emitted_idx;
+                    }
+                    pbuf.idx.extend_from_slice(&out_tri);
+                }
+            }
+            for p in 0..k_count {
+                for (idx, key) in &dented_verts[p] {
+                    let (n_sum, strength) = dent_shared[p][key];
+                    let delta = n_sum.normalize_or_zero() * (strength * 0.055);
+                    pbr_bufs[p].pos[*idx] = (Vec3::from(pbr_bufs[p].pos[*idx]) - delta).to_array();
+                }
+            }
+        }
+        scratch.release();
+
+        let cat = self.catalog_index();
+        for p in 0..k_count {
+            if (active_mask & (1u8 << p)) == 0 {
+                continue;
+            }
+            let sbuf = std::mem::take(&mut pbr_bufs[p]);
+            let ebuf = std::mem::take(&mut energy_bufs[p]);
+            let cbuf = std::mem::take(&mut scar_bufs[p]);
+            if !sbuf.is_empty() {
+                out[p].push((Surface::Shell(cat), sbuf));
+            }
+            if !ebuf.is_empty() {
+                out[p].push((Surface::Energy(cat), ebuf));
+            }
+            if !cbuf.is_empty() {
+                out[p].push((Surface::Cut, cbuf));
+            }
+        }
+        out
+    }
+
     /// Compatibility adapter for callers that still expect tagged scar spans.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_pbr(
@@ -1158,34 +1773,35 @@ impl Pack {
         let mut present_cells = [0usize; 2];
         let mut any_dented = false;
         let mut scratch = Scratch::acquire(rigid.cells.len());
-        let Scratch {
-            state,
-            touched: sel_owners,
-            masks,
-            sparse,
-        } = &mut scratch;
-        let mut mark = |idx: usize, p: Cell| {
-            if state[idx] == MISSING && present(p) {
-                let d = dent(p).clamp(0., 1.);
-                any_dented |= d > 0.;
-                state[idx] = d;
-                present_cells[usize::from(p[1] < split)] += 1;
-                sel_owners.push(idx);
-            }
-        };
-        if let Some(sel) = selected {
-            for &p in sel {
-                let [x, y, z] = p.map(usize::from);
-                if x < nx && y < ny && z < nz {
-                    let owner = grid[x + nx * (y + ny * z)];
-                    if owner != OUTSIDE {
-                        mark(owner as usize, p);
+        {
+            let Scratch {
+                state,
+                touched: sel_owners,
+                ..
+            } = &mut scratch;
+            let mut mark = |idx: usize, p: Cell| {
+                if state[idx] == MISSING && present(p) {
+                    let d = dent(p).clamp(0., 1.);
+                    any_dented |= d > 0.;
+                    state[idx] = d;
+                    present_cells[usize::from(p[1] < split)] += 1;
+                    sel_owners.push(idx);
+                }
+            };
+            if let Some(sel) = selected {
+                for &p in sel {
+                    let [x, y, z] = p.map(usize::from);
+                    if x < nx && y < ny && z < nz {
+                        let owner = grid[x + nx * (y + ny * z)];
+                        if owner != OUTSIDE {
+                            mark(owner as usize, p);
+                        }
                     }
                 }
-            }
-        } else {
-            for (i, &(p, _)) in rigid.cells.iter().enumerate() {
-                mark(i, p);
+            } else {
+                for (i, &(p, _)) in rigid.cells.iter().enumerate() {
+                    mark(i, p);
+                }
             }
         }
 
@@ -1215,25 +1831,224 @@ impl Pack {
                 };
                 let both_layers = emit_layer[0] && emit_layer[1];
                 let stride = if both_layers { 4 } else { 2 };
-                let mut shell_remap = vec![u32::MAX; intact.vertices.len() * stride];
-                let mut energy_remap: HashMap<u32, u32> = HashMap::new();
-                for tri in intact.tris.iter() {
-                    if !emit_layer[usize::from(tri.layer)] {
-                        continue;
-                    }
-                    if partitioned {
-                        let cell = intact_tri_cell(
-                            tri,
-                            &intact.vertices,
-                            split,
-                            rigid.origin,
-                            grid,
-                        );
-                        if !want_cell(cell) {
+                let needed = intact.vertices.len() * stride;
+                if scratch.dense_remap.len() < needed {
+                    scratch.dense_remap.resize(needed, u32::MAX);
+                }
+                {
+                    let Scratch {
+                        dense_remap,
+                        dense_touched,
+                        energy_remap,
+                        ..
+                    } = &mut scratch;
+                    for tri in intact.tris.iter() {
+                        if !emit_layer[usize::from(tri.layer)] {
                             continue;
                         }
+                        if partitioned {
+                            let cell = intact_tri_cell(
+                                tri,
+                                &intact.vertices,
+                                split,
+                                rigid.origin,
+                                grid,
+                            );
+                            if !want_cell(cell) {
+                                continue;
+                            }
+                        }
+                        let below_split = split != 0 && tri.layer == 0;
+                        let team_tinted = (tri.flags & TEAM_TINT_FLAG) != 0;
+                        let base_col = if team_tinted {
+                            team_col
+                        } else {
+                            [1.0, 1.0, 1.0, 1.0]
+                        };
+                        if (tri.flags & ENERGY_SHIELD_FLAG) != 0 {
+                            let mut out_tri = [0u32; 3];
+                            for (corner, &vi) in tri.v.iter().enumerate() {
+                                let key = (vi << 2)
+                                    | (u32::from(below_split) << 1)
+                                    | u32::from(team_tinted);
+                                let slot = energy_remap.entry(key).or_insert(u32::MAX);
+                                if *slot != u32::MAX {
+                                    out_tri[corner] = *slot;
+                                    continue;
+                                }
+                                let v = intact.vertices[vi as usize];
+                                let emitted_idx = energy_buf.pos.len() as u32;
+                                energy_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                                energy_buf.nrm.push(v.nrm);
+                                energy_buf.uv.push(v.uv);
+                                energy_buf.tan.push(v.tan);
+                                energy_buf.col.push(base_col);
+                                *slot = emitted_idx;
+                                out_tri[corner] = emitted_idx;
+                            }
+                            energy_buf.idx.extend_from_slice(&out_tri);
+                            continue;
+                        }
+                        let mut out_tri = [0u32; 3];
+                        for (corner, &vi) in tri.v.iter().enumerate() {
+                            let sub = if stride == 4 {
+                                (usize::from(below_split) << 1) | usize::from(team_tinted)
+                            } else {
+                                usize::from(team_tinted)
+                            };
+                            let idx = (vi as usize) * stride + sub;
+                            let cur = dense_remap[idx];
+                            if cur != u32::MAX {
+                                out_tri[corner] = cur;
+                                continue;
+                            }
+                            let v = intact.vertices[vi as usize];
+                            let emitted_idx = pbr_buf.pos.len() as u32;
+                            pbr_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                            pbr_buf.nrm.push(v.nrm);
+                            pbr_buf.uv.push(v.uv);
+                            pbr_buf.tan.push(v.tan);
+                            pbr_buf.col.push(base_col);
+                            dense_remap[idx] = emitted_idx;
+                            dense_touched.push(idx);
+                            out_tri[corner] = emitted_idx;
+                        }
+                        pbr_buf.idx.extend_from_slice(&out_tri);
                     }
-                    let below_split = split != 0 && tri.layer == 0;
+                }
+                scratch.release();
+                return;
+            }
+        }
+
+        let mut dented_verts: Vec<(usize, ([u32; 3], bool))> = Vec::new();
+        let mut dent_shared: HashMap<([u32; 3], bool), (Vec3, f32)> = HashMap::new();
+        {
+            let Scratch {
+                state,
+                touched: sel_owners,
+                masks,
+                sparse,
+                dense_remap,
+                dense_touched,
+                energy_remap,
+            } = &mut scratch;
+
+            if !pristine {
+                // Sum integer weights on original lattice corners. All incident
+                // faces in one layer receive exactly the same modulation.
+                let mut corners = HashMap::<(Cell, bool), (u32, u32)>::new();
+                let start = scar_buf.pos.len();
+                let mut keys = Vec::new();
+                for &i in sel_owners.iter() {
+                    let mask = open_mask(rigid, i, split, |j| state[j] >= 0.);
+                    masks[i] = mask;
+                    let (cell, code) = rigid.cells[i];
+                    if mask == 0 || (partitioned && !want_cell(cell)) {
+                        continue;
+                    }
+                    let role = code & 15;
+                    let depth = pgroup.depth[i];
+                    let weight = 82 + 5 * mask.count_ones() - 9 * u32::from(depth);
+                    for side in 0..6 {
+                        if mask & (1 << side) == 0 {
+                            continue;
+                        }
+                        let base = scar_buf.pos.len();
+                        emit_scar_quad(scar_buf, cell, side, pivot_v, [1.; 4], self.mm, role, depth);
+                        for &p in &scar_buf.pos[base..] {
+                            let key = (
+                                (Vec3::from(p) + pivot_v)
+                                    .to_array()
+                                    .map(|x| x.round() as u8),
+                                cell[1] < split,
+                            );
+                            let entry = corners.entry(key).or_default();
+                            entry.0 += weight;
+                            entry.1 += 1;
+                            keys.push(key);
+                        }
+                    }
+                }
+                for (col, key) in scar_buf.col[start..].iter_mut().zip(keys) {
+                    let (sum, count) = corners[&key];
+                    let v = sum as f32 / (100 * count) as f32;
+                    *col = [col[0] * v, col[1] * v, col[2] * v, 1.];
+                }
+            }
+
+            // Smooth O(1) spatial dent lookup so vertices lying on sliced voxel-plane
+            // seams share identical displacement and scorch shading across adjacent
+            // triangles without binary searches.
+            let smooth_vertex_dent = |pos: [f32; 3], below_split: bool, fallback: f32| -> f32 {
+                if !any_dented {
+                    return 0.0;
+                }
+                let mut sum = 0.0f32;
+                let mut count = 0u32;
+                let probe = |v: f32, lim: u8| -> (u8, u8) {
+                    let max_c = f32::from(lim.saturating_sub(1));
+                    let lo = (v - 0.06).floor().clamp(0.0, max_c) as u8;
+                    let hi = (v + 0.06).floor().clamp(0.0, max_c) as u8;
+                    (lo, hi)
+                };
+                let (x0, x1) = probe(pos[0], nx_u8);
+                let (y0, y1) = probe(pos[1], ny_u8);
+                let (z0, z1) = probe(pos[2], nz_u8);
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        if split != 0 && (y < split) != below_split {
+                            continue;
+                        }
+                        for z in z0..=z1 {
+                            let owner =
+                                grid[usize::from(x) + nx * (usize::from(y) + ny * usize::from(z))];
+                            if owner != OUTSIDE {
+                                let sd = state[usize::from(owner)];
+                                if sd >= 0.0 {
+                                    sum += sd;
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if count > 0 {
+                    sum / (count as f32)
+                } else {
+                    fallback
+                }
+            };
+
+            let both_layers = present_cells[0] > 0 && present_cells[1] > 0;
+            let mut remap = if selected.is_some() || partitioned {
+                VertexRemap::Sparse(std::mem::take(sparse))
+            } else {
+                let stride = if both_layers { 4 } else { 2 };
+                let needed = pgroup.vertices.len() * stride;
+                if dense_remap.len() < needed {
+                    dense_remap.resize(needed, u32::MAX);
+                }
+                VertexRemap::Dense {
+                    table: std::mem::take(dense_remap),
+                    touched: std::mem::take(dense_touched),
+                    stride,
+                }
+            };
+
+            let mut rims = HashMap::new();
+            let mut emit_owner = |owner_idx: usize| {
+                let d = state[owner_idx];
+                if d < 0.0 {
+                    return;
+                }
+                let tri_start = pgroup.owner_offsets[owner_idx] as usize;
+                let tri_end = pgroup.owner_offsets[owner_idx + 1] as usize;
+                if tri_start == tri_end {
+                    return;
+                }
+                let below_split = rigid.cells[owner_idx].0[1] < split;
+                for tri in &pgroup.tris[tri_start..tri_end] {
                     let team_tinted = (tri.flags & TEAM_TINT_FLAG) != 0;
                     let base_col = if team_tinted {
                         team_col
@@ -1243,15 +2058,14 @@ impl Pack {
                     if (tri.flags & ENERGY_SHIELD_FLAG) != 0 {
                         let mut out_tri = [0u32; 3];
                         for (corner, &vi) in tri.v.iter().enumerate() {
-                            let key = (vi << 2)
-                                | (u32::from(below_split) << 1)
-                                | u32::from(team_tinted);
+                            let key =
+                                (vi << 2) | (u32::from(below_split) << 1) | u32::from(team_tinted);
                             let slot = energy_remap.entry(key).or_insert(u32::MAX);
                             if *slot != u32::MAX {
                                 out_tri[corner] = *slot;
                                 continue;
                             }
-                            let v = intact.vertices[vi as usize];
+                            let v = pgroup.vertices[vi as usize];
                             let emitted_idx = energy_buf.pos.len() as u32;
                             energy_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
                             energy_buf.nrm.push(v.nrm);
@@ -1266,238 +2080,68 @@ impl Pack {
                     }
                     let mut out_tri = [0u32; 3];
                     for (corner, &vi) in tri.v.iter().enumerate() {
-                        let sub = if stride == 4 {
-                            (usize::from(below_split) << 1) | usize::from(team_tinted)
-                        } else {
-                            usize::from(team_tinted)
-                        };
-                        let slot = &mut shell_remap[(vi as usize) * stride + sub];
-                        if *slot != u32::MAX {
-                            out_tri[corner] = *slot;
-                            continue;
-                        }
-                        let v = intact.vertices[vi as usize];
-                        let emitted_idx = pbr_buf.pos.len() as u32;
-                        pbr_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
-                        pbr_buf.nrm.push(v.nrm);
-                        pbr_buf.uv.push(v.uv);
-                        pbr_buf.tan.push(v.tan);
-                        pbr_buf.col.push(base_col);
-                        *slot = emitted_idx;
-                        out_tri[corner] = emitted_idx;
+                        out_tri[corner] =
+                            remap.get_or_insert_with(vi, below_split, team_tinted, || {
+                                let v = pgroup.vertices[vi as usize];
+                                let rim = if pristine || !record_rims {
+                                    0.
+                                } else {
+                                    *rims.entry((pos_key(v.pos), below_split)).or_insert_with(
+                                        || pgroup.rim(v.pos, below_split, split, rigid.origin, masks),
+                                    )
+                                };
+                                let vd = smooth_vertex_dent(v.pos, below_split, d) * (1. - rim);
+                                let pos = (Vec3::from(v.pos) - pivot_v).to_array();
+                                let mut col = if vd > 0.0 {
+                                    [
+                                        base_col[0] * (1.0 - 0.42 * vd),
+                                        base_col[1] * (1.0 - 0.46 * vd),
+                                        base_col[2] * (1.0 - 0.50 * vd),
+                                        1.0,
+                                    ]
+                                } else {
+                                    base_col
+                                };
+                                let emitted_idx = pbr_buf.pos.len() as u32;
+                                pbr_buf.pos.push(pos);
+                                pbr_buf.nrm.push(v.nrm);
+                                pbr_buf.uv.push(v.uv);
+                                pbr_buf.tan.push(v.tan);
+                                if rim > 0. {
+                                    pbr_cut::scorch(&mut col, rim);
+                                    if record_rims {
+                                        let i = emitted_idx as usize;
+                                        pbr_buf.scars.push((i..i + 1, rim));
+                                    }
+                                }
+                                pbr_buf.col.push(col);
+                                if vd > 0.0 {
+                                    let key = (pos_key(v.pos), below_split);
+                                    let entry =
+                                        dent_shared.entry(key).or_insert((Vec3::ZERO, 0.0));
+                                    entry.0 += Vec3::from(v.nrm);
+                                    entry.1 = entry.1.max(vd);
+                                    dented_verts.push((emitted_idx as usize, key));
+                                }
+                                emitted_idx
+                            });
                     }
                     pbr_buf.idx.extend_from_slice(&out_tri);
                 }
-                scratch.release();
-                return;
-            }
-        }
-
-        if !pristine {
-            // Sum integer weights on original lattice corners. All incident
-            // faces in one layer receive exactly the same modulation.
-            let mut corners = HashMap::<(Cell, bool), (u32, u32)>::new();
-            let start = scar_buf.pos.len();
-            let mut keys = Vec::new();
-            for &i in sel_owners.iter() {
-                let mask = open_mask(rigid, i, split, |j| state[j] >= 0.);
-                masks[i] = mask;
-                let (cell, code) = rigid.cells[i];
-                if mask == 0 || (partitioned && !want_cell(cell)) {
-                    continue;
-                }
-                let role = code & 15;
-                let depth = pgroup.depth[i];
-                let weight = 82 + 5 * mask.count_ones() - 9 * u32::from(depth);
-                for side in 0..6 {
-                    if mask & (1 << side) == 0 {
-                        continue;
-                    }
-                    let base = scar_buf.pos.len();
-                    emit_scar_quad(scar_buf, cell, side, pivot_v, [1.; 4], self.mm, role, depth);
-                    for &p in &scar_buf.pos[base..] {
-                        let key = (
-                            (Vec3::from(p) + pivot_v)
-                                .to_array()
-                                .map(|x| x.round() as u8),
-                            cell[1] < split,
-                        );
-                        let entry = corners.entry(key).or_default();
-                        entry.0 += weight;
-                        entry.1 += 1;
-                        keys.push(key);
-                    }
-                }
-            }
-            for (col, key) in scar_buf.col[start..].iter_mut().zip(keys) {
-                let (sum, count) = corners[&key];
-                let v = sum as f32 / (100 * count) as f32;
-                *col = [col[0] * v, col[1] * v, col[2] * v, 1.];
-            }
-        }
-
-        // Smooth O(1) spatial dent lookup so vertices lying on sliced voxel-plane
-        // seams share identical displacement and scorch shading across adjacent
-        // triangles without binary searches.
-        let smooth_vertex_dent = |pos: [f32; 3], below_split: bool, fallback: f32| -> f32 {
-            if !any_dented {
-                return 0.0;
-            }
-            let mut sum = 0.0f32;
-            let mut count = 0u32;
-            let probe = |v: f32, lim: u8| -> (u8, u8) {
-                let max_c = f32::from(lim.saturating_sub(1));
-                let lo = (v - 0.06).floor().clamp(0.0, max_c) as u8;
-                let hi = (v + 0.06).floor().clamp(0.0, max_c) as u8;
-                (lo, hi)
             };
-            let (x0, x1) = probe(pos[0], nx_u8);
-            let (y0, y1) = probe(pos[1], ny_u8);
-            let (z0, z1) = probe(pos[2], nz_u8);
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    if split != 0 && (y < split) != below_split {
-                        continue;
-                    }
-                    for z in z0..=z1 {
-                        let owner =
-                            grid[usize::from(x) + nx * (usize::from(y) + ny * usize::from(z))];
-                        if owner != OUTSIDE {
-                            let sd = state[usize::from(owner)];
-                            if sd >= 0.0 {
-                                sum += sd;
-                                count += 1;
-                            }
-                        }
-                    }
+
+            for &i in sel_owners.iter() {
+                if !partitioned || want_cell(rigid.cells[i].0) {
+                    emit_owner(i);
                 }
             }
-            if count > 0 {
-                sum / (count as f32)
-            } else {
-                fallback
-            }
-        };
-
-        let both_layers = present_cells[0] > 0 && present_cells[1] > 0;
-        let mut remap = if selected.is_some() || partitioned {
-            VertexRemap::Sparse(std::mem::take(sparse))
-        } else {
-            let stride = if both_layers { 4 } else { 2 };
-            VertexRemap::Dense {
-                table: vec![u32::MAX; pgroup.vertices.len() * stride],
-                stride,
-            }
-        };
-        let mut dented_verts: Vec<(usize, ([u32; 3], bool))> = Vec::new();
-        let mut dent_shared: HashMap<([u32; 3], bool), (Vec3, f32)> = HashMap::new();
-        let mut energy_remap: HashMap<u32, u32> = HashMap::new();
-
-        let mut rims = HashMap::new();
-        let mut emit_owner = |owner_idx: usize| {
-            let d = state[owner_idx];
-            if d < 0.0 {
-                return;
-            }
-            let tri_start = pgroup.owner_offsets[owner_idx] as usize;
-            let tri_end = pgroup.owner_offsets[owner_idx + 1] as usize;
-            if tri_start == tri_end {
-                return;
-            }
-            let below_split = rigid.cells[owner_idx].0[1] < split;
-            for tri in &pgroup.tris[tri_start..tri_end] {
-                let team_tinted = (tri.flags & TEAM_TINT_FLAG) != 0;
-                let base_col = if team_tinted {
-                    team_col
-                } else {
-                    [1.0, 1.0, 1.0, 1.0]
-                };
-                if (tri.flags & ENERGY_SHIELD_FLAG) != 0 {
-                    let mut out_tri = [0u32; 3];
-                    for (corner, &vi) in tri.v.iter().enumerate() {
-                        let key =
-                            (vi << 2) | (u32::from(below_split) << 1) | u32::from(team_tinted);
-                        let slot = energy_remap.entry(key).or_insert(u32::MAX);
-                        if *slot != u32::MAX {
-                            out_tri[corner] = *slot;
-                            continue;
-                        }
-                        let v = pgroup.vertices[vi as usize];
-                        let emitted_idx = energy_buf.pos.len() as u32;
-                        energy_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
-                        energy_buf.nrm.push(v.nrm);
-                        energy_buf.uv.push(v.uv);
-                        energy_buf.tan.push(v.tan);
-                        energy_buf.col.push(base_col);
-                        *slot = emitted_idx;
-                        out_tri[corner] = emitted_idx;
-                    }
-                    energy_buf.idx.extend_from_slice(&out_tri);
-                    continue;
+            match remap {
+                VertexRemap::Sparse(map) => *sparse = map,
+                VertexRemap::Dense { table, touched, .. } => {
+                    *dense_remap = table;
+                    *dense_touched = touched;
                 }
-                let mut out_tri = [0u32; 3];
-                for (corner, &vi) in tri.v.iter().enumerate() {
-                    let slot = remap.get_mut(vi, below_split, team_tinted);
-                    if *slot != u32::MAX {
-                        out_tri[corner] = *slot;
-                        continue;
-                    }
-                    let v = pgroup.vertices[vi as usize];
-                    let rim = if pristine || !record_rims {
-                        0.
-                    } else {
-                        *rims
-                            .entry((pos_key(v.pos), below_split))
-                            .or_insert_with(|| {
-                                pgroup.rim(v.pos, below_split, split, rigid.origin, masks)
-                            })
-                    };
-                    let vd = smooth_vertex_dent(v.pos, below_split, d) * (1. - rim);
-                    let pos = (Vec3::from(v.pos) - pivot_v).to_array();
-                    let mut col = if vd > 0.0 {
-                        [
-                            base_col[0] * (1.0 - 0.42 * vd),
-                            base_col[1] * (1.0 - 0.46 * vd),
-                            base_col[2] * (1.0 - 0.50 * vd),
-                            1.0,
-                        ]
-                    } else {
-                        base_col
-                    };
-                    let emitted_idx = pbr_buf.pos.len() as u32;
-                    pbr_buf.pos.push(pos);
-                    pbr_buf.nrm.push(v.nrm);
-                    pbr_buf.uv.push(v.uv);
-                    pbr_buf.tan.push(v.tan);
-                    if rim > 0. {
-                        pbr_cut::scorch(&mut col, rim);
-                        if record_rims {
-                            let i = emitted_idx as usize;
-                            pbr_buf.scars.push((i..i + 1, rim));
-                        }
-                    }
-                    pbr_buf.col.push(col);
-                    if vd > 0.0 {
-                        let key = (pos_key(v.pos), below_split);
-                        let entry = dent_shared.entry(key).or_insert((Vec3::ZERO, 0.0));
-                        entry.0 += Vec3::from(v.nrm);
-                        entry.1 = entry.1.max(vd);
-                        dented_verts.push((emitted_idx as usize, key));
-                    }
-                    *slot = emitted_idx;
-                    out_tri[corner] = emitted_idx;
-                }
-                pbr_buf.idx.extend_from_slice(&out_tri);
             }
-        };
-
-        for &i in sel_owners.iter() {
-            if !partitioned || want_cell(rigid.cells[i].0) {
-                emit_owner(i);
-            }
-        }
-        if let VertexRemap::Sparse(map) = remap {
-            scratch.sparse = map;
         }
         scratch.release();
 
@@ -2085,6 +2729,115 @@ mod tests {
                 assert!(tan_v.dot(qn).abs() < 1e-5);
                 assert!((buf.tan[b][3] - 1.0).abs() < 1e-5);
                 assert!(buf.col[b][0] < buf.col[b + 2][0], "outer lip must be darker scorched");
+            }
+        }
+    }
+
+    #[test]
+    fn all_four_breach_lip_skirts_align_tangent_and_bitangent_with_uv_gradients() {
+        for side in 0..6 {
+            let mut buf = MeshBuf::default();
+            emit_scar_quad(&mut buf, [2, 3, 4], side, Vec3::ZERO, [1.; 4], 200, 1, 0);
+            assert_eq!(buf.pos.len(), SCAR_FACE_VERTS);
+            let face_u = (Vec3::from(buf.pos[1]) - Vec3::from(buf.pos[0])).normalize();
+            let face_v = (Vec3::from(buf.pos[3]) - Vec3::from(buf.pos[0])).normalize();
+
+            // Check bulkhead (q=0) and all 4 beveled lip skirts (q=1..=4), verifying both
+            // triangles of every quad against the exact surface UV Jacobian (+dP/du, +dP/dv).
+            for q in 0..SCAR_FACE_QUADS {
+                let tri_offset = q * 6;
+                for t in 0..2 {
+                    let i0 = buf.idx[tri_offset + t * 3] as usize;
+                    let i1 = buf.idx[tri_offset + t * 3 + 1] as usize;
+                    let i2 = buf.idx[tri_offset + t * 3 + 2] as usize;
+                    let p0 = Vec3::from(buf.pos[i0]);
+                    let e1 = Vec3::from(buf.pos[i1]) - p0;
+                    let e2 = Vec3::from(buf.pos[i2]) - p0;
+                    let du1 = buf.uv[i1][0] - buf.uv[i0][0];
+                    let dv1 = buf.uv[i1][1] - buf.uv[i0][1];
+                    let du2 = buf.uv[i2][0] - buf.uv[i0][0];
+                    let dv2 = buf.uv[i2][1] - buf.uv[i0][1];
+                    let det = du1 * dv2 - dv1 * du2;
+                    assert!(
+                        det > 1e-8,
+                        "side={side} quad={q} tri={t} degenerate or inverted UV det={det}"
+                    );
+                    let dp_du = ((e1 * dv2 - e2 * dv1) / det).normalize();
+                    let dp_dv = ((e2 * du1 - e1 * du2) / det).normalize();
+
+                    let qn = Vec3::from(buf.nrm[i0]);
+                    let tan = Vec3::new(buf.tan[i0][0], buf.tan[i0][1], buf.tan[i0][2]);
+                    let handedness = buf.tan[i0][3];
+                    let bitan = handedness * qn.cross(tan);
+
+                    assert!(
+                        tan.dot(dp_du) > 0.9999,
+                        "side={side} quad={q} tri={t}: tangent {tan:?} misaligned with +dP/du {dp_du:?} (dot={})",
+                        tan.dot(dp_du)
+                    );
+                    assert!(
+                        bitan.dot(dp_dv) > 0.9999,
+                        "side={side} quad={q} tri={t}: bitangent {bitan:?} misaligned with +dP/dv {dp_dv:?} (dot={})",
+                        bitan.dot(dp_dv)
+                    );
+                    // Projections onto face (u, v) axes must stay strictly positive on all 4 skirts
+                    // (never rotated 90/180/270 degrees along perimeter edges 1, 2, 3).
+                    assert!(
+                        tan.dot(face_u) > 0.30,
+                        "side={side} quad={q}: skirt tangent rotated away from +u ({})",
+                        tan.dot(face_u)
+                    );
+                    assert!(
+                        bitan.dot(face_v) > 0.30,
+                        "side={side} quad={q}: skirt bitangent rotated away from +v ({})",
+                        bitan.dot(face_v)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_pass_multi_partition_matches_per_part_across_intact_and_damaged_modes() {
+        let pack = Pack::parse(build_test_vxm2(0).into()).unwrap();
+        let classify = |c: Cell| -> u8 { c[0] + 2 * c[1] };
+        let tint = [0.22, 0.45, 0.85];
+        for (present_mask, dent_cell) in [(0b1111u8, None), (0b1111u8, Some([0, 0, 0])), (0b1101u8, Some([0, 1, 0]))] {
+            let present = |c: Cell| (present_mask & (1u8 << classify(c))) != 0;
+            let dent = |c: Cell| if Some(c) == dent_cell { 0.65 } else { 0.0 };
+            let multi = pack.pbr_surfaces_partitioned_multi(
+                None,
+                [0.5, 0.5, 0.0],
+                tint,
+                present,
+                classify,
+                4,
+                0b1111,
+                dent,
+            );
+            for p in 0..4u8 {
+                let single: Vec<_> = pack
+                    .pbr_surfaces_partitioned_by(
+                        None,
+                        [0.5, 0.5, 0.0],
+                        tint,
+                        present,
+                        classify,
+                        p,
+                        dent,
+                    )
+                    .collect();
+                let got = &multi[usize::from(p)];
+                assert_eq!(got.len(), single.len(), "part={p} surface count mismatch");
+                for ((s_a, b_a), (s_b, b_b)) in got.iter().zip(single.iter()) {
+                    assert_eq!(s_a, s_b);
+                    assert_eq!(b_a.pos, b_b.pos);
+                    assert_eq!(b_a.nrm, b_b.nrm);
+                    assert_eq!(b_a.uv, b_b.uv);
+                    assert_eq!(b_a.tan, b_b.tan);
+                    assert_eq!(b_a.col, b_b.col);
+                    assert_eq!(b_a.idx, b_b.idx);
+                }
             }
         }
     }

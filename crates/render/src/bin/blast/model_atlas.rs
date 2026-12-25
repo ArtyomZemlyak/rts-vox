@@ -137,11 +137,12 @@ struct ShieldHitHistory {
 pub(super) struct ArmorSyncLocals {
     grain: Option<Handle<Image>>,
     fallback_faction: Option<FactionPbrHandles>,
+    kinematics: Option<Handle<bevy::render::storage::ShaderBuffer>>,
+    kinematics_slots: Vec<Vec4>,
+    dirty_slots: Vec<(usize, Vec4)>,
     cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
-    no_mud_cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
-    vehicle_armor: std::collections::BTreeMap<(usize, AssetId<StandardMaterial>), Handle<Armor>>,
-    active_vehicle_keys: std::collections::BTreeSet<(usize, AssetId<StandardMaterial>)>,
     vehicle_generation: Option<u64>,
+    max_seen_unit_id: usize,
     shield_positions: Vec<Vec3>,
     hits: ShieldHitHistory,
 }
@@ -150,6 +151,7 @@ pub(super) struct ArmorSyncLocals {
 pub(super) struct FieldShieldDomeLocals {
     grain: Option<Handle<Image>>,
     fallback_faction: Option<FactionPbrHandles>,
+    kinematics: Option<Handle<bevy::render::storage::ShaderBuffer>>,
     hits: ShieldHitHistory,
     dome_mesh: Option<Handle<Mesh>>,
     dome_generation: Option<u64>,
@@ -391,6 +393,7 @@ fn build_armor_material(
     extended: &mut Assets<Armor>,
     params: Vec4,
     impact: Vec4,
+    kinematics: Handle<bevy::render::storage::ShaderBuffer>,
 ) -> Handle<Armor> {
     use render::model::armor_ext::{ArmorExt, detail_image};
     let grain = grain
@@ -411,6 +414,7 @@ fn build_armor_material(
             faction_orm: bank_tex.orm,
             faction_grime: bank_tex.grime,
             impact,
+            kinematics,
         },
     })
 }
@@ -422,16 +426,74 @@ fn vehicle_impact_changed(prev: Vec4, next: Vec4) -> bool {
         || (prev.w < 0.0) != (next.w < 0.0)
 }
 
+fn sync_kinematics_buffer(
+    kinematics: &mut Option<Handle<bevy::render::storage::ShaderBuffer>>,
+    kinematics_slots: &[Vec4],
+    dirty_slots: &[(usize, Vec4)],
+    resized_existing: bool,
+    storage_buffers: &mut Option<ResMut<Assets<bevy::render::storage::ShaderBuffer>>>,
+) -> (Handle<bevy::render::storage::ShaderBuffer>, bool) {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::storage::ShaderBuffer;
+    use render::model::armor_ext::{encode_kinematics_bytes, write_kinematics_slot};
+
+    if let Some(buffers) = storage_buffers.as_deref_mut() {
+        let missing = kinematics
+            .as_ref()
+            .is_none_or(|h| !buffers.contains(h));
+        if missing {
+            let h = buffers.add(ShaderBuffer::new(
+                &encode_kinematics_bytes(kinematics_slots),
+                RenderAssetUsages::default(),
+            ));
+            *kinematics = Some(h.clone());
+            return (h, false);
+        }
+        let h = kinematics.as_ref().unwrap().clone();
+        if resized_existing {
+            if let Some(mut buf) = buffers.get_mut(&h) {
+                buf.data = Some(encode_kinematics_bytes(kinematics_slots));
+            }
+        } else if !dirty_slots.is_empty() {
+            if let Some(mut buf) = buffers.get_mut(&h) {
+                if let Some(bytes) = buf.data.as_mut() {
+                    for &(slot, val) in dirty_slots {
+                        write_kinematics_slot(bytes, slot, val);
+                    }
+                }
+            }
+        }
+        return (h, resized_existing);
+    }
+
+    (kinematics.clone().unwrap_or_default(), false)
+}
+
+fn desired_witness_mesh_tag(
+    w: &Witness,
+    kind: ArmorBaseKind,
+    scene: Option<&Scene>,
+) -> Option<u32> {
+    use render::model::armor_ext::{NO_GROUND_MUD_TAG, vehicle_kinematics_tag};
+    if matches!(kind, ArmorBaseKind::EnergyPowered) {
+        return None;
+    }
+    if is_elevated_witness_part(w, scene) {
+        Some(NO_GROUND_MUD_TAG)
+    } else {
+        Some(vehicle_kinematics_tag(w.0))
+    }
+}
+
 /// Resolve only new draws and material changes, including diagnostic restoration.
 /// Wraps `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`), `Atlas` hulls
 /// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
-/// `Powered` shields onto `ArmorMaterial` while sharing the single micro-grain image
-/// and 4 Shared Faction PBR Bank textures. `Unpowered`/`Burned` shields, Lab metric
-/// diagnostics, and `F3` stay on static opaque non-emissive `StandardMaterial`.
-/// Live moving-eligible vehicles (`Visual::vehicle_kinematics`) share one pooled
-/// `Handle<Armor>` per `(unit_id, base_material)` mutated in-place only on track/heat
-/// deltas; turrets and elevated child segments share a single `NO_GROUND_MUD_IMPACT`
-/// handle per base material (`P2-1`, `P2-2`).
+/// `Powered` shields onto `ArmorMaterial` while sharing the single micro-grain image,
+/// 4 Shared Faction PBR Bank textures, and ONE shared `ShaderBuffer` (`@binding(109)`).
+/// All vehicles (hulls, turrets, barrels, walker limbs) of an archetype share ONE
+/// `Handle<Armor>` (`~37` bind groups total across a 5,000-unit fleet) for full Bevy 0.19
+/// GPU instancing / Multi-Draw Indirect batching, indexing per-vehicle kinematics via
+/// `MeshTag(2 + unit_id)` and gating upper turrets/barrels via `MeshTag(NO_GROUND_MUD_TAG)`.
 /// Pooled 3D field shield domes (`sim.shields`) are synced separately in `PostUpdate`
 /// via `sync_field_shield_domes` before transform and visibility propagation.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -445,9 +507,16 @@ pub(super) fn sync_armor(
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
+    mut storage_buffers: Option<ResMut<Assets<bevy::render::storage::ShaderBuffer>>>,
     mut locals: Local<ArmorSyncLocals>,
     changes: Query<
-        (Entity, Option<&Standard>, Option<&ShellBase>, Option<&Witness>),
+        (
+            Entity,
+            Option<&Standard>,
+            Option<&ShellBase>,
+            Option<&Witness>,
+            Option<&bevy::mesh::MeshTag>,
+        ),
         (
             Or<(With<Witness>, With<fragments::Surface>, With<Gun>)>,
             Or<(Changed<Standard>, Changed<ShellBase>)>,
@@ -458,7 +527,7 @@ pub(super) fn sync_armor(
         &Witness,
         &ShellBase,
         Option<&Standard>,
-        Option<&MeshMaterial3d<Armor>>,
+        Option<&bevy::mesh::MeshTag>,
     )>,
     shield_entities: Query<
         (&ShellBase, Option<&GlobalTransform>, Option<&Transform>),
@@ -468,14 +537,17 @@ pub(super) fn sync_armor(
         ),
     >,
 ) {
-    use render::model::armor_ext::{NO_GROUND_MUD_IMPACT, SHIELD_IMPACT_IDLE};
+    use render::model::armor_ext::{
+        DEFAULT_KINEMATICS_CAPACITY, SHIELD_IMPACT_IDLE, VEHICLE_KINEMATICS_TAG_BASE,
+        default_kinematics_slots,
+    };
+
     let current_gen = scene.as_deref().map(|s| s.generation);
+    let mut generation_reset = false;
     if locals.vehicle_generation != current_gen {
-        let stale = std::mem::take(&mut locals.vehicle_armor);
-        for (_, handle) in stale {
-            let _ = extended.remove(handle.id());
-        }
         locals.vehicle_generation = current_gen;
+        locals.max_seen_unit_id = 0;
+        generation_reset = true;
     }
 
     if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() {
@@ -512,24 +584,103 @@ pub(super) fn sync_armor(
     let shield_impact =
         select_shield_impact(sim_time, &locals.hits.shield_hits, &locals.shield_positions);
 
+    let scene_units = scene.as_deref().map_or(0, |s| s.sim.units.len());
+    if scene_units > locals.max_seen_unit_id {
+        locals.max_seen_unit_id = scene_units;
+    }
+    for (_, _, _, witness, _) in &changes {
+        if let Some(w) = witness {
+            locals.max_seen_unit_id = locals.max_seen_unit_id.max(w.0.saturating_add(1));
+        }
+    }
+    for (_, w, _, _, _) in &witness_shells {
+        locals.max_seen_unit_id = locals.max_seen_unit_id.max(w.0.saturating_add(1));
+    }
+
+    let min_cap = (VEHICLE_KINEMATICS_TAG_BASE as usize).saturating_add(locals.max_seen_unit_id);
+    let want_cap = min_cap
+        .max(DEFAULT_KINEMATICS_CAPACITY)
+        .next_power_of_two();
+    let mut resized_existing = false;
+    if locals.kinematics_slots.is_empty() {
+        locals.kinematics_slots = default_kinematics_slots(want_cap);
+    } else if want_cap > locals.kinematics_slots.len() {
+        locals.kinematics_slots.resize(want_cap, SHIELD_IMPACT_IDLE);
+        resized_existing = true;
+    }
+
+    // Update shared kinematics `ShaderBuffer` slots in-place ONLY when hysteresis
+    // (`|Δtrack_dist| > 0.02 || |Δload_heat| > 0.01`) crosses or active state changes.
+    // Populating slots before `sync_kinematics_buffer` ensures initial buffer creation
+    // emits `AssetEvent::Added` once with zero redundant `AssetEvent::Modified`, and
+    // zero `Assets<Armor>` or `Assets<ShaderBuffer>` mutations while paused or parked.
     let unit_alive = |uid: usize| -> bool {
         scene
             .as_deref()
             .is_none_or(|s| s.sim.units.get(uid).is_some_and(|u| u.status.alive))
     };
+    let (kin_buffer_h, resized_existing) = {
+        let ArmorSyncLocals {
+            ref mut kinematics,
+            ref mut kinematics_slots,
+            ref mut dirty_slots,
+            max_seen_unit_id,
+            ..
+        } = *locals;
+        dirty_slots.clear();
+        if generation_reset {
+            for slot in (VEHICLE_KINEMATICS_TAG_BASE as usize)..kinematics_slots.len() {
+                if kinematics_slots[slot] != SHIELD_IMPACT_IDLE {
+                    kinematics_slots[slot] = SHIELD_IMPACT_IDLE;
+                    dirty_slots.push((slot, SHIELD_IMPACT_IDLE));
+                }
+            }
+        }
+        for uid in 0..max_seen_unit_id {
+            let slot = (VEHICLE_KINEMATICS_TAG_BASE as usize) + uid;
+            if slot >= kinematics_slots.len() {
+                break;
+            }
+            let next_kin = if unit_alive(uid) {
+                visual
+                    .as_deref()
+                    .map_or(SHIELD_IMPACT_IDLE, |v| v.vehicle_kinematics(uid))
+            } else {
+                SHIELD_IMPACT_IDLE
+            };
+            if vehicle_impact_changed(kinematics_slots[slot], next_kin) {
+                kinematics_slots[slot] = next_kin;
+                dirty_slots.push((slot, next_kin));
+            }
+        }
+        sync_kinematics_buffer(
+            kinematics,
+            kinematics_slots,
+            dirty_slots,
+            resized_existing,
+            &mut storage_buffers,
+        )
+    };
+    if resized_existing {
+        // Touch shared archetype material handles on the rare capacity-doubling frame
+        // (> 8,192 units) so their bind groups rebind the newly grown wgpu::Buffer.
+        for handle in locals.cache.values() {
+            let _ = extended.get_mut(handle);
+        }
+    }
 
-    locals.active_vehicle_keys.clear();
-
-    for (entity, plain, source, witness) in &changes {
+    for (entity, plain, source, witness, cur_tag) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else {
             continue;
         };
         let Some(kind) = classify_base_material(&current.0, &bank, atlas.as_deref()) else {
             if source.is_some() {
-                commands
-                    .entity(entity)
-                    .remove::<(ShellBase, MeshMaterial3d<Armor>)>()
+                let mut draw = commands.entity(entity);
+                draw.remove::<(ShellBase, MeshMaterial3d<Armor>)>()
                     .insert(current.clone());
+                if cur_tag.is_some() {
+                    draw.remove::<bevy::mesh::MeshTag>();
+                }
             }
             continue;
         };
@@ -537,157 +688,21 @@ pub(super) fn sync_armor(
             continue;
         };
         let params = armor_params_for(kind, sim_time);
+        let default_impact = match kind {
+            ArmorBaseKind::EnergyPowered => shield_impact,
+            ArmorBaseKind::Vxm1 { .. } | ArmorBaseKind::Vxm2 { .. } => SHIELD_IMPACT_IDLE,
+        };
         let ArmorSyncLocals {
             ref mut grain,
             ref mut fallback_faction,
             ref mut cache,
-            ref mut no_mud_cache,
-            ref mut vehicle_armor,
-            ref mut active_vehicle_keys,
             ..
         } = *locals;
 
-        let handle = match kind {
-            ArmorBaseKind::EnergyPowered => cache
-                .entry(current.0.id())
-                .or_insert_with(|| {
-                    build_armor_material(
-                        base,
-                        grain,
-                        fallback_faction,
-                        faction.as_deref(),
-                        &mut images,
-                        &mut extended,
-                        params,
-                        shield_impact,
-                    )
-                })
-                .clone(),
-            ArmorBaseKind::Vxm1 { burned } | ArmorBaseKind::Vxm2 { burned } => {
-                let elevated =
-                    witness.is_some_and(|w| is_elevated_witness_part(w, scene.as_deref()));
-                let live_kin = if !burned && !elevated {
-                    witness
-                        .filter(|w| unit_alive(w.0))
-                        .and_then(|w| {
-                            visual
-                                .as_deref()
-                                .map(|v| (w.0, v.vehicle_kinematics(w.0)))
-                        })
-                        .filter(|(_, kin)| kin.w >= 0.0)
-                } else {
-                    None
-                };
-                if let Some((unit_id, kin)) = live_kin {
-                    let key = (unit_id, current.0.id());
-                    active_vehicle_keys.insert(key);
-                    let h = vehicle_armor
-                        .entry(key)
-                        .or_insert_with(|| {
-                            build_armor_material(
-                                base,
-                                grain,
-                                fallback_faction,
-                                faction.as_deref(),
-                                &mut images,
-                                &mut extended,
-                                params,
-                                kin,
-                            )
-                        })
-                        .clone();
-                    if extended
-                        .get(&h)
-                        .is_some_and(|m| vehicle_impact_changed(m.extension.impact, kin))
-                    {
-                        if let Some(mut mat) = extended.get_mut(&h) {
-                            mat.extension.impact = kin;
-                        }
-                    }
-                    h
-                } else if elevated {
-                    no_mud_cache
-                        .entry(current.0.id())
-                        .or_insert_with(|| {
-                            build_armor_material(
-                                base,
-                                grain,
-                                fallback_faction,
-                                faction.as_deref(),
-                                &mut images,
-                                &mut extended,
-                                params,
-                                NO_GROUND_MUD_IMPACT,
-                            )
-                        })
-                        .clone()
-                } else {
-                    cache
-                        .entry(current.0.id())
-                        .or_insert_with(|| {
-                            build_armor_material(
-                                base,
-                                grain,
-                                fallback_faction,
-                                faction.as_deref(),
-                                &mut images,
-                                &mut extended,
-                                params,
-                                SHIELD_IMPACT_IDLE,
-                            )
-                        })
-                        .clone()
-                }
-            }
-        };
-        let mut draw = commands.entity(entity);
-        if plain.is_some() {
-            draw.remove::<Standard>().insert(ShellBase(current.clone()));
-        }
-        draw.insert(MeshMaterial3d(handle));
-    }
-
-    // Sync live moving-eligible vehicles: bind newly-eligible hulls once, update `impact`
-    // in-place ONLY when `|Δtrack_dist| > 0.02 || |Δload_heat| > 0.01` (strictly frozen on
-    // pause/park), and revert vehicles that die or become ineligible back to shared idle.
-    for (entity, w, shell_base, plain, cur_armor) in &witness_shells {
-        if plain.is_some() {
-            continue;
-        }
-        let Some(kind) = classify_base_material(&shell_base.0.0, &bank, atlas.as_deref()) else {
-            continue;
-        };
-        let burned = match kind {
-            ArmorBaseKind::EnergyPowered => continue,
-            ArmorBaseKind::Vxm1 { burned } | ArmorBaseKind::Vxm2 { burned } => burned,
-        };
-        if burned || is_elevated_witness_part(w, scene.as_deref()) {
-            continue;
-        }
-        let kin = if unit_alive(w.0) {
-            visual
-                .as_deref()
-                .map_or(SHIELD_IMPACT_IDLE, |v| v.vehicle_kinematics(w.0))
-        } else {
-            SHIELD_IMPACT_IDLE
-        };
-        let key = (w.0, shell_base.0.0.id());
-        if kin.w >= 0.0 {
-            locals.active_vehicle_keys.insert(key);
-            let ArmorSyncLocals {
-                ref mut grain,
-                ref mut fallback_faction,
-                ref mut vehicle_armor,
-                ..
-            } = *locals;
-            let handle = if let Some(existing) = vehicle_armor.get(&key) {
-                existing.clone()
-            } else {
-                let Some(base) = materials.get(&shell_base.0.0) else {
-                    continue;
-                };
-                let params = armor_params_for(kind, sim_time);
-                let h = build_armor_material(
+        let handle = cache
+            .entry(current.0.id())
+            .or_insert_with(|| {
+                build_armor_material(
                     base,
                     grain,
                     fallback_faction,
@@ -695,71 +710,48 @@ pub(super) fn sync_armor(
                     &mut images,
                     &mut extended,
                     params,
-                    kin,
-                );
-                vehicle_armor.insert(key, h.clone());
-                h
-            };
-            if cur_armor.map(|a| a.0.id()) != Some(handle.id()) {
-                commands.entity(entity).insert(MeshMaterial3d(handle.clone()));
+                    default_impact,
+                    kin_buffer_h.clone(),
+                )
+            })
+            .clone();
+
+        let want_tag = witness.and_then(|w| desired_witness_mesh_tag(w, kind, scene.as_deref()));
+        let mut draw = commands.entity(entity);
+        if plain.is_some() {
+            draw.remove::<Standard>().insert(ShellBase(current.clone()));
+        }
+        draw.insert(MeshMaterial3d(handle));
+        match want_tag {
+            Some(tag) if cur_tag.map(|t| t.0) != Some(tag) => {
+                draw.insert(bevy::mesh::MeshTag(tag));
             }
-            if extended
-                .get(&handle)
-                .is_some_and(|m| vehicle_impact_changed(m.extension.impact, kin))
-            {
-                if let Some(mut mat) = extended.get_mut(&handle) {
-                    mat.extension.impact = kin;
-                }
+            None if cur_tag.is_some() => {
+                draw.remove::<bevy::mesh::MeshTag>();
             }
-        } else if cur_armor.is_some_and(|cur| {
-            locals
-                .vehicle_armor
-                .get(&key)
-                .is_some_and(|vh| vh.id() == cur.0.id())
-        }) {
-            let Some(base) = materials.get(&shell_base.0.0) else {
-                continue;
-            };
-            let params = armor_params_for(kind, sim_time);
-            let ArmorSyncLocals {
-                ref mut grain,
-                ref mut fallback_faction,
-                ref mut cache,
-                ..
-            } = *locals;
-            let idle_h = cache
-                .entry(shell_base.0.0.id())
-                .or_insert_with(|| {
-                    build_armor_material(
-                        base,
-                        grain,
-                        fallback_faction,
-                        faction.as_deref(),
-                        &mut images,
-                        &mut extended,
-                        params,
-                        SHIELD_IMPACT_IDLE,
-                    )
-                })
-                .clone();
-            commands.entity(entity).insert(MeshMaterial3d(idle_h));
+            _ => {}
         }
     }
 
-    // Reclaim pooled vehicle handles cleanly when units die, despawn, or switch materials.
-    let ArmorSyncLocals {
-        ref mut vehicle_armor,
-        ref active_vehicle_keys,
-        ..
-    } = *locals;
-    vehicle_armor.retain(|key, handle| {
-        if active_vehicle_keys.contains(key) {
-            true
-        } else {
-            let _ = extended.remove(handle.id());
-            false
+    // Keep Witness MeshTags synchronized without steady-state ECS churn.
+    for (entity, w, shell_base, plain, cur_tag) in &witness_shells {
+        if plain.is_some() {
+            continue;
         }
-    });
+        let Some(kind) = classify_base_material(&shell_base.0.0, &bank, atlas.as_deref()) else {
+            continue;
+        };
+        let want_tag = desired_witness_mesh_tag(w, kind, scene.as_deref());
+        match want_tag {
+            Some(tag) if cur_tag.map(|t| t.0) != Some(tag) => {
+                commands.entity(entity).insert(bevy::mesh::MeshTag(tag));
+            }
+            None if cur_tag.is_some() => {
+                commands.entity(entity).remove::<bevy::mesh::MeshTag>();
+            }
+            _ => {}
+        }
+    }
 
     // Strictly frozen while paused or idle: only touch `Assets<Armor>` when authoritative
     // sim_time or the live shield impact ripple uniform meaningfully changes.
@@ -794,11 +786,12 @@ pub(super) fn sync_field_shield_domes(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
+    mut storage_buffers: Option<ResMut<Assets<bevy::render::storage::ShaderBuffer>>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut locals: Local<FieldShieldDomeLocals>,
     mut domes: Query<(&FieldShieldDome, &mut Transform, &mut Visibility)>,
 ) {
-    use render::model::armor_ext::{ArmorExt, detail_image};
+    use render::model::armor_ext::{ArmorExt, default_kinematics_buffer, detail_image};
 
     let has_field_shields = scene.as_deref().is_some_and(|s| !s.sim.shields.is_empty());
     if !has_field_shields && locals.dome_entities.is_empty() {
@@ -854,12 +847,21 @@ pub(super) fn sync_field_shield_domes(
         let FieldShieldDomeLocals {
             ref mut grain,
             ref mut fallback_faction,
+            ref mut kinematics,
             ref mut dome_mesh,
             ref mut dome_entities,
             ref mut dome_materials,
             ref hits,
             ..
         } = *locals;
+        let kin_h = if let Some(buffers) = storage_buffers.as_deref_mut() {
+            if kinematics.as_ref().is_none_or(|h| !buffers.contains(h)) {
+                *kinematics = Some(buffers.add(default_kinematics_buffer(2)));
+            }
+            kinematics.clone().unwrap()
+        } else {
+            Handle::default()
+        };
         let grain_h = grain
             .get_or_insert_with(|| images.add(detail_image()))
             .clone();
@@ -892,6 +894,7 @@ pub(super) fn sync_field_shield_domes(
                     faction_orm: bank_tex.orm.clone(),
                     faction_grime: bank_tex.grime.clone(),
                     impact,
+                    kinematics: kin_h.clone(),
                 },
             });
             let pos = Vec3::from(sh.at.map(|v| v as f32));
@@ -1198,12 +1201,30 @@ impl PreparedMaps {
         };
         if let Some(burned) = &tex.burned_orm {
             use render::model::polygon::bc;
+            let emissive = optional_emissive(tex.emissive_qoi.as_deref())?;
+            if tex.has_evicted_ktx2() {
+                #[cfg(feature = "foundry")]
+                {
+                    let blobs = render::model::polygon::foundry::take_or_reload_pbr_ktx2(tex)?;
+                    return Some(Self {
+                        albedo: bc::decode(&blobs.albedo, true)?,
+                        normal: Some(bc::decode(&blobs.normal, false)?),
+                        orm: Some(bc::decode(&blobs.orm, false)?),
+                        burned_orm: Some(bc::decode(&blobs.burned_orm, false)?),
+                        emissive,
+                    });
+                }
+                #[cfg(not(feature = "foundry"))]
+                {
+                    return None;
+                }
+            }
             return Some(Self {
                 albedo: bc::decode(&tex.albedo, true)?,
                 normal: Some(bc::decode(tex.normal.as_ref()?, false)?),
                 orm: Some(bc::decode(tex.orm.as_ref()?, false)?),
                 burned_orm: Some(bc::decode(burned, false)?),
-                emissive: optional_emissive(tex.emissive_qoi.as_deref())?,
+                emissive,
             });
         }
         let albedo = image(&tex.albedo, MipMode::SrgbColor)?;
@@ -1338,6 +1359,10 @@ impl StudioMaps {
                     PbrMaterialBank::publish(tex, maps, images, materials, hardware_bc)
                 });
             }
+        }
+        #[cfg(feature = "foundry")]
+        {
+            let _ = render::model::polygon::foundry::release_staged_pbr_ktx2();
         }
     }
 }
@@ -3356,7 +3381,12 @@ mod tests {
 
     #[test]
     fn sync_armor_pools_live_vehicle_kinematics_zero_churn_freezes_on_pause_and_gates_turrets() {
-        use render::model::armor_ext::{NO_GROUND_MUD_IMPACT, SHIELD_IMPACT_IDLE};
+        use bevy::mesh::MeshTag;
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{
+            NO_GROUND_MUD_IMPACT, NO_GROUND_MUD_TAG, SHIELD_IMPACT_IDLE, read_kinematics_slot,
+            vehicle_kinematics_tag,
+        };
 
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -3364,6 +3394,7 @@ mod tests {
             .init_asset::<Image>()
             .init_asset::<StandardMaterial>()
             .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
             .init_resource::<PbrMaterialBank>()
             .init_resource::<moving::Visual>()
             .add_systems(Last, sync_armor);
@@ -3495,23 +3526,69 @@ mod tests {
             .0
             .clone();
 
-        // 1. Turret, cannon, and elevated walker thigh all share ONE `NO_GROUND_MUD_IMPACT` handle!
-        assert_eq!(turret_h.id(), cannon_h.id());
-        assert_eq!(turret_h.id(), limb_h.id());
-        assert_ne!(hull_h.id(), turret_h.id());
-        assert_ne!(foot_h.id(), turret_h.id());
-        assert_ne!(foot_h.id(), hull_h.id());
+        // 1. ALL parts of the same archetype (hull, turret, cannon, elevated walker thigh,
+        //    ground-contact walker foot) now share ONE single `Handle<Armor>` for full GPU
+        //    instancing / MDI batching, routed per-instance via `MeshTag` + `ShaderBuffer`!
+        assert_eq!(hull_h.id(), turret_h.id());
+        assert_eq!(hull_h.id(), cannon_h.id());
+        assert_eq!(hull_h.id(), limb_h.id());
+        assert_eq!(hull_h.id(), foot_h.id());
+        assert_eq!(
+            app.world().resource::<Assets<Armor>>().len(),
+            1,
+            "all parts sharing `clean` must collapse onto 1 shared Handle<Armor>"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(hull).map(|t| t.0),
+            Some(vehicle_kinematics_tag(0))
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(turret).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG)
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(cannon).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG)
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(walker_limb).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG)
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(walker_foot_e).map(|t| t.0),
+            Some(vehicle_kinematics_tag(1))
+        );
+        let kin_h = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&hull_h)
+            .unwrap()
+            .extension
+            .kinematics
+            .clone();
         {
-            let ext = app.world().resource::<Assets<Armor>>();
-            assert_eq!(ext.get(&turret_h).unwrap().extension.impact, NO_GROUND_MUD_IMPACT);
-            assert_eq!(ext.get(&foot_h).unwrap().extension.impact, SHIELD_IMPACT_IDLE);
-            let hull_imp = ext.get(&hull_h).unwrap().extension.impact;
-            assert_eq!(hull_imp, Vec4::new(12.5, 0.45, 0.0, 1.0));
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+            assert_eq!(
+                read_kinematics_slot(bytes, NO_GROUND_MUD_TAG as usize),
+                Some(NO_GROUND_MUD_IMPACT)
+            );
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(0) as usize),
+                Some(Vec4::new(12.5, 0.45, 0.0, 1.0))
+            );
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(1) as usize),
+                Some(SHIELD_IMPACT_IDLE)
+            );
         }
 
-        // 2. Paused / sub-threshold deltas MUST NOT mutate `Assets<Armor>` or churn handles!
+        // 2. Paused / sub-threshold deltas MUST NOT mutate `Assets<Armor>` OR `Assets<ShaderBuffer>`!
         app.world_mut()
             .resource_mut::<Messages<AssetEvent<Armor>>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<ShaderBuffer>>>()
             .clear();
         app.world_mut()
             .resource_mut::<moving::Visual>()
@@ -3520,20 +3597,31 @@ mod tests {
         assert_eq!(
             app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.id(),
             hull_h.id(),
-            "vehicle handle must not churn"
+            "shared archetype Armor handle must not churn"
         );
-        let modified_while_paused = app
+        let armor_mod_paused = app
             .world()
             .resource::<Messages<AssetEvent<Armor>>>()
             .iter_current_update_messages()
             .filter(|ev| matches!(ev, AssetEvent::Modified { .. }))
             .count();
+        let buf_mod_paused = app
+            .world()
+            .resource::<Messages<AssetEvent<ShaderBuffer>>>()
+            .iter_current_update_messages()
+            .filter(|ev| matches!(ev, AssetEvent::Modified { .. }))
+            .count();
         assert_eq!(
-            modified_while_paused, 0,
+            armor_mod_paused, 0,
             "sub-threshold / paused frame must perform zero Assets<Armor> mutations"
         );
+        assert_eq!(
+            buf_mod_paused, 0,
+            "sub-threshold / paused frame must perform zero Assets<ShaderBuffer> mutations"
+        );
 
-        // 3. Real travel / load-heat delta mutates the SAME pooled handle in-place (zero handle churn!).
+        // 3. Real travel / load-heat delta updates the vehicle's `ShaderBuffer` slot in-place
+        //    with ZERO `Assets<Armor>` mutations and ZERO handle churn!
         app.world_mut()
             .resource_mut::<moving::Visual>()
             .set_test_vehicle_kinematics(0, true, 14.25, 0.72);
@@ -3541,48 +3629,170 @@ mod tests {
         assert_eq!(
             app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.id(),
             hull_h.id(),
-            "in-place kinematics update must reuse the exact same pooled handle"
+            "in-place kinematics update must keep the exact shared archetype handle"
         );
         assert_eq!(
             app.world()
-                .resource::<Assets<Armor>>()
-                .get(&hull_h)
-                .unwrap()
-                .extension
-                .impact,
-            Vec4::new(14.25, 0.72, 0.0, 1.0)
+                .resource::<Messages<AssetEvent<Armor>>>()
+                .iter_current_update_messages()
+                .filter(|ev| matches!(ev, AssetEvent::Modified { .. }))
+                .count(),
+            0,
+            "ShaderBuffer kinematics update must never mutate or rebind Assets<Armor>"
         );
+        {
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(0) as usize),
+                Some(Vec4::new(14.25, 0.72, 0.0, 1.0))
+            );
+        }
 
-        // 4. Unit death reclaims the pooled handle cleanly and reverts to shared idle/burned.
+        // 4. Unit death resets the vehicle's `ShaderBuffer` slot to `SHIELD_IMPACT_IDLE` without churn.
         app.world_mut().resource_mut::<Scene>().sim.units[0].status.alive = false;
         app.world_mut()
             .resource_mut::<moving::Visual>()
             .set_test_vehicle_kinematics(0, false, 14.25, 0.0);
         app.update();
-        assert!(
-            app.world().resource::<Assets<Armor>>().get(&hull_h).is_none(),
-            "dead vehicle's pooled Armor handle must be reclaimed"
-        );
         assert_eq!(
             app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.id(),
             foot_h.id(),
-            "reverted hull must share the idle cache handle"
+            "dead hull still shares the archetype handle until witness switches to burned"
         );
+        {
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(0) as usize),
+                Some(SHIELD_IMPACT_IDLE)
+            );
+        }
 
-        // 5. Generation change cleans up any live pooled vehicle handles cleanly.
+        // 5. Generation change resets live vehicle slots cleanly while keeping the 1 shared handle.
         app.world_mut().resource_mut::<Scene>().sim.units[0].status.alive = true;
         app.world_mut()
             .resource_mut::<moving::Visual>()
             .set_test_vehicle_kinematics(0, true, 3.0, 0.3);
         app.update();
-        let hull_h2 = app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.clone();
-        assert!(app.world().resource::<Assets<Armor>>().get(&hull_h2).is_some());
+        {
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(0) as usize),
+                Some(Vec4::new(3.0, 0.3, 0.0, 1.0))
+            );
+        }
         app.world_mut().entity_mut(hull).despawn();
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, false, 0.0, 0.0);
         app.world_mut().resource_mut::<Scene>().generation = 2;
         app.update();
-        assert!(
-            app.world().resource::<Assets<Armor>>().get(&hull_h2).is_none(),
-            "generation change + despawn must reclaim pooled vehicle Armor handle"
+        {
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(0) as usize),
+                Some(SHIELD_IMPACT_IDLE),
+                "generation change must reset kinematics slot back to idle"
+            );
+        }
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 1);
+    }
+
+    #[test]
+    fn sync_armor_collapses_5000_live_moving_vehicles_onto_single_archetype_handle() {
+        use bevy::mesh::MeshTag;
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{
+            NO_GROUND_MUD_TAG, read_kinematics_slot, vehicle_kinematics_tag,
+        };
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .init_resource::<moving::Visual>()
+            .add_systems(Last, sync_armor);
+
+        let [clean, unpowered, burned] = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| mats.add(StandardMaterial::default()))
+        };
+        app.world_mut()
+            .resource_mut::<PbrMaterialBank>()
+            .insert_variants(1, clean.clone(), unpowered, burned);
+
+        const FLEET_COUNT: usize = 5000;
+        let mut hulls = Vec::with_capacity(FLEET_COUNT);
+        let mut turrets = Vec::with_capacity(FLEET_COUNT);
+        for uid in 0..FLEET_COUNT {
+            app.world_mut()
+                .resource_mut::<moving::Visual>()
+                .set_test_vehicle_kinematics(uid, true, (uid as f32) * 0.5 + 1.0, ((uid % 100) as f32) * 0.01);
+            hulls.push(
+                app.world_mut()
+                    .spawn((
+                        Witness(uid, Transform::IDENTITY, None, false),
+                        MeshMaterial3d(clean.clone()),
+                    ))
+                    .id(),
+            );
+            turrets.push(
+                app.world_mut()
+                    .spawn((
+                        Witness(uid, Transform::IDENTITY, None, true),
+                        MeshMaterial3d(clean.clone()),
+                    ))
+                    .id(),
+            );
+        }
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<Assets<Armor>>().len(),
+            1,
+            "5,000 moving vehicles + 5,000 turrets (10,000 meshes) must share 1 Handle<Armor>"
         );
+        let shared_id = app.world().get::<MeshMaterial3d<Armor>>(hulls[0]).unwrap().0.id();
+        let kin_h = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(shared_id)
+            .unwrap()
+            .extension
+            .kinematics
+            .clone();
+        let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+        let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+        for &uid in &[0usize, 17, 1024, 2999, 4999] {
+            assert_eq!(
+                app.world().get::<MeshMaterial3d<Armor>>(hulls[uid]).unwrap().0.id(),
+                shared_id
+            );
+            assert_eq!(
+                app.world().get::<MeshMaterial3d<Armor>>(turrets[uid]).unwrap().0.id(),
+                shared_id
+            );
+            assert_eq!(
+                app.world().get::<MeshTag>(hulls[uid]).map(|t| t.0),
+                Some(vehicle_kinematics_tag(uid))
+            );
+            assert_eq!(
+                app.world().get::<MeshTag>(turrets[uid]).map(|t| t.0),
+                Some(NO_GROUND_MUD_TAG)
+            );
+            let slot_val =
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(uid) as usize).unwrap();
+            assert!((slot_val.x - ((uid as f32) * 0.5 + 1.0)).abs() < 1e-5);
+            assert!((slot_val.y - ((uid % 100) as f32) * 0.01).abs() < 1e-5);
+            assert_eq!(slot_val.w, 1.0);
+        }
     }
 }

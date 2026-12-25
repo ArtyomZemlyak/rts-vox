@@ -1,10 +1,10 @@
 //! Render-only forward PBR adapter (`ArmorExt v2`). Base material ownership stays in the atlas.
 use super::polygon::qoi;
 use bevy::{
-    asset::uuid_handle,
+    asset::{RenderAssetUsages, uuid_handle},
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::AsBindGroup,
+    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
     shader::{ShaderRef, ValidateShader},
 };
 
@@ -15,7 +15,75 @@ pub const SHIELD_IMPACT_IDLE: Vec4 = Vec4::new(0.0, 0.0, 0.0, -1.0);
 /// sets `hull_base_y = -64.0` (`w = -1.0` idle) so upper turrets, gun barrels, and raised limbs
 /// never pick up false lower-hull ground mud (`P2-2`).
 pub const NO_GROUND_MUD_IMPACT: Vec4 = Vec4::new(0.0, 0.0, -64.0, -1.0);
+/// `MeshTag(1)` slot in `@binding(109)` shared kinematics `ShaderBuffer` carrying [`NO_GROUND_MUD_IMPACT`].
+pub const NO_GROUND_MUD_TAG: u32 = 1;
+/// Base `MeshTag` index (`2 + unit_id`) for live grounded vehicles in `@binding(109)` `kinematics`.
+pub const VEHICLE_KINEMATICS_TAG_BASE: u32 = 2;
+/// Pre-sized default kinematics storage capacity (`8,192` Vec4 slots = `128 KiB`), covering
+/// `5,000+` fleet units with zero buffer reallocations or material bind-group rebuilds.
+pub const DEFAULT_KINEMATICS_CAPACITY: usize = 8192;
 pub type ArmorMaterial = ExtendedMaterial<StandardMaterial, ArmorExt>;
+
+/// Compute the per-unit `MeshTag` slot (`2 + unit_id`) into the shared kinematics `ShaderBuffer`.
+#[inline]
+pub fn vehicle_kinematics_tag(unit_id: usize) -> u32 {
+    u32::try_from(unit_id)
+        .ok()
+        .and_then(|id| id.checked_add(VEHICLE_KINEMATICS_TAG_BASE))
+        .unwrap_or(u32::MAX)
+}
+
+/// Build the initial `Vec<Vec4>` table for `@binding(109) kinematics` (`slot 0 = idle`,
+/// `slot 1 = NO_GROUND_MUD_IMPACT`, `slots 2.. = SHIELD_IMPACT_IDLE`).
+pub fn default_kinematics_slots(capacity: usize) -> Vec<Vec4> {
+    let len = capacity.max(VEHICLE_KINEMATICS_TAG_BASE as usize);
+    let mut slots = vec![SHIELD_IMPACT_IDLE; len];
+    slots[NO_GROUND_MUD_TAG as usize] = NO_GROUND_MUD_IMPACT;
+    slots
+}
+
+/// Serialize `slots` into raw WGSL `array<vec4<f32>>` storage bytes (16 LE bytes per `Vec4`).
+pub fn encode_kinematics_bytes(slots: &[Vec4]) -> Vec<u8> {
+    let mut bytes = vec![0u8; slots.len() * 16];
+    for (i, &v) in slots.iter().enumerate() {
+        write_kinematics_slot(&mut bytes, i, v);
+    }
+    bytes
+}
+
+/// Allocate a shared GPU kinematics [`ShaderBuffer`] initialized to [`default_kinematics_slots`].
+pub fn default_kinematics_buffer(capacity: usize) -> ShaderBuffer {
+    let slots = default_kinematics_slots(capacity);
+    ShaderBuffer::new(
+        &encode_kinematics_bytes(&slots),
+        RenderAssetUsages::default(),
+    )
+}
+
+/// Overwrite a single 16-byte `vec4<f32>` slot inside `ShaderBuffer.data` in-place.
+#[inline]
+pub fn write_kinematics_slot(bytes: &mut [u8], slot: usize, value: Vec4) {
+    let base = slot * 16;
+    if let Some(dst) = bytes.get_mut(base..base + 16) {
+        dst[0..4].copy_from_slice(&value.x.to_le_bytes());
+        dst[4..8].copy_from_slice(&value.y.to_le_bytes());
+        dst[8..12].copy_from_slice(&value.z.to_le_bytes());
+        dst[12..16].copy_from_slice(&value.w.to_le_bytes());
+    }
+}
+
+/// Read back a 16-byte `vec4<f32>` slot from `ShaderBuffer.data`.
+#[inline]
+pub fn read_kinematics_slot(bytes: &[u8], slot: usize) -> Option<Vec4> {
+    let base = slot.checked_mul(16)?;
+    let src = bytes.get(base..base + 16)?;
+    Some(Vec4::new(
+        f32::from_le_bytes(src[0..4].try_into().ok()?),
+        f32::from_le_bytes(src[4..8].try_into().ok()?),
+        f32::from_le_bytes(src[8..12].try_into().ok()?),
+        f32::from_le_bytes(src[12..16].try_into().ok()?),
+    ))
+}
 
 /// Pack opaque-unit living vehicle kinematics into the shared `@binding(108)` `impact`
 /// uniform slot (`layered_mode < 1.5`, zero extra shader bindings).
@@ -63,14 +131,16 @@ pub struct ArmorExt {
     #[texture(106)]
     #[sampler(107)]
     pub faction_grime: Handle<Image>,
-    /// Dual-purpose uniform slot (zero extra bindings):
+    /// Dual-purpose uniform fallback slot:
     /// - When `layered_mode >= 1.5` (`Surface::Energy` shield): `xyz` = world position of the
     ///   freshest blast/hit, `w` = simulation-time age in seconds (`< 0.0` idle, `[0.0, 0.75]` active).
-    /// - When `layered_mode < 1.5` (opaque units): see [`vehicle_kinematics`]. Default
-    ///   [`SHIELD_IMPACT_IDLE`] (`w < 0.0`) keeps scroll/heat at `0` while keeping the lower-hull
-    ///   mud/field-dust gradient active.
+    /// - When `layered_mode < 1.5` (opaque units) and `MeshTag == 0`: fallback kinematics/mud reference.
     #[uniform(108)]
     pub impact: Vec4,
+    /// Shared per-instance kinematics storage buffer indexed by Bevy 0.19 `MeshTag` so all
+    /// vehicles of an archetype share ONE `Handle<ArmorMaterial>` for GPU instancing / MDI batching.
+    #[storage(109, read_only)]
+    pub kinematics: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for ArmorExt {
@@ -89,6 +159,7 @@ impl Plugin for ArmorPlugin {
             .resource_mut::<Assets<Shader>>()
             .insert(SHADER.id(), shader)
             .unwrap();
+        app.init_asset::<ShaderBuffer>();
         app.add_plugins(MaterialPlugin::<ArmorMaterial>::default());
     }
 }
@@ -196,11 +267,14 @@ mod tests {
     }
 
     #[test]
-    fn armor_ext_living_vehicle_weathering_reuses_impact_with_zero_new_bindings() {
+    fn armor_ext_living_vehicle_weathering_uses_shared_kinematics_storage_and_meshtag() {
         let shader = include_str!("armor_ext.wgsl");
-        // Strictly 9 existing bindings (100..=108), zero new bindings added.
-        assert_eq!(shader.matches("@binding(").count(), 9);
-        assert!(!shader.contains("@binding(109)"));
+        // 10 bindings total (`100..=108` textures/uniforms + `109` shared read-only kinematics storage buffer).
+        assert_eq!(shader.matches("@binding(").count(), 10);
+        assert!(shader.contains("@binding(109) var<storage, read> kinematics: array<vec4<f32>>;"));
+        assert!(!shader.contains("@binding(110)"));
+        assert!(shader.contains("get_tag(instance_index)"));
+        assert!(shader.contains("fn resolve_opaque_impact("));
         assert!(!shader.contains('%'));
         assert!(!shader.contains("normalize("));
 
@@ -212,6 +286,10 @@ mod tests {
         let (before_vxm2, vxm2_branch) = shader.split_once("if params.y < 0.5").unwrap();
         let (_, vxm1_branch) = before_vxm2.split_once("} else if params.y >= 0.5 {").unwrap();
         for (name, branch) in [("VXM1", vxm1_branch), ("VXM2", vxm2_branch)] {
+            assert!(
+                branch.contains("resolve_opaque_impact(in.instance_index)"),
+                "{name} missing MeshTag kinematics lookup"
+            );
             assert!(
                 branch.contains("compute_lower_hull_mud("),
                 "{name} missing lower-hull mud gradient"
@@ -225,40 +303,53 @@ mod tests {
                 "{name} missing engine-vent warmth"
             );
             assert!(
-                branch.contains("impact.w >= 0.0"),
-                "{name} missing idle impact.w guard"
+                branch.contains(".w >= 0.0"),
+                "{name} missing idle w guard"
             );
         }
 
-        // `vehicle_kinematics` packs finite/clamped fields and keeps idle default separate.
+        // `vehicle_kinematics` and storage buffer slot codecs pack/read finite clamped fields cleanly.
         assert!(SHIELD_IMPACT_IDLE.w < 0.0);
         let kin = vehicle_kinematics(42.5, 1.4, -0.5);
         assert_eq!(kin, Vec4::new(42.5, 1.0, -0.5, 1.0));
         let sanitized = vehicle_kinematics(f32::NAN, f32::NEG_INFINITY, f32::INFINITY);
         assert_eq!(sanitized, Vec4::new(0.0, 0.0, 0.0, 1.0));
+
+        let mut buf = default_kinematics_buffer(8);
+        let bytes = buf.data.as_mut().expect("kinematics buffer bytes");
+        assert_eq!(read_kinematics_slot(bytes, 0), Some(SHIELD_IMPACT_IDLE));
+        assert_eq!(
+            read_kinematics_slot(bytes, NO_GROUND_MUD_TAG as usize),
+            Some(NO_GROUND_MUD_IMPACT)
+        );
+        let tag0 = vehicle_kinematics_tag(0) as usize;
+        assert_eq!(read_kinematics_slot(bytes, tag0), Some(SHIELD_IMPACT_IDLE));
+        write_kinematics_slot(bytes, tag0, kin);
+        assert_eq!(read_kinematics_slot(bytes, tag0), Some(kin));
     }
 
     #[test]
     fn armor_ext_no_ground_mud_impact_gates_turrets_and_elevated_segments_unconditionally() {
         let shader = include_str!("armor_ext.wgsl");
-        // Both VXM1 and VXM2 branches read `impact.z` directly as `hull_base_y` so
-        // `NO_GROUND_MUD_IMPACT` (`z = -64.0`, `w = -1.0`) suppresses lower-hull mud
+        // Both VXM1 and VXM2 branches read `kin_impact.z` directly as `hull_base_y` so
+        // `NO_GROUND_MUD_TAG` (`z = -64.0`, `w = -1.0`) suppresses lower-hull mud
         // without activating track scroll or engine-vent heat.
         assert_eq!(SHIELD_IMPACT_IDLE, Vec4::new(0.0, 0.0, 0.0, -1.0));
         assert_eq!(NO_GROUND_MUD_IMPACT, Vec4::new(0.0, 0.0, -64.0, -1.0));
         assert!(NO_GROUND_MUD_IMPACT.w < 0.0);
         assert!(NO_GROUND_MUD_IMPACT.z <= -64.0);
         assert!(!shader.contains("select(0.0, impact.z, kin_active"));
+        assert!(!shader.contains("select(0.0, kin_impact.z, kin_active"));
 
         let (before_vxm2, vxm2_branch) = shader.split_once("if params.y < 0.5").unwrap();
         let (_, vxm1_branch) = before_vxm2.split_once("} else if params.y >= 0.5 {").unwrap();
         assert!(
-            vxm1_branch.contains("let hull_base_y = impact.z;"),
-            "VXM1 must read hull_base_y unconditionally from impact.z"
+            vxm1_branch.contains("let hull_base_y = kin_impact.z;"),
+            "VXM1 must read hull_base_y unconditionally from kin_impact.z"
         );
         assert!(
-            vxm2_branch.contains("let hull_base_y2 = impact.z;"),
-            "VXM2 must read hull_base_y2 unconditionally from impact.z"
+            vxm2_branch.contains("let hull_base_y2 = kin_impact2.z;"),
+            "VXM2 must read hull_base_y2 unconditionally from kin_impact2.z"
         );
     }
 
@@ -381,6 +472,15 @@ mod tests {
         let mut cube = Mesh::from(Cuboid::default());
         cube.generate_tangents().unwrap();
         let mesh = world.resource_mut::<Assets<Mesh>>().add(cube);
+        let mut kin_buf = default_kinematics_buffer(32);
+        write_kinematics_slot(
+            kin_buf.data.as_mut().unwrap(),
+            vehicle_kinematics_tag(0) as usize,
+            vehicle_kinematics(24.0, 0.65, 0.0),
+        );
+        let kinematics = world
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .add(kin_buf);
 
         let legacy_material = world
             .resource_mut::<Assets<ArmorMaterial>>()
@@ -397,6 +497,7 @@ mod tests {
                     faction_orm: faction_orm.clone(),
                     faction_grime: faction_grime.clone(),
                     impact: SHIELD_IMPACT_IDLE,
+                    kinematics: kinematics.clone(),
                 },
             });
         let layered_material = world
@@ -414,6 +515,7 @@ mod tests {
                     faction_orm: faction_orm.clone(),
                     faction_grime: faction_grime.clone(),
                     impact: vehicle_kinematics(18.5, 0.75, 0.0),
+                    kinematics: kinematics.clone(),
                 },
             });
         let shield_material = world
@@ -435,6 +537,7 @@ mod tests {
                     faction_orm,
                     faction_grime,
                     impact: Vec4::new(0.4, 0.0, 0.0, 0.18),
+                    kinematics,
                 },
             });
         let std_blend = world
@@ -465,8 +568,14 @@ mod tests {
         ));
         world.spawn((
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(layered_material),
+            MeshMaterial3d(layered_material.clone()),
             Transform::from_xyz(-0.4, 0.0, 0.0),
+        ));
+        world.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(layered_material),
+            bevy::mesh::MeshTag(vehicle_kinematics_tag(0)),
+            Transform::from_xyz(-0.4, 0.9, 0.0),
         ));
         world.spawn((
             SwapProbe,

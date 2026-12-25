@@ -5,10 +5,12 @@
 //! `data/asset-studio/foundry/<Unit>/model.vxm` path on disk (zero embedded
 //! `.vxm` blobs in the binary). No legacy VXP gallery or VXF overlay data is
 //! consulted or mixed for Foundry templates.
+use super::pbr_mesh::{EvictedPbrKtx2, PbrTextures};
 use super::{Cell, Pack, Portion, Reader, Rigid, UnitBody, MAX_BYTES, OUTSIDE};
 use crate::{look, model::vpak};
 use modding::range::RangeUnitKind;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 
 /// Reserved catalog index range (`160..224`) disjoint from legacy VXP packs.
 pub const INDEX_BASE: u8 = 160;
@@ -20,6 +22,10 @@ const Q: u16 = 64;
 static PACKS: [OnceLock<Option<Pack>>; RangeUnitKind::COUNT] =
     [const { OnceLock::new() }; RangeUnitKind::COUNT];
 static SKOBA_PACKS: [OnceLock<Option<Pack>>; 2] = [const { OnceLock::new() }; 2];
+/// Transient staging buffer for validated VXM2 v2/v3 KTX2 blobs between initial
+/// `bound_variant` parse and `StudioMaps` / `PbrMaterialBank` GPU `Assets<Image>` upload,
+/// keeping `0` bytes of raw KTX2 data permanently locked inside `OnceLock<Option<Pack>>`.
+static STAGED_KTX2: Mutex<BTreeMap<u8, EvictedPbrKtx2>> = Mutex::new(BTreeMap::new());
 
 fn vxm_key(kind: RangeUnitKind) -> Option<&'static str> {
     macro_rules! foundry_models {
@@ -326,10 +332,94 @@ pub(super) fn matches(pack: &Pack, body: &UnitBody) -> bool {
     true
 }
 
+fn kind_and_variant_of_index(index: u8) -> Option<(RangeUnitKind, u8)> {
+    if let Some(rel) = index.checked_sub(INDEX_BASE) {
+        if let Some(&kind) = RangeUnitKind::ALL.get(usize::from(rel)) {
+            return Some((kind, 0));
+        }
+    }
+    match index.checked_sub(VARIANT_INDEX_BASE) {
+        Some(0) => Some((RangeUnitKind::SkobaDrone, 1)),
+        Some(1) => Some((RangeUnitKind::SkobaDrone, 2)),
+        _ => None,
+    }
+}
+
 fn load_variant(kind: RangeUnitKind, variant: u8, template: &UnitBody) -> Option<Pack> {
     let bytes = load_bytes(kind, variant)?;
-    let pack = parse_variant(&bytes, kind, variant)?;
-    matches(&pack, template).then_some(pack)
+    let mut pack = parse_variant(&bytes, kind, variant)?;
+    if !matches(&pack, template) {
+        return None;
+    }
+    if let Some(pbr) = pack.pbr.as_mut() {
+        if let Some(blobs) = pbr.textures.take_ktx2_blobs() {
+            if let Ok(mut staged) = STAGED_KTX2.lock() {
+                staged.insert(pack.index, blobs);
+            }
+        }
+    }
+    Some(pack)
+}
+
+/// Take staged KTX2 blobs for `index` (zero second disk read on initial warmup),
+/// or transparently stream-parse only the KTX2 header prefix from `fleet.vpak` / disk
+/// if already evicted.
+pub fn take_or_reload_pbr_ktx2_by_index(index: u8) -> Option<EvictedPbrKtx2> {
+    if let Ok(mut staged) = STAGED_KTX2.lock() {
+        if let Some(blobs) = staged.remove(&index) {
+            return Some(blobs);
+        }
+    }
+    let (kind, variant) = kind_and_variant_of_index(index)?;
+    let bytes = load_bytes(kind, variant)?;
+    super::pbr_mesh::parse_vxm2_ktx2_blobs(&bytes)
+}
+
+/// Resolve evicted KTX2 blobs for a static Foundry `PbrTextures` reference by
+/// matching its slot in `PACKS` / `SKOBA_PACKS`.
+pub fn take_or_reload_pbr_ktx2(tex: &PbrTextures) -> Option<EvictedPbrKtx2> {
+    for slot in PACKS.iter().chain(SKOBA_PACKS.iter()) {
+        if let Some(Some(pack)) = slot.get() {
+            if pack
+                .pbr_textures()
+                .is_some_and(|candidate| std::ptr::eq(candidate, tex))
+            {
+                return take_or_reload_pbr_ktx2_by_index(pack.index);
+            }
+        }
+    }
+    None
+}
+
+/// Drop all remaining staged KTX2 blobs from CPU heap once GPU `Assets<Image>`
+/// upload completes, returning the number of raw KTX2 bytes released in this call.
+pub fn release_staged_pbr_ktx2() -> usize {
+    let Ok(mut staged) = STAGED_KTX2.lock() else {
+        return 0;
+    };
+    let freed: usize = staged.values().map(EvictedPbrKtx2::byte_len).sum();
+    *staged = BTreeMap::new();
+    freed
+}
+
+/// Total raw KTX2 bytes permanently retained inside `static PACKS` + `SKOBA_PACKS`
+/// (`0` bytes after eviction).
+pub fn permanent_pack_ktx2_bytes() -> usize {
+    PACKS
+        .iter()
+        .chain(SKOBA_PACKS.iter())
+        .filter_map(|slot| slot.get().and_then(Option::as_ref))
+        .filter_map(Pack::pbr_textures)
+        .map(PbrTextures::resident_ktx2_bytes)
+        .sum()
+}
+
+/// Total raw KTX2 bytes currently waiting in transient `STAGED_KTX2`.
+pub fn staged_pbr_ktx2_bytes() -> usize {
+    STAGED_KTX2
+        .lock()
+        .map(|s| s.values().map(EvictedPbrKtx2::byte_len).sum())
+        .unwrap_or(0)
 }
 
 #[allow(dead_code)]
@@ -1115,5 +1205,36 @@ mod tests {
                 assert!(intact.iter().any(|b| !b.idx.is_empty()));
             }
         }
+        assert_eq!(permanent_pack_ktx2_bytes(), 0);
+        let _ = release_staged_pbr_ktx2();
+        assert_eq!(staged_pbr_ktx2_bytes(), 0);
+    }
+
+    #[test]
+    fn bound_foundry_packs_evict_permanent_ktx2_blobs_and_reload_on_demand() {
+        let tpl = sim_core::blast::foundry::template(RangeUnitKind::Tank)
+            .expect("foundry Tank template");
+        let pack = super::super::bound(tpl).expect("foundry Tank pack");
+        let tex = pack.pbr_textures().expect("foundry Tank PBR textures");
+        assert!(tex.burned_orm.is_some(), "Tank expected VXM2 v2/v3 BC pack");
+        assert!(tex.has_evicted_ktx2(), "permanent Pack must evict KTX2 blobs");
+        assert_eq!(tex.resident_ktx2_bytes(), 0);
+        assert_eq!(permanent_pack_ktx2_bytes(), 0);
+        assert!(
+            tex.emissive_qoi.as_ref().is_some_and(|e| !e.is_empty()),
+            "compact 256x256 emissive QOI header/data stays available"
+        );
+
+        let _ = release_staged_pbr_ktx2();
+        assert_eq!(staged_pbr_ktx2_bytes(), 0);
+
+        let reloaded = take_or_reload_pbr_ktx2(tex).expect("on-demand KTX2 reload");
+        assert!(reloaded.byte_len() > 1024 * 1024, "expected multi-MB BC/KTX2 payload");
+        assert!(!reloaded.albedo.is_empty());
+        assert!(!reloaded.normal.is_empty());
+        assert!(!reloaded.orm.is_empty());
+        assert!(!reloaded.burned_orm.is_empty());
+        assert_eq!(permanent_pack_ktx2_bytes(), 0);
+        assert_eq!(staged_pbr_ktx2_bytes(), 0);
     }
 }

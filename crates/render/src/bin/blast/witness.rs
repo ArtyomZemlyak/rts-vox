@@ -18,6 +18,7 @@ struct Built {
     local: Transform,
     segment: Option<usize>,
     turret: bool,
+    intact: bool,
 }
 fn max_concurrent_mesh_jobs() -> usize {
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -83,15 +84,17 @@ impl ModelKey {
     }
 }
 
-// Root (bit 0) plus up to 255 moving segments (bits 1..=255), covering the
-// full Foundry VXM1 frame domain without heap allocation. Segment 255 is
-// reserved for the stock crawler cutter sentinel and stays out of range.
+// Root lower hull (bit 0), up to 255 moving segments (bits 1..=255), plus an
+// independent `ROOT_TURRET_BIT` in `.1` when `template.turret_y != 0` so hull
+// damage never invalidates untouched turrets/cannons (and vice versa).
+// Segment 255 is reserved for the stock crawler cutter sentinel and stays out of range.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct GroupMask([u64; 4]);
+struct GroupMask([u64; 4], u8);
 
 impl GroupMask {
-    const EMPTY: Self = Self([0; 4]);
+    const EMPTY: Self = Self([0; 4], 0);
     const MAX_SEGMENTS: usize = 255;
+    const ROOT_TURRET_BIT: u8 = 1;
 
     fn slot(segment: Option<usize>) -> Option<(usize, u64)> {
         let bit = match segment {
@@ -116,8 +119,16 @@ impl GroupMask {
         mask
     }
 
+    fn all_groups_for(template: &voxel::unit::UnitBody) -> Self {
+        let mut mask = Self::all_groups(template.segments.len());
+        if template.turret_y != 0 {
+            mask.insert_root_turret();
+        }
+        mask
+    }
+
     fn is_empty(self) -> bool {
-        self.0 == [0; 4]
+        self.0 == [0; 4] && self.1 == 0
     }
 
     fn contains(self, segment: Option<usize>) -> bool {
@@ -129,18 +140,29 @@ impl GroupMask {
             self.0[word] |= bit;
         }
     }
+
+    fn contains_root_turret(self) -> bool {
+        self.1 & Self::ROOT_TURRET_BIT != 0
+    }
+
+    fn insert_root_turret(&mut self) {
+        self.1 |= Self::ROOT_TURRET_BIT;
+    }
 }
 
 impl std::ops::BitOr for GroupMask {
     type Output = Self;
 
     fn bitor(self, rhs: Self) -> Self {
-        Self([
-            self.0[0] | rhs.0[0],
-            self.0[1] | rhs.0[1],
-            self.0[2] | rhs.0[2],
-            self.0[3] | rhs.0[3],
-        ])
+        Self(
+            [
+                self.0[0] | rhs.0[0],
+                self.0[1] | rhs.0[1],
+                self.0[2] | rhs.0[2],
+                self.0[3] | rhs.0[3],
+            ],
+            self.1 | rhs.1,
+        )
     }
 }
 
@@ -149,6 +171,7 @@ impl std::ops::BitOrAssign for GroupMask {
         for (dst, src) in self.0.iter_mut().zip(rhs.0) {
             *dst |= src;
         }
+        self.1 |= rhs.1;
     }
 }
 
@@ -156,12 +179,15 @@ impl std::ops::BitAnd for GroupMask {
     type Output = Self;
 
     fn bitand(self, rhs: Self) -> Self {
-        Self([
-            self.0[0] & rhs.0[0],
-            self.0[1] & rhs.0[1],
-            self.0[2] & rhs.0[2],
-            self.0[3] & rhs.0[3],
-        ])
+        Self(
+            [
+                self.0[0] & rhs.0[0],
+                self.0[1] & rhs.0[1],
+                self.0[2] & rhs.0[2],
+                self.0[3] & rhs.0[3],
+            ],
+            self.1 & rhs.1,
+        )
     }
 }
 
@@ -236,6 +262,7 @@ struct ModelParts {
     parts: Vec<CachedPart>,
     crawler_tools_with_root: bool,
     foundry_cannons_with_root: bool,
+    split_root_turret: bool,
 }
 
 impl ModelParts {
@@ -256,6 +283,7 @@ impl ModelParts {
     fn configure_crawler_tools(&mut self, key: ModelKey, template: &voxel::unit::UnitBody) {
         self.set_crawler_tools_with_root(caches_foundry_crawler_tools(key, template));
         self.set_foundry_cannons_with_root(caches_foundry_cannons(key, template));
+        self.set_split_root_turret(template.turret_y != 0);
     }
 
     fn set_crawler_tools_with_root(&mut self, enabled: bool) {
@@ -272,12 +300,28 @@ impl ModelParts {
         }
     }
 
+    fn set_split_root_turret(&mut self, enabled: bool) {
+        if self.split_root_turret != enabled {
+            self.clear();
+            self.split_root_turret = enabled;
+        }
+    }
+
     fn cache_group(&self, segment: Option<usize>) -> Option<usize> {
         cache_group_parts(
             segment,
             self.crawler_tools_with_root,
             self.foundry_cannons_with_root,
         )
+    }
+
+    fn part_in_mask(&self, mask: GroupMask, segment: Option<usize>, turret: bool) -> bool {
+        let group = self.cache_group(segment);
+        if self.split_root_turret && group.is_none() && turret {
+            mask.contains_root_turret()
+        } else {
+            mask.contains(group)
+        }
     }
 
     fn prepare(
@@ -325,10 +369,9 @@ impl ModelParts {
         }
         let mut unique = Vec::new();
         for mut part in built {
-            let group = self.cache_group(part.segment);
-            if !reusable.contains(group) {
+            if !self.part_in_mask(reusable, part.segment, part.turret) {
                 unique.push(part);
-            } else if !self.ready.contains(group) {
+            } else if !self.part_in_mask(self.ready, part.segment, part.turret) {
                 let handle = if let Some((ref mut cache, tint)) = pbr_cache {
                     if let Some(key) = IntactPbrMeshKey::for_surface(
                         part.finish,
@@ -1122,6 +1165,7 @@ mod foundry_crawler_drum_tests {
             local: Transform::IDENTITY,
             segment,
             turret: false,
+            intact: true,
         };
         let all = GroupMask::all_groups(0);
         let e0 = slot.epoch;
@@ -1163,6 +1207,7 @@ mod foundry_crawler_drum_tests {
             local: Transform::IDENTITY,
             segment,
             turret: false,
+            intact: true,
         };
         let root_only = GroupMask::single(None);
         let root_and_seg0 = GroupMask::single(None) | GroupMask::single(Some(0));
@@ -1252,6 +1297,7 @@ mod foundry_crawler_drum_tests {
             local: Transform::IDENTITY,
             segment,
             turret: false,
+            intact: true,
         };
 
         let normal_key = ModelKey { pack: 7, view: 2, tint: 0 };
@@ -1493,6 +1539,7 @@ mod foundry_crawler_drum_tests {
             local: Transform::IDENTITY,
             segment,
             turret,
+            intact: !matches!(finish, Surface::Cut),
         };
         let mut built = vec![
             make(Surface::Shell(pack_id), None, false),
@@ -1779,13 +1826,14 @@ fn build_pristine(
     let tint = tint_of_bucket(tint_bucket);
     let centre = Vec3::from(render::model::root_centre(pristine));
     let mut result = Vec::new();
-    let mut draw = |body: &voxel::unit::UnitBody,
-                    pivot: [f32; 3],
-                    pos: Vec3,
-                    rot: Quat,
-                    segment: Option<usize>,
-                    rows: (usize, usize),
-                    turret: bool| {
+    let draw = |result: &mut Vec<Built>,
+                body: &voxel::unit::UnitBody,
+                pivot: [f32; 3],
+                pos: Vec3,
+                rot: Quat,
+                segment: Option<usize>,
+                rows: (usize, usize),
+                turret: bool| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
         if !matches!(segment, None | Some(255))
             || render::model::tower_mesh(kind, body, turret, tint, &mut bufs, |_| 0.0).is_none()
@@ -1826,6 +1874,7 @@ fn build_pristine(
                 local: Transform::from_translation(pos).with_rotation(rot),
                 segment,
                 turret,
+                intact: true,
             });
         }
     };
@@ -1837,6 +1886,7 @@ fn build_pristine(
     };
     let root = shell.as_ref().unwrap_or(pristine);
     draw(
+        &mut result,
         root,
         centre.to_array(),
         Vec3::ZERO,
@@ -1846,6 +1896,7 @@ fn build_pristine(
         false,
     );
     draw(
+        &mut result,
         root,
         centre.to_array(),
         Vec3::ZERO,
@@ -1856,6 +1907,7 @@ fn build_pristine(
     );
     if let Some(head) = &cutter {
         draw(
+            &mut result,
             head,
             centre.to_array(),
             Vec3::ZERO,
@@ -1873,6 +1925,7 @@ fn build_pristine(
     {
         let clipped = skins.clipped(pristine, pristine, seg);
         draw(
+            &mut result,
             &clipped,
             render::model::pivot_centre(&segment.attach),
             frame.pos,
@@ -1899,7 +1952,45 @@ fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings
     build_body(unit, pristine, skins, None, StockView::Cells, None)
 }
 
-// A damaged bearing does not invalidate the other wheels or the hull.
+fn root_rows_pristine(
+    snapshot: &Snapshot,
+    pristine: &voxel::unit::UnitBody,
+    y0: u8,
+    y1: u8,
+) -> bool {
+    let vol = &snapshot.body.vol;
+    let pvol = &pristine.vol;
+    if vol.nx != pvol.nx
+        || vol.ny != pvol.ny
+        || vol.nz != pvol.nz
+        || vol.words != pvol.words
+    {
+        return false;
+    }
+    let hi = y1.min(pvol.ny);
+    if y0 >= hi {
+        return true;
+    }
+    if snapshot.dents.keys().any(|&[_, y, _]| y >= y0 && y < hi) {
+        return false;
+    }
+    let ny = usize::from(pvol.ny);
+    let nz = usize::from(pvol.nz);
+    let words = usize::from(pvol.words);
+    let row0 = usize::from(y0);
+    let row1 = usize::from(hi);
+    for z in 0..nz {
+        let start = (z * ny + row0) * words;
+        let end = (z * ny + row1) * words;
+        if vol.cols[start..end] != pvol.cols[start..end] {
+            return false;
+        }
+    }
+    true
+}
+
+// A damaged bearing does not invalidate the other wheels or the hull, and
+// a damaged lower hull does not invalidate an untouched turret/cannons (or vice versa).
 // A bit is set only when the exact immutable template handles will be
 // installed together with the newly built parts of this same snapshot.
 fn reusable_groups(snapshot: &Snapshot, pristine: &voxel::unit::UnitBody) -> GroupMask {
@@ -1908,8 +1999,17 @@ fn reusable_groups(snapshot: &Snapshot, pristine: &voxel::unit::UnitBody) -> Gro
     }
     let body = &snapshot.body;
     let mut mask = GroupMask::EMPTY;
-    if snapshot.dents.is_empty() && body.vol.cols == pristine.vol.cols {
-        mask.insert(None);
+    if pristine.turret_y == 0 {
+        if snapshot.dents.is_empty() && body.vol.cols == pristine.vol.cols {
+            mask.insert(None);
+        }
+    } else {
+        if root_rows_pristine(snapshot, pristine, 0, pristine.turret_y) {
+            mask.insert(None);
+        }
+        if root_rows_pristine(snapshot, pristine, pristine.turret_y, pristine.vol.ny) {
+            mask.insert_root_turret();
+        }
     }
     let mut dented = GroupMask::EMPTY;
     for &(s, _) in snapshot.segment_dents.keys() {
@@ -1970,15 +2070,51 @@ fn build_body(
     let split_cannons = model.and_then(|plan| {
         select_foundry_cannons(pristine, plan.polygonal, unit.revision.dead)
     });
-    let mut draw = |body: &voxel::unit::UnitBody,
-                    pivot: [f32; 3],
-                    pos: Vec3,
-                    rot: Quat,
-                    segment: Option<usize>,
-                    rows: (usize, usize),
-                    turret: bool| {
+    let split_root_turret = pristine.turret_y != 0;
+    let is_part_shared = |segment: Option<usize>, turret: bool| -> bool {
         let group = cache_group_parts(segment, split_tools.is_some(), split_cannons.is_some());
-        if shared.contains(group) || (model.is_some() && rows.0 == rows.1) {
+        if split_root_turret && group.is_none() && turret {
+            shared.contains_root_turret()
+        } else {
+            shared.contains(group)
+        }
+    };
+    let is_part_intact = |local: Option<usize>, body: &voxel::unit::UnitBody, turret: bool| -> bool {
+        if unit.revision.dead {
+            return false;
+        }
+        match local {
+            Some(s) => {
+                s < pristine.segments.len()
+                    && !unit.seg_gone[s]
+                    && unit.body.segments[s].attach == pristine.segments[s].attach
+                    && body.vol.cols == pristine.segments[s].body.vol.cols
+                    && !unit
+                        .segment_dents
+                        .keys()
+                        .any(|&(seg_i, _)| usize::from(seg_i) == s)
+                    && (!stock || unit.dents.is_empty())
+            }
+            None if split_root_turret => {
+                if turret {
+                    root_rows_pristine(unit, pristine, pristine.turret_y, pristine.vol.ny)
+                } else {
+                    root_rows_pristine(unit, pristine, 0, pristine.turret_y)
+                }
+            }
+            None => unit.dents.is_empty() && unit.body.vol.cols == pristine.vol.cols,
+        }
+    };
+    let draw = |result: &mut Vec<Built>,
+                body: &voxel::unit::UnitBody,
+                pivot: [f32; 3],
+                pos: Vec3,
+                rot: Quat,
+                segment: Option<usize>,
+                rows: (usize, usize),
+                turret: bool| {
+        let group = cache_group_parts(segment, split_tools.is_some(), split_cannons.is_some());
+        if is_part_shared(segment, turret) || (model.is_some() && rows.0 == rows.1) {
             return;
         }
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
@@ -2178,6 +2314,7 @@ fn build_body(
                 |[x,y,z]| (rows.0..rows.1).contains(&usize::from(y)) &&
                     body.vol.get(x.into(),y.into(),z.into()),dent,None);
         }
+        let part_intact = is_part_intact(local, body, turret);
         let mut batch = model
             .filter(|p| p.polygonal && p.atlas && !p.pack.is_pbr())
             .map(|_| model_atlas::buffer(bufs.iter()));
@@ -2196,6 +2333,7 @@ fn build_body(
                 local: Transform::from_translation(pos).with_rotation(rot),
                 segment,
                 turret,
+                intact: part_intact && !matches!(pbr_finish, Surface::Cut),
             });
         }
         for (k, buf) in bufs.iter_mut().enumerate() {
@@ -2289,6 +2427,7 @@ fn build_body(
                     local: Transform::from_translation(pos).with_rotation(rot),
                     segment,
                     turret,
+                    intact: part_intact,
                 });
             }
         }
@@ -2299,6 +2438,7 @@ fn build_body(
                 local: Transform::from_translation(pos).with_rotation(rot),
                 segment,
                 turret,
+                intact: part_intact,
             });
         }
     };
@@ -2311,86 +2451,203 @@ fn build_body(
         (None, None)
     };
     let root = shell.as_ref().unwrap_or(&unit.body);
-    draw(
-        root,
-        centre.to_array(),
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        None,
-        (0, if !stock && unit.body.turret_y == 0 { usize::MAX } else { unit.body.turret_y as usize }),
-        false,
-    );
-    if stock || unit.body.turret_y != 0 {
+    let pbr_polygonal_plan = model.filter(|p| p.pack.is_pbr() && p.polygonal);
+    let root_dent = |cell: [u8; 3]| {
+        unit.dents.get(&cell).map_or(0., |&work| {
+            let cost = sim_core::blast::unit_work(root, cell.map(usize::from), config);
+            (work as f32 / cost.max(1) as f32).clamp(0.0, 1.0)
+        })
+    };
+    if let (Some(plan), Some(tools), None) = (pbr_polygonal_plan, split_tools, cutter.as_ref()) {
+        // Single-pass multi-partition emission for Foundry Crawler `[Hull, Drum, Mast, Bore]`
+        // (avoids 4 separate full-frame scans and remap allocations).
+        if !is_part_shared(None, false) {
+            let present = |[x, y, z]: [u8; 3]| root.vol.get(x as usize, y as usize, z as usize);
+            let multi = plan.pack.pbr_surfaces_partitioned_multi(
+                None,
+                centre.to_array(),
+                body_tint(unit.allied, id),
+                present,
+                |cell| tools.classify(cell) as u8,
+                4,
+                0b1111,
+                root_dent,
+            );
+            let part_intact = is_part_intact(None, root, false);
+            let scale = root.mm as f32 / voxel::unit::WORLD_MM as f32;
+            let segs = [
+                None,
+                Some(FOUNDRY_CRAWLER_DRUM_SEG),
+                Some(FOUNDRY_CRAWLER_MAST_SEG),
+                Some(FOUNDRY_CRAWLER_BORE_SEG),
+            ];
+            for (seg, surfaces) in segs.into_iter().zip(multi) {
+                for (pbr_finish, mut pbuf) in surfaces {
+                    for p in &mut pbuf.pos {
+                        *p = p.map(|v| v * scale);
+                    }
+                    if unit.revision.dead && matches!(pbr_finish, Surface::Shell(_)) {
+                        wreck::charred_pbr(&mut pbuf);
+                    }
+                    result.push(Built {
+                        mesh: model_atlas::into_pbr_mesh(pbuf),
+                        finish: pbr_finish,
+                        local: Transform::IDENTITY,
+                        segment: seg,
+                        turret: false,
+                        intact: part_intact && !matches!(pbr_finish, Surface::Cut),
+                    });
+                }
+            }
+        }
+    } else {
         draw(
+            &mut result,
             root,
             centre.to_array(),
             Vec3::ZERO,
             Quat::IDENTITY,
             None,
-            (unit.body.turret_y as usize, usize::MAX),
-            true,
+            (
+                0,
+                if !stock && unit.body.turret_y == 0 {
+                    usize::MAX
+                } else {
+                    unit.body.turret_y as usize
+                },
+            ),
+            false,
         );
-        if let Some(cannons) = split_cannons {
+        if let Some(head) = &cutter {
             draw(
+                &mut result,
+                head,
+                centre.to_array(),
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Some(FOUNDRY_CRAWLER_DRUM_SEG),
+                (0, usize::MAX),
+                false,
+            );
+        } else if split_tools.is_some() {
+            draw(
+                &mut result,
                 root,
                 centre.to_array(),
                 Vec3::ZERO,
                 Quat::IDENTITY,
-                Some(FOUNDRY_CANNON_0_SEG),
+                Some(FOUNDRY_CRAWLER_DRUM_SEG),
+                (0, usize::MAX),
+                false,
+            );
+            draw(
+                &mut result,
+                root,
+                centre.to_array(),
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Some(FOUNDRY_CRAWLER_MAST_SEG),
+                (0, usize::MAX),
+                false,
+            );
+            draw(
+                &mut result,
+                root,
+                centre.to_array(),
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Some(FOUNDRY_CRAWLER_BORE_SEG),
+                (0, usize::MAX),
+                false,
+            );
+        }
+    }
+    if stock || unit.body.turret_y != 0 {
+        if let (Some(plan), Some(cannons)) = (pbr_polygonal_plan, split_cannons) {
+            // Single-pass multi-partition emission for Foundry Tank `[Turret, Cannon0, Cannon1]`
+            // (avoids 3 separate full-turret scans and remap allocations).
+            if !is_part_shared(None, true) {
+                let ty = unit.body.turret_y;
+                let present = |[x, y, z]: [u8; 3]| {
+                    y >= ty && root.vol.get(x as usize, y as usize, z as usize)
+                };
+                let (part_count, want_mask) = if cannons.has_cannon_1() {
+                    (3, 0b111)
+                } else {
+                    (2, 0b011)
+                };
+                let multi = plan.pack.pbr_surfaces_partitioned_multi(
+                    None,
+                    centre.to_array(),
+                    body_tint(unit.allied, id),
+                    present,
+                    |cell| cannons.classify(cell) as u8,
+                    part_count,
+                    want_mask,
+                    root_dent,
+                );
+                let part_intact = is_part_intact(None, root, true);
+                let scale = root.mm as f32 / voxel::unit::WORLD_MM as f32;
+                let segs = [
+                    None,
+                    Some(FOUNDRY_CANNON_0_SEG),
+                    Some(FOUNDRY_CANNON_1_SEG),
+                ];
+                for (seg, surfaces) in segs.into_iter().take(part_count).zip(multi) {
+                    for (pbr_finish, mut pbuf) in surfaces {
+                        for p in &mut pbuf.pos {
+                            *p = p.map(|v| v * scale);
+                        }
+                        if unit.revision.dead && matches!(pbr_finish, Surface::Shell(_)) {
+                            wreck::charred_pbr(&mut pbuf);
+                        }
+                        result.push(Built {
+                            mesh: model_atlas::into_pbr_mesh(pbuf),
+                            finish: pbr_finish,
+                            local: Transform::IDENTITY,
+                            segment: seg,
+                            turret: true,
+                            intact: part_intact && !matches!(pbr_finish, Surface::Cut),
+                        });
+                    }
+                }
+            }
+        } else {
+            draw(
+                &mut result,
+                root,
+                centre.to_array(),
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                None,
                 (unit.body.turret_y as usize, usize::MAX),
                 true,
             );
-            if cannons.has_cannon_1() {
+            if let Some(cannons) = split_cannons {
                 draw(
+                    &mut result,
                     root,
                     centre.to_array(),
                     Vec3::ZERO,
                     Quat::IDENTITY,
-                    Some(FOUNDRY_CANNON_1_SEG),
+                    Some(FOUNDRY_CANNON_0_SEG),
                     (unit.body.turret_y as usize, usize::MAX),
                     true,
                 );
+                if cannons.has_cannon_1() {
+                    draw(
+                        &mut result,
+                        root,
+                        centre.to_array(),
+                        Vec3::ZERO,
+                        Quat::IDENTITY,
+                        Some(FOUNDRY_CANNON_1_SEG),
+                        (unit.body.turret_y as usize, usize::MAX),
+                        true,
+                    );
+                }
             }
         }
-    }
-    if let Some(head) = &cutter {
-        draw(
-            head,
-            centre.to_array(),
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            Some(FOUNDRY_CRAWLER_DRUM_SEG),
-            (0, usize::MAX),
-            false,
-        );
-    } else if split_tools.is_some() {
-        draw(
-            root,
-            centre.to_array(),
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            Some(FOUNDRY_CRAWLER_DRUM_SEG),
-            (0, usize::MAX),
-            false,
-        );
-        draw(
-            root,
-            centre.to_array(),
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            Some(FOUNDRY_CRAWLER_MAST_SEG),
-            (0, usize::MAX),
-            false,
-        );
-        draw(
-            root,
-            centre.to_array(),
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            Some(FOUNDRY_CRAWLER_BORE_SEG),
-            (0, usize::MAX),
-            false,
-        );
     }
     for (seg, (segment, frame)) in unit
         .body
@@ -2410,6 +2667,7 @@ fn build_body(
             &clipped
         };
         draw(
+            &mut result,
             part,
             render::model::pivot_centre(&segment.attach),
             frame.pos,
@@ -2616,7 +2874,7 @@ pub(super) fn update(
                 let slot = model_parts.entry(key).or_default();
                 slot.validate(&meshes);
                 slot.configure_crawler_tools(key, template);
-                let all = GroupMask::all_groups(template.segments.len());
+                let all = GroupMask::all_groups_for(template);
                 if slot.ready != all {
                     if !immediate.admit(pack.cell_count()) { continue; }
                     let Some(snapshot) = art.geometry.mesh(&scene.sim, scene.generation, id) else {
@@ -2720,7 +2978,7 @@ pub(super) fn update(
                 shared.extend(
                     slot.parts
                         .iter()
-                        .filter(|p| reusable.contains(slot.cache_group(p.segment)))
+                        .filter(|p| slot.part_in_mask(reusable, p.segment, p.turret))
                         .cloned(),
                 );
                 rest
@@ -2751,13 +3009,11 @@ pub(super) fn update(
             for mut b in parts {
                 // Sections need damaged shell vertices too. Retain them only
                 // in the laboratory, not across the whole battle roster.
-                // Check `built_revision` (not `unit.revision`) so an in-flight
-                // damaged/dead worker result can never poison `intact_pbr` if
-                // the unit repaired or reset before completion.
-                let handle = if built_revision.damage == 0
-                    && built_revision.removed == 0
-                    && !built_revision.dead
-                {
+                // Check per-part `b.intact` + `built_revision.dead` (not unit-wide
+                // `built_revision.damage == 0`) so undamaged turrets/cannons/hulls/segments
+                // on partially-damaged units STILL reuse shared `IntactPbrMeshCache` handles
+                // while damaged/dead parts never poison `intact_pbr`.
+                let handle = if b.intact && !built_revision.dead {
                     if let Some(key) = IntactPbrMeshKey::for_surface(
                         b.finish,
                         b.segment,
@@ -3732,6 +3988,7 @@ mod tests {
             local: Transform::IDENTITY,
             segment,
             turret: false,
+            intact: true,
         };
         let present: Vec<Option<usize>> = std::iter::once(None)
             .chain((0..29).map(Some))
@@ -4258,18 +4515,20 @@ mod tests {
             assert!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
         }
 
-        // Damage Tank #0: damaged hull splits onto distinct Mesh AssetIds while Tanks 1..64 keep shared handles.
+        // Damage Tank #0 lower hull (`y < turret_y`): damaged lower hull (`seg == None && !turret`)
+        // splits onto distinct Mesh AssetIds, while Tank #0's untouched turret & cannon (`turret`)
+        // AND Tanks 1..64 keep shared template handles.
         damage_hull_cell(&mut app, 0);
         wait_unit_revision(&mut app, 0);
         let damaged_tank_0 = unit_mesh_ids(app.world_mut(), 0);
         let template_hull_ids: Vec<_> = tank_template
             .iter()
-            .filter(|(seg, _, _)| seg.is_none())
+            .filter(|(seg, turret, _)| seg.is_none() && !*turret)
             .map(|(_, _, id)| *id)
             .collect();
         let damaged_hull_ids: Vec<_> = damaged_tank_0
             .iter()
-            .filter(|(seg, _, _)| seg.is_none())
+            .filter(|(seg, turret, _)| seg.is_none() && !*turret)
             .map(|(_, _, id)| *id)
             .collect();
         assert!(!template_hull_ids.is_empty());
@@ -4279,6 +4538,20 @@ mod tests {
                 .iter()
                 .all(|id| !template_hull_ids.contains(id)),
             "damaged Foundry tank hull must split onto distinct Mesh AssetIds"
+        );
+        let template_turret_parts: Vec<_> = tank_template
+            .iter()
+            .filter(|(_, turret, _)| *turret)
+            .copied()
+            .collect();
+        let damaged_turret_parts: Vec<_> = damaged_tank_0
+            .iter()
+            .filter(|(_, turret, _)| *turret)
+            .copied()
+            .collect();
+        assert_eq!(
+            damaged_turret_parts, template_turret_parts,
+            "untouched Foundry tank turret & cannon must keep shared IntactPbrMeshCache / ModelParts handles"
         );
         for id in 1..64 {
             assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
@@ -4841,5 +5114,265 @@ mod tests {
             .unwrap_or(2);
         assert_eq!(limit, expected);
         assert!((2..=6).contains(&limit));
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn partial_hull_or_turret_damage_preserves_intact_pbr_cache_and_intact_group_fast_path() {
+        use std::collections::BTreeMap;
+
+        let tpl = sim_core::blast::foundry::template(RangeUnitKind::EclipseT1)
+            .expect("EclipseT1 template");
+        assert!(tpl.turret_y > 0, "EclipseT1 must have a split turret_y");
+        let pack = polygon::bound(tpl).expect("EclipseT1 VXM2 pack");
+        assert!(pack.is_pbr(), "EclipseT1 must be PBR");
+        let skins = SkinBindings::structural(tpl);
+        let config = scaled_config(true, false, 1000);
+        let tint = body_tint(Some(true), 0);
+
+        let make_snap = || Snapshot {
+            generation: 1,
+            tick: 0,
+            id: 0,
+            revision: Revision {
+                removed: 0,
+                damage: 0,
+                kind: RangeUnitKind::EclipseT1,
+                dead: false,
+                resistance: config.unit_ablation_resistance,
+                role_resistance_milli: config.unit_role_resistance_milli,
+            },
+            body: (**tpl).clone(),
+            dents: Default::default(),
+            segment_dents: Default::default(),
+            seg_gone: vec![false; tpl.segments.len()],
+            allied: Some(true),
+            config,
+        };
+
+        // 1. Pristine baseline: populate IntactPbrMeshCache + ModelParts with Hull, Turret, Cannon0, Cannon1.
+        let clean_snap = make_snap();
+        let clean_built = build_body(
+            &clean_snap,
+            tpl,
+            &skins,
+            Some(""),
+            StockView::Imported,
+            Some(ModelDraw {
+                pack,
+                polygonal: true,
+                shared: GroupMask::EMPTY,
+                atlas: true,
+            }),
+        );
+        assert!(clean_built.iter().all(|b| b.intact));
+        let mut clean_tris = BTreeMap::new();
+        for b in &clean_built {
+            if matches!(b.finish, Surface::Shell(_)) {
+                clean_tris.insert(
+                    (b.segment, b.turret),
+                    b.mesh.indices().unwrap().len() / 3,
+                );
+            }
+        }
+        assert!(clean_tris.contains_key(&(None, false)), "missing clean lower hull");
+        assert!(clean_tris.contains_key(&(None, true)), "missing clean upper turret");
+        assert!(
+            clean_tris.contains_key(&(Some(FOUNDRY_CANNON_0_SEG), true)),
+            "missing clean cannon 0"
+        );
+        assert!(
+            clean_tris.contains_key(&(Some(FOUNDRY_CANNON_1_SEG), true)),
+            "missing clean cannon 1"
+        );
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut pbr_cache = IntactPbrMeshCache::default();
+        let key = ModelKey::new(pack, true, true, tint_bucket(Some(true), 0));
+        let mut slot = ModelParts::default();
+        slot.configure_crawler_tools(key, tpl);
+        assert!(slot.split_root_turret);
+        let all = GroupMask::all_groups_for(tpl);
+        assert!(all.contains(None) && all.contains_root_turret());
+        let e0 = slot.epoch;
+        assert!(
+            slot.publish_with_pbr_cache(clean_built, all, e0, &mut meshes, Some((&mut pbr_cache, tint)))
+                .unwrap()
+                .is_empty()
+        );
+        let cached_mesh_count = meshes.len();
+
+        // Find one occupied lower-hull cell (y < turret_y) and one occupied upper-turret cell (y >= turret_y).
+        let mut hull_cell = None;
+        let mut turret_cell = None;
+        for z in 0..tpl.vol.nz {
+            for y in 0..tpl.vol.ny {
+                for x in 0..tpl.vol.nx {
+                    if !tpl.vol.get(usize::from(x), usize::from(y), usize::from(z)) {
+                        continue;
+                    }
+                    if y < tpl.turret_y && hull_cell.is_none() {
+                        hull_cell = Some([x, y, z]);
+                    } else if y >= tpl.turret_y && turret_cell.is_none() {
+                        turret_cell = Some([x, y, z]);
+                    }
+                }
+            }
+        }
+        let hc = hull_cell.expect("occupied lower-hull cell");
+        let tc = turret_cell.expect("occupied upper-turret cell");
+
+        // 2. Hull-only damage (dent + removed voxel in y < turret_y):
+        //    - `reusable_groups` keeps `ROOT_TURRET` reusable while invalidating `None`!
+        //    - Warm `build_body(shared)` skips Turret + Cannon0 + Cannon1 completely!
+        //    - Cold `build_body(EMPTY)` keeps Turret + Cannon0 + Cannon1 on `IntactGroup`
+        //      (`b.intact == true`, exact clean triangle count) and reuses `IntactPbrMeshCache`
+        //      with ZERO new turret/cannon GPU mesh uploads!
+        let mut hull_hit = make_snap();
+        assert!(hull_hit.body.remove(usize::from(hc[0]), usize::from(hc[1]), usize::from(hc[2])));
+        hull_hit.dents.insert(hc, 120);
+        hull_hit.revision.removed = 1;
+        hull_hit.revision.damage = 1;
+
+        let (shared_hull_hit, _) = slot.prepare(&meshes, key, &hull_hit, tpl);
+        assert!(!shared_hull_hit.contains(None), "damaged lower hull must not be marked reusable");
+        assert!(
+            shared_hull_hit.contains_root_turret(),
+            "untouched upper turret + cannons must remain reusable when only lower hull is hit"
+        );
+        let warm_hull_hit = build_body(
+            &hull_hit,
+            tpl,
+            &skins,
+            Some(""),
+            StockView::Imported,
+            Some(ModelDraw {
+                pack,
+                polygonal: true,
+                shared: shared_hull_hit,
+                atlas: true,
+            }),
+        );
+        assert!(
+            warm_hull_hit.iter().all(|b| !b.turret),
+            "warm partial build must skip untouched turret & cannons completely"
+        );
+        assert!(warm_hull_hit.iter().all(|b| !b.intact));
+
+        let cold_hull_hit = build_body(
+            &hull_hit,
+            tpl,
+            &skins,
+            Some(""),
+            StockView::Imported,
+            Some(ModelDraw {
+                pack,
+                polygonal: true,
+                shared: GroupMask::EMPTY,
+                atlas: true,
+            }),
+        );
+        for b in cold_hull_hit {
+            if b.turret {
+                assert!(b.intact, "untouched turret/cannon part must have intact=true");
+                if matches!(b.finish, Surface::Shell(_)) {
+                    assert_eq!(
+                        b.mesh.indices().unwrap().len() / 3,
+                        clean_tris[&(b.segment, true)],
+                        "untouched turret/cannon {:?} dropped off IntactGroup onto CSR!",
+                        b.segment
+                    );
+                }
+                let k = IntactPbrMeshKey::for_surface(b.finish, b.segment, b.turret, false, tint)
+                    .unwrap();
+                let before = meshes.len();
+                let _h = pbr_cache.get_or_insert(k, b.mesh, &mut meshes);
+                assert_eq!(
+                    meshes.len(),
+                    before,
+                    "untouched turret/cannon must reuse existing IntactPbrMeshCache Handle<Mesh>"
+                );
+            } else {
+                assert!(!b.intact, "damaged lower hull part must have intact=false");
+            }
+        }
+        assert_eq!(meshes.len(), cached_mesh_count);
+
+        // 3. Turret-only damage (dent + removed voxel in y >= turret_y):
+        //    - `reusable_groups` keeps `None` (lower hull) reusable while invalidating `ROOT_TURRET`!
+        //    - Warm `build_body(shared)` skips lower hull completely!
+        //    - Cold `build_body(EMPTY)` keeps lower hull on `IntactGroup` (`b.intact == true`)
+        //      and reuses `IntactPbrMeshCache` with ZERO duplicate hull upload!
+        let mut turret_hit = make_snap();
+        assert!(turret_hit.body.remove(usize::from(tc[0]), usize::from(tc[1]), usize::from(tc[2])));
+        turret_hit.dents.insert(tc, 120);
+        turret_hit.revision.removed = 1;
+        turret_hit.revision.damage = 1;
+
+        let (shared_turret_hit, _) = slot.prepare(&meshes, key, &turret_hit, tpl);
+        assert!(
+            shared_turret_hit.contains(None),
+            "untouched lower hull must remain reusable when only upper turret is hit"
+        );
+        assert!(
+            !shared_turret_hit.contains_root_turret(),
+            "damaged upper turret must not be marked reusable"
+        );
+        let warm_turret_hit = build_body(
+            &turret_hit,
+            tpl,
+            &skins,
+            Some(""),
+            StockView::Imported,
+            Some(ModelDraw {
+                pack,
+                polygonal: true,
+                shared: shared_turret_hit,
+                atlas: true,
+            }),
+        );
+        assert!(
+            warm_turret_hit.iter().all(|b| b.turret),
+            "warm partial build must skip untouched lower hull completely"
+        );
+        assert!(warm_turret_hit.iter().all(|b| !b.intact));
+
+        let cold_turret_hit = build_body(
+            &turret_hit,
+            tpl,
+            &skins,
+            Some(""),
+            StockView::Imported,
+            Some(ModelDraw {
+                pack,
+                polygonal: true,
+                shared: GroupMask::EMPTY,
+                atlas: true,
+            }),
+        );
+        for b in cold_turret_hit {
+            if !b.turret {
+                assert!(b.intact, "untouched lower hull must have intact=true");
+                if matches!(b.finish, Surface::Shell(_)) {
+                    assert_eq!(
+                        b.mesh.indices().unwrap().len() / 3,
+                        clean_tris[&(None, false)],
+                        "untouched lower hull dropped off IntactGroup onto CSR!"
+                    );
+                }
+                let k = IntactPbrMeshKey::for_surface(b.finish, b.segment, b.turret, false, tint)
+                    .unwrap();
+                let before = meshes.len();
+                let _h = pbr_cache.get_or_insert(k, b.mesh, &mut meshes);
+                assert_eq!(
+                    meshes.len(),
+                    before,
+                    "untouched lower hull must reuse existing IntactPbrMeshCache Handle<Mesh>"
+                );
+            } else {
+                assert!(!b.intact, "damaged upper turret/cannon part must have intact=false");
+            }
+        }
+        assert_eq!(meshes.len(), cached_mesh_count);
     }
 }
