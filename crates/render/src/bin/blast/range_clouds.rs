@@ -31,9 +31,35 @@ pub(super) struct Projection {
     original_scale: Vec3,
 }
 
+fn active_pivot(p: &render::gas::GasParams, scene: Option<&super::Scene>) -> Vec3 {
+    if p.world_quality.z > 1.5 {
+        return clouds::PIVOT;
+    }
+    if let Some(scene) = scene {
+        return clouds::map_pivot(scene.sim.size(), scene.sim.ground_level() as f32);
+    }
+    let ground_y = if p.terrain_wrap.w > 0. {
+        p.terrain_wrap.w - 1.
+    } else {
+        clouds::PIVOT.y
+    };
+    if p.distant_bounds.x > 0. && p.distant_bounds.z > 0. {
+        Vec3::new(p.distant_bounds.x * 0.5, ground_y, p.distant_bounds.z * 0.5)
+    } else if p.terrain.x > 0. && p.terrain.z > 0. {
+        Vec3::new(
+            p.terrain_origin.x + p.terrain.x * 0.5,
+            ground_y,
+            p.terrain_origin.z + p.terrain.z * 0.5,
+        )
+    } else {
+        clouds::map_pivot(modding::range::stock_size(), 16.)
+    }
+}
+
 pub(super) fn synchronize(
     capable: Option<Res<Supported>>,
     gas: Res<GasInput>,
+    scene: Option<Res<super::Scene>>,
     mood: Res<Mood>,
     mut commands: Commands,
     mut suns: Query<
@@ -50,12 +76,13 @@ pub(super) fn synchronize(
 ) {
     let p = &gas.params;
     let active = capable.is_some()
-        && p.world_quality.z > 1.5
+        && p.world_quality.x > 0.5
         && p.key_rgb.w > 0.
         && p.sun.y > 0.1
         && matches!(*mood, Mood::Golden | Mood::Dusk);
+    let pivot = active.then(|| active_pivot(p, scene.as_deref()));
     for (entity, mut pose, state, other) in &mut suns {
-        if !active {
+        let Some(pivot) = pivot else {
             if let Some(state) = state {
                 pose.translation = state.original_translation;
                 pose.scale = state.original_scale;
@@ -64,7 +91,7 @@ pub(super) fn synchronize(
                     .remove::<(DirectionalLightTexture, Projection)>();
             }
             continue;
-        }
+        };
         if state.is_none() {
             if other.is_some() {
                 continue;
@@ -81,7 +108,7 @@ pub(super) fn synchronize(
                 },
             ));
         }
-        let (centre, scale) = clouds::placement(p.sun.truncate(), p.world_quality.y);
+        let (centre, scale) = clouds::placement_at(pivot, p.sun.truncate(), p.world_quality.y);
         if pose.translation != centre || pose.scale != scale {
             pose.translation = centre;
             pose.scale = scale;
@@ -93,12 +120,13 @@ pub(super) fn synchronize(
 mod tests {
     use super::*;
     #[test]
-    fn only_a_supported_range_sun_projects_and_restores_its_original_placement() {
+    fn supported_modern_suns_project_across_pg_and_non_pg_maps_and_restore_placement() {
         let mut app = App::new();
         app.insert_resource(Mood::Golden)
             .init_resource::<Assets<Image>>();
         let mut gas = GasInput::default();
         Mood::Golden.for_site(render::look::scene(), &mut gas.params, true);
+        gas.params.world_quality.x = 1.;
         gas.params.world_quality.z = 2.;
         app.insert_resource(gas).add_systems(Update, synchronize);
         let sun = || SunDisk {
@@ -126,6 +154,7 @@ mod tests {
         app.insert_resource(Supported);
         app.update();
         let live = *app.world().get::<Transform>(entity).unwrap();
+        assert_eq!(live.translation, clouds::PIVOT);
         assert_eq!(live.rotation, original.rotation);
         let image = app
             .world()
@@ -152,11 +181,73 @@ mod tests {
             app.world().get::<Transform>(entity).unwrap().translation - live.translation,
             Vec3::new(42., 0., 24.)
         );
+
+        // Non-PG modern map (`world_quality.x = 1., world_quality.z = 1.`) centres on `[size[0]*0.5, ground_y, size[2]*0.5]`.
+        let alpine = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-alpine-pass.ron"
+        ))
+        .unwrap();
+        let sim =
+            sim_core::blast::BlastRange::with_layout(super::super::config(false, false), alpine)
+                .unwrap();
+        app.insert_resource(super::super::Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            Mood::Golden.for_site(render::look::scene(), &mut g.params, false);
+            g.params.world_quality.x = 1.;
+            g.params.world_quality.y = 0.;
+            g.params.world_quality.z = 1.;
+        }
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation,
+            Vec3::new(5000., 272., 5000.)
+        );
+        assert!(app.world().get::<DirectionalLightTexture>(entity).is_some());
+
         app.insert_resource(Mood::Overcast);
         app.update();
         assert_eq!(app.world().get::<Transform>(entity), Some(&original));
         assert!(app.world().get::<DirectionalLightTexture>(entity).is_none());
         app.insert_resource(Mood::Dusk);
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            Mood::Dusk.for_site(render::look::scene(), &mut g.params, false);
+            g.params.world_quality.x = 1.;
+            g.params.world_quality.y = 1.;
+            g.params.world_quality.z = 1.;
+        }
         app.update();
         assert_eq!(
             app.world()
@@ -166,11 +257,15 @@ mod tests {
                 .id(),
             image
         );
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation,
+            Vec3::new(5021., 272., 5012.)
+        );
         app.world_mut()
             .resource_mut::<GasInput>()
             .params
             .world_quality
-            .z = 1.;
+            .x = 0.;
         app.update();
         assert_eq!(app.world().get::<Transform>(entity), Some(&original));
         assert!(app.world().get::<Projection>(entity).is_none());

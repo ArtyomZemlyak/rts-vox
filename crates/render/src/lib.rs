@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auto_survey;
 pub mod dust;
 pub mod edge;
 pub mod footing;

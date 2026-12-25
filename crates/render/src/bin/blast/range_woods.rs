@@ -122,6 +122,23 @@ struct Tile {
     entity: Option<Entity>,
 }
 
+type EditStamp = (
+    usize,
+    Option<(u32, u32, u32, u16)>,
+    Option<(u32, u32, u32, u16)>,
+    Option<(u32, u32, u32, u16)>,
+);
+
+fn edit_stamp(edits: &[voxel::Edit]) -> EditStamp {
+    let key = |e: &voxel::Edit| (e.x, e.y, e.z, e.mat);
+    (
+        edits.len(),
+        edits.first().map(key),
+        edits.get(edits.len() / 2).map(key),
+        edits.last().map(key),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Woods {
     fringe: range_fringes::Patches,
@@ -131,6 +148,9 @@ pub(super) struct Woods {
     revision: u64,
     tick: u32,
     removed: usize,
+    last_edits: EditStamp,
+    last_terrain_revision: u64,
+    last_window: TerrainWindow,
 }
 
 fn tile(x: i32, z: i32) -> [i32; 2] {
@@ -282,40 +302,69 @@ pub(super) fn publish(
     woods.fringe.sync(range_fringes::Layer::Trees,&gas,&camera,&mut commands,&mut meshes,canopy,
         |geo,site|Tree::silhouette(geo,site.base,site.size.round() as i32,site.seed,
             gas.ground_survey.as_deref().map(|s|(s,site.moisture))));
+    let edits = scene.sim.world.edits();
+    let stamp = edit_stamp(edits);
     let damaged = scene.sim.removed != woods.removed;
+    let current = woods.tick == scene.sim.tick;
+    let edits_flushed = !reset && current && stamp != woods.last_edits && !edits.is_empty();
+    let revision_flushed = !reset
+        && gas.terrain_revision != woods.last_terrain_revision
+        && gas.window == woods.last_window;
+    let paused_edit = edits_flushed || revision_flushed;
     let cut = streaming.rebase_lod(gas.window);
     let changed = reset || cut || woods.revision != gas.prop_revision;
-    if !changed && !damaged && woods.tick == scene.sim.tick {
+    if !changed && !damaged && !paused_edit && current {
+        woods.last_edits = stamp;
+        woods.last_terrain_revision = gas.terrain_revision;
+        woods.last_window = gas.window;
         return;
     }
     let missed = scene.sim.tick > woods.tick.saturating_add(1);
     woods.tick = scene.sim.tick;
     woods.removed = scene.sim.removed;
     woods.revision = gas.prop_revision;
-    let edits = scene.sim.world.edits();
-    if !changed && !damaged && edits.is_empty() {
+    woods.last_edits = stamp;
+    woods.last_terrain_revision = gas.terrain_revision;
+    woods.last_window = gas.window;
+    if !changed && !damaged && !paused_edit && edits.is_empty() {
         return;
     }
-    let dirty: HashSet<_> = edits
-        .iter()
-        .map(|pos| tile(pos.x as i32, pos.z as i32))
-        .collect();
+    let mut dirty = HashSet::new();
+    if !current || edits_flushed {
+        dirty.extend(edits.iter().map(|pos| tile(pos.x as i32, pos.z as i32)));
+    }
+    if revision_flushed
+        && dirty.is_empty()
+        && gas.distant_edits.is_empty()
+        && gas.window.dims[0] > 0
+    {
+        let dirty_words: usize = gas.terrain_dirty.iter().map(|r| r.len()).sum();
+        if !gas.terrain_dirty.is_empty() && dirty_words <= 8192 {
+            let w = gas.window;
+            for span in &gas.terrain_dirty {
+                for word_idx in span.clone() {
+                    let p0 = w.position(word_idx * 8);
+                    dirty.insert(tile(p0[0], p0[2]));
+                    dirty.insert(tile(p0[0] + 7, p0[2]));
+                }
+            }
+        }
+    }
+    let scan_all = (damaged || paused_edit) && (missed || dirty.is_empty());
     let near: HashSet<_> = batch.tree_cells().collect();
     let mut budget = batch.elevated_budget();
     if !changed {
         let reserved = woods
             .tiles
             .iter()
-            .filter(|(coord, _)| {
-                !dirty.contains(*coord) && !(damaged && (missed || dirty.is_empty()))
-            })
+            .filter(|(coord, _)| !dirty.contains(*coord) && !scan_all)
             .flat_map(|(_, tile)| &tile.trees)
             .filter(|tree| tree.elevated.is_some())
             .count();
         budget = budget.saturating_sub(reserved);
     }
     for (&coord, t) in &mut woods.tiles {
-        let check = dirty.contains(&coord) || (damaged && (missed || dirty.is_empty()));
+        let check = dirty.contains(&coord) || scan_all;
         if !changed && !check {
             continue;
         }
@@ -402,6 +451,113 @@ mod tests {
             .normals
             .iter()
             .all(|&n| (Vec3::from_array(n).length_squared() - 1.).abs() < 1e-5));
+    }
+
+    #[test]
+    fn paused_terrain_edit_fells_canopy_trees_without_tick_advance() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.forest_regions = Some(vec![modding::range::RangeForest {
+            min: [64, 64],
+            max: [224, 224],
+            density: 100,
+            fade_at_edge: false,
+            habitat: String::new(),
+            tree_height: Some([24, 30]),
+        }]);
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        let mut probe_woods = Woods::default();
+        probe_woods.seed(&sim, &mut CanopyGrid::default());
+        let roots: Vec<[i32; 3]> = probe_woods
+            .tiles
+            .values()
+            .flat_map(|t| t.trees.iter().map(|tree| tree.root))
+            .collect();
+        assert!(!roots.is_empty(), "expected standing forest trees");
+
+        let scene = Scene {
+            sim,
+            generation: 3,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 2.0;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(gas)
+            .init_resource::<world_bindings::Batch>()
+            .init_resource::<streaming::Streaming>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, publish);
+
+        let total_indices = |app: &mut App| -> usize {
+            let world = app.world_mut();
+            let mut q = world.query::<&Mesh3d>();
+            let handles: Vec<_> = q.iter(world).map(|m| m.0.clone()).collect();
+            let meshes = world.resource::<Assets<Mesh>>();
+            handles
+                .iter()
+                .filter_map(|h| meshes.get(h))
+                .filter_map(|m| m.indices())
+                .map(|i| i.len())
+                .sum()
+        };
+
+        app.update();
+        let before = total_indices(&mut app);
+        assert_eq!(before, roots.len() * 18);
+
+        // Fell one tree trunk while paused (`sim.tick == 0`, `sim.removed == 0`).
+        let [rx, ry, rz] = roots[0];
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene
+                .sim
+                .world
+                .queue_edit(voxel::Edit::dig(rx as u32, ry as u32, rz as u32));
+            let st = scene.sim.world.flush();
+            assert_eq!(st.applied, 1);
+            assert_eq!(scene.sim.tick, 0);
+        }
+        app.update();
+        let after = total_indices(&mut app);
+        assert_eq!(
+            after,
+            (roots.len() - 1) * 18,
+            "paused trunk edit must immediately remove felled canopy silhouette"
+        );
     }
 }
 

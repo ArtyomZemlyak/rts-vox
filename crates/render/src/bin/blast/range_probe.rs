@@ -137,17 +137,78 @@ fn terrain(d: Vec3, sun: Vec3, key: Vec3, sky: Vec3) -> Vec3 {
     Vec3::new(0.21, 0.177, 0.141) * (key * n.dot(sun).max(0.) + sky * up)
 }
 
-fn probe(size: u32, mood: Mood) -> Image {
-    let mut gas = render::gas::GasParams::default();
-    let sc = mood.for_site(render::look::scene(), &mut gas, true);
-    let dusk = mood == Mood::Dusk;
-    let sky = Dome::new(gas.sun.truncate());
-    // The compressed panorama has relative radiance. Convert from the
-    // exposed range palette back to incident light before Bevy filtering.
-    let scale = 1. / (Exposure { ev100: sc.ev100 }.exposure() * sc.sky_ibl);
-    let gain = if dusk { 0.46 } else { 0.70 };
-    let transmitted = gas.key_rgb.truncate() * gas.sun.w * if dusk { 0.71 } else { 0.85 };
-    let sky_up = sky.up() * gain;
+#[derive(Clone, Copy)]
+struct OvercastDeck {
+    sun: Vec3,
+    key: Vec3,
+    sky_fill: Vec3,
+    slate: Vec3,
+    luma: f32,
+    transmitted: Vec3,
+}
+
+impl OvercastDeck {
+    fn new(gas: &render::gas::GasParams) -> Self {
+        let sky_fill = gas.sky.truncate();
+        let luma = sky_fill.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let slate = sky_fill.lerp(Vec3::new(0.95, 0.99, 1.05) * luma, 0.35);
+        let key = gas.key_rgb.truncate();
+        Self {
+            sun: gas.sun.truncate(),
+            key,
+            sky_fill,
+            slate,
+            luma,
+            transmitted: key * (gas.sun.w * 0.22),
+        }
+    }
+
+    fn glow(self, cos_sun: f32, atten: f32) -> Vec3 {
+        let half = (0.5 * cos_sun + 0.5).clamp(0., 1.);
+        let broad = half * half;
+        let core = broad * broad * half;
+        self.key * (self.luma * (0.15 * broad + 0.11 * core) * atten)
+    }
+
+    fn upper(self, d: Vec3) -> Vec3 {
+        let y = d.y.max(0.);
+        let elev = y * (1.35 - 0.35 * y);
+        let layer = 1. + 0.028 * (d.x * 1.7 + d.z * 1.3).sin() * y * (1. - 0.35 * y);
+        let deck = self.slate * (1.34 + 0.54 * elev) * layer;
+        let atten = 0.65 + 0.35 * smooth(0., 0.35, y);
+        deck + self.glow(d.dot(self.sun).clamp(-1., 1.), atten)
+    }
+
+    fn horizon_at(self, d: Vec3) -> Vec3 {
+        let h_cos = (d.x * self.sun.x + d.z * self.sun.z).clamp(-1., 1.);
+        self.slate * 1.34 + self.glow(h_cos, 0.65)
+    }
+
+    fn up(self) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        for i in 0..2048 {
+            let r = ((i as f32 + 0.5) / 2048.).sqrt();
+            let (s, c) = (2.3999631 * i as f32).sin_cos();
+            sum += self.upper(Vec3::new(c * r, (1. - r * r).sqrt(), s * r));
+        }
+        sum / 2048.
+    }
+
+    fn radiance(self, d: Vec3, sky_up: Vec3) -> Vec3 {
+        if d.y >= 0. {
+            return self.upper(d);
+        }
+        let n = Vec3::new(-d.x * 0.65, 1., -d.z * 0.65).normalize();
+        let up = 0.5 + 0.5 * n.y;
+        let bounce_tint = Vec3::new(0.22, 0.22, 0.21);
+        let base_bounce = self.sky_fill * bounce_tint * (1.15 + 0.45 * self.sun.y.max(0.));
+        let slope_return =
+            bounce_tint * (sky_up * (0.38 * up) + self.transmitted * n.dot(self.sun).max(0.));
+        (base_bounce + slope_return).lerp(self.horizon_at(d), 1. - smooth(0., 0.65, -d.y))
+    }
+}
+
+fn empty_cubemap(size: u32) -> Image {
     let mut image = Image::new_fill(
         Extent3d {
             width: size,
@@ -166,7 +227,39 @@ fn probe(size: u32, mood: Mood) -> Image {
     });
     image.texture_descriptor.usage =
         TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
+    image
+}
+
+fn probe(size: u32, mood: Mood) -> Image {
+    let mut gas = render::gas::GasParams::default();
+    let sc = mood.for_site(render::look::scene(), &mut gas, true);
+    // The compressed panorama has relative radiance. Convert from the
+    // exposed range palette back to incident light before Bevy filtering.
+    let scale = 1. / (Exposure { ev100: sc.ev100 }.exposure() * sc.sky_ibl);
+    let mut image = empty_cubemap(size);
     let coordinate = |i: u32| (2. * i as f32 + 1.) / (size as f32) - 1.;
+    if mood == Mood::Overcast {
+        let deck = OvercastDeck::new(&gas);
+        let sky_up = deck.up();
+        for face in 0..6 {
+            for y in 0..size {
+                for x in 0..size {
+                    let d = direction(face, coordinate(x), coordinate(y));
+                    let v = (deck.radiance(d, sky_up) * scale)
+                        .clamp(Vec3::ZERO, Vec3::splat(65504.));
+                    image
+                        .set_color_at_3d(x, y, face, Color::linear_rgb(v.x, v.y, v.z))
+                        .unwrap();
+                }
+            }
+        }
+        return image;
+    }
+    let dusk = mood == Mood::Dusk;
+    let sky = Dome::new(gas.sun.truncate());
+    let gain = if dusk { 0.46 } else { 0.70 };
+    let transmitted = gas.key_rgb.truncate() * gas.sun.w * if dusk { 0.71 } else { 0.85 };
+    let sky_up = sky.up() * gain;
     for face in 0..6 {
         for y in 0..size {
             for x in 0..size {
@@ -217,9 +310,13 @@ pub(super) fn synchronize(
         With<GasCamera>,
     >,
 ) {
-    let range = matches!(*mood, Mood::Golden | Mood::Dusk) && gas.params.world_quality.z > 1.5;
+    let use_probe = match *mood {
+        Mood::Golden | Mood::Dusk => gas.params.world_quality.z > 1.5,
+        Mood::Overcast => gas.params.world_quality.x > 0.5,
+        Mood::Legacy => false,
+    };
     for (entity, sky, mut source, filtered, active) in &mut cameras {
-        if range {
+        if use_probe {
             let key = (*mood, sky.size.x);
             if active.is_none_or(|a| a.key != key || a.panorama != source.environment_map) {
                 let original = active
@@ -352,14 +449,38 @@ mod tests {
         app.update();
         assert_eq!(input(&app), original);
         assert!(app.world().get::<Active>(e).is_none());
+
+        // Overcast synthesizes its diffused cloud-deck probe on all modern maps (`world_quality.x > 0.5`),
+        // including non-PG maps (`world_quality.z == 1.0`), and restores the live sky on Legacy/exit.
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            g.params.world_quality.x = 1.;
+            g.params.world_quality.z = 1.;
+        }
+        *app.world_mut().resource_mut::<Mood>() = Mood::Overcast;
+        app.world_mut()
+            .get_mut::<AtmosphereEnvironmentMapLight>(e)
+            .unwrap()
+            .intensity = 2.55;
+        app.update();
+        let third = input(&app);
+        assert_ne!(third, original);
+        assert_ne!(third, first);
+        assert_ne!(third, second);
+        assert_eq!(
+            app.world().get::<EnvironmentMapLight>(e).unwrap().intensity,
+            2.55
+        );
+
+        *app.world_mut().resource_mut::<Mood>() = Mood::Legacy;
         app.world_mut()
             .resource_mut::<GasInput>()
             .params
             .world_quality
-            .z = 2.;
-        *app.world_mut().resource_mut::<Mood>() = Mood::Overcast;
+            .x = 0.;
         app.update();
         assert_eq!(input(&app), original);
+        assert!(app.world().get::<Active>(e).is_none());
     }
 
     #[test]
@@ -403,5 +524,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn overcast_probe_is_finite_smooth_diffused_and_calibrated_to_sky_fill() {
+        let size = 32u32;
+        let mut gas = render::gas::GasParams::default();
+        let sc = Mood::Overcast.for_site(render::look::scene(), &mut gas, true);
+        let inv_scale = Exposure { ev100: sc.ev100 }.exposure() * sc.sky_ibl;
+        let image = probe(size, Mood::Overcast);
+        let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let coordinate = |i: u32| (2. * i as f32 + 1.) / (size as f32) - 1.;
+        let sample = |face: u32, x: u32, y: u32| -> Vec3 {
+            let c = image.get_color_at_3d(x, y, face).unwrap().to_linear();
+            assert!(
+                c.red.is_finite()
+                    && c.green.is_finite()
+                    && c.blue.is_finite()
+                    && c.red > 0.
+                    && c.green > 0.
+                    && c.blue > 0.
+                    && c.red < 65504.
+                    && c.green < 65504.
+                    && c.blue < 65504.
+            );
+            Vec3::new(c.red, c.green, c.blue) * inv_scale
+        };
+
+        let mut upper_min = f32::INFINITY;
+        let mut upper_max = 0_f32;
+        let mut nadir_luma = 0_f32;
+        let mut nadir_count = 0u32;
+        for face in 0..6 {
+            for y in 0..size {
+                for x in 0..size {
+                    let d = direction(face, coordinate(x), coordinate(y));
+                    let rad = sample(face, x, y);
+                    let lum = luma(rad);
+                    if d.y >= 0.08 {
+                        upper_min = upper_min.min(lum);
+                        upper_max = upper_max.max(lum);
+                    } else if d.y <= -0.85 {
+                        nadir_luma += lum;
+                        nadir_count += 1;
+                    }
+                    if x + 1 < size {
+                        let nx = sample(face, x + 1, y);
+                        assert!(
+                            (rad - nx).length() < 0.08,
+                            "overcast step x face={face} ({x},{y}): {rad:?} vs {nx:?}"
+                        );
+                    }
+                    if y + 1 < size {
+                        let ny = sample(face, x, y + 1);
+                        assert!(
+                            (rad - ny).length() < 0.08,
+                            "overcast step y face={face} ({x},{y}): {rad:?} vs {ny:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // Diffused overcast cloud deck must avoid harsh clear-sky sun-to-sky contrast.
+        let upper_contrast = upper_max / upper_min.max(1e-4);
+        assert!(
+            upper_contrast < 1.85,
+            "Overcast upper-hemisphere contrast too harsh: {upper_contrast:.3} ({upper_min:.3}..{upper_max:.3})"
+        );
+        let deck = OvercastDeck::new(&gas);
+        let up = deck.up();
+        let nadir_mean = nadir_luma / nadir_count.max(1) as f32;
+        let sky_fill_luma = luma(gas.sky.truncate());
+        assert!(luma(up) > sky_fill_luma && luma(up) < sky_fill_luma * 2.2);
+        assert!(nadir_mean > 0.05 && nadir_mean < luma(up) * 0.55);
     }
 }

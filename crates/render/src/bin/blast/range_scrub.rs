@@ -426,12 +426,32 @@ struct Tile {
     entity: Option<Entity>,
 }
 
+type EditStamp = (
+    usize,
+    Option<(u32, u32, u32, u16)>,
+    Option<(u32, u32, u32, u16)>,
+    Option<(u32, u32, u32, u16)>,
+);
+
+fn edit_stamp(edits: &[voxel::Edit]) -> EditStamp {
+    let key = |e: &voxel::Edit| (e.x, e.y, e.z, e.mat);
+    (
+        edits.len(),
+        edits.first().map(key),
+        edits.get(edits.len() / 2).map(key),
+        edits.last().map(key),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Understory {
     fringe: range_fringes::Patches,
-    generation: Option<u64>,
+    generation: Option<(u64, bool)>,
     last_tick: u32,
     last_removed: usize,
+    last_edits: EditStamp,
+    last_terrain_revision: u64,
+    last_window: TerrainWindow,
     tiles: BTreeMap<[i32; 2], Tile>,
     material: Option<Handle<StandardMaterial>>,
 }
@@ -575,7 +595,8 @@ pub(super) fn publish(
         .cloned();
     let fields = fields.as_deref();
     let active = fields.is_some();
-    let generation = active.then_some(scene.generation);
+    let authored = gas.params.world_quality.z > 1.5;
+    let generation = active.then_some((scene.generation, authored));
     let reset = generation != state.generation || scene.sim.tick < state.last_tick;
     if reset {
         for t in state.tiles.values() {
@@ -585,7 +606,6 @@ pub(super) fn publish(
         }
         state.tiles.clear();
         state.generation = generation;
-        let authored = gas.params.world_quality.z > 1.5;
         gas.plant_cover = fields
             .filter(|_| authored)
             .map(|s| Arc::new(PlantCover::new(s.size)));
@@ -595,10 +615,19 @@ pub(super) fn publish(
     }
     let damage = scene.sim.removed != state.last_removed;
     let edits = scene.sim.world.edits();
+    let stamp = edit_stamp(edits);
     let missed = scene.sim.tick > state.last_tick.saturating_add(1);
     let current = scene.sim.tick == state.last_tick;
+    let edits_flushed = !reset && current && stamp != state.last_edits && !edits.is_empty();
+    let revision_flushed = !reset
+        && gas.terrain_revision != state.last_terrain_revision
+        && gas.window == state.last_window;
+    let paused_edit = edits_flushed || revision_flushed;
     state.last_tick = scene.sim.tick;
     state.last_removed = scene.sim.removed;
+    state.last_edits = stamp;
+    state.last_terrain_revision = gas.terrain_revision;
+    state.last_window = gas.window;
     let Some(fields) = fields else {
         state.fringe.clear(&mut commands);
         return;
@@ -650,17 +679,39 @@ pub(super) fn publish(
                 emit_bunch_at(geo,&child,slope);
             }
         });
-    if !reset && !damage && (current || edits.is_empty()) {
+    if !reset && !damage && !paused_edit && (current || edits.is_empty()) {
         return;
     }
-    let dirty: HashSet<_> = edits
-        .iter()
-        .map(|pos| [pos.x as i32 / TILE, pos.z as i32 / TILE])
-        .collect();
+    let mut dirty = HashSet::new();
+    if !current || edits_flushed {
+        dirty.extend(
+            edits
+                .iter()
+                .map(|pos| [pos.x as i32 / TILE, pos.z as i32 / TILE]),
+        );
+    }
+    if revision_flushed
+        && dirty.is_empty()
+        && gas.distant_edits.is_empty()
+        && gas.window.dims[0] > 0
+    {
+        let dirty_words: usize = gas.terrain_dirty.iter().map(|r| r.len()).sum();
+        if !gas.terrain_dirty.is_empty() && dirty_words <= 8192 {
+            let w = gas.window;
+            for span in &gas.terrain_dirty {
+                for word_idx in span.clone() {
+                    let p0 = w.position(word_idx * 8);
+                    dirty.insert([p0[0] / TILE, p0[2] / TILE]);
+                    dirty.insert([(p0[0] + 7) / TILE, p0[2] / TILE]);
+                }
+            }
+        }
+    }
+    let scan_all = (damage || paused_edit) && (missed || dirty.is_empty());
     let mut changed = Vec::new();
     for (&coord, t) in &mut state.tiles {
         if !reset {
-            if !dirty.contains(&coord) && !(damage && (missed || dirty.is_empty())) {
+            if !dirty.contains(&coord) && !scan_all {
                 continue;
             }
             let n = t.plants.len() + t.bunches.len();
@@ -818,5 +869,191 @@ mod tests {
         assert!(fields.channel(3024, 3024, 1, 1) < 0.05);
         assert!(fields.channel(3450, 4420, 2, 2) > 0.42);
         assert!(fields.channel(3490, 4420, 2, 2) > fields.channel(2520, 1620, 2, 2));
+    }
+
+    fn miniature_scrub_survey(size: [u32; 2], ground_y: u16) -> Arc<GroundSurvey> {
+        use modding::ground_survey::{checksum, PITCH};
+        use render::ground_survey::{HEADER, LAYERS};
+        let [nx, nz] = size.map(|v| (v / PITCH) as usize);
+        let plane = nx * nz * 4;
+        let mut bytes = vec![0u8; HEADER + plane * LAYERS as usize];
+        bytes[..8].copy_from_slice(b"RTSVGS05");
+        for (i, n) in [size[0], size[1], PITCH, LAYERS].into_iter().enumerate() {
+            bytes[8 + i * 4..12 + i * 4].copy_from_slice(&n.to_le_bytes());
+        }
+        let h = ground_y.to_le_bytes();
+        for c in 0..nx * nz {
+            // Layer 0: flat normal (128, 128) + ground_y
+            let p0 = HEADER + c * 4;
+            bytes[p0..p0 + 4].copy_from_slice(&[128, 128, h[0], h[1]]);
+            // Layer 1: clear of roads (r = 255)
+            let p1 = HEADER + plane + c * 4;
+            bytes[p1..p1 + 4].copy_from_slice(&[255, 255, 128, 128]);
+            // Layer 2: rich turf (230), low rock (10), wet moisture (200), open sky (255)
+            let p2 = HEADER + 2 * plane + c * 4;
+            bytes[p2..p2 + 4].copy_from_slice(&[230, 10, 200, 255]);
+            // Layer 3: shore/wash wet seed for thickets
+            let p3 = HEADER + 3 * plane + c * 4;
+            bytes[p3..p3 + 4].copy_from_slice(&[255, 255, 200, 180]);
+            // Layer 4: litter & wind shelter
+            let p4 = HEADER + 4 * plane + c * 4;
+            bytes[p4..p4 + 4].copy_from_slice(&[200, 0, 200, 220]);
+        }
+        let integrity = checksum([&bytes[..40], &bytes[48..]]);
+        bytes[40..48].copy_from_slice(&integrity.to_le_bytes());
+        Arc::new(GroundSurvey::decode(bytes.into()).unwrap())
+    }
+
+    #[test]
+    fn world_quality_z_toggle_reseeds_thickets_and_responds_to_paused_edits() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.blocks.push(modding::range::RangeBlock {
+            min: [320, 16, 320],
+            max: [324, 36, 324],
+            material: 5,
+        });
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        let survey = miniature_scrub_survey([sim.size()[0], sim.size()[2]], 16);
+        let scene = Scene {
+            sim,
+            generation: 7,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(survey);
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 1.0;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(gas)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, publish);
+
+        let total_indices = |app: &mut App| -> usize {
+            let world = app.world_mut();
+            let mut q = world.query::<&Mesh3d>();
+            let handles: Vec<_> = q.iter(world).map(|m| m.0.clone()).collect();
+            let meshes = world.resource::<Assets<Mesh>>();
+            handles
+                .iter()
+                .filter_map(|h| meshes.get(h))
+                .filter_map(|m| m.indices())
+                .map(|i| i.len())
+                .sum()
+        };
+
+        app.update();
+        let non_authored_indices = total_indices(&mut app);
+        assert!(non_authored_indices > 0);
+        assert!(app.world().resource::<GasInput>().plant_cover.is_none());
+
+        // Toggling world_quality.z across 1.5 at the same generation must re-seed authored thickets & plant_cover.
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .z = 2.0;
+        app.update();
+        let authored_indices = total_indices(&mut app);
+        assert!(
+            authored_indices > non_authored_indices,
+            "authored thickets should add geometry: {authored_indices} vs {non_authored_indices}"
+        );
+        assert!(app.world().resource::<GasInput>().plant_cover.is_some());
+
+        // Paused live terrain edit (`tick` stays 0, `removed` stays 0): bury surface columns in one tile patch first,
+        // verify dirty-tile paused invalidation + idle paused idempotence, then bury all remaining columns.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.max_materialize_per_tick = usize::MAX;
+            scene.sim.world.max_edits_per_tick = usize::MAX;
+            for z in 64..256 {
+                for x in 64..256 {
+                    if let Some(y) = scene.sim.world.soil_height(x, z) {
+                        scene
+                            .sim
+                            .world
+                            .queue_edit(voxel::Edit::put(x, y, z, 2));
+                    }
+                }
+            }
+            let st = scene.sim.world.flush();
+            assert!(st.applied > 0);
+            assert_eq!(scene.sim.tick, 0);
+        }
+        app.update();
+        let partial_indices = total_indices(&mut app);
+        assert!(
+            partial_indices > 0 && partial_indices < authored_indices,
+            "partial paused terrain edit must prune affected tiles: {partial_indices} vs {authored_indices}"
+        );
+        // Idle paused frame must remain stable.
+        app.update();
+        assert_eq!(total_indices(&mut app), partial_indices);
+
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let [sx, _, sz] = scene.sim.size();
+            for z in 0..sz {
+                for x in 0..sx {
+                    if let Some(y) = scene.sim.world.soil_height(x, z) {
+                        scene
+                            .sim
+                            .world
+                            .queue_edit(voxel::Edit::put(x, y, z, 2));
+                    }
+                }
+            }
+            let st = scene.sim.world.flush();
+            assert!(st.applied > 0);
+            assert_eq!(scene.sim.tick, 0);
+        }
+        app.update();
+        assert_eq!(
+            total_indices(&mut app),
+            0,
+            "paused terrain edit must clear buried scrub without advancing sim.tick"
+        );
+
+        // Toggling world_quality.z back below 1.5 clears plant_cover cleanly.
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .z = 1.0;
+        app.update();
+        assert!(app.world().resource::<GasInput>().plant_cover.is_none());
     }
 }

@@ -125,6 +125,24 @@ impl GroundSurvey {
         })
     }
 
+    pub(crate) fn from_sealed_v5(
+        bytes: Vec<u8>,
+        key: u64,
+        size: [u32; 2],
+        suns: [[f32; 2]; 2],
+        apron: [f32; 4],
+    ) -> Self {
+        Self {
+            bytes: Cow::Owned(bytes),
+            layers: LAYERS,
+            key,
+            size,
+            exterior: None,
+            suns,
+            apron,
+        }
+    }
+
     pub fn validate_for(&self, map: &RangeLayout) -> Result<(), String> {
         if self.size != [map.size[0], map.size[2]] || self.key != terrain_key(map) {
             return Err("ground survey does not match terrain, regenerate it for this map".into());

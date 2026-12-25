@@ -14,17 +14,27 @@ const DIM: u32 = 512;
 // Decimetres. See projected_sun in world_irradiance.wgsl.
 const PERIOD: f32 = 13600.;
 // Offset chosen with both deployment zones in view over the opening minute.
-const PIVOT: Vec3 = Vec3::new(6900., 272., 1750.);
+pub const PIVOT: Vec3 = Vec3::new(6900., 272., 1750.);
 const DRIFT: Vec3 = Vec3::new(21., 0., 12.);
+
+/// Map-centred cloud projector anchor derived from authoritative world
+/// dimensions and datum height (decimetres).
+pub fn map_pivot(size: [u32; 3], ground_y: f32) -> Vec3 {
+    Vec3::new(size[0] as f32 * 0.5, ground_y, size[2] as f32 * 0.5)
+}
 
 /// The cookie is perpendicular to the sun. Foreshorten its vertical axis
 /// so the footprint on a horizontal plane keeps its physical scale.
 /// Keep the original rotation and a unit Z axis for shadows and sunlight.
-pub fn placement(sun: Vec3, seconds: f32) -> (Vec3, Vec3) {
+pub fn placement_at(pivot: Vec3, sun: Vec3, seconds: f32) -> (Vec3, Vec3) {
     (
-        PIVOT + DRIFT * seconds,
+        pivot + DRIFT * seconds,
         Vec3::new(0.5 * PERIOD, 0.5 * PERIOD * sun.y, 1.),
     )
+}
+
+pub fn placement(sun: Vec3, seconds: f32) -> (Vec3, Vec3) {
+    placement_at(PIVOT, sun, seconds)
 }
 
 fn lattice(x: u32, y: u32, seed: u32) -> f32 {
@@ -239,6 +249,38 @@ mod tests {
                         assert!(uv.distance(decal) < 1.5e-6, "{uv} {decal}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn map_derived_pivot_centres_projection_and_tracks_rays_across_map_sizes() {
+        for (size, ground_y) in [([10000, 1280, 10000], 272.), ([2048, 512, 4096], 16.)] {
+            let pivot = map_pivot(size, ground_y);
+            assert_eq!(
+                pivot,
+                Vec3::new(size[0] as f32 * 0.5, ground_y, size[2] as f32 * 0.5)
+            );
+            for mood in [
+                crate::world_light::Mood::Golden,
+                crate::world_light::Mood::Dusk,
+            ] {
+                let mut gas = super::super::GasParams::default();
+                mood.for_site(crate::look::scene(), &mut gas, false);
+                let sun = gas.sun.truncate();
+                let az = sun.xz().normalize();
+                let right = Vec2::new(az.y, -az.x);
+                let (centre, scale) = placement_at(pivot, sun, 10.);
+                assert_eq!(centre, pivot + Vec3::new(210., 0., 120.));
+                let mut pose = Transform::from_translation(centre).with_scale(scale);
+                pose.look_to(-sun, Vec3::Y);
+                let xf = pose.compute_affine().inverse();
+                let p = Vec3::new(pivot.x + 640., ground_y + 48., pivot.z - 512.);
+                let flat = (p - centre).xz() - sun.xz() * ((p.y - centre.y) / sun.y);
+                let uv = Vec2::splat(0.5) - Vec2::new(flat.dot(right), flat.dot(az)) / PERIOD;
+                let decal =
+                    xf.transform_point3(p + sun * 800.).xy() * Vec2::new(-0.5, 0.5) + 0.5;
+                assert!(uv.distance(decal) < 1.5e-6, "{uv} {decal}");
             }
         }
     }
