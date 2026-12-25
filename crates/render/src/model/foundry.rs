@@ -10,7 +10,11 @@ use super::{Cell, Pack, Portion, Reader, Rigid, UnitBody, MAX_BYTES, OUTSIDE};
 use crate::{look, model::vpak};
 use modding::range::RangeUnitKind;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Reserved catalog index range (`160..224`) disjoint from legacy VXP packs.
 pub const INDEX_BASE: u8 = 160;
@@ -26,6 +30,13 @@ static SKOBA_PACKS: [OnceLock<Option<Pack>>; 2] = [const { OnceLock::new() }; 2]
 /// `bound_variant` parse and `StudioMaps` / `PbrMaterialBank` GPU `Assets<Image>` upload,
 /// keeping `0` bytes of raw KTX2 data permanently locked inside `OnceLock<Option<Pack>>`.
 static STAGED_KTX2: Mutex<BTreeMap<u8, EvictedPbrKtx2>> = Mutex::new(BTreeMap::new());
+/// Set once startup preloading finishes (`release_staged_pbr_ktx2`) so post-startup
+/// geometry-only binds (e.g. `ghost::setup` or `F3`) drop evicted KTX2 blobs immediately
+/// instead of re-populating `STAGED_KTX2`; `PreparedMaps::decode` stream-reloads on demand.
+static KTX2_STAGING_CLOSED: AtomicBool = AtomicBool::new(false);
+/// Source paths for `--studio` preloaded VXM2 v2/v3 packs so evicted KTX2 blobs can
+/// still reload on demand after `release_staged_pbr_ktx2`.
+static PRELOADED_PATHS: Mutex<BTreeMap<u8, PathBuf>> = Mutex::new(BTreeMap::new());
 
 fn vxm_key(kind: RangeUnitKind) -> Option<&'static str> {
     macro_rules! foundry_models {
@@ -345,6 +356,29 @@ fn kind_and_variant_of_index(index: u8) -> Option<(RangeUnitKind, u8)> {
     }
 }
 
+fn stage_pbr_ktx2_if_open(index: u8, blobs: EvictedPbrKtx2) {
+    if !KTX2_STAGING_CLOSED.load(Ordering::Acquire) {
+        if let Ok(mut staged) = STAGED_KTX2.lock() {
+            if !KTX2_STAGING_CLOSED.load(Ordering::Relaxed) {
+                staged.insert(index, blobs);
+            }
+        }
+    }
+}
+
+pub(super) fn register_preloaded_pbr_pack(
+    index: u8,
+    path: &Path,
+    blobs: Option<EvictedPbrKtx2>,
+) {
+    if let Some(blobs) = blobs {
+        if let Ok(mut paths) = PRELOADED_PATHS.lock() {
+            paths.insert(index, path.to_path_buf());
+        }
+        stage_pbr_ktx2_if_open(index, blobs);
+    }
+}
+
 fn load_variant(kind: RangeUnitKind, variant: u8, template: &UnitBody) -> Option<Pack> {
     let bytes = load_bytes(kind, variant)?;
     let mut pack = parse_variant(&bytes, kind, variant)?;
@@ -353,9 +387,7 @@ fn load_variant(kind: RangeUnitKind, variant: u8, template: &UnitBody) -> Option
     }
     if let Some(pbr) = pack.pbr.as_mut() {
         if let Some(blobs) = pbr.textures.take_ktx2_blobs() {
-            if let Ok(mut staged) = STAGED_KTX2.lock() {
-                staged.insert(pack.index, blobs);
-            }
+            stage_pbr_ktx2_if_open(pack.index, blobs);
         }
     }
     Some(pack)
@@ -370,16 +402,33 @@ pub fn take_or_reload_pbr_ktx2_by_index(index: u8) -> Option<EvictedPbrKtx2> {
             return Some(blobs);
         }
     }
-    let (kind, variant) = kind_and_variant_of_index(index)?;
-    let bytes = load_bytes(kind, variant)?;
+    if let Some((kind, variant)) = kind_and_variant_of_index(index) {
+        let bytes = load_bytes(kind, variant)?;
+        return super::pbr_mesh::parse_vxm2_ktx2_blobs(&bytes);
+    }
+    let path = PRELOADED_PATHS
+        .lock()
+        .ok()
+        .and_then(|paths| paths.get(&index).cloned())?;
+    let bytes = std::fs::read(path).ok()?;
     super::pbr_mesh::parse_vxm2_ktx2_blobs(&bytes)
 }
 
-/// Resolve evicted KTX2 blobs for a static Foundry `PbrTextures` reference by
-/// matching its slot in `PACKS` / `SKOBA_PACKS`.
+/// Resolve evicted KTX2 blobs for a static Foundry or `--studio` preloaded `PbrTextures`
+/// reference by matching its slot in `PACKS` / `SKOBA_PACKS` / `MODELS`.
 pub fn take_or_reload_pbr_ktx2(tex: &PbrTextures) -> Option<EvictedPbrKtx2> {
     for slot in PACKS.iter().chain(SKOBA_PACKS.iter()) {
         if let Some(Some(pack)) = slot.get() {
+            if pack
+                .pbr_textures()
+                .is_some_and(|candidate| std::ptr::eq(candidate, tex))
+            {
+                return take_or_reload_pbr_ktx2_by_index(pack.index);
+            }
+        }
+    }
+    if let Some(models) = super::MODELS.get() {
+        for pack in models {
             if pack
                 .pbr_textures()
                 .is_some_and(|candidate| std::ptr::eq(candidate, tex))
@@ -392,26 +441,39 @@ pub fn take_or_reload_pbr_ktx2(tex: &PbrTextures) -> Option<EvictedPbrKtx2> {
 }
 
 /// Drop all remaining staged KTX2 blobs from CPU heap once GPU `Assets<Image>`
-/// upload completes, returning the number of raw KTX2 bytes released in this call.
+/// upload completes and close startup staging so post-startup geometry-only binds
+/// never re-populate `STAGED_KTX2`, returning the raw KTX2 bytes released in this call.
 pub fn release_staged_pbr_ktx2() -> usize {
     let Ok(mut staged) = STAGED_KTX2.lock() else {
+        KTX2_STAGING_CLOSED.store(true, Ordering::Release);
         return 0;
     };
+    KTX2_STAGING_CLOSED.store(true, Ordering::Release);
     let freed: usize = staged.values().map(EvictedPbrKtx2::byte_len).sum();
     *staged = BTreeMap::new();
     freed
 }
 
-/// Total raw KTX2 bytes permanently retained inside `static PACKS` + `SKOBA_PACKS`
+/// Total raw KTX2 bytes permanently retained inside `static PACKS` + `SKOBA_PACKS` + `MODELS`
 /// (`0` bytes after eviction).
 pub fn permanent_pack_ktx2_bytes() -> usize {
-    PACKS
+    let foundry_bytes: usize = PACKS
         .iter()
         .chain(SKOBA_PACKS.iter())
         .filter_map(|slot| slot.get().and_then(Option::as_ref))
         .filter_map(Pack::pbr_textures)
         .map(PbrTextures::resident_ktx2_bytes)
-        .sum()
+        .sum();
+    let studio_bytes: usize = super::MODELS
+        .get()
+        .map_or(0, |models| {
+            models
+                .iter()
+                .filter_map(Pack::pbr_textures)
+                .map(PbrTextures::resident_ktx2_bytes)
+                .sum()
+        });
+    foundry_bytes + studio_bytes
 }
 
 /// Total raw KTX2 bytes currently waiting in transient `STAGED_KTX2`.
@@ -1235,6 +1297,30 @@ mod tests {
         assert!(!reloaded.orm.is_empty());
         assert!(!reloaded.burned_orm.is_empty());
         assert_eq!(permanent_pack_ktx2_bytes(), 0);
+        assert_eq!(staged_pbr_ktx2_bytes(), 0);
+    }
+
+    #[test]
+    fn post_startup_load_variant_never_leaks_into_staged_ktx2() {
+        let _ = release_staged_pbr_ktx2();
+        assert_eq!(staged_pbr_ktx2_bytes(), 0);
+
+        let tpl = sim_core::blast::foundry::template(RangeUnitKind::Tank)
+            .expect("foundry Tank template");
+        let fresh = load_variant(RangeUnitKind::Tank, 0, tpl).expect("post-release load_variant");
+        let tex = fresh.pbr_textures().expect("Tank PBR textures");
+        assert!(tex.has_evicted_ktx2());
+        assert_eq!(tex.resident_ktx2_bytes(), 0);
+        assert_eq!(
+            staged_pbr_ktx2_bytes(),
+            0,
+            "post-startup load_variant must drop KTX2 blobs instead of leaking into STAGED_KTX2"
+        );
+        assert_eq!(permanent_pack_ktx2_bytes(), 0);
+
+        let reloaded =
+            take_or_reload_pbr_ktx2_by_index(fresh.index).expect("stream reload after release");
+        assert!(reloaded.byte_len() > 1024 * 1024);
         assert_eq!(staged_pbr_ktx2_bytes(), 0);
     }
 }

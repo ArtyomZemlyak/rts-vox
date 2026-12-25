@@ -2681,6 +2681,23 @@ fn build_body(
     result
 }
 
+fn needs_entering_lab_rebuild(
+    unit: &sim_core::blast::RangeUnit,
+    pristine: &voxel::unit::UnitBody,
+    seen: Option<Revision>,
+) -> bool {
+    if let Some(rev) = seen {
+        return !is_pristine_unit(rev, unit, pristine);
+    }
+    !unit.status.alive
+        || !unit.removed.is_empty()
+        || !unit.seg_removed.is_empty()
+        || !unit.dents.is_empty()
+        || !unit.segment_dents().is_empty()
+        || unit.seg_gone.iter().any(|&gone| gone)
+        || !matches_pristine_body(&unit.body, pristine)
+}
+
 pub(super) fn update(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -2718,14 +2735,15 @@ pub(super) fn update(
         cache.lab_active = lab_active;
         if entering_lab {
             // Pre-damaged VXM2 shells dropped MAIN_WORLD CPU geometry in normal
-            // combat; rebuild only damaged/dead model units (including multi-frame
-            // segment-only damage or dents) so Lab section cuts work.
+            // combat; rebuild any non-pristine model units (including `seg_gone`,
+            // pre-damaged checkpoints with empty removal journals, multi-frame
+            // segment-only damage, dents, or wrecks) so Lab section cuts work.
             for (id, u) in scene.sim.units.iter().enumerate() {
-                if (!u.removed.is_empty()
-                    || !u.seg_removed.is_empty()
-                    || !u.dents.is_empty()
-                    || !u.segment_dents().is_empty()
-                    || !u.status.alive)
+                let pristine = u
+                    .authored_template()
+                    .map_or(&art.pristine[u.kind.index()], std::sync::Arc::as_ref);
+                let seen = art.seen.get(id).copied().flatten();
+                if needs_entering_lab_rebuild(u, pristine, seen)
                     && unit_names::supports_models(&scene.sim, id)
                 {
                     if let Some(entry) = art.seen.get_mut(id) { *entry = None; }
@@ -5374,5 +5392,72 @@ mod tests {
             }
         }
         assert_eq!(meshes.len(), cached_mesh_count);
+    }
+
+    #[test]
+    fn entering_lab_rebuilds_seg_gone_and_predamaged_checkpoint_units_while_skipping_pristine() {
+        let config = scaled_config(true, false, 1000);
+        let pristine_unit = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Strider, [0; 3]);
+        let pristine_tpl = pristine_unit
+            .authored_template()
+            .cloned()
+            .unwrap_or_else(|| std::sync::Arc::new(pristine_unit.body.clone()));
+        let clean_rev = Revision {
+            kind: RangeUnitKind::Strider,
+            damage: 0,
+            removed: 0,
+            dead: false,
+            resistance: config.unit_ablation_resistance,
+            role_resistance_milli: config.unit_role_resistance_milli,
+        };
+
+        assert!(
+            !needs_entering_lab_rebuild(&pristine_unit, &pristine_tpl, Some(clean_rev)),
+            "truly pristine unit already retains MAIN_WORLD vertices and must not rebuild"
+        );
+
+        // 1. Whole articulated segment lost (`seg_gone[0] = true`) with empty removal journals.
+        let mut seg_lost = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Strider, [0; 3]);
+        assert!(!seg_lost.seg_gone.is_empty());
+        seg_lost.seg_gone[0] = true;
+        assert!(seg_lost.removed.is_empty() && seg_lost.seg_removed.is_empty());
+        assert!(
+            needs_entering_lab_rebuild(&seg_lost, &pristine_tpl, Some(clean_rev)),
+            "unit with seg_gone must rebuild CPU vertices on entering Laboratory mode"
+        );
+
+        // 2. Pre-damaged checkpoint unit (`body.vol` differs from pristine, empty `removed` journal).
+        let mut checkpoint_damaged =
+            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Strider, [0; 3]);
+        let mut removed_any = false;
+        'cell: for z in 0..checkpoint_damaged.body.vol.nz {
+            for y in 0..checkpoint_damaged.body.vol.ny {
+                for x in 0..checkpoint_damaged.body.vol.nx {
+                    if checkpoint_damaged
+                        .body
+                        .remove(usize::from(x), usize::from(y), usize::from(z))
+                    {
+                        removed_any = true;
+                        break 'cell;
+                    }
+                }
+            }
+        }
+        assert!(removed_any && checkpoint_damaged.removed.is_empty());
+        assert!(
+            needs_entering_lab_rebuild(&checkpoint_damaged, &pristine_tpl, Some(clean_rev)),
+            "pre-damaged checkpoint unit with empty removal journal must rebuild on entering Lab"
+        );
+
+        // 3. Seen revision marked damaged/removed/dead.
+        let damaged_rev = Revision {
+            damage: 1,
+            ..clean_rev
+        };
+        assert!(needs_entering_lab_rebuild(
+            &pristine_unit,
+            &pristine_tpl,
+            Some(damaged_rev)
+        ));
     }
 }

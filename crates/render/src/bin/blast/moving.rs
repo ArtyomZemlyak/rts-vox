@@ -3196,14 +3196,10 @@ pub fn animate(
         });
         let recoil_bits = barrel_recoil.map(f32::to_bits);
         let crawler_idle = if foundry_tools.is_some() {
-            let intact = u.status.alive
-                && u.removed.is_empty()
-                && u.dents.is_empty()
-                && u.seg_removed.is_empty()
-                && u.segment_dents().is_empty();
-            let mode = intact.then(|| scene.sim.crawler_tool_mode(i)).flatten();
-            let cutting = intact && scene.sim.crawler_bore_cutting(i);
-            let current_bore = intact
+            let active = u.status.alive;
+            let mode = active.then(|| scene.sim.crawler_tool_mode(i)).flatten();
+            let cutting = active && scene.sim.crawler_bore_cutting(i);
+            let current_bore = active
                 .then(|| {
                     let tip = u.world_pos(u.crawler_bore_tip());
                     scene.sim.crawler_bore_position(i).map(|p| {
@@ -3221,7 +3217,7 @@ pub fn animate(
                 &mut cutter_offsets[i],
                 dt,
                 t,
-                intact,
+                active,
                 mode,
                 cutting,
                 current_bore,
@@ -7251,5 +7247,93 @@ mod tests {
         prio_app.world_mut().resource_mut::<PolygonModels>().0 = false;
         prio_app.update();
         assert!(snapshot(&mut prio_app).iter().all(|r| r.2 == 0.0));
+    }
+
+    #[test]
+    fn damaged_foundry_crawler_keeps_animating_tools_until_destroyed() {
+        let mut scene = stationary_test_scene();
+        let mut crawler = RangeUnit::of_kind(RangeUnitKind::Crawler, [120, 20, 120]);
+        if crawler
+            .authored_template()
+            .and_then(crate::witness::foundry_crawler_tools)
+            .is_none()
+        {
+            return;
+        }
+        // Apply superficial combat damage (dents + removed hull voxel) while alive.
+        crawler.dents.insert([0, 0, 0], 45);
+        crawler.removed.push([0, 0, 0]);
+        assert!(crawler.status.alive);
+        scene.sim.units = vec![crawler];
+
+        let mut visual = Visual::default();
+        visual.cutters = vec![(1.0, 1.25)];
+        visual.cutter_depths = vec![7.5];
+        visual.cutter_offsets = vec![Vec3::new(3.0, 0.0, -2.0)];
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin))
+            .insert_resource(scene)
+            .insert_resource(visual)
+            .add_systems(Update, animate);
+        let bore = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, Some(crate::witness::FOUNDRY_CRAWLER_BORE_SEG), false),
+                Transform::default(),
+            ))
+            .id();
+        let mast = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, Some(crate::witness::FOUNDRY_CRAWLER_MAST_SEG), false),
+                Transform::default(),
+            ))
+            .id();
+        let drum = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, Some(crate::witness::FOUNDRY_CRAWLER_DRUM_SEG), false),
+                Transform::default(),
+            ))
+            .id();
+
+        app.update();
+
+        // Damaged but alive Crawler must preserve tool state instead of snapping to (0, 0).
+        {
+            let v = app.world().resource::<Visual>();
+            assert!(
+                v.cutters[0].0 > 0.5 && (v.cutters[0].1 - 1.25).abs() < 1e-4,
+                "superficial dent/voxel loss must not zero active Crawler cutter state: {:?}",
+                v.cutters[0]
+            );
+            assert!(
+                v.cutter_depths[0] > 4.0,
+                "superficial dent must not snap deployed bore drill depth to 0: {}",
+                v.cutter_depths[0]
+            );
+            assert!(
+                v.cutter_offsets[0].length() > 1.0,
+                "superficial dent must not snap deployed mast/bore offset to 0: {:?}",
+                v.cutter_offsets[0]
+            );
+            let mast_tr = app.world().get::<Transform>(mast).unwrap();
+            let bore_tr = app.world().get::<Transform>(bore).unwrap();
+            let drum_tr = app.world().get::<Transform>(drum).unwrap();
+            assert!((mast_tr.translation.x - (120.0 + v.cutter_offsets[0].x)).abs() < 1.0);
+            assert!(bore_tr.translation.y < mast_tr.translation.y - 4.0);
+            assert!(drum_tr.rotation != mast_tr.rotation);
+        }
+
+        // Destroying the Crawler resets all three tool state fields back to rest pose.
+        app.world_mut().resource_mut::<Scene>().sim.units[0].status.alive = false;
+        app.update();
+        {
+            let v = app.world().resource::<Visual>();
+            assert_eq!(v.cutters[0], (0.0, 0.0));
+            assert_eq!(v.cutter_depths[0], 0.0);
+            assert_eq!(v.cutter_offsets[0], Vec3::ZERO);
+        }
     }
 }

@@ -737,7 +737,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let sky_weight = saturate(0.5 + 0.5 * p.N.y);
         let fill = mix(ground_fill, sky_fill, sky_weight);
         let shade = 1.0 - smoothstep(0.025, 0.19, dot(lit.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
-        reflected = p.material.base_color.rgb * p.diffuse_occlusion * fill * (hull_fill * shade);
+        reflected = p.material.base_color.rgb
+            * (1.0 - p.material.metallic)
+            * p.diffuse_occlusion
+            * fill
+            * (hull_fill * shade);
     }
     out.color = main_pass_post_lighting_processing(p, vec4<f32>(lit.rgb + reflected, lit.a));
     return out;

@@ -372,6 +372,20 @@ impl<M: Material> Default for MaterialPlugin<M> {
     }
 }
 
+struct AfterGpuShaderBuffer;
+
+impl bevy_render::erased_render_asset::ErasedRenderAssetDependency for AfterGpuShaderBuffer {
+    fn register_system(
+        render_app: &mut SubApp,
+        system: bevy_ecs::schedule::ScheduleConfigs<bevy_ecs::system::ScheduleSystem>,
+    ) {
+        render_app.add_systems(
+            Render,
+            system.after(prepare_assets::<bevy_render::storage::GpuShaderBuffer>),
+        );
+    }
+}
+
 impl<M: Material> Plugin for MaterialPlugin<M>
 where
     M::Data: PartialEq + Eq + Hash + Clone,
@@ -380,7 +394,7 @@ where
         app.init_asset::<M>()
             .register_type::<MeshMaterial3d<M>>()
             .init_resource::<EntitiesNeedingSpecialization<M>>()
-            .add_plugins((ErasedRenderAssetPlugin::<MeshMaterial3d<M>>::default(),))
+            .add_plugins((ErasedRenderAssetPlugin::<MeshMaterial3d<M>, AfterGpuShaderBuffer>::default(),))
             .add_systems(
                 PostUpdate,
                 (

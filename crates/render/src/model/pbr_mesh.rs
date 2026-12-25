@@ -801,7 +801,7 @@ fn emit_scar_quad(
         let dv2 = uvs[3][1] - uvs[0][1];
         let det = du1 * dv2 - dv1 * du2;
         let (tu, handedness) = if let Some(override_tu) = tan_axis_override {
-            let h = if qn.cross(override_tu).dot(e2) < 0.0 {
+            let h = if qn.cross(override_tu).dot(e2) > 0.0 {
                 -1.0
             } else {
                 1.0
@@ -817,7 +817,7 @@ fn emit_scar_quad(
             } else {
                 e1.normalize()
             };
-            let h = if qn.cross(tu_unit).dot(dp_dv) < 0.0 {
+            let h = if qn.cross(tu_unit).dot(dp_dv) > 0.0 {
                 -1.0
             } else {
                 1.0
@@ -825,7 +825,7 @@ fn emit_scar_quad(
             (tu_unit, h)
         } else {
             let tu_unit = e1.normalize();
-            let h = if qn.cross(tu_unit).dot(e2) < 0.0 {
+            let h = if qn.cross(tu_unit).dot(e2) > 0.0 {
                 -1.0
             } else {
                 1.0
@@ -2696,7 +2696,7 @@ mod tests {
             assert!(u.cross(v).normalize().abs_diff_eq(face_nrm, 1e-5));
             assert!(u
                 .normalize()
-                .extend(1.)
+                .extend(-1.)
                 .abs_diff_eq(bevy::math::Vec4::from(buf.tan[0]), 1e-5));
             let expected_inner = 0.88 * (0.46 / 8.0);
             assert!((buf.uv[1][0] - buf.uv[0][0] - expected_inner).abs() < 1e-5);
@@ -2727,7 +2727,7 @@ mod tests {
                 let tan_v = Vec3::new(buf.tan[b][0], buf.tan[b][1], buf.tan[b][2]);
                 assert!((tan_v.length() - 1.0).abs() < 1e-5);
                 assert!(tan_v.dot(qn).abs() < 1e-5);
-                assert!((buf.tan[b][3] - 1.0).abs() < 1e-5);
+                assert!((buf.tan[b][3] + 1.0).abs() < 1e-5);
                 assert!(buf.col[b][0] < buf.col[b + 2][0], "outer lip must be darker scorched");
             }
         }
@@ -2743,7 +2743,7 @@ mod tests {
             let face_v = (Vec3::from(buf.pos[3]) - Vec3::from(buf.pos[0])).normalize();
 
             // Check bulkhead (q=0) and all 4 beveled lip skirts (q=1..=4), verifying both
-            // triangles of every quad against the exact surface UV Jacobian (+dP/du, +dP/dv).
+            // triangles of every quad against MikkTSpace OpenGL (+dP/du, B = tan.w * cross(N, T) == -dP/dv).
             for q in 0..SCAR_FACE_QUADS {
                 let tri_offset = q * 6;
                 for t in 0..2 {
@@ -2776,11 +2776,12 @@ mod tests {
                         tan.dot(dp_du)
                     );
                     assert!(
-                        bitan.dot(dp_dv) > 0.9999,
-                        "side={side} quad={q} tri={t}: bitangent {bitan:?} misaligned with +dP/dv {dp_dv:?} (dot={})",
-                        bitan.dot(dp_dv)
+                        bitan.dot(-dp_dv) > 0.9999,
+                        "side={side} quad={q} tri={t}: MikkTSpace bitangent {bitan:?} misaligned with -dP/dv {:?} (dot={})",
+                        -dp_dv,
+                        bitan.dot(-dp_dv)
                     );
-                    // Projections onto face (u, v) axes must stay strictly positive on all 4 skirts
+                    // Projections onto face (+u, -v) axes must stay strictly aligned on all 4 skirts
                     // (never rotated 90/180/270 degrees along perimeter edges 1, 2, 3).
                     assert!(
                         tan.dot(face_u) > 0.30,
@@ -2788,9 +2789,9 @@ mod tests {
                         tan.dot(face_u)
                     );
                     assert!(
-                        bitan.dot(face_v) > 0.30,
-                        "side={side} quad={q}: skirt bitangent rotated away from +v ({})",
-                        bitan.dot(face_v)
+                        (-bitan).dot(face_v) > 0.30,
+                        "side={side} quad={q}: skirt -bitangent rotated away from +v ({})",
+                        (-bitan).dot(face_v)
                     );
                 }
             }
@@ -2869,8 +2870,8 @@ mod tests {
                 "scar cap must use Cut semantics (depth == 0.0) regardless of dent"
             );
             assert!(
-                scar_buf.tan.iter().all(|t| (t[3] - 1.0).abs() < 1e-6),
-                "scar cap tangent handedness must be +1.0: {:?}",
+                scar_buf.tan.iter().all(|t| (t[3] + 1.0).abs() < 1e-6),
+                "scar cap MikkTSpace OpenGL tangent handedness must be -1.0: {:?}",
                 scar_buf.tan
             );
             let span_u = scar_buf

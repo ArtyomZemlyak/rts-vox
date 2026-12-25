@@ -1120,15 +1120,28 @@ fn catalog() -> Vec<Pack> {
 
 static MODELS: OnceLock<Vec<Pack>> = OnceLock::new();
 
+fn prepare_preloaded_pack(path: &std::path::Path, id: u8) -> Option<Pack> {
+    let mut pack = read_pack(path)?;
+    pack.index = id;
+    #[cfg(feature = "foundry")]
+    if let Some(pbr) = pack.pbr.as_mut() {
+        let blobs = pbr.textures.take_ktx2_blobs();
+        foundry::register_preloaded_pbr_pack(id, path, blobs);
+    }
+    Some(pack)
+}
+
 /// Called by the desktop launcher before the first binding. An explicitly
 /// supplied picture takes priority, even for an alternate skin of a shipped
 /// drive. A later scene with a different physical template cannot inherit it.
 pub fn preload_pack(path: &std::path::Path) -> Result<u8, String> {
-    let mut pack =
-        read_pack(path).ok_or_else(|| format!("invalid Studio model {}", path.display()))?;
+    if MODELS.get().is_some() {
+        return Err("Studio pack must be selected at startup".into());
+    }
     let mut models = catalog();
     let id = u8::try_from(models.len()).map_err(|_| "too many model packs")?;
-    pack.index = id;
+    let pack = prepare_preloaded_pack(path, id)
+        .ok_or_else(|| format!("invalid Studio model {}", path.display()))?;
     models.insert(0, pack);
     MODELS
         .set(models)
@@ -1924,5 +1937,34 @@ mod tests {
             View::Mesh,
         );
         assert!(damaged.iter().any(|b| !b.scars.is_empty()));
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn studio_preloaded_vxm2_pack_evicts_resident_ktx2_and_reloads_on_demand() {
+        use modding::range::RangeUnitKind;
+
+        let _ = foundry::release_staged_pbr_ktx2();
+        assert_eq!(foundry::staged_pbr_ktx2_bytes(), 0);
+
+        let Some(bytes) = crate::model::vpak::load_fleet_vxm("Tank") else {
+            return;
+        };
+        let tmp_path = std::env::temp_dir().join(format!(
+            "rts_vox_preload_ktx2_evict_{}.vxm",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, &bytes).expect("write temp studio vxm");
+        let pack = prepare_preloaded_pack(&tmp_path, 250).expect("prepare preloaded studio vxm2");
+        let tex = pack.pbr_textures().expect("studio vxm2 pbr textures");
+        assert!(tex.has_evicted_ktx2(), "--studio preload_pack must drain KTX2 blobs");
+        assert_eq!(tex.resident_ktx2_bytes(), 0);
+        assert_eq!(foundry::staged_pbr_ktx2_bytes(), 0);
+        let reloaded = foundry::take_or_reload_pbr_ktx2_by_index(250)
+            .expect("stream reload preloaded studio KTX2");
+        let _ = std::fs::remove_file(&tmp_path);
+        assert!(reloaded.byte_len() > 1024 * 1024);
+        assert_eq!(foundry::staged_pbr_ktx2_bytes(), 0);
+        let _ = RangeUnitKind::Tank;
     }
 }

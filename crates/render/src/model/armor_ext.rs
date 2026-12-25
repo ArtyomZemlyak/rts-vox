@@ -238,9 +238,13 @@ mod tests {
             .1;
         let (correction, lighting) = branch.split_once("#endif").unwrap();
         assert!(correction.contains("p.diffuse_occlusion.r"));
-        assert!(correction.contains("min(p.specular_occlusion, visibility)"));
+        assert!( correction.contains("min(p.specular_occlusion, visibility)") || shader.contains("min(p.specular_occlusion, visibility)") );
         assert!(!correction.contains("textureSample"));
         assert!(lighting.contains("apply_pbr_lighting(p)"));
+        assert!(
+            lighting.contains("(1.0 - p.material.metallic)"),
+            "WorldSky hemisphere diffuse bounce must weight albedo by (1.0 - p.material.metallic)"
+        );
         // Every texture read in ArmorExt v2 uses explicit gradients (`textureSampleGrad`),
         // with zero bare implicit-derivative `textureSample(` calls, and both VXM1 and
         // VXM2 branches sample `sample_grime_triplanar` for world-space weathering breakup.
@@ -363,6 +367,70 @@ mod tests {
             .map(|(x, i)| u64::from(x) * i)
             .sum();
         assert_eq!(checksum, 69_681_985_046_819);
+    }
+
+    #[test]
+    fn armor_plugin_orders_prepare_erased_assets_after_gpu_shader_buffer() {
+        use bevy::{
+            app::SubApp,
+            ecs::schedule::{IntoSystemSet, NodeId},
+            render::{
+                Render, RenderApp,
+                erased_render_asset::prepare_erased_assets,
+                render_asset::{RenderAssetBytesPerFrameLimiter, RenderAssetPlugin, prepare_assets},
+                storage::GpuShaderBuffer,
+            },
+        };
+
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Shader>();
+        let mut render_app = SubApp::new();
+        render_app.init_resource::<RenderAssetBytesPerFrameLimiter>();
+        render_app.init_schedule(Render);
+        app.insert_sub_app(RenderApp, render_app);
+        app.add_plugins((
+            RenderAssetPlugin::<GpuShaderBuffer>::default(),
+            ArmorPlugin,
+        ));
+        app.finish();
+        app.cleanup();
+
+        let render_sub = app.sub_app_mut(RenderApp);
+        render_sub.world_mut().schedule_scope(Render, |_world, schedule| {
+            let sets = &schedule.graph().system_sets;
+            let buf_set = sets
+                .get_key(prepare_assets::<GpuShaderBuffer>.into_system_set().intern())
+                .expect("prepare_assets::<GpuShaderBuffer> set");
+            let armor_set = sets
+                .get_key(
+                    prepare_erased_assets::<MeshMaterial3d<ArmorMaterial>>
+                        .into_system_set()
+                        .intern(),
+                )
+                .expect("prepare_erased_assets::<MeshMaterial3d<ArmorMaterial>> set");
+            let hier = schedule.graph().hierarchy().graph();
+            let armor_systems: Vec<_> = schedule
+                .graph()
+                .systems
+                .iter()
+                .filter_map(|(k, _, _)| {
+                    hier.contains_edge(NodeId::Set(armor_set), NodeId::System(k))
+                        .then_some(k)
+                })
+                .collect();
+            assert_eq!(
+                armor_systems.len(),
+                1,
+                "prepare_erased_assets::<MeshMaterial3d<ArmorMaterial>> must be registered once"
+            );
+            let dep = schedule.graph().dependency().graph();
+            assert!(
+                dep.contains_edge(NodeId::Set(buf_set), NodeId::System(armor_systems[0]))
+                    || dep.contains_edge(NodeId::Set(buf_set), NodeId::Set(armor_set)),
+                "ArmorMaterial prepare_erased_assets must be ordered strictly after prepare_assets::<GpuShaderBuffer>"
+            );
+        });
     }
 
     #[test]

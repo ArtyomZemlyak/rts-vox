@@ -181,6 +181,10 @@ pub fn setup(
         ));
     }
     commands.insert_resource(colours);
+    #[cfg(feature = "foundry")]
+    {
+        let _ = render::model::polygon::foundry::release_staged_pbr_ktx2();
+    }
 }
 
 pub fn update(
@@ -439,5 +443,27 @@ mod tests {
         assert_eq!(surface.pos.len(), 4, "ghost must preserve indexed VXM2 vertices");
         assert_eq!(surface.pos.len(), surface.nrm.len());
         assert_eq!(surface.pos.len(), surface.col.len());
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn ghost_setup_releases_staged_pbr_ktx2_leaving_zero_resident_bytes() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(
+                Startup,
+                |mut commands: Commands,
+                 mut meshes: ResMut<Assets<Mesh>>,
+                 mut materials: ResMut<Assets<StandardMaterial>>| {
+                    setup(&mut commands, &mut meshes, &mut materials);
+                },
+            );
+        app.update();
+        assert_eq!(render::model::polygon::foundry::staged_pbr_ktx2_bytes(), 0);
+        assert_eq!(
+            render::model::polygon::foundry::permanent_pack_ktx2_bytes(),
+            0
+        );
     }
 }

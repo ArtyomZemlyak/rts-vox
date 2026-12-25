@@ -113,7 +113,7 @@ pub fn tiles() -> (Tile, Tile, Tile, Tile) {
         for x in 0..SIDE {
             let n = Vec3::new(
                 at(x + SIDE - 1, y) - at(x + 1, y),
-                at(x, y + SIDE - 1) - at(x, y + 1),
+                at(x, y + 1) - at(x, y + SIDE - 1),
                 4.8,
             )
             .normalize();
@@ -189,5 +189,26 @@ mod tests {
             .length();
             assert!((length - 127.5).abs() < 1.);
         }
+        // Verify OpenGL (+dy) Y normal-map handedness parity with HFX1:
+        // crossing out of a recessed horizontal brace (`rib < 4` -> `h = -2.0` into
+        // `rib < 12` -> `h = +0.8` as `y` increases) gives `h(y+1) > h(y-1)`, which
+        // must encode `Nt.y > 0` (`green > 128`) so MikkTSpace `B = -dP/dv` tilts
+        // the normal upward (`-v`) out of the trench.
+        // At `x = 64` (`slab = 0`, `layer = 47 > 16`), `joint = band(y + 14, 256)`
+        // hits `joint == 0` (`rib == 1`, trench `h = -2`) at `y = 242` (`242 + 14 == 256`)
+        // and climbs out to `rib == 5` (`h = +0.8`) at `y = 245..248`.
+        let mut positive_step_green = None;
+        for y in 244..249 {
+            let idx = (y * SIDE + 64) * 4;
+            let green = n.rgba[idx + 1];
+            if green > 140 {
+                positive_step_green = Some(green);
+                break;
+            }
+        }
+        assert!(
+            positive_step_green.is_some(),
+            "expected OpenGL +dy positive green normal slope exiting horizontal trench at x=64, y=244..249"
+        );
     }
 }

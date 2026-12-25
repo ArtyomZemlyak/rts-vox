@@ -336,16 +336,22 @@ fn armor_params_for(kind: ArmorBaseKind, sim_time: f32) -> Vec4 {
     }
 }
 
-/// True for turrets (`w.3`) and elevated child `SegFrame` segments (`w.2.is_some()` except
-/// ground-contact walker feet and ground-level tread pods/bases), which receive the shared
-/// `NO_GROUND_MUD_IMPACT` handle so upper turrets and articulated barrels never get false
-/// lower-hull mud (`P2-2`).
-fn is_elevated_witness_part(w: &Witness, scene: Option<&Scene>) -> bool {
-    if w.3 {
+/// True for turrets, airborne `SkobaDrone` hulls, suspended legged-walker torsos/pelvises,
+/// and elevated child `SegFrame` segments (all segments except ground-contact walker feet and
+/// ground-level tread pods/bases), which receive `NO_GROUND_MUD_TAG` so upper turrets,
+/// airborne/suspended hulls, and articulated barrels/limbs never get false lower-hull mud.
+fn is_elevated_unit_part(
+    unit: Option<&sim_core::blast::RangeUnit>,
+    segment: Option<usize>,
+    turret: bool,
+) -> bool {
+    if turret {
         return true;
     }
-    let Some(seg) = w.2 else {
-        return false;
+    let Some(seg) = segment else {
+        return unit.is_some_and(|u| {
+            u.kind == RangeUnitKind::SkobaDrone || !u.body.legs.is_empty()
+        });
     };
     if matches!(
         seg,
@@ -354,7 +360,7 @@ fn is_elevated_witness_part(w: &Witness, scene: Option<&Scene>) -> bool {
     ) {
         return true;
     }
-    let Some(unit) = scene.and_then(|s| s.sim.units.get(w.0)) else {
+    let Some(unit) = unit else {
         return true;
     };
     if unit
@@ -381,6 +387,14 @@ fn is_elevated_witness_part(w: &Witness, scene: Option<&Scene>) -> bool {
     }
     let bottom_y = i32::from(segment.attach.at.1) - i32::from(segment.attach.pivot.1);
     bottom_y > 2
+}
+
+fn is_elevated_witness_part(w: &Witness, scene: Option<&Scene>) -> bool {
+    is_elevated_unit_part(scene.and_then(|s| s.sim.units.get(w.0)), w.2, w.3)
+}
+
+fn is_elevated_gun_part(gun: &Gun, scene: Option<&Scene>) -> bool {
+    is_elevated_unit_part(scene.map(|s| &s.sim.gun), gun.segment, gun.turret)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -441,20 +455,16 @@ fn sync_kinematics_buffer(
         let missing = kinematics
             .as_ref()
             .is_none_or(|h| !buffers.contains(h));
-        if missing {
+        if missing || resized_existing {
             let h = buffers.add(ShaderBuffer::new(
                 &encode_kinematics_bytes(kinematics_slots),
                 RenderAssetUsages::default(),
             ));
             *kinematics = Some(h.clone());
-            return (h, false);
+            return (h, resized_existing && !missing);
         }
         let h = kinematics.as_ref().unwrap().clone();
-        if resized_existing {
-            if let Some(mut buf) = buffers.get_mut(&h) {
-                buf.data = Some(encode_kinematics_bytes(kinematics_slots));
-            }
-        } else if !dirty_slots.is_empty() {
+        if !dirty_slots.is_empty() {
             if let Some(mut buf) = buffers.get_mut(&h) {
                 if let Some(bytes) = buf.data.as_mut() {
                     for &(slot, val) in dirty_slots {
@@ -463,7 +473,7 @@ fn sync_kinematics_buffer(
                 }
             }
         }
-        return (h, resized_existing);
+        return (h, false);
     }
 
     (kinematics.clone().unwrap_or_default(), false)
@@ -483,6 +493,31 @@ fn desired_witness_mesh_tag(
     } else {
         Some(vehicle_kinematics_tag(w.0))
     }
+}
+
+fn desired_entity_mesh_tag(
+    witness: Option<&Witness>,
+    frag_surface: Option<&fragments::Surface>,
+    gun: Option<&Gun>,
+    kind: ArmorBaseKind,
+    scene: Option<&Scene>,
+) -> Option<u32> {
+    use render::model::armor_ext::NO_GROUND_MUD_TAG;
+    if matches!(kind, ArmorBaseKind::EnergyPowered) {
+        return None;
+    }
+    if let Some(w) = witness {
+        return desired_witness_mesh_tag(w, kind, scene);
+    }
+    if frag_surface.is_some() {
+        return Some(NO_GROUND_MUD_TAG);
+    }
+    if let Some(g) = gun {
+        if is_elevated_gun_part(g, scene) {
+            return Some(NO_GROUND_MUD_TAG);
+        }
+    }
+    None
 }
 
 /// Resolve only new draws and material changes, including diagnostic restoration.
@@ -515,7 +550,10 @@ pub(super) fn sync_armor(
             Option<&Standard>,
             Option<&ShellBase>,
             Option<&Witness>,
+            Option<&fragments::Surface>,
+            Option<&Gun>,
             Option<&bevy::mesh::MeshTag>,
+            Has<bevy::light::NotShadowCaster>,
         ),
         (
             Or<(With<Witness>, With<fragments::Surface>, With<Gun>)>,
@@ -588,7 +626,7 @@ pub(super) fn sync_armor(
     if scene_units > locals.max_seen_unit_id {
         locals.max_seen_unit_id = scene_units;
     }
-    for (_, _, _, witness, _) in &changes {
+    for (_, _, _, witness, ..) in &changes {
         if let Some(w) = witness {
             locals.max_seen_unit_id = locals.max_seen_unit_id.max(w.0.saturating_add(1));
         }
@@ -662,14 +700,17 @@ pub(super) fn sync_armor(
         )
     };
     if resized_existing {
-        // Touch shared archetype material handles on the rare capacity-doubling frame
-        // (> 8,192 units) so their bind groups rebind the newly grown wgpu::Buffer.
+        // Rebind shared archetype material handles to the freshly allocated
+        // kinematics `Handle<ShaderBuffer>` on capacity growth (>= 8,191 units)
+        // so Bevy deterministically rebuilds bind groups against the new wgpu::Buffer.
         for handle in locals.cache.values() {
-            let _ = extended.get_mut(handle);
+            if let Some(mut mat) = extended.get_mut(handle) {
+                mat.extension.kinematics = kin_buffer_h.clone();
+            }
         }
     }
 
-    for (entity, plain, source, witness, cur_tag) in &changes {
+    for (entity, plain, source, witness, frag_surface, gun, cur_tag, has_no_shadow) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else {
             continue;
         };
@@ -681,6 +722,11 @@ pub(super) fn sync_armor(
                 if cur_tag.is_some() {
                     draw.remove::<bevy::mesh::MeshTag>();
                 }
+                if has_no_shadow {
+                    draw.remove::<bevy::light::NotShadowCaster>();
+                }
+            } else if has_no_shadow {
+                commands.entity(entity).remove::<bevy::light::NotShadowCaster>();
             }
             continue;
         };
@@ -716,7 +762,8 @@ pub(super) fn sync_armor(
             })
             .clone();
 
-        let want_tag = witness.and_then(|w| desired_witness_mesh_tag(w, kind, scene.as_deref()));
+        let want_tag =
+            desired_entity_mesh_tag(witness, frag_surface, gun, kind, scene.as_deref());
         let mut draw = commands.entity(entity);
         if plain.is_some() {
             draw.remove::<Standard>().insert(ShellBase(current.clone()));
@@ -730,6 +777,18 @@ pub(super) fn sync_armor(
                 draw.remove::<bevy::mesh::MeshTag>();
             }
             _ => {}
+        }
+        match kind {
+            ArmorBaseKind::EnergyPowered => {
+                if !has_no_shadow {
+                    draw.insert(bevy::light::NotShadowCaster);
+                }
+            }
+            ArmorBaseKind::Vxm1 { .. } | ArmorBaseKind::Vxm2 { .. } => {
+                if has_no_shadow {
+                    draw.remove::<bevy::light::NotShadowCaster>();
+                }
+            }
         }
     }
 
@@ -3794,5 +3853,390 @@ mod tests {
             assert!((slot_val.y - ((uid % 100) as f32) * 0.01).abs() < 1e-5);
             assert_eq!(slot_val.w, 1.0);
         }
+    }
+
+    #[test]
+    fn sync_armor_capacity_growth_allocates_new_kinematics_buffer_handle_and_rebinds_materials() {
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{
+            DEFAULT_KINEMATICS_CAPACITY, NO_GROUND_MUD_IMPACT, NO_GROUND_MUD_TAG,
+            read_kinematics_slot, vehicle_kinematics_tag,
+        };
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .init_resource::<moving::Visual>()
+            .add_systems(Last, sync_armor);
+
+        let [clean_a, unpowered_a, burned_a, clean_b, unpowered_b, burned_b] = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| mats.add(StandardMaterial::default()))
+        };
+        {
+            let mut bank = app.world_mut().resource_mut::<PbrMaterialBank>();
+            bank.insert_variants(1, clean_a.clone(), unpowered_a, burned_a);
+            bank.insert_variants(2, clean_b.clone(), unpowered_b, burned_b);
+        }
+
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, true, 9.5, 0.35);
+        let e0 = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, false),
+                MeshMaterial3d(clean_a),
+            ))
+            .id();
+        let e1 = app
+            .world_mut()
+            .spawn((
+                Witness(1, Transform::IDENTITY, None, true),
+                MeshMaterial3d(clean_b),
+            ))
+            .id();
+        app.update();
+
+        let armor_a = app.world().get::<MeshMaterial3d<Armor>>(e0).unwrap().0.clone();
+        let armor_b = app.world().get::<MeshMaterial3d<Armor>>(e1).unwrap().0.clone();
+        let initial_kin_h = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_a)
+            .unwrap()
+            .extension
+            .kinematics
+            .clone();
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Armor>>()
+                .get(&armor_b)
+                .unwrap()
+                .extension
+                .kinematics
+                .id(),
+            initial_kin_h.id()
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&initial_kin_h)
+                .unwrap()
+                .data
+                .as_ref()
+                .unwrap()
+                .len(),
+            DEFAULT_KINEMATICS_CAPACITY * 16
+        );
+
+        // Spawn unit 8190 (`2 + 8191 = 8193 > 8192`) to trigger capacity doubling to 16,384 slots.
+        let grow_uid = DEFAULT_KINEMATICS_CAPACITY - 2;
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(grow_uid, true, 77.25, 0.85);
+        let base_mat = app.world().get::<ShellBase>(e0).unwrap().0.0.clone();
+        let _e_grow = app
+            .world_mut()
+            .spawn((
+                Witness(grow_uid, Transform::IDENTITY, None, false),
+                MeshMaterial3d(base_mat),
+            ))
+            .id();
+        app.update();
+
+        let grown_kin_a = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_a)
+            .unwrap()
+            .extension
+            .kinematics
+            .clone();
+        let grown_kin_b = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_b)
+            .unwrap()
+            .extension
+            .kinematics
+            .clone();
+        assert_ne!(
+            grown_kin_a.id(),
+            initial_kin_h.id(),
+            "capacity growth must allocate a fresh Handle<ShaderBuffer> so Bevy rebinds the new wgpu::Buffer"
+        );
+        assert_eq!(
+            grown_kin_a.id(),
+            grown_kin_b.id(),
+            "every shared ArmorMaterial must rebind to the new kinematics buffer handle"
+        );
+        {
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&grown_kin_a).unwrap().data.as_deref().unwrap();
+            assert_eq!(bytes.len(), DEFAULT_KINEMATICS_CAPACITY * 2 * 16);
+            assert_eq!(
+                read_kinematics_slot(bytes, NO_GROUND_MUD_TAG as usize),
+                Some(NO_GROUND_MUD_IMPACT)
+            );
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(0) as usize),
+                Some(Vec4::new(9.5, 0.35, 0.0, 1.0))
+            );
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(grow_uid) as usize),
+                Some(Vec4::new(77.25, 0.85, 0.0, 1.0))
+            );
+        }
+
+        // Steady-state frame after growth must not reallocate again.
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Armor>>()
+                .get(&armor_a)
+                .unwrap()
+                .extension
+                .kinematics
+                .id(),
+            grown_kin_a.id()
+        );
+    }
+
+    #[test]
+    fn sync_armor_gates_ground_mud_on_skoba_walkers_fragments_and_guns_and_toggles_energy_shadow_caster() {
+        use bevy::light::NotShadowCaster;
+        use bevy::mesh::MeshTag;
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{NO_GROUND_MUD_TAG, vehicle_kinematics_tag};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .init_resource::<moving::Visual>()
+            .add_systems(Last, sync_armor);
+
+        let [clean, unpowered, burned, energy_clean, energy_unpowered, energy_burned] = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| mats.add(StandardMaterial::default()))
+        };
+        {
+            let mut bank = app.world_mut().resource_mut::<PbrMaterialBank>();
+            bank.insert_variants(1, clean.clone(), unpowered.clone(), burned.clone());
+            bank.energy = Some(Variants {
+                clean: energy_clean.clone(),
+                unpowered: energy_unpowered.clone(),
+                burned: energy_burned.clone(),
+            });
+        }
+
+        let mut sim = BlastRange::new(config(false, false));
+        sim.units.clear();
+        sim.units.push(sim_core::blast::RangeUnit::of_kind(
+            RangeUnitKind::Tank,
+            [100, 20, 100],
+        ));
+        sim.units.push(sim_core::blast::RangeUnit::of_kind(
+            RangeUnitKind::SkobaDrone,
+            [140, 50, 100],
+        ));
+        sim.units.push(sim_core::blast::RangeUnit::of_kind(
+            RangeUnitKind::Strider,
+            [180, 20, 100],
+        ));
+        let walker_foot = usize::from(sim.units[2].body.legs[0].foot.expect("strider foot"));
+        sim.gun = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Tank, [60, 20, 100]);
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+
+        let tank_hull = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let skoba_hull = app
+            .world_mut()
+            .spawn((
+                Witness(1, Transform::IDENTITY, None, false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let walker_torso = app
+            .world_mut()
+            .spawn((
+                Witness(2, Transform::IDENTITY, None, false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let walker_foot_e = app
+            .world_mut()
+            .spawn((
+                Witness(2, Transform::IDENTITY, Some(walker_foot), false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let frag_debris = app
+            .world_mut()
+            .spawn((
+                fragments::Surface,
+                MeshMaterial3d(unpowered),
+            ))
+            .id();
+        let gun_hull = app
+            .world_mut()
+            .spawn((
+                Gun {
+                    base: Transform::IDENTITY,
+                    turret: false,
+                    segment: None,
+                },
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let gun_turret = app
+            .world_mut()
+            .spawn((
+                Gun {
+                    base: Transform::IDENTITY,
+                    turret: true,
+                    segment: None,
+                },
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        let gun_limb = app
+            .world_mut()
+            .spawn((
+                Gun {
+                    base: Transform::IDENTITY,
+                    turret: false,
+                    segment: Some(99),
+                },
+                MeshMaterial3d(clean),
+            ))
+            .id();
+        let energy_shield = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, false),
+                MeshMaterial3d(energy_clean.clone()),
+            ))
+            .id();
+
+        app.update();
+
+        // Grounded Tank hull + Walker foot keep per-vehicle mud/kinematics tags;
+        // airborne SkobaDrone hull, suspended walker torso, detached fragments::Surface,
+        // and elevated Gun turret/segment all receive NO_GROUND_MUD_TAG!
+        assert_eq!(
+            app.world().get::<MeshTag>(tank_hull).map(|t| t.0),
+            Some(vehicle_kinematics_tag(0))
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(skoba_hull).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG),
+            "airborne SkobaDrone hull must receive NO_GROUND_MUD_TAG"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(walker_torso).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG),
+            "suspended legged-walker root torso must receive NO_GROUND_MUD_TAG"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(walker_foot_e).map(|t| t.0),
+            Some(vehicle_kinematics_tag(2))
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(frag_debris).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG),
+            "detached fragments::Surface debris must receive NO_GROUND_MUD_TAG"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(gun_hull).map(|t| t.0),
+            None,
+            "grounded Tank Gun root hull stays on slot 0 grounded mud"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(gun_turret).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG),
+            "elevated Gun turret must receive NO_GROUND_MUD_TAG"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(gun_limb).map(|t| t.0),
+            Some(NO_GROUND_MUD_TAG),
+            "elevated Gun segment must receive NO_GROUND_MUD_TAG"
+        );
+
+        // EnergyPowered must carry NotShadowCaster (and no MeshTag), while opaque parts cast shadows.
+        assert!(app.world().get::<NotShadowCaster>(energy_shield).is_some());
+        assert!(app.world().get::<MeshTag>(energy_shield).is_none());
+        assert!(app.world().get::<NotShadowCaster>(tank_hull).is_none());
+        assert!(app.world().get::<NotShadowCaster>(frag_debris).is_none());
+
+        // Transitioning EnergyPowered -> opaque Unpowered/Burned removes NotShadowCaster cleanly.
+        app.world_mut()
+            .entity_mut(energy_shield)
+            .insert(ShellBase(MeshMaterial3d(energy_unpowered)));
+        app.update();
+        assert!(
+            app.world().get::<NotShadowCaster>(energy_shield).is_none(),
+            "opaque unpowered energy emitter shell must cast shadows again"
+        );
+        assert!(app.world().get::<MeshMaterial3d<StandardMaterial>>(energy_shield).is_some());
+
+        app.world_mut()
+            .entity_mut(energy_shield)
+            .insert(MeshMaterial3d(energy_burned));
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(energy_shield).is_none());
+
+        // Restoring Powered Energy re-inserts NotShadowCaster.
+        app.world_mut()
+            .entity_mut(energy_shield)
+            .insert(MeshMaterial3d(energy_clean));
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(energy_shield).is_some());
     }
 }
