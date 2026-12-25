@@ -12,6 +12,7 @@ struct RadianceCacheParams {
     l1_origin_spacing: vec4<f32>,
     l0_prev_origin: vec4<i32>,
     l1_prev_origin: vec4<i32>,
+    l1_slice_prev_origin: vec4<i32>,
     l0_origin_cell: vec4<i32>,
     l1_origin_cell: vec4<i32>,
     l0_dims_inv: vec4<f32>,
@@ -44,7 +45,7 @@ fn sample_radiance_cascade(
     let spacing = max(origin_spacing.w, 1.0);
     let ry = max(dims_inv.y, 1.0);
     let inv_h = 1.0 / (6.0 * ry);
-    let y_local = clamp((world_pos.y - origin_spacing.y) / spacing, 0.5, ry - 0.5);
+    let y_local = clamp((world_pos.y - origin_spacing.y) / spacing, 0.502, ry - 0.502);
     let u = world_pos.x * dims_inv.w;
     let w = world_pos.z * dims_inv.w;
     let fx = select(1.0, 0.0, normal.x >= 0.0);

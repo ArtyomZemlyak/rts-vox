@@ -248,9 +248,10 @@ impl<'a> RenderViewIrradianceVolumeBindGroupEntries<'a> {
             if let Some(live) = irradiance_volumes.view_light_probe_info.as_ref()
                 && texture_views.len() < MAX_VIEW_LIGHT_PROBES
             {
-                if sampler.is_none() {
-                    sampler = Some(&live.sampler);
-                }
+                // Toroidal clipmaps require Repeat addressing on U/W (and ClampToEdge on V).
+                // Baked probes explicitly clamp their local voxel coordinates in shader math,
+                // so promoting the toroidal Repeat sampler keeps both paths exact.
+                sampler = Some(&live.sampler);
                 texture_views.push(&*live.texture_view);
             }
         }
@@ -286,7 +287,10 @@ impl<'a> RenderViewIrradianceVolumeBindGroupEntries<'a> {
                     sampler: &image.sampler,
                 };
             }
-            if let Some(live) = irradiance_volumes.view_light_probe_info.as_ref() {
+            if irradiance_volumes.render_light_probes.is_empty()
+                && irradiance_volumes.binding_index_to_textures.is_empty()
+                && let Some(live) = irradiance_volumes.view_light_probe_info.as_ref()
+            {
                 return RenderViewIrradianceVolumeBindGroupEntries::Single {
                     texture_view: &live.texture_view,
                     sampler: &live.sampler,
@@ -353,5 +357,9 @@ impl LightProbeComponent for IrradianceVolume {
         _: &RenderAssets<GpuImage>,
     ) -> RenderViewLightProbes<Self> {
         RenderViewLightProbes::new()
+    }
+
+    fn preserve_render_world_view_probe() -> bool {
+        true
     }
 }

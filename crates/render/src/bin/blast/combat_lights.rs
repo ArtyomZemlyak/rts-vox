@@ -726,7 +726,7 @@ pub(super) fn sync(
     geometry: Option<Res<PolygonModels>>,
     lab: Option<Res<laboratory::Laboratory>>,
     mut pool: ResMut<CombatLightPool>,
-    camera_q: Query<&GlobalTransform, With<render::gas::GasCamera>>,
+    camera_q: Query<(&GlobalTransform, Option<&Projection>), With<render::gas::GasCamera>>,
     mut lights: Query<(&CombatLightSlot, &mut PointLight, &mut Transform)>,
 ) {
     let diagnostic = geometry.is_some_and(|g| !g.0)
@@ -757,6 +757,7 @@ pub(super) fn sync(
             gas.combat_lights.lights.clear();
             gas.combat_lights.generation = scene.generation;
             gas.combat_lights.spike_counter = pool.spike_counter;
+            gas.combat_lights.managed = true;
         }
     } else {
         let mut scratch = std::mem::take(&mut pool.scratch);
@@ -779,14 +780,39 @@ pub(super) fn sync(
             }
             pool.last_peak_radiance = max_rad;
 
+            // Prefer pre-projected battlefield focus in `gas.params.camera` (written by `blast.rs`
+            // for orthographic RTS views) over the distant sky `GlobalTransform::translation()`.
+            let gas_cam = {
+                let c = gas.params.camera.truncate();
+                (gas.params.camera.w > 0.5 && c.is_finite()).then_some(c)
+            };
             let cam_pos = camera_q
                 .iter()
                 .next()
-                .map(GlobalTransform::translation)
-                .or_else(|| {
-                    let c = gas.params.camera.truncate();
-                    (c.is_finite() && c.length_squared() > 1e-4).then_some(c)
-                });
+                .map(|(tr, proj)| {
+                    if matches!(proj, Some(Projection::Orthographic(_))) {
+                        if let Some(focus) = gas_cam {
+                            return focus;
+                        }
+                        let eye = tr.translation();
+                        let dir = tr.forward().as_vec3();
+                        let ground_y = if gas.params.terrain_wrap.w > 0.0 {
+                            gas.params.terrain_wrap.w - 1.0
+                        } else {
+                            16.0
+                        };
+                        if dir.y < -0.05 && eye.y > ground_y {
+                            let t = ((ground_y - eye.y) / dir.y).clamp(0.0, 40_000.0);
+                            return eye + dir * t;
+                        }
+                        eye
+                    } else if let Some(focus) = gas_cam.filter(|_| proj.is_none()) {
+                        focus
+                    } else {
+                        tr.translation()
+                    }
+                })
+                .or(gas_cam);
             let packed = radiance_cache::rank_and_pack_combat_lights(
                 &gpu_scratch,
                 cam_pos,
@@ -800,6 +826,7 @@ pub(super) fn sync(
                 .extend_from_slice(&packed.lights[..count]);
             gas.combat_lights.generation = scene.generation;
             gas.combat_lights.spike_counter = pool.spike_counter;
+            gas.combat_lights.managed = true;
             pool.gpu_scratch = gpu_scratch;
         }
     }
@@ -1728,5 +1755,76 @@ mod tests {
             after_2_ticks.iter().any(|l| (l.pos_radius.x - 420.0).abs() < 2.0),
             "recorded shield deflection flash must persist smoothly after transient tick event clears"
         );
+    }
+
+    #[test]
+    fn ortho_camera_ranks_64_slot_lights_by_projected_ground_focus_not_sky_eye() {
+        let (scene, _template) = battle_scene_with_round_template();
+        let tick = scene.sim.tick;
+        let now = timeline::seconds(tick, 0.0);
+
+        // Put 64 equal-radiance blasts directly underneath the ortho sky eye at `(1775, 16, 160)`
+        // and 4 blasts at the projected PG v2 ground focus `(1200, 80, 1200)`.
+        // Eye is at `focus + (575, 765, -1040) = (1775, 845, 160)` (PG v2 ortho offset).
+        let mut fx = fire::Effects::default();
+        for i in 0..64u32 {
+            fx.timeline.push(
+                Kind::Blast,
+                i,
+                Vec3::new(1775.0 + (i % 8) as f32 * 4.0, 16.0, 160.0 + (i / 8) as f32 * 4.0),
+                Vec3::Y,
+                22.0,
+                now - 0.05,
+            );
+        }
+        for i in 0..4u32 {
+            fx.timeline.push(
+                Kind::Blast,
+                100 + i,
+                Vec3::new(1200.0 + i as f32 * 5.0, 80.0, 1200.0),
+                Vec3::Y,
+                22.0,
+                now - 0.05,
+            );
+        }
+
+        let mut gas = GasInput::default();
+        gas.params.camera = Vec4::new(1200.0, 80.0, 1200.0, 1.0);
+        gas.params.terrain_wrap.w = 81.0;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(fx)
+            .insert_resource(gas)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+        let sky_eye = Vec3::new(1775.0, 845.0, 160.0);
+        let focus = Vec3::new(1200.0, 80.0, 1200.0);
+        app.world_mut().spawn((
+            render::gas::GasCamera,
+            GlobalTransform::from(Transform::from_translation(sky_eye).looking_at(focus, Vec3::Y)),
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+        ));
+
+        app.update();
+        let cl = &app.world().resource::<GasInput>().combat_lights;
+        assert!(cl.managed, "combat_lights.sync must mark CombatLightInput as managed");
+        assert_eq!(cl.lights.len(), MAX_GPU_COMBAT_LIGHTS);
+        // The 4 blasts at the projected ground focus `(1200, 80, 1200)` must claim slots 0..4!
+        for slot in 0..4 {
+            let p = cl.lights[slot].pos_radius.truncate();
+            assert!(
+                p.distance(focus) < 30.0,
+                "ortho slot {slot} must rank ground-focus light ahead of under-eye light, got {p:?}"
+            );
+        }
+
+        // F3 clears lights while keeping `managed = true` so fallback energy_sources are not re-injected.
+        app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        app.update();
+        let cl_f3 = &app.world().resource::<GasInput>().combat_lights;
+        assert!(cl_f3.managed);
+        assert!(cl_f3.lights.is_empty());
     }
 }

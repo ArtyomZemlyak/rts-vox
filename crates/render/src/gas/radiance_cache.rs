@@ -116,6 +116,161 @@ pub struct CombatLightInput {
     pub lights: Vec<GpuCombatLight>,
     pub generation: u64,
     pub spike_counter: u32,
+    /// True when `blast/combat_lights.rs` owns the 64-slot buffer for this frame
+    /// (including F3/metric diagnostic clears), suppressing `pack_fallback_energy_lights`.
+    pub managed: bool,
+}
+
+/// Resolution per axis of the compact terrain elevation grid extracted for clipmap focus anchoring.
+pub const COARSE_HEIGHT_GRID: u32 = 32;
+
+/// Compact `32 x 32` world-space terrain elevation summary extracted from `GasInput::terrain_column_top`
+/// (`~2 KiB`), allowing `radiance_cache::prepare` to ray-march the camera ray onto actual visible
+/// mountain/valley relief instead of intersecting valley floor `ground_level`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoarseTerrainHeights {
+    pub origin_xz: [i32; 2],
+    pub dims_xz: [u32; 2],
+    pub grid: u32,
+    pub max_height: u16,
+    pub heights: Vec<u16>,
+}
+
+impl CoarseTerrainHeights {
+    pub fn from_window(window: super::TerrainWindow, column_tops: &[u16]) -> Self {
+        let dx = window.dims[0] as usize;
+        let dz = window.dims[2] as usize;
+        if dx == 0 || dz == 0 || column_tops.len() != dx.saturating_mul(dz) {
+            return Self::default();
+        }
+        let g = COARSE_HEIGHT_GRID;
+        let mut heights = Vec::with_capacity((g * g) as usize);
+        let mut max_height = 0u16;
+        let dx_i = dx as i32;
+        let dz_i = dz as i32;
+        for gz in 0..g {
+            let wz = window.origin[2]
+                + ((gz as i64 * dz as i64 + (dz as i64) / 2) / g as i64) as i32;
+            let mz = wz.rem_euclid(dz_i) as usize;
+            let row = dx * mz;
+            for gx in 0..g {
+                let wx = window.origin[0]
+                    + ((gx as i64 * dx as i64 + (dx as i64) / 2) / g as i64) as i32;
+                let mx = wx.rem_euclid(dx_i) as usize;
+                let h = column_tops[row + mx];
+                max_height = max_height.max(h);
+                heights.push(h);
+            }
+        }
+        Self {
+            origin_xz: [window.origin[0], window.origin[2]],
+            dims_xz: [window.dims[0], window.dims[2]],
+            grid: g,
+            max_height,
+            heights,
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.heights.is_empty() || self.grid == 0 || self.dims_xz[0] == 0 || self.dims_xz[1] == 0
+    }
+
+    pub fn sample(&self, x: f32, z: f32) -> Option<f32> {
+        if self.is_empty() {
+            return None;
+        }
+        let rx = (x - self.origin_xz[0] as f32) / self.dims_xz[0] as f32;
+        let rz = (z - self.origin_xz[1] as f32) / self.dims_xz[1] as f32;
+        if !(0.0..=1.0).contains(&rx) || !(0.0..=1.0).contains(&rz) {
+            return None;
+        }
+        let g = self.grid as usize;
+        let max_idx = (g - 1) as f32;
+        let fx = (rx * self.grid as f32 - 0.5).clamp(0.0, max_idx);
+        let fz = (rz * self.grid as f32 - 0.5).clamp(0.0, max_idx);
+        let x0 = fx.floor() as usize;
+        let z0 = fz.floor() as usize;
+        let x1 = (x0 + 1).min(g - 1);
+        let z1 = (z0 + 1).min(g - 1);
+        let tx = fx - x0 as f32;
+        let tz = fz - z0 as f32;
+        let h00 = self.heights[x0 + g * z0] as f32;
+        let h10 = self.heights[x1 + g * z0] as f32;
+        let h01 = self.heights[x0 + g * z1] as f32;
+        let h11 = self.heights[x1 + g * z1] as f32;
+        let hx0 = h00 + (h10 - h00) * tx;
+        let hx1 = h01 + (h11 - h01) * tx;
+        Some(hx0 + (hx1 - hx0) * tz)
+    }
+
+    pub fn ray_hit(&self, ro: Vec3, rd: Vec3, max_t: f32, ground_y: f32) -> Option<Vec3> {
+        if self.is_empty() || rd.y >= -0.05 || max_t <= 0.0 {
+            return None;
+        }
+        let min_x = self.origin_xz[0] as f32;
+        let max_x = min_x + self.dims_xz[0] as f32;
+        let min_z = self.origin_xz[1] as f32;
+        let max_z = min_z + self.dims_xz[1] as f32;
+        let mut t_lo = 0.0f32;
+        let mut t_hi = max_t;
+        for (o, d, lo, hi) in [(ro.x, rd.x, min_x, max_x), (ro.z, rd.z, min_z, max_z)] {
+            if d.abs() < 1e-6 {
+                if o < lo || o > hi {
+                    return None;
+                }
+            } else {
+                let t0 = (lo - o) / d;
+                let t1 = (hi - o) / d;
+                t_lo = t_lo.max(t0.min(t1));
+                t_hi = t_hi.min(t0.max(t1));
+            }
+        }
+        if t_lo > t_hi {
+            return None;
+        }
+        let top_y = (self.max_height as f32).max(ground_y) + 4.0;
+        if ro.y > top_y {
+            t_lo = t_lo.max((top_y - ro.y) / rd.y);
+        }
+        let bot_y = ground_y.min(0.0) - 4.0;
+        if ro.y > bot_y {
+            t_hi = t_hi.min((bot_y - ro.y) / rd.y);
+        }
+        if t_lo > t_hi {
+            return None;
+        }
+        let steps = 64usize;
+        let dt = (t_hi - t_lo) / steps as f32;
+        let mut prev_t = t_lo;
+        for i in 0..=steps {
+            let t = if i == steps { t_hi } else { t_lo + dt * i as f32 };
+            let p = ro + rd * t;
+            let h = self.sample(p.x, p.z).unwrap_or(ground_y).max(ground_y);
+            if p.y <= h {
+                if i == 0 {
+                    return Some(Vec3::new(p.x, h, p.z));
+                }
+                let mut a = prev_t;
+                let mut b = t;
+                for _ in 0..5 {
+                    let mid = 0.5 * (a + b);
+                    let mp = ro + rd * mid;
+                    let mh = self.sample(mp.x, mp.z).unwrap_or(ground_y).max(ground_y);
+                    if mp.y <= mh {
+                        b = mid;
+                    } else {
+                        a = mid;
+                    }
+                }
+                let hp = ro + rd * b;
+                let hh = self.sample(hp.x, hp.z).unwrap_or(ground_y).max(ground_y);
+                return Some(Vec3::new(hp.x, hh, hp.z));
+            }
+            prev_t = t;
+        }
+        None
+    }
 }
 
 /// Uniform parameters shared between `radiance_cache_update.wgsl` and `voxel_gi.wgsl`.
@@ -126,6 +281,7 @@ pub struct RadianceCacheParams {
     pub l1_origin_spacing: Vec4,
     pub l0_prev_origin: IVec4,
     pub l1_prev_origin: IVec4,
+    pub l1_slice_prev_origin: IVec4,
     pub l0_origin_cell: IVec4,
     pub l1_origin_cell: IVec4,
     pub l0_dims_inv: Vec4,
@@ -143,7 +299,7 @@ pub const fn total_vram_bytes() -> usize {
     let l1_pair = l1_texels * bytes_per_texel * 2;
     let combat_ssbo = 16 + MAX_COMBAT_LIGHTS * 32;
     let active_bricks_ssbo = (L0_MAX_ACTIVE_BRICKS as usize) * 4;
-    let params_ubo = 10 * 16;
+    let params_ubo = 11 * 16;
     l0_pair + l1_pair + combat_ssbo + active_bricks_ssbo + params_ubo
 }
 
@@ -186,20 +342,53 @@ pub fn is_cell_newly_scrolled(
         || world_cell.z >= hi.z
 }
 
-/// Derive a stable focus point near the visible battlefield ground plane for both
-/// perspective (pilot/RTS) and orthographic views.
-pub fn compute_focus_point(params: &GasParams, camera_pos: Vec3, camera_forward: Vec3) -> Vec3 {
-    let ground_y = if params.terrain_wrap.w > 0.0 {
+/// Derive a stable focus point anchored to actual visible terrain elevation for
+/// orthographic RTS cameras (`435..30,000 dm` eye offset), elevated perspective RTS
+/// cameras, and steep mountain maps (`Alpine Pass`, `Wind Ridge`, `PG v2`).
+pub fn compute_focus_point(
+    params: &GasParams,
+    camera_pos: Vec3,
+    camera_forward: Vec3,
+    is_ortho: bool,
+    heights: Option<&CoarseTerrainHeights>,
+) -> Vec3 {
+    let base_ground_y = if params.terrain_wrap.w > 0.0 {
         params.terrain_wrap.w - 1.0
     } else if params.terrain.y > 0.0 {
         params.terrain_origin.y + params.terrain.y * 0.25
     } else {
         16.0
     };
+    let ground_y = if params.terrain.y > 0.0 {
+        base_ground_y.max(params.terrain_origin.y)
+    } else {
+        base_ground_y
+    };
+
+    let valid_heights = heights.filter(|h| !h.is_empty());
+    let max_t = if is_ortho {
+        40_000.0
+    } else if camera_pos.y - ground_y > 160.0 || camera_forward.y < -0.25 {
+        40_000.0
+    } else {
+        400.0
+    };
+
+    // 1. Ray-march against the actual coarse TerrainWindow surface elevation first so
+    //    both ortho and elevated RTS views land directly on steep mountain ridges rather
+    //    than shooting through them to valley `ground_level`.
+    if let Some(hit) = valid_heights.and_then(|h| h.ray_hit(camera_pos, camera_forward, max_t, ground_y)) {
+        return hit;
+    }
+
+    // 2. Fallback ray-plane intersection (matching `blast.rs`'s `40_000 dm` ortho clamp)
+    //    or pre-projected `params.camera` when looking outside the local height window.
     let mut focus = camera_pos;
-    if camera_forward.y < -0.08 && camera_pos.y > ground_y {
-        let t = ((ground_y - camera_pos.y) / camera_forward.y).clamp(0.0, 280.0);
+    if camera_forward.y < -0.05 && camera_pos.y > ground_y {
+        let t = ((ground_y - camera_pos.y) / camera_forward.y).clamp(0.0, max_t);
         focus = camera_pos + camera_forward * t;
+    } else if is_ortho && params.camera.w > 0.5 && params.camera.truncate().is_finite() {
+        focus = params.camera.truncate();
     } else if params.terrain.x > 0.0 && params.terrain.z > 0.0 && camera_pos.length_squared() < 1e-4
     {
         focus = Vec3::new(
@@ -208,10 +397,31 @@ pub fn compute_focus_point(params: &GasParams, camera_pos: Vec3, camera_forward:
             params.terrain_origin.z + params.terrain.z * 0.5,
         );
     }
+
+    // 3. Anchor fallback focus Y to the actual local terrain surface height under focus XZ.
+    if let Some(surf_y) = valid_heights.and_then(|h| h.sample(focus.x, focus.z)) {
+        focus.y = surf_y.max(ground_y);
+    }
+
     if !focus.is_finite() {
         return Vec3::new(0.0, ground_y.max(0.0), 0.0);
     }
     focus
+}
+
+/// Compute `(prev_origin, full_reset)` for a specific round-robin L1 Z-slice (`0..8`)
+/// so every slice receives exact `force_reset` on its first post-scroll / post-reset pass.
+pub fn compute_l1_slice_prev_origin(next_l1: IVec3, slice_prev: Option<IVec3>) -> IVec4 {
+    match slice_prev {
+        None => next_l1.extend(1),
+        Some(prev) => {
+            let delta = (next_l1 - prev).abs();
+            let reset = delta.y != 0
+                || delta.x >= L1_DIMS[0] as i32
+                || delta.z >= L1_DIMS[2] as i32;
+            prev.extend(i32::from(reset))
+        }
+    }
 }
 
 /// Snap the L0 near-cascade origin (in L0 probe cells) to whole `4`-probe brick boundaries
@@ -375,10 +585,11 @@ pub fn pack_fallback_energy_lights(params: &GasParams, buf: &mut GpuCombatLightB
         } else {
             95.0
         };
-        // Avoid duplicating a light already present at the same spot.
+        // Avoid duplicating a light already present nearby (`<= 25 dm` matches `shaded_by_gas_energy`
+        // and covers `combat_lights.rs` vertical lifts of `+4.5..5.5 dm`).
         if buf.lights[..count]
             .iter()
-            .any(|l| l.pos_radius.truncate().distance_squared(pos) < 16.0)
+            .any(|l| l.pos_radius.truncate().distance_squared(pos) <= 25.0 * 25.0)
         {
             continue;
         }
@@ -394,8 +605,9 @@ pub fn pack_fallback_energy_lights(params: &GasParams, buf: &mut GpuCombatLightB
 }
 
 /// Select up to `L0_MAX_ACTIVE_BRICKS` (`256`) L0 `4x4x4` bricks to trace this frame,
-/// prioritizing: (1) newly scrolled / reset bricks, (2) terrain-edit dirty bricks,
-/// (3) bricks within combat-light radius, (4) oldest / closest-to-focus bricks.
+/// prioritizing: (1) newly scrolled / reset bricks (persisted in `brick_needs_reset` until
+/// actually dispatched), (2) terrain-edit dirty bricks, (3) bricks within combat-light radius,
+/// (4) oldest / closest-to-focus bricks.
 #[allow(clippy::too_many_arguments)]
 pub fn select_active_l0_bricks(
     origin_cell: IVec3,
@@ -403,8 +615,9 @@ pub fn select_active_l0_bricks(
     full_reset: bool,
     focus: Vec3,
     combat_lights: &GpuCombatLightBuffer,
-    dirty_world_aabb: Option<(Vec3, Vec3)>,
+    dirty_world_aabbs: &[(Vec3, Vec3)],
     brick_ages: &mut [u16; L0_TOTAL_BRICKS],
+    brick_needs_reset: &mut [bool; L0_TOTAL_BRICKS],
     out_bricks: &mut Vec<u32>,
 ) {
     out_bricks.clear();
@@ -433,14 +646,19 @@ pub fn select_active_l0_bricks(
                 let tx = (world_min_cell.x.div_euclid(L0_BRICK_SIZE as i32) as u32) & (L0_BRICKS[0] - 1);
                 let tz = (world_min_cell.z.div_euclid(L0_BRICK_SIZE as i32) as u32) & (L0_BRICKS[2] - 1);
                 let slot = (tx + L0_BRICKS[0] * (by + L0_BRICKS[1] * tz)) as usize;
-                let age = if newly_scrolled {
+                if newly_scrolled {
+                    brick_needs_reset[slot] = true;
+                    brick_ages[slot] = u16::MAX;
+                }
+                let needs_reset = brick_needs_reset[slot];
+                let age = if needs_reset {
                     u16::MAX
                 } else {
                     brick_ages[slot] = brick_ages[slot].saturating_add(1);
                     brick_ages[slot]
                 };
 
-                let terrain_dirty = dirty_world_aabb.is_some_and(|(dlo, dhi)| {
+                let terrain_dirty = dirty_world_aabbs.iter().any(|&(dlo, dhi)| {
                     bmax.x >= dlo.x - 16.0
                         && bmin.x <= dhi.x + 16.0
                         && bmax.y >= dlo.y - 16.0
@@ -468,7 +686,7 @@ pub fn select_active_l0_bricks(
 
                 let mut priority = (age.min(255) as u32) * 32 + proximity_bonus;
                 let mut flags = 0u32;
-                if newly_scrolled {
+                if needs_reset {
                     priority += 1_000_000;
                     flags |= BRICK_FLAG_FORCE_RESET;
                 } else {
@@ -495,6 +713,7 @@ pub fn select_active_l0_bricks(
     let take_n = scored.len().min(L0_MAX_ACTIVE_BRICKS as usize);
     for &(_, slot, packed) in &scored[..take_n] {
         brick_ages[slot] = 0;
+        brick_needs_reset[slot] = false;
         out_bricks.push(packed);
     }
 }
@@ -627,17 +846,27 @@ pub(crate) struct RadianceCache {
     pub combat_lights_buf: Buffer,
     active_bricks_buf: Buffer,
     cached_update_group: Option<([TextureViewId; 7], [BufferId; 9], BindGroup)>,
-    l0_origin_cell: Option<IVec3>,
-    l1_origin_cell: Option<IVec3>,
+    committed_l0_origin: Option<IVec3>,
+    committed_l1_origin: Option<IVec3>,
+    pending_l0_origin: IVec3,
+    pending_l1_origin: IVec3,
+    pending_l1_reset: bool,
     l0_needs_invalidate: bool,
     l1_needs_invalidate: bool,
     active_brick_count: u32,
     brick_ages: [u16; L0_TOTAL_BRICKS],
+    brick_needs_reset: [bool; L0_TOTAL_BRICKS],
+    pending_brick_ages: [u16; L0_TOTAL_BRICKS],
+    pending_brick_needs_reset: [bool; L0_TOTAL_BRICKS],
+    l1_slice_prev_origin: [Option<IVec3>; L1_SLICE_MOD as usize],
+    l1_slice_cursor: u32,
+    pending_l1_slice_phase: usize,
     scratch_bricks: Vec<u32>,
     last_scene_key: Option<SceneResetKey>,
     last_spike_counter: u32,
     frame_index: u32,
     pub active_combat_lights: u32,
+    was_enabled: bool,
     pub enabled: bool,
     pub ready: bool,
     updated_this_frame: bool,
@@ -728,45 +957,140 @@ pub(crate) fn init(
         combat_lights_buf,
         active_bricks_buf,
         cached_update_group: None,
-        l0_origin_cell: None,
-        l1_origin_cell: None,
+        committed_l0_origin: None,
+        committed_l1_origin: None,
+        pending_l0_origin: IVec3::ZERO,
+        pending_l1_origin: IVec3::ZERO,
+        pending_l1_reset: true,
         l0_needs_invalidate: true,
         l1_needs_invalidate: true,
         active_brick_count: 0,
         brick_ages: [u16::MAX; L0_TOTAL_BRICKS],
+        brick_needs_reset: [true; L0_TOTAL_BRICKS],
+        pending_brick_ages: [u16::MAX; L0_TOTAL_BRICKS],
+        pending_brick_needs_reset: [true; L0_TOTAL_BRICKS],
+        l1_slice_prev_origin: [None; L1_SLICE_MOD as usize],
+        l1_slice_cursor: 0,
+        pending_l1_slice_phase: 0,
         scratch_bricks: Vec::with_capacity(L0_MAX_ACTIVE_BRICKS as usize),
         last_scene_key: None,
         last_spike_counter: 0,
         frame_index: 0,
         active_combat_lights: 0,
+        was_enabled: false,
         enabled: false,
         ready: false,
         updated_this_frame: false,
     });
 }
 
-fn terrain_patches_world_aabb(input: &GasInput) -> Option<(Vec3, Vec3)> {
-    if input.patches.is_empty() || input.window.dims.contains(&0) {
-        return None;
+fn world_pos_from_storage(window: super::TerrainWindow, mx: usize, my: usize, mz: usize) -> Vec3 {
+    let d = window.dims.map(|v| v as usize);
+    let m = [mx, my, mz];
+    let w = [0, 1, 2].map(|a| {
+        let wrap = window.origin[a].rem_euclid(d[a] as i32) as usize;
+        window.origin[a] + ((m[a] + d[a] - wrap) % d[a]) as i32
+    });
+    Vec3::new(w[0] as f32, w[1] as f32, w[2] as f32)
+}
+
+fn push_or_coalesce_dirty_aabb(out: &mut Vec<(Vec3, Vec3)>, lo: Vec3, hi: Vec3) {
+    let pad = L0_SPACING * L0_BRICK_SIZE as f32;
+    for (elo, ehi) in out.iter_mut() {
+        if lo.x <= ehi.x + pad
+            && hi.x >= elo.x - pad
+            && lo.y <= ehi.y + pad
+            && hi.y >= elo.y - pad
+            && lo.z <= ehi.z + pad
+            && hi.z >= elo.z - pad
+        {
+            *elo = elo.min(lo);
+            *ehi = ehi.max(hi);
+            return;
+        }
     }
-    let mut lo = Vec3::splat(f32::INFINITY);
-    let mut hi = Vec3::splat(f32::NEG_INFINITY);
-    let mut any = false;
-    // Sample start & end of up to 32 dirty spans for O(1) brick-dirty wake-up.
-    let stride = (input.patches.len() / 32).max(1);
-    for span in input.patches.iter().step_by(stride) {
-        for word_idx in [span.start, span.end.saturating_sub(1)] {
-            let vox = word_idx * 8;
-            if vox < input.window.words() * 8 {
-                let p = input.window.position(vox);
-                let pf = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
-                lo = lo.min(pf);
-                hi = hi.max(pf + Vec3::new(8.0, 1.0, 1.0));
-                any = true;
+    if out.len() < 32 {
+        out.push((lo, hi));
+    }
+}
+
+/// Convert wrapped `TerrainWindow` dirty word spans into tight world-space AABBs without
+/// allowing a span that crosses the toroidal X/Y/Z seam to expand into a full-window AABB.
+pub fn terrain_patches_world_aabbs(
+    window: super::TerrainWindow,
+    patches: &[std::ops::Range<usize>],
+) -> Vec<(Vec3, Vec3)> {
+    let mut out = Vec::new();
+    if patches.is_empty() || window.dims.contains(&0) {
+        return out;
+    }
+    let dx = window.dims[0] as usize;
+    let dy = window.dims[1] as usize;
+    let dz = window.dims[2] as usize;
+    let total_words = window.words();
+    if total_words == 0 {
+        return out;
+    }
+    let wrap_x = window.origin[0].rem_euclid(dx as i32) as usize;
+    let stride = (patches.len() / 32).max(1);
+    for span in patches.iter().step_by(stride) {
+        let s0 = span.start;
+        let s1 = span.end.min(total_words);
+        if s0 >= s1 {
+            continue;
+        }
+        let v0 = s0 * 8;
+        let v1 = (s1 - 1) * 8;
+        let mx0 = v0 % dx;
+        let my0 = (v0 / dx) % dy;
+        let mz0 = v0 / (dx * dy);
+        let mx1 = v1 % dx;
+        let my1 = (v1 / dx) % dy;
+        let mz1 = v1 / (dx * dy);
+
+        if mz0 == mz1 && my0 == my1 {
+            let x0 = mx0;
+            let x1 = (mx1 + 8).min(dx);
+            if wrap_x > 0 && x0 < wrap_x && x1 > wrap_x {
+                let p_left = world_pos_from_storage(window, x0, my0, mz0);
+                push_or_coalesce_dirty_aabb(
+                    &mut out,
+                    p_left,
+                    p_left + Vec3::new((wrap_x - x0) as f32, 1.0, 1.0),
+                );
+                let p_right = world_pos_from_storage(window, wrap_x, my0, mz0);
+                push_or_coalesce_dirty_aabb(
+                    &mut out,
+                    p_right,
+                    p_right + Vec3::new((x1 - wrap_x) as f32, 1.0, 1.0),
+                );
+            } else {
+                let p0 = world_pos_from_storage(window, x0, my0, mz0);
+                push_or_coalesce_dirty_aabb(
+                    &mut out,
+                    p0,
+                    p0 + Vec3::new((x1.saturating_sub(x0).max(8)) as f32, 1.0, 1.0),
+                );
+            }
+        } else {
+            let p0 = world_pos_from_storage(window, mx0, my0, mz0);
+            let p1 = world_pos_from_storage(window, mx1, my1, mz1);
+            let wraps = (p1.x - p0.x).abs() > dx as f32 * 0.5
+                || (p1.y - p0.y).abs() > dy as f32 * 0.5
+                || (p1.z - p0.z).abs() > dz as f32 * 0.5;
+            if wraps {
+                push_or_coalesce_dirty_aabb(&mut out, p0, p0 + Vec3::new(8.0, 1.0, 1.0));
+                push_or_coalesce_dirty_aabb(&mut out, p1, p1 + Vec3::new(8.0, 1.0, 1.0));
+            } else {
+                push_or_coalesce_dirty_aabb(
+                    &mut out,
+                    p0.min(p1),
+                    p0.max(p1) + Vec3::new(8.0, 1.0, 1.0),
+                );
             }
         }
     }
-    any.then_some((lo, hi))
+    out
 }
 
 /// Runs in `RenderSystems::PrepareAssets` strictly before `check_views_need_specialization`,
@@ -795,38 +1119,53 @@ pub(crate) fn prepare(
     let enabled = input.terrain_valid
         && input.params.world_quality.x > 0.5
         && input.params.world_quality.z > 0.5
-        && (input.params.look.y as u32) == 0;
+        && (input.params.look.y as u32) == 0
+        && input.params.section.truncate().length_squared() < 0.5;
+    let reenabled = enabled && !rc.was_enabled;
+    rc.was_enabled = enabled;
     rc.enabled = enabled;
+    if !enabled {
+        rc.ready = false;
+    }
 
     let scene_key = SceneResetKey::from_input(&input);
     let scene_changed = rc.last_scene_key != Some(scene_key);
-    if scene_changed {
+    if scene_changed || reenabled {
         rc.last_scene_key = Some(scene_key);
-        rc.l0_origin_cell = None;
-        rc.l1_origin_cell = None;
+        rc.committed_l0_origin = None;
+        rc.committed_l1_origin = None;
+        rc.l1_slice_prev_origin = [None; L1_SLICE_MOD as usize];
+        rc.l0_needs_invalidate = true;
+        rc.l1_needs_invalidate = true;
         rc.ready = false;
         rc.brick_ages.fill(u16::MAX);
+        rc.brick_needs_reset.fill(true);
     }
 
-    // Derive camera pose from the primary GasCamera view (if present).
+    // Derive camera pose & projection type from the primary GasCamera view (if present).
     let mut cam_pos = input.params.camera.truncate();
     let mut cam_fwd = Vec3::NEG_Y;
+    let mut is_ortho = false;
     let mut has_gas_view = false;
     for (_, view, _, _) in &views {
         cam_pos = view.world_from_view.translation();
         cam_fwd = (-view.world_from_view.back().as_vec3()).normalize_or_zero();
+        is_ortho = view.clip_from_view.w_axis.w > 0.5;
         has_gas_view = true;
         break;
     }
 
-    // Pack the unified 64-slot CombatLight SSBO (explicit combat lights + fallback energy_sources).
+    // Pack the unified 64-slot CombatLight SSBO (skipping fallback injection whenever
+    // `blast/combat_lights.rs` owns the buffer, including F3 diagnostic clears).
     let mut combat_buf = GpuCombatLightBuffer::default();
     let count = input.combat_lights.lights.len().min(MAX_COMBAT_LIGHTS);
     combat_buf.lights[..count].copy_from_slice(&input.combat_lights.lights[..count]);
     let spike = u32::from(input.combat_lights.spike_counter != rc.last_spike_counter);
     rc.last_spike_counter = input.combat_lights.spike_counter;
     combat_buf.meta = UVec4::new(count as u32, spike, 0, rc.frame_index);
-    if (input.params.look.y as u32) == 0 {
+    let owned_by_combat_lights =
+        input.combat_lights.managed || input.combat_lights.generation != 0;
+    if !owned_by_combat_lights && (input.params.look.y as u32) == 0 {
         pack_fallback_energy_lights(&input.params, &mut combat_buf);
     }
     rc.active_combat_lights = combat_buf.meta.x;
@@ -836,11 +1175,12 @@ pub(crate) fn prepare(
         queue.write_buffer(&rc.combat_lights_buf, 0, &enc.into_inner());
     }
 
-    let focus = compute_focus_point(&input.params, cam_pos, cam_fwd);
-    let next_l0 = snap_l0_origin(focus, rc.l0_origin_cell);
-    let next_l1 = snap_l1_origin(focus, rc.l1_origin_cell);
+    let heights = (!input.coarse_heights.is_empty()).then_some(&input.coarse_heights);
+    let focus = compute_focus_point(&input.params, cam_pos, cam_fwd, is_ortho, heights);
+    let next_l0 = snap_l0_origin(focus, rc.committed_l0_origin);
+    let next_l1 = snap_l1_origin(focus, rc.committed_l1_origin);
 
-    let (l0_prev, l0_reset) = match rc.l0_origin_cell {
+    let (l0_prev, l0_reset) = match rc.committed_l0_origin {
         None => (next_l0, true),
         Some(prev) => {
             let delta = (next_l0 - prev).abs();
@@ -850,7 +1190,7 @@ pub(crate) fn prepare(
             (prev, reset)
         }
     };
-    let (l1_prev, l1_reset) = match rc.l1_origin_cell {
+    let (l1_prev, l1_reset) = match rc.committed_l1_origin {
         None => (next_l1, true),
         Some(prev) => {
             let delta = (next_l1 - prev).abs();
@@ -861,13 +1201,17 @@ pub(crate) fn prepare(
         }
     };
 
+    // Pending state is prepared here and committed ONLY inside `encode_update` after
+    // compute dispatches actually encode (prevents cold-start / skipped-frame drops).
+    rc.pending_l0_origin = next_l0;
+    rc.pending_l1_origin = next_l1;
+    rc.pending_l1_reset = l1_reset;
     rc.l0_needs_invalidate = l0_reset || l0_prev != next_l0;
     rc.l1_needs_invalidate = l1_reset || l1_prev != next_l1;
-    rc.l0_origin_cell = Some(next_l0);
-    rc.l1_origin_cell = Some(next_l1);
 
-    let dirty_aabb = terrain_patches_world_aabb(&input);
-    let mut brick_ages = rc.brick_ages;
+    let dirty_aabbs = terrain_patches_world_aabbs(input.window, &input.patches);
+    let mut next_brick_ages = rc.brick_ages;
+    let mut next_brick_resets = rc.brick_needs_reset;
     let mut scratch = std::mem::take(&mut rc.scratch_bricks);
     select_active_l0_bricks(
         next_l0,
@@ -875,11 +1219,13 @@ pub(crate) fn prepare(
         l0_reset,
         focus,
         &combat_buf,
-        dirty_aabb,
-        &mut brick_ages,
+        &dirty_aabbs,
+        &mut next_brick_ages,
+        &mut next_brick_resets,
         &mut scratch,
     );
-    rc.brick_ages = brick_ages;
+    rc.pending_brick_ages = next_brick_ages;
+    rc.pending_brick_needs_reset = next_brick_resets;
     rc.active_brick_count = scratch.len().min(L0_MAX_ACTIVE_BRICKS as usize) as u32;
     if !scratch.is_empty() {
         queue.write_buffer(&rc.active_bricks_buf, 0, super::le_bytes(&scratch).as_ref());
@@ -894,13 +1240,16 @@ pub(crate) fn prepare(
         L1_DIMS[2] as f32 * L1_SPACING,
     );
     let pbr_hook_active = enabled && rc.ready && has_gas_view;
-    let slice_phase = rc.frame_index & (L1_SLICE_MOD - 1);
+    let slice_phase = (rc.l1_slice_cursor & (L1_SLICE_MOD - 1)) as usize;
+    rc.pending_l1_slice_phase = slice_phase;
+    let l1_slice_prev = compute_l1_slice_prev_origin(next_l1, rc.l1_slice_prev_origin[slice_phase]);
 
     let params = RadianceCacheParams {
         l0_origin_spacing: l0_world_origin.extend(L0_SPACING),
         l1_origin_spacing: l1_world_origin.extend(L1_SPACING),
         l0_prev_origin: l0_prev.extend(i32::from(l0_reset)),
         l1_prev_origin: l1_prev.extend(i32::from(l1_reset)),
+        l1_slice_prev_origin: l1_slice_prev,
         l0_origin_cell: next_l0.extend(rc.active_brick_count as i32),
         l1_origin_cell: next_l1.extend(slice_phase as i32),
         l0_dims_inv: Vec4::new(
@@ -926,25 +1275,35 @@ pub(crate) fn prepare(
     rc.params_uniform.set(params);
     rc.params_uniform.write_buffer(&device, &queue);
 
-    // Attach the live L1 toroidal clipmap to every GasCamera view for Bevy PBR
-    // (`StandardMaterial`, `ArmorMaterial`, `FoliageExt`) through `@group(1) @binding(3..4)`.
+    // Attach the live L1 toroidal clipmap ONLY when enabled (`!Mood::Legacy`,
+    // `world_quality.x > 0.5`, no section cut, no metric overlay). Clear & remove
+    // when disabled (preserving any baked probes) so Legacy stays 100% untouched.
     for (view_entity, _, camera, existing_probes) in &mut views {
-        let exp = camera.exposure.max(1e-6);
-        let live = LiveClipmapIrradianceVolume {
-            texture_view: rc.l1_curr_view.clone(),
-            sampler: rc.toroidal_sampler.clone(),
-            origin: l1_world_origin,
-            extent: l1_extent,
-            // Convert exposed radiance cache units back to Bevy PBR's pre-exposure units,
-            // balanced cleanly (`0.55`) with near-field L0 composite contribution.
-            intensity: if pbr_hook_active { 0.55 / exp } else { 0.0 },
-        };
-        if let Some(mut probes) = existing_probes {
-            probes.set_live_clipmap(Some(live));
-        } else {
-            commands
-                .entity(view_entity)
-                .insert(RenderViewLightProbes::<IrradianceVolume>::with_live_clipmap(live));
+        if enabled {
+            let exp = camera.exposure.max(1e-6);
+            let live = LiveClipmapIrradianceVolume {
+                texture_view: rc.l1_curr_view.clone(),
+                sampler: rc.toroidal_sampler.clone(),
+                origin: l1_world_origin,
+                extent: l1_extent,
+                // Convert exposed radiance cache units back to Bevy PBR's pre-exposure units,
+                // balanced cleanly (`0.55`) with near-field L0 composite contribution.
+                intensity: if pbr_hook_active { 0.55 / exp } else { 0.0 },
+            };
+            if let Some(mut probes) = existing_probes {
+                probes.set_live_clipmap(Some(live));
+            } else {
+                commands
+                    .entity(view_entity)
+                    .insert(RenderViewLightProbes::<IrradianceVolume>::with_live_clipmap(live));
+            }
+        } else if let Some(mut probes) = existing_probes {
+            probes.set_live_clipmap(None);
+            if probes.is_empty() {
+                commands
+                    .entity(view_entity)
+                    .remove::<RenderViewLightProbes<IrradianceVolume>>();
+            }
         }
     }
 
@@ -1070,27 +1429,8 @@ pub(super) fn encode_update(
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "radiance-cache");
 
-    // 1. Snapshot curr -> prev so read-only trilinear multi-bounce & 1:1 EMA history never hazard.
-    ctx.command_encoder().copy_texture_to_texture(
-        rc.l0_curr_tex.as_image_copy(),
-        rc.l0_prev_tex.as_image_copy(),
-        Extent3d {
-            width: L0_DIMS[0],
-            height: L0_DIMS[1] * AMBIENT_CUBE_FACES,
-            depth_or_array_layers: L0_DIMS[2],
-        },
-    );
-    ctx.command_encoder().copy_texture_to_texture(
-        rc.l1_curr_tex.as_image_copy(),
-        rc.l1_prev_tex.as_image_copy(),
-        Extent3d {
-            width: L1_DIMS[0],
-            height: L1_DIMS[1] * AMBIENT_CUBE_FACES,
-            depth_or_array_layers: L1_DIMS[2],
-        },
-    );
-
-    // 2. Seed newly scrolled toroidal border slabs / full reset cleanly before ray updates.
+    // 1. Seed newly scrolled toroidal border slabs / full reset FIRST so both `curr`
+    //    and `prev` carry clean seeds (zero cross-edge / previous-map stale multi-bounce).
     if rc.l0_needs_invalidate || rc.l1_needs_invalidate {
         let mut pass = ctx
             .command_encoder()
@@ -1117,6 +1457,27 @@ pub(super) fn encode_update(
         }
     }
 
+    // 2. Snapshot clean `curr -> prev` so read-only trilinear multi-bounce & 1:1 EMA history
+    //    never alias or sample stale scrolled slabs.
+    ctx.command_encoder().copy_texture_to_texture(
+        rc.l0_curr_tex.as_image_copy(),
+        rc.l0_prev_tex.as_image_copy(),
+        Extent3d {
+            width: L0_DIMS[0],
+            height: L0_DIMS[1] * AMBIENT_CUBE_FACES,
+            depth_or_array_layers: L0_DIMS[2],
+        },
+    );
+    ctx.command_encoder().copy_texture_to_texture(
+        rc.l1_curr_tex.as_image_copy(),
+        rc.l1_prev_tex.as_image_copy(),
+        Extent3d {
+            width: L1_DIMS[0],
+            height: L1_DIMS[1] * AMBIENT_CUBE_FACES,
+            depth_or_array_layers: L1_DIMS[2],
+        },
+    );
+
     // 3. Brick-sparse L0 update (<= 256 bricks x 64 probes x 8 rays) + 1/8 L1 slice update.
     {
         let mut pass = ctx
@@ -1139,6 +1500,17 @@ pub(super) fn encode_update(
     }
 
     span.end(ctx.command_encoder());
+    // Commit origins, per-brick reset flags, and L1 slice tracking ONLY after dispatches encode.
+    rc.committed_l0_origin = Some(rc.pending_l0_origin);
+    rc.committed_l1_origin = Some(rc.pending_l1_origin);
+    if rc.pending_l1_reset {
+        rc.l1_slice_prev_origin = [None; L1_SLICE_MOD as usize];
+    }
+    rc.l1_slice_prev_origin[rc.pending_l1_slice_phase] = Some(rc.pending_l1_origin);
+    rc.pending_l1_reset = false;
+    rc.l1_slice_cursor = rc.l1_slice_cursor.wrapping_add(1);
+    rc.brick_ages = rc.pending_brick_ages;
+    rc.brick_needs_reset = rc.pending_brick_needs_reset;
     rc.l0_needs_invalidate = false;
     rc.l1_needs_invalidate = false;
     rc.ready = true;
@@ -1235,6 +1607,7 @@ mod tests {
 
         // Brick-sparse active selector prioritizes all newly scrolled bricks and stays <= 256!
         let mut ages = [0u16; L0_TOTAL_BRICKS];
+        let mut resets = [false; L0_TOTAL_BRICKS];
         let mut selected = Vec::new();
         select_active_l0_bricks(
             curr,
@@ -1242,8 +1615,9 @@ mod tests {
             false,
             curr.as_vec3() * L0_SPACING + Vec3::splat(512.0),
             &GpuCombatLightBuffer::default(),
-            None,
+            &[],
             &mut ages,
+            &mut resets,
             &mut selected,
         );
         assert_eq!(selected.len(), L0_MAX_ACTIVE_BRICKS as usize);
@@ -1256,6 +1630,251 @@ mod tests {
         for &p in &selected[..reset_bricks] {
             assert_eq!(p & 0xff, L0_BRICKS[0] - 1, "scrolled brick must be on +X edge");
             assert_ne!((p >> 24) & BRICK_FLAG_FORCE_RESET, 0);
+        }
+        assert!(resets.iter().all(|&r| !r), "all 64 scrolled bricks fit within 256 budget and clear reset");
+    }
+
+    #[test]
+    fn ortho_and_mountain_camera_focus_covers_battlefield_and_ridges() {
+        // 1. PG v2 orthographic camera offset `(575, 765, -1040)` (`dist = 1413 dm >> 280 dm`).
+        let mut pg_params = GasParams::default();
+        pg_params.terrain_wrap.w = 81.0; // ground_level = 80 dm
+        let pg_aim = Vec3::new(1200.0, 80.0, 1200.0);
+        let pg_eye = pg_aim + Vec3::new(575.0, 765.0, -1040.0);
+        let pg_fwd = (pg_aim - pg_eye).normalize();
+        pg_params.camera = (pg_aim + Vec3::Y * 12.0).extend(1.0);
+
+        let pg_focus = compute_focus_point(&pg_params, pg_eye, pg_fwd, true, None);
+        assert!(
+            pg_focus.distance(pg_aim) < 1.0,
+            "PG v2 ortho focus must land on battlefield {pg_aim:?}, got {pg_focus:?}"
+        );
+        let pg_l0 = snap_l0_origin(pg_focus, None);
+        let pg_l0_y_lo = pg_l0.y as f32 * L0_SPACING;
+        let pg_l0_y_hi = pg_l0_y_lo + L0_DIMS[1] as f32 * L0_SPACING;
+        assert!(
+            pg_l0_y_lo <= 80.0 && pg_l0_y_hi >= 160.0,
+            "PG v2 L0 Y span [{pg_l0_y_lo}, {pg_l0_y_hi}] must cover ground_level = 80 dm"
+        );
+        let pg_l1 = snap_l1_origin(pg_focus, None);
+        assert_eq!(pg_l1.y, 0, "PG v2 L1 must stay anchored at y = 0");
+
+        // 2. Zoomed-out orthographic camera (`dist >= 1200 dm`, map-scale `20,000 dm`).
+        let zoom_aim = Vec3::new(2400.0, 80.0, 2400.0);
+        let zoom_eye = zoom_aim + Vec3::new(-6000.0, 14_000.0, 12_000.0);
+        assert!(zoom_eye.distance(zoom_aim) >= 1200.0);
+        let zoom_fwd = (zoom_aim - zoom_eye).normalize();
+        let zoom_focus = compute_focus_point(&pg_params, zoom_eye, zoom_fwd, true, None);
+        assert!(
+            zoom_focus.distance(zoom_aim) < 1.5,
+            "zoomed ortho focus must reach ground {zoom_aim:?}, got {zoom_focus:?}"
+        );
+        assert_eq!(
+            snap_l1_origin(zoom_focus, None).y,
+            0,
+            "zoomed ortho L1 must not lift into empty sky"
+        );
+
+        // 3. Steep mountain focus (`Alpine Pass` / `Wind Ridge`): 600 dm ridge over 16 dm valley.
+        let win = crate::gas::TerrainWindow {
+            origin: [640, 0, 640],
+            dims: [1280, 192, 1280],
+        };
+        let mut tops = vec![17u16; (win.dims[0] * win.dims[2]) as usize];
+        // Build a steep ridge plateau at `y = 600 dm` spanning `x,z in [1000..1500]`.
+        for wz in 1000..1500i32 {
+            let mz = wz.rem_euclid(win.dims[2] as i32) as usize;
+            for wx in 1000..1500i32 {
+                let mx = wx.rem_euclid(win.dims[0] as i32) as usize;
+                tops[mx + win.dims[0] as usize * mz] = 600;
+            }
+        }
+        let heights = CoarseTerrainHeights::from_window(win, &tops);
+        let mut alpine_params = GasParams::default();
+        alpine_params.terrain_wrap.w = 17.0; // valley ground_level = 16 dm
+        let ridge_aim = Vec3::new(1250.0, 600.0, 1250.0);
+        let ridge_eye = ridge_aim + Vec3::new(400.0, 520.0, -420.0);
+        let ridge_fwd = (ridge_aim - ridge_eye).normalize();
+
+        let ridge_focus =
+            compute_focus_point(&alpine_params, ridge_eye, ridge_fwd, true, Some(&heights));
+        assert!(
+            (ridge_focus.y - 600.0).abs() < 25.0 && (ridge_focus.xz() - ridge_aim.xz()).length() < 45.0,
+            "mountain focus must anchor to 600 dm ridge (not shoot through to y=16 valley), got {ridge_focus:?}"
+        );
+        let ridge_l0 = snap_l0_origin(ridge_focus, None);
+        let r_lo = ridge_l0.y as f32 * L0_SPACING;
+        let r_hi = r_lo + L0_DIMS[1] as f32 * L0_SPACING;
+        assert!(
+            r_lo <= 600.0 && r_hi >= 600.0,
+            "mountain L0 vertical band [{r_lo}, {r_hi}] must cover 600 dm ridge"
+        );
+        assert_eq!(
+            snap_l1_origin(ridge_focus, None).y,
+            0,
+            "mountain L1 remains anchored at y = 0 covering 0..1280 dm"
+        );
+    }
+
+    #[test]
+    fn partial_budget_l0_and_per_slice_l1_preserve_exact_force_reset() {
+        // After a full reset on 1024 L0 bricks with 256/frame budget, EVERY brick across
+        // all 4 frames must receive `BRICK_FLAG_FORCE_RESET`, then frame 5 gets 0 resets.
+        let origin = IVec3::new(40, 0, 40);
+        let focus = origin.as_vec3() * L0_SPACING + Vec3::splat(512.0);
+        let mut ages = [u16::MAX; L0_TOTAL_BRICKS];
+        let mut resets = [true; L0_TOTAL_BRICKS];
+        let mut selected = Vec::new();
+        let mut total_reset = 0usize;
+        let mut seen = [false; L0_TOTAL_BRICKS];
+
+        for frame in 0..4usize {
+            let full_reset = frame == 0;
+            select_active_l0_bricks(
+                origin,
+                origin,
+                full_reset,
+                focus,
+                &GpuCombatLightBuffer::default(),
+                &[],
+                &mut ages,
+                &mut resets,
+                &mut selected,
+            );
+            assert_eq!(selected.len(), L0_MAX_ACTIVE_BRICKS as usize);
+            for &p in &selected {
+                assert_ne!(
+                    (p >> 24) & BRICK_FLAG_FORCE_RESET,
+                    0,
+                    "frame {frame} must still carry BRICK_FLAG_FORCE_RESET for remaining reset bricks"
+                );
+                let bx = (p & 0xff) as usize;
+                let by = ((p >> 8) & 0xff) as usize;
+                let bz = ((p >> 16) & 0xff) as usize;
+                let idx = bx + L0_BRICKS[0] as usize * (by + L0_BRICKS[1] as usize * bz);
+                assert!(!seen[idx], "brick {idx} reset twice");
+                seen[idx] = true;
+                total_reset += 1;
+            }
+        }
+        assert_eq!(total_reset, L0_TOTAL_BRICKS);
+        assert!(resets.iter().all(|&r| !r));
+
+        // Frame 5: all bricks clean -> 0 force_reset bricks.
+        select_active_l0_bricks(
+            origin,
+            origin,
+            false,
+            focus,
+            &GpuCombatLightBuffer::default(),
+            &[],
+            &mut ages,
+            &mut resets,
+            &mut selected,
+        );
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|&&p| ((p >> 24) & BRICK_FLAG_FORCE_RESET) != 0)
+                .count(),
+            0
+        );
+
+        // Per-slice L1 tracking: every one of the 8 slices gets `w == 1` on its first pass
+        // after reset, and retains exact per-slice `prev_origin` across multi-frame scrolling.
+        let mut slice_prevs: [Option<IVec3>; L1_SLICE_MOD as usize] = [None; L1_SLICE_MOD as usize];
+        let base = IVec3::new(10, 0, 20);
+        for s in 0..8usize {
+            let cur = base + IVec3::new(s as i32, 0, 0);
+            let prev4 = compute_l1_slice_prev_origin(cur, slice_prevs[s]);
+            assert_eq!(prev4.w, 1, "cold slice {s} must force_reset");
+            slice_prevs[s] = Some(cur);
+        }
+        // Now scroll +2 cells after slice 0 last ran at `base`, while slice 1 last ran at `base + (1,0,0)`.
+        let moved = base + IVec3::new(9, 0, 0);
+        let s0_prev = compute_l1_slice_prev_origin(moved, slice_prevs[0]);
+        assert_eq!(s0_prev.truncate(), base);
+        assert_eq!(s0_prev.w, 0);
+        let s1_prev = compute_l1_slice_prev_origin(moved, slice_prevs[1]);
+        assert_eq!(s1_prev.truncate(), base + IVec3::new(1, 0, 0));
+        assert_eq!(s1_prev.w, 0);
+    }
+
+    #[test]
+    fn fallback_energy_lights_dedup_matches_combat_light_lifts_and_toroidal_dirty_aabbs() {
+        // 1. Dedup threshold (`<= 25 dm`) deduplicates combat_lights.rs vertical lifts (+4.5..5.5 dm).
+        let mut params = GasParams::default();
+        params.energy_count.x = 3.0;
+        params.energy_sources[0].energy = Vec4::new(300.0, 16.0, 300.0, 1.0);
+        params.energy_sources[0].weapon = Vec4::new(1.0, 0.0, 0.0, 0.0); // Energy
+        params.energy_sources[1].energy = Vec4::new(400.0, 16.0, 400.0, 1.0);
+        params.energy_sources[1].weapon = Vec4::new(2.0, 0.0, 0.0, 0.0); // Annihilation
+        params.energy_sources[2].energy = Vec4::new(600.0, 16.0, 600.0, 1.0);
+        params.energy_sources[2].weapon = Vec4::new(1.0, 0.0, 0.0, 0.0); // Unmatched distant
+
+        let mut buf = GpuCombatLightBuffer::default();
+        buf.meta.x = 2;
+        buf.lights[0] = GpuCombatLight {
+            pos_radius: Vec4::new(300.0, 20.5, 300.0, 96.0), // +4.5 dm lift -> d^2 = 20.25
+            color_flags: Vec4::new(100.0, 200.0, 300.0, COMBAT_LIGHT_FLAG_BOUNCE),
+        };
+        buf.lights[1] = GpuCombatLight {
+            pos_radius: Vec4::new(400.0, 21.5, 400.0, 125.0), // +5.5 dm lift -> d^2 = 30.25
+            color_flags: Vec4::new(200.0, 100.0, 300.0, COMBAT_LIGHT_FLAG_BOUNCE),
+        };
+        pack_fallback_energy_lights(&params, &mut buf);
+        assert_eq!(
+            buf.meta.x, 3,
+            "lifted Energy (+4.5 dm) and Annihilation (+5.5 dm) must be deduped, keeping only the unmatched source"
+        );
+        assert!((buf.lights[2].pos_radius.x - 600.0).abs() < 1e-3);
+
+        // 2. Toroidal seam-crossing dirty span in `TerrainWindow` must split into tight boxes,
+        //    never expanding to a full-window AABB.
+        let win = crate::gas::TerrainWindow {
+            origin: [64, 0, 64],
+            dims: [1280, 192, 1280],
+        };
+        // Row at my=16, mz=64; words 7..9 cover storage mx = 56..72, crossing wrap_x = 64!
+        let row_base = (1280 * (16 + 192 * 64)) / 8;
+        let aabbs = terrain_patches_world_aabbs(win, &[row_base + 7..row_base + 9]);
+        assert_eq!(
+            aabbs.len(),
+            2,
+            "toroidal X seam crossing must produce 2 edge boxes instead of 1 full-window AABB: {aabbs:?}"
+        );
+        for &(lo, hi) in &aabbs {
+            assert!(
+                (hi.x - lo.x) <= 16.0,
+                "split toroidal dirty box must stay compact, got width {}",
+                hi.x - lo.x
+            );
+        }
+    }
+
+    #[test]
+    fn active_fire_lights_outputs_linear_rgb() {
+        for (weapon_x, srgb) in [
+            (0.0f32, Color::srgb(1.0, 0.46, 0.12)),
+            (1.0f32, Color::srgb(0.24, 0.86, 1.0)),
+            (2.0f32, Color::srgb(0.82, 0.36, 1.0)),
+        ] {
+            let mut gas = GasInput::default();
+            let mut p = GasParams::default();
+            p.source = Vec4::new(200.0, 20.0, 200.0, 24.0);
+            p.origin = Vec4::new(150.0, 0.0, 150.0, 5.0);
+            p.weapon.x = weapon_x;
+            gas.atmosphere.emit(p);
+            gas.advance(0);
+            let lights = gas.active_fire_lights();
+            assert_eq!(lights.len(), 1, "expected 1 active fire light for weapon_x={weapon_x}");
+            let lin = srgb.to_linear();
+            let expected = Vec3::new(lin.red, lin.green, lin.blue);
+            assert!(
+                (lights[0].1 - expected).length() < 1e-4,
+                "active_fire_lights(weapon_x={weapon_x}) must output linear RGB {expected:?}, got {:?}",
+                lights[0].1
+            );
         }
     }
 
@@ -1302,7 +1921,7 @@ mod tests {
         // Check `GpuCombatLightBuffer` GPU ABI size = 16 + 64 * 32 = 2,064 bytes.
         assert_eq!(GpuCombatLight::min_size().get(), 32);
         assert_eq!(GpuCombatLightBuffer::min_size().get(), 16 + 64 * 32);
-        assert_eq!(RadianceCacheParams::min_size().get(), 10 * 16);
+        assert_eq!(RadianceCacheParams::min_size().get(), 11 * 16);
     }
 
     #[test]
@@ -1520,13 +2139,15 @@ fn light_probe_iterator_next(iterator: ptr<function, LightProbeIterator>) -> Lig
 }
 "#;
         let iv_caller = r#"
-#import bevy_pbr::irradiance_volume::irradiance_volume_light
+#import bevy_pbr::irradiance_volume::{irradiance_volume_eval, irradiance_volume_light}
 #import bevy_pbr::clustered_forward::ClusterableObjectIndexRanges
 @fragment
 fn fs_main(@location(0) wp: vec3<f32>, @location(1) n: vec3<f32>) -> @location(0) vec4<f32> {
     var ranges: ClusterableObjectIndexRanges;
-    let rgb = irradiance_volume_light(wp, n, &ranges);
-    return vec4<f32>(rgb, 1.0);
+    let q = irradiance_volume_eval(wp, n, &ranges);
+    let legacy = irradiance_volume_light(wp, n, &ranges);
+    let rgb = select(q.live_bounce, q.baked_irradiance, q.found_baked_diffuse) + legacy * 0.0;
+    return vec4<f32>(rgb, q.sky_vis_scale);
 }
 "#;
         for (idx, (name, src)) in [

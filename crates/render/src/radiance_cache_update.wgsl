@@ -125,6 +125,7 @@ struct RcRayHit {
     normal: vec3<f32>,
     material: u32,
     canopy_trans: f32,
+    exhausted: u32,
 };
 
 fn rc_trace_local(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i32) -> RcRayHit {
@@ -146,17 +147,24 @@ fn rc_trace_local(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i32) -> R
     var t = max(0.0, raw_entry);
     var normal = vec3(0.0, 1.0, 0.0);
     if raw_entry > 0.0 {
-        if a.x >= entry_y && a.x >= a.z {
+        if a.x >= entry_y && a.x >= a.z && rd.x != 0.0 {
             normal = vec3(-sign(rd.x), 0.0, 0.0);
-        } else if entry_y >= a.z {
+        } else if entry_y >= a.z && rd.y != 0.0 {
             normal = vec3(0.0, -sign(rd.y), 0.0);
-        } else {
+        } else if rd.z != 0.0 {
             normal = vec3(0.0, 0.0, -sign(rd.z));
         }
     }
+    if end - t <= 1e-3 {
+        return RcRayHit(limit, normal, 0u, canopy_trans, 0u);
+    }
+    var finished = false;
     for (var j = 0; j < max_steps; j++) {
         let rem = end - t;
-        if rem <= 1e-3 { break; }
+        if rem <= 1e-3 {
+            finished = true;
+            break;
+        }
         let pos = ro + rd * (t + min(0.01, 0.5 * rem));
         let q = vec3<i32>(floor(pos));
         let skip = brick_step(q);
@@ -171,7 +179,7 @@ fn rc_trace_local(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i32) -> R
                 if j == 0 && raw_entry <= 0.0 {
                     normal = -rd;
                 }
-                return RcRayHit(t, normal, m, canopy_trans);
+                return RcRayHit(t, normal, m, canopy_trans, 0u);
             }
             if packed.x == 0u && (u32(p.terrain.x) & 7u) == 0u {
                 low.x = floor(low.x / 8.0) * 8.0;
@@ -191,11 +199,12 @@ fn rc_trace_local(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i32) -> R
         }
         t += d + 0.01;
     }
-    return RcRayHit(limit, normal, 0u, canopy_trans);
+    let exhausted = select(1u, 0u, finished || (end - t <= 1e-3));
+    return RcRayHit(limit, normal, 0u, canopy_trans, exhausted);
 }
 
 fn rc_trace_distant_hier(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i32) -> RcRayHit {
-    let miss = RcRayHit(limit, vec3(0.0, 1.0, 0.0), 0u, 1.0);
+    let miss = RcRayHit(limit, vec3(0.0, 1.0, 0.0), 0u, 1.0, 0u);
     if p.distant.w < 0.5 { return miss; }
     let cols = vec2<u32>(p.distant.xy);
     let cols_i = vec2<i32>(cols);
@@ -217,9 +226,13 @@ fn rc_trace_distant_hier(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i3
     var q = clamp(vec2<i32>(floor(init_pos.xz / edge)), vec2(0), cols_i - vec2(1));
     var mip_level = 2u;
     var canopy_trans = 1.0;
+    var finished = false;
     for (var j = 0; j < max_steps; j++) {
         let col_rem = end - t;
-        if col_rem <= 1e-3 || any(q < vec2(0)) || any(q >= cols_i) { break; }
+        if col_rem <= 1e-3 || any(q < vec2(0)) || any(q >= cols_i) {
+            finished = true;
+            break;
+        }
         let col_lo = vec2<f32>(q) * edge;
         let col_hi = min(col_lo + vec2(edge), p.distant_bounds.xz);
         let probe_xz = clamp(
@@ -296,10 +309,11 @@ fn rc_trace_distant_hier(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i3
                 canopy_trans = max(canopy_trans * 0.72, 0.22);
                 continue;
             }
-            var n = vec3(0.0, -sign(rd.y), 0.0);
-            if enter_x >= enter_z && enter_x >= min(ys.x, ys.y) {
+            let ny = select(-sign(rd.y), 1.0, rd.y == 0.0);
+            var n = vec3(0.0, ny, 0.0);
+            if enter_x >= enter_z && enter_x >= min(ys.x, ys.y) && rd.x != 0.0 {
                 n = vec3(-sign(rd.x), 0.0, 0.0);
-            } else if enter_z >= min(ys.x, ys.y) {
+            } else if enter_z >= min(ys.x, ys.y) && rd.z != 0.0 {
                 n = vec3(0.0, 0.0, -sign(rd.z));
             }
             best_t = hit;
@@ -307,7 +321,7 @@ fn rc_trace_distant_hier(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i3
             best_m = mat;
         }
         if best_m > 0u {
-            return RcRayHit(best_t, best_n, best_m, canopy_trans);
+            return RcRayHit(best_t, best_n, best_m, canopy_trans, 0u);
         }
         if far_x < far_z {
             q.x += step_xz.x;
@@ -320,7 +334,8 @@ fn rc_trace_distant_hier(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i3
             t = max(t, column_end);
         }
     }
-    return RcRayHit(limit, vec3(0.0, 1.0, 0.0), 0u, canopy_trans);
+    let exhausted = select(1u, 0u, finished || (end - t <= 1e-3) || any(q < vec2(0)) || any(q >= cols_i));
+    return RcRayHit(limit, vec3(0.0, 1.0, 0.0), 0u, canopy_trans, exhausted);
 }
 
 fn rc_trace_world(ro: vec3<f32>, rd: vec3<f32>, limit: f32, local_steps: i32, dist_steps: i32) -> RcRayHit {
@@ -331,14 +346,20 @@ fn rc_trace_world(ro: vec3<f32>, rd: vec3<f32>, limit: f32, local_steps: i32, di
     }
     let far = rc_trace_distant_hier(ro, rd, close.t, dist_steps);
     if far.material > 0u {
-        return RcRayHit(far.t, far.normal, far.material, min(close.canopy_trans, far.canopy_trans));
+        return RcRayHit(far.t, far.normal, far.material, min(close.canopy_trans, far.canopy_trans), 0u);
     }
-    return RcRayHit(close.t, close.normal, close.material, min(close.canopy_trans, far.canopy_trans));
+    return RcRayHit(
+        close.t,
+        close.normal,
+        close.material,
+        min(close.canopy_trans, far.canopy_trans),
+        max(close.exhausted, far.exhausted),
+    );
 }
 
 fn rc_trace_sun_visible(ro: vec3<f32>, sun: vec3<f32>, limit: f32) -> f32 {
-    let hit = rc_trace_world(ro, sun, limit, 28, 22);
-    if hit.material > 0u {
+    let hit = rc_trace_world(ro, sun, limit, 48, 32);
+    if hit.material > 0u || hit.exhausted != 0u {
         return 0.0;
     }
     return hit.canopy_trans;
@@ -430,16 +451,45 @@ fn rc_find_air_origin(center: vec3<f32>, spacing: f32) -> vec4<f32> {
     if !rc_is_solid_voxel(center) {
         return vec4(center, 1.0);
     }
+    // Search upward past the half-cell boundary (`0.50 * spacing`) up to `0.85 * spacing`
+    // so the subsurface probe sheet directly below flat `ground_level = 16 / 80` and
+    // sloping hillsides resolves cleanly onto the first air voxel above the surface
+    // instead of storing pitch-black `(0,0,0,0)` that darkens flat ground by ~22%.
+    var up_fracs = array<f32, 5>(0.25, 0.45, 0.55, 0.70, 0.85);
+    var lo_off = 0.0;
+    for (var i = 0u; i < 5u; i++) {
+        let hi_off = spacing * up_fracs[i];
+        let cand = vec3(center.x, center.y + hi_off, center.z);
+        if !rc_is_solid_voxel(cand) {
+            var lo = lo_off;
+            var hi = hi_off;
+            for (var b = 0u; b < 4u; b++) {
+                let mid = 0.5 * (lo + hi);
+                if rc_is_solid_voxel(vec3(center.x, center.y + mid, center.z)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let air_y = floor(center.y + hi) + 0.5;
+            return vec4(center.x, air_y, center.z, 1.0);
+        }
+        lo_off = hi_off;
+    }
     let nudge = spacing * 0.45;
-    var offsets = array<vec3<f32>, 6>(
-        vec3(0.0, nudge, 0.0),
+    let wide = spacing * 0.65;
+    var offsets = array<vec3<f32>, 9>(
         vec3(nudge, 0.0, 0.0),
         vec3(-nudge, 0.0, 0.0),
         vec3(0.0, 0.0, nudge),
         vec3(0.0, 0.0, -nudge),
         vec3(0.0, -nudge, 0.0),
+        vec3(wide, 0.0, 0.0),
+        vec3(-wide, 0.0, 0.0),
+        vec3(0.0, 0.0, wide),
+        vec3(0.0, 0.0, -wide),
     );
-    for (var i = 0u; i < 6u; i++) {
+    for (var i = 0u; i < 9u; i++) {
         let cand = center + offsets[i];
         if !rc_is_solid_voxel(cand) {
             return vec4(cand, 1.0);
@@ -548,7 +598,11 @@ fn rc_update_probe(
 
         if hit.material > 0u {
             let hit_pos = ro + rd * hit.t;
-            let hit_n = safe_direction(hit.normal);
+            let hit_n = select(
+                safe_direction(hit.normal),
+                vec3(0.0, 1.0, 0.0),
+                dot(hit.normal, hit.normal) < 1e-8,
+            );
             let albedo = min(rc_material_albedo(hit.material), vec3(max_albedo));
             let emissive = rc_material_emissive(hit.material);
 
@@ -590,8 +644,10 @@ fn rc_update_probe(
             }
             ray_sky = 0.0;
         } else {
-            // Sky & horizon miss integration.
-            ray_sky = hit.canopy_trans;
+            // Sky & horizon miss integration: gate below-horizon misses so downward rays
+            // exceeding max_dist/max_steps never leak upper-sky light beneath overhangs.
+            let horizon_gate = smoothstep(-0.04, 0.06, rd.y);
+            ray_sky = hit.canopy_trans * horizon_gate;
             ray_rad = rc_horizon_bounce(rd, sun, ro);
             if hit.canopy_trans < 0.99 {
                 ray_rad += vec3(0.06, 0.14, 0.045) * p.sun.w * (1.0 - hit.canopy_trans);
@@ -632,8 +688,10 @@ fn rc_update_probe(
         } else {
             let prev_lum = dot(prev.rgb, vec3(0.2126, 0.7152, 0.0722));
             let curr_lum = dot(curr.rgb, vec3(0.2126, 0.7152, 0.0722));
-            let spike = abs(curr_lum - prev_lum) > max(0.08, 0.35 * prev_lum);
-            let alpha = select(base_alpha, max(base_alpha, boost_alpha), combat_boost || spike);
+            // Drive responsiveness from explicit dynamic events (`combat_boost`) or a high
+            // asymmetric flash-onset threshold so 8-ray static MC variance never trips boost_alpha.
+            let flash_onset = curr_lum > prev_lum * 2.5 + 0.6;
+            let alpha = select(base_alpha, max(base_alpha, boost_alpha), combat_boost || flash_onset);
             out_faces[f] = mix(prev, curr, alpha);
         }
     }
@@ -718,13 +776,15 @@ fn update_l1(@builtin(global_invocation_id) gid: vec3<u32>) {
     if any(local_cell >= dims) {
         return;
     }
-    let force_reset = rc.l1_prev_origin.w != 0;
+    let world_cell = rc.l1_origin_cell.xyz + local_cell;
+    let force_reset = rc.l1_slice_prev_origin.w != 0
+        || rc_is_newly_scrolled(world_cell, rc.l1_prev_origin, dims);
     let combat_boost = combat_lights.header.y != 0u;
     rc_update_probe(
         true,
         local_cell,
         rc.l1_origin_cell.xyz,
-        rc.l1_prev_origin,
+        rc.l1_slice_prev_origin,
         dims,
         rc.l1_origin_spacing.w,
         force_reset,

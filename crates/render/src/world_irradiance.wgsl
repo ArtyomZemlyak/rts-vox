@@ -91,7 +91,7 @@ fn eval_l1_radiance_volume(
     let spacing=max(origin_spacing.w,1.0);
     let ry=max(dims_inv.y,1.0);
     let inv_h=1.0/(6.0*ry);
-    let y_local=clamp((world_pos.y-origin_spacing.y)/spacing,0.5,ry-0.5);
+    let y_local=clamp((world_pos.y-origin_spacing.y)/spacing,0.502,ry-0.502);
     let u=world_pos.x*dims_inv.w;
     let w=world_pos.z*dims_inv.w;
     let fx=select(1.0,0.0,normal.x>=0.0);

@@ -332,6 +332,9 @@ pub struct GasInput {
     data_frame: Option<usize>,
     /// Unified 64-slot dynamic combat lights ranked on CPU for `tile_lights` and radiance cache GI.
     pub combat_lights: radiance_cache::CombatLightInput,
+    /// Compact `32 x 32` sampled terrain elevation grid extracted from `terrain_column_top`
+    /// so `radiance_cache::prepare` anchors focus Y to actual visible mountain/ground relief.
+    pub(crate) coarse_heights: radiance_cache::CoarseTerrainHeights,
 }
 /// Optional extraction and render preparation CPU counters for the native profiler.
 /// These are not GPU timestamps and never enter the simulation.
@@ -385,6 +388,7 @@ impl Default for GasInput {
             trace: None,
             data_frame: None,
             combat_lights: default(),
+            coarse_heights: default(),
         }
     }
 }
@@ -478,6 +482,14 @@ impl ExtractResource for GasInput {
             trace: None,
             data_frame: source.trace.as_ref().map(|t| t.tag.row),
             combat_lights: source.combat_lights.clone(),
+            coarse_heights: if source.terrain_valid {
+                radiance_cache::CoarseTerrainHeights::from_window(
+                    source.window,
+                    &source.terrain_column_top,
+                )
+            } else {
+                default()
+            },
         };
         let clone_ns = phase.map_or(0, |p| p.elapsed().as_nanos() as u64);
         if let Some(started) = started {
@@ -756,13 +768,15 @@ impl GasInput {
             } else {
                 1.0
             };
-            let color = if weapon_x > 1.5 {
-                Vec3::new(0.82, 0.36, 1.0)
+            let srgb = if weapon_x > 1.5 {
+                Color::srgb(0.82, 0.36, 1.0)
             } else if weapon_x > 0.5 {
-                Vec3::new(0.24, 0.86, 1.0)
+                Color::srgb(0.24, 0.86, 1.0)
             } else {
-                Vec3::new(1.0, 0.46, 0.12)
+                Color::srgb(1.0, 0.46, 0.12)
             };
+            let lin = srgb.to_linear();
+            let color = Vec3::new(lin.red, lin.green, lin.blue);
             let base_rad = if reg.params.weapon.z > 0.5 { 1800.0 } else { 950.0 };
             let radiance = base_rad * opacity * decay * s_gain;
             if radiance > 1.0 {
@@ -2199,6 +2213,7 @@ struct Pipeline {
     tile_lights: Buffer,
     tile_lights_cap: usize,
     tile_lights_built_for: Option<Entity>,
+    tile_lights_has_active_data: bool,
     gas_regions_stepped: bool,
     half_targets: Option<HalfResTargets>,
     regions: [Option<GpuRegion>; REGIONS],
@@ -2961,6 +2976,7 @@ fn init(
         tile_lights,
         tile_lights_cap: MAX_TILE_LIGHTS,
         tile_lights_built_for: None,
+        tile_lights_has_active_data: false,
         gas_regions_stepped: false,
         half_targets: None,
         regions: std::array::from_fn(|_| None),
@@ -3738,11 +3754,11 @@ fn encode_tile_lights(
     depth: &TextureView,
     size: Extent3d,
 ) -> bool {
-    if pipeline.uniform.get().energy_count.x <= 0.0
-        && pipeline.uniform.get().pressure[0].w == 0.0
-        && pipeline.regions_uniform.get().count.x == 0
-        && rc.active_combat_lights == 0
-    {
+    let has_any_lights = pipeline.uniform.get().energy_count.x > 0.0
+        || pipeline.uniform.get().pressure[0].w != 0.0
+        || pipeline.regions_uniform.get().count.x > 0
+        || rc.active_combat_lights > 0;
+    if !has_any_lights && !pipeline.tile_lights_has_active_data {
         return true;
     }
     if pipeline.tile_lights_built_for == Some(entity) {
@@ -3819,6 +3835,7 @@ fn encode_tile_lights(
         pass.dispatch_workgroups(tiles_x, tiles_y, 1);
     }
     span.end(ctx.command_encoder());
+    pipeline.tile_lights_has_active_data = has_any_lights;
     pipeline.tile_lights_built_for = Some(entity);
     true
 }

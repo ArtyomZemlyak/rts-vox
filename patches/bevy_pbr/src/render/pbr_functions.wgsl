@@ -701,6 +701,7 @@ fn apply_pbr_lighting(
 
     var indirect_light = vec3(0.0f);
     var found_diffuse_indirect = false;
+    var live_clipmap_sky_vis_scale = 1.0f;
 
 #ifdef LIGHTMAP
     indirect_light += in.lightmap_light * diffuse_color;
@@ -710,13 +711,18 @@ fn apply_pbr_lighting(
 #ifdef IRRADIANCE_VOLUME
     // Irradiance volume light (indirect)
     if (!found_diffuse_indirect) {
-        let irradiance_volume_light = irradiance_volume::irradiance_volume_light(
+        let iv_query = irradiance_volume::irradiance_volume_eval(
             in.world_position.xyz,
             in.N,
             &clusterable_object_index_ranges,
         );
-        indirect_light += irradiance_volume_light * diffuse_color * diffuse_occlusion;
-        found_diffuse_indirect = true;
+        if (iv_query.found_baked_diffuse) {
+            indirect_light += iv_query.baked_irradiance * diffuse_color * diffuse_occlusion;
+            found_diffuse_indirect = true;
+        } else {
+            indirect_light += iv_query.live_bounce * diffuse_color * diffuse_occlusion;
+            live_clipmap_sky_vis_scale = iv_query.sky_vis_scale;
+        }
     }
 #endif
 
@@ -747,7 +753,7 @@ fn apply_pbr_lighting(
         found_diffuse_indirect,
     );
 
-    indirect_light += environment_light.diffuse * diffuse_occlusion;
+    indirect_light += environment_light.diffuse * live_clipmap_sky_vis_scale * diffuse_occlusion;
     if (!use_ssr) {
         indirect_light += environment_light.specular * specular_occlusion;
     }

@@ -371,6 +371,14 @@ pub trait LightProbeComponent: Send + Sync + Component + Sized {
     ) -> Vec3 {
         Vec3::ZERO
     }
+
+    /// Whether `view_light_probe_info` is managed externally in the render world
+    /// (for example a live GPU toroidal clipmap attached by a render-world system)
+    /// and should be preserved in place across [`gather_light_probes`] instead of
+    /// removing and re-inserting [`RenderViewLightProbes`] every frame.
+    fn preserve_render_world_view_probe() -> bool {
+        false
+    }
 }
 
 impl Plugin for LightProbePlugin {
@@ -417,6 +425,7 @@ fn gather_light_probes<C>(
     view_query: Extract<
         Query<(RenderEntity, &GlobalTransform, &VisibleEntities, Option<&C>), With<Camera3d>>,
     >,
+    mut existing_render_probes: Query<&mut RenderViewLightProbes<C>>,
     mut view_light_probe_info: Local<Vec<LightProbeInfo<C>>>,
     mut commands: Commands,
 ) where
@@ -453,13 +462,22 @@ fn gather_light_probes<C>(
         // Gather up the light probes in the list.
         render_view_light_probes.maybe_gather_light_probes(&view_light_probe_info);
 
-        // Record the per-view light probes.
-        if render_view_light_probes.is_empty() {
-            commands
-                .get_entity(view_entity)
-                .expect("View entity wasn't synced.")
-                .remove::<RenderViewLightProbes<C>>();
-        } else {
+        // Record the per-view light probes in place when possible to avoid
+        // per-frame ECS archetype moves on views carrying a live render-world clipmap.
+        if let Ok(mut existing) = existing_render_probes.get_mut(view_entity) {
+            if C::preserve_render_world_view_probe() && existing.view_light_probe_info.is_some() {
+                render_view_light_probes.view_light_probe_info =
+                    existing.view_light_probe_info.take();
+            }
+            if render_view_light_probes.is_empty() {
+                commands
+                    .get_entity(view_entity)
+                    .expect("View entity wasn't synced.")
+                    .remove::<RenderViewLightProbes<C>>();
+            } else {
+                *existing = render_view_light_probes;
+            }
+        } else if !render_view_light_probes.is_empty() {
             commands
                 .get_entity(view_entity)
                 .expect("View entity wasn't synced.")
@@ -483,6 +501,7 @@ pub fn upload_light_probes(
         Option<&RenderViewLightProbes<IrradianceVolume>>,
     )>,
     render_device: Res<RenderDevice>,
+    render_adapter: Res<RenderAdapter>,
     render_queue: Res<RenderQueue>,
 ) {
     // If there are no views, bail.
@@ -496,6 +515,8 @@ pub fn upload_light_probes(
     else {
         return;
     };
+
+    let arrays_usable = binding_arrays_are_usable(&render_device, &render_adapter);
 
     // Process each view.
     for view_entity in views.iter() {
@@ -565,7 +586,14 @@ pub fn upload_light_probes(
             if let Some(live) = render_view_irradiance_volumes.view_light_probe_info.as_ref() {
                 let slot = light_probes_uniform.irradiance_volume_count.max(0) as usize;
                 let tex_idx = render_view_irradiance_volumes.binding_index_to_textures.len();
-                if slot < MAX_VIEW_LIGHT_PROBES && tex_idx < MAX_VIEW_LIGHT_PROBES {
+                let can_emit = if arrays_usable {
+                    slot < MAX_VIEW_LIGHT_PROBES && tex_idx < MAX_VIEW_LIGHT_PROBES
+                } else {
+                    // In single-texture mode only slot 0 exists; suppress the toroidal
+                    // clipmap uniform whenever a baked irradiance volume occupies slot 0.
+                    slot == 0 && tex_idx == 0
+                };
+                if can_emit {
                     let safe_extent = live.extent.max(Vec3::splat(1.0));
                     let center = live.origin + safe_extent * 0.5;
                     let world_from_light =
@@ -573,7 +601,8 @@ pub fn upload_light_probes(
                     let lfw_t = Mat4::from(world_from_light.inverse()).transpose();
                     light_probes_uniform.irradiance_volumes[slot] = RenderLightProbe {
                         light_from_world_transposed: [lfw_t.x_axis, lfw_t.y_axis, lfw_t.z_axis],
-                        falloff: Vec3::splat(0.10),
+                        // Match `voxel_gi_common.wgsl` border fade (`2.75 / 64` XZ = 17.6 m, `2.0 / 20` Y = 12.8 m).
+                        falloff: Vec3::new(2.75 / 64.0, 2.0 / 20.0, 2.75 / 64.0),
                         bounding_sphere_radius: (safe_extent * 0.5).length(),
                         parallax_correction_bounds: Vec3::ONE / safe_extent,
                         intensity: live.intensity,
@@ -676,7 +705,7 @@ where
     }
 
     /// Returns true if there are no light probes in the list.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.render_light_probes.is_empty() && self.view_light_probe_info.is_none()
     }
 
