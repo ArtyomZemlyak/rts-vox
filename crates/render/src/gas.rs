@@ -23,15 +23,16 @@ pub mod world_vfx;
 pub use regions::{Atmosphere, SuspendedAtmosphere};
 use regions::REGIONS;
 
-use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
+use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::deferred::node::late_deferred_prepass;
 use bevy::core_pipeline::prepass::{
     DepthPrepass, NormalPrepass, ViewPrepassTextures, NORMAL_PREPASS_FORMAT,
 };
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::pbr::{
-    generate::RenderEnvironmentMap, resources::AtmosphereTextures, ExtractedAtmosphere,
-    GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset, ViewShadowBindings,
+    generate::RenderEnvironmentMap, main_transmissive_pass_3d, resources::AtmosphereTextures,
+    ExtractedAtmosphere, GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset,
+    ViewShadowBindings,
 };
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::texture::FallbackImage;
@@ -60,6 +61,7 @@ pub enum GasSystems {
     TerrainPrepass,
     ShadeTerrain,
     CastTerrain,
+    Water,
     Composite,
 }
 const GAS_SLICE_BYTES: u64 = (GAS_CELLS * 32) as u64;
@@ -1574,6 +1576,7 @@ struct Shaders {
     upload: Handle<Shader>,
     compute: Handle<Shader>,
     draw: Handle<Shader>,
+    water: Handle<Shader>,
     terrain_cast: Handle<Shader>,
     terrain: Handle<Shader>,
     tile_lights: Handle<Shader>,
@@ -1631,21 +1634,27 @@ impl Plugin for GasPlugin {
             "render/src/gas_display.wgsl",
         ));
         let gi_common = source("voxel_gi_common.wgsl", include_str!("voxel_gi_common.wgsl"));
+        let shadow_src = shadows::source(&source(
+            "mesh_shadows.wgsl",
+            include_str!("mesh_shadows.wgsl"),
+        ));
+        let world_irradiance =
+            source("world_irradiance.wgsl", include_str!("world_irradiance.wgsl"));
         let draw = assets.add(Shader::from_wgsl(
             format!(
-                "{}\n{}\n{}\n{}\n{gi_common}\n{plume_sampling}\n{}",
-                common,
-                sampling,
+                "{common}\n{sampling}\n{}\n{shadow_src}\n{gi_common}\n{plume_sampling}\n{world_irradiance}\n{}",
                 source("energy.wgsl", include_str!("energy.wgsl")),
-                shadows::source(&source(
-                    "mesh_shadows.wgsl",
-                    include_str!("mesh_shadows.wgsl")
-                )),
-                format!("{}\n{}\n{}", include_str!("world_irradiance.wgsl"),
-                    source("gas_draw.wgsl", include_str!("gas_draw.wgsl")),
-                    source("water_optics.wgsl",include_str!("water_optics.wgsl")))
+                source("gas_draw.wgsl", include_str!("gas_draw.wgsl")),
             ),
             "render/src/gas_draw.wgsl",
+        ));
+        let water = assets.add(Shader::from_wgsl(
+            format!(
+                "{common}\n{shadow_src}\n{gi_common}\n{world_irradiance}\n{}\n{}",
+                source("water_pass.wgsl", include_str!("water_pass.wgsl")),
+                source("water_optics.wgsl", include_str!("water_optics.wgsl")),
+            ),
+            "render/src/water_pass.wgsl",
         ));
         let terrain_cast = assets.add(Shader::from_wgsl(
             format!("{common}\n{}\n{}",
@@ -1714,6 +1723,7 @@ impl Plugin for GasPlugin {
             upload,
             compute,
             draw,
+            water,
             terrain_cast,
             terrain,
             tile_lights,
@@ -1750,6 +1760,15 @@ impl Plugin for GasPlugin {
         )
         .add_systems(
             Core3d,
+            draw_water
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::Water)
+                .after(main_opaque_pass_3d)
+                .before(main_transmissive_pass_3d)
+                .before(main_transparent_pass_3d),
+        )
+        .add_systems(
+            Core3d,
             draw_gas
                 .in_set(GasSystems::Composite)
                 .after(Core3dSystems::MainPass)
@@ -1757,6 +1776,55 @@ impl Plugin for GasPlugin {
                 .before(bloom)
                 .before(bevy::core_pipeline::tonemapping::tonemapping),
         );
+    }
+
+    fn cleanup(&self, app: &mut App) {
+        let Some(r) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        r.edit_schedule(Core3d, order_water_after_sky_passes);
+    }
+}
+
+/// Bevy's `AtmospherePlugin::finish` schedules private `render_sky` with
+/// `.after(main_opaque_pass_3d).before(main_transparent_pass_3d)`. Order
+/// `GasSystems::Water` strictly after any such sky pass once all plugins have
+/// finished so `WaterOpticalPass` never races `render_sky` on `ViewTarget` and
+/// always reflects/refracts the completed sky + aerial view LUT.
+fn order_water_after_sky_passes(schedule: &mut Schedule) {
+    use bevy::ecs::schedule::{IntoSystemSet, NodeId};
+    let sets = &schedule.graph().system_sets;
+    let (Some(opaque_key), Some(transparent_key), Some(water_key)) = (
+        sets.get_key(main_opaque_pass_3d.into_system_set().intern()),
+        sets.get_key(main_transparent_pass_3d.into_system_set().intern()),
+        sets.get_key(GasSystems::Water.intern()),
+    ) else {
+        return;
+    };
+    let transmissive_set = main_transmissive_pass_3d.into_system_set().intern();
+    let transmissive_key = sets.get_key(transmissive_set);
+    let hier = schedule.graph().hierarchy().graph();
+    let dep = schedule.graph().dependency().graph();
+    let sky_sets: Vec<_> = schedule
+        .graph()
+        .systems
+        .iter()
+        .filter_map(|(key, sys, _)| {
+            let node = NodeId::System(key);
+            if hier.contains_edge(NodeId::Set(water_key), node)
+                || transmissive_key.is_some_and(|tk| hier.contains_edge(NodeId::Set(tk), node))
+                || !dep.contains_edge(NodeId::Set(opaque_key), node)
+                || !dep.contains_edge(node, NodeId::Set(transparent_key))
+            {
+                return None;
+            }
+            sys.default_system_sets()
+                .into_iter()
+                .find(|set| set.system_type().is_some() && *set != transmissive_set)
+        })
+        .collect();
+    for sky_set in sky_sets {
+        schedule.configure_sets(GasSystems::Water.after(sky_set));
     }
 }
 
@@ -1948,6 +2016,13 @@ impl WorldSky {
     }
 }
 
+struct WaterSceneCopy {
+    size: Extent3d,
+    format: TextureFormat,
+    texture: Texture,
+    view: TextureView,
+}
+
 #[derive(Resource)]
 struct Pipeline {
     terrain_cast: terrain_cast::TerrainCast,
@@ -1965,10 +2040,12 @@ struct Pipeline {
     surf_half_layout: BindGroupLayoutDescriptor,
     surf_half_build: CachedComputePipelineId,
     draw_layout: BindGroupLayoutDescriptor,
+    water_layout: BindGroupLayoutDescriptor,
     colour_layout: BindGroupLayoutDescriptor,
     init: CachedComputePipelineId,
     step: CachedComputePipelineId,
     draws: Variants<RenderPipeline, GasSpecializer>,
+    waters: Variants<RenderPipeline, GasSpecializer>,
     colours: Variants<RenderPipeline, GasSpecializer>,
     sampler: Sampler,
     uniform: UniformBuffer<GasParams>,
@@ -1981,6 +2058,7 @@ struct Pipeline {
     tile_lights_built_for: Option<Entity>,
     gas_regions_stepped: bool,
     half_targets: Option<HalfResTargets>,
+    water_scene: Option<WaterSceneCopy>,
     regions: [Option<GpuRegion>; REGIONS],
     terrain: Buffer,
     patch_spans_buf: Option<(Buffer, usize)>,
@@ -1995,9 +2073,10 @@ struct Pipeline {
         [BufferId; 7],
         BindGroup,
     )>,
+    cached_water_group: Option<([TextureViewId; 15], SamplerId, [BufferId; 7], BindGroup)>,
     cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
     cached_plume_half_group: Option<([TextureViewId; 3], [BufferId; 7], BindGroup)>,
-    cached_composite_groups: [Option<([TextureViewId; 12], SamplerId, [BufferId; 10], BindGroup)>; 2],
+    cached_composite_groups: [Option<([TextureViewId; 11], [BufferId; 10], BindGroup)>; 2],
     composite_cursor: usize,
     metric: Buffer,
     metric_bytes: usize,
@@ -2043,6 +2122,38 @@ impl Pipeline {
             self.half_targets = Some(HalfResTargets::new(device, wanted, full_size));
         }
         self.half_targets.as_ref().expect("half-res targets")
+    }
+
+    fn ensure_water_scene(
+        &mut self,
+        device: &RenderDevice,
+        size: Extent3d,
+        format: TextureFormat,
+    ) -> &WaterSceneCopy {
+        if self
+            .water_scene
+            .as_ref()
+            .is_none_or(|s| s.size != size || s.format != format)
+        {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("water optical scene snapshot"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            self.water_scene = Some(WaterSceneCopy {
+                size,
+                format,
+                texture,
+                view,
+            });
+        }
+        self.water_scene.as_ref().expect("water scene copy")
     }
 }
 struct GpuRegion {
@@ -2122,6 +2233,7 @@ impl Specializer<RenderPipeline> for GasSpecializer {
 #[derive(Component)]
 struct DrawId {
     gas: CachedRenderPipelineId,
+    water: CachedRenderPipelineId,
     terrain: CachedRenderPipelineId,
 }
 
@@ -2193,8 +2305,6 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
             frag_entry(6, texture_2d(TextureSampleType::Float { filterable: true })),
             frag_entry(7, storage_buffer_read_only::<Vec<u32>>(false)),
             frag_entry(8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
-            frag_entry(9, texture_2d_array(TextureSampleType::Depth)),
-            frag_entry(10, sampler(SamplerBindingType::Comparison)),
             frag_entry(11, uniform_buffer::<GpuLights>(true)),
             frag_entry(12, storage_buffer_read_only::<Vec<u32>>(false)),
             frag_entry(14, uniform_buffer::<GpuRegionsUniform>(false)),
@@ -2206,17 +2316,45 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
             ),
             frag_entry(18, storage_buffer_read_only::<Vec<UVec4>>(false)),
             frag_entry(19, texture_2d(TextureSampleType::Uint)),
-            frag_entry(20, storage_buffer_read_only::<Vec<u32>>(false)),
             frag_entry(21, texture_2d(TextureSampleType::Uint)),
             frag_entry(23, texture_depth_2d()),
-            // Phase 5 WFX1 world VFX textures + linear-repeat sampler.
-            frag_entry(29, texture_2d(TextureSampleType::Float { filterable: true })),
-            frag_entry(30, texture_2d(TextureSampleType::Float { filterable: true })),
+            // Phase 5 WFX1 3D curl-worley plume detail + linear-repeat sampler (14/16 textures).
             frag_entry(31, texture_3d(TextureSampleType::Float { filterable: true })),
             frag_entry(32, sampler(SamplerBindingType::Filtering)),
             frag_entry(33, texture_2d(TextureSampleType::Float { filterable: true })),
-            // Optical coefficients for simulated water + unified WorldSky
-            // solar transmittance / diffuse cubemap / uniform bindings.
+            frag_entry(35, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(36, texture_cube(TextureSampleType::Float { filterable: true })),
+            frag_entry(37, sampler(SamplerBindingType::Filtering)),
+            frag_entry(38, uniform_buffer::<WorldSky>(false)),
+            frag_entry(40, texture_2d(TextureSampleType::Float { filterable: true })),
+        ],
+    )
+}
+
+fn water_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "water optical pass",
+        &[
+            frag_entry(0, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(2, texture_depth_2d()),
+            frag_entry(3, uniform_buffer::<GasParams>(false)),
+            frag_entry(5, storage_buffer_read_only::<Vec<u32>>(false)),
+            frag_entry(6, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(7, storage_buffer_read_only::<Vec<u32>>(false)),
+            frag_entry(9, texture_2d_array(TextureSampleType::Depth)),
+            frag_entry(10, sampler(SamplerBindingType::Comparison)),
+            frag_entry(11, uniform_buffer::<GpuLights>(true)),
+            frag_entry(15, texture_2d(TextureSampleType::Float { filterable: false })),
+            frag_entry(16, texture_2d(TextureSampleType::Float { filterable: false })),
+            frag_entry(18, storage_buffer_read_only::<Vec<UVec4>>(false)),
+            frag_entry(20, storage_buffer_read_only::<Vec<u32>>(false)),
+            frag_entry(21, texture_2d(TextureSampleType::Uint)),
+            frag_entry(23, texture_depth_2d()),
+            // Dedicated optical water normal/foam/survey/sky bindings (15/16 textures).
+            frag_entry(29, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(30, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(32, sampler(SamplerBindingType::Filtering)),
+            frag_entry(33, texture_2d(TextureSampleType::Float { filterable: true })),
             frag_entry(34, texture_2d_array(TextureSampleType::Float { filterable: true })),
             frag_entry(35, texture_2d(TextureSampleType::Float { filterable: true })),
             frag_entry(36, texture_cube(TextureSampleType::Float { filterable: true })),
@@ -2508,6 +2646,12 @@ fn init(
     colour_desc.label = Some("voxel world colour".into());
     colour_desc.layout = vec![colour_layout.clone()];
     colour_desc.fragment.as_mut().unwrap().entry_point = Some("terrain_fragment".into());
+    let water_layout = water_layout();
+    let mut water_desc = desc.clone();
+    water_desc.label = Some("water optical pass".into());
+    water_desc.layout = vec![water_layout.clone()];
+    water_desc.fragment.as_mut().unwrap().shader = shaders.water.clone();
+    water_desc.fragment.as_mut().unwrap().entry_point = Some("water_fragment".into());
     // The shared shader has two fragment entry points.
     let mut desc = desc;
     desc.fragment.as_mut().unwrap().entry_point = Some("fragment".into());
@@ -2612,10 +2756,12 @@ fn init(
         surf_half_layout,
         surf_half_build,
         draw_layout,
+        water_layout,
         colour_layout,
         init,
         step,
         draws: Variants::new(GasSpecializer, desc),
+        waters: Variants::new(GasSpecializer, water_desc),
         colours: Variants::new(GasSpecializer, colour_desc),
         sampler: device.create_sampler(&SamplerDescriptor {
             label: Some("gas scene linear clamp"),
@@ -2637,6 +2783,7 @@ fn init(
         tile_lights_built_for: None,
         gas_regions_stepped: false,
         half_targets: None,
+        water_scene: None,
         regions: std::array::from_fn(|_| None),
         bricks: bricks::Bricks::new(
             &device,
@@ -2654,6 +2801,7 @@ fn init(
         cached_tile_lights_group: None,
         cached_gi_group: None,
         cached_colour_group: None,
+        cached_water_group: None,
         cached_surf_half_group: None,
         cached_plume_half_group: None,
         cached_composite_groups: [None, None],
@@ -2862,8 +3010,13 @@ fn prepare(
             format: view.target_format,
         };
         let gas = pipeline.draws.specialize(&cache, key)?;
+        let water = pipeline.waters.specialize(&cache, key)?;
         let terrain = pipeline.colours.specialize(&cache, key)?;
-        commands.entity(entity).insert(DrawId { gas, terrain });
+        commands.entity(entity).insert(DrawId {
+            gas,
+            water,
+            terrain,
+        });
     }
     pipeline.tile_lights_built_for = None;
     pipeline.gas_regions_stepped = false;
@@ -3648,7 +3801,6 @@ fn draw_gas(
             &ViewTarget,
             &ViewPrepassTextures,
             &DrawId,
-            &ViewShadowBindings,
             &ViewLightsUniformOffset,
         ),
         With<GasCamera>,
@@ -3658,10 +3810,9 @@ fn draw_gas(
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     lights: Res<LightMeta>,
-    samplers: Res<ShadowSamplers>,
     mut ctx: RenderContext,
 ) {
-    let (entity, camera, atmosphere, luts, environment, target, prepass, id, shadows, offset) =
+    let (entity, camera, atmosphere, luts, environment, target, prepass, id, offset) =
         view.into_inner();
     if !pipeline.bricks.is_ready() {
         return;
@@ -3836,7 +3987,7 @@ fn draw_gas(
     let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
     // Projectile/refraction effects and all plumes follow the completed opaque,
-    // sky and transparent passes in a single postprocess write.
+    // sky, water, and transparent passes in a single postprocess write.
     composite(
         &mut ctx,
         &mut pipeline,
@@ -3844,10 +3995,8 @@ fn draw_gas(
         target,
         prepass,
         id,
-        shadows,
         offset,
         &lights,
-        &samplers,
         transmission,
         irradiance,
     );
@@ -4058,6 +4207,184 @@ fn shade_terrain(
     drop(pass);
     span.end(ctx.command_encoder());
 }
+/// Resolve simulated optical water after `main_opaque_pass_3d` (and `render_sky`)
+/// and strictly before `main_transparent_pass_3d`. Snapshotting `main_texture`
+/// into `water_scene` and writing wet fragments in-place (`discard` on dry pixels)
+/// avoids flipping `ViewTarget::post_process_write` mid-`MainPass`, costs 0.00 ms
+/// on dry maps, and lets air-space shields/particles draw cleanly over water.
+#[allow(clippy::too_many_arguments)]
+fn draw_water(
+    fallback: Res<FallbackImage>,
+    view: ViewQuery<
+        (
+            Entity,
+            &ExtractedCamera,
+            Option<&ExtractedAtmosphere>,
+            Option<&AtmosphereTextures>,
+            Option<&RenderEnvironmentMap>,
+            &ViewTarget,
+            &ViewPrepassTextures,
+            &DrawId,
+            &ViewShadowBindings,
+            &ViewLightsUniformOffset,
+        ),
+        With<GasCamera>,
+    >,
+    mut pipeline: ResMut<Pipeline>,
+    input: Res<GasInput>,
+    queue: Res<RenderQueue>,
+    cache: Res<PipelineCache>,
+    lights: Res<LightMeta>,
+    samplers: Res<ShadowSamplers>,
+    mut ctx: RenderContext,
+) {
+    if pipeline.uniform.get().world_quality.w <= 0.5
+        || (pipeline.uniform.get().look.y as u32) != 0
+        || !input.water_regions.values().any(|v| !v.is_empty())
+    {
+        return;
+    }
+    let (entity, camera, atmosphere, luts, environment, target, prepass, id, shadows, offset) =
+        view.into_inner();
+    if !pipeline.bricks.is_ready() {
+        return;
+    }
+    let (Some(draw), Some(depth), Some(normals)) = (
+        cache.get_render_pipeline(id.water),
+        prepass.depth_view(),
+        prepass.normal_view(),
+    ) else {
+        return;
+    };
+    pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
+        return;
+    }
+    let (Some(u_buf), Some(lights_buf)) = (
+        pipeline.uniform.buffer().cloned(),
+        lights.view_gpu_lights.buffer(),
+    ) else {
+        return;
+    };
+    let sky = WorldSky::from_view(
+        camera.exposure,
+        atmosphere.filter(|_| luts.is_some()),
+        environment,
+    )
+    .with_cloud_pivot(pipeline.uniform.get());
+    if pipeline.terrain_sky.buffer().is_none() || pipeline.terrain_sky.get() != &sky {
+        pipeline.terrain_sky.set(sky);
+        pipeline.terrain_sky.write_buffer(ctx.render_device(), &queue);
+    }
+    let Some(sky_buf) = pipeline.terrain_sky.buffer().cloned() else {
+        return;
+    };
+    let copy_size = target.main_texture().size();
+    let format = target.main_texture_format();
+    pipeline.ensure_water_scene(ctx.render_device(), copy_size, format);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "water-optics");
+    {
+        let water_scene = pipeline.water_scene.as_ref().expect("water scene copy");
+        ctx.command_encoder().copy_texture_to_texture(
+            target.main_texture().as_image_copy(),
+            water_scene.texture.as_image_copy(),
+            copy_size,
+        );
+    }
+    let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
+    let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
+    {
+        let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+        let water_scene = pipeline.water_scene.as_ref().expect("water scene copy");
+        let water_tex = [
+            water_scene.view.id(),
+            depth.id(),
+            normals.id(),
+            shadows.directional_light_depth_texture_view.id(),
+            half_targets.gi_sky_view.id(),
+            half_targets.gi_bounce_view.id(),
+            half_targets.surface_id.id(),
+            pipeline.water.view.id(),
+            pipeline.world_vfx.water_normal_view.id(),
+            pipeline.world_vfx.water_foam_view.id(),
+            pipeline.range_sky.id(),
+            pipeline.range_ground.id(),
+            transmission.id(),
+            irradiance.id(),
+            pipeline.clouds.0.id(),
+        ];
+        let water_smp = samplers.directional_light_comparison_sampler.id();
+        let water_buf = [
+            sky_buf.id(),
+            u_buf.id(),
+            pipeline.terrain.id(),
+            pipeline.bricks.buffer.id(),
+            lights_buf.id(),
+            pipeline.tile_lights.id(),
+            pipeline.ground_detail_buf.id(),
+        ];
+        if pipeline
+            .cached_water_group
+            .as_ref()
+            .is_none_or(|(tk, sk, bk, _)| *tk != water_tex || *sk != water_smp || *bk != water_buf)
+        {
+            let bg = ctx.render_device().create_bind_group(
+                "water optical pass",
+                &cache.get_bind_group_layout(&pipeline.water_layout),
+                &[
+                    bg_entry(0, &water_scene.view),
+                    bg_entry(2, depth),
+                    bg_entry(3, pipeline.uniform.binding().unwrap()),
+                    bg_entry(5, pipeline.terrain.as_entire_binding()),
+                    bg_entry(6, normals),
+                    bg_entry(7, pipeline.bricks.buffer.as_entire_binding()),
+                    bg_entry(9, &shadows.directional_light_depth_texture_view),
+                    bg_entry(10, &samplers.directional_light_comparison_sampler),
+                    bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
+                    bg_entry(15, &half_targets.gi_sky_view),
+                    bg_entry(16, &half_targets.gi_bounce_view),
+                    bg_entry(18, pipeline.tile_lights.as_entire_binding()),
+                    bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
+                    bg_entry(21, &half_targets.surface_id),
+                    bg_entry(23, &pipeline.water.view),
+                    bg_entry(29, &pipeline.world_vfx.water_normal_view),
+                    bg_entry(30, &pipeline.world_vfx.water_foam_view),
+                    bg_entry(32, &pipeline.world_vfx.sampler),
+                    bg_entry(33, &pipeline.range_sky),
+                    bg_entry(34, &pipeline.range_ground),
+                    bg_entry(35, transmission),
+                    bg_entry(36, irradiance),
+                    bg_entry(37, &pipeline.sky_filter),
+                    bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
+                    bg_entry(40, &pipeline.clouds.0),
+                ],
+            );
+            pipeline.cached_water_group = Some((water_tex, water_smp, water_buf, bg));
+        }
+    }
+    let (_, _, _, group) = pipeline
+        .cached_water_group
+        .as_ref()
+        .expect("cached water group");
+    let mut pass = ctx
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("water optical pass"),
+            color_attachments: &[Some(target.get_color_attachment())],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    pass.set_pipeline(draw);
+    pass.set_bind_group(0, group, &[offset.offset]);
+    pass.draw(0..3, 0..1);
+    drop(pass);
+    span.end(ctx.command_encoder());
+}
+
 #[allow(clippy::too_many_arguments)]
 fn composite(
     ctx: &mut RenderContext,
@@ -4066,10 +4393,8 @@ fn composite(
     target: &ViewTarget,
     prepass: &ViewPrepassTextures,
     id: &DrawId,
-    shadows: &ViewShadowBindings,
     offset: &ViewLightsUniformOffset,
     lights: &LightMeta,
-    samplers: &ShadowSamplers,
     transmission: &TextureView,
     irradiance: &TextureView,
 ) {
@@ -4098,7 +4423,6 @@ fn composite(
     let slot_idx = {
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
         let comp_tex = [
-            pipeline.range_ground.id(),
             transmission.id(),
             irradiance.id(),
             pipeline.water.view.id(),
@@ -4106,12 +4430,11 @@ fn composite(
             post.source.id(),
             depth.id(),
             normals.id(),
-            shadows.directional_light_depth_texture_view.id(),
             half_targets.gi_sky_view.id(),
             half_targets.gi_bounce_view.id(),
             half_targets.plume_half_view.id(),
+            half_targets.surf_half_view.id(),
         ];
-        let comp_smp = samplers.directional_light_comparison_sampler.id();
         let comp_buf = [
             sky_buf.id(),
             u_buf.id(),
@@ -4129,7 +4452,7 @@ fn composite(
             .iter()
             .position(|s| {
                 s.as_ref()
-                    .is_some_and(|(tk, sk, bk, _)| *tk == comp_tex && *sk == comp_smp && *bk == comp_buf)
+                    .is_some_and(|(tk, bk, _)| *tk == comp_tex && *bk == comp_buf)
             })
         {
             found
@@ -4151,8 +4474,6 @@ fn composite(
                     bg_entry(6, normals),
                     bg_entry(7, pipeline.bricks.buffer.as_entire_binding()),
                     bg_entry(8, pipeline.display_pool.as_entire_binding()),
-                    bg_entry(9, &shadows.directional_light_depth_texture_view),
-                    bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(12, pipeline.bounds_pool.as_entire_binding()),
                     bg_entry(14, pipeline.regions_uniform.binding().unwrap()),
@@ -4161,13 +4482,9 @@ fn composite(
                     bg_entry(17, &half_targets.plume_half_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(19, &half_targets.surf_half_view),
-                    bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
-                    bg_entry(29, &pipeline.world_vfx.water_normal_view),
-                    bg_entry(30, &pipeline.world_vfx.water_foam_view),
                     bg_entry(31, &pipeline.world_vfx.curl_worley_3d_view),
                     bg_entry(32, &pipeline.world_vfx.sampler),
                     bg_entry(33, &pipeline.range_sky),
-                    bg_entry(34, &pipeline.range_ground),
                     bg_entry(35, transmission),
                     bg_entry(36, irradiance),
                     bg_entry(37, &pipeline.sky_filter),
@@ -4175,11 +4492,11 @@ fn composite(
                     bg_entry(40, &pipeline.clouds.0),
                 ],
             );
-            pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_smp, comp_buf, bg));
+            pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_buf, bg));
             idx
         }
     };
-    let (_, _, _, group) = pipeline.cached_composite_groups[slot_idx]
+    let (_, _, group) = pipeline.cached_composite_groups[slot_idx]
         .as_ref()
         .expect("cached composite group");
     let mut pass = ctx
@@ -4261,17 +4578,36 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 31, 32, 33, 35, 36, 37, 38, 40]);
         let stores = layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
         })).map(|e| e.binding).collect::<Vec<_>>();
-        assert_eq!(stores, [4, 5, 7, 8, 12, 18, 20], "waves share the shoreline buffer");
+        assert_eq!(stores, [4, 5, 7, 8, 12, 18]);
         let comp_textures = layout
             .entries
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(comp_textures, 18, "13 scene/VFX textures, sky, optical survey, WorldSky LUT/cubemap and solar transmission");
+        assert_eq!(comp_textures, 14, "composite_layout must stay <= 16 sampled textures after WaterOpticalPass split");
+        assert!(comp_textures <= 16);
+
+        let w_layout = water_layout();
+        assert_eq!(
+            w_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
+            [0, 2, 3, 5, 6, 7, 9, 10, 11, 15, 16, 18, 20, 21, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40]
+        );
+        let w_stores = w_layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
+            ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
+        })).map(|e| e.binding).collect::<Vec<_>>();
+        assert_eq!(w_stores, [5, 7, 18, 20], "water pass reads terrain/bricks/tile_lights/shoreline wave buffer");
+        let water_textures = w_layout
+            .entries
+            .iter()
+            .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
+            .count();
+        assert_eq!(water_textures, 15, "water_layout must stay <= 16 sampled textures");
+        assert!(water_textures <= 16);
+
         let plume_layout = plume_half_layout();
         assert_eq!(
             plume_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
@@ -4304,13 +4640,15 @@ mod lighting_tests {
             terrain_textures, 16,
             "terrain_colour_layout must stay <= 16 sampled textures"
         );
-        // Verify fragment entry point never references terrain_pbr/understory bindings 24..28/39,
-        // while unifying water/smoke/horizon lighting via WorldSky (`scene_sky`).
+        // Verify fragment entry point never references terrain_pbr/understory bindings 24..28/39
+        // or water-pass-only bindings 29/30/34, while unifying horizon lighting via WorldSky (`scene_sky`).
         let draw = include_str!("gas_draw.wgsl");
         let (terrain_part, composite) = draw.split_once("@fragment fn fragment(").unwrap();
         let (_, terrain_body) = terrain_part.split_once("@fragment fn terrain_fragment(").unwrap();
         assert!(composite.contains("surface_sun(scene_sky"));
         assert!(composite.contains("surface_irradiance(scene_sky"));
+        assert!(composite.contains("let water_d=water_front(px);"));
+        assert!(composite.contains("let d=max(water_d,bed_depth);"));
         for forbidden in [
             "terrain_albedo_h",
             "terrain_normal",
@@ -4319,6 +4657,11 @@ mod lighting_tests {
             "terrain_pbr_sampler",
             "evaluate_terrain_pbr(",
             "root_cover",
+            "water_normal_tex",
+            "water_foam_tex",
+            "range_ground_tex",
+            "liquid_light(",
+            "bed_mesh",
         ] {
             assert!(
                 !composite.contains(forbidden),
@@ -4335,6 +4678,21 @@ mod lighting_tests {
             assert!(
                 !terrain_body.contains(forbidden),
                 "terrain_fragment entry point must never reference {forbidden}"
+            );
+        }
+        let water_pass = include_str!("water_pass.wgsl");
+        assert!(water_pass.contains("@fragment fn water_fragment("));
+        assert!(water_pass.contains("if !wet_pixel {discard;}"));
+        assert!(water_pass.contains("liquid_light("));
+        for forbidden in [
+            "terrain_albedo_h",
+            "plume_half_tex",
+            "surf_half_tex",
+            "curl_worley_3d",
+        ] {
+            assert!(
+                !water_pass.contains(forbidden),
+                "water_pass.wgsl must never reference {forbidden}"
             );
         }
     }
@@ -4355,6 +4713,7 @@ mod lighting_tests {
             ("gas_plume_half.wgsl", include_str!("gas_plume_half.wgsl")),
             ("gas_draw.wgsl", draw_src),
             ("world_irradiance.wgsl", include_str!("world_irradiance.wgsl")),
+            ("water_pass.wgsl", include_str!("water_pass.wgsl")),
             ("water_optics.wgsl", include_str!("water_optics.wgsl")),
             ("fragment_shade.wgsl", include_str!("fragment_shade.wgsl")),
         ] {
@@ -4555,20 +4914,34 @@ mod lighting_tests {
         let shadow = shadows::source(include_str!("mesh_shadows.wgsl"));
         let gi = include_str!("voxel_gi_common.wgsl");
         let plume_sampling = include_str!("gas_plume_sampling.wgsl");
-        let draw = format!("{common}\n{sampling}\n{}\n{shadow}\n{gi}\n{plume_sampling}\n{}",
-            include_str!("energy.wgsl"), concat!(include_str!("world_irradiance.wgsl"),"\n",include_str!("gas_draw.wgsl"),"\n",include_str!("water_optics.wgsl")));
+        let draw = format!(
+            "{common}\n{sampling}\n{}\n{shadow}\n{gi}\n{plume_sampling}\n{}",
+            include_str!("energy.wgsl"),
+            concat!(include_str!("world_irradiance.wgsl"), "\n", include_str!("gas_draw.wgsl")),
+        );
+        let water_pass = format!(
+            "{common}\n{shadow}\n{gi}\n{}\n{}\n{}",
+            include_str!("world_irradiance.wgsl"),
+            include_str!("water_pass.wgsl"),
+            include_str!("water_optics.wgsl"),
+        );
         assert_eq!(draw.matches("fn voxel_sky_and_bounce(").count(), 1);
+        assert_eq!(water_pass.matches("fn voxel_sky_and_bounce(").count(), 1);
         assert_eq!(draw.matches("armor_flash_response(").count(), 4);
+        assert_eq!(water_pass.matches("armor_flash_response(").count(), 3);
         assert!(draw.contains("let mesh_light_mask=tile_masks.y;"));
         assert!(draw.contains("fn evaluate_terrain_pbr("));
+        assert!(draw.contains("fn evaluate_terrain_pom("));
         assert!(draw.contains("fn physical_aerial_haze("));
         assert!(draw.contains("fn sample_ground_stamps("));
         assert!(draw.contains("fn sample_water_wetness("));
         assert!(draw.contains("fn thermal_haze_bg("));
         assert!(draw.contains("if plume_hot>0.04"));
         assert!(draw.contains("smoothstep(0.04,0.45,plume_hot)"));
+        assert!(water_pass.contains("@fragment fn water_fragment("));
+        assert!(water_pass.contains("fn liquid_light("));
         let frag_shade = crate::fragment_gpu::shade_shader_source();
-        for pass in [&draw, &frag_shade] {
+        for pass in [&draw, &water_pass, &frag_shade] {
             for name in ["surface_sun", "surface_irradiance", "diffuse_scatter"] {
                 assert_eq!(pass.matches(&format!("fn {name}(")).count(), 1);
                 assert!(pass.matches(&format!("{name}(")).count() >= 2);
@@ -4598,6 +4971,7 @@ mod lighting_tests {
             ("terrain_prepass.wgsl", format!("{common}\n{}",include_str!("terrain_prepass.wgsl"))),
             ("terrain_cast.wgsl", format!("{common}\n{shadow}\n{}", shadows::source(include_str!("terrain_cast.wgsl")))),
             ("gas_draw.wgsl", draw),
+            ("water_pass.wgsl", water_pass),
             ("gas_plume_half.wgsl", format!("{common}\n{sampling}\n{plume_sampling}\n{}", include_str!("gas_plume_half.wgsl"))),
             ("gas_display.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_display.wgsl"))),
             ("fragment_shade.wgsl", frag_shade),
@@ -5415,5 +5789,307 @@ mod lighting_tests {
 
         // 5. Naga validation of every modified WGSL pass with ValidateShader::Enabled.
         naga_validates_composed_lighting_passes();
+    }
+
+    #[test]
+    fn water_optical_pass_schedules_between_opaque_sky_and_transparent_passes() {
+        use bevy::ecs::schedule::{IntoSystemSet, NodeId, Schedule};
+
+        fn mock_atmo_luts() {}
+        fn mock_atmo_env() {}
+        fn mock_render_sky() {}
+
+        let mut schedule = Schedule::new(Core3d);
+        schedule.configure_sets(
+            (
+                Core3dSystems::Prepass,
+                Core3dSystems::MainPass,
+                Core3dSystems::EarlyPostProcess,
+            )
+                .chain(),
+        );
+        // Mirror Core3dPlugin::build + GasPlugin::build + AtmospherePlugin::finish verbatim.
+        schedule.add_systems(
+            (
+                main_opaque_pass_3d,
+                main_transmissive_pass_3d,
+                main_transparent_pass_3d,
+            )
+                .chain()
+                .in_set(Core3dSystems::MainPass),
+        );
+        schedule.add_systems(
+            shade_terrain
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::ShadeTerrain)
+                .before(main_opaque_pass_3d),
+        );
+        schedule.add_systems(
+            terrain_cast::project
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::CastTerrain)
+                .after(GasSystems::ShadeTerrain)
+                .before(main_opaque_pass_3d),
+        );
+        schedule.add_systems(
+            draw_water
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::Water)
+                .after(main_opaque_pass_3d)
+                .before(main_transmissive_pass_3d)
+                .before(main_transparent_pass_3d),
+        );
+        // AtmospherePlugin::finish adds `render_sky` without `in_set(Core3dSystems::MainPass)`:
+        schedule.add_systems((
+            (mock_atmo_luts, mock_atmo_env)
+                .chain()
+                .after(Core3dSystems::Prepass)
+                .before(Core3dSystems::MainPass),
+            mock_render_sky
+                .after(main_opaque_pass_3d)
+                .before(main_transparent_pass_3d),
+        ));
+        schedule.add_systems(
+            draw_gas
+                .in_set(GasSystems::Composite)
+                .after(Core3dSystems::MainPass)
+                .before(Core3dSystems::EarlyPostProcess),
+        );
+
+        order_water_after_sky_passes(&mut schedule);
+
+        let sky_set_key = schedule
+            .graph()
+            .system_sets
+            .get_key(mock_render_sky.into_system_set().intern())
+            .expect("mock_render_sky type set");
+        let water_set_key = schedule
+            .graph()
+            .system_sets
+            .get_key(GasSystems::Water.intern())
+            .expect("GasSystems::Water set");
+        assert!(
+            schedule
+                .graph()
+                .dependency()
+                .graph()
+                .contains_edge(NodeId::Set(sky_set_key), NodeId::Set(water_set_key)),
+            "GasSystems::Water must be ordered strictly after render_sky"
+        );
+
+        let mut world = World::new();
+        schedule
+            .initialize(&mut world)
+            .expect("Core3d schedule with WaterOpticalPass must build without cycles");
+
+        // Verify the compiled SystemSchedule topological execution order of the real systems.
+        let known = [
+            (mock_atmo_luts.into_system_set().intern(), "atmo_luts"),
+            (mock_atmo_env.into_system_set().intern(), "atmo_env"),
+            (shade_terrain.into_system_set().intern(), "shade_terrain"),
+            (terrain_cast::project.into_system_set().intern(), "cast_terrain"),
+            (main_opaque_pass_3d.into_system_set().intern(), "main_opaque_pass_3d"),
+            (mock_render_sky.into_system_set().intern(), "render_sky"),
+            (draw_water.into_system_set().intern(), "water_optical_pass"),
+            (main_transmissive_pass_3d.into_system_set().intern(), "main_transmissive_pass_3d"),
+            (main_transparent_pass_3d.into_system_set().intern(), "main_transparent_pass_3d"),
+            (draw_gas.into_system_set().intern(), "gas_composite"),
+        ];
+        let compiled_order: Vec<&'static str> = schedule
+            .systems()
+            .expect("initialized schedule")
+            .filter_map(|(_, sys)| {
+                let sets = sys.default_system_sets();
+                known
+                    .iter()
+                    .find_map(|(set, label)| sets.contains(set).then_some(*label))
+            })
+            .collect();
+        assert_eq!(
+            compiled_order,
+            vec![
+                "atmo_luts",
+                "atmo_env",
+                "shade_terrain",
+                "cast_terrain",
+                "main_opaque_pass_3d",
+                "render_sky",
+                "water_optical_pass",
+                "main_transmissive_pass_3d",
+                "main_transparent_pass_3d",
+                "gas_composite",
+            ]
+        );
+    }
+
+    #[test]
+    fn terrain_closeup_pom_and_height_self_shadow_invariants() {
+        let draw = include_str!("gas_draw.wgsl");
+        let pom_section = draw
+            .split_once("struct TerrainPom")
+            .expect("TerrainPom struct")
+            .1
+            .split_once("fn evaluate_terrain_pbr(")
+            .expect("evaluate_terrain_pbr")
+            .0;
+
+        // 1. Strict gate, distance fadeout, uniform-flow gradient sampling, and loop bounds.
+        assert!(pom_section.contains("px_fp<0.25 && face_n.y>0.72 && p.world_quality.x>0.5 && p.terrain_pbr.x>0.5"));
+        assert!(pom_section.contains("1.0-smoothstep(0.10,0.25,px_fp)"));
+        assert!(pom_section.contains("for(var k=1u;k<=4u;k++)"));
+        assert!(pom_section.contains("for(var s=0u;s<3u;s++)"));
+        assert!(!pom_section.contains("textureSample("), "POM must use textureSampleGrad exclusively");
+        assert!(pom_section.contains("textureSampleGrad("));
+        assert!(draw.contains("visibility*=contact_vis*cloud_vis*pbr.micro_shadow;"));
+
+        let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+
+        // 2. Exact numerical mirror of `evaluate_terrain_pom` (decimetre world units: 1.0 = 10 cm).
+        let eval_pom = |pos_xz: [f32; 2],
+                        face_ny: f32,
+                        v: [f32; 3],
+                        sun: [f32; 3],
+                        px_fp: f32,
+                        pom_depth: f32,
+                        h_fn: &dyn Fn([f32; 2]) -> f32|
+         -> ([f32; 2], f32, f32) {
+            if !(px_fp < 0.25 && face_ny > 0.72) {
+                return (pos_xz, 1.0, 1.0);
+            }
+            let dist_fade = 1.0 - smoothstep(0.10, 0.25, px_fp);
+            let slope_fade = smoothstep(0.72, 0.86, face_ny);
+            let pom_w = dist_fade * slope_fade;
+            if pom_w <= 0.001 {
+                return (pos_xz, 1.0, 1.0);
+            }
+            let face_n = [0.0_f32, face_ny, (1.0 - face_ny * face_ny).max(0.0).sqrt()];
+            let nv_raw = face_n[0] * v[0] + face_n[1] * v[1] + face_n[2] * v[2];
+            let nv = nv_raw.max(0.30);
+            let mut disp_3d = [
+                -(v[0] - face_n[0] * nv_raw) * (pom_depth / nv),
+                -(v[1] - face_n[1] * nv_raw) * (pom_depth / nv),
+                -(v[2] - face_n[2] * nv_raw) * (pom_depth / nv),
+            ];
+            let max_reach = pom_depth * 2.2;
+            let disp_len = (disp_3d[0] * disp_3d[0] + disp_3d[1] * disp_3d[1] + disp_3d[2] * disp_3d[2]).sqrt();
+            if disp_len > max_reach {
+                let s = max_reach / disp_len;
+                disp_3d = [disp_3d[0] * s, disp_3d[1] * s, disp_3d[2] * s];
+            }
+
+            let mut prev_u = 0.0_f32;
+            let mut prev_d = 1.0 - h_fn(pos_xz).clamp(0.0, 1.0);
+            let mut hit_u = 0.0_f32;
+            if prev_d > 0.001 {
+                let mut cur_u = 0.0_f32;
+                let mut cur_d = prev_d;
+                for k in 1..=4u32 {
+                    cur_u = k as f32 * 0.25;
+                    cur_d = 1.0 - h_fn([
+                        pos_xz[0] + disp_3d[0] * cur_u,
+                        pos_xz[1] + disp_3d[2] * cur_u,
+                    ])
+                    .clamp(0.0, 1.0);
+                    if cur_u >= cur_d {
+                        break;
+                    }
+                    prev_u = cur_u;
+                    prev_d = cur_d;
+                }
+                let before = (prev_d - prev_u).max(0.0);
+                let after = (cur_u - cur_d).max(0.0);
+                let sec_w = before / (before + after).max(1e-5);
+                hit_u = (prev_u + (cur_u - prev_u) * sec_w).clamp(0.0, 1.0);
+            }
+            let pom_xz = [
+                pos_xz[0] + disp_3d[0] * (hit_u * pom_w),
+                pos_xz[1] + disp_3d[2] * (hit_u * pom_w),
+            ];
+            let h_hit = (1.0 - hit_u).clamp(0.0, 1.0);
+            let cavity_ao = 1.0 - 0.14 * hit_u * pom_w;
+
+            let mut self_shadow = 1.0_f32;
+            let sun_nl = face_n[0] * sun[0] + face_n[1] * sun[1] + face_n[2] * sun[2];
+            let sun_tangent = [sun[0] - face_n[0] * sun_nl, sun[2] - face_n[2] * sun_nl];
+            let sun_horiz = (sun_tangent[0] * sun_tangent[0] + sun_tangent[1] * sun_tangent[1]).sqrt();
+            let rem_h = 1.0 - h_hit;
+            if sun_nl > 0.04 && sun_horiz > 1e-4 && rem_h > 0.025 {
+                let sun_dir_xz = [sun_tangent[0] / sun_horiz, sun_tangent[1] / sun_horiz];
+                let tan_sun = sun_nl / sun_horiz;
+                let exit_len = ((rem_h * pom_depth) / tan_sun.max(0.14)).min(pom_depth * 3.2);
+                let fracs = [0.18_f32, 0.42, 0.74];
+                let mut occ = 0.0_f32;
+                for &fk in &fracs {
+                    let step_len = exit_len * fk;
+                    let ray_h = h_hit + (step_len * tan_sun) / pom_depth;
+                    let sample_h = h_fn([
+                        pom_xz[0] + sun_dir_xz[0] * step_len,
+                        pom_xz[1] + sun_dir_xz[1] * step_len,
+                    ])
+                    .clamp(0.0, 1.0);
+                    occ = occ.max((sample_h - ray_h) * (1.15 - 0.40 * fk));
+                }
+                let raw_sh = 1.0 - (occ * 4.6).clamp(0.0, 0.78);
+                self_shadow = 1.0 + (raw_sh - 1.0) * (pom_w * smoothstep(0.04, 0.16, sun_nl));
+            }
+            assert!(pom_xz[0].is_finite() && pom_xz[1].is_finite());
+            assert!(self_shadow.is_finite() && (0.22..=1.0).contains(&self_shadow));
+            assert!(cavity_ao.is_finite() && (0.85..=1.0).contains(&cavity_ao));
+            (pom_xz, self_shadow, cavity_ao)
+        };
+
+        // 7 cm cobble profile in decimetres (period = 2*pi / 9.0 = 0.70 dm = 7.0 cm).
+        let cobbles = |xz: [f32; 2]| -> f32 {
+            0.5 + 0.45 * (xz[0] * 9.0).cos() * (xz[1] * 9.0).cos()
+        };
+        let v_oblique = {
+            let l = (0.72_f32 * 0.72 + 0.69 * 0.69).sqrt();
+            [0.72 / l, 0.69 / l, 0.0]
+        };
+        let sun_low = {
+            let l = (0.90_f32 * 0.90 + 0.32 * 0.32).sqrt();
+            [0.90 / l, 0.32 / l, 0.0]
+        };
+
+        // RTS altitude (px_fp >= 0.25) and steep faces (face_n.y <= 0.72) must be 100% gated off.
+        for &(fp, ny) in &[(0.25, 1.0), (0.80, 1.0), (0.04, 0.72), (0.04, 0.35)] {
+            let (xz, sh, ao) = eval_pom([1.2, 0.4], ny, v_oblique, sun_low, fp, 0.24, &cobbles);
+            assert_eq!(xz, [1.2, 0.4]);
+            assert_eq!(sh, 1.0);
+            assert_eq!(ao, 1.0);
+        }
+
+        // Flat surface must produce zero self-shadow across all sun angles.
+        let (_, flat_sh, _) = eval_pom([2.0, 3.0], 1.0, v_oblique, sun_low, 0.04, 0.24, &|_| 0.75);
+        assert_eq!(flat_sh, 1.0);
+
+        // Close-up cobble trough (pom_xz lands near the trough bottom x ~ -0.34, sun points +X
+        // toward the crest at x = 0.0) must parallax-shift toward -X and cast crisp micro-shadow,
+        // while the sunward crest shoulder stays completely unshadowed (1.0).
+        let sunward_crest_x = 0.04_f32;
+        let trough_x = -0.14_f32;
+        let (pom_trough, trough_sh, trough_ao) =
+            eval_pom([trough_x, 0.0], 1.0, v_oblique, sun_low, 0.04, 0.24, &cobbles);
+        let (_, crest_sh, _) =
+            eval_pom([sunward_crest_x, 0.0], 1.0, v_oblique, sun_low, 0.04, 0.24, &cobbles);
+        assert!(pom_trough[0] < trough_x, "oblique +X camera must parallax-shift recessed trough toward -X");
+        assert!(trough_sh < 0.70 && trough_sh >= 0.22, "leeward cobble trough must cast micro-shadow: {trough_sh}");
+        assert!(trough_ao < 0.96 && trough_ao >= 0.86);
+        assert_eq!(crest_sh, 1.0, "sunward cobble crest must not self-shadow");
+
+        // Recessed 28 mm architectural concrete joint (just inside the leeward groove floor at x = 60.06 dm)
+        // self-shadows against the +X concrete slab lip under oblique sun.
+        let concrete_joint = |xz: [f32; 2]| -> f32 {
+            let local_x = ((xz[0] / 60.0).rem_euclid(1.0) - 0.5) * 60.0;
+            let border = 30.0 - local_x.abs();
+            let groove = 1.0 - smoothstep(0.08, 0.24, border);
+            (0.72 - 0.55 * groove).max(0.0)
+        };
+        let (_, joint_sh, _) =
+            eval_pom([60.06, 15.0], 1.0, [0.0, 1.0, 0.0], sun_low, 0.03, 0.16, &concrete_joint);
+        assert!(joint_sh < 0.70 && joint_sh >= 0.22, "recessed 28 mm concrete joint must self-shadow: {joint_sh}");
     }
 }
