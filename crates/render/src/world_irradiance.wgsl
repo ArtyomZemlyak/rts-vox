@@ -4,6 +4,7 @@ struct WorldSky {
     world_to_atmosphere:mat4x4<f32>,
     probe_from_world:mat4x4<f32>,
     info:vec4<f32>,
+    cloud_pivot:vec4<f32>,
 }
 @group(0) @binding(35) var solar_lut:texture_2d<f32>;
 @group(0) @binding(36) var sky_diffuse:texture_cube<f32>;
@@ -14,7 +15,7 @@ struct WorldSky {
 // projector to the same sun. Other sites and unsupported adapters keep
 // the earlier path.
 fn projected_light()->bool {
-    return p.world_quality.z>1.5 && mesh_lights.n_directional_lights>0u &&
+    return p.world_quality.x>0.5 && mesh_lights.n_directional_lights>0u &&
         mesh_lights.directional_lights[0].decal_index!=0xffffffffu;
 }
 
@@ -22,11 +23,11 @@ fn projected_light()->bool {
 // sunlight ray to the horizontal reference plane, then rotate into the
 // Bevy light's right and projected up axes. Moving up the ray must never
 // move a shadow on the ground. Clamp the sampler after periodic wrapping.
-fn projected_sun(pos:vec3<f32>)->f32 {
+fn projected_sun(scene_sky:WorldSky,pos:vec3<f32>)->f32 {
     let sun=p.sun.xyz;
     let az=normalize(sun.xz);
-    let pivot=vec2(6900.,1750.)+vec2(21.,12.)*p.world_quality.y;
-    let q=pos.xz-pivot-sun.xz*((pos.y-272.)/sun.y);
+    let pivot=scene_sky.cloud_pivot.xz+vec2(21.,12.)*p.world_quality.y;
+    let q=pos.xz-pivot-sun.xz*((pos.y-scene_sky.cloud_pivot.y)/sun.y);
     let uv=0.5-vec2(dot(q,vec2(az.y,-az.x)),dot(q,az))/13600.;
     return textureSampleLevel(solar_transmission,sky_filter,fract(uv),0.).r;
 }

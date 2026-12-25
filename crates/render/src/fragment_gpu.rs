@@ -2137,7 +2137,14 @@ fn prepare_fragments(
             section: section_vec,
             world_quality: gas_params.map_or(Vec4::ZERO, |p| p.world_quality),
             sky_sh: gas_params.map_or([Vec4::ZERO; 7], |p| p.sky_sh),
-            scene_sky: WorldSky::from_view(camera.exposure, atmosphere.filter(|_| luts.is_some()), environment),
+            scene_sky: {
+                let sky = WorldSky::from_view(
+                    camera.exposure,
+                    atmosphere.filter(|_| luts.is_some()),
+                    environment,
+                );
+                gas_params.map_or(sky, |p| sky.with_cloud_pivot(p))
+            },
         };
         let shade_offset = pipeline.shade_uniforms.push(&shade_params);
 

@@ -1885,6 +1885,8 @@ pub(crate) struct WorldSky {
     // Atmosphere radii (zero = no transmittance LUT), exposure,
     // diffuse cubemap intensity multiplied by exposure.
     info: Vec4,
+    // Cloud shadow projection pivot (x, ground_y, z, 0) matching `range_clouds::active_pivot`.
+    cloud_pivot: Vec4,
 }
 
 impl WorldSky {
@@ -1906,6 +1908,7 @@ impl WorldSky {
             world_to_atmosphere: Mat4::IDENTITY,
             probe_from_world: Mat4::IDENTITY,
             info: Vec4::Z * exposure,
+            cloud_pivot: clouds::PIVOT.extend(0.0),
         };
         if let Some(atmosphere) = atmosphere {
             sky.world_to_atmosphere = atmosphere.world_to_atmosphere;
@@ -1917,6 +1920,31 @@ impl WorldSky {
             sky.info.w = exposure * environment.intensity;
         }
         sky
+    }
+
+    pub(crate) fn with_cloud_pivot(mut self, p: &GasParams) -> Self {
+        let pivot = if p.world_quality.z > 1.5 {
+            clouds::PIVOT
+        } else {
+            let ground_y = if p.terrain_wrap.w > 0.0 {
+                p.terrain_wrap.w - 1.0
+            } else {
+                clouds::PIVOT.y
+            };
+            if p.distant_bounds.x > 0.0 && p.distant_bounds.z > 0.0 {
+                Vec3::new(p.distant_bounds.x * 0.5, ground_y, p.distant_bounds.z * 0.5)
+            } else if p.terrain.x > 0.0 && p.terrain.z > 0.0 {
+                Vec3::new(
+                    p.terrain_origin.x + p.terrain.x * 0.5,
+                    ground_y,
+                    p.terrain_origin.z + p.terrain.z * 0.5,
+                )
+            } else {
+                clouds::PIVOT
+            }
+        };
+        self.cloud_pivot = pivot.extend(0.0);
+        self
     }
 }
 
@@ -3799,7 +3827,8 @@ fn draw_gas(
         }
         plume_span.end(ctx.command_encoder());
     }
-    let sky = WorldSky::from_view(camera.exposure, atmosphere.filter(|_| luts.is_some()), environment);
+    let sky = WorldSky::from_view(camera.exposure, atmosphere.filter(|_| luts.is_some()), environment)
+        .with_cloud_pivot(pipeline.uniform.get());
     if pipeline.terrain_sky.buffer().is_none() || pipeline.terrain_sky.get() != &sky {
         pipeline.terrain_sky.set(sky);
         pipeline.terrain_sky.write_buffer(ctx.render_device(), &queue);
@@ -3931,7 +3960,8 @@ fn shade_terrain(
         return;
     };
     {
-        let sky = WorldSky::from_view(camera.exposure, atmosphere.filter(|_| luts.is_some()), environment);
+        let sky = WorldSky::from_view(camera.exposure, atmosphere.filter(|_| luts.is_some()), environment)
+        .with_cloud_pivot(pipeline.uniform.get());
         if pipeline.terrain_sky.buffer().is_none() || pipeline.terrain_sky.get() != &sky {
             pipeline.terrain_sky.set(sky);
             pipeline.terrain_sky.write_buffer(ctx.render_device(), &queue);

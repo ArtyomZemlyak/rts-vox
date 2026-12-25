@@ -2539,7 +2539,7 @@ fn terrain_pbr_specular(
 
 fn cloud_light(pos:vec3<f32>)->f32 {
     if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
-    if projected_light() {return projected_sun(pos);}
+    if projected_light() {return projected_sun(scene_sky,pos);}
     if p.world_quality.z>1.5 {
         // Two moving cloud scales cast common pools of shade across both
         // voxel surfaces and forward-lit meshes. Units are decimetres.
