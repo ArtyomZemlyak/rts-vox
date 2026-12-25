@@ -25,7 +25,7 @@ fn projected_light()->bool {
 // move a shadow on the ground. Clamp the sampler after periodic wrapping.
 fn projected_sun(scene_sky:WorldSky,pos:vec3<f32>)->f32 {
     let sun=p.sun.xyz;
-    let az=normalize(sun.xz);
+    let az=sun.xz*inverseSqrt(max(dot(sun.xz,sun.xz),1e-10));
     let pivot=scene_sky.cloud_pivot.xz+vec2(21.,12.)*p.world_quality.y;
     let q=pos.xz-pivot-sun.xz*((pos.y-scene_sky.cloud_pivot.y)/sun.y);
     let uv=0.5-vec2(dot(q,vec2(az.y,-az.x)),dot(q,az))/13600.;
@@ -75,4 +75,51 @@ fn diffuse_scatter(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,roughness:f32)->f32 {
     let aa=a*a;
     let f=vec2(1.)+edge*aa*aa*a;
     return f.x*f.y;
+}
+
+// Bounded toroidal L1 radiance clipmap helper (`(Rx, 6*Ry, Rz)` Ambient Cube).
+// Pure function taking texture & sampler explicitly so all consumers
+// (terrain, water, plumes, debris, radiance cache) keep their exact slot budgets.
+fn eval_l1_radiance_volume(
+    l1_tex:texture_3d<f32>,
+    l1_smp:sampler,
+    world_pos:vec3<f32>,
+    normal:vec3<f32>,
+    origin_spacing:vec4<f32>,
+    dims_inv:vec4<f32>,
+)->vec4<f32> {
+    let spacing=max(origin_spacing.w,1.0);
+    let ry=max(dims_inv.y,1.0);
+    let inv_h=1.0/(6.0*ry);
+    let y_local=clamp((world_pos.y-origin_spacing.y)/spacing,0.5,ry-0.5);
+    let u=world_pos.x*dims_inv.w;
+    let w=world_pos.z*dims_inv.w;
+    let fx=select(1.0,0.0,normal.x>=0.0);
+    let fy=select(3.0,2.0,normal.y>=0.0);
+    let fz=select(5.0,4.0,normal.z>=0.0);
+    let sx=textureSampleLevel(l1_tex,l1_smp,vec3(u,(fx*ry+y_local)*inv_h,w),0.0);
+    let sy=textureSampleLevel(l1_tex,l1_smp,vec3(u,(fy*ry+y_local)*inv_h,w),0.0);
+    let sz=textureSampleLevel(l1_tex,l1_smp,vec3(u,(fz*ry+y_local)*inv_h,w),0.0);
+    let nn=normal*normal;
+    let bounce=max(sx.rgb*nn.x+sy.rgb*nn.y+sz.rgb*nn.z,vec3(0.0));
+    let sky_vis=clamp(sx.a*nn.x+sy.a*nn.y+sz.a*nn.z,0.0,1.0);
+    return vec4(bounce,sky_vis);
+}
+
+fn surface_irradiance_with_l1(
+    scene_sky:WorldSky,
+    l1_tex:texture_3d<f32>,
+    l1_smp:sampler,
+    world_pos:vec3<f32>,
+    normal:vec3<f32>,
+    fallback:vec3<f32>,
+    origin_spacing:vec4<f32>,
+    dims_inv:vec4<f32>,
+    blend:f32,
+)->vec3<f32> {
+    let sky=surface_irradiance(scene_sky,normal,fallback);
+    let w=clamp(blend,0.0,1.0);
+    if w<=0.001 {return sky;}
+    let l1=eval_l1_radiance_volume(l1_tex,l1_smp,world_pos,normal,origin_spacing,dims_inv);
+    return sky*mix(1.0,mix(0.28,1.0,l1.a),w)+l1.rgb*w;
 }

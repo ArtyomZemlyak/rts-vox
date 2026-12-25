@@ -135,6 +135,7 @@
 
 use bevy_image::Image;
 use bevy_light::IrradianceVolume;
+use bevy_math::Vec3;
 use bevy_render::{
     render_asset::RenderAssets,
     render_resource::{
@@ -154,6 +155,17 @@ use crate::{
 };
 
 use super::LightProbeComponent;
+
+/// Live GPU-rendered 3D toroidal L1 radiance clipmap bound through Bevy PBR's
+/// existing `@group(1) @binding(3..4)` irradiance volume slot (zero extra SSBOs).
+#[derive(Clone)]
+pub struct LiveClipmapIrradianceVolume {
+    pub texture_view: TextureView,
+    pub sampler: Sampler,
+    pub origin: Vec3,
+    pub extent: Vec3,
+    pub intensity: f32,
+}
 
 /// On WebGL and WebGPU, we must disable irradiance volumes, as otherwise we can
 /// overflow the number of texture bindings when deferred rendering is in use
@@ -191,7 +203,7 @@ impl<'a> RenderViewIrradianceVolumeBindGroupEntries<'a> {
     /// Looks up and returns the bindings for any irradiance volumes visible in
     /// the view, as well as the sampler.
     pub(crate) fn get(
-        render_view_irradiance_volumes: Option<&RenderViewLightProbes<IrradianceVolume>>,
+        render_view_irradiance_volumes: Option<&'a RenderViewLightProbes<IrradianceVolume>>,
         images: &'a RenderAssets<GpuImage>,
         fallback_image: &'a FallbackImage,
         render_device: &RenderDevice,
@@ -216,7 +228,7 @@ impl<'a> RenderViewIrradianceVolumeBindGroupEntries<'a> {
     /// the view, as well as the sampler. This is the version used when binding
     /// arrays are available on the current platform.
     fn get_multiple(
-        render_view_irradiance_volumes: Option<&RenderViewLightProbes<IrradianceVolume>>,
+        render_view_irradiance_volumes: Option<&'a RenderViewLightProbes<IrradianceVolume>>,
         images: &'a RenderAssets<GpuImage>,
         fallback_image: &'a FallbackImage,
     ) -> RenderViewIrradianceVolumeBindGroupEntries<'a> {
@@ -232,6 +244,14 @@ impl<'a> RenderViewIrradianceVolumeBindGroupEntries<'a> {
                     images,
                     fallback_image,
                 );
+            }
+            if let Some(live) = irradiance_volumes.view_light_probe_info.as_ref()
+                && texture_views.len() < MAX_VIEW_LIGHT_PROBES
+            {
+                if sampler.is_none() {
+                    sampler = Some(&live.sampler);
+                }
+                texture_views.push(&*live.texture_view);
             }
         }
 
@@ -249,22 +269,29 @@ impl<'a> RenderViewIrradianceVolumeBindGroupEntries<'a> {
     /// the view, as well as the sampler. This is the version used when binding
     /// arrays aren't available on the current platform.
     fn single(
-        render_view_irradiance_volumes: Option<&RenderViewLightProbes<IrradianceVolume>>,
+        render_view_irradiance_volumes: Option<&'a RenderViewLightProbes<IrradianceVolume>>,
         images: &'a RenderAssets<GpuImage>,
         fallback_image: &'a FallbackImage,
     ) -> RenderViewIrradianceVolumeBindGroupEntries<'a> {
-        if let Some(irradiance_volumes) = render_view_irradiance_volumes
-            && let Some(irradiance_volume) = irradiance_volumes.render_light_probes.first()
-            && irradiance_volume.texture_index >= 0
-            && let Some(image_id) = irradiance_volumes
-                .binding_index_to_textures
-                .get(irradiance_volume.texture_index as usize)
-            && let Some(image) = images.get(*image_id)
-        {
-            return RenderViewIrradianceVolumeBindGroupEntries::Single {
-                texture_view: &image.texture_view,
-                sampler: &image.sampler,
-            };
+        if let Some(irradiance_volumes) = render_view_irradiance_volumes {
+            if let Some(irradiance_volume) = irradiance_volumes.render_light_probes.first()
+                && irradiance_volume.texture_index >= 0
+                && let Some(image_id) = irradiance_volumes
+                    .binding_index_to_textures
+                    .get(irradiance_volume.texture_index as usize)
+                && let Some(image) = images.get(*image_id)
+            {
+                return RenderViewIrradianceVolumeBindGroupEntries::Single {
+                    texture_view: &image.texture_view,
+                    sampler: &image.sampler,
+                };
+            }
+            if let Some(live) = irradiance_volumes.view_light_probe_info.as_ref() {
+                return RenderViewIrradianceVolumeBindGroupEntries::Single {
+                    texture_view: &live.texture_view,
+                    sampler: &live.sampler,
+                };
+            }
         }
 
         RenderViewIrradianceVolumeBindGroupEntries::Single {
@@ -296,9 +323,8 @@ pub(crate) fn get_bind_group_layout_entries(
 impl LightProbeComponent for IrradianceVolume {
     type AssetId = AssetId<Image>;
 
-    // Irradiance volumes can't be attached to the view, so we store nothing
-    // here.
-    type ViewLightProbeInfo = ();
+    /// Optional live GPU L1 toroidal radiance clipmap attached directly to the view.
+    type ViewLightProbeInfo = LiveClipmapIrradianceVolume;
 
     type QueryData = ();
 

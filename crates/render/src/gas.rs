@@ -10,6 +10,7 @@ mod terrain_gpu_tests;
 mod display;
 pub mod distant;
 pub mod distant_mip;
+pub mod radiance_cache;
 pub mod ground_detail;
 pub mod water_waves;
 pub mod sky_mask;
@@ -329,6 +330,8 @@ pub struct GasInput {
     pub(crate) trace: Option<crate::timeline::FrameTrace>,
     /// Identity of the actual extraction, distinct from the consuming render frame.
     data_frame: Option<usize>,
+    /// Unified 64-slot dynamic combat lights ranked on CPU for `tile_lights` and radiance cache GI.
+    pub combat_lights: radiance_cache::CombatLightInput,
 }
 /// Optional extraction and render preparation CPU counters for the native profiler.
 /// These are not GPU timestamps and never enter the simulation.
@@ -381,6 +384,7 @@ impl Default for GasInput {
             patch_words: Vec::new(),
             trace: None,
             data_frame: None,
+            combat_lights: default(),
         }
     }
 }
@@ -473,6 +477,7 @@ impl ExtractResource for GasInput {
             uploaded: source.uploaded.clone(),
             trace: None,
             data_frame: source.trace.as_ref().map(|t| t.tag.row),
+            combat_lights: source.combat_lights.clone(),
         };
         let clone_ns = phase.map_or(0, |p| p.elapsed().as_nanos() as u64);
         if let Some(started) = started {
@@ -724,6 +729,49 @@ impl GasInput {
         self.atmosphere
             .advance_gpu(step, &self.terrain_words, self.window, new_dirty);
         self.mask_dirty_cursor = self.terrain_dirty.len();
+    }
+
+    /// Snapshot live burning gas/fireball regions as `(world_pos, linear_rgb, radiance, radius)`
+    /// for injection into the unified 64-slot `CombatLight` SSBO and multi-bounce radiance cache.
+    pub fn active_fire_lights(&self) -> Vec<(Vec3, Vec3, f32, f32)> {
+        let mut out = Vec::new();
+        let clock = self.atmosphere.clock;
+        for reg in self.atmosphere.regions.iter().flatten() {
+            let opacity = reg.opacity(clock);
+            if opacity <= 0.01 {
+                continue;
+            }
+            let age = clock.saturating_sub(reg.last) as f32 / 60.0;
+            let weapon_x = reg.params.weapon.x;
+            if weapon_x < -0.5 {
+                continue;
+            }
+            let decay = (-age * if weapon_x > 0.5 { 3.2 } else { 1.15 }).exp();
+            if decay <= 0.01 {
+                continue;
+            }
+            let r_norm = (reg.params.source.w / 32.0).clamp(0.15, 1.5);
+            let s_gain = if reg.params.charge.w >= 0.5 {
+                r_norm * r_norm
+            } else {
+                1.0
+            };
+            let color = if weapon_x > 1.5 {
+                Vec3::new(0.82, 0.36, 1.0)
+            } else if weapon_x > 0.5 {
+                Vec3::new(0.24, 0.86, 1.0)
+            } else {
+                Vec3::new(1.0, 0.46, 0.12)
+            };
+            let base_rad = if reg.params.weapon.z > 0.5 { 1800.0 } else { 950.0 };
+            let radiance = base_rad * opacity * decay * s_gain;
+            if radiance > 1.0 {
+                let pos = reg.params.source.truncate() + Vec3::Y * (reg.params.origin.w * 0.85);
+                let radius = (45.0 + reg.params.source.w * 2.2).clamp(42.0, 185.0);
+                out.push((pos, color, radiance, radius));
+            }
+        }
+        out
     }
 }
 
@@ -1731,6 +1779,16 @@ impl Plugin for GasPlugin {
             source("prelight_ao.wgsl", include_str!("prelight_ao.wgsl")),
             "render/src/prelight_ao.wgsl",
         ));
+        let radiance_cache_update = assets.add(Shader::from_wgsl(
+            format!(
+                "{common}\n{shadow_src}\n{gi_common}\n{world_irradiance}\n{}",
+                source(
+                    "radiance_cache_update.wgsl",
+                    include_str!("radiance_cache_update.wgsl"),
+                )
+            ),
+            "render/src/radiance_cache_update.wgsl",
+        ));
         if !app.is_plugin_added::<bevy::post_process::auto_exposure::AutoExposurePlugin>()
             && app
                 .world()
@@ -1781,7 +1839,16 @@ impl Plugin for GasPlugin {
             build: hiz_build,
             prelight_ao,
         })
-        .add_systems(RenderStartup, (init, hiz::init))
+        .insert_resource(radiance_cache::RadianceCacheShaders {
+            update: radiance_cache_update,
+        })
+        .add_systems(RenderStartup, (init, hiz::init, radiance_cache::init))
+        .add_systems(
+            Render,
+            radiance_cache::prepare
+                .in_set(RenderSystems::PrepareAssets)
+                .before(bevy::pbr::check_views_need_specialization),
+        )
         .add_systems(
             Core3d,
             terrain_cast::project
@@ -2140,8 +2207,8 @@ struct Pipeline {
     patch_values_buf: Option<(Buffer, usize)>,
     cached_upload_group: Option<([BufferId; 3], BindGroup)>,
     cached_prepass_group: Option<(TextureViewId, [BufferId; 4], BindGroup)>,
-    cached_tile_lights_group: Option<([TextureViewId; 2], [BufferId; 4], BindGroup)>,
-    cached_gi_group: Option<([TextureViewId; 5], [BufferId; 3], BindGroup)>,
+    cached_tile_lights_group: Option<([TextureViewId; 2], [BufferId; 5], BindGroup)>,
+    cached_gi_group: Option<([TextureViewId; 7], [BufferId; 4], BindGroup)>,
     cached_colour_group: Option<(
         [TextureViewId; 15],
         [SamplerId; 2],
@@ -2547,6 +2614,59 @@ fn terrain_prepass_layout() -> BindGroupLayoutDescriptor {
     )
 }
 
+fn tile_lights_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "tile lights cull",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (0, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (4, storage_buffer::<Vec<UVec4>>(false)),
+                (12, storage_buffer_read_only::<Vec<u32>>(false)),
+                (
+                    13,
+                    storage_buffer_read_only::<radiance_cache::GpuCombatLightBuffer>(false),
+                ),
+                (14, uniform_buffer::<GpuRegionsUniform>(false)),
+                (23, texture_depth_2d()),
+            ),
+        ),
+    )
+}
+
+fn gi_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "voxel gi half-res",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (6, texture_2d(TextureSampleType::Float { filterable: true })),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (
+                    15,
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+                (
+                    16,
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+                (21, texture_2d(TextureSampleType::Uint)),
+                (42, texture_3d(TextureSampleType::Float { filterable: true })),
+                (43, texture_3d(TextureSampleType::Float { filterable: true })),
+                (44, sampler(SamplerBindingType::Filtering)),
+                (
+                    47,
+                    uniform_buffer::<radiance_cache::RadianceCacheParams>(false),
+                ),
+            ),
+        ),
+    )
+}
+
 fn init(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -2618,20 +2738,7 @@ fn init(
         entry_point: Some("step".into()),
         ..default()
     });
-    let tile_lights_layout = BindGroupLayoutDescriptor::new(
-        "tile lights cull",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::COMPUTE,
-            (
-                (0, texture_depth_2d()),
-                (3, uniform_buffer::<GasParams>(false)),
-                (4, storage_buffer::<Vec<UVec4>>(false)),
-                (12, storage_buffer_read_only::<Vec<u32>>(false)),
-                (14, uniform_buffer::<GpuRegionsUniform>(false)),
-                (23, texture_depth_2d()),
-            ),
-        ),
-    );
+    let tile_lights_layout = tile_lights_layout();
     let tile_lights_build = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("tile lights cull".into()),
         layout: vec![tile_lights_layout.clone()],
@@ -2639,28 +2746,7 @@ fn init(
         entry_point: Some("build".into()),
         ..default()
     });
-    let gi_layout = BindGroupLayoutDescriptor::new(
-        "voxel gi half-res",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::COMPUTE,
-            (
-                (2, texture_depth_2d()),
-                (3, uniform_buffer::<GasParams>(false)),
-                (5, storage_buffer_read_only::<Vec<u32>>(false)),
-                (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                (7, storage_buffer_read_only::<Vec<u32>>(false)),
-                (
-                    15,
-                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
-                ),
-                (
-                    16,
-                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
-                ),
-                (21, texture_2d(TextureSampleType::Uint)),
-            ),
-        ),
-    );
+    let gi_layout = gi_layout();
     let gi_build = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("voxel gi half-res".into()),
         layout: vec![gi_layout.clone()],
@@ -3646,6 +3732,7 @@ fn terrain_prepass(
 fn encode_tile_lights(
     ctx: &mut RenderContext,
     pipeline: &mut Pipeline,
+    rc: &radiance_cache::RadianceCache,
     cache: &PipelineCache,
     entity: Entity,
     depth: &TextureView,
@@ -3654,6 +3741,7 @@ fn encode_tile_lights(
     if pipeline.uniform.get().energy_count.x <= 0.0
         && pipeline.uniform.get().pressure[0].w == 0.0
         && pipeline.regions_uniform.get().count.x == 0
+        && rc.active_combat_lights == 0
     {
         return true;
     }
@@ -3671,7 +3759,9 @@ fn encode_tile_lights(
     };
     let tiles_x = size.width.div_ceil(16);
     let tiles_y = size.height.div_ceil(16);
-    let needed = (tiles_x as usize) * (tiles_y as usize);
+    // Double-table layout: [0..tile_count) preserves 24 energy_sources + pressure + gas masks
+    // for untouched gas_draw/water_pass; [tile_count..2*tile_count) holds 64-bit CombatLight masks.
+    let needed = (tiles_x as usize) * (tiles_y as usize) * 2;
     if needed > pipeline.tile_lights_cap {
         let next_cap = needed.next_power_of_two().max(MAX_TILE_LIGHTS);
         pipeline.tile_lights = ctx.render_device().create_buffer(&BufferDescriptor {
@@ -3687,6 +3777,7 @@ fn encode_tile_lights(
         u_buf.id(),
         pipeline.tile_lights.id(),
         pipeline.bounds_pool.id(),
+        rc.combat_lights_buf.id(),
         r_buf.id(),
     ];
     if pipeline
@@ -3702,6 +3793,7 @@ fn encode_tile_lights(
                 (3, pipeline.uniform.binding().unwrap()),
                 (4, pipeline.tile_lights.as_entire_binding()),
                 (12, pipeline.bounds_pool.as_entire_binding()),
+                (13, rc.combat_lights_buf.as_entire_binding()),
                 (14, pipeline.regions_uniform.binding().unwrap()),
                 (23, &pipeline.water.view),
             )),
@@ -3926,6 +4018,7 @@ fn draw_gas(
         With<GasCamera>,
     >,
     mut pipeline: ResMut<Pipeline>,
+    rc: Res<radiance_cache::RadianceCache>,
     hiz: Res<hiz::HizPipeline>,
     input: Res<GasInput>,
     queue: Res<RenderQueue>,
@@ -3970,7 +4063,7 @@ fn draw_gas(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
-    if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
+    if !encode_tile_lights(&mut ctx, &mut pipeline, &rc, &cache, entity, depth, prepass.size) {
         return;
     }
     let Some(lights_buf) = lights.view_gpu_lights.buffer() else {
@@ -4165,6 +4258,7 @@ fn shade_terrain(
         With<GasCamera>,
     >,
     mut pipeline: ResMut<Pipeline>,
+    mut rc: ResMut<radiance_cache::RadianceCache>,
     input: Res<GasInput>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
@@ -4187,10 +4281,29 @@ fn shade_terrain(
     };
     pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
     let _ = step_gas_regions(&mut ctx, &mut pipeline, &input, &queue, &cache);
-    if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
+    if !encode_tile_lights(&mut ctx, &mut pipeline, &rc, &cache, entity, depth, prepass.size) {
         return;
     }
+    radiance_cache::encode_update(
+        &mut ctx,
+        &mut rc,
+        &mut pipeline,
+        &cache,
+        &queue,
+        &fallback,
+        &lights,
+        offset,
+        camera,
+        atmosphere,
+        luts,
+        environment,
+    );
     let u_id = pipeline.uniform.buffer().expect("gas uniform").id();
+    let rc_buf_id = rc
+        .params_uniform
+        .buffer()
+        .expect("radiance cache params uniform")
+        .id();
     let gi_dims = pipeline.half_targets.as_ref().expect("half-res targets").gi_dims;
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -4203,8 +4316,15 @@ fn shade_terrain(
                 normals.id(),
                 half_targets.gi_sky_view.id(),
                 half_targets.gi_bounce_view.id(),
+                rc.l0_curr_view.id(),
+                rc.l1_curr_view.id(),
             ];
-            let gi_buf = [u_id, pipeline.terrain.id(), pipeline.bricks.buffer.id()];
+            let gi_buf = [
+                u_id,
+                pipeline.terrain.id(),
+                pipeline.bricks.buffer.id(),
+                rc_buf_id,
+            ];
             if pipeline
                 .cached_gi_group
                 .as_ref()
@@ -4222,6 +4342,10 @@ fn shade_terrain(
                         (7, pipeline.bricks.buffer.as_entire_binding()),
                         (15, &half_targets.gi_sky_view),
                         (16, &half_targets.gi_bounce_view),
+                        (42, &rc.l0_curr_view),
+                        (43, &rc.l1_curr_view),
+                        (44, &rc.toroidal_sampler),
+                        (47, rc.params_uniform.binding().unwrap()),
                     )),
                 );
                 pipeline.cached_gi_group = Some((gi_tex, gi_buf, bg));
@@ -4378,6 +4502,7 @@ fn draw_water(
         With<GasCamera>,
     >,
     mut pipeline: ResMut<Pipeline>,
+    rc: Res<radiance_cache::RadianceCache>,
     mut hiz: ResMut<hiz::HizPipeline>,
     input: Res<GasInput>,
     queue: Res<RenderQueue>,
@@ -4417,7 +4542,7 @@ fn draw_water(
         return;
     };
     pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
-    if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
+    if !encode_tile_lights(&mut ctx, &mut pipeline, &rc, &cache, entity, depth, prepass.size) {
         return;
     }
     let (Some(u_buf), Some(lights_buf)) = (
@@ -5427,6 +5552,14 @@ mod lighting_tests {
             ("occlusion.wgsl", include_str!("occlusion.wgsl").to_owned()),
             ("hiz_build.wgsl", include_str!("hiz_build.wgsl").to_owned()),
             ("prelight_ao.wgsl", include_str!("prelight_ao.wgsl").to_owned()),
+            (
+                "radiance_cache_update.wgsl",
+                format!(
+                    "{common}\n{shadow}\n{gi}\n{}\n{}",
+                    include_str!("world_irradiance.wgsl"),
+                    include_str!("radiance_cache_update.wgsl"),
+                ),
+            ),
         ].into_iter().enumerate() {
             assert!(!src.lines().any(|line| line.trim_start().starts_with('#')) && !src.contains('$'), "{name}");
             let id = AssetId::<Shader>::Uuid {

@@ -35,6 +35,15 @@ struct GasRegions {
     count: vec4<u32>,
     regions: array<GasRegionDraw, 8>,
 };
+struct GpuCombatLight {
+    pos_radius: vec4<f32>,
+    color_flags: vec4<f32>,
+};
+struct CombatLightBuffer {
+    header: vec4<u32>,
+    lights: array<GpuCombatLight, 64>,
+};
+@group(0) @binding(13) var<storage, read> combat_lights: CombatLightBuffer;
 @group(0) @binding(14) var<uniform> gas_regions: GasRegions;
 @group(0) @binding(23) var water_depth: texture_depth_2d;
 
@@ -54,6 +63,8 @@ var<workgroup> out_surf_mesh: atomic<u32>;
 var<workgroup> out_vol: atomic<u32>;
 var<workgroup> out_gas_vol: atomic<u32>;
 var<workgroup> out_gas_recv: atomic<u32>;
+var<workgroup> out_combat_lo: atomic<u32>;
+var<workgroup> out_combat_hi: atomic<u32>;
 
 fn safe_dir(v: vec3<f32>) -> vec3<f32> {
     return v * inverseSqrt(max(dot(v, v), 1e-10));
@@ -128,12 +139,19 @@ fn build(
     let tiles_x = (u32(dims.x) + 15u) >> 4u;
     let tiles_y = (u32(dims.y) + 15u) >> 4u;
     if gid.x >= tiles_x || gid.y >= tiles_y { return; }
+    let tile_count = tiles_x * tiles_y;
     let tile_idx = gid.x + tiles_x * gid.y;
     if tile_idx >= arrayLength(&tile_masks) { return; }
     let count = min(u32(p.energy_count.x), 24u);
     let reg_count = min(gas_regions.count.x, 8u);
-    if count == 0u && reg_count == 0u {
-        if lane == 0u { tile_masks[tile_idx] = vec4(0u,0u,0u,pressure_mask(gid.xy,dims)|0x01000000u); }
+    let combat_count = min(combat_lights.header.x, 64u);
+    if count == 0u && reg_count == 0u && combat_count == 0u {
+        if lane == 0u {
+            tile_masks[tile_idx] = vec4(0u,0u,0u,pressure_mask(gid.xy,dims)|0x01000000u);
+            if tile_count + tile_idx < arrayLength(&tile_masks) {
+                tile_masks[tile_count + tile_idx] = vec4(0u, 0u, 0u, 0x64000000u);
+            }
+        }
         return;
     }
     if lane == 0u {
@@ -153,6 +171,8 @@ fn build(
         atomicStore(&out_vol, 0u);
         atomicStore(&out_gas_vol, 0u);
         atomicStore(&out_gas_recv, 0u);
+        atomicStore(&out_combat_lo, 0u);
+        atomicStore(&out_combat_hi, 0u);
     }
     workgroupBarrier();
 
@@ -404,6 +424,34 @@ fn build(
             }
         }
     }
+    if lane >= 64u && lane < 64u + combat_count {
+        let ci = lane - 64u;
+        let cl = combat_lights.lights[ci];
+        let radius = cl.pos_radius.w;
+        if atomicLoad(&has_surf) != 0u && radius > 0.5 {
+            var hit_combat = false;
+            if atomicLoad(&aabb_saturated) != 0u {
+                hit_combat = true;
+            } else {
+                let tmin = vec3(unbias(atomicLoad(&bmin_x)), unbias(atomicLoad(&bmin_y)), unbias(atomicLoad(&bmin_z)));
+                let tmax = vec3(unbias(atomicLoad(&bmax_x)), unbias(atomicLoad(&bmax_y)), unbias(atomicLoad(&bmax_z)));
+                let closest = clamp(cl.pos_radius.xyz, tmin, tmax);
+                let delta = cl.pos_radius.xyz - closest;
+                let dsq = dot(delta, delta);
+                let peak = max(cl.color_flags.x, max(cl.color_flags.y, cl.color_flags.z));
+                if dsq < radius * radius && peak / (60.0 + dsq) > 0.00024 {
+                    hit_combat = true;
+                }
+            }
+            if hit_combat {
+                if ci < 32u {
+                    atomicOr(&out_combat_lo, 1u << ci);
+                } else {
+                    atomicOr(&out_combat_hi, 1u << (ci - 32u));
+                }
+            }
+        }
+    }
     workgroupBarrier();
     if lane == 0u {
         let gas_packed = ((atomicLoad(&out_gas_vol) & 0xffu) << 8u)
@@ -415,5 +463,16 @@ fn build(
             atomicLoad(&out_vol),
             (pressure_mask(gid.xy,dims) & 0xffu) | gas_packed,
         );
+        if tile_count + tile_idx < arrayLength(&tile_masks) {
+            let clo = atomicLoad(&out_combat_lo);
+            let chi = atomicLoad(&out_combat_hi);
+            let active_in_tile = countOneBits(clo) + countOneBits(chi);
+            tile_masks[tile_count + tile_idx] = vec4(
+                clo,
+                chi,
+                active_in_tile,
+                0x64000000u | (combat_count & 0xffu),
+            );
+        }
     }
 }

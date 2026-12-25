@@ -7,6 +7,91 @@ struct VoxelGi {
     sky_filter: vec3<f32>,
     bounce: vec3<f32>,
 };
+struct RadianceCacheParams {
+    l0_origin_spacing: vec4<f32>,
+    l1_origin_spacing: vec4<f32>,
+    l0_prev_origin: vec4<i32>,
+    l1_prev_origin: vec4<i32>,
+    l0_origin_cell: vec4<i32>,
+    l1_origin_cell: vec4<i32>,
+    l0_dims_inv: vec4<f32>,
+    l1_dims_inv: vec4<f32>,
+    frame_flags: vec4<u32>,
+    hysteresis: vec4<f32>,
+};
+struct RadianceSample {
+    bounce: vec3<f32>,
+    sky_vis: f32,
+    coverage: f32,
+};
+fn radiance_cascade_weight(world_pos: vec3<f32>, origin_spacing: vec4<f32>, dims: vec3<f32>) -> f32 {
+    let spacing = max(origin_spacing.w, 1.0);
+    let rel = (world_pos - origin_spacing.xyz) / spacing;
+    let margin = min(rel, dims - rel);
+    let wx = smoothstep(0.75, 2.75, margin.x);
+    let wy = smoothstep(0.50, 2.00, margin.y);
+    let wz = smoothstep(0.75, 2.75, margin.z);
+    return wx * wy * wz;
+}
+fn sample_radiance_cascade(
+    tex: texture_3d<f32>,
+    smp: sampler,
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    origin_spacing: vec4<f32>,
+    dims_inv: vec4<f32>,
+) -> vec4<f32> {
+    let spacing = max(origin_spacing.w, 1.0);
+    let ry = max(dims_inv.y, 1.0);
+    let inv_h = 1.0 / (6.0 * ry);
+    let y_local = clamp((world_pos.y - origin_spacing.y) / spacing, 0.5, ry - 0.5);
+    let u = world_pos.x * dims_inv.w;
+    let w = world_pos.z * dims_inv.w;
+    let fx = select(1.0, 0.0, normal.x >= 0.0);
+    let fy = select(3.0, 2.0, normal.y >= 0.0);
+    let fz = select(5.0, 4.0, normal.z >= 0.0);
+    let sx = textureSampleLevel(tex, smp, vec3(u, (fx * ry + y_local) * inv_h, w), 0.0);
+    let sy = textureSampleLevel(tex, smp, vec3(u, (fy * ry + y_local) * inv_h, w), 0.0);
+    let sz = textureSampleLevel(tex, smp, vec3(u, (fz * ry + y_local) * inv_h, w), 0.0);
+    let nn = normal * normal;
+    let bounce = max(sx.rgb * nn.x + sy.rgb * nn.y + sz.rgb * nn.z, vec3(0.0));
+    let sky_vis = clamp(sx.a * nn.x + sy.a * nn.y + sz.a * nn.z, 0.0, 1.0);
+    return vec4(bounce, sky_vis);
+}
+fn sample_radiance_cache_2cascade(
+    l0_tex: texture_3d<f32>,
+    l1_tex: texture_3d<f32>,
+    smp: sampler,
+    rc: RadianceCacheParams,
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    normal_bias: f32,
+) -> RadianceSample {
+    let sample_pos = world_pos + normal * normal_bias;
+    let w0 = radiance_cascade_weight(sample_pos, rc.l0_origin_spacing, rc.l0_dims_inv.xyz);
+    let w1 = radiance_cascade_weight(sample_pos, rc.l1_origin_spacing, rc.l1_dims_inv.xyz);
+    var s0 = vec4(0.0, 0.0, 0.0, 1.0);
+    var s1 = vec4(0.0, 0.0, 0.0, 1.0);
+    if w0 > 0.001 {
+        s0 = sample_radiance_cascade(l0_tex, smp, sample_pos, normal, rc.l0_origin_spacing, rc.l0_dims_inv);
+    }
+    if w0 < 0.999 && w1 > 0.001 {
+        // Lift L1 normal bias slightly to prevent thin-wall light leaking at 6.4 m spacing.
+        let l1_pos = world_pos + normal * max(normal_bias, rc.l1_origin_spacing.w * 0.22);
+        s1 = sample_radiance_cascade(l1_tex, smp, l1_pos, normal, rc.l1_origin_spacing, rc.l1_dims_inv);
+    }
+    let cov = max(w0, w1);
+    if cov <= 0.001 {
+        return RadianceSample(vec3(0.0), 1.0, 0.0);
+    }
+    var blended = s1;
+    if w0 >= 0.999 || w1 <= 0.001 {
+        blended = s0;
+    } else if w0 > 0.001 {
+        blended = mix(s1, s0, w0);
+    }
+    return RadianceSample(blended.rgb, blended.a, cov);
+}
 fn sample_coarse_voxel(q: vec3<i32>) -> u32 {
     if local_contains(vec3<f32>(q)) && f32(q.y) >= p.terrain_origin.w { return 0u; }
     if p.world_quality.x>0.5 && local_contains(vec3<f32>(q)) && all(p.terrain.xz<=vec2(1280.0)) {

@@ -240,6 +240,9 @@ bitflags! {
         /// See the comments in [`bevy_light::NoParallaxCorrection`] for more
         /// information.
         const ENABLE_PARALLAX_CORRECTION = 2;
+        /// Whether this irradiance volume is a live GPU toroidal `(Rx, 6*Ry, Rz)`
+        /// L1 radiance clipmap rather than a static `(Rx, 2*Ry, 3*Rz)` baked probe.
+        const TOROIDAL_CLIPMAP = 4;
     }
 }
 
@@ -313,9 +316,9 @@ pub trait LightProbeComponent: Send + Sync + Component + Sized {
     /// be passed to the GPU in order to render it. Otherwise, this will be
     /// `()`.
     ///
-    /// Currently, only reflection probes (i.e. [`EnvironmentMapLight`]) can be
-    /// attached directly to views.
-    type ViewLightProbeInfo: Send + Sync + Default;
+    /// Currently, reflection probes (i.e. [`EnvironmentMapLight`]) and live GPU
+    /// toroidal L1 clipmap [`IrradianceVolume`]s can be attached directly to views.
+    type ViewLightProbeInfo: Send + Sync;
 
     /// Any additional query data needed to determine the
     /// [`RenderLightProbeFlags`] for this light probe.
@@ -471,7 +474,7 @@ fn gather_light_probes<C>(
 // Note that, unlike [`gather_light_probes`], this system is not generic over
 // the type of light probe. It collects light probes of all types together into
 // a single structure, ready to be passed to the shader.
-fn upload_light_probes(
+pub fn upload_light_probes(
     mut commands: Commands,
     views: Query<Entity, With<ExtractedView>>,
     mut light_probes_buffer: ResMut<LightProbesBuffer>,
@@ -553,12 +556,34 @@ fn upload_light_probes(
         }
 
         // Add any irradiance volumes that [`gather_light_probes`] found to the
-        // uniform.
+        // uniform, plus any live GPU L1 toroidal clipmap attached to this view.
         if let Some(render_view_irradiance_volumes) = render_view_irradiance_volumes {
             render_view_irradiance_volumes.add_to_uniform(
                 &mut light_probes_uniform.irradiance_volumes,
                 &mut light_probes_uniform.irradiance_volume_count,
             );
+            if let Some(live) = render_view_irradiance_volumes.view_light_probe_info.as_ref() {
+                let slot = light_probes_uniform.irradiance_volume_count.max(0) as usize;
+                let tex_idx = render_view_irradiance_volumes.binding_index_to_textures.len();
+                if slot < MAX_VIEW_LIGHT_PROBES && tex_idx < MAX_VIEW_LIGHT_PROBES {
+                    let safe_extent = live.extent.max(Vec3::splat(1.0));
+                    let center = live.origin + safe_extent * 0.5;
+                    let world_from_light =
+                        Affine3A::from_scale_rotation_translation(safe_extent, Quat::IDENTITY, center);
+                    let lfw_t = Mat4::from(world_from_light.inverse()).transpose();
+                    light_probes_uniform.irradiance_volumes[slot] = RenderLightProbe {
+                        light_from_world_transposed: [lfw_t.x_axis, lfw_t.y_axis, lfw_t.z_axis],
+                        falloff: Vec3::splat(0.10),
+                        bounding_sphere_radius: (safe_extent * 0.5).length(),
+                        parallax_correction_bounds: Vec3::ONE / safe_extent,
+                        intensity: live.intensity,
+                        world_position: center,
+                        texture_index: tex_idx as i32,
+                        flags: RenderLightProbeFlags::TOROIDAL_CLIPMAP.bits() as u32,
+                    };
+                    light_probes_uniform.irradiance_volume_count = (slot + 1) as i32;
+                }
+            }
         }
 
         // Queue the view's uniforms to be written to the GPU.
@@ -659,6 +684,26 @@ where
     pub(crate) fn len(&self) -> usize {
         self.render_light_probes.len()
     }
+}
+
+impl RenderViewLightProbes<IrradianceVolume> {
+    /// Creates a per-view irradiance probe table backed by a live GPU toroidal L1 clipmap.
+    pub fn with_live_clipmap(live: irradiance_volume::LiveClipmapIrradianceVolume) -> Self {
+        let mut probes = Self::new();
+        probes.view_light_probe_info = Some(live);
+        probes
+    }
+
+    /// Updates or clears the live GPU toroidal L1 clipmap attached to this view.
+    pub fn set_live_clipmap(&mut self, live: Option<irradiance_volume::LiveClipmapIrradianceVolume>) {
+        self.view_light_probe_info = live;
+    }
+}
+
+impl<C> RenderViewLightProbes<C>
+where
+    C: LightProbeComponent,
+{
 
     /// Adds a cubemap to the list of bindings, if it wasn't there already, and
     /// returns its index within that list.
