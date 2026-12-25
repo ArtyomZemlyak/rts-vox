@@ -1617,6 +1617,7 @@ pub struct ProbeFloorTile {
     pub spans: [[u16; 2]; 64],
 }
 
+#[derive(Clone)]
 pub struct World {
     pub nx: u32,
     pub ny: u32,
@@ -1874,11 +1875,11 @@ fn fill_ceiling(nx: u32, ny: u32, nz: u32, wx: u32, bits: &[u64]) -> Vec<u16> {
 }
 
 impl World {
-    /// Size of the dense buffers allocated by world construction.
+    /// Size of the base buffers allocated by world construction.
     pub fn base_allocation_bytes([nx, ny, nz]: [u32; 3]) -> Option<u64> {
         use std::{mem::size_of, sync::OnceLock};
         let [nx, ny, nz] = [nx, ny, nz].map(u64::from);
-        let occupancy = nx.div_ceil(64).checked_mul(ny)?.checked_mul(nz)?;
+        let occupancy_bytes = Occupancy::base_allocation_bytes([nx, ny, nz])?;
         let columns = nx.checked_mul(nz)?;
         let [cx, cy, cz] = [nx, ny, nz].map(|n| n.div_ceil(CS as u64));
         let chunks = cx.checked_mul(cy)?.checked_mul(cz)?;
@@ -1886,7 +1887,7 @@ impl World {
             + 2 * (size_of::<Option<Box<[u32]>>>() + size_of::<u32>() + size_of::<u64>());
         let floor_tiles = nx.div_ceil(8).checked_mul(nz.div_ceil(8))?;
         let floor_blocks = nx.div_ceil(32).checked_mul(nz.div_ceil(32))?;
-        occupancy.checked_mul(size_of::<u64>() as u64)?
+        occupancy_bytes
             .checked_add(columns.checked_mul(size_of::<u16>() as u64)?)?
             .checked_add(chunks.checked_mul(chunk_bytes as u64)?)?
             .checked_add(floor_tiles.checked_mul(size_of::<OnceLock<FloorTile>>() as u64)?)?
@@ -1921,12 +1922,17 @@ impl World {
         max_edits_per_tick: usize,
         g: Box<dyn Generator + Send + Sync>,
     ) -> World {
-        let wx = nx.div_ceil(64);
         let threads = if u64::from(nx) * u64::from(nz) < FILL_PARALLEL_FROM {
             1
         } else {
             FILL_THREADS
         };
+        if Occupancy::should_page([nx, ny, nz]) {
+            let gen: Arc<dyn Generator + Send + Sync> = Arc::from(g);
+            let (bits, ceiling) = Occupancy::build_paged([nx, ny, nz], gen.as_ref(), threads);
+            return Self::with_occupancy([nx, ny, nz], max_edits_per_tick, gen, bits, ceiling);
+        }
+        let wx = nx.div_ceil(64);
         let bits = fill_bits(nx, ny, nz, wx, g.as_ref(), threads);
         World::assemble(nx, ny, nz, max_edits_per_tick, g, bits)
     }
@@ -1961,13 +1967,8 @@ impl World {
         bits: Vec<u64>,
     ) -> World {
         let ceiling = fill_ceiling(nx, ny, nz, nx.div_ceil(64), &bits);
-        Self::with_occupancy(
-            [nx, ny, nz],
-            max_edits_per_tick,
-            Arc::from(g),
-            Occupancy::Dense(bits),
-            ceiling,
-        )
+        let occ = Occupancy::from_dense_or_paged([nx, ny, nz], bits);
+        Self::with_occupancy([nx, ny, nz], max_edits_per_tick, Arc::from(g), occ, ceiling)
     }
 
     /// Build just the unchanged procedural base of a second reader, with
@@ -2628,17 +2629,6 @@ impl World {
         ((c * self.cy + b) * self.cx + a) as usize
     }
 
-    /// Слово и маска воксела. Счёт в `usize`, а не в `u32`: на карте
-    /// в километр рядов `ny·nz` больше, чем влезает в тридцать два бита
-    /// слов (ADR-228).
-    #[inline]
-    fn bit_index(&self, x: u32, y: u32, z: u32) -> (usize, u64) {
-        (
-            (y as usize * self.nz as usize + z as usize) * self.wx as usize + (x >> 6) as usize,
-            1u64 << (x & 63),
-        )
-    }
-
     /// Занят ли воксель. Читает битовый объём, а не материал: это
     /// то, чем пользуются навигация, связность и марш.
     #[inline]
@@ -2656,6 +2646,16 @@ impl World {
             return 0;
         }
         self.word_at(xw, y, z)
+    }
+
+    #[inline]
+    pub(crate) fn fill_chunk_cols(&self, chunk: [u32; 3], cols: &mut [u32]) {
+        self.bits.fill_chunk_cols(
+            chunk,
+            [self.nx, self.ny, self.nz],
+            self.wx as usize,
+            cols,
+        );
     }
 
     #[inline]
@@ -2708,39 +2708,8 @@ impl World {
             return false;
         }
         let hi = [0, 1, 2].map(|a| hi[a].min(size[a] - 1));
-        let first = (lo[0] >> 6) as usize;
-        let last = (hi[0] >> 6) as usize;
-        let low_mask = u64::MAX << (lo[0] & 63);
-        let high_mask = u64::MAX >> (63 - (hi[0] & 63));
-        let stride = self.wx as usize;
-        // Most physical boxes fit in one X word. Compute its mask once;
-        // Y/Z traversal follows the backing volume's contiguous row order.
-        if first == last {
-            let mask = low_mask & high_mask;
-            for y in lo[1]..=hi[1] {
-                let mut row = (y as usize * self.nz as usize + lo[2] as usize) * stride + first;
-                for _ in lo[2]..=hi[2] {
-                    if self.bits[row] & mask != 0 {
-                        return true;
-                    }
-                    row += stride;
-                }
-            }
-        } else {
-            for y in lo[1]..=hi[1] {
-                let mut row = (y as usize * self.nz as usize + lo[2] as usize) * stride;
-                for _ in lo[2]..=hi[2] {
-                    if self.bits[row + first] & low_mask != 0
-                        || (row + first + 1..row + last).any(|i| self.bits[i] != 0)
-                        || self.bits[row + last] & high_mask != 0
-                    {
-                        return true;
-                    }
-                    row += stride;
-                }
-            }
-        }
-        false
+        self.bits
+            .any_solid_box(lo, hi, self.wx as usize, self.nz as usize)
     }
 
     /// Материал воксела. Тронутый чанк — из слоя изменений, нетронутый —
@@ -3151,16 +3120,21 @@ impl World {
                 }
                 // A chunk's 32 X cells share half of one occupancy word.
                 // Commit each row once, preserving its neighbouring half.
+                let xw = (x0 >> 6) as usize;
                 for &(y0, y1) in &segments {
                     for y in y0..y1 {
-                        let (i, _) = self.bit_index(x0, y, z);
-                        let old = self.bits[i];
-                        let next = (old & !mask) | (u64::from(rows[y as usize]) << shift);
                         // A generator reset may cover full height including
-                        // unchanged air and bedrock. Keep common pages shared.
-                        if old != next {
-                            self.bits[i] = next;
-                        }
+                        // unchanged air and bedrock. Keep common pages shared
+                        // and recompact pages that return to uniform.
+                        self.bits.update_word_masked(
+                            xw,
+                            y as usize,
+                            z as usize,
+                            mask,
+                            u64::from(rows[y as usize]) << shift,
+                            self.wx as usize,
+                            self.nz as usize,
+                        );
                     }
                 }
                 if !full_height {
@@ -3178,8 +3152,8 @@ impl World {
                         }
                     }
                     for y in (0..highest_restored).rev() {
-                        let (i, _) = self.bit_index(x0, y, z);
-                        let mut fresh = ((self.bits[i] & mask) >> shift) as u32 & pending;
+                        let word = self.word_at(x0 >> 6, y, z);
+                        let mut fresh = ((word & mask) >> shift) as u32 & pending;
                         while fresh != 0 {
                             let bit = fresh.trailing_zeros();
                             fresh &= fresh - 1;
@@ -3221,10 +3195,8 @@ impl World {
             self.touched_indices.remove(&(ci as u32));
             self.chunk_epoch[ci] = self.chunk_epoch[ci].wrapping_add(1);
             let solid = self.gen.material(x, y, z) != AIR;
-            let (word, mask) = self.bit_index(x, y, z);
-            if (self.bits[word] & mask != 0) != solid {
-                self.bits[word] ^= mask;
-            }
+            self.bits
+                .set_bit(x, y, z, solid, self.wx as usize, self.nz as usize);
         }
         if let Some((x, z)) = column {
             self.refresh_ceiling(x, z);
@@ -3233,13 +3205,9 @@ impl World {
 
     fn refresh_ceiling(&mut self, x: u32, z: u32) {
         self.forget_floor_tile(x, z);
-        let top = (0..self.ny)
-            .rev()
-            .find(|&y| {
-                let (word, mask) = self.bit_index(x, y, z);
-                self.bits[word] & mask != 0
-            })
-            .map_or(0, |y| y + 1);
+        let top =
+            self.bits
+                .column_top_below(x, z, self.ny, self.wx as usize, self.nz as usize);
         self.ceiling[x as usize + self.nx as usize * z as usize] = top as u16;
     }
 
@@ -3811,12 +3779,14 @@ impl World {
             );
         }
         self.chunk_epoch[ci] = self.chunk_epoch[ci].wrapping_add(1);
-        let (w, m) = self.bit_index(e.x, e.y, e.z);
-        if e.mat == AIR {
-            self.bits[w] &= !m;
-        } else {
-            self.bits[w] |= m;
-        }
+        self.bits.set_bit(
+            e.x,
+            e.y,
+            e.z,
+            e.mat != AIR,
+            self.wx as usize,
+            self.nz as usize,
+        );
         // The column's ceiling moves with the bit (ADR-313). Filling can
         // only raise it; emptying lowers it only when the cell taken was
         // the top one, and then the next cell down is found by a walk
@@ -3825,14 +3795,13 @@ impl World {
         if e.mat != AIR {
             self.ceiling[c] = self.ceiling[c].max((e.y + 1) as u16);
         } else if u32::from(self.ceiling[c]) == e.y + 1 {
-            let mut top = 0;
-            for y in (0..e.y).rev() {
-                let (w, m) = self.bit_index(e.x, y, e.z);
-                if self.bits[w] & m != 0 {
-                    top = y + 1;
-                    break;
-                }
-            }
+            let top = self.bits.column_top_below(
+                e.x,
+                e.z,
+                e.y,
+                self.wx as usize,
+                self.nz as usize,
+            );
             self.ceiling[c] = top as u16;
         }
         // Keeping the common sparse reset proportional to actual edits
@@ -3974,27 +3943,26 @@ impl World {
                     last_tile = tile;
                     self.forget_floor_tile(e.x, e.z);
                 }
-                let (w, m) = self.bit_index(e.x, e.y, e.z);
-                let was_solid = self.bits[w] & m != 0;
                 let now_solid = e.mat != AIR;
-                if was_solid != now_solid {
-                    if now_solid {
-                        self.bits[w] |= m;
-                    } else {
-                        self.bits[w] &= !m;
-                    }
+                if self.bits.set_bit(
+                    e.x,
+                    e.y,
+                    e.z,
+                    now_solid,
+                    self.wx as usize,
+                    self.nz as usize,
+                ) {
                     let c = e.x as usize + self.nx as usize * e.z as usize;
                     if now_solid {
                         self.ceiling[c] = self.ceiling[c].max((e.y + 1) as u16);
                     } else if u32::from(self.ceiling[c]) == e.y + 1 {
-                        let mut top = 0;
-                        for y in (0..e.y).rev() {
-                            let (bw, bm) = self.bit_index(e.x, y, e.z);
-                            if self.bits[bw] & bm != 0 {
-                                top = y + 1;
-                                break;
-                            }
-                        }
+                        let top = self.bits.column_top_below(
+                            e.x,
+                            e.z,
+                            e.y,
+                            self.wx as usize,
+                            self.nz as usize,
+                        );
                         self.ceiling[c] = top as u16;
                     }
                 }
@@ -4245,13 +4213,13 @@ impl World {
         for (cx, cz) in touched_columns {
             for z in cz * CS as u32..((cz + 1) * CS as u32).min(self.nz) {
                 for x in cx * CS as u32..((cx + 1) * CS as u32).min(self.nx) {
-                    let top = (0..self.ny)
-                        .rev()
-                        .find(|&y| {
-                            let (word, mask) = self.bit_index(x, y, z);
-                            self.bits[word] & mask != 0
-                        })
-                        .map_or(0, |y| y + 1);
+                    let top = self.bits.column_top_below(
+                        x,
+                        z,
+                        self.ny,
+                        self.wx as usize,
+                        self.nz as usize,
+                    );
                     self.forget_floor_tile(x, z);
                     self.ceiling[x as usize + self.nx as usize * z as usize] = top as u16;
                 }
@@ -4283,23 +4251,36 @@ impl World {
         let bq = ((ci as u32) / self.cx) % self.cy;
         let c = (ci as u32) / (self.cx * self.cy);
         let (ox, oy, oz) = (a * cs, bq * cs, c * cs);
-        for ly in 0..cs {
-            for lz in 0..cs {
-                for lx in 0..cs {
-                    let (x, y, z) = (ox + lx, oy + ly, oz + lz);
-                    if !self.inside(x, y, z) {
-                        continue;
-                    }
-                    let solid = self.chunks[ci]
-                        .as_ref()
-                        .expect("чанк только что поставлен")
-                        .get(lx as usize, ly as usize, lz as usize)
-                        != AIR;
-                    let (w, m) = self.bit_index(x, y, z);
-                    if (self.bits[w] & m != 0) != solid {
-                        self.bits[w] ^= m;
+        let width = self.nx.saturating_sub(ox).min(cs);
+        if width == 0 {
+            return;
+        }
+        let shift = ox & 63;
+        let mask = ((1u64 << width) - 1) << shift;
+        let xw = (ox >> 6) as usize;
+        let y_end = self.ny.saturating_sub(oy).min(cs);
+        let z_end = self.nz.saturating_sub(oz).min(cs);
+        let chunk = self.chunks[ci]
+            .as_ref()
+            .expect("чанк только что поставлен")
+            .clone();
+        for ly in 0..y_end {
+            for lz in 0..z_end {
+                let mut row_bits = 0u32;
+                for lx in 0..width {
+                    if chunk.get(lx as usize, ly as usize, lz as usize) != AIR {
+                        row_bits |= 1u32 << lx;
                     }
                 }
+                self.bits.update_word_masked(
+                    xw,
+                    (oy + ly) as usize,
+                    (oz + lz) as usize,
+                    mask,
+                    u64::from(row_bits) << shift,
+                    self.wx as usize,
+                    self.nz as usize,
+                );
             }
         }
     }

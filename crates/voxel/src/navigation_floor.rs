@@ -6,6 +6,7 @@
 use super::{Mat, World, FILL_THREADS};
 
 const SIDE: u32 = 4;
+#[derive(Clone, Copy)]
 pub(super) struct Block {
     key: [Mat; 2],
     bounds: [u16; 2],

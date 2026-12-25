@@ -591,24 +591,8 @@ impl CollapseLayer {
     /// Copy the existing occupancy words, including partial edge chunks.
     /// A 32-cell X row is aligned to one half of the world's 64-bit word.
     fn build(w: &World, cx: u32, cy: u32, cz: u32) -> Box<TopoChunk> {
-        let cs = CS as u32;
-        let (ox, oy, oz) = (cx * cs, cy * cs, cz * cs);
         let mut c = Box::new(TopoChunk::new());
-        let width = w.nx.saturating_sub(ox).min(cs);
-        if width == 0 {
-            return c;
-        }
-        let mask = u32::MAX >> (32 - width);
-        let z_end = w.nz.saturating_sub(oz).min(cs) as usize;
-        let y_end = w.ny.saturating_sub(oy).min(cs) as usize;
-        let word_idx = ox / 64;
-        let shift = ox % 64;
-        for y in 0..y_end {
-            for z in 0..z_end {
-                let word = w.occupancy_word(word_idx, oy + y as u32, oz + z as u32);
-                c.cols[z * CS + y] = ((word >> shift) as u32) & mask;
-            }
-        }
+        w.fill_chunk_cols([cx, cy, cz], &mut c.cols);
         c
     }
 
