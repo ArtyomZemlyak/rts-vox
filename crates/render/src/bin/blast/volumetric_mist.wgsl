@@ -125,12 +125,12 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
     let uv = (vec2<f32>(fp) + vec2<f32>(0.5)) / full_f;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let near_h = u.world_from_clip * vec4<f32>(ndc, 1.0, 1.0);
-    let far_h = u.world_from_clip * vec4<f32>(ndc, 0.00001, 1.0);
+    let mid_h = u.world_from_clip * vec4<f32>(ndc, 0.5, 1.0);
     let ro = near_h.xyz / max(abs(near_h.w), 1e-6);
-    let rd = safe_dir3(far_h.xyz / max(abs(far_h.w), 1e-6) - ro);
+    let rd = safe_dir3(mid_h.xyz / max(abs(mid_h.w), 1e-6) - ro);
 
     let max_march = max(u.march_cfg.x, 100.0);
-    let is_sky = d_cur <= 0.00001;
+    let is_sky = d_cur <= 0.0;
     var t_surf = max_march;
     var surf_world = ro + rd * max_march;
     if !is_sky {
@@ -182,11 +182,10 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
             // Deep valley hollows below datum receive softer indirect fill vs sunlit shafts.
             let ridge_vis = smoothstep(-28.0, 26.0, pos.y - valley_y);
             let direct_light = sun_color * (cloud_vis * (0.35 + 0.65 * ridge_vis) * phase);
-            let step_rad = (direct_light + sky_color) * sigma_t;
 
             let step_tau = sigma_t * ds;
             let step_tr = exp(-step_tau);
-            inscatter += transmittance * step_rad * ((1.0 - step_tr) / max(sigma_t, 1e-6));
+            inscatter += transmittance * (direct_light + sky_color) * (1.0 - step_tr);
             transmittance *= step_tr;
             if transmittance < 0.08 {
                 break;
@@ -212,22 +211,30 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
             let prev_ndc = prev_clip.xyz / prev_clip.w;
             let prev_uv = prev_ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
             if all(prev_uv >= vec2<f32>(0.002)) && all(prev_uv <= vec2<f32>(0.998)) {
+                // Full-res depth is sampled at fp = 2 * hp (uv * full_f = 2 * hp + 0.5),
+                // so half-res texel centers lie at (prev_uv * full_f * 0.5 + 0.25) / half_dims.
+                let prev_half_pos = prev_uv * full_f * 0.5 + vec2<f32>(0.25);
                 let prev_hp = clamp(
-                    vec2<i32>(floor(prev_uv * vec2<f32>(half_dims))),
+                    vec2<i32>(floor(prev_half_pos)),
                     vec2<i32>(0),
                     half_dims - vec2<i32>(1),
                 );
                 let prev_d = textureLoad(prev_depth, prev_hp, 0).r;
-                let prev_sky = prev_d <= 0.00001;
+                let prev_sky = prev_d <= 0.0;
                 if prev_sky == is_sky {
                     let ref_d = select(prev_ndc.z, 0.0, is_sky);
-                    let d_err = abs(prev_d - ref_d) / max(max(prev_d, ref_d), 0.0005);
+                    let d_err = abs(prev_d - ref_d) / max(max(prev_d, ref_d), 1e-6);
                     let disocc = select(1.0 - smoothstep(0.05, 0.20, d_err), 1.0, is_sky);
                     let motion_uv = length(prev_uv - uv);
                     let pan_trust = 1.0 - smoothstep(0.08, 0.22, motion_uv);
                     let trust = disocc * pan_trust;
                     if trust > 0.02 {
-                        let hist = textureSampleLevel(prev_mist, linear_clamp, prev_uv, 0.0);
+                        let prev_half_uv = clamp(
+                            prev_half_pos / vec2<f32>(half_dims),
+                            vec2<f32>(0.0),
+                            vec2<f32>(1.0),
+                        );
+                        let hist = textureSampleLevel(prev_mist, linear_clamp, prev_half_uv, 0.0);
                         // Soft neighborhood clamp prevents trailing shafts on rapid pan.
                         let hist_clamped = clamp(
                             hist,
@@ -262,7 +269,7 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     let half_dims = vec2<i32>(textureDimensions(mist_half));
     let max_hp = max(half_dims - vec2<i32>(1), vec2<i32>(0));
     let d_full = textureLoad(up_view_depth, px, 0);
-    let full_sky = d_full <= 0.00001;
+    let full_sky = d_full <= 0.0;
 
     // Depth-aware 4-tap bilateral upsample across the surrounding half-res texels.
     let h_pos = vec2<f32>(px) * 0.5;
@@ -287,28 +294,35 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     var w_acc = 0.0;
     var best_tap = h0;
     var best_err = 1e9;
+    var has_match = false;
 
     for (var i = 0u; i < 4u; i = i + 1u) {
         let tp = taps[i];
         let dh = textureLoad(depth_half, tp, 0).r;
-        let tap_sky = dh <= 0.00001;
-        let err = abs(d_full - dh) / max(max(d_full, dh), 0.0003);
-        if tap_sky == full_sky && err < best_err {
+        let tap_sky = dh <= 0.0;
+        if tap_sky != full_sky {
+            continue;
+        }
+        has_match = true;
+        let err = select(abs(d_full - dh) / max(max(d_full, dh), 1e-6), 0.0, full_sky);
+        if err < best_err {
             best_err = err;
             best_tap = tp;
         }
-        let sky_match = select(0.001, 1.0, tap_sky == full_sky);
-        let wd = exp(-err * 14.0) * sky_match;
+        let wd = exp(-err * 14.0);
         let w = bw[i] * wd;
         mist_acc += textureLoad(mist_half, tp, 0) * w;
         w_acc += w;
     }
 
-    let mist = select(
-        textureLoad(mist_half, best_tap, 0),
-        mist_acc / max(w_acc, 1e-5),
-        w_acc > 1e-4,
-    );
+    var mist = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if has_match {
+        mist = select(
+            textureLoad(mist_half, best_tap, 0),
+            mist_acc / max(w_acc, 1e-6),
+            w_acc > 1e-5,
+        );
+    }
     let out_rgb = max(base.rgb * clamp(mist.a, 0.0, 1.0) + max(mist.rgb, vec3<f32>(0.0)), vec3<f32>(0.0));
     return vec4<f32>(out_rgb, base.a);
 }

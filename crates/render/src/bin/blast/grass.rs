@@ -168,6 +168,7 @@ impl TileGeometry {
 /// Register the batched 3D grass resource, `FoliageExt` PBR material plugin,
 /// and `PostUpdate` synchronization systems.
 pub fn plugin(app: &mut App) {
+    super::world_aa::configure_wave_b3(app);
     app.add_plugins(foliage_ext::FoliagePlugin)
         .init_resource::<GrassField>()
         .add_systems(

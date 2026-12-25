@@ -1,14 +1,17 @@
 //! Dual-ring 2D GPU shallow-water solver (`256x256` `Rgba16Float` ping-pong
 //! `[height, vel_x, vel_z, foam]`) with toroidal recentering, wet-mask shore
 //! reflection, up to 128 blast impulses + 128 moving-unit Kelvin V-wake emitters,
-//! and a lightweight optical Wave/Wake/Foam overlay scheduled strictly after
-//! `GasSystems::Water` and before `GasSystems::SkyBackground`.
+//! and a lightweight optical Wave/Wake/Foam overlay scheduled inside
+//! `GasSystems::Water` strictly after `draw_water` and before `render_sky`.
 
-use super::super::{fire, water, GasCamera, GasInput, PolygonModels, Scene};
+use super::super::{fire, water, water_probe, GasCamera, GasInput, PolygonModels, Scene};
 use bevy::{
     core_pipeline::{
-        prepass::ViewPrepassTextures, Core3d, Core3dSystems, FullscreenShader,
+        core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
+        prepass::ViewPrepassTextures,
+        Core3d, Core3dSystems, FullscreenShader,
     },
+    pbr::main_transmissive_pass_3d,
     prelude::*,
     render::{
         camera::TemporalJitter,
@@ -23,12 +26,11 @@ use bevy::{
             Buffer, BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId,
             CachedRenderPipelineId, Canonical, ColorTargetState, ColorWrites,
             ComputePassDescriptor, ComputePipelineDescriptor, DynamicUniformBuffer, Extent3d,
-            FragmentState, Operations, Origin3d, PipelineCache, RenderPassColorAttachment,
-            RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderStages,
-            ShaderType, Specializer, SpecializerKey, StorageTextureAccess, TexelCopyBufferLayout,
-            TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension,
-            TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-            TextureViewDimension, Variants,
+            FragmentState, Origin3d, PipelineCache, RenderPassDescriptor, RenderPipeline,
+            RenderPipelineDescriptor, ShaderStages, ShaderType, Specializer, SpecializerKey,
+            StorageTextureAccess, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
+            TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+            TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, Variants,
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         view::{ExtractedView, ViewDepthTexture, ViewTarget},
@@ -152,9 +154,53 @@ pub(super) fn pack_kelvin_wake(
     }
 }
 
+#[inline]
+pub(super) fn pack_hover_wake(
+    world_xz: Vec2,
+    vel_xz_dm_s: Vec2,
+    hull_width_dm: f32,
+    hull_length_dm: f32,
+    draft_strength: f32,
+) -> WaterImpulse {
+    let mut imp = pack_kelvin_wake(
+        world_xz,
+        vel_xz_dm_s,
+        hull_width_dm,
+        hull_length_dm,
+        draft_strength,
+    );
+    imp.vel_meta.z = 2.0;
+    imp
+}
+
+/// Plan per-ring compute dispatches for the current frame.
+/// Always dispatches a zero-dt `(1, 0.0)` clear pass on reset, toroidal origin
+/// shift (even when paused), or wet-mask change so newly wrapped cells never
+/// show stale waves from the opposite edge of the toroidal buffer.
+pub(super) fn plan_ring_steps(
+    pending_reset: bool,
+    sim_dt: f32,
+    cell_m: f32,
+    origin: [i32; 2],
+    last_stepped_origin: Option<[i32; 2]>,
+    wet_rev: u64,
+    last_stepped_wet_rev: u64,
+) -> (u32, f32, [i32; 2], bool) {
+    let clear_all = pending_reset || last_stepped_origin.is_none();
+    let prev_origin = last_stepped_origin.unwrap_or(origin);
+    if clear_all {
+        return (1, 0.0, prev_origin, true);
+    }
+    let (steps, dt_step) = cfl_substeps(sim_dt, cell_m, MAX_WATER_DEPTH_M);
+    if steps == 0 && (prev_origin != origin || wet_rev != last_stepped_wet_rev) {
+        return (1, 0.0, prev_origin, false);
+    }
+    (steps, dt_step, prev_origin, false)
+}
+
 /// Populate a `256x256` toroidal `R8Unorm` water-depth mask directly from
 /// authoritative `Water` chunks intersecting `[origin, origin + 256)`.
-/// `0` = dry shoreline/terrain, `1..=255` = wet depth (`0..MAX_WATER_DEPTH_M`).
+/// `0` = dry shoreline/terrain, `1..=255` = cell-averaged wet depth (`0..MAX_WATER_DEPTH_M`).
 pub(super) fn fill_toroidal_wet_mask(
     water: &Water,
     origin: [i32; 2],
@@ -173,7 +219,8 @@ pub(super) fn fill_toroidal_wet_mask(
     let cap = water.tuning.units_per_voxel.max(1) as f32;
     let chunk_dm = MESH_SIDE as i32;
 
-    // Accumulate column water depth in decimetres per ring cell (in toroidal storage).
+    // Accumulate unclamped column water depth (dm) across all chunks per toroidal cell,
+    // then divide by cell area `(cell_dm * cell_dm)` before clamping to `MAX_WATER_DEPTH_M`.
     let mut depth_dm = vec![0.0f32; GRID_AREA];
     for (chunk, _) in water.chunks() {
         let cx0 = chunk[0] as i32 * chunk_dm;
@@ -209,15 +256,18 @@ pub(super) fn fill_toroidal_wet_mask(
                     let cell_x = wx.div_euclid(cell_dm);
                     let tx = toroidal_index(cell_x);
                     let idx = tz * GRID_SIDE + tx;
-                    depth_dm[idx] = (depth_dm[idx] + col_sum).min(MAX_WATER_DEPTH_M * 10.0);
+                    depth_dm[idx] += col_sum;
                 }
             }
         }
     }
-    let scale = 255.0 / (MAX_WATER_DEPTH_M * 10.0);
-    for (dst, &d) in out.iter_mut().zip(depth_dm.iter()) {
-        if d > 0.0 {
-            *dst = (d * scale).round().clamp(1.0, 255.0) as u8;
+    let inv_cell_area = 1.0 / (cell_dm as f32 * cell_dm as f32);
+    let max_depth_dm = MAX_WATER_DEPTH_M * 10.0;
+    let scale = 255.0 / max_depth_dm;
+    for (dst, &sum_dm) in out.iter_mut().zip(depth_dm.iter()) {
+        if sum_dm > 0.0 {
+            let avg_dm = (sum_dm * inv_cell_area).min(max_depth_dm);
+            *dst = (avg_dm * scale).round().clamp(1.0, 255.0) as u8;
         }
     }
 }
@@ -314,15 +364,21 @@ fn unit_in_or_over_water(w: &Water, pos: Vec3, is_hover: bool) -> bool {
 /// toroidal wet masks from authoritative read-only simulation state.
 #[allow(clippy::too_many_arguments)]
 fn collect_water_sim_input(
-    scene: Res<Scene>,
-    gas: Res<GasInput>,
-    mood: Res<Mood>,
+    scene: Option<Res<Scene>>,
+    gas: Option<Res<GasInput>>,
+    mood: Option<Res<Mood>>,
     models: Option<Res<PolygonModels>>,
     effects: Option<Res<fire::Effects>>,
+    water_study: Option<Res<water_probe::Probe>>,
     cameras: Query<&Transform, With<GasCamera>>,
     mut state: Local<CollectorState>,
     mut out: ResMut<WaterSimInput>,
 ) {
+    let (Some(scene), Some(gas), Some(mood)) = (scene, gas, mood) else {
+        out.active = false;
+        out.sim_dt = 0.0;
+        return;
+    };
     let optical = *mood != Mood::Legacy
         && models.is_none_or(|m| m.0)
         && gas.params.world_quality.w > 0.5
@@ -330,7 +386,12 @@ fn collect_water_sim_input(
         && (gas.params.look.y as u32) == 0;
 
     if !optical {
+        state.last_sim_time = None;
+        state.ring0_origin = None;
+        state.ring1_origin = None;
+        state.seen_events.clear();
         out.active = false;
+        out.reset = true;
         out.sim_dt = 0.0;
         return;
     }
@@ -414,6 +475,54 @@ fn collect_water_sim_input(
         &mut st.wet_rev_counter,
     );
 
+    use render::gas::ground_detail::{classify_chassis, ChassisClass};
+    let mut hover_positions: Vec<Vec2> = Vec::new();
+    let mut wake_impulses: Vec<WaterImpulse> = Vec::new();
+    for u in scene
+        .sim
+        .units
+        .iter()
+        .chain((!scene.sim.battle_mode()).then_some(&scene.sim.gun))
+    {
+        if wake_impulses.len() >= MAX_WAKE_EMITTERS {
+            break;
+        }
+        if !u.status.alive {
+            continue;
+        }
+        let is_hover = classify_chassis(u) == ChassisClass::Hover;
+        let speed_dm_s = u.motion.drive.vel.to_f64_lossy() as f32;
+        if !is_hover && speed_dm_s.abs() < 0.35 {
+            continue;
+        }
+        let pos = Vec3::new(
+            u.motion.pos[0].to_f64_lossy() as f32,
+            u.motion.pos[1].to_f64_lossy() as f32,
+            u.motion.pos[2].to_f64_lossy() as f32,
+        );
+        if !unit_in_or_over_water(&scene.sim.water, pos, is_hover) {
+            continue;
+        }
+        let xz = Vec2::new(pos.x, pos.z);
+        if is_hover {
+            hover_positions.push(xz);
+        }
+        let heading = Vec2::new(
+            u.pose.x.x.to_f64_lossy() as f32,
+            u.pose.x.z.to_f64_lossy() as f32,
+        )
+        .normalize_or_zero();
+        let vel_xz = heading * speed_dm_s;
+        let scale_dm = u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+        let width_dm = (u.body.vol.nz as f32 * scale_dm).clamp(6.0, 64.0);
+        let length_dm = (u.body.vol.nx as f32 * scale_dm).clamp(8.0, 96.0);
+        if is_hover {
+            wake_impulses.push(pack_hover_wake(xz, vel_xz, width_dm, length_dm, 0.45));
+        } else {
+            wake_impulses.push(pack_kelvin_wake(xz, vel_xz, width_dm, length_dm, 0.82));
+        }
+    }
+
     let mut impulses = Vec::with_capacity(64);
     // 1. Collect up to 128 blast/splash impulses from recent timeline events.
     if !scene.paused {
@@ -454,13 +563,22 @@ fn collect_water_sim_input(
                 impulses.push(pack_blast_impulse(Vec2::new(ev.at.x, ev.at.z), rad_dm, strength));
             }
         }
-        // Also capture synthetic/probe ripples (e.g. `--water-contact`) when newly born.
-        if impulses.is_empty() {
+        // Capture synthetic `--water-contact` probe ripples unconditionally when the
+        // study resource is active (never blocked by battle splashes and never
+        // re-ingesting periodic hover ripples in live play as blast craters).
+        if water_study.is_some() {
             for (slot, r) in gas.params.ripples.iter().enumerate() {
                 if r.w <= 0.0 || impulses.len() >= MAX_BLAST_IMPULSES {
                     break;
                 }
                 if r.z < 0.09 {
+                    let r_xz = Vec2::new(r.x, r.y);
+                    let near_hover = hover_positions
+                        .iter()
+                        .any(|&hp| hp.distance_squared(r_xz) < 12.0 * 12.0);
+                    if near_hover {
+                        continue;
+                    }
                     let key = (0x5249_5000u32 ^ slot as u32, r.x.to_bits() ^ r.y.to_bits());
                     if !state.seen_events.contains(&key) {
                         if state.seen_events.len() >= 512 {
@@ -468,7 +586,7 @@ fn collect_water_sim_input(
                         }
                         state.seen_events.push_back(key);
                         impulses.push(pack_blast_impulse(
-                            Vec2::new(r.x, r.y),
+                            r_xz,
                             (r.w * 28.0).clamp(8.0, 96.0),
                             (0.45 + r.w * 0.65).clamp(0.35, 1.5),
                         ));
@@ -478,53 +596,8 @@ fn collect_water_sim_input(
         }
     }
 
-    // 2. Collect up to 128 moving-unit Kelvin V-wake emitters (wading + hover units).
-    use render::gas::ground_detail::{classify_chassis, ChassisClass};
-    let mut wake_count = 0usize;
-    for u in scene
-        .sim
-        .units
-        .iter()
-        .chain((!scene.sim.battle_mode()).then_some(&scene.sim.gun))
-    {
-        if wake_count >= MAX_WAKE_EMITTERS {
-            break;
-        }
-        if !u.status.alive {
-            continue;
-        }
-        let is_hover = classify_chassis(u) == ChassisClass::Hover;
-        let speed_dm_s = u.motion.drive.vel.to_f64_lossy() as f32;
-        if !is_hover && speed_dm_s.abs() < 0.35 {
-            continue;
-        }
-        let pos = Vec3::new(
-            u.motion.pos[0].to_f64_lossy() as f32,
-            u.motion.pos[1].to_f64_lossy() as f32,
-            u.motion.pos[2].to_f64_lossy() as f32,
-        );
-        if !unit_in_or_over_water(&scene.sim.water, pos, is_hover) {
-            continue;
-        }
-        let heading = Vec2::new(
-            u.pose.x.x.to_f64_lossy() as f32,
-            u.pose.x.z.to_f64_lossy() as f32,
-        )
-        .normalize_or_zero();
-        let vel_xz = heading * speed_dm_s;
-        let scale_dm = u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
-        let width_dm = (u.body.vol.nz as f32 * scale_dm).clamp(6.0, 64.0);
-        let length_dm = (u.body.vol.nx as f32 * scale_dm).clamp(8.0, 96.0);
-        let draft = if is_hover { 0.45 } else { 0.82 };
-        impulses.push(pack_kelvin_wake(
-            Vec2::new(pos.x, pos.z),
-            vel_xz,
-            width_dm,
-            length_dm,
-            draft,
-        ));
-        wake_count += 1;
-    }
+    // 2. Append up to 128 moving-unit Kelvin V-wake & hover downdraft emitters.
+    impulses.extend(wake_impulses);
 
     out.active = true;
     out.reset = full_reset;
@@ -562,6 +635,8 @@ struct RingGpu {
     wet_view: TextureView,
     read_idx: usize,
     uploaded_wet_rev: u64,
+    last_stepped_origin: Option<[i32; 2]>,
+    last_stepped_wet_rev: u64,
     step_groups: [Option<(BufferId, BindGroup)>; 2],
 }
 
@@ -609,6 +684,8 @@ impl RingGpu {
             wet_view,
             read_idx: 0,
             uploaded_wet_rev: 0,
+            last_stepped_origin: None,
+            last_stepped_wet_rev: 0,
             step_groups: [None, None],
         }
     }
@@ -663,6 +740,7 @@ struct WaterSimGpu {
     overlay_uniforms: DynamicUniformBuffer<WaterSimOverlayUniform>,
     step_offsets: [Vec<u32>; 2],
     last_stepped_seq: u64,
+    pending_reset: bool,
 }
 
 fn init_water_sim_gpu(
@@ -750,6 +828,7 @@ fn init_water_sim_gpu(
         overlay_uniforms: DynamicUniformBuffer::default(),
         step_offsets: [Vec::new(), Vec::new()],
         last_stepped_seq: 0,
+        pending_reset: true,
     });
 }
 
@@ -766,6 +845,9 @@ fn prepare_water_sim(
     let (Some(input), Some(mut gpu)) = (input, gpu) else {
         return Ok(());
     };
+    if input.reset {
+        gpu.pending_reset = true;
+    }
     if !input.active {
         gpu.step_offsets[0].clear();
         gpu.step_offsets[1].clear();
@@ -819,14 +901,18 @@ fn prepare_water_sim(
         (RING1_CELL_M, RING1_CELL_DM, &input.ring1, 1.0f32),
     ];
     for (ri, &(cell_m, cell_dm, snap, ring_idx)) in ring_specs.iter().enumerate() {
-        let (steps, dt_step) = if input.reset {
-            (1u32, 0.0f32)
-        } else {
-            cfl_substeps(input.sim_dt, cell_m, MAX_WATER_DEPTH_M)
-        };
+        let (steps, dt_step, prev_stepped, clear_all) = plan_ring_steps(
+            gpu.pending_reset,
+            input.sim_dt,
+            cell_m,
+            snap.origin,
+            gpu.rings[ri].last_stepped_origin,
+            snap.wet_rev,
+            gpu.rings[ri].last_stepped_wet_rev,
+        );
         for sub in 0..steps {
             let prev_org = if sub == 0 {
-                snap.prev_origin
+                prev_stepped
             } else {
                 snap.origin
             };
@@ -834,9 +920,9 @@ fn prepare_water_sim(
                 origin: IVec4::new(snap.origin[0], snap.origin[1], prev_org[0], prev_org[1]),
                 grid: Vec4::new(cell_m, cell_dm, dt_step, input.sim_time),
                 flags: Vec4::new(
-                    if input.reset && sub == 0 { 1.0 } else { 0.0 },
-                    if sub == 0 && !input.reset { 1.0 } else { 0.0 },
-                    impulse_count as f32,
+                    if clear_all && sub == 0 { 1.0 } else { 0.0 },
+                    if sub == 0 && !clear_all { 1.0 } else { 0.0 },
+                    if clear_all { 0.0 } else { impulse_count as f32 },
                     ring_idx,
                 ),
             };
@@ -891,9 +977,11 @@ fn prepare_water_sim(
     Ok(())
 }
 
-/// Core3d system ordered strictly `.after(GasSystems::Water).before(GasSystems::SkyBackground)`:
+/// Core3d system ordered inside `GasSystems::Water` strictly after `draw_water`
+/// (and therefore automatically before `render_sky` and `GasSystems::SkyBackground`):
 /// advances the dual-ring 2D shallow-water PDE once per simulation frame, then
-/// composites dynamic wave glint, caustics, Kelvin V-wakes, and foam onto live water pixels.
+/// composites dynamic wave glint, caustics, Kelvin V-wakes, and foam in-place onto
+/// live water pixels without flipping `ViewTarget::post_process_write()`.
 fn draw_water_sim(
     view: ViewQuery<
         (
@@ -935,18 +1023,27 @@ fn draw_water_sim(
     let diagnostics = diagnostics.as_deref();
 
     // 1. Step both shallow-water rings once per extracted frame sequence.
+    // Only mark `last_stepped_seq`, `pending_reset`, and `last_stepped_origin`
+    // after the compute pipeline is actually ready and dispatched.
     if gpu.last_stepped_seq != input.frame_seq {
         if let Some(step_pipe) = cache.get_compute_pipeline(gpu.step_pipeline) {
             let step_layout = cache.get_bind_group_layout(&gpu.step_layout);
             let device = ctx.render_device().clone();
+            let snap_origins = [input.ring0.origin, input.ring1.origin];
+            let snap_wet_revs = [input.ring0.wet_rev, input.ring1.wet_rev];
             let WaterSimGpu {
                 rings,
                 impulse_buf,
                 step_uniforms,
                 step_offsets,
+                last_stepped_seq,
+                pending_reset,
                 ..
             } = &mut *gpu;
-            if let (Some(step_buf), Some(step_binding)) =
+            let has_work = !step_offsets[0].is_empty() || !step_offsets[1].is_empty();
+            if !has_work {
+                *last_stepped_seq = input.frame_seq;
+            } else if let (Some(step_buf), Some(step_binding)) =
                 (step_uniforms.buffer(), step_uniforms.binding())
             {
                 let step_buf_id = step_buf.id();
@@ -990,24 +1087,48 @@ fn draw_water_sim(
                         }
                         rings[ri].read_idx = write_i;
                     }
+                    if !step_offsets[ri].is_empty() {
+                        rings[ri].last_stepped_origin = Some(snap_origins[ri]);
+                        rings[ri].last_stepped_wet_rev = snap_wet_revs[ri];
+                    }
                 }
                 step_span.end(ctx.command_encoder());
+                *pending_reset = false;
+                *last_stepped_seq = input.frame_seq;
             }
         }
-        gpu.last_stepped_seq = input.frame_seq;
     }
 
-    // 2. Optical Wave/Wake/Foam overlay on live water pixels (0.00 ms on dry pixels).
+    // 2. Optical Wave/Wake/Foam overlay in-place on `main_texture` (matches
+    // `gas::draw_water` copy-to-other + `get_unsampled_color_attachment()`, zero
+    // `post_process_write()` flip inside `MainPass`, `discard;` on dry pixels).
     let Some(ov_binding) = gpu.overlay_uniforms.binding() else {
         return;
     };
-    let post = target.post_process_write();
+    if !target
+        .main_texture_other()
+        .usage()
+        .contains(TextureUsages::COPY_DST)
+        || !target
+            .main_texture()
+            .usage()
+            .contains(TextureUsages::COPY_SRC)
+    {
+        return;
+    }
+    let copy_size = target.main_texture().size();
+    ctx.command_encoder().copy_texture_to_texture(
+        target.main_texture().as_image_copy(),
+        target.main_texture_other().as_image_copy(),
+        copy_size,
+    );
+    let scene_copy_view = target.main_texture_other_view();
     let ov_layout = cache.get_bind_group_layout(&gpu.overlay_layout);
     let ov_bg = ctx.render_device().create_bind_group(
         "water_sim_overlay_bg",
         &ov_layout,
         &BindGroupEntries::with_indices((
-            (10, post.source),
+            (10, scene_copy_view),
             (11, bed_depth),
             (12, view_depth.view()),
             (13, gpu.rings[0].current_view()),
@@ -1021,12 +1142,7 @@ fn draw_water_sim(
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("water_sim_overlay_pass"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: post.destination,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations::default(),
-            })],
+            color_attachments: &[Some(target.get_unsampled_color_attachment())],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -1039,17 +1155,50 @@ fn draw_water_sim(
     ov_span.end(ctx.command_encoder());
 }
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+struct WaterSimOverlaySet;
+
+/// Order `WaterSimOverlaySet` (`draw_water_sim`) strictly after `gas::draw_water`
+/// (and any other system registered inside `GasSystems::Water`), so
+/// `gas::GasPlugin::cleanup` ordering `GasSystems::Water` before `render_sky`
+/// automatically keeps both water passes strictly before atmosphere aerial haze
+/// and sky rendering. Uses a dedicated `SystemSet` because Bevy forbids
+/// `configure_sets` directly on a `SystemTypeSet`.
+fn order_water_sim_after_gas_water(schedule: &mut Schedule) {
+    use bevy::ecs::schedule::NodeId;
+    let sets = &schedule.graph().system_sets;
+    let (Some(water_key), Some(overlay_key)) = (
+        sets.get_key(GasSystems::Water.intern()),
+        sets.get_key(WaterSimOverlaySet.intern()),
+    ) else {
+        return;
+    };
+    let hier = schedule.graph().hierarchy().graph();
+    let prior_water_sets: Vec<_> = schedule
+        .graph()
+        .systems
+        .iter()
+        .filter_map(|(key, sys, _)| {
+            let node = NodeId::System(key);
+            if !hier.contains_edge(NodeId::Set(water_key), node)
+                || hier.contains_edge(NodeId::Set(overlay_key), node)
+            {
+                return None;
+            }
+            sys.default_system_sets()
+                .into_iter()
+                .find(|set| set.system_type().is_some())
+        })
+        .collect();
+    for prior in prior_water_sets {
+        schedule.configure_sets(WaterSimOverlaySet.after(prior));
+    }
+}
+
 pub(super) struct WaterSimPlugin;
 
 impl Plugin for WaterSimPlugin {
     fn build(&self, app: &mut App) {
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
-                include_str!("water_sim.wgsl"),
-                "render/src/bin/blast/water_sim.wgsl",
-            ));
         app.init_resource::<WaterSimInput>()
             .add_plugins(ExtractResourcePlugin::<WaterSimInput>::default())
             .add_systems(
@@ -1057,6 +1206,18 @@ impl Plugin for WaterSimPlugin {
                 collect_water_sim_input.after(super::super::world_quality::publish),
             );
 
+        if app.get_sub_app(RenderApp).is_none()
+            || !app.world().contains_resource::<Assets<Shader>>()
+        {
+            return;
+        }
+        let shader = app
+            .world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .add(Shader::from_wgsl(
+                include_str!("water_sim.wgsl"),
+                "render/src/bin/blast/water_sim.wgsl",
+            ));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -1071,9 +1232,20 @@ impl Plugin for WaterSimPlugin {
                 Core3d,
                 draw_water_sim
                     .in_set(Core3dSystems::MainPass)
-                    .after(GasSystems::Water)
-                    .before(GasSystems::SkyBackground),
+                    .in_set(GasSystems::Water)
+                    .in_set(WaterSimOverlaySet)
+                    .after(main_opaque_pass_3d)
+                    .before(GasSystems::SkyBackground)
+                    .before(main_transmissive_pass_3d)
+                    .before(main_transparent_pass_3d),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app.edit_schedule(Core3d, order_water_sim_after_gas_water);
     }
 }
 
@@ -1117,7 +1289,7 @@ mod tests {
                 let phase_c = (GRAVITY * depth_m).sqrt();
                 let courant = (phase_c * dt_in / dx).min(0.44);
                 let dt = courant * dx / phase_c.max(0.1);
-                let lw = 0.32 * courant * courant;
+                let lw = 0.55 * courant * courant;
 
                 let xi = x as i32;
                 let zi = z as i32;
@@ -1255,6 +1427,8 @@ mod tests {
         assert_eq!(wake.vel_meta.x, 18.0);
         assert_eq!(wake.vel_meta.y, -6.0);
         assert_eq!(wake.vel_meta.w, 28.0);
+        let hover = pack_hover_wake(Vec2::new(420.0, 510.0), Vec2::ZERO, 16.0, 24.0, 0.45);
+        assert_eq!(hover.vel_meta.z, 2.0);
         assert_eq!(MAX_BLAST_IMPULSES, 128);
         assert_eq!(MAX_WAKE_EMITTERS, 128);
         assert_eq!(MAX_TOTAL_IMPULSES, 256);
@@ -1271,6 +1445,232 @@ mod tests {
         let tz = toroidal_index(25i32.div_euclid(RING0_CELL_DM as i32));
         assert!(mask[tz * GRID_SIDE + tx] > 0);
         assert_eq!(mask[toroidal_index(100) * GRID_SIDE + toroidal_index(100)], 0);
+    }
+
+    #[test]
+    fn wet_mask_averages_column_depths_so_shallow_puddle_does_not_saturate_to_max_depth() {
+        // Build a ~13 cm (1.32 dm mean: 1.0 dm base across all columns + 2nd dm on 32% of columns)
+        // puddle spanning an entire 20x20 dm Ring 1 cell (400 columns, 16 Ring 0 cells).
+        // Before the P0-4 averaging fix, summing 25 columns saturated Ring 0 to 255 (3.2 m)
+        // and summing 400 columns saturated Ring 1 to 255 (3.2 m)!
+        let mut w = Water::new();
+        for z in 20..40 {
+            for x in 20..40 {
+                assert!(w.edit_volume([x, 4, z], true));
+                let lx = (x - 20) % 5;
+                let lz = (z - 20) % 5;
+                if lx * 5 + lz < 8 {
+                    assert!(w.edit_volume([x, 5, z], true));
+                }
+            }
+        }
+        // Expected average depth = (25 + 8) / 25 = 1.32 dm = 13.2 cm -> round(1.32 / 32.0 * 255) = 11.
+        let origin0 = snap_ring_origin(Vec2::new(30.0, 30.0), RING0_CELL_DM);
+        let mut mask0 = vec![0u8; GRID_AREA];
+        fill_toroidal_wet_mask(&w, origin0, RING0_CELL_DM as i32, &mut mask0);
+        let q0 = mask0
+            [toroidal_index(25i32.div_euclid(5)) * GRID_SIDE + toroidal_index(25i32.div_euclid(5))];
+        assert!(
+            (9..=13).contains(&q0),
+            "Ring 0 13 cm puddle must quantize near ~11 (0.132 m), NOT saturate to 255 (3.2 m): got {q0}"
+        );
+
+        // Ring 1 (cell_dm = 20): expected quantized value = 11 (NOT 255!).
+        let origin1 = snap_ring_origin(Vec2::new(30.0, 30.0), RING1_CELL_DM);
+        let mut mask1 = vec![0u8; GRID_AREA];
+        fill_toroidal_wet_mask(&w, origin1, RING1_CELL_DM as i32, &mut mask1);
+        let q1 = mask1[toroidal_index(20i32.div_euclid(20)) * GRID_SIDE
+            + toroidal_index(20i32.div_euclid(20))];
+        assert!(
+            (9..=13).contains(&q1),
+            "Ring 1 13 cm puddle must quantize near ~11 (0.132 m), NOT saturate to 255 (3.2 m): got {q1}"
+        );
+
+        // Deep 1.6 m (16 dm) cell quantizes near half-scale (~128).
+        let mut deep = Water::new();
+        for z in 0..5 {
+            for x in 0..5 {
+                for y in 2..18 {
+                    assert!(deep.edit_volume([x, y, z], true));
+                }
+            }
+        }
+        let origin_d = snap_ring_origin(Vec2::new(2.0, 2.0), RING0_CELL_DM);
+        let mut mask_d = vec![0u8; GRID_AREA];
+        fill_toroidal_wet_mask(&deep, origin_d, RING0_CELL_DM as i32, &mut mask_d);
+        let qd = mask_d[toroidal_index(0) * GRID_SIDE + toroidal_index(0)];
+        assert!(
+            (126..=130).contains(&qd),
+            "1.6 m basin should quantize near 128, got {qd}"
+        );
+    }
+
+    #[test]
+    fn shallow_water_pde_is_von_neumann_stable_at_courant_042_in_open_basin() {
+        // Worst-case Courant = 0.42, full depth wet = 1.0, excited with the previously
+        // unstable diagonal Fourier mode (theta_x = 0.8, theta_z = 0.8) in a large
+        // interior basin far from the border sponge.
+        let n = 64usize;
+        let wet = vec![1.0f32; n * n];
+        let mut a = vec![Vec4::ZERO; n * n];
+        let mut b = vec![Vec4::ZERO; n * n];
+        for z in 12..(n - 12) {
+            for x in 12..(n - 12) {
+                let env = (((x as f32 - 32.0).powi(2) + (z as f32 - 32.0).powi(2)) / -128.0).exp();
+                let wave = (0.8 * x as f32 + 0.8 * z as f32).cos();
+                a[z * n + x].x = 0.45 * env * wave;
+            }
+        }
+        let c_max = (GRAVITY * MAX_WATER_DEPTH_M).sqrt();
+        let dt_cfl_042 = 0.42 * RING0_CELL_M / c_max;
+        let energy = |grid: &[Vec4]| -> f32 {
+            grid.iter()
+                .map(|s| GRAVITY * s.x * s.x + MAX_WATER_DEPTH_M * (s.y * s.y + s.z * s.z))
+                .sum()
+        };
+        let initial_energy = energy(&a);
+        assert!(initial_energy > 1.0);
+        let mut max_abs_h = 0.0f32;
+        for step in 0..250 {
+            cpu_step_swe(n, RING0_CELL_M, dt_cfl_042, &wet, &a, &mut b);
+            std::mem::swap(&mut a, &mut b);
+            let step_peak = a.iter().map(|s| s.x.abs()).fold(0.0f32, f32::max);
+            assert!(
+                step_peak.is_finite() && step_peak < 0.75,
+                "SWE von-Neumann instability at step {step}: peak |h| = {step_peak}"
+            );
+            max_abs_h = max_abs_h.max(step_peak);
+        }
+        let final_energy = energy(&a);
+        assert!(
+            final_energy < initial_energy * 0.25,
+            "SWE energy failed to decay at Courant 0.42: initial={initial_energy:.3}, final={final_energy:.3}, peak={max_abs_h:.3}"
+        );
+    }
+
+    #[test]
+    fn plan_ring_steps_clears_toroidal_wrap_on_paused_pan_and_latches_reset() {
+        // Initial unstepped ring forces a full clear pass even when paused.
+        let (steps, dt, prev, clear_all) =
+            plan_ring_steps(false, 0.0, RING0_CELL_M, [10, 20], None, 1, 0);
+        assert_eq!((steps, dt, prev, clear_all), (1, 0.0, [10, 20], true));
+
+        // Paused with identical origin & wet_rev does zero work.
+        let (steps, dt, prev, clear_all) =
+            plan_ring_steps(false, 0.0, RING0_CELL_M, [10, 20], Some([10, 20]), 1, 1);
+        assert_eq!((steps, dt, prev, clear_all), (0, 0.0, [10, 20], false));
+
+        // Paused camera pan shifts origin -> must dispatch a zero-dt (1, 0.0) wrap clear
+        // referencing the true last-stepped origin so exposed edge cells zero out cleanly.
+        let (steps, dt, prev, clear_all) =
+            plan_ring_steps(false, 0.0, RING0_CELL_M, [14, 18], Some([10, 20]), 2, 1);
+        assert_eq!((steps, dt, prev, clear_all), (1, 0.0, [10, 20], false));
+
+        // Pending reset latches full clear even when sim_dt > 0.
+        let (steps, dt, _, clear_all) =
+            plan_ring_steps(true, 1.0 / 60.0, RING0_CELL_M, [14, 18], Some([14, 18]), 2, 2);
+        assert_eq!((steps, dt, clear_all), (1, 0.0, true));
+    }
+
+    #[test]
+    fn water_sim_orders_inside_gas_water_after_draw_water_and_before_render_sky() {
+        #[derive(Resource, Default)]
+        struct Log(Vec<&'static str>);
+
+        fn fake_draw_water(mut l: ResMut<Log>) {
+            l.0.push("draw_water");
+        }
+        fn fake_water_sim(mut l: ResMut<Log>) {
+            l.0.push("draw_water_sim");
+        }
+        fn fake_render_sky(mut l: ResMut<Log>) {
+            l.0.push("render_sky");
+        }
+        fn fake_sky_bg(mut l: ResMut<Log>) {
+            l.0.push("sky_bg");
+        }
+
+        // 1. Run `order_water_sim_after_gas_water` on a schedule executing real order.
+        let mut world = World::new();
+        world.init_resource::<Log>();
+        let mut schedule = Schedule::new(Core3d);
+        schedule.add_systems((
+            fake_draw_water
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::Water)
+                .before(GasSystems::SkyBackground),
+            fake_water_sim
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::Water)
+                .in_set(WaterSimOverlaySet)
+                .before(GasSystems::SkyBackground),
+            fake_render_sky
+                .in_set(Core3dSystems::MainPass)
+                .after(GasSystems::Water)
+                .before(GasSystems::SkyBackground),
+            fake_sky_bg
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::SkyBackground)
+                .after(GasSystems::Water),
+        ));
+        order_water_sim_after_gas_water(&mut schedule);
+        schedule.run(&mut world);
+        assert_eq!(
+            world.resource::<Log>().0,
+            vec!["draw_water", "draw_water_sim", "render_sky", "sky_bg"]
+        );
+
+        // 2. Also verify the real `draw_water_sim` system initializes cleanly in Core3d.
+        let mut real_sched = Schedule::new(Core3d);
+        real_sched.add_systems((
+            fake_draw_water
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::Water),
+            draw_water_sim
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::Water)
+                .in_set(WaterSimOverlaySet),
+            fake_render_sky
+                .in_set(Core3dSystems::MainPass)
+                .after(GasSystems::Water),
+        ));
+        order_water_sim_after_gas_water(&mut real_sched);
+        use bevy::ecs::schedule::{IntoSystemSet, NodeId};
+        let sets = &real_sched.graph().system_sets;
+        let overlay_key = sets
+            .get_key(WaterSimOverlaySet.intern())
+            .expect("WaterSimOverlaySet");
+        let water_set_key = sets
+            .get_key(fake_draw_water.into_system_set().intern())
+            .expect("fake_draw_water set");
+        let gas_water_key = sets
+            .get_key(GasSystems::Water.intern())
+            .expect("GasSystems::Water");
+        let dep = real_sched.graph().dependency().graph();
+        let hier = real_sched.graph().hierarchy().graph();
+        assert!(
+            dep.contains_edge(NodeId::Set(water_set_key), NodeId::Set(overlay_key)),
+            "WaterSimOverlaySet must be ordered strictly after prior GasSystems::Water systems"
+        );
+        let sim_sys_node = real_sched
+            .graph()
+            .systems
+            .iter()
+            .find_map(|(k, _, _)| {
+                let node = NodeId::System(k);
+                hier.contains_edge(NodeId::Set(overlay_key), node)
+                    .then_some(node)
+            })
+            .expect("draw_water_sim node");
+        assert!(
+            hier.contains_edge(NodeId::Set(gas_water_key), sim_sys_node),
+            "draw_water_sim must reside inside GasSystems::Water so gas.rs orders it before render_sky"
+        );
+        let mut real_world = World::new();
+        real_world.init_resource::<Log>();
+        real_sched
+            .initialize(&mut real_world)
+            .expect("valid Core3d graph");
     }
 
     #[test]

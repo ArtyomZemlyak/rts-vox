@@ -78,6 +78,7 @@ pub(super) fn mist_profile(
 ) -> MistProfile {
     let legacy = mood == Mood::Legacy
         || (params.look.y as u32) != 0
+        || params.world_quality.x < 0.5
         || params.world_quality.z < 0.5
         || params.terrain_wrap.w < -0.5;
     if legacy {
@@ -127,7 +128,7 @@ pub(super) fn mist_profile(
 
 /// Match `range_clouds::active_pivot` so volumetric god-rays lock onto the exact
 /// projected cloud shadow deck across PG and non-PG maps.
-pub(super) fn mist_cloud_pivot(p: &GasParams, ground_y: f32) -> Vec3 {
+pub(super) fn mist_cloud_pivot(p: &GasParams, world_size: [u32; 3], ground_y: f32) -> Vec3 {
     if p.world_quality.z > 1.5 {
         return clouds::PIVOT;
     }
@@ -140,8 +141,64 @@ pub(super) fn mist_cloud_pivot(p: &GasParams, ground_y: f32) -> Vec3 {
             p.terrain_origin.z + p.terrain.z * 0.5,
         )
     } else {
-        clouds::map_pivot(modding::range::stock_size(), ground_y)
+        let size = if world_size[0] > 0 && world_size[2] > 0 {
+            world_size
+        } else {
+            modding::range::stock_size()
+        };
+        clouds::map_pivot(size, ground_y)
     }
+}
+
+/// Mirror `gas::hiz::prev_hdr_history_continuous` so volumetric mist history
+/// resets cleanly on camera cuts, teleports, orientation snaps, FOV/ortho zoom
+/// jumps, projection switches, or scene/mood changes in both SMAA and TAA modes.
+pub(super) fn mist_history_continuous(
+    prev_scene_sig: Option<(u64, Mood, bool)>,
+    curr_scene_sig: (u64, Mood, bool),
+    curr_clip_from_view: Mat4,
+    curr_world_from_view: Mat4,
+    prev_clip_from_view: Option<Mat4>,
+    prev_world_from_view: Option<Mat4>,
+) -> bool {
+    if prev_scene_sig != Some(curr_scene_sig) {
+        return false;
+    }
+    let (Some(prev_clip), Some(prev_world)) = (prev_clip_from_view, prev_world_from_view) else {
+        return false;
+    };
+    if !prev_world.is_finite() || !curr_world_from_view.is_finite() {
+        return false;
+    }
+    let curr_is_ortho = curr_clip_from_view.w_axis.w.abs() > 0.5;
+    let prev_is_ortho = prev_clip.w_axis.w.abs() > 0.5;
+    if prev_is_ortho != curr_is_ortho {
+        return false;
+    }
+    let prev_fwd = (-prev_world.z_axis.truncate()).normalize_or_zero();
+    let curr_fwd = (-curr_world_from_view.z_axis.truncate()).normalize_or_zero();
+    let prev_up = prev_world.y_axis.truncate().normalize_or_zero();
+    let curr_up = curr_world_from_view.y_axis.truncate().normalize_or_zero();
+    if prev_fwd.dot(curr_fwd) < 0.85 || prev_up.dot(curr_up) < 0.85 {
+        return false;
+    }
+    let jump = (curr_world_from_view.w_axis.truncate() - prev_world.w_axis.truncate()).length();
+    if curr_is_ortho {
+        let curr_span = 2.0 / curr_clip_from_view.y_axis.y.abs().max(1e-6);
+        let prev_span = 2.0 / prev_clip.y_axis.y.abs().max(1e-6);
+        let zoom_ratio = (curr_span / prev_span).max(prev_span / curr_span);
+        if zoom_ratio > 1.5 || jump > curr_span.max(50.0) * 0.45 {
+            return false;
+        }
+    } else {
+        let curr_y = curr_clip_from_view.y_axis.y.abs().max(1e-6);
+        let prev_y = prev_clip.y_axis.y.abs().max(1e-6);
+        let fov_ratio = (curr_y / prev_y).max(prev_y / curr_y);
+        if fov_ratio > 1.5 || jump > 250.0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// CPU helper mirroring WGSL exponential height attenuation for unit verification.
@@ -166,14 +223,18 @@ pub(super) struct VolumetricMistContext {
     pub mood: Mood,
     pub generation: u64,
     pub ground_y: f32,
+    pub world_size: [u32; 3],
 }
 
 fn sync_mist_context(
-    scene: Res<Scene>,
-    mood: Res<Mood>,
-    gas: Res<GasInput>,
+    scene: Option<Res<Scene>>,
+    mood: Option<Res<Mood>>,
+    gas: Option<Res<GasInput>>,
     mut ctx: ResMut<VolumetricMistContext>,
 ) {
+    let (Some(scene), Some(mood), Some(gas)) = (scene, mood, gas) else {
+        return;
+    };
     let ground_y = if gas.params.terrain_wrap.w > 0.5 {
         gas.params.terrain_wrap.w - 1.0
     } else {
@@ -182,6 +243,7 @@ fn sync_mist_context(
     ctx.mood = *mood;
     ctx.generation = scene.generation;
     ctx.ground_y = ground_y;
+    ctx.world_size = scene.sim.size();
 }
 
 #[derive(Clone, Copy, Default, ShaderType)]
@@ -243,6 +305,8 @@ struct ViewVolumetricMist {
     history_valid: bool,
     enabled: bool,
     prev_unjittered_clip_from_world: Mat4,
+    prev_clip_from_view: Option<Mat4>,
+    prev_world_from_view: Option<Mat4>,
     prev_scene_sig: Option<(u64, Mood, bool)>,
     uniform_offset: u32,
     upsample_pipe: CachedRenderPipelineId,
@@ -301,6 +365,8 @@ impl ViewVolumetricMist {
             history_valid: false,
             enabled: false,
             prev_unjittered_clip_from_world: Mat4::IDENTITY,
+            prev_clip_from_view: None,
+            prev_world_from_view: None,
             prev_scene_sig: None,
             uniform_offset: 0,
             upsample_pipe,
@@ -470,7 +536,7 @@ fn prepare_volumetric_mist(
     };
     gpu.uniforms.clear();
     let params = &gas.params;
-    let pivot = mist_cloud_pivot(params, mist_ctx.ground_y);
+    let pivot = mist_cloud_pivot(params, mist_ctx.world_size, mist_ctx.ground_y);
     let sun_dir = params.sun.truncate().normalize_or_zero();
     let sun_vis = if params.sun.w > 0.01 && sun_dir.y > 0.02 {
         ((sun_dir.y - 0.02) / 0.14).clamp(0.0, 1.0)
@@ -516,7 +582,24 @@ fn prepare_volumetric_mist(
             v.resize_if_needed(&device, full_size);
             v.upsample_pipe = upsample_pipe;
             v.enabled = prof.enabled;
-            let continuous = v.history_valid && v.prev_scene_sig == Some(scene_sig);
+            let prev_clip_mat = prev_view
+                .map(|p| p.clip_from_view)
+                .or(v.prev_clip_from_view);
+            let prev_world_mat = prev_view
+                .map(|p| p.view_from_world.inverse())
+                .or(v.prev_world_from_view);
+            let continuous = v.history_valid
+                && mist_history_continuous(
+                    v.prev_scene_sig,
+                    scene_sig,
+                    view.clip_from_view,
+                    world_from_view,
+                    prev_clip_mat,
+                    prev_world_mat,
+                );
+            if !continuous {
+                v.history_valid = false;
+            }
             let prev_c = if continuous {
                 prev_view.map_or(v.prev_unjittered_clip_from_world, |p| p.clip_from_world)
             } else {
@@ -524,6 +607,8 @@ fn prepare_volumetric_mist(
             };
             v.prev_scene_sig = Some(scene_sig);
             v.prev_unjittered_clip_from_world = unjittered_clip_from_world;
+            v.prev_clip_from_view = Some(view.clip_from_view);
+            v.prev_world_from_view = Some(world_from_view);
             v.frame_index = v.frame_index.wrapping_add(1);
             let fi = v.frame_index;
             let u = VolumetricMistUniform {
@@ -570,6 +655,8 @@ fn prepare_volumetric_mist(
         created.enabled = prof.enabled;
         created.prev_scene_sig = Some(scene_sig);
         created.prev_unjittered_clip_from_world = unjittered_clip_from_world;
+        created.prev_clip_from_view = Some(view.clip_from_view);
+        created.prev_world_from_view = Some(world_from_view);
         let u = VolumetricMistUniform {
             world_from_clip,
             prev_clip_from_world: prev_clip,
@@ -721,13 +808,6 @@ pub(super) struct VolumetricMistPlugin;
 
 impl Plugin for VolumetricMistPlugin {
     fn build(&self, app: &mut App) {
-        let shader = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .add(Shader::from_wgsl(
-                include_str!("volumetric_mist.wgsl"),
-                "render/src/bin/blast/volumetric_mist.wgsl",
-            ));
         app.init_resource::<VolumetricMistContext>()
             .add_plugins(ExtractResourcePlugin::<VolumetricMistContext>::default())
             .add_systems(
@@ -735,6 +815,18 @@ impl Plugin for VolumetricMistPlugin {
                 sync_mist_context.after(super::super::world_quality::publish),
             );
 
+        if app.get_sub_app(RenderApp).is_none()
+            || !app.world().contains_resource::<Assets<Shader>>()
+        {
+            return;
+        }
+        let shader = app
+            .world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .add(Shader::from_wgsl(
+                include_str!("volumetric_mist.wgsl"),
+                "render/src/bin/blast/volumetric_mist.wgsl",
+            ));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -750,6 +842,7 @@ impl Plugin for VolumetricMistPlugin {
                 draw_volumetric_mist
                     .after(GasSystems::SkyBackground)
                     .after(GasSystems::Composite)
+                    .before(render::nuclear_volume::NuclearVolumetricSystems::Render)
                     .before(Core3dSystems::EarlyPostProcess)
                     .before(bloom)
                     .before(tonemapping),
@@ -765,13 +858,21 @@ mod tests {
     fn legacy_mood_and_diagnostic_look_bypass_volumetric_mist() {
         let mut p = GasParams::default();
         Mood::Golden.for_site(render::look::scene(), &mut p, true);
+        p.world_quality.x = 1.0;
         p.world_quality.z = 2.0;
 
+        assert!(mist_profile(Mood::Golden, &p, false, 0.0).enabled);
         assert!(!mist_profile(Mood::Legacy, &p, false, 0.0).enabled);
 
         p.look.y = 1.0;
         assert!(!mist_profile(Mood::Golden, &p, false, 0.0).enabled);
         p.look.y = 0.0;
+
+        // Lab section cuts set world_quality.x = 0.0 while keeping world_quality.z = 1.0.
+        p.world_quality.x = 0.0;
+        p.world_quality.z = 1.0;
+        assert!(!mist_profile(Mood::Golden, &p, false, 0.0).enabled);
+        p.world_quality.x = 1.0;
 
         p.world_quality.z = 0.0;
         assert!(!mist_profile(Mood::Golden, &p, false, 0.0).enabled);
@@ -822,11 +923,114 @@ mod tests {
         assert!((hg_phase_norm(0.2, 0.0) - 1.0).abs() < 1e-6);
 
         // Cloud pivot matches PG clouds::PIVOT on tier 2 and map center on non-PG maps.
-        assert_eq!(mist_cloud_pivot(&p, 272.0), clouds::PIVOT);
+        let custom_size = [4096, 512, 6144];
+        assert_eq!(mist_cloud_pivot(&p, custom_size, 272.0), clouds::PIVOT);
         p.world_quality.z = 1.0;
         p.distant = Vec4::new(625.0, 625.0, 16.0, 1.0);
         p.distant_bounds = Vec4::new(10000.0, 1024.0, 10000.0, 1.0);
-        assert_eq!(mist_cloud_pivot(&p, 272.0), Vec3::new(5000.0, 272.0, 5000.0));
+        assert_eq!(
+            mist_cloud_pivot(&p, custom_size, 272.0),
+            Vec3::new(5000.0, 272.0, 5000.0)
+        );
+        // Without distant/terrain extents, fallback uses authoritative `scene.sim.size()`.
+        p.distant = Vec4::ZERO;
+        p.terrain = Vec4::ZERO;
+        assert_eq!(
+            mist_cloud_pivot(&p, custom_size, 272.0),
+            Vec3::new(2048.0, 272.0, 3072.0)
+        );
+    }
+
+    #[test]
+    fn mist_history_resets_on_camera_cuts_teleports_and_zoom_jumps() {
+        let sig_persp = (1u64, Mood::Golden, false);
+        let sig_ortho = (1u64, Mood::Golden, true);
+        let clip_persp = Mat4::perspective_infinite_reverse_rh(0.7, 16.0 / 9.0, 0.1);
+        let clip_persp_zoom = Mat4::perspective_infinite_reverse_rh(0.3, 16.0 / 9.0, 0.1);
+        let clip_ortho = Mat4::orthographic_rh(-400.0, 400.0, -225.0, 225.0, 20000.0, 0.1);
+        let clip_ortho_zoom = Mat4::orthographic_rh(-1000.0, 1000.0, -562.5, 562.5, 20000.0, 0.1);
+        let w0 = Mat4::from_translation(Vec3::new(1000.0, 400.0, 1000.0));
+        let w_pan = Mat4::from_translation(Vec3::new(1015.0, 400.0, 1010.0));
+        let w_cut = Mat4::from_translation(Vec3::new(1500.0, 400.0, 1000.0));
+        let w_turn = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(0.9),
+            Vec3::new(1000.0, 400.0, 1000.0),
+        );
+
+        // Smooth pan keeps history continuous in both perspective and ortho.
+        assert!(mist_history_continuous(
+            Some(sig_persp),
+            sig_persp,
+            clip_persp,
+            w_pan,
+            Some(clip_persp),
+            Some(w0),
+        ));
+        assert!(mist_history_continuous(
+            Some(sig_ortho),
+            sig_ortho,
+            clip_ortho,
+            w_pan,
+            Some(clip_ortho),
+            Some(w0),
+        ));
+
+        // Teleport, orientation cut, FOV jump, ortho zoom jump, and scene change all reset.
+        assert!(!mist_history_continuous(
+            Some(sig_persp),
+            sig_persp,
+            clip_persp,
+            w_cut,
+            Some(clip_persp),
+            Some(w0),
+        ));
+        assert!(!mist_history_continuous(
+            Some(sig_persp),
+            sig_persp,
+            clip_persp,
+            w_turn,
+            Some(clip_persp),
+            Some(w0),
+        ));
+        assert!(!mist_history_continuous(
+            Some(sig_persp),
+            sig_persp,
+            clip_persp_zoom,
+            w0,
+            Some(clip_persp),
+            Some(w0),
+        ));
+        assert!(!mist_history_continuous(
+            Some(sig_ortho),
+            sig_ortho,
+            clip_ortho_zoom,
+            w0,
+            Some(clip_ortho),
+            Some(w0),
+        ));
+        assert!(!mist_history_continuous(
+            Some((1, Mood::Golden, false)),
+            (1, Mood::Dusk, false),
+            clip_persp,
+            w0,
+            Some(clip_persp),
+            Some(w0),
+        ));
+
+        // Static-camera half-res UV formula `(prev_uv * full_f * 0.5 + 0.25) / half_dims`
+        // maps exact sampled full-res pixel `fp = 2 * hp` back to texel center `(hp + 0.5) / half_dims`.
+        for (full_w, hp) in [(1920u32, 137u32), (1921, 960), (1280, 0)] {
+            let half_w = full_w.div_ceil(2) as f32;
+            let full_f = full_w as f32;
+            let fp = (hp * 2).min(full_w - 1) as f32;
+            let uv = (fp + 0.5) / full_f;
+            let prev_half_uv = (uv * full_f * 0.5 + 0.25) / half_w;
+            let expected = (hp as f32 + 0.5) / half_w;
+            assert!(
+                (prev_half_uv - expected).abs() < 1e-6,
+                "half-res reprojection drift for full_w={full_w}, hp={hp}: {prev_half_uv} vs {expected}"
+            );
+        }
     }
 
     #[test]

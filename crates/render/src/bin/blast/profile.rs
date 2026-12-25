@@ -405,7 +405,16 @@ pub fn begin(
     mut runtime_log: Option<ResMut<RuntimeLog>>,
     mut sim_worker: Option<ResMut<super::sim_worker::SimWorkerClient>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
-    temporal: Query<(), (With<super::GasCamera>, With<bevy::anti_alias::taa::TemporalAntiAliasing>)>,
+    temporal: Query<
+        (),
+        (
+            With<super::GasCamera>,
+            Or<(
+                With<bevy::anti_alias::taa::TemporalAntiAliasing>,
+                With<super::world_aa::RtsReactiveTaa>,
+            )>,
+        ),
+    >,
 ) {
     if p.output.is_none()
         || !gas.ready.load(Ordering::Relaxed)

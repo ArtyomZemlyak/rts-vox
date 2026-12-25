@@ -21,13 +21,7 @@ fn phase_scale(clip: Mat4, height: f32, downward: f32) -> Vec2 {
 
 pub(super) fn stabilise_jitter(
     input: Res<GasInput>,
-    mut views: Query<
-        (&ExtractedView, &mut TemporalJitter),
-        (
-            With<GasCamera>,
-            With<bevy::anti_alias::taa::TemporalAntiAliasing>,
-        ),
-    >,
+    mut views: Query<(&ExtractedView, &mut TemporalJitter), With<GasCamera>>,
 ) {
     let plane = (input.params.terrain_wrap.w - 1.).max(0.);
     for (view, mut jitter) in &mut views {

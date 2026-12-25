@@ -8,19 +8,23 @@ pub(super) mod volumetric_mist;
 #[path = "water_sim.rs"]
 pub(super) mod water_sim;
 
-use super::{GasCamera, PolygonModels, Scene};
+use super::{GasCamera, GasInput, PolygonModels, Scene};
 use bevy::{
     anti_alias::{
         contrast_adaptive_sharpening::ContrastAdaptiveSharpening,
         smaa::Smaa,
-        taa::{TemporalAntiAliasPipelineId, TemporalAntiAliasing},
+        taa::TemporalAntiAliasing,
     },
     core_pipeline::{
-        prepass::ViewPrepassTextures, Core3d, Core3dSystems, FullscreenShader,
+        prepass::{
+            DepthPrepass, MotionVectorPrepass, PreviousViewData, ViewPrepassTextures,
+        },
+        Core3d, Core3dSystems, FullscreenShader,
     },
+    diagnostic::FrameCount,
     prelude::*,
     render::{
-        camera::ExtractedCamera,
+        camera::{ExtractedCamera, MipBias, TemporalJitter},
         diagnostic::RecordDiagnostics,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_resource::{
@@ -41,6 +45,7 @@ use bevy::{
     shader::Shader,
 };
 use render::world_light::Mood;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Shader binding slot counts for `REACTIVE_TAA_WGSL` (asserted in tests).
 #[cfg(test)]
@@ -67,9 +72,12 @@ const REACTIVE_TAA_WGSL: &str = r#"
 // zero unguarded normalize(), <= 5/16 sampled textures, 0/8 storage buffers.
 
 struct ReactiveTaaUniform {
-    params: vec4<f32>, // x = variance_gamma, y = edge_reactive, z = water_reactive, w = vfx_reactive
-    blend: vec4<f32>,  // x = min_blend, y = max_blend, z = reactive_blend, w = motion_scale
-    flags: vec4<f32>,  // x = reset (0/1), y = reactive_strength, z = tonemap_hdr (0/1), w = has_prev_depth (0/1)
+    params: vec4<f32>,          // x = variance_gamma, y = edge_reactive, z = water_reactive, w = vfx_reactive
+    blend: vec4<f32>,           // x = min_blend, y = max_blend, z = reactive_blend, w = motion_scale
+    flags: vec4<f32>,           // x = reset (0/1), y = reactive_strength, z = tonemap_hdr (0/1), w = has_prev_depth (0/1)
+    depth_proj: vec4<f32>,      // view_from_clip [col2.z, col3.z, col2.w, col3.w] for current frame
+    prev_depth_proj: vec4<f32>, // view_from_clip [col2.z, col3.z, col2.w, col3.w] for previous frame
+    extra: vec4<f32>,           // x = has_water (0/1), y = cam_dz (dm), z = 0, w = 0
 };
 
 @group(0) @binding(0) var mask_scene: texture_2d<f32>;
@@ -151,6 +159,15 @@ fn clip_towards_aabb_center(
     return history_color;
 }
 
+fn linear_view_depth(d: f32, dp: vec4<f32>) -> f32 {
+    if d <= 0.0 {
+        return 1e6;
+    }
+    let denom = dp.z * d + dp.w;
+    let num = -(dp.x * d + dp.y);
+    return num / max(abs(denom), 1e-6);
+}
+
 @fragment
 fn build_reactive_mask(input: In) -> MaskOut {
     let dims_i = vec2<i32>(textureDimensions(mask_scene));
@@ -163,8 +180,10 @@ fn build_reactive_mask(input: In) -> MaskOut {
     let c_center = textureLoad(mask_scene, px, 0).rgb;
     let mv_c = textureLoad(mask_motion, px, 0).rg;
 
-    // 1. Live water surface (ripples, caustics, SSR glitter, Kelvin wakes, foam).
-    let is_water = surf_d > bed_d + 1e-6 && surf_d > 0.0;
+    // 1. Live water surface (gated on active water presence + relative reverse-Z
+    //    tolerance so dry non-prepass meshes never trigger false positives and
+    //    shallow shores stay protected beyond 500 m).
+    let is_water = mask_u.extra.x > 0.5 && surf_d > bed_d * (1.0 + 1e-5) && surf_d > 0.0;
     let r_water = select(0.0, mask_u.params.z, is_water);
 
     // 2. HDR VFX / tracers / plasma bolts / explosions / fire sparks.
@@ -187,7 +206,8 @@ fn build_reactive_mask(input: In) -> MaskOut {
         0.96,
     ) * mask_u.params.w;
 
-    // 3. Fast motion & silhouette velocity discontinuities (moving units / projectiles).
+    // 3. Silhouette velocity discontinuities (moving units / projectiles); keep
+    //    normal coherent RTS camera pans calm and only ramp speed_px above 12..24 px.
     let mv_px = mv_c * dims_f;
     let speed_px = length(mv_px);
     let mv_grad = max(
@@ -201,35 +221,37 @@ fn build_reactive_mask(input: In) -> MaskOut {
         ),
     );
     let r_motion = clamp(
-        smoothstep(0.35, 3.8, speed_px) * 0.44 + smoothstep(0.45, 2.2, mv_grad) * 0.56,
+        smoothstep(12.0, 24.0, speed_px) * 0.36 + smoothstep(0.45, 2.2, mv_grad) * 0.72,
         0.0,
         0.88,
     );
 
-    // 4. Thin foreground geometry edges (tank barrels, antennas, foliage silhouettes).
-    let d_diff = max(
+    // 4. Thin foreground geometry edges in linear view-space depth (perspective & ortho).
+    let surf_z = linear_view_depth(surf_d, mask_u.depth_proj);
+    let z_diff = max(
         max(
-            abs(textureLoad(mask_surf_depth, p_l, 0) - surf_d),
-            abs(textureLoad(mask_surf_depth, p_r, 0) - surf_d),
+            abs(linear_view_depth(textureLoad(mask_surf_depth, p_l, 0), mask_u.depth_proj) - surf_z),
+            abs(linear_view_depth(textureLoad(mask_surf_depth, p_r, 0), mask_u.depth_proj) - surf_z),
         ),
         max(
-            abs(textureLoad(mask_surf_depth, p_u, 0) - surf_d),
-            abs(textureLoad(mask_surf_depth, p_d, 0) - surf_d),
+            abs(linear_view_depth(textureLoad(mask_surf_depth, p_u, 0), mask_u.depth_proj) - surf_z),
+            abs(linear_view_depth(textureLoad(mask_surf_depth, p_d, 0), mask_u.depth_proj) - surf_z),
         ),
     );
-    let rel_d_edge = d_diff / max(surf_d, 0.0003);
+    let rel_d_edge = z_diff / max(surf_z, 10.0);
     let r_edge = smoothstep(0.04, 0.28, rel_d_edge) * mask_u.params.y;
 
-    // 5. Temporal depth disocclusion against previous frame's depth buffer.
+    // 5. Temporal depth disocclusion in linear view-space depth against previous frame.
     var r_disocc = 0.0;
     if mask_u.flags.x < 0.5 && mask_u.flags.w > 0.5 {
         let prev_uv = input.uv - mv_c;
         if all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0)) {
             let prev_px = clamp(vec2<i32>(floor(prev_uv * dims_f)), vec2<i32>(0), max_px);
             let prev_d = textureLoad(mask_prev_depth, prev_px, 0).r;
-            // In reverse-Z, a much closer previous depth means a moving foreground unit
-            // just uncovered background terrain here -> reject stale ghost history.
-            if prev_d > surf_d * 1.12 + 0.0008 {
+            let prev_z = linear_view_depth(prev_d, mask_u.prev_depth_proj) + mask_u.extra.y;
+            // A significantly closer previous depth means a moving foreground unit
+            // just uncovered background terrain or sky here -> reject stale ghost history.
+            if prev_z + max(6.0, surf_z * 0.005) < surf_z {
                 r_disocc = 1.0;
             }
         } else {
@@ -438,6 +460,39 @@ impl Shot {
     }
 }
 
+/// Extract linear view-space depth reconstruction constants from `clip_from_view`.
+/// Works identically for infinite reverse-Z perspective and reverse-Z orthographic.
+#[inline]
+pub(super) fn depth_proj_params(clip_from_view: Mat4) -> Vec4 {
+    let inv = clip_from_view.inverse();
+    Vec4::new(inv.z_axis.z, inv.w_axis.z, inv.z_axis.w, inv.w_axis.w)
+}
+
+#[cfg(test)]
+#[inline]
+pub(super) fn linear_view_depth(d: f32, dp: Vec4) -> f32 {
+    if d <= 0.0 {
+        return 1e6;
+    }
+    let denom = dp.z * d + dp.w;
+    let num = -(dp.x * d + dp.y);
+    num / denom.abs().max(1e-6)
+}
+
+#[cfg(test)]
+#[inline]
+pub(super) fn depth_disoccluded(
+    prev_d: f32,
+    surf_d: f32,
+    prev_dp: Vec4,
+    curr_dp: Vec4,
+    cam_dz: f32,
+) -> bool {
+    let surf_z = linear_view_depth(surf_d, curr_dp);
+    let prev_z = linear_view_depth(prev_d, prev_dp) + cam_dz;
+    prev_z + (surf_z * 0.005).max(6.0) < surf_z
+}
+
 /// CPU mirror of the reactive-mask weight combiner for unit invariant verification.
 #[cfg(test)]
 pub(super) fn reactive_weight(
@@ -458,7 +513,8 @@ pub(super) fn reactive_weight(
     let r_vfx = (smooth(1.05, 3.2, hdr_luma) * 0.88 + smooth(0.45, 1.85, luma_spike) * 0.72)
         .clamp(0.0, 0.96)
         * cfg.vfx_reactive;
-    let r_motion = (smooth(0.35, 3.8, pixel_speed) * 0.44 + smooth(0.45, 2.2, motion_grad) * 0.56)
+    let r_motion = (smooth(12.0, 24.0, pixel_speed) * 0.36
+        + smooth(0.45, 2.2, motion_grad) * 0.72)
         .clamp(0.0, 0.88);
     let r_edge = smooth(0.04, 0.28, rel_depth_edge) * cfg.edge_reactive;
     let r_disocc = if disoccluded { 1.0 } else { 0.0 };
@@ -481,7 +537,11 @@ pub(super) fn reactive_blend_and_gamma(reactive: f32, cfg: &RtsReactiveTaa) -> (
 }
 
 /// Extracted per-camera settings for Reactive-Masked RTS TAA.
+/// Directly requires `(TemporalJitter, MipBias, DepthPrepass, MotionVectorPrepass)`
+/// without attaching Bevy's stock `TemporalAntiAliasing` (zero double-TAA race and
+/// zero unused 63 MiB stock TAA history texture allocation at 4K).
 #[derive(Component, Clone, Copy, Debug, ExtractComponent)]
+#[require(TemporalJitter, MipBias, DepthPrepass, MotionVectorPrepass)]
 pub(super) struct RtsReactiveTaa {
     pub reset: bool,
     pub reactive_strength: f32,
@@ -515,6 +575,9 @@ struct ReactiveTaaUniform {
     params: Vec4,
     blend: Vec4,
     flags: Vec4,
+    depth_proj: Vec4,
+    prev_depth_proj: Vec4,
+    extra: Vec4,
 }
 
 #[derive(Resource)]
@@ -570,6 +633,8 @@ struct ViewReactiveTaa {
     depth_views: [TextureView; 2],
     read_idx: usize,
     has_history: bool,
+    prev_depth_proj: Vec4,
+    prev_eye: Vec3,
     uniform_offset: u32,
     resolve_pipe: CachedRenderPipelineId,
 }
@@ -635,6 +700,8 @@ impl ViewReactiveTaa {
             depth_views,
             read_idx: 0,
             has_history: false,
+            prev_depth_proj: Vec4::ZERO,
+            prev_eye: Vec3::ZERO,
             uniform_offset: 0,
             resolve_pipe,
         }
@@ -762,22 +829,28 @@ fn init_reactive_taa_pipeline(
     });
 }
 
-/// Suppress Bevy's stock `temporal_anti_alias` pass on cameras owned by
-/// `RtsReactiveTaa` while keeping `TemporalAntiAliasing` (Halton jitter,
-/// orthographic phase scaling, motion prepass, and profile detection) active.
-fn disable_stock_taa_for_reactive(
-    mut commands: Commands,
-    cameras: Query<
-        Entity,
-        (
-            With<GasCamera>,
-            With<RtsReactiveTaa>,
-            With<TemporalAntiAliasPipelineId>,
-        ),
-    >,
+/// Halton (2, 3) - 0.5 subpixel jitter sequence matching Bevy's stock TAA phase
+/// so `gas::temporal::stabilise_jitter` (in `RenderSystems::Queue`) scales ortho
+/// offsets identically without attaching `TemporalAntiAliasing` or allocating
+/// unused stock TAA history buffers.
+const HALTON_2_3: [Vec2; 8] = [
+    Vec2::new(0.0, 0.0),
+    Vec2::new(0.0, -0.16666666),
+    Vec2::new(-0.25, 0.16666669),
+    Vec2::new(0.25, -0.3888889),
+    Vec2::new(-0.375, -0.055555552),
+    Vec2::new(0.125, 0.2777778),
+    Vec2::new(-0.125, -0.2777778),
+    Vec2::new(0.375, 0.055555582),
+];
+
+fn prepare_reactive_taa_jitter(
+    frame_count: Res<FrameCount>,
+    mut query: Query<&mut TemporalJitter, (With<GasCamera>, With<RtsReactiveTaa>)>,
 ) {
-    for entity in &cameras {
-        commands.entity(entity).remove::<TemporalAntiAliasPipelineId>();
+    let offset = HALTON_2_3[frame_count.0 as usize & 7];
+    for mut jitter in &mut query {
+        jitter.offset = offset;
     }
 }
 
@@ -787,6 +860,7 @@ fn prepare_reactive_taa(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
+    gas: Option<Res<GasInput>>,
     pipe: Option<ResMut<ReactiveTaaPipeline>>,
     mut views: Query<
         (
@@ -794,7 +868,7 @@ fn prepare_reactive_taa(
             &ExtractedCamera,
             &ExtractedView,
             &RtsReactiveTaa,
-            Option<&TemporalAntiAliasing>,
+            Option<&PreviousViewData>,
             Option<&mut ViewReactiveTaa>,
         ),
         With<GasCamera>,
@@ -803,8 +877,15 @@ fn prepare_reactive_taa(
     let Some(mut pipe) = pipe else {
         return Ok(());
     };
+    let has_water = gas.as_deref().is_some_and(|g| {
+        g.params.world_quality.w > 0.5
+            && (g.params.look.y as u32) == 0
+            && g.water_regions.values().any(|v| !v.is_empty())
+    });
+    let water_flag = if has_water { 1.0 } else { 0.0 };
+
     pipe.uniforms.clear();
-    for (entity, camera, view, cfg, stock_taa, existing) in &mut views {
+    for (entity, camera, view, cfg, prev_view, existing) in &mut views {
         let dims = camera
             .physical_target_size
             .or(camera.physical_viewport_size)
@@ -820,12 +901,32 @@ fn prepare_reactive_taa(
                 target_format: view.target_format,
             },
         )?;
-        let requested_reset = cfg.reset || stock_taa.is_some_and(|t| t.reset);
+        let curr_dp = depth_proj_params(view.clip_from_view);
+        let curr_eye = view.world_from_view.translation();
+        let curr_fwd = view.world_from_view.forward().as_vec3();
+        let requested_reset = cfg.reset;
 
         if let Some(mut v) = existing {
             v.resize_if_needed(&device, size, view.target_format);
             v.resolve_pipe = resolve_pipe;
+            if requested_reset {
+                v.has_history = false;
+            }
             let reset = requested_reset || !v.has_history;
+            let prev_dp = if reset {
+                curr_dp
+            } else {
+                prev_view.map_or(v.prev_depth_proj, |p| depth_proj_params(p.clip_from_view))
+            };
+            let prev_eye = prev_view
+                .map(|p| p.view_from_world.inverse().w_axis.truncate())
+                .filter(|e| e.is_finite())
+                .unwrap_or(v.prev_eye);
+            let cam_dz = if reset {
+                0.0
+            } else {
+                (prev_eye - curr_eye).dot(curr_fwd)
+            };
             let u = ReactiveTaaUniform {
                 params: Vec4::new(
                     cfg.variance_gamma,
@@ -840,10 +941,17 @@ fn prepare_reactive_taa(
                     if camera.hdr { 1.0 } else { 0.0 },
                     if v.has_history && !reset { 1.0 } else { 0.0 },
                 ),
+                depth_proj: curr_dp,
+                prev_depth_proj: prev_dp,
+                extra: Vec4::new(water_flag, cam_dz, 0.0, 0.0),
             };
+            v.prev_depth_proj = curr_dp;
+            v.prev_eye = curr_eye;
             v.uniform_offset = pipe.uniforms.push(&u);
         } else {
             let mut created = ViewReactiveTaa::new(&device, size, view.target_format, resolve_pipe);
+            created.prev_depth_proj = curr_dp;
+            created.prev_eye = curr_eye;
             let u = ReactiveTaaUniform {
                 params: Vec4::new(
                     cfg.variance_gamma,
@@ -858,6 +966,9 @@ fn prepare_reactive_taa(
                     if camera.hdr { 1.0 } else { 0.0 },
                     0.0,
                 ),
+                depth_proj: curr_dp,
+                prev_depth_proj: curr_dp,
+                extra: Vec4::new(water_flag, 0.0, 0.0, 0.0),
             };
             created.uniform_offset = pipe.uniforms.push(&u);
             commands.entity(entity).insert(created);
@@ -962,6 +1073,16 @@ fn draw_reactive_taa(
             });
         pass.set_pipeline(mask_pipe);
         pass.set_bind_group(0, &mask_bg, &[rt.uniform_offset]);
+        if let Some(vp) = camera.viewport.as_ref() {
+            pass.set_viewport(
+                vp.physical_position.x as f32,
+                vp.physical_position.y as f32,
+                vp.physical_size.x as f32,
+                vp.physical_size.y as f32,
+                vp.depth.start,
+                vp.depth.end,
+            );
+        }
         pass.draw(0..3, 0..1);
     }
 
@@ -1029,6 +1150,13 @@ struct ReactiveTaaPlugin;
 
 impl Plugin for ReactiveTaaPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(ExtractComponentPlugin::<RtsReactiveTaa>::default());
+
+        if app.get_sub_app(RenderApp).is_none()
+            || !app.world().contains_resource::<Assets<Shader>>()
+        {
+            return;
+        }
         let shader = app
             .world_mut()
             .resource_mut::<Assets<Shader>>()
@@ -1036,8 +1164,6 @@ impl Plugin for ReactiveTaaPlugin {
                 REACTIVE_TAA_WGSL,
                 "render/src/bin/blast/reactive_taa.wgsl",
             ));
-        app.add_plugins(ExtractComponentPlugin::<RtsReactiveTaa>::default());
-
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -1046,9 +1172,10 @@ impl Plugin for ReactiveTaaPlugin {
             .add_systems(RenderStartup, init_reactive_taa_pipeline)
             .add_systems(
                 Render,
-                (disable_stock_taa_for_reactive, prepare_reactive_taa)
-                    .chain()
-                    .in_set(RenderSystems::PrepareBindGroups),
+                (
+                    prepare_reactive_taa_jitter.in_set(RenderSystems::PrepareViews),
+                    prepare_reactive_taa.in_set(RenderSystems::PrepareBindGroups),
+                ),
             )
             .add_systems(
                 Core3d,
@@ -1057,25 +1184,45 @@ impl Plugin for ReactiveTaaPlugin {
     }
 }
 
+#[derive(Resource)]
+struct WaveB3Configured;
+
+#[derive(Resource)]
+struct ReactiveTaaConfigured;
+
+/// Ensure every `GasCamera`'s `Camera3d` exposes `TextureUsages::TEXTURE_BINDING`
+/// on its main depth buffer so `WaterSimPlugin`, `VolumetricMistPlugin`, and
+/// `ReactiveTaaPlugin` can sample it in both default SMAA and temporal AA modes.
+fn ensure_depth_texture_binding(
+    mut cameras: Query<
+        &mut Camera3d,
+        (With<GasCamera>, Or<(Added<GasCamera>, Changed<Camera3d>)>),
+    >,
+) {
+    for mut cam3d in &mut cameras {
+        let usages = TextureUsages::from(cam3d.depth_texture_usages);
+        if !usages.contains(TextureUsages::TEXTURE_BINDING) {
+            cam3d.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
+        }
+    }
+}
+
 fn install(
     mut commands: Commands,
-    mut cameras: Query<(Entity, Option<&mut Camera3d>), With<GasCamera>>,
+    cameras: Query<Entity, (With<GasCamera>, Without<RtsReactiveTaa>)>,
 ) {
-    for (entity, cam3d) in &mut cameras {
-        if let Some(mut cam3d) = cam3d {
-            let mut depth_usages = TextureUsages::from(cam3d.depth_texture_usages);
-            depth_usages |= TextureUsages::TEXTURE_BINDING;
-            cam3d.depth_texture_usages = depth_usages.into();
-        }
-        commands.entity(entity).remove::<Smaa>().insert((
-            TemporalAntiAliasing::default(),
-            RtsReactiveTaa::default(),
-            ContrastAdaptiveSharpening {
-                sharpening_strength: RTS_CAS_STRENGTH,
-                denoise: true,
-                ..default()
-            },
-        ));
+    for entity in &cameras {
+        commands
+            .entity(entity)
+            .remove::<(Smaa, TemporalAntiAliasing)>()
+            .insert((
+                RtsReactiveTaa::default(),
+                ContrastAdaptiveSharpening {
+                    sharpening_strength: RTS_CAS_STRENGTH,
+                    denoise: true,
+                    ..default()
+                },
+            ));
     }
 }
 
@@ -1083,53 +1230,63 @@ fn reset_on_cut(
     scene: Res<Scene>,
     mood: Res<Mood>,
     models: Res<PolygonModels>,
-    mut last: Local<Option<Shot>>,
-    mut cameras: Query<
-        (
-            &Transform,
-            &Camera,
-            &mut TemporalAntiAliasing,
-            Option<&mut RtsReactiveTaa>,
-        ),
-        With<GasCamera>,
-    >,
+    mut last: Local<BTreeMap<Entity, Shot>>,
+    mut cameras: Query<(Entity, &Transform, &Camera, &mut RtsReactiveTaa), With<GasCamera>>,
 ) {
-    let Ok((pose, camera, mut taa, mut rts_taa)) = cameras.single_mut() else {
-        return;
-    };
-    let clip = camera.clip_from_view();
-    let shot = Shot {
-        generation: scene.generation,
-        mood: *mood,
-        models: models.0,
-        tick: scene.sim.tick,
-        eye: pose.translation,
-        direction: pose.rotation,
-        scale: clip.y_axis.y.abs(),
-        orthographic: clip.w_axis.w == 1.,
-        resolution: camera.physical_viewport_size(),
-    };
-    let cut = last.replace(shot).is_none_or(|old| shot.discontinuity(old));
-    if cut {
-        taa.reset = true;
+    let mut seen: BTreeSet<Entity> = BTreeSet::new();
+    for (entity, pose, camera, mut rts_taa) in &mut cameras {
+        seen.insert(entity);
+        let clip = camera.clip_from_view();
+        let shot = Shot {
+            generation: scene.generation,
+            mood: *mood,
+            models: models.0,
+            tick: scene.sim.tick,
+            eye: pose.translation,
+            direction: pose.rotation,
+            scale: clip.y_axis.y.abs(),
+            orthographic: clip.w_axis.w == 1.,
+            resolution: camera.physical_viewport_size(),
+        };
+        let cut = last
+            .insert(entity, shot)
+            .is_none_or(|old| shot.discontinuity(old));
+        rts_taa.reset = cut;
     }
-    if let Some(rts) = rts_taa.as_deref_mut() {
-        rts.reset = cut;
-    }
+    last.retain(|e, _| seen.contains(e));
 }
 
+/// Unconditional Wave B3 visual-system registration (runs in BOTH default SMAA
+/// and temporal AA modes). Idempotent: safe to call from `grass::plugin` and
+/// again from `world_aa::configure` without double-adding plugins or systems.
+pub(super) fn configure_wave_b3(app: &mut App) {
+    if app.world().contains_resource::<WaveB3Configured>() {
+        return;
+    }
+    app.insert_resource(WaveB3Configured)
+        .add_plugins((
+            water_sim::WaterSimPlugin,
+            volumetric_mist::VolumetricMistPlugin,
+            super::range_probe::RangeProbeGpuPlugin,
+        ))
+        .add_systems(PostUpdate, ensure_depth_texture_binding);
+}
+
+/// Opt-in Reactive-Masked RTS Temporal Anti-Aliasing (`--world-aa temporal`).
 pub(super) fn configure(app: &mut App) {
-    app.add_plugins((
-        ReactiveTaaPlugin,
-        water_sim::WaterSimPlugin,
-        volumetric_mist::VolumetricMistPlugin,
-        super::range_probe::RangeProbeGpuPlugin,
-    ))
-    .add_systems(PostStartup, install)
-    .add_systems(
-        PostUpdate,
-        reset_on_cut.after(bevy::camera::CameraUpdateSystems),
-    );
+    configure_wave_b3(app);
+    if app.world().contains_resource::<ReactiveTaaConfigured>() {
+        return;
+    }
+    app.insert_resource(ReactiveTaaConfigured)
+        .add_plugins(ReactiveTaaPlugin)
+        .add_systems(
+            PostUpdate,
+            (
+                install.before(reset_on_cut),
+                reset_on_cut.after(bevy::camera::CameraUpdateSystems),
+            ),
+        );
 }
 
 #[cfg(test)]
@@ -1225,6 +1382,13 @@ mod tests {
         assert!((alpha_calm - cfg.min_blend).abs() < 1e-6);
         assert!((gamma_calm - cfg.variance_gamma).abs() < 1e-6);
 
+        // Normal coherent 4 px/frame RTS camera edge-scroll pan must NOT shut off TAA globally.
+        let pan = reactive_weight(false, 0.35, 0.02, 4.0, 0.0, 0.0, false, &cfg);
+        assert_eq!(pan, 0.0);
+        // Extreme 20 px/frame whip-pan ramps gently while staying bounded.
+        let whip = reactive_weight(false, 0.35, 0.02, 20.0, 0.0, 0.0, false, &cfg);
+        assert!(whip > 0.15 && whip < 0.40);
+
         // Live animated water raises reactive weight to prevent ripple/glint smearing.
         let water = reactive_weight(true, 0.40, 0.05, 0.0, 0.0, 0.0, false, &cfg);
         assert!(water >= 0.70);
@@ -1242,6 +1406,89 @@ mod tests {
         // Disocclusion behind a moving hull immediately rejects stale history.
         let disocc = reactive_weight(false, 0.25, 0.0, 0.0, 0.0, 0.0, true, &cfg);
         assert_eq!(disocc, 1.0);
+    }
+
+    #[test]
+    fn linear_view_depth_and_disocclusion_work_across_perspective_and_ortho_ranges() {
+        let persp = Mat4::perspective_infinite_reverse_rh(0.7, 16.0 / 9.0, 0.1);
+        let dp_p = depth_proj_params(persp);
+        for z in [12.0f32, 125.0, 500.0, 2000.0, 5000.0] {
+            let clip = persp * Vec4::new(0.0, 0.0, -z, 1.0);
+            let d = clip.z / clip.w;
+            let rec = linear_view_depth(d, dp_p);
+            assert!((rec - z).abs() / z < 1e-4, "persp z={z}, rec={rec}");
+        }
+        // Moving tank 25 dm in front of terrain triggers disocclusion at 50 m and 200 m (near=0.1).
+        let d_at = |m: Mat4, z: f32| {
+            let c = m * Vec4::new(0.0, 0.0, -z, 1.0);
+            c.z / c.w
+        };
+        assert!(depth_disoccluded(d_at(persp, 475.0), d_at(persp, 500.0), dp_p, dp_p, 0.0));
+        assert!(depth_disoccluded(d_at(persp, 1975.0), d_at(persp, 2000.0), dp_p, dp_p, 0.0));
+        assert!(!depth_disoccluded(d_at(persp, 500.0), d_at(persp, 500.0), dp_p, dp_p, 0.0));
+        // Sky-to-sky stays calm; foreground uncovering sky immediately triggers disocclusion.
+        assert!(!depth_disoccluded(0.0, 0.0, dp_p, dp_p, 0.0));
+        assert!(depth_disoccluded(d_at(persp, 500.0), 0.0, dp_p, dp_p, 0.0));
+
+        // Reverse-Z orthographic camera (near=0.1, far=20000).
+        let ortho = Mat4::orthographic_rh(-600.0, 600.0, -337.5, 337.5, 20000.0, 0.1);
+        let dp_o = depth_proj_params(ortho);
+        for z in [50.0f32, 500.0, 2500.0, 12000.0] {
+            let d = d_at(ortho, z);
+            let rec = linear_view_depth(d, dp_o);
+            assert!((rec - z).abs() < 0.05, "ortho z={z}, rec={rec}");
+        }
+        assert!(depth_disoccluded(d_at(ortho, 2475.0), d_at(ortho, 2500.0), dp_o, dp_o, 0.0));
+        assert!(!depth_disoccluded(d_at(ortho, 2498.0), d_at(ortho, 2500.0), dp_o, dp_o, 0.0));
+    }
+
+    #[test]
+    fn wave_b3_registration_is_idempotent_and_reactive_taa_supports_multi_camera_cuts() {
+        let mut app = super::super::panel::hud::tests::app();
+        app.insert_resource(Assets::<Shader>::default())
+            .insert_resource(Mood::Golden)
+            .insert_resource(PolygonModels(true));
+
+        // Calling configure_wave_b3 twice (e.g. grass::plugin + world_aa::configure) must not panic.
+        configure_wave_b3(&mut app);
+        configure_wave_b3(&mut app);
+        configure(&mut app);
+        configure(&mut app);
+
+        let cam1 = app
+            .world_mut()
+            .spawn((GasCamera, Camera3d::default(), Camera::default(), Transform::from_xyz(100.0, 200.0, 100.0), Smaa::default()))
+            .id();
+        let cam2 = app
+            .world_mut()
+            .spawn((GasCamera, Camera3d::default(), Camera::default(), Transform::from_xyz(500.0, 200.0, 500.0), Smaa::default()))
+            .id();
+        app.update();
+
+        // Both cameras gain TEXTURE_BINDING on depth + RtsReactiveTaa + required jitter/prepass
+        // components WITHOUT stock TemporalAntiAliasing (zero double-TAA race, zero 63 MiB waste).
+        for cam in [cam1, cam2] {
+            let cam3d = app.world().get::<Camera3d>(cam).unwrap();
+            assert!(TextureUsages::from(cam3d.depth_texture_usages).contains(TextureUsages::TEXTURE_BINDING));
+            assert!(app.world().get::<RtsReactiveTaa>(cam).is_some());
+            assert!(app.world().get::<TemporalJitter>(cam).is_some());
+            assert!(app.world().get::<MipBias>(cam).is_some());
+            assert!(app.world().get::<DepthPrepass>(cam).is_some());
+            assert!(app.world().get::<MotionVectorPrepass>(cam).is_some());
+            assert!(app.world().get::<TemporalAntiAliasing>(cam).is_none());
+            assert!(app.world().get::<Smaa>(cam).is_none());
+        }
+
+        // Steady frame: neither camera resets.
+        app.update();
+        assert!(!app.world().get::<RtsReactiveTaa>(cam1).unwrap().reset);
+        assert!(!app.world().get::<RtsReactiveTaa>(cam2).unwrap().reset);
+
+        // Teleport ONLY cam1 -> cam1 resets, cam2 stays steady (proves multi-camera Shot map!).
+        app.world_mut().get_mut::<Transform>(cam1).unwrap().translation.x += 500.0;
+        app.update();
+        assert!(app.world().get::<RtsReactiveTaa>(cam1).unwrap().reset);
+        assert!(!app.world().get::<RtsReactiveTaa>(cam2).unwrap().reset);
     }
 
     #[test]
@@ -1291,9 +1538,20 @@ mod tests {
         use bevy::core_pipeline::tonemapping::tonemapping;
         use bevy::post_process::bloom::bloom;
         use render::gas::GasSystems;
+        use render::nuclear_volume::NuclearVolumetricSystems;
 
         #[derive(Resource, Default)]
         struct Log(Vec<&'static str>);
+
+        fn water_pass(mut l: ResMut<Log>) {
+            l.0.push("water");
+        }
+        fn water_sim_pass(mut l: ResMut<Log>) {
+            l.0.push("water_sim");
+        }
+        fn render_sky_pass(mut l: ResMut<Log>) {
+            l.0.push("render_sky");
+        }
 
         let mut world = World::new();
         world.init_resource::<Log>();
@@ -1308,16 +1566,23 @@ mod tests {
                 .chain(),
         );
         schedule.add_systems((
-            (|mut l: ResMut<Log>| l.0.push("water"))
+            water_pass
                 .in_set(Core3dSystems::MainPass)
                 .in_set(GasSystems::Water)
                 .after(main_opaque_pass_3d)
                 .before(GasSystems::SkyBackground)
                 .before(main_transparent_pass_3d),
-            (|mut l: ResMut<Log>| l.0.push("water_sim"))
+            water_sim_pass
+                .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::Water)
+                .after(water_pass)
+                .before(GasSystems::SkyBackground)
+                .before(main_transparent_pass_3d),
+            render_sky_pass
                 .in_set(Core3dSystems::MainPass)
                 .after(GasSystems::Water)
-                .before(GasSystems::SkyBackground),
+                .before(GasSystems::SkyBackground)
+                .before(main_transparent_pass_3d),
             (|mut l: ResMut<Log>| l.0.push("sky_bg"))
                 .in_set(Core3dSystems::MainPass)
                 .in_set(GasSystems::SkyBackground)
@@ -1331,6 +1596,13 @@ mod tests {
                 .before(tonemapping),
             (|mut l: ResMut<Log>| l.0.push("volumetric_mist"))
                 .after(GasSystems::SkyBackground)
+                .after(GasSystems::Composite)
+                .before(NuclearVolumetricSystems::Render)
+                .before(Core3dSystems::EarlyPostProcess)
+                .before(bloom)
+                .before(tonemapping),
+            (|mut l: ResMut<Log>| l.0.push("nuclear_volume"))
+                .in_set(NuclearVolumetricSystems::Render)
                 .after(GasSystems::Composite)
                 .before(Core3dSystems::EarlyPostProcess)
                 .before(bloom)
@@ -1346,9 +1618,11 @@ mod tests {
             vec![
                 "water",
                 "water_sim",
+                "render_sky",
                 "sky_bg",
                 "composite",
                 "volumetric_mist",
+                "nuclear_volume",
                 "reactive_taa",
                 "tonemap",
             ]

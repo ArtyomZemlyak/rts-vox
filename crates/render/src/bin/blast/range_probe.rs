@@ -14,21 +14,28 @@ use bevy::{
         render_resource::{
             binding_types::{sampler, texture_2d, texture_storage_2d_array, uniform_buffer},
             AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-            CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d,
-            FilterMode, MipmapFilterMode, PipelineCache, Sampler, SamplerBindingType,
-            SamplerDescriptor, ShaderStages, ShaderType, StorageTextureAccess, Texture,
-            TextureAspect, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat,
-            TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-            TextureViewDimension, UniformBuffer,
+            CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor,
+            DownlevelFlags, Extent3d, FilterMode, MipmapFilterMode, PipelineCache, Sampler,
+            SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, StorageTextureAccess,
+            Texture, TextureAspect, TextureDataOrder, TextureDescriptor, TextureDimension,
+            TextureFormat, TextureId, TextureSampleType, TextureUsages, TextureView,
+            TextureViewDescriptor, TextureViewDimension, UniformBuffer,
         },
-        renderer::{RenderContext, RenderDevice, RenderQueue},
+        renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue},
         texture::GpuImage,
         Render, RenderApp, RenderStartup, RenderSystems,
     },
     shader::Shader,
 };
 use render::world_light::Mood;
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    f32::consts::{FRAC_PI_2, TAU},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 /// Shader slot counts for `range_probe.wgsl` (asserted in tests).
 #[cfg(test)]
@@ -254,11 +261,44 @@ fn empty_cubemap(size: u32) -> Image {
 }
 
 /// Allocate an uninitialized GPU-writable `Rgba16Float` cubemap for compute
-/// synthesis without running the CPU per-texel fill loop.
+/// synthesis with zero CPU backing allocation or zero-fill.
 fn empty_gpu_cubemap(size: u32) -> Image {
-    let mut image = empty_cubemap(size);
-    image.data = None;
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        // The generator can request dimensions on a subsequent frame.
+        RenderAssetUsages::all(),
+    );
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+        | TextureUsages::STORAGE_BINDING
+        | TextureUsages::COPY_SRC
+        | TextureUsages::COPY_DST;
     image
+}
+
+/// Normalize requested cubemap resolution to a Bevy-valid power-of-two (`1..=8192`).
+#[inline]
+fn normalize_probe_size(raw: u32) -> u32 {
+    raw.max(1).next_power_of_two().min(8192)
+}
+
+#[inline]
+fn mood_ord(m: Mood) -> u8 {
+    match m {
+        Mood::Legacy => 0,
+        Mood::Golden => 1,
+        Mood::Dusk => 2,
+        Mood::Overcast => 3,
+    }
 }
 
 /// GPU uniform layout mirroring `RangeProbeUniform` in `range_probe.wgsl`.
@@ -311,31 +351,62 @@ impl RangeProbeUniform {
     }
 }
 
-/// Marker resource inserted by `RangeProbeGpuPlugin` so `synchronize` knows GPU
-/// compute cubemap synthesis is available (headless tests keep CPU fallback).
-#[derive(Resource, Default)]
-pub(super) struct RangeProbeGpuEnabled;
+/// Marker resource inserted by `RangeProbeGpuPlugin::finish` after verifying
+/// adapter `Rgba16Float` `STORAGE_BINDING` + `COMPUTE_SHADERS` capability.
+/// `pipeline_ready` stays `false` until the compute shader pipeline compiles so
+/// startup frames never swap in an uninitialized black cubemap.
+#[derive(Resource, Clone)]
+pub(super) struct RangeProbeGpuEnabled {
+    pub pipeline_ready: Arc<AtomicBool>,
+}
 
-/// MainWorld -> RenderWorld request for GPU cubemap synthesis on mood/size change.
+impl RangeProbeGpuEnabled {
+    pub(super) fn pending() -> Self {
+        Self {
+            pipeline_ready: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Default for RangeProbeGpuEnabled {
+    fn default() -> Self {
+        Self {
+            pipeline_ready: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+/// One queued GPU cubemap synthesis target (supports multiple distinct resolutions
+/// across cameras without overwriting earlier targets).
+#[derive(Clone)]
+pub(super) struct RangeProbeGpuTarget {
+    pub revision: u64,
+    pub size: u32,
+    pub target: Handle<Image>,
+    pub uniform: RangeProbeUniform,
+}
+
+/// MainWorld -> RenderWorld request queue for GPU cubemap synthesis on mood/size change.
 #[derive(Resource, Clone, Default, ExtractResource)]
 pub(super) struct RangeProbeGpuRequest {
     pub revision: u64,
-    pub size: u32,
-    pub target: Option<Handle<Image>>,
-    pub uniform: RangeProbeUniform,
+    pub targets: Vec<RangeProbeGpuTarget>,
 }
 
 #[derive(Resource)]
 struct RangeProbeShader(Handle<Shader>);
 
 #[derive(Resource)]
+struct RangeProbeReadyFlag(Arc<AtomicBool>);
+
+#[derive(Resource)]
 struct RangeProbeGpuPipeline {
     layout: BindGroupLayoutDescriptor,
     pipeline: CachedComputePipelineId,
     sampler: Sampler,
-    uniform_buf: UniformBuffer<RangeProbeUniform>,
+    pipeline_ready: Arc<AtomicBool>,
     range_sky_tex: Option<(Texture, TextureView)>,
-    last_synthesized: Option<(u64, TextureId)>,
+    last_synthesized: BTreeMap<TextureId, u64>,
 }
 
 fn init_gpu_probe_pipeline(
@@ -343,6 +414,7 @@ fn init_gpu_probe_pipeline(
     device: Res<RenderDevice>,
     cache: Res<PipelineCache>,
     shader: Res<RangeProbeShader>,
+    ready_flag: Res<RangeProbeReadyFlag>,
 ) {
     let layout = BindGroupLayoutDescriptor::new(
         "range_probe_gpu_layout",
@@ -384,9 +456,9 @@ fn init_gpu_probe_pipeline(
         layout,
         pipeline,
         sampler: sky_sampler,
-        uniform_buf: UniformBuffer::default(),
+        pipeline_ready: ready_flag.0.clone(),
         range_sky_tex: None,
-        last_synthesized: None,
+        last_synthesized: BTreeMap::new(),
     });
 }
 
@@ -421,9 +493,10 @@ fn ensure_range_sky_view<'a>(
     view
 }
 
-/// Dispatch GPU cubemap synthesis only when `(revision, target)` changes,
-/// running strictly before Bevy's `downsampling_system` so IBL filtering sees
-/// the fresh HDR sky probe on the very same frame (`< 0.1 ms`).
+/// Dispatch GPU cubemap synthesis for every queued dirty target, running
+/// strictly before Bevy's `downsampling_system` so IBL filtering sees the fresh
+/// HDR sky probe on the very same frame (`< 0.1 ms`). Signals `pipeline_ready`
+/// as soon as `range_probe_gpu_synthesize` finishes compiling.
 fn synthesize_gpu_probe(
     request: Option<Res<RangeProbeGpuRequest>>,
     gpu_state: Option<ResMut<RangeProbeGpuPipeline>>,
@@ -435,90 +508,133 @@ fn synthesize_gpu_probe(
     let (Some(request), Some(mut state)) = (request, gpu_state) else {
         return;
     };
-    let Some(handle) = request.target.as_ref() else {
-        return;
-    };
-    let Some(gpu_image) = images.get(handle) else {
-        return;
-    };
-    if !gpu_image
-        .texture
-        .usage()
-        .contains(TextureUsages::STORAGE_BINDING)
-    {
-        return;
-    }
-    let tex_id = gpu_image.texture.id();
-    if state.last_synthesized == Some((request.revision, tex_id)) {
-        return;
-    }
     let Some(compute_pipeline) = cache.get_compute_pipeline(state.pipeline) else {
         return;
     };
+    // Publish readiness as soon as the compute pipeline is compiled (even before
+    // the first target is queued) so `synchronize` can safely swap cubemaps with
+    // zero black-IBL startup frames.
+    state.pipeline_ready.store(true, Ordering::Release);
+
+    if request.targets.is_empty() {
+        state.last_synthesized.clear();
+        return;
+    }
 
     let device = ctx.render_device().clone();
-    state.uniform_buf.set(request.uniform);
-    state.uniform_buf.write_buffer(&device, &queue);
-
     let layout = cache.get_bind_group_layout(&state.layout);
-    let out_view = gpu_image.texture.create_view(&TextureViewDescriptor {
-        label: Some("range_probe_gpu_out_cube"),
-        format: Some(TextureFormat::Rgba16Float),
-        dimension: Some(TextureViewDimension::D2Array),
-        aspect: TextureAspect::All,
-        base_mip_level: 0,
-        mip_level_count: Some(1),
-        base_array_layer: 0,
-        array_layer_count: Some(6),
-        usage: Some(TextureUsages::STORAGE_BINDING),
-    });
-    let bg = {
-        let RangeProbeGpuPipeline {
-            sampler,
-            uniform_buf,
-            range_sky_tex,
-            ..
-        } = &mut *state;
-        let Some(u_binding) = uniform_buf.binding() else {
-            return;
-        };
-        let sky_view = ensure_range_sky_view(range_sky_tex, &device, &queue);
-        device.create_bind_group(
-            "range_probe_gpu_bg",
-            &layout,
-            &BindGroupEntries::with_indices((
-                (0, u_binding),
-                (1, sky_view),
-                (2, &*sampler),
-                (3, &out_view),
-            )),
-        )
-    };
+    let mut live_ids: BTreeSet<TextureId> = BTreeSet::new();
 
-    let size = request.size.max(1);
-    let wg = size.div_ceil(8);
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(ctx.command_encoder(), "range-probe-gpu");
-    {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_compute_pass(&ComputePassDescriptor {
-                label: Some("range_probe_gpu_synthesize"),
-                timestamp_writes: None,
-            });
-        pass.set_pipeline(compute_pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(wg, wg, 6);
+    for entry in &request.targets {
+        let Some(gpu_image) = images.get(&entry.target) else {
+            continue;
+        };
+        if !gpu_image
+            .texture
+            .usage()
+            .contains(TextureUsages::STORAGE_BINDING)
+        {
+            continue;
+        }
+        let tex_id = gpu_image.texture.id();
+        live_ids.insert(tex_id);
+        if state.last_synthesized.get(&tex_id) == Some(&entry.revision) {
+            continue;
+        }
+
+        let mut uniform_buf = UniformBuffer::from(entry.uniform);
+        uniform_buf.write_buffer(&device, &queue);
+        let Some(u_binding) = uniform_buf.binding() else {
+            continue;
+        };
+        let out_view = gpu_image.texture.create_view(&TextureViewDescriptor {
+            label: Some("range_probe_gpu_out_cube"),
+            format: Some(TextureFormat::Rgba16Float),
+            dimension: Some(TextureViewDimension::D2Array),
+            aspect: TextureAspect::All,
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(6),
+            usage: Some(TextureUsages::STORAGE_BINDING),
+        });
+        let bg = {
+            let RangeProbeGpuPipeline {
+                sampler,
+                range_sky_tex,
+                ..
+            } = &mut *state;
+            let sky_view = ensure_range_sky_view(range_sky_tex, &device, &queue);
+            device.create_bind_group(
+                "range_probe_gpu_bg",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (0, u_binding),
+                    (1, sky_view),
+                    (2, &*sampler),
+                    (3, &out_view),
+                )),
+            )
+        };
+
+        let size = entry.size.max(1);
+        let wg = size.div_ceil(8);
+        let diagnostics = ctx.diagnostic_recorder();
+        let diagnostics = diagnostics.as_deref();
+        let span = diagnostics.time_span(ctx.command_encoder(), "range-probe-gpu");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("range_probe_gpu_synthesize"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(compute_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(wg, wg, 6);
+        }
+        span.end(ctx.command_encoder());
+        state.last_synthesized.insert(tex_id, entry.revision);
     }
-    span.end(ctx.command_encoder());
-    state.last_synthesized = Some((request.revision, tex_id));
+
+    state.last_synthesized.retain(|id, _| live_ids.contains(id));
 }
 
 pub(super) struct RangeProbeGpuPlugin;
 
 impl Plugin for RangeProbeGpuPlugin {
-    fn build(&self, app: &mut App) {
+    fn build(&self, _: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        let supported = {
+            let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+                return;
+            };
+            let adapter = render_app.world().resource::<RenderAdapter>();
+            let device = render_app.world().resource::<RenderDevice>();
+            let compute_ok = adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(DownlevelFlags::COMPUTE_SHADERS);
+            let storage_ok = adapter
+                .get_texture_format_features(TextureFormat::Rgba16Float)
+                .allowed_usages
+                .contains(TextureUsages::STORAGE_BINDING);
+            let limit_ok = device.limits().max_storage_textures_per_shader_stage > 0;
+            if !compute_ok || !storage_ok || !limit_ok {
+                warn!(
+                    "RangeProbeGpuPlugin disabled (compute={compute_ok}, rgba16f_storage={storage_ok}, storage_textures={}); using CPU probe fallback.",
+                    device.limits().max_storage_textures_per_shader_stage
+                );
+                false
+            } else {
+                true
+            }
+        };
+        if !supported {
+            return;
+        }
+
         let shader = app
             .world_mut()
             .resource_mut::<Assets<Shader>>()
@@ -526,7 +642,9 @@ impl Plugin for RangeProbeGpuPlugin {
                 include_str!("range_probe.wgsl"),
                 "render/src/bin/blast/range_probe.wgsl",
             ));
-        app.init_resource::<RangeProbeGpuEnabled>()
+        let enabled = RangeProbeGpuEnabled::pending();
+        let ready_flag = enabled.pipeline_ready.clone();
+        app.insert_resource(enabled)
             .init_resource::<RangeProbeGpuRequest>()
             .add_plugins(ExtractResourcePlugin::<RangeProbeGpuRequest>::default());
 
@@ -535,6 +653,7 @@ impl Plugin for RangeProbeGpuPlugin {
         };
         render_app
             .insert_resource(RangeProbeShader(shader))
+            .insert_resource(RangeProbeReadyFlag(ready_flag))
             .add_systems(RenderStartup, init_gpu_probe_pipeline)
             .add_systems(
                 Render,
@@ -610,14 +729,18 @@ pub(super) struct Active {
 /// The engine creates the source and the two targets on separate frames.
 /// Leave both targets alone and swap only the input to the built-in filter.
 /// Restore the live atmospheric source on leaving the range.
-/// Uses GPU compute cubemap synthesis when `RangeProbeGpuPlugin` is installed,
-/// falling back deterministically to CPU `probe()` for headless/unit tests.
+/// Uses GPU compute cubemap synthesis when `RangeProbeGpuPlugin` is installed
+/// (deferring the swap until the compute pipeline finishes compiling so startup
+/// frames keep the live atmospheric sky instead of convolving a black cubemap),
+/// shares cached `(Mood, size)` cubemaps across cameras, and falls back
+/// deterministically to CPU `probe()` for headless/unit tests or unsupported GPUs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn synchronize(
     gas: Res<GasInput>,
     mood: Res<Mood>,
     gpu_enabled: Option<Res<RangeProbeGpuEnabled>>,
     mut gpu_req: Option<ResMut<RangeProbeGpuRequest>>,
+    mut cached_probes: Local<BTreeMap<(u8, u32), Handle<Image>>>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut cameras: Query<
@@ -636,26 +759,73 @@ pub(super) fn synchronize(
         Mood::Overcast => gas.params.world_quality.x > 0.5,
         Mood::Legacy => false,
     };
-    let use_gpu = gpu_enabled.is_some() && gpu_req.is_some();
+    let gpu_waiting = gpu_enabled
+        .as_deref()
+        .is_some_and(|e| !e.pipeline_ready.load(Ordering::Acquire));
+    let use_gpu = gpu_enabled.is_some() && gpu_req.is_some() && !gpu_waiting;
+
+    if use_probe && gpu_waiting {
+        // Compute pipeline is still compiling on startup frame(s): keep Bevy's
+        // live atmospheric cubemap rather than binding an uninitialized black one.
+        for (_, sky, mut source, filtered, _) in &mut cameras {
+            if source.intensity != sky.intensity {
+                source.intensity = sky.intensity;
+            }
+            if let Some(mut map) = filtered {
+                if map.intensity != sky.intensity {
+                    map.intensity = sky.intensity;
+                }
+            }
+        }
+        return;
+    }
+
+    let mood_id = mood_ord(*mood);
+    if use_probe {
+        cached_probes.retain(|&(m, _), _| m == mood_id);
+    } else {
+        cached_probes.clear();
+        if let Some(req) = gpu_req.as_deref_mut() {
+            req.targets.clear();
+        }
+    }
+
+    let mut active_keys: BTreeSet<(u8, u32)> = BTreeSet::new();
     for (entity, sky, mut source, filtered, active) in &mut cameras {
         if use_probe {
-            let key = (*mood, sky.size.x);
-            if active.is_none_or(|a| a.key != key || a.panorama != source.environment_map) {
+            let size = normalize_probe_size(sky.size.x);
+            let key = (*mood, size);
+            let cache_key = (mood_id, size);
+            active_keys.insert(cache_key);
+            let panorama = if let Some(existing) = cached_probes.get(&cache_key) {
+                existing.clone()
+            } else {
+                let handle = if use_gpu {
+                    let h = images.add(empty_gpu_cubemap(size));
+                    if let Some(req) = gpu_req.as_deref_mut() {
+                        req.revision = req.revision.wrapping_add(1).max(1);
+                        let rev = req.revision;
+                        req.targets.push(RangeProbeGpuTarget {
+                            revision: rev,
+                            size,
+                            target: h.clone(),
+                            uniform: RangeProbeUniform::build(size, *mood),
+                        });
+                    }
+                    h
+                } else {
+                    images.add(probe(size, *mood))
+                };
+                cached_probes.insert(cache_key, handle.clone());
+                handle
+            };
+
+            if active.is_none_or(|a| {
+                a.key != key || a.panorama != source.environment_map || a.panorama != panorama
+            }) {
                 let original = active
                     .filter(|a| a.panorama == source.environment_map)
                     .map_or_else(|| source.environment_map.clone(), |a| a.original.clone());
-                let panorama = if use_gpu {
-                    let handle = images.add(empty_gpu_cubemap(key.1));
-                    if let Some(req) = gpu_req.as_deref_mut() {
-                        req.revision = req.revision.wrapping_add(1).max(1);
-                        req.size = key.1;
-                        req.target = Some(handle.clone());
-                        req.uniform = RangeProbeUniform::build(key.1, key.0);
-                    }
-                    handle
-                } else {
-                    images.add(probe(key.1, key.0))
-                };
                 source.environment_map = panorama.clone();
                 commands.entity(entity).insert(Active {
                     original,
@@ -667,11 +837,6 @@ pub(super) fn synchronize(
             if source.environment_map == active.panorama {
                 source.environment_map = active.original.clone();
             }
-            if let Some(req) = gpu_req.as_deref_mut() {
-                if req.target.as_ref() == Some(&active.panorama) {
-                    req.target = None;
-                }
-            }
             commands.entity(entity).remove::<Active>();
         }
         if source.intensity != sky.intensity {
@@ -681,6 +846,14 @@ pub(super) fn synchronize(
             if map.intensity != sky.intensity {
                 map.intensity = sky.intensity;
             }
+        }
+    }
+
+    if use_probe {
+        cached_probes.retain(|k, _| active_keys.contains(k));
+        if let Some(req) = gpu_req.as_deref_mut() {
+            req.targets
+                .retain(|t| cached_probes.values().any(|h| *h == t.target));
         }
     }
 }
@@ -1100,14 +1273,15 @@ mod tests {
             .contains(TextureUsages::STORAGE_BINDING));
         let req = app.world().resource::<RangeProbeGpuRequest>();
         assert_eq!(req.revision, 1);
-        assert_eq!(req.size, 64);
-        assert_eq!(req.target.as_ref(), Some(&env_handle));
+        assert_eq!(req.targets.len(), 1);
+        assert_eq!(req.targets[0].size, 64);
+        assert_eq!(req.targets[0].target, env_handle);
 
         // Steady frame must not bump revision.
         app.update();
         assert_eq!(app.world().resource::<RangeProbeGpuRequest>().revision, 1);
 
-        // Switching to Legacy restores live sky and clears GPU target.
+        // Switching to Legacy restores live sky and clears GPU targets.
         *app.world_mut().resource_mut::<Mood>() = Mood::Legacy;
         app.update();
         assert_eq!(
@@ -1117,7 +1291,122 @@ mod tests {
                 .environment_map,
             original
         );
-        assert!(app.world().resource::<RangeProbeGpuRequest>().target.is_none());
+        assert!(app
+            .world()
+            .resource::<RangeProbeGpuRequest>()
+            .targets
+            .is_empty());
+    }
+
+    #[test]
+    fn gpu_probe_defers_startup_swap_until_pipeline_ready_shares_and_queues_multi_camera() {
+        let mut app = App::new();
+        let enabled = RangeProbeGpuEnabled::pending();
+        let ready = enabled.pipeline_ready.clone();
+        app.insert_resource(Mood::Golden)
+            .insert_resource(enabled)
+            .init_resource::<RangeProbeGpuRequest>();
+        let mut gas = GasInput::default();
+        gas.params.world_quality.z = 2.0;
+        app.insert_resource(gas);
+        let mut images = Assets::<Image>::default();
+        let orig_a = images.add(Image::default());
+        let orig_b = images.add(Image::default());
+        let orig_c = images.add(Image::default());
+        app.insert_resource(images);
+
+        // Two cameras share normalized size 64 (48 -> 64 POT), third requests 128.
+        let cam_a = app
+            .world_mut()
+            .spawn((
+                GasCamera,
+                AtmosphereEnvironmentMapLight {
+                    intensity: 1.96,
+                    size: UVec2::splat(64),
+                    ..default()
+                },
+                GeneratedEnvironmentMapLight {
+                    environment_map: orig_a.clone(),
+                    ..default()
+                },
+            ))
+            .id();
+        let cam_b = app
+            .world_mut()
+            .spawn((
+                GasCamera,
+                AtmosphereEnvironmentMapLight {
+                    intensity: 1.96,
+                    size: UVec2::splat(48),
+                    ..default()
+                },
+                GeneratedEnvironmentMapLight {
+                    environment_map: orig_b.clone(),
+                    ..default()
+                },
+            ))
+            .id();
+        let cam_c = app
+            .world_mut()
+            .spawn((
+                GasCamera,
+                AtmosphereEnvironmentMapLight {
+                    intensity: 1.96,
+                    size: UVec2::splat(128),
+                    ..default()
+                },
+                GeneratedEnvironmentMapLight {
+                    environment_map: orig_c.clone(),
+                    ..default()
+                },
+            ))
+            .id();
+        app.add_systems(Update, synchronize);
+
+        // 1. Before compute pipeline compiles: keep original live sky (zero black IBL flash!).
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(cam_a)
+                .unwrap()
+                .environment_map,
+            orig_a
+        );
+        assert!(app
+            .world()
+            .resource::<RangeProbeGpuRequest>()
+            .targets
+            .is_empty());
+
+        // 2. Once compute pipeline finishes compiling: cam_a & cam_b share one 64x64 cubemap,
+        //    cam_c gets its own 128x128 cubemap, and BOTH targets remain queued (no overwrite!).
+        ready.store(true, Ordering::Release);
+        app.update();
+        let env_a = app
+            .world()
+            .get::<GeneratedEnvironmentMapLight>(cam_a)
+            .unwrap()
+            .environment_map
+            .clone();
+        let env_b = app
+            .world()
+            .get::<GeneratedEnvironmentMapLight>(cam_b)
+            .unwrap()
+            .environment_map
+            .clone();
+        let env_c = app
+            .world()
+            .get::<GeneratedEnvironmentMapLight>(cam_c)
+            .unwrap()
+            .environment_map
+            .clone();
+        assert_ne!(env_a, orig_a);
+        assert_eq!(env_a, env_b, "same (Mood, POT size) cameras must share one cubemap");
+        assert_ne!(env_c, env_a, "distinct resolution cameras must not overwrite each other");
+        let req = app.world().resource::<RangeProbeGpuRequest>();
+        assert_eq!(req.targets.len(), 2);
+        assert!(req.targets.iter().any(|t| t.target == env_a && t.size == 64));
+        assert!(req.targets.iter().any(|t| t.target == env_c && t.size == 128));
     }
 
     #[test]
