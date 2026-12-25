@@ -151,12 +151,25 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         last_empty_stride = 0.0;
         let world_pos = ro + rd * sample_t;
         let gas_pos = pos_rel / reg.origin.w;
-        let cw = textureSampleLevel(
+        let cw_coarse = textureSampleLevel(
             curl_worley_3d,
             vfx_sampler,
             world_pos * 0.011 + reg_noise_off + vec3(0.0, -p.world_quality.y * 0.025, 0.0),
             0.0,
         ).rg;
+        // Distance-faded second micro-billow octave sharpens close cauliflower curls
+        // without aliasing at strategic zoom or changing @group(0) bindings.
+        let detail_w = smoothstep(520.0, 95.0, sample_t) * 0.34;
+        var cw = cw_coarse;
+        if detail_w > 0.01 {
+            let cw_fine = textureSampleLevel(
+                curl_worley_3d,
+                vfx_sampler,
+                world_pos * 0.027 + reg_noise_off * 1.7 + vec3(0.37, -p.world_quality.y * 0.058, 0.71),
+                0.0,
+            ).rg;
+            cw = mix(cw_coarse, cw_coarse * 0.62 + cw_fine * 0.50, detail_w);
+        }
         let sample_sun = surface_sun(scene_sky, world_pos, sun) * cloud_light(world_pos);
         let shaded = shade_organic_plume_sample_lit(
             sample,
@@ -179,8 +192,10 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             plume_sky_down,
         );
         if shaded.w > 0.0015 {
+            // Soft depth-contact feathering eliminates hard intersection cuts against terrain and hulls.
+            let contact_fade = smoothstep(0.0, max(edge * 0.85, 0.75), maxdist - sample_t);
             let ext_scale = select(select(0.58, 0.78, reg.weapon.x > 0.5), 0.36, is_steam);
-            let opacity = 1.0 - exp(-shaded.w * dt * reg.control.z * ext_scale * p.weapon.w);
+            let opacity = 1.0 - exp(-shaded.w * contact_fade * dt * reg.control.z * ext_scale * p.weapon.w);
             light += transmit * shaded.xyz * opacity;
             rim_exposure += transmit * opacity * clamp(sample.detail.z, 0.0, 1.0) * exp(-shaded.w * 1.9);
             transmit *= 1.0 - opacity;

@@ -16,6 +16,7 @@ pub(super) struct Input<'a> {
     pub markers: Option<projectiles::View>,
     pub single: (Option<Vec3>, f32),
     pub first_person_origin: Option<Vec3>,
+    pub gpu_vfx_active: bool,
 }
 pub(super) struct Prepared {
     pub hot: Option<Mesh>,
@@ -229,13 +230,19 @@ fn siege_ports(buf: &mut MeshBuf, unit: &sim_core::blast::RangeUnit, charge: f32
 }
 
 pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Prepared {
-    let particle_smoke = input.particles.iter().filter(|(p, _, _)| p.smoke).count();
+    let particle_smoke = input
+        .particles
+        .iter()
+        .filter(|(p, _, _)| p.smoke && !(input.gpu_vfx_active && is_gpu_vfx_particle(p)))
+        .count();
     let particle_splat = input
         .particles
         .iter()
         .filter(|(p, _, _)| {
             matches!(p.motion, Motion::Muzzle { .. })
-                || (!p.smoke && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash)))
+                || (!p.smoke
+                    && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash))
+                    && !(input.gpu_vfx_active && is_gpu_vfx_particle(p)))
         })
         .count();
     let particle_splat_blend = input
@@ -246,7 +253,12 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
         })
         .count();
     let mut smoke_count = particle_smoke;
-    let mut hot_count = input.particles.len() - particle_smoke
+    let particle_hot = input
+        .particles
+        .iter()
+        .filter(|(p, _, _)| !p.smoke && !(input.gpu_vfx_active && is_gpu_vfx_particle(p)))
+        .count();
+    let hot_count = particle_hot
         + input.effects.reclaim_flights.len()
         + input.effects.tracers.len() * 2
         + input.sim.battle.lasers.len() * 4
@@ -259,15 +271,12 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
         + (input.sim.battle.lasers.len() + input.sim.battle.walker_lasers.len()) * 5
         + input.sim.construction_print_traces().len() * 6
         + input.sim.battle.rounds.len();
-    // A strategic cloud costs far more than a single particle. Include its
-    // active layers in the scheduling estimate, without changing geometry.
-    for &(_, born) in &input.effects.nuclear {
-        let age = (input.now - born).max(0.0);
+    // Observed nuclear ground shock fronts remain on CPU; the mushroom cloud
+    // itself is raymarched on GPU by `render::nuclear_volume`.
+    for f in &input.effects.nuclear_fronts {
+        let age = (input.now - f.born).max(0.0);
         if age < nuclear::LIFE {
-            smoke_count += 512;
-            if age < 11.0 {
-                hot_count += 128;
-            }
+            smoke_count += 64;
         }
     }
     if let Some(pool) = pool.filter(|p| {
@@ -443,6 +452,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
         markers,
         single,
         first_person_origin,
+        gpu_vfx_active,
     } = input;
     let mut hot = MeshBuf::default();
     for trace in sim.construction_print_traces() {
@@ -759,6 +769,9 @@ fn hot(input: Input<'_>) -> MeshBuf {
         }
     }
     for &(p, at, t) in particles.iter().filter(|(p, _, _)| !p.smoke) {
+        if gpu_vfx_active && is_gpu_vfx_particle(p) {
+            continue;
+        }
         if p.burst_flash {
             blast_flash(&mut hot, at, eye, cam_up, p, t, fx.timeline.first_after);
             continue;
@@ -937,6 +950,9 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
     nuclear::append_smoke(&mut smoke, input.effects, input.now, pool);
     // Emit soot in the same back-to-front stream as all other alpha layers.
     for &(p, at, t) in input.particles {
+        if input.gpu_vfx_active && is_gpu_vfx_particle(p) {
+            continue;
+        }
         if !p.smoke {
             if t <= 0.36
                 || !(p.burst_flame
@@ -1454,6 +1470,9 @@ fn splat(input: Input<'_>) -> MeshBuf {
             );
         }
         if !p.smoke {
+            if input.gpu_vfx_active && is_gpu_vfx_particle(p) {
+                continue;
+            }
             if let Some(kind) = p.contact {
                 let col = contact_colour(kind, t);
                 match kind {
@@ -1626,6 +1645,7 @@ mod tests {
                 markers: None,
                 single: (None, 2.0),
                 first_person_origin: None,
+                gpu_vfx_active: false,
             })
         };
         assert!(picture(&sim).pos.is_empty());
@@ -1745,6 +1765,7 @@ mod tests {
                     markers: None,
                     single: (None, 2.0),
                     first_person_origin: None,
+                    gpu_vfx_active: false,
                 });
                 lit |= b.pos.len() >= 12 && b.col.iter().any(|c| c[1] > 2.0 && c[3] > 0.8);
             }
@@ -1913,6 +1934,7 @@ mod tests {
                         poses: &poses,
                         markers: None,
                         first_person_origin: None,
+                        gpu_vfx_active: false,
                         single: (None, 2.0),
                     };
                     let reference = Prepared {
@@ -1951,6 +1973,7 @@ mod tests {
                 poses: &poses,
                 markers: None,
                 first_person_origin: None,
+                gpu_vfx_active: false,
                 single: (None, 2.0),
             };
             let expected = prepare(input, None);
@@ -1980,6 +2003,7 @@ mod tests {
                 poses: &poses,
                 markers: None,
                 first_person_origin: None,
+                gpu_vfx_active: false,
                 single: (None, 2.0),
             },
             None,
@@ -2066,6 +2090,7 @@ mod tests {
                     poses: &poses,
                     markers: None,
                     first_person_origin: None,
+                    gpu_vfx_active: false,
                     single: (None, 2.0),
                 };
                 let expected = prepare(input, None);
@@ -2101,6 +2126,7 @@ mod tests {
             poses: &poses,
             markers: None,
             first_person_origin: None,
+            gpu_vfx_active: false,
             single: (None, 2.0),
         };
         let prepared = prepare(input, None);
@@ -2140,6 +2166,7 @@ mod tests {
                     poses: &poses,
                     markers: None,
                     first_person_origin: None,
+                    gpu_vfx_active: false,
                     single: (None, 2.0),
                 };
                 let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
@@ -2193,6 +2220,7 @@ mod tests {
             poses: &poses,
             markers: None,
             first_person_origin: None,
+            gpu_vfx_active: false,
             single: (None, 2.0),
         };
         let workers = [0, 1, 2, 4, 8];
@@ -2285,6 +2313,7 @@ mod tests {
             dust_material: 0,
             contact: Some(ContactKind::Spark),
             floor_y: 16.0,
+            gpu_emitted: false,
         };
         let early_slice = [(&spark, spark.at, 0.12f32)];
         let cooled_slice = [(&spark, spark.at + Vec3::new(3.0, 2.0, 1.0), 0.68f32)];
@@ -2300,6 +2329,7 @@ mod tests {
             markers: None,
             single: (None, 2.0),
             first_person_origin: None,
+            gpu_vfx_active: false,
         };
         assert!(smoke(mk_input(&early_slice, 0.10)).is_empty());
         let cooled_smoke = smoke(mk_input(&cooled_slice, 0.55));
@@ -2345,6 +2375,112 @@ mod tests {
         assert!(
             blend_out.col.iter().all(|c| c[0] <= 1.0 && c[1] <= 1.0 && c[2] <= 1.0),
             "non-emissive spray/dust colours must remain LDR <= 1.0"
+        );
+    }
+
+    #[test]
+    fn gpu_vfx_active_slashes_cpu_billow_fan_vertices_and_routes_bursts_and_debris_trails() {
+        let (sim, mut effects, poses) = fixture(0);
+        // Measure baseline structured hot geometry (lasers, tracers, heat spots) before the burst.
+        let baseline_hot_verts = hot(Input {
+            sim: &sim,
+            effects: &effects,
+            particles: &[],
+            eye: Vec3::new(0.0, 60.0, 120.0),
+            cam_up: Vec3::Y,
+            now: 0.25,
+            fraction: 0.5,
+            poses: &poses,
+            markers: None,
+            single: (None, 2.0),
+            first_person_origin: None,
+            gpu_vfx_active: true,
+        })
+        .pos
+        .len();
+        assert!(
+            baseline_hot_verts > 0,
+            "structured lasers/tracers/heat spots must remain on CPU"
+        );
+
+        effects.shell_burst(Vec3::new(120.0, 20.0, 120.0), 0.1, 2300, 32);
+        let all = particles(&effects);
+
+        let cpu_input = Input {
+            sim: &sim,
+            effects: &effects,
+            particles: &all,
+            eye: Vec3::new(0.0, 60.0, 120.0),
+            cam_up: Vec3::Y,
+            now: 0.25,
+            fraction: 0.5,
+            poses: &poses,
+            markers: None,
+            single: (None, 2.0),
+            first_person_origin: None,
+            gpu_vfx_active: false,
+        };
+        let gpu_input = Input {
+            gpu_vfx_active: true,
+            ..cpu_input
+        };
+
+        let cpu_smoke = smoke(cpu_input);
+        let gpu_smoke = smoke(gpu_input);
+        assert!(
+            cpu_smoke.pos.len() > 500,
+            "expected legacy CPU fan mesh for shell burst smoke, got {} verts",
+            cpu_smoke.pos.len()
+        );
+        assert!(
+            gpu_smoke.pos.is_empty(),
+            "GPU VFX offload must retire per-frame CPU 21-vert smoke fan rebuilds, got {} verts",
+            gpu_smoke.pos.len()
+        );
+
+        let cpu_hot = hot(cpu_input);
+        let gpu_hot = hot(gpu_input);
+        assert!(
+            cpu_hot.pos.len() > baseline_hot_verts + 400,
+            "expected legacy CPU blast fireball fan vertices above baseline ({} vs {})",
+            cpu_hot.pos.len(),
+            baseline_hot_verts
+        );
+        assert_eq!(
+            gpu_hot.pos.len(),
+            baseline_hot_verts,
+            "GPU VFX offload must eliminate all CPU blast fireball fan verts while preserving structured beams/tracers/heat spots"
+        );
+
+        // Forwarding the burst to GpuVfxQueue populates 6-way lit puffs + additive sparks.
+        let mut queue = render::vfx_gpu::GpuVfxQueue::default();
+        queue.begin_frame(0.25, 38.0, 1);
+        for p in &effects.particles {
+            if is_gpu_vfx_particle(p) {
+                emit_particle_to_gpu(&mut queue, p, 0.25, 16.0);
+            }
+        }
+        assert!(
+            queue.pending_len() >= BURST_PARTICLES,
+            "expected burst particles routed to GPU VFX queue, got {}",
+            queue.pending_len()
+        );
+
+        // Flying debris fragments emit continuous smoke/ember trails into GpuVfxQueue.
+        let before_trails = queue.pending_len();
+        let mut frag_gpu = render::fragment_gpu::FragmentGpuInput::default();
+        let mut molten = render::fragment_gpu::GpuFragmentSlot::FREE;
+        molten.pos_scale = [120.0, 40.0, 120.0, 1.0];
+        molten.meta = [0, 13u32 << 16, 0, 1.0f32.to_bits()];
+        frag_gpu.set_slot(0, molten);
+        frag_gpu.set_active_motion(vec![render::fragment_gpu::GpuActiveMotion {
+            delta_pos: [1.5, 0.8, -0.5, 0.0],
+            rot_prev: [0.0, 0.0, 0.0, 1.0],
+        }]);
+        emit_fragment_trails_to_gpu(&mut queue, &frag_gpu, 1, 16.0);
+        assert!(
+            queue.pending_len() > before_trails,
+            "flying GPU debris fragments must emit smoke/ember trails into GpuVfxQueue"
         );
     }
 }

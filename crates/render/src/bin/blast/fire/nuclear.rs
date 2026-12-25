@@ -1,4 +1,9 @@
 //! Strategic cloud silhouette, independent of gas solver resolution and damage.
+//!
+//! The mushroom cap, rising stem, ground Mach-stem dust skirt, fireball core, and
+//! supersonic Wilson condensation dome are rendered via GPU analytical volumetric
+//! raymarching (`render::nuclear_volume`), retiring the legacy CPU `49x57x49`
+//! voxelizer while keeping `shock` ground-damage wave rings and `illumination` intact.
 use super::*;
 #[path = "nuclear/cloud.rs"]
 mod cloud;
@@ -8,16 +13,14 @@ pub(super) use shock::Front as ShockFront;
 #[path = "nuclear/volume.rs"]
 mod volume;
 
-pub(super) const CAP: usize = 4;
-pub(super) const LIFE: f32 = 26.0;
+pub(super) const CAP: usize = render::nuclear_volume::MAX_NUCLEAR_CLOUDS;
+pub(super) const LIFE: f32 = render::nuclear_volume::NUCLEAR_LIFE_SECS;
 
 /// Separate lift and lateral roll-out: a rising fireball becomes a mushroom
 /// over several seconds instead of revealing its final silhouette at birth.
 #[derive(Clone, Copy)]
 struct Development {
     height: f32,
-    radius: f32,
-    grow: f32,
     crown: f32,
 }
 impl Development {
@@ -26,8 +29,6 @@ impl Development {
         let grow = 1.0 - (-lift * 0.34).exp();
         Self {
             height: 70.0 + 1600.0 * grow + age * 12.0,
-            radius: 60.0 + 720.0 * (1.0 - (-age * 0.32).exp()),
-            grow,
             crown: smooth01((age - 1.8) / 4.2),
         }
     }
@@ -60,84 +61,36 @@ pub(super) fn illumination(age: f32) -> Illumination {
     }
 }
 
-/// A voxelized volume with exposed axis-aligned faces. Equal world edges
-/// preserve the range's cubic realism, including the flash and dust skirt.
-fn billow(buf: &mut MeshBuf, at: Vec3, size: Vec3, colour: [f32; 4]) {
-    let steps = if size.max_element() > 500.0 {
-        15.0
-    } else if size.max_element() > 250.0 {
-        9.0
-    } else {
-        5.0
-    };
-    let edge = size.max_element() * 2.0 / steps;
-    let dims = (size * 2.0 / edge).ceil().as_ivec3().max(IVec3::ONE);
-    let origin = at - dims.as_vec3() * edge * 0.5;
-    let occupied = |q: IVec3| {
-        if q.cmplt(IVec3::ZERO).any() || q.cmpge(dims).any() {
-            return false;
-        }
-        let centre = origin + (q.as_vec3() + Vec3::splat(0.5)) * edge;
-        ((centre - at) / size).length_squared() <= 1.0
-    };
-    for z in 0..dims.z {
-        for y in 0..dims.y {
-            for x in 0..dims.x {
-                let q = IVec3::new(x, y, z);
-                if !occupied(q) {
-                    continue;
-                }
-                let centre = origin + (q.as_vec3() + Vec3::splat(0.5)) * edge;
-                for axis in 0..3 {
-                    for sign in [-1, 1] {
-                        let mut neighbour = q;
-                        neighbour[axis] += sign;
-                        if occupied(neighbour) {
-                            continue;
-                        }
-                        let mut normal = Vec3::ZERO;
-                        normal[axis] = sign as f32;
-                        let mut a = Vec3::ZERO;
-                        let mut b = Vec3::ZERO;
-                        a[(axis + 1) % 3] = edge * 0.5;
-                        b[(axis + 2) % 3] = edge * 0.5 * sign as f32;
-                        let face = centre + normal * edge * 0.5;
-                        let start = buf.pos.len() as u32;
-                        let shade = if axis == 1 && sign > 0 {
-                            1.0
-                        } else if axis == 0 {
-                            0.82
-                        } else {
-                            0.66
-                        };
-                        buf.pos.extend(
-                            [face - a - b, face + a - b, face + a + b, face - a + b]
-                                .map(|v| v.to_array()),
-                        );
-                        buf.nrm.extend([normal.to_array(); 4]);
-                        let tint = [
-                            colour[0] * shade,
-                            colour[1] * shade,
-                            colour[2] * shade,
-                            colour[3],
-                        ];
-                        buf.col.extend([tint; 4]);
-                        buf.idx
-                            .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
-                    }
-                }
-            }
-        }
-    }
+/// Publishes active nuclear detonations into the Main-World [`NuclearVolumetricState`]
+/// consumed by the GPU raymarched mushroom cloud & Wilson condensation dome pass.
+pub(super) fn sync_volumetric(
+    state: &mut render::nuclear_volume::NuclearVolumetricState,
+    effects: &Effects,
+    now: f32,
+) {
+    state.set_events(effects.nuclear.iter().filter_map(|&(at, born)| {
+        let reach = effects
+            .nuclear_fronts
+            .iter()
+            .find(|f| f.at == at && f.born == born)
+            .map_or(render::nuclear_volume::REFERENCE_YIELD_RADIUS, |f| {
+                f.reach_world()
+            });
+        cloud::volumetric_event(at, born, now, reach)
+    }));
 }
 
 pub(super) fn append(buf: &mut MeshBuf, effects: &Effects, now: f32, smoke: bool) {
+    if !smoke {
+        // Fireball and glowing crown fissures are raymarched on GPU by `nuclear_volume.wgsl`.
+        return;
+    }
     for &(at, born) in &effects.nuclear {
         let front = effects
             .nuclear_fronts
             .iter()
             .find(|f| f.at == at && f.born == born);
-        append_one(buf, at, born, now, smoke, front, effects.nuclear_pixel);
+        append_one_shock(buf, born, now, front, effects.nuclear_pixel);
     }
 }
 
@@ -156,8 +109,6 @@ pub(super) fn append_smoke(
         append(buf, effects, now, true);
         return;
     };
-    // Each bounded event owns its scratch volume and mesh. Completion order
-    // never determines transparent geometry order, even inside a layer job.
     let mut chunks = pool.scope(|scope| {
         for (index, &(at, born)) in effects.nuclear.iter().enumerate() {
             let front = effects
@@ -166,7 +117,7 @@ pub(super) fn append_smoke(
                 .find(|f| f.at == at && f.born == born);
             scope.spawn(async move {
                 let mut part = MeshBuf::default();
-                append_one(&mut part, at, born, now, true, front, effects.nuclear_pixel);
+                append_one_shock(&mut part, born, now, front, effects.nuclear_pixel);
                 (index, part)
             });
         }
@@ -187,12 +138,10 @@ pub(super) fn append_smoke(
     }
 }
 
-fn append_one(
+fn append_one_shock(
     buf: &mut MeshBuf,
-    at: Vec3,
     born: f32,
     now: f32,
-    smoke: bool,
     front: Option<&ShockFront>,
     pixel: f32,
 ) {
@@ -200,72 +149,17 @@ fn append_one(
     if age >= LIFE {
         return;
     }
-    let shape = Development::at(age);
-    let Development {
-        height,
-        radius,
-        grow,
-        crown,
-    } = shape;
     let fade = 1.0 - smooth01((age - 17.0) / 9.0);
-    if !smoke {
-        // The initial white pulse gives way to a sustained orange fireball.
-        if age < 5.5 {
-            let r = 55.0 + 390.0 * (1.0 - (-age * 2.0).exp());
-            let rgb = Vec3::new(28.0, 22.0, 12.0)
-                .lerp(Vec3::new(7.0, 1.1, 0.05), smooth01(age / 0.85))
-                .lerp(Vec3::new(3.0, 0.14, 0.008), smooth01(age / 5.5));
-            let alpha = 1.0 - smooth01((age - 2.2) / 3.3);
-            billow(
-                buf,
-                at + Vec3::Y * shape.fireball_height(),
-                Vec3::splat(r * (1.0 - smooth01((age - 1.6) / 3.9) * 0.22)),
-                rgb.extend(alpha).to_array(),
-            );
-            // A brief low thermal flash opens out across the ground.
-            // The old spherical halo lingered like a transparent shell.
-            if age < 1.25 {
-                billow(
-                    buf,
-                    at + Vec3::Y * 60.0,
-                    Vec3::new(r * 1.6, r * 0.20, r * 1.6),
-                    [18.0, 11.0, 3.0, (1.0 - smooth01(age / 1.25)) * 0.14],
-                );
-            }
-        }
-        if age > 1.8 && age < 7.0 {
-            for i in 0..12u32 {
-                let forming = smooth01((age - 1.8 - noise(i + 711) * 1.2) / 2.4);
-                if forming <= 0.01 {
-                    continue;
-                }
-                let angle = i as f32 * 2.399963 + age * 0.018;
-                let radial = Vec3::new(angle.cos(), 0.0, angle.sin());
-                let r = radius * (0.22 + crown * 0.61) * (0.65 + noise(i + 91) * 0.35);
-                let heat = 1.0 - smooth01((age - 1.8) / 5.2);
-                billow(
-                    buf,
-                    at + Vec3::Y * (height - radius * (0.22 + noise(i) * 0.16)) + radial * r,
-                    Vec3::new(160.0, 125.0, 160.0) * (0.3 + grow) * forming,
-                    [
-                        2.8 + heat * 2.0,
-                        0.15 + heat * 0.70,
-                        0.025,
-                        heat * forming * 0.40,
-                    ],
-                );
-            }
-        }
-        return;
-    }
     if let Some(front) = front {
         shock::append(buf, front, now, fade, pixel);
     }
-    cloud::append(buf, at, age, shape, fade, pixel);
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use render::nuclear_volume::{evaluate_nuclear_stage, NuclearVolumetricState};
+
     #[test]
     fn nuclear_light_has_a_short_white_pulse_then_cools_with_its_fireball() {
         assert!(illumination(0.0).intensity > illumination(0.3).intensity);
@@ -285,117 +179,136 @@ mod tests {
         assert_eq!(illumination(5.5).intensity, 0.0);
         assert!(illumination(0.0).colour[1] > illumination(2.0).colour[1]);
     }
+
     #[test]
-    fn cooled_cloud_keeps_smoke_without_lingering_orange_fireballs() {
+    fn cooled_cloud_keeps_volumetric_smoke_without_lingering_orange_fireballs() {
         let mut effects = Effects::default();
         effects.nuclear_cloud(Vec3::ZERO, 0.0, 2048.0);
         let mut hot = MeshBuf::default();
         let mut smoke = MeshBuf::default();
         append(&mut hot, &effects, 8.0, false);
         append(&mut smoke, &effects, 8.0, true);
-        assert!(hot.is_empty() && !smoke.is_empty());
+        // Legacy CPU 49x57x49 voxelizer is retired; without observed ground shock edits, CPU meshes are empty.
+        assert!(hot.is_empty() && smoke.is_empty());
         assert_eq!(illumination(8.0).intensity, 0.0);
+
+        let mut vol = NuclearVolumetricState::default();
+        sync_volumetric(&mut vol, &effects, 8.0);
+        assert_eq!(vol.events.len(), 1);
+        let st = evaluate_nuclear_stage(
+            vol.events[0].origin,
+            vol.events[0].age,
+            vol.events[0].yield_radius,
+            vol.events[0].seed,
+        );
+        assert_eq!(st.fireball_heat, 0.0, "cooled cloud must have zero fireball emission");
+        assert!(st.fade > 0.9 && st.cap_height > 1500.0);
     }
+
     #[test]
-    fn distant_cloud_reduces_geometry_but_keeps_stages_and_cubic_faces() {
+    fn gpu_volumetric_cloud_replaces_cpu_voxelizer_across_all_stages() {
         let mut effects = Effects::default();
         effects.nuclear_cloud(Vec3::ZERO, 0.0, 2048.0);
-        for age in [2.0, 6.0, 12.0, 24.0] {
-            let mut near = MeshBuf::default();
-            append(&mut near, &effects, age, true);
-            effects.nuclear_pixel = 100.0;
-            let mut far = MeshBuf::default();
-            append(&mut far, &effects, age, true);
-            effects.nuclear_pixel = 0.0;
+        let mut vol = NuclearVolumetricState::default();
+        for age in [0.6, 2.0, 6.0, 12.0, 24.0] {
+            let mut cpu_hot = MeshBuf::default();
+            let mut cpu_smoke = MeshBuf::default();
+            append(&mut cpu_hot, &effects, age, false);
+            append(&mut cpu_smoke, &effects, age, true);
+            assert!(cpu_hot.is_empty(), "CPU fireball voxelizer must stay retired at age={age}");
             assert!(
-                far.pos.len() < near.pos.len() * 3 / 4,
-                "age {age}: {} / {}",
-                far.pos.len(),
-                near.pos.len()
+                cpu_smoke.is_empty(),
+                "CPU 49x57x49 cloud voxelizer must stay retired at age={age}"
             );
-            assert!(!far.is_empty());
-            assert!(far
-                .nrm
-                .iter()
-                .all(|n| n.iter().filter(|&&v| v != 0.0).count() == 1));
-            let top = |b: &MeshBuf| b.pos.iter().map(|p| p[1]).fold(0.0, f32::max);
-            assert!((top(&near) - top(&far)).abs() < 150.0);
-            assert!(far.col.iter().all(|c| c[3] <= 0.32));
+
+            sync_volumetric(&mut vol, &effects, age);
+            assert_eq!(vol.events.len(), 1);
+            let st = evaluate_nuclear_stage(
+                vol.events[0].origin,
+                vol.events[0].age,
+                vol.events[0].yield_radius,
+                vol.events[0].seed,
+            );
+            assert!(st.bounds_radius.is_finite() && st.bounds_radius > 0.0);
+            assert!(st.fade > 0.0 && st.fade <= 1.0);
         }
     }
+
     #[test]
-    fn cloud_has_a_broad_cap_tall_stem_and_finite_lifetime() {
+    fn cloud_has_a_broad_cap_tall_stem_wilson_dome_and_finite_lifetime() {
         let mut effects = Effects::default();
         effects.nuclear_cloud(Vec3::ZERO, 0.0, 2048.0);
-        let mut buf = MeshBuf::default();
-        append(&mut buf, &effects, 8.0, true);
-        assert!(buf.pos.iter().any(|p| p[1] > 1500.0));
-        assert!(buf.pos.iter().any(|p| p[0].abs() > 650.0 && p[1] > 1200.0));
-        assert!(buf
-            .pos
-            .iter()
-            .any(|p| p[1] > 400.0 && p[1] < 600.0 && p[0].abs() < 150.0));
-        assert!(buf.pos.len() < 90_000);
-        assert!(buf
-            .nrm
-            .iter()
-            .all(|n| n.iter().filter(|&&v| v != 0.0).count() == 1));
-        assert!(buf.col.iter().flatten().all(|v| v.is_finite()));
-        let mut expired = MeshBuf::default();
-        append(&mut expired, &effects, LIFE, true);
-        assert!(expired.is_empty());
+        let mut vol = NuclearVolumetricState::default();
+
+        // Early supersonic Wilson condensation dome peak.
+        sync_volumetric(&mut vol, &effects, 0.7);
+        let early = evaluate_nuclear_stage(
+            vol.events[0].origin,
+            vol.events[0].age,
+            vol.events[0].yield_radius,
+            vol.events[0].seed,
+        );
+        assert!(early.wilson_strength > 0.9 && early.wilson_radius > 500.0);
+
+        // Mature mushroom cloud at 8.0 s: tall stem and broad toroidal cap.
+        sync_volumetric(&mut vol, &effects, 8.0);
+        let mature = evaluate_nuclear_stage(
+            vol.events[0].origin,
+            vol.events[0].age,
+            vol.events[0].yield_radius,
+            vol.events[0].seed,
+        );
+        assert!(mature.cap_height > 1500.0);
+        assert!(mature.torus_major_r + mature.torus_minor_r > 650.0);
+        assert!(mature.stem_waist_radius > 50.0 && mature.stem_base_radius > mature.stem_waist_radius);
+        assert_eq!(mature.wilson_strength, 0.0);
+
+        // Expired at LIFE.
+        sync_volumetric(&mut vol, &effects, LIFE);
+        assert!(vol.events.is_empty());
     }
+
     #[test]
-    fn crown_rolls_out_after_the_initial_fireball_and_smoke_stays_translucent() {
+    fn crown_rolls_out_after_the_initial_fireball_and_remains_finite_through_fade() {
         assert_eq!(Development::at(0.0).crown, 0.0);
         assert_eq!(Development::at(1.8).crown, 0.0);
         assert!(Development::at(3.0).crown < 0.25);
         assert_eq!(Development::at(6.0).crown, 1.0);
+
         let mut effects = Effects::default();
         effects.nuclear_cloud(Vec3::ZERO, 0.0, 2048.0);
         let mut widths = Vec::new();
+        let mut vol = NuclearVolumetricState::default();
         for age in [1.0, 3.0, 6.0, 12.0] {
-            let mut cloud = MeshBuf::default();
-            append(&mut cloud, &effects, age, true);
-            let top = Development::at(age).height * 0.75;
-            widths.push(
-                cloud
-                    .pos
-                    .iter()
-                    .filter(|p| p[1] > top)
-                    .map(|p| p[0].abs())
-                    .fold(0.0, f32::max),
+            sync_volumetric(&mut vol, &effects, age);
+            let st = evaluate_nuclear_stage(
+                vol.events[0].origin,
+                vol.events[0].age,
+                vol.events[0].yield_radius,
+                vol.events[0].seed,
             );
-            assert!(cloud.col.iter().all(|c| c[3] <= 0.32));
+            widths.push(st.torus_major_r + st.torus_minor_r);
         }
-        assert!(widths[0] < widths[2] * 0.30, "{widths:?}");
-        assert!(widths[1] < widths[2] * 0.85, "{widths:?}");
+        assert!(widths[0] < widths[1], "{widths:?}");
+        assert!(widths[1] < widths[2], "{widths:?}");
         assert!(widths[2] < widths[3], "{widths:?}");
-    }
-    #[test]
-    fn cloud_geometry_remains_bounded_finite_and_cubic_through_growth_and_fade() {
-        let mut effects = Effects::default();
-        effects.nuclear_cloud(Vec3::ZERO, 0.0, 2048.0);
+
         for age in [
             0.0, 0.1, 0.5, 1.0, 2.0, 4.0, 6.0, 8.5, 9.0, 12.0, 18.0, 25.9, 26.0,
         ] {
-            for smoke in [false, true] {
-                let mut b = MeshBuf::default();
-                append(&mut b, &effects, age, smoke);
-                assert!(
-                    b.pos.len() < 90_000,
-                    "age={age} smoke={smoke} vertices={}",
-                    b.pos.len()
+            sync_volumetric(&mut vol, &effects, age);
+            if age < LIFE {
+                assert_eq!(vol.events.len(), 1);
+                let st = evaluate_nuclear_stage(
+                    vol.events[0].origin,
+                    vol.events[0].age,
+                    vol.events[0].yield_radius,
+                    vol.events[0].seed,
                 );
-                assert!(b.pos.iter().flatten().all(|v| v.is_finite()));
-                assert!(b
-                    .col
-                    .iter()
-                    .all(|c| c.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&c[3])));
-                assert!(b
-                    .nrm
-                    .iter()
-                    .all(|n| n.iter().filter(|&&v| v != 0.0).count() == 1));
+                assert!(st.cap_height.is_finite() && st.cap_radius.is_finite());
+                assert!(st.bounds_radius.is_finite() && st.fade.is_finite());
+            } else {
+                assert!(vol.events.is_empty());
             }
         }
     }

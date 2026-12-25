@@ -23,6 +23,10 @@ impl Front {
             changed: [born; SECTORS],
         }
     }
+    #[inline]
+    pub fn reach_world(&self) -> f32 {
+        self.reach
+    }
     pub fn accepts(&self, at: Vec3, now: f32) -> bool {
         let d = at - self.at;
         now >= self.born

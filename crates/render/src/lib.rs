@@ -32,6 +32,7 @@ pub mod world_light;
 pub mod world_props;
 pub mod water_optics;
 pub mod model;
+pub mod nuclear_volume;
 pub mod occlusion;
 pub mod presentation;
 pub mod realtime;
@@ -42,6 +43,7 @@ pub mod terrain_scene;
 pub mod tex;
 pub mod timeline;
 pub mod unit_surface;
+pub mod vfx_gpu;
 
 /// Поворот вокруг вертикали, при котором нос тела — его **+X** — смотрит
 /// в направление `(dx, dz)` мировых осей.

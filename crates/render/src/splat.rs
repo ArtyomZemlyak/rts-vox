@@ -92,7 +92,8 @@ impl Material for SplatMaterial {
     }
 }
 
-/// Registers [`SplatMaterial`] and embeds `splat.wgsl`.
+/// Registers [`SplatMaterial`], [`crate::vfx_gpu::GpuVfxPlugin`], and
+/// [`crate::nuclear_volume::NuclearVolumetricPlugin`], and embeds `splat.wgsl`.
 pub struct SplatPlugin;
 
 impl Plugin for SplatPlugin {
@@ -107,6 +108,12 @@ impl Plugin for SplatPlugin {
                     Shader::from_wgsl(include_str!("splat.wgsl"), "render/src/splat.wgsl"),
                 )
                 .expect("splat shader");
+        }
+        if !app.is_plugin_added::<crate::nuclear_volume::NuclearVolumetricPlugin>() {
+            app.add_plugins(crate::nuclear_volume::NuclearVolumetricPlugin);
+        }
+        if !app.is_plugin_added::<crate::vfx_gpu::GpuVfxPlugin>() {
+            app.add_plugins(crate::vfx_gpu::GpuVfxPlugin);
         }
     }
 }
@@ -399,6 +406,9 @@ mod tests {
 
     #[test]
     fn splat_wgsl_is_self_contained_and_free_of_banned_constructs() {
+        use bevy::render::render_resource::{DownlevelFlags, WgpuFeatures};
+        use bevy::shader::{ShaderCache, ValidateShader};
+
         let src = include_str!("splat.wgsl");
         for banned in ["#import", "#ifdef", "#ifndef", "#{", "i64", "%"] {
             assert!(
@@ -407,6 +417,22 @@ mod tests {
             );
         }
         assert!(src.contains("@group(3) @binding(0)"));
+
+        let mut cache = ShaderCache::<(), ()>::new(
+            (),
+            WgpuFeatures::empty(),
+            DownlevelFlags::all(),
+            |_, _, _| Ok(()),
+        );
+        let id = AssetId::<Shader>::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(0x7422_0001_u128),
+        };
+        let mut shader = Shader::from_wgsl(src, "splat.wgsl");
+        shader.validate_shader = ValidateShader::Enabled;
+        cache.set_shader(id, shader);
+        cache
+            .get(0, id, &[])
+            .unwrap_or_else(|err| panic!("splat.wgsl failed naga validation: {err:?}"));
     }
 }
 

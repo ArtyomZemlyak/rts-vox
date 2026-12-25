@@ -760,6 +760,74 @@ impl FragmentGpuInput {
     pub fn pending_patches(&self) -> &[(u64, u32, GpuFragmentSlot)] {
         &self.patches
     }
+
+    /// Read-only sample of fast-flying GPU debris fragments for continuous VFX smoke/ember
+    /// trail emission. Never mutates simulation state or fragment slots.
+    pub fn sample_flying_trails(
+        &self,
+        frame_phase: u32,
+        max_emitters: usize,
+        min_speed_per_tick: f32,
+        out: &mut Vec<FlyingFragmentTrail>,
+    ) {
+        out.clear();
+        let len = (self.high_water as usize).min(self.cpu_mirror.len());
+        if len == 0 || max_emitters == 0 || self.active_motion.is_empty() {
+            return;
+        }
+        let min_sq = min_speed_per_tick * min_speed_per_tick;
+        let alpha_back = 1.0 - self.alpha.clamp(0.0, 1.0);
+        let tps = sim_core::TICKS_PER_SECOND as f32;
+        let start = ((frame_phase as usize).wrapping_mul(17)) % len;
+        let stride = (len / (max_emitters * 8).max(1)).max(1);
+        let max_probes = len.min(max_emitters * 32);
+        let mut cursor = start;
+        for _ in 0..max_probes {
+            if out.len() >= max_emitters {
+                break;
+            }
+            let slot = self.cpu_mirror[cursor];
+            if slot.is_live() {
+                let active_idx = slot.active_idx() as usize;
+                if let Some(motion) = self.active_motion.get(active_idx) {
+                    let delta = Vec3::new(
+                        motion.delta_pos[0],
+                        motion.delta_pos[1],
+                        motion.delta_pos[2],
+                    );
+                    if delta.length_squared() >= min_sq {
+                        let curr = Vec3::new(
+                            slot.pos_scale[0],
+                            slot.pos_scale[1],
+                            slot.pos_scale[2],
+                        );
+                        let pos = curr - delta * alpha_back;
+                        out.push(FlyingFragmentTrail {
+                            pos,
+                            vel: delta * tps,
+                            radius: (slot.radius() * slot.pos_scale[3]).max(0.25),
+                            material: slot.material(),
+                            slot_idx: cursor as u32,
+                        });
+                    }
+                }
+            }
+            cursor += stride;
+            if cursor >= len {
+                cursor -= len;
+            }
+        }
+    }
+}
+
+/// Read-only flying debris trail emitter descriptor sampled from [`FragmentGpuInput`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlyingFragmentTrail {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub radius: f32,
+    pub material: u16,
+    pub slot_idx: u32,
 }
 
 enum ExtractedSlotsUpload {
@@ -3026,5 +3094,44 @@ mod tests {
         input.clear_slots();
         assert_eq!(input.high_water(), 0);
         assert!(input.cpu_mirror.capacity() <= INITIAL_SLOTS_CAPACITY * 2);
+    }
+
+    #[test]
+    fn sample_flying_trails_reads_fast_active_fragments_without_mutation() {
+        let mut input = FragmentGpuInput::default();
+        let mut resting = GpuFragmentSlot::FREE;
+        resting.pos_scale = [10.0, 20.0, 30.0, 1.0];
+        resting.meta = [0, 3u32 << 16, u32::MAX, 1.0f32.to_bits()];
+        input.set_slot(0, resting);
+
+        let mut slow = GpuFragmentSlot::FREE;
+        slow.pos_scale = [40.0, 25.0, 50.0, 1.0];
+        slow.meta = [0, 3u32 << 16, 0, 1.0f32.to_bits()];
+        input.set_slot(1, slow);
+
+        let mut fast = GpuFragmentSlot::FREE;
+        fast.pos_scale = [80.0, 35.0, 90.0, 1.5];
+        fast.meta = [0, 13u32 << 16, 1, 1.2f32.to_bits()];
+        input.set_slot(2, fast);
+
+        input.set_active_motion(vec![
+            GpuActiveMotion {
+                delta_pos: [0.05, 0.0, 0.0, 0.0],
+                rot_prev: [0.0, 0.0, 0.0, 1.0],
+            },
+            GpuActiveMotion {
+                delta_pos: [2.0, 1.0, -0.5, 0.0],
+                rot_prev: [0.0, 0.0, 0.0, 1.0],
+            },
+        ]);
+        input.set_frame_params(0.5, 0);
+
+        let mut trails = Vec::new();
+        input.sample_flying_trails(0, 8, 0.35, &mut trails);
+        assert_eq!(trails.len(), 1);
+        assert_eq!(trails[0].slot_idx, 2);
+        assert_eq!(trails[0].material, 13);
+        assert!((trails[0].pos - Vec3::new(79.0, 34.5, 90.25)).length() < 1e-4);
+        assert!((trails[0].radius - 1.8).abs() < 1e-4);
     }
 }

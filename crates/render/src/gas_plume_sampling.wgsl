@@ -66,6 +66,7 @@ fn sample_display_smooth(pos_rel:vec3<f32>,edge:f32,cells:vec3<i32>,reg:GasRegio
     let d10 = mix(c010.detail, c110.detail, s.x);
     let d01 = mix(c001.detail, c101.detail, s.x);
     let d11 = mix(c011.detail, c111.detail, s.x);
-    let detail = mix(mix(d00, d10, s.y), mix(d01, d11, s.y), s.z);
+    var detail = mix(mix(d00, d10, s.y), mix(d01, d11, s.y), s.z);
+    detail.w = clamp(detail.w, 0.0, 16.0);
     return DisplayCell(matter, detail);
 }

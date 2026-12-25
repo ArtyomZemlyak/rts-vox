@@ -26,6 +26,7 @@ impl Volume {
     fn centre(&self, p: IVec3) -> Vec3 {
         self.origin + (p.as_vec3() + Vec3::splat(0.5)) * self.edge
     }
+    #[cfg(test)]
     pub(super) fn ellipsoid(&mut self, at: Vec3, size: Vec3) {
         let inverse = Vec3::ONE / size;
         let lo = ((at - size * 1.05 - self.origin) / self.edge)
@@ -148,6 +149,7 @@ impl Volume {
         }
     }
 }
+#[cfg(test)]
 pub(super) fn cell_noise(p: IVec3) -> f32 {
     noise(
         (p.x as u32).wrapping_mul(73856093)

@@ -61,6 +61,7 @@ struct Particle {
     stream: bool,
     dust_material: u16,
     contact: Option<ContactKind>,
+    gpu_emitted: bool,
 }
 #[derive(Clone, Copy)]
 struct Tracer {
@@ -110,6 +111,8 @@ pub struct Effects {
     last_dust_tick: Option<u32>,
     sources: Vec<(u64, Option<[usize; 3]>)>,
     heat_spots: Vec<(HeatCell, u32)>,
+    gpu_generation: Option<u64>,
+    last_trail_now: f32,
 }
 fn noise(n: u32) -> f32 {
     let n = (n ^ (n >> 16)).wrapping_mul(0x7feb352d);
@@ -208,6 +211,11 @@ impl Effects {
         restored.splat = self.splat.take();
         restored.splat_blend = self.splat_blend.take();
         restored.last_frame = None;
+        restored.gpu_generation = None;
+        restored.last_trail_now = -1.0;
+        for p in &mut restored.particles {
+            p.gpu_emitted = false;
+        }
         restored.timeline.restored();
         *self = restored;
     }
@@ -297,6 +305,8 @@ impl Effects {
         self.serial = 0;
         self.last_frame = None;
         self.last_dust_tick = None;
+        self.gpu_generation = None;
+        self.last_trail_now = -1.0;
     }
     /// Capture the live flags before the first tick too; loading a wreck
     /// establishes a baseline, it does not replay its destruction.
@@ -466,6 +476,7 @@ impl Effects {
             stream: false,
             dust_material: 0,
             contact: None,
+            gpu_emitted: false,
         });
     }
     /// Small, presentation-only smoke; keep room for impacts and explosions.
@@ -1912,6 +1923,258 @@ fn sort_particles(particles: &mut [(&Particle, Vec3, f32)], eye: Vec3) {
         std::cmp::Reverse(ordered)
     });
 }
+
+/// Returns true for heavy combat smoke, fireball, ground-dust, vapor, and spark
+/// puffs that are offloaded to the 32,768 GPU compute/indirect 6-way lit pipeline
+/// instead of rebuilding 21-vertex CPU fan meshes every frame.
+fn is_gpu_vfx_particle(p: &Particle) -> bool {
+    if matches!(p.motion, Motion::Muzzle { .. } | Motion::Spray) {
+        return false;
+    }
+    if p.stream {
+        return false;
+    }
+    if matches!(
+        p.contact,
+        Some(ContactKind::Chip | ContactKind::Foliage | ContactKind::Flash)
+    ) {
+        return false;
+    }
+    if matches!(p.motion, Motion::Track | Motion::Vortex(_)) {
+        return false;
+    }
+    true
+}
+
+fn emit_particle_to_gpu(
+    queue: &mut render::vfx_gpu::GpuVfxQueue,
+    p: &Particle,
+    now: f32,
+    floor_y: f32,
+) {
+    use render::vfx_gpu::{GpuParticle, ParticleArchetype, ParticleBlend};
+    let age = (now - p.born).max(0.0);
+    if age >= p.life {
+        return;
+    }
+    let eff_floor = if p.floor_y > 0.0 {
+        p.floor_y
+    } else if floor_y > -500.0 {
+        floor_y
+    } else {
+        -1000.0
+    };
+    if p.burst_flash {
+        let scale = (p.edge / 9.0).clamp(0.55, 2.8);
+        queue.push_explosion_burst(p.at, scale, eff_floor, p.seed);
+        return;
+    }
+    if !p.smoke {
+        if p.contact == Some(ContactKind::Spark) {
+            queue.push(
+                GpuParticle::new(
+                    p.at,
+                    p.velocity,
+                    p.life,
+                    (p.edge * 0.85).max(0.22),
+                    (p.edge * 0.28).max(0.10),
+                    eff_floor,
+                    0.28,
+                    [11.0, 7.2, 2.8, 0.96],
+                    ParticleArchetype::HotSpark,
+                    ParticleBlend::Additive,
+                    7.5,
+                    0.36,
+                    p.seed,
+                )
+                .with_age(age),
+            );
+            return;
+        }
+        // Burst flames and sustained wreck fire tongues -> 6-way lit blackbody fireballs.
+        let r0 = (p.edge * 0.65).max(0.55);
+        let r1 = (p.edge * 1.45).max(1.2);
+        queue.push(
+            GpuParticle::new(
+                p.at,
+                p.velocity,
+                p.life,
+                r0,
+                r1,
+                eff_floor,
+                if p.burst_flame { 1.45 } else { 0.85 },
+                [0.24, 0.16, 0.11, if p.burst_flame { 0.88 } else { 0.78 }],
+                ParticleArchetype::Fireball,
+                ParticleBlend::AlphaLit,
+                1.0,
+                0.0,
+                p.seed,
+            )
+            .with_age(age),
+        );
+        return;
+    }
+
+    let (arch, rgb, alpha, r0, r1, drag, vel) = if p.cold_vapor {
+        (
+            ParticleArchetype::ColdVapor,
+            [0.145, 0.122, 0.185],
+            0.42,
+            p.edge * 0.75,
+            p.edge * 2.15,
+            0.75,
+            p.velocity,
+        )
+    } else if p.steam {
+        (
+            ParticleArchetype::SteamVapor,
+            [0.74, 0.79, 0.82],
+            0.34,
+            p.edge * 0.75,
+            p.edge * 1.65,
+            0.85,
+            p.velocity,
+        )
+    } else if p.burst_dust {
+        let vel = match p.motion {
+            Motion::Front(speed) => p.velocity * speed * 1.85 + Vec3::Y * 2.5,
+            _ => p.velocity,
+        };
+        let shade = 0.26 + noise(p.seed) * 0.08;
+        (
+            ParticleArchetype::GroundDust,
+            [shade * 1.12, shade * 0.94, shade * 0.74],
+            0.36,
+            p.edge * 0.75,
+            p.edge * 1.72,
+            1.85,
+            vel,
+        )
+    } else if p.contact == Some(ContactKind::Dust) || p.dust_material != 0 {
+        let rgb = match p.dust_material {
+            1 => [0.38, 0.31, 0.23],
+            4 => [0.24, 0.33, 0.19],
+            5 => [0.36, 0.28, 0.19],
+            7 => [0.36, 0.34, 0.25],
+            8 => [0.39, 0.36, 0.31],
+            6 => [0.34, 0.34, 0.32],
+            _ => [0.43, 0.41, 0.38],
+        };
+        (
+            ParticleArchetype::GroundDust,
+            rgb,
+            0.44,
+            p.edge * 0.85,
+            p.edge * 2.15,
+            1.35,
+            p.velocity,
+        )
+    } else if p.trail_smoke {
+        (
+            ParticleArchetype::DebrisTrail,
+            [0.36, 0.37, 0.39],
+            0.30,
+            p.edge * 0.65,
+            p.edge * 1.50,
+            0.95,
+            p.velocity,
+        )
+    } else {
+        let shade = 0.12 + noise(p.seed) * 0.06;
+        (
+            ParticleArchetype::DenseSmoke,
+            [shade, shade * 0.96, shade * 0.92],
+            0.46,
+            p.edge * 0.72,
+            p.edge * 2.15,
+            1.15,
+            p.velocity,
+        )
+    };
+    queue.push(
+        GpuParticle::new(
+            p.at,
+            vel,
+            p.life,
+            r0.max(0.25),
+            r1.max(0.45),
+            eff_floor,
+            drag,
+            [rgb[0], rgb[1], rgb[2], alpha],
+            arch,
+            ParticleBlend::AlphaLit,
+            1.0,
+            0.0,
+            p.seed,
+        )
+        .with_age(age),
+    );
+}
+
+fn emit_fragment_trails_to_gpu(
+    queue: &mut render::vfx_gpu::GpuVfxQueue,
+    fragments_gpu: &render::fragment_gpu::FragmentGpuInput,
+    frame_phase: u32,
+    floor_y: f32,
+) {
+    use render::vfx_gpu::{GpuParticle, ParticleArchetype, ParticleBlend};
+    let mut trails = Vec::with_capacity(64);
+    fragments_gpu.sample_flying_trails(frame_phase, 64, 0.35, &mut trails);
+    for (idx, tr) in trails.into_iter().enumerate() {
+        // Foliage clumps should not emit combustion smoke trails.
+        if tr.material == 4 {
+            continue;
+        }
+        let seed = tr
+            .slot_idx
+            .wrapping_mul(73_856_093)
+            ^ frame_phase.wrapping_mul(19_349_663)
+            ^ (idx as u32).wrapping_mul(83_492_791);
+        let molten = matches!(tr.material, 13 | 14 | 16);
+        let shade = if molten {
+            [0.09, 0.085, 0.085]
+        } else if tr.material == 3 {
+            [0.16, 0.16, 0.17]
+        } else {
+            [0.29, 0.24, 0.18]
+        };
+        let r0 = (tr.radius * 0.72).clamp(0.45, 2.2);
+        let r1 = (tr.radius * 2.15).clamp(1.2, 5.5);
+        queue.push(GpuParticle::new(
+            tr.pos,
+            tr.vel * 0.12 + Vec3::Y * 1.8,
+            if molten { 0.85 } else { 0.58 } + noise(seed) * 0.35,
+            r0,
+            r1,
+            floor_y,
+            1.45,
+            [shade[0], shade[1], shade[2], if molten { 0.42 } else { 0.28 }],
+            ParticleArchetype::DebrisTrail,
+            ParticleBlend::AlphaLit,
+            1.8,
+            0.0,
+            seed,
+        ));
+        if molten && (seed & 1) == 0 {
+            queue.push(GpuParticle::new(
+                tr.pos,
+                tr.vel * 0.35 + Vec3::new(noise(seed + 3) - 0.5, 0.5, noise(seed + 7) - 0.5) * 6.0,
+                0.28 + noise(seed + 11) * 0.22,
+                0.32,
+                0.12,
+                floor_y,
+                0.35,
+                [9.5, 4.8, 1.2, 0.90],
+                ParticleArchetype::HotSpark,
+                ParticleBlend::Additive,
+                5.5,
+                0.35,
+                seed.wrapping_add(17),
+            ));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Independent Bevy resources and read-only pose queries.
 pub fn draw(
     mut commands: Commands,
@@ -1930,6 +2193,11 @@ pub fn draw(
         (&DeathLight, &mut PointLight, &mut Transform),
         (Without<Camera3d>, Without<Witness>),
     >,
+    gpu_fx: (
+        Option<ResMut<render::vfx_gpu::GpuVfxQueue>>,
+        Option<ResMut<render::nuclear_volume::NuclearVolumetricState>>,
+        Option<Res<render::fragment_gpu::FragmentGpuInput>>,
+    ),
 ) {
     if fx.fire.is_none() {
         for i in 0..DEATH_LIGHTS {
@@ -2011,6 +2279,33 @@ pub fn draw(
         }
     }
     let now = timeline::seconds(scene.sim.tick, scene.visual_fraction());
+    let ground_floor = scene.sim.ground_level() as f32;
+    let gpu_vfx_active = gpu_fx.0.is_some();
+    if let Some(mut vfx_queue) = gpu_fx.0 {
+        vfx_queue.begin_frame(now, contact_gravity(&scene.sim), scene.generation);
+        if fx.gpu_generation != Some(scene.generation) {
+            fx.gpu_generation = Some(scene.generation);
+            fx.last_trail_now = -1.0;
+            for p in &mut fx.particles {
+                p.gpu_emitted = false;
+            }
+        }
+        for p in &mut fx.particles {
+            if !p.gpu_emitted && is_gpu_vfx_particle(p) {
+                emit_particle_to_gpu(&mut vfx_queue, p, now, ground_floor);
+                p.gpu_emitted = true;
+            }
+        }
+        if !scene.paused && now > fx.last_trail_now + 1e-4 {
+            if let Some(frag_gpu) = gpu_fx.2.as_deref() {
+                emit_fragment_trails_to_gpu(&mut vfx_queue, frag_gpu, scene.frame, ground_floor);
+            }
+            fx.last_trail_now = now;
+        }
+    }
+    if let Some(mut nuclear_vol) = gpu_fx.1 {
+        nuclear::sync_volumetric(&mut nuclear_vol, &fx, now);
+    }
     for (slot, mut light, mut transform) in &mut death_lights {
         if let Some(&(at, born)) = fx
             .nuclear
@@ -2160,6 +2455,7 @@ pub fn draw(
                     2.0
                 },
             ),
+            gpu_vfx_active,
         },
         bevy::tasks::ComputeTaskPool::try_get().map(|pool| &**pool),
     );
