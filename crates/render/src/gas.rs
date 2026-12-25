@@ -9,6 +9,7 @@ mod terrain_cast;
 mod terrain_gpu_tests;
 mod display;
 pub mod distant;
+pub mod distant_mip;
 pub mod ground_detail;
 pub mod water_waves;
 pub mod sky_mask;
@@ -1660,7 +1661,7 @@ impl Plugin for GasPlugin {
         let terrain_cast = assets.add(Shader::from_wgsl(
             format!("{common}\n{}\n{}",
                 shadows::source(&source("mesh_shadows.wgsl", include_str!("mesh_shadows.wgsl"))),
-                shadows::source(&source("terrain_cast.wgsl", include_str!("terrain_cast.wgsl")))),
+                terrain_cast::shader_source()),
             "render/src/terrain_cast.wgsl",
         ));
         let terrain = assets.add(Shader::from_wgsl(
@@ -2088,20 +2089,20 @@ struct Pipeline {
     patch_spans_buf: Option<(Buffer, usize)>,
     patch_values_buf: Option<(Buffer, usize)>,
     cached_upload_group: Option<([BufferId; 3], BindGroup)>,
-    cached_prepass_group: Option<(TextureViewId, [BufferId; 3], BindGroup)>,
+    cached_prepass_group: Option<(TextureViewId, [BufferId; 4], BindGroup)>,
     cached_tile_lights_group: Option<([TextureViewId; 2], [BufferId; 4], BindGroup)>,
     cached_gi_group: Option<([TextureViewId; 5], [BufferId; 3], BindGroup)>,
     cached_colour_group: Option<(
         [TextureViewId; 15],
         [SamplerId; 2],
-        [BufferId; 7],
+        [BufferId; 8],
         BindGroup,
     )>,
     cached_water_group: Option<([TextureViewId; 15], SamplerId, [BufferId; 7], BindGroup)>,
     cached_sky_bg_group: Option<([TextureViewId; 9], [BufferId; 3], BindGroup)>,
     cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
     cached_plume_half_group: Option<([TextureViewId; 6], [BufferId; 9], BindGroup)>,
-    cached_composite_groups: [Option<([TextureViewId; 11], [BufferId; 10], BindGroup)>; 2],
+    cached_composite_groups: [Option<([TextureViewId; 11], [BufferId; 11], BindGroup)>; 2],
     composite_cursor: usize,
     metric: Buffer,
     metric_bytes: usize,
@@ -2116,6 +2117,7 @@ struct Pipeline {
     terrain_revision: u64,
     distant_revision: u64,
     bricks: bricks::Bricks,
+    distant_mip: distant_mip::DistantMip,
     display: display::DisplayPipeline,
     bounds: bounds::BoundsPipeline,
     ready_frames: u32,
@@ -2356,6 +2358,7 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
             frag_entry(37, sampler(SamplerBindingType::Filtering)),
             frag_entry(38, uniform_buffer::<WorldSky>(false)),
             frag_entry(40, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(41, storage_buffer_read_only::<Vec<u32>>(false)),
         ],
     )
 }
@@ -2501,6 +2504,7 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (38, uniform_buffer::<WorldSky>(false)),
                 (39, texture_2d(TextureSampleType::Float { filterable: true })),
                 (40, texture_2d(TextureSampleType::Float { filterable: true })),
+                (41, storage_buffer_read_only::<Vec<u32>>(false)),
             ),
         ),
     )
@@ -2516,6 +2520,7 @@ fn terrain_prepass_layout() -> BindGroupLayoutDescriptor {
                 (3, uniform_buffer::<GasParams>(false)),
                 (5, storage_buffer_read_only::<Vec<u32>>(false)),
                 (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (41, storage_buffer_read_only::<Vec<u32>>(false)),
             ),
         ),
     )
@@ -2857,6 +2862,11 @@ fn init(
             &device,
             &cache,
             shaders.bricks.clone(),
+            shaders.distant_mip.clone(),
+        ),
+        distant_mip: distant_mip::DistantMip::new(
+            &device,
+            &cache,
             shaders.distant_mip.clone(),
         ),
         display: display::DisplayPipeline::new(&cache, shaders.display.clone()),
@@ -3267,6 +3277,16 @@ fn prepare(
         &queue,
         &cache,
     );
+    pipeline.distant_mip.prepare(
+        distant_uploaded,
+        &input.distant_uploads.patches,
+        params.distant,
+        params.distant_bounds,
+        &terrain_buffer,
+        &device,
+        &queue,
+        &cache,
+    );
     if let Some(scope) = bricks_scope {
         scope.complete(crate::timeline::Workload {
             terrain_writes: 0,
@@ -3472,7 +3492,9 @@ fn terrain_prepass(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-bricks");
-    let ready = pipeline.bricks.encode(&cache, ctx.command_encoder());
+    let bricks_ready = pipeline.bricks.encode(&cache, ctx.command_encoder());
+    let mip_ready = pipeline.distant_mip.encode(&cache, ctx.command_encoder());
+    let ready = bricks_ready && mip_ready;
     span.end(ctx.command_encoder());
     if !ready {
         return;
@@ -3507,7 +3529,12 @@ fn terrain_prepass(
     let uniform_id = pipeline.uniform.buffer().expect("gas uniform buffer").id();
     let mesh_depth_view = &copy.texture.default_view;
     let mesh_depth_id = mesh_depth_view.id();
-    let prepass_ids = [uniform_id, pipeline.terrain.id(), pipeline.bricks.buffer.id()];
+    let prepass_ids = [
+        uniform_id,
+        pipeline.terrain.id(),
+        pipeline.bricks.buffer.id(),
+        pipeline.distant_mip.buffer.id(),
+    ];
     if pipeline
         .cached_prepass_group
         .as_ref()
@@ -3521,6 +3548,7 @@ fn terrain_prepass(
                 (3, pipeline.uniform.binding().unwrap()),
                 (5, pipeline.terrain.as_entire_binding()),
                 (7, pipeline.bricks.buffer.as_entire_binding()),
+                (41, pipeline.distant_mip.buffer.as_entire_binding()),
             )),
         );
         pipeline.cached_prepass_group = Some((mesh_depth_id, prepass_ids, bg));
@@ -3885,7 +3913,7 @@ fn draw_gas(
 ) {
     let (entity, camera, atmosphere, luts, environment, target, prepass, id, offset) =
         view.into_inner();
-    if !pipeline.bricks.is_ready() {
+    if !pipeline.bricks.is_ready() || !pipeline.distant_mip.is_ready() {
         return;
     }
     let (
@@ -4122,7 +4150,7 @@ fn shade_terrain(
 ) {
     let (entity, camera, atmosphere, luts, environment, target, prepass, id, shadows, offset) =
         view.into_inner();
-    if !pipeline.bricks.is_ready() {
+    if !pipeline.bricks.is_ready() || !pipeline.distant_mip.is_ready() {
         return;
     }
     let (Some(draw), Some(gi_build), Some(depth), Some(normals)) = (
@@ -4232,6 +4260,7 @@ fn shade_terrain(
             lights_buf.id(),
             pipeline.metric.id(),
             pipeline.tile_lights.id(),
+            pipeline.distant_mip.buffer.id(),
         ];
         if pipeline
             .cached_colour_group
@@ -4241,35 +4270,36 @@ fn shade_terrain(
             let bg = ctx.render_device().create_bind_group(
                 "terrain colour",
                 &cache.get_bind_group_layout(&pipeline.colour_layout),
-                &BindGroupEntries::with_indices((
-                    (23, &pipeline.water.view),
-                    (21, &half_targets.surface_id),
-                    (2, depth),
-                    (3, pipeline.uniform.binding().unwrap()),
-                    (5, pipeline.terrain.as_entire_binding()),
-                    (6, normals),
-                    (7, pipeline.bricks.buffer.as_entire_binding()),
-                    (9, &shadows.directional_light_depth_texture_view),
-                    (10, &samplers.directional_light_comparison_sampler),
-                    (11, lights.view_gpu_lights.binding().unwrap()),
-                    (13, pipeline.metric.as_entire_binding()),
-                    (15, &half_targets.gi_sky_view),
-                    (16, &half_targets.gi_bounce_view),
-                    (18, pipeline.tile_lights.as_entire_binding()),
-                    (20, pipeline.ground_detail_buf.as_entire_binding()),
-                    (24, &pbr.albedo_h_view),
-                    (25, &pbr.normal_view),
-                    (26, &pbr.rough_ao_view),
-                    (27, &pbr.macro_tread_view),
-                    (28, &pbr.sampler),
-                    (34, &pipeline.range_ground),
-                    (35, transmission),
-                    (36, irradiance),
-                    (37, &pipeline.sky_filter),
-                    (38, pipeline.terrain_sky.binding().unwrap()),
-                    (39, &pipeline.plant_cover.view),
-                    (40, &pipeline.clouds.0),
-                )),
+                &[
+                    bg_entry(23, &pipeline.water.view),
+                    bg_entry(21, &half_targets.surface_id),
+                    bg_entry(2, depth),
+                    bg_entry(3, pipeline.uniform.binding().unwrap()),
+                    bg_entry(5, pipeline.terrain.as_entire_binding()),
+                    bg_entry(6, normals),
+                    bg_entry(7, pipeline.bricks.buffer.as_entire_binding()),
+                    bg_entry(9, &shadows.directional_light_depth_texture_view),
+                    bg_entry(10, &samplers.directional_light_comparison_sampler),
+                    bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
+                    bg_entry(13, pipeline.metric.as_entire_binding()),
+                    bg_entry(15, &half_targets.gi_sky_view),
+                    bg_entry(16, &half_targets.gi_bounce_view),
+                    bg_entry(18, pipeline.tile_lights.as_entire_binding()),
+                    bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
+                    bg_entry(24, &pbr.albedo_h_view),
+                    bg_entry(25, &pbr.normal_view),
+                    bg_entry(26, &pbr.rough_ao_view),
+                    bg_entry(27, &pbr.macro_tread_view),
+                    bg_entry(28, &pbr.sampler),
+                    bg_entry(34, &pipeline.range_ground),
+                    bg_entry(35, transmission),
+                    bg_entry(36, irradiance),
+                    bg_entry(37, &pipeline.sky_filter),
+                    bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
+                    bg_entry(39, &pipeline.plant_cover.view),
+                    bg_entry(40, &pipeline.clouds.0),
+                    bg_entry(41, pipeline.distant_mip.buffer.as_entire_binding()),
+                ],
             );
             pipeline.cached_colour_group = Some((col_tex, col_smp, col_buf, bg));
         }
@@ -4348,7 +4378,7 @@ fn draw_water(
         shadows,
         offset,
     ) = view.into_inner();
-    if !pipeline.bricks.is_ready() {
+    if !pipeline.bricks.is_ready() || !pipeline.distant_mip.is_ready() {
         return;
     }
     let (Some(draw), Some(depth), Some(normals)) = (
@@ -4534,7 +4564,7 @@ fn draw_sky_background(
         return;
     }
     let (camera, atmosphere, luts, environment, target, prepass, id, offset) = view.into_inner();
-    if !pipeline.bricks.is_ready() {
+    if !pipeline.bricks.is_ready() || !pipeline.distant_mip.is_ready() {
         return;
     }
     let (Some(draw), Some(depth), Some(normals)) = (
@@ -4705,6 +4735,7 @@ fn composite(
             pipeline.bounds_pool.id(),
             r_buf.id(),
             pipeline.tile_lights.id(),
+            pipeline.distant_mip.buffer.id(),
         ];
         if let Some(found) = pipeline
             .cached_composite_groups
@@ -4748,6 +4779,7 @@ fn composite(
                     bg_entry(37, &pipeline.sky_filter),
                     bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
                     bg_entry(40, &pipeline.clouds.0),
+                    bg_entry(41, pipeline.distant_mip.buffer.as_entire_binding()),
                 ],
             );
             pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_buf, bg));
@@ -4836,11 +4868,11 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 31, 32, 35, 36, 37, 38, 40]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 31, 32, 35, 36, 37, 38, 40, 41]);
         let stores = layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
         })).map(|e| e.binding).collect::<Vec<_>>();
-        assert_eq!(stores, [4, 5, 7, 8, 12, 18]);
+        assert_eq!(stores, [4, 5, 7, 8, 12, 18, 41]);
         let comp_textures = layout
             .entries
             .iter()
@@ -4909,7 +4941,7 @@ mod lighting_tests {
         let terrain_layout = terrain_colour_layout();
         assert_eq!(
             terrain_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38, 39, 40]
+            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38, 39, 40, 41]
         );
         let terrain_textures = terrain_layout
             .entries
@@ -5291,9 +5323,10 @@ mod lighting_tests {
         let mut cache = ShaderCache::<(), ()>::new((), WgpuFeatures::empty(), DownlevelFlags::all(), |_, _, _| Ok(()));
         for (i, (name, src)) in [
             ("sky_clouds.wgsl", format!("{sky_inputs}\n{clouds}")),
+            ("distant_mip.wgsl", include_str!("distant_mip.wgsl").to_owned()),
             ("terrain_bricks.wgsl", concat!(include_str!("terrain_bricks.wgsl"),"\n",include_str!("terrain_relief.wgsl")).to_owned()),
             ("terrain_prepass.wgsl", format!("{common}\n{}",include_str!("terrain_prepass.wgsl"))),
-            ("terrain_cast.wgsl", format!("{common}\n{shadow}\n{}", shadows::source(include_str!("terrain_cast.wgsl")))),
+            ("terrain_cast.wgsl", format!("{common}\n{shadow}\n{}", terrain_cast::shader_source())),
             ("gas_draw.wgsl", draw),
             ("water_pass.wgsl", water_pass),
             ("gas_plume_half.wgsl", plume_half),
@@ -6029,8 +6062,8 @@ mod lighting_tests {
         assert!(!voxel_gi.contains("world_quality.y"), "IGN in voxel_gi must stay spatially frozen");
         // Only unresolved mesh pixels with the smooth survey path can
         // take short probes. Both terrain and exact mode retain full rays.
-        assert!(draw.contains("trace_ground_sun(pos+normal*surface_offset,sun,240.0)"));
-        assert!(draw.contains("trace_ground_sun(mesh_pos+world_normal*0.25,sun,240.0)"));
+        assert!(draw.contains("trace_ground_sun_hier(pos+normal*surface_offset,sun,240.0)"));
+        assert!(draw.contains("trace_ground_sun_hier(mesh_pos+world_normal*0.25,sun,240.0)"));
         assert!(draw.contains("if p.survey_grid.x>0.0 && p.world_quality.x>0.5 {\n                    sun_vis=mesh_edge_sun("));
         assert!(draw.contains("if visible_material(q,m)==0u {continue;}"));
         assert!(draw.contains("struct VoxelGiSun"));
@@ -6076,7 +6109,7 @@ mod lighting_tests {
         let prepass_layout = terrain_prepass_layout();
         assert_eq!(
             prepass_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [2, 3, 5, 7]
+            [2, 3, 5, 7, 41]
         );
         assert!(matches!(
             prepass_layout.entries[0].ty,
@@ -6534,6 +6567,445 @@ mod lighting_tests {
                 src.contains("p.world_quality.z>0.5 && p.survey_grid.x>0.0 && p.distant.w>0.5 && sun.y>=0.08")
                     && src.contains(call),
                 "{name} terrain_cast_active must require p.distant.w > 0.5 && {call}"
+            );
+        }
+    }
+
+    #[test]
+    fn hierarchical_6_level_distant_mip_skipper_matches_exact_l0_dda_and_cuts_column_reads() {
+        // Build a 256x256 distant-column world (1024 x 1024 dm at 4 dm stride, height 512 dm wide format)
+        // featuring flat plains, steep sheer quarry cliffs, deep concave craters (including zero-height
+        // holes), multi-span bridges/overhangs/floating canopies, and a local TerrainWindow cutout.
+        let cols = [256u32, 256u32];
+        let cols_i = IVec2::new(cols[0] as i32, cols[1] as i32);
+        let edge = 4.0f32;
+        let bounds = Vec3::new(cols[0] as f32 * edge, 512.0, cols[1] as f32 * edge);
+        let stride = distant::MAX_COLUMN_WORDS;
+        let local_lo = Vec3::new(160.0, 0.0, 160.0);
+        let local_dims = Vec3::new(128.0, 192.0, 128.0);
+        let local_contains = |pos: Vec3| -> bool {
+            pos.cmpge(local_lo).all() && pos.cmplt(local_lo + local_dims).all()
+        };
+
+        let mut terrain = vec![0u32; (cols[0] * cols[1]) as usize * stride];
+        for qz in 0..cols[1] {
+            for qx in 0..cols[0] {
+                let mut col = vec![0u16; 512];
+                // Base flat plain (y = 80 dm) + sheer quarry cliff plateau on qx >= 180 (y = 260 dm)
+                // + tall spine ridge around qz in 200..212 (y = 360 dm).
+                let mut top = if qx >= 180 { 260i32 } else { 80i32 };
+                if (200..212).contains(&qz) {
+                    let ridge_h = 360 - ((qz as i32 - 206).abs() * 14);
+                    top = top.max(ridge_h);
+                }
+                // Deep concave crater around (110, 120), radius 9 columns (36 dm = 3.6 m), with a
+                // zero-height hole right at the center (110, 120).
+                let dx_c = qx as i32 - 110;
+                let dz_c = qz as i32 - 120;
+                let r2_c = dx_c * dx_c + dz_c * dz_c;
+                if r2_c == 0 {
+                    top = 0;
+                } else if r2_c < 81 {
+                    let bowl = (52.0 * (1.0 - r2_c as f32 / 81.0)).round() as i32;
+                    top = (top - bowl).max(8);
+                }
+
+                if top > 0 {
+                    col[..top as usize].fill(1);
+                    col[top as usize - 1] = if qx >= 180 { 6 } else { 7 };
+                }
+
+                // Multi-span bridge / overhang over (136..152, 90..112) at y = 148..160
+                if (136..152).contains(&qx) && (90..112).contains(&qz) {
+                    col[148..160].fill(2);
+                }
+                // Unsupported floating overhang over void at (84..88, 150..154)
+                if (84..88).contains(&qx) && (150..154).contains(&qz) {
+                    col.fill(0);
+                    col[130..142].fill(3);
+                }
+
+                let enc = distant::encode_presentation(&col);
+                let dst = ((qx + cols[0] * qz) as usize) * stride;
+                terrain[dst..dst + stride].copy_from_slice(&enc);
+            }
+        }
+
+        let (mip_layout, mip) = distant_mip::build_cpu(&terrain, cols, true, 0);
+
+        let distant_word = |q: [u32; 2], span: u32, reads: &mut usize| -> [u32; 2] {
+            if span == 0 {
+                *reads += 1;
+            }
+            let i = ((q[0] + cols[0] * q[1]) as usize) * stride + (span as usize) * 2;
+            [terrain[i], terrain[i + 1]]
+        };
+        let span_material = |word: [u32; 2], y: f32| -> u32 {
+            if y >= ((word[1] >> 8) & 0xffff) as f32 {
+                (word[1] >> 4) & 15
+            } else {
+                word[1] & 15
+            }
+        };
+
+        // Exact mirror of `trace_distant_hier` (when `use_hier == true`) vs brute-force L0 `far_words`
+        // Amanatides-Woo DDA (when `use_hier == false`), returning `(hit_t, normal, material, l0_col_reads, steps)`.
+        let trace = |ro: Vec3, rd: Vec3, limit: f32, use_hier: bool, mip_margin: f32| -> (f32, Vec3, u32, usize, usize) {
+            let miss_n = Vec3::Y;
+            let inv = Vec3::new(
+                if rd.x != 0.0 { 1.0 / rd.x } else { 1e30 },
+                if rd.y != 0.0 { 1.0 / rd.y } else { 1e30 },
+                if rd.z != 0.0 { 1.0 / rd.z } else { 1e30 },
+            );
+            let a = (-ro * inv).min((bounds - ro) * inv);
+            let b = (-ro * inv).max((bounds - ro) * inv);
+            let mut t = 0.0f32.max(a.x.max(a.y.max(a.z)));
+            let end = limit.min(b.x.min(b.y.min(b.z)));
+            if t >= end {
+                return (limit, miss_n, 0, 0, 0);
+            }
+            let step_xz = IVec2::new(
+                if rd.x == 0.0 { 0 } else if rd.x > 0.0 { 1 } else { -1 },
+                if rd.z == 0.0 { 0 } else if rd.z > 0.0 { 1 } else { -1 },
+            );
+            let init_pos = ro + rd * (t + 0.004f32.min(0.5 * (end - t)));
+            let mut q = IVec2::new(
+                (init_pos.x / edge).floor() as i32,
+                (init_pos.z / edge).floor() as i32,
+            )
+            .clamp(IVec2::ZERO, cols_i - IVec2::ONE);
+
+            let mut mip_level = 3usize;
+            let mut col_reads = 0usize;
+            let mut steps = 0usize;
+
+            for _ in 0..2048 {
+                let col_rem = end - t;
+                if col_rem <= 1e-4 || q.x < 0 || q.y < 0 || q.x >= cols_i.x || q.y >= cols_i.y {
+                    break;
+                }
+                steps += 1;
+                let col_lo = q.as_vec2() * edge;
+                let col_hi = (col_lo + Vec2::splat(edge)).min(bounds.xz());
+                let dt_probe = 0.004f32.min(0.5 * col_rem);
+                let probe_xz = (ro.xz() + rd.xz() * (t + dt_probe)).clamp(
+                    col_lo + Vec2::splat(0.001),
+                    (col_lo + Vec2::splat(0.001)).max(col_hi - Vec2::splat(0.001)),
+                );
+                let probe_pos = Vec3::new(probe_xz.x, ro.y + rd.y * (t + dt_probe), probe_xz.y);
+                if local_contains(probe_pos) {
+                    let face = Vec3::new(
+                        if rd.x > 0.0 { local_lo.x + local_dims.x } else { local_lo.x },
+                        if rd.y > 0.0 { local_lo.y + local_dims.y } else { local_lo.y },
+                        if rd.z > 0.0 { local_lo.z + local_dims.z } else { local_lo.z },
+                    );
+                    let exits = Vec3::new(
+                        if rd.x == 0.0 { 1e30 } else { (face.x - ro.x) * inv.x },
+                        if rd.y == 0.0 { 1e30 } else { (face.y - ro.y) * inv.y },
+                        if rd.z == 0.0 { 1e30 } else { (face.z - ro.z) * inv.z },
+                    );
+                    if exits.x <= exits.y && exits.x <= exits.z {
+                        t = t.max(exits.x);
+                        let nx = if rd.x > 0.0 {
+                            ((face.x + 0.001) / edge).floor() as i32
+                        } else {
+                            ((face.x - 0.001) / edge).floor() as i32
+                        };
+                        q.x = if rd.x > 0.0 { (q.x + 1).max(nx) } else { (q.x - 1).min(nx) };
+                        let cz = ((ro.z + rd.z * t) / edge).floor() as i32;
+                        if step_xz.y > 0 { q.y = q.y.max(cz); } else if step_xz.y < 0 { q.y = q.y.min(cz); }
+                    } else if exits.z <= exits.y {
+                        t = t.max(exits.z);
+                        let nz = if rd.z > 0.0 {
+                            ((face.z + 0.001) / edge).floor() as i32
+                        } else {
+                            ((face.z - 0.001) / edge).floor() as i32
+                        };
+                        q.y = if rd.z > 0.0 { (q.y + 1).max(nz) } else { (q.y - 1).min(nz) };
+                        let cx = ((ro.x + rd.x * t) / edge).floor() as i32;
+                        if step_xz.x > 0 { q.x = q.x.max(cx); } else if step_xz.x < 0 { q.x = q.x.min(cx); }
+                    } else {
+                        t = t.max(exits.y) + 0.005f32.max(0.002 / rd.y.abs().max(1e-4));
+                        let cx = ((ro.x + rd.x * t) / edge).floor() as i32;
+                        let cz = ((ro.z + rd.z * t) / edge).floor() as i32;
+                        if step_xz.x > 0 { q.x = q.x.max(cx); } else if step_xz.x < 0 { q.x = q.x.min(cx); }
+                        if step_xz.y > 0 { q.y = q.y.max(cz); } else if step_xz.y < 0 { q.y = q.y.min(cz); }
+                    }
+                    mip_level = mip_level.max(3);
+                    continue;
+                }
+
+                if use_hier {
+                    let mut skipped = false;
+                    for _ in 0..6 {
+                        let shift = (mip_level + 1) as u32;
+                        let tx = (q.x as u32) >> shift;
+                        let tz = (q.y as u32) >> shift;
+                        let mw = mip[mip_layout.word_index(mip_level, tx, tz)];
+
+                        let tile_cols = 1i32 << shift;
+                        let qt = IVec2::new(tx as i32, tz as i32);
+                        let q_lo = qt * tile_cols;
+                        let q_hi = (q_lo + IVec2::splat(tile_cols)).min(cols_i);
+                        let tile_lo = q_lo.as_vec2() * edge;
+                        let tile_hi = (q_hi.as_vec2() * edge).min(bounds.xz());
+                        let exit_x = if rd.x > 0.0 { tile_hi.x } else { tile_lo.x };
+                        let exit_z = if rd.z > 0.0 { tile_hi.y } else { tile_lo.y };
+                        let far_x = if rd.x != 0.0 { (exit_x - ro.x) * inv.x } else { 1e30 };
+                        let far_z = if rd.z != 0.0 { (exit_z - ro.z) * inv.z } else { 1e30 };
+                        let tile_exit = far_x.min(far_z);
+                        let seg_exit = tile_exit.clamp(t, end);
+
+                        let max_y_raw = mw >> 16;
+                        let ray_y_enter = ro.y + rd.y * t;
+                        let ray_y_exit = ro.y + rd.y * seg_exit;
+                        if max_y_raw == 0 || ray_y_enter.min(ray_y_exit) > max_y_raw as f32 + mip_margin {
+                            let next_t = t.max(tile_exit);
+                            let mut nq = q;
+                            let q_max = q_hi - IVec2::ONE;
+                            if far_x < far_z {
+                                nq.x = if rd.x > 0.0 { q_hi.x } else { q_lo.x - 1 };
+                                let mut cz = (((ro.z + rd.z * next_t) / edge).floor() as i32)
+                                    .clamp(q_lo.y, q_max.y);
+                                if step_xz.y > 0 && cz > q.y && (cz as f32 * edge - ro.z) * inv.z > next_t {
+                                    cz -= 1;
+                                } else if step_xz.y < 0 && cz < q.y && ((cz + 1) as f32 * edge - ro.z) * inv.z > next_t {
+                                    cz += 1;
+                                }
+                                if step_xz.y > 0 {
+                                    nq.y = q.y.max(cz);
+                                } else if step_xz.y < 0 {
+                                    nq.y = q.y.min(cz);
+                                }
+                            } else if far_z < far_x {
+                                nq.y = if rd.z > 0.0 { q_hi.y } else { q_lo.y - 1 };
+                                let mut cx = (((ro.x + rd.x * next_t) / edge).floor() as i32)
+                                    .clamp(q_lo.x, q_max.x);
+                                if step_xz.x > 0 && cx > q.x && (cx as f32 * edge - ro.x) * inv.x > next_t {
+                                    cx -= 1;
+                                } else if step_xz.x < 0 && cx < q.x && ((cx + 1) as f32 * edge - ro.x) * inv.x > next_t {
+                                    cx += 1;
+                                }
+                                if step_xz.x > 0 {
+                                    nq.x = q.x.max(cx);
+                                } else if step_xz.x < 0 {
+                                    nq.x = q.x.min(cx);
+                                }
+                            } else {
+                                nq.x = if rd.x > 0.0 { q_hi.x } else { q_lo.x - 1 };
+                                nq.y = if rd.z > 0.0 { q_hi.y } else { q_lo.y - 1 };
+                            }
+                            t = next_t;
+                            q = nq;
+                            mip_level = (mip_level + 1).min(5);
+                            skipped = true;
+                            break;
+                        }
+                        if mip_level == 0 {
+                            break;
+                        }
+                        mip_level -= 1;
+                    }
+                    if skipped {
+                        continue;
+                    }
+                }
+
+                let lo = q.as_vec2() * edge;
+                let hi = (lo + Vec2::splat(edge)).min(bounds.xz());
+                let enter_x = if rd.x != 0.0 {
+                    ((if rd.x > 0.0 { lo.x } else { hi.x }) - ro.x) * inv.x
+                } else {
+                    -1e30
+                };
+                let enter_z = if rd.z != 0.0 {
+                    ((if rd.z > 0.0 { lo.y } else { hi.y }) - ro.z) * inv.z
+                } else {
+                    -1e30
+                };
+                let far_x = if rd.x != 0.0 {
+                    ((if rd.x > 0.0 { hi.x } else { lo.x }) - ro.x) * inv.x
+                } else {
+                    1e30
+                };
+                let far_z = if rd.z != 0.0 {
+                    ((if rd.z > 0.0 { hi.y } else { lo.y }) - ro.z) * inv.z
+                } else {
+                    1e30
+                };
+                let column_end = far_x.min(far_z);
+                let mut best_t = limit;
+                let mut best_n = miss_n;
+                let mut best_m = 0u32;
+
+                for k in 0..4u32 {
+                    let word = distant_word([q.x as u32, q.y as u32], k, &mut col_reads);
+                    if word[0] == 0 {
+                        break;
+                    }
+                    let y_lo = (word[0] & 0xffff) as f32;
+                    let y_hi = (word[0] >> 16) as f32;
+                    let ys0 = (y_lo - ro.y) * inv.y;
+                    let ys1 = (y_hi - ro.y) * inv.y;
+                    let ys_min = ys0.min(ys1);
+                    let ys_max = ys0.max(ys1);
+                    let begin = enter_x.max(enter_z.max(ys_min));
+                    let finish = column_end.min(ys_max);
+                    let hit = t.max(begin);
+                    let seg_end = end.min(best_t).min(finish);
+                    if hit >= seg_end {
+                        continue;
+                    }
+                    let span_rem = seg_end - hit;
+                    let hit_upper = if seg_end > 0.0 {
+                        f32::from_bits(seg_end.to_bits() - 1)
+                    } else {
+                        seg_end
+                    };
+                    let sample_hit = (hit + 0.005f32.min(0.5 * span_rem)).min(hit_upper);
+                    let mut point = ro + rd * sample_hit;
+                    if local_contains(point) {
+                        continue;
+                    }
+                    if y_hi > 0.0 {
+                        let top_inside = f32::from_bits(y_hi.to_bits() - 1);
+                        point.y = point.y.clamp(y_lo, top_inside);
+                    }
+                    let normal = if enter_x >= enter_z && enter_x >= ys_min {
+                        Vec3::new(-rd.x.signum(), 0.0, 0.0)
+                    } else if enter_z >= ys_min {
+                        Vec3::new(0.0, 0.0, -rd.z.signum())
+                    } else {
+                        Vec3::new(0.0, -rd.y.signum(), 0.0)
+                    };
+                    best_t = hit;
+                    best_n = normal;
+                    best_m = span_material(word, point.y);
+                }
+                if best_m > 0 {
+                    return (best_t, best_n, best_m, col_reads, steps);
+                }
+                if far_x < far_z {
+                    q.x += step_xz.x;
+                    t = t.max(far_x);
+                } else if far_z < far_x {
+                    q.y += step_xz.y;
+                    t = t.max(far_z);
+                } else {
+                    q += step_xz;
+                    t = t.max(column_end);
+                }
+            }
+            (limit, miss_n, 0, col_reads, steps)
+        };
+
+        let mut rays: Vec<(Vec3, Vec3, f32)> = Vec::new();
+        // 1. Perspective 4K-style RTS & pilot camera viewport sweep across flat plains, craters,
+        //    overhangs, sheer cliffs, ridge crests, and sky horizon rays.
+        let cam_pos = Vec3::new(80.0, 320.0, 90.0);
+        let cam_fwd = (Vec3::new(640.0, 140.0, 620.0) - cam_pos).normalize();
+        let cam_right = cam_fwd.cross(Vec3::Y).normalize();
+        let cam_up = cam_right.cross(cam_fwd).normalize();
+        for py in 0..32 {
+            for px in 0..48 {
+                let u = (px as f32 + 0.5) / 48.0 * 2.0 - 1.0;
+                let v = (py as f32 + 0.5) / 32.0 * 2.0 - 1.0;
+                let rd = (cam_fwd + cam_right * (u * 0.72) + cam_up * (v * 0.45)).normalize();
+                rays.push((cam_pos, rd, 2000.0));
+            }
+        }
+        // 2. Targeted rays under and onto the multi-span bridge overhang (136..152, 90..112),
+        //    floating void overhang (84..88, 150..154), deep crater & zero-height hole (110, 120),
+        //    axis-grazing rays (|rd.x| < 0.01, rd.x == 0, rd.z == 0), and upward rays under overhangs!
+        rays.extend_from_slice(&[
+            // Straight under bridge at y = 115 (between ground y=80 and bridge y=148..160) -> hits cliff behind!
+            (Vec3::new(480.0, 115.0, 400.0), Vec3::new(1.0, 0.0, 0.02).normalize(), 900.0),
+            // Hitting bridge deck from above & side
+            (Vec3::new(480.0, 195.0, 400.0), Vec3::new(0.85, -0.35, 0.05).normalize(), 900.0),
+            // Looking UP from beneath the bridge overhang!
+            (Vec3::new(560.0, 92.0, 404.0), Vec3::new(0.35, 0.88, 0.12).normalize(), 400.0),
+            // Passing underneath the unsupported floating void overhang at y = 60, and hitting it at y = 136
+            (Vec3::new(300.0, 60.0, 608.0), Vec3::new(1.0, -0.05, 0.0).normalize(), 600.0),
+            (Vec3::new(300.0, 136.0, 608.0), Vec3::new(1.0, 0.0, 0.0).normalize(), 600.0),
+            // Straight down into zero-height hole at (110*4+2 = 442, 120*4+2 = 482)
+            (Vec3::new(442.0, 300.0, 482.0), Vec3::NEG_Y, 500.0),
+            // Diagonal grazing into deep crater bowl
+            (Vec3::new(360.0, 130.0, 420.0), Vec3::new(0.75, -0.45, 0.48).normalize(), 500.0),
+            // Axis-aligned & 1-ULP grazing rays
+            (Vec3::new(512.0005, 290.0, 50.0), Vec3::new(-0.004, -0.18, 0.98).normalize(), 1200.0),
+            (Vec3::new(500.0, 290.0, 50.0), Vec3::new(0.0, -0.22, 0.975).normalize(), 1200.0),
+            (Vec3::new(50.0, 290.0, 500.0), Vec3::new(0.975, -0.22, 0.0).normalize(), 1200.0),
+        ]);
+        // 3. Long-range 240 dm sun shadow rays from distant slopes & craters.
+        let sun_dir = Vec3::new(0.76, 0.34, 0.55).normalize();
+        for gz in (16..240).step_by(16) {
+            for gx in (16..240).step_by(16) {
+                let (_, cmax) = distant_mip::column_bounds(&terrain, cols, true, 0, gx, gz);
+                let origin = Vec3::new((gx as f32 + 0.5) * edge, cmax as f32 + 0.5, (gz as f32 + 0.5) * edge);
+                if !local_contains(origin) {
+                    rays.push((origin, sun_dir, 240.0));
+                }
+            }
+        }
+
+        for &(label, mip_margin) in &[
+            ("raw_l0", 0.01f32),
+            ("pg2_spline_headroom", 6.0 * edge + 0.01),
+        ] {
+            let mut total_l0_reads = 0usize;
+            let mut total_hier_reads = 0usize;
+            let mut total_l0_steps = 0usize;
+            let mut total_hier_steps = 0usize;
+            let mut hit_count = 0usize;
+            let mut miss_count = 0usize;
+
+            for (idx, &(ro, rd, limit)) in rays.iter().enumerate() {
+                let (t_ref, n_ref, m_ref, reads_ref, steps_ref) = trace(ro, rd, limit, false, mip_margin);
+                let (t_got, n_got, m_got, reads_got, steps_got) = trace(ro, rd, limit, true, mip_margin);
+
+                assert_eq!(
+                    m_got, m_ref,
+                    "{label} ray #{idx} material mismatch (0 missed / 0 false hits violated): ro={ro:?} rd={rd:?} got={m_got} (t={t_got}) vs ref={m_ref} (t={t_ref})"
+                );
+                if m_ref > 0 {
+                    hit_count += 1;
+                    assert!(
+                        (t_got - t_ref).abs() <= 1e-4,
+                        "{label} ray #{idx} hit t mismatch: got={t_got} vs ref={t_ref} (ro={ro:?} rd={rd:?})"
+                    );
+                    assert_eq!(
+                        n_got, n_ref,
+                        "{label} ray #{idx} normal mismatch: got={n_got:?} vs ref={n_ref:?} (ro={ro:?} rd={rd:?})"
+                    );
+                } else {
+                    miss_count += 1;
+                }
+                total_l0_reads += reads_ref;
+                total_hier_reads += reads_got;
+                total_l0_steps += steps_ref;
+                total_hier_steps += steps_got;
+            }
+
+            assert!(hit_count > 400 && miss_count > 100, "fixture must cover both hits ({hit_count}) and sky/sun misses ({miss_count})");
+            let read_reduction = 1.0 - (total_hier_reads as f64 / total_l0_reads as f64);
+            let step_reduction = 1.0 - (total_hier_steps as f64 / total_l0_steps as f64);
+            println!(
+                "DISTANT_MIP6[{label}] rays={} hits={hit_count} misses={miss_count} l0_reads={total_l0_reads}->{} ({:.1}% reduction) steps={total_l0_steps}->{} ({:.1}% reduction)",
+                rays.len(),
+                total_hier_reads,
+                read_reduction * 100.0,
+                total_hier_steps,
+                step_reduction * 100.0,
+            );
+            assert!(
+                read_reduction >= 0.40,
+                "{label}: expected >= 40% reduction in L0 far_words column reads, got {:.1}% ({total_hier_reads} vs {total_l0_reads})",
+                read_reduction * 100.0
+            );
+            assert!(
+                step_reduction >= 0.40,
+                "{label}: expected >= 40% reduction in distant raymarch steps, got {:.1}% ({total_hier_steps} vs {total_l0_steps})",
+                step_reduction * 100.0
             );
         }
     }
