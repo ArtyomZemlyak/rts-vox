@@ -1,19 +1,21 @@
 // Forward, opaque VXM2 shells (layered_mode == 0.0), VXM1 Faction PBR Array
 // fleet units (layered_mode == 1.0), and translucent holographic Surface::Energy
-// shields (layered_mode == 2.0). Bevy 0.19.1 (with local bevy_pbr patch) owns
-// all PBR lighting.
+// & FieldShieldDome shields (layered_mode == 2.0). Bevy 0.19.1 (with local
+// bevy_pbr patch) owns all PBR lighting.
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_functions::{get_local_from_world, get_tag},
     mesh_view_bindings as view_bindings,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    prepass_utils,
+    view_transformations::depth_ndc_to_view_z,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var grain_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var grain_sampler: sampler;
 // x = cavity_enabled, y = layered_mode (0.0 = VXM2 legacy, 1.0 = VXM1 Faction PBR Array,
-// 2.0 = Holographic Surface::Energy shield), z = burned_mode (0.0 = live, 1.0 = charred wreck),
+// 2.0 = Holographic shield), z = burned_mode (0.0 = live, 1.0 = charred wreck),
 // w = detail_scale (default 0.45 tiles/m) or sim_time seconds when layered_mode == 2.0.
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> params: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(103) var faction_albedo: texture_2d_array<f32>;
@@ -22,30 +24,94 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(106) var faction_grime: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(107) var faction_sampler: sampler;
 // Dual-purpose uniform fallback slot:
-// - When layered_mode >= 1.5 (Surface::Energy shield): xyz = freshest blast/hit world position,
+// - When layered_mode >= 1.5 and MeshTag == 0: xyz = freshest blast/hit world position,
 //   w = simulation-time age in seconds (< 0.0 when idle, active window [0.0, 0.75]).
 // - When layered_mode < 1.5 (opaque units) and MeshTag == 0: fallback kinematics / hull_base_y.
 @group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> impact: vec4<f32>;
-// Shared per-instance kinematics storage buffer indexed by Bevy 0.19 `MeshTag` (`get_tag`)
-// so all 5,000+ vehicles (hulls, turrets, barrels, walker limbs) of an archetype share
-// ONE `Handle<ArmorMaterial>` for full GPU instancing / Multi-Draw Indirect batching:
+// Shared per-instance storage buffer indexed by Bevy 0.19 `MeshTag` (`get_tag`),
+// keeping total fragment SSBOs strictly at 1 (0 new SSBOs!):
 // - slot 0: untagged fallback (defers to the `impact` uniform)
-// - slot 1 (`NO_GROUND_MUD_TAG`): `vec4(0, 0, -64, -1)` for turrets & elevated child segments
-// - slot `2 + unit_id`: live per-vehicle `(track_scroll, vent_heat, hull_base_y, kin_active)`
+// - slot 1 (`NO_GROUND_MUD_TAG`): `vec4(0, 0, -64, -1)` for generic elevated parts
+// - slots `2..642`: 128 instanced holographic shields, stride 5 (`color_charge` + 4 hit waves)
+// - slots `642..`: strided per-unit records, stride 6:
+//     +0: `(track_scroll, vent_heat, hull_base_y, kin_active)`
+//     +1: `(barrel_heat, shots_carbon, muzzle_x, muzzle_y)`
+//     +2..=+5: up to 4 local-space impact decals `(local_pos.xyz, radius_and_kind)`
 @group(#{MATERIAL_BIND_GROUP}) @binding(109) var<storage, read> kinematics: array<vec4<f32>>;
+// Biome/mood/moisture-driven weathering parameters:
+// xyz = linear dry weathering tint (frost/snow, basalt soot, ochre dust, field earth),
+// w = surface wetness/moisture [0.0, 1.0].
+@group(#{MATERIAL_BIND_GROUP}) @binding(110) var<uniform> weather: vec4<f32>;
+
+const SHIELD_TAG_BASE: u32 = 2u;
+const SHIELD_STRIDE: u32 = 5u;
+const UNIT_TAG_BASE: u32 = 642u;
+const UNIT_STRIDE: u32 = 6u;
+const TAG_FLAG_ELEVATED: u32 = 0x80000000u;
+const TAG_FLAG_BARREL: u32 = 0x40000000u;
+const TAG_FLAG_NO_DECALS: u32 = 0x20000000u;
+const TAG_SLOT_MASK: u32 = 0x00FFFFFFu;
 
 fn resolve_opaque_impact(instance_index: u32) -> vec4<f32> {
     let tag = get_tag(instance_index);
+    if (tag & TAG_FLAG_ELEVATED) != 0u || tag == 1u {
+        return vec4<f32>(0.0, 0.0, -64.0, -1.0);
+    }
+    let slot = tag & TAG_SLOT_MASK;
     let count = arrayLength(&kinematics);
-    if tag > 0u && tag < count {
-        return kinematics[tag];
+    if slot > 0u && slot < count {
+        return kinematics[slot];
     }
     return impact;
+}
+
+fn resolve_unit_base(tag: u32) -> u32 {
+    let slot = tag & TAG_SLOT_MASK;
+    let count = arrayLength(&kinematics);
+    if slot >= UNIT_TAG_BASE && (slot + UNIT_STRIDE - 1u) < count {
+        return slot;
+    }
+    return 0u;
 }
 
 fn armor_unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     let len2 = dot(v, v);
     return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10);
+}
+
+// Analytic pinch-free hexagonal distance and triplanar spherical hex projection
+// (floor/fract only — strictly zero remainder operator).
+fn hex_dist(p: vec2<f32>) -> f32 {
+    let ap = abs(p);
+    return max(dot(ap, vec2<f32>(0.5, 0.8660254)), ap.x);
+}
+
+fn hex_cell_edge(uv: vec2<f32>, line_w: f32, aa_w: f32) -> vec2<f32> {
+    let r = vec2<f32>(1.0, 1.7320508);
+    let h = r * 0.5;
+    let a = uv - r * floor(uv / r) - h;
+    let uv_b = uv - h;
+    let b = uv_b - r * floor(uv_b / r) - h;
+    let gv = select(b, a, dot(a, a) < dot(b, b));
+    let d_edge = 0.5 - hex_dist(gv);
+    let cid = uv - gv;
+    let cell_hash = fract(sin(dot(cid, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let aa = clamp(aa_w, 0.012, 0.22);
+    let strut = 1.0 - smoothstep(line_w - aa, line_w + aa, d_edge);
+    return vec2<f32>(strut, cell_hash);
+}
+
+fn sample_spherical_hex(local_dir: vec3<f32>, freq: f32, px_dir: f32) -> vec2<f32> {
+    let ad = abs(local_dir);
+    let w2 = ad * ad;
+    let w6 = w2 * w2 * w2;
+    let w = w6 / max(w6.x + w6.y + w6.z, 1e-5);
+    let aa_w = px_dir * freq * 1.15;
+    let line_w = 0.068;
+    let hx = hex_cell_edge(local_dir.zy * freq, line_w, aa_w);
+    let hy = hex_cell_edge(local_dir.xz * freq, line_w, aa_w);
+    let hz = hex_cell_edge(local_dir.xy * freq, line_w, aa_w);
+    return hx * w.x + hy * w.y + hz * w.z;
 }
 
 struct LowerHullMud {
@@ -54,9 +120,9 @@ struct LowerHullMud {
     noise: f32,
 }
 
-// Physically grounded vertical lower-hull mud & field-dust gradient anchored in object-local space.
+// Physically grounded vertical lower-hull biome weathering gradient anchored in object-local space.
 // Bottom ~25-30 pct of a 3-4 m chassis (lp.y in ~0..11 units at 10 units = 1 m) picks up irregular
-// matte olive-brown field dust/dried mud, respecting burned wrecks and sharp scratched metal edges.
+// biome-matched frost/snow, basalt ash, ochre dust, or glossy wet mud.
 fn compute_lower_hull_mud(
     lp: vec3<f32>,
     ln: vec3<f32>,
@@ -83,15 +149,26 @@ fn compute_lower_hull_mud(
 }
 
 fn apply_mud_albedo(rgb: vec3<f32>, mud: LowerHullMud, iff_guard: f32) -> vec3<f32> {
-    let mud_col = mix(vec3<f32>(0.34, 0.30, 0.22), vec3<f32>(0.20, 0.17, 0.125), mud.wet_low);
+    let dry_tint = max(weather.rgb, vec3<f32>(0.02));
+    let wetness = clamp(weather.w, 0.0, 1.0);
+    let tint_luma = dot(dry_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let is_frost = smoothstep(0.50, 0.72, tint_luma);
+    let wet_darken = mix(0.56, 0.76, is_frost);
+    let wet_col = dry_tint * wet_darken;
+    let wet_factor = clamp(mud.wet_low * mix(0.42, 1.0, wetness) + wetness * 0.30, 0.0, 1.0);
+    let mud_col = mix(dry_tint, wet_col, wet_factor);
     let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let desat = mix(rgb, vec3<f32>(luma), mud.amount * 0.34 * iff_guard);
-    return mix(desat, mud_col, mud.amount * 0.56 * iff_guard);
+    return mix(desat, mud_col, mud.amount * 0.58 * iff_guard);
 }
 
 fn apply_mud_roughness(rough: f32, mud: LowerHullMud) -> f32 {
-    let mud_rough = mix(0.87, 0.96, mud.noise) - 0.10 * mud.wet_low;
-    return mix(rough, max(rough, mud_rough), mud.amount);
+    let wetness = clamp(weather.w, 0.0, 1.0);
+    let dry_rough = mix(0.87, 0.96, mud.noise);
+    let wet_gloss = clamp(mud.wet_low * wetness + wetness * wetness * 0.42, 0.0, 1.0);
+    let wet_rough = mix(0.28, 0.44, mud.noise);
+    let mud_rough = mix(dry_rough, wet_rough, wet_gloss);
+    return mix(rough, mud_rough, mud.amount);
 }
 
 fn apply_mud_metallic(metallic: f32, mud: LowerHullMud) -> f32 {
@@ -154,6 +231,192 @@ fn compute_vent_warmth(
     let vent_mask = smoothstep(0.18, 0.52, cavity_v) * rear_mask * deck_band * dark_vent * louver * mask_gate;
     let heat_curve = heat * heat;
     return vec3<f32>(0.68, 0.24, 0.045) * (vent_mask * heat_curve * 0.52);
+}
+
+struct BarrelThermalDelta {
+    soot: f32,
+    emissive: vec3<f32>,
+}
+
+// Progressive muzzle-brake carbon soot (shots_carbon) and restrained cherry-amber incandescent
+// barrel-throat glow during rapid fire (barrel_heat), evaluated in local space along +X.
+fn compute_barrel_thermal(
+    lp: vec3<f32>,
+    barrel_data: vec4<f32>,
+    grime_r: f32,
+    gate: f32,
+) -> BarrelThermalDelta {
+    let heat = clamp(barrel_data.x, 0.0, 1.0);
+    let carbon = clamp(barrel_data.y, 0.0, 1.0);
+    if gate <= 0.001 || (heat <= 0.001 && carbon <= 0.001) {
+        return BarrelThermalDelta(0.0, vec3<f32>(0.0));
+    }
+    let mx = barrel_data.z;
+    let my = barrel_data.w;
+    let y_band = 1.0 - smoothstep(2.4, 5.8, abs(lp.y - my));
+    let soot_axial = smoothstep(mx - 12.5, mx - 1.2, lp.x)
+        * (1.0 - smoothstep(mx + 2.5, mx + 6.5, lp.x));
+    let soot = clamp(y_band * soot_axial * (0.55 + 0.45 * grime_r) * carbon * gate, 0.0, 0.88);
+    let throat_axial = smoothstep(mx - 7.0, mx - 0.6, lp.x)
+        * (1.0 - smoothstep(mx + 2.0, mx + 5.0, lp.x));
+    let heat_k = smoothstep(0.14, 1.0, heat);
+    let throat = clamp(y_band * throat_axial * heat_k * heat_k * gate, 0.0, 1.0);
+    let throat_col = mix(vec3<f32>(0.85, 0.14, 0.02), vec3<f32>(2.20, 0.52, 0.08), heat_k);
+    return BarrelThermalDelta(soot, throat_col * throat);
+}
+
+struct ImpactDecalDelta {
+    albedo: vec3<f32>,
+    rough: f32,
+    metallic: f32,
+    ao_mul: f32,
+    local_normal_delta: vec3<f32>,
+}
+
+// Local-space impact decals (up to 4 per live unit, zero overdraw, rotating rigidly with hulls
+// and turrets):
+// - w > 0: penetration bore (dark charred core + bright machined metallic lip + radial soot burst)
+// - w < 0: glancing ricochet gouge (elongated gleaming bare metal: roughness 0.18, metallic 0.92)
+fn evaluate_impact_decals(
+    unit_base: u32,
+    lp: vec3<f32>,
+    ln: vec3<f32>,
+    grime_tri: vec3<f32>,
+    in_albedo: vec3<f32>,
+    in_rough: f32,
+    in_metallic: f32,
+    gate: f32,
+) -> ImpactDecalDelta {
+    var col = in_albedo;
+    var rough = in_rough;
+    var met = in_metallic;
+    var ao_mul = 1.0;
+    var n_delta = vec3<f32>(0.0);
+
+    if unit_base == 0u || gate <= 0.001 {
+        return ImpactDecalDelta(col, rough, met, ao_mul, n_delta);
+    }
+
+    let ref_a = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(ln.y) > 0.85);
+    let t1 = armor_unit(cross(ln, ref_a), vec3<f32>(1.0, 0.0, 0.0));
+    let t2 = cross(ln, t1);
+
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+        let dec = kinematics[unit_base + 2u + k];
+        let raw_r = dec.w;
+        let rad = abs(raw_r);
+        if rad <= 0.001 {
+            continue;
+        }
+        let dvec = lp - dec.xyz;
+        let max_d = rad * 2.25;
+        if dot(dvec, dvec) > max_d * max_d {
+            continue;
+        }
+        let d_norm = dot(dvec, ln);
+        let d_tan = dvec - ln * d_norm;
+        let normal_fade = (1.0 - smoothstep(rad * 0.75, rad * 1.65, abs(d_norm))) * gate;
+        if normal_fade <= 0.001 {
+            continue;
+        }
+
+        if raw_r > 0.0 {
+            // Penetration bore: charred core + bright machined metallic rim + radial soot burst.
+            let jitter = 0.84 + 0.32 * grime_tri.b;
+            let u = length(d_tan) / max(rad * jitter, 0.25);
+            let core = (1.0 - smoothstep(0.24, 0.44, u)) * normal_fade;
+            let rim = smoothstep(0.32, 0.50, u) * (1.0 - smoothstep(0.56, 0.78, u)) * normal_fade;
+            let soot = (1.0 - smoothstep(0.45, 1.85, u))
+                * (0.45 + 0.55 * grime_tri.r)
+                * normal_fade
+                * (1.0 - core);
+
+            col = mix(col, vec3<f32>(0.048, 0.044, 0.040), soot * 0.72);
+            rough = mix(rough, max(rough, 0.90), soot * 0.75);
+            met = met * (1.0 - soot * 0.55);
+
+            col = mix(col, vec3<f32>(0.58, 0.61, 0.65), rim * 0.82);
+            rough = mix(rough, 0.22, rim * 0.85);
+            met = mix(met, 0.90, rim * 0.88);
+            n_delta += armor_unit(d_tan, t1) * (rim * 0.42);
+
+            col = mix(col, vec3<f32>(0.014, 0.013, 0.012), core * 0.94);
+            rough = mix(rough, 0.94, core * 0.90);
+            met = mix(met, 0.14, core * 0.85);
+            ao_mul *= 1.0 - 0.84 * core;
+        } else {
+            // Glancing ricochet gouge: elongated bare-metal scrape (roughness 0.18, metallic 0.92).
+            let ang = dec.x * 1.37 + dec.y * 2.11 + dec.z * 0.93;
+            let dir = t1 * cos(ang) + t2 * sin(ang);
+            let perp = -t1 * sin(ang) + t2 * cos(ang);
+            let along = dot(d_tan, dir) / max(rad * 1.45, 0.35);
+            let across = dot(d_tan, perp) / max(rad * 0.28, 0.14);
+            let gouge_r = sqrt(along * along + across * across);
+            let gouge = (1.0 - smoothstep(0.35, 0.92, gouge_r)) * normal_fade;
+            let edge_scorch = smoothstep(0.55, 0.95, gouge_r)
+                * (1.0 - smoothstep(0.95, 1.55, gouge_r))
+                * (0.40 + 0.60 * grime_tri.r)
+                * normal_fade;
+
+            col = mix(col, vec3<f32>(0.075, 0.068, 0.062), edge_scorch * 0.55);
+            rough = mix(rough, max(rough, 0.82), edge_scorch * 0.50);
+
+            col = mix(col, vec3<f32>(0.64, 0.67, 0.72), gouge * 0.88);
+            rough = mix(rough, 0.18, gouge * 0.92);
+            met = mix(met, 0.92, gouge * 0.94);
+            n_delta += perp * clamp(across, -1.0, 1.0) * (gouge * 0.36);
+        }
+    }
+
+    return ImpactDecalDelta(col, rough, met, ao_mul, n_delta);
+}
+
+struct ArmoredOpticResult {
+    albedo: vec3<f32>,
+    reflectance: vec3<f32>,
+    roughness: f32,
+}
+
+// Armored cockpit/optic glass: 1-step tangent-space parallax offset into a dark recessed
+// sensor/cockpit interior + thin-film iridescent Fresnel tint (F0 = 0.04) + crisp 0.05 IBL polish.
+fn apply_armored_optics(
+    base_rgb: vec3<f32>,
+    lp: vec3<f32>,
+    ln: vec3<f32>,
+    local_v: vec3<f32>,
+    ndotv: f32,
+    spec_aa_var: f32,
+    weight: f32,
+) -> ArmoredOpticResult {
+    let ref_axis = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(ln.y) > 0.85);
+    let t_u = armor_unit(cross(ln, ref_axis), vec3<f32>(1.0, 0.0, 0.0));
+    let t_v = cross(ln, t_u);
+    let v_tan = vec2<f32>(dot(local_v, t_u), dot(local_v, t_v));
+    let v_n = max(abs(dot(local_v, ln)), 0.22);
+    // 1-step tangent-space parallax offset (~1.4 dm = 14 cm recessed sensor/cockpit cavity).
+    let p_uv = vec2<f32>(dot(lp, t_u), dot(lp, t_v)) - (v_tan / v_n) * 1.4;
+    let cell = fract(p_uv * 0.55) - vec2<f32>(0.5);
+    let baffle = smoothstep(0.36, 0.47, max(abs(cell.x), abs(cell.y)));
+    let lens_ring = 1.0 - smoothstep(0.14, 0.26, abs(length(cell) - 0.22));
+    let interior_bay = vec3<f32>(0.012, 0.020, 0.030)
+        + vec3<f32>(0.014, 0.024, 0.034) * baffle
+        + vec3<f32>(0.008, 0.032, 0.042) * lens_ring;
+
+    // Thin-film iridescent Fresnel interference centered on F0 = 0.04 (reflectance = 0.5).
+    let f1 = max(1.0 - ndotv, 0.0);
+    let f2 = f1 * f1;
+    let fresnel = 0.04 + 0.96 * (f2 * f2 * f1);
+    let phase = (1.0 - ndotv) * 4.2 + 0.85;
+    let irid = vec3<f32>(
+        0.5 + 0.5 * cos(phase),
+        0.5 + 0.5 * cos(phase - 2.0943951),
+        0.5 + 0.5 * cos(phase - 4.1887902),
+    );
+    let film_sheen = mix(vec3<f32>(0.06, 0.16, 0.24), vec3<f32>(0.16, 0.22, 0.12), irid) * fresnel;
+    let glass_albedo = mix(interior_bay, base_rgb * 0.26 + interior_bay * 0.74, 0.42) + film_sheen * 0.55;
+    let refl = mix(vec3<f32>(0.5), vec3<f32>(0.5) * (0.76 + 0.48 * irid), weight);
+    let r_glass = clamp(sqrt(clamp(0.05 * 0.05 + spec_aa_var, 0.0, 1.0)), 0.05, 0.36);
+    return ArmoredOpticResult(mix(base_rgb, glass_albedo, weight), refl, r_glass);
 }
 
 struct FactionSample {
@@ -260,9 +523,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let fresnel = pow(max(1.0 - ndotv, 0.0), 2.35);
         var wave_y = 0.0;
         var world_pos = vec3<f32>(0.0);
+        var local_dir = vec3<f32>(0.0, 1.0, 0.0);
+        var px_dir = 0.02;
 #ifdef VERTEX_POSITIONS
         wave_y = in.world_position.y;
         world_pos = in.world_position.xyz;
+        let shield_lfw = get_local_from_world(in.instance_index);
+        let shield_lp = (shield_lfw * vec4<f32>(world_pos, 1.0)).xyz;
+        local_dir = armor_unit(shield_lp, vec3<f32>(0.0, 1.0, 0.0));
+        // Compute screen-space derivative strictly inside uniform control flow (`params.y >= 1.5`).
+        px_dir = max(length(dpdx(local_dir)), length(dpdy(local_dir)));
 #endif
         let sim_t = params.w;
         // Sim-time-locked vertical harmonic hex scan-wave (strictly frozen while paused).
@@ -272,34 +542,122 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let scan_crest = sweep * sweep;
         let pulse_mod = mix(0.84, 1.26, sweep);
         let rim_boost = 1.0 + fresnel * (0.38 + 0.16 * sweep);
-        let edge_glow = vec3<f32>(0.14, 0.76, 1.42) * fresnel * (0.58 + 0.26 * scan_crest);
+
+        let tag = get_tag(in.instance_index);
+        let shield_slot = tag & TAG_SLOT_MASK;
+        let buf_len = arrayLength(&kinematics);
+        let has_slot = shield_slot >= SHIELD_TAG_BASE && (shield_slot + SHIELD_STRIDE - 1u) < buf_len;
+        let is_dome = has_slot && shield_slot >= (SHIELD_TAG_BASE + SHIELD_STRIDE);
+
+        var hex_strut = 0.0;
+        var hex_cell_var = 0.5;
+        if is_dome {
+            let hx = sample_spherical_hex(local_dir, 7.2, px_dir);
+            hex_strut = hx.x;
+            hex_cell_var = hx.y;
+        }
+
         var ripple = 0.0;
         var ripple_glow = vec3<f32>(0.0);
+        var shield_tint = p.material.base_color.rgb;
+        var shield_base_em = p.material.emissive.rgb;
+        var shield_base_alpha = p.material.base_color.a;
+
+        if has_slot {
+            let cc = kinematics[shield_slot];
+            let charge = clamp(cc.w, 0.0, 1.0);
+            if is_dome {
+                // Pinch-free spherical icosphere dome driven purely by `color_charge` + hex lattice.
+                let gain = 0.55 + 0.45 * charge;
+                let low_flicker = 1.0 - (1.0 - smoothstep(0.0, 0.35, charge))
+                    * (0.14 + 0.12 * sin(sim_t * 11.0 + hex_cell_var * 6.283185));
+                shield_tint = cc.rgb;
+                let em_tint = vec3<f32>(
+                    0.55 + 0.55 * (1.0 - charge),
+                    2.85 + 0.60 * charge,
+                    4.60 + 0.80 * charge,
+                ) * (gain * low_flicker);
+                let cell_shimmer = 0.82 + 0.36 * sin(hex_cell_var * 6.283185 + sim_t * 1.45);
+                let lattice = mix(0.18, 1.0, hex_strut) * cell_shimmer;
+                shield_base_em = em_tint * (0.34 + 0.92 * lattice);
+                shield_base_alpha = (0.18 + 0.24 * charge) * mix(0.58, 1.18, hex_strut);
+            }
+            for (var hi: u32 = 0u; hi < 4u; hi = hi + 1u) {
+                let h = kinematics[shield_slot + 1u + hi];
+                if h.w >= 0.0 && h.w < 0.75 {
+                    let decay = 1.0 - h.w / 0.75;
+                    var wave_i = 0.0;
+                    if is_dome {
+                        let hit_dir = armor_unit(h.xyz, vec3<f32>(1.0, 0.0, 0.0));
+                        let ang = acos(clamp(dot(local_dir, hit_dir), -1.0, 1.0));
+                        let radius_ang = h.w * 3.1;
+                        let band = (ang - radius_ang) / 0.16;
+                        let ring = exp(-band * band) * decay;
+                        let flash = exp(-(ang * ang) / 0.045) * max(1.0 - h.w / 0.18, 0.0);
+                        wave_i = ring * (0.78 + 0.55 * hex_strut) + flash * 0.95;
+                    } else {
+                        let dist = length(world_pos - h.xyz);
+                        let radius = h.w * 28.0;
+                        let band = (dist - radius) / 2.6;
+                        wave_i = exp(-band * band) * decay * exp(-dist * 0.035);
+                    }
+                    ripple = clamp(ripple + wave_i, 0.0, 1.6);
+                    let hex_mask = select(
+                        clamp(0.35 + 0.65 * saturate(emissive_peak / 4.5), 0.35, 1.0),
+                        mix(0.45, 1.25, hex_strut),
+                        is_dome,
+                    );
+                    ripple_glow += vec3<f32>(1.15, 2.6, 3.8) * wave_i * hex_mask;
+                }
+            }
+        } else {
 #ifdef VERTEX_POSITIONS
-        if impact.w >= 0.0 && impact.w < 0.75 {
-            let dist = length(world_pos - impact.xyz);
-            let radius = impact.w * 28.0;
-            let band = (dist - radius) / 2.6;
-            ripple = exp(-band * band) * (1.0 - impact.w / 0.75) * exp(-dist * 0.035);
-            let hex_mask = clamp(0.35 + 0.65 * saturate(emissive_peak / 4.5), 0.35, 1.0);
-            ripple_glow = vec3<f32>(1.15, 2.6, 3.8) * ripple * hex_mask;
+            if impact.w >= 0.0 && impact.w < 0.75 {
+                let dist = length(world_pos - impact.xyz);
+                let radius = impact.w * 28.0;
+                let band = (dist - radius) / 2.6;
+                ripple = exp(-band * band) * (1.0 - impact.w / 0.75) * exp(-dist * 0.035);
+                let hex_mask = clamp(0.35 + 0.65 * saturate(emissive_peak / 4.5), 0.35, 1.0);
+                ripple_glow = vec3<f32>(1.15, 2.6, 3.8) * ripple * hex_mask;
+            }
+#endif
+        }
+
+        // Depth-buffer intersection seam (strictly guarded under #ifdef DEPTH_PREPASS +
+        // reverse-Z sky guard scene_ndc > 1e-6; world decimetre scale works in ortho + persp).
+        var depth_seam = 0.0;
+        var depth_fade = 1.0;
+#ifdef DEPTH_PREPASS
+        let scene_ndc = prepass_utils::prepass_depth(in.position, 0u);
+        if scene_ndc > 1e-6 && in.position.z > 1e-6 {
+            let scene_view_z = depth_ndc_to_view_z(scene_ndc);
+            let shield_view_z = depth_ndc_to_view_z(in.position.z);
+            let delta_z = abs(shield_view_z - scene_view_z);
+            depth_seam = exp(-delta_z / 11.0);
+            depth_fade = smoothstep(0.0, 2.2, delta_z);
         }
 #endif
+        let seam_arc = 0.74 + 0.26 * sin(world_pos.x * 0.52 + world_pos.z * 0.58 - sim_t * 4.2);
+        let seam_glow = vec3<f32>(1.20, 3.05, 4.45) * (depth_seam * seam_arc * (0.85 + 0.35 * hex_strut));
+        let edge_glow = vec3<f32>(0.14, 0.76, 1.42) * fresnel * (0.58 + 0.26 * scan_crest);
+
         p.material.emissive = vec4<f32>(
-            p.material.emissive.rgb * (pulse_mod * rim_boost) + edge_glow + ripple_glow,
+            shield_base_em * (pulse_mod * rim_boost) + edge_glow + ripple_glow + seam_glow,
             p.material.emissive.a,
         );
-        // Crystal-clear transparent center revealing inner reactors/cores with crisp Fresnel rim.
+        // Crystal-clear transparent center revealing inner reactors/cores with crisp Fresnel rim
+        // and soft depth-intersection feathering + glowing ground/tank contact arc.
         let center_clear = mix(0.70, 1.0, fresnel);
         let rim_alpha = clamp(
-            p.material.base_color.a * center_clear
+            shield_base_alpha * center_clear * mix(0.68, 1.0, depth_fade)
                 + fresnel * (0.32 + 0.08 * scan_crest)
-                + ripple * 0.34,
+                + ripple * 0.34
+                + depth_seam * 0.42,
             0.14,
             0.94,
         );
         p.material.base_color = vec4<f32>(
-            p.material.base_color.rgb * mix(0.90, 1.16, fresnel),
+            shield_tint * mix(0.90, 1.16, fresnel),
             rim_alpha,
         );
     } else if params.y >= 0.5 {
@@ -424,7 +782,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         rgb = rgb * (1.0 - grime_val * 0.22 * coat);
         rgb = mix(rgb, max(rgb, vec3<f32>(0.36, 0.39, 0.44)), edge_wear * 0.36);
 
-        // Living vehicle lower-hull mud/field-dust weathering, track belt scroll & engine-vent warmth.
+        // Living vehicle lower-hull biome weathering, track scroll, vent warmth, hot carbon barrel,
+        // and local-space impact decals — all read from shared binding 109 (0 new SSBOs).
+        let inst_tag = get_tag(in.instance_index);
+        let unit_base = resolve_unit_base(inst_tag);
         let kin_impact = resolve_opaque_impact(in.instance_index);
         let kin_active = kin_impact.w >= 0.0;
         let track_scroll = select(0.0, kin_impact.x, kin_active);
@@ -447,47 +808,31 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         rgb = apply_mud_albedo(rgb, mud, iff_mud_guard) * track.albedo_mul;
         hull_fill = (1.0 - smoothstep(2.0, 13.0, lp.y - hull_base_y))
             * coat * (1.0 - burned) * glass_guard_v1 * iff_mud_guard;
-        rgb = rgb * mix(1.0, 0.50, burned * 0.85 * coat);
-        p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
-        // Rotate object-local triplanar normal relief into world space before projecting onto p.N.
-        let local_normal_to_world = transpose(mat3x3<f32>(
-            local_from_world[0].xyz,
-            local_from_world[1].xyz,
-            local_from_world[2].xyz,
-        ));
-        let local_relief = scan.normal_delta + vec3<f32>(track.local_slope_x, 0.0, 0.0);
-        let world_delta = (local_normal_to_world * local_relief)
-            / max(length(local_normal_to_world * ln), 1e-5);
-        let normal_gain = select(0.55, 0.14, is_glass) * coat;
-        let tan_delta = world_delta - p.N * dot(p.N, world_delta);
-        p.N = armor_unit(p.N + tan_delta * normal_gain, wn);
+        var barrel_fx = BarrelThermalDelta(0.0, vec3<f32>(0.0));
+        if unit_base > 0u && (inst_tag & TAG_FLAG_BARREL) != 0u {
+            let barrel_data = kinematics[unit_base + 1u];
+            barrel_fx = compute_barrel_thermal(
+                lp,
+                barrel_data,
+                grime_tri.r,
+                coat * (1.0 - burned) * glass_guard_v1,
+            );
+            rgb = mix(rgb, vec3<f32>(0.032, 0.030, 0.028), barrel_fx.soot);
+        }
 
-        // Apply scanned AO, roughness, and metallic while protecting glass & emissives.
-        let ao_mod = mix(1.0, clamp(scan.orm.r, 0.35, 1.0), 0.75 * coat)
-            * (1.0 - grime_val * 0.16 * coat)
-            * (1.0 - mud.amount * 0.14)
-            * mix(1.0, 0.78, burned * coat);
-        p.diffuse_occlusion = p.diffuse_occlusion * ao_mod;
-
-        let vent_glow = compute_vent_warmth(
-            lp,
-            hull_base_y,
-            pre_mud_luma,
-            p.diffuse_occlusion.r,
-            grime_tri.b,
-            vent_heat,
-            track_gate,
-        );
-        p.material.emissive = vec4<f32>(p.material.emissive.rgb + vent_glow, p.material.emissive.a);
-
+        // Compute roughness & metallic before local-space impact decals so bare-metal rims/gouges
+        // override weathered paint cleanly.
         var r_new = p.material.perceptual_roughness;
         var m_new = p.material.metallic;
         if is_glass {
-            // `p.material.perceptual_roughness` already includes Bevy's geometric specular AA;
-            // apply `spec_aa_var` only for the un-AA'd `scan.orm.g` blend weight (`0.35 * coat`).
-            let g_mix = mix(r_new, scan.orm.g, 0.35 * coat);
-            r_new = clamp(sqrt(clamp(g_mix * g_mix + spec_aa_var * (0.35 * coat), 0.0, 1.0)), 0.10, 0.38);
+            let local_v = armor_unit((local_from_world * vec4<f32>(p.V, 0.0)).xyz, ln);
+            let ndotv_g = saturate(abs(dot(p.N, p.V)));
+            let optic_w = coat * (1.0 - burned);
+            let opt = apply_armored_optics(rgb, lp, ln, local_v, ndotv_g, spec_aa_var, optic_w);
+            rgb = opt.albedo;
+            p.material.reflectance = opt.reflectance;
+            r_new = opt.roughness;
             m_new = 0.0;
         } else {
             let r_base = clamp(
@@ -501,15 +846,71 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let finish_r = select(r_base, clamp(r_base, 0.30, 0.58), brushed);
             let dry_r = mix(r_base, select(finish_r, max(0.72, r_base), is_rubber), coat);
             let r_weathered = clamp(apply_mud_roughness(dry_r, mud) + track.rough_add, 0.16, 0.98);
+            let r_soot = mix(r_weathered, max(r_weathered, 0.92), barrel_fx.soot);
             let dist_floor = mix(0.16, 0.34, smoothstep(0.8, 3.5, px_world));
-            r_new = max(sqrt(clamp(r_weathered * r_weathered + spec_aa_var * (0.65 * coat), 0.0, 1.0)), dist_floor);
+            r_new = max(sqrt(clamp(r_soot * r_soot + spec_aa_var * (0.65 * coat), 0.0, 1.0)), dist_floor);
             if is_rubber {
                 m_new = min(m_new, 0.08);
             } else {
                 let m_base = clamp(mix(m_new, scan.orm.b, 0.55 * coat) + edge_wear * 0.22 * wear_fade, 0.0, 0.96);
-                m_new = apply_mud_metallic(m_base, mud);
+                m_new = apply_mud_metallic(m_base, mud) * (1.0 - barrel_fx.soot * 0.65);
             }
         }
+
+        let decal_gate = select(0.0, 1.0, (inst_tag & TAG_FLAG_NO_DECALS) == 0u)
+            * coat * glass_guard_v1;
+        let dec_fx = evaluate_impact_decals(
+            unit_base,
+            lp,
+            ln,
+            grime_tri,
+            rgb,
+            r_new,
+            m_new,
+            decal_gate,
+        );
+        rgb = dec_fx.albedo * mix(1.0, 0.50, burned * 0.85 * coat);
+        r_new = dec_fx.rough;
+        m_new = dec_fx.metallic;
+        p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
+
+        // Rotate object-local triplanar, track, and decal normal relief into world space.
+        let local_normal_to_world = transpose(mat3x3<f32>(
+            local_from_world[0].xyz,
+            local_from_world[1].xyz,
+            local_from_world[2].xyz,
+        ));
+        let local_relief = scan.normal_delta
+            + vec3<f32>(track.local_slope_x, 0.0, 0.0)
+            + dec_fx.local_normal_delta;
+        let world_delta = (local_normal_to_world * local_relief)
+            / max(length(local_normal_to_world * ln), 1e-5);
+        let normal_gain = select(0.55, 0.14, is_glass) * coat;
+        let tan_delta = world_delta - p.N * dot(p.N, world_delta);
+        p.N = armor_unit(p.N + tan_delta * normal_gain, wn);
+
+        // Apply scanned AO, roughness, and metallic while protecting glass & emissives.
+        let ao_mod = mix(1.0, clamp(scan.orm.r, 0.35, 1.0), 0.75 * coat)
+            * (1.0 - grime_val * 0.16 * coat)
+            * (1.0 - mud.amount * 0.14)
+            * dec_fx.ao_mul
+            * mix(1.0, 0.78, burned * coat);
+        p.diffuse_occlusion = p.diffuse_occlusion * ao_mod;
+
+        let vent_glow = compute_vent_warmth(
+            lp,
+            hull_base_y,
+            pre_mud_luma,
+            p.diffuse_occlusion.r,
+            grime_tri.b,
+            vent_heat,
+            track_gate,
+        );
+        p.material.emissive = vec4<f32>(
+            p.material.emissive.rgb + vent_glow + barrel_fx.emissive,
+            p.material.emissive.a,
+        );
+
         if params.z >= 0.5 {
             r_new = max(r_new, mix(r_new, 0.86, coat));
             m_new = m_new * mix(1.0, 0.25, coat);
@@ -542,16 +943,37 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let dwn2_dx = dpdx(wn_vxm2);
         let dwn2_dy = dpdy(wn_vxm2);
         let px_world2 = max(length(dwp_dx), length(dwp_dy));
+        let normal_var2 = dot(dwn2_dx, dwn2_dx) + dot(dwn2_dy, dwn2_dy);
+        let spec_aa_var2 = min(0.25 * normal_var2, 0.14);
         let burned = select(0.0, 1.0, params.z >= 0.5);
+        let local_from_world = get_local_from_world(in.instance_index);
+        let lp = (local_from_world * vec4<f32>(wp, 1.0)).xyz;
+        let dlp_dx = (local_from_world * vec4<f32>(dwp_dx, 0.0)).xyz;
+        let dlp_dy = (local_from_world * vec4<f32>(dwp_dy, 0.0)).xyz;
+        let ln = armor_unit((local_from_world * vec4<f32>(wn_vxm2, 0.0)).xyz, vec3<f32>(0.0, 1.0, 0.0));
+
         // Protect dielectric glass/optics while keeping painted armor and bare metal active.
         let glass_guard = max(smoothstep(0.14, 0.22, rough), smoothstep(0.20, 0.55, p.material.metallic));
+        let optic_w2 = (1.0 - glass_guard) * coat * params.x * (1.0 - burned);
+        if optic_w2 > 0.05 {
+            let local_v2 = armor_unit((local_from_world * vec4<f32>(p.V, 0.0)).xyz, ln);
+            let ndotv2 = saturate(abs(dot(p.N, p.V)));
+            let opt2 = apply_armored_optics(
+                p.material.base_color.rgb,
+                lp,
+                ln,
+                local_v2,
+                ndotv2,
+                spec_aa_var2,
+                optic_w2,
+            );
+            p.material.base_color = vec4<f32>(opt2.albedo, p.material.base_color.a);
+            p.material.reflectance = opt2.reflectance;
+            r_cur = mix(r_cur, opt2.roughness, optic_w2);
+        }
+
         let macro_mask = coat * params.x * (1.0 - burned) * glass_guard;
         if macro_mask > 0.001 {
-            let local_from_world = get_local_from_world(in.instance_index);
-            let lp = (local_from_world * vec4<f32>(wp, 1.0)).xyz;
-            let dlp_dx = (local_from_world * vec4<f32>(dwp_dx, 0.0)).xyz;
-            let dlp_dy = (local_from_world * vec4<f32>(dwp_dy, 0.0)).xyz;
-            let ln = armor_unit((local_from_world * vec4<f32>(wn_vxm2, 0.0)).xyz, vec3<f32>(0.0, 1.0, 0.0));
             let abs_ln = abs(ln);
             let w_sq = abs_ln * abs_ln;
             let w_raw = w_sq * w_sq;
@@ -576,12 +998,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let iff_guard = 1.0 - smoothstep(0.45, 0.80, chroma) * 0.55;
 
             let grime_darken = clamp(grime_tri.r * 0.055 + side_streaks * 0.030, 0.0, 0.085);
-            let dust_tint = vec3<f32>(0.54, 0.50, 0.44);
+            let dust_tint = mix(max(weather.rgb * 1.15, vec3<f32>(0.05)), vec3<f32>(0.54, 0.50, 0.44), 0.25);
             let dust_blend = clamp(top_dust * (0.35 + 0.65 * grime_tri.r) * 0.055, 0.0, 0.055) * iff_guard;
             var rgb = p.material.base_color.rgb * (1.0 - grime_darken * macro_mask * iff_guard);
             rgb = mix(rgb, dust_tint, dust_blend * macro_mask);
 
-            // Living vehicle lower-hull mud/field-dust weathering, track belt scroll & engine-vent warmth.
+            // Living vehicle lower-hull biome weathering, track scroll, engine-vent warmth,
+            // hot carbon barrel soot/heat, and local-space impact decals.
+            let inst_tag2 = get_tag(in.instance_index);
+            let unit_base2 = resolve_unit_base(inst_tag2);
             let kin_impact2 = resolve_opaque_impact(in.instance_index);
             let kin_active2 = kin_impact2.w >= 0.0;
             let track_scroll2 = select(0.0, kin_impact2.x, kin_active2);
@@ -602,22 +1027,53 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             );
             rgb = apply_mud_albedo(rgb, mud2, iff_guard) * track2.albedo_mul;
             hull_fill = (1.0 - smoothstep(2.0, 13.0, lp.y - hull_base_y2)) * macro_mask * iff_guard;
-            p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
-            if abs(track2.local_slope_x) > 0.001 {
+            var barrel_fx2 = BarrelThermalDelta(0.0, vec3<f32>(0.0));
+            if unit_base2 > 0u && (inst_tag2 & TAG_FLAG_BARREL) != 0u {
+                let barrel_data2 = kinematics[unit_base2 + 1u];
+                barrel_fx2 = compute_barrel_thermal(lp, barrel_data2, grime_tri.r, macro_mask);
+                rgb = mix(rgb, vec3<f32>(0.032, 0.030, 0.028), barrel_fx2.soot);
+            }
+
+            // Subtle macro roughness breakup (+-0.05 max) + slight matte dust settle + lower-hull mud roughness.
+            let rough_jitter = (grime_tri.b - 0.5) * 0.08 + grime_tri.r * 0.015 + top_dust * 0.02 + side_streaks * 0.015;
+            let rough_delta = clamp(rough_jitter, -0.05, 0.05) * macro_mask;
+            let floor_macro = select(0.12, 0.78, rough >= 0.78);
+            let r_macro = clamp(rough + rough_delta, floor_macro, 0.98);
+            let track_r = mix(r_macro, max(0.72, r_macro), dark_outer2 * macro_mask);
+            let r_mud2 = clamp(apply_mud_roughness(track_r, mud2) + track2.rough_add, floor_macro, 0.98);
+            let r_soot2 = mix(r_mud2, max(r_mud2, 0.92), barrel_fx2.soot);
+            let m_mud2 = apply_mud_metallic(p.material.metallic, mud2) * (1.0 - barrel_fx2.soot * 0.65);
+
+            let decal_gate2 = select(0.0, 1.0, (inst_tag2 & TAG_FLAG_NO_DECALS) == 0u) * macro_mask;
+            let dec_fx2 = evaluate_impact_decals(
+                unit_base2,
+                lp,
+                ln,
+                grime_tri,
+                rgb,
+                r_soot2,
+                m_mud2,
+                decal_gate2,
+            );
+            p.material.base_color = vec4<f32>(dec_fx2.albedo, p.material.base_color.a);
+            p.material.metallic = dec_fx2.metallic;
+            r_cur = dec_fx2.rough;
+
+            let local_n_total2 = vec3<f32>(track2.local_slope_x, 0.0, 0.0) + dec_fx2.local_normal_delta;
+            if dot(local_n_total2, local_n_total2) > 1e-6 {
                 let local_n2w = transpose(mat3x3<f32>(
                     local_from_world[0].xyz,
                     local_from_world[1].xyz,
                     local_from_world[2].xyz,
                 ));
-                let world_slope = (local_n2w * vec3<f32>(track2.local_slope_x, 0.0, 0.0))
+                let world_slope = (local_n2w * local_n_total2)
                     / max(length(local_n2w * ln), 1e-5);
                 let tan_slope = world_slope - p.N * dot(p.N, world_slope);
                 p.N = armor_unit(p.N + tan_slope, wn_vxm2);
             }
 
-            p.diffuse_occlusion = p.diffuse_occlusion * (1.0 - mud2.amount * 0.14);
-            p.material.metallic = apply_mud_metallic(p.material.metallic, mud2);
+            p.diffuse_occlusion = p.diffuse_occlusion * (1.0 - mud2.amount * 0.14) * dec_fx2.ao_mul;
             let vent_glow2 = compute_vent_warmth(
                 lp,
                 hull_base_y2,
@@ -627,15 +1083,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 vent_heat2,
                 track_gate2,
             );
-            p.material.emissive = vec4<f32>(p.material.emissive.rgb + vent_glow2, p.material.emissive.a);
-
-            // Subtle macro roughness breakup (+-0.05 max) + slight matte dust settle on top faces + lower-hull mud roughness.
-            let rough_jitter = (grime_tri.b - 0.5) * 0.08 + grime_tri.r * 0.015 + top_dust * 0.02 + side_streaks * 0.015;
-            let rough_delta = clamp(rough_jitter, -0.05, 0.05) * macro_mask;
-            let floor_macro = select(0.12, 0.78, rough >= 0.78);
-            let r_macro = clamp(rough + rough_delta, floor_macro, 0.98);
-            let track_r = mix(r_macro, max(0.72, r_macro), dark_outer2 * macro_mask);
-            r_cur = clamp(apply_mud_roughness(track_r, mud2) + track2.rough_add, floor_macro, 0.98);
+            p.material.emissive = vec4<f32>(
+                p.material.emissive.rgb + vent_glow2 + barrel_fx2.emissive,
+                p.material.emissive.a,
+            );
         }
         // Distance roughness floor keeps metallic VXM2 hulls shimmer-free (`pbr_fragment.wgsl`
         // already applied Kaplanyan geometric specular AA to `rough` once).

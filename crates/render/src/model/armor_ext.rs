@@ -11,34 +11,249 @@ use bevy::{
 const SHADER: Handle<Shader> = uuid_handle!("e84bc830-8407-4ee3-bc77-544ec93dae91");
 pub const DEFAULT_DETAIL_SCALE: f32 = 0.45;
 pub const SHIELD_IMPACT_IDLE: Vec4 = Vec4::new(0.0, 0.0, 0.0, -1.0);
+/// Default linear biome weathering tint `(r, g, b, wetness)` (temperate dry field earth).
+pub const DEFAULT_WEATHER: Vec4 = Vec4::new(0.34, 0.30, 0.22, 0.25);
+/// Default full-charge electric-cyan holographic shield `(tint_rgb, charge_ratio)`.
+pub const DEFAULT_SHIELD_COLOR_CHARGE: Vec4 = Vec4::new(0.26, 0.90, 1.0, 1.0);
 /// Opaque-unit `impact` sentinel for turrets and elevated articulated child segments (`SegFrame`):
 /// sets `hull_base_y = -64.0` (`w = -1.0` idle) so upper turrets, gun barrels, and raised limbs
 /// never pick up false lower-hull ground mud (`P2-2`).
 pub const NO_GROUND_MUD_IMPACT: Vec4 = Vec4::new(0.0, 0.0, -64.0, -1.0);
-/// `MeshTag(1)` slot in `@binding(109)` shared kinematics `ShaderBuffer` carrying [`NO_GROUND_MUD_IMPACT`].
+/// `MeshTag(1)` slot in `@binding(109)` shared storage buffer carrying [`NO_GROUND_MUD_IMPACT`].
 pub const NO_GROUND_MUD_TAG: u32 = 1;
-/// Base `MeshTag` index (`2 + unit_id`) for live grounded vehicles in `@binding(109)` `kinematics`.
-pub const VEHICLE_KINEMATICS_TAG_BASE: u32 = 2;
-/// Pre-sized default kinematics storage capacity (`8,192` Vec4 slots = `128 KiB`), covering
-/// `5,000+` fleet units with zero buffer reallocations or material bind-group rebuilds.
+/// Base slot in `@binding(109)` for instanced multi-hit holographic shields (`5 Vec4` per shield:
+/// `color_charge` + `4` independent decaying hit shockwaves `(local_dir.xyz, age)`).
+/// Slot `0` serves `Surface::Energy` unit shields; slots `1..MAX_SHIELD_SLOTS` serve `FieldShieldDome(idx)`.
+pub const SHIELD_TAG_BASE: u32 = 2;
+pub const SHIELD_STRIDE: u32 = 5;
+pub const SHIELD_MAX_HITS: usize = 4;
+pub const MAX_SHIELD_SLOTS: usize = 128;
+/// Base slot in `@binding(109)` for strided per-unit records (`6 Vec4` per unit:
+/// `+0` kinematics, `+1` barrel thermal/muzzle, `+2..=+5` up to 4 local-space impact decals).
+pub const UNIT_TAG_BASE: u32 = SHIELD_TAG_BASE + (MAX_SHIELD_SLOTS as u32) * SHIELD_STRIDE;
+pub const UNIT_STRIDE: u32 = 6;
+pub const UNIT_DECAL_SLOTS: usize = 4;
+/// Legacy alias kept for tests/callers referring to the unit base offset in `@binding(109)`.
+pub const VEHICLE_KINEMATICS_TAG_BASE: u32 = UNIT_TAG_BASE;
+/// High-bit `MeshTag` flag suppressing lower-hull ground mud, track scroll, and engine vents
+/// while preserving the unit's low-24-bit slot index for barrel heat & local-space decals.
+pub const TAG_FLAG_ELEVATED: u32 = 1u32 << 31;
+/// High-bit `MeshTag` flag marking turret/cannon meshes eligible for hot carbon barrel effects.
+pub const TAG_FLAG_BARREL: u32 = 1u32 << 30;
+/// High-bit `MeshTag` flag suppressing root-body local-space decals on non-root child segments
+/// whose mesh origin is an attachment pivot rather than `root_centre`.
+pub const TAG_FLAG_NO_DECALS: u32 = 1u32 << 29;
+/// Low-24-bit mask extracting the `@binding(109)` storage slot index from a `MeshTag`.
+pub const TAG_SLOT_MASK: u32 = 0x00FF_FFFF;
+/// Pre-sized default storage capacity (`8,192` Vec4 slots = `128 KiB`), covering `128` multi-hit
+/// shields + `1,258` units out of the box and doubling cleanly for `5,000+` fleet stress tests
+/// with zero new SSBO bindings.
 pub const DEFAULT_KINEMATICS_CAPACITY: usize = 8192;
 pub type ArmorMaterial = ExtendedMaterial<StandardMaterial, ArmorExt>;
 
-/// Compute the per-unit `MeshTag` slot (`2 + unit_id`) into the shared kinematics `ShaderBuffer`.
+/// Compute the `MeshTag` (`SHIELD_TAG_BASE + shield_slot * 5`) for shield slot `shield_slot`
+/// (`0` = `Surface::Energy` unit shields, `1 + dome_idx` = `FieldShieldDome(dome_idx)`).
 #[inline]
-pub fn vehicle_kinematics_tag(unit_id: usize) -> u32 {
-    u32::try_from(unit_id)
-        .ok()
-        .and_then(|id| id.checked_add(VEHICLE_KINEMATICS_TAG_BASE))
-        .unwrap_or(u32::MAX)
+pub fn shield_slot_tag(shield_slot: usize) -> u32 {
+    let clamped = shield_slot.min(MAX_SHIELD_SLOTS - 1) as u32;
+    SHIELD_TAG_BASE + clamped * SHIELD_STRIDE
 }
 
-/// Build the initial `Vec<Vec4>` table for `@binding(109) kinematics` (`slot 0 = idle`,
-/// `slot 1 = NO_GROUND_MUD_IMPACT`, `slots 2.. = SHIELD_IMPACT_IDLE`).
+/// Compute the `MeshTag` for `FieldShieldDome(dome_index)` in the shared `@binding(109)` buffer.
+#[inline]
+pub fn field_shield_dome_tag(dome_index: usize) -> u32 {
+    shield_slot_tag(dome_index.saturating_add(1))
+}
+
+/// Compute the base `@binding(109)` slot index (`UNIT_TAG_BASE + unit_id * UNIT_STRIDE`) for `unit_id`.
+#[inline]
+pub fn unit_slot_base(unit_id: usize) -> Option<usize> {
+    unit_id
+        .checked_mul(UNIT_STRIDE as usize)?
+        .checked_add(UNIT_TAG_BASE as usize)
+}
+
+/// Compute the grounded-hull `MeshTag` (`UNIT_TAG_BASE + unit_id * UNIT_STRIDE`) into `@binding(109)`.
+#[inline]
+pub fn vehicle_kinematics_tag(unit_id: usize) -> u32 {
+    unit_slot_base(unit_id)
+        .and_then(|s| u32::try_from(s).ok())
+        .filter(|&s| s <= TAG_SLOT_MASK)
+        .unwrap_or(TAG_SLOT_MASK)
+}
+
+/// Compute the `MeshTag` for a unit's turret or Foundry cannon barrel: elevated (no ground mud),
+/// barrel-thermal enabled, and root-local impact decals enabled.
+#[inline]
+pub fn vehicle_turret_tag(unit_id: usize) -> u32 {
+    vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED | TAG_FLAG_BARREL
+}
+
+/// Compute the `MeshTag` for an elevated root hull (e.g. `SkobaDrone`, walker torso):
+/// no ground mud, no barrel soot, root-local impact decals enabled.
+#[inline]
+pub fn vehicle_elevated_tag(unit_id: usize) -> u32 {
+    vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED
+}
+
+/// Compute the `MeshTag` for a ground-contact walker foot segment: grounded mud enabled,
+/// root-local impact decals suppressed because the mesh origin is the ankle pivot.
+#[inline]
+pub fn vehicle_foot_tag(unit_id: usize) -> u32 {
+    vehicle_kinematics_tag(unit_id) | TAG_FLAG_NO_DECALS
+}
+
+/// Compute the `MeshTag` for an articulated siege cannon barrel (`ArtilleryTurretT3` segment 0):
+/// elevated (no ground mud), barrel-thermal enabled, root-local decals suppressed.
+#[inline]
+pub fn vehicle_siege_barrel_tag(unit_id: usize) -> u32 {
+    vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED | TAG_FLAG_BARREL | TAG_FLAG_NO_DECALS
+}
+
+/// Slot index of unit `unit_id`'s barrel thermal/muzzle `Vec4` (`+1` in unit stride).
+#[inline]
+pub fn vehicle_barrel_slot(unit_id: usize) -> Option<usize> {
+    unit_slot_base(unit_id)?.checked_add(1)
+}
+
+/// Slot index of unit `unit_id`'s local-space impact decal `decal_idx` (`0..4`, `+2..=+5` in unit stride).
+#[inline]
+pub fn vehicle_decal_slot(unit_id: usize, decal_idx: usize) -> Option<usize> {
+    if decal_idx >= UNIT_DECAL_SLOTS {
+        return None;
+    }
+    unit_slot_base(unit_id)?.checked_add(2 + decal_idx)
+}
+
+/// Pack holographic shield `(tint_rgb, charge_ratio)` for slot `+0` of a shield stride.
+#[inline]
+pub fn shield_color_charge(charge_ratio: f32) -> Vec4 {
+    let k = if charge_ratio.is_finite() {
+        charge_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Vec4::new(
+        0.26 + 0.34 * (1.0 - k),
+        0.82 + 0.08 * k,
+        0.95 + 0.05 * k,
+        k,
+    )
+}
+
+/// Pack a single decaying shield hit shockwave `(local_dir.xyz, age)` for slots `+1..=+4`.
+#[inline]
+pub fn shield_hit_shockwave(local_dir: Vec3, age: f32) -> Vec4 {
+    if !age.is_finite() || age < 0.0 {
+        return SHIELD_IMPACT_IDLE;
+    }
+    let dir = local_dir.normalize_or(Vec3::X);
+    Vec4::new(dir.x, dir.y, dir.z, age)
+}
+
+/// Pack per-unit barrel thermal & local muzzle geometry `(barrel_heat, shots_carbon, muzzle_x, muzzle_y)`.
+#[inline]
+pub fn vehicle_barrel_state(
+    barrel_heat: f32,
+    shots_carbon: f32,
+    muzzle_x: f32,
+    muzzle_y: f32,
+) -> Vec4 {
+    let heat = if barrel_heat.is_finite() {
+        barrel_heat.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let carbon = if shots_carbon.is_finite() {
+        shots_carbon.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mx = if muzzle_x.is_finite() { muzzle_x } else { 0.0 };
+    let my = if muzzle_y.is_finite() { muzzle_y } else { 0.0 };
+    Vec4::new(heat, carbon, mx, my)
+}
+
+/// Pack a local-space penetration bore impact decal (`w > 0.0`, radius in world decimetres).
+#[inline]
+pub fn impact_decal_penetration(local_pos: Vec3, radius: f32) -> Vec4 {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Vec4::ZERO;
+    }
+    let r = radius.clamp(0.5, 16.0);
+    Vec4::new(local_pos.x, local_pos.y, local_pos.z, r)
+}
+
+/// Pack a local-space glancing ricochet gouge decal (`w < 0.0`, `-radius` in world decimetres).
+#[inline]
+pub fn impact_decal_ricochet(local_pos: Vec3, radius: f32) -> Vec4 {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Vec4::ZERO;
+    }
+    let r = radius.clamp(0.5, 16.0);
+    Vec4::new(local_pos.x, local_pos.y, local_pos.z, -r)
+}
+
+/// Reset a unit's 6-slot region in-place to idle kinematics, zero barrel heat, and zero decals.
+#[inline]
+pub fn reset_unit_slots(slots: &mut [Vec4], unit_id: usize) {
+    let Some(base) = unit_slot_base(unit_id) else {
+        return;
+    };
+    if let Some(slice) = slots.get_mut(base..base + UNIT_STRIDE as usize) {
+        slice[0] = SHIELD_IMPACT_IDLE;
+        slice[1] = Vec4::ZERO;
+        slice[2] = Vec4::ZERO;
+        slice[3] = Vec4::ZERO;
+        slice[4] = Vec4::ZERO;
+        slice[5] = Vec4::ZERO;
+    }
+}
+
+/// Initialize the default per-slot pattern for newly appended slots starting at `start_slot`.
+pub fn init_kinematics_tail(slots: &mut [Vec4], start_slot: usize) {
+    let unit_base = UNIT_TAG_BASE as usize;
+    let stride = UNIT_STRIDE as usize;
+    for (i, slot) in slots.iter_mut().enumerate().skip(start_slot) {
+        if i == 0 {
+            *slot = SHIELD_IMPACT_IDLE;
+        } else if i == NO_GROUND_MUD_TAG as usize {
+            *slot = NO_GROUND_MUD_IMPACT;
+        } else if i < unit_base {
+            let rel = i - SHIELD_TAG_BASE as usize;
+            *slot = if rel.is_multiple_of(SHIELD_STRIDE as usize) {
+                DEFAULT_SHIELD_COLOR_CHARGE
+            } else {
+                SHIELD_IMPACT_IDLE
+            };
+        } else {
+            let rel = i - unit_base;
+            *slot = if rel.is_multiple_of(stride) {
+                SHIELD_IMPACT_IDLE
+            } else {
+                Vec4::ZERO
+            };
+        }
+    }
+}
+
+/// Resize an existing `@binding(109)` slot mirror, initializing newly added unit records cleanly.
+pub fn resize_kinematics_slots(slots: &mut Vec<Vec4>, new_len: usize) {
+    if new_len <= slots.len() {
+        return;
+    }
+    let old_len = slots.len();
+    slots.resize(new_len, Vec4::ZERO);
+    init_kinematics_tail(slots, old_len);
+}
+
+/// Build the initial `Vec<Vec4>` table for `@binding(109)` (`slot 0 = idle`,
+/// `slot 1 = NO_GROUND_MUD_IMPACT`, `slots 2..642 = 128 multi-hit shields`,
+/// `slots 642.. = strided per-unit kinematics + barrel thermal + 4 local-space decals`).
 pub fn default_kinematics_slots(capacity: usize) -> Vec<Vec4> {
-    let len = capacity.max(VEHICLE_KINEMATICS_TAG_BASE as usize);
-    let mut slots = vec![SHIELD_IMPACT_IDLE; len];
-    slots[NO_GROUND_MUD_TAG as usize] = NO_GROUND_MUD_IMPACT;
+    let len = capacity.max(UNIT_TAG_BASE as usize + UNIT_STRIDE as usize);
+    let mut slots = vec![Vec4::ZERO; len];
+    init_kinematics_tail(&mut slots, 0);
     slots
 }
 
@@ -137,10 +352,18 @@ pub struct ArmorExt {
     /// - When `layered_mode < 1.5` (opaque units) and `MeshTag == 0`: fallback kinematics/mud reference.
     #[uniform(108)]
     pub impact: Vec4,
-    /// Shared per-instance kinematics storage buffer indexed by Bevy 0.19 `MeshTag` so all
-    /// vehicles of an archetype share ONE `Handle<ArmorMaterial>` for GPU instancing / MDI batching.
+    /// Shared per-instance storage buffer indexed by Bevy 0.19 `MeshTag` (strictly 1 fragment
+    /// SSBO total across opaque units AND holographic shields — 0 new SSBOs!):
+    /// - `slot 0`: untagged fallback
+    /// - `slot 1`: `NO_GROUND_MUD_IMPACT`
+    /// - `slots 2..642`: `128` multi-hit holographic shields (`5 Vec4` each: `color_charge` + 4 hits)
+    /// - `slots 642..`: strided per-unit records (`6 Vec4` each: kinematics + barrel + 4 decals)
     #[storage(109, read_only)]
     pub kinematics: Handle<ShaderBuffer>,
+    /// Biome/mood/moisture-driven weathering parameters (`xyz` = linear dry weathering tint
+    /// replacing hardcoded olive mud, `w` = surface wetness/moisture `[0.0, 1.0]`).
+    #[uniform(110)]
+    pub weather: Vec4,
 }
 
 impl MaterialExtension for ArmorExt {
@@ -273,17 +496,33 @@ mod tests {
     #[test]
     fn armor_ext_living_vehicle_weathering_uses_shared_kinematics_storage_and_meshtag() {
         let shader = include_str!("armor_ext.wgsl");
-        // 10 bindings total (`100..=108` textures/uniforms + `109` shared read-only kinematics storage buffer).
-        assert_eq!(shader.matches("@binding(").count(), 10);
+        // 11 bindings total (`100..=108, 110` textures/uniforms + strictly ONE read-only storage
+        // buffer at `@binding(109)` — ZERO new SSBO bindings!).
+        assert_eq!(shader.matches("@binding(").count(), 11);
+        assert_eq!(shader.matches("var<storage").count(), 1);
         assert!(shader.contains("@binding(109) var<storage, read> kinematics: array<vec4<f32>>;"));
-        assert!(!shader.contains("@binding(110)"));
+        assert!(shader.contains("@binding(110) var<uniform> weather: vec4<f32>;"));
+        assert!(!shader.contains("@binding(111)"));
         assert!(shader.contains("get_tag(instance_index)"));
         assert!(shader.contains("fn resolve_opaque_impact("));
         assert!(!shader.contains('%'));
         assert!(!shader.contains("normalize("));
 
-        // Lower-hull mud/field-dust gradient, track scroll & vent warmth helpers exist and
-        // are wired in both VXM1 (layered_mode == 1.0) and VXM2 (layered_mode == 0.0) branches.
+        // Wave A3 invariants: DepthPrepass-guarded shield intersection seam with reverse-Z sky
+        // guard, spherical hex lattice, 4-hit shield shockwave loop, 4-decal local-space loop,
+        // biome-driven weathering, barrel soot/heat, and parallax iridescent armored optics.
+        assert!(shader.contains("#ifdef DEPTH_PREPASS"));
+        assert!(shader.contains("prepass_utils::prepass_depth("));
+        assert!(shader.contains("depth_ndc_to_view_z("));
+        assert!(shader.contains("scene_ndc > 1e-6"));
+        assert!(shader.contains("fn sample_spherical_hex("));
+        assert!(shader.contains("fn evaluate_impact_decals("));
+        assert!(shader.contains("fn compute_barrel_thermal("));
+        assert!(shader.contains("fn apply_armored_optics("));
+        assert!(!shader.contains("vec3<f32>(0.34, 0.30, 0.22)"));
+
+        // Lower-hull mud/field-dust gradient, track scroll, vent warmth, impact decals, and
+        // barrel thermal helpers exist and are wired in both VXM1 and VXM2 branches.
         assert!(shader.contains("fn compute_lower_hull_mud("));
         assert!(shader.contains("fn compute_track_scroll("));
         assert!(shader.contains("fn compute_vent_warmth("));
@@ -307,17 +546,51 @@ mod tests {
                 "{name} missing engine-vent warmth"
             );
             assert!(
+                branch.contains("evaluate_impact_decals("),
+                "{name} missing local-space impact decals"
+            );
+            assert!(
+                branch.contains("compute_barrel_thermal("),
+                "{name} missing hot carbon barrel helper"
+            );
+            assert!(
+                branch.contains("apply_armored_optics("),
+                "{name} missing parallax armored optics helper"
+            );
+            assert!(
                 branch.contains(".w >= 0.0"),
                 "{name} missing idle w guard"
             );
         }
 
-        // `vehicle_kinematics` and storage buffer slot codecs pack/read finite clamped fields cleanly.
+        // `vehicle_kinematics`, shield, barrel, and decal slot codecs pack/read cleanly.
         assert!(SHIELD_IMPACT_IDLE.w < 0.0);
         let kin = vehicle_kinematics(42.5, 1.4, -0.5);
         assert_eq!(kin, Vec4::new(42.5, 1.0, -0.5, 1.0));
         let sanitized = vehicle_kinematics(f32::NAN, f32::NEG_INFINITY, f32::INFINITY);
         assert_eq!(sanitized, Vec4::new(0.0, 0.0, 0.0, 1.0));
+        assert_eq!(shield_slot_tag(0), SHIELD_TAG_BASE);
+        assert_eq!(field_shield_dome_tag(0), SHIELD_TAG_BASE + SHIELD_STRIDE);
+        assert_eq!(field_shield_dome_tag(3), SHIELD_TAG_BASE + 4 * SHIELD_STRIDE);
+        assert_eq!(vehicle_kinematics_tag(0), UNIT_TAG_BASE);
+        assert_eq!(vehicle_kinematics_tag(1), UNIT_TAG_BASE + UNIT_STRIDE);
+        assert_eq!(vehicle_turret_tag(0) & TAG_SLOT_MASK, UNIT_TAG_BASE);
+        assert_ne!(vehicle_turret_tag(0) & TAG_FLAG_ELEVATED, 0);
+        assert_ne!(vehicle_turret_tag(0) & TAG_FLAG_BARREL, 0);
+        assert_eq!(vehicle_elevated_tag(0) & TAG_FLAG_BARREL, 0);
+        assert_ne!(vehicle_foot_tag(0) & TAG_FLAG_NO_DECALS, 0);
+        assert_eq!(
+            impact_decal_penetration(Vec3::new(1.0, 2.0, 3.0), 3.2),
+            Vec4::new(1.0, 2.0, 3.0, 3.2)
+        );
+        assert_eq!(
+            impact_decal_ricochet(Vec3::new(-1.0, 4.0, 2.0), 2.8),
+            Vec4::new(-1.0, 4.0, 2.0, -2.8)
+        );
+        assert_eq!(
+            vehicle_barrel_state(1.5, -0.2, 24.0, 14.0),
+            Vec4::new(1.0, 0.0, 24.0, 14.0)
+        );
 
         let mut buf = default_kinematics_buffer(8);
         let bytes = buf.data.as_mut().expect("kinematics buffer bytes");
@@ -326,8 +599,18 @@ mod tests {
             read_kinematics_slot(bytes, NO_GROUND_MUD_TAG as usize),
             Some(NO_GROUND_MUD_IMPACT)
         );
+        assert_eq!(
+            read_kinematics_slot(bytes, field_shield_dome_tag(0) as usize),
+            Some(DEFAULT_SHIELD_COLOR_CHARGE)
+        );
+        assert_eq!(
+            read_kinematics_slot(bytes, field_shield_dome_tag(0) as usize + 1),
+            Some(SHIELD_IMPACT_IDLE)
+        );
         let tag0 = vehicle_kinematics_tag(0) as usize;
         assert_eq!(read_kinematics_slot(bytes, tag0), Some(SHIELD_IMPACT_IDLE));
+        assert_eq!(read_kinematics_slot(bytes, vehicle_barrel_slot(0).unwrap()), Some(Vec4::ZERO));
+        assert_eq!(read_kinematics_slot(bytes, vehicle_decal_slot(0, 0).unwrap()), Some(Vec4::ZERO));
         write_kinematics_slot(bytes, tag0, kin);
         assert_eq!(read_kinematics_slot(bytes, tag0), Some(kin));
     }
@@ -525,7 +808,19 @@ mod tests {
         app.cleanup();
         let world = app.world_mut();
         let mut images = world.resource_mut::<Assets<Image>>();
-        let target = images.add(Image::new_target_texture(
+        let target_plain = images.add(Image::new_target_texture(
+            32,
+            32,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+        let target_persp_prepass = images.add(Image::new_target_texture(
+            32,
+            32,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+        let target_ortho_prepass = images.add(Image::new_target_texture(
             32,
             32,
             TextureFormat::Rgba8UnormSrgb,
@@ -540,12 +835,36 @@ mod tests {
         let mut cube = Mesh::from(Cuboid::default());
         cube.generate_tangents().unwrap();
         let mesh = world.resource_mut::<Assets<Mesh>>().add(cube);
-        let mut kin_buf = default_kinematics_buffer(32);
-        write_kinematics_slot(
-            kin_buf.data.as_mut().unwrap(),
-            vehicle_kinematics_tag(0) as usize,
-            vehicle_kinematics(24.0, 0.65, 0.0),
-        );
+        let ico = Sphere::new(1.0).mesh().ico(3).expect("ico(3) dome mesh");
+        let ico_mesh = world.resource_mut::<Assets<Mesh>>().add(ico);
+        let mut kin_buf = default_kinematics_buffer(DEFAULT_KINEMATICS_CAPACITY);
+        {
+            let bytes = kin_buf.data.as_mut().unwrap();
+            write_kinematics_slot(
+                bytes,
+                vehicle_kinematics_tag(0) as usize,
+                vehicle_kinematics(24.0, 0.65, 0.0),
+            );
+            write_kinematics_slot(
+                bytes,
+                vehicle_barrel_slot(0).unwrap(),
+                vehicle_barrel_state(0.75, 0.60, 12.0, 6.0),
+            );
+            write_kinematics_slot(
+                bytes,
+                vehicle_decal_slot(0, 0).unwrap(),
+                impact_decal_penetration(Vec3::new(0.2, 0.3, 0.5), 3.0),
+            );
+            write_kinematics_slot(
+                bytes,
+                vehicle_decal_slot(0, 1).unwrap(),
+                impact_decal_ricochet(Vec3::new(-0.2, 0.4, -0.4), 3.4),
+            );
+            let shield0 = field_shield_dome_tag(0) as usize;
+            write_kinematics_slot(bytes, shield0, shield_color_charge(0.85));
+            write_kinematics_slot(bytes, shield0 + 1, shield_hit_shockwave(Vec3::X, 0.12));
+            write_kinematics_slot(bytes, shield0 + 2, shield_hit_shockwave(Vec3::NEG_Z, 0.28));
+        }
         let kinematics = world
             .resource_mut::<Assets<ShaderBuffer>>()
             .add(kin_buf);
@@ -566,6 +885,7 @@ mod tests {
                     faction_grime: faction_grime.clone(),
                     impact: SHIELD_IMPACT_IDLE,
                     kinematics: kinematics.clone(),
+                    weather: DEFAULT_WEATHER,
                 },
             });
         let layered_material = world
@@ -584,6 +904,7 @@ mod tests {
                     faction_grime: faction_grime.clone(),
                     impact: vehicle_kinematics(18.5, 0.75, 0.0),
                     kinematics: kinematics.clone(),
+                    weather: Vec4::new(0.70, 0.76, 0.84, 0.14),
                 },
             });
         let shield_material = world
@@ -606,6 +927,7 @@ mod tests {
                     faction_grime,
                     impact: Vec4::new(0.4, 0.0, 0.0, 0.18),
                     kinematics,
+                    weather: DEFAULT_WEATHER,
                 },
             });
         let std_blend = world
@@ -632,6 +954,7 @@ mod tests {
         world.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(legacy_material),
+            bevy::mesh::MeshTag(vehicle_turret_tag(0)),
             Transform::from_xyz(-1.2, 0.0, 0.0),
         ));
         world.spawn((
@@ -647,8 +970,9 @@ mod tests {
         ));
         world.spawn((
             SwapProbe,
-            Mesh3d(mesh.clone()),
+            Mesh3d(ico_mesh),
             MeshMaterial3d(shield_material),
+            bevy::mesh::MeshTag(field_shield_dome_tag(0)),
             Transform::from_xyz(0.4, 0.0, 0.0),
         ));
         world.spawn((
@@ -656,13 +980,35 @@ mod tests {
             MeshMaterial3d(std_blend),
             Transform::from_xyz(1.2, 0.0, 0.0),
         ));
+        // Validate across ALL 3 camera pipelines:
+        // 1. Non-DepthPrepass perspective camera
+        // 2. DepthPrepass perspective camera
+        // 3. DepthPrepass orthographic camera
         world.spawn((
             Camera3d::default(),
-            RenderTarget::Image(target.into()),
+            Camera { order: 0, ..default() },
+            RenderTarget::Image(target_plain.into()),
             Transform::from_xyz(0., 0., 4.0).looking_at(Vec3::ZERO, Vec3::Y),
         ));
+        world.spawn((
+            Camera3d::default(),
+            Camera { order: 1, ..default() },
+            bevy::core_pipeline::prepass::DepthPrepass,
+            RenderTarget::Image(target_persp_prepass.into()),
+            Transform::from_xyz(0., 0.5, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        world.spawn((
+            Camera3d::default(),
+            Camera { order: 2, ..default() },
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+            bevy::core_pipeline::prepass::DepthPrepass,
+            RenderTarget::Image(target_ortho_prepass.into()),
+            Transform::from_xyz(0., 1.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
         let mut opaque_ok = false;
-        let mut blend_ok = false;
+        let mut blend_plain_ok = false;
+        let mut blend_depth_persp_ok = false;
+        let mut blend_depth_ortho_ok = false;
         for frame in 0..20 {
             app.update();
             let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
@@ -670,17 +1016,25 @@ mod tests {
                 let PipelineDescriptor::RenderPipelineDescriptor(d) = &pipeline.descriptor else {
                     continue;
                 };
-                if d.fragment.as_ref().is_some_and(|f| f.shader == SHADER) {
+                if let Some(frag) = d.fragment.as_ref().filter(|f| f.shader == SHADER) {
                     match &pipeline.state {
                         CachedPipelineState::Ok(_) => {
-                            let is_blend = d
-                                .fragment
-                                .as_ref()
-                                .and_then(|f| f.targets.first())
+                            let is_blend = frag
+                                .targets
+                                .first()
                                 .and_then(|t| t.as_ref())
                                 .is_some_and(|t| t.blend.is_some());
                             if is_blend {
-                                blend_ok = true;
+                                let defs = format!("{:?}", frag.shader_defs);
+                                let has_depth = defs.contains("DEPTH_PREPASS");
+                                let is_ortho = defs.contains("VIEW_PROJECTION_ORTHOGRAPHIC");
+                                if !has_depth {
+                                    blend_plain_ok = true;
+                                } else if is_ortho {
+                                    blend_depth_ortho_ok = true;
+                                } else {
+                                    blend_depth_persp_ok = true;
+                                }
                             } else {
                                 opaque_ok = true;
                             }
@@ -690,10 +1044,18 @@ mod tests {
                     }
                 }
             }
-            if opaque_ok && blend_ok && frame >= 15 {
+            if opaque_ok
+                && blend_plain_ok
+                && blend_depth_persp_ok
+                && blend_depth_ortho_ok
+                && frame >= 15
+            {
                 return;
             }
         }
-        panic!("no compiled opaque ({opaque_ok}) + translucent ({blend_ok}) ArmorExt pipelines");
+        panic!(
+            "missing compiled ArmorExt pipelines: opaque={opaque_ok} blend_plain={blend_plain_ok} \
+             blend_depth_persp={blend_depth_persp_ok} blend_depth_ortho={blend_depth_ortho_ok}"
+        );
     }
 }

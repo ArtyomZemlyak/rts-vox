@@ -69,13 +69,15 @@ pub struct Visual {
     recoil: Vec<Recoil>,
     /// Render-only tracked/wheeled chassis recoil kick trackers (synced to `AnimationTime`).
     chassis_recoil: Vec<Recoil>,
+    /// Render-only per-unit barrel thermal & muzzle carbon soot trackers (synced to `AnimationTime`).
+    barrel_thermal: Vec<BarrelThermal>,
     /// Accumulated ground travel distance (world units, 10 units = 1 m) per unit for track-scroll kinematics.
     track_distances: Vec<f32>,
 }
 
 impl Visual {
     /// Pack live opaque-vehicle kinematics (`track_distance`, `load_heat`, `hull_base_y = 0.0`)
-    /// into the shared `ArmorExt::impact` uniform slot (`layered_mode < 1.5`), or return
+    /// into the shared `@binding(109)` slot (`layered_mode < 1.5`), or return
     /// [`render::model::armor_ext::SHIELD_IMPACT_IDLE`] for non-vehicles / out-of-range units.
     pub fn vehicle_kinematics(&self, unit_id: usize) -> Vec4 {
         let Some(frame) = self.frame_poses.get(unit_id) else {
@@ -85,6 +87,13 @@ impl Visual {
             return render::model::armor_ext::SHIELD_IMPACT_IDLE;
         }
         render::model::armor_ext::vehicle_kinematics(frame.track_distance, frame.load_heat, 0.0)
+    }
+
+    /// Read live render-only `(barrel_heat, shots_carbon)` in `[0.0, 1.0]` for unit `unit_id`.
+    pub fn barrel_thermal(&self, unit_id: usize) -> (f32, f32) {
+        self.frame_poses
+            .get(unit_id)
+            .map_or((0.0, 0.0), |f| (f.barrel_heat, f.shots_carbon))
     }
 
     #[cfg(test)]
@@ -102,6 +111,21 @@ impl Visual {
         frame.has_vehicle_suspension = active;
         frame.track_distance = track_distance;
         frame.load_heat = load_heat;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_barrel_thermal(
+        &mut self,
+        unit_id: usize,
+        barrel_heat: f32,
+        shots_carbon: f32,
+    ) {
+        if self.frame_poses.len() <= unit_id {
+            self.frame_poses.resize_with(unit_id + 1, ActorFrame::default);
+        }
+        let frame = &mut self.frame_poses[unit_id];
+        frame.barrel_heat = barrel_heat.clamp(0.0, 1.0);
+        frame.shots_carbon = shots_carbon.clamp(0.0, 1.0);
     }
 }
 
@@ -883,6 +907,8 @@ struct ActorFrame {
     suspension_heave: f32,
     track_distance: f32,
     load_heat: f32,
+    barrel_heat: f32,
+    shots_carbon: f32,
     unchanged: bool,
 }
 impl ActorFrame {
@@ -1042,6 +1068,69 @@ impl Recoil {
             self.shot = None;
         }
         barrel_recoil_displacement(recoil_stroke_for_kind(kind), age)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct BarrelThermal {
+    last: Option<(RangeUnitKind, u32)>,
+    heat: f32,
+    carbon: f32,
+}
+
+fn barrel_heat_per_shot(kind: RangeUnitKind) -> f32 {
+    match kind {
+        RangeUnitKind::BehemothT3
+        | RangeUnitKind::NimbusT4
+        | RangeUnitKind::Artillery
+        | RangeUnitKind::ArtilleryT2
+        | RangeUnitKind::ArtilleryTurretT2
+        | RangeUnitKind::ArtilleryTurretT3
+        | RangeUnitKind::Fumarole
+        | RangeUnitKind::RazlomT3 => 0.30,
+        RangeUnitKind::Tank
+        | RangeUnitKind::EidolonTank
+        | RangeUnitKind::EclipseT1
+        | RangeUnitKind::Meridian
+        | RangeUnitKind::TurretT1
+        | RangeUnitKind::TurretT2
+        | RangeUnitKind::AegisVortexT1 => 0.24,
+        RangeUnitKind::Commander | RangeUnitKind::Walker04 | RangeUnitKind::Strider => 0.18,
+        RangeUnitKind::LightningTank => 0.14,
+        _ => 0.16,
+    }
+}
+
+impl BarrelThermal {
+    /// Observe authoritative shot counter `fired` and simulation elapsed `dt` (`0.0` while paused).
+    /// Returns `(barrel_heat, shots_carbon)` in `[0.0, 1.0]`. Strictly freezes when `dt == 0.0`
+    /// and `fired` is unchanged.
+    fn observe(&mut self, kind: RangeUnitKind, fired: u32, alive: bool, dt: f32) -> (f32, f32) {
+        let prev = self.last.replace((kind, fired));
+        let reset = prev.is_some_and(|(k, n)| k != kind || n > fired);
+        if reset {
+            self.heat = 0.0;
+            self.carbon = 0.0;
+        }
+        if !alive {
+            self.heat = 0.0;
+            self.carbon = (1.0 - (-0.14 * fired as f32).exp()).clamp(0.0, 1.0);
+            return (0.0, self.carbon);
+        }
+        if dt > 0.0 && self.heat > 0.0 {
+            self.heat *= (-dt * 0.22).exp();
+            if self.heat < 0.002 {
+                self.heat = 0.0;
+            }
+        }
+        if let Some((k, prev_fired)) = prev {
+            if k == kind && fired > prev_fired {
+                let delta = (fired - prev_fired).min(8) as f32;
+                self.heat = (self.heat + delta * barrel_heat_per_shot(kind)).clamp(0.0, 1.0);
+            }
+        }
+        self.carbon = (1.0 - (-0.14 * fired as f32).exp()).clamp(0.0, 1.0);
+        (self.heat, self.carbon)
     }
 }
 
@@ -3082,6 +3171,7 @@ pub fn animate(
         recoil_generation,
         recoil,
         chassis_recoil,
+        barrel_thermal,
         track_distances,
         ..
     } = &mut *v;
@@ -3095,9 +3185,11 @@ pub fn animate(
         *recoil_generation = Some(scene.generation);
         recoil.clear();
         chassis_recoil.clear();
+        barrel_thermal.clear();
     }
     recoil.resize(unit_count, Recoil::default());
     chassis_recoil.resize(unit_count, Recoil::default());
+    barrel_thermal.resize(unit_count, BarrelThermal::default());
     let previous_time = cutter_clock.filter(|(generation, _)| *generation == scene.generation)
         .map(|(_, time)| time);
     let clock = AnimationTime::sample(previous_time, scene.sim.tick, t, scene.realtime, scene.paused);
@@ -3184,6 +3276,10 @@ pub fn animate(
                 .and_then(crate::witness::foundry_cannons)
                 .is_some();
         let cur_fired = scene.sim.battle.actors.get(i).map_or(0, |a| a.fired);
+        let (barrel_heat, shots_carbon) =
+            barrel_thermal[i].observe(u.kind, cur_fired, u.status.alive, dt);
+        frame.barrel_heat = barrel_heat;
+        frame.shots_carbon = shots_carbon;
         let displacement = recoil[i].observe(
             u.kind, cur_fired, u.status.alive && u.status.weapon
                 && (has_foundry_cannons || articulated_siege),
@@ -7335,5 +7431,30 @@ mod tests {
             assert_eq!(v.cutter_depths[0], 0.0);
             assert_eq!(v.cutter_offsets[0], Vec3::ZERO);
         }
+    }
+
+    #[test]
+    fn barrel_thermal_tracks_rapid_fire_carbon_cools_and_freezes_on_pause() {
+        let mut tracker = BarrelThermal::default();
+        // Initial observation at 0 shots: cold & clean.
+        assert_eq!(tracker.observe(RangeUnitKind::Tank, 0, true, 0.0), (0.0, 0.0));
+        // Rapid 3-shot burst raises incandescent heat and monotonically darkens muzzle carbon.
+        let (h1, c1) = tracker.observe(RangeUnitKind::Tank, 1, true, 0.05);
+        assert!(h1 > 0.20 && c1 > 0.10);
+        let (h2, c2) = tracker.observe(RangeUnitKind::Tank, 3, true, 0.05);
+        assert!(h2 > h1 && c2 > c1);
+        // Pause (dt == 0.0, unchanged fired): strictly frozen!
+        assert_eq!(tracker.observe(RangeUnitKind::Tank, 3, true, 0.0), (h2, c2));
+        // Cooling over elapsed simulation time reduces heat while preserving accumulated carbon soot.
+        let (h_cool, c_cool) = tracker.observe(RangeUnitKind::Tank, 3, true, 2.0);
+        assert!(h_cool < h2 && h_cool > 0.0);
+        assert_eq!(c_cool, c2);
+        // Long idle cools completely back to exact 0.0.
+        let (h_cold, _) = tracker.observe(RangeUnitKind::Tank, 3, true, 40.0);
+        assert_eq!(h_cold, 0.0);
+        // Unit death clears incandescent heat immediately.
+        let _ = tracker.observe(RangeUnitKind::Tank, 4, true, 0.05);
+        let (h_dead, _) = tracker.observe(RangeUnitKind::Tank, 4, false, 0.05);
+        assert_eq!(h_dead, 0.0);
     }
 }

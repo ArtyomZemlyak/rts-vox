@@ -61,6 +61,20 @@ impl Variants {
     }
 }
 
+/// Shared GPU storage & shield material state owned inside `PbrMaterialBank` so `sync_armor`
+/// (`Last`) and `sync_field_shield_domes` (`PostUpdate`) share ONE `Handle<Armor>` across all
+/// shields (`FieldShieldDome` + `Surface::Energy`) and ONE `@binding(109)` `ShaderBuffer`.
+#[derive(Default)]
+struct ArmorShared {
+    grain: Option<Handle<Image>>,
+    fallback_faction: Option<FactionPbrHandles>,
+    kinematics: Option<Handle<bevy::render::storage::ShaderBuffer>>,
+    kinematics_slots: Vec<Vec4>,
+    dirty_slots: Vec<(usize, Vec4)>,
+    shield_armor: Option<Handle<Armor>>,
+    hits: ShieldHitHistory,
+}
+
 /// One decode per VXM2 pack. Live fragments share all pristine maps except emission.
 #[derive(Resource, Default)]
 pub struct PbrMaterialBank {
@@ -69,6 +83,7 @@ pub struct PbrMaterialBank {
     energy: Option<Variants>,
     pending_shield: Option<(Image, Image)>,
     entries: std::collections::BTreeMap<u8, Option<Variants>>,
+    shared: ArmorShared,
 }
 
 /// Shared 10-layer CC0 Faction PBR Array + 2D Grime handles loaded once at startup
@@ -116,7 +131,7 @@ type Armor = render::model::armor_ext::ArmorMaterial;
 type Standard = MeshMaterial3d<StandardMaterial>;
 
 const SHIELD_IMPACT_WINDOW: f32 = 0.75;
-const SHIELD_IMPACT_HISTORY_CAP: usize = 16;
+const SHIELD_IMPACT_HISTORY_CAP: usize = 64;
 
 #[derive(Clone, Copy, PartialEq)]
 struct RecordedShieldHit {
@@ -135,28 +150,20 @@ struct ShieldHitHistory {
 
 #[derive(Default)]
 pub(super) struct ArmorSyncLocals {
-    grain: Option<Handle<Image>>,
-    fallback_faction: Option<FactionPbrHandles>,
-    kinematics: Option<Handle<bevy::render::storage::ShaderBuffer>>,
-    kinematics_slots: Vec<Vec4>,
-    dirty_slots: Vec<(usize, Vec4)>,
     cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
     vehicle_generation: Option<u64>,
     max_seen_unit_id: usize,
     shield_positions: Vec<Vec3>,
-    hits: ShieldHitHistory,
+    last_weather: Option<Vec4>,
+    unit_damage_revs: Vec<Option<(u64, bool)>>,
+    unit_muzzles: Vec<Option<(RangeUnitKind, u64, (f32, f32))>>,
 }
 
 #[derive(Default)]
 pub(super) struct FieldShieldDomeLocals {
-    grain: Option<Handle<Image>>,
-    fallback_faction: Option<FactionPbrHandles>,
-    kinematics: Option<Handle<bevy::render::storage::ShaderBuffer>>,
-    hits: ShieldHitHistory,
     dome_mesh: Option<Handle<Mesh>>,
     dome_generation: Option<u64>,
     dome_entities: Vec<Entity>,
-    dome_materials: Vec<Handle<Armor>>,
 }
 
 fn record_real_shield_hits(history: &mut ShieldHitHistory, scene: Option<&Scene>, sim_time: f32) {
@@ -199,88 +206,256 @@ fn record_real_shield_hits(history: &mut ShieldHitHistory, scene: Option<&Scene>
     }
 }
 
-fn select_shield_impact(
+/// Select up to 4 freshest active world-space hits for `Surface::Energy` unit shields (slot 0),
+/// plus the single freshest fallback `Vec4` for `ArmorExt::impact`.
+fn select_shield_hits_for_energy(
     sim_time: f32,
     hits: &[RecordedShieldHit],
     shield_positions: &[Vec3],
-) -> Vec4 {
+) -> ([Vec4; 4], Vec4) {
     use render::model::armor_ext::SHIELD_IMPACT_IDLE;
-    let mut best: Option<(f32, f32, Vec3)> = None;
-    for h in hits {
-        let age = sim_time - h.born;
-        if !(0.0..SHIELD_IMPACT_WINDOW).contains(&age) {
-            continue;
-        }
-        let dist_sq = if shield_positions.is_empty() {
-            0.0
-        } else {
-            shield_positions
-                .iter()
-                .map(|p| p.distance_squared(h.at))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let better = match best {
-            None => true,
-            Some((best_age, best_dist_sq, _)) => {
-                age + 1e-4 < best_age
-                    || ((age - best_age).abs() <= 1e-4 && dist_sq < best_dist_sq)
+    let mut ranked: Vec<(f32, f32, Vec3)> = hits
+        .iter()
+        .filter_map(|h| {
+            let age = sim_time - h.born;
+            if !(0.0..SHIELD_IMPACT_WINDOW).contains(&age) {
+                return None;
             }
-        };
-        if better {
-            best = Some((age, dist_sq, h.at));
+            let dist_sq = if shield_positions.is_empty() {
+                0.0
+            } else {
+                shield_positions
+                    .iter()
+                    .map(|p| p.distance_squared(h.at))
+                    .fold(f32::INFINITY, f32::min)
+            };
+            Some((age, dist_sq, h.at))
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        if (a.0 - b.0).abs() > 1e-4 {
+            a.0.total_cmp(&b.0)
+        } else {
+            a.1.total_cmp(&b.1)
         }
+    });
+    let mut out = [SHIELD_IMPACT_IDLE; 4];
+    for (dst, &(age, _, at)) in out.iter_mut().zip(ranked.iter().take(4)) {
+        *dst = Vec4::new(at.x, at.y, at.z, age);
     }
-    match best {
-        Some((age, _, at)) => Vec4::new(at.x, at.y, at.z, age),
-        None => SHIELD_IMPACT_IDLE,
-    }
+    (out, out[0])
 }
 
-fn select_shield_impact_for(
+/// Select up to 4 freshest active hit shockwaves for `FieldShieldDome(shield_index)`,
+/// packed in dome local unit direction `(local_dir.xyz, age)`.
+fn select_shield_hits_for_dome(
     sim_time: f32,
     hits: &[RecordedShieldHit],
     shield_index: usize,
-) -> Vec4 {
-    use render::model::armor_ext::SHIELD_IMPACT_IDLE;
-    let mut best: Option<(f32, Vec3)> = None;
-    for h in hits {
-        if h.shield != shield_index {
-            continue;
-        }
-        let age = sim_time - h.born;
-        if !(0.0..SHIELD_IMPACT_WINDOW).contains(&age) {
-            continue;
-        }
-        let better = match best {
-            None => true,
-            Some((best_age, _)) => age + 1e-4 < best_age,
-        };
-        if better {
-            best = Some((age, h.at));
-        }
+    dome_pos: Vec3,
+) -> [Vec4; 4] {
+    use render::model::armor_ext::{SHIELD_IMPACT_IDLE, shield_hit_shockwave};
+    let mut ranked: Vec<(f32, Vec3)> = hits
+        .iter()
+        .filter_map(|h| {
+            if h.shield != shield_index {
+                return None;
+            }
+            let age = sim_time - h.born;
+            (0.0..SHIELD_IMPACT_WINDOW)
+                .contains(&age)
+                .then_some((age, h.at))
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = [SHIELD_IMPACT_IDLE; 4];
+    for (dst, &(age, at)) in out.iter_mut().zip(ranked.iter().take(4)) {
+        *dst = shield_hit_shockwave(at - dome_pos, age);
     }
-    match best {
-        Some((age, at)) => Vec4::new(at.x, at.y, at.z, age),
-        None => SHIELD_IMPACT_IDLE,
+    out
+}
+
+/// Derive biome/mood/moisture-matched lower-hull weathering tint `(dry_rgb, wetness)` for `ArmorExt::weather`.
+fn biome_weather_for(
+    layout: Option<&modding::range::RangeLayout>,
+    mood: render::world_light::Mood,
+    has_water: bool,
+) -> Vec4 {
+    use render::model::armor_ext::DEFAULT_WEATHER;
+    use render::world_light::Mood;
+
+    let overcast = mood == Mood::Overcast;
+    let Some(map) = layout else {
+        return if overcast {
+            Vec4::new(0.17, 0.145, 0.11, 0.90)
+        } else if has_water {
+            Vec4::new(0.28, 0.24, 0.17, 0.50)
+        } else {
+            DEFAULT_WEATHER
+        };
+    };
+
+    let zone_has = |needles: &[&str]| -> bool {
+        map.zones.iter().any(|z| {
+            let lower = z.name.to_lowercase();
+            needles.iter().any(|n| lower.contains(n))
+        })
+    };
+
+    let is_volcanic = zone_has(&["базальт", "кальдера", "basalt", "caldera", "volcan"])
+        || (map.size[0] >= 4000 && map.ground_level <= 96);
+    if is_volcanic {
+        return if overcast {
+            Vec4::new(0.08, 0.08, 0.09, 0.52)
+        } else {
+            Vec4::new(0.11, 0.105, 0.115, 0.12)
+        };
+    }
+
+    let is_alpine = zone_has(&["перевал", "хребет", "альп", "alpine", "snow", "ridge"])
+        || (map.size[1] >= 1280 && map.ground_level >= 240 && map.subsoil_material == 6);
+    if is_alpine {
+        return if overcast {
+            Vec4::new(0.62, 0.68, 0.76, 0.38)
+        } else {
+            Vec4::new(0.70, 0.76, 0.84, 0.14)
+        };
+    }
+
+    let is_steppe = !map.authored_surface
+        && (zone_has(&[
+            "каньон", "рудн", "карьер", "quarry", "canyon", "desert", "steppe", "ore",
+        ]) || (map.ground_level >= 240 && !map.canyons.is_empty() && map.size[1] <= 1152));
+    if is_steppe {
+        return if overcast {
+            Vec4::new(0.34, 0.24, 0.14, 0.58)
+        } else {
+            Vec4::new(0.49, 0.36, 0.20, 0.08)
+        };
+    }
+
+    if overcast {
+        Vec4::new(0.17, 0.145, 0.11, 0.92)
+    } else if has_water {
+        Vec4::new(0.28, 0.24, 0.17, 0.52)
+    } else {
+        DEFAULT_WEATHER
     }
 }
 
-fn dome_charge_appearance(charge_ratio: f32) -> (Color, LinearRgba) {
-    let k = charge_ratio.clamp(0.0, 1.0);
-    // Crisp electric-cyan at full charge, shifting subtly warmer as the dome weakens.
-    let base_color = Color::srgba(
-        0.26 + 0.34 * (1.0 - k),
-        0.82 + 0.08 * k,
-        0.95 + 0.05 * k,
-        0.20 + 0.24 * k,
-    );
-    let gain = 0.55 + 0.45 * k;
-    let emissive = LinearRgba::rgb(
-        (0.55 + 0.55 * (1.0 - k)) * gain,
-        (2.85 + 0.60 * k) * gain,
-        (4.60 + 0.80 * k) * gain,
-    );
-    (base_color, emissive)
+/// Compute local-space muzzle tip `(muzzle_x, muzzle_y)` in world decimetres for barrel thermal effects.
+fn compute_unit_muzzle_local(unit: &sim_core::blast::RangeUnit) -> (f32, f32) {
+    if unit.articulated_siege() {
+        if let Some(seg0) = unit.body.segments.first() {
+            let scale = seg0.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+            let piv = render::model::pivot_centre(&seg0.attach);
+            let mx = (f32::from(seg0.body.vol.nx) - piv[0]) * scale;
+            let my = (f32::from(seg0.body.vol.ny) * 0.5 - piv[1]) * scale;
+            return (mx, my);
+        }
+    }
+    let centre = render::model::root_centre(&unit.body);
+    let scale = unit.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+    let paths = unit.body.weapon_paths();
+    let mut best_x = None::<f32>;
+    let mut y_sum = 0.0f32;
+    let mut y_cnt = 0u32;
+    for path in paths {
+        if path.axis == 0 && path.max[0] > path.min[0] {
+            let x_tip = (f32::from(path.max[0]) - centre[0]) * scale;
+            let y_mid = ((f32::from(path.min[1]) + f32::from(path.max[1])) * 0.5 - centre[1]) * scale;
+            best_x = Some(best_x.map_or(x_tip, |prev| prev.max(x_tip)));
+            y_sum += y_mid;
+            y_cnt += 1;
+        }
+    }
+    if let Some(mx) = best_x {
+        return (mx, y_sum / (y_cnt.max(1) as f32));
+    }
+    let mx = f32::from(unit.body.vol.nx) * 0.5 * scale;
+    let my = ((f32::from(unit.body.turret_y) + f32::from(unit.body.vol.ny)) * 0.5 - centre[1]) * scale;
+    (mx, my)
+}
+
+/// Extract up to 4 spatially distinct local-space impact decals from `unit.removed` (penetration
+/// bores, `w > 0`) and `unit.dents` (glancing ricochet gouges, `w < 0`), strictly read-only.
+fn extract_unit_impact_decals(unit: &sim_core::blast::RangeUnit) -> [Vec4; 4] {
+    use render::model::armor_ext::{impact_decal_penetration, impact_decal_ricochet};
+
+    let mut out = [Vec4::ZERO; 4];
+    if unit.removed.is_empty() && unit.dents.is_empty() {
+        return out;
+    }
+    let centre = render::model::root_centre(&unit.body);
+    let scale = unit.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+    let to_local = |c: [u8; 3]| -> Vec3 {
+        Vec3::new(
+            (f32::from(c[0]) + 0.5 - centre[0]) * scale,
+            (f32::from(c[1]) + 0.5 - centre[1]) * scale,
+            (f32::from(c[2]) + 0.5 - centre[2]) * scale,
+        )
+    };
+
+    let mut placed = 0usize;
+    let mut positions = [Vec3::ZERO; 4];
+    let far_enough = |pos: Vec3, positions: &[Vec3; 4], count: usize, min_sep: f32| -> bool {
+        let min_sq = min_sep * min_sep;
+        (0..count).all(|k| positions[k].distance_squared(pos) >= min_sq)
+    };
+
+    // 1. Penetration bores from `unit.removed` (newest-first). Reserve 1 slot if dents also exist.
+    let pen_cap = if unit.dents.is_empty() { 4 } else { 3 };
+    for &cell in unit.removed.iter().rev() {
+        if placed >= pen_cap {
+            break;
+        }
+        let lp = to_local(cell);
+        if !far_enough(lp, &positions, placed, 3.8) {
+            continue;
+        }
+        let cluster = unit
+            .removed
+            .iter()
+            .rev()
+            .take(64)
+            .filter(|&&other| {
+                let dx = i32::from(other[0]) - i32::from(cell[0]);
+                let dy = i32::from(other[1]) - i32::from(cell[1]);
+                let dz = i32::from(other[2]) - i32::from(cell[2]);
+                dx * dx + dy * dy + dz * dz <= 9
+            })
+            .count();
+        let rad = (2.5 + (cluster.min(12) as f32) * 0.18).clamp(2.5, 4.6);
+        positions[placed] = lp;
+        out[placed] = impact_decal_penetration(lp, rad);
+        placed += 1;
+    }
+
+    // 2. Glancing ricochet gouges (and heavy near-penetration dents) from `unit.dents`.
+    if placed < 4 && !unit.dents.is_empty() {
+        let mut dents: Vec<([u8; 3], u32)> = unit.dents.iter().map(|(&c, &w)| (c, w)).collect();
+        dents.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (cell, work) in dents {
+            if placed >= 4 {
+                break;
+            }
+            let lp = to_local(cell);
+            if !far_enough(lp, &positions, placed, 3.4) {
+                continue;
+            }
+            let work_k = ((work as f32) / 900.0).clamp(0.0, 1.0);
+            let rad = 2.4 + work_k * 1.8;
+            positions[placed] = lp;
+            out[placed] = if work >= 1200 {
+                impact_decal_penetration(lp, rad * 0.85)
+            } else {
+                impact_decal_ricochet(lp, rad)
+            };
+            placed += 1;
+        }
+    }
+
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -389,10 +564,6 @@ fn is_elevated_unit_part(
     bottom_y > 2
 }
 
-fn is_elevated_witness_part(w: &Witness, scene: Option<&Scene>) -> bool {
-    is_elevated_unit_part(scene.and_then(|s| s.sim.units.get(w.0)), w.2, w.3)
-}
-
 fn is_elevated_gun_part(gun: &Gun, scene: Option<&Scene>) -> bool {
     is_elevated_unit_part(scene.map(|s| &s.sim.gun), gun.segment, gun.turret)
 }
@@ -408,6 +579,7 @@ fn build_armor_material(
     params: Vec4,
     impact: Vec4,
     kinematics: Handle<bevy::render::storage::ShaderBuffer>,
+    weather: Vec4,
 ) -> Handle<Armor> {
     use render::model::armor_ext::{ArmorExt, detail_image};
     let grain = grain
@@ -429,8 +601,46 @@ fn build_armor_material(
             faction_grime: bank_tex.grime,
             impact,
             kinematics,
+            weather,
         },
     })
+}
+
+/// Return the single shared holographic shield `Handle<Armor>` across ALL `FieldShieldDome`s
+/// and `Surface::Energy` shields, creating it lazily once on first use.
+#[allow(clippy::too_many_arguments)]
+fn ensure_shared_shield_armor(
+    shared: &mut ArmorShared,
+    base_energy: &StandardMaterial,
+    faction: Option<&FactionPbrHandles>,
+    images: &mut Assets<Image>,
+    extended: &mut Assets<Armor>,
+    sim_time: f32,
+    impact: Vec4,
+    kinematics: Handle<bevy::render::storage::ShaderBuffer>,
+    weather: Vec4,
+) -> Handle<Armor> {
+    if let Some(existing) = shared
+        .shield_armor
+        .as_ref()
+        .filter(|h| extended.contains(*h))
+    {
+        return existing.clone();
+    }
+    let handle = build_armor_material(
+        base_energy,
+        &mut shared.grain,
+        &mut shared.fallback_faction,
+        faction,
+        images,
+        extended,
+        Vec4::new(0.0, 2.0, 0.0, sim_time),
+        impact,
+        kinematics,
+        weather,
+    );
+    shared.shield_armor = Some(handle.clone());
+    handle
 }
 
 fn vehicle_impact_changed(prev: Vec4, next: Vec4) -> bool {
@@ -438,6 +648,37 @@ fn vehicle_impact_changed(prev: Vec4, next: Vec4) -> bool {
         || (prev.y - next.y).abs() > 0.01
         || (prev.z - next.z).abs() > 1e-4
         || (prev.w < 0.0) != (next.w < 0.0)
+}
+
+fn barrel_state_changed(prev: Vec4, next: Vec4) -> bool {
+    (prev.x - next.x).abs() > 0.01
+        || (prev.y - next.y).abs() > 0.01
+        || (prev.z - next.z).abs() > 0.05
+        || (prev.w - next.w).abs() > 0.05
+        || (prev.x == 0.0) != (next.x == 0.0)
+        || (prev.y == 0.0) != (next.y == 0.0)
+}
+
+fn slot_vec4_changed(prev: Vec4, next: Vec4, eps: f32) -> bool {
+    (prev - next).abs().max_element() > eps
+        || (prev.w < 0.0) != (next.w < 0.0)
+        || (prev.w == 0.0) != (next.w == 0.0)
+}
+
+#[inline]
+fn stage_slot(
+    slots: &mut [Vec4],
+    dirty: &mut Vec<(usize, Vec4)>,
+    slot: usize,
+    next: Vec4,
+    changed: bool,
+) {
+    if changed {
+        if let Some(dst) = slots.get_mut(slot) {
+            *dst = next;
+            dirty.push((slot, next));
+        }
+    }
 }
 
 fn sync_kinematics_buffer(
@@ -451,10 +692,17 @@ fn sync_kinematics_buffer(
     use bevy::render::storage::ShaderBuffer;
     use render::model::armor_ext::{encode_kinematics_bytes, write_kinematics_slot};
 
+    let Some(buffers_ref) = storage_buffers.as_deref() else {
+        return (kinematics.clone().unwrap_or_default(), false);
+    };
+    let missing = kinematics
+        .as_ref()
+        .is_none_or(|h| !buffers_ref.contains(h));
+    if !missing && !resized_existing && dirty_slots.is_empty() {
+        return (kinematics.as_ref().unwrap().clone(), false);
+    }
+
     if let Some(buffers) = storage_buffers.as_deref_mut() {
-        let missing = kinematics
-            .as_ref()
-            .is_none_or(|h| !buffers.contains(h));
         if missing || resized_existing {
             let h = buffers.add(ShaderBuffer::new(
                 &encode_kinematics_bytes(kinematics_slots),
@@ -464,12 +712,10 @@ fn sync_kinematics_buffer(
             return (h, resized_existing && !missing);
         }
         let h = kinematics.as_ref().unwrap().clone();
-        if !dirty_slots.is_empty() {
-            if let Some(mut buf) = buffers.get_mut(&h) {
-                if let Some(bytes) = buf.data.as_mut() {
-                    for &(slot, val) in dirty_slots {
-                        write_kinematics_slot(bytes, slot, val);
-                    }
+        if let Some(mut buf) = buffers.get_mut(&h) {
+            if let Some(bytes) = buf.data.as_mut() {
+                for &(slot, val) in dirty_slots {
+                    write_kinematics_slot(bytes, slot, val);
                 }
             }
         }
@@ -484,14 +730,35 @@ fn desired_witness_mesh_tag(
     kind: ArmorBaseKind,
     scene: Option<&Scene>,
 ) -> Option<u32> {
-    use render::model::armor_ext::{NO_GROUND_MUD_TAG, vehicle_kinematics_tag};
+    use render::model::armor_ext::{
+        NO_GROUND_MUD_TAG, shield_slot_tag, vehicle_elevated_tag, vehicle_foot_tag,
+        vehicle_kinematics_tag, vehicle_siege_barrel_tag, vehicle_turret_tag,
+    };
     if matches!(kind, ArmorBaseKind::EnergyPowered) {
-        return None;
+        return Some(shield_slot_tag(0));
     }
-    if is_elevated_witness_part(w, scene) {
+    let unit = scene.and_then(|s| s.sim.units.get(w.0));
+    if w.2 == Some(0) && unit.is_some_and(|u| u.articulated_siege()) {
+        return Some(vehicle_siege_barrel_tag(w.0));
+    }
+    if w.3
+        || matches!(
+            w.2,
+            Some(witness::FOUNDRY_CANNON_0_SEG..=witness::FOUNDRY_CANNON_1_SEG)
+        )
+    {
+        return Some(vehicle_turret_tag(w.0));
+    }
+    let Some(seg) = w.2 else {
+        if is_elevated_unit_part(unit, None, false) {
+            return Some(vehicle_elevated_tag(w.0));
+        }
+        return Some(vehicle_kinematics_tag(w.0));
+    };
+    if is_elevated_unit_part(unit, Some(seg), false) {
         Some(NO_GROUND_MUD_TAG)
     } else {
-        Some(vehicle_kinematics_tag(w.0))
+        Some(vehicle_foot_tag(w.0))
     }
 }
 
@@ -502,9 +769,9 @@ fn desired_entity_mesh_tag(
     kind: ArmorBaseKind,
     scene: Option<&Scene>,
 ) -> Option<u32> {
-    use render::model::armor_ext::NO_GROUND_MUD_TAG;
+    use render::model::armor_ext::{NO_GROUND_MUD_TAG, shield_slot_tag};
     if matches!(kind, ArmorBaseKind::EnergyPowered) {
-        return None;
+        return Some(shield_slot_tag(0));
     }
     if let Some(w) = witness {
         return desired_witness_mesh_tag(w, kind, scene);
@@ -524,21 +791,22 @@ fn desired_entity_mesh_tag(
 /// Wraps `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`), `Atlas` hulls
 /// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
 /// `Powered` shields onto `ArmorMaterial` while sharing the single micro-grain image,
-/// 4 Shared Faction PBR Bank textures, and ONE shared `ShaderBuffer` (`@binding(109)`).
-/// All vehicles (hulls, turrets, barrels, walker limbs) of an archetype share ONE
-/// `Handle<Armor>` (`~37` bind groups total across a 5,000-unit fleet) for full Bevy 0.19
-/// GPU instancing / Multi-Draw Indirect batching, indexing per-vehicle kinematics via
-/// `MeshTag(2 + unit_id)` and gating upper turrets/barrels via `MeshTag(NO_GROUND_MUD_TAG)`.
+/// 4 Shared Faction PBR Bank textures, ONE shared `Handle<Armor>` across all shields
+/// (`FieldShieldDome` + `Surface::Energy`), and ONE shared `@binding(109)` `ShaderBuffer`
+/// (0 new SSBOs!) carrying:
+/// - `slots 2..642`: `128` multi-hit holographic shields (`5 Vec4` each)
+/// - `slots 642..`: strided per-unit kinematics + barrel thermal/muzzle + 4 local-space decals.
 /// Pooled 3D field shield domes (`sim.shields`) are synced separately in `PostUpdate`
 /// via `sync_field_shield_domes` before transform and visibility propagation.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn sync_armor(
     mut commands: Commands,
-    bank: Res<PbrMaterialBank>,
+    mut bank: ResMut<PbrMaterialBank>,
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
     scene: Option<Res<Scene>>,
     visual: Option<Res<moving::Visual>>,
+    mood: Option<Res<render::world_light::Mood>>,
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
@@ -576,8 +844,9 @@ pub(super) fn sync_armor(
     >,
 ) {
     use render::model::armor_ext::{
-        DEFAULT_KINEMATICS_CAPACITY, SHIELD_IMPACT_IDLE, VEHICLE_KINEMATICS_TAG_BASE,
-        default_kinematics_slots,
+        DEFAULT_KINEMATICS_CAPACITY, SHIELD_IMPACT_IDLE, SHIELD_TAG_BASE, UNIT_STRIDE,
+        UNIT_TAG_BASE, default_kinematics_slots, resize_kinematics_slots, reset_unit_slots,
+        unit_slot_base, vehicle_barrel_slot, vehicle_barrel_state, vehicle_decal_slot,
     };
 
     let current_gen = scene.as_deref().map(|s| s.generation);
@@ -585,6 +854,8 @@ pub(super) fn sync_armor(
     if locals.vehicle_generation != current_gen {
         locals.vehicle_generation = current_gen;
         locals.max_seen_unit_id = 0;
+        locals.unit_damage_revs.clear();
+        locals.unit_muzzles.clear();
         generation_reset = true;
     }
 
@@ -594,8 +865,20 @@ pub(super) fn sync_armor(
     let sim_time = scene
         .as_deref()
         .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
+    let active_mood = mood
+        .as_deref()
+        .copied()
+        .unwrap_or(render::world_light::Mood::Golden);
+    let has_water = scene
+        .as_deref()
+        .is_some_and(|s| s.sim.water.chunks().next().is_some());
+    let weather = biome_weather_for(
+        scene.as_deref().and_then(|s| s.sim.layout.as_ref()),
+        active_mood,
+        has_water,
+    );
 
-    record_real_shield_hits(&mut locals.hits, scene.as_deref(), sim_time);
+    record_real_shield_hits(&mut bank.shared.hits, scene.as_deref(), sim_time);
     locals.shield_positions.clear();
     if let Some(energy) = bank.energy.as_ref() {
         for (base, gt, tr) in &shield_entities {
@@ -619,8 +902,11 @@ pub(super) fn sync_armor(
             }
         }
     }
-    let shield_impact =
-        select_shield_impact(sim_time, &locals.hits.shield_hits, &locals.shield_positions);
+    let (energy_hits, shield_impact) = select_shield_hits_for_energy(
+        sim_time,
+        &bank.shared.hits.shield_hits,
+        &locals.shield_positions,
+    );
 
     let scene_units = scene.as_deref().map_or(0, |s| s.sim.units.len());
     if scene_units > locals.max_seen_unit_id {
@@ -635,60 +921,150 @@ pub(super) fn sync_armor(
         locals.max_seen_unit_id = locals.max_seen_unit_id.max(w.0.saturating_add(1));
     }
 
-    let min_cap = (VEHICLE_KINEMATICS_TAG_BASE as usize).saturating_add(locals.max_seen_unit_id);
+    let min_cap = (UNIT_TAG_BASE as usize)
+        .saturating_add(locals.max_seen_unit_id.saturating_mul(UNIT_STRIDE as usize));
     let want_cap = min_cap
         .max(DEFAULT_KINEMATICS_CAPACITY)
         .next_power_of_two();
     let mut resized_existing = false;
-    if locals.kinematics_slots.is_empty() {
-        locals.kinematics_slots = default_kinematics_slots(want_cap);
-    } else if want_cap > locals.kinematics_slots.len() {
-        locals.kinematics_slots.resize(want_cap, SHIELD_IMPACT_IDLE);
+    if bank.shared.kinematics_slots.is_empty() {
+        bank.shared.kinematics_slots = default_kinematics_slots(want_cap);
+    } else if want_cap > bank.shared.kinematics_slots.len() {
+        resize_kinematics_slots(&mut bank.shared.kinematics_slots, want_cap);
         resized_existing = true;
     }
 
-    // Update shared kinematics `ShaderBuffer` slots in-place ONLY when hysteresis
-    // (`|Δtrack_dist| > 0.02 || |Δload_heat| > 0.01`) crosses or active state changes.
-    // Populating slots before `sync_kinematics_buffer` ensures initial buffer creation
-    // emits `AssetEvent::Added` once with zero redundant `AssetEvent::Modified`, and
-    // zero `Assets<Armor>` or `Assets<ShaderBuffer>` mutations while paused or parked.
     let unit_alive = |uid: usize| -> bool {
         scene
             .as_deref()
             .is_none_or(|s| s.sim.units.get(uid).is_some_and(|u| u.status.alive))
     };
+
+    let max_seen_units = locals.max_seen_unit_id;
+    if locals.unit_damage_revs.len() < max_seen_units {
+        locals.unit_damage_revs.resize(max_seen_units, None);
+    }
+    if locals.unit_muzzles.len() < max_seen_units {
+        locals.unit_muzzles.resize(max_seen_units, None);
+    }
+
     let (kin_buffer_h, resized_existing) = {
-        let ArmorSyncLocals {
+        let ArmorShared {
             ref mut kinematics,
             ref mut kinematics_slots,
             ref mut dirty_slots,
-            max_seen_unit_id,
             ..
-        } = *locals;
+        } = bank.shared;
         dirty_slots.clear();
+
+        // Sync `Surface::Energy` unit-shield slot 0 (color_charge + 4 hit shockwaves).
+        let e_base = SHIELD_TAG_BASE as usize;
+        let e_cc = Vec4::ONE;
+        if let Some(&prev_cc) = kinematics_slots.get(e_base) {
+            let changed = slot_vec4_changed(prev_cc, e_cc, 1e-4);
+            stage_slot(kinematics_slots, dirty_slots, e_base, e_cc, changed);
+        }
+        for (hi, &hit_v) in energy_hits.iter().enumerate() {
+            let slot = e_base + 1 + hi;
+            if let Some(&prev) = kinematics_slots.get(slot) {
+                let changed = slot_vec4_changed(prev, hit_v, 1e-4);
+                stage_slot(kinematics_slots, dirty_slots, slot, hit_v, changed);
+            }
+        }
+
         if generation_reset {
-            for slot in (VEHICLE_KINEMATICS_TAG_BASE as usize)..kinematics_slots.len() {
-                if kinematics_slots[slot] != SHIELD_IMPACT_IDLE {
-                    kinematics_slots[slot] = SHIELD_IMPACT_IDLE;
-                    dirty_slots.push((slot, SHIELD_IMPACT_IDLE));
+            let max_units_in_buf = kinematics_slots
+                .len()
+                .saturating_sub(UNIT_TAG_BASE as usize)
+                / (UNIT_STRIDE as usize);
+            for uid in 0..max_units_in_buf {
+                let Some(base) = unit_slot_base(uid) else {
+                    break;
+                };
+                let mut any_nonzero = kinematics_slots[base] != SHIELD_IMPACT_IDLE;
+                if !any_nonzero {
+                    any_nonzero = (1..UNIT_STRIDE as usize)
+                        .any(|k| kinematics_slots[base + k] != Vec4::ZERO);
+                }
+                if any_nonzero {
+                    reset_unit_slots(kinematics_slots, uid);
+                    dirty_slots.push((base, SHIELD_IMPACT_IDLE));
+                    for k in 1..UNIT_STRIDE as usize {
+                        dirty_slots.push((base + k, Vec4::ZERO));
+                    }
                 }
             }
         }
-        for uid in 0..max_seen_unit_id {
-            let slot = (VEHICLE_KINEMATICS_TAG_BASE as usize) + uid;
-            if slot >= kinematics_slots.len() {
+
+        for uid in 0..locals.max_seen_unit_id {
+            let Some(base) = unit_slot_base(uid) else {
+                break;
+            };
+            if base + (UNIT_STRIDE as usize) > kinematics_slots.len() {
                 break;
             }
-            let next_kin = if unit_alive(uid) {
+            let alive = unit_alive(uid);
+            // +0: vehicle kinematics
+            let next_kin = if alive {
                 visual
                     .as_deref()
                     .map_or(SHIELD_IMPACT_IDLE, |v| v.vehicle_kinematics(uid))
             } else {
                 SHIELD_IMPACT_IDLE
             };
-            if vehicle_impact_changed(kinematics_slots[slot], next_kin) {
-                kinematics_slots[slot] = next_kin;
-                dirty_slots.push((slot, next_kin));
+            let kin_changed = vehicle_impact_changed(kinematics_slots[base], next_kin);
+            stage_slot(kinematics_slots, dirty_slots, base, next_kin, kin_changed);
+
+            // +1: barrel thermal (heat, carbon, muzzle_x, muzzle_y)
+            let (heat, carbon) = if alive {
+                visual
+                    .as_deref()
+                    .map_or((0.0, 0.0), |v| v.barrel_thermal(uid))
+            } else {
+                (0.0, 0.0)
+            };
+            let (mx, my) = if let Some(unit) = scene.as_deref().and_then(|s| s.sim.units.get(uid)) {
+                let tpl_ptr = unit
+                    .authored_template()
+                    .map_or(0u64, |t| std::sync::Arc::as_ptr(t) as usize as u64);
+                match locals.unit_muzzles[uid] {
+                    Some((k, ptr, cached)) if k == unit.kind && ptr == tpl_ptr => cached,
+                    _ => {
+                        let computed = compute_unit_muzzle_local(unit);
+                        locals.unit_muzzles[uid] = Some((unit.kind, tpl_ptr, computed));
+                        computed
+                    }
+                }
+            } else {
+                (0.0, 0.0)
+            };
+            let next_barrel = if heat > 0.0 || carbon > 0.0 {
+                vehicle_barrel_state(heat, carbon, mx, my)
+            } else {
+                Vec4::ZERO
+            };
+            if let Some(b_slot) = vehicle_barrel_slot(uid) {
+                let b_changed = barrel_state_changed(kinematics_slots[b_slot], next_barrel);
+                stage_slot(kinematics_slots, dirty_slots, b_slot, next_barrel, b_changed);
+            }
+
+            // +2..=+5: up to 4 local-space impact decals (re-extracted only on `unit.revision` change).
+            if let Some(unit) = scene.as_deref().and_then(|s| s.sim.units.get(uid)) {
+                let rev_key = Some((unit.revision, unit.status.alive));
+                if locals.unit_damage_revs[uid] != rev_key {
+                    locals.unit_damage_revs[uid] = rev_key;
+                    let decals = if unit.status.alive {
+                        extract_unit_impact_decals(unit)
+                    } else {
+                        [Vec4::ZERO; 4]
+                    };
+                    for (k, &dec) in decals.iter().enumerate() {
+                        if let Some(d_slot) = vehicle_decal_slot(uid, k) {
+                            let d_changed = slot_vec4_changed(kinematics_slots[d_slot], dec, 1e-4);
+                            stage_slot(kinematics_slots, dirty_slots, d_slot, dec, d_changed);
+                        }
+                    }
+                }
             }
         }
         sync_kinematics_buffer(
@@ -700,12 +1076,25 @@ pub(super) fn sync_armor(
         )
     };
     if resized_existing {
-        // Rebind shared archetype material handles to the freshly allocated
-        // kinematics `Handle<ShaderBuffer>` on capacity growth (>= 8,191 units)
-        // so Bevy deterministically rebuilds bind groups against the new wgpu::Buffer.
         for handle in locals.cache.values() {
             if let Some(mut mat) = extended.get_mut(handle) {
                 mat.extension.kinematics = kin_buffer_h.clone();
+            }
+        }
+        if let Some(shield_h) = bank.shared.shield_armor.as_ref() {
+            if let Some(mut mat) = extended.get_mut(shield_h) {
+                mat.extension.kinematics = kin_buffer_h.clone();
+            }
+        }
+    }
+    if locals
+        .last_weather
+        .is_none_or(|prev| (prev - weather).abs().max_element() > 1e-4)
+    {
+        locals.last_weather = Some(weather);
+        for handle in locals.cache.values() {
+            if let Some(mut mat) = extended.get_mut(handle) {
+                mat.extension.weather = weather;
             }
         }
     }
@@ -733,34 +1122,56 @@ pub(super) fn sync_armor(
         let Some(base) = materials.get(&current.0) else {
             continue;
         };
-        let params = armor_params_for(kind, sim_time);
-        let default_impact = match kind {
-            ArmorBaseKind::EnergyPowered => shield_impact,
-            ArmorBaseKind::Vxm1 { .. } | ArmorBaseKind::Vxm2 { .. } => SHIELD_IMPACT_IDLE,
+        let handle = match kind {
+            ArmorBaseKind::EnergyPowered => {
+                if let Some(existing) = bank
+                    .shared
+                    .shield_armor
+                    .as_ref()
+                    .filter(|h| extended.contains(*h))
+                {
+                    existing.clone()
+                } else {
+                    ensure_shared_shield_armor(
+                        &mut bank.shared,
+                        base,
+                        faction.as_deref(),
+                        &mut images,
+                        &mut extended,
+                        sim_time,
+                        shield_impact,
+                        kin_buffer_h.clone(),
+                        weather,
+                    )
+                }
+            }
+            ArmorBaseKind::Vxm1 { .. } | ArmorBaseKind::Vxm2 { .. } => {
+                let params = armor_params_for(kind, sim_time);
+                let ArmorShared {
+                    ref mut grain,
+                    ref mut fallback_faction,
+                    ..
+                } = bank.shared;
+                locals
+                    .cache
+                    .entry(current.0.id())
+                    .or_insert_with(|| {
+                        build_armor_material(
+                            base,
+                            grain,
+                            fallback_faction,
+                            faction.as_deref(),
+                            &mut images,
+                            &mut extended,
+                            params,
+                            SHIELD_IMPACT_IDLE,
+                            kin_buffer_h.clone(),
+                            weather,
+                        )
+                    })
+                    .clone()
+            }
         };
-        let ArmorSyncLocals {
-            ref mut grain,
-            ref mut fallback_faction,
-            ref mut cache,
-            ..
-        } = *locals;
-
-        let handle = cache
-            .entry(current.0.id())
-            .or_insert_with(|| {
-                build_armor_material(
-                    base,
-                    grain,
-                    fallback_faction,
-                    faction.as_deref(),
-                    &mut images,
-                    &mut extended,
-                    params,
-                    default_impact,
-                    kin_buffer_h.clone(),
-                )
-            })
-            .clone();
 
         let want_tag =
             desired_entity_mesh_tag(witness, frag_surface, gun, kind, scene.as_deref());
@@ -812,19 +1223,17 @@ pub(super) fn sync_armor(
         }
     }
 
-    // Strictly frozen while paused or idle: only touch `Assets<Armor>` when authoritative
-    // sim_time or the live shield impact ripple uniform meaningfully changes.
-    if let Some(energy) = bank.energy.as_ref() {
-        if let Some(armor_h) = locals.cache.get(&energy.clean.id()) {
-            let needs_update = extended.get(armor_h).is_some_and(|m| {
-                (m.extension.params.w - sim_time).abs() > 1e-6
-                    || (m.extension.impact - shield_impact).abs().max_element() > 1e-4
-            });
-            if needs_update {
-                if let Some(mut mat) = extended.get_mut(armor_h) {
-                    mat.extension.params.w = sim_time;
-                    mat.extension.impact = shield_impact;
-                }
+    // Strictly frozen while paused or idle: only touch the 1 shared shield `Handle<Armor>`
+    // when authoritative sim_time or the fallback impact uniform meaningfully changes.
+    if let Some(armor_h) = bank.shared.shield_armor.as_ref() {
+        let needs_update = extended.get(armor_h).is_some_and(|m| {
+            (m.extension.params.w - sim_time).abs() > 1e-6
+                || (m.extension.impact - shield_impact).abs().max_element() > 1e-4
+        });
+        if needs_update {
+            if let Some(mut mat) = extended.get_mut(armor_h) {
+                mat.extension.params.w = sim_time;
+                mat.extension.impact = shield_impact;
             }
         }
     }
@@ -834,6 +1243,10 @@ pub(super) fn sync_armor(
 /// BEFORE `TransformSystems::Propagate` and `VisibilitySystems` (`CalculateBounds`,
 /// `VisibilityPropagate`, `CheckVisibility`) so dome pose/visibility changes
 /// (collapse, restore, F3/metric hide, Workshop drag/resize) land with zero 1-frame lag.
+///
+/// All `FieldShieldDome`s and `Surface::Energy` shields share ONE `Handle<Armor>`,
+/// ONE pinch-free `Sphere::new(1.0).mesh().ico(3)` icosphere, and ONE strided region
+/// in `@binding(109)` (`5 Vec4` per shield: `color_charge` + 4 independent hit shockwaves).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn sync_field_shield_domes(
     mut commands: Commands,
@@ -848,9 +1261,18 @@ pub(super) fn sync_field_shield_domes(
     mut storage_buffers: Option<ResMut<Assets<bevy::render::storage::ShaderBuffer>>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut locals: Local<FieldShieldDomeLocals>,
-    mut domes: Query<(&FieldShieldDome, &mut Transform, &mut Visibility)>,
+    mut domes: Query<(
+        &FieldShieldDome,
+        &mut Transform,
+        &mut Visibility,
+        Option<&bevy::mesh::MeshTag>,
+    )>,
 ) {
-    use render::model::armor_ext::{ArmorExt, default_kinematics_buffer, detail_image};
+    use render::model::armor_ext::{
+        DEFAULT_KINEMATICS_CAPACITY, DEFAULT_SHIELD_COLOR_CHARGE, DEFAULT_WEATHER,
+        MAX_SHIELD_SLOTS, SHIELD_IMPACT_IDLE, default_kinematics_slots, field_shield_dome_tag,
+        shield_color_charge,
+    };
 
     let has_field_shields = scene.as_deref().is_some_and(|s| !s.sim.shields.is_empty());
     if !has_field_shields && locals.dome_entities.is_empty() {
@@ -859,12 +1281,8 @@ pub(super) fn sync_field_shield_domes(
     let sim_time = scene
         .as_deref()
         .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
-    record_real_shield_hits(&mut locals.hits, scene.as_deref(), sim_time);
+    record_real_shield_hits(&mut bank.shared.hits, scene.as_deref(), sim_time);
 
-    // Real 3D holographic field shield domes (`P0-06`, `C06`, `C07`):
-    // Pool one translucent Fresnel sphere (`layered_mode = 2.0`) with an individual
-    // `Handle<Armor>` per `sim.shields[i]` slot, driving `impact` strictly from
-    // `sim.shield_hits` where `h.shield == i`.
     let current_gen = scene.as_deref().map(|s| s.generation);
     let desired_len = scene.as_deref().map_or(0, |s| s.sim.shields.len());
     let reset_domes = locals.dome_generation != current_gen || desired_len == 0;
@@ -872,18 +1290,89 @@ pub(super) fn sync_field_shield_domes(
         for entity in locals.dome_entities.drain(..) {
             commands.entity(entity).despawn();
         }
-        for handle in locals.dome_materials.drain(..) {
-            let _ = extended.remove(handle.id());
-        }
         locals.dome_generation = current_gen;
     } else if locals.dome_entities.len() > desired_len {
         for entity in locals.dome_entities.drain(desired_len..) {
             commands.entity(entity).despawn();
         }
-        for handle in locals.dome_materials.drain(desired_len..) {
-            let _ = extended.remove(handle.id());
-        }
     }
+
+    if bank.shared.kinematics_slots.is_empty() {
+        bank.shared.kinematics_slots = default_kinematics_slots(DEFAULT_KINEMATICS_CAPACITY);
+    }
+
+    // Stage per-dome `color_charge` + 4 independent hit shockwaves into `@binding(109)`
+    // before buffer creation/flush so initial creation emits zero redundant `Modified` events.
+    let capacity = scene
+        .as_deref()
+        .map_or(1.0, |s| s.sim.shield_tuning().capacity.max(1) as f32);
+    let active_domes = desired_len.min(MAX_SHIELD_SLOTS.saturating_sub(1));
+    let (kin_h, _) = {
+        let ArmorShared {
+            ref mut kinematics,
+            ref mut kinematics_slots,
+            ref mut dirty_slots,
+            ref hits,
+            ..
+        } = bank.shared;
+        dirty_slots.clear();
+        if reset_domes {
+            for idx in 0..MAX_SHIELD_SLOTS.saturating_sub(1) {
+                let base = field_shield_dome_tag(idx) as usize;
+                if base + 5 > kinematics_slots.len() {
+                    break;
+                }
+                let c_changed =
+                    slot_vec4_changed(kinematics_slots[base], DEFAULT_SHIELD_COLOR_CHARGE, 1e-4);
+                stage_slot(
+                    kinematics_slots,
+                    dirty_slots,
+                    base,
+                    DEFAULT_SHIELD_COLOR_CHARGE,
+                    c_changed,
+                );
+                for hi in 0..4 {
+                    let h_slot = base + 1 + hi;
+                    let h_changed =
+                        slot_vec4_changed(kinematics_slots[h_slot], SHIELD_IMPACT_IDLE, 1e-4);
+                    stage_slot(
+                        kinematics_slots,
+                        dirty_slots,
+                        h_slot,
+                        SHIELD_IMPACT_IDLE,
+                        h_changed,
+                    );
+                }
+            }
+        }
+        if let Some(s) = scene.as_deref() {
+            for (idx, sh) in s.sim.shields.iter().take(active_domes).enumerate() {
+                let base = field_shield_dome_tag(idx) as usize;
+                if base + 5 > kinematics_slots.len() {
+                    break;
+                }
+                let k = (sh.charge as f32 / capacity).clamp(0.0, 1.0);
+                let cc = shield_color_charge(k);
+                let c_changed = slot_vec4_changed(kinematics_slots[base], cc, 1e-4);
+                stage_slot(kinematics_slots, dirty_slots, base, cc, c_changed);
+                let dome_pos = Vec3::from(sh.at.map(|v| v as f32));
+                let dome_hits =
+                    select_shield_hits_for_dome(sim_time, &hits.shield_hits, idx, dome_pos);
+                for (hi, &hv) in dome_hits.iter().enumerate() {
+                    let h_slot = base + 1 + hi;
+                    let h_changed = slot_vec4_changed(kinematics_slots[h_slot], hv, 1e-4);
+                    stage_slot(kinematics_slots, dirty_slots, h_slot, hv, h_changed);
+                }
+            }
+        }
+        sync_kinematics_buffer(
+            kinematics,
+            kinematics_slots,
+            dirty_slots,
+            false,
+            &mut storage_buffers,
+        )
+    };
 
     let Some(s) = scene.as_deref() else {
         return;
@@ -896,73 +1385,56 @@ pub(super) fn sync_field_shield_domes(
     };
     let diagnostic = geometry.is_some_and(|g| !g.0)
         || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
-    let capacity = s.sim.shield_tuning().capacity.max(1) as f32;
 
-    if locals.dome_entities.len() < desired_len {
+    let shared_mat_h = if let Some(existing) = bank
+        .shared
+        .shield_armor
+        .as_ref()
+        .filter(|h| extended.contains(*h))
+    {
+        existing.clone()
+    } else {
         let energy_clean = bank.energy_material(PbrState::Powered, &mut images, &mut materials);
         let Some(base_energy) = materials.get(&energy_clean).cloned() else {
             return;
         };
-        let FieldShieldDomeLocals {
-            ref mut grain,
-            ref mut fallback_faction,
-            ref mut kinematics,
-            ref mut dome_mesh,
-            ref mut dome_entities,
-            ref mut dome_materials,
-            ref hits,
-            ..
-        } = *locals;
-        let kin_h = if let Some(buffers) = storage_buffers.as_deref_mut() {
-            if kinematics.as_ref().is_none_or(|h| !buffers.contains(h)) {
-                *kinematics = Some(buffers.add(default_kinematics_buffer(2)));
-            }
-            kinematics.clone().unwrap()
-        } else {
-            Handle::default()
-        };
-        let grain_h = grain
-            .get_or_insert_with(|| images.add(detail_image()))
-            .clone();
-        let bank_tex = faction.as_deref().cloned().unwrap_or_else(|| {
-            fallback_faction
-                .get_or_insert_with(|| FactionPbrHandles::fallback(&mut images))
-                .clone()
-        });
-        let sphere_h = dome_mesh
-            .get_or_insert_with(|| meshes.add(Sphere::new(1.0).mesh().uv(36, 20)))
+        ensure_shared_shield_armor(
+            &mut bank.shared,
+            &base_energy,
+            faction.as_deref(),
+            &mut images,
+            &mut extended,
+            sim_time,
+            SHIELD_IMPACT_IDLE,
+            kin_h,
+            DEFAULT_WEATHER,
+        )
+    };
+
+    if locals.dome_entities.len() < desired_len {
+        let sphere_h = locals
+            .dome_mesh
+            .get_or_insert_with(|| {
+                meshes.add(
+                    Sphere::new(1.0)
+                        .mesh()
+                        .ico(3)
+                        .expect("ico(3) holographic shield dome mesh"),
+                )
+            })
             .clone();
 
-        for idx in dome_entities.len()..desired_len {
+        for idx in locals.dome_entities.len()..desired_len {
             let sh = &s.sim.shields[idx];
             let active = !diagnostic && sh.down == 0 && sh.charge > 0 && sh.radius > 0;
-            let k = (sh.charge as f32 / capacity).clamp(0.0, 1.0);
-            let (base_color, emissive) = dome_charge_appearance(k);
-            let mut base = base_energy.clone();
-            base.base_color = base_color;
-            base.emissive = emissive;
-            base.uv_transform = bevy::math::Affine2::from_scale(Vec2::new(6.0, 3.0));
-            let impact = select_shield_impact_for(sim_time, &hits.shield_hits, idx);
-            let mat_h = extended.add(Armor {
-                base,
-                extension: ArmorExt {
-                    grain: grain_h.clone(),
-                    params: Vec4::new(0.0, 2.0, 0.0, sim_time),
-                    faction_albedo: bank_tex.albedo.clone(),
-                    faction_normal: bank_tex.normal.clone(),
-                    faction_orm: bank_tex.orm.clone(),
-                    faction_grime: bank_tex.grime.clone(),
-                    impact,
-                    kinematics: kin_h.clone(),
-                },
-            });
             let pos = Vec3::from(sh.at.map(|v| v as f32));
             let scale = (sh.radius.max(1)) as f32;
             let entity = commands
                 .spawn((
                     FieldShieldDome(idx),
                     Mesh3d(sphere_h.clone()),
-                    MeshMaterial3d(mat_h.clone()),
+                    MeshMaterial3d(shared_mat_h.clone()),
+                    bevy::mesh::MeshTag(field_shield_dome_tag(idx)),
                     Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
                     if active {
                         Visibility::Visible
@@ -972,14 +1444,12 @@ pub(super) fn sync_field_shield_domes(
                     bevy::light::NotShadowCaster,
                 ))
                 .id();
-            dome_entities.push(entity);
-            dome_materials.push(mat_h);
+            locals.dome_entities.push(entity);
         }
     }
 
-    // Update existing pooled dome transforms, visibilities, and per-shield impact ripples
-    // without touching `Assets<Armor>` when paused/unchanged.
-    for (dome, mut transform, mut visibility) in &mut domes {
+    // Update existing pooled dome transforms, visibilities, and tags without touching `Assets<Armor>`.
+    for (dome, mut transform, mut visibility, cur_tag) in &mut domes {
         let Some(sh) = s.sim.shields.get(dome.0) else {
             if *visibility != Visibility::Hidden {
                 *visibility = Visibility::Hidden;
@@ -1006,25 +1476,21 @@ pub(super) fn sync_field_shield_domes(
         if transform.scale.distance_squared(scale) > 1e-6 {
             transform.scale = scale;
         }
-        let Some(mat_h) = locals.dome_materials.get(dome.0) else {
-            continue;
-        };
-        let k = (sh.charge as f32 / capacity).clamp(0.0, 1.0);
-        let (base_color, emissive) = dome_charge_appearance(k);
-        let impact = select_shield_impact_for(sim_time, &locals.hits.shield_hits, dome.0);
-        let needs_update = extended.get(mat_h).is_some_and(|m| {
-            (m.extension.params.w - sim_time).abs() > 1e-6
-                || (m.extension.impact - impact).abs().max_element() > 1e-4
-                || m.base.base_color != base_color
-                || m.base.emissive != emissive
-        });
-        if needs_update {
-            if let Some(mut mat) = extended.get_mut(mat_h) {
-                mat.extension.params.w = sim_time;
-                mat.extension.impact = impact;
-                mat.base.base_color = base_color;
-                mat.base.emissive = emissive;
+        let want_tag = field_shield_dome_tag(dome.0);
+        if cur_tag.map(|t| t.0) != Some(want_tag) {
+            if let Some(&entity) = locals.dome_entities.get(dome.0) {
+                commands.entity(entity).insert(bevy::mesh::MeshTag(want_tag));
             }
+        }
+    }
+
+    // Only touch the 1 shared shield material when authoritative `sim_time` changes.
+    let needs_time_update = extended
+        .get(&shared_mat_h)
+        .is_some_and(|m| (m.extension.params.w - sim_time).abs() > 1e-6);
+    if needs_time_update {
+        if let Some(mut mat) = extended.get_mut(&shared_mat_h) {
+            mat.extension.params.w = sim_time;
         }
     }
 }
@@ -3000,6 +3466,12 @@ mod tests {
 
     #[test]
     fn field_shield_domes_pool_per_shield_ripples_lifecycle_and_reset() {
+        use bevy::mesh::MeshTag;
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{
+            field_shield_dome_tag, read_kinematics_slot, shield_color_charge,
+        };
+
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -3011,6 +3483,7 @@ mod tests {
         .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
         .init_resource::<Assets<Armor>>()
         .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<ShaderBuffer>>()
         .init_resource::<PbrMaterialBank>()
         .insert_resource(PolygonModels(true))
         .add_systems(
@@ -3082,6 +3555,8 @@ mod tests {
             GlobalTransform,
             Visibility,
             InheritedVisibility,
+            Option<u32>,
+            Handle<Mesh>,
         )> {
             let mut q = app.world_mut().query::<(
                 Entity,
@@ -3091,25 +3566,39 @@ mod tests {
                 &GlobalTransform,
                 &Visibility,
                 &InheritedVisibility,
+                Option<&MeshTag>,
+                &Mesh3d,
             )>();
             let mut rows: Vec<_> = q
                 .iter(app.world())
-                .map(|(e, d, m, t, gt, v, iv)| (d.0, e, m.0.clone(), *t, *gt, *v, *iv))
+                .map(|(e, d, m, t, gt, v, iv, tag, mesh)| {
+                    (d.0, e, m.0.clone(), *t, *gt, *v, *iv, tag.map(|x| x.0), mesh.0.clone())
+                })
                 .collect();
             rows.sort_by_key(|r| r.0);
             rows
         };
 
-        // 1. Both domes spawn with distinct individual Armor handles (layered_mode = 2.0),
-        //    and PostUpdate propagates GlobalTransform + InheritedVisibility on the SAME frame!
+        // 1. Both domes share ONE single `Handle<Armor>` (layered_mode = 2.0) and ONE `ico(3)`
+        //    icosphere mesh, indexed via strided `MeshTag` into `@binding(109)`!
         app.update();
         let rows = snapshot(&mut app);
         assert_eq!(rows.len(), 2);
-        assert_ne!(
+        assert_eq!(
             rows[0].2.id(),
             rows[1].2.id(),
-            "each field shield dome must own an individual Handle<Armor>"
+            "all field shield domes must collapse onto 1 shared Handle<Armor>"
         );
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 1);
+        assert_eq!(rows[0].7, Some(field_shield_dome_tag(0)));
+        assert_eq!(rows[1].7, Some(field_shield_dome_tag(1)));
+        assert_eq!(rows[0].8.id(), rows[1].8.id());
+        // Verify icosphere `ico(3)`: 162 vertices (`10*(3+1)^2 + 2`), 320 triangles (960 indices).
+        {
+            let mesh = app.world().resource::<Assets<Mesh>>().get(&rows[0].8).unwrap();
+            assert_eq!(mesh.count_vertices(), 162, "dome mesh must be Sphere::ico(3)");
+            assert_eq!(mesh.indices().unwrap().len(), 960);
+        }
         assert_eq!(rows[0].5, Visibility::Visible);
         assert_eq!(rows[1].5, Visibility::Visible);
         assert!(rows[0].6.get(), "Shield 0 InheritedVisibility must propagate on spawn frame");
@@ -3125,20 +3614,24 @@ mod tests {
             (rows[1].4.to_scale_rotation_translation().0.x - 64.0).abs() < 1e-3,
             "Shield 1 GlobalTransform scale must match spawn radius on same frame"
         );
-        {
+        let kin_h = {
             let armor_assets = app.world().resource::<Assets<Armor>>();
-            for r in &rows {
-                let am = armor_assets.get(&r.2).unwrap();
-                assert_eq!(am.extension.params.y, 2.0);
-                assert_eq!(am.base.alpha_mode, AlphaMode::Blend);
-                assert!(am.extension.impact.w < 0.0);
-            }
-        }
+            let am = armor_assets.get(&rows[0].2).unwrap();
+            assert_eq!(am.extension.params.y, 2.0);
+            assert_eq!(am.base.alpha_mode, AlphaMode::Blend);
+            assert!(am.extension.impact.w < 0.0);
+            am.extension.kinematics.clone()
+        };
 
-        // 2. Paused frame with unchanged sim_time must NOT mutate Assets<Armor>.
+        // 2. Paused frame with unchanged sim_time must NOT mutate Assets<Armor> OR Assets<ShaderBuffer>.
         let changed_before = app
             .world()
             .get_resource_ref::<Assets<Armor>>()
+            .unwrap()
+            .last_changed();
+        let buf_changed_before = app
+            .world()
+            .get_resource_ref::<Assets<ShaderBuffer>>()
             .unwrap()
             .last_changed();
         app.update();
@@ -3150,34 +3643,66 @@ mod tests {
             changed_before,
             "paused frame must not mutate field shield dome Armor assets"
         );
+        assert_eq!(
+            app.world()
+                .get_resource_ref::<Assets<ShaderBuffer>>()
+                .unwrap()
+                .last_changed(),
+            buf_changed_before,
+            "paused frame must not mutate field shield ShaderBuffer"
+        );
 
-        // 3. Hitting Shield 0 ripples ONLY Shield 0 at the exact hit point; Shield 1 remains idle!
-        let hit0 = [150, 28, 130];
+        // 3. 4 simultaneous independent hits on Shield 0 populate all 4 shockwave slots in
+        //    `@binding(109)` in local dome direction while Shield 1 stays completely idle!
+        let hits0 = [
+            [168, 20, 120], // +X
+            [120, 68, 120], // +Y
+            [120, 20, 168], // +Z
+            [72, 20, 120],  // -X
+        ];
         {
             let mut s = app.world_mut().resource_mut::<Scene>();
             s.sim.tick += 1;
-            s.sim.shield_hits.push(sim_core::blast::ShieldHit {
-                shield: 0,
-                at: hit0,
-                drained: 40,
-                collapsed: false,
-            });
+            s.sim.shields[0].charge = cap / 2;
+            for at in hits0 {
+                s.sim.shield_hits.push(sim_core::blast::ShieldHit {
+                    shield: 0,
+                    at,
+                    drained: 20,
+                    collapsed: false,
+                });
+            }
         }
         app.update();
         {
-            let armor_assets = app.world().resource::<Assets<Armor>>();
-            let imp0 = armor_assets.get(&rows[0].2).unwrap().extension.impact;
-            let imp1 = armor_assets.get(&rows[1].2).unwrap().extension.impact;
-            assert!(
-                (imp0.truncate() - Vec3::new(150.0, 28.0, 130.0)).length() < 1e-3
-                    && imp0.w >= 0.0
-                    && imp0.w < 1e-3,
-                "Shield 0 must ripple at exact hit point, got {imp0:?}"
-            );
-            assert!(
-                imp1.w < 0.0,
-                "Shield 1 must stay idle when only Shield 0 is hit, got {imp1:?}"
-            );
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+            let s0 = field_shield_dome_tag(0) as usize;
+            let s1 = field_shield_dome_tag(1) as usize;
+            let cc0 = read_kinematics_slot(bytes, s0).unwrap();
+            let expected_cc0 = shield_color_charge((cap / 2) as f32 / cap as f32);
+            assert!((cc0 - expected_cc0).abs().max_element() < 1e-4);
+            let mut active_dirs = Vec::new();
+            for hi in 0..4 {
+                let wave = read_kinematics_slot(bytes, s0 + 1 + hi).unwrap();
+                assert!(
+                    wave.w >= 0.0 && wave.w < 1e-3,
+                    "Shield 0 shockwave {hi} must be active at age ~0, got {wave:?}"
+                );
+                assert!((wave.truncate().length() - 1.0).abs() < 1e-3);
+                active_dirs.push(wave.truncate());
+                let idle1 = read_kinematics_slot(bytes, s1 + 1 + hi).unwrap();
+                assert!(
+                    idle1.w < 0.0,
+                    "Shield 1 shockwave {hi} must stay idle when only Shield 0 is hit, got {idle1:?}"
+                );
+            }
+            for expected_dir in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X] {
+                assert!(
+                    active_dirs.iter().any(|d| d.dot(expected_dir) > 0.99),
+                    "missing local hit dir {expected_dir:?} in {active_dirs:?}"
+                );
+            }
         }
 
         // 3b. Moving & resizing Shield 0 (Workshop drag/resize) updates GlobalTransform on the SAME frame (zero 1-frame lag).
@@ -3603,11 +4128,11 @@ mod tests {
         );
         assert_eq!(
             app.world().get::<MeshTag>(turret).map(|t| t.0),
-            Some(NO_GROUND_MUD_TAG)
+            Some(render::model::armor_ext::vehicle_turret_tag(0))
         );
         assert_eq!(
             app.world().get::<MeshTag>(cannon).map(|t| t.0),
-            Some(NO_GROUND_MUD_TAG)
+            Some(render::model::armor_ext::vehicle_turret_tag(0))
         );
         assert_eq!(
             app.world().get::<MeshTag>(walker_limb).map(|t| t.0),
@@ -3615,7 +4140,7 @@ mod tests {
         );
         assert_eq!(
             app.world().get::<MeshTag>(walker_foot_e).map(|t| t.0),
-            Some(vehicle_kinematics_tag(1))
+            Some(render::model::armor_ext::vehicle_foot_tag(1))
         );
         let kin_h = app
             .world()
@@ -3764,9 +4289,7 @@ mod tests {
     fn sync_armor_collapses_5000_live_moving_vehicles_onto_single_archetype_handle() {
         use bevy::mesh::MeshTag;
         use bevy::render::storage::ShaderBuffer;
-        use render::model::armor_ext::{
-            NO_GROUND_MUD_TAG, read_kinematics_slot, vehicle_kinematics_tag,
-        };
+        use render::model::armor_ext::{read_kinematics_slot, vehicle_kinematics_tag};
 
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -3845,7 +4368,7 @@ mod tests {
             );
             assert_eq!(
                 app.world().get::<MeshTag>(turrets[uid]).map(|t| t.0),
-                Some(NO_GROUND_MUD_TAG)
+                Some(render::model::armor_ext::vehicle_turret_tag(uid))
             );
             let slot_val =
                 read_kinematics_slot(bytes, vehicle_kinematics_tag(uid) as usize).unwrap();
@@ -3935,8 +4458,11 @@ mod tests {
             DEFAULT_KINEMATICS_CAPACITY * 16
         );
 
-        // Spawn unit 8190 (`2 + 8191 = 8193 > 8192`) to trigger capacity doubling to 16,384 slots.
-        let grow_uid = DEFAULT_KINEMATICS_CAPACITY - 2;
+        // Spawn the first unit whose strided record exceeds `DEFAULT_KINEMATICS_CAPACITY`
+        // (`UNIT_TAG_BASE + (grow_uid + 1) * UNIT_STRIDE > 8192`) to trigger doubling to 16,384 slots.
+        let grow_uid = (DEFAULT_KINEMATICS_CAPACITY
+            - render::model::armor_ext::UNIT_TAG_BASE as usize)
+            / render::model::armor_ext::UNIT_STRIDE as usize;
         app.world_mut()
             .resource_mut::<moving::Visual>()
             .set_test_vehicle_kinematics(grow_uid, true, 77.25, 0.85);
@@ -4168,25 +4694,26 @@ mod tests {
         app.update();
 
         // Grounded Tank hull + Walker foot keep per-vehicle mud/kinematics tags;
-        // airborne SkobaDrone hull, suspended walker torso, detached fragments::Surface,
-        // and elevated Gun turret/segment all receive NO_GROUND_MUD_TAG!
+        // airborne SkobaDrone hull & suspended walker torso receive TAG_FLAG_ELEVATED
+        // (suppressing ground mud while preserving root-local impact decals); detached
+        // fragments::Surface and elevated Gun turret/segment receive NO_GROUND_MUD_TAG!
         assert_eq!(
             app.world().get::<MeshTag>(tank_hull).map(|t| t.0),
             Some(vehicle_kinematics_tag(0))
         );
         assert_eq!(
             app.world().get::<MeshTag>(skoba_hull).map(|t| t.0),
-            Some(NO_GROUND_MUD_TAG),
-            "airborne SkobaDrone hull must receive NO_GROUND_MUD_TAG"
+            Some(render::model::armor_ext::vehicle_elevated_tag(1)),
+            "airborne SkobaDrone hull must receive TAG_FLAG_ELEVATED"
         );
         assert_eq!(
             app.world().get::<MeshTag>(walker_torso).map(|t| t.0),
-            Some(NO_GROUND_MUD_TAG),
-            "suspended legged-walker root torso must receive NO_GROUND_MUD_TAG"
+            Some(render::model::armor_ext::vehicle_elevated_tag(2)),
+            "suspended legged-walker root torso must receive TAG_FLAG_ELEVATED"
         );
         assert_eq!(
             app.world().get::<MeshTag>(walker_foot_e).map(|t| t.0),
-            Some(vehicle_kinematics_tag(2))
+            Some(render::model::armor_ext::vehicle_foot_tag(2))
         );
         assert_eq!(
             app.world().get::<MeshTag>(frag_debris).map(|t| t.0),
@@ -4209,9 +4736,12 @@ mod tests {
             "elevated Gun segment must receive NO_GROUND_MUD_TAG"
         );
 
-        // EnergyPowered must carry NotShadowCaster (and no MeshTag), while opaque parts cast shadows.
+        // EnergyPowered must carry NotShadowCaster and shield slot 0 MeshTag, while opaque parts cast shadows.
         assert!(app.world().get::<NotShadowCaster>(energy_shield).is_some());
-        assert!(app.world().get::<MeshTag>(energy_shield).is_none());
+        assert_eq!(
+            app.world().get::<MeshTag>(energy_shield).map(|t| t.0),
+            Some(render::model::armor_ext::shield_slot_tag(0))
+        );
         assert!(app.world().get::<NotShadowCaster>(tank_hull).is_none());
         assert!(app.world().get::<NotShadowCaster>(frag_debris).is_none());
 
@@ -4238,5 +4768,308 @@ mod tests {
             .insert(MeshMaterial3d(energy_clean));
         app.update();
         assert!(app.world().get::<NotShadowCaster>(energy_shield).is_some());
+    }
+
+    #[test]
+    fn shared_shield_material_unifies_field_domes_and_energy_surfaces() {
+        use bevy::mesh::MeshTag;
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{field_shield_dome_tag, shield_slot_tag};
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+        ))
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+        .init_resource::<Assets<Armor>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<ShaderBuffer>>()
+        .init_resource::<PbrMaterialBank>()
+        .insert_resource(PolygonModels(true))
+        .add_systems(PostUpdate, sync_field_shield_domes)
+        .add_systems(Last, sync_armor);
+
+        let energy_clean = {
+            let w = app.world_mut();
+            let mut bank = w.remove_resource::<PbrMaterialBank>().unwrap();
+            let mut images = w.remove_resource::<Assets<Image>>().unwrap();
+            let mut mats = w.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let h = bank
+                .surface(Surface::Energy(1), PbrState::Powered, &mut images, &mut mats)
+                .unwrap();
+            w.insert_resource(bank);
+            w.insert_resource(images);
+            w.insert_resource(mats);
+            h
+        };
+
+        let mut sim = BlastRange::new(config(false, false));
+        let cap = sim.shield_tuning().capacity.max(1);
+        sim.shields = (0..3)
+            .map(|i| sim_core::blast::RangeShield {
+                at: [100 + i as i32 * 80, 20, 100],
+                radius: 40,
+                charge: cap,
+                down: 0,
+                hits: 0,
+            })
+            .collect();
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+
+        let unit_shield_a = app
+            .world_mut()
+            .spawn((
+                fragments::Surface,
+                MeshMaterial3d(energy_clean.clone()),
+                Transform::from_xyz(50.0, 20.0, 50.0),
+            ))
+            .id();
+        let unit_shield_b = app
+            .world_mut()
+            .spawn((
+                fragments::Surface,
+                MeshMaterial3d(energy_clean),
+                Transform::from_xyz(70.0, 20.0, 50.0),
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<Assets<Armor>>().len(),
+            1,
+            "all FieldShieldDomes AND Surface::Energy shields must share 1 Handle<Armor>"
+        );
+        assert_eq!(
+            app.world().resource::<Assets<ShaderBuffer>>().len(),
+            1,
+            "all shields must share 1 @binding(109) ShaderBuffer (0 new SSBOs)"
+        );
+        let shared_id = app
+            .world()
+            .get::<MeshMaterial3d<Armor>>(unit_shield_a)
+            .unwrap()
+            .0
+            .id();
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<Armor>>(unit_shield_b)
+                .unwrap()
+                .0
+                .id(),
+            shared_id
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(unit_shield_a).map(|t| t.0),
+            Some(shield_slot_tag(0))
+        );
+        let mut q = app
+            .world_mut()
+            .query::<(&FieldShieldDome, &MeshMaterial3d<Armor>, &MeshTag)>();
+        let mut dome_count = 0usize;
+        for (dome, mat, tag) in q.iter(app.world()) {
+            assert_eq!(mat.0.id(), shared_id);
+            assert_eq!(tag.0, field_shield_dome_tag(dome.0));
+            dome_count += 1;
+        }
+        assert_eq!(dome_count, 3);
+    }
+
+    #[test]
+    fn local_space_unit_impact_decals_and_barrel_thermal_pack_into_binding_109() {
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{
+            read_kinematics_slot, vehicle_barrel_slot, vehicle_decal_slot,
+        };
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .init_resource::<moving::Visual>()
+            .add_systems(Last, sync_armor);
+
+        let [clean, off, burned] = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| mats.add(StandardMaterial::default()))
+        };
+        app.world_mut()
+            .resource_mut::<PbrMaterialBank>()
+            .insert_variants(1, clean.clone(), off, burned);
+
+        let mut sim = BlastRange::new(config(false, false));
+        sim.units.clear();
+        let mut tank = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Tank, [120, 20, 120]);
+        tank.removed.push([12, 8, 10]);
+        tank.removed.push([28, 18, 12]); // turret penetration
+        tank.dents.insert([6, 6, 4], 240); // glancing ricochet gouge
+        tank.dents.insert([20, 10, 16], 180); // second glancing ricochet gouge
+        tank.revision = 7;
+        let expected_muzzle = compute_unit_muzzle_local(&tank);
+        sim.units.push(tank);
+
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_barrel_thermal(0, 0.72, 0.58);
+
+        let hull = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, false),
+                MeshMaterial3d(clean),
+            ))
+            .id();
+
+        app.update();
+
+        let armor_h = app.world().get::<MeshMaterial3d<Armor>>(hull).unwrap().0.clone();
+        let kin_h = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_h)
+            .unwrap()
+            .extension
+            .kinematics
+            .clone();
+        {
+            let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+            let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
+            let barrel = read_kinematics_slot(bytes, vehicle_barrel_slot(0).unwrap()).unwrap();
+            assert!((barrel.x - 0.72).abs() < 1e-4);
+            assert!((barrel.y - 0.58).abs() < 1e-4);
+            assert!((barrel.z - expected_muzzle.0).abs() < 1e-3);
+            assert!((barrel.w - expected_muzzle.1).abs() < 1e-3);
+
+            let mut pen_count = 0usize;
+            let mut ricochet_count = 0usize;
+            for k in 0..4 {
+                let d = read_kinematics_slot(bytes, vehicle_decal_slot(0, k).unwrap()).unwrap();
+                if d.w > 0.0 {
+                    pen_count += 1;
+                } else if d.w < 0.0 {
+                    ricochet_count += 1;
+                }
+            }
+            assert_eq!(pen_count, 2, "expected 2 penetration bores (w > 0)");
+            assert_eq!(ricochet_count, 2, "expected 2 glancing ricochet gouges (w < 0)");
+        }
+
+        // Steady-state frame with unchanged revision & barrel heat emits ZERO ShaderBuffer modifications.
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<ShaderBuffer>>>()
+            .clear();
+        app.update();
+        let mods = app
+            .world()
+            .resource::<Messages<AssetEvent<ShaderBuffer>>>()
+            .iter_current_update_messages()
+            .filter(|ev| matches!(ev, AssetEvent::Modified { .. }))
+            .count();
+        assert_eq!(mods, 0, "unchanged decals/barrel must not churn ShaderBuffer");
+    }
+
+    #[test]
+    fn biome_weathering_matches_alpine_volcanic_steppe_and_overcast_wet_mud() {
+        use render::world_light::Mood;
+
+        let alpine = battle_maps::FIELDS[2].layout().unwrap(); // Alpine Pass
+        let quarries = battle_maps::FIELDS[3].layout().unwrap(); // Quarries
+        let basalt = battle_maps::FIELDS[6].layout().unwrap(); // Basalt Rift
+        let caldera = battle_maps::FIELDS[7].layout().unwrap(); // Caldera
+        let pg = battle_maps::FIELDS[8].layout().unwrap(); // Proving Ground v2
+
+        let w_alpine = biome_weather_for(Some(&alpine), Mood::Golden, false);
+        assert!(
+            w_alpine.z > w_alpine.x && w_alpine.x > 0.60,
+            "Alpine map must get cool bright frost/snow dust: {w_alpine:?}"
+        );
+        let w_basalt = biome_weather_for(Some(&basalt), Mood::Golden, false);
+        let w_caldera = biome_weather_for(Some(&caldera), Mood::Golden, false);
+        assert!(
+            w_basalt.x < 0.16 && w_caldera.x < 0.16,
+            "Volcanic maps must get dark basalt soot: basalt={w_basalt:?} caldera={w_caldera:?}"
+        );
+        let w_steppe = biome_weather_for(Some(&quarries), Mood::Golden, false);
+        assert!(
+            w_steppe.x > w_steppe.y && w_steppe.y > w_steppe.z && w_steppe.w < 0.15,
+            "Quarries/steppe must get warm dry ochre dust: {w_steppe:?}"
+        );
+        let w_pg_golden = biome_weather_for(Some(&pg), Mood::Golden, false);
+        let w_pg_overcast = biome_weather_for(Some(&pg), Mood::Overcast, true);
+        assert!(
+            w_pg_overcast.w > 0.85 && w_pg_overcast.x < w_pg_golden.x,
+            "Overcast wet shoreline must produce dark glossy wet mud: overcast={w_pg_overcast:?}"
+        );
     }
 }
