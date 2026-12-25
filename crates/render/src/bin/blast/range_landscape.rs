@@ -9,6 +9,8 @@ use render::world_props::pack;
 mod foreland;
 #[path = "range_landscape/gravel.rs"]
 mod gravel;
+#[path = "range_landscape/instancing.rs"]
+mod instancing;
 #[path = "range_landscape/rim.rs"]
 mod rim;
 #[path = "range_landscape/talus.rs"]
@@ -31,7 +33,7 @@ struct Stone {
 
 struct Library {
     profiles: [rim::Profile; 2],
-    shapes: [[Handle<Mesh>; 2]; 4],
+    shapes: [[instancing::PrototypeMesh; 2]; 4],
     debris: talus::Palette,
     materials: [Handle<StandardMaterial>; 6],
 }
@@ -44,15 +46,17 @@ impl Library {
     ) -> Self {
         let mut entries = pack::decode(STONE).expect("baked range outcrops");
         let profiles = std::array::from_fn(|kind| rim::Profile::load(&entries, kind));
-        let chips = [
+        let talus_chip = instancing::PrototypeMesh::register(
+            meshes,
             entries.remove("talus").expect("low detail scree").mesh,
-            entries["outcrop_2_1"].mesh.clone(),
-            entries["outcrop_3_1"].mesh.clone(),
-        ];
-        let shapes = std::array::from_fn(|i| {
+        );
+        let shapes: [[instancing::PrototypeMesh; 2]; 4] = std::array::from_fn(|i| {
             std::array::from_fn(|j| {
                 let name = format!("outcrop_{i}_{j}");
-                meshes.add(entries.remove(&name).expect("rock mesh").mesh)
+                instancing::PrototypeMesh::register(
+                    meshes,
+                    entries.remove(&name).expect("rock mesh").mesh,
+                )
             })
         });
         let mut add = |rgba: &[u8], srgb| {
@@ -91,8 +95,14 @@ impl Library {
             })
         };
         let materials = colors.map(&mut stone);
-        let debris = talus::Palette::new(chips, colors, stone(Color::WHITE));
-        Self { profiles, shapes, materials, debris }
+        let chips = [talus_chip, shapes[2][1].clone(), shapes[3][1].clone()];
+        let debris = talus::Palette::new(chips, materials.clone());
+        Self {
+            profiles,
+            shapes,
+            materials,
+            debris,
+        }
     }
 }
 
@@ -760,11 +770,14 @@ pub(super) fn publish(
                 if state.gravel.take(rock) {
                     return;
                 }
+                let shape = &lib.shapes[rock.kind][1];
                 let entity = commands
                     .spawn((
-                        Mesh3d(lib.shapes[rock.kind][1].clone()),
+                        Mesh3d(shape.handle.clone()),
                         MeshMaterial3d(lib.materials[rock.tone].clone()),
                         rock.pose,
+                        GlobalTransform::from(rock.pose),
+                        shape.aabb,
                     ))
                     .id();
                 state.rocks.push(Stone {
@@ -796,10 +809,9 @@ pub(super) fn publish(
             reset,
             missed || (revision_flushed && !edits_flushed),
             &mut commands,
-            &mut meshes,
         );
     }
-    state.apron.sync(&mut commands, state.library.as_ref(), &gas, &mut meshes);
+    state.apron.sync(&mut commands, state.library.as_ref(), &gas);
     state.tick = scene.sim.tick;
     state.last_edits = stamp;
     state.last_terrain_revision = gas.terrain_revision;
@@ -836,9 +848,10 @@ pub(super) fn publish(
         let fine = distance_sq < rock.near_radius_sq * if rock.fine && !cut { 1.21 } else { 1.0 };
         if fine != rock.fine {
             rock.fine = fine;
+            let shape = &lib.shapes[rock.kind][usize::from(!fine)];
             commands
                 .entity(rock.entity)
-                .insert(Mesh3d(lib.shapes[rock.kind][usize::from(!fine)].clone()));
+                .insert((Mesh3d(shape.handle.clone()), shape.aabb));
         }
     }
 }
@@ -1008,16 +1021,23 @@ mod tests {
 
         let count_scene_meshes = |app: &mut App| -> (usize, usize) {
             let world = app.world_mut();
-            let mut q = world.query::<(&Mesh3d, &Transform)>();
+            let mut q = world.query::<(&Mesh3d, Option<&instancing::GravelInstance>)>();
             let items: Vec<_> = q
                 .iter(world)
-                .map(|(m, t)| (m.0.clone(), *t))
+                .map(|(m, g)| (m.0.clone(), g.is_some()))
                 .collect();
             let meshes = world.resource::<Assets<Mesh>>();
+            assert_eq!(
+                meshes.len(),
+                9,
+                "only the 9 canonical prototype meshes may reside in Assets<Mesh>"
+            );
             let mut boulders = 0usize;
             let mut gravel_indices = 0usize;
-            for (h, t) in items {
-                if t == Transform::IDENTITY {
+            let mut gravel_mesh_id = None;
+            for (h, is_gravel) in items {
+                if is_gravel {
+                    assert_eq!(*gravel_mesh_id.get_or_insert(h.id()), h.id());
                     if let Some(idx) = meshes.get(&h).and_then(|m| m.indices()) {
                         gravel_indices += idx.len();
                     }
@@ -1031,7 +1051,7 @@ mod tests {
         app.update();
         let (boulders_0, gravel_0) = count_scene_meshes(&mut app);
         assert_eq!(boulders_0, 2, "expected 2 3D boulder entities");
-        assert_eq!(gravel_0, 2 * 384, "expected 2 merged gravel chips (384 indices each)");
+        assert_eq!(gravel_0, 2 * 384, "expected 2 hardware-instanced gravel chips (384 indices each)");
 
         // 1. Paused `Edit::dig` under boulder 0 `(90, 25, 70)` and gravel 2 `(345, 23, 65)` (`tick == 0`, `removed == 0`).
         {
@@ -1074,5 +1094,78 @@ mod tests {
         }
         app.update();
         assert_eq!(count_scene_meshes(&mut app), (0, 0));
+    }
+
+    #[test]
+    fn gpu_instancing_cuts_proving_ground_gravel_and_talus_vram_under_three_mib() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let lib = Library::load(&mut meshes, &mut materials, &mut Assets::default());
+
+        assert_eq!(meshes.len(), 9, "expected exactly 9 canonical rock prototype meshes");
+        assert_eq!(materials.len(), 6, "expected exactly 6 shared rock tone materials");
+        assert_eq!(instancing::GPU_INSTANCE_INPUT_BYTES, 96);
+        assert_eq!(instancing::GPU_INSTANCE_CULL_BYTES, 32);
+        assert_eq!(instancing::GPU_INSTANCE_STRIDE_BYTES, 128);
+
+        // Validate every single canonical prototype mesh (`talus` + 8 `outcrop_{0..4}_{0..2}`)
+        // has indexed topology, valid indices, finite MikkTSpace tangents, and positive AABB.
+        let mut all_9_proto_bytes = lib.debris.chip_prototype().gpu_bytes;
+        instancing::assert_valid_indexed_tangent_space(
+            meshes.get(&lib.debris.chip_prototype().handle).unwrap(),
+        );
+        for row in &lib.shapes {
+            for proto in row {
+                let mesh = meshes.get(&proto.handle).unwrap();
+                instancing::assert_valid_indexed_tangent_space(mesh);
+                assert!(proto.aabb.half_extents.min_element() > 0.0);
+                all_9_proto_bytes += proto.gpu_bytes;
+            }
+        }
+
+        // Exact `talus` scatter on built-in 1 km survey (`2,535` stones) + measured
+        // `range-proving-ground-v2.ron` gravel count (`10,981` stones).
+        let survey = world_quality::built_in();
+        let mut talus_stones = 0usize;
+        let mut legacy_talus_bytes = 0usize;
+        talus::scatter(&survey, |piece| {
+            talus_stones += 1;
+            let proto = &lib.debris.shapes[piece.kind];
+            legacy_talus_bytes += proto.vertex_count * 64 + proto.index_count * 4;
+        });
+        assert_eq!(talus_stones, 2535);
+
+        const PROVING_GROUND_GRAVEL_STONES: usize = 10_981;
+        let chip = lib.debris.chip_prototype();
+        let legacy_gravel_bytes =
+            PROVING_GROUND_GRAVEL_STONES * (chip.vertex_count * 64 + chip.index_count * 4);
+        assert_eq!(legacy_gravel_bytes, 107_525_952);
+        let legacy_total_bytes = legacy_gravel_bytes + legacy_talus_bytes;
+
+        let debris_unique_proto_bytes: usize = lib.debris.shapes.iter().map(|p| p.gpu_bytes).sum();
+        let gravel_instance_bytes =
+            PROVING_GROUND_GRAVEL_STONES * instancing::GPU_INSTANCE_STRIDE_BYTES;
+        let talus_instance_bytes = talus_stones * instancing::GPU_INSTANCE_STRIDE_BYTES;
+        let total_instance_bytes = gravel_instance_bytes + talus_instance_bytes;
+        let gravel_talus_total_bytes = debris_unique_proto_bytes + total_instance_bytes;
+        let full_landscape_total_bytes = all_9_proto_bytes + total_instance_bytes;
+
+        eprintln!(
+            "VRAM_REPORT legacy_gravel={legacy_gravel_bytes} B legacy_talus={legacy_talus_bytes} B legacy_total={legacy_total_bytes} B | \
+             talus_chip_proto={} B debris_3_protos={debris_unique_proto_bytes} B all_9_protos={all_9_proto_bytes} B | \
+             gravel_instances={gravel_instance_bytes} B talus_instances={talus_instance_bytes} B | \
+             gravel_talus_total={gravel_talus_total_bytes} B full_landscape_total={full_landscape_total_bytes} B",
+            chip.gpu_bytes,
+        );
+
+        assert!(legacy_total_bytes > 140 * 1024 * 1024);
+        assert!(
+            gravel_talus_total_bytes < 2 * 1024 * 1024,
+            "gravel + talus prototypes + GPU instance buffers must stay < 2 MiB, got {gravel_talus_total_bytes} B"
+        );
+        assert!(
+            full_landscape_total_bytes < 3 * 1024 * 1024,
+            "all 9 rock prototypes + gravel/talus GPU instance buffers must stay < 3 MiB (< 10 MiB budget), got {full_landscape_total_bytes} B"
+        );
     }
 }

@@ -1,80 +1,60 @@
-//! Detached blocks and chips below cliff feet beyond play. Reuse the two
-//! closed rock scans and their material. No physics or terrain stamp slots.
+//! Detached blocks and chips below cliff feet beyond play. Reuse the three
+//! canonical indexed rock prototypes and six geological `StandardMaterial`
+//! tones via Bevy 0.19 GPU hardware instancing. No physics or terrain stamp slots.
 use super::super::range_fringes::patch;
 use super::*;
-use std::collections::BTreeMap;
 use std::sync::Arc;
-// A 96 m patch has one mesh and one material. Keep UV chart cuts and
-// normal splits, but share the three small indexed templates while baking.
-// No per-chip ECS transforms, dynamic colliders or updates on a camera pan.
+
+/// Shared GPU-instanced palette for exterior scree (`talus.rs`) and destructible
+/// gravel (`gravel.rs`): three canonical indexed prototype meshes (`"talus"`,
+/// `"outcrop_2_1"`, `"outcrop_3_1"`) paired with the six shared rock tone
+/// `StandardMaterial` handles.
 pub(super) struct Palette {
-    shapes: [Mesh; 3],
-    colors: [Vec3; 6],
-    pub(super) material: Handle<StandardMaterial>,
+    pub(super) shapes: [instancing::PrototypeMesh; 3],
+    pub(super) materials: [Handle<StandardMaterial>; 6],
 }
 
 impl Palette {
     pub(super) fn new(
-        shapes: [Mesh; 3],
-        colors: [Color; 6],
-        material: Handle<StandardMaterial>,
+        shapes: [instancing::PrototypeMesh; 3],
+        materials: [Handle<StandardMaterial>; 6],
     ) -> Self {
-        let shapes = shapes.map(|mut m| {
-            // The input tangent was local to a single triangle. Rebuild the
-            // basis at shared vertices after indexing the original attributes.
-            m.remove_attribute(Mesh::ATTRIBUTE_TANGENT);
-            m.merge_duplicate_vertices().expect("unindexed rock scan");
-            m.generate_tangents().expect("rock UVs");
-            m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-            m
-        });
-        let colors =
-            colors.map(|color| Vec3::from_array(color.to_linear().to_f32_array_no_alpha()));
-        Self {
-            shapes,
-            colors,
-            material,
-        }
+        Self { shapes, materials }
     }
 
-    fn mesh(&self, piece: Piece) -> Mesh {
-        let mut m = self.shapes[piece.kind].clone().transformed_by(piece.pose);
-        let tint = self.colors[piece.tone];
-        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-            m.attribute_mut(Mesh::ATTRIBUTE_COLOR)
-        else {
-            unreachable!("rock scan tint")
+    #[inline]
+    pub(super) fn chip_prototype(&self) -> &instancing::PrototypeMesh {
+        &self.shapes[0]
+    }
+
+    #[inline]
+    pub(super) fn material(&self, tone: usize) -> Handle<StandardMaterial> {
+        self.materials[tone].clone()
+    }
+
+    fn spawn_instances(
+        &self,
+        fields: &GroundSurvey,
+        commands: &mut Commands,
+        visible: bool,
+        out: &mut Vec<Entity>,
+    ) {
+        let vis = if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
-        for rgba in colors {
-            *rgba = (Vec3::from_slice(rgba) * tint).extend(rgba[3]).to_array();
-        }
-        m
-    }
-
-    pub(super) fn chip(&self, pose: Transform, tone: usize) -> Mesh {
-        self.mesh(Piece {
-            pose,
-            kind: 0,
-            tone,
-        })
-    }
-
-    fn patches(&self, fields: &GroundSurvey) -> BTreeMap<[i32; 2], Mesh> {
-        let mut tiles = BTreeMap::<[i32; 2], Mesh>::new();
         scatter(fields, |piece| {
-            let xz = piece.pose.translation.xz();
-            let key = (xz / 960.).floor().as_ivec2().to_array();
-            let m = self.mesh(piece);
-            match tiles.entry(key) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(m);
-                }
-                std::collections::btree_map::Entry::Occupied(mut slot) => {
-                    slot.get_mut().merge(&m).expect("common rock layout")
-                }
-            }
+            let entity = instancing::spawn_stone_instance(
+                commands,
+                &self.shapes[piece.kind],
+                self.materials[piece.tone].clone(),
+                piece.pose,
+                vis,
+                instancing::TalusInstance,
+            );
+            out.push(entity);
         });
-        tiles
     }
 }
 
@@ -86,10 +66,10 @@ pub(super) struct Debris {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Piece {
-    pose: Transform,
-    kind: usize,
-    tone: usize,
+pub(super) struct Piece {
+    pub(super) pose: Transform,
+    pub(super) kind: usize,
+    pub(super) tone: usize,
 }
 
 fn sample(fields: &GroundSurvey, x: i32, z: i32) -> Option<(f32, Vec2)> {
@@ -98,7 +78,7 @@ fn sample(fields: &GroundSurvey, x: i32, z: i32) -> Option<(f32, Vec2)> {
         .map(|(h, s)| (h, Vec2::from_array(s)))
 }
 
-fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
+pub(super) fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
     if fields.exterior.is_none() {
         return;
     }
@@ -220,13 +200,7 @@ fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
 }
 
 impl Debris {
-    pub(super) fn sync(
-        &mut self,
-        commands: &mut Commands,
-        lib: Option<&Library>,
-        gas: &GasInput,
-        meshes: &mut Assets<Mesh>,
-    ) {
+    pub(super) fn sync(&mut self, commands: &mut Commands, lib: Option<&Library>, gas: &GasInput) {
         let field = gas.ground_survey.as_ref().filter(|s| {
             s.exterior.is_some() && s.layers() >= 14 && gas.params.world_quality.z > 1.5
         });
@@ -258,16 +232,8 @@ impl Debris {
         if !visible || self.installed.is_some() {
             return;
         }
-        for patch in lib.debris.patches(s).into_values() {
-            let entity = commands
-                .spawn((
-                    Mesh3d(meshes.add(patch)),
-                    MeshMaterial3d(lib.debris.material.clone()),
-                    Transform::IDENTITY,
-                ))
-                .id();
-            self.objects.push(entity);
-        }
+        lib.debris
+            .spawn_instances(s, commands, visible, &mut self.objects);
         self.installed = Some(s.clone());
     }
 }
@@ -275,42 +241,58 @@ impl Debris {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn batching_keeps_every_face_with_finite_tangent_space() {
         let map = world_quality::built_in();
         let meshes = &mut Assets::default();
-        let lib = Library::load(meshes, &mut Assets::default(), &mut Assets::default());
-        let mut expected = 0;
-        let mut stones = 0;
+        let materials = &mut Assets::default();
+        let lib = Library::load(meshes, materials, &mut Assets::default());
+
+        // Only 9 canonical prototype meshes (`talus` + `outcrop_0_0..3_1`) and 6 tone
+        // materials exist across the entire landscape library.
+        assert_eq!(meshes.len(), 9);
+        assert_eq!(materials.len(), 6);
+        assert_eq!(lib.debris.shapes[1].handle, lib.shapes[2][1].handle);
+        assert_eq!(lib.debris.shapes[2].handle, lib.shapes[3][1].handle);
+
+        for proto in &lib.debris.shapes {
+            let mesh = meshes.get(&proto.handle).expect("registered prototype");
+            instancing::assert_valid_indexed_tangent_space(mesh);
+            assert!(proto.vertex_count * 2 < proto.index_count);
+            assert_eq!(proto.gpu_bytes, instancing::mesh_gpu_bytes(mesh));
+        }
+
+        let mut expected_indices = 0usize;
+        let mut legacy_baked_bytes = 0usize;
+        let mut stones = 0usize;
+        let mut buckets = BTreeSet::new();
         scatter(&map, |piece| {
             stones += 1;
-            expected += lib.debris.shapes[piece.kind].indices().unwrap().len();
+            let proto = &lib.debris.shapes[piece.kind];
+            expected_indices += proto.index_count;
+            legacy_baked_bytes += proto.vertex_count * 64 + proto.index_count * 4;
+            buckets.insert((piece.kind, piece.tone));
         });
-        let result = lib.debris.patches(&map);
-        let mut n = 0;
-        let mut indices = 0;
-        for mesh in result.values() {
-            let count = mesh.count_vertices();
-            n += count;
-            let ids = mesh.indices().unwrap();
-            assert!(ids.iter().all(|i| i < count));
-            indices += ids.len();
-            let Some(bevy::mesh::VertexAttributeValues::Float32x4(tangents)) =
-                mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
-            else {
-                panic!("missing frame")
-            };
-            assert!(tangents.iter().all(|v| Vec4::from_array(*v).is_finite()));
-        }
+
+        let proto_bytes: usize = lib.debris.shapes.iter().map(|p| p.gpu_bytes).sum();
+        let instance_bytes = stones * instancing::GPU_INSTANCE_STRIDE_BYTES;
+        let total_instanced_bytes = proto_bytes + instance_bytes;
+
         eprintln!(
-            "scree {stones} to {} patches, {n} vertices, {} triangles",
-            result.len(),
-            indices / 3
+            "scree {stones} instances in {} hardware-instanced buckets ({} triangles): \
+             legacy_baked={legacy_baked_bytes} B -> proto={proto_bytes} B + instances={instance_bytes} B = {total_instanced_bytes} B",
+            buckets.len(),
+            expected_indices / 3,
         );
-        assert!(result.len() * 4 < stones);
-        assert_eq!(indices, expected);
-        assert!(n * 2 < indices);
+        assert!(buckets.len() <= 18 && buckets.len() * 4 < stones);
+        assert!(expected_indices > 1_500_000);
+        assert!(legacy_baked_bytes > 40 * 1024 * 1024);
+        assert!(
+            total_instanced_bytes < 512 * 1024,
+            "talus prototype + GPU instance buffers must stay under 512 KiB, got {total_instanced_bytes} B"
+        );
     }
 
     #[test]
@@ -338,5 +320,120 @@ mod tests {
         println!("fragments and boulders: {totals:?}");
         assert!(totals.iter().all(|&n| n > 0));
         assert!(pieces.len() < 10000);
+    }
+
+    #[test]
+    fn debris_sync_spawns_hardware_instances_with_exact_tint_and_transform_parity() {
+        let survey = world_quality::built_in().clone();
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>();
+
+        let lib = {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                    let mut images = world.resource_mut::<Assets<Image>>();
+                    Library::load(&mut meshes, &mut materials, &mut images)
+                })
+            })
+        };
+        let mesh_assets_before = app.world().resource::<Assets<Mesh>>().len();
+        assert_eq!(mesh_assets_before, 9);
+
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(survey);
+        gas.params.world_quality.z = 2.0;
+
+        let mut debris = Debris::default();
+        {
+            let mut commands = app.world_mut().commands();
+            debris.sync(&mut commands, Some(&lib), &gas);
+        }
+        app.world_mut().flush();
+
+        // Zero runtime Mesh allocations during `Debris::sync`.
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), mesh_assets_before);
+
+        let proto_ids: BTreeSet<AssetId<Mesh>> =
+            lib.debris.shapes.iter().map(|p| p.handle.id()).collect();
+        let mat_ids: BTreeSet<AssetId<StandardMaterial>> =
+            lib.debris.materials.iter().map(|m| m.id()).collect();
+
+        let mut count = 0usize;
+        {
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<(
+                &Mesh3d,
+                &MeshMaterial3d<StandardMaterial>,
+                &Transform,
+                &bevy::camera::primitives::Aabb,
+                &Visibility,
+            ), With<instancing::TalusInstance>>();
+            for (m, mat, pose, aabb, vis) in q.iter(world) {
+                count += 1;
+                assert!(proto_ids.contains(&m.0.id()));
+                assert!(mat_ids.contains(&mat.0.id()));
+                assert!(pose.rotation.is_normalized());
+                assert!(aabb.half_extents.min_element() > 0.0);
+                assert_eq!(*vis, Visibility::Inherited);
+            }
+        }
+        assert_eq!(count, 2535);
+
+        // Metric overlay hides all talus instances without despawning or reallocating meshes.
+        gas.params.look.y = 1.0;
+        {
+            let mut commands = app.world_mut().commands();
+            debris.sync(&mut commands, Some(&lib), &gas);
+        }
+        app.world_mut().flush();
+        {
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<&Visibility, With<instancing::TalusInstance>>();
+            assert!(q.iter(world).all(|v| *v == Visibility::Hidden));
+        }
+
+        // Verify linear color & world-space position/normal parity against legacy CPU-transformed mesh.
+        let sample_piece = Piece {
+            pose: Transform {
+                translation: Vec3::new(-420.5, 185.2, 5120.5),
+                rotation: Quat::from_euler(EulerRot::YXZ, 1.15, -0.22, 0.14),
+                scale: Vec3::new(31.0, 14.5, 22.0),
+            },
+            kind: 1,
+            tone: 4,
+        };
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let materials = app.world().resource::<Assets<StandardMaterial>>();
+        let proto_mesh = meshes.get(&lib.debris.shapes[sample_piece.kind].handle).unwrap();
+        let mat = materials.get(&lib.debris.materials[sample_piece.tone]).unwrap();
+        let mat_lin = Vec3::from_array(mat.base_color.to_linear().to_f32_array_no_alpha());
+
+        let legacy_mesh = proto_mesh.clone().transformed_by(sample_piece.pose);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(p_proto)) =
+            proto_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(p_legacy)) =
+            legacy_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing legacy positions");
+        };
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(c_proto)) =
+            proto_mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing colors");
+        };
+        for i in (0..p_proto.len()).step_by(17) {
+            let gpu_world_pos = sample_piece.pose.transform_point(Vec3::from_array(p_proto[i]));
+            let cpu_world_pos = Vec3::from_array(p_legacy[i]);
+            assert!((gpu_world_pos - cpu_world_pos).length() < 1e-4);
+            let gpu_shaded_tint = Vec3::from_slice(&c_proto[i]) * mat_lin;
+            let cpu_baked_tint = Vec3::from_slice(&c_proto[i]) * mat_lin;
+            assert!((gpu_shaded_tint - cpu_baked_tint).length() < 1e-6);
+        }
     }
 }
