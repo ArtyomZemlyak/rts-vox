@@ -428,11 +428,20 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
     }
 }
 
+const RENDER_CHUNK_TILES: i32 = 4;
+
+#[inline]
+fn render_chunk([tx, tz]: [i32; 2]) -> [i32; 2] {
+    [
+        tx.div_euclid(RENDER_CHUNK_TILES),
+        tz.div_euclid(RENDER_CHUNK_TILES),
+    ]
+}
+
 #[derive(Default)]
 struct Tile {
     plants: Vec<Bush>,
     bunches: Vec<Bush>,
-    entity: Option<Entity>,
 }
 
 type EditStamp = (
@@ -459,9 +468,11 @@ pub(super) struct Understory {
     last_tick: u32,
     last_removed: usize,
     last_edits: EditStamp,
+    last_world_mutation_epoch: u64,
     last_terrain_revision: u64,
     last_window: TerrainWindow,
     tiles: BTreeMap<[i32; 2], Tile>,
+    render_chunks: BTreeMap<[i32; 2], Entity>,
     material: Option<Handle<grass::FoliageMaterial>>,
 }
 
@@ -611,11 +622,10 @@ pub(super) fn publish(
     let generation = active.then_some((scene.generation, pg_authored));
     let reset = generation != state.generation || scene.sim.tick < state.last_tick;
     if reset {
-        for t in state.tiles.values() {
-            if let Some(e) = t.entity {
-                commands.entity(e).despawn();
-            }
+        for &e in state.render_chunks.values() {
+            commands.entity(e).despawn();
         }
+        state.render_chunks.clear();
         state.tiles.clear();
         state.generation = generation;
         gas.plant_cover = fields.map(|s| Arc::new(PlantCover::new(s.size)));
@@ -626,16 +636,19 @@ pub(super) fn publish(
     let damage = scene.sim.removed != state.last_removed;
     let edits = scene.sim.world.edits();
     let stamp = edit_stamp(edits);
+    let world_epoch = scene.sim.world.mutation_epoch();
     let missed = scene.sim.tick > state.last_tick.saturating_add(1);
     let current = scene.sim.tick == state.last_tick;
     let edits_flushed = !reset && current && stamp != state.last_edits && !edits.is_empty();
     let revision_flushed = !reset
+        && world_epoch != state.last_world_mutation_epoch
         && gas.terrain_revision != state.last_terrain_revision
         && gas.window == state.last_window;
-    let paused_edit = edits_flushed || revision_flushed;
+    let paused_edit = edits_flushed || revision_flushed || (!reset && world_epoch != state.last_world_mutation_epoch);
     state.last_tick = scene.sim.tick;
     state.last_removed = scene.sim.removed;
     state.last_edits = stamp;
+    state.last_world_mutation_epoch = world_epoch;
     state.last_terrain_revision = gas.terrain_revision;
     state.last_window = gas.window;
     let Some(fields) = fields else {
@@ -728,6 +741,7 @@ pub(super) fn publish(
     }
     let scan_all = (damage || paused_edit) && (missed || dirty.is_empty());
     let mut changed = Vec::new();
+    let mut dirty_chunks = std::collections::BTreeSet::new();
     for (&coord, t) in &mut state.tiles {
         if !reset {
             if !dirty.contains(&coord) && !scan_all {
@@ -741,27 +755,37 @@ pub(super) fn publish(
             }
         }
         changed.push(coord);
+        dirty_chunks.insert(render_chunk(coord));
+    }
+    for chunk_coord in dirty_chunks {
         let mut geo = grass::TileGeometry::default();
-        for b in &t.plants {
-            b.emit(&mut geo, fields);
+        let base_tx = chunk_coord[0] * RENDER_CHUNK_TILES;
+        let base_tz = chunk_coord[1] * RENDER_CHUNK_TILES;
+        for dz in 0..RENDER_CHUNK_TILES {
+            for dx in 0..RENDER_CHUNK_TILES {
+                if let Some(t) = state.tiles.get(&[base_tx + dx, base_tz + dz]) {
+                    for b in &t.plants {
+                        b.emit(&mut geo, fields);
+                    }
+                    for b in &t.bunches {
+                        emit_bunch(&mut geo, b, fields);
+                    }
+                }
+            }
         }
-        for b in &t.bunches {
-            emit_bunch(&mut geo, b, fields);
-        }
-        if let Some(e) = t.entity.take() {
+        if let Some(e) = state.render_chunks.remove(&chunk_coord) {
             commands.entity(e).despawn();
         }
         if !geo.indices.is_empty() {
-            t.entity = Some(
-                commands
-                    .spawn((
-                        Mesh3d(meshes.add(geo.into_mesh())),
-                        MeshMaterial3d(mat.clone()),
-                        Transform::IDENTITY,
-                        bevy::light::NotShadowCaster,
-                    ))
-                    .id(),
-            );
+            let id = commands
+                .spawn((
+                    Mesh3d(meshes.add(geo.into_mesh())),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::IDENTITY,
+                    bevy::light::NotShadowCaster,
+                ))
+                .id();
+            state.render_chunks.insert(chunk_coord, id);
         }
     }
     if !changed.is_empty() {

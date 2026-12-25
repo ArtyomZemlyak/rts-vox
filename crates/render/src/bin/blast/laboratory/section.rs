@@ -324,6 +324,7 @@ pub fn clip_units(
     art: Option<Res<WitnessArt>>,
     atlas: Option<Res<model_atlas::Atlas>>,
     pbr: Option<Res<model_atlas::PbrMaterialBank>>,
+    mut had_clipped: Local<bool>,
     mut query: Query<
         (
             Entity,
@@ -341,6 +342,14 @@ pub fn clip_units(
 ) {
     let plane = (lab.active() && lab.tools.section.enabled).then(|| lab.tools.section.plane());
     let mode = if lab.active() { lab.tools.metric } else { 0 };
+    if plane.is_none() && mode == 0 {
+        if !*had_clipped {
+            return;
+        }
+        *had_clipped = false;
+    } else {
+        *had_clipped = true;
+    }
     let diagnostic = (mode > 0).then(|| {
         metric_material
             .get_or_insert_with(|| {

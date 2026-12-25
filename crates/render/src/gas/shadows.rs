@@ -459,6 +459,14 @@ pub(super) fn fit(
     }
 }
 
+#[inline]
+fn cascade_matches(a: &Cascade, b: &Cascade) -> bool {
+    a.world_from_cascade == b.world_from_cascade
+        && a.clip_from_cascade == b.clip_from_cascade
+        && a.clip_from_world == b.clip_from_world
+        && a.texel_size == b.texel_size
+}
+
 /// Runs right after Bevy's `UpdateDirectionalLightCascades` and before
 /// `UpdateLightFrusta` so Cascade 0 gets tight viewport-fitted texel density
 /// while Bevy's own frustum culler picks up the updated Cascade 0 bounds.
@@ -487,40 +495,52 @@ pub(super) fn tighten_ortho_cascade0(
             let Projection::Orthographic(ortho) = projection else {
                 continue;
             };
-            let Some(view_cascades) = cascades.cascades.get_mut(&view_entity) else {
+            let Some((cur_c0, cur_c1)) = cascades
+                .cascades
+                .get(&view_entity)
+                .filter(|v| v.len() >= 2)
+                .map(|v| (v[0].clone(), v[1].clone()))
+            else {
                 continue;
             };
-            if view_cascades.len() < 2 {
-                continue;
-            }
             let near0 = config.minimum_distance;
             let far0 = config.bounds[0];
             let corners = projection.get_frustum_corners(-near0, -far0);
             let light_from_camera = light_from_world * cam_pose.to_matrix();
-            if let Some(tight) = tighten_cascade0_box(
+            let next_c0 = tighten_cascade0_box(
                 corners,
                 map_size,
                 world_from_light,
                 light_from_camera,
-                view_cascades[0].texel_size,
-            ) {
-                view_cascades[0] = tight;
-            }
+                cur_c0.texel_size,
+            )
+            .filter(|tight| !cascade_matches(&cur_c0, tight));
             let slab_near = gas
                 .as_deref()
                 .and_then(|g| slab(ortho, cam_pose, &g.params).map(|(s, _)| s))
                 .unwrap_or_else(|| ortho.near.max(1.0))
                 .min(near0);
             let far1 = config.bounds[1];
-            if far1 > slab_near {
-                let c1_corners = projection.get_frustum_corners(-slab_near, -far1);
-                if let Some(expanded) = expand_cascade1_near_gap(
-                    c1_corners,
-                    map_size,
-                    world_from_light,
-                    light_from_camera,
-                ) {
-                    view_cascades[1] = expanded;
+            let next_c1 = (far1 > slab_near)
+                .then(|| {
+                    let c1_corners = projection.get_frustum_corners(-slab_near, -far1);
+                    expand_cascade1_near_gap(
+                        c1_corners,
+                        map_size,
+                        world_from_light,
+                        light_from_camera,
+                    )
+                })
+                .flatten()
+                .filter(|expanded| !cascade_matches(&cur_c1, expanded));
+            if next_c0.is_some() || next_c1.is_some() {
+                if let Some(view_cascades) = cascades.cascades.get_mut(&view_entity) {
+                    if let Some(c0) = next_c0 {
+                        view_cascades[0] = c0;
+                    }
+                    if let Some(c1) = next_c1 {
+                        view_cascades[1] = c1;
+                    }
                 }
             }
         }
@@ -905,5 +925,85 @@ mod tests {
         let focus_clean = viewport_focus_slab(&o, &gpose, &clean_small, slab_clean.0, slab_clean.1).unwrap();
         let focus_stale = viewport_focus_slab(&o, &gpose, &stale_switch, slab_stale.0, slab_stale.1).unwrap();
         assert_eq!((focus_clean.near, focus_clean.local_near, focus_clean.far), (focus_stale.near, focus_stale.local_near, focus_stale.far));
+    }
+
+    #[test]
+    fn tighten_ortho_cascade0_does_not_dirty_cascades_on_stationary_frames() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let changed_frames = Arc::new(AtomicUsize::new(0));
+        let counter = changed_frames.clone();
+
+        let mut app = App::new();
+        app.add_systems(
+            Update,
+            (
+                tighten_ortho_cascade0,
+                move |q: Query<(), Changed<Cascades>>| {
+                    if !q.is_empty() {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
+            )
+                .chain(),
+        );
+        let cam_pose =
+            Transform::from_xyz(350.0, 260.0, 520.0).looking_at(Vec3::new(350.0, 40.0, 350.0), Vec3::Y);
+        let view = app
+            .world_mut()
+            .spawn((
+                GasCamera,
+                GlobalTransform::from(cam_pose),
+                Projection::Orthographic(OrthographicProjection {
+                    near: 1.0,
+                    far: 2400.0,
+                    area: Rect::new(-64.0, -36.0, 64.0, 36.0),
+                    ..OrthographicProjection::default_3d()
+                }),
+                Camera::default(),
+            ))
+            .id();
+        let mut cascades = Cascades::default();
+        let initial_cascade = Cascade {
+            world_from_cascade: Mat4::IDENTITY,
+            clip_from_cascade: Mat4::IDENTITY,
+            clip_from_world: Mat4::IDENTITY,
+            texel_size: 2.0,
+        };
+        cascades
+            .cascades
+            .insert(view, vec![initial_cascade.clone(), initial_cascade]);
+        app.world_mut().spawn((
+            GlobalTransform::IDENTITY,
+            DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            CascadeShadowConfigBuilder {
+                num_cascades: 4,
+                minimum_distance: 1.0,
+                first_cascade_far_bound: 300.0,
+                maximum_distance: 2400.0,
+                overlap_proportion: 0.2,
+            }
+            .build(),
+            cascades,
+        ));
+
+        app.update();
+        assert_eq!(
+            changed_frames.load(Ordering::Relaxed),
+            1,
+            "first frame must tighten Cascade 0/1 once"
+        );
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(
+            changed_frames.load(Ordering::Relaxed),
+            1,
+            "stationary subsequent frames must not mark Cascades as Changed"
+        );
     }
 }

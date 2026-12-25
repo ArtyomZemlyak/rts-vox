@@ -620,6 +620,33 @@ pub fn select_active_l0_bricks(
     brick_needs_reset: &mut [bool; L0_TOTAL_BRICKS],
     out_bricks: &mut Vec<u32>,
 ) {
+    select_active_l0_bricks_budgeted(
+        origin_cell,
+        prev_origin_cell,
+        full_reset,
+        focus,
+        combat_lights,
+        dirty_world_aabbs,
+        L0_MAX_ACTIVE_BRICKS as usize,
+        brick_ages,
+        brick_needs_reset,
+        out_bricks,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_active_l0_bricks_budgeted(
+    origin_cell: IVec3,
+    prev_origin_cell: IVec3,
+    full_reset: bool,
+    focus: Vec3,
+    combat_lights: &GpuCombatLightBuffer,
+    dirty_world_aabbs: &[(Vec3, Vec3)],
+    max_clean_bricks: usize,
+    brick_ages: &mut [u16; L0_TOTAL_BRICKS],
+    brick_needs_reset: &mut [bool; L0_TOTAL_BRICKS],
+    out_bricks: &mut Vec<u32>,
+) {
     out_bricks.clear();
     let brick_world = L0_SPACING * L0_BRICK_SIZE as f32;
     let light_count = (combat_lights.meta.x as usize).min(MAX_COMBAT_LIGHTS);
@@ -710,8 +737,19 @@ pub fn select_active_l0_bricks(
     }
 
     scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
-    let take_n = scored.len().min(L0_MAX_ACTIVE_BRICKS as usize);
-    for &(_, slot, packed) in &scored[..take_n] {
+    let max_total = L0_MAX_ACTIVE_BRICKS as usize;
+    let mut clean_taken = 0usize;
+    for &(_, slot, packed) in &scored {
+        if out_bricks.len() >= max_total {
+            break;
+        }
+        let flags = (packed >> 24) & 0xff;
+        if flags == 0 {
+            if clean_taken >= max_clean_bricks {
+                continue;
+            }
+            clean_taken += 1;
+        }
         brick_ages[slot] = 0;
         brick_needs_reset[slot] = false;
         out_bricks.push(packed);
@@ -865,6 +903,7 @@ pub(crate) struct RadianceCache {
     last_scene_key: Option<SceneResetKey>,
     last_spike_counter: u32,
     frame_index: u32,
+    warmup_frames: u32,
     pub active_combat_lights: u32,
     was_enabled: bool,
     pub enabled: bool,
@@ -976,6 +1015,7 @@ pub(crate) fn init(
         last_scene_key: None,
         last_spike_counter: 0,
         frame_index: 0,
+        warmup_frames: 0,
         active_combat_lights: 0,
         was_enabled: false,
         enabled: false,
@@ -1138,6 +1178,7 @@ pub(crate) fn prepare(
         rc.l0_needs_invalidate = true;
         rc.l1_needs_invalidate = true;
         rc.ready = false;
+        rc.warmup_frames = 0;
         rc.brick_ages.fill(u16::MAX);
         rc.brick_needs_reset.fill(true);
     }
@@ -1210,16 +1251,25 @@ pub(crate) fn prepare(
     rc.l1_needs_invalidate = l1_reset || l1_prev != next_l1;
 
     let dirty_aabbs = terrain_patches_world_aabbs(input.window, &input.patches);
+    if l0_reset {
+        rc.warmup_frames = 0;
+    }
+    let clean_budget = if rc.warmup_frames < 16 || l0_reset {
+        L0_MAX_ACTIVE_BRICKS as usize
+    } else {
+        64
+    };
     let mut next_brick_ages = rc.brick_ages;
     let mut next_brick_resets = rc.brick_needs_reset;
     let mut scratch = std::mem::take(&mut rc.scratch_bricks);
-    select_active_l0_bricks(
+    select_active_l0_bricks_budgeted(
         next_l0,
         l0_prev,
         l0_reset,
         focus,
         &combat_buf,
         &dirty_aabbs,
+        clean_budget,
         &mut next_brick_ages,
         &mut next_brick_resets,
         &mut scratch,
@@ -1514,6 +1564,7 @@ pub(super) fn encode_update(
     rc.l0_needs_invalidate = false;
     rc.l1_needs_invalidate = false;
     rc.ready = true;
+    rc.warmup_frames = rc.warmup_frames.saturating_add(1);
     rc.updated_this_frame = true;
 }
 
@@ -2198,5 +2249,60 @@ fn fs_main(@location(0) wp: vec3<f32>, @location(1) n: vec3<f32>) -> @location(0
                 .get(100 + perm, caller_id, &defs)
                 .unwrap_or_else(|e| panic!("irradiance_volume.wgsl perm {perm} failed Naga: {e:?}"));
         }
+    }
+
+    #[test]
+    fn budgeted_l0_caps_clean_maintenance_while_preserving_full_256_dynamic_burst() {
+        let origin = IVec3::new(40, 0, 40);
+        let focus = origin.as_vec3() * L0_SPACING + Vec3::splat(512.0);
+        let mut ages = [0u16; L0_TOTAL_BRICKS];
+        let mut resets = [false; L0_TOTAL_BRICKS];
+        let mut selected = Vec::new();
+
+        // Steady-state clean frame: capped cleanly at 64 bricks/frame, rotating across all 1024 bricks in 16 frames.
+        let mut visited = [false; L0_TOTAL_BRICKS];
+        for _ in 0..16 {
+            select_active_l0_bricks_budgeted(
+                origin,
+                origin,
+                false,
+                focus,
+                &GpuCombatLightBuffer::default(),
+                &[],
+                64,
+                &mut ages,
+                &mut resets,
+                &mut selected,
+            );
+            assert_eq!(selected.len(), 64);
+            for &p in &selected {
+                let bx = (p & 0xff) as usize;
+                let by = ((p >> 8) & 0xff) as usize;
+                let bz = ((p >> 16) & 0xff) as usize;
+                visited[bx + L0_BRICKS[0] as usize * (by + L0_BRICKS[1] as usize * bz)] = true;
+            }
+        }
+        assert!(visited.iter().all(|&v| v), "all 1024 L0 bricks must refresh across 16 steady-state frames");
+
+        // Dynamic reset / combat burst still claims the full 256-brick ceiling immediately.
+        resets[..220].fill(true);
+        select_active_l0_bricks_budgeted(
+            origin,
+            origin,
+            false,
+            focus,
+            &GpuCombatLightBuffer::default(),
+            &[],
+            64,
+            &mut ages,
+            &mut resets,
+            &mut selected,
+        );
+        assert_eq!(selected.len(), L0_MAX_ACTIVE_BRICKS as usize);
+        let reset_count = selected
+            .iter()
+            .filter(|&&p| ((p >> 24) & BRICK_FLAG_FORCE_RESET) != 0)
+            .count();
+        assert_eq!(reset_count, 220);
     }
 }

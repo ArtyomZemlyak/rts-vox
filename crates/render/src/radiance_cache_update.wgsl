@@ -542,6 +542,45 @@ fn rc_load_prev_face(is_l1: bool, tx: i32, ty: i32, tz: i32, ny: i32, f: i32) ->
     return textureLoad(radiance_l0_prev, coord, 0);
 }
 
+fn rc_probe_ceiling_y(ro: vec3<f32>, max_dist: f32) -> f32 {
+    var ceil_y = -1e30;
+    let box_lo = ro.xz - vec2(max_dist);
+    let box_hi = ro.xz + vec2(max_dist);
+    let loc_lo = p.terrain_origin.xz;
+    let loc_hi = loc_lo + p.terrain.xz;
+    if p.terrain.x > 0.0 && all(box_hi >= loc_lo) && all(box_lo <= loc_hi) {
+        ceil_y = max(ceil_y, min(p.terrain_origin.w, p.terrain_origin.y + p.terrain.y));
+    }
+    if p.distant.w >= 0.5 && all(box_hi >= vec2(0.0)) && all(box_lo <= p.distant_bounds.xz) {
+        let cols = vec2<u32>(max(p.distant.xy, vec2(0.0)));
+        let mip6 = rc_distant_mip6_layout(cols);
+        if mip6.valid {
+            let edge = max(p.distant.z, 1.0);
+            let max_col = vec2<i32>(cols) - vec2(1);
+            let q_lo = clamp(vec2<i32>(floor(box_lo / edge)), vec2(0), max_col);
+            let q_hi = clamp(vec2<i32>(floor(box_hi / edge)), vec2(0), max_col);
+            let qt_lo = vec2<u32>(q_lo) >> vec2(6u);
+            let qt_hi = vec2<u32>(q_hi) >> vec2(6u);
+            let span = (qt_hi - qt_lo) + vec2(1u);
+            if span.x * span.y <= 16u {
+                var max_mip_y = 0u;
+                for (var tz = qt_lo.y; tz <= qt_hi.y; tz++) {
+                    for (var tx = qt_lo.x; tx <= qt_hi.x; tx++) {
+                        let w = distant_mip[mip6.o5 + tx + mip6.d5.x * tz];
+                        max_mip_y = max(max_mip_y, w >> 16u);
+                    }
+                }
+                ceil_y = max(ceil_y, f32(max_mip_y));
+            } else {
+                ceil_y = max(ceil_y, p.distant_bounds.y);
+            }
+        } else {
+            ceil_y = max(ceil_y, p.distant_bounds.y);
+        }
+    }
+    return ceil_y + 0.25;
+}
+
 fn rc_update_probe(
     is_l1: bool,
     local_cell: vec3<i32>,
@@ -589,10 +628,15 @@ fn rc_update_probe(
         acc_w[f] = 0.0;
     }
 
+    let probe_ceil_y = rc_probe_ceiling_y(ro, max_dist);
+
     // 8 stratified Fibonacci rays covering the full 4*pi sphere.
     for (var r = 0u; r < 8u; r++) {
         let rd = rc_fibonacci_dir(r, jitter);
-        let hit = rc_trace_world(ro, rd, max_dist, local_steps, dist_steps);
+        var hit = RcRayHit(max_dist, vec3(0.0, 1.0, 0.0), 0u, 1.0, 0u);
+        if min(ro.y, ro.y + rd.y * max_dist) <= probe_ceil_y {
+            hit = rc_trace_world(ro, rd, max_dist, local_steps, dist_steps);
+        }
         var ray_rad = vec3(0.0);
         var ray_sky = 0.0;
 

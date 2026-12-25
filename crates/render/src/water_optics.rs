@@ -14,6 +14,8 @@ pub type Regions = BTreeMap<[u32; 3], Arc<Vec<[f32; 4]>>>;
 struct Batch {
     source: Arc<Vec<[f32; 4]>>,
     vertices: Buffer,
+    capacity: u64,
+    quads: u32,
     cached_group: Option<([BufferId; 2], BindGroup)>,
 }
 
@@ -106,9 +108,20 @@ impl WaterDepth {
                 self.batches.remove(&key);
                 continue;
             }
+            let needed = bytes.len() as u64;
+            let quads = (source.len() / 4) as u32;
+            if let Some(existing) = self.batches.get_mut(&key) {
+                if needed <= existing.capacity {
+                    queue.write_buffer(&existing.vertices, 0, bytes);
+                    existing.source = source.clone();
+                    existing.quads = quads;
+                    continue;
+                }
+            }
+            let capacity = needed.next_power_of_two().max(4096);
             let vertices = device.create_buffer(&BufferDescriptor {
                 label: Some("water region corners"),
-                size: bytes.len() as u64,
+                size: capacity,
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -118,6 +131,8 @@ impl WaterDepth {
                 Batch {
                     source: source.clone(),
                     vertices,
+                    capacity,
+                    quads,
                     cached_group: None,
                 },
             );
@@ -193,7 +208,7 @@ impl WaterDepth {
         for batch in self.batches.values() {
             let (_, group) = batch.cached_group.as_ref().expect("cached water bind group");
             pass.set_bind_group(0, group, &[]);
-            pass.draw(0..6, 0..(batch.source.len() as u32 / 4));
+            pass.draw(0..6, 0..batch.quads);
         }
     }
 }

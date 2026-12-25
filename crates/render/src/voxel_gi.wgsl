@@ -125,7 +125,8 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 2 strictly spatial IGN-rotated solar-disk cone rays (+-0.011 rad) give contact-hardening
     // soft penumbra with a bounded UHD sun-ray count (0.75 signals F3 exact fallback).
     var sky_w = 0.75;
-    if p.world_quality.x > 0.5 {
+    let sun_cast_base = p.world_quality.z > 0.5 && p.survey_grid.x > 0.0 && p.distant.w > 0.5 && sun.y >= 0.08;
+    if p.world_quality.x > 0.5 && (m != 0u || !sun_cast_base) {
         let geom_facing = dot(normal, sun);
         let lit_side = select(geom_facing > -0.08, geom_facing > 0.05, m == 0u);
         var soft_sun_vis = 0.0;

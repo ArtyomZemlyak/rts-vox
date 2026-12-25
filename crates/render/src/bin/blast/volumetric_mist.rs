@@ -19,16 +19,16 @@ use bevy::{
             binding_types::{
                 sampler, texture_2d, texture_depth_2d, texture_storage_2d, uniform_buffer,
             },
-            AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-            CachedComputePipelineId, CachedRenderPipelineId, Canonical, ColorTargetState,
-            ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor, DynamicUniformBuffer,
-            Extent3d, FilterMode, FragmentState, MipmapFilterMode, Operations, PipelineCache,
-            RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
-            RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-            ShaderType, Specializer, SpecializerKey, StorageTextureAccess, Texture,
-            TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat,
-            TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-            TextureViewDimension, Variants,
+            AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
+            BindGroupLayoutEntries, BufferId, CachedComputePipelineId, CachedRenderPipelineId,
+            Canonical, ColorTargetState, ColorWrites, ComputePassDescriptor,
+            ComputePipelineDescriptor, DynamicUniformBuffer, Extent3d, FilterMode, FragmentState,
+            MipmapFilterMode, Operations, PipelineCache, RenderPassColorAttachment,
+            RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
+            SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, Specializer,
+            SpecializerKey, StorageTextureAccess, Texture, TextureDataOrder, TextureDescriptor,
+            TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+            TextureViewDescriptor, TextureViewDimension, TextureViewId, Variants,
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         view::{ExtractedView, ViewDepthTexture, ViewTarget},
@@ -310,6 +310,8 @@ struct ViewVolumetricMist {
     prev_scene_sig: Option<(u64, Mood, bool)>,
     uniform_offset: u32,
     upsample_pipe: CachedRenderPipelineId,
+    cached_raymarch_bg: [Option<([TextureViewId; 6], BufferId, BindGroup)>; 2],
+    cached_upsample_bg: [Option<([TextureViewId; 4], BufferId, BindGroup)>; 2],
 }
 
 impl ViewVolumetricMist {
@@ -370,6 +372,8 @@ impl ViewVolumetricMist {
             prev_scene_sig: None,
             uniform_offset: 0,
             upsample_pipe,
+            cached_raymarch_bg: [None, None],
+            cached_upsample_bg: [None, None],
         }
     }
 
@@ -720,13 +724,15 @@ fn draw_volumetric_mist(
     {
         return;
     }
-    let (Some(raymarch_pipe), Some(upsample_pipe), Some(u_binding)) = (
+    let (Some(raymarch_pipe), Some(upsample_pipe), Some(u_binding), Some(u_buf)) = (
         cache.get_compute_pipeline(gpu.raymarch_pipe),
         cache.get_render_pipeline(vm.upsample_pipe),
         gpu.uniforms.binding(),
+        gpu.uniforms.buffer(),
     ) else {
         return;
     };
+    let u_buf_id = u_buf.id();
 
     let read_i = vm.read_idx;
     let write_i = 1 - read_i;
@@ -735,20 +741,35 @@ fn draw_volumetric_mist(
     let span = diagnostics.time_span(ctx.command_encoder(), "volumetric-mist");
 
     // 1. Half-res temporal volumetric raymarch compute pass.
-    let rm_bg = ctx.render_device().create_bind_group(
-        "volumetric_mist_raymarch_bg",
-        &cache.get_bind_group_layout(&gpu.raymarch_layout),
-        &BindGroupEntries::with_indices((
-            (0, u_binding.clone()),
-            (1, view_depth.view()),
-            (2, &vm.mist_views[read_i]),
-            (3, &vm.depth_views[read_i]),
-            (4, &gpu.cloud_view),
-            (5, &gpu.linear_clamp),
-            (6, &vm.mist_views[write_i]),
-            (7, &vm.depth_views[write_i]),
-        )),
-    );
+    let rm_tex_key = [
+        view_depth.view().id(),
+        vm.mist_views[read_i].id(),
+        vm.depth_views[read_i].id(),
+        gpu.cloud_view.id(),
+        vm.mist_views[write_i].id(),
+        vm.depth_views[write_i].id(),
+    ];
+    if vm.cached_raymarch_bg[read_i]
+        .as_ref()
+        .is_none_or(|(tk, bk, _)| *tk != rm_tex_key || *bk != u_buf_id)
+    {
+        let bg = ctx.render_device().create_bind_group(
+            "volumetric_mist_raymarch_bg",
+            &cache.get_bind_group_layout(&gpu.raymarch_layout),
+            &BindGroupEntries::with_indices((
+                (0, u_binding.clone()),
+                (1, view_depth.view()),
+                (2, &vm.mist_views[read_i]),
+                (3, &vm.depth_views[read_i]),
+                (4, &gpu.cloud_view),
+                (5, &gpu.linear_clamp),
+                (6, &vm.mist_views[write_i]),
+                (7, &vm.depth_views[write_i]),
+            )),
+        );
+        vm.cached_raymarch_bg[read_i] = Some((rm_tex_key, u_buf_id, bg));
+    }
+    let rm_bg = &vm.cached_raymarch_bg[read_i].as_ref().unwrap().2;
     {
         let mut pass = ctx
             .command_encoder()
@@ -757,7 +778,7 @@ fn draw_volumetric_mist(
                 timestamp_writes: None,
             });
         pass.set_pipeline(raymarch_pipe);
-        pass.set_bind_group(0, &rm_bg, &[vm.uniform_offset]);
+        pass.set_bind_group(0, rm_bg, &[vm.uniform_offset]);
         pass.dispatch_workgroups(
             vm.half_size.width.div_ceil(8),
             vm.half_size.height.div_ceil(8),
@@ -767,17 +788,30 @@ fn draw_volumetric_mist(
 
     // 2. Depth-aware bilateral upsample + linear HDR composite onto ViewTarget.
     let post = target.post_process_write();
-    let up_bg = ctx.render_device().create_bind_group(
-        "volumetric_mist_upsample_bg",
-        &cache.get_bind_group_layout(&gpu.upsample_layout),
-        &BindGroupEntries::with_indices((
-            (10, post.source),
-            (11, view_depth.view()),
-            (12, &vm.mist_views[write_i]),
-            (13, &vm.depth_views[write_i]),
-            (14, u_binding),
-        )),
-    );
+    let up_tex_key = [
+        post.source.id(),
+        view_depth.view().id(),
+        vm.mist_views[write_i].id(),
+        vm.depth_views[write_i].id(),
+    ];
+    if vm.cached_upsample_bg[write_i]
+        .as_ref()
+        .is_none_or(|(tk, bk, _)| *tk != up_tex_key || *bk != u_buf_id)
+    {
+        let bg = ctx.render_device().create_bind_group(
+            "volumetric_mist_upsample_bg",
+            &cache.get_bind_group_layout(&gpu.upsample_layout),
+            &BindGroupEntries::with_indices((
+                (10, post.source),
+                (11, view_depth.view()),
+                (12, &vm.mist_views[write_i]),
+                (13, &vm.depth_views[write_i]),
+                (14, u_binding),
+            )),
+        );
+        vm.cached_upsample_bg[write_i] = Some((up_tex_key, u_buf_id, bg));
+    }
+    let up_bg = &vm.cached_upsample_bg[write_i].as_ref().unwrap().2;
     {
         let mut pass = ctx
             .command_encoder()
@@ -795,7 +829,7 @@ fn draw_volumetric_mist(
                 multiview_mask: None,
             });
         pass.set_pipeline(upsample_pipe);
-        pass.set_bind_group(0, &up_bg, &[vm.uniform_offset]);
+        pass.set_bind_group(0, up_bg, &[vm.uniform_offset]);
         pass.draw(0..3, 0..1);
     }
 
