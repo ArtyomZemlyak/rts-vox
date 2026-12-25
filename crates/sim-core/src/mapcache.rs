@@ -161,20 +161,26 @@ fn put_u64(out: &mut Vec<u8>, v: u64) {
 
 /// Записать карту в буфер.
 pub fn encode(world: &voxel::World, nav: &NavLayer, key: u64) -> Vec<u8> {
-    let bits = world.bits();
+    let wx = world.bit_words_per_row();
+    let words = u64::from(wx) * u64::from(world.ny) * u64::from(world.nz);
     let r = nav.raw();
     let cells = r.floor.len();
-    let mut out =
-        Vec::with_capacity(72 + bits.len() * 8 + cells * (2 + 2 * MAX_LEVELS + 1 + 2 + 1));
+    let mut out = Vec::with_capacity(
+        72 + (words as usize) * 8 + cells * (2 + 2 * MAX_LEVELS + 1 + 2 + 1),
+    );
     out.extend_from_slice(&MAGIC);
     put_u32(&mut out, VERSION);
     put_u64(&mut out, key);
     put_u32(&mut out, world.nx);
     put_u32(&mut out, world.ny);
     put_u32(&mut out, world.nz);
-    put_u64(&mut out, bits.len() as u64);
-    for &w in bits {
-        out.extend_from_slice(&w.to_le_bytes());
+    put_u64(&mut out, words);
+    for y in 0..world.ny {
+        for z in 0..world.nz {
+            for xw in 0..wx {
+                out.extend_from_slice(&world.occupancy_word(xw, y, z).to_le_bytes());
+            }
+        }
     }
     put_u32(&mut out, r.w);
     put_u32(&mut out, r.h);
@@ -483,5 +489,63 @@ mod tests {
             decode(&other, &p, seed, &t, REF_MAX_EDITS).map(|_| ()),
             Err(CacheError::Version { .. })
         ));
+    }
+
+    #[test]
+    fn paged_world_encode_streams_without_materializing_dense_export() {
+        // 5 * 1040 * 416 * 8 = 17,305,600 B (> 16 MiB PAGED_THRESHOLD_BYTES),
+        // with nx = 257 (nx % 64 = 1 != 0) to exercise partial tail words too.
+        let p = worldgen::Params::sized(257, 1040, 416);
+        let (t, seed) = (test_tuning(), 19u64);
+        let mut w = voxel::World::new(
+            p.nx,
+            p.ny,
+            p.nz,
+            REF_MAX_EDITS,
+            Box::new(worldgen::Terrain { params: p, seed }),
+        );
+        let dense_bytes =
+            (p.nx.div_ceil(64) as usize) * (p.ny as usize) * (p.nz as usize) * 8;
+        assert!(dense_bytes > 16 * 1024 * 1024);
+        let before_bytes = w.bit_bytes();
+        assert!(
+            before_bytes < 2 * 1024 * 1024,
+            "paged world allocated {before_bytes} B before mapcache::encode"
+        );
+        let nav = NavLayer::new(&w, t.unit_height, t.nav_cell, t.max_step);
+        let k = key(&p, seed, &t);
+        let bytes = encode(&w, &nav, k);
+        assert_eq!(
+            w.bit_bytes(),
+            before_bytes,
+            "mapcache::encode must stream occupancy_word without pinning a dense export"
+        );
+
+        // Subsequent edit on `w` must keep it paged rather than reverting to dense.
+        let h0 = w.column_ceiling(128, 200);
+        assert!(h0 > 0);
+        w.queue_dig(128, h0 - 1, 200);
+        w.flush();
+        assert!(
+            w.bit_bytes() < 2 * 1024 * 1024,
+            "post-encode edit inflated occupancy to {} B",
+            w.bit_bytes()
+        );
+
+        let (w2, nav2) = decode(&bytes, &p, seed, &t, REF_MAX_EDITS).expect("paged cache decodes");
+        assert!(
+            w2.bit_bytes() < 2 * 1024 * 1024,
+            "decoded >16 MiB mapcache world must pack back into Occupancy::Paged (got {} B)",
+            w2.bit_bytes()
+        );
+        assert_eq!(nav2.raw(), nav.raw());
+        let wx = p.nx.div_ceil(64);
+        for &(y, z) in &[(0, 0), (h0.saturating_sub(1), 200), (512, 415), (1039, 415)] {
+            for xw in 0..wx {
+                if (xw, y, z) != (128 >> 6, h0 - 1, 200) {
+                    assert_eq!(w2.occupancy_word(xw, y, z), w.occupancy_word(xw, y, z));
+                }
+            }
+        }
     }
 }

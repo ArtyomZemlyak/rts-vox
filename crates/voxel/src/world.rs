@@ -1884,6 +1884,7 @@ impl World {
         let [cx, cy, cz] = [nx, ny, nz].map(|n| n.div_ceil(CS as u64));
         let chunks = cx.checked_mul(cy)?.checked_mul(cz)?;
         let chunk_bytes = size_of::<Option<Arc<Paletted>>>()
+            + size_of::<u64>()
             + 2 * (size_of::<Option<Box<[u32]>>>() + size_of::<u32>() + size_of::<u64>());
         let floor_tiles = nx.div_ceil(8).checked_mul(nz.div_ceil(8))?;
         let floor_blocks = nx.div_ceil(32).checked_mul(nz.div_ceil(32))?;
@@ -1964,9 +1965,17 @@ impl World {
         nz: u32,
         max_edits_per_tick: usize,
         g: Box<dyn Generator + Send + Sync>,
-        bits: Vec<u64>,
+        mut bits: Vec<u64>,
     ) -> World {
-        let ceiling = fill_ceiling(nx, ny, nz, nx.div_ceil(64), &bits);
+        let wx = nx.div_ceil(64);
+        if nx % 64 != 0 {
+            let tail = u64::MAX >> (64 - (nx % 64));
+            let wxu = wx as usize;
+            for row in bits.chunks_exact_mut(wxu) {
+                row[wxu - 1] &= tail;
+            }
+        }
+        let ceiling = fill_ceiling(nx, ny, nz, wx, &bits);
         let occ = Occupancy::from_dense_or_paged([nx, ny, nz], bits);
         Self::with_occupancy([nx, ny, nz], max_edits_per_tick, Arc::from(g), occ, ceiling)
     }
@@ -4095,6 +4104,13 @@ impl World {
     /// Heap capacity in bytes, excluding per-allocation headers.
     pub fn bit_bytes(&self) -> usize {
         self.bits.bytes()
+    }
+
+    /// Heap capacity in bytes owned exclusively by this `World` instance
+    /// (`Arc::strong_count == 1` on `Occupancy::Paged`), excluding COW pages
+    /// shared with an authoritative world or another replica.
+    pub fn private_bit_bytes(&self) -> usize {
+        self.bits.private_bytes()
     }
 
     /// Записать **слой изменений** в буфер (ADR-229).

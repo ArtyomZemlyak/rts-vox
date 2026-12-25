@@ -97,6 +97,8 @@ fn transfer_lane_rejects_legacy_body_source_tag_and_base_allocation_counts_both_
     let one_chunk = World::base_allocation_bytes([32, 32, 32]).unwrap();
     let two_chunks = World::base_allocation_bytes([32, 64, 32]).unwrap();
     let occ_delta = (32u64.div_ceil(64)) * 32 * 32 * std::mem::size_of::<u64>() as u64;
-    let chunk_delta = std::mem::size_of::<Option<Arc<Paletted>>>() as u64 + 2 * per_index as u64;
+    let chunk_delta = (std::mem::size_of::<Option<Arc<Paletted>>>()
+        + std::mem::size_of::<u64>()
+        + 2 * per_index) as u64;
     assert_eq!(two_chunks - one_chunk, occ_delta + chunk_delta);
 }

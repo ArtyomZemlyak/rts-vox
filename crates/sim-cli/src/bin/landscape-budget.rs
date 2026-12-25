@@ -12,6 +12,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Instant;
 
+const MAX_FLAT_READS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 type Tile<const T: usize> = [[u64; T]; T];
 
 /// The stable logical address is a 64-bit X word, Y, Z. A leaf spans one
@@ -20,6 +22,7 @@ type Tile<const T: usize> = [[u64; T]; T];
 #[derive(Clone)]
 struct Pages<const T: usize> {
     wx: usize,
+    ny: usize,
     nz: usize,
     leaves: Vec<Arc<Tile<T>>>,
     mixed: usize,
@@ -27,10 +30,9 @@ struct Pages<const T: usize> {
 }
 
 impl<const T: usize> Pages<T> {
-    fn new([nx, ny, nz]: [usize; 3], words: &[u64]) -> Self {
+    fn build([nx, ny, nz]: [usize; 3], mut word_at: impl FnMut(usize, usize, usize) -> u64) -> Self {
         let wx = nx.div_ceil(64);
         assert!(nx > 0 && ny > 0 && nz > 0 && T > 0);
-        assert_eq!(words.len(), wx * ny * nz);
         let mut leaves = Vec::with_capacity(ny.div_ceil(T) * nz.div_ceil(T) * wx);
         let mut scratch = vec![[[0; T]; T]; wx];
         let tail = u64::MAX >> ((64 - nx % 64) % 64);
@@ -45,10 +47,11 @@ impl<const T: usize> Pages<T> {
                 // Only valid entries are ever queried. Repeat the last real
                 // row/line into padding so boundary slabs can still be uniform.
                 for dy in 0..T {
+                    let sy = y + dy.min(h - 1);
                     for dz in 0..T {
-                        let head = ((y + dy.min(h - 1)) * nz + z + dz.min(d - 1)) * wx;
-                        for (dst, &word) in scratch.iter_mut().zip(&words[head..head + wx]) {
-                            dst[dy][dz] = word;
+                        let sz = z + dz.min(d - 1);
+                        for (xw, dst) in scratch.iter_mut().enumerate() {
+                            dst[dy][dz] = word_at(xw, sy, sz);
                         }
                     }
                 }
@@ -69,11 +72,26 @@ impl<const T: usize> Pages<T> {
         }
         Self {
             wx,
+            ny,
             nz,
             leaves,
             mixed,
             detached: 0,
         }
+    }
+
+    #[cfg(test)]
+    fn new([nx, ny, nz]: [usize; 3], words: &[u64]) -> Self {
+        let wx = nx.div_ceil(64);
+        assert_eq!(words.len(), wx * ny * nz);
+        Self::build([nx, ny, nz], |xw, y, z| words[(y * nz + z) * wx + xw])
+    }
+
+    fn from_range(range: &BlastRange) -> Self {
+        let size = range.size().map(|n| n as usize);
+        Self::build(size, |xw, y, z| {
+            range.world.occupancy_word(xw as u32, y as u32, z as u32)
+        })
     }
 
     #[inline]
@@ -98,6 +116,7 @@ impl<const T: usize> Pages<T> {
         }
     }
 
+    #[cfg(test)]
     fn verify(&self, words: &[u64]) {
         for (row, line) in words.chunks_exact(self.wx).enumerate() {
             for (xw, &word) in line.iter().enumerate() {
@@ -107,20 +126,40 @@ impl<const T: usize> Pages<T> {
         }
     }
 
+    fn verify_range(&self, range: &BlastRange) -> u64 {
+        let mut checked = 0u64;
+        for y in 0..self.ny {
+            for z in 0..self.nz {
+                for xw in 0..self.wx {
+                    assert_eq!(
+                        self.word(xw, y, z),
+                        range.world.occupancy_word(xw as u32, y as u32, z as u32),
+                        "word {xw}, y {y}, z {z}"
+                    );
+                }
+                checked += self.wx as u64;
+            }
+        }
+        checked
+    }
+
     fn table_bytes(&self) -> usize {
         self.leaves.capacity() * size_of::<Arc<Tile<T>>>()
     }
 }
 
-fn probe<const T: usize>(size: [usize; 3], src: &[u64]) -> Pages<T> {
+fn probe<const T: usize>(range: &BlastRange) -> Pages<T> {
     let now = Instant::now();
-    let map = Pages::<T>::new(size, src);
+    let map = Pages::<T>::from_range(range);
     let elapsed = now.elapsed().as_millis();
-    map.verify(src);
+    let checked = map.verify_range(range);
     let table = map.table_bytes();
     let payload = (map.mixed + 3) * size_of::<Tile<T>>();
-    println!("tile={T} pages={} mixed={} page_table={table} payload_bound={payload} build_ms={elapsed} checked_words={}",
-             map.leaves.len(), map.mixed,src.len());
+    println!(
+        "tile={T} pages={} mixed={} page_table={table} payload_bound={payload} build_ms={elapsed} checked_words={checked}",
+        map.leaves.len(),
+        map.mixed,
+    );
     map
 }
 
@@ -246,28 +285,32 @@ fn replay<const T: usize>(base: &Pages<T>, range: &mut BlastRange, ticks: u32) -
         // full batch, including unaffected bits of every edited word.
         for e in batch {
             let (xw, y, z) = (e.x as usize / 64, e.y as usize, e.z as usize);
-            let row = (y * base.nz + z) * base.wx;
-            assert_eq!(mirror.word(xw, y, z), range.world.bits()[row + xw]);
+            assert_eq!(
+                mirror.word(xw, y, z),
+                range.world.occupancy_word(xw as u32, e.y, e.z)
+            );
         }
     }
-    mirror.verify(range.world.bits());
+    let checked = mirror.verify_range(range);
     let pages_copied = mirror.detached;
     let copy_bytes = pages_copied * size_of::<Tile<T>>();
     let hash = range.state_hash();
-    println!("ticks={ticks} edits={edits} clone_us={fork} update_ns={ns} detached={pages_copied} copy_bytes={copy_bytes} table_bytes={} checked_words={} state={:016x}",
-             mirror.table_bytes(),range.world.bits().len(),hash);
+    println!("ticks={ticks} edits={edits} clone_us={fork} update_ns={ns} detached={pages_copied} copy_bytes={copy_bytes} table_bytes={} checked_words={checked} state={hash:016x}",
+             mirror.table_bytes());
     hash
 }
 
 /// Exercise the actual publication protocol. Never call bits() on the
-/// replica here. That is an explicit request to materialise a flat export.
+/// authoritative world or replica here: that would materialise a flat export.
 fn client(range: &mut BlastRange, ticks: u32) -> Result<u64, String> {
     use sim_core::blast::published_frame::PublishedSimFrame;
     let start = Instant::now();
     let mut reader = range.build_replica()?;
-    let initial = reader.world.bit_bytes();
+    let initial = reader.world.private_bit_bytes();
+    let initial_total = reader.world.bit_bytes();
     println!(
-        "reader_bytes={initial} boot_us={}",
+        "reader_bytes={initial} reader_total_bytes={initial_total} sim_bytes={} boot_us={}",
+        range.world.bit_bytes(),
         start.elapsed().as_micros()
     );
     let mut frame = PublishedSimFrame::new();
@@ -306,12 +349,10 @@ fn client(range: &mut BlastRange, ticks: u32) -> Result<u64, String> {
     let [nx, ny, nz] = range.size();
     let wx = nx.div_ceil(64);
     let mut checked = 0u64;
-    let dense = range.world.bits();
     for y in 0..ny {
         for z in 0..nz {
-            let start = (y as usize * nz as usize + z as usize) * wx as usize;
             for xw in 0..wx {
-                if reader.world.occupancy_word(xw, y, z) != dense[start + xw as usize] {
+                if reader.world.occupancy_word(xw, y, z) != range.world.occupancy_word(xw, y, z) {
                     return Err(format!("word mismatch at {xw} {y} {z} after {ticks} steps"));
                 }
             }
@@ -327,8 +368,12 @@ fn client(range: &mut BlastRange, ticks: u32) -> Result<u64, String> {
         }
     }
     let hash = range.state_hash();
-    println!("reader ticks={ticks} edits={edited} checked_words={checked} checked_heights={} verify_words_us={verify_us} apply_ns={apply_ns} end_bytes={} state={hash:016x}",
-        u64::from(nx)*u64::from(nz),reader.world.bit_bytes());
+    println!(
+        "reader ticks={ticks} edits={edited} checked_words={checked} checked_heights={} verify_words_us={verify_us} apply_ns={apply_ns} end_bytes={} end_total_bytes={} state={hash:016x}",
+        u64::from(nx) * u64::from(nz),
+        reader.world.private_bit_bytes(),
+        reader.world.bit_bytes(),
+    );
     Ok(hash)
 }
 
@@ -383,14 +428,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         sim.set_physics_workers(2);
         sim.set_navigation_workers(2);
     }
-    let size = sim.size().map(|n| n as usize);
-    let bits = sim.world.bits();
+    let [nx, ny, nz] = sim.size();
+    let size = [nx as usize, ny as usize, nz as usize];
+    let dense_bytes = u64::from(nx.div_ceil(64))
+        .checked_mul(u64::from(ny))
+        .and_then(|w| w.checked_mul(u64::from(nz)))
+        .and_then(|w| w.checked_mul(size_of::<u64>() as u64))
+        .ok_or("dense occupancy byte count overflows u64")?;
     println!(
-        "width={} height={} depth={} dense_bytes={}",
+        "width={} height={} depth={} dense_bytes={} sim_bytes={}",
         size[0],
         size[1],
         size[2],
-        std::mem::size_of_val(bits)
+        dense_bytes,
+        sim.world.bit_bytes(),
     );
     if verify_client {
         let hash = client(&mut sim, ticks)?;
@@ -402,11 +453,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if compare {
-        drop(probe::<8>(size, bits));
-        drop(probe::<32>(size, bits));
+        drop(probe::<8>(&sim));
+        drop(probe::<32>(&sim));
     }
-    let base = probe::<16>(size, bits);
+    let base = probe::<16>(&sim);
     if reads {
+        if dense_bytes > MAX_FLAT_READS_BYTES {
+            return Err(format!(
+                "--reads flat slice benchmark requires {dense_bytes} bytes (> {MAX_FLAT_READS_BYTES}); omit --reads or run --client"
+            )
+            .into());
+        }
+        let bits = sim.world.bits();
         access(size, sim.ground_level().max(0) as usize, bits, &base);
     }
     if ticks > 0 {
@@ -476,5 +534,35 @@ mod tests {
         dense[1] = 1 << 6;
         *dense.last_mut().unwrap() = 7;
         copy.verify(&dense);
+    }
+
+    #[test]
+    fn from_range_streams_paged_occupancy_and_reports_cow_private_bytes() {
+        let mut raw =
+            RangeLayout::from_ron(include_str!("../../../../data/range-cover.ron")).unwrap();
+        // 10 * 352 * 640 * 8 = 18,022,400 B > 16 MiB paged threshold, preserving range-cover bounds.
+        raw.size = [640, 352, 640];
+        let editor =
+            RangeEditor::from_ron(include_str!("../../../../data/range-editor.ron")).unwrap();
+        let ground = raw.ground_level.max(FLOOR + editor.subsoil_units);
+        let layout = raw.with_ground_level(ground).unwrap();
+        let config =
+            ExplosionConfig::from_ron(include_str!("../../../../data/explosion.ron")).unwrap();
+        let sim = BlastRange::with_layout(config, layout).unwrap();
+        let before = sim.world.bit_bytes();
+        assert!(before < 2 * 1024 * 1024);
+        let [nx, ny, nz] = sim.size();
+        let pages = Pages::<16>::from_range(&sim);
+        assert_eq!(
+            pages.verify_range(&sim),
+            u64::from(nx.div_ceil(64)) * u64::from(ny) * u64::from(nz)
+        );
+        assert_eq!(
+            sim.world.bit_bytes(),
+            before,
+            "from_range/verify_range must not materialize sim.world.bits()"
+        );
+        let replica = sim.build_replica().unwrap();
+        assert!(replica.world.private_bit_bytes() < 64 * 1024);
     }
 }

@@ -15,7 +15,7 @@
 //! Coordinate order, reset, undo, material ownership, state hashes, and wire
 //! formats do not depend on physical occupancy layout.
 
-use std::ops::{Index, IndexMut};
+use std::ops::Index;
 use std::sync::{Arc, OnceLock};
 
 use super::Generator;
@@ -270,9 +270,6 @@ impl Pages {
         if or_all == 0 {
             return Ok(TAG_EMPTY);
         }
-        if and_all == u64::MAX {
-            return Ok(TAG_FULL);
-        }
         if or_all == full_word && and_all == full_word {
             return Ok(full_tag);
         }
@@ -300,8 +297,6 @@ impl Pages {
                 let sub_idx = (sy << 2) | sz;
                 if sub_or == 0 {
                     tags[sub_idx] = TAG_EMPTY as u8;
-                } else if sub_and == u64::MAX {
-                    tags[sub_idx] = TAG_FULL as u8;
                 } else if sub_or == full_word && sub_and == full_word {
                     tags[sub_idx] = full_tag_u8;
                 } else {
@@ -311,7 +306,11 @@ impl Pages {
                             .copy_from_slice(&scratch[y_base + ly0 + ly][lz0..lz0 + sub_zl]);
                     }
                     let id = tiles.len();
-                    tiles.push(Arc::new(tile));
+                    let arc = match tiles.iter().find(|t| ***t == tile) {
+                        Some(existing) => Arc::clone(existing),
+                        None => Arc::new(tile),
+                    };
+                    tiles.push(arc);
                     tags[sub_idx] = (id as u8) + COMMON_U8;
                 }
             }
@@ -489,15 +488,32 @@ impl Pages {
                         }
                     }
 
+                    let mut prev_mixed: Option<(usize, Arc<MacroBlock>)> = None;
                     for my_idx in common_lo..common_hi {
                         let y_base = my_idx * MACRO_Y;
                         let y_len = (nyu - y_base).min(MACRO_Y);
                         let slot = (local_mz * my + my_idx) * wx + xw;
+                        if y_len == MACRO_Y {
+                            if let Some((prev_y, ref prev_block)) = prev_mixed {
+                                let same = (0..MACRO_Y).all(|ly| {
+                                    scratch[y_base + ly][..z_len] == scratch[prev_y + ly][..z_len]
+                                });
+                                if same {
+                                    let id = macros.len() as u32;
+                                    macros.push(Arc::clone(prev_block));
+                                    l1_band[slot] = id + COMMON;
+                                    continue;
+                                }
+                            }
+                        }
                         match Self::pack_macro_from_scratch(
                             &scratch, y_base, y_len, z_len, full_word, full_tag,
                         ) {
                             Ok(u_tag) => l1_band[slot] = u_tag,
                             Err(block) => {
+                                if y_len == MACRO_Y {
+                                    prev_mixed = Some((y_base, Arc::clone(&block)));
+                                }
                                 let id = macros.len() as u32;
                                 macros.push(block);
                                 l1_band[slot] = id + COMMON;
@@ -587,7 +603,7 @@ impl Pages {
                     for ly in 0..y_len {
                         let base = ((y0 + ly) * nzu + z0) * wx + xw;
                         for lz in 0..z_len {
-                            scratch[ly][lz] = src[base + lz * wx];
+                            scratch[ly][lz] = src[base + lz * wx] & full_word;
                         }
                     }
                     let slot = (mz_idx * my + my_idx) * wx + xw;
@@ -1058,53 +1074,6 @@ impl Pages {
         &block.tiles[(stag - COMMON_U8) as usize][y & 3][z & 7]
     }
 
-    fn write(&mut self, i: usize) -> &mut u64 {
-        let [xw, y, z] = self.split(i);
-        let my_idx = y >> 5;
-        let mz_idx = z >> 5;
-        let idx = self.l1_index(xw, my_idx, mz_idx);
-        let mut l1_tag = self.l1[idx / L1_PAGE][idx % L1_PAGE];
-        let macro_y_len = (self.ny - my_idx * MACRO_Y).min(MACRO_Y);
-        let macro_z_len = (self.nz - mz_idx * MACRO_Z).min(MACRO_Z);
-
-        if l1_tag < COMMON {
-            let block = MacroBlock {
-                tags: [l1_tag as u8; SUB_SLOTS],
-                tiles: Vec::new(),
-            };
-            let mid = self.alloc_macro(block);
-            l1_tag = mid + COMMON;
-            self.set_l1(idx, l1_tag);
-        }
-
-        let mid = (l1_tag - COMMON) as usize;
-        let sy = (y & 31) >> 2;
-        let sz = (z & 31) >> 3;
-        let sub = (sy << 2) | sz;
-        let stag = self.macro_block(l1_tag).tags[sub];
-        let t_idx = if stag < COMMON_U8 {
-            let fill = self.common_word(u32::from(stag));
-            let sub_y_len = (macro_y_len - sy * SUB_Y).min(SUB_Y);
-            let sub_z_len = (macro_z_len - sz * SUB_Z).min(SUB_Z);
-            let mut tile = [[0u64; SUB_Z]; SUB_Y];
-            if fill != 0 {
-                for row in tile.iter_mut().take(sub_y_len) {
-                    row[..sub_z_len].fill(fill);
-                }
-            }
-            let block = self.macro_block_mut(mid);
-            let new_idx = block.tiles.len();
-            block.tiles.push(Arc::new(tile));
-            block.tags[sub] = (new_idx as u8) + COMMON_U8;
-            new_idx
-        } else {
-            (stag - COMMON_U8) as usize
-        };
-
-        let block = self.macro_block_mut(mid);
-        &mut Arc::make_mut(&mut block.tiles[t_idx])[y & 3][z & 7]
-    }
-
     fn expand(&self) -> Vec<u64> {
         let mut dst = vec![0u64; self.wx * self.ny * self.nz];
         for y in 0..self.ny {
@@ -1119,21 +1088,33 @@ impl Pages {
     }
 
     fn bytes(&self) -> usize {
-        // Count distinct resident `Arc` L1 pages (`zero_page` / `full_page` are shared
-        // across uniform stretches of `self.l1`). Use deterministic sorted pointer dedup
-        // (no HashSet).
+        // Count distinct resident `Arc` L1 pages, MacroBlocks, and SubTiles
+        // via deterministic sorted pointer dedup (no HashSet).
         let mut l1_ptrs: Vec<usize> = self.l1.iter().map(|p| Arc::as_ptr(p) as usize).collect();
         l1_ptrs.sort_unstable();
         l1_ptrs.dedup();
 
-        let mut macro_bytes = 0usize;
-        for slab in &self.macros {
-            for entry in slab.iter().flatten() {
-                macro_bytes += size_of::<MacroBlock>()
-                    + entry.tiles.capacity() * size_of::<Arc<SubTile>>()
-                    + entry.tiles.len() * size_of::<SubTile>();
+        let mut unique_blocks: Vec<(usize, &MacroBlock)> = self
+            .macros
+            .iter()
+            .flat_map(|slab| slab.iter().flatten())
+            .map(|entry| (Arc::as_ptr(entry) as usize, entry.as_ref()))
+            .collect();
+        unique_blocks.sort_unstable_by_key(|&(ptr, _)| ptr);
+        unique_blocks.dedup_by_key(|(ptr, _)| *ptr);
+
+        let mut macro_vec_bytes = 0usize;
+        let mut tile_ptrs: Vec<usize> = Vec::new();
+        for &(_, block) in &unique_blocks {
+            macro_vec_bytes +=
+                size_of::<MacroBlock>() + block.tiles.capacity() * size_of::<Arc<SubTile>>();
+            for tile in &block.tiles {
+                tile_ptrs.push(Arc::as_ptr(tile) as usize);
             }
         }
+        tile_ptrs.sort_unstable();
+        tile_ptrs.dedup();
+        let macro_bytes = macro_vec_bytes + tile_ptrs.len() * size_of::<SubTile>();
 
         size_of::<Pages>()
             + self.l1.capacity() * size_of::<Arc<L1Chunk>>()
@@ -1165,7 +1146,6 @@ impl Pages {
             .sum()
     }
 
-    #[cfg(test)]
     fn private_bytes(&self) -> usize {
         let mut total = size_of::<Pages>()
             + self.l1.capacity() * size_of::<Arc<L1Chunk>>()
@@ -1211,23 +1191,37 @@ impl Occupancy {
     }
 
     pub(super) fn base_allocation_bytes([nx, ny, nz]: [u64; 3]) -> Option<u64> {
+        const LANDSCAPE_RELIEF_MACROS: u64 = 1_280 / (MACRO_Y as u64);
         let wx = nx.div_ceil(64);
         let words = wx.checked_mul(ny)?.checked_mul(nz)?;
         let dense_bytes = words.checked_mul(size_of::<u64>() as u64)?;
         if dense_bytes <= PAGED_THRESHOLD_BYTES {
             return Some(dense_bytes);
         }
-        let l1_entries = wx
-            .checked_mul(ny.div_ceil(MACRO_Y as u64))?
-            .checked_mul(nz.div_ceil(MACRO_Z as u64))?;
+        let my = ny.div_ceil(MACRO_Y as u64);
+        let mz = nz.div_ceil(MACRO_Z as u64);
+        let l1_entries = wx.checked_mul(my)?.checked_mul(mz)?;
         let l1_pages = l1_entries.div_ceil(L1_PAGE as u64);
         let per_page = (size_of::<L1Chunk>() + size_of::<Arc<L1Chunk>>()) as u64;
         let l1_bytes = l1_pages
             .checked_mul(per_page)?
             .checked_add(size_of::<Pages>() as u64)?;
         // Conservative paged envelope: L1 directory + per-macro-block directory
-        // headroom + a two-subtile surface band across the horizontal footprint.
-        let macro_headroom = l1_entries.checked_mul(32)?;
+        // headroom across the stock 1,280-voxel landscape band + a two-subtile
+        // surface band, plus worst-case mixed `MacroBlock + 32 SubTile` bytes
+        // for any vertical height above 1,280 voxels so tall forged snapshots
+        // cannot bypass `SnapshotLimits`.
+        let base_entries = wx
+            .checked_mul(my.min(LANDSCAPE_RELIEF_MACROS))?
+            .checked_mul(mz)?;
+        let extra_entries = l1_entries - base_entries;
+        let full_mixed_macro_bytes = (size_of::<MacroBlock>()
+            + size_of::<Option<Arc<MacroBlock>>>()
+            + SUB_SLOTS * (size_of::<SubTile>() + size_of::<Arc<SubTile>>()))
+            as u64;
+        let macro_headroom = base_entries
+            .checked_mul(32)?
+            .checked_add(extra_entries.checked_mul(full_mixed_macro_bytes)?)?;
         let surface_band = wx
             .checked_mul(nz.div_ceil(SUB_Z as u64))?
             .checked_mul((2 * size_of::<SubTile>()) as u64)?;
@@ -1267,9 +1261,14 @@ impl Occupancy {
     }
 
     pub(super) fn compact(&mut self, size: [u32; 3]) {
-        if let Self::Dense(src) = self {
-            if let Some(p) = Pages::pack(size, src) {
-                *self = Self::Paged(Box::new(p));
+        match self {
+            Self::Dense(src) => {
+                if let Some(p) = Pages::pack(size, src) {
+                    *self = Self::Paged(Box::new(p));
+                }
+            }
+            Self::Paged(p) => {
+                let _ = p.export.take();
             }
         }
     }
@@ -1295,15 +1294,6 @@ impl Occupancy {
         let xw = (x >> 6) as usize;
         let mask = 1u64 << (x & 63);
         let (yu, zu) = (y as usize, z as usize);
-        if let Self::Paged(p) = self {
-            let cur = p.word(xw, yu, zu);
-            if (cur & mask != 0) == solid {
-                return false;
-            }
-            if let Some(v) = p.export.take() {
-                *self = Self::Dense(v);
-            }
-        }
         match self {
             Self::Dense(v) => {
                 let slot = &mut v[(yu * nz + zu) * wx + xw];
@@ -1318,13 +1308,19 @@ impl Occupancy {
                 }
                 true
             }
-            Self::Paged(p) => p.modify_word(xw, yu, zu, |old| {
-                if solid {
-                    old | mask
-                } else {
-                    old & !mask
+            Self::Paged(p) => {
+                let changed = p.modify_word(xw, yu, zu, |old| {
+                    if solid {
+                        old | mask
+                    } else {
+                        old & !mask
+                    }
+                });
+                if changed {
+                    let _ = p.export.take();
                 }
-            }),
+                changed
+            }
         }
     }
 
@@ -1340,15 +1336,6 @@ impl Occupancy {
         nz: usize,
     ) -> bool {
         let insert = bits & mask;
-        if let Self::Paged(p) = self {
-            let cur = p.word(xw, y, z);
-            if (cur & !mask) | insert == cur {
-                return false;
-            }
-            if let Some(v) = p.export.take() {
-                *self = Self::Dense(v);
-            }
-        }
         match self {
             Self::Dense(v) => {
                 let slot = &mut v[(y * nz + z) * wx + xw];
@@ -1359,7 +1346,13 @@ impl Occupancy {
                 *slot = next;
                 true
             }
-            Self::Paged(p) => p.modify_word(xw, y, z, |old| (old & !mask) | insert),
+            Self::Paged(p) => {
+                let changed = p.modify_word(xw, y, z, |old| (old & !mask) | insert);
+                if changed {
+                    let _ = p.export.take();
+                }
+                changed
+            }
         }
     }
 
@@ -1437,6 +1430,7 @@ impl Occupancy {
         cols: &mut [u32],
     ) {
         assert_eq!(cols.len(), CS * CS);
+        cols.fill(0);
         match self {
             Self::Dense(v) => {
                 let cs = CS as u32;
@@ -1476,6 +1470,13 @@ impl Occupancy {
             Self::Paged(p) => p.bytes(),
         }
     }
+
+    pub(super) fn private_bytes(&self) -> usize {
+        match self {
+            Self::Dense(v) => v.capacity() * size_of::<u64>(),
+            Self::Paged(p) => p.private_bytes(),
+        }
+    }
 }
 
 impl Index<usize> for Occupancy {
@@ -1488,21 +1489,6 @@ impl Index<usize> for Occupancy {
                 let [x, y, z] = p.split(i);
                 p.at_ref(x, y, z)
             }
-        }
-    }
-}
-
-impl IndexMut<usize> for Occupancy {
-    #[inline]
-    fn index_mut(&mut self, i: usize) -> &mut u64 {
-        if let Self::Paged(p) = self {
-            if let Some(v) = p.export.take() {
-                *self = Self::Dense(v);
-            }
-        }
-        match self {
-            Self::Dense(v) => &mut v[i],
-            Self::Paged(p) => p.write(i),
         }
     }
 }
@@ -1639,35 +1625,50 @@ mod tests {
 
     #[test]
     fn explicit_export_stays_valid_across_repeated_writes_and_reader_is_independent() {
-        let mut author = Occupancy::Dense(vec![0; 4 * 128 * 128]);
-        let mut reader = author.copy_for_reader([256, 128, 128]);
+        let size = [256, 128, 128];
+        let (wx, nz) = (4usize, 128usize);
+        let mut author = Occupancy::Dense(vec![0; wx * 128 * nz]);
+        let mut reader = author.copy_for_reader(size);
         assert!(matches!(reader, Occupancy::Paged(_)));
         let before = reader.bytes();
         for j in 0..13000usize {
-            reader[j] |= 7;
+            let xw = j % wx;
+            let row = j / wx;
+            reader.update_word_masked(xw, row / nz, row % nz, 7, 7, wx, nz);
         }
         assert_eq!(author[0], 0);
-        let copy = reader.copy_for_reader([256, 128, 128]);
-        let at = reader.as_slice().as_ptr();
+        let copy = reader.copy_for_reader(size);
+        assert_eq!(reader.as_slice()[0], 7);
         assert!(reader.bytes() > before);
-        reader[0] = 255;
+        reader.update_word_masked(0, 0, 0, u64::MAX, 255, wx, nz);
+        assert!(
+            matches!(reader, Occupancy::Paged(_)),
+            "mutating after as_slice() must drop cached export and keep Occupancy::Paged"
+        );
         assert_eq!(copy[0], 7);
-        assert_eq!(reader.as_slice().as_ptr(), at);
         assert_eq!(reader.as_slice()[0], 255);
-        author[0] = 1;
+        reader.compact(size);
+        assert!(matches!(&reader, Occupancy::Paged(p) if p.export.get().is_none()));
+        author.update_word_masked(0, 0, 0, 1, 1, wx, nz);
         assert_eq!(copy[0], 7);
     }
 
     #[test]
     fn writing_many_pages_isolated_even_across_batch_boundaries() {
         let size = [1025, 257, 137];
-        let mut src = vec![0; 17 * 257 * 137];
+        let (wx, nz) = (17usize, 137usize);
+        let tail = tail_mask(size[0] as usize);
+        let mut src = vec![0; wx * 257 * nz];
         let mut v = Occupancy::Dense(src.clone());
         v.compact(size);
         assert!(matches!(v, Occupancy::Paged(_)));
         for i in (0..src.len()).step_by(263) {
-            src[i] = i as u64 + 1;
-            v[i] = src[i];
+            let xw = i % wx;
+            let row = i / wx;
+            let raw = i as u64 + 1;
+            let masked = if xw + 1 == wx { raw & tail } else { raw };
+            src[i] = masked;
+            v.update_word_masked(xw, row / nz, row % nz, u64::MAX, raw, wx, nz);
         }
         for (i, &word) in src.iter().enumerate() {
             assert_eq!(v[i], word);
@@ -2266,5 +2267,250 @@ mod tests {
         let snap_2km =
             Snapshot::capture(&world_2km, [9_990, 290, 9_990], [10_010, 310, 10_010]).unwrap();
         assert_eq!(snap_2km.material([10_000, 300, 10_000]), 3);
+    }
+
+    #[test]
+    fn paged_world_never_downgrades_to_dense_after_bits_export_and_tracks_private_bytes() {
+        // 5 * 512 * 832 * 8 = 17,039,360 B (> 16 MiB PAGED_THRESHOLD_BYTES), nx % 64 = 7.
+        let size = [263u32, 512, 832];
+        let mut world = World::new(size[0], size[1], size[2], 512, Box::new(Terrace(48)));
+        assert!(matches!(world.bits, Occupancy::Paged(_)));
+        let base_paged_bytes = world.bit_bytes();
+        assert!(base_paged_bytes < 2 * 1024 * 1024);
+
+        let mut replica = world.pristine_reader(512).unwrap();
+        let initial_private = replica.private_bit_bytes();
+        assert!(
+            initial_private < 64 * 1024,
+            "fresh COW replica private_bit_bytes was {initial_private}, expected < 64 KiB"
+        );
+        assert_eq!(replica.bit_bytes(), base_paged_bytes);
+
+        // Force flat export via `world.bits()`, then edit: must drop cached export and stay Paged!
+        assert_eq!(world.bits().len(), 5 * 512 * 832);
+        assert!(world.bit_bytes() > 16 * 1024 * 1024);
+
+        world.queue_edit(Edit::put(100, 200, 100, 3));
+        world.flush();
+        assert!(
+            matches!(&world.bits, Occupancy::Paged(p) if p.export.get().is_none()),
+            "editing after bits() must invalidate export without downgrading to Occupancy::Dense"
+        );
+        assert!(world.bit_bytes() < 2 * 1024 * 1024);
+        assert!(world.solid(100, 200, 100));
+        assert!(!replica.solid(100, 200, 100));
+
+        // Populate export again, then test `update_word_masked` (via region reset) and `compact_reader`.
+        let _ = world.bits();
+        assert!(world.bit_bytes() > 16 * 1024 * 1024);
+        world.reset_generator_regions(Box::new(Terrace(48)), &[([96, 96], [128, 128])]);
+        assert!(matches!(&world.bits, Occupancy::Paged(p) if p.export.get().is_none()));
+        assert!(!world.solid(100, 200, 100));
+
+        let pre_export_private = replica.private_bit_bytes();
+        assert!(pre_export_private < 64 * 1024);
+        let _ = replica.bits();
+        assert!(replica.private_bit_bytes() > 16 * 1024 * 1024);
+        replica.compact_reader();
+        assert!(matches!(&replica.bits, Occupancy::Paged(p) if p.export.get().is_none()));
+        assert_eq!(replica.private_bit_bytes(), pre_export_private);
+
+        // Single edit on replica detaches at most one L1Chunk + MacroSlab + MacroBlock + SubTile (< 16 KiB).
+        replica.queue_edit(Edit::put(12, 120, 12, 3));
+        replica.flush();
+        assert!(replica.private_bit_bytes() > pre_export_private);
+        assert!(replica.private_bit_bytes() - pre_export_private < 16 * 1024);
+    }
+
+    #[test]
+    fn tall_forged_layouts_exceed_16_gib_bound_and_checkerboard_cliffs_share_macro_blocks() {
+        let limit_16_gib = 16u64 * 1024 * 1024 * 1024;
+        let combined = |s: [u32; 3]| -> u64 {
+            World::base_allocation_bytes(s)
+                .zip(CollapseLayer::base_allocation_bytes(s))
+                .and_then(|(w, c)| w.checked_add(c))
+                .expect("checked world + collapse bytes")
+        };
+
+        // Legitimate large horizontal worlds fit comfortably within 16 GiB.
+        assert!(combined([10_000, 1_280, 10_000]) < 2 * 1024 * 1024 * 1024);
+        assert!(combined([16_384, 512, 16_384]) < 2 * 1024 * 1024 * 1024);
+        assert!(combined([20_000, 1_280, 20_000]) < 4 * 1024 * 1024 * 1024);
+
+        // Forged tall worlds that could pack a < 2 MiB alternating heightfield are rejected > 16 GiB.
+        assert!(
+            combined([8_192, 16_384, 8_192]) > limit_16_gib,
+            "[8192, 16384, 8192] reported {} B, must exceed 16 GiB",
+            combined([8_192, 16_384, 8_192])
+        );
+        assert!(
+            combined([4_096, 16_384, 4_096]) > limit_16_gib,
+            "[4096, 16384, 4096] reported {} B, must exceed 16 GiB",
+            combined([4_096, 16_384, 4_096])
+        );
+
+        // Direct build of an adversarial 16-cell alternating `h = 1 / 2047` checkerboard
+        // on `[512, 2048, 512]` (64 MiB dense > 16 MiB) must share identical vertical cliff
+        // MacroBlocks & SubTiles instead of allocating 64+ MiB of duplicate tiles.
+        struct CheckerboardCliff;
+        impl CheckerboardCliff {
+            #[inline]
+            fn h(x: u32, z: u32) -> u32 {
+                if ((x / 16) ^ (z / 16)) & 1 == 0 {
+                    1
+                } else {
+                    2_047
+                }
+            }
+        }
+        impl Generator for CheckerboardCliff {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                if y < Self::h(x, z) { 2 } else { AIR }
+            }
+            fn column(&self, x: u32, z: u32, y0: u32, out: &mut [Mat]) {
+                let h = Self::h(x, z);
+                for (i, dst) in out.iter_mut().enumerate() {
+                    *dst = if (y0 + i as u32) < h { 2 } else { AIR };
+                }
+            }
+        }
+
+        let mut cliff_world = World::new(512, 2_048, 512, 512, Box::new(CheckerboardCliff));
+        assert!(matches!(cliff_world.bits, Occupancy::Paged(_)));
+        assert!(
+            cliff_world.bit_bytes() < 4 * 1024 * 1024,
+            "checkerboard cliff world used {} B, expected < 4 MiB via consecutive-Y Arc sharing",
+            cliff_world.bit_bytes()
+        );
+        assert_eq!(cliff_world.column_ceiling(0, 0), 1);
+        assert_eq!(cliff_world.column_ceiling(16, 0), 2_047);
+        assert!(!cliff_world.solid(5, 1_000, 5));
+        assert!(cliff_world.solid(20, 1_000, 5));
+
+        // Mutating one shared intermediate Y layer detaches only that MacroBlock via COW.
+        cliff_world.queue_edit(Edit::put(5, 1_000, 5, 3));
+        cliff_world.flush();
+        assert!(cliff_world.solid(5, 1_000, 5));
+        assert!(!cliff_world.solid(5, 1_032, 5), "adjacent Y MacroBlock must not alias");
+        assert!(cliff_world.solid(20, 1_032, 5));
+    }
+
+    #[test]
+    fn from_bits_masks_dirty_tail_padding_and_preserves_tail_recompaction() {
+        struct AllRock;
+        impl Generator for AllRock {
+            fn material(&self, _: u32, _: u32, _: u32) -> Mat {
+                2
+            }
+        }
+
+        // 1. Small Dense world (`nx = 77`, `wx = 2`, `tail = (1 << 13) - 1`).
+        let tail_77 = tail_mask(77);
+        let dirty_small = vec![u64::MAX; 2 * 38 * 45];
+        let mut dense_w = World::from_bits(77, 38, 45, 256, Box::new(AllRock), dirty_small)
+            .expect("valid dense from_bits");
+        assert!(matches!(dense_w.bits, Occupancy::Dense(_)));
+        assert_eq!(dense_w.occupancy_word(1, 0, 0), tail_77);
+        assert_eq!(dense_w.bits()[1], tail_77);
+        dense_w.compact_reader();
+        {
+            let Occupancy::Paged(p) = &dense_w.bits else {
+                panic!("uniform solid world must compact to Paged");
+            };
+            assert_eq!(p.l1_at(0, 0, 0), TAG_FULL);
+            assert_eq!(p.l1_at(1, 0, 0), TAG_TAIL);
+            assert_eq!(p.live_macro_blocks(), 0);
+            assert_eq!(p.live_subtiles(), 0);
+        }
+
+        // 2. Large `should_page` world (`[333, 256, 264]`, `wx = 6`, `333 % 64 = 13`,
+        // `6 * 256 * 264 * 8 = 3,244,032` -> use `[333, 512, 520]`: `6 * 512 * 520 * 8 = 12.7 MiB`,
+        // `[333, 512, 700]`: `6 * 512 * 700 * 8 = 17,203,200 B > 16 MiB`).
+        let tail_333 = tail_mask(333);
+        let dirty_large = vec![u64::MAX; 6 * 512 * 700];
+        let mut paged_w = World::from_bits(333, 512, 700, 256, Box::new(AllRock), dirty_large)
+            .expect("valid paged from_bits");
+        {
+            let Occupancy::Paged(p) = &paged_w.bits else {
+                panic!("large from_bits world must pack to Occupancy::Paged");
+            };
+            assert_eq!(p.l1_at(4, 0, 0), TAG_FULL);
+            assert_eq!(p.l1_at(5, 0, 0), TAG_TAIL);
+            assert_eq!(p.live_macro_blocks(), 0);
+            assert_eq!(p.live_subtiles(), 0);
+        }
+        assert_eq!(paged_w.occupancy_word(5, 10, 10), tail_333);
+
+        // Dig and restore an interior voxel inside the tail block (`x = 331 < nx - 1` in `xw = 5`):
+        // must cleanly recompact back to `TAG_TAIL` with zero leaked SubTiles or MacroBlocks!
+        paged_w.queue_dig(331, 10, 10);
+        paged_w.flush();
+        {
+            let Occupancy::Paged(p) = &paged_w.bits else { panic!() };
+            assert_eq!(p.live_macro_blocks(), 1);
+            assert_eq!(p.live_subtiles(), 1);
+        }
+        paged_w.queue_edit(Edit::put(331, 10, 10, 2));
+        paged_w.flush();
+        {
+            let Occupancy::Paged(p) = &paged_w.bits else { panic!() };
+            assert_eq!(p.live_macro_blocks(), 0, "restored tail block must recompact");
+            assert_eq!(p.live_subtiles(), 0, "restored tail subtile must recompact");
+            assert_eq!(p.l1_at(5, 0, 0), TAG_TAIL);
+        }
+        assert_eq!(paged_w.occupancy_word(5, 10, 10), tail_333);
+    }
+
+    #[test]
+    fn fill_chunk_cols_zeroes_dirty_reused_buffers_identically_across_dense_and_paged() {
+        // `nx = 77` (`wx = 2`, `77 % 64 = 13 <= 32`), `ny = 70`, `nz = 69` exercises:
+        // - `TAG_EMPTY` sky chunks (`cy = 2`),
+        // - `TAG_FULL` / `TAG_TAIL` bedrock chunks,
+        // - `TAG_TAIL` upper half (`cx = 3`, `width = 0` out-of-bounds) and `nx = 99` (`cx = 2..3`),
+        // - mixed `SubTile`s where upper 32 bits (`shift = 32`) are all zero,
+        // - partial Y (`70 % 32 = 6`) and partial Z (`69 % 32 = 5`) boundary padding!
+        for size in [[77u32, 70, 69], [96u32, 68, 66]] {
+            let mut dense = World::new(
+                size[0],
+                size[1],
+                size[2],
+                2048,
+                Box::new(OverhangTerrain { certify: false }),
+            );
+            let mut paged = force_paged_world(
+                size,
+                2048,
+                Box::new(OverhangTerrain { certify: true }),
+                2,
+            );
+            // Make chunk (0, 0, 0) solid in `x = 0..16` only (`shift = 32` chunk `(1, 0, 0)` has `col_val == 0`).
+            for z in 0..8 {
+                for x in 32..64 {
+                    if x < size[0] {
+                        dense.queue_dig(x, 0, z);
+                        paged.queue_dig(x, 0, z);
+                    }
+                }
+            }
+            dense.flush();
+            paged.flush();
+
+            let mut buf_dense = [0xDEAD_BEEFu32; CS * CS];
+            let mut buf_paged = [0xCAFE_BABEu32; CS * CS];
+            for cz in 0..=3 {
+                for cy in 0..=3 {
+                    for cx in 0..=4 {
+                        buf_dense.fill(0xDEAD_BEEF);
+                        buf_paged.fill(0xCAFE_BABE);
+                        dense.fill_chunk_cols([cx, cy, cz], &mut buf_dense);
+                        paged.fill_chunk_cols([cx, cy, cz], &mut buf_paged);
+                        assert_eq!(
+                            buf_dense, buf_paged,
+                            "fill_chunk_cols mismatch for size {size:?} chunk [{cx}, {cy}, {cz}]"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
