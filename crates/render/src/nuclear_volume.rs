@@ -10,6 +10,7 @@ use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::post_process::bloom::bloom;
 use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::ExtractComponentPlugin;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
@@ -19,6 +20,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
+use std::collections::{HashMap, HashSet};
 
 /// Maximum simultaneous active volumetric nuclear clouds.
 pub const MAX_NUCLEAR_CLOUDS: usize = 4;
@@ -233,15 +235,48 @@ pub fn evaluate_nuclear_stage(
     }
 }
 
-/// CPU helper matching `nuclear_volume.wgsl`'s reverse-Z perspective & orthographic ray setup.
+/// Safe homogeneous unprojection matching `nuclear_volume.wgsl::unproject_point`.
+#[inline]
+pub fn unproject_reverse_z_point(world_from_clip: Mat4, ndc: Vec2, z: f32) -> Vec3 {
+    let h = world_from_clip * Vec4::new(ndc.x, ndc.y, z, 1.0);
+    let w = if h.w >= 0.0 {
+        h.w.max(1e-30)
+    } else {
+        h.w.min(-1e-30)
+    };
+    h.truncate() / w
+}
+
+/// CPU helper matching `nuclear_volume.wgsl`'s reverse-Z perspective & orthographic ray setup
+/// reconstructed from `z = 1.0` and `z = 0.5` at full `f32` precision.
 pub fn reconstruct_ray_reverse_z(world_from_clip: Mat4, uv: Vec2) -> (Vec3, Vec3) {
     let ndc = Vec2::new(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let near_h = world_from_clip * Vec4::new(ndc.x, ndc.y, 1.0, 1.0);
-    let far_h = world_from_clip * Vec4::new(ndc.x, ndc.y, 0.00001, 1.0);
-    let ro = near_h.truncate() / near_h.w.abs().max(1e-6) * near_h.w.signum();
-    let far_p = far_h.truncate() / far_h.w.abs().max(1e-6) * far_h.w.signum();
-    let rd = (far_p - ro).normalize_or(Vec3::NEG_Z);
+    let ro = unproject_reverse_z_point(world_from_clip, ndc, 1.0);
+    let mid_p = unproject_reverse_z_point(world_from_clip, ndc, 0.5);
+    let rd = (mid_p - ro).normalize_or(Vec3::NEG_Z);
     (ro, rd)
+}
+
+/// Sorts active nuclear clouds near-to-far for front-to-back transmittance compositing,
+/// using planar view depth `dot(bounds_center - cam_pos, cam_fwd)` for orthographic cameras
+/// and Euclidean squared distance for perspective cameras.
+pub fn sort_nuclear_clouds_for_view(
+    clouds: &mut [NuclearStageParams],
+    cam_pos: Vec3,
+    cam_fwd: Vec3,
+    is_ortho: bool,
+) {
+    clouds.sort_by(|a, b| {
+        if is_ortho {
+            (a.bounds_center - cam_pos)
+                .dot(cam_fwd)
+                .total_cmp(&(b.bounds_center - cam_pos).dot(cam_fwd))
+        } else {
+            a.bounds_center
+                .distance_squared(cam_pos)
+                .total_cmp(&b.bounds_center.distance_squared(cam_pos))
+        }
+    });
 }
 
 #[derive(Clone, Copy, Default, ShaderType)]
@@ -335,6 +370,7 @@ struct NuclearViewDraw {
     pipeline: CachedRenderPipelineId,
     uniform_offset: u32,
     active_count: u32,
+    viewport: Option<[f32; 6]>,
 }
 
 #[derive(Resource)]
@@ -342,7 +378,7 @@ struct NuclearVolumetricPipeline {
     layout: BindGroupLayoutDescriptor,
     variants: Variants<RenderPipeline, NuclearSpecializer>,
     uniforms: DynamicUniformBuffer<NuclearUniform>,
-    cached_group: std::sync::Mutex<Option<(BufferId, TextureViewId, BindGroup)>>,
+    cached_groups: std::sync::Mutex<HashMap<Entity, (BufferId, TextureViewId, BindGroup)>>,
     _fallback_depth_tex: Texture,
     fallback_depth_view: TextureView,
 }
@@ -446,7 +482,7 @@ fn init_nuclear_volume(
         layout,
         variants: Variants::new(NuclearSpecializer, desc),
         uniforms: DynamicUniformBuffer::default(),
-        cached_group: std::sync::Mutex::new(None),
+        cached_groups: std::sync::Mutex::new(HashMap::new()),
         _fallback_depth_tex: fallback_depth_tex,
         fallback_depth_view,
     });
@@ -465,6 +501,7 @@ fn prepare_nuclear_volume(
         (
             Entity,
             &ExtractedView,
+            Option<&ExtractedCamera>,
             Option<&bevy::render::camera::TemporalJitter>,
             Option<&ViewPrepassTextures>,
         ),
@@ -472,6 +509,15 @@ fn prepare_nuclear_volume(
     >,
 ) -> Result<(), BevyError> {
     pipeline.uniforms.clear();
+
+    let active_entities: HashSet<Entity> = views.iter().map(|(e, ..)| e).collect();
+    {
+        let mut guard = pipeline
+            .cached_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|e, _| active_entities.contains(e));
+    }
 
     let gas_params = gas.as_ref().map(|g| &g.params);
     let sun_vec = gas_params.map_or(Vec4::new(-0.55, 0.6, -0.55, 1.5), |p| p.sun);
@@ -483,17 +529,24 @@ fn prepare_nuclear_volume(
     let section = gas_params.map_or(Vec4::ZERO, |p| p.section);
     let sim_time = gas_params.map_or(0.0, |p| p.world_quality.y);
 
-    for (view_entity, view, jitter, prepass) in &views {
+    for (view_entity, view, camera, jitter, prepass) in &views {
         let sampled = crate::gas::temporal::sampled_projection(view, jitter);
         let world_from_clip = view.world_from_view.to_matrix() * sampled.inverse();
-        let is_ortho = if view.clip_from_view.w_axis.w.abs() > 0.5 {
-            1.0
-        } else {
-            0.0
-        };
+        let is_ortho_bool = view.clip_from_view.w_axis.w.abs() > 0.5;
+        let is_ortho = if is_ortho_bool { 1.0 } else { 0.0 };
         let cam_pos = view.world_from_view.translation();
         let cam_fwd = Vec3::from(view.world_from_view.forward());
         let has_depth = u32::from(prepass.and_then(|p| p.depth_view()).is_some());
+        let pass_viewport = camera.and_then(|c| c.viewport.as_ref()).and_then(|vp| {
+            (vp.physical_size.x > 0 && vp.physical_size.y > 0).then_some([
+                vp.physical_position.x as f32,
+                vp.physical_position.y as f32,
+                vp.physical_size.x as f32,
+                vp.physical_size.y as f32,
+                vp.depth.start,
+                vp.depth.end,
+            ])
+        });
 
         // Sort active nuclear clouds near-to-far for front-to-back transmittance accumulation.
         let mut sorted: Vec<NuclearStageParams> = state
@@ -503,11 +556,7 @@ fn prepare_nuclear_volume(
             .take(MAX_NUCLEAR_CLOUDS)
             .map(|e| evaluate_nuclear_stage(e.origin, e.age, e.yield_radius, e.seed))
             .collect();
-        sorted.sort_by(|a, b| {
-            a.bounds_center
-                .distance_squared(cam_pos)
-                .total_cmp(&b.bounds_center.distance_squared(cam_pos))
-        });
+        sort_nuclear_clouds_for_view(&mut sorted, cam_pos, cam_fwd, is_ortho_bool);
 
         let active_count = sorted.len() as u32;
         let mut clouds = [NuclearCloudGpu::default(); MAX_NUCLEAR_CLOUDS];
@@ -544,6 +593,7 @@ fn prepare_nuclear_volume(
             pipeline: pipe,
             uniform_offset,
             active_count,
+            viewport: pass_viewport,
         });
     }
 
@@ -552,12 +602,20 @@ fn prepare_nuclear_volume(
 }
 
 fn draw_nuclear_volume(
-    view: ViewQuery<(&ViewTarget, Option<&ViewPrepassTextures>, &NuclearViewDraw), With<GasCamera>>,
+    view: ViewQuery<
+        (
+            Entity,
+            &ViewTarget,
+            Option<&ViewPrepassTextures>,
+            &NuclearViewDraw,
+        ),
+        With<GasCamera>,
+    >,
     pipeline: Res<NuclearVolumetricPipeline>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, draw_info) = view.into_inner();
+    let (view_entity, target, prepass, draw_info) = view.into_inner();
     if draw_info.active_count == 0 {
         return;
     }
@@ -575,13 +633,13 @@ fn draw_nuclear_volume(
 
     let group = {
         let mut guard = pipeline
-            .cached_group
+            .cached_groups
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let buf_id = u_buf.id();
         let depth_id = depth_view.id();
         if let Some((_, _, hit)) = guard
-            .as_ref()
+            .get(&view_entity)
             .filter(|(b, d, _)| *b == buf_id && *d == depth_id)
         {
             hit.clone()
@@ -591,7 +649,7 @@ fn draw_nuclear_volume(
                 &cache.get_bind_group_layout(&pipeline.layout),
                 &BindGroupEntries::with_indices(((0, u_binding), (1, depth_view))),
             );
-            *guard = Some((buf_id, depth_id, bg.clone()));
+            guard.insert(view_entity, (buf_id, depth_id, bg.clone()));
             bg
         }
     };
@@ -604,12 +662,15 @@ fn draw_nuclear_volume(
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
                 label: Some("nuclear volumetric mushroom"),
-                color_attachments: &[Some(target.get_color_attachment())],
+                color_attachments: &[Some(target.get_unsampled_color_attachment())],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+        if let Some(vp) = draw_info.viewport {
+            pass.set_viewport(vp[0], vp[1], vp[2], vp[3], vp[4], vp[5]);
+        }
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, &group, &[draw_info.uniform_offset]);
         pass.draw(0..3, 0..1);
@@ -701,6 +762,56 @@ mod tests {
         assert!(
             ro_corner.distance(ro_c) > 100.0,
             "ortho off-center origin must shift laterally across the near plane"
+        );
+
+        // 3. Distant 20 km ridge occlusion with near = 0.15 (d = 7.5e-6 < old 1e-5 cutoff)
+        //    and near = 10.0 (w = d / near < old 1e-6 clamp trap).
+        for &(near, ridge_dist) in &[(0.15f32, 20_000.0f32), (10.0, 20_000.0), (10.0, 100_000.0)] {
+            let proj = Mat4::perspective_infinite_reverse_rh(0.8, 16.0 / 9.0, near);
+            let clip_from_world = proj * view_from_world;
+            let world_from_clip = clip_from_world.inverse();
+            let (ro, rd) = reconstruct_ray_reverse_z(world_from_clip, Vec2::splat(0.5));
+            assert!(
+                (rd - expected_fwd).length() < 1e-4,
+                "ray dir mismatch for near={near}: {rd:?} vs {expected_fwd:?}"
+            );
+            let ridge_world = eye + expected_fwd * ridge_dist;
+            let ridge_clip = clip_from_world * ridge_world.extend(1.0);
+            let d = ridge_clip.z / ridge_clip.w;
+            assert!(d > 0.0, "reverse-Z depth must stay strictly positive at {ridge_dist}");
+            let unproj = unproject_reverse_z_point(world_from_clip, Vec2::ZERO, d);
+            let scene_dist = (unproj - ro).dot(rd);
+            let expected_dist = ridge_dist - near;
+            assert!(
+                (scene_dist - expected_dist).abs() / expected_dist < 1e-3,
+                "distant occlusion mismatch (near={near}, dist={ridge_dist}): got {scene_dist} vs {expected_dist}"
+            );
+        }
+    }
+
+    #[test]
+    fn ortho_multi_cloud_sort_uses_planar_view_depth_not_euclidean_distance() {
+        let cam_pos = Vec3::new(0.0, 0.0, 0.0);
+        let cam_fwd = Vec3::NEG_Z;
+        // Cloud A is closer along cam_fwd (-Z = -500) but far laterally (X = 1200) -> dist^2 = 1.69e6.
+        // Cloud B is farther along cam_fwd (-Z = -700) and centered (X = 0) -> dist^2 = 0.49e6.
+        let mut c_a = evaluate_nuclear_stage(Vec3::new(1200.0, 0.0, -500.0), 4.0, REFERENCE_YIELD_RADIUS, 1);
+        let mut c_b = evaluate_nuclear_stage(Vec3::new(0.0, 0.0, -700.0), 4.0, REFERENCE_YIELD_RADIUS, 2);
+        c_a.bounds_center = Vec3::new(1200.0, 0.0, -500.0);
+        c_b.bounds_center = Vec3::new(0.0, 0.0, -700.0);
+
+        let mut ortho_clouds = [c_b, c_a];
+        sort_nuclear_clouds_for_view(&mut ortho_clouds, cam_pos, cam_fwd, true);
+        assert_eq!(
+            ortho_clouds[0].bounds_center.z, -500.0,
+            "ortho sort must order by dot(bounds_center - cam_pos, cam_fwd)"
+        );
+
+        let mut persp_clouds = [c_a, c_b];
+        sort_nuclear_clouds_for_view(&mut persp_clouds, cam_pos, cam_fwd, false);
+        assert_eq!(
+            persp_clouds[0].bounds_center.z, -700.0,
+            "perspective sort must order by Euclidean distance to camera"
         );
     }
 

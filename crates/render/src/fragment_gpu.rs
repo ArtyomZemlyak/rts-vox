@@ -779,7 +779,15 @@ impl FragmentGpuInput {
         let alpha_back = 1.0 - self.alpha.clamp(0.0, 1.0);
         let tps = sim_core::TICKS_PER_SECOND as f32;
         let start = ((frame_phase as usize).wrapping_mul(17)) % len;
-        let stride = (len / (max_emitters * 8).max(1)).max(1);
+        let mut stride = (len / (max_emitters * 8).max(1)).max(1);
+        // Ensure `stride` is coprime to `len` so stepping `cursor` visits `len` unique
+        // slots without wrapping onto duplicates when `max_probes <= len`.
+        while stride < len && usize_gcd(stride, len) != 1 {
+            stride += 1;
+        }
+        if stride >= len {
+            stride = 1;
+        }
         let max_probes = len.min(max_emitters * 32);
         let mut cursor = start;
         for _ in 0..max_probes {
@@ -828,6 +836,16 @@ pub struct FlyingFragmentTrail {
     pub radius: f32,
     pub material: u16,
     pub slot_idx: u32,
+}
+
+#[inline]
+const fn usize_gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
 }
 
 enum ExtractedSlotsUpload {
@@ -3133,5 +3151,51 @@ mod tests {
         assert_eq!(trails[0].material, 13);
         assert!((trails[0].pos - Vec3::new(79.0, 34.5, 90.25)).length() < 1e-4);
         assert!((trails[0].radius - 1.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sample_flying_trails_coprime_stride_never_emits_duplicate_slots() {
+        for &(len, max_emitters) in &[
+            (1024usize, 64usize),
+            (1536, 64),
+            (2048, 64),
+            (512, 32),
+            (1000, 64),
+            (7, 8),
+        ] {
+            let mut input = FragmentGpuInput::default();
+            // Populate sparse fast fragments across even indices so non-coprime stride=2 would wrap & duplicate.
+            let mut active = Vec::new();
+            for i in 0..len {
+                let mut slot = GpuFragmentSlot::FREE;
+                slot.pos_scale = [i as f32, 30.0, 0.0, 1.0];
+                if i % 32 == 0 {
+                    let aidx = active.len() as u32;
+                    slot.meta = [0, 13u32 << 16, aidx, 1.0f32.to_bits()];
+                    active.push(GpuActiveMotion {
+                        delta_pos: [1.5, 0.5, 0.0, 0.0],
+                        rot_prev: [0.0, 0.0, 0.0, 1.0],
+                    });
+                } else {
+                    slot.meta = [0, 3u32 << 16, u32::MAX, 1.0f32.to_bits()];
+                }
+                input.set_slot(i as u32, slot);
+            }
+            input.set_active_motion(active);
+            input.set_frame_params(1.0, 0);
+
+            let mut trails = Vec::new();
+            for phase in 0..4u32 {
+                input.sample_flying_trails(phase, max_emitters, 0.35, &mut trails);
+                let mut seen = std::collections::HashSet::new();
+                for tr in &trails {
+                    assert!(
+                        seen.insert(tr.slot_idx),
+                        "duplicate slot_idx {} for len={len}, max_emitters={max_emitters}, phase={phase}",
+                        tr.slot_idx
+                    );
+                }
+            }
+        }
     }
 }

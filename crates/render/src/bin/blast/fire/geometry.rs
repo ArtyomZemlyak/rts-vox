@@ -2457,7 +2457,7 @@ mod tests {
         queue.begin_frame(0.25, 38.0, 1);
         for p in &effects.particles {
             if is_gpu_vfx_particle(p) {
-                emit_particle_to_gpu(&mut queue, p, 0.25, 16.0);
+                emit_particle_to_gpu(&mut queue, &sim, p, 0.25, 16.0);
             }
         }
         assert!(
@@ -2477,7 +2477,7 @@ mod tests {
             delta_pos: [1.5, 0.8, -0.5, 0.0],
             rot_prev: [0.0, 0.0, 0.0, 1.0],
         }]);
-        emit_fragment_trails_to_gpu(&mut queue, &frag_gpu, 1, 16.0);
+        emit_fragment_trails_to_gpu(&mut queue, &sim, &frag_gpu, 1, 16.0);
         assert!(
             queue.pending_len() > before_trails,
             "flying GPU debris fragments must emit smoke/ember trails into GpuVfxQueue"

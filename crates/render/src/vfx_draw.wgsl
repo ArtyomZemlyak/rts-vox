@@ -25,6 +25,8 @@ struct VfxDrawUniform {
     // rgb = lower hemisphere ground bounce irradiance
     sky_down: vec4<f32>,
     section: vec4<f32>,
+    // xy = viewport origin in target pixels, zw = viewport size in target pixels
+    viewport_rect: vec4<f32>,
     // x = viewport_w, y = viewport_h, z = bucket_offset (0 or 32768), w = has_depth (1 or 0)
     viewport_bucket: vec4<u32>,
 };
@@ -92,7 +94,11 @@ fn vs_vfx(
         return out;
     }
 
-    let p_idx = visible_indices[vis_idx];
+    let raw_vis = visible_indices[vis_idx];
+    if raw_vis == 0xFFFFFFFFu {
+        return out;
+    }
+    let p_idx = raw_vis & 32767u;
     if p_idx >= part_len {
         return out;
     }
@@ -158,9 +164,10 @@ fn vs_vfx(
         }
     }
 
-    // 2 triangles = 6 vertices for quad corners in [-1, 1]^2.
+    // 2 triangles = 6 vertices for quad corners in [-1, 1]^2:
+    // Tri 0 = (BL, BR, TR) = (v0, v1, v2), Tri 1 = (BL, TR, TL) = (v3, v4, v5).
     var corner = vec2<f32>(-1.0, -1.0);
-    if vertex_index == 1u || vertex_index == 3u {
+    if vertex_index == 1u {
         corner = vec2<f32>(1.0, -1.0);
     } else if vertex_index == 2u || vertex_index == 4u {
         corner = vec2<f32>(1.0, 1.0);
@@ -219,6 +226,12 @@ fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * 3.14159265 * denom * sqrt(denom));
 }
 
+fn unproject_point(m: mat4x4<f32>, ndc: vec2<f32>, z: f32) -> vec3<f32> {
+    let h = m * vec4<f32>(ndc, z, 1.0);
+    let w = select(min(h.w, -1e-30), max(h.w, 1e-30), h.w >= 0.0);
+    return h.xyz / w;
+}
+
 // Soft depth fade against ViewDepthTexture (reverse-Z, exact for perspective and orthographic).
 fn soft_depth_fade(frag_xy: vec2<f32>, world_pos: vec3<f32>, radius: f32) -> f32 {
     if draw.viewport_bucket.w == 0u {
@@ -230,20 +243,19 @@ fn soft_depth_fade(frag_xy: vec2<f32>, world_pos: vec3<f32>, radius: f32) -> f32
     }
     let px = clamp(vec2<i32>(floor(frag_xy)), vec2<i32>(0), dims - vec2<i32>(1));
     let scene_depth = textureLoad(depth_tex, px, 0);
-    // Reverse-Z sky/infinite far plane.
-    if scene_depth <= 0.00001 {
+    // Reverse-Z infinite sky is strictly 0.0; preserve distant ridges past 15 km.
+    if scene_depth <= 0.0 {
         return 1.0;
     }
-    let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / vec2<f32>(dims);
+    let vp_origin = draw.viewport_rect.xy;
+    let vp_size = max(draw.viewport_rect.zw, vec2<f32>(1.0));
+    let uv = (vec2<f32>(px) + vec2<f32>(0.5) - vp_origin) / vp_size;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let near_h = draw.world_from_clip * vec4<f32>(ndc, 1.0, 1.0);
-    let far_h = draw.world_from_clip * vec4<f32>(ndc, 0.00001, 1.0);
-    let ro = near_h.xyz / max(abs(near_h.w), 1e-6) * sign(near_h.w);
-    let far_p = far_h.xyz / max(abs(far_h.w), 1e-6) * sign(far_h.w);
-    let rd = unit_vec3(far_p - ro, draw.camera_fwd_time.xyz);
-
-    let scene_h = draw.world_from_clip * vec4<f32>(ndc, scene_depth, 1.0);
-    let scene_p = scene_h.xyz / max(abs(scene_h.w), 1e-6) * sign(scene_h.w);
+    // Reconstruct ray from z = 1.0 and z = 0.5 (full f32 precision for reverse-Z persp & ortho).
+    let ro = unproject_point(draw.world_from_clip, ndc, 1.0);
+    let mid_p = unproject_point(draw.world_from_clip, ndc, 0.5);
+    let rd = unit_vec3(mid_p - ro, draw.camera_fwd_time.xyz);
+    let scene_p = unproject_point(draw.world_from_clip, ndc, scene_depth);
 
     let scene_dist = dot(scene_p - ro, rd);
     let frag_dist = dot(world_pos - ro, rd);
@@ -269,6 +281,11 @@ fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
     let r2 = dot(p, p);
     if r2 >= 1.0 {
         discard;
+    }
+    if dot(draw.section.xyz, draw.section.xyz) > 0.5 {
+        if dot(in.world_pos, draw.section.xyz) + draw.section.w < 0.0 {
+            discard;
+        }
     }
 
     let t = in.state.x;
@@ -398,6 +415,11 @@ fn fs_vfx_add(in: VsOut) -> @location(0) vec4<f32> {
     let r2 = dot(p, p);
     if r2 >= 1.0 {
         discard;
+    }
+    if dot(draw.section.xyz, draw.section.xyz) > 0.5 {
+        if dot(in.world_pos, draw.section.xyz) + draw.section.w < 0.0 {
+            discard;
+        }
     }
 
     let t = in.state.x;

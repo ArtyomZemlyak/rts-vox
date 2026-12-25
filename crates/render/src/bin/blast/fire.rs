@@ -113,6 +113,7 @@ pub struct Effects {
     heat_spots: Vec<(HeatCell, u32)>,
     gpu_generation: Option<u64>,
     last_trail_now: f32,
+    trail_phase: u32,
 }
 fn noise(n: u32) -> f32 {
     let n = (n ^ (n >> 16)).wrapping_mul(0x7feb352d);
@@ -213,6 +214,7 @@ impl Effects {
         restored.last_frame = None;
         restored.gpu_generation = None;
         restored.last_trail_now = -1.0;
+        restored.trail_phase = 0;
         for p in &mut restored.particles {
             p.gpu_emitted = false;
         }
@@ -307,6 +309,7 @@ impl Effects {
         self.last_dust_tick = None;
         self.gpu_generation = None;
         self.last_trail_now = -1.0;
+        self.trail_phase = 0;
     }
     /// Capture the live flags before the first tick too; loading a wreck
     /// establishes a baseline, it does not replay its destruction.
@@ -1255,7 +1258,11 @@ impl Effects {
                 if !sim.streams.traces.iter().any(|t| t.from == at) {
                     continue;
                 }
+                let idx = self.particles.len();
                 self.add(point(at), Vec3::ZERO, now, 0.11, 4.7, false);
+                if let Some(p) = self.particles.get_mut(idx) {
+                    p.contact = Some(ContactKind::Flash);
+                }
             }
         }
         for trace in &sim.battle.traces {
@@ -1326,7 +1333,11 @@ impl Effects {
                         .iter()
                         .any(|t| t.serial == id as u32 && t.from == at)
                     {
+                        let idx = self.particles.len();
                         self.add(point(at), Vec3::ZERO, now, 0.11, 4.7, false);
+                        if let Some(p) = self.particles.get_mut(idx) {
+                            p.contact = Some(ContactKind::Flash);
+                        }
                     }
                 }
             }
@@ -1456,6 +1467,7 @@ impl Effects {
         if trace.hit {
             for i in 0..7 {
                 let s = trace.serial.wrapping_add(i);
+                let idx = self.particles.len();
                 self.add(
                     b,
                     Vec3::new(
@@ -1468,6 +1480,9 @@ impl Effects {
                     0.9,
                     false,
                 );
+                if let Some(p) = self.particles.get_mut(idx) {
+                    p.contact = Some(ContactKind::Spark);
+                }
             }
         }
     }
@@ -1946,8 +1961,50 @@ fn is_gpu_vfx_particle(p: &Particle) -> bool {
     true
 }
 
+/// Fixed sim-time cadence (30 Hz) for flying debris GPU smoke/ember trail emission.
+const TRAIL_CADENCE_SECS: f32 = 1.0 / 30.0;
+
+/// Read-only bounded downward terrain probe from `pos` to find real voxel floor height
+/// (respecting both elevated hills and deep craters/quarries without flat-plane teleports).
+fn probe_terrain_floor(sim: &BlastRange, pos: Vec3) -> Option<f32> {
+    let x = pos.x.floor() as i32;
+    let z = pos.z.floor() as i32;
+    if x < 0 || z < 0 || x >= sim.world.nx as i32 || z >= sim.world.nz as i32 {
+        return None;
+    }
+    let start_y = (pos.y.floor() as i32).min(sim.world.ny as i32 - 1);
+    if start_y < 0 {
+        return None;
+    }
+    let min_y = (start_y - 48).max(0);
+    for y in (min_y..=start_y).rev() {
+        if sim_core::blast::material(&sim.world, [x, y, z]) != 0 {
+            return Some((y + 1) as f32);
+        }
+    }
+    None
+}
+
+fn effective_particle_floor(sim: &BlastRange, p: &Particle, fallback_floor: f32) -> f32 {
+    if let Motion::Bounce { at, .. } = p.motion {
+        return at.y;
+    }
+    if p.floor_y > 0.0 {
+        return p.floor_y.min(p.at.y);
+    }
+    if let Some(terrain_y) = probe_terrain_floor(sim, p.at) {
+        return terrain_y.min(p.at.y);
+    }
+    if fallback_floor > -500.0 {
+        fallback_floor.min(p.at.y)
+    } else {
+        -1000.0
+    }
+}
+
 fn emit_particle_to_gpu(
     queue: &mut render::vfx_gpu::GpuVfxQueue,
+    sim: &BlastRange,
     p: &Particle,
     now: f32,
     floor_y: f32,
@@ -1957,61 +2014,58 @@ fn emit_particle_to_gpu(
     if age >= p.life {
         return;
     }
-    let eff_floor = if p.floor_y > 0.0 {
-        p.floor_y
-    } else if floor_y > -500.0 {
-        floor_y
-    } else {
-        -1000.0
-    };
+    let gravity = queue.gravity();
+    let eff_floor = effective_particle_floor(sim, p, floor_y);
     if p.burst_flash {
         let scale = (p.edge / 9.0).clamp(0.55, 2.8);
-        queue.push_explosion_burst(p.at, scale, eff_floor, p.seed);
+        queue.push_explosion_burst(p.at, scale, eff_floor, p.seed, age);
         return;
     }
     if !p.smoke {
         if p.contact == Some(ContactKind::Spark) {
-            queue.push(
-                GpuParticle::new(
-                    p.at,
-                    p.velocity,
-                    p.life,
-                    (p.edge * 0.85).max(0.22),
-                    (p.edge * 0.28).max(0.10),
-                    eff_floor,
-                    0.28,
-                    [11.0, 7.2, 2.8, 0.96],
-                    ParticleArchetype::HotSpark,
-                    ParticleBlend::Additive,
-                    7.5,
-                    0.36,
-                    p.seed,
-                )
-                .with_age(age),
-            );
+            if let Some(gp) = GpuParticle::new(
+                p.at,
+                p.velocity,
+                p.life,
+                (p.edge * 0.85).max(0.22),
+                (p.edge * 0.28).max(0.10),
+                eff_floor,
+                0.28,
+                [11.0, 7.2, 2.8, 0.96],
+                ParticleArchetype::HotSpark,
+                ParticleBlend::Additive,
+                7.5,
+                0.36,
+                p.seed,
+            )
+            .advance_for_age(age, gravity)
+            {
+                queue.push(gp);
+            }
             return;
         }
         // Burst flames and sustained wreck fire tongues -> 6-way lit blackbody fireballs.
         let r0 = (p.edge * 0.65).max(0.55);
         let r1 = (p.edge * 1.45).max(1.2);
-        queue.push(
-            GpuParticle::new(
-                p.at,
-                p.velocity,
-                p.life,
-                r0,
-                r1,
-                eff_floor,
-                if p.burst_flame { 1.45 } else { 0.85 },
-                [0.24, 0.16, 0.11, if p.burst_flame { 0.88 } else { 0.78 }],
-                ParticleArchetype::Fireball,
-                ParticleBlend::AlphaLit,
-                1.0,
-                0.0,
-                p.seed,
-            )
-            .with_age(age),
-        );
+        if let Some(gp) = GpuParticle::new(
+            p.at,
+            p.velocity,
+            p.life,
+            r0,
+            r1,
+            eff_floor,
+            if p.burst_flame { 1.45 } else { 0.85 },
+            [0.24, 0.16, 0.11, if p.burst_flame { 0.88 } else { 0.78 }],
+            ParticleArchetype::Fireball,
+            ParticleBlend::AlphaLit,
+            1.0,
+            0.0,
+            p.seed,
+        )
+        .advance_for_age(age, gravity)
+        {
+            queue.push(gp);
+        }
         return;
     }
 
@@ -2091,35 +2145,37 @@ fn emit_particle_to_gpu(
             p.velocity,
         )
     };
-    queue.push(
-        GpuParticle::new(
-            p.at,
-            vel,
-            p.life,
-            r0.max(0.25),
-            r1.max(0.45),
-            eff_floor,
-            drag,
-            [rgb[0], rgb[1], rgb[2], alpha],
-            arch,
-            ParticleBlend::AlphaLit,
-            1.0,
-            0.0,
-            p.seed,
-        )
-        .with_age(age),
-    );
+    if let Some(gp) = GpuParticle::new(
+        p.at,
+        vel,
+        p.life,
+        r0.max(0.25),
+        r1.max(0.45),
+        eff_floor,
+        drag,
+        [rgb[0], rgb[1], rgb[2], alpha],
+        arch,
+        ParticleBlend::AlphaLit,
+        1.0,
+        0.0,
+        p.seed,
+    )
+    .advance_for_age(age, gravity)
+    {
+        queue.push(gp);
+    }
 }
 
 fn emit_fragment_trails_to_gpu(
     queue: &mut render::vfx_gpu::GpuVfxQueue,
+    sim: &BlastRange,
     fragments_gpu: &render::fragment_gpu::FragmentGpuInput,
-    frame_phase: u32,
+    trail_phase: u32,
     floor_y: f32,
 ) {
     use render::vfx_gpu::{GpuParticle, ParticleArchetype, ParticleBlend};
     let mut trails = Vec::with_capacity(64);
-    fragments_gpu.sample_flying_trails(frame_phase, 64, 0.35, &mut trails);
+    fragments_gpu.sample_flying_trails(trail_phase, 64, 0.35, &mut trails);
     for (idx, tr) in trails.into_iter().enumerate() {
         // Foliage clumps should not emit combustion smoke trails.
         if tr.material == 4 {
@@ -2128,7 +2184,7 @@ fn emit_fragment_trails_to_gpu(
         let seed = tr
             .slot_idx
             .wrapping_mul(73_856_093)
-            ^ frame_phase.wrapping_mul(19_349_663)
+            ^ trail_phase.wrapping_mul(19_349_663)
             ^ (idx as u32).wrapping_mul(83_492_791);
         let molten = matches!(tr.material, 13 | 14 | 16);
         let shade = if molten {
@@ -2138,6 +2194,13 @@ fn emit_fragment_trails_to_gpu(
         } else {
             [0.29, 0.24, 0.18]
         };
+        let eff_floor = if let Some(terrain_y) = probe_terrain_floor(sim, tr.pos) {
+            terrain_y.min(tr.pos.y)
+        } else if floor_y > -500.0 {
+            floor_y.min(tr.pos.y)
+        } else {
+            -1000.0
+        };
         let r0 = (tr.radius * 0.72).clamp(0.45, 2.2);
         let r1 = (tr.radius * 2.15).clamp(1.2, 5.5);
         queue.push(GpuParticle::new(
@@ -2146,7 +2209,7 @@ fn emit_fragment_trails_to_gpu(
             if molten { 0.85 } else { 0.58 } + noise(seed) * 0.35,
             r0,
             r1,
-            floor_y,
+            eff_floor,
             1.45,
             [shade[0], shade[1], shade[2], if molten { 0.42 } else { 0.28 }],
             ParticleArchetype::DebrisTrail,
@@ -2162,7 +2225,7 @@ fn emit_fragment_trails_to_gpu(
                 0.28 + noise(seed + 11) * 0.22,
                 0.32,
                 0.12,
-                floor_y,
+                eff_floor,
                 0.35,
                 [9.5, 4.8, 1.2, 0.90],
                 ParticleArchetype::HotSpark,
@@ -2284,22 +2347,36 @@ pub fn draw(
     if let Some(mut vfx_queue) = gpu_fx.0 {
         vfx_queue.begin_frame(now, contact_gravity(&scene.sim), scene.generation);
         if fx.gpu_generation != Some(scene.generation) {
+            vfx_queue.clear();
             fx.gpu_generation = Some(scene.generation);
             fx.last_trail_now = -1.0;
+            fx.trail_phase = 0;
             for p in &mut fx.particles {
                 p.gpu_emitted = false;
             }
         }
         for p in &mut fx.particles {
             if !p.gpu_emitted && is_gpu_vfx_particle(p) {
-                emit_particle_to_gpu(&mut vfx_queue, p, now, ground_floor);
+                emit_particle_to_gpu(&mut vfx_queue, &scene.sim, p, now, ground_floor);
                 p.gpu_emitted = true;
             }
         }
-        if !scene.paused && now > fx.last_trail_now + 1e-4 {
+        if now < fx.last_trail_now {
+            fx.last_trail_now = -1.0;
+        }
+        if !scene.paused
+            && (fx.last_trail_now < 0.0 || now >= fx.last_trail_now + TRAIL_CADENCE_SECS)
+        {
             if let Some(frag_gpu) = gpu_fx.2.as_deref() {
-                emit_fragment_trails_to_gpu(&mut vfx_queue, frag_gpu, scene.frame, ground_floor);
+                emit_fragment_trails_to_gpu(
+                    &mut vfx_queue,
+                    &scene.sim,
+                    frag_gpu,
+                    fx.trail_phase,
+                    ground_floor,
+                );
             }
+            fx.trail_phase = fx.trail_phase.wrapping_add(1);
             fx.last_trail_now = now;
         }
     }
@@ -2351,8 +2428,15 @@ pub fn draw(
     let eye = cam_sample.map_or(Vec3::ZERO, |(t, _, _)| t.translation);
     let cam_up = cam_sample.map_or(Vec3::Y, |(t, _, _)| t.rotation * Vec3::Y);
     // Cooling sparks also contribute alpha-blended soot. Sort the shared stream.
-    let mut particles = Vec::with_capacity(fx.particles.len());
+    let mut particles = Vec::with_capacity(if gpu_vfx_active {
+        fx.particles.len().min(256)
+    } else {
+        fx.particles.len()
+    });
     for p in &fx.particles {
+        if gpu_vfx_active && is_gpu_vfx_particle(p) {
+            continue;
+        }
         let age = (now - p.born).max(0.0);
         let t = age / p.life;
         if t >= 1.0 {
@@ -3660,6 +3744,51 @@ mod tests {
                 .iter()
                 .any(|p| p.contact == Some(ContactKind::Spark)),
             "12 missing ordinary battle lasers must not starve walker_lasers hit sparks"
+        );
+    }
+
+    #[test]
+    fn gpu_floor_respects_planned_bounce_and_crater_depth_without_upward_teleport() {
+        let mut sim = BlastRange::new(config(false, false));
+        let ground = sim.ground_level() as f32;
+        // Dig a deep crater at (120, 4..=16, 120) below flat ground_level().
+        for y in 4..=(sim.ground_level() as u32 + 2) {
+            sim.world.queue_edit(voxel::Edit::dig(120, y, 120));
+        }
+        sim.world.flush();
+
+        // 1. Particle inside crater below ground_level must NEVER get floor above its own y.
+        let mut fx = Effects::default();
+        fx.add(Vec3::new(120.5, 7.0, 120.5), Vec3::new(2.0, -4.0, 0.0), 0.0, 1.0, 2.0, true);
+        let crater_floor = effective_particle_floor(&sim, &fx.particles[0], ground);
+        assert!(
+            crater_floor <= 7.0,
+            "crater particle floor {crater_floor} exceeded spawn y=7.0 (ground_level={ground})"
+        );
+
+        // 2. Spark with Motion::Bounce uses planned bounce at.y directly.
+        fx.add(Vec3::new(120.5, 18.0, 120.5), Vec3::new(10.0, -5.0, 0.0), 0.0, 1.0, 1.0, false);
+        fx.particles[1].motion = Motion::Bounce {
+            time: 0.2,
+            at: Vec3::new(122.0, 5.25, 120.5),
+        };
+        assert_eq!(effective_particle_floor(&sim, &fx.particles[1], ground), 5.25);
+
+        // 3. Strider MG muzzle flashes & bullet-hit sparks route to Flash / Spark (not Fireball).
+        let trace = sim_core::blast::weapons::Trace {
+            from: [fx::Fx::from_int(10), fx::Fx::from_int(20), fx::Fx::from_int(30)],
+            to: [fx::Fx::from_int(40), fx::Fx::from_int(20), fx::Fx::from_int(30)],
+            hit: true,
+            serial: 9,
+        };
+        let before = fx.particles.len();
+        fx.capture_bullet(&trace, 0.5);
+        assert_eq!(fx.particles.len(), before + 7);
+        assert!(
+            fx.particles[before..]
+                .iter()
+                .all(|p| p.contact == Some(ContactKind::Spark)),
+            "bullet-hit sparks must carry ContactKind::Spark for additive GPU HotSpark routing"
         );
     }
 }

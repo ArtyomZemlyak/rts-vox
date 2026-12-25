@@ -24,10 +24,15 @@ struct IndirectArgs {
 struct VfxSimUniform {
     clip_from_world: mat4x4<f32>,
     frustum_planes: array<vec4<f32>, 6>,
+    // xyz = camera world pos, w = 1.0 for orthographic, 0.0 for perspective
+    camera_pos_ortho: vec4<f32>,
+    // xyz = camera forward unit vector, w = sim_time
+    camera_fwd_time: vec4<f32>,
     section: vec4<f32>,
     // x = dt, y = sim_time, z = proj_px_scale, w = gravity
     time_params: vec4<f32>,
-    // x = spawn_count, y = ring_head, z = capacity (32768), w = clear_all (0 or 1)
+    // Global passes: x = spawn_count, y = ring_head, z = capacity (32768), w = clear_all (0 or 1)
+    // Cull/sort passes: x = bitonic_k, y = bitonic_j, z = capacity (32768), w = sort_n
     counts: vec4<u32>,
 };
 
@@ -36,6 +41,8 @@ struct VfxSimUniform {
 @group(0) @binding(2) var<storage, read_write> particles: array<GpuParticle>;
 @group(0) @binding(3) var<storage, read_write> indirect_args: array<IndirectArgs>;
 @group(0) @binding(4) var<storage, read_write> visible_indices: array<u32>;
+
+var<workgroup> bitonic_smem: array<u32, 512>;
 
 const RING_MASK: u32 = 32767u;
 
@@ -136,8 +143,9 @@ fn spawn_particles(
     }
 }
 
+// Global once-per-frame physics integration pass (decoupled from per-view culling).
 @compute @workgroup_size(64)
-fn step_and_cull(
+fn integrate_particles(
     @builtin(workgroup_id) wg_id: vec3<u32>,
     @builtin(num_workgroups) num_wg: vec3<u32>,
     @builtin(local_invocation_index) local_idx: u32,
@@ -155,105 +163,135 @@ fn step_and_cull(
     }
 
     let dt = clamp(sim.time_params.x, 0.0, 0.1);
-    var age = p.pos_age.w + dt;
+    let age = p.pos_age.w + dt;
     if age >= life {
         particles[idx].vel_life.w = 0.0;
+        return;
+    }
+    if dt <= 0.0 {
         return;
     }
 
     let t = clamp(age / max(life, 1e-4), 0.0, 1.0);
     let packed_meta = p.color_meta.z;
     let arch = packed_meta & 255u;
-    let blend_bucket = min((packed_meta >> 8u) & 255u, 1u);
-    let stretch_max = 1.0 + f32((packed_meta >> 16u) & 255u) * (11.0 / 255.0);
     let bounce = f32((packed_meta >> 24u) & 255u) * (1.0 / 255.0);
 
     var pos = p.pos_age.xyz;
     var vel = p.vel_life.xyz;
     let radius = mix(p.size_phys.x, p.size_phys.y, t);
 
-    if dt > 0.0 {
-        let gravity = max(sim.time_params.w, 1.0);
-        var accel = vec3<f32>(0.0);
-        var curl_gain = 0.0;
-        var curl_freq = 0.085;
+    let gravity = max(sim.time_params.w, 1.0);
+    var accel = vec3<f32>(0.0);
+    var curl_gain = 0.0;
+    var curl_freq = 0.085;
 
-        if arch == ARCH_DENSE_SMOKE {
-            // Buoyant smoke rises faster when hot and slows as it cools into ambient air.
-            accel.y = mix(7.2, 2.1, t);
-            curl_gain = 5.4;
-            curl_freq = 0.075;
-        } else if arch == ARCH_FIREBALL {
-            // Intense thermal updraft early, curling outward as the crown rolls over.
-            accel.y = mix(14.5, 3.2, t);
-            curl_gain = 8.2;
-            curl_freq = 0.095;
-        } else if arch == ARCH_HOT_SPARK {
-            accel.y = -gravity;
-            curl_gain = 1.6;
-            curl_freq = 0.14;
-        } else if arch == ARCH_GROUND_DUST {
-            accel.y = mix(1.8, -3.2, t);
-            curl_gain = 3.8;
-            curl_freq = 0.10;
-        } else if arch == ARCH_DEBRIS_TRAIL {
-            accel.y = mix(3.4, 1.4, t);
-            curl_gain = 4.6;
-            curl_freq = 0.11;
-        } else if arch == ARCH_STEAM_VAPOR {
-            accel.y = mix(5.5, 2.4, t);
-            curl_gain = 3.2;
-            curl_freq = 0.10;
-        } else {
-            // Cold annihilation vapor drifts slowly with gentle upward eddies.
-            accel.y = 1.6;
-            curl_gain = 2.8;
-            curl_freq = 0.09;
-        }
+    if arch == ARCH_DENSE_SMOKE {
+        // Buoyant smoke rises faster when hot and slows as it cools into ambient air.
+        accel.y = mix(7.2, 2.1, t);
+        curl_gain = 5.4;
+        curl_freq = 0.075;
+    } else if arch == ARCH_FIREBALL {
+        // Intense thermal updraft early, curling outward as the crown rolls over.
+        accel.y = mix(14.5, 3.2, t);
+        curl_gain = 8.2;
+        curl_freq = 0.095;
+    } else if arch == ARCH_HOT_SPARK {
+        accel.y = -gravity;
+        curl_gain = 1.6;
+        curl_freq = 0.14;
+    } else if arch == ARCH_GROUND_DUST {
+        accel.y = mix(1.8, -3.2, t);
+        curl_gain = 3.8;
+        curl_freq = 0.10;
+    } else if arch == ARCH_DEBRIS_TRAIL {
+        accel.y = mix(3.4, 1.4, t);
+        curl_gain = 4.6;
+        curl_freq = 0.11;
+    } else if arch == ARCH_STEAM_VAPOR {
+        accel.y = mix(5.5, 2.4, t);
+        curl_gain = 3.2;
+        curl_freq = 0.10;
+    } else {
+        // Cold annihilation vapor drifts slowly with gentle upward eddies.
+        accel.y = 1.6;
+        curl_gain = 2.8;
+        curl_freq = 0.09;
+    }
 
-        if curl_gain > 0.0 {
-            let wind_phase = vec3<f32>(sim.time_params.y * 0.22, -sim.time_params.y * 0.35, sim.time_params.y * 0.14);
-            let curl = curl_noise_3d(pos * curl_freq + wind_phase);
-            accel = accel + curl * curl_gain;
-        }
+    if curl_gain > 0.0 {
+        let wind_phase = vec3<f32>(sim.time_params.y * 0.22, -sim.time_params.y * 0.35, sim.time_params.y * 0.14);
+        let curl = curl_noise_3d(pos * curl_freq + wind_phase);
+        accel = accel + curl * curl_gain;
+    }
 
-        vel = vel + accel * dt;
+    vel = vel + accel * dt;
 
-        // Unconditionally stable quadratic air drag.
-        let drag = max(p.size_phys.w, 0.0);
-        let speed = sqrt(dot(vel, vel));
-        let damp = 1.0 / (1.0 + drag * dt * (1.0 + 0.035 * speed));
-        vel = vel * damp;
+    // Unconditionally stable quadratic air drag.
+    let drag = max(p.size_phys.w, 0.0);
+    let speed = sqrt(dot(vel, vel));
+    let damp = 1.0 / (1.0 + drag * dt * (1.0 + 0.035 * speed));
+    vel = vel * damp;
 
-        pos = pos + vel * dt;
+    pos = pos + vel * dt;
 
-        // Ground height bounce (sparks) or slide/spread (dust & smoke).
-        let floor_y = p.size_phys.z;
-        if floor_y > -500.0 {
-            let contact_y = floor_y + select(radius * 0.22, 0.14, arch == ARCH_HOT_SPARK);
-            if pos.y < contact_y {
-                pos.y = contact_y;
-                if vel.y < 0.0 {
-                    if bounce > 0.02 {
-                        vel.y = -vel.y * bounce;
-                        vel.x = vel.x * 0.72;
-                        vel.z = vel.z * 0.72;
-                    } else {
-                        // Ground-impinging dust/smoke spreads radially along the floor.
-                        let spill = min(-vel.y * 0.35, 6.0);
-                        let seed_ang = f32(p.color_meta.w & 4095u) * (6.2831853 / 4096.0);
-                        vel.x = vel.x * 0.88 + cos(seed_ang) * spill;
-                        vel.z = vel.z * 0.88 + sin(seed_ang) * spill;
-                        vel.y = 0.0;
-                    }
-                }
+    // Ground height bounce (sparks) or slide/spread (dust & smoke) — only when descending
+    // so particles born inside craters/quarries or rising past ledges never teleport upward.
+    let floor_y = p.size_phys.z;
+    if floor_y > -500.0 {
+        let contact_y = floor_y + select(radius * 0.22, 0.14, arch == ARCH_HOT_SPARK);
+        if pos.y < contact_y && vel.y < 0.0 {
+            pos.y = contact_y;
+            if bounce > 0.02 {
+                vel.y = -vel.y * bounce;
+                vel.x = vel.x * 0.72;
+                vel.z = vel.z * 0.72;
+            } else {
+                // Ground-impinging dust/smoke spreads radially along the floor.
+                let spill = min(-vel.y * 0.35, 6.0);
+                let seed_ang = f32(p.color_meta.w & 4095u) * (6.2831853 / 4096.0);
+                vel.x = vel.x * 0.88 + cos(seed_ang) * spill;
+                vel.z = vel.z * 0.88 + sin(seed_ang) * spill;
+                vel.y = 0.0;
             }
         }
-
-        p.pos_age = vec4<f32>(pos, age);
-        p.vel_life = vec4<f32>(vel, life);
-        particles[idx] = p;
     }
+
+    p.pos_age = vec4<f32>(pos, age);
+    p.vel_life = vec4<f32>(vel, life);
+    particles[idx] = p;
+}
+
+// Per-view frustum culling, subpixel reject, and indirect compaction with 17-bit
+// back-to-front depth sort keys for AlphaLit (bucket 0).
+@compute @workgroup_size(64)
+fn cull_and_compact(
+    @builtin(workgroup_id) wg_id: vec3<u32>,
+    @builtin(num_workgroups) num_wg: vec3<u32>,
+    @builtin(local_invocation_index) local_idx: u32,
+) {
+    let idx = (wg_id.x + wg_id.y * num_wg.x) * 64u + local_idx;
+    let cap = min(sim.counts.z, arrayLength(&particles));
+    if idx >= cap {
+        return;
+    }
+
+    let p = particles[idx];
+    let life = p.vel_life.w;
+    let age = p.pos_age.w;
+    if life <= 0.0 || age >= life {
+        return;
+    }
+
+    let t = clamp(max(age, 0.0) / max(life, 1e-4), 0.0, 1.0);
+    let packed_meta = p.color_meta.z;
+    let arch = packed_meta & 255u;
+    let blend_bucket = min((packed_meta >> 8u) & 255u, 1u);
+    let stretch_max = 1.0 + f32((packed_meta >> 16u) & 255u) * (11.0 / 255.0);
+
+    let pos = p.pos_age.xyz;
+    let vel = p.vel_life.xyz;
+    let radius = mix(p.size_phys.x, p.size_phys.y, t);
 
     // Section-cut clipping in Laboratory mode.
     if dot(sim.section.xyz, sim.section.xyz) > 0.5 {
@@ -262,9 +300,11 @@ fn step_and_cull(
         }
     }
 
-    // Conservative bounding radius including velocity elongation for sparks/tracers.
+    // Conservative bounding radius matching vfx_draw.wgsl stretch & dust aspect.
     let speed = sqrt(dot(vel, vel));
-    let cull_r = max(radius, 0.15) * clamp(1.0 + speed * 0.04, 1.0, stretch_max);
+    let stretch_gain = select(0.032, 0.085, arch == ARCH_HOT_SPARK);
+    let dust_pad = select(1.0, 1.18, arch == ARCH_GROUND_DUST);
+    let cull_r = max(radius, 0.15) * dust_pad * clamp(1.0 + speed * stretch_gain, 1.0, stretch_max);
 
     // 6-plane frustum sphere test (reverse-Z planes extracted on CPU).
     for (var fi = 0u; fi < 6u; fi = fi + 1u) {
@@ -284,18 +324,181 @@ fn step_and_cull(
     if blend_bucket >= arrayLength(&indirect_args) {
         return;
     }
+    let sort_n = min(sim.counts.w, cap);
+    let bucket_limit = select(cap, sort_n, blend_bucket == 0u);
+    if bucket_limit == 0u {
+        return;
+    }
+
     let out_slot = atomicAdd(&indirect_args[blend_bucket].instance_count, 1u);
-    if out_slot < cap {
+    if out_slot < bucket_limit {
         let dst = blend_bucket * cap + out_slot;
         if dst < arrayLength(&visible_indices) {
-            visible_indices[dst] = idx;
+            if blend_bucket == 0u {
+                // Pack strictly-unique 32-bit back-to-front key: (depth_u17 << 15) | p_idx.
+                // Ascending sort orders farthest (0) first and nearest (131071) last, with
+                // deterministic p_idx tie-breaking (zero Z-flicker even while paused).
+                var far_to_near = 0.5;
+                if sim.camera_pos_ortho.w > 0.5 {
+                    let cw = select(min(clip.w, -1e-6), max(clip.w, 1e-6), clip.w >= 0.0);
+                    far_to_near = clamp(clip.z / cw, 0.0, 1.0);
+                } else {
+                    let z_view = max(dot(pos - sim.camera_pos_ortho.xyz, sim.camera_fwd_time.xyz), 0.0);
+                    far_to_near = 1.0 - clamp(log2(z_view + 1.0) * (1.0 / 16.0), 0.0, 1.0);
+                }
+                let depth_u17 = u32(clamp(far_to_near * 131071.0, 0.0, 131071.0));
+                visible_indices[dst] = (depth_u17 << 15u) | (idx & RING_MASK);
+            } else {
+                visible_indices[dst] = idx & RING_MASK;
+            }
         }
     }
 }
 
-@compute @workgroup_size(4)
-fn clamp_indirect(@builtin(local_invocation_index) idx: u32) {
-    if idx < 2u && idx < arrayLength(&indirect_args) {
-        atomicMin(&indirect_args[idx].instance_count, sim.counts.z);
+// Clamps both indirect instance counts and pads unused AlphaLit sort slots [lit_count .. sort_n)
+// with sentinel 0xFFFFFFFF so in-place bitonic sort keeps all valid keys packed at [0 .. lit_count).
+@compute @workgroup_size(64)
+fn clamp_and_pad_lit(
+    @builtin(workgroup_id) wg_id: vec3<u32>,
+    @builtin(num_workgroups) num_wg: vec3<u32>,
+    @builtin(local_invocation_index) local_idx: u32,
+) {
+    let idx = (wg_id.x + wg_id.y * num_wg.x) * 64u + local_idx;
+    let cap = min(sim.counts.z, arrayLength(&particles));
+    let sort_n = min(sim.counts.w, cap);
+    if idx == 0u && arrayLength(&indirect_args) >= 2u {
+        atomicMin(&indirect_args[0].instance_count, sort_n);
+        atomicMin(&indirect_args[1].instance_count, cap);
+    }
+    if idx < sort_n && idx < arrayLength(&visible_indices) && arrayLength(&indirect_args) >= 1u {
+        let lit_count = min(atomicLoad(&indirect_args[0].instance_count), sort_n);
+        if idx >= lit_count {
+            visible_indices[idx] = 0xFFFFFFFFu;
+        }
+    }
+}
+
+// Sorts each 512-element tile of AlphaLit keys in workgroup shared memory (stages k = 2..512).
+@compute @workgroup_size(256)
+fn bitonic_local_512(
+    @builtin(workgroup_id) wg_id: vec3<u32>,
+    @builtin(num_workgroups) num_wg: vec3<u32>,
+    @builtin(local_invocation_index) tid: u32,
+) {
+    let base = (wg_id.x + wg_id.y * num_wg.x) * 512u;
+    let sort_n = min(sim.counts.w, min(sim.counts.z, arrayLength(&visible_indices)));
+    let g0 = base + tid;
+    let g1 = base + tid + 256u;
+    if g0 < sort_n {
+        bitonic_smem[tid] = visible_indices[g0];
+    } else {
+        bitonic_smem[tid] = 0xFFFFFFFFu;
+    }
+    if g1 < sort_n {
+        bitonic_smem[tid + 256u] = visible_indices[g1];
+    } else {
+        bitonic_smem[tid + 256u] = 0xFFFFFFFFu;
+    }
+    workgroupBarrier();
+
+    for (var k_shift = 1u; k_shift <= 9u; k_shift = k_shift + 1u) {
+        let k = 1u << k_shift;
+        for (var j_shift = i32(k_shift) - 1; j_shift >= 0; j_shift = j_shift - 1) {
+            let j = 1u << u32(j_shift);
+            let low_mask = j - 1u;
+            let idx_a = ((tid & (~low_mask)) << 1u) | (tid & low_mask);
+            let idx_b = idx_a | j;
+            let ascending = ((base + idx_a) & k) == 0u;
+            let va = bitonic_smem[idx_a];
+            let vb = bitonic_smem[idx_b];
+            if (va > vb) == ascending {
+                bitonic_smem[idx_a] = vb;
+                bitonic_smem[idx_b] = va;
+            }
+            workgroupBarrier();
+        }
+    }
+
+    if g0 < sort_n {
+        visible_indices[g0] = bitonic_smem[tid];
+    }
+    if g1 < sort_n {
+        visible_indices[g1] = bitonic_smem[tid + 256u];
+    }
+}
+
+// Global bitonic compare-and-swap pass for outer stages (k >= 1024, j >= 512).
+@compute @workgroup_size(64)
+fn bitonic_global_step(
+    @builtin(workgroup_id) wg_id: vec3<u32>,
+    @builtin(num_workgroups) num_wg: vec3<u32>,
+    @builtin(local_invocation_index) local_idx: u32,
+) {
+    let k = sim.counts.x;
+    let j = sim.counts.y;
+    let sort_n = min(sim.counts.w, min(sim.counts.z, arrayLength(&visible_indices)));
+    let pair_id = (wg_id.x + wg_id.y * num_wg.x) * 64u + local_idx;
+    if pair_id >= (sort_n >> 1u) || j == 0u {
+        return;
+    }
+    let low_mask = j - 1u;
+    let idx_a = ((pair_id & (~low_mask)) << 1u) | (pair_id & low_mask);
+    let idx_b = idx_a | j;
+    if idx_b >= sort_n {
+        return;
+    }
+    let ascending = (idx_a & k) == 0u;
+    let va = visible_indices[idx_a];
+    let vb = visible_indices[idx_b];
+    if (va > vb) == ascending {
+        visible_indices[idx_a] = vb;
+        visible_indices[idx_b] = va;
+    }
+}
+
+// Local 512-element bitonic merge finish (j = 256 down to 1) for outer stage k >= 1024.
+@compute @workgroup_size(256)
+fn bitonic_local_merge_512(
+    @builtin(workgroup_id) wg_id: vec3<u32>,
+    @builtin(num_workgroups) num_wg: vec3<u32>,
+    @builtin(local_invocation_index) tid: u32,
+) {
+    let k = sim.counts.x;
+    let base = (wg_id.x + wg_id.y * num_wg.x) * 512u;
+    let sort_n = min(sim.counts.w, min(sim.counts.z, arrayLength(&visible_indices)));
+    let ascending = (base & k) == 0u;
+    let g0 = base + tid;
+    let g1 = base + tid + 256u;
+    if g0 < sort_n {
+        bitonic_smem[tid] = visible_indices[g0];
+    } else {
+        bitonic_smem[tid] = 0xFFFFFFFFu;
+    }
+    if g1 < sort_n {
+        bitonic_smem[tid + 256u] = visible_indices[g1];
+    } else {
+        bitonic_smem[tid + 256u] = 0xFFFFFFFFu;
+    }
+    workgroupBarrier();
+
+    for (var j_shift = 8; j_shift >= 0; j_shift = j_shift - 1) {
+        let j = 1u << u32(j_shift);
+        let low_mask = j - 1u;
+        let idx_a = ((tid & (~low_mask)) << 1u) | (tid & low_mask);
+        let idx_b = idx_a | j;
+        let va = bitonic_smem[idx_a];
+        let vb = bitonic_smem[idx_b];
+        if (va > vb) == ascending {
+            bitonic_smem[idx_a] = vb;
+            bitonic_smem[idx_b] = va;
+        }
+        workgroupBarrier();
+    }
+
+    if g0 < sort_n {
+        visible_indices[g0] = bitonic_smem[tid];
+    }
+    if g1 < sort_n {
+        visible_indices[g1] = bitonic_smem[tid + 256u];
     }
 }

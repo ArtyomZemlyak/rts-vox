@@ -144,14 +144,15 @@ fn sample_nuclear_field(c: NuclearCloudGpu, pos: vec3<f32>, detailed: bool) -> v
     let seed = c.stage.w;
 
     // 1. Toroidal Rolling Mushroom Cap (with poloidal vortex curl advection!)
+    // Divide each stretched SDF by its maximum axis scale so |grad(sdf)| <= 1 (1-Lipschitz).
     let rel_cap = pos - cap_center;
     let rho_cap = sqrt(rel_cap.x * rel_cap.x + rel_cap.z * rel_cap.z);
     let dr_tor = rho_cap - r_maj;
     let dy_tor = rel_cap.y * 1.18;
-    let d_torus = sqrt(dr_tor * dr_tor + dy_tor * dy_tor) - r_min;
+    let d_torus = (sqrt(dr_tor * dr_tor + dy_tor * dy_tor) - r_min) * (1.0 / 1.18);
     // Domed upper anvil crown bridging the torus throat.
     let dome_rel = vec3<f32>(rel_cap.x, (rel_cap.y - r_min * 0.26) * 1.36, rel_cap.z);
-    let d_dome = sqrt(dot(dome_rel, dome_rel)) - (r_maj + r_min * 0.64);
+    let d_dome = (sqrt(dot(dome_rel, dome_rel)) - (r_maj + r_min * 0.64)) * (1.0 / 1.36);
     let d_cap_base = smin(d_torus, d_dome, r_min * 0.44);
 
     // 2. Early Incandescent Fireball Sphere
@@ -177,20 +178,19 @@ fn sample_nuclear_field(c: NuclearCloudGpu, pos: vec3<f32>, detailed: bool) -> v
     let stem_active = smoothstep(0.35, 1.45, age);
     let d_stem = select(1e5, max(stem_horiz, stem_vert), stem_active > 0.01);
 
-    // 4. Ground Mach-Stem Dust Skirt (hugging the crater rim)
+    // 4. Ground Mach-Stem Dust Skirt (continuous 1-Lipschitz ellipsoid, zero vertical cutoff jump)
     let skirt_r = c.stem_skirt.z;
     let skirt_h = max(c.stem_skirt.w, 12.0);
     let g_rel = pos - origin;
     let rho_g = sqrt(g_rel.x * g_rel.x + g_rel.z * g_rel.z);
-    let sk_dr = (rho_g - skirt_r * 0.56) / max(skirt_r * 0.48, 1.0);
-    let sk_dy = (g_rel.y - skirt_h * 0.36) / max(skirt_h * 0.58, 1.0);
-    let d_skirt = select(
-        1e5,
-        (sqrt(sk_dr * sk_dr + sk_dy * sk_dy) - 1.0) * min(skirt_r * 0.42, skirt_h * 0.65),
-        skirt_r > 5.0 && g_rel.y > -20.0 && g_rel.y < skirt_h * 2.2,
-    );
+    let sk_rx = max(skirt_r * 0.48, 1.0);
+    let sk_ry = max(skirt_h * 0.58, 1.0);
+    let sk_dr = (rho_g - skirt_r * 0.56) / sk_rx;
+    let sk_dy = (g_rel.y - skirt_h * 0.36) / sk_ry;
+    let d_skirt_ellip = (sqrt(sk_dr * sk_dr + sk_dy * sk_dy) - 1.0) * min(sk_rx, sk_ry);
+    let d_skirt = select(1e5, max(d_skirt_ellip, -g_rel.y - 12.0 * y_scale), skirt_r > 5.0);
 
-    // 5. Secondary Stem Condensation Collar Ring (crisp white mid-stem vapor ring)
+    // 5. Secondary Stem Condensation Collar Ring (crisp white mid-stem vapor ring, 1-Lipschitz)
     let collar_strength = c.wilson.w;
     var d_collar = 1e5;
     if collar_strength > 0.01 {
@@ -202,7 +202,7 @@ fn sample_nuclear_field(c: NuclearCloudGpu, pos: vec3<f32>, detailed: bool) -> v
         let c_min = c.stem_skirt.y * 0.42;
         let cdr = c_rho - c_maj;
         let cdy = (pos.y - (origin.y + c.wilson.z)) * 1.75;
-        d_collar = sqrt(cdr * cdr + cdy * cdy) - c_min;
+        d_collar = (sqrt(cdr * cdr + cdy * cdy) - c_min) * (1.0 / 1.75);
     }
 
     // Combine smoke body components with smooth fillet transitions.
@@ -218,9 +218,16 @@ fn sample_nuclear_field(c: NuclearCloudGpu, pos: vec3<f32>, detailed: bool) -> v
     }
 
     // Poloidal vortex curl advection in toroidal coordinates around the mushroom cap spine!
-    // Material rolls UP the inner throat, OUT across the top, and DOWN around the outer rim.
-    let phi = atan2(rel_cap.z, rel_cap.x);
-    let theta = atan2(dy_tor, dr_tor);
+    // Guard both atan2 calls against (0, 0) NaN and keep tor_coord strictly 2*pi-periodic.
+    var phi = 0.0;
+    if rho_cap > 1e-4 {
+        phi = atan2(rel_cap.z, rel_cap.x);
+    }
+    var theta = 0.0;
+    let tor_r_sq = dr_tor * dr_tor + dy_tor * dy_tor;
+    if tor_r_sq > 1e-8 {
+        theta = atan2(dy_tor, dr_tor);
+    }
     let poloidal_speed = 0.46 + 0.24 * rollout;
     let theta_adv = theta + age * poloidal_speed;
     let cap_w = smoothstep(cap_height * 0.45, cap_height * 0.88, y_from_ground);
@@ -228,7 +235,7 @@ fn sample_nuclear_field(c: NuclearCloudGpu, pos: vec3<f32>, detailed: bool) -> v
     let tor_coord = vec3<f32>(
         cos(phi) * 2.15 + cos(theta_adv) * 0.95 + seed,
         sin(phi) * 2.15 + sin(theta_adv) * 0.95 + seed * 0.7,
-        theta_adv * 1.45 - age * 0.14,
+        sin(theta_adv) * 1.85 + cos(phi - theta_adv) * 0.55 - age * 0.14,
     );
     let world_coord = (pos - origin) * (0.0052 / y_scale)
         + vec3<f32>(seed, -age * 0.42, seed * 1.37);
@@ -284,107 +291,94 @@ fn sample_nuclear_field(c: NuclearCloudGpu, pos: vec3<f32>, detailed: bool) -> v
     return vec4<f32>(sdf_min, density, heat, mat_mix);
 }
 
-// Analytic supersonic Wilson condensation dome + ground pressure shock ring.
-// Returns premultiplied vec4(radiance * alpha, alpha) evaluated at both shell crossings.
-fn eval_wilson_dome(
+// Evaluates a single shell crossing (`t_near` front or `t_far` back) of the supersonic
+// Wilson condensation dome + ground pressure shock ring.
+// Returns premultiplied vec4(radiance * alpha, alpha).
+fn eval_wilson_shell(
     c: NuclearCloudGpu,
     ro: vec3<f32>,
     rd: vec3<f32>,
+    center: vec3<f32>,
+    t_hit: f32,
     scene_dist: f32,
     sun_dir: vec3<f32>,
     sun_col: vec3<f32>,
+    is_front: bool,
 ) -> vec4<f32> {
+    if t_hit <= 0.5 || t_hit >= scene_dist {
+        return vec4<f32>(0.0);
+    }
     let strength = c.wilson.y;
     let r_dome = c.wilson.x;
-    if strength <= 0.002 || r_dome <= 5.0 {
-        return vec4<f32>(0.0);
-    }
     let origin = c.origin_age.xyz;
     let y_scale = max(c.cap_center_scale.w, 0.25);
-    let center = origin + vec3<f32>(0.0, r_dome * 0.05, 0.0);
-    let oc = ro - center;
-    let b = dot(oc, rd);
-    let c_term = dot(oc, oc) - r_dome * r_dome;
-    let disc = b * b - c_term;
-    if disc <= 0.0 {
+    let hit_p = ro + rd * t_hit;
+
+    // Hemisphere clipped softly at ground plane.
+    let h_above = hit_p.y - origin.y;
+    if h_above < -12.0 * y_scale {
         return vec4<f32>(0.0);
     }
-    let root = sqrt(disc);
-    let t_near = -b - root;
-    let t_far = -b + root;
+    if dot(uni.section.xyz, uni.section.xyz) > 0.5 {
+        if dot(hit_p, uni.section.xyz) + uni.section.w < 0.0 {
+            return vec4<f32>(0.0);
+        }
+    }
 
-    var accum_rgb = vec3<f32>(0.0);
-    var accum_a = 0.0;
-    let fb_pos = origin + vec3<f32>(0.0, c.fireball.x, 0.0);
+    let n_out = unit_vec3(hit_p - center, vec3<f32>(0.0, 1.0, 0.0));
+    let ndv = abs(dot(rd, n_out));
+    // Iconic Fresnel limb brightening on the supersonic vapor shell!
+    let fresnel = pow(clamp(1.0 - ndv, 0.0, 1.0), 1.95);
+
+    let age = c.origin_age.w;
+    let wisp_p = n_out * 5.2 + vec3<f32>(c.stage.w, -age * 0.55, c.stage.w * 1.4);
+    let wisp = billow_fbm3(wisp_p, false);
+    let evap_cut = smoothstep(0.18, 0.85, wisp + (strength - 0.55) * 0.65);
+
+    // Ground Mach-stem pressure shock ring where the dome sweeps terrain.
+    let ground_band = exp(-max(h_above, 0.0) / max(36.0 * y_scale, 8.0));
+    let ground_cut = smoothstep(-8.0 * y_scale, 10.0 * y_scale, h_above);
+
+    // Soft depth feather against mountains/terrain/buildings (zero hard seam!).
+    let depth_feather = smoothstep(0.0, max(28.0 * y_scale, 6.0), scene_dist - t_hit);
+
+    let shell_density = (0.14 + 0.86 * fresnel) * evap_cut * ground_cut * depth_feather;
+    let shock_ring = ground_band * ground_cut * depth_feather * (0.45 + 0.55 * fresnel);
+    let side_scale = select(0.45, 1.0, is_front);
+    let alpha = clamp((shell_density * 0.62 + shock_ring * 0.42) * strength * side_scale, 0.0, 0.82);
+    if alpha <= 0.002 {
+        return vec4<f32>(0.0);
+    }
+
     let cos_sun = dot(rd, sun_dir);
     let mie = hg_phase(cos_sun, 0.70);
     let phase_s = mie / (1.0 + 0.12 * mie);
-    let age = c.origin_age.w;
 
-    for (var pass_i = 0u; pass_i < 2u; pass_i = pass_i + 1u) {
-        let t_hit = select(t_far, t_near, pass_i == 0u);
-        if t_hit <= 0.5 || t_hit >= scene_dist {
-            continue;
-        }
-        let hit_p = ro + rd * t_hit;
-        // Hemisphere clipped softly at ground plane.
-        let h_above = hit_p.y - origin.y;
-        if h_above < -12.0 * y_scale {
-            continue;
-        }
-        if dot(uni.section.xyz, uni.section.xyz) > 0.5 {
-            if dot(hit_p, uni.section.xyz) + uni.section.w < 0.0 {
-                continue;
-            }
-        }
+    // Crisp sunlit white vapor + shock refraction specular glint + leaned internal fireball glow.
+    let lean_xz = c.cap_center_scale.xz - origin.xz;
+    let fb_pos = origin + vec3<f32>(lean_xz.x * 0.65, c.fireball.x, lean_xz.y * 0.65);
+    let sun_dot = clamp(dot(n_out, sun_dir) * 0.55 + 0.45, 0.0, 1.0);
+    let half_v = unit_vec3(sun_dir - rd, n_out);
+    let glint = pow(clamp(dot(n_out, half_v), 0.0, 1.0), 42.0) * (0.35 + 0.65 * fresnel);
+    let fb_dist_sq = max(dot(hit_p - fb_pos, hit_p - fb_pos), 100.0);
+    let fb_glow = vec3<f32>(3.8, 1.65, 0.45) * (c.fireball.z * r_dome * r_dome * 0.22 / fb_dist_sq);
 
-        let n_out = unit_vec3(hit_p - center, vec3<f32>(0.0, 1.0, 0.0));
-        let ndv = abs(dot(rd, n_out));
-        // Iconic Fresnel limb brightening on the supersonic vapor shell!
-        let fresnel = pow(clamp(1.0 - ndv, 0.0, 1.0), 1.95);
+    let vapor_col = vec3<f32>(0.90, 0.94, 0.98) * (
+        sun_col * (sun_dot * 0.72 + phase_s * 0.55 + glint * 1.45)
+        + uni.sky_up.rgb * 0.95
+        + uni.sky_down.rgb * 0.35
+    ) + fb_glow * (0.35 + 0.65 * (1.0 - fresnel));
 
-        // Wispy turbulent evaporation texture across the dome surface.
-        let wisp_p = n_out * 5.2 + vec3<f32>(c.stage.w, -age * 0.55, c.stage.w * 1.4);
-        let wisp = billow_fbm3(wisp_p, false);
-        let evap_cut = smoothstep(0.18, 0.85, wisp + (strength - 0.55) * 0.65);
+    // Add subtle warm kicked-up dust tint right at the ground shock-ring collar.
+    let final_col = mix(vapor_col, vapor_col * vec3<f32>(0.98, 0.92, 0.84) + sun_col * 0.25, ground_band * 0.55);
 
-        // Ground Mach-stem pressure shock ring where the dome sweeps terrain.
-        let ground_band = exp(-max(h_above, 0.0) / max(36.0 * y_scale, 8.0));
-        let ground_cut = smoothstep(-8.0 * y_scale, 10.0 * y_scale, h_above);
+    return vec4<f32>(final_col * alpha, alpha);
+}
 
-        // Soft depth feather against mountains/terrain/buildings (zero hard seam!).
-        let depth_feather = smoothstep(0.0, max(28.0 * y_scale, 6.0), scene_dist - t_hit);
-
-        let shell_density = (0.14 + 0.86 * fresnel) * evap_cut * ground_cut * depth_feather;
-        let shock_ring = ground_band * ground_cut * depth_feather * (0.45 + 0.55 * fresnel);
-        let side_scale = select(0.45, 1.0, pass_i == 0u);
-        let alpha = clamp((shell_density * 0.62 + shock_ring * 0.42) * strength * side_scale, 0.0, 0.82);
-        if alpha <= 0.002 {
-            continue;
-        }
-
-        // Crisp sunlit white vapor + shock refraction specular glint + internal fireball glow.
-        let sun_dot = clamp(dot(n_out, sun_dir) * 0.55 + 0.45, 0.0, 1.0);
-        let half_v = unit_vec3(sun_dir - rd, n_out);
-        let glint = pow(clamp(dot(n_out, half_v), 0.0, 1.0), 42.0) * (0.35 + 0.65 * fresnel);
-        let fb_dist_sq = max(dot(hit_p - fb_pos, hit_p - fb_pos), 100.0);
-        let fb_glow = vec3<f32>(3.8, 1.65, 0.45) * (c.fireball.z * r_dome * r_dome * 0.22 / fb_dist_sq);
-
-        let vapor_col = vec3<f32>(0.90, 0.94, 0.98) * (
-            sun_col * (sun_dot * 0.72 + phase_s * 0.55 + glint * 1.45)
-            + uni.sky_up.rgb * 0.95
-            + uni.sky_down.rgb * 0.35
-        ) + fb_glow * (0.35 + 0.65 * (1.0 - fresnel));
-
-        // Add subtle warm kicked-up dust tint right at the ground shock-ring collar.
-        let final_col = mix(vapor_col, vapor_col * vec3<f32>(0.98, 0.92, 0.84) + sun_col * 0.25, ground_band * 0.55);
-
-        let remain = 1.0 - accum_a;
-        accum_rgb = accum_rgb + remain * final_col * alpha;
-        accum_a = accum_a + remain * alpha;
-    }
-
-    return vec4<f32>(accum_rgb, accum_a);
+fn unproject_point(m: mat4x4<f32>, ndc: vec2<f32>, z: f32) -> vec3<f32> {
+    let h = m * vec4<f32>(ndc, z, 1.0);
+    let w = select(min(h.w, -1e-30), max(h.w, 1e-30), h.w >= 0.0);
+    return h.xyz / w;
 }
 
 fn ray_sphere_span(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, radius: f32) -> vec2<f32> {
@@ -406,24 +400,23 @@ fn fs_nuclear(in: FullscreenIn) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // Reconstruct exact camera ray for BOTH perspective and orthographic reverse-Z projections.
+    // Reconstruct exact camera ray from z = 1.0 and z = 0.5 (full f32 precision for
+    // both infinite reverse-Z perspective and reverse-Z orthographic projections).
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let near_h = uni.world_from_clip * vec4<f32>(ndc, 1.0, 1.0);
-    let far_h = uni.world_from_clip * vec4<f32>(ndc, 0.00001, 1.0);
-    let ro = near_h.xyz / max(abs(near_h.w), 1e-6) * sign(near_h.w);
-    let far_p = far_h.xyz / max(abs(far_h.w), 1e-6) * sign(far_h.w);
-    let rd = unit_vec3(far_p - ro, uni.camera_fwd_time.xyz);
+    let ro = unproject_point(uni.world_from_clip, ndc, 1.0);
+    let mid_p = unproject_point(uni.world_from_clip, ndc, 0.5);
+    let rd = unit_vec3(mid_p - ro, uni.camera_fwd_time.xyz);
 
     // Load scene depth for soft terrain/tank occlusion and contact feathering.
+    // Gate infinite sky strictly on d > 0.0 so ridges past 15 km still occlude properly.
     var scene_dist = 1e9;
     if uni.counts.y != 0u {
         let dims = vec2<i32>(textureDimensions(depth_tex));
         if dims.x > 0 && dims.y > 0 {
             let px = clamp(vec2<i32>(floor(in.position.xy)), vec2<i32>(0), dims - vec2<i32>(1));
             let d = textureLoad(depth_tex, px, 0);
-            if d > 0.00001 {
-                let scene_h = uni.world_from_clip * vec4<f32>(ndc, d, 1.0);
-                let scene_p = scene_h.xyz / max(abs(scene_h.w), 1e-6) * sign(scene_h.w);
+            if d > 0.0 {
+                let scene_p = unproject_point(uni.world_from_clip, ndc, d);
                 scene_dist = max(dot(scene_p - ro, rd), 0.0);
             }
         }
@@ -450,8 +443,25 @@ fn fs_nuclear(in: FullscreenIn) -> @location(0) vec4<f32> {
             continue;
         }
 
-        // 1. Evaluate analytic supersonic Wilson condensation dome & shock ring.
-        let wilson = eval_wilson_dome(c, ro, rd, scene_dist, sun_dir, sun_col);
+        // 1. Evaluate analytic supersonic Wilson condensation dome split into front & back shells.
+        var wilson_front = vec4<f32>(0.0);
+        var wilson_back = vec4<f32>(0.0);
+        let w_strength = c.wilson.y;
+        let w_radius = c.wilson.x;
+        if w_strength > 0.002 && w_radius > 5.0 {
+            let w_center = c.origin_age.xyz + vec3<f32>(0.0, w_radius * 0.05, 0.0);
+            let w_oc = ro - w_center;
+            let w_b = dot(w_oc, rd);
+            let w_c = dot(w_oc, w_oc) - w_radius * w_radius;
+            let w_disc = w_b * w_b - w_c;
+            if w_disc > 0.0 {
+                let w_root = sqrt(w_disc);
+                let t_near = -w_b - w_root;
+                let t_far = -w_b + w_root;
+                wilson_front = eval_wilson_shell(c, ro, rd, w_center, t_near, scene_dist, sun_dir, sun_col, true);
+                wilson_back = eval_wilson_shell(c, ro, rd, w_center, t_far, scene_dist, sun_dir, sun_col, false);
+            }
+        }
 
         // 2. Raymarch volumetric mushroom cap + stem + fireball + ground Mach-stem dust skirt.
         let y_scale = max(c.cap_center_scale.w, 0.25);
@@ -461,7 +471,8 @@ fn fs_nuclear(in: FullscreenIn) -> @location(0) vec4<f32> {
 
         var cloud_light = vec3<f32>(0.0);
         var cloud_trans = 1.0;
-        let fb_center = c.origin_age.xyz + vec3<f32>(0.0, c.fireball.x, 0.0);
+        let lean_xz = c.cap_center_scale.xz - c.origin_age.xz;
+        let fb_center = c.origin_age.xyz + vec3<f32>(lean_xz.x * 0.65, c.fireball.x, lean_xz.y * 0.65);
 
         for (var step_i = 0u; step_i < 64u; step_i = step_i + 1u) {
             if t >= t_end || cloud_trans < 0.018 {
@@ -544,10 +555,13 @@ fn fs_nuclear(in: FullscreenIn) -> @location(0) vec4<f32> {
             t = t + dt;
         }
 
-        // Composite translucent Wilson dome cleanly over the raymarched cloud column.
+        // Composite Wilson dome shells in physical depth order: front OVER (cloud OVER back).
         let cloud_alpha = 1.0 - cloud_trans;
-        let combined_rgb = wilson.rgb + (1.0 - wilson.a) * cloud_light;
-        let combined_a = wilson.a + (1.0 - wilson.a) * cloud_alpha;
+        let cb_rgb = cloud_light + cloud_trans * wilson_back.rgb;
+        let cb_a = cloud_alpha + cloud_trans * wilson_back.a;
+        let front_trans = 1.0 - wilson_front.a;
+        let combined_rgb = wilson_front.rgb + front_trans * cb_rgb;
+        let combined_a = wilson_front.a + front_trans * cb_a;
 
         total_light = total_light + total_trans * combined_rgb;
         total_trans = total_trans * (1.0 - combined_a);
