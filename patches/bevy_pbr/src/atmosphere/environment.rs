@@ -26,6 +26,7 @@ use bevy_render::{
     view::{ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 use bevy_utils::default;
+use core::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
 
 // Render world representation of an environment map light for the atmosphere
@@ -48,6 +49,7 @@ pub struct AtmosphereProbeTextures {
 pub(crate) struct AtmosphereProbeBindGroups {
     pub environment: BindGroup,
     pub cache_key: ([BufferId; 5], [TextureViewId; 5]),
+    pub initialized: AtomicBool,
 }
 
 #[derive(Resource)]
@@ -172,6 +174,7 @@ pub(super) fn prepare_atmosphere_probe_bind_groups(
         commands.entity(entity).insert(AtmosphereProbeBindGroups {
             environment,
             cache_key,
+            initialized: AtomicBool::new(false),
         });
     }
 }
@@ -317,12 +320,14 @@ pub fn atmosphere_environment(
     ) = view.into_inner();
 
     for (bind_groups, env_map_light, active_env) in probe_query.iter() {
-        if let (Some(atmo_img), Some(active)) = (
-            gpu_images.get(&env_map_light.environment_map),
-            active_env,
-        ) {
-            if atmo_img.texture.id() != active.environment_map.texture.id() {
-                continue;
+        if bind_groups.initialized.load(Ordering::Acquire) {
+            if let (Some(atmo_img), Some(active)) = (
+                gpu_images.get(&env_map_light.environment_map),
+                active_env,
+            ) {
+                if atmo_img.texture.id() != active.environment_map.texture.id() {
+                    continue;
+                }
             }
         }
         let command_encoder = ctx.command_encoder();
@@ -349,5 +354,6 @@ pub fn atmosphere_environment(
             env_map_light.size.y / 8,
             6, // 6 cubemap faces
         );
+        bind_groups.initialized.store(true, Ordering::Release);
     }
 }

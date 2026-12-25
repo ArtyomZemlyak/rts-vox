@@ -12,18 +12,23 @@
 //! For prefiltered environment maps, see [`bevy_light::EnvironmentMapLight`].
 //! These components are intended to be added to a camera.
 use bevy_app::{App, Plugin, Update};
-use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Assets, RenderAssetUsages};
+use bevy_asset::{
+    embedded_asset, load_embedded_asset, AssetEvent, AssetId, AssetServer, Assets,
+    RenderAssetUsages,
+};
 use bevy_core_pipeline::mip_generation::{self, DownsampleShaders, DownsamplingConstants};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
+    message::MessageReader,
     query::Without,
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Query, Res, ResMut},
+    system::{Commands, Local, Query, Res, ResMut},
 };
 use bevy_image::Image;
 use bevy_math::{Quat, UVec2, Vec2};
+use bevy_platform::collections::HashMap;
 use bevy_render::{
     diagnostic::RecordDiagnostics,
     render_asset::RenderAssets,
@@ -62,7 +67,7 @@ use bevy_light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
 use bevy_render::render_resource::TextureId;
 use bevy_shader::ShaderDefVal;
 use core::cmp::min;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tracing::info;
 
 use crate::Bluenoise;
@@ -442,9 +447,25 @@ pub fn extract_generated_environment_map_entities(
             &EnvironmentMapLight,
         )>,
     >,
+    mut image_events: Extract<MessageReader<AssetEvent<Image>>>,
+    mut image_revisions: Local<HashMap<AssetId<Image>, u64>>,
     mut commands: Commands,
     render_images: Res<RenderAssets<GpuImage>>,
 ) {
+    for ev in image_events.read() {
+        match ev {
+            AssetEvent::Added { id }
+            | AssetEvent::Modified { id }
+            | AssetEvent::LoadedWithDependencies { id } => {
+                let rev = image_revisions.entry(*id).or_insert(0);
+                *rev = rev.wrapping_add(1);
+            }
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
+                image_revisions.remove(id);
+            }
+        }
+    }
+
     for (entity, filtered_env_map, env_map_light) in query.iter() {
         let Some(env_map) = render_images.get(&filtered_env_map.environment_map) else {
             continue;
@@ -460,6 +481,10 @@ pub fn extract_generated_environment_map_entities(
 
         let diffuse_map = diffuse_map.unwrap();
         let specular_map = specular_map.unwrap();
+        let source_revision = image_revisions
+            .get(&filtered_env_map.environment_map.id())
+            .copied()
+            .unwrap_or(0);
 
         let render_filtered_env_map = RenderEnvironmentMap {
             environment_map: env_map.clone(),
@@ -468,6 +493,7 @@ pub fn extract_generated_environment_map_entities(
             intensity: filtered_env_map.intensity,
             rotation: filtered_env_map.rotation,
             affects_lightmapped_mesh_diffuse: filtered_env_map.affects_lightmapped_mesh_diffuse,
+            source_revision,
         };
         commands
             .get_entity(entity)
@@ -485,6 +511,7 @@ pub struct RenderEnvironmentMap {
     pub intensity: f32,
     pub rotation: Quat,
     pub affects_lightmapped_mesh_diffuse: bool,
+    pub source_revision: u64,
 }
 
 #[derive(Component)]
@@ -568,9 +595,21 @@ pub struct GeneratorBindGroups {
     pub irradiance: BindGroup,
     pub copy: BindGroup,
     pub(crate) cache_key: EnvBindGroupCacheKey,
+    pub(crate) source_revision: AtomicU64,
     pub(crate) _placeholders: Vec<Texture>,
     pub(crate) downsampled_immutable: AtomicBool,
     pub(crate) convolved_immutable: AtomicBool,
+}
+
+impl GeneratorBindGroups {
+    /// Marks a cached source cubemap dirty so `downsampling_system` and
+    /// `filtering_system` re-convolve it on the current render frame even when
+    /// the underlying `TextureId` is reused in place.
+    #[inline]
+    pub fn mark_source_dirty(&self) {
+        self.downsampled_immutable.store(false, Ordering::Release);
+        self.convolved_immutable.store(false, Ordering::Release);
+    }
 }
 
 #[inline]
@@ -643,7 +682,14 @@ pub fn prepare_generated_environment_map_bind_groups(
             noise_size_bits,
             config.combine_bind_group,
         );
-        if existing.is_some_and(|bg| bg.cache_key == cache_key) {
+        if let Some(bg) = existing.filter(|bg| bg.cache_key == cache_key) {
+            if bg
+                .source_revision
+                .swap(env_map_light.source_revision, Ordering::AcqRel)
+                != env_map_light.source_revision
+            {
+                bg.mark_source_dirty();
+            }
             continue;
         }
 
@@ -864,6 +910,7 @@ pub fn prepare_generated_environment_map_bind_groups(
             irradiance: irradiance_bind_group,
             copy: copy_bind_group,
             cache_key,
+            source_revision: AtomicU64::new(env_map_light.source_revision),
             _placeholders: placeholders,
             downsampled_immutable: AtomicBool::new(false),
             convolved_immutable: AtomicBool::new(false),

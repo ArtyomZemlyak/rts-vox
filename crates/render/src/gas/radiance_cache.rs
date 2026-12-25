@@ -634,6 +634,11 @@ pub fn select_active_l0_bricks(
     );
 }
 
+/// Number of post-flash EMA frames a brick retains `BRICK_FLAG_COMBAT_BOOST` after a
+/// `CombatLight` extinguishes so bright explosion bounce decays smoothly in ~4 frames
+/// instead of waiting behind 16 frames of `max_clean_bricks = 64` steady-state rotation.
+pub const L0_COMBAT_COOLDOWN_FRAMES: u8 = 4;
+
 #[allow(clippy::too_many_arguments)]
 pub fn select_active_l0_bricks_budgeted(
     origin_cell: IVec3,
@@ -647,11 +652,41 @@ pub fn select_active_l0_bricks_budgeted(
     brick_needs_reset: &mut [bool; L0_TOTAL_BRICKS],
     out_bricks: &mut Vec<u32>,
 ) {
+    let mut dummy_cooldown = [0u8; L0_TOTAL_BRICKS];
+    select_active_l0_bricks_with_cooldown(
+        origin_cell,
+        prev_origin_cell,
+        full_reset,
+        focus,
+        combat_lights,
+        dirty_world_aabbs,
+        max_clean_bricks,
+        brick_ages,
+        brick_needs_reset,
+        &mut dummy_cooldown,
+        out_bricks,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_active_l0_bricks_with_cooldown(
+    origin_cell: IVec3,
+    prev_origin_cell: IVec3,
+    full_reset: bool,
+    focus: Vec3,
+    combat_lights: &GpuCombatLightBuffer,
+    dirty_world_aabbs: &[(Vec3, Vec3)],
+    max_clean_bricks: usize,
+    brick_ages: &mut [u16; L0_TOTAL_BRICKS],
+    brick_needs_reset: &mut [bool; L0_TOTAL_BRICKS],
+    brick_combat_cooldown: &mut [u8; L0_TOTAL_BRICKS],
+    out_bricks: &mut Vec<u32>,
+) {
     out_bricks.clear();
     let brick_world = L0_SPACING * L0_BRICK_SIZE as f32;
     let light_count = (combat_lights.meta.x as usize).min(MAX_COMBAT_LIGHTS);
 
-    let mut scored: Vec<(u32, usize, u32)> = Vec::with_capacity(L0_TOTAL_BRICKS);
+    let mut scored: Vec<(u32, usize, u32, bool)> = Vec::with_capacity(L0_TOTAL_BRICKS);
     for bz in 0..L0_BRICKS[2] {
         for by in 0..L0_BRICKS[1] {
             for bx in 0..L0_BRICKS[0] {
@@ -676,6 +711,7 @@ pub fn select_active_l0_bricks_budgeted(
                 if newly_scrolled {
                     brick_needs_reset[slot] = true;
                     brick_ages[slot] = u16::MAX;
+                    brick_combat_cooldown[slot] = 0;
                 }
                 let needs_reset = brick_needs_reset[slot];
                 let age = if needs_reset {
@@ -706,6 +742,10 @@ pub fn select_active_l0_bricks_budgeted(
                         break;
                     }
                 }
+                if combat_near {
+                    brick_combat_cooldown[slot] = L0_COMBAT_COOLDOWN_FRAMES;
+                }
+                let cooling_down = !combat_near && brick_combat_cooldown[slot] > 0;
 
                 let dist_band = (bcenter.distance(focus) / brick_world)
                     .clamp(0.0, 31.0) as u32;
@@ -724,6 +764,9 @@ pub fn select_active_l0_bricks_budgeted(
                     if combat_near {
                         priority += 250_000;
                         flags |= BRICK_FLAG_COMBAT_BOOST;
+                    } else if cooling_down {
+                        priority += 200_000;
+                        flags |= BRICK_FLAG_COMBAT_BOOST;
                     }
                 }
 
@@ -731,7 +774,7 @@ pub fn select_active_l0_bricks_budgeted(
                     | ((by & 0xff) << 8)
                     | ((bz & 0xff) << 16)
                     | ((flags & 0xff) << 24);
-                scored.push((priority, slot, packed));
+                scored.push((priority, slot, packed, cooling_down));
             }
         }
     }
@@ -739,7 +782,7 @@ pub fn select_active_l0_bricks_budgeted(
     scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
     let max_total = L0_MAX_ACTIVE_BRICKS as usize;
     let mut clean_taken = 0usize;
-    for &(_, slot, packed) in &scored {
+    for &(_, slot, packed, cooling_down) in &scored {
         if out_bricks.len() >= max_total {
             break;
         }
@@ -752,6 +795,9 @@ pub fn select_active_l0_bricks_budgeted(
         }
         brick_ages[slot] = 0;
         brick_needs_reset[slot] = false;
+        if cooling_down {
+            brick_combat_cooldown[slot] = brick_combat_cooldown[slot].saturating_sub(1);
+        }
         out_bricks.push(packed);
     }
 }
@@ -894,8 +940,10 @@ pub(crate) struct RadianceCache {
     active_brick_count: u32,
     brick_ages: [u16; L0_TOTAL_BRICKS],
     brick_needs_reset: [bool; L0_TOTAL_BRICKS],
+    brick_combat_cooldown: [u8; L0_TOTAL_BRICKS],
     pending_brick_ages: [u16; L0_TOTAL_BRICKS],
     pending_brick_needs_reset: [bool; L0_TOTAL_BRICKS],
+    pending_brick_combat_cooldown: [u8; L0_TOTAL_BRICKS],
     l1_slice_prev_origin: [Option<IVec3>; L1_SLICE_MOD as usize],
     l1_slice_cursor: u32,
     pending_l1_slice_phase: usize,
@@ -1006,8 +1054,10 @@ pub(crate) fn init(
         active_brick_count: 0,
         brick_ages: [u16::MAX; L0_TOTAL_BRICKS],
         brick_needs_reset: [true; L0_TOTAL_BRICKS],
+        brick_combat_cooldown: [0; L0_TOTAL_BRICKS],
         pending_brick_ages: [u16::MAX; L0_TOTAL_BRICKS],
         pending_brick_needs_reset: [true; L0_TOTAL_BRICKS],
+        pending_brick_combat_cooldown: [0; L0_TOTAL_BRICKS],
         l1_slice_prev_origin: [None; L1_SLICE_MOD as usize],
         l1_slice_cursor: 0,
         pending_l1_slice_phase: 0,
@@ -1181,6 +1231,7 @@ pub(crate) fn prepare(
         rc.warmup_frames = 0;
         rc.brick_ages.fill(u16::MAX);
         rc.brick_needs_reset.fill(true);
+        rc.brick_combat_cooldown.fill(0);
     }
 
     // Derive camera pose & projection type from the primary GasCamera view (if present).
@@ -1261,8 +1312,13 @@ pub(crate) fn prepare(
     };
     let mut next_brick_ages = rc.brick_ages;
     let mut next_brick_resets = rc.brick_needs_reset;
+    let mut next_brick_cooldown = if l0_reset {
+        [0u8; L0_TOTAL_BRICKS]
+    } else {
+        rc.brick_combat_cooldown
+    };
     let mut scratch = std::mem::take(&mut rc.scratch_bricks);
-    select_active_l0_bricks_budgeted(
+    select_active_l0_bricks_with_cooldown(
         next_l0,
         l0_prev,
         l0_reset,
@@ -1272,10 +1328,12 @@ pub(crate) fn prepare(
         clean_budget,
         &mut next_brick_ages,
         &mut next_brick_resets,
+        &mut next_brick_cooldown,
         &mut scratch,
     );
     rc.pending_brick_ages = next_brick_ages;
     rc.pending_brick_needs_reset = next_brick_resets;
+    rc.pending_brick_combat_cooldown = next_brick_cooldown;
     rc.active_brick_count = scratch.len().min(L0_MAX_ACTIVE_BRICKS as usize) as u32;
     if !scratch.is_empty() {
         queue.write_buffer(&rc.active_bricks_buf, 0, super::le_bytes(&scratch).as_ref());
@@ -1561,6 +1619,7 @@ pub(super) fn encode_update(
     rc.l1_slice_cursor = rc.l1_slice_cursor.wrapping_add(1);
     rc.brick_ages = rc.pending_brick_ages;
     rc.brick_needs_reset = rc.pending_brick_needs_reset;
+    rc.brick_combat_cooldown = rc.pending_brick_combat_cooldown;
     rc.l0_needs_invalidate = false;
     rc.l1_needs_invalidate = false;
     rc.ready = true;
@@ -2304,5 +2363,78 @@ fn fs_main(@location(0) wp: vec3<f32>, @location(1) n: vec3<f32>) -> @location(0
             .filter(|&&p| ((p >> 24) & BRICK_FLAG_FORCE_RESET) != 0)
             .count();
         assert_eq!(reset_count, 220);
+
+        // Extinguishing a CombatLight keeps affected bricks prioritized for `L0_COMBAT_COOLDOWN_FRAMES`
+        // frames instead of dropping them to age=1 behind 15..16 frames of unlit background bricks.
+        let mut ages = [15u16; L0_TOTAL_BRICKS];
+        let mut resets = [false; L0_TOTAL_BRICKS];
+        let mut cooldown = [0u8; L0_TOTAL_BRICKS];
+        let mut flash_buf = GpuCombatLightBuffer::default();
+        flash_buf.meta.x = 1;
+        flash_buf.lights[0].pos_radius = Vec4::new(
+            focus.x,
+            origin.y as f32 * L0_SPACING + 32.0,
+            focus.z,
+            48.0,
+        );
+        select_active_l0_bricks_with_cooldown(
+            origin,
+            origin,
+            false,
+            focus,
+            &flash_buf,
+            &[],
+            64,
+            &mut ages,
+            &mut resets,
+            &mut cooldown,
+            &mut selected,
+        );
+        let lit_coords: Vec<u32> = selected
+            .iter()
+            .filter(|&&p| ((p >> 24) & BRICK_FLAG_COMBAT_BOOST) != 0)
+            .map(|&p| p & 0x00ff_ffff)
+            .collect();
+        assert!(!lit_coords.is_empty());
+
+        // Next 4 frames after light turns off: every lit brick MUST still be selected immediately with COMBAT_BOOST.
+        let empty_buf = GpuCombatLightBuffer::default();
+        for f in 0..L0_COMBAT_COOLDOWN_FRAMES {
+            select_active_l0_bricks_with_cooldown(
+                origin,
+                origin,
+                false,
+                focus,
+                &empty_buf,
+                &[],
+                64,
+                &mut ages,
+                &mut resets,
+                &mut cooldown,
+                &mut selected,
+            );
+            for &coord in &lit_coords {
+                assert!(
+                    selected.iter().any(|&p| (p & 0x00ff_ffff) == coord
+                        && ((p >> 24) & BRICK_FLAG_COMBAT_BOOST) != 0),
+                    "extinguished CombatLight brick {coord:#x} must stay boosted on cooldown frame {f}"
+                );
+            }
+        }
+        // Frame 5 after extinguish: cooldown exhausted -> back to strict 64-brick steady-state budget.
+        select_active_l0_bricks_with_cooldown(
+            origin,
+            origin,
+            false,
+            focus,
+            &empty_buf,
+            &[],
+            64,
+            &mut ages,
+            &mut resets,
+            &mut cooldown,
+            &mut selected,
+        );
+        assert_eq!(selected.len(), 64);
     }
 }

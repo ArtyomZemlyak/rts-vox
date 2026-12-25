@@ -977,7 +977,7 @@ pub(super) fn sync_armor(
         Option<&Standard>,
         Option<&bevy::mesh::MeshTag>,
     )>,
-    (shield_entities, cameras): (
+    (shield_entities, dome_entities, cameras): (
         Query<
             (
                 &ShellBase,
@@ -991,6 +991,7 @@ pub(super) fn sync_armor(
                 Without<FieldShieldDome>,
             ),
         >,
+        Query<(&FieldShieldDome, &Visibility, Option<&ViewVisibility>)>,
         Query<(), With<Camera>>,
     ),
 ) {
@@ -1033,30 +1034,38 @@ pub(super) fn sync_armor(
     record_real_shield_hits(&mut bank.shared.hits, scene.as_deref(), sim_time);
     let cull_by_view = !cameras.is_empty();
     let mut any_visible_energy_shield = false;
+    for (_, vis, view_vis) in &dome_entities {
+        if *vis != Visibility::Hidden && (!cull_by_view || view_vis.is_none_or(|vv| vv.get())) {
+            any_visible_energy_shield = true;
+            break;
+        }
+    }
     locals.shield_positions.clear();
     if let Some(energy) = bank.energy.as_ref() {
         for (base, gt, tr, vis, view_vis) in &shield_entities {
             if base.0.0 == energy.clean {
-                if vis.is_none_or(|v| *v != Visibility::Hidden)
-                    && (!cull_by_view || view_vis.is_none_or(|vv| vv.get()))
-                {
+                let is_vis = vis.is_none_or(|v| *v != Visibility::Hidden)
+                    && (!cull_by_view || view_vis.is_none_or(|vv| vv.get()));
+                if is_vis {
                     any_visible_energy_shield = true;
-                }
-                if let Some(pos) = gt
-                    .filter(|g| g.translation() != Vec3::ZERO)
-                    .map(|g| g.translation())
-                    .or_else(|| tr.map(|t| t.translation))
-                {
-                    locals.shield_positions.push(pos);
+                    if let Some(pos) = gt
+                        .filter(|g| g.translation() != Vec3::ZERO)
+                        .map(|g| g.translation())
+                        .or_else(|| tr.map(|t| t.translation))
+                    {
+                        locals.shield_positions.push(pos);
+                    }
                 }
             }
         }
-        if let Some(s) = scene.as_deref() {
-            for sh in &s.sim.shields {
-                if sh.charge > 0 {
-                    locals
-                        .shield_positions
-                        .push(Vec3::from(sh.at.map(|v| v as f32)));
+        if any_visible_energy_shield {
+            if let Some(s) = scene.as_deref() {
+                for sh in &s.sim.shields {
+                    if sh.charge > 0 {
+                        locals
+                            .shield_positions
+                            .push(Vec3::from(sh.at.map(|v| v as f32)));
+                    }
                 }
             }
         }
@@ -1407,20 +1416,20 @@ pub(super) fn sync_armor(
         }
     }
 
-    // Strictly frozen while paused, idle, or when zero powered energy shields are visible:
-    // only touch the 1 shared shield `Handle<Armor>` when a visible energy shield needs
-    // authoritative `sim_time` or the fallback impact uniform meaningfully changes.
-    if let Some(armor_h) = bank.shared.shield_armor.as_ref() {
-        let needs_update = extended.get(armor_h).is_some_and(|m| {
-            (any_visible_energy_shield && (m.extension.params.w - sim_time).abs() > 1e-6)
-                || (m.extension.impact - shield_impact).abs().max_element() > 1e-4
-        });
-        if needs_update {
-            if let Some(mut mat) = extended.get_mut(armor_h) {
-                if any_visible_energy_shield {
+    // Strictly frozen while paused, idle, or when zero powered energy shields / domes are visible
+    // (evaluated in `Last` AFTER `PostUpdate::CheckVisibility` so newly visible domes update on the
+    // very same frame without a 1-frame `sim_time` lag and off-screen hits never dirty `Assets<Armor>`).
+    if any_visible_energy_shield {
+        if let Some(armor_h) = bank.shared.shield_armor.as_ref() {
+            let needs_update = extended.get(armor_h).is_some_and(|m| {
+                (m.extension.params.w - sim_time).abs() > 1e-6
+                    || (m.extension.impact - shield_impact).abs().max_element() > 1e-4
+            });
+            if needs_update {
+                if let Some(mut mat) = extended.get_mut(armor_h) {
                     mat.extension.params.w = sim_time;
+                    mat.extension.impact = shield_impact;
                 }
-                mat.extension.impact = shield_impact;
             }
         }
     }
@@ -5881,5 +5890,141 @@ mod tests {
             }
         }
         assert_eq!(seen, dome_total);
+    }
+
+    #[test]
+    fn offscreen_shield_dome_hits_do_not_dirty_armor_and_onscreen_updates_same_frame() {
+        use bevy::render::storage::ShaderBuffer;
+
+        let mut dome_app = App::new();
+        dome_app
+            .add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_asset::<Armor>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(PostUpdate, sync_field_shield_domes)
+            .add_systems(Last, sync_armor);
+
+        let mut dome_sim = BlastRange::new(config(false, false));
+        let cap = dome_sim.shield_tuning().capacity.max(1);
+        dome_sim.shields = vec![sim_core::blast::RangeShield {
+            at: [100, 20, 100],
+            radius: 20,
+            charge: cap,
+            down: 0,
+            hits: 0,
+        }];
+        dome_app.insert_resource(Scene {
+            sim: dome_sim,
+            generation: 1,
+            energy: true,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+        dome_app.world_mut().spawn(Camera::default());
+        dome_app.update();
+
+        let dome0 = dome_app
+            .world_mut()
+            .query::<(Entity, &FieldShieldDome)>()
+            .iter(dome_app.world())
+            .find(|(_, d)| d.0 == 0)
+            .map(|(e, _)| e)
+            .unwrap();
+        dome_app
+            .world_mut()
+            .entity_mut(dome0)
+            .insert(ViewVisibility::HIDDEN);
+        dome_app.update();
+        dome_app
+            .world_mut()
+            .resource_mut::<Messages<AssetEvent<Armor>>>()
+            .clear();
+
+        // Off-screen dome hit while culled (`ViewVisibility::HIDDEN`) must emit ZERO `AssetEvent::Modified<Armor>`.
+        {
+            let mut sc = dome_app.world_mut().resource_mut::<Scene>();
+            sc.sim.tick += 5;
+            sc.sim.shields[0].charge = sc.sim.shields[0].charge.saturating_sub(50);
+            sc.sim.shields[0].hits += 1;
+        }
+        dome_app.update();
+        let offscreen_mod_count = dome_app
+            .world()
+            .resource::<Messages<AssetEvent<Armor>>>()
+            .get_cursor()
+            .read(dome_app.world().resource::<Messages<AssetEvent<Armor>>>())
+            .filter(|ev| matches!(ev, AssetEvent::Modified { .. }))
+            .count();
+        assert_eq!(
+            offscreen_mod_count, 0,
+            "off-screen shield dome hits must not fire AssetEvent::Modified<Armor>"
+        );
+
+        // Simulate `PostUpdate::CheckVisibility` marking dome 0 visible BEFORE `Last::sync_armor`:
+        // `params.w` must update on that exact same frame with zero 1-frame lag.
+        {
+            let mut sc = dome_app.world_mut().resource_mut::<Scene>();
+            sc.sim.tick += 5;
+        }
+        let expected_t = {
+            let s = dome_app.world().resource::<Scene>();
+            fire::timeline::seconds(s.sim.tick, s.visual_fraction())
+        };
+        dome_app.world_mut().run_schedule(PostUpdate);
+        dome_app
+            .world_mut()
+            .entity_mut(dome0)
+            .remove::<ViewVisibility>();
+        dome_app.world_mut().run_schedule(Last);
+        let armor_h = dome_app
+            .world()
+            .resource::<PbrMaterialBank>()
+            .shared
+            .shield_armor
+            .clone()
+            .unwrap();
+        let actual_t = dome_app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_h)
+            .unwrap()
+            .extension
+            .params
+            .w;
+        assert!(
+            (actual_t - expected_t).abs() < 1e-5,
+            "newly visible dome must update params.w on the very same frame in Last::sync_armor (got {actual_t}, expected {expected_t})"
+        );
     }
 }

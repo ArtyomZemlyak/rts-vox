@@ -827,9 +827,20 @@ struct WaterSimGpu {
     overlay_uniforms: DynamicUniformBuffer<WaterSimOverlayUniform>,
     step_offsets: [Vec<u32>; 2],
     step_is_zero_clear: [bool; 2],
-    cached_overlay_bg: Option<([TextureViewId; 5], BufferId, BindGroup)>,
     last_stepped_seq: u64,
     pending_reset: bool,
+}
+
+type OverlayBindGroupEntry = ([TextureViewId; 5], BufferId, BindGroup);
+
+#[derive(Component, Default)]
+struct ViewWaterOverlayCache {
+    slots: [Option<OverlayBindGroupEntry>; 4],
+}
+
+#[inline]
+const fn water_overlay_cache_slot(r0_cur: usize, r1_cur: usize) -> usize {
+    (r0_cur & 1) | ((r1_cur & 1) << 1)
 }
 
 fn init_water_sim_gpu(
@@ -917,7 +928,6 @@ fn init_water_sim_gpu(
         overlay_uniforms: DynamicUniformBuffer::default(),
         step_offsets: [Vec::new(), Vec::new()],
         step_is_zero_clear: [false; 2],
-        cached_overlay_bg: None,
         last_stepped_seq: 0,
         pending_reset: true,
     });
@@ -931,7 +941,15 @@ fn prepare_water_sim(
     cache: Res<PipelineCache>,
     input: Option<Res<WaterSimInput>>,
     gpu: Option<ResMut<WaterSimGpu>>,
-    views: Query<(Entity, &ExtractedView, Option<&TemporalJitter>), With<GasCamera>>,
+    views: Query<
+        (
+            Entity,
+            &ExtractedView,
+            Option<&TemporalJitter>,
+            Has<ViewWaterOverlayCache>,
+        ),
+        With<GasCamera>,
+    >,
 ) -> Result<(), BevyError> {
     let (Some(input), Some(mut gpu)) = (input, gpu) else {
         return Ok(());
@@ -1066,7 +1084,7 @@ fn prepare_water_sim(
 
     // Prepare per-view overlay uniforms and specialized render pipeline only when live waves exist.
     gpu.overlay_uniforms.clear();
-    for (entity, view, jitter) in &views {
+    for (entity, view, jitter, has_cache) in &views {
         let mut proj = view.clip_from_view;
         if let Some(j) = jitter {
             let size = view.viewport.zw().max(UVec2::ONE).as_vec2();
@@ -1101,9 +1119,11 @@ fn prepare_water_sim(
                 target_format: view.target_format,
             },
         )?;
-        commands
-            .entity(entity)
-            .insert((WaterOverlayOffset(off), WaterOverlayPipelineId(pipe_id)));
+        let mut ent = commands.entity(entity);
+        ent.insert((WaterOverlayOffset(off), WaterOverlayPipelineId(pipe_id)));
+        if !has_cache {
+            ent.insert(ViewWaterOverlayCache::default());
+        }
     }
     gpu.overlay_uniforms.write_buffer(&device, &queue);
     Ok(())
@@ -1122,6 +1142,7 @@ fn draw_water_sim(
             &ViewPrepassTextures,
             Option<&WaterOverlayOffset>,
             Option<&WaterOverlayPipelineId>,
+            Option<&mut ViewWaterOverlayCache>,
         ),
         With<GasCamera>,
     >,
@@ -1144,7 +1165,7 @@ fn draw_water_sim(
         return;
     }
 
-    let (target, view_depth, prepass, ov_offset, ov_pipe_id) = view.into_inner();
+    let (target, view_depth, prepass, ov_offset, ov_pipe_id, ov_cache) = view.into_inner();
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
@@ -1289,13 +1310,36 @@ fn draw_water_sim(
         r1_view.id(),
     ];
     let ov_buf_id = ov_buf.id();
-    if gpu
-        .cached_overlay_bg
-        .as_ref()
-        .is_none_or(|(tk, bid, _)| *tk != tex_key || *bid != ov_buf_id)
-    {
+    let slot_idx = water_overlay_cache_slot(gpu.rings[0].read_idx, gpu.rings[1].read_idx);
+    let mut ov_cache = ov_cache;
+    let mut temp_bg: Option<BindGroup> = None;
+    let ov_bg: &BindGroup = if let Some(ref mut view_cache) = ov_cache {
+        if view_cache.slots[slot_idx]
+            .as_ref()
+            .is_none_or(|(tk, bid, _)| *tk != tex_key || *bid != ov_buf_id)
+        {
+            let ov_layout = cache.get_bind_group_layout(&gpu.overlay_layout);
+            let bg = ctx.render_device().create_bind_group(
+                "water_sim_overlay_bg",
+                &ov_layout,
+                &BindGroupEntries::with_indices((
+                    (10, scene_copy_view),
+                    (11, bed_depth),
+                    (12, surf_view),
+                    (13, r0_view),
+                    (14, r1_view),
+                    (15, ov_binding),
+                )),
+            );
+            view_cache.slots[slot_idx] = Some((tex_key, ov_buf_id, bg));
+        }
+        &view_cache.slots[slot_idx]
+            .as_ref()
+            .expect("cached view water_sim_overlay_bg")
+            .2
+    } else {
         let ov_layout = cache.get_bind_group_layout(&gpu.overlay_layout);
-        let bg = ctx.render_device().create_bind_group(
+        temp_bg.insert(ctx.render_device().create_bind_group(
             "water_sim_overlay_bg",
             &ov_layout,
             &BindGroupEntries::with_indices((
@@ -1306,13 +1350,8 @@ fn draw_water_sim(
                 (14, r1_view),
                 (15, ov_binding),
             )),
-        );
-        gpu.cached_overlay_bg = Some((tex_key, ov_buf_id, bg));
-    }
-    let (_, _, ov_bg) = gpu
-        .cached_overlay_bg
-        .as_ref()
-        .expect("cached water_sim_overlay_bg");
+        ))
+    };
 
     let ov_span = diagnostics.time_span(ctx.command_encoder(), "water-sim-overlay");
     let mut pass = ctx
@@ -1329,6 +1368,7 @@ fn draw_water_sim(
     pass.set_bind_group(0, ov_bg, &[ov_offset.0]);
     pass.draw(0..3, 0..1);
     drop(pass);
+    drop(temp_bg);
     ov_span.end(ctx.command_encoder());
 }
 
@@ -1919,6 +1959,18 @@ mod tests {
         assert!(
             !impulse_intersects_ring(&far_imp, origin, cell_dm),
             "distant impulse outside ring + reach must not wake dormant ring"
+        );
+
+        let slots = [
+            water_overlay_cache_slot(0, 0),
+            water_overlay_cache_slot(1, 0),
+            water_overlay_cache_slot(0, 1),
+            water_overlay_cache_slot(1, 1),
+        ];
+        assert_eq!(
+            slots,
+            [0, 1, 2, 3],
+            "all 4 dual-ring ping-pong states must map to disjoint per-view cache slots"
         );
     }
 }

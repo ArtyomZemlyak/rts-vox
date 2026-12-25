@@ -1292,7 +1292,7 @@ fn sync_grass(
                         field.mark_dirty_bounds([p0[0], p0[2]], [p0[0] + 7, p0[2]]);
                     }
                 }
-            } else if !marked_dirty {
+            } else {
                 for rec in field.tiles.values_mut() {
                     rec.dirty = true;
                 }
@@ -2111,6 +2111,34 @@ mod tests {
         assert_eq!(
             handles_before, handles_after,
             "pure unit-occupancy terrain_revision updates must not rebuild grass meshes"
+        );
+
+        // Concurrent localized `world.edits()` + oversized `terrain_dirty > 16_384` (e.g. collapse or
+        // window scroll) must still rebuild ALL grass tiles, not only the single `world.edits()` tile.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(Edit::dig(4, 15, 4));
+            flush_all(&mut scene.sim);
+            assert!(!scene.sim.world.edits().is_empty());
+        }
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.terrain_revision += 1;
+            gas.terrain_dirty = vec![0..20_000];
+        }
+        app.update();
+        let rebuilt_count = app
+            .world()
+            .resource::<GrassField>()
+            .tiles
+            .values()
+            .zip(&handles_before)
+            .filter(|(rec, prev)| rec.dirty || rec.mesh.as_ref().map(Handle::id) != **prev)
+            .count();
+        assert_eq!(
+            rebuilt_count,
+            handles_before.len(),
+            "oversized terrain_dirty fallback must mark/rebuild every active grass tile"
         );
     }
 }
