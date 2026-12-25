@@ -96,6 +96,23 @@ impl Library {
     }
 }
 
+type EditStamp = (
+    usize,
+    Option<(u32, u32, u32, u16)>,
+    Option<(u32, u32, u32, u16)>,
+    Option<(u32, u32, u32, u16)>,
+);
+
+fn edit_stamp(edits: &[voxel::Edit]) -> EditStamp {
+    let key = |e: &voxel::Edit| (e.x, e.y, e.z, e.mat);
+    (
+        edits.len(),
+        edits.first().map(key),
+        edits.get(edits.len() / 2).map(key),
+        edits.last().map(key),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Landscape {
     generation: Option<u64>,
@@ -105,6 +122,9 @@ pub(super) struct Landscape {
     gravel: gravel::Gravel,
     removed: usize,
     tick: u32,
+    last_edits: EditStamp,
+    last_terrain_revision: u64,
+    last_window: TerrainWindow,
 }
 
 pub(super) fn hash(mut h: u32) -> u32 {
@@ -131,6 +151,9 @@ fn natural(sim: &BlastRange, [x, y, z]: [i32; 3]) -> bool {
     matches!(
         sim_core::blast::material(&sim.world, [x, y - 1, z]),
         1 | 6 | 7 | 8 | 10
+    ) && matches!(
+        sim_core::blast::material(&sim.world, [x, y, z]),
+        0 | 4 | 5 | modding::water::MATERIAL
     )
 }
 
@@ -757,23 +780,34 @@ pub(super) fn publish(
     }
     // The edit stream covers only the latest tick. An earlier terrain
     // change may already be gone when the renderer catches up.
-    let edited = scene.sim.tick != state.tick && !scene.sim.world.edits().is_empty();
-    if active && (reset || missed || damage || edited) {
+    let edits = scene.sim.world.edits();
+    let stamp = edit_stamp(edits);
+    let current = scene.sim.tick == state.tick;
+    let edits_flushed = !reset && current && stamp != state.last_edits && !edits.is_empty();
+    let revision_flushed = !reset
+        && gas.terrain_revision != state.last_terrain_revision
+        && gas.window == state.last_window;
+    let paused_edit = edits_flushed || revision_flushed;
+    let edited = !current && !edits.is_empty();
+    if active && (reset || missed || damage || edited || paused_edit) {
         state.gravel.publish(
             &state.library.as_ref().unwrap().debris,
             &scene.sim,
             reset,
-            missed,
+            missed || (revision_flushed && !edits_flushed),
             &mut commands,
             &mut meshes,
         );
     }
     state.apron.sync(&mut commands, state.library.as_ref(), &gas, &mut meshes);
     state.tick = scene.sim.tick;
+    state.last_edits = stamp;
+    state.last_terrain_revision = gas.terrain_revision;
+    state.last_window = gas.window;
     if !active {
         return;
     }
-    if missed || edited || scene.sim.removed != state.removed {
+    if missed || edited || paused_edit || scene.sim.removed != state.removed {
         state.removed = scene.sim.removed;
         state.rocks.retain(|rock| {
             let alive = natural(&scene.sim, rock.anchor);
@@ -883,5 +917,162 @@ mod tests {
                 (0..=10).map(|lod| 4usize << (2 * lod)).sum::<usize>()
             );
         }
+    }
+
+    #[test]
+    fn paused_terrain_dig_and_put_prune_boulders_and_gravel_immediately() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.course = None;
+        layout.authored_surface = true;
+        layout.blocks.clear();
+        layout.units.clear();
+        layout.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0],
+            cell: 16,
+            size: [40, 40],
+            heights: vec![layout.ground_level; 40 * 40],
+            materials: vec![0; 40 * 40],
+            interpolated: false,
+            relief: Vec::new(),
+        });
+        // Place 2 large rock mounds (`scale.x >= 12` -> 3D boulders) and 2 small ones (`scale.x < 12` -> gravel)
+        // at `z < 100` (outside `foreland::scatter`).
+        layout.mounds = vec![
+            modding::range::RangeMound {
+                min: [80, 16, 60],
+                max: [100, 26, 80],
+            },
+            modding::range::RangeMound {
+                min: [200, 16, 60],
+                max: [220, 26, 80],
+            },
+            modding::range::RangeMound {
+                min: [340, 16, 60],
+                max: [350, 24, 70],
+            },
+            modding::range::RangeMound {
+                min: [360, 16, 60],
+                max: [370, 24, 70],
+            },
+        ];
+        layout.rock_mounds = vec![0, 1, 2, 3];
+        let survey = Arc::new(render::auto_survey::synthesize(&layout).unwrap());
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(survey);
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 2.0;
+
+        let mut app = App::new();
+        app.insert_resource(Scene {
+            sim,
+            generation: 5,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        })
+        .insert_resource(gas)
+        .init_resource::<streaming::Streaming>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, publish);
+
+        let count_scene_meshes = |app: &mut App| -> (usize, usize) {
+            let world = app.world_mut();
+            let mut q = world.query::<(&Mesh3d, &Transform)>();
+            let items: Vec<_> = q
+                .iter(world)
+                .map(|(m, t)| (m.0.clone(), *t))
+                .collect();
+            let meshes = world.resource::<Assets<Mesh>>();
+            let mut boulders = 0usize;
+            let mut gravel_indices = 0usize;
+            for (h, t) in items {
+                if t == Transform::IDENTITY {
+                    if let Some(idx) = meshes.get(&h).and_then(|m| m.indices()) {
+                        gravel_indices += idx.len();
+                    }
+                } else {
+                    boulders += 1;
+                }
+            }
+            (boulders, gravel_indices)
+        };
+
+        app.update();
+        let (boulders_0, gravel_0) = count_scene_meshes(&mut app);
+        assert_eq!(boulders_0, 2, "expected 2 3D boulder entities");
+        assert_eq!(gravel_0, 2 * 384, "expected 2 merged gravel chips (384 indices each)");
+
+        // 1. Paused `Edit::dig` under boulder 0 `(90, 25, 70)` and gravel 2 `(345, 23, 65)` (`tick == 0`, `removed == 0`).
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(90, 25, 70));
+            scene.sim.world.queue_edit(voxel::Edit::dig(345, 23, 65));
+            assert_eq!(scene.sim.world.flush().applied, 2);
+            assert_eq!(scene.sim.tick, 0);
+            assert_eq!(scene.sim.removed, 0);
+        }
+        app.update();
+        assert_eq!(
+            count_scene_meshes(&mut app),
+            (1, 384),
+            "paused Edit::dig must immediately prune floating boulder and gravel chip"
+        );
+
+        // 2. Paused `Edit::put` burying boulder 1 `(210, 26, 70)` and gravel 3 `(365, 24, 65)`.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::put(210, 26, 70, 7));
+            scene.sim.world.queue_edit(voxel::Edit::put(365, 24, 65, 7));
+            assert_eq!(scene.sim.world.flush().applied, 2);
+            assert_eq!(scene.sim.tick, 0);
+        }
+        app.update();
+        assert_eq!(
+            count_scene_meshes(&mut app),
+            (0, 0),
+            "paused Edit::put must immediately prune buried boulder and gravel chip"
+        );
+
+        // 3. Unpausing on a tick without new edits (`edits()` flushed empty, `tick` advances) keeps them pruned.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.paused = false;
+            scene.sim.world.flush();
+            scene.sim.tick = 1;
+            assert!(scene.sim.world.edits().is_empty());
+        }
+        app.update();
+        assert_eq!(count_scene_meshes(&mut app), (0, 0));
     }
 }

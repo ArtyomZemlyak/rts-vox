@@ -216,6 +216,7 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
             ..default()
         };
         gas.params.distant = Vec4::ZERO;
+        gas.params.distant_bounds = Vec4::ZERO;
         gas.distant_edits.clear();
         if size[0] <= TERRAIN_WINDOW[0] && size[2] <= TERRAIN_WINDOW[2] {
             return;
@@ -799,5 +800,78 @@ mod tests {
             .collect();
         assert_eq!(frame3, vec![[0, 0], [1, 0], [2, 0], [3, 0]]);
         assert!(dirty.is_empty());
+    }
+
+    #[test]
+    fn switching_from_large_map_to_small_map_clears_distant_bounds() {
+        let mut app = App::new();
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-cover.ron"
+        ))
+        .unwrap();
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        assert!(sim.size()[0] <= TERRAIN_WINDOW[0] && sim.size()[2] <= TERRAIN_WINDOW[2]);
+
+        // Seed `Distant` and `GasInput` as if a 10 km map had just been active.
+        let mut far = Distant {
+            key: Some(([10_000, 1024, 10_000], 0)),
+            ..default()
+        };
+        far.dirty.insert([4, 4]);
+        let mut gas = GasInput::default();
+        gas.params.distant = Vec4::new(625.0, 625.0, 16.0, 1.0);
+        gas.params.distant_bounds = Vec4::new(
+            10_000.0,
+            1024.0,
+            10_000.0,
+            render::gas::TERRAIN_WORDS as f32,
+        );
+        gas.distant_edits.insert([2, 3]);
+
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        })
+        .insert_resource(far)
+        .insert_resource(gas)
+        .add_systems(Update, sync);
+
+        app.update();
+
+        let actual_gas = app.world().resource::<GasInput>();
+        assert_eq!(actual_gas.params.distant, Vec4::ZERO);
+        assert_eq!(actual_gas.params.distant_bounds, Vec4::ZERO);
+        assert!(actual_gas.distant_edits.is_empty());
+        let actual_far = app.world().resource::<Distant>();
+        assert!(actual_far.job.is_none());
+        assert!(actual_far.dirty.is_empty());
     }
 }

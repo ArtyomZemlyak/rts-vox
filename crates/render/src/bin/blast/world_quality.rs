@@ -3,10 +3,15 @@ use super::*;
 use bevy::camera::Exposure;
 use bevy::light::{AtmosphereEnvironmentMapLight, SunDisk};
 use bevy::post_process::bloom::Bloom;
+use bevy::post_process::effect_stack::Vignette;
 use bevy::render::view::ColorGrading;
 use render::ground_survey::{GroundSurvey, MAX_BYTES};
 use render::world_light::Mood;
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
+
+const AUTO_SURVEY_CACHE_CAP: usize = 2;
+type SurveyCacheKey = ([u32; 2], u64, bool);
 
 #[derive(Resource, Default)]
 pub(super) struct SurveyOverride(Option<Arc<GroundSurvey>>);
@@ -45,17 +50,54 @@ pub(super) fn built_in() -> &'static Arc<GroundSurvey> {
 
 fn select_survey(map: &RangeLayout, custom: Option<&SurveyOverride>) -> Option<Arc<GroundSurvey>> {
     // Re-check at a scene change, including workshop edits and restored saves.
+    let horizontal = [map.size[0], map.size[2]];
+    if horizontal.iter().any(|&v| {
+        !(128..=16384).contains(&v) || v % modding::ground_survey::PITCH != 0
+    }) {
+        return None;
+    }
+    let key = modding::ground_survey::terrain_key(map);
     let explicit = custom.and_then(|cfg| cfg.0.as_ref());
     let builtin = built_in();
-    let candidate = |p: &&Arc<GroundSurvey>| p.size == [map.size[0], map.size[2]];
-    let mut choices = explicit
+    if let Some(found) = explicit
         .into_iter()
         .chain([builtin])
-        .filter(candidate)
-        .peekable();
-    choices.peek()?;
-    let key = modding::ground_survey::terrain_key(map);
-    choices.find(|pack| pack.key == key).cloned()
+        .find(|pack| pack.size == horizontal && pack.key == key)
+    {
+        return Some(Arc::clone(found));
+    }
+
+    static CACHE: OnceLock<Mutex<VecDeque<(SurveyCacheKey, Arc<GroundSurvey>)>>> = OnceLock::new();
+    let active_pg_suns = world_bindings::proving_ground(map);
+    let cache_key = (horizontal, key, active_pg_suns);
+    let cache = CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(AUTO_SURVEY_CACHE_CAP)));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(pos) = guard.iter().position(|(k, _)| *k == cache_key) {
+            let entry = guard.remove(pos).unwrap();
+            let hit = Arc::clone(&entry.1);
+            guard.push_front(entry);
+            return Some(hit);
+        }
+    }
+    let suns = if active_pg_suns {
+        render::auto_survey::RANGE_SUNS
+    } else {
+        render::auto_survey::STOCK_SUNS
+    };
+    let synthesized = Arc::new(render::auto_survey::synthesize_with_suns(map, suns).ok()?);
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(pos) = guard.iter().position(|(k, _)| *k == cache_key) {
+            let entry = guard.remove(pos).unwrap();
+            let hit = Arc::clone(&entry.1);
+            guard.push_front(entry);
+            return Some(hit);
+        }
+        if guard.len() >= AUTO_SURVEY_CACHE_CAP {
+            guard.pop_back();
+        }
+        guard.push_front((cache_key, Arc::clone(&synthesized)));
+    }
+    Some(synthesized)
 }
 
 fn survey_uniforms(pack: &GroundSurvey, sun: Vec3) -> (Vec4, Vec4) {
@@ -90,6 +132,7 @@ pub fn sync_lighting(
             &mut AtmosphereEnvironmentMapLight,
             &mut ColorGrading,
             Option<&mut Bloom>,
+            Option<&mut Vignette>,
         ),
         With<GasCamera>,
     >,
@@ -120,8 +163,12 @@ pub fn sync_lighting(
         // Keep `look::scene()` aligned with the stock (non-PG) mood so transitions
         // out of `--look legacy` recover `haze_metres_per_voxel`, bloom, and vignette
         // without leaking Proving Ground sun angles into other scenes.
-        let mut scratch = render::gas::GasParams::default();
-        look::override_scene(Some(mood.for_site(look::scene(), &mut scratch, false)));
+        if *mood == Mood::Legacy {
+            look::override_scene(None);
+        } else {
+            let mut scratch = render::gas::GasParams::default();
+            look::override_scene(Some(mood.for_site(look::scene(), &mut scratch, false)));
+        }
     }
     let sc = mood.for_site(look::scene(), &mut gas.params, active);
     for (mut sun, mut pose) in &mut suns {
@@ -129,7 +176,7 @@ pub fn sync_lighting(
         sun.illuminance = sc.sun_lux;
         pose.look_to(-gas.params.sun.truncate(), Vec3::Y);
     }
-    for (mut exposure, mut sky, mut grade, bloom) in &mut cameras {
+    for (mut exposure, mut sky, mut grade, bloom, vignette) in &mut cameras {
         exposure.ev100 = sc.ev100;
         sky.intensity = sc.sky_ibl;
         *grade = presentation::grading(sc.grade);
@@ -140,6 +187,17 @@ pub fn sync_lighting(
             } else {
                 1.80
             };
+        }
+        if let Some(mut vignette) = vignette {
+            vignette.intensity = sc.vignette.intensity;
+            vignette.radius = sc.vignette.radius;
+            vignette.smoothness = sc.vignette.smoothness;
+            vignette.roundness = sc.vignette.roundness;
+            vignette.color = Color::srgb(
+                sc.vignette.srgb[0],
+                sc.vignette.srgb[1],
+                sc.vignette.srgb[2],
+            );
         }
     }
 }
@@ -184,6 +242,9 @@ pub fn publish(scene: Res<Scene>, mood: Res<Mood>, mut gas: ResMut<GasInput>) {
 mod tests {
     use super::*;
 
+    /// `look::override_scene` is process-global; serialize the tests that change it.
+    static LOOK_OVERRIDE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn the_sun_direction_and_terrain_decide_whether_to_use_baked_shadows() {
         let pack = built_in();
@@ -202,14 +263,35 @@ mod tests {
         ))
         .unwrap();
         let first = select_survey(&map, None).unwrap();
+        assert!(Arc::ptr_eq(&first, built_in()));
         map.units.clear();
         assert!(Arc::ptr_eq(&first, &select_survey(&map, None).unwrap()));
+        // Mutating PG v2 terrain rejects `built_in()` and falls back to cached `auto_survey` with PG suns.
         map.heightfield.as_mut().unwrap().heights[0] += 1;
-        assert!(select_survey(&map, None).is_none());
+        let edited = select_survey(&map, None).unwrap();
+        assert!(!Arc::ptr_eq(&first, &edited));
+        assert_eq!(edited.suns, render::auto_survey::RANGE_SUNS);
+        edited.validate_for(&map).unwrap();
+        assert!(Arc::ptr_eq(&edited, &select_survey(&map, None).unwrap()));
+
+        // Non-PG battle maps (e.g. Alpine Pass) synthesize a cached 14-layer survey with stock suns.
+        let mut alpine = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-alpine-pass.ron"
+        ))
+        .unwrap();
+        let alpine_survey = select_survey(&alpine, None).unwrap();
+        assert_eq!(alpine_survey.suns, render::auto_survey::STOCK_SUNS);
+        alpine_survey.validate_for(&alpine).unwrap();
+        alpine.units.clear();
+        assert!(Arc::ptr_eq(
+            &alpine_survey,
+            &select_survey(&alpine, None).unwrap()
+        ));
     }
 
     #[test]
     fn sync_lighting_updates_sun_and_exposure_on_non_proving_ground_maps() {
+        let _guard = LOOK_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner());
         let mut app = App::new();
         let mut gas = GasInput::default();
         let initial = Mood::Golden.apply(look::scene(), &mut gas.params);
@@ -278,7 +360,7 @@ mod tests {
                 GasCamera,
             ))
             .id();
-        app.add_systems(Update, sync_lighting);
+        app.add_systems(Update, (sync_lighting, publish).chain());
         app.update();
 
         *app.world_mut().resource_mut::<Mood>() = Mood::Dusk;
@@ -297,5 +379,116 @@ mod tests {
         assert!((exp.ev100 - expected.ev100).abs() < 1e-4);
         assert!((sky.intensity - expected.sky_ibl).abs() < 1e-4);
         assert!((actual_gas.params.sun - expected_gas.sun).length() < 1e-4);
+        assert!(actual_gas.ground_survey.is_some());
+        assert_eq!(actual_gas.params.world_quality.z, 1.0);
+        assert!(actual_gas.params.survey_grid.x > 0.0);
+        assert!(actual_gas.params.survey_grid.w > 0.999);
+        look::override_scene(None);
+    }
+
+    #[test]
+    fn sync_lighting_updates_vignette_when_leaving_and_reentering_legacy_look() {
+        let _guard = LOOK_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner());
+        look::override_scene(None);
+        let mut app = App::new();
+        let mut gas = GasInput::default();
+        let legacy_sc = Mood::Legacy.apply(look::scene(), &mut gas.params);
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-cover.ron"
+        ))
+        .unwrap();
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        let scene = Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        app.insert_resource(scene);
+        app.insert_resource(Mood::Legacy);
+        app.insert_resource(gas);
+        let cam_entity = app
+            .world_mut()
+            .spawn((
+                Exposure {
+                    ev100: legacy_sc.ev100,
+                },
+                AtmosphereEnvironmentMapLight {
+                    intensity: legacy_sc.sky_ibl,
+                    ..default()
+                },
+                presentation::grading(legacy_sc.grade),
+                Vignette {
+                    intensity: 0.70,
+                    radius: 0.70,
+                    smoothness: 0.50,
+                    roundness: 1.0,
+                    color: Color::srgb(0.05, 0.02, 0.01),
+                    ..default()
+                },
+                GasCamera,
+            ))
+            .id();
+        app.add_systems(Update, sync_lighting);
+        app.update();
+
+        // Transition out of `--look legacy` into `Mood::Golden`.
+        *app.world_mut().resource_mut::<Mood>() = Mood::Golden;
+        app.update();
+
+        let mut scratch = render::gas::GasParams::default();
+        let expected_golden =
+            Mood::Golden.for_site(look::scene_of(look::active()), &mut scratch, false);
+        let vig = app.world().get::<Vignette>(cam_entity).unwrap();
+        assert!((vig.intensity - expected_golden.vignette.intensity).abs() < 1e-5);
+        assert!(vig.intensity <= 0.20 + 1e-5);
+        assert!((vig.radius - expected_golden.vignette.radius).abs() < 1e-5);
+        assert!(vig.radius >= 0.88 - 1e-5);
+        assert!((vig.smoothness - expected_golden.vignette.smoothness).abs() < 1e-5);
+        assert!((vig.roundness - expected_golden.vignette.roundness).abs() < 1e-5);
+        assert_eq!(
+            vig.color,
+            Color::srgb(
+                expected_golden.vignette.srgb[0],
+                expected_golden.vignette.srgb[1],
+                expected_golden.vignette.srgb[2],
+            )
+        );
+
+        // Transition back to `Mood::Legacy` restores the preset vignette.
+        *app.world_mut().resource_mut::<Mood>() = Mood::Legacy;
+        app.update();
+        let base_vig = look::scene_of(look::active()).vignette;
+        let vig_back = app.world().get::<Vignette>(cam_entity).unwrap();
+        assert!((vig_back.intensity - base_vig.intensity).abs() < 1e-5);
+        assert!((vig_back.radius - base_vig.radius).abs() < 1e-5);
+        assert!((vig_back.smoothness - base_vig.smoothness).abs() < 1e-5);
+        look::override_scene(None);
     }
 }

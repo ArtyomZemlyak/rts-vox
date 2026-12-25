@@ -35,15 +35,16 @@ fn active_pivot(p: &render::gas::GasParams, scene: Option<&super::Scene>) -> Vec
     if p.world_quality.z > 1.5 {
         return clouds::PIVOT;
     }
-    if let Some(scene) = scene {
-        return clouds::map_pivot(scene.sim.size(), scene.sim.ground_level() as f32);
-    }
     let ground_y = if p.terrain_wrap.w > 0. {
         p.terrain_wrap.w - 1.
+    } else if let Some(scene) = scene {
+        scene.sim.ground_level() as f32
+    } else if p.terrain.x > 0. && p.terrain.z > 0. {
+        p.terrain_origin.y + sim_core::blast::FLOOR as f32
     } else {
-        clouds::PIVOT.y
+        sim_core::blast::FLOOR as f32
     };
-    if p.distant_bounds.x > 0. && p.distant_bounds.z > 0. {
+    if p.distant.w >= 0.5 && p.distant_bounds.x > 0. && p.distant_bounds.z > 0. {
         Vec3::new(p.distant_bounds.x * 0.5, ground_y, p.distant_bounds.z * 0.5)
     } else if p.terrain.x > 0. && p.terrain.z > 0. {
         Vec3::new(
@@ -51,8 +52,10 @@ fn active_pivot(p: &render::gas::GasParams, scene: Option<&super::Scene>) -> Vec
             ground_y,
             p.terrain_origin.z + p.terrain.z * 0.5,
         )
+    } else if let Some(scene) = scene {
+        clouds::map_pivot(scene.sim.size(), ground_y)
     } else {
-        clouds::map_pivot(modding::range::stock_size(), 16.)
+        clouds::map_pivot(modding::range::stock_size(), ground_y)
     }
 }
 
@@ -269,5 +272,72 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Transform>(entity), Some(&original));
         assert!(app.world().get::<Projection>(entity).is_none());
+    }
+
+    #[test]
+    fn active_pivot_ignores_inactive_distant_bounds_and_keeps_pack_datum_coherent() {
+        let mut p = render::gas::GasParams::default();
+        p.world_quality = Vec4::new(1., 0., 1., 0.);
+        p.terrain_wrap.w = 273.;
+        p.distant = Vec4::new(625., 625., 16., 1.);
+        p.distant_bounds = Vec4::new(10_000., 1024., 10_000., 1.);
+        p.terrain = Vec4::new(1280., 256., 1280., 0.);
+        p.terrain_origin = Vec4::new(1600., 160., 2400., 400.);
+        assert_eq!(active_pivot(&p, None), Vec3::new(5000., 272., 5000.));
+
+        // Switching to a <= 1280 map sets `distant.w = 0` and local terrain `[640, 192, 640]`.
+        // Even if `distant_bounds` were non-zero, gating on `distant.w >= 0.5` anchors at `(320, 16, 320)`.
+        p.distant = Vec4::ZERO;
+        p.terrain_wrap.w = 17.;
+        p.terrain = Vec4::new(640., 192., 640., 0.);
+        p.terrain_origin = Vec4::ZERO;
+        assert_eq!(active_pivot(&p, None), Vec3::new(320., 16., 320.));
+        p.distant_bounds = Vec4::ZERO;
+        assert_eq!(active_pivot(&p, None), Vec3::new(320., 16., 320.));
+
+        // `--pack` studio mode sets `terrain_wrap.w = -1.0` on stock 640x192x640 range (`ground_level = 16`).
+        p.terrain_wrap.w = -1.;
+        assert_eq!(active_pivot(&p, None), Vec3::new(320., 16., 320.));
+
+        let cover = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-cover.ron"
+        ))
+        .unwrap();
+        let sim =
+            sim_core::blast::BlastRange::with_layout(super::super::config(false, false), cover)
+                .unwrap();
+        let scene = super::super::Scene {
+            sim,
+            generation: 2,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        assert_eq!(active_pivot(&p, Some(&scene)), Vec3::new(320., 16., 320.));
     }
 }
