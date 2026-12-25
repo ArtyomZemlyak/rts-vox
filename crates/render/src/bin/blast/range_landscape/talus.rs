@@ -51,6 +51,7 @@ impl Palette {
                 self.materials[piece.tone].clone(),
                 piece.pose,
                 vis,
+                piece.kind != 0,
                 instancing::TalusInstance,
             );
             out.push(entity);
@@ -200,25 +201,38 @@ pub(super) fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
 }
 
 impl Debris {
+    pub(super) fn clear(&mut self, commands: &mut Commands) {
+        for id in self.objects.drain(..) {
+            commands.entity(id).despawn();
+        }
+        self.installed = None;
+        self.visible = false;
+    }
+
     pub(super) fn sync(&mut self, commands: &mut Commands, lib: Option<&Library>, gas: &GasInput) {
-        let field = gas.ground_survey.as_ref().filter(|s| {
-            s.exterior.is_some() && s.layers() >= 14 && gas.params.world_quality.z > 1.5
-        });
+        // Mirror `range_fringes::Patches::sync`: keep exterior talus entities
+        // installed when `world_quality::publish` drops `world_quality.z` from
+        // `2.0` to `1.0` during metric overlays (`look.y != 0.0`) or section cuts,
+        // tearing down only when `GroundSurvey` changes/disappears or `Mood::Legacy`
+        // drops `world_quality.z` to `0.0`.
+        let legacy = gas.params.world_quality.z <= 0.5;
+        let field = gas
+            .ground_survey
+            .as_ref()
+            .filter(|s| !legacy && s.exterior.is_some() && s.layers() >= 14);
         if self
             .installed
             .as_ref()
             .is_some_and(|s| field.is_none_or(|f| !Arc::ptr_eq(s, f)))
         {
-            for id in self.objects.drain(..) {
-                commands.entity(id).despawn();
-            }
-            self.installed = None;
+            self.clear(commands);
         }
         let (Some(s), Some(lib)) = (field, lib) else {
             return;
         };
-        let visible =
-            gas.params.look.y == 0. && gas.params.section.truncate().length_squared() <= 0.5;
+        let visible = gas.params.world_quality.z > 1.5
+            && gas.params.look.y == 0.
+            && gas.params.section.truncate().length_squared() < 0.5;
         if visible != self.visible {
             self.visible = visible;
             for &id in &self.objects {
@@ -234,7 +248,7 @@ impl Debris {
         }
         lib.debris
             .spawn_instances(s, commands, visible, &mut self.objects);
-        self.installed = Some(s.clone());
+        self.installed = Some(Arc::clone(s));
     }
 }
 
@@ -262,14 +276,22 @@ mod tests {
             instancing::assert_valid_indexed_tangent_space(mesh);
             assert!(proto.vertex_count * 2 < proto.index_count);
             assert_eq!(proto.gpu_bytes, instancing::mesh_gpu_bytes(mesh));
+            assert_eq!(mesh.final_aabb, Some(proto.aabb.into()));
         }
 
         let mut expected_indices = 0usize;
         let mut legacy_baked_bytes = 0usize;
         let mut stones = 0usize;
+        let mut chip_stones = 0usize;
+        let mut block_stones = 0usize;
         let mut buckets = BTreeSet::new();
         scatter(&map, |piece| {
             stones += 1;
+            if piece.kind == 0 {
+                chip_stones += 1;
+            } else {
+                block_stones += 1;
+            }
             let proto = &lib.debris.shapes[piece.kind];
             expected_indices += proto.index_count;
             legacy_baked_bytes += proto.vertex_count * 64 + proto.index_count * 4;
@@ -279,10 +301,16 @@ mod tests {
         let proto_bytes: usize = lib.debris.shapes.iter().map(|p| p.gpu_bytes).sum();
         let instance_bytes = stones * instancing::GPU_INSTANCE_STRIDE_BYTES;
         let total_instanced_bytes = proto_bytes + instance_bytes;
+        let full_view_vram_bytes = proto_bytes
+            + instancing::instance_vram_bytes(
+                chip_stones,
+                block_stones,
+                instancing::CSM_SHADOW_VIEWS,
+            );
 
         eprintln!(
-            "scree {stones} instances in {} hardware-instanced buckets ({} triangles): \
-             legacy_baked={legacy_baked_bytes} B -> proto={proto_bytes} B + instances={instance_bytes} B = {total_instanced_bytes} B",
+            "scree {stones} instances (chips={chip_stones}, blocks={block_stones}) in {} hardware-instanced buckets ({} triangles): \
+             legacy_baked={legacy_baked_bytes} B -> proto={proto_bytes} B + input_cull={instance_bytes} B = {total_instanced_bytes} B (with_views={full_view_vram_bytes} B)",
             buckets.len(),
             expected_indices / 3,
         );
@@ -291,7 +319,11 @@ mod tests {
         assert!(legacy_baked_bytes > 40 * 1024 * 1024);
         assert!(
             total_instanced_bytes < 512 * 1024,
-            "talus prototype + GPU instance buffers must stay under 512 KiB, got {total_instanced_bytes} B"
+            "talus prototype + base GPU instance buffers must stay under 512 KiB, got {total_instanced_bytes} B"
+        );
+        assert!(
+            full_view_vram_bytes < 1536 * 1024,
+            "talus honest VRAM including 184 B/view MeshUniform+PreprocessWorkItem must stay under 1.5 MiB, got {full_view_vram_bytes} B"
         );
     }
 
@@ -361,29 +393,52 @@ mod tests {
         let mat_ids: BTreeSet<AssetId<StandardMaterial>> =
             lib.debris.materials.iter().map(|m| m.id()).collect();
 
-        let mut count = 0usize;
+        let chip_mesh_id = lib.debris.chip_prototype().handle.id();
+        let mut initial_ids = BTreeSet::new();
+        let mut chip_count = 0usize;
+        let mut block_count = 0usize;
         {
             let world = app.world_mut();
             let mut q = world.query_filtered::<(
+                Entity,
                 &Mesh3d,
                 &MeshMaterial3d<StandardMaterial>,
                 &Transform,
                 &bevy::camera::primitives::Aabb,
                 &Visibility,
+                Has<bevy::camera::visibility::NoAutoAabb>,
+                Has<bevy::light::NotShadowCaster>,
+                Has<bevy::camera::visibility::NoCpuCulling>,
             ), With<instancing::TalusInstance>>();
-            for (m, mat, pose, aabb, vis) in q.iter(world) {
-                count += 1;
+            for (id, m, mat, pose, aabb, vis, no_auto_aabb, not_shadow, no_cpu_cull) in
+                q.iter(world)
+            {
+                initial_ids.insert(id);
                 assert!(proto_ids.contains(&m.0.id()));
                 assert!(mat_ids.contains(&mat.0.id()));
                 assert!(pose.rotation.is_normalized());
                 assert!(aabb.half_extents.min_element() > 0.0);
                 assert_eq!(*vis, Visibility::Inherited);
+                assert!(no_auto_aabb, "all talus instances must carry NoAutoAabb");
+                if m.0.id() == chip_mesh_id {
+                    chip_count += 1;
+                    assert!(not_shadow, "kind==0 talus chips must carry NotShadowCaster");
+                    assert!(no_cpu_cull, "kind==0 talus chips must carry NoCpuCulling");
+                } else {
+                    block_count += 1;
+                    assert!(!not_shadow, "large kind!=0 talus blocks must cast shadows");
+                }
             }
         }
-        assert_eq!(count, 2535);
+        assert_eq!(initial_ids.len(), 2535);
+        assert!(chip_count > 0 && block_count > 0);
 
-        // Metric overlay hides all talus instances without despawning or reallocating meshes.
+        // Simulate `world_quality::publish` dropping `world_quality.x = 0.0` and
+        // `world_quality.z = 1.0` when a metric overlay (`look.y != 0.0`) or section
+        // cut is active: all 2,535 talus entities stay alive (`Visibility::Hidden`).
         gas.params.look.y = 1.0;
+        gas.params.world_quality.x = 0.0;
+        gas.params.world_quality.z = 1.0;
         {
             let mut commands = app.world_mut().commands();
             debris.sync(&mut commands, Some(&lib), &gas);
@@ -391,8 +446,40 @@ mod tests {
         app.world_mut().flush();
         {
             let world = app.world_mut();
-            let mut q = world.query_filtered::<&Visibility, With<instancing::TalusInstance>>();
-            assert!(q.iter(world).all(|v| *v == Visibility::Hidden));
+            let mut q =
+                world.query_filtered::<(Entity, &Visibility), With<instancing::TalusInstance>>();
+            let hidden_ids: BTreeSet<Entity> = q
+                .iter(world)
+                .map(|(id, v)| {
+                    assert_eq!(*v, Visibility::Hidden);
+                    id
+                })
+                .collect();
+            assert_eq!(hidden_ids, initial_ids);
+        }
+
+        // Exiting the metric overlay (`world_quality.z = 2.0`, `look.y = 0.0`)
+        // restores `Visibility::Inherited` on the exact same 2,535 entities.
+        gas.params.look.y = 0.0;
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 2.0;
+        {
+            let mut commands = app.world_mut().commands();
+            debris.sync(&mut commands, Some(&lib), &gas);
+        }
+        app.world_mut().flush();
+        {
+            let world = app.world_mut();
+            let mut q =
+                world.query_filtered::<(Entity, &Visibility), With<instancing::TalusInstance>>();
+            let restored_ids: BTreeSet<Entity> = q
+                .iter(world)
+                .map(|(id, v)| {
+                    assert_eq!(*v, Visibility::Inherited);
+                    id
+                })
+                .collect();
+            assert_eq!(restored_ids, initial_ids);
         }
 
         // Verify linear color & world-space position/normal parity against legacy CPU-transformed mesh.

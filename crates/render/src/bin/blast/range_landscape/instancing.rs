@@ -8,8 +8,11 @@
 //! directional + `terrain_cast` shadows, prepass depth/normals, `Aabb` frustum
 //! culling, and `WorldSky` lighting intact.
 use bevy::camera::primitives::{Aabb, MeshAabb};
+use bevy::camera::visibility::{NoAutoAabb, NoCpuCulling};
+use bevy::light::NotShadowCaster;
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
+use bevy::render::batching::gpu_preprocessing::PreprocessWorkItem;
 
 /// Per-instance GPU transform/input record size (`MeshInputUniform`: 96 bytes).
 pub(super) const GPU_INSTANCE_INPUT_BYTES: usize =
@@ -19,9 +22,40 @@ pub(super) const GPU_INSTANCE_INPUT_BYTES: usize =
 pub(super) const GPU_INSTANCE_CULL_BYTES: usize =
     std::mem::size_of::<bevy::pbr::MeshCullingData>();
 
-/// Total GPU buffer bytes per hardware-instanced stone (`96 + 32 = 128` bytes).
+/// Shared view-independent GPU buffer bytes per hardware-instanced stone (`96 + 32 = 128` bytes).
 pub(super) const GPU_INSTANCE_STRIDE_BYTES: usize =
     GPU_INSTANCE_INPUT_BYTES + GPU_INSTANCE_CULL_BYTES;
+
+/// Per-view GPU output uniform record size (`MeshUniform`: 176 bytes).
+pub(super) const GPU_VIEW_UNIFORM_BYTES: usize =
+    std::mem::size_of::<bevy::pbr::MeshUniform>();
+
+/// Per-view GPU compute preprocess work-item size (`PreprocessWorkItem`: 8 bytes).
+pub(super) const GPU_VIEW_WORK_ITEM_BYTES: usize = std::mem::size_of::<PreprocessWorkItem>();
+
+/// Additional GPU buffer bytes per active view (`176 + 8 = 184` bytes).
+pub(super) const GPU_VIEW_INSTANCE_BYTES: usize =
+    GPU_VIEW_UNIFORM_BYTES + GPU_VIEW_WORK_ITEM_BYTES;
+
+/// Directional CSM cascade views configured by `presentation` (`4` cascades).
+pub(super) const CSM_SHADOW_VIEWS: usize = 4;
+
+/// Total GPU instance buffer bytes including Bevy 0.19's `184 B` per active view
+/// (`176 B MeshUniform + 8 B PreprocessWorkItem`).
+///
+/// Stones tagged with [`NotShadowCaster`] participate only in the `1` main camera
+/// view (`128 + 184 = 312 B`), whereas shadow-casting blocks can expand into up
+/// to `1 + csm_views` active views (`128 + 5 * 184 = 1,048 B` worst case).
+#[inline]
+pub(super) const fn instance_vram_bytes(
+    non_shadow_instances: usize,
+    shadow_caster_instances: usize,
+    csm_views: usize,
+) -> usize {
+    let non_shadow_per = GPU_INSTANCE_STRIDE_BYTES + GPU_VIEW_INSTANCE_BYTES;
+    let shadow_per = GPU_INSTANCE_STRIDE_BYTES + (1 + csm_views) * GPU_VIEW_INSTANCE_BYTES;
+    non_shadow_instances * non_shadow_per + shadow_caster_instances * shadow_per
+}
 
 /// Marker component for hardware-instanced destructible gravel stones (`gravel.rs`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,11 +113,13 @@ pub(super) fn assert_valid_indexed_tangent_space(mesh: &Mesh) {
 }
 
 impl PrototypeMesh {
-    /// Index `raw_mesh`, rebuild smooth MikkTSpace tangents, compute its exact
-    /// local [`Aabb`] and GPU byte size, and register it once in `Assets<Mesh>`.
+    /// Index `raw_mesh`, rebuild smooth MikkTSpace tangents, compute and cache its
+    /// exact local [`Aabb`] (`mesh.final_aabb`) and GPU byte size, and register it
+    /// once in `Assets<Mesh>`.
     pub(super) fn register(meshes: &mut Assets<Mesh>, raw_mesh: Mesh) -> Self {
-        let mesh = index_rock_mesh(raw_mesh);
+        let mut mesh = index_rock_mesh(raw_mesh);
         let aabb = mesh.compute_aabb().expect("rock prototype positions");
+        mesh.final_aabb = Some(aabb.into());
         let vertex_count = mesh.count_vertices();
         let index_count = mesh.indices().map_or(vertex_count, |idx| idx.len());
         let gpu_bytes = mesh_gpu_bytes(&mesh);
@@ -99,7 +135,15 @@ impl PrototypeMesh {
 }
 
 /// Spawn a single hardware-instanced stone entity sharing `proto.handle` and
-/// `material` with precomputed local `Aabb` and `GlobalTransform`.
+/// `material` with precomputed local [`Aabb`], [`NoAutoAabb`], and
+/// [`GlobalTransform`].
+///
+/// Small non-shadow-casting pebbles and exterior chips (`!cast_shadows`) also
+/// receive [`NotShadowCaster`] and [`NoCpuCulling`] so Bevy skips all main-world
+/// CPU camera/CSM OBB frustum loops and delegates culling exclusively to GPU
+/// `mesh_preprocess.wgsl` without 4× CSM `MeshUniform` expansion. Shadow-casting
+/// blocks (`cast_shadows`) keep CPU directional-light visibility (`intersect_near = false`)
+/// so off-screen cascade casters are never clipped by cascade near planes.
 #[inline]
 pub(super) fn spawn_stone_instance<M: Component>(
     commands: &mut Commands,
@@ -107,17 +151,36 @@ pub(super) fn spawn_stone_instance<M: Component>(
     material: Handle<StandardMaterial>,
     pose: Transform,
     visibility: Visibility,
+    cast_shadows: bool,
     marker: M,
 ) -> Entity {
-    commands
-        .spawn((
-            marker,
-            Mesh3d(proto.handle.clone()),
-            MeshMaterial3d(material),
-            pose,
-            GlobalTransform::from(pose),
-            proto.aabb,
-            visibility,
-        ))
-        .id()
+    if cast_shadows {
+        commands
+            .spawn((
+                marker,
+                Mesh3d(proto.handle.clone()),
+                MeshMaterial3d(material),
+                pose,
+                GlobalTransform::from(pose),
+                proto.aabb,
+                NoAutoAabb,
+                visibility,
+            ))
+            .id()
+    } else {
+        commands
+            .spawn((
+                marker,
+                Mesh3d(proto.handle.clone()),
+                MeshMaterial3d(material),
+                pose,
+                GlobalTransform::from(pose),
+                proto.aabb,
+                NoAutoAabb,
+                NotShadowCaster,
+                NoCpuCulling,
+                visibility,
+            ))
+            .id()
+    }
 }

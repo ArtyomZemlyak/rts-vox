@@ -106,26 +106,26 @@ impl Library {
     }
 }
 
-type EditStamp = (
-    usize,
-    Option<(u32, u32, u32, u16)>,
-    Option<(u32, u32, u32, u16)>,
-    Option<(u32, u32, u32, u16)>,
-);
+type EditStamp = (usize, u64);
 
 fn edit_stamp(edits: &[voxel::Edit]) -> EditStamp {
-    let key = |e: &voxel::Edit| (e.x, e.y, e.z, e.mat);
-    (
-        edits.len(),
-        edits.first().map(key),
-        edits.get(edits.len() / 2).map(key),
-        edits.last().map(key),
-    )
+    if edits.is_empty() {
+        return (0, 0);
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for e in edits {
+        for word in [e.x as u64, e.y as u64, e.z as u64, e.mat as u64] {
+            h = (h ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    (edits.len(), h)
 }
 
 #[derive(Default)]
 pub(super) struct Landscape {
     generation: Option<u64>,
+    installed_survey: Option<Arc<GroundSurvey>>,
+    visible: bool,
     library: Option<Library>,
     rocks: Vec<Stone>,
     apron: talus::Debris,
@@ -738,6 +738,7 @@ pub(super) fn publish(
     mut commands: Commands,
     scene: Res<Scene>,
     gas: Res<GasInput>,
+    mood: Option<Res<render::world_light::Mood>>,
     streaming: Res<streaming::Streaming>,
     camera: Query<(&Transform, &Projection), With<GasCamera>>,
     mut state: Local<Landscape>,
@@ -745,50 +746,92 @@ pub(super) fn publish(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let cut = streaming.rebase_lod(gas.window);
-    let fields = gas
-        .ground_survey
-        .as_deref()
-        .filter(|_| gas.params.world_quality.z > 1.5);
-    let active = fields.is_some();
-    let generation = active.then_some(scene.generation);
+    let mut cut = streaming.rebase_lod(gas.window);
+    let legacy = gas.params.world_quality.z <= 0.5
+        || mood.as_deref() == Some(&render::world_light::Mood::Legacy);
+    let survey = gas.ground_survey.as_ref().filter(|_| !legacy);
+    let visible = survey.is_some()
+        && gas.params.world_quality.z > 1.5
+        && gas.params.look.y == 0.0
+        && gas.params.section.truncate().length_squared() < 0.5;
     let state = &mut *state;
-    let reset = generation != state.generation || scene.sim.tick < state.tick;
-    let missed = scene.sim.tick > state.tick.saturating_add(1);
-    let damage = scene.sim.removed != state.removed;
-    if reset {
+    // Mirror `range_fringes::Patches::sync`: keep boulders, gravel, and talus
+    // installed when `world_quality::publish` drops `world_quality.z` to `1.0`
+    // on metric overlays (`look.y != 0.0`) or laboratory section cuts, tearing
+    // down only on `scene.generation` / `GroundSurvey` change, rewind, or `Mood::Legacy`.
+    let teardown = state.generation.is_some()
+        && (state.generation != Some(scene.generation)
+            || scene.sim.tick < state.tick
+            || survey.is_none_or(|s| {
+                !state
+                    .installed_survey
+                    .as_ref()
+                    .is_some_and(|old| Arc::ptr_eq(old, s))
+            }));
+    if teardown {
         state.gravel.clear(&mut commands);
         for stone in state.rocks.drain(..) {
             commands.entity(stone.entity).despawn();
         }
-        state.generation = generation;
-        if let Some(fields) = fields {
-            let lib = state
-                .library
-                .get_or_insert_with(|| Library::load(&mut meshes, &mut materials, &mut images));
-            place(&scene.sim, fields, &lib.profiles, |rock| {
-                if state.gravel.take(rock) {
-                    return;
-                }
-                let shape = &lib.shapes[rock.kind][1];
-                let entity = commands
-                    .spawn((
-                        Mesh3d(shape.handle.clone()),
-                        MeshMaterial3d(lib.materials[rock.tone].clone()),
-                        rock.pose,
-                        GlobalTransform::from(rock.pose),
-                        shape.aabb,
-                    ))
-                    .id();
-                state.rocks.push(Stone {
-                    entity,
-                    anchor: rock.anchor,
-                    kind: rock.kind,
-                    near_radius_sq: (rock.pose.scale.x * 12.).clamp(95., 980.).powi(2),
-                    fine: false,
-                });
+        state.apron.clear(&mut commands);
+        state.generation = None;
+        state.installed_survey = None;
+        state.visible = false;
+    }
+    let install = state.generation.is_none() && visible;
+    let missed =
+        !install && state.generation.is_some() && scene.sim.tick > state.tick.saturating_add(1);
+    let damage = scene.sim.removed != state.removed;
+    if install {
+        let fields = survey.unwrap();
+        state.generation = Some(scene.generation);
+        state.installed_survey = Some(Arc::clone(fields));
+        state.visible = true;
+        let lib = state
+            .library
+            .get_or_insert_with(|| Library::load(&mut meshes, &mut materials, &mut images));
+        place(&scene.sim, fields, &lib.profiles, |rock| {
+            if state.gravel.take_on(&scene.sim, rock) {
+                return;
+            }
+            let shape = &lib.shapes[rock.kind][1];
+            let entity = commands
+                .spawn((
+                    Mesh3d(shape.handle.clone()),
+                    MeshMaterial3d(lib.materials[rock.tone].clone()),
+                    rock.pose,
+                    GlobalTransform::from(rock.pose),
+                    shape.aabb,
+                    bevy::camera::visibility::NoAutoAabb,
+                    Visibility::Inherited,
+                ))
+                .id();
+            state.rocks.push(Stone {
+                entity,
+                anchor: rock.anchor,
+                kind: rock.kind,
+                near_radius_sq: (rock.pose.scale.x * 12.).clamp(95., 980.).powi(2),
+                fine: false,
             });
-            state.removed = scene.sim.removed;
+        });
+        state.removed = scene.sim.removed;
+        state
+            .gravel
+            .spawn_all(&lib.debris, Visibility::Inherited, &mut commands);
+        cut = true;
+    } else if state.generation.is_some() && visible != state.visible {
+        state.visible = visible;
+        let vis = if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        for stone in &state.rocks {
+            commands.entity(stone.entity).insert(vis);
+        }
+        state.gravel.set_visibility(vis, &mut commands);
+        if visible {
+            cut = true;
         }
     }
     // The edit stream covers only the latest tick. An earlier terrain
@@ -796,38 +839,38 @@ pub(super) fn publish(
     let edits = scene.sim.world.edits();
     let stamp = edit_stamp(edits);
     let current = scene.sim.tick == state.tick;
-    let edits_flushed = !reset && current && stamp != state.last_edits && !edits.is_empty();
-    let revision_flushed = !reset
+    let edits_flushed = !install && current && stamp != state.last_edits && !edits.is_empty();
+    let revision_flushed = !install
         && gas.terrain_revision != state.last_terrain_revision
         && gas.window == state.last_window;
     let paused_edit = edits_flushed || revision_flushed;
     let edited = !current && !edits.is_empty();
-    if active && (reset || missed || damage || edited || paused_edit) {
-        state.gravel.publish(
-            &state.library.as_ref().unwrap().debris,
-            &scene.sim,
-            reset,
-            missed || (revision_flushed && !edits_flushed),
-            &mut commands,
-        );
+    if !install && state.generation.is_some() && (missed || damage || edited || paused_edit) {
+        state.removed = scene.sim.removed;
+        let scope = gravel::dirty_scope(edits, missed, &gas.terrain_dirty, gas.window);
+        if scope != gravel::DirtyScope::None {
+            state.gravel.prune_scope(&scene.sim, &scope, &mut commands);
+            state.rocks.retain(|rock| {
+                if let gravel::DirtyScope::Tiles(ref dirty) = scope {
+                    if !dirty.contains(&gravel::tile(rock.anchor[0], rock.anchor[2])) {
+                        return true;
+                    }
+                }
+                let alive = natural(&scene.sim, rock.anchor);
+                if !alive {
+                    commands.entity(rock.entity).despawn();
+                }
+                alive
+            });
+        }
     }
     state.apron.sync(&mut commands, state.library.as_ref(), &gas);
     state.tick = scene.sim.tick;
     state.last_edits = stamp;
     state.last_terrain_revision = gas.terrain_revision;
     state.last_window = gas.window;
-    if !active {
+    if !visible {
         return;
-    }
-    if missed || edited || paused_edit || scene.sim.removed != state.removed {
-        state.removed = scene.sim.removed;
-        state.rocks.retain(|rock| {
-            let alive = natural(&scene.sim, rock.anchor);
-            if !alive {
-                commands.entity(rock.entity).despawn();
-            }
-            alive
-        });
     }
     let Some((pose, projection)) = camera.iter().next() else {
         return;
@@ -849,9 +892,11 @@ pub(super) fn publish(
         if fine != rock.fine {
             rock.fine = fine;
             let shape = &lib.shapes[rock.kind][usize::from(!fine)];
-            commands
-                .entity(rock.entity)
-                .insert((Mesh3d(shape.handle.clone()), shape.aabb));
+            commands.entity(rock.entity).insert((
+                Mesh3d(shape.handle.clone()),
+                shape.aabb,
+                bevy::camera::visibility::NoAutoAabb,
+            ));
         }
     }
 }
@@ -1107,18 +1152,26 @@ mod tests {
         assert_eq!(instancing::GPU_INSTANCE_INPUT_BYTES, 96);
         assert_eq!(instancing::GPU_INSTANCE_CULL_BYTES, 32);
         assert_eq!(instancing::GPU_INSTANCE_STRIDE_BYTES, 128);
+        assert_eq!(instancing::GPU_VIEW_UNIFORM_BYTES, 176);
+        assert_eq!(instancing::GPU_VIEW_WORK_ITEM_BYTES, 8);
+        assert_eq!(instancing::GPU_VIEW_INSTANCE_BYTES, 184);
 
         // Validate every single canonical prototype mesh (`talus` + 8 `outcrop_{0..4}_{0..2}`)
-        // has indexed topology, valid indices, finite MikkTSpace tangents, and positive AABB.
+        // has indexed topology, valid indices, finite MikkTSpace tangents, positive AABB,
+        // and cached `mesh.final_aabb` (`P1-1`).
+        let chip_mesh = meshes.get(&lib.debris.chip_prototype().handle).unwrap();
         let mut all_9_proto_bytes = lib.debris.chip_prototype().gpu_bytes;
-        instancing::assert_valid_indexed_tangent_space(
-            meshes.get(&lib.debris.chip_prototype().handle).unwrap(),
+        instancing::assert_valid_indexed_tangent_space(chip_mesh);
+        assert_eq!(
+            chip_mesh.final_aabb,
+            Some(lib.debris.chip_prototype().aabb.into())
         );
         for row in &lib.shapes {
             for proto in row {
                 let mesh = meshes.get(&proto.handle).unwrap();
                 instancing::assert_valid_indexed_tangent_space(mesh);
                 assert!(proto.aabb.half_extents.min_element() > 0.0);
+                assert_eq!(mesh.final_aabb, Some(proto.aabb.into()));
                 all_9_proto_bytes += proto.gpu_bytes;
             }
         }
@@ -1127,13 +1180,21 @@ mod tests {
         // `range-proving-ground-v2.ron` gravel count (`10,981` stones).
         let survey = world_quality::built_in();
         let mut talus_stones = 0usize;
+        let mut talus_chips = 0usize;
+        let mut talus_blocks = 0usize;
         let mut legacy_talus_bytes = 0usize;
         talus::scatter(&survey, |piece| {
             talus_stones += 1;
+            if piece.kind == 0 {
+                talus_chips += 1;
+            } else {
+                talus_blocks += 1;
+            }
             let proto = &lib.debris.shapes[piece.kind];
             legacy_talus_bytes += proto.vertex_count * 64 + proto.index_count * 4;
         });
         assert_eq!(talus_stones, 2535);
+        assert!(talus_chips > 0 && talus_blocks > 0);
 
         const PROVING_GROUND_GRAVEL_STONES: usize = 10_981;
         let chip = lib.debris.chip_prototype();
@@ -1150,22 +1211,630 @@ mod tests {
         let gravel_talus_total_bytes = debris_unique_proto_bytes + total_instance_bytes;
         let full_landscape_total_bytes = all_9_proto_bytes + total_instance_bytes;
 
+        // Honest per-view VRAM accounting (`128 B` shared + `184 B` per active view):
+        // `NotShadowCaster` restricts all `10,981` gravel pebbles and `piece.kind == 0`
+        // talus chips to `1` view (main camera), while only `piece.kind != 0` large talus
+        // blocks expand up to `1 + 4` CSM views worst-case.
+        let honest_view_instance_bytes = instancing::instance_vram_bytes(
+            PROVING_GROUND_GRAVEL_STONES + talus_chips,
+            talus_blocks,
+            instancing::CSM_SHADOW_VIEWS,
+        );
+        let honest_full_landscape_vram_bytes = all_9_proto_bytes + honest_view_instance_bytes;
+
         eprintln!(
             "VRAM_REPORT legacy_gravel={legacy_gravel_bytes} B legacy_talus={legacy_talus_bytes} B legacy_total={legacy_total_bytes} B | \
              talus_chip_proto={} B debris_3_protos={debris_unique_proto_bytes} B all_9_protos={all_9_proto_bytes} B | \
              gravel_instances={gravel_instance_bytes} B talus_instances={talus_instance_bytes} B | \
-             gravel_talus_total={gravel_talus_total_bytes} B full_landscape_total={full_landscape_total_bytes} B",
+             gravel_talus_total={gravel_talus_total_bytes} B full_landscape_base={full_landscape_total_bytes} B honest_with_views={honest_full_landscape_vram_bytes} B",
             chip.gpu_bytes,
         );
 
         assert!(legacy_total_bytes > 140 * 1024 * 1024);
         assert!(
             gravel_talus_total_bytes < 2 * 1024 * 1024,
-            "gravel + talus prototypes + GPU instance buffers must stay < 2 MiB, got {gravel_talus_total_bytes} B"
+            "gravel + talus prototypes + base GPU instance buffers must stay < 2 MiB, got {gravel_talus_total_bytes} B"
         );
         assert!(
             full_landscape_total_bytes < 3 * 1024 * 1024,
-            "all 9 rock prototypes + gravel/talus GPU instance buffers must stay < 3 MiB (< 10 MiB budget), got {full_landscape_total_bytes} B"
+            "all 9 rock prototypes + base GPU instance buffers must stay < 3 MiB, got {full_landscape_total_bytes} B"
+        );
+        assert!(
+            honest_full_landscape_vram_bytes < 6 * 1024 * 1024,
+            "honest total VRAM including 184 B/view MeshUniform+PreprocessWorkItem must stay < 6 MiB, got {honest_full_landscape_vram_bytes} B"
+        );
+    }
+
+    fn test_scene(sim: BlastRange, generation: u64) -> Scene {
+        Scene {
+            sim,
+            generation,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 10,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        }
+    }
+
+    #[test]
+    fn boulders_and_gravel_carry_p1_1_culling_components_and_keep_no_auto_aabb_across_lod_swaps() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.course = None;
+        layout.authored_surface = true;
+        layout.blocks.clear();
+        layout.units.clear();
+        layout.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0],
+            cell: 16,
+            size: [32, 32],
+            heights: vec![layout.ground_level; 32 * 32],
+            materials: vec![0; 32 * 32],
+            interpolated: false,
+            relief: Vec::new(),
+        });
+        layout.mounds = vec![
+            modding::range::RangeMound {
+                min: [80, 16, 60],
+                max: [100, 26, 80],
+            },
+            modding::range::RangeMound {
+                min: [200, 16, 60],
+                max: [208, 22, 68],
+            },
+        ];
+        layout.rock_mounds = vec![0, 1];
+        let survey = Arc::new(render::auto_survey::synthesize(&layout).unwrap());
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(survey);
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 2.0;
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim, 1))
+            .insert_resource(gas)
+            .init_resource::<streaming::Streaming>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, publish);
+
+        // Spawn `GasCamera` far from `(90, 26, 70)` first so boulder starts at coarse LOD1.
+        let cam = app
+            .world_mut()
+            .spawn((
+                GasCamera,
+                Transform::from_xyz(2000.0, 400.0, 2000.0).looking_at(Vec3::ZERO, Vec3::Y),
+                Projection::Perspective(PerspectiveProjection::default()),
+            ))
+            .id();
+
+        app.update();
+
+        let (boulder_id, coarse_mesh_id, gravel_id) = {
+            let world = app.world_mut();
+            let mut q = world.query::<(
+                Entity,
+                &Mesh3d,
+                Option<&instancing::GravelInstance>,
+                Has<bevy::camera::visibility::NoAutoAabb>,
+                Has<bevy::light::NotShadowCaster>,
+                Has<bevy::camera::visibility::NoCpuCulling>,
+            )>();
+            let mut boulder = None;
+            let mut gravel = None;
+            for (id, mesh, is_gravel, no_auto, not_shadow, no_cpu_cull) in q.iter(world) {
+                assert!(no_auto, "every stone/boulder entity must carry NoAutoAabb");
+                if is_gravel.is_some() {
+                    assert!(not_shadow, "gravel pebble must carry NotShadowCaster");
+                    assert!(no_cpu_cull, "gravel pebble must carry NoCpuCulling");
+                    gravel = Some(id);
+                } else {
+                    assert!(!not_shadow, "large boulder outcrop must keep shadow casting");
+                    assert!(!no_cpu_cull, "large shadow-casting boulder keeps CPU CSM culling");
+                    boulder = Some((id, mesh.0.id()));
+                }
+            }
+            let (b_id, b_mesh) = boulder.expect("expected 1 boulder");
+            (b_id, b_mesh, gravel.expect("expected 1 gravel"))
+        };
+
+        // Move camera within `near_radius` of `(90, 26, 70)` to force LOD1 -> LOD0 swap.
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(Transform::from_xyz(95.0, 40.0, 80.0).looking_at(Vec3::new(90.0, 26.0, 70.0), Vec3::Y));
+        app.update();
+
+        let fine_mesh_id = app.world().get::<Mesh3d>(boulder_id).unwrap().0.id();
+        assert_ne!(
+            fine_mesh_id, coarse_mesh_id,
+            "camera approach must swap boulder to fine LOD0 mesh"
+        );
+        assert!(
+            app.world()
+                .get::<bevy::camera::visibility::NoAutoAabb>(boulder_id)
+                .is_some(),
+            "boulder LOD0 swap must preserve NoAutoAabb"
+        );
+
+        // Move camera back out to force LOD0 -> LOD1 swap.
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(Transform::from_xyz(2000.0, 400.0, 2000.0).looking_at(Vec3::ZERO, Vec3::Y));
+        app.update();
+        assert_eq!(
+            app.world().get::<Mesh3d>(boulder_id).unwrap().0.id(),
+            coarse_mesh_id
+        );
+        assert!(
+            app.world()
+                .get::<bevy::camera::visibility::NoAutoAabb>(boulder_id)
+                .is_some()
+        );
+        assert!(app.world().get_entity(gravel_id).is_ok());
+    }
+
+    #[test]
+    fn metric_overlay_and_section_cut_drop_world_quality_z_without_respawning_or_seeding_crater_rocks() {
+        use std::collections::BTreeSet;
+
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.course = None;
+        layout.authored_surface = true;
+        layout.blocks.clear();
+        layout.units.clear();
+        // Build a compact `40 × 40` cell (`640 × 640` voxel) terrain with a sloped sandstone
+        // ridge in `128..=272` (clear of default range unit spawn around `320`) so
+        // `foreland::scatter` places REAL procedural boulders and gravel evaluated against
+        // live `ground(&scene.sim, x, z)`.
+        let base = layout.ground_level;
+        let mut heights = vec![base; 40 * 40];
+        for cz in 0..40_i32 {
+            for cx in 0..40_i32 {
+                let wx = cx * 16;
+                let wz = cz * 16;
+                if (128..=272).contains(&wx) && (128..=272).contains(&wz) {
+                    let peak_dist = ((wx - 192).abs().max((wz - 192).abs())) as i32;
+                    let rise = ((80 - peak_dist).max(0) * 11) / 16;
+                    heights[(cz * 40 + cx) as usize] = base + rise;
+                }
+            }
+        }
+        layout.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0],
+            cell: 16,
+            size: [40, 40],
+            heights,
+            materials: vec![0; 40 * 40],
+            interpolated: true,
+            relief: Vec::new(),
+        });
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+
+        // Use the built-in survey (`exterior.is_some()` && `layers() >= 14`) so exterior
+        // `TalusInstance` (`2,535` stones) AND playable-map boulders + gravel run together.
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(Arc::clone(world_quality::built_in()));
+
+        // Exact mirror of `world_quality::publish` (`world_quality.rs:205-239`) for a
+        // Proving Ground session: drops `world_quality.x = 0.0` and `world_quality.z = 1.0`
+        // whenever `look.y != 0.0` or `section` is active, and `0.0` on `Mood::Legacy`.
+        fn simulate_world_quality_publish(
+            mood: Res<render::world_light::Mood>,
+            mut gas: ResMut<GasInput>,
+        ) {
+            let p = &mut gas.params;
+            let modern = *mood != render::world_light::Mood::Legacy;
+            p.world_quality.x =
+                if modern && p.look.y == 0.0 && p.section.truncate().length_squared() < 0.5 {
+                    1.0
+                } else {
+                    0.0
+                };
+            p.world_quality.z = if !modern {
+                0.0
+            } else if p.world_quality.x > 0.5 {
+                2.0
+            } else {
+                1.0
+            };
+        }
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim, 7))
+            .insert_resource(render::world_light::Mood::Golden)
+            .insert_resource(gas)
+            .init_resource::<streaming::Streaming>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, (simulate_world_quality_publish, publish).chain());
+
+        app.update();
+        assert_eq!(
+            app.world().resource::<GasInput>().params.world_quality.z,
+            2.0
+        );
+
+        type Snapshot = (
+            BTreeSet<Entity>,
+            BTreeSet<Entity>,
+            BTreeSet<Entity>,
+            Vec<(Entity, Vec3)>,
+        );
+        let snapshot = |app: &mut App, expected_vis: Visibility| -> Snapshot {
+            let world = app.world_mut();
+            let mut q = world.query::<(
+                Entity,
+                &Transform,
+                &Visibility,
+                Has<instancing::GravelInstance>,
+                Has<instancing::TalusInstance>,
+            )>();
+            let mut boulders = BTreeSet::new();
+            let mut gravel = BTreeSet::new();
+            let mut talus = BTreeSet::new();
+            let mut playable_positions = Vec::new();
+            for (id, tf, vis, is_gravel, is_talus) in q.iter(world) {
+                assert_eq!(*vis, expected_vis);
+                if is_talus {
+                    talus.insert(id);
+                } else if is_gravel {
+                    gravel.insert(id);
+                    playable_positions.push((id, tf.translation));
+                } else {
+                    boulders.insert(id);
+                    playable_positions.push((id, tf.translation));
+                }
+            }
+            (boulders, gravel, talus, playable_positions)
+        };
+
+        let (boulders_init, gravel_init, talus_init, positions_init) =
+            snapshot(&mut app, Visibility::Inherited);
+        assert!(
+            !boulders_init.is_empty() && !gravel_init.is_empty(),
+            "expected procedural foreland boulders ({}) and gravel ({})",
+            boulders_init.len(),
+            gravel_init.len(),
+        );
+        assert_eq!(talus_init.len(), 2535);
+
+        // Pick one procedural boulder and one procedural gravel stone, and blast a shallow
+        // 3-voxel-deep crater across both so the crater floor is still natural soil (`mat = 1`)
+        // at a lower height `y - 3` (where re-running `place()` would spawn new crater rocks!).
+        let boulder_victim = *boulders_init.iter().next().unwrap();
+        let gravel_victim = *gravel_init.iter().next().unwrap();
+        let boulder_pos = positions_init
+            .iter()
+            .find(|(id, _)| *id == boulder_victim)
+            .unwrap()
+            .1;
+        let gravel_pos = positions_init
+            .iter()
+            .find(|(id, _)| *id == gravel_victim)
+            .unwrap()
+            .1;
+        let crater_centers = [
+            [boulder_pos.x.floor() as i32, gravel_pos.z.floor() as i32],
+            [boulder_pos.x.floor() as i32, boulder_pos.z.floor() as i32],
+            [gravel_pos.x.floor() as i32, gravel_pos.z.floor() as i32],
+        ];
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            for [cx, cz] in [crater_centers[1], crater_centers[2]] {
+                for dz in -2..=2 {
+                    for dx in -2..=2 {
+                        let (x, z) = (cx + dx, cz + dz);
+                        let top = ground(&scene.sim, x, z);
+                        for dy in 1..=3 {
+                            if top - dy > 1 {
+                                scene
+                                    .sim
+                                    .world
+                                    .queue_edit(voxel::Edit::dig(x as u32, (top - dy) as u32, z as u32));
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(scene.sim.world.flush().applied > 0);
+            scene.sim.tick = 1;
+        }
+        app.update();
+
+        // Advance to tick 2 with empty `edits()` so crater edits are in history.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.flush();
+            scene.sim.tick = 2;
+            assert!(scene.sim.world.edits().is_empty());
+        }
+        app.update();
+
+        let (boulders_post_blast, gravel_post_blast, talus_post_blast, _) =
+            snapshot(&mut app, Visibility::Inherited);
+        assert!(
+            !boulders_post_blast.contains(&boulder_victim),
+            "blasted boulder must be pruned"
+        );
+        assert!(
+            !gravel_post_blast.contains(&gravel_victim),
+            "blasted gravel chip must be pruned"
+        );
+        assert_eq!(talus_post_blast, talus_init);
+
+        let in_blasted_crater = |p: Vec3| -> bool {
+            for [cx, cz] in [crater_centers[1], crater_centers[2]] {
+                let (x, z) = (p.x.floor() as i32, p.z.floor() as i32);
+                if (x - cx).abs() <= 1 && (z - cz).abs() <= 1 {
+                    return true;
+                }
+            }
+            false
+        };
+
+        // 1. Toggle metric overlay ON (`look.y = 1.0` -> `world_quality.z` drops to `1.0`):
+        // zero entities despawned, all surviving boulders/gravel/talus become `Visibility::Hidden`.
+        app.world_mut().resource_mut::<GasInput>().params.look.y = 1.0;
+        app.update();
+        assert_eq!(
+            app.world().resource::<GasInput>().params.world_quality.z,
+            1.0,
+            "world_quality::publish drops world_quality.z to 1.0 during metric overlay"
+        );
+        let (b_overlay, g_overlay, t_overlay, _) = snapshot(&mut app, Visibility::Hidden);
+        assert_eq!(b_overlay, boulders_post_blast);
+        assert_eq!(g_overlay, gravel_post_blast);
+        assert_eq!(t_overlay, talus_post_blast);
+
+        // 2. Toggle metric overlay OFF (`look.y = 0.0` -> `world_quality.z` returns to `2.0`):
+        // zero entities respawned and zero new rocks appear inside blasted craters!
+        app.world_mut().resource_mut::<GasInput>().params.look.y = 0.0;
+        app.update();
+        assert_eq!(
+            app.world().resource::<GasInput>().params.world_quality.z,
+            2.0
+        );
+        let (b_after_overlay, g_after_overlay, t_after_overlay, pos_after_overlay) =
+            snapshot(&mut app, Visibility::Inherited);
+        assert_eq!(b_after_overlay, boulders_post_blast);
+        assert_eq!(g_after_overlay, gravel_post_blast);
+        assert_eq!(t_after_overlay, talus_post_blast);
+        assert!(
+            pos_after_overlay.iter().all(|(_, p)| !in_blasted_crater(*p)),
+            "zero rocks may appear inside blasted craters after metric-overlay toggle"
+        );
+
+        // 3. Toggle laboratory section cut ON & OFF (`section.truncate().length_squared() == 1.0 >= 0.5`):
+        // `world_quality.z` again drops to `1.0`, preserving exact Entity IDs and crater emptiness.
+        app.world_mut().resource_mut::<GasInput>().params.section =
+            Vec4::new(1.0, 0.0, 0.0, -200.0);
+        app.update();
+        assert_eq!(
+            app.world().resource::<GasInput>().params.world_quality.z,
+            1.0
+        );
+        let (b_sec, g_sec, t_sec, _) = snapshot(&mut app, Visibility::Hidden);
+        assert_eq!(b_sec, boulders_post_blast);
+        assert_eq!(g_sec, gravel_post_blast);
+        assert_eq!(t_sec, talus_post_blast);
+
+        app.world_mut().resource_mut::<GasInput>().params.section = Vec4::ZERO;
+        app.update();
+        assert_eq!(
+            app.world().resource::<GasInput>().params.world_quality.z,
+            2.0
+        );
+        let (b_after_sec, g_after_sec, t_after_sec, pos_after_sec) =
+            snapshot(&mut app, Visibility::Inherited);
+        assert_eq!(b_after_sec, boulders_post_blast);
+        assert_eq!(g_after_sec, gravel_post_blast);
+        assert_eq!(t_after_sec, talus_post_blast);
+        assert!(pos_after_sec.iter().all(|(_, p)| !in_blasted_crater(*p)));
+
+        // 4. Switching to `Mood::Legacy` (`world_quality.z = 0.0`) tears down all rocks cleanly.
+        *app.world_mut().resource_mut::<render::world_light::Mood>() =
+            render::world_light::Mood::Legacy;
+        app.update();
+        assert_eq!(
+            app.world().resource::<GasInput>().params.world_quality.z,
+            0.0
+        );
+        let (b_leg, g_leg, t_leg, _) = snapshot(&mut app, Visibility::Inherited);
+        assert!(b_leg.is_empty() && g_leg.is_empty() && t_leg.is_empty());
+    }
+
+    #[test]
+    fn unit_armor_hits_narrow_via_terrain_dirty_and_paused_interior_edit_batches_do_not_collide() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.course = None;
+        layout.authored_surface = true;
+        layout.blocks.clear();
+        layout.units.clear();
+        layout.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0],
+            cell: 16,
+            size: [40, 40],
+            heights: vec![layout.ground_level; 40 * 40],
+            materials: vec![0; 40 * 40],
+            interpolated: false,
+            relief: Vec::new(),
+        });
+        layout.mounds = vec![
+            modding::range::RangeMound {
+                min: [80, 16, 60],
+                max: [100, 26, 80],
+            },
+            modding::range::RangeMound {
+                min: [340, 16, 60],
+                max: [350, 24, 70],
+            },
+        ];
+        layout.rock_mounds = vec![0, 1];
+        let survey = Arc::new(render::auto_survey::synthesize(&layout).unwrap());
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+
+        let window = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [512, 64, 512],
+        };
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(survey);
+        gas.window = window;
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.z = 2.0;
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim, 9))
+            .insert_resource(gas)
+            .init_resource::<streaming::Streaming>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, publish);
+
+        app.update();
+
+        let count_rocks = |app: &mut App| -> (usize, usize) {
+            let world = app.world_mut();
+            let mut q = world.query::<(&Mesh3d, Has<instancing::GravelInstance>)>();
+            let mut b = 0;
+            let mut g = 0;
+            for (_, is_gravel) in q.iter(world) {
+                if is_gravel {
+                    g += 1;
+                } else {
+                    b += 1;
+                }
+            }
+            (b, g)
+        };
+        assert_eq!(count_rocks(&mut app), (1, 1));
+
+        // 1. P2-1: Simulate a unit-armor hit on tick 1 (`removed` + `terrain_revision` bump,
+        // `sim.world.edits()` empty, `gas.terrain_dirty` empty). Even if we secretly dig under
+        // boulder `(90, 25, 70)` and flush `edits()` empty WITHOUT publishing `terrain_dirty`,
+        // `publish` must skip pruning completely (`!missed && edits.is_empty() && terrain_dirty.is_empty()`).
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(90, 25, 70));
+            assert_eq!(scene.sim.world.flush().applied, 1);
+            scene.sim.world.flush();
+            assert!(scene.sim.world.edits().is_empty());
+            scene.sim.tick = 1;
+            scene.sim.removed += 12;
+        }
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.publish_terrain(std::iter::empty());
+            assert!(gas.terrain_dirty.is_empty());
+        }
+        app.update();
+        assert_eq!(
+            count_rocks(&mut app),
+            (1, 1),
+            "empty edits + empty terrain_dirty on non-missed tick must skip full-map pruning"
+        );
+
+        // 2. P2-1 narrowed `gas.terrain_dirty`: publish a `terrain_dirty` span in an UNRELATED
+        // tile `[3, 3]` (`x = 450, z = 450`) -> boulder in tile `[0, 0]` is NOT scanned; then
+        // publish the `terrain_dirty` word covering `(90, 25, 70)` -> boulder in tile `[0, 0]` prunes!
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            let unrelated_word = window.index([450, 16, 450]).unwrap() / 8;
+            gas.publish_terrain([unrelated_word..unrelated_word + 1]);
+        }
+        app.update();
+        assert_eq!(
+            count_rocks(&mut app),
+            (1, 1),
+            "narrowed terrain_dirty in tile [3, 3] must not scan tile [0, 0]"
+        );
+
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            let boulder_word = window.index([90, 25, 70]).unwrap() / 8;
+            gas.publish_terrain([boulder_word..boulder_word + 1]);
+        }
+        app.update();
+        assert_eq!(
+            count_rocks(&mut app),
+            (0, 1),
+            "narrowed terrain_dirty covering (90, 25, 70) must prune dug boulder"
+        );
+
+        // 3. P2-2 full-slice `edit_stamp`: two back-to-back paused `flush()` batches sharing
+        // identical `(len = 5, first, mid, last)` and differing ONLY at interior index `1`
+        // (`(345, 23, 65)`, under gravel mound 1) must not collide!
+        let batch_a = [
+            voxel::Edit::put(10, 20, 10, 7),
+            voxel::Edit::put(12, 20, 10, 7),
+            voxel::Edit::put(14, 20, 10, 7),
+            voxel::Edit::put(16, 20, 10, 7),
+            voxel::Edit::put(18, 20, 10, 7),
+        ];
+        let batch_b = [
+            voxel::Edit::put(10, 20, 10, 7),
+            voxel::Edit::dig(345, 23, 65),
+            voxel::Edit::put(14, 20, 10, 7),
+            voxel::Edit::put(16, 20, 10, 7),
+            voxel::Edit::put(18, 20, 10, 7),
+        ];
+        assert_ne!(edit_stamp(&batch_a), edit_stamp(&batch_b));
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            for e in batch_a {
+                scene.sim.world.queue_edit(e);
+            }
+            scene.sim.world.flush();
+        }
+        app.update();
+        assert_eq!(count_rocks(&mut app), (0, 1));
+
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            for e in batch_b {
+                scene.sim.world.queue_edit(e);
+            }
+            scene.sim.world.flush();
+        }
+        app.update();
+        assert_eq!(
+            count_rocks(&mut app),
+            (0, 0),
+            "paused batch differing only at interior index 1 must immediately prune dug gravel"
         );
     }
 }
