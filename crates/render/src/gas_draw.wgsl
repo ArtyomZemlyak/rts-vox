@@ -2435,21 +2435,30 @@ fn evaluate_terrain_pbr(
     }
 
     // Shoreline Angstrom wet darkening + specular water-film gloss modulated by cavity wetness bias.
-    if wet>0.001 && (p.survey_grid.x<=0.0 || submerged || !is_natural || stamps.blast_fracture>=0.92) {
-        let w_eff=clamp(wet*(0.78+0.32*wet_bias),0.0,1.0);
+    let raw_wet_shade=p.survey_grid.x<=0.0 || submerged || !is_natural || stamps.blast_fracture>=0.92;
+    let overcast_damp=smoothstep(0.34,0.41,p.key_rgb.w)*select(0.0,1.0,p.world_quality.x>0.5);
+    let w_eff=clamp(wet*(0.78+0.32*wet_bias),0.0,1.0);
+    if wet>0.001 && raw_wet_shade {
         let fines=w_eff*(1.0-w_eff)*smoothstep(0.60,0.94,face_n.y)*(1.0-height_val);
         albedo*=mix(1.0,0.54,w_eff)*(vec3(1.0)+vec3(0.48,0.26,0.07)*fines);
         roughness=mix(roughness,0.13,w_eff*0.84);
         f0=mix(f0,0.046,w_eff);
         let cliff_keep=select(0.28,0.52,face_n.y>0.85);
         n_world=safe_direction(mix(n_world,face_n,w_eff*cliff_keep));
-        // Subtle grazing Fresnel sky-glint micro-puddle contrast on horizontal wet flats only
-        // (steep rock cliffs keep their rugged strata normals untouched).
-        if face_n.y>0.85 {
-            let puddle_n=noise2_grad(pos.xz*0.24+vec2(3.1,7.4)).x;
-            let cavity=clamp((1.0-height_val)*0.65+wet_bias*0.35,0.0,1.0);
-            let puddle=smoothstep(0.42,0.78,cavity*0.72+puddle_n*0.42)*smoothstep(0.18,0.72,w_eff);
-            albedo*=mix(1.0,0.82,puddle);
+    }
+    // Grazing Fresnel sky-glint micro-puddles on horizontal wet flats (including surveyed PG v2
+    // shorelines) and subtle rain-damp cavity puddles on flat roads/ruts/hollows in Overcast.
+    if face_n.y>0.85 && (wet>0.001 || overcast_damp>0.01) {
+        let puddle_n=noise2_grad(pos.xz*0.24+vec2(3.1,7.4)).x;
+        let cavity=clamp((1.0-height_val)*0.65+wet_bias*0.35,0.0,1.0);
+        let shore_puddle=smoothstep(0.42,0.78,cavity*0.72+puddle_n*0.42)*smoothstep(0.18,0.72,w_eff);
+        let rain_cavity=clamp(cavity*0.65+saturate(1.0-stamps.albedo_mul)*0.55+puddle_n*0.38,0.0,1.0);
+        let rain_puddle=smoothstep(0.68,0.92,rain_cavity)*overcast_damp*0.72;
+        let puddle=max(shore_puddle,rain_puddle);
+        if puddle>0.001 {
+            if raw_wet_shade || rain_puddle>shore_puddle {
+                albedo*=mix(1.0,0.82,puddle);
+            }
             roughness=mix(roughness,0.04,puddle*0.85);
             f0=mix(f0,0.062,puddle);
             n_world=safe_direction(mix(n_world,face_n,puddle*0.82));

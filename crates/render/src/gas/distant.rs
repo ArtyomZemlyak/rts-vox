@@ -96,60 +96,155 @@ pub fn encode_presentation(column: &[u16]) -> [u32; MAX_COLUMN_WORDS] {
     encode_inner(column, false)
 }
 
+#[inline]
+fn remap_material(raw: u16, remap_raw: bool) -> u32 {
+    if remap_raw {
+        match raw {
+            10 => 8,
+            12 => 11,
+            16 => 13,
+            _ => u32::from(raw).min(14),
+        }
+    } else {
+        u32::from(raw).min(14)
+    }
+}
+
+#[inline]
+fn is_ground(m: u32) -> bool {
+    matches!(m, 1 | 6 | 7 | 8)
+}
+
+#[inline]
+fn push_span(
+    stack: &mut [[u32; 5]; 8],
+    len: &mut usize,
+    spill: &mut Option<Vec<[u32; 5]>>,
+    y0: u32,
+    y1: u32,
+    mat: u32,
+) {
+    let last = if let Some(v) = spill.as_mut() {
+        v.last_mut()
+    } else if *len > 0 {
+        Some(&mut stack[*len - 1])
+    } else {
+        None
+    };
+    if let Some(last) = last {
+        // Geometry follows uninterrupted natural support, including thin
+        // granite paint. Raw sand is now 8. Palette 10 is damaged steel.
+        if last[1] == y0 && (last[3] == mat || (is_ground(last[3]) && is_ground(mat))) {
+            if last[3] != mat {
+                last[4] = y0;
+            }
+            last[1] = y1;
+            last[3] = mat;
+            return;
+        }
+    }
+    let entry = [y0, y1, mat, mat, y0];
+    if let Some(v) = spill.as_mut() {
+        v.push(entry);
+    } else if *len < stack.len() {
+        stack[*len] = entry;
+        *len += 1;
+    } else {
+        let mut v = Vec::with_capacity(16);
+        v.extend_from_slice(&stack[..*len]);
+        v.push(entry);
+        *spill = Some(v);
+    }
+}
+
 fn encode_inner(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
     assert!(column.len() <= u16::MAX as usize);
     // [bottom, exclusive top, body material, cap material, cap bottom].
-    let mut runs: Vec<[u32; 5]> = Vec::new();
-    for (y, &mat) in column.iter().enumerate() {
-        if mat == 0 {
+    // Stack buffer eliminates 6.25M heap allocs per map load; 8-lane chunk scan
+    // lets LLVM auto-vectorize air-skip (`[0; 8]`) and uniform solid runs (`[m; 8]`).
+    let mut stack = [[0u32; 5]; 8];
+    let mut len = 0usize;
+    let mut spill: Option<Vec<[u32; 5]>> = None;
+
+    let mut y = 0u32;
+    let mut chunks = column.chunks_exact(8);
+    for chunk in &mut chunks {
+        if chunk == [0u16; 8] {
+            y += 8;
             continue;
         }
-        let y = y as u32;
-        let mat = if remap_raw && mat == 10 {
-            8
-        } else if remap_raw && mat == 12 {
-            11
-        } else if remap_raw && mat == 16 {
-            13
-        } else {
-            u32::from(mat).min(14)
-        };
-        if let Some(last) = runs.last_mut() {
-            // Geometry follows uninterrupted natural support, including thin
-            // granite paint. Raw sand is now 8. Palette 10 is damaged steel.
-            let ground = |m| matches!(m, 1 | 6 | 7 | 8);
-            if last[1] == y && (last[3] == mat || (ground(last[3]) && ground(mat))) {
-                if last[3] != mat {
-                    last[4] = y;
-                }
-                last[1] = y + 1;
-                last[3] = mat;
-                continue;
+        let first = chunk[0];
+        if first != 0 && chunk == [first; 8] {
+            let mat = remap_material(first, remap_raw);
+            push_span(&mut stack, &mut len, &mut spill, y, y + 8, mat);
+            y += 8;
+            continue;
+        }
+        for (i, &raw) in chunk.iter().enumerate() {
+            if raw != 0 {
+                let mat = remap_material(raw, remap_raw);
+                let yi = y + i as u32;
+                push_span(&mut stack, &mut len, &mut spill, yi, yi + 1, mat);
             }
         }
-        runs.push([y, y + 1, mat, mat, y]);
+        y += 8;
     }
-    while runs.len() > SPANS {
-        // Prefer losing a material boundary inside solid matter, never fill
-        // the air below a canopy to save a slot.
-        if let Some(i) = (0..runs.len() - 1)
-            .filter(|&i| runs[i][1] == runs[i + 1][0])
-            .min_by_key(|&i| runs[i + 1][1] - runs[i][0])
-        {
-            let top = runs.remove(i + 1);
-            runs[i][1] = top[1];
-            runs[i][3] = top[3];
-            runs[i][4] = top[4];
-        } else {
-            let i = (0..runs.len())
-                .min_by_key(|&i| runs[i][1] - runs[i][0])
-                .unwrap();
-            runs.remove(i);
+    for &raw in chunks.remainder() {
+        if raw != 0 {
+            let mat = remap_material(raw, remap_raw);
+            push_span(&mut stack, &mut len, &mut spill, y, y + 1, mat);
         }
+        y += 1;
     }
+
+    let (runs_slice, final_len): (&[[u32; 5]], usize) = if let Some(mut runs) = spill {
+        while runs.len() > SPANS {
+            // Prefer losing a material boundary inside solid matter, never fill
+            // the air below a canopy to save a slot.
+            if let Some(i) = (0..runs.len() - 1)
+                .filter(|&i| runs[i][1] == runs[i + 1][0])
+                .min_by_key(|&i| runs[i + 1][1] - runs[i][0])
+            {
+                let top = runs.remove(i + 1);
+                runs[i][1] = top[1];
+                runs[i][3] = top[3];
+                runs[i][4] = top[4];
+            } else {
+                let i = (0..runs.len())
+                    .min_by_key(|&i| runs[i][1] - runs[i][0])
+                    .unwrap();
+                runs.remove(i);
+            }
+        }
+        let n = runs.len();
+        stack[..n].copy_from_slice(&runs);
+        (&stack[..n], n)
+    } else {
+        while len > SPANS {
+            if let Some(i) = (0..len - 1)
+                .filter(|&i| stack[i][1] == stack[i + 1][0])
+                .min_by_key(|&i| stack[i + 1][1] - stack[i][0])
+            {
+                let top = stack[i + 1];
+                stack[i][1] = top[1];
+                stack[i][3] = top[3];
+                stack[i][4] = top[4];
+                stack.copy_within(i + 2..len, i + 1);
+                len -= 1;
+            } else {
+                let i = (0..len)
+                    .min_by_key(|&i| stack[i][1] - stack[i][0])
+                    .unwrap();
+                stack.copy_within(i + 1..len, i);
+                len -= 1;
+            }
+        }
+        (&stack[..len], len)
+    };
+
     let mut words = [0; MAX_COLUMN_WORDS];
-    let surface = runs.len().saturating_sub(1) as u32;
-    for (i, r) in runs.into_iter().enumerate() {
+    let surface = final_len.saturating_sub(1) as u32;
+    for (i, &r) in runs_slice.iter().enumerate() {
         if column.len() > 255 {
             // The spare byte indexes the exposed interface. A buried cave
             // or foundation can change its slot independently in each column.
@@ -365,5 +460,96 @@ mod tests {
         u.acknowledged.store(u.revision, Ordering::Release);
         u.retire();
         assert!(u.patches.is_empty());
+    }
+
+    #[test]
+    fn simd_chunked_encode_matches_scalar_reference_bit_for_bit() {
+        fn reference(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
+            let mut runs: Vec<[u32; 5]> = Vec::new();
+            for (y, &mat) in column.iter().enumerate() {
+                if mat == 0 {
+                    continue;
+                }
+                let y = y as u32;
+                let mat = remap_material(mat, remap_raw);
+                if let Some(last) = runs.last_mut() {
+                    if last[1] == y && (last[3] == mat || (is_ground(last[3]) && is_ground(mat))) {
+                        if last[3] != mat {
+                            last[4] = y;
+                        }
+                        last[1] = y + 1;
+                        last[3] = mat;
+                        continue;
+                    }
+                }
+                runs.push([y, y + 1, mat, mat, y]);
+            }
+            while runs.len() > SPANS {
+                if let Some(i) = (0..runs.len() - 1)
+                    .filter(|&i| runs[i][1] == runs[i + 1][0])
+                    .min_by_key(|&i| runs[i + 1][1] - runs[i][0])
+                {
+                    let top = runs.remove(i + 1);
+                    runs[i][1] = top[1];
+                    runs[i][3] = top[3];
+                    runs[i][4] = top[4];
+                } else {
+                    let i = (0..runs.len())
+                        .min_by_key(|&i| runs[i][1] - runs[i][0])
+                        .unwrap();
+                    runs.remove(i);
+                }
+            }
+            let mut words = [0; MAX_COLUMN_WORDS];
+            let surface = runs.len().saturating_sub(1) as u32;
+            for (i, r) in runs.into_iter().enumerate() {
+                if column.len() > 255 {
+                    words[i * 2] = r[0] | r[1] << 16;
+                    words[i * 2 + 1] = r[2] | r[3] << 4 | r[4] << 8 | surface << 24;
+                } else {
+                    words[i] = r[0] | r[1] << 8 | r[2] << 16 | r[3] << 20 | r[4] << 24;
+                }
+            }
+            words
+        }
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed >> 32
+        };
+        for &len in &[192usize, 255, 256, 261, 1024, 1280] {
+            for case in 0..40 {
+                let mut col = vec![0u16; len];
+                if case == 0 {
+                    // > 8 disjoint spans to exercise spill path
+                    for k in 0..14 {
+                        let y = (k * 13).min(len - 1);
+                        col[y] = (k % 15 + 1) as u16;
+                    }
+                } else if case == 1 {
+                    // Uniform solid + ground cap + air
+                    col[..len / 2].fill(1);
+                    col[len / 2 - 1] = 7;
+                } else {
+                    let mut y = 0;
+                    while y < len {
+                        let run = ((next() % 24) + 1) as usize;
+                        let mat = if next() % 3 == 0 { 0 } else { (next() % 18) as u16 };
+                        for v in &mut col[y..(y + run).min(len)] {
+                            *v = mat;
+                        }
+                        y += run;
+                    }
+                }
+                for remap_raw in [false, true] {
+                    assert_eq!(
+                        encode_inner(&col, remap_raw),
+                        reference(&col, remap_raw),
+                        "mismatch len={len} case={case} remap_raw={remap_raw}"
+                    );
+                }
+            }
+        }
     }
 }

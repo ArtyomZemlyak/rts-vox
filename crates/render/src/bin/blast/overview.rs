@@ -91,6 +91,7 @@ fn build_rows(
     if row_words == 0 || size[0] == 0 || size[2] == 0 {
         return;
     }
+    let default_remap = source.palette.is_default_remap();
     let mut column = vec![0u16; size[1] as usize];
     for (dz, row) in out.chunks_exact_mut(row_words).enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -103,7 +104,11 @@ fn build_rows(
             }
             let wx = (x as u32 * step + step / 2).min(size[0] - 1);
             source.columns.column(wx, z, &mut column);
-            let encoded = encode_column(&mut column, wx, z, |p, m| source.palette.map(p, m));
+            let encoded = if default_remap {
+                distant::encode(&column)
+            } else {
+                encode_column(&mut column, wx, z, |p, m| source.palette.map(p, m))
+            };
             dst.copy_from_slice(&encoded[..stride]);
         }
     }

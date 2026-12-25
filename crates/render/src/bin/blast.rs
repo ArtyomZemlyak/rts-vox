@@ -2057,6 +2057,11 @@ impl SurfacePalette {
     }
 
     #[inline]
+    pub(crate) fn is_default_remap(&self) -> bool {
+        self.work.is_empty()
+    }
+
+    #[inline]
     pub(crate) fn map(&self, p: [i32; 3], m: u16) -> u16 {
         if m == 10 {
             return 8;
