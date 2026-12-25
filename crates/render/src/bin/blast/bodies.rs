@@ -82,7 +82,7 @@ pub fn draw(
     mut commands: Commands,
     scene: Res<Scene>,
     lab: Option<Res<laboratory::Laboratory>>,
-    mut stamp: Local<BTreeMap<u64, (u8, i64)>>,
+    mut stamp: Local<BTreeMap<u64, (u64, u8, i64)>>,
     mut diagnostic_material: Local<Option<Handle<StandardMaterial>>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -106,7 +106,7 @@ pub fn draw(
         // The body's origin, the fraction of the next voxel it has fallen
         // taken off its height, so the fall reads smoothly.
         let transform = pose(b);
-        let key = (mode, if mode == 6 { b.vy.raw() } else { 0 });
+        let key = (scene.generation, mode, if mode == 6 { b.vy.raw() } else { 0 });
         if let Some(&entity) = entities.get(&b.id) {
             if stamp.get(&b.id) == Some(&key) {
                 if let Ok((_, _, _, mut tr)) = old.get_mut(entity) { *tr = transform; }

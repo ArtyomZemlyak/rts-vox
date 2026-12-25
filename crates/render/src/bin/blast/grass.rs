@@ -1116,13 +1116,13 @@ pub fn desired_tile_ring(focus_xz: [f32; 2], world_size: [u32; 3]) -> Vec<[i32; 
     coords
 }
 
-/// Shared PBR material for all grass tiles (`AlphaMode::Opaque`, `double_sided`, `cull_mode: None`).
+/// Shared PBR material for all grass tiles (`AlphaMode::Opaque`, unflipped upward normals, `cull_mode: None`).
 fn grass_material() -> StandardMaterial {
     StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 0.80,
         reflectance: 0.22,
-        double_sided: true,
+        double_sided: false,
         cull_mode: None,
         alpha_mode: AlphaMode::Opaque,
         ..default()

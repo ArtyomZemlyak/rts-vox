@@ -773,7 +773,7 @@ pub(super) fn publish(
     if !active {
         return;
     }
-    if missed || scene.sim.removed != state.removed {
+    if missed || edited || scene.sim.removed != state.removed {
         state.removed = scene.sim.removed;
         state.rocks.retain(|rock| {
             let alive = natural(&scene.sim, rock.anchor);

@@ -1193,7 +1193,7 @@ fn main() {
                     println!(
                         "VERIFY_PACKS ok world_props={} surfaces={}",
                         path.display(),
-                        pack.surfaces.len()
+                        pack.vpak_surface_count
                     );
                 }
                 Err(err) => {
@@ -4553,6 +4553,7 @@ fn framing(
     profile: Res<profile::Profile>,
     time: Res<Time<Real>>,
     laboratory: Option<Res<laboratory::Laboratory>>,
+    panel: Option<Res<panel::Panel>>,
     mut camera: Query<(&mut Transform, &mut Projection, &Camera), With<GasCamera>>,
 ) {
     impulse.active = false;
@@ -4820,7 +4821,7 @@ fn framing(
                 // cloud. Explicit views, zoom and pan keep the player's framing.
                 if scene.view == 1
                     && layout.idle_enemies
-                    && !layout.endless_battle
+                    && !panel.as_ref().is_some_and(|p| p.sandbox_placement)
                     && (zoom - 1.0).abs() < 0.01
                     && pan.length_squared() < 1.0
                 {

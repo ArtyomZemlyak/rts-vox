@@ -2,6 +2,7 @@
 use super::*;
 use bevy::camera::Exposure;
 use bevy::light::{AtmosphereEnvironmentMapLight, SunDisk};
+use bevy::post_process::bloom::Bloom;
 use bevy::render::view::ColorGrading;
 use render::ground_survey::{GroundSurvey, MAX_BYTES};
 use render::world_light::Mood;
@@ -88,6 +89,7 @@ pub fn sync_lighting(
             &mut Exposure,
             &mut AtmosphereEnvironmentMapLight,
             &mut ColorGrading,
+            Option<&mut Bloom>,
         ),
         With<GasCamera>,
     >,
@@ -114,16 +116,31 @@ pub fn sync_lighting(
     if !active && !was_active && !mood_changed {
         return;
     }
+    if mood_changed {
+        // Keep `look::scene()` aligned with the stock (non-PG) mood so transitions
+        // out of `--look legacy` recover `haze_metres_per_voxel`, bloom, and vignette
+        // without leaking Proving Ground sun angles into other scenes.
+        let mut scratch = render::gas::GasParams::default();
+        look::override_scene(Some(mood.for_site(look::scene(), &mut scratch, false)));
+    }
     let sc = mood.for_site(look::scene(), &mut gas.params, active);
     for (mut sun, mut pose) in &mut suns {
         sun.color = Color::srgb(sc.sun_srgb[0], sc.sun_srgb[1], sc.sun_srgb[2]);
         sun.illuminance = sc.sun_lux;
         pose.look_to(-gas.params.sun.truncate(), Vec3::Y);
     }
-    for (mut exposure, mut sky, mut grade) in &mut cameras {
+    for (mut exposure, mut sky, mut grade, bloom) in &mut cameras {
         exposure.ev100 = sc.ev100;
         sky.intensity = sc.sky_ibl;
         *grade = presentation::grading(sc.grade);
+        if let Some(mut bloom) = bloom {
+            bloom.intensity = sc.bloom;
+            bloom.prefilter.threshold = if sc.tonemap == look::Tonemap::AgX {
+                1.75
+            } else {
+                1.80
+            };
+        }
     }
 }
 

@@ -220,7 +220,7 @@ impl Mood {
                 -2.12,
                 38000.,
                 12.40,
-                1.18,
+                2.55,
                 [0.90, 0.94, 1.],
                 [0.93, 0.96, 1.],
                 [0.220, 0.265, 0.340],
@@ -288,10 +288,16 @@ impl Mood {
             s.grade.highlights = response;
             s.grade.post_saturation = if self == Self::Dusk { 1.045 } else { 1.06 };
         } else if range {
-            s.grade.post_saturation = 1.09;
-            s.grade.midtones.contrast = 1.04;
-            s.grade.shadows.gamma = 1.08;
-            s.grade.shadows.lift = 0.011;
+            // Keep Overcast on the same continuous zero-black response as Golden/Dusk
+            // so the linear 0.5 contrast pivot never crushes overcast shadow skylight.
+            let response = Section {
+                gamma: 1.04,
+                ..Section::NEUTRAL
+            };
+            s.grade.shadows = response;
+            s.grade.midtones = response;
+            s.grade.highlights = response;
+            s.grade.post_saturation = 1.04;
         }
         s.dof_f_stops = 0.0;
         // Match Bevy's exposed Lambert response to the same incident lux.
@@ -301,7 +307,7 @@ impl Mood {
         gas.sky = Vec3::from(fill).extend(0.0);
         gas.key_rgb = Vec3::from(rgb).extend(cloud);
         gas.terrain_pbr.y = match self {
-            Self::Overcast => 0.92,
+            Self::Overcast => 0.58,
             Self::Dusk => 0.88,
             Self::Golden => 0.85,
             Self::Legacy => 0.0,

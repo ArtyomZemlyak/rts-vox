@@ -3345,9 +3345,11 @@ fn mesh_edge_sun(origin:vec3<f32>, sun:vec3<f32>)->f32 {
         let sky=dot(gi.sky_filter,vec3(1.0/3.0));
         var ambient=mix(1.0,mix(0.56,1.0,sky),0.85*mask);
         // Ignore the render-only occupancy of the hull itself (material 15).
-        // Fill bilateral misses from live terrain, keeping exact voxel mode.
+        // When `terrain_cast` already wrote terrain relief into Bevy's sun shadow cascades,
+        // direct sun is already shadowed in the main pass — never halve indirect sky IBL here.
         let facing=dot(world_normal,sun);
-        if facing>0.05 {
+        let terrain_cast_active=p.world_quality.z>0.5 && p.survey_grid.x>0.0 && sun.y>=0.08;
+        if facing>0.05 && !terrain_cast_active {
             var sun_vis=gi.sun_vis;
             if sun_vis<0.0 || p.world_quality.x<0.5 {
                 if p.survey_grid.x>0.0 && p.world_quality.x>0.5 {

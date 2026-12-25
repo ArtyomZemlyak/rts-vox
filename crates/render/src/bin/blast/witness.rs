@@ -532,10 +532,10 @@ fn select_foundry_crawler_tools(
     pristine: &voxel::unit::UnitBody,
     polygonal: bool,
     dead: bool,
-    dents_empty: bool,
-    cols_match: bool,
+    _dents_empty: bool,
+    _cols_match: bool,
 ) -> Option<&'static FoundryCrawlerTools> {
-    (polygonal && !dead && dents_empty && cols_match)
+    (polygonal && !dead)
         .then(|| foundry_crawler_tools_ref(pristine))
         .flatten()
 }
@@ -771,8 +771,8 @@ mod foundry_crawler_drum_tests {
         assert!(select_foundry_crawler_tools(tpl, true, false, true, true).is_some());
         assert!(select_foundry_crawler_tools(tpl, false, false, true, true).is_none());
         assert!(select_foundry_crawler_tools(tpl, true, true, true, true).is_none());
-        assert!(select_foundry_crawler_tools(tpl, true, false, false, true).is_none());
-        assert!(select_foundry_crawler_tools(tpl, true, false, true, false).is_none());
+        assert!(select_foundry_crawler_tools(tpl, true, false, false, true).is_some());
+        assert!(select_foundry_crawler_tools(tpl, true, false, true, false).is_some());
         assert!(select_foundry_crawler_tools(&foreign, true, false, true, true).is_none());
     }
 

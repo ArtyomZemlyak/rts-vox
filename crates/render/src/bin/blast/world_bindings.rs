@@ -3021,10 +3021,16 @@ pub(super) fn publish(
                     mat.reflectance = 0.19;
                     mat.perceptual_roughness = 0.88;
                     mat.alpha_mode = AlphaMode::Mask(0.42);
-                    mat.diffuse_transmission = if conifer { 0.095 } else { 0.19 };
+                    mat.diffuse_transmission = if conifer { 0.095 } else { 0.115 };
                     mat.base_color = Color::srgb(0.89, 0.94, 0.84);
                     // Soft normals point away from the crown on both faces.
                     mat.double_sided = false;
+                }
+            }
+            // Keep outward/upward foliage normals unflipped on backfaces across all maps.
+            for entry in lib.values_mut() {
+                if matches!(entry.material.alpha_mode, AlphaMode::Mask(_)) {
+                    entry.material.double_sided = false;
                 }
             }
         }
