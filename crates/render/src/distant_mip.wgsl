@@ -135,27 +135,41 @@ fn mip6_l0(@builtin(global_invocation_id) gid: vec3<u32>) {
             if qx >= cols.x { continue; }
             var col_min = 0u;
             var col_max = 0u;
+            var grow = true;
             if wide {
                 let base = word_offset + (qx + cols.x * qz) * 8u;
-                let w0 = terrain[base];
-                let b0 = w0 & 0xffffu;
-                let t0 = w0 >> 16u;
-                if b0 == 0u && t0 > 0u { col_min = t0; }
-                col_max = t0;
-                for (var s = 1u; s < 4u; s++) {
-                    let top = terrain[base + s * 2u] >> 16u;
-                    col_max = max(col_max, top);
+                for (var s = 0u; s < 4u; s++) {
+                    let lo = terrain[base + s * 2u];
+                    let hi = terrain[base + s * 2u + 1u];
+                    let b_s = lo & 0xffffu;
+                    let t_s = lo >> 16u;
+                    let body = hi & 0xfu;
+                    let cap = (hi >> 4u) & 0xfu;
+                    if grow {
+                        if b_s <= col_min && t_s > col_min && body != 4u && body != 5u && cap != 4u && cap != 5u {
+                            col_min = t_s;
+                        } else {
+                            grow = false;
+                        }
+                    }
+                    col_max = max(col_max, t_s);
                 }
             } else {
                 let base = word_offset + (qx + cols.x * qz) * 4u;
-                let w0 = terrain[base];
-                let b0 = w0 & 0xffu;
-                let t0 = (w0 >> 8u) & 0xffu;
-                if b0 == 0u && t0 > 0u { col_min = t0; }
-                col_max = t0;
-                for (var s = 1u; s < 4u; s++) {
-                    let top = (terrain[base + s] >> 8u) & 0xffu;
-                    col_max = max(col_max, top);
+                for (var s = 0u; s < 4u; s++) {
+                    let w = terrain[base + s];
+                    let b_s = w & 0xffu;
+                    let t_s = (w >> 8u) & 0xffu;
+                    let body = (w >> 16u) & 0xfu;
+                    let cap = (w >> 20u) & 0xfu;
+                    if grow {
+                        if b_s <= col_min && t_s > col_min && body != 4u && body != 5u && cap != 4u && cap != 5u {
+                            col_min = t_s;
+                        } else {
+                            grow = false;
+                        }
+                    }
+                    col_max = max(col_max, t_s);
                 }
             }
             min_y = min(min_y, col_min);

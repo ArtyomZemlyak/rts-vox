@@ -1661,7 +1661,7 @@ impl Plugin for GasPlugin {
         let terrain_cast = assets.add(Shader::from_wgsl(
             format!("{common}\n{}\n{}",
                 shadows::source(&source("mesh_shadows.wgsl", include_str!("mesh_shadows.wgsl"))),
-                terrain_cast::shader_source()),
+                shadows::source(&source("terrain_cast.wgsl", include_str!("terrain_cast.wgsl")))),
             "render/src/terrain_cast.wgsl",
         ));
         let terrain = assets.add(Shader::from_wgsl(
@@ -5326,7 +5326,7 @@ mod lighting_tests {
             ("distant_mip.wgsl", include_str!("distant_mip.wgsl").to_owned()),
             ("terrain_bricks.wgsl", concat!(include_str!("terrain_bricks.wgsl"),"\n",include_str!("terrain_relief.wgsl")).to_owned()),
             ("terrain_prepass.wgsl", format!("{common}\n{}",include_str!("terrain_prepass.wgsl"))),
-            ("terrain_cast.wgsl", format!("{common}\n{shadow}\n{}", terrain_cast::shader_source())),
+            ("terrain_cast.wgsl", format!("{common}\n{shadow}\n{}", shadows::source(include_str!("terrain_cast.wgsl")))),
             ("gas_draw.wgsl", draw),
             ("water_pass.wgsl", water_pass),
             ("gas_plume_half.wgsl", plume_half),

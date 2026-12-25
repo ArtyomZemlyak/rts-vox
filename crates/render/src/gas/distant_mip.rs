@@ -73,30 +73,66 @@ pub fn unpack_bounds(word: u32) -> (u32, u32) {
 }
 
 #[inline]
-pub fn column_bounds(terrain_words: &[u32], cols: [u32; 2], wide: bool, word_offset: usize, qx: u32, qz: u32) -> (u32, u32) {
+pub fn column_bounds(
+    terrain_words: &[u32],
+    cols: [u32; 2],
+    wide: bool,
+    word_offset: usize,
+    qx: u32,
+    qz: u32,
+) -> (u32, u32) {
+    let mut col_min = 0u32;
+    let mut col_max = 0u32;
+    let mut grow = true;
     if wide {
         let base = word_offset + ((qx + cols[0] * qz) as usize) * 8;
-        let w0 = terrain_words[base];
-        let b0 = w0 & 0xffff;
-        let t0 = w0 >> 16;
-        let col_min = if b0 == 0 && t0 > 0 { t0 } else { 0 };
-        let mut col_max = t0;
-        for s in 1..4 {
-            col_max = col_max.max(terrain_words[base + s * 2] >> 16);
+        for s in 0..4 {
+            let lo = terrain_words[base + s * 2];
+            let hi = terrain_words[base + s * 2 + 1];
+            let b_s = lo & 0xffff;
+            let t_s = lo >> 16;
+            let body = hi & 0xf;
+            let cap = (hi >> 4) & 0xf;
+            if grow {
+                if b_s <= col_min
+                    && t_s > col_min
+                    && body != 4
+                    && body != 5
+                    && cap != 4
+                    && cap != 5
+                {
+                    col_min = t_s;
+                } else {
+                    grow = false;
+                }
+            }
+            col_max = col_max.max(t_s);
         }
-        (col_min, col_max)
     } else {
         let base = word_offset + ((qx + cols[0] * qz) as usize) * 4;
-        let w0 = terrain_words[base];
-        let b0 = w0 & 0xff;
-        let t0 = (w0 >> 8) & 0xff;
-        let col_min = if b0 == 0 && t0 > 0 { t0 } else { 0 };
-        let mut col_max = t0;
-        for s in 1..4 {
-            col_max = col_max.max((terrain_words[base + s] >> 8) & 0xff);
+        for s in 0..4 {
+            let w = terrain_words[base + s];
+            let b_s = w & 0xff;
+            let t_s = (w >> 8) & 0xff;
+            let body = (w >> 16) & 0xf;
+            let cap = (w >> 20) & 0xf;
+            if grow {
+                if b_s <= col_min
+                    && t_s > col_min
+                    && body != 4
+                    && body != 5
+                    && cap != 4
+                    && cap != 5
+                {
+                    col_min = t_s;
+                } else {
+                    grow = false;
+                }
+            }
+            col_max = col_max.max(t_s);
         }
-        (col_min, col_max)
     }
+    (col_min, col_max)
 }
 
 /// Authoritative CPU mirror of `mip6_l0..mip6_l5` in `distant_mip.wgsl`.
@@ -774,6 +810,127 @@ mod tests {
             patch_cpu(&mut incremental, &layout, &terrain, true, word_offset, &patch_refs);
             let (_, expected) = build_cpu(&terrain, cols, true, word_offset);
             assert_eq!(incremental, expected);
+        }
+    }
+
+    #[test]
+    fn contiguous_buried_strata_preserve_col_min_while_air_gaps_and_crater_trees_do_not_lift_it() {
+        for height in [192usize, 512usize] {
+            let wide = height > 255;
+            let stride = distant::column_words(height as u32);
+            let top = if wide { 412usize } else { 156usize };
+            let cols = [8u32, 4u32];
+            let word_offset = 7usize;
+            let mut terrain =
+                vec![0u32; word_offset + (cols[0] as usize) * (cols[1] as usize) * stride];
+
+            let put_col = |buf: &mut [u32], qx: u32, qz: u32, col: &[u16]| {
+                let enc = distant::encode_presentation(col);
+                let dst = word_offset + ((qx + cols[0] * qz) as usize) * stride;
+                buf[dst..dst + stride].copy_from_slice(&enc[..stride]);
+            };
+
+            // Default solid mountain plateau across all columns.
+            for qz in 0..cols[1] {
+                for qx in 0..cols[0] {
+                    let mut col = vec![0u16; height];
+                    col[..top].fill(6);
+                    col[top - 1] = 7;
+                    put_col(&mut terrain, qx, qz, &col);
+                }
+            }
+
+            // (0, 0): Solid column with buried ore seam (palette 11) -> 3 contiguous spans.
+            {
+                let mut col = vec![0u16; height];
+                col[..40].fill(6);
+                col[40..60].fill(11);
+                col[60..top].fill(6);
+                col[top - 1] = 7;
+                put_col(&mut terrain, 0, 0, &col);
+            }
+            // (1, 0): Solid column with buried concrete foundation (2), worn rock (12), and blast slag (13).
+            {
+                let mut col = vec![0u16; height];
+                col[..28].fill(6);
+                col[28..52].fill(2);
+                col[52..84].fill(12);
+                col[84..top].fill(13);
+                put_col(&mut terrain, 1, 0, &col);
+            }
+            assert_eq!(
+                column_bounds(&terrain, cols, wide, word_offset, 0, 0),
+                (top as u32, top as u32),
+                "buried ore seam inside uninterrupted solid column must not collapse col_min (wide={wide})"
+            );
+            assert_eq!(
+                column_bounds(&terrain, cols, wide, word_offset, 1, 0),
+                (top as u32, top as u32),
+                "buried foundation/worn-rock/slag strata must advance col_min to top (wide={wide})"
+            );
+
+            // Tile (0, 0) in L0 covers (0..2, 0..2), which are all uninterrupted `top` columns
+            // despite buried non-{1,6,7,8} seams!
+            let (layout, pyramid) = build_cpu(&terrain, cols, wide, word_offset);
+            assert_eq!(
+                unpack_bounds(pyramid[layout.word_index(0, 0, 0)]),
+                (top as u32, top as u32),
+                "L0 tile min_y must stay at full mountain top across buried seams (wide={wide})"
+            );
+
+            // (2, 1): Subterranean cave air gap [30..52] inside solid bedrock.
+            {
+                let mut col = vec![0u16; height];
+                col[..top].fill(6);
+                col[30..52].fill(0);
+                put_col(&mut terrain, 2, 1, &col);
+            }
+            assert_eq!(
+                column_bounds(&terrain, cols, wide, word_offset, 2, 1),
+                (30, top as u32),
+                "subterranean air gap must stop col_min at cave floor while keeping col_max (wide={wide})"
+            );
+
+            // (3, 1): Unsupported overhang over empty air at y = 0.
+            {
+                let mut col = vec![0u16; height];
+                col[90..120].fill(3);
+                put_col(&mut terrain, 3, 1, &col);
+            }
+            assert_eq!(
+                column_bounds(&terrain, cols, wide, word_offset, 3, 1),
+                (0, 120),
+                "floating overhang over y=0 void must keep col_min=0 (wide={wide})"
+            );
+
+            // (4, 1): Tree trunk (5) + canopy (4) standing directly on crater floor (y = 64),
+            // plus an overhanging beam touching top of canopy [116..124].
+            {
+                let mut col = vec![0u16; height];
+                col[..64].fill(6);
+                col[64..92].fill(5);
+                col[92..116].fill(4);
+                col[116..124].fill(2);
+                put_col(&mut terrain, 4, 1, &col);
+            }
+            assert_eq!(
+                column_bounds(&terrain, cols, wide, word_offset, 4, 1),
+                (64, 124),
+                "trees (4, 5) touching crater floor must stop col_min at crater floor (wide={wide})"
+            );
+
+            // (5, 1): Tree growing at y = 0 inside a deep crater excavated to y = 0.
+            {
+                let mut col = vec![0u16; height];
+                col[..24].fill(5);
+                col[24..44].fill(4);
+                put_col(&mut terrain, 5, 1, &col);
+            }
+            assert_eq!(
+                column_bounds(&terrain, cols, wide, word_offset, 5, 1),
+                (0, 44),
+                "tree rooted at y=0 inside deep crater must keep col_min=0 (wide={wide})"
+            );
         }
     }
 }
