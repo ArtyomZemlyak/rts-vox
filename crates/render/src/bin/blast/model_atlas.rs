@@ -152,11 +152,12 @@ struct ShieldHitHistory {
 pub(super) struct ArmorSyncLocals {
     cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
     vehicle_generation: Option<u64>,
+    pending_generation_reset: bool,
     max_seen_unit_id: usize,
     shield_positions: Vec<Vec3>,
     last_weather: Option<Vec4>,
     unit_damage_revs: Vec<Option<(u64, bool)>>,
-    unit_muzzles: Vec<Option<(RangeUnitKind, u64, (f32, f32))>>,
+    unit_muzzles: Vec<Option<(RangeUnitKind, u64, [f32; 4])>>,
 }
 
 #[derive(Default)]
@@ -302,8 +303,11 @@ fn biome_weather_for(
         })
     };
 
-    let is_volcanic = zone_has(&["базальт", "кальдера", "basalt", "caldera", "volcan"])
-        || (map.size[0] >= 4000 && map.ground_level <= 96);
+    // Volcanic basalt / caldera maps: `range-basalt-rift.ron` (has `солончак` + `forest_regions`
+    // at low `ground_level <= 96`) and `range-caldera.ron` (has `кальдера` / `базальт`).
+    // Never match `range-km.ron` ("Лесной полигон", `ground_level = 16|80`, `forest_regions = None`).
+    let is_volcanic = zone_has(&["базальт", "кальдера", "солончак", "basalt", "caldera", "volcan"])
+        || (map.size[0] >= 4000 && map.ground_level <= 96 && map.forest_regions.is_some());
     if is_volcanic {
         return if overcast {
             Vec4::new(0.08, 0.08, 0.09, 0.52)
@@ -312,8 +316,14 @@ fn biome_weather_for(
         };
     }
 
-    let is_alpine = zone_has(&["перевал", "хребет", "альп", "alpine", "snow", "ridge"])
-        || (map.size[1] >= 1280 && map.ground_level >= 240 && map.subsoil_material == 6);
+    // Alpine snow/frost maps: `range-alpine-pass.ron` ("Горный перевал", `size.y = 1280`,
+    // `ground_level = 272`, `subsoil_material = 6`). Excludes temperate `range-km.ron`
+    // ("Три вершины и перевал") and steppe `range-wind-ridge.ron` ("Ветреный хребет", `ground_level = 256`).
+    let is_alpine = zone_has(&["горный перевал", "альп", "alpine", "snow"])
+        || (!map.authored_surface
+            && map.size[1] >= 1280
+            && map.ground_level >= 272
+            && map.subsoil_material == 6);
     if is_alpine {
         return if overcast {
             Vec4::new(0.62, 0.68, 0.76, 0.38)
@@ -322,10 +332,22 @@ fn biome_weather_for(
         };
     }
 
+    // Arid canyon / quarry / steppe ochre maps: `range-quarries.ron`, `range-ore-junction.ron`,
+    // and `range-wind-ridge.ron` (`!authored_surface`, elevated plateau `ground_level >= 240`
+    // with carved `canyons`). Excludes temperate `range-km.ron` ("Карьер и земляные укрытия",
+    // no canyons, `ground_level <= 80`) and authored temperate maps (`range-proving-ground-v2.ron`,
+    // `range-kamenets-km.ron`).
     let is_steppe = !map.authored_surface
         && (zone_has(&[
-            "каньон", "рудн", "карьер", "quarry", "canyon", "desert", "steppe", "ore",
-        ]) || (map.ground_level >= 240 && !map.canyons.is_empty() && map.size[1] <= 1152));
+            "каньонный",
+            "рудничный",
+            "ветреный хребет",
+            "quarry",
+            "canyon",
+            "desert",
+            "steppe",
+            "ore",
+        ]) || (!map.canyons.is_empty() && map.ground_level >= 240));
     if is_steppe {
         return if overcast {
             Vec4::new(0.34, 0.24, 0.14, 0.58)
@@ -343,44 +365,83 @@ fn biome_weather_for(
     }
 }
 
-/// Compute local-space muzzle tip `(muzzle_x, muzzle_y)` in world decimetres for barrel thermal effects.
-fn compute_unit_muzzle_local(unit: &sim_core::blast::RangeUnit) -> (f32, f32) {
-    if unit.articulated_siege() {
-        if let Some(seg0) = unit.body.segments.first() {
-            let scale = seg0.body.mm as f32 / voxel::unit::WORLD_MM as f32;
-            let piv = render::model::pivot_centre(&seg0.attach);
-            let mx = (f32::from(seg0.body.vol.nx) - piv[0]) * scale;
-            let my = (f32::from(seg0.body.vol.ny) * 0.5 - piv[1]) * scale;
-            return (mx, my);
-        }
-    }
-    let centre = render::model::root_centre(&unit.body);
-    let scale = unit.body.mm as f32 / voxel::unit::WORLD_MM as f32;
-    let paths = unit.body.weapon_paths();
+/// Extract local muzzle geometry `[muzzle_x, muzzle_y, z_abs, z_half]` from `axis == 0` weapon paths.
+fn muzzle_from_paths(
+    paths: &[voxel::unit::WeaponPath],
+    origin: [f32; 3],
+    scale: f32,
+) -> Option<[f32; 4]> {
     let mut best_x = None::<f32>;
     let mut y_sum = 0.0f32;
     let mut y_cnt = 0u32;
+    let mut abs_z_min = f32::INFINITY;
+    let mut abs_z_max = 0.0f32;
     for path in paths {
         if path.axis == 0 && path.max[0] > path.min[0] {
-            let x_tip = (f32::from(path.max[0]) - centre[0]) * scale;
-            let y_mid = ((f32::from(path.min[1]) + f32::from(path.max[1])) * 0.5 - centre[1]) * scale;
+            let x_tip = (f32::from(path.max[0]) - origin[0]) * scale;
+            let y_mid =
+                ((f32::from(path.min[1]) + f32::from(path.max[1])) * 0.5 - origin[1]) * scale;
+            let z0 = (f32::from(path.min[2]) - origin[2]) * scale;
+            let z1 = (f32::from(path.max[2]) - origin[2]) * scale;
+            let p_abs_min = if z0 <= 0.0 && z1 >= 0.0 {
+                0.0
+            } else {
+                z0.abs().min(z1.abs())
+            };
+            let p_abs_max = z0.abs().max(z1.abs());
+            abs_z_min = abs_z_min.min(p_abs_min);
+            abs_z_max = abs_z_max.max(p_abs_max);
             best_x = Some(best_x.map_or(x_tip, |prev| prev.max(x_tip)));
             y_sum += y_mid;
             y_cnt += 1;
         }
     }
-    if let Some(mx) = best_x {
-        return (mx, y_sum / (y_cnt.max(1) as f32));
+    let mx = best_x?;
+    let my = y_sum / (y_cnt.max(1) as f32);
+    let (z_abs, z_half) = if abs_z_min <= 0.25 {
+        (0.0, abs_z_max.max(1.5))
+    } else {
+        (
+            (abs_z_min + abs_z_max) * 0.5,
+            ((abs_z_max - abs_z_min) * 0.5).max(1.5),
+        )
+    };
+    Some([mx, my, z_abs, z_half])
+}
+
+/// Compute local-space muzzle geometry `[muzzle_x, muzzle_y, z_abs, z_half]` in world decimetres
+/// for barrel thermal effects (constrained vertically AND laterally around the barrel axis).
+fn compute_unit_muzzle_local(unit: &sim_core::blast::RangeUnit) -> [f32; 4] {
+    if unit.articulated_siege() {
+        if let Some(seg0) = unit.body.segments.first() {
+            let scale = seg0.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+            let piv = render::model::pivot_centre(&seg0.attach);
+            if let Some(geom) = muzzle_from_paths(seg0.body.weapon_paths(), piv, scale) {
+                return geom;
+            }
+            let mx = (f32::from(seg0.body.vol.nx) - piv[0]) * scale;
+            let my = (f32::from(seg0.body.vol.ny) * 0.5 - piv[1]) * scale;
+            let z_half = (f32::from(seg0.body.vol.nz) * 0.5 * scale).clamp(1.5, 10.0);
+            return [mx, my, 0.0, z_half];
+        }
+    }
+    let centre = render::model::root_centre(&unit.body);
+    let scale = unit.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+    if let Some(geom) = muzzle_from_paths(unit.body.weapon_paths(), centre, scale) {
+        return geom;
     }
     let mx = f32::from(unit.body.vol.nx) * 0.5 * scale;
     let my = ((f32::from(unit.body.turret_y) + f32::from(unit.body.vol.ny)) * 0.5 - centre[1]) * scale;
-    (mx, my)
+    [mx, my, 0.0, 3.0]
 }
 
 /// Extract up to 4 spatially distinct local-space impact decals from `unit.removed` (penetration
 /// bores, `w > 0`) and `unit.dents` (glancing ricochet gouges, `w < 0`), strictly read-only.
+/// Each decal is tagged with hull vs turret ownership (`cell[1] >= unit.body.turret_y`) so
+/// hull-deck hits never ghost onto rotating turrets and turret hits never ghost onto hull decks,
+/// and recoiling split Foundry cannon voxels are excluded from turret-mantlet decals.
 fn extract_unit_impact_decals(unit: &sim_core::blast::RangeUnit) -> [Vec4; 4] {
-    use render::model::armor_ext::{impact_decal_penetration, impact_decal_ricochet};
+    use render::model::armor_ext::{impact_decal_penetration_owned, impact_decal_ricochet_owned};
 
     let mut out = [Vec4::ZERO; 4];
     if unit.removed.is_empty() && unit.dents.is_empty() {
@@ -388,6 +449,16 @@ fn extract_unit_impact_decals(unit: &sim_core::blast::RangeUnit) -> [Vec4; 4] {
     }
     let centre = render::model::root_centre(&unit.body);
     let scale = unit.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+    let turret_y = unit.body.turret_y;
+    let foundry_cannons = unit
+        .authored_template()
+        .and_then(witness::foundry_cannons);
+    let is_split_cannon_cell = |c: [u8; 3]| -> bool {
+        turret_y > 0
+            && c[1] >= turret_y
+            && foundry_cannons
+                .is_some_and(|fc| fc.classify(c) != witness::FoundryCannonPart::Turret)
+    };
     let to_local = |c: [u8; 3]| -> Vec3 {
         Vec3::new(
             (f32::from(c[0]) + 0.5 - centre[0]) * scale,
@@ -398,9 +469,16 @@ fn extract_unit_impact_decals(unit: &sim_core::blast::RangeUnit) -> [Vec4; 4] {
 
     let mut placed = 0usize;
     let mut positions = [Vec3::ZERO; 4];
-    let far_enough = |pos: Vec3, positions: &[Vec3; 4], count: usize, min_sep: f32| -> bool {
+    let mut owners = [false; 4];
+    let far_enough = |pos: Vec3,
+                      turret: bool,
+                      positions: &[Vec3; 4],
+                      owners: &[bool; 4],
+                      count: usize,
+                      min_sep: f32|
+     -> bool {
         let min_sq = min_sep * min_sep;
-        (0..count).all(|k| positions[k].distance_squared(pos) >= min_sq)
+        (0..count).all(|k| owners[k] != turret || positions[k].distance_squared(pos) >= min_sq)
     };
 
     // 1. Penetration bores from `unit.removed` (newest-first). Reserve 1 slot if dents also exist.
@@ -409,8 +487,12 @@ fn extract_unit_impact_decals(unit: &sim_core::blast::RangeUnit) -> [Vec4; 4] {
         if placed >= pen_cap {
             break;
         }
+        if is_split_cannon_cell(cell) {
+            continue;
+        }
+        let is_turret = turret_y > 0 && cell[1] >= turret_y;
         let lp = to_local(cell);
-        if !far_enough(lp, &positions, placed, 3.8) {
+        if !far_enough(lp, is_turret, &positions, &owners, placed, 3.8) {
             continue;
         }
         let cluster = unit
@@ -427,7 +509,8 @@ fn extract_unit_impact_decals(unit: &sim_core::blast::RangeUnit) -> [Vec4; 4] {
             .count();
         let rad = (2.5 + (cluster.min(12) as f32) * 0.18).clamp(2.5, 4.6);
         positions[placed] = lp;
-        out[placed] = impact_decal_penetration(lp, rad);
+        owners[placed] = is_turret;
+        out[placed] = impact_decal_penetration_owned(lp, rad, is_turret);
         placed += 1;
     }
 
@@ -439,17 +522,22 @@ fn extract_unit_impact_decals(unit: &sim_core::blast::RangeUnit) -> [Vec4; 4] {
             if placed >= 4 {
                 break;
             }
+            if is_split_cannon_cell(cell) {
+                continue;
+            }
+            let is_turret = turret_y > 0 && cell[1] >= turret_y;
             let lp = to_local(cell);
-            if !far_enough(lp, &positions, placed, 3.4) {
+            if !far_enough(lp, is_turret, &positions, &owners, placed, 3.4) {
                 continue;
             }
             let work_k = ((work as f32) / 900.0).clamp(0.0, 1.0);
             let rad = 2.4 + work_k * 1.8;
             positions[placed] = lp;
+            owners[placed] = is_turret;
             out[placed] = if work >= 1200 {
-                impact_decal_penetration(lp, rad * 0.85)
+                impact_decal_penetration_owned(lp, rad * 0.85, is_turret)
             } else {
-                impact_decal_ricochet(lp, rad)
+                impact_decal_ricochet_owned(lp, rad, is_turret)
             };
             placed += 1;
         }
@@ -554,6 +642,14 @@ fn is_elevated_unit_part(
     }) {
         return true;
     }
+    // Keep rotating wheels (`Meridian`, `wheel_radius > 0`) and any non-leg child segments on
+    // suspension vehicles on `NO_GROUND_MUD_TAG` so spinning wheels never run linear track-scroll
+    // or engine-vent warmth in their rotating local frame.
+    if unit.body.wheel_radius > 0
+        || moving::has_vehicle_suspension(unit.kind, !unit.body.legs.is_empty())
+    {
+        return true;
+    }
     let Some(segment) = unit.body.segments.get(seg) else {
         return true;
     };
@@ -562,6 +658,25 @@ fn is_elevated_unit_part(
     }
     let bottom_y = i32::from(segment.attach.at.1) - i32::from(segment.attach.pivot.1);
     bottom_y > 2
+}
+
+/// Local `lp.y` sole floor (`-pivot.y * scale`) for a legged walker's foot segments so
+/// `compute_lower_hull_mud` grounds the mud band directly on ground-contact soles (`lp.y <= 0`).
+fn walker_foot_base_y(unit: &sim_core::blast::RangeUnit) -> Option<f32> {
+    let mut sum = 0.0f32;
+    let mut count = 0u32;
+    for leg in &unit.body.legs {
+        let Some(foot_idx) = leg.foot.map(usize::from) else {
+            continue;
+        };
+        let Some(seg) = unit.body.segments.get(foot_idx) else {
+            continue;
+        };
+        let scale = seg.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+        sum += -(f32::from(seg.attach.pivot.1) * scale);
+        count += 1;
+    }
+    (count > 0).then(|| sum / (count as f32))
 }
 
 fn is_elevated_gun_part(gun: &Gun, scene: Option<&Scene>) -> bool {
@@ -651,12 +766,20 @@ fn vehicle_impact_changed(prev: Vec4, next: Vec4) -> bool {
 }
 
 fn barrel_state_changed(prev: Vec4, next: Vec4) -> bool {
-    (prev.x - next.x).abs() > 0.01
-        || (prev.y - next.y).abs() > 0.01
+    use render::model::armor_ext::{unpack_barrel_heat_carbon, unpack_barrel_z_band};
+    let (ph, pc) = unpack_barrel_heat_carbon(prev.x);
+    let (nh, nc) = unpack_barrel_heat_carbon(next.x);
+    let (pza, pzh) = unpack_barrel_z_band(prev.y);
+    let (nza, nzh) = unpack_barrel_z_band(next.y);
+    (ph - nh).abs() > 0.01
+        || (pc - nc).abs() > 0.01
+        || (pza - nza).abs() > 0.05
+        || (pzh - nzh).abs() > 0.05
         || (prev.z - next.z).abs() > 0.05
         || (prev.w - next.w).abs() > 0.05
         || (prev.x == 0.0) != (next.x == 0.0)
-        || (prev.y == 0.0) != (next.y == 0.0)
+        || (ph == 0.0) != (nh == 0.0)
+        || (pc == 0.0) != (nc == 0.0)
 }
 
 fn slot_vec4_changed(prev: Vec4, next: Vec4, eps: f32) -> bool {
@@ -731,34 +854,53 @@ fn desired_witness_mesh_tag(
     scene: Option<&Scene>,
 ) -> Option<u32> {
     use render::model::armor_ext::{
-        NO_GROUND_MUD_TAG, shield_slot_tag, vehicle_elevated_tag, vehicle_foot_tag,
-        vehicle_kinematics_tag, vehicle_siege_barrel_tag, vehicle_turret_tag,
+        NO_GROUND_MUD_TAG, shield_slot_tag, vehicle_cannon_barrel_tag, vehicle_elevated_tag,
+        vehicle_foot_tag, vehicle_kinematics_tag, vehicle_siege_barrel_tag,
+        vehicle_turret_housing_tag, vehicle_turret_tag,
     };
     if matches!(kind, ArmorBaseKind::EnergyPowered) {
         return Some(shield_slot_tag(0));
     }
     let unit = scene.and_then(|s| s.sim.units.get(w.0));
-    if w.2 == Some(0) && unit.is_some_and(|u| u.articulated_siege()) {
-        return Some(vehicle_siege_barrel_tag(w.0));
-    }
-    if w.3
-        || matches!(
-            w.2,
-            Some(witness::FOUNDRY_CANNON_0_SEG..=witness::FOUNDRY_CANNON_1_SEG)
-        )
-    {
-        return Some(vehicle_turret_tag(w.0));
-    }
-    let Some(seg) = w.2 else {
-        if is_elevated_unit_part(unit, None, false) {
-            return Some(vehicle_elevated_tag(w.0));
+    // Always inspect child segments (`w.2`) BEFORE turret attachment (`w.3`) so turret-mounted
+    // child segments (e.g. `Commander` arms, smoke tubes, scout dishes) whose meshes are centered
+    // on `pivot_centre` NEVER receive root-space decals or root-space barrel thermal effects.
+    if let Some(seg) = w.2 {
+        if seg == 0 && unit.is_some_and(|u| u.articulated_siege()) {
+            return Some(vehicle_siege_barrel_tag(w.0));
         }
-        return Some(vehicle_kinematics_tag(w.0));
-    };
-    if is_elevated_unit_part(unit, Some(seg), false) {
-        Some(NO_GROUND_MUD_TAG)
+        if matches!(
+            seg,
+            witness::FOUNDRY_CANNON_0_SEG..=witness::FOUNDRY_CANNON_1_SEG
+        ) {
+            return Some(vehicle_cannon_barrel_tag(w.0));
+        }
+        if w.3 || is_elevated_unit_part(unit, Some(seg), false) {
+            return Some(NO_GROUND_MUD_TAG);
+        }
+        return Some(vehicle_foot_tag(w.0));
+    }
+    if w.3 {
+        // Root turret mesh: omit `TAG_FLAG_BARREL` when the gun barrel lives on a separate mesh
+        // (split Foundry cannons, `ArtilleryTurretT3` siege barrel) or arm-mounted walkers
+        // (`Commander`, `Walker04`).
+        let root_turret_has_barrel = unit.is_none_or(|u| {
+            !u.articulated_siege()
+                && !matches!(u.kind, RangeUnitKind::Commander | RangeUnitKind::Walker04)
+                && u.authored_template()
+                    .and_then(witness::foundry_cannons)
+                    .is_none()
+        });
+        return Some(if root_turret_has_barrel {
+            vehicle_turret_tag(w.0)
+        } else {
+            vehicle_turret_housing_tag(w.0)
+        });
+    }
+    if is_elevated_unit_part(unit, None, false) {
+        Some(vehicle_elevated_tag(w.0))
     } else {
-        Some(vehicle_foot_tag(w.0))
+        Some(vehicle_kinematics_tag(w.0))
     }
 }
 
@@ -844,24 +986,25 @@ pub(super) fn sync_armor(
     >,
 ) {
     use render::model::armor_ext::{
-        DEFAULT_KINEMATICS_CAPACITY, SHIELD_IMPACT_IDLE, SHIELD_TAG_BASE, UNIT_STRIDE,
-        UNIT_TAG_BASE, default_kinematics_slots, resize_kinematics_slots, reset_unit_slots,
-        unit_slot_base, vehicle_barrel_slot, vehicle_barrel_state, vehicle_decal_slot,
+        DEFAULT_KINEMATICS_CAPACITY, SHIELD_IMPACT_IDLE, SHIELD_TAG_BASE, UNIT_DECAL_SLOTS,
+        UNIT_STRIDE, UNIT_TAG_BASE, default_kinematics_slots, reset_unit_slots,
+        resize_kinematics_slots, unit_slot_base, vehicle_barrel_slot, vehicle_barrel_state,
+        vehicle_decal_slot,
     };
 
     let current_gen = scene.as_deref().map(|s| s.generation);
-    let mut generation_reset = false;
     if locals.vehicle_generation != current_gen {
         locals.vehicle_generation = current_gen;
         locals.max_seen_unit_id = 0;
         locals.unit_damage_revs.clear();
         locals.unit_muzzles.clear();
-        generation_reset = true;
+        locals.pending_generation_reset = true;
     }
 
     if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() {
         return;
     }
+    let generation_reset = std::mem::take(&mut locals.pending_generation_reset);
     let sim_time = scene
         .as_deref()
         .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
@@ -1004,18 +1147,31 @@ pub(super) fn sync_armor(
                 break;
             }
             let alive = unit_alive(uid);
-            // +0: vehicle kinematics
+            // +0: vehicle kinematics (or walker sole floor `base_y = -pivot.y * scale` with w = -1)
             let next_kin = if alive {
-                visual
+                let raw = visual
                     .as_deref()
-                    .map_or(SHIELD_IMPACT_IDLE, |v| v.vehicle_kinematics(uid))
+                    .map_or(SHIELD_IMPACT_IDLE, |v| v.vehicle_kinematics(uid));
+                if raw.w < 0.0 {
+                    if let Some(foot_base_y) = scene
+                        .as_deref()
+                        .and_then(|s| s.sim.units.get(uid))
+                        .and_then(walker_foot_base_y)
+                    {
+                        Vec4::new(0.0, 0.0, foot_base_y, -1.0)
+                    } else {
+                        raw
+                    }
+                } else {
+                    raw
+                }
             } else {
                 SHIELD_IMPACT_IDLE
             };
             let kin_changed = vehicle_impact_changed(kinematics_slots[base], next_kin);
             stage_slot(kinematics_slots, dirty_slots, base, next_kin, kin_changed);
 
-            // +1: barrel thermal (heat, carbon, muzzle_x, muzzle_y)
+            // +1: barrel thermal (packed heat/carbon, packed lateral z band, muzzle_x, muzzle_y)
             let (heat, carbon) = if alive {
                 visual
                     .as_deref()
@@ -1023,23 +1179,24 @@ pub(super) fn sync_armor(
             } else {
                 (0.0, 0.0)
             };
-            let (mx, my) = if let Some(unit) = scene.as_deref().and_then(|s| s.sim.units.get(uid)) {
-                let tpl_ptr = unit
-                    .authored_template()
-                    .map_or(0u64, |t| std::sync::Arc::as_ptr(t) as usize as u64);
-                match locals.unit_muzzles[uid] {
-                    Some((k, ptr, cached)) if k == unit.kind && ptr == tpl_ptr => cached,
-                    _ => {
-                        let computed = compute_unit_muzzle_local(unit);
-                        locals.unit_muzzles[uid] = Some((unit.kind, tpl_ptr, computed));
-                        computed
+            let [mx, my, z_abs, z_half] =
+                if let Some(unit) = scene.as_deref().and_then(|s| s.sim.units.get(uid)) {
+                    let tpl_ptr = unit
+                        .authored_template()
+                        .map_or(0u64, |t| std::sync::Arc::as_ptr(t) as usize as u64);
+                    match locals.unit_muzzles[uid] {
+                        Some((k, ptr, cached)) if k == unit.kind && ptr == tpl_ptr => cached,
+                        _ => {
+                            let computed = compute_unit_muzzle_local(unit);
+                            locals.unit_muzzles[uid] = Some((unit.kind, tpl_ptr, computed));
+                            computed
+                        }
                     }
-                }
-            } else {
-                (0.0, 0.0)
-            };
+                } else {
+                    [0.0, 0.0, 0.0, 3.0]
+                };
             let next_barrel = if heat > 0.0 || carbon > 0.0 {
-                vehicle_barrel_state(heat, carbon, mx, my)
+                vehicle_barrel_state(heat, carbon, mx, my, z_abs, z_half)
             } else {
                 Vec4::ZERO
             };
@@ -1063,6 +1220,16 @@ pub(super) fn sync_armor(
                             let d_changed = slot_vec4_changed(kinematics_slots[d_slot], dec, 1e-4);
                             stage_slot(kinematics_slots, dirty_slots, d_slot, dec, d_changed);
                         }
+                    }
+                }
+            } else {
+                locals.unit_damage_revs[uid] = None;
+                locals.unit_muzzles[uid] = None;
+                for k in 0..UNIT_DECAL_SLOTS {
+                    if let Some(d_slot) = vehicle_decal_slot(uid, k) {
+                        let d_changed =
+                            slot_vec4_changed(kinematics_slots[d_slot], Vec4::ZERO, 1e-4);
+                        stage_slot(kinematics_slots, dirty_slots, d_slot, Vec4::ZERO, d_changed);
                     }
                 }
             }
@@ -4132,7 +4299,7 @@ mod tests {
         );
         assert_eq!(
             app.world().get::<MeshTag>(cannon).map(|t| t.0),
-            Some(render::model::armor_ext::vehicle_turret_tag(0))
+            Some(render::model::armor_ext::vehicle_cannon_barrel_tag(0))
         );
         assert_eq!(
             app.world().get::<MeshTag>(walker_limb).map(|t| t.0),
@@ -4142,6 +4309,10 @@ mod tests {
             app.world().get::<MeshTag>(walker_foot_e).map(|t| t.0),
             Some(render::model::armor_ext::vehicle_foot_tag(1))
         );
+        let expected_strider_foot_base_y =
+            walker_foot_base_y(&app.world().resource::<Scene>().sim.units[1])
+                .expect("strider foot base_y");
+        assert!(expected_strider_foot_base_y <= 0.0);
         let kin_h = app
             .world()
             .resource::<Assets<Armor>>()
@@ -4163,7 +4334,7 @@ mod tests {
             );
             assert_eq!(
                 read_kinematics_slot(bytes, vehicle_kinematics_tag(1) as usize),
-                Some(SHIELD_IMPACT_IDLE)
+                Some(Vec4::new(0.0, 0.0, expected_strider_foot_base_y, -1.0))
             );
         }
 
@@ -5003,16 +5174,25 @@ mod tests {
             .kinematics
             .clone();
         {
+            use render::model::armor_ext::{
+                impact_decal_is_turret, unpack_barrel_heat_carbon, unpack_barrel_z_band,
+            };
             let buffers = app.world().resource::<Assets<ShaderBuffer>>();
             let bytes = buffers.get(&kin_h).unwrap().data.as_deref().unwrap();
             let barrel = read_kinematics_slot(bytes, vehicle_barrel_slot(0).unwrap()).unwrap();
-            assert!((barrel.x - 0.72).abs() < 1e-4);
-            assert!((barrel.y - 0.58).abs() < 1e-4);
-            assert!((barrel.z - expected_muzzle.0).abs() < 1e-3);
-            assert!((barrel.w - expected_muzzle.1).abs() < 1e-3);
+            let (bh, bc) = unpack_barrel_heat_carbon(barrel.x);
+            let (bza, bzh) = unpack_barrel_z_band(barrel.y);
+            assert!((bh - 0.72).abs() < 0.005);
+            assert!((bc - 0.58).abs() < 0.005);
+            assert!((bza - expected_muzzle[2]).abs() < 0.26);
+            assert!((bzh - expected_muzzle[3]).abs() < 0.26);
+            assert!((barrel.z - expected_muzzle[0]).abs() < 1e-3);
+            assert!((barrel.w - expected_muzzle[1]).abs() < 1e-3);
 
             let mut pen_count = 0usize;
             let mut ricochet_count = 0usize;
+            let mut turret_decals = 0usize;
+            let mut hull_decals = 0usize;
             for k in 0..4 {
                 let d = read_kinematics_slot(bytes, vehicle_decal_slot(0, k).unwrap()).unwrap();
                 if d.w > 0.0 {
@@ -5020,9 +5200,20 @@ mod tests {
                 } else if d.w < 0.0 {
                     ricochet_count += 1;
                 }
+                if d.w.abs() > 0.001 {
+                    if impact_decal_is_turret(d.w) {
+                        turret_decals += 1;
+                    } else {
+                        hull_decals += 1;
+                    }
+                }
             }
             assert_eq!(pen_count, 2, "expected 2 penetration bores (w > 0)");
             assert_eq!(ricochet_count, 2, "expected 2 glancing ricochet gouges (w < 0)");
+            assert!(
+                turret_decals >= 1 && hull_decals >= 1,
+                "hull and turret hits must carry distinct ownership tags: hull={hull_decals} turret={turret_decals}"
+            );
         }
 
         // Steady-state frame with unchanged revision & barrel heat emits ZERO ShaderBuffer modifications.
@@ -5040,36 +5231,619 @@ mod tests {
     }
 
     #[test]
-    fn biome_weathering_matches_alpine_volcanic_steppe_and_overcast_wet_mud() {
+    fn biome_weathering_matches_all_real_range_maps_and_overcast_wet_mud() {
+        use render::model::armor_ext::DEFAULT_WEATHER;
         use render::world_light::Mood;
 
-        let alpine = battle_maps::FIELDS[2].layout().unwrap(); // Alpine Pass
-        let quarries = battle_maps::FIELDS[3].layout().unwrap(); // Quarries
-        let basalt = battle_maps::FIELDS[6].layout().unwrap(); // Basalt Rift
-        let caldera = battle_maps::FIELDS[7].layout().unwrap(); // Caldera
-        let pg = battle_maps::FIELDS[8].layout().unwrap(); // Proving Ground v2
+        let is_volcanic = |w: Vec4| w.x < 0.16 && w.y < 0.16 && w.z < 0.16;
+        let is_alpine = |w: Vec4| w.z > w.x && w.x > 0.60;
+        let is_steppe = |w: Vec4| w.x > 0.44 && w.x > w.y && w.y > w.z && w.w < 0.15;
+        let is_temperate = |w: Vec4| (w - DEFAULT_WEATHER).abs().max_element() < 1e-4;
 
-        let w_alpine = biome_weather_for(Some(&alpine), Mood::Golden, false);
+        // Check all 9 battle_maps::FIELDS entries (with battle ground_level adjustment):
+        let km_battle = battle_maps::FIELDS[0].layout().unwrap(); // range-km.ron (ground_level = 80)
+        let kamenets = battle_maps::FIELDS[1].layout().unwrap(); // range-kamenets-km.ron
+        let alpine = battle_maps::FIELDS[2].layout().unwrap(); // range-alpine-pass.ron
+        let quarries = battle_maps::FIELDS[3].layout().unwrap(); // range-quarries.ron
+        let ore_junction = battle_maps::FIELDS[4].layout().unwrap(); // range-ore-junction.ron
+        let wind_ridge = battle_maps::FIELDS[5].layout().unwrap(); // range-wind-ridge.ron
+        let basalt = battle_maps::FIELDS[6].layout().unwrap(); // range-basalt-rift.ron
+        let caldera = battle_maps::FIELDS[7].layout().unwrap(); // range-caldera.ron
+        let pg = battle_maps::FIELDS[8].layout().unwrap(); // range-proving-ground-v2.ron
+
+        // Also check raw `data/range-km.ron` (ground_level = 16) and smaller range fixtures:
+        let km_raw = modding::range::RangeLayout::from_ron(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/range-km.ron"
+        )))
+        .unwrap();
+        let crawler_field = modding::range::RangeLayout::from_ron(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/range-crawler-field.ron"
+        )))
+        .unwrap();
+
+        // P1-3: `range-km.ron` ("Лесной полигон", both ground_level = 16 and 80) MUST be Temperate!
+        let w_km_raw = biome_weather_for(Some(&km_raw), Mood::Golden, false);
+        let w_km_battle = biome_weather_for(Some(&km_battle), Mood::Golden, false);
         assert!(
-            w_alpine.z > w_alpine.x && w_alpine.x > 0.60,
-            "Alpine map must get cool bright frost/snow dust: {w_alpine:?}"
+            is_temperate(w_km_raw) && is_temperate(w_km_battle),
+            "range-km.ron must resolve to Temperate (not Volcanic/Alpine/Steppe): raw={w_km_raw:?} battle={w_km_battle:?}"
         );
+        assert!(
+            is_temperate(biome_weather_for(Some(&kamenets), Mood::Golden, false)),
+            "range-kamenets-km.ron must resolve to Temperate"
+        );
+        assert!(
+            is_temperate(biome_weather_for(Some(&pg), Mood::Golden, false)),
+            "range-proving-ground-v2.ron must resolve to Temperate"
+        );
+        assert!(
+            is_temperate(biome_weather_for(Some(&crawler_field), Mood::Golden, false)),
+            "range-crawler-field.ron must resolve to Temperate"
+        );
+
+        // Volcanic: Basalt Rift + Caldera
         let w_basalt = biome_weather_for(Some(&basalt), Mood::Golden, false);
         let w_caldera = biome_weather_for(Some(&caldera), Mood::Golden, false);
         assert!(
-            w_basalt.x < 0.16 && w_caldera.x < 0.16,
+            is_volcanic(w_basalt) && is_volcanic(w_caldera),
             "Volcanic maps must get dark basalt soot: basalt={w_basalt:?} caldera={w_caldera:?}"
         );
-        let w_steppe = biome_weather_for(Some(&quarries), Mood::Golden, false);
+
+        // Alpine: Alpine Pass
+        let w_alpine = biome_weather_for(Some(&alpine), Mood::Golden, false);
         assert!(
-            w_steppe.x > w_steppe.y && w_steppe.y > w_steppe.z && w_steppe.w < 0.15,
-            "Quarries/steppe must get warm dry ochre dust: {w_steppe:?}"
+            is_alpine(w_alpine),
+            "Alpine Pass must get cool bright frost/snow dust: {w_alpine:?}"
         );
+
+        // Steppe/Ochre: Quarries + Ore Junction + Wind Ridge
+        for (label, layout) in [
+            ("range-quarries.ron", &quarries),
+            ("range-ore-junction.ron", &ore_junction),
+            ("range-wind-ridge.ron", &wind_ridge),
+        ] {
+            let w = biome_weather_for(Some(layout), Mood::Golden, false);
+            assert!(
+                is_steppe(w),
+                "{label} must get warm dry steppe/ochre dust: {w:?}"
+            );
+        }
+
+        // Overcast wet shoreline produces dark glossy wet mud.
         let w_pg_golden = biome_weather_for(Some(&pg), Mood::Golden, false);
         let w_pg_overcast = biome_weather_for(Some(&pg), Mood::Overcast, true);
         assert!(
             w_pg_overcast.w > 0.85 && w_pg_overcast.x < w_pg_golden.x,
             "Overcast wet shoreline must produce dark glossy wet mud: overcast={w_pg_overcast:?}"
         );
+    }
+
+    #[test]
+    fn wave_a3_p1_fixes_mesh_tags_barrels_wheels_and_hull_turret_decal_isolation() {
+        use render::model::armor_ext::{
+            NO_GROUND_MUD_TAG, TAG_FLAG_BARREL, TAG_FLAG_ELEVATED, TAG_FLAG_NO_DECALS,
+            TAG_FLAG_TURRET, impact_decal_is_turret, vehicle_cannon_barrel_tag,
+            vehicle_elevated_tag, vehicle_foot_tag, vehicle_kinematics_tag,
+            vehicle_siege_barrel_tag, vehicle_turret_housing_tag, vehicle_turret_tag,
+        };
+
+        let mut sim = BlastRange::new(config(false, false));
+        sim.units.clear();
+        // 0: Tank (hull + turret + optional turret-attached child segment like smoke tube)
+        let mut tank = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Tank, [100, 20, 100]);
+        let tank_turret_y = tank.body.turret_y;
+        assert!(tank_turret_y > 0);
+        tank.removed.push([10, tank_turret_y.saturating_sub(2), 8]); // hull deck hit
+        tank.removed.push([12, tank_turret_y + 2, 8]); // turret hit
+        tank.dents.insert([6, 4, 6], 200); // hull ricochet
+        tank.dents.insert([16, tank_turret_y + 1, 9], 220); // turret ricochet
+        let tank_decals = extract_unit_impact_decals(&tank);
+        assert!(
+            tank_decals.iter().any(|d| d.w > 0.0 && !impact_decal_is_turret(d.w)),
+            "hull penetration must NOT carry turret ownership bias"
+        );
+        assert!(
+            tank_decals.iter().any(|d| d.w > 0.0 && impact_decal_is_turret(d.w)),
+            "turret penetration must carry turret ownership bias"
+        );
+        assert!(
+            tank_decals.iter().any(|d| d.w < 0.0 && !impact_decal_is_turret(d.w)),
+            "hull ricochet must NOT carry turret ownership bias"
+        );
+        assert!(
+            tank_decals.iter().any(|d| d.w < 0.0 && impact_decal_is_turret(d.w)),
+            "turret ricochet must carry turret ownership bias"
+        );
+
+        // 1: Commander (walker with turret-mounted arm segments + feet)
+        let commander =
+            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Commander, [140, 20, 100]);
+        // 2: Walker04
+        let walker04 =
+            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Walker04, [180, 20, 100]);
+        // 3: ArtilleryTurretT3 (articulated siege barrel at seg 0)
+        let siege =
+            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::ArtilleryTurretT3, [220, 20, 100]);
+        // 4: Meridian (wheeled suspension vehicle with rotating wheel segments 0..3)
+        let meridian =
+            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Meridian, [260, 20, 100]);
+        // 5: Fumarole (wide turret with centered barrel -> tight lateral z_half!)
+        let fumarole =
+            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Fumarole, [300, 20, 100]);
+        // 6: Strider (twin barrels -> symmetric lateral z_abs!)
+        let strider = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Strider, [340, 20, 100]);
+        // 7: EclipseT1 (split Foundry cannons when foundry feature enabled)
+        let eclipse =
+            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::EclipseT1, [380, 20, 100]);
+
+        let cmd_foot = usize::from(commander.body.legs[0].foot.expect("commander foot"));
+        let cmd_arm_seg = commander
+            .body
+            .segments
+            .iter()
+            .position(|s| s.attach.turret)
+            .unwrap_or(10);
+        let meridian_wheel_count = meridian.body.segments.len();
+        let fumarole_muzzle = compute_unit_muzzle_local(&fumarole);
+        let strider_muzzle = compute_unit_muzzle_local(&strider);
+        let has_eclipse_split = eclipse
+            .authored_template()
+            .and_then(witness::foundry_cannons)
+            .is_some();
+
+        // P1-4: Wide turrets must have tight lateral z_half (far smaller than turret half-width).
+        let fumarole_half_w =
+            f32::from(fumarole.body.vol.nz) * 0.5 * (fumarole.body.mm as f32 / voxel::unit::WORLD_MM as f32);
+        assert!(
+            fumarole_muzzle[3] < fumarole_half_w * 0.35,
+            "Fumarole barrel z_half ({}) must stay strictly narrower than turret cheek half-width ({})",
+            fumarole_muzzle[3],
+            fumarole_half_w
+        );
+        assert!(
+            strider_muzzle[2] >= 0.0 && strider_muzzle[3] <= 6.0,
+            "Strider barrel lateral band must stay tightly bounded: {strider_muzzle:?}"
+        );
+
+        // P1-6: Walker foot sole base_y must be <= 0.0 (covering ground-contact sole lp.y <= 0).
+        assert!(
+            walker_foot_base_y(&commander).is_some_and(|y| y < 0.0),
+            "Commander foot base_y must shift below ankle pivot to cover soles"
+        );
+        assert!(
+            walker_foot_base_y(&walker04).is_some_and(|y| y < 0.0),
+            "Walker04 foot base_y must shift below ankle pivot to cover soles"
+        );
+
+        sim.units = vec![
+            tank, commander, walker04, siege, meridian, fumarole, strider, eclipse,
+        ];
+        let scene = Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        let vxm1 = ArmorBaseKind::Vxm1 { burned: false };
+
+        // P1-1: Tank hull vs turret vs recoiling Foundry cannon tags partition decals cleanly.
+        let tank_hull_tag = desired_witness_mesh_tag(
+            &Witness(0, Transform::IDENTITY, None, false),
+            vxm1,
+            Some(&scene),
+        )
+        .unwrap();
+        let tank_turret_tag = desired_witness_mesh_tag(
+            &Witness(0, Transform::IDENTITY, None, true),
+            vxm1,
+            Some(&scene),
+        )
+        .unwrap();
+        let tank_cannon_tag = desired_witness_mesh_tag(
+            &Witness(0, Transform::IDENTITY, Some(witness::FOUNDRY_CANNON_0_SEG), true),
+            vxm1,
+            Some(&scene),
+        )
+        .unwrap();
+        assert_eq!(tank_hull_tag, vehicle_kinematics_tag(0));
+        assert_eq!(tank_hull_tag & TAG_FLAG_TURRET, 0);
+        assert_eq!(tank_turret_tag, vehicle_turret_tag(0));
+        assert_ne!(tank_turret_tag & TAG_FLAG_TURRET, 0);
+        assert_eq!(tank_cannon_tag, vehicle_cannon_barrel_tag(0));
+        assert_ne!(tank_cannon_tag & TAG_FLAG_NO_DECALS, 0);
+        assert_ne!(tank_cannon_tag & TAG_FLAG_BARREL, 0);
+
+        // P1-2: Turret-mounted child segments (Commander arms, Tank smoke tubes) MUST get NO_GROUND_MUD_TAG!
+        assert_eq!(
+            desired_witness_mesh_tag(
+                &Witness(1, Transform::IDENTITY, Some(cmd_arm_seg), true),
+                vxm1,
+                Some(&scene),
+            ),
+            Some(NO_GROUND_MUD_TAG),
+            "Commander turret-mounted arm segment must NOT get vehicle_turret_tag"
+        );
+        assert_eq!(
+            desired_witness_mesh_tag(
+                &Witness(0, Transform::IDENTITY, Some(0), true),
+                vxm1,
+                Some(&scene),
+            ),
+            Some(NO_GROUND_MUD_TAG),
+            "Tank turret-mounted child accessory must NOT get vehicle_turret_tag"
+        );
+
+        // P1-4: Commander & Walker04 root torsos/turrets MUST NOT get TAG_FLAG_BARREL!
+        let cmd_root_hull = desired_witness_mesh_tag(
+            &Witness(1, Transform::IDENTITY, None, false),
+            vxm1,
+            Some(&scene),
+        )
+        .unwrap();
+        let cmd_root_turret = desired_witness_mesh_tag(
+            &Witness(1, Transform::IDENTITY, None, true),
+            vxm1,
+            Some(&scene),
+        )
+        .unwrap();
+        let w04_root_turret = desired_witness_mesh_tag(
+            &Witness(2, Transform::IDENTITY, None, true),
+            vxm1,
+            Some(&scene),
+        )
+        .unwrap();
+        assert_eq!(cmd_root_hull, vehicle_elevated_tag(1));
+        assert_eq!(cmd_root_hull & TAG_FLAG_BARREL, 0);
+        assert_eq!(cmd_root_turret, vehicle_turret_housing_tag(1));
+        assert_eq!(cmd_root_turret & TAG_FLAG_BARREL, 0);
+        assert_eq!(w04_root_turret & TAG_FLAG_BARREL, 0);
+        assert_eq!(
+            desired_witness_mesh_tag(
+                &Witness(1, Transform::IDENTITY, Some(cmd_foot), false),
+                vxm1,
+                Some(&scene),
+            ),
+            Some(vehicle_foot_tag(1))
+        );
+
+        // P1-4: ArtilleryTurretT3 omits TAG_FLAG_BARREL from root turret, placing it ONLY on seg 0!
+        if scene.sim.units[3].articulated_siege() {
+            let siege_root_turret = desired_witness_mesh_tag(
+                &Witness(3, Transform::IDENTITY, None, true),
+                vxm1,
+                Some(&scene),
+            )
+            .unwrap();
+            let siege_barrel = desired_witness_mesh_tag(
+                &Witness(3, Transform::IDENTITY, Some(0), true),
+                vxm1,
+                Some(&scene),
+            )
+            .unwrap();
+            assert_eq!(siege_root_turret, vehicle_turret_housing_tag(3));
+            assert_eq!(siege_root_turret & TAG_FLAG_BARREL, 0);
+            assert_eq!(siege_barrel, vehicle_siege_barrel_tag(3));
+            assert_ne!(siege_barrel & TAG_FLAG_BARREL, 0);
+        }
+
+        // P1-4: Split-cannon Foundry units omit TAG_FLAG_BARREL from root turret housing!
+        if has_eclipse_split {
+            let eclipse_turret = desired_witness_mesh_tag(
+                &Witness(7, Transform::IDENTITY, None, true),
+                vxm1,
+                Some(&scene),
+            )
+            .unwrap();
+            let eclipse_c0 = desired_witness_mesh_tag(
+                &Witness(7, Transform::IDENTITY, Some(witness::FOUNDRY_CANNON_0_SEG), true),
+                vxm1,
+                Some(&scene),
+            )
+            .unwrap();
+            assert_eq!(eclipse_turret, vehicle_turret_housing_tag(7));
+            assert_eq!(eclipse_turret & TAG_FLAG_BARREL, 0);
+            assert_eq!(eclipse_c0, vehicle_cannon_barrel_tag(7));
+            assert_ne!(eclipse_c0 & TAG_FLAG_BARREL, 0);
+            assert_ne!(eclipse_c0 & TAG_FLAG_NO_DECALS, 0);
+            assert_ne!(eclipse_c0 & TAG_FLAG_ELEVATED, 0);
+        }
+
+        // P1-6: Meridian spinning wheel segments MUST stay on NO_GROUND_MUD_TAG!
+        for wheel_seg in 0..meridian_wheel_count {
+            assert_eq!(
+                desired_witness_mesh_tag(
+                    &Witness(4, Transform::IDENTITY, Some(wheel_seg), false),
+                    vxm1,
+                    Some(&scene),
+                ),
+                Some(NO_GROUND_MUD_TAG),
+                "Meridian spinning wheel seg {wheel_seg} must stay on NO_GROUND_MUD_TAG"
+            );
+        }
+    }
+
+    #[test]
+    fn wave_a3_p2_fixes_generation_reset_early_return_unit_truncation_and_dome_overflow() {
+        use bevy::mesh::MeshTag;
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{
+            MAX_SHIELD_SLOTS, SHIELD_DOME_OVERFLOW_TAG, SHIELD_IMPACT_IDLE, field_shield_dome_tag,
+            read_kinematics_slot, vehicle_decal_slot, vehicle_kinematics_tag,
+        };
+
+        // --- Part 1 (P2-1): generation_reset preserved across empty-bank early return AND unit truncation ---
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .init_resource::<moving::Visual>()
+            .add_systems(Last, sync_armor);
+
+        let [clean, off, burned] = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| mats.add(StandardMaterial::default()))
+        };
+        app.world_mut()
+            .resource_mut::<PbrMaterialBank>()
+            .insert_variants(1, clean.clone(), off.clone(), burned.clone());
+
+        let mut sim = BlastRange::new(config(false, false));
+        sim.units.clear();
+        let mut tank0 = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Tank, [120, 20, 120]);
+        tank0.removed.push([10, 6, 8]);
+        tank0.revision = 5;
+        let mut tank1 = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Tank, [180, 20, 120]);
+        tank1.removed.push([12, 6, 8]);
+        tank1.dents.insert([8, 6, 6], 250);
+        tank1.revision = 9;
+        sim.units.push(tank0);
+        sim.units.push(tank1);
+
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+        let e0 = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, false),
+                MeshMaterial3d(clean.clone()),
+            ))
+            .id();
+        app.update();
+
+        let kin_h = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&app.world().get::<MeshMaterial3d<Armor>>(e0).unwrap().0)
+            .unwrap()
+            .extension
+            .kinematics
+            .clone();
+        {
+            let bytes = app
+                .world()
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&kin_h)
+                .unwrap()
+                .data
+                .as_deref()
+                .unwrap();
+            assert_ne!(
+                read_kinematics_slot(bytes, vehicle_decal_slot(1, 0).unwrap()).unwrap(),
+                Vec4::ZERO,
+                "unit 1 must have populated decal before truncation"
+            );
+        }
+
+        // Truncate `sim.units` within the SAME generation (1): unit 1's decal slots MUST be zeroed!
+        app.world_mut().resource_mut::<Scene>().sim.units.truncate(1);
+        app.update();
+        {
+            let bytes = app
+                .world()
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&kin_h)
+                .unwrap()
+                .data
+                .as_deref()
+                .unwrap();
+            for k in 0..4 {
+                assert_eq!(
+                    read_kinematics_slot(bytes, vehicle_decal_slot(1, k).unwrap()),
+                    Some(Vec4::ZERO),
+                    "truncating sim.units must clear stale decal slot {k}"
+                );
+            }
+        }
+
+        // Empty bank during generation bump (1 -> 2), then repopulate bank on next frame:
+        // pending `generation_reset` MUST NOT be swallowed and must wipe unit 0's stale slots!
+        app.world_mut()
+            .resource_mut::<moving::Visual>()
+            .set_test_vehicle_kinematics(0, true, 44.0, 0.8);
+        app.update();
+        {
+            let mut bank = app.world_mut().resource_mut::<PbrMaterialBank>();
+            bank.entries.clear();
+            bank.energy = None;
+        }
+        app.world_mut().resource_mut::<Scene>().generation = 2;
+        app.world_mut().resource_mut::<Scene>().sim.units.clear();
+        app.world_mut().entity_mut(e0).despawn();
+        app.update(); // early return with empty bank!
+        app.world_mut()
+            .resource_mut::<PbrMaterialBank>()
+            .insert_variants(1, clean, off, burned);
+        app.update(); // bank repopulated -> pending_generation_reset executes!
+        {
+            let bytes = app
+                .world()
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&kin_h)
+                .unwrap()
+                .data
+                .as_deref()
+                .unwrap();
+            assert_eq!(
+                read_kinematics_slot(bytes, vehicle_kinematics_tag(0) as usize),
+                Some(SHIELD_IMPACT_IDLE),
+                "generation_reset must still wipe kinematics after empty-bank early return"
+            );
+            for k in 0..4 {
+                assert_eq!(
+                    read_kinematics_slot(bytes, vehicle_decal_slot(0, k).unwrap()),
+                    Some(Vec4::ZERO),
+                    "generation_reset must still wipe decal slot {k} after empty-bank early return"
+                );
+            }
+        }
+
+        // --- Part 2 (P2-3): > 127 domes map overflow domes to SHIELD_DOME_OVERFLOW_TAG ---
+        let mut dome_app = App::new();
+        dome_app
+            .add_plugins((
+                MinimalPlugins,
+                bevy::transform::TransformPlugin,
+                bevy::camera::visibility::VisibilityPlugin,
+            ))
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<Assets<Armor>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<ShaderBuffer>>()
+            .init_resource::<PbrMaterialBank>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(PostUpdate, sync_field_shield_domes);
+
+        let mut dome_sim = BlastRange::new(config(false, false));
+        let cap = dome_sim.shield_tuning().capacity.max(1);
+        let dome_total = MAX_SHIELD_SLOTS + 2; // 130 domes: 0..127 slotted, 127..130 overflow
+        dome_sim.shields = (0..dome_total)
+            .map(|i| sim_core::blast::RangeShield {
+                at: [100 + (i as i32) * 10, 20, 100],
+                radius: 20,
+                charge: cap,
+                down: 0,
+                hits: 0,
+            })
+            .collect();
+        dome_app.insert_resource(Scene {
+            sim: dome_sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+        dome_app.update();
+
+        let mut q = dome_app.world_mut().query::<(&FieldShieldDome, &MeshTag)>();
+        let mut seen = 0usize;
+        let last_active_tag = field_shield_dome_tag(MAX_SHIELD_SLOTS - 2);
+        for (dome, tag) in q.iter(dome_app.world()) {
+            seen += 1;
+            if dome.0 < MAX_SHIELD_SLOTS - 1 {
+                assert_eq!(tag.0, field_shield_dome_tag(dome.0));
+                assert_ne!(tag.0, SHIELD_DOME_OVERFLOW_TAG);
+            } else {
+                assert_eq!(
+                    tag.0, SHIELD_DOME_OVERFLOW_TAG,
+                    "overflow dome {} must use SHIELD_DOME_OVERFLOW_TAG",
+                    dome.0
+                );
+                assert_ne!(
+                    tag.0, last_active_tag,
+                    "overflow dome {} must NEVER alias last active dome slot",
+                    dome.0
+                );
+            }
+        }
+        assert_eq!(seen, dome_total);
     }
 }

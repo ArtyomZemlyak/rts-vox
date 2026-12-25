@@ -41,8 +41,18 @@ pub const TAG_FLAG_ELEVATED: u32 = 1u32 << 31;
 /// High-bit `MeshTag` flag marking turret/cannon meshes eligible for hot carbon barrel effects.
 pub const TAG_FLAG_BARREL: u32 = 1u32 << 30;
 /// High-bit `MeshTag` flag suppressing root-body local-space decals on non-root child segments
-/// whose mesh origin is an attachment pivot rather than `root_centre`.
+/// whose mesh origin is an attachment pivot rather than `root_centre` (and on recoiling cannons).
 pub const TAG_FLAG_NO_DECALS: u32 = 1u32 << 29;
+/// High-bit `MeshTag` flag marking root turret meshes (`w.2 == None && w.3 == true`) so local-space
+/// impact decals partition strictly by hull vs turret ownership without cross-bleeding.
+pub const TAG_FLAG_TURRET: u32 = 1u32 << 28;
+/// High-bit `MeshTag` flag marking overflow `FieldShieldDome` instances (`idx >= MAX_SHIELD_SLOTS - 1`)
+/// so they render cleanly as default full-charge hex domes without aliasing slot 127.
+pub const TAG_FLAG_DOME: u32 = 1u32 << 27;
+/// Overflow sentinel `MeshTag` for `FieldShieldDome(idx)` when `idx >= MAX_SHIELD_SLOTS - 1`.
+pub const SHIELD_DOME_OVERFLOW_TAG: u32 = TAG_FLAG_DOME;
+/// Bias added to `abs(dec.w)` for turret-owned decals (`abs(w) >= 32.0` -> turret, `< 32.0` -> hull).
+pub const DECAL_TURRET_BIAS: f32 = 64.0;
 /// Low-24-bit mask extracting the `@binding(109)` storage slot index from a `MeshTag`.
 pub const TAG_SLOT_MASK: u32 = 0x00FF_FFFF;
 /// Pre-sized default storage capacity (`8,192` Vec4 slots = `128 KiB`), covering `128` multi-hit
@@ -60,9 +70,15 @@ pub fn shield_slot_tag(shield_slot: usize) -> u32 {
 }
 
 /// Compute the `MeshTag` for `FieldShieldDome(dome_index)` in the shared `@binding(109)` buffer.
+/// Overflow domes (`dome_index >= MAX_SHIELD_SLOTS - 1`) map cleanly to [`SHIELD_DOME_OVERFLOW_TAG`]
+/// instead of aliasing the last active dome slot.
 #[inline]
 pub fn field_shield_dome_tag(dome_index: usize) -> u32 {
-    shield_slot_tag(dome_index.saturating_add(1))
+    if dome_index >= MAX_SHIELD_SLOTS - 1 {
+        SHIELD_DOME_OVERFLOW_TAG
+    } else {
+        shield_slot_tag(dome_index + 1)
+    }
 }
 
 /// Compute the base `@binding(109)` slot index (`UNIT_TAG_BASE + unit_id * UNIT_STRIDE`) for `unit_id`.
@@ -82,15 +98,30 @@ pub fn vehicle_kinematics_tag(unit_id: usize) -> u32 {
         .unwrap_or(TAG_SLOT_MASK)
 }
 
-/// Compute the `MeshTag` for a unit's turret or Foundry cannon barrel: elevated (no ground mud),
-/// barrel-thermal enabled, and root-local impact decals enabled.
+/// Compute the `MeshTag` for a root turret whose gun barrel is part of the root turret mesh:
+/// elevated (no ground mud), turret-owned decals only, and barrel-thermal enabled.
 #[inline]
 pub fn vehicle_turret_tag(unit_id: usize) -> u32 {
-    vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED | TAG_FLAG_BARREL
+    vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED | TAG_FLAG_TURRET | TAG_FLAG_BARREL
+}
+
+/// Compute the `MeshTag` for a root turret housing whose barrel lives on a separate mesh
+/// (split Foundry cannons, `ArtilleryTurretT3` siege barrel, `Commander`/`Walker04` arm weapons):
+/// elevated (no ground mud), turret-owned decals only, NO barrel-thermal on the housing.
+#[inline]
+pub fn vehicle_turret_housing_tag(unit_id: usize) -> u32 {
+    vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED | TAG_FLAG_TURRET
+}
+
+/// Compute the `MeshTag` for a recoiling split Foundry cannon barrel (`FOUNDRY_CANNON_0/1_SEG`):
+/// elevated (no ground mud), barrel-thermal enabled, decals suppressed to prevent mantlet bleed.
+#[inline]
+pub fn vehicle_cannon_barrel_tag(unit_id: usize) -> u32 {
+    vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED | TAG_FLAG_BARREL | TAG_FLAG_NO_DECALS
 }
 
 /// Compute the `MeshTag` for an elevated root hull (e.g. `SkobaDrone`, walker torso):
-/// no ground mud, no barrel soot, root-local impact decals enabled.
+/// no ground mud, no barrel soot, hull-owned root-local impact decals enabled.
 #[inline]
 pub fn vehicle_elevated_tag(unit_id: usize) -> u32 {
     vehicle_kinematics_tag(unit_id) | TAG_FLAG_ELEVATED
@@ -151,14 +182,10 @@ pub fn shield_hit_shockwave(local_dir: Vec3, age: f32) -> Vec4 {
     Vec4::new(dir.x, dir.y, dir.z, age)
 }
 
-/// Pack per-unit barrel thermal & local muzzle geometry `(barrel_heat, shots_carbon, muzzle_x, muzzle_y)`.
+/// Pack `(barrel_heat, shots_carbon)` in `[0.0, 1.0]` into an exact IEEE-754 integer float
+/// `carbon_u8 * 256.0 + heat_u8` (`0.0..=65535.0`, zero remainder operator needed in WGSL).
 #[inline]
-pub fn vehicle_barrel_state(
-    barrel_heat: f32,
-    shots_carbon: f32,
-    muzzle_x: f32,
-    muzzle_y: f32,
-) -> Vec4 {
+pub fn pack_barrel_heat_carbon(barrel_heat: f32, shots_carbon: f32) -> f32 {
     let heat = if barrel_heat.is_finite() {
         barrel_heat.clamp(0.0, 1.0)
     } else {
@@ -169,29 +196,122 @@ pub fn vehicle_barrel_state(
     } else {
         0.0
     };
+    let h_i = (heat * 255.0).round() as u32;
+    let c_i = (carbon * 255.0).round() as u32;
+    (c_i * 256 + h_i) as f32
+}
+
+/// Unpack `(barrel_heat, shots_carbon)` from [`pack_barrel_heat_carbon`].
+#[inline]
+pub fn unpack_barrel_heat_carbon(packed: f32) -> (f32, f32) {
+    let v = packed.max(0.0);
+    let c_i = (v * (1.0 / 256.0)).floor();
+    let h_i = v - c_i * 256.0;
+    (
+        (h_i * (1.0 / 255.0)).clamp(0.0, 1.0),
+        (c_i * (1.0 / 255.0)).clamp(0.0, 1.0),
+    )
+}
+
+/// Pack symmetric lateral barrel `(z_abs, z_half)` in world decimetres (`0.25 dm` quantization)
+/// into an exact IEEE-754 integer float `z_abs_q * 256.0 + z_half_q`.
+#[inline]
+pub fn pack_barrel_z_band(z_abs: f32, z_half: f32) -> f32 {
+    let za = if z_abs.is_finite() {
+        z_abs.abs().clamp(0.0, 63.75)
+    } else {
+        0.0
+    };
+    let zh = if z_half.is_finite() {
+        z_half.clamp(1.5, 63.75)
+    } else {
+        3.0
+    };
+    let za_i = (za * 4.0).round() as u32;
+    let zh_i = (zh * 4.0).round() as u32;
+    (za_i * 256 + zh_i) as f32
+}
+
+/// Unpack `(z_abs, z_half)` in world decimetres from [`pack_barrel_z_band`].
+#[inline]
+pub fn unpack_barrel_z_band(packed: f32) -> (f32, f32) {
+    let v = packed.max(0.0);
+    let za_i = (v * (1.0 / 256.0)).floor();
+    let zh_i = v - za_i * 256.0;
+    (za_i * 0.25, (zh_i * 0.25).max(1.5))
+}
+
+/// Pack per-unit barrel thermal & local muzzle geometry
+/// `(packed_heat_carbon, packed_z_band, muzzle_x, muzzle_y)`.
+#[inline]
+pub fn vehicle_barrel_state(
+    barrel_heat: f32,
+    shots_carbon: f32,
+    muzzle_x: f32,
+    muzzle_y: f32,
+    z_abs: f32,
+    z_half: f32,
+) -> Vec4 {
+    let hc = pack_barrel_heat_carbon(barrel_heat, shots_carbon);
+    let zb = pack_barrel_z_band(z_abs, z_half);
     let mx = if muzzle_x.is_finite() { muzzle_x } else { 0.0 };
     let my = if muzzle_y.is_finite() { muzzle_y } else { 0.0 };
-    Vec4::new(heat, carbon, mx, my)
+    Vec4::new(hc, zb, mx, my)
 }
 
-/// Pack a local-space penetration bore impact decal (`w > 0.0`, radius in world decimetres).
+/// Pack a local-space penetration bore impact decal (`w > 0.0`, radius in world decimetres)
+/// tagged with hull (`turret == false`) or turret (`turret == true`) ownership.
+#[inline]
+pub fn impact_decal_penetration_owned(local_pos: Vec3, radius: f32, turret: bool) -> Vec4 {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Vec4::ZERO;
+    }
+    let r = radius.clamp(0.5, 16.0);
+    let w = if turret { r + DECAL_TURRET_BIAS } else { r };
+    Vec4::new(local_pos.x, local_pos.y, local_pos.z, w)
+}
+
+/// Pack a local-space glancing ricochet gouge decal (`w < 0.0`, `-radius` in world decimetres)
+/// tagged with hull (`turret == false`) or turret (`turret == true`) ownership.
+#[inline]
+pub fn impact_decal_ricochet_owned(local_pos: Vec3, radius: f32, turret: bool) -> Vec4 {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Vec4::ZERO;
+    }
+    let r = radius.clamp(0.5, 16.0);
+    let w = if turret { -(r + DECAL_TURRET_BIAS) } else { -r };
+    Vec4::new(local_pos.x, local_pos.y, local_pos.z, w)
+}
+
+/// Pack a hull-owned local-space penetration bore impact decal (`w > 0.0`).
 #[inline]
 pub fn impact_decal_penetration(local_pos: Vec3, radius: f32) -> Vec4 {
-    if !radius.is_finite() || radius <= 0.0 {
-        return Vec4::ZERO;
-    }
-    let r = radius.clamp(0.5, 16.0);
-    Vec4::new(local_pos.x, local_pos.y, local_pos.z, r)
+    impact_decal_penetration_owned(local_pos, radius, false)
 }
 
-/// Pack a local-space glancing ricochet gouge decal (`w < 0.0`, `-radius` in world decimetres).
+/// Pack a hull-owned local-space glancing ricochet gouge decal (`w < 0.0`).
 #[inline]
 pub fn impact_decal_ricochet(local_pos: Vec3, radius: f32) -> Vec4 {
-    if !radius.is_finite() || radius <= 0.0 {
-        return Vec4::ZERO;
+    impact_decal_ricochet_owned(local_pos, radius, false)
+}
+
+/// Returns `true` if a packed impact decal `w` belongs to the rotating turret mesh.
+#[inline]
+pub fn impact_decal_is_turret(w: f32) -> bool {
+    w.abs() >= 32.0
+}
+
+/// Decode the positive world-decimetre radius from a packed impact decal `w`.
+#[inline]
+pub fn impact_decal_radius(w: f32) -> f32 {
+    let a = w.abs();
+    if a <= 0.001 {
+        0.0
+    } else if a >= 32.0 {
+        (a - DECAL_TURRET_BIAS).max(0.0)
+    } else {
+        a
     }
-    let r = radius.clamp(0.5, 16.0);
-    Vec4::new(local_pos.x, local_pos.y, local_pos.z, -r)
 }
 
 /// Reset a unit's 6-slot region in-place to idle kinematics, zero barrel heat, and zero decals.
@@ -516,6 +636,13 @@ mod tests {
         assert!(shader.contains("depth_ndc_to_view_z("));
         assert!(shader.contains("scene_ndc > 1e-6"));
         assert!(shader.contains("fn sample_spherical_hex("));
+        assert!(shader.contains("round((uv - gv) * 2.0)"));
+        assert!(shader.contains("fn duff_orthonormal_basis("));
+        assert!(!shader.contains("abs(ln.y) > 0.85"));
+        assert!(shader.contains("1.0 - smoothstep(0.4, 1.5, px_world)"));
+        assert!(shader.contains("if is_dome {"));
+        assert!(shader.contains("decal_is_turret != is_turret_mesh"));
+        assert!(shader.contains("let z_band = 1.0 - smoothstep("));
         assert!(shader.contains("fn evaluate_impact_decals("));
         assert!(shader.contains("fn compute_barrel_thermal("));
         assert!(shader.contains("fn apply_armored_optics("));
@@ -572,12 +699,33 @@ mod tests {
         assert_eq!(shield_slot_tag(0), SHIELD_TAG_BASE);
         assert_eq!(field_shield_dome_tag(0), SHIELD_TAG_BASE + SHIELD_STRIDE);
         assert_eq!(field_shield_dome_tag(3), SHIELD_TAG_BASE + 4 * SHIELD_STRIDE);
+        assert_eq!(
+            field_shield_dome_tag(MAX_SHIELD_SLOTS - 2),
+            SHIELD_TAG_BASE + (MAX_SHIELD_SLOTS as u32 - 1) * SHIELD_STRIDE
+        );
+        assert_eq!(
+            field_shield_dome_tag(MAX_SHIELD_SLOTS - 1),
+            SHIELD_DOME_OVERFLOW_TAG,
+            "overflow domes (>= 127) must map to SHIELD_DOME_OVERFLOW_TAG, never alias slot 127"
+        );
+        assert_ne!(
+            field_shield_dome_tag(MAX_SHIELD_SLOTS - 2),
+            field_shield_dome_tag(MAX_SHIELD_SLOTS - 1)
+        );
         assert_eq!(vehicle_kinematics_tag(0), UNIT_TAG_BASE);
         assert_eq!(vehicle_kinematics_tag(1), UNIT_TAG_BASE + UNIT_STRIDE);
         assert_eq!(vehicle_turret_tag(0) & TAG_SLOT_MASK, UNIT_TAG_BASE);
         assert_ne!(vehicle_turret_tag(0) & TAG_FLAG_ELEVATED, 0);
+        assert_ne!(vehicle_turret_tag(0) & TAG_FLAG_TURRET, 0);
         assert_ne!(vehicle_turret_tag(0) & TAG_FLAG_BARREL, 0);
+        assert_ne!(vehicle_turret_housing_tag(0) & TAG_FLAG_ELEVATED, 0);
+        assert_ne!(vehicle_turret_housing_tag(0) & TAG_FLAG_TURRET, 0);
+        assert_eq!(vehicle_turret_housing_tag(0) & TAG_FLAG_BARREL, 0);
+        assert_ne!(vehicle_cannon_barrel_tag(0) & TAG_FLAG_ELEVATED, 0);
+        assert_ne!(vehicle_cannon_barrel_tag(0) & TAG_FLAG_BARREL, 0);
+        assert_ne!(vehicle_cannon_barrel_tag(0) & TAG_FLAG_NO_DECALS, 0);
         assert_eq!(vehicle_elevated_tag(0) & TAG_FLAG_BARREL, 0);
+        assert_eq!(vehicle_elevated_tag(0) & TAG_FLAG_TURRET, 0);
         assert_ne!(vehicle_foot_tag(0) & TAG_FLAG_NO_DECALS, 0);
         assert_eq!(
             impact_decal_penetration(Vec3::new(1.0, 2.0, 3.0), 3.2),
@@ -587,10 +735,25 @@ mod tests {
             impact_decal_ricochet(Vec3::new(-1.0, 4.0, 2.0), 2.8),
             Vec4::new(-1.0, 4.0, 2.0, -2.8)
         );
-        assert_eq!(
-            vehicle_barrel_state(1.5, -0.2, 24.0, 14.0),
-            Vec4::new(1.0, 0.0, 24.0, 14.0)
-        );
+        let t_pen = impact_decal_penetration_owned(Vec3::new(2.0, 12.0, 0.5), 3.6, true);
+        assert!(t_pen.w > 0.0 && impact_decal_is_turret(t_pen.w));
+        assert!((impact_decal_radius(t_pen.w) - 3.6).abs() < 1e-5);
+        let t_ric = impact_decal_ricochet_owned(Vec3::new(-2.0, 14.0, -0.5), 2.4, true);
+        assert!(t_ric.w < 0.0 && impact_decal_is_turret(t_ric.w));
+        assert!((impact_decal_radius(t_ric.w) - 2.4).abs() < 1e-5);
+        assert!(!impact_decal_is_turret(3.2));
+        assert!(!impact_decal_is_turret(-2.8));
+
+        let packed_b = vehicle_barrel_state(1.5, -0.2, 24.0, 14.0, 5.0, 3.0);
+        assert_eq!(unpack_barrel_heat_carbon(packed_b.x), (1.0, 0.0));
+        assert_eq!(unpack_barrel_z_band(packed_b.y), (5.0, 3.0));
+        assert_eq!((packed_b.z, packed_b.w), (24.0, 14.0));
+        let packed_b2 = vehicle_barrel_state(0.72, 0.58, 18.0, 22.0, 13.0, 5.0);
+        let (h2, c2) = unpack_barrel_heat_carbon(packed_b2.x);
+        assert!((h2 - 0.72).abs() < 0.005 && (c2 - 0.58).abs() < 0.005);
+        assert_eq!(unpack_barrel_z_band(packed_b2.y), (13.0, 5.0));
+        assert_eq!(pack_barrel_heat_carbon(0.0, 0.0), 0.0);
+        assert_eq!(unpack_barrel_heat_carbon(pack_barrel_heat_carbon(1.0, 1.0)), (1.0, 1.0));
 
         let mut buf = default_kinematics_buffer(8);
         let bytes = buf.data.as_mut().expect("kinematics buffer bytes");
@@ -848,7 +1011,7 @@ mod tests {
             write_kinematics_slot(
                 bytes,
                 vehicle_barrel_slot(0).unwrap(),
-                vehicle_barrel_state(0.75, 0.60, 12.0, 6.0),
+                vehicle_barrel_state(0.75, 0.60, 12.0, 6.0, 0.0, 2.0),
             );
             write_kinematics_slot(
                 bytes,

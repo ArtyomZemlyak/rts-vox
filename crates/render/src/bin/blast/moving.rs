@@ -1197,7 +1197,7 @@ const SUSPENSION_ROLL_TURN_GAIN: f32 = 0.32;
 /// Tracked, wheeled, and ground-skimming heavy vehicles that receive render-only
 /// torsion-bar suspension pitch/roll/heave and cannon recoil rock. Legged walkers
 /// (`has_legs`), stationary buildings/turrets, and airborne drones are excluded.
-fn has_vehicle_suspension(kind: RangeUnitKind, has_legs: bool) -> bool {
+pub(super) fn has_vehicle_suspension(kind: RangeUnitKind, has_legs: bool) -> bool {
     !has_legs
         && matches!(
             kind,
