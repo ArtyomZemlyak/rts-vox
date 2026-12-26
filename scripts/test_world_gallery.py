@@ -61,6 +61,42 @@ class GalleryTests(unittest.TestCase):
             self.assertTrue(file.read_bytes().startswith(b"jpeg:"))
             self.assertEqual(gallery.viewer.fingerprint(file), record["preview_sha256"])
 
+    def test_terrain_revision_must_prove_both_layouts_and_the_real_poses(self):
+        maps = [self.root / (name+".ron") for name in ("before","after")]
+        sample = '(units: [(1,2)], forest: [(habitat: "05")], packed: "1222")'
+        for i, folder in enumerate(self.pair):
+            maps[i].write_text(sample.replace("1222","1aa2" if i else "1222"))
+            path = folder / "front.view.json"
+            row = json.loads(path.read_bytes())
+            row["scene_sha256"] = gallery.viewer.fingerprint(maps[i])
+            path.write_text(json.dumps(row))
+        with self.assertRaisesRegex(ValueError, "source_hash"):
+            gallery.prepare(self.pair, None)
+        stamps = gallery.terrain_stamps(maps)
+        with patch.object(gallery, "thumbnails", self.thumbnails):
+            gallery.build([self.pair], self.out, terrain_revision=maps)
+        pair = json.loads((self.out/"manifest.json").read_bytes())["frames"][0]
+        self.assertEqual(stamps, (pair["before"]["source_hash"],pair["after"]["source_hash"]))
+        with self.assertRaisesRegex(ValueError, "Unverified"):
+            gallery.prepare(self.pair,None,terrain=stamps[::-1])
+        for bad in (sample.replace("1,2","1,3"), sample.replace("1222","12"),
+                    sample.replace("05","0510"), sample.replace("packed","ids")):
+            maps[1].write_text(bad)
+            with self.assertRaises(ValueError):
+                gallery.terrain_stamps(maps)
+        self.change(camera=self.pose[:-1]+[50])
+        with self.assertRaisesRegex(ValueError, "camera"):
+            gallery.prepare(self.pair, None, terrain=stamps)
+
+    def test_gameplay_and_cinematic_routes_keep_their_projections(self):
+        play = gallery.viewer.PLAY_VIEWS
+        self.assertEqual(len(play),17)
+        for key,(_,pose) in play.items():
+            self.assertEqual(gallery.viewer.STUDY_VIEWS[key][1],pose)
+            self.assertGreater(pose[6],0)
+        self.assertEqual(play["shooter"][1][6],590.256)
+        self.assertTrue(all(pose[6]==0 for _,pose in gallery.viewer.RIDGE_VIEWS.values()))
+
     def test_projection_timing_source_and_size_are_not_interchangeable(self):
         base = json.loads((self.pair[0]/"front.view.json").read_bytes())
         for field, value in (("camera", self.pose[:-1]+[45]), ("aa", "temporal"),

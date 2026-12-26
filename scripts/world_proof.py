@@ -2,7 +2,7 @@
 
 Supply --base to frame the edited region automatically. Without it, compare a
 zone with the game's default ground to the same zone with the requested pack.
-Pass --views for established gallery viewpoints or repeat --camera for any map.
+Use --route to survey the map, --views for gallery poses or repeat --camera on any map.
 """
 import argparse
 import json
@@ -16,22 +16,26 @@ from PIL import Image
 
 if __package__:
     from . import world_survey as ws
-    from .range_views import LOOKS, STUDY_VIEWS as VIEWS, fingerprint, write_page
+    from .range_views import LOOKS, ROUTES, STUDY_VIEWS as VIEWS, fingerprint, write_page
     from .world_capture import EXE, ROOT, capture_scene, png_size
     from .world_files import publish
 else:
     import world_survey as ws
-    from range_views import LOOKS, STUDY_VIEWS as VIEWS, fingerprint, write_page
+    from range_views import LOOKS, ROUTES, STUDY_VIEWS as VIEWS, fingerprint, write_page
     from world_capture import EXE, ROOT, capture_scene, png_size
     from world_files import publish
 
 TITLES = {"zone": "Игровая камера", "top": "Вид сверху", "slope": "Со склона", "reverse": "Обратная сторона"}
 
 
-def route_for(views=None, cameras=None):
+def route_for(views=None, cameras=None, *, route=None):
     """Use a stable prescribed route when comparing changes across an entire map."""
-    if views and cameras:
-        raise ValueError("Choose named views or manual cameras")
+    if sum(bool(option) for option in (views,cameras,route))>1:
+        raise ValueError("Choose a route, named views or manual cameras")
+    if route is not None:
+        if route not in ROUTES:
+            raise ValueError(f"Unknown camera route {route}")
+        views = ROUTES[route]
     if views:
         if len(set(views)) != len(views) or not all(v in VIEWS for v in views):
             raise ValueError("Expected distinct named views")
@@ -184,6 +188,7 @@ def difference(a, b):
 
 def build(scene, exe, out, survey, base, look, zone, sampler=None, *, route=None, labels=None,
           materials=None):
+    prescribed = bool(route)
     if materials is not None and base:
         raise ValueError("Compare either two surveys or one material candidate with a fixed survey")
     if base:
@@ -226,7 +231,7 @@ def build(scene, exe, out, survey, base, look, zone, sampler=None, *, route=None
         def photo(path):
             return dict(image=path.relative_to(out).as_posix(), size=png_size(path),
                         preview=path.with_suffix(".preview.jpg").relative_to(out).as_posix())
-        title = VIEWS[key][0] if key in VIEWS else TITLES.get(key, f"Камера {len(images)+1}")
+        title = VIEWS[key][0] if prescribed and key in VIEWS else TITLES.get(key, f"Камера {len(images)+1}")
         images.append(dict(id=key, title=title, description=message,
                            camera=pose, before=photo(first), **photo(second)))
     report = dict(scene=scene.name, inputs=hashes, zone=zone, look=look, edit=edit, shots=shots)
@@ -256,11 +261,12 @@ if __name__ == "__main__":
     parser.add_argument("--sampler", type=Path)
     parser.add_argument("--labels", nargs=2, metavar=("BEFORE", "AFTER"))
     route = parser.add_mutually_exclusive_group()
+    route.add_argument("--route", choices=ROUTES, help="Reuse a complete map inspection route")
     route.add_argument("--views", nargs="+", choices=VIEWS, help="Reuse named Proving Ground cameras")
     route.add_argument("--camera", action="append", help="Eye x,y,z and aim x,y,z in dm, ortho span, FOV")
     args = parser.parse_args()
     try:
-        shots = route_for(args.views, args.camera)
+        shots = route_for(args.views, args.camera, route=args.route)
     except ValueError as exc:
         parser.error(str(exc))
     build(args.scene.resolve(strict=True), args.exe.resolve(strict=True), args.out.resolve(),

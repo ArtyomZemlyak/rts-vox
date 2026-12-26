@@ -5,6 +5,7 @@ Recreate every JPEG in scratch space from the checked PNG. No viewer or source
 image depends on an external path once the gallery is copied to another machine.
 """
 import argparse
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
@@ -71,7 +72,33 @@ def validate(key, row):
         raise ValueError(f"Missing view settings for {key}")
 
 
-def prepare(pair, keys):
+def terrain_stamps(pair):
+    """Match two recorded RON files, permitting only compatible terrain grids.
+
+    Keep camera metadata, units, forest extents, roads and kit instances fixed.
+    The two hashes remain distinct and are attached to every published frame.
+    """
+    if pair is None:
+        return None
+    if len(pair) != 2:
+        raise ValueError("Supply both versions of the terrain")
+    fields = re.compile(rb'\b(packed|habitat): "([0-9a-f]+)"')
+
+    def describe(path):
+        data = path.read_bytes()
+        stamp = sha256(data).hexdigest()
+        shape = [(m[1], len(m[2])) for m in fields.finditer(data)]
+        if sum(k == b"packed" for k,_ in shape) != 1:
+            raise ValueError("Expected one packed terrain")
+        return stamp, shape, fields.sub(rb'\1: ""',data.replace(b"\r\n",b"\n"))
+
+    a, b = [describe(path) for path in pair]
+    if a[0] == b[0] or a[1:] != b[1:]:
+        raise ValueError("Expected two terrain revisions with a common layout")
+    return a[0], b[0]
+
+
+def prepare(pair, keys, *, terrain=None):
     a, b = [capture_info(p) for p in pair]
     if keys is None and a.keys() != b.keys():
         raise ValueError("The camera sets differ. Select explicit matching views with --views.")
@@ -84,7 +111,14 @@ def prepare(pair, keys):
             raise ValueError(f"Missing view {key}")
         for row in (a[key], b[key]):
             validate(key, row)
-        for field in ("source", "source_hash", "camera", "zone", "dimensions",
+        stamps = (a[key]["source_hash"], b[key]["source_hash"])
+        if terrain is not None:
+            if (a[key]["source"] != "scene" or stamps != terrain
+                    or a[key]["camera"] is None):
+                raise ValueError(f"Unverified terrain change for {key}")
+        elif stamps[0] != stamps[1]:
+            raise ValueError(f"Different source_hash for {key}")
+        for field in ("source", "camera", "zone", "dimensions",
                       "look", "aa", "hud", "geo_tier"):
             if a[key][field] != b[key][field]:
                 raise ValueError(f"Different {field} for {key}")
@@ -94,8 +128,8 @@ def prepare(pair, keys):
     return records
 
 
-def collect(pair, keys, scratch):
-    records = prepare(pair, keys)
+def collect(pair, keys, scratch, *, terrain=None):
+    records = prepare(pair, keys, terrain=terrain)
     for key, rows in records.items():
         for folder, row in zip(pair, rows):
             target = scratch/(row["image_hash"]+".png")
@@ -121,7 +155,8 @@ def thumbnails(scratch, paths):
                        cwd=scratch, check=True, stdout=subprocess.DEVNULL)
 
 
-def build(pairs, out, *, keys=None, previous="До", current="После", title="Полигон"):
+def build(pairs, out, *, keys=None, previous="До", current="После", title="Полигон",
+          terrain_revision=None):
     if not pairs or not previous or not current or previous == current:
         raise ValueError("Name the two versions and supply at least one pair")
     if any(out.resolve() == folder.resolve() for pair in pairs for folder in pair):
@@ -129,7 +164,8 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
     frames, audit = [], []
     with tempfile.TemporaryDirectory() as work:
         scratch = Path(work)
-        batches = [collect(pair, keys, scratch) for pair in pairs]
+        terrain = terrain_stamps(terrain_revision)
+        batches = [collect(pair, keys, scratch, terrain=terrain) for pair in pairs]
         pics = sorted(scratch.glob("*.png"))
         thumbnails(scratch, pics)
         out.mkdir(parents=True, exist_ok=True)
@@ -157,6 +193,8 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
                                previous=previous, current=current))
     comparison = ("Позы камер совпадают" if all(p["before"]["camera"] for p in audit)
                   else "Для камер без позы проверен номер зоны")
+    if terrain:
+        comparison += " · две версии рельефа при одной планировке"
     frames[0].update(brand=title, previewOnly=True,
                      note=comparison+" · размер указан для исходного кадра · ссылки открывают JPG")
     viewer.publish(out/"manifest.json", (json.dumps(dict(previous=previous, current=current,
@@ -169,10 +207,15 @@ if __name__ == "__main__":
     cli.add_argument("--pair", nargs=2, type=Path, action="append", required=True,
                      metavar=("BEFORE", "AFTER"))
     cli.add_argument("--out", type=Path, required=True)
-    cli.add_argument("--views", nargs="+")
+    cli.add_argument("--terrain-revision", nargs=2, type=Path, metavar=("BEFORE_RON","AFTER_RON"),
+                     help="Compare changed height and habitat samples with an identical layout")
+    selection = cli.add_mutually_exclusive_group()
+    selection.add_argument("--views", nargs="+")
+    selection.add_argument("--route", choices=viewer.ROUTES)
     cli.add_argument("--title", default="Полигон")
     cli.add_argument("--left", default="До")
     cli.add_argument("--right", default="После")
     args = cli.parse_args()
-    build(args.pair, args.out, keys=args.views, title=args.title,
-          previous=args.left, current=args.right)
+    keys = viewer.ROUTES[args.route] if args.route else args.views
+    build(args.pair, args.out, keys=keys, title=args.title,
+          previous=args.left, current=args.right, terrain_revision=args.terrain_revision)

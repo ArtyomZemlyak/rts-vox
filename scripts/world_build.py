@@ -214,13 +214,14 @@ def main():
     parser.add_argument("--exe", type=Path, default=world_capture.EXE)
     parser.add_argument("--zone", type=int, default=1)
     camera = parser.add_mutually_exclusive_group()
+    camera.add_argument("--route", choices=world_proof.ROUTES)
     camera.add_argument("--views", nargs="+", choices=world_proof.VIEWS)
     camera.add_argument("--camera", action="append", help="Eye x,y,z and aim x,y,z in dm, ortho span, FOV")
     args = parser.parse_args()
-    if (args.views or args.camera) and not args.capture:
-        parser.error("--views and --camera require --capture")
+    if (args.views or args.camera or args.route) and not args.capture:
+        parser.error("--route, --views and --camera require --capture")
     try:
-        route = world_proof.route_for(args.views, args.camera) or {"zone": None}
+        route = world_proof.route_for(args.views, args.camera, route=args.route) or {"zone": None}
     except ValueError as exc:
         parser.error(str(exc))
     compile_map(args.scene, args.out, exe=args.sampler, verify=args.verify,

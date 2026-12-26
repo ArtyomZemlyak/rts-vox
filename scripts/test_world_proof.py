@@ -41,6 +41,31 @@ class ProofCameras(unittest.TestCase):
             self.assertEqual(camera[6], 0, key)
             self.assertGreater(camera[1], 272, key)
 
+    def test_map_review_keeps_the_opposing_slopes_and_the_actual_game_angle(self):
+        route = proof.route_for(route="review")
+        self.assertEqual(next(iter(route)), "full")
+        self.assertIn("eastspur", route)
+        self.assertIn("westpass", route)
+        self.assertIn("westpit", route)
+        from math import atan2, degrees, hypot
+        span = proof.route_for(route="gameplay")
+        self.assertEqual(len(span), 17)
+        for key in ("full","tour","shooter","westpit","eastspur","westpass","shelf"):
+            ex,ey,ez,x,y,z,height,_ = route[key]
+            self.assertEqual(span[key], route[key])
+            self.assertGreater(height,0.)
+            self.assertAlmostEqual(degrees(atan2(ey-y,hypot(ex-x,ez-z))),
+                                   degrees(atan2(692,hypot(162,1110))),places=3)
+        skyline = proof.route_for(route="skyline")
+        self.assertTrue(all(v[6]==0 for v in skyline.values()))
+        self.assertTrue(set(skyline).isdisjoint(span))
+        with self.assertRaises(ValueError):
+            proof.route_for(route="misspelled")
+        with self.assertRaises(ValueError):
+            proof.route_for(["westpit"],route="review")
+        with self.assertRaises(ValueError):
+            proof.route_for(cameras=["10,11,12,9,0,9,0,40"],route="review")
+
     def test_named_and_manual_routes_preserve_angles_and_order(self):
         self.assertIsNone(proof.route_for())
         names = ["toe", "yard", "mirrorbase", "path", "plateau", "southwide", "eagle"]
