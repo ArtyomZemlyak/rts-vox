@@ -1884,7 +1884,7 @@ mod tests {
         let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
 
         // Use the built-in survey (`exterior.is_some()` && `layers() >= 14`) so exterior
-        // `TalusInstance` (`2,535` stones) AND playable-map boulders + gravel run together.
+        // scree and ledges run alongside playable boulders and gravel.
         let mut gas = GasInput::default();
         gas.ground_survey = Some(Arc::clone(world_quality::built_in()));
 
@@ -1931,7 +1931,7 @@ mod tests {
         type Snapshot = (
             BTreeSet<Entity>,
             BTreeSet<Entity>,
-            BTreeSet<Entity>,
+            (BTreeSet<Entity>, BTreeSet<Entity>),
             Vec<(Entity, Vec3)>,
         );
         let snapshot = |app: &mut App, expected_vis: Visibility| -> Snapshot {
@@ -1948,11 +1948,11 @@ mod tests {
             let mut gravel = BTreeSet::new();
             let mut talus = BTreeSet::new();
             let mut playable_positions = Vec::new();
-            let mut shelves = 0;
+            let mut shelves = BTreeSet::new();
             for (id, tf, vis, is_gravel, is_talus, is_shelf) in q.iter(world) {
                 assert_eq!(*vis, expected_vis);
                 if is_shelf {
-                    shelves += 1;
+                    shelves.insert(id);
                 } else if is_talus {
                     talus.insert(id);
                 } else if is_gravel {
@@ -1963,8 +1963,7 @@ mod tests {
                     playable_positions.push((id, tf.translation));
                 }
             }
-            assert!((64..=scarp::MAX_SHELVES).contains(&shelves));
-            (boulders, gravel, talus, playable_positions)
+            (boulders, gravel, (talus, shelves), playable_positions)
         };
 
         let (boulders_init, gravel_init, talus_init, positions_init) =
@@ -1975,7 +1974,8 @@ mod tests {
             boulders_init.len(),
             gravel_init.len(),
         );
-        assert_eq!(talus_init.len(), talus::PROVING_GROUND_SCREE);
+        assert_eq!(talus_init.0.len(), talus::PROVING_GROUND_SCREE);
+        assert!((64..=scarp::MAX_SHELVES).contains(&talus_init.1.len()));
 
         // Pick one procedural boulder and one procedural gravel stone, and blast a shallow
         // 3-voxel-deep crater across both so the crater floor is still natural soil (`mat = 1`)
@@ -2119,7 +2119,8 @@ mod tests {
             0.0
         );
         let (b_leg, g_leg, t_leg, _) = snapshot(&mut app, Visibility::Inherited);
-        assert!(b_leg.is_empty() && g_leg.is_empty() && t_leg.is_empty());
+        assert!(b_leg.is_empty() && g_leg.is_empty());
+        assert!(t_leg.0.is_empty() && t_leg.1.is_empty());
     }
 
     #[test]

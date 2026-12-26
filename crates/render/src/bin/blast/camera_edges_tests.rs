@@ -54,8 +54,7 @@ fn overview_keeps_both_foreground_corners_above_the_outer_ridge() {
     }
 }
 
-fn app() -> (App, Entity) {
-    let mut app = panel::hud::tests::app();
+fn framing_camera(app: &mut App) -> Entity {
     app.init_resource::<pilot::Pilot>()
         .init_resource::<fire::Effects>()
         .init_resource::<camera_impulse::ImpulseState>()
@@ -64,6 +63,18 @@ fn app() -> (App, Entity) {
         .init_resource::<profile::Profile>()
         .init_resource::<Time<Real>>()
         .add_systems(Update, framing.after(panel::actions));
+    app.world_mut()
+        .spawn((
+            GasCamera,
+            Camera::default(),
+            Transform::default(),
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+        ))
+        .id()
+}
+
+fn app() -> (App, Entity) {
+    let mut app = panel::hud::tests::app();
     {
         let mut edit = app.world_mut().resource_mut::<Workshop>();
         edit.zone = edit
@@ -75,15 +86,7 @@ fn app() -> (App, Entity) {
             .position(|z| z.min[0] > 8000 && z.min[1] > 8000)
             .unwrap();
     }
-    let entity = app
-        .world_mut()
-        .spawn((
-            GasCamera,
-            Camera::default(),
-            Transform::default(),
-            Projection::Orthographic(OrthographicProjection::default_3d()),
-        ))
-        .id();
+    let entity = framing_camera(&mut app);
     (app, entity)
 }
 
@@ -307,12 +310,7 @@ fn commander_start_centres_camera_on_allied_spawn_once() {
     let mut workshop = Workshop::new(Some(layout.clone()), false);
     workshop.initial_commander_focus = Some(layout.units[0].at);
     let mut app = panel::hud::tests::app_with_scene(sim, workshop);
-    app.init_resource::<pilot::Pilot>().init_resource::<fire::Effects>()
-        .init_resource::<moving::Visual>().init_resource::<streaming::Streaming>()
-        .init_resource::<profile::Profile>().init_resource::<Time<Real>>()
-        .add_systems(Update, framing.after(panel::actions));
-    let entity = app.world_mut().spawn((GasCamera, Camera::default(), Transform::default(),
-        Projection::Orthographic(OrthographicProjection::default_3d()))).id();
+    let entity = framing_camera(&mut app);
     let pixels = UVec2::new(3840, 2160);
     viewport(&mut app, entity, pixels);
     app.update();
