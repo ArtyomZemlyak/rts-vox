@@ -1475,7 +1475,7 @@ fn find_target_deck_and_slot(
         } else if let Some(pr) = sim.published_rail.as_ref() {
             if let Some(t) = pr.trains.iter().find(|t| t.id == tid) {
                 derailed = matches!(t.state, TrainState::Derailing | TrainState::DerailSettled);
-                for &(deck_id, ox, oz) in &t.mounted_slots {
+                for &(deck_id, [ox, oz]) in &t.mounted_slots {
                     if deck_id == uid {
                         occupied.push([ox, oz]);
                     }
@@ -2125,6 +2125,7 @@ mod tests {
             crossings: Vec::new(),
             depots: Vec::new(),
             loaders: Vec::new(),
+            wagon_cargo: Vec::new(),
         });
         assert_eq!(nearest_track_edge_s(&sim, [308, 16, 200], 64), Some((3, 208)));
         assert_eq!(nearest_track_edge_s(&sim, [260, 16, 200], 64), Some((3, 160)));
