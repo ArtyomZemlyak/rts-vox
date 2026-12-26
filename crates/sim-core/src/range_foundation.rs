@@ -16,7 +16,14 @@ pub(super) fn blocks(layout: &RangeLayout) -> Vec<modding::range::RangeBlock> {
     layout
         .units
         .iter()
-        .map(|u| (u.kind, u.at))
+        .enumerate()
+        .filter(|&(idx, _)| {
+            !layout
+                .rail_trains
+                .iter()
+                .any(|tr| tr.mounts.iter().any(|m| m.unit_index == idx))
+        })
+        .map(|(_, u)| (u.kind, u.at))
         .chain((!layout.battle).then_some((layout.gun_kind, layout.gun)))
         .filter(|(kind, _)| kind.emplacement())
         .map(|(kind, at)| {

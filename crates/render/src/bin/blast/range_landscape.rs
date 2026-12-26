@@ -452,6 +452,7 @@ fn place_survey_rocks(
             || z >= d - 8
             || in_cleared_zone(layout, x, z)
             || grass::on_layout_road(layout, x, z)
+            || grass::on_rail_corridor(sim, x, z)
             || fields.channel(x, z, 5, 2) > 0.08
             || fields.service_wear(x, z) > 0.16
         {
@@ -1007,6 +1008,7 @@ fn place(
                     if edge < length * 0.67
                         || ground(sim, a, b) < 255
                         || grass::on_layout_road(sim.layout.as_ref(), a, b)
+                        || grass::on_rail_corridor(sim, a, b)
                     {
                         continue;
                     }

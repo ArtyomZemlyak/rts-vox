@@ -364,6 +364,76 @@ pub(super) fn is_water_submerged(sim: &BlastRange, x: i32, y: i32, z: i32) -> bo
         || sim.water.amount([ux, uy + 1, uz]) > 0
 }
 
+/// True if `(x, z)` sits inside a live railway corridor (ballast + verges) so grass,
+/// scrub, and decorative stones never poke through steel rails or sleepers.
+pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
+    let point = Vec2::new(x as f32, z as f32);
+    if let Some(pr) = sim.published_rail.as_ref() {
+        let pitch = (pr.lane_pitch_cells.max(16)) as f32;
+        return pr.sections.iter().any(|sec| {
+            if sec.samples.len() < 2 {
+                return false;
+            }
+            let hw = f32::from(sec.lanes.max(1)) * pitch * 0.5 + 10.0;
+            let thresh_sq = hw * hw;
+            sec.samples.windows(2).any(|pair| {
+                let a = Vec2::new(pair[0].0[0] as f32, pair[0].0[2] as f32);
+                let b = Vec2::new(pair[1].0[0] as f32, pair[1].0[2] as f32);
+                if point.x < a.x.min(b.x) - hw
+                    || point.x > a.x.max(b.x) + hw
+                    || point.y < a.y.min(b.y) - hw
+                    || point.y > a.y.max(b.y) + hw
+                {
+                    return false;
+                }
+                let v = b - a;
+                let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
+                point.distance_squared(a + t * v) < thresh_sq
+            })
+        });
+    }
+    if let Some(r) = sim.rails.as_ref() {
+        let pad = 10i32;
+        return r.sections.iter().flatten().any(|sec| {
+            if x < sec.bbox_min[0] - pad
+                || x > sec.bbox_max[0] + pad
+                || z < sec.bbox_min[2] - pad
+                || z > sec.bbox_max[2] + pad
+            {
+                return false;
+            }
+            let hw = f32::from(sec.lanes.max(1)) * r.tuning.lane_pitch_cells as f32 * 0.5 + 10.0;
+            let thresh_sq = hw * hw;
+            let mut prev: Option<Vec2> = None;
+            let mut s = sec.s0;
+            let step = fx::Fx::from_int(16);
+            loop {
+                let Some(cs) = r.sample_edge_center(sec.edge, s) else {
+                    break;
+                };
+                let p = Vec2::new(
+                    cs.pos[0].to_f64_lossy() as f32,
+                    cs.pos[2].to_f64_lossy() as f32,
+                );
+                if let Some(a) = prev {
+                    let v = p - a;
+                    let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
+                    if point.distance_squared(a + t * v) < thresh_sq {
+                        return true;
+                    }
+                }
+                prev = Some(p);
+                if s >= sec.s1 {
+                    break;
+                }
+                s = s.add(step).min(sec.s1);
+            }
+            false
+        });
+    }
+    false
+}
+
 /// True if `(x, z)` sits inside a road corridor declared by the active layout.
 pub(super) fn on_layout_road(layout: Option<&RangeLayout>, x: i32, z: i32) -> bool {
     let Some(layout) = layout else {
@@ -458,7 +528,10 @@ fn validate_site(
     regrowth: bool,
 ) -> Option<GroundSample> {
     let layout = sim.layout.as_ref();
-    if in_stock_firing_lane(layout, x, z) || on_layout_road(layout, x, z) {
+    if in_stock_firing_lane(layout, x, z)
+        || on_layout_road(layout, x, z)
+        || on_rail_corridor(sim, x, z)
+    {
         return None;
     }
     let sample = sample_ground(sim, x, z)?;
