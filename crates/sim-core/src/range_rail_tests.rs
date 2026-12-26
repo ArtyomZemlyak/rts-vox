@@ -2974,13 +2974,14 @@ fn rail_replica_single_lane_split_and_restore_without_production() {
 fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     use crate::blast::placement::Validator;
 
-    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
     // 1. P0-1: Resetting an ALREADY-ACTIVE client replica onto `STOCK[28]` MUST stamp
     // 100% of `prebuilt: true` canyon bridge voxels in `replica.world` AND keep `rails == None`!
     let base_layout = modding::range::RangeLayout::from_ron(include_str!(
         "../../../data/range-rail-frontline.ron"
     ))
     .expect("rail frontline layout");
+    cfg.edits_per_tick = 4096;
     let mut replica = BlastRange::new(cfg.clone());
     replica.set_replica_mode(true);
     let validator = Validator::default();
@@ -3006,6 +3007,8 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
 
     // 2. P1-3 & P2-3: Rejected replica rail command must NEVER enter `client_outbox`,
     // and valid `QueueRailCar` on replica must return `Outcome::Queued`.
+    // Same reset sequence as SimWorkerClient::reset_world_observing.
+    replica.enable_client_outbox(true);
     let _ = replica.take_client_outbox();
     let bad_rail = Command::BuildRail {
         waypoints: [[100, 32, 400], [500, 32, 400], [0, 0, 0]],
@@ -3040,12 +3043,24 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     // 3. P0-2: Dead-end spur (`dist_to_exit <= 260 && next_info.is_none()`) must NEVER deadlock
     // in `WaitingSignal`, and `Boring` must brake into `WaitingSignal` when blocked ahead.
     let mut sim = BlastRange::with_layout(cfg.clone(), base_layout.clone()).unwrap();
-    for x in 540..700u32 {
-        assert_eq!(
-            replica.world.material(x, 31, 680),
-            sim.world.material(x, 31, 680),
-            "P0-1: replica.world bridge voxel must match worker world bit-for-bit at x={x}"
-        );
+    assert!(!replica.world.has_pending_edits());
+    assert!(replica.world.flush_epoch() > 1, "exercise a multi-flush scene change");
+    let pitch = sim.rail_tuning().lane_pitch_cells as u32;
+    let floor = 32 - sim.rail_tuning().bridge_deck_thick_cells as u32;
+    for center in [680 - pitch, 680, 680 + pitch] {
+        let mut spine = 0;
+        for x in 540..700u32 {
+            spine += usize::from(sim.world.solid(x, 31, center));
+            for z in center - 16..=center + 16 {
+                for y in floor..=32 {
+                    assert_eq!(
+                        replica.world.material(x,y,z), sim.world.material(x,y,z),
+                        "bridge material mismatch at ({x}, {y}, {z})",
+                    );
+                }
+            }
+        }
+        assert!(spine >= 50, "missing span along lane {center} ({spine})");
     }
     sim.start_battle().unwrap();
     {
