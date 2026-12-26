@@ -1,11 +1,10 @@
 //! A ready-to-inspect train, open cut and depot order on the authored front.
 //! Build with the same model catalogue as the client (normally --features foundry).
-//! The three cars are initial scenario stock. The depot order uses the real
-//! player command, and must stay queued while the three-lane bay is occupied.
+//! Use the same two trains and two mounts as the playable map. Exercise
+//! a player order and compare the amount deposited before and after reload.
 #[path = "../src/fixture.rs"]
 mod fixture;
 
-use fx::Fx;
 use modding::range::{RangeLayout, RangeUnitKind as Kind};
 use sim_core::blast::{
     battle::commands::{Command, Outcome},
@@ -31,35 +30,16 @@ fn main() {
     let turret = id(Kind::TurretT1);
     assert_eq!(r.rail_depot_options(depot).unwrap().0, 3);
 
-    let train = r
-        .spawn_rail_train_at(
-            true,
-            3,
-            0,
-            Fx::from_int(550),
-            1,
-            &[
-                (Kind::RailLoco, 1, 2),
-                (Kind::RailWagon, 1, 2),
-                (Kind::RailDeck, 3, 3),
-            ],
-        )
-        .expect("unoccupied main track");
-    let deck = r.rails.as_ref().unwrap().trains[usize::from(train)]
-        .as_ref()
-        .unwrap()
-        .cars[2]
-        .unit_id;
-    assert_eq!(
-        r.execute_command(Command::MountOnRailDeck {
-            deck,
-            building: turret,
-            offset: [0; 3],
-            yaw: 0,
-        }),
-        Outcome::Applied
-    );
-    let (min, max) = ([736, 176], [944, 368]);
+    let train = 0u16;
+    let net = r.rails.as_ref().unwrap();
+    assert_eq!(net.trains.iter().flatten().count(), 2);
+    let front = net.trains[usize::from(train)].as_ref().unwrap();
+    let deck = front.cars[1].unit_id;
+    assert_eq!(r.units[deck].kind, Kind::RailDeck);
+    assert_eq!(front.cars[1].mounted.len(), 2);
+    assert!(r.is_mounted_on_rail(turret));
+    assert!(r.is_mounted_on_rail(id(Kind::ArtilleryTurretT2)));
+    let (min, max) = ([756, 345], [951, 466]);
     let survey = r.survey_geology(min, max, 1);
     assert!(survey.strata_iu[2] > 0, "the quarry must expose ferrite");
     assert_eq!(
@@ -104,6 +84,11 @@ fn main() {
             r.production_progress(depot)
         );
     }
-    assert_eq!(copy.production_progress(depot), Some((3, ticks, 0, price)));
-    println!("Saved {path} with train {train}, deck {deck}, turret {turret}, {} IU ferrite, {price} IU awaiting delivery", survey.strata_iu[2]);
+    let paid = (u128::from(price) * 3).div_ceil(u128::from(ticks)) as u64;
+    assert!(paid > 0 && paid < price);
+    assert_eq!(copy.production_progress(depot), Some((3, ticks, paid, price)));
+    let restored = r.fork_for_worker().expect("restore the partly paid order");
+    assert_eq!(restored.production_progress(depot), r.production_progress(depot));
+    assert_eq!(restored.state_hash(), r.state_hash());
+    println!("Saved {path} with train {train}, deck {deck}, turret {turret}, {} IU ferrite, order {price} IU, {paid} IU paid after three ticks", survey.strata_iu[2]);
 }

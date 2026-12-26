@@ -801,6 +801,11 @@ fn rail_locomotive_bank_reserves_physical_width_and_bills_each_body_once() {
     assert_eq!(&net.edges[e].as_ref().unwrap().lane_reservations[..2], &[Some(tid); 2]);
     assert_eq!(r.units[car.unit_id].body.vol.nz, 76);
     assert_eq!(r.matter.template_matter(&r.units[car.unit_id]), bank.0);
+    let replica = r.build_replica().expect("client receives the traction bank");
+    assert_eq!(replica.units[car.unit_id].body.vol.nz, 76);
+    assert_eq!(replica.units[car.unit_id].custom_rail_form(), Some((2,2)));
+    assert!(replica.published_rail.as_ref().unwrap().custom_bodies
+        .contains(&(car.unit_id,2,2)));
     let restored = r.fork_for_worker().expect("restore the paid traction bank");
     assert_eq!(restored.units[car.unit_id].body.vol.nz, 76);
     assert_eq!(restored.state_hash(), r.state_hash());
@@ -1634,6 +1639,41 @@ fn rail_clearance_matches_quarry_reads_after_snapshot_and_publication() {
         assert_eq!(r.state_hash(), restored.state_hash());
         assert!(r.matter.economy.ledger.balanced());
     }
+}
+
+#[test]
+fn rail_rejected_authored_train_preserves_the_original_scene_on_reset() {
+    use modding::rail::{RangeRailCrossing, RangeRailLine, RangeRailTrain};
+    let mut r = flat_rail_range([512, 128, 512], vec![], vec![]);
+    let saved = r.snapshot();
+    let mut map = r.layout.as_ref().unwrap().clone();
+    map.rails.push(RangeRailLine {
+        waypoints: vec![[76,16,256],[410,16,256]],
+        lanes: 2, allied: true, prebuilt: true,
+    });
+    let config = r.config;
+    let validator = super::placement::Validator::default();
+    map.rail_crossings.push(RangeRailCrossing { edge: 0, s: 430 });
+    let err = r.reset_world(config, Some(map.clone()), &validator).unwrap_err();
+    assert!(err.contains("rail crossing"), "{err}");
+    assert_eq!(r.snapshot(), saved);
+
+    map.rail_crossings.clear();
+    map.rail_trains.push(RangeRailTrain {
+        edge: 0, s: 200, lanes: 1, allied: true, dir: 1,
+        cars: vec![(RangeUnitKind::RailLoco, 1, 2)],
+        mounts: vec![],
+    });
+    let mut good = BlastRange::with_layout(config, map.clone()).unwrap();
+    assert_eq!(good.rails.as_ref().unwrap().trains.iter().flatten().count(), 1);
+    good.step();
+    let copy = good.fork_for_worker().expect("restore without duplicating authored units");
+    assert_eq!(good.units.len(), copy.units.len());
+    assert_eq!(copy.state_hash(), good.state_hash());
+    map.rail_trains[0].s = 431;
+    let err = r.reset_world(config, Some(map), &validator).unwrap_err();
+    assert!(err.contains("rail train"), "{err}");
+    assert_eq!(r.snapshot(), saved);
 }
 
 #[test]
