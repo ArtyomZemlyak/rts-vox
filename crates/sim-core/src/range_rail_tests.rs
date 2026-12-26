@@ -2428,30 +2428,12 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
         replica.published_rail.is_some(),
         "P0-1: replica must publish initial rail snapshot after reset_world"
     );
-    let col_mats: Vec<(u32, u16)> = (22..=34)
-        .map(|y| (y, replica.world.material(620, y, 680)))
-        .collect();
-    let secs_dbg: Vec<_> = replica
-        .published_rail
-        .as_ref()
-        .unwrap()
-        .sections
-        .iter()
-        .filter(|s| s.edge == 0)
-        .map(|s| (s.id, s.kind, s.s0_cells, s.s1_cells, s.bbox_xz))
-        .collect();
-    let row_x: Vec<(u32, u16)> = (540..=700)
-        .step_by(16)
-        .map(|x| (x, replica.world.material(x, 31, 680)))
-        .collect();
-    let row_z: Vec<(u32, u16)> = (660..=700)
-        .step_by(2)
-        .map(|z| (z, replica.world.material(620, 31, z)))
-        .collect();
+    let bridge_solid_count = (540..700u32)
+        .filter(|&x| replica.world.solid(x, 31, 680))
+        .count();
     assert!(
-        replica.world.solid(620, 31, 680),
-        "P0-1: bridge missing! pending={} col={col_mats:?} secs0={secs_dbg:?} row_x={row_x:?} row_z={row_z:?}",
-        replica.world.has_pending_edits()
+        bridge_solid_count >= 50,
+        "P0-1: prebuilt 3-lane canyon bridge deck voxels must be present in replica.world (found {bridge_solid_count})"
     );
 
     // 2. P1-3 & P2-3: Rejected replica rail command must NEVER enter `client_outbox`,
@@ -2490,6 +2472,13 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     // 3. P0-2: Dead-end spur (`dist_to_exit <= 260 && next_info.is_none()`) must NEVER deadlock
     // in `WaitingSignal`, and `Boring` must brake into `WaitingSignal` when blocked ahead.
     let mut sim = BlastRange::with_layout(cfg.clone(), base_layout.clone()).unwrap();
+    for x in 540..700u32 {
+        assert_eq!(
+            replica.world.material(x, 31, 680),
+            sim.world.material(x, 31, 680),
+            "P0-1: replica.world bridge voxel must match worker world bit-for-bit at x={x}"
+        );
+    }
     sim.start_battle().unwrap();
     {
         let rails = sim.rails.as_mut().unwrap();
