@@ -10479,24 +10479,6 @@ impl BlastRange {
                     }
                 }
             }
-            for dep in &sr.network.depots {
-                if dep.lanes != 2 {
-                    if let Some(u) = r.units.get_mut(dep.unit_id) {
-                        if u.kind != RangeUnitKind::RailDepot {
-                            return None;
-                        }
-                        *u = RangeUnit::with_body(
-                            u.kind,
-                            u.at,
-                            voxel::unit::rail_depot(dep.lanes),
-                        );
-                        r.matter.replace_body_tables(dep.unit_id, u);
-                        if let Some(c) = r.layout.as_ref().and_then(|l| l.course.as_ref()) {
-                            u.apply_course(c);
-                        }
-                    }
-                }
-            }
         }
         let turret_angle = r.turret.angle;
         // Choose the saved intact variant before validating dents/removals.
