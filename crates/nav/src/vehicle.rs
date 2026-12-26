@@ -3548,8 +3548,13 @@ impl Hunt {
         self.pending_connection()
             .is_some_and(|run| run.prefix_open(self.shape, poses))
     }
-    /// Update sparse 2-layer underpass/tunnel reference; invalidates cached columns,
-    /// probed poses, and in-flight connection sweeps so save/restore stays bit-identical.
+    /// Rebind sparse 2-layer underpass/tunnel reference during snapshot restore or
+    /// search rehydration without resetting restored `prelude`/`connection`/`expansion` progress.
+    pub fn install_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
+        self.underpass_ref = opt.filter(|&(_, h)| h > 0);
+    }
+    /// Update sparse 2-layer underpass/tunnel reference during live simulation; invalidates
+    /// cached columns, probed poses, and in-flight connection sweeps when the layer changes.
     pub fn set_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
         let opt = opt.filter(|&(_, h)| h > 0);
         if self.underpass_ref != opt {

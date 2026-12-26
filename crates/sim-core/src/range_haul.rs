@@ -283,13 +283,14 @@ impl Haul {
         self.stores[usize::from(!allied)]
     }
     /// Whether `dock` takes `id`'s cargo: alive, finished, of its side, with a store
-    /// (or a live registered `RailLoader` portal in `LoadToTrain` mode).
+    /// (or a live registered `RailLoader` portal in `LoadToTrain` mode with available room, `P1-15`).
     fn dock_ok(
         &self,
         data: &RangeEconomy,
         units: &[RangeUnit],
         construction: Option<&super::construction::Construction>,
         rails: Option<&super::super::rail::RailNetwork>,
+        ledger: &Ledger,
         id: usize,
         dock: usize,
     ) -> bool {
@@ -298,6 +299,7 @@ impl Haul {
                 l.unit_id == dock
                     && l.allied == self.sides[id]
                     && l.mode == super::super::rail::LoaderMode::LoadToTrain
+                    && ledger.room(l.buffer) > 0
             })
         });
         !under_construction(construction, dock)
@@ -323,11 +325,12 @@ impl Haul {
         units: &[RangeUnit],
         construction: Option<&super::construction::Construction>,
         rails: Option<&super::super::rail::RailNetwork>,
+        ledger: &Ledger,
         id: usize,
     ) -> Option<usize> {
         let mut best: Option<(i64, usize)> = None;
         for dock in 0..units.len() {
-            if !self.dock_ok(data, units, construction, rails, id, dock) {
+            if !self.dock_ok(data, units, construction, rails, ledger, id, dock) {
                 continue;
             }
             let d = distance2(&units[id], &units[dock]);
@@ -424,8 +427,10 @@ impl BlastRange {
                 })
             })
         });
-        if (self.matter.economy.ledger.room(h.store_of(id)) == 0 && !loader_has_room)
-            || requested_dock.is_some_and(|d| !h.dock_ok(&m.data, &self.units, constr, rails_ref, id, d))
+        let ledger_ref = &self.matter.economy.ledger;
+        if (ledger_ref.room(h.store_of(id)) == 0 && !loader_has_room)
+            || requested_dock
+                .is_some_and(|d| !h.dock_ok(&m.data, &self.units, constr, rails_ref, ledger_ref, id, d))
         {
             return None;
         }
@@ -433,10 +438,10 @@ impl BlastRange {
             (0..self.units.len())
                 .filter(|&d| {
                     self.units[d].kind == RangeUnitKind::GrebenStorage
-                        && h.dock_ok(&m.data, &self.units, constr, rails_ref, id, d)
+                        && h.dock_ok(&m.data, &self.units, constr, rails_ref, ledger_ref, id, d)
                 })
                 .min_by_key(|&d| (distance2(&self.units[id], &self.units[d]), d))
-                .or_else(|| h.nearest_dock(&m.data, &self.units, constr, rails_ref, id))
+                .or_else(|| h.nearest_dock(&m.data, &self.units, constr, rails_ref, ledger_ref, id))
         });
         u16::try_from(dock?).ok()
     }
@@ -656,13 +661,13 @@ impl BlastRange {
                         .get(id)
                         .copied()
                         .flatten()
-                        .filter(|&d| h.dock_ok(data, units, constr, rails_ref, id, usize::from(d)));
+                        .filter(|&d| h.dock_ok(data, units, constr, rails_ref, ledger, id, usize::from(d)));
                     h.legs[id] = Leg::Hauling(explicit_dock);
                 }
                 let dig_reach = data.kind(units[id].kind).map_or(0, |k| k.dig_reach);
                 match h.legs[id] {
                     Leg::Hauling(Some(dock))
-                        if h.dock_ok(data, units, constr, rails_ref, id, usize::from(dock)) =>
+                        if h.dock_ok(data, units, constr, rails_ref, ledger, id, usize::from(dock)) =>
                     {
                         trips.push(Trip {
                             id,
@@ -697,7 +702,7 @@ impl BlastRange {
                 for step in 0..take {
                     let (id, tank, face, dig_reach) = need[(start + step) % n];
                     h.searches += 1;
-                    match h.nearest_dock(data, units, constr, rails_ref, id) {
+                    match h.nearest_dock(data, units, constr, rails_ref, ledger, id) {
                         Some(dock) => {
                             h.legs[id] = Leg::Hauling(Some(dock as u16));
                             trips.push(Trip {
@@ -815,10 +820,13 @@ impl BlastRange {
                         .map(|l| l.buffer)
                 });
                 if let Some(loader_buf) = rail_loader_buf {
-                    // Crawler dumps raw ore into the RailLoader buffer (0 refining loss
-                    // until the train unloads at destination!).
+                    // Crawler dumps raw ore into the RailLoader buffer preserving exact
+                    // stratum `MaterialMix` (`P1-14`; 0 refining loss until train unloads!).
+                    let before = ledger.held(t.tank);
                     let moved = ledger.transfer(t.tank, loader_buf, limit);
-                    regions.clamp_mix_to_held(t.tank, ledger.held(t.tank));
+                    if moved > 0 {
+                        regions.transfer_raw_mix(t.tank, loader_buf, before, moved);
+                    }
                     h.delivered += moved;
                     h.unloaded += moved;
                 } else {

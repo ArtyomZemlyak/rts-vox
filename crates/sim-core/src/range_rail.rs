@@ -46,6 +46,9 @@ pub const ENVELOPE_TAG: u32 = 99;
 
 #[path = "range_rail_clearance.rs"]
 pub(crate) mod clearance;
+/// Non-overlapping `voxel::Edit.by` high-word tag for confirmed post-flush
+/// `RailBorer` tunnel excavation (low 16 bits = `train_id`).
+pub const RAIL_BORER_DIG_TAG: u32 = 0xfff8_0000;
 
 /// Arc-length baking step in world cells (0.8 m per chord sample).
 pub const CHORD_STEP_CELLS: i32 = 8;
@@ -368,6 +371,24 @@ pub struct LevelCrossing {
 
 /// A real game building mounted onto a flat `RailDeck` platform car.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MountedSlot {
+    pub deck: usize,
+    pub unit: usize,
+    pub at: [i32; 2],
+    pub yaw: i32,
+}
+impl MountedSlot {
+    pub(crate) fn new(deck: usize, m: &MountedBuilding) -> Self {
+        Self {
+            deck,
+            unit: m.unit_id,
+            at: [m.local_offset[0].to_int_trunc(), m.local_offset[2].to_int_trunc()],
+            yaw: m.yaw_offset,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MountedBuilding {
     pub unit_id: usize,
     /// Local offset on the deck frame (`x` longitudinal, `y` vertical above deck base, `z` lateral).
@@ -458,7 +479,7 @@ impl Train {
     }
 }
 
-/// Assembly order queued at a `RailDepot`.
+/// Assembly order queued at a `RailDepot` with per-tick conserved escrow streaming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DepotOrder {
     pub kind: RangeUnitKind,
@@ -466,7 +487,11 @@ pub struct DepotOrder {
     pub len_slots: u8,
     pub target_train: Option<u16>,
     pub ticks_left: u32,
+    pub total_ticks: u32,
     pub paid_iu: u64,
+    pub cost_iu: u64,
+    /// Conserved `Kind::Body` escrow container holding streamed build matter until spawn or cancel.
+    pub escrow: Option<ContainerId>,
 }
 
 impl DepotOrder {
@@ -492,7 +517,12 @@ impl DepotOrder {
         &self,
         data: Option<&modding::range_economy::RangeEconomy>,
     ) -> (u32, u32) {
-        let total = Self::build_ticks(self.kind, data).max(self.ticks_left).max(1);
+        let booked = if self.total_ticks > 0 {
+            self.total_ticks
+        } else {
+            Self::build_ticks(self.kind, data)
+        };
+        let total = booked.max(self.ticks_left).max(1);
         (total - self.ticks_left, total)
     }
 }
@@ -514,7 +544,7 @@ pub struct RailLoaderState {
     pub s: Fx,
     pub allied: bool,
     pub mode: LoaderMode,
-    /// Conserved internal buffer container in `matter::Ledger` (`Kind::Pipeline`).
+    /// Conserved raw-ore buffer container in `matter::Ledger` (`Kind::Hauler`, supports `cargo_mix`).
     pub buffer: ContainerId,
 }
 
@@ -540,6 +570,7 @@ pub struct PublishedRail {
 pub struct PublishedRailNode {
     pub id: u16,
     pub pos: [i32; 3],
+    pub tangent_milli: [i32; 3],
     pub lanes: u8,
     pub allied: bool,
     pub degree: u8,
@@ -582,12 +613,13 @@ pub struct PublishedTrain {
     pub lead_unit: Option<usize>,
     pub car_units: Vec<usize>,
     pub mounted_units: Vec<(usize, usize)>, // (mounted_unit_id, host_deck_unit_id)
-    pub mounted_slots: Vec<(usize, [i32; 2])>, // (host_deck_unit_id, [local_ox, local_oz])
+    pub mounted_slots: Vec<MountedSlot>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct PublishedCrossing {
     pub pos: [i32; 3],
+    pub tangent_milli: [i32; 3],
     pub half_width: i32,
     pub gate_closed: bool,
 }
@@ -638,6 +670,8 @@ pub struct RailNetwork {
     pub(crate) foundations: std::sync::Arc<clearance::Index>,
     pub(crate) unit_to_train: BTreeMap<usize, (u16, usize)>,
     pub(crate) mounted_to_car: BTreeMap<usize, (u16, usize, [Fx; 3], i32)>,
+    /// Dense O(1) lookup table mirroring `unit_to_train` + `mounted_to_car` for hot loops.
+    pub(crate) unit_consist_dense: Vec<Option<u16>>,
 }
 
 impl RailNetwork {
@@ -658,6 +692,7 @@ impl RailNetwork {
             foundations: Default::default(),
             unit_to_train: BTreeMap::new(),
             mounted_to_car: BTreeMap::new(),
+            unit_consist_dense: Vec::new(),
         }
     }
 
@@ -686,13 +721,44 @@ impl RailNetwork {
         Some(idx)
     }
 
+    /// Lightweight O(cars) rebuild of unit<->train lookup maps without re-baking track LUTs
+    /// or spatial chunk indices (used on dispatch, coupling, mounting, and train retirement).
+    pub fn rebuild_train_unit_maps(&mut self) {
+        self.unit_to_train.clear();
+        self.mounted_to_car.clear();
+        let mut max_uid = 0usize;
+        for (tid, train_opt) in self.trains.iter().enumerate() {
+            let Some(train) = train_opt else { continue };
+            if matches!(train.state, TrainState::DerailSettled) {
+                continue;
+            }
+            for (ci, car) in train.cars.iter().enumerate() {
+                self.unit_to_train.insert(car.unit_id, (tid as u16, ci));
+                max_uid = max_uid.max(car.unit_id + 1);
+                for m in &car.mounted {
+                    self.mounted_to_car.insert(
+                        m.unit_id,
+                        (tid as u16, ci, m.local_offset, m.yaw_offset),
+                    );
+                    max_uid = max_uid.max(m.unit_id + 1);
+                }
+            }
+        }
+        self.unit_consist_dense.clear();
+        self.unit_consist_dense.resize(max_uid, None);
+        for (&uid, &(tid, _)) in &self.unit_to_train {
+            self.unit_consist_dense[uid] = Some(tid);
+        }
+        for (&uid, &(tid, _, _, _)) in &self.mounted_to_car {
+            self.unit_consist_dense[uid] = Some(tid);
+        }
+    }
+
     /// Rebuild all derived spatial & lookup caches from authoritative state.
     pub fn rebuild_derived_caches(&mut self) {
         self.chord_luts.clear();
         self.chunk_index.clear();
         self.foundations = clearance::Index::build(&self.sections, &self.edges).into();
-        self.unit_to_train.clear();
-        self.mounted_to_car.clear();
 
         let step = Fx::from_int(CHORD_STEP_CELLS);
         for (eid, edge_opt) in self.edges.iter().enumerate() {
@@ -729,22 +795,7 @@ impl RailNetwork {
             list.sort_unstable();
             list.dedup();
         }
-
-        for (tid, train_opt) in self.trains.iter().enumerate() {
-            let Some(train) = train_opt else { continue };
-            if matches!(train.state, TrainState::DerailSettled) {
-                continue;
-            }
-            for (ci, car) in train.cars.iter().enumerate() {
-                self.unit_to_train.insert(car.unit_id, (tid as u16, ci));
-                for m in &car.mounted {
-                    self.mounted_to_car.insert(
-                        m.unit_id,
-                        (tid as u16, ci, m.local_offset, m.yaw_offset),
-                    );
-                }
-            }
-        }
+        self.rebuild_train_unit_maps();
     }
 
     pub fn is_rail_car(&self, unit_id: usize) -> bool {
@@ -755,15 +806,14 @@ impl RailNetwork {
         self.mounted_to_car.contains_key(&unit_id)
     }
 
+    #[inline]
     pub fn is_rail_bound(&self, unit_id: usize) -> bool {
-        self.is_rail_car(unit_id) || self.is_mounted(unit_id)
+        self.consist_of(unit_id).is_some()
     }
 
+    #[inline]
     pub fn consist_of(&self, unit_id: usize) -> Option<u16> {
-        self.unit_to_train
-            .get(&unit_id)
-            .map(|&(tid, _)| tid)
-            .or_else(|| self.mounted_to_car.get(&unit_id).map(|&(tid, _, _, _)| tid))
+        self.unit_consist_dense.get(unit_id).copied().flatten()
     }
 
     pub fn train_speed_cells_s(&self, train_id: u16) -> Fx {
@@ -904,11 +954,11 @@ impl RailNetwork {
         limit
     }
 
-    /// Find existing node within snap radius (`<= 24` cells) with compatible side,
-    /// or allocate a new node.
-    fn find_or_add_node(&mut self, pos: [i32; 3], tangent: [Fx; 3], lanes: u8, allied: bool) -> Option<u16> {
+    /// Read-only lookup of an existing node within snap radius (`<= 24` cells)
+    /// belonging to `allied`. Never mutates `self.nodes`.
+    fn find_existing_node(&self, pos: [i32; 3], allied: bool) -> Option<u16> {
         let snap_r2 = 24i64 * 24i64;
-        for (idx, n_opt) in self.nodes.iter_mut().enumerate() {
+        for (idx, n_opt) in self.nodes.iter().enumerate() {
             let Some(n) = n_opt else { continue };
             if n.allied != allied {
                 continue;
@@ -917,23 +967,289 @@ impl RailNetwork {
             let dy = i64::from(n.pos[1] - pos[1]);
             let dz = i64::from(n.pos[2] - pos[2]);
             if dx * dx + dy * dy + dz * dz <= snap_r2 {
-                n.lanes = n.lanes.max(lanes);
                 return Some(idx as u16);
             }
         }
-        let id = Self::alloc_slot(
+        None
+    }
+
+    /// True if `out_tan` (pointing away from `node_id`) overlaps an existing
+    /// outgoing branch at `node_id` within ~15 degrees (`dot > 0.965`).
+    fn branch_overlaps_node(&self, node_id: u16, out_tan: [Fx; 3]) -> bool {
+        let Some(Some(node)) = self.nodes.get(usize::from(node_id)) else {
+            return false;
+        };
+        let thresh = Fx::from_ratio(965, 1000);
+        for &eid in &node.edges {
+            let Some(Some(edge)) = self.edges.get(usize::from(eid)) else {
+                continue;
+            };
+            let Some(lut) = self.chord_luts.get(&eid) else {
+                continue;
+            };
+            let ex_tan = if edge.a == node_id {
+                let Some(s0) = lut.first() else { continue };
+                s0.tangent
+            } else if edge.b == node_id {
+                let Some(s1) = lut.last() else { continue };
+                [s1.tangent[0].neg(), s1.tangent[1].neg(), s1.tangent[2].neg()]
+            } else {
+                continue;
+            };
+            let dot = out_tan[0]
+                .mul(ex_tan[0])
+                .add(out_tan[1].mul(ex_tan[1]))
+                .add(out_tan[2].mul(ex_tan[2]));
+            if dot > thresh {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Attempt to split an existing straight, unoccupied, passable allied edge
+    /// when a new track endpoint lands within 24 cells of its interior, creating
+    /// a live junction node at the snapped centerline point (`P1-16`).
+    fn try_split_edge_at(&mut self, world: &World, pos: [i32; 3], allied: bool) -> Option<u16> {
+        let snap_h2 = 24i64 * 24i64;
+        let mut best: Option<(i64, u16, Fx, ChordSample)> = None;
+        for (eid_usize, edge_opt) in self.edges.iter().enumerate() {
+            let Some(edge) = edge_opt else { continue };
+            let eid = eid_usize as u16;
+            if edge.allied != allied
+                || edge.dynamic_span_idx.is_some()
+                || edge.curves.len() != 1
+                || !matches!(edge.curves[0], TrackCurve::Line { .. })
+                || edge.total_len < Fx::from_int(72)
+                || !self.edge_passable(eid)
+            {
+                continue;
+            }
+            // Never split an edge that any live train is currently using or routed over.
+            let in_use = self.trains.iter().flatten().any(|t| {
+                !matches!(t.state, TrainState::DerailSettled)
+                    && (t.edge == eid
+                        || t.trail.iter().any(|&(pe, _, _)| pe == eid)
+                        || t.route.iter().any(|rs| rs.edge == eid)
+                        || t.schedule.iter().any(|st| st.edge == eid))
+            });
+            if in_use {
+                continue;
+            }
+            let Some(lut) = self.chord_luts.get(&eid) else {
+                continue;
+            };
+            let margin = Fx::from_int(32);
+            for (idx, cs) in lut.iter().enumerate() {
+                let s = Fx::from_int((idx as i32).saturating_mul(CHORD_STEP_CELLS))
+                    .min(edge.total_len);
+                if s < margin || edge.total_len.sub(s) < margin {
+                    continue;
+                }
+                let dx = i64::from(cs.pos[0].to_int_trunc() - pos[0]);
+                let dy = i64::from(cs.pos[1].to_int_trunc() - pos[1]).abs();
+                let dz = i64::from(cs.pos[2].to_int_trunc() - pos[2]);
+                let d2 = dx * dx + dz * dz;
+                if dy <= 12 && d2 <= snap_h2 && best.is_none_or(|(bd, _, _, _)| d2 < bd) {
+                    best = Some((d2, eid, s, *cs));
+                }
+            }
+        }
+        let (_, old_eid, split_s, cs) = best?;
+
+        let (old_a, old_b, lanes, smooth_grade, start, end, old_len, old_secs) = {
+            let e = self.edges[usize::from(old_eid)].as_ref()?;
+            let TrackCurve::Line {
+                start,
+                end,
+                smooth_grade,
+            } = e.curves[0]
+            else {
+                return None;
+            };
+            (
+                e.a,
+                e.b,
+                e.lanes,
+                smooth_grade,
+                start,
+                end,
+                e.total_len,
+                e.sections.clone(),
+            )
+        };
+        let len_a = split_s;
+        let len_b = old_len.sub(split_s);
+        let sec_len_i = self.tuning.section_len_cells.max(16);
+        let cnt_a = ((len_a.to_int_trunc() + sec_len_i - 1) / sec_len_i).max(1) as usize;
+        let cnt_b = ((len_b.to_int_trunc() + sec_len_i - 1) / sec_len_i).max(1) as usize;
+        let free_nodes = self.nodes.iter().filter(|n| n.is_none()).count()
+            + self.tuning.max_nodes.saturating_sub(self.nodes.len());
+        let free_edges = self.edges.iter().filter(|e| e.is_none()).count()
+            + self.tuning.max_edges.saturating_sub(self.edges.len());
+        let free_sections = self.sections.iter().filter(|s| s.is_none()).count()
+            + self.tuning.max_sections.saturating_sub(self.sections.len())
+            + old_secs.len();
+        if free_nodes < 1 || free_edges < 1 || free_sections < cnt_a + cnt_b {
+            return None;
+        }
+
+        let mid_pos_i = cs.pos.map(|v| v.to_int_trunc());
+        let mid_node = Self::alloc_slot(
             &mut self.nodes,
             self.tuning.max_nodes,
             RailNode {
-                pos,
-                tangent,
+                pos: mid_pos_i,
+                tangent: cs.tangent,
                 lanes,
                 allied,
                 edges: Vec::new(),
                 switch_target: 0,
             },
-        )?;
-        Some(id as u16)
+        )? as u16;
+
+        let curve_a = vec![TrackCurve::Line {
+            start,
+            end: cs.pos,
+            smooth_grade,
+        }];
+        let curve_b = vec![TrackCurve::Line {
+            start: cs.pos,
+            end,
+            smooth_grade,
+        }];
+        let step = Fx::from_int(CHORD_STEP_CELLS);
+        let (actual_len_a, lut_a) = bake_chain(&curve_a, step);
+        let (actual_len_b, lut_b) = bake_chain(&curve_b, step);
+
+        let block_id = self.next_block_id;
+        self.next_block_id = self.next_block_id.wrapping_add(1).max(1);
+        let new_eid = Self::alloc_slot(
+            &mut self.edges,
+            self.tuning.max_edges,
+            RailEdge {
+                a: mid_node,
+                b: old_b,
+                lanes,
+                allied,
+                curves: curve_b,
+                total_len: actual_len_b,
+                sections: Vec::new(),
+                block_id,
+                lane_reservations: [None; MAX_RAIL_LANES as usize],
+                dynamic_span_idx: None,
+            },
+        )? as u16;
+
+        // Free old sections and rebuild fresh sections for both halves (preserving Operational state).
+        for sid in old_secs {
+            if let Some(slot) = self.sections.get_mut(sid as usize) {
+                *slot = None;
+            }
+        }
+        let half_w = (i32::from(lanes) * self.tuning.lane_pitch_cells) / 2 + 4;
+        let clear_h = if lanes <= 1 {
+            self.tuning.clearance_height_cells
+        } else {
+            self.tuning.wide_clearance_height_cells
+        };
+        let sec_len = Fx::from_int(sec_len_i);
+        let mut build_secs = |eid: u16, lut: &[ChordSample], tlen: Fx, cnt: usize| -> Vec<u32> {
+            let mut ids = Vec::with_capacity(cnt);
+            for i in 0..cnt {
+                let s0 = sec_len.mul(Fx::from_int(i as i32)).min(tlen);
+                let s1 = if i + 1 == cnt {
+                    tlen
+                } else {
+                    sec_len.mul(Fx::from_int((i + 1) as i32)).min(tlen)
+                };
+                let (kind, bbox_min, bbox_max, trench_depth, has_roof, target_cells) =
+                    self.classify_section(world, lut, tlen, s0, s1, lanes, half_w, clear_h);
+                let len_cells = (s1.sub(s0).to_int_trunc()).max(1) as u64;
+                let unit_cost = if kind == SectionKind::Bridge {
+                    self.tuning.bridge_cost_iu_per_lane_cell
+                } else {
+                    self.tuning.track_cost_iu_per_lane_cell
+                };
+                let total_cost = len_cells
+                    .saturating_mul(u64::from(lanes))
+                    .saturating_mul(unit_cost);
+                let tc = target_cells.max(1);
+                if let Some(sid) = Self::alloc_slot(
+                    &mut self.sections,
+                    self.tuning.max_sections,
+                    RailSection {
+                        edge: eid,
+                        s0,
+                        s1,
+                        lanes,
+                        kind,
+                        state: SectionState::Operational,
+                        bbox_min,
+                        bbox_max,
+                        target_cells: tc,
+                        placed_cells: tc,
+                        intact_cells: tc,
+                        paid_matter: total_cost,
+                        total_cost,
+                        water_depth: 0,
+                        trench_depth,
+                        has_roof,
+                        build_cursor: tc,
+                    },
+                ) {
+                    ids.push(sid as u32);
+                }
+            }
+            ids
+        };
+        let secs_a = build_secs(old_eid, &lut_a, actual_len_a, cnt_a);
+        let secs_b = build_secs(new_eid, &lut_b, actual_len_b, cnt_b);
+
+        if let Some(Some(ea)) = self.edges.get_mut(usize::from(old_eid)) {
+            ea.a = old_a;
+            ea.b = mid_node;
+            ea.curves = curve_a;
+            ea.total_len = actual_len_a;
+            ea.sections = secs_a;
+        }
+        if let Some(Some(eb)) = self.edges.get_mut(usize::from(new_eid)) {
+            eb.sections = secs_b;
+        }
+        if let Some(Some(nb)) = self.nodes.get_mut(usize::from(old_b)) {
+            for e in &mut nb.edges {
+                if *e == old_eid {
+                    *e = new_eid;
+                }
+            }
+            nb.edges.sort_unstable();
+            nb.edges.dedup();
+        }
+        if let Some(Some(nm)) = self.nodes.get_mut(usize::from(mid_node)) {
+            nm.edges = vec![old_eid, new_eid];
+            nm.edges.sort_unstable();
+        }
+        // Remap depots, loaders, and crossings past `split_s` onto `new_eid`.
+        for d in &mut self.depots {
+            if d.edge == old_eid && d.s > actual_len_a {
+                d.edge = new_eid;
+                d.s = d.s.sub(actual_len_a).clamp(Fx::ZERO, actual_len_b);
+            }
+        }
+        for l in &mut self.loaders {
+            if l.edge == old_eid && l.s > actual_len_a {
+                l.edge = new_eid;
+                l.s = l.s.sub(actual_len_a).clamp(Fx::ZERO, actual_len_b);
+            }
+        }
+        for c in self.crossings.iter_mut().flatten() {
+            if c.edge == old_eid && c.s > actual_len_a {
+                c.edge = new_eid;
+                c.s = c.s.sub(actual_len_a).clamp(Fx::ZERO, actual_len_b);
+            }
+        }
+        self.rebuild_derived_caches();
+        Some(mid_node)
     }
 
     /// Add a custom-width (`lanes: 1..=8`) filleted track edge between waypoints.
@@ -968,6 +1284,23 @@ impl RailNetwork {
             }
         }
 
+        // Reject zero-length / self-loop edges BEFORE mutating any existing node (`P1-04`).
+        let wp_start = waypoints[0];
+        let wp_end = *waypoints.last().unwrap();
+        {
+            let dx = i64::from(wp_start[0] - wp_end[0]);
+            let dy = i64::from(wp_start[1] - wp_end[1]);
+            let dz = i64::from(wp_start[2] - wp_end[2]);
+            if dx * dx + dy * dy + dz * dz <= 24 * 24 {
+                return Err("zero-length loop edge");
+            }
+        }
+        let existing_a = self.find_existing_node(wp_start, allied);
+        let existing_b = self.find_existing_node(wp_end, allied);
+        if existing_a.is_some() && existing_a == existing_b {
+            return Err("zero-length loop edge");
+        }
+
         let min_r = Fx::from_int(self.tuning.min_turn_radius(lanes));
         let curves =
             build_curves_from_waypoints(waypoints, min_r).ok_or("track turn radius too tight")?;
@@ -985,6 +1318,21 @@ impl RailNetwork {
         for sample in &lut {
             if sample.tangent[1].abs() > max_grade {
                 return Err("track grade exceeds maximum slope");
+            }
+        }
+
+        // Reject overlapping duplicate branches at existing junctions (`P1-16`).
+        let start_tan = lut.first().unwrap().tangent;
+        let end_tan = lut.last().unwrap().tangent;
+        let end_out_tan = [end_tan[0].neg(), end_tan[1].neg(), end_tan[2].neg()];
+        if let Some(na) = existing_a {
+            if self.branch_overlaps_node(na, start_tan) {
+                return Err("track overlaps existing branch at start junction");
+            }
+        }
+        if let Some(nb) = existing_b {
+            if self.branch_overlaps_node(nb, end_out_tan) {
+                return Err("track overlaps existing branch at end junction");
             }
         }
 
@@ -1029,19 +1377,19 @@ impl RailNetwork {
             return Err("track headroom obstructed — excavate trench or tunnel first");
         }
 
-        // Pre-validate slot capacities BEFORE mutating `self.nodes`/`self.edges` so a capacity
-        // error can never leave behind orphan nodes or empty-section edges!
+        // Pre-validate slot capacities BEFORE mutating `self.nodes`/`self.edges` (`P1-04`).
         let sec_len = Fx::from_int(self.tuning.section_len_cells);
         let count = ((total_len.to_int_trunc() + self.tuning.section_len_cells - 1)
             / self.tuning.section_len_cells)
             .max(1);
+        let need_nodes = usize::from(existing_a.is_none()) + usize::from(existing_b.is_none());
         let free_nodes = self.nodes.iter().filter(|n| n.is_none()).count()
             + self.tuning.max_nodes.saturating_sub(self.nodes.len());
         let free_edges = self.edges.iter().filter(|e| e.is_none()).count()
             + self.tuning.max_edges.saturating_sub(self.edges.len());
         let free_sections = self.sections.iter().filter(|s| s.is_none()).count()
             + self.tuning.max_sections.saturating_sub(self.sections.len());
-        if free_nodes < 2 {
+        if free_nodes < need_nodes {
             return Err("node capacity reached");
         }
         if free_edges < 1 {
@@ -1051,17 +1399,68 @@ impl RailNetwork {
             return Err("section capacity reached");
         }
 
-        let start_tan = lut.first().unwrap().tangent;
-        let end_tan = lut.last().unwrap().tangent;
-        let node_a = self
-            .find_or_add_node(waypoints[0], start_tan, lanes, allied)
-            .ok_or("node capacity reached")?;
-        let node_b = self
-            .find_or_add_node(*waypoints.last().unwrap(), end_tan, lanes, allied)
-            .ok_or("node capacity reached")?;
-        if node_a == node_b {
+        // Support mid-edge junction splitting when an endpoint lands cleanly on the
+        // interior of an existing straight passable edge (`P1-16`), provided spare slots exist.
+        let mut resolved_a = existing_a;
+        let mut resolved_b = existing_b;
+        if resolved_a.is_none() && free_edges >= 2 && free_sections >= count as usize + 2 {
+            resolved_a = self.try_split_edge_at(world, wp_start, allied);
+        }
+        if resolved_b.is_none() {
+            let cur_free_edges = self.edges.iter().filter(|e| e.is_none()).count()
+                + self.tuning.max_edges.saturating_sub(self.edges.len());
+            let cur_free_secs = self.sections.iter().filter(|s| s.is_none()).count()
+                + self.tuning.max_sections.saturating_sub(self.sections.len());
+            if cur_free_edges >= 2 && cur_free_secs >= count as usize + 2 {
+                resolved_b = self.try_split_edge_at(world, wp_end, allied);
+            }
+        }
+        if resolved_a.is_some() && resolved_a == resolved_b {
             return Err("zero-length loop edge");
         }
+
+        let node_a = match resolved_a {
+            Some(id) => {
+                if let Some(Some(n)) = self.nodes.get_mut(usize::from(id)) {
+                    n.lanes = n.lanes.max(lanes);
+                }
+                id
+            }
+            None => Self::alloc_slot(
+                &mut self.nodes,
+                self.tuning.max_nodes,
+                RailNode {
+                    pos: wp_start,
+                    tangent: start_tan,
+                    lanes,
+                    allied,
+                    edges: Vec::new(),
+                    switch_target: 0,
+                },
+            )
+            .ok_or("node capacity reached")? as u16,
+        };
+        let node_b = match resolved_b {
+            Some(id) => {
+                if let Some(Some(n)) = self.nodes.get_mut(usize::from(id)) {
+                    n.lanes = n.lanes.max(lanes);
+                }
+                id
+            }
+            None => Self::alloc_slot(
+                &mut self.nodes,
+                self.tuning.max_nodes,
+                RailNode {
+                    pos: wp_end,
+                    tangent: end_tan,
+                    lanes,
+                    allied,
+                    edges: Vec::new(),
+                    switch_target: 0,
+                },
+            )
+            .ok_or("node capacity reached")? as u16,
+        };
 
         let block_id = self.next_block_id;
         self.next_block_id = self.next_block_id.wrapping_add(1).max(1);
@@ -1455,8 +1854,14 @@ impl RailNetwork {
         ledger: &mut Ledger,
         ground_id: ContainerId,
         side_stores: [Option<ContainerId>; 2],
+        unit_boxes: &[([i32; 3], [i32; 3])],
         per_voxel_matter: impl Fn(u16) -> u64,
     ) {
+        // Wait for any deferred voxel edits from the previous tick to flush first
+        // so `world.solid(...)` reflects every already-paid voxel (`NEW-P0-3`).
+        if world.has_pending_edits() {
+            return;
+        }
         let mut budget = self.tuning.rail_edits_in_flight as usize;
         if budget == 0 {
             return;
@@ -1470,6 +1875,11 @@ impl RailNetwork {
         let pier_spacing = self.tuning.bridge_pier_spacing_cells;
         let pier_half = self.tuning.bridge_pier_width_cells / 2;
         let mut queued_this_tick: BTreeSet<[u32; 3]> = BTreeSet::new();
+        let in_unit = |x: i32, y: i32, z: i32| {
+            unit_boxes.iter().any(|&(lo, hi)| {
+                x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2]
+            })
+        };
 
         for sid in 0..self.sections.len() {
             if budget == 0 {
@@ -1544,6 +1954,7 @@ impl RailNetwork {
                             }
                             let key = [wx as u32, y as u32, wz as u32];
                             if world.solid(key[0], key[1], key[2])
+                                || in_unit(wx, y, wz)
                                 || !queued_this_tick.insert(key)
                             {
                                 continue;
@@ -1577,7 +1988,8 @@ impl RailNetwork {
                         break;
                     }
                     // Budgeted, matter-conserved bridge pier construction at pier intervals:
-                    // never exceeds `budget` and never marks unpaid piers `Operational`!
+                    // scan down through already-placed `rail_mat`/`bed_mat` pier voxels to
+                    // reach natural terrain ground (`P1-01`).
                     if is_bridge
                         && (sec.build_cursor == 0
                             || sec.build_cursor == len_steps
@@ -1592,7 +2004,10 @@ impl RailNetwork {
                             && cz > 0
                             && cx < world.nx as i32
                             && cz < world.nz as i32
-                            && !world.solid(cx as u32, y_ground as u32, cz as u32)
+                            && {
+                                let m = world.material(cx as u32, y_ground as u32, cz as u32);
+                                m == AIR || m == rail_mat || m == bed_mat
+                            }
                         {
                             y_ground -= 1;
                         }
@@ -1610,6 +2025,7 @@ impl RailNetwork {
                                         }
                                         let k = [x as u32, y as u32, z as u32];
                                         if world.solid(k[0], k[1], k[2])
+                                            || in_unit(x, y, z)
                                             || !queued_this_tick.insert(k)
                                         {
                                             continue;
@@ -1653,6 +2069,8 @@ impl RailNetwork {
                 sec.intact_cells = sec.placed_cells.max(1);
                 sec.state = SectionState::Operational;
                 // Register or extend collapsible piers + DynamicSpan for EVERY bridge section!
+                // Scan down skipping already-placed `rail_mat`/`bed_mat` piers so `y_ground`
+                // resolves to natural terrain floor (`P1-01`).
                 if is_bridge {
                     let s0 = sec.s0;
                     let s1 = sec.s1;
@@ -1681,7 +2099,10 @@ impl RailNetwork {
                                     && cz > 0
                                     && cx < world.nx as i32
                                     && cz < world.nz as i32
-                                    && !world.solid(cx as u32, y_ground as u32, cz as u32)
+                                    && {
+                                        let m = world.material(cx as u32, y_ground as u32, cz as u32);
+                                        m == AIR || m == rail_mat || m == bed_mat
+                                    }
                                 {
                                     y_ground -= 1;
                                 }
@@ -1733,6 +2154,100 @@ impl RailNetwork {
                 }
             }
         }
+    }
+
+    /// Re-queue all `Damaged` or `Broken` sections on `edge_id` for conserved
+    /// reconstruction (`step_construction` rebuilds only missing voxels, `P1-11`).
+    pub fn repair_edge(&mut self, edge_id: u16, allied: bool) -> bool {
+        let Some(Some(edge)) = self.edges.get(usize::from(edge_id)) else {
+            return false;
+        };
+        if edge.allied != allied {
+            return false;
+        }
+        // Refuse repairing under an occupying live train.
+        let occupied = self.trains.iter().flatten().any(|t| {
+            !matches!(t.state, TrainState::DerailSettled)
+                && (t.edge == edge_id || t.trail.iter().any(|&(pe, _, _)| pe == edge_id))
+        });
+        if occupied {
+            return false;
+        }
+        let sec_ids = edge.sections.clone();
+        let mut queued = false;
+        for sid in sec_ids {
+            if let Some(Some(sec)) = self.sections.get_mut(sid as usize) {
+                if matches!(sec.state, SectionState::Damaged | SectionState::Broken) {
+                    sec.state = SectionState::Building;
+                    sec.build_cursor = 0;
+                    queued = true;
+                }
+            }
+        }
+        queued
+    }
+
+    /// Demolish an unoccupied allied rail edge, detaching it cleanly from its
+    /// endpoints and freeing isolated nodes, sections, crossings, and span piers (`P1-11`).
+    pub fn demolish_edge(
+        &mut self,
+        edge_id: u16,
+        allied: bool,
+        dynamic_spans: &mut [DynamicSpan],
+    ) -> bool {
+        let Some(Some(edge)) = self.edges.get(usize::from(edge_id)) else {
+            return false;
+        };
+        if edge.allied != allied {
+            return false;
+        }
+        let train_using = self.trains.iter().flatten().any(|t| {
+            !matches!(t.state, TrainState::DerailSettled)
+                && (t.edge == edge_id
+                    || t.trail.iter().any(|&(pe, _, _)| pe == edge_id)
+                    || t.route.iter().any(|rs| rs.edge == edge_id)
+                    || t.schedule.iter().any(|st| st.edge == edge_id))
+        });
+        if train_using
+            || self.depots.iter().any(|d| d.edge == edge_id)
+            || self.loaders.iter().any(|l| l.edge == edge_id)
+        {
+            return false;
+        }
+        let (node_a, node_b, sec_ids, span_idx) =
+            (edge.a, edge.b, edge.sections.clone(), edge.dynamic_span_idx);
+        for sid in sec_ids {
+            if let Some(slot) = self.sections.get_mut(sid as usize) {
+                *slot = None;
+            }
+        }
+        for c_opt in &mut self.crossings {
+            if c_opt.as_ref().is_some_and(|c| c.edge == edge_id) {
+                *c_opt = None;
+            }
+        }
+        if let Some(si) = span_idx {
+            if let Some(sp) = dynamic_spans.get_mut(si) {
+                sp.piers.clear();
+            }
+        }
+        for nid in [node_a, node_b] {
+            let mut drop_node = false;
+            if let Some(Some(n)) = self.nodes.get_mut(usize::from(nid)) {
+                n.edges.retain(|&e| e != edge_id);
+                if n.edges.is_empty() {
+                    drop_node = true;
+                } else if usize::from(n.switch_target) >= n.edges.len() {
+                    n.switch_target = 0;
+                }
+            }
+            if drop_node {
+                self.nodes[usize::from(nid)] = None;
+            }
+        }
+        self.edges[usize::from(edge_id)] = None;
+        self.rebuild_derived_caches();
+        true
     }
 
     /// Incremental invalidation triggered ONLY for sections overlapping dirty
@@ -1903,7 +2418,7 @@ impl RailNetwork {
                 }
             }
             for c in &t.cars {
-                if let Some((cs, _, _, _)) = self.sample_car_point(t, c.offset_s) {
+                if let Some((cs, _, _, _, _)) = self.sample_car_point(t, c.offset_s) {
                     let dx = i64::from(cs.pos[0].to_int_trunc() - npos[0]);
                     let dz = i64::from(cs.pos[2].to_int_trunc() - npos[2]);
                     if dx * dx + dz * dz <= 48 * 48 {
@@ -2167,7 +2682,7 @@ impl RailNetwork {
         if let Some(Some(edge_mut)) = self.edges.get_mut(usize::from(edge_id)) {
             edge_mut.reserve_lanes(train_id, lane_offset, lanes);
         }
-        self.rebuild_derived_caches();
+        self.rebuild_train_unit_maps();
         Ok(train_id)
     }
 
@@ -2210,9 +2725,24 @@ impl RailNetwork {
             yaw_offset,
             bolted: true,
         });
-        self.mounted_to_car
-            .insert(building_unit_id, (tid, ci, local_offset, yaw_offset));
+        self.rebuild_train_unit_maps();
         Ok(())
+    }
+
+    /// Unmount a building (`building_unit_id`) from its host `RailDeck` car (`P1-16`).
+    /// Returns `Some((train_id, deck_unit_id))` on success.
+    pub fn unmount_building(&mut self, building_unit_id: usize) -> Option<(u16, usize)> {
+        let &(tid, ci, _, _) = self.mounted_to_car.get(&building_unit_id)?;
+        let train = self.trains.get_mut(usize::from(tid))?.as_mut()?;
+        let car = train.cars.get_mut(ci)?;
+        let deck_uid = car.unit_id;
+        let before = car.mounted.len();
+        car.mounted.retain(|m| m.unit_id != building_unit_id);
+        if car.mounted.len() == before {
+            return None;
+        }
+        self.rebuild_train_unit_maps();
+        Some((tid, deck_uid))
     }
 
     /// Recompute longitudinal `offset_s` values for every car in a consist.
@@ -2284,7 +2814,7 @@ impl RailNetwork {
         best
     }
 
-    /// Couple an additional rolling-stock car onto the rear of an existing train `train_id`.
+    /// A newly coupled borer faces the cutting face at the front of the consist.
     pub fn couple_car_to_train(
         &mut self,
         train_id: u16,
@@ -2325,15 +2855,209 @@ impl RailNetwork {
         let t_mut = self.trains[usize::from(train_id)].as_mut().unwrap();
         t_mut.lanes = new_lanes;
         t_mut.lane_offset = new_off;
-        t_mut.cars.push(car);
+        if car.role == CarRole::TunnelBorer
+            && t_mut
+                .cars
+                .first()
+                .is_none_or(|c| c.role != CarRole::TunnelBorer)
+        {
+            t_mut.cars.insert(0, car);
+        } else {
+            t_mut.cars.push(car);
+        }
         Self::recompute_car_offsets(&mut t_mut.cars, gap);
-        self.rebuild_derived_caches();
+        self.rebuild_train_unit_maps();
         Ok(())
+    }
+
+    /// Couple two stopped friendly consists (`lead_id` + `rear_id`) into one
+    /// combined consist (`P0-10`). `rear_id`'s cars append onto `lead_id` (with
+    /// `TunnelBorer` kept at nose if `lead_id` had none), and `rear_id` is freed.
+    pub fn couple_trains(&mut self, lead_id: u16, rear_id: u16) -> Result<(), &'static str> {
+        if lead_id == rear_id {
+            return Err("cannot couple train to itself");
+        }
+        let (lead_edge, lead_s, lead_dir, lead_lanes, lead_off, lead_allied, lead_cars, lead_clen) = {
+            let lead = self
+                .trains
+                .get(usize::from(lead_id))
+                .and_then(|t| t.as_ref())
+                .ok_or("lead train missing")?;
+            if matches!(lead.state, TrainState::Derailing | TrainState::DerailSettled)
+                || lead.vel.abs() > Fx::from_int(5)
+            {
+                return Err("lead train must be stopped");
+            }
+            let clen = lead
+                .cars
+                .last()
+                .map_or(Fx::ZERO, |c| c.offset_s.add(Fx::from_int(c.length_cells / 2)));
+            (
+                lead.edge,
+                lead.s,
+                lead.dir,
+                lead.lanes,
+                lead.lane_offset,
+                lead.allied,
+                lead.cars.len(),
+                clen,
+            )
+        };
+        let (rear_edge, rear_s, rear_lanes, rear_allied, rear_cars) = {
+            let rear = self
+                .trains
+                .get(usize::from(rear_id))
+                .and_then(|t| t.as_ref())
+                .ok_or("rear train missing")?;
+            if matches!(rear.state, TrainState::Derailing | TrainState::DerailSettled)
+                || rear.vel.abs() > Fx::from_int(5)
+            {
+                return Err("rear train must be stopped");
+            }
+            (rear.edge, rear.s, rear.lanes, rear.allied, rear.cars.len())
+        };
+        if lead_allied != rear_allied {
+            return Err("cannot couple hostile trains");
+        }
+        if lead_cars + rear_cars > usize::from(self.tuning.max_cars_per_train) {
+            return Err("combined consist exceeds max cars");
+        }
+        let edge_lanes = self
+            .edges
+            .get(usize::from(lead_edge))
+            .and_then(|e| e.as_ref())
+            .map_or(0, |e| e.lanes);
+        let new_lanes = lead_lanes.max(rear_lanes);
+        if new_lanes > edge_lanes {
+            return Err("combined consist wider than track");
+        }
+        // Check physical proximity (either on the same edge within tail+160 cells, or world distance <= 200 cells).
+        let close = if lead_edge == rear_edge {
+            let tail_s = if lead_dir >= 0 {
+                lead_s.sub(lead_clen)
+            } else {
+                lead_s.add(lead_clen)
+            };
+            rear_s.sub(tail_s).abs() <= Fx::from_int(180)
+                || rear_s.sub(lead_s).abs() <= Fx::from_int(180)
+        } else if let (Some(lp), Some(rp)) = (
+            self.sample_edge_center(lead_edge, lead_s),
+            self.sample_edge_center(rear_edge, rear_s),
+        ) {
+            let dx = i64::from(lp.pos[0].to_int_trunc() - rp.pos[0].to_int_trunc());
+            let dz = i64::from(lp.pos[2].to_int_trunc() - rp.pos[2].to_int_trunc());
+            dx * dx + dz * dz <= 220 * 220
+        } else {
+            false
+        };
+        if !close {
+            return Err("trains too far apart to couple");
+        }
+        // Release rear train's edge reservations first so wider lane expansion on `lead_edge` succeeds.
+        if let Some(Some(edge)) = self.edges.get_mut(usize::from(rear_edge)) {
+            edge.release_train(rear_id);
+        }
+        if let Some(Some(edge)) = self.edges.get_mut(usize::from(lead_edge)) {
+            edge.release_train(rear_id);
+        }
+        let mut new_off = lead_off;
+        if new_lanes > lead_lanes {
+            if let Some(Some(edge)) = self.edges.get_mut(usize::from(lead_edge)) {
+                let in_place = usize::from(lead_off) + usize::from(new_lanes)
+                    <= usize::from(edge.lanes)
+                    && (usize::from(lead_off)..usize::from(lead_off) + usize::from(new_lanes))
+                        .all(|l| {
+                            edge.lane_reservations[l].is_none()
+                                || edge.lane_reservations[l] == Some(lead_id)
+                        });
+                new_off = if in_place {
+                    lead_off
+                } else if let Some(alt) = edge.first_free_lane_offset(lead_id, new_lanes) {
+                    alt
+                } else {
+                    // Restore rear reservation on failure.
+                    return Err("no free lanes for coupled consist");
+                };
+                edge.release_train(lead_id);
+                let _ = edge.reserve_lanes(lead_id, new_off, new_lanes);
+            }
+        }
+        let rear_taken = self.trains[usize::from(rear_id)].take().unwrap();
+        let gap = self.tuning.coupler_gap_cells;
+        if let Some(Some(lead)) = self.trains.get_mut(usize::from(lead_id)) {
+            lead.lanes = new_lanes;
+            lead.lane_offset = new_off;
+            for car in rear_taken.cars {
+                if car.role == CarRole::TunnelBorer
+                    && lead
+                        .cars
+                        .first()
+                        .is_none_or(|c| c.role != CarRole::TunnelBorer)
+                {
+                    lead.cars.insert(0, car);
+                } else {
+                    lead.cars.push(car);
+                }
+            }
+            Self::recompute_car_offsets(&mut lead.cars, gap);
+        }
+        self.rebuild_train_unit_maps();
+        Ok(())
+    }
+
+    /// Physically reverse a consist in place so every car and mounted building
+    /// remains at its exact world position and orientation (`P1-02`, `P2-4`).
+    /// Rejects mid-junction reversal while trailing cars still overhang onto `trail`.
+    pub fn reverse_consist_in_place(&mut self, train_id: u16) -> bool {
+        let Some(Some(t)) = self.trains.get(usize::from(train_id)) else {
+            return false;
+        };
+        let se_len = self
+            .edges
+            .get(usize::from(t.edge))
+            .and_then(|e| e.as_ref())
+            .map_or(Fx::ZERO, |e| e.total_len);
+        let consist_len = t
+            .cars
+            .last()
+            .map_or(Fx::ZERO, |c| c.offset_s.add(Fx::from_int(c.length_cells / 2)));
+        let straddling = !t.trail.is_empty()
+            && ((t.dir >= 0 && t.s < consist_len)
+                || (t.dir < 0 && t.s.add(consist_len) > se_len));
+        if straddling {
+            return false;
+        }
+        let tail_s = if t.dir >= 0 {
+            t.s.sub(consist_len).clamp(Fx::ZERO, se_len)
+        } else {
+            t.s.add(consist_len).clamp(Fx::ZERO, se_len)
+        };
+        let gap = self.tuning.coupler_gap_cells;
+        if let Some(Some(t_mut)) = self.trains.get_mut(usize::from(train_id)) {
+            t_mut.cars.reverse();
+            // Mirror mounted local XZ offsets and add 180 deg to yaw_offset so each
+            // mounted building keeps its exact physical world position and heading (`P2-4`).
+            for car in &mut t_mut.cars {
+                for m in &mut car.mounted {
+                    m.local_offset[0] = m.local_offset[0].neg();
+                    m.local_offset[2] = m.local_offset[2].neg();
+                    m.yaw_offset = angle::norm(m.yaw_offset.wrapping_add(angle::HALF));
+                }
+            }
+            Self::recompute_car_offsets(&mut t_mut.cars, gap);
+            t_mut.s = tail_s;
+            t_mut.dir = -t_mut.dir;
+            t_mut.vel = Fx::ZERO;
+            t_mut.trail.clear();
+            self.rebuild_train_unit_maps();
+            return true;
+        }
+        false
     }
 
     /// Assign an edge-to-edge route destination for `train_id`.
     /// Handles same-edge and cross-edge reversals physically by flipping lead/tail
-    /// order in place (zero backwards teleportation or 180-deg consist mirroring).
+    /// order in place via `reverse_consist_in_place`.
     pub fn dispatch_train(&mut self, train_id: u16, target_edge: u16, target_s: Fx) -> bool {
         let Some(Some(t)) = self.trains.get(usize::from(train_id)) else {
             return false;
@@ -2359,38 +3083,10 @@ impl RailNetwork {
             return false;
         };
         let speed_cap = Fx::from_int(self.tuning.speed_cap(lanes));
-        let gap = self.tuning.coupler_gap_cells;
-        let se_len = self
-            .edges
-            .get(usize::from(se))
-            .and_then(|e| e.as_ref())
-            .map_or(Fx::ZERO, |e| e.total_len);
-
-        // If reversing direction, physically anchor the new nose at the old tail and
-        // reverse car ordering so every car remains at its exact physical coordinates!
-        // Reject mid-junction reversal if rear cars still straddle a previous edge on `trail`
-        // (avoids teleporting straddling rear cars forward onto `se`).
         let reversing = route[0].dir != sdir;
-        let tail_sample = if reversing {
-            let consist_len = t
-                .cars
-                .last()
-                .map_or(Fx::ZERO, |c| c.offset_s.add(Fx::from_int(c.length_cells / 2)));
-            let straddling = !t.trail.is_empty()
-                && ((sdir >= 0 && cur_s < consist_len)
-                    || (sdir < 0 && cur_s.add(consist_len) > se_len));
-            if straddling {
-                return false;
-            }
-            let tail_s = if sdir >= 0 {
-                cur_s.sub(consist_len).clamp(Fx::ZERO, se_len)
-            } else {
-                cur_s.add(consist_len).clamp(Fx::ZERO, se_len)
-            };
-            Some(tail_s)
-        } else {
-            None
-        };
+        if reversing && !self.reverse_consist_in_place(train_id) {
+            return false;
+        }
 
         // Align ONLY unlocked switches along the planned route so visual lamps match the route
         // without throwing a switch underneath another occupying consist.
@@ -2424,13 +3120,6 @@ impl RailNetwork {
         }
 
         if let Some(Some(t_mut)) = self.trains.get_mut(usize::from(train_id)) {
-            if let Some(new_s) = tail_sample {
-                t_mut.cars.reverse();
-                Self::recompute_car_offsets(&mut t_mut.cars, gap);
-                t_mut.s = new_s;
-                t_mut.vel = Fx::ZERO;
-                t_mut.trail.clear();
-            }
             t_mut.dir = route[0].dir;
             t_mut.route = route;
             t_mut.route_cursor = 0;
@@ -2443,13 +3132,80 @@ impl RailNetwork {
             t_mut.stop_cursor = 0;
             t_mut.target_vel = speed_cap;
             t_mut.state = TrainState::Moving;
-            self.rebuild_derived_caches();
+            return true;
+        }
+        false
+    }
+
+    /// Append a cyclic shuttle stop to `train_id`'s schedule (`P1-15`, `Shift+RMB`).
+    /// If the train currently has no active schedule or is `Idle` on a single `HoldPosition`,
+    /// converts it into a live multi-stop shuttle loop cleanly!
+    pub fn append_stop(
+        &mut self,
+        train_id: u16,
+        target_edge: u16,
+        target_s: Fx,
+        wait_mode: WaitMode,
+    ) -> bool {
+        let Some(Some(t)) = self.trains.get(usize::from(train_id)) else {
+            return false;
+        };
+        if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+            || t.schedule.len() >= 16
+        {
+            return false;
+        }
+        let target_len = match self.edges.get(usize::from(target_edge)).and_then(|e| e.as_ref()) {
+            Some(e) if e.allied == t.allied && e.lanes >= t.lanes => e.total_len,
+            _ => return false,
+        };
+        let clamped_s = target_s.clamp(Fx::ZERO, target_len);
+        let needs_initial_dispatch = t.schedule.is_empty();
+        if needs_initial_dispatch {
+            let cur_edge = t.edge;
+            let cur_s = t.s;
+            if !self.dispatch_train(train_id, target_edge, clamped_s) {
+                return false;
+            }
+            if let Some(Some(t_mut)) = self.trains.get_mut(usize::from(train_id)) {
+                if let Some(first) = t_mut.schedule.first_mut() {
+                    first.wait_mode = wait_mode;
+                    first.wait_ticks = 40;
+                }
+                // Record origin as the return leg so even 1 Shift+RMB from a station forms a shuttle!
+                if cur_edge != target_edge || cur_s.sub(clamped_s).abs() > Fx::from_int(32) {
+                    t_mut.schedule.push(TrainStop {
+                        edge: cur_edge,
+                        s: cur_s,
+                        wait_mode: WaitMode::FixedTicks,
+                        wait_ticks: 40,
+                    });
+                }
+            }
+            return true;
+        }
+        if let Some(Some(t_mut)) = self.trains.get_mut(usize::from(train_id)) {
+            // Convert any earlier `HoldPosition` stops into timed dwells so the shuttle cycles.
+            for st in &mut t_mut.schedule {
+                if st.wait_mode == WaitMode::HoldPosition {
+                    st.wait_mode = WaitMode::FixedTicks;
+                    st.wait_ticks = 40;
+                }
+            }
+            t_mut.schedule.push(TrainStop {
+                edge: target_edge,
+                s: clamped_s,
+                wait_mode,
+                wait_ticks: 40,
+            });
             return true;
         }
         false
     }
 
     /// Register a `RailLoader` portal on the nearest track edge.
+    /// Uses `MatterKind::Hauler` so raw-ore `MaterialMix` transfers seamlessly from
+    /// `Crawler` tanks through `RailLoader` into `RailWagon`s and back to base refining (`P1-14`).
     pub fn register_loader(
         &mut self,
         unit_id: usize,
@@ -2466,7 +3222,7 @@ impl RailNetwork {
             existing.mode = mode;
             return Some((edge, s));
         }
-        let buffer = ledger.create(MatterKind::Pipeline, 0, self.tuning.loader_buffer_iu);
+        let buffer = ledger.create(MatterKind::Hauler, 0, self.tuning.loader_buffer_iu);
         self.loaders.push(RailLoaderState {
             unit_id,
             edge,
@@ -2611,45 +3367,82 @@ impl RailNetwork {
                 }
             }
         }
-        // Pass 2: reserve next edge along route ONLY within stopping lookahead;
-        // if occupied or broken, hold at signal.
+        // Pass 2: reserve next edge along route (or active switch branch when `route` is
+        // empty, `P1-07`) ONLY within stopping lookahead; if occupied or broken, hold at signal.
         for tid in 0..self.trains.len() {
             let Some(Some(t)) = self.trains.get(tid) else {
                 continue;
             };
-            if !matches!(t.state, TrainState::Moving | TrainState::WaitingSignal) {
+            if !matches!(
+                t.state,
+                TrainState::Moving | TrainState::WaitingSignal | TrainState::Boring
+            ) {
                 continue;
             }
-            let next_step = t.route.get(t.route_cursor + 1).copied();
             let train_id = tid as u16;
             let train_lanes = t.lanes;
-            if let Some(ns) = next_step {
-                let cur_edge_len = self
-                    .edges
-                    .get(usize::from(t.edge))
-                    .and_then(|e| e.as_ref())
-                    .map_or(Fx::ZERO, |e| e.total_len);
-                let dist_to_exit = if t.dir >= 0 {
-                    cur_edge_len.sub(t.s)
+            let train_allied = t.allied;
+            let cur_edge_id = t.edge;
+            let cur_dir = t.dir;
+            let cur_s = t.s;
+            let was_boring = t.state == TrainState::Boring;
+            let (cur_edge_len, exit_node) = match self
+                .edges
+                .get(usize::from(cur_edge_id))
+                .and_then(|e| e.as_ref())
+            {
+                Some(e) => (e.total_len, if cur_dir >= 0 { e.b } else { e.a }),
+                None => continue,
+            };
+            let dist_to_exit = if cur_dir >= 0 {
+                cur_edge_len.sub(cur_s)
+            } else {
+                cur_s
+            };
+            let lookahead = Fx::from_int(260);
+            if dist_to_exit > lookahead {
+                continue;
+            }
+            let next_info: Option<(u16, u8, bool)> =
+                if let Some(ns) = t.route.get(t.route_cursor + 1).copied() {
+                    Some((ns.edge, ns.lane_offset, true))
+                } else if t.route.is_empty() {
+                    // Fallback to active outgoing branch at `exit_node` (`P1-07`) so
+                    // switch-driven trains waiting at a red signal recover once clear.
+                    self.nodes
+                        .get(usize::from(exit_node))
+                        .and_then(|n| n.as_ref())
+                        .and_then(|node| {
+                            if node.edges.is_empty() {
+                                return None;
+                            }
+                            let idx = usize::from(node.switch_target) % node.edges.len();
+                            let cand = node.edges[idx];
+                            if cand == cur_edge_id {
+                                return None;
+                            }
+                            let ne = self.edges.get(usize::from(cand))?.as_ref()?;
+                            if ne.allied == train_allied && ne.lanes >= train_lanes {
+                                Some((cand, t.lane_offset.min(ne.lanes - train_lanes), false))
+                            } else {
+                                None
+                            }
+                        })
                 } else {
-                    t.s
+                    None
                 };
-                // Only claim next block when approaching within stopping distance + 120 cells.
-                let lookahead = Fx::from_int(260);
-                if dist_to_exit > lookahead {
-                    continue;
-                }
-                let passable = self.edge_passable(ns.edge);
+            if let Some((next_eid, want_off, from_route)) = next_info {
+                let passable = self.edge_passable(next_eid);
                 let mut reserved = false;
                 if passable {
-                    if let Some(Some(next_edge)) = self.edges.get_mut(usize::from(ns.edge)) {
-                        if next_edge.reserve_lanes(train_id, ns.lane_offset, train_lanes) {
+                    if let Some(Some(next_edge)) = self.edges.get_mut(usize::from(next_eid)) {
+                        if next_edge.reserve_lanes(train_id, want_off, train_lanes) {
                             reserved = true;
                         } else if let Some(alt_off) =
                             next_edge.first_free_lane_offset(train_id, train_lanes)
                         {
                             reserved = next_edge.reserve_lanes(train_id, alt_off, train_lanes);
-                            if reserved {
+                            if reserved && from_route {
                                 if let Some(Some(t_mut)) = self.trains.get_mut(tid) {
                                     if let Some(step) = t_mut.route.get_mut(t_mut.route_cursor + 1)
                                     {
@@ -2664,32 +3457,89 @@ impl RailNetwork {
                     if !reserved {
                         t_mut.state = TrainState::WaitingSignal;
                     } else if t_mut.state == TrainState::WaitingSignal {
-                        t_mut.state = TrainState::Moving;
+                        t_mut.state = if was_boring {
+                            TrainState::Boring
+                        } else {
+                            TrainState::Moving
+                        };
                     }
                 }
             }
         }
 
-        // Update level crossings with anti-starvation timer.
+        // Update level crossings checking the full consist span (`t.edge` + `t.trail`)
+        // and suppressing anti-starvation yield whenever any car physically occupies
+        // the crossing envelope (`P1-10`).
         let approach = Fx::from_int(self.tuning.crossing_approach_cells);
         let starve = self.tuning.crossing_starve_ticks;
-        for c_opt in &mut self.crossings {
-            let Some(c) = c_opt else { continue };
+        let on_margin = Fx::from_int(48);
+        // Compute crossing status without holding a mutable borrow over `self.crossings`.
+        let mut crossing_flags: Vec<(bool, bool)> = Vec::with_capacity(self.crossings.len());
+        for c_opt in &self.crossings {
+            let Some(c) = c_opt else {
+                crossing_flags.push((false, false));
+                continue;
+            };
             let mut train_approaching = false;
+            let mut train_on_crossing = false;
             for t_opt in &self.trains {
                 let Some(t) = t_opt else { continue };
                 if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
                     continue;
                 }
+                let consist_len = t
+                    .cars
+                    .last()
+                    .map_or(Fx::ZERO, |car| car.offset_s.add(Fx::from_int(car.length_cells / 2)));
                 if t.edge == c.edge {
-                    let dist = t.s.sub(c.s).abs();
+                    let (span_lo, span_hi) = if t.dir >= 0 {
+                        (t.s.sub(consist_len).max(Fx::ZERO), t.s)
+                    } else {
+                        (t.s, t.s.add(consist_len))
+                    };
+                    if c.s >= span_lo.sub(on_margin) && c.s <= span_hi.add(on_margin) {
+                        train_on_crossing = true;
+                        train_approaching = true;
+                        break;
+                    }
+                    let dist = if c.s < span_lo {
+                        span_lo.sub(c.s)
+                    } else {
+                        c.s.sub(span_hi)
+                    };
                     if dist <= approach {
                         train_approaching = true;
+                    }
+                }
+                if !train_on_crossing && t.trail.iter().any(|&(pe, _, _)| pe == c.edge) {
+                    for car in &t.cars {
+                        if let Some((_, ce, car_s, _, _)) = self.sample_car_point(t, car.offset_s) {
+                            if ce == c.edge {
+                                let half = Fx::from_int(car.length_cells / 2).add(on_margin);
+                                if car_s.sub(c.s).abs() <= half {
+                                    train_on_crossing = true;
+                                    train_approaching = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if train_on_crossing {
                         break;
                     }
                 }
             }
-            if c.yield_ticks > 0 {
+            crossing_flags.push((train_approaching, train_on_crossing));
+        }
+        for (c_opt, (train_approaching, train_on_crossing)) in
+            self.crossings.iter_mut().zip(crossing_flags)
+        {
+            let Some(c) = c_opt else { continue };
+            if train_on_crossing {
+                // Physical train on the crossing ALWAYS keeps gates down (`P1-10`).
+                c.gate_closed = true;
+                c.yield_ticks = 0;
+            } else if c.yield_ticks > 0 {
                 c.yield_ticks -= 1;
                 c.gate_closed = false;
                 c.closed_ticks = 0;
@@ -2708,14 +3558,14 @@ impl RailNetwork {
         }
     }
 
-    /// Sample world pose `(center_pos, tangent, right, up, heading_bins)` at
+    /// Sample world pose `(ChordSample, edge_id, edge_s, lane_offset, dir)` at
     /// longitudinal offset `back_s` behind a train's nose, smoothly walking
-    /// back into `train.trail` across junctions when trailing cars straddle edges.
+    /// back into `train.trail` across junctions when trailing cars straddle edges (`P1-03`, `P2-1`).
     pub fn sample_car_point(
         &self,
         train: &Train,
         back_s: Fx,
-    ) -> Option<(ChordSample, u16, u8, i8)> {
+    ) -> Option<(ChordSample, u16, Fx, u8, i8)> {
         let mut cur_edge = train.edge;
         let mut cur_dir = train.dir;
         let mut cur_lane_off = train.lane_offset;
@@ -2723,7 +3573,7 @@ impl RailNetwork {
         let mut cur_s = train.s;
         let mut trail_idx = train.trail.len();
 
-        for _ in 0..8 {
+        for _ in 0..=train.trail.len() {
             let edge = self.edges.get(usize::from(cur_edge))?.as_ref()?;
             let lut = self.chord_luts.get(&cur_edge)?;
             let target_s = if cur_dir >= 0 {
@@ -2744,7 +3594,7 @@ impl RailNetwork {
                     cs.tangent = [cs.tangent[0].neg(), cs.tangent[1].neg(), cs.tangent[2].neg()];
                     cs.right = [cs.right[0].neg(), cs.right[1].neg(), cs.right[2].neg()];
                 }
-                return Some((cs, cur_edge, cur_lane_off, cur_dir));
+                return Some((cs, cur_edge, target_s, cur_lane_off, cur_dir));
             }
             // Spill into the previous traversed edge in `train.trail`.
             let overflow = if cur_dir >= 0 {
@@ -2767,7 +3617,7 @@ impl RailNetwork {
                     cs.tangent = [cs.tangent[0].neg(), cs.tangent[1].neg(), cs.tangent[2].neg()];
                     cs.right = [cs.right[0].neg(), cs.right[1].neg(), cs.right[2].neg()];
                 }
-                return Some((cs, cur_edge, cur_lane_off, cur_dir));
+                return Some((cs, cur_edge, clamped, cur_lane_off, cur_dir));
             }
             trail_idx -= 1;
             let (pe, pdir, poff) = train.trail[trail_idx];
@@ -2832,6 +3682,9 @@ impl RailNetwork {
             out.rail_nodes.push(PublishedRailNode {
                 id: nid as u16,
                 pos: n.pos,
+                tangent_milli: n
+                    .tangent
+                    .map(|v| v.mul(Fx::from_int(1000)).to_int_trunc()),
                 lanes: n.lanes,
                 allied: n.allied,
                 degree: n.edges.len().min(255) as u8,
@@ -2900,10 +3753,7 @@ impl RailNetwork {
                 }
                 for m in &car.mounted {
                     mounted_units.push((m.unit_id, car.unit_id));
-                    mounted_slots.push((
-                        car.unit_id,
-                        [m.local_offset[0].to_int_trunc(), m.local_offset[2].to_int_trunc()],
-                    ));
+                    mounted_slots.push(MountedSlot::new(car.unit_id, m));
                 }
             }
             out.trains.push(PublishedTrain {
@@ -2930,6 +3780,11 @@ impl RailNetwork {
             let Some(c) = c_opt else { continue };
             out.crossings.push(PublishedCrossing {
                 pos: c.pos,
+                tangent_milli: [
+                    c.axis[0].mul(Fx::from_int(1000)).to_int_trunc(),
+                    0,
+                    c.axis[1].mul(Fx::from_int(1000)).to_int_trunc(),
+                ],
                 half_width: c.half_width,
                 gate_closed: c.gate_closed,
             });
@@ -2966,16 +3821,17 @@ impl RailNetwork {
         out
     }
 
-    /// Serialize `RailNetwork` + `dynamic_spans` + owned shields into envelope `99`.
+    /// Serialize `RailNetwork` + `dynamic_spans` + owned shields + custom bodies into envelope `99`.
     /// Never writes derived caches (`chord_luts`, `chunk_index`, lookup maps).
     pub fn save_envelope(
         &self,
         b: &mut Blob,
         dynamic_spans: &[DynamicSpan],
         owned_shields: &[(usize, bool, [i32; 3], i32, u32, u32, u32)],
+        custom_bodies: &[(usize, u8, u8)],
     ) {
         b.u32(ENVELOPE_TAG);
-        b.u32(1); // wire format version 1
+        b.u32(2); // wire format version 2
         b.u16(self.next_block_id);
         for esc in self.build_escrow {
             match esc {
@@ -3214,7 +4070,13 @@ impl RailNetwork {
                     Some(tid) => b.u16(tid),
                 }
                 b.u32(ord.ticks_left);
+                b.u32(ord.total_ticks);
                 b.u64(ord.paid_iu);
+                b.u64(ord.cost_iu);
+                match ord.escrow {
+                    None => b.u32(u32::MAX),
+                    Some(cid) => b.u32(cid),
+                }
             }
         }
         b.u32(self.loaders.len() as u32);
@@ -3248,6 +4110,13 @@ impl RailNetwork {
             b.u32(down);
             b.u32(hits);
         }
+        // Custom non-default RailDeck / RailDepot voxel bodies (`NEW-P0-2`, includes dead wrecks).
+        b.u32(custom_bodies.len() as u32);
+        for &(uid, lanes_w, len_slots) in custom_bodies {
+            b.u32(uid as u32);
+            b.u8(lanes_w);
+            b.u8(len_slots);
+        }
     }
 }
 
@@ -3279,12 +4148,15 @@ pub struct SavedRailEnvelope {
     pub network: RailNetwork,
     pub dynamic_spans: Vec<DynamicSpan>,
     pub owned_shields: Vec<(usize, bool, [i32; 3], i32, u32, u32, u32)>,
+    /// `(unit_id, lanes_w, len_slots)` for every custom `RailDeck` / `RailDepot` body
+    /// (both alive and destroyed wrecks, `NEW-P0-2`).
+    pub custom_bodies: Vec<(usize, u8, u8)>,
 }
 
 impl SavedRailEnvelope {
     pub fn read(s: &mut Scan<'_>, tuning: RailTuning) -> Option<Self> {
         let fmt = s.u32();
-        if !s.ok() || fmt != 1 {
+        if !s.ok() || !(1..=2).contains(&fmt) {
             return None;
         }
         let mut net = RailNetwork::new(tuning);
@@ -3710,6 +4582,7 @@ impl SavedRailEnvelope {
         if !s.ok() || n_depots > MAX_RAIL_NODES || n_depots.saturating_mul(20) > s.left() {
             return None;
         }
+        let ord_stride = if fmt >= 2 { 34 } else { 18 };
         for _ in 0..n_depots {
             let unit_id = s.u32() as usize;
             let edge = s.u16();
@@ -3722,7 +4595,7 @@ impl SavedRailEnvelope {
                 || lanes == 0
                 || lanes > MAX_RAIL_LANES
                 || nq > 64
-                || nq.saturating_mul(18) > s.left()
+                || nq.saturating_mul(ord_stride) > s.left()
             {
                 return None;
             }
@@ -3735,11 +4608,24 @@ impl SavedRailEnvelope {
                 let tt = s.u16();
                 let target_train = (tt != u16::MAX).then_some(tt);
                 let ticks_left = s.u32();
-                let paid_iu = s.u64();
+                let (total_ticks, paid_iu, cost_iu, escrow) = if fmt >= 2 {
+                    let tot = s.u32();
+                    let paid = s.u64();
+                    let cost = s.u64();
+                    let esc_raw = s.u32();
+                    let esc = (esc_raw != u32::MAX).then_some(esc_raw);
+                    (tot, paid, cost, esc)
+                } else {
+                    let paid = s.u64();
+                    (0, paid, 0, None)
+                };
                 if !kind.rail_car()
                     || lanes_w == 0
                     || lanes_w > lanes
-                    || paid_iu != 0
+                    || ticks_left == 0
+                    || (fmt >= 2 && (total_ticks < ticks_left || cost_iu == 0))
+                    || paid_iu > cost_iu
+                    || (paid_iu != 0 && escrow.is_none())
                     || len_slots == 0
                     || len_slots > 4
                 {
@@ -3751,7 +4637,10 @@ impl SavedRailEnvelope {
                     len_slots,
                     target_train,
                     ticks_left,
+                    total_ticks,
                     paid_iu,
+                    cost_iu,
+                    escrow,
                 });
             }
             net.depots.push(RailDepotState {
@@ -3823,6 +4712,24 @@ impl SavedRailEnvelope {
             }
             owned_shields.push((owner, allied, at, radius, charge, down, hits));
         }
+        // Custom non-default RailDeck / RailDepot bodies (v2+)
+        let mut custom_bodies = Vec::new();
+        if fmt >= 2 {
+            let n_cb = s.u32() as usize;
+            if !s.ok() || n_cb > 1024 || n_cb.saturating_mul(6) > s.left() {
+                return None;
+            }
+            custom_bodies.reserve(n_cb);
+            for _ in 0..n_cb {
+                let uid = s.u32() as usize;
+                let lanes_w = s.u8();
+                let len_slots = s.u8();
+                if !s.ok() || lanes_w == 0 || lanes_w > MAX_RAIL_LANES || len_slots == 0 || len_slots > 4 {
+                    return None;
+                }
+                custom_bodies.push((uid, lanes_w, len_slots));
+            }
+        }
 
         if !s.ok() {
             return None;
@@ -3832,39 +4739,111 @@ impl SavedRailEnvelope {
             network: net,
             dynamic_spans,
             owned_shields,
+            custom_bodies,
         })
     }
 
     /// Strict cross-reference validation against the restored world, unit roster,
-    /// and matter `Ledger` (rejects untrusted OOB unit IDs, aliased/dead containers,
-    /// and out-of-world dynamic spans/shields before `restore_inner` commits).
+    /// and ALL non-rail matter `Ledger` containers (`P0-04`, `NEW-P0-2`).
+    /// Rejects untrusted OOB unit/edge/node/section IDs, duplicate unit assignments,
+    /// aliased/dead/wrong-kind containers, and out-of-world dynamic spans/shields
+    /// before `restore_inner` commits.
     pub fn validate_against(
         &self,
         world_size: [u32; 3],
         units: &[super::RangeUnit],
+        unit_allied: impl Fn(usize) -> bool,
         ledger: &Ledger,
-        ground_id: ContainerId,
-        body_containers: &BTreeSet<ContainerId>,
+        non_rail_cids: &BTreeSet<ContainerId>,
     ) -> bool {
         let mut rail_cids: BTreeSet<ContainerId> = BTreeSet::new();
         let mut check_cid = |cid: ContainerId, expected: MatterKind| -> bool {
-            if cid == ground_id || body_containers.contains(&cid) || !rail_cids.insert(cid) {
+            if non_rail_cids.contains(&cid) || !rail_cids.insert(cid) {
                 return false;
             }
             ledger
                 .try_get(cid)
                 .is_some_and(|c| c.alive && c.kind == expected)
         };
+        let edge_exists = |eid: u16| {
+            self.network
+                .edges
+                .get(usize::from(eid))
+                .and_then(|e| e.as_ref())
+                .is_some()
+        };
+        let node_exists = |nid: u16| {
+            self.network
+                .nodes
+                .get(usize::from(nid))
+                .and_then(|n| n.as_ref())
+                .is_some()
+        };
+        let sec_exists = |sid: u32| {
+            self.network
+                .sections
+                .get(sid as usize)
+                .and_then(|s| s.as_ref())
+                .is_some()
+        };
+
         for esc in self.network.build_escrow.into_iter().flatten() {
             if !check_cid(esc, MatterKind::Pipeline) {
                 return false;
             }
         }
+        for n in self.network.nodes.iter().flatten() {
+            if !n.edges.iter().all(|&eid| edge_exists(eid)) {
+                return false;
+            }
+        }
+        for e in self.network.edges.iter().flatten() {
+            if !node_exists(e.a)
+                || !node_exists(e.b)
+                || !e.sections.iter().all(|&sid| sec_exists(sid))
+                || e.dynamic_span_idx
+                    .is_some_and(|si| si >= self.dynamic_spans.len())
+            {
+                return false;
+            }
+            for r in e.lane_reservations.into_iter().flatten() {
+                if self
+                    .network
+                    .trains
+                    .get(usize::from(r))
+                    .and_then(|t| t.as_ref())
+                    .is_none()
+                {
+                    return false;
+                }
+            }
+        }
+        for sec in self.network.sections.iter().flatten() {
+            if !edge_exists(sec.edge) {
+                return false;
+            }
+        }
+        for c in self.network.crossings.iter().flatten() {
+            if !edge_exists(c.edge) {
+                return false;
+            }
+        }
+
         let mut attached = BTreeSet::new();
         for t in self.network.trains.iter().flatten() {
+            if !edge_exists(t.edge)
+                || !t.route.iter().all(|rs| edge_exists(rs.edge))
+                || !t.schedule.iter().all(|st| edge_exists(st.edge))
+                || !t.trail.iter().all(|&(pe, _, _)| edge_exists(pe))
+                || (!t.route.is_empty() && t.route_cursor >= t.route.len())
+                || (!t.schedule.is_empty() && t.stop_cursor >= t.schedule.len())
+            {
+                return false;
+            }
             for car in &t.cars {
                 if !attached.insert(car.unit_id) || car.unit_id >= units.len()
                     || CarRole::from_kind(units[car.unit_id].kind) != Some(car.role)
+                    || unit_allied(car.unit_id) != t.allied
                 {
                     return false;
                 }
@@ -3876,21 +4855,59 @@ impl SavedRailEnvelope {
                 for m in &car.mounted {
                     if !attached.insert(m.unit_id) || m.unit_id >= units.len()
                         || !units[m.unit_id].kind.mountable_on_deck()
+                        || unit_allied(m.unit_id) != t.allied
                     {
                         return false;
                     }
                 }
             }
         }
+        let mut seen_depots: BTreeSet<usize> = BTreeSet::new();
         for dep in &self.network.depots {
-            if dep.unit_id >= units.len() || units[dep.unit_id].kind != RangeUnitKind::RailDepot {
+            if dep.unit_id >= units.len()
+                || units[dep.unit_id].kind != RangeUnitKind::RailDepot
+                || unit_allied(dep.unit_id) != dep.allied
+                || !edge_exists(dep.edge)
+                || !seen_depots.insert(dep.unit_id)
+            {
                 return false;
             }
+            for (i, ord) in dep.queue.iter().enumerate() {
+                if let Some(esc) = ord.escrow {
+                    if i != 0 || !check_cid(esc, MatterKind::Body)
+                        || !ledger.try_get(esc).is_some_and(|c| {
+                            c.held == ord.paid_iu && c.cap == ord.cost_iu
+                        })
+                    {
+                        return false;
+                    }
+                }
+            }
         }
+        let mut seen_loaders: BTreeSet<usize> = BTreeSet::new();
         for l in &self.network.loaders {
             if l.unit_id >= units.len()
                 || units[l.unit_id].kind != RangeUnitKind::RailLoader
-                || !check_cid(l.buffer, MatterKind::Pipeline)
+                || unit_allied(l.unit_id) != l.allied
+                || !edge_exists(l.edge)
+                || !seen_loaders.insert(l.unit_id)
+                || !check_cid(l.buffer, MatterKind::Hauler)
+            {
+                return false;
+            }
+        }
+        let mut seen_cb: BTreeSet<usize> = BTreeSet::new();
+        for &(uid, lanes_w, len_slots) in &self.custom_bodies {
+            if uid >= units.len()
+                || !matches!(
+                    units[uid].kind,
+                    RangeUnitKind::RailDeck | RangeUnitKind::RailDepot | RangeUnitKind::RailLoco
+                )
+                || lanes_w == 0
+                || lanes_w > MAX_RAIL_LANES
+                || len_slots == 0
+                || len_slots > 4
+                || !seen_cb.insert(uid)
             {
                 return false;
             }
@@ -3915,11 +4932,14 @@ impl SavedRailEnvelope {
     }
 }
 
-/// Deterministic helper: horizontal tunnel boring step for a `RailBorer` or
-/// horizontal-mode `Crawler` along heading `forward` (`unit` forward tangent).
+/// Deterministic helper: horizontal tunnel boring step for a `RailBorer` along
+/// heading `forward` (`unit` forward tangent).
 /// Carves an arched gallery of `radius` cells ahead of `nose`, follows track
 /// grade `forward[1]`, respects `min_rock_roof` cohesive cover above the crown,
-/// skips water cells and occupied unit footprints, and returns dug cells.
+/// skips air/track bed/rail steel/blast-claimed cells/water/units FIRST (`P1-17`,
+/// `P1-09`, `NEW-P0-3`), stops once queued matter reaches `max_matter_room`
+/// (zero `Sink::Pulverised`!), and tags edits with `by_tag = RAIL_BORER_DIG_TAG | tid`
+/// so `credit_rail_borer_digs()` reveals confirmed removals strictly after `world.flush()`.
 #[allow(clippy::too_many_arguments)]
 pub fn bore_horizontal_gallery(
     world: &mut World,
@@ -3932,27 +4952,34 @@ pub fn bore_horizontal_gallery(
     reach: i32,
     min_rock_roof: i32,
     budget: usize,
+    by_tag: u32,
+    bed_mat: u16,
+    rail_mat: u16,
+    max_matter_room: u64,
+    per_voxel_matter: impl Fn(u16) -> u64,
+    is_claimed: impl Fn(u32, u32, u32) -> bool,
     is_water: impl Fn([u32; 3]) -> bool,
     unit_boxes: &[([i32; 3], [i32; 3])],
-) -> Vec<([u32; 3], u16)> {
-    let mut dug = Vec::new();
-    if budget == 0 {
-        return dug;
+) -> usize {
+    let mut queued = 0usize;
+    let mut queued_matter = 0u64;
+    if budget == 0 || max_matter_room == 0 {
+        return 0;
     }
     let half_w = (i32::from(lanes.max(1)) * lane_pitch) / 2 + 4;
     let r = radius.max(12);
     let r2 = r * r;
     let roof_req = min_rock_roof.max(4);
     let mut dist = 4i32;
-    while dist <= reach && dug.len() < budget {
+    'outer: while dist <= reach && queued < budget {
         let df = Fx::from_int(dist);
         let cx = Fx::from_int(nose[0]).add(forward[0].mul(df));
         let cy = Fx::from_int(nose[1]).add(forward[1].mul(df)).to_int_trunc();
         let cz = Fx::from_int(nose[2]).add(forward[2].mul(df));
         let crown_top = cy + r * 2;
         for dl in -half_w..=half_w {
-            if dug.len() >= budget {
-                break;
+            if queued >= budget {
+                break 'outer;
             }
             let lat = Fx::from_int(dl);
             let x = cx.add(right[0].mul(lat)).to_int_trunc();
@@ -3960,10 +4987,10 @@ pub fn bore_horizontal_gallery(
             if x < 1 || z < 1 || x >= world.nx as i32 - 1 || z >= world.nz as i32 - 1 {
                 continue;
             }
-            // Enforce cohesive rock roof cover above the arch crown: if terrain above the
-            // crown is shallower than `min_rock_roof / 2`, cap excavation below the surface
-            // so horizontal boring preserves native roof arches where terrain permits.
             let col_ceil = world.column_ceiling(x as u32, z as u32) as i32;
+            if col_ceil <= cy {
+                continue;
+            }
             let roof_cover = col_ceil - crown_top;
             let max_dy = if roof_cover < roof_req / 2 && col_ceil > cy + r {
                 (col_ceil - cy - roof_req / 2).max(r)
@@ -3971,8 +4998,8 @@ pub fn bore_horizontal_gallery(
                 r * 2
             };
             for dy in 0..=max_dy {
-                if dug.len() >= budget {
-                    break;
+                if queued >= budget {
+                    break 'outer;
                 }
                 let y = cy + dy;
                 if y < 2 || y >= world.ny as i32 - 2 {
@@ -3986,26 +5013,43 @@ pub fn bore_horizontal_gallery(
                         continue;
                     }
                 }
+                let (ux, uy, uz) = (x as u32, y as u32, z as u32);
+                // Fast-path material check FIRST (`P1-17`) + protect rail bed & steel piers (`P1-09`).
+                let mat = world.material(ux, uy, uz);
+                if mat == AIR || mat == bed_mat || mat == rail_mat || world.on_frame(ux, uy, uz) {
+                    continue;
+                }
+                if world.has_pending_dig(ux, uy, uz)
+                    || is_claimed(ux, uy, uz)
+                    || is_water([ux, uy, uz])
+                {
+                    continue;
+                }
                 // Never excavate into or directly beneath an existing unit hull.
                 if unit_boxes.iter().any(|&(lo, hi)| {
                     x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2]
                 }) {
                     continue;
                 }
-                let (ux, uy, uz) = (x as u32, y as u32, z as u32);
-                if is_water([ux, uy, uz]) {
-                    continue;
+                let cost = per_voxel_matter(mat);
+                if queued_matter.saturating_add(cost) > max_matter_room {
+                    // Hopper full — pause boring cleanly (zero `Sink::Pulverised`, `NEW-P0-3`).
+                    break 'outer;
                 }
-                let mat = world.material(ux, uy, uz);
-                if mat != AIR && !world.on_frame(ux, uy, uz) && !world.has_pending_dig(ux, uy, uz) {
-                    world.queue_edit(Edit::dig(ux, uy, uz));
-                    dug.push(([ux, uy, uz], mat));
-                }
+                world.queue_edit(Edit {
+                    x: ux,
+                    y: uy,
+                    z: uz,
+                    mat: AIR,
+                    by: by_tag,
+                });
+                queued_matter = queued_matter.saturating_add(cost);
+                queued += 1;
             }
         }
         dist += 1;
     }
-    dug
+    queued
 }
 
 /// Computes exact train speed step (cells/s) for 1 tick (`1 / TICKS_PER_SECOND`)

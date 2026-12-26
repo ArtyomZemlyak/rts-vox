@@ -9214,14 +9214,20 @@ impl BlastRange {
             b.u64(crate::blast::foundry::catalog_fingerprint());
         }
         let owned_shields = self.owned_shield_records();
-        if self.rails.is_some() || !self.dynamic_spans.is_empty() || !owned_shields.is_empty() {
+        let custom_bodies = self.custom_rail_body_records();
+        if self.rails.is_some()
+            || !self.dynamic_spans.is_empty()
+            || !owned_shields.is_empty()
+            || !custom_bodies.is_empty()
+        {
             if let Some(r) = &self.rails {
-                r.save_envelope(&mut b, &self.dynamic_spans, &owned_shields);
+                r.save_envelope(&mut b, &self.dynamic_spans, &owned_shields, &custom_bodies);
             } else {
                 rail::RailNetwork::new(modding::rail::RailTuning::stock()).save_envelope(
                     &mut b,
                     &self.dynamic_spans,
                     &owned_shields,
+                    &custom_bodies,
                 );
             }
         }
@@ -9766,7 +9772,7 @@ impl BlastRange {
                     .any(|u| u.kind.canister() || artillery::elevates(u.kind))
                 || artillery::elevates(self.gun.kind))
         {
-            let format = if self.has_production() {
+            let format = if self.has_production() || !self.spawned.is_empty() {
                 65
             } else if self.has_reclaim() {
                 64
@@ -10345,6 +10351,10 @@ impl BlastRange {
         } else {
             Self::build_scene(config, None, extended, witness)
         };
+        // Clear any layout-initialized railway state so snapshots without Envelope 99
+        // never inherit stale `init_layout_rails()` networks or spans (`P0-04`).
+        r.rails = None;
+        r.dynamic_spans.clear();
         // Version 65 is production's, with whatever sections the economy
         // has; 64 is the reclaim's, with or without banks; below it 63 is
         // exactly the banks'.
@@ -10494,29 +10504,7 @@ impl BlastRange {
         if siege_slots.iter().any(|&id| id > gun_id) { return None; }
         if greben_slots.iter().any(|&id| id > gun_id) { return None; }
         if let Some(sr) = &saved_rails {
-            for t in sr.network.trains.iter().flatten() {
-                for car in &t.cars {
-                    if (car.role == rail::CarRole::FlatDeck
-                        && (car.lanes_w != 1 || car.len_slots != 2))
-                        || (car.role == rail::CarRole::Locomotive && car.lanes_w > 1)
-                    {
-                        if let Some(u) = r.units.get_mut(car.unit_id) {
-                            let template = match (u.kind, car.role) {
-                                (RangeUnitKind::RailDeck, rail::CarRole::FlatDeck) =>
-                                    voxel::unit::rail_deck(car.lanes_w, car.len_slots),
-                                (RangeUnitKind::RailLoco, rail::CarRole::Locomotive) =>
-                                    voxel::unit::rail_loco_bank(car.lanes_w),
-                                _ => return None,
-                            };
-                            *u = RangeUnit::with_body(u.kind, u.at, template);
-                            r.matter.replace_body_tables(car.unit_id, u);
-                            if let Some(c) = r.layout.as_ref().and_then(|l| l.course.as_ref()) {
-                                u.apply_course(c);
-                            }
-                        }
-                    }
-                }
-            }
+            r.restore_rail_templates(sr)?;
         }
         let turret_angle = r.turret.angle;
         // Choose the saved intact variant before validating dents/removals.
@@ -10745,41 +10733,6 @@ impl BlastRange {
             if sh.charge > r.shield_tuning.capacity || sh.down > r.shield_tuning.overload_ticks {
                 return None;
             }
-        }
-        if let Some(sr) = saved_rails {
-            let body_cids: std::collections::BTreeSet<crate::matter::ContainerId> = (0..r.units.len())
-                .filter_map(|id| r.matter.body_of(id))
-                .collect();
-            if !sr.validate_against(
-                r.size,
-                &r.units,
-                &r.matter.economy.ledger,
-                r.matter.economy.ground,
-                &body_cids,
-            ) {
-                return None;
-            }
-            r.dynamic_spans = sr.dynamic_spans;
-            for (owner, allied, at, radius, charge, down, hits) in sr.owned_shields {
-                if charge > r.shield_tuning.capacity || down > r.shield_tuning.overload_ticks {
-                    return None;
-                }
-                r.shields.push(RangeShield {
-                    at,
-                    radius,
-                    charge,
-                    down,
-                    hits,
-                    allied: Some(allied),
-                    owner_unit: Some(owner),
-                });
-            }
-            r.rails = if sr.network.is_empty() {
-                None
-            } else {
-                Some(sr.network)
-            };
-            r.sync_all_underpass_refs();
         }
         observe("heat", bytes.len() - s.left(), None);
         r.heat = Heat::load(&mut s, &r.world, &r.heat_tuning)?;
@@ -11166,6 +11119,61 @@ impl BlastRange {
                     return None;
                 }
             }
+        }
+        // Validate & commit Envelope 99 AFTER all economy, mining, haul, production,
+        // construction, mining_regions, and lab_devices containers are restored (`P0-04`, `P0-03`).
+        if let Some(mut sr) = saved_rails {
+            r.restore_depot_orders(&mut sr.network)?;
+            let mut non_rail_vec: Vec<crate::matter::ContainerId> = Vec::new();
+            non_rail_vec.push(r.matter.economy.ground);
+            non_rail_vec.extend(r.matter.economy.banks.iter().map(|b| b.stock));
+            non_rail_vec.extend(r.matter.economy.sites.iter().copied());
+            non_rail_vec.extend(r.matter.bodies.iter().copied());
+            non_rail_vec.extend(r.combustion.fuel_containers());
+            if let Some(m) = &r.mining {
+                m.push_non_debris_containers(&mut non_rail_vec);
+            }
+            for sp in &r.spawned {
+                non_rail_vec.push(sp.body);
+                if let Some(t) = sp.tank {
+                    non_rail_vec.push(t);
+                }
+            }
+            non_rail_vec.extend(device_containers.iter().copied());
+            let non_rail_cids: std::collections::BTreeSet<crate::matter::ContainerId> =
+                non_rail_vec.into_iter().collect();
+            let unit_sides: Vec<bool> = (0..r.units.len()).map(|id| r.allied(id)).collect();
+            if !sr.validate_against(
+                r.size,
+                &r.units,
+                |uid| unit_sides[uid],
+                &r.matter.economy.ledger,
+                &non_rail_cids,
+            ) {
+                return None;
+            }
+            r.dynamic_spans = sr.dynamic_spans;
+            for (owner, allied, at, radius, charge, down, hits) in sr.owned_shields {
+                if charge > r.shield_tuning.capacity || down > r.shield_tuning.overload_ticks {
+                    return None;
+                }
+                r.shields.push(RangeShield {
+                    at,
+                    radius,
+                    charge,
+                    down,
+                    hits,
+                    allied: Some(allied),
+                    owner_unit: Some(owner),
+                });
+            }
+            r.rails = if sr.network.is_empty() {
+                None
+            } else {
+                Some(sr.network)
+            };
+            // Rebind `underpass_ref` WITHOUT resetting restored `Hunt` sweep cursors (`P0-03`)!
+            r.install_all_underpass_refs();
         }
         observe("tail", bytes.len() - s.left(), None);
         if !s.ok() || s.left() != 0 {
@@ -13863,6 +13871,7 @@ impl BlastRange {
         self.heat.record_confirmed_burnouts(self.world.completed());
         self.credit_digs();
         self.credit_lab_edits();
+        self.credit_rail_borer_digs();
         nuclear_fields.extend(self.battle.nuclear_domains());
         if !nuclear_fields.is_empty() {
             nuclear_fields.sort_unstable();

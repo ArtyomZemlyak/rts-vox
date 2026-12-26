@@ -792,6 +792,13 @@ impl BlastRange {
                 for l in &r.loaders {
                     dst_ec.non_debris_ids.push(l.buffer);
                 }
+                for dep in &r.depots {
+                    for ord in &dep.queue {
+                        if let Some(esc) = ord.escrow {
+                            dst_ec.non_debris_ids.push(esc);
+                        }
+                    }
+                }
                 for t in r.trains.iter().flatten() {
                     for car in &t.cars {
                         if let Some(cid) = car.cargo {

@@ -533,13 +533,31 @@ pub fn build_fillet_path(
     let dot = u1x.mul(u2x).add(u1z.mul(u2z));
     let turn = atan2_rad(cross.0, dot.0);
     let abs_turn = turn.abs();
-    // Почти прямая (< ~1.5 градуса = 0.026 рад): соединяем напрямую.
+    // Почти прямая (< ~1.5 градуса = 0.026 рад): соединяем напрямую, только если
+    // промежуточная точка `mid[1]` лежит на прямой по высоте (не срезаем гребни мостов!).
     if abs_turn.0 < Fx::from_ratio(26, 1000).0 {
-        return Some(vec![TrackCurve::Line {
-            start,
-            end,
-            smooth_grade,
-        }]);
+        let total_l = l1.add(l2);
+        let frac = if total_l.0 > 0 { l1.div(total_l) } else { Fx::from_ratio(1, 2) };
+        let lin_y = lerp_fx(start[1], end[1], frac);
+        if mid[1].sub(lin_y).abs() <= Fx::from_int(2) {
+            return Some(vec![TrackCurve::Line {
+                start,
+                end,
+                smooth_grade,
+            }]);
+        }
+        return Some(vec![
+            TrackCurve::Line {
+                start,
+                end: mid,
+                smooth_grade,
+            },
+            TrackCurve::Line {
+                start: mid,
+                end,
+                smooth_grade,
+            },
+        ]);
     }
     // Запрещаем разворот острее ~150 градусов.
     if abs_turn.0 > Fx::from_ratio(262, 100).0 {

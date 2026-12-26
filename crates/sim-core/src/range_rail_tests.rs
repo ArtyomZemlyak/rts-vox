@@ -69,7 +69,10 @@ fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
         len_slots: 1,
         target_train: None,
         ticks_left: stock / 2,
+        total_ticks: 0,
         paid_iu: 0,
+        cost_iu: 0,
+        escrow: None,
     };
     let elapsed = ticks - order.ticks_left;
     assert!(elapsed > u32::from(u16::MAX));

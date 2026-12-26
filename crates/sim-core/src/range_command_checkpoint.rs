@@ -474,6 +474,23 @@ impl Reader<'_> {
                 s: self.0.i32(),
             },
             34 => Command::ToggleRailLoaderMode { loader: actor },
+            35 => Command::RepairRail {
+                edge: u16::try_from(actor).ok()?,
+            },
+            36 => Command::DemolishRail {
+                edge: u16::try_from(actor).ok()?,
+            },
+            37 => Command::UnmountFromRailDeck { building: actor },
+            38 => Command::CoupleTrains {
+                lead: u16::try_from(actor).ok()?,
+                rear: self.0.u16(),
+            },
+            39 => Command::AppendRailStop {
+                train: u16::try_from(actor).ok()?,
+                edge: self.0.u16(),
+                s: self.0.i32(),
+                action: self.0.u8(),
+            },
             14 => Command::UnloadCrawler { actor, dock: if self.boolean()? { Some(self.size()?) } else { None } },
             13 if actor == 0 => Command::Sculpt {
                 at: std::array::from_fn(|_| self.0.i32()),
@@ -1286,6 +1303,35 @@ pub(super) fn save_recorded_command(b: &mut Blob, command: Command) {
             b.u8(34);
             b.usize(loader);
         }
+        Command::RepairRail { edge } => {
+            b.u8(35);
+            b.usize(usize::from(edge));
+        }
+        Command::DemolishRail { edge } => {
+            b.u8(36);
+            b.usize(usize::from(edge));
+        }
+        Command::UnmountFromRailDeck { building } => {
+            b.u8(37);
+            b.usize(building);
+        }
+        Command::CoupleTrains { lead, rear } => {
+            b.u8(38);
+            b.usize(usize::from(lead));
+            b.u16(rear);
+        }
+        Command::AppendRailStop {
+            train,
+            edge,
+            s,
+            action,
+        } => {
+            b.u8(39);
+            b.usize(usize::from(train));
+            b.u16(edge);
+            b.i32(s);
+            b.u8(action);
+        }
         Command::Order {
             actor,
             order,
@@ -1449,6 +1495,16 @@ mod rail_command_checkpoint_tests {
             },
             Command::AddRailCrossing { edge: 2, s: 180 },
             Command::ToggleRailLoaderMode { loader: 11 },
+            Command::RepairRail { edge: 3 },
+            Command::DemolishRail { edge: 4 },
+            Command::UnmountFromRailDeck { building: 14 },
+            Command::CoupleTrains { lead: 1, rear: 2 },
+            Command::AppendRailStop {
+                train: 3,
+                edge: 5,
+                s: 240,
+                action: 1,
+            },
         ];
         for cmd in cmds {
             let mut b = Blob::new();

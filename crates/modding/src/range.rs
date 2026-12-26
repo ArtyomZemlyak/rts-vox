@@ -302,7 +302,7 @@ impl RangeUnitKind {
     pub const fn is_rail(self) -> bool {
         self.rail_car() || self.rail_structure()
     }
-    /// Buildings that may be constructed directly onto a flat `RailDeck` platform.
+    /// Buildings and shield modules that may mount onto a flat `RailDeck` platform.
     pub const fn mountable_on_deck(self) -> bool {
         matches!(
             self,
@@ -314,7 +314,6 @@ impl RangeUnitKind {
                 | Self::PowerPlantT2
                 | Self::PowerPlantT3
                 | Self::RailFieldFactory
-                | Self::GrebenStorage
                 | Self::KupelT4
                 | Self::PryahaT4
         )

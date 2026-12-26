@@ -2969,7 +2969,12 @@ impl BlastRange {
             | commands::Command::MountOnRailDeck { .. }
             | commands::Command::ToggleRailBore { .. }
             | commands::Command::AddRailCrossing { .. }
-            | commands::Command::ToggleRailLoaderMode { .. } => {
+            | commands::Command::ToggleRailLoaderMode { .. }
+            | commands::Command::RepairRail { .. }
+            | commands::Command::DemolishRail { .. }
+            | commands::Command::UnmountFromRailDeck { .. }
+            | commands::Command::CoupleTrains { .. }
+            | commands::Command::AppendRailStop { .. } => {
                 // On a client replica, forward rail commands directly to `SimWorker` via
                 // `client_outbox` without mutating local `replica.rails` / `replica.world`!
                 let outcome = if self.replica_mode {
