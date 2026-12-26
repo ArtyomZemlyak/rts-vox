@@ -34,7 +34,7 @@ def cargo_local_command():
 
 # Run the same command, save and ore-exclusion cases against both catalogs.
 RAIL_SIM_FILTERS = [
-    "rail_tests::", "rail_command_checkpoint_tests::", "rail::clearance::",
+    "rail_tests::", "rail_placement_tests::", "rail_command_checkpoint_tests::", "rail::clearance::",
     "survey_disc::", "hopper_moves_change_available_ore", "beacon_excludes_corner_ore",
     "autonomous_quarry_region", "strata_conversions_energy_boost_and_train_hopper",
 ]

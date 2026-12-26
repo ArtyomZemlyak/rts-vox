@@ -2772,7 +2772,7 @@ impl BlastRange {
         }
         let pr = self.published_rail.as_ref()?;
         let dep = pr.depots.iter().find(|d| d.unit_id == depot_uid)?;
-        (!dep.queue.is_empty()).then(|| dep.queue.iter().map(|&(k, _, _, _, _)| k).collect())
+        (!dep.queue.is_empty()).then(|| dep.queue.iter().map(|order| order.0).collect())
     }
 
     /// The deck gauge and length affect cost even when the recipe kind is
