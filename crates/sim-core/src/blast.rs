@@ -8171,6 +8171,7 @@ impl BlastRange {
                 witness,
                 world,
                 self.replica_mode,
+                true,
                 &mut completed,
             );
             next.configure_enemy_ai(ai_tuning)
@@ -8197,6 +8198,7 @@ impl BlastRange {
             witness,
             world,
             self.replica_mode,
+            true,
             &mut completed,
         );
         next.configure_enemy_ai(ai_tuning)
@@ -8232,7 +8234,16 @@ impl BlastRange {
             config.edits_per_tick,
             Box::new(RangeTerrain::new(extended, layout.clone()).with_tree_cache(size)),
         );
-        Self::build_in_world(config, layout, extended, witness, world)
+        Self::build_in_world_observed_for(
+            config,
+            layout,
+            extended,
+            witness,
+            world,
+            false,
+            init_rails,
+            &mut |_| {},
+        )
     }
     fn build_in_world(
         config: ExplosionConfig,
@@ -8241,7 +8252,16 @@ impl BlastRange {
         witness: bool,
         world: World,
     ) -> Self {
-        Self::build_in_world_observed(config, layout, extended, witness, world, &mut |_| {})
+        Self::build_in_world_observed_for(
+            config,
+            layout,
+            extended,
+            witness,
+            world,
+            false,
+            true,
+            &mut |_| {},
+        )
     }
     fn build_in_world_observed(
         config: ExplosionConfig,
@@ -8252,9 +8272,10 @@ impl BlastRange {
         completed: &mut impl FnMut(&'static str),
     ) -> Self {
         Self::build_in_world_observed_for(
-            config, layout, extended, witness, world, false, completed,
+            config, layout, extended, witness, world, false, true, completed,
         )
     }
+    #[allow(clippy::too_many_arguments)]
     fn build_in_world_observed_for(
         config: ExplosionConfig,
         layout: Option<RangeLayout>,
@@ -8262,6 +8283,7 @@ impl BlastRange {
         witness: bool,
         world: World,
         replica: bool,
+        init_rails: bool,
         completed: &mut impl FnMut(&'static str),
     ) -> Self {
         let navigation = modding::navigation::Navigation::from_ron(include_str!(
