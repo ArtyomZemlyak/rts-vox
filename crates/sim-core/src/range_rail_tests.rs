@@ -1574,6 +1574,28 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
     client.apply_published_frame(&mut frame);
     assert_eq!(client.production_accessible_matter(factory_uid), Some(wagon_after_prod));
     assert!(r.matter.economy.ledger.balanced());
+
+    // A neighbouring freight line is part of the factory supply only while
+    // parked. Check the real ledger and a client which has no local railway.
+    let spur = r.add_prebuilt_rail_for_test(&[[120, 16, 580], [820, 16, 580]], 1, true).unwrap();
+    let supply = r.spawn_rail_train_at(true, 1, spur, Fx::from_int(260), 1, &[
+        (RangeUnitKind::RailLoco, 1, 2),
+        (RangeUnitKind::RailWagon, 1, 2),
+    ]).unwrap();
+    let slot = usize::from(supply);
+    let extra = r.rails.as_ref().unwrap().trains[slot].as_ref().unwrap().cars[1].cargo.unwrap();
+    r.matter.economy.ledger.generate(extra, 3_728);
+    let limit = r.rail_tuning().transfer_speed_cells_s;
+    for (speed, available) in [(0, 3_728), (limit + 1, 0), (-(limit + 1), 0), (limit, 3_728)] {
+        r.rails.as_mut().unwrap().trains[slot].as_mut().unwrap().vel = Fx::from_int(speed);
+        r.export_published_frame(&mut frame);
+        client.apply_published_frame(&mut frame);
+        for view in [&r, &client] {
+            assert_eq!(view.production_accessible_matter(factory_uid), Some(wagon_after_prod + available));
+        }
+    }
+    assert_eq!(r.matter.economy.ledger.held(extra), 3_728);
+    assert!(r.matter.economy.ledger.balanced());
 }
 
 #[test]
@@ -1630,6 +1652,10 @@ fn rail_clearance_matches_quarry_reads_after_snapshot_and_publication() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(guards(&r), guards(view));
+        let sections = |v: &BlastRange, z| v.rail_sections_near(352, z).collect::<Vec<_>>();
+        assert!(!sections(view, 372).is_empty());
+        assert_eq!(sections(view, 372), sections(&r, 372));
+        assert!(sections(view, 600).is_empty());
     }
     restored.set_physics_workers(1);
     restored.set_navigation_workers(1);

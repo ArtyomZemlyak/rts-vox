@@ -299,7 +299,7 @@ fn site(sim: &BlastRange, x: i32, z: i32, pg_authored: bool) -> Option<i32> {
     {
         return None;
     }
-    if grass::on_layout_road(sim.layout.as_ref(), x, z) {
+    if grass::on_layout_road(sim.layout.as_ref(), x, z) || grass::on_rail_corridor(sim, x, z) {
         return None;
     }
     let y = ground(sim, x, z);
@@ -496,7 +496,8 @@ impl Understory {
             let reclaimed = top == 8
                 && fields.layers() >= 13
                 && fields.filtered(x, z, 2, 0) > 0.18
-                && !grass::on_layout_road(sim.layout.as_ref(), x, z);
+                && !grass::on_layout_road(sim.layout.as_ref(), x, z)
+                && !grass::on_rail_corridor(sim, x, z);
             if !matches!(top, 1 | 7 | 10) && !reclaimed {
                 return false;
             }
