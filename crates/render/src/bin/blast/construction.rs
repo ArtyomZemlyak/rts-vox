@@ -1351,72 +1351,20 @@ fn execute_recipe_choice(
             .units
             .get(actor)
             .is_some_and(|u| u.kind == RangeUnitKind::RailDepot);
-        let (depot_lanes, couple_train) = if is_rail_depot {
-            let lanes = scene
-                .sim
-                .rails
-                .as_ref()
-                .and_then(|r| r.depots.iter().find(|d| d.unit_id == actor).map(|d| d.lanes))
-                .or_else(|| {
-                    scene.sim.published_rail.as_ref().and_then(|pr| {
-                        pr.depots
-                            .iter()
-                            .find(|d| d.unit_id == actor)
-                            .map(|d| d.lanes)
-                    })
-                })
-                .unwrap_or(2)
-                .clamp(1, modding::rail::MAX_RAIL_LANES);
-            // Unless Alt is held to start a brand-new train, auto-couple onto a stopped
-            // allied consist parked right at this depot bay!
-            let parked = if force_new_train {
-                None
-            } else if let Some(r) = scene.sim.rails.as_ref() {
-                r.depots.iter().find(|d| d.unit_id == actor).and_then(|dep| {
-                    let reach = fx::Fx::from_int(r.tuning.loader_reach_cells);
-                    let max_cars = usize::from(r.tuning.max_cars_per_train);
-                    r.trains.iter().flatten().find_map(|t| {
-                        let stopped = t.vel <= fx::Fx::from_int(2)
-                            && !matches!(
-                                t.state,
-                                sim_core::blast::rail::TrainState::Derailing
-                                    | sim_core::blast::rail::TrainState::DerailSettled
-                            );
-                        (t.allied == dep.allied
-                            && t.edge == dep.edge
-                            && t.s.sub(dep.s).abs() <= reach
-                            && stopped
-                            && t.cars.len() < max_cars)
-                            .then_some(t.id)
-                    })
-                })
-            } else if let Some(pr) = scene.sim.published_rail.as_ref() {
-                pr.depots.iter().find(|d| d.unit_id == actor).and_then(|dep| {
-                    let reach = pr.loader_reach_cells.max(60);
-                    let max_cars = usize::from(pr.max_cars_per_train.max(1));
-                    pr.trains.iter().find_map(|t| {
-                        let stopped = t.vel_cells_s.abs() <= 2
-                            && !matches!(
-                                t.state,
-                                sim_core::blast::rail::TrainState::Derailing
-                                    | sim_core::blast::rail::TrainState::DerailSettled
-                            );
-                        (t.allied == dep.allied
-                            && t.edge == dep.edge
-                            && (t.s_cells - dep.s_cells).abs() <= reach
-                            && stopped
-                            && t.car_units.len() < max_cars)
-                            .then_some(t.id)
-                    })
-                })
-            } else {
-                None
+        let (depot_lanes, parked) = if is_rail_depot {
+            let Some(options) = scene.sim.rail_depot_options(actor) else {
+                scene.notice = "Депо ещё не подключено к пути".into();
+                return false;
             };
-            (lanes, parked)
+            options
         } else {
-            (1, None)
+            (1, [None; modding::rail::MAX_RAIL_LANES as usize])
         };
+        let depot_lanes = depot_lanes.clamp(1, modding::rail::MAX_RAIL_LANES);
         let deck_lanes = planner_lanes.unwrap_or(depot_lanes).clamp(1, depot_lanes);
+        // Only a deck widens the consist on coupling. Alt always requests a separate train.
+        let width = if kind == RangeUnitKind::RailDeck { deck_lanes } else { 1 };
+        let couple_train = if force_new_train { None } else { parked[usize::from(width - 1)] };
         let deck_slots = if deck_lanes >= 2 { 3u8 } else { 2u8 };
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {

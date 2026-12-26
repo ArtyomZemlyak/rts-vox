@@ -120,6 +120,12 @@ pub struct RailTuning {
     pub max_lanes: u8,
 }
 
+impl Default for RailTuning {
+    fn default() -> Self {
+        Self::stock()
+    }
+}
+
 impl RailTuning {
     pub fn from_ron(text: &str) -> Result<Self, String> {
         let t: Self = ron::from_str(text).map_err(|e| e.to_string())?;
@@ -128,7 +134,14 @@ impl RailTuning {
     }
 
     pub fn stock() -> Self {
-        Self::from_ron(include_str!("../../../data/rail.ron")).expect("stock data/rail.ron")
+        Self::stock_ref().clone()
+    }
+
+    pub fn stock_ref() -> &'static Self {
+        static STOCK: std::sync::LazyLock<RailTuning> = std::sync::LazyLock::new(|| {
+            RailTuning::from_ron(include_str!("../../../data/rail.ron")).expect("stock data/rail.ron")
+        });
+        &STOCK
     }
 
     pub fn validate(&self) -> Result<(), String> {

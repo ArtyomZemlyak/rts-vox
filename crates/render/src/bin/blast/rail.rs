@@ -878,30 +878,10 @@ fn sync_rail_meshes(
         let mut steel = RawTriBuf::default();
         let mut signals = RawTriBuf::default();
         let mut xray = RawTriBuf::default();
-        let stock = RailTuning::stock();
-        let lane_pitch = scene
-            .sim
-            .rails
-            .as_ref()
-            .map(|r| r.tuning.lane_pitch_cells as f32)
-            .or_else(|| {
-                scene
-                    .sim
-                    .published_rail
-                    .as_ref()
-                    .map(|pr| pr.lane_pitch_cells.max(16) as f32)
-            })
-            .unwrap_or(stock.lane_pitch_cells as f32);
-        let bed_mat = scene
-            .sim
-            .rails
-            .as_ref()
-            .map_or(stock.bed_material, |r| r.tuning.bed_material);
-        let rail_mat = scene
-            .sim
-            .rails
-            .as_ref()
-            .map_or(stock.rail_material, |r| r.tuning.rail_material);
+        let tuning = scene.sim.rail_tuning();
+        let lane_pitch = tuning.lane_pitch_cells as f32;
+        let bed_mat = tuning.bed_material;
+        let rail_mat = tuning.rail_material;
 
         // Build `PublishedRail` ONLY on actual signature change (never per-frame!).
         let owned_pr: Option<PublishedRail> = if scene.sim.published_rail.is_none() {
@@ -1003,23 +983,9 @@ fn sync_rail_meshes(
     if planner.is_changed() {
         let mut preview = RawTriBuf::default();
         if planner.active {
-            let mut tuning = scene
-                .sim
-                .rails
-                .as_ref()
-                .map_or_else(RailTuning::stock, |r| r.tuning.clone());
-            if scene.sim.rails.is_none() {
-                if let Some(pr) = scene.sim.published_rail.as_ref() {
-                    if pr.lane_pitch_cells > 0 {
-                        tuning.lane_pitch_cells = pr.lane_pitch_cells;
-                    }
-                    if pr.deck_height_cells > 0 {
-                        tuning.deck_height_cells = pr.deck_height_cells;
-                    }
-                }
-            }
+            let tuning = scene.sim.rail_tuning();
             let mut copy = planner.clone();
-            let pts = copy.evaluate_preview(&tuning);
+            let pts = copy.evaluate_preview(tuning);
             let hw = (f32::from(copy.lanes.clamp(1, MAX_RAIL_LANES))
                 * tuning.lane_pitch_cells as f32)
                 * 0.5;
@@ -1527,22 +1493,7 @@ fn handle_rail_planner_input(
         return;
     }
 
-    let mut tuning = scene
-        .sim
-        .rails
-        .as_ref()
-        .map_or_else(RailTuning::stock, |r| r.tuning.clone());
-    if scene.sim.rails.is_none() {
-        if let Some(pr) = scene.sim.published_rail.as_ref() {
-            if pr.lane_pitch_cells > 0 {
-                tuning.lane_pitch_cells = pr.lane_pitch_cells;
-            }
-            if pr.deck_height_cells > 0 {
-                tuning.deck_height_cells = pr.deck_height_cells;
-            }
-            tuning.mount_reach_cells = pr.mount_reach_cells;
-        }
-    }
+    let tuning = scene.sim.rail_tuning().clone();
 
     if planner.active {
         if planner.hover != hover_pt {

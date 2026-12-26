@@ -728,6 +728,25 @@ fn rail_loader_unloads_with_refining_yield_and_depot_assembles_cars() {
         "conserved store must reflect depot payment & loader refining"
     );
 
+    // The other train is stopped on the same edge, but at the loader 20 m
+    // away. Only the consist in reach may receive this depot's car.
+    let net = r.rails.as_ref().unwrap();
+    let bay = &net.depots[0];
+    assert!(!net.at_bay(net.trains[usize::from(tid)].as_ref().unwrap(), bay.allied, bay.edge, bay.s));
+    let live = r.rail_depot_options(depot_uid).unwrap();
+    assert_eq!(live.1[0], Some(spawned_tid));
+    let published = net.publish(&r.matter.economy.ledger);
+    assert_eq!(live, (published.depots[0].lanes, published.depots[0].parked));
+    assert_eq!(&published.tuning, r.rail_tuning());
+    let mut lead = net.trains[usize::from(spawned_tid)].as_ref().unwrap().clone();
+    lead.s = bay.s.add(Fx::from_int(net.tuning.loader_reach_cells));
+    assert!(net.at_bay(&lead, bay.allied, bay.edge, bay.s));
+    lead.s.0 += 1;
+    assert!(!net.at_bay(&lead, bay.allied, bay.edge, bay.s));
+    lead.s = bay.s;
+    lead.vel = Fx(1);
+    assert!(!net.at_bay(&lead, bay.allied, bay.edge, bay.s));
+
     // Coupling a 2nd car onto `spawned_tid` via `train: Some(spawned_tid)` must append to its consist!
     let cars_before = r.rails.as_ref().unwrap().trains[usize::from(spawned_tid)]
         .as_ref()

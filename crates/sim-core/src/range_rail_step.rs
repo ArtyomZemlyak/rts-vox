@@ -55,6 +55,28 @@ fn update_passage(
 }
 
 impl BlastRange {
+    /// Before placing the first section use the same validated table as ensure_rails.
+    pub fn rail_tuning(&self) -> &RailTuning {
+        if let Some(r) = &self.rails {
+            &r.tuning
+        } else if let Some(p) = &self.published_rail {
+            &p.tuning
+        } else {
+            RailTuning::stock_ref()
+        }
+    }
+
+    /// Return the usable width and the nearest parked consist per car width,
+    /// without quantizing speed or arc length for the renderer.
+    pub fn rail_depot_options(&self, id: usize) -> Option<(u8, [Option<u16>; modding::rail::MAX_RAIL_LANES as usize])> {
+        if let Some(r) = &self.rails {
+            let d = r.depots.iter().find(|d| d.unit_id == id)?;
+            return Some((d.lanes, r.coupling_targets(d)));
+        }
+        let d = self.published_rail.as_ref()?.depots.iter().find(|d| d.unit_id == id)?;
+        Some((d.lanes, d.parked))
+    }
+
     /// Lazily initialize `RailNetwork` with stock `data/rail.ron` tuning.
     pub fn ensure_rails(&mut self) -> &mut RailNetwork {
         self.rails
@@ -182,7 +204,7 @@ impl BlastRange {
         let slots = train.mounted_slots.iter()
             .filter_map(|&(deck, at)| (deck == id).then_some(at))
             .collect();
-        Some((view.deck_height_cells, slots))
+        Some((view.tuning.deck_height_cells, slots))
     }
 
     /// Some(0) is an empty consist. None is a producer on the ground.
@@ -1865,7 +1887,7 @@ impl BlastRange {
                         && r.trains
                             .get(usize::from(target_tid))
                             .and_then(|o| o.as_ref())
-                            .is_some_and(|t| t.allied == allied && t.edge == edge && t.vel == Fx::ZERO)
+                            .is_some_and(|t| r.at_bay(t, allied, edge, s))
                 });
                 if can_couple {
                     let sample_pos = self

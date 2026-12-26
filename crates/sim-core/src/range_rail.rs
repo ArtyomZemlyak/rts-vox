@@ -529,12 +529,9 @@ pub struct PublishedRail {
     /// Live `(unit_id, held_iu, cap_iu)` for every `RailWagon`/`RailBorer` cargo container
     /// so client replicas render live hopper fill and telemetry without `self.rails`.
     pub wagon_cargo: Vec<(usize, u64, u64)>,
-    /// Live tuning parameters needed by client replica UI/renderers (never hardcoded).
-    pub lane_pitch_cells: i32,
-    pub deck_height_cells: i32,
-    pub mount_reach_cells: i32,
-    pub loader_reach_cells: i32,
-    pub max_cars_per_train: u8,
+    /// Plain scalar data. Preview curves, prices, limits and materials must agree
+    /// with the authoritative network even with a non-stock balance.
+    pub tuning: RailTuning,
 }
 
 #[derive(Clone, Debug)]
@@ -601,6 +598,8 @@ pub struct PublishedDepot {
     pub lanes: u8,
     pub allied: bool,
     pub queued: u16,
+    /// Closest compatible stationary train at the bay per requested width.
+    pub parked: [Option<u16>; MAX_RAIL_LANES as usize],
     /// `(kind, elapsed_ticks, total_ticks)` for live UI queue/progress/cancellation parity.
     pub queue: Vec<(RangeUnitKind, u32, u32)>,
     pub front_paid_iu: u64,
@@ -2266,6 +2265,33 @@ impl RailNetwork {
         }
     }
 
+    /// Coupling is mechanical. The complete consist must be stopped at the
+    /// depot, even if its lead car is somewhere on the same long track.
+    pub(crate) fn at_bay(&self, t: &Train, allied: bool, edge: u16, s: Fx) -> bool {
+        t.allied == allied && t.edge == edge && t.vel == Fx::ZERO
+            && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+            && t.s.0.abs_diff(s.0) <= Fx::from_int(self.tuning.loader_reach_cells).0 as u64
+    }
+
+    /// The order of train IDs deterministically breaks exact distance ties.
+    pub(crate) fn coupling_targets(&self, d: &RailDepotState) -> [Option<u16>; MAX_RAIL_LANES as usize] {
+        let mut best = [None; MAX_RAIL_LANES as usize];
+        let mut distances = [u64::MAX; MAX_RAIL_LANES as usize];
+        for t in self.trains.iter().flatten() {
+            if !self.at_bay(t, d.allied, d.edge, d.s) {
+                continue;
+            }
+            let distance = t.s.0.abs_diff(d.s.0);
+            for w in 0..usize::from(d.lanes.min(MAX_RAIL_LANES)) {
+                if distance < distances[w] && self.can_couple_car(t.id, w as u8 + 1) {
+                    best[w] = Some(t.id);
+                    distances[w] = distance;
+                }
+            }
+        }
+        best
+    }
+
     /// Couple an additional rolling-stock car onto the rear of an existing train `train_id`.
     pub fn couple_car_to_train(
         &mut self,
@@ -2802,11 +2828,7 @@ impl RailNetwork {
     ) -> PublishedRail {
         let mut out = PublishedRail {
             foundations: self.foundations.clone(),
-            lane_pitch_cells: self.tuning.lane_pitch_cells,
-            deck_height_cells: self.tuning.deck_height_cells,
-            mount_reach_cells: self.tuning.mount_reach_cells,
-            loader_reach_cells: self.tuning.loader_reach_cells,
-            max_cars_per_train: self.tuning.max_cars_per_train,
+            tuning: self.tuning.clone(),
             ..PublishedRail::default()
         };
         for (nid, n_opt) in self.nodes.iter().enumerate() {
@@ -2924,6 +2946,7 @@ impl RailNetwork {
                 lanes: d.lanes,
                 allied: d.allied,
                 queued: d.queue.len().min(u16::MAX as usize) as u16,
+                parked: self.coupling_targets(d),
                 front_paid_iu: d.queue.first().map_or(0, |o| o.paid_iu),
                 queue: d
                     .queue
