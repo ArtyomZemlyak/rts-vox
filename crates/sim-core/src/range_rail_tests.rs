@@ -1191,7 +1191,7 @@ fn rail_untrusted_envelope99_and_rejected_build_determinism() {
     let at = super::snapshot_payload_offset(&snap);
     let read = |i: usize| u32::from_le_bytes(snap[i..i + 4].try_into().unwrap());
     assert_eq!(read(at), super::rail::ENVELOPE_TAG);
-    assert_eq!(read(at + 4), 1);
+    assert_eq!(read(at + 4), 2);
     let mut nodes = at + 10; // tag, format version and next block
     for _ in 0..2 {
         nodes += match snap[nodes] {
@@ -1208,9 +1208,28 @@ fn rail_untrusted_envelope99_and_rejected_build_determinism() {
     for end in [at + 4, nodes + 3, lanes, snap.len() - 8] {
         assert!(BlastRange::restore(cfg.clone(), &snap[..end]).is_none());
     }
-    let mut version = snap.clone();
-    version[at + 4..at + 8].copy_from_slice(&2u32.to_le_bytes());
-    assert!(BlastRange::restore(cfg.clone(), &version).is_none());
+    // This fixture has no depot orders or detached bodies. The old wire
+    // layout ends immediately before the v2 custom body count. Derive
+    // its boundary from the actual envelope, preserving the world suffix.
+    let mut rail = fx::blob::Blob::new();
+    r.rails.as_ref().unwrap().save_envelope(
+        &mut rail, &r.dynamic_spans, &r.owned_shield_records(), &r.custom_rail_body_records(),
+    );
+    let end = at + rail.v.len();
+    assert_eq!(&snap[at..end], rail.v.as_slice());
+    assert_eq!(read(end - 4), 0);
+    let mut legacy = snap.clone();
+    legacy[at + 4..at + 8].copy_from_slice(&1u32.to_le_bytes());
+    legacy.drain(end - 4..end);
+    assert_eq!(BlastRange::restore(cfg.clone(), &legacy).unwrap().snapshot(), snap);
+    let mut bodies = snap.clone();
+    bodies[end - 4..end].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(BlastRange::restore(cfg.clone(), &bodies).is_none());
+    for unsupported in [0u32, 3, u32::MAX] {
+        let mut version = snap.clone();
+        version[at + 4..at + 8].copy_from_slice(&unsupported.to_le_bytes());
+        assert!(BlastRange::restore(cfg.clone(), &version).is_none());
+    }
     let mut count = snap.clone();
     count[nodes..nodes + 4].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(BlastRange::restore(cfg.clone(), &count).is_none());
