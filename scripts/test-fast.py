@@ -177,6 +177,34 @@ def select_tests(names, filters):
     return sorted(selected)
 
 
+def test_command(binary, names, filters, skipped, log, env, limit=32767):
+    """Keep the original single libtest run even if an expanded selection
+    exceeds the CreateProcessW limit. Verify any compact invocation with
+    libtest itself before it can run tests or update the pass cache.
+    """
+    exact = [str(binary), "--exact", *names, "--test-threads=1"]
+
+    def fits(argv):
+        # Same quoting as Popen, including spaces, non-BMP names and final NUL.
+        return len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2 + 1 <= limit
+
+    if limit is None or fits(exact):
+        return exact
+    # Feed the caller's original substring filters, never invented exclusions.
+    # After "--" even a selector beginning with "-" remains a positional filter.
+    compact = [str(binary), "--test-threads=1"]
+    compact.extend("--skip=" + pattern for pattern in sorted(skipped))
+    if "" not in filters:
+        compact.extend(["--", *filters])
+    probe = [compact[0], "--list", "--format", "terse", *compact[1:]]
+    if not fits(probe):
+        raise ValueError("Both expanded names and original test filters exceed the command line limit")
+    code, _, text = run(probe, log, 30, env)
+    if code or sorted(inventory(text)) != sorted(names) or re.search(r": bench(?:mark)?$", text, re.M):
+        raise ValueError("Compact command did not enumerate exactly the requested tests")
+    return compact
+
+
 def completed_counts(text, expected):
     matches = re.findall(r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", text)
     if len(matches) != 1:
@@ -499,8 +527,11 @@ def execute(args):
                 if can_reuse:
                     # A fresh failure/timeout must invalidate an earlier pass.
                     proof_path.unlink(missing_ok=True)
-                code, seconds, output = run([str(binary), "--exact", *names, "--test-threads=1"],
-                                            args.out / f"{tag}-tests.log", args.timeout, env)
+                command = test_command(binary, names, filters, requested_skips,
+                                       args.out / f"{tag}-selection.log", env,
+                                       limit=32767 if os.name == "nt" else None)
+                record["compact_selection"] = "--exact" not in command
+                code, seconds, output = run(command, args.out / f"{tag}-tests.log", args.timeout, env)
                 record.update(completed_tests(output, names))
                 record.update(test_seconds=seconds, exit_code=code)
                 print(f"  {record['passed']} passed / {record['failed']} failed / {record['ignored']} ignored in {seconds:.3f}s", flush=True)

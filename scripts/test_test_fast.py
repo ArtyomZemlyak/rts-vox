@@ -148,6 +148,37 @@ class SelectionTests(unittest.TestCase):
         combined = fast.suite_entries(["walking-gate", "walking-render", "walking-surfaces"])
         self.assertEqual(combined, gate_entries)
 
+    def test_long_command_checks_native_inventory_and_preserves_every_skip(self):
+        names = [f"render::long_name_{i:04d}_" + "путь" * 11 for i in range(600)]
+        root = Path("test binary.exe")
+        listing = "".join(name + ": test\n" for name in reversed(names))
+        with mock.patch.object(fast, "run", return_value=(0, 0.1, listing)) as probe:
+            args = fast.test_command(root, names, ["render::"], {"heavy"}, Path("log"), {})
+            self.assertEqual(args, [str(root), "--test-threads=1", "--skip=heavy", "--", "render::"])
+            self.assertEqual(probe.call_args.args[0],
+                             [str(root), "--list", "--format", "terse", *args[1:]])
+            self.assertEqual(fast.test_command(root, names, [""], set(), Path("log"), {}),
+                             [str(root), "--test-threads=1"])
+        for bad in (listing.split("\n", 1)[1], listing + names[0] + ": test\n",
+                    listing + "unexpected: benchmark\n", listing.replace(names[3], "swapped")):
+            with mock.patch.object(fast, "run", return_value=(0, 0.1, bad)):
+                with self.assertRaisesRegex(ValueError, "did not enumerate exactly"):
+                    fast.test_command(root, names, ["render::"], set(), Path("log"), {})
+
+    def test_command_counts_quoted_utf16_units_and_nul_not_python_characters(self):
+        names = ["world::" + "\U0001F332" * 85]
+        root = Path("test binary")
+        exact = [str(root), "--exact", *names, "--test-threads=1"]
+        limit = len(subprocess.list2cmdline(exact).encode("utf-16-le")) // 2 + 1
+        with mock.patch.object(fast, "run", return_value=(0, 0, names[0]+": test\n")) as probe:
+            self.assertEqual(fast.test_command(root, names, ["world"], set(), Path("log"), {}, limit), exact)
+            probe.assert_not_called()
+            self.assertNotEqual(fast.test_command(root, names, ["world"], set(), Path("log"), {}, limit-1), exact)
+            self.assertEqual(probe.call_count, 1)
+            with self.assertRaisesRegex(ValueError, "command line limit"):
+                fast.test_command(root, names, names, set(), Path("log"), {}, 50)
+            self.assertEqual(probe.call_count, 1)
+
     def test_same_counts_cannot_hide_wrong_duplicate_or_inconsistent_tests(self):
         good = "test a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored;"
         self.assertEqual(fast.completed_tests(good, ["a", "b"])["passed"], 2)
