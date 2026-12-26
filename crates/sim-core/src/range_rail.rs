@@ -5391,7 +5391,7 @@ pub fn mounted_world_yaw(deck_head: i32, yaw_offset: i32) -> i32 {
 pub fn check_track_headroom_clear(
     world_size: [u32; 3],
     tuning: &RailTuning,
-    lut: &[CurveSample],
+    lut: &[ChordSample],
     total_len: Fx,
     lanes: u8,
     mut solid_at: impl FnMut(u32, u32, u32) -> bool,
@@ -5441,7 +5441,7 @@ pub fn validate_track_geometry_and_headroom(
     waypoints: &[[i32; 3]],
     lanes: u8,
     solid_at: impl FnMut(u32, u32, u32) -> bool,
-) -> Result<(Fx, Vec<CurveSample>), &'static str> {
+) -> Result<(Fx, Vec<ChordSample>), &'static str> {
     if lanes == 0 || lanes > tuning.max_lanes {
         return Err("invalid lane count");
     }

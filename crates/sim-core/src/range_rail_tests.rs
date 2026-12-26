@@ -2406,10 +2406,10 @@ fn carbon_final_p0_p1_replica_rails_single_lane_uncouple_and_no_prod_restore() {
 fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     use crate::blast::placement::Validator;
 
-    let cfg = config();
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
     // 1. P0-1: Resetting an ALREADY-ACTIVE client replica onto `STOCK[28]` MUST stamp
     // 100% of `prebuilt: true` canyon bridge voxels in `replica.world` AND keep `rails == None`!
-    let mut base_layout = modding::range::RangeLayout::from_ron(include_str!(
+    let base_layout = modding::range::RangeLayout::from_ron(include_str!(
         "../../../data/range-rail-frontline.ron"
     ))
     .expect("rail frontline layout");
@@ -2435,7 +2435,7 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
 
     // 2. P1-3 & P2-3: Rejected replica rail command must NEVER enter `client_outbox`,
     // and valid `QueueRailCar` on replica must return `Outcome::Queued`.
-    let _ = replica.drain_client_outbox();
+    let _ = replica.take_client_outbox();
     let bad_rail = Command::BuildRail {
         waypoints: [[100, 32, 400], [500, 32, 400], [0, 0, 0]],
         count: 2,
@@ -2445,7 +2445,7 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     };
     assert_eq!(replica.execute_command(bad_rail), Outcome::Rejected);
     assert!(
-        replica.drain_client_outbox().is_empty(),
+        replica.take_client_outbox().is_empty(),
         "P1-3: rejected replica rail commands must NOT be forwarded into client_outbox"
     );
     let depot_uid = replica
@@ -2459,12 +2459,12 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
             kind: RangeUnitKind::RailWagon,
             lanes_w: 1,
             len_slots: 2,
-            train: u16::MAX,
+            train: None,
         }),
         Outcome::Queued,
         "P2-3: replica QueueRailCar must return Outcome::Queued"
     );
-    assert_eq!(replica.drain_client_outbox().len(), 1);
+    assert_eq!(replica.take_client_outbox().len(), 1);
 
     // 3. P0-2: Dead-end spur (`dist_to_exit <= 260 && next_info.is_none()`) must NEVER deadlock
     // in `WaitingSignal`, and `Boring` must brake into `WaitingSignal` when blocked ahead.
