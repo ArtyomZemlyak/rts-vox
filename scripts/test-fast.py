@@ -32,7 +32,26 @@ def cargo_local_command():
             str(ROOT / "scripts/cargo-local.ps1")]
 
 
+# Run the same command, save and ore-exclusion cases against both catalogs.
+RAIL_SIM_FILTERS = [
+    "rail_tests::", "rail_command_checkpoint_tests::", "rail::clearance::",
+    "survey_disc::", "hopper_moves_change_available_ore", "beacon_excludes_corner_ore",
+    "autonomous_quarry_region", "strata_conversions_energy_boost_and_train_hopper",
+]
+
 SUITES = {
+    "railway": [
+        ("fx", "lib", ["rail::tests::"]),
+        ("modding", "lib", ["rail::"]),
+        ("voxel", "lib", ["lower_floor_clearance", "all_rail_templates_seat", "locomotive_banks_fit"]),
+        ("nav", "lib", ["probe_with_underpass_ref"]),
+        ("sim-core", "lib", RAIL_SIM_FILTERS),
+        ("sim-core", "lib", RAIL_SIM_FILTERS, ("foundry",)),
+        ("render", "lib", ["registered_foundry_models_bind_validate_and_render_damaged",
+                           "fleet_mounts_match_exact_occupied_cells_on_the_correct_rigid_body"]),
+        ("render", "bin:blast", ["rail::tests::", "beacon_and_quarry_use_the_actual_range",
+                                  "depot_timer_advances_without_faking"]),
+    ],
     "ml-ui": [("render", "bin:blast", ["training::"])],
     "ui-animation": [("render", "bin:blast", ["ui_motion::", "optical_ui::tests::",
                        "construction::production_hud::tests::"])],

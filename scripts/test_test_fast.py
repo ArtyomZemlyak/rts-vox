@@ -120,6 +120,20 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(entries[0][2].count("gait::tests::"), 1)
         self.assertIn("walkers_keep_moving_across_small_reclaim_and_a_new_crater", entries[0][2])
 
+    def test_railway_runs_the_same_transactions_with_both_catalogs(self):
+        entries = fast.suite_entries(["railway", "railway", "ui-animation"])
+        groups = {(p, t, f): names for p, t, names, f in entries}
+        self.assertEqual(len(entries), len(groups))
+        classic = groups["sim-core", "lib", ()]
+        self.assertEqual(classic, groups["sim-core", "lib", ("foundry",)])
+        self.assertIn("rail_command_checkpoint_tests::", classic)
+        self.assertIn("rail::clearance::", classic)
+        self.assertIn("survey_disc::", classic)
+        self.assertEqual(groups["render", "bin:blast", ()].count("rail::tests::"), 1)
+        self.assertIn("ui_motion::", groups["render", "bin:blast", ()])
+        self.assertIn("probe_with_underpass_ref", groups["nav", "lib", ()])
+        self.assertIn("lower_floor_clearance", groups["voxel", "lib", ()])
+
     def test_walking_tiered_suites_exist_and_merge_without_duplicates(self):
         self.assertEqual(
             fast.SUITES["walking-render"],
