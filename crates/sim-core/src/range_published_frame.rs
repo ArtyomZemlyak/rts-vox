@@ -1147,6 +1147,9 @@ impl BlastRange {
         self.shields.clone_from(&frame.shields);
         self.shield_hits.clone_from(&frame.shield_hits);
         self.published_rail = frame.rail.clone();
+        if self.replica_mode {
+            self.rails = None;
+        }
         if let Some(pr) = &self.published_rail {
             for &(uid, lanes_w, len_slots) in &pr.custom_bodies {
                 let needs_swap = self.units.get(uid).is_some_and(|u| match u.kind {

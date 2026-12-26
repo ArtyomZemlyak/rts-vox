@@ -107,15 +107,17 @@ impl RailPlanner {
 
     /// Evaluate prospective track curve validity and approximate matter cost.
     pub fn evaluate_preview(&mut self, tuning: &RailTuning) -> Vec<[f32; 3]> {
-        self.evaluate_preview_with_ground(tuning, |_, y, _| y)
+        self.evaluate_preview_with_world(tuning, |_, y, _| y, |_, _, _| false)
     }
 
-    /// Evaluate prospective track curve validity and realistic matter cost including
-    /// elevated bridge girders & piers when crossing chasms (`P2-8`).
-    pub fn evaluate_preview_with_ground(
+    /// Full planner preview evaluation against live voxel terrain: checks turn radius,
+    /// max grade, unbored solid rock headroom (`P1-4`), and bridge girder/pier cost using
+    /// `bridge_cost_iu_per_lane_cell` (`P2-4`).
+    pub fn evaluate_preview_with_world(
         &mut self,
         tuning: &RailTuning,
         ground_y_at: impl Fn(i32, i32, i32) -> i32,
+        solid_at: impl Fn(i32, i32, i32) -> bool,
     ) -> Vec<[f32; 3]> {
         let mut pts = self.waypoints.clone();
         if let Some(h) = self.hover {
@@ -156,18 +158,17 @@ impl RailPlanner {
             self.est_cost_iu = 0;
             return Vec::new();
         }
-        self.valid = true;
-        let len_cells = total_len.to_int_trunc().max(1) as u64;
-        let base_cost = len_cells
-            .saturating_mul(u64::from(self.lanes))
-            .saturating_mul(tuning.track_cost_iu_per_lane_cell);
-        // Estimate additional concrete girder & pier cost over bridge spans (`P2-8`).
+        // Reject tracks cutting straight through unbored solid rock (`P1-4`).
+        let mut rock_blocked = false;
         let mut bridge_samples = 0u64;
         let mut bridge_pier_height = 0u64;
         for c in &lut {
             let x = c.pos[0].to_int_trunc();
             let y = c.pos[1].to_int_trunc();
             let z = c.pos[2].to_int_trunc();
+            if !rock_blocked && [6i32, 14, 22].into_iter().any(|dy| solid_at(x, y + dy, z)) {
+                rock_blocked = true;
+            }
             let gy = ground_y_at(x, y, z);
             let gap = y.saturating_sub(gy);
             if gap >= tuning.bridge_min_clearance_cells {
@@ -175,14 +176,38 @@ impl RailPlanner {
                 bridge_pier_height = bridge_pier_height.saturating_add(gap as u64);
             }
         }
+        if rock_blocked {
+            self.valid = false;
+            self.reason = "Скала на пути: пробурите туннель буром «Крот»";
+            self.est_cost_iu = 0;
+            return lut
+                .iter()
+                .map(|c| {
+                    [
+                        c.pos[0].to_f64_lossy() as f32,
+                        c.pos[1].to_f64_lossy() as f32,
+                        c.pos[2].to_f64_lossy() as f32,
+                    ]
+                })
+                .collect();
+        }
+        self.valid = true;
+        let len_cells = total_len.to_int_trunc().max(1) as u64;
+        let bridge_len = bridge_samples.saturating_mul(8).min(len_cells);
+        let surface_len = len_cells.saturating_sub(bridge_len);
+        let base_cost = surface_len
+            .saturating_mul(u64::from(self.lanes))
+            .saturating_mul(tuning.track_cost_iu_per_lane_cell);
+        let bridge_rate = tuning
+            .bridge_cost_iu_per_lane_cell
+            .max(tuning.track_cost_iu_per_lane_cell);
         let bridge_extra = if bridge_samples > 0 {
-            let girder_cost = bridge_samples
-                .saturating_mul(8)
+            let girder_cost = bridge_len
                 .saturating_mul(u64::from(self.lanes))
-                .saturating_mul(tuning.track_cost_iu_per_lane_cell / 2);
+                .saturating_mul(bridge_rate);
             let pier_cost = bridge_pier_height
                 .saturating_mul(u64::from(self.lanes))
-                .saturating_mul(tuning.track_cost_iu_per_lane_cell);
+                .saturating_mul(bridge_rate / 2);
             girder_cost.saturating_add(pier_cost)
         } else {
             0
@@ -665,37 +690,57 @@ fn build_dynamic_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawT
         signals.push_box(p + right * hw + Vec3::Y * bar_y, Vec3::new(1.8, 1.8, 1.8), bar_col);
         signals.push_box(p - right * hw + Vec3::Y * bar_y, Vec3::new(1.8, 1.8, 1.8), bar_col);
         if c.gate_closed {
+            // Two horizontal barrier arms extending along the trackside road approaches (`±fwd`),
+            // blocking crossing road traffic on both sides WITHOUT intersecting the steel rails (`P2-1`)!
+            let road_arm = 16.0;
             signals.push_beam_tapered(
-                p - right * hw + Vec3::Y * 8.0,
-                p + right * hw + Vec3::Y * 8.0,
-                fwd,
-                fwd,
+                p + right * hw - fwd * road_arm + Vec3::Y * 8.0,
+                p + right * hw + fwd * road_arm + Vec3::Y * 8.0,
+                right,
+                right,
                 Vec3::Y,
                 1.0,
                 1.2,
-                [1.35, 0.28, 0.16, 1.0],
+                [1.45, 0.28, 0.16, 1.0],
+                true,
+            );
+            signals.push_beam_tapered(
+                p - right * hw - fwd * road_arm + Vec3::Y * 8.0,
+                p - right * hw + fwd * road_arm + Vec3::Y * 8.0,
+                right,
+                right,
+                Vec3::Y,
+                1.0,
+                1.2,
+                [1.45, 0.28, 0.16, 1.0],
                 true,
             );
         } else {
-            // Raised striped crossing gate arms angled cleanly upward when track is clear.
-            let arm_len = (hw * 0.42).clamp(12.0, 26.0);
+            // Raised striped crossing gate arms angled cleanly upward along the road edge (`P2-1`).
+            let arm_len = 18.0;
+            let a_pos = p + right * hw + Vec3::Y * 9.0;
+            let b_pos = a_pos + fwd * (arm_len * 0.45) + Vec3::Y * (arm_len * 0.88);
+            let up_pos = right.cross((b_pos - a_pos).normalize_or(Vec3::Y)).normalize_or(Vec3::Y);
             signals.push_beam_tapered(
-                p + right * hw + Vec3::Y * 9.0,
-                p + right * (hw - arm_len * 0.45) + Vec3::Y * (9.0 + arm_len * 0.88),
-                fwd,
-                fwd,
-                Vec3::Y,
+                a_pos,
+                b_pos,
+                right,
+                right,
+                up_pos,
                 0.85,
                 1.0,
                 [1.45, 0.92, 0.20, 1.0],
                 true,
             );
+            let a_neg = p - right * hw + Vec3::Y * 9.0;
+            let b_neg = a_neg - fwd * (arm_len * 0.45) + Vec3::Y * (arm_len * 0.88);
+            let up_neg = right.cross((b_neg - a_neg).normalize_or(Vec3::Y)).normalize_or(Vec3::Y);
             signals.push_beam_tapered(
-                p - right * hw + Vec3::Y * 9.0,
-                p - right * (hw - arm_len * 0.45) + Vec3::Y * (9.0 + arm_len * 0.88),
-                fwd,
-                fwd,
-                Vec3::Y,
+                a_neg,
+                b_neg,
+                right,
+                right,
+                up_neg,
                 0.85,
                 1.0,
                 [1.45, 0.92, 0.20, 1.0],
@@ -740,6 +785,12 @@ fn tuning_from_sim(sim: &BlastRange) -> RailTuning {
         }
         if pr.track_cost_iu_per_lane_cell > 0 {
             tuning.track_cost_iu_per_lane_cell = pr.track_cost_iu_per_lane_cell;
+        }
+        if pr.bridge_cost_iu_per_lane_cell > 0 {
+            tuning.bridge_cost_iu_per_lane_cell = pr.bridge_cost_iu_per_lane_cell;
+        }
+        if pr.factory_onboard_supply_reach_cells > 0 {
+            tuning.factory_onboard_supply_reach_cells = pr.factory_onboard_supply_reach_cells;
         }
     }
     tuning
@@ -1222,7 +1273,20 @@ fn sync_rail_meshes(
         if planner.active {
             let tuning = tuning_from_sim(&scene.sim);
             let mut copy = planner.clone();
-            let pts = copy.evaluate_preview(&tuning);
+            let [nx, ny, nz] = scene.sim.size();
+            let pts = copy.evaluate_preview_with_world(
+                &tuning,
+                |_, y, _| y,
+                |x, y, z| {
+                    x >= 0
+                        && y >= 0
+                        && z >= 0
+                        && x < nx as i32
+                        && y < ny as i32
+                        && z < nz as i32
+                        && scene.sim.world.solid(x as u32, y as u32, z as u32)
+                },
+            );
             let hw = (f32::from(copy.lanes.clamp(1, MAX_RAIL_LANES))
                 * tuning.lane_pitch_cells as f32)
                 * 0.5;
@@ -1852,10 +1916,23 @@ fn handle_rail_planner_input(
             }
             0
         }
+        fn preview_solid(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
+            let [nx, ny, nz] = sim.size();
+            x >= 0
+                && y >= 0
+                && z >= 0
+                && x < nx as i32
+                && y < ny as i32
+                && z < nz as i32
+                && sim.world.solid(x as u32, y as u32, z as u32)
+        }
         if planner.hover != hover_pt {
             planner.hover = hover_pt;
-            let _ = planner
-                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
+            let _ = planner.evaluate_preview_with_world(
+                &tuning,
+                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
+                |x, y, z| preview_solid(&scene.sim, x, y, z),
+            );
             scene.notice = planner.notice_text();
         }
         if keys.just_pressed(KeyCode::Escape) {
@@ -1867,22 +1944,31 @@ fn handle_rail_planner_input(
         }
         if no_mods && keys.just_pressed(KeyCode::KeyC) {
             planner.tunnel_plane_lock = !planner.tunnel_plane_lock;
-            let _ = planner
-                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
+            let _ = planner.evaluate_preview_with_world(
+                &tuning,
+                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
+                |x, y, z| preview_solid(&scene.sim, x, y, z),
+            );
             scene.notice = planner.notice_text();
             keys.reset(KeyCode::KeyC);
             return;
         }
         if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
             planner.adjust_lanes(-1);
-            let _ = planner
-                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
+            let _ = planner.evaluate_preview_with_world(
+                &tuning,
+                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
+                |x, y, z| preview_solid(&scene.sim, x, y, z),
+            );
             scene.notice = planner.notice_text();
             keys.reset(KeyCode::BracketLeft);
         } else if no_mods && keys.just_pressed(KeyCode::BracketRight) {
             planner.adjust_lanes(1);
-            let _ = planner
-                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
+            let _ = planner.evaluate_preview_with_world(
+                &tuning,
+                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
+                |x, y, z| preview_solid(&scene.sim, x, y, z),
+            );
             scene.notice = planner.notice_text();
             keys.reset(KeyCode::BracketRight);
         }
@@ -1939,9 +2025,11 @@ fn handle_rail_planner_input(
             if let Some(p) = hover_pt {
                 if planner.waypoints.len() < 3 && planner.waypoints.last().copied() != Some(p) {
                     planner.waypoints.push(p);
-                    let _ = planner.evaluate_preview_with_ground(&tuning, |x, y, z| {
-                        preview_ground_y(&scene.sim, x, y, z)
-                    });
+                    let _ = planner.evaluate_preview_with_world(
+                        &tuning,
+                        |x, y, z| preview_ground_y(&scene.sim, x, y, z),
+                        |x, y, z| preview_solid(&scene.sim, x, y, z),
+                    );
                     scene.notice = planner.notice_text();
                 }
             }
@@ -1956,9 +2044,11 @@ fn handle_rail_planner_input(
                 planner.clear();
                 scene.notice = "Планировщик ж/д закрыт".into();
             } else {
-                let _ = planner.evaluate_preview_with_ground(&tuning, |x, y, z| {
-                    preview_ground_y(&scene.sim, x, y, z)
-                });
+                let _ = planner.evaluate_preview_with_world(
+                    &tuning,
+                    |x, y, z| preview_ground_y(&scene.sim, x, y, z),
+                    |x, y, z| preview_solid(&scene.sim, x, y, z),
+                );
                 scene.notice = planner.notice_text();
             }
             mouse.reset(MouseButton::Right);
@@ -1971,9 +2061,13 @@ fn handle_rail_planner_input(
             keys.reset(KeyCode::Enter);
             keys.reset(KeyCode::NumpadEnter);
             if planner.waypoints.len() >= 2 {
-                // Validate strictly the committed waypoints without including cursor hover!
+                // Validate strictly the committed waypoints against live terrain & rock (`P1-4`)!
                 let saved_hover = planner.hover.take();
-                let _ = planner.evaluate_preview(&tuning);
+                let _ = planner.evaluate_preview_with_world(
+                    &tuning,
+                    |x, y, z| preview_ground_y(&scene.sim, x, y, z),
+                    |x, y, z| preview_solid(&scene.sim, x, y, z),
+                );
                 planner.hover = saved_hover;
                 if planner.valid {
                     let mut wps = [[0i32; 3]; 3];
@@ -2209,8 +2303,9 @@ fn handle_rail_planner_input(
         }
     }
 
-    // `KeyU` unmounts a selected mounted building onto clear ground beside the track (`P1-16`).
-    if no_mods && !catalog_open && keys.just_pressed(KeyCode::KeyU) {
+    // `KeyU` unmounts a selected mounted building onto clear ground beside the track (`P1-16`, `P1-5`).
+    // Works even when selecting a mounted `RailFieldFactory` whose 5-slot catalogue (`Q..T`) does not use `U`!
+    if no_mods && keys.just_pressed(KeyCode::KeyU) {
         if let Some(b_uid) = selected.iter().copied().find(|&uid| {
             scene.sim.units.get(uid).is_some_and(|u| {
                 u.status.alive && scene.sim.allied(uid) && scene.sim.is_mounted_on_rail(uid)
@@ -2230,8 +2325,8 @@ fn handle_rail_planner_input(
         }
     }
 
-    // `Shift+K` uncouples the last car off a stopped allied consist (`P0-10`).
-    if no_mods && shift && !catalog_open && keys.just_pressed(KeyCode::KeyK) {
+    // `Shift+K` uncouples the last car off a stopped allied consist (`P0-10`, `P1-5`).
+    if no_mods && shift && keys.just_pressed(KeyCode::KeyK) {
         if let Some(tid) = selected_train {
             let out = scene.sim.execute_command(Command::UncoupleTrain { train: tid });
             scene.notice = if out.accepted() {
@@ -2244,8 +2339,8 @@ fn handle_rail_planner_input(
         }
     }
 
-    // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 180 cells, `P0-10`).
-    if no_mods && !shift && !catalog_open && keys.just_pressed(KeyCode::KeyK) {
+    // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 220 cells, `P0-10`, `P1-5`).
+    if no_mods && !shift && keys.just_pressed(KeyCode::KeyK) {
         if let Some(lead) = selected_train {
             let mut rear = selected.iter().find_map(|&uid| {
                 let tid = scene.sim.consist_of(uid)?;
@@ -2497,6 +2592,7 @@ mod tests {
                 s0_cells: 0,
                 s1_cells: 160,
                 sample_stride_cells: 16,
+                bbox_xz: [100, 160, 260, 240],
                 samples: vec![([100, 16, 200], [0, 0, 1000]), ([260, 16, 200], [0, 0, 1000])],
             };
             let mut bed = RawTriBuf::default();
@@ -2525,6 +2621,7 @@ mod tests {
             s0_cells: 0,
             s1_cells: 160,
             sample_stride_cells: 16,
+            bbox_xz: [100, 160, 260, 240],
             samples: vec![([100, 16, 200], [0, 0, 1000]), ([260, 16, 200], [0, 0, 1000])],
         };
         let mut bed = RawTriBuf::default();
@@ -2555,6 +2652,7 @@ mod tests {
             s0_cells: 0,
             s1_cells: 160,
             sample_stride_cells: 16,
+            bbox_xz: [100, 160, 260, 240],
             samples: vec![([100, 50, 200], [0, 0, 1000]), ([260, 50, 200], [0, 0, 1000])],
         };
         let mut b_bed = RawTriBuf::default();
@@ -2594,6 +2692,7 @@ mod tests {
                 s0_cells: 160,
                 s1_cells: 320,
                 sample_stride_cells: 16,
+                bbox_xz: [260, 160, 308, 240],
                 samples: vec![
                     ([260, 16, 200], [0, 0, 1000]),
                     ([276, 16, 200], [0, 0, 1000]),
@@ -2627,6 +2726,32 @@ mod tests {
         p.waypoints = vec![[100, 16, 200], [200, 66, 200]];
         let _ = p.evaluate_preview(&tuning);
         assert!(!p.valid);
+
+        // Unbored solid rock along the corridor must be rejected (`P1-4`).
+        p.lanes = 1;
+        p.waypoints = vec![[100, 16, 200], [420, 16, 200]];
+        let pts_rock = p.evaluate_preview_with_world(
+            &tuning,
+            |_, y, _| y,
+            |x, y, _| (200..=260).contains(&x) && y >= 20,
+        );
+        assert!(!p.valid, "unbored rock must invalidate planner preview");
+        assert!(!pts_rock.is_empty(), "red preview ribbon should still render");
+
+        // Elevated bridge span must use `bridge_cost_iu_per_lane_cell` (`P2-4`).
+        let mut custom_tuning = tuning.clone();
+        custom_tuning.track_cost_iu_per_lane_cell = 100;
+        custom_tuning.bridge_cost_iu_per_lane_cell = 500;
+        let _ = p.evaluate_preview_with_world(&custom_tuning, |_, _, _| 0, |_, _, _| false);
+        assert!(p.valid);
+        let bridge_cost_500 = p.est_cost_iu;
+        custom_tuning.bridge_cost_iu_per_lane_cell = 1000;
+        let _ = p.evaluate_preview_with_world(&custom_tuning, |_, _, _| 0, |_, _, _| false);
+        assert!(p.valid);
+        assert!(
+            p.est_cost_iu > bridge_cost_500,
+            "bridge preview cost must scale with bridge_cost_iu_per_lane_cell"
+        );
     }
 
     #[test]
@@ -2642,5 +2767,77 @@ mod tests {
             occupied.push([slot[0], slot[2]]);
         }
         assert!(pick_free_deck_slot(90, 58, 16, &occupied).is_none());
+    }
+
+    #[test]
+    fn grass_rail_corridor_skips_tunnels_and_bridges_and_culls_by_bbox() {
+        let mut sim = BlastRange::new(config(false, false));
+        sim.rails = None;
+        let mk_sec = |id: u16, kind: SectionKind, x0: i32, x1: i32, z: i32| PublishedRailSection {
+            id,
+            edge: id,
+            lanes: 2,
+            allied: true,
+            kind,
+            state: SectionState::Operational,
+            reserved_mask: 0,
+            build_permille: 1000,
+            trench_depth: 0,
+            has_roof: kind == SectionKind::Tunnel,
+            s0_cells: 0,
+            s1_cells: x1 - x0,
+            sample_stride_cells: 16,
+            bbox_xz: [x0, z - 40, x1, z + 40],
+            samples: vec![([x0, 16, z], [0, 0, 1000]), ([x1, 16, z], [0, 0, 1000])],
+        };
+        sim.published_rail = Some(PublishedRail {
+            lane_pitch_cells: 40,
+            sections: vec![
+                mk_sec(0, SectionKind::Surface, 100, 260, 200),
+                mk_sec(1, SectionKind::Tunnel, 100, 260, 400),
+                mk_sec(2, SectionKind::Bridge, 100, 260, 600),
+            ],
+            ..PublishedRail::default()
+        });
+        assert!(super::super::grass::on_rail_corridor(&sim, 180, 200));
+        assert!(!super::super::grass::on_rail_corridor(&sim, 180, 300));
+        assert!(
+            !super::super::grass::on_rail_corridor(&sim, 180, 400),
+            "underground Tunnel must not strip foliage on the mountain roof above it"
+        );
+        assert!(
+            !super::super::grass::on_rail_corridor(&sim, 180, 600),
+            "elevated Bridge must not strip foliage on the canyon floor below it"
+        );
+    }
+
+    #[test]
+    fn crossing_gates_keep_outward_winding_and_clear_track_centerline() {
+        use sim_core::blast::rail::PublishedCrossing;
+        for gate_closed in [false, true] {
+            let pr = PublishedRail {
+                crossings: vec![PublishedCrossing {
+                    pos: [300, 32, 400],
+                    tangent_milli: [1000, 0, 0],
+                    half_width: 48,
+                    gate_closed,
+                }],
+                ..PublishedRail::default()
+            };
+            let mut sig = RawTriBuf::default();
+            build_dynamic_signals(&pr, 40.0, &mut sig);
+            assert!(!sig.is_empty());
+            assert_strictly_outward_winding(
+                &sig,
+                if gate_closed { "crossing closed" } else { "crossing open" },
+            );
+            for pos in &sig.positions {
+                assert!(
+                    (pos[2] - 400.0).abs() >= 45.0,
+                    "crossing barrier/beacon must stay on road shoulders (|dz|>=45), got z={} (closed={gate_closed})",
+                    pos[2]
+                );
+            }
+        }
     }
 }

@@ -2256,3 +2256,148 @@ fn polish_rail_field_factory_rally_loader_buffer_drain_and_stock_skirmish_28() {
         "UnloadFromTrain RailLoader must drain leftover buffer ore into allied store"
     );
 }
+
+#[test]
+fn carbon_final_p0_p1_replica_rails_single_lane_uncouple_and_no_prod_restore() {
+    // 1. P0-1 + P1-4: On STOCK[28] (`prebuilt: true` rails -> `build_replica` via `fork_for_worker`),
+    //    `replica.rails` MUST be `None`, `replica.published_rail` MUST reflect live server updates
+    //    (new depot queue, progress, cancel), and `replica` pre-validates rejected rail commands!
+    let preset = modding::range_skirmish::stock(28).expect("stock 28");
+    let stock_km = RangeLayout::from_ron(include_str!("../../../data/range-km.ron")).unwrap();
+    let layout = preset.apply_to(stock_km).unwrap();
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut sim = BlastRange::with_layout(cfg.clone(), layout).unwrap();
+    sim.start_battle().unwrap();
+
+    let mut replica = sim.build_replica().expect("replica builds");
+    assert!(
+        replica.rails.is_none(),
+        "P0-1: client replica must clear stale local `rails` so all queries read live `published_rail`"
+    );
+    assert!(replica.published_rail.is_some());
+
+    // Queue a car in depot on authoritative sim, publish frame, and verify replica sees live queue!
+    let depot_uid = sim.rails.as_ref().unwrap().depots[0].unit_id;
+    assert!(
+        sim.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailWagon,
+            lanes_w: 1,
+            len_slots: 2,
+            train: None,
+        })
+        .accepted()
+    );
+    sim.step();
+    let mut frame = crate::blast::published_frame::PublishedSimFrame::new();
+    sim.export_published_frame_for_epoch(1, &mut frame);
+    replica.apply_published_frame(&mut frame);
+    assert!(replica.rails.is_none());
+    assert_eq!(
+        replica.rail_depot_queue_kinds(depot_uid).unwrap().len(),
+        1,
+        "P0-1: replica must observe live RailDepot queue via published_rail"
+    );
+    assert!(
+        replica.rail_depot_progress(depot_uid).is_some(),
+        "P0-1: replica must observe live RailDepot build progress"
+    );
+    // P1-4: Replica must reject BuildRail straight through the solid eastern ridge (`x = 1264..1480`)!
+    assert_eq!(
+        replica.execute_command(Command::BuildRail {
+            waypoints: [[1240, 32, 680], [1420, 32, 680], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: false,
+        }),
+        Outcome::Rejected,
+        "P1-4: client replica must reject BuildRail through solid unbored rock"
+    );
+
+    // Leaving replica mode clears stale `published_rail` (`P0-1`).
+    replica.set_replica_mode(false);
+    assert!(replica.published_rail.is_none());
+
+    // 2. P0-2: Longitudinal uncoupling MUST succeed on BOTH the 1-lane borer consist (edge 3)
+    //    AND the full-width 3-lane armored frontline consist (edge 2) in STOCK[28], keeping
+    //    `Ledger::balanced()` and clean re-coupling!
+    let pre_trains = sim.rails.as_ref().unwrap().trains.iter().flatten().count();
+    assert_eq!(
+        sim.execute_command(Command::UncoupleTrain { train: 1 }),
+        Outcome::Applied,
+        "P0-2: 1-lane RailBorer consist on edge 3 must uncouple longitudinally"
+    );
+    assert_eq!(
+        sim.execute_command(Command::UncoupleTrain { train: 0 }),
+        Outcome::Applied,
+        "P0-2: full-width 3-lane frontline train on edge 2 must uncouple longitudinally"
+    );
+    assert_eq!(
+        sim.rails.as_ref().unwrap().trains.iter().flatten().count(),
+        pre_trains + 2
+    );
+    for _ in 0..4 {
+        sim.step();
+        assert!(sim.matter.economy.ledger.balanced());
+    }
+    // Re-couple the detached tail back onto the 3-lane frontline consist cleanly.
+    assert_eq!(
+        sim.execute_command(Command::CoupleTrains { lead: 0, rear: 3 }),
+        Outcome::Applied,
+        "P0-2: longitudinally uncoupled consist must re-couple cleanly"
+    );
+    assert!(sim.matter.economy.ledger.balanced());
+
+    // 3. P0-3: Snapshot -> Restore MUST succeed on a map with `rail_trains` and `economy: None`!
+    let mut no_econ = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    no_econ.size = [512, 128, 512];
+    no_econ.ground_level = 16;
+    no_econ.clear_min = [16, 16];
+    no_econ.clear_max = [496, 496];
+    no_econ.blocks.clear();
+    no_econ.shields.clear();
+    no_econ.course = None;
+    no_econ.battle = true;
+    no_econ.endless_battle = true;
+    no_econ.economy = None;
+    no_econ.units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: true,
+            at: [100, 16, 100],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: false,
+            at: [400, 16, 100],
+            weapon: None,
+        },
+    ];
+    no_econ.rails = vec![modding::rail::RangeRailLine {
+        waypoints: vec![[80, 16, 300], [420, 16, 300]],
+        lanes: 1,
+        allied: true,
+        prebuilt: true,
+    }];
+    no_econ.rail_trains = vec![modding::rail::RangeRailTrain {
+        allied: true,
+        edge: 0,
+        s: 240,
+        dir: 1,
+        lanes: 1,
+        cars: vec![(RangeUnitKind::RailLoco, 1, 2)],
+        mounts: Vec::new(),
+    }];
+    let mut r_ne = BlastRange::with_layout(cfg.clone(), no_econ).expect("no-econ rail layout");
+    r_ne.start_battle().unwrap();
+    r_ne.step();
+    let snap = r_ne.snapshot();
+    let mut restored_ne =
+        BlastRange::restore(cfg, &snap).expect("P0-3: rail_trains without economy must restore");
+    assert_eq!(r_ne.state_hash(), restored_ne.state_hash());
+    r_ne.step();
+    restored_ne.step();
+    assert_eq!(r_ne.state_hash(), restored_ne.state_hash());
+}

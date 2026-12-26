@@ -1908,14 +1908,31 @@ impl RangeLayout {
         if let Some(e) = &r.economy {
             e.validate()?;
         }
+        if r.rails.len() > crate::rail::MAX_RAIL_EDGES {
+            return Err("too many authored rail lines".into());
+        }
         for line in &r.rails {
             line.validate(r.size)?;
+        }
+        if r.rail_crossings.len() > crate::rail::MAX_RAIL_EDGES {
+            return Err("too many authored rail crossings".into());
         }
         if r.rail_trains.len() > crate::rail::MAX_TRAINS {
             return Err("too many authored rail trains".into());
         }
+        let mut total_train_cars = 0usize;
+        let mut seen_mount_units = std::collections::BTreeSet::new();
         for train in &r.rail_trains {
-            train.validate(r.units.len())?;
+            train.validate(&r.units)?;
+            total_train_cars = total_train_cars.saturating_add(train.cars.len());
+            for m in &train.mounts {
+                if !seen_mount_units.insert(m.unit_index) {
+                    return Err("duplicate mounted unit across rail trains".into());
+                }
+            }
+        }
+        if r.units.len().saturating_add(total_train_cars) > MAX_RANGE_UNITS {
+            return Err("authored units + rail train cars exceed MAX_RANGE_UNITS".into());
         }
         Ok(())
     }

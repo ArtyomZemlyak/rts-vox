@@ -3362,6 +3362,301 @@ impl BlastRange {
         Some(outcome)
     }
 
+    /// Read-only pre-validation of railway commands on a client replica (`P1-4`) using
+    /// `self.published_rail`, `self.units`, and `self.world` so rejected actions never flash
+    /// false-success UI notices or clear the track planner before `SimWorker` rejects them.
+    pub(crate) fn validate_rail_command_on_replica(
+        &self,
+        command: battle::commands::Command,
+    ) -> battle::commands::Outcome {
+        use battle::commands::{Command, Outcome};
+        if matches!(
+            self.battle.phase,
+            battle::Phase::Victory | battle::Phase::Defeat
+        ) {
+            return Outcome::Rejected;
+        }
+        let pr = self.published_rail.as_ref();
+        match command {
+            Command::BuildRail {
+                waypoints,
+                count,
+                lanes,
+                allied,
+                ..
+            } => {
+                if count < 2 || count > 3 || lanes == 0 || lanes > modding::rail::MAX_RAIL_LANES {
+                    return Outcome::Rejected;
+                }
+                if self.battle_mode() && !allied {
+                    return Outcome::Rejected;
+                }
+                let pts = &waypoints[..usize::from(count)];
+                for &p in pts {
+                    if p[0] < 8
+                        || p[2] < 8
+                        || p[1] < 2
+                        || p[0] >= self.size[0] as i32 - 8
+                        || p[2] >= self.size[2] as i32 - 8
+                        || p[1] >= self.size[1] as i32 - 8
+                    {
+                        return Outcome::Rejected;
+                    }
+                }
+                let tuning = pr.map_or_else(RailTuning::stock, |p| {
+                    let mut t = RailTuning::stock();
+                    if p.base_turn_radius_cells > 0 {
+                        t.base_turn_radius_cells = p.base_turn_radius_cells;
+                    }
+                    if p.extra_turn_radius_per_lane > 0 {
+                        t.extra_turn_radius_per_lane = p.extra_turn_radius_per_lane;
+                    }
+                    if p.max_grade_permille > 0 {
+                        t.max_grade_permille = p.max_grade_permille;
+                    }
+                    t
+                });
+                let to_fx = |p: [i32; 3]| [Fx::from_int(p[0]), Fx::from_int(p[1]), Fx::from_int(p[2])];
+                let min_r = Fx::from_int(tuning.min_turn_radius(lanes));
+                let curves = if pts.len() == 2 {
+                    fx::rail::build_fillet_path(to_fx(pts[0]), None, to_fx(pts[1]), min_r, true)
+                } else {
+                    fx::rail::build_fillet_path(
+                        to_fx(pts[0]),
+                        Some(to_fx(pts[1])),
+                        to_fx(pts[2]),
+                        min_r,
+                        true,
+                    )
+                };
+                let Some(curves) = curves else {
+                    return Outcome::Rejected;
+                };
+                let (total_len, lut) = fx::rail::bake_chain(&curves, Fx::from_int(8));
+                if total_len < Fx::from_int(16) || lut.len() < 2 {
+                    return Outcome::Rejected;
+                }
+                let max_grade = Fx::from_ratio(tuning.max_grade_permille as i32, 1000);
+                if lut.iter().any(|s| s.tangent[1].abs() > max_grade) {
+                    return Outcome::Rejected;
+                }
+                // Check unbored rock clearance along the planned centerline (mirrors `add_track_line`).
+                for cs in &lut {
+                    let cx = cs.pos[0].to_int_trunc();
+                    let cy = cs.pos[1].to_int_trunc();
+                    let cz = cs.pos[2].to_int_trunc();
+                    for dy in [6i32, 14, 22] {
+                        let yy = cy + dy;
+                        if yy >= 0
+                            && yy < self.size[1] as i32
+                            && self.world.solid(cx as u32, yy as u32, cz as u32)
+                        {
+                            return Outcome::Rejected;
+                        }
+                    }
+                }
+                Outcome::Applied
+            }
+            Command::ToggleRailSwitch { node, .. } => {
+                if pr.is_some_and(|p| {
+                    p.rail_nodes
+                        .iter()
+                        .any(|n| n.id == node && n.allied && n.degree >= 3)
+                }) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::DispatchTrain { train, .. } | Command::AppendRailStop { train, .. } => {
+                if pr.is_some_and(|p| {
+                    p.trains.iter().any(|t| {
+                        t.id == train
+                            && t.allied
+                            && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+                    })
+                }) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::ToggleRailBore { train, .. } => {
+                if pr.is_some_and(|p| {
+                    p.trains.iter().any(|t| {
+                        t.id == train
+                            && t.allied
+                            && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+                            && t.car_units.iter().any(|&uid| {
+                                self.units.get(uid).is_some_and(|u| {
+                                    u.status.alive && u.kind == RangeUnitKind::RailBorer
+                                })
+                            })
+                    })
+                }) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::QueueRailCar { depot, kind, .. } => {
+                if kind.rail_car()
+                    && self.units.get(depot).is_some_and(|u| {
+                        u.status.alive
+                            && self.allied(depot)
+                            && u.kind == RangeUnitKind::RailDepot
+                            && !self.unit_under_construction(depot)
+                    })
+                    && pr.is_some_and(|p| p.depots.iter().any(|d| d.unit_id == depot && d.allied))
+                {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::MountOnRailDeck {
+                deck, building, ..
+            } => {
+                let ok_units = self.units.get(deck).is_some_and(|u| {
+                    u.status.alive
+                        && self.allied(deck)
+                        && u.kind == RangeUnitKind::RailDeck
+                        && !self.unit_under_construction(deck)
+                }) && self.units.get(building).is_some_and(|u| {
+                    u.status.alive
+                        && self.allied(building)
+                        && u.kind.mountable_on_deck()
+                        && !self.unit_under_construction(building)
+                        && !self.is_mounted_on_rail(building)
+                });
+                let ok_train = pr.is_some_and(|p| {
+                    p.trains.iter().any(|t| {
+                        t.allied
+                            && t.vel_cells_s.abs() <= 5
+                            && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+                            && t.car_units.contains(&deck)
+                    })
+                });
+                if ok_units && ok_train {
+                    let dp = self.units[deck].motion.pos.map(Fx::to_int_trunc);
+                    let bp = self.units[building].motion.pos.map(Fx::to_int_trunc);
+                    let dx = i64::from(dp[0] - bp[0]);
+                    let dz = i64::from(dp[2] - bp[2]);
+                    let dy = (dp[1] - bp[1]).abs();
+                    if dx * dx + dz * dz <= 360 * 360 && dy <= 128 {
+                        Outcome::Applied
+                    } else {
+                        Outcome::Rejected
+                    }
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::UnmountFromRailDeck { building } => {
+                if self.is_mounted_on_rail(building)
+                    && self
+                        .units
+                        .get(building)
+                        .is_some_and(|u| u.status.alive && self.allied(building))
+                    && pr.is_some_and(|p| {
+                        p.trains.iter().any(|t| {
+                            t.vel_cells_s.abs() <= 5
+                                && t.mounted_units.iter().any(|&(m, _)| m == building)
+                        })
+                    })
+                {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::CoupleTrains { lead, rear } => {
+                if lead != rear
+                    && pr.is_some_and(|p| {
+                        let a = p.trains.iter().find(|t| t.id == lead);
+                        let b = p.trains.iter().find(|t| t.id == rear);
+                        match (a, b) {
+                            (Some(t1), Some(t2)) => {
+                                t1.allied
+                                    && t2.allied
+                                    && t1.vel_cells_s == 0
+                                    && t2.vel_cells_s == 0
+                                    && !matches!(
+                                        t1.state,
+                                        TrainState::Derailing | TrainState::DerailSettled
+                                    )
+                                    && !matches!(
+                                        t2.state,
+                                        TrainState::Derailing | TrainState::DerailSettled
+                                    )
+                            }
+                            _ => false,
+                        }
+                    })
+                {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::UncoupleTrain { train } => {
+                if pr.is_some_and(|p| {
+                    p.trains.iter().any(|t| {
+                        t.id == train
+                            && t.allied
+                            && t.car_units.len() >= 2
+                            && t.vel_cells_s == 0
+                            && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+                    })
+                }) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::ToggleRailLoaderMode { loader } => {
+                if self.units.get(loader).is_some_and(|u| {
+                    u.status.alive && self.allied(loader) && u.kind == RangeUnitKind::RailLoader
+                }) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::AddRailCrossing { edge, .. } => {
+                if pr.is_some_and(|p| p.sections.iter().any(|s| s.edge == edge && s.allied)) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::RepairRail { edge } => {
+                if pr.is_some_and(|p| {
+                    p.sections.iter().any(|s| {
+                        s.edge == edge
+                            && s.allied
+                            && matches!(s.state, SectionState::Damaged | SectionState::Broken)
+                    })
+                }) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::DemolishRail { edge } => {
+                if pr.is_some_and(|p| {
+                    p.sections.iter().any(|s| s.edge == edge && s.allied)
+                        && !p.trains.iter().any(|t| t.edge == edge)
+                }) {
+                    Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            _ => Outcome::Rejected,
+        }
+    }
+
     /// Collect unit-owned dynamic shields for envelope `99` serialization.
     pub(crate) fn owned_shield_records(&self) -> Vec<(usize, bool, [i32; 3], i32, u32, u32, u32)> {
         self.shields

@@ -652,32 +652,124 @@ fn available_mass_for(
             let mut pipe_shortfall = 0u64;
             let mut total = if p_unit.kind == RangeUnitKind::RailFieldFactory {
                 if sim.is_mounted_on_rail(actor) {
-                    // Mounted `RailFieldFactory` draws ONLY from onboard `RailWagon`/`RailBorer`
-                    // cargo on its consist (never from the global store!).
-                    let mut sum = 0u64;
+                    // Mounted `RailFieldFactory` draws ONLY from live onboard `RailWagon`/`RailBorer`
+                    // cargo on its consist AND nearby allied supply trains within
+                    // `factory_onboard_supply_reach_cells`, scaled by refining yield (`P2-3`).
+                    let mut raw_sum = 0u64;
+                    let (refine_num, refine_den) = sim
+                        .layout
+                        .as_ref()
+                        .and_then(|l| l.economy.as_ref())
+                        .and_then(|e| e.bank)
+                        .map_or((4u64, 5u64), |b| (b.refine_num, b.refine_den.max(1)));
+                    let fp = p_unit.motion.pos.map(fx::Fx::to_int_trunc);
                     if let Some(tid) = sim.consist_of(actor) {
                         if let Some(r) = sim.rails.as_ref() {
-                            if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
+                            let reach_sq = i64::from(r.tuning.factory_onboard_supply_reach_cells)
+                                .saturating_mul(i64::from(
+                                    r.tuning.factory_onboard_supply_reach_cells,
+                                ));
+                            for (otid, t_opt) in r.trains.iter().enumerate() {
+                                let Some(t) = t_opt else { continue };
+                                if !t.allied
+                                    || matches!(
+                                        t.state,
+                                        sim_core::blast::rail::TrainState::Derailing
+                                            | sim_core::blast::rail::TrainState::DerailSettled
+                                    )
+                                {
+                                    continue;
+                                }
+                                let own = otid == usize::from(tid);
                                 for c in &t.cars {
+                                    let Some(cu) = sim.units.get(c.unit_id) else {
+                                        continue;
+                                    };
+                                    if !cu.status.alive {
+                                        continue;
+                                    }
+                                    if !own {
+                                        let cp = cu.motion.pos.map(fx::Fx::to_int_trunc);
+                                        let dx = i64::from(cp[0] - fp[0]);
+                                        let dy = i64::from(cp[1] - fp[1]);
+                                        let dz = i64::from(cp[2] - fp[2]);
+                                        if dx * dx + dy * dy + dz * dz > reach_sq {
+                                            continue;
+                                        }
+                                    }
                                     if let Some((held, _)) = sim.tank_fill(c.unit_id) {
-                                        sum = sum.saturating_add(held);
+                                        raw_sum = raw_sum.saturating_add(held);
                                     }
                                 }
                             }
                         } else if let Some(pr) = sim.published_rail.as_ref() {
-                            if let Some(t) = pr.trains.iter().find(|t| t.id == tid) {
+                            let reach = if pr.factory_onboard_supply_reach_cells > 0 {
+                                pr.factory_onboard_supply_reach_cells
+                            } else {
+                                modding::rail::RailTuning::stock().factory_onboard_supply_reach_cells
+                            };
+                            let reach_sq = i64::from(reach).saturating_mul(i64::from(reach));
+                            for t in &pr.trains {
+                                if !t.allied
+                                    || matches!(
+                                        t.state,
+                                        sim_core::blast::rail::TrainState::Derailing
+                                            | sim_core::blast::rail::TrainState::DerailSettled
+                                    )
+                                {
+                                    continue;
+                                }
+                                let own = t.id == tid;
                                 for &cuid in &t.car_units {
+                                    let Some(cu) = sim.units.get(cuid) else {
+                                        continue;
+                                    };
+                                    if !cu.status.alive {
+                                        continue;
+                                    }
+                                    if !own {
+                                        let cp = cu.motion.pos.map(fx::Fx::to_int_trunc);
+                                        let dx = i64::from(cp[0] - fp[0]);
+                                        let dy = i64::from(cp[1] - fp[1]);
+                                        let dz = i64::from(cp[2] - fp[2]);
+                                        if dx * dx + dy * dy + dz * dz > reach_sq {
+                                            continue;
+                                        }
+                                    }
                                     if let Some((held, _)) = sim.tank_fill(cuid) {
-                                        sum = sum.saturating_add(held);
+                                        raw_sum = raw_sum.saturating_add(held);
                                     }
                                 }
                             }
                         }
                     }
-                    sum
+                    raw_sum.saturating_mul(refine_num) / refine_den
                 } else {
-                    // Unmounted `RailFieldFactory` draws directly from the side store (`!is_factory`).
-                    store_held
+                    // Unmounted `RailFieldFactory` requires `supply_radius` of a living allied
+                    // storage building, matching `range_produce.rs` (`P2-3`).
+                    let r_max = i64::from(sim.supply_radius());
+                    let near_store = r_max == 0
+                        || sim.units.iter().enumerate().any(|(sid, su)| {
+                            su.status.alive
+                                && sim.allied(sid)
+                                && !sim.unit_under_construction(sid)
+                                && matches!(
+                                    su.kind,
+                                    RangeUnitKind::Base | RangeUnitKind::GrebenStorage
+                                )
+                                && {
+                                    let sp = su.motion.pos.map(fx::Fx::to_int_trunc);
+                                    let fp = p_unit.motion.pos.map(fx::Fx::to_int_trunc);
+                                    let dx = i64::from(sp[0] - fp[0]);
+                                    let dz = i64::from(sp[2] - fp[2]);
+                                    dx * dx + dz * dz <= r_max * r_max
+                                }
+                        });
+                    if near_store {
+                        store_held
+                    } else {
+                        0
+                    }
                 }
             } else {
                 let store_connected = matches!(

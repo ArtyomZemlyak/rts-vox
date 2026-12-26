@@ -1358,6 +1358,7 @@ impl BlastRange {
                         let mut wagons: Vec<ContainerId> = t
                             .cars
                             .iter()
+                            .filter(|c| self.units.get(c.unit_id).is_some_and(|u| u.status.alive))
                             .filter_map(|c| c.cargo)
                             .collect();
                         let fpos = self.units[muid].motion.pos.map(fx::Fx::to_int_trunc);
@@ -1366,7 +1367,13 @@ impl BlastRange {
                                 continue;
                             }
                             let Some(ot) = ot_opt else { continue };
-                            if ot.allied != t.allied || ot.state == crate::blast::rail::TrainState::DerailSettled {
+                            if ot.allied != t.allied
+                                || matches!(
+                                    ot.state,
+                                    crate::blast::rail::TrainState::Derailing
+                                        | crate::blast::rail::TrainState::DerailSettled
+                                )
+                            {
                                 continue;
                             }
                             for oc in &ot.cars {
@@ -1899,10 +1906,17 @@ impl BlastRange {
     /// per unit loads. Their containers are checked when the ledger is.
     pub(crate) fn load_spawned(&mut self, s: &mut Scan) -> Option<()> {
         let n = s.u32() as usize;
-        let data = self.mining.as_ref()?.data.clone();
-        if n > MAX_RANGE_UNITS.saturating_sub(self.units.len())
-            || (n > 0 && !data.any_producer())
-        {
+        if n > MAX_RANGE_UNITS.saturating_sub(self.units.len()) {
+            return None;
+        }
+        let prod_data = self
+            .mining
+            .as_ref()
+            .filter(|m| m.production().is_some())
+            .map(|m| m.data.clone());
+        // A version-65 snapshot on a non-production map is valid ONLY when it carries
+        // at least one spawned railway rolling-stock car (`P0-3`).
+        if prod_data.is_none() && n == 0 {
             return None;
         }
         for _ in 0..n {
@@ -1911,9 +1925,18 @@ impl BlastRange {
             let at: [i32; 3] = std::array::from_fn(|_| s.i32());
             let body = s.u32();
             let tank = if s.bool() { Some(s.u32()) } else { None };
-            // Something produces it, and it has a tank exactly if it digs.
-            if data.kind(kind).is_none()
-                || tank.is_some() != data.digs(kind)
+            let valid_kind = if let Some(ref data) = prod_data {
+                if kind.rail_car() && tank.is_none() {
+                    true
+                } else {
+                    data.any_producer()
+                        && data.kind(kind).is_some()
+                        && tank.is_some() == data.digs(kind)
+                }
+            } else {
+                kind.rail_car() && tank.is_none()
+            };
+            if !valid_kind
                 || (0..3).any(|a| at[a] < 0 || at[a] >= self.size[a] as i32)
                 || !s.ok()
             {
