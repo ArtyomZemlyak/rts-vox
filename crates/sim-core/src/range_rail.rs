@@ -461,17 +461,28 @@ pub struct DepotOrder {
 }
 
 impl DepotOrder {
-    /// Nominal build duration (ticks) fallback when `RangeEconomy` is unavailable.
-    #[inline]
-    pub fn nominal_ticks(kind: RangeUnitKind) -> u32 {
-        let secs = match kind {
-            RangeUnitKind::RailLoco => 18,
-            RangeUnitKind::RailWagon => 10,
-            RangeUnitKind::RailDeck => 12,
-            RangeUnitKind::RailBorer => 24,
-            _ => 12,
-        };
-        secs * 20
+    /// The economy can be supplied by a scenario. Stock data covers worlds
+    /// with no production tables. Both the producer and its UI use ticks.
+    pub(crate) fn build_ticks(
+        kind: RangeUnitKind,
+        data: Option<&modding::range_economy::RangeEconomy>,
+    ) -> u32 {
+        use modding::range_economy::RangeEconomy;
+        static DEFAULTS: std::sync::LazyLock<RangeEconomy> =
+            std::sync::LazyLock::new(RangeEconomy::stock);
+        let seconds = |e: &RangeEconomy| e.kind(kind).map(|k| k.build_secs).filter(|&n| n > 0);
+        data.and_then(seconds)
+            .or_else(|| seconds(&DEFAULTS))
+            .unwrap_or(0)
+            .saturating_mul(crate::TICKS_PER_SECOND as u32)
+    }
+
+    pub(crate) fn progress(
+        &self,
+        data: Option<&modding::range_economy::RangeEconomy>,
+    ) -> (u32, u32) {
+        let total = Self::build_ticks(self.kind, data).max(self.ticks_left).max(1);
+        (total - self.ticks_left, total)
     }
 }
 
@@ -580,7 +591,8 @@ pub struct PublishedDepot {
     pub allied: bool,
     pub queued: u16,
     /// `(kind, elapsed_ticks, total_ticks)` for live UI queue/progress/cancellation parity.
-    pub queue: Vec<(RangeUnitKind, u16, u16)>,
+    pub queue: Vec<(RangeUnitKind, u32, u32)>,
+    pub front_paid_iu: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2769,6 +2781,14 @@ impl RailNetwork {
 
     /// Build the bounded `PublishedRail` view for client replica & rendering.
     pub fn publish(&self, ledger: &Ledger) -> PublishedRail {
+        self.publish_with_economy(ledger, None)
+    }
+
+    pub(crate) fn publish_with_economy(
+        &self,
+        ledger: &Ledger,
+        data: Option<&modding::range_economy::RangeEconomy>,
+    ) -> PublishedRail {
         let mut out = PublishedRail {
             foundations: self.foundations.clone(),
             lane_pitch_cells: self.tuning.lane_pitch_cells,
@@ -2891,17 +2911,13 @@ impl RailNetwork {
                 lanes: d.lanes,
                 allied: d.allied,
                 queued: d.queue.len().min(u16::MAX as usize) as u16,
+                front_paid_iu: d.queue.first().map_or(0, |o| o.paid_iu),
                 queue: d
                     .queue
                     .iter()
                     .map(|ord| {
-                        let total = DepotOrder::nominal_ticks(ord.kind).max(ord.ticks_left).max(1);
-                        let elapsed = total.saturating_sub(ord.ticks_left);
-                        (
-                            ord.kind,
-                            elapsed.min(u16::MAX as u32) as u16,
-                            total.min(u16::MAX as u32) as u16,
-                        )
+                        let (elapsed, total) = ord.progress(data);
+                        (ord.kind, elapsed, total)
                     })
                     .collect(),
             });

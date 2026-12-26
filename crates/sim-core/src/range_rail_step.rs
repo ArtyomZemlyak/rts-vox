@@ -2058,18 +2058,7 @@ impl BlastRange {
         if let Some(r) = &self.rails {
             let dep = r.depots.iter().find(|d| d.unit_id == depot_uid)?;
             let front = dep.queue.first()?;
-            let secs = self
-                .mining
-                .as_ref()
-                .and_then(|m| m.data().kind(front.kind))
-                .map(|k| k.build_secs)
-                .filter(|&s| s > 0);
-            let total = secs
-                .map(|s| s * TICKS_PER_SECOND as u32)
-                .unwrap_or_else(|| super::rail::DepotOrder::nominal_ticks(front.kind))
-                .max(front.ticks_left)
-                .max(1);
-            let elapsed = total.saturating_sub(front.ticks_left);
+            let (elapsed, total) = front.progress(self.mining.as_ref().map(|m| m.data()));
             let price = self.production_cost(front.kind).unwrap_or(0);
             return Some((elapsed, total, front.paid_iu, price));
         }
@@ -2077,7 +2066,7 @@ impl BlastRange {
         let dep = pr.depots.iter().find(|d| d.unit_id == depot_uid)?;
         let &(kind, elapsed, total) = dep.queue.first()?;
         let price = self.production_cost(kind).unwrap_or(0);
-        Some((u32::from(elapsed), u32::from(total.max(1)), 0, price))
+        Some((elapsed, total, dep.front_paid_iu, price))
     }
 
     /// All living depots with active build queues (for Global Production HUD).
@@ -2228,16 +2217,8 @@ impl BlastRange {
                     .get(depot)
                     .is_some_and(|u| u.status.alive && u.kind == RangeUnitKind::RailDepot)
                     && !self.unit_under_construction(depot);
-                // Read build duration from `data/range-economy.ron` (data-driven, never hardcoded).
-                let ticks = self
-                    .mining
-                    .as_ref()
-                    .and_then(|m| m.data().kind(kind))
-                    .map(|k| k.build_secs)
-                    .filter(|&s| s > 0)
-                    .map(|s| s * TICKS_PER_SECOND as u32)
-                    .unwrap_or_else(|| super::rail::DepotOrder::nominal_ticks(kind));
-                if !kind.rail_car() || !depot_alive {
+                let ticks = DepotOrder::build_ticks(kind, self.mining.as_ref().map(|m| m.data()));
+                if !kind.rail_car() || !depot_alive || ticks == 0 {
                     Outcome::Rejected
                 } else if let Some(r) = &mut self.rails {
                     if let Some(dep) = r

@@ -834,7 +834,12 @@ impl BlastRange {
         out.rail = self
             .rails
             .as_ref()
-            .map(|r| r.publish(&self.matter.economy.ledger));
+            .map(|r| {
+                r.publish_with_economy(
+                    &self.matter.economy.ledger,
+                    self.mining.as_ref().map(|m| m.data()),
+                )
+            });
         match &mut out.streams {
             Some(s) => s.clone_from(&self.streams),
             None => out.streams = Some(self.streams.clone()),

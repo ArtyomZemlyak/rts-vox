@@ -52,6 +52,44 @@ fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: V
 }
 
 #[test]
+fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
+    use super::rail::{DepotOrder, RailDepotState, RailNetwork};
+    use modding::range_economy::{MAX_BUILD_SECS, RangeEconomy};
+    let mut custom = RangeEconomy::stock();
+    let kind = RangeUnitKind::RailWagon;
+    let stock = custom.kind(kind).unwrap().build_secs * crate::TICKS_PER_SECOND as u32;
+    assert_eq!(DepotOrder::build_ticks(kind, None), stock);
+    custom.kind_mut(kind).unwrap().build_secs = MAX_BUILD_SECS;
+    custom.validate().unwrap();
+    let ticks = MAX_BUILD_SECS * crate::TICKS_PER_SECOND as u32;
+    assert!(ticks > u32::from(u16::MAX));
+    let order = DepotOrder {
+        kind,
+        lanes_w: 1,
+        len_slots: 1,
+        target_train: None,
+        ticks_left: stock / 2,
+        paid_iu: 0,
+    };
+    let elapsed = ticks - order.ticks_left;
+    assert!(elapsed > u32::from(u16::MAX));
+    assert_eq!(order.progress(Some(&custom)), (elapsed, ticks));
+    let mut net = RailNetwork::new(modding::rail::RailTuning::stock());
+    net.depots.push(RailDepotState {
+        unit_id: 0,
+        edge: 0,
+        s: Fx::ZERO,
+        lanes: 1,
+        allied: true,
+        queue: vec![order],
+    });
+    let ledger = crate::matter::Ledger::new();
+    let frame = net.publish_with_economy(&ledger, Some(&custom));
+    assert_eq!(frame.depots[0].queue, vec![(kind, elapsed, ticks)]);
+    assert_eq!(net.publish(&ledger).depots[0].queue, vec![(kind, stock - stock / 2, stock)]);
+}
+
+#[test]
 fn rail_multi_lane_routing_sharing_and_conserved_construction() {
     let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
     // Seed allied store so progressive construction can pay for concrete & steel voxels.
