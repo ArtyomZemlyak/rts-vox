@@ -494,6 +494,24 @@ fn border_proximity(sim: &BlastRange, x: i32, y: i32, z: i32) -> f32 {
     0.0
 }
 
+/// A veneer of scree and soil may retain grass without changing the solid
+/// below it. Read the authored site at its own pitch. Final checks still
+/// require the original height, actual neighbouring cells and a dry root.
+pub(super) fn shelf_vegetation(fields: &render::ground_survey::GroundSurvey, x: i32, z: i32) -> f32 {
+    if fields.layers() < render::ground_survey::RETURN_LAYERS {
+        return 0.;
+    }
+    let Some([turf, stone, wet, _]) = fields.cell(x, z, 2) else { return 0. };
+    if turf < 34 || stone > 188 {
+        return 0.;
+    }
+    let slope = super::range_scrub::plant_grade(fields, x, z).length_squared();
+    let hold = ((0.29 - slope) * 5.5).clamp(0., 1.);
+    let dew = f32::from(wet) / 255. + 0.6 * fields.channel(x, z, 4, 0);
+    let humus = ((dew - 0.11) * 4.25).clamp(0., 1.);
+    (f32::from(turf) / 255.).sqrt() * humus * hold
+}
+
 /// Evaluate whether `(x, z)` is a valid natural site for a grass tuft, returning its surface sample
 /// and local slope normal tilt.
 fn validate_site(
@@ -501,7 +519,7 @@ fn validate_site(
     x: i32,
     z: i32,
     bank: bool,
-    regrowth: bool,
+    survey: Option<&render::ground_survey::GroundSurvey>,
 ) -> Option<GroundSample> {
     let layout = sim.layout.as_ref();
     if in_stock_firing_lane(layout, x, z)
@@ -513,7 +531,12 @@ fn validate_site(
     let sample = sample_ground(sim, x, z)?;
     // A flat sand pad can support patches where traffic has ceased. The
     // actual graded road was excluded above, and a crater must remain bare.
-    let reclaimed = regrowth && sample.mat == MAT_ROAD_SAND;
+    let reclaimed = match sample.mat {
+        MAT_ROAD_SAND => survey.is_some_and(|s| s.layers() >= 13 && s.channel(x, z, 2, 0) > 0.18),
+        MAT_ROCK => survey.is_some_and(|s| shelf_vegetation(s, x, z) > 0.12)
+            && layout.and_then(|m| m.heightfield.as_ref()).and_then(|f| f.height(x, z)) == Some(sample.y),
+        _ => false,
+    };
     if !is_grass_substrate(sample.mat) && !reclaimed && !(bank && matches!(sample.mat, MAT_ROAD_SAND | 10)) {
         return None;
     }
@@ -1037,8 +1060,7 @@ fn build_ring_tile(
                 continue;
             }
             let bank = fields.is_some_and(|f| f.channel(wx, wz, 3, 2) > 0.22);
-            let regrowth = fields.is_some_and(|f| f.layers() >= 13 && f.channel(wx, wz, 2, 0) > 0.18);
-            let Some(sample) = validate_site(sim, wx, wz, bank, regrowth) else {
+            let Some(sample) = validate_site(sim, wx, wz, bank, fields) else {
                 continue;
             };
 
@@ -1126,7 +1148,7 @@ fn build_ring_tile(
                         && wz2 >= origin_z
                         && wz2 < origin_z + TILE_SIZE
                     {
-                        if let Some(sample2) = validate_site(sim, wx2, wz2, false, false) {
+                        if let Some(sample2) = validate_site(sim, wx2, wz2, false, None) {
                             let border2 = border_proximity(sim, wx2, sample2.y, wz2).max(border * 0.85);
                             let style2 = choose_tuft_style(sample2, clump, border2, trimmed, seed2);
                             let sub_x2 = (wx2 - origin_x) as f32 + 0.5;
@@ -1615,6 +1637,29 @@ mod tests {
             }
         }
         assert!(kinds.into_iter().all(|seen| seen));
+    }
+
+    #[test]
+    fn shelf_plants_follow_deposits_and_avoid_clean_rock() {
+        let map = world_quality::built_in();
+        let mut pockets = 0;
+        let mut bare = 0;
+        for z in (16..2544).step_by(16) {
+            for x in (7600..9976).step_by(16) {
+                let v = shelf_vegetation(map, x, z);
+                assert!((0.0..=1.0).contains(&v));
+                if v > 0.12 {
+                    pockets += 1;
+                    assert!(map.channel(x,z,2,1) < 0.75);
+                    assert!(super::super::range_scrub::plant_grade(map, x, z).length_squared() < 0.29);
+                }
+                if map.channel(x,z,2,1) > 0.95 {
+                    assert_eq!(v, 0.);
+                    bare += 1;
+                }
+            }
+        }
+        assert!(pockets > 900 && bare > 2000, "{pockets} pockets, {bare} bare");
     }
 
     #[test]

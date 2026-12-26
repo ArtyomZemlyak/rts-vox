@@ -400,7 +400,15 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
             0.
         };
         // Stochastic rounding, so fractional changes do not leave bands.
-        let trials = (soil + rich + berm + roll(colony, 6)) as u32;
+        // Erode the thicket margin over the same metres as the buried
+        // root mask. Only the upper, stony benches get extra colonies.
+        let shelf = if pg_authored && fields.layers() >= render::ground_survey::RETURN_LAYERS {
+            let code = fields.cell(u, v, 0).unwrap_or_default();
+            let altitude = f32::from(u16::from_le_bytes([code[2], code[3]]));
+            let rim = ((altitude - 400.) / 144.).clamp(0., 1.);
+            rim * grass::shelf_vegetation(fields, u + 8, v + 8)
+        } else { 0. };
+        let trials = (soil + rich + berm + 0.095 * shelf + roll(colony, 6)) as u32;
         for trial in 0..trials {
             let seed = hash(colony ^ trial.wrapping_mul(0x24da_197f));
             let x = u + (roll(seed, 1) * PITCH as f32) as i32;
@@ -422,7 +430,7 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
                     - 0.27
                     - 0.39 * scree)
                     .clamp(0., 1.);
-            let chance = 0.028 + 0.61 * patch * patch + 0.13 * shore + 0.06 * habitat.edge;
+            let chance = 0.028 + 0.61 * patch * patch + 0.13 * shore + 0.06 * habitat.edge + 0.26 * shelf;
             if roll(seed, 3) <= chance {
                 plant(Thicket {
                     x,
@@ -493,7 +501,7 @@ impl Understory {
                 return false;
             }
             let top = sim_core::blast::material(&sim.world, [x, y - 1, z]);
-            let reclaimed = top == 8
+            let reclaimed = (top == 8 || (top == 6 && grass::shelf_vegetation(fields, x, z) > 0.18))
                 && fields.layers() >= 13
                 && fields.filtered(x, z, 2, 0) > 0.18
                 && !grass::on_layout_road(sim.layout.as_ref(), x, z)

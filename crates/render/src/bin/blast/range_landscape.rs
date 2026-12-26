@@ -5,6 +5,8 @@ use super::*;
 use render::ground_survey::GroundSurvey;
 use render::world_props::pack;
 
+#[path = "range_landscape/beds.rs"]
+mod beds;
 #[path = "range_landscape/foreland.rs"]
 mod foreland;
 #[path = "range_landscape/gravel.rs"]
@@ -751,7 +753,7 @@ fn place(
             });
         }
     }
-    let mut stone = |x: i32, z: i32, length: f32, seed: u32, face: bool| -> bool {
+    let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, outcrop: bool| -> bool {
         let y = ground(sim, x, z);
         let anchor = [x, y, z];
         if y < 1 || !natural(sim, anchor) {
@@ -801,6 +803,15 @@ fn place(
             rotation,
             scale,
         };
+        // A visible edge breaks the skyline. A flush plate merely adds a
+        // draw call and risks fighting the terrain when viewed along strike.
+        if outcrop && face && (scale.x < 31. || !profiles[kind].lips.iter().any(|&lip| {
+            let p = pose.transform_point(lip);
+            let floor = ground(sim, p.x.floor() as i32, p.z.floor() as i32);
+            p.y - floor as f32 >= scale.y * 0.035
+        })) {
+            return false;
+        }
         if !face && !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
             return false;
         }
@@ -812,6 +823,18 @@ fn place(
         });
         true
     };
+    if pg_authored {
+        beds::scatter(fields, sim.ground_level(), |x, z, size, seed, face| {
+            let layout = sim.layout.as_ref();
+            if in_cleared_zone(layout, x, z) || grass::on_layout_road(layout, x, z)
+                || grass::on_rail_corridor(sim, x, z)
+                || !layout.is_some_and(|map| beds::intact(map, x, z, ground(sim, x, z))) {
+                return false;
+            }
+            fit(x, z, size, seed, face, true)
+        });
+    }
+    let mut stone = |x, z, length, seed, face| fit(x, z, length, seed, face, false);
     if !pg_authored {
         place_survey_rocks(sim, fields, &mut stone);
         return;
