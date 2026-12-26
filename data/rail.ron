@@ -61,6 +61,11 @@
     // Moving buildings & modular flat decks.
     deck_slot_len_cells: 60,       // 6.0 m longitudinal deck module step
     deck_height_cells: 16,         // 1.6 m deck platform top height above rail top
+    mount_reach_cells: 360,       // 36 m between building and deck during transfer
+    transfer_speed_cells_s: 5,    // 0.5 m/s maximum speed during loading or mounting
+    derail_threshold_cells_s: 5,  // above this speed, a broken section scatters cars
+    kupel_radius_cells: 110,      // radius of a mounted mobile shield in decimetres
+    pryaha_radius_cells: 90,
     artillery_brace_ticks: 20,     // 1.0 s stop-and-brace lock for heavy ArtilleryTurretT2/T3 on deck
     factory_onboard_supply_reach_cells: 320, // 32.0 m consist reach for RailFieldFactory supply wagons
 

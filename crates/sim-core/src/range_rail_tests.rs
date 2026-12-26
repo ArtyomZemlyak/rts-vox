@@ -1482,6 +1482,29 @@ fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
         .cars[1]
         .unit_id;
     let shields_before = r.shields.len();
+    let mount = |offset| Command::MountOnRailDeck {
+        deck: deck_uid,
+        building: kupel_uid,
+        offset,
+        yaw: 0,
+    };
+    // A malformed order must not create a mount, shield, or partial payment.
+    assert_eq!(r.execute_command(mount([i32::MIN, 0, 0])), Outcome::Rejected);
+    assert_eq!(r.execute_command(mount([0, 0, i32::MIN])), Outcome::Rejected);
+    let at = usize::from(tid);
+    let speed = Fx::from_int(r.rails.as_ref().unwrap().tuning.transfer_speed_cells_s);
+    let set_speed = |r: &mut BlastRange, v: Fx| {
+        r.rails.as_mut().unwrap().trains[at].as_mut().unwrap().vel = v;
+    };
+    set_speed(&mut r, Fx(speed.0 + 1));
+    assert!(r.rail_deck_layout(deck_uid).is_none());
+    let frame = r.rails.as_ref().unwrap().publish(&r.matter.economy.ledger);
+    assert!(!frame.trains.iter().find(|t| t.id == tid).unwrap().can_transfer);
+    assert_eq!(r.execute_command(mount([0, 16, 0])), Outcome::Rejected);
+    assert_eq!(r.shields.len(), shields_before);
+    set_speed(&mut r, speed);
+    assert!(r.rail_deck_layout(deck_uid).is_some());
+    set_speed(&mut r, Fx::ZERO);
     assert_eq!(
         r.execute_command(Command::MountOnRailDeck {
             deck: deck_uid,

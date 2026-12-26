@@ -1404,7 +1404,7 @@ impl BlastRange {
             for (&muid, &(tid, _, _, _)) in &r.mounted_to_car {
                 if self.units.get(muid).is_some_and(|u| u.kind == RangeUnitKind::RailFieldFactory) {
                     if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
-                        if t.vel > fx::Fx::from_int(5) {
+                        if !t.can_transfer(&r.tuning) {
                             moving_rail_factories.insert(muid);
                         }
                         let wagons: Vec<ContainerId> = t

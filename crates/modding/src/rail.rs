@@ -105,6 +105,11 @@ pub struct RailTuning {
 
     pub deck_slot_len_cells: i32,
     pub deck_height_cells: i32,
+    pub mount_reach_cells: i32,
+    pub transfer_speed_cells_s: i32,
+    pub derail_threshold_cells_s: i32,
+    pub kupel_radius_cells: i32,
+    pub pryaha_radius_cells: i32,
     pub artillery_brace_ticks: u32,
     pub factory_onboard_supply_reach_cells: i32,
 
@@ -190,6 +195,11 @@ impl RailTuning {
             || !(4..=64).contains(&self.borer_min_rock_roof_cells)
             || !(20..=160).contains(&self.deck_slot_len_cells)
             || !(4..=48).contains(&self.deck_height_cells)
+            || !(1..=800).contains(&self.mount_reach_cells)
+            || !(0..=self.max_speed_cells_s).contains(&self.transfer_speed_cells_s)
+            || !(0..=self.max_speed_cells_s).contains(&self.derail_threshold_cells_s)
+            || !(16..=512).contains(&self.kupel_radius_cells)
+            || !(16..=512).contains(&self.pryaha_radius_cells)
             || self.artillery_brace_ticks > 200
             || !(40..=800).contains(&self.factory_onboard_supply_reach_cells)
         {
@@ -236,6 +246,20 @@ mod tests {
         assert_eq!(t.min_turn_radius(3), 400);
         assert_eq!(t.speed_cap(1), t.max_speed_cells_s);
         assert_eq!(t.speed_cap(2), t.heavy_speed_cells_s);
+    }
+
+    #[test]
+    fn deck_transfer_and_shield_limits_are_checked_before_start() {
+        let t = RailTuning::stock();
+        for bad in [
+            RailTuning { mount_reach_cells: 0, ..t.clone() },
+            RailTuning { transfer_speed_cells_s: -1, ..t.clone() },
+            RailTuning { derail_threshold_cells_s: t.max_speed_cells_s + 1, ..t.clone() },
+            RailTuning { kupel_radius_cells: 15, ..t.clone() },
+            RailTuning { pryaha_radius_cells: i32::MAX, ..t.clone() },
+        ] {
+            assert!(bad.validate().is_err());
+        }
     }
 
     #[test]

@@ -167,7 +167,7 @@ impl BlastRange {
         if let Some(r) = &self.rails {
             let &(tid, ci) = r.unit_to_train.get(&id)?;
             let train = r.trains.get(usize::from(tid))?.as_ref()?;
-            if matches!(train.state, TrainState::Derailing | TrainState::DerailSettled) {
+            if !train.can_transfer(&r.tuning) {
                 return None;
             }
             let slots = train.cars.get(ci)?.mounted.iter()
@@ -177,8 +177,7 @@ impl BlastRange {
         }
         let view = self.published_rail.as_ref()?;
         let train = view.trains.iter().find(|t| {
-            !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
-                && t.car_units.contains(&id)
+            t.can_transfer && t.car_units.contains(&id)
         })?;
         let slots = train.mounted_slots.iter()
             .filter_map(|&(deck, at)| (deck == id).then_some(at))
@@ -787,7 +786,7 @@ impl BlastRange {
     }
 
     /// Mount an existing building `building_unit` onto a stopped `RailDeck` unit `deck_unit`.
-    /// Validates alliance, proximity (`<= 360` cells), stopped host train, building footprint
+    /// Validates alliance, proximity to the host deck, stopped host train, building footprint
     /// compatibility with deck width, and bounded vertical offset.
     pub fn mount_unit_on_rail_deck(
         &mut self,
@@ -814,25 +813,20 @@ impl BlastRange {
         if self.allied(deck_unit) != self.allied(building_unit) {
             return Err("cannot mount enemy building on allied deck");
         }
-        // Check proximity (<= 360 cells = 36 m loading bay reach) so buildings cannot teleport cross-map!
+        let rails = self.rails.as_ref().ok_or("no track under this deck")?;
+        let limits = &rails.tuning;
+        let reach = i64::from(limits.mount_reach_cells);
         let d_pos = d.motion.pos;
-        let dx = i64::from(b_pos[0].to_int_trunc() - d_pos[0].to_int_trunc());
-        let dz = i64::from(b_pos[2].to_int_trunc() - d_pos[2].to_int_trunc());
-        if dx * dx + dz * dz > 360i64 * 360i64 {
+        let dx = i64::from(b_pos[0].to_int_trunc()) - i64::from(d_pos[0].to_int_trunc());
+        let dz = i64::from(b_pos[2].to_int_trunc()) - i64::from(d_pos[2].to_int_trunc());
+        if dx.abs() > reach || dz.abs() > reach || dx * dx + dz * dz > reach * reach {
             return Err("building too far from RailDeck");
         }
-        // Host train must be stopped (or creeping <= 5 cells/s) and not derailed.
-        if let Some(tid) = self.consist_of(deck_unit) {
-            if let Some(r) = &self.rails {
-                if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
-                    if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
-                        return Err("cannot mount onto derailed RailDeck");
-                    }
-                    if t.vel.abs() > Fx::from_int(5) {
-                        return Err("train must stop before mounting buildings");
-                    }
-                }
-            }
+        let tid = rails.consist_of(deck_unit).ok_or("uncoupled deck")?;
+        let train = rails.trains.get(usize::from(tid)).and_then(Option::as_ref)
+            .ok_or("train missing")?;
+        if !train.can_transfer(limits) {
+            return Err("train must stop before mounting buildings");
         }
         // Validate offset & building footprint fit on the host RailDeck (wider buildings require wide decks!).
         let deck_half_x = (i32::from(d.body.vol.nx) * i32::from(d.body.mm) / 200).max(20);
@@ -841,13 +835,17 @@ impl BlastRange {
         if b_min_half > deck_half_z + 18 || b_half_x.max(b_half_z) > deck_half_x + 20 {
             return Err("building too wide for this RailDeck — build a wider multi-lane platform");
         }
-        if offset[0].abs() > deck_half_x || offset[2].abs() > deck_half_z {
+        if offset[0].unsigned_abs() > deck_half_x as u32
+            || offset[2].unsigned_abs() > deck_half_z as u32
+        {
             return Err("mount offset outside RailDeck footprint");
         }
-        let deck_h = self
-            .rails
-            .as_ref()
-            .map_or(16, |r| r.tuning.deck_height_cells);
+        let deck_h = limits.deck_height_cells;
+        let shield_radius = match building_kind {
+            RangeUnitKind::KupelT4 => Some(limits.kupel_radius_cells),
+            RangeUnitKind::PryahaT4 => Some(limits.pryaha_radius_cells),
+            _ => None,
+        };
         let y_off = if offset[1] == 0 { deck_h } else { offset[1] };
         if y_off < 0 || y_off > deck_h + 8 {
             return Err("mount vertical offset out of deck bounds");
@@ -865,11 +863,6 @@ impl BlastRange {
         }
         // Mounting a shield-generator module (`KupelT4`/`PryahaT4`) onto a `RailDeck`
         // automatically activates its moving one-way faction `RangeShield` dome!
-        let shield_radius = match building_kind {
-            RangeUnitKind::KupelT4 => Some(110),
-            RangeUnitKind::PryahaT4 => Some(90),
-            _ => None,
-        };
         if let Some(rad) = shield_radius {
             if !self.shields.iter().any(|s| s.owner_unit == Some(building_unit)) {
                 let _ = self.spawn_unit_owned_shield(building_unit, rad);
@@ -1151,7 +1144,7 @@ impl BlastRange {
 
             // Check derailment on broken track!
             if cur_state == SectionState::Broken {
-                if train.vel > Fx::from_int(5) {
+                if train.vel.abs() > Fx::from_int(rails.tuning.derail_threshold_cells_s) {
                     // High-speed derailment: release rail constraints, clear mounts, & impart dir-signed scatter!
                     if let Some(Some(edge)) = rails.edges.get_mut(usize::from(train.edge)) {
                         edge.release_train(train.id);
@@ -1725,7 +1718,7 @@ impl BlastRange {
             let reach_sq = reach_i * reach_i;
             for t_opt in &rails.trains {
                 let Some(t) = t_opt else { continue };
-                if t.allied != loader.allied || t.vel > Fx::from_int(5) {
+                if t.allied != loader.allied || !t.can_transfer(&rails.tuning) {
                     continue;
                 }
                 for car in &t.cars {

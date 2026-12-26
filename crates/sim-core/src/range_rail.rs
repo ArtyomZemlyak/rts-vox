@@ -449,6 +449,15 @@ pub struct Train {
     pub trail: Vec<(u16, i8, u8)>,
 }
 
+impl Train {
+    /// Use the full fixed-point speed for both the command and its preview.
+    /// A train moving one sub-cell above the limit must not offer a deck slot.
+    pub(crate) fn can_transfer(&self, tuning: &RailTuning) -> bool {
+        !matches!(self.state, TrainState::Derailing | TrainState::DerailSettled)
+            && self.vel.0.unsigned_abs() <= Fx::from_int(tuning.transfer_speed_cells_s).0 as u64
+    }
+}
+
 /// Assembly order queued at a `RailDepot`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DepotOrder {
@@ -523,6 +532,7 @@ pub struct PublishedRail {
     /// Live tuning parameters needed by client replica UI/renderers (never hardcoded).
     pub lane_pitch_cells: i32,
     pub deck_height_cells: i32,
+    pub mount_reach_cells: i32,
     pub loader_reach_cells: i32,
     pub max_cars_per_train: u8,
 }
@@ -565,6 +575,7 @@ pub struct PublishedTrain {
     pub s_cells: i32,
     pub dir: i8,
     pub state: TrainState,
+    pub can_transfer: bool,
     pub vel_cells_s: i32,
     pub target_vel_cells_s: i32,
     pub total_mass_tons: u32,
@@ -2793,6 +2804,7 @@ impl RailNetwork {
             foundations: self.foundations.clone(),
             lane_pitch_cells: self.tuning.lane_pitch_cells,
             deck_height_cells: self.tuning.deck_height_cells,
+            mount_reach_cells: self.tuning.mount_reach_cells,
             loader_reach_cells: self.tuning.loader_reach_cells,
             max_cars_per_train: self.tuning.max_cars_per_train,
             ..PublishedRail::default()
@@ -2885,6 +2897,7 @@ impl RailNetwork {
                 s_cells: t.s.to_int_trunc(),
                 dir: t.dir,
                 state: t.state,
+                can_transfer: t.can_transfer(&self.tuning),
                 vel_cells_s: t.vel.to_int_trunc(),
                 target_vel_cells_s: t.target_vel.to_int_trunc(),
                 total_mass_tons: t.total_mass_tons,
