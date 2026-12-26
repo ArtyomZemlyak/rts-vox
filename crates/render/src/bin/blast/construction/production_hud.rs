@@ -25,6 +25,11 @@ enum Work {
         paid: u64,
         cost: u64,
     },
+    Depot {
+        ticks: u32,
+        build: u32,
+        cost: u64,
+    },
     Construction {
         delivered: u64,
         required: u64,
@@ -33,6 +38,9 @@ enum Work {
 impl Work {
     fn detail(&self) -> String {
         match *self {
+            Self::Depot { cost, .. } => format!(
+                "При выдаче {} массы", economy_display::mass_cost(cost)
+            ),
             Self::Production {
                 ticks,
                 build,
@@ -55,6 +63,7 @@ impl Work {
     }
     fn eta(&self) -> String {
         match *self {
+            Self::Depot { ticks, build, .. } => depot_time(ticks, build),
             Self::Production { ticks, build, paid, cost } => production_time(ticks, build, paid, cost),
             Self::Construction {
                 delivered,
@@ -76,6 +85,25 @@ impl Work {
                 cost
             } if ticks >= build && paid >= cost
         )
+    }
+}
+
+/// A railway depot charges the entire body on delivery. The last tick
+/// retries if the bay is occupied or the store lacks the full price.
+pub(super) fn depot_time(ticks: u32, build: u32) -> String {
+    if ticks.saturating_add(1) >= build {
+        "выдача".into()
+    } else {
+        economy_display::seconds_mmss(u64::from(build - ticks), sim_core::TICKS_PER_SECOND as u64)
+    }
+}
+
+pub(super) fn progress_percent(depot: bool, (ticks, build, paid, cost): (u32, u32, u64, u64)) -> u64 {
+    let time = (u64::from(ticks) * 100 / u64::from(build.max(1))).min(100);
+    if depot {
+        time
+    } else {
+        time.min(paid.saturating_mul(100) / cost.max(1))
     }
 }
 
@@ -162,16 +190,14 @@ pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
             }
             let queue = sim.production_queue(actor).unwrap_or_default();
             let current = sim.production_progress(actor);
-            let progress = current.map_or(0, |(ticks, build, paid, cost)| {
-                (u64::from(ticks) * 100 / u64::from(build.max(1)))
-                    .min(paid.saturating_mul(100) / cost.max(1))
-                    .min(100)
-            });
-            let work = current.map(|(ticks, build, paid, cost)| Work::Production {
-                ticks,
-                build,
-                paid,
-                cost,
+            let depot = u.kind == RangeUnitKind::RailDepot;
+            let progress = current.map_or(0, |p| progress_percent(depot, p));
+            let work = current.map(|(ticks, build, paid, cost)| {
+                if depot {
+                    Work::Depot { ticks, build, cost }
+                } else {
+                    Work::Production { ticks, build, paid, cost }
+                }
             });
             Some(Line {
                 actor,
@@ -1259,6 +1285,21 @@ pub fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn depot_timer_advances_without_faking_a_store_payment() {
+        let half = (36_000, 72_000, 0, 100);
+        assert_eq!(progress_percent(true, half), 50);
+        assert_eq!(progress_percent(false, half), 0);
+        assert_eq!(progress_percent(false, (36_000, 72_000, 39, 100)), 39);
+        let last = Work::Depot { ticks: 71_999, build: 72_000, cost: 100 };
+        assert_eq!(last.eta(), "выдача");
+        assert!(!last.ready());
+        assert!(!last.detail().contains("0%"));
+        assert_eq!(deck_form(Some(8), 3), (3, 3));
+        assert_eq!(deck_form(Some(1), 3), (1, 2));
+        assert_eq!(deck_form(None, 2), (2, 3));
+    }
+
     #[test]
     fn production_clock_distinguishes_build_time_payment_and_completion() {
         let hz = sim_core::TICKS_PER_SECOND as u32;

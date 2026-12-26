@@ -505,6 +505,34 @@ impl Matter {
         });
         volumes.iter().map(|&(mm,count)|count*self.quantum(self.body_densities[kind.index()],mm)).sum()
     }
+    /// Only a modular deck changes physical volume when the user changes
+    /// its dimensions. Cache geometry, never a scenario-specific price.
+    pub(super) fn rail_car_matter(
+        &self,
+        kind: modding::range::RangeUnitKind,
+        lanes_w: u8,
+        len_slots: u8,
+    ) -> u64 {
+        use modding::rail::MAX_RAIL_LANES;
+        use std::sync::OnceLock;
+        if kind != modding::range::RangeUnitKind::RailDeck {
+            return self.kind_matter(kind);
+        }
+        let lanes = lanes_w.clamp(1, MAX_RAIL_LANES);
+        let slots = len_slots.clamp(1, 4);
+        const FORMS: usize = MAX_RAIL_LANES as usize * 4;
+        static VOLUMES: [OnceLock<Vec<(u16, u64)>>; FORMS] = [const { OnceLock::new() }; FORMS];
+        let index = usize::from(lanes - 1) * 4 + usize::from(slots - 1);
+        let volumes = VOLUMES[index].get_or_init(|| {
+            let b = voxel::unit::rail_deck(lanes, slots);
+            std::iter::once(&b).chain(b.segments.iter().map(|s| &s.body))
+                .map(|body| (body.mm, u64::from(body.solid_count())))
+                .collect()
+        });
+        let density = self.body_densities[kind.index()];
+        volumes.iter().map(|&(mm, n)| n * self.quantum(density, mm)).sum()
+    }
+
     #[cfg(test)]
     pub(super) fn legacy_melt_for_test(&mut self) {
         self.melt_flow = [None; 3];

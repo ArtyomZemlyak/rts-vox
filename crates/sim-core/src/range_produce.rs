@@ -887,6 +887,10 @@ impl BlastRange {
     pub fn production_accessible_matter(&self, id: usize) -> Option<Amount> {
         let factory = self.units.get(id).filter(|u| u.status.alive)?;
         let allied = self.allied(id);
+        if factory.kind == RangeUnitKind::RailDepot {
+            // Depot assembly debits the side store only, at delivery.
+            return Some(self.side_store(allied).map_or(0, |(held, _)| held));
+        }
         let reach2 = self.commander_supply_reach().pow(2);
         let at = factory.motion.pos;
         let mut reserve = 0u64;
@@ -1000,6 +1004,9 @@ impl BlastRange {
     }
     /// Paid matter, full-power working ticks and power for a selectable order.
     pub fn production_quote(&self, actor: usize, kind: RangeUnitKind) -> Option<(Amount,u32,u64)> {
+        if self.units.get(actor)?.kind == RangeUnitKind::RailDepot {
+            return self.rail_car_quote(actor, kind, 1, 2);
+        }
         let m=self.mining.as_ref()?; let p=m.production.as_ref()?;
         let unit=self.units.get(actor)?;
         if !m.data().produces(unit.kind,kind) { return None; }

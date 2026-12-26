@@ -711,13 +711,7 @@ impl BlastRange {
                     CarRole::FlatDeck => (param_a.clamp(1, lanes), param_b.clamp(1, 4)),
                     _ => (1, 2),
                 };
-                let probe = match kind {
-                    RangeUnitKind::RailDeck if lanes_w != 1 || len_slots != 2 => {
-                        RangeUnit::with_body(kind, sample_pos, voxel::unit::rail_deck(lanes_w, len_slots))
-                    }
-                    _ => RangeUnit::of_kind(kind, sample_pos),
-                };
-                total_cost = total_cost.saturating_add(self.matter.template_matter(&probe));
+                total_cost = total_cost.saturating_add(self.matter.rail_car_matter(kind, lanes_w, len_slots));
             }
             if self.matter.economy.ledger.held(store_id) < total_cost {
                 return Err("insufficient matter in side store");
@@ -1847,6 +1841,13 @@ impl BlastRange {
         let Some(mut rails) = self.rails.take() else {
             return;
         };
+        // The None funding path is reserved for explicitly seeded consists.
+        // A missing economy/haul cannot turn a queued purchase into a free car.
+        let Some(haul) = self.mining.as_ref().and_then(|m| m.haul.as_ref()) else {
+            self.rails = Some(rails);
+            return;
+        };
+        let side_stores = [haul.store(true), haul.store(false)];
         let mut completed_orders: Vec<(usize, u16, Fx, u8, bool, DepotOrder)> = Vec::new();
         for dep in &mut rails.depots {
             if !self.units.get(dep.unit_id).is_some_and(|u| u.status.alive) {
@@ -1868,10 +1869,9 @@ impl BlastRange {
                 }
             }
         }
-        let side_stores = self.rail_side_stores();
         self.rails = Some(rails);
         for (dep_uid, edge, s, dep_lanes, allied, mut ord) in completed_orders {
-            let store_opt = side_stores[usize::from(!allied)];
+            let store_opt = Some(side_stores[usize::from(!allied)]);
             let role = CarRole::from_kind(ord.kind).unwrap_or(CarRole::FlatDeck);
             let (lanes_w, len_slots, side_locos) = match role {
                 CarRole::FlatDeck => (ord.lanes_w.clamp(1, dep_lanes), ord.len_slots.clamp(1, 4), 1),
@@ -2068,19 +2068,45 @@ impl BlastRange {
         (!dep.queue.is_empty()).then(|| dep.queue.iter().map(|&(k, _, _)| k).collect())
     }
 
+    /// The deck gauge and length affect cost even when the recipe kind is
+    /// unchanged. Depots use a timer and withdraw matter at delivery.
+    pub fn rail_car_quote(
+        &self,
+        depot: usize,
+        kind: RangeUnitKind,
+        lanes_w: u8,
+        len_slots: u8,
+    ) -> Option<(u64, u32, u64)> {
+        let unit = self.units.get(depot)?;
+        if unit.kind != RangeUnitKind::RailDepot || !kind.rail_car()
+            || self.mining.as_ref()?.haul.is_none()
+        {
+            return None;
+        }
+        let lanes = if let Some(r) = &self.rails {
+            r.depots.iter().find(|d| d.unit_id == depot)?.lanes
+        } else {
+            self.published_rail.as_ref()?.depots.iter().find(|d| d.unit_id == depot)?.lanes
+        };
+        let ticks = DepotOrder::build_ticks(kind, self.mining.as_ref().map(|m| m.data()));
+        let price = self.matter.rail_car_matter(kind, lanes_w.clamp(1, lanes), len_slots);
+        (ticks != 0).then_some((price, ticks, 0))
+    }
+
     /// Depot active progress `(elapsed_ticks, total_ticks, paid_iu, price_iu)` for UI/HUD.
     pub(crate) fn rail_depot_progress(&self, depot_uid: usize) -> Option<(u32, u32, u64, u64)> {
         if let Some(r) = &self.rails {
             let dep = r.depots.iter().find(|d| d.unit_id == depot_uid)?;
             let front = dep.queue.first()?;
             let (elapsed, total) = front.progress(self.mining.as_ref().map(|m| m.data()));
-            let price = self.production_cost(front.kind).unwrap_or(0);
+            let price = self.matter.rail_car_matter(front.kind, front.lanes_w, front.len_slots);
             return Some((elapsed, total, front.paid_iu, price));
         }
         let pr = self.published_rail.as_ref()?;
         let dep = pr.depots.iter().find(|d| d.unit_id == depot_uid)?;
         let &(kind, elapsed, total) = dep.queue.first()?;
-        let price = self.production_cost(kind).unwrap_or(0);
+        let (lanes, slots) = dep.front_form?;
+        let price = self.matter.rail_car_matter(kind, lanes, slots);
         Some((elapsed, total, dep.front_paid_iu, price))
     }
 
@@ -2233,7 +2259,9 @@ impl BlastRange {
                     .is_some_and(|u| u.status.alive && u.kind == RangeUnitKind::RailDepot)
                     && !self.unit_under_construction(depot);
                 let ticks = DepotOrder::build_ticks(kind, self.mining.as_ref().map(|m| m.data()));
-                if !kind.rail_car() || !depot_alive || ticks == 0 {
+                if !kind.rail_car() || !depot_alive || ticks == 0
+                    || self.mining.as_ref().is_none_or(|m| m.haul.is_none())
+                {
                     Outcome::Rejected
                 } else if let Some(r) = &mut self.rails {
                     if let Some(dep) = r

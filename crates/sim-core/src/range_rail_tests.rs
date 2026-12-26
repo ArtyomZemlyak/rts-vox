@@ -74,6 +74,10 @@ fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
     let elapsed = ticks - order.ticks_left;
     assert!(elapsed > u32::from(u16::MAX));
     assert_eq!(order.progress(Some(&custom)), (elapsed, ticks));
+    let mut restricted = custom.clone();
+    restricted.production.as_mut().unwrap().producers.iter_mut()
+        .find(|p| p.kind == RangeUnitKind::RailDepot).unwrap().produces.retain(|&k| k != kind);
+    assert_eq!(DepotOrder::build_ticks(kind, Some(&restricted)), 0);
     let mut net = RailNetwork::new(modding::rail::RailTuning::stock());
     net.depots.push(RailDepotState {
         unit_id: 0,
@@ -693,6 +697,36 @@ fn rail_loader_unloads_with_refining_yield_and_depot_assembles_cars() {
         }),
         Outcome::Queued
     );
+    let wide = r.rail_car_quote(depot_uid, RangeUnitKind::RailDeck, 2, 2).unwrap();
+    let narrow = r.production_quote(depot_uid, RangeUnitKind::RailDeck).unwrap();
+    assert!(wide.0 > narrow.0);
+    assert_eq!(wide.1, narrow.1);
+    assert_eq!(wide.2, 0);
+    assert_eq!(r.production_accessible_matter(depot_uid), Some(store_before));
+    let active = r.rail_depot_progress(depot_uid).unwrap();
+    assert_eq!(active, (0, wide.1, 0, wide.0));
+    // Here the default UI uses 3 slots, but this explicit order uses 2.
+    let mut snapshot = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut snapshot);
+    let mut replica = r.fork_for_worker().expect("restore pending modular order");
+    replica.set_replica_mode(true);
+    replica.apply_published_frame(&mut snapshot);
+    assert_eq!(replica.rail_depot_progress(depot_uid), Some(active));
+    assert_eq!(replica.rail_depot_options(depot_uid), r.rail_depot_options(depot_uid));
+    let haul = r.mining.as_mut().unwrap().haul.take().unwrap();
+    let pending = r.rails.as_ref().unwrap().depots[0].queue[0].clone();
+    let previous_roster = r.units.len();
+    r.rails.as_mut().unwrap().depots[0].queue[0].ticks_left = 1;
+    assert_eq!(r.production_quote(depot_uid, RangeUnitKind::RailDeck), None);
+    assert_eq!(r.execute_command(Command::QueueRailCar {
+        depot: depot_uid, kind: RangeUnitKind::RailWagon, lanes_w: 1, len_slots: 2, train: None,
+    }), Outcome::Rejected);
+    r.step_rail_depots();
+    assert_eq!(r.units.len(), previous_roster, "delivery without a paying store");
+    assert_eq!(r.rails.as_ref().unwrap().depots[0].queue.len(), 1);
+    assert_eq!(r.matter.economy.ledger.held(store), store_before);
+    r.rails.as_mut().unwrap().depots[0].queue[0] = pending;
+    r.mining.as_mut().unwrap().haul = Some(haul);
     // Direct Command::Produce on a RailDepot must be rejected (prevents off-track car spawns).
     assert_eq!(
         r.execute_command(Command::Produce {
@@ -722,6 +756,10 @@ fn rail_loader_unloads_with_refining_yield_and_depot_assembles_cars() {
         .find(|t| t.id != tid)
         .expect("RailDepot must assemble and spawn queued 2-lane RailDeck car")
         .id;
+    let car = r.rails.as_ref().unwrap().trains[usize::from(spawned_tid)].as_ref().unwrap().cars[0].unit_id;
+    let cid = r.matter.body_of(car).unwrap();
+    assert_eq!(r.matter.economy.ledger.held(cid), wide.0);
+    assert_eq!(wide.0, r.matter.template_matter(&r.units[car]));
     assert_ne!(
         r.matter.economy.ledger.held(store),
         store_before,

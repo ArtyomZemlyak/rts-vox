@@ -242,6 +242,7 @@ pub(super) enum Context {
 pub struct Catalog {
     context: Context,
     legacy_requested: bool,
+    planned_rail_lanes: Option<u8>,
     aux_visible: bool,
     generation: u64,
     tier: u8,
@@ -693,6 +694,12 @@ struct LiveQuote {
     mass_deficit: Option<u64>,
 }
 
+/// Use the same dimensions for the label, the hover tooltip and the order.
+fn deck_form(planned: Option<u8>, depot_lanes: u8) -> (u8, u8) {
+    let lanes = planned.unwrap_or(depot_lanes).clamp(1, depot_lanes.max(1));
+    (lanes, if lanes >= 2 { 3 } else { 2 })
+}
+
 fn live_quote(
     c: &Catalog,
     sim: &BlastRange,
@@ -704,7 +711,15 @@ fn live_quote(
     let (mass, work_energy, ticks, power_per_sec) = match c.context {
         Context::Factory(actor) => {
             locked_tier = required_factory_tier(sim, actor, kind);
-            if let Some((mass, t, power)) = sim.production_quote(actor, kind) {
+            let quote = if kind == RangeUnitKind::RailDeck {
+                sim.rail_depot_options(actor).and_then(|(width, _)| {
+                    let (lanes, slots) = deck_form(c.planned_rail_lanes, width);
+                    sim.rail_car_quote(actor, kind, lanes, slots)
+                })
+            } else {
+                sim.production_quote(actor, kind)
+            };
+            if let Some((mass, t, power)) = quote {
                 let t64 = u64::from(t);
                 (
                     Some(mass),
@@ -1361,11 +1376,10 @@ fn execute_recipe_choice(
             (1, [None; modding::rail::MAX_RAIL_LANES as usize])
         };
         let depot_lanes = depot_lanes.clamp(1, modding::rail::MAX_RAIL_LANES);
-        let deck_lanes = planner_lanes.unwrap_or(depot_lanes).clamp(1, depot_lanes);
+        let (deck_lanes, deck_slots) = deck_form(planner_lanes, depot_lanes);
         // Only a deck widens the consist on coupling. Alt always requests a separate train.
         let width = if kind == RangeUnitKind::RailDeck { deck_lanes } else { 1 };
         let couple_train = if force_new_train { None } else { parked[usize::from(width - 1)] };
-        let deck_slots = if deck_lanes >= 2 { 3u8 } else { 2u8 };
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
             let cmd = if is_rail_depot {
@@ -1521,6 +1535,10 @@ pub fn input(
                 }
             }
         }
+    }
+    let planned = rail_planner.as_ref().map(|p| p.lanes);
+    if c.planned_rail_lanes != planned {
+        c.planned_rail_lanes = planned;
     }
     let next = if lab.active() || pilot.active() || menu.as_ref().is_some_and(|m| m.shown()) {
         Context::Hidden
@@ -1681,7 +1699,7 @@ pub fn input(
                     &mut panel,
                     &mut edit,
                     alt_held,
-                    rail_planner.as_ref().map(|p| p.lanes),
+                    planned,
                 ) {
                     selected = true;
                 }
@@ -1759,7 +1777,7 @@ pub fn input(
                     &mut panel,
                     &mut edit,
                     alt_held,
-                    rail_planner.as_ref().map(|p| p.lanes),
+                    planned,
                 ) {
                     selected = true;
                 }
@@ -3513,13 +3531,14 @@ pub fn refresh(
     } else {
         Vec::new()
     };
+    let depot = producer.is_some_and(|id| {
+        scene.sim.units.get(id).is_some_and(|u| u.kind == RangeUnitKind::RailDepot)
+    });
     let production = producer.and_then(|actor| scene.sim.production_progress(actor));
     let progress = if planning {
         (plans[0].delivered.saturating_mul(100) / plans[0].required.max(1)).min(100)
-    } else if let Some((ticks, build, paid, cost)) = production {
-        (u64::from(ticks) * 100 / u64::from(build.max(1)))
-            .min(paid.saturating_mul(100) / cost.max(1))
-            .min(100)
+    } else if let Some(values) = production {
+        production_hud::progress_percent(depot, values)
     } else {
         0
     };
@@ -4310,7 +4329,10 @@ pub fn refresh(
             }.into(),
             Caption::CancelOrderHint => if page.is_empty() { "Отменить заказ" } else { "" }.into(),
             Caption::LineProgress => if production.is_some() { format!("{progress}%") } else { "—".into() },
-            Caption::LineClock => production.map_or_else(String::new, |(ticks,build,paid,cost)| production_hud::production_time(ticks,build,paid,cost)),
+            Caption::LineClock => production.map_or_else(String::new, |(ticks,build,paid,cost)| {
+                if depot { production_hud::depot_time(ticks,build) }
+                else { production_hud::production_time(ticks,build,paid,cost) }
+            }),
             Caption::Item(slot) => page.get(slot).map_or(String::new(), |k| unit_names::names(*k).short.to_owned()),
             Caption::Tier(slot) => page
                 .get(slot)

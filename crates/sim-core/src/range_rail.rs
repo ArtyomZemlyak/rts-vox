@@ -480,9 +480,11 @@ impl DepotOrder {
         static DEFAULTS: std::sync::LazyLock<RangeEconomy> =
             std::sync::LazyLock::new(RangeEconomy::stock);
         let seconds = |e: &RangeEconomy| e.kind(kind).map(|k| k.build_secs).filter(|&n| n > 0);
-        data.and_then(seconds)
-            .or_else(|| seconds(&DEFAULTS))
-            .unwrap_or(0)
+        let rules = data.unwrap_or(&DEFAULTS);
+        if !rules.produces(RangeUnitKind::RailDepot, kind) {
+            return 0;
+        }
+        seconds(rules).unwrap_or(0)
             .saturating_mul(crate::TICKS_PER_SECOND as u32)
     }
 
@@ -603,6 +605,7 @@ pub struct PublishedDepot {
     /// `(kind, elapsed_ticks, total_ticks)` for live UI queue/progress/cancellation parity.
     pub queue: Vec<(RangeUnitKind, u32, u32)>,
     pub front_paid_iu: u64,
+    pub front_form: Option<(u8, u8)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2948,6 +2951,7 @@ impl RailNetwork {
                 queued: d.queue.len().min(u16::MAX as usize) as u16,
                 parked: self.coupling_targets(d),
                 front_paid_iu: d.queue.first().map_or(0, |o| o.paid_iu),
+                front_form: d.queue.first().map(|o| (o.lanes_w, o.len_slots)),
                 queue: d
                     .queue
                     .iter()
