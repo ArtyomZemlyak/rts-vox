@@ -414,6 +414,7 @@ impl BlastRange {
                 self.witness,
                 world,
                 true,
+                false,
                 &mut |_| {},
             )
         } else {
@@ -838,10 +839,11 @@ impl BlastRange {
 
         out.shields.clone_from(&self.shields);
         out.shield_hits.clone_from(&self.shield_hits);
-        out.rail = self
-            .rails
-            .as_ref()
-            .map(|r| r.publish(&self.matter.economy.ledger));
+        out.rail = self.rails.as_ref().map(|r| {
+            let mut pr = r.publish(&self.matter.economy.ledger);
+            pr.custom_bodies = self.custom_rail_body_records();
+            pr
+        });
         match &mut out.streams {
             Some(s) => s.clone_from(&self.streams),
             None => out.streams = Some(self.streams.clone()),
@@ -1145,6 +1147,38 @@ impl BlastRange {
         self.shields.clone_from(&frame.shields);
         self.shield_hits.clone_from(&frame.shield_hits);
         self.published_rail = frame.rail.clone();
+        if let Some(pr) = &self.published_rail {
+            for &(uid, lanes_w, len_slots) in &pr.custom_bodies {
+                let needs_swap = self.units.get(uid).is_some_and(|u| match u.kind {
+                    RangeUnitKind::RailDeck => {
+                        let cur_len =
+                            (usize::from(u.body.vol.nx) * usize::from(u.body.mm) / 100 / 60) as u8;
+                        let cur_lanes =
+                            ((usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100 + 4) / 40)
+                                as u8;
+                        cur_lanes != lanes_w || cur_len != len_slots
+                    }
+                    RangeUnitKind::RailDepot => {
+                        let cur_lanes =
+                            (usize::from(u.body.vol.nz).saturating_sub(16) / 20) as u8;
+                        cur_lanes != lanes_w
+                    }
+                    _ => false,
+                });
+                if needs_swap {
+                    if let Some(src) = frame.units.get(uid) {
+                        let body = match self.units[uid].kind {
+                            RangeUnitKind::RailDeck => voxel::unit::rail_deck(lanes_w, len_slots),
+                            RangeUnitKind::RailDepot => voxel::unit::rail_depot(lanes_w),
+                            _ => continue,
+                        };
+                        let mut u = RangeUnit::with_body(src.kind, src.at, body);
+                        src.apply_to(&mut u, true);
+                        self.units[uid] = u;
+                    }
+                }
+            }
+        }
         if let Some(s) = &frame.streams {
             self.streams.clone_from(s);
         }

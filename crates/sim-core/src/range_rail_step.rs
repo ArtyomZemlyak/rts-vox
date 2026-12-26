@@ -316,7 +316,12 @@ impl BlastRange {
     /// salvageable remainder into the side store via `refine_at_dock` (preserving `MaterialMix`
     /// and tailings), sinks any unstored overflow to `Sink::ContainerBreach`, clears mix,
     /// and retires the empty container.
-    fn breach_rail_raw_container(&mut self, cid: ContainerId, allied: bool, actor_unit: usize) -> bool {
+    fn breach_rail_raw_container(
+        &mut self,
+        cid: crate::matter::ContainerId,
+        allied: bool,
+        actor_unit: usize,
+    ) -> bool {
         let held = self.matter.economy.ledger.held(cid);
         if held > 0 {
             let loss = self

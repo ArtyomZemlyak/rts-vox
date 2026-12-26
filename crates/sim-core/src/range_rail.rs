@@ -513,6 +513,9 @@ pub struct PublishedRail {
     /// Live `(unit_id, held_iu, cap_iu)` for every `RailWagon`/`RailBorer` cargo container
     /// so client replicas render live hopper fill and telemetry without `self.rails`.
     pub wagon_cargo: Vec<(usize, u64, u64)>,
+    /// Custom non-default `(unit_id, lanes_w, len_slots)` bodies for `RailDeck`/`RailDepot`
+    /// so client replicas render wide multi-lane decks and depots at exact physical voxel scale.
+    pub custom_bodies: Vec<(usize, u8, u8)>,
     /// Live tuning parameters needed by client replica UI/renderers (never hardcoded).
     pub lane_pitch_cells: i32,
     pub deck_height_cells: i32,
