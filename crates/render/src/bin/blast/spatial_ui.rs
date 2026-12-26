@@ -654,8 +654,8 @@ fn unit_boxes<'a>(
         .entry((
             generation,
             u.kind.index(),
-            u.body.vol.nx,
-            u.body.vol.nz,
+            u16::from(u.body.vol.nx),
+            u16::from(u.body.vol.nz),
             u.body.mm,
         ))
         .or_insert_with(|| {
@@ -1085,7 +1085,7 @@ pub fn update(
 ) {
     bounds
         .0
-        .retain(|(generation, _), _| *generation == scene.generation);
+        .retain(|(generation, _, _, _, _), _| *generation == scene.generation);
     let window = windows.single().ok();
     let viewport = window.map_or(Vec2::new(1920., 1080.), |w| w.size() / scale.0.max(0.01));
     let compact_dock = construction::is_compact_dock(viewport);

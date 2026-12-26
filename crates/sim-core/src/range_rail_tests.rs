@@ -307,7 +307,7 @@ fn moving_buildings_on_wide_deck_and_one_way_mobile_shield() {
             RangeUnitDef {
                 kind: RangeUnitKind::ArtilleryTurretT2,
                 allied: true,
-                at: [520, 16, 200],
+                at: [300, 16, 560],
                 weapon: None,
             },
         ],
@@ -1403,7 +1403,11 @@ fn rail_frontline_ron_scenario_loads_and_steps_cleanly() {
         assert!(r.matter.economy.ledger.balanced());
     }
     let snap = r.snapshot();
-    let mut restored = BlastRange::restore(cfg, &snap).expect("frontline snapshot restores");
+    let mut last_stage = ("init", 0usize, None);
+    let mut restored = BlastRange::restore_observed(cfg, &snap, |st, off, uid| {
+        last_stage = (st, off, uid);
+    })
+    .unwrap_or_else(|| panic!("frontline snapshot restores (failed after stage {last_stage:?})"));
     assert_eq!(r.state_hash(), restored.state_hash());
     for _ in 0..10 {
         r.step();
@@ -1596,7 +1600,7 @@ fn rail_review_fixes_security_tunnel_rock_check_depot_cancel_and_loader_haul_res
         material: 6,
     };
     let mut r = flat_rail_range(
-        [1024, 128, 1024],
+        [1024, 256, 1024],
         vec![solid_mountain],
         vec![
             RangeUnitDef {
@@ -1620,7 +1624,7 @@ fn rail_review_fixes_security_tunnel_rock_check_depot_cancel_and_loader_haul_res
             RangeUnitDef {
                 kind: RangeUnitKind::PowerPlantT3,
                 allied: true,
-                at: [320, 16, 260],
+                at: [220, 16, 660],
                 weapon: None,
             },
             RangeUnitDef {
