@@ -362,9 +362,10 @@ pub fn input(
     all_buttons: Query<(&Action, &Interaction)>,
     mut cursors: Query<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
-    (catalog, mut mood): (
+    (catalog, mut mood, rail_planner): (
         Option<Res<construction::Catalog>>,
         Option<ResMut<render::world_light::Mood>>,
+        Option<Res<rail::RailPlanner>>,
     ),
 ) {
     menu.panel_command = None;
@@ -445,7 +446,7 @@ pub fn input(
                 keys.reset(KeyCode::Escape);
                 None
             }
-            Page::Session if catalog.as_ref().is_some_and(|c| c.placing()) => None,
+            Page::Session if catalog.as_ref().is_some_and(|c| c.placing()) || rail_planner.as_ref().is_some_and(|r| r.active) => None,
             Page::Session if pilot.active() || lab.escape_cancels_edit() => None,
             Page::Session => Some(Action::Menu),
         };

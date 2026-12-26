@@ -61,6 +61,13 @@ mod obstacles;
 pub mod placement;
 #[path = "range_plate.rs"]
 mod plate;
+#[path = "range_rail.rs"]
+pub mod rail;
+#[path = "range_rail_step.rs"]
+mod rail_step;
+#[cfg(test)]
+#[path = "range_rail_tests.rs"]
+mod rail_tests;
 #[path = "range_published_frame.rs"]
 pub mod published_frame;
 #[path = "range_read_model.rs"]
@@ -1745,6 +1752,13 @@ impl RangeUnit {
             RangeUnitKind::PowerPlantT1 => POWER_PLANT_T1.get_or_init(voxel::unit::power_plant_t1).clone(),
             RangeUnitKind::PowerPlantT2 => POWER_PLANT_T2.get_or_init(voxel::unit::power_plant_t2).clone(),
             RangeUnitKind::PowerPlantT3 => POWER_PLANT_T3.get_or_init(voxel::unit::power_plant_t3).clone(),
+            RangeUnitKind::RailLoco => voxel::unit::rail_loco(),
+            RangeUnitKind::RailWagon => voxel::unit::rail_wagon(),
+            RangeUnitKind::RailDeck => voxel::unit::rail_deck_default(),
+            RangeUnitKind::RailBorer => voxel::unit::rail_borer(),
+            RangeUnitKind::RailLoader => voxel::unit::rail_loader(),
+            RangeUnitKind::RailDepot => voxel::unit::rail_depot_default(),
+            RangeUnitKind::RailFieldFactory => voxel::unit::rail_field_factory(),
         };
         Self::with_body(kind, at, body)
     }
@@ -7385,6 +7399,10 @@ pub struct RangeShield {
     /// Ticks left before a collapsed dome stands again; zero while it stands.
     pub down: u32,
     pub hits: u32,
+    /// Faction side for one-way outbound fire (`None` = legacy neutral dome).
+    pub allied: Option<bool>,
+    /// Optional host unit ID (e.g., mobile shield mounted on a train car).
+    pub owner_unit: Option<usize>,
 }
 impl RangeShield {
     fn new(d: &RangeShieldDef, capacity: u32) -> Self {
@@ -7394,6 +7412,8 @@ impl RangeShield {
             charge: capacity,
             down: 0,
             hits: 0,
+            allied: None,
+            owner_unit: None,
         }
     }
     /// The predicate's view of the dome: a collapsed one catches nothing.
@@ -7612,6 +7632,14 @@ pub struct BlastRange {
     /// plate triggers while all plate capacity/policy inputs remain bit-identical
     /// and no edits occur, avoiding tick-by-tick retries with exact save/restore parity.
     plate_retry_gate: Option<PlateRetryGate>,
+    /// Runtime-registered elevated bridge spans (e.g., player-built railway bridges)
+    /// watched by `range_plate` alongside static `layout.blocks`.
+    pub(crate) dynamic_spans: Vec<plate::DynamicSpan>,
+    /// Optional modular railway & train network (`None` on rail-free scenes,
+    /// incurring zero tick overhead and zero snapshot bytes).
+    pub rails: Option<rail::RailNetwork>,
+    /// Published read-only rail snapshot populated on client replicas.
+    pub published_rail: Option<rail::PublishedRail>,
     /// The data ceiling on one fallen body; the room in the pool caps it
     /// further tick by tick.
     collapse_cap: usize,
@@ -8439,6 +8467,9 @@ impl BlastRange {
             world_changed: nav::vehicle::Changed::default(),
             collapse_backlog: CollapseBacklog::default(),
             plate_retry_gate: None,
+            dynamic_spans: Vec::new(),
+            rails: None,
+            published_rail: None,
             collapse_cap: stock.max_body_cells as usize,
             collapse_work: CollapseWork::default(),
             coarse_work: 0,
@@ -8451,6 +8482,7 @@ impl BlastRange {
         result.turret = crate::turret::Traverse::new(result.aim_angle());
         result.gun.update_pose(result.turret.angle);
         result.sync_ground_admission();
+        result.init_layout_rails();
         if let Some(layout) = result
             .layout
             .as_ref()
@@ -8585,14 +8617,32 @@ impl BlastRange {
     pub fn shield_tuning(&self) -> &modding::shield::ShieldTuning {
         &self.shield_tuning
     }
-    /// The first dome whose surface lies between two swept points: a dome
-    /// is a wall for a round crossing it either way (ADR-040).
-    fn dome_crossed(&self, a: [i32; 3], b: [i32; 3]) -> Option<usize> {
+    /// The first dome whose surface lies between two swept points: a neutral dome
+    /// is a wall either way (ADR-040), while a faction-owned dome allows friendly
+    /// outbound fire exiting from inside while blocking incoming enemy fire.
+    pub(crate) fn dome_crossed_for(
+        &self,
+        a: [i32; 3],
+        b: [i32; 3],
+        shooter_allied: Option<bool>,
+    ) -> Option<usize> {
         let (pa, pb) = (shot_point(a), shot_point(b));
         self.shields.iter().position(|s| {
             let d = s.dome();
-            inside(&d, &pa) != inside(&d, &pb)
+            let in_a = inside(&d, &pa);
+            let in_b = inside(&d, &pb);
+            if in_a == in_b {
+                return false;
+            }
+            if in_a && !in_b && s.allied.is_some() && s.allied == shooter_allied {
+                return false;
+            }
+            true
         })
+    }
+    #[allow(dead_code)]
+    fn dome_crossed(&self, a: [i32; 3], b: [i32; 3]) -> Option<usize> {
+        self.dome_crossed_for(a, b, None)
     }
     /// The round is spent against the dome: its wave energy leaves the
     /// charge, and a dome drained to nothing collapses for the tuned outage.
@@ -9121,6 +9171,18 @@ impl BlastRange {
             b.u32(96);
             b.u64(crate::blast::foundry::catalog_fingerprint());
         }
+        let owned_shields = self.owned_shield_records();
+        if self.rails.is_some() || !self.dynamic_spans.is_empty() || !owned_shields.is_empty() {
+            if let Some(r) = &self.rails {
+                r.save_envelope(&mut b, &self.dynamic_spans, &owned_shields);
+            } else {
+                rail::RailNetwork::new(modding::rail::RailTuning::stock()).save_envelope(
+                    &mut b,
+                    &self.dynamic_spans,
+                    &owned_shields,
+                );
+            }
+        }
         if let Some(m) = &self.mining {
             m.regions.save_envelope(&mut b);
         }
@@ -9366,7 +9428,7 @@ impl BlastRange {
         }
         let version = if construction {
             75
-        } else if self.has_production() {
+        } else if self.has_production() || !self.spawned.is_empty() {
             65
         } else if self.has_reclaim() {
             64
@@ -9534,8 +9596,13 @@ impl BlastRange {
         if let Some(e) = &self.explosion {
             e.save(&mut b);
         }
-        b.u32(self.shields.len() as u32);
-        for s in &self.shields {
+        let static_shields: Vec<_> = self
+            .shields
+            .iter()
+            .filter(|s| s.owner_unit.is_none())
+            .collect();
+        b.u32(static_shields.len() as u32);
+        for s in static_shields {
             b.u32(s.charge);
             b.u32(s.down);
             b.u32(s.hits);
@@ -9723,7 +9790,9 @@ impl BlastRange {
         }
         // Version 65 holds every section of 62, the haul and the reclaim
         // when the range has them, and then production (ADR-675).
-        if (self.has_production() || self.has_construction()) && version < 65 {
+        if (self.has_production() || self.has_construction() || !self.spawned.is_empty())
+            && version < 65
+        {
             self.save_production(b);
         }
         // Version 75 adds drone assignments, typed batches and site progress.
@@ -9862,6 +9931,13 @@ impl BlastRange {
         if version == 96 {
             return None;
         }
+        let saved_rails = if version == rail::ENVELOPE_TAG {
+            let saved = rail::SavedRailEnvelope::read(&mut s, modding::rail::RailTuning::stock())?;
+            version = s.u32();
+            Some(saved)
+        } else {
+            None
+        };
         let saved_mining_regions = if version == economy::mining_region::ENVELOPE_TAG {
             let saved = economy::mining_region::SavedMiningRegions::read(&mut s)?;
             version = s.u32();
@@ -10375,6 +10451,48 @@ impl BlastRange {
         }
         if siege_slots.iter().any(|&id| id > gun_id) { return None; }
         if greben_slots.iter().any(|&id| id > gun_id) { return None; }
+        if let Some(sr) = &saved_rails {
+            for t in sr.network.trains.iter().flatten() {
+                for car in &t.cars {
+                    if car.role == rail::CarRole::FlatDeck
+                        && (car.lanes_w != 1 || car.len_slots != 2)
+                    {
+                        if let Some(u) = r.units.get_mut(car.unit_id) {
+                            if u.kind != RangeUnitKind::RailDeck {
+                                return None;
+                            }
+                            *u = RangeUnit::with_body(
+                                u.kind,
+                                u.at,
+                                voxel::unit::rail_deck(car.lanes_w, car.len_slots),
+                            );
+                            r.matter.replace_body_tables(car.unit_id, u);
+                            if let Some(c) = r.layout.as_ref().and_then(|l| l.course.as_ref()) {
+                                u.apply_course(c);
+                            }
+                        }
+                    }
+                }
+            }
+            for dep in &sr.network.depots {
+                if dep.lanes != 2 {
+                    if let Some(u) = r.units.get_mut(dep.unit_id) {
+                        if u.kind != RangeUnitKind::RailDepot {
+                            return None;
+                        }
+                        *u = RangeUnit::with_body(
+                            u.kind,
+                            u.at,
+                            voxel::unit::rail_depot(dep.lanes),
+                        );
+                        r.matter.replace_body_tables(dep.unit_id, u);
+                        if let Some(c) = r.layout.as_ref().and_then(|l| l.course.as_ref()) {
+                            u.apply_course(c);
+                        }
+                    }
+                }
+            }
+        }
         let turret_angle = r.turret.angle;
         // Choose the saved intact variant before validating dents/removals.
         // Cargo-only cells do not exist in the ordinary open template.
@@ -10602,6 +10720,40 @@ impl BlastRange {
             if sh.charge > r.shield_tuning.capacity || sh.down > r.shield_tuning.overload_ticks {
                 return None;
             }
+        }
+        if let Some(sr) = saved_rails {
+            let body_cids: std::collections::BTreeSet<crate::matter::ContainerId> = (0..r.units.len())
+                .filter_map(|id| r.matter.body_of(id))
+                .collect();
+            if !sr.validate_against(
+                r.size,
+                &r.units,
+                &r.matter.economy.ledger,
+                r.matter.economy.ground,
+                &body_cids,
+            ) {
+                return None;
+            }
+            r.dynamic_spans = sr.dynamic_spans;
+            for (owner, allied, at, radius, charge, down, hits) in sr.owned_shields {
+                if charge > r.shield_tuning.capacity || down > r.shield_tuning.overload_ticks {
+                    return None;
+                }
+                r.shields.push(RangeShield {
+                    at,
+                    radius,
+                    charge,
+                    down,
+                    hits,
+                    allied: Some(allied),
+                    owner_unit: Some(owner),
+                });
+            }
+            r.rails = if sr.network.is_empty() {
+                None
+            } else {
+                Some(sr.network)
+            };
         }
         observe("heat", bytes.len() - s.left(), None);
         r.heat = Heat::load(&mut s, &r.world, &r.heat_tuning)?;
@@ -11746,7 +11898,8 @@ impl BlastRange {
             if u.wreck_occupied_top() == Some(i32::MIN) {
                 continue;
             }
-            let moving = !u.kind.emplacement()
+            let moving = !(u.kind.emplacement()
+                && !(slot < unit_len && self.is_mounted_on_rail(slot)))
                 && (u.motion.shove != phys::V3::ZERO || u.motion.hull.vy != Fx::ZERO);
             let stable = !moving;
             let content = u.geometry_fingerprint();
@@ -12107,6 +12260,7 @@ impl BlastRange {
             self.reserve_thermal_fragments();
         }
         let changed = self.refresh_rubble(&physics_detail, &mut detail);
+        self.invalidate_rail_from_changes(&changed);
         completed("rubble");
         self.step_kinetic_jobs();
         completed("kinetic_resume");
@@ -12134,6 +12288,7 @@ impl BlastRange {
         // newly-departed hulls immediately publish `has_goal = true` in the
         // phase's obstacle snapshot.
         self.finish_factory_launches();
+        self.step_rail_depots();
         let launch_owners: Vec<_> = (0..self.units.len())
             .map(|id| self.factory_launch_owner(id))
             .collect();
@@ -12149,6 +12304,7 @@ impl BlastRange {
             .map(|u| motion::Obstacle::of_unit(u))
             .collect();
         self.append_large_debris_obstacles(&mut positions);
+        self.step_rail_signals();
         // Contact capture and physical admission are separate: even a full
         // claim queue must retain plants touched before the hull departs.
         // Keep a bounded prefix, large enough for immediate claims and at
@@ -12168,7 +12324,12 @@ impl BlastRange {
                 && u.motion.can_drive(u.mobility)
                 && u.motion.enabled
         };
-        let can_plan: Vec<bool> = self.units.iter().map(can_plan_unit).collect();
+        let can_plan: Vec<bool> = self
+            .units
+            .iter()
+            .enumerate()
+            .map(|(id, u)| can_plan_unit(u) && !self.is_rail_bound(id))
+            .collect();
         let gun_can_plan = physical_gun && can_plan_unit(&self.gun);
         const WRECK_STRUCTURE_ID_MASK: u64 = (1u64 << 60) - 1;
         self.gun.motion.clear_contact();
@@ -12664,6 +12825,7 @@ impl BlastRange {
                 self.navigation.global_cell_units.saturating_mul(4).max(1),
             )
         });
+        self.apply_crossing_yields();
         let mut local_hunts: Vec<Option<motion::PreparedLocalHunt>> =
             (0..self.units.len()).map(|_| None).collect();
         let mut prepared_ground: Vec<_> = (0..self.units.len()).map(|_| None).collect();
@@ -12941,8 +13103,15 @@ impl BlastRange {
         let mut neighbors = motion::HullNeighbors::new(positions.len() + 1);
         let unit_count = self.units.len();
         for id in motion_order {
+            if self.is_rail_bound(id) {
+                continue;
+            }
             unit_detail(id, "begin");
+            let crossing_hold = self.crossing_holds_unit(id);
             let u = &mut self.units[id];
+            if crossing_hold {
+                u.motion.drive.vel = Fx::ZERO;
+            }
             u.motion.set_traffic_hint(traffic_hints[id]);
             if parallel_feet && u.status.alive {
                 u.motion.defer_feet();
@@ -13025,7 +13194,7 @@ impl BlastRange {
                             blockers,
                         );
                     }
-                } else if driven {
+                } else if driven && !crossing_hold {
                     if let Some(mut spec) = prepared_steps[id].take() {
                         let valid = (!spec.used_local_hunt || local_hunt_accepted)
                             && has_other_units == spec.has_other_units
@@ -13168,8 +13337,12 @@ impl BlastRange {
             let world = &self.world;
             let rubble = &self.rubble;
             let actors = &self.battle.actors;
+            let rails = self.rails.as_ref();
             self.navigation_pool.as_ref().unwrap().install(|| {
                 self.units.par_iter_mut().enumerate().for_each(|(id, u)| {
+                    if rails.is_some_and(|r| r.is_rail_bound(id)) {
+                        return;
+                    }
                     task_detail(id, "feet_begin");
                     if u.status.alive {
                         u.motion.finish_feet(world, rubble, &u.body);
@@ -13187,6 +13360,7 @@ impl BlastRange {
             });
         }
         detail("motion_feet");
+        self.step_rails(&mut positions, &mut contacts);
         // Position acceptance above remains in stable spatial order. Sample all
         // contact velocities before transferring any shove. An unobstructed
         // target contributes its velocity before braking, just like the
@@ -13231,6 +13405,12 @@ impl BlastRange {
         // and quadruple damage when both hulls report the same contact.
         let mut impacts: BTreeMap<(usize, usize), phys::V3> = BTreeMap::new();
         for (source, target, incoming) in contacts {
+            if self
+                .consist_of(source)
+                .is_some_and(|tid| self.consist_of(target) == Some(tid))
+            {
+                continue;
+            }
             let velocity = relative_contact_velocity(
                 incoming,
                 contact_state[source].0,
@@ -13250,15 +13430,8 @@ impl BlastRange {
                     contact_state[b].2,
                 )
             });
-            let mass = |id: usize| {
-                if id == self.units.len() {
-                    self.gun.motion.chassis.mass.max(1)
-                } else {
-                    self.units[id].motion.chassis.mass.max(1)
-                }
-            };
-            let source_mass = mass(source);
-            let target_mass = mass(target);
+            let source_mass = self.effective_contact_mass(source);
+            let target_mass = self.effective_contact_mass(target);
             let transferred = velocity.scale(Fx::from_ratio(
                 source_mass,
                 source_mass.saturating_add(target_mass),
@@ -13444,7 +13617,7 @@ impl BlastRange {
                     let f = Fx::from_ratio(s, span * 2);
                     let sample = std::array::from_fn(|a| p[a].add(q[a].sub(p[a]).mul(f)));
                     let v = sample.map(Fx::to_int_trunc);
-                    if let Some(i) = self.dome_crossed(prev, v) {
+                    if let Some(i) = self.dome_crossed_for(prev, v, Some(true)) {
                         caught = Some((i, v));
                         break;
                     }
@@ -14100,7 +14273,7 @@ impl BlastRange {
             self.bodies.list = whole;
             self.bodies.spawned.clear();
             completed("collapse_crumble");
-            if let Some(layout) = &self.layout {
+            if self.layout.is_some() || !self.dynamic_spans.is_empty() {
                 let before = self.bodies.list.len();
                 // Plates in a waiting region are checked once it is free;
                 // the edits that would look at them wait in the backlog,
@@ -14111,7 +14284,7 @@ impl BlastRange {
                 // Which edits wait is asked once per edit, not once per
                 // roof the plate check walks; a byte each, not a copy.
                 let waits: Vec<bool> = ready.iter().map(waiting).collect();
-                let watch = plate::Watch::of(layout);
+                let watch = plate::Watch::of_with_spans(self.layout.as_ref(), &self.dynamic_spans);
                 for (e, _) in ready
                     .iter()
                     .zip(&waits)
@@ -14124,8 +14297,9 @@ impl BlastRange {
                 let pulv_mask = self.matter.canopy_pulverize_mask;
                 let battle_ref = &self.battle;
                 let material_energy_j = self.config.material_energy_j;
-                plate::fracture_iter_budgeted_lazy(
-                    layout,
+                plate::fracture_iter_budgeted_lazy_with_spans(
+                    self.layout.as_ref(),
+                    &self.dynamic_spans,
                     &mut self.world,
                     &mut self.bodies,
                     ready
@@ -14830,6 +15004,7 @@ impl BlastRange {
                     }
                 }),
         );
+        self.append_rail_deposit_blockers(&mut boxes);
         boxes.extend(
             self.explosion
                 .as_ref()

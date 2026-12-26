@@ -25,6 +25,7 @@ impl BlastRange {
                 selected.get(*id).copied().unwrap_or(false)
                     && u.status.alive
                     && !u.kind.emplacement()
+                    && !self.is_rail_bound(*id)
                     && self.allied(*id)
             })
             .map(|(id, _)| id)

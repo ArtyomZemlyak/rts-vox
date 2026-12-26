@@ -148,7 +148,7 @@ pub(super) fn validate(
         return Admission::Unchanged;
     }
     if order == Order::Move {
-        if range.units[id].kind.emplacement() {
+        if range.units[id].kind.emplacement() || range.is_rail_bound(id) {
             return Admission::Rejected;
         }
         let Some(p) = destination else {

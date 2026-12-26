@@ -46,10 +46,15 @@ pub enum SfxKind {
     UiError,
     // Ambient Bed
     AmbientWind,
+    // Railways & Trains
+    RailWheelClack,
+    RailHorn,
+    RailBrakeHiss,
+    RailCouplerClank,
 }
 
 impl SfxKind {
-    pub const ALL: [SfxKind; 18] = [
+    pub const ALL: [SfxKind; 22] = [
         SfxKind::TankCannon,
         SfxKind::ArtilleryThump,
         SfxKind::EnergyRailgun,
@@ -68,6 +73,10 @@ impl SfxKind {
         SfxKind::BuildComplete,
         SfxKind::UiError,
         SfxKind::AmbientWind,
+        SfxKind::RailWheelClack,
+        SfxKind::RailHorn,
+        SfxKind::RailBrakeHiss,
+        SfxKind::RailCouplerClank,
     ];
 
     pub const COUNT: usize = Self::ALL.len();
@@ -98,6 +107,10 @@ impl SfxKind {
             Self::BuildComplete => "ui_build_complete",
             Self::UiError => "ui_error",
             Self::AmbientWind => "ambient_wind_loop",
+            Self::RailWheelClack => "rail_wheel_clack_loop",
+            Self::RailHorn => "rail_horn",
+            Self::RailBrakeHiss => "rail_brake_hiss",
+            Self::RailCouplerClank => "rail_coupler_clank",
         }
     }
 
@@ -122,6 +135,10 @@ impl SfxKind {
             Self::BuildComplete => 0.28,
             Self::UiError => 0.19,
             Self::AmbientWind => 3.20,
+            Self::RailWheelClack => 1.40,
+            Self::RailHorn => 0.92,
+            Self::RailBrakeHiss => 0.54,
+            Self::RailCouplerClank => 0.30,
         }
     }
 
@@ -146,6 +163,10 @@ impl SfxKind {
             Self::BuildComplete => 0.38,
             Self::UiError => 0.36,
             Self::AmbientWind => 0.055,
+            Self::RailWheelClack => 0.26,
+            Self::RailHorn => 0.54,
+            Self::RailBrakeHiss => 0.42,
+            Self::RailCouplerClank => 0.48,
         }
     }
 
@@ -159,7 +180,7 @@ impl SfxKind {
 
     #[inline]
     pub const fn is_looping(self) -> bool {
-        matches!(self, Self::AmbientWind)
+        matches!(self, Self::AmbientWind | Self::RailWheelClack)
     }
 }
 
@@ -706,6 +727,105 @@ pub fn synthesize_samples(kind: SfxKind) -> Vec<f32> {
                 buf[i] = raw[i] * fade_in + raw[n + i] * fade_out;
             }
             master_samples(&mut buf, MASTER_PEAK * 0.65, false);
+        }
+
+        SfxKind::RailWheelClack => {
+            // Seamless steel wheel-on-rail bed with rhythmic bogie double-clack ("da-dum ... da-dum").
+            let xfade = ((SAMPLE_RATE_F * 0.14) as usize).min(n / 6);
+            let mut raw = vec![0.0f32; n + xfade];
+            let mut ph_hum = 0.0f32;
+            let period = kind.duration_secs() * 0.5; // two bogie pairs per loop
+            for (i, out) in raw.iter_mut().enumerate() {
+                let t = i as f32 / SAMPLE_RATE_F;
+                let cyc = t % period;
+                // Double joint strike at 0.04s and 0.17s within each half-period.
+                let hit1 = if cyc >= 0.04 {
+                    attack_release(cyc - 0.04, 0.0015, 38.0)
+                } else {
+                    0.0
+                };
+                let hit2 = if cyc >= 0.17 {
+                    attack_release(cyc - 0.17, 0.0015, 34.0)
+                } else {
+                    0.0
+                };
+                let clack_env = hit1 + hit2 * 0.85;
+                let p = pink.next(&mut rng);
+                let (lp_roll, bp_clack, _) = svf_a.process(p, 165.0 + 950.0 * clack_env, 1.4);
+                let metal = ((TAU * 420.0 * cyc).sin() * 0.45 + (TAU * 870.0 * cyc).sin() * 0.30)
+                    * clack_env;
+                ph_hum += TAU * 64.0 / SAMPLE_RATE_F;
+                *out = soft_sat(lp_roll * 0.52 + ph_hum.sin() * 0.12 + bp_clack * 0.55 + metal * 0.35, 1.15);
+            }
+            for i in 0..n {
+                buf[i] = raw[i];
+            }
+            for i in 0..xfade {
+                let frac = i as f32 / xfade.max(1) as f32;
+                let fade_in = (frac * std::f32::consts::FRAC_PI_2).sin();
+                let fade_out = (frac * std::f32::consts::FRAC_PI_2).cos();
+                buf[i] = raw[i] * fade_in + raw[n + i] * fade_out;
+            }
+            master_samples(&mut buf, MASTER_PEAK * 0.72, false);
+        }
+
+        SfxKind::RailHorn => {
+            // Heavy two-chime industrial electric locomotive horn (D3 146.8 Hz + F#3 185.0 Hz).
+            let mut ph1 = 0.0f32;
+            let mut ph2 = 0.0f32;
+            let dur = kind.duration_secs();
+            for (i, out) in buf.iter_mut().enumerate() {
+                let t = i as f32 / SAMPLE_RATE_F;
+                let env = if t < 0.06 {
+                    t / 0.06
+                } else if t < dur - 0.22 {
+                    1.0
+                } else {
+                    ((dur - t) / 0.22).clamp(0.0, 1.0)
+                };
+                let vib = 1.0 + 0.004 * (TAU * 5.2 * t).sin();
+                ph1 += TAU * 146.83 * vib / SAMPLE_RATE_F;
+                ph2 += TAU * 185.00 * vib / SAMPLE_RATE_F;
+                let brass1 = ph1.sin() * 0.58 + (ph1 * 2.0).sin() * 0.28 + (ph1 * 3.0).sin() * 0.14;
+                let brass2 = ph2.sin() * 0.55 + (ph2 * 2.0).sin() * 0.26 + (ph2 * 3.0).sin() * 0.12;
+                let air = rng.white() * 0.06;
+                let (lp, _, _) = svf_a.process((brass1 + brass2) * 0.55 + air, 980.0, 0.9);
+                *out = soft_sat(lp, 1.45) * env;
+            }
+            master_samples(&mut buf, MASTER_PEAK * 0.82, true);
+        }
+
+        SfxKind::RailBrakeHiss => {
+            // Pressurized air brake release hiss + faint steel shoe squeal.
+            let mut ph_squeal = 0.0f32;
+            for (i, out) in buf.iter_mut().enumerate() {
+                let t = i as f32 / SAMPLE_RATE_F;
+                let env = attack_release(t, 0.012, 5.2);
+                let (_, bp_hiss, hp_hiss) = svf_a.process(rng.white(), 2400.0 - 900.0 * t, 0.95);
+                ph_squeal += TAU * (1920.0 - 240.0 * t) / SAMPLE_RATE_F;
+                let squeal = ph_squeal.sin() * 0.14 * attack_release(t, 0.03, 9.0);
+                *out = (bp_hiss * 0.65 + hp_hiss * 0.35 + squeal) * env;
+            }
+            master_samples(&mut buf, MASTER_PEAK * 0.78, true);
+        }
+
+        SfxKind::RailCouplerClank => {
+            // Heavy forged steel coupler latch impact + low resonance ring.
+            let mut ph1 = 0.0f32;
+            let mut ph2 = 0.0f32;
+            for (i, out) in buf.iter_mut().enumerate() {
+                let t = i as f32 / SAMPLE_RATE_F;
+                let imp = attack_release(t, 0.001, 24.0);
+                let ring = attack_release(t, 0.002, 11.0);
+                ph1 += TAU * 238.0 / SAMPLE_RATE_F;
+                ph2 += TAU * 612.0 / SAMPLE_RATE_F;
+                let (_, bp, _) = svf_a.process(rng.white(), 1200.0, 1.8);
+                *out = soft_sat(
+                    bp * imp * 0.72 + (ph1.sin() * 0.55 + ph2.sin() * 0.35) * ring * 0.55,
+                    1.35,
+                );
+            }
+            master_samples(&mut buf, MASTER_PEAK * 0.84, true);
         }
     }
 

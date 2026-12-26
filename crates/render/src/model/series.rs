@@ -38,7 +38,16 @@ fn data(kind: RangeUnitKind) -> &'static [u8] {
                 )).as_slice(),)*
                 RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
                 | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => data(kind.classic_rig()),
-                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => &[],
+                RangeUnitKind::Meridian
+                | RangeUnitKind::Iris
+                | RangeUnitKind::Fumarole
+                | RangeUnitKind::RailLoco
+                | RangeUnitKind::RailWagon
+                | RangeUnitKind::RailDeck
+                | RangeUnitKind::RailBorer
+                | RangeUnitKind::RailLoader
+                | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailFieldFactory => &[],
             }
         };
     }
@@ -264,6 +273,13 @@ mod tests {
                 let source = u.authored_template().expect("native GLB missing template");
                 let pack = super::super::bound(source).expect("native GLB missing binding");
                 assert!(pack.matches(&u.body));
+                continue;
+            }
+            if kind.is_rail() {
+                // Modular railway rolling stock & custom-width decks/depots are procedural
+                // voxel templates (`voxel::unit::rail_*`), not static foundry GLB assemblies.
+                let u = RangeUnit::of_kind(kind, [0; 3]);
+                assert!(u.body.vol.count() > 0, "{kind:?} procedural template is empty");
                 continue;
             }
             let unit = RangeUnit::of_kind(kind, [0; 3]);

@@ -18,6 +18,9 @@
         // The electric vehicle trades armour for its stronger ranged attack.
         (name: "Electric tank light armour", ablation_milli: (1050,1100,1050,1100,1000),
             fracture_milli: (1800,1800,1800,1800,1200)),
+        // Heavy rolled steel for armoured rail locomotives and gun platforms.
+        (name: "Rail armoured steel", ablation_milli: (1400,1300,1300,1200,1100),
+            fracture_milli: (2400,2000,2000,1800,1400)),
     ],
     units: [
         (Tank, 0), (Strider, 1), (Spider, 3), (Artillery, 0),
@@ -29,5 +32,7 @@
         (SkobaDrone, 0), (Commander, 3), (PowerPlantT1, 0), (PowerPlantT2, 1), (PowerPlantT3, 2), (PryahaT4, 2), (KupelT4, 2),
         (Meridian, 0), (Iris, 1), (Fumarole, 2),
         (EclipseT1, 4), (AegisVortexT1, 0), (BehemothT3, 2), (NimbusT4, 2),
+        (RailLoco, 6), (RailWagon, 0), (RailDeck, 6), (RailBorer, 1),
+        (RailLoader, 0), (RailDepot, 1), (RailFieldFactory, 0),
     ],
 )

@@ -938,6 +938,9 @@ pub struct Probe<'a> {
     rubble: Option<&'a Rubble>,
     excluded_structure: Option<u64>,
     support_page: support::PageCursor<'a>,
+    /// Optional sparse 2-layer underpass/tunnel floor reference `(ref_y, min_headroom)`.
+    /// `None` by default (zero overhead and bit-identical behavior on standard maps).
+    underpass_ref: Option<(u32, u32)>,
     /// Columns scanned, columns answered and surface samples taken since
     /// this probe was made: the price of a search, for benches (P-29).
     pub scans: u64,
@@ -1012,6 +1015,7 @@ impl<'a> Probe<'a> {
             rubble: None,
             excluded_structure: None,
             support_page: support::PageCursor::default(),
+            underpass_ref: None,
             scans: 0,
             columns: 0,
             samples: 0,
@@ -1027,6 +1031,12 @@ impl<'a> Probe<'a> {
     /// wreck never treats its own carapace or limbs as ground floor beneath it.
     pub fn without_structure_opt(mut self, structure_id: Option<u64>) -> Self {
         self.excluded_structure = structure_id;
+        self
+    }
+    /// Enable sparse 2-layer underpass/tunnel floor resolution when an overhead
+    /// bridge deck or rock tunnel roof sits above `ref_y + min_headroom`.
+    pub fn with_underpass_ref(mut self, ref_y: u32, min_headroom: u32) -> Self {
+        self.underpass_ref = (min_headroom > 0).then_some((ref_y, min_headroom));
         self
     }
     /// Bounded cache for long searches, moved between slices without clearing
@@ -1074,6 +1084,7 @@ impl<'a> Probe<'a> {
         let mut fork = Self::for_search(self.world, &self.yielding, columns);
         fork.rubble = self.rubble;
         fork.excluded_structure = self.excluded_structure;
+        fork.underpass_ref = self.underpass_ref;
         fork
     }
     pub fn yields(&self, m: Mat) -> bool {
@@ -1084,6 +1095,28 @@ impl<'a> Probe<'a> {
         self.yielding.as_slice() == materials
     }
     fn scan(&self, x: i32, z: i32) -> (u16, [u16; 2]) {
+        // Underpass/tunnel floor resolution runs BEFORE the single-ceiling fast path
+        // so vehicles with 2 live yielding materials (`[4, 5]`) still navigate beneath
+        // rail bridges and through player-dug rock tunnels (Phase 2.3).
+        if let Some((ref_y, min_headroom)) = self.underpass_ref {
+            let ceiling = self.world.column_ceiling(x as u32, z as u32);
+            if ceiling > ref_y.saturating_add(min_headroom) {
+                if let Some((lower_floor, roof_y)) =
+                    self.world
+                        .lower_floor_clearance(x as u32, z as u32, min_headroom, ref_y, 12)
+                {
+                    let mut f = lower_floor as u16;
+                    if let Some(top) = self.rubble.and_then(|r| r.get(&[x, z])) {
+                        if u32::from(*top) <= ref_y.saturating_add(12) {
+                            f = f.max(*top);
+                        }
+                    }
+                    if u32::from(f).saturating_add(min_headroom) <= roof_y {
+                        return (f, [u16::MAX, 0]);
+                    }
+                }
+            }
+        }
         // Shared, thread-safe 8x8 `ProbeFloorTile` cache isolated from
         // `World::floor_tiles`: warms per-column floors and yielding spans once
         // across all units and workers without altering cold `prepared_*` paths.
@@ -7154,6 +7187,56 @@ mod tests {
         assert!(saw_blocked && saw_crush);
     }
 
+    #[test]
+    fn probe_with_underpass_ref_navigates_under_rail_bridge_and_through_rock_tunnel() {
+        struct Flat16;
+        impl voxel::Generator for Flat16 {
+            fn material(&self, _: u32, y: u32, _: u32) -> Mat {
+                if y < 16 { 1 } else { 0 }
+            }
+        }
+        let mut world = World::new(128, 96, 128, 100_000, Box::new(Flat16));
+        // Elevated rail bridge deck across x = 40..88, z = 44..84 at y = 44..50 (28-cell headroom).
+        for z in 44..84 {
+            for x in 40..88 {
+                for y in 44..50 {
+                    world.queue_edit(voxel::Edit::put(x, y, z, 3));
+                }
+            }
+        }
+        world.flush();
+        let shape = Shape {
+            continuous: false,
+            detail: 0,
+            half: [10, 8],
+            support: [8, 6],
+            clearance: Fx::from_int(3),
+            step: 5,
+            min_up: Fx::from_ratio(80, 100),
+            height: 20,
+            span: 8,
+            reach: 0,
+            grade_slack: Fx::ZERO,
+            ramp: Fx::from_ratio(1, 2),
+        };
+        let under_bridge = [Fx::from_int(64), Fx::from_int(64)];
+        // Standard top-down probe sees bridge deck top (y = 50).
+        let mut top_probe = Probe::new(&world);
+        let top_pose = top_probe.pose(under_bridge, 0, shape);
+        assert_eq!(top_pose.height.to_int_trunc(), 50);
+
+        // Underpass-aware probe at ground level (ref_y = 16, headroom = 22) drives smoothly UNDER the bridge (y = 16),
+        // INCLUDING with live 2-material yielding `[4, 5]` fast path AND across `fork_route()`!
+        let mut low_probe = Probe::with_yield(&world, &[4, 5]).with_underpass_ref(16, 22);
+        let low_pose = low_probe.pose(under_bridge, 0, shape);
+        assert!(!low_pose.refused(), "vehicle must pass cleanly beneath elevated rail bridge");
+        assert_eq!(low_pose.height.to_int_trunc(), 16);
+
+        let mut forked = low_probe.fork_route();
+        let forked_pose = forked.pose(under_bridge, 0, shape);
+        assert!(!forked_pose.refused(), "fork_route must preserve underpass_ref");
+        assert_eq!(forked_pose.height.to_int_trunc(), 16);
+    }
 }
 
 #[cfg(test)]

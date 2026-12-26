@@ -428,6 +428,51 @@ impl Reader<'_> {
                     None
                 },
             },
+            27 if actor == 0 => Command::BuildRail {
+                waypoints: std::array::from_fn(|_| std::array::from_fn(|_| self.0.i32())),
+                count: self.0.u8(),
+                lanes: self.0.u8(),
+                allied: self.boolean()?,
+                prebuilt: self.boolean()?,
+            },
+            28 => Command::ToggleRailSwitch {
+                node: u16::try_from(actor).ok()?,
+                branch: if self.boolean()? {
+                    Some(self.0.u8())
+                } else {
+                    None
+                },
+            },
+            29 => Command::DispatchTrain {
+                train: u16::try_from(actor).ok()?,
+                target_edge: self.0.u16(),
+                target_s: self.0.i32(),
+            },
+            30 => Command::QueueRailCar {
+                depot: actor,
+                kind: *crate::blast::RangeUnitKind::ALL.get(usize::from(self.0.u8()))?,
+                lanes_w: self.0.u8(),
+                len_slots: self.0.u8(),
+                train: if self.boolean()? {
+                    Some(self.0.u16())
+                } else {
+                    None
+                },
+            },
+            31 => Command::MountOnRailDeck {
+                deck: actor,
+                building: self.size()?,
+                offset: std::array::from_fn(|_| self.0.i32()),
+                yaw: self.0.i32(),
+            },
+            32 => Command::ToggleRailBore {
+                train: u16::try_from(actor).ok()?,
+                enabled: self.boolean()?,
+            },
+            33 => Command::AddRailCrossing {
+                edge: u16::try_from(actor).ok()?,
+                s: self.0.i32(),
+            },
             14 => Command::UnloadCrawler { actor, dock: if self.boolean()? { Some(self.size()?) } else { None } },
             13 if actor == 0 => Command::Sculpt {
                 at: std::array::from_fn(|_| self.0.i32()),
@@ -1157,6 +1202,84 @@ pub(super) fn save_recorded_command(b: &mut Blob, command: Command) {
             if let Some(r) = region {
                 b.u16(r);
             }
+        }
+        Command::BuildRail {
+            waypoints,
+            count,
+            lanes,
+            allied,
+            prebuilt,
+        } => {
+            b.u8(27);
+            b.usize(0);
+            for wp in waypoints {
+                for v in wp {
+                    b.i32(v);
+                }
+            }
+            b.u8(count);
+            b.u8(lanes);
+            b.bool(allied);
+            b.bool(prebuilt);
+        }
+        Command::ToggleRailSwitch { node, branch } => {
+            b.u8(28);
+            b.usize(usize::from(node));
+            b.bool(branch.is_some());
+            if let Some(br) = branch {
+                b.u8(br);
+            }
+        }
+        Command::DispatchTrain {
+            train,
+            target_edge,
+            target_s,
+        } => {
+            b.u8(29);
+            b.usize(usize::from(train));
+            b.u16(target_edge);
+            b.i32(target_s);
+        }
+        Command::QueueRailCar {
+            depot,
+            kind,
+            lanes_w,
+            len_slots,
+            train,
+        } => {
+            b.u8(30);
+            b.usize(depot);
+            b.u8(kind.index() as u8);
+            b.u8(lanes_w);
+            b.u8(len_slots);
+            b.bool(train.is_some());
+            if let Some(tid) = train {
+                b.u16(tid);
+            }
+        }
+        Command::MountOnRailDeck {
+            deck,
+            building,
+            offset,
+            yaw,
+        } => {
+            b.u8(31);
+            b.usize(deck);
+            b.usize(building);
+            for v in offset {
+                b.i32(v);
+            }
+            b.i32(yaw);
+        }
+        Command::ToggleRailBore { train, enabled } => {
+            b.u8(32);
+            b.usize(usize::from(train));
+            b.bool(enabled);
+        }
+        Command::AddRailCrossing { edge, s } => {
+            b.u8(33);
+            b.usize(usize::from(edge));
+            b.i32(s);
         }
         Command::Order {
             actor,

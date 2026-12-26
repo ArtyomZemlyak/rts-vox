@@ -2135,7 +2135,8 @@ fn build_body(
         let lost = |v: Vec3| {
             let [x, y, z] = v.floor().as_ivec3().to_array().map(|q| q as usize);
             x < before.nx as usize && y < before.ny as usize && z < before.nz as usize
-                && before.get(x, y, z) && !now.get(x, y, z)
+                && before.get(x, y, z)
+                && !(x < now.nx as usize && y < now.ny as usize && z < now.nz as usize && now.get(x, y, z))
         };
         let dent = |cell: [u8; 3]| {
             let severity = |body: &voxel::unit::UnitBody, p: [u8; 3], work| {

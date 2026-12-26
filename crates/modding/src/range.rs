@@ -14,7 +14,9 @@ pub mod strata;
 pub use strata::RangeStrata;
 
 /// Machines a range layout places, both sides together (ADR-487).
-pub const MAX_RANGE_UNITS: usize = 128;
+/// Raised from 128 to 1024 to accommodate modular train consists, flat decks,
+/// and deck-mounted buildings alongside full combined-arms armies.
+pub const MAX_RANGE_UNITS: usize = 1024;
 pub const MAX_RANGE_ZONES: usize = 16;
 
 /// Size of an authored clearing used for remote battle deployment.
@@ -123,11 +125,18 @@ pub enum RangeUnitKind {
     AegisVortexT1,
     BehemothT3,
     NimbusT4,
+    RailLoco,
+    RailWagon,
+    RailDeck,
+    RailBorer,
+    RailLoader,
+    RailDepot,
+    RailFieldFactory,
 }
 
 impl RangeUnitKind {
     /// Canonical order for kind-indexed capability tables.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 42] = [
         Self::Tank,
         Self::Strider,
         Self::Spider,
@@ -163,7 +172,13 @@ impl RangeUnitKind {
         Self::AegisVortexT1,
         Self::BehemothT3,
         Self::NimbusT4,
-
+        Self::RailLoco,
+        Self::RailWagon,
+        Self::RailDeck,
+        Self::RailBorer,
+        Self::RailLoader,
+        Self::RailDepot,
+        Self::RailFieldFactory,
     ];
     pub const COUNT: usize = Self::ALL.len();
     pub const fn index(self) -> usize {
@@ -203,6 +218,13 @@ impl RangeUnitKind {
             Self::AegisVortexT1 => 32,
             Self::BehemothT3 => 33,
             Self::NimbusT4 => 34,
+            Self::RailLoco => 35,
+            Self::RailWagon => 36,
+            Self::RailDeck => 37,
+            Self::RailBorer => 38,
+            Self::RailLoader => 39,
+            Self::RailDepot => 40,
+            Self::RailFieldFactory => 41,
         }
     }
 
@@ -257,6 +279,42 @@ impl RangeUnitKind {
                 | Self::PowerPlantT1
                 | Self::PowerPlantT2
                 | Self::PowerPlantT3
+                | Self::RailLoader
+                | Self::RailDepot
+                | Self::RailFieldFactory
+        )
+    }
+    /// Rolling-stock vehicles constrained to modular rail tracks.
+    pub const fn rail_car(self) -> bool {
+        matches!(
+            self,
+            Self::RailLoco | Self::RailWagon | Self::RailDeck | Self::RailBorer
+        )
+    }
+    /// Rail infrastructure buildings (loaders, modular depots, compact field factories).
+    pub const fn rail_structure(self) -> bool {
+        matches!(
+            self,
+            Self::RailLoader | Self::RailDepot | Self::RailFieldFactory
+        )
+    }
+    /// Any unit kind belonging to the railway family.
+    pub const fn is_rail(self) -> bool {
+        self.rail_car() || self.rail_structure()
+    }
+    /// Buildings that may be constructed directly onto a flat `RailDeck` platform.
+    pub const fn mountable_on_deck(self) -> bool {
+        matches!(
+            self,
+            Self::TurretT1
+                | Self::TurretT2
+                | Self::ArtilleryTurretT2
+                | Self::ArtilleryTurretT3
+                | Self::PowerPlantT1
+                | Self::PowerPlantT2
+                | Self::PowerPlantT3
+                | Self::RailFieldFactory
+                | Self::GrebenStorage
         )
     }
     pub const fn canister(self) -> bool {
@@ -1206,6 +1264,9 @@ pub struct RangeLayout {
     /// Ready-to-play stock and jobs, initialized once at scene construction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<RangeReady>,
+    /// Optional authored modular railway lines (prebuilt or planned).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rails: Vec<crate::rail::RangeRailLine>,
 }
 fn stock_ground() -> i32 {
     16
@@ -1419,6 +1480,11 @@ impl RangeLayout {
         for u in &mut self.units {
             shift(&mut u.at);
         }
+        for line in &mut self.rails {
+            for wp in &mut line.waypoints {
+                shift(wp);
+            }
+        }
         if let Some(ready) = &mut self.ready {
             for order in &mut ready.construction {
                 shift(&mut order.at);
@@ -1555,6 +1621,8 @@ impl RangeLayout {
                     || d.collector.as_ref().is_some_and(|c| !c.valid(size))
             })
             || r.units.len() > MAX_RANGE_UNITS
+            || r.rails.len() > crate::rail::MAX_RAIL_EDGES
+            || r.rails.iter().any(|l| l.validate(r.size).is_err())
             || r.unit_yaws.len() > r.units.len()
             || r.unit_yaws.iter().any(|yaw| *yaw > 3)
             || r.units.iter().any(|u| !u.valid_loadout())

@@ -74,7 +74,16 @@ impl Tuning {
             | crate::range::RangeUnitKind::NuclearSilo
             | crate::range::RangeUnitKind::TurretT2
             | crate::range::RangeUnitKind::Base => &self.tank,
-            crate::range::RangeUnitKind::PowerPlantT1 | crate::range::RangeUnitKind::PowerPlantT2 | crate::range::RangeUnitKind::PowerPlantT3 => &self.tank,
+            crate::range::RangeUnitKind::PowerPlantT1
+            | crate::range::RangeUnitKind::PowerPlantT2
+            | crate::range::RangeUnitKind::PowerPlantT3
+            | crate::range::RangeUnitKind::RailLoco
+            | crate::range::RangeUnitKind::RailWagon
+            | crate::range::RangeUnitKind::RailDeck
+            | crate::range::RangeUnitKind::RailBorer
+            | crate::range::RangeUnitKind::RailLoader
+            | crate::range::RangeUnitKind::RailDepot
+            | crate::range::RangeUnitKind::RailFieldFactory => &self.tank,
         }
     }
     /// Whole economic quantities: no fractional matter disappears on burning.

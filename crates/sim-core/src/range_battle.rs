@@ -403,6 +403,13 @@ pub(super) fn effective_weapon(
             | RangeUnitKind::KilFactoryT3
             | RangeUnitKind::KilFactoryT4
             | RangeUnitKind::SkobaDrone
+            | RangeUnitKind::RailLoco
+            | RangeUnitKind::RailWagon
+            | RangeUnitKind::RailDeck
+            | RangeUnitKind::RailBorer
+            | RangeUnitKind::RailLoader
+            | RangeUnitKind::RailDepot
+            | RangeUnitKind::RailFieldFactory
     ) {
         return None;
     }
@@ -2955,6 +2962,24 @@ impl BlastRange {
                 self.record_player_command(command, outcome);
                 return outcome;
             }
+            commands::Command::BuildRail { .. }
+            | commands::Command::ToggleRailSwitch { .. }
+            | commands::Command::DispatchTrain { .. }
+            | commands::Command::QueueRailCar { .. }
+            | commands::Command::MountOnRailDeck { .. }
+            | commands::Command::ToggleRailBore { .. }
+            | commands::Command::AddRailCrossing { .. } => {
+                // On a client replica, forward rail commands directly to `SimWorker` via
+                // `client_outbox` without mutating local `replica.rails` / `replica.world`!
+                let outcome = if self.replica_mode {
+                    commands::Outcome::Applied
+                } else {
+                    self.execute_rail_command(command)
+                        .unwrap_or(commands::Outcome::Rejected)
+                };
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
             commands::Command::Order {
                 actor,
                 order,
@@ -3450,7 +3475,14 @@ impl BlastRange {
                             | RangeUnitKind::KilFactoryT2
                             | RangeUnitKind::KilFactoryT3
                             | RangeUnitKind::KilFactoryT4
-                            | RangeUnitKind::SkobaDrone => None,
+                            | RangeUnitKind::SkobaDrone
+                            | RangeUnitKind::RailLoco
+                            | RangeUnitKind::RailWagon
+                            | RangeUnitKind::RailDeck
+                            | RangeUnitKind::RailBorer
+                            | RangeUnitKind::RailLoader
+                            | RangeUnitKind::RailDepot
+                            | RangeUnitKind::RailFieldFactory => None,
                             RangeUnitKind::Spider => Some(Weapon::Laser),
                             RangeUnitKind::LightningTank => Some(Weapon::Lightning),
                             RangeUnitKind::EidolonTank | RangeUnitKind::Meridian | RangeUnitKind::EclipseT1 => Some(Weapon::Kinetic),
@@ -4613,6 +4645,16 @@ impl BlastRange {
                 a.charge = None;
                 continue;
             }
+            if matches!(
+                kind,
+                RangeUnitKind::ArtilleryTurretT2 | RangeUnitKind::ArtilleryTurretT3
+            ) && self.is_mounted_on_rail(id)
+                && !self.rail_artillery_braced(id)
+            {
+                record_gate(&mut b.fire_trace, id, FireGate::Hold);
+                a.charge = None;
+                continue;
+            }
 
             if self.tick < a.next {
                 record_gate(&mut b.fire_trace, id, FireGate::Reload);
@@ -5354,7 +5396,7 @@ impl BlastRange {
                 let q: [Fx; 3] =
                     std::array::from_fn(|k| r.pos[k].add(delta[k].mul(Fx::from_ratio(i, steps))));
                 let p = q.map(Fx::to_int_trunc);
-                if let Some(s) = self.dome_crossed(prev, p) {
+                if let Some(s) = self.dome_crossed_for(prev, p, Some(self.allied(r.owner))) {
                     shield = Some(s);
                     hit = Some(p);
                     contact = q;

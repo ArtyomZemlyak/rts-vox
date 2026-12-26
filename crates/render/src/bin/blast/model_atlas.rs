@@ -3717,6 +3717,8 @@ mod tests {
                 charge: cap,
                 down: 0,
                 hits: 0,
+                allied: None,
+                owner_unit: None,
             },
             sim_core::blast::RangeShield {
                 at: [340, 24, 280],
@@ -3724,6 +3726,8 @@ mod tests {
                 charge: cap,
                 down: 0,
                 hits: 0,
+                allied: None,
+                owner_unit: None,
             },
         ];
         app.insert_resource(Scene {
@@ -5032,6 +5036,8 @@ mod tests {
                 charge: cap,
                 down: 0,
                 hits: 0,
+                allied: None,
+                owner_unit: None,
             })
             .collect();
         app.insert_resource(Scene {
@@ -5832,6 +5838,8 @@ mod tests {
                 charge: cap,
                 down: 0,
                 hits: 0,
+                allied: None,
+                owner_unit: None,
             })
             .collect();
         dome_app.insert_resource(Scene {
@@ -5918,6 +5926,8 @@ mod tests {
             charge: cap,
             down: 0,
             hits: 0,
+            allied: None,
+            owner_unit: None,
         }];
         dome_app.insert_resource(Scene {
             sim: dome_sim,

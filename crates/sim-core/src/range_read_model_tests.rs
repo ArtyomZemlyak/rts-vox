@@ -176,6 +176,8 @@ fn inspection_is_owned_fresh_and_counts_only_the_current_roster() {
         charge: 75,
         down: 3,
         hits: 2,
+        allied: None,
+        owner_unit: None,
     });
     for id in 0..3 {
         sim.matter.debris.fragments.push(Fragment {

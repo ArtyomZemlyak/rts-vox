@@ -37,8 +37,17 @@ const SHIFT: u32 = 16 - 10;
 const PI: i64 = 13_493_037_705;
 /// `2π` в Q32.32.
 const TWO_PI: i64 = 26_986_075_410;
+/// `π/2` в Q32.32.
+const HALF_PI: i64 = PI / 2;
 /// Единица в Q32.32.
 const ONE: i64 = 1i64 << 32;
+
+/// `π` как `Fx` (Q32.32).
+pub const PI_FX: Fx = Fx(PI);
+/// `2π` как `Fx` (Q32.32).
+pub const TWO_PI_FX: Fx = Fx(TWO_PI);
+/// `π/2` как `Fx` (Q32.32).
+pub const HALF_PI_FX: Fx = Fx(HALF_PI);
 
 /// Умножение Q32.32 через `i128` — то же, что `Fx::mul`, но `const`.
 const fn mul(a: i64, b: i64) -> i64 {
@@ -207,6 +216,91 @@ pub fn sin(a: i32) -> Fx {
 #[inline]
 pub fn cos(a: i32) -> Fx {
     sin(a.wrapping_add(QUARTER))
+}
+
+/// Точный синус угла в радианах (`Fx`, Q32.32) через ряд Тейлора (`< 1e-9`).
+/// Предназначен для одноразового запекания кривых пути (`fx::rail`), не для
+/// старого табличного курса юнитов.
+pub const fn sin_rad(rad: Fx) -> Fx {
+    // Привести угол к `[-PI, PI]` с явными wrapping-операциями.
+    let mut x = rad.0.wrapping_rem(TWO_PI);
+    if x > PI {
+        x = x.wrapping_sub(TWO_PI);
+    } else if x < PI.wrapping_neg() {
+        x = x.wrapping_add(TWO_PI);
+    }
+    // Отразить из `[-PI, PI]` в `[-PI/2, PI/2]`.
+    if x > HALF_PI {
+        x = PI.wrapping_sub(x);
+    } else if x < HALF_PI.wrapping_neg() {
+        x = PI.wrapping_neg().wrapping_sub(x);
+    }
+    if x == 0 {
+        return Fx::ZERO;
+    }
+    if x == HALF_PI {
+        return Fx::ONE;
+    }
+    if x == HALF_PI.wrapping_neg() {
+        return Fx(ONE.wrapping_neg());
+    }
+    let neg = x < 0;
+    let ax = if neg { x.wrapping_neg() } else { x };
+    let s = sin_taylor(ax);
+    Fx(if neg { s.wrapping_neg() } else { s })
+}
+
+/// Точный косинус угла в радианах (`Fx`, Q32.32) через ряд Тейлора (`< 1e-9`).
+#[inline]
+pub const fn cos_rad(rad: Fx) -> Fx {
+    sin_rad(Fx(rad.0.wrapping_add(HALF_PI)))
+}
+
+/// Точный арктангенс `(z, x)` в радианах (`Fx`, Q32.32) в диапазоне `[-π, π]`.
+pub const fn atan2_rad(z: i64, x: i64) -> Fx {
+    let ax = z.unsigned_abs();
+    let bx = x.unsigned_abs();
+    if ax == 0 && bx == 0 {
+        return Fx::ZERO;
+    }
+    let base = if ax == 0 {
+        0
+    } else if bx == 0 {
+        HALF_PI
+    } else if ax <= bx {
+        let t = (((ax as u128) << 32) / (bx as u128)) as i64;
+        atan_unit(t)
+    } else {
+        let t = (((bx as u128) << 32) / (ax as u128)) as i64;
+        HALF_PI.wrapping_sub(atan_unit(t))
+    };
+    let r = match (x >= 0, z >= 0) {
+        (true, true) => base,
+        (false, true) => PI.wrapping_sub(base),
+        (false, false) => base.wrapping_sub(PI),
+        (true, false) => base.wrapping_neg(),
+    };
+    Fx(r)
+}
+
+/// Перевод бинарного угла (`0..FULL`) в радианы (`Fx`, Q32.32).
+#[inline]
+pub const fn bin_to_rad(a: i32) -> Fx {
+    let n = norm(a) as i128;
+    Fx(((n.wrapping_mul(TWO_PI as i128)) >> 16) as i64)
+}
+
+/// Перевод радиан (`Fx`, Q32.32) в бинарный угол (`0..FULL`).
+#[inline]
+pub const fn rad_to_bin(rad: Fx) -> i32 {
+    let mut x = rad.0.wrapping_rem(TWO_PI);
+    if x < 0 {
+        x = x.wrapping_add(TWO_PI);
+    }
+    let scaled = ((x as i128).wrapping_mul(FULL as i128))
+        .wrapping_add((TWO_PI / 2) as i128)
+        / (TWO_PI as i128);
+    norm(scaled as i32)
 }
 
 /// `atan(lo/hi)` в двоичных единицах, `0 <= lo <= hi`, `hi > 0`.

@@ -202,9 +202,11 @@ impl BlastRange {
             }
             let behind =
                 V3::new(Fx::from_int(p[0]), Fx::from_int(p[1]), Fx::from_int(p[2])).sub(forward);
-            if let Some(shield) =
-                self.dome_crossed([behind.x.to_int_trunc(), p[1], behind.z.to_int_trunc()], p)
-            {
+            if let Some(shield) = self.dome_crossed_for(
+                [behind.x.to_int_trunc(), p[1], behind.z.to_int_trunc()],
+                p,
+                Some(self.allied(r.owner)),
+            ) {
                 self.absorb_work(shield, p, motion::spider_tuning().laser.work);
                 stopped = true;
                 hit = true;

@@ -18,15 +18,10 @@ impl BlastRange {
         if t.contact_deform_pct == 0 || w2 <= u128::from(t.contact_min_mm_s).pow(2) {
             return;
         }
-        let tonnes = |id: usize| {
-            let m = if id == self.units.len() {
-                &self.gun.motion
-            } else {
-                &self.units[id].motion
-            };
-            u64::from(m.chassis.mass.max(1).unsigned_abs())
-        };
-        let (ma, mb) = (tonnes(a), tonnes(b));
+        let (ma, mb) = (
+            u64::from(self.effective_contact_mass(a).max(1).unsigned_abs()),
+            u64::from(self.effective_contact_mass(b).max(1).unsigned_abs()),
+        );
         let reduced_g = (ma * mb * 1_000_000 / (ma + mb)).min(u64::from(u32::MAX)) as u32;
         let half = voxel::impact::kinetic_mj(reduced_g, w)
             .saturating_mul(u64::from(t.contact_deform_pct))

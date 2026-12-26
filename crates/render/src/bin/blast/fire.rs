@@ -603,6 +603,50 @@ impl Effects {
             self.particles[before].dust_material = mat;
         }
     }
+
+    /// Emit white locomotive exhaust steam puff (bounded within track-dust headroom).
+    pub(super) fn emit_rail_steam(&mut self, at: Vec3, velocity: Vec3, now: f32, edge: f32) {
+        if self.particles.len() >= CAP - 120 {
+            return;
+        }
+        let before = self.particles.len();
+        self.add(at, velocity, now, 0.95, edge, true);
+        if self.particles.len() > before {
+            self.particles[before].steam = true;
+        }
+    }
+
+    /// Emit incandescent wheel/rail braking or boring sparks.
+    pub(super) fn emit_rail_sparks(&mut self, at: Vec3, velocity: Vec3, now: f32, count: u32) {
+        for i in 0..count {
+            if self.particles.len() >= CAP - 80 {
+                break;
+            }
+            let s = self.serial.wrapping_add(i * 29);
+            let jitter = Vec3::new(
+                (noise(s) - 0.5) * 14.0,
+                3.0 + noise(s.wrapping_add(5)) * 10.0,
+                (noise(s.wrapping_add(11)) - 0.5) * 14.0,
+            );
+            let before = self.particles.len();
+            self.add(
+                at,
+                velocity + jitter,
+                now,
+                0.22 + noise(s.wrapping_add(17)) * 0.14,
+                0.65,
+                false,
+            );
+            if self.particles.len() > before {
+                self.particles[before].contact = Some(ContactKind::Spark);
+            }
+        }
+    }
+
+    /// Emit mineral ore dust at active RailLoader chutes or RailBorer faces.
+    pub(super) fn emit_rail_dust(&mut self, at: Vec3, velocity: Vec3, now: f32, mat: u16) {
+        self.add_dust(at, velocity, now, 0.75, 2.6, mat);
+    }
     fn add_stream(&mut self, at: Vec3, velocity: Vec3, now: f32, life: f32, edge: f32) {
         let before = self.particles.len();
         self.add(at, velocity, now, life, edge, false);

@@ -1433,6 +1433,7 @@ pub(super) fn course_speed(kind:modding::range::RangeUnitKind,c:&modding::range:
         Spider=>spider_tuning().speed,
         Commander=>((c.walker_speed*9/10).max(1)/3).max(1),
         Walker04=>(c.walker_speed*9/10).max(1),
+        RailLoco | RailWagon | RailDeck | RailBorer => 120,
         _=>c.walker_speed,
     }}
 }
@@ -2088,7 +2089,14 @@ impl Motion {
             | modding::range::RangeUnitKind::NuclearSilo
             | modding::range::RangeUnitKind::TurretT1
             | modding::range::RangeUnitKind::TurretT2
-            | modding::range::RangeUnitKind::Base => t.tracked,
+            | modding::range::RangeUnitKind::Base
+            | modding::range::RangeUnitKind::RailLoco
+            | modding::range::RangeUnitKind::RailWagon
+            | modding::range::RangeUnitKind::RailDeck
+            | modding::range::RangeUnitKind::RailBorer
+            | modding::range::RangeUnitKind::RailLoader
+            | modding::range::RangeUnitKind::RailDepot
+            | modding::range::RangeUnitKind::RailFieldFactory => t.tracked,
             modding::range::RangeUnitKind::Spider => spider_tuning().chassis,
             _ => t.walking,
         };
@@ -2589,6 +2597,9 @@ impl Motion {
     }
     pub(super) fn contact_velocity(&self) -> V3 {
         self.contact_velocity
+    }
+    pub(super) fn set_contact_velocity(&mut self, v: V3) {
+        self.contact_velocity = v;
     }
     pub(super) fn receive_contact(&mut self, velocity: V3) {
         if self.speed != 0 {
@@ -16602,7 +16613,11 @@ mod tests {
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                 RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
                 | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
-                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4
+                | RangeUnitKind::RailLoco | RangeUnitKind::RailWagon
+                | RangeUnitKind::RailDeck | RangeUnitKind::RailBorer
+                | RangeUnitKind::RailLoader | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailFieldFactory => {
                     crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                 }
             };
@@ -16917,7 +16932,11 @@ mod tests {
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                 RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
                 | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
-                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4
+                | RangeUnitKind::RailLoco | RangeUnitKind::RailWagon
+                | RangeUnitKind::RailDeck | RangeUnitKind::RailBorer
+                | RangeUnitKind::RailLoader | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailFieldFactory => {
                     crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                 }
             };
@@ -17882,7 +17901,11 @@ mod tests {
                         RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                         RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
                 | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
-                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4
+                | RangeUnitKind::RailLoco | RangeUnitKind::RailWagon
+                | RangeUnitKind::RailDeck | RangeUnitKind::RailBorer
+                | RangeUnitKind::RailLoader | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailFieldFactory => {
                             crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                         }
                     };

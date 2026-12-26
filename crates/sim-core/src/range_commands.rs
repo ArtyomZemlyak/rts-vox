@@ -164,6 +164,50 @@ pub enum Command {
         actor: usize,
         region: Option<u16>,
     },
+    /// Plan/build a modular railway track (1..=8 lanes) through 2 or 3 waypoints.
+    BuildRail {
+        waypoints: [[i32; 3]; 3],
+        count: u8,
+        lanes: u8,
+        allied: bool,
+        prebuilt: bool,
+    },
+    /// Toggle or explicitly select an outgoing branch on junction `node`.
+    ToggleRailSwitch {
+        node: u16,
+        branch: Option<u8>,
+    },
+    /// Dispatch train `train` along the compatible rail network to `(target_edge, target_s)`.
+    DispatchTrain {
+        train: u16,
+        target_edge: u16,
+        target_s: i32,
+    },
+    /// Queue a rolling-stock car at a modular `RailDepot`.
+    QueueRailCar {
+        depot: usize,
+        kind: crate::blast::RangeUnitKind,
+        lanes_w: u8,
+        len_slots: u8,
+        train: Option<u16>,
+    },
+    /// Mount a real building `building` onto a flat `RailDeck` unit `deck`.
+    MountOnRailDeck {
+        deck: usize,
+        building: usize,
+        offset: [i32; 3],
+        yaw: i32,
+    },
+    /// Toggle horizontal tunnel boring mode on a train carrying a `RailBorer`.
+    ToggleRailBore {
+        train: u16,
+        enabled: bool,
+    },
+    /// Add a guarded level crossing along `edge` at arc-length `s`.
+    AddRailCrossing {
+        edge: u16,
+        s: i32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

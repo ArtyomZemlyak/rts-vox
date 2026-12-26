@@ -10,11 +10,14 @@ use std::time::Duration;
 const TERRAIN_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
 const TERRAIN_ROWS_PER_FRAME: u32 = 8;
 
+const INITIAL_MARKER_POOL: usize = 96;
+
 #[derive(Component, Default)]
 pub struct MiniMap {
     published: Option<TerrainKey>,
     next_refresh: Duration,
     pending: Option<TerrainBuild>,
+    marker_cap: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,6 +25,111 @@ struct TerrainKey {
     generation: u64,
     side: u32,
     revision: u64,
+    rail_sig: u64,
+}
+
+fn minimap_rail_signature(sim: &BlastRange) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    if let Some(pr) = sim.published_rail.as_ref() {
+        mix(pr.sections.len() as u64);
+        for s in &pr.sections {
+            mix(u64::from(s.id)
+                | ((s.kind as u64) << 16)
+                | ((s.state as u64) << 24)
+                | (u64::from(s.lanes) << 32)
+                | (u64::from(s.build_permille) << 40));
+        }
+    } else if let Some(r) = sim.rails.as_ref() {
+        for (sid, sec_opt) in r.sections.iter().enumerate() {
+            if let Some(s) = sec_opt {
+                let lanes = r
+                    .edges
+                    .get(usize::from(s.edge))
+                    .and_then(|e| e.as_ref())
+                    .map_or(1u64, |e| u64::from(e.lanes));
+                let permille = if s.target_cells == 0 {
+                    1000u64
+                } else {
+                    ((u64::from(s.placed_cells) * 1000) / u64::from(s.target_cells)).min(1000)
+                };
+                mix((sid as u64)
+                    | ((s.kind as u64) << 16)
+                    | ((s.state as u64) << 24)
+                    | (lanes << 32)
+                    | (permille << 40));
+            }
+        }
+    }
+    h
+}
+
+fn rasterize_rails_overlay(pixels: &mut [u8], side: u32, sim: &BlastRange) {
+    let sx = sim.size()[0].max(1) as f32;
+    let sz = sim.size()[2].max(1) as f32;
+    let side_i = side as i32;
+    let mut plot = |x: i32, y: i32, rgba: [u8; 4]| {
+        if x < 0 || y < 0 || x >= side_i || y >= side_i {
+            return;
+        }
+        let idx = ((y as u32 * side + x as u32) * 4) as usize;
+        if idx + 3 < pixels.len() {
+            pixels[idx..idx + 4].copy_from_slice(&rgba);
+        }
+    };
+    let mut draw_line = |a: [i32; 3], b: [i32; 3], color: [u8; 4], dashed: bool, dash_phase: &mut i32| {
+        let x0 = ((a[0] as f32 / sx) * side as f32).round() as i32;
+        let y0 = ((a[2] as f32 / sz) * side as f32).round() as i32;
+        let x1 = ((b[0] as f32 / sx) * side as f32).round() as i32;
+        let y1 = ((b[2] as f32 / sz) * side as f32).round() as i32;
+        let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+        for step in 0..=steps {
+            let phase = *dash_phase;
+            *dash_phase = dash_phase.wrapping_add(1);
+            if dashed && (phase & 7) >= 4 {
+                continue;
+            }
+            let x = x0 + (x1 - x0) * step / steps;
+            let y = y0 + (y1 - y0) * step / steps;
+            plot(x, y, color);
+            plot(x + 1, y, color);
+            plot(x, y + 1, color);
+            plot(x + 1, y + 1, color);
+        }
+    };
+    let section_color = |kind: sim_core::blast::rail::SectionKind, state: sim_core::blast::rail::SectionState| -> ([u8; 4], bool) {
+        use sim_core::blast::rail::{SectionKind, SectionState};
+        if matches!(state, SectionState::Broken | SectionState::Damaged) {
+            return ([240, 78, 66, 255], false);
+        }
+        match kind {
+            SectionKind::Bridge => ([242, 188, 92, 255], false),
+            SectionKind::Trench => ([108, 218, 174, 255], false),
+            SectionKind::Tunnel => ([92, 206, 250, 255], true),
+            SectionKind::Surface => ([206, 218, 228, 255], false),
+        }
+    };
+    if let Some(pr) = sim.published_rail.as_ref() {
+        for sec in &pr.sections {
+            let (col, dashed) = section_color(sec.kind, sec.state);
+            let mut dash_phase = 0i32;
+            for pair in sec.samples.windows(2) {
+                draw_line(pair[0].0, pair[1].0, col, dashed, &mut dash_phase);
+            }
+        }
+    } else if let Some(r) = sim.rails.as_ref() {
+        let pr = r.publish(&sim.matter.economy.ledger);
+        for sec in &pr.sections {
+            let (col, dashed) = section_color(sec.kind, sec.state);
+            let mut dash_phase = 0i32;
+            for pair in sec.samples.windows(2) {
+                draw_line(pair[0].0, pair[1].0, col, dashed, &mut dash_phase);
+            }
+        }
+    }
 }
 
 impl MiniMap {
@@ -48,7 +156,8 @@ impl MiniMap {
         if !build.advance(sim, rows) {
             return None;
         }
-        let build = self.pending.take().unwrap();
+        let mut build = self.pending.take().unwrap();
+        rasterize_rails_overlay(&mut build.pixels, key.side, sim);
         self.published = Some(build.key);
         self.next_refresh = now + TERRAIN_REFRESH_COOLDOWN;
         Some(build.pixels)
@@ -103,7 +212,10 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             p.spawn((
                 Button,
                 ImageNode::default(),
-                MiniMap::default(),
+                MiniMap {
+                    marker_cap: INITIAL_MARKER_POOL,
+                    ..default()
+                },
                 bevy::ui::RelativeCursorPosition::default(),
                 Node {
                     width: px(MAP_PIXELS),
@@ -138,7 +250,11 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         ));
                     }
                 }
-                for i in 0..=modding::range::MAX_RANGE_UNITS + 1 {
+                let initial = INITIAL_MARKER_POOL.min(modding::range::MAX_RANGE_UNITS);
+                for i in (0..initial).chain([
+                    modding::range::MAX_RANGE_UNITS,
+                    modding::range::MAX_RANGE_UNITS + 1,
+                ]) {
                     p.spawn((
                         Marker(i),
                         ZIndex(0),
@@ -540,6 +656,7 @@ pub fn update_terrain(
         generation: scene.generation,
         side,
         revision: scene.sim.world.mutation_epoch(),
+        rail_sig: minimap_rail_signature(&scene.sim),
     };
     for (mut map, mut image) in &mut maps {
         let has_texture = map.published.is_some();
@@ -623,9 +740,11 @@ pub fn input(
 }
 
 pub fn refresh_markers(
+    mut commands: Commands,
     snapshot: Res<super::super::ui_snapshot::UiSnapshot>,
     edit: Res<Workshop>,
     panel: Res<Panel>,
+    mut maps: Query<(Entity, &mut MiniMap)>,
     mut markers: Query<(
         &Marker,
         &mut Node,
@@ -635,6 +754,38 @@ pub fn refresh_markers(
         Option<&mut ZIndex>,
     )>,
 ) {
+    // Lazily grow the marker UI node pool only when live unit count exceeds initial pool.
+    if let Some(view) = snapshot.view.as_ref() {
+        let want = view.units.len().min(modding::range::MAX_RANGE_UNITS);
+        for (map_entity, mut map) in &mut maps {
+            if want > map.marker_cap {
+                let start = map.marker_cap;
+                let end = want.min(modding::range::MAX_RANGE_UNITS);
+                commands.entity(map_entity).with_children(|p| {
+                    for i in start..end {
+                        p.spawn((
+                            Marker(i),
+                            ZIndex(0),
+                            Outline::new(px(0), px(1), theme::CYAN),
+                            FocusPolicy::Pass,
+                            Pickable::IGNORE,
+                            Node {
+                                display: Display::None,
+                                position_type: PositionType::Absolute,
+                                width: px(4),
+                                height: px(4),
+                                border: UiRect::ZERO,
+                                ..default()
+                            },
+                            BackgroundColor(theme::CYAN),
+                            BorderColor::all(Color::NONE),
+                        ));
+                    }
+                });
+                map.marker_cap = end;
+            }
+        }
+    }
     let waypoint_id = modding::range::MAX_RANGE_UNITS + 1;
     for (Marker(i), mut node, mut color, border, outline, z_index) in &mut markers {
         let visual = snapshot.view.as_ref().and_then(|view| {
@@ -726,7 +877,7 @@ mod tests {
     }
 
     fn terrain_key(sim: &BlastRange) -> TerrainKey {
-        TerrainKey { generation: 1, side: 16, revision: sim.world.mutation_epoch() }
+        TerrainKey { generation: 1, side: 16, revision: sim.world.mutation_epoch(), rail_sig: minimap_rail_signature(sim) }
     }
 
     #[test]
@@ -1119,7 +1270,10 @@ mod tests {
         let map = app
             .world_mut()
             .spawn((
-                MiniMap::default(),
+                MiniMap {
+                    marker_cap: INITIAL_MARKER_POOL,
+                    ..default()
+                },
                 Interaction::Pressed,
                 bevy::ui::RelativeCursorPosition {
                     cursor_over: true,

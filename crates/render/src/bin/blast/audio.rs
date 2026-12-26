@@ -19,7 +19,7 @@ use super::*;
 use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume};
 use fire::timeline::Kind as TimelineKind;
 use sim_core::blast::battle::{Order as BattleOrder, Weapon as BattleWeapon};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use synth::SfxKind;
 
 /// Hard voice cap across all simultaneous SFX voices.
@@ -71,9 +71,14 @@ impl SfxKind {
             | Self::AutocannonBurst
             | Self::LaserBeam => Priority::Weapons,
             Self::KineticImpact | Self::ShieldDeflect | Self::ShieldCollapse => Priority::Impacts,
-            Self::StructuralCollapse | Self::TreeFall | Self::WaterSplash | Self::AmbientWind => {
-                Priority::Debris
-            }
+            Self::StructuralCollapse
+            | Self::TreeFall
+            | Self::WaterSplash
+            | Self::AmbientWind
+            | Self::RailWheelClack
+            | Self::RailHorn
+            | Self::RailBrakeHiss
+            | Self::RailCouplerClank => Priority::Debris,
         }
     }
 
@@ -84,12 +89,15 @@ impl SfxKind {
             Self::NuclearDetonation => (420.0, 3200.0),
             Self::AnnihilationPlasma => (340.0, 2400.0),
             Self::ArtilleryThump => (240.0, 1800.0),
-            Self::TankCannon | Self::EnergyRailgun => (190.0, 1450.0),
+            Self::TankCannon | Self::EnergyRailgun | Self::RailHorn => (190.0, 1450.0),
             Self::ShieldCollapse | Self::StructuralCollapse => (170.0, 1250.0),
-            Self::KineticImpact | Self::ShieldDeflect | Self::AutocannonBurst | Self::LaserBeam => {
-                (140.0, 1050.0)
-            }
-            Self::TreeFall | Self::WaterSplash => (125.0, 900.0),
+            Self::KineticImpact
+            | Self::ShieldDeflect
+            | Self::AutocannonBurst
+            | Self::LaserBeam
+            | Self::RailBrakeHiss
+            | Self::RailCouplerClank => (140.0, 1050.0),
+            Self::TreeFall | Self::WaterSplash | Self::RailWheelClack => (125.0, 900.0),
             Self::UiClick
             | Self::UiConfirm
             | Self::BuildComplete
@@ -144,6 +152,10 @@ struct UiSfxVoice;
 /// Marker component for the continuous low-volume ambient wind bed.
 #[derive(Component)]
 struct AmbientBedVoice;
+
+/// Marker component for the continuous speed-modulated train wheel-clack loop.
+#[derive(Component)]
+struct RailLoopVoice;
 
 /// A candidate playback request evaluated by `VoicePool`.
 #[derive(Clone, Copy, Debug)]
@@ -210,7 +222,7 @@ pub struct AdmitDecision {
 
 /// Deterministic 3D distance attenuation from battlefield focus (works identically in ortho and pilot views).
 pub fn distance_attenuation(kind: SfxKind, pos: Vec3, focus: Vec3, ortho_height: f32) -> f32 {
-    if kind.is_ui() || kind.is_looping() {
+    if kind.is_ui() || kind == SfxKind::AmbientWind {
         return 1.0;
     }
     let (base_ref, base_max) = kind.distance_range();
@@ -507,6 +519,9 @@ struct AudioObserver {
     prev_allied_alive: Vec<bool>,
     prev_notice: String,
     ambient_entity: Option<Entity>,
+    rail_loop_entity: Option<Entity>,
+    prev_train_speeds: BTreeMap<u16, i32>,
+    prev_train_cars: BTreeMap<u16, usize>,
     clock_secs: f32,
     ui_serial: u32,
     /// Prevent spamming build/birth chimes on the very first observed frame.
@@ -530,6 +545,8 @@ impl AudioObserver {
             .enumerate()
             .map(|(id, u)| u.status.alive && sim.allied(id))
             .collect();
+        self.prev_train_speeds.clear();
+        self.prev_train_cars.clear();
         self.primed = true;
     }
 
@@ -704,6 +721,7 @@ fn observe_and_play(
             With<WorldSfxVoice>,
             Without<UiSfxVoice>,
             Without<AmbientBedVoice>,
+            Without<RailLoopVoice>,
         ),
     >,
     live_ui_voices: Query<
@@ -712,6 +730,7 @@ fn observe_and_play(
             With<UiSfxVoice>,
             Without<WorldSfxVoice>,
             Without<AmbientBedVoice>,
+            Without<RailLoopVoice>,
         ),
     >,
     mut ambient_sinks: Query<
@@ -720,6 +739,16 @@ fn observe_and_play(
             With<AmbientBedVoice>,
             Without<WorldSfxVoice>,
             Without<UiSfxVoice>,
+            Without<RailLoopVoice>,
+        ),
+    >,
+    mut rail_loop_sinks: Query<
+        (Entity, Option<&mut AudioSink>),
+        (
+            With<RailLoopVoice>,
+            Without<WorldSfxVoice>,
+            Without<UiSfxVoice>,
+            Without<AmbientBedVoice>,
         ),
     >,
 ) {
@@ -749,6 +778,13 @@ fn observe_and_play(
             }
             commands.entity(ae).despawn();
         }
+        obs.rail_loop_entity = None;
+        for (re, sink) in &mut rail_loop_sinks {
+            if let Some(s) = sink {
+                s.stop();
+            }
+            commands.entity(re).despawn();
+        }
         return;
     }
 
@@ -773,6 +809,13 @@ fn observe_and_play(
     //    (AudioOutput.stream == None) and any post-expires_at / custom-duration tail escape.
     if reset_world || world_silent {
         let _ = pool.silence_world();
+        obs.rail_loop_entity = None;
+        for (re, sink) in &mut rail_loop_sinks {
+            if let Some(s) = sink {
+                s.stop();
+            }
+            commands.entity(re).despawn();
+        }
         for (e, sink) in &live_world_voices {
             if let Some(s) = sink {
                 s.stop();
@@ -849,6 +892,77 @@ fn observe_and_play(
                 s.stop();
             }
             commands.entity(ae).despawn();
+        }
+    }
+
+    // 5b. Continuous speed-modulated rail wheel-clack loop (zero sim mutation).
+    let (rail_loop_gain, rail_loop_speed) = if !world_silent && !cfg.muted && !cfg.headless_silent {
+        let mut best_gain = 0.0f32;
+        let mut best_speed = 1.0f32;
+        let consider_train = |pos: Vec3, speed_cells_s: f32, best_g: &mut f32, best_s: &mut f32| {
+            if speed_cells_s <= 4.0 {
+                return;
+            }
+            let atten = distance_attenuation(SfxKind::RailWheelClack, pos, focus, ortho_height);
+            let vel_scale = ((speed_cells_s - 4.0) / 80.0).clamp(0.15, 1.0);
+            let gain = SfxKind::RailWheelClack.base_gain() * atten * vel_scale * cfg.master_volume;
+            if gain > *best_g {
+                *best_g = gain;
+                *best_s = (0.65 + speed_cells_s / 140.0).clamp(0.65, 1.85);
+            }
+        };
+        if let Some(pr) = sim.published_rail.as_ref() {
+            for t in &pr.trains {
+                if let Some(u) = t.lead_unit.and_then(|uid| sim.units.get(uid)) {
+                    consider_train(fx_point(u.motion.pos), t.vel_cells_s as f32, &mut best_gain, &mut best_speed);
+                }
+            }
+        } else if let Some(r) = sim.rails.as_ref() {
+            for t in r.trains.iter().flatten() {
+                if let Some(u) = t.cars.first().and_then(|c| sim.units.get(c.unit_id)) {
+                    consider_train(fx_point(u.motion.pos), t.vel.to_int_trunc() as f32, &mut best_gain, &mut best_speed);
+                }
+            }
+        }
+        (best_gain.clamp(0.0, 0.45), best_speed)
+    } else {
+        (0.0, 1.0)
+    };
+    if rail_loop_gain > 0.008 {
+        if let Some(re) = obs.rail_loop_entity {
+            if let Ok((_, sink)) = rail_loop_sinks.get_mut(re) {
+                if let Some(mut s) = sink {
+                    s.set_volume(Volume::Linear(rail_loop_gain));
+                    s.set_speed(rail_loop_speed);
+                    if s.is_paused() {
+                        s.play();
+                    }
+                }
+            } else {
+                obs.rail_loop_entity = None;
+            }
+        }
+        if obs.rail_loop_entity.is_none() {
+            if let Some(ref b) = bank {
+                let entity = commands
+                    .spawn((
+                        RailLoopVoice,
+                        AudioPlayer::new(b.handles[SfxKind::RailWheelClack.index()].clone()),
+                        PlaybackSettings::LOOP
+                            .with_volume(Volume::Linear(rail_loop_gain))
+                            .with_speed(rail_loop_speed),
+                    ))
+                    .id();
+                obs.rail_loop_entity = Some(entity);
+            }
+        }
+    } else {
+        obs.rail_loop_entity = None;
+        for (re, sink) in &mut rail_loop_sinks {
+            if let Some(s) = sink {
+                s.stop();
+            }
+            commands.entity(re).despawn();
         }
     }
 
@@ -1093,6 +1207,41 @@ fn observe_and_play(
                     sim.tick,
                 ));
             }
+
+            // Railways: locomotive departure horn, air-brake hiss, and coupler clank.
+            let mut next_train_speeds = BTreeMap::new();
+            let mut next_train_cars = BTreeMap::new();
+            let mut observe_train_sfx = |tid: u16, vel: i32, cars: usize, pos: Vec3| {
+                if let Some(&prev_v) = obs.prev_train_speeds.get(&tid) {
+                    if prev_v < 2 && vel >= 4 {
+                        requests.push(PlayRequest::world(SfxKind::RailHorn, pos, sim.tick ^ u32::from(tid)));
+                    } else if prev_v >= 20 && vel + 2 <= prev_v {
+                        requests.push(PlayRequest::world(SfxKind::RailBrakeHiss, pos, sim.tick ^ u32::from(tid)));
+                    }
+                }
+                if let Some(&prev_c) = obs.prev_train_cars.get(&tid) {
+                    if cars != prev_c {
+                        requests.push(PlayRequest::world(SfxKind::RailCouplerClank, pos, sim.tick ^ u32::from(tid)));
+                    }
+                }
+                next_train_speeds.insert(tid, vel);
+                next_train_cars.insert(tid, cars);
+            };
+            if let Some(pr) = sim.published_rail.as_ref() {
+                for t in &pr.trains {
+                    if let Some(u) = t.lead_unit.and_then(|uid| sim.units.get(uid)) {
+                        observe_train_sfx(t.id, t.vel_cells_s, t.car_units.len(), fx_point(u.motion.pos));
+                    }
+                }
+            } else if let Some(r) = sim.rails.as_ref() {
+                for t in r.trains.iter().flatten() {
+                    if let Some(u) = t.cars.first().and_then(|c| sim.units.get(c.unit_id)) {
+                        observe_train_sfx(t.id, t.vel.to_int_trunc(), t.cars.len(), fx_point(u.motion.pos));
+                    }
+                }
+            }
+            obs.prev_train_speeds = next_train_speeds;
+            obs.prev_train_cars = next_train_cars;
 
             // Construction / unit production completion chime
             let mut built = false;

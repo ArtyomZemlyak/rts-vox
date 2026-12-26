@@ -1,0 +1,1360 @@
+//! Comprehensive headless tests for modular multi-lane railways, moving
+//! mounted buildings, one-way mobile shields, native tunnels/trenches,
+//! level crossings, consist-mass ramming, `Ledger` conservation, and
+//! bit-exact snapshot/restore + multi-worker determinism.
+
+use super::{
+    battle::commands::{Command, Outcome},
+    rail::{LoaderMode, SectionKind, TrainState},
+    BlastRange,
+};
+use fx::Fx;
+use modding::{
+    explosion::ExplosionConfig,
+    range::{RangeBlock, RangeLayout, RangeUnitDef, RangeUnitKind},
+};
+
+fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: Vec<RangeUnitDef>) -> BlastRange {
+    let size = [size[0].max(128), size[1].max(128), size[2].max(128)];
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    layout.size = size;
+    layout.ground_level = 16;
+    layout.clear_min = [16, 16];
+    layout.clear_max = [size[0] as i32 - 16, size[2] as i32 - 16];
+    layout.blocks = extra_blocks;
+    layout.shields.clear();
+    layout.course = None;
+    layout.battle = true;
+    layout.units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: true,
+            at: [100, 16, 100],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: false,
+            at: [size[0] as i32 - 100, 16, size[2] as i32 - 100],
+            weapon: None,
+        },
+    ];
+    layout.units.extend(extra_units);
+    let mut econ = modding::range_economy::RangeEconomy::stock();
+    if let Some(b) = econ.balance.as_mut() {
+        b.ai = None;
+    }
+    layout.economy = Some(econ);
+    let mut r = BlastRange::with_layout(cfg, layout).unwrap();
+    r.start_battle().unwrap();
+    r
+}
+
+#[test]
+fn rail_multi_lane_routing_sharing_and_conserved_construction() {
+    let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
+    // Seed allied store so progressive construction can pay for concrete & steel voxels.
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    r.matter.economy.ledger.generate(store, 200_000_000);
+    assert!(r.matter.economy.ledger.balanced());
+
+    // Build a 3-lane mainline (edge 0, prebuilt) branching at [500, 16, 400] into:
+    // - 1-lane spur (edge 1, progressive conserved build!)
+    // - 3-lane heavy branch (edge 2, prebuilt)
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [500, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 3,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[500, 16, 400], [820, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: false,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[500, 16, 400], [500, 16, 780], [0, 0, 0]],
+            count: 2,
+            lanes: 3,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+
+    // Step until progressive conserved construction completes edge 1; check Ledger every tick!
+    for _ in 0..40 {
+        r.step();
+        assert!(
+            r.matter.economy.ledger.balanced(),
+            "Ledger conservation violated during rail construction!"
+        );
+    }
+    assert!(
+        r.rails.as_ref().unwrap().edge_passable(1),
+        "progressively built 1-lane spur must become Operational"
+    );
+
+    // Spawn 1-lane scout train AND 2-lane medium train simultaneously on the 3-lane mainline!
+    let scout = r
+        .spawn_rail_train_at(true, 1, 0, Fx::from_int(140), 1, &[(RangeUnitKind::RailLoco, 1, 2)])
+        .expect("1-lane train fits on 3-lane track");
+    let medium = r
+        .spawn_rail_train_at(
+            true,
+            2,
+            0,
+            Fx::from_int(140),
+            1,
+            &[(RangeUnitKind::RailLoco, 2, 2), (RangeUnitKind::RailDeck, 2, 2)],
+        )
+        .expect("2-lane train shares remaining 2 lanes on 3-lane track");
+
+    // Verify independent lane offsets [0..1] vs [1..3].
+    {
+        let rails = r.rails.as_ref().unwrap();
+        let t_scout = rails.trains[usize::from(scout)].as_ref().unwrap();
+        let t_med = rails.trains[usize::from(medium)].as_ref().unwrap();
+        assert_eq!(t_scout.lane_offset, 0);
+        assert_eq!(t_med.lane_offset, 1);
+    }
+
+    // 1-lane scout CAN dispatch onto the 1-lane spur (edge 1); 2-lane train MUST be rejected from 1-lane spur,
+    // yet CAN dispatch onto the 3-lane heavy branch (edge 2)!
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: scout,
+            target_edge: 1,
+            target_s: 260,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: medium,
+            target_edge: 1,
+            target_s: 260,
+        }),
+        Outcome::Rejected
+    );
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: medium,
+            target_edge: 2,
+            target_s: 260,
+        }),
+        Outcome::Applied
+    );
+
+    for _ in 0..120 {
+        r.step();
+    }
+    let rails = r.rails.as_ref().unwrap();
+    assert_eq!(rails.trains[usize::from(scout)].as_ref().unwrap().edge, 1);
+    assert_eq!(rails.trains[usize::from(medium)].as_ref().unwrap().edge, 2);
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_trench_cover_and_crater_derailment() {
+    // Author two raised rock embankments flanking z = 360..440 (trench walls 32 cells high = 3.2 m).
+    let wall_n = RangeBlock {
+        min: [100, 16, 300],
+        max: [800, 48, 360],
+        material: 6,
+    };
+    let wall_s = RangeBlock {
+        min: [100, 16, 440],
+        max: [800, 48, 500],
+        material: 6,
+    };
+    let mut r = flat_rail_range([1024, 96, 1024], vec![wall_n, wall_s], Vec::new());
+
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[140, 16, 400], [740, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+
+    // Track laid inside the excavated corridor must classify as SectionKind::Trench!
+    {
+        let rails = r.rails.as_ref().unwrap();
+        let sec0 = rails.sections[0].as_ref().unwrap();
+        assert_eq!(sec0.kind, SectionKind::Trench);
+        assert!(sec0.trench_depth >= rails.tuning.trench_cover_depth_cells);
+    }
+
+    // Real 3D LOS from an enemy shooter at z=240 (outside north trench wall) to the
+    // sunken train at z=400, y=28 must be physically occluded by the rock wall!
+    let blocked = !voxel::los::line_of_sight(&r.world, (400, 28, 240), (400, 28, 400)).clear;
+    assert!(blocked, "fortified trench wall must physically block flat 3D LOS");
+
+    // Spawn and accelerate a train down the trench.
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(100),
+            1,
+            &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+        )
+        .unwrap();
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 0,
+            target_s: 560,
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..25 {
+        r.step();
+    }
+    assert!(
+        r.rails.as_ref().unwrap().train_speed_cells_s(tid) > Fx::from_int(20),
+        "train must accelerate down the trench"
+    );
+
+    // Blast a deep crater right ahead of the moving train across the next section!
+    let lead_x = r.units[r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[0]
+        .unit_id]
+        .motion
+        .pos[0]
+        .to_int_trunc();
+    for y in 4..=18 {
+        for z in 380..=420 {
+            for x in (lead_x + 30)..=(lead_x + 190).min(730) {
+                r.world.queue_dig(x as u32, y as u32, z as u32);
+            }
+        }
+    }
+    r.world.flush();
+    r.world_changed.columns(
+        ((lead_x + 30)..=(lead_x + 190).min(730))
+            .flat_map(|x| (380..=420).map(move |z| [x, z])),
+    );
+
+    // Step until the train hits the broken section and derails!
+    let mut derailed = false;
+    for _ in 0..40 {
+        r.step();
+        if r.rails.as_ref().unwrap().trains[usize::from(tid)]
+            .as_ref()
+            .unwrap()
+            .state
+            == TrainState::DerailSettled
+        {
+            derailed = true;
+            break;
+        }
+    }
+    assert!(derailed, "high-speed train entering cratered track section must derail");
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn moving_buildings_on_wide_deck_and_one_way_mobile_shield() {
+    let mut r = flat_rail_range(
+        [1024, 96, 1024],
+        Vec::new(),
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::TurretT1,
+                allied: true,
+                at: [200, 16, 200],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::PowerPlantT1,
+                allied: true,
+                at: [360, 16, 200],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::ArtilleryTurretT2,
+                allied: true,
+                at: [520, 16, 200],
+                weapon: None,
+            },
+        ],
+    );
+    let turret_id = 2usize;
+    let plant_id = 3usize;
+    let arty_id = 4usize;
+
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [860, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 3,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+
+    // Spawn a 3-lane front-pushing fortress consist: twin side-by-side locos + 3-lane x 3-slot flat deck.
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            3,
+            0,
+            Fx::from_int(320),
+            1,
+            &[(RangeUnitKind::RailLoco, 2, 2), (RangeUnitKind::RailDeck, 3, 3)],
+        )
+        .unwrap();
+    let deck_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[1]
+        .unit_id;
+
+    // Mount real TurretT1, PowerPlantT1, and ArtilleryTurretT2 directly onto the 3-lane RailDeck!
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: turret_id,
+            offset: [20, 16, -24],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: plant_id,
+            offset: [-20, 16, 24],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: arty_id,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    assert!(!r.is_immobile(turret_id), "mounted turret must be mobile");
+
+    // Attach a moving one-way faction RangeShield dome to the deck!
+    let sh_idx = r.spawn_unit_owned_shield(deck_uid, 90).unwrap();
+
+    // Verify stop-and-brace increments while stationary!
+    for _ in 0..22 {
+        r.step();
+    }
+    assert!(
+        r.rails.as_ref().unwrap().trains[usize::from(tid)]
+            .as_ref()
+            .unwrap()
+            .brace_ticks
+            >= 20,
+        "stationary heavy artillery deck must finish stop-and-brace lock"
+    );
+
+    let start_turret_x = r.units[turret_id].motion.pos[0];
+    let start_shield_x = r.shields[sh_idx].at[0];
+
+    // Dispatch the fortress train forward and verify turret, plant, and shield move together!
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 0,
+            target_s: 680,
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..45 {
+        r.step();
+    }
+    assert!(
+        r.units[turret_id].motion.pos[0] > start_turret_x.add(Fx::from_int(50)),
+        "mounted TurretT1 must travel along with its RailDeck"
+    );
+    assert!(
+        r.shields[sh_idx].at[0] > start_shield_x + 50,
+        "owned mobile RangeShield must track its moving host deck"
+    );
+    assert_eq!(
+        r.rails.as_ref().unwrap().trains[usize::from(tid)]
+            .as_ref()
+            .unwrap()
+            .brace_ticks,
+        0,
+        "moving heavy artillery deck must release brace lock"
+    );
+
+    // One-way dome check: allied outbound shot from inside passes cleanly (`None`);
+    // enemy inbound shot from outside is intercepted (`Some(sh_idx)`)!
+    let center = r.shields[sh_idx].at;
+    let outside = [center[0] + 130, center[1], center[2]];
+    assert_eq!(
+        r.dome_crossed_for(center, outside, Some(true)),
+        None,
+        "allied outbound fire must exit freely through its own train dome"
+    );
+    assert_eq!(
+        r.dome_crossed_for(outside, center, Some(false)),
+        Some(sh_idx),
+        "enemy inbound fire must be intercepted by the moving train dome"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn native_horizontal_tunnel_boring_fills_ore_wagons_and_conserves_matter() {
+    // Solid cohesive rock ridge (mat = 6) rising to y = 84 across x = 340..560.
+    let mountain = RangeBlock {
+        min: [340, 16, 260],
+        max: [560, 84, 540],
+        material: 6,
+    };
+    let mut r = flat_rail_range([1024, 112, 1024], vec![mountain], Vec::new());
+
+    // Build approach track right up to the mountain face.
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [340, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+
+    // Spawn RailBorer «Крот» nose + RailWagon + RailLoco facing +X into the mountain.
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(215),
+            1,
+            &[
+                (RangeUnitKind::RailBorer, 1, 2),
+                (RangeUnitKind::RailWagon, 1, 2),
+                (RangeUnitKind::RailLoco, 1, 2),
+            ],
+        )
+        .unwrap();
+    let wagon_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[1]
+        .unit_id;
+
+    assert_eq!(
+        r.execute_command(Command::ToggleRailBore {
+            train: tid,
+            enabled: true,
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..20 {
+        r.step();
+    }
+
+    // Tunnel gallery inside rock mountain at y=28 must now be hollowed out while
+    // overhead cohesive rock roof at y=76 remains solid!
+    assert!(!r.world.solid(344, 28, 400), "RailBorer must carve horizontal tunnel opening");
+    assert!(r.world.solid(344, 76, 400), "cohesive rock roof above tunnel must stay intact");
+
+    let (held, cap) = r.tank_fill(wagon_uid).expect("RailWagon exposes live cargo fill");
+    assert!(held > 0 && held <= cap, "excavated tunnel rock must load into trailing RailWagon");
+    assert!(
+        r.matter.economy.ledger.balanced(),
+        "horizontal tunnel boring must preserve Ledger balance to 1 IU"
+    );
+}
+
+#[test]
+fn rail_snapshot_restore_multiworker_and_published_frame_parity() {
+    let mut r = flat_rail_range(
+        [1024, 96, 1024],
+        Vec::new(),
+        vec![RangeUnitDef {
+            kind: RangeUnitKind::TurretT1,
+            allied: true,
+            at: [200, 16, 400],
+            weapon: None,
+        }],
+    );
+    let turret_id = 2usize;
+
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 2,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::AddRailCrossing { edge: 0, s: 420 }),
+        Outcome::Applied
+    );
+
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            2,
+            0,
+            Fx::from_int(180),
+            1,
+            &[
+                (RangeUnitKind::RailLoco, 2, 2),
+                (RangeUnitKind::RailDeck, 2, 2),
+                (RangeUnitKind::RailWagon, 1, 2),
+            ],
+        )
+        .unwrap();
+    let deck_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[1]
+        .unit_id;
+    let wagon_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[2]
+        .unit_id;
+    let wagon_cid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[2]
+        .cargo
+        .unwrap();
+    r.matter.economy.ledger.generate(wagon_cid, 90_000_000);
+
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: turret_id,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    r.spawn_unit_owned_shield(deck_uid, 80).unwrap();
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 0,
+            target_s: 640,
+        }),
+        Outcome::Applied
+    );
+
+    for _ in 0..20 {
+        r.step();
+    }
+
+    // Snapshot mid-transit via envelope 99 and restore onto 1-worker and 4-worker replicas!
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let snap = r.snapshot();
+    let mut last_sec = ("none", 0usize, None);
+    let mut restored_1 = BlastRange::restore_observed(cfg.clone(), &snap, |sec, off, uid| {
+        last_sec = (sec, off, uid);
+    })
+    .unwrap_or_else(|| panic!("envelope 99 restore failed at {:?}", last_sec));
+    let mut restored_4 =
+        BlastRange::restore(cfg.clone(), &snap).expect("envelope 99 restore must succeed");
+    assert!(restored_1.set_physics_workers(1));
+    assert!(restored_1.set_navigation_workers(1));
+    assert!(restored_4.set_physics_workers(4));
+    assert!(restored_4.set_navigation_workers(4));
+    assert_eq!(r.state_hash(), restored_1.state_hash());
+
+    for _ in 0..35 {
+        r.step();
+        restored_1.step();
+        restored_4.step();
+    }
+    assert_eq!(
+        r.state_hash(),
+        restored_1.state_hash(),
+        "snapshot/restore mid-transit must stay bit-identical"
+    );
+    assert_eq!(
+        restored_1.state_hash(),
+        restored_4.state_hash(),
+        "1-worker and 4-worker (physics + navigation) rail stepping must stay bit-identical"
+    );
+
+    // Verify PublishedSimFrame publishes PublishedRail, consist_of, & live wagon tank_fill to replica!
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    let mut replica = BlastRange::restore(cfg, &snap).unwrap();
+    replica.set_replica_mode(true);
+    replica.apply_published_frame(&mut frame);
+    let pub_rail = replica
+        .published_rail
+        .as_ref()
+        .expect("PublishedRail must populate client replica");
+    assert_eq!(pub_rail.trains.len(), 1);
+    assert_eq!(pub_rail.crossings.len(), 1);
+    assert_eq!(replica.consist_of(wagon_uid), Some(tid));
+    assert_eq!(replica.tank_fill(wagon_uid), r.tank_fill(wagon_uid));
+}
+
+#[test]
+fn rail_loader_unloads_with_refining_yield_and_depot_assembles_cars() {
+    let mut r = flat_rail_range(
+        [1024, 96, 1024],
+        Vec::new(),
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::RailLoader,
+                allied: true,
+                at: [320, 16, 400],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::RailDepot,
+                allied: true,
+                at: [520, 16, 400],
+                weapon: None,
+            },
+        ],
+    );
+    let loader_uid = 2usize;
+    let depot_uid = 3usize;
+
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 3,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+
+    // Register loader (UnloadFromTrain) and 3-lane depot on the 3-lane track.
+    {
+        let mut rails = r.rails.take().unwrap();
+        rails
+            .register_loader(
+                loader_uid,
+                [320, 16, 400],
+                true,
+                LoaderMode::UnloadFromTrain,
+                &mut r.matter.economy.ledger,
+            )
+            .expect("loader snaps to track");
+        rails
+            .register_depot(depot_uid, [520, 16, 400], 3, true)
+            .expect("depot snaps to track");
+        r.rails = Some(rails);
+    }
+
+    // Spawn loaded ore train right under the RailLoader!
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(200),
+            1,
+            &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+        )
+        .unwrap();
+    let wagon_cid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[1]
+        .cargo
+        .unwrap();
+    r.matter.economy.ledger.generate(wagon_cid, 40_000_000);
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    // Seed allied store so depot pays real conserved matter for the 2-lane RailDeck!
+    r.matter.economy.ledger.generate(store, 200_000_000);
+    let store_before = r.matter.economy.ledger.held(store);
+    let wagon_before = r.matter.economy.ledger.held(wagon_cid);
+
+    // Queue a 2-lane flat deck at the RailDepot (fast-forward ticks_left for unit test speed).
+    assert_eq!(
+        r.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailDeck,
+            lanes_w: 2,
+            len_slots: 2,
+            train: None,
+        }),
+        Outcome::Queued
+    );
+    // Direct Command::Produce on a RailDepot must be rejected (prevents off-track car spawns).
+    assert_eq!(
+        r.execute_command(Command::Produce {
+            actor: depot_uid,
+            kind: RangeUnitKind::RailLoco,
+        }),
+        Outcome::Rejected
+    );
+    r.rails.as_mut().unwrap().depots[0].queue[0].ticks_left = 3;
+
+    for _ in 0..8 {
+        r.step();
+    }
+
+    let wagon_after = r.matter.economy.ledger.held(wagon_cid);
+    assert!(
+        wagon_after < wagon_before,
+        "RailLoader must unload wagon ore into allied store"
+    );
+    let spawned_tid = r
+        .rails
+        .as_ref()
+        .unwrap()
+        .trains
+        .iter()
+        .flatten()
+        .find(|t| t.id != tid)
+        .expect("RailDepot must assemble and spawn queued 2-lane RailDeck car")
+        .id;
+    assert_ne!(
+        r.matter.economy.ledger.held(store),
+        store_before,
+        "conserved store must reflect depot payment & loader refining"
+    );
+
+    // Coupling a 2nd car onto `spawned_tid` via `train: Some(spawned_tid)` must append to its consist!
+    let cars_before = r.rails.as_ref().unwrap().trains[usize::from(spawned_tid)]
+        .as_ref()
+        .unwrap()
+        .cars
+        .len();
+    assert_eq!(
+        r.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailLoco,
+            lanes_w: 1,
+            len_slots: 2,
+            train: Some(spawned_tid),
+        }),
+        Outcome::Queued
+    );
+    r.rails.as_mut().unwrap().depots[0].queue[0].ticks_left = 2;
+    for _ in 0..5 {
+        r.step();
+    }
+    let cars_after = r.rails.as_ref().unwrap().trains[usize::from(spawned_tid)]
+        .as_ref()
+        .unwrap()
+        .cars
+        .len();
+    assert_eq!(
+        cars_after,
+        cars_before + 1,
+        "RailDepot order with target_train must couple directly onto the target consist"
+    );
+
+    // Occupied-bay retry must NOT leak ghost units into `r.units`!
+    assert_eq!(
+        r.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailDeck,
+            lanes_w: 3,
+            len_slots: 2,
+            train: None,
+        }),
+        Outcome::Queued
+    );
+    r.rails.as_mut().unwrap().depots[0].queue[0].ticks_left = 1;
+    let units_before_blocked = r.units.len();
+    for _ in 0..6 {
+        r.step();
+    }
+    assert_eq!(
+        r.units.len(),
+        units_before_blocked,
+        "occupied depot bay must not spawn ghost units while waiting for clearance"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn level_crossing_yields_road_vehicle_and_consist_mass_rams_enemy() {
+    let mut r = flat_rail_range(
+        [1024, 128, 1024],
+        Vec::new(),
+        vec![
+            // Allied tank approaching a level crossing at [420, 16, 400] from the north.
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [420, 16, 320],
+                weapon: None,
+            },
+            // Enemy tank parked directly across the track downstream at [620, 16, 400].
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: false,
+                at: [620, 16, 400],
+                weapon: None,
+            },
+        ],
+    );
+    let road_tank = 2usize;
+    let enemy_tank = 3usize;
+
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [880, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::AddRailCrossing { edge: 0, s: 300 }),
+        Outcome::Applied
+    );
+
+    // Spawn heavy 3-car train (loco + 2 ore wagons) and confirm its effective ram mass
+    // equals the whole consist's summed mass (not just a single car!).
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(180),
+            1,
+            &[
+                (RangeUnitKind::RailLoco, 1, 2),
+                (RangeUnitKind::RailWagon, 1, 2),
+                (RangeUnitKind::RailWagon, 1, 2),
+            ],
+        )
+        .unwrap();
+    let loco_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[0]
+        .unit_id;
+    let loco_only_mass = r.units[loco_uid].motion.chassis.mass;
+    let consist_mass = r.effective_contact_mass(loco_uid);
+    assert!(
+        consist_mass > loco_only_mass && consist_mass >= 150,
+        "rail ram contact mass ({consist_mass}t) must sum full consist mass (> single loco {loco_only_mass}t)"
+    );
+
+    // Issue a REAL Move order to the road tank across the level crossing at [420, 400]!
+    assert_eq!(
+        r.execute_command(Command::Order {
+            actor: road_tank,
+            order: super::battle::Order::Move,
+            destination: Some([420, 490]),
+        }),
+        Outcome::Applied
+    );
+    // Dispatch train across crossing (s=300) and into the enemy tank (s=500 -> x=620).
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 0,
+            target_s: 700,
+        }),
+        Outcome::Applied
+    );
+
+    r.step(); // closes gate because train is within approach distance
+    assert!(
+        r.rails.as_ref().unwrap().crossings[0]
+            .as_ref()
+            .unwrap()
+            .gate_closed,
+        "approaching train must close LevelCrossing gate"
+    );
+    let mut yielded_before_track = true;
+    let enemy_start_x = r.units[enemy_tank].motion.pos[0];
+    let mut rammed = false;
+    let mut crushed = false;
+    for _ in 0..85 {
+        r.step();
+        let gate_closed = r.rails.as_ref().unwrap().crossings[0]
+            .as_ref()
+            .unwrap()
+            .gate_closed;
+        if gate_closed && r.units[road_tank].motion.pos[2].to_int_trunc() >= 390 {
+            yielded_before_track = false;
+        }
+        if r.units[enemy_tank].motion.pos[0] > enemy_start_x.add(Fx::from_int(5))
+            || !r.units[enemy_tank].status.alive
+        {
+            rammed = true;
+        }
+        if !r.units[enemy_tank].status.alive
+            || !r.units[enemy_tank].removed.is_empty()
+            || !r.units[enemy_tank].dents.is_empty()
+        {
+            crushed = true;
+        }
+    }
+    assert!(
+        yielded_before_track,
+        "road vehicle on real Move order must stop short of closed level crossing"
+    );
+    assert!(rammed, "high-speed train consist must physically ram enemy tank off the track");
+    assert!(
+        crushed,
+        "high-speed consist ram must deal real kinetic crush/dent damage to struck enemy hull"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_untrusted_envelope99_and_rejected_build_determinism() {
+    let mut r = flat_rail_range([512, 96, 512], Vec::new(), Vec::new());
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let hash_before = r.state_hash();
+
+    // Rejected BuildRail (steep/too-short/out-of-bounds) must NOT leave empty Some(rails)!
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[100, 16, 100], [105, 16, 100], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Rejected
+    );
+    assert!(r.rails.is_none(), "rejected BuildRail must leave self.rails == None");
+    assert_eq!(r.state_hash(), hash_before);
+    let snap_clean = r.snapshot();
+    let restored_clean = BlastRange::restore(cfg.clone(), &snap_clean).unwrap();
+    assert_eq!(restored_clean.state_hash(), hash_before);
+
+    // Build a valid 1-lane rail so we get a genuine envelope 99 snapshot to fuzz.
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[80, 16, 256], [420, 16, 256], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    let snap = r.snapshot();
+    assert!(BlastRange::restore(cfg.clone(), &snap).is_some());
+
+    // 1. Truncated envelope 99 bytes -> must return None (never panic).
+    let truncated = &snap[..snap.len() - 8];
+    assert!(
+        BlastRange::restore(cfg.clone(), truncated).is_none(),
+        "truncated envelope 99 must be rejected cleanly"
+    );
+
+    // 2. Append an extra malicious envelope 99 with bogus lanes=9 / huge counts to a clean snapshot -> None.
+    let mut hostile = snap_clean.clone();
+    // Envelope format: tag u8 (99), len u32 LE, payload...
+    let mut bad_payload = Vec::new();
+    bad_payload.push(99u8); // inner tag/version bogus
+    bad_payload.extend_from_slice(&[0xFF; 32]);
+    hostile.push(99u8);
+    hostile.extend_from_slice(&(bad_payload.len() as u32).to_le_bytes());
+    hostile.extend_from_slice(&bad_payload);
+    assert!(
+        BlastRange::restore(cfg, &hostile).is_none(),
+        "corrupt envelope 99 payload must be rejected without panicking"
+    );
+}
+
+#[test]
+fn rail_reversal_switch_steering_and_trail_deadlock_freedom() {
+    let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
+    // Y-junction at [500, 16, 400]:
+    // edge 0: [120,16,400] -> [500,16,400]
+    // edge 1: [500,16,400] -> [840,16,400]
+    // edge 2: [500,16,400] -> [500,16,760]
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [500, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[500, 16, 400], [840, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[500, 16, 400], [500, 16, 760], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(220),
+            1,
+            &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+        )
+        .unwrap();
+    let car0 = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap().cars[0].unit_id;
+    let car1 = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap().cars[1].unit_id;
+
+    // 1. Forward dispatch across junction onto edge 1 far enough (`s = 310 > 268` consist len) to clear edge 0.
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 1,
+            target_s: 310,
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..105 {
+        r.step();
+    }
+    assert_eq!(r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap().edge, 1);
+
+    // Verify edge 0 block reservations were released once cleared (no trail deadlock!).
+    let edge0 = r.rails.as_ref().unwrap().edges[0].as_ref().unwrap();
+    assert!(
+        edge0.lane_reservations.iter().all(|r| r.is_none()),
+        "cleared edge 0 must release block signal reservations"
+    );
+
+    // 2. Reverse the 2-car train BACK onto edge 0 — verify zero teleport on first tick!
+    let pos0_before = r.units[car0].motion.pos;
+    let pos1_before = r.units[car1].motion.pos;
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 0,
+            target_s: 160,
+        }),
+        Outcome::Applied
+    );
+    r.step();
+    let dx0 = (r.units[car0].motion.pos[0].to_int_trunc() - pos0_before[0].to_int_trunc()).abs();
+    let dx1 = (r.units[car1].motion.pos[0].to_int_trunc() - pos1_before[0].to_int_trunc()).abs();
+    assert!(
+        dx0 <= 20 && dx1 <= 20,
+        "reversing a multi-car consist must never teleport cars (dx0={dx0}, dx1={dx1})"
+    );
+
+    for _ in 0..120 {
+        r.step();
+    }
+    assert_eq!(
+        r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap().edge,
+        0,
+        "reversed train must traverse junction back onto edge 0 without deadlocking"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_bridge_pier_collapse_breaks_section_and_derails_train() {
+    // Raise west/east plateaus to y=32 and leave a deep central gorge (x=340..620 at y=16).
+    let west_plateau = RangeBlock {
+        min: [100, 16, 340],
+        max: [340, 32, 460],
+        material: 6,
+    };
+    let east_plateau = RangeBlock {
+        min: [620, 16, 340],
+        max: [860, 32, 460],
+        material: 6,
+    };
+    let mut r = flat_rail_range([1024, 112, 1024], vec![west_plateau, east_plateau], Vec::new());
+
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[140, 32, 400], [820, 32, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+
+    let has_bridge = r
+        .rails
+        .as_ref()
+        .unwrap()
+        .sections
+        .iter()
+        .flatten()
+        .any(|s| s.kind == SectionKind::Bridge);
+    assert!(has_bridge, "elevated track across gorge must classify as SectionKind::Bridge");
+    assert!(
+        !r.dynamic_spans.is_empty(),
+        "prebuilt bridge must register a DynamicSpan for structural pier collapse"
+    );
+
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(100),
+            1,
+            &[(RangeUnitKind::RailLoco, 1, 2)],
+        )
+        .unwrap();
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 0,
+            target_s: 620,
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..20 {
+        r.step();
+    }
+
+    // Demolish the entire bridge span deck & piers mid-gorge (x=360..600) and notify world_changed.
+    for z in 376..=424 {
+        for y in 16..=34 {
+            for x in 360..=600 {
+                r.world.queue_dig(x, y, z);
+            }
+        }
+    }
+    r.world.flush();
+    r.world_changed.columns((360..=600).flat_map(|x| (376..=424).map(move |z| [x, z])));
+
+    let mut derailed = false;
+    for _ in 0..60 {
+        r.step();
+        if r.rails.as_ref().unwrap().trains[usize::from(tid)]
+            .as_ref()
+            .unwrap()
+            .state
+            == TrainState::DerailSettled
+        {
+            derailed = true;
+            break;
+        }
+    }
+    assert!(derailed, "train running onto collapsed bridge span must derail");
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
+    let mut r = flat_rail_range(
+        [1024, 96, 1024],
+        Vec::new(),
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Crawler,
+                allied: true,
+                at: [320, 16, 290],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::RailLoader,
+                allied: true,
+                at: [320, 16, 400],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::RailFieldFactory,
+                allied: true,
+                at: [220, 16, 160],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::PowerPlantT1,
+                allied: true,
+                at: [420, 16, 160],
+                weapon: None,
+            },
+        ],
+    );
+    let crawler_uid = 2usize;
+    let loader_uid = 3usize;
+    let factory_uid = 4usize;
+    let plant_uid = 5usize;
+
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 2,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    // RailLoader was auto-registered as LoadToTrain by BuildRail!
+    assert_eq!(r.rails.as_ref().unwrap().loaders.len(), 1);
+    assert_eq!(r.rails.as_ref().unwrap().loaders[0].unit_id, loader_uid);
+
+    // Fill Crawler tank and order it to unload directly into the RailLoader!
+    let crawler_tank = r.mining.as_ref().unwrap().tank(crawler_uid).expect("crawler tank");
+    r.matter.economy.ledger.generate(crawler_tank, 30_000_000);
+    assert_eq!(
+        r.execute_command(Command::UnloadCrawler {
+            actor: crawler_uid,
+            dock: Some(loader_uid),
+        }),
+        Outcome::Applied
+    );
+
+    // Spawn 2-lane consist right under loader: loco + deck (carrying factory + plant) + empty wagon.
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            2,
+            0,
+            Fx::from_int(260),
+            1,
+            &[
+                (RangeUnitKind::RailLoco, 1, 2),
+                (RangeUnitKind::RailDeck, 2, 3),
+                (RangeUnitKind::RailWagon, 1, 2),
+            ],
+        )
+        .unwrap();
+    let deck_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap().cars[1].unit_id;
+    let wagon_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap().cars[2].unit_id;
+
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: factory_uid,
+            offset: [-10, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: plant_uid,
+            offset: [36, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+
+    // Step so Crawler unloads into RailLoader buffer -> RailLoader fills RailWagon!
+    for _ in 0..35 {
+        r.step();
+    }
+    let (wagon_held, _) = r.tank_fill(wagon_uid).expect("wagon cargo");
+    assert!(
+        wagon_held > 0,
+        "Crawler -> RailLoader (LoadToTrain) -> RailWagon must transfer conserved ore into wagon"
+    );
+
+    // Ensure global allied store is EMPTY so RailFieldFactory MUST draw exclusively from onboard wagon!
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    let store_held = r.matter.economy.ledger.held(store);
+    if store_held > 0 {
+        r.matter.economy.ledger.sink(store, store_held, crate::matter::Sink::RefiningLoss);
+    }
+    assert_eq!(r.matter.economy.ledger.held(store), 0);
+
+    // Queue a Tank on the mounted RailFieldFactory — must pay from onboard RailWagon!
+    assert_eq!(
+        r.execute_command(Command::Produce {
+            actor: factory_uid,
+            kind: RangeUnitKind::Tank,
+        }),
+        Outcome::Applied
+    );
+    let wagon_before_prod = r.tank_fill(wagon_uid).unwrap().0;
+    for _ in 0..25 {
+        r.step();
+    }
+    let wagon_after_prod = r.tank_fill(wagon_uid).unwrap().0;
+    assert!(
+        wagon_after_prod < wagon_before_prod,
+        "mounted RailFieldFactory must draw construction matter from onboard RailWagon when global store is empty"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_frontline_ron_scenario_loads_and_steps_cleanly() {
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-rail-frontline.ron"))
+        .expect("data/range-rail-frontline.ron must parse and validate");
+    let mut econ = modding::range_economy::RangeEconomy::stock();
+    if let Some(b) = econ.balance.as_mut() {
+        b.ai = None;
+    }
+    layout.economy = Some(econ);
+
+    let mut r = BlastRange::with_layout(cfg.clone(), layout).expect("frontline scenario builds");
+    r.start_battle().unwrap();
+    let rails = r.rails.as_ref().expect("layout.rails initialized RailNetwork");
+    assert_eq!(rails.edges.iter().flatten().count(), 3);
+    assert!(
+        !rails.depots.is_empty() && !rails.loaders.is_empty(),
+        "authored RailDepot and RailLoader must auto-register on layout load"
+    );
+    assert!(
+        rails.sections.iter().flatten().any(|s| s.kind == SectionKind::Trench),
+        "frontline southern rock corridor must classify as SectionKind::Trench"
+    );
+
+    for _ in 0..20 {
+        r.step();
+        assert!(r.matter.economy.ledger.balanced());
+    }
+    let snap = r.snapshot();
+    let mut restored = BlastRange::restore(cfg, &snap).expect("frontline snapshot restores");
+    assert_eq!(r.state_hash(), restored.state_hash());
+    for _ in 0..10 {
+        r.step();
+        restored.step();
+    }
+    assert_eq!(r.state_hash(), restored.state_hash());
+}

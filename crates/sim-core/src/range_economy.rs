@@ -667,12 +667,12 @@ pub struct Mining {
     pub misses: u64,
     pub deferred: u64,
     /// Hauling and the sides' stores, with a bank section (ADR-673).
-    haul: Option<haul::Haul>,
+    pub(crate) haul: Option<haul::Haul>,
     /// Reclaim, with a reclaim section (ADR-674).
     reclaim: Option<reclaim::Reclaim>,
     reclaim_events: Vec<ReclaimVisual>,
     /// Production, with a production section (ADR-675).
-    production: Option<produce::Production>,
+    pub(crate) production: Option<produce::Production>,
     /// Typed drone batches and block construction, with stores.
     construction: Option<construction::Construction>,
     /// Autonomous mining regions, stratum cargo mix, energy boost & train hoppers.

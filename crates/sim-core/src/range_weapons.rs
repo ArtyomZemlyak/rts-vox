@@ -460,6 +460,7 @@ impl BlastRange {
                     from,
                     target,
                     None,
+                    None,
                     tuning,
                     &config,
                     true,
@@ -562,10 +563,12 @@ impl BlastRange {
                 cached_boxes.as_ref().unwrap().1.as_slice()
             }
         };
+        let shooter_allied = Some(self.allied(upto_id));
         self.laser_ray_inner(
             from,
             target,
             owner,
+            shooter_allied,
             tuning,
             config,
             true,
@@ -596,10 +599,12 @@ impl BlastRange {
         let beam_task =
             PhysicsTask::new(&task, "physics_laser_beam_begin", "physics_laser_beam_end");
         let boxes = laser_boxes_observed(&self.units, &task);
+        let shooter_allied = owner.map(|id| self.allied(id));
         self.laser_ray_inner(
             from,
             target,
             owner,
+            shooter_allied,
             tuning,
             config,
             flame,
@@ -616,6 +621,7 @@ impl BlastRange {
         from: [Fx; 3],
         target: [i32; 3],
         owner: Option<usize>,
+        shooter_allied: Option<bool>,
         tuning: &Stream,
         config: &ExplosionConfig,
         flame: bool,
@@ -701,7 +707,7 @@ impl BlastRange {
             if p == previous {
                 continue;
             }
-            if let Some(shield) = self.dome_crossed(previous, p) {
+            if let Some(shield) = self.dome_crossed_for(previous, p, shooter_allied) {
                 completed("orders_laser_query");
                 self.absorb_work(shield, p, tuning.work);
                 completed("orders_laser_contact_shield");
@@ -1139,7 +1145,7 @@ impl BlastRange {
                     from[a].add(q[a].sub(from[a]).mul(Fx::from_ratio(i, n)))
                 });
                 let p = point.map(Fx::to_int_trunc);
-                if let Some(shield) = self.dome_crossed(previous, p) {
+                if let Some(shield) = self.dome_crossed_for(previous, p, Some(true)) {
                     self.absorb_work(shield, p, tuning.work);
                     end = point;
                     hit = true;

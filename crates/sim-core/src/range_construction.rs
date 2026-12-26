@@ -180,6 +180,12 @@ pub struct Construction {
 }
 
 impl Construction {
+    pub(crate) fn is_under_construction(&self, id: usize) -> bool {
+        self.sites
+            .iter()
+            .any(|s| s.unit == Some(id as u16) && s.delivered < s.required)
+    }
+
     pub(crate) fn push_non_debris_containers(&self, out: &mut Vec<ContainerId>) {
         out.extend(self.drones.values().filter_map(|d| d.cargo.map(|b| b.container)));
     }
@@ -2468,7 +2474,7 @@ impl BlastRange {
             })
     }
 
-    pub(super) fn occupied_unit_slots(&self) -> usize {
+    pub(crate) fn occupied_unit_slots(&self) -> usize {
         self.units.len() + self.reserved_construction_bounds().count()
     }
 
@@ -3325,6 +3331,12 @@ fn apply_site_progress(
         u.refresh_damage(id);
     }
     u.revision += 1;
+    if delivered >= required
+        && previous < required
+        && matches!(kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader)
+    {
+        let _ = r.try_register_rail_structure(id);
+    }
 }
 
 fn unfinished_status(u: &mut RangeUnit) {

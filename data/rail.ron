@@ -1,0 +1,73 @@
+// Railway & modular train parameters (data-driven balance & physical limits).
+// All spatial dimensions are in world cells (1 cell = 100 mm = 0.1 m).
+// All velocities are in world cells per second (20 ticks/sec).
+// All masses/matter costs are in internal matter units (1 M = 100_000 IU).
+(
+    // Modular multi-lane grid geometry (lanes: 1..=max_lanes).
+    lane_pitch_cells: 40,          // 4.0 m per parallel lane on the game grid
+    base_turn_radius_cells: 240,   // 24.0 m minimum radius for 1-lane track
+    extra_turn_radius_per_lane: 80,// +8.0 m minimum radius per additional lane
+    max_grade_permille: 80,        // 8% maximum longitudinal track grade
+    section_len_cells: 160,        // 16.0 m per track/bridge structural section
+    clearance_height_cells: 44,    // 4.4 m standard vertical tunnel/overhead clearance
+    wide_clearance_height_cells: 72, // 7.2 m tall clearance for multi-lane fortress decks
+    trench_cover_depth_cells: 24,  // 2.4 m minimum trench cut depth to count as fortified
+    bridge_min_clearance_cells: 6, // gap below rail bed that triggers bridge/pier construction
+    bridge_deck_thick_cells: 8,    // 0.8 m steel bridge deck slab thickness
+    bridge_pier_width_cells: 16,   // 1.6 m bridge pier footprint width along track
+    bridge_pier_spacing_cells: 160,// 16.0 m center-to-center bridge pier spacing
+
+    // Track construction materials & voxel edit budgeting.
+    bed_material: 2,               // concrete ballast / slab (mat 2)
+    rail_material: 3,              // steel rails & bridge girders (mat 3)
+    rail_edits_in_flight: 2048,    // dedicated sub-pool inside MAX_VOXEL_EDITS_PER_TICK
+    track_cost_iu_per_lane_cell: 8000,   // ~800k IU/m = 8 M/m per lane (surface ballast+steel)
+    bridge_cost_iu_per_lane_cell: 20000, // ~2.0 M/m*10 per lane (deck + piers)
+    damage_ratio_permille: 200,    // >20% missing structural voxels -> SectionState::Damaged
+    broken_ratio_permille: 500,    // >50% missing structural voxels -> SectionState::Broken
+    max_water_depth_cells: 12,     // >1.2 m standing water floods / drags track section
+
+    // Rolling stock & consist kinematics.
+    max_speed_cells_s: 120,        // 12.0 m/s cruise speed (2x Crawler)
+    heavy_speed_cells_s: 70,       // 7.0 m/s speed ceiling for wide (lanes >= 2) heavy trains
+    loco_tractive_kn: 800,         // tractive force per live locomotive (scales linearly side-by-side)
+    brake_decel_cells_s2: 60,      // 6.0 m/s^2 service braking deceleration
+    emergency_decel_cells_s2: 110, // 11.0 m/s^2 emergency stop deceleration
+    rolling_drag_permille: 8,      // 0.8% rolling resistance
+    coupler_gap_cells: 10,         // 1.0 m coupling gap between consecutive cars
+    bogie_inset_cells: 18,         // 1.8 m inset from car ends for 2-bogie sampling
+    loco_power_per_tick: 120,      // power draw from grid / onboard plant when moving
+    max_cars_per_train: 16,        // hard cap on cars per consist
+
+    // Rail logistics & ore transfer (calibrated to range-ore-junction.ron).
+    wagon_tank_iu: 280000000,      // 2800 M per ore hopper wagon (1.75x Crawler)
+    loader_rate_iu_per_tick: 8000000, // 80 M/tick -> 3.5s full wagon load/unload
+    loader_reach_cells: 140,       // 14.0 m reach from loader/depot to track & crawler bays
+    loader_buffer_iu: 400000000,   // 4000 M internal buffer in RailLoader (not global store!)
+
+    // Level crossings, collisions & derailment.
+    crossing_approach_cells: 240,  // 24.0 m lookahead that triggers crossing gate warning
+    crossing_stop_margin_cells: 40,// 4.0 m clearance standoff for road vehicles
+    crossing_starve_ticks: 180,    // 9.0 s max crossing hold before yielding to road traffic
+    ram_min_speed_cells_s: 20,     // 2.0 m/s minimum train speed for full consist-mass ram
+    derail_scatter_speed_cells_s: 35, // lateral scatter impulse on high-speed derailment
+
+    // Horizontal tunnel boring (RailBorer & Crawler horizontal mode).
+    borer_radius_cells: 26,        // 5.2 m bore diameter (matches 1-lane clearance)
+    borer_reach_cells: 90,         // 9.0 m forward cutting head reach
+    borer_edits_per_tick: 1536,    // voxel dig budget per boring tick
+    borer_min_rock_roof_cells: 16, // 1.6 m minimum cohesive rock cover to hold native tunnel roof
+
+    // Moving buildings & modular flat decks.
+    deck_slot_len_cells: 60,       // 6.0 m longitudinal deck module step
+    deck_height_cells: 16,         // 1.6 m deck platform top height above rail top
+    artillery_brace_ticks: 20,     // 1.0 s stop-and-brace lock for heavy ArtilleryTurretT2/T3 on deck
+    factory_onboard_supply_reach_cells: 320, // 32.0 m consist reach for RailFieldFactory supply wagons
+
+    // Hard parser / runtime bounds (determinism & DoS caps).
+    max_nodes: 512,
+    max_edges: 512,
+    max_sections: 4096,
+    max_trains: 64,
+    max_lanes: 8,
+)

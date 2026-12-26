@@ -1815,8 +1815,8 @@ fn salvo_hybrid_v18_shield_interception_mech_los_and_shared_meta_parity() {
     // 1) Standing shield dome between [240,360] and [760,360] intercepts even when both endpoints lie outside!
     assert!(!within_any_standing_shield(&range, [240, 360], 0));
     assert!(!within_any_standing_shield(&range, [760, 360], 0));
-    assert!(shot_crosses_standing_shield(&range, [240, 360], [760, 360], false));
-    assert!(!shot_crosses_standing_shield(&range, [240, 640], [760, 640], false));
+    assert!(shot_crosses_standing_shield(&range, [240, 360], [760, 360], false, None));
+    assert!(!shot_crosses_standing_shield(&range, [240, 640], [760, 640], false, None));
 
     // 2) Shared `UnitTacticalMeta` matches non-shared evaluation bit-for-bit, and Tank #0 avoids
     //    firing straight into the mid-lane standing shield dome when an unshielded target is in reach!
@@ -1876,8 +1876,8 @@ fn salvo_hybrid_v18_shield_interception_mech_los_and_shared_meta_parity() {
 
 #[test]
 fn tactical_ml_classifiers_and_field_roster_cover_all_35_fleet_kinds() {
-    assert_eq!(RangeUnitKind::COUNT, 35);
-    assert_eq!(RangeUnitKind::ALL.len(), 35);
+    assert_eq!(RangeUnitKind::COUNT, 42);
+    assert_eq!(RangeUnitKind::ALL.len(), 42);
 
     for kind in RangeUnitKind::ALL {
         let hv = is_high_value_kind(kind);
@@ -1887,6 +1887,7 @@ fn tactical_ml_classifiers_and_field_roster_cover_all_35_fleet_kinds() {
         assert!(matches!(lr, -64 | 0 | 127), "{kind:?} lr={lr}");
 
         let expected_field = !kind.emplacement()
+            && !kind.rail_car()
             && !matches!(
                 kind,
                 RangeUnitKind::Commander

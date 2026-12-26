@@ -1020,6 +1020,13 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
         ArtilleryTurretT2 | ArtilleryTurretT3 => "Стационарная дальнобойная батарея",
         NuclearSilo => "Стратегическая шахта ядерного удара",
         Base => "Центральный командный узел сектора",
+        RailLoco => "Тяговый электролокомотив рельсового состава",
+        RailWagon => "Рудный хоппер массовой доставки породы",
+        RailDeck => "Модульная бронеплатформа под турели, цеха и реакторы",
+        RailBorer => "Проходческий щит «Крот» · горизонтальное бурение тоннелей",
+        RailLoader => "Узкий карьерный портал погрузки и разгрузки составов",
+        RailDepot => "Многопутевое ж/д депо сборки и ремонта вагонов",
+        RailFieldFactory => "Компактный полевой цех · монтируется на широкую платформу",
     }
 }
 
@@ -1361,13 +1368,36 @@ fn execute_recipe_choice(
         return false;
     };
     if let Context::Factory(actor) = next {
+        let is_rail_depot = scene
+            .sim
+            .units
+            .get(actor)
+            .is_some_and(|u| u.kind == RangeUnitKind::RailDepot);
+        let depot_lanes = if is_rail_depot {
+            scene
+                .sim
+                .rails
+                .as_ref()
+                .and_then(|r| r.depots.iter().find(|d| d.unit_id == actor).map(|d| d.lanes))
+                .unwrap_or(2)
+                .clamp(1, modding::rail::MAX_RAIL_LANES)
+        } else {
+            1
+        };
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
-            if scene
-                .sim
-                .execute_command(Command::Produce { actor, kind })
-                .accepted()
-            {
+            let cmd = if is_rail_depot {
+                Command::QueueRailCar {
+                    depot: actor,
+                    kind,
+                    lanes_w: if kind == RangeUnitKind::RailDeck { depot_lanes } else { 1 },
+                    len_slots: 2,
+                    train: None,
+                }
+            } else {
+                Command::Produce { actor, kind }
+            };
+            if scene.sim.execute_command(cmd).accepted() {
                 accepted += 1;
             } else {
                 break;

@@ -249,6 +249,9 @@ pub fn emitters(
         | RangeUnitKind::KilFactoryT3
         | RangeUnitKind::KilFactoryT4 => 60.0,
         RangeUnitKind::SkobaDrone => 2.0,
+        RangeUnitKind::RailLoco | RangeUnitKind::RailWagon | RangeUnitKind::RailDeck => 6.0,
+        RangeUnitKind::RailBorer => 8.0,
+        RangeUnitKind::RailLoader | RangeUnitKind::RailDepot | RangeUnitKind::RailFieldFactory => 16.0,
     };
     for (barrel, path) in body.weapon_paths().iter().enumerate() {
         if path.axis != 0 {

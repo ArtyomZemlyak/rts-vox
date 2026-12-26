@@ -697,7 +697,14 @@ fn chassis_weapon(kind: RangeUnitKind) -> (bool, bool, Delivery, bool) {
         | RangeUnitKind::KilFactoryT2
         | RangeUnitKind::KilFactoryT3
         | RangeUnitKind::KilFactoryT4
-        | RangeUnitKind::SkobaDrone => 0,
+        | RangeUnitKind::SkobaDrone
+        | RangeUnitKind::RailLoco
+        | RangeUnitKind::RailWagon
+        | RangeUnitKind::RailDeck
+        | RangeUnitKind::RailBorer
+        | RangeUnitKind::RailLoader
+        | RangeUnitKind::RailDepot
+        | RangeUnitKind::RailFieldFactory => 0,
     };
     let delivery = match w {
         3 => Delivery::Flame,

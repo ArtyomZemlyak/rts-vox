@@ -83,6 +83,7 @@ impl BlastRange {
         target: [i32; 3],
         cell: Option<thermal::Cell>,
         bounds: &[HaloBody],
+        owner_allied: Option<bool>,
     ) -> bool {
         let delta: [i64; 3] = std::array::from_fn(|a| i64::from(target[a]) * 16 + 8 - source[a]);
         let steps = (delta.iter().map(|v| v.abs()).max().unwrap() + 3) / 4;
@@ -96,7 +97,7 @@ impl BlastRange {
             if i > 0 && p == previous {
                 continue;
             }
-            if self.dome_crossed(previous, p).is_some() {
+            if self.dome_crossed_for(previous, p, owner_allied).is_some() {
                 return false;
             }
             let other = self.laser_cell(p, bounds);
@@ -395,7 +396,7 @@ impl BlastRange {
                         if heat == 0 {
                             continue;
                         }
-                        if !self.laser_visible(source, p, cell, &bounds) {
+                        if !self.laser_visible(source, p, cell, &bounds, owner.map(|id| self.allied(id))) {
                             continue;
                         }
                         if let Some(c) = cell {
@@ -462,7 +463,15 @@ impl BlastRange {
                 continue;
             }
             let dose = (i64::from(tuning.heat) * (r2 - distance2) / r2) as u32;
-            if dose > 0 && self.laser_visible(source, p.map(|v| v as i32), None, &bounds) {
+            if dose > 0
+                && self.laser_visible(
+                    source,
+                    p.map(|v| v as i32),
+                    None,
+                    &bounds,
+                    owner.map(|id| self.allied(id)),
+                )
+            {
                 self.water.absorb_heat(p, dose, self.size);
             }
         }

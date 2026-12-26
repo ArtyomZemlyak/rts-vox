@@ -1,0 +1,1611 @@
+//! Batched 3D PBR railway renderer, underground tunnel x-ray overlay
+//! (`RenderLayers::layer(1)`), open-top ore-wagon cargo fill, train VFX
+//! emission, interactive multi-lane (`1..=8`) track planner, and live train
+//! dispatch / switch / borer / level-crossing controls.
+//!
+//! Strictly obeys the simulation boundary (`CLAUDE.md`):
+//! - Rendering, x-ray, hopper fill, and VFX systems read ONLY from
+//!   `sim.published_rail` (client replica) or `sim.rails` (local) and
+//!   `sim.tank_fill(id)` without mutating simulation state.
+//! - Player interactions commit exclusively via authoritative `Command::*`.
+
+use super::*;
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::Indices;
+use bevy::render::render_resource::PrimitiveTopology;
+use fx::{
+    rail::{bake_chain, build_fillet_path, lane_center_offset},
+    Fx,
+};
+use modding::rail::{RailTuning, MAX_RAIL_LANES};
+use sim_core::blast::{
+    battle::commands::Command,
+    rail::{PublishedRail, PublishedRailSection, SectionKind, SectionState, TrainState},
+};
+use std::collections::BTreeMap;
+
+const RAIL_GAUGE_HALF: f32 = 10.0; // 1.0 m half-gauge inside each 4.0 m lane
+const RAIL_HEAD_W: f32 = 1.6;
+const RAIL_HEAD_H: f32 = 1.4;
+const SLEEPER_H: f32 = 0.9;
+const SLEEPER_W_PAD: f32 = 15.0;
+
+#[derive(Component)]
+struct RailBedMesh;
+
+#[derive(Component)]
+struct RailSteelMesh;
+
+#[derive(Component)]
+struct RailSignalMesh;
+
+#[derive(Component)]
+struct RailXrayMesh;
+
+#[derive(Component)]
+struct RailHopperMesh;
+
+#[derive(Component)]
+struct RailPlannerPreviewMesh;
+
+/// Interactive multi-lane track planner state (toggleable tool for `Command::BuildRail`).
+#[derive(Resource, Debug, Clone)]
+pub struct RailPlanner {
+    pub active: bool,
+    pub lanes: u8,
+    pub waypoints: Vec<[i32; 3]>,
+    pub hover: Option<[i32; 3]>,
+    pub valid: bool,
+    pub reason: &'static str,
+    pub est_cost_iu: u64,
+}
+
+impl Default for RailPlanner {
+    fn default() -> Self {
+        Self {
+            active: false,
+            lanes: 1,
+            waypoints: Vec::new(),
+            hover: None,
+            valid: false,
+            reason: "",
+            est_cost_iu: 0,
+        }
+    }
+}
+
+impl RailPlanner {
+    pub fn adjust_lanes(&mut self, delta: i8) {
+        let next = (i16::from(self.lanes) + i16::from(delta)).clamp(1, i16::from(MAX_RAIL_LANES));
+        self.lanes = next as u8;
+    }
+
+    pub fn clear(&mut self) {
+        self.waypoints.clear();
+        self.hover = None;
+        self.valid = false;
+        self.reason = "";
+        self.est_cost_iu = 0;
+    }
+
+    /// Evaluate prospective track curve validity and approximate matter cost.
+    pub fn evaluate_preview(&mut self, tuning: &RailTuning) -> Vec<[f32; 3]> {
+        let mut pts = self.waypoints.clone();
+        if let Some(h) = self.hover {
+            if pts.len() < 3 && pts.last().copied() != Some(h) {
+                pts.push(h);
+            }
+        }
+        if pts.len() < 2 {
+            self.valid = false;
+            self.reason = "Укажите минимум 2 точки пути (ЛКМ)";
+            self.est_cost_iu = 0;
+            return Vec::new();
+        }
+        let to_fx = |p: [i32; 3]| [Fx::from_int(p[0]), Fx::from_int(p[1]), Fx::from_int(p[2])];
+        let min_r = Fx::from_int(tuning.min_turn_radius(self.lanes));
+        let curves = if pts.len() == 2 {
+            build_fillet_path(to_fx(pts[0]), None, to_fx(pts[1]), min_r, true)
+        } else {
+            build_fillet_path(to_fx(pts[0]), Some(to_fx(pts[1])), to_fx(pts[2]), min_r, true)
+        };
+        let Some(curves) = curves else {
+            self.valid = false;
+            self.reason = "Слишком крутой радиус поворота";
+            self.est_cost_iu = 0;
+            return Vec::new();
+        };
+        let (total_len, lut) = bake_chain(&curves, Fx::from_int(8));
+        if total_len < Fx::from_int(16) || lut.len() < 2 {
+            self.valid = false;
+            self.reason = "Слишком короткий участок";
+            self.est_cost_iu = 0;
+            return Vec::new();
+        }
+        let max_grade = Fx::from_ratio(tuning.max_grade_permille as i32, 1000);
+        if lut.iter().any(|s| s.tangent[1].abs() > max_grade) {
+            self.valid = false;
+            self.reason = "Слишком крутой уклон (>8%)";
+            self.est_cost_iu = 0;
+            return Vec::new();
+        }
+        self.valid = true;
+        self.reason = "Путь корректен";
+        let len_cells = total_len.to_int_trunc().max(1) as u64;
+        self.est_cost_iu = len_cells
+            .saturating_mul(u64::from(self.lanes))
+            .saturating_mul(tuning.track_cost_iu_per_lane_cell);
+        lut.iter()
+            .map(|c| {
+                [
+                    c.pos[0].to_f64_lossy() as f32,
+                    c.pos[1].to_f64_lossy() as f32,
+                    c.pos[2].to_f64_lossy() as f32,
+                ]
+            })
+            .collect()
+    }
+
+    pub fn notice_text(&self) -> String {
+        if self.waypoints.is_empty() {
+            format!(
+                "Ж/Д планировщик ({} пут.) · ЛКМ: точка, [/]: ширина, X: переезд, Esc: выход",
+                self.lanes
+            )
+        } else if self.valid {
+            format!(
+                "Ж/Д ({} пут., {} тчк) · {} · ~{} тыс. IU · Enter: построить, ПКМ: отменить точку",
+                self.lanes,
+                self.waypoints.len(),
+                self.reason,
+                (self.est_cost_iu / 1000).max(1)
+            )
+        } else {
+            format!(
+                "Ж/Д ({} пут., {} тчк) · {} · [/]: ширина, ПКМ: назад",
+                self.lanes,
+                self.waypoints.len(),
+                self.reason
+            )
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+struct RailRenderState {
+    generation: Option<u64>,
+    last_signature: u64,
+    last_hopper_tick: u32,
+    last_vfx_tick: u32,
+    spawned: bool,
+    bed_entity: Option<Entity>,
+    steel_entity: Option<Entity>,
+    signal_entity: Option<Entity>,
+    xray_entity: Option<Entity>,
+    hopper_entity: Option<Entity>,
+    preview_entity: Option<Entity>,
+    bed_mesh: Option<Handle<Mesh>>,
+    steel_mesh: Option<Handle<Mesh>>,
+    signal_mesh: Option<Handle<Mesh>>,
+    xray_mesh: Option<Handle<Mesh>>,
+    hopper_mesh: Option<Handle<Mesh>>,
+    preview_mesh: Option<Handle<Mesh>>,
+    prev_train_vel: BTreeMap<u16, i32>,
+    prev_wagon_held: BTreeMap<usize, u64>,
+}
+
+/// Install the railway 3D renderer, underground x-ray, hopper fill, VFX, and planner systems.
+pub fn install(app: &mut App) {
+    app.init_resource::<RailRenderState>()
+        .init_resource::<RailPlanner>()
+        .add_systems(
+            Update,
+            (
+                handle_rail_planner_input
+                    .run_if(frontend::in_session)
+                    .before(workbench::input),
+                sync_rail_meshes.run_if(frontend::in_session),
+                sync_rail_hoppers.run_if(frontend::in_session),
+                emit_rail_vfx.run_if(frontend::in_session),
+            ),
+        );
+}
+
+#[derive(Default)]
+struct RawTriBuf {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+impl RawTriBuf {
+    fn is_empty(&self) -> bool {
+        self.positions.is_empty()
+    }
+
+    fn push_quad(&mut self, p: [Vec3; 4], normal: Vec3, color: [f32; 4]) {
+        let base = self.positions.len() as u32;
+        let n = normal.normalize_or_zero();
+        for v in p {
+            self.positions.push(v.to_array());
+            self.normals.push(n.to_array());
+            self.colors.push(color);
+        }
+        self.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// Append an oriented 3D beam from `a` to `b` with independent start/end
+    /// lateral unit vectors (`right_a`, `right_b`) and vertical axis `up`.
+    ///
+    /// Guarantees outward CCW winding in Bevy's right-handed coordinate system:
+    /// when `fwd = normalize(b - a)` and `right = fwd × up`, every emitted
+    /// triangle satisfies `(v1 - v0).cross(v2 - v0).dot(normal) > 0`.
+    #[allow(clippy::too_many_arguments)]
+    fn push_beam_tapered(
+        &mut self,
+        a: Vec3,
+        b: Vec3,
+        mut right_a: Vec3,
+        mut right_b: Vec3,
+        up: Vec3,
+        hw: f32,
+        h: f32,
+        color: [f32; 4],
+        caps: bool,
+    ) {
+        let diff = b - a;
+        if diff.length_squared() < 1e-6 || hw <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let fwd = diff.normalize();
+        let up_u = up.normalize_or(Vec3::Y);
+        let expected_right = fwd.cross(up_u);
+        if expected_right.length_squared() > 1e-6 {
+            if expected_right.dot(right_a) < 0.0 {
+                right_a = -right_a;
+            }
+            if expected_right.dot(right_b) < 0.0 {
+                right_b = -right_b;
+            }
+        }
+        let ra = right_a.normalize_or(Vec3::Z) * hw;
+        let rb = right_b.normalize_or(Vec3::Z) * hw;
+        let r_mid = (right_a + right_b).normalize_or(right_a);
+        let up_v = up_u * h;
+
+        let a_l0 = a - ra;
+        let a_r0 = a + ra;
+        let b_l0 = b - rb;
+        let b_r0 = b + rb;
+        let a_l1 = a_l0 + up_v;
+        let a_r1 = a_r0 + up_v;
+        let b_l1 = b_l0 + up_v;
+        let b_r1 = b_r0 + up_v;
+
+        // Top (+up): (a_r1 - a_l1) × (b_r1 - a_l1) = (+right) × (+fwd) = +up.
+        self.push_quad([a_l1, a_r1, b_r1, b_l1], up_u, color);
+        // Left (-right): (a_l1 - a_l0) × (b_l1 - a_l0) = (+up) × (+fwd) = -right.
+        self.push_quad([a_l0, a_l1, b_l1, b_l0], -r_mid, color);
+        // Right (+right): (b_r0 - a_r0) × (b_r1 - a_r0) = (+fwd) × (+up) = +right.
+        self.push_quad([a_r0, b_r0, b_r1, a_r1], r_mid, color);
+
+        if caps {
+            // Back cap (-fwd at `a`): (+right) × (+up) = -fwd.
+            self.push_quad([a_l0, a_r0, a_r1, a_l1], -fwd, color);
+            // Front cap (+fwd at `b`): (-right) × (+up) = +fwd.
+            self.push_quad([b_r0, b_l0, b_l1, b_r1], fwd, color);
+        }
+    }
+
+    fn push_beam(&mut self, a: Vec3, b: Vec3, right: Vec3, hw: f32, h: f32, color: [f32; 4]) {
+        self.push_beam_tapered(a, b, right, right, Vec3::Y, hw, h, color, false);
+    }
+
+    /// Append an axis-aligned box (used for signal masts, crossing posts, and bridge piers).
+    fn push_box(&mut self, center: Vec3, half: Vec3, color: [f32; 4]) {
+        let lo = center - half;
+        let hi = center + half;
+        // +Y
+        self.push_quad(
+            [
+                Vec3::new(lo.x, hi.y, lo.z),
+                Vec3::new(lo.x, hi.y, hi.z),
+                Vec3::new(hi.x, hi.y, hi.z),
+                Vec3::new(hi.x, hi.y, lo.z),
+            ],
+            Vec3::Y,
+            color,
+        );
+        // +X
+        self.push_quad(
+            [
+                Vec3::new(hi.x, lo.y, lo.z),
+                Vec3::new(hi.x, hi.y, lo.z),
+                Vec3::new(hi.x, hi.y, hi.z),
+                Vec3::new(hi.x, lo.y, hi.z),
+            ],
+            Vec3::X,
+            color,
+        );
+        // -X
+        self.push_quad(
+            [
+                Vec3::new(lo.x, lo.y, hi.z),
+                Vec3::new(lo.x, hi.y, hi.z),
+                Vec3::new(lo.x, hi.y, lo.z),
+                Vec3::new(lo.x, lo.y, lo.z),
+            ],
+            -Vec3::X,
+            color,
+        );
+        // +Z
+        self.push_quad(
+            [
+                Vec3::new(lo.x, lo.y, hi.z),
+                Vec3::new(hi.x, lo.y, hi.z),
+                Vec3::new(hi.x, hi.y, hi.z),
+                Vec3::new(lo.x, hi.y, hi.z),
+            ],
+            Vec3::Z,
+            color,
+        );
+        // -Z
+        self.push_quad(
+            [
+                Vec3::new(hi.x, lo.y, lo.z),
+                Vec3::new(lo.x, lo.y, lo.z),
+                Vec3::new(lo.x, hi.y, lo.z),
+                Vec3::new(hi.x, hi.y, lo.z),
+            ],
+            -Vec3::Z,
+            color,
+        );
+    }
+
+    fn into_mesh(&self) -> Mesh {
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        if self.positions.is_empty() {
+            // Degenerate placeholder kept under `Visibility::Hidden`.
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; 3]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3]);
+            mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+        } else {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors.clone());
+            mesh.insert_indices(Indices::U32(self.indices.clone()));
+        }
+        mesh
+    }
+}
+
+/// Allocation-free signature over live rail geometry/signals (works on both local sim & client replica).
+fn rail_signature_live(sim: &BlastRange) -> Option<u64> {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    if let Some(pr) = sim.published_rail.as_ref() {
+        if pr.sections.is_empty() && pr.rail_nodes.is_empty() && pr.crossings.is_empty() {
+            return None;
+        }
+        mix(pr.sections.len() as u64);
+        mix(pr.rail_nodes.len() as u64);
+        mix(pr.crossings.len() as u64);
+        for s in &pr.sections {
+            mix(u64::from(s.id));
+            mix(u64::from(s.lanes));
+            mix(s.kind as u64);
+            mix(s.state as u64);
+            mix(u64::from(s.reserved_mask));
+            mix(u64::from(s.build_permille));
+        }
+        for n in &pr.rail_nodes {
+            mix(u64::from(n.id) | (u64::from(n.switch_target) << 16));
+        }
+        for c in &pr.crossings {
+            mix(
+                (c.pos[0] as u64)
+                    ^ ((c.pos[2] as u64).rotate_left(17))
+                    ^ (u64::from(c.gate_closed) << 33),
+            );
+        }
+        return Some(h);
+    }
+    let r = sim.rails.as_ref()?;
+    if r.sections.iter().all(|s| s.is_none()) && r.crossings.iter().all(|c| c.is_none()) {
+        return None;
+    }
+    let mut sec_count = 0u64;
+    for (sid, sec_opt) in r.sections.iter().enumerate() {
+        let Some(s) = sec_opt else { continue };
+        sec_count += 1;
+        let (lanes, mask) = r
+            .edges
+            .get(usize::from(s.edge))
+            .and_then(|e| e.as_ref())
+            .map_or((s.lanes, 0u8), |e| {
+                let mut m = 0u8;
+                for (l, occ) in e.lane_reservations.iter().enumerate() {
+                    if occ.is_some() {
+                        m |= 1u8 << l;
+                    }
+                }
+                (e.lanes, m)
+            });
+        let permille = if s.target_cells == 0 {
+            1000u64
+        } else {
+            ((u64::from(s.placed_cells) * 1000) / u64::from(s.target_cells)).min(1000)
+        };
+        mix(sid as u64);
+        mix(u64::from(lanes));
+        mix(s.kind as u64);
+        mix(s.state as u64);
+        mix(u64::from(mask));
+        mix(permille);
+    }
+    mix(sec_count);
+    for (nid, n_opt) in r.nodes.iter().enumerate() {
+        if let Some(n) = n_opt {
+            mix((nid as u64) | (u64::from(n.switch_target) << 16));
+        }
+    }
+    for c in r.crossings.iter().flatten() {
+        mix(
+            (c.pos[0] as u64)
+                ^ ((c.pos[2] as u64).rotate_left(17))
+                ^ (u64::from(c.gate_closed) << 33),
+        );
+    }
+    Some(h)
+}
+
+fn build_section_geometry(
+    sec: &PublishedRailSection,
+    lane_pitch: f32,
+    ground_y_fn: &impl Fn(i32, i32) -> f32,
+    bed: &mut RawTriBuf,
+    steel: &mut RawTriBuf,
+    signals: &mut RawTriBuf,
+    xray: &mut RawTriBuf,
+) {
+    if sec.samples.len() < 2 {
+        return;
+    }
+    let lanes = sec.lanes.clamp(1, MAX_RAIL_LANES);
+    let pitch_fx = Fx::from_int(lane_pitch as i32);
+    let build_frac = (f32::from(sec.build_permille) / 1000.0).clamp(0.0, 1.0);
+    let max_segs = ((sec.samples.len() - 1) as f32 * build_frac)
+        .ceil()
+        .max(1.0) as usize;
+    let is_building = matches!(sec.state, SectionState::Planned | SectionState::Building);
+    let bed_color = match sec.state {
+        SectionState::Broken => [0.42, 0.16, 0.14, 1.0],
+        SectionState::Damaged => [0.48, 0.36, 0.22, 1.0],
+        SectionState::Flooded => [0.18, 0.34, 0.44, 1.0],
+        SectionState::Planned | SectionState::Building => [0.28, 0.42, 0.48, 0.72],
+        SectionState::Operational => match sec.kind {
+            SectionKind::Bridge => [0.34, 0.36, 0.39, 1.0],
+            SectionKind::Trench => [0.30, 0.32, 0.30, 1.0],
+            SectionKind::Tunnel => [0.24, 0.27, 0.32, 1.0],
+            SectionKind::Surface => [0.35, 0.33, 0.31, 1.0],
+        },
+    };
+    let rail_color = if sec.state == SectionState::Broken {
+        [0.52, 0.22, 0.18, 1.0]
+    } else if is_building {
+        [0.36, 0.68, 0.82, 0.85]
+    } else {
+        [0.74, 0.78, 0.82, 1.0]
+    };
+    let total_hw = (f32::from(lanes) * lane_pitch) * 0.5 + 3.0;
+
+    for seg_idx in 0..(sec.samples.len() - 1).min(max_segs) {
+        let (p0, r0_raw) = sec.samples[seg_idx];
+        let (p1, r1_raw) = sec.samples[seg_idx + 1];
+        let a = Vec3::new(p0[0] as f32, p0[1] as f32 + 0.35, p0[2] as f32);
+        let b = Vec3::new(p1[0] as f32, p1[1] as f32 + 0.35, p1[2] as f32);
+        let right0 = Vec3::new(r0_raw[0] as f32, 0.0, r0_raw[2] as f32).normalize_or(Vec3::Z);
+        let right1 = Vec3::new(r1_raw[0] as f32, 0.0, r1_raw[2] as f32).normalize_or(right0);
+        let r_mid = (right0 + right1).normalize_or(right0);
+
+        // Ballast / concrete deck slab (continuous interpolated right vectors across curves!).
+        bed.push_beam_tapered(a, b, right0, right1, Vec3::Y, total_hw, SLEEPER_H, bed_color, false);
+
+        // Bridge steel side-girders aligned down to `cy - 8` + concrete support piers.
+        if sec.kind == SectionKind::Bridge {
+            let g_off = total_hw + 1.5;
+            steel.push_beam_tapered(
+                a + right0 * g_off - Vec3::Y * 8.0,
+                b + right1 * g_off - Vec3::Y * 8.0,
+                right0,
+                right1,
+                Vec3::Y,
+                1.6,
+                10.5,
+                [0.42, 0.45, 0.49, 1.0],
+                false,
+            );
+            steel.push_beam_tapered(
+                a - right0 * g_off - Vec3::Y * 8.0,
+                b - right1 * g_off - Vec3::Y * 8.0,
+                right0,
+                right1,
+                Vec3::Y,
+                1.6,
+                10.5,
+                [0.42, 0.45, 0.49, 1.0],
+                false,
+            );
+            if seg_idx % 18 == 0 && !is_building {
+                let pier_top = p0[1] as f32 - 7.5;
+                let pier_bot = ground_y_fn(p0[0], p0[2]).min(pier_top - 4.0);
+                let pier_h = (pier_top - pier_bot).max(4.0);
+                let pier_cy = pier_bot + pier_h * 0.5;
+                for lane in 0..lanes {
+                    let lat_c = lane_center_offset(lanes, 1, lane, pitch_fx).to_f64_lossy() as f32;
+                    let pc = Vec3::new(p0[0] as f32, pier_cy, p0[2] as f32) + right0 * lat_c;
+                    bed.push_box(pc, Vec3::new(5.0, pier_h * 0.5, 5.0), [0.32, 0.34, 0.37, 1.0]);
+                }
+            }
+        }
+
+        // Parallel twin steel rails for EVERY lane `0..lanes`!
+        for lane in 0..lanes {
+            let lat_c = lane_center_offset(lanes, 1, lane, pitch_fx).to_f64_lossy() as f32;
+            for side in [-RAIL_GAUGE_HALF, RAIL_GAUGE_HALF] {
+                let off0 = right0 * (lat_c + side) + Vec3::Y * SLEEPER_H;
+                let off1 = right1 * (lat_c + side) + Vec3::Y * SLEEPER_H;
+                steel.push_beam_tapered(
+                    a + off0,
+                    b + off1,
+                    right0,
+                    right1,
+                    Vec3::Y,
+                    RAIL_HEAD_W * 0.5,
+                    RAIL_HEAD_H,
+                    rail_color,
+                    false,
+                );
+            }
+            // Cross-sleeper tie at segment midpoint.
+            let mid = a.lerp(b, 0.5) + r_mid * lat_c + Vec3::Y * 0.1;
+            let fwd = (b - a).normalize_or(Vec3::X);
+            bed.push_beam_tapered(
+                mid - fwd * 1.4,
+                mid + fwd * 1.4,
+                r_mid,
+                r_mid,
+                Vec3::Y,
+                SLEEPER_W_PAD,
+                SLEEPER_H + 0.15,
+                [0.24, 0.23, 0.22, 1.0],
+                true,
+            );
+        }
+
+        // Underground X-ray silhouette on RenderLayers::layer(1) strictly for roofed Tunnels!
+        if sec.kind == SectionKind::Tunnel {
+            xray.push_beam_tapered(
+                a + Vec3::Y * 2.0,
+                b + Vec3::Y * 2.0,
+                right0,
+                right1,
+                Vec3::Y,
+                total_hw * 0.88,
+                1.2,
+                [0.22, 0.92, 1.35, 0.48],
+                false,
+            );
+        }
+    }
+
+    // Trackside block signal aspect post at section start (HDR vertex color blooms cleanly).
+    let (p0, r0_raw) = sec.samples[0];
+    let right = Vec3::new(r0_raw[0] as f32, 0.0, r0_raw[2] as f32).normalize_or(Vec3::Z);
+    let mast_pos = Vec3::new(p0[0] as f32, p0[1] as f32, p0[2] as f32) + right * (total_hw + 5.5);
+    steel.push_box(mast_pos + Vec3::Y * 12.0, Vec3::new(0.8, 12.0, 0.8), [0.22, 0.24, 0.28, 1.0]);
+    let lamp_color = if sec.state == SectionState::Broken {
+        [2.6, 0.24, 0.18, 1.0]
+    } else if sec.reserved_mask != 0 {
+        [2.4, 0.36, 0.16, 1.0]
+    } else if matches!(sec.state, SectionState::Damaged | SectionState::Flooded) {
+        [2.3, 1.55, 0.22, 1.0]
+    } else {
+        [0.24, 2.25, 1.10, 1.0]
+    };
+    signals.push_box(mast_pos + Vec3::Y * 24.0, Vec3::new(1.8, 2.2, 1.8), lamp_color);
+}
+
+fn ensure_rail_entities(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    state: &mut RailRenderState,
+) {
+    if state.spawned {
+        return;
+    }
+    let empty = RawTriBuf::default().into_mesh();
+    let bed_h = meshes.add(empty.clone());
+    let steel_h = meshes.add(empty.clone());
+    let sig_h = meshes.add(empty.clone());
+    let xray_h = meshes.add(empty.clone());
+    let hopper_h = meshes.add(empty.clone());
+    let prev_h = meshes.add(empty);
+
+    // Pure `Color::WHITE` base_color on all vertex-colored materials prevents double multiplication.
+    let bed_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        metallic: 0.08,
+        perceptual_roughness: 0.88,
+        ..default()
+    });
+    let steel_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        metallic: 0.82,
+        perceptual_roughness: 0.30,
+        ..default()
+    });
+    let sig_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        unlit: true,
+        ..default()
+    });
+    let xray_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
+    let hopper_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        metallic: 0.14,
+        perceptual_roughness: 0.90,
+        ..default()
+    });
+    let prev_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
+
+    state.bed_entity = Some(
+        commands
+            .spawn((
+                RailBedMesh,
+                Mesh3d(bed_h.clone()),
+                MeshMaterial3d(bed_mat),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                NoFrustumCulling,
+            ))
+            .id(),
+    );
+    state.steel_entity = Some(
+        commands
+            .spawn((
+                RailSteelMesh,
+                Mesh3d(steel_h.clone()),
+                MeshMaterial3d(steel_mat),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                NoFrustumCulling,
+            ))
+            .id(),
+    );
+    state.signal_entity = Some(
+        commands
+            .spawn((
+                RailSignalMesh,
+                Mesh3d(sig_h.clone()),
+                MeshMaterial3d(sig_mat),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                NotShadowCaster,
+                NoFrustumCulling,
+            ))
+            .id(),
+    );
+    state.xray_entity = Some(
+        commands
+            .spawn((
+                RailXrayMesh,
+                Mesh3d(xray_h.clone()),
+                MeshMaterial3d(xray_mat),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                RenderLayers::layer(1),
+                NotShadowCaster,
+                NotShadowReceiver,
+                NoFrustumCulling,
+            ))
+            .id(),
+    );
+    state.hopper_entity = Some(
+        commands
+            .spawn((
+                RailHopperMesh,
+                Mesh3d(hopper_h.clone()),
+                MeshMaterial3d(hopper_mat),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                NoFrustumCulling,
+            ))
+            .id(),
+    );
+    state.preview_entity = Some(
+        commands
+            .spawn((
+                RailPlannerPreviewMesh,
+                Mesh3d(prev_h.clone()),
+                MeshMaterial3d(prev_mat),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                RenderLayers::layer(1),
+                NotShadowCaster,
+                NotShadowReceiver,
+                NoFrustumCulling,
+            ))
+            .id(),
+    );
+
+    state.bed_mesh = Some(bed_h);
+    state.steel_mesh = Some(steel_h);
+    state.signal_mesh = Some(sig_h);
+    state.xray_mesh = Some(xray_h);
+    state.hopper_mesh = Some(hopper_h);
+    state.preview_mesh = Some(prev_h);
+    state.spawned = true;
+}
+
+fn set_mesh_and_vis(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    entity: Option<Entity>,
+    handle: Option<&Handle<Mesh>>,
+    buf: &RawTriBuf,
+) {
+    if let Some(e) = entity {
+        commands.entity(e).insert(if buf.is_empty() {
+            Visibility::Hidden
+        } else {
+            Visibility::Visible
+        });
+    }
+    if let Some(mut m) = handle.and_then(|h| meshes.get_mut(h)) {
+        *m = buf.into_mesh();
+    }
+}
+
+fn sync_rail_meshes(
+    mut commands: Commands,
+    scene: Res<Scene>,
+    planner: Res<RailPlanner>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut state: ResMut<RailRenderState>,
+) {
+    let sig_opt = rail_signature_live(&scene.sim);
+    let has_rail = sig_opt.is_some();
+    if !has_rail && !planner.active && !state.spawned {
+        return;
+    }
+    ensure_rail_entities(&mut commands, &mut meshes, &mut materials, &mut state);
+
+    let sig = sig_opt.unwrap_or(0);
+    if state.generation != Some(scene.generation) || state.last_signature != sig {
+        if state.generation != Some(scene.generation) {
+            state.prev_train_vel.clear();
+            state.prev_wagon_held.clear();
+        }
+        state.generation = Some(scene.generation);
+        state.last_signature = sig;
+
+        let mut bed = RawTriBuf::default();
+        let mut steel = RawTriBuf::default();
+        let mut signals = RawTriBuf::default();
+        let mut xray = RawTriBuf::default();
+        let lane_pitch = scene
+            .sim
+            .rails
+            .as_ref()
+            .map_or(40.0, |r| r.tuning.lane_pitch_cells as f32);
+
+        // Build `PublishedRail` ONLY on actual signature change (never per-frame!).
+        let owned_pr: Option<PublishedRail> = if scene.sim.published_rail.is_none() {
+            scene
+                .sim
+                .rails
+                .as_ref()
+                .map(|r| r.publish(&scene.sim.matter.economy.ledger))
+        } else {
+            None
+        };
+        let pr_ref: Option<&PublishedRail> = scene
+            .sim
+            .published_rail
+            .as_ref()
+            .or(owned_pr.as_ref());
+
+        if let Some(pr) = pr_ref {
+            let ground_y = |x: i32, z: i32| -> f32 {
+                sim_core::blast::motion::floor(&scene.sim.world, x, z) as f32
+            };
+            for sec in &pr.sections {
+                build_section_geometry(
+                    sec,
+                    lane_pitch,
+                    &ground_y,
+                    &mut bed,
+                    &mut steel,
+                    &mut signals,
+                    &mut xray,
+                );
+            }
+            // Junction / switch indicators on rail nodes with >= 3 incident branches.
+            for n in &pr.rail_nodes {
+                if n.degree >= 3 {
+                    let p = Vec3::new(n.pos[0] as f32, n.pos[1] as f32, n.pos[2] as f32);
+                    let off = (f32::from(n.lanes) * lane_pitch) * 0.5 + 8.0;
+                    steel.push_box(
+                        p + Vec3::new(off, 8.0, 0.0),
+                        Vec3::new(1.5, 8.0, 1.5),
+                        [0.24, 0.28, 0.34, 1.0],
+                    );
+                    let col = if n.switch_target % 2 == 0 {
+                        [0.24, 2.20, 1.45, 1.0]
+                    } else {
+                        [2.40, 1.65, 0.28, 1.0]
+                    };
+                    signals.push_box(p + Vec3::new(off, 17.0, 0.0), Vec3::new(2.4, 2.4, 2.4), col);
+                }
+            }
+            // Level crossing gate bars & warning beacons.
+            for c in &pr.crossings {
+                let p = Vec3::new(c.pos[0] as f32, c.pos[1] as f32, c.pos[2] as f32);
+                let hw = (c.half_width as f32).max(24.0);
+                let bar_y = if c.gate_closed { 9.0 } else { 22.0 };
+                let bar_col = if c.gate_closed {
+                    [2.60, 0.32, 0.18, 1.0]
+                } else {
+                    [2.10, 1.65, 0.28, 1.0]
+                };
+                signals.push_box(p + Vec3::new(hw, bar_y, 0.0), Vec3::new(1.8, 1.8, 1.8), bar_col);
+                signals.push_box(p + Vec3::new(-hw, bar_y, 0.0), Vec3::new(1.8, 1.8, 1.8), bar_col);
+                if c.gate_closed {
+                    steel.push_beam_tapered(
+                        p + Vec3::new(-hw, 8.0, 0.0),
+                        p + Vec3::new(hw, 8.0, 0.0),
+                        Vec3::Z,
+                        Vec3::Z,
+                        Vec3::Y,
+                        1.0,
+                        1.2,
+                        [0.92, 0.28, 0.16, 1.0],
+                        true,
+                    );
+                }
+            }
+        }
+
+        set_mesh_and_vis(&mut commands, &mut meshes, state.bed_entity, state.bed_mesh.as_ref(), &bed);
+        set_mesh_and_vis(&mut commands, &mut meshes, state.steel_entity, state.steel_mesh.as_ref(), &steel);
+        set_mesh_and_vis(&mut commands, &mut meshes, state.signal_entity, state.signal_mesh.as_ref(), &signals);
+        set_mesh_and_vis(&mut commands, &mut meshes, state.xray_entity, state.xray_mesh.as_ref(), &xray);
+    }
+
+    // Update planner 3D track preview ribbon ONLY when planner state actually changes.
+    if planner.is_changed() {
+        let mut preview = RawTriBuf::default();
+        if planner.active {
+            let tuning = scene
+                .sim
+                .rails
+                .as_ref()
+                .map_or_else(RailTuning::stock, |r| r.tuning.clone());
+            let mut copy = planner.clone();
+            let pts = copy.evaluate_preview(&tuning);
+            let hw = (f32::from(copy.lanes.clamp(1, MAX_RAIL_LANES))
+                * tuning.lane_pitch_cells as f32)
+                * 0.5;
+            let col = if copy.valid {
+                [0.24, 1.45, 0.78, 0.58]
+            } else {
+                [1.80, 0.30, 0.22, 0.66]
+            };
+            for pair in pts.windows(2) {
+                let a = Vec3::from_array(pair[0]) + Vec3::Y * 2.5;
+                let b = Vec3::from_array(pair[1]) + Vec3::Y * 2.5;
+                let fwd = (b - a).normalize_or(Vec3::X);
+                // Right-handed horizontal right = fwd × +Y = (-fwd.z, 0, fwd.x).
+                let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
+                preview.push_beam(a, b, right, hw, 1.0, col);
+            }
+            // Highlight placed waypoints as tall cyan markers.
+            for &wp in &planner.waypoints {
+                let p = Vec3::new(wp[0] as f32, wp[1] as f32 + 12.0, wp[2] as f32);
+                preview.push_box(p, Vec3::new(3.5, 12.0, 3.5), [0.30, 1.40, 1.80, 0.78]);
+            }
+        }
+        set_mesh_and_vis(
+            &mut commands,
+            &mut meshes,
+            state.preview_entity,
+            state.preview_mesh.as_ref(),
+            &preview,
+        );
+    }
+}
+
+/// Render dynamic ore fill inside every live open-top `RailWagon` from `sim.tank_fill(id)`.
+fn sync_rail_hoppers(
+    mut commands: Commands,
+    scene: Res<Scene>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut state: ResMut<RailRenderState>,
+) {
+    if !state.spawned || state.last_hopper_tick == scene.sim.tick {
+        return;
+    }
+    state.last_hopper_tick = scene.sim.tick;
+    let mut buf = RawTriBuf::default();
+    for (id, u) in scene.sim.units.iter().enumerate() {
+        if !u.status.alive || u.kind != RangeUnitKind::RailWagon {
+            continue;
+        }
+        let Some((held, cap)) = scene.sim.tank_fill(id) else {
+            continue;
+        };
+        if held == 0 || cap == 0 {
+            continue;
+        }
+        let frac = (held as f32 / cap as f32).clamp(0.05, 1.0);
+        let pos = Vec3::new(
+            u.motion.pos[0].to_f64_lossy() as f32,
+            u.motion.pos[1].to_f64_lossy() as f32,
+            u.motion.pos[2].to_f64_lossy() as f32,
+        );
+        let fwd = Vec3::new(
+            u.pose.x.x.to_f64_lossy() as f32,
+            u.pose.x.y.to_f64_lossy() as f32,
+            u.pose.x.z.to_f64_lossy() as f32,
+        )
+        .normalize_or(Vec3::X);
+        let up = Vec3::new(
+            u.pose.y.x.to_f64_lossy() as f32,
+            u.pose.y.y.to_f64_lossy() as f32,
+            u.pose.y.z.to_f64_lossy() as f32,
+        )
+        .normalize_or(Vec3::Y);
+        let right = Vec3::new(
+            u.pose.z.x.to_f64_lossy() as f32,
+            u.pose.z.y.to_f64_lossy() as f32,
+            u.pose.z.z.to_f64_lossy() as f32,
+        )
+        .normalize_or(Vec3::Z);
+        // Exact `rail_wagon()` cavity: floor at local y=16, inner x=±46, inner z=±11, walls to y=30.
+        let half_len = 44.0;
+        let half_w = 10.2;
+        let ore_h = 1.5 + 12.5 * frac;
+        let base = pos + up * 16.0;
+        buf.push_beam_tapered(
+            base - fwd * half_len,
+            base + fwd * half_len,
+            right,
+            right,
+            up,
+            half_w,
+            ore_h,
+            [0.48, 0.37, 0.27, 1.0],
+            true,
+        );
+    }
+    set_mesh_and_vis(
+        &mut commands,
+        &mut meshes,
+        state.hopper_entity,
+        state.hopper_mesh.as_ref(),
+        &buf,
+    );
+}
+
+/// Emit steam puffs, braking/boring sparks, and active ore-transfer dust via `fire::Effects`.
+fn emit_rail_vfx(
+    scene: Res<Scene>,
+    mut fx: ResMut<fire::Effects>,
+    mut state: ResMut<RailRenderState>,
+) {
+    if scene.paused || state.last_vfx_tick == scene.sim.tick {
+        return;
+    }
+    state.last_vfx_tick = scene.sim.tick;
+    let now = scene.sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+
+    let mut next_vel = BTreeMap::new();
+    let mut emit_for_train = |tid: u16,
+                              lead_uid: usize,
+                              vel: i32,
+                              tstate: TrainState,
+                              car_units: &[usize]| {
+        let Some(u) = scene.sim.units.get(lead_uid) else {
+            return;
+        };
+        if !u.status.alive {
+            return;
+        }
+        let pos = Vec3::new(
+            u.motion.pos[0].to_f64_lossy() as f32,
+            u.motion.pos[1].to_f64_lossy() as f32,
+            u.motion.pos[2].to_f64_lossy() as f32,
+        );
+        let fwd = Vec3::new(
+            u.pose.x.x.to_f64_lossy() as f32,
+            u.pose.x.y.to_f64_lossy() as f32,
+            u.pose.x.z.to_f64_lossy() as f32,
+        )
+        .normalize_or(Vec3::X);
+        let up = Vec3::new(
+            u.pose.y.x.to_f64_lossy() as f32,
+            u.pose.y.y.to_f64_lossy() as f32,
+            u.pose.y.z.to_f64_lossy() as f32,
+        )
+        .normalize_or(Vec3::Y);
+
+        // Locomotive rear exhaust chimney steam puffs when rolling (`local (-49, 40, 0)`).
+        if vel >= 10 && (scene.sim.tick + u32::from(tid)) % 3 == 0 {
+            let stack_pos = if u.kind == RangeUnitKind::RailLoco {
+                pos - fwd * 49.0 + up * 40.0
+            } else {
+                pos + up * 32.0
+            };
+            fx.emit_rail_steam(
+                stack_pos,
+                Vec3::new(0.0, 16.0 + (vel as f32) * 0.08, 0.0),
+                now,
+                3.2,
+            );
+        }
+
+        // Wheel-rail braking sparks ONLY during active hard deceleration (never while cruising).
+        let prev_v = state.prev_train_vel.get(&tid).copied().unwrap_or(vel);
+        if prev_v > vel + 2 && vel >= 8 {
+            fx.emit_rail_sparks(pos + up * 4.0, -fwd * 10.0 + up * 5.0, now, 2);
+        }
+        next_vel.insert(tid, vel);
+
+        // Tunnel borer rock dust & cutter sparks at nose drum (`local (+56, 18, 0)`).
+        if tstate == TrainState::Boring {
+            let face = pos + fwd * 56.0 + up * 18.0;
+            fx.emit_rail_sparks(face, -fwd * 12.0, now, 3);
+            fx.emit_rail_dust(face, -fwd * 8.0 + Vec3::Y * 10.0, now, 6);
+        }
+
+        // Ore dust ONLY on wagons whose cargo actually changed this tick.
+        for &cuid in car_units {
+            let Some(cu) = scene.sim.units.get(cuid) else {
+                continue;
+            };
+            if cu.kind != RangeUnitKind::RailWagon {
+                continue;
+            }
+            if let Some((held, _)) = scene.sim.tank_fill(cuid) {
+                let prev_h = state.prev_wagon_held.insert(cuid, held).unwrap_or(held);
+                if held != prev_h && (scene.sim.tick + cuid as u32) % 3 == 0 {
+                    let wpos = Vec3::new(
+                        cu.motion.pos[0].to_f64_lossy() as f32,
+                        cu.motion.pos[1].to_f64_lossy() as f32 + 24.0,
+                        cu.motion.pos[2].to_f64_lossy() as f32,
+                    );
+                    fx.emit_rail_dust(wpos, Vec3::Y * 7.0, now, 2);
+                }
+            }
+        }
+    };
+
+    if let Some(pr) = scene.sim.published_rail.as_ref() {
+        for t in &pr.trains {
+            if let Some(uid) = t.lead_unit {
+                emit_for_train(t.id, uid, t.vel_cells_s, t.state, &t.car_units);
+            }
+        }
+    } else if let Some(r) = scene.sim.rails.as_ref() {
+        for t in r.trains.iter().flatten() {
+            if let Some(c0) = t.cars.first() {
+                let car_ids: Vec<usize> = t.cars.iter().map(|c| c.unit_id).collect();
+                emit_for_train(t.id, c0.unit_id, t.vel.to_int_trunc(), t.state, &car_ids);
+            }
+        }
+    }
+    state.prev_train_vel = next_vel;
+}
+
+/// Raycast cursor onto world terrain (voxel hit first, ground-plane fallback) snapped to 4-cell grid.
+fn cursor_terrain_point(
+    sim: &BlastRange,
+    window: &Window,
+    camera: &Camera,
+    cam_tf: &GlobalTransform,
+) -> Option<[i32; 3]> {
+    if !window.focused {
+        return None;
+    }
+    let cursor = window.cursor_position()?;
+    let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
+    let raw = if let Some((hit, _)) = workbench::pick(sim, ray) {
+        hit
+    } else {
+        if ray.direction.y.abs() < 0.001 {
+            return None;
+        }
+        let d = (sim.ground_level() as f32 - ray.origin.y) / ray.direction.y;
+        if d < 0.0 {
+            return None;
+        }
+        let p = ray.origin + ray.direction * d;
+        let x = p.x.round() as i32;
+        let z = p.z.round() as i32;
+        [x, sim_core::blast::motion::floor(&sim.world, x, z), z]
+    };
+    let size = sim.size();
+    let x = ((raw[0] / 4) * 4).clamp(4, size[0].saturating_sub(5) as i32);
+    let z = ((raw[2] / 4) * 4).clamp(4, size[2].saturating_sub(5) as i32);
+    let y = sim_core::blast::motion::floor(&sim.world, x, z)
+        .clamp(2, size[1].saturating_sub(16) as i32);
+    Some([x, y, z])
+}
+
+/// Find nearest `(edge_id, s_cells)` on the railway graph within `max_dist` cells
+/// (works identically on local `sim.rails` and client replica `sim.published_rail`).
+fn nearest_track_edge_s(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Option<(u16, i32)> {
+    if let Some(r) = sim.rails.as_ref() {
+        return r
+            .nearest_track_point(pos, Some(true), max_dist)
+            .map(|(e, s)| (e, s.to_int_trunc()));
+    }
+    let pr = sim.published_rail.as_ref()?;
+    let max_d2 = i64::from(max_dist) * i64::from(max_dist);
+    let mut best: Option<(i64, u16, i32)> = None;
+    let mut edge_s_accum: BTreeMap<u16, i32> = BTreeMap::new();
+    for sec in &pr.sections {
+        if !sec.allied {
+            continue;
+        }
+        let s_base = edge_s_accum.entry(sec.edge).or_insert(0);
+        for (i, &(sp, _)) in sec.samples.iter().enumerate() {
+            let dx = i64::from(sp[0] - pos[0]);
+            let dz = i64::from(sp[2] - pos[2]);
+            let d2 = dx * dx + dz * dz;
+            let s_est = *s_base + (i as i32) * 8;
+            if d2 <= max_d2 && best.is_none_or(|(bd, _, _)| d2 < bd) {
+                best = Some((d2, sec.edge, s_est));
+            }
+        }
+        *s_base += (sec.samples.len().saturating_sub(1) as i32) * 8;
+    }
+    best.map(|(_, e, s)| (e, s))
+}
+
+/// Find nearest junction node (`degree >= 3`) within `max_dist` cells.
+fn nearest_junction_node(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Option<u16> {
+    let max_d2 = i64::from(max_dist) * i64::from(max_dist);
+    let mut best: Option<(i64, u16)> = None;
+    if let Some(pr) = sim.published_rail.as_ref() {
+        for n in &pr.rail_nodes {
+            if n.degree < 3 {
+                continue;
+            }
+            let dx = i64::from(n.pos[0] - pos[0]);
+            let dz = i64::from(n.pos[2] - pos[2]);
+            let d2 = dx * dx + dz * dz;
+            if d2 <= max_d2 && best.is_none_or(|(bd, _)| d2 < bd) {
+                best = Some((d2, n.id));
+            }
+        }
+    } else if let Some(r) = sim.rails.as_ref() {
+        for (nid, n_opt) in r.nodes.iter().enumerate() {
+            let Some(n) = n_opt else { continue };
+            if n.edges.len() < 3 {
+                continue;
+            }
+            let dx = i64::from(n.pos[0] - pos[0]);
+            let dz = i64::from(n.pos[2] - pos[2]);
+            let d2 = dx * dx + dz * dz;
+            if d2 <= max_d2 && best.is_none_or(|(bd, _)| d2 < bd) {
+                best = Some((d2, nid as u16));
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Interactive controls for the multi-lane railway system:
+/// - `J`: toggle multi-lane track planner (`LMB` waypoint, `RMB`/`Backspace` undo,
+///   `[`/`]` lanes `1..=8`, `Enter` build, `X` add level crossing, `Esc` exit)
+/// - `RMB` on track with any rail car selected: dispatch train (`Command::DispatchTrain`)
+/// - `T` near a 3+-way junction: toggle switch (`Command::ToggleRailSwitch`)
+/// - `B` with a `RailBorer` consist selected: toggle horizontal tunnel boring (`Command::ToggleRailBore`)
+#[allow(clippy::too_many_arguments)]
+fn handle_rail_planner_input(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut planner: ResMut<RailPlanner>,
+    mut scene: ResMut<Scene>,
+    edit: Res<Workshop>,
+    windows: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform), With<GasCamera>>,
+    ui_hits: Query<&Interaction, With<Node>>,
+) {
+    let ui_captured = ui_hits.iter().any(|i| *i != Interaction::None);
+    let hover_pt = windows
+        .single()
+        .ok()
+        .zip(cameras.single().ok())
+        .and_then(|(w, (cam, tf))| cursor_terrain_point(&scene.sim, w, cam, tf));
+
+    // Toggle track planner with `KeyJ` (non-conflicting with match reset `KeyR`).
+    if keys.just_pressed(KeyCode::KeyJ) && !edit.editing {
+        planner.active = !planner.active;
+        if planner.active {
+            planner.clear();
+            planner.hover = hover_pt;
+            scene.notice = planner.notice_text();
+        } else {
+            planner.clear();
+            scene.notice = "Планировщик ж/д закрыт".into();
+        }
+        keys.reset(KeyCode::KeyJ);
+        return;
+    }
+
+    let tuning = scene
+        .sim
+        .rails
+        .as_ref()
+        .map_or_else(RailTuning::stock, |r| r.tuning.clone());
+
+    if planner.active {
+        if planner.hover != hover_pt {
+            planner.hover = hover_pt;
+            let _ = planner.evaluate_preview(&tuning);
+            scene.notice = planner.notice_text();
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            planner.active = false;
+            planner.clear();
+            scene.notice = "Планировщик ж/д отменён".into();
+            keys.reset(KeyCode::Escape);
+            return;
+        }
+        if keys.just_pressed(KeyCode::BracketLeft) {
+            planner.adjust_lanes(-1);
+            let _ = planner.evaluate_preview(&tuning);
+            scene.notice = planner.notice_text();
+            keys.reset(KeyCode::BracketLeft);
+        } else if keys.just_pressed(KeyCode::BracketRight) {
+            planner.adjust_lanes(1);
+            let _ = planner.evaluate_preview(&tuning);
+            scene.notice = planner.notice_text();
+            keys.reset(KeyCode::BracketRight);
+        }
+        if keys.just_pressed(KeyCode::KeyX) {
+            if let Some((edge, s)) = hover_pt.and_then(|p| nearest_track_edge_s(&scene.sim, p, 80))
+            {
+                let out = scene
+                    .sim
+                    .execute_command(Command::AddRailCrossing { edge, s });
+                scene.notice = if out.accepted() {
+                    format!("Ж/д переезд установлен на ветке #{edge}")
+                } else {
+                    "Не удалось установить переезд в этой точке".into()
+                };
+            } else {
+                scene.notice = "Наведите курсор на существующий путь для установки переезда".into();
+            }
+            keys.reset(KeyCode::KeyX);
+            return;
+        }
+        if !ui_captured && mouse.just_pressed(MouseButton::Left) {
+            if let Some(p) = hover_pt {
+                if planner.waypoints.len() < 3 && planner.waypoints.last().copied() != Some(p) {
+                    planner.waypoints.push(p);
+                    let _ = planner.evaluate_preview(&tuning);
+                    scene.notice = planner.notice_text();
+                }
+            }
+            mouse.reset(MouseButton::Left);
+            return;
+        }
+        if (!ui_captured && mouse.just_pressed(MouseButton::Right))
+            || keys.just_pressed(KeyCode::Backspace)
+        {
+            if planner.waypoints.pop().is_none() {
+                planner.active = false;
+                planner.clear();
+                scene.notice = "Планировщик ж/д закрыт".into();
+            } else {
+                let _ = planner.evaluate_preview(&tuning);
+                scene.notice = planner.notice_text();
+            }
+            mouse.reset(MouseButton::Right);
+            keys.reset(KeyCode::Backspace);
+            return;
+        }
+        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+            keys.reset(KeyCode::Enter);
+            keys.reset(KeyCode::NumpadEnter);
+            if planner.waypoints.len() >= 2 {
+                let _ = planner.evaluate_preview(&tuning);
+                if planner.valid {
+                    let mut wps = [[0i32; 3]; 3];
+                    let count = planner.waypoints.len().min(3) as u8;
+                    for (i, &p) in planner.waypoints.iter().take(3).enumerate() {
+                        wps[i] = p;
+                    }
+                    let out = scene.sim.execute_command(Command::BuildRail {
+                        waypoints: wps,
+                        count,
+                        lanes: planner.lanes,
+                        allied: true,
+                        prebuilt: false,
+                    });
+                    if out.accepted() {
+                        scene.notice = format!("Ж/д ветка ({} пут.) поставлена в постройку", planner.lanes);
+                        planner.clear();
+                    } else {
+                        scene.notice = "Постройка ветки отклонена: проверьте рельеф и радиус".into();
+                    }
+                } else {
+                    scene.notice = planner.notice_text();
+                }
+            }
+        }
+        return;
+    }
+
+    // Outside track planner: live railway operational controls!
+    let selected = edit.battle_selected_ids(&scene.sim);
+    let selected_train = selected.iter().find_map(|&uid| {
+        scene
+            .sim
+            .units
+            .get(uid)
+            .filter(|u| u.status.alive && (u.kind.rail_car() || scene.sim.is_mounted_on_rail(uid)))
+            .and_then(|_| scene.sim.consist_of(uid))
+    });
+
+    // RMB on/near a railway edge dispatches the selected train consist.
+    if !ui_captured && mouse.just_pressed(MouseButton::Right) {
+        if let (Some(train), Some(p)) = (selected_train, hover_pt) {
+            if let Some((target_edge, target_s)) = nearest_track_edge_s(&scene.sim, p, 96) {
+                let out = scene.sim.execute_command(Command::DispatchTrain {
+                    train,
+                    target_edge,
+                    target_s,
+                });
+                scene.notice = if out.accepted() {
+                    format!("Состав #{train} отправлен на ветку #{target_edge}")
+                } else {
+                    "Маршрут недоступен: проверьте ширину колеи и целостность пути".into()
+                };
+                mouse.reset(MouseButton::Right);
+                return;
+            }
+        }
+    }
+
+    // `KeyT` near a junction toggles switch branch (only when hovering a real rail junction).
+    if keys.just_pressed(KeyCode::KeyT) && !edit.editing {
+        if let Some(node) = hover_pt.and_then(|p| nearest_junction_node(&scene.sim, p, 120)) {
+            let out = scene
+                .sim
+                .execute_command(Command::ToggleRailSwitch { node, branch: None });
+            scene.notice = if out.accepted() {
+                format!("Стрелка узла #{node} переведена")
+            } else {
+                format!("Стрелка #{node} заблокирована проходящим составом")
+            };
+            keys.reset(KeyCode::KeyT);
+            return;
+        }
+    }
+
+    // `KeyB` on a selected train with a `RailBorer` toggles horizontal tunnel boring.
+    if keys.just_pressed(KeyCode::KeyB) && !edit.editing {
+        if let Some(train) = selected_train {
+            let (has_borer, currently_boring) = if let Some(r) = scene.sim.rails.as_ref() {
+                r.trains
+                    .get(usize::from(train))
+                    .and_then(|t| t.as_ref())
+                    .map_or((false, false), |t| {
+                        let has = t.cars.iter().any(|c| {
+                            scene
+                                .sim
+                                .units
+                                .get(c.unit_id)
+                                .is_some_and(|u| u.kind == RangeUnitKind::RailBorer)
+                        });
+                        (has, t.state == TrainState::Boring)
+                    })
+            } else if let Some(pr) = scene.sim.published_rail.as_ref() {
+                pr.trains
+                    .iter()
+                    .find(|t| t.id == train)
+                    .map_or((false, false), |t| {
+                        let has = t.car_units.iter().any(|&uid| {
+                            scene
+                                .sim
+                                .units
+                                .get(uid)
+                                .is_some_and(|u| u.kind == RangeUnitKind::RailBorer)
+                        });
+                        (has, t.state == TrainState::Boring)
+                    })
+            } else {
+                (false, false)
+            };
+            if has_borer {
+                let enable = !currently_boring;
+                let out = scene
+                    .sim
+                    .execute_command(Command::ToggleRailBore { train, enabled: enable });
+                if out.accepted() {
+                    scene.notice = if enable {
+                        format!("Состав #{train}: проходка туннеля включена")
+                    } else {
+                        format!("Состав #{train}: проходка туннеля остановлена")
+                    };
+                }
+                keys.reset(KeyCode::KeyB);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_strictly_outward_winding(buf: &RawTriBuf, label: &str) {
+        assert!(!buf.indices.is_empty(), "{label} emitted zero triangles");
+        for tri in buf.indices.chunks_exact(3) {
+            let v0 = Vec3::from_array(buf.positions[tri[0] as usize]);
+            let v1 = Vec3::from_array(buf.positions[tri[1] as usize]);
+            let v2 = Vec3::from_array(buf.positions[tri[2] as usize]);
+            let n = Vec3::from_array(buf.normals[tri[0] as usize]);
+            let geo = (v1 - v0).cross(v2 - v0);
+            assert!(
+                geo.dot(n) > 0.0,
+                "{label}: inverted/backface-culled triangle! geo={geo:?} vs stored normal={n:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rail_beam_and_box_winding_is_strictly_outward() {
+        let mut buf = RawTriBuf::default();
+        // Forward +X with fx::rail right = +Z.
+        buf.push_beam_tapered(
+            Vec3::new(0.0, 16.0, 0.0),
+            Vec3::new(40.0, 16.0, 0.0),
+            Vec3::Z,
+            Vec3::Z,
+            Vec3::Y,
+            12.0,
+            4.0,
+            [1.0; 4],
+            true,
+        );
+        // Forward +Z with fx::rail right = -X.
+        buf.push_beam_tapered(
+            Vec3::new(0.0, 16.0, 0.0),
+            Vec3::new(0.0, 16.0, 40.0),
+            -Vec3::X,
+            -Vec3::X,
+            Vec3::Y,
+            12.0,
+            4.0,
+            [1.0; 4],
+            true,
+        );
+        // Even if a caller passes inverted right, push_beam_tapered must self-correct to outward CCW!
+        buf.push_beam_tapered(
+            Vec3::new(0.0, 16.0, 0.0),
+            Vec3::new(40.0, 16.0, 0.0),
+            -Vec3::Z,
+            -Vec3::Z,
+            Vec3::Y,
+            12.0,
+            4.0,
+            [1.0; 4],
+            true,
+        );
+        buf.push_box(Vec3::new(10.0, 20.0, 10.0), Vec3::splat(3.0), [1.0; 4]);
+        assert_strictly_outward_winding(&buf, "push_beam_tapered + push_box");
+    }
+
+    #[test]
+    fn rail_mesh_builder_supports_one_to_eight_lanes_tunnels_only_xray_and_bridges() {
+        let ground = |_: i32, _: i32| 16.0f32;
+        for lanes in 1..=MAX_RAIL_LANES {
+            let tunnel = PublishedRailSection {
+                id: 0,
+                edge: 0,
+                lanes,
+                allied: true,
+                kind: SectionKind::Tunnel,
+                state: SectionState::Operational,
+                reserved_mask: 1,
+                build_permille: 1000,
+                trench_depth: 0,
+                has_roof: true,
+                samples: vec![([100, 16, 200], [0, 0, 1000]), ([260, 16, 200], [0, 0, 1000])],
+            };
+            let mut bed = RawTriBuf::default();
+            let mut steel = RawTriBuf::default();
+            let mut signals = RawTriBuf::default();
+            let mut xray = RawTriBuf::default();
+            build_section_geometry(&tunnel, 40.0, &ground, &mut bed, &mut steel, &mut signals, &mut xray);
+            assert_strictly_outward_winding(&bed, "tunnel bed");
+            assert_strictly_outward_winding(&steel, "tunnel steel");
+            assert_strictly_outward_winding(&signals, "tunnel signals");
+            assert_strictly_outward_winding(&xray, "tunnel xray");
+        }
+
+        // Open Trench must NOT emit x-ray geometry (only roofed Tunnels do!).
+        let trench = PublishedRailSection {
+            id: 1,
+            edge: 0,
+            lanes: 2,
+            allied: true,
+            kind: SectionKind::Trench,
+            state: SectionState::Operational,
+            reserved_mask: 0,
+            build_permille: 1000,
+            trench_depth: 24,
+            has_roof: false,
+            samples: vec![([100, 16, 200], [0, 0, 1000]), ([260, 16, 200], [0, 0, 1000])],
+        };
+        let mut bed = RawTriBuf::default();
+        let mut steel = RawTriBuf::default();
+        let mut signals = RawTriBuf::default();
+        let mut xray = RawTriBuf::default();
+        build_section_geometry(&trench, 40.0, &ground, &mut bed, &mut steel, &mut signals, &mut xray);
+        assert!(xray.is_empty(), "open Trench must not emit underground x-ray overlay");
+        assert_strictly_outward_winding(&bed, "trench bed");
+        assert_strictly_outward_winding(&steel, "trench steel");
+    }
+
+    #[test]
+    fn rail_planner_validates_grade_and_scales_cost_with_lanes() {
+        let tuning = RailTuning::stock();
+        let mut p = RailPlanner::default();
+        p.active = true;
+        p.lanes = 1;
+        p.waypoints = vec![[100, 16, 200], [420, 16, 200]];
+        let pts = p.evaluate_preview(&tuning);
+        assert!(p.valid && pts.len() >= 2);
+        let cost_1 = p.est_cost_iu;
+
+        p.lanes = 3;
+        let _ = p.evaluate_preview(&tuning);
+        assert!(p.valid);
+        assert_eq!(p.est_cost_iu, cost_1 * 3);
+
+        // Steep 50% grade must be rejected.
+        p.waypoints = vec![[100, 16, 200], [200, 66, 200]];
+        let _ = p.evaluate_preview(&tuning);
+        assert!(!p.valid);
+    }
+}

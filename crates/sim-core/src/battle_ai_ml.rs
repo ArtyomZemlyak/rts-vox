@@ -323,6 +323,7 @@ fn shot_crosses_standing_shield(
     from_xz: [i32; 2],
     to_xz: [i32; 2],
     high_arc: bool,
+    shooter_allied: Option<bool>,
 ) -> bool {
     if range.shields.is_empty() {
         return false;
@@ -346,6 +347,10 @@ fn shot_crosses_standing_shield(
         let a_in = (ax - cx) * (ax - cx) + (az - cz) * (az - cz) <= r_sq;
         let b_in = (bx - cx) * (bx - cx) + (bz - cz) * (bz - cz) <= r_sq;
         if a_in != b_in {
+            // One-way outbound fire from inside an owned friendly dome passes through.
+            if a_in && !b_in && s.allied.is_some() && s.allied == shooter_allied {
+                continue;
+            }
             return true;
         }
         if a_in && b_in {
@@ -461,7 +466,14 @@ pub(crate) fn is_high_value_kind(kind: RangeUnitKind) -> i8 {
         | RangeUnitKind::KilFactoryT4
         | RangeUnitKind::PowerPlantT1
         | RangeUnitKind::PowerPlantT2
-        | RangeUnitKind::PowerPlantT3 => -64,
+        | RangeUnitKind::PowerPlantT3
+        | RangeUnitKind::RailLoco
+        | RangeUnitKind::RailWagon
+        | RangeUnitKind::RailDeck
+        | RangeUnitKind::RailBorer
+        | RangeUnitKind::RailLoader
+        | RangeUnitKind::RailDepot
+        | RangeUnitKind::RailFieldFactory => -64,
         RangeUnitKind::Tank
         | RangeUnitKind::EidolonTank
         | RangeUnitKind::EclipseT1
@@ -513,7 +525,14 @@ pub(crate) fn is_long_range_kind(kind: RangeUnitKind) -> i8 {
         | RangeUnitKind::PowerPlantT2
         | RangeUnitKind::PowerPlantT3
         | RangeUnitKind::PryahaT4
-        | RangeUnitKind::KupelT4 => -64,
+        | RangeUnitKind::KupelT4
+        | RangeUnitKind::RailLoco
+        | RangeUnitKind::RailWagon
+        | RangeUnitKind::RailDeck
+        | RangeUnitKind::RailBorer
+        | RangeUnitKind::RailLoader
+        | RangeUnitKind::RailDepot
+        | RangeUnitKind::RailFieldFactory => -64,
     }
 }
 
@@ -548,6 +567,13 @@ pub(crate) fn is_mobile_field_combatant(kind: RangeUnitKind) -> bool {
         | RangeUnitKind::ArtilleryTurretT3
         | RangeUnitKind::RazlomT3
         | RangeUnitKind::NuclearSilo
+        | RangeUnitKind::RailLoco
+        | RangeUnitKind::RailWagon
+        | RangeUnitKind::RailDeck
+        | RangeUnitKind::RailBorer
+        | RangeUnitKind::RailLoader
+        | RangeUnitKind::RailDepot
+        | RangeUnitKind::RailFieldFactory
         | RangeUnitKind::KilFactoryT1
         | RangeUnitKind::KilFactoryT2
         | RangeUnitKind::KilFactoryT3
@@ -1837,6 +1863,7 @@ pub(crate) fn decide_tactical_ml_traced_with_meta(
                     actor.position,
                     target.position,
                     actor.kind.artillery() && los.arc_clear && !los.los_clear,
+                    Some(range.allied(actor.id)),
                 )
             } else {
                 feat[22] > 0 && feat[20] <= 0
@@ -2698,6 +2725,7 @@ fn decide_anchored_contact_hybrid(
                             actor.position,
                             prev_target.position,
                             actor.kind.artillery() && plos.arc_clear && !plos.los_clear,
+                            Some(range.allied(actor.id)),
                         );
                         if pclear && !pshield {
                             let order = AiOrder::Attack(prev_tid);
@@ -2724,6 +2752,7 @@ fn decide_anchored_contact_hybrid(
                 actor.position,
                 rules_target.position,
                 actor.kind.artillery() && rules_los.arc_clear && !rules_los.los_clear,
+                Some(range.allied(actor.id)),
             );
         let rules_l1 = (i64::from(actor.position[0] - rules_target.position[0])).abs()
             + (i64::from(actor.position[1] - rules_target.position[1])).abs();
@@ -2790,6 +2819,7 @@ fn decide_anchored_contact_hybrid(
                         actor.position,
                         alt.position,
                         actor.kind.artillery() && alos.arc_clear && !alos.los_clear,
+                        Some(range.allied(actor.id)),
                     );
                     if ashield {
                         continue;
