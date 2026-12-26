@@ -70,7 +70,12 @@ impl RangeRailTrain {
             return Err("too many rail train mounts".into());
         }
         for &(kind, a, b) in &self.cars {
-            if !kind.rail_car() || a == 0 || a > MAX_RAIL_LANES || b == 0 || b > 4 {
+            // A live request can be normalised to the depot width before quoting.
+            // Authored stock must keep its declared, damageable cross-section.
+            use crate::range::RangeUnitKind::{RailDeck, RailLoco};
+            if !kind.rail_car() || a == 0 || a > MAX_RAIL_LANES || b == 0 || b > 4
+                || (matches!(kind, RailDeck | RailLoco) && a > self.lanes)
+            {
                 return Err("invalid rail train car specification".into());
             }
         }
@@ -338,6 +343,20 @@ mod tests {
         assert_eq!(t.min_turn_radius(3), 400);
         assert_eq!(t.speed_cap(1), t.max_speed_cells_s);
         assert_eq!(t.speed_cap(2), t.heavy_speed_cells_s);
+    }
+
+    #[test]
+    fn authored_decks_and_engines_must_fit_the_train_before_spawning() {
+        use crate::range::RangeUnitKind::{RailDeck, RailLoco};
+        for kind in [RailDeck, RailLoco] {
+            let mut train = RangeRailTrain {
+                allied: true, edge: 0, s: 450, dir: 1, lanes: 2,
+                cars: vec![(kind, 3, 2)], mounts: vec![],
+            };
+            assert!(train.validate(&[]).is_err());
+            train.lanes = 3;
+            assert!(train.validate(&[]).is_ok());
+        }
     }
 
     #[test]
