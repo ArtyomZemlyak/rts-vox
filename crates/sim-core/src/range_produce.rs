@@ -955,7 +955,7 @@ impl BlastRange {
 
     /// Append a unit to every per-unit list, at the end: the one place the
     /// roster grows, at runtime and when a snapshot is restored.
-    pub(super) fn append_unit(&mut self, s: Spawned) -> usize {
+    pub(crate) fn append_unit(&mut self, s: Spawned) -> usize {
         self.append_unit_geometry(s, true)
     }
     pub(super) fn append_unit_geometry(&mut self, s: Spawned, full_greben: bool) -> usize {
@@ -1146,6 +1146,11 @@ impl BlastRange {
         }
         if self.factory_upgrading(actor) { return Outcome::Rejected; }
         let producer = self.units[actor].kind;
+        // `RailDepot` assembles on-track rolling stock exclusively via `Command::QueueRailCar`
+        // (never via `Command::Produce`, which would spawn off-rail ground hulls!).
+        if producer == RangeUnitKind::RailDepot {
+            return Outcome::Rejected;
+        }
         if self.economic_rules().timed_upgrades && is_factory(producer) && is_factory(kind) && (next_factory(producer)!=Some(kind)
             || self.production_queue(actor).is_some_and(|q| !q.is_empty())) { return Outcome::Rejected; }
         let Some(m) = self.mining.as_mut() else {
@@ -1302,6 +1307,27 @@ impl BlastRange {
             .map(|p| p.lines.iter().map(|line| (line.slot,line_terms(p,line,&self.units,&self.matter,self.economic_rules()))).collect())
             .unwrap_or_default();
         let commander_reach = self.commander_supply_reach();
+        // Collect onboard `RailWagon`/`RailBorer` cargo containers for any `RailFieldFactory`
+        // mounted on a moving train deck, plus whether its host train is currently moving.
+        let mut onboard_wagons: BTreeMap<usize, Vec<ContainerId>> = BTreeMap::new();
+        let mut moving_rail_factories: BTreeSet<usize> = BTreeSet::new();
+        if let Some(r) = &self.rails {
+            for (&muid, &(tid, _, _, _)) in &r.mounted_to_car {
+                if self.units.get(muid).is_some_and(|u| u.kind == RangeUnitKind::RailFieldFactory) {
+                    if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
+                        if t.vel > fx::Fx::from_int(5) {
+                            moving_rail_factories.insert(muid);
+                        }
+                        let wagons: Vec<ContainerId> = t
+                            .cars
+                            .iter()
+                            .filter_map(|c| c.cargo)
+                            .collect();
+                        onboard_wagons.insert(muid, wagons);
+                    }
+                }
+            }
+        }
         let Some(m) = self.mining.as_mut() else {
             return;
         };
@@ -1396,14 +1422,27 @@ impl BlastRange {
             let threshold = (u128::from(cost)*u128::from(next_tick)).div_ceil(u128::from(build.max(1))) as u64;
             let want = threshold.saturating_sub(paid);
             if want > 0 {
-                let store = h.store(sides[usize::from(line.slot)]);
-                let connected = supply.0 == 0 || !is_factory(self.units[usize::from(line.slot)].kind)
-                    || quotes.binary_search_by_key(&usize::from(line.slot), |(id, _, _)| *id).ok().and_then(|index| quotes.get(index)).is_some_and(|(_, source, cost)| {
-                        p.pipes.get(&usize::from(line.slot)).is_some_and(|pipe| pipe.source == *source && ledger.held(pipe.container) >= *cost)
-                    });
-                let mut moved = if connected { ledger.transfer(store, line.blank, want) } else { 0 };
+                let factory = usize::from(line.slot);
+                let mut moved = if let Some(wagons) = onboard_wagons.get(&factory) {
+                    // Mobile `RailFieldFactory` mounted on a train deck draws build matter
+                    // directly from coupled ore wagons on its own consist (no global teleport!).
+                    let mut sum = 0u64;
+                    for &wcid in wagons {
+                        if sum >= want {
+                            break;
+                        }
+                        sum += ledger.transfer(wcid, line.blank, want - sum);
+                    }
+                    sum
+                } else {
+                    let store = h.store(sides[factory]);
+                    let connected = supply.0 == 0 || !is_factory(self.units[factory].kind)
+                        || quotes.binary_search_by_key(&factory, |(id, _, _)| *id).ok().and_then(|index| quotes.get(index)).is_some_and(|(_, source, cost)| {
+                            p.pipes.get(&factory).is_some_and(|pipe| pipe.source == *source && ledger.held(pipe.container) >= *cost)
+                        });
+                    if connected { ledger.transfer(store, line.blank, want) } else { 0 }
+                };
                 if moved < want {
-                    let factory = usize::from(line.slot);
                     let from = self.units[factory].motion.pos;
                     // Nearby commanders can feed their own universal stock
                     // directly into an allied factory. No matter is created.
@@ -1458,11 +1497,29 @@ impl BlastRange {
                 self.production_mut().capped += 1;
                 continue;
             }
+            if moving_rail_factories.contains(&slot) {
+                // Mounted field factories hold vehicle launch until the train stops!
+                self.production_mut().blocked += 1;
+                continue;
+            }
             let Some(spot) = self.production_spot(slot, kind, allied) else {
                 self.production_mut().blocked += 1;
                 continue;
             };
-            let product = self.spawn(kind, allied, spot.launch.unwrap_or(spot.exterior), blank);
+            let mut spawn_at = spot.launch.unwrap_or(spot.exterior);
+            if onboard_wagons.contains_key(&slot)
+                && spawn_at[0] >= 0
+                && spawn_at[2] >= 0
+                && spawn_at[0] < self.size[0] as i32
+                && spawn_at[2] < self.size[2] as i32
+            {
+                // Drop launched vehicles cleanly onto ground level beside the deck (never floating!).
+                spawn_at[1] = self
+                    .world
+                    .column_ceiling(spawn_at[0] as u32, spawn_at[2] as u32)
+                    as i32;
+            }
+            let product = self.spawn(kind, allied, spawn_at, blank);
             if is_factory(self.units[slot].kind) {
                 let quarter = fx::angle::FULL / 4;
                 let head = (self.units[slot].motion.drive.head + fx::angle::FULL / 2).rem_euclid(fx::angle::FULL) / quarter * quarter;

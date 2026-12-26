@@ -1166,25 +1166,26 @@ fn lines_are_kept_in_slot_order() {
 /// Leave exactly one roster slot for the two competing production lines.
 fn crowded() -> RangeLayout {
     let mut l = layout();
-    l.size = [1600, 192, 1600];
+    l.size = [2400, 192, 2400];
     l.clear_min = [1, 1];
-    l.clear_max = [1599, 1599];
+    l.clear_max = [2399, 2399];
     l.units.clear();
-    for row in 0..(MAX_RANGE_UNITS - 3).div_ceil(16) {
-        for col in 0..16 {
+    let cols = 32usize;
+    for row in 0..(MAX_RANGE_UNITS - 3).div_ceil(cols) {
+        for col in 0..cols {
             if l.units.len() == MAX_RANGE_UNITS - 3 {
                 break;
             }
             l.units.push(RangeUnitDef {
                 kind: RangeUnitKind::Tank,
                 allied: true,
-                at: [100 + 80 * col as i32, 16, 100 + 60 * row as i32],
+                at: [80 + 60 * col as i32, 16, 80 + 60 * row as i32],
                 weapon: None,
             });
         }
     }
-    l.units.push(base(true, [200, 16, 1000]));
-    l.units.push(base(true, [900, 16, 1000]));
+    l.units.push(base(true, [200, 16, 2150]));
+    l.units.push(base(true, [900, 16, 2150]));
     l
 }
 

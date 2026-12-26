@@ -83,11 +83,14 @@ fn priority_rank(kind: RangeUnitKind, allied: bool, selected: bool) -> u8 {
             | PowerPlantT1
             | PowerPlantT2
             | PowerPlantT3
+            | RailDepot
+            | RailFieldFactory
+            | RailLoader
     ) {
         2
     } else if kind == SkobaDrone {
         5
-    } else if matches!(kind, Crawler | PryahaT4 | KupelT4) {
+    } else if matches!(kind, Crawler | PryahaT4 | KupelT4 | RailWagon | RailDeck) {
         4
     } else {
         3

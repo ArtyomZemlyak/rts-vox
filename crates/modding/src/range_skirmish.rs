@@ -361,7 +361,14 @@ mod tests {
                             | RangeUnitKind::KilFactoryT2
                             | RangeUnitKind::KilFactoryT3
                             | RangeUnitKind::KilFactoryT4
-                            | RangeUnitKind::SkobaDrone => 0,
+                            | RangeUnitKind::SkobaDrone
+                            | RangeUnitKind::RailLoco
+                            | RangeUnitKind::RailWagon
+                            | RangeUnitKind::RailDeck
+                            | RangeUnitKind::RailBorer
+                            | RangeUnitKind::RailLoader
+                            | RangeUnitKind::RailDepot
+                            | RangeUnitKind::RailFieldFactory => 0,
                             RangeUnitKind::Tank
                             | RangeUnitKind::Meridian
                             | RangeUnitKind::Iris
@@ -422,6 +429,13 @@ mod tests {
                     | RangeUnitKind::PowerPlantT1
                     | RangeUnitKind::PowerPlantT2
                     | RangeUnitKind::PowerPlantT3
+                    | RangeUnitKind::RailLoco
+                    | RangeUnitKind::RailWagon
+                    | RangeUnitKind::RailDeck
+                    | RangeUnitKind::RailBorer
+                    | RangeUnitKind::RailLoader
+                    | RangeUnitKind::RailDepot
+                    | RangeUnitKind::RailFieldFactory
             ))
             .all(|kind| focus.contains(kind)));
         assert!(stock(STOCK.len()).is_err());
@@ -493,6 +507,13 @@ mod tests {
                         | RangeUnitKind::KilFactoryT1
                         | RangeUnitKind::KilFactoryT2
                         | RangeUnitKind::KilFactoryT3
+                        | RangeUnitKind::RailLoco
+                        | RangeUnitKind::RailWagon
+                        | RangeUnitKind::RailDeck
+                        | RangeUnitKind::RailBorer
+                        | RangeUnitKind::RailLoader
+                        | RangeUnitKind::RailDepot
+                        | RangeUnitKind::RailFieldFactory
                         | RangeUnitKind::KilFactoryT4
                         | RangeUnitKind::SkobaDrone
                         | RangeUnitKind::PowerPlantT1

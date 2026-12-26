@@ -67,11 +67,21 @@ pub(crate) struct Haul {
     pub search_deferred: u64,
 }
 
-/// Each side's cap: the base store plus the stores of its living docks.
-fn caps(data: &RangeEconomy, base: Amount, units: &[RangeUnit], sides: &[bool]) -> [Amount; 2] {
+fn under_construction(c: Option<&super::construction::Construction>, id: usize) -> bool {
+    c.is_some_and(|c| c.is_under_construction(id))
+}
+
+/// Each side's cap: the base store plus the stores of its living finished docks.
+fn caps(
+    data: &RangeEconomy,
+    base: Amount,
+    units: &[RangeUnit],
+    sides: &[bool],
+    construction: Option<&super::construction::Construction>,
+) -> [Amount; 2] {
     let mut caps = [base; 2];
-    for (u, allied) in units.iter().zip(sides) {
-        if u.status.alive {
+    for (id, (u, allied)) in units.iter().zip(sides).enumerate() {
+        if u.status.alive && !under_construction(construction, id) {
             let side = usize::from(!allied);
             caps[side] = caps[side].saturating_add(data.store(u.kind));
         }
@@ -238,7 +248,7 @@ impl Haul {
         allied_store: ContainerId,
     ) -> Self {
         let bank = data.bank.expect("a haul has its bank section");
-        let caps = caps(data, bank.base_store, units, &sides);
+        let caps = caps(data, bank.base_store, units, &sides, None);
         // Container 1 is empty: only its cap changes.
         ledger.lower_cap(allied_store, caps[0]);
         let enemy = ledger.create(Kind::Depot, 0, caps[1]);
@@ -272,24 +282,52 @@ impl Haul {
     pub fn store(&self, allied: bool) -> ContainerId {
         self.stores[usize::from(!allied)]
     }
-    /// Whether `dock` takes `id`'s cargo: alive, of its side, with a store.
-    fn dock_ok(&self, data: &RangeEconomy, units: &[RangeUnit], id: usize, dock: usize) -> bool {
-        units
-            .get(dock)
-            .is_some_and(|d| d.status.alive && data.store(d.kind) > 0
-                && !matches!(d.kind,
-                    modding::range::RangeUnitKind::KilFactoryT1
-                    | modding::range::RangeUnitKind::KilFactoryT2
-                    | modding::range::RangeUnitKind::KilFactoryT3
-                    | modding::range::RangeUnitKind::KilFactoryT4))
+    /// Whether `dock` takes `id`'s cargo: alive, finished, of its side, with a store
+    /// (or a live registered `RailLoader` portal in `LoadToTrain` mode).
+    fn dock_ok(
+        &self,
+        data: &RangeEconomy,
+        units: &[RangeUnit],
+        construction: Option<&super::construction::Construction>,
+        rails: Option<&super::super::rail::RailNetwork>,
+        id: usize,
+        dock: usize,
+    ) -> bool {
+        let is_rail_loader = rails.is_some_and(|r| {
+            r.loaders.iter().any(|l| {
+                l.unit_id == dock
+                    && l.allied == self.sides[id]
+                    && l.mode == super::super::rail::LoaderMode::LoadToTrain
+            })
+        });
+        !under_construction(construction, dock)
+            && units.get(dock).is_some_and(|d| {
+                d.status.alive
+                    && (is_rail_loader
+                        || (data.store(d.kind) > 0
+                            && !matches!(
+                                d.kind,
+                                modding::range::RangeUnitKind::KilFactoryT1
+                                    | modding::range::RangeUnitKind::KilFactoryT2
+                                    | modding::range::RangeUnitKind::KilFactoryT3
+                                    | modding::range::RangeUnitKind::KilFactoryT4
+                            )))
+            })
             && self.sides[dock] == self.sides[id]
     }
-    /// The nearest living dock of `id`'s side by squared distance; ties go
+    /// The nearest living finished dock of `id`'s side by squared distance; ties go
     /// to the lower slot.
-    fn nearest_dock(&self, data: &RangeEconomy, units: &[RangeUnit], id: usize) -> Option<usize> {
+    fn nearest_dock(
+        &self,
+        data: &RangeEconomy,
+        units: &[RangeUnit],
+        construction: Option<&super::construction::Construction>,
+        rails: Option<&super::super::rail::RailNetwork>,
+        id: usize,
+    ) -> Option<usize> {
         let mut best: Option<(i64, usize)> = None;
         for dock in 0..units.len() {
-            if !self.dock_ok(data, units, id, dock) {
+            if !self.dock_ok(data, units, construction, rails, id, dock) {
                 continue;
             }
             let d = distance2(&units[id], &units[dock]);
@@ -375,15 +413,31 @@ impl BlastRange {
         }
         let m = self.mining.as_ref()?;
         let h = m.haul.as_ref()?;
-        if self.matter.economy.ledger.room(h.store_of(id)) == 0
-            || requested_dock.is_some_and(|d| !h.dock_ok(&m.data, &self.units, id, d))
+        let constr = m.construction.as_ref();
+        let rails_ref = self.rails.as_ref();
+        let loader_has_room = requested_dock.is_some_and(|d| {
+            rails_ref.is_some_and(|r| {
+                r.loaders.iter().any(|l| {
+                    l.unit_id == d
+                        && l.mode == super::super::rail::LoaderMode::LoadToTrain
+                        && self.matter.economy.ledger.room(l.buffer) > 0
+                })
+            })
+        });
+        if (self.matter.economy.ledger.room(h.store_of(id)) == 0 && !loader_has_room)
+            || requested_dock.is_some_and(|d| !h.dock_ok(&m.data, &self.units, constr, rails_ref, id, d))
         {
             return None;
         }
-        let dock = requested_dock.or_else(|| (0..self.units.len())
-            .filter(|&d| self.units[d].kind == RangeUnitKind::GrebenStorage && h.dock_ok(&m.data, &self.units, id, d))
-            .min_by_key(|&d| (distance2(&self.units[id], &self.units[d]), d))
-            .or_else(|| h.nearest_dock(&m.data, &self.units, id)));
+        let dock = requested_dock.or_else(|| {
+            (0..self.units.len())
+                .filter(|&d| {
+                    self.units[d].kind == RangeUnitKind::GrebenStorage
+                        && h.dock_ok(&m.data, &self.units, constr, rails_ref, id, d)
+                })
+                .min_by_key(|&d| (distance2(&self.units[id], &self.units[d]), d))
+                .or_else(|| h.nearest_dock(&m.data, &self.units, constr, rails_ref, id))
+        });
         u16::try_from(dock?).ok()
     }
 
@@ -477,6 +531,9 @@ impl BlastRange {
     }
     /// A unit's tank: matter held and its capacity; `None` without one.
     pub fn tank_fill(&self, id: usize) -> Option<(Amount, Amount)> {
+        if let Some(cargo) = self.rail_wagon_cargo(id) {
+            return Some(cargo);
+        }
         let tank = self.mining.as_ref()?.tank(id)?;
         let c = self.matter.economy.ledger.get(tank);
         Some((c.held, c.cap))
@@ -525,9 +582,11 @@ impl BlastRange {
                 rubble,
                 matter,
                 bodies,
+                rails,
                 tick,
                 ..
             } = self;
+            let rails_ref = rails.as_ref();
             let Some(m) = mining.as_mut() else {
                 return;
             };
@@ -537,15 +596,17 @@ impl BlastRange {
                 inflight,
                 haul,
                 regions,
+                construction,
                 ..
             } = m;
+            let constr = construction.as_ref();
             let Some(h) = haul.as_mut() else {
                 return;
             };
             let ledger = &mut matter.economy.ledger;
             // A dock that died lowers its side's cap; the excess is lost to
             // OverCap (07-economy, order on a store's destruction).
-            let caps = caps(data, h.bank.base_store, units, &h.sides);
+            let caps = caps(data, h.bank.base_store, units, &h.sides, constr);
             for (store, cap) in h.stores.into_iter().zip(caps) {
                 if ledger.get(store).cap != cap {
                     ledger.lower_cap(store, cap);
@@ -595,12 +656,14 @@ impl BlastRange {
                         .get(id)
                         .copied()
                         .flatten()
-                        .filter(|&d| h.dock_ok(data, units, id, usize::from(d)));
+                        .filter(|&d| h.dock_ok(data, units, constr, rails_ref, id, usize::from(d)));
                     h.legs[id] = Leg::Hauling(explicit_dock);
                 }
                 let dig_reach = data.kind(units[id].kind).map_or(0, |k| k.dig_reach);
                 match h.legs[id] {
-                    Leg::Hauling(Some(dock)) if h.dock_ok(data, units, id, usize::from(dock)) => {
+                    Leg::Hauling(Some(dock))
+                        if h.dock_ok(data, units, constr, rails_ref, id, usize::from(dock)) =>
+                    {
                         trips.push(Trip {
                             id,
                             dock: usize::from(dock),
@@ -634,7 +697,7 @@ impl BlastRange {
                 for step in 0..take {
                     let (id, tank, face, dig_reach) = need[(start + step) % n];
                     h.searches += 1;
-                    match h.nearest_dock(data, units, id) {
+                    match h.nearest_dock(data, units, constr, rails_ref, id) {
                         Some(dock) => {
                             h.legs[id] = Leg::Hauling(Some(dock as u16));
                             trips.push(Trip {
@@ -742,17 +805,35 @@ impl BlastRange {
                 } else {
                     u64::MAX
                 };
-                let (unloaded, delivered) = regions.refine_at_dock(
-                    ledger,
-                    data,
-                    h.bank,
-                    t.tank,
-                    store,
-                    t.dock as u16,
-                    limit,
-                );
-                h.delivered += delivered;
-                h.unloaded += unloaded;
+                let rail_loader_buf = rails_ref.and_then(|r| {
+                    r.loaders
+                        .iter()
+                        .find(|l| {
+                            l.unit_id == t.dock
+                                && l.mode == super::super::rail::LoaderMode::LoadToTrain
+                        })
+                        .map(|l| l.buffer)
+                });
+                if let Some(loader_buf) = rail_loader_buf {
+                    // Crawler dumps raw ore into the RailLoader buffer (0 refining loss
+                    // until the train unloads at destination!).
+                    let moved = ledger.transfer(t.tank, loader_buf, limit);
+                    regions.clamp_mix_to_held(t.tank, ledger.held(t.tank));
+                    h.delivered += moved;
+                    h.unloaded += moved;
+                } else {
+                    let (unloaded, delivered) = regions.refine_at_dock(
+                        ledger,
+                        data,
+                        h.bank,
+                        t.tank,
+                        store,
+                        t.dock as u16,
+                        limit,
+                    );
+                    h.delivered += delivered;
+                    h.unloaded += unloaded;
+                }
                 if ledger.held(t.tank) > 0 {
                     // The store is full: the cargo waits at the dock.
                     continue;

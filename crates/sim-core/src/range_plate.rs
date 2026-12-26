@@ -10,34 +10,55 @@ use voxel::{
     World,
 };
 
+/// A runtime-authored elevated bridge span (e.g., player-constructed railway
+/// viaduct) watched by the segmented plate-failure check alongside static
+/// `RangeLayout::blocks`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DynamicSpan {
+    pub deck: RangeBlock,
+    pub piers: Vec<RangeBlock>,
+}
+
 struct Support<'a> {
     block: &'a RangeBlock,
     centre: [i32; 2],
     area: u32,
 }
 
-fn support<'a>(w: &World, b: &'a RangeBlock, roof: &RangeBlock) -> Support<'a> {
+fn support_strided<'a>(
+    w: &World,
+    b: &'a RangeBlock,
+    roof: &RangeBlock,
+    stride: u32,
+) -> Support<'a> {
     let x0 = b.min[0].max(roof.min[0]).max(0) as u32;
     let x1 = b.max[0].min(roof.max[0]).max(0) as u32;
     let z0 = b.min[2].max(roof.min[2]).max(0) as u32;
     let z1 = b.max[2].min(roof.max[2]).max(0) as u32;
-    let mut area = 0;
-    // Follow each column to the world foundation, including material changes.
-    // A steel cap overlapping the deck is not an independent support when the
-    // concrete pier below it has been severed. Stop at the first gap so empty
-    // space below broad caps is cheap to reject.
-    for z in z0..z1 {
-        for x in x0..x1 {
+    let step = stride.max(1);
+    let mut sampled = 0u32;
+    let mut z = z0;
+    while z < z1 {
+        let mut x = x0;
+        while x < x1 {
             if (0..roof.min[1] as u32).rev().all(|y| w.solid(x, y, z)) {
-                area += 1;
+                sampled += 1;
             }
+            x += step;
         }
+        z += step;
     }
+    let max_area = x1.saturating_sub(x0).saturating_mul(z1.saturating_sub(z0));
+    let area = sampled.saturating_mul(step).saturating_mul(step).min(max_area);
     Support {
         block: b,
         centre: [(x0 as i32 + x1 as i32) / 2, (z0 as i32 + z1 as i32) / 2],
         area,
     }
+}
+
+fn support<'a>(w: &World, b: &'a RangeBlock, roof: &RangeBlock) -> Support<'a> {
+    support_strided(w, b, roof, 1)
 }
 
 /// A plate that tears crushes the supports too weak to carry it
@@ -329,6 +350,31 @@ fn is_roof(roof: &RangeBlock) -> bool {
         && (2..=12).contains(&thick)
         && roof.min[1] > 8
 }
+
+/// Long multi-pier viaduct decks that exceed `is_roof`'s 512-voxel span /
+/// 12-voxel thickness bounds (e.g., canyon bridges on `range-ore-junction`,
+/// `range-alpine-pass`, `range-quarries`, `range-wind-ridge`). Strictly
+/// disjoint from `is_roof` so ordinary roofs and `range-km` are untouched.
+fn is_viaduct_deck(b: &RangeBlock) -> bool {
+    if is_roof(b) || b.material == 0 || b.min[1] <= 16 {
+        return false;
+    }
+    let sx = b.max[0] - b.min[0];
+    let sz = b.max[2] - b.min[2];
+    let thick = b.max[1] - b.min[1];
+    let long = sx.max(sz);
+    let wide = sx.min(sz);
+    long > 512 && (48..=960).contains(&wide) && (8..=24).contains(&thick)
+}
+
+/// Maximum horizontal side (in voxels) of a single detached viaduct slab so
+/// each resulting `Body` stays bounded in memory and simulation cost.
+const VIADUCT_SLAB_MAX: i32 = 160;
+/// Piers whose centers along the long axis lie within this distance (voxels)
+/// belong to the same structural bent / station (handles paired left/right
+/// columns such as `range-wind-ridge`).
+const PIER_STATION_CLUSTER: i32 = 120;
+
 /// Whether an edit makes the plate check look at this roof.
 fn under(roof: &RangeBlock, e: &Edit) -> bool {
     (e.x as i32) >= roof.min[0]
@@ -379,15 +425,34 @@ impl EditTiles {
     }
 }
 
-/// The roofs the plate check watches, picked out of the layout's blocks
-/// once per pass rather than once per edit: a drain after a salvo holds
+/// The roofs, viaducts, and dynamic bridge spans the plate check watches,
+/// picked once per pass rather than once per edit: a drain after a salvo holds
 /// tens of thousands of edits, and a large map thousands of blocks.
 pub(super) struct Watch<'a>(Vec<&'a RangeBlock>);
 impl<'a> Watch<'a> {
+    #[allow(dead_code)]
     pub(super) fn of(layout: &'a RangeLayout) -> Self {
-        Self(layout.blocks.iter().filter(|b| is_roof(b)).collect())
+        Self::of_with_spans(Some(layout), &[])
     }
-    /// Whether an edit would make the plate check look at any roof
+    pub(super) fn of_with_spans(
+        layout: Option<&'a RangeLayout>,
+        dynamic_spans: &'a [DynamicSpan],
+    ) -> Self {
+        let mut watched = Vec::new();
+        if let Some(layout) = layout {
+            watched.extend(
+                layout
+                    .blocks
+                    .iter()
+                    .filter(|b| is_roof(b) || is_viaduct_deck(b)),
+            );
+        }
+        for span in dynamic_spans {
+            watched.push(&span.deck);
+        }
+        Self(watched)
+    }
+    /// Whether an edit would make the plate check look at any watched span
     /// (ADR-645: such an edit in a waiting region is kept for later).
     pub(super) fn watches(&self, e: &Edit) -> bool {
         self.0.iter().any(|roof| under(roof, e))
@@ -431,9 +496,43 @@ pub(super) fn fracture_iter_budgeted(
 /// an affected roof actually has failing headers and non-pulverizing weak
 /// supports (`upper_bound_pieces > 0`), avoiding debris-pool scans on roof-free
 /// layouts and ordinary non-plate collapse edits.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fracture_iter_budgeted_lazy<C>(
     layout: &RangeLayout,
+    w: &mut World,
+    bodies: &mut Bodies,
+    edits: impl Iterator<Item = Edit> + Clone,
+    crumbs: &mut Vec<([u32; 3], Mat)>,
+    crumb_room: &mut usize,
+    ctx: &mut C,
+    max_crumb_capacity: impl FnMut(&mut C, &World, &Bodies) -> usize,
+    fragment_side: u8,
+    canopy_pulverize_mask: u32,
+    deferred: &mut Vec<Edit>,
+    material: impl Fn(&C, u16) -> Option<(u32, u32, u32)>,
+) -> usize {
+    fracture_iter_budgeted_lazy_with_spans(
+        Some(layout),
+        &[],
+        w,
+        bodies,
+        edits,
+        crumbs,
+        crumb_room,
+        ctx,
+        max_crumb_capacity,
+        fragment_side,
+        canopy_pulverize_mask,
+        deferred,
+        material,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fracture_iter_budgeted_lazy_with_spans<C>(
+    layout: Option<&RangeLayout>,
+    dynamic_spans: &[DynamicSpan],
     w: &mut World,
     bodies: &mut Bodies,
     edits: impl Iterator<Item = Edit> + Clone,
@@ -447,11 +546,14 @@ pub(super) fn fracture_iter_budgeted_lazy<C>(
     material: impl Fn(&C, u16) -> Option<(u32, u32, u32)>,
 ) -> usize {
     let mut torn = 0;
-    if !layout.blocks.iter().any(is_roof) {
+    let has_roofs = layout.is_some_and(|l| l.blocks.iter().any(is_roof));
+    let has_viaducts = layout.is_some_and(|l| l.blocks.iter().any(is_viaduct_deck));
+    if !has_roofs && !has_viaducts && dynamic_spans.is_empty() {
         return torn;
     }
     let mut cached_max_crumb_cap: Option<usize> = None;
     let near = EditTiles::of(edits.clone());
+    if let Some(layout) = layout {
     for roof in &layout.blocks {
         let sx = roof.max[0] - roof.min[0];
         let sz = roof.max[2] - roof.min[2];
@@ -701,6 +803,573 @@ pub(super) fn fracture_iter_budgeted_lazy<C>(
                 }
                 torn += 1;
             }
+        }
+    }
+    } // if let Some(layout)
+
+    // Segmented viaduct decks from static layout blocks.
+    if let Some(layout) = layout {
+        for deck in &layout.blocks {
+            if !is_viaduct_deck(deck) || !near.may_reach(deck) {
+                continue;
+            }
+            let piers: Vec<&RangeBlock> = layout
+                .blocks
+                .iter()
+                .filter(|b| {
+                    b.material != 0
+                        && b.max[1] >= deck.min[1]
+                        && b.min[1] < deck.min[1]
+                        && b.min[0] < deck.max[0]
+                        && b.max[0] > deck.min[0]
+                        && b.min[2] < deck.max[2]
+                        && b.max[2] > deck.min[2]
+                })
+                .collect();
+            torn += fracture_viaduct_span(
+                Some(layout),
+                deck,
+                &piers,
+                w,
+                bodies,
+                edits.clone(),
+                crumbs,
+                crumb_room,
+                ctx,
+                &mut max_crumb_capacity,
+                &mut cached_max_crumb_cap,
+                fragment_side,
+                canopy_pulverize_mask,
+                deferred,
+                &material,
+            );
+        }
+    }
+
+    // Dynamic runtime bridge spans (e.g., player-built railway bridges).
+    for span in dynamic_spans {
+        if !near.may_reach(&span.deck) {
+            continue;
+        }
+        let piers: Vec<&RangeBlock> = span.piers.iter().collect();
+        torn += fracture_viaduct_span(
+            layout,
+            &span.deck,
+            &piers,
+            w,
+            bodies,
+            edits.clone(),
+            crumbs,
+            crumb_room,
+            ctx,
+            &mut max_crumb_capacity,
+            &mut cached_max_crumb_cap,
+            fragment_side,
+            canopy_pulverize_mask,
+            deferred,
+            &material,
+        );
+    }
+
+    torn
+}
+
+struct PierStation {
+    min_l: i32,
+    max_l: i32,
+    center_l: i32,
+    area: u32,
+    pier_indices: Vec<usize>,
+}
+
+fn abutment_supported(w: &World, deck: &RangeBlock, long_axis: usize, lo: i32, hi: i32) -> bool {
+    let cross_axis = if long_axis == 0 { 2 } else { 0 };
+    let c0 = deck.min[cross_axis].max(0) as u32;
+    let c1 = deck.max[cross_axis].max(0) as u32;
+    let l0 = lo.max(0) as u32;
+    let l1 = hi.max(0) as u32;
+    if l0 >= l1 || c0 >= c1 {
+        return false;
+    }
+    let wide = c1 - c0;
+    let stride = if wide > 128 { 4u32 } else { 1u32 };
+    let mut sampled = 0u32;
+    let mut total = 0u32;
+    let mut l = l0;
+    while l < l1 {
+        let mut c = c0;
+        while c < c1 {
+            total += 1;
+            let (x, z) = if long_axis == 0 { (l, c) } else { (c, l) };
+            if (0..deck.min[1] as u32).rev().all(|y| w.solid(x, y, z)) {
+                sampled += 1;
+            }
+            c += stride;
+        }
+        l += stride;
+    }
+    total > 0 && sampled * 4 >= total
+}
+
+fn collect_viaduct_crush_cells<'a>(
+    w: &World,
+    deck: &RangeBlock,
+    weak: impl Iterator<Item = &'a Support<'a>>,
+    crumb_room: usize,
+    canopy_pulverize_mask: u32,
+) -> Result<Vec<([u32; 3], Mat)>, ()> {
+    let mut leaving = BTreeSet::new();
+    for e in w.transfers() {
+        if e.mat == AIR {
+            leaving.insert([e.x, e.y, e.z]);
+        } else {
+            leaving.remove(&[e.x, e.y, e.z]);
+        }
+    }
+    let mut cells = BTreeMap::new();
+    for s in weak {
+        let bx = (s.block.max[0].min(deck.max[0]) - s.block.min[0].max(deck.min[0])).max(0) as u64;
+        let by = (s.block.max[1].min(deck.min[1]) - s.block.min[1].max(0)).max(0) as u64;
+        let bz = (s.block.max[2].min(deck.max[2]) - s.block.min[2].max(deck.min[2])).max(0) as u64;
+        let giant_pier = bx.saturating_mul(by).saturating_mul(bz) > 16_384;
+        if giant_pier && s.area == 0 {
+            // Giant canyon pier already fully severed from ground; leave any
+            // disconnected stump to ordinary gravity/connectivity rather than
+            // overflowing the fragment pool.
+            continue;
+        }
+        let y_lo = if giant_pier {
+            // Shear only the thin contact band under the deck on remaining
+            // load-bearing columns so the falling deck cleanly clears the stump.
+            (deck.min[1] - 2).max(s.block.min[1]).max(0)
+        } else {
+            s.block.min[1].max(0)
+        };
+        let y_hi = s.block.max[1].min(deck.min[1]);
+        let z_lo = if giant_pier {
+            s.block.min[2].max(deck.min[2]).max(0)
+        } else {
+            s.block.min[2].max(deck.min[2] - 16).max(0)
+        };
+        let z_hi = if giant_pier {
+            s.block.max[2].min(deck.max[2])
+        } else {
+            s.block.max[2].min(deck.max[2] + 16)
+        };
+        let x_lo = if giant_pier {
+            s.block.min[0].max(deck.min[0]).max(0)
+        } else {
+            s.block.min[0].max(deck.min[0] - 16).max(0)
+        };
+        let x_hi = if giant_pier {
+            s.block.max[0].min(deck.max[0])
+        } else {
+            s.block.max[0].min(deck.max[0] + 16)
+        };
+        for z in z_lo..z_hi {
+            for x in x_lo..x_hi {
+                if giant_pier
+                    && !(0..deck.min[1] as u32)
+                        .rev()
+                        .all(|cy| w.solid(x as u32, cy, z as u32))
+                {
+                    continue;
+                }
+                for y in y_lo..y_hi {
+                    let p = [x as u32, y as u32, z as u32];
+                    let m = w.material(p[0], p[1], p[2]);
+                    if m == s.block.material
+                        && !deck.contains([x, y, z])
+                        && !w.on_frame(p[0], p[1], p[2])
+                        && !leaving.contains(&p)
+                    {
+                        let pulverizes = canopy_pulverize_mask != 0
+                            && m < 32
+                            && (canopy_pulverize_mask & (1u32 << m)) != 0;
+                        if crumb_room == 0 && !pulverizes {
+                            return Err(());
+                        }
+                        cells.insert(p, m);
+                    }
+                }
+            }
+        }
+    }
+    Ok(cells.into_iter().collect())
+}
+
+fn plan_viaduct_slabs(
+    layout: Option<&RangeLayout>,
+    w: &World,
+    deck: &RangeBlock,
+    slab_headers: &[(i32, i32, i32, i32, i32, i32)],
+) -> Vec<(Vec<(u32, u32, u32)>, i32, i32)> {
+    let thick = (deck.max[1] - deck.min[1]).max(1);
+    let mut planned = Vec::new();
+    for &(x0, x1, z0, z1, dx, dz) in slab_headers {
+        let mut cells = Vec::with_capacity(((x1 - x0) * (z1 - z0) * thick) as usize);
+        // Capture ALL solid materials inside the deck box (structural deck + inlaid road).
+        for yy in deck.min[1]..deck.max[1] {
+            for zz in z0..z1 {
+                for xx in x0..x1 {
+                    let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
+                    if w.material(ux, uy, uz) != AIR && !w.has_pending_dig(ux, uy, uz) {
+                        cells.push((ux, uy, uz));
+                    }
+                }
+            }
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        // Also detach guardrails / top fittings sitting directly on `deck.max[1]`.
+        if let Some(layout) = layout {
+            for fitting in layout.blocks.iter().filter(|b| {
+                b.material != 0
+                    && b.min[1] == deck.max[1]
+                    && b.max[1] - b.min[1] <= 32
+                    && b.min[0] < x1
+                    && b.max[0] > x0
+                    && b.min[2] < z1
+                    && b.max[2] > z0
+            }) {
+                for yy in fitting.min[1]..fitting.max[1] {
+                    for zz in fitting.min[2].max(z0)..fitting.max[2].min(z1) {
+                        for xx in fitting.min[0].max(x0)..fitting.max[0].min(x1) {
+                            let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
+                            if w.material(ux, uy, uz) == fitting.material
+                                && !w.has_pending_dig(ux, uy, uz)
+                            {
+                                cells.push((ux, uy, uz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        if cells.iter().any(|&(x, y, z)| w.on_frame(x, y, z)) {
+            continue;
+        }
+        if voxel::bodies::Body::from_world_cells(w, &cells).is_none() {
+            continue;
+        }
+        planned.push((cells, dx, dz));
+    }
+    planned
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fracture_viaduct_span<C>(
+    layout: Option<&RangeLayout>,
+    deck: &RangeBlock,
+    pier_blocks: &[&RangeBlock],
+    w: &mut World,
+    bodies: &mut Bodies,
+    edits: impl Iterator<Item = Edit> + Clone,
+    crumbs: &mut Vec<([u32; 3], Mat)>,
+    crumb_room: &mut usize,
+    ctx: &mut C,
+    max_crumb_capacity: &mut impl FnMut(&mut C, &World, &Bodies) -> usize,
+    cached_max_crumb_cap: &mut Option<usize>,
+    fragment_side: u8,
+    canopy_pulverize_mask: u32,
+    deferred: &mut Vec<Edit>,
+    material: &impl Fn(&C, u16) -> Option<(u32, u32, u32)>,
+) -> usize {
+    if pier_blocks.is_empty() {
+        return 0;
+    }
+    let Some((strength, density, bend_span)) = material(ctx, deck.material) else {
+        return 0;
+    };
+    if strength == 0 || density == 0 {
+        return 0;
+    }
+    let Some(trigger_edit) = edits.clone().find(|e| under(deck, e)) else {
+        return 0;
+    };
+
+    let sx = deck.max[0] - deck.min[0];
+    let sz = deck.max[2] - deck.min[2];
+    let thick = deck.max[1] - deck.min[1];
+    let long_axis = if sx >= sz { 0 } else { 2 };
+    let cross_axis = if long_axis == 0 { 2 } else { 0 };
+    let wide = if long_axis == 0 { sz } else { sx };
+    let lo = deck.min[long_axis];
+    let hi = deck.max[long_axis];
+
+    // Evaluate each pier's column support using stride 4 for massive canyon piers
+    // and exact stride 1 for compact player-built bridge piers.
+    let supports: Vec<Support<'_>> = pier_blocks
+        .iter()
+        .map(|&b| {
+            let bx = (b.max[0].min(deck.max[0]) - b.min[0].max(deck.min[0])).max(0) as u64;
+            let bz = (b.max[2].min(deck.max[2]) - b.min[2].max(deck.min[2])).max(0) as u64;
+            let stride = if bx * bz > 4096 { 4 } else { 1 };
+            support_strided(w, b, deck, stride)
+        })
+        .collect();
+
+    // Cluster piers into structural stations along the long axis.
+    let mut order: Vec<usize> = (0..supports.len()).collect();
+    order.sort_by_key(|&i| {
+        let b = supports[i].block;
+        ((b.min[long_axis] + b.max[long_axis]) / 2, b.min[long_axis], i)
+    });
+    let mut stations: Vec<PierStation> = Vec::new();
+    for idx in order {
+        let b = supports[idx].block;
+        let p_min = b.min[long_axis].max(lo);
+        let p_max = b.max[long_axis].min(hi);
+        let p_mid = (p_min + p_max) / 2;
+        if let Some(last) = stations.last_mut() {
+            if (p_mid - last.center_l).abs() <= PIER_STATION_CLUSTER {
+                last.min_l = last.min_l.min(p_min);
+                last.max_l = last.max_l.max(p_max);
+                last.center_l = (last.min_l + last.max_l) / 2;
+                last.area = last.area.saturating_add(supports[idx].area);
+                last.pier_indices.push(idx);
+                continue;
+            }
+        }
+        stations.push(PierStation {
+            min_l: p_min,
+            max_l: p_max,
+            center_l: p_mid,
+            area: supports[idx].area,
+            pier_indices: vec![idx],
+        });
+    }
+    if stations.is_empty() {
+        return 0;
+    }
+
+    // Determine nominal authored bay spacing and each station's required compressive area.
+    let mut nominal_pos = Vec::with_capacity(stations.len() + 2);
+    nominal_pos.push(lo);
+    for st in &stations {
+        nominal_pos.push(st.center_l);
+    }
+    nominal_pos.push(hi);
+    let mut nominal_max_bay = 0i32;
+    for pair in nominal_pos.windows(2) {
+        nominal_max_bay = nominal_max_bay.max(pair[1] - pair[0]);
+    }
+    let station_live: Vec<bool> = stations
+        .iter()
+        .enumerate()
+        .map(|(i, st)| {
+            let prev = nominal_pos[i];
+            let next = nominal_pos[i + 2];
+            let trib_len = ((next - prev) / 2).max(1) as u64;
+            let needed = (trib_len * wide as u64 * thick as u64 * density as u64)
+                .div_ceil(strength as u64 * 4000) as u32;
+            st.area >= needed
+        })
+        .collect();
+
+    if station_live.iter().all(|&ok| ok) {
+        return 0;
+    }
+
+    // Build sorted list of surviving anchors (end abutments + live pier stations).
+    let mut live_anchors: Vec<(i32, i32, i32)> = Vec::new();
+    let abut_strip = 16.min((hi - lo) / 4).max(1);
+    if abutment_supported(w, deck, long_axis, lo, lo + abut_strip) {
+        live_anchors.push((lo, lo + abut_strip, lo));
+    }
+    for (st, &live) in stations.iter().zip(&station_live) {
+        if live {
+            live_anchors.push((st.min_l, st.max_l, st.center_l));
+        }
+    }
+    if abutment_supported(w, deck, long_axis, hi - abut_strip, hi) {
+        live_anchors.push((hi - abut_strip, hi, hi));
+    }
+
+    let bend = thick
+        * if bend_span == 0 {
+            4 + (strength / 80).min(16) as i32
+        } else {
+            bend_span.min(24) as i32
+        };
+    let allowable_span = ((nominal_max_bay * 5) / 4).max(bend);
+
+    // Collect deduplicated failing longitudinal spans covering failed stations.
+    let mut failing_intervals: Vec<(i32, i32)> = Vec::new();
+    let mut weak_pier_indices: BTreeSet<usize> = BTreeSet::new();
+    for (st, &live) in stations.iter().zip(&station_live) {
+        if live {
+            continue;
+        }
+        let left_bound = live_anchors
+            .iter()
+            .rev()
+            .find(|a| a.2 < st.center_l)
+            .map_or(lo, |a| a.1);
+        let right_bound = live_anchors
+            .iter()
+            .find(|a| a.2 > st.center_l)
+            .map_or(hi, |a| a.0);
+        if right_bound <= left_bound {
+            continue;
+        }
+        if right_bound - left_bound <= allowable_span {
+            continue;
+        }
+        for &pi in &st.pier_indices {
+            weak_pier_indices.insert(pi);
+        }
+        if !failing_intervals.contains(&(left_bound, right_bound)) {
+            failing_intervals.push((left_bound, right_bound));
+        }
+    }
+    if failing_intervals.is_empty() {
+        return 0;
+    }
+
+    // Slice failing intervals into bounded slabs <= VIADUCT_SLAB_MAX per axis.
+    let c_lo = deck.min[cross_axis];
+    let c_hi = deck.max[cross_axis];
+    let cross_count = ((c_hi - c_lo + VIADUCT_SLAB_MAX - 1) / VIADUCT_SLAB_MAX).max(1);
+    let mut slab_headers: Vec<(i32, i32, i32, i32, i32, i32)> = Vec::new();
+    for &(seg_lo, seg_hi) in &failing_intervals {
+        let seg_len = seg_hi - seg_lo;
+        let long_count = ((seg_len + VIADUCT_SLAB_MAX - 1) / VIADUCT_SLAB_MAX).max(1);
+        for li in 0..long_count {
+            let l0 = seg_lo + (seg_len * li) / long_count;
+            let l1 = seg_lo + (seg_len * (li + 1)) / long_count;
+            if l0 >= l1 {
+                continue;
+            }
+            let l_mid = (l0 + l1) / 2;
+            // Tilt away from the nearest surviving anchor (sagging toward failed pier).
+            let dl = live_anchors
+                .iter()
+                .min_by_key(|a| (l_mid - a.2).abs())
+                .map_or(1, |a| {
+                    let d = l_mid - a.2;
+                    if d == 0 { 1 } else { d }
+                });
+            for ci in 0..cross_count {
+                let ca = c_lo + ((c_hi - c_lo) * ci) / cross_count;
+                let cb = c_lo + ((c_hi - c_lo) * (ci + 1)) / cross_count;
+                if ca >= cb {
+                    continue;
+                }
+                let (x0, x1, z0, z1, dx, dz) = if long_axis == 0 {
+                    (l0, l1, ca, cb, dl, 0)
+                } else {
+                    (ca, cb, l0, l1, 0, dl)
+                };
+                let cx = (x0 + x1) / 2;
+                let cz = (z0 + z1) / 2;
+                if bodies.list.iter().any(|b| {
+                    b.fallen == 0
+                        && b.oy <= deck.min[1] as i64
+                        && (b.ox..b.ox + i64::from(b.sx)).contains(&i64::from(cx))
+                        && (b.oz..b.oz + i64::from(b.sz)).contains(&i64::from(cz))
+                }) {
+                    continue;
+                }
+                // Quick presence probe across 3x3 sample points so a single
+                // crater at the exact midpoint does not mask intact slab mass.
+                let mut any_solid = false;
+                'probe: for sz_i in 0..3 {
+                    let pz = z0 + ((z1 - z0) * (2 * sz_i + 1)) / 6;
+                    for sx_i in 0..3 {
+                        let px = x0 + ((x1 - x0) * (2 * sx_i + 1)) / 6;
+                        for py in deck.min[1]..deck.max[1] {
+                            if w.material(px as u32, py as u32, pz as u32) != AIR
+                                && !w.has_pending_dig(px as u32, py as u32, pz as u32)
+                            {
+                                any_solid = true;
+                                break 'probe;
+                            }
+                        }
+                    }
+                }
+                if !any_solid {
+                    continue;
+                }
+                slab_headers.push((x0, x1, z0, z1, dx, dz));
+            }
+        }
+    }
+
+    let resting_bodies = bodies
+        .list
+        .iter()
+        .filter(|b| b.resting && !b.awaiting_removal(w) && !b.can_fall_after_pending_digs(w))
+        .count();
+    let usable_body_cap = bodies.max_bodies.saturating_sub(resting_bodies);
+    if slab_headers.is_empty() || usable_body_cap == 0 {
+        return 0;
+    }
+
+    let planned = plan_viaduct_slabs(layout, w, deck, &slab_headers);
+    if planned.is_empty() || planned.len() > usable_body_cap {
+        return 0;
+    }
+    if bodies.list.len() + planned.len() > bodies.max_bodies {
+        deferred.push(trigger_edit);
+        return 0;
+    }
+
+    // Collect weak pier stumps inside failing spans (respecting crumb_room & max_crumb_cap).
+    let weak_supports: Vec<&Support<'_>> =
+        weak_pier_indices.iter().map(|&i| &supports[i]).collect();
+    let mut crush_cells = Vec::new();
+    let mut crush_pieces = 0usize;
+    if !weak_supports.is_empty() {
+        let max_cap =
+            *cached_max_crumb_cap.get_or_insert_with(|| max_crumb_capacity(ctx, w, bodies));
+        let scan_room = if *crumb_room == 0 && max_cap == 0 {
+            0
+        } else {
+            usize::MAX
+        };
+        let Ok(cells) = collect_viaduct_crush_cells(
+            w,
+            deck,
+            weak_supports.iter().copied(),
+            scan_room,
+            canopy_pulverize_mask,
+        ) else {
+            return 0;
+        };
+        let pieces = count_crush_pieces(&cells, fragment_side, canopy_pulverize_mask);
+        if pieces > max_cap {
+            return 0;
+        }
+        if pieces > *crumb_room {
+            deferred.push(trigger_edit);
+            return 0;
+        }
+        crush_cells = cells;
+        crush_pieces = pieces;
+    }
+
+    *crumb_room -= crush_pieces;
+    for &(p, _) in &crush_cells {
+        w.queue_transfer(Edit::dig(p[0], p[1], p[2]));
+    }
+    crumbs.extend(crush_cells);
+
+    let mut torn = 0usize;
+    for (cells, dx, dz) in planned {
+        let ok = bodies.detach(w, &cells);
+        debug_assert!(ok, "preflighted viaduct slab detachment must succeed");
+        if ok {
+            let b = bodies.list.last_mut().unwrap();
+            if dx.abs() >= dz.abs() {
+                b.tilt(2, -dx.signum());
+            } else {
+                b.tilt(1, dz.signum());
+            }
+            torn += 1;
         }
     }
     torn
@@ -1855,6 +2524,229 @@ mod tests {
         assert_eq!(
             cap_calls, 1,
             "affected roof with weak non-pulverizing support must query debris-pool capacity once"
+        );
+    }
+
+    #[test]
+    fn viaduct_holds_when_intact_and_collapses_failing_bay_with_road_and_guardrails() {
+        // 600-voxel multi-pier viaduct (exceeds is_roof's 512 limit) with inlaid
+        // road (mat=2) and top guardrails (mat=3), resting on two abutments and
+        // two interior piers.
+        let deck = RangeBlock {
+            min: [32, 24, 32],
+            max: [632, 36, 96],
+            material: 3,
+        };
+        let road = RangeBlock {
+            min: [32, 33, 44],
+            max: [632, 36, 84],
+            material: 2,
+        };
+        let rail_n = RangeBlock {
+            min: [48, 36, 32],
+            max: [616, 42, 36],
+            material: 3,
+        };
+        let pier_a = RangeBlock {
+            min: [224, 5, 36],
+            max: [244, 24, 92],
+            material: 2,
+        };
+        let pier_b = RangeBlock {
+            min: [424, 5, 36],
+            max: [444, 24, 92],
+            material: 2,
+        };
+        let abut_l = RangeBlock {
+            min: [16, 5, 32],
+            max: [56, 24, 96],
+            material: 2,
+        };
+        let abut_r = RangeBlock {
+            min: [608, 5, 32],
+            max: [648, 24, 96],
+            material: 2,
+        };
+        assert!(!is_roof(&deck));
+        assert!(is_viaduct_deck(&deck));
+
+        let blocks = vec![deck, road, rail_n, pier_a.clone(), pier_b, abut_l, abut_r];
+        let mut w = World::new(
+            704,
+            64,
+            128,
+            200_000,
+            Box::new(Canopy {
+                blocks: blocks.clone(),
+            }),
+        );
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.size = [704, 64, 128];
+        layout.blocks = blocks;
+        let mats = modding::data::materials_from_ron(include_str!(
+            "../../../data/range-materials.ron"
+        ))
+        .unwrap();
+
+        // 1. Minor nick on an intact viaduct must NOT collapse anything.
+        w.queue_edit(Edit::dig(224, 10, 36));
+        w.flush();
+        let mut bodies = Bodies::new(64, Fx::from_ratio(98, 400));
+        let mut crumbs = Vec::new();
+        let mut room = 4096usize;
+        let mut deferred = Vec::new();
+        let torn_intact = fracture_iter_budgeted_lazy_with_spans(
+            Some(&layout),
+            &[],
+            &mut w,
+            &mut bodies,
+            [Edit::dig(224, 10, 36)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            &mut (),
+            |_, _, _| 4096,
+            2,
+            0,
+            &mut deferred,
+            |_, m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_intact, 0, "intact multi-pier viaduct must not collapse");
+
+        // 2. Sever pier_a cleanly through y=12..16 -> failing span [56..424] detaches
+        //    into bounded slabs (<= VIADUCT_SLAB_MAX), taking inlaid road and guardrails!
+        for y in 12..16 {
+            for z in pier_a.min[2]..pier_a.max[2] {
+                for x in pier_a.min[0]..pier_a.max[0] {
+                    w.queue_edit(Edit::dig(x as u32, y as u32, z as u32));
+                }
+            }
+        }
+        w.flush();
+        let torn = fracture_iter_budgeted_lazy_with_spans(
+            Some(&layout),
+            &[],
+            &mut w,
+            &mut bodies,
+            [Edit::dig(234, 14, 60)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            &mut (),
+            |_, _, _| 4096,
+            2,
+            0,
+            &mut deferred,
+            |_, m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert!(torn >= 2, "severed viaduct pier must detach failing bay slabs (got {torn})");
+        assert!(
+            bodies
+                .list
+                .iter()
+                .all(|b| i32::from(b.sx) <= VIADUCT_SLAB_MAX && i32::from(b.sz) <= VIADUCT_SLAB_MAX),
+            "every detached viaduct slab must stay within VIADUCT_SLAB_MAX"
+        );
+        // Detached slabs must include inlaid road (mat=2) and guardrail (y >= 36) cells.
+        assert!(
+            bodies
+                .list
+                .iter()
+                .any(|b| b.voxels.iter().any(|v| v.mat == 2)),
+            "inlaid road must fall with the viaduct deck"
+        );
+        assert!(
+            bodies
+                .list
+                .iter()
+                .any(|b| b.voxels.iter().any(|v| b.oy + i64::from(v.y) >= 36)),
+            "guardrails must fall with the viaduct deck"
+        );
+        // The intact bay on the far right (between pier_b and abut_r, x=520) must remain standing.
+        w.flush();
+        assert!(
+            w.solid(520, 30, 64),
+            "unaffected bay past intact pier_b must remain anchored"
+        );
+    }
+
+    #[test]
+    fn dynamic_rail_bridge_span_collapses_when_pier_severed() {
+        // Player-built 240-voxel steel rail bridge (not in RangeLayout::blocks)
+        // watched exclusively via `DynamicSpan`.
+        let deck = RangeBlock {
+            min: [32, 24, 32],
+            max: [272, 32, 80],
+            material: 3,
+        };
+        let pier = RangeBlock {
+            min: [144, 5, 44],
+            max: [160, 24, 68],
+            material: 3,
+        };
+        let abut_l = RangeBlock {
+            min: [16, 5, 32],
+            max: [48, 24, 80],
+            material: 2,
+        };
+        let abut_r = RangeBlock {
+            min: [256, 5, 32],
+            max: [288, 24, 80],
+            material: 2,
+        };
+        let mut w = World::new(
+            320,
+            48,
+            112,
+            100_000,
+            Box::new(Canopy {
+                blocks: vec![deck.clone(), pier.clone(), abut_l, abut_r],
+            }),
+        );
+        let spans = vec![DynamicSpan {
+            deck,
+            piers: vec![pier.clone()],
+        }];
+        let mats = modding::data::materials_from_ron(include_str!(
+            "../../../data/range-materials.ron"
+        ))
+        .unwrap();
+
+        // Watch must notice edits under dynamic span even with layout = None.
+        let watch = Watch::of_with_spans(None, &spans);
+        assert!(watch.watches(&Edit::dig(152, 12, 56)));
+        assert!(!watch.watches(&Edit::dig(10, 12, 10)));
+
+        // Sever the single central pier.
+        for y in 10..14 {
+            for z in pier.min[2]..pier.max[2] {
+                for x in pier.min[0]..pier.max[0] {
+                    w.queue_edit(Edit::dig(x as u32, y as u32, z as u32));
+                }
+            }
+        }
+        w.flush();
+        let mut bodies = Bodies::new(32, Fx::from_ratio(98, 400));
+        let mut crumbs = Vec::new();
+        let mut room = 4096usize;
+        let mut deferred = Vec::new();
+        let torn = fracture_iter_budgeted_lazy_with_spans(
+            None,
+            &spans,
+            &mut w,
+            &mut bodies,
+            [Edit::dig(152, 12, 56)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            &mut (),
+            |_, _, _| 4096,
+            2,
+            0,
+            &mut deferred,
+            |_, m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert!(
+            torn >= 1,
+            "severing the pier of a dynamic rail bridge must detach its span"
         );
     }
 }

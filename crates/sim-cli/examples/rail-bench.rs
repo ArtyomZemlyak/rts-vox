@@ -1,0 +1,162 @@
+//! Headless CPU-cost microbenchmark for modular multi-lane railways (Phase 3.5).
+//! Compares per-tick latency of a rail-free baseline against an active 4-lane
+//! mainline carrying 4 rolling trains (12 cars + mounted turrets + crossings),
+//! while verifying `Ledger::balanced()` every tick.
+
+use fx::Fx;
+use modding::{
+    explosion::ExplosionConfig,
+    range::{RangeLayout, RangeUnitDef, RangeUnitKind},
+};
+use sim_core::blast::{battle::commands::Command, BlastRange};
+use std::time::Instant;
+
+fn make_arena(extra_units: Vec<RangeUnitDef>) -> BlastRange {
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    layout.size = [1024, 128, 1024];
+    layout.ground_level = 16;
+    layout.clear_min = [16, 16];
+    layout.clear_max = [1008, 1008];
+    layout.blocks.clear();
+    layout.shields.clear();
+    layout.course = None;
+    layout.battle = true;
+    layout.units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: true,
+            at: [100, 16, 100],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: false,
+            at: [900, 16, 900],
+            weapon: None,
+        },
+    ];
+    layout.units.extend(extra_units);
+    let mut econ = modding::range_economy::RangeEconomy::stock();
+    if let Some(b) = econ.balance.as_mut() {
+        b.ai = None;
+    }
+    layout.economy = Some(econ);
+    let mut r = BlastRange::with_layout(cfg, layout).unwrap();
+    r.start_battle().unwrap();
+    r
+}
+
+fn measure_ticks(r: &mut BlastRange, warmup: u32, samples: u32) -> (f64, f64) {
+    for _ in 0..warmup {
+        r.step();
+    }
+    let mut times_us = Vec::with_capacity(samples as usize);
+    for _ in 0..samples {
+        let t0 = Instant::now();
+        r.step();
+        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        times_us.push(us);
+        assert!(r.matter.economy.ledger.balanced());
+    }
+    times_us.sort_by(|a, b| a.total_cmp(b));
+    let mean = times_us.iter().sum::<f64>() / times_us.len() as f64;
+    let p95 = times_us[(times_us.len() * 95 / 100).min(times_us.len() - 1)];
+    (mean, p95)
+}
+
+fn main() {
+    let mut base_2u = make_arena(Vec::new());
+    let (base2_mean, base2_p95) = measure_ticks(&mut base_2u, 20, 120);
+
+    // Apples-to-apples rail-free baseline with 16 extra live units (18 total, matching 12 cars + 4 mounted turrets!).
+    let parked_16: Vec<RangeUnitDef> = (0..16)
+        .map(|i| RangeUnitDef {
+            kind: RangeUnitKind::Tank,
+            allied: true,
+            at: [180 + (i % 4) * 140, 16, 220 + (i / 4) * 120],
+            weapon: None,
+        })
+        .collect();
+    let mut base_18u = make_arena(parked_16);
+    let (base18_mean, base18_p95) = measure_ticks(&mut base_18u, 20, 120);
+
+    // Mounted TurretT1 emplacements that will bolt onto each train's RailDeck.
+    let turrets: Vec<RangeUnitDef> = (0..4)
+        .map(|i| RangeUnitDef {
+            kind: RangeUnitKind::TurretT1,
+            allied: true,
+            at: [200 + i * 110, 16, 200],
+            weapon: None,
+        })
+        .collect();
+    let mut rail = make_arena(turrets);
+    // Long 4-lane mainline (120 -> 900) + crossing so 4 parallel trains roll freely for 120 ticks.
+    rail.execute_command(Command::BuildRail {
+        waypoints: [[120, 16, 400], [520, 16, 400], [0, 0, 0]],
+        count: 2,
+        lanes: 4,
+        allied: true,
+        prebuilt: true,
+    });
+    rail.execute_command(Command::BuildRail {
+        waypoints: [[520, 16, 400], [900, 16, 400], [0, 0, 0]],
+        count: 2,
+        lanes: 4,
+        allied: true,
+        prebuilt: true,
+    });
+    rail.execute_command(Command::AddRailCrossing { edge: 0, s: 220 });
+
+    // Spawn 4 simultaneous trains sharing the 4-lane mainline (12 cars + 4 mounted turrets = 18 units total!).
+    for i in 0..4u32 {
+        let tid = rail
+            .spawn_rail_train_at(
+                true,
+                1,
+                0,
+                Fx::from_int(80 + (i as i32) * 20),
+                1,
+                &[
+                    (RangeUnitKind::RailLoco, 1, 2),
+                    (RangeUnitKind::RailWagon, 1, 2),
+                    (RangeUnitKind::RailDeck, 1, 2),
+                ],
+            )
+            .expect("spawn bench train");
+        let deck_uid = rail.rails.as_ref().unwrap().trains[usize::from(tid)]
+            .as_ref()
+            .unwrap()
+            .cars[2]
+            .unit_id;
+        let turret_uid = 2 + i as usize;
+        assert_eq!(
+            rail.execute_command(Command::MountOnRailDeck {
+                deck: deck_uid,
+                building: turret_uid,
+                offset: [0, 16, 0],
+                yaw: 0,
+            }),
+            sim_core::blast::battle::commands::Outcome::Applied
+        );
+        rail.execute_command(Command::DispatchTrain {
+            train: tid,
+            target_edge: 1,
+            target_s: 340,
+        });
+    }
+
+    let (rail_mean, rail_p95) = measure_ticks(&mut rail, 10, 120);
+    let pure_rail_delta = rail_mean - base18_mean;
+    println!(
+        "rail-bench (120 ticks, 4-lane mainline, 4 trains / 12 cars + 4 mounted turrets + crossing):\n  rail-free  2u: mean={:.1}us (p95 {:.1}us)\n  rail-free 18u: mean={:.1}us (p95 {:.1}us)\n  rail      18u: mean={:.1}us (p95 {:.1}us)\n  pure rail delta (18u vs 18u): {:+.1}us ({:+.3} ms/tick)",
+        base2_mean,
+        base2_p95,
+        base18_mean,
+        base18_p95,
+        rail_mean,
+        rail_p95,
+        pure_rail_delta,
+        pure_rail_delta / 1000.0
+    );
+}

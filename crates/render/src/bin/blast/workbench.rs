@@ -2381,15 +2381,17 @@ pub fn input(
     laboratory: Option<Res<laboratory::Laboratory>>,
     catalog: Option<Res<construction::Catalog>>,
     sections: Query<&fragments::PolygonSection>,
-    (mut commands, time, menu, mut groups, mut group_state): (
+    (mut commands, time, menu, mut groups, mut group_state, rail_planner): (
         Commands,
         Option<Res<Time>>,
         Option<Res<frontend::Menu>>,
         Option<ResMut<ControlGroups>>,
         Local<ControlGroupInputState>,
+        Option<Res<rail::RailPlanner>>,
     ),
 ) {
-    let placing = catalog.as_ref().is_some_and(|c| c.placing());
+    let placing = catalog.as_ref().is_some_and(|c| c.placing())
+        || rail_planner.as_ref().is_some_and(|r| r.active);
     if pilot.as_ref().is_some_and(|p| p.active()) {
         edit.camera_drag = false;
         edit.drag_start = None;

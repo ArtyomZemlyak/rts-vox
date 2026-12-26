@@ -145,6 +145,13 @@ fn labels(kind: RangeUnitKind) -> (&'static str, &'static str) {
         RangeUnitKind::Meridian => ("Meridian", "MRD-1"),
         RangeUnitKind::Iris => ("Iris", "IRS-1"),
         RangeUnitKind::Fumarole => ("Fumarole", "FMR-1"),
+        RangeUnitKind::RailLoco => ("Rail Locomotive", "RLC-1"),
+        RangeUnitKind::RailWagon => ("Rail Ore Wagon", "RWG-1"),
+        RangeUnitKind::RailDeck => ("Rail Flat Deck", "RDK-1"),
+        RangeUnitKind::RailBorer => ("Rail Tunnel Borer", "RBR-1"),
+        RangeUnitKind::RailLoader => ("Rail Loader", "RLD-1"),
+        RangeUnitKind::RailDepot => ("Rail Depot", "RDP-1"),
+        RangeUnitKind::RailFieldFactory => ("Rail Field Factory", "RFF-1"),
     }
 }
 

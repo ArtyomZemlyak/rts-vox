@@ -648,14 +648,38 @@ fn available_mass_for(
                     .or_else(|| sim.side_store(true))
                     .map(|(held, _)| held);
             };
-            let store_connected = p_unit.kind == RangeUnitKind::GrebenStorage
-                || sim.supply_radius() == 0
+            let store_connected = matches!(
+                p_unit.kind,
+                RangeUnitKind::GrebenStorage | RangeUnitKind::RailDepot
+            ) || sim.supply_radius() == 0
                 || sim.factory_supply_connected(actor);
             let mut total = if store_connected {
                 sim.side_store(true).map_or(0, |(h, _)| h)
             } else {
                 0
             };
+            // Mounted `RailFieldFactory` draws directly from onboard `RailWagon`/`RailBorer` cargo!
+            if p_unit.kind == RangeUnitKind::RailFieldFactory {
+                if let Some(tid) = sim.consist_of(actor) {
+                    if let Some(r) = sim.rails.as_ref() {
+                        if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
+                            for c in &t.cars {
+                                if let Some((held, _)) = sim.tank_fill(c.unit_id) {
+                                    total = total.saturating_add(held);
+                                }
+                            }
+                        }
+                    } else if let Some(pr) = sim.published_rail.as_ref() {
+                        if let Some(t) = pr.trains.iter().find(|t| t.id == tid) {
+                            for &cuid in &t.car_units {
+                                if let Some((held, _)) = sim.tank_fill(cuid) {
+                                    total = total.saturating_add(held);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let reach2 = sim.commander_supply_reach().pow(2);
             let fp = p_unit.motion.pos;
             for (cid, cu) in sim.units.iter().enumerate() {
@@ -1020,6 +1044,13 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
         ArtilleryTurretT2 | ArtilleryTurretT3 => "Стационарная дальнобойная батарея",
         NuclearSilo => "Стратегическая шахта ядерного удара",
         Base => "Центральный командный узел сектора",
+        RailLoco => "Тяговый электролокомотив рельсового состава",
+        RailWagon => "Рудный хоппер массовой доставки породы",
+        RailDeck => "Модульная бронеплатформа под турели, цеха и реакторы",
+        RailBorer => "Проходческий щит «Крот» · горизонтальное бурение тоннелей",
+        RailLoader => "Узкий карьерный портал погрузки и разгрузки составов",
+        RailDepot => "Многопутевое ж/д депо сборки и ремонта вагонов",
+        RailFieldFactory => "Компактный полевой цех · монтируется на широкую платформу",
     }
 }
 
@@ -1346,6 +1377,7 @@ pub fn tooltip(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_recipe_choice(
     slot: usize,
     batch: usize,
@@ -1354,6 +1386,8 @@ fn execute_recipe_choice(
     scene: &mut Scene,
     panel: &mut panel::Panel,
     edit: &mut Workshop,
+    force_new_train: bool,
+    planner_lanes: Option<u8>,
 ) -> bool {
     let list = choices(c, &scene.sim);
     let per_page = c.per_page.max(1);
@@ -1361,19 +1395,93 @@ fn execute_recipe_choice(
         return false;
     };
     if let Context::Factory(actor) = next {
+        let is_rail_depot = scene
+            .sim
+            .units
+            .get(actor)
+            .is_some_and(|u| u.kind == RangeUnitKind::RailDepot);
+        let (depot_lanes, couple_train) = if is_rail_depot {
+            let lanes = scene
+                .sim
+                .rails
+                .as_ref()
+                .and_then(|r| r.depots.iter().find(|d| d.unit_id == actor).map(|d| d.lanes))
+                .or_else(|| {
+                    scene.sim.published_rail.as_ref().and_then(|pr| {
+                        pr.depots
+                            .iter()
+                            .find(|d| d.unit_id == actor)
+                            .map(|d| d.lanes)
+                    })
+                })
+                .unwrap_or(2)
+                .clamp(1, modding::rail::MAX_RAIL_LANES);
+            // Unless Alt is held to start a brand-new train, auto-couple onto a stopped
+            // allied consist parked right at this depot bay!
+            let parked = if force_new_train {
+                None
+            } else if let Some(r) = scene.sim.rails.as_ref() {
+                r.depots.iter().find(|d| d.unit_id == actor).and_then(|dep| {
+                    let reach = fx::Fx::from_int(r.tuning.loader_reach_cells);
+                    let max_cars = usize::from(r.tuning.max_cars_per_train);
+                    r.trains.iter().flatten().find_map(|t| {
+                        let stopped = t.vel <= fx::Fx::from_int(2)
+                            && !matches!(
+                                t.state,
+                                sim_core::blast::rail::TrainState::Derailing
+                                    | sim_core::blast::rail::TrainState::DerailSettled
+                            );
+                        (t.allied == dep.allied
+                            && t.edge == dep.edge
+                            && t.s.sub(dep.s).abs() <= reach
+                            && stopped
+                            && t.cars.len() < max_cars)
+                            .then_some(t.id)
+                    })
+                })
+            } else {
+                None
+            };
+            (lanes, parked)
+        } else {
+            (1, None)
+        };
+        let deck_lanes = planner_lanes.unwrap_or(depot_lanes).clamp(1, depot_lanes);
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
-            if scene
-                .sim
-                .execute_command(Command::Produce { actor, kind })
-                .accepted()
-            {
+            let cmd = if is_rail_depot {
+                Command::QueueRailCar {
+                    depot: actor,
+                    kind,
+                    lanes_w: if kind == RangeUnitKind::RailDeck { deck_lanes } else { 1 },
+                    len_slots: 2,
+                    train: couple_train,
+                }
+            } else {
+                Command::Produce { actor, kind }
+            };
+            if scene.sim.execute_command(cmd).accepted() {
                 accepted += 1;
             } else {
                 break;
             }
         }
-        scene.notice = if accepted > 1 {
+        scene.notice = if is_rail_depot && accepted > 0 {
+            let width_tag = if kind == RangeUnitKind::RailDeck {
+                format!(" ({deck_lanes} пут.)")
+            } else {
+                String::new()
+            };
+            let couple_tag = match couple_train {
+                Some(tid) => format!(" · сцепка к составу #{tid}"),
+                None => " · новый состав".into(),
+            };
+            if accepted > 1 {
+                format!("{}{width_tag} ×{accepted} в очереди депо{couple_tag}", name(kind))
+            } else {
+                format!("{}{width_tag} в очереди депо{couple_tag}", name(kind))
+            }
+        } else if accepted > 1 {
             format!("{} ×{accepted} добавлено в очередь", name(kind))
         } else if accepted == 1 {
             format!("{} добавлен в очередь", name(kind))
@@ -1418,10 +1526,11 @@ pub fn input(
     >,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
-    (streaming, menu, knobs): (
+    (streaming, menu, knobs, rail_planner): (
         Option<Res<streaming::Streaming>>,
         Option<Res<frontend::Menu>>,
         Option<Res<knobs::Overrides>>,
+        Option<Res<rail::RailPlanner>>,
     ),
 ) {
     if !lab.active() && !pilot.active() {
@@ -1649,6 +1758,8 @@ pub fn input(
                     &mut scene,
                     &mut panel,
                     &mut edit,
+                    alt_held,
+                    rail_planner.as_ref().map(|p| p.lanes),
                 ) {
                     selected = true;
                 }
@@ -1725,6 +1836,8 @@ pub fn input(
                     &mut scene,
                     &mut panel,
                     &mut edit,
+                    alt_held,
+                    rail_planner.as_ref().map(|p| p.lanes),
                 ) {
                     selected = true;
                 }
@@ -4360,7 +4473,13 @@ pub fn refresh(
                 } else if c.pending.is_some() {
                     "ЛКМ — разместить · Shift — очередь построек · ПКМ / Esc — закрыть размещение".into()
                 } else if let Context::Factory(actor) = context {
-                    if scene.sim.units[actor].kind == RangeUnitKind::GrebenStorage {
+                    if scene.sim.units[actor].kind == RangeUnitKind::RailDepot {
+                        "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый состав · [/] в планировщике — ширина платформы.".into()
+                    } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory
+                        && scene.sim.is_mounted_on_rail(actor)
+                    {
+                        "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()
+                    } else if scene.sim.units[actor].kind == RangeUnitKind::GrebenStorage {
                         "Сборка техники: нужны масса склада и местное питание. ПКМ по слоту отменяет заказ.".into()
                     } else if scene.sim.supply_radius() == 0 {
                         "ЛКМ — заказ · Shift — ×5 · Ctrl — ×10 · ПКМ — отмена с конца очереди.".into()

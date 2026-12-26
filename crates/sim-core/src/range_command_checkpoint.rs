@@ -428,6 +428,52 @@ impl Reader<'_> {
                     None
                 },
             },
+            27 if actor == 0 => Command::BuildRail {
+                waypoints: std::array::from_fn(|_| std::array::from_fn(|_| self.0.i32())),
+                count: self.0.u8(),
+                lanes: self.0.u8(),
+                allied: self.boolean()?,
+                prebuilt: self.boolean()?,
+            },
+            28 => Command::ToggleRailSwitch {
+                node: u16::try_from(actor).ok()?,
+                branch: if self.boolean()? {
+                    Some(self.0.u8())
+                } else {
+                    None
+                },
+            },
+            29 => Command::DispatchTrain {
+                train: u16::try_from(actor).ok()?,
+                target_edge: self.0.u16(),
+                target_s: self.0.i32(),
+            },
+            30 => Command::QueueRailCar {
+                depot: actor,
+                kind: *crate::blast::RangeUnitKind::ALL.get(usize::from(self.0.u8()))?,
+                lanes_w: self.0.u8(),
+                len_slots: self.0.u8(),
+                train: if self.boolean()? {
+                    Some(self.0.u16())
+                } else {
+                    None
+                },
+            },
+            31 => Command::MountOnRailDeck {
+                deck: actor,
+                building: self.size()?,
+                offset: std::array::from_fn(|_| self.0.i32()),
+                yaw: self.0.i32(),
+            },
+            32 => Command::ToggleRailBore {
+                train: u16::try_from(actor).ok()?,
+                enabled: self.boolean()?,
+            },
+            33 => Command::AddRailCrossing {
+                edge: u16::try_from(actor).ok()?,
+                s: self.0.i32(),
+            },
+            34 => Command::ToggleRailLoaderMode { loader: actor },
             14 => Command::UnloadCrawler { actor, dock: if self.boolean()? { Some(self.size()?) } else { None } },
             13 if actor == 0 => Command::Sculpt {
                 at: std::array::from_fn(|_| self.0.i32()),
@@ -1158,6 +1204,88 @@ pub(super) fn save_recorded_command(b: &mut Blob, command: Command) {
                 b.u16(r);
             }
         }
+        Command::BuildRail {
+            waypoints,
+            count,
+            lanes,
+            allied,
+            prebuilt,
+        } => {
+            b.u8(27);
+            b.usize(0);
+            for wp in waypoints {
+                for v in wp {
+                    b.i32(v);
+                }
+            }
+            b.u8(count);
+            b.u8(lanes);
+            b.bool(allied);
+            b.bool(prebuilt);
+        }
+        Command::ToggleRailSwitch { node, branch } => {
+            b.u8(28);
+            b.usize(usize::from(node));
+            b.bool(branch.is_some());
+            if let Some(br) = branch {
+                b.u8(br);
+            }
+        }
+        Command::DispatchTrain {
+            train,
+            target_edge,
+            target_s,
+        } => {
+            b.u8(29);
+            b.usize(usize::from(train));
+            b.u16(target_edge);
+            b.i32(target_s);
+        }
+        Command::QueueRailCar {
+            depot,
+            kind,
+            lanes_w,
+            len_slots,
+            train,
+        } => {
+            b.u8(30);
+            b.usize(depot);
+            b.u8(kind.index() as u8);
+            b.u8(lanes_w);
+            b.u8(len_slots);
+            b.bool(train.is_some());
+            if let Some(tid) = train {
+                b.u16(tid);
+            }
+        }
+        Command::MountOnRailDeck {
+            deck,
+            building,
+            offset,
+            yaw,
+        } => {
+            b.u8(31);
+            b.usize(deck);
+            b.usize(building);
+            for v in offset {
+                b.i32(v);
+            }
+            b.i32(yaw);
+        }
+        Command::ToggleRailBore { train, enabled } => {
+            b.u8(32);
+            b.usize(usize::from(train));
+            b.bool(enabled);
+        }
+        Command::AddRailCrossing { edge, s } => {
+            b.u8(33);
+            b.usize(usize::from(edge));
+            b.i32(s);
+        }
+        Command::ToggleRailLoaderMode { loader } => {
+            b.u8(34);
+            b.usize(loader);
+        }
         Command::Order {
             actor,
             order,
@@ -1276,4 +1404,73 @@ pub(super) fn read_recorded_command(bytes: &[u8]) -> Option<(Command, usize)> {
     let command = reader.command()?;
     let used = bytes.len().checked_sub(reader.0.left())?;
     reader.0.ok().then_some((command, used))
+}
+
+#[cfg(test)]
+mod rail_command_checkpoint_tests {
+    use super::*;
+    use crate::blast::RangeUnitKind;
+
+    #[test]
+    fn all_eight_rail_commands_roundtrip_and_reject_corrupt_actor() {
+        let cmds = [
+            Command::BuildRail {
+                waypoints: [[100, 16, 200], [400, 16, 200], [600, 16, 400]],
+                count: 3,
+                lanes: 4,
+                allied: true,
+                prebuilt: false,
+            },
+            Command::ToggleRailSwitch {
+                node: 7,
+                branch: Some(2),
+            },
+            Command::DispatchTrain {
+                train: 3,
+                target_edge: 12,
+                target_s: 340,
+            },
+            Command::QueueRailCar {
+                depot: 5,
+                kind: RangeUnitKind::RailDeck,
+                lanes_w: 3,
+                len_slots: 3,
+                train: Some(2),
+            },
+            Command::MountOnRailDeck {
+                deck: 9,
+                building: 14,
+                offset: [-20, 16, 40],
+                yaw: 4096,
+            },
+            Command::ToggleRailBore {
+                train: 4,
+                enabled: true,
+            },
+            Command::AddRailCrossing { edge: 2, s: 180 },
+            Command::ToggleRailLoaderMode { loader: 11 },
+        ];
+        for cmd in cmds {
+            let mut b = Blob::new();
+            save_recorded_command(&mut b, cmd);
+            let raw = b.v;
+            let (decoded, used) = read_recorded_command(&raw)
+                .unwrap_or_else(|| panic!("failed to decode rail command {cmd:?}"));
+            assert_eq!(used, raw.len());
+            assert_eq!(decoded, cmd);
+        }
+
+        // Tag 27 (`BuildRail`) with non-zero actor MUST be rejected cleanly.
+        let mut corrupt = Blob::new();
+        corrupt.u8(27);
+        corrupt.usize(99);
+        for _ in 0..9 {
+            corrupt.i32(0);
+        }
+        corrupt.u8(2);
+        corrupt.u8(1);
+        corrupt.bool(true);
+        corrupt.bool(false);
+        assert!(read_recorded_command(&corrupt.v).is_none());
+    }
 }

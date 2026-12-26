@@ -532,6 +532,35 @@ fn unit_glow_profile(kind: RangeUnitKind) -> Option<UnitGlowProfile> {
             priority: 2,
             requires_engine: true,
         }),
+        RangeUnitKind::RailLoco => Some(UnitGlowProfile {
+            color: Color::srgb(1.0, 0.90, 0.72),
+            intensity: 240_000.0,
+            range: 72.0,
+            radius: 2.6,
+            local_offset: Vec3::new(53.0, 18.0, 0.0),
+            priority: 2,
+            requires_engine: true,
+        }),
+        RangeUnitKind::RailBorer => Some(UnitGlowProfile {
+            color: Color::srgb(1.0, 0.76, 0.36),
+            intensity: 260_000.0,
+            range: 68.0,
+            radius: 3.0,
+            local_offset: Vec3::new(56.0, 20.0, 0.0),
+            priority: 2,
+            requires_engine: true,
+        }),
+        RangeUnitKind::RailDepot | RangeUnitKind::RailFieldFactory | RangeUnitKind::RailLoader => {
+            Some(UnitGlowProfile {
+                color: KIL_FACTORY_BEACON_COLOR,
+                intensity: 190_000.0,
+                range: 52.0,
+                radius: 3.2,
+                local_offset: Vec3::new(0.0, 22.0, 0.0),
+                priority: 1,
+                requires_engine: false,
+            })
+        }
         _ => None,
     }
 }
@@ -1963,6 +1992,13 @@ fn template_rigs() -> &'static [Vec<LegRig>] {
             RangeUnit::of_kind(RangeUnitKind::AegisVortexT1, [0; 3]).body,
             RangeUnit::of_kind(RangeUnitKind::BehemothT3, [0; 3]).body,
             RangeUnit::of_kind(RangeUnitKind::NimbusT4, [0; 3]).body,
+            voxel::unit::rail_loco(),
+            voxel::unit::rail_wagon(),
+            voxel::unit::rail_deck(1, 2),
+            voxel::unit::rail_borer(),
+            voxel::unit::rail_loader(),
+            voxel::unit::rail_depot(2),
+            voxel::unit::rail_field_factory(),
         ];
         templates
             .iter()

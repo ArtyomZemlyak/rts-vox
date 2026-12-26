@@ -1027,6 +1027,9 @@ impl BlastRange {
             if x < 2 || z < 2 || x >= self.size[0] as i32 - 2 || z >= self.size[2] as i32 - 2 {
                 continue;
             }
+            if self.near_allied_rail([x, at[1], z], self.allied(id)) {
+                continue;
+            }
             if let Some((anchor, max_r)) = tether {
                 let tx = i64::from(x - anchor[0]);
                 let tz = i64::from(z - anchor[1]);

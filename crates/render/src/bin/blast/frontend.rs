@@ -362,9 +362,10 @@ pub fn input(
     all_buttons: Query<(&Action, &Interaction)>,
     mut cursors: Query<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
-    (catalog, mut mood): (
+    (catalog, mut mood, rail_planner): (
         Option<Res<construction::Catalog>>,
         Option<ResMut<render::world_light::Mood>>,
+        Option<Res<rail::RailPlanner>>,
     ),
 ) {
     menu.panel_command = None;
@@ -445,7 +446,7 @@ pub fn input(
                 keys.reset(KeyCode::Escape);
                 None
             }
-            Page::Session if catalog.as_ref().is_some_and(|c| c.placing()) => None,
+            Page::Session if catalog.as_ref().is_some_and(|c| c.placing()) || rail_planner.as_ref().is_some_and(|r| r.active) => None,
             Page::Session if pilot.active() || lab.escape_cancels_edit() => None,
             Page::Session => Some(Action::Menu),
         };
@@ -1496,6 +1497,19 @@ pub fn build(
                                 ("КОЛЕСО / СКМ", "Масштаб до стратегической карты и поворот камеры"),
                                 ("V", "Прямое управление выбранной машиной от 1-го лица"),
                                 ("F10 / ESC", "Главное меню на паузе; отмена или возврат назад"),
+                            ],
+                        );
+                        help_section_card(
+                            p,
+                            font,
+                            &assets.pixel,
+                            theme::CYAN,
+                            "04 / ЖЕЛЕЗНЫЕ ДОРОГИ",
+                            "ПОЕЗДА И МАГИСТРАЛИ",
+                            &[
+                                ("J · [ / ] · ENTER", "Планировщик путей (1–8 полос) · ЛКМ точка · X переезд"),
+                                ("ПКМ ПО ПУТИ · T", "Отправка состава по сети · перевод ближайшей стрелки"),
+                                ("M · L · B", "Монтаж здания на платформу · режим портала · бур «Крот»"),
                             ],
                         );
                     });

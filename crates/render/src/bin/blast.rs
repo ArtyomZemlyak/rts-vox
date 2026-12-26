@@ -115,6 +115,8 @@ mod strategic_icons;
 mod spatial_ui;
 #[path = "blast/mining_regions.rs"]
 mod mining_regions;
+#[path = "blast/rail.rs"]
+mod rail;
 #[path = "blast/geo_scan.rs"]
 mod geo_scan;
 #[path = "blast/optical_ui.rs"]
@@ -1891,6 +1893,7 @@ fn main() {
         .add_systems(PreUpdate, model_shortcut.after(bevy::input::InputSystems))
         .add_plugins(ui_layout::install)
         .add_plugins(mining_regions::install)
+        .add_plugins(rail::install)
         .add_plugins(geo_scan::install)
         .insert_resource(geo_scan::GeoScanState::with_demo_mode(geo_beacon_demo))
         .add_systems(Startup, (setup, workbench::setup, panel::setup, range_clouds::detect))
@@ -1983,6 +1986,7 @@ fn main() {
                             panel::refresh,
                             panel::minimap::refresh_markers,
                             panel::minimap::update_view,
+                            panel::hud::grow_roster_pool,
                             panel::hud::refresh,
                         ).chain().run_if(panel::chrome_visible),
                         (panel::hud::resource_graphs::refresh, construction::refresh, construction::responsive).chain(),
@@ -2540,6 +2544,13 @@ fn setup(
             SkinBindings::structural(&aegis),
             SkinBindings::structural(&behemoth),
             SkinBindings::structural(&nimbus),
+            SkinBindings::new(&voxel::unit::rail_loco()),
+            SkinBindings::new(&voxel::unit::rail_wagon()),
+            SkinBindings::new(&voxel::unit::rail_deck(1, 2)),
+            SkinBindings::new(&voxel::unit::rail_borer()),
+            SkinBindings::structural(&voxel::unit::rail_loader()),
+            SkinBindings::structural(&voxel::unit::rail_depot(2)),
+            SkinBindings::structural(&voxel::unit::rail_field_factory()),
         ]),
         pristine: Arc::new([
             voxel::unit::tank(),
@@ -2571,6 +2582,13 @@ fn setup(
             voxel::unit::pryaha(),
             voxel::unit::kupel(),
             meridian, iris, fumarole, eclipse, aegis, behemoth, nimbus,
+            voxel::unit::rail_loco(),
+            voxel::unit::rail_wagon(),
+            voxel::unit::rail_deck(1, 2),
+            voxel::unit::rail_borer(),
+            voxel::unit::rail_loader(),
+            voxel::unit::rail_depot(2),
+            voxel::unit::rail_field_factory(),
         ]),
         seen: Vec::new(),
         pending: Vec::new(),
@@ -3239,6 +3257,7 @@ fn advance(
         _main_thread,
         mut laboratory,
         mut sim_worker,
+        rail_planner,
     ): (
         Res<Recording>,
         Res<pilot::Pilot>,
@@ -3252,6 +3271,7 @@ fn advance(
         bevy::ecs::system::NonSendMarker,
         Option<ResMut<laboratory::Laboratory>>,
         Option<ResMut<sim_worker::SimWorkerClient>>,
+        Option<Res<rail::RailPlanner>>,
     ),
     mut gas: ResMut<GasInput>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -3293,8 +3313,9 @@ fn advance(
     mut exit: MessageWriter<AppExit>,
 ) {
     gas.begin_frame();
+    let rail_planning = rail_planner.as_ref().is_some_and(|r| r.active);
     if !gas.ready.load(Ordering::Relaxed) {
-        if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape {
+        if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape && !rail_planning {
             exit.write(AppExit::Success);
         }
         return;
@@ -3304,7 +3325,7 @@ fn advance(
         .is_some_and(|l| l.active() || laboratory::replay_playing(l))
         || pilot.active()
         || panel.needs_exclusive_sim();
-    if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape {
+    if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape && !rail_planning {
         exit.write(AppExit::Success);
     }
     if !pilot.active()
@@ -3376,8 +3397,7 @@ fn advance(
     }
     if changed
         || workshop.pending.is_some()
-        || keys.just_pressed(KeyCode::KeyR)
-        || keys.just_pressed(KeyCode::Enter)
+        || (!rail_planning && (keys.just_pressed(KeyCode::KeyR) || keys.just_pressed(KeyCode::Enter)))
         || (scene.repeat
             && !scene.paused
             && scene.sim.tick >= scene.finish

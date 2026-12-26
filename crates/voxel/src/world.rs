@@ -2099,6 +2099,60 @@ impl World {
         u32::from(top)
     }
 
+    /// Sparse 2-layer underpass / tunnel floor query (`Phase 2.3`).
+    ///
+    /// When a column has an overhead structure (bridge deck, viaduct, or rock
+    /// tunnel roof) above `ref_y + min_headroom`, searches below the overhead
+    /// slab for a lower solid floor within `ref_y + max_step_up` that has at
+    /// least `min_headroom` contiguous air cells above it.
+    ///
+    /// Returns `Some((floor_y, ceiling_y))` where `floor_y` is the first open
+    /// cell above the lower solid floor (`y + 1`) and `ceiling_y` is the first
+    /// solid cell of the overhead roof above that open cavity. Returns `None`
+    /// on ordinary open ground or when overhead headroom is insufficient.
+    pub fn lower_floor_clearance(
+        &self,
+        x: u32,
+        z: u32,
+        min_headroom: u32,
+        ref_y: u32,
+        max_step_up: u32,
+    ) -> Option<(u32, u32)> {
+        if x >= self.nx || z >= self.nz || min_headroom == 0 {
+            return None;
+        }
+        let top = self.column_ceiling(x, z);
+        if top <= ref_y.saturating_add(min_headroom) {
+            return None;
+        }
+        let search_hi = ref_y.saturating_add(max_step_up).min(self.ny.saturating_sub(1));
+        let mut y = search_hi;
+        // Find the first solid floor cell at or below `search_hi` that has an
+        // air cell directly above it, then verify `>= min_headroom` open air
+        // cells capped by an overhead roof (`ceiling_y < top`).
+        loop {
+            if self.solid(x, y, z) {
+                let floor_y = y + 1;
+                if floor_y + min_headroom <= self.ny && !self.solid(x, floor_y, z) {
+                    let mut air = 0u32;
+                    let mut cy = floor_y;
+                    while cy < top && !self.solid(x, cy, z) {
+                        air += 1;
+                        cy += 1;
+                    }
+                    if air >= min_headroom && cy < top {
+                        return Some((floor_y, cy));
+                    }
+                }
+            }
+            if y == 0 {
+                break;
+            }
+            y -= 1;
+        }
+        None
+    }
+
     /// Prepare the shared traversal surface during map loading, before orders.
     /// Fixed workers fill disjoint tiles; values are independent of scheduling.
     pub fn prepare_navigation(&self, yielding: [Mat; 2]) {
@@ -5597,5 +5651,40 @@ mod fill_tests {
             r_blob.v, slow_blob.v,
             "fast Arc<Paletted> handoff must be bit-exact with legacy apply_published_edits"
         );
+    }
+
+    #[test]
+    fn lower_floor_clearance_detects_underpass_and_tunnel_floor_with_headroom() {
+        struct Flat16;
+        impl Generator for Flat16 {
+            fn material(&self, _: u32, y: u32, _: u32) -> Mat {
+                if y < 16 { 1 } else { AIR }
+            }
+        }
+        let mut w = World::new(64, 96, 64, 100_000, Box::new(Flat16));
+        // Build an elevated bridge deck at y = 44..50 over x = 20..44, z = 20..44 (28-cell headroom).
+        for z in 20..44 {
+            for x in 20..44 {
+                for y in 44..50 {
+                    w.queue_edit(Edit::put(x, y, z, 3));
+                }
+            }
+        }
+        // Build a low slab at y = 26..30 (only 10-cell clearance -> too low for 20-cell vehicle).
+        for z in 4..14 {
+            for x in 4..14 {
+                for y in 26..30 {
+                    w.queue_edit(Edit::put(x, y, z, 2));
+                }
+            }
+        }
+        w.flush();
+
+        // Open ground returns None (zero overhead on flat maps).
+        assert_eq!(w.lower_floor_clearance(54, 54, 20, 16, 8), None);
+        // Under the elevated rail bridge: finds floor y=16 and roof y=44!
+        assert_eq!(w.lower_floor_clearance(30, 30, 20, 16, 8), Some((16, 44)));
+        // Under the low slab with only 10-cell air gap: rejected for 20-cell headroom!
+        assert_eq!(w.lower_floor_clearance(8, 8, 20, 16, 8), None);
     }
 }

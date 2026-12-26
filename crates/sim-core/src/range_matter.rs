@@ -2796,6 +2796,33 @@ impl Matter {
                     modding::range::RangeUnitKind::TurretT1 => voxel::unit::turret_t1(),
                     modding::range::RangeUnitKind::TurretT2 => voxel::unit::turret_t2(),
                     modding::range::RangeUnitKind::Base => voxel::unit::command_base(),
+                    modding::range::RangeUnitKind::RailLoco => voxel::unit::rail_loco(),
+                    modding::range::RangeUnitKind::RailWagon => voxel::unit::rail_wagon(),
+                    modding::range::RangeUnitKind::RailDeck => {
+                        let world_wid = usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100;
+                        let world_len = usize::from(u.body.vol.nx) * usize::from(u.body.mm) / 100;
+                        let lanes_w = ((world_wid + 4) / 40).clamp(1, 8) as u8;
+                        let len_slots = (world_len / 60).clamp(1, 4) as u8;
+                        if lanes_w == 1 && len_slots == 2 {
+                            voxel::unit::rail_deck_default()
+                        } else {
+                            voxel::unit::rail_deck(lanes_w, len_slots)
+                        }
+                    }
+                    modding::range::RangeUnitKind::RailBorer => voxel::unit::rail_borer(),
+                    modding::range::RangeUnitKind::RailLoader => voxel::unit::rail_loader(),
+                    modding::range::RangeUnitKind::RailDepot => {
+                        let world_wid = usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100;
+                        let lanes = (world_wid.saturating_sub(16) / 40).clamp(1, 8) as u8;
+                        if lanes == 2 {
+                            voxel::unit::rail_depot_default()
+                        } else {
+                            voxel::unit::rail_depot(lanes)
+                        }
+                    }
+                    modding::range::RangeUnitKind::RailFieldFactory => {
+                        voxel::unit::rail_field_factory()
+                    }
                 })
                 .collect(),
         );

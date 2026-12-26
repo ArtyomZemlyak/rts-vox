@@ -328,6 +328,7 @@ pub struct PublishedSimFrame {
     spawned: Vec<economy::produce::Spawned>,
     water_idle: bool,
     water: Option<water::Water>,
+    rail: Option<super::rail::PublishedRail>,
 }
 
 impl PublishedSimFrame {
@@ -784,6 +785,21 @@ impl BlastRange {
             if let Some(m) = &self.mining {
                 m.push_non_debris_containers(&mut dst_ec.non_debris_ids);
             }
+            if let Some(r) = &self.rails {
+                for esc in r.build_escrow.into_iter().flatten() {
+                    dst_ec.non_debris_ids.push(esc);
+                }
+                for l in &r.loaders {
+                    dst_ec.non_debris_ids.push(l.buffer);
+                }
+                for t in r.trains.iter().flatten() {
+                    for car in &t.cars {
+                        if let Some(cid) = car.cargo {
+                            dst_ec.non_debris_ids.push(cid);
+                        }
+                    }
+                }
+            }
             for s in &self.spawned {
                 dst_ec.non_debris_ids.push(s.body);
                 if let Some(t) = s.tank {
@@ -815,6 +831,10 @@ impl BlastRange {
 
         out.shields.clone_from(&self.shields);
         out.shield_hits.clone_from(&self.shield_hits);
+        out.rail = self
+            .rails
+            .as_ref()
+            .map(|r| r.publish(&self.matter.economy.ledger));
         match &mut out.streams {
             Some(s) => s.clone_from(&self.streams),
             None => out.streams = Some(self.streams.clone()),
@@ -1117,6 +1137,7 @@ impl BlastRange {
 
         self.shields.clone_from(&frame.shields);
         self.shield_hits.clone_from(&frame.shield_hits);
+        self.published_rail = frame.rail.clone();
         if let Some(s) = &frame.streams {
             self.streams.clone_from(s);
         }

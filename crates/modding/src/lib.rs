@@ -34,6 +34,7 @@ pub mod tracked_motion;
 pub mod terrain_motion;
 pub mod assembly;
 pub mod ground_survey;
+pub mod rail;
 pub mod range;
 pub mod range_battle;
 pub mod range_economy;

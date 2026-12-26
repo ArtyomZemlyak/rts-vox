@@ -91,6 +91,13 @@ pub const fn names(kind: RangeUnitKind) -> UnitNames {
         PowerPlantT1 => UnitNames { full: "Электростанция T1", short: "ЭСТ", code: "ЭСТ·1" },
         PowerPlantT2 => UnitNames { full: "Электростанция T2", short: "ЭСТ", code: "ЭСТ·2" },
         PowerPlantT3 => UnitNames { full: "Электростанция T3", short: "ЭСТ", code: "ЭСТ·3" },
+        RailLoco => UnitNames { full: "Локомотив", short: "ЛОКОМОТИВ", code: "ЛОК" },
+        RailWagon => UnitNames { full: "Рудный вагон", short: "ВАГОН", code: "ВАГ" },
+        RailDeck => UnitNames { full: "Платформа", short: "ПЛАТФОРМА", code: "ПЛТ" },
+        RailBorer => UnitNames { full: "Крот · бур", short: "КРОТ", code: "КРОТ" },
+        RailLoader => UnitNames { full: "Погрузочный портал", short: "ПОРТАЛ", code: "ПРТ" },
+        RailDepot => UnitNames { full: "Ж/Д Депо", short: "ДЕПО", code: "ДЕПО" },
+        RailFieldFactory => UnitNames { full: "Полевой цех", short: "ЦЕХ", code: "ЦЕХ" },
     }
 }
 

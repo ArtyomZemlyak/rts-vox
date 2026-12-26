@@ -280,8 +280,11 @@ impl BlastRange {
                     // A mobile hull standing on this patch receives the
                     // patch's upward velocity. Pay its kinetic energy from
                     // the same finite reserve; fixed structures stay anchored.
-                    for u in &mut self.units {
-                        if !u.status.alive || u.kind.emplacement() {
+                    let immobile: Vec<bool> = (0..self.units.len())
+                        .map(|id| self.is_immobile(id) || self.is_rail_bound(id))
+                        .collect();
+                    for (id, u) in self.units.iter_mut().enumerate() {
+                        if !u.status.alive || immobile[id] {
                             continue;
                         }
                         let [ux, uy, uz] = u.motion.pos.map(Fx::to_int_trunc);

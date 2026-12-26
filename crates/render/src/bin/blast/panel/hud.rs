@@ -8,7 +8,7 @@ pub struct Drawer;
 #[derive(Component)]
 pub struct DrawerSection(pub u8);
 #[derive(Component)]
-pub struct HudText(pub(super) u8);
+pub struct HudText(pub(super) u16);
 #[derive(Component)]
 pub struct Roster(usize);
 #[derive(Component)]
@@ -25,6 +25,13 @@ pub struct BriefingCard;
 pub struct HeaderIsland;
 #[derive(Component)]
 pub struct RosterStrip;
+#[derive(Resource)]
+pub struct RosterPool {
+    strip: Entity,
+    unit_cap: usize,
+    font: TextFont,
+    data_font: TextFont,
+}
 #[derive(Component)]
 pub struct CommandDeck;
 #[derive(Component)]
@@ -247,7 +254,8 @@ fn button_icon(
         }
         let e = label(p, font, text, 13.0, theme::TEXT);
         if let Action::SelectUnit(id) = action {
-            p.commands().entity(e).insert(HudText(100 + id as u8));
+            let tid = if id < 64 { 100 + id as u16 } else { 1000 + id as u16 };
+            p.commands().entity(e).insert(HudText(tid));
         } else if action == Action::Pause {
             p.commands().entity(e).insert(HudText(4));
         } else if action == Action::Reset {
@@ -282,6 +290,11 @@ fn spawn_roster_tile(
         theme::Style::Pixel,
         action,
         Node {
+            display: if matches!(slot, RosterSlot::Unit(id) if id >= 64) {
+                Display::None
+            } else {
+                Display::Flex
+            },
             width: px(64),
             min_width: px(64),
             height: px(58),
@@ -360,7 +373,7 @@ fn spawn_roster_tile(
         // Type-grouped count badge (×N) in top-right corner.
         if let RosterSlot::Kind(idx) = slot {
             p.spawn((
-                HudText(170 + idx as u8),
+                HudText(2000 + idx as u16),
                 Text::new(""),
                 TextFont {
                     font_size: FontSize::Px(13.0),
@@ -442,8 +455,8 @@ fn spawn_roster_tile(
             }
         });
         let text_id = match slot {
-            RosterSlot::Unit(id) => 100 + id as u8,
-            RosterSlot::Kind(idx) => 210 + idx as u8,
+            RosterSlot::Unit(id) => if id < 64 { 100 + id as u16 } else { 1000 + id as u16 },
+            RosterSlot::Kind(idx) => 2200 + idx as u16,
         };
         p.spawn((
             Text::new(initial_name),
@@ -1423,7 +1436,8 @@ pub fn build_with_icons(
         });
 
     // RosterStrip — PANEL_GLASS strip, users.rgba select-all + count, grouping toggle, conditional ‹ ›, 64x58 unit & kind tiles.
-    commands
+    let initial_roster_cap = 64usize.min(modding::range::MAX_RANGE_UNITS);
+    let strip_entity = commands
         .spawn(chrome(
             Node {
                 position_type: PositionType::Absolute,
@@ -1577,7 +1591,7 @@ pub fn build_with_icons(
                 Pickable::IGNORE,
             ));
 
-            for id in 0..modding::range::MAX_RANGE_UNITS {
+            for id in 0..initial_roster_cap {
                 spawn_roster_tile(
                     p,
                     font,
@@ -1597,7 +1611,14 @@ pub fn build_with_icons(
                     crate::unit_names::names(kind).short,
                 );
             }
-        });
+        })
+        .id();
+    commands.insert_resource(RosterPool {
+        strip: strip_entity,
+        unit_cap: initial_roster_cap,
+        font: font.clone(),
+        data_font: data.clone(),
+    });
 
     commands
         .spawn(chrome(
@@ -1761,6 +1782,38 @@ fn unit_shield_state(
         }
     }
     best
+}
+
+/// Lazily grow `RosterSlot::Unit` tiles beyond the initial 64-slot pool so
+/// high-unit-count railway battles (`64..MAX_RANGE_UNITS`) never render blank tiles.
+pub fn grow_roster_pool(
+    mut commands: Commands,
+    snapshot: Res<super::super::ui_snapshot::UiSnapshot>,
+    pool: Option<ResMut<RosterPool>>,
+) {
+    let Some(mut pool) = pool else { return };
+    let Some(view) = snapshot.view.as_ref() else { return };
+    let want = view.units.len().min(modding::range::MAX_RANGE_UNITS);
+    if want <= pool.unit_cap {
+        return;
+    }
+    let start = pool.unit_cap;
+    let strip = pool.strip;
+    let font = pool.font.clone();
+    let data = pool.data_font.clone();
+    commands.entity(strip).with_children(|p| {
+        for id in start..want {
+            spawn_roster_tile(
+                p,
+                &font,
+                &data,
+                RosterSlot::Unit(id),
+                Action::SelectUnit(id),
+                "",
+            );
+        }
+    });
+    pool.unit_cap = want;
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -2632,16 +2685,16 @@ pub fn refresh(
                 } else {
                     theme::MUTED
                 }),
-                n if (100..164).contains(&n) => {
-                    let unit_id = (n - 100) as usize;
+                n if (100..164).contains(&n) || (1064..1000 + modding::range::MAX_RANGE_UNITS as u16).contains(&n) => {
+                    let unit_id = if n < 164 { (n - 100) as usize } else { (n - 1000) as usize };
                     Some(if selected_ids.contains(&unit_id) {
                         Color::WHITE
                     } else {
                         theme::TEXT.with_alpha(0.74)
                     })
                 }
-                n if (210..210 + RangeUnitKind::COUNT as u8).contains(&n) => {
-                    let idx = (n - 210) as usize;
+                n if (2200..2200 + RangeUnitKind::COUNT as u16).contains(&n) => {
+                    let idx = (n - 2200) as usize;
                     Some(if kind_selected.get(idx).copied().unwrap_or(false) {
                         Color::WHITE
                     } else {
@@ -2784,14 +2837,14 @@ pub fn refresh(
                         )
                     },
                 ),
-            n if (100..164).contains(&n) => {
-                let unit_id = (n - 100) as usize;
+            n if (100..164).contains(&n) || (1064..1000 + modding::range::MAX_RANGE_UNITS as u16).contains(&n) => {
+                let unit_id = if n < 164 { (n - 100) as usize } else { (n - 1000) as usize };
                 view.units.get(unit_id).map_or_else(String::new, |u| {
                     format!("{} {:02}", crate::unit_names::names(u.kind).short, unit_id + 1)
                 })
             }
-            n if (170..170 + RangeUnitKind::COUNT as u8).contains(&n) => {
-                let idx = (n - 170) as usize;
+            n if (2000..2000 + RangeUnitKind::COUNT as u16).contains(&n) => {
+                let idx = (n - 2000) as usize;
                 let count = kind_counts.get(idx).copied().unwrap_or(0);
                 if battle && count > 0 {
                     format!("×{count}")
@@ -2799,8 +2852,8 @@ pub fn refresh(
                     String::new()
                 }
             }
-            n if (210..210 + RangeUnitKind::COUNT as u8).contains(&n) => {
-                let idx = (n - 210) as usize;
+            n if (2200..2200 + RangeUnitKind::COUNT as u16).contains(&n) => {
+                let idx = (n - 2200) as usize;
                 RangeUnitKind::ALL
                     .get(idx)
                     .map_or_else(String::new, |&k| crate::unit_names::names(k).short.into())
@@ -3301,7 +3354,7 @@ pub(crate) mod tests {
             "0/с".into()
         };
         let mut texts = app.world_mut().query::<(&HudText, &Text)>();
-        let mut find_text = |world: &World, code: u8| -> String {
+        let mut find_text = |world: &World, code: u16| -> String {
             texts
                 .iter(world)
                 .find(|(id, _)| id.0 == code)
@@ -3517,6 +3570,8 @@ pub(crate) mod tests {
             charge: 0,
             down: sim_core::TICKS_PER_SECOND as u32,
             hits: 0,
+            allied: None,
+            owner_unit: None,
         });
         let snapshot = UiSnapshot {
             view: Some(View::new(&sim, 4)),

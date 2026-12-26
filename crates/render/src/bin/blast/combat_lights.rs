@@ -1631,6 +1631,8 @@ mod tests {
             charge: 200,
             down: 0,
             hits: 1,
+            allied: None,
+            owner_unit: None,
         });
 
         let mut app = App::new();

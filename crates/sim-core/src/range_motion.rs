@@ -1252,6 +1252,9 @@ pub struct Motion {
     /// excluded from `Probe` floor/support queries so a collapsing wreck never
     /// rests its feet or suspension on its own carapace/limbs. Derived per-tick.
     excluded_wreck_structure: Option<u64>,
+    /// Derived per-tick sparse 2-layer underpass/tunnel floor hint `(ref_y, min_headroom)`.
+    /// Always `None` on rail-free maps (zero overhead and bit-identical behavior).
+    underpass_ref: Option<(u32, u32)>,
     /// Bounded opt-in diagnostics; observations never enter save/hash state.
     anchor_trace: Option<Box<crate::gait::AnchorTrace>>,
     /// Optional per-instance ML policy override for offline training and A/B tests;
@@ -1433,6 +1436,7 @@ pub(super) fn course_speed(kind:modding::range::RangeUnitKind,c:&modding::range:
         Spider=>spider_tuning().speed,
         Commander=>((c.walker_speed*9/10).max(1)/3).max(1),
         Walker04=>(c.walker_speed*9/10).max(1),
+        RailLoco | RailWagon | RailDeck | RailBorer => 120,
         _=>c.walker_speed,
     }}
 }
@@ -2068,6 +2072,13 @@ impl Motion {
     pub(super) fn set_excluded_wreck_structure(&mut self, id: Option<u64>) {
         self.excluded_wreck_structure = id;
     }
+    pub(super) fn set_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
+        if self.underpass_ref != opt {
+            self.underpass_ref = opt;
+            self.terrain_columns = Default::default();
+            self.ground_memo = None;
+        }
+    }
     pub fn new(at: [i32; 3], kind: modding::range::RangeUnitKind, body: &UnitBody) -> Self {
         let packs = stock_packs();
         let t = &packs.sim;
@@ -2088,7 +2099,14 @@ impl Motion {
             | modding::range::RangeUnitKind::NuclearSilo
             | modding::range::RangeUnitKind::TurretT1
             | modding::range::RangeUnitKind::TurretT2
-            | modding::range::RangeUnitKind::Base => t.tracked,
+            | modding::range::RangeUnitKind::Base
+            | modding::range::RangeUnitKind::RailLoco
+            | modding::range::RangeUnitKind::RailWagon
+            | modding::range::RangeUnitKind::RailDeck
+            | modding::range::RangeUnitKind::RailBorer
+            | modding::range::RangeUnitKind::RailLoader
+            | modding::range::RangeUnitKind::RailDepot
+            | modding::range::RangeUnitKind::RailFieldFactory => t.tracked,
             modding::range::RangeUnitKind::Spider => spider_tuning().chassis,
             _ => t.walking,
         };
@@ -2248,6 +2266,7 @@ impl Motion {
             contact_velocity: V3::ZERO,
             traffic_hint: None,
             excluded_wreck_structure: None,
+            underpass_ref: None,
             anchor_trace: None,
             ml_override: None,
             terrain_override: None,
@@ -2590,6 +2609,9 @@ impl Motion {
     pub(super) fn contact_velocity(&self) -> V3 {
         self.contact_velocity
     }
+    pub(super) fn set_contact_velocity(&mut self, v: V3) {
+        self.contact_velocity = v;
+    }
     pub(super) fn receive_contact(&mut self, velocity: V3) {
         if self.speed != 0 {
             self.shove = self.shove.add(velocity);
@@ -2712,7 +2734,7 @@ impl Motion {
         let mut ground =
             nav::vehicle::Probe::around(w, &self.yielding, [self.pos[0], self.pos[2]], 96)
                 .with_rubble(rubble)
-                .without_structure_opt(self.excluded_wreck_structure);
+                .without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref);
         let shape = self.shape(b);
         let current = ground.pose_crush_flag([self.pos[0], self.pos[2]], self.drive.head, shape);
         let nx = self.pos[0].add(self.shove.x.div(Fx::from_int(TICKS)));
@@ -2974,7 +2996,7 @@ impl Motion {
         let mut ground =
             nav::vehicle::Probe::around(w, &self.yielding, [self.pos[0], self.pos[2]], 96)
                 .with_rubble(rubble)
-                .without_structure_opt(self.excluded_wreck_structure);
+                .without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref);
         let shape = self.shape(b);
         let position = [self.pos[0], self.pos[2]];
         let f = Self::cached_floors(
@@ -3482,7 +3504,7 @@ impl Motion {
         let probe = std::cell::RefCell::new(
             nav::vehicle::Probe::for_search(world, &self.yielding, std::mem::take(&mut self.terrain_columns))
                 .with_rubble(rubble)
-                .without_structure_opt(self.excluded_wreck_structure),
+                .without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref),
         );
         let mut next = std::array::from_fn::<_, 4, _>(|_| crate::gait::Foot::default());
         let ok = with_motor_scratch(|scratch| {
@@ -3873,7 +3895,7 @@ impl Motion {
                 std::mem::take(&mut self.terrain_columns),
             )
             .with_rubble(rubble)
-            .without_structure_opt(self.excluded_wreck_structure),
+            .without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref),
         );
         let ceiling = self.foot_ceiling(&root);
         let profile=self.terrain_capability();
@@ -5400,7 +5422,7 @@ impl Motion {
                 };
                 Some(
                     p.with_rubble(rubble)
-                        .without_structure_opt(self.excluded_wreck_structure),
+                        .without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref),
                 )
             }
         };
@@ -5453,7 +5475,7 @@ impl Motion {
         if !self.hull.grounded() || !self.carried() {return;}
         let Some(gait)=self.chassis.gait.as_ref().map(crate::gait::Gait::of) else {return;};
         let ground=std::cell::RefCell::new(nav::vehicle::Probe::for_search(
-            w,&self.yielding,std::mem::take(&mut self.terrain_columns)).with_rubble(rubble).without_structure_opt(self.excluded_wreck_structure));
+            w,&self.yielding,std::mem::take(&mut self.terrain_columns)).with_rubble(rubble).without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref));
         let p=self.terrain_capability();
         let ceiling=self.foot_ceiling(root);
         let lift_scale = self.walking_lift_for(root, &gait, cycles);
@@ -10838,7 +10860,7 @@ impl Motion {
             changed,
         )
         .with_rubble(rubble)
-        .without_structure_opt(self.excluded_wreck_structure);
+        .without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref);
         let position = [self.pos[0], self.pos[2]];
         let shape = self.shape(b);
         let current = Self::cached_pose(
@@ -11132,7 +11154,7 @@ impl Motion {
                 let mut ground =
                     nav::vehicle::Probe::for_local(w, &self.yielding, columns, changed)
                         .with_rubble(rubble)
-                        .without_structure_opt(self.excluded_wreck_structure);
+                        .without_structure_opt(self.excluded_wreck_structure).with_underpass_ref_opt(self.underpass_ref);
                 let current = Self::cached_pose(
                     &mut self.ground_memo,
                     &mut ground,
@@ -16602,7 +16624,11 @@ mod tests {
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                 RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
                 | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
-                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4
+                | RangeUnitKind::RailLoco | RangeUnitKind::RailWagon
+                | RangeUnitKind::RailDeck | RangeUnitKind::RailBorer
+                | RangeUnitKind::RailLoader | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailFieldFactory => {
                     crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                 }
             };
@@ -16917,7 +16943,11 @@ mod tests {
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                 RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
                 | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
-                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4
+                | RangeUnitKind::RailLoco | RangeUnitKind::RailWagon
+                | RangeUnitKind::RailDeck | RangeUnitKind::RailBorer
+                | RangeUnitKind::RailLoader | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailFieldFactory => {
                     crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                 }
             };
@@ -17882,7 +17912,11 @@ mod tests {
                         RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                         RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
                 | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
-                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4
+                | RangeUnitKind::RailLoco | RangeUnitKind::RailWagon
+                | RangeUnitKind::RailDeck | RangeUnitKind::RailBorer
+                | RangeUnitKind::RailLoader | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailFieldFactory => {
                             crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                         }
                     };

@@ -12,6 +12,7 @@
 pub mod angle;
 pub mod blob;
 pub mod lookup;
+pub mod rail;
 pub mod rng;
 
 /// Число дробных бит.
