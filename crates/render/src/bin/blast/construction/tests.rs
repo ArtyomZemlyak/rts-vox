@@ -334,8 +334,8 @@ fn fleet_catalog_pages_select_and_place_every_kind_for_both_sides() {
             let c = app.world().resource::<Catalog>();
             assert_eq!((c.pending, c.allied), (Some(kind), allied));
             let id = app.world().resource::<Scene>().sim.units.len();
-            let x = 512 + id as i32 % 9 * 880;
-            let z = 512 + id as i32 / 9 * 880;
+            let x = 512 + id as i32 % 10 * 740;
+            let z = 512 + id as i32 / 10 * 740;
             let view = Transform::from_xyz(x as f32, 800., z as f32).looking_to(-Vec3::Y, -Vec3::Z);
             app.world_mut().entity_mut(camera_id).insert(GlobalTransform::from(view));
             app.update();

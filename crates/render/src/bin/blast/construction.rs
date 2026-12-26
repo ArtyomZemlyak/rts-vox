@@ -648,13 +648,20 @@ fn available_mass_for(
                     .or_else(|| sim.side_store(true))
                     .map(|(held, _)| held);
             };
+            let store_held = sim.side_store(true).map_or(0, |(h, _)| h);
             let store_connected = matches!(
                 p_unit.kind,
                 RangeUnitKind::GrebenStorage | RangeUnitKind::RailDepot
             ) || sim.supply_radius() == 0
                 || sim.factory_supply_connected(actor);
             let mut total = if store_connected {
-                sim.side_store(true).map_or(0, |(h, _)| h)
+                store_held
+            } else if let Some((_, _, pipe_cost)) = sim.factory_supply_quote(actor) {
+                if store_held >= pipe_cost {
+                    store_held - pipe_cost
+                } else {
+                    0
+                }
             } else {
                 0
             };
