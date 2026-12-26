@@ -26,6 +26,7 @@ use bevy_render::{
     view::{ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 use bevy_utils::default;
+use core::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
 
 // Render world representation of an environment map light for the atmosphere
@@ -47,6 +48,8 @@ pub struct AtmosphereProbeTextures {
 #[derive(Component)]
 pub(crate) struct AtmosphereProbeBindGroups {
     pub environment: BindGroup,
+    pub cache_key: ([BufferId; 5], [TextureViewId; 5]),
+    pub initialized: AtomicBool,
 }
 
 #[derive(Resource)]
@@ -93,7 +96,14 @@ pub fn init_atmosphere_probe_layout(mut commands: Commands) {
 }
 
 pub(super) fn prepare_atmosphere_probe_bind_groups(
-    probes: Query<(Entity, &AtmosphereProbeTextures), With<AtmosphereEnvironmentMap>>,
+    probes: Query<
+        (
+            Entity,
+            &AtmosphereProbeTextures,
+            Option<&AtmosphereProbeBindGroups>,
+        ),
+        With<AtmosphereEnvironmentMap>,
+    >,
     render_device: Res<RenderDevice>,
     layouts: Res<AtmosphereProbeLayouts>,
     atmosphere_sampler: Res<AtmosphereSampler>,
@@ -105,7 +115,41 @@ pub(super) fn prepare_atmosphere_probe_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     mut commands: Commands,
 ) {
-    for (entity, textures) in &probes {
+    let (
+        Some(atmo_buf),
+        Some(set_buf),
+        Some(xf_buf),
+        Some(view_buf),
+        Some(light_buf),
+    ) = (
+        atmosphere_uniforms.buffer(),
+        settings_uniforms.buffer(),
+        atmosphere_transforms.uniforms().buffer(),
+        view_uniforms.uniforms.buffer(),
+        lights_uniforms.view_gpu_lights.buffer(),
+    )
+    else {
+        return;
+    };
+    let buf_key = [
+        atmo_buf.id(),
+        set_buf.id(),
+        xf_buf.id(),
+        view_buf.id(),
+        light_buf.id(),
+    ];
+    for (entity, textures, existing) in &probes {
+        let tex_key = [
+            textures.transmittance_lut.default_view.id(),
+            textures.multiscattering_lut.default_view.id(),
+            textures.sky_view_lut.default_view.id(),
+            textures.aerial_view_lut.default_view.id(),
+            textures.environment.id(),
+        ];
+        let cache_key = (buf_key, tex_key);
+        if existing.is_some_and(|bg| bg.cache_key == cache_key) {
+            continue;
+        }
         let environment = render_device.create_bind_group(
             "environment_bind_group",
             &pipeline_cache.get_bind_group_layout(&layouts.environment),
@@ -127,9 +171,11 @@ pub(super) fn prepare_atmosphere_probe_bind_groups(
             )),
         );
 
-        commands
-            .entity(entity)
-            .insert(AtmosphereProbeBindGroups { environment });
+        commands.entity(entity).insert(AtmosphereProbeBindGroups {
+            environment,
+            cache_key,
+            initialized: AtomicBool::new(false),
+        });
     }
 }
 
@@ -250,7 +296,12 @@ pub fn atmosphere_environment(
         &ViewUniformOffset,
         &ViewLightsUniformOffset,
     )>,
-    probe_query: Query<(&AtmosphereProbeBindGroups, &AtmosphereEnvironmentMap)>,
+    probe_query: Query<(
+        &AtmosphereProbeBindGroups,
+        &AtmosphereEnvironmentMap,
+        Option<&crate::light_probe::generate::RenderEnvironmentMap>,
+    )>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
     pipeline_cache: Res<PipelineCache>,
     pipelines: Res<AtmosphereProbePipeline>,
     mut ctx: RenderContext,
@@ -268,7 +319,17 @@ pub fn atmosphere_environment(
         lights_uniforms_offset,
     ) = view.into_inner();
 
-    for (bind_groups, env_map_light) in probe_query.iter() {
+    for (bind_groups, env_map_light, active_env) in probe_query.iter() {
+        if bind_groups.initialized.load(Ordering::Acquire) {
+            if let (Some(atmo_img), Some(active)) = (
+                gpu_images.get(&env_map_light.environment_map),
+                active_env,
+            ) {
+                if atmo_img.texture.id() != active.environment_map.texture.id() {
+                    continue;
+                }
+            }
+        }
         let command_encoder = ctx.command_encoder();
         let mut pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("environment_pass"),
@@ -293,5 +354,6 @@ pub fn atmosphere_environment(
             env_map_light.size.y / 8,
             6, // 6 cubemap faces
         );
+        bind_groups.initialized.store(true, Ordering::Release);
     }
 }

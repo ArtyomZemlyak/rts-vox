@@ -4,6 +4,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use super::*;
+use bevy::platform::collections::{HashMap, HashSet};
 use sim_core::blast::water::{Water, MESH_SIDE};
 use std::collections::{BTreeMap, BTreeSet};
 type Chunk = [u32; 3];
@@ -31,6 +32,19 @@ struct RegionBatch {
     mesh: Handle<Mesh>,
     empty: bool,
 }
+enum ChunkSurf {
+    Full(MeshBuf),
+    Optical(Vec<[f32; 4]>),
+}
+impl ChunkSurf {
+    #[inline]
+    fn quad_count(&self) -> usize {
+        match self {
+            Self::Full(b) => b.pos.len() / 4,
+            Self::Optical(c) => c.len() / 4,
+        }
+    }
+}
 #[derive(Default)]
 pub struct Cache {
     generation: u64,
@@ -39,7 +53,11 @@ pub struct Cache {
     optical: bool,
     switching: bool,
     cursor: Option<Chunk>,
-    chunks: BTreeMap<Chunk, (u64, MeshBuf)>,
+    chunks: HashMap<Chunk, (u64, ChunkSurf)>,
+    region_chunks: BTreeMap<Region, BTreeSet<Chunk>>,
+    seen_chunks: HashSet<Chunk>,
+    pending_scratch: Vec<(Chunk, u64)>,
+    removed_scratch: Vec<Chunk>,
     regions: BTreeMap<Region, RegionBatch>,
     material: Option<Handle<StandardMaterial>>,
     wave_normal_map: Option<Handle<Image>>,
@@ -483,6 +501,101 @@ fn surface_for(
 fn surface(water: &Water, chunk: Chunk) -> MeshBuf {
     surface_for(water, chunk, 0, None, None)
 }
+/// Fast optical-interface surface builder (`mode == 0`, `section == None`):
+/// emits identical `[x, y, z, normal_y]` quad corners to `surface_for` without
+/// evaluating Beer-Lambert vertex colors, `corner_depth` 48-neighbor probes, UVs, tangents, or indices.
+fn surface_for_optical(water: &Water, chunk: Chunk) -> Vec<[f32; 4]> {
+    let Some((lo, hi, cells)) = water.chunk_cells(chunk) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let origin = chunk.map(|v| v * MESH_SIDE);
+    let cap_f32 = water.tuning.units_per_voxel as f32;
+    let amt = |q: Chunk| -> u32 {
+        if (q[0] >> 3) == chunk[0] && (q[1] >> 3) == chunk[1] && (q[2] >> 3) == chunk[2] {
+            cells[(((q[0] & 7) << 6) | ((q[2] & 7) << 3) | (q[1] & 7)) as usize]
+        } else {
+            water.amount(q)
+        }
+    };
+    let h_at = |q: Chunk| -> f32 {
+        let a = amt(q);
+        if a == 0 {
+            0.0
+        } else if amt([q[0], q[1] + 1, q[2]]) > 0 {
+            1.0
+        } else {
+            (a as f32 / cap_f32).min(1.0)
+        }
+    };
+    for lz in lo[2]..=hi[2] {
+        let z_u = origin[2] + u32::from(lz);
+        for ly in lo[1]..=hi[1] {
+            let y_u = origin[1] + u32::from(ly);
+            for lx in lo[0]..=hi[0] {
+                let x_u = origin[0] + u32::from(lx);
+                let cell_amt =
+                    cells[(usize::from(lx) << 6) | (usize::from(lz) << 3) | usize::from(ly)];
+                if cell_amt == 0 {
+                    continue;
+                }
+                let p = [x_u, y_u, z_u];
+                let above_amt = amt([p[0], p[1] + 1, p[2]]);
+                let h = if above_amt > 0 {
+                    1.0
+                } else {
+                    (cell_amt as f32 / cap_f32).min(1.0)
+                };
+                let (x, y, z) = (x_u as f32, y_u as f32, z_u as f32);
+                let top = y + h;
+                if above_amt == 0 {
+                    out.extend_from_slice(&[
+                        [x, top, z, 1.0],
+                        [x, top, z + 1.0, 1.0],
+                        [x + 1.0, top, z + 1.0, 1.0],
+                        [x + 1.0, top, z, 1.0],
+                    ]);
+                }
+                if p[1] > 0 && amt([p[0], p[1] - 1, p[2]]) == 0 {
+                    out.extend_from_slice(&[
+                        [x, y, z, -1.0],
+                        [x + 1.0, y, z, -1.0],
+                        [x + 1.0, y, z + 1.0, -1.0],
+                        [x, y, z + 1.0, -1.0],
+                    ]);
+                }
+                for (axis, delta) in [(0, -1), (0, 1), (2, -1), (2, 1)] {
+                    let mut q = p;
+                    q[axis] = (p[axis] as i32 + delta).max(0) as u32;
+                    let neighbour = if q != p { h_at(q) } else { 0.0 };
+                    if neighbour >= h {
+                        continue;
+                    }
+                    let low = y + neighbour;
+                    let corners = if axis == 0 {
+                        let xx = x + if delta > 0 { 1.0 } else { 0.0 };
+                        [
+                            [xx, low, z, 0.0],
+                            [xx, top, z, 0.0],
+                            [xx, top, z + 1.0, 0.0],
+                            [xx, low, z + 1.0, 0.0],
+                        ]
+                    } else {
+                        let zz = z + if delta > 0 { 1.0 } else { 0.0 };
+                        [
+                            [x, low, zz, 0.0],
+                            [x + 1.0, low, zz, 0.0],
+                            [x + 1.0, top, zz, 0.0],
+                            [x, top, zz, 0.0],
+                        ]
+                    };
+                    out.extend_from_slice(&corners);
+                }
+            }
+        }
+    }
+    out
+}
 fn merge_chunks<'a>(chunks: impl Iterator<Item = &'a MeshBuf>) -> MeshBuf {
     let mut out = MeshBuf::default();
     for b in chunks {
@@ -498,6 +611,32 @@ fn merge_chunks<'a>(chunks: impl Iterator<Item = &'a MeshBuf>) -> MeshBuf {
         out.idx.extend(b.idx.iter().map(|&i| base + i));
     }
     out
+}
+fn merge_optical_region(
+    chunks: &HashMap<Chunk, (u64, ChunkSurf)>,
+    set: &BTreeSet<Chunk>,
+) -> Vec<[f32; 4]> {
+    let total: usize = set
+        .iter()
+        .filter_map(|c| chunks.get(c))
+        .map(|(_, s)| s.quad_count() * 4)
+        .sum();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut corners = Vec::with_capacity(total);
+    for c in set {
+        let Some((_, surf)) = chunks.get(c) else {
+            continue;
+        };
+        match surf {
+            ChunkSurf::Optical(opt) => corners.extend_from_slice(opt),
+            ChunkSurf::Full(b) => {
+                corners.extend(b.pos.iter().zip(&b.nrm).map(|(p, n)| [p[0], p[1], p[2], n[1]]));
+            }
+        }
+    }
+    corners
 }
 pub fn draw(
     mut commands: Commands,
@@ -565,6 +704,7 @@ pub fn draw(
         }
         cache.regions.clear();
         cache.chunks.clear();
+        cache.region_chunks.clear();
         cache.cursor = None;
         cache.switching = false;
         cache.generation = scene.generation;
@@ -588,17 +728,50 @@ pub fn draw(
             cache.switching = true;
         }
     }
-    let versions: BTreeMap<_, _> = scene.sim.water.chunks().collect();
-    let removed: Vec<Chunk> = cache
-        .chunks
-        .keys()
-        .copied()
-        .filter(|p| !versions.contains_key(p))
-        .collect();
-    for p in removed {
-        cache.chunks.remove(&p);
-        dirty_regions.insert(region_of(p));
+    if switch_optics && !optical {
+        // Switching out of optical-only mode (e.g. F3 / Legacy mood): invalidate any
+        // optical-only cached chunks so full vertex attributes rebuild cleanly.
+        for (version, surf) in cache.chunks.values_mut() {
+            if matches!(surf, ChunkSurf::Optical(_)) {
+                *version = u64::MAX;
+            }
+        }
+        cache.switching = true;
     }
+    let Cache {
+        ref mut chunks,
+        ref mut region_chunks,
+        ref mut seen_chunks,
+        ref mut pending_scratch,
+        ref mut removed_scratch,
+        ..
+    } = *cache;
+    seen_chunks.clear();
+    pending_scratch.clear();
+    removed_scratch.clear();
+    for (p, v) in scene.sim.water.chunks() {
+        seen_chunks.insert(p);
+        if chunks.get(&p).map(|(cv, _)| *cv) != Some(v) {
+            pending_scratch.push((p, v));
+        }
+    }
+    for &p in chunks.keys() {
+        if !seen_chunks.contains(&p) {
+            removed_scratch.push(p);
+        }
+    }
+    for &p in removed_scratch.iter() {
+        chunks.remove(&p);
+        let reg = region_of(p);
+        if let Some(set) = region_chunks.get_mut(&reg) {
+            set.remove(&p);
+            if set.is_empty() {
+                region_chunks.remove(&reg);
+            }
+        }
+        dirty_regions.insert(reg);
+    }
+    let water_empty = seen_chunks.is_empty();
     cache.water_revision = rev;
     if switch_optics {
         if optical {
@@ -609,14 +782,13 @@ pub fn draw(
             cache.regions.clear();
         }
         dirty_regions.extend(cache.regions.keys().copied());
-        for &c in cache.chunks.keys() {
-            dirty_regions.insert(region_of(c));
-        }
+        dirty_regions.extend(cache.region_chunks.keys().copied());
     }
-    if versions.is_empty() {
+    if water_empty {
         if let Some(gas)=gas.as_mut() {gas.water_regions=default();gas.params.world_quality.w=0.0;}
         cache.has_pending = false;
         cache.switching = false;
+        cache.region_chunks.clear();
         for batch in cache.regions.values() {
             meshes.remove(batch.mesh.id());
             commands.entity(batch.entity).despawn();
@@ -676,58 +848,78 @@ pub fn draw(
     };
     // Update up to FRAME_CHUNK_BUDGET / FRAME_QUAD_BUDGET dirty chunks per
     // frame into the per-chunk cache, then re-merge only the touched 32^3
-    // macro-regions.
-    let pending: Vec<_> = versions
-        .iter()
-        .filter(|(p, v)| cache.chunks.get(*p).map(|(cv, _)| *cv) != Some(**v))
-        .map(|(&p, &v)| (p, v))
-        .collect();
-    let start = pending.partition_point(|(p, _)| cache.cursor.is_some_and(|c| *p <= c));
+    // macro-regions via O(region_size) regional index instead of scanning all chunks.
+    if cache.pending_scratch.len() > 1 {
+        cache.pending_scratch.sort_unstable_by_key(|&(p, _)| p);
+    }
+    let pending_len = cache.pending_scratch.len();
+    let start = cache
+        .pending_scratch
+        .partition_point(|(p, _)| cache.cursor.is_some_and(|c| *p <= c));
     let mut built_quads = 0usize;
     let mut processed = 0usize;
-    for i in 0..pending.len().min(FRAME_CHUNK_BUDGET) {
+    for i in 0..pending_len.min(FRAME_CHUNK_BUDGET) {
         if processed > 0 && built_quads >= FRAME_QUAD_BUDGET {
             break;
         }
-        let (chunk, version) = pending[(start + i) % pending.len()];
+        let (chunk, version) = cache.pending_scratch[(start + i) % pending_len];
         cache.cursor = Some(chunk);
-        let b = surface_for(
-            &scene.sim.water,
-            chunk,
-            mode,
-            Some(&scene.sim.matter.economy.mats),
-            section,
-        );
-        built_quads += b.pos.len() / 4;
-        cache.chunks.insert(chunk, (version, b));
-        dirty_regions.insert(region_of(chunk));
+        let surf = if optical {
+            ChunkSurf::Optical(surface_for_optical(&scene.sim.water, chunk))
+        } else {
+            ChunkSurf::Full(surface_for(
+                &scene.sim.water,
+                chunk,
+                mode,
+                Some(&scene.sim.matter.economy.mats),
+                section,
+            ))
+        };
+        built_quads += surf.quad_count();
+        let reg = region_of(chunk);
+        cache.chunks.insert(chunk, (version, surf));
+        cache.region_chunks.entry(reg).or_default().insert(chunk);
+        dirty_regions.insert(reg);
         processed += 1;
     }
-    cache.has_pending = processed < pending.len();
+    cache.has_pending = processed < pending_len;
     let finished_switch = cache.switching && !cache.has_pending;
     if finished_switch {
         cache.switching = false;
     }
+    if let Some(gas) = gas.as_mut().filter(|_| optical) {
+        if !dirty_regions.is_empty() {
+            let regions = Arc::make_mut(&mut gas.water_regions);
+            for region in dirty_regions {
+                let corners = cache
+                    .region_chunks
+                    .get(&region)
+                    .map(|set| merge_optical_region(&cache.chunks, set))
+                    .unwrap_or_default();
+                if corners.is_empty() {
+                    regions.remove(&region);
+                } else {
+                    regions.insert(region, Arc::new(corners));
+                }
+            }
+        }
+        gas.params.world_quality.w = if gas.water_regions.is_empty() { 0.0 } else { 1.0 };
+        return;
+    }
     let visible = !cache.switching && !optical;
     for region in dirty_regions {
-        let merged = merge_chunks(
-            cache
-                .chunks
-                .iter()
-                .filter(|(&c, _)| region_of(c) == region)
-                .map(|(_, (_, b))| b),
-        );
-        if let Some(gas)=gas.as_mut().filter(|_|optical) {
-            let regions=Arc::make_mut(&mut gas.water_regions);
-            if merged.pos.is_empty() {regions.remove(&region);} else {
-                let corners=merged.pos.iter().zip(&merged.nrm).map(|(p,n)|[p[0],p[1],p[2],n[1]]).collect();
-                regions.insert(region,Arc::new(corners));
-            }
-            gas.params.world_quality.w=if gas.water_regions.is_empty(){0.0}else{1.0};
-            continue;
-        }
+        let merged = cache
+            .region_chunks
+            .get(&region)
+            .map(|set| {
+                merge_chunks(set.iter().filter_map(|c| match cache.chunks.get(c) {
+                    Some((_, ChunkSurf::Full(b))) => Some(b),
+                    _ => None,
+                }))
+            })
+            .unwrap_or_default();
         if merged.pos.is_empty() {
-            let has_chunks = cache.chunks.keys().any(|&c| region_of(c) == region);
+            let has_chunks = cache.region_chunks.get(&region).is_some_and(|s| !s.is_empty());
             if !has_chunks {
                 if let Some(batch) = cache.regions.remove(&region) {
                     meshes.remove(batch.mesh.id());
@@ -1037,5 +1229,28 @@ mod tests {
         assert!(deep[0] < shallow[0] && deep[1] < shallow[1]);
         assert!(deep[3] > shallow[3], "deeper column must absorb more light");
         assert!((0.30..=0.50).contains(&shallow[3]) && (0.30..=0.50).contains(&deep[3]));
+    }
+
+    #[test]
+    fn optical_surface_corners_match_full_surface_pos_and_normal_y_bit_for_bit() {
+        let mut w = Water::new();
+        for x in 0..=10 {
+            for z in 0..=9 {
+                for y in 2..=(2 + ((x + z) % 3)) {
+                    assert!(w.edit_volume([x, y, z], true));
+                }
+            }
+        }
+        for chunk in [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]] {
+            let full = surface_for(&w, chunk, 0, None, None);
+            let expected: Vec<[f32; 4]> = full
+                .pos
+                .iter()
+                .zip(&full.nrm)
+                .map(|(p, n)| [p[0], p[1], p[2], n[1]])
+                .collect();
+            let optical = surface_for_optical(&w, chunk);
+            assert_eq!(optical, expected, "mismatch on chunk {chunk:?}");
+        }
     }
 }

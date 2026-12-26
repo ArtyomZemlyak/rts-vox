@@ -36,7 +36,7 @@
 //!
 //! [Unreal Engine Implementation]: https://github.com/sebh/UnrealEngineSkyAtmosphere
 
-mod environment;
+pub(crate) mod environment;
 mod node;
 pub mod resources;
 

@@ -560,6 +560,11 @@ pub(super) struct Batch {
 }
 
 impl Batch {
+    #[inline]
+    pub(super) fn window(&self) -> TerrainWindow {
+        self.window
+    }
+
     /// Full mesh representation when a tree is horizontally near the camera,
     /// but the scrolling voxel window clips its roots or its crown. The
     /// interactive slot still has priority, including when it holds a stump.
@@ -1287,6 +1292,7 @@ fn spawn_instances(
                 rigid: is_boulder,
                 wind_tick: i32::MIN,
             });
+            PLANT_SPAWN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         // Pair `wall` and `masonry` bays with synthesized `WindowInterior` casement panes
         // as a child entity so transforms, damage teardown, and F3 voxel toggles stay in lockstep.
@@ -3750,6 +3756,14 @@ fn choose_pine_detail(pixels: f32, previous: usize, cut: bool) -> usize {
     else { 2 }
 }
 
+static PLANT_SPAWN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Default)]
+pub(super) struct PlantAnimCache {
+    lod_key: Option<([u32; 3], [u32; 4], u32, u32, bool, u64, u64, [usize; 3], usize)>,
+    last_wind_tick: Option<i32>,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn animate(
     mut commands: Commands,
@@ -3772,6 +3786,7 @@ pub(super) fn animate(
     >,
     batch: Res<Batch>,
     streaming: Option<Res<streaming::Streaming>>,
+    mut anim_cache: Local<PlantAnimCache>,
 ) {
     let sim_t = gas.params.world_quality.y;
     let cut = streaming.is_some_and(|s| s.rebase_lod(gas.window));
@@ -3809,7 +3824,10 @@ pub(super) fn animate(
     let Ok((cam_opt, camera, projection)) = cameras.single() else {
         return;
     };
-    if plants.is_empty() {
+    let plants_len = plants.iter().len();
+    if plants_len == 0 {
+        anim_cache.lod_key = None;
+        anim_cache.last_wind_tick = None;
         return;
     }
     // Use actual physical viewport height instead of hardcoded 1080.0 (`P1-5.2` / `NEW-P2-3`).
@@ -3820,6 +3838,69 @@ pub(super) fn animate(
                 .or_else(|| c.logical_viewport_size().map(|v| v.y.max(1.0)))
         })
         .unwrap_or(1080.0);
+
+    // Hoist camera projection scale factor out of per-plant loops (eliminates 2*N tan() calls/frame).
+    let (is_persp, proj_scale, proj_bits) = match projection {
+        Projection::Perspective(p) => (
+            true,
+            viewport_px / (2.0 * (p.fov * 0.5).tan()),
+            p.fov.to_bits(),
+        ),
+        Projection::Orthographic(p) => {
+            let h = p.area.height().max(1.0);
+            (false, viewport_px / h, h.to_bits())
+        }
+        _ => (false, 1.0, 0),
+    };
+    let cam_pos = camera.translation;
+    let pixels_at = |translation: Vec3, base_scale_x: f32| -> f32 {
+        if is_persp {
+            (proj_scale / translation.distance(cam_pos).max(1.0)) * base_scale_x
+        } else {
+            proj_scale * base_scale_x
+        }
+    };
+
+    // Quantize wind phase to 30 Hz ticks and skip sub-pixel distant sway to eliminate 200 Hz ECS Transform churn (`NEW-P2-3`).
+    let wind_tick = (sim_t * 30.0).round() as i32;
+    let quantized_t = wind_tick as f32 / 30.0;
+    let cur_lod_key = (
+        cam_pos.to_array().map(f32::to_bits),
+        camera.rotation.to_array().map(f32::to_bits),
+        viewport_px.to_bits(),
+        proj_bits,
+        is_persp,
+        gas.prop_revision,
+        PLANT_SPAWN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+        batch.pine_tris,
+        plants_len,
+    );
+    let wind_cos_thresh = |pixels: f32| -> f32 {
+        let min_sin_half = (0.035 / pixels.max(1.0)).min(0.05);
+        (1.0 - min_sin_half * min_sin_half).min(0.999_999)
+    };
+    let lod_unchanged = !cut && anim_cache.lod_key == Some(cur_lod_key);
+    if lod_unchanged && anim_cache.last_wind_tick == Some(wind_tick) {
+        return;
+    }
+    if lod_unchanged {
+        anim_cache.last_wind_tick = Some(wind_tick);
+        for (_, mut plant, mut pose, _, _, visibility) in &mut plants {
+            if plant.rigid || (!plant.pine && !plant.trunk && *visibility == Visibility::Hidden) {
+                continue;
+            }
+            let pixels = pixels_at(pose.translation, plant.base_scale.x);
+            if pixels < 10.0 || plant.wind_tick == wind_tick {
+                continue;
+            }
+            let rotation = wind(pose.translation, quantized_t, pose.scale.y) * plant.rest;
+            if pose.rotation.dot(rotation).abs() < wind_cos_thresh(pixels) {
+                plant.wind_tick = wind_tick;
+                pose.rotation = rotation;
+            }
+        }
+        return;
+    }
 
     let lod_weights = if batch.pine_tris[0] > 0 {
         batch.pine_tris
@@ -3837,14 +3918,7 @@ pub(super) fn animate(
             continue;
         }
         pine_count += 1;
-        let dist = pose.translation.distance(camera.translation);
-        let px = match projection {
-            Projection::Perspective(p) => {
-                viewport_px / (2.0 * dist.max(1.0) * (p.fov * 0.5).tan())
-            }
-            Projection::Orthographic(p) => viewport_px / p.area.height().max(1.0),
-            _ => 1.0,
-        } * plant.base_scale.x;
+        let px = pixels_at(pose.translation, plant.base_scale.x);
         match choose_pine_detail(px, plant.lod, cut) {
             0 => bucket_near += 1,
             1 => bucket_mid += 1,
@@ -3862,21 +3936,11 @@ pub(super) fn animate(
     let allow_mid = rem_budget / lod_weights[1].max(1);
     let force_mid_demote = bucket_mid > allow_mid;
 
-    // Quantize wind phase to 30 Hz ticks and skip sub-pixel distant sway to eliminate 200 Hz ECS Transform churn (`NEW-P2-3`).
-    let wind_tick = (sim_t * 30.0).round() as i32;
-    let quantized_t = wind_tick as f32 / 30.0;
     let mut near_used = 0usize;
     let mut mid_used = 0usize;
 
     for (entity, mut plant, mut pose, mut mesh, mat_opt, mut visibility) in &mut plants {
-        let dist = pose.translation.distance(camera.translation);
-        let pixels = match projection {
-            Projection::Perspective(p) => {
-                viewport_px / (2.0 * dist.max(1.0) * (p.fov * 0.5).tan())
-            }
-            Projection::Orthographic(p) => viewport_px / p.area.height().max(1.0),
-            _ => 1.0,
-        } * plant.base_scale.x;
+        let pixels = pixels_at(pose.translation, plant.base_scale.x);
 
         if plant.pine {
             let mut lod = choose_pine_detail(pixels, plant.lod, cut);
@@ -3954,12 +4018,14 @@ pub(super) fn animate(
         if pixels < 10.0 || plant.wind_tick == wind_tick {
             continue;
         }
-        plant.wind_tick = wind_tick;
         let rotation = wind(pose.translation, quantized_t, pose.scale.y) * plant.rest;
-        if pose.rotation.dot(rotation).abs() < 0.999_999 {
+        if pose.rotation.dot(rotation).abs() < wind_cos_thresh(pixels) {
+            plant.wind_tick = wind_tick;
             pose.rotation = rotation;
         }
     }
+    anim_cache.lod_key = Some(cur_lod_key);
+    anim_cache.last_wind_tick = Some(wind_tick);
 }
 
 #[inline]

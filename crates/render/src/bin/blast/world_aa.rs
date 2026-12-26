@@ -29,14 +29,14 @@ use bevy::{
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_resource::{
             binding_types::{sampler, texture_2d, texture_depth_2d, uniform_buffer},
-            BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-            CachedRenderPipelineId, Canonical, ColorTargetState, ColorWrites, DynamicUniformBuffer,
-            Extent3d, FilterMode, FragmentState, Operations, PipelineCache,
+            BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+            BufferId, CachedRenderPipelineId, Canonical, ColorTargetState, ColorWrites,
+            DynamicUniformBuffer, Extent3d, FilterMode, FragmentState, Operations, PipelineCache,
             RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
             RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
             ShaderType, Specializer, SpecializerKey, Texture, TextureDescriptor, TextureDimension,
             TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-            TextureViewDimension, Variants,
+            TextureViewDimension, TextureViewId, Variants,
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget},
@@ -637,6 +637,8 @@ struct ViewReactiveTaa {
     prev_eye: Vec3,
     uniform_offset: u32,
     resolve_pipe: CachedRenderPipelineId,
+    cached_mask_bg: [Option<([TextureViewId; 5], BufferId, BindGroup)>; 2],
+    cached_resolve_bg: [Option<([TextureViewId; 5], BufferId, BindGroup)>; 2],
 }
 
 impl ViewReactiveTaa {
@@ -704,6 +706,8 @@ impl ViewReactiveTaa {
             prev_eye: Vec3::ZERO,
             uniform_offset: 0,
             resolve_pipe,
+            cached_mask_bg: [None, None],
+            cached_resolve_bg: [None, None],
         }
     }
 
@@ -1007,16 +1011,19 @@ fn draw_reactive_taa(
         Some(bed_depth),
         Some(motion_view),
         Some(u_binding),
+        Some(u_buf),
     ) = (
         cache.get_render_pipeline(pipe.mask_pipe),
         cache.get_render_pipeline(rt.resolve_pipe),
         prepass.depth_view(),
         prepass.motion_vectors_view(),
         pipe.uniforms.binding(),
+        pipe.uniforms.buffer(),
     )
     else {
         return;
     };
+    let u_buf_id = u_buf.id();
 
     let surf_depth_view = if view_depth
         .texture
@@ -1035,18 +1042,32 @@ fn draw_reactive_taa(
     let span = diagnostics.time_span(ctx.command_encoder(), "rts-reactive-taa");
 
     // 1. Build R8Unorm reactive mask + current depth snapshot.
-    let mask_bg = ctx.render_device().create_bind_group(
-        "rts_taa_reactive_mask_bg",
-        &cache.get_bind_group_layout(&pipe.mask_layout),
-        &BindGroupEntries::with_indices((
-            (0, target.main_texture_view()),
-            (1, surf_depth_view),
-            (2, bed_depth),
-            (3, motion_view),
-            (4, &rt.depth_views[read_i]),
-            (5, u_binding.clone()),
-        )),
-    );
+    let mask_tex_key = [
+        target.main_texture_view().id(),
+        surf_depth_view.id(),
+        bed_depth.id(),
+        motion_view.id(),
+        rt.depth_views[read_i].id(),
+    ];
+    if rt.cached_mask_bg[read_i]
+        .as_ref()
+        .is_none_or(|(tk, bk, _)| *tk != mask_tex_key || *bk != u_buf_id)
+    {
+        let bg = ctx.render_device().create_bind_group(
+            "rts_taa_reactive_mask_bg",
+            &cache.get_bind_group_layout(&pipe.mask_layout),
+            &BindGroupEntries::with_indices((
+                (0, target.main_texture_view()),
+                (1, surf_depth_view),
+                (2, bed_depth),
+                (3, motion_view),
+                (4, &rt.depth_views[read_i]),
+                (5, u_binding.clone()),
+            )),
+        );
+        rt.cached_mask_bg[read_i] = Some((mask_tex_key, u_buf_id, bg));
+    }
+    let mask_bg = &rt.cached_mask_bg[read_i].as_ref().unwrap().2;
     {
         let mut pass = ctx
             .command_encoder()
@@ -1072,7 +1093,7 @@ fn draw_reactive_taa(
                 multiview_mask: None,
             });
         pass.set_pipeline(mask_pipe);
-        pass.set_bind_group(0, &mask_bg, &[rt.uniform_offset]);
+        pass.set_bind_group(0, mask_bg, &[rt.uniform_offset]);
         if let Some(vp) = camera.viewport.as_ref() {
             pass.set_viewport(
                 vp.physical_position.x as f32,
@@ -1088,20 +1109,34 @@ fn draw_reactive_taa(
 
     // 2. Reactive-masked YCoCg variance-clipped Catmull-Rom TAA resolve.
     let post = target.post_process_write();
-    let resolve_bg = ctx.render_device().create_bind_group(
-        "rts_taa_resolve_bg",
-        &cache.get_bind_group_layout(&pipe.resolve_layout),
-        &BindGroupEntries::with_indices((
-            (10, post.source),
-            (11, &rt.history_views[read_i]),
-            (12, motion_view),
-            (13, surf_depth_view),
-            (14, &rt.reactive_view),
-            (15, &pipe.nearest_sampler),
-            (16, &pipe.linear_sampler),
-            (17, u_binding),
-        )),
-    );
+    let resolve_tex_key = [
+        post.source.id(),
+        rt.history_views[read_i].id(),
+        motion_view.id(),
+        surf_depth_view.id(),
+        rt.reactive_view.id(),
+    ];
+    if rt.cached_resolve_bg[read_i]
+        .as_ref()
+        .is_none_or(|(tk, bk, _)| *tk != resolve_tex_key || *bk != u_buf_id)
+    {
+        let bg = ctx.render_device().create_bind_group(
+            "rts_taa_resolve_bg",
+            &cache.get_bind_group_layout(&pipe.resolve_layout),
+            &BindGroupEntries::with_indices((
+                (10, post.source),
+                (11, &rt.history_views[read_i]),
+                (12, motion_view),
+                (13, surf_depth_view),
+                (14, &rt.reactive_view),
+                (15, &pipe.nearest_sampler),
+                (16, &pipe.linear_sampler),
+                (17, u_binding),
+            )),
+        );
+        rt.cached_resolve_bg[read_i] = Some((resolve_tex_key, u_buf_id, bg));
+    }
+    let resolve_bg = &rt.cached_resolve_bg[read_i].as_ref().unwrap().2;
     {
         let mut pass = ctx
             .command_encoder()
@@ -1127,7 +1162,7 @@ fn draw_reactive_taa(
                 multiview_mask: None,
             });
         pass.set_pipeline(resolve_pipe);
-        pass.set_bind_group(0, &resolve_bg, &[rt.uniform_offset]);
+        pass.set_bind_group(0, resolve_bg, &[rt.uniform_offset]);
         if let Some(vp) = camera.viewport.as_ref() {
             pass.set_viewport(
                 vp.physical_position.x as f32,

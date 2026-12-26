@@ -4,7 +4,7 @@
 use super::*;
 use bevy::render::storage::ShaderBuffer;
 use render::{gas::canopy::CanopyGrid, world_props::instances::pine_variation};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TILE: i32 = 448;
 const PINES: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-pines.rgba");
@@ -119,6 +119,7 @@ struct Tree {
     height: i32,
     stem_height: Option<i32>,
     seed: u32,
+    is_standing: bool,
     visible: bool,
     elevated: Option<[Entity; 2]>,
     planted_width: Option<f32>,
@@ -225,16 +226,42 @@ pub(super) struct Woods {
     generation: Option<u64>,
     canopy: Option<Handle<grass::FoliageMaterial>>,
     tiles: BTreeMap<[i32; 2], Tile>,
+    elevated_tiles: BTreeSet<[i32; 2]>,
+    near_cells: HashSet<[i32; 2]>,
+    built_initial: bool,
     revision: u64,
     tick: u32,
     removed: usize,
     last_edits: EditStamp,
+    last_world_mutation_epoch: u64,
     last_terrain_revision: u64,
     last_window: TerrainWindow,
 }
 
 fn tile(x: i32, z: i32) -> [i32; 2] {
-    [x / TILE, z / TILE]
+    [x.div_euclid(TILE), z.div_euclid(TILE)]
+}
+
+fn tile_of_tree_key([kx, kz]: [i32; 2]) -> [i32; 2] {
+    if kx < 0 || kz < 0 {
+        tile(-kx, -kz)
+    } else {
+        [kx.div_euclid(TILE / 28), kz.div_euclid(TILE / 28)]
+    }
+}
+
+fn window_pages(w: TerrainWindow, padding: i32) -> impl Iterator<Item = [i32; 2]> {
+    let span = |axis: usize| {
+        let lo = w.origin[axis] - padding;
+        let hi = w.origin[axis] + w.dims[axis] as i32 + padding;
+        if hi <= lo {
+            0..=-1
+        } else {
+            lo.div_euclid(TILE)..=(hi - 1).div_euclid(TILE)
+        }
+    };
+    let z_range = span(2);
+    span(0).flat_map(move |tx| z_range.clone().map(move |tz| [tx, tz]))
 }
 
 /// Exact integer segment-capsule test matching `sim-core/src/blast.rs` & `auto_survey.rs`.
@@ -399,6 +426,7 @@ impl Woods {
         };
         let mut plant = |t: Tree| {
             let [x, _, z] = t.root;
+            debug_assert_eq!(tile_of_tree_key(t.key), tile(x, z));
             if t.standing(sim) {
                 self.tiles.entry(tile(x, z)).or_default().trees.push(t);
             }
@@ -437,6 +465,7 @@ impl Woods {
                     height: height as i32,
                     stem_height: None,
                     seed,
+                    is_standing: true,
                     visible: false,
                     elevated: None,
                     planted_width: None,
@@ -458,6 +487,7 @@ impl Woods {
                 height: b[3].max[1] - y,
                 stem_height: Some(exposed_stem),
                 seed: (i as u32).wrapping_mul(73_856_093),
+                is_standing: true,
                 visible: false,
                 elevated: None,
                 planted_width: Some((b[1].max[0] - b[1].min[0]) as f32),
@@ -506,6 +536,9 @@ pub(super) fn publish(
             }
         }
         woods.tiles.clear();
+        woods.elevated_tiles.clear();
+        woods.near_cells.clear();
+        woods.built_initial = false;
         woods.generation = generation;
         let mut grid = CanopyGrid::default();
         if active {
@@ -549,17 +582,20 @@ pub(super) fn publish(
             gas.ground_survey.as_deref().map(|s|(s,site.moisture))));
     let edits = scene.sim.world.edits();
     let stamp = edit_stamp(edits);
+    let world_epoch = scene.sim.world.mutation_epoch();
     let damaged = scene.sim.removed != woods.removed;
     let current = woods.tick == scene.sim.tick;
     let edits_flushed = !reset && current && stamp != woods.last_edits && !edits.is_empty();
     let revision_flushed = !reset
+        && world_epoch != woods.last_world_mutation_epoch
         && gas.terrain_revision != woods.last_terrain_revision
         && gas.window == woods.last_window;
-    let paused_edit = edits_flushed || revision_flushed;
+    let paused_edit = edits_flushed || revision_flushed || (!reset && world_epoch != woods.last_world_mutation_epoch);
     let cut = streaming.rebase_lod(gas.window);
     let changed = reset || cut || woods.revision != gas.prop_revision;
     if !changed && !damaged && !paused_edit && current {
         woods.last_edits = stamp;
+        woods.last_world_mutation_epoch = world_epoch;
         woods.last_terrain_revision = gas.terrain_revision;
         woods.last_window = gas.window;
         return;
@@ -569,6 +605,7 @@ pub(super) fn publish(
     woods.removed = scene.sim.removed;
     woods.revision = gas.prop_revision;
     woods.last_edits = stamp;
+    woods.last_world_mutation_epoch = world_epoch;
     woods.last_terrain_revision = gas.terrain_revision;
     woods.last_window = gas.window;
     if !changed && !damaged && !paused_edit && edits.is_empty() {
@@ -595,33 +632,76 @@ pub(super) fn publish(
             }
         }
     }
-    let scan_all = (damaged || paused_edit) && (missed || dirty.is_empty());
-    let near: HashSet<_> = batch.tree_cells().collect();
+    let full_damage_scan = (damaged || paused_edit) && (missed || dirty.is_empty());
+    let full_sweep = !woods.built_initial || full_damage_scan;
+    let near: Option<HashSet<[i32; 2]>> = (changed || full_sweep).then(|| batch.tree_cells().collect());
     let mut budget = batch.elevated_budget();
-    if !changed {
-        let reserved = woods
-            .tiles
+    if !changed && !full_sweep {
+        let reserved: usize = woods
+            .elevated_tiles
             .iter()
-            .filter(|(coord, _)| !dirty.contains(*coord) && !scan_all)
-            .flat_map(|(_, tile)| &tile.trees)
+            .filter(|coord| !dirty.contains(*coord))
+            .filter_map(|coord| woods.tiles.get(coord))
+            .flat_map(|tile| &tile.trees)
             .filter(|tree| tree.elevated.is_some())
             .count();
         budget = budget.saturating_sub(reserved);
     }
-    for (&coord, t) in &mut woods.tiles {
-        let check = dirty.contains(&coord) || scan_all;
-        if !changed && !check {
-            continue;
+    let candidates: Vec<[i32; 2]> = if full_sweep {
+        woods.tiles.keys().copied().collect()
+    } else if !changed {
+        let mut set = BTreeSet::new();
+        for &coord in &dirty {
+            if woods.tiles.contains_key(&coord) {
+                set.insert(coord);
+            }
         }
+        set.into_iter().collect()
+    } else {
+        let mut set: BTreeSet<[i32; 2]> = woods.elevated_tiles.clone();
+        for page in window_pages(batch.window(), 128) {
+            if woods.tiles.contains_key(&page) {
+                set.insert(page);
+            }
+        }
+        for &coord in &dirty {
+            if woods.tiles.contains_key(&coord) {
+                set.insert(coord);
+            }
+        }
+        if let Some(ref near_set) = near {
+            for &cell_key in near_set.symmetric_difference(&woods.near_cells) {
+                let coord = tile_of_tree_key(cell_key);
+                if woods.tiles.contains_key(&coord) {
+                    set.insert(coord);
+                }
+            }
+        }
+        set.into_iter().collect()
+    };
+    if let Some(near_set) = near {
+        woods.near_cells = near_set;
+    }
+    woods.built_initial = true;
+
+    for coord in candidates {
+        let Some(t) = woods.tiles.get_mut(&coord) else {
+            continue;
+        };
+        let check = dirty.contains(&coord) || full_damage_scan;
         let mut rebuild = false;
+        let mut tile_has_elevated = false;
         for tree in &mut t.trees {
-            let visible = !near.contains(&tree.key)
-                && ((!check && tree.visible) || tree.standing(&scene.sim));
+            if check && tree.is_standing {
+                tree.is_standing = tree.standing(&scene.sim);
+            }
+            let visible = !woods.near_cells.contains(&tree.key) && tree.is_standing;
             let was_card = tree.visible && tree.elevated.is_none();
             let [x, _, z] = tree.root;
             let detailed =
                 visible && budget > 0 && batch.elevated_tree(x, z, !cut && tree.elevated.is_some());
             budget -= usize::from(detailed);
+            tile_has_elevated |= detailed;
             if detailed && tree.elevated.is_none() {
                 tree.elevated = Some(batch.spawn_elevated_tree(
                     &mut commands,
@@ -638,6 +718,11 @@ pub(super) fn publish(
             }
             tree.visible = visible;
             rebuild |= was_card != (visible && !detailed);
+        }
+        if tile_has_elevated {
+            woods.elevated_tiles.insert(coord);
+        } else {
+            woods.elevated_tiles.remove(&coord);
         }
         if !rebuild {
             continue;
@@ -677,6 +762,7 @@ mod tests {
                 height: 34,
                 stem_height: None,
                 seed: i << 18,
+                is_standing: true,
                 visible: true,
                 elevated: None,
                 planted_width: None,

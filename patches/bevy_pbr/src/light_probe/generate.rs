@@ -12,18 +12,23 @@
 //! For prefiltered environment maps, see [`bevy_light::EnvironmentMapLight`].
 //! These components are intended to be added to a camera.
 use bevy_app::{App, Plugin, Update};
-use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Assets, RenderAssetUsages};
+use bevy_asset::{
+    embedded_asset, load_embedded_asset, AssetEvent, AssetId, AssetServer, Assets,
+    RenderAssetUsages,
+};
 use bevy_core_pipeline::mip_generation::{self, DownsampleShaders, DownsamplingConstants};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
+    message::MessageReader,
     query::Without,
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Query, Res, ResMut},
+    system::{Commands, Local, Query, Res, ResMut},
 };
 use bevy_image::Image;
 use bevy_math::{Quat, UVec2, Vec2};
+use bevy_platform::collections::HashMap;
 use bevy_render::{
     diagnostic::RecordDiagnostics,
     render_asset::RenderAssets,
@@ -59,8 +64,10 @@ use bevy_render::{
 // [GGX convolution]: https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf
 
 use bevy_light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
+use bevy_render::render_resource::TextureId;
 use bevy_shader::ShaderDefVal;
 use core::cmp::min;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tracing::info;
 
 use crate::Bluenoise;
@@ -440,9 +447,25 @@ pub fn extract_generated_environment_map_entities(
             &EnvironmentMapLight,
         )>,
     >,
+    mut image_events: Extract<MessageReader<AssetEvent<Image>>>,
+    mut image_revisions: Local<HashMap<AssetId<Image>, u64>>,
     mut commands: Commands,
     render_images: Res<RenderAssets<GpuImage>>,
 ) {
+    for ev in image_events.read() {
+        match ev {
+            AssetEvent::Added { id }
+            | AssetEvent::Modified { id }
+            | AssetEvent::LoadedWithDependencies { id } => {
+                let rev = image_revisions.entry(*id).or_insert(0);
+                *rev = rev.wrapping_add(1);
+            }
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
+                image_revisions.remove(id);
+            }
+        }
+    }
+
     for (entity, filtered_env_map, env_map_light) in query.iter() {
         let Some(env_map) = render_images.get(&filtered_env_map.environment_map) else {
             continue;
@@ -458,6 +481,10 @@ pub fn extract_generated_environment_map_entities(
 
         let diffuse_map = diffuse_map.unwrap();
         let specular_map = specular_map.unwrap();
+        let source_revision = image_revisions
+            .get(&filtered_env_map.environment_map.id())
+            .copied()
+            .unwrap_or(0);
 
         let render_filtered_env_map = RenderEnvironmentMap {
             environment_map: env_map.clone(),
@@ -466,6 +493,7 @@ pub fn extract_generated_environment_map_entities(
             intensity: filtered_env_map.intensity,
             rotation: filtered_env_map.rotation,
             affects_lightmapped_mesh_diffuse: filtered_env_map.affects_lightmapped_mesh_diffuse,
+            source_revision,
         };
         commands
             .get_entity(entity)
@@ -483,6 +511,7 @@ pub struct RenderEnvironmentMap {
     pub intensity: f32,
     pub rotation: Quat,
     pub affects_lightmapped_mesh_diffuse: bool,
+    pub source_revision: u64,
 }
 
 #[derive(Component)]
@@ -500,12 +529,12 @@ fn compute_mip_count(size: u32) -> u32 {
 
 /// Prepares textures needed for single pass downsampling
 pub fn prepare_generated_environment_map_intermediate_textures(
-    light_probes: Query<(Entity, &RenderEnvironmentMap)>,
+    light_probes: Query<(Entity, &RenderEnvironmentMap, Option<&IntermediateTextures>)>,
     render_device: Res<RenderDevice>,
     mut texture_cache: ResMut<TextureCache>,
     mut commands: Commands,
 ) {
-    for (entity, env_map_light) in &light_probes {
+    for (entity, env_map_light, existing) in &light_probes {
         let base_size = env_map_light.environment_map.texture_descriptor.size.width;
         let mip_level_count = compute_mip_count(base_size);
 
@@ -529,9 +558,11 @@ pub fn prepare_generated_environment_map_intermediate_textures(
             },
         );
 
-        commands
-            .entity(entity)
-            .insert(IntermediateTextures { environment_map });
+        if existing.is_none_or(|cur| cur.environment_map.texture.id() != environment_map.texture.id()) {
+            commands
+                .entity(entity)
+                .insert(IntermediateTextures { environment_map });
+        }
     }
 }
 
@@ -545,6 +576,16 @@ pub struct FilteringConstants {
     noise_size_bits: UVec2,
 }
 
+type EnvBindGroupCacheKey = (
+    TextureId,
+    TextureId,
+    TextureId,
+    TextureId,
+    TextureId,
+    UVec2,
+    bool,
+);
+
 /// Stores bind groups for the environment map generation pipelines
 #[derive(Component)]
 pub struct GeneratorBindGroups {
@@ -553,11 +594,57 @@ pub struct GeneratorBindGroups {
     pub radiance: Vec<BindGroup>, // One per mip level
     pub irradiance: BindGroup,
     pub copy: BindGroup,
+    pub(crate) cache_key: EnvBindGroupCacheKey,
+    pub(crate) source_revision: AtomicU64,
+    pub(crate) _placeholders: Vec<Texture>,
+    pub(crate) downsampled_immutable: AtomicBool,
+    pub(crate) convolved_immutable: AtomicBool,
+}
+
+impl GeneratorBindGroups {
+    /// Marks a cached source cubemap dirty so `downsampling_system` and
+    /// `filtering_system` re-convolve it on the current render frame even when
+    /// the underlying `TextureId` is reused in place.
+    #[inline]
+    pub fn mark_source_dirty(&self) {
+        self.downsampled_immutable.store(false, Ordering::Release);
+        self.convolved_immutable.store(false, Ordering::Release);
+    }
+}
+
+#[inline]
+fn is_immutable_env_source(
+    env_map_light: &RenderEnvironmentMap,
+    atmo_env: Option<&crate::atmosphere::environment::AtmosphereEnvironmentMap>,
+    render_images: &RenderAssets<GpuImage>,
+) -> bool {
+    if !env_map_light
+        .environment_map
+        .texture_descriptor
+        .usage
+        .intersects(TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT)
+    {
+        return true;
+    }
+    // Synthesized sky-panorama cubemaps (`range_probe`) replace the camera's live
+    // `AtmosphereEnvironmentMap` handle with a dedicated `(Mood, size)` cubemap that is
+    // populated once by `synthesize_gpu_probe` strictly before `downsampling_system`
+    // and allocated anew whenever `(Mood, size)` changes.
+    atmo_env.is_some_and(|atmo| {
+        render_images
+            .get(&atmo.environment_map)
+            .is_some_and(|img| img.texture.id() != env_map_light.environment_map.texture.id())
+    })
 }
 
 /// Prepares bind groups for environment map generation pipelines
 pub fn prepare_generated_environment_map_bind_groups(
-    light_probes: Query<(Entity, &IntermediateTextures, &RenderEnvironmentMap)>,
+    light_probes: Query<(
+        Entity,
+        &IntermediateTextures,
+        &RenderEnvironmentMap,
+        Option<&GeneratorBindGroups>,
+    )>,
     render_device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
     queue: Res<RenderQueue>,
@@ -585,7 +672,27 @@ pub fn prepare_generated_environment_map_bind_groups(
         stbn_texture.texture_descriptor.size.height.trailing_zeros(),
     );
 
-    for (entity, textures, env_map_light) in &light_probes {
+    for (entity, textures, env_map_light, existing) in &light_probes {
+        let cache_key: EnvBindGroupCacheKey = (
+            textures.environment_map.texture.id(),
+            env_map_light.environment_map.texture.id(),
+            env_map_light.diffuse_map.texture.id(),
+            env_map_light.specular_map.texture.id(),
+            stbn_texture.texture.id(),
+            noise_size_bits,
+            config.combine_bind_group,
+        );
+        if let Some(bg) = existing.filter(|bg| bg.cache_key == cache_key) {
+            if bg
+                .source_revision
+                .swap(env_map_light.source_revision, Ordering::AcqRel)
+                != env_map_light.source_revision
+            {
+                bg.mark_source_dirty();
+            }
+            continue;
+        }
+
         // Determine mip chain based on input size
         let base_size = env_map_light.environment_map.texture_descriptor.size.width;
         let mip_count = compute_mip_count(base_size);
@@ -607,13 +714,16 @@ pub fn prepare_generated_environment_map_bind_groups(
             ..Default::default()
         });
 
+        let mut placeholders = Vec::new();
         // Utility closure to get a unique storage view for a given mip level.
-        let mip_storage = |level: u32| {
+        let mut mip_storage = |level: u32| {
             if level <= last_mip {
                 create_storage_view(&textures.environment_map.texture, level, &render_device)
             } else {
                 // Return a fresh 1×1 placeholder view so each binding has its own sub-resource and cannot alias.
-                create_placeholder_storage_view(&render_device)
+                let (tex, view) = create_placeholder_storage_view(&render_device);
+                placeholders.push(tex);
+                view
             }
         };
 
@@ -799,6 +909,11 @@ pub fn prepare_generated_environment_map_bind_groups(
             radiance: radiance_bind_groups,
             irradiance: irradiance_bind_group,
             copy: copy_bind_group,
+            cache_key,
+            source_revision: AtomicU64::new(env_map_light.source_revision),
+            _placeholders: placeholders,
+            downsampled_immutable: AtomicBool::new(false),
+            convolved_immutable: AtomicBool::new(false),
         });
     }
 }
@@ -820,7 +935,7 @@ fn create_storage_view(texture: &Texture, mip: u32, _render_device: &RenderDevic
 
 /// To ensure compatibility in web browsers, each call returns a unique resource so that multiple missing mip
 /// bindings in the same bind-group never alias.
-fn create_placeholder_storage_view(render_device: &RenderDevice) -> TextureView {
+fn create_placeholder_storage_view(render_device: &RenderDevice) -> (Texture, TextureView) {
     let tex = render_device.create_texture(&TextureDescriptor {
         label: Some("lightprobe_placeholder"),
         size: Extent3d {
@@ -836,11 +951,17 @@ fn create_placeholder_storage_view(render_device: &RenderDevice) -> TextureView 
         view_formats: &[],
     });
 
-    tex.create_view(&TextureViewDescriptor::default())
+    let view = tex.create_view(&TextureViewDescriptor::default());
+    (tex, view)
 }
 
 pub fn downsampling_system(
-    query: Query<(&GeneratorBindGroups, &RenderEnvironmentMap)>,
+    query: Query<(
+        &GeneratorBindGroups,
+        &RenderEnvironmentMap,
+        Option<&crate::atmosphere::environment::AtmosphereEnvironmentMap>,
+    )>,
+    render_images: Res<RenderAssets<GpuImage>>,
     pipeline_cache: Res<PipelineCache>,
     pipelines: Option<Res<GeneratorPipelines>>,
     mut ctx: RenderContext,
@@ -868,7 +989,11 @@ pub fn downsampling_system(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
-    for (bind_groups, env_map_light) in &query {
+    for (bind_groups, env_map_light, atmo_env) in &query {
+        let immutable = is_immutable_env_source(env_map_light, atmo_env, &render_images);
+        if immutable && bind_groups.convolved_immutable.load(Ordering::Relaxed) {
+            continue;
+        }
         // Copy base mip using compute shader with pre-built bind group
         {
             let mut compute_pass =
@@ -936,11 +1061,21 @@ pub fn downsampling_system(
 
             pass_span.end(&mut compute_pass);
         }
+        if immutable {
+            bind_groups
+                .downsampled_immutable
+                .store(true, Ordering::Relaxed);
+        }
     }
 }
 
 pub fn filtering_system(
-    query: Query<(&GeneratorBindGroups, &RenderEnvironmentMap)>,
+    query: Query<(
+        &GeneratorBindGroups,
+        &RenderEnvironmentMap,
+        Option<&crate::atmosphere::environment::AtmosphereEnvironmentMap>,
+    )>,
+    render_images: Res<RenderAssets<GpuImage>>,
     pipeline_cache: Res<PipelineCache>,
     pipelines: Option<Res<GeneratorPipelines>>,
     mut ctx: RenderContext,
@@ -960,7 +1095,15 @@ pub fn filtering_system(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
-    for (bind_groups, env_map_light) in &query {
+    for (bind_groups, env_map_light, atmo_env) in &query {
+        let immutable = is_immutable_env_source(env_map_light, atmo_env, &render_images);
+        if immutable {
+            if bind_groups.convolved_immutable.load(Ordering::Relaxed)
+                || !bind_groups.downsampled_immutable.load(Ordering::Relaxed)
+            {
+                continue;
+            }
+        }
         // Radiance convolution pass
         {
             let mut compute_pass =
@@ -1010,6 +1153,11 @@ pub fn filtering_system(
             compute_pass.dispatch_workgroups(4, 4, 6);
 
             irr_span.end(&mut compute_pass);
+        }
+        if immutable {
+            bind_groups
+                .convolved_immutable
+                .store(true, Ordering::Relaxed);
         }
     }
 }

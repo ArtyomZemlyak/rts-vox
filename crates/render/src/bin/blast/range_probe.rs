@@ -500,6 +500,10 @@ fn ensure_range_sky_view<'a>(
 fn synthesize_gpu_probe(
     request: Option<Res<RangeProbeGpuRequest>>,
     gpu_state: Option<ResMut<RangeProbeGpuPipeline>>,
+    gen_bgs: Query<(
+        &bevy::pbr::generate::RenderEnvironmentMap,
+        &bevy::pbr::generate::GeneratorBindGroups,
+    )>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     queue: Res<RenderQueue>,
@@ -540,6 +544,11 @@ fn synthesize_gpu_probe(
         live_ids.insert(tex_id);
         if state.last_synthesized.get(&tex_id) == Some(&entry.revision) {
             continue;
+        }
+        for (env, bg) in &gen_bgs {
+            if env.environment_map.texture.id() == tex_id {
+                bg.mark_source_dirty();
+            }
         }
 
         let mut uniform_buf = UniformBuffer::from(entry.uniform);

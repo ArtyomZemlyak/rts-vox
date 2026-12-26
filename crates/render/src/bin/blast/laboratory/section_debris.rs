@@ -51,6 +51,7 @@ pub fn draw(
     lab: Res<Laboratory>,
     mut meshes: ResMut<Assets<Mesh>>,
     parents: Query<&Transform>,
+    mut had_clipped: Local<bool>,
     mut views: Query<
         (
             Entity,
@@ -67,6 +68,14 @@ pub fn draw(
     >,
 ) {
     let plane = (lab.active() && lab.tools.section.enabled).then(|| lab.tools.section.plane());
+    if plane.is_none() {
+        if !*had_clipped {
+            return;
+        }
+        *had_clipped = false;
+    } else {
+        *had_clipped = true;
+    }
     for (entity, local, parent, mut current, clipped) in &mut views {
         let transform = parent
             .and_then(|p| parents.get(p.parent()).ok())

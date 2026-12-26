@@ -83,6 +83,7 @@ pub struct GrassField {
     meadow: bool,
     tiles: BTreeMap<[i32; 2], TileRecord>,
     generation: Option<u64>,
+    last_world_mutation_epoch: u64,
     last_terrain_revision: u64,
     last_removed: usize,
     last_tick: u32,
@@ -1233,6 +1234,7 @@ fn sync_grass(
             field.meadow = meadow;
         }
         field.generation = Some(scene.generation);
+        field.last_world_mutation_epoch = scene.sim.world.mutation_epoch();
         field.last_terrain_revision = gas.terrain_revision;
         field.last_removed = scene.sim.removed;
         field.last_tick = scene.sim.tick;
@@ -1258,48 +1260,52 @@ fn sync_grass(
     set_tiles_visibility(true, &mut field, &mut tile_vis);
 
     // 3. Detect terrain edits / cratering and mark affected tiles dirty.
-    let mut marked_dirty = false;
-    if !was_visible
-        && (gas.terrain_revision != field.last_terrain_revision
-            || scene.sim.removed != field.last_removed)
-    {
-        for rec in field.tiles.values_mut() {
-            rec.dirty = true;
-        }
+    // Pure unit-occupancy updates (`moving::finish_occupancy`, m = 15) bump
+    // `gas.terrain_revision` without mutating any `sim.world` voxel read by grass.
+    let world_epoch = scene.sim.world.mutation_epoch();
+    let world_mutated = world_epoch != field.last_world_mutation_epoch
+        || scene.sim.removed != field.last_removed
+        || !scene.sim.world.edits().is_empty();
+    if !world_mutated {
         field.last_terrain_revision = gas.terrain_revision;
-        field.last_removed = scene.sim.removed;
-        marked_dirty = true;
-    }
-    if !scene.sim.world.edits().is_empty() {
-        for edit in scene.sim.world.edits() {
-            field.mark_dirty_world_pos(edit.x as i32, edit.z as i32);
-        }
-        marked_dirty = true;
-    }
-    if gas.terrain_revision != field.last_terrain_revision {
-        let dirty_words: usize = gas.terrain_dirty.iter().map(|r| r.len()).sum();
-        if !gas.terrain_dirty.is_empty() && dirty_words <= 16_384 && gas.window.dims[0] > 0 {
-            let w = gas.window;
-            for span in &gas.terrain_dirty {
-                for word_idx in span.clone() {
-                    let p0 = w.position(word_idx * 8);
-                    field.mark_dirty_bounds([p0[0], p0[2]], [p0[0] + 7, p0[2]]);
-                }
-            }
-        } else if !marked_dirty {
+    } else {
+        let mut marked_dirty = false;
+        if !was_visible {
             for rec in field.tiles.values_mut() {
                 rec.dirty = true;
             }
+            marked_dirty = true;
         }
-        field.last_terrain_revision = gas.terrain_revision;
-        marked_dirty = true;
-    }
-    if scene.sim.removed != field.last_removed {
+        if !scene.sim.world.edits().is_empty() {
+            for edit in scene.sim.world.edits() {
+                field.mark_dirty_world_pos(edit.x as i32, edit.z as i32);
+            }
+            marked_dirty = true;
+        }
+        if gas.terrain_revision != field.last_terrain_revision {
+            let dirty_words: usize = gas.terrain_dirty.iter().map(|r| r.len()).sum();
+            if !gas.terrain_dirty.is_empty() && dirty_words <= 16_384 && gas.window.dims[0] > 0 {
+                let w = gas.window;
+                for span in &gas.terrain_dirty {
+                    for word_idx in span.clone() {
+                        let p0 = w.position(word_idx * 8);
+                        field.mark_dirty_bounds([p0[0], p0[2]], [p0[0] + 7, p0[2]]);
+                    }
+                }
+            } else {
+                for rec in field.tiles.values_mut() {
+                    rec.dirty = true;
+                }
+            }
+            marked_dirty = true;
+        }
         if !marked_dirty {
             for rec in field.tiles.values_mut() {
                 rec.dirty = true;
             }
         }
+        field.last_world_mutation_epoch = world_epoch;
+        field.last_terrain_revision = gas.terrain_revision;
         field.last_removed = scene.sim.removed;
     }
     field.last_tick = scene.sim.tick;
@@ -2051,6 +2057,88 @@ mod tests {
             [fmat.extension.env.ring_fade.x, fmat.extension.env.ring_fade.y],
             expected_center,
             "sync_foliage_env must keep ring_fade.xy on desired_tile_ring center, not raw focus_xz"
+        );
+    }
+
+    #[test]
+    fn unit_occupancy_terrain_revision_without_world_mutation_keeps_grass_clean() {
+        let sim = BlastRange::with_layout(config(false, false), test_layout(vec![])).unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Mesh>();
+        app.init_asset::<StandardMaterial>();
+        app.insert_resource(test_scene(sim));
+        let mut gas = GasInput::default();
+        gas.terrain_valid = true;
+        gas.params.world_quality.x = 1.0;
+        gas.window = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [384, 128, 384],
+        };
+        app.insert_resource(gas);
+        app.add_plugins(plugin);
+        app.world_mut().spawn((
+            GasCamera,
+            Transform::from_xyz(192.0, 200.0, 192.0).looking_at(Vec3::new(192.0, 16.0, 192.0), Vec3::NEG_Z),
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+        ));
+
+        for _ in 0..8 {
+            app.update();
+        }
+        let handles_before: Vec<Option<AssetId<Mesh>>> = app
+            .world()
+            .resource::<GrassField>()
+            .tiles
+            .values()
+            .map(|r| r.mesh.as_ref().map(Handle::id))
+            .collect();
+        assert!(handles_before.iter().any(Option::is_some));
+
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.terrain_revision += 1;
+            gas.terrain_dirty = vec![0..8];
+        }
+        app.update();
+        let handles_after: Vec<Option<AssetId<Mesh>>> = app
+            .world()
+            .resource::<GrassField>()
+            .tiles
+            .values()
+            .map(|r| r.mesh.as_ref().map(Handle::id))
+            .collect();
+        assert_eq!(
+            handles_before, handles_after,
+            "pure unit-occupancy terrain_revision updates must not rebuild grass meshes"
+        );
+
+        // Concurrent localized `world.edits()` + oversized `terrain_dirty > 16_384` (e.g. collapse or
+        // window scroll) must still rebuild ALL grass tiles, not only the single `world.edits()` tile.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(Edit::dig(4, 15, 4));
+            flush_all(&mut scene.sim);
+            assert!(!scene.sim.world.edits().is_empty());
+        }
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.terrain_revision += 1;
+            gas.terrain_dirty = vec![0..20_000];
+        }
+        app.update();
+        let rebuilt_count = app
+            .world()
+            .resource::<GrassField>()
+            .tiles
+            .values()
+            .zip(&handles_before)
+            .filter(|(rec, prev)| rec.dirty || rec.mesh.as_ref().map(Handle::id) != **prev)
+            .count();
+        assert_eq!(
+            rebuilt_count,
+            handles_before.len(),
+            "oversized terrain_dirty fallback must mark/rebuild every active grass tile"
         );
     }
 }
