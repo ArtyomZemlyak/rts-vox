@@ -74,11 +74,17 @@ def sculpt(control, scan, sandstone):
     # the western side. Only the lower side fades into the foreland.
     a = .5908+.858*(.844-v)-.082*(u-.532)
     b = .6852+.632*(u-.532)+.027*(v-.844)
-    outlet = (1.-grade(.88,.996,a))*grade(.492,.735,v)
     alt = follow(scan,a,b)
     massif = blur(alt,18.)
     brow = blur(alt,2.7)
     line = blur(control,24.)
+    # Bend the head of the valley away from the northern approaches.
+    # Derive the sweep of the apron from the two elevation fields.
+    # The upper cirque and summit retain their original amplitude.
+    neck = grade(.247,.427,u)*(1.-grade(.611,.768,u))
+    sweep = .011*np.tanh((massif-3340.)/320.)+.009*np.tanh((line-2450.)/670.)
+    outlet = (1.-grade(.88,.996,a))*grade(.492+(.105+sweep)*neck,
+                                        .735+(.113+.66*sweep)*neck,v)
     fold = blur(control,6.1)-line
     lost = np.maximum(0.,control-blur(control,3.8))
     # Derive ledges from breaks of slope in the measured watershed. A

@@ -110,7 +110,7 @@ python -B scripts/world_guard.py --min-disk 40 -- python -B scripts/world_build.
 
 Первая камера зоны 1 измерена при 1920 × 1080 с обычной нижней панелью. Для проверки земли фиксируется та же поза без интерфейса. Прочие точки маршрута заданы вручную. Программа проверяет угол для семи кадров, в том числе `full` и `shooter`. Вариант без `--route`, `--views` и `--camera` использует саму игровую камеру выбранной зоны. У [сравнения](../scripts/world_proof.py) и [переносной галереи](../scripts/world_gallery.py) есть тот же ключ `--route`.
 
-Для сравнения двух действительно разных карт передайте `--terrain-revision путь-до.ron путь-после.ron` при сборке галереи. Сохраните обе версии RON в точности в том виде, в каком они переданы клиенту. Утилита сверит обе контрольные суммы с подписями кадров. Меняться могут только высоты с материалом и плотность местообитаний в существующих границах. Изменение дорог, размеров карты, расположения игрока или базы делает это сравнение непригодным.
+Для сравнения двух действительно разных карт передайте `--terrain-revision путь-до.ron путь-после.ron` при сборке галереи. Сохраните обе версии RON в точности в том виде, в каком они переданы клиенту. Утилита сверит обе контрольные суммы с подписями кадров. По умолчанию могут меняться только высоты с материалом и плотность местообитаний в существующих границах. Для сравнения двух версий леса на сгенерированном Полигоне добавьте `--forest-revision`. Галерея отметит это в подписи. Дополнительно допустимы только режим размещения стволов и диапазоны высот деревьев от 1,6 до 7 м. Размеры участков, число ячеек в масках и коэффициенты плотности для каждой рощи должны совпасть. Изменение дорог, размеров карты, расположения игрока или базы делает это сравнение непригодным.
 
 Проверку полноты съёмки можно повторить без видеокарты.
 
@@ -229,7 +229,7 @@ python -B scripts/terrain_repeats.py out/valley-check/frames/golden/southwide.pn
 ## Проверки данных и механики
 
 ```powershell
-python -B -m unittest scripts.test_terrain_horizon scripts.test_range_alpine scripts.test_range_watershed scripts.test_range_yard scripts.test_world_survey scripts.test_world_build scripts.test_world_capture scripts.test_terrain_repeats scripts.test_world_guard
+python -B -m unittest scripts.test_terrain_horizon scripts.test_range_alpine scripts.test_range_watershed scripts.test_terrain_runoff scripts.test_range_relief scripts.test_range_yard scripts.test_world_survey scripts.test_world_build scripts.test_world_capture scripts.test_terrain_repeats scripts.test_world_guard
 python -B scripts/test-fast.py --suite architecture --suite docs
 ```
 

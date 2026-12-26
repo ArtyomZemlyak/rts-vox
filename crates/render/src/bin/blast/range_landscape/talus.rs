@@ -82,7 +82,7 @@ fn sample(fields: &GroundSurvey, x: i32, z: i32) -> Option<(f32, Vec2)> {
 // Verified against the checked-in Proving Ground survey, including the
 // eight-point seating test. Both instancing paths must draw the same IDs.
 #[cfg(test)]
-pub(super) const PROVING_GROUND_SCREE: usize = 2384;
+pub(super) const PROVING_GROUND_SCREE: usize = 2459;
 
 pub(super) fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
     if fields.exterior.is_none() {

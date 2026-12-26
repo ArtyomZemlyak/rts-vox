@@ -1,7 +1,7 @@
 """Compile the two sandstone divides in the playable kilometre.
 
 The plain map generator consumes an integer grid. Only this offline compiler
-requires the original 1 m USGS tile and the second, independent height source.
+requires the original 1 m USGS tile and the independent elevation studies.
 See range_massif.py for the verified source window and axis conventions.
 """
 from argparse import ArgumentParser
@@ -23,6 +23,139 @@ SOURCE = measured.DEST.parent / "range-sources/mesas.jpg"
 DIGEST = "01a51ba7e015924cda46ca1370dce1a337ae80f0a02c1035687807233e913520"
 DEST = measured.DEST.parent / "range-highlands.bin"
 ramp = alpine.grade
+
+
+JOINTS = SOURCE.with_name("joints.jpg")
+JOINTS_DIGEST = "2b21d7eabedfe8b418fb68166d691088ebd993812420281721901c2cd2e892b7"
+
+
+def slickrock(path=JOINTS):
+    """Two separate catchments in a single overhead study of jointed stone."""
+    if sha256(path.read_bytes()).hexdigest() != JOINTS_DIGEST:
+        raise ValueError(f"Check the source elevation for {path.name}")
+    with Image.open(path) as src:
+        if src.size != (1024, 1024):
+            raise ValueError("Invalid sandstone extent")
+        raw = np.asarray(src.convert("L"))
+    # Here a terrain cell spans five to six source pixels. Use the same
+    # filtered elevation for the rim, chute and patches of resistant rock.
+    return blur(relief.dequantise_projected(raw)/255., 1.94)
+
+
+def headwaters(x, z, surface, stone):
+    """Register the two lobes of the study along different bedding planes.
+
+    In the west a broken platform descends to the artillery pass. In the
+    east the other branching cut crosses the exposed end of the orange seam.
+    Heights and dip are in map units. Feather on the shelves, not on the lip.
+    """
+    def contact(u,v):
+        weight = ramp(.005,.096,np.minimum.reduce((u,1.-u,v,1.-v)))
+        sample = map_coordinates(stone, (v*len(stone)-.5,u*len(stone)-.5),
+                                 order=1, mode="nearest")
+        detail = sample - blur(sample,1.58)
+        return sample, weight, 30.*np.tanh(detail*26.)
+
+    u = .894-.000312*x+.000011*(z-8150.)
+    v = .106+(10000.-z)/3460.-.000019*(x-1260.)
+    h,w,tooth = contact(u,v)
+    w *= ramp(.267,.479,u)*ramp(6630.,7524.,z)
+    lower = ramp(.404,.557,h)
+    cliff = ramp(.497,.652,h)
+    plane = 333.+.042*(z-8140.)-.035*(x-1060.)+121.*(h-.55)
+    crest = plane+130.*lower+127.*cliff-83.*ramp(.394,.229,h)+.72*tooth
+    first = surface+.89*w*(crest-surface)
+
+    u = .226+.000246*(x-9290.)+.000126*(z-1180.)
+    v = .207+.000274*(z-1180.)-.000123*(x-9290.)
+    h,w,tooth = contact(u,v)
+    w *= (1.-ramp(.314,.458,u))*(1.-ramp(.431,.66,v))
+    floor = 174.+.023*(x-9040.)-.038*(z-1290.)+94.*(h-.46)
+    platform = 111.*ramp(.326,.474,h)+127.*ramp(.491,.596,h)
+    crest = floor+platform+92.*ramp(.625,.705,h)-73.*ramp(.29,.144,h)+.76*tooth
+    return first+.92*w*(crest-first)
+
+
+def north_fork(x, z, surface, lidar):
+    """Fit the Zion outlet and its two hanging valleys to the high bank.
+
+    Keep the scanned bluff intact up to the tree line. The foreground
+    meets the braided floor on the existing contour. Distances are in dm,
+    the oblique registration addresses the 625 by 625 survey in samples.
+    """
+    dx, dz = x-3114., z-8110.
+    along = 283.+.053*dx-.023*dz
+    above = 411.+.061*dz+.038*dx
+    measured = map_coordinates(lidar, (above,along), order=1, mode="nearest")
+    apron = blur(measured,8.3)
+    bench = blur(measured,2.4)
+    cleft = .60*(measured-bench)+.29*(bench-apron)
+    # Breaks of slope in the scan align the upper ledge with its own
+    # runout. Bound the vertical accents at the mouth of a narrow cleft.
+    block = 162.+.011*dz+.018*dx+.528*(measured-1432.)
+    block += 52.*np.tanh(cleft/67.)
+    # The low channel opens south-west. Preserve the hanging terrace
+    # directly above the haul road on its opposite bank.
+    block += 117.*ramp(265.,1400.,dx-.66*dz)*ramp(515.,-651.,dz)
+    bank = x+.097*dz+.31*(apron-1660.)
+    shelf = z-.082*dx+.45*(apron-1490.)
+    w = ramp(1670.,2370.,bank)*ramp(5620.,4590.,bank)
+    w *= ramp(6630.,7680.,shelf)*ramp(613.,589.,above)
+    return surface+w*(np.maximum(0.,block)-surface)
+
+
+def counterforts(x, z, surface, lidar):
+    """Two upper sandstone shoulders above opposite ends of the haul road.
+
+    The upper bench runs out into a point to the east. A longer exposed
+    cliff on the west turns into a boulder fan. Each is a different cut
+    through the survey. Keep the wide strip beside the access road intact.
+    """
+    def cliff(u,v):
+        h = map_coordinates(lidar, (v,u), order=1, mode="nearest")
+        front = blur(h,1.56)
+        apron = blur(h,6.8)
+        fold = .46*(h-front)+.20*(front-apron)
+        return h,apron,46.*np.tanh(fold/61.)
+
+    dx,dz = x-5550.,z-9080.
+    h,apron,wear = cliff(195.+.064*dx-.013*dz,253.+.069*dz+.015*dx)
+    spur = 117.+.58*(h-1370.)+.028*dz-.011*dx+wear
+    west = x+.15*dz+.14*(apron-1710.)
+    foot = z+.29*dx+.18*(apron-1430.)
+    w = ramp(4520.,5420.,west)*ramp(7450.,8430.,foot)
+    w *= ramp(7630.,6940.,x)
+    north = surface+w*(np.maximum(11.,spur)-surface)
+
+    dx,dz = x-1220.,z-5720.
+    h,apron,wear = cliff(146.+.074*dx+.009*dz,170.+.045*dz-.029*dx)
+    face = 148.+.459*(h-1440.)+.032*dz-.023*dx+wear
+    edge = x-.24*dz+.18*(apron-1740.)
+    rise = z+.12*dx-.18*(apron-1810.)
+    w = ramp(2430.,1720.,edge)*ramp(3970.,5070.,rise)*ramp(7660.,6790.,rise)
+    return north+w*(np.maximum(13.,face)-north)
+
+
+def haul_bank(x, z, surface, lidar):
+    """Lower outcrop on the far side of the northern switchback.
+
+    A natural opening between buttresses lets the apron run down to
+    the road. Keep it continuous up the slope instead of projecting
+    the profile of the engineered bend out onto the high cliffs.
+    """
+    dx,dz = x-5230.,z-7400.
+    along = 222.+.076*dx+.009*dz
+    above = 479.+.105*dz-.041*dx
+    measured = map_coordinates(lidar, (along,above), order=1, mode="nearest")
+    apron = blur(measured,6.)
+    bench = blur(measured,1.52)
+    detail = .72*(measured-bench)+.29*(bench-apron)
+    rise = 29.+.68*(measured-1328.)+.013*dz-.019*dx
+    rise += 47.*np.tanh(detail/52.)
+    floor = z-.29*dx+.11*(apron-1620.)
+    w = ramp(3010.,3800.,x)*ramp(7310.,6590.,x)
+    w *= ramp(7030.,7330.,floor)*ramp(8430.,7850.,floor)
+    return surface+w*(np.maximum(8.,rise)-surface)
 
 
 def design(x, z, path=SOURCE):
@@ -97,14 +230,16 @@ def ravine(x, z, points):
     """Signed ground level and normalised distance to a piecewise grade."""
     d = np.full(x.shape, np.inf)
     floor = np.zeros_like(d)
+    reach = np.zeros_like(d)
     for (x0,z0,w0,h0), (x1,z1,w1,h1) in zip(points, points[1:]):
         dx, dz = x1-x0, z1-z0
         along = np.clip(((x-x0)*dx + (z-z0)*dz)/(dx*dx + dz*dz), 0., 1.)
         width = w0 + along*(w1-w0)
         dist = ((x-x0-dx*along)**2 + (z-z0-dz*along)**2)/(width*width)
+        reach = np.where(dist<d,width,reach)
         floor = np.where(dist<d,h0+(h1-h0)*along,floor)
         d = np.minimum(d,dist)
-    return np.sqrt(d), floor
+    return np.sqrt(d), floor, reach
 
 
 def ledges(x, z, outline):
@@ -203,8 +338,8 @@ def carved_beds(x, z, stone, mapped, control):
     offsets = np.tanh((mapped-base)/39.)
     joint = np.tanh((blur(mapped,1.9)-blur(mapped,15.))/105.)
     spur = np.tanh((control-blur(control,12.))*15.)
-    u = x + 47.*joint + 13.*offsets + 26.*spur
-    v = z - 28.*joint + 16.*offsets - 34.*spur
+    u = x + 41.*joint + 7.*offsets + 16.*spur
+    v = z - 26.*joint + 9.*offsets - 22.*spur
     support = ramp(95.,284.,stone)
     cap = np.zeros_like(stone)
     for height, outline in CAPS:
@@ -224,12 +359,17 @@ def carved_beds(x, z, stone, mapped, control):
         c,d = pts[:,:2].max(axis=0)
         radius = 1.31*pts[:,2].max()
         roi = (u>a-radius)&(u<c+radius)&(v>b-radius)&(v<d+radius)
-        distance, level = ravine(u[roi],v[roi],path)
-        grade = .09*ramp(.04,.31,distance)+.17*ramp(.31,.52,distance)
-        step = .27*ramp(.43,.58,distance+.034*offsets[roi])
-        lip = .36*ramp(.68,.84,distance+.048*spur[roi])
-        flare = .11*ramp(.81,1.24,distance)
+        distance, level, width = ravine(u[roi],v[roi],path)
         depth = np.maximum(0.,ceiling[roi]-(level+6.*offsets[roi]))
+        # Keep each riser at least two cells wide even at a narrow headcut.
+        # Both shelves share the same dip, so two rows of identical sockets
+        # cannot open where the displaced rim crosses just one grid sample.
+        band = np.minimum(.51,np.maximum(.17,(33.+.038*depth)/width))
+        seam = distance+.055*joint[roi]+.017*offsets[roi]
+        grade = .09*ramp(.04,.31,distance)+.17*ramp(.31,.52,distance)
+        step = .27*ramp(.494-.50*band,.494+.50*band,seam)
+        lip = .36*ramp(.768-.55*band,.768+.55*band,seam+.033*spur[roi])
+        flare = .11*ramp(.81,1.24,distance)
         out[roi] = np.minimum(out[roi], ceiling[roi]-depth*(1.-grade-step-lip-flare))
     return out
 
@@ -278,6 +418,10 @@ def sandstone(x, z, lidar, control, old):
     channel = np.maximum(0.,blur(control,4.6)-control)
     mass -= (32.+34.*exposure)*ramp(.011,.108,channel)
     mass = carved_beds(x,z,mass,lidar,control)
+    mass = north_fork(x,z,mass,lidar)
+    mass = counterforts(x,z,mass,lidar)
+    mass = haul_bank(x,z,mass,lidar)
+    mass = headwaters(x,z,mass,slickrock())
     mass = np.maximum(0.,mass)
     mass = np.minimum(mass,601.)+91.*np.tanh(np.maximum(0.,mass-601.)/91.)
     weight = protected(x,z)
@@ -287,7 +431,13 @@ def sandstone(x, z, lidar, control, old):
     for road in pg.ROADS:
         for i,j,distance in pg.road_distances(road, 520):
             clearance[j,i] = min(clearance[j,i], distance)
-    weight *= ramp(145.,460.,clearance)
+    # A gentle approach all the way to 46 m would mix the old high
+    # plateau into the scanned riverbed. That creates a second artificial
+    # ridge parallel to the road. Keep the same protected 9.6 m verge
+    # while letting the new bank descend right to the cut.
+    bank = ramp(3010.,3590.,x)*ramp(7310.,6880.,x)
+    bank *= ramp(7110.,7350.,z-.29*(x-5230.))
+    weight *= (1.-bank)*ramp(145.,460.,clearance) + bank*ramp(99.,174.,clearance)
     mixed = old+(mass-old)*weight
     residual = mixed-blur(mixed,7.1)
     joint = .50*residual + .36*(mixed-blur(mixed,1.3))

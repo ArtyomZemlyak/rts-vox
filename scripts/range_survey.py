@@ -10,8 +10,10 @@ import numpy as np
 from scipy.ndimage import gaussian_filter as blur, map_coordinates
 
 if __package__:
+    from . import terrain_runoff as drainage
     from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 else:
+    import terrain_runoff as drainage
     import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 
 DEST = pg.HOME / 'range-ground.bin'
@@ -70,7 +72,8 @@ def erode():
         raise ValueError("The ridge cut crosses a protected approach")
     diff[keep] = old_diff[keep]
     mask[keep] = old_mask[keep]
-    payload = sha256(source).digest()+diff.tobytes()+mask.tobytes()
+    seedbed = stand_history((now >> 4).astype('i')+diff, mask)
+    payload = sha256(source).digest()+diff.tobytes()+mask.tobytes()+seedbed.tobytes()
     print('V6 residual:', np.count_nonzero(diff), 'samples, range', int(diff.min()),
           int(diff.max()), 'dm,', stats['droplets'], 'droplets')
     return zlib.compress(payload, 9)
@@ -106,7 +109,7 @@ def ease(a, b, x):
     return t*t*(3-2*t)
 
 
-def canyon_reach(x, z, run, uplift, ledges):
+def canyon_reach(x, z, uplift, ledges):
     """Continue one surveyed channel through the entire deployment basin.
 
     Coordinates increase to the north. The approach follows the dry
@@ -151,7 +154,7 @@ def hinterland(ground,x=None,z=None, *, mountain=None):
     dz = np.maximum(0.,np.abs(wz-pg.SIDE/2)-pg.SIDE/2)
     run = np.hypot(dx,dz)
     edge = rock.continue_edge(ground,i,j,run,pg.CELL)-pg.GROUND
-    wall = canyon_reach(wx,wz,run,uplift,ledges)
+    wall = canyon_reach(wx,wz,uplift,ledges)
     # A dipping shoulder protects the two open ends of the road.
     # Increase the reach of the shoulder at broad headlands and keep
     # gullies connected to the bottom of the valley.
@@ -161,6 +164,8 @@ def hinterland(ground,x=None,z=None, *, mountain=None):
     basement = np.maximum(bank, edge*(1.-ease(220.,2540.,run)))
     relief = edge+lip*(basement-edge)
     relief = rock.breakwalls(wx,wz,pg.SIDE,relief,run)
+    if mountain is None:
+        relief = rock.eastern_basin(wx,wz,run,relief,uplift,ledges)
     relief = alpine.splice(wx,wz,run,relief,mountain)
     return pg.GROUND+np.maximum(0.,relief)
 
@@ -219,6 +224,57 @@ def weathered_backdrop(ground):
     return np.clip(base+sculpt, pg.GROUND, pg.GROUND+9650.), detail
 
 
+def surface_water(h, gentle):
+    """One seasonal drainage pattern for tree roots and meadow plants."""
+    rng = np.random.default_rng(0x24fe35a1)
+
+    def soil(width):
+        return blur(rng.standard_normal(h.shape, dtype=np.float32), width) * (3.5449*width)
+
+    broad, small = soil(10.6), soil(2.9)
+    # Use the measured rills. Only a genuinely flat bed needs extra
+    # relief to separate its pockets. Keep a little short-range variation
+    # in the soil even on slopes where the channels are already explicit.
+    flat = 1.-ease(.01,.13,gentle)
+    swale = blur(h,1.18)+(2.1*small+3.3*broad)*(.22+.78*flat)
+    flow = drainage.contributing_area(swale,.932)
+    catchment = np.log2(flow).astype('f')
+    body = blur(catchment,1.83)
+    run = clip((.55*blur(catchment,.62)+.45*body)/5.78)
+    hollow = np.tanh((blur(h,8.4)-blur(h,2.4))/(14.+70.*gentle))
+    fine = .084*small+.061*broad
+    pockets = clip(.234+.696*run+.263*hollow-fine*(1.+.69*flat))
+    return pockets, run
+
+
+def stand_history(height, mask):
+    """Leave a record of seasonal deposition for the gameplay seed grid.
+
+    The slow variations follow shade and broad draws. Storm water follows
+    the smaller channels through these. The two sides of a flat meet on
+    old sediment from the aerial guide. All terms are spatial fields.
+    """
+    h = height.astype('f')
+    dz,dx = np.gradient(blur(h,1.15),pg.CELL)
+    grade = np.hypot(dz,dx)
+    pocket, flow = surface_water(h,grade)
+    wear, fines = np.moveaxis(mask.astype('f')/255.,-1,0)
+    broad = blur(h,15.)-blur(h,5.1)
+    shade = (.72*dz-.58*dx)/np.sqrt(.27+grade**2)
+    draw = np.tanh(broad/(28.+132.*grade))
+    z,x = np.indices(h.shape,dtype='f')+.5
+    pattern = fan.deposits()
+    # Read the study once diagonally across the map, never modulo a tile.
+    uv = np.stack((.82*z-.148*x,.148*z+.82*x))*(pattern.shape[1]/N)
+    uv += np.array([.158,.016],dtype='f')[:,None,None]*pattern.shape[1]-.5
+    soil,seed = (map_coordinates(a,uv,order=1,mode="nearest") for a in pattern[1:])
+    colony = blur(soil+.83*seed,3.8)
+    dapple = .67*pocket+.29*flow+.39*blur(fines-wear,2.4)
+    home = .425+.55*(colony-.45)+.20*shade+.22*draw
+    value = home+.63*(blur(dapple,4.1)-.42)+.47*(dapple-.46)
+    return np.rint(clip(value)*255.).astype('u1')
+
+
 def grassland(height, verge, shore, wash, litter, service, wet):
     """Dry colluvium and runoff pockets on gentle, open foothills.
 
@@ -236,15 +292,7 @@ def grassland(height, verge, shore, wash, litter, service, wet):
     # Root-zone water can spread through a metre of loose sediment. Route
     # a separate seasonal field on the smoothed, permeable layer. The seed
     # is local to this map and has no effect on simulation randomness.
-    rng = np.random.default_rng(0x24fe35a1)
-    def soil(width):
-        return blur(rng.standard_normal(h.shape, dtype=np.float32), width) * (3.5449*width)
-    broad, small = soil(10.6), soil(2.9)
-    swale = blur(h, 3.65)+6.4*small+9.3*broad
-    catchment = np.log2(relief.flow_accumulation(swale)).astype('f')
-    run = clip(blur(catchment, 1.55)/5.5)
-    hollow = np.tanh((blur(h, 8.4)-blur(h, 2.4))/(14.+70.*gentle))
-    pockets = clip(.44-.17*broad-.17*small+.32*run+.24*hollow)
+    pockets, run = surface_water(h,gentle)
     return blend, pockets, run
 
 
@@ -359,12 +407,12 @@ def recipe():
     pg.kit.check_bindings(pg.MAP.read_bytes(), pg.BINDINGS.read_bytes())
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
                 inputs=(Path(__file__), Path(world.terrain_horizon.__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
-                        Path(pg.foreland.__file__), Path(yard.__file__), Path(rock.__file__),
+                        Path(pg.foreland.__file__), Path(yard.__file__), Path(rock.__file__), Path(drainage.__file__),
                         Path(world.terrain_crags.__file__), Path(world.terrain_belt.__file__),
                         Path(fan.__file__), fan.SOURCE,
                         Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
                         Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),
-                        alpine.SOURCE, highlands.SOURCE, pg.HIGHLANDS,
+                        alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, pg.HIGHLANDS,
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 

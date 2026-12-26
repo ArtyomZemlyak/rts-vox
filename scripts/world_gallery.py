@@ -72,13 +72,41 @@ def validate(key, row):
         raise ValueError(f"Missing view settings for {key}")
 
 
-def terrain_stamps(pair):
+def normalise_forest(layout):
+    """Remove only the planting mode and stem heights in a generated woodland.
+
+    Keep the number, footprints, order, falloff, density and habitat size
+    of all stands fixed. Any other difference must fail the layout check.
+    """
+    header = b"    forest_regions: Some([\n"
+    command = b"    scattered_forest: true,\n"
+    if layout.count(header) != 1 or layout.count(command) > 1:
+        raise ValueError("Expected one generated woodland")
+    layout = layout.replace(command+header,header)
+    start, body = layout.split(header,1)
+    if command in layout or b"\n    ])," not in body:
+        raise ValueError("Invalid generated woodland")
+    rows, rest = body.split(b"\n    ]),",1)
+    heights = re.compile(rb', tree_height: Some\(\(([0-9]+), ([0-9]+)\)\), habitat: ""\),$')
+
+    def normalise(row):
+        m = heights.search(row)
+        if not m or not row.startswith(b"        (min: (") or not 16 <= int(m[1]) <= int(m[2]) <= 70:
+            raise ValueError("Invalid generated forest height")
+        return row[:m.start()] + b', habitat: ""),'
+
+    return start+header+b"\n".join(normalise(row) for row in rows.split(b"\n"))+b"\n    ]),"+rest
+
+
+def terrain_stamps(pair, *, forest=False):
     """Match two recorded RON files, permitting only compatible terrain grids.
 
     Keep camera metadata, units, forest extents, roads and kit instances fixed.
     The two hashes remain distinct and are attached to every published frame.
     """
     if pair is None:
+        if forest:
+            raise ValueError("A forest comparison requires both terrain revisions")
         return None
     if len(pair) != 2:
         raise ValueError("Supply both versions of the terrain")
@@ -90,7 +118,8 @@ def terrain_stamps(pair):
         shape = [(m[1], len(m[2])) for m in fields.finditer(data)]
         if sum(k == b"packed" for k,_ in shape) != 1:
             raise ValueError("Expected one packed terrain")
-        return stamp, shape, fields.sub(rb'\1: ""',data.replace(b"\r\n",b"\n"))
+        layout = fields.sub(rb'\1: ""',data.replace(b"\r\n",b"\n"))
+        return stamp, shape, normalise_forest(layout) if forest else layout
 
     a, b = [describe(path) for path in pair]
     if a[0] == b[0] or a[1:] != b[1:]:
@@ -156,7 +185,7 @@ def thumbnails(scratch, paths):
 
 
 def build(pairs, out, *, keys=None, previous="До", current="После", title="Полигон",
-          terrain_revision=None, atlas_survey=None):
+          terrain_revision=None, atlas_survey=None, forest_revision=False):
     if not pairs or not previous or not current or previous == current:
         raise ValueError("Name the two versions and supply at least one pair")
     if any(out.resolve() == folder.resolve() for pair in pairs for folder in pair):
@@ -164,7 +193,7 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
     frames, audit = [], []
     with tempfile.TemporaryDirectory() as work:
         scratch = Path(work)
-        terrain = terrain_stamps(terrain_revision)
+        terrain = terrain_stamps(terrain_revision, forest=forest_revision)
         batches = [collect(pair, keys, scratch, terrain=terrain) for pair in pairs]
         extras = {}
         if atlas_survey is not None:
@@ -203,7 +232,8 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
     comparison = ("Позы камер совпадают" if all(p["before"]["camera"] for p in audit)
                   else "Для камер без позы проверен номер зоны")
     if terrain:
-        comparison += " · две версии рельефа при одной планировке"
+        comparison += (" · менялись рельеф и лес при одной планировке" if forest_revision
+                       else " · две версии рельефа при одной планировке")
     frames[0].update(brand=title, previewOnly=True, **extras,
                      note=comparison+" · размер указан для исходного кадра · ссылки открывают JPG")
     viewer.publish(out/"manifest.json", (json.dumps(dict(previous=previous, current=current,
@@ -218,6 +248,8 @@ if __name__ == "__main__":
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--terrain-revision", nargs=2, type=Path, metavar=("BEFORE_RON","AFTER_RON"),
                      help="Compare changed height and habitat samples with an identical layout")
+    cli.add_argument("--forest-revision", action="store_true",
+                     help="Also allow stem heights and spacing to change on generated stands")
     cli.add_argument("--atlas-survey", type=Path,
                      help="Add an interactive field map using the exact AFTER ground survey")
     selection = cli.add_mutually_exclusive_group()
@@ -230,4 +262,4 @@ if __name__ == "__main__":
     keys = viewer.ROUTES[args.route] if args.route else args.views
     build(args.pair, args.out, keys=keys, title=args.title,
           previous=args.left, current=args.right, terrain_revision=args.terrain_revision,
-          atlas_survey=args.atlas_survey)
+          atlas_survey=args.atlas_survey, forest_revision=args.forest_revision)

@@ -41,7 +41,8 @@ class AlpineRange(unittest.TestCase):
             self.assertGreater(plateau.ledges(np.array([x]),np.array([z]),poly)[0],95.)
         for path in plateau.DRAWS:
             x,z,width,floor = np.asarray(path,dtype=float).T
-            d,level = plateau.ravine(x,z,path)
+            d,level,reach = plateau.ravine(x,z,path)
+            np.testing.assert_allclose(reach,width)
             np.testing.assert_allclose(d,0.,atol=.0001)
             np.testing.assert_allclose(level,floor)
             self.assertTrue((width > 0).all())
@@ -55,6 +56,68 @@ class AlpineRange(unittest.TestCase):
         self.assertGreater(np.count_nonzero(altered < 300.),100)
         self.assertLess(np.count_nonzero(abs(altered-stone)>1.),.34*stone.size)
         np.testing.assert_array_equal(altered[80:120,60:170],455.)
+
+    def test_scanned_outlet_follows_the_north_bank_and_tapers_off_to_the_sides(self):
+        z,x = np.mgrid[8:10000:32.,8:10000:32.]
+        base = np.full(x.shape,355.)
+        a,b = np.indices((625,625))
+        sample = 1450.+.91*a-.45*b
+        input_copy = sample.copy()
+        after = plateau.north_fork(x,z,base,sample)
+        np.testing.assert_array_equal(input_copy,sample)
+        np.testing.assert_array_equal(after[(x<1200)|(x>6450)|(z<5900)],355.)
+        self.assertTrue(np.isfinite(after).all())
+        # A channel runs diagonally down the registered survey. The floor
+        # and both lips must move with it, even on a flat starting surface.
+        channel = sample.copy()
+        channel[:,274:301] -= 135.
+        lower = plateau.north_fork(x,z,base,channel)
+        above = (z>8500)&(z<9400)
+        centre = 283.+.053*(x-3114.)-.023*(z-8110.)
+        mouth = above & (abs(centre-287)<7.)
+        lip = above & (centre>322) & (centre<329)
+        self.assertGreater(mouth.sum(),40)
+        self.assertGreater(np.mean(after[mouth]-lower[mouth]),48.)
+        self.assertLess(float(abs(after[lip]-lower[lip]).max()),7.)
+
+    def test_scanned_banks_face_the_road_without_lifting_the_base(self):
+        z,x = np.mgrid[8:10000:32.,8:10000:32.]
+        base = np.full(x.shape,292.)
+        lid = np.full((625,625),1711.)
+        field = plateau.counterforts(x,z,base,lid)
+        fixed = ((x>7800)&(z>7800))|((x>3000)&(z<6760))
+        np.testing.assert_array_equal(field[fixed],base[fixed])
+        east = (x>5600)&(x<6600)&(z>8950)
+        west = (x<1100)&(z>5450)&(z<5850)
+        self.assertGreater((field[east]-base[east]).mean(),15.)
+        self.assertLess((field[west]-base[west]).mean(),-1.)
+        near = plateau.haul_bank(x,z,field,lid)
+        np.testing.assert_array_equal(near[(x<3000)|(z<6250)],field[(x<3000)|(z<6250)])
+        lid[:,469:510] -= 170.
+        opening = plateau.haul_bank(x,z,field,lid)
+        bank = (abs(x-5230)<88)&(abs(z-7510)<35)
+        self.assertGreater((near[bank]-opening[bank]).mean(),97.)
+
+    def test_registered_headwaters_leave_the_middle_of_the_map_untouched(self):
+        z,x = np.mgrid[8:10000:32.,8:10000:32.]
+        base = np.full(x.shape,394.)
+        stone = plateau.slickrock()
+        self.assertEqual(stone.shape, (1024,1024))
+        after = plateau.headwaters(x,z,base,stone)
+        west = (x<3150.) & (z>6500.)
+        east = (x>7750.) & (z<3400.)
+        np.testing.assert_array_equal(after[~(west|east)],base[~(west|east)])
+        self.assertTrue(np.isfinite(after).all())
+        for part in (west,east):
+            self.assertGreater(np.count_nonzero(after[part]<base[part]-70.), 112)
+            self.assertGreater(np.count_nonzero(after[part]>base[part]+70.), 112)
+        # A directional slope in the source must turn with the two
+        # catchments. Changing the eastern source must leave the west alone.
+        a = stone.copy()
+        a[:, :144] = .42
+        other = plateau.headwaters(x,z,base,a)
+        np.testing.assert_array_equal(other[west],after[west])
+        self.assertGreater(np.count_nonzero(abs(other[east]-after[east])>5.),20)
 
     def test_survey_ignores_voids_and_keeps_the_highest_watershed(self):
         field = alpine.granite.read()
@@ -80,6 +143,7 @@ class AlpineRange(unittest.TestCase):
     def test_input_images_are_pinned_before_interpolation(self):
         for module in (alpine, plateau):
             self.assertEqual(sha256(module.SOURCE.read_bytes()).hexdigest(), module.DIGEST)
+        self.assertEqual(sha256(plateau.JOINTS.read_bytes()).hexdigest(),plateau.JOINTS_DIGEST)
         with TemporaryDirectory() as tmp:
             src = Path(tmp)/"bad.jpg"
             src.write_bytes(b"not a source map")
@@ -87,6 +151,8 @@ class AlpineRange(unittest.TestCase):
                 alpine.divide(src)
             with self.assertRaises(ValueError):
                 plateau.design(0., 0., src)
+            with self.assertRaises(ValueError):
+                plateau.slickrock(src)
 
     def test_authored_fan_connects_without_an_edge_step(self):
         v,u = np.indices((32,32), dtype="f")

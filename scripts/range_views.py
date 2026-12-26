@@ -119,7 +119,9 @@ def sectors():
     for j in range(4):
         for i in (range(4) if j%2==0 else reversed(range(4))):
             x = 1250+2500*i
-            z = 885+8230*j/3
+            # Keep even a 102 m peak on the north boundary below the top
+            # bar. The first three rows stay aligned with the K survey.
+            z = 885+8230*j/3+(305 if j==3 else 0)
             label = f"Сектор {chr(65+i)}{j+1}"
             shots[f"p{i+1}{j+1}"] = (label,pose(x,z,(162,692,-1110),2380))
 

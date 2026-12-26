@@ -211,6 +211,14 @@ class ProvingGroundTests(unittest.TestCase):
                 self.assertFalse(any(p.at(i,j)
                                      for i in range(cx-4,cx+5) for j in range(cz-4,cz+5)))
 
+    def test_habitat_is_sampled_at_the_same_roots_as_simulation(self):
+        self.assertIn("    scattered_forest: true,", self.text)
+        for cx,cz,x,z in [(0,0,15,12),(1,4,46,137),(27,38,775,1084),
+                          (190,98,5342,2765),(290,340,8138,9540),
+                          (316,336,8865,9428),(357,357,9997,10021)]:
+            self.assertEqual(pg.tree_position(cx,cz),(x,z))
+            self.assertEqual((x//28,z//28),(cx,cz))
+
     def test_upland_forest_checks_root_support_and_manual_stem_clearance(self):
         masks = re.findall(r'habitat: "([0-9a-f]+)"',self.text)
         admitted = set()
@@ -220,8 +228,7 @@ class ProvingGroundTests(unittest.TestCase):
                 if density=="0":
                     continue
                 cx,cz = x//28+i%w, z//28+i//w
-                seed = (cx*73856093 ^ cz*19349663) & 0xFFFFFFFF
-                u,v = 28*cx+8+seed%11, 28*cz+8+(seed>>7)%11
+                u,v = pg.tree_position(cx,cz)
                 if (4690<u<6520 and 4260<v<5080) or (2460<u<4110 and 3500<v<5020):
                     admitted.add((u,v))
         self.assertGreater(len(admitted),300)
@@ -268,11 +275,14 @@ class ProvingGroundTests(unittest.TestCase):
 
     def test_survey_and_erosion_follow_terrain(self):
         source = bytes.fromhex(pg.heightfield(apply_erosion=False))
-        residual, masks = pg.erosion_for(source)
+        residual, masks, soil = pg.erosion_fields(source)
         stride = pg.SIDE//pg.CELL
         count = stride**2
         self.assertEqual(len(residual), count)
         self.assertEqual(len(masks), 2*count)
+        self.assertEqual(len(soil), count)
+        self.assertLess(min(soil), 24)
+        self.assertGreater(max(soil), 218)
         self.assertLessEqual(max(map(abs, residual)), 14)
         self.assertGreater(sum(d != 0 for d in residual), count//30)
         for k, dh in enumerate(residual):
@@ -317,8 +327,7 @@ class ProvingGroundTests(unittest.TestCase):
                 continue
             for i, density in enumerate(cover):
                 cx,cz = x//28+i%w, z//28+i//w
-                seed = (cx*73856093 ^ cz*19349663) & 0xFFFFFFFF
-                u,v = 28*cx+8+seed%11, 28*cz+8+(seed>>7)%11
+                u,v = pg.tree_position(cx,cz)
                 dx = self.ground_at(u+10,v)-self.ground_at(u-10,v)
                 dz = self.ground_at(u,v+10)-self.ground_at(u,v-10)
                 if dx*dx+dz*dz > 17**2:

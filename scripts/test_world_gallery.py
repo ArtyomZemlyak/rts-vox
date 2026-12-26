@@ -102,6 +102,27 @@ class GalleryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "camera"):
             gallery.prepare(self.pair, None, terrain=stamps)
 
+    def test_forest_comparison_keeps_boundaries_roster_and_density_locked(self):
+        maps = [self.root / (name+".ron") for name in ("before","after")]
+        sample = ('(units: [(1,2)],\n    forest_regions: Some([\n'
+                  '        (min: (56,28), max: (112,84), density: 73, fade_at_edge: false, '
+                  'tree_height: Some((22, 48)), habitat: "05af"),\n    ]),\n    packed: "1222")')
+        update = sample.replace("22, 48","27, 65").replace("05af","f0ea").replace(
+            "    forest_regions:", "    scattered_forest: true,\n    forest_regions:")
+        maps[0].write_text(sample)
+        maps[1].write_text(update)
+        with self.assertRaises(ValueError):
+            gallery.terrain_stamps(maps)
+        with self.assertRaises(ValueError):
+            gallery.terrain_stamps(None, forest=True)
+        a,b = gallery.terrain_stamps(maps,forest=True)
+        self.assertNotEqual(a,b)
+        for before,after in [("73","71"),("112","114"),("f0ea","f0e"),("1,2","2,1"),
+                             ("27, 65","66, 65"),("27, 65","27, 71"),("true","false")]:
+            maps[1].write_text(update.replace(before,after))
+            with self.assertRaises(ValueError):
+                gallery.terrain_stamps(maps,forest=True)
+
     def test_gameplay_and_cinematic_routes_keep_their_projections(self):
         play = gallery.viewer.PLAY_VIEWS
         self.assertEqual(len(play),17)

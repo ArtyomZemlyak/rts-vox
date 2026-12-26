@@ -3788,6 +3788,73 @@ fn exterior_relief(xz:vec2<f32>)->f32 {
     return dot(exterior_sample(exterior_address(xz),11,13).xy,vec2(255.,65280.));
 }
 
+// Transport the two joint systems through a fixed oblique frame. The scan
+// directions stay put as the mesh normal changes. Its only role in the
+// projection is to weight the views of the same slab.
+struct DivideRock {
+    albedo:vec3<f32>,
+    slope:vec3<f32>,
+    hollow:f32,
+    ao:f32,
+    rough:f32,
+};
+
+fn joint_chart(p0:vec3<f32>,x:vec3<f32>,y:vec3<f32>,d:WorldDerivs,
+               scale:f32,offset:vec2<f32>)->DivideRock {
+    let ax=vec2(dot(d.dpos_dx,x),dot(d.dpos_dx,y))*scale;
+    let ay=vec2(dot(d.dpos_dy,x),dot(d.dpos_dy,y))*scale;
+    let uv=vec2(dot(p0,x),dot(p0,y))*scale+offset;
+    let g=sample_pbr_layer(17u,uv,ax,ay);
+    // Finer cross joints of the exposed rock cut across the first scan.
+    // Rotation and non-integral pitch keep adjacent fields out of phase.
+    let turn=mat2x2<f32>(vec2(.4271,.9042),vec2(-.9042,.4271));
+    let cut=turn*2.731;
+    let b=sample_pbr_layer(16u,cut*uv,cut*ax,cut*ay);
+    let cleft=clamp(.65*(.53-g.height)+.35*(.49-b.height),-.42,.42);
+    let joint=smoothstep(.04,.77,.41+cleft+.16*(1.-g.ao));
+    // OpenGL scan normals point towards decreasing V. Invert rotation
+    // before converting from a tangent slope to a world-space vector.
+    let flip=vec2(1.,-1.);
+    let a=g.normal_xy*flip/max(.43,sqrt(saturate(1.-dot(g.normal_xy,g.normal_xy))));
+    let c=transpose(turn)*(b.normal_xy*flip)/max(.51,sqrt(saturate(1.-dot(b.normal_xy,b.normal_xy))));
+    let slope=.89*a+mix(.20,.56,joint)*c;
+    let color=mix(g.albedo,b.albedo,.24+.19*joint)*mix(1.37,.64,joint);
+    return DivideRock(color,x*slope.x+y*slope.y,cleft,g.ao*mix(1.,b.ao,.53),
+                      mix(g.roughness,b.roughness,.35));
+}
+
+fn divide_rock(pos:vec3<f32>,normal:vec3<f32>,d:WorldDerivs)->DivideRock {
+    let u=vec3(.8,0.,-.6);
+    let v=vec3(0.,-1.,0.);
+    let w=vec3(.6,0.,.8);
+    let facing=vec3(dot(w,normal),dot(u,normal),normal.y);
+    let square=facing*facing;
+    let power=square*square;
+    let weight=power/dot(power,vec3(1.));
+    var total:DivideRock;
+    var used=0.;
+    for(var i=0u;i<3u;i++) {
+        let q=weight[i];
+        if q<.007 { continue; }
+        var chart:DivideRock;
+        if i==0u {
+            chart=joint_chart(pos,u*.9638+v*.2667,v*.9638-u*.2667,d,1./921.,vec2(.71,.34));
+        } else if i==1u {
+            chart=joint_chart(pos,w*.8273-v*.5618,v*.8273+w*.5618,d,1./679.,vec2(.19,.62));
+        } else {
+            chart=joint_chart(pos,u*.527+w*.8499,w*.527-u*.8499,d,1./753.,vec2(.47,.08));
+        }
+        total.albedo+=q*chart.albedo;
+        total.slope+=q*chart.slope;
+        total.ao+=q*chart.ao;
+        total.rough+=q*chart.rough;
+        total.hollow+=q*chart.hollow;
+        used+=q;
+    }
+    return DivideRock(total.albedo/used,total.slope/used,total.hollow/used,
+                      total.ao/used,total.rough/used);
+}
+
 // A separate, sunlit backdrop. No dynamic terrain stamps, live sky rays,
 // material IDs from the scene or recycled pages outside of play.
 fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
@@ -3865,14 +3932,22 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     }
     let grit=mix(fines.x,.5,smoothstep(.72,3.8,fp));
     let pepper=mix(flecks.x,.5,smoothstep(4.,15.,fp));
-    albedo*=(.34+.42*grit+.4*pepper+.4*hummock.x)*mix(1.,.79,flora);
+    // XZ ground grain projects to long vertical grooves on a cliff.
+    let soil=select(1.,1.-smoothstep(.025,.16,1.-n.y),rock_range);
+    albedo*=mix(1.,(.34+.42*grit+.4*pepper+.4*hummock.x)*mix(1.,.79,flora),soil);
     let micro=hummock.yz*.095+flecks.yz*.106+fines.yz*.13*(1.-smoothstep(.72,3.8,fp));
-    var lit_n=safe_direction(n+vec3(micro.x,0.,micro.y));
+    var lit_n=safe_direction(n+soil*vec3(micro.x,0.,micro.y));
     var ao=.88;
-    // The main quarry material carries normal, occlusion and two crossing
-    // joint families. Retain the mass of the beds when far below a pixel.
+    var roughness=.84;
+    var joint_depth=0.;
     let ledge=smoothstep(.033,.26,1.-n.y+.102*(breakage-.5));
-    if ledge>.003 && p.terrain_pbr.x>.5 && textureNumLayers(terrain_albedo_h)>=18u {
+    let granite=fracture*smoothstep(730.,1730.,pos.y-p.terrain_wrap.w+176.*(fold.x-.5));
+    // Cross-bedding survives in the lower ironstone. It breaks the belts
+    // of fine sediment on the exposed walls, following the same faults
+    // through the contact with granite. Do not weather the loose apron.
+    let seam=select(0.,ledge*(.37+.49*fracture)*smoothstep(117.,638.,away),rock_range);
+    let mineral=max(granite,seam);
+    if max(ledge,mineral)>.003 && p.terrain_pbr.x>.5 && textureNumLayers(terrain_albedo_h)>=18u {
         // Carry the horizontal slip and vertical displacement through the
         // footprint, including the original projection in the near foothills.
         let scale=.61;
@@ -3880,33 +3955,53 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         let dy=d.dpos_dy+lateral*dot(stress,d.dpos_dy);
         let gx=dx+vec3(0.,dot(tilt,dx.xz),0.);
         let gy=dy+vec3(0.,dot(tilt,dy.xz),0.);
-        let shift_a=vec3(186.,97.,-142.);
-        let shift_b=vec3(-51.,37.,41.);
-        let near=plate+shift_a*(fold.x-.5)+shift_b*(shear.x-.5);
-        let near_x=dx+shift_a*dot(fold.yz/764.,dx.xz)+shift_b*dot(shear.yz/297.,dx.xz);
-        let near_y=dy+shift_a*dot(fold.yz/764.,dy.xz)+shift_b*dot(shear.yz/297.,dy.xz);
-        let rock_pos=mix(near,ridge,fracture);
-        let coarse=WorldDerivs(mix(near_x,gx,fracture)*scale,mix(near_y,gy,fracture)*scale);
-        let edge=sample_rock_face(6u,rock_pos*scale,n,coarse,vec2(basin,hummock.x));
-        let face=edge.pbr;
-        let stain=smoothstep(.26,.64,edge.height+.41*(strata-.5));
-        let ferric=mix(vec3(.58,.42,.33),vec3(1.09,.87,.67),stain);
-        let chipped=mix(albedo,face.albedo*ferric,.65);
-        albedo=mix(albedo,chipped,ledge);
-        ao=mix(ao,face.ao,ledge);
-        // Pull the sampled slope back through the transposed derivative.
-        // Remove the normal component after the two changes of coordinates.
-        let slope=face.normal-n*dot(face.normal,n);
-        let lifted=slope+vec3(tilt.x,0.,tilt.y)*slope.y;
-        let pushed=lifted+stress*dot(lateral,lifted);
-        let cross_slope=pushed-n*dot(pushed,n);
-        let distant=1.13*cross_slope;
-        lit_n=safe_direction(lit_n+ledge*mix(1.49*(face.normal-n),distant,fracture));
+        if ledge>.003 && granite<.999 {
+            let shift_a=vec3(186.,97.,-142.);
+            let shift_b=vec3(-51.,37.,41.);
+            let near=plate+shift_a*(fold.x-.5)+shift_b*(shear.x-.5);
+            let near_x=dx+shift_a*dot(fold.yz/764.,dx.xz)+shift_b*dot(shear.yz/297.,dx.xz);
+            let near_y=dy+shift_a*dot(fold.yz/764.,dy.xz)+shift_b*dot(shear.yz/297.,dy.xz);
+            let rock_pos=mix(near,ridge,fracture);
+            let coarse=WorldDerivs(mix(near_x,gx,fracture)*scale,mix(near_y,gy,fracture)*scale);
+            let edge=sample_rock_face(6u,rock_pos*scale,n,coarse,vec2(basin,hummock.x));
+            let face=edge.pbr;
+            let stain=smoothstep(.26,.64,edge.height+.41*(strata-.5));
+            let ferric=mix(vec3(.58,.42,.33),vec3(1.09,.87,.67),stain);
+            let chipped=mix(albedo,face.albedo*ferric,.65);
+            albedo=mix(albedo,chipped,ledge);
+            ao=mix(ao,face.ao,ledge);
+            // Pull the sampled slope back through the transposed derivative.
+            // Remove the normal component after the two changes of coordinates.
+            let slope=face.normal-n*dot(face.normal,n);
+            let lifted=slope+vec3(tilt.x,0.,tilt.y)*slope.y;
+            let pushed=lifted+stress*dot(lateral,lifted);
+            let cross_slope=pushed-n*dot(pushed,n);
+            let distant=1.13*cross_slope;
+            lit_n=safe_direction(lit_n+ledge*mix(1.49*(face.normal-n),distant,fracture));
+        }
+        if mineral>.001 {
+            let joints=divide_rock(ridge,n,WorldDerivs(gx,gy));
+            let rise_n=joints.slope+vec3(tilt.x,0.,tilt.y)*joints.slope.y;
+            let foliation=rise_n+stress*dot(lateral,rise_n);
+            let projected=foliation-n*dot(n,foliation);
+            let luma=dot(joints.albedo,vec3(.2126,.7152,.0722));
+            // Warm oxide on weathered granite. Keep quartz under the snow neutral.
+            let fresh=mix(joints.albedo,vec3(luma),.69);
+            let color=fresh*mix(vec3(.74,.83,.97),vec3(1.33,1.25,1.17),fold.x);
+            let exposed_feldspar=smoothstep(.15,.82,.59-1.6*joints.hollow+.18*(slip.x-.5));
+            let oxide=mix(vec3(.83,.41,.26),vec3(1.69,1.08,.72),exposed_feldspar);
+            let block=mix(albedo,joints.albedo*oxide,.77);
+            let face=mix(block,color,granite);
+            albedo=mix(albedo,face,mineral);
+            lit_n=safe_direction(mix(lit_n,safe_direction(n+1.02*projected),mineral));
+            ao=mix(ao,joints.ao,mineral);
+            roughness=mix(roughness,joints.rough,mineral);
+            joint_depth=mineral*joints.hollow;
+        }
     }
     var micro_sh=1.0;
     var continuity=0.;
     var f0=0.;
-    var roughness=.84;
     let near_fp=foot/max(.18,abs(dot(n,rd)));
     if away<170. {
         let seam_noise=clamp(.58*(breakage-.5)+.42*(flecks.x-.5),-.36,.36);
@@ -3959,54 +4054,32 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         albedo*=mix(mix(shallow,foundation,high*.86),vec3(1.),continuity);
         ao*=mix((1.-.86*shelter)*(1.-.21*toe),1.,continuity);
         // Use the same height, exposed aspect and shelter as ice_share.
-        // On steep walls an xz grid projects into long squares. Transport
-        // the finer deposits and dark joints along two oblique rock planes.
         if textureNumLayers(range_ground_tex)>=18u && pos.y-p.terrain_wrap.w>1510. {
             let altitude=pos.y-p.terrain_wrap.w+1.;
             let above=altitude-3310.;
             let lee=dot(n.xz,vec2(.73,-.68));
             let basin_lip=clamp(shelter*.92-crown*1.11,-.33,.6);
-            let seam_u=vec3(.823,-.18,.539);
-            let seam_v=vec3(.035,.961,.27);
-            let seam=vec2(dot(pos,seam_u),dot(pos,seam_v));
-            let dip=vec2(dot(pos,vec3(-.406,.24,.882)),dot(pos,vec3(.869,.452,.273)));
-            let mass=noise2_grad(seam/vec2(973.,625.)+vec2(-7.3,12.9)).x;
-            let col=noise2_grad(dip/vec2(206.,731.)+vec2(39.1,mass*.61));
-            let rib=noise2_grad(seam/vec2(143.,312.)+vec2(.54*col.x,-.74*mass));
-            let grains=noise2_grad(dip/vec2(69.,57.)+vec2(.22*rib.x,3.8));
-            let joint=mix(mix(.5,grains.x,1.-smoothstep(12.,61.,fp)),rib.x,.64);
-            let chute=.37*mass+.34*col.x+.29*joint;
-            let drift=(chute-.5)*760.+(joint-.5)*217.;
+            // Read the same fissure in the protected lee and the exposed
+            // face. Melt starts on convex facets. Snow seats on upward
+            // ledges inside the clefts, not in a second grid of noise.
+            let cleft=clamp(.5+1.63*joint_depth+.39*(.86-surface_ao),0.,1.);
+            let drift=(cleft-.5)*523.+(shear.x-.5)*316.+(fold.x-.5)*234.;
             let packed=above+369.*lee+890.*basin_lip+drift;
             let winter=smoothstep(-860.,970.,packed);
-            // Accumulation follows a joint down a chute. Wind scours
-            // convex ridges and ledges, leaving visible rock islands even
-            // well above the regional snow line. Retain the surveyed
-            // transfer's mean, with faster melt on exposed boulders.
-            let up=.792*n.y+.208*clamp(lit_n.y,0.,1.);
+            let up=.745*n.y+.255*clamp(lit_n.y,0.,1.);
             let seat=up+.055*lee+.116*basin_lip+.024*winter;
-            let foot=seat+.263*(joint-.5)+.149*(col.x-.5)-.12*crown;
-            let flock=smoothstep(.29,.83,.5*grains.x+.5*rib.x)-.5;
-            let precip=winter+.52*foot+.14*flock+.10*(rib.x-.5);
-            let cover=smoothstep(.548,.823,foot)*smoothstep(.866,1.29,precip);
-            let frost=smoothstep(.894,1.077,precip+.082*joint)*
-                smoothstep(.611,.735,foot+.094*flock);
+            let foot=seat+.176*(cleft-.5)-.12*crown;
+            let precip=winter+.52*foot+.183*(cleft-.5);
+            let cover=smoothstep(.555,.815,foot)*smoothstep(.877,1.29,precip);
+            let frost=smoothstep(.95,1.108,precip)*smoothstep(.626,.735,foot);
             let freeze=smoothstep(1510.,3010.,altitude);
             let snow=mix(cover,frost,.53)*smoothstep(-1570.,-550.,above);
             let luma=dot(albedo,vec3(.2126,.7152,.0722));
-            let clean=smoothstep(.16,.88,.57*joint+.43*mass+.12*crown);
-            let planes=mix(vec3(.039,.042,.053),vec3(.163,.157,.148),clean);
-            let fresh=smoothstep(.47,.55,col.x+.14*(rib.x-.5));
-            let cold=mix(planes*mix(.80,1.13,fresh),vec3(.888,1.,1.074)*luma,.45);
+            let granite=mix(albedo,vec3(.905,.98,1.094)*luma,.77);
             let crust=mix(vec3(.48,.54,.60),vec3(.83,.861,.893),
-                smoothstep(.21,.98,.50*winter+.28*chute+.22*joint));
-            albedo=mix(mix(albedo,cold,freeze),crust,snow);
-            // Joint planes are steeper than the deposited snow between them.
-            let cleavage=(seam_u*rib.y+seam_v*rib.z*.46);
-            let gradient=cleavage*(.066+.213*(1.-snow));
-            let slope=gradient-n*dot(n,gradient);
-            let escarpment=safe_direction(mix(lit_n,n,.13)-slope);
-            lit_n=safe_direction(mix(mix(lit_n,escarpment,freeze),n,snow*.45));
+                smoothstep(.21,.98,.69*winter+.14*fold.x+.17*cleft));
+            albedo=mix(mix(albedo,granite,freeze),crust,snow);
+            lit_n=safe_direction(mix(lit_n,n,snow*.62));
             ao=mix(ao,.98*(1.-.83*shelter),snow*.64);
             roughness=mix(roughness,.9,snow);
         }

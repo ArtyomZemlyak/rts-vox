@@ -464,13 +464,26 @@ def road_distances(road, margin):
                 yield i, j, hypot(a-t*dx, b-t*dz) - width/2
 
 
-def erosion_for(packed):
-    """Read the fixed V6 residual and its support masks without NumPy."""
+def erosion_fields(packed):
+    """Erosion, wear and the seasonal soil atlas, with no numerical runtime."""
     raw = zlib.decompress(EROSION.read_bytes())
     count = (SIDE//CELL)**2
-    if len(raw) != 32+3*count or raw[:32] != sha256(packed).digest():
+    if len(raw) != 32+4*count or raw[:32] != sha256(packed).digest():
         raise ValueError("Surface changed. Rebuild with scripts/range_survey.py --erode")
-    return memoryview(raw)[32:32+count].cast("b"), raw[32+count:]
+    return (memoryview(raw)[32:32+count].cast("b"),
+            raw[32+count:32+3*count], raw[32+3*count:])
+
+
+def erosion_for(packed):
+    return erosion_fields(packed)[:2]
+
+
+def graded_terrain(packed):
+    data = bytes.fromhex(packed)
+    residual, _, soil = erosion_fields(data)
+    ground = "".join(f"{(a<<8|b)+(dh<<4):04x}"
+                     for a,b,dh in zip(data[::2],data[1::2],residual,strict=True))
+    return ground,soil
 
 
 def hinterland(x, z, value, uplift, spur):
@@ -538,9 +551,43 @@ def weather_faces(grid):
                   if 0<i+u<n-1 and 0<j+v<n-1}
 
 
+def settle_verge(grid, cuts):
+    """Fair the fill between the locked roadbed and the scanned outcrop.
+
+    The old survey tapers out over a much higher ridge than the new
+    wash. Blending their *ungraded* elevations leaves a narrow dam at
+    the foot of the wash. Relax only that join between the two fixed
+    profiles. The rim and the open road stay exactly where they are.
+    """
+    strip = []
+    level = {}
+    around = ((-1,0),(1,0),(0,-1),(0,1))
+    for (i,j), d in cuts.items():
+        x, z = (i+.5)*CELL, (j+.5)*CELL
+        if not (96 < d < 378 and 3140 < x < 7220 and z > 6490):
+            continue
+        w = smooth((x-3140)/580)*smooth((7220-x)/438)
+        w *= smooth((z-.29*(x-5230)-7160)/139)*smooth((378-d)/142)
+        if w > 0:
+            level[i,j] = float(grid[j][i][0])
+            strip.append((i,j,w))
+    for _ in range(38):
+        following = {}
+        for i,j,w in strip:
+            mid = level[i,j]
+            mean = .25*sum(level.get((i+a,j+b),grid[j+b][i+a][0]) for a,b in around)
+            following[i,j] = mid+.84*w*(mean-mid)
+        level = following
+    for (i,j),h in level.items():
+        grid[j][i] = round(h),grid[j][i][1]
+
+
 def heightfield(apply_erosion=True, *, source=None):
+    """Preserve the historical road cut on the base survey used by erosion."""
     axis = range(CELL // 2, SIDE, CELL)
-    topo = zlib.decompress((source or HIGHLANDS).read_bytes())
+    survey = source or HIGHLANDS
+    cut_bank = survey != MASSIF
+    topo = zlib.decompress(survey.read_bytes())
     count = len(axis)**2
     if len(topo) != 3*count:
         raise ValueError(f"{source or HIGHLANDS} should contain 625 × 625 surveyed samples")
@@ -579,8 +626,22 @@ def heightfield(apply_erosion=True, *, source=None):
         shoulder += (ledges-shoulder)*bluff*.49
         uplift = max(0.,rise*shoulder + lens*(.33*fold + 8.5*tilt))
         uplift = terrace(uplift, .043*x-.051*z+5*tilt, 76, lens*.69)
+        # On the upper bank of the switchback, the scanned outcrop
+        # reaches almost to the verge. Grade only its foot. Following
+        # the road all the way up would cut concentric ledges into it.
+        if cut_bank and 3010 < x < 7310 and z > 6510 and d > 96:
+            far_bank = smooth((x-3010)/790)*smooth((7310-x)/720)
+            far_bank *= smooth((z-.29*(x-5230)-7200)/187)
+            far_bank *= smooth((d-96)/136)
+            width = max(216.,245.+.34*rise-1.11*fold)
+            heel = smooth((d-68)/width)
+            bank = rise*heel + .49*fold*heel*(1-heel)
+            uplift += far_bank*(max(0.,bank)-uplift)
         h = GROUND + round(uplift)
         grid[j][i] = h, 10 if d < 28+6*sin(i+j) else (0 if d < 150 or h < 345 else m)
+
+    if cut_bank:
+        settle_verge(grid, cuts)
 
     # The western spur crosses a ridge almost 30 m above the road. Give
     # it a broad, varying valley beyond the engine's 8 m grading shoulder.
@@ -610,10 +671,7 @@ def heightfield(apply_erosion=True, *, source=None):
     packed = "".join(f"{h << 4 | m:04x}" for row in grid for h, m in row)
     if not apply_erosion:
         return packed
-    residual, _ = erosion_for(bytes.fromhex(packed))
-    return "".join(f"{(h+dh)<<4|m:04x}"
-                   for row, offset in zip(grid, range(0, len(residual), len(axis)), strict=True)
-                   for (h,m), dh in zip(row, residual[offset:offset+len(row)], strict=True))
+    return graded_terrain(packed)[0]
 
 
 # Mature trees in small groups along the drainage course, at the ends of
@@ -788,18 +846,28 @@ def frontline_scene(battle):
     return header + marker + roster
 
 
-def woodland(field, rect):
-    """Bias the world's real 2.8 m tree lattice towards pockets of soil.
+def tree_position(cx, cz):
+    """Match TreeSite::position for the scattered forest. One root per bin."""
+    def mix(x):
+        x = ((x ^ (x >> 16))*0x7feb352d) & 0xffffffff
+        x = ((x ^ (x >> 15))*0x846ca68b) & 0xffffffff
+        return x ^ (x >> 16)
+    seed = (cx*73856093 ^ cz*19349663) & 0xffffffff
+    return cx*28+mix(seed^0x2ccc6f21)%28, cz*28+mix(seed^0x5d23d40b)%28
+
+
+def woodland(field, rect, soil_atlas):
+    """Test the actual candidate under the tree, not the centre of its bin.
 
     The same optional map field feeds the authoritative tree predicate and
     the far renderer. No visual-only trees are introduced by this mask.
     """
+    outer = rect in WOODS[:5]
     x, z, end_x, end_z, _ = rect
     data = []
     for cz in range(z//28, (end_z+27)//28):
         for cx in range(x//28, (end_x+27)//28):
-            seed = (cx*73856093 ^ cz*19349663) & 0xffffffff
-            u, v = cx*28+8+seed%11, cz*28+8+(seed>>7)%11
+            u, v = tree_position(cx,cz)
             dx = surface_y(field, u+10, v)-surface_y(field, u-10, v)
             dz = surface_y(field, u, v+10)-surface_y(field, u, v-10)
             grade = hypot(dx, dz)/20
@@ -816,6 +884,19 @@ def woodland(field, rect):
             clump = .11*cos(u/114-v/156)+.12*sin(u/173+v/87)
             canopy = smooth((k+.007*bowl+clump-.20)/.33)
             canopy *= smooth((1.0-radial+clump*.34)/.29)
+            if outer:
+                # The same rainwater that leaves the grass on a low bench
+                # feeds the trees above it. Preserve all painted quarry and
+                # gun-range shelves, deployment corners and main sight line.
+                home = min(max(u,v),max(SIDE-u,SIDE-v))
+                amount = smooth((home-2670.)/590.)*smooth((abs(u-v)-563.)/741.)
+                amount *= smooth((hypot(u-3380.,v-5540.)-1010.)/400.)
+                if amount:
+                    i, j = u//CELL, v//CELL
+                    retained = soil_atlas[j*(SIDE//CELL)+i]/255.
+                    growth = smooth((retained+.005*bowl-.204)/.396)
+                    fade = smooth((1.02-radial+.31*(retained-.50))/.34)
+                    canopy += amount*(growth*fade-canopy)
             if z>=4400 and v>5160:
                 canopy *= .18+.82*smooth((surface_y(field,u,v)-GROUND-38)/61)
             # Highland forest needs a ledge with soil at the roots. A
@@ -874,6 +955,9 @@ def woodland(field, rect):
                 soil *= smooth((dist-24)/11)
             if (3220<u<3770 and 4070<v<4520 and surface_y(field,u,v) <= LAKE_Y+1):
                 soil = 0.
+            # The integer distance test removes competing roots. Let a
+            # few more saplings survive in the light along woodland edges.
+            canopy = min(1., canopy*(1.16 if outer else 1.))
             data.append(format(round(15*soil*canopy),'x'))
     return "".join(data)
 
@@ -895,7 +979,8 @@ def scenes():
     alpine = (DATA / "range-alpine-pass.ron").read_text("utf8")
     roster = alpine[alpine.index("    units: ["):alpine.index("    roads: [")]
     economy = alpine[alpine.index("    ready:"):alpine.index("    shields:")]
-    field = finished_terrain(heightfield())
+    heights, soil_atlas = graded_terrain(heightfield(apply_erosion=False))
+    field = finished_terrain(heights)
     blocks, owners = structures(field)
     spec = dict(schema="world-kit/1", world_mm=100, map=MAP.relative_to(kit.ROOT).as_posix(),
                 blocks_sha256=sha256(json.dumps(blocks).encode()).hexdigest(), owners=owners)
@@ -906,8 +991,8 @@ def scenes():
              f"max: ({POND_X+dx+rx},{GROUND+h},{POND_Z+dz+rz})),"
              for dx,dz,rx,rz,h in SHORE_ROCKS]
     woods = [f'        (min: ({x},{z}), max: ({u},{w}), density: {d}, fade_at_edge: false, '
-             f'tree_height: Some({(29,64) if z>2800 and 2100<x<7000 else (22,48)}), '
-             f'habitat: "{woodland(field,(x,z,u,w,d))}"),' for x,z,u,w,d in WOODS]
+             f'tree_height: Some({(29,64) if z>2800 and 2100<x<7000 else (27,65)}), '
+             f'habitat: "{woodland(field,(x,z,u,w,d),soil_atlas)}"),' for x,z,u,w,d in WOODS]
     n = SIDE // CELL
     lines = "\n".join
     common = f"""// Полигон v2 · 1 км² · 100 мм. Generated by scripts/proving_ground.py.
@@ -941,6 +1026,7 @@ def scenes():
 {lines(rocks)}
     ],
     rock_mounds: {list(range(len(rocks)))},
+    scattered_forest: true,
     forest_regions: Some([
 {lines(woods)}
     ]),
