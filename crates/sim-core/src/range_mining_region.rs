@@ -910,6 +910,33 @@ impl MiningRegions {
         dock_slot: u16,
         limit: Amount,
     ) -> (Amount, Amount) {
+        self.refine_for_order(ledger, data, bank, from, store, dock_slot, limit, None)
+    }
+
+    /// A production blank has no physical capacity but its *next tick* has
+    /// an exact payment. Respect it separately for each conversion ratio.
+    /// Open-ended docks retain their original intake and rounding.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn refine_for_order(
+        &mut self,
+        ledger: &mut Ledger,
+        data: &RangeEconomy,
+        bank: RangeBank,
+        from: ContainerId,
+        store: ContainerId,
+        dock_slot: u16,
+        limit: Amount,
+        payment: Option<Amount>,
+    ) -> (Amount, Amount) {
+        let fits_order = |fits: Amount, delivered: Amount, num: Amount, den: Amount| {
+            let Some(left) = payment.map(|p| p.saturating_sub(delivered)) else {
+                return fits;
+            };
+            // Use the smallest raw amount yielding exactly the remaining IU.
+            // Every validated conversion has 0 < num <= den.
+            let raw = (u128::from(left) * u128::from(den)).div_ceil(u128::from(num.max(1)));
+            raw.min(u128::from(fits)) as Amount
+        };
         let cargo = ledger.held(from);
         if cargo == 0 || limit == 0 {
             return (0, 0);
@@ -920,7 +947,7 @@ impl MiningRegions {
             let room = u128::from(ledger.room(store));
             let fits =
                 (room * u128::from(den) / u128::from(num.max(1))).min(u128::from(u64::MAX)) as u64;
-            let want = cargo.min(fits).min(limit);
+            let want = cargo.min(fits_order(fits, 0, num, den)).min(limit);
             if want > 0 && (want == cargo || u128::from(want) * u128::from(num) >= u128::from(den))
             {
                 let got = ledger.refine(from, store, want, num, den);
@@ -945,7 +972,7 @@ impl MiningRegions {
             let room = u128::from(ledger.room(store));
             let fits =
                 (room * u128::from(den) / u128::from(num.max(1))).min(u128::from(u64::MAX)) as u64;
-            let want = untracked.min(fits).min(rem_limit);
+            let want = untracked.min(fits_order(fits, 0, num, den)).min(rem_limit);
             let current_held = ledger.held(from);
             if want > 0
                 && (want == current_held
@@ -978,7 +1005,7 @@ impl MiningRegions {
             }
             let fits =
                 (room * u128::from(den) / u128::from(num.max(1))).min(u128::from(u64::MAX)) as u64;
-            let want = avail.min(fits).min(rem_limit);
+            let want = avail.min(fits_order(fits, total_delivered, num, den)).min(rem_limit);
             let current_held = ledger.held(from);
             if want == 0
                 || (want != current_held
@@ -1168,6 +1195,15 @@ impl BlastRange {
     pub fn crawler_cargo_preview(&self, id: usize) -> Option<(Amount, u64, Option<u16>)> {
         let m = self.mining.as_ref()?;
         let tank = m.tank(id)?;
+        self.raw_container_preview(tank)
+    }
+
+    /// Project the same conversion mix for crawler tanks and train wagons.
+    /// The published reader receives the result, never the owner's container id.
+    pub(crate) fn raw_container_preview(
+        &self, tank: ContainerId,
+    ) -> Option<(Amount, u64, Option<u16>)> {
+        let m = self.mining.as_ref()?;
         let held = self.matter.economy.ledger.held(tank);
         if held == 0 {
             return None;

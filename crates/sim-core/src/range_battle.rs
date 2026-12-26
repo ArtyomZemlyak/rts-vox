@@ -2976,10 +2976,10 @@ impl BlastRange {
             | commands::Command::CoupleTrains { .. }
             | commands::Command::AppendRailStop { .. }
             | commands::Command::UncoupleTrain { .. } => {
-                // On a client replica, forward rail commands directly to `SimWorker` via
-                // `client_outbox` without mutating local `replica.rails` / `replica.world`!
+                // On a client replica, run read-only pre-validation against `published_rail` /
+                // `world` (`P1-4`) before forwarding accepted commands to `SimWorker` via `client_outbox`!
                 let outcome = if self.replica_mode {
-                    commands::Outcome::Applied
+                    self.validate_rail_command_on_replica(command)
                 } else {
                     self.execute_rail_command(command)
                         .unwrap_or(commands::Outcome::Rejected)

@@ -67,6 +67,20 @@ impl Skirmish {
         if let Some(mission) = &s.mission {
             mission.validate(&s)?;
         }
+        if s.rails.len() > crate::rail::MAX_RAIL_EDGES
+            || s.rail_crossings.len() > crate::rail::MAX_RAIL_EDGES
+            || s.rail_trains.len() > crate::rail::MAX_TRAINS
+        {
+            return Err("skirmish rail definitions exceed bounds".into());
+        }
+        let mut cars_total = 0usize;
+        for tr in &s.rail_trains {
+            tr.validate(&s.units)?;
+            cars_total = cars_total.saturating_add(tr.cars.len());
+        }
+        if s.units.len().saturating_add(cars_total) > crate::range::MAX_RANGE_UNITS {
+            return Err("skirmish units + rail train cars exceed MAX_RANGE_UNITS".into());
+        }
         Ok(s)
     }
     /// Prepare authored terrain and actors through the ordinary layout loader.

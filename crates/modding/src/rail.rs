@@ -56,7 +56,7 @@ pub struct RangeRailTrain {
 }
 
 impl RangeRailTrain {
-    pub fn validate(&self, unit_count: usize) -> Result<(), String> {
+    pub fn validate(&self, units: &[crate::range::RangeUnitDef]) -> Result<(), String> {
         if !(1..=MAX_RAIL_LANES).contains(&self.lanes) {
             return Err("invalid rail train lane count".into());
         }
@@ -66,14 +66,29 @@ impl RangeRailTrain {
         if self.cars.is_empty() || self.cars.len() > 32 {
             return Err("invalid rail train car count".into());
         }
+        if self.mounts.len() > self.cars.len().saturating_mul(4) {
+            return Err("too many rail train mounts".into());
+        }
         for &(kind, a, b) in &self.cars {
             if !kind.rail_car() || a == 0 || a > MAX_RAIL_LANES || b == 0 || b > 4 {
                 return Err("invalid rail train car specification".into());
             }
         }
-        for m in &self.mounts {
-            if m.car_index >= self.cars.len() || m.unit_index >= unit_count {
+        for (mi, m) in self.mounts.iter().enumerate() {
+            if m.car_index >= self.cars.len() || m.unit_index >= units.len() {
                 return Err("rail train mount index out of bounds".into());
+            }
+            if self.cars[m.car_index].0 != crate::range::RangeUnitKind::RailDeck {
+                return Err("rail train mount target must be a RailDeck car".into());
+            }
+            if !units[m.unit_index].kind.mountable_on_deck() {
+                return Err("rail train mount unit kind is not mountable on RailDeck".into());
+            }
+            if units[m.unit_index].allied != self.allied {
+                return Err("rail train mount unit alliance mismatch".into());
+            }
+            if self.mounts[..mi].iter().any(|prev| prev.unit_index == m.unit_index) {
+                return Err("duplicate unit_index in rail train mounts".into());
             }
         }
         Ok(())

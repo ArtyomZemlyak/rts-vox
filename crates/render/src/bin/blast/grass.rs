@@ -384,6 +384,9 @@ pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
     sim.rail_sections_near(x, z).any(|id| {
         if let Some(network) = sim.rails.as_ref() {
             let Some(Some(sec)) = network.sections.get(id) else { return false };
+            if matches!(sec.kind, sim_core::blast::rail::SectionKind::Tunnel | sim_core::blast::rail::SectionKind::Bridge) {
+                return false;
+            }
             let mut s = sec.s0;
             let mut prev = None;
             while let Some(sample) = network.sample_edge_center(sec.edge, s) {
@@ -404,6 +407,9 @@ pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
             return false;
         };
         let sec = &view.sections[i];
+        if matches!(sec.kind, sim_core::blast::rail::SectionKind::Tunnel | sim_core::blast::rail::SectionKind::Bridge) {
+            return false;
+        }
         sec.samples.windows(2).any(|w| touches(sec.lanes, w[0].0, w[1].0))
     })
 }

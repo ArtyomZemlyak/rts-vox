@@ -1520,7 +1520,7 @@ impl BlastRange {
                 let factory = usize::from(line.slot);
                 let mut moved = if let Some(wagons) = onboard_wagons.get(&factory) {
                     // Mobile `RailFieldFactory` mounted on a train deck refines raw ore
-                    // directly from coupled ore wagons on its consist via `refine_at_dock`
+                    // from its own wagons and eligible supply trains nearby
                     // (exact stratum yield + RefiningLoss, zero raw-ore arbitrage, `P1-14`).
                     let mut sum = 0u64;
                     let bank = h.bank;
@@ -1529,19 +1529,11 @@ impl BlastRange {
                         if need == 0 {
                             break;
                         }
-                        let raw_cap = (u128::from(need) * u128::from(bank.refine_den.max(1)))
-                            .div_ceil(u128::from(bank.refine_num.max(1)))
-                            .saturating_add(u128::from(bank.refine_den))
-                            .min(u128::from(u64::MAX)) as u64;
-                        let (_, delivered) = regions.refine_at_dock(
-                            ledger,
-                            data,
-                            bank,
-                            wcid,
-                            line.blank,
-                            factory as u16,
-                            raw_cap,
+                        let (_, delivered) = regions.refine_for_order(
+                            ledger, data, bank, wcid, line.blank, factory as u16,
+                            Amount::MAX, Some(need),
                         );
+                        debug_assert!(delivered <= need);
                         sum = sum.saturating_add(delivered);
                     }
                     sum
@@ -1932,10 +1924,17 @@ impl BlastRange {
     /// per unit loads. Their containers are checked when the ledger is.
     pub(crate) fn load_spawned(&mut self, s: &mut Scan) -> Option<()> {
         let n = s.u32() as usize;
-        let data = self.mining.as_ref()?.data.clone();
-        if n > MAX_RANGE_UNITS.saturating_sub(self.units.len())
-            || (n > 0 && !data.any_producer())
-        {
+        if n > MAX_RANGE_UNITS.saturating_sub(self.units.len()) {
+            return None;
+        }
+        let prod_data = self
+            .mining
+            .as_ref()
+            .filter(|m| m.production().is_some())
+            .map(|m| m.data.clone());
+        // A version-65 snapshot on a non-production map is valid ONLY when it carries
+        // at least one spawned railway rolling-stock car (`P0-3`).
+        if prod_data.is_none() && n == 0 {
             return None;
         }
         for _ in 0..n {
@@ -1944,9 +1943,18 @@ impl BlastRange {
             let at: [i32; 3] = std::array::from_fn(|_| s.i32());
             let body = s.u32();
             let tank = if s.bool() { Some(s.u32()) } else { None };
-            // Something produces it, and it has a tank exactly if it digs.
-            if data.kind(kind).is_none()
-                || tank.is_some() != data.digs(kind)
+            let valid_kind = if let Some(ref data) = prod_data {
+                if kind.rail_car() && tank.is_none() {
+                    true
+                } else {
+                    data.any_producer()
+                        && data.kind(kind).is_some()
+                        && tank.is_some() == data.digs(kind)
+                }
+            } else {
+                kind.rail_car() && tank.is_none()
+            };
+            if !valid_kind
                 || (0..3).any(|a| at[a] < 0 || at[a] >= self.size[a] as i32)
                 || !s.ok()
             {
