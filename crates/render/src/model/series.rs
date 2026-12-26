@@ -279,7 +279,7 @@ mod tests {
                 // Modular railway rolling stock & custom-width decks/depots are procedural
                 // voxel templates (`voxel::unit::rail_*`), not static foundry GLB assemblies.
                 let u = RangeUnit::of_kind(kind, [0; 3]);
-                assert!(u.body.vol.count() > 0, "{kind:?} procedural template is empty");
+                assert!(u.body.solid_count() > 0, "{kind:?} procedural template is empty");
                 continue;
             }
             let unit = RangeUnit::of_kind(kind, [0; 3]);
