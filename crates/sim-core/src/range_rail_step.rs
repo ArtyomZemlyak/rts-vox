@@ -1398,8 +1398,7 @@ impl BlastRange {
         let has_power_economy = self
             .mining
             .as_ref()
-            .and_then(|m| m.data().balance)
-            .is_some();
+            .is_some_and(|m| m.data().balance.is_some());
         let mut need_unit_map_rebuild = false;
 
         // 1. Step every live train consist in deterministic ascending ID order.
@@ -2352,8 +2351,8 @@ impl BlastRange {
         };
         let ground = self.matter.economy.ground;
         for &(edit, previous) in self.world.completed() {
-            if edit.mat != voxel::world::AIR
-                || previous == voxel::world::AIR
+            if edit.mat != voxel::store::AIR
+                || previous == voxel::store::AIR
                 || (edit.by & voxel::world::RESERVED_BY_MASK) != RAIL_BORER_DIG_TAG
             {
                 continue;
