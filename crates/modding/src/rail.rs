@@ -16,6 +16,70 @@ fn default_one_u8() -> u8 {
     1
 }
 
+fn default_one_i8() -> i8 {
+    1
+}
+
+/// Optional authored level crossing on a prebuilt railway edge.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeRailCrossing {
+    pub edge: u16,
+    pub s: i32,
+}
+
+/// Optional pre-mounted building on a starting train's `RailDeck` car.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeRailMount {
+    pub car_index: usize,
+    pub unit_index: usize,
+    #[serde(default)]
+    pub offset: [i32; 3],
+    #[serde(default)]
+    pub yaw: i32,
+}
+
+/// Optional authored starting train consist on a prebuilt railway edge.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeRailTrain {
+    #[serde(default)]
+    pub allied: bool,
+    pub edge: u16,
+    pub s: i32,
+    #[serde(default = "default_one_i8")]
+    pub dir: i8,
+    #[serde(default = "default_one_u8")]
+    pub lanes: u8,
+    /// Rolling-stock specifications `(kind, lanes_w_or_side_locos, len_slots)`.
+    pub cars: Vec<(crate::range::RangeUnitKind, u8, u8)>,
+    #[serde(default)]
+    pub mounts: Vec<RangeRailMount>,
+}
+
+impl RangeRailTrain {
+    pub fn validate(&self, unit_count: usize) -> Result<(), String> {
+        if !(1..=MAX_RAIL_LANES).contains(&self.lanes) {
+            return Err("invalid rail train lane count".into());
+        }
+        if self.dir != 1 && self.dir != -1 {
+            return Err("invalid rail train direction".into());
+        }
+        if self.cars.is_empty() || self.cars.len() > 32 {
+            return Err("invalid rail train car count".into());
+        }
+        for &(kind, a, b) in &self.cars {
+            if !kind.rail_car() || a == 0 || a > MAX_RAIL_LANES || b == 0 || b > 4 {
+                return Err("invalid rail train car specification".into());
+            }
+        }
+        for m in &self.mounts {
+            if m.car_index >= self.cars.len() || m.unit_index >= unit_count {
+                return Err("rail train mount index out of bounds".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Optional authored track line inside a `RangeLayout` (pre-built or blueprint).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RangeRailLine {

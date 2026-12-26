@@ -496,11 +496,15 @@ impl BlastRange {
         }
     }
 
-    /// Construct any authored `layout.rails` lines on scene initialization and
-    /// auto-register any pre-placed `RailDepot`/`RailLoader` buildings onto them.
+    /// Construct any authored `layout.rails` lines, crossings, and starting train
+    /// consists on scene initialization and auto-register pre-placed `RailDepot`/`RailLoader`.
     pub(crate) fn init_layout_rails(&mut self) {
-        let lines = match self.layout.as_ref() {
-            Some(l) if !l.rails.is_empty() => l.rails.clone(),
+        let (lines, crossings, trains) = match self.layout.as_ref() {
+            Some(l) if !l.rails.is_empty() => (
+                l.rails.clone(),
+                l.rail_crossings.clone(),
+                l.rail_trains.clone(),
+            ),
             _ => return,
         };
         let mut net = RailNetwork::new(RailTuning::stock());
@@ -518,6 +522,9 @@ impl BlastRange {
         while self.world.has_pending_edits() {
             self.world.flush();
         }
+        for cr in &crossings {
+            let _ = net.add_crossing(cr.edge, Fx::from_int(cr.s));
+        }
         self.rails = Some(net);
         for uid in 0..self.units.len() {
             if matches!(
@@ -527,6 +534,106 @@ impl BlastRange {
                 let _ = self.try_register_rail_structure(uid);
             }
         }
+        for tr in &trains {
+            let Ok(tid) = self.spawn_rail_train_at(
+                tr.allied,
+                tr.lanes,
+                tr.edge,
+                Fx::from_int(tr.s),
+                tr.dir,
+                &tr.cars,
+            ) else {
+                continue;
+            };
+            for m in &tr.mounts {
+                let deck_uid = self
+                    .rails
+                    .as_ref()
+                    .and_then(|r| r.trains.get(usize::from(tid)).and_then(|t| t.as_ref()))
+                    .and_then(|t| t.cars.get(m.car_index))
+                    .map(|c| c.unit_id);
+                if let Some(deck_uid) = deck_uid {
+                    let _ = self.mount_unit_on_rail_deck(deck_uid, m.unit_index, m.offset, m.yaw);
+                }
+            }
+            self.recompute_train_mass_tons(tid);
+            self.sync_train_poses_only(tid);
+        }
+    }
+
+    /// Conserved breach of a destroyed raw-ore `RailWagon`/`RailLoader` container (`P2-6`):
+    /// sinks the configured `breach_loss` share to `Sink::ContainerBreach`, refines any
+    /// salvageable remainder into the side store via `refine_at_dock` (preserving `MaterialMix`
+    /// and tailings), sinks any unstored overflow to `Sink::ContainerBreach`, clears mix,
+    /// and retires the empty container.
+    fn breach_rail_raw_container(&mut self, cid: ContainerId, allied: bool, actor_unit: usize) -> bool {
+        let held = self.matter.economy.ledger.held(cid);
+        if held > 0 {
+            let loss = self
+                .mining
+                .as_ref()
+                .and_then(|m| m.reclaim())
+                .map_or(held, |rc| rc.breach_loss(held));
+            if loss > 0 {
+                self.matter
+                    .economy
+                    .ledger
+                    .sink(cid, loss, Sink::ContainerBreach);
+                if let Some(m) = self.mining.as_mut() {
+                    let rem_after = self.matter.economy.ledger.held(cid);
+                    m.regions.clamp_mix_to_held(cid, rem_after);
+                }
+            }
+            let rem = self.matter.economy.ledger.held(cid);
+            if rem > 0 {
+                let side_stores = self.rail_side_stores();
+                let store_opt = side_stores[usize::from(!allied)];
+                let bank_opt = self.mining.as_ref().and_then(|m| m.data().bank);
+                if let Some(store_id) = store_opt {
+                    if let (Some(m), Some(bank)) = (self.mining.as_mut(), bank_opt) {
+                        let econ_data = m.data().clone();
+                        let _ = m.regions.refine_at_dock(
+                            &mut self.matter.economy.ledger,
+                            &econ_data,
+                            bank,
+                            cid,
+                            store_id,
+                            actor_unit as u16,
+                            rem,
+                        );
+                    } else {
+                        let (refine_num, refine_den) =
+                            bank_opt.map_or((4u64, 5u64), |b| (b.refine_num, b.refine_den));
+                        let refined = rem.saturating_mul(refine_num) / refine_den.max(1);
+                        let tailings = rem.saturating_sub(refined);
+                        let room = self.matter.economy.ledger.room(store_id);
+                        let moved = self
+                            .matter
+                            .economy
+                            .ledger
+                            .transfer(cid, store_id, refined.min(room));
+                        if moved > 0 && tailings > 0 {
+                            let tail = tailings.min(self.matter.economy.ledger.held(cid));
+                            self.matter
+                                .economy
+                                .ledger
+                                .sink(cid, tail, Sink::RefiningTailings);
+                        }
+                    }
+                }
+                let leftover = self.matter.economy.ledger.held(cid);
+                if leftover > 0 {
+                    self.matter
+                        .economy
+                        .ledger
+                        .sink(cid, leftover, Sink::ContainerBreach);
+                }
+            }
+        }
+        if let Some(m) = self.mining.as_mut() {
+            m.regions.clamp_mix_to_held(cid, 0);
+        }
+        self.matter.economy.ledger.retire_empty(cid)
     }
 
     /// Phase 2b: incrementally re-check rail sections overlapping dirty terrain
@@ -1530,17 +1637,7 @@ impl BlastRange {
                     if car_alive {
                         any_alive = true;
                     } else if let Some(cid) = car.cargo {
-                        let held = self.matter.economy.ledger.held(cid);
-                        if held > 0 {
-                            self.matter
-                                .economy
-                                .ledger
-                                .sink(cid, held, Sink::ContainerBreach);
-                        }
-                        if let Some(m) = self.mining.as_mut() {
-                            m.regions.clamp_mix_to_held(cid, 0);
-                        }
-                        if self.matter.economy.ledger.retire_empty(cid) {
+                        if self.breach_rail_raw_container(cid, train.allied, car.unit_id) {
                             car.cargo = None;
                         }
                     }
@@ -1575,18 +1672,8 @@ impl BlastRange {
                         has_live_borer = true;
                     }
                 } else if let Some(cid) = car.cargo {
-                    // Dead ore wagon breaches its cargo and retires its empty Hauler container (`P2-6`).
-                    let held = self.matter.economy.ledger.held(cid);
-                    if held > 0 {
-                        self.matter
-                            .economy
-                            .ledger
-                            .sink(cid, held, Sink::ContainerBreach);
-                    }
-                    if let Some(m) = self.mining.as_mut() {
-                        m.regions.clamp_mix_to_held(cid, 0);
-                    }
-                    if self.matter.economy.ledger.retire_empty(cid) {
+                    // Dead ore wagon breaches its cargo with configured `breach_loss` (`P2-6`).
+                    if self.breach_rail_raw_container(cid, train.allied, car.unit_id) {
                         car.cargo = None;
                     }
                 }
@@ -2287,17 +2374,7 @@ impl BlastRange {
                 .get(loader.unit_id)
                 .is_some_and(|u| u.status.alive)
             {
-                let held = self.matter.economy.ledger.held(loader.buffer);
-                if held > 0 {
-                    self.matter
-                        .economy
-                        .ledger
-                        .sink(loader.buffer, held, Sink::ContainerBreach);
-                }
-                if let Some(m) = self.mining.as_mut() {
-                    m.regions.clamp_mix_to_held(loader.buffer, 0);
-                }
-                if self.matter.economy.ledger.retire_empty(loader.buffer) {
+                if self.breach_rail_raw_container(loader.buffer, loader.allied, loader.unit_id) {
                     dead_loaders.push(li);
                 }
                 continue;

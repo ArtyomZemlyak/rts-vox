@@ -28,6 +28,8 @@ pub struct Skirmish {
     #[serde(default)]
     pub world_side: Option<u32>,
     #[serde(default)]
+    pub ground_level: Option<i32>,
+    #[serde(default)]
     pub ready: Option<crate::range::RangeReady>,
     #[serde(default)]
     pub initial_debris: Vec<crate::range::RangeDebris>,
@@ -41,6 +43,10 @@ pub struct Skirmish {
     pub mission: Option<Mission>,
     #[serde(default)]
     pub rails: Vec<crate::rail::RangeRailLine>,
+    #[serde(default)]
+    pub rail_crossings: Vec<crate::rail::RangeRailCrossing>,
+    #[serde(default)]
+    pub rail_trains: Vec<crate::rail::RangeRailTrain>,
 }
 impl Skirmish {
     pub fn from_ron(src: &str) -> Result<Self, String> {
@@ -95,6 +101,24 @@ impl Skirmish {
                 .get_or_insert_with(crate::range_economy::RangeEconomy::stock);
         }
         layout.rails = self.rails.clone();
+        layout.rail_crossings = self.rail_crossings.clone();
+        layout.rail_trains = self.rail_trains.clone();
+        if let Some(gl) = self.ground_level {
+            layout.ground_level = gl;
+            layout.blocks.clear();
+            layout.ridges.clear();
+            layout.peaks.clear();
+            layout.canyons.clear();
+            layout.necks.clear();
+            layout.canyon_ramps.clear();
+            layout.rock_mounds.clear();
+            layout.heightfield = None;
+            layout.procedural_relief = false;
+            layout.authored_surface = true;
+            layout.forest_regions = Some(Vec::new());
+            layout.clear_min = self.zone.min;
+            layout.clear_max = self.zone.max;
+        }
         if let Some(height) = self.world_height {
             layout.size[1] = height;
         }
