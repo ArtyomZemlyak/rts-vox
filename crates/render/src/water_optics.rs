@@ -50,7 +50,10 @@ impl WaterDepth {
                 ShaderStages::VERTEX,
                 (
                     (3, binding_types::uniform_buffer::<GasParams>(false)),
-                    (5, binding_types::storage_buffer_read_only::<Vec<u32>>(false)),
+                    (
+                        5,
+                        binding_types::storage_buffer_read_only::<Vec<u32>>(false),
+                    ),
                     (
                         22,
                         binding_types::storage_buffer_read_only::<Vec<Vec4>>(false),
@@ -206,7 +209,10 @@ impl WaterDepth {
             });
         pass.set_pipeline(pipeline);
         for batch in self.batches.values() {
-            let (_, group) = batch.cached_group.as_ref().expect("cached water bind group");
+            let (_, group) = batch
+                .cached_group
+                .as_ref()
+                .expect("cached water bind group");
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..6, 0..batch.quads);
         }
@@ -224,6 +230,67 @@ mod tests {
         let deep = transmission(3.0);
         assert!(shallow.abs_diff_eq(Vec3::new(0.681, 0.856, 0.927), 0.001));
         assert!(deep.cmplt(shallow).all() && deep.x < deep.y && deep.y < deep.z);
+    }
+
+    // The composed source contains helpers shared with other passes. In
+    // particular, water reads the material ID through bed_layers. Counting
+    // declarations also bills it for the unused standalone surface_id.
+    fn stage_resources(src: &str, name: &str, stage: naga::ShaderStage) -> (usize, usize, usize) {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        use naga::{AddressSpace, ImageClass, TypeInner};
+        let m = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        let index = m
+            .entry_points
+            .iter()
+            .position(|f| f.name == name && f.stage == stage)
+            .unwrap_or_else(|| panic!("no entry point for {name}"));
+        let usage = info.get_entry_point(index);
+        let (mut textures, mut buffers, mut images) = (0, 0, 0);
+        for (h, var) in m.global_variables.iter() {
+            if usage[h].is_empty() {
+                continue;
+            }
+            match (&m.types[var.ty].inner, var.space) {
+                (
+                    TypeInner::Image {
+                        class: ImageClass::Storage { .. },
+                        ..
+                    },
+                    _,
+                ) => images += 1,
+                (TypeInner::Image { .. }, _) => textures += 1,
+                (_, AddressSpace::Storage { .. }) => buffers += 1,
+                _ => {}
+            }
+        }
+        (textures, buffers, images)
+    }
+
+    #[test]
+    fn budget_follows_nested_calls_and_separates_storage_from_sampled_views() {
+        let src = r#"
+            @group(0) @binding(0)
+            var a: texture_2d<f32>;
+            @group(0) @binding(1) var b: texture_2d<f32>;
+            @group(0) @binding(2) var c: texture_storage_2d<rgba8unorm, write>;
+            fn sample_a() -> vec4<f32> { return textureLoad(a, vec2(0), 0); }
+            @compute @workgroup_size(1)
+            fn first() { textureStore(c, vec2(0), sample_a()); }
+            @compute @workgroup_size(1)
+            fn both() { textureStore(c, vec2(0), sample_a() + textureLoad(b, vec2(0), 0)); }
+        "#;
+        assert_eq!(
+            stage_resources(src, "first", naga::ShaderStage::Compute),
+            (1, 0, 1)
+        );
+        assert_eq!(
+            stage_resources(src, "both", naga::ShaderStage::Compute),
+            (2, 0, 1)
+        );
     }
 
     #[test]
@@ -246,32 +313,16 @@ mod tests {
         );
         let display_src = format!("{common}\n{sampling}\n{}", include_str!("gas_display.wgsl"));
 
-        // Verify hardware resource slot budgets (<= 16 sampled textures, <= 8 storage buffers).
-        let count_bindings = |src: &str| -> (usize, usize) {
-            let mut tex = 0usize;
-            let mut ssbo = 0usize;
-            for line in src.lines() {
-                let code = line.split("//").next().unwrap_or("");
-                if code.contains("@binding(") {
-                    if code.contains("var<storage") {
-                        ssbo += 1;
-                    } else if code.contains(":texture_") || code.contains(": texture_") {
-                        tex += 1;
-                    }
-                }
-            }
-            (tex, ssbo)
-        };
-        let (water_tex, water_ssbo) = count_bindings(&water_src);
-        assert!(
-            water_tex <= 16 && water_ssbo <= 8,
-            "water_pass.wgsl exceeded hardware limits: tex={water_tex}/16 ssbo={water_ssbo}/8"
-        );
-        let (disp_tex, disp_ssbo) = count_bindings(&display_src);
-        assert!(
-            disp_tex <= 16 && disp_ssbo <= 8,
-            "gas_display.wgsl exceeded hardware limits: tex={disp_tex}/16 ssbo={disp_ssbo}/8"
-        );
+        for (src, entry, stage) in [
+            (&water_src, "water_fragment", naga::ShaderStage::Fragment),
+            (&display_src, "build", naga::ShaderStage::Compute),
+        ] {
+            let (tex, ssbo, images) = stage_resources(src, entry, stage);
+            assert!(
+                tex <= 16 && ssbo <= 8 && images <= 4,
+                "{entry} exceeded hardware limits: tex={tex}/16 ssbo={ssbo}/8 images={images}/4"
+            );
+        }
 
         let mut cache = ShaderCache::<(), ()>::new(
             (),
