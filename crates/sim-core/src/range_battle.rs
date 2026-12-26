@@ -2974,7 +2974,8 @@ impl BlastRange {
             | commands::Command::DemolishRail { .. }
             | commands::Command::UnmountFromRailDeck { .. }
             | commands::Command::CoupleTrains { .. }
-            | commands::Command::AppendRailStop { .. } => {
+            | commands::Command::AppendRailStop { .. }
+            | commands::Command::UncoupleTrain { .. } => {
                 // On a client replica, forward rail commands directly to `SimWorker` via
                 // `client_outbox` without mutating local `replica.rails` / `replica.world`!
                 let outcome = if self.replica_mode {

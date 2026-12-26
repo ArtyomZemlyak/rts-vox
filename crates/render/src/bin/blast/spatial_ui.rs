@@ -818,6 +818,38 @@ fn format_local_status(
                         })
                     });
                 if let Some(mut line) = summary {
+                    // Surface fortified trench/tunnel cover badge (`P2-7`).
+                    let cover = scene
+                        .sim
+                        .rails
+                        .as_ref()
+                        .and_then(|r| r.unit_in_fortified_corridor(id))
+                        .or_else(|| {
+                            let pr = scene.sim.published_rail.as_ref()?;
+                            let t = pr.trains.iter().find(|t| t.id == tid)?;
+                            pr.sections
+                                .iter()
+                                .find(|s| {
+                                    s.edge == t.edge
+                                        && t.s_cells >= s.s0_cells
+                                        && t.s_cells <= s.s1_cells
+                                        && matches!(
+                                            s.kind,
+                                            sim_core::blast::rail::SectionKind::Trench
+                                                | sim_core::blast::rail::SectionKind::Tunnel
+                                        )
+                                })
+                                .map(|s| s.kind)
+                        });
+                    match cover {
+                        Some(sim_core::blast::rail::SectionKind::Trench) => {
+                            line.push_str(" · УКРЫТИЕ: ТРАНШЕЯ");
+                        }
+                        Some(sim_core::blast::rail::SectionKind::Tunnel) => {
+                            line.push_str(" · УКРЫТИЕ: ТУННЕЛЬ");
+                        }
+                        _ => {}
+                    }
                     if let Some((held, cap)) = scene.sim.tank_fill(id) {
                         if cap > 0 {
                             line.push_str(&format!(

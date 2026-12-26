@@ -171,13 +171,13 @@ fn main() {
         pure_rail_delta / 1000.0
     );
 
-    // Realistic heavy battle scale (`P1-17`): 8 parallel rail lanes across two 4-lane corridors,
-    // 16 active trains (32 rolling-stock cars + 4 crossings + active RailBorer boring rock) + 80 ground units!
+    // Realistic heavy logistics scale (`P1-17`): 8 parallel rail lanes across four 4-lane corridors,
+    // 16 active trains (32 rolling-stock cars + 4 crossings + active RailBorer boring rock) + 80 allied ground units!
     let mut heavy_units: Vec<RangeUnitDef> = Vec::new();
     for i in 0..80i32 {
         heavy_units.push(RangeUnitDef {
             kind: RangeUnitKind::Tank,
-            allied: i % 2 == 0,
+            allied: true,
             at: [180 + (i % 10) * 68, 16, 240 + (i / 10) * 60],
             weapon: None,
         });

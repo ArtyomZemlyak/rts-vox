@@ -2472,4 +2472,99 @@ fn carbon_p0_p1_depot_escrow_couple_unmount_mid_edge_split_repair_demolish_and_s
     );
     assert!(r.rails.as_ref().unwrap().edges[usize::from(bridge_edge)].is_none());
     assert!(r.matter.economy.ledger.balanced());
+
+    // P0-10 (`UncoupleTrain`): detach the 2-lane RailDeck back off `t_lead` cleanly!
+    assert_eq!(
+        r.execute_command(Command::UncoupleTrain { train: t_lead }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.rails.as_ref().unwrap().trains[usize::from(t_lead)]
+            .as_ref()
+            .unwrap()
+            .cars
+            .len(),
+        1
+    );
+    assert!(
+        r.rails.as_ref().unwrap().trains.iter().flatten().count() >= 2,
+        "UncoupleTrain must split the tail car into its own independent consist"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn polish_rail_field_factory_rally_loader_buffer_drain_and_stock_skirmish_28() {
+    // 1. Verify STOCK[28] (`skirmish-rail-frontline.ron`) applies onto `range-km.ron` at ground_level=80
+    //    and loads cleanly into `BlastRange` with all rails, depots, and loaders registered (`P1-13`)!
+    let preset = modding::range_skirmish::stock(28).expect("stock skirmish 28 exists");
+    assert_eq!(preset.title, "Железнодорожный рубеж");
+    let stock_km =
+        RangeLayout::from_ron(include_str!("../../../data/range-km.ron")).unwrap();
+    let layout = preset
+        .apply_to(stock_km)
+        .expect("skirmish 28 applies to range-km")
+        .with_ground_level(80)
+        .expect("skirmish 28 shifts cleanly to ground_level 80");
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut r_skirm = BlastRange::with_layout(cfg, layout).expect("skirmish 28 builds BlastRange");
+    r_skirm.start_battle().unwrap();
+    assert_eq!(r_skirm.rails.as_ref().unwrap().edges.iter().flatten().count(), 4);
+    assert_eq!(r_skirm.rails.as_ref().unwrap().loaders.len(), 2);
+    assert_eq!(r_skirm.rails.as_ref().unwrap().depots.len(), 1);
+    r_skirm.step();
+    assert!(r_skirm.matter.economy.ledger.balanced());
+
+    // 2. Verify `Order::Rally` on `RailFieldFactory` (`P2-8`) and `RailLoader` buffer drain
+    //    when toggled to `UnloadFromTrain` (`P2-6`)!
+    let mut r = flat_rail_range(
+        [1024, 128, 1024],
+        Vec::new(),
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::RailFieldFactory,
+                allied: true,
+                at: [300, 16, 260],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::RailLoader,
+                allied: true,
+                at: [400, 16, 400],
+                weapon: None,
+            },
+        ],
+    );
+    let factory_uid = 2usize;
+    let loader_uid = 3usize;
+    assert_eq!(
+        r.execute_command(Command::Order {
+            actor: factory_uid,
+            order: super::battle::Order::Rally([500, 260]),
+            destination: None,
+        }),
+        Outcome::Applied,
+        "RailFieldFactory must accept Order::Rally"
+    );
+
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 1, true)
+        .unwrap();
+    let buf_cid = r.rails.as_ref().unwrap().loaders[0].buffer;
+    r.matter.economy.ledger.generate(buf_cid, 20_000_000);
+    // Toggle loader from LoadToTrain -> UnloadFromTrain: leftover buffer ore must refine & drain into allied store!
+    assert_eq!(
+        r.execute_command(Command::ToggleRailLoaderMode { loader: loader_uid }),
+        Outcome::Applied
+    );
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    let store_before = r.matter.economy.ledger.held(store);
+    for _ in 0..8 {
+        r.step();
+        assert!(r.matter.economy.ledger.balanced());
+    }
+    assert!(
+        r.matter.economy.ledger.held(buf_cid) < 20_000_000
+            && r.matter.economy.ledger.held(store) > store_before,
+        "UnloadFromTrain RailLoader must drain leftover buffer ore into allied store"
+    );
 }

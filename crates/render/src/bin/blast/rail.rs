@@ -107,6 +107,16 @@ impl RailPlanner {
 
     /// Evaluate prospective track curve validity and approximate matter cost.
     pub fn evaluate_preview(&mut self, tuning: &RailTuning) -> Vec<[f32; 3]> {
+        self.evaluate_preview_with_ground(tuning, |_, y, _| y)
+    }
+
+    /// Evaluate prospective track curve validity and realistic matter cost including
+    /// elevated bridge girders & piers when crossing chasms (`P2-8`).
+    pub fn evaluate_preview_with_ground(
+        &mut self,
+        tuning: &RailTuning,
+        ground_y_at: impl Fn(i32, i32, i32) -> i32,
+    ) -> Vec<[f32; 3]> {
         let mut pts = self.waypoints.clone();
         if let Some(h) = self.hover {
             if pts.len() < 3 && pts.last().copied() != Some(h) {
@@ -147,11 +157,42 @@ impl RailPlanner {
             return Vec::new();
         }
         self.valid = true;
-        self.reason = "Путь корректен";
         let len_cells = total_len.to_int_trunc().max(1) as u64;
-        self.est_cost_iu = len_cells
+        let base_cost = len_cells
             .saturating_mul(u64::from(self.lanes))
             .saturating_mul(tuning.track_cost_iu_per_lane_cell);
+        // Estimate additional concrete girder & pier cost over bridge spans (`P2-8`).
+        let mut bridge_samples = 0u64;
+        let mut bridge_pier_height = 0u64;
+        for c in &lut {
+            let x = c.pos[0].to_int_trunc();
+            let y = c.pos[1].to_int_trunc();
+            let z = c.pos[2].to_int_trunc();
+            let gy = ground_y_at(x, y, z);
+            let gap = y.saturating_sub(gy);
+            if gap >= tuning.bridge_min_clearance_cells {
+                bridge_samples += 1;
+                bridge_pier_height = bridge_pier_height.saturating_add(gap as u64);
+            }
+        }
+        let bridge_extra = if bridge_samples > 0 {
+            let girder_cost = bridge_samples
+                .saturating_mul(8)
+                .saturating_mul(u64::from(self.lanes))
+                .saturating_mul(tuning.track_cost_iu_per_lane_cell / 2);
+            let pier_cost = bridge_pier_height
+                .saturating_mul(u64::from(self.lanes))
+                .saturating_mul(tuning.track_cost_iu_per_lane_cell);
+            girder_cost.saturating_add(pier_cost)
+        } else {
+            0
+        };
+        self.reason = if bridge_samples > 0 {
+            "Мост (опоры)"
+        } else {
+            "Путь корректен"
+        };
+        self.est_cost_iu = base_cost.saturating_add(bridge_extra);
         lut.iter()
             .map(|c| {
                 [
@@ -1646,9 +1687,23 @@ fn handle_rail_planner_input(
     let tuning = scene.sim.rail_tuning().clone();
 
     if planner.active {
+        fn preview_ground_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> i32 {
+            let [nx, ny, nz] = sim.size();
+            if x < 0 || z < 0 || x >= nx as i32 || z >= nz as i32 {
+                return y;
+            }
+            let top = (y.saturating_sub(2)).clamp(1, ny as i32 - 1);
+            for yy in (0..=top).rev() {
+                if sim.world.get(x as u32, yy as u32, z as u32) != voxel::store::AIR {
+                    return yy + 1;
+                }
+            }
+            0
+        }
         if planner.hover != hover_pt {
             planner.hover = hover_pt;
-            let _ = planner.evaluate_preview(&tuning);
+            let _ = planner
+                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
             scene.notice = planner.notice_text();
         }
         if keys.just_pressed(KeyCode::Escape) {
@@ -1660,19 +1715,22 @@ fn handle_rail_planner_input(
         }
         if no_mods && keys.just_pressed(KeyCode::KeyC) {
             planner.tunnel_plane_lock = !planner.tunnel_plane_lock;
-            let _ = planner.evaluate_preview(&tuning);
+            let _ = planner
+                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
             scene.notice = planner.notice_text();
             keys.reset(KeyCode::KeyC);
             return;
         }
         if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
             planner.adjust_lanes(-1);
-            let _ = planner.evaluate_preview(&tuning);
+            let _ = planner
+                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
             scene.notice = planner.notice_text();
             keys.reset(KeyCode::BracketLeft);
         } else if no_mods && keys.just_pressed(KeyCode::BracketRight) {
             planner.adjust_lanes(1);
-            let _ = planner.evaluate_preview(&tuning);
+            let _ = planner
+                .evaluate_preview_with_ground(&tuning, |x, y, z| preview_ground_y(&scene.sim, x, y, z));
             scene.notice = planner.notice_text();
             keys.reset(KeyCode::BracketRight);
         }
@@ -1729,7 +1787,9 @@ fn handle_rail_planner_input(
             if let Some(p) = hover_pt {
                 if planner.waypoints.len() < 3 && planner.waypoints.last().copied() != Some(p) {
                     planner.waypoints.push(p);
-                    let _ = planner.evaluate_preview(&tuning);
+                    let _ = planner.evaluate_preview_with_ground(&tuning, |x, y, z| {
+                        preview_ground_y(&scene.sim, x, y, z)
+                    });
                     scene.notice = planner.notice_text();
                 }
             }
@@ -1744,7 +1804,9 @@ fn handle_rail_planner_input(
                 planner.clear();
                 scene.notice = "Планировщик ж/д закрыт".into();
             } else {
-                let _ = planner.evaluate_preview(&tuning);
+                let _ = planner.evaluate_preview_with_ground(&tuning, |x, y, z| {
+                    preview_ground_y(&scene.sim, x, y, z)
+                });
                 scene.notice = planner.notice_text();
             }
             mouse.reset(MouseButton::Right);
@@ -1996,6 +2058,20 @@ fn handle_rail_planner_input(
                 "Не удалось снять с платформы: остановите состав и освободите площадку рядом".into()
             };
             keys.reset(KeyCode::KeyU);
+            return;
+        }
+    }
+
+    // `Shift+K` uncouples the last car off a stopped allied consist (`P0-10`).
+    if shift_only && !catalog_open && keys.just_pressed(KeyCode::KeyK) {
+        if let Some(tid) = selected_train {
+            let out = scene.sim.execute_command(Command::UncoupleTrain { train: tid });
+            scene.notice = if out.accepted() {
+                format!("Хвостовой вагон отцеплен от состава #{tid}")
+            } else {
+                "Не удалось отцепить вагон: остановите состав (≥2 ваг.) на свободном участке".into()
+            };
+            keys.reset(KeyCode::KeyK);
             return;
         }
     }

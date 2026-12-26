@@ -236,6 +236,10 @@ pub enum Command {
         s: i32,
         action: u8,
     },
+    /// Split the last car off stopped allied consist `train` into its own independent consist.
+    UncoupleTrain {
+        train: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

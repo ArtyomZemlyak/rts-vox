@@ -491,6 +491,9 @@ impl Reader<'_> {
                 s: self.0.i32(),
                 action: self.0.u8(),
             },
+            40 => Command::UncoupleTrain {
+                train: u16::try_from(actor).ok()?,
+            },
             14 => Command::UnloadCrawler { actor, dock: if self.boolean()? { Some(self.size()?) } else { None } },
             13 if actor == 0 => Command::Sculpt {
                 at: std::array::from_fn(|_| self.0.i32()),
@@ -1332,6 +1335,10 @@ pub(super) fn save_recorded_command(b: &mut Blob, command: Command) {
             b.i32(s);
             b.u8(action);
         }
+        Command::UncoupleTrain { train } => {
+            b.u8(40);
+            b.usize(usize::from(train));
+        }
         Command::Order {
             actor,
             order,
@@ -1505,6 +1512,7 @@ mod rail_command_checkpoint_tests {
                 s: 240,
                 action: 1,
             },
+            Command::UncoupleTrain { train: 3 },
         ];
         for cmd in cmds {
             let mut b = Blob::new();
