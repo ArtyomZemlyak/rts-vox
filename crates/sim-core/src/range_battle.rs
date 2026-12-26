@@ -2984,7 +2984,11 @@ impl BlastRange {
                     self.execute_rail_command(command)
                         .unwrap_or(commands::Outcome::Rejected)
                 };
-                self.record_player_command(command, outcome);
+                // Never forward rejected replica rail commands into `client_outbox` (`P1-3`),
+                // leaving non-rail `record_player_command` outbox semantics untouched.
+                if !(self.replica_mode && outcome == commands::Outcome::Rejected) {
+                    self.record_player_command(command, outcome);
+                }
                 return outcome;
             }
             commands::Command::Order {

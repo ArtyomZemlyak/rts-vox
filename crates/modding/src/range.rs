@@ -1917,6 +1917,11 @@ impl RangeLayout {
         if r.rail_crossings.len() > crate::rail::MAX_RAIL_EDGES {
             return Err("too many authored rail crossings".into());
         }
+        for c in &r.rail_crossings {
+            if usize::from(c.edge) >= crate::rail::MAX_RAIL_EDGES || c.s < 0 {
+                return Err("invalid authored rail crossing coordinates".into());
+            }
+        }
         if r.rail_trains.len() > crate::rail::MAX_TRAINS {
             return Err("too many authored rail trains".into());
         }

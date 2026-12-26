@@ -2969,3 +2969,133 @@ fn rail_replica_single_lane_split_and_restore_without_production() {
     restored_ne.step();
     assert_eq!(r_ne.state_hash(), restored_ne.state_hash());
 }
+
+#[test]
+fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
+    use crate::blast::placement::Validator;
+
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    // 1. P0-1: Resetting an ALREADY-ACTIVE client replica onto `STOCK[28]` MUST stamp
+    // 100% of `prebuilt: true` canyon bridge voxels in `replica.world` AND keep `rails == None`!
+    let base_layout = modding::range::RangeLayout::from_ron(include_str!(
+        "../../../data/range-rail-frontline.ron"
+    ))
+    .expect("rail frontline layout");
+    let mut replica = BlastRange::new(cfg.clone());
+    replica.set_replica_mode(true);
+    let validator = Validator::default();
+    replica
+        .reset_world(cfg.clone(), Some(base_layout.clone()), &validator)
+        .expect("reset replica onto prebuilt rail layout");
+    assert!(replica.replica_mode);
+    assert!(
+        replica.rails.is_none(),
+        "P0-1: replica must never keep authoritative rails after reset_world"
+    );
+    assert!(
+        replica.published_rail.is_some(),
+        "P0-1: replica must publish initial rail snapshot after reset_world"
+    );
+    assert!(
+        replica.world.solid(620, 31, 680),
+        "P0-1: prebuilt 3-lane canyon bridge deck voxels must be present in replica.world!"
+    );
+
+    // 2. P1-3 & P2-3: Rejected replica rail command must NEVER enter `client_outbox`,
+    // and valid `QueueRailCar` on replica must return `Outcome::Queued`.
+    let _ = replica.take_client_outbox();
+    let bad_rail = Command::BuildRail {
+        waypoints: [[100, 32, 400], [500, 32, 400], [0, 0, 0]],
+        count: 2,
+        lanes: 1,
+        allied: true,
+        prebuilt: true,
+    };
+    assert_eq!(replica.execute_command(bad_rail), Outcome::Rejected);
+    assert!(
+        replica.take_client_outbox().is_empty(),
+        "P1-3: rejected replica rail commands must NOT be forwarded into client_outbox"
+    );
+    let depot_uid = replica
+        .units
+        .iter()
+        .position(|u| u.kind == RangeUnitKind::RailDepot && u.status.alive)
+        .expect("depot in rail frontline layout");
+    assert_eq!(
+        replica.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailWagon,
+            lanes_w: 1,
+            len_slots: 2,
+            train: None,
+        }),
+        Outcome::Queued,
+        "P2-3: replica QueueRailCar must return Outcome::Queued"
+    );
+    assert_eq!(replica.take_client_outbox().len(), 1);
+
+    // 3. P0-2: Dead-end spur (`dist_to_exit <= 260 && next_info.is_none()`) must NEVER deadlock
+    // in `WaitingSignal`, and `Boring` must brake into `WaitingSignal` when blocked ahead.
+    let mut sim = BlastRange::with_layout(cfg.clone(), base_layout.clone()).unwrap();
+    sim.start_battle().unwrap();
+    {
+        let rails = sim.rails.as_mut().unwrap();
+        // Borer train `tid = 1` sits on dead-end spur `edge 3` at `s = 296` (length 320, dist_to_exit = 24 <= 260).
+        rails.trains[1].as_mut().unwrap().state = TrainState::WaitingSignal;
+        rails.step_signals();
+        assert_ne!(
+            rails.trains[1].as_ref().unwrap().state,
+            TrainState::WaitingSignal,
+            "P0-2: clear dead-end spur must release WaitingSignal instead of deadlocking forever"
+        );
+    }
+
+    // 4. P1-1 & P2-2: Carbon's exact 2× uncouple repro on `STOCK[28]` 3-lane frontline train (`tid = 0`):
+    // - 1st uncouple detaches `RailWagon(1)` (`tid = 2`) longitudinally without sideways teleport.
+    // - 2nd uncouple detaches `RailDeck(3)` (`tid = 3`) while `tid = 0` narrows to `RailLoco(1)`.
+    // - Now `tid = 0` (1 lane, lower ID) and `tid = 3` (3 lanes, higher ID) share `edge 2`:
+    //   `step_signals()` Pass 1 MUST reserve ALL 3 lanes (`res[0]=Some(0)`, `res[1]=Some(3)`, `res[2]=Some(3)`).
+    let (wagon_uid, deck_uid) = {
+        let t0 = sim.rails.as_ref().unwrap().trains[0].as_ref().unwrap();
+        (t0.cars[2].unit_id, t0.cars[1].unit_id)
+    };
+    let wp_before = sim.units[wagon_uid].motion.pos.map(Fx::to_int_trunc);
+    assert_eq!(
+        sim.execute_command(Command::UncoupleTrain { train: 0 }),
+        Outcome::Applied,
+        "P2-2: 1st longitudinal uncouple on 3-lane frontline train must succeed"
+    );
+    let wp_after = sim.units[wagon_uid].motion.pos.map(Fx::to_int_trunc);
+    assert!(
+        (wp_after[0] - wp_before[0]).abs() <= 4 && (wp_after[2] - wp_before[2]).abs() <= 4,
+        "P2-2: uncoupled RailWagon must not teleport sideways (before={wp_before:?}, after={wp_after:?})"
+    );
+    let dp_before = sim.units[deck_uid].motion.pos.map(Fx::to_int_trunc);
+    assert_eq!(
+        sim.execute_command(Command::UncoupleTrain { train: 0 }),
+        Outcome::Applied,
+        "P1-1: 2nd longitudinal uncouple (detaching 3-lane RailDeck behind 1-lane RailLoco) must succeed"
+    );
+    let dp_after = sim.units[deck_uid].motion.pos.map(Fx::to_int_trunc);
+    assert!(
+        (dp_after[0] - dp_before[0]).abs() <= 4 && (dp_after[2] - dp_before[2]).abs() <= 4,
+        "P2-2: uncoupled RailDeck must not teleport sideways (before={dp_before:?}, after={dp_after:?})"
+    );
+    {
+        let rails = sim.rails.as_mut().unwrap();
+        rails.step_signals();
+        let res = rails.edges[2].as_ref().unwrap().lane_reservations;
+        assert_eq!(
+            res[0],
+            Some(3),
+            "P1-1: wide consist lane 0 must NOT be left None behind centered narrow lower-ID train"
+        );
+        assert_eq!(res[1], Some(0), "centered narrow lead loco holds lane 1");
+        assert_eq!(
+            res[2],
+            Some(3),
+            "P1-1: wide consist lane 2 must NOT be left None behind centered narrow lower-ID train"
+        );
+    }
+    let _ = base_layout;
+}

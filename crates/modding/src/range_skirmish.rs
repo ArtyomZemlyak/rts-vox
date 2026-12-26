@@ -67,16 +67,35 @@ impl Skirmish {
         if let Some(mission) = &s.mission {
             mission.validate(&s)?;
         }
+        if let Some(gl) = s.ground_level {
+            if !(16..=272).contains(&gl)
+                || (gl - 16) % 16 != 0
+                || s.world_height.is_some_and(|h| gl >= h as i32)
+            {
+                return Err("invalid skirmish ground_level".into());
+            }
+        }
         if s.rails.len() > crate::rail::MAX_RAIL_EDGES
             || s.rail_crossings.len() > crate::rail::MAX_RAIL_EDGES
             || s.rail_trains.len() > crate::rail::MAX_TRAINS
         {
             return Err("skirmish rail definitions exceed bounds".into());
         }
+        for c in &s.rail_crossings {
+            if usize::from(c.edge) >= crate::rail::MAX_RAIL_EDGES || c.s < 0 {
+                return Err("invalid skirmish rail crossing coordinates".into());
+            }
+        }
         let mut cars_total = 0usize;
+        let mut seen_mount_units = std::collections::BTreeSet::new();
         for tr in &s.rail_trains {
             tr.validate(&s.units)?;
             cars_total = cars_total.saturating_add(tr.cars.len());
+            for m in &tr.mounts {
+                if !seen_mount_units.insert(m.unit_index) {
+                    return Err("duplicate mounted unit across skirmish rail trains".into());
+                }
+            }
         }
         if s.units.len().saturating_add(cars_total) > crate::range::MAX_RANGE_UNITS {
             return Err("skirmish units + rail train cars exceed MAX_RANGE_UNITS".into());

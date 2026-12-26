@@ -60,6 +60,12 @@ impl RangeRailTrain {
         if !(1..=MAX_RAIL_LANES).contains(&self.lanes) {
             return Err("invalid rail train lane count".into());
         }
+        if usize::from(self.edge) >= MAX_RAIL_EDGES {
+            return Err("rail train edge index out of bounds".into());
+        }
+        if self.s < 0 {
+            return Err("rail train s coordinate must be non-negative".into());
+        }
         if self.dir != 1 && self.dir != -1 {
             return Err("invalid rail train direction".into());
         }
@@ -70,12 +76,7 @@ impl RangeRailTrain {
             return Err("too many rail train mounts".into());
         }
         for &(kind, a, b) in &self.cars {
-            // A live request can be normalised to the depot width before quoting.
-            // Authored stock must keep its declared, damageable cross-section.
-            use crate::range::RangeUnitKind::{RailDeck, RailLoco};
-            if !kind.rail_car() || a == 0 || a > MAX_RAIL_LANES || b == 0 || b > 4
-                || (matches!(kind, RailDeck | RailLoco) && a > self.lanes)
-            {
+            if !kind.rail_car() || a == 0 || a > self.lanes || b == 0 || b > 4 {
                 return Err("invalid rail train car specification".into());
             }
         }

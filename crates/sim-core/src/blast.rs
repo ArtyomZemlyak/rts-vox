@@ -8225,7 +8225,7 @@ impl BlastRange {
                 witness,
                 world,
                 self.replica_mode,
-                !self.replica_mode,
+                true,
                 &mut completed,
             )?;
             next.configure_enemy_ai(ai_tuning)
@@ -8252,7 +8252,7 @@ impl BlastRange {
             witness,
             world,
             self.replica_mode,
-            !self.replica_mode,
+            true,
             &mut completed,
         )?;
         next.configure_enemy_ai(ai_tuning)
@@ -8622,6 +8622,11 @@ impl BlastRange {
             }
         }
         result.apply_ready()?;
+        if replica {
+            // A reset starts with a fresh world and a small edit journal.
+            // Stamp the whole authored railway before dropping authority.
+            result.set_replica_mode(true);
+        }
         completed("components");
         Ok(result)
     }
@@ -10415,7 +10420,7 @@ impl BlastRange {
         }
         if version >= 65 {
             observe("spawned", bytes.len() - s.left(), None);
-            r.load_spawned(&mut s)?;
+            r.load_spawned(&mut s, version)?;
         }
         if let Some(current) = configured {
             // The constructor's pack and world limits come from the saved base.

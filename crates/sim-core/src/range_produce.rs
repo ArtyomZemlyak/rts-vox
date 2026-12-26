@@ -1922,7 +1922,7 @@ impl BlastRange {
     }
     /// Append the produced units of a version-65 snapshot before anything
     /// per unit loads. Their containers are checked when the ledger is.
-    pub(crate) fn load_spawned(&mut self, s: &mut Scan) -> Option<()> {
+    pub(crate) fn load_spawned(&mut self, s: &mut Scan, version: u32) -> Option<()> {
         let n = s.u32() as usize;
         if n > MAX_RANGE_UNITS.saturating_sub(self.units.len()) {
             return None;
@@ -1933,8 +1933,9 @@ impl BlastRange {
             .filter(|m| m.production().is_some())
             .map(|m| m.data.clone());
         // A version-65 snapshot on a non-production map is valid ONLY when it carries
-        // at least one spawned railway rolling-stock car (`P0-3`).
-        if prod_data.is_none() && n == 0 {
+        // at least one spawned railway rolling-stock car (`P0-3`); preserve version 75+
+        // snapshots on slice-3 (`bank: Some, production: None`) construction maps (`P2-7`).
+        if version == 65 && prod_data.is_none() && n == 0 {
             return None;
         }
         for _ in 0..n {

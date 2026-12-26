@@ -300,6 +300,7 @@ impl<'a> Ground<'a> {
         let z0 = tz * 8;
         let mut lo = u16::MAX;
         let mut hi = 0u16;
+        let mut any_underpass = false;
         let max_step = (self.step.max(12) as u32).min(48);
         for dz in [0u32, 2, 4, 6, 7] {
             let z = z0 + dz;
@@ -320,19 +321,21 @@ impl<'a> Ground<'a> {
                     24,
                     &self.yielding,
                 ) {
+                    any_underpass = true;
                     floor_y
                 } else {
-                    // Solid ramp, plateau, or pier above `roof_thresh`: return real surface `top`
-                    // so gentle ramps remain climbable while sheer piers/cliffs are rejected by
-                    // `self.step` / `local_grade` (`P1-1`).
-                    self.world.column_ceiling(x, z)
+                    // Solid ramp, plateau, or pier above `roof_thresh`: use non-yielding floor height
+                    // so forested hills/slopes stay passable while sheer piers/cliffs are rejected (`P1-1`, `P1-2`).
+                    self.world
+                        .probe_floor_column(x, z, self.yielding)
+                        .map_or_else(|| self.world.column_ceiling(x, z), |(f, _)| u32::from(f))
                 };
                 let y16 = col_y.min(u32::from(u16::MAX)) as u16;
                 lo = lo.min(y16);
                 hi = hi.max(y16);
             }
         }
-        if lo == u16::MAX {
+        if !any_underpass || lo == u16::MAX {
             base
         } else {
             [lo, hi]
