@@ -711,7 +711,7 @@ fn live_quote(
     let (mass, work_energy, ticks, power_per_sec) = match c.context {
         Context::Factory(actor) => {
             locked_tier = required_factory_tier(sim, actor, kind);
-            let quote = if kind == RangeUnitKind::RailDeck {
+            let quote = if matches!(kind, RangeUnitKind::RailDeck | RangeUnitKind::RailLoco) {
                 sim.rail_depot_options(actor).and_then(|(width, _)| {
                     let (lanes, slots) = deck_form(c.planned_rail_lanes, width);
                     sim.rail_car_quote(actor, kind, lanes, slots)
@@ -1378,7 +1378,8 @@ fn execute_recipe_choice(
         let depot_lanes = depot_lanes.clamp(1, modding::rail::MAX_RAIL_LANES);
         let (deck_lanes, deck_slots) = deck_form(planner_lanes, depot_lanes);
         // Only a deck widens the consist on coupling. Alt always requests a separate train.
-        let width = if kind == RangeUnitKind::RailDeck { deck_lanes } else { 1 };
+        let modular = matches!(kind, RangeUnitKind::RailDeck | RangeUnitKind::RailLoco);
+        let width = if modular { deck_lanes } else { 1 };
         let couple_train = if force_new_train { None } else { parked[usize::from(width - 1)] };
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
@@ -1386,10 +1387,7 @@ fn execute_recipe_choice(
                 Command::QueueRailCar {
                     depot: actor,
                     kind,
-                    lanes_w: match kind {
-                        RangeUnitKind::RailDeck | RangeUnitKind::RailLoco => deck_lanes,
-                        _ => 1,
-                    },
+                    lanes_w: width,
                     len_slots: if kind == RangeUnitKind::RailDeck { deck_slots } else { 2 },
                     train: couple_train,
                 }
@@ -1403,7 +1401,7 @@ fn execute_recipe_choice(
             }
         }
         scene.notice = if is_rail_depot && accepted > 0 {
-            let width_tag = if kind == RangeUnitKind::RailDeck {
+            let width_tag = if modular {
                 format!(" ({deck_lanes} пут.)")
             } else {
                 String::new()
@@ -4418,7 +4416,7 @@ pub fn refresh(
                     "ЛКМ — разместить · Shift — очередь построек · ПКМ / Esc — закрыть размещение".into()
                 } else if let Context::Factory(actor) = context {
                     if scene.sim.units[actor].kind == RangeUnitKind::RailDepot {
-                        "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый состав · [/] в планировщике — ширина платформы.".into()
+                        "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый состав · [/] в планировщике — ширина платформы или локомотива.".into()
                     } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory {
                         if scene.sim.is_mounted_on_rail(actor) {
                             "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()

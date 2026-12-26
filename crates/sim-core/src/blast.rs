@@ -10496,18 +10496,19 @@ impl BlastRange {
         if let Some(sr) = &saved_rails {
             for t in sr.network.trains.iter().flatten() {
                 for car in &t.cars {
-                    if car.role == rail::CarRole::FlatDeck
-                        && (car.lanes_w != 1 || car.len_slots != 2)
+                    if (car.role == rail::CarRole::FlatDeck
+                        && (car.lanes_w != 1 || car.len_slots != 2))
+                        || (car.role == rail::CarRole::Locomotive && car.lanes_w > 1)
                     {
                         if let Some(u) = r.units.get_mut(car.unit_id) {
-                            if u.kind != RangeUnitKind::RailDeck {
-                                return None;
-                            }
-                            *u = RangeUnit::with_body(
-                                u.kind,
-                                u.at,
-                                voxel::unit::rail_deck(car.lanes_w, car.len_slots),
-                            );
+                            let template = match (u.kind, car.role) {
+                                (RangeUnitKind::RailDeck, rail::CarRole::FlatDeck) =>
+                                    voxel::unit::rail_deck(car.lanes_w, car.len_slots),
+                                (RangeUnitKind::RailLoco, rail::CarRole::Locomotive) =>
+                                    voxel::unit::rail_loco_bank(car.lanes_w),
+                                _ => return None,
+                            };
+                            *u = RangeUnit::with_body(u.kind, u.at, template);
                             r.matter.replace_body_tables(car.unit_id, u);
                             if let Some(c) = r.layout.as_ref().and_then(|l| l.course.as_ref()) {
                                 u.apply_course(c);

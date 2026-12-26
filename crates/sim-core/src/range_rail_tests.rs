@@ -619,6 +619,112 @@ fn rail_snapshot_restore_multiworker_and_published_frame_parity() {
 }
 
 #[test]
+fn rail_locomotive_bank_reserves_physical_width_and_bills_each_body_once() {
+    let depot = 2;
+    let mut r = flat_rail_range(
+        [1024, 96, 1024],
+        Vec::new(),
+        vec![RangeUnitDef {
+            kind: RangeUnitKind::RailDepot,
+            allied: true,
+            at: [520, 16, 400],
+            weapon: None,
+        }],
+    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 2, true).unwrap();
+    let bay = &r.rails.as_ref().unwrap().depots[0];
+    let (edge, s) = (bay.edge, bay.s);
+    let kind = RangeUnitKind::RailLoco;
+    let tid = r.spawn_rail_train_at(true, 1, edge, s, 1, &[(kind, 1, 2)]).unwrap();
+    let i = usize::from(tid);
+    let e = usize::from(edge);
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    let single = r.rail_car_quote(depot, kind, 1, 2).unwrap();
+    let bank = r.rail_car_quote(depot, kind, 2, 2).unwrap();
+    assert_eq!(r.rail_car_quote(depot, kind, 0, 0), Some(single));
+    assert_eq!(r.rail_car_quote(depot, kind, 8, 255), Some(bank));
+    assert!(bank.0 > 2 * single.0, "two bodies plus drawbars");
+    assert_eq!(bank.1, single.1);
+    // Only one lane is free. A caller passing the planner gauge for a
+    // service wagon must not block it or occupy the entire track.
+    {
+        let mut branch = r.fork_for_worker().expect("restore one free lane");
+        let wagon = RangeUnitKind::RailWagon;
+        let quote = branch.rail_car_quote(depot, wagon, 2, 4).unwrap();
+        branch.matter.economy.ledger.generate(store, quote.0);
+        let before = branch.matter.economy.ledger.held(store);
+        assert_eq!(branch.execute_command(Command::QueueRailCar {
+            depot, kind: wagon, lanes_w: 2, len_slots: 4, train: None,
+        }), Outcome::Queued);
+        let order = &mut branch.rails.as_mut().unwrap().depots[0].queue[0];
+        assert_eq!((order.lanes_w, order.len_slots), (1, 2));
+        order.ticks_left = 1;
+        branch.step_rail_depots();
+        let net = branch.rails.as_ref().unwrap();
+        assert!(net.depots[0].queue.is_empty());
+        let next = net.trains.iter().flatten().find(|t| t.id != tid).unwrap();
+        assert_eq!((next.lanes, next.lane_offset), (1, 1));
+        assert_eq!(branch.matter.economy.ledger.held(store), before - quote.0);
+    }
+    let roster = r.units.len();
+    let containers = r.matter.economy.ledger.live_containers();
+    assert_eq!(r.execute_command(Command::QueueRailCar {
+        depot, kind, lanes_w: 2, len_slots: 255, train: Some(tid),
+    }), Outcome::Queued);
+    assert_eq!(r.rail_depot_progress(depot), Some((0, bank.1, 0, bank.0)));
+    r.rails.as_mut().unwrap().depots[0].queue[0].ticks_left = 1;
+
+    // A one-IU deficit cannot fund two motors with just one engine payment.
+    let ledger = &mut r.matter.economy.ledger;
+    ledger.sink(store, u64::MAX, crate::matter::Sink::ToEnergy);
+    assert_eq!(ledger.generate(store, bank.0 - 1), bank.0 - 1);
+    let stalled = |r: &mut BlastRange| {
+        let funds = r.matter.economy.ledger.held(store);
+        r.step_rail_depots();
+        assert_eq!(r.matter.economy.ledger.held(store), funds);
+        assert_eq!(r.matter.economy.ledger.live_containers(), containers);
+        assert_eq!(r.units.len(), roster);
+        let net = r.rails.as_ref().unwrap();
+        assert_eq!(net.depots[0].queue[0].ticks_left, 1);
+        assert_eq!(net.trains.iter().flatten().count(), 1);
+        assert_eq!(net.trains[i].as_ref().unwrap().lanes, 1);
+    };
+    stalled(&mut r);
+    assert_eq!(r.matter.economy.ledger.generate(store, 1), 1);
+    let blocker = tid + 1;
+    assert!(r.rails.as_mut().unwrap().edges[e].as_mut().unwrap().reserve_lanes(blocker, 1, 1));
+    stalled(&mut r);
+    r.rails.as_mut().unwrap().edges[e].as_mut().unwrap().release_train(blocker);
+    // An order targeting the moving train is not permission to spawn another.
+    r.rails.as_mut().unwrap().trains[i].as_mut().unwrap().vel = Fx(1);
+    stalled(&mut r);
+    let t = r.rails.as_mut().unwrap().trains[i].as_mut().unwrap();
+    t.vel = Fx::ZERO;
+    t.s = Fx::from_int(160);
+    stalled(&mut r);
+    r.rails.as_mut().unwrap().trains[i].as_mut().unwrap().s = s;
+    r.step_rail_depots();
+
+    let net = r.rails.as_ref().unwrap();
+    assert!(net.depots[0].queue.is_empty());
+    assert_eq!(r.units.len(), roster + 1);
+    assert_eq!(r.matter.economy.ledger.live_containers(), containers + 1);
+    assert_eq!(r.matter.economy.ledger.held(store), 0);
+    assert!(r.matter.economy.ledger.balanced());
+    let t = net.trains[i].as_ref().unwrap();
+    let car = &t.cars[1];
+    assert_eq!((t.lanes, car.lanes_w, car.side_locos), (2, 2, 2));
+    assert_eq!(&net.edges[e].as_ref().unwrap().lane_reservations[..2], &[Some(tid); 2]);
+    assert_eq!(r.units[car.unit_id].body.vol.nz, 76);
+    assert_eq!(r.matter.template_matter(&r.units[car.unit_id]), bank.0);
+    let restored = r.fork_for_worker().expect("restore the paid traction bank");
+    assert_eq!(restored.units[car.unit_id].body.vol.nz, 76);
+    assert_eq!(restored.state_hash(), r.state_hash());
+    r.units[depot].status.alive = false;
+    assert_eq!(r.rail_car_quote(depot, kind, 2, 2), None);
+}
+
+#[test]
 fn rail_loader_unloads_with_refining_yield_and_depot_assembles_cars() {
     let mut r = flat_rail_range(
         [1024, 96, 1024],

@@ -505,8 +505,8 @@ impl Matter {
         });
         volumes.iter().map(|&(mm,count)|count*self.quantum(self.body_densities[kind.index()],mm)).sum()
     }
-    /// Only a modular deck changes physical volume when the user changes
-    /// its dimensions. Cache geometry, never a scenario-specific price.
+    /// Both decks and locomotive banks change volume with the choice of
+    /// dimensions. Cache geometry, never a scenario-specific price.
     pub(super) fn rail_car_matter(
         &self,
         kind: modding::range::RangeUnitKind,
@@ -515,16 +515,23 @@ impl Matter {
     ) -> u64 {
         use modding::rail::MAX_RAIL_LANES;
         use std::sync::OnceLock;
-        if kind != modding::range::RangeUnitKind::RailDeck {
-            return self.kind_matter(kind);
-        }
+        use modding::range::RangeUnitKind;
         let lanes = lanes_w.clamp(1, MAX_RAIL_LANES);
         let slots = len_slots.clamp(1, 4);
-        const FORMS: usize = MAX_RAIL_LANES as usize * 4;
+        let form = match kind {
+            RangeUnitKind::RailDeck => usize::from(slots - 1),
+            RangeUnitKind::RailLoco if lanes > 1 => 4,
+            _ => return self.kind_matter(kind),
+        };
+        const FORMS: usize = MAX_RAIL_LANES as usize * 5;
         static VOLUMES: [OnceLock<Vec<(u16, u64)>>; FORMS] = [const { OnceLock::new() }; FORMS];
-        let index = usize::from(lanes - 1) * 4 + usize::from(slots - 1);
+        let index = usize::from(lanes - 1) * 5 + form;
         let volumes = VOLUMES[index].get_or_init(|| {
-            let b = voxel::unit::rail_deck(lanes, slots);
+            let b = if kind == RangeUnitKind::RailLoco {
+                voxel::unit::rail_loco_bank(lanes)
+            } else {
+                voxel::unit::rail_deck(lanes, slots)
+            };
             std::iter::once(&b).chain(b.segments.iter().map(|s| &s.body))
                 .map(|body| (body.mm, u64::from(body.solid_count())))
                 .collect()
@@ -2824,7 +2831,10 @@ impl Matter {
                     modding::range::RangeUnitKind::TurretT1 => voxel::unit::turret_t1(),
                     modding::range::RangeUnitKind::TurretT2 => voxel::unit::turret_t2(),
                     modding::range::RangeUnitKind::Base => voxel::unit::command_base(),
-                    modding::range::RangeUnitKind::RailLoco => voxel::unit::rail_loco(),
+                    modding::range::RangeUnitKind::RailLoco => {
+                        let width = usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100;
+                        voxel::unit::rail_loco_bank(((width + 4) / 40).clamp(1, 8) as u8)
+                    }
                     modding::range::RangeUnitKind::RailWagon => voxel::unit::rail_wagon(),
                     modding::range::RangeUnitKind::RailDeck => {
                         let world_wid = usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100;

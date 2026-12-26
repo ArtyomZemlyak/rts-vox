@@ -31,6 +31,65 @@ pub fn rail_loco() -> UnitBody {
     TEMPLATE.get_or_init(build_rail_loco).clone()
 }
 
+/// Side-by-side traction units share two steel drawbars, one pose and
+/// one damageable hull. Single-lane stock retains its original template.
+/// Width uses the same 40 dm pitch as rail_deck, with 4 dm edge clearance.
+pub fn rail_loco_bank(lanes_w: u8) -> UnitBody {
+    use std::sync::OnceLock;
+    static BANKS: [OnceLock<UnitBody>; 7] = [const { OnceLock::new() }; 7];
+    let lanes = lanes_w.clamp(1, 8);
+    if lanes == 1 {
+        return rail_loco();
+    }
+    BANKS[usize::from(lanes - 2)]
+        .get_or_init(|| build_loco_bank(usize::from(lanes)))
+        .clone()
+}
+
+fn build_loco_bank(lanes: usize) -> UnitBody {
+    // Volumes wider than a byte-sized grid use the existing 20 cm
+    // resampler. Charges and collision geometry use these same cells.
+    let scale = if lanes > 6 { 2 } else { 1 };
+    let single = rail_loco();
+    let unit = if scale == 2 {
+        single.resampled(2 * BODY_MM).expect("rail motor core")
+    } else {
+        single
+    };
+    let pitch = 40 / scale;
+    let width = pitch * (lanes - 1) + usize::from(unit.vol.nz);
+    let mut hull = UnitBody::new_scaled(
+        unit.vol.nx, unit.vol.ny, width as u8, unit.core_size, unit.mm,
+    );
+    for lane in 0..lanes {
+        for z in 0..usize::from(unit.vol.nz) {
+            for y in 0..usize::from(unit.vol.ny) {
+                for x in 0..usize::from(unit.vol.nx) {
+                    if unit.vol.get(x, y, z) {
+                        let j = lane * pitch + z;
+                        hull.set(x, y, j, unit.part_at(x, y, z));
+                        hull.set_finish(x, y, j, unit.surface_at(x, y, z));
+                    }
+                }
+            }
+        }
+        if lane > 0 {
+            let at = lane * pitch;
+            for x in [30, 94] {
+                fill_f(
+                    &mut hull, (x / scale, (x + 6) / scale), (10 / scale, 14 / scale),
+                    (at - 10 / scale, at + 6 / scale), Part::Armour, FINISH_STEEL,
+                );
+            }
+        }
+    }
+    hull.fracture_milli = unit.fracture_milli;
+    hull.ablation_milli = unit.ablation_milli;
+    hull.turret_y = hull.vol.ny;
+    seat(hull, "rail_loco_bank")
+}
+
+
 fn build_rail_loco() -> UnitBody {
     let mut b = UnitBody::new_scaled(136, 40, 36, 6, BODY_MM);
     // Twin heavy rail bogies.
@@ -319,6 +378,38 @@ fn build_rail_field_factory() -> UnitBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locomotive_banks_fit_the_reserved_lanes_and_preserve_every_engine() {
+        let single = rail_loco();
+        let mut previous = 0;
+        for lanes in 1..=8 {
+            let b = rail_loco_bank(lanes);
+            let scale = usize::from(b.mm) / usize::from(BODY_MM);
+            assert_eq!(usize::from(b.vol.nz) * scale, usize::from(lanes) * 40 - 4);
+            assert_eq!(usize::from(b.vol.nx) * scale, 136);
+            assert_eq!(usize::from(b.vol.ny) * scale, 40);
+            assert!(b.volume_mm3() > previous);
+            previous = b.volume_mm3();
+            if lanes <= 6 {
+                assert!(b.volume_mm3() >= single.volume_mm3() * u64::from(lanes));
+            }
+            for i in 0..usize::from(lanes) {
+                let x = 26 / scale;
+                let y = 20 / scale;
+                let z = (18 + i * 40) / scale;
+                assert!(b.vol.get(x, y, z));
+                assert_eq!(b.part_at(x, y, z), Part::Engine);
+                if i > 0 {
+                    assert!(b.vol.get(32 / scale, 12 / scale, (40 * i - 2) / scale));
+                }
+            }
+        }
+        let mut damaged = rail_loco_bank(2);
+        damaged.remove(26, 20, 58);
+        assert!(rail_loco_bank(2).vol.get(26, 20, 58));
+    }
+
 
     #[test]
     fn all_rail_templates_seat_and_respect_custom_lane_widths() {

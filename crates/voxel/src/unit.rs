@@ -2960,7 +2960,7 @@ pub use kil::factory as kil_factory;
 pub mod rail;
 pub use rail::{
     rail_borer, rail_deck, rail_deck_default, rail_depot, rail_depot_default, rail_field_factory,
-    rail_loader, rail_loco, rail_wagon,
+    rail_loader, rail_loco, rail_loco_bank, rail_wagon,
 };
 
 /// T1 point-defence turret: a low armoured socket and one conventional gun.

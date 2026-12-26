@@ -30,6 +30,26 @@ use modding::{
 use std::collections::BTreeSet;
 use voxel::store::CS;
 
+/// Physical car width, deck slots and number of engines. Both the
+/// standalone delivery and the coupling path must reserve this width.
+fn rail_form(role: CarRole, limit: u8, lanes: u8, slots: u8) -> (u8, u8, u8) {
+    let width = lanes.clamp(1, limit.max(1));
+    match role {
+        CarRole::FlatDeck => (width, slots.clamp(1, 4), 1),
+        CarRole::Locomotive => (width, 2, width),
+        _ => (1, 2, 1),
+    }
+}
+
+fn car_length(role: CarRole, len_slots: u8, slot_len: i32) -> i32 {
+    match role {
+        CarRole::Locomotive => 136,
+        CarRole::OreWagon => 120,
+        CarRole::TunnelBorer => 132,
+        CarRole::FlatDeck => i32::from(len_slots) * slot_len,
+    }
+}
+
 /// Immediate orders and the pre-navigation update must use the same floor.
 /// The physical gun is outside the unit vector and has no consist slot.
 fn update_passage(
@@ -555,6 +575,11 @@ impl BlastRange {
         tons.clamp(min_t, max_t)
     }
 
+    fn rail_car_mass_tons(car: &TrainCar, body: &voxel::UnitBody) -> u32 {
+        let motors = if car.role == CarRole::Locomotive { car.lanes_w } else { 1 };
+        Self::rail_body_mass_tons(body, 40, 260 * u32::from(motors.max(1)))
+    }
+
     /// Append a custom-body rail car unit into `BlastRange` while keeping every
     /// ledger container, actor slot, and snapshot invariant balanced.
     /// When `paid_from_store` is `Some(store_id)`, transfers `cost` from `store_id`
@@ -575,6 +600,7 @@ impl BlastRange {
             RangeUnitKind::RailDeck if lanes_w != 1 || len_slots != 2 => {
                 Some(voxel::unit::rail_deck(lanes_w, len_slots))
             }
+            RangeUnitKind::RailLoco if lanes_w > 1 => Some(voxel::unit::rail_loco_bank(lanes_w)),
             RangeUnitKind::RailDepot if lanes_w != 2 => Some(voxel::unit::rail_depot(lanes_w)),
             _ => None,
         };
@@ -634,6 +660,45 @@ impl BlastRange {
             self.units[id] = u;
         }
         Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble_rail_car(
+        &mut self,
+        kind: RangeUnitKind,
+        allied: bool,
+        at: [i32; 3],
+        lanes_w: u8,
+        len_slots: u8,
+        side_locos: u8,
+        wagon_cap: u64,
+        slot_len: i32,
+        paid_from_store: Option<crate::matter::ContainerId>,
+    ) -> Result<TrainCar, &'static str> {
+        let role = CarRole::from_kind(kind).ok_or("not a rolling-stock kind")?;
+        let length_cells = car_length(role, len_slots, slot_len);
+        let uid = self.spawn_rail_unit_internal(kind, allied, at, lanes_w, len_slots, paid_from_store)?;
+        let cargo = if matches!(role, CarRole::OreWagon | CarRole::TunnelBorer) {
+            Some(
+                self.matter
+                    .economy
+                    .ledger
+                    .create(MatterKind::Hauler, 0, wagon_cap),
+            )
+        } else {
+            None
+        };
+        Ok(TrainCar {
+            unit_id: uid,
+            role,
+            length_cells,
+            side_locos,
+            lanes_w,
+            len_slots,
+            offset_s: Fx::ZERO,
+            cargo,
+            mounted: Vec::new(),
+        })
     }
 
     /// Spawn a complete modular train consist onto `edge_id` at `s`.
@@ -707,10 +772,7 @@ impl BlastRange {
             let mut total_cost = 0u64;
             for &(kind, param_a, param_b) in specs {
                 let role = CarRole::from_kind(kind).unwrap();
-                let (lanes_w, len_slots) = match role {
-                    CarRole::FlatDeck => (param_a.clamp(1, lanes), param_b.clamp(1, 4)),
-                    _ => (1, 2),
-                };
+                let (lanes_w, len_slots, _) = rail_form(role, lanes, param_a, param_b);
                 total_cost = total_cost.saturating_add(self.matter.rail_car_matter(kind, lanes_w, len_slots));
             }
             if self.matter.economy.ledger.held(store_id) < total_cost {
@@ -721,46 +783,11 @@ impl BlastRange {
         let mut cars = Vec::with_capacity(specs.len());
         for &(kind, param_a, param_b) in specs {
             let role = CarRole::from_kind(kind).unwrap();
-            let (lanes_w, len_slots, side_locos) = match role {
-                CarRole::FlatDeck => (param_a.clamp(1, lanes), param_b.clamp(1, 4), 1),
-                CarRole::Locomotive => (1, 2, param_a.clamp(1, lanes)),
-                _ => (1, 2, 1),
-            };
-            let uid = self.spawn_rail_unit_internal(
-                kind,
-                allied,
-                sample_pos,
-                lanes_w,
-                len_slots,
-                paid_from_store,
-            )?;
-            let length_cells = match role {
-                CarRole::Locomotive => 136,
-                CarRole::OreWagon => 120,
-                CarRole::TunnelBorer => 132,
-                CarRole::FlatDeck => i32::from(len_slots) * slot_len,
-            };
-            let cargo = if matches!(role, CarRole::OreWagon | CarRole::TunnelBorer) {
-                Some(
-                    self.matter
-                        .economy
-                        .ledger
-                        .create(MatterKind::Hauler, 0, wagon_cap),
-                )
-            } else {
-                None
-            };
-            cars.push(TrainCar {
-                unit_id: uid,
-                role,
-                length_cells,
-                side_locos,
-                lanes_w,
-                len_slots,
-                offset_s: Fx::ZERO,
-                cargo,
-                mounted: Vec::new(),
-            });
+            let (lanes_w, len_slots, side_locos) = rail_form(role, lanes, param_a, param_b);
+            cars.push(self.assemble_rail_car(
+                kind, allied, sample_pos, lanes_w, len_slots, side_locos,
+                wagon_cap, slot_len, paid_from_store,
+            )?);
         }
 
         let tid = self
@@ -783,7 +810,7 @@ impl BlastRange {
         for car in &t.cars {
             if let Some(u) = self.units.get(car.unit_id) {
                 if u.status.alive {
-                    mass_tons = mass_tons.saturating_add(Self::rail_body_mass_tons(&u.body, 40, 260));
+                    mass_tons = mass_tons.saturating_add(Self::rail_car_mass_tons(car, &u.body));
                 }
             }
             if let Some(cid) = car.cargo {
@@ -1035,10 +1062,12 @@ impl BlastRange {
             for car in &mut train.cars {
                 if let Some(u) = self.units.get(car.unit_id) {
                     if u.status.alive {
-                        let hull_tons = Self::rail_body_mass_tons(&u.body, 40, 260);
+                        let hull_tons = Self::rail_car_mass_tons(car, &u.body);
                         mass_tons = mass_tons.saturating_add(hull_tons);
                         if car.role == CarRole::Locomotive && u.status.engine {
-                            live_locos = live_locos.saturating_add(u32::from(car.side_locos.max(1)));
+                            // An early save can claim several motors in one paid hull.
+                            let motors = car.side_locos.min(car.lanes_w);
+                            live_locos = live_locos.saturating_add(u32::from(motors));
                         }
                         if car.role == CarRole::TunnelBorer && u.status.engine {
                             has_live_borer = true;
@@ -1872,102 +1901,45 @@ impl BlastRange {
         self.rails = Some(rails);
         for (dep_uid, edge, s, dep_lanes, allied, mut ord) in completed_orders {
             let store_opt = Some(side_stores[usize::from(!allied)]);
-            let role = CarRole::from_kind(ord.kind).unwrap_or(CarRole::FlatDeck);
-            let (lanes_w, len_slots, side_locos) = match role {
-                CarRole::FlatDeck => (ord.lanes_w.clamp(1, dep_lanes), ord.len_slots.clamp(1, 4), 1),
-                CarRole::Locomotive => (1, 2, ord.lanes_w.clamp(1, dep_lanes)),
-                _ => (1, 2, 1),
-            };
-            // Support direct coupling onto `ord.target_train` if stopped at this depot!
-            // Pre-validate `can_couple_car(target_tid, lanes_w)` BEFORE spawning any unit or
-            // `Hauler` container so coupling rejection NEVER leaks units or matter!
-            let coupled = if let Some(target_tid) = ord.target_train {
-                let can_couple = self.rails.as_ref().is_some_and(|r| {
-                    r.can_couple_car(target_tid, lanes_w)
-                        && r.trains
-                            .get(usize::from(target_tid))
-                            .and_then(|o| o.as_ref())
-                            .is_some_and(|t| r.at_bay(t, allied, edge, s))
+            let Some(role) = CarRole::from_kind(ord.kind) else { continue };
+            let (lanes_w, len_slots, side_locos) = rail_form(role, dep_lanes, ord.lanes_w, ord.len_slots);
+            let mut net = self.rails.take().expect("network has a depot");
+            let slot_len = net.tuning.deck_slot_len_cells;
+            let length = car_length(role, len_slots, slot_len);
+            let delivered = if let Some(tid) = ord.target_train {
+                // A targeted order must never silently turn into a separate train.
+                let at_bay = net.trains.get(usize::from(tid)).and_then(Option::as_ref)
+                    .is_some_and(|t| net.at_bay(t, allied, edge, s));
+                let cap = net.tuning.wagon_tank_iu;
+                let done = at_bay && net.sample_edge_center(edge, s).is_some_and(|sample| {
+                    net.couple_with(tid, lanes_w, length, || {
+                        self.assemble_rail_car(
+                            ord.kind, allied, sample.pos.map(Fx::to_int_trunc), lanes_w, len_slots,
+                            side_locos, cap, slot_len, store_opt,
+                        )
+                    }).is_ok()
                 });
-                if can_couple {
-                    let sample_pos = self
-                        .rails
-                        .as_ref()
-                        .and_then(|r| r.sample_edge_center(edge, s))
-                        .map_or([0, 0, 0], |cs| cs.pos.map(Fx::to_int_trunc));
-                    if let Ok(uid) = self.spawn_rail_unit_internal(
-                        ord.kind,
-                        allied,
-                        sample_pos,
-                        lanes_w,
-                        len_slots,
-                        store_opt,
-                    ) {
-                        let (wagon_cap, slot_len) = self.rails.as_ref().map_or(
-                            (280_000_000, 60),
-                            |r| (r.tuning.wagon_tank_iu, r.tuning.deck_slot_len_cells),
-                        );
-                        let length_cells = match role {
-                            CarRole::Locomotive => 136,
-                            CarRole::OreWagon => 120,
-                            CarRole::TunnelBorer => 132,
-                            CarRole::FlatDeck => i32::from(len_slots) * slot_len,
-                        };
-                        let cargo = if matches!(role, CarRole::OreWagon | CarRole::TunnelBorer) {
-                            Some(
-                                self.matter
-                                    .economy
-                                    .ledger
-                                    .create(MatterKind::Hauler, 0, wagon_cap),
-                            )
-                        } else {
-                            None
-                        };
-                        let car = TrainCar {
-                            unit_id: uid,
-                            role,
-                            length_cells,
-                            side_locos,
-                            lanes_w,
-                            len_slots,
-                            offset_s: Fx::ZERO,
-                            cargo,
-                            mounted: Vec::new(),
-                        };
-                        if self
-                            .rails
-                            .as_mut()
-                            .is_some_and(|r| r.couple_car_to_train(target_tid, car).is_ok())
-                        {
-                            self.recompute_train_mass_tons(target_tid);
-                            self.sync_train_poses_only(target_tid);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
+                self.rails = Some(net);
+                if done {
+                    self.recompute_train_mass_tons(tid);
+                    self.sync_train_poses_only(tid);
                 }
+                done
             } else {
-                false
+                // Allow depots near either end of a track. The new train's
+                // nose sits at the bay, with all cars extending onto the track.
+                let direction = net.edges.get(usize::from(edge)).and_then(Option::as_ref)
+                    .and_then(|e| {
+                        if s >= Fx::from_int(length) { Some(1) }
+                        else if e.total_len.sub(s) >= Fx::from_int(length) { Some(-1) }
+                        else { None }
+                    });
+                self.rails = Some(net);
+                direction.is_some_and(|dir| self.spawn_rail_train_funded(
+                    allied, lanes_w, edge, s, dir, &[(ord.kind, lanes_w, len_slots)], store_opt,
+                ).is_ok())
             };
-
-            if !coupled
-                && self
-                    .spawn_rail_train_funded(
-                        allied,
-                        ord.lanes_w.clamp(1, dep_lanes),
-                        edge,
-                        s,
-                        1,
-                        &[(ord.kind, ord.lanes_w, ord.len_slots)],
-                        store_opt,
-                    )
-                    .is_err()
-            {
+            if !delivered {
                 // Track bay occupied or store temporarily lacks funds; keep finished order
                 // waiting at head of queue with ZERO leaked units or containers!
                 ord.ticks_left = 1;
@@ -2078,7 +2050,7 @@ impl BlastRange {
         len_slots: u8,
     ) -> Option<(u64, u32, u64)> {
         let unit = self.units.get(depot)?;
-        if unit.kind != RangeUnitKind::RailDepot || !kind.rail_car()
+        if unit.kind != RangeUnitKind::RailDepot || !unit.status.alive || !kind.rail_car()
             || self.mining.as_ref()?.haul.is_none()
         {
             return None;
@@ -2089,7 +2061,8 @@ impl BlastRange {
             self.published_rail.as_ref()?.depots.iter().find(|d| d.unit_id == depot)?.lanes
         };
         let ticks = DepotOrder::build_ticks(kind, self.mining.as_ref().map(|m| m.data()));
-        let price = self.matter.rail_car_matter(kind, lanes_w.clamp(1, lanes), len_slots);
+        let (width, slots, _) = rail_form(CarRole::from_kind(kind)?, lanes, lanes_w, len_slots);
+        let price = self.matter.rail_car_matter(kind, width, slots);
         (ticks != 0).then_some((price, ticks, 0))
     }
 
@@ -2099,14 +2072,18 @@ impl BlastRange {
             let dep = r.depots.iter().find(|d| d.unit_id == depot_uid)?;
             let front = dep.queue.first()?;
             let (elapsed, total) = front.progress(self.mining.as_ref().map(|m| m.data()));
-            let price = self.matter.rail_car_matter(front.kind, front.lanes_w, front.len_slots);
+            let (width, slots, _) = rail_form(
+                CarRole::from_kind(front.kind)?, dep.lanes, front.lanes_w, front.len_slots,
+            );
+            let price = self.matter.rail_car_matter(front.kind, width, slots);
             return Some((elapsed, total, front.paid_iu, price));
         }
         let pr = self.published_rail.as_ref()?;
         let dep = pr.depots.iter().find(|d| d.unit_id == depot_uid)?;
         let &(kind, elapsed, total) = dep.queue.first()?;
         let (lanes, slots) = dep.front_form?;
-        let price = self.matter.rail_car_matter(kind, lanes, slots);
+        let (width, slots, _) = rail_form(CarRole::from_kind(kind)?, dep.lanes, lanes, slots);
+        let price = self.matter.rail_car_matter(kind, width, slots);
         Some((elapsed, total, dep.front_paid_iu, price))
     }
 
@@ -2269,10 +2246,12 @@ impl BlastRange {
                         .iter_mut()
                         .find(|d| d.unit_id == depot && d.allied && d.queue.len() < 64)
                     {
+                        let Some(role) = CarRole::from_kind(kind) else { return Some(Outcome::Rejected) };
+                        let (lanes_w, len_slots, _) = rail_form(role, dep.lanes, lanes_w, len_slots);
                         dep.queue.push(DepotOrder {
                             kind,
-                            lanes_w: lanes_w.clamp(1, dep.lanes),
-                            len_slots: len_slots.clamp(1, 4),
+                            lanes_w,
+                            len_slots,
                             target_train: train,
                             ticks_left: ticks,
                             paid_iu: 0,

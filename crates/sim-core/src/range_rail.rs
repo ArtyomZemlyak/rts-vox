@@ -386,7 +386,7 @@ pub struct TrainCar {
     pub length_cells: i32,
     /// Parallel locomotives coupled side-by-side on wide tracks (1..=train.lanes).
     pub side_locos: u8,
-    /// For `FlatDeck`: custom modular width in lanes (1..=8) and length slots (1..=4).
+    /// Reserved hull width (including adjacent traction units) and deck slots.
     pub lanes_w: u8,
     pub len_slots: u8,
     /// Longitudinal center offset behind the train nose (`s_car = train.s - offset_s`).
@@ -2238,38 +2238,27 @@ impl RailNetwork {
     /// Pre-validate whether a car of width `lanes_w` can legally couple onto `train_id`
     /// without violating `max_cars_per_train`, track width, or contiguous lane reservations.
     pub fn can_couple_car(&self, train_id: u16, lanes_w: u8) -> bool {
-        let Some(Some(t)) = self.trains.get(usize::from(train_id)) else {
-            return false;
-        };
-        if t.cars.len() >= usize::from(self.tuning.max_cars_per_train)
+        self.coupling_lane(train_id, lanes_w).is_some()
+    }
+
+    fn coupling_lane(&self, train_id: u16, lanes_w: u8) -> Option<u8> {
+        let t = self.trains.get(usize::from(train_id))?.as_ref()?;
+        if lanes_w == 0 || t.cars.len() >= usize::from(self.tuning.max_cars_per_train)
             || matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
         {
-            return false;
+            return None;
         }
-        let Some(Some(edge)) = self.edges.get(usize::from(t.edge)) else {
-            return false;
-        };
-        let new_lanes = t.lanes.max(lanes_w);
-        if lanes_w == 0 || new_lanes > edge.lanes {
-            return false;
-        }
-        if new_lanes > t.lanes {
-            let fits_in_place = usize::from(t.lane_offset) + usize::from(new_lanes)
-                <= usize::from(edge.lanes)
-                && (usize::from(t.lane_offset)
-                    ..usize::from(t.lane_offset) + usize::from(new_lanes))
-                    .all(|l| {
-                        edge.lane_reservations[l].is_none()
-                            || edge.lane_reservations[l] == Some(train_id)
-                    });
-            fits_in_place || edge.first_free_lane_offset(train_id, new_lanes).is_some()
+        let edge = self.edges.get(usize::from(t.edge))?.as_ref()?;
+        let width = t.lanes.max(lanes_w);
+        if edge.lanes_free_for(train_id, t.lane_offset, width) {
+            Some(t.lane_offset)
         } else {
-            true
+            edge.first_free_lane_offset(train_id, width)
         }
     }
 
-    /// Coupling is mechanical. The complete consist must be stopped at the
-    /// depot, even if its lead car is somewhere on the same long track.
+    /// The lead reference must be stationary within loader reach on this edge.
+    /// The exact car length and the free room behind the tail are checked at delivery.
     pub(crate) fn at_bay(&self, t: &Train, allied: bool, edge: u16, s: Fx) -> bool {
         t.allied == allied && t.edge == edge && t.vel == Fx::ZERO
             && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
@@ -2301,34 +2290,38 @@ impl RailNetwork {
         train_id: u16,
         car: TrainCar,
     ) -> Result<(), &'static str> {
-        if !self.can_couple_car(train_id, car.lanes_w) {
-            return Err("car cannot couple onto train on current track lanes");
-        }
+        self.couple_with(train_id, car.lanes_w, car.length_cells, || Ok(car))
+    }
+
+    /// Check all failure paths before the builder can debit a depot. Holding
+    /// the entire network exclusively keeps the selected lane reserved
+    /// across that callback. The builder cannot mutate the train or edge.
+    pub(super) fn couple_with(
+        &mut self,
+        train_id: u16,
+        lanes_w: u8,
+        length: i32,
+        build: impl FnOnce() -> Result<TrainCar, &'static str>,
+    ) -> Result<(), &'static str> {
+        let new_off = self.coupling_lane(train_id, lanes_w).ok_or("no compatible track lanes")?;
         let gap = self.tuning.coupler_gap_cells;
-        let (edge_id, old_lanes, new_lanes, old_off) = {
-            let t = self.trains[usize::from(train_id)].as_ref().unwrap();
-            (t.edge, t.lanes, t.lanes.max(car.lanes_w), t.lane_offset)
-        };
-        let mut new_off = old_off;
-        if new_lanes > old_lanes {
-            if let Some(Some(edge)) = self.edges.get_mut(usize::from(edge_id)) {
-                let in_place = usize::from(old_off) + usize::from(new_lanes)
-                    <= usize::from(edge.lanes)
-                    && (usize::from(old_off)..usize::from(old_off) + usize::from(new_lanes))
-                        .all(|l| {
-                            edge.lane_reservations[l].is_none()
-                                || edge.lane_reservations[l] == Some(train_id)
-                        });
-                new_off = if in_place {
-                    old_off
-                } else {
-                    edge.first_free_lane_offset(train_id, new_lanes)
-                        .ok_or("no free lanes for wider car")?
-                };
-                edge.release_train(train_id);
-                let _ = edge.reserve_lanes(train_id, new_off, new_lanes);
-            }
+        let t = self.trains[usize::from(train_id)].as_ref().unwrap();
+        let new_lanes = t.lanes.max(lanes_w);
+        let edge = self.edges[usize::from(t.edge)].as_mut().unwrap();
+        // A depot adds cars on its own edge. Never stretch a new hull over a
+        // junction or clamp two car centres onto the same track end.
+        let room = if t.dir >= 0 { t.s } else { edge.total_len.sub(t.s) };
+        let tail = t.cars.last().map_or(Fx::ZERO, |c| {
+            c.offset_s.add(Fx::from_int(c.length_cells / 2 + gap))
+        });
+        if length <= 0 || room < tail.add(Fx::from_int(length)) {
+            return Err("not enough track behind train");
         }
+        let car = build()?;
+        debug_assert_eq!((car.lanes_w, car.length_cells), (lanes_w, length));
+        edge.release_train(train_id);
+        let reserved = edge.reserve_lanes(train_id, new_off, new_lanes);
+        debug_assert!(reserved);
         let t_mut = self.trains[usize::from(train_id)].as_mut().unwrap();
         t_mut.lanes = new_lanes;
         t_mut.lane_offset = new_off;
@@ -3593,7 +3586,11 @@ impl SavedRailEnvelope {
                             || length_cells <= 0
                             || length_cells > 1024
                             || lanes_w == 0
-                            || lanes_w > MAX_RAIL_LANES
+                            || lanes_w > lanes
+                            || side_locos == 0 || side_locos > MAX_RAIL_LANES
+                            || (role != CarRole::Locomotive && side_locos != 1)
+                            || (role == CarRole::Locomotive && lanes_w > 1 && side_locos != lanes_w)
+                            || (role != CarRole::FlatDeck && n_mnt != 0)
                             || len_slots == 0
                             || len_slots > 4
                             || n_mnt > 64
@@ -3741,7 +3738,8 @@ impl SavedRailEnvelope {
                 let paid_iu = s.u64();
                 if !kind.rail_car()
                     || lanes_w == 0
-                    || lanes_w > MAX_RAIL_LANES
+                    || lanes_w > lanes
+                    || paid_iu != 0
                     || len_slots == 0
                     || len_slots > 4
                 {
@@ -3862,9 +3860,12 @@ impl SavedRailEnvelope {
                 return false;
             }
         }
+        let mut attached = BTreeSet::new();
         for t in self.network.trains.iter().flatten() {
             for car in &t.cars {
-                if car.unit_id >= units.len() || !units[car.unit_id].kind.rail_car() {
+                if !attached.insert(car.unit_id) || car.unit_id >= units.len()
+                    || CarRole::from_kind(units[car.unit_id].kind) != Some(car.role)
+                {
                     return false;
                 }
                 if let Some(cid) = car.cargo {
@@ -3873,7 +3874,9 @@ impl SavedRailEnvelope {
                     }
                 }
                 for m in &car.mounted {
-                    if m.unit_id >= units.len() {
+                    if !attached.insert(m.unit_id) || m.unit_id >= units.len()
+                        || !units[m.unit_id].kind.mountable_on_deck()
+                    {
                         return false;
                     }
                 }
