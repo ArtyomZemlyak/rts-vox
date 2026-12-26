@@ -24,7 +24,7 @@
     ],
     blocks: [
         // Глубокий каньон под 3-путным ж/д мостом (просвет 28 клеток, дно y = 4 — техника проезжает под мостом!).
-        (min: (540, 4, 220), max: (680, 32, 1240), material: 0),
+        (min: (540, 4, 220), max: (700, 32, 1240), material: 0),
         // Укреплённые скальные борта 3-путной фронтовой траншеи (x = 1040, z = 1140..1380).
         (min: (910, 32, 1140), max: (960, 64, 1380), material: 6),
         (min: (1120, 32, 1140), max: (1170, 64, 1380), material: 6),
@@ -76,9 +76,9 @@
         ),
     ],
     units: [
-        (kind: Base, allied: true, at: (200, 32, 420)),
-        (kind: GrebenStorage, allied: true, at: (420, 32, 480)),
-        (kind: PowerPlantT1, allied: true, at: (200, 32, 220)),
+        (kind: Base, allied: true, at: (180, 32, 240)),
+        (kind: GrebenStorage, allied: true, at: (360, 32, 460)),
+        (kind: PowerPlantT1, allied: true, at: (360, 32, 220)),
         (kind: Crawler, allied: true, at: (860, 32, 520)),
         // Автоматически регистрируются на 3-путной магистрали при загрузке карты:
         // - RailDepot на [180, 32, 680] (3 пути)

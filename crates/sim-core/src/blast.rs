@@ -8263,18 +8263,6 @@ impl BlastRange {
             &mut |_| {},
         )
     }
-    fn build_in_world_observed(
-        config: ExplosionConfig,
-        layout: Option<RangeLayout>,
-        extended: bool,
-        witness: bool,
-        world: World,
-        completed: &mut impl FnMut(&'static str),
-    ) -> Self {
-        Self::build_in_world_observed_for(
-            config, layout, extended, witness, world, false, true, completed,
-        )
-    }
     #[allow(clippy::too_many_arguments)]
     fn build_in_world_observed_for(
         config: ExplosionConfig,

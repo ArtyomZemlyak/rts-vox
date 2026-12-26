@@ -676,6 +676,31 @@ fn build_dynamic_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawT
                 [1.35, 0.28, 0.16, 1.0],
                 true,
             );
+        } else {
+            // Raised striped crossing gate arms angled cleanly upward when track is clear.
+            let arm_len = (hw * 0.42).clamp(12.0, 26.0);
+            signals.push_beam_tapered(
+                p + right * hw + Vec3::Y * 9.0,
+                p + right * (hw - arm_len * 0.45) + Vec3::Y * (9.0 + arm_len * 0.88),
+                fwd,
+                fwd,
+                Vec3::Y,
+                0.85,
+                1.0,
+                [1.45, 0.92, 0.20, 1.0],
+                true,
+            );
+            signals.push_beam_tapered(
+                p - right * hw + Vec3::Y * 9.0,
+                p - right * (hw - arm_len * 0.45) + Vec3::Y * (9.0 + arm_len * 0.88),
+                fwd,
+                fwd,
+                Vec3::Y,
+                0.85,
+                1.0,
+                [1.45, 0.92, 0.20, 1.0],
+                true,
+            );
         }
     }
 }
@@ -797,7 +822,7 @@ fn build_section_geometry(
                 [0.42, 0.45, 0.49, 1.0],
                 false,
             );
-            if seg_idx % 18 == 0 && !is_building {
+            if seg_idx % 10 == 0 && !is_building {
                 let pier_top = p0[1] as f32 - 7.5;
                 let pier_top_i = p0[1] - 8;
                 for lane in 0..lanes {
@@ -1148,6 +1173,36 @@ fn sync_rail_meshes(
                             [0.24, 0.28, 0.34, 1.0],
                         );
                     }
+                }
+                // Static crossing gate posts + deck apron along each level crossing normal.
+                for c in &pr.crossings {
+                    let p = Vec3::new(c.pos[0] as f32, c.pos[1] as f32, c.pos[2] as f32);
+                    let fwd = Vec3::new(c.tangent_milli[0] as f32, 0.0, c.tangent_milli[2] as f32)
+                        .normalize_or(Vec3::X);
+                    let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
+                    let hw = (c.half_width as f32).max(24.0);
+                    steel.push_box(
+                        p + right * hw + Vec3::Y * 9.5,
+                        Vec3::new(1.6, 9.5, 1.6),
+                        [0.26, 0.28, 0.32, 1.0],
+                    );
+                    steel.push_box(
+                        p - right * hw + Vec3::Y * 9.5,
+                        Vec3::new(1.6, 9.5, 1.6),
+                        [0.26, 0.28, 0.32, 1.0],
+                    );
+                    // Flat timber/steel crossing road decking across the tracks.
+                    bed.push_beam_tapered(
+                        p - right * (hw - 2.0) + Vec3::Y * 0.65,
+                        p + right * (hw - 2.0) + Vec3::Y * 0.65,
+                        fwd,
+                        fwd,
+                        Vec3::Y,
+                        12.0,
+                        1.1,
+                        [0.42, 0.40, 0.37, 1.0],
+                        true,
+                    );
                 }
                 build_dynamic_signals(pr, lane_pitch, &mut signals);
             }
