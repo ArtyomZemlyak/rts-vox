@@ -127,6 +127,7 @@ class SelectionTests(unittest.TestCase):
         classic = groups["sim-core", "lib", ()]
         self.assertEqual(classic, groups["sim-core", "lib", ("foundry",)])
         self.assertIn("rail_command_checkpoint_tests::", classic)
+        self.assertIn("rail_placement_tests::", classic)
         self.assertIn("rail::clearance::", classic)
         self.assertIn("survey_disc::", classic)
         self.assertEqual(groups["render", "bin:blast", ()].count("rail::tests::"), 1)

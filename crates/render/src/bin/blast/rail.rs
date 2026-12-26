@@ -259,6 +259,10 @@ struct RailRenderState {
     prev_wagon_held: BTreeMap<usize, u64>,
 }
 
+fn unmount_shortcut(ctrl: bool, alt: bool, catalog_open: bool) -> bool {
+    !ctrl && (alt || !catalog_open)
+}
+
 fn ground_order(panel: Option<&panel::Panel>) -> bool {
     panel.is_some_and(|p| p.ground_move || p.ground_fire || p.ground_patrol || p.electric_support_target)
 }
@@ -1587,7 +1591,7 @@ fn find_target_deck_and_slot(
 ///   `X` add level crossing, `Enter` build, `Esc` exit)
 /// - `RMB` (`Shift+RMB`) on track with a rail train selected: dispatch (`AppendRailStop` shuttle)
 /// - `M` (stationary emplacements only) or `RMB` on a `RailDeck`: mount on deck (`MountOnRailDeck`)
-/// - `U` with a mounted building selected: unmount onto ground (`UnmountFromRailDeck`)
+/// - `U` (`Alt+U` inside a factory catalog) with a mounted building selected: unmount onto ground (`UnmountFromRailDeck`)
 /// - `K` with stopped allied train(s) selected: couple trains (`CoupleTrains`)
 /// - `L` with a `RailLoader` selected: toggle LoadToTrain / UnloadFromTrain
 /// - `T` near an allied 3+-way junction: toggle switch (`ToggleRailSwitch`)
@@ -1626,15 +1630,16 @@ fn handle_rail_planner_input(
     let placing_building = catalog.as_deref().is_some_and(|c| c.placing());
     let toggle = no_mods && !placing_building && keys.just_pressed(KeyCode::KeyJ);
     let switch = no_mods && keys.just_pressed(KeyCode::KeyT);
+    let unmount = !ctrl && keys.just_pressed(KeyCode::KeyU);
     let pointer = mouse.just_pressed(MouseButton::Right);
     if !toggle && placing_mining_tool(mining.as_deref(), geo.as_deref()) {
         // In particular, RMB cancels the draft or beacon. It must not
         // dispatch a previously selected train underneath that operation.
         return;
     }
-    if !planner.active && !toggle && !pointer && !switch
+    if !planner.active && !toggle && !pointer && !switch && !unmount
         && !(no_mods && keys.any_just_pressed([
-            KeyCode::KeyM, KeyCode::KeyL, KeyCode::KeyB, KeyCode::KeyK, KeyCode::KeyU,
+            KeyCode::KeyM, KeyCode::KeyL, KeyCode::KeyB, KeyCode::KeyK,
             KeyCode::BracketLeft, KeyCode::BracketRight,
         ]))
     {
@@ -1644,7 +1649,7 @@ fn handle_rail_planner_input(
     let ui_captured = panel.as_deref().is_some_and(|p| p.blocked)
         || ui_hits.iter().any(|i| *i != Interaction::None);
     let ground_mode = ground_order(panel.as_deref());
-    let catalog_open = switch && panel
+    let catalog_open = (switch || unmount) && panel
         .as_deref()
         .is_some_and(|p| construction::context(&scene.sim, p, &edit) != construction::Context::Hidden);
 
@@ -2042,7 +2047,7 @@ fn handle_rail_planner_input(
     }
 
     // `KeyU` unmounts a selected mounted building onto clear ground beside the track (`P1-16`).
-    if no_mods && !catalog_open && keys.just_pressed(KeyCode::KeyU) {
+    if unmount && unmount_shortcut(ctrl, alt, catalog_open) {
         if let Some(b_uid) = selected.iter().copied().find(|&uid| {
             scene.sim.units.get(uid).is_some_and(|u| {
                 u.status.alive && scene.sim.allied(uid) && scene.sim.is_mounted_on_rail(uid)
@@ -2077,7 +2082,7 @@ fn handle_rail_planner_input(
     }
 
     // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 180 cells, `P0-10`).
-    if no_mods && !catalog_open && keys.just_pressed(KeyCode::KeyK) {
+    if no_mods && keys.just_pressed(KeyCode::KeyK) {
         if let Some(lead) = selected_train {
             let mut rear = selected.iter().find_map(|&uid| {
                 let tid = scene.sim.consist_of(uid)?;
@@ -2491,6 +2496,14 @@ mod tests {
         p.waypoints = vec![[100, 16, 200], [200, 66, 200]];
         let _ = p.evaluate_preview(&tuning);
         assert!(!p.valid);
+    }
+
+    #[test]
+    fn catalog_has_priority_for_u_unless_unmount_is_explicit() {
+        assert!(unmount_shortcut(false, false, false));
+        assert!(!unmount_shortcut(false, false, true));
+        assert!(unmount_shortcut(false, true, true));
+        assert!(!unmount_shortcut(true, false, true));
     }
 
     #[test]
