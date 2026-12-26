@@ -39,8 +39,44 @@ fn is_zero32(v: &u32) -> bool {
 }
 fn is_false(v: &bool) -> bool { !*v }
 fn is_zero8(v: &u8) -> bool { *v==0 }
+pub const DEFAULT_COMMANDER_SUPPLY_REACH: u32 = 400;
+pub const DEFAULT_DRONE_FLY_SPEED: [i32; 2] = [8, 12];
+pub const DEFAULT_FACTORY_UPGRADE_SPEED_PERCENT: [u32; 3] = [100; 3];
+fn default_commander_supply_reach() -> u32 { DEFAULT_COMMANDER_SUPPLY_REACH }
+fn commander_supply_reach_is_default(v: &u32) -> bool { *v == DEFAULT_COMMANDER_SUPPLY_REACH }
+fn default_drone_fly_speed() -> [i32; 2] { DEFAULT_DRONE_FLY_SPEED }
+fn drone_fly_speed_is_default(v: &[i32; 2]) -> bool { *v == DEFAULT_DRONE_FLY_SPEED }
 fn default_factory_speed_percent() -> [u32; 4] { [100; 4] }
 fn factory_speed_is_default(v: &[u32; 4]) -> bool { *v == default_factory_speed_percent() }
+fn default_upgrade_speed_percent() -> [u32; 3] { DEFAULT_FACTORY_UPGRADE_SPEED_PERCENT }
+fn upgrade_speed_is_default(v: &[u32; 3]) -> bool { *v == DEFAULT_FACTORY_UPGRADE_SPEED_PERCENT }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum AiDoctrine {
+    #[default]
+    Adaptive,
+    Blitz,
+    Industrial,
+    TechSurge,
+    Fortress,
+}
+
+impl AiDoctrine {
+    pub const ALL: [Self; 5] = [
+        Self::Adaptive,
+        Self::Blitz,
+        Self::Industrial,
+        Self::TechSurge,
+        Self::Fortress,
+    ];
+    pub fn is_default(&self) -> bool {
+        *self == Self::Adaptive
+    }
+    pub fn step(self, forward: bool) -> Self {
+        let i = Self::ALL.iter().position(|&d| d == self).unwrap_or(0);
+        Self::ALL[(i + if forward { 1 } else { Self::ALL.len() - 1 }) % Self::ALL.len()]
+    }
+}
 
 /// What one kind does in the economy. A kind with an empty tank does not
 /// dig, and then carries no dig parameters at all.
@@ -86,14 +122,21 @@ pub struct Balance {
     pub drone_power: u64,
     pub drone_batch: u64,
     pub drone_service_ticks: u32,
+    #[serde(default = "default_drone_fly_speed", skip_serializing_if = "drone_fly_speed_is_default")]
+    pub drone_fly_speed: [i32; 2],
     pub crawler_unload_ticks: u32,
     pub power_link_reach: u32,
+    #[serde(default = "default_commander_supply_reach", skip_serializing_if = "commander_supply_reach_is_default")]
+    pub commander_supply_reach: u32,
     /// Commander, Base, PowerPlant T1, T2, T3.
     pub generation: [u64; 5],
     pub factory_power: [u64; 4],
     /// Producer throughput; historical saves keep 100% for every tier.
     #[serde(default = "default_factory_speed_percent", skip_serializing_if = "factory_speed_is_default")]
     pub factory_speed_percent: [u32; 4],
+    /// Kil T1->T2, T2->T3, T3->T4 structural upgrade rate relative to `print_per_second`.
+    #[serde(default = "default_upgrade_speed_percent", skip_serializing_if = "upgrade_speed_is_default")]
+    pub factory_upgrade_speed_percent: [u32; 3],
     pub unique_base: bool,
     pub timed_upgrades: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -113,6 +156,19 @@ pub struct EconomicAi {
     pub max_factories: u8,
     pub expansion_combat_units: u16,
     pub min_power_percent: u8,
+    #[serde(default, skip_serializing_if = "AiDoctrine::is_default")]
+    pub doctrine: AiDoctrine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allied_doctrine: Option<AiDoctrine>,
+}
+impl EconomicAi {
+    pub fn doctrine_for(&self, allied: bool) -> AiDoctrine {
+        if allied {
+            self.allied_doctrine.unwrap_or(self.doctrine)
+        } else {
+            self.doctrine
+        }
+    }
 }
 impl Balance {
     pub fn legacy() -> &'static Self {
@@ -131,10 +187,14 @@ impl Balance {
             && self.repair_power <= 1_000_000 && self.drone_power <= 1_000_000
             && (1..=MAX_TANK).contains(&self.drone_batch)
             && (1..=252).contains(&self.drone_service_ticks)
+            && self.drone_fly_speed.iter().all(|&s| (1..=64).contains(&s))
+            && self.drone_fly_speed[0] <= self.drone_fly_speed[1]
             && (1..=1200).contains(&self.crawler_unload_ticks)
             && (1..=100_000).contains(&self.power_link_reach)
+            && (100..=100_000).contains(&self.commander_supply_reach)
             && self.generation.iter().chain(&self.factory_power).all(|&p| p <= 1_000_000)
             && self.factory_speed_percent.iter().all(|p| (1..=1000).contains(p))
+            && self.factory_upgrade_speed_percent.iter().all(|p| (1..=1000).contains(p))
             && self.greben_crew_drones <= 8
             && self.ai.as_ref().is_none_or(|a| (1..=16).contains(&a.mining_crawlers)
                 && (1..=128).contains(&a.max_combat_units) && (1..=8).contains(&a.max_factories)
@@ -158,12 +218,84 @@ impl Balance {
             _ => 100,
         }
     }
+    pub fn upgrade_print_per_second(&self, target: RangeUnitKind) -> u64 {
+        let pct = match target {
+            RangeUnitKind::KilFactoryT2 => self.factory_upgrade_speed_percent[0],
+            RangeUnitKind::KilFactoryT3 => self.factory_upgrade_speed_percent[1],
+            RangeUnitKind::KilFactoryT4 => self.factory_upgrade_speed_percent[2],
+            _ => 100,
+        };
+        (u128::from(self.print_per_second) * u128::from(pct) / 100)
+            .clamp(1, u128::from(MAX_TANK)) as u64
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DigPeriod {
     pub material: u16,
     pub period: u32,
+}
+
+/// Per-material refining yield and optional power boost when raw cargo of
+/// `material` is refined at a dock. Materials absent from `conversions` fall
+/// back to `bank.refine_num / bank.refine_den` with zero bonus power.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MaterialConversion {
+    pub material: u16,
+    pub refine_num: u64,
+    pub refine_den: u64,
+    /// Internal power-tick reserve credited to the refining dock per
+    /// `1_000_000` raw matter units processed (`0` for structural ores).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub power_per_million_iu: u64,
+}
+
+/// Bounded parameters and per-tick work ceilings for autonomous mining
+/// regions and trackside raw-ore loader hoppers (`trains.md` docking).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeMiningRegions {
+    pub max_per_side: u8,
+    pub min_side: i32,
+    pub max_side: i32,
+    pub bench_height: i32,
+    pub cell_step: i32,
+    pub scan_columns_per_tick: u32,
+    pub assign_searches_per_tick: u32,
+    pub dock_energy_boost_per_tick: u64,
+    pub dock_energy_reserve_cap: u64,
+    pub hopper_capacity: u64,
+    pub hopper_local_reach: u32,
+}
+
+impl RangeMiningRegions {
+    pub const fn fallback() -> Self {
+        Self {
+            max_per_side: 16,
+            min_side: 40,
+            max_side: 2400,
+            bench_height: 32,
+            cell_step: 28,
+            scan_columns_per_tick: 512,
+            assign_searches_per_tick: 8,
+            dock_energy_boost_per_tick: 1500,
+            dock_energy_reserve_cap: 1_800_000,
+            hopper_capacity: 480_000_000,
+            hopper_local_reach: 1200,
+        }
+    }
+    pub fn valid(&self) -> bool {
+        (1..=32).contains(&self.max_per_side)
+            && (16..=512).contains(&self.min_side)
+            && (self.min_side..=8192).contains(&self.max_side)
+            && (8..=128).contains(&self.bench_height)
+            && (8..=64).contains(&self.cell_step)
+            && (16..=16384).contains(&self.scan_columns_per_tick)
+            && (1..=256).contains(&self.assign_searches_per_tick)
+            && self.dock_energy_boost_per_tick <= 1_000_000
+            && self.dock_energy_reserve_cap <= 1_000_000_000
+            && (1..=MAX_TANK).contains(&self.hopper_capacity)
+            && (32..=8192).contains(&self.hopper_local_reach)
+    }
 }
 
 /// The sides' stores and unloading (plan 245, slice 3; ADR-673). Without
@@ -251,6 +383,12 @@ pub struct RangeEconomy {
     /// Excavation effort is independent of fracture strength and loose flow.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dig_periods: Vec<DigPeriod>,
+    /// Optional per-material refining conversion yields and energy boosts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversions: Vec<MaterialConversion>,
+    /// Optional bounded ceilings for autonomous mining regions and raw hoppers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mining_regions: Option<RangeMiningRegions>,
 }
 
 impl RangeEconomy {
@@ -346,7 +484,43 @@ impl RangeEconomy {
                 return Err("range economy reclaim exceeds supported bounds".into());
             }
         }
+        if self.conversions.len() > 256
+            || self.conversions.iter().enumerate().any(|(i, c)| {
+                c.material == 0
+                    || !(1..=MAX_REFINE_DEN).contains(&c.refine_den)
+                    || !(1..c.refine_den).contains(&c.refine_num)
+                    || c.power_per_million_iu > 1_000_000
+                    || self.conversions[..i].iter().any(|p| p.material == c.material)
+            })
+        {
+            return Err("invalid material conversion table".into());
+        }
+        if self.mining_regions.as_ref().is_some_and(|r| !r.valid()) {
+            return Err("invalid mining regions ceilings".into());
+        }
         Ok(())
+    }
+    /// Effective refining conversion `(refine_num, refine_den, power_per_million_iu)`
+    /// for `material`, falling back to `bank.refine_num / bank.refine_den`.
+    pub fn conversion_for(&self, material: u16) -> Option<(u64, u64, u64)> {
+        if let Some(c) = self.conversions.iter().find(|c| c.material == material) {
+            return Some((c.refine_num, c.refine_den, c.power_per_million_iu));
+        }
+        self.bank.map(|b| (b.refine_num, b.refine_den, 0))
+    }
+    /// Whether `material` carries a distinct conversion entry from the bank default.
+    pub fn has_custom_conversion(&self, material: u16) -> bool {
+        self.conversions.iter().any(|c| {
+            c.material == material
+                && self.bank.is_none_or(|b| {
+                    c.refine_num != b.refine_num
+                        || c.refine_den != b.refine_den
+                        || c.power_per_million_iu != 0
+                })
+        })
+    }
+    pub fn regions_config(&self) -> RangeMiningRegions {
+        self.mining_regions.unwrap_or_else(RangeMiningRegions::fallback)
     }
     /// The kind's entry, if it has one.
     pub fn kind(&self, kind: RangeUnitKind) -> Option<&KindEconomy> {
@@ -422,8 +596,8 @@ mod tests {
         assert!(e.reclaim.is_some());
         // Kil builds tanks and Greben replaces construction drones.
         assert!(e.production.is_some());
-        assert_eq!(e.production.as_ref().unwrap().supply_radius, 2000);
-        assert_eq!(e.production.as_ref().unwrap().pipeline_cost_per_cell, 1000);
+        assert_eq!(e.production.as_ref().unwrap().supply_radius, 2800);
+        assert_eq!(e.production.as_ref().unwrap().pipeline_cost_per_cell, 500);
         assert!(e.produces(RangeUnitKind::KilFactoryT1, RangeUnitKind::Tank));
         assert!(e.produces(RangeUnitKind::GrebenStorage, RangeUnitKind::SkobaDrone));
         assert_eq!(
@@ -455,16 +629,46 @@ mod tests {
         let e = RangeEconomy::stock();
         let text = ron::ser::to_string(&e).unwrap();
         assert_eq!(RangeEconomy::from_ron(&text).unwrap(), e);
-        assert_eq!(e.balance.as_ref().unwrap().factory_speed_percent,[100,150,200,400]);
+        let b = e.balance.as_ref().unwrap();
+        assert_eq!(b.factory_speed_percent, [100, 160, 250, 400]);
+        assert_eq!(b.factory_upgrade_speed_percent, [125, 160, 200]);
+        assert_eq!(b.drone_fly_speed, [13, 20]);
+        assert_eq!(b.commander_supply_reach, 900);
+        assert_eq!(b.ai.as_ref().unwrap().doctrine, AiDoctrine::Adaptive);
+        assert!(!text.contains("doctrine"));
         let legacy_text = ron::ser::to_string(Balance::legacy()).unwrap();
         assert!(!legacy_text.contains("factory_speed_percent"));
+        assert!(!legacy_text.contains("factory_upgrade_speed_percent"));
+        assert!(!legacy_text.contains("drone_fly_speed"));
+        assert!(!legacy_text.contains("commander_supply_reach"));
         let old: Balance = ron::from_str(&legacy_text).unwrap();
-        assert_eq!(old.factory_speed_percent,[100;4]);
-        for value in [0,1001] {
-            let mut bad=e.clone();
-            bad.balance.as_mut().unwrap().factory_speed_percent[3]=value;
+        assert_eq!(old.factory_speed_percent, [100; 4]);
+        assert_eq!(old.factory_upgrade_speed_percent, [100; 3]);
+        assert_eq!(old.drone_fly_speed, DEFAULT_DRONE_FLY_SPEED);
+        assert_eq!(old.commander_supply_reach, DEFAULT_COMMANDER_SUPPLY_REACH);
+        for value in [0, 1001] {
+            let mut bad = e.clone();
+            bad.balance.as_mut().unwrap().factory_speed_percent[3] = value;
             assert!(bad.validate().is_err());
+            let mut bad_up = e.clone();
+            bad_up.balance.as_mut().unwrap().factory_upgrade_speed_percent[2] = value;
+            assert!(bad_up.validate().is_err());
         }
+        for doctrine in AiDoctrine::ALL {
+            let mut with_doc = e.clone();
+            with_doc.balance.as_mut().unwrap().ai.as_mut().unwrap().doctrine = doctrine;
+            let encoded = ron::ser::to_string(&with_doc).unwrap();
+            assert!(!encoded.contains("allied_doctrine"));
+            assert_eq!(RangeEconomy::from_ron(&encoded).unwrap(), with_doc);
+        }
+        let mut asym = e.clone();
+        let ai = asym.balance.as_mut().unwrap().ai.as_mut().unwrap();
+        ai.doctrine = AiDoctrine::Fortress;
+        ai.allied_doctrine = Some(AiDoctrine::Blitz);
+        assert_eq!(ai.doctrine_for(true), AiDoctrine::Blitz);
+        assert_eq!(ai.doctrine_for(false), AiDoctrine::Fortress);
+        let asym_ron = ron::ser::to_string(&asym).unwrap();
+        assert_eq!(RangeEconomy::from_ron(&asym_ron).unwrap(), asym);
     }
 
     #[test]

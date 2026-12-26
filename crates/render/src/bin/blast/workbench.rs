@@ -565,8 +565,13 @@ impl Workshop {
             Some(map) => map.layout()?,
             None => self.layout.clone().ok_or("Нет карты полигона")?,
         };
-        let layout = battle_maps::prepare(
-            layout, field, setup.second_start, [setup.player_stock, setup.enemy_stock],
+        let layout = battle_maps::prepare_with_doctrines(
+            layout,
+            field,
+            setup.second_start,
+            [setup.player_stock, setup.enemy_stock],
+            setup.spectator.then_some(setup.player_doctrine),
+            setup.doctrine,
         )?;
         let focus = layout.units[0].at;
         // A newly selected battlefield owns its elevation datum. Translating

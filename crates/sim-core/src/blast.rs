@@ -2400,7 +2400,7 @@ pub fn material_work(m: u16, c: &ExplosionConfig) -> u32 {
     match m {
         0 => 0,
         1 | 4 | 5 | 7 | 8 | 10 => c.soil_resistance,
-        2 | 6 => c.concrete_resistance,
+        2 | 6 | 17 | 19 => c.concrete_resistance,
         _ => c.steel_resistance,
     }
 }
@@ -2915,6 +2915,9 @@ impl RangeTerrain {
     }
 
     fn uniform_subsoil(&self, min: [u32; 3], max: [u32; 3]) -> Option<u16> {
+        if self.strata().is_some() {
+            return None;
+        }
         // Natural terrain, roads and courses never cut below the base plane.
         // Stay below its surface material and reject every authored overlap.
         if max[1] > (self.ground_level() - 1) as u32 {
@@ -2954,6 +2957,54 @@ impl RangeTerrain {
     }
     fn subsoil(&self) -> u16 {
         self.layout.as_ref().map_or(1, |l| l.subsoil_material)
+    }
+    fn strata(&self) -> Option<&modding::range::RangeStrata> {
+        self.layout.as_ref().and_then(|l| l.strata.as_ref())
+    }
+    fn map_size(&self) -> [u32; 3] {
+        self.layout
+            .as_ref()
+            .map_or(modding::range::stock_size(), |l| l.size)
+    }
+    #[inline]
+    fn subsurface_at(&self, x: u32, y: u32, z: u32, surface_y: u32, mountain: bool) -> u16 {
+        if let Some(s) = self.strata() {
+            s.material_at(
+                x,
+                y,
+                z,
+                surface_y,
+                self.ground_level(),
+                self.map_size(),
+                mountain,
+            )
+        } else {
+            self.subsoil()
+        }
+    }
+    #[inline]
+    fn fill_subsurface(
+        &self,
+        x: u32,
+        z: u32,
+        y0: u32,
+        out: &mut [u16],
+        surface_y: u32,
+        mountain: bool,
+    ) {
+        if let Some(s) = self.strata() {
+            s.column_profile(
+                x,
+                z,
+                surface_y,
+                self.ground_level(),
+                self.map_size(),
+                mountain,
+            )
+            .fill_range(y0, out);
+        } else {
+            out.fill(self.subsoil());
+        }
     }
     fn stock_surface_features(&self) -> bool {
         self.layout.as_ref().is_none_or(|r| !r.authored_surface)
@@ -3115,6 +3166,7 @@ impl RangeTerrain {
             || old.peaks != next.peaks
             || old.ridges != next.ridges
             || old.subsoil_material != next.subsoil_material
+            || old.strata != next.strata
             || old.forest_regions != next.forest_regions
             || old.zones.iter().map(|z| z.level).ne(next.zones.iter().map(|z| z.level))
         {
@@ -3479,7 +3531,11 @@ impl RangeTerrain {
                 if y as i32 == h - 1 {
                     c.pad_surface
                 } else {
-                    self.subsoil()
+                    let h_u = h.max(0) as u32;
+                    let eff_surface = c
+                        .cut
+                        .map_or(h_u, |floor| h_u.min(floor.max(0) as u32));
+                    self.subsurface_at(x, y, z, eff_surface, false)
                 }
             } else {
                 0
@@ -3499,7 +3555,10 @@ impl RangeTerrain {
             } else if c.mountain && y >= self.ground_level() as u32 {
                 6
             } else {
-                self.subsoil()
+                let eff_surface = c
+                    .cut
+                    .map_or(c.ground, |floor| c.ground.min(floor.max(0) as u32));
+                self.subsurface_at(x, y, z, eff_surface, c.mountain)
             };
         }
         // A massive rear wall channels the gas upward and sideways.
@@ -3547,6 +3606,9 @@ impl Generator for RangeTerrain {
     fn material_candidates(&self, min: [u32; 3], max: [u32; 3]) -> Option<Vec<u16>> {
         let gl = self.ground_level().max(0) as u32;
         let mut materials = vec![0, self.subsoil()];
+        if self.strata().is_some() {
+            materials.extend(modding::range::strata::STRATA_MATERIALS);
+        }
         if let Some(field) = self.layout.as_ref().and_then(|r| r.heightfield.as_ref()) {
             let bounds = |axis: usize, horizontal: usize| {
                 let clamp = |p: u32| ((p as i32 - field.origin[axis]).div_euclid(field.cell))
@@ -3826,9 +3888,11 @@ impl Generator for RangeTerrain {
             }
         };
 
-        // Deep subsurface below ground_level - 1 is pure soil unless cut by a block.
+        // Deep subsurface below ground_level - 1 is pure soil unless cut by a block or strata.
         let gl = self.ground_level();
-        if gl >= FLOOR && y_end <= (gl - 1) as u32
+        if self.strata().is_none()
+            && gl >= FLOOR
+            && y_end <= (gl - 1) as u32
             && self.layout.as_ref().is_none_or(|layout| layout.heightfield.is_none())
             && !bin.zones.iter().any(|&i| {
                 self.layout.as_ref().is_some_and(|r| r.zones[i].level.is_some())
@@ -3875,13 +3939,15 @@ impl Generator for RangeTerrain {
             .or_else(|| self.zone_height_bin(bin, x, z));
 
         if let Some(height) = course {
-            let live = (height.max(0) as u32)
+            let h_u = height.max(0) as u32;
+            let eff_surface = cut.map_or(h_u, |floor| h_u.min(floor.max(0) as u32));
+            let live = h_u
                 .saturating_sub(y0)
                 .min(out.len() as u32) as usize;
-            out[..live].fill(self.subsoil());
+            self.fill_subsurface(x, z, y0, &mut out[..live], eff_surface, false);
             out[live..].fill(0);
             if height > 0 {
-                if let Some(top) = (height as u32 - 1).checked_sub(y0) {
+                if let Some(top) = (h_u - 1).checked_sub(y0) {
                     if (top as usize) < out.len() {
                         let road = self.road_at_bin(bin, x, z, 0);
                         out[top as usize] = range_pad_surface(x, z, road);
@@ -3913,9 +3979,10 @@ impl Generator for RangeTerrain {
         };
 
         let mountain = self.rock_mound_bin(bin, x, z, ground);
+        let eff_surface = cut.map_or(ground, |floor| ground.min(floor.max(0) as u32));
         // Below or ending at natural ground, neither trees, rocks, walls nor targets apply.
         if y_end < ground && !mountain {
-            out.fill(self.subsoil());
+            self.fill_subsurface(x, z, y0, out, eff_surface, false);
             overlay_cut(out, y0);
             overlay_ramp(out, y0);
             if !blocks.is_empty() {
@@ -3926,7 +3993,7 @@ impl Generator for RangeTerrain {
         let lane = stock && (322..351).contains(&z) && x < 254 + shift;
         if y_end == ground {
             let soil = (ground - 1 - y0) as usize;
-            out[..soil].fill(self.subsoil());
+            self.fill_subsurface(x, z, y0, &mut out[..soil], eff_surface, mountain);
             if mountain {
                 let start = (gl as u32).saturating_sub(y0).min(soil as u32) as usize;
                 out[start..soil].fill(6);
@@ -4002,7 +4069,7 @@ impl Generator for RangeTerrain {
             .saturating_sub(1)
             .saturating_sub(y0)
             .min(live as u32) as usize;
-        material[..soil].fill(self.subsoil());
+        self.fill_subsurface(x, z, y0, &mut material[..soil], eff_surface, mountain);
         if mountain {
             let start = (gl as u32).saturating_sub(y0).min(soil as u32) as usize;
             material[start..soil].fill(6);
@@ -4115,7 +4182,9 @@ impl Generator for RangeTerrain {
                     if y as i32 == h - 1 {
                         range_pad_surface(x, z, road)
                     } else {
-                        self.subsoil()
+                        let h_u = h.max(0) as u32;
+                        let eff_surface = cut.map_or(h_u, |floor| h_u.min(floor.max(0) as u32));
+                        self.subsurface_at(x, y, z, eff_surface, false)
                     }
                 } else {
                     0
@@ -4127,7 +4196,9 @@ impl Generator for RangeTerrain {
                 if (y as i32) + 1 == h {
                     range_pad_surface(x, z, road)
                 } else {
-                    self.subsoil()
+                    let h_u = h.max(0) as u32;
+                    let eff_surface = cut.map_or(h_u, |floor| h_u.min(floor.max(0) as u32));
+                    self.subsurface_at(x, y, z, eff_surface, false)
                 }
             } else {
                 0
@@ -4155,7 +4226,8 @@ impl Generator for RangeTerrain {
             } else if mountain && y >= self.ground_level() as u32 {
                 6
             } else {
-                self.subsoil()
+                let eff_surface = cut.map_or(h, |floor| h.min(floor.max(0) as u32));
+                self.subsurface_at(x, y, z, eff_surface, mountain)
             };
         }
         // A massive rear wall channels the gas upward and sideways.
@@ -9049,6 +9121,9 @@ impl BlastRange {
             b.u32(96);
             b.u64(crate::blast::foundry::catalog_fingerprint());
         }
+        if let Some(m) = &self.mining {
+            m.regions.save_envelope(&mut b);
+        }
         self.matter.releases.save(&mut b);
         if let Some(gate) = self.plate_retry_gate {
             b.u32(94);
@@ -9233,7 +9308,11 @@ impl BlastRange {
             .iter()
             .chain(std::iter::once(&self.gun))
             .enumerate()
-            .filter(|(id, u)| u.skoba_form != 0 || self.drone_cargo(*id).is_some())
+            .filter(|(id, u)| {
+                u.skoba_form != 0
+                    || self.drone_cargo(*id).is_some()
+                    || self.drone_leg(*id) == Some(economy::construction::Leg::Returning)
+            })
             .collect();
         if !forms.is_empty() {
             b.u32(77);
@@ -9783,6 +9862,13 @@ impl BlastRange {
         if version == 96 {
             return None;
         }
+        let saved_mining_regions = if version == economy::mining_region::ENVELOPE_TAG {
+            let saved = economy::mining_region::SavedMiningRegions::read(&mut s)?;
+            version = s.u32();
+            Some(saved)
+        } else {
+            None
+        };
         let releases = if version == 95 {
             let pending = matter::release::Releases::read(&mut s)?;
             version = s.u32();
@@ -10770,6 +10856,16 @@ impl BlastRange {
             observe("construction", bytes.len() - s.left(), None);
             r.load_construction(&mut s, !explicit_skoba_forms)?;
         }
+        observe("mining_regions", bytes.len() - s.left(), None);
+        if let Some(saved) = saved_mining_regions {
+            r.mining.as_mut()?.regions.apply_loaded(
+                saved,
+                &r.units,
+                &r.matter.economy.ledger,
+                r.size,
+            )?;
+        }
+        observe("plate_retry_gate", bytes.len() - s.left(), None);
         if let Some(gate) = plate_retry_gate {
             if gate.backlog_len != r.collapse_backlog.len() {
                 return None;
@@ -10788,6 +10884,7 @@ impl BlastRange {
                 r.set_walking_ml_override(walking_ml);
             }
         }
+        observe("damage_detours", bytes.len() - s.left(), None);
         let total_slots = r.units.len() + 1;
         let (world_nx, world_nz) = (r.world.nx as i32, r.world.nz as i32);
         for (idx, d) in damage_detours {
@@ -10811,13 +10908,17 @@ impl BlastRange {
             }
             m.set_damage_detour(Some(d));
         }
+        observe("greben_sites", bytes.len() - s.left(), None);
         r.load_greben_sites(&greben_sites)?;
+        observe("valid_commander_site", bytes.len() - s.left(), None);
         if r.battle.actors.iter().enumerate().any(|(id, actor)| {
             matches!(actor.order, battle::Order::Build(site) if !r.valid_commander_site(id, site))
         }) {
             return None;
         }
+        observe("build_plans", bytes.len() - s.left(), None);
         r.build_plans=plans;r.validate_build_plans()?;
+        observe("blank_work", bytes.len() - s.left(), None);
         r.check_blank_work()?;
         if coarse {
             observe("coarse", bytes.len() - s.left(), None);
@@ -13535,6 +13636,7 @@ impl BlastRange {
         // Digging joins the queue last, under its own sub-pool, and the
         // drain's removals are credited before anything else reads them.
         self.step_lab_devices();
+        self.regions_pre_dig_phase();
         self.dig_phase();
         let normal_edit_budget = self.world.max_edits_per_tick;
         if battle_mode && self.battle.autonomous {

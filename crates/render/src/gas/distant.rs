@@ -100,9 +100,10 @@ pub fn encode_presentation(column: &[u16]) -> [u32; MAX_COLUMN_WORDS] {
 fn remap_material(raw: u16, remap_raw: bool) -> u32 {
     if remap_raw {
         match raw {
-            10 => 8,
-            12 => 11,
+            10 | 17 => 8,
+            12 | 19 => 11,
             16 => 13,
+            18 => 9,
             _ => u32::from(raw).min(14),
         }
     } else {
@@ -112,7 +113,7 @@ fn remap_material(raw: u16, remap_raw: bool) -> u32 {
 
 #[inline]
 fn is_ground(m: u32) -> bool {
-    matches!(m, 1 | 6 | 7 | 8)
+    matches!(m, 1 | 6 | 7 | 8 | 11)
 }
 
 #[inline]

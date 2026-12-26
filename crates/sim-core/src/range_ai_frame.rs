@@ -73,6 +73,52 @@ impl CommandRuntime {
                 {
                     autonomous = false;
                 }
+                Command::CreateMiningRegion {
+                    min,
+                    max,
+                    delivery,
+                    ..
+                } if autonomous
+                    && self
+                        .world
+                        .create_mining_region_admitted(phase, true, min, max, delivery) =>
+                {
+                    autonomous = false;
+                }
+                Command::RemoveMiningRegion { id }
+                    if autonomous
+                        && matches!(phase, Phase::Setup | Phase::Fighting)
+                        && self
+                            .world
+                            .mining_regions()
+                            .iter()
+                            .any(|r| r.id == id && r.allied) =>
+                {
+                    autonomous = false;
+                }
+                Command::ConfigureMiningRegion {
+                    id,
+                    mode,
+                    delivery,
+                    paused,
+                    finish,
+                } if autonomous
+                    && self
+                        .world
+                        .configure_mining_region_will_apply(
+                            phase, true, id, mode, delivery, paused, finish,
+                        ) =>
+                {
+                    autonomous = false;
+                }
+                Command::AssignMiningRegion { actor, region }
+                    if autonomous
+                        && self
+                            .world
+                            .assign_mining_region_will_apply(phase, true, actor, region) =>
+                {
+                    autonomous = false;
+                }
                 Command::Order {
                     actor,
                     order,

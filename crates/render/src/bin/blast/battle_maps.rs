@@ -79,10 +79,39 @@ impl Field {
 
 /// Keep workshop maps on their own terrain. Only menu starts use the catalogue.
 pub fn prepare(
+    layout: RangeLayout,
+    field: Option<&Field>,
+    swap: bool,
+    stock: [u64; 2],
+) -> Result<RangeLayout, String> {
+    prepare_with_doctrine(
+        layout,
+        field,
+        swap,
+        stock,
+        modding::range_economy::AiDoctrine::Adaptive,
+    )
+}
+
+#[allow(dead_code)] // Used by blast binary; battle-atlas example shares this module.
+pub fn prepare_with_doctrine(
+    layout: RangeLayout,
+    field: Option<&Field>,
+    swap: bool,
+    stock: [u64; 2],
+    doctrine: modding::range_economy::AiDoctrine,
+) -> Result<RangeLayout, String> {
+    prepare_with_doctrines(layout, field, swap, stock, None, doctrine)
+}
+
+#[allow(dead_code)] // Used by blast binary; battle-atlas example shares this module.
+pub fn prepare_with_doctrines(
     mut layout: RangeLayout,
     field: Option<&Field>,
     swap: bool,
     stock: [u64; 2],
+    allied_doctrine: Option<modding::range_economy::AiDoctrine>,
+    doctrine: modding::range_economy::AiDoctrine,
 ) -> Result<RangeLayout, String> {
     let width = layout.size[0] as i32;
     let depth = layout.size[2] as i32;
@@ -144,13 +173,76 @@ pub fn prepare(
             weapon: None,
         });
     }
-    layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+    let mut economy = modding::range_economy::RangeEconomy::stock();
+    if let Some(ai) = economy.balance.as_mut().and_then(|b| b.ai.as_mut()) {
+        ai.doctrine = doctrine;
+        ai.allied_doctrine = allied_doctrine;
+    }
+    layout.economy = Some(economy);
+    if layout.strata.is_none() {
+        let mut canonical = starts;
+        if canonical[0] > canonical[1] {
+            canonical.swap(0, 1);
+        }
+        let seed = (layout.size[0] ^ layout.size[2].rotate_left(7))
+            .wrapping_mul(0x9e37_79b9)
+            ^ (canonical[0][0] as u32).wrapping_mul(0x85eb_ca6b)
+            ^ (canonical[0][1] as u32).wrapping_mul(0xc2b2_ae35)
+            ^ (layout.canyons.len() as u32).wrapping_mul(0x27d4_eb2f)
+            ^ (layout.peaks.len() as u32).wrapping_mul(0x1656_67b1);
+        layout.strata = Some(strata_for_field(field.map(|f| f.name), seed));
+    }
     layout.ready = Some(RangeReady {
         commander_stock: stock[0],
         enemy_commander_stock: Some(stock[1]),
         ..Default::default()
     });
     Ok(layout)
+}
+
+#[allow(dead_code)] // Used by blast binary; battle-atlas example shares this module.
+pub fn field_strata_summary(name: &str) -> &'static str {
+    match name {
+        "Рудничный узел" => "ГЕОЛОГИЯ: ФЕРРИТ · БОГАТЫЕ ЖИЛЫ",
+        "Каньонный рубеж" | "Базальтовый разлом" => "ГЕОЛОГИЯ: ОТКРЫТЫЙ ФЕРРИТ · ЭНЕРГОШВЫ",
+        "Кальдера" => "ГЕОЛОГИЯ: ЭНЕРГОПЛАСТЫ · ГЛУБИННАЯ РУДА",
+        "Горный перевал" | "Ветреный хребет" => "ГЕОЛОГИЯ: СКЛАДЧАТАЯ ПОРОДА · ГРАВИЙ",
+        _ => "ГЕОЛОГИЯ: КОРЕННАЯ ПОРОДА · РУДНЫЕ ВЫХОДЫ",
+    }
+}
+
+fn strata_for_field(name: Option<&str>, seed: u32) -> modding::range::RangeStrata {
+    let mut s = modding::range::RangeStrata::stock_for_seed(seed);
+    match name {
+        Some("Рудничный узел") => {
+            s.ferrite_band = 18;
+            s.ferrite_cutoff = 92;
+            s.rich_band = 20;
+            s.rich_cutoff = 112;
+        }
+        Some("Каньонный рубеж" | "Базальтовый разлом") => {
+            s.overburden = 10;
+            s.fold_amp = 30;
+            s.ferrite_band = 16;
+            s.ferrite_cutoff = 98;
+            s.energy_cutoff = 114;
+        }
+        Some("Кальдера") => {
+            s.overburden = 12;
+            s.energy_band = 14;
+            s.energy_cutoff = 98;
+            s.rich_depth = 78;
+            s.rich_cutoff = 118;
+        }
+        Some("Горный перевал" | "Ветреный хребет") => {
+            s.tilt_x_milli = 26;
+            s.tilt_z_milli = -22;
+            s.fold_amp = 26;
+        }
+        _ => {}
+    }
+    debug_assert!(s.valid());
+    s
 }
 
 /// Free-placement sandbox on any menu battlefield: preserves terrain/survey identity,

@@ -142,8 +142,9 @@ fn order_terms(p: &Production, id: usize, kind: RangeUnitKind, units: &[RangeUni
     if rules.timed_upgrades && next_factory(units[id].kind)==Some(kind) {
         let full=p.costs[kind.index()];
         let cost=full.saturating_sub(matter.economy.ledger.held(matter.body_container(id)));
+        let rate=rules.upgrade_print_per_second(kind);
         let ticks=(u128::from(cost)*crate::TICKS_PER_SECOND as u128)
-            .div_ceil(u128::from(rules.print_per_second)).clamp(1,u128::from(u32::MAX)) as u32;
+            .div_ceil(u128::from(rate)).clamp(1,u128::from(u32::MAX)) as u32;
         (cost,ticks)
     } else {
         let ticks = throughput_ticks(p.build[kind.index()],rules.factory_speed(units[id].kind));
@@ -400,8 +401,9 @@ impl Mining {
             p.build[i] = k.build_secs.saturating_mul(crate::TICKS_PER_SECOND as u32);
             if is_factory(k.kind) && self.data.balance.as_ref().is_some_and(|b|b.timed_upgrades) {
                 let rules=self.data.balance.as_ref().unwrap();
+                let rate=rules.upgrade_print_per_second(k.kind);
                 let full=(u128::from(p.costs[i])*crate::TICKS_PER_SECOND as u128)
-                    .div_ceil(u128::from(rules.print_per_second)).clamp(1,u128::from(u32::MAX)) as u32;
+                    .div_ceil(u128::from(rate)).clamp(1,u128::from(u32::MAX)) as u32;
                 p.build[i]=p.build[i].max(full);
             }
         }
@@ -693,13 +695,14 @@ impl BlastRange {
             if paid >= price && line.ticks >= ticks { continue; }
             let store_ready=m.haul().is_some_and(|h| self.matter.economy.ledger.held(h.store(self.allied(id)))>0)
                 && (!is_factory(self.units[id].kind) || self.supply_radius()==0 || self.factory_supply_connected(id));
+            let commander_reach = self.commander_supply_reach();
             let commander_ready=self.units.iter().enumerate().any(|(other,u)| {
                 if !u.status.alive || u.kind!=RangeUnitKind::Commander || self.allied(other)!=self.allied(id)
                     || self.tank_held(other).unwrap_or(0)==0 { return false; }
                 let a=u.motion.pos; let b=self.units[id].motion.pos;
                 let dx=i64::from(a[0].to_int_trunc())-i64::from(b[0].to_int_trunc());
                 let dz=i64::from(a[2].to_int_trunc())-i64::from(b[2].to_int_trunc());
-                dx*dx+dz*dz<=400_i64.pow(2)
+                dx*dx+dz*dz<=commander_reach.pow(2)
             });
             let needed=(u128::from(price)*u128::from((line.ticks+1).min(ticks))).div_ceil(u128::from(ticks)) as u64;
             if paid>=needed || store_ready || commander_ready { requests[id]=self.production_power(id); }
@@ -1235,6 +1238,7 @@ impl BlastRange {
         let b = self.units[commander].motion.pos;
         let dx = i64::from(a[0].to_int_trunc() - b[0].to_int_trunc());
         let dz = i64::from(a[2].to_int_trunc() - b[2].to_int_trunc());
+        let commander_reach = self.commander_supply_reach();
         let Some(m) = self.mining.as_mut() else { return false; };
         let (Some(p), Some(h), Some(tank)) = (m.production.as_mut(), m.haul.as_ref(), m.tanks.get(commander).copied().flatten()) else { return false; };
         let Some(line) = p.line(actor) else { return false; };
@@ -1242,7 +1246,7 @@ impl BlastRange {
         let blank = line.blank;
         let store = h.store(side);
         let ledger = &mut self.matter.economy.ledger;
-        let near = dx * dx + dz * dz <= 400_i64.pow(2);
+        let near = dx * dx + dz * dz <= commander_reach.pow(2);
         let tank_room = if near { ledger.room(tank) } else { 0 };
         if ledger.held(blank) > ledger.room(store).saturating_add(tank_room) { return false; }
         if near {
@@ -1270,8 +1274,9 @@ impl BlastRange {
             for (id, u) in self.units.iter().enumerate() {
                 if u.status.alive && matches!(u.kind, RangeUnitKind::GrebenStorage | RangeUnitKind::Base)
                     && !self.unit_under_construction(id) {
-                    sources.entry((sides[id], u.at[0].div_euclid(cell), u.at[2].div_euclid(cell)))
-                        .or_default().push((id, u.at));
+                    let pos = u.motion.pos.map(|v| v.to_int_trunc());
+                    sources.entry((sides[id], pos[0].div_euclid(cell), pos[2].div_euclid(cell)))
+                        .or_default().push((id, pos));
                 }
             }
         }
@@ -1279,13 +1284,14 @@ impl BlastRange {
             self.units.iter().enumerate().filter(|(id, u)| u.status.alive && is_factory(u.kind)
                 && !self.unit_under_construction(*id)).filter_map(|(id, u)| {
                 let cell = supply.0 as i32;
-                let x = u.at[0].div_euclid(cell);
-                let z = u.at[2].div_euclid(cell);
+                let pos = u.motion.pos.map(|v| v.to_int_trunc());
+                let x = pos[0].div_euclid(cell);
+                let z = pos[2].div_euclid(cell);
                 let (d, source) = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
                     .filter_map(|(dx, dz)| sources.get(&(sides[id], x + dx, z + dz)))
                     .flatten().filter_map(|(source, at)| {
-                        let dx = i64::from(at[0]) - i64::from(u.at[0]);
-                        let dz = i64::from(at[2]) - i64::from(u.at[2]);
+                        let dx = i64::from(at[0]) - i64::from(pos[0]);
+                        let dz = i64::from(at[2]) - i64::from(pos[2]);
                         let d = (dx * dx + dz * dz) as u64;
                         (d <= u64::from(supply.0).pow(2)).then_some((d, *source))
                     }).min()?;
@@ -1295,6 +1301,7 @@ impl BlastRange {
         let terms: BTreeMap<_,_>=self.mining.as_ref().and_then(|m| m.production.as_ref())
             .map(|p| p.lines.iter().map(|line| (line.slot,line_terms(p,line,&self.units,&self.matter,self.economic_rules()))).collect())
             .unwrap_or_default();
+        let commander_reach = self.commander_supply_reach();
         let Some(m) = self.mining.as_mut() else {
             return;
         };
@@ -1303,6 +1310,7 @@ impl BlastRange {
             haul,
             reclaim,
             tanks,
+            regions,
             ..
         } = m;
         let Some(p) = production.as_mut() else {
@@ -1339,11 +1347,35 @@ impl BlastRange {
             let existing = p.pipes.get(&id).copied();
             let paid = existing.map_or(0, |pipe| ledger.held(pipe.container));
             let missing = cost.saturating_sub(paid);
-            if ledger.held(store) < missing { continue; }
+            let store_avail = ledger.held(store);
+            let near_cmd = if store_avail < missing {
+                let from = self.units[id].motion.pos;
+                self.units.iter().enumerate().filter_map(|(cid, cu)| {
+                    if cu.kind != RangeUnitKind::Commander || !cu.status.alive || sides[cid] != sides[id] {
+                        return None;
+                    }
+                    let tank = tanks.get(cid).copied().flatten()?;
+                    let cp = cu.motion.pos;
+                    let dx = i64::from(cp[0].to_int_trunc() - from[0].to_int_trunc());
+                    let dz = i64::from(cp[2].to_int_trunc() - from[2].to_int_trunc());
+                    let d = dx * dx + dz * dz;
+                    (d <= commander_reach.pow(2) && ledger.held(tank) > 0).then_some((d, cid, tank))
+                }).min_by_key(|&(d, cid, _)| (d, cid)).map(|(_, _, tank)| tank)
+            } else {
+                None
+            };
+            let cmd_avail = near_cmd.map_or(0, |tank| ledger.held(tank));
+            if store_avail.saturating_add(cmd_avail) < missing { continue; }
             let pipe = existing.unwrap_or_else(|| Pipeline {
                 source, container: ledger.create(Kind::Pipeline, 0, Amount::MAX)
             });
-            assert_eq!(ledger.transfer(store, pipe.container, missing), missing);
+            let from_store = ledger.transfer(store, pipe.container, missing);
+            let rem = missing - from_store;
+            if rem > 0 {
+                let tank = near_cmd.expect("checked nearby commander pipeline reserve");
+                assert_eq!(ledger.transfer(tank, pipe.container, rem), rem);
+                regions.clamp_mix_to_held(tank, ledger.held(tank));
+            }
             p.pipes.insert(id, Pipeline { source, ..pipe });
         }
         if p.lines.is_empty() { return; }
@@ -1384,10 +1416,11 @@ impl BlastRange {
                         let dx = i64::from(p[0].to_int_trunc() - from[0].to_int_trunc());
                         let dz = i64::from(p[2].to_int_trunc() - from[2].to_int_trunc());
                         let d = dx * dx + dz * dz;
-                        (d <= 400_i64.pow(2) && ledger.held(tank) > 0).then_some((d, id, tank))
+                        (d <= commander_reach.pow(2) && ledger.held(tank) > 0).then_some((d, id, tank))
                     }).min_by_key(|&(d, id, _)| (d, id));
                     if let Some((_, _, tank)) = source {
                         moved += ledger.transfer(tank, line.blank, want - moved);
+                        regions.clamp_mix_to_held(tank, ledger.held(tank));
                     }
                 }
                 p.paid += moved;
@@ -1774,7 +1807,15 @@ impl BlastRange {
             if id >= units {return None;}
             let rules=data.balance.as_ref().unwrap_or_else(|| modding::range_economy::Balance::legacy());
             let upgrading=rules.timed_upgrades && next_factory(kinds[id])==Some(queue[0]);
-            let max_ticks=if upgrading {p.build[front]} else {throughput_ticks(p.build[front],rules.factory_speed(kinds[id]))};
+            let max_ticks=if upgrading {
+                let rate = rules.upgrade_print_per_second(queue[0]).max(1);
+                ((u128::from(p.costs[front]) * crate::TICKS_PER_SECOND as u128)
+                    .div_ceil(u128::from(rate))
+                    .clamp(1, u128::from(u32::MAX)) as u32)
+                    .max(p.build[front])
+            } else {
+                throughput_ticks(p.build[front],rules.factory_speed(kinds[id]))
+            };
             if p.lines.last().is_some_and(|l| l.slot >= slot)
                 || !queue.iter().all(|k| data.produces(kinds[id], *k))
                 || !blank_ok(blank)

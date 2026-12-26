@@ -83,6 +83,7 @@ fn blank_layout(side: u32, ground: i32) -> Result<RangeLayout, String> {
     layout.lab_devices.clear();
     layout.procedural_relief = false;
     layout.subsoil_material = 1;
+    layout.strata = None;
     layout.forest_regions = Some(Vec::new());
     layout.economy = None;
     layout.ready = None;
@@ -98,6 +99,9 @@ pub fn bases(side: u32, ground: i32) -> Result<RangeLayout, String> {
     let mut layout = blank_layout(side, ground)?;
     let p = side as i32 / 4;
     layout.battle = true;
+    layout.strata = Some(crate::range::RangeStrata::stock_for_seed(
+        side.wrapping_mul(0x9e37_79b9) ^ (ground as u32),
+    ));
     layout.economy = Some(crate::range_economy::RangeEconomy::stock());
     layout.ready = Some(crate::range::RangeReady {
         store: 30_000_000,

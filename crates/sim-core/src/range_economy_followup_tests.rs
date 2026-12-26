@@ -9,7 +9,7 @@ fn scene() -> BlastRange {
         RangeBlock{min:[0,0,0],max:[1600,16,1600],material:1}];
     l.units=vec![
         RangeUnitDef{kind:RangeUnitKind::Commander,allied:true,at:[500,16,700],weapon:None},
-        RangeUnitDef{kind:RangeUnitKind::Base,allied:true,at:[500,16,1200],weapon:None},
+        RangeUnitDef{kind:RangeUnitKind::Base,allied:true,at:[1300,16,1250],weapon:None},
     ];
     let mut e=modding::range_economy::RangeEconomy::stock();
     e.production.as_mut().unwrap().producers.retain(|p|p.kind==RangeUnitKind::GrebenStorage);
@@ -64,7 +64,7 @@ fn queued_crew_waits_for_resources_uses_power_and_returns_to_its_own_pads() {
     let mut r=scene();
     let tank=r.mining().unwrap().tank(0).unwrap();
     let store=r.mining().unwrap().haul().unwrap().store(true);
-    r.matter.economy.ledger.generate(tank,100_000_000);
+    r.matter.economy.ledger.generate(tank,200_000_000);
     let site=r.create_construction_site(RangeUnitKind::GrebenStorage,true,[900,16,700]).unwrap();
     r.set_construction_quota(site,0);
     let price=r.construction_sites()[site].required;
@@ -115,7 +115,7 @@ fn queued_crew_waits_for_resources_uses_power_and_returns_to_its_own_pads() {
         let c=r.mining.as_ref().unwrap().construction.as_ref().unwrap();
         assert_eq!(usize::from(c.drones[&(id as u16)].home),home);
         assert_eq!(c.drones[&(id as u16)].leg,Leg::Idle);
-        assert_eq!(r.units[id].at,r.units[home].world_pos(voxel::unit::GREBEN_DRONE_PADS[rank]));
+        assert_eq!(r.units[id].at,r.units[home].greben_drone_pad(rank));
     }
     assert!(r.matter.economy.ledger.balanced());
     let back=restore(&r);assert_eq!(back.state_hash(),r.state_hash());
@@ -126,7 +126,7 @@ fn queued_crew_waits_for_resources_uses_power_and_returns_to_its_own_pads() {
 fn queued_crew_can_be_cancelled_without_spending_matter_and_old_rules_remain_optional() {
     let mut r=scene();
     let tank=r.mining().unwrap().tank(0).unwrap();
-    r.matter.economy.ledger.generate(tank,100_000_000);
+    r.matter.economy.ledger.generate(tank,200_000_000);
     let site=r.create_construction_site(RangeUnitKind::GrebenStorage,true,[900,16,700]).unwrap();
     let price=r.construction_sites()[site].required;
     assert_eq!(r.commander_print_step(0,site,400,price),price);

@@ -326,7 +326,7 @@ fn distant_surface(q:vec2<u32>)->vec2<u32> {
     }
     return w;
 }
-fn distant_natural(m:u32)->bool {return m==1u || (m>=6u && m<=8u);}
+fn distant_natural(m:u32)->bool {return m==1u || (m>=6u && m<=8u) || m==11u;}
 
 // Fit only the exposed natural interface. The solids must overlap below
 // both caps, so a nearby roof across a void cannot become a slope.

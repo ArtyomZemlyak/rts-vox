@@ -950,6 +950,7 @@ pub(super) fn build(
                         ("Ехать", Action::CrawlerMode(CrawlerMode::Move)),
                         ("Сбор", Action::CrawlerMode(CrawlerMode::Reclaim)),
                         ("Бурить", Action::CrawlerMode(CrawlerMode::Drill)),
+                        ("Участок", Action::MiningRegionTool),
                     ];
                     for (idx, (label, action)) in segments.into_iter().enumerate() {
                         if idx > 0 {

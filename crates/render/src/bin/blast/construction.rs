@@ -638,26 +638,68 @@ fn available_mass_for(
 ) -> Option<u64> {
     match context {
         Context::Hidden | Context::Sandbox => None,
-        Context::Factory(_) => publication
-            .and_then(|p| p.matter_total)
-            .or_else(|| sim.side_store(true))
-            .map(|(held, _)| held),
+        Context::Factory(actor) => {
+            if let Some(p) = publication.filter(|p| p.view.is_none()) {
+                return p.matter_total.map(|(held, _)| held);
+            }
+            let Some(p_unit) = sim.units.get(actor).filter(|u| u.status.alive) else {
+                return publication
+                    .and_then(|p| p.matter_total)
+                    .or_else(|| sim.side_store(true))
+                    .map(|(held, _)| held);
+            };
+            let store_connected = p_unit.kind == RangeUnitKind::GrebenStorage
+                || sim.supply_radius() == 0
+                || sim.factory_supply_connected(actor);
+            let mut total = if store_connected {
+                sim.side_store(true).map_or(0, |(h, _)| h)
+            } else {
+                0
+            };
+            let reach2 = sim.commander_supply_reach().pow(2);
+            let fp = p_unit.motion.pos;
+            for (cid, cu) in sim.units.iter().enumerate() {
+                if cu.status.alive
+                    && sim.allied(cid)
+                    && cu.kind == RangeUnitKind::Commander
+                    && !sim.unit_under_construction(cid)
+                {
+                    let cp = cu.motion.pos;
+                    let dx = i64::from(cp[0].to_int_trunc() - fp[0].to_int_trunc());
+                    let dz = i64::from(cp[2].to_int_trunc() - fp[2].to_int_trunc());
+                    if dx * dx + dz * dz <= reach2 {
+                        total = total.saturating_add(sim.tank_fill(cid).map_or(0, |(h, _)| h));
+                    }
+                }
+            }
+            Some(total)
+        }
         Context::Engineer(actor) => {
-            let store = publication
-                .and_then(|p| p.matter_total)
-                .or_else(|| sim.side_store(true))
-                .map(|(held, _)| held);
+            if let Some(p) = publication.filter(|p| p.view.is_none()) {
+                return p.matter_total.map(|(held, _)| held);
+            }
+            let store = sim.side_store(true).map(|(held, _)| held);
             if sim
                 .units
                 .get(actor)
                 .is_some_and(|u| u.kind == RangeUnitKind::Commander)
             {
                 let tank = sim.tank_fill(actor).map(|(h, _)| h);
-                match (store, tank) {
-                    (Some(a), Some(b)) => Some(a.saturating_add(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
+                let has_drones = sim.units.iter().enumerate().any(|(id, u)| {
+                    u.status.alive && sim.allied(id) && u.kind == RangeUnitKind::SkobaDrone
+                });
+                let near_store = has_drones
+                    || sim.commander_accessible_matter(actor) > tank.unwrap_or(0)
+                    || store == Some(0);
+                if near_store {
+                    match (store, tank) {
+                        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    }
+                } else {
+                    tank
                 }
             } else {
                 store
@@ -696,25 +738,56 @@ fn live_quote(
                     Some(power),
                 )
             } else {
-                let mass = sim.production_cost(kind);
                 let rules = sim.economic_rules();
-                let req_t = locked_tier.unwrap_or_else(|| tier(kind).max(1));
-                let idx = usize::from(req_t.saturating_sub(1)).min(3);
-                let power = rules.factory_power[idx];
-                let speed_pct = u64::from(rules.factory_speed_percent[idx].max(1));
-                let base_secs = sim
-                    .mining()
-                    .and_then(|m| m.data().kinds.iter().find(|k| k.kind == kind))
-                    .map_or(0, |k| u64::from(k.build_secs));
-                let raw_ticks =
-                    (base_secs * sim_core::TICKS_PER_SECOND as u64 * 100).div_ceil(speed_pct);
-                let ticks = (raw_ticks > 0).then_some(raw_ticks);
-                (
-                    mass,
-                    ticks.map(|t| power.saturating_mul(t)),
-                    ticks,
-                    Some(power),
-                )
+                let prev_factory = match kind {
+                    RangeUnitKind::KilFactoryT2 => Some(RangeUnitKind::KilFactoryT1),
+                    RangeUnitKind::KilFactoryT3 => Some(RangeUnitKind::KilFactoryT2),
+                    RangeUnitKind::KilFactoryT4 => Some(RangeUnitKind::KilFactoryT3),
+                    _ => None,
+                };
+                if rules.timed_upgrades && prev_factory.is_some() {
+                    let prev = prev_factory.unwrap();
+                    let full = sim
+                        .production_cost(kind)
+                        .or_else(|| sim.construction_cost(kind));
+                    let prev_cost = sim
+                        .production_cost(prev)
+                        .or_else(|| sim.construction_cost(prev))
+                        .unwrap_or(0);
+                    let delta = full.map(|f| f.saturating_sub(prev_cost));
+                    let power = rules.print_power;
+                    let rate = rules.upgrade_print_per_second(kind).max(1);
+                    let ticks = delta.map(|d| {
+                        (u128::from(d) * sim_core::TICKS_PER_SECOND as u128)
+                            .div_ceil(u128::from(rate))
+                            .clamp(1, u128::from(u64::MAX)) as u64
+                    });
+                    (
+                        delta,
+                        ticks.map(|t| power.saturating_mul(t)),
+                        ticks,
+                        Some(power),
+                    )
+                } else {
+                    let mass = sim.production_cost(kind);
+                    let req_t = locked_tier.unwrap_or_else(|| tier(kind).max(1));
+                    let idx = usize::from(req_t.saturating_sub(1)).min(3);
+                    let power = rules.factory_power[idx];
+                    let speed_pct = u64::from(rules.factory_speed_percent[idx].max(1));
+                    let base_secs = sim
+                        .mining()
+                        .and_then(|m| m.data().kinds.iter().find(|k| k.kind == kind))
+                        .map_or(0, |k| u64::from(k.build_secs));
+                    let raw_ticks =
+                        (base_secs * sim_core::TICKS_PER_SECOND as u64 * 100).div_ceil(speed_pct);
+                    let ticks = (raw_ticks > 0).then_some(raw_ticks);
+                    (
+                        mass,
+                        ticks.map(|t| power.saturating_mul(t)),
+                        ticks,
+                        Some(power),
+                    )
+                }
             }
         }
         Context::Engineer(actor) => {
@@ -761,13 +834,11 @@ fn live_quote(
                 let work = ticks.map(|t| pps.saturating_mul(t));
                 (mass, work, ticks, Some(pps))
             } else {
-                let pps = rules.drone_power;
-                let batch = rules.drone_batch.max(1);
-                let ticks = mass.map(|m| {
-                    m.div_ceil(batch)
-                        .saturating_mul(u64::from(rules.drone_service_ticks.max(1)))
-                });
-                let work = ticks.map(|t| pps.saturating_mul(t));
+                let pps = rules.print_power;
+                let rate = rules.print_per_second.max(1);
+                let ticks = mass
+                    .map(|m| (m.saturating_mul(sim_core::TICKS_PER_SECOND as u64)).div_ceil(rate));
+                let work = mass.map(|m| sim.construction_energy_estimate(m));
                 (mass, work, ticks, Some(pps))
             }
         }
@@ -4306,15 +4377,35 @@ pub fn refresh(
                             economy_display::mass(cost)
                         )
                     } else {
-                        format!(
-                            "Нет склада в радиусе {} м — завод не получает массу.",
-                            scene.sim.supply_radius() / 10
-                        )
+                        let reach = scene.sim.commander_supply_reach();
+                        let fp = scene.sim.units[actor].motion.pos;
+                        let cmd_feeding = scene.sim.units.iter().enumerate().any(|(cid, cu)| {
+                            cu.status.alive
+                                && scene.sim.allied(cid)
+                                && cu.kind == RangeUnitKind::Commander
+                                && {
+                                    let cp = cu.motion.pos;
+                                    let dx = i64::from(cp[0].to_int_trunc() - fp[0].to_int_trunc());
+                                    let dz = i64::from(cp[2].to_int_trunc() - fp[2].to_int_trunc());
+                                    dx * dx + dz * dz <= reach * reach
+                                }
+                        });
+                        if cmd_feeding {
+                            format!(
+                                "Прямое снабжение от командира ({} м) · постройте «Базу» или «Гребень» для складской сети.",
+                                reach / 10
+                            )
+                        } else {
+                            format!(
+                                "Нет склада в радиусе {} м и командира в {} м — завод не получает массу.",
+                                scene.sim.supply_radius() / 10,
+                                reach / 10
+                            )
+                        }
                     }
                 } else if let Context::Engineer(actor) = context {
                     if scene.sim.units[actor].kind == RangeUnitKind::Commander {
-                        let reach =
-                            sim_core::blast::economy::construction::COMMANDER_SUPPLY_REACH / 10;
+                        let reach = scene.sim.commander_supply_reach() / 10;
                         format!(
                             "Shift: очередь · ПКМ по плану: продолжить · Снабжение командира: {reach} м"
                         )

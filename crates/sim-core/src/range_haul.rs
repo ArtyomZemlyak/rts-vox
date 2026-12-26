@@ -48,7 +48,7 @@ enum Leg {
 /// The haul's state on a layout whose economy has a bank section.
 #[derive(Clone)]
 pub(crate) struct Haul {
-    bank: RangeBank,
+    pub(crate) bank: RangeBank,
     /// Allied store (container 1), enemy store (appended).
     stores: [ContainerId; 2],
     /// Whether each unit slot is allied.
@@ -321,9 +321,11 @@ impl Haul {
 impl Mining {
     /// Whether this digger is away hauling.
     pub(crate) fn hauling(&self, id: usize) -> bool {
-        self.haul
-            .as_ref()
-            .is_some_and(|h| matches!(h.legs[id], Leg::Hauling(_)))
+        self.regions.hauling_to_hopper(id)
+            || self
+                .haul
+                .as_ref()
+                .is_some_and(|h| matches!(h.legs[id], Leg::Hauling(_)))
     }
     /// The dig phase found no room for the next cell. Without a bank the
     /// full tank simply stops digging (ADR-672).
@@ -337,6 +339,7 @@ impl Mining {
         if let Some(leg) = self.haul.as_mut().and_then(|h| h.legs.get_mut(id)) {
             *leg = Leg::Digging;
         }
+        self.regions.clear_unit_assignment(id);
     }
     pub(crate) fn haul(&self) -> Option<&Haul> {
         self.haul.as_ref()
@@ -395,7 +398,9 @@ impl BlastRange {
         }
         self.units[id].motion.pilot = None;
         self.units[id].motion.stop();
-        self.mining.as_mut().unwrap().haul.as_mut().unwrap().legs[id] = Leg::Hauling(Some(dock));
+        let m = self.mining.as_mut().unwrap();
+        m.regions.hopper_trips.remove(&(id as u16));
+        m.haul.as_mut().unwrap().legs[id] = Leg::Hauling(Some(dock));
         self.battle.autonomous = false;
         Outcome::Applied
     }
@@ -427,7 +432,20 @@ impl BlastRange {
                 self.append_large_debris_obstacles(&mut debris_obstacles);
                 select_crawler_bay(&self.world, &self.rubble, &self.units, &debris_obstacles, id, dock, face)
             }
-            battle::Order::Hold => greben_bays(&self.units[dock])[id % 2],
+            battle::Order::Hold => {
+                let pref = greben_bays(&self.units[dock])[id % 2];
+                let mut debris_obstacles = Vec::new();
+                self.append_large_debris_obstacles(&mut debris_obstacles);
+                select_crawler_bay(
+                    &self.world,
+                    &self.rubble,
+                    &self.units,
+                    &debris_obstacles,
+                    id,
+                    dock,
+                    [pref[0], 0, pref[1]],
+                )
+            }
             _ => return None,
         };
         Some((dock, bay))
@@ -475,6 +493,28 @@ impl BlastRange {
     /// ceiling and unload — right after the dig credit, so a tank filled
     /// by this tick's drain turns the same tick.
     pub(crate) fn haul_phase(&mut self) {
+        let mut full = {
+            let Some(m) = self.mining.as_mut() else {
+                return;
+            };
+            let Some(h) = m.haul.as_mut() else {
+                return;
+            };
+            std::mem::replace(&mut h.full, vec![false; self.units.len()])
+        };
+        if !matches!(
+            self.battle.phase,
+            battle::Phase::Setup | battle::Phase::Fighting
+        ) {
+            return;
+        }
+        self.hopper_haul_phase(&mut full);
+        let preferred_docks: Vec<Option<u16>> = (0..self.units.len())
+            .map(|id| match self.preferred_crawler_delivery(id) {
+                super::mining_region::DeliveryTarget::Dock(d) => Some(d),
+                _ => None,
+            })
+            .collect();
         let mut returned = Vec::new();
         {
             let Self {
@@ -496,15 +536,12 @@ impl BlastRange {
                 tanks,
                 inflight,
                 haul,
+                regions,
                 ..
             } = m;
             let Some(h) = haul.as_mut() else {
                 return;
             };
-            let full = std::mem::replace(&mut h.full, vec![false; units.len()]);
-            if !matches!(battle.phase, battle::Phase::Setup | battle::Phase::Fighting) {
-                return;
-            }
             let ledger = &mut matter.economy.ledger;
             // A dock that died lowers its side's cap; the excess is lost to
             // OverCap (07-economy, order on a store's destruction).
@@ -517,6 +554,10 @@ impl BlastRange {
             let mut need = Vec::new();
             let mut trips = Vec::new();
             for id in 0..units.len() {
+                if regions.hauling_to_hopper(id) {
+                    h.legs[id] = Leg::Digging;
+                    continue;
+                }
                 // The commander's tank is its construction stock, not a
                 // crawler delivery load. Reclaim must never send it to a dock.
                 if units[id].kind == modding::range::RangeUnitKind::Commander {
@@ -535,7 +576,7 @@ impl BlastRange {
                     Some(battle::Order::Hold)
                         if units[id].status.alive
                             && units[id].kind == modding::range::RangeUnitKind::Crawler
-                            && matches!(h.legs[id], Leg::Hauling(_)) =>
+                            && (matches!(h.legs[id], Leg::Hauling(_)) || full[id]) =>
                     {
                         units[id].motion.pos.map(|v| v.to_int_trunc())
                     }
@@ -550,7 +591,12 @@ impl BlastRange {
                     if !(full[id] && inflight[id] == 0 && ledger.held(tank) > 0) {
                         continue;
                     }
-                    h.legs[id] = Leg::Hauling(None);
+                    let explicit_dock = preferred_docks
+                        .get(id)
+                        .copied()
+                        .flatten()
+                        .filter(|&d| h.dock_ok(data, units, id, usize::from(d)));
+                    h.legs[id] = Leg::Hauling(explicit_dock);
                 }
                 let dig_reach = data.kind(units[id].kind).map_or(0, |k| k.dig_reach);
                 match h.legs[id] {
@@ -618,7 +664,6 @@ impl BlastRange {
                     &mut debris_obstacles,
                 );
             }
-            let (num, den) = (h.bank.refine_num, h.bank.refine_den);
             for t in trips {
                 let is_crawler = units[t.id].kind == modding::range::RangeUnitKind::Crawler;
                 let is_greben_crawler =
@@ -630,7 +675,16 @@ impl BlastRange {
                     i64::from(h.bank.unload_reach)
                 };
                 let unload_origin = if is_greben_crawler && manual {
-                    greben_bays(&units[t.dock])[t.id % 2]
+                    let pref = greben_bays(&units[t.dock])[t.id % 2];
+                    select_crawler_bay(
+                        world,
+                        rubble,
+                        units,
+                        &debris_obstacles,
+                        t.id,
+                        t.dock,
+                        [pref[0], 0, pref[1]],
+                    )
                 } else if is_greben_crawler {
                     select_crawler_bay(world, rubble, units, &debris_obstacles, t.id, t.dock, t.face)
                 } else {
@@ -674,9 +728,6 @@ impl BlastRange {
                 // books everything taken and not delivered as RefiningLoss,
                 // so a full tank into a full store would vanish into the sink.
                 let store = h.store_of(t.id);
-                let room = u128::from(ledger.room(store));
-                let fits = (room * u128::from(den) / u128::from(num)).min(u128::from(u64::MAX));
-                let cargo = ledger.held(t.tank);
                 // Greben receives a load over time, keeping the physical docking
                 // connection visible while preserving exact ledger accounting.
                 let limit = if is_greben_crawler
@@ -691,16 +742,17 @@ impl BlastRange {
                 } else {
                     u64::MAX
                 };
-                let want = cargo.min(fits as u64).min(limit);
-                // Room that refines into nothing takes nothing: the cargo would
-                // trickle into the sink a unit a tick. The last of a load
-                // refines whole, losses and all, and empties the tank.
-                if want > 0
-                    && (want == cargo || u128::from(want) * u128::from(num) >= u128::from(den))
-                {
-                    h.delivered += ledger.refine(t.tank, store, want, num, den);
-                    h.unloaded += want;
-                }
+                let (unloaded, delivered) = regions.refine_at_dock(
+                    ledger,
+                    data,
+                    h.bank,
+                    t.tank,
+                    store,
+                    t.dock as u16,
+                    limit,
+                );
+                h.delivered += delivered;
+                h.unloaded += unloaded;
                 if ledger.held(t.tank) > 0 {
                     // The store is full: the cargo waits at the dock.
                     continue;

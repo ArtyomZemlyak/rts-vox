@@ -112,7 +112,7 @@ impl Element {
             || self.shields.len() > 4
             || self.blocks.is_empty() && self.units.is_empty() && self.shields.is_empty()
             || self.blocks.iter().any(|b| {
-                ![0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12].contains(&b.material)
+                ![0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 17, 18, 19].contains(&b.material)
                     || (0..3).any(|a| b.min[a] >= b.max[a] || b.min[a] < -128 || b.max[a] > 128)
                     || b.min[1] < 0
             })

@@ -864,7 +864,12 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
     let c = app.world().resource::<Catalog>();
     assert_eq!(
         choices(c, &app.world().resource::<Scene>().sim),
-        vec![RangeUnitKind::KilFactoryT4]
+        vec![
+            RangeUnitKind::KilFactoryT4,
+            RangeUnitKind::PryahaT4,
+            RangeUnitKind::KupelT4,
+            RangeUnitKind::NimbusT4,
+        ]
     );
     assert_eq!(c.page, 0);
 }
@@ -998,6 +1003,15 @@ fn actual_hover_and_capture_preview_share_the_real_quote_island() {
     assert_eq!(app.world().get::<Text>(label).unwrap().0,hover);
     let node=app.world().get::<Node>(tip).unwrap();
     assert_eq!((node.left,node.top,node.bottom,node.width),placement);
+
+    let sim=&app.world().resource::<Scene>().sim;
+    let cat=app.world().resource::<Catalog>();
+    let locked_t3=live_quote(cat,sim,None,RangeUnitKind::KilFactoryT3);
+    let expected_delta=sim.construction_cost(RangeUnitKind::KilFactoryT3).unwrap()
+        .saturating_sub(sim.construction_cost(RangeUnitKind::KilFactoryT2).unwrap());
+    assert_eq!(locked_t3.mass,Some(expected_delta),"locked T3 factory upgrade preview must quote incremental delta");
+    assert_eq!(locked_t3.power_per_sec,Some(sim.economic_rules().print_power));
+    assert!(locked_t3.ticks.unwrap()<=16*sim_core::TICKS_PER_SECOND as u64,"locked T3 upgrade preview must use upgrade print rate, got {:?} ticks",locked_t3.ticks);
 }
 
 

@@ -1789,3 +1789,121 @@ fn commander_work_turning_cannot_spend_a_neighbours_power_allocation() {
     assert!(r.construction_sites()[second].delivered>0);
     assert!(r.matter.economy.ledger.balanced());
 }
+
+#[test]
+fn linked_parts_mid_construction_keeps_zero_detached_and_roundtrips_snapshot() {
+    let mut l = RangeLayout::from_ron(include_str!("../../../data/fixture-drive.ron")).unwrap();
+    l.size = [1280, 384, 1280];
+    l.battle = true;
+    l.linked_parts = true;
+    l.idle_enemies = true;
+    l.course = None;
+    l.ready = None;
+    l.shields.clear();
+    l.clear_min = [1, 1];
+    l.clear_max = [1279, 1279];
+    l.blocks = vec![
+        RangeBlock {
+            min: [0; 3],
+            max: [1280, 384, 1280],
+            material: 0,
+        },
+        RangeBlock {
+            min: [0; 3],
+            max: [1280, 16, 1280],
+            material: 1,
+        },
+    ];
+    l.units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Commander,
+            allied: true,
+            at: [360, 16, 640],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: true,
+            at: [220, 16, 260],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Tank,
+            allied: false,
+            at: [1150, 16, 1150],
+            weapon: None,
+        },
+    ];
+    l.economy = Some(modding::range_economy::RangeEconomy::stock());
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+
+    for kind in [
+        RangeUnitKind::Base,
+        RangeUnitKind::TurretT1,
+        RangeUnitKind::TurretT2,
+        RangeUnitKind::PowerPlantT1,
+        RangeUnitKind::PowerPlantT2,
+        RangeUnitKind::KilFactoryT1,
+        RangeUnitKind::GrebenStorage,
+    ] {
+        // 1. Direct prefix check across the entire linked construction template,
+        // including every atomic stud-ring boundary.
+        let (cells, spans) = construction_geometry_with_spans(kind, true);
+        assert!(!cells.is_empty());
+        let step = (cells.len() / 16).max(1);
+        let mut probes: Vec<usize> = (1..cells.len()).step_by(step).chain([1, 2, 4, 8, 16]).collect();
+        for &[lo, hi] in spans {
+            probes.extend([lo.saturating_sub(1), lo, lo + 1, (lo + hi) / 2, hi.saturating_sub(1), hi]);
+        }
+        probes.sort_unstable();
+        probes.dedup();
+        for raw_keep in probes {
+            let keep = snap_atomic_keep(raw_keep.min(cells.len()), spans);
+            if keep == 0 || keep >= cells.len() {
+                continue;
+            }
+            let mut u = RangeUnit::of_kind(kind, [0; 3]);
+            u.link_stock();
+            for &(seg, c) in cells.iter().skip(keep) {
+                if let Some(s) = seg {
+                    u.body.segments[s].body.remove(c[0], c[1], c[2]);
+                } else {
+                    u.body.remove(c[0], c[1], c[2]);
+                }
+            }
+            u.update_response();
+            assert_eq!(
+                u.status.detached,
+                0,
+                "linked construction prefix produced detached root cells: kind={kind:?} raw_keep={raw_keep} keep={keep}/{}",
+                cells.len()
+            );
+        }
+
+        // 2. End-to-end mid-construction snapshot & restore check (`Base` already
+        // stands in `l.units` under `unique_base: true`, so its template was
+        // exhaustively verified in step 1 above).
+        if kind == RangeUnitKind::Base {
+            continue;
+        }
+        let mut r = BlastRange::with_layout(cfg, l.clone()).unwrap();
+        r.start_battle().unwrap();
+        r.set_physics_workers(1);
+        r.set_navigation_workers(1);
+        let at = [720, 16, 640];
+        let site = r.create_construction_site(kind, true, at).unwrap();
+        r.set_construction_quota(site, 0);
+        let req = r.construction_sites()[site].required;
+        let partial = (req / 7).max(1);
+        let tank = r.mining().unwrap().tank(0).unwrap();
+        r.matter.economy.ledger.generate(tank, partial);
+        let printed = r.commander_print_step(0, site, 1200, partial);
+        assert!(printed > 0 && printed < req, "expected partial print for {kind:?}: {printed}/{req}");
+        assert!(!r.construction_sites()[site].complete);
+        let bytes = r.snapshot();
+        let restored = BlastRange::restore(r.config, &bytes)
+            .unwrap_or_else(|| panic!("mid-construction restore failed for {kind:?}"));
+        assert_eq!(restored.state_hash(), r.state_hash());
+        assert!(r.matter.economy.ledger.balanced());
+    }
+}

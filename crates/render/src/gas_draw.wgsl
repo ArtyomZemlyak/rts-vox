@@ -513,7 +513,7 @@ fn panel_joint(uv:vec2<f32>,size:vec2<f32>,footprint:f32)->f32 {
     return coverage*min(1.0,0.55/radius)*(1.0-smoothstep(2.0,6.0,footprint));
 }
 fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f32> {
-    let steel_damage=code>=9u && code<=10u;
+    let steel_damage=code==10u;
     let concrete_damage=code==12u;
     let m=select(select(code,3u,steel_damage),2u,concrete_damage);
     // Integrate subpixel grain toward its mean instead of letting camera
@@ -539,7 +539,16 @@ fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f
         let needle=clamp(variation*0.55+grain*0.25,0.0,1.0);
         c=mix(vec3(0.038,0.058,0.022),vec3(0.072,0.102,0.042),needle);
     }
-    if code==11u {c=mix(vec3(0.055,0.13,0.105),vec3(0.27,0.4,0.32),pow(grain,12.0));}
+    if code==9u {
+        let ov=ore_vein_mask(pos,0.18,vec2(17.4,5.2));
+        let vein=smoothstep(0.46,0.88,ov.x);
+        c=mix(vec3(0.052,0.066,0.088),vec3(0.44,0.58,0.70),vein*0.82);
+    }
+    if code==11u {
+        let ov=ore_vein_mask(pos,0.16,vec2(29.8,13.6));
+        let crystal=smoothstep(0.42,0.88,ov.x*0.78+ov.y*0.26);
+        c=mix(vec3(0.042,0.088,0.072),vec3(0.18,0.64,0.46),crystal*0.84+pow(grain,10.0)*0.16);
+    }
     if m==5u {
         // Calibrated to WKM3 Bark (~vec3(0.125, 0.082, 0.048) linear) with vertical bark furrows (no orange plank).
         let furrow=noise(vec3(pos.x*0.85,pos.y*0.16,pos.z*0.85));
@@ -1075,7 +1084,7 @@ fn terrain_splat_eligible(code:u32)->bool {
     // and height-splat organically with adjacent grass/earth; vertical concrete walls
     // are kept crisp in evaluate_terrain_pbr & planar_neighbor_material.
     return code==1u || code==2u || code==6u || code==7u || code==8u
-        || code==12u || code==13u || code==14u || code==16u;
+        || code==9u || code==11u || code==12u || code==13u || code==14u || code==16u;
 }
 
 fn layer_inv_scale(layer:u32)->f32 {
@@ -1114,6 +1123,7 @@ fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32
     }
     if code==2u {return 10u;}
     if code==6u {return select(6u,7u,p.terrain_wrap.w<=43.0);}
+    if code==9u || code==11u {return 7u;}
     if code==12u {return 10u;}
     if code==13u || code==14u || code==16u {return 11u;}
     return 0u;
@@ -1823,6 +1833,21 @@ fn screen_contact_shadow(
     return vec3(direct_vis,final_ambient,crevice_occ);
 }
 
+// 3D domain-warped geological mineral fracture vein (x), dipping sedimentary
+// bedding (y), and fine crystalline fleck grain (z) shared across Ferrite (17->8 cut),
+// Rich Vein (18->9), and Energy Seam (19->11).
+fn ore_vein_mask(pos:vec3<f32>,freq:f32,shift:vec2<f32>)->vec3<f32> {
+    let n0=noise2_grad(pos.xz*freq+vec2(pos.y*(freq*0.78),-pos.y*(freq*0.58))+shift).x;
+    let n1=noise2_grad(pos.xz*(freq*2.65)+vec2(-pos.y*(freq*1.62),pos.y*(freq*1.28))+shift*1.7+vec2(7.3,2.9)).x;
+    let n2=noise2_grad(pos.xz*(freq*4.30)+vec2(pos.y*(freq*2.95),-pos.y*(freq*2.35))+shift*2.3+vec2(19.1,11.4)).x;
+    let r0=max(1.0-abs(n0*2.0-1.0),0.0);
+    let r1=max(1.0-abs(n1*2.0-1.0),0.0);
+    let vein=clamp(pow(r0,4.0)*0.68+pow(r1,4.6)*0.56,0.0,1.0);
+    let bed=pos.y*0.72+dot(pos.xz,vec2(0.055,-0.032))+(n0-0.5)*4.2;
+    let band=0.5+0.5*(0.70*sin(bed)+0.30*sin(bed*2.45+1.1));
+    return vec3(vein,band,n2);
+}
+
 // Multi-frequency ridged slag fracture crevices for scorched crater rims (13, 14, 16).
 fn slag_crevice_mask(pos:vec3<f32>,height_val:f32)->f32 {
     let n0=noise2_grad(pos.xz*0.68+vec2(pos.y*0.42,-pos.y*0.31)).x;
@@ -1863,7 +1888,7 @@ fn evaluate_terrain_pbr_procedural(
             albedo*=0.88/0.73;
         }
     }
-    let steel_damage=code>=9u && code<=10u;
+    let steel_damage=code==10u;
     let concrete_damage=code==12u;
     let m=select(select(code,3u,steel_damage),2u,concrete_damage);
 
@@ -2014,6 +2039,29 @@ fn evaluate_terrain_pbr_procedural(
         if w_wd>0.001 {
             let wd=noise2_grad(uv*vec2(0.18,0.85));
             grad_uv+=wd.yz*vec2(0.18,0.85)*(0.32*w_wd);
+        }
+    } else if code==9u {
+        let ov=ore_vein_mask(pos,0.18,vec2(17.4,5.2));
+        let vein=smoothstep(0.44,0.88,ov.x);
+        roughness=mix(0.72,0.20,vein);
+        f0=mix(0.052,0.38,vein);
+        micro_ao*=mix(0.82,1.0,vein);
+        let w_v=octave_fade(0.42,px_fp);
+        if w_v>0.001 {
+            let vn=noise2_grad(uv*0.42+vec2(4.1,11.7));
+            grad_uv+=vn.yz*(0.42*0.48*w_v);
+        }
+    } else if code==11u {
+        let ov=ore_vein_mask(pos,0.16,vec2(29.8,13.6));
+        let crystal=smoothstep(0.40,0.88,ov.x*0.78+ov.y*0.26);
+        crevice=smoothstep(0.60,0.94,crystal);
+        roughness=mix(0.76,0.16,crystal);
+        f0=mix(0.048,0.12,crystal);
+        micro_ao*=mix(0.84,1.0,crystal);
+        let w_c=octave_fade(0.46,px_fp);
+        if w_c>0.001 {
+            let cn=noise2_grad(uv*0.46+vec2(15.3,6.9));
+            grad_uv+=cn.yz*(0.46*0.42*w_c);
         }
     } else if code==13u || code==14u || code==16u {
         crevice=slag_crevice_mask(pos,0.45);
@@ -2907,6 +2955,7 @@ fn evaluate_terrain_pbr(
         // Pure 2-axis triplanar cliff / steep crater wall / crisp architectural wall fast path.
         var cliff_layer=6u;
         if code==2u || code==12u {cliff_layer=10u;}
+        else if code==9u || code==11u {cliff_layer=7u;}
         else if code==13u || code==14u || code==16u {cliff_layer=11u;}
         else if stamps.blast_fracture>0.48 && code!=6u {cliff_layer=8u;}
         let cliff=sample_rock_face(cliff_layer,pos,face_n,derivs,macro_s.rg);
@@ -3031,6 +3080,54 @@ fn evaluate_terrain_pbr(
         roughness=mix(local.roughness,roughness,cover);
         ao=mix(local.ao,ao,cover);
         f0=mix(local.f0,f0,cover);
+    }
+
+    // Geological mineral strata PBR overlays (`17` Ferrite banded ironstone on excavated cuts/walls,
+    // `18->9` dark basalt with faceted titanium-magnetite seams, `19->11` oil-shale with fractured emerald veins).
+    // Applied after `range_ground` so quarry cuts remain crisp across both skirmish and surveyed maps.
+    if code==8u {
+        var ref_y=max(0.0,p.terrain_wrap.w-1.0);
+        if p.survey_grid.x>0.0 && p.world_quality.z>1.5 {
+            ref_y=dot(survey_at(pos.xz,0).zw,vec2(255.0,65280.0));
+        }
+        // Restrict banded Ferrite ironstone strictly to subsurface cuts & quarry walls below
+        // grade so surface roads, beaches, and above-ground sand/gravel berms stay untouched.
+        let ferrite_w=smoothstep(ref_y-0.5,ref_y-3.5,pos.y);
+        if ferrite_w>0.01 {
+            let ov=ore_vein_mask(pos,0.24,vec2(3.1,8.7));
+            let strata_band=smoothstep(0.22,0.82,ov.y*0.76+(1.0-height_val)*0.24);
+            let iron_rib=smoothstep(0.56,0.90,ov.x*0.72+ov.z*0.22+height_val*0.24);
+            let host=albedo*vec3(1.10,0.72,0.44)+vec3(0.022,0.011,0.006);
+            let ochre_bed=vec3(0.26,0.125,0.048)*(0.62+0.72*height_val);
+            let iron_matrix=mix(host,ochre_bed,strata_band*0.78);
+            let hematite_vein=vec3(0.42,0.21,0.085);
+            let ferr_albedo=mix(iron_matrix,hematite_vein,iron_rib*0.64);
+            albedo=mix(albedo,ferr_albedo,ferrite_w*0.84);
+            roughness=mix(roughness,mix(0.74,0.34,iron_rib),ferrite_w);
+            f0=mix(f0,mix(0.048,0.145,iron_rib),ferrite_w);
+            ao=mix(ao,clamp(ao*mix(0.86,1.04,iron_rib),0.48,1.0),ferrite_w);
+        }
+    } else if code==9u {
+        let ov=ore_vein_mask(pos,0.34,vec2(17.4,5.2));
+        let vein=smoothstep(0.54,0.90,ov.x*0.78+height_val*0.28);
+        let glint=smoothstep(0.68,0.95,ov.x*0.55+ov.z*0.55);
+        let host=(albedo*vec3(0.86,0.94,1.06)+vec3(0.012,0.016,0.022))*(0.86+0.26*ov.y);
+        let metal_ore=mix(vec3(0.18,0.25,0.33),vec3(0.38,0.50,0.60),glint);
+        albedo=mix(host,metal_ore,clamp(vein*0.76+glint*0.20,0.0,0.92));
+        roughness=mix(0.72,0.17,max(vein*0.85,glint));
+        f0=mix(0.052,0.44,max(vein*0.82,glint));
+        ao=clamp(ao*mix(0.84,1.05,vein),0.48,1.0);
+    } else if code==11u {
+        let ov=ore_vein_mask(pos,0.30,vec2(29.8,13.6));
+        let crystal=smoothstep(0.48,0.88,ov.x*0.78+(1.0-height_val)*0.32);
+        let core=smoothstep(0.60,0.93,crystal*0.86+ov.z*0.24);
+        let shale=(albedo*vec3(0.78,0.94,0.88)+vec3(0.012,0.020,0.016))*(0.86+0.28*ov.y);
+        let emerald=mix(vec3(0.045,0.24,0.165),vec3(0.125,0.52,0.36),core);
+        albedo=mix(shale,emerald,crystal*0.84);
+        roughness=mix(0.74,0.14,crystal);
+        f0=mix(0.048,0.13,crystal);
+        crevice=core;
+        ao=clamp(ao*mix(0.84,1.05,crystal),0.48,1.0);
     }
     albedo*=stamps.albedo_mul;
     roughness=clamp(roughness+stamps.roughness_delta,0.08,0.96);
@@ -3722,6 +3819,10 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         if metric_mode==0u && (shade_m==13u || shade_m==14u || shade_m==16u) {
             let crack=pbr.crevice;
             lit+=slag_cooling_glow(shade_m,crack)*(pow(crack,2.2)*0.62)*p.look.x;
+        }
+        if metric_mode==0u && shade_m==11u {
+            let crystal_core=pbr.crevice;
+            lit+=vec3(0.055,0.54,0.36)*(crystal_core*crystal_core*0.62)*p.look.x;
         }
     }
     if metric_mode==0u && !section_face && p.world_quality.z<0.5 && shade_m==6u {

@@ -404,6 +404,9 @@ impl TerrainBuild {
             let mut turf_hits = 0u8;
             let mut concrete_hits = 0u8;
             let mut rock_hits = 0u8;
+            let mut ferrite_hits = 0u8;
+            let mut rich_hits = 0u8;
+            let mut energy_hits = 0u8;
             let samples = [(wx0, wz0), (wx1, wz0), (wx0, wz1), (wx1, wz1)];
             for (sx, sz) in samples {
                 let c = sim.world.column_ceiling(sx, sz);
@@ -421,6 +424,12 @@ impl TerrainBuild {
                     concrete_hits += 1;
                 } else if mat == 6 {
                     rock_hits += 1;
+                } else if mat == 17 {
+                    ferrite_hits += 1;
+                } else if mat == 18 {
+                    rich_hits += 1;
+                } else if mat == 19 {
+                    energy_hits += 1;
                 }
             }
             let ceiling = sim.world.column_ceiling(wx_mid, wz_mid);
@@ -433,6 +442,12 @@ impl TerrainBuild {
             };
             let base = if has_water {
                 WATER
+            } else if rich_hits >= 1 {
+                [108, 152, 184]
+            } else if energy_hits >= 1 {
+                [42, 162, 118]
+            } else if ferrite_hits >= 1 {
+                [168, 108, 48]
             } else if concrete_hits >= 2 {
                 CONCRETE
             } else if forest_hits >= 2 {

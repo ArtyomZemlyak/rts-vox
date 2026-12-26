@@ -392,6 +392,42 @@ impl Reader<'_> {
                 at: std::array::from_fn(|_| self.0.i32()),
                 yaw: self.0.u8(),
             },
+            23 if actor == 0 => Command::CreateMiningRegion {
+                min: [self.0.i32(), self.0.i32()],
+                max: [self.0.i32(), self.0.i32()],
+                mode: super::super::MiningMode::from_code(self.0.u8())?,
+                delivery: super::super::DeliveryTarget::load(&mut self.0)?,
+            },
+            24 => Command::RemoveMiningRegion {
+                id: u16::try_from(actor).ok()?,
+            },
+            25 => Command::ConfigureMiningRegion {
+                id: u16::try_from(actor).ok()?,
+                mode: if self.boolean()? {
+                    Some(super::super::MiningMode::from_code(self.0.u8())?)
+                } else {
+                    None
+                },
+                delivery: if self.boolean()? {
+                    Some(super::super::DeliveryTarget::load(&mut self.0)?)
+                } else {
+                    None
+                },
+                paused: if self.boolean()? {
+                    Some(self.boolean()?)
+                } else {
+                    None
+                },
+                finish: self.boolean()?,
+            },
+            26 => Command::AssignMiningRegion {
+                actor,
+                region: if self.boolean()? {
+                    Some(self.0.u16())
+                } else {
+                    None
+                },
+            },
             14 => Command::UnloadCrawler { actor, dock: if self.boolean()? { Some(self.size()?) } else { None } },
             13 if actor == 0 => Command::Sculpt {
                 at: std::array::from_fn(|_| self.0.i32()),
@@ -1071,6 +1107,56 @@ pub(super) fn save_recorded_command(b: &mut Blob, command: Command) {
                 b.i32(v);
             }
             b.u8(yaw);
+        }
+        Command::CreateMiningRegion {
+            min,
+            max,
+            mode,
+            delivery,
+        } => {
+            b.u8(23);
+            b.usize(0);
+            b.i32(min[0]);
+            b.i32(min[1]);
+            b.i32(max[0]);
+            b.i32(max[1]);
+            b.u8(mode.code());
+            delivery.save(b);
+        }
+        Command::RemoveMiningRegion { id } => {
+            b.u8(24);
+            b.usize(usize::from(id));
+        }
+        Command::ConfigureMiningRegion {
+            id,
+            mode,
+            delivery,
+            paused,
+            finish,
+        } => {
+            b.u8(25);
+            b.usize(usize::from(id));
+            b.bool(mode.is_some());
+            if let Some(m) = mode {
+                b.u8(m.code());
+            }
+            b.bool(delivery.is_some());
+            if let Some(d) = delivery {
+                d.save(b);
+            }
+            b.bool(paused.is_some());
+            if let Some(p) = paused {
+                b.bool(p);
+            }
+            b.bool(finish);
+        }
+        Command::AssignMiningRegion { actor, region } => {
+            b.u8(26);
+            b.usize(actor);
+            b.bool(region.is_some());
+            if let Some(r) = region {
+                b.u16(r);
+            }
         }
         Command::Order {
             actor,

@@ -299,12 +299,14 @@ pub(super) fn reclaim(
     left: &mut usize,
 ) -> bool {
     let Mining {
+        data,
         tanks,
         inflight,
         reclaim: state,
         reclaim_events,
         haul,
         production,
+        regions,
         ..
     } = m;
     let Some(rc) = state.as_mut() else {
@@ -513,6 +515,9 @@ pub(super) fn reclaim(
                 if spent >= f.count.max(1) {
                     let need = ledger.held(f.held);
                     assert_eq!(ledger.transfer(f.held, tank, need), need);
+                    if matches!(f.material, 17..=19) {
+                        regions.record_mined_for_slot(d.id, tank, f.material, need, data);
+                    }
                     taken.insert(f.held);
                     rc.reclaimed += need;
                     rc.pieces += 1;
@@ -531,8 +536,10 @@ pub(super) fn reclaim(
                     Work::Piece { .. } => unreachable!(),
                 };
                 let most = (budget as u64).saturating_mul(cpe);
-                let want = ledger.held(wreck).min(room).min(most);
+                let before = ledger.held(wreck);
+                let want = before.min(room).min(most);
                 let got = ledger.transfer(wreck, tank, want);
+                regions.transfer_raw_mix(wreck, tank, before, got);
                 rc.reclaimed += got;
                 if ledger.held(wreck) == 0 {
                     rc.work[d.id] = None;
@@ -594,6 +601,7 @@ impl BlastRange {
             return;
         };
         let cargo_unit = self.matter.economy.per_voxel(2);
+        let ore_units = [17u16, 18, 19].map(|mat| self.matter.economy.per_voxel(mat).max(1));
         let ledger = &mut self.matter.economy.ledger;
         let (num, den) = (rc.data.breach_num, rc.data.breach_den);
         for (id, u) in self.units.iter().enumerate() {
@@ -607,8 +615,25 @@ impl BlastRange {
                 // Cargo is universal matter. Show a bounded part as real rock
                 // fragments, conserving its ledger quantity. Excess and any
                 // sub-voxel remainder stay reclaimable in the wreck tank.
-                let material = 2;
-                let unit = cargo_unit;
+                let dominant_ore = m
+                    .regions
+                    .cargo_mix
+                    .get(&tank)
+                    .and_then(|entries| {
+                        entries
+                            .iter()
+                            .copied()
+                            .filter(|&(mat, amt)| matches!(mat, 17..=19) && amt > 0)
+                            .max_by_key(|&(mat, amt)| (amt, mat))
+                            .map(|(mat, _)| mat)
+                    });
+                let material = dominant_ore.unwrap_or(2);
+                let unit = match material {
+                    17 => ore_units[0],
+                    18 => ore_units[1],
+                    19 => ore_units[2],
+                    _ => cargo_unit,
+                };
                 let room = self.matter.debris.fragment_room(&self.matter.tuning).min(32);
                 if unit > 0 && ledger.held(tank) >= unit && room == 0 {
                     // Defer spilling until flying debris frees a slot rather than
@@ -657,6 +682,7 @@ impl BlastRange {
                         self.matter.debris.bump_render_seq();
                     }
                 }
+                m.regions.clamp_mix_to_held(tank, ledger.held(tank));
                 continue;
             }
             rc.breached[id] = true;
@@ -665,6 +691,7 @@ impl BlastRange {
             let held = u128::from(ledger.held(tank));
             let loss = (held * u128::from(num) / u128::from(den)) as Amount;
             rc.lost += ledger.sink(tank, loss, Sink::ContainerBreach);
+            m.regions.clamp_mix_to_held(tank, ledger.held(tank));
         }
     }
 

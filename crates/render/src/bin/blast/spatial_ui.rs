@@ -527,7 +527,10 @@ fn command_visible(action: Action, kind: RangeUnitKind, armed: bool, fighting: b
                 | RangeUnitKind::KilFactoryT4
                 | RangeUnitKind::NuclearSilo
         ),
-        Action::CrawlerMode(_) | Action::CrawlerUnload | Action::UpgradeCrawler => {
+        Action::CrawlerMode(_)
+        | Action::MiningRegionTool
+        | Action::CrawlerUnload
+        | Action::UpgradeCrawler => {
             kind == RangeUnitKind::Crawler
         }
         Action::ElectricSupport => kind == RangeUnitKind::LightningTank,
@@ -589,6 +592,9 @@ fn command_hint(action: Action) -> &'static str {
         }
         Action::CrawlerMode(CrawlerMode::Drill) => {
             "Бурить · ПКМ по грунту задаёт место добычи."
+        }
+        Action::MiningRegionTool => {
+            "Участок [G] · протяните прямоугольник ЛКМ для автономной карьерной добычи пластов."
         }
         Action::CrawlerUnload => "Разгрузка · отправить краулер в доступное гнездо склада.",
         Action::ElectricSupport => "Саппорт · усилить разряд союзного электротанка.",
@@ -657,15 +663,21 @@ fn format_local_status(
         let bells = scene.sim.kupel_bells(id).into_iter().filter(|&b| b).count();
         let targets = scene.sim.kupel_targets(id).len();
         let (scrap, crawlers, feed) = scene.sim.kupel_sources(id);
+        let boost = scene.sim.dock_energy_boost_generation(id);
+        let boost_str = if boost > 0 {
+            format!(" · +{} Э", economy_display::energy(boost))
+        } else {
+            String::new()
+        };
         if bells == 0 {
-            return "Резонаторы отключены".into();
+            return format!("Резонаторы отключены{boost_str}");
         }
         if targets == 0 && scrap == 0 && crawlers == 0 {
-            return format!("Колокола {bells}/4 · ожидание · радиус 52 м");
+            return format!("Колокола {bells}/4 · ожидание · радиус 52 м{boost_str}");
         }
         let feed_note = if targets > 0 && !feed { " · нет массы" } else { "" };
         return format!(
-            "Колокола {bells}/4 · целей ремонта {targets} · сырьё {}{feed_note}",
+            "Колокола {bells}/4 · целей ремонта {targets} · сырьё {}{feed_note}{boost_str}",
             scrap + crawlers
         );
     }
@@ -725,7 +737,13 @@ fn format_local_status(
     }
 
     if kind == RangeUnitKind::Base {
-        return format!("Штаб сектора{}", power_suffix(compact));
+        let boost = scene.sim.dock_energy_boost_generation(id);
+        let boost_str = if boost > 0 {
+            format!(" · энергопласт +{}", economy_display::energy(boost))
+        } else {
+            String::new()
+        };
+        return format!("Штаб сектора{}{boost_str}", power_suffix(compact));
     }
 
     if kind == RangeUnitKind::GrebenStorage {
@@ -766,10 +784,16 @@ fn format_local_status(
                 .count();
             format!("дроны {drones}")
         };
-        return if compact {
-            format!("{stock} · {drone_status}")
+        let boost = scene.sim.dock_energy_boost_generation(id);
+        let boost_str = if boost > 0 {
+            format!(" · +{} Э", economy_display::energy(boost))
         } else {
-            format!("Запас {stock} · {drone_status}")
+            String::new()
+        };
+        return if compact {
+            format!("{stock} · {drone_status}{boost_str}")
+        } else {
+            format!("Запас {stock} · {drone_status}{boost_str}")
         };
     }
 
@@ -778,15 +802,45 @@ fn format_local_status(
             snapshot.crawler_cargo.get(id).copied().flatten()
         {
             let mode_str = natural_work_mode(mode, panel.crawler_mode, hauling);
+            let reg_str = scene
+                .sim
+                .unit_mining_region(id)
+                .map_or_else(String::new, |b| format!(" · уч.#{}", b.region + 1));
+            let mix_str = scene.sim.crawler_cargo_preview(id).map_or_else(
+                String::new,
+                |(mass_iu, e_boost, dom_mat)| {
+                    if compact {
+                        let e_tag = if e_boost > 0 { "+Э" } else { "" };
+                        format!(" (={}{e_tag})", economy_display::mass(mass_iu))
+                    } else {
+                        let ore_tag = match dom_mat {
+                            Some(18) => " жила",
+                            Some(17) => " феррит",
+                            Some(19) => " энерго",
+                            Some(1 | 7 | 10) => " вскрыша",
+                            Some(8) => " гравий",
+                            _ => "",
+                        };
+                        let e_tag = if e_boost > 0 { " +Э" } else { "" };
+                        format!(" (={}{e_tag}{ore_tag})", economy_display::mass(mass_iu))
+                    }
+                },
+            );
             return if compact {
                 format!(
-                    "{} / {} · {mode_str}",
+                    "{}/{}{mix_str} · {mode_str}{reg_str}",
+                    economy_display::mass(held),
+                    economy_display::mass(cap)
+                )
+            } else if !mix_str.is_empty() {
+                format!(
+                    "{}/{}{mix_str}",
                     economy_display::mass(held),
                     economy_display::mass(cap)
                 )
             } else {
                 format!(
-                    "Кузов {} / {} · {mode_str}",
+                    "Кузов {} / {} · {mode_str}{reg_str}",
                     economy_display::mass(held),
                     economy_display::mass(cap)
                 )

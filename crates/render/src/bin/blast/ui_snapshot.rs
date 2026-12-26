@@ -21,6 +21,8 @@ pub(super) struct UiSnapshot {
     pub crucible: Vec<(u8, u8, u16, bool)>,
     pub energy_total: (u64, u64),
     pub matter_total: Option<(u64, u64)>,
+    /// `(store_held, store_cap, cmd_held, cmd_cap, crawler_raw_held)` for HUD Mass hover pill.
+    pub matter_breakdown: Option<(u64, u64, u64, u64, u64)>,
     pub matter_rate_per_sec: Option<i64>,
     pub(super) matter_rate_state: Option<(u64, u32, u64, f64)>,
     pub energy_local: Vec<Option<(u64, u64)>>,
@@ -128,7 +130,29 @@ pub(super) fn publish(
     output.weapon = panel::weapon_of(&scene);
     output.step_us = scene.step_us;
     output.notice.clone_from(&scene.notice);
-    output.matter_total = scene.sim.side_store(true);
+    let store_pair = scene.sim.side_store(true);
+    let mut cmd_held = 0u64;
+    let mut cmd_cap = 0u64;
+    let mut crawler_raw = 0u64;
+    for (id, u) in scene.sim.units.iter().enumerate() {
+        if !u.status.alive || !scene.sim.allied(id) || scene.sim.unit_under_construction(id) {
+            continue;
+        }
+        if u.kind == RangeUnitKind::Commander {
+            if let Some((th, tc)) = scene.sim.tank_fill(id) {
+                cmd_held = cmd_held.saturating_add(th);
+                cmd_cap = cmd_cap.saturating_add(tc);
+            }
+        } else if u.kind == RangeUnitKind::Crawler {
+            if let Some((th, _)) = scene.sim.tank_fill(id) {
+                crawler_raw = crawler_raw.saturating_add(th);
+            }
+        }
+    }
+    output.matter_total =
+        store_pair.map(|(sh, sc)| (sh.saturating_add(cmd_held), sc.saturating_add(cmd_cap)));
+    output.matter_breakdown =
+        store_pair.map(|(sh, sc)| (sh, sc, cmd_held, cmd_cap, crawler_raw));
     let matter_total = output.matter_total;
     output.matter_rate_per_sec = update_matter_rate(
         &mut output.matter_rate_state,

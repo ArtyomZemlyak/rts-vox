@@ -125,7 +125,11 @@ fn site_quantum(site: &Site) -> Amount {
 }
 
 fn site_geometry(site: &Site) -> &'static [(Option<usize>, [usize; 3])] {
-    if site.legacy_greben {legacy_greben_geometry()} else {construction_geometry(site.kind)}
+    if site.legacy_greben {
+        legacy_greben_geometry()
+    } else {
+        construction_geometry(site.kind, false)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -333,6 +337,7 @@ impl Construction {
         }
         self.sites.clear();
         let mut delivered = 0u64;
+        let mut seen_units = std::collections::BTreeSet::new();
         for _ in 0..n {
             let kind = *RangeUnitKind::ALL.get(usize::from(s.u8()))?;
             let allied = s.bool();
@@ -348,23 +353,27 @@ impl Construction {
                 || reserved > required - completed
                 || quota > 32
                 || unit.is_some_and(|id| {
-                    units.get(usize::from(id)).is_none_or(|u| {
-                        let upgraded_factory = completed == required
-                            && matches!(
-                                kind,
-                                RangeUnitKind::KilFactoryT1
-                                    | RangeUnitKind::KilFactoryT2
-                                    | RangeUnitKind::KilFactoryT3
-                            )
-                            && matches!(
-                                u.kind,
-                                RangeUnitKind::KilFactoryT2
-                                    | RangeUnitKind::KilFactoryT3
-                                    | RangeUnitKind::KilFactoryT4
-                            )
-                            && u.kind.index() > kind.index();
-                        (u.kind != kind && !upgraded_factory) || u.at != at
-                    })
+                    !seen_units.insert(id)
+                        || units.get(usize::from(id)).is_none_or(|u| {
+                            let upgraded_factory = completed == required
+                                && matches!(
+                                    kind,
+                                    RangeUnitKind::KilFactoryT1
+                                        | RangeUnitKind::KilFactoryT2
+                                        | RangeUnitKind::KilFactoryT3
+                                )
+                                && matches!(
+                                    u.kind,
+                                    RangeUnitKind::KilFactoryT2
+                                        | RangeUnitKind::KilFactoryT3
+                                        | RangeUnitKind::KilFactoryT4
+                                )
+                                && u.kind.index() > kind.index();
+                            // Once damaged or complete, ordinary body physics owns the
+                            // unit's position (`step`, line 640), so terrain excavation
+                            // or craters may settle `u.at` away from the initial pad `at`.
+                            u.kind != kind && !upgraded_factory
+                        })
                 })
             {
                 return None;
@@ -426,12 +435,18 @@ impl Construction {
             } else {
                 None
             };
+            let max_batch = site
+                .and_then(|s| self.sites.get(usize::from(s)))
+                .map_or(self.rules().drone_batch, |s| {
+                    let density = site_quantum(s).max(1);
+                    (self.rules().drone_batch / density).max(1) * density
+                });
             if units
                 .get(usize::from(id))
                 .is_none_or(|u| u.kind != RangeUnitKind::SkobaDrone)
                 || usize::from(home) >= units.len()
                 || site.is_some_and(|site| usize::from(site) >= self.sites.len())
-                || want > self.rules().drone_batch
+                || want > max_batch
                 || cargo.is_some_and(|c| site.is_some() && ledger.held(c.container) != want)
                 || self
                     .drones
@@ -734,6 +749,7 @@ impl Construction {
             self.drones.insert(id, d);
             return;
         }
+        let speeds = r.economic_rules().drone_fly_speed;
         match d.leg {
             Leg::Idle => {
                 if usize::from(d.home) != index && r.units.get(usize::from(d.home)).is_some_and(|u| u.kind == RangeUnitKind::GrebenStorage) {
@@ -749,7 +765,7 @@ impl Construction {
                     set_skoba_pose(&mut r.units[index], index, true);
                 }
                 let greben = r.units[usize::from(d.home)].kind == RangeUnitKind::GrebenStorage;
-                if !approach_home(&mut r.units[index], target, r.size, greben) {
+                if !approach_home_with_speeds(&mut r.units[index], target, r.size, greben, speeds) {
                     self.drones.insert(id, d);
                     return;
                 }
@@ -814,14 +830,15 @@ impl Construction {
                     let pad = self.home_point(r,d.home,id);
                     let pos = r.units[index].motion.pos.map(Fx::to_int_trunc);
                     if (pos[0] - pad[0]).abs() <= 2 && (pos[2] - pad[2]).abs() <= 2 && pos[1] < pad[1] + 40 {
-                        fly(&mut r.units[index], [pad[0], (pad[1] + 40).min(r.size[1] as i32 - 2), pad[2]]);
+                        fly_with_speeds(&mut r.units[index], [pad[0], (pad[1] + 40).min(r.size[1] as i32 - 2), pad[2]], speeds);
                         self.drones.insert(id, d);
                         return;
                     }
                 }
-                if !fly(
+                if !fly_with_speeds(
                     &mut r.units[index],
                     drone_work_point([site.at[0], site.at[1] + 100, site.at[2]], id, r.size),
+                    speeds,
                 ) {
                     self.drones.insert(id, d);
                     return;
@@ -880,7 +897,7 @@ impl Construction {
                 if d.cargo.is_none() { set_skoba_pose(&mut r.units[index], index, true); }
                 let target = self.home_point(r,d.home,id);
                 let greben = r.units[usize::from(d.home)].kind == RangeUnitKind::GrebenStorage;
-                if !approach_home(&mut r.units[index], target, r.size, greben) {
+                if !approach_home_with_speeds(&mut r.units[index], target, r.size, greben, speeds) {
                     self.drones.insert(id, d);
                     return;
                 }
@@ -1637,20 +1654,25 @@ mod skoba_variant_tests {
 
 /// First reach a safe altitude, then approach above the pad, then descend.
 /// The stages derive from position, so saves need no extra flight state.
+#[allow(dead_code)]
 fn approach_home(u: &mut RangeUnit, target: [i32; 3], size: [u32; 3], greben: bool) -> bool {
-    if !greben { return fly(u, target); }
+    approach_home_with_speeds(u, target, size, greben, [FLY_SPEED, FLY_COMPACT_SPEED])
+}
+
+fn approach_home_with_speeds(u: &mut RangeUnit, target: [i32; 3], size: [u32; 3], greben: bool, speeds: [i32; 2]) -> bool {
+    if !greben { return fly_with_speeds(u, target, speeds); }
     let pos = u.motion.pos.map(Fx::to_int_trunc);
     let above = (target[1] + 40).min(size[1] as i32 - 2);
     let away = (pos[0] - target[0]).abs() > 2 || (pos[2] - target[2]).abs() > 2;
     if away && pos[1] < above {
-        fly(u, [pos[0], above, pos[2]]);
+        fly_with_speeds(u, [pos[0], above, pos[2]], speeds);
         return false;
     }
     if away {
-        fly(u, [target[0], above, target[2]]);
+        fly_with_speeds(u, [target[0], above, target[2]], speeds);
         return false;
     }
-    fly(u, target)
+    fly_with_speeds(u, target, speeds)
 }
 
 /// A landed drone adopts the station orientation and opens its frame.
@@ -1663,11 +1685,16 @@ fn park_skoba(units: &mut [RangeUnit], id: usize, home: usize) {
     }
 }
 
+#[allow(dead_code)]
 fn fly(u: &mut RangeUnit, target: [i32; 3]) -> bool {
+    fly_with_speeds(u, target, [FLY_SPEED, FLY_COMPACT_SPEED])
+}
+
+fn fly_with_speeds(u: &mut RangeUnit, target: [i32; 3], speeds: [i32; 2]) -> bool {
     let at = u.motion.pos.map(Fx::to_int_trunc);
     let delta = [target[0] - at[0], target[1] - at[1], target[2] - at[2]];
     let distance = delta.map(i32::abs).into_iter().max().unwrap_or(0);
-    let speed = if u.skoba_form == 1 { FLY_COMPACT_SPEED } else { FLY_SPEED };
+    let speed = if u.skoba_form == 1 { speeds[1] } else { speeds[0] };
     let next = if distance <= speed {
         target
     } else {
@@ -1684,10 +1711,15 @@ fn fly(u: &mut RangeUnit, target: [i32; 3]) -> bool {
 }
 
 impl BlastRange {
+    pub fn commander_supply_reach(&self) -> i64 {
+        i64::from(self.economic_rules().commander_supply_reach)
+    }
+
     /// Refill active builders from a nearby finished allied storage. Matter
     /// passes through the normal tank and ledger, so paid cells and repairs
     /// retain exactly the same ownership as locally gathered material.
     fn commander_supply_phase(&mut self) {
+        let supply_reach = self.commander_supply_reach();
         let Some(mining) = self.mining.as_ref() else { return; };
         let Some(haul) = mining.haul() else { return; };
         let mut transfers = Vec::new();
@@ -1713,7 +1745,7 @@ impl BlastRange {
                     || self.unit_under_construction(other) { return false; }
                 let dx = i64::from(pos[0].to_int_trunc() - storage.motion.pos[0].to_int_trunc());
                 let dz = i64::from(pos[2].to_int_trunc() - storage.motion.pos[2].to_int_trunc());
-                dx * dx + dz * dz <= COMMANDER_SUPPLY_REACH * COMMANDER_SUPPLY_REACH
+                dx * dx + dz * dz <= supply_reach * supply_reach
             });
             if near { transfers.push((source, tank, want)); }
         }
@@ -2022,8 +2054,12 @@ impl BlastRange {
     }
     pub fn unit_energy_generation(&self, id: usize) -> u64 {
         self.units.get(id).filter(|u| u.status.alive).map_or(0, |u| {
-            if u.kind == RangeUnitKind::PryahaT4 { self.pryaha_generation(id) }
-            else { active_generation(u, self.economic_rules()) }
+            let base = if u.kind == RangeUnitKind::PryahaT4 {
+                self.pryaha_generation(id)
+            } else {
+                active_generation(u, self.economic_rules())
+            };
+            base.saturating_add(self.dock_energy_boost_generation(id))
         })
     }
     fn economic_requests(&self) -> Vec<u64> {
@@ -2115,9 +2151,10 @@ impl BlastRange {
     pub fn commander_accessible_matter(&self,id:usize)->Amount {
         let own=self.tank_held(id).unwrap_or(0);
         let Some(u)=self.units.get(id).filter(|u|u.kind==RangeUnitKind::Commander && u.status.alive) else {return own;};
+        let reach = self.commander_supply_reach();
         let near=self.units.iter().enumerate().any(|(other,s)| s.status.alive && self.allied(other)==self.allied(id)
             && matches!(s.kind,RangeUnitKind::Base|RangeUnitKind::GrebenStorage) && !self.unit_under_construction(other)
-            && [0,2].into_iter().map(|a|{let d=i64::from(s.motion.pos[a].to_int_trunc())-i64::from(u.motion.pos[a].to_int_trunc());d*d}).sum::<i64>()<=COMMANDER_SUPPLY_REACH.pow(2));
+            && [0,2].into_iter().map(|a|{let d=i64::from(s.motion.pos[a].to_int_trunc())-i64::from(u.motion.pos[a].to_int_trunc());d*d}).sum::<i64>()<=reach.pow(2));
         own.saturating_add(if near {self.side_store(self.allied(id)).map_or(0,|s|s.0)} else {0})
     }
     /// Site associated with an already materialised, unfinished structure.
@@ -2392,6 +2429,7 @@ impl BlastRange {
             .expect("construction owner")
             .construction = Some(construction);
         if moved > 0 {
+            self.sync_cargo_mix_to_ledger();
             let completed = self.mining.as_ref().and_then(|m| m.construction.as_ref()).and_then(|c| {
                 let s = c.sites.get(site)?;
                 (s.kind == RangeUnitKind::GrebenStorage && s.delivered == s.required)
@@ -2588,7 +2626,9 @@ impl BlastRange {
             return None;
         }
         let required = self.matter.kind_matter(kind);
-        let quota = if self.construction_sites().is_empty() {
+        let quota = if self.economic_rules().queued_crews {
+            self.economic_rules().greben_crew_drones.max(8)
+        } else if self.construction_sites().is_empty() {
             8
         } else {
             4
@@ -2788,6 +2828,7 @@ impl BlastRange {
             }
         }
         self.kupel_sinter_phase(&work_requests, &power);
+        self.sync_cargo_mix_to_ledger();
     }
 
     fn kupel_sinter_phase(&mut self, work_requests: &[u64], power: &[Option<(u64, u64)>]) {
@@ -2931,6 +2972,18 @@ impl BlastRange {
                 let xfer = budget.min(room).min(held);
                 if xfer > 0 {
                     let moved = self.matter.economy.ledger.transfer(tank, store_id, xfer);
+                    if moved > 0 {
+                        if let Some(m) = self.mining.as_mut() {
+                            let data = m.data().clone();
+                            m.regions.consume_kupel_transfer(
+                                &data,
+                                tank,
+                                held,
+                                moved,
+                                kupel as u16,
+                            );
+                        }
+                    }
                     budget = budget.saturating_sub(moved);
                 }
             }
@@ -3053,11 +3106,11 @@ impl BlastRange {
             .filter(|s| !s.complete)
             .collect();
         for site in unfinished {
-            if let Some(id) = self
-                .units
-                .iter()
-                .position(|u| u.kind == site.kind && u.at == site.at)
-            {
+            if let Some(id) = site.unit.or_else(|| {
+                self.units
+                    .iter()
+                    .position(|u| u.kind == site.kind && u.at == site.at)
+            }) {
                 let body = self.matter.body_container(id);
                 if self.matter.economy.ledger.held(body) >= site.delivered {
                     unfinished_status(&mut self.units[id]);
@@ -3210,13 +3263,18 @@ fn apply_site_progress(
     delivered: Amount,
 ) {
     let id = usize::from(unit);
-    let cells = if kind==RangeUnitKind::GrebenStorage && !r.units[id].full_greben() {
-        legacy_greben_geometry()
-    } else {construction_geometry(kind)};
+    let linked = r.layout.as_ref().is_some_and(|l| l.linked_parts);
+    let (cells, spans): (&[(Option<usize>, [usize; 3])], &[[usize; 2]]) =
+        if kind == RangeUnitKind::GrebenStorage && !r.units[id].full_greben() {
+            (legacy_greben_geometry(), &[])
+        } else {
+            construction_geometry_with_spans(kind, linked)
+        };
     let share = |amount: Amount| {
-        ((cells.len() as u128 * u128::from(amount)) / u128::from(required.max(1))) as usize
+        let raw = ((cells.len() as u128 * u128::from(amount)) / u128::from(required.max(1))) as usize;
+        snap_atomic_keep(raw.min(cells.len()), spans)
     };
-    let keep = share(delivered).min(cells.len());
+    let keep = share(delivered);
     let u = &mut r.units[id];
     if previous == 0 {
         // The first delivery starts with a pristine spawned body. Cells not
@@ -3276,15 +3334,50 @@ fn unfinished_status(u: &mut RangeUnit) {
     u.status.sensor = false;
 }
 
-fn construction_geometry(kind: RangeUnitKind) -> &'static [(Option<usize>, [usize; 3])] {
+fn snap_atomic_keep(keep: usize, spans: &[[usize; 2]]) -> usize {
+    for &[lo, hi] in spans {
+        if keep > lo && keep < hi {
+            return lo;
+        }
+    }
+    keep
+}
+
+fn construction_geometry(
+    kind: RangeUnitKind,
+    linked: bool,
+) -> &'static [(Option<usize>, [usize; 3])] {
+    construction_geometry_with_spans(kind, linked).0
+}
+
+fn construction_geometry_with_spans(
+    kind: RangeUnitKind,
+    linked: bool,
+) -> (&'static [(Option<usize>, [usize; 3])], &'static [[usize; 2]]) {
     type Cell = (Option<usize>, [usize; 3]);
-    static CELLS: [std::sync::OnceLock<Vec<Cell>>; RangeUnitKind::COUNT] =
-        [const { std::sync::OnceLock::new() }; RangeUnitKind::COUNT];
-    CELLS[kind.index()].get_or_init(|| {
-        let unit = RangeUnit::of_kind(kind, [0; 3]);
-        let root = construction_cells(kind);
-        ordered_geometry(&unit.body, root)
-    })
+    type Plan = (Vec<Cell>, Vec<[usize; 2]>);
+    static PLANS: [[std::sync::OnceLock<Plan>; RangeUnitKind::COUNT]; 2] = [
+        [const { std::sync::OnceLock::new() }; RangeUnitKind::COUNT],
+        [const { std::sync::OnceLock::new() }; RangeUnitKind::COUNT],
+    ];
+    let (cells, spans) = PLANS[usize::from(linked)][kind.index()].get_or_init(|| {
+        let mut unit = RangeUnit::of_kind(kind, [0; 3]);
+        if linked {
+            unit.link_stock();
+            let (root, mut spans) = linked_connected_cells(&unit.body);
+            let root_len = root.len();
+            let cells = ordered_geometry(&unit.body, &root);
+            let root_total = cells.iter().take_while(|(seg, _)| seg.is_none()).count();
+            if root_total > root_len {
+                spans.push([root_len, root_total]);
+            }
+            (cells, spans)
+        } else {
+            let root = construction_cells(kind);
+            (ordered_geometry(&unit.body, root), Vec::new())
+        }
+    });
+    (cells.as_slice(), spans.as_slice())
 }
 
 fn legacy_greben_geometry() -> &'static [(Option<usize>, [usize; 3])] {
@@ -3358,4 +3451,122 @@ fn connected_cells(body: &voxel::unit::UnitBody) -> Vec<[usize; 3]> {
         }
     }
     out
+}
+
+/// Joint- and retention-aware printing order for `linked_parts: true` bodies.
+///
+/// When `UnitBody` carries multi-member `Joints`, non-pin faces between
+/// different `owners` are closed and thresholded seams (`min_live_pins > 1`)
+/// isolate child studs until enough pins are live. Printing member-by-member —
+/// emitting all child pin studs touching already-printed members before
+/// flooding that child member's interior — guarantees `u.status.detached == 0`
+/// for every partial construction prefix (`BlastRange::restore` invariant).
+fn linked_connected_cells(body: &voxel::unit::UnitBody) -> (Vec<[usize; 3]>, Vec<[usize; 2]>) {
+    let Some(joints) = body.joints.as_deref().filter(|j| j.has_seams()) else {
+        return (connected_cells(body), Vec::new());
+    };
+    let size = [
+        usize::from(body.vol.nx),
+        usize::from(body.vol.ny),
+        usize::from(body.vol.nz),
+    ];
+    let to_cell = |p: [usize; 3]| [p[0] as u8, p[1] as u8, p[2] as u8];
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    let mut queue = VecDeque::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut printed_owners = std::collections::BTreeSet::new();
+
+    for z in 0..size[2] {
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                if body.vol.get(x, y, z) && body.part_at(x, y, z) == voxel::unit::Part::Core {
+                    let p = [x, y, z];
+                    printed_owners.insert(joints.owner(to_cell(p)));
+                    if seen.insert(p) {
+                        out.push(p);
+                        queue.push_back(p);
+                    }
+                }
+            }
+        }
+    }
+
+    let drain_within_owners = |queue: &mut VecDeque<[usize; 3]>,
+                               seen: &mut std::collections::BTreeSet<[usize; 3]>,
+                               out: &mut Vec<[usize; 3]>,
+                               allowed: &std::collections::BTreeSet<u8>| {
+        while let Some(p) = queue.pop_front() {
+            let pc = to_cell(p);
+            for (axis, sign) in [(0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)] {
+                let mut q = p;
+                q[axis] = q[axis].checked_add_signed(sign).unwrap_or(size[axis]);
+                if q[axis] >= size[axis] || !body.vol.get(q[0], q[1], q[2]) {
+                    continue;
+                }
+                let qc = to_cell(q);
+                if allowed.contains(&joints.owner(qc))
+                    && joints.joins(pc, qc, axis)
+                    && seen.insert(q)
+                {
+                    out.push(q);
+                    queue.push_back(q);
+                }
+            }
+        }
+    };
+
+    drain_within_owners(&mut queue, &mut seen, &mut out, &printed_owners);
+
+    loop {
+        let mut next_owner: Option<u8> = None;
+        for &p in &out {
+            let pc = to_cell(p);
+            for (axis, sign) in [(0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)] {
+                let mut q = p;
+                q[axis] = q[axis].checked_add_signed(sign).unwrap_or(size[axis]);
+                if q[axis] >= size[axis] || !body.vol.get(q[0], q[1], q[2]) || seen.contains(&q) {
+                    continue;
+                }
+                let qc = to_cell(q);
+                let owner_q = joints.owner(qc);
+                if !printed_owners.contains(&owner_q) && joints.joins(pc, qc, axis) {
+                    next_owner = Some(next_owner.map_or(owner_q, |cur| cur.min(owner_q)));
+                }
+            }
+        }
+        let Some(target_owner) = next_owner else {
+            break;
+        };
+        let mut studs = std::collections::BTreeSet::new();
+        for &p in &out {
+            let pc = to_cell(p);
+            for (axis, sign) in [(0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)] {
+                let mut q = p;
+                q[axis] = q[axis].checked_add_signed(sign).unwrap_or(size[axis]);
+                if q[axis] >= size[axis] || !body.vol.get(q[0], q[1], q[2]) || seen.contains(&q) {
+                    continue;
+                }
+                let qc = to_cell(q);
+                if joints.owner(qc) == target_owner && joints.joins(pc, qc, axis) {
+                    studs.insert(q);
+                }
+            }
+        }
+        printed_owners.insert(target_owner);
+        let span_lo = out.len();
+        for q in studs {
+            if seen.insert(q) {
+                out.push(q);
+                queue.push_back(q);
+            }
+        }
+        let span_hi = out.len();
+        if span_hi - span_lo >= 2 {
+            spans.push([span_lo, span_hi]);
+        }
+        drain_within_owners(&mut queue, &mut seen, &mut out, &printed_owners);
+    }
+
+    (out, spans)
 }

@@ -2,7 +2,10 @@
 //! derived: it cannot schedule commands, change physics or replace a save.
 use super::Order;
 pub use crate::blast::{
-    debris_tuning::DebrisField, material_tuning::MaterialField, motion_tuning::MotionField,
+    debris_tuning::DebrisField,
+    economy::mining_region::{DeliveryTarget, MiningMode},
+    material_tuning::MaterialField,
+    motion_tuning::MotionField,
 };
 
 #[path = "range_command_runtime.rs"]
@@ -136,6 +139,30 @@ pub enum Command {
         allied: bool,
         at: [i32; 3],
         yaw: u8,
+    },
+    /// Create an autonomous open-pit or selective-bore mining region.
+    CreateMiningRegion {
+        min: [i32; 2],
+        max: [i32; 2],
+        mode: MiningMode,
+        delivery: DeliveryTarget,
+    },
+    /// Remove an allied mining region by ID.
+    RemoveMiningRegion {
+        id: u16,
+    },
+    /// Update mode, delivery target, pause state, or finish-drain on a mining region.
+    ConfigureMiningRegion {
+        id: u16,
+        mode: Option<MiningMode>,
+        delivery: Option<DeliveryTarget>,
+        paused: Option<bool>,
+        finish: bool,
+    },
+    /// Explicitly pin or unpin a friendly crawler `actor` to/from `region`.
+    AssignMiningRegion {
+        actor: usize,
+        region: Option<u16>,
     },
 }
 

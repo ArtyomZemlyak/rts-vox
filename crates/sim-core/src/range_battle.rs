@@ -2916,6 +2916,45 @@ impl BlastRange {
                 self.record_player_command(command, outcome);
                 return outcome;
             }
+            commands::Command::CreateMiningRegion {
+                min,
+                max,
+                mode,
+                delivery,
+            } => {
+                let outcome = if self
+                    .create_mining_region_inner(true, min, max, mode, delivery)
+                    .is_some()
+                {
+                    commands::Outcome::Applied
+                } else {
+                    commands::Outcome::Rejected
+                };
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
+            commands::Command::RemoveMiningRegion { id } => {
+                let outcome = self.remove_mining_region_inner(true, id);
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
+            commands::Command::ConfigureMiningRegion {
+                id,
+                mode,
+                delivery,
+                paused,
+                finish,
+            } => {
+                let outcome =
+                    self.configure_mining_region_inner(true, id, mode, delivery, paused, finish);
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
+            commands::Command::AssignMiningRegion { actor, region } => {
+                let outcome = self.assign_mining_region_inner(true, actor, region);
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
             commands::Command::Order {
                 actor,
                 order,
@@ -2980,6 +3019,22 @@ impl BlastRange {
             let had_queue=self.build_plans.queues.contains_key(&(id as u16));
             self.clear_order_queue(id);
             if had_queue && outcome==commands::Outcome::Unchanged {outcome=commands::Outcome::Applied;}
+            if let Some(m) = self.mining.as_mut() {
+                if m.regions.unit_has_region(id) {
+                    // Any explicit manual replacement order (`Hold`, `Move`, `Dig`, `Reclaim`,
+                    // `Patrol`) detaches the crawler from region auto-pickup so a retreated
+                    // crawler does not drive back into enemy fire upon reaching its destination.
+                    m.regions.unit_detached[id] = true;
+                    m.reset_leg(id);
+                    if outcome == commands::Outcome::Unchanged {
+                        outcome = commands::Outcome::Applied;
+                    }
+                } else if matches!(request.order, Order::Auto) {
+                    if let Some(det) = m.regions.unit_detached.get_mut(id) {
+                        *det = false;
+                    }
+                }
+            }
         }
         if matches!(
             outcome,

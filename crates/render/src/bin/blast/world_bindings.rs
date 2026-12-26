@@ -226,9 +226,10 @@ const fn allowed_owner_material(m: i32) -> bool {
 
 const fn terrain_nibble(mat: u16) -> u32 {
     match mat {
-        10 => 8,
-        12 => 11,
+        10 | 17 => 8,
+        12 | 19 => 11,
         16 => 13,
+        18 => 9,
         other => other as u32,
     }
 }

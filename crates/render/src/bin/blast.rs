@@ -113,6 +113,10 @@ mod status_log;
 mod strategic_icons;
 #[path = "blast/spatial_ui.rs"]
 mod spatial_ui;
+#[path = "blast/mining_regions.rs"]
+mod mining_regions;
+#[path = "blast/geo_scan.rs"]
+mod geo_scan;
 #[path = "blast/optical_ui.rs"]
 mod optical_ui;
 #[path = "blast/ui_layout.rs"]
@@ -761,10 +765,12 @@ fn main() {
     let mut compute_workers = None;
     let mut gas_cell_mm = None;
     let mut verify_packs = false;
+    let mut geo_beacon_demo = false;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--geo-beacon-demo" => geo_beacon_demo = true,
             "--look" => {
                 i += 1;
                 mood = knobs::world_mood(&args[i]);
@@ -1883,6 +1889,9 @@ fn main() {
         .insert_resource(model_grid::Grid(std::env::var("RTS_VOX_GRID").as_deref() == Ok("1")))
         .add_systems(PreUpdate, model_shortcut.after(bevy::input::InputSystems))
         .add_plugins(ui_layout::install)
+        .add_plugins(mining_regions::install)
+        .add_plugins(geo_scan::install)
+        .insert_resource(geo_scan::GeoScanState::with_demo(geo_beacon_demo))
         .add_systems(Startup, (setup, workbench::setup, panel::setup, range_clouds::detect))
         .add_systems(
             PreUpdate,
@@ -2063,14 +2072,12 @@ impl SurfacePalette {
 
     #[inline]
     pub(crate) fn map(&self, p: [i32; 3], m: u16) -> u16 {
-        if m == 10 {
-            return 8;
-        }
-        if m == 12 {
-            return 11;
-        }
-        if m == 16 {
-            return 13;
+        match m {
+            10 | 17 => return 8,
+            12 | 19 => return 11,
+            16 => return 13,
+            18 => return 9,
+            _ => {}
         }
         if !matches!(m, 2 | 3 | 6) || self.work.is_empty() {
             return m;
@@ -2086,14 +2093,12 @@ impl SurfacePalette {
 fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
     // Only these materials have a damaged presentation palette. Air, soil,
     // vegetation and other materials cannot be tinted by SurfaceWork.
-    if m == 10 {
-        return 8;
-    }
-    if m == 12 {
-        return 11;
-    }
-    if m == 16 {
-        return 13;
+    match m {
+        10 | 17 => return 8,
+        12 | 19 => return 11,
+        16 => return 13,
+        18 => return 9,
+        _ => {}
     }
     if !matches!(m, 2 | 3 | 6) {
         return u32::from(m);
@@ -2106,21 +2111,19 @@ fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
     surface_tint(m, work, cost)
 }
 fn surface_tint(m: u16, work: u32, cost: u32) -> u32 {
-    if m == 10 {
-        return 8;
-    }
-    if m == 12 {
-        return 11;
-    }
-    if m == 16 {
-        return 13;
+    match m {
+        10 | 17 => return 8,
+        12 | 19 => return 11,
+        16 => return 13,
+        18 => return 9,
+        _ => {}
     }
     if work == 0 {
         return m as u32;
     }
     let level = (u64::from(work) * 3 / u64::from(cost.max(1))).min(2) as u32;
     if m == 3 {
-        9 + level.min(1)
+        if level == 0 { 3 } else { 10 }
     } else if m == 2 || m == 6 {
         12
     } else {

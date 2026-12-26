@@ -30,4 +30,11 @@
     // Never a voxel, so its strength is never read; the loader asks one of
     // every material but air (ADR-429).
     (id: 9, density: 80, strength: 1, harmful: false),
+    // Geological ore and energy strata (explicit IDs, ADR-028 / ADR-100):
+    // 17 — Ferrite seam (high structural mass density & refining yield),
+    // 18 — Rich deep vein (peak deep-bench mass density & refining yield),
+    // 19 — Energy seam / oil-shale crystal (moderate mass + dock power boost).
+    (id: 17, density: 420, strength: 190, bend_span: 7, harmful: false),
+    (id: 18, density: 640, strength: 260, bend_span: 8, harmful: false),
+    (id: 19, density: 300, strength: 150, bend_span: 6, harmful: false),
 ])

@@ -9,6 +9,10 @@ const MAX_PACKED_HEIGHT_SAMPLES: u64 = 2_000_000;
 mod relief;
 pub use relief::ReliefPatch;
 
+#[path = "range_strata.rs"]
+pub mod strata;
+pub use strata::RangeStrata;
+
 /// Machines a range layout places, both sides together (ADR-487).
 pub const MAX_RANGE_UNITS: usize = 128;
 pub const MAX_RANGE_ZONES: usize = 16;
@@ -1182,6 +1186,9 @@ pub struct RangeLayout {
     pub ridges: Vec<RangeRidge>,
     #[serde(default = "default_subsoil_material", skip_serializing_if = "is_default_subsoil_material")]
     pub subsoil_material: u16,
+    /// Optional subsurface geological strata and localized ore lenses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strata: Option<RangeStrata>,
     #[serde(default = "default_procedural_relief", skip_serializing_if = "is_procedural_relief")]
     pub procedural_relief: bool,
     /// `None` keeps the stock procedural forest. `Some` restricts trees to
@@ -1572,6 +1579,7 @@ impl RangeLayout {
                 .iter()
                 .any(|m| (0..3).any(|a| m.min[a] < 0 || m.max[a] > size[a] || m.min[a] >= m.max[a]))
             || !matches!(r.subsoil_material, 1 | 6)
+            || r.strata.as_ref().is_some_and(|s| !s.valid())
             || (r.authored_surface && (r.heightfield.is_none() || r.procedural_relief))
             || r.canyons.len() > 8
             || r.canyons.iter().any(|c| {
@@ -1706,7 +1714,7 @@ impl RangeLayout {
                     .fold(0u64, |v, n| v.saturating_add(n))
                     > crate::water::Tuning::stock().max_cells as u64)
             || r.blocks.iter().any(|b| {
-                ![0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12].contains(&b.material)
+                ![0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 17, 18, 19].contains(&b.material)
                     || (0..3).any(|a| b.min[a] < 0 || b.max[a] > size[a] || b.min[a] >= b.max[a])
             })
             || std::iter::once(r.gun)

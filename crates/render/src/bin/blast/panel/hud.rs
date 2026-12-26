@@ -82,6 +82,7 @@ pub(crate) struct AutoFireLabel;
 pub(crate) enum HudPart {
     MassCell,
     MassValueRow,
+    MassHint,
     MassDivider,
     EnergyCell,
     EnergyValueRow,
@@ -580,6 +581,7 @@ pub fn build_with_icons(
                 // Values above a subdued live trace and a functional capacity/load hairline.
                 p.spawn((
                     HudPart::MassCell,
+                    bevy::ui::RelativeCursorPosition::default(),
                     Node {
                         flex_direction: FlexDirection::Column,
                         row_gap: px(2),
@@ -652,6 +654,29 @@ pub fn build_with_icons(
                             ));
                         }
                     });
+                    p.spawn((
+                        HudPart::MassHint,
+                        HudText(92),
+                        Text::new(""),
+                        TextFont {
+                            font_size: FontSize::Px(14.),
+                            ..data.clone()
+                        },
+                        TextColor(theme::TEXT),
+                        TextLayout::no_wrap(),
+                        BackgroundColor(theme::PANEL_MODAL),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: percent(100),
+                            left: px(0),
+                            margin: UiRect::top(px(8)),
+                            padding: UiRect::axes(px(8), px(4)),
+                            display: Display::None,
+                            ..default()
+                        },
+                        GlobalZIndex(40),
+                        Pickable::IGNORE,
+                    ));
                 });
                 p.spawn((
                     HudPart::MassDivider,
@@ -1887,6 +1912,9 @@ pub fn refresh(
         .fold(0., f32::max);
     let (notice_at, notice_width, notice_height) = notice_layout(viewport, header_width, queue_width);
     let energy_hovered = energy_cells.iter().any(|(part, cursor)| *part == HudPart::EnergyCell && cursor.cursor_over());
+    let mass_hovered = energy_cells
+        .iter()
+        .any(|(part, cursor)| *part == HudPart::MassCell && cursor.cursor_over());
     let selected = if battle {
         edit.controlled
             .and_then(|i| view.units.get(i).map(|u| (i, u)))
@@ -2113,6 +2141,7 @@ pub fn refresh(
         let visible = if let Some(p) = part {
             match p {
                 HudPart::MassCell => Some(has_mass),
+                HudPart::MassHint => Some(has_mass && mass_hovered),
                 HudPart::MassDivider => Some(has_mass && has_energy),
                 HudPart::EnergyCell => Some(has_energy),
                 HudPart::EnergyHint => Some(has_energy && energy_hovered),
@@ -2630,6 +2659,35 @@ pub fn refresh(
         let value = match id.0 {
             90 if energy_hovered => format!("Выработка {}/с · расход {}/с",
                 economy_display::energy(gen_e), economy_display::energy(dem_e)),
+            92 if mass_hovered => {
+                if let Some((sh, sc, ch, cc, raw)) = scene.matter_breakdown {
+                    let mut out = format!(
+                        "Склад {} / {}",
+                        economy_display::mass(sh),
+                        economy_display::mass(sc)
+                    );
+                    if cc > 0 || ch > 0 {
+                        out.push_str(&format!(
+                            " · Командир {} / {}",
+                            economy_display::mass(ch),
+                            economy_display::mass(cc)
+                        ));
+                    }
+                    if raw > 0 {
+                        out.push_str(&format!(" · Сырьё {}", economy_display::mass(raw)));
+                    }
+                    out
+                } else {
+                    match scene.matter_total {
+                        Some((held, cap)) => format!(
+                            "Запас {} / {}",
+                            economy_display::mass(held),
+                            economy_display::mass(cap)
+                        ),
+                        None => String::new(),
+                    }
+                }
+            }
             9 => {
                 if !separate_energy {
                     let matter = scene
@@ -4743,16 +4801,39 @@ pub(crate) mod tests {
         {
             let mut snap = ui.world_mut().resource_mut::<UiSnapshot>();
             snap.matter_total = Some((98_000_000, 100_000_000));
+            snap.matter_breakdown = Some((75_000_000, 75_000_000, 23_000_000, 25_000_000, 12_000_000));
             snap.matter_rate_per_sec = Some(24);
             snap.energy_total = (100_000, 220_000);
+        }
+        for (part, mut rel) in ui
+            .world_mut()
+            .query::<(&HudPart, &mut bevy::ui::RelativeCursorPosition)>()
+            .iter_mut(ui.world_mut())
+        {
+            if *part == HudPart::MassCell {
+                rel.cursor_over = true;
+            }
         }
         ui.update();
 
         for (part, node) in ui.world_mut().query::<(&HudPart, &Node)>().iter(ui.world()) {
-            if matches!(part, HudPart::MassCell | HudPart::EnergyCell) {
-                assert_eq!(node.display, Display::Flex);
+            if matches!(part, HudPart::MassCell | HudPart::EnergyCell | HudPart::MassHint) {
+                assert_eq!(node.display, Display::Flex, "header economy part must be visible");
             }
         }
+        let mass_hint = ui
+            .world_mut()
+            .query::<(&HudText, &Text)>()
+            .iter(ui.world())
+            .find(|(id, _)| id.0 == 92)
+            .unwrap()
+            .1
+            .0
+            .clone();
+        assert!(
+            mass_hint.contains("Склад") && mass_hint.contains("Командир") && mass_hint.contains("Сырьё"),
+            "mass hover breakdown must show warehouse, commander and raw ore: {mass_hint}"
+        );
         for (id, t, col) in ui
             .world_mut()
             .query::<(&HudText, &Text, &TextColor)>()

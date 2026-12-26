@@ -362,6 +362,7 @@ pub struct Panel {
     pub ground_move: bool,
     pub ground_patrol: bool,
     pub crawler_mode: CrawlerMode,
+    pub mining_region_toggle: bool,
     pub construction_kind: Option<RangeUnitKind>,
     pub electric_support_target: bool,
     pub blocked: bool,
@@ -420,6 +421,7 @@ impl Panel {
             ground_move: false,
             ground_patrol: false,
             crawler_mode: CrawlerMode::Move,
+            mining_region_toggle: false,
             construction_kind: None,
             electric_support_target: false,
             blocked: false,
@@ -510,6 +512,7 @@ pub enum Action {
     NuclearLaunch,
     AutoAttack,
     CrawlerMode(CrawlerMode),
+    MiningRegionTool,
     CrawlerUnload,
     ElectricSupport,
     UpgradeKil,
@@ -1561,6 +1564,7 @@ pub fn actions(
                 | Action::ToggleRosterGrouping
                 | Action::MoveOrder
                 | Action::CrawlerMode(_)
+                | Action::MiningRegionTool
                 | Action::CrawlerUnload
                 | Action::SelectAllOwn
                 | Action::RosterPage(_)
@@ -2198,6 +2202,10 @@ pub fn actions(
                     CrawlerMode::Drill => "Бурение краулером: укажите точку ПКМ",
                 }
                 .into();
+            }
+            Action::MiningRegionTool => {
+                panel.mining_region_toggle = true;
+                panel.clear_ground_modes();
             }
             Action::UpgradeKil => {
                 if let Some(id) = edit.controlled {

@@ -68,6 +68,8 @@ pub struct BattleSetup {
     map: usize,
     pub player_stock: u64,
     pub enemy_stock: u64,
+    pub player_doctrine: modding::range_economy::AiDoctrine,
+    pub doctrine: modding::range_economy::AiDoctrine,
     pub spectator: bool,
     pub sandbox: bool,
 }
@@ -78,6 +80,8 @@ impl Default for BattleSetup {
             map: 0,
             player_stock: modding::range_economy::Balance::stock().initial_matter,
             enemy_stock: modding::range_economy::Balance::stock().initial_matter,
+            player_doctrine: modding::range_economy::AiDoctrine::Adaptive,
+            doctrine: modding::range_economy::AiDoctrine::Adaptive,
             spectator: false,
             sandbox: false,
         }
@@ -120,13 +124,51 @@ pub(super) fn mood_label(mood: render::world_light::Mood) -> &'static str {
     }
 }
 
-const STOCK_STEPS: [u64; 4] = [25_000_000, 50_000_000, 75_000_000, 100_000_000];
+const STOCK_STEPS: [u64; 5] = [
+    50_000_000,
+    100_000_000,
+    150_000_000,
+    225_000_000,
+    300_000_000,
+];
 fn step_stock(value: u64, forward: bool) -> u64 {
     match STOCK_STEPS.iter().position(|&v| v == value) {
         Some(i) if forward => STOCK_STEPS[(i + 1) % STOCK_STEPS.len()],
         Some(i) => STOCK_STEPS[(i + STOCK_STEPS.len() - 1) % STOCK_STEPS.len()],
         None if forward => STOCK_STEPS[0],
         None => *STOCK_STEPS.last().unwrap(),
+    }
+}
+
+pub(super) fn doctrine_label(doctrine: modding::range_economy::AiDoctrine) -> &'static str {
+    use modding::range_economy::AiDoctrine;
+    match doctrine {
+        AiDoctrine::Adaptive => "АДАПТИВНАЯ",
+        AiDoctrine::Blitz => "БЛИЦ-НАТИСК",
+        AiDoctrine::Industrial => "ГРЕБЕНЬ-БУМ",
+        AiDoctrine::TechSurge => "ТЕХНОРЫВОК",
+        AiDoctrine::Fortress => "ОСАДНЫЙ РУБЕЖ",
+    }
+}
+
+pub(super) fn doctrine_summary(doctrine: modding::range_economy::AiDoctrine) -> &'static str {
+    use modding::range_economy::AiDoctrine;
+    match doctrine {
+        AiDoctrine::Adaptive => {
+            "Баланс фронта и макро: заводы Т1–Т4, склад «Гребень», оборона и прииск богатых жил."
+        }
+        AiDoctrine::Blitz => {
+            "Два завода Т1 до постройки базы, ранний поток быстрых рейдеров «Меридиан» и прессинг."
+        }
+        AiDoctrine::Industrial => {
+            "Ранний склад «Гребень», рой из 8 дронов «Скоба», 4–5 буровиков и 3–4 параллельных завода."
+        }
+        AiDoctrine::TechSurge => {
+            "Ускоренный выход в Т2–Т4: реакторы, «Страйдеры», «Бегемоты», мобильная «Пряха» и «Нимбус»."
+        }
+        AiDoctrine::Fortress => {
+            "Эшелонированные турели Т1–Т3, тяжёлая артиллерия, тигель «Купель» и утилизация обломков."
+        }
     }
 }
 #[derive(Resource)]
@@ -260,6 +302,8 @@ pub enum Action {
     RoomBack(u8),
     RoomPlayerStock,
     RoomEnemyStock,
+    RoomPlayerDoctrine,
+    RoomDoctrine,
     RoomSpectator,
     RoomLook,
     Settings,
@@ -276,6 +320,8 @@ impl Action {
                 | Self::RoomPosition
                 | Self::RoomPlayerStock
                 | Self::RoomEnemyStock
+                | Self::RoomPlayerDoctrine
+                | Self::RoomDoctrine
                 | Self::RoomSpectator
                 | Self::RoomLook
         )
@@ -450,6 +496,11 @@ pub fn input(
                         *m = step_mood(*m, false);
                     }
                 }
+                8 => menu.battle_setup.doctrine = menu.battle_setup.doctrine.step(false),
+                10 => {
+                    menu.battle_setup.player_doctrine =
+                        menu.battle_setup.player_doctrine.step(false)
+                }
                 _ => menu.battle_setup.step_mode(false),
             },
             Action::RoomMap => menu.battle_setup.step_map(room_forward),
@@ -463,6 +514,13 @@ pub fn input(
             Action::RoomEnemyStock => {
                 menu.battle_setup.enemy_stock =
                     step_stock(menu.battle_setup.enemy_stock, room_forward);
+            }
+            Action::RoomPlayerDoctrine => {
+                menu.battle_setup.player_doctrine =
+                    menu.battle_setup.player_doctrine.step(room_forward);
+            }
+            Action::RoomDoctrine => {
+                menu.battle_setup.doctrine = menu.battle_setup.doctrine.step(room_forward);
             }
             Action::RoomSpectator => {
                 menu.battle_setup.step_mode(room_forward);
@@ -881,55 +939,42 @@ fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, en
             panel::theme::TEXT,
         );
         if enemy {
-            room_option_row(p, font, pixel, "МАССА", "500", Action::RoomEnemyStock, 2);
+            room_option_row(p, font, pixel, "МАССА", "1 500", Action::RoomEnemyStock, 2);
             room_option_row(p, font, pixel, "ОСВЕЩЕНИЕ", "ДЕНЬ", Action::RoomLook, 6);
+            room_option_row(
+                p,
+                font,
+                pixel,
+                "ДОКТРИНА",
+                doctrine_label(modding::range_economy::AiDoctrine::Adaptive),
+                Action::RoomDoctrine,
+                8,
+            );
             p.spawn((
                 Node {
                     width: percent(100),
-                    min_height: px(44),
-                    padding: UiRect::axes(px(14), px(8)),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Start,
-                    row_gap: px(3),
+                    padding: UiRect::axes(px(12), px(6)),
                     border: UiRect::left(px(2)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.16, 0.04, 0.05, 0.42)),
-                BorderColor::all(panel::theme::DANGER.with_alpha(0.78)),
+                BackgroundColor(Color::srgba(0.16, 0.04, 0.05, 0.36)),
+                BorderColor::all(panel::theme::DANGER.with_alpha(0.72)),
                 Pickable::IGNORE,
             ))
             .with_children(|p| {
                 p.spawn((
-                    skin::ReadableInk(13.),
-                    Text::new("ДОКТРИНА ИИ"),
+                    RoomValue(9),
+                    skin::ReadableInk(14.),
+                    Text::new(doctrine_summary(modding::range_economy::AiDoctrine::Adaptive)),
                     TextFont {
-                        font_size: FontSize::Px(13.),
-                        ..font.clone()
-                    },
-                    bevy::text::LetterSpacing::Px(1.6),
-                    TextColor(panel::theme::MUTED),
-                    Pickable::IGNORE,
-                ));
-                p.spawn((
-                    skin::ReadableInk(15.),
-                    Text::new("АКТИВНЫЙ ПЕРИМЕТР"),
-                    TextFont {
-                        font_size: FontSize::Px(15.),
+                        font_size: FontSize::Px(14.),
                         weight: FontWeight::NORMAL,
                         ..font.clone()
                     },
-                    bevy::text::LetterSpacing::Px(1.0),
-                    TextColor(panel::theme::TEXT),
+                    TextColor(panel::theme::TEXT.with_alpha(0.86)),
                     Pickable::IGNORE,
                 ));
             });
-            text_normal(
-                p,
-                font,
-                "Развёртывает базу, строит заводы Т1–Т2, добывает массу и ведёт наступление по секторам.",
-                15.,
-                panel::theme::TEXT.with_alpha(0.82),
-            );
         } else {
             room_option_row(
                 p,
@@ -940,8 +985,42 @@ fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, en
                 Action::RoomPosition,
                 0,
             );
-            room_option_row(p, font, pixel, "МАССА", "500", Action::RoomPlayerStock, 1);
+            room_option_row(p, font, pixel, "МАССА", "1 500", Action::RoomPlayerStock, 1);
             room_option_row(p, font, pixel, "УПРАВЛЕНИЕ", "ИГРОК", Action::RoomSpectator, 3);
+            room_option_row(
+                p,
+                font,
+                pixel,
+                "ДОКТРИНА ИИ 1",
+                doctrine_label(modding::range_economy::AiDoctrine::Adaptive),
+                Action::RoomPlayerDoctrine,
+                10,
+            );
+            p.spawn((
+                Node {
+                    width: percent(100),
+                    padding: UiRect::axes(px(12), px(6)),
+                    border: UiRect::left(px(2)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.12, 0.16, 0.34)),
+                BorderColor::all(panel::theme::CYAN.with_alpha(0.72)),
+                Pickable::IGNORE,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    RoomValue(11),
+                    skin::ReadableInk(14.),
+                    Text::new(doctrine_summary(modding::range_economy::AiDoctrine::Adaptive)),
+                    TextFont {
+                        font_size: FontSize::Px(14.),
+                        weight: FontWeight::NORMAL,
+                        ..font.clone()
+                    },
+                    TextColor(panel::theme::TEXT.with_alpha(0.86)),
+                    Pickable::IGNORE,
+                ));
+            });
         }
     });
 }
@@ -1132,6 +1211,19 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
             ));
             room_arrow(p, pixel, Action::RoomMap, false);
         });
+        p.spawn((
+            RoomValue(12),
+            skin::ReadableInk(11.),
+            Text::new(battle_maps::field_strata_summary(battle_maps::FIELDS[0].name)),
+            TextFont {
+                font_size: FontSize::Px(11.),
+                ..pixel.clone()
+            },
+            bevy::text::LetterSpacing::Px(0.8),
+            TextLayout::no_wrap(),
+            TextColor(panel::theme::CYAN.with_alpha(0.80)),
+            Pickable::IGNORE,
+        ));
     });
 }
 
@@ -1743,6 +1835,21 @@ pub fn sync(
                 "НАЧАТЬ БОЙ"
             }
             .into(),
+            8 => doctrine_label(menu.battle_setup.doctrine).into(),
+            9 => doctrine_summary(menu.battle_setup.doctrine).into(),
+            10 => if menu.battle_setup.spectator {
+                doctrine_label(menu.battle_setup.player_doctrine).into()
+            } else {
+                format!("{} · В ИИ×ИИ", doctrine_label(menu.battle_setup.player_doctrine))
+            },
+            11 => if menu.battle_setup.spectator {
+                doctrine_summary(menu.battle_setup.player_doctrine).into()
+            } else if menu.battle_setup.sandbox {
+                "Свободное размещение всех 35 корпусов и зданий без лимита ресурсов.".into()
+            } else {
+                "Прямое командование базой и участками добычи [G]. Переключите в «ИИ × ИИ» для дуэли доктрин.".into()
+            },
+            12 => battle_maps::field_strata_summary(menu.battle_setup.field().name).into(),
             _ => if menu.battle_setup.sandbox {
                 "ПЕСОЧНИЦА"
             } else if menu.battle_setup.spectator {
@@ -2255,6 +2362,20 @@ mod tests {
         assert_eq!(step_stock(after_rmb, true), before_rmb);
         click(&mut app, Action::RoomPlayerStock);
         click(&mut app, Action::RoomEnemyStock);
+        click(&mut app, Action::RoomDoctrine);
+        click(&mut app, Action::RoomDoctrine);
+        click(&mut app, Action::RoomBack(8));
+        assert_eq!(
+            app.world().resource::<Menu>().battle_setup().doctrine,
+            modding::range_economy::AiDoctrine::Blitz
+        );
+        click(&mut app, Action::RoomPlayerDoctrine);
+        click(&mut app, Action::RoomPlayerDoctrine);
+        click(&mut app, Action::RoomPlayerDoctrine);
+        assert_eq!(
+            app.world().resource::<Menu>().battle_setup().player_doctrine,
+            modding::range_economy::AiDoctrine::TechSurge
+        );
 
         let chosen = app.world().resource::<Menu>().battle_setup();
         click(&mut app, Action::StartPreparedBattle);
@@ -2275,8 +2396,44 @@ mod tests {
                 .kind(RangeUnitKind::Commander)
                 .unwrap()
                 .dig_edits_per_tick,
-            512
+            modding::range_economy::RangeEconomy::stock()
+                .kind(RangeUnitKind::Commander)
+                .unwrap()
+                .dig_edits_per_tick
         );
+        let ai_cfg = layout
+            .economy
+            .as_ref()
+            .unwrap()
+            .balance
+            .as_ref()
+            .unwrap()
+            .ai
+            .as_ref()
+            .unwrap();
+        assert_eq!(ai_cfg.doctrine, chosen.doctrine);
+        assert_eq!(ai_cfg.allied_doctrine, None);
+        let asym = battle_maps::prepare_with_doctrines(
+            chosen.field().layout().unwrap(),
+            Some(chosen.field()),
+            false,
+            [chosen.player_stock, chosen.enemy_stock],
+            Some(chosen.player_doctrine),
+            chosen.doctrine,
+        )
+        .unwrap();
+        let asym_ai = asym
+            .economy
+            .as_ref()
+            .unwrap()
+            .balance
+            .as_ref()
+            .unwrap()
+            .ai
+            .as_ref()
+            .unwrap();
+        assert_eq!(asym_ai.doctrine_for(true), chosen.player_doctrine);
+        assert_eq!(asym_ai.doctrine_for(false), chosen.doctrine);
         let ready = layout.ready.as_ref().unwrap();
         assert_eq!(ready.commander_stock, chosen.player_stock);
         assert_eq!(ready.enemy_commander_stock, Some(chosen.enemy_stock));

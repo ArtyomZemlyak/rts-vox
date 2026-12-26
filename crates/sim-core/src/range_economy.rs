@@ -35,6 +35,8 @@ use voxel::store::AIR;
 pub mod construction;
 #[path = "range_haul.rs"]
 pub mod haul;
+#[path = "range_mining_region.rs"]
+pub mod mining_region;
 #[path = "range_produce.rs"]
 pub mod produce;
 #[path = "range_reclaim.rs"]
@@ -673,6 +675,8 @@ pub struct Mining {
     production: Option<produce::Production>,
     /// Typed drone batches and block construction, with stores.
     construction: Option<construction::Construction>,
+    /// Autonomous mining regions, stratum cargo mix, energy boost & train hoppers.
+    pub(crate) regions: mining_region::MiningRegions,
 }
 
 #[derive(Clone, Default)]
@@ -690,6 +694,7 @@ pub(crate) struct PublishedMining {
     reclaim_events: Vec<ReclaimVisual>,
     production: Option<produce::PublishedProduction>,
     construction: Option<construction::Construction>,
+    regions: mining_region::MiningRegions,
 }
 
 impl PublishedMining {
@@ -720,6 +725,7 @@ impl PublishedMining {
             None => self.production = None,
         }
         self.construction.clone_from(&m.construction);
+        self.regions.clone_from(&m.regions);
     }
 
     pub(crate) fn apply_to(&self, dst: &mut Option<Mining>) {
@@ -742,6 +748,7 @@ impl PublishedMining {
             reclaim_events: Vec::new(),
             production: None,
             construction: None,
+            regions: mining_region::MiningRegions::default(),
         });
         m.data.clone_from(data);
         m.tanks.clone_from(&self.tanks);
@@ -767,6 +774,7 @@ impl PublishedMining {
             None => m.production = None,
         }
         m.construction.clone_from(&self.construction);
+        m.regions.clone_from(&self.regions);
     }
 }
 
@@ -783,6 +791,7 @@ impl Mining {
         if let Some(c) = &self.construction {
             c.push_non_debris_containers(out);
         }
+        self.regions.push_non_debris_containers(out);
     }
     /// Tanks are created after every other container of the scene, so the
     /// numbering of bodies and fuel is that of a layout without economy.
@@ -821,6 +830,7 @@ impl Mining {
             .then(|| haul::Haul::new(&data, units, sides, ledger, allied_store));
         let reclaim = data.reclaim.map(|r| reclaim::Reclaim::new(r, units.len()));
         let production = data.production.as_ref().map(produce::Production::new);
+        let regions = mining_region::MiningRegions::new(units.len());
         Self {
             data,
             balls,
@@ -836,6 +846,7 @@ impl Mining {
             reclaim_events: Vec::new(),
             production,
             construction,
+            regions,
         }
     }
     /// A unit appended to the roster (ADR-675): its tank, if its kind digs,
@@ -849,6 +860,10 @@ impl Mining {
         if let Some(rc) = self.reclaim.as_mut() {
             rc.push_unit();
         }
+        self.regions.push_unit();
+    }
+    pub(crate) fn reclaim_mut_for_hopper(&mut self) -> Option<&mut reclaim::Reclaim> {
+        self.reclaim.as_mut()
     }
     pub fn reclaim_visuals(&self) -> &[ReclaimVisual] {
         &self.reclaim_events
@@ -1630,6 +1645,8 @@ impl BlastRange {
                 // real head footprint. Every candidate is the top of its
                 // column, so it has a clear vertical approach; bounded work
                 // and the normal edit, strength and ledger budgets still apply.
+                let min_y = m.regions.unit_bore_floor_y(id);
+                let has_region = m.regions.unit_has_region(id);
                 let radius = voxel::unit::CRAWLER_BORE_RADIUS;
                 let side = 2 * radius + 1;
                 let cells = (side * side) as usize;
@@ -1643,7 +1660,7 @@ impl BlastRange {
                     let z = origin[2] + dz;
                     if x <= 0 || z <= 0 || x >= world.nx as i32 - 1 || z >= world.nz as i32 - 1 { continue; }
                     let top = world.column_ceiling(x as u32, z as u32) as i32;
-                    if top != origin[1] || top <= 1 { continue; }
+                    if top != origin[1] || top <= min_y { continue; }
                     let (x, y, z) = (x as u32, (top - 1) as u32, z as u32);
                     if m.reserved.contains_key(&[x, y, z]) || matter.debris.claimed([x, y, z]) {
                         face_pending = true;
@@ -1666,7 +1683,7 @@ impl BlastRange {
                     rate -= 1;
                     if rate == 0 { continue 'diggers; }
                 }
-                if !face_pending && m.inflight[id] == 0 && ledger.held(tank) > 0 && origin[1] <= 1 {
+                if !has_region && !face_pending && m.inflight[id] == 0 && ledger.held(tank) > 0 && origin[1] <= 1 {
                     m.mark_full(id);
                 }
                 continue;
@@ -1815,7 +1832,10 @@ impl BlastRange {
             // waited may not fit: the rest stays in the ground container.
             let amount = e.per_voxel(previous);
             e.ledger.reveal(e.ground, amount);
-            m.mined += e.ledger.transfer(e.ground, tank, amount);
+            let moved = e.ledger.transfer(e.ground, tank, amount);
+            m.mined += moved;
+            m.regions
+                .record_mined_for_slot(slot, tank, previous, moved, &m.data);
             m.cells += 1;
         }
     }

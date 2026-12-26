@@ -564,3 +564,43 @@ fn survey_window_marks_one_root_per_admitted_habitat_tile() {
     assert_eq!(patch[((z - 560) * 56 + x - 560) as usize][3] & 5, 5);
     assert!(RangeTerrain::survey_layout(scene).iter().all(|c| c[3] < 4));
 }
+
+#[test]
+fn geological_strata_columns_match_point_voxels_across_canyons_peaks_and_courses() {
+    let mut scene =
+        RangeLayout::from_ron(include_str!("../../../data/range-quarries.ron")).unwrap();
+    scene.strata = Some(modding::range::RangeStrata::stock_for_seed(0x517A_2026));
+    let gen = RangeTerrain::new(true, Some(scene.clone()));
+    assert_eq!(gen.uniform_box([120, 4, 120], [180, 32, 180]), None);
+    let mut pts = BTreeSet::new();
+    for (x, z) in [
+        (1200, 1500),
+        (4500, 5000),
+        (5030, 5000),
+        (3700, 5000),
+        (1600, 3700),
+        (2200, 4050),
+        (1900, 7500),
+        (8800, 8500),
+    ] {
+        pts.insert((x, z));
+    }
+    for gx in (500..9500).step_by(900) {
+        for gz in (500..9500).step_by(900) {
+            pts.insert((gx, gz));
+        }
+    }
+    compare(&gen, &pts);
+    let mut seen = BTreeSet::new();
+    for &(x, z) in &pts {
+        let mut col = [0u16; 256];
+        gen.column(x, z, 0, &mut col);
+        for (y, &m) in col.iter().enumerate() {
+            assert_eq!(m, gen.material(x, y as u32, z), "strata mismatch at {x},{y},{z}");
+            seen.insert(m);
+        }
+    }
+    for stratum in modding::range::strata::STRATA_MATERIALS {
+        assert!(seen.contains(&stratum), "missing stratum {stratum}");
+    }
+}
