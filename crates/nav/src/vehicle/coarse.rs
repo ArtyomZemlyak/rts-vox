@@ -287,10 +287,20 @@ impl<'a> Ground<'a> {
     /// Sample an 8x8 tile's `[bottom, top]` floor heights using `lower_floor_clearance`
     /// when navigating under bridges or inside rock tunnels (`P2-5`).
     fn tile_underpass(&self, tx: u32, tz: u32, ref_y: u32, clearance: u32) -> [u16; 2] {
+        let base = self
+            .world
+            .floor_tile(tx, tz, self.yielding)
+            .unwrap_or([0, 0]);
+        let roof_thresh = ref_y.saturating_add(clearance);
+        // Fast path: no overhead bridge deck or tunnel roof on this tile.
+        if u32::from(base[1]) <= roof_thresh {
+            return base;
+        }
         let x0 = tx * 8;
         let z0 = tz * 8;
         let mut lo = u16::MAX;
         let mut hi = 0u16;
+        let max_step = (self.step.max(12) as u32).min(48);
         for dz in [0u32, 2, 4, 6, 7] {
             let z = z0 + dz;
             if z >= self.world.nz {
@@ -301,24 +311,32 @@ impl<'a> Ground<'a> {
                 if x >= self.world.nx {
                     continue;
                 }
-                match self
-                    .world
-                    .lower_floor_clearance(x, z, ref_y, clearance, 24, self.yielding)
-                {
-                    Some(y) => {
-                        let y16 = y.min(u32::from(u16::MAX)) as u16;
-                        lo = lo.min(y16);
-                        hi = hi.max(y16);
-                    }
-                    None => {
-                        // Solid pier or insufficient overhead clearance blocks this tile.
+                let col_y = if let Some((floor_y, _, _)) = self.world.lower_floor_clearance(
+                    x,
+                    z,
+                    clearance,
+                    ref_y,
+                    max_step,
+                    24,
+                    &self.yielding,
+                ) {
+                    floor_y
+                } else {
+                    let top = self.world.column_ceiling(x, z);
+                    if top <= roof_thresh {
+                        top
+                    } else {
+                        // Solid bridge pier or low-headroom obstacle blocks this tile.
                         return [0, u16::MAX / 2];
                     }
-                }
+                };
+                let y16 = col_y.min(u32::from(u16::MAX)) as u16;
+                lo = lo.min(y16);
+                hi = hi.max(y16);
             }
         }
         if lo == u16::MAX {
-            [0, 0]
+            base
         } else {
             [lo, hi]
         }
