@@ -354,6 +354,9 @@ enum SlotSpec {
     ForestCell {
         cx: i32,
         cz: i32,
+        // A zone can clip the stem and shift the surviving anchor.
+        // Keep the actual planted centre for crown queries and streaming.
+        centre: [i32; 2],
         anchor: [i32; 3],
         base_y: i32,
         tree_height: i32,
@@ -1560,6 +1563,7 @@ fn plant_boulder(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, heig
 
 struct ForestEval {
     inst: Instance,
+    centre: [i32; 2],
     anchor: [i32; 3],
     base_y: i32,
     tree_height: i32,
@@ -1575,17 +1579,17 @@ fn eval_forest_cell(
     mask: &Mask,
     tops: &[u16],
     zones: &[modding::range::RangeZone],
-    regions: Option<&[modding::range::RangeForest]>,
+    map: Option<&RangeLayout>,
     cx: i32,
     cz: i32,
 ) -> Option<ForestEval> {
     let w = mask.window;
-    let seed = (cx as u32).wrapping_mul(73856093) ^ (cz as u32).wrapping_mul(19349663);
-    let x = cx * 28 + 8 + (seed % 11) as i32;
-    let z = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
-    let h = match regions {
-        Some(stands) => modding::range::RangeForest::height_at(stands, x, z, seed)? as i32,
-        None => 19 + ((seed >> 13) % 18) as i32,
+    let (x, z, seed, h) = if map.is_some_and(|m| m.scattered_forest || m.forest_regions.is_some()) {
+        let site = modding::range::TreeSite::in_cell(map, cx.try_into().ok()?, cz.try_into().ok()?)?;
+        (site.x as i32, site.z as i32, site.seed, site.height as i32)
+    } else {
+        let (x, z, seed) = super::range_woods::stock_pine(cx, cz);
+        (x, z, seed, 19 + ((seed >> 13) % 18) as i32)
     };
     // Validate horizontal X/Z footprint BEFORE indexing toroidal `tops` (`P2-1.3`).
     if !w.holds([x - 8, w.origin[1], z - 8]) || !w.holds([x + 8, w.origin[1], z + 8]) {
@@ -1627,7 +1631,7 @@ fn eval_forest_cell(
     while root < base + 5 && matches!(mask.cell([ax, root, az]), 1 | 6 | 7) {
         root += 1;
     }
-    eval_forest_slot_standing(mask, cx, cz, [ax, root, az], base, h, top, clipped)
+    eval_forest_slot_standing(mask, [x, z], seed, [ax, root, az], base, h, top, clipped)
 }
 
 /// Evaluate a standing procedural pine against its immutable original `anchor`, `base_y`,
@@ -1636,8 +1640,8 @@ fn eval_forest_cell(
 #[allow(clippy::too_many_arguments)]
 fn eval_forest_slot_standing(
     mask: &Mask,
-    cx: i32,
-    cz: i32,
+    [x, z]: [i32; 2],
+    seed: u32,
     anchor: [i32; 3],
     base_y: i32,
     tree_height: i32,
@@ -1645,9 +1649,6 @@ fn eval_forest_slot_standing(
     clipped: bool,
 ) -> Option<ForestEval> {
     let w = mask.window;
-    let seed = (cx as u32).wrapping_mul(73856093) ^ (cz as u32).wrapping_mul(19349663);
-    let x = cx * 28 + 8 + (seed % 11) as i32;
-    let z = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
     let [ax, root, az] = anchor;
     if !w.holds([x - 8, base_y - 1, z - 8]) || !w.holds([x + 8, top_y - 1, z + 8]) {
         return None;
@@ -1671,8 +1672,9 @@ fn eval_forest_slot_standing(
             for dx in -radius.max(1)..=radius.max(1) + 1 {
                 let trunk = dx.abs() <= 1 && dz.abs() <= 1 && dy < tree_height - 4;
                 let leaf = !trunk && dx * dx + dz * dz < radius * radius;
-                let mat = mask.cell([x + dx, base_y + dy, z + dz]);
-                let owned = (trunk && mat == 5) || (leaf && mat == 4);
+                // The extra dx is only a sentinel that closes the current run.
+                let owned = (trunk || leaf)
+                    && mask.cell([x + dx, base_y + dy, z + dz]) == if trunk { 5 } else { 4 };
                 expected += i32::from(leaf);
                 leaves += i32::from(leaf && owned);
                 if owned {
@@ -1698,6 +1700,7 @@ fn eval_forest_slot_standing(
     );
     Some(ForestEval {
         inst: tmp.pop()?,
+        centre: [x, z],
         anchor,
         base_y,
         tree_height,
@@ -2155,15 +2158,12 @@ fn slot_survives_window(slot: &Slot, old_w: TerrainWindow, new_w: TerrainWindow)
                     .all(|c| new_w.holds(c.lo) && new_w.holds(c.hi.map(|v| v - 1)))
         }
         SlotSpec::ForestCell {
-            cx,
-            cz,
+            centre,
             base_y,
             top_y,
             ..
         } => {
-            let seed = (*cx as u32).wrapping_mul(73856093) ^ (*cz as u32).wrapping_mul(19349663);
-            let x = cx * 28 + 8 + (seed % 11) as i32;
-            let z = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
+            let [x, z] = *centre;
             new_w.holds([x - 8, base_y - 1, z - 8]) && new_w.holds([x + 8, top_y - 1, z + 8])
         }
         SlotSpec::GroundProp { anchor, .. } => {
@@ -2302,8 +2302,7 @@ fn slot_is_unchanged(
             }
         }
         SlotSpec::ForestCell {
-            cx,
-            cz,
+            centre,
             anchor,
             base_y,
             tree_height,
@@ -2325,8 +2324,8 @@ fn slot_is_unchanged(
             } else {
                 eval_forest_slot_standing(
                     mask,
-                    *cx,
-                    *cz,
+                    *centre,
+                    *seed,
                     *anchor,
                     *base_y,
                     *tree_height,
@@ -2407,19 +2406,19 @@ fn rebuild_damaged_slot(
             eval_planted_tree_standing(mask, &sim.world, *root, crowns, *origin, *width, *height, *seed).is_none()
         }
         SlotSpec::ForestCell {
-            cx,
-            cz,
+            centre,
             anchor,
             base_y,
             tree_height,
             top_y,
             clipped,
+            seed,
             stump,
             ..
         } if !*stump => eval_forest_slot_standing(
             mask,
-            *cx,
-            *cz,
+            *centre,
+            *seed,
             *anchor,
             *base_y,
             *tree_height,
@@ -2597,8 +2596,7 @@ fn rebuild_damaged_slot(
             }
         }
         SlotSpec::ForestCell {
-            cx,
-            cz,
+            centre,
             anchor,
             base_y,
             tree_height,
@@ -2624,8 +2622,8 @@ fn rebuild_damaged_slot(
                 }
             } else if let Some(ev) = eval_forest_slot_standing(
                 mask,
-                *cx,
-                *cz,
+                *centre,
+                *seed,
                 *anchor,
                 *base_y,
                 *tree_height,
@@ -3529,8 +3527,8 @@ pub(super) fn publish(
     //    AND layout-less default Полигон `BlastRange::new`!)
     if source.has_procedural_nature() {
         let zones = source.zones();
-        let regions = match source {
-            BindingSource::Layout(map, _) => map.forest_regions.as_deref(),
+        let forest_map = match source {
+            BindingSource::Layout(map, _) => Some(map),
             BindingSource::DefaultRange { .. } => None,
         };
         let pine_entities = 1 + usize::from(batch.library.contains_key("pine_trunk"));
@@ -3544,7 +3542,7 @@ pub(super) fn publish(
                         continue;
                     }
                     if let Some(ev) =
-                        eval_forest_cell(&mask, &gas.terrain_column_top, zones, regions, cx, cz)
+                        eval_forest_cell(&mask, &gas.terrain_column_top, zones, forest_map, cx, cz)
                     {
                         if !mask_fits_rows(&mask, &ev.rows) {
                             continue;
@@ -3562,6 +3560,7 @@ pub(super) fn publish(
                             spec: SlotSpec::ForestCell {
                                 cx,
                                 cz,
+                                centre: ev.centre,
                                 anchor: ev.anchor,
                                 base_y: ev.base_y,
                                 tree_height: ev.tree_height,
@@ -5798,8 +5797,21 @@ mod tests {
     }
 
     #[test]
+    fn scattered_forest_crown_and_stump_follow_the_same_stem_in_the_window() {
+        let mut map = super::super::range_woods::canopy_fixture();
+        map.scattered_forest = true;
+        map.forest_regions.as_mut().unwrap()[0].tree_height = Some([44,44]);
+        let sim = BlastRange::with_layout(super::super::config(false,false), map).unwrap();
+        check_crushed_pine(sim, true);
+    }
+
+    #[test]
     fn world_bindings_crushed_pine_launches_falling_pine_and_spawns_stump_with_strict_mask() {
         let sim = BlastRange::new(super::super::config(false, false));
+        check_crushed_pine(sim, false);
+    }
+
+    fn check_crushed_pine(sim: BlastRange, scattered: bool) {
         let mut gas = GasInput::default();
         gas.params.world_quality.x = 1.0;
         gas.params.world_quality.y = 1.0;
@@ -5835,7 +5847,18 @@ mod tests {
             let slot = batch
                 .slots
                 .iter()
-                .find(|s| matches!(s.spec, SlotSpec::ForestCell { stump: false, .. }))
+                .find(|s| {
+                    let SlotSpec::ForestCell { cx, cz, centre, stump: false, .. } = s.spec else {
+                        return false;
+                    };
+                    if !scattered { return true; }
+                    let map = app.world().resource::<Scene>().sim.layout.as_ref();
+                    let site = modding::range::TreeSite::in_cell(map, cx as u32, cz as u32).unwrap();
+                    assert_eq!(centre, [site.x as i32,site.z as i32]);
+                    s.masked_rows.iter().any(|(p, end)| {
+                        p[0]/28 != cx || (end-1)/28 != cx || p[2]/28 != cz
+                    })
+                })
                 .expect("expected at least one standing ForestCell");
             let SlotSpec::ForestCell { anchor, .. } = slot.spec else {
                 unreachable!();

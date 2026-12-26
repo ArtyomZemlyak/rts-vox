@@ -64,17 +64,17 @@ pub struct Batches {
     metric_materials: BTreeMap<[u8; 3], Handle<StandardMaterial>>,
 }
 impl Batches {
-    fn source(&mut self, f: &Fragment) -> &render::geom::MeshBuf {
+    fn source(&mut self, scene: &Scene, f: &Fragment) -> &render::geom::MeshBuf {
         let variant = rubble_variant(f);
         let tone_key = if f.material == 4 && f.paint.is_none() {
-            woodland_foliage_tone(f.position.x.to_int_trunc(), f.position.z.to_int_trunc())
+            woodland_foliage_tone(scene.sim.layout.as_ref(), f.position.x.to_int_trunc(), f.position.z.to_int_trunc())
         } else {
             0
         };
         self.sources
             .entry(((f.material, f.shape, f.side, f.paint), variant, tone_key))
             .or_insert_with(|| {
-                let colour = piece_colour_with_tone(f, Some(tone_key));
+                let colour = piece_colour_with_tone(f, tone_key);
                 loose_mesh_buf(f, variant, colour)
             })
     }
@@ -246,7 +246,7 @@ impl Batches {
             let members = self.groups[&key].members.clone();
             let cost: usize = members
                 .iter()
-                .map(|s| self.source(&fragments[s.index]).pos.len())
+                .map(|s| self.source(scene, &fragments[s.index]).pos.len())
                 .sum();
             if used > 0 && used + cost > VERTICES {
                 break;
@@ -260,7 +260,7 @@ impl Batches {
                 let f = &fragments[s.index];
                 let transform = dense::transform(f);
                 let metric_colour = (mode > 0).then(|| laboratory::fragment_metric_colour(f, &scene.sim, mode));
-                let source = self.source(f);
+                let source = self.source(scene, f);
                 let offset = buf.pos.len() as u32;
                 buf.pos.extend(
                     source

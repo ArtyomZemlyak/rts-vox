@@ -2955,7 +2955,14 @@ impl RangeTerrain {
                         && b.contains([x as i32, b.min[1], z as i32]))
                     .map(|b| b.max[1]).max().unwrap_or(0);
                 let root = pitch == 1 && matches!(c.tree, Some((_, _, 0, 0)));
-                let flags = u16::from(c.tree.is_some())
+                // Bit zero describes the 2.8 m habitat cell, even when
+                // the sampled column instead touches a neighbour's crown.
+                let habitat = if map.scattered_forest {
+                    c.course.is_none() && terrain.cached_tree(x / 28, z / 28).is_some()
+                } else {
+                    c.tree.is_some()
+                };
+                let flags = u16::from(habitat)
                     | (u16::from(c.road) << 1)
                     | (u16::from(root) << 2);
                 rows.push([height as u16, mat, water as u16, flags]);
@@ -3218,6 +3225,7 @@ impl RangeTerrain {
             || old.subsoil_material != next.subsoil_material
             || old.strata != next.strata
             || old.forest_regions != next.forest_regions
+            || old.scattered_forest != next.scattered_forest
             || old.zones.iter().map(|z| z.level).ne(next.zones.iter().map(|z| z.level))
         {
             return vec![([0, 0], [next.size[0] as i32, next.size[2] as i32])];
@@ -3304,19 +3312,9 @@ impl RangeTerrain {
             tree_cache: None,
         }
     }
-    fn tree_height(&self, tx: u32, tz: u32, seed: u32) -> Option<u32> {
-        self.layout
-            .as_ref()
-            .and_then(|r| r.forest_regions.as_ref())
-            .map_or_else(
-                || (!seed.is_multiple_of(5)).then(|| 19 + (seed >> 13) % 18),
-                |regions| modding::range::RangeForest::height_at(regions, tx as i32, tz as i32, seed),
-            )
-    }
     fn tree_cell(&self, cx: u32, cz: u32) -> Option<(u32, u32, u32, u32)> {
-        let seed = cx.wrapping_mul(73856093) ^ cz.wrapping_mul(19349663);
-        let tx = cx * 28 + 8 + seed % 11;
-        let tz = cz * 28 + 8 + (seed >> 7) % 11;
+        let site = modding::range::TreeSite::in_cell(self.layout.as_ref(), cx, cz)?;
+        let (tx, tz) = (site.x, site.z);
         let layout_tree = self.layout.as_ref().is_some_and(|r| {
             tx as i32 >= r.clear_min[0] - 10
                 && (tx as i32) < r.clear_max[0] + 10
@@ -3334,19 +3332,41 @@ impl RangeTerrain {
         {
             return None;
         }
-        self.tree_height(tx, tz, seed).map(|height| {
-            (
-                self.road_ground(tx, tz, self.relief_ground(tx, tz)),
-                height,
-                tx,
-                tz,
-            )
-        })
+        Some((
+            self.road_ground(tx, tz, self.relief_ground(tx, tz)),
+            site.height,
+            tx,
+            tz,
+        ))
     }
 
-    // The initial occupancy build visits every column of a large map. Tree
-    // placement is constant across all 28x28 columns of one lattice cell;
-    // cache it for that build without adding work to the warm-reset path.
+    #[inline]
+    fn cached_tree(&self, cx: u32, cz: u32) -> Option<(u32, u32, u32, u32)> {
+        // A flattened index alone can alias the next row at a partial edge.
+        if let Some(cache) = &self.tree_cache {
+            if (cx as usize) < cache.width {
+                if let Some(&tree) = cache.cells.get(cz as usize * cache.width + cx as usize) {
+                    return tree;
+                }
+            }
+        }
+        self.tree_cell(cx, cz)
+    }
+
+    #[inline]
+    fn tree_for_column(&self, x: u32, z: u32) -> Option<(u32, u32, u32, u32)> {
+        if self.layout.as_ref().is_some_and(|m| m.scattered_forest) {
+            modding::range::TreeSite::covering(x, z, |i, j| {
+                let tree = self.cached_tree(i, j)?;
+                Some((tree.2, tree.3, tree))
+            })
+        } else {
+            self.cached_tree(x / 28, z / 28)
+        }
+    }
+
+    // Cache one root per habitat cell. A scattered crown can shade
+    // columns in adjacent cells, but it never has two owners.
     fn with_tree_cache(mut self, size: [u32; 3]) -> Self {
         let width = size[0].div_ceil(28) as usize;
         let height = size[2].div_ceil(28) as usize;
@@ -3513,11 +3533,7 @@ impl RangeTerrain {
         let target = self.layout.is_none()
             && (232 + shift..250 + shift).contains(&x)
             && (321..352).contains(&z);
-        let tree_cell = if let Some(cache) = &self.tree_cache {
-            cache.cells[(z / 28) as usize * cache.width + (x / 28) as usize]
-        } else {
-            self.tree_cell(x / 28, z / 28)
-        };
+        let tree_cell = self.tree_for_column(x, z);
         let tree = tree_cell.map(|(base, height, tx, tz)| {
             (base, height, x as i32 - tx as i32, z as i32 - tz as i32)
         });
@@ -3696,21 +3712,17 @@ impl Generator for RangeTerrain {
         if max[1] > gl {
             if !course_or_zone {
                 let mut any_tree = false;
-                'trees: for cz in min[2] / 28..=(max[2] - 1) / 28 {
-                    for cx in min[0] / 28..=(max[0] - 1) / 28 {
-                        let cell = if let Some(cache) = &self.tree_cache {
-                            // A flattened in-bounds index can alias the next
-                            // row when X is outside a partial tree cache.
-                            if (cx as usize) < cache.width {
-                                let idx = cz as usize * cache.width + cx as usize;
-                                cache.cells.get(idx).copied()
-                                    .unwrap_or_else(|| self.tree_cell(cx, cz))
-                            } else {
-                                self.tree_cell(cx, cz)
-                            }
-                        } else {
-                            self.tree_cell(cx, cz)
-                        };
+                let reach = if self.layout.as_ref().is_some_and(|m| m.scattered_forest) {
+                    modding::range::TreeSite::REACH
+                } else {
+                    0
+                };
+                let cells = |axis: usize| {
+                    min[axis].saturating_sub(reach) / 28..=(max[axis] - 1).saturating_add(reach) / 28
+                };
+                'trees: for cz in cells(2) {
+                    for cx in cells(0) {
+                        let cell = self.cached_tree(cx, cz);
                         if let Some((base, tall, tx, tz)) = cell {
                             if max[1] > base
                                 && min[1] < base + tall
@@ -4072,11 +4084,7 @@ impl Generator for RangeTerrain {
         let target = self.layout.is_none()
             && (232 + shift..250 + shift).contains(&x)
             && (321..352).contains(&z);
-        let tree_cell = if let Some(cache) = &self.tree_cache {
-            cache.cells[(z / 28) as usize * cache.width + (x / 28) as usize]
-        } else {
-            self.tree_cell(x / 28, z / 28)
-        };
+        let tree_cell = self.tree_for_column(x, z);
         let tree = tree_cell.map(|(base, height, tx, tz)| {
             (base, height, xi - tx as i32, zi - tz as i32)
         });
@@ -4302,7 +4310,7 @@ impl Generator for RangeTerrain {
         }
         // Voxel trees are actual matter: rays, shadows and gas see the same tree.
         // Use the same height and exclusion tests as the cached columns.
-        if let Some((base, tall, tx, tz)) = self.tree_cell(x / 28, z / 28) {
+        if let Some((base, tall, tx, tz)) = self.tree_for_column(x, z) {
             let dx = x as i32 - tx as i32;
             let dz = z as i32 - tz as i32;
             let dy = y as i32 - base as i32;

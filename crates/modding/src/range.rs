@@ -9,6 +9,10 @@ const MAX_PACKED_HEIGHT_SAMPLES: u64 = 2_000_000;
 mod relief;
 pub use relief::ReliefPatch;
 
+#[path = "range_forest.rs"]
+mod forest;
+pub use forest::TreeSite;
+
 #[path = "range_strata.rs"]
 pub mod strata;
 pub use strata::RangeStrata;
@@ -1254,6 +1258,10 @@ pub struct RangeLayout {
     /// these elliptical regions, including no trees for an empty list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forest_regions: Option<Vec<RangeForest>>,
+    /// Use the full habitat cell and thin neighbouring stems within 1.8 m.
+    /// Omitted for historical layouts to preserve replay geometry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scattered_forest: bool,
     #[serde(default)]
     pub shields: Vec<RangeShieldDef>,
     pub power_milli: Vec<u32>,

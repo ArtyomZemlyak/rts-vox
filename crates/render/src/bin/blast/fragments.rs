@@ -220,20 +220,19 @@ pub fn material_colour(material: u16) -> [f32; 4] {
     })
 }
 
-/// Deterministic 4-tone woodland foliage tint index derived from the enclosing
-/// `28x28` procedural forest cell's tree anchor so felled pine needles/boughs
-/// inherit the exact botanical shade of their source WKM3 tree.
-pub fn woodland_foliage_tone(x: i32, z: i32) -> u8 {
-    let cx = x.div_euclid(28);
-    let cz = z.div_euclid(28);
-    let seed = (cx as u32).wrapping_mul(73_856_093) ^ (cz as u32).wrapping_mul(19_349_663);
-    let tx = cx * 28 + 8 + (seed % 11) as i32;
-    let tz = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
-    if (x - tx).abs() <= 11 && (z - tz).abs() <= 11 {
-        render::world_props::pack::foliage_tone_index(tx, tz) as u8
+/// Use the actual stem under a broken bough even across cell boundaries.
+pub fn woodland_foliage_tone(map: Option<&modding::range::RangeLayout>, x: i32, z: i32) -> u8 {
+    use modding::range::TreeSite;
+    let (u, v) = if map.is_some_and(|m| m.scattered_forest) && x >= 0 && z >= 0 {
+        TreeSite::covering(x as u32, z as u32, |i,j| {
+            let s = TreeSite::in_cell(map, i, j)?;
+            Some((s.x, s.z, (s.x as i32, s.z as i32)))
+        }).unwrap_or((x, z))
     } else {
-        render::world_props::pack::foliage_tone_index(x, z) as u8
-    }
+        let (tx, tz, _) = super::range_woods::stock_pine(x.div_euclid(28), z.div_euclid(28));
+        if x.abs_diff(tx) <= 11 && z.abs_diff(tz) <= 11 { (tx, tz) } else { (x, z) }
+    };
+    render::world_props::pack::foliage_tone_index(u, v) as u8
 }
 
 pub fn tinted_foliage_colour(tone: u8) -> [f32; 4] {
@@ -316,12 +315,9 @@ fn rubble_variant(f: &sim_core::burst::Fragment) -> u8 {
     }
     0
 }
-fn piece_colour(f: &sim_core::burst::Fragment) -> [f32; 4] {
-    piece_colour_with_tone(f, None)
-}
 pub(super) fn piece_colour_with_tone(
     f: &sim_core::burst::Fragment,
-    foliage_tone: Option<u8>,
+    foliage_tone: u8,
 ) -> [f32; 4] {
     if matches!(f.material, 13 | 14 | 16) { return material_colour(f.material); }
     if let Some(p) = f.paint {
@@ -337,13 +333,7 @@ pub(super) fn piece_colour_with_tone(
             [0.22, 0.32, 0.27],
         ))
     } else if f.material == 4 {
-        let tone = foliage_tone.unwrap_or_else(|| {
-            woodland_foliage_tone(
-                f.position.x.to_int_trunc(),
-                f.position.z.to_int_trunc(),
-            )
-        });
-        tinted_foliage_colour(tone)
+        tinted_foliage_colour(foliage_tone)
     } else {
         material_colour(f.material)
     }
@@ -901,13 +891,13 @@ pub fn draw(
             section_budget.record_section_build(bytes, heavy_section, build_start.elapsed());
             continue;
         }
-        let colour = if diagnostic { [1.0; 4] } else { piece_colour(f) };
         let variant = rubble_variant(f);
         let tone_key = if !diagnostic && f.material == 4 && f.paint.is_none() {
-            woodland_foliage_tone(f.position.x.to_int_trunc(), f.position.z.to_int_trunc())
+            woodland_foliage_tone(scene.sim.layout.as_ref(), f.position.x.to_int_trunc(), f.position.z.to_int_trunc())
         } else {
             0
         };
+        let colour = if diagnostic { [1.0; 4] } else { piece_colour_with_tone(f, tone_key) };
         let key = (
             (f.material, f.shape, f.side, f.paint),
             variant | if diagnostic { 128 } else { 0 },

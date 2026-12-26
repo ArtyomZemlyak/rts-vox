@@ -1042,6 +1042,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let mat = u16::from(p.dust_material.max(4));
             let mut base = if mat == 4 {
                 let tone = fragments::woodland_foliage_tone(
+                    input.sim.layout.as_ref(),
                     p.at.x.floor() as i32,
                     p.at.z.floor() as i32,
                 );

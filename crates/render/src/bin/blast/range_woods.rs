@@ -272,6 +272,40 @@ fn tile(x: i32, z: i32) -> [i32; 2] {
     [x.div_euclid(TILE), z.div_euclid(TILE)]
 }
 
+/// A material edit can touch a crown whose trunk belongs to the next
+/// page. Only the immediately adjacent pages can own one of these voxels.
+fn mark_forest_edit(dirty: &mut HashSet<[i32; 2]>, x: i32, z: i32, scattered: bool) {
+    let r = if scattered { modding::range::TreeSite::REACH as i32 } else { 0 };
+    let a = tile(x-r, z-r);
+    let b = tile(x+r, z+r);
+    for j in a[1]..=b[1] {
+        for i in a[0]..=b[0] {
+            dirty.insert([i, j]);
+        }
+    }
+}
+
+/// Keep ownership after a tree falls. Its 17 horizontal chords are
+/// disjoint from all other crowns before the coarse GPU mask is packed.
+fn paint_scattered_tree(
+    x: i32, z: i32,
+    paint: &mut impl FnMut([i32; 2], [i32; 2], u16, bool),
+) {
+    paint([x-1, z-1], [x+2, z+2], 5, true);
+    for dz in -8..=8 {
+        let half = (80_i32 - dz*dz).isqrt();
+        paint([x-half, z+dz], [x+half+1, z+dz+1], 4, true);
+    }
+}
+
+/// Stock windows can contain planted voxels even when the automatic
+/// density test would skip a cell. In those layouts inspect the mask
+/// directly at the legacy trunk position.
+pub(super) fn stock_pine(cx: i32, cz: i32) -> (i32, i32, u32) {
+    let seed = (cx as u32).wrapping_mul(73_856_093) ^ (cz as u32).wrapping_mul(19_349_663);
+    (cx * 28 + 8 + (seed % 11) as i32, cz * 28 + 8 + ((seed >> 7) % 11) as i32, seed)
+}
+
 fn tile_of_tree_key([kx, kz]: [i32; 2]) -> [i32; 2] {
     if kx < 0 || kz < 0 {
         tile(-kx, -kz)
@@ -490,32 +524,28 @@ impl Woods {
             }
         };
         let exclusions = TreeExclusions::new(map);
-        // Same immutable 2.8 m lattice & exclusions as the terrain generator
-        // (`sim-core/src/blast.rs::tree_cell` & `auto_survey.rs:597-622`).
+        // Share the candidate and thinning decisions across all levels
+        // of detail. A root always stays in its own 2.8 m habitat cell.
         for cz in 0..map.size[2].div_ceil(28) {
             for cx in 0..map.size[0].div_ceil(28) {
-                let seed = cx.wrapping_mul(73_856_093) ^ cz.wrapping_mul(19_349_663);
-                let x = cx * 28 + 8 + seed % 11;
-                let z = cz * 28 + 8 + (seed >> 7) % 11;
-                let (xi, zi) = (x as i32, z as i32);
-                let height = match map.forest_regions.as_deref() {
-                    Some(regions) => modding::range::RangeForest::height_at(regions, xi, zi, seed),
-                    None => (!seed.is_multiple_of(5)).then(|| 19 + (seed >> 13) % 18),
-                };
-                let Some(height) = height else {
+                let Some(site) = modding::range::TreeSite::in_cell(Some(map), cx, cz) else {
                     continue;
                 };
+                let (x, z, seed, height) = (site.x, site.z, site.seed, site.height);
+                let (xi, zi) = (x as i32, z as i32);
                 if exclusions.excluded(map, x, z) {
                     continue;
                 }
                 let Some(y) = sim.world.soil_height(x, z) else {
                     continue;
                 };
-                let (a, b) = (cx as i32 * 28, cz as i32 * 28);
-                // The generator confines both crown and trunk to their
-                // lattice cell. Retain ownership across felling and reload.
-                for material in [4, 5] {
-                    paint([a, b], [a + 28, b + 28], material, true);
+                if map.scattered_forest {
+                    paint_scattered_tree(xi, zi, &mut paint);
+                } else {
+                    let (a, b) = (cx as i32 * 28, cz as i32 * 28);
+                    for material in [4, 5] {
+                        paint([a, b], [a + 28, b + 28], material, true);
+                    }
                 }
                 plant(Tree {
                     key: [cx as i32, cz as i32],
@@ -672,8 +702,11 @@ pub(super) fn publish(
         return;
     }
     let mut dirty = HashSet::new();
+    let scattered = scene.sim.layout.as_ref().is_some_and(|map| map.scattered_forest);
     if !current || edits_flushed {
-        dirty.extend(edits.iter().map(|pos| tile(pos.x as i32, pos.z as i32)));
+        for pos in edits {
+            mark_forest_edit(&mut dirty, pos.x as i32, pos.z as i32, scattered);
+        }
     }
     if revision_flushed
         && dirty.is_empty()
@@ -686,8 +719,8 @@ pub(super) fn publish(
             for span in &gas.terrain_dirty {
                 for word_idx in span.clone() {
                     let p0 = w.position(word_idx * 8);
-                    dirty.insert(tile(p0[0], p0[2]));
-                    dirty.insert(tile(p0[0] + 7, p0[2]));
+                    mark_forest_edit(&mut dirty, p0[0], p0[2], scattered);
+                    mark_forest_edit(&mut dirty, p0[0] + 7, p0[2], scattered);
                 }
             }
         }
@@ -783,6 +816,22 @@ pub(super) fn publish(
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn canopy_fixture() -> RangeLayout {
+    let mut layout =
+        RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+    layout.procedural_relief = false;
+    layout.forest_regions = Some(vec![modding::range::RangeForest {
+        min: [64, 64],
+        max: [224, 224],
+        density: 100,
+        fade_at_edge: false,
+        habitat: String::new(),
+        tree_height: Some([24, 30]),
+    }]);
+    layout
 }
 
 #[cfg(test)]
@@ -1019,18 +1068,41 @@ mod tests {
     }
 
     #[test]
+    fn scattered_forest_edits_across_pages_and_paints_only_the_crown() {
+        let mut dirty = HashSet::new();
+        mark_forest_edit(&mut dirty, TILE+6, 2*TILE-2, true);
+        assert_eq!(dirty, HashSet::from([[0,1],[0,2],[1,1],[1,2]]));
+        let mut cells = HashSet::new();
+        paint_scattered_tree(41, 41, &mut |lo, hi, mat, covered| {
+            assert!(covered);
+            for z in lo[1]..hi[1] {
+                for x in lo[0]..hi[0] {
+                    assert!(cells.insert((x, z, mat)));
+                }
+            }
+        });
+        for i in -10i32..=10 {
+            for j in -10i32..=10 {
+                assert_eq!(cells.contains(&(41+i,41+j,4)), i*i+j*j < 81);
+                assert_eq!(cells.contains(&(41+i,41+j,5)), i.abs() <= 1 && j.abs() <= 1);
+            }
+        }
+        assert!(!cells.contains(&(34,34,4)));
+    }
+
+    #[test]
+    fn scattered_forest_fells_only_the_edited_tree_while_paused() {
+        check_paused_felling(true);
+    }
+
+    #[test]
     fn paused_terrain_edit_fells_canopy_trees_without_tick_advance() {
-        let mut layout =
-            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
-        layout.procedural_relief = false;
-        layout.forest_regions = Some(vec![modding::range::RangeForest {
-            min: [64, 64],
-            max: [224, 224],
-            density: 100,
-            fade_at_edge: false,
-            habitat: String::new(),
-            tree_height: Some([24, 30]),
-        }]);
+        check_paused_felling(false);
+    }
+
+    fn check_paused_felling(scattered: bool) {
+        let mut layout = super::canopy_fixture();
+        layout.scattered_forest = scattered;
         let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
         let mut probe_woods = Woods::default();
         probe_woods.seed(&sim, &mut CanopyGrid::default());

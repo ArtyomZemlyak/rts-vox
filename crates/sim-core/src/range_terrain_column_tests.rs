@@ -566,6 +566,64 @@ fn survey_window_marks_one_root_per_admitted_habitat_tile() {
 }
 
 #[test]
+fn scattered_forest_crown_crosses_habitat_cells_without_losing_voxels_or_roots() {
+    let mut scene = modding::map_studio::plain(1024, 80).unwrap();
+    scene.clear_min = [0; 2];
+    scene.clear_max = [200; 2];
+    scene.forest_regions = Some(vec![modding::range::RangeForest {
+        min: [420, 466],
+        max: [989, 979],
+        density: 100,
+        fade_at_edge: false,
+        habitat: String::new(),
+        tree_height: Some([64, 64]),
+    }]);
+    let legacy = scene.clone();
+    scene.scattered_forest = true;
+    assert_eq!(
+        RangeTerrain::changed_areas(&legacy, &scene),
+        vec![([0, 0], [1024, 1024])]
+    );
+    let cold = RangeTerrain::new(true, Some(scene.clone()));
+    let cached = RangeTerrain::new(true, Some(scene.clone())).with_tree_cache(scene.size);
+    let mut crossings = 0;
+    let mut roots = vec![];
+    for j in 14..36 {
+        for i in 14..36 {
+            let Some((base, tall, x, z)) = cold.tree_cell(i, j) else { continue };
+            roots.push((x,z));
+            assert_eq!(cold.material(x,base,z),5);
+            // At dy=10 a 64 dm pine has a full 9 dm crown. Test every
+            // quadrant, including cells with a different tree of their own.
+            for (sx,sz) in [(0,8),(-8,0),(8,0),(0,-8),(6,6),(-6,6),(-6,-6),(6,-6)] {
+                let (u,v) = ((x as i32+sx) as u32,(z as i32+sz) as u32);
+                if (u/28,v/28) == (i,j) { continue; }
+                crossings += 1;
+                let owner = Some((base, tall, x, z));
+                assert_eq!(cached.tree_for_column(u, v), owner);
+                assert_eq!(cold.tree_for_column(u, v), owner);
+                let a = [u,base+10,v];
+                assert_eq!(cold.material(u,a[1],v),4);
+                assert_eq!(cached.material(u,a[1],v),4);
+                let mut column = [0; 72];
+                let mut other = [0; 72];
+                cached.column(u,v,base,&mut column);
+                cold.column(u,v,base,&mut other);
+                assert_eq!(column,other);
+                assert_eq!(column[10],4);
+                assert!(cached.material_candidates(a,a.map(|q|q+1)).unwrap().contains(&4));
+            }
+        }
+    }
+    assert!(crossings > 100);
+    let patch = RangeTerrain::survey_window(scene, [392; 2], [632; 2]).unwrap();
+    assert_eq!(patch.iter().filter(|c| c[3] & 4 != 0).count(),roots.len());
+    for (x,z) in roots {
+        assert_eq!(patch[((z-392)*632+x-392) as usize][3] & 5,5);
+    }
+}
+
+#[test]
 fn geological_strata_columns_match_point_voxels_across_canyons_peaks_and_courses() {
     let mut scene =
         RangeLayout::from_ron(include_str!("../../../data/range-quarries.ron")).unwrap();

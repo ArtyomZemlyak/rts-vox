@@ -50,7 +50,12 @@ pub fn terrain_key(map: &RangeLayout) -> u64 {
             .collect::<Vec<_>>(),
     );
     let text = ron::to_string(&terrain).expect("serializable ground inputs");
-    checksum([b"surface/1\0".as_slice(), text.as_bytes()])
+    let domain = if map.scattered_forest {
+        b"surface/1/scattered-forest\0".as_slice()
+    } else {
+        b"surface/1\0".as_slice()
+    };
+    checksum([domain, text.as_bytes()])
 }
 
 #[cfg(test)]
@@ -61,6 +66,9 @@ mod tests {
         let mut map =
             RangeLayout::from_ron(include_str!("../../../data/range-alpine-pass.ron")).unwrap();
         let k = terrain_key(&map);
+        map.scattered_forest = true;
+        assert_ne!(k, terrain_key(&map));
+        map.scattered_forest = false;
         map.gun[0] += 100;
         map.units.clear();
         map.battle = false;

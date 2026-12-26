@@ -137,7 +137,7 @@ impl Instancer {
         if let Some(&id) = colour_cache.get(&cache_key) {
             return id;
         }
-        let mut c = super::piece_colour_with_tone(f, Some(foliage_tone));
+        let mut c = super::piece_colour_with_tone(f, foliage_tone);
         // Opaque shader reads RGB for the legacy path. Only an unpainted
         // natural surface may sample a terrain scan. Metric colours bypass this.
         if f.paint.is_none() && matches!(f.material, 1 | 6 | 7 | 8) {
@@ -351,6 +351,7 @@ impl Instancer {
             {
                 if meta.material != f.material && f.material == 4 {
                     meta.foliage_tone = super::woodland_foliage_tone(
+                        scene.sim.layout.as_ref(),
                         f.position.x.to_int_trunc(),
                         f.position.z.to_int_trunc(),
                     );
@@ -495,6 +496,7 @@ impl Instancer {
 
             let foliage_tone = if f.material == 4 {
                 super::woodland_foliage_tone(
+                    scene.sim.layout.as_ref(),
                     f.position.x.to_int_trunc(),
                     f.position.z.to_int_trunc(),
                 )

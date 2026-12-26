@@ -446,7 +446,6 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
         ramps: Vec<usize>,
         roads: Vec<(usize, usize)>,
         blocks: Vec<usize>,
-        forests: Vec<usize>,
     }
     let empty_bin = CellBin::default();
     let mut bins = vec![CellBin::default(); b_count];
@@ -526,11 +525,6 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
             Box::new(move |b| b.blocks.push(i)),
         );
     }
-    if let Some(regions) = &map.forest_regions {
-        for (i, f) in regions.iter().enumerate() {
-            add_box(f.min, f.max, Box::new(move |b| b.forests.push(i)));
-        }
-    }
 
     let bin_at = |x: i32, z: i32| -> &CellBin {
         if x < 0 || z < 0 {
@@ -594,9 +588,10 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
             .max()
     };
     let tree_cell_exists = |cx: u32, cz: u32| -> bool {
-        let seed = cx.wrapping_mul(73_856_093) ^ cz.wrapping_mul(19_349_663);
-        let tx = cx * 28 + 8 + seed % 11;
-        let tz = cz * 28 + 8 + (seed >> 7) % 11;
+        let Some(site) = modding::range::TreeSite::in_cell(Some(map), cx, cz) else {
+            return false;
+        };
+        let (tx, tz) = (site.x, site.z);
         let (tx_i, tz_i) = (tx as i32, tz as i32);
         if (tx_i >= map.clear_min[0] - 10
             && tx_i < map.clear_max[0] + 10
@@ -608,14 +603,7 @@ fn sample_columns_fast(map: &RangeLayout, nx: usize, nz: usize) -> Vec<[u16; 4]>
             return false;
         }
         let t_bin = bin_at(tx_i, tz_i);
-        let admitted = if let Some(regions) = &map.forest_regions {
-            !t_bin.forests.is_empty()
-                && modding::range::RangeForest::height_at(regions, tx_i, tz_i, seed).is_some()
-        } else {
-            !seed.is_multiple_of(5)
-        };
-        admitted
-            && !road_at_bin(t_bin, tx, tz, 10)
+        !road_at_bin(t_bin, tx, tz, 10)
             && canyon_floor_bin(t_bin, tx_i, tz_i).is_none()
             && canyon_ramp_bin(t_bin, tx_i, tz_i).is_none()
     };
@@ -1662,6 +1650,12 @@ mod tests {
                 iz * 16 + 8
             );
         }
+
+        let mut scattered = map.clone();
+        scattered.scattered_forest = true;
+        let resampled = sample_columns_fast(&scattered, 40, 40);
+        assert!(fast.iter().zip(&resampled).any(|(a,b)| (a[3]^b[3]) & 1 != 0));
+        assert_eq!(resampled, RangeTerrain::survey_layout(scattered));
 
         // Spot-check specific invariants:
         // 1. Descending ramp cuts below 160 plateau and sets material 8.
