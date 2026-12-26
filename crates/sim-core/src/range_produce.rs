@@ -1410,43 +1410,13 @@ impl BlastRange {
         let mut onboard_wagons: BTreeMap<usize, Vec<ContainerId>> = BTreeMap::new();
         let mut moving_rail_factories: BTreeSet<usize> = BTreeSet::new();
         if let Some(r) = &self.rails {
-            let reach_sq = i64::from(r.tuning.factory_onboard_supply_reach_cells)
-                .saturating_mul(i64::from(r.tuning.factory_onboard_supply_reach_cells));
             for (&muid, &(tid, _, _, _)) in &r.mounted_to_car {
                 if self.units.get(muid).is_some_and(|u| u.status.alive && u.kind == RangeUnitKind::RailFieldFactory) {
                     if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
                         if !t.can_transfer(&r.tuning) {
                             moving_rail_factories.insert(muid);
                         }
-                        let mut wagons: Vec<ContainerId> = t
-                            .cars
-                            .iter()
-                            .filter_map(|c| c.cargo)
-                            .collect();
-                        let fpos = self.units[muid].motion.pos.map(fx::Fx::to_int_trunc);
-                        for (otid, ot_opt) in r.trains.iter().enumerate() {
-                            if otid == usize::from(tid) {
-                                continue;
-                            }
-                            let Some(ot) = ot_opt else { continue };
-                            if ot.allied != t.allied || ot.state == crate::blast::rail::TrainState::DerailSettled {
-                                continue;
-                            }
-                            for oc in &ot.cars {
-                                let Some(cid) = oc.cargo else { continue };
-                                let Some(ou) = self.units.get(oc.unit_id) else { continue };
-                                if !ou.status.alive {
-                                    continue;
-                                }
-                                let opos = ou.motion.pos.map(fx::Fx::to_int_trunc);
-                                let dx = i64::from(opos[0] - fpos[0]);
-                                let dy = i64::from(opos[1] - fpos[1]);
-                                let dz = i64::from(opos[2] - fpos[2]);
-                                if dx * dx + dy * dy + dz * dz <= reach_sq && !wagons.contains(&cid) {
-                                    wagons.push(cid);
-                                }
-                            }
-                        }
+                        let wagons = self.rail_factory_containers(muid).unwrap_or_default();
                         onboard_wagons.insert(muid, wagons);
                     }
                 }

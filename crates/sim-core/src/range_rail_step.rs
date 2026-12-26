@@ -417,22 +417,73 @@ impl BlastRange {
         self.rail_placement(id, building, yaw)?.suggest()
     }
 
+    // A neighbouring wagon has to be parked within hose reach. Its height
+    // matters at a bridge. Use the same positions and stop threshold for
+    // the producer, its quote and a client looking at the published view.
+    fn wagon_in_reach(&self, factory: usize, wagon: usize) -> bool {
+        let Some(unit) = self.units.get(wagon).filter(|u| u.status.alive) else {
+            return false;
+        };
+        let a = self.units[factory].motion.pos;
+        let b = unit.motion.pos;
+        let r = i64::from(self.rail_tuning().factory_onboard_supply_reach_cells);
+        let mut d2 = 0;
+        for i in 0..3 {
+            let d = i64::from(a[i].to_int_trunc()) - i64::from(b[i].to_int_trunc());
+            if d.abs() > r {
+                return false;
+            }
+            d2 += d * d;
+        }
+        d2 <= r * r
+    }
+
+    /// Keep the host first, followed by neighbouring trains in slot order.
+    /// The ledger itself is debited when each line runs, never at quote time.
+    pub(crate) fn rail_factory_containers(&self, id: usize) -> Option<Vec<crate::matter::ContainerId>> {
+        let r = self.rails.as_ref()?;
+        let &(tid, _, _, _) = r.mounted_to_car.get(&id)?;
+        let host = r.trains.get(usize::from(tid))?.as_ref()?;
+        let mut ids: Vec<_> = host.cars.iter()
+            .filter(|c| self.units.get(c.unit_id).is_some_and(|u| u.status.alive))
+            .filter_map(|c| c.cargo)
+            .collect();
+        for (i, slot) in r.trains.iter().enumerate() {
+            let Some(other) = slot else { continue };
+            if i == usize::from(tid) || other.allied != host.allied || !other.can_transfer(&r.tuning) {
+                continue;
+            }
+            for car in &other.cars {
+                if let Some(cid) = car.cargo {
+                    if self.wagon_in_reach(id, car.unit_id) && !ids.contains(&cid) {
+                        ids.push(cid);
+                    }
+                }
+            }
+        }
+        Some(ids)
+    }
+
     /// Some(0) is an empty consist. None is a producer on the ground.
     pub(crate) fn rail_factory_cargo(&self, id: usize) -> Option<u64> {
-        if let Some(r) = &self.rails {
-            let &(tid, _, _, _) = r.mounted_to_car.get(&id)?;
-            let train = r.trains.get(usize::from(tid))?.as_ref()?;
-            return Some(train.cars.iter()
-                .filter_map(|car| car.cargo)
+        if self.rails.is_some() {
+            return Some(self.rail_factory_containers(id)?.into_iter()
                 .map(|cid| self.matter.economy.ledger.held(cid))
                 .fold(0, u64::saturating_add));
         }
         let view = self.published_rail.as_ref()?;
-        let train = view.trains.iter().find(|t| {
+        let host = view.trains.iter().find(|t| {
             t.state != TrainState::DerailSettled && t.mounted_units.iter().any(|&(uid, _)| uid == id)
         })?;
         Some(view.wagon_cargo.iter()
-            .filter(|(uid, _, _)| train.car_units.contains(uid))
+            .filter(|&(uid, _, _)| {
+                if host.car_units.contains(uid) {
+                    return self.units.get(*uid).is_some_and(|u| u.status.alive);
+                }
+                self.wagon_in_reach(id, *uid) && view.trains.iter().any(|t| {
+                    t.allied == host.allied && t.can_transfer && t.car_units.contains(uid)
+                })
+            })
             .map(|&(_, held, _)| held)
             .fold(0, u64::saturating_add))
     }
@@ -2848,6 +2899,14 @@ impl BlastRange {
                 });
             }
         }
+    }
+
+    /// Candidate section slots, including the margin around a foundation.
+    /// Identical for authoritative state and a client looking at its published frame.
+    pub fn rail_sections_near(&self, x: i32, z: i32) -> impl Iterator<Item = usize> + '_ {
+        let index = self.rails.as_ref().map(|r| &r.foundations)
+            .or_else(|| self.published_rail.as_ref().map(|r| &r.foundations));
+        index.into_iter().flat_map(move |i| i.sections_near(x, z))
     }
 
     /// True if column `p` sits near an allied railway foundation (protects allied track from

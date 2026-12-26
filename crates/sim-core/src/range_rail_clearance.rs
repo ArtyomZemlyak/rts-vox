@@ -126,6 +126,14 @@ impl Index {
         self.bounds.iter().copied()
     }
 
+    pub(crate) fn sections_near(&self, x: i32, z: i32) -> impl Iterator<Item = usize> + '_ {
+        let key = [x.div_euclid(CELL), z.div_euclid(CELL)];
+        self.bins.get(&key).into_iter().flatten().filter_map(move |&i| {
+            let b = &self.bounds[i];
+            b.contains(x, z).then_some(b.slot)
+        })
+    }
+
     pub(crate) fn protects(&self, x: i32, z: i32, side: Option<bool>) -> bool {
         let key = [x.div_euclid(CELL), z.div_euclid(CELL)];
         self.bins.get(&key).is_some_and(|ids| {

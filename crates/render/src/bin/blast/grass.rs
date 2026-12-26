@@ -364,77 +364,50 @@ pub(super) fn is_water_submerged(sim: &BlastRange, x: i32, y: i32, z: i32) -> bo
         || sim.water.amount([ux, uy + 1, uz]) > 0
 }
 
-/// True if `(x, z)` sits inside a live railway corridor (ballast + verges) so grass,
-/// scrub, and decorative stones never poke through steel rails or sleepers.
+/// Do not let grass, brush and rocks poke through the ballast. Query only
+/// overlapping section boxes. The client stores a compact list with holes
+/// removed, so a section slot is a key and not a position in that list.
 pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
-    let point = Vec2::new(x as f32, z as f32);
-    if let Some(pr) = sim.published_rail.as_ref() {
-        let pitch = (pr.lane_pitch_cells.max(16)) as f32;
-        return pr.sections.iter().any(|sec| {
-            if sec.samples.len() < 2 {
-                return false;
-            }
-            let hw = f32::from(sec.lanes.max(1)) * pitch * 0.5 + 10.0;
-            let thresh_sq = hw * hw;
-            sec.samples.windows(2).any(|pair| {
-                let a = Vec2::new(pair[0].0[0] as f32, pair[0].0[2] as f32);
-                let b = Vec2::new(pair[1].0[0] as f32, pair[1].0[2] as f32);
-                if point.x < a.x.min(b.x) - hw
-                    || point.x > a.x.max(b.x) + hw
-                    || point.y < a.y.min(b.y) - hw
-                    || point.y > a.y.max(b.y) + hw
-                {
-                    return false;
-                }
-                let v = b - a;
-                let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
-                point.distance_squared(a + t * v) < thresh_sq
-            })
-        });
+    if sim.rails.is_none() && sim.published_rail.is_none() {
+        return false;
     }
-    if let Some(r) = sim.rails.as_ref() {
-        let pad = 10i32;
-        return r.sections.iter().flatten().any(|sec| {
-            if x < sec.bbox_min[0] - pad
-                || x > sec.bbox_max[0] + pad
-                || z < sec.bbox_min[2] - pad
-                || z > sec.bbox_max[2] + pad
-            {
-                return false;
-            }
-            let hw = f32::from(sec.lanes.max(1)) * r.tuning.lane_pitch_cells as f32 * 0.5 + 10.0;
-            let thresh_sq = hw * hw;
-            let mut prev: Option<Vec2> = None;
+    let point = Vec2::new(x as f32, z as f32);
+    let pitch = sim.rail_tuning().lane_pitch_cells.max(16) as f32;
+    let touches = |lanes: u8, a: [i32; 3], b: [i32; 3]| {
+        let half = f32::from(lanes.max(1)) * pitch * 0.5 + 10.0;
+        let a = Vec2::new(a[0] as f32, a[2] as f32);
+        let b = Vec2::new(b[0] as f32, b[2] as f32);
+        let v = b - a;
+        let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
+        point.distance_squared(a + t * v) < half * half
+    };
+    sim.rail_sections_near(x, z).any(|id| {
+        if let Some(network) = sim.rails.as_ref() {
+            let Some(Some(sec)) = network.sections.get(id) else { return false };
             let mut s = sec.s0;
-            let step = fx::Fx::from_int(16);
-            loop {
-                let Some(cs) = r.sample_edge_center(sec.edge, s) else {
-                    break;
-                };
-                let p = Vec2::new(
-                    cs.pos[0].to_f64_lossy() as f32,
-                    cs.pos[2].to_f64_lossy() as f32,
-                );
-                if let Some(a) = prev {
-                    let v = p - a;
-                    let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
-                    if point.distance_squared(a + t * v) < thresh_sq {
-                        return true;
-                    }
+            let mut prev = None;
+            while let Some(sample) = network.sample_edge_center(sec.edge, s) {
+                let p = sample.pos.map(fx::Fx::to_int_trunc);
+                if prev.is_some_and(|a| touches(sec.lanes, a, p)) {
+                    return true;
                 }
-                prev = Some(p);
                 if s >= sec.s1 {
                     break;
                 }
-                s = s.add(step).min(sec.s1);
+                prev = Some(p);
+                s = s.add(fx::Fx::from_int(16)).min(sec.s1);
             }
-            false
-        });
-    }
-    false
+            return false;
+        }
+        let Some(view) = sim.published_rail.as_ref() else { return false };
+        let Ok(i) = view.sections.binary_search_by_key(&id, |sec| sec.id as usize) else {
+            return false;
+        };
+        let sec = &view.sections[i];
+        sec.samples.windows(2).any(|w| touches(sec.lanes, w[0].0, w[1].0))
+    })
 }
 
-/// True if `(x, z)` sits inside a road corridor declared by the active layout.
 pub(super) fn on_layout_road(layout: Option<&RangeLayout>, x: i32, z: i32) -> bool {
     let Some(layout) = layout else {
         return false;
