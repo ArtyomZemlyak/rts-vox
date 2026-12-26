@@ -61,6 +61,20 @@ class GalleryTests(unittest.TestCase):
             self.assertTrue(file.read_bytes().startswith(b"jpeg:"))
             self.assertEqual(gallery.viewer.fingerprint(file), record["preview_sha256"])
 
+    def test_map_can_be_the_first_artifact_in_a_new_gallery(self):
+        if __package__:
+            from . import range_atlas as atlas
+        else:
+            import range_atlas as atlas
+        nested = self.out/"session"
+        self.assertFalse(nested.exists())
+        maps = {"map-abc.jpg": b"mapped"}
+        with patch.object(gallery, "thumbnails", self.thumbnails), \
+                patch.object(atlas, "build", return_value=({"maps":[]},maps)):
+            gallery.build([self.pair], nested, atlas_survey=self.root/"survey.bin")
+        self.assertEqual((nested/"map-abc.jpg").read_bytes(), maps["map-abc.jpg"])
+        self.assertTrue((nested/"index.html").is_file())
+
     def test_terrain_revision_must_prove_both_layouts_and_the_real_poses(self):
         maps = [self.root / (name+".ron") for name in ("before","after")]
         sample = '(units: [(1,2)], forest: [(habitat: "05")], packed: "1222")'

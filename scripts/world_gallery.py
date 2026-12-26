@@ -175,9 +175,9 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
             extras["atlas"], charts = range_atlas.build(atlas_survey, batches)
         pics = sorted(scratch.glob("*.png"))
         thumbnails(scratch, pics)
+        out.mkdir(parents=True, exist_ok=True)
         if atlas_survey is not None:
             range_atlas.publish(out, charts)
-        out.mkdir(parents=True, exist_ok=True)
         images = {}
         for original in pics:
             preview = original.with_suffix(".preview.jpg")
