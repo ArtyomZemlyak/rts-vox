@@ -9,7 +9,6 @@
     size: (1536, 256, 1536),
     ground_level: 32,
     procedural_relief: false,
-    authored_surface: true,
     forest_regions: Some([]),
     gun_point: true,
     gun: (180, 32, 680),
