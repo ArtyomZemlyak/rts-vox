@@ -114,7 +114,7 @@ impl Skirmish {
             layout.rock_mounds.clear();
             layout.heightfield = None;
             layout.procedural_relief = false;
-            layout.authored_surface = true;
+            layout.authored_surface = false;
             layout.forest_regions = Some(Vec::new());
             layout.clear_min = self.zone.min;
             layout.clear_max = self.zone.max;
