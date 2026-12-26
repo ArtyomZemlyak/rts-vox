@@ -174,6 +174,39 @@ class Horizon(unittest.TestCase):
         self.assertGreater(result[0,1,2],.04)
         np.testing.assert_allclose(result[...,3],result[...,:3].sum(axis=-1))
 
+    def test_subsampled_ridge_preserves_light_receivers_and_closes_every_quadrant(self):
+        t = fixture()
+        coarse = np.full_like(t.height, 200.)
+
+        def rock(a,b):
+            return 200. + 36.*np.sin(np.pi*a)**2 + 23.*np.sin(np.pi*b)**2
+
+        def recipe(*args):
+            return dict(ws.ecological_fields(*args), hinterland=coarse, exterior_detail=rock,
+                        detailed_ridge=True, surroundings=True, bake_horizon=True, bake_return=True)
+
+        layers = ws.compile_layers(t, recipe=recipe)
+        self.assertEqual(layers.shape, (22,52,74,4))
+        raw = ws.encode(t,layers)
+        self.assertEqual(ws.HEADER.unpack_from(raw)[:5], (b"RTSVGS08",1184,832,16,22))
+        ridge = ws.terrain_crags.decode(layers[18:],coarse)
+        self.assertEqual(ridge.shape, (103,147))
+        np.testing.assert_array_equal(ridge[::2,::2],coarse)
+        self.assertEqual(ridge[1,1],259.)
+        relief = hz.Relief(t.height,coarse,coarse,ridge)
+        x,z = np.array([5.-2*74],dtype="f"),np.array([5.-2*52],dtype="f")
+        self.assertAlmostEqual(float(relief.at(x,z)[0]),259.,places=3)
+        # Rounding of normals and duplicate edges must be identical.
+        for layer,z,x,k in [(18,-1,15,2),(19,7,0,3),(20,0,0,0),(21,0,0,1),(18,4,4,0)]:
+            bad = layers.copy()
+            bad[layer,z,x,k] ^= 1
+            with self.assertRaises(ValueError):
+                ws.encode(t,bad)
+        with self.assertRaises(ValueError):
+            ws.compile_layers(t,recipe=lambda *a: dict(recipe(*a),surroundings=False))
+        with self.assertRaises(ValueError):
+            ws.terrain_crags.encode(coarse, lambda a,b: a*np.nan,16,12)
+
     def test_bounce_keeps_all_old_layers_and_checks_its_own_edges(self):
         t = fixture()
         z,x = np.indices(t.height.shape)

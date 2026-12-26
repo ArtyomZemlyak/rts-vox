@@ -27,8 +27,8 @@ def unpack(raw):
     if len(raw) < survey.HEADER.size:
         raise ValueError("Truncated header")
     magic, width, length, pitch, count, rx, rz, _, digest, *_ = survey.HEADER.unpack_from(raw)
-    if (magic, count) not in ((b"RTSVGS05", 14), (b"RTSVGS06", 16), (b"RTSVGS07", 18)) or rx or rz:
-        raise ValueError("Expected an unshifted V05, V06 or V07 survey")
+    if (magic, count) not in ((b"RTSVGS05", 14), (b"RTSVGS06", 16), (b"RTSVGS07", 18), (b"RTSVGS08", 22)) or rx or rz:
+        raise ValueError("Expected an unshifted V05, V06, V07 or V08 survey")
     if pitch != survey.PITCH or min(width, length) < pitch or width % pitch or length % pitch:
         raise ValueError("Invalid survey grid")
     shape = count, length // pitch, width // pitch, 4
@@ -251,7 +251,9 @@ def edge_samples(layers, side, start, stop, step):
         plane = layers[index].astype("f")
         return plane[:, :, low] + 256*plane[:, :, low+1]
 
-    relief = Relief(decode(0, 2), decode(11, 0), decode(13, 0))
+    outer = decode(11, 0)
+    ridge = survey.terrain_crags.decode(layers[18:22], outer) if len(layers) == 22 else None
+    relief = Relief(decode(0, 2), outer, decode(13, 0), ridge)
     y = relief.at(x/survey.PITCH, z/survey.PITCH)
     return x, y, z
 

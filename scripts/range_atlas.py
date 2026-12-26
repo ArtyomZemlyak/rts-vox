@@ -106,8 +106,9 @@ def build(path, batches):
     fine, outer, belt = (altitude(layer) for layer in (planes[0,...,2:], planes[11], planes[13]))
     if fine.shape != (625,625):
         raise ValueError("This spatial review requires the 1 km proving ground")
-    relief = terrain_horizon.Relief(fine, outer, belt)
-    top = float(max(outer.max(), belt.max()))
+    ridge = world_survey.terrain_crags.decode(planes[18:22], outer) if len(planes) == 22 else None
+    relief = terrain_horizon.Relief(fine, outer, belt, ridge)
+    top = float(max(outer.max() if ridge is None else ridge.max(), belt.max(), fine.max()))
     cell = world_survey.PITCH
     field = cell*len(fine)
     width = 250

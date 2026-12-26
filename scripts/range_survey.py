@@ -106,67 +106,61 @@ def ease(a, b, x):
     return t*t*(3-2*t)
 
 
+def canyon_reach(x, z, run, uplift, ledges):
+    """Continue one surveyed channel through the entire deployment basin.
+
+    Coordinates increase to the north. The approach follows the dry
+    thalweg between the western cliffs and the split on the east bank.
+    Do not repeat, mirror or stretch the outermost texels. Feather into
+    the five-kilometre divide before the source ends.
+    """
+    dx, dz = x-5000., z-5000.
+    a = 368. + .0216*dx + .0036*dz
+    b = 244. - .0028*dx + .0214*dz
+    margin = np.minimum.reduce((a, b, N-1-a, N-1-b))
+    valid = ease(2.,64.,margin)
+    bank = map_coordinates(uplift, (b,a), order=1, mode="nearest")
+    spur = map_coordinates(ledges, (b,a), order=1, mode="nearest")
+    # Resistance follows measured local concavity. Fallen rock spreads
+    # under the cliff. The shallow stream bed stays comparatively flat.
+    ledge = .37*spur + 37.*np.tanh(spur/55.)
+    wall = np.maximum(0.,bank-49.)
+    high = ease(84.,389.,wall)
+    low = .54*wall+.28*ledge
+    relief = low+high*(.59*wall+.83*ledge)
+    return (np.maximum(0.,relief)*valid).astype('f')
+
+
 def hinterland(ground,x=None,z=None, *, mountain=None):
     """Join the near sandstone to a continuous highland beyond the playable square.
 
-    One 8 m sample per texel over a 5 km square. Heights stay in absolute
-    decimetres and the inner kilometre is used only to join the edges.
+    The same metric coordinates address the 1.6 m perimeter strips and
+    the 8 m horizon grid over the 5 km square. Heights are in decimetres.
     """
     import zlib
-    from scipy.ndimage import map_coordinates
-
     raw = zlib.decompress(pg.MASSIF.read_bytes())
     if len(raw) != N*N*3 or ground.shape != (N,N):
         raise ValueError("Invalid terrain extent for the open horizon")
     uplift = np.frombuffer(raw,'>u2',N*N).reshape(N,N).astype('f')
     ledges = np.frombuffer(raw,'i1',N*N,2*N*N).reshape(N,N).astype('f')
-    def at(grid,x,z):
-        return map_coordinates(grid,(z,x),mode='reflect',order=1)
     if x is None:
         z,x = np.indices((N,N),dtype='f')
-    # Keep the weathered Zion outcrops only in the forward basin.
-    u,v = x-312.,z-312.
-    mid = at(uplift,198.-1.59*u+.93*v,318.-.93*u-1.59*v)
-    toes = at(uplift,512.+2.65*u-3.52*v,98.+3.52*u+2.65*v)
-    toe = at(ledges,512.+2.65*u-3.52*v,98.+3.52*u+2.65*v)
-    micro = at(ledges,106.-1.89*v+4.82*u,286.-1.89*u-4.82*v)
-    pitch = pg.CELL*5
-    i,j = 312.+5.*u,312.+5.*v
-    # Blend back to the real edge, including the flat deployment zones.
-    dx = np.maximum(0.,np.abs(u)*pitch-pg.SIDE/2)
-    dz = np.maximum(0.,np.abs(v)*pitch-pg.SIDE/2)
+    i,j = 312.+5.*(x-312.),312.+5.*(z-312.)
+    wx,wz = (i+.5)*pg.CELL,(j+.5)*pg.CELL
+    dx = np.maximum(0.,np.abs(wx-pg.SIDE/2)-pg.SIDE/2)
+    dz = np.maximum(0.,np.abs(wz-pg.SIDE/2)-pg.SIDE/2)
     run = np.hypot(dx,dz)
     edge = rock.continue_edge(ground,i,j,run,pg.CELL)-pg.GROUND
-    land = run*(1.+.17*np.sin(u*.031+v*.025)+.13*np.cos(v*.033-u*.014))
-    wall = np.maximum(.25*edge, .63*toes+.35*mid+.48*toe+.85*micro)
-    wall *= (.54+.82*ease(1800.,4770.,land))
-    valley = .76+.19*np.sin(u*.084-v*.029)+.18*np.cos(u*.019+v*.059)
-    terrace = wall*(.42+.59*valley)
-    # The low break behind each base leaves a band of open plain before
-    # the first headland. The far silhouette rises into cooler high rock.
-    relief = edge + (terrace-edge)*ease(255.,1870.,land)
-    # Secondary watersheds inset stair-stepped rock into the broad shoulders.
-    cut = at(uplift,316.+4.02*u-2.81*v,124.-2.81*u-4.02*v)
-    cap = at(ledges,316.+4.02*u-2.81*v,124.-2.81*u-4.02*v)
-    skirt = at(uplift,190.+7.11*u+1.77*v,291.-1.77*u+7.11*v)
-    scarp = .78*cut+1.54*cap+.31*skirt+.65*micro
-    # Retain low, broken shelves near the plain and a few clear valleys
-    # in the distance. The rock beds rise gradually with the local dome.
-    envelope = .26+.32*ease(2400.,7130.,land)
-    apron = ease(420.,2490.,land)
-    fingers = np.maximum(0.,skirt-115.)*.31+.42*micro
-    knolls = np.maximum(relief,scarp*envelope)
-    relief += (knolls-relief)*apron
-    relief += (np.minimum(80.,fingers)*.23+.46*cap+.25*toe)*ease(190.,1210.,run)
-    # Cohesive upper beds protrude over the eroded talus below. Dip and
-    # resistance come from the secondary watershed, avoiding level contours.
-    dip = 119.+.13*mid+22.*np.sin(.041*v+.032*u)
-    strength = ease(55.,228.,cut+.25*skirt+cap)
-    bedding = 70.*ease(-50.,43.,relief-dip)+53.*ease(-64.,85.,relief-dip-169.)
-    relief += apron*strength*bedding*(1.-.84*ease(3200.,6380.,land))
-    wx,wz = (i+.5)*pg.CELL,(j+.5)*pg.CELL
+    wall = canyon_reach(wx,wz,run,uplift,ledges)
+    # A dipping shoulder protects the two open ends of the road.
+    # Increase the reach of the shoulder at broad headlands and keep
+    # gullies connected to the bottom of the valley.
+    approach = ease(410.,2200.,wall+run)
+    lip = ease(173.,1360.,run)
+    bank = wall*(.42+.58*approach)
+    basement = np.maximum(bank, edge*(1.-ease(220.,2540.,run)))
+    relief = edge+lip*(basement-edge)
     relief = rock.breakwalls(wx,wz,pg.SIDE,relief,run)
-    relief = rock.eastern_basin(wx,wz,run,relief,uplift,ledges)
     relief = alpine.splice(wx,wz,run,relief,mountain)
     return pg.GROUND+np.maximum(0.,relief)
 
@@ -352,7 +346,7 @@ def art_fields(terrain, x, z, verge):
         return fan.mix(basins,*apply_shelf_soil(shelf, *grassland))
 
     return dict(hinterland=outer, bake_horizon=True, bake_return=True, exterior_detail=detail,
-                surroundings=True, snow_line=pg.GROUND+3310.,
+                surroundings=True, detailed_ridge=True, snow_line=pg.GROUND+3310.,
                 finish_grassland=finish,
                 service=service, regrowth=regrowth, clearing=clearing, caprock=caprock,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
@@ -366,6 +360,7 @@ def recipe():
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
                 inputs=(Path(__file__), Path(world.terrain_horizon.__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
                         Path(pg.foreland.__file__), Path(yard.__file__), Path(rock.__file__),
+                        Path(world.terrain_crags.__file__), Path(world.terrain_belt.__file__),
                         Path(fan.__file__), fan.SOURCE,
                         Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
                         Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),

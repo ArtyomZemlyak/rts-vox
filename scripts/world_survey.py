@@ -22,11 +22,11 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter as blur, map_c
 
 if __package__:
     from .world_files import publish
-    from . import terrain_light, terrain_belt, terrain_horizon
+    from . import terrain_light, terrain_belt, terrain_horizon, terrain_crags
     from . import terrain_relief_v6 as relief
 else:
     from world_files import publish
-    import terrain_light, terrain_belt, terrain_horizon
+    import terrain_light, terrain_belt, terrain_horizon, terrain_crags
     import terrain_relief_v6 as relief
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,8 +49,10 @@ LAYERS = (
     ("belt_low", "belt_high", "belt_normal_x", "belt_normal_z"),
 )
 HORIZON_LAYERS = LAYERS + terrain_horizon.FIELDS
-ALL_LAYERS = HORIZON_LAYERS + terrain_horizon.RETURN_FIELDS
-VERSIONS = {len(LAYERS): b"RTSVGS05", len(HORIZON_LAYERS): b"RTSVGS06", len(ALL_LAYERS): b"RTSVGS07"}
+RETURN_LAYERS = HORIZON_LAYERS + terrain_horizon.RETURN_FIELDS
+ALL_LAYERS = RETURN_LAYERS + terrain_crags.FIELDS
+VERSIONS = {len(LAYERS): b"RTSVGS05", len(HORIZON_LAYERS): b"RTSVGS06",
+            len(RETURN_LAYERS): b"RTSVGS07", len(ALL_LAYERS): b"RTSVGS08"}
 NO_APRON = (0., 0., 0., 0.)
 SUNS = ((.42, -2.24), (.19, -2.60))
 EDITABLE = ("grass", "bedrock", "moisture", "wash", "shore", "forest_litter",
@@ -377,11 +379,18 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     access, golden, dusk = exposure(r, suns, sky_only=joined)
     outer = outer_relief(extra.get("hinterland"),height.shape)
     belt = terrain_belt.encode(extra.get('hinterland'),height.shape,PITCH,extra.get('exterior_detail'))
+    ridge = quadrants = None
+    if extra.get("detailed_ridge", False):
+        if not joined:
+            raise ValueError("Detailed ridge requires cross-border light")
+        quadrants = terrain_crags.encode(extra.get('hinterland'), extra.get('exterior_detail'),
+                                          PITCH, terrain_belt.rings(height.shape[0]))
+        ridge = terrain_crags.decode(quadrants,extra['hinterland'])
     surroundings = None
     if joined:
         if not extra.get("bake_horizon", False) or not extra.get("bake_return", False):
             raise ValueError("Cross-border light requires exterior visibility and return")
-        surroundings = terrain_horizon.Surroundings(r,outer,belt,PITCH)
+        surroundings = terrain_horizon.Surroundings(r,outer,belt,PITCH,ridge)
         golden, dusk = (surroundings.sun(*preset) for preset in suns)
     cavity = clip(.5 + (blur(height, 2.4)-height)*.026)
     moist = clip(np.maximum(shore, wash) + .27*drainage + .12*(cavity-.5))
@@ -456,13 +465,14 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         if extra.get("bake_return", False):
             raise ValueError("Exterior bounce requires the horizon pass")
         return base
-    lit = np.concatenate((base, terrain_horizon.encode(base, PITCH, suns)))
+    lit = np.concatenate((base, terrain_horizon.encode(base, PITCH, suns, ridge=ridge)))
     if not extra.get("bake_return", False):
         return lit
     line = extra.get('snow_line')
     if surroundings is not None:
         surroundings.reflect(lit,suns,snow_line=line)
-    return np.concatenate((lit, terrain_horizon.bake_return(lit, PITCH, suns, mat, wet,snow_line=line)))
+    bounce = terrain_horizon.bake_return(lit, PITCH, suns, mat, wet, snow_line=line, ridge=ridge)
+    return np.concatenate((lit,bounce) if quadrants is None else (lit,bounce,quadrants))
 
 
 def encode(terrain, layers, suns=SUNS, apron=NO_APRON):
@@ -525,7 +535,7 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
         interior = (layers[3,:,:,0], layers[3,:,:,1], layers[8,:,:,3], np.full_like(height, 127.5, dtype="f"))
         for k, key in enumerate(terrain_horizon.FIELDS[1]):
             fields[key] = terrain_belt.preview_field(layers[15,:,:,k].astype("f"), interior[k]) / 255.
-    if len(layers) == len(ALL_LAYERS):
+    if len(layers) >= len(RETURN_LAYERS):
         for k, key in enumerate(terrain_horizon.RETURN_FIELDS[1]):
             value = terrain_belt.preview_field(layers[17,:,:,k].astype("f"), np.zeros_like(height))
             fields[key] = (value/255.)**2

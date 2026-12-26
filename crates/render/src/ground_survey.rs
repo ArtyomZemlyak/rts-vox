@@ -2,7 +2,7 @@
 //! Keep this reader independent of Bevy, filesystem access and simulation state.
 //! X increases along a row and Z between rows. All distances are decimetres.
 use modding::{
-    ground_survey::{checksum, terrain_key, PITCH},
+    ground_survey::{PITCH, checksum, terrain_key},
     range::RangeLayout,
 };
 use std::borrow::Cow;
@@ -16,8 +16,10 @@ pub const HORIZON_LAYERS: u32 = 16;
 const HORIZON_MAGIC: &[u8; 8] = b"RTSVGS06";
 pub const RETURN_LAYERS: u32 = 18;
 const RETURN_MAGIC: &[u8; 8] = b"RTSVGS07";
+pub const RIDGE_LAYERS: u32 = 22;
+const RIDGE_MAGIC: &[u8; 8] = b"RTSVGS08";
 pub const HEADER: usize = 80;
-pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * RETURN_LAYERS as usize * 4;
+pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * RIDGE_LAYERS as usize * 4;
 const MAGIC: &[u8; 8] = b"RTSVGS05";
 const EXTERIOR_MAGIC: &[u8; 8] = b"RTSVGS04";
 const TRACK_MAGIC: &[u8; 8] = b"RTSVGS03";
@@ -49,6 +51,7 @@ impl GroundSurvey {
             return Err("truncated ground survey header".into());
         }
         let layers = match &bytes[..8] {
+            v if v == RIDGE_MAGIC => RIDGE_LAYERS,
             v if v == RETURN_MAGIC => RETURN_LAYERS,
             v if v == HORIZON_MAGIC => HORIZON_LAYERS,
             v if v == MAGIC => LAYERS,
@@ -110,6 +113,12 @@ impl GroundSurvey {
                 if layers >= 14 && nz / 4 >= 12 {
                     let end = HEADER + 13 * plane + (nx * (nz / 4) * 4 * 4) as usize;
                     for c in bytes[HEADER + 13 * plane..end].chunks_exact(4) {
+                        let h = u16::from_le_bytes([c[0], c[1]]);
+                        limits = [limits[0].min(h), limits[1].max(h)];
+                    }
+                }
+                if layers >= RIDGE_LAYERS {
+                    for c in bytes[HEADER + RETURN_LAYERS as usize * plane..].chunks_exact(4) {
                         let h = u16::from_le_bytes([c[0], c[1]]);
                         limits = [limits[0].min(h), limits[1].max(h)];
                     }
@@ -233,6 +242,25 @@ impl GroundSurvey {
         }
     }
 
+    /// One extra row halfway between each pair of distant strips. The
+    /// playable edge is still sampled at the original 1.6 m pitch.
+    pub(crate) fn ridge_rate(&self) -> u32 {
+        if self.layers >= RIDGE_LAYERS { 2 } else { 1 }
+    }
+
+    fn ridge_height(&self, u: f32, v: f32) -> f32 {
+        let [nx, nz] = self.grid();
+        let quadrant = |q: f32, n: u32| {
+            let span = (n - 1) as f32;
+            let position = (2. * (q * n as f32 - 0.5)).clamp(0., 2. * span);
+            let side = u32::from(position >= span);
+            ((position - span * side as f32 + 0.5) / n as f32, side)
+        };
+        let (x, i) = quadrant(u, nx);
+        let (z, j) = quadrant(v, nz);
+        self.sample_height(x, z, RETURN_LAYERS + i + 2 * j, 0)
+    }
+
     /// Position and slopes on a triangle emitted by exterior_vertex. Sampling
     /// the coarse field directly would place a tree above an interpolated
     /// saddle. Match the diagonal and the varying spacing of the actual strip.
@@ -252,12 +280,13 @@ impl GroundSurvey {
         let n = nx.max(nz) as f32;
         let row = run * n;
         let fine = self.fine_rings() as f32;
+        let stride = 5. / self.ridge_rate() as f32;
         let r0 = if row < fine {
             row.floor()
         } else {
-            fine + ((row - fine) / 5.).floor() * 5.
+            fine + ((row - fine) / stride).floor() * stride
         };
-        let r1 = (r0 + if r0 < fine { 1. } else { 5. }).min(2. * n);
+        let r1 = (r0 + if r0 < fine { 1. } else { stride }).min(2. * n);
         if r0 >= r1 {
             return None;
         }
@@ -280,6 +309,8 @@ impl GroundSurvey {
                 let tx = (s * (nx - 1) as f32 + 0.5) / nx as f32;
                 let tz = (side as f32 * (fine + 1.) + ring + 0.5) / nz as f32;
                 self.sample_height(tx, tz, 13, 0)
+            } else if self.layers >= RIDGE_LAYERS && ring > fine {
+                self.ridge_height(u * 0.2 + 0.4, v * 0.2 + 0.4)
             } else {
                 self.sample_height(u * 0.2 + 0.4, v * 0.2 + 0.4, 11, 0)
             };
@@ -382,6 +413,57 @@ mod tests {
     }
 
     #[test]
+    fn ridge_quadrants_and_intermediate_rows_match_the_terrain_strip() {
+        let n = 64usize;
+        let cells = n * n;
+        let mut bytes = miniature();
+        // Start with just the header. The old 12 × 8 palette samples
+        // would otherwise fall inside the new 64 × 64 height channel.
+        bytes.truncate(HEADER);
+        bytes.resize(HEADER + cells * RIDGE_LAYERS as usize * 4, 0);
+        bytes[..8].copy_from_slice(RIDGE_MAGIC);
+        for at in [8, 12] {
+            bytes[at..at + 4].copy_from_slice(&((n as u32) * PITCH).to_le_bytes());
+        }
+        bytes[20..24].copy_from_slice(&RIDGE_LAYERS.to_le_bytes());
+        // A genuine half step: there is no way to recover the odd row
+        // from the original 8 m samples alone.
+        let at = |x: usize, z: usize| (1000 + 5 * x + 2 * z + 64 * (z & 1)) as u16;
+        let mut high = 0;
+        for z in 0..n {
+            for x in 0..n {
+                let mut put = |layer: usize, h: u16| {
+                    let i = HEADER + (layer * cells + z * n + x) * 4;
+                    bytes[i..i + 2].copy_from_slice(&h.to_le_bytes());
+                    high = high.max(h);
+                };
+                put(11, at(x * 2, z * 2));
+                for q in 0..4 {
+                    put(18 + q, at(x + (q & 1) * (n - 1), z + (q >> 1) * (n - 1)));
+                }
+            }
+        }
+        seal(&mut bytes);
+        let s = GroundSurvey::decode(bytes.into()).unwrap();
+        assert_eq!(s.exterior.unwrap()[1], high);
+        assert!(high > at(126, 126));
+        for z in 0..2 * n - 1 {
+            for x in [0, 1, 62, 63, 64, 125, 126] {
+                let coord = |i| (i as f32 + 1.) / (2. * n as f32);
+                assert_eq!(s.ridge_height(coord(x), coord(z)), f32::from(at(x, z)));
+            }
+        }
+        // At x = 512 the middle strip vertex lies on the shared column.
+        // Row 15 + 3 * 2.5 has a different height to either old neighbour.
+        let height = |row: f32| s.exterior_surface(512., -16. * row).unwrap().0;
+        let y = height(22.5);
+        let expected = 0.8 * f32::from(at(63, 41)) + 0.2 * f32::from(at(63, 42));
+        assert!((y - expected).abs() < 0.01);
+        assert!((height(23.75) - (y + height(25.0)) * 0.5).abs() < 0.01);
+        assert!(y > 0.5 * (height(20.) + height(25.)) + 35.);
+    }
+
+    #[test]
     fn optional_horizon_has_a_strict_layer_count_and_checksum() {
         let v5 = miniature();
         let base = GroundSurvey::decode(v5.clone().into()).unwrap();
@@ -410,6 +492,21 @@ mod tests {
         assert_eq!(reflected.cell(3, 5, 15), extended.cell(3, 5, 15));
         assert_eq!(reflected.cell(3, 5, 16), Some([83; 4]));
         assert_eq!(reflected.cell(3, 5, 17), Some([83; 4]));
+        let mut v8 = v7.clone();
+        v8[..8].copy_from_slice(RIDGE_MAGIC);
+        seal(&mut v8);
+        assert!(GroundSurvey::decode(v8.clone().into()).is_err());
+        v8[20..24].copy_from_slice(&RIDGE_LAYERS.to_le_bytes());
+        v8.resize(HEADER + 12 * 8 * 4 * RIDGE_LAYERS as usize, 207);
+        seal(&mut v8);
+        let detailed = GroundSurvey::decode(v8.clone().into()).unwrap();
+        assert_eq!(detailed.layers(), RIDGE_LAYERS);
+        assert_eq!(detailed.cell(3, 5, 17), reflected.cell(3, 5, 17));
+        assert_eq!(detailed.cell(3, 5, 21), Some([207; 4]));
+        assert_eq!(detailed.ridge_rate(), 2);
+        assert_eq!(reflected.ridge_rate(), 1);
+        *v8.last_mut().unwrap() ^= 1;
+        assert!(GroundSurvey::decode(v8.into()).is_err());
         *v7.last_mut().unwrap() ^= 1;
         assert!(GroundSurvey::decode(v7.into()).is_err());
 
@@ -524,7 +621,10 @@ mod tests {
         assert_eq!(s.fine_rings(), 15);
         // At row = 3 (`z = -3 * 16 = -48`), wy == 1.0 -> exact far height 900.0 (not 10-row 0.216 blend).
         let (y_row3, _) = s.exterior_surface(512.0, -48.0).unwrap();
-        assert!((y_row3 - 900.0).abs() < 1e-3, "row 3 must reach 100% far height: {y_row3}");
+        assert!(
+            (y_row3 - 900.0).abs() < 1e-3,
+            "row 3 must reach 100% far height: {y_row3}"
+        );
         // At row = 2 (`z = -32.0`, column vertex `x = 32/64*(1024+64)-32 = 512.0 -> u = 0.5`):
         // 1-tap center rim height at u = 0.5 (`x = 31.5`) is 200.5, while 2-tap +-2*0.85/64
         // shifts by +-1.7 texels (`+ 1.7^2 = +2.89`), and wy = smoothstep(0, 3, 2) = 20/27.
@@ -536,9 +636,15 @@ mod tests {
             * (s.sample_height(u0 - spread2, 0.5 / 64.0, 0, 2)
                 + s.sample_height(u0 + spread2, 0.5 / 64.0, 0, 2));
         let expected_row2 = edge2 + (900.0 - edge2) * wy2;
-        assert!((y_row2 - expected_row2).abs() < 1e-3, "got {y_row2}, expected {expected_row2}");
+        assert!(
+            (y_row2 - expected_row2).abs() < 1e-3,
+            "got {y_row2}, expected {expected_row2}"
+        );
         let one_tap = s.sample_height(u0, 0.5 / 64.0, 0, 2);
-        assert!((edge2 - one_tap) > 2.0, "quadratic rim must distinguish 2-tap from 1-tap");
+        assert!(
+            (edge2 - one_tap) > 2.0,
+            "quadratic rim must distinguish 2-tap from 1-tap"
+        );
 
         // 2. fine == 10 (`12x8` miniature, `n = 12`, `seam = 6`): row = 6 reaches 100% far height,
         //    while row = 3 is halfway (`wy = 0.5`).
@@ -554,9 +660,15 @@ mod tests {
         let old = GroundSurvey::decode(legacy.into()).unwrap();
         assert_eq!(old.fine_rings(), 10);
         let (y_old6, _) = old.exterior_surface(96.0, -6.0 / 12.0 * 128.0).unwrap();
-        assert!((y_old6 - 800.0).abs() < 1e-3, "legacy row 6 must reach 100% far height: {y_old6}");
+        assert!(
+            (y_old6 - 800.0).abs() < 1e-3,
+            "legacy row 6 must reach 100% far height: {y_old6}"
+        );
         let (y_old3, _) = old.exterior_surface(96.0, -3.0 / 12.0 * 128.0).unwrap();
-        assert!((y_old3 - 500.0).abs() < 1e-3, "legacy row 3 must be 50% seam blend: {y_old3}");
+        assert!(
+            (y_old3 - 500.0).abs() < 1e-3,
+            "legacy row 3 must be 50% seam blend: {y_old3}"
+        );
     }
 
     #[test]

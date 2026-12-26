@@ -30,9 +30,9 @@ fn layout() -> BindGroupLayoutDescriptor {
     )
 }
 
-fn steps(n: u32, fine: u32) -> u32 {
+fn steps(n: u32, fine: u32, rate: u32) -> u32 {
     // The final ring is clipped to exactly two map widths on each side.
-    fine + (n * 2 - fine).div_ceil(5)
+    fine + ((n * 2 - fine) * rate).div_ceil(5)
 }
 
 // Reject a whole sector only if all eight corners of its conservative
@@ -81,18 +81,22 @@ fn sectors(
     size: Vec2,
     n: u32,
     fine: u32,
+    rate: u32,
     out: &mut Vec<(Range<u32>, Range<u32>)>,
 ) {
-    let rows = steps(n, fine);
-    let at = |row: u32| (row.min(fine) + row.saturating_sub(fine) * 5).min(2 * n) as f32 / n as f32;
+    let rows = steps(n, fine, rate);
+    let at = |row: u32| {
+        let run = row.min(fine) * rate + row.saturating_sub(fine) * 5;
+        run.min(2 * n * rate) as f32 / (n * rate) as f32
+    };
     // Keep a narrow contact band independent from the rest of the mountains.
     let bands = [
         0,
         10,
         fine.min(76),
         fine,
-        rows.min(fine + 34),
-        rows.min(fine + 114),
+        rows.min(fine + 34 * rate),
+        rows.min(fine + 114 * rate),
         rows,
     ];
     for side in 0..4 {
@@ -179,6 +183,7 @@ impl Exterior {
             Vec2::from_array(s.size.map(|s| s as f32)),
             nx.max(nz),
             s.fine_rings(),
+            s.ridge_rate(),
             &mut self.draws,
         );
     }
@@ -259,25 +264,28 @@ mod tests {
             (625, 155),
             (1024, 255),
         ] {
-            let rows = steps(n, fine);
-            assert!(fine + 5 * (rows - fine) >= n * 2);
-            assert!(fine + 5 * (rows - fine - 1) < n * 2);
-            let mut list = Vec::new();
-            sectors(
-                clip,
-                [0., 65000.],
-                Vec2::new(16., 13.) * n as f32,
-                n,
-                fine,
-                &mut list,
-            );
-            let mut next = 0;
-            for (columns, rings) in list {
-                assert_eq!(columns, 0..(2 * n + 2));
-                assert_eq!(rings.start, next);
-                next = rings.end;
+            for rate in [1, 2] {
+                let rows = steps(n, fine, rate);
+                assert!(fine * rate + 5 * (rows - fine) >= n * 2 * rate);
+                assert!(fine * rate + 5 * (rows - fine - 1) < n * 2 * rate);
+                let mut list = Vec::new();
+                sectors(
+                    clip,
+                    [0., 65000.],
+                    Vec2::new(16., 13.) * n as f32,
+                    n,
+                    fine,
+                    rate,
+                    &mut list,
+                );
+                let mut next = 0;
+                for (columns, rings) in list {
+                    assert_eq!(columns, 0..(2 * n + 2));
+                    assert_eq!(rings.start, next);
+                    next = rings.end;
+                }
+                assert_eq!(next, 4 * rows);
             }
-            assert_eq!(next, 4 * rows);
         }
     }
 
@@ -292,6 +300,7 @@ mod tests {
             Vec2::splat(10000.),
             625,
             155,
+            2,
             &mut draws,
         );
         assert!(draws.is_empty());
@@ -301,12 +310,15 @@ mod tests {
             Vec2::splat(10000.),
             625,
             155,
+            2,
             &mut draws,
         );
         assert!(!draws.is_empty());
-        assert!(draws
-            .iter()
-            .all(|(_, ring)| ring.start / steps(625, 155) == 2));
+        assert!(
+            draws
+                .iter()
+                .all(|(_, ring)| ring.start / steps(625, 155, 2) == 2)
+        );
     }
 
     #[test]
@@ -317,12 +329,28 @@ mod tests {
         let size = Vec2::splat(10000.);
         let aim =
             |x, z| projection * Mat4::look_to_rh(Vec3::new(x, 1000., z), Vec3::NEG_Y, Vec3::Z);
-        sectors(aim(5000., 5000.), [240., 3900.], size, 625, 155, &mut draws);
+        sectors(
+            aim(5000., 5000.),
+            [240., 3900.],
+            size,
+            625,
+            155,
+            2,
+            &mut draws,
+        );
         assert!(draws.is_empty());
-        sectors(aim(320., 200.), [240., 3900.], size, 625, 155, &mut draws);
+        sectors(
+            aim(320., 200.),
+            [240., 3900.],
+            size,
+            625,
+            155,
+            2,
+            &mut draws,
+        );
         let sides = draws
             .iter()
-            .map(|(_, r)| r.start / steps(625, 155))
+            .map(|(_, r)| r.start / steps(625, 155, 2))
             .collect::<Vec<_>>();
         assert!(sides.contains(&0) && sides.contains(&2));
         assert!(sides.iter().all(|side| *side == 0 || *side == 2));

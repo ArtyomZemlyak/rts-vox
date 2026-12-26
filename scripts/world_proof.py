@@ -62,6 +62,24 @@ def exterior_deltas(left, right):
         for channel in (sunlight, bounce):
             if channel < len(left):
                 moved |= (left[channel] != right[channel]).any(axis=-1)
+        if height == 11 and len(left) == 22:
+            # Even ridge samples coincide with the distant light receivers.
+            # Count a shared edge once. A change to a fine-only sample must
+            # still take the camera to the new rock face.
+            nz,nx = moved.shape
+            for q in range(4):
+                layer = 18+q
+                fine = (left[layer] != right[layer]).any(axis=-1)
+                if q & 1:
+                    fine[:,0] = False
+                if q & 2:
+                    fine[0,:] = False
+                z,x = np.nonzero(fine)
+                ax = x + (q & 1)*(nx-1)
+                az = z + (q >> 1)*(nz-1)
+                dup = (ax%2==0)&(az%2==0)&moved[az//2,ax//2]
+                fine[z[dup],x[dup]] = False
+                yield layer, fine
         yield height, moved
 
 
@@ -71,7 +89,7 @@ def changes(before, after, terrain):
         raise ValueError("Truncated ground survey header")
     first = ws.HEADER.unpack_from(before)
     nz, nx = terrain.height.shape
-    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14,b"RTSVGS06":16,b"RTSVGS07":18}.get(first[0])
+    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14,b"RTSVGS06":16,b"RTSVGS07":18,b"RTSVGS08":22}.get(first[0])
     if (not count or first[1:7] != (nx*ws.PITCH, nz*ws.PITCH, ws.PITCH, count, 0, 0)
             or first[7] != terrain.key or before[:40] != after[:40]
             or before[48:ws.HEADER.size] != after[48:ws.HEADER.size]):
@@ -89,7 +107,7 @@ def changes(before, after, terrain):
               for j, key in enumerate(names) if counts[i,j]}
     if not fields:
         raise ValueError("The ground packs are identical")
-    # Planes 11 and 13..17 are outside the map. Never aim at an unrelated patch
+    # Planes 11 and 13 onwards are outside the map. Never aim at an unrelated patch
     # of playable soil because a distant ridge shares its texel index.
     changed = delta[:11].any(axis=(0,3))
     if count > 12:
@@ -115,7 +133,11 @@ def exterior_cameras(terrain, before, after):
         z,x = np.where(mask)
         if not z.size:
             continue
-        if plane == 11:
+        if plane >= 18:
+            q = plane-18
+            u = ((x+(q & 1)*(nx-1))*.5+.5)*5/nx-2.
+            v = ((z+(q >> 1)*(nz-1))*.5+.5)*5/nz-2.
+        elif plane == 11:
             u,v = (x+.5)*5/nx-2.,(z+.5)*5/nz-2.
         else:
             u,v = ws.terrain_belt.coordinates(z,x,nz,nx)

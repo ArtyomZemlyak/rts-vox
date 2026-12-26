@@ -1,6 +1,6 @@
-"""Directional occlusion and sky access on the two exterior relief grids.
+"""Directional occlusion and sky access on the exterior relief grids.
 
-All three elevation sources are sampled in world decimetres. Light rays can
+All elevation sources are sampled in world decimetres. Light rays can
 cross a strip seam, the playable area, and the transition to the 5x grid.
 The GPU still owns local tree shadows, dynamic cloud shadows and exposure.
 """
@@ -9,10 +9,10 @@ import numpy as np
 from scipy.ndimage import map_coordinates
 
 if __package__:
-    from . import terrain_belt
+    from . import terrain_belt, terrain_crags
     from .terrain_light import projected_angle, diffuse_proxy
 else:
-    import terrain_belt
+    import terrain_belt, terrain_crags
     from terrain_light import projected_angle, diffuse_proxy
 
 
@@ -35,18 +35,25 @@ def sample(field, x, z, *, fill=None):
 
 class Relief:
     """Continuous query in units of one fine survey cell, centred at i+0.5."""
-    def __init__(self, inside, outer, belt):
+    def __init__(self, inside, outer, belt, ridge=None):
         self.inside, self.outer, self.belt = (np.asarray(h, dtype="f") for h in (inside, outer, belt))
         self.nz, self.nx = inside.shape
         self.n = max(self.nz, self.nx)
         self.rings = terrain_belt.rings(self.nz)
+        self.ridge = ridge
+        if ridge is not None and (ridge.shape != (2*self.nz-1,2*self.nx-1)
+                                  or not np.isfinite(ridge).all()):
+            raise ValueError("Invalid detailed ridge")
         if (min(inside.shape)<2 or inside.shape!=outer.shape or inside.shape!=belt.shape
                 or any(not np.isfinite(a).all() for a in (inside, outer, belt))):
             raise ValueError("Invalid exterior height arrays")
 
     def coarse(self, x, z):
         # The outside edge of the height map is open sky, never a repeated wall.
-        return sample(self.outer, .2*x+.4*self.nx-.5, .2*z+.4*self.nz-.5, fill=-1.e6)
+        a,b = .2*x+.4*self.nx-.5, .2*z+.4*self.nz-.5
+        if self.ridge is not None:
+            return sample(self.ridge, 2.*a, 2.*b, fill=-1.e6)
+        return sample(self.outer, a, b, fill=-1.e6)
 
     def at(self, x, z):
         u, v = x/self.nx, z/self.nz
@@ -75,11 +82,11 @@ class Surroundings:
     double count its form factors. At a cliff the actual exit varies per
     receiver, so a held copy of the last row is not a valid continuation.
     """
-    def __init__(self, inside, outer, belt, pitch):
+    def __init__(self, inside, outer, belt, pitch, ridge=None):
         def height(grid):
             code = np.rint(np.asarray(grid[...,:2],"d")*255.).astype("f")
             return code[...,0]+256.*code[...,1]
-        self.relief = Relief(inside, height(outer), height(belt))
+        self.relief = Relief(inside, height(outer), height(belt), ridge)
         self.pitch = pitch
         z,x = np.indices(inside.shape, dtype='f')
         self.x, self.z = x+.5, z+.5
@@ -245,7 +252,7 @@ def integrate(relief, x, z, h, stride, pitch, suns, *, senders=None):
     return result
 
 
-def encode(base, pitch, suns, *, senders=None):
+def encode(base, pitch, suns, *, senders=None, ridge=None):
     """Append two RGBA8 planes to an already quantised fourteen-plane survey."""
     if (base.ndim!=4 or base.shape[0]!=14 or base.shape[3]!=4 or base.dtype!=np.uint8
             or not math.isfinite(pitch) or pitch<=0 or len(suns)!=2
@@ -256,7 +263,7 @@ def encode(base, pitch, suns, *, senders=None):
         a = base[layer]
         return a[..., k].astype("f")+256.*a[..., k+1].astype("f")
 
-    relief = Relief(height(0,2),height(11,0),height(13,0))
+    relief = Relief(height(0,2),height(11,0),height(13,0),ridge)
     nz, nx = relief.outer.shape
     if not relief.rings or not np.any(relief.outer):
         raise ValueError("Cannot bake an absent exterior")
@@ -355,7 +362,7 @@ def exterior_emitters(planes, suns, *, snow_line=None):
     return emitter(11,14), emitter(13,15)
 
 
-def bake_return(planes, pitch, suns, material, wet, *, snow_line=None):
+def bake_return(planes, pitch, suns, material, wet, *, snow_line=None, ridge=None):
     """Cosine-weighted light from static rock and earth, one diffuse bounce.
 
     Use the same coordinate transforms, interpolation and outgoing areas
@@ -375,7 +382,7 @@ def bake_return(planes, pitch, suns, material, wet, *, snow_line=None):
     def senders(x,z):
         return np.stack([c.at(x,z) for c in charts],axis=-1)
 
-    return encode(planes[:14],pitch,suns,senders=senders)
+    return encode(planes[:14],pitch,suns,senders=senders,ridge=ridge)
 
 
 def audit_seams(planes):
@@ -385,7 +392,7 @@ def audit_seams(planes):
     Integer heights are decimetres and light is linear UNORM8. A single
     broken vertex must fail even when the average over the route is fine.
     """
-    if planes.ndim != 4 or planes.shape[0] not in (16,18) or planes.shape[-1] != 4 or planes.dtype != np.uint8:
+    if planes.ndim != 4 or planes.shape[0] not in (16,18,22) or planes.shape[-1] != 4 or planes.dtype != np.uint8:
         raise ValueError("Expected a horizon or reflected-light RGBA8 survey")
     nz, nx = planes.shape[1:3]
     rows = terrain_belt.rings(nz) + 1
@@ -397,7 +404,7 @@ def audit_seams(planes):
 
     h, light = strip(13), strip(15)
     fields = [("height or normal", h), ("irradiance", light)]
-    if len(planes)==18:
+    if len(planes)>=18:
         fields.append(("diffuse return", strip(17)))
     for i, a, j, b in ((0, 0, 2, 0), (0, -1, 3, 0), (1, 0, 2, -1), (1, -1, 3, -1)):
         for name, field in fields:
@@ -423,10 +430,15 @@ def audit_seams(planes):
     def height(a):
         return a[..., 0].astype("f") + a[..., 1].astype("f")*256.
 
+    if len(planes) == 22:
+        dense = terrain_crags.decode(planes[18:22], height(planes[11]))
+        # Integer midpoints may differ by 5 cm after the second rounding.
+        if np.max(np.abs(sample(dense,2*x,2*z)-sample(height(planes[11]),x,z))) > .511:
+            raise ValueError("Detailed ridge misses perimeter")
     peak = residual("height", height(h[:, -1]), height(planes[11]), .51)
     values = {name: residual(name, light[:, -1, :, k].astype("f"), planes[14, ..., k], 1.01)
               for k, name in enumerate(FIELDS[0])}
-    if len(planes)==18:
+    if len(planes)>=18:
         reflect = strip(17)
         for k,name in enumerate(RETURN_FIELDS[0]):
             values[name] = residual(name, reflect[:, -1, :, k].astype("f"), planes[16, ..., k], 1.01)

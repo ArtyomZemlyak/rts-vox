@@ -142,14 +142,14 @@ def splice(x, z, run, hill, mountain):
     u = (x-5000.)/SPAN+.5
     v = (z-5000.)/SPAN+.5
     massif = map_coordinates(mountain, (n*v-.5, n*u-.5), order=1, mode="nearest")
-    # Keep the authored headlands by the base. The broader southern fan
-    # reaches right up to the toe of the dry approaches.
-    fan = grade(.466,.32,v)
-    first = 1250.-520.*fan + 250.*np.sin(11.*u+4.*v)
-    reach = 5560.-2390.*fan + 720.*np.cos(8.*u-6.*v)
+    # Let the measured river reach the open plain on either side of the
+    # bases. Move the transition with the actual slopes of the two valleys.
+    fan = grade(.535,.304,v)
+    folded = np.minimum(hill,790.) - np.minimum(massif,790.)
+    first = 1380. + 555.*fan + .46*folded
+    reach = 5910. + 2310.*fan + .72*folded
     weight = grade(first,reach,run)
-    upper = massif*(.39+.61*grade(720.,8200.,run))
+    upper = massif*(.41+.59*grade(875.,8200.,run))
     apron = grade(790.,4190.,run)
-    scree = (1.-grade(1300.,4650.,run))*.17*np.minimum(hill,740.)
-    target = upper+92.*apron+scree
+    target = upper+92.*apron
     return hill+weight*(target-hill)

@@ -383,11 +383,12 @@ struct OuterVertex {
     let n=max(dim.x,dim.y);
     let rows=dim.y/4u;
     let fine=select(10u,max(rows,1u)-1u,rows>=12u && textureNumLayers(outer_survey)>=14u);
-    let steps=fine+(2u*n-fine+4u)/5u;
+    let rate=select(1u,2u,textureNumLayers(outer_survey)>=22u);
+    let steps=fine+((2u*n-fine)*rate+4u)/5u;
     let row=strip%steps+(vertex&1u);
     let side=strip/steps;
-    let run=min(2u*n,min(row,fine)+5u*(max(row,fine)-fine));
-    let radial=f32(run)/f32(n);
+    let run=min(2u*n*rate,min(row,fine)*rate+5u*(max(row,fine)-fine));
+    let radial=f32(run)/f32(n*rate);
     let along=f32(vertex>>1u)/f32(n)*(1.+2.*radial)-radial;
     let crosswise=select(-radial,1.+radial,(side&1u)!=0u);
     let uv=select(vec2(along,crosswise),vec2(crosswise,along),side>=2u);
@@ -398,6 +399,14 @@ struct OuterVertex {
         let c=f32(vertex>>1u)/f32(n)*f32(dim.x-1u);
         let texel=vec2(c,f32(side*rows+row))+vec2(.5);
         far=textureSampleLevel(outer_survey,outer_sampler,texel/vec2<f32>(dim),13,0.);
+    } else if rate==2u && row>fine {
+        // Quadrants overlap by one native row and column. Even texels
+        // coincide exactly with the lower-frequency light receivers.
+        let tile=vec2<f32>(dim)-1.;
+        let q=clamp(2.*((uv*.2+vec2(.4))*vec2<f32>(dim)-.5),vec2(0.),2.*tile);
+        let page=select(vec2(0u),vec2(1u),q>=tile);
+        let st=(q-vec2<f32>(page)*tile+.5)/vec2<f32>(dim);
+        far=textureSampleLevel(outer_survey,outer_sampler,st,18u+page.x+2u*page.y,0.);
     } else {
         far=textureSampleLevel(outer_survey,outer_sampler,clamp(uv*.2+vec2(.4),inset,vec2(1.)-inset),11,0.);
     }

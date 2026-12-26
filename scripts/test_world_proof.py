@@ -173,6 +173,28 @@ class ProofCameras(unittest.TestCase):
                 self.assertEqual(shots["rim-east"][3:5], (64*16,776))
                 self.assertEqual(shots["rim-north"][4], 297)
 
+    def test_quadrants_target_the_real_slope_and_count_shared_samples_once(self):
+        shape = (52,58)
+        t = ws.Terrain(42,np.full(shape,280.,dtype="f"),np.zeros(shape,"u2"),
+                       np.zeros(shape,"u2"),np.zeros(shape,"u2"),[])
+        layers = np.zeros((22,*shape,4),dtype="u1")
+        before = ws.encode(t,layers)
+        # North and west touch two quadrants. South is unique to the finer
+        # grid. East also changes on the original light and height planes.
+        layers[18,5,57,:2] = layers[19,5,0,:2] = [8,3]
+        layers[18,51,2,:2] = layers[20,0,2,:2] = [9,3]
+        layers[21,48,6,:2] = [10,3]
+        layers[21,3,55,:2] = layers[11,27,56,:2] = [11,3]
+        layers[14,27,56,2] = 45
+        after = ws.encode(t,layers)
+        stats, mask = proof.changes(before,after,t)
+        self.assertFalse(mask.any())
+        self.assertEqual((stats["cells"],stats["exterior_cells"]),(4,4))
+        shots = proof.exterior_cameras(t,before,after)
+        self.assertEqual({name: pose[3:6] for name,pose in shots.items()},
+                         {"rim-north": (464,776,-1424), "rim-west": (-1736,777,416),
+                          "rim-south": (704,778,2336), "rim-east": (2664,779,536)})
+
     def test_legacy_pairs_use_only_their_own_planes(self):
         def pack(magic,n):
             header = list(ws.HEADER.unpack_from(self.before))
