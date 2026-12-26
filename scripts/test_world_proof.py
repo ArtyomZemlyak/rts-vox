@@ -8,8 +8,10 @@ from PIL import Image
 
 if __package__:
     from . import world_proof as proof
+    from .terrain_repeats import projection
 else:
     import world_proof as proof
+    from terrain_repeats import projection
 
 ws = proof.ws
 
@@ -21,6 +23,23 @@ class ProofCameras(unittest.TestCase):
                                   np.zeros(shape, "u2"), np.zeros(shape, "u2"), [])
         self.layers = np.zeros((len(ws.LAYERS), *shape, 4), dtype="u1")
         self.before = ws.encode(self.terrain, self.layers)
+
+    def test_road_routes_preserve_the_old_shallow_view_and_match_flat_road_centres(self):
+        names = ["ford", "rut", "rutside", "gravel", "slip", "reedflat", "marsh"]
+        shots = proof.route_for(names)
+        self.assertEqual(list(shots), names)
+        self.assertEqual(shots["marsh"], (3700,342,4170,3550,321,4260,0,50))
+        self.assertNotEqual(shots["reedflat"], shots["marsh"])
+        # These low views must include their chosen patch in the lower
+        # part of the window. Exact eye positions alone don't guarantee it.
+        for key, x, z in (("ford", 4200, 3345), ("rut", 6653, 5155),
+                          ("rutside", 5424, 6597), ("gravel", 5424, 6597),
+                          ("slip", 5701, 6468)):
+            camera = shots[key]
+            row, _ = projection(camera, (1920, 1080), x, 272, z)
+            self.assertTrue(540 < row < 1040, key)
+            self.assertEqual(camera[6], 0, key)
+            self.assertGreater(camera[1], 272, key)
 
     def test_named_and_manual_routes_preserve_angles_and_order(self):
         self.assertIsNone(proof.route_for())
