@@ -212,6 +212,30 @@ pub enum Command {
     ToggleRailLoaderMode {
         loader: usize,
     },
+    /// Queue repair of any `Damaged` or `Broken` sections on allied track `edge`.
+    RepairRail {
+        edge: u16,
+    },
+    /// Demolish an unoccupied allied track `edge` and clean up isolated nodes/crossings.
+    DemolishRail {
+        edge: u16,
+    },
+    /// Detach an allied mounted building from its stopped `RailDeck` onto adjacent ground.
+    UnmountFromRailDeck {
+        building: usize,
+    },
+    /// Couple stopped rear consist `rear` onto the tail of stopped allied consist `lead`.
+    CoupleTrains {
+        lead: u16,
+        rear: u16,
+    },
+    /// Append a repeating shuttle stop (`action`: `0=Hold`, `1=Load`, `2=Unload`, `3=PassThrough`).
+    AppendRailStop {
+        train: u16,
+        edge: u16,
+        s: i32,
+        action: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1348,7 +1348,7 @@ impl BlastRange {
             for (&muid, &(tid, _, _, _)) in &r.mounted_to_car {
                 if self.units.get(muid).is_some_and(|u| u.kind == RangeUnitKind::RailFieldFactory) {
                     if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
-                        if t.vel > fx::Fx::from_int(5) {
+                        if t.vel.abs() > fx::Fx::from_int(5) {
                             moving_rail_factories.insert(muid);
                         }
                         let wagons: Vec<ContainerId> = t
@@ -1365,6 +1365,7 @@ impl BlastRange {
             return;
         };
         let Mining {
+            data,
             production,
             haul,
             reclaim,
@@ -1457,16 +1458,56 @@ impl BlastRange {
             if want > 0 {
                 let factory = usize::from(line.slot);
                 let mut moved = if let Some(wagons) = onboard_wagons.get(&factory) {
-                    // Mobile `RailFieldFactory` mounted on a train deck draws build matter
-                    // directly from coupled ore wagons on its own consist (no global teleport!).
+                    // Mobile `RailFieldFactory` mounted on a train deck refines raw ore
+                    // directly from coupled ore wagons on its consist via `refine_at_dock`
+                    // (exact stratum yield + RefiningLoss, zero raw-ore arbitrage, `P1-14`).
                     let mut sum = 0u64;
+                    let bank = h.bank;
                     for &wcid in wagons {
-                        if sum >= want {
+                        let need = want.saturating_sub(sum);
+                        if need == 0 {
                             break;
                         }
-                        sum += ledger.transfer(wcid, line.blank, want - sum);
+                        let raw_cap = (u128::from(need) * u128::from(bank.refine_den.max(1)))
+                            .div_ceil(u128::from(bank.refine_num.max(1)))
+                            .saturating_add(u128::from(bank.refine_den))
+                            .min(u128::from(u64::MAX)) as u64;
+                        let (_, delivered) = regions.refine_at_dock(
+                            ledger,
+                            data,
+                            bank,
+                            wcid,
+                            line.blank,
+                            factory as u16,
+                            raw_cap,
+                        );
+                        sum = sum.saturating_add(delivered);
                     }
                     sum
+                } else if self.units[factory].kind == RangeUnitKind::RailFieldFactory {
+                    // Unmounted `RailFieldFactory` must sit within `supply_radius` of a living
+                    // friendly Base or GrebenStorage (or rely on nearby Commanders below) —
+                    // prevents cross-map free teleport from the global store (`NEW-P1-1`)!
+                    let store = h.store(sides[factory]);
+                    let near_storage = supply.0 == 0 || {
+                        let fp = self.units[factory].motion.pos;
+                        let r2 = u64::from(supply.0).pow(2);
+                        self.units.iter().enumerate().any(|(sid, su)| {
+                            su.status.alive
+                                && sides[sid] == sides[factory]
+                                && matches!(su.kind, RangeUnitKind::Base | RangeUnitKind::GrebenStorage)
+                                && {
+                                    let dx = i64::from(su.motion.pos[0].to_int_trunc() - fp[0].to_int_trunc());
+                                    let dz = i64::from(su.motion.pos[2].to_int_trunc() - fp[2].to_int_trunc());
+                                    (dx * dx + dz * dz) as u64 <= r2
+                                }
+                        })
+                    };
+                    if near_storage {
+                        ledger.transfer(store, line.blank, want)
+                    } else {
+                        0
+                    }
                 } else {
                     let store = h.store(sides[factory]);
                     let connected = supply.0 == 0 || !is_factory(self.units[factory].kind)
@@ -1539,35 +1580,7 @@ impl BlastRange {
                 self.production_mut().blocked += 1;
                 continue;
             };
-            let mut spawn_at = spot.launch.unwrap_or(spot.exterior);
-            if onboard_wagons.contains_key(&slot)
-                && spawn_at[0] >= 0
-                && spawn_at[2] >= 0
-                && spawn_at[0] < self.size[0] as i32
-                && spawn_at[2] < self.size[2] as i32
-            {
-                // Drop launched vehicles cleanly onto ground level beside the deck; inside a
-                // rock tunnel or under a bridge use `lower_floor_clearance` so vehicles never
-                // teleport onto the mountain roof!
-                let deck_floor_ref = (self.units[slot].motion.pos[1].to_int_trunc() - 16).max(0) as u32;
-                let floor_y = self
-                    .world
-                    .lower_floor_clearance(
-                        spawn_at[0] as u32,
-                        spawn_at[2] as u32,
-                        28,
-                        deck_floor_ref,
-                        16,
-                        16,
-                        &[],
-                    )
-                    .map(|(fy, _, _)| fy)
-                    .unwrap_or_else(|| {
-                        self.world
-                            .column_ceiling(spawn_at[0] as u32, spawn_at[2] as u32)
-                    });
-                spawn_at[1] = floor_y as i32;
-            }
+            let spawn_at = spot.launch.unwrap_or(spot.exterior);
             let product = self.spawn(kind, allied, spawn_at, blank);
             if is_factory(self.units[slot].kind) {
                 let quarter = fx::angle::FULL / 4;
@@ -1737,8 +1750,43 @@ impl BlastRange {
             }
         }
         let placement = &self.mining.as_ref()?.production.as_ref()?.placement;
+        let rail_mounted = self.is_mounted_on_rail(producer);
+        let deck_floor_ref = (c[1] - 16).max(0) as u32;
         'spots: for (_, _, off) in grid {
-            let shift = [off[0], 0, off[1]];
+            let cx = c[0] + off[0];
+            let cz = c[2] + off[1];
+            if cx < 1 || cz < 1 || cx >= size[0] - 1 || cz >= size[2] - 1 {
+                continue;
+            }
+            // For mounted `RailFieldFactory`, resolve ground `floor_y` BEFORE validating
+            // water, chasm drop, unit/debris boxes, and terrain intersection (`P0-12`).
+            let spawn_y = if rail_mounted {
+                let fy = self
+                    .world
+                    .lower_floor_clearance(
+                        cx as u32,
+                        cz as u32,
+                        28,
+                        deck_floor_ref,
+                        16,
+                        24,
+                        &[],
+                    )
+                    .map(|(fy, _, _)| fy as i32)
+                    .unwrap_or_else(|| self.world.column_ceiling(cx as u32, cz as u32) as i32);
+                if fy <= 1
+                    || fy >= size[1] - 24
+                    || (fy - deck_floor_ref as i32).abs() > 48
+                    || (self.water.has_free_water()
+                        && self.water.amount([cx as u32, (fy + 2) as u32, cz as u32]) > 0)
+                {
+                    continue;
+                }
+                fy
+            } else {
+                c[1]
+            };
+            let shift = [off[0], spawn_y - c[1], off[1]];
             let a: [i32; 3] = std::array::from_fn(|k| lo[k] + shift[k]);
             let b: [i32; 3] = std::array::from_fn(|k| hi[k] + shift[k]);
             if a[0] < 1
@@ -1762,7 +1810,7 @@ impl BlastRange {
                 let mut cb = b;
                 // Hull bounds include the contact plane; do not treat the
                 // ground supporting the tracks as an obstacle in the lane.
-                ca[1] = ca[1].max(c[1] + 1);
+                ca[1] = ca[1].max(spawn_y + 1);
                 // A pilot must reach the hand-off with its rear clear.
                 // A probe that fits just beyond the door can otherwise
                 // strand the pilot at the map edge or behind an obstacle.
@@ -1779,7 +1827,7 @@ impl BlastRange {
                     continue;
                 }
                 let top = rubble.upper_in([ca[0], ca[2]], [cb[0] - 1, cb[2] - 1]);
-                if i32::from(top) > c[1] + super::super::motion::tracked_step_height() {
+                if i32::from(top) > spawn_y + super::super::motion::tracked_step_height() {
                     continue;
                 }
                 if (0..3).all(|axis| ca[axis] < cb[axis]) {
@@ -1793,7 +1841,7 @@ impl BlastRange {
                     }
                 }
             }
-            let at = [c[0] + off[0], c[1], c[2] + off[1]];
+            let at = [cx, spawn_y, cz];
             if placement.product_intersects(kind, yaw, &self.world, at, (a, b)) {
                 continue;
             }

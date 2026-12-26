@@ -51,6 +51,13 @@ impl RangeRailLine {
     }
 }
 
+fn default_kupel_shield_radius() -> i32 {
+    110
+}
+fn default_pryaha_shield_radius() -> i32 {
+    90
+}
+
 /// Complete railway & modular train balance table loaded from `data/rail.ron`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RailTuning {
@@ -107,6 +114,10 @@ pub struct RailTuning {
     pub deck_height_cells: i32,
     pub artillery_brace_ticks: u32,
     pub factory_onboard_supply_reach_cells: i32,
+    #[serde(default = "default_kupel_shield_radius")]
+    pub kupel_shield_radius_cells: i32,
+    #[serde(default = "default_pryaha_shield_radius")]
+    pub pryaha_shield_radius_cells: i32,
 
     pub max_nodes: usize,
     pub max_edges: usize,
@@ -192,6 +203,8 @@ impl RailTuning {
             || !(4..=48).contains(&self.deck_height_cells)
             || self.artillery_brace_ticks > 200
             || !(40..=800).contains(&self.factory_onboard_supply_reach_cells)
+            || !(16..=512).contains(&self.kupel_shield_radius_cells)
+            || !(16..=512).contains(&self.pryaha_shield_radius_cells)
         {
             return Err("invalid rail borer/deck tuning".into());
         }

@@ -63,6 +63,8 @@
     deck_height_cells: 16,         // 1.6 m deck platform top height above rail top
     artillery_brace_ticks: 20,     // 1.0 s stop-and-brace lock for heavy ArtilleryTurretT2/T3 on deck
     factory_onboard_supply_reach_cells: 320, // 32.0 m consist reach for RailFieldFactory supply wagons
+    kupel_shield_radius_cells: 110, // 11.0 m moving dome radius for mounted KupelT4
+    pryaha_shield_radius_cells: 90, // 9.0 m moving dome radius for mounted PryahaT4
 
     // Hard parser / runtime bounds (determinism & DoS caps).
     max_nodes: 512,

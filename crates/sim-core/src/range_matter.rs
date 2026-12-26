@@ -2610,10 +2610,11 @@ impl Matter {
                         | voxel::world::PULVERIZE_IF_PREFIX
                         | 0xfffc_0000
                         | 0xfffb_0000
+                        | super::rail::RAIL_BORER_DIG_TAG
                 )
                 || super::economy::dig_slot(by).is_some()
             {
-                // Handled by CAS confirmation, lab accounting, or digger tank (ADR-672).
+                // Handled by CAS confirmation, lab accounting, rail borer, or digger tank (ADR-672).
                 continue;
             } else if !material {
                 Sink::Annihilation

@@ -722,6 +722,21 @@ impl MiningRegions {
         add_mix_entry(&mut self.cargo_mix, tank, material, amount);
     }
 
+    /// Record raw mined stratum composition into a rail wagon/borer `Kind::Hauler`
+    /// container (no mining region binding required, `NEW-P0-3` / `P1-14`).
+    pub(crate) fn record_mined_raw(
+        &mut self,
+        container: ContainerId,
+        material: u16,
+        amount: Amount,
+        data: &RangeEconomy,
+    ) {
+        if amount == 0 || data.bank.is_none() || !data.has_custom_conversion(material) {
+            return;
+        }
+        add_mix_entry(&mut self.cargo_mix, container, material, amount);
+    }
+
     /// Ensure `sum(cargo_mix[cid]) <= current_held`, shedding excess from the
     /// lowest material IDs upward after breach, death, or external consumption.
     pub(crate) fn clamp_mix_to_held(&mut self, cid: ContainerId, current_held: Amount) {

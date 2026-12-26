@@ -2080,6 +2080,14 @@ impl Motion {
     pub(super) fn set_excluded_wreck_structure(&mut self, id: Option<u64>) {
         self.excluded_wreck_structure = id;
     }
+    /// Rebind sparse 2-layer underpass/tunnel reference during snapshot restore without
+    /// wiping restored in-flight `Hunt` sweep cursors.
+    pub(super) fn install_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
+        self.underpass_ref = opt;
+        if let Some(hunt) = &mut self.hunt {
+            std::sync::Arc::make_mut(hunt).install_underpass_ref(opt);
+        }
+    }
     pub(super) fn set_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
         if self.underpass_ref != opt {
             self.underpass_ref = opt;
@@ -3470,7 +3478,7 @@ impl Motion {
                 self.rigs.is_empty(),
             )
             .map(|mut h| {
-                h.set_underpass_ref(self.underpass_ref);
+                h.install_underpass_ref(self.underpass_ref);
                 std::sync::Arc::new(h)
             });
         }
