@@ -621,7 +621,8 @@ impl BlastRange {
                 .is_some_and(|e| (0..=e.total_len.to_int_trunc()).contains(&at))
         };
         for (index, tr) in trains.iter().enumerate() {
-            tr.validate(self.units.len()).map_err(|why| format!("rail train {index}: {why}"))?;
+            let layout = self.layout.as_ref().expect("authored train layout");
+            tr.validate(&layout.units).map_err(|why| format!("rail train {index}: {why}"))?;
             if !station(tr.edge, tr.s) {
                 return Err(format!("rail train {index}: station outside track"));
             }

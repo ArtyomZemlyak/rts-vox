@@ -2986,7 +2986,7 @@ impl RailNetwork {
                 .and_then(|t| t.as_ref())
                 .ok_or("lead train missing")?;
             if matches!(lead.state, TrainState::Derailing | TrainState::DerailSettled)
-                || lead.vel.abs() > Fx::from_int(5)
+                || lead.vel != Fx::ZERO
             {
                 return Err("lead train must be stopped");
             }
@@ -3012,7 +3012,7 @@ impl RailNetwork {
                 .and_then(|t| t.as_ref())
                 .ok_or("rear train missing")?;
             if matches!(rear.state, TrainState::Derailing | TrainState::DerailSettled)
-                || rear.vel.abs() > Fx::from_int(5)
+                || rear.vel != Fx::ZERO
             {
                 return Err("rear train must be stopped");
             }
@@ -3078,6 +3078,7 @@ impl RailNetwork {
                 }
             }
         }
+        let rear_taken = self.trains[usize::from(rear_id)].take().expect("verified rear");
         let gap = self.tuning.coupler_gap_cells;
         if let Some(Some(lead)) = self.trains.get_mut(usize::from(lead_id)) {
             lead.lanes = new_lanes;
