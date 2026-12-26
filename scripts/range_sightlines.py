@@ -1,0 +1,108 @@
+"""Audit medium-zoom sightlines on the proving ground without starting the game.
+
+Count each sample only once. The result estimates terrain occlusion, ignoring
+buildings, vegetation and water. It does not test the renderer or image quality.
+"""
+from argparse import ArgumentParser
+from hashlib import sha256
+import json
+from pathlib import Path
+
+import numpy as np
+
+if __package__:
+    from . import range_atlas as atlas, range_views, terrain_repeats
+else:
+    import range_atlas as atlas, range_views, terrain_repeats
+
+
+def rays(camera, grid, top):
+    """Reserve margins for the HUD. Return horizontal reach to the near plane."""
+    delta = np.subtract(camera[:3], camera[3:6])
+    run = np.hypot(delta[0], delta[2])
+    if not camera[6] or run <= 0. or delta[1] <= 0.:
+        raise ValueError("Expected an oblique, downward orthographic view")
+    # The same azimuth at different zoom levels can share terrain intersections.
+    # Poses are recorded to a tenth of a millimetre. Remove only rounding drift.
+    axis = tuple(np.round(delta/run, 4))
+    row, col, distance = terrain_repeats.projected_pixels(camera, (1920,1080), *grid)
+    near = atlas.clip_near(camera, top, 10000.)
+    safe = (row >= 72) & (row < 868) & (col >= 40) & (col < 1880)
+    return axis, np.where(safe, np.maximum(0.,distance-near)*run/np.linalg.norm(delta), 0.)
+
+
+def obstruction(terrain, grid, axis, limit, pitch):
+    """Distance to the first point over one decimetre above the ray, in dm."""
+    x,y,z = grid
+    dx,dy,dz = axis
+    blocked = np.full(x.shape, np.inf, dtype="f")
+    # Short probes resolve notches in the rim, longer ones reach the divide.
+    end = int(np.ceil(limit))
+    for start,stop,step in ((8,500,8),(500,1620,16),(1620,3200,32),(3200,end,80)):
+        for distance in range(start, min(stop,end), step):
+            open_rays = np.isinf(blocked)
+            if not open_rays.any():
+                return blocked
+            other = terrain.at((x[open_rays]+distance*dx)/pitch,
+                               (z[open_rays]+distance*dz)/pitch)
+            above = other > y[open_rays]+distance*dy+1.
+            blocked[open_rays] = np.where(above,distance,np.inf)
+    return blocked
+
+
+def visibility(terrain, top, batches):
+    """Evaluate cell centres every 4 m. Trace each orbit only once."""
+    pitch = atlas.world_survey.PITCH
+    samples = np.arange(20.,10000.,40., dtype="f")
+    x,z = np.meshgrid(samples, samples)
+    grid = (x, terrain.at(x/pitch,z/pitch), z)
+    groups = {}
+    ranges = {}
+    for key, cameras in batches.items():
+        by_axis = {}
+        for camera in cameras:
+            axis, reach = rays(camera, grid, top)
+            by_axis[axis] = np.maximum(by_axis.get(axis, 0.),reach)
+            ranges[axis] = max(ranges.get(axis,0.),float(reach.max()))
+        groups[key] = by_axis
+
+    blockers = {}
+    for axis,limit in ranges.items():
+        maximum = float(top-grid[1].min()) / max(axis[1],1.e-6)
+        blockers[axis] = obstruction(terrain,grid,axis,min(limit,maximum),pitch)
+
+    result = {}
+    for key, group in groups.items():
+        framed = np.zeros(x.shape, bool)
+        seen = np.zeros_like(framed)
+        for axis, reach in group.items():
+            framed |= reach > 0.
+            seen |= (reach > 0.) & (blockers[axis] >= reach)
+        # North first, then west to east on each row.
+        gaps = [[int((~seen & (z>=a) & (z<a+2500) & (x>=b) & (x<b+2500)).sum())
+                 for b in range(0,10000,2500)] for a in range(7500,-1,-2500)]
+        result[key] = dict(views=len(batches[key]), samples=seen.size, in_frame=int(framed.sum()),
+                           visible=int(seen.sum()), percent=round(100.*float(seen.mean()),3),
+                           missed_by_quarter_xz=gaps)
+    return result
+
+
+def review(path):
+    raw = Path(path).read_bytes()
+    _, terrain, top = atlas.read_relief(raw)
+    sectors = range_views.SECTOR_VIEWS
+    original = [c for _,c in range_views.PLAY_VIEWS.values()
+                if 0. < c[6] <= 3306 and c[0] > c[3] and c[2] < c[5] and
+                abs((c[0]-c[3])/(c[5]-c[2])-162/1110) < .001]
+    routes = dict(gameplay_front=original, sectors_front=[c for k,(_,c) in sectors.items()
+                                                        if k.startswith("p")],
+                  sectors=[c for _,c in sectors.values()])
+    return dict(survey=sha256(raw).hexdigest(), pitch_m=4, resolution=[1920,1080],
+                terrain_only=True, coverage=visibility(terrain,top,routes))
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("survey", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(review(args.survey), indent=2))

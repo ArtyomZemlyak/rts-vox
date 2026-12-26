@@ -90,6 +90,53 @@ RIDGE_VIEWS = {
     "frost": ("Снежные ложбины", (5220,1247,8000,-320,1930,14080,0,41)),
     "arena": ("Контрсвет", (8300,2000,8400,1390,1325,9180,0,39)),
 }
+
+
+def sectors():
+    """Survey the whole 1 km map at the normal pitch, with space for the HUD.
+
+    Four rows follow the default orbit. Ten oblique return shots reach
+    the furthest reverse slopes. Keep the order and coordinates independent
+    of changes to the data so we can compare two terrain revisions.
+    """
+    from math import hypot
+
+    def pose(x, z, offset, span):
+        a,b,c = offset
+        length = hypot(a,b,c)
+        run = hypot(a,c)
+        # Limit the rotated 16:9 window to 1280 cells minus both margins.
+        sx = abs(a)*length/b + abs(c)*16/9
+        sz = abs(c)*length/b + abs(a)*16/9
+        limit = 1264*run/max(sx,sz)
+        up = (-a*b/(length*run),run/length,-c*b/(length*run))
+        focus = tuple(t-u*span*83/1080 for t,u in zip((x,495,z),up))
+        dolly = 1.+1.15*(span-limit)/length
+        eye = tuple(t+d*dolly for t,d in zip(focus,offset))
+        return tuple(round(t,3) for t in eye+focus)+(span,40)
+
+    shots = {}
+    for j in range(4):
+        for i in (range(4) if j%2==0 else reversed(range(4))):
+            x = 1250+2500*i
+            z = 885+8230*j/3
+            label = f"Сектор {chr(65+i)}{j+1}"
+            shots[f"p{i+1}{j+1}"] = (label,pose(x,z,(162,692,-1110),2380))
+
+    views = {"r": ("С севера",(-162,692,1110)), "w": ("С запада",(-1110,692,-162)),
+             "e": ("С востока",(1110,692,162))}
+    for key in ("e22","r31","e13","r12","r32","r23","r21","w33","w22","e12"):
+        name,offset = views[key[0]]
+        i,j = int(key[1])-1,int(key[2])-1
+        x = (i+.5)*10000/3
+        z = (j+.5)*10000/3 + 290*(j-1)
+        shots[key] = (f"{name} · {int(round(x/10))} м, {int(round(z/10))} м",
+                      pose(x,z,offset,3030))
+    return shots
+
+
+SECTOR_VIEWS = sectors()
+
 # Start with the actual map extent and end at the perspective skyline.
 # The shorter circuit must retain both hard slopes even when the close-up
 # collection expands. Archive cameras never inherit new route membership.
@@ -97,12 +144,14 @@ ROUTES = {
     "review": ("full", "tour", "shooter", "approach", "westpit", "westpass",
                "eastspur", "shelf", "playarmy", "divide"),
     "gameplay": tuple(PLAY_VIEWS),
+    "sectors": tuple(SECTOR_VIEWS),
     "skyline": tuple(RIDGE_VIEWS),
 }
 
 STUDY_VIEWS = {
     **VIEWS,
     **PLAY_VIEWS,
+    **SECTOR_VIEWS,
     **RIDGE_VIEWS,
     "toe": ("У подножия", (678,316,262,415,315,591,0,44)),
     "yard": ("Проезд по базе", (2740,918,3010,1510,275,1520,0,45)),

@@ -94,6 +94,18 @@ def footprint(camera, size, grid, near):
     return spans(inside)
 
 
+def read_relief(raw):
+    """Validate the survey before any camera projection or horizon test."""
+    planes = terrain_repeats.unpack(raw)
+    fine, outer, belt = (altitude(layer) for layer in (planes[0,...,2:], planes[11], planes[13]))
+    if fine.shape != (625,625):
+        raise ValueError("This spatial review requires the 1 km proving ground")
+    ridge = world_survey.terrain_crags.decode(planes[18:22], outer) if len(planes) == 22 else None
+    relief = terrain_horizon.Relief(fine, outer, belt, ridge)
+    top = float(max(outer.max() if ridge is None else ridge.max(), belt.max(), fine.max()))
+    return planes, relief, top
+
+
 def build(path, batches):
     """Match the exact packed fields, camera, size and layout verified by the viewer."""
     raw = Path(path).read_bytes()
@@ -102,13 +114,8 @@ def build(path, batches):
         for key, (_, b) in batch.items():
             if b["survey"] != stamp or b["source"] != "scene" or b["camera"] is None:
                 raise ValueError(f"Unverified atlas terrain or camera for {key}")
-    planes = terrain_repeats.unpack(raw)
-    fine, outer, belt = (altitude(layer) for layer in (planes[0,...,2:], planes[11], planes[13]))
-    if fine.shape != (625,625):
-        raise ValueError("This spatial review requires the 1 km proving ground")
-    ridge = world_survey.terrain_crags.decode(planes[18:22], outer) if len(planes) == 22 else None
-    relief = terrain_horizon.Relief(fine, outer, belt, ridge)
-    top = float(max(outer.max() if ridge is None else ridge.max(), belt.max(), fine.max()))
+    planes, relief, top = read_relief(raw)
+    fine, outer = relief.inside, relief.outer
     cell = world_survey.PITCH
     field = cell*len(fine)
     width = 250

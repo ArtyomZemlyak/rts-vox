@@ -7,12 +7,54 @@ import unittest
 import numpy as np
 
 if __package__:
-    from . import range_atlas as atlas, terrain_repeats as repeats
+    from . import range_atlas as atlas, terrain_repeats as repeats, range_sightlines as sight
 else:
-    import range_atlas as atlas, terrain_repeats as repeats
+    import range_atlas as atlas, terrain_repeats as repeats, range_sightlines as sight
 
 
 class SpatialReview(unittest.TestCase):
+    def test_sector_route_rotates_only_azimuth_and_covers_the_playable_basin(self):
+        sector = sight.range_views.SECTOR_VIEWS
+        self.assertEqual(len(sector),26)
+        field = sight.range_views.ROOT/"data/asset-studio/world/range-ground.bin"
+        _, terrain, top = atlas.read_relief(field.read_bytes())
+        axis = np.arange(20,10000,40)
+        x,z = np.meshgrid(axis,axis)
+        grid = (x, terrain.at(x/16.,z/16.),z)
+        primary = np.zeros(x.shape,bool)
+        directions = set()
+        for key,(_,pose) in sector.items():
+            bearing,reach = sight.rays(pose, grid, top)
+            directions.add(bearing)
+            self.assertAlmostEqual(bearing[1],692/np.hypot(162,1110),4)
+            if key.startswith("p"):
+                self.assertEqual(pose[6],2380)
+                primary |= reach > 0.
+        self.assertEqual(len(directions),4)
+        self.assertTrue(primary.all())
+
+    def test_guard_clips_off_axis_and_upward_cameras(self):
+        grid = (np.array([500,500,500],float),np.array([500,600,300],float),np.array([0,0,0],float))
+        camera = (500,1000,500,500,500,0,200,40)
+        _,reach = sight.rays(camera,grid,1550.)
+        self.assertTrue(reach[0]>0)
+        self.assertEqual(reach[2],0.)
+        for invalid in [(*camera[:6],0,40),(500,0,500,*camera[3:]),(500,1000,0,*camera[3:])]:
+            with self.assertRaises(ValueError):
+                sight.rays(invalid,grid,1550.)
+
+    def test_ridge_behind_the_near_plane_cannot_hide_a_point(self):
+        class Bank:
+            def at(self,x,z):
+                return np.where((x>=2)&(x<=3),70.,0.)
+        grid = (np.array([0.,16.]),np.array([0.,50.]),np.array([0.,0.]))
+        cut = sight.obstruction(Bank(),grid,(1,1,0),116,16)
+        np.testing.assert_array_equal(cut,[32,16])
+        near = sight.obstruction(Bank(),grid,(1,1,0),31,16)
+        np.testing.assert_array_equal(near,[np.inf,16])
+        reverse = sight.obstruction(Bank(),grid,(-1,1,0),116,16)
+        self.assertTrue(np.all(np.isinf(reverse)))
+
     def test_runs_preserve_holes_and_point_up_the_z_axis(self):
         mask = np.array([[True,False,True],[False,True,True]])
         self.assertEqual(atlas.spans(mask), "M1 0h2v1h-2zM0 1h1v1h-1zM2 1h1v1h-1z")
