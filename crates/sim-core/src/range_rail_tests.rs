@@ -92,7 +92,7 @@ fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
         queue: vec![order],
     });
     let ledger = crate::matter::Ledger::new();
-    let frame = net.publish_with_economy(&ledger, Some(&custom));
+    let frame = net.publish_with_economy(&ledger, Some(&custom), None);
     assert_eq!(frame.depots[0].queue, vec![(kind, elapsed, ticks)]);
     assert_eq!(net.publish(&ledger).depots[0].queue, vec![(kind, stock - stock / 2, stock)]);
 }
@@ -1406,6 +1406,50 @@ fn rail_bridge_pier_collapse_breaks_section_and_derails_train() {
 }
 
 #[test]
+fn rail_blank_caps_each_fraction_at_the_last_iu_and_leaves_the_rest_in_cargo() {
+    use crate::matter::{Kind, Ledger, Sink};
+    use modding::range::strata::{MAT_ORE_ENERGY, MAT_ORE_RICH};
+    let mut r = flat_rail_range([512, 128, 512], vec![], vec![]);
+    let m = r.mining.as_mut().unwrap();
+    let data = m.data().clone();
+    let bank = data.bank.unwrap();
+    let mut ledger = Ledger::new();
+    let cargo = ledger.create(Kind::Hauler, 0, u64::MAX);
+    let blank = ledger.create(Kind::Body, 0, u64::MAX);
+    let mut input = 0;
+    for mat in [None, Some(MAT_ORE_RICH), Some(MAT_ORE_ENERGY)] {
+        let n = 20_000;
+        ledger.generate(cargo, n);
+        input += n;
+        if let Some(mat) = mat {
+            assert!(data.has_custom_conversion(mat));
+            m.regions.record_mined_raw(cargo, mat, n, &data);
+        }
+    }
+    let mass = |n: u64, d: u64| 20_000 * n / d;
+    let ordinary = mass(bank.refine_num, bank.refine_den);
+    let (n,d,_) = data.conversion_for(MAT_ORE_RICH).unwrap();
+    let first = ordinary + mass(n,d) + 7;
+    // The target exceeds the yield from two fractions. Fit only seven
+    // refined IU from the third; the final tick below needs one more IU.
+    let mut prior = 0;
+    for bill in [first, 1, 0] {
+        let before = ledger.held(cargo);
+        let (raw, paid) = m.regions.refine_for_order(
+            &mut ledger, &data, bank, cargo, blank, 0, u64::MAX, Some(bill),
+        );
+        assert_eq!(paid, bill);
+        assert_eq!(raw, before - ledger.held(cargo));
+        if bill == 0 { assert_eq!(raw, 0); }
+        prior += paid;
+        assert_eq!(ledger.held(blank), prior);
+        assert_eq!(ledger.held(cargo) + prior + ledger.sunk(Sink::RefiningLoss), input);
+        assert!(ledger.balanced());
+    }
+    assert!(ledger.held(cargo) > 0);
+}
+
+#[test]
 fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
     let mut r = flat_rail_range(
         [1024, 96, 1024],
@@ -1514,13 +1558,19 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
     // Check in with a complete but soon-to-be outdated local train.
     let mut client = r.fork_for_worker().expect("copy the mounted consist");
     client.set_replica_mode(true);
-    assert!(client.rails.is_some());
+    assert!(client.rails.is_none());
+    assert!(client.published_rail.is_some());
+    assert_eq!(client.rail_wagon_cargo(wagon_uid), r.rail_wagon_cargo(wagon_uid));
 
     // Step so Crawler unloads into RailLoader buffer -> RailLoader fills RailWagon!
     for _ in 0..35 {
         r.step();
     }
     let (wagon_held, _) = r.tank_fill(wagon_uid).expect("wagon cargo");
+    let bank = r.mining.as_ref().unwrap().haul.as_ref().unwrap().bank;
+    let converted = |raw: u64| raw * bank.refine_num / bank.refine_den;
+    let wagon_ready = converted(wagon_held);
+    assert!(wagon_ready > 0 && wagon_ready < wagon_held);
     assert!(
         wagon_held > 0,
         "Crawler -> RailLoader (LoadToTrain) -> RailWagon must transfer conserved ore into wagon"
@@ -1542,7 +1592,7 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
             view.rail_deck_layout(deck_uid),
             Some((height, vec![[0, -23], [0, 50]]))
         );
-        assert_eq!(view.production_accessible_matter(factory_uid), Some(wagon_held));
+        assert_eq!(view.production_accessible_matter(factory_uid), Some(wagon_ready));
     }
 
     // Now empty the global store. The available amount stays unchanged.
@@ -1552,7 +1602,7 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
     }
     assert_eq!(r.matter.economy.ledger.held(store), 0);
 
-    assert_eq!(r.production_accessible_matter(factory_uid), Some(wagon_held));
+    assert_eq!(r.production_accessible_matter(factory_uid), Some(wagon_ready));
     // Queue a Tank on the mounted RailFieldFactory — must pay from onboard RailWagon!
     assert_eq!(
         r.execute_command(Command::Produce {
@@ -1572,7 +1622,7 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
     );
     r.export_published_frame(&mut frame);
     client.apply_published_frame(&mut frame);
-    assert_eq!(client.production_accessible_matter(factory_uid), Some(wagon_after_prod));
+    assert_eq!(client.production_accessible_matter(factory_uid), Some(converted(wagon_after_prod)));
     assert!(r.matter.economy.ledger.balanced());
 
     // A neighbouring freight line is part of the factory supply only while
@@ -1591,7 +1641,7 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         r.export_published_frame(&mut frame);
         client.apply_published_frame(&mut frame);
         for view in [&r, &client] {
-            assert_eq!(view.production_accessible_matter(factory_uid), Some(wagon_after_prod + available));
+            assert_eq!(view.production_accessible_matter(factory_uid), Some(converted(wagon_after_prod) + converted(available)));
         }
     }
     assert_eq!(r.matter.economy.ledger.held(extra), 3_728);
@@ -2775,4 +2825,147 @@ fn polish_rail_field_factory_rally_loader_buffer_drain_and_stock_skirmish_28() {
             && r.matter.economy.ledger.held(store) > store_before,
         "UnloadFromTrain RailLoader must drain leftover buffer ore into allied store"
     );
+}
+
+#[test]
+fn rail_replica_single_lane_split_and_restore_without_production() {
+    // The first complete frame is also the only rail roster on the replica.
+    let preset = modding::range_skirmish::stock(28).expect("stock 28");
+    let stock_km = RangeLayout::from_ron(include_str!("../../../data/range-km.ron")).unwrap();
+    let layout = preset.apply_to(stock_km).unwrap();
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut sim = BlastRange::with_layout(cfg.clone(), layout).unwrap();
+    sim.start_battle().unwrap();
+
+    let mut replica = sim.build_replica().expect("replica builds");
+    assert!(
+        replica.rails.is_none(),
+        "P0-1: client replica must clear stale local `rails` so all queries read live `published_rail`"
+    );
+    assert!(replica.published_rail.is_some());
+
+    // Queue a car in depot on authoritative sim, publish frame, and verify replica sees live queue!
+    let depot_uid = sim.rails.as_ref().unwrap().depots[0].unit_id;
+    assert!(
+        sim.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailWagon,
+            lanes_w: 1,
+            len_slots: 2,
+            train: None,
+        })
+        .accepted()
+    );
+    sim.step();
+    let mut frame = crate::blast::published_frame::PublishedSimFrame::new();
+    sim.export_published_frame_for_epoch(1, &mut frame);
+    replica.apply_published_frame(&mut frame);
+    assert!(replica.rails.is_none());
+    assert_eq!(
+        replica.rail_depot_queue_kinds(depot_uid).unwrap().len(),
+        1,
+        "P0-1: replica must observe live RailDepot queue via published_rail"
+    );
+    assert!(
+        replica.rail_depot_progress(depot_uid).is_some(),
+        "P0-1: replica must observe live RailDepot build progress"
+    );
+    // P1-4: Replica must reject BuildRail straight through the solid eastern ridge (`x = 1264..1480`)!
+    assert_eq!(
+        replica.execute_command(Command::BuildRail {
+            waypoints: [[1240, 32, 680], [1420, 32, 680], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: false,
+        }),
+        Outcome::Rejected,
+        "P1-4: client replica must reject BuildRail through solid unbored rock"
+    );
+
+    // Leaving replica mode clears stale `published_rail` (`P0-1`).
+    replica.set_replica_mode(false);
+    assert!(replica.published_rail.is_none());
+
+    // 2. P0-2: Longitudinal uncoupling MUST succeed on BOTH the 1-lane borer consist (edge 3)
+    //    AND the full-width 3-lane armored frontline consist (edge 2) in STOCK[28], keeping
+    //    `Ledger::balanced()` and clean re-coupling!
+    let pre_trains = sim.rails.as_ref().unwrap().trains.iter().flatten().count();
+    assert_eq!(
+        sim.execute_command(Command::UncoupleTrain { train: 1 }),
+        Outcome::Applied,
+        "P0-2: 1-lane RailBorer consist on edge 3 must uncouple longitudinally"
+    );
+    assert_eq!(
+        sim.execute_command(Command::UncoupleTrain { train: 0 }),
+        Outcome::Applied,
+        "P0-2: full-width 3-lane frontline train on edge 2 must uncouple longitudinally"
+    );
+    assert_eq!(
+        sim.rails.as_ref().unwrap().trains.iter().flatten().count(),
+        pre_trains + 2
+    );
+    for _ in 0..4 {
+        sim.step();
+        assert!(sim.matter.economy.ledger.balanced());
+    }
+    // Re-couple the detached tail back onto the 3-lane frontline consist cleanly.
+    assert_eq!(
+        sim.execute_command(Command::CoupleTrains { lead: 0, rear: 3 }),
+        Outcome::Applied,
+        "P0-2: longitudinally uncoupled consist must re-couple cleanly"
+    );
+    assert!(sim.matter.economy.ledger.balanced());
+
+    // 3. P0-3: Snapshot -> Restore MUST succeed on a map with `rail_trains` and `economy: None`!
+    let mut no_econ = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    no_econ.size = [512, 128, 512];
+    no_econ.ground_level = 16;
+    no_econ.clear_min = [16, 16];
+    no_econ.clear_max = [496, 496];
+    no_econ.blocks.clear();
+    no_econ.shields.clear();
+    no_econ.course = None;
+    no_econ.battle = true;
+    no_econ.endless_battle = true;
+    no_econ.economy = None;
+    no_econ.units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: true,
+            at: [100, 16, 100],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: false,
+            at: [400, 16, 100],
+            weapon: None,
+        },
+    ];
+    no_econ.rails = vec![modding::rail::RangeRailLine {
+        waypoints: vec![[80, 16, 300], [420, 16, 300]],
+        lanes: 1,
+        allied: true,
+        prebuilt: true,
+    }];
+    no_econ.rail_trains = vec![modding::rail::RangeRailTrain {
+        allied: true,
+        edge: 0,
+        s: 240,
+        dir: 1,
+        lanes: 1,
+        cars: vec![(RangeUnitKind::RailLoco, 1, 2)],
+        mounts: Vec::new(),
+    }];
+    let mut r_ne = BlastRange::with_layout(cfg.clone(), no_econ).expect("no-econ rail layout");
+    r_ne.start_battle().unwrap();
+    r_ne.step();
+    let snap = r_ne.snapshot();
+    let mut restored_ne =
+        BlastRange::restore(cfg, &snap).expect("P0-3: rail_trains without economy must restore");
+    assert_eq!(r_ne.state_hash(), restored_ne.state_hash());
+    r_ne.step();
+    restored_ne.step();
+    assert_eq!(r_ne.state_hash(), restored_ne.state_hash());
 }

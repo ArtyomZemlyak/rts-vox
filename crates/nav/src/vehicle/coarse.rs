@@ -322,13 +322,10 @@ impl<'a> Ground<'a> {
                 ) {
                     floor_y
                 } else {
-                    let top = self.world.column_ceiling(x, z);
-                    if top <= roof_thresh {
-                        top
-                    } else {
-                        // Solid bridge pier or low-headroom obstacle blocks this tile.
-                        return [0, u16::MAX / 2];
-                    }
+                    // Solid ramp, plateau, or pier above `roof_thresh`: return real surface `top`
+                    // so gentle ramps remain climbable while sheer piers/cliffs are rejected by
+                    // `self.step` / `local_grade` (`P1-1`).
+                    self.world.column_ceiling(x, z)
                 };
                 let y16 = col_y.min(u32::from(u16::MAX)) as u16;
                 lo = lo.min(y16);

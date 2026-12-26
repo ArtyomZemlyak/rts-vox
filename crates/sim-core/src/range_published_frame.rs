@@ -515,7 +515,7 @@ impl BlastRange {
         out.rail = self.rails.as_ref().map(|r| {
             r.publish_with_economy(
                 &self.matter.economy.ledger,
-                self.mining.as_ref().map(|m| m.data()),
+                self.mining.as_ref().map(|m| m.data()), Some(self),
             )
         });
         if out.units.len() > self.units.len() {

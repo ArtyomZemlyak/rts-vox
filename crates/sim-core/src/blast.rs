@@ -7755,6 +7755,16 @@ impl BlastRange {
         let was_replica = self.replica_mode;
         self.replica_mode = enabled;
         if enabled {
+            if self.published_rail.is_none() {
+                self.published_rail = self.rails.as_ref().map(|r| {
+                    let mut pr = r.publish_with_economy(
+                        &self.matter.economy.ledger, self.mining.as_ref().map(|m| m.data()), Some(self),
+                    );
+                    pr.custom_bodies = self.custom_rail_body_records();
+                    pr
+                });
+            }
+            self.rails = None;
             self.physics_pool = None;
             self.navigation_pool = None;
             let tiny = World::new(1, 1, 1, 1, Box::new(RangeTerrain::new(false, None)));
@@ -8215,7 +8225,7 @@ impl BlastRange {
                 witness,
                 world,
                 self.replica_mode,
-                true,
+                !self.replica_mode,
                 &mut completed,
             )?;
             next.configure_enemy_ai(ai_tuning)
@@ -8242,7 +8252,7 @@ impl BlastRange {
             witness,
             world,
             self.replica_mode,
-            true,
+            !self.replica_mode,
             &mut completed,
         )?;
         next.configure_enemy_ai(ai_tuning)
@@ -9742,7 +9752,7 @@ impl BlastRange {
         // Version 62 holds every section of 61 (ADR-672), and 61 every
         // section of 60 (ADR-659).
         let economy = self.has_economy();
-        let claims = self.has_open_claims() || economy;
+        let claims = self.has_open_claims() || economy || !self.spawned.is_empty();
         let sides = self.battle.has_wave_sides() || claims;
         let tuned = self.weapon_configured
             || motion_tuned
@@ -9870,7 +9880,11 @@ impl BlastRange {
         }
         // Version 65 holds every section of 62, the haul and the reclaim
         // when the range has them, and then production (ADR-675).
-        if (self.has_production() || self.has_construction() || !self.spawned.is_empty())
+        if self
+            .mining
+            .as_ref()
+            .is_some_and(|m| m.production().is_some())
+            && (self.has_production() || self.has_construction() || !self.spawned.is_empty())
             && version < 65
         {
             self.save_production(b);
@@ -10387,11 +10401,13 @@ impl BlastRange {
         // never inherit stale `init_layout_rails()` networks or spans (`P0-04`).
         r.rails = None;
         r.dynamic_spans.clear();
-        // Version 65 is production's, with whatever sections the economy
-        // has; 64 is the reclaim's, with or without banks; below it 63 is
-        // exactly the banks'.
-        if (version >= 62) != r.has_economy()
-            || (version == 65 && !r.mining.as_ref().is_some_and(|m| m.production().is_some()))
+        // Version 65 is production's (or rail-car-only spawned consists when
+        // a map has `rail_trains` without `economy.production`, `P0-3`), with
+        // whatever sections the economy actually has; 64 is the reclaim's;
+        // below it 63 is exactly the banks'.
+        let rail_spawn_only = version == 65
+            && !r.mining.as_ref().is_some_and(|m| m.production().is_some());
+        if (!rail_spawn_only && (version >= 62) != r.has_economy())
             || (version < 65 && (version >= 64) != r.has_reclaim())
             || (version < 64 && (version >= 63) != r.has_banks())
         {
@@ -10998,7 +11014,7 @@ impl BlastRange {
             observe("wave_sides", bytes.len() - s.left(), None);
             r.battle.load_wave_sides(&mut s)?;
         }
-        if version >= 62 {
+        if version >= 62 && r.has_economy() {
             observe("economy", bytes.len() - s.left(), None);
             r.load_mining(&mut s)?;
         }
@@ -11011,7 +11027,11 @@ impl BlastRange {
             r.load_reclaim(&mut s)?;
         }
         if !pipes.is_empty() { r.load_pipes(&pipes)?; }
-        if version >= 65 {
+        if version >= 65
+            && r.mining
+                .as_ref()
+                .is_some_and(|m| m.production().is_some())
+        {
             observe("production", bytes.len() - s.left(), None);
             r.load_production(&mut s, version >= 75)?;
         }
