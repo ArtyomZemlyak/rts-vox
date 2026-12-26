@@ -98,6 +98,116 @@ fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
 }
 
 #[test]
+fn rail_widening_a_detached_car_uses_the_free_interval_beside_it() {
+    let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
+    r.add_prebuilt_rail_for_test(&[[120, 16, 512], [890, 16, 512]], 2, true).unwrap();
+    let lead = r.spawn_rail_train_at(true, 2, 0, Fx::from_int(640), 1, &[
+        (RangeUnitKind::RailDeck, 2, 2), (RangeUnitKind::RailWagon, 1, 2),
+    ]).unwrap();
+    let net = r.rails.as_mut().unwrap();
+    let rear = net.uncouple_tail(lead).unwrap();
+    net.step_signals();
+    assert_eq!(&net.edges[0].as_ref().unwrap().lane_reservations[..2], &[Some(lead); 2]);
+    assert!(net.can_couple_car(rear, 2));
+    // The width check and the delivery must agree. Stop at the payment
+    // callback so the test need not create any artificial rolling stock.
+    let before = net.trains.clone();
+    assert_eq!(net.couple_with(rear, 2, 120, || Err("ready to pay")), Err("ready to pay"));
+    assert_eq!(net.trains, before);
+    // Conversely the rear car occupies the extension of the front train.
+    assert!(net.couple_with(lead, 2, 120, || panic!("overlap was charged")).is_err());
+}
+
+#[test]
+fn rail_staggered_split_can_use_a_clear_siding_ahead_of_a_broad_tail() {
+    let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
+    for z in [410, 600] {
+        r.add_prebuilt_rail_for_test(&[[120, 16, z], [890, 16, z]], 3, true).unwrap();
+    }
+    let nose = Fx::from_int(650);
+    let rear = r.spawn_rail_train_at(true, 3, 1, nose, 1, &[(RangeUnitKind::RailDeck, 3, 2)]).unwrap();
+    let lead = r.spawn_rail_train_at(true, 2, 0, nose, 1, &[
+        (RangeUnitKind::RailDeck, 2, 2), (RangeUnitKind::RailWagon, 1, 2),
+    ]).unwrap();
+    let net = r.rails.as_mut().unwrap();
+    net.couple_trains(lead, rear).unwrap();
+    let cars = net.trains[usize::from(lead)].as_ref().unwrap().cars.clone();
+    assert_eq!(net.uncouple_tail(lead), Ok(rear));
+    net.step_signals();
+    assert_eq!(&net.edges[0].as_ref().unwrap().lane_reservations[..3], &[Some(rear); 3]);
+    let middle = net.uncouple_tail(lead).unwrap();
+    for (index, id) in [lead, middle, rear].into_iter().enumerate() {
+        let train = net.trains[usize::from(id)].as_ref().unwrap();
+        assert_eq!(train.cars[0].unit_id, cars[index].unit_id);
+        assert_eq!(train.s.sub(train.cars[0].offset_s), nose.sub(cars[index].offset_s));
+    }
+}
+
+#[test]
+fn rail_shared_lane_uses_positions_when_the_lowest_id_is_behind() {
+    let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
+    r.add_prebuilt_rail_for_test(&[[120, 16, 512], [890, 16, 512]], 2, true).unwrap();
+    let loco = (RangeUnitKind::RailLoco, 1, 2);
+    let wagon = (RangeUnitKind::RailWagon, 1, 2);
+    let rear = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(620), 1, &[wagon]).unwrap();
+    let lead = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(620), 1, &[loco, wagon]).unwrap();
+    let net = r.rails.as_mut().unwrap();
+    net.couple_trains(lead, rear).unwrap();
+    let cars = net.trains[usize::from(lead)].as_ref().unwrap().cars.clone();
+    let last = net.uncouple_tail(lead).unwrap();
+    assert_eq!(last, rear);
+    assert!(last < lead);
+    net.step_signals();
+    let lane = net.trains[usize::from(lead)].as_ref().unwrap().lane_offset;
+    assert_eq!(net.edges[0].as_ref().unwrap().lane_reservations[usize::from(lane)], Some(last));
+
+    // The lead does not own the signal, but still physically owns its cars.
+    let middle = net.uncouple_tail(lead).unwrap();
+    net.step_signals();
+    for (index, id) in [lead, middle, last].into_iter().enumerate() {
+        let t = net.trains[usize::from(id)].as_ref().unwrap();
+        assert_eq!(t.lane_offset, lane);
+        assert_eq!(t.cars[0].unit_id, cars[index].unit_id);
+        assert_eq!(t.s.sub(t.cars[0].offset_s), Fx::from_int(620).sub(cars[index].offset_s));
+    }
+    // Skipping the middle would superimpose the rear wagon on top of it.
+    assert!(net.couple_trains(lead, last).is_err());
+    net.couple_trains(middle, last).unwrap();
+    net.step_signals();
+    net.couple_trains(lead, middle).unwrap();
+    assert_eq!(net.trains[usize::from(lead)].as_ref().unwrap().cars, cars);
+}
+
+#[test]
+fn rail_depot_and_switching_do_not_overwrite_a_hidden_tail() {
+    let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
+    for (id, (z, nose, dir)) in [(390, 620, 1), (646, 150, -1)].into_iter().enumerate() {
+        r.add_prebuilt_rail_for_test(&[[120, 16, z], [890, 16, z]], 2, true).unwrap();
+        let loco = (RangeUnitKind::RailLoco, 1, 2);
+        let wagon = (RangeUnitKind::RailWagon, 1, 2);
+        let front = r.spawn_rail_train_at(true, 1, id as u16, Fx::from_int(nose), dir, &[loco, wagon]).unwrap();
+        let next = r.spawn_rail_train_at(true, 1, id as u16, Fx::from_int(nose), dir, &[loco]).unwrap();
+        let net = r.rails.as_mut().unwrap();
+        let tail = net.uncouple_tail(front).unwrap();
+        net.step_signals();
+        let claims = net.edges[id].as_ref().unwrap().lane_reservations;
+        assert_eq!(&claims[..2], &[Some(front), Some(next)]);
+        let before = net.trains.clone();
+        let payment = net.couple_with(front, 1, 120, || panic!("charged a blocked delivery"));
+        assert_eq!(payment, Err("no clearance for new car"));
+        assert_eq!(net.couple_trains(front, next), Err("no free lanes for coupled consist"));
+        assert_eq!(net.trains, before);
+        assert_eq!(net.edges[id].as_ref().unwrap().lane_reservations, claims);
+
+        // Absorbing the front locomotive into the other line must uncover
+        // the wagon immediately, even before a signal tick or a save.
+        net.couple_trains(next, front).unwrap();
+        assert_eq!(&net.edges[id].as_ref().unwrap().lane_reservations[..2], &[Some(tail), Some(next)]);
+        assert!(net.edges[id].as_ref().unwrap().first_free_lane_offset(u16::MAX, 1).is_none());
+    }
+}
+
+#[test]
 fn rail_tail_keeps_platform_and_cargo_when_an_adjacent_lane_is_occupied() {
     use super::rail::{DepotOrder, RailDepotState};
     let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
@@ -3079,7 +3189,7 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     // - 1st uncouple detaches `RailWagon(1)` (`tid = 2`) longitudinally without sideways teleport.
     // - 2nd uncouple detaches `RailDeck(3)` (`tid = 3`) while `tid = 0` narrows to `RailLoco(1)`.
     // - Now `tid = 0` (1 lane, lower ID) and `tid = 3` (3 lanes, higher ID) share `edge 2`:
-    //   `step_signals()` Pass 1 MUST reserve ALL 3 lanes (`res[0]=Some(0)`, `res[1]=Some(3)`, `res[2]=Some(3)`).
+    //   `step_signals()` Pass 1 MUST reserve ALL 3 lanes (`res[0]=Some(3)`, `res[1]=Some(0)`, `res[2]=Some(3)`).
     let (wagon_uid, deck_uid) = {
         let t0 = sim.rails.as_ref().unwrap().trains[0].as_ref().unwrap();
         (t0.cars[2].unit_id, t0.cars[1].unit_id)
