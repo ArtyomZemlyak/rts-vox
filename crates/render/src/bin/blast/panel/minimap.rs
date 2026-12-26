@@ -37,11 +37,13 @@ fn minimap_rail_signature(sim: &BlastRange) -> u64 {
     if let Some(pr) = sim.published_rail.as_ref() {
         mix(pr.sections.len() as u64);
         for s in &pr.sections {
+            // Omit `build_permille` (`P2-9`): minimap renders track state & geometry only,
+            // preventing full terrain minimap rebakes every 250 ms during progressive construction.
             mix(u64::from(s.id)
                 | ((s.kind as u64) << 16)
                 | ((s.state as u64) << 24)
                 | (u64::from(s.lanes) << 32)
-                | (u64::from(s.build_permille) << 40));
+                | ((s.samples.len() as u64) << 40));
         }
     } else if let Some(r) = sim.rails.as_ref() {
         for (sid, sec_opt) in r.sections.iter().enumerate() {
@@ -51,16 +53,11 @@ fn minimap_rail_signature(sim: &BlastRange) -> u64 {
                     .get(usize::from(s.edge))
                     .and_then(|e| e.as_ref())
                     .map_or(1u64, |e| u64::from(e.lanes));
-                let permille = if s.target_cells == 0 {
-                    1000u64
-                } else {
-                    ((u64::from(s.placed_cells) * 1000) / u64::from(s.target_cells)).min(1000)
-                };
                 mix((sid as u64)
                     | ((s.kind as u64) << 16)
                     | ((s.state as u64) << 24)
                     | (lanes << 32)
-                    | (permille << 40));
+                    | ((s.s1.to_int_trunc().max(0) as u64) << 40));
             }
         }
     }

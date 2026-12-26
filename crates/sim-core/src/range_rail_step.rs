@@ -33,7 +33,6 @@ use voxel::store::CS;
 #[derive(Clone, Copy)]
 enum RailUnitFunding {
     PreFundedBody(crate::matter::ContainerId),
-    FromStore(crate::matter::ContainerId),
     TestUnfunded,
 }
 
@@ -850,15 +849,6 @@ impl BlastRange {
                 }
                 cid
             }
-            RailUnitFunding::FromStore(store_id) => {
-                if self.matter.economy.ledger.held(store_id) < cost {
-                    return Err("insufficient matter in side store");
-                }
-                let cid = self.matter.economy.ledger.create(MatterKind::Body, 0, cost);
-                let moved = self.matter.economy.ledger.transfer(store_id, cid, cost);
-                debug_assert_eq!(moved, cost);
-                cid
-            }
             RailUnitFunding::TestUnfunded => self
                 .matter
                 .economy
@@ -959,21 +949,6 @@ impl BlastRange {
                 .map(Fx::to_int_trunc);
             (pos, r.tuning.wagon_tank_iu, r.tuning.deck_slot_len_cells)
         };
-        // Pre-check total store cost if store-funded!
-        if let RailUnitFunding::FromStore(store_id) = funding {
-            let mut total_cost = 0u64;
-            for &(kind, param_a, param_b) in specs {
-                let role = CarRole::from_kind(kind).unwrap();
-                let (lanes_w, len_slots) = match role {
-                    CarRole::FlatDeck => (param_a.clamp(1, lanes), param_b.clamp(1, 4)),
-                    _ => (1, 2),
-                };
-                total_cost = total_cost.saturating_add(self.rail_car_cost(kind, lanes_w, len_slots));
-            }
-            if self.matter.economy.ledger.held(store_id) < total_cost {
-                return Err("insufficient matter in side store");
-            }
-        }
         if matches!(funding, RailUnitFunding::PreFundedBody(_)) && specs.len() != 1 {
             return Err("pre-funded escrow requires single car spec");
         }
@@ -2204,10 +2179,24 @@ impl BlastRange {
                     if !cu.status.alive {
                         continue;
                     }
-                    // Strict per-car world distance check (`P1-08`): never teleport ore to distant rear cars!
-                    let dx = i64::from(cu.motion.pos[0].to_int_trunc() - loader_pos[0].to_int_trunc());
-                    let dz = i64::from(cu.motion.pos[2].to_int_trunc() - loader_pos[2].to_int_trunc());
-                    if dx * dx + dz * dz > reach_sq {
+                    // Strict per-car hull proximity check (`P1-08`): measure distance from the
+                    // loader gantry to the closest point along the wagon's longitudinal hull
+                    // segment so distant rear wagons cannot teleport ore, while a wagon coupled
+                    // directly behind a locomotive stopped at `loader.s` engages the gantry.
+                    let rx = i128::from(loader_pos[0].to_int_trunc() - cu.motion.pos[0].to_int_trunc());
+                    let rz = i128::from(loader_pos[2].to_int_trunc() - cu.motion.pos[2].to_int_trunc());
+                    let fx_raw = i128::from(cu.pose.x.x.raw());
+                    let fz_raw = i128::from(cu.pose.x.z.raw());
+                    let half_len = i128::from(car.length_cells / 2);
+                    let proj = ((rx * fx_raw + rz * fz_raw) >> fx::FRAC_BITS)
+                        .clamp(-half_len, half_len);
+                    let cx = i128::from(cu.motion.pos[0].to_int_trunc())
+                        + ((proj * fx_raw) >> fx::FRAC_BITS);
+                    let cz = i128::from(cu.motion.pos[2].to_int_trunc())
+                        + ((proj * fz_raw) >> fx::FRAC_BITS);
+                    let dx = i128::from(loader_pos[0].to_int_trunc()) - cx;
+                    let dz = i128::from(loader_pos[2].to_int_trunc()) - cz;
+                    if dx * dx + dz * dz > i128::from(reach_sq) {
                         continue;
                     }
                     match loader.mode {
@@ -2401,7 +2390,19 @@ impl BlastRange {
     /// Runs BEFORE `step_in_pool` captures `before`/`positions`/`hulls` so every
     /// per-unit scratch buffer stays identically sized with `self.units.len()`.
     pub(crate) fn step_rail_depots(&mut self) {
-        if !self.has_production() {
+        if !self
+            .mining
+            .as_ref()
+            .is_some_and(|m| m.production.is_some())
+        {
+            return;
+        }
+        if self.battle_mode()
+            && !matches!(
+                self.battle.phase,
+                super::battle::Phase::Setup | super::battle::Phase::Fighting
+            )
+        {
             return;
         }
         let Some(mut rails) = self.rails.take() else {
@@ -2956,7 +2957,10 @@ impl BlastRange {
                 train,
             } => {
                 let depot_alive = !battle_ended
-                    && self.has_production()
+                    && self
+                        .mining
+                        .as_ref()
+                        .is_some_and(|m| m.production.is_some())
                     && self
                         .units
                         .get(depot)

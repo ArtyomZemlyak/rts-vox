@@ -162,4 +162,117 @@ fn main() {
         pure_rail_delta,
         pure_rail_delta / 1000.0
     );
+
+    // Realistic heavy battle scale (`P1-17`): 8 parallel rail lanes across two 4-lane corridors,
+    // 16 active trains (32 rolling-stock cars + 4 crossings + active RailBorer boring rock) + 80 ground units!
+    let mut heavy_units: Vec<RangeUnitDef> = Vec::new();
+    for i in 0..80i32 {
+        heavy_units.push(RangeUnitDef {
+            kind: RangeUnitKind::Tank,
+            allied: i % 2 == 0,
+            at: [160 + (i % 10) * 72, 16, 140 + (i / 10) * 90],
+            weapon: None,
+        });
+    }
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    layout.size = [1024, 128, 1024];
+    layout.ground_level = 16;
+    layout.clear_min = [16, 16];
+    layout.clear_max = [1008, 1008];
+    layout.blocks = vec![modding::range::RangeBlock {
+        min: [640, 16, 760],
+        max: [900, 80, 920],
+        material: 17,
+    }];
+    layout.shields.clear();
+    layout.course = None;
+    layout.battle = true;
+    layout.endless_battle = true;
+    layout.units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: true,
+            at: [100, 16, 100],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: false,
+            at: [900, 16, 900],
+            weapon: None,
+        },
+    ];
+    layout.units.extend(heavy_units);
+    let mut econ = modding::range_economy::RangeEconomy::stock();
+    if let Some(b) = econ.balance.as_mut() {
+        b.ai = None;
+    }
+    layout.economy = Some(econ);
+    let mut heavy = BlastRange::with_layout(cfg, layout).unwrap();
+    // Four 4-lane corridors (edges 0..4) + 1-lane borer spur (edge 4) into the ore mountain.
+    for (idx, z) in [320i32, 480, 620, 720].into_iter().enumerate() {
+        heavy.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, z], [880, 16, z], [0, 0, 0]],
+            count: 2,
+            lanes: 4,
+            allied: true,
+            prebuilt: true,
+        });
+        heavy.execute_command(Command::AddRailCrossing {
+            edge: idx as u16,
+            s: 360,
+        });
+    }
+    heavy.execute_command(Command::BuildRail {
+        waypoints: [[120, 16, 840], [636, 16, 840], [0, 0, 0]],
+        count: 2,
+        lanes: 1,
+        allied: true,
+        prebuilt: true,
+    });
+    heavy.start_battle().unwrap();
+    // 15 moving consists on the 4-lane corridors + 1 active RailBorer boring rock = 16 trains!
+    for edge in 0..4u16 {
+        let count = if edge < 3 { 4 } else { 3 };
+        for lane in 0..count {
+            let tid = heavy
+                .spawn_rail_train_at(
+                    true,
+                    1,
+                    edge,
+                    Fx::from_int(140 + i32::from(lane) * 20),
+                    1,
+                    &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+                )
+                .expect("spawn heavy bench train");
+            heavy.execute_command(Command::DispatchTrain {
+                train: tid,
+                target_edge: edge,
+                target_s: 700,
+            });
+        }
+    }
+    let borer_tid = heavy
+        .spawn_rail_train_at(
+            true,
+            1,
+            4,
+            Fx::from_int(500),
+            1,
+            &[(RangeUnitKind::RailBorer, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+        )
+        .expect("spawn bench borer");
+    heavy.execute_command(Command::ToggleRailBore {
+        train: borer_tid,
+        enabled: true,
+    });
+    let (heavy_mean, heavy_p95) = measure_ticks(&mut heavy, 10, 60);
+    println!(
+        "rail-bench heavy scale (60 ticks, 16 trains / 32 cars + active RailBorer + 4 crossings + 82 ground units):\n  heavy total: mean={:.1}us ({:.3} ms/tick), p95={:.1}us ({:.3} ms/tick)",
+        heavy_mean,
+        heavy_mean / 1000.0,
+        heavy_p95,
+        heavy_p95 / 1000.0
+    );
 }
