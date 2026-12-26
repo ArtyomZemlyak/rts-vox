@@ -765,6 +765,28 @@ struct MeadowSite {
     arched: bool,
 }
 
+/// Broad foliage needs a shelf on which to spread. The filtered dampness
+/// outside a seep is still useful for tinting, but does not support sedge.
+fn meadow_species(site: MeadowSite, grade: Vec2) -> u32 {
+    let wet = site.ecology.x.clamp(0., 1.);
+    let forest = site.ecology.y.clamp(0., 1.);
+    let roll = |s| hash_u01(mix32(site.seed ^ s));
+    let patch = roll(44);
+    let refuge = wet.max(forest);
+    let shelf = ((0.40 + 0.22 * refuge - grade.length_squared()) * 4.30).clamp(0., 1.);
+    let undergrowth = ((forest - 0.11) / 0.89).clamp(0., 1.);
+    let seep = ((wet - 0.17) / 0.83).clamp(0., 1.);
+    if patch < undergrowth * 0.53 * shelf {
+        4
+    } else if patch < seep * 0.46 * shelf {
+        7
+    } else if roll(45) < (0.075 + site.clump * 0.08) * shelf {
+        if roll(46) < 0.43 { 6 } else { 5 }
+    } else if roll(47) < 0.34 {
+        if wet > 0.42 || roll(48) < site.clump { 1 } else { 2 }
+    } else if roll(49) < 0.48 { 0 } else { 3 }
+}
+
 /// Three splayed fans from one root system. Dense herbs use a second
 /// segment per fan. Both stay within the existing per-tile triangle cap.
 fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) {
@@ -772,18 +794,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
     let roll = |s| hash_u01(mix32(seed ^ s));
     let wet = ecology.x.clamp(0.,1.);
     let forest = ecology.y.clamp(0.,1.);
-    let patch = roll(44);
-    // Eight 256 x 512 tiles. Sparse grasses keep their stem silhouettes,
-    // dense herbs spread almost horizontally over the soil in their shade.
-    let herb = if patch < forest*0.53 {
-        4
-    } else if patch < wet*0.46 {
-        7
-    } else if roll(45) < 0.075 + clump*0.08 {
-        if roll(46) < 0.43 { 6 } else { 5 }
-    } else if roll(47) < 0.34 {
-        if wet>0.42 || roll(48)<clump { 1 } else { 2 }
-    } else if roll(49)<0.48 { 0 } else { 3 };
+    let herb = meadow_species(site, grade);
     let spreading = herb >= 4;
     let high = (2.25 + 2.97 * clump) * (0.65 + 0.69 * roll(1)) * if trimmed { 0.77 } else { 1.0 };
     let width = (3.53 + 2.61 * clump + roll(2) * 1.46) * if trimmed { 0.83 } else { 1. };
@@ -1643,6 +1654,28 @@ mod tests {
             }
         }
         assert!(kinds.into_iter().all(|seen| seen));
+    }
+
+    #[test]
+    fn wet_rosettes_need_a_retaining_shelf_and_a_real_seep() {
+        let mut sedge = 0;
+        let mut fern = 0;
+        let mut sage = 0;
+        for seed in 0..1536 {
+            let at = |wet, forest, slope| meadow_species(MeadowSite {
+                seed, clump: 0.66, ecology: Vec2::new(wet, forest), trimmed: false, arched: true,
+            }, Vec2::X * slope);
+            // Dry toe above the southern apron. Do not spread broad cards
+            // edge-on across the fall line or drain the patches on the flat.
+            assert!(at(0.11, 0.0, 0.70) < 4);
+            let dry = at(0.11, 0.03, 0.12);
+            assert!(!matches!(dry, 4 | 7));
+            sage += usize::from(dry == 6);
+            sedge += usize::from(at(0.78, 0.01, 0.12) == 7);
+            fern += usize::from(at(0.31, 0.86, 0.22) == 4);
+            assert!(at(1., 1., 0.87) < 4);
+        }
+        assert!(sage > 36 && sedge > 380 && fern > 480);
     }
 
     #[test]
