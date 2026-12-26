@@ -617,7 +617,7 @@ impl BlastRange {
                             self.matter
                                 .economy
                                 .ledger
-                                .sink(cid, tail, Sink::RefiningTailings);
+                                .sink(cid, tail, Sink::RefiningLoss);
                         }
                     }
                 }

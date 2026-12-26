@@ -8101,12 +8101,23 @@ impl BlastRange {
         mut layout: RangeLayout,
     ) -> Result<Self, String> {
         economy::produce::starting_crews(&mut layout);
-        Self::with_saved_layout(config, layout, true)
+        Self::with_saved_layout(config, layout)
     }
 
     /// A snapshot already records its complete starting roster. Reapplying
     /// today's scenario defaults here would silently change older saves.
-    fn with_saved_layout(
+    fn with_saved_layout(config: ExplosionConfig, layout: RangeLayout) -> Result<Self, String> {
+        Self::with_saved_layout_inner(config, layout, true)
+    }
+
+    fn with_saved_layout_for_restore(
+        config: ExplosionConfig,
+        layout: RangeLayout,
+    ) -> Result<Self, String> {
+        Self::with_saved_layout_inner(config, layout, false)
+    }
+
+    fn with_saved_layout_inner(
         mut config: ExplosionConfig,
         layout: RangeLayout,
         init_rails: bool,
@@ -10356,7 +10367,7 @@ impl BlastRange {
         check_world(layout.as_ref().map_or(SIZE, |layout| layout.size))?;
         observe("world_allocation", bytes.len() - s.left(), None);
         let mut r = if let Some(layout) = layout {
-            Self::with_saved_layout(config, layout, false).ok()?
+            Self::with_saved_layout_for_restore(config, layout).ok()?
         } else {
             Self::build_scene(config, None, extended, witness, false)
         };
