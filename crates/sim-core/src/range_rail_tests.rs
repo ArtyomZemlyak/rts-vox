@@ -950,7 +950,10 @@ fn rail_untrusted_envelope99_and_rejected_build_determinism() {
         }),
         Outcome::Rejected
     );
-    assert!(r.rails.is_none(), "rejected BuildRail must leave self.rails == None");
+    assert!(
+        r.rails.is_none(),
+        "rejected BuildRail must leave self.rails == None"
+    );
     assert_eq!(r.state_hash(), hash_before);
     let snap_clean = r.snapshot();
     let restored_clean = BlastRange::restore(cfg.clone(), &snap_clean).unwrap();
@@ -970,26 +973,39 @@ fn rail_untrusted_envelope99_and_rejected_build_determinism() {
     let snap = r.snapshot();
     assert!(BlastRange::restore(cfg.clone(), &snap).is_some());
 
-    // 1. Truncated envelope 99 bytes -> must return None (never panic).
-    let truncated = &snap[..snap.len() - 8];
-    assert!(
-        BlastRange::restore(cfg.clone(), truncated).is_none(),
-        "truncated envelope 99 must be rejected cleanly"
-    );
-
-    // 2. Append an extra malicious envelope 99 with bogus lanes=9 / huge counts to a clean snapshot -> None.
-    let mut hostile = snap_clean.clone();
-    // Envelope format: tag u8 (99), len u32 LE, payload...
-    let mut bad_payload = Vec::new();
-    bad_payload.push(99u8); // inner tag/version bogus
-    bad_payload.extend_from_slice(&[0xFF; 32]);
-    hostile.push(99u8);
-    hostile.extend_from_slice(&(bad_payload.len() as u32).to_le_bytes());
-    hostile.extend_from_slice(&bad_payload);
-    assert!(
-        BlastRange::restore(cfg, &hostile).is_none(),
-        "corrupt envelope 99 payload must be rejected without panicking"
-    );
+    // Inspect the genuine rail payload at its wire offset. Appending bytes
+    // to the end of a non-rail world would only check trailing data.
+    let at = super::snapshot_payload_offset(&snap);
+    let read = |i: usize| u32::from_le_bytes(snap[i..i + 4].try_into().unwrap());
+    assert_eq!(read(at), super::rail::ENVELOPE_TAG);
+    assert_eq!(read(at + 4), 1);
+    let mut nodes = at + 10; // tag, format version and next block
+    for _ in 0..2 {
+        nodes += match snap[nodes] {
+            0 => 1,
+            1 => 5,
+            flag => panic!("unexpected escrow flag {flag}"),
+        };
+    }
+    assert_eq!(read(nodes), 2);
+    let first = nodes + 4;
+    assert_eq!(snap[first], 1); // first node is occupied
+    let lanes = first + 1 + 3 * 4 + 3 * 8; // present, position, tangent
+    assert_eq!(snap[lanes], 1);
+    for end in [at + 4, nodes + 3, lanes, snap.len() - 8] {
+        assert!(BlastRange::restore(cfg.clone(), &snap[..end]).is_none());
+    }
+    let mut version = snap.clone();
+    version[at + 4..at + 8].copy_from_slice(&2u32.to_le_bytes());
+    assert!(BlastRange::restore(cfg.clone(), &version).is_none());
+    let mut count = snap.clone();
+    count[nodes..nodes + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(BlastRange::restore(cfg.clone(), &count).is_none());
+    for width in [0, modding::rail::MAX_RAIL_LANES + 1] {
+        let mut bad = snap.clone();
+        bad[lanes] = width;
+        assert!(BlastRange::restore(cfg.clone(), &bad).is_none());
+    }
 }
 
 #[test]
@@ -1319,6 +1335,67 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         "mounted RailFieldFactory must draw construction matter from onboard RailWagon when global store is empty"
     );
     assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_clearance_matches_quarry_reads_after_snapshot_and_publication() {
+    use super::economy::mining_region::{DeliveryTarget, MiningMode};
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut r = flat_rail_range([768, 128, 768], Vec::new(), Vec::new());
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    let at = |r: &BlastRange| r.survey_geology_disc([352, 372], 19, 1);
+    assert!(at(&r).total_raw_iu() > 0);
+    let mut replica = BlastRange::restore(cfg.clone(), &r.snapshot()).unwrap();
+    replica.set_replica_mode(true);
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[135, 16, 372], [587, 16, 372], [0, 0, 0]],
+            count: 2,
+            lanes: 3,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    // The small disc is entirely inside the track's excavation clearance.
+    // The larger quarry remains workable on either side of the mainline.
+    assert_eq!(at(&r).columns, 0);
+    assert!(r.survey_geology_disc([352, 201], 18, 1).total_raw_iu() > 0);
+    assert_eq!(
+        r.execute_command(Command::CreateMiningRegion {
+            min: [252, 185],
+            max: [467, 522],
+            mode: MiningMode::Quarry,
+            delivery: DeliveryTarget::Auto,
+        }),
+        Outcome::Applied
+    );
+    let snapshot = r.snapshot();
+    let mut restored = BlastRange::restore(cfg, &snapshot).expect("rail and quarry envelopes");
+    assert_eq!(r.mining_regions().len(), 1);
+    assert_eq!(r.mining_regions(), restored.mining_regions());
+    assert_eq!(r.state_hash(), restored.state_hash());
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    replica.apply_published_frame(&mut frame);
+    assert!(replica.published_rail.is_some());
+    for view in [&restored, &replica] {
+        assert_eq!(at(view).columns, 0);
+        let guards = |r: &BlastRange| {
+            r.survey_exclusions([252, 185], [467, 522])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(guards(&r), guards(view));
+    }
+    restored.set_physics_workers(1);
+    restored.set_navigation_workers(1);
+    for _ in 0..3 {
+        r.step();
+        restored.step();
+        assert_eq!(r.state_hash(), restored.state_hash());
+        assert!(r.matter.economy.ledger.balanced());
+    }
 }
 
 #[test]

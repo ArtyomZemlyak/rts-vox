@@ -44,6 +44,9 @@ use super::plate::DynamicSpan;
 /// before mining-regions tag `98`).
 pub const ENVELOPE_TAG: u32 = 99;
 
+#[path = "range_rail_clearance.rs"]
+pub(crate) mod clearance;
+
 /// Arc-length baking step in world cells (0.8 m per chord sample).
 pub const CHORD_STEP_CELLS: i32 = 8;
 
@@ -481,6 +484,7 @@ pub struct RailLoaderState {
 /// Read-only published snapshot for the renderer (`PublishedFrame` -> `render`).
 #[derive(Clone, Debug, Default)]
 pub struct PublishedRail {
+    pub(crate) foundations: std::sync::Arc<clearance::Index>,
     pub sections: Vec<PublishedRailSection>,
     pub trains: Vec<PublishedTrain>,
     pub crossings: Vec<PublishedCrossing>,
@@ -575,6 +579,7 @@ pub struct RailNetwork {
     // --- Derived caches (NEVER serialized; rebuilt deterministically on restore) ---
     pub(crate) chord_luts: BTreeMap<u16, Vec<ChordSample>>,
     pub(crate) chunk_index: BTreeMap<[u32; 3], Vec<u32>>,
+    pub(crate) foundations: std::sync::Arc<clearance::Index>,
     pub(crate) unit_to_train: BTreeMap<usize, (u16, usize)>,
     pub(crate) mounted_to_car: BTreeMap<usize, (u16, usize, [Fx; 3], i32)>,
 }
@@ -594,6 +599,7 @@ impl RailNetwork {
             next_block_id: 1,
             chord_luts: BTreeMap::new(),
             chunk_index: BTreeMap::new(),
+            foundations: Default::default(),
             unit_to_train: BTreeMap::new(),
             mounted_to_car: BTreeMap::new(),
         }
@@ -628,6 +634,7 @@ impl RailNetwork {
     pub fn rebuild_derived_caches(&mut self) {
         self.chord_luts.clear();
         self.chunk_index.clear();
+        self.foundations = clearance::Index::build(&self.sections, &self.edges).into();
         self.unit_to_train.clear();
         self.mounted_to_car.clear();
 
@@ -751,6 +758,9 @@ impl RailNetwork {
     /// foundation (prevents allied diggers in `economic_face` from undermining
     /// their own rail lines).
     pub fn near_allied_track(&self, p: [i32; 3], allied: bool, margin: i32) -> bool {
+        if margin == clearance::PAD {
+            return self.foundations.protects(p[0], p[2], Some(allied));
+        }
         for edge_opt in &self.edges {
             let Some(edge) = edge_opt else { continue };
             if edge.allied != allied {
@@ -2511,7 +2521,10 @@ impl RailNetwork {
 
     /// Build the bounded `PublishedRail` view for client replica & rendering.
     pub fn publish(&self, ledger: &Ledger) -> PublishedRail {
-        let mut out = PublishedRail::default();
+        let mut out = PublishedRail {
+            foundations: self.foundations.clone(),
+            ..Default::default()
+        };
         for (nid, n_opt) in self.nodes.iter().enumerate() {
             let Some(n) = n_opt else { continue };
             out.rail_nodes.push(PublishedRailNode {

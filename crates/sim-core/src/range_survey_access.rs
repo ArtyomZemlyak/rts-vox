@@ -50,6 +50,16 @@ impl DigExclusion {
 }
 
 impl BlastRange {
+    // Replica worlds can still own the previous sim snapshot. The current
+    // published layout is authoritative even when the last rail is gone.
+    fn rail_foundations(&self) -> Option<&crate::blast::rail::clearance::Index> {
+        if self.is_replica() {
+            self.published_rail.as_ref().map(|r| r.foundations.as_ref())
+        } else {
+            self.rails.as_ref().map(|r| r.foundations.as_ref())
+        }
+    }
+
     pub(super) fn inside_dig_margin(&self, x: i32, z: i32) -> bool {
         let margin = region_margin();
         x >= margin
@@ -58,7 +68,7 @@ impl BlastRange {
             && z < self.size[2] as i32 - margin
     }
 
-    fn dig_exclusions(&self) -> impl Iterator<Item = DigExclusion> + '_ {
+    fn building_and_hopper_exclusions(&self) -> impl Iterator<Item = DigExclusion> + '_ {
         let buildings = self
             .units
             .iter()
@@ -95,10 +105,29 @@ impl BlastRange {
         lo: [i32; 2],
         hi: [i32; 2],
     ) -> impl Iterator<Item = DigExclusion> + '_ {
-        self.dig_exclusions().filter(move |g| g.intersects(lo, hi))
+        // Keep both sides' rail beds out of autonomous quarry plans, as
+        // for the other permanent structures. Deliberate fire is unaffected.
+        let tracks = self
+            .rail_foundations()
+            .into_iter()
+            .flat_map(|map| map.entries())
+            .map(|b| DigExclusion {
+                lo: b.lo,
+                hi: b.hi,
+                round: false,
+            });
+        self.building_and_hopper_exclusions()
+            .chain(tracks)
+            .filter(move |g| g.intersects(lo, hi))
     }
 
     pub(super) fn column_safe_for_region_dig(&self, x: i32, z: i32) -> bool {
-        self.inside_dig_margin(x, z) && !self.dig_exclusions().any(|g| g.contains(x, z))
+        self.inside_dig_margin(x, z)
+            && !self
+                .rail_foundations()
+                .is_some_and(|map| map.protects(x, z, None))
+            && !self
+                .building_and_hopper_exclusions()
+                .any(|g| g.contains(x, z))
     }
 }

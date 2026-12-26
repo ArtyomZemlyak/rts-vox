@@ -1830,7 +1830,7 @@ impl BlastRange {
     pub(crate) fn near_allied_rail(&self, p: [i32; 3], allied: bool) -> bool {
         self.rails
             .as_ref()
-            .is_some_and(|r| r.near_allied_track(p, allied, 32))
+            .is_some_and(|r| r.near_allied_track(p, allied, super::rail::clearance::PAD))
     }
 
     /// Execute any rail-domain `Command`; returns `None` for non-rail commands.
