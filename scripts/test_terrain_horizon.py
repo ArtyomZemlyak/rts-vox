@@ -79,6 +79,73 @@ class Horizon(unittest.TestCase):
         self.assertLess(value[2],.80)
         self.assertLess(value[3],.5)
 
+    def test_return_and_open_sky_partition_the_hemisphere(self):
+        class Wall:
+            n = 72
+            def at(self,x,z):
+                return np.where((x>2.) & (x<4.), 96., np.where(x>4., 80., 0.)).astype("f")
+
+        def senders(x,z):
+            # A second lamp behind the higher near wall must remain invisible.
+            values = np.zeros((len(x),4),dtype="f")
+            values[:,:3] = [.13,.06,.22]
+            values[:,3] = x>4.
+            return values
+
+        flat = np.zeros(2,dtype="f")
+        args = Wall(), flat, flat, flat, 1., 16., ws.SUNS
+        block = 1.-hz.integrate(*args)[:,2]
+        response = hz.integrate(*args, senders=senders)
+        self.assertGreater(float(block[0]),.17)
+        np.testing.assert_allclose(response,block[:,None]*[.13,.06,.22,0.],atol=2.e-6)
+        np.testing.assert_array_equal(response[:,3],0.)
+
+        flat = fixture().height
+        x = np.array([-.5],dtype="f")
+        z = np.array([12.5],dtype="f")
+        r = hz.integrate(hz.Relief(flat,flat,flat), x,z, flat[0,:1], 1.,16.,ws.SUNS, senders=senders)
+        np.testing.assert_array_equal(r,0.)
+
+    def test_only_the_lit_side_of_a_visible_wall_returns_sun(self):
+        normal = np.empty((1,2,2),dtype="u1")
+        normal[:]=[0,128]   # Face toward -X.
+        suns = ((.24,-math.pi/2),(.24,math.pi/2))
+        vis = np.ones((1,2,3),dtype="f")
+        vis[0,1,0] = 0.
+        result = hz.outgoing(normal,vis,np.zeros((1,2),dtype="f"),suns)
+        self.assertGreater(result[0,0,0],.09)
+        np.testing.assert_array_equal(result[0,:,1],0.)
+        np.testing.assert_array_equal(result[0,1,0],0.)
+        self.assertGreater(result[0,1,2],.04)
+        np.testing.assert_allclose(result[...,3],result[...,:3].sum(axis=-1))
+
+    def test_bounce_keeps_all_old_layers_and_checks_its_own_edges(self):
+        t = fixture()
+        z,x = np.indices(t.height.shape)
+        outer = 202.+np.rint(np.sin(x/4.)*32.+np.cos(z/7.)*38.)
+        def recipe(*args):
+            return dict(ws.ecological_fields(*args),hinterland=outer,bake_horizon=True)
+        a = ws.compile_layers(t, recipe=recipe)
+        b = ws.compile_layers(t, recipe=lambda *a: dict(recipe(*a),bake_return=True))
+        self.assertEqual(b.shape,(18,*t.height.shape,4))
+        np.testing.assert_array_equal(a,b[:16])
+        self.assertGreater(int(b[17,:,:,1].max()),5)
+        self.assertEqual(ws.HEADER.unpack_from(ws.encode(t,b))[:5],(b"RTSVGS07",1184,832,16,18))
+        self.assertEqual(len(hz.audit_seams(b)["max_channel_error_unorm8"]),8)
+        with self.assertRaises(ValueError):
+            ws.compile_layers(t, recipe=lambda *a: dict(recipe(*a),bake_return=True,bake_horizon=False))
+        with self.assertRaises(ValueError):
+            hz.bake_return(b, ws.PITCH, ws.SUNS, t.mat, t.water>0)
+        with self.assertRaises(ValueError):
+            hz.bake_return(a, ws.PITCH, ws.SUNS, t.mat[:-1], t.water>0)
+        for channel in range(4):
+            rows = t.height.shape[0]//4
+            for y,x,reason in ((rows+2,-1,"corner"),(3*rows-1,12,"outer rim")):
+                c = b.copy()
+                c[17,y,x,channel] ^= 16
+                with self.assertRaisesRegex(ValueError,reason):
+                    ws.encode(t,c)
+
     def test_corners_and_coarse_join(self):
         t = fixture()
         z,x = np.indices(t.height.shape)

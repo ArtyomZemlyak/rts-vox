@@ -49,13 +49,25 @@ def route_for(views=None, cameras=None):
     return route
 
 
+def exterior_deltas(left, right):
+    """Lighting and height share a projection. Count each changed site once."""
+    for height, sunlight, bounce in ((11,14,16), (13,15,17)):
+        if height >= len(left):
+            continue
+        moved = (left[height] != right[height]).any(axis=-1)
+        for channel in (sunlight, bounce):
+            if channel < len(left):
+                moved |= (left[channel] != right[channel]).any(axis=-1)
+        yield height, moved
+
+
 def changes(before, after, terrain):
     """Only compare packs for the same physical surface, projections and suns."""
     if min(len(before),len(after)) < ws.HEADER.size:
         raise ValueError("Truncated ground survey header")
     first = ws.HEADER.unpack_from(before)
     nz, nx = terrain.height.shape
-    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14,b"RTSVGS06":16}.get(first[0])
+    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14,b"RTSVGS06":16,b"RTSVGS07":18}.get(first[0])
     if (not count or first[1:7] != (nx*ws.PITCH, nz*ws.PITCH, ws.PITCH, count, 0, 0)
             or first[7] != terrain.key or before[:40] != after[:40]
             or before[48:ws.HEADER.size] != after[48:ws.HEADER.size]):
@@ -66,25 +78,19 @@ def changes(before, after, terrain):
             raise ValueError("Invalid byte counts for a ground survey")
         return np.frombuffer(raw, "u1", offset=ws.HEADER.size).reshape(count, nz, nx, 4)
 
-    delta = layers(before) != layers(after)
+    a, b = layers(before), layers(after)
+    delta = a != b
     counts = delta.sum(axis=(1, 2))
     fields = {key: int(counts[i,j]) for i, names in enumerate(ws.ALL_LAYERS[:count])
               for j, key in enumerate(names) if counts[i,j]}
     if not fields:
         raise ValueError("The ground packs are identical")
-    # Planes 11 and 13..15 are outside the map. Never aim at an unrelated patch
+    # Planes 11 and 13..17 are outside the map. Never aim at an unrelated patch
     # of playable soil because a distant ridge shares its texel index.
     changed = delta[:11].any(axis=(0,3))
     if count > 12:
         changed |= delta[12].any(axis=2)
-    # Each lighting layer is co-located with the elevation it shades.
-    exterior = 0
-    for height, light in ((11,14),(13,15)):
-        if height < count:
-            changed_outside = delta[height].any(axis=2)
-            if light < count:
-                changed_outside |= delta[light].any(axis=2)
-            exterior += int(changed_outside.sum())
+    exterior = sum(int(changed.sum()) for _,changed in exterior_deltas(a,b))
     # Material properties also live in dry cells for future flooding. Prefer
     # the current free surface when the artist has changed only the medium.
     wet = changed & (terrain.water > 0)
@@ -96,23 +102,24 @@ def changes(before, after, terrain):
 def exterior_cameras(terrain, before, after):
     """Look outward from inside play on the affected sides of the map."""
     nz,nx = terrain.height.shape
-    prefix = ws.HEADER.size+11*nz*nx*4
-    def layer(raw):
-        return np.frombuffer(raw,"u1",offset=prefix,count=4*nz*nx).reshape(nz,nx,4)
-    a,b = layer(before),layer(after)
-    z,x = np.where((a!=b).any(axis=-1))
-    u,v = (x+.5)*5/nx-2.,(z+.5)*5/nz-2.
-    def elevation(a,b,z,x):
-        return np.maximum(*(c[z,x,0].astype("f")+256.*c[z,x,1] for c in (a,b)))
-    heights = elevation(a,b,z,x)
-    if ws.HEADER.unpack_from(before)[4] >= 14:
-        prefix += 2*nz*nx*4
-        a,b = layer(before),layer(after)
-        z,x = np.where((a!=b).any(axis=-1))
-        if z.size:
-            pu,pv = ws.terrain_belt.coordinates(z,x,nz,nx)
-            u,v = np.r_[u,pu],np.r_[v,pv]
-            heights = np.r_[heights,elevation(a,b,z,x)]
+    def survey(raw):
+        return np.frombuffer(raw,"u1",offset=ws.HEADER.size).reshape(-1,nz,nx,4)
+
+    a,b = survey(before),survey(after)
+    origins = []
+    for plane, mask in exterior_deltas(a,b):
+        z,x = np.where(mask)
+        if not z.size:
+            continue
+        if plane == 11:
+            u,v = (x+.5)*5/nx-2.,(z+.5)*5/nz-2.
+        else:
+            u,v = ws.terrain_belt.coordinates(z,x,nz,nx)
+        y = np.maximum(*(c[plane,z,x,0].astype("f")+256.*c[plane,z,x,1] for c in (a,b)))
+        origins.append((u,v,y))
+    if not origins:
+        return {}
+    u,v,heights = (np.concatenate(fields) for fields in zip(*origins))
     side = np.argmax(np.stack([-u,u-1.,-v,v-1.]),axis=0)
     size = np.array([nx,nz])*ws.PITCH
     top = float(np.maximum(terrain.height,terrain.water).max())

@@ -10,10 +10,10 @@ from scipy.ndimage import map_coordinates
 
 if __package__:
     from . import terrain_belt
-    from .terrain_light import projected_angle
+    from .terrain_light import projected_angle, diffuse_proxy
 else:
     import terrain_belt
-    from terrain_light import projected_angle
+    from terrain_light import projected_angle, diffuse_proxy
 
 
 FIELDS = (
@@ -74,12 +74,14 @@ def radii(start, end):
         d += max(start, .115*d)
 
 
-def integrate(relief, x, z, h, stride, pitch, suns):
+def integrate(relief, x, z, h, stride, pitch, suns, *, senders=None):
     """Cosine-weighted sky and a separate, biased sun occlusion per light.
 
     The tangent plane is the lower integration limit, so an unobstructed
     inclined plane is not occluded by its own uphill side. No normal map or
-    albedo is included. Only the horizon beyond the receiver blocks light.
+    albedo is included in the visibility pass. For the optional second pass,
+    integrate light from successive visible intervals using that exact horizon.
+    No contribution from the receiver's albedo is baked into the result.
     """
     def ray(dx, dz, distance):
         return relief.at(x+dx*distance, z+dz*distance)
@@ -94,6 +96,7 @@ def integrate(relief, x, z, h, stride, pitch, suns):
     sky = np.zeros_like(h)
     total = np.zeros_like(h)
     crest = np.zeros_like(h)
+    returned = np.zeros((*h.shape,4),dtype="f") if senders is not None else None
     for i in range(12):
         dx, dz = math.sin(i*math.pi/6), math.cos(i*math.pi/6)
         slope = gx*dx+gz*dz
@@ -106,10 +109,23 @@ def integrate(relief, x, z, h, stride, pitch, suns):
             if distance>reach:
                 break
             hit = ray(dx, dz, distance)
-            limit = np.maximum(limit, (hit-h-.05*pitch*stride)/(pitch*distance))
-            if radius in (3,12):
+            angle = (hit-h-.05*pitch*stride)/(pitch*distance)
+            if returned is not None:
+                # The band below the previous record slope is occluded.
+                # A distant wall behind a closer lip cannot send twice.
+                s = np.nonzero(angle>limit)
+                if s[0].size:
+                    delta = (projected_angle(a[s],ny[s],angle[s])
+                             - projected_angle(a[s],ny[s],limit[s]))
+                    values = senders(x[s]+dx*distance, z[s]+dz*distance)
+                    returned[s] += np.maximum(delta,0.)[:,None]*values
+            limit = np.maximum(limit, angle)
+            if returned is None and radius in (3,12):
                 crest += np.where(hit>-1.e5, np.clip((h-hit)/(pitch*distance),-1.,1.), 0.)
-        sky += pm-projected_angle(a,ny,limit)
+        if returned is None:
+            sky += pm-projected_angle(a,ny,limit)
+    if returned is not None:
+        return returned/np.maximum(total[...,None],1.e-6)
     result = np.empty((*h.shape,4),dtype="f")
     result[...,2] = np.clip(sky/np.maximum(total,1.e-6),0.,1.)
     result[...,3] = np.clip(.5+1.6*crest/24.,0.,1.)
@@ -125,7 +141,7 @@ def integrate(relief, x, z, h, stride, pitch, suns):
     return result
 
 
-def encode(base, pitch, suns):
+def encode(base, pitch, suns, *, senders=None):
     """Append two RGBA8 planes to an already quantised fourteen-plane survey."""
     if (base.ndim!=4 or base.shape[0]!=14 or base.shape[3]!=4 or base.dtype!=np.uint8
             or not math.isfinite(pitch) or pitch<=0 or len(suns)!=2
@@ -141,11 +157,18 @@ def encode(base, pitch, suns):
     if not relief.rings or not np.any(relief.outer):
         raise ValueError("Cannot bake an absent exterior")
     z, x = np.indices((nz,nx), dtype="f")
-    far = integrate(relief,(x+.5)*5.-2.*nx,(z+.5)*5.-2.*nz,relief.outer,5.,pitch,suns)
+    far = integrate(relief,(x+.5)*5.-2.*nx,(z+.5)*5.-2.*nz,relief.outer,5.,pitch,suns,senders=senders)
     count = 4*(relief.rings+1)
     u, v = terrain_belt.coordinates(z[:count].astype("i"),x[:count],nz,nx)
     u, v = u.astype("f"), v.astype("f")
-    detail = integrate(relief,u*nx,v*nz,relief.belt[:count],1.,pitch,suns)
+    detail = integrate(relief,u*nx,v*nz,relief.belt[:count],1.,pitch,suns,senders=senders)
+    if senders is not None:
+        # The GPU bilinearly interpolates encoded texels, so reconcile edges
+        # only after the square root to match the far field at sub-texel UVs.
+        for value in (far,detail):
+            if not np.isfinite(value).all() or value.min()<0. or value.max()>1.:
+                raise ValueError("Invalid exterior one-bounce response")
+            np.sqrt(value,out=value)
     # Match the distant triangle ring exactly at the join and at all four
     # corners, even if a bilinear sample falls between coarse texels.
     fraction = smooth((relief.rings-z[:count]%(relief.rings+1))/min(18.,.25*relief.rings))
@@ -159,6 +182,71 @@ def encode(base, pitch, suns):
     return np.rint(np.clip(np.stack([far,near]),0.,1.)*255.).astype("u1")
 
 
+RETURN_FIELDS = (
+    ("ridge_return_golden", "ridge_return_dusk", "ridge_return_sky", "ridge_return_warm"),
+    ("belt_return_golden", "belt_return_dusk", "belt_return_sky", "belt_return_warm"),
+)
+
+
+def outgoing(normal, visibility, high, suns, *, material=None, wet=None):
+    """First reflected irradiance of the *sender*, before the form factor.
+
+    Two chromatic bases (sandstone and upper grey ridges) share one
+    energy-weighted warm fraction. Four channels suffice for a diffuse
+    sky and two independent sun positions. No captured lighting or view.
+    """
+    nx, nz = np.moveaxis(normal.astype("f")*(2./255.)-1., 2, 0)
+    ny = np.sqrt(np.maximum(0., 1.-nx*nx-nz*nz))
+    # Keep a nearly horizontal decoded normal unit-length despite the
+    # last half-step of a UNORM8 component at a cliff.
+    inv = 1./np.sqrt(np.maximum(1., nx*nx+ny*ny+nz*nz))
+    nx, nz = nx*inv, nz*inv
+    if material is None:
+        rho = .127 + .033*high - .028*(1.-ny)
+        warm = 1.-high
+    else:
+        albedo = diffuse_proxy(material, wet)
+        rho = albedo[...,0]*.2126 + albedo[...,1]*.7152 + albedo[...,2]*.0722
+        warm = np.clip((albedo[...,0]-albedo[...,2])/.105, 0., 1.)
+    out = np.empty((*ny.shape,4),dtype="f")
+    for k,(elevation,azimuth) in enumerate(suns):
+        ndl = (nx*math.sin(azimuth)+nz*math.cos(azimuth))*math.cos(elevation)+ny*math.sin(elevation)
+        out[...,k] = rho*np.maximum(0.,ndl)*visibility[...,k]
+    out[...,2] = rho*visibility[...,2]*(.58+.42*ny)
+    out[...,3] = out[...,:3].sum(axis=2)*warm
+    return out
+
+
+def bake_return(planes, pitch, suns, material, wet):
+    """Cosine-weighted light from static rock and earth, one diffuse bounce.
+
+    Use the same coordinate transforms, interpolation and outgoing areas
+    for all channels, including shadowed and submerged interior senders.
+    """
+    if planes.ndim!=4 or len(planes)!=16 or planes.dtype!=np.uint8 or planes.shape[-1]!=4:
+        raise ValueError("First bake both horizons")
+    if material.shape!=planes.shape[1:3] or wet.shape!=material.shape:
+        raise ValueError("Mismatched ground material or water fields")
+
+    sky = planes[8,...,3:4]
+    incident = np.concatenate((planes[3,...,:2],sky),axis=-1).astype("f")/255.
+    centre = outgoing(planes[0,...,:2], incident, None, suns, material=material, wet=wet)
+    base_y = float(np.median(planes[0,...,2].astype("f")+256.*planes[0,...,3].astype("f")))
+
+    def emitter(grid, horizon):
+        height = planes[grid,...,0].astype("f")+256.*planes[grid,...,1].astype("f")
+        high = smooth((height-base_y-710.)/1200.)
+        return outgoing(planes[grid,...,2:],planes[horizon,...,:3].astype("f")/255.,high,suns)
+
+    outer, belt = emitter(11,14), emitter(13,15)
+    charts = [Relief(centre[...,k],outer[...,k],belt[...,k]) for k in range(4)]
+
+    def senders(x,z):
+        return np.stack([c.at(x,z) for c in charts],axis=-1)
+
+    return encode(planes[:14],pitch,suns,senders=senders)
+
+
 def audit_seams(planes):
     """Trace every corner pair and the outer rim independently of the baker.
 
@@ -166,8 +254,8 @@ def audit_seams(planes):
     Integer heights are decimetres and light is linear UNORM8. A single
     broken vertex must fail even when the average over the route is fine.
     """
-    if planes.ndim != 4 or planes.shape[0] != 16 or planes.shape[-1] != 4 or planes.dtype != np.uint8:
-        raise ValueError("Expected sixteen RGBA8 survey planes")
+    if planes.ndim != 4 or planes.shape[0] not in (16,18) or planes.shape[-1] != 4 or planes.dtype != np.uint8:
+        raise ValueError("Expected a horizon or reflected-light RGBA8 survey")
     nz, nx = planes.shape[1:3]
     rows = terrain_belt.rings(nz) + 1
     if rows < 12 or nx < 2:
@@ -177,8 +265,11 @@ def audit_seams(planes):
         return planes[i, :4*rows].reshape(4, rows, nx, 4)
 
     h, light = strip(13), strip(15)
+    fields = [("height or normal", h), ("irradiance", light)]
+    if len(planes)==18:
+        fields.append(("diffuse return", strip(17)))
     for i, a, j, b in ((0, 0, 2, 0), (0, -1, 3, 0), (1, 0, 2, -1), (1, -1, 3, -1)):
-        for name, field in (("height or normal", h), ("irradiance", light)):
+        for name, field in fields:
             bad = np.flatnonzero((field[i, :, a] != field[j, :, b]).any(axis=1))
             if bad.size:
                 raise ValueError(f"{name} mismatch at corner {i}/{j}, ring {bad[0]}")
@@ -204,5 +295,9 @@ def audit_seams(planes):
     peak = residual("height", height(h[:, -1]), height(planes[11]), .51)
     values = {name: residual(name, light[:, -1, :, k].astype("f"), planes[14, ..., k], 1.01)
               for k, name in enumerate(FIELDS[0])}
+    if len(planes)==18:
+        reflect = strip(17)
+        for k,name in enumerate(RETURN_FIELDS[0]):
+            values[name] = residual(name, reflect[:, -1, :, k].astype("f"), planes[16, ..., k], 1.01)
     return dict(corner_pairs=4*rows, rim_vertices=4*nx,
                 max_height_error_dm=peak, max_channel_error_unorm8=values)

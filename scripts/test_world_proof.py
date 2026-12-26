@@ -126,6 +126,28 @@ class ProofCameras(unittest.TestCase):
         self.assertEqual((cx,cy,span), (64*16,776,0))
         self.assertTrue(0<cz<52*16)
 
+    def test_exterior_light_without_geometry_changes_gets_its_own_cameras(self):
+        shape = (52,58)
+        t = ws.Terrain(42,np.full(shape,280.,dtype="f"),np.zeros(shape,"u2"),
+                       np.zeros(shape,"u2"),np.zeros(shape,"u2"),[])
+        for n in (16,18):
+            layers = np.zeros((n,*shape,4),dtype="u1")
+            layers[13,3*(52//4)+6,30,:2] = [8,3]
+            layers[11,2,27,:2] = [41,1]
+            before = ws.encode(t,layers)
+            for k in range(n-2,13,-2):
+                layers[k,2,27,0] = 77
+                layers[k+1,3*(52//4)+6,30,2] = 71
+                after = ws.encode(t,layers)
+                stats, focus = proof.changes(before, after, t)
+                self.assertFalse(focus.any())
+                self.assertEqual(stats["exterior_cells"], 2)
+                self.assertEqual(stats["cells"], 2)
+                shots = proof.exterior_cameras(t,before,after)
+                self.assertEqual(set(shots),{"rim-east","rim-north"})
+                self.assertEqual(shots["rim-east"][3:5], (64*16,776))
+                self.assertEqual(shots["rim-north"][4], 297)
+
     def test_legacy_pairs_use_only_their_own_planes(self):
         def pack(magic,n):
             header = list(ws.HEADER.unpack_from(self.before))

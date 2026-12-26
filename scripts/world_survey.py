@@ -48,7 +48,9 @@ LAYERS = (
     ("service_route", "service_spur", "service_fade", "hardstand"),
     ("belt_low", "belt_high", "belt_normal_x", "belt_normal_z"),
 )
-ALL_LAYERS = LAYERS + terrain_horizon.FIELDS
+HORIZON_LAYERS = LAYERS + terrain_horizon.FIELDS
+ALL_LAYERS = HORIZON_LAYERS + terrain_horizon.RETURN_FIELDS
+VERSIONS = {len(LAYERS): b"RTSVGS05", len(HORIZON_LAYERS): b"RTSVGS06", len(ALL_LAYERS): b"RTSVGS07"}
 NO_APRON = (0., 0., 0., 0.)
 SUNS = ((.42, -2.24), (.19, -2.60))
 EDITABLE = ("grass", "bedrock", "moisture", "wash", "shore", "forest_litter",
@@ -440,20 +442,25 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         raise ValueError("inconsistent or nonfinite ground fields")
     base = unorm_bytes(data)
     if not extra.get("bake_horizon", False):
+        if extra.get("bake_return", False):
+            raise ValueError("Exterior bounce requires the horizon pass")
         return base
-    return np.concatenate((base, terrain_horizon.encode(base, PITCH, suns)))
+    lit = np.concatenate((base, terrain_horizon.encode(base, PITCH, suns)))
+    if not extra.get("bake_return", False):
+        return lit
+    return np.concatenate((lit, terrain_horizon.bake_return(lit, PITCH, suns, mat, wet)))
 
 
 def encode(terrain, layers, suns=SUNS, apron=NO_APRON):
     nz, nx = terrain.height.shape
     count = len(layers)
-    if (count not in (len(LAYERS), len(ALL_LAYERS))
+    if (count not in VERSIONS
             or layers.shape != (count,nz,nx,4) or layers.dtype != np.uint8):
         raise ValueError("Invalid byte counts for a ground survey")
-    if count == len(ALL_LAYERS):
+    if count >= len(HORIZON_LAYERS):
         terrain_horizon.audit_seams(layers)
     payload = layers.tobytes()
-    magic = b"RTSVGS06" if count == len(ALL_LAYERS) else b"RTSVGS05"
+    magic = VERSIONS[count]
     header = HEADER.pack(magic, nx*PITCH, nz*PITCH, PITCH, count,
                          0, 0, terrain.key, 0, *suns[0], *suns[1], *apron)
     integrity = checksum(header[:40], header[48:], payload)
@@ -497,13 +504,17 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
     belt = terrain_belt.preview(layers[13],height)
     fields["belt_height_dm"] = np.zeros_like(height) if belt is None else belt
     seams = None
-    if len(layers) == len(ALL_LAYERS):
+    if len(layers) >= len(HORIZON_LAYERS):
         seams = terrain_horizon.audit_seams(layers)
         # The interior stores its own direct solar fields and tangent-relative
         # sky. The crest channel only describes the exterior; show neutral inside.
         interior = (layers[3,:,:,0], layers[3,:,:,1], layers[8,:,:,3], np.full_like(height, 127.5, dtype="f"))
         for k, key in enumerate(terrain_horizon.FIELDS[1]):
             fields[key] = terrain_belt.preview_field(layers[15,:,:,k].astype("f"), interior[k]) / 255.
+    if len(layers) == len(ALL_LAYERS):
+        for k, key in enumerate(terrain_horizon.RETURN_FIELDS[1]):
+            value = terrain_belt.preview_field(layers[17,:,:,k].astype("f"), np.zeros_like(height))
+            fields[key] = (value/255.)**2
     for name, field in fields.items():
         low, high = map(float, [field.min(), field.max()])
         stats[name] = {"min": low, "max": high, "mean": float(field.mean()), "nonzero": int(np.count_nonzero(field))}

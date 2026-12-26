@@ -27,7 +27,7 @@ def unpack(raw):
     if len(raw) < survey.HEADER.size:
         raise ValueError("Truncated header")
     magic, width, length, pitch, count, rx, rz, _, digest, *_ = survey.HEADER.unpack_from(raw)
-    if (magic, count) not in ((b"RTSVGS05", 14), (b"RTSVGS06", 16)) or rx or rz:
+    if (magic, count) not in ((b"RTSVGS05", 14), (b"RTSVGS06", 16), (b"RTSVGS07", 18)) or rx or rz:
         raise ValueError("Expected an unshifted V05/V06 survey")
     if pitch != survey.PITCH or min(width, length) < pitch or width % pitch or length % pitch:
         raise ValueError("Invalid survey grid")
