@@ -197,8 +197,19 @@ struct RailRenderState {
     prev_wagon_held: BTreeMap<usize, u64>,
 }
 
-/// Immediately close and hide the track planner whenever the player enters menu,
-/// laboratory, first-person pilot, map workshop editing, or building placement.
+fn ground_order(panel: Option<&panel::Panel>) -> bool {
+    panel.is_some_and(|p| p.ground_move || p.ground_fire || p.ground_patrol || p.electric_support_target)
+}
+
+fn placing_mining_tool(
+    mining: Option<&mining_regions::ToolState>,
+    geo: Option<&geo_scan::GeoScanState>,
+) -> bool {
+    mining.is_some_and(|m| m.active_tool) || geo.is_some_and(|g| g.placing_beacon)
+}
+
+/// Run after the other input handlers so a new ground command, quarry, beacon
+/// or building placement also dismisses the rail preview in this frame.
 #[allow(clippy::too_many_arguments)]
 fn reset_rail_planner_when_inactive(
     mut commands: Commands,
@@ -209,6 +220,9 @@ fn reset_rail_planner_when_inactive(
     pilot: Option<Res<pilot::Pilot>>,
     edit: Option<Res<Workshop>>,
     catalog: Option<Res<construction::Catalog>>,
+    panel: Option<Res<panel::Panel>>,
+    mining: Option<Res<mining_regions::ToolState>>,
+    geo: Option<Res<geo_scan::GeoScanState>>,
 ) {
     if !planner.active {
         return;
@@ -217,7 +231,9 @@ fn reset_rail_planner_when_inactive(
         || lab.is_some_and(|l| l.active())
         || pilot.is_some_and(|p| p.active())
         || edit.is_some_and(|e| e.editing)
-        || catalog.is_some_and(|c| c.placing());
+        || catalog.is_some_and(|c| c.placing())
+        || ground_order(panel.as_deref())
+        || placing_mining_tool(mining.as_deref(), geo.as_deref());
     if blocked {
         planner.active = false;
         planner.clear();
@@ -234,7 +250,12 @@ pub fn install(app: &mut App) {
         .add_systems(
             Update,
             (
-                reset_rail_planner_when_inactive,
+                reset_rail_planner_when_inactive
+                    .after(handle_rail_planner_input)
+                    .after(mining_regions::MiningInputSet)
+                    .after(construction::input)
+                    .before(sync_rail_meshes)
+                    .before(workbench::input),
                 handle_rail_planner_input
                     .run_if(frontend::in_session)
                     .before(panel::actions)
@@ -1448,8 +1469,10 @@ fn handle_rail_planner_input(
     lab: Option<Res<laboratory::Laboratory>>,
     pilot: Option<Res<pilot::Pilot>>,
     catalog: Option<Res<construction::Catalog>>,
-    panel: Option<Res<panel::Panel>>,
+    mut panel: Option<ResMut<panel::Panel>>,
     knobs: Option<Res<knobs::Overrides>>,
+    mut mining: Option<ResMut<mining_regions::ToolState>>,
+    mut geo: Option<ResMut<geo_scan::GeoScanState>>,
 ) {
     if lab.is_some_and(|l| l.active())
         || pilot.is_some_and(|p| p.active())
@@ -1462,26 +1485,44 @@ fn handle_rail_planner_input(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
     let no_mods = !ctrl && !alt;
+    let placing_building = catalog.as_deref().is_some_and(|c| c.placing());
+    let toggle = no_mods && !placing_building && keys.just_pressed(KeyCode::KeyJ);
+    let switch = no_mods && keys.just_pressed(KeyCode::KeyT);
+    let pointer = mouse.just_pressed(MouseButton::Right);
+    if !toggle && placing_mining_tool(mining.as_deref(), geo.as_deref()) {
+        // In particular, RMB cancels the draft or beacon. It must not
+        // dispatch a previously selected train underneath that operation.
+        return;
+    }
+    if !planner.active && !toggle && !pointer && !switch
+        && !(no_mods && keys.any_just_pressed([KeyCode::KeyM, KeyCode::KeyL, KeyCode::KeyB]))
+    {
+        // No idle cursor ray through a full voxel field or selection allocation.
+        return;
+    }
     let ui_captured = panel.as_deref().is_some_and(|p| p.blocked)
         || ui_hits.iter().any(|i| *i != Interaction::None);
-    let placing_building = catalog.as_deref().is_some_and(|c| c.placing());
-    let ground_mode = panel
-        .as_deref()
-        .is_some_and(|p| p.ground_move || p.ground_fire || p.ground_patrol || p.electric_support_target);
-    let catalog_open = panel
+    let ground_mode = ground_order(panel.as_deref());
+    let catalog_open = switch && panel
         .as_deref()
         .is_some_and(|p| construction::context(&scene.sim, p, &edit) != construction::Context::Hidden);
-
-    let hover_pt = windows
-        .single()
-        .ok()
-        .zip(cameras.single().ok())
-        .and_then(|(w, (cam, tf))| cursor_terrain_point(&scene.sim, w, cam, tf));
+    let hover_pt = if !ui_captured && (planner.active || toggle || pointer || switch) {
+        windows
+            .single()
+            .ok()
+            .zip(cameras.single().ok())
+            .and_then(|(w, (cam, tf))| cursor_terrain_point(&scene.sim, w, cam, tf))
+    } else {
+        None
+    };
 
     // Toggle track planner with `KeyJ` (non-conflicting with match reset `KeyR`).
-    if no_mods && !placing_building && keys.just_pressed(KeyCode::KeyJ) {
+    if toggle {
         planner.active = !planner.active;
         if planner.active {
+            mining_regions::take_map_cursor(
+                mining.as_deref_mut(), geo.as_deref_mut(), panel.as_deref_mut(),
+            );
             planner.clear();
             planner.hover = hover_pt;
             scene.notice = planner.notice_text();
@@ -1696,7 +1737,7 @@ fn handle_rail_planner_input(
     }
 
     // `KeyM` mounts a selected mountable building onto the hovered or nearest allied `RailDeck`.
-    if no_mods && keys.just_pressed(KeyCode::KeyM) {
+    if no_mods && scene.sim.battle_mode() && keys.just_pressed(KeyCode::KeyM) {
         if let Some(b_uid) = selected.iter().copied().find(|&uid| {
             scene.sim.units.get(uid).is_some_and(|u| {
                 u.status.alive
@@ -1788,7 +1829,7 @@ fn handle_rail_planner_input(
 
     // `KeyT` near a junction toggles switch branch (only when hovering a real rail junction
     // and no construction catalogue is open to use `T` as a recipe slot hotkey).
-    if no_mods && !catalog_open && keys.just_pressed(KeyCode::KeyT) {
+    if switch && !catalog_open {
         if let Some(node) = hover_pt.and_then(|p| nearest_junction_node(&scene.sim, p, 120)) {
             let out = scene
                 .sim
@@ -2038,6 +2079,43 @@ mod tests {
         sim.published_rail = Some(published);
         assert_eq!(nearest_track_edge_s(&sim, [308, 16, 200], 64), Some((3, 208)));
         assert_eq!(nearest_track_edge_s(&sim, [260, 16, 200], 64), Some((3, 160)));
+    }
+
+    #[test]
+    fn railway_and_mining_claim_the_world_pointer_exclusively() {
+        let mut mining = mining_regions::ToolState::default();
+        let mut geo = geo_scan::GeoScanState::default();
+        mining.active_tool = true;
+        mining.drag_anchor = Some([101, 129]);
+        mining.selected_region = Some(6);
+        geo.pending_deploy = Some([42, 256]);
+        assert!(placing_mining_tool(Some(&mining), Some(&geo)));
+        mining_regions::take_map_cursor(Some(&mut mining), Some(&mut geo), None);
+        assert!(mining.drag_anchor.is_none());
+        assert!(!placing_mining_tool(Some(&mining), Some(&geo)));
+        assert_eq!(mining.selected_region, Some(6));
+        assert_eq!(geo.pending_deploy, Some([42, 256]));
+
+        let mut app = App::new();
+        app.insert_resource(mining)
+            .insert_resource(geo)
+            .init_resource::<RailRenderState>()
+            .init_resource::<RailPlanner>()
+            .add_systems(Update, reset_rail_planner_when_inactive);
+        for use_quarry in [false, true] {
+            let world = app.world_mut();
+            world.resource_mut::<geo_scan::GeoScanState>().placing_beacon = !use_quarry;
+            world.resource_mut::<mining_regions::ToolState>().active_tool = use_quarry;
+            let mut planner = world.resource_mut::<RailPlanner>();
+            planner.active = true;
+            planner.lanes = 3;
+            planner.waypoints.push([100, 16, 200]);
+            planner.hover = Some([200, 16, 200]);
+            app.update();
+            let planner = app.world().resource::<RailPlanner>();
+            assert!(!planner.active && planner.waypoints.is_empty() && planner.hover.is_none());
+            assert_eq!(planner.lanes, 3, "the depot must keep the chosen deck width");
+        }
     }
 
     #[test]

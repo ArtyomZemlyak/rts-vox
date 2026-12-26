@@ -849,6 +849,63 @@ fn focus_camera_on_region(edit: &mut Workshop, scene: &mut Scene, r: &MiningRegi
     focus_camera_on_xz(edit, scene, r.center());
 }
 
+/// Starting a fresh map tool must release unfinished gestures. Existing
+/// beacons, pending deployments and registered mining regions stay in the world.
+pub(super) fn take_map_cursor(
+    state: Option<&mut ToolState>,
+    geo: Option<&mut geo_scan::GeoScanState>,
+    panel: Option<&mut panel::Panel>,
+) {
+    if let Some(state) = state {
+        state.cancel_tool();
+    }
+    if let Some(geo) = geo {
+        geo.cancel_placing();
+    }
+    if let Some(p) = panel {
+        p.construction_kind = None;
+        p.clear_ground_modes();
+        p.electric_support_target = false;
+    }
+}
+
+enum Placement {
+    Quarry,
+    Beacon,
+}
+
+fn toggle_placement(
+    target: Placement,
+    state: &mut ToolState,
+    geo: &mut geo_scan::GeoScanState,
+    panel: Option<&mut panel::Panel>,
+) -> String {
+    match target {
+        Placement::Quarry if state.active_tool => {
+            state.cancel_tool();
+            "Инструмент разметки участка закрыт".into()
+        }
+        Placement::Beacon if geo.placing_beacon => {
+            geo.cancel_placing();
+            "Сброс сейсмомаяка отменён".into()
+        }
+        Placement::Quarry => {
+            take_map_cursor(Some(state), Some(geo), panel);
+            state.active_tool = true;
+            geo.selected_beacon = None;
+            "Участок добычи [G] · протяните прямоугольник ЛКМ · [Tab] карьер или только руда".into()
+        }
+        Placement::Beacon => {
+            take_map_cursor(Some(state), Some(geo), panel);
+            geo.placing_beacon = true;
+            format!(
+                "Геозонд [H] · ЛКМ по рельефу для сброса сейсмомаяка · радиус {} м",
+                geo_scan::T1_RADIUS_CELLS / 10
+            )
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn handle_ui_and_world_input(
     mut state: ResMut<ToolState>,
@@ -919,21 +976,8 @@ fn handle_ui_and_world_input(
     if panel.as_ref().is_some_and(|p| p.mining_region_toggle) {
         if let Some(p) = panel.as_mut() {
             p.mining_region_toggle = false;
-            p.construction_kind = None;
-            p.clear_ground_modes();
         }
-        state.active_tool = !state.active_tool;
-        state.drag_anchor = None;
-        state.drag_cursor = None;
-        if state.active_tool {
-            geo.cancel_placing();
-            geo.selected_beacon = None;
-        }
-        scene.notice = if state.active_tool {
-            "Участок добычи [G]: протяните прямоугольник ЛКМ по рельефу. [Tab] — Карьер / Только руда.".into()
-        } else {
-            "Инструмент разметки участка закрыт".into()
-        };
+        scene.notice = toggle_placement(Placement::Quarry, &mut state, &mut geo, panel.as_deref_mut());
     }
 
     // Handle UI button presses.
@@ -943,38 +987,14 @@ fn handle_ui_and_world_input(
         }
         match btn {
             RegionButton::ToggleTool => {
-                state.active_tool = !state.active_tool;
-                state.drag_anchor = None;
-                state.drag_cursor = None;
-                if state.active_tool {
-                    geo.cancel_placing();
-                    geo.selected_beacon = None;
-                    if let Some(p) = panel.as_mut() {
-                        p.construction_kind = None;
-                        p.clear_ground_modes();
-                    }
-                    scene.notice =
-                        "Участок добычи [G]: протяните прямоугольник ЛКМ по рельефу. [Tab] — Карьер / Только руда."
-                            .into();
-                } else {
-                    scene.notice = "Инструмент разметки участка закрыт".into();
-                }
+                scene.notice = toggle_placement(
+                    Placement::Quarry, &mut state, &mut geo, panel.as_deref_mut(),
+                );
             }
             RegionButton::ToggleBeacon => {
-                geo.placing_beacon = !geo.placing_beacon;
-                if geo.placing_beacon {
-                    state.cancel_tool();
-                    if let Some(p) = panel.as_mut() {
-                        p.construction_kind = None;
-                        p.clear_ground_modes();
-                    }
-                    scene.notice =
-                        "Геозонд [H]: кликните ЛКМ по рельефу для сброса сейсмомаяка (3D-рентген R 64 м)."
-                            .into();
-                } else {
-                    geo.cancel_placing();
-                    scene.notice = "Сброс сейсмомаяка отменён".into();
-                }
+                scene.notice = toggle_placement(
+                    Placement::Beacon, &mut state, &mut geo, panel.as_deref_mut(),
+                );
             }
             RegionButton::SelectChip(idx) => {
                 let target_reg = allied_regions(&scene.sim).get(idx).cloned().cloned();
@@ -1193,9 +1213,10 @@ fn handle_ui_and_world_input(
                     if let Some(b) = geo.beacons.iter_mut().find(|b| b.id == sel) {
                         if b.start_t2_calibration() {
                             scene.notice = format!(
-                                "Сейсмомаяк #{:02}: калибровка Т2 ({:.1} с) — R 84 м и оценка запасов",
+                                "Сейсмомаяк #{:02} · калибровка Т2 ({:.1} с) · радиус {} м и оценка запасов",
                                 sel + 1,
-                                geo_scan::T2_CALIBRATE_S
+                                geo_scan::T2_CALIBRATE_S,
+                                geo_scan::T2_RADIUS_CELLS / 10
                             );
                         }
                     }
@@ -1234,46 +1255,13 @@ fn handle_ui_and_world_input(
     let hotkeys_ok = !pilot.as_ref().is_some_and(|p| p.active())
         && !overrides.as_ref().is_some_and(|o| o.editing.is_some())
         && !catalog.as_ref().is_some_and(|c| c.placing());
-    if hotkeys_ok && keys.just_pressed(KeyCode::KeyG) {
-        let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-        if !ctrl {
-            state.active_tool = !state.active_tool;
-            state.drag_anchor = None;
-            state.drag_cursor = None;
-            if state.active_tool {
-                geo.cancel_placing();
-                geo.selected_beacon = None;
-                if let Some(p) = panel.as_mut() {
-                    p.construction_kind = None;
-                    p.clear_ground_modes();
-                }
-                scene.notice =
-                    "Участок добычи [G]: протяните прямоугольник ЛКМ по рельефу. [Tab] — Карьер / Только руда."
-                        .into();
-            } else {
-                scene.notice = "Инструмент разметки участка закрыт".into();
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    if hotkeys_ok && !ctrl {
+        for (key, tool) in [(KeyCode::KeyG, Placement::Quarry), (KeyCode::KeyH, Placement::Beacon)] {
+            if keys.just_pressed(key) {
+                scene.notice = toggle_placement(tool, &mut state, &mut geo, panel.as_deref_mut());
+                keys.clear_just_pressed(key);
             }
-            keys.clear_just_pressed(KeyCode::KeyG);
-        }
-    }
-    if hotkeys_ok && keys.just_pressed(KeyCode::KeyH) {
-        let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-        if !ctrl {
-            geo.placing_beacon = !geo.placing_beacon;
-            if geo.placing_beacon {
-                state.cancel_tool();
-                if let Some(p) = panel.as_mut() {
-                    p.construction_kind = None;
-                    p.clear_ground_modes();
-                }
-                scene.notice =
-                    "Геозонд [H]: кликните ЛКМ по рельефу для сброса сейсмомаяка (радиус 28 м)."
-                        .into();
-            } else {
-                geo.cancel_placing();
-                scene.notice = "Сброс сейсмомаяка отменён".into();
-            }
-            keys.clear_just_pressed(KeyCode::KeyH);
         }
     }
     if (state.active_tool || geo.placing_beacon || geo.selected_beacon.is_some())
@@ -1321,7 +1309,10 @@ fn handle_ui_and_world_input(
                     geo.pending_deploy = Some(xz);
                     geo.cancel_placing();
                     state.selected_region = None;
-                    scene.notice = "Сейсмомаяк установлен · 3D-рентген пластов R 64 м".into();
+                    scene.notice = format!(
+                        "Сейсмомаяк установлен · радиус {} м",
+                        geo_scan::T1_RADIUS_CELLS / 10
+                    );
                 } else {
                     scene.notice = format!(
                         "Геозонд на перезарядке ({:.1} с)",
@@ -2663,7 +2654,11 @@ fn refresh_ui(
                     }
                 } else if geo.placing_beacon {
                     (
-                        "ЛКМ по рельефу · 3D-рентген пластов R 64 м (помехи >40 м)".into(),
+                        format!(
+                            "ЛКМ по рельефу · радиус {} м · помехи после {:.0} м",
+                            geo_scan::T1_RADIUS_CELLS / 10,
+                            geo_scan::T1_CLEAR_RADIUS_F * 0.1
+                        ),
                         theme::MUTED,
                     )
                 } else if let Some(b) = selected_beacon {
@@ -2756,7 +2751,10 @@ fn refresh_ui(
                 } else if let Some(b) = selected_beacon {
                     if b.is_calibrating() {
                         (
-                            "Калибровка Т2: расширение до R 84 м и оценка запасов...".into(),
+                            format!(
+                                "Калибровка Т2 · радиус {} м и оценка запасов",
+                                geo_scan::T2_RADIUS_CELLS / 10
+                            ),
                             theme::AMBER,
                         )
                     } else if !b.is_calibrated_t2() {
@@ -2850,6 +2848,28 @@ fn refresh_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beacon_and_quarry_use_the_actual_range_and_release_other_gestures() {
+        let mut state = ToolState::default();
+        let mut geo = geo_scan::GeoScanState::default();
+        let mut panel = panel::Panel::new(false, false);
+        panel.electric_support_target = true;
+        panel.ground_patrol = true;
+        toggle_placement(Placement::Quarry, &mut state, &mut geo, Some(&mut panel));
+        assert!(state.active_tool && !panel.electric_support_target && !panel.ground_patrol);
+        state.drag_anchor = Some([40, 100]);
+        state.drag_cursor = Some([160, 220]);
+        let notice = toggle_placement(Placement::Beacon, &mut state, &mut geo, None);
+        assert!(notice.contains(&format!("{} м", geo_scan::T1_RADIUS_CELLS / 10)));
+        assert!(geo.placing_beacon && !state.active_tool && state.drag_anchor.is_none());
+        assert!(state.drag_cursor.is_none());
+        geo.hover_xz = Some([144, 99]);
+        toggle_placement(Placement::Quarry, &mut state, &mut geo, None);
+        assert!(state.active_tool && !geo.placing_beacon && geo.hover_xz.is_none());
+        toggle_placement(Placement::Quarry, &mut state, &mut geo, None);
+        assert!(!state.active_tool && !geo.placing_beacon);
+    }
 
     #[test]
     fn tool_state_draft_rect_normalizes_drag_corners_and_probe() {
