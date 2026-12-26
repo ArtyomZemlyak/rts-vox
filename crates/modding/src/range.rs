@@ -1268,6 +1268,12 @@ pub struct RangeLayout {
     /// Optional authored modular railway lines (prebuilt or planned).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rails: Vec<crate::rail::RangeRailLine>,
+    /// Optional authored level crossings placed on prebuilt railway edges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rail_crossings: Vec<crate::rail::RangeRailCrossing>,
+    /// Optional authored starting train consists spawned on prebuilt railway edges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rail_trains: Vec<crate::rail::RangeRailTrain>,
 }
 fn stock_ground() -> i32 {
     16
@@ -1901,6 +1907,15 @@ impl RangeLayout {
         }
         if let Some(e) = &r.economy {
             e.validate()?;
+        }
+        for line in &r.rails {
+            line.validate(r.size)?;
+        }
+        if r.rail_trains.len() > crate::rail::MAX_TRAINS {
+            return Err("too many authored rail trains".into());
+        }
+        for train in &r.rail_trains {
+            train.validate(r.units.len())?;
         }
         Ok(())
     }

@@ -8064,17 +8064,23 @@ impl BlastRange {
         mut layout: RangeLayout,
     ) -> Result<Self, String> {
         economy::produce::starting_crews(&mut layout);
-        Self::with_saved_layout(config, layout)
+        Self::with_saved_layout(config, layout, true)
     }
 
     /// A snapshot already records its complete starting roster. Reapplying
     /// today's scenario defaults here would silently change older saves.
-    fn with_saved_layout(mut config: ExplosionConfig, layout: RangeLayout) -> Result<Self, String> {
+    fn with_saved_layout(
+        mut config: ExplosionConfig,
+        layout: RangeLayout,
+        init_rails: bool,
+    ) -> Result<Self, String> {
         placement::Validator::default()
             .validate(&layout)
             .map_err(|e| e.to_string())?;
         config.unit_ablation_resistance = layout.unit_resistance;
-        Ok(Self::build(config, Some(layout)))
+        let extended = true;
+        let witness = config.unit_ablation_resistance > 0;
+        Ok(Self::build_scene(config, Some(layout), extended, witness, init_rails))
     }
 
     /// Replace an experiment in place. All recoverable validation happens
@@ -8198,13 +8204,14 @@ impl BlastRange {
     fn build(config: ExplosionConfig, layout: Option<RangeLayout>) -> Self {
         let extended = layout.is_some() || config.motion == ProjectileMotion::Direct;
         let witness = config.unit_ablation_resistance > 0;
-        Self::build_scene(config, layout, extended, witness)
+        Self::build_scene(config, layout, extended, witness, true)
     }
     fn build_scene(
         config: ExplosionConfig,
         layout: Option<RangeLayout>,
         extended: bool,
         witness: bool,
+        init_rails: bool,
     ) -> Self {
         let size = layout.as_ref().map_or(SIZE, |r| r.size);
         let world = World::new(
@@ -8482,7 +8489,9 @@ impl BlastRange {
         result.turret = crate::turret::Traverse::new(result.aim_angle());
         result.gun.update_pose(result.turret.angle);
         result.sync_ground_admission();
-        result.init_layout_rails();
+        if init_rails {
+            result.init_layout_rails();
+        }
         if let Some(layout) = result
             .layout
             .as_ref()
@@ -10310,9 +10319,9 @@ impl BlastRange {
         check_world(layout.as_ref().map_or(SIZE, |layout| layout.size))?;
         observe("world_allocation", bytes.len() - s.left(), None);
         let mut r = if let Some(layout) = layout {
-            Self::with_saved_layout(config, layout).ok()?
+            Self::with_saved_layout(config, layout, false).ok()?
         } else {
-            Self::build_scene(config, None, extended, witness)
+            Self::build_scene(config, None, extended, witness, false)
         };
         // Clear any layout-initialized railway state so snapshots without Envelope 99
         // never inherit stale `init_layout_rails()` networks or spans (`P0-04`).

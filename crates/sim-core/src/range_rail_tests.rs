@@ -1242,6 +1242,15 @@ fn rail_frontline_ron_scenario_loads_and_steps_cleanly() {
         rails.sections.iter().flatten().any(|s| s.kind == SectionKind::Trench),
         "frontline southern rock corridor must classify as SectionKind::Trench"
     );
+    assert!(
+        rails.sections.iter().flatten().any(|s| s.kind == SectionKind::Bridge),
+        "frontline canyon mainline must classify as SectionKind::Bridge"
+    );
+    assert!(!r.dynamic_spans.is_empty(), "bridge span must register collapsible DynamicSpan");
+    assert_eq!(rails.crossings.len(), 1, "frontline crossing must register");
+    assert_eq!(rails.trains.iter().flatten().count(), 2, "armored frontline train + borer must spawn");
+    let front_train = rails.trains[0].as_ref().expect("frontline armored train");
+    assert_eq!(front_train.cars[1].mounted.len(), 2, "two turrets must mount onto 3x3 RailDeck");
 
     for _ in 0..20 {
         r.step();
@@ -2151,13 +2160,31 @@ fn polish_rail_field_factory_rally_loader_buffer_drain_and_stock_skirmish_28() {
         .with_ground_level(80)
         .expect("skirmish 28 shifts cleanly to ground_level 80");
     let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
-    let mut r_skirm = BlastRange::with_layout(cfg, layout).expect("skirmish 28 builds BlastRange");
+    let mut r_skirm = BlastRange::with_layout(cfg.clone(), layout).expect("skirmish 28 builds BlastRange");
     r_skirm.start_battle().unwrap();
-    assert_eq!(r_skirm.rails.as_ref().unwrap().edges.iter().flatten().count(), 4);
-    assert_eq!(r_skirm.rails.as_ref().unwrap().loaders.len(), 2);
-    assert_eq!(r_skirm.rails.as_ref().unwrap().depots.len(), 1);
-    r_skirm.step();
-    assert!(r_skirm.matter.economy.ledger.balanced());
+    {
+        let rails = r_skirm.rails.as_ref().unwrap();
+        assert_eq!(rails.edges.iter().flatten().count(), 4);
+        assert_eq!(rails.loaders.len(), 2);
+        assert_eq!(rails.depots.len(), 1);
+        assert_eq!(rails.crossings.len(), 1);
+        assert_eq!(rails.trains.iter().flatten().count(), 2);
+        assert!(rails.sections.iter().flatten().any(|s| s.kind == SectionKind::Bridge));
+        assert!(rails.sections.iter().flatten().any(|s| s.kind == SectionKind::Trench));
+        assert_eq!(rails.trains[0].as_ref().unwrap().cars[1].mounted.len(), 2);
+    }
+    for _ in 0..5 {
+        r_skirm.step();
+        assert!(r_skirm.matter.economy.ledger.balanced());
+    }
+    let snap = r_skirm.snapshot();
+    let mut restored_skirm = BlastRange::restore(cfg, &snap).expect("skirmish 28 snapshot restores");
+    assert_eq!(r_skirm.state_hash(), restored_skirm.state_hash());
+    for _ in 0..5 {
+        r_skirm.step();
+        restored_skirm.step();
+    }
+    assert_eq!(r_skirm.state_hash(), restored_skirm.state_hash());
 
     // 2. Verify `Order::Rally` on `RailFieldFactory` (`P2-8`) and `RailLoader` buffer drain
     //    when toggled to `UnloadFromTrain` (`P2-6`)!

@@ -1,52 +1,90 @@
 (
     title: "Железнодорожный рубеж",
-    briefing: "Многопутная ж/д база (1–8 полос): депо сборки составов, два портала погрузки (база и карьер), 3-путная стрелка в укреплённую скальную траншею и скальный хребет для проходки туннеля буром «Крот». Собирайте бронепоезда в депо, монтируйте турели [M] на платформы и бейте вражеский гарнизон.",
+    briefing: "Модульная 3-путная бронемагистраль с мостом на опорах над каньоном, переездом со шлагбаумом, депо, двумя порталами погрузки, укреплённой траншеей и скальным хребтом под нативный туннель. Бронепоезд «Фронт» (с башнями на широкой платформе) и буровой состав «Крот» уже на путях — управляйте составами ПКМ/Shift+ПКМ, бурите [B], стройте пути [J].",
     world_height: Some(256),
     world_side: Some(1536),
+    ground_level: Some(32),
     ready: Some((store: 500000000)),
     zone: (
         name: "Железнодорожный рубеж",
         min: (32, 32),
         max: (1504, 1504),
-        spawn: (80, 16, 80),
-        target: (1280, 16, 1280),
+        spawn: (180, 32, 680),
+        target: (1040, 32, 1060),
     ),
     idle_enemies: false,
-    focus: Some(4),
+    focus: Some(8),
     blocks: [
-        // Ровная база полигона (очистка рельефа при запуске поверх range-km).
-        (min: (32, 0, 32), max: (1504, 160, 1504), material: 0),
-        (min: (32, 0, 32), max: (1504, 16, 1504), material: 1),
-        // Укреплённые скальные борта 3-путной фронтовой траншеи (z = 1150..1430, x = 820).
-        (min: (680, 16, 1150), max: (750, 48, 1430), material: 6),
-        (min: (890, 16, 1150), max: (960, 48, 1430), material: 6),
-        // Скальный хребет на востоке для проходки нативного горизонтального туннеля (x = 1140..1400).
-        (min: (1140, 16, 520), max: (1400, 96, 840), material: 6),
+        // Глубокий каньон под 3-путным ж/д мостом (просвет 28 клеток, дно y = 4 — техника проезжает под мостом!).
+        (min: (540, 4, 220), max: (680, 32, 1240), material: 0),
+        // Укреплённые скальные борта 3-путной фронтовой траншеи (x = 1040, z = 1140..1380).
+        (min: (910, 32, 1140), max: (960, 64, 1380), material: 6),
+        (min: (1120, 32, 1140), max: (1170, 64, 1380), material: 6),
+        // Скальный хребет на востоке для проходки нативного горизонтального туннеля (x = 1264..1480).
+        (min: (1264, 32, 540), max: (1480, 112, 820), material: 6),
         // Железорудная залежь рядом с карьерным погрузчиком (mat = 17, ferrite).
-        (min: (740, 16, 360), max: (920, 32, 460), material: 17),
+        (min: (780, 32, 380), max: (940, 48, 480), material: 17),
     ],
     rails: [
-        // 3-путная главная магистраль: депо -> разгрузочный портал у базы -> развилка [540, 16, 680] -> карьерный портал.
-        (waypoints: [(100, 16, 680), (980, 16, 680)], lanes: 3, allied: true, prebuilt: true),
-        // Плавная 3-путная стрелка (R >= 400, 45° съезд + 45° дуга) в южную фронтовую траншею.
-        (waypoints: [(540, 16, 680), (820, 16, 960), (820, 16, 1440)], lanes: 3, allied: true, prebuilt: true),
-        // 1-путная ветка до портала скального хребта (дальше бурит RailBorer «Крот»).
-        (waypoints: [(980, 16, 680), (1140, 16, 680)], lanes: 1, allied: true, prebuilt: true),
+        // edge 0: 3-путная магистраль с депо, переездом, базовым разгрузчиком и 3-путным мостом над каньоном.
+        (waypoints: [(100, 32, 680), (760, 32, 680)], lanes: 3, allied: true, prebuilt: true),
+        // edge 1: 3-путное продолжение к карьерному погрузчику.
+        (waypoints: [(760, 32, 680), (940, 32, 680)], lanes: 3, allied: true, prebuilt: true),
+        // edge 2: плавная 3-путная стрелка (R >= 400, 45° дуга) в южную укреплённую траншею.
+        (waypoints: [(760, 32, 680), (1040, 32, 960), (1040, 32, 1400)], lanes: 3, allied: true, prebuilt: true),
+        // edge 3: 1-путная ветка до портала скального хребта (дальше бурит RailBorer «Крот»).
+        (waypoints: [(940, 32, 680), (1260, 32, 680)], lanes: 1, allied: true, prebuilt: true),
+    ],
+    rail_crossings: [
+        // Переезд со шлагбаумом между депо и разгрузочным порталом базы (x = 340, z = 680).
+        (edge: 0, s: 240),
+    ],
+    rail_trains: [
+        // 3-путный бронепоезд «Фронт» (локомотив + широкая 3x3 платформа с башнями + рудовоз) на южной ветке.
+        (
+            allied: true,
+            edge: 2,
+            s: 540,
+            dir: 1,
+            lanes: 3,
+            cars: [
+                (RailLoco, 1, 2),
+                (RailDeck, 3, 3),
+                (RailWagon, 1, 2),
+            ],
+            mounts: [
+                (car_index: 1, unit_index: 8, offset: (-42, 16, 0), yaw: 0),
+                (car_index: 1, unit_index: 9, offset: (42, 16, 0), yaw: 0),
+            ],
+        ),
+        // Буровой состав «Крот» (проходческий щит + локомотив) прямо у скального хребта — нажмите [B] для бурения.
+        (
+            allied: true,
+            edge: 3,
+            s: 296,
+            dir: 1,
+            lanes: 1,
+            cars: [
+                (RailBorer, 1, 2),
+                (RailLoco, 1, 2),
+            ],
+        ),
     ],
     units: [
-        (kind: Base, allied: true, at: (200, 16, 420)),
-        (kind: GrebenStorage, allied: true, at: (440, 16, 480)),
-        (kind: PowerPlantT1, allied: true, at: (200, 16, 220)),
-        (kind: Crawler, allied: true, at: (820, 16, 520)),
-        (kind: RailDepot, allied: true, at: (200, 16, 680)),
-        (kind: RailLoader, allied: true, at: (440, 16, 680)),
-        (kind: RailLoader, allied: true, at: (820, 16, 680)),
-        (kind: Commander, allied: true, at: (200, 16, 900)),
-        (kind: TurretT1, allied: true, at: (360, 16, 900)),
-        (kind: ArtilleryTurretT2, allied: true, at: (500, 16, 900)),
-        (kind: Base, allied: false, at: (1280, 16, 1280)),
-        (kind: Tank, allied: false, at: (1080, 16, 1100)),
-        (kind: Tank, allied: false, at: (1080, 16, 1280)),
-        (kind: TurretT1, allied: false, at: (1080, 16, 960)),
+        (kind: Base, allied: true, at: (200, 32, 420)),
+        (kind: GrebenStorage, allied: true, at: (420, 32, 480)),
+        (kind: PowerPlantT1, allied: true, at: (200, 32, 220)),
+        (kind: Crawler, allied: true, at: (860, 32, 520)),
+        (kind: RailDepot, allied: true, at: (180, 32, 680)),
+        (kind: RailLoader, allied: true, at: (420, 32, 680)),
+        (kind: RailLoader, allied: true, at: (840, 32, 680)),
+        (kind: Commander, allied: true, at: (200, 32, 900)),
+        (kind: TurretT1, allied: true, at: (820, 32, 980)),
+        (kind: ArtilleryTurretT2, allied: true, at: (820, 32, 1080)),
+        (kind: Tank, allied: true, at: (610, 4, 860)),
+        (kind: Base, allied: false, at: (1320, 32, 1280)),
+        (kind: Tank, allied: false, at: (1200, 32, 1120)),
+        (kind: Tank, allied: false, at: (1220, 32, 1280)),
+        (kind: TurretT1, allied: false, at: (1200, 32, 980)),
     ],
 )
