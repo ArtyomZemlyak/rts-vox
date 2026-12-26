@@ -938,7 +938,7 @@ mod tests {
     fn survey_tracks_real_roads_and_wet_banks() {
         let fields = world_quality::built_in();
         assert_eq!(fields.grid(), [625, 625]);
-        assert_eq!(fields.layers(), render::ground_survey::HORIZON_LAYERS);
+        assert_eq!(fields.layers(), render::ground_survey::RETURN_LAYERS);
         assert_eq!(fields.pixels().len(), 625 * 625 * fields.layers() as usize * 4);
         assert!(fields.channel(3024, 3024, 1, 1) < 0.05);
         assert!(fields.channel(3450, 4420, 2, 2) > 0.42);

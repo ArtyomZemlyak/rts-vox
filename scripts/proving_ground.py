@@ -28,6 +28,7 @@ HOME = DATA / "asset-studio/world"
 MAP = DATA / f"range-{SLUG}.ron"
 EROSION = HOME / "range-erosion.bin"
 MASSIF = HOME / "range-massif.bin"
+HIGHLANDS = HOME / "range-highlands.bin"
 RECIPE = HOME / f"{SLUG}-kit.json"
 BINDINGS = HOME / f"{SLUG}.bin"
 OUTPUT = kit.ROOT / "out" / SLUG
@@ -537,12 +538,12 @@ def weather_faces(grid):
                   if 0<i+u<n-1 and 0<j+v<n-1}
 
 
-def heightfield(apply_erosion=True):
+def heightfield(apply_erosion=True, *, source=None):
     axis = range(CELL // 2, SIDE, CELL)
-    topo = zlib.decompress(MASSIF.read_bytes())
+    topo = zlib.decompress((source or HIGHLANDS).read_bytes())
     count = len(axis)**2
     if len(topo) != 3*count:
-        raise ValueError("Rebuild range-massif.bin with range_massif.py")
+        raise ValueError(f"{source or HIGHLANDS} should contain 625 × 625 surveyed samples")
     ridges = memoryview(topo)[2*count:].cast("b")
     values = iter((hi<<8)+lo for hi,lo in zip(topo[:2*count:2],topo[1:2*count:2]))
     grid = [[hinterland(x,z,sample(x,z),next(values),ridges[i+j*len(axis)])

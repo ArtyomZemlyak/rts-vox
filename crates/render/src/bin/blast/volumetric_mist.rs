@@ -313,7 +313,7 @@ struct ViewVolumetricMist {
     frame_index: u32,
     history_valid: bool,
     enabled: bool,
-    prev_unjittered_clip_from_world: Mat4,
+    prev_sampled_clip_from_world: Mat4,
     prev_clip_from_view: Option<Mat4>,
     prev_world_from_view: Option<Mat4>,
     prev_scene_sig: Option<(u64, Mood, bool)>,
@@ -375,7 +375,7 @@ impl ViewVolumetricMist {
             frame_index: 0,
             history_valid: false,
             enabled: false,
-            prev_unjittered_clip_from_world: Mat4::IDENTITY,
+            prev_sampled_clip_from_world: Mat4::IDENTITY,
             prev_clip_from_view: None,
             prev_world_from_view: None,
             prev_scene_sig: None,
@@ -569,7 +569,9 @@ fn prepare_volumetric_mist(
         let world_from_view = view.world_from_view.to_matrix();
         let view_from_world = world_from_view.inverse();
         let forward = (-world_from_view.z_axis.truncate()).normalize_or_zero().extend(0.);
-        let unjittered_clip_from_world = view.clip_from_view * view_from_world;
+        // The depth stored by this pass came from the jittered projection.
+        // Match that exact pixel lattice when reading the next frame.
+        let sampled_clip_from_world = sampled_proj * view_from_world;
         let world_from_clip = world_from_view * sampled_proj.inverse();
         let is_ortho = view.clip_from_view.w_axis.w.abs() > 0.5;
         let ortho_span = if is_ortho {
@@ -614,16 +616,16 @@ fn prepare_volumetric_mist(
                     prev_clip_mat,
                     prev_world_mat,
                 );
-            if !continuous {
-                v.history_valid = false;
-            }
+            // Only a completed draw makes this matrix a valid history.
+            // Skipped frames (including a pipeline reload) leave it invalid.
+            v.history_valid = false;
             let prev_c = if continuous {
-                prev_view.map_or(v.prev_unjittered_clip_from_world, |p| p.clip_from_world)
+                v.prev_sampled_clip_from_world
             } else {
-                unjittered_clip_from_world
+                sampled_clip_from_world
             };
             v.prev_scene_sig = Some(scene_sig);
-            v.prev_unjittered_clip_from_world = unjittered_clip_from_world;
+            v.prev_sampled_clip_from_world = sampled_clip_from_world;
             v.prev_clip_from_view = Some(view.clip_from_view);
             v.prev_world_from_view = Some(world_from_view);
             v.frame_index = v.frame_index.wrapping_add(1);
@@ -666,13 +668,13 @@ fn prepare_volumetric_mist(
             v.uniform_offset = gpu.uniforms.push(&u);
             continue;
         } else {
-            (false, unjittered_clip_from_world, 0u32)
+            (false, sampled_clip_from_world, 0u32)
         };
 
         let mut created = ViewVolumetricMist::new(&device, full_size, upsample_pipe);
         created.enabled = prof.enabled;
         created.prev_scene_sig = Some(scene_sig);
-        created.prev_unjittered_clip_from_world = unjittered_clip_from_world;
+        created.prev_sampled_clip_from_world = sampled_clip_from_world;
         created.prev_clip_from_view = Some(view.clip_from_view);
         created.prev_world_from_view = Some(world_from_view);
         let u = VolumetricMistUniform {
@@ -1114,6 +1116,93 @@ mod tests {
             mist_cloud_pivot(&p, custom_size, 272.0),
             Vec3::new(2048.0, 272.0, 3072.0)
         );
+    }
+
+    #[test]
+    fn valley_column_and_history_use_physical_distance_at_every_zoom() {
+        let mut p = GasParams::default();
+        Mood::Golden.for_site(render::look::scene(), &mut p, true);
+        p.world_quality = Vec4::new(1.0, 0.0, 2.0, 0.0);
+        // Firing range, quarry, crossing, whole map and vertical survey.
+        for [x, y, z, ax, ay, az, height] in [
+            [5725.439, 961.393, 2706.433, 5563.439, 269.393, 3816.433, 590.256],
+            [3635.844, 1144.615, 2998.105, 3444.643, 327.880, 4308.185, 796.846],
+            [5894.032, 4174.332, -2033.550, 4888.226, -122.074, 4858.084, 6560.0],
+            [6528.235, 5928.574, -5471.237, 5057.397, -354.265, 4606.727, 9850.0],
+            [4813.0, 5050.0, 5231.0, 4813.0, 275.0, 5001.0, 12500.0],
+        ] {
+            let eye = Vec3::new(x, y, z);
+            let aim = Vec3::new(ax, ay, az);
+            let view = Mat4::look_at_rh(eye, aim, Vec3::Y);
+            let ray = (aim - eye).normalize();
+            let prof = mist_profile(Mood::Golden, &p, true, height);
+            let h = prof.scale_height_dm;
+            let surface = eye + ray * ((272.0 - eye.y) / ray.y);
+            let column = |length: f32| (1.0 - (ray.y * length / h).exp()) * h / -ray.y;
+            let path = (surface.distance(eye) - prof.near_clear_dm).min(prof.max_march_dm);
+            let reference = column(path);
+            assert!(reference > 95.0);
+            for (near, far) in [(1.0, 20000.0), (-1.65 * height, 35000.0), (surface.distance(eye) - 1.0, 20000.0)] {
+                let w = height * (8.0 / 9.0);
+                let projection = Mat4::orthographic_rh(-w, w, -height * 0.5, height * 0.5, far, near);
+                let m = projection * view;
+                let inv = view.inverse() * projection.inverse();
+                let ndc = m.project_point3(surface);
+                let origin = inv.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
+                let hit = inv.project_point3(ndc);
+                let ro = origin + ray * (eye - origin).dot(ray);
+                let distance = (hit - ro).dot(ray);
+                let start = (distance - prof.max_march_dm).max(prof.near_clear_dm);
+                assert!((column(distance - start) - reference).abs() < 0.01);
+                // Even when the near plane moves a kilometre back, the
+                // edge reconstruction and the primary integral agree.
+                let dir = (-inv.z_axis.truncate()).normalize();
+                let edge_ro = origin + dir * (eye - origin).dot(dir);
+                let end = (hit - edge_ro).dot(dir);
+                let begin = (end - prof.max_march_dm).max(prof.near_clear_dm);
+                assert!((distance - start - (end - begin)).abs() < 0.03);
+                let dz = (ndc.z - m.project_point3(surface + ray * 64.0).z).abs();
+                let axis = inv.z_axis.truncate();
+                let z = Vec3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z);
+                let current = axis.y.abs().max(0.2 * axis.length()) / (2.0 * h);
+                let history = z.y.abs().max(0.2 * z.length()) / (z.length_squared() * 2.0 * h);
+                for gain in [current, history] {
+                    assert!((dz * gain - (ray.y.abs() * 64.0) / (2.0 * h)).abs() < 0.0002);
+                }
+            }
+        }
+        let src = include_str!("volumetric_mist.wgsl");
+        assert!(src.contains("origin + rd * dot(u.camera.xyz - origin, rd)"));
+        assert!(src.contains("origin + rd * dot(up_u.camera.xyz - origin, rd)"));
+        assert!(src.contains("layer_interval(vec2(max_march"));
+        assert!(src.contains("layer_interval(vec2(far"));
+        assert!(src.contains("depth_error(d, ref_d, gain)"));
+        assert!(src.contains("depth_error(d_full, dh, gain)"));
+    }
+
+    #[test]
+    fn reprojection_never_draws_the_background_into_a_foreground_ray() {
+        // A 49% sub-texel offset in both directions. The nearest depth
+        // belongs to the foreground but three of four colours do not.
+        let w = [0.51_f32 * 0.51, 0.49 * 0.51, 0.49 * 0.51, 0.49 * 0.49];
+        let f = |d: [f32; 4]| {
+            let mut accepted = 0.0;
+            let mut light = 0.0;
+            for (i, depth) in d.into_iter().enumerate() {
+                let err = (depth - 0.8).abs() * 95.0;
+                let a = ((err - 0.05) / 0.15).clamp(0.0, 1.0);
+                let weight = w[i] * (1.0 - a * a * (3.0 - 2.0 * a));
+                accepted += weight;
+                light += weight * if i == 0 { 0.02 } else { 0.34 };
+            }
+            0.02 * (1.0 - accepted) + light
+        };
+        assert!((f([0.8, 0.79, 0.79, 0.0]) - 0.02).abs() < 1e-6);
+        assert!(f([0.8; 4]) > 0.25);
+        let src = include_str!("volumetric_mist.wgsl");
+        assert!(src.contains("textureLoad(prev_depth, q, 0)"));
+        assert!(src.contains("weight * textureLoad(prev_mist, q, 0)"));
+        assert!(!src.contains("textureSampleLevel(prev_mist,"));
     }
 
     #[test]

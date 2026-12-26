@@ -4582,7 +4582,7 @@ fn landscape_clip(
         return;
     };
     ortho.near = 1.;
-    let Some([_, top]) = exterior else { return };
+    let Some([low, top]) = exterior else { return };
     let down = (transform.rotation * Vec3::Z).y;
     if down <= 0. || top == 0 || map_span == 0 {
         return;
@@ -4596,6 +4596,16 @@ fn landscape_clip(
     // nearly horizontal ray in the commander view.
     let extension = (1. - delta / down.max(0.25)).clamp(0., 1.65 * viewport_height);
     ortho.near = 1. - w * extension;
+    // The top edge of the opposite plane can cut away the range when
+    // the eye is pulled back past the default recording distance. Take
+    // the downward ray as far as the bottom of the real heightfield. At
+    // grazing angles bound its travel by the full exterior diagonal.
+    let travel = (transform.translation.y + half - f32::from(low) + 16.)
+        / down.max(0.001);
+    let extent = 5. * map_span as f32;
+    let centre = Vec3::new(0.5 * map_span as f32, f32::from(low), 0.5 * map_span as f32);
+    let limit = transform.translation.distance(centre) + extent * std::f32::consts::FRAC_1_SQRT_2;
+    ortho.far = ortho.far.max(travel.min(limit));
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -41,6 +41,23 @@ const PI: f32 = 3.14159265359;
 const BASIN_SCALE: f32 = 0.47;
 const CLOUD_PERIOD_INV: f32 = 1.0 / 13600.0;
 
+// The last section of an orthographic ray stays on the terrain, even
+// if foreground summits force the near plane behind the camera. Debris
+// in front of the optical cutoff must not receive the column behind it.
+fn layer_interval(range: vec2<f32>, distance: f32, tactical: bool) -> vec2<f32> {
+    let stop = select(min(distance, range.x), distance, tactical);
+    let anchor = max(stop - range.x, range.y);
+    return vec2(max(select(range.y, anchor, tactical), 0.0), stop);
+}
+
+// Perspective reverse Z is reciprocal in distance. Under parallel
+// projection use world distance in units of two atmospheric scale heights.
+// The factor of 0.2 bounds the width for nearly horizontal rays.
+fn depth_error(a: f32, b: f32, ortho_gain: f32) -> f32 {
+    let delta = abs(a - b);
+    return select(delta / max(max(a, b), 1e-6), delta * ortho_gain, ortho_gain > 0.0);
+}
+
 fn safe_dir3(v: vec3<f32>) -> vec3<f32> {
     let l2 = dot(v, v);
     if l2 > 1e-12 {
@@ -240,8 +257,11 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let near_h = u.world_from_clip * vec4<f32>(ndc, 1.0, 1.0);
     let mid_h = u.world_from_clip * vec4<f32>(ndc, 0.5, 1.0);
-    let ro = near_h.xyz / max(abs(near_h.w), 1e-6);
-    let rd = safe_dir3(mid_h.xyz / max(abs(mid_h.w), 1e-6) - ro);
+    let origin = near_h.xyz / max(abs(near_h.w), 1e-6);
+    let rd = safe_dir3(mid_h.xyz / max(abs(mid_h.w), 1e-6) - origin);
+    // Negative near must neither move the air column nor shift a sky
+    // history sample. Project every parallel ray onto the real eye plane.
+    let ro = select(origin, origin + rd * dot(u.camera.xyz - origin, rd), u.valley_cfg.w > 0.5);
 
     let max_march = max(u.march_cfg.x, 100.0);
     let is_sky = d_cur <= 0.0;
@@ -250,13 +270,16 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
     if !is_sky {
         let hit_h = u.world_from_clip * vec4<f32>(ndc, d_cur, 1.0);
         surf_world = hit_h.xyz / max(abs(hit_h.w), 1e-6);
-        t_surf = length(surf_world - ro);
+        t_surf = max(0.0, dot(surf_world - ro, rd));
     }
 
-    let t_start = max(u.march_cfg.y, 0.0);
-    let t_end = min(t_surf, max_march);
-
     let basin = u.temporal_cfg.w > 1.5 && u.valley_cfg.w < 0.5;
+    let field = u.temporal_cfg.w > 1.5;
+    let tactical = field && !basin;
+    let limits = layer_interval(vec2(max_march, u.march_cfg.y), t_surf, tactical);
+    let t_start = limits.x;
+    let t_end = select(limits.y, 0.0, tactical && is_sky);
+
     var inscatter = vec3<f32>(0.0);
     var transmittance = 1.0;
 
@@ -266,7 +289,7 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
         let jitter = spatio_temporal_jitter(hp, u.temporal_cfg.z);
         let sun = safe_dir3(u.sun.xyz);
         var sun_id = $DIRECTIONALu;
-        if basin && u.scatter_cfg.w > 0.0 {
+        if field && u.scatter_cfg.w > 0.0 {
             sun_id = valley_light(sun);
         }
         let cos_theta = dot(rd, sun);
@@ -277,13 +300,13 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
         let valley_y = u.valley_cfg.x;
         let inv_scale_h = 1.0 / max(u.valley_cfg.y, 12.0);
         let wisp_amp = u.valley_cfg.z;
-        let base_sigma = u.mist_cfg.x * u.mist_cfg.w * select(1.0, BASIN_SCALE, basin);
+        let base_sigma = u.mist_cfg.x * u.mist_cfg.w * select(1.0, BASIN_SCALE, field);
         let sun_color = u.key_rgb.rgb * (u.sun.w * u.scatter_cfg.w * u.scatter_cfg.y);
         let sky_color = u.sky.rgb * u.scatter_cfg.z;
         let drift = vec2<f32>(0.009, 0.005) * u.camera.w;
 
         var path: MistPath;
-        if basin {
+        if field {
             let altitude = ro.y - valley_y;
             path = mist_path((altitude + t_start * rd.y) * inv_scale_h,
                 (altitude + t_end * rd.y) * inv_scale_h);
@@ -292,7 +315,7 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
             let q = f32(k) + jitter;
             var t = t_start + q * ds;
             var h_falloff = path.density;
-            if basin {
+            if field {
                 t = mix(t_start, t_end, mist_fraction(path, q / f32(steps)));
             } else {
                 h_falloff = exp(-max(ro.y + rd.y * t - valley_y, 0.0) * inv_scale_h);
@@ -363,36 +386,51 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
                 // Full-res depth is sampled at fp = 2 * hp (uv * full_f = 2 * hp + 0.5),
                 // so half-res texel centers lie at (prev_uv * full_f * 0.5 + 0.25) / half_dims.
                 let prev_half_pos = prev_uv * full_f * 0.5 + vec2<f32>(0.25);
-                let prev_hp = clamp(
-                    vec2<i32>(floor(prev_half_pos)),
-                    vec2<i32>(0),
-                    half_dims - vec2<i32>(1),
-                );
-                let prev_d = textureLoad(prev_depth, prev_hp, 0).r;
-                let prev_sky = prev_d <= 0.0;
-                if prev_sky == is_sky {
-                    let ref_d = select(prev_ndc.z, 0.0, is_sky);
-                    let d_err = abs(prev_d - ref_d) / max(max(prev_d, ref_d), 1e-6);
-                    let disocc = select(1.0 - smoothstep(0.05, 0.20, d_err), 1.0, is_sky);
-                    let motion_uv = length(prev_uv - uv);
-                    let pan_trust = 1.0 - smoothstep(0.08, 0.22, motion_uv);
-                    let trust = disocc * pan_trust;
-                    if trust > 0.02 {
-                        let prev_half_uv = clamp(
-                            prev_half_pos / vec2<f32>(half_dims),
-                            vec2<f32>(0.0),
-                            vec2<f32>(1.0),
-                        );
-                        let hist = textureSampleLevel(prev_mist, linear_clamp, prev_half_uv, 0.0);
-                        // Soft neighborhood clamp prevents trailing shafts on rapid pan.
-                        let hist_clamped = clamp(
-                            hist,
-                            curr * vec4<f32>(0.55, 0.55, 0.55, 0.85) - vec4<f32>(0.01, 0.01, 0.01, 0.06),
-                            curr * vec4<f32>(1.65, 1.65, 1.65, 1.15) + vec4<f32>(0.03, 0.03, 0.03, 0.06),
-                        );
-                        let alpha = mix(1.0, clamp(u.temporal_cfg.y, 0.08, 0.5), trust);
-                        curr = mix(hist_clamped, curr, alpha);
-                    }
+                let ref_d = select(prev_ndc.z, 0.0, is_sky);
+                var gain = 0.0;
+                if u.valley_cfg.w > 0.5 {
+                    // Inverse of the previous projected depth slope. Use
+                    // the previous clip so that a camera cut doesn't alter
+                    // the units of the stored sample.
+                    let m = u.prev_clip_from_world;
+                    let z = vec3(m[0].z, m[1].z, m[2].z);
+                    let slope2 = max(dot(z,z), 1e-16);
+                    gain = max(abs(z.y), 0.2 * sqrt(slope2)) /
+                        (slope2 * 2.0 * max(u.valley_cfg.y, 12.0));
+                }
+                // The four history colours need the same four depth tests.
+                // One nearest depth cannot validate bilinear colour at a
+                // silhouette. Give rejected samples back to the current ray.
+                let origin_px = prev_half_pos - 0.5;
+                let corner = vec2<i32>(floor(origin_px));
+                let frac = fract(origin_px);
+                var accepted = 0.0;
+                var colour = vec4<f32>(0.);
+                for (var i = 0; i < 4; i++) {
+                    let offset = vec2<i32>(i & 1, i >> 1u);
+                    let axis = select(vec2(1.) - frac, frac, offset != vec2(0));
+                    let bilinear = axis.x * axis.y;
+                    if bilinear < 1e-4 { continue; }
+                    let q = clamp(corner + offset, vec2(0), half_dims - vec2(1));
+                    let d = textureLoad(prev_depth, q, 0).r;
+                    if (d <= 0.) != is_sky { continue; }
+                    let dz = depth_error(d, ref_d, gain);
+                    let weight = bilinear * (1. - smoothstep(0.05, 0.20, dz));
+                    if weight <= 0. { continue; }
+                    colour += weight * textureLoad(prev_mist, q, 0);
+                    accepted += weight;
+                }
+                let motion_uv = length(prev_uv - uv);
+                let trust = accepted * (1.0 - smoothstep(0.08, 0.22, motion_uv));
+                if trust > 0.02 {
+                    let hist = colour / accepted;
+                    let hist_clamped = clamp(
+                        hist,
+                        curr * vec4<f32>(0.55, 0.55, 0.55, 0.85) - vec4<f32>(0.01, 0.01, 0.01, 0.06),
+                        curr * vec4<f32>(1.65, 1.65, 1.65, 1.15) + vec4<f32>(0.03, 0.03, 0.03, 0.06),
+                    );
+                    let alpha = mix(1.0, clamp(u.temporal_cfg.y, 0.08, 0.5), trust);
+                    curr = mix(hist_clamped, curr, alpha);
                 }
             }
         }
@@ -417,13 +455,19 @@ fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<
     let near = up_u.world_from_clip * vec4(ndc, 1.0, 1.0);
     let sky = depth <= 0.0;
     let hit = up_u.world_from_clip * vec4(ndc, select(depth, 0.5, sky), 1.0);
-    let ro = near.xyz / max(abs(near.w), 1e-6);
-    let ray = hit.xyz / max(abs(hit.w), 1e-6) - ro;
-    let rd = safe_dir3(ray);
+    let tactics = up_u.valley_cfg.w > 0.5;
+    if tactics && sky { return vec4(0.,0.,0.,1.); }
+    let origin = near.xyz / max(abs(near.w), 1e-6);
+    let point = hit.xyz / max(abs(hit.w), 1e-6);
+    // At depth one, point and origin coincide. Parallel rays always
+    // have the same direction, including directly on the near plane.
+    let rd = safe_dir3(select(point - origin, -up_u.world_from_clip[2].xyz, tactics));
+    let ro = select(origin, origin + rd * dot(up_u.camera.xyz - origin, rd), tactics);
     let far = max(up_u.march_cfg.x, 100.0);
-    let distance = select(length(ray), far, sky);
-    let start = max(up_u.march_cfg.y, 0.0);
-    let end = min(distance, far);
+    let distance = select(max(0.0, dot(point - ro, rd)), far, sky);
+    let limits = layer_interval(vec2(far, up_u.march_cfg.y), distance, tactics);
+    let start = limits.x;
+    let end = limits.y;
     let y = ro.y - up_u.valley_cfg.x;
     let inv_h = 1.0 / max(up_u.valley_cfg.y, 12.0);
     var low_tau = 0.0;
@@ -432,7 +476,7 @@ fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<
             (y + rd.y * start) * inv_h, (y + rd.y * end) * inv_h);
         low_tau = local * up_u.mist_cfg.x * up_u.mist_cfg.w * BASIN_SCALE;
     }
-    let dust_tau = select(mineral_tau(y, rd.y, distance, up_u.sun.y), 0.0, sky);
+    let dust_tau = select(mineral_tau(y, rd.y, distance, up_u.sun.y), 0.0, sky || tactics);
     let cap = clamp(up_u.mist_cfg.y, 0.0, 0.75);
     if missing {
         // A one-pixel silhouette (or gap) may have no half-res sample of
@@ -494,6 +538,10 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
         frac.x * frac.y,
     );
 
+    let tactical = up_u.temporal_cfg.w > 1.5 && up_u.valley_cfg.w > 0.5;
+    let axis = up_u.world_from_clip[2].xyz;
+    let gain = select(0.0, max(0.2 * length(axis), abs(axis.y)) /
+        (2.0 * max(up_u.valley_cfg.y, 12.0)), up_u.valley_cfg.w > 0.5);
     var mist_acc = vec4<f32>(0.0);
     var w_acc = 0.0;
     var best_tap = h0;
@@ -511,7 +559,7 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
             continue;
         }
         has_match = true;
-        let err = select(abs(d_full - dh) / max(max(d_full, dh), 1e-6), 0.0, full_sky);
+        let err = select(depth_error(d_full, dh, gain), 0.0, full_sky);
         let wd = exp(-err * 14.0);
         if err < best_err {
             best_weight = wd;
@@ -535,9 +583,9 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
             mist_acc / max(w_acc, 1e-6), blend);
     }
     let sampled_depth = select(best_depth, depth_acc / max(w_acc, 1e-6), blend);
-    let missing = !has_match || (!full_sky && best_err > 0.36 && best_depth > d_full);
-    if up_u.temporal_cfg.w > 1.5 && up_u.valley_cfg.w < 0.5
-        && (missing || (!full_sky && sampled_depth < 0.92 * d_full)) {
+    let missing = !has_match || (!full_sky && best_err > 0.36 && (tactical || best_depth > d_full));
+    let behind = select((sampled_depth < 0.92 * d_full), ((d_full - sampled_depth) * gain > 0.08), tactical);
+    if up_u.temporal_cfg.w > 1.5 && (missing || (!full_sky && behind)) {
         mist = edge_mist(px, d_full, mist, missing);
     }
     let out_rgb = max(base.rgb * clamp(mist.a, 0.0, 1.0) + max(mist.rgb, vec3<f32>(0.0)), vec3<f32>(0.0));

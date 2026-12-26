@@ -3,6 +3,29 @@ use super::*;
 use bevy::camera::{CameraProjection, RenderTargetInfo};
 
 #[test]
+fn survey_overview_keeps_the_far_side_of_the_valley() {
+    // At 31.7 degrees pitch the far end of this survey falls beyond
+    // the original 2 km witness plane even at the middle of the frame.
+    let eye = Vec3::new(7826., 11647., -10145.);
+    let tr = Transform::from_translation(eye)
+        .looking_at(Vec3::new(5109., 39., 8475.), Vec3::Y);
+    let height = 18670.;
+    let mut p = Projection::Orthographic(OrthographicProjection {
+        scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: height },
+        far: 20000.,
+        ..OrthographicProjection::default_3d()
+    });
+    let far_corner = |depth: f32| {
+        tr.transform_point(Vec3::new(0., height * 0.5, -depth))
+    };
+    assert!(far_corner(20000.).y > 8000.);
+    landscape_clip(&tr, &mut p, Some([272, 8009]), 10000);
+    let Projection::Orthographic(ortho) = &p else { unreachable!() };
+    assert!(far_corner(ortho.far).y < 272.);
+    assert!(ortho.far < 40000.);
+}
+
+#[test]
 fn overview_keeps_both_foreground_corners_above_the_outer_ridge() {
     for (eye, aim, height) in [
         (Vec3::new(6528.,5929.,-5471.),Vec3::new(5057.,-354.,4607.),9850.),

@@ -103,12 +103,33 @@ fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
             let group = patch(x, z, 221, [17, 23]);
             let field = patch(x, z, 67, [31, 43]);
             let mixture = 0.42 * basin + 0.43 * group + 0.15 * field;
+            // Catchments and dry divides are wider than a stand of trees.
+            // Work in two oblique frames so the broad habitats do not echo the
+            // small patch grid. Coordinates in gas_draw mirror this transform.
+            let wood = pine && s.layers() >= render::ground_survey::RETURN_LAYERS;
+            let terrain = if wood {
+                let strand = patch((4*x+3*z).div_euclid(5), (4*z-3*x).div_euclid(9), 1730, [67, 25]);
+                let ravine = patch((5*x-12*z).div_euclid(13), (12*x+5*z).div_euclid(13), 880, [23, 55]);
+                0.62*strand + 0.38*ravine
+            } else {
+                mixture
+            };
+            let habitat = if wood {
+                0.58*terrain + 0.19*basin + 0.17*group + 0.06*field
+            } else {
+                mixture
+            };
             let cover = if pine {
                 // The interior of a grove can close, while a few loose
                 // stands survive at its edge. Avoid rows on the open flats.
                 let shoulder = (distance / 500.).min(1.);
                 let penumbra = (0.32 + field * 1.18).min(1.);
-                ((mixture - 0.498) * 5.2).clamp(0., 0.94) * penumbra * shoulder
+                let share = if wood {
+                    (habitat - 0.482) * 6.71
+                } else {
+                    (mixture - 0.498) * 5.2
+                };
+                share.clamp(0., 0.94) * penumbra * shoulder
             } else {
                 let turf = s.filtered(
                     (2 * u - x).clamp(0, w - 1),
@@ -139,7 +160,7 @@ fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
             if slope > rocky {
                 continue;
             }
-            let moisture = (mixture + 0.16 * r(14) - 0.25 * slope - 0.12).clamp(0.08, 0.64);
+            let moisture = (habitat + 0.16 * r(14) - 0.25 * slope - 0.12).clamp(0.08, 0.64);
             let size = if pine {
                 // A hollow below the broad shoulders can sustain older conifers.
                 let altitude = (height - 270.).max(0.);
@@ -149,7 +170,12 @@ fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
                 let grade_factor = (0.79 + 0.42 * moisture - 0.23 * slope).clamp(0.68, 1.065);
                 // Neighbouring crowns share a growing season. Individual
                 // saplings break up the canopy even in a mature hollow.
-                let mature = ((group - 0.36) * 1.66 + 0.29 * basin).clamp(0., 1.);
+                let mature = if wood {
+                    (0.41 + 2.57 * (habitat - 0.48) + 0.39 * (group - 0.5)
+                        + 0.18 * (grade.x + grade.y) - 0.20 * slope).clamp(0., 1.)
+                } else {
+                    ((group - 0.36) * 1.66 + 0.29 * basin).clamp(0., 1.)
+                };
                 let age = r(6).powf(1.7 - 1.14 * mature);
                 (18. + 49. * age + 11. * mature) * grade_factor
             } else {

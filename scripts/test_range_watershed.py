@@ -77,6 +77,60 @@ class HabitatTests(unittest.TestCase):
 
 
 class EscarpmentTests(unittest.TestCase):
+    def test_big_headlands_remain_keyed_to_their_faults_and_overlap_between_grids(self):
+        rock = survey.rock
+        known = dict((item[:2], item[2:]) for item in rock.WEST + rock.EAST)
+        self.assertTrue(rock.BREACHES.keys() <= known.keys())
+        for key, slots in rock.BREACHES.items():
+            _, span, width, cap, dip = known[key]
+            x = np.arange(-span, span, 8, dtype="f")
+            field = np.zeros_like(x)
+            face = field+width
+            def heights(pos, band, breaks):
+                return rock.recessed_beds(pos, band, span, width, cap, dip, breaks,
+                                          (np.zeros_like(pos),)*5)
+            unbroken = heights(x,face,())
+            after = heights(x,face,slots)
+            self.assertTrue(np.isfinite(after).all())
+            self.assertTrue((after <= unbroken+.01).all())
+            self.assertGreater(float((unbroken-after).max()), .06*cap)
+            for q in (np.s_[::10], np.s_[4:45]):
+                np.testing.assert_allclose(heights(x[q],face[q],slots), after[q], atol=.002)
+            # Slots do not remove the protected centre of the ceiling.
+            trail = x[np.abs(x) < .15*span]
+            centre = np.zeros_like(trail)
+            np.testing.assert_allclose(heights(trail,centre,slots), heights(trail,centre,()), atol=.002)
+
+    def test_sheltered_soil_collects_on_a_ledge_and_stops_before_the_lip(self):
+        z,x = np.indices((96,112),dtype='f')
+        hill = np.full_like(x, survey.pg.GROUND+500.)
+        hill[:,:9] -= 315.
+        hill[42:46] += 52.
+        full = np.ones_like(x)
+        dry = np.zeros_like(full)
+        hold = full.copy()
+        hold[-12:] = 0.
+        zone = (hold,full,full)
+        shelf = survey.shelf_soil(hill,zone,dry,full)
+        turf,stone,wet,_ = survey.apply_shelf_soil(shelf,dry,full,dry,dry)
+        self.assertTrue((turf[13:24,32:56]>.7).all())
+        self.assertTrue((stone[13:24,32:56]<.2).all())
+        self.assertTrue((wet[13:24,32:56]>.36).all())
+        for region in [np.s_[:,8:10], np.s_[42:46,:], np.s_[-12:,:]]:
+            np.testing.assert_equal(turf[region],0.)
+            np.testing.assert_equal(stone[region],1.)
+        low = survey.shelf_soil(np.full_like(x,survey.pg.GROUND+70),zone,dry,full)
+        np.testing.assert_equal(low[0],0.)
+        # Low stone after cutting the plateau used to inherit the old
+        # summit's bare bedrock even in a depositional spring hollow.
+        terrace = np.full_like(x, survey.pg.GROUND+119)
+        held = survey.shelf_soil(terrace,zone,dry,full)
+        turf,stone,wet,_ = survey.apply_shelf_soil(held,dry,full,dry,dry)
+        self.assertGreater(float(turf[40,50]),.54)
+        self.assertLess(float(stone[40,50]),.35)
+        self.assertGreater(float(wet[40,50]),.30)
+        np.testing.assert_array_equal(turf[-12:],0.)
+
     def test_southern_edge_is_fixed_and_breaks_follow_both_resolutions(self):
         z, x = np.indices((82, 166), dtype="f")
         x, z = (x+313.)*16., -z*16.

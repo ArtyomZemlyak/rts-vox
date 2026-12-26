@@ -61,6 +61,60 @@ EAST = (
 )
 
 
+# Breaches along four large scarps as seen from the pass and the two
+# approaches to the firing line. Distances are local to the bed, in dm.
+# Each slot has a strike position, a half width, a visible depth and a
+# lateral drift per unit setback. Nearby shallow breaks split a spur.
+BREACHES = {
+    (-1370, -1170): ((-574, 112, 72, -.37), (-271, 57, 48, .25),
+                     (-67, 137, 147, -.30), (37, 61, 43, .47),
+                     (214, 55, 59, .54), (386, 87, 96, -.31)),
+    (-913, -897): ((-351, 86, 74, -.47), (-142, 41, 28, .12),
+                   (75, 96, 93, .26), (309, 54, 46, -.41)),
+    (-1825, 624): ((-521, 73, 56, .31), (-344, 153, 113, -.23),
+                   (-39, 67, 37, .21), (278, 108, 104, -.42), (454, 70, 59, -.29)),
+    (1006, -1048): ((-482, 71, 74, -.29), (-248, 77, 68, -.42),
+                    (52, 124, 129, .18), (133, 53, 56, .66), (370, 114, 94, -.25)),
+}
+
+
+def recessed_beds(along, across, span, width, cap, dip, faults, weathering):
+    """Separate an eroding lower bed, a resistant lip and a rubble fan.
+
+    Coherent joints cross the bench. Let small cracks chip the surface
+    vertically instead of sweeping the full face sideways by their depth.
+    The same argument tuple describes both map pitches, including corners.
+    """
+    broad, face, fine, grain, crack = weathering
+    a = along + 49.*broad + 14.*face - 3.*grain
+    b = across + 32.*broad + 18.*face + 5.*fine
+    ma, mi = abs(a)/span, abs(b)/width
+    shape = np.maximum(np.maximum(ma, mi), .669*ma + .672*mi)
+    setback = (1.-shape)*width
+    cut = np.zeros_like(along)
+    for position, half, depth, lean in faults:
+        # A wider mouth at the base. Both sides of the headland use the
+        # same fracture plane, rather than a new pattern on each slope.
+        q = along-position+lean*across+13.*broad+7.*face
+        mouth = half*(1.15-.39*ramp(-73., 126., setback))
+        gap = 1.-ramp(.07, 1., abs(q)/mouth)
+        cut = np.maximum(cut, depth*gap)
+    split = cut*ramp(-214., -26., setback)*(1.-ramp(.23*width, .79*width, setback))
+    top = cap + a*dip - .052*b + 19.*broad + 10.*face + 5.*fine
+    upper = top-split-10.*crack+2.7*grain
+    # The upper and lower bands do not retreat at equal speed. The foot
+    # of the wall keeps rubble even where a notch interrupts the lip.
+    coarse = setback+8.*fine-15.*crack
+    recess = coarse-.23*split+14.*face
+    toe = np.maximum(0., .45*top+.50*coarse+5.*grain+6.*face-5.*crack)
+    hard = ramp(-.64, .48, .54*broad+.61*face+.23*fine-.32*crack)
+    ledge = ramp(-60.+20.*hard, 5.-9.*hard, recess)
+    shelf = ramp(11.+10.*hard, 58.-7.*hard, coarse-.45*split-12.*broad+2.4*grain)
+    slab = ramp(48., 89., coarse-.21*split+5.*face)
+    relief = toe+(.258*ledge+.219*shelf+.122*slab)*top
+    return np.minimum(relief, upper)
+
+
 def ramp(a,b,x):
     t = np.clip((x-a)/(b-a),0.,1.)
     return t*t*(3.-2.*t)
@@ -267,6 +321,12 @@ def breakwalls(x,z,side,relief,run):
             across = (v[take]-cz)*a-(u[take]-cx)*b
             scale = min(1.,width*.006)
             broad,face,fine,grain,crack = (f[take] for f in (valley,joint,seam,wear,notch))
+            faults = BREACHES.get((cx, cz))
+            if faults:
+                crown = recessed_beds(along, across, span, width, cap, dip, faults,
+                                      (broad, face, fine, grain, crack))
+                result[take] = np.maximum(result[take], crown)
+                continue
             along += scale*(56.*broad+22.*face-9.*grain)
             across += scale*(39.*broad+31.*face+14.*fine+5.*grain)
             # Faceted, eroded planform with several intersecting joints.

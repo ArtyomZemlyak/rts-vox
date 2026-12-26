@@ -10,9 +10,9 @@ import numpy as np
 from scipy.ndimage import gaussian_filter as blur, map_coordinates
 
 if __package__:
-    from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock
+    from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 else:
-    import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock
+    import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 
 DEST = pg.HOME / 'range-ground.bin'
 N = pg.SIDE // pg.CELL
@@ -22,12 +22,8 @@ def clip(a):
     return np.clip(a,0.,1.)
 
 
-def erode():
-    """Bake a bounded physical residual and two masks from the dry layout."""
-    from hashlib import sha256
-    import zlib
-
-    source = bytes.fromhex(pg.heightfield(apply_erosion=False))
+def weather(source):
+    """Erode one dry heightfield before grading protected regions."""
     h = (np.frombuffer(source, '>u2').reshape(N, N) >> 4).astype(float)
     span = h.max() - h.min()
     z, x = np.indices(h.shape) * pg.CELL + pg.CELL//2
@@ -54,7 +50,27 @@ def erode():
     assert not np.any(diff[keep])
     mask = np.stack((masks['wear'],masks['deposit']), axis=2)
     mask[keep] = 0
-    payload = sha256(source).digest()+diff.tobytes()+np.rint(mask*255).astype('u1').tobytes()
+    return diff, np.rint(mask*255).astype('u1'), stats
+
+
+def erode():
+    """Lock the original lowland erosion when the divides are reshaped."""
+    from hashlib import sha256
+    import zlib
+
+    source = bytes.fromhex(pg.heightfield(apply_erosion=False))
+    reference = bytes.fromhex(pg.heightfield(apply_erosion=False, source=pg.MASSIF))
+    diff, mask, stats = weather(source)
+    old_diff, old_mask, _ = weather(reference)
+    z, x = np.indices((N,N))*pg.CELL+pg.CELL//2
+    keep = highlands.protected(x,z)==0
+    before = np.frombuffer(reference, '>u2').reshape(N,N)
+    now = np.frombuffer(source, '>u2').reshape(N,N)
+    if np.any(now[keep]!=before[keep]):
+        raise ValueError("The ridge cut crosses a protected approach")
+    diff[keep] = old_diff[keep]
+    mask[keep] = old_mask[keep]
+    payload = sha256(source).digest()+diff.tobytes()+mask.tobytes()
     print('V6 residual:', np.count_nonzero(diff), 'samples, range', int(diff.min()),
           int(diff.max()), 'dm,', stats['droplets'], 'droplets')
     return zlib.compress(payload, 9)
@@ -90,8 +106,8 @@ def ease(a, b, x):
     return t*t*(3-2*t)
 
 
-def hinterland(ground,x=None,z=None):
-    """Continue the Zion relief outside the operational map.
+def hinterland(ground,x=None,z=None, *, mountain=None):
+    """Join the near sandstone to a continuous highland beyond the playable square.
 
     One 8 m sample per texel over a 5 km square. Heights stay in absolute
     decimetres and the inner kilometre is used only to join the edges.
@@ -108,12 +124,8 @@ def hinterland(ground,x=None,z=None):
         return map_coordinates(grid,(z,x),mode='reflect',order=1)
     if x is None:
         z,x = np.indices((N,N),dtype='f')
-    # Wedge the branches of the same drainage network into a series of
-    # staggered mesas. Use independent rotations for the different scales.
+    # Keep the weathered Zion outcrops only in the forward basin.
     u,v = x-312.,z-312.
-    a,b = 307.+.81*u+.56*v, 292.-.56*u+.81*v
-    high = at(uplift,a,b)
-    spurs = at(ledges,a,b)
     mid = at(uplift,198.-1.59*u+.93*v,318.-.93*u-1.59*v)
     toes = at(uplift,512.+2.65*u-3.52*v,98.+3.52*u+2.65*v)
     toe = at(ledges,512.+2.65*u-3.52*v,98.+3.52*u+2.65*v)
@@ -130,13 +142,9 @@ def hinterland(ground,x=None,z=None):
     wall *= (.54+.82*ease(1800.,4770.,land))
     valley = .76+.19*np.sin(u*.084-v*.029)+.18*np.cos(u*.019+v*.059)
     terrace = wall*(.42+.59*valley)
-    crest = .84*mid+.66*high+1.67*spurs+.90*micro+.53*toes
-    alpine = 3.64*high+.96*mid+2.13*spurs+1.26*toe
     # The low break behind each base leaves a band of open plain before
     # the first headland. The far silhouette rises into cooler high rock.
     relief = edge + (terrace-edge)*ease(255.,1870.,land)
-    relief += (np.maximum(crest,relief)-relief)*ease(2280.,7300.,land)
-    relief += (np.maximum(alpine,relief)-relief)*ease(7800.,15500.,land)
     # Secondary watersheds inset stair-stepped rock into the broad shoulders.
     cut = at(uplift,316.+4.02*u-2.81*v,124.-2.81*u-4.02*v)
     cap = at(ledges,316.+4.02*u-2.81*v,124.-2.81*u-4.02*v)
@@ -159,7 +167,8 @@ def hinterland(ground,x=None,z=None):
     wx,wz = (i+.5)*pg.CELL,(j+.5)*pg.CELL
     relief = rock.breakwalls(wx,wz,pg.SIDE,relief,run)
     relief = rock.eastern_basin(wx,wz,run,relief,uplift,ledges)
-    return pg.GROUND+np.clip(relief,0.,4250.)
+    relief = alpine.splice(wx,wz,run,relief,mountain)
+    return pg.GROUND+np.maximum(0.,relief)
 
 
 def drainage_sculpt(height, pitch, side, datum):
@@ -205,14 +214,15 @@ def drainage_sculpt(height, pitch, side, datum):
 
 def weathered_backdrop(ground):
     """Address one continuous displacement from both survey resolutions."""
-    base = hinterland(ground)
+    divide = alpine.divide()
+    base = hinterland(ground, mountain=divide)
     sculpt = drainage_sculpt(base, pg.CELL*5, pg.SIDE, pg.GROUND)
     sculpt -= rock.unsupported_tips(base+sculpt, pg.CELL*5, pg.SIDE)
     def detail(a, b):
         delta = map_coordinates(sculpt, (b, a), mode='nearest', order=1)
-        fine = hinterland(ground, a, b)
-        return np.clip(fine+delta, pg.GROUND, pg.GROUND+4250.)
-    return np.clip(base+sculpt, pg.GROUND, pg.GROUND+4250.), detail
+        fine = hinterland(ground, a, b, mountain=divide)
+        return np.clip(fine+delta, pg.GROUND, pg.GROUND+9650.)
+    return np.clip(base+sculpt, pg.GROUND, pg.GROUND+9650.), detail
 
 
 def grassland(height, verge, shore, wash, litter, service, wet):
@@ -256,6 +266,44 @@ def steppe_fields(zone, turf, rock, moist, leeward):
     return tuple(clip(a) for a in (grass, stone, moisture, shelter))
 
 
+def shelf_soil(height, zone, litter, deposit):
+    """Thin, retained soil on gently sloping shelves above the valley.
+
+    Apply only to the material survey. The exposed rock under the soil must
+    remain the same solid surface for digging, damage and vehicle support.
+    """
+    strength, pocket, runoff = zone
+    h = height.astype('f')
+    grade = np.hypot(*np.gradient(h,pg.CELL))
+    hollow = blur(h,4.7)-blur(h,1.3)
+    # The low bench behind the firing range was once under the summit.
+    # Its physical sandstone is still solid, but the basal, gentler
+    # benches receive more sediment than the windswept high shelves.
+    apron = ease(70.,136.,h-pg.GROUND)
+    toe = 1.-ease(144.,282.,h-pg.GROUND)
+    from scipy.ndimage import minimum_filter
+    drop = h-minimum_filter(h,size=5,mode="nearest")
+    stable = (1.-ease(.245,.565,grade))*(1.-ease(2.,21.,-hollow))
+    stable *= (1.-ease(12.,32.,drop))
+    hold = strength*stable*apron
+    loess = ease(.31,.77,.54*pocket+.29*runoff+.34*blur(deposit,2.1)
+                 +.14*ease(-6.,15.,hollow)+.066*toe)
+    humus = stable*apron*ease(.08,.51,litter)
+    return hold, loess, humus
+
+
+def apply_shelf_soil(shelf, grass, stone, moisture, shelter):
+    """Join turf before filtering the cover along the cliff, keeping bare lips."""
+    hold, loess, humus = shelf
+    grit = hold*(.18+.82*loess)
+    soil = np.maximum(grit,.87*humus)*ease(.36,.79,stone)
+    turf = np.maximum(grass,soil*(.22+.61*loess)*(1.-.72*humus))
+    rock = stone*(1.-.92*soil)
+    damp = np.maximum(moisture,soil*(.11+.42*loess+.14*humus))
+    shade = np.maximum(shelter,soil*(.29+.48*loess))
+    return tuple(clip(a) for a in (turf,rock,damp,shade))
+
+
 def art_fields(terrain, x, z, verge):
     height = terrain.height
     _, masks = pg.erosion_for(bytes.fromhex(pg.heightfield(apply_erosion=False)))
@@ -296,8 +344,16 @@ def art_fields(terrain, x, z, verge):
     litter = forest_floor(x,z,verge)
     shore = np.maximum(shore, base["shore"])
     zone = grassland(height, verge, shore, wash, litter, service, terrain.water > 0)
-    return dict(hinterland=outer, bake_horizon=True, exterior_detail=detail,
-                finish_grassland=lambda *fields: steppe_fields(zone, *fields),
+    shelf = shelf_soil(height, zone, litter, deposit)
+    basins = fan.guides(x, z, pg.SIDE, height, pg.GROUND, terrain.water>0, verge, service)
+
+    def finish(*fields):
+        grassland = steppe_fields(zone, *fields)
+        return fan.mix(basins,*apply_shelf_soil(shelf, *grassland))
+
+    return dict(hinterland=outer, bake_horizon=True, bake_return=True, exterior_detail=detail,
+                surroundings=True, snow_line=pg.GROUND+3310.,
+                finish_grassland=finish,
                 service=service, regrowth=regrowth, clearing=clearing, caprock=caprock,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
                 mineral=mineral, shore=shore, wash=wash, wear=wear, deposit=deposit,
@@ -310,6 +366,10 @@ def recipe():
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
                 inputs=(Path(__file__), Path(world.terrain_horizon.__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
                         Path(pg.foreland.__file__), Path(yard.__file__), Path(rock.__file__),
+                        Path(fan.__file__), fan.SOURCE,
+                        Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
+                        Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),
+                        alpine.SOURCE, highlands.SOURCE, pg.HIGHLANDS,
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 

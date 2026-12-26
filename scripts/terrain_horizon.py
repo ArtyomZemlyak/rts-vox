@@ -334,9 +334,12 @@ def ice_share(normal, horizon, above):
     drift = np.clip(.92*shelter-1.11*crest,-.33,.6)
     packed = above+369.*lee+890.*drift
     winter = smooth((packed+860.)/1830.)
-    foot = up+.055*lee+.096*drift+.063*winter
-    base = smooth((foot-.38)/.44)
-    return base*smooth((winter+.52*foot-.70)/.53)*smooth((above+1570.)/1020.)
+    # Wind scours high aspects down to rock. Preserve snow on the
+    # floor of sheltered bowls below the regional snow line. The small
+    # exposed discontinuities are evaluated when shading the actual face.
+    foot = up+.055*lee+.116*drift+.024*winter
+    base = smooth((foot-.539)/.329)
+    return base*smooth((winter+.52*foot-.845)/.472)*smooth((above+1570.)/1020.)
 
 
 def exterior_emitters(planes, suns, *, snow_line=None):

@@ -2700,6 +2700,31 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     // Existing service roads, surveyed separately from the roads that
     // are physically graded. Interpolate the distance, then resolve the
     // individual tread pads. The short spurs fade out before the last point.
+    // Relict alluvial channels at the two ends of the plateau. Red gravel
+    // and wet clay should span the whole approach, not follow each vehicle.
+    var floodplain=0.;
+    var sediment=0.;
+    var shingle=0.;
+    if textureNumLayers(range_ground_tex)>=18u {
+        let extent=min(max(xy.x,xy.y),max(map_sz.x-xy.x,map_sz.y-xy.y));
+        let terrace=pos.y-p.terrain_wrap.w+1.;
+        floodplain=(1.-smoothstep(2230.,2760.,extent))*(1.-smoothstep(7.,54.,abs(terrace)))*
+            in_play*(1.-drive)*(1.-wall)*(1.-shore);
+        if floodplain>.001 {
+            let wet_bank=smoothstep(.22,.64,plant.b+.14*ragged);
+            let outwash=smoothstep(.065,.34,plant.g+.18*ragged+.08*(valley-.5));
+            let moss=smoothstep(.34,.79,biome.w-.19*ragged);
+            shingle=floodplain*outwash;
+            sediment=floodplain*wet_bank*(1.-outwash);
+            let loess=mix(vec3(1.09,1.,.85),vec3(.70,.77,.45),moss*plant.r);
+            let grey=mix(vec3(.82,.87,.93),vec3(1.31,1.52,1.64),broken);
+            s.albedo*=mix(vec3(1.),loess,floodplain*.55);
+            s.albedo*=mix(vec3(1.),grey,shingle);
+            s.albedo*=mix(vec3(1.),vec3(.46,.51,.55),sediment);
+            s.roughness=clamp(s.roughness+.082*shingle-.167*sediment,.32,.94);
+        }
+    }
+
     var yard_run=0.;
     var wet_rut=0.;
     if textureNumLayers(range_ground_tex)>=13u && in_play>.001 {
@@ -2715,7 +2740,12 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             let grit_edge=max(rims.x,rims.y);
             let decay=smoothstep(.22,.74,.57*valley+.28*swale+.16*broken+.45*ragged);
             let stone=work.a*(1.+ragged*.75+.42*(swale-.5))*on_ground;
-            let hard=smoothstep(.14,.92,stone);
+            // Hardstands keep their actual vegetation clearance. The visible
+            // gravel survives unevenly where wheels turn, sand drifts or
+            // the older wash reaches the yard. Keep the two haul lanes legible.
+            let weathering=saturate(.31+.39*shingle+.48*sediment+.24*decay+.94*ragged);
+            let remnant=mix(1.,.84*weathering+.16,floodplain);
+            let hard=smoothstep(.14,.92,stone)*remnant;
             let gravel_band=clamp(max(hard*1.10,yard_run*.92)+.55*grit_edge,0.,1.);
             let scale=1./23.;
             let gravel_uv=rot_anti_tile(xy)*scale;
@@ -2724,9 +2754,11 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             let chips=smoothstep(.27,.75,slag.height+.59*ragged);
             let grade=saturate(.6*swale+.49*broken+.28*valley+.28*ragged-.18);
             let fines=mix(vec3(.055,.041,.030),vec3(.222,.154,.095),grade);
-            let pallor=mix(vec3(.92,.73,.60),vec3(.78,.76,.74),hard);
+            let shale=mix(vec3(.78,.76,.74),vec3(.93,.83,.72),floodplain);
+            let pallor=mix(vec3(.92,.73,.60),shale,hard);
             let crushed=mix(fines,slag.albedo*pallor,.23+.47*chips)*(1.21-.48*decay);
-            let grit=clamp(gravel_band*(.83+.35*chips+.65*ragged),0.,1.);
+            let grit=clamp(gravel_band*(.83+.35*chips+.65*ragged),0.,1.)*
+                (1.-.33*floodplain*(1.-yard_run));
             s.albedo=mix(s.albedo,crushed,grit);
             let normals=inv_rot_anti_tile(vec2(slag.normal_xy.x,-slag.normal_xy.y));
             s.normal=safe_direction(s.normal+vec3(normals.x,0.,normals.y)*grit*(1.17-.43*hard));
@@ -2778,7 +2810,7 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     // Depression capacity comes from the survey; the waterline can also
     // move independently with the simulation. Keep upland stone matte.
     let low=saturate(.38*doline+.26*watercourse+.24*moisture+.20*wheelway+.24*yard_run);
-    let collected=pool+.35*margin+.18*wash;
+    let collected=pool+.35*margin+.18*wash+sediment*(.066+.185*rain);
     let standing=smoothstep(.80,.96,collected+.06*low);
     let drizzled=rain*smoothstep(.46,.79,low)*smoothstep(.42,.82,collected+.22*low);
     let film=shallow*surface_film(max(standing,drizzled),track_contact);
@@ -3444,11 +3476,15 @@ fn terrain_pbr_specular(
     if p.world_quality.z>0.5 && p.sky_sh[6].w>0.5 {
         var sh_refl=eval_sky_sh(safe_direction(refl_dir));
         if pbr.film>.54 && p.world_quality.w>.5
-            && u32(p.look.y)==0u && perspective_view() {
+            && u32(p.look.y)==0u {
+            // In the game camera a patch on a wet track covers several pixels
+            // when close. Fade the planar lobe back to rough sky at strategic
+            // zoom. The receiver and the reflected ray use the same -v.
+            let resolution=select(1.-smoothstep(1.12,2.85,px_fp),1.,perspective_view());
             // Reserve only the resolvable liquid surface. Apply neither
             // this term nor reflection rays to dry polished metal/ore.
             film_share=smoothstep(.54,.96,pbr.film)*smoothstep(.955,.999,n.y)
-                *(1.-smoothstep(.29,.50,perc_r))*smoothstep(.03,.16,v.y);
+                *(1.-smoothstep(.29,.50,perc_r))*smoothstep(.03,.16,v.y)*resolution;
             let mirror=vec3(-v.x,v.y,-v.z);
             let planar=eval_sky_sh(mirror);
             planar_y=dot(planar,vec3(.2126,.7152,.0722));
@@ -3513,13 +3549,28 @@ fn aerial_haze_factors(
     let delta=world_pos-ray_origin;
     let dist=length(delta);
     if p.world_quality.z>1.5 && is_ortho {
-        // An orthographic eye can move arbitrarily far back. Measure
-        // the air column by view height so orbiting does not wash out fog.
-        let span=2.0/max(vertical_scale,0.0001);
-        let dust=smoothstep(120.0,1050.0,span)*0.028+smoothstep(1080.0,5400.0,span)*0.106;
-        let solar=pow(saturate(0.5+0.5*dot(delta/max(0.001,dist),sun_dir)),5.0);
-        let air=vec3(0.35,0.37,0.46)+p.key_rgb.rgb*solar*0.26;
-        return AerialHaze(air*dust,1.0-dust);
+        // Only parallel rays share a forward axis. Use signed axial travel
+        // from the real camera, independent of the arbitrary near clip and
+        // of the ray's horizontal position. Sky and dust occupy separate
+        // height bands. The same integration is used on meshes and water.
+        let span=2.0/max(vertical_scale,.0001);
+        let view=delta/max(.001,dist);
+        let path=max(0.,dot(world_pos-p.camera.xyz,view));
+        let floor_y=max(0.,p.terrain_wrap.w-1.);
+        let top=max(0.,world_pos.y-floor_y);
+        let scale_height=350.;
+        let fall=abs(view.y)*path/scale_height;
+        let column=exp(-top/scale_height)*(1.-exp(-fall))/max(.0001,fall);
+        let low=mix(exp(-top/scale_height),column,smoothstep(.001,.012,fall));
+        // A 1 km field on a clear afternoon retains deep local shadows.
+        // Leave the dense, low-lying layer to the shadowed volume pass.
+        let dusk=1.-smoothstep(.15,.37,sun_dir.y);
+        let optical=max(0.,path-185.)*(.0000067+.0000118*low)*(1.+.42*dusk);
+        let dust=1.-exp(-min(.34,optical)*smoothstep(80.,660.,span));
+        let solar=pow(saturate(.5+.5*dot(view,sun_dir)),5.);
+        let air=mix(vec3(.187,.248,.356),vec3(.303,.241,.314),dusk)
+            +p.key_rgb.rgb*solar*(.189+.13*dusk);
+        return AerialHaze(air*dust,1.-dust);
     }
     if p.world_quality.z>1.5 && !is_ortho {
         // On perspective views in modern moods (`sky_param.w <= 0.0`), Bevy Atmosphere
@@ -3750,7 +3801,16 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     let fines=noise2_grad(pos.xz/4.2+flecks.yz);
     let group=noise2_grad(pos.xz/221.+vec2(17.,23.)).x;
     let field_patch=noise2_grad(pos.xz/67.+vec2(31.,43.)).x;
-    let hollow=.42*basin+.43*group+.15*field_patch;
+    var hollow=.42*basin+.43*group+.15*field_patch;
+    if p.world_quality.z>1.5 && textureNumLayers(range_ground_tex)>=18u {
+        // Same geology-scale habitats as range_fringes::sites. Change the
+        // forest floor together with the trees, including outside shadow range.
+        let strand=noise2_grad(vec2(4.*pos.x+3.*pos.z,4.*pos.z-3.*pos.x)/
+            vec2(8650.,15570.)+vec2(67.,25.)).x;
+        let ravine=noise2_grad(vec2(5.*pos.x-12.*pos.z,12.*pos.x+5.*pos.z)/
+            11440.+vec2(23.,55.)).x;
+        hollow=.58*(.62*strand+.38*ravine)+.19*basin+.17*group+.06*field_patch;
+    }
     let grove=smoothstep(.47,.79,hollow)*smoothstep(.72,.93,n.y)*smoothstep(80.,660.,away);
     let flora=smoothstep(.30,.87,.45*hollow+.54*hummock.x+.26*flecks.x-.085);
     let turf=mix(vec3(.184,.102,.049),vec3(.113,.097,.038),flora);
@@ -3863,13 +3923,8 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             micro_sh=mix(1.0,near.micro_shadow,join);
         }
     }
-    let nl=max(0.,dot(lit_n,sun));
-    // A close match to either authored sun replaces the sparse ray with
-    // horizon visibility. Sky occlusion is independent of sun direction.
-    // Always keep local, moving casters and live cloud transmittance.
-    var direct=nl*micro_sh;
-    // Fine cavity occlusion belongs to all incoming flux. A horizon
-    // already integrated over a blocked band must not mask that band twice.
+    // Fine cavity occlusion belongs to all incoming flux. The
+    // horizon only attenuates incident sky, never a second time on return.
     let surface_ao=ao;
     var exterior_uv=vec3(0.);
     var visibility=vec4(1.,1.,1.,.5);
@@ -3903,6 +3958,58 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         // occluders where the two representations meet.
         albedo*=mix(mix(shallow,foundation,high*.86),vec3(1.),continuity);
         ao*=mix((1.-.86*shelter)*(1.-.21*toe),1.,continuity);
+        // Use the same height, exposed aspect and shelter as ice_share.
+        // On steep walls an xz grid projects into long squares. Transport
+        // the finer deposits and dark joints along two oblique rock planes.
+        if textureNumLayers(range_ground_tex)>=18u && pos.y-p.terrain_wrap.w>1510. {
+            let altitude=pos.y-p.terrain_wrap.w+1.;
+            let above=altitude-3310.;
+            let lee=dot(n.xz,vec2(.73,-.68));
+            let basin_lip=clamp(shelter*.92-crown*1.11,-.33,.6);
+            let seam_u=vec3(.823,-.18,.539);
+            let seam_v=vec3(.035,.961,.27);
+            let seam=vec2(dot(pos,seam_u),dot(pos,seam_v));
+            let dip=vec2(dot(pos,vec3(-.406,.24,.882)),dot(pos,vec3(.869,.452,.273)));
+            let mass=noise2_grad(seam/vec2(973.,625.)+vec2(-7.3,12.9)).x;
+            let col=noise2_grad(dip/vec2(206.,731.)+vec2(39.1,mass*.61));
+            let rib=noise2_grad(seam/vec2(143.,312.)+vec2(.54*col.x,-.74*mass));
+            let grains=noise2_grad(dip/vec2(69.,57.)+vec2(.22*rib.x,3.8));
+            let joint=mix(mix(.5,grains.x,1.-smoothstep(12.,61.,fp)),rib.x,.64);
+            let chute=.37*mass+.34*col.x+.29*joint;
+            let drift=(chute-.5)*760.+(joint-.5)*217.;
+            let packed=above+369.*lee+890.*basin_lip+drift;
+            let winter=smoothstep(-860.,970.,packed);
+            // Accumulation follows a joint down a chute. Wind scours
+            // convex ridges and ledges, leaving visible rock islands even
+            // well above the regional snow line. Retain the surveyed
+            // transfer's mean, with faster melt on exposed boulders.
+            let up=.792*n.y+.208*clamp(lit_n.y,0.,1.);
+            let seat=up+.055*lee+.116*basin_lip+.024*winter;
+            let foot=seat+.263*(joint-.5)+.149*(col.x-.5)-.12*crown;
+            let flock=smoothstep(.29,.83,.5*grains.x+.5*rib.x)-.5;
+            let precip=winter+.52*foot+.14*flock+.10*(rib.x-.5);
+            let cover=smoothstep(.548,.823,foot)*smoothstep(.866,1.29,precip);
+            let frost=smoothstep(.894,1.077,precip+.082*joint)*
+                smoothstep(.611,.735,foot+.094*flock);
+            let freeze=smoothstep(1510.,3010.,altitude);
+            let snow=mix(cover,frost,.53)*smoothstep(-1570.,-550.,above);
+            let luma=dot(albedo,vec3(.2126,.7152,.0722));
+            let clean=smoothstep(.16,.88,.57*joint+.43*mass+.12*crown);
+            let planes=mix(vec3(.039,.042,.053),vec3(.163,.157,.148),clean);
+            let fresh=smoothstep(.47,.55,col.x+.14*(rib.x-.5));
+            let cold=mix(planes*mix(.80,1.13,fresh),vec3(.888,1.,1.074)*luma,.45);
+            let crust=mix(vec3(.48,.54,.60),vec3(.83,.861,.893),
+                smoothstep(.21,.98,.50*winter+.28*chute+.22*joint));
+            albedo=mix(mix(albedo,cold,freeze),crust,snow);
+            // Joint planes are steeper than the deposited snow between them.
+            let cleavage=(seam_u*rib.y+seam_v*rib.z*.46);
+            let gradient=cleavage*(.066+.213*(1.-snow));
+            let slope=gradient-n*dot(n,gradient);
+            let escarpment=safe_direction(mix(lit_n,n,.13)-slope);
+            lit_n=safe_direction(mix(mix(lit_n,escarpment,freeze),n,snow*.45));
+            ao=mix(ao,.98*(1.-.83*shelter),snow*.64);
+            roughness=mix(roughness,.9,snow);
+        }
     }
     var transfer:SurveyLight;
     var shift=vec3(0.);
@@ -3915,6 +4022,8 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         sky_access=mix(1.,transfer.openness,continuity);
         shift=transfer.shift*(.85*continuity);
     }
+    let nl=max(0.,dot(lit_n,sun));
+    var direct=nl*micro_sh;
     var spec_vis=0.;
     if nl>0. {
         var dynamic_visibility=1.;
@@ -4022,12 +4131,23 @@ struct TerrainOut {
         let plan=dot(w,w)<.25;
         var outside=physical_aerial_haze(raw,pos,ray_origin,sun,p.sun.w,p.sky,vertical_scale,plan);
         if plan {
-            // Keep the command boundary legible in a tactical top-down view.
-            // Picking, orders and minimap extents still end on the same line.
-            let away=length(pos.xz-clamp(pos.xz,vec2(0.),vec2(1.)/p.survey_grid.xy));
-            let ink=1.-smoothstep(.85,1.8,away/max(.9,min_footprint));
+            // Mark the navigable edge with a thin line and a tick every 50 m.
+            // Ease into cooler colours over the apron.
+            let ends=vec2(1.)/p.survey_grid.xy;
+            let gap=abs(pos.xz-clamp(pos.xz,vec2(0.),ends));
+            let away=length(gap);
+            let broad=smoothstep(.8,8.5,min_footprint);
+            let width=mix(.72,1.31,broad)*max(.78,min_footprint);
+            let edge=1.-smoothstep(.42,1.6,away/width);
+            let along=select(pos.x,pos.z,gap.x>gap.y);
+            let stride=abs(fract(along*.002+.5)-.5)*500.;
+            let tick=(1.-smoothstep(.46,1.81,stride/width))*
+                (1.-smoothstep(2.4,4.6,away/width));
+            let clear=smoothstep(15.,mix(1310.,2730.,broad),away);
             let grey=dot(outside,vec3(.2126,.7152,.0722));
-            outside=mix(outside,vec3(grey),.32)*vec3(.56,.60,.69)+vec3(.025,.16,.26)*ink;
+            let cool=mix(outside,vec3(grey),.17)*vec3(.79,.845,.92);
+            let ink=max(edge,tick)*(.4+.46*broad);
+            outside=mix(outside,cool,clear)+vec3(.032,.184,.284)*ink;
         }
         return TerrainOut(vec4(outside,1.),0u);
     }
@@ -4317,7 +4437,7 @@ struct TerrainOut {
     let out_rgb=lit*air.transmittance+air.inscatter;
     // The full fallback is already present in HDR if water is disabled,
     // a view has no active water, or its pipeline is still warming up.
-    let enabled=!is_ortho && textureNumLayers(range_ground_tex)>=16u && metric_mode==0u;
+    let enabled=textureNumLayers(range_ground_tex)>=16u && metric_mode==0u;
     // Encode a fraction of the incoming pixel luminance. The later
     // contact pass attenuates the surface and its reflection together.
     let luminance=max(dot(out_rgb,vec3(.2126,.7152,.0722)),1e-6);

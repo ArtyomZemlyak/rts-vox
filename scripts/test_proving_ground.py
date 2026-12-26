@@ -286,10 +286,10 @@ class ProvingGroundTests(unittest.TestCase):
             for j in range(z//pg.CELL-1,w//pg.CELL+2):
                 for i in range(x//pg.CELL-1,u//pg.CELL+2):
                     self.assertEqual(residual[j*stride+i], 0)
-        # The authored horizon adds two RGBA layers above the base fourteen.
+        # Both exterior resolutions carry a horizon and a diffuse return layer.
         survey = (pg.HOME/'range-ground.bin').read_bytes()
-        self.assertEqual(survey[:8], b'RTSVGS06')
-        self.assertEqual(len(survey), 80 + count*64)
+        self.assertEqual(survey[:8], b'RTSVGS07')
+        self.assertEqual(len(survey), 80 + count*72)
         survey = survey[80:]
         floor = survey[16*count:20*count]
         water = survey[24*count:28*count]

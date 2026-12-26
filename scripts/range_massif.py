@@ -50,13 +50,17 @@ def source(cache, fetch):
     return field
 
 
-def bake(field):
+def sample(field):
     # Z increases north on the map. Scale the drainage network to a
     # kilometre while keeping its runnels and talus breaks in the skyline.
     z,x = np.indices((625,625),dtype=float)
     u = (x+.5)/625*field.shape[1]-.5
     v = (1-(z+.5)/625)*field.shape[0]-.5
-    h = map_coordinates(gaussian_filter(field,2.4),[v,u],order=1)
+    return map_coordinates(gaussian_filter(field,2.4),[v,u],order=1)
+
+
+def bake(field):
+    h = sample(field)
     massif = gaussian_filter(h,13)
     foot = gaussian_filter(h,2.1)
     # Compress the large relief to the playable vertical envelope while
