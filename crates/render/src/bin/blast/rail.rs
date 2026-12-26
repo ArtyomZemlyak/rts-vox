@@ -2730,15 +2730,13 @@ mod tests {
     fn crossing_gates_keep_outward_winding_and_clear_track_centerline() {
         use sim_core::blast::rail::PublishedCrossing;
         for gate_closed in [false, true] {
-            let pr = PublishedRail {
-                crossings: vec![PublishedCrossing {
-                    pos: [300, 32, 400],
-                    tangent_milli: [1000, 0, 0],
-                    half_width: 48,
-                    gate_closed,
-                }],
-                ..PublishedRail::default()
-            };
+            let mut pr = PublishedRail::default();
+            pr.crossings.push(PublishedCrossing {
+                pos: [300, 32, 400],
+                tangent_milli: [1000, 0, 0],
+                half_width: 48,
+                gate_closed,
+            });
             let mut sig = RawTriBuf::default();
             build_dynamic_signals(&pr, 40.0, &mut sig);
             assert!(!sig.is_empty());
