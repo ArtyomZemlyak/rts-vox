@@ -8180,7 +8180,7 @@ impl BlastRange {
                 witness,
                 world,
                 self.replica_mode,
-                !self.replica_mode,
+                true,
                 &mut completed,
             );
             next.configure_enemy_ai(ai_tuning)
@@ -8207,7 +8207,7 @@ impl BlastRange {
             witness,
             world,
             self.replica_mode,
-            !self.replica_mode,
+            true,
             &mut completed,
         );
         next.configure_enemy_ai(ai_tuning)
@@ -8582,6 +8582,11 @@ impl BlastRange {
             }
         }
         result.apply_ready().expect("ready scenario initialization");
+        if replica {
+            // Publish pre-built rail network + custom bodies and drop authoritative `rails`
+            // while keeping 100% of stamped `prebuilt` track/bridge voxels in `replica.world` (`P0-1`).
+            result.set_replica_mode(true);
+        }
         completed("components");
         result
     }
@@ -10375,7 +10380,7 @@ impl BlastRange {
         }
         if version >= 65 {
             observe("spawned", bytes.len() - s.left(), None);
-            r.load_spawned(&mut s)?;
+            r.load_spawned(&mut s, version)?;
         }
         if let Some(current) = configured {
             // The constructor's pack and world limits come from the saved base.

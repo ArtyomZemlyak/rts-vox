@@ -108,14 +108,15 @@ impl RailPlanner {
     /// Evaluate prospective track curve validity and approximate matter cost.
     #[cfg(test)]
     pub fn evaluate_preview(&mut self, tuning: &RailTuning) -> Vec<[f32; 3]> {
-        self.evaluate_preview_with_world(tuning, |_, y, _| y, |_, _, _| false)
+        self.evaluate_preview_with_world([2048, 256, 2048], tuning, |_, y, _| y, |_, _, _| false)
     }
 
-    /// Full planner preview evaluation against live voxel terrain: checks turn radius,
-    /// max grade, unbored solid rock headroom (`P1-4`), and bridge girder/pier cost using
-    /// `bridge_cost_iu_per_lane_cell` (`P2-4`).
+    /// Full planner preview evaluation against live voxel terrain: shares the exact bounds,
+    /// loop, turn radius, grade, and multi-lane headroom validator with `add_track_line` (`P1-3`),
+    /// and prices bridges using `bridge_cost_iu_per_lane_cell` without double-counting piers (`P2-1`).
     pub fn evaluate_preview_with_world(
         &mut self,
+        world_size: [u32; 3],
         tuning: &RailTuning,
         ground_y_at: impl Fn(i32, i32, i32) -> i32,
         solid_at: impl Fn(i32, i32, i32) -> bool,
@@ -131,6 +132,33 @@ impl RailPlanner {
             self.reason = "Укажите минимум 2 точки пути (ЛКМ)";
             self.est_cost_iu = 0;
             return Vec::new();
+        }
+        for &wp in &pts {
+            if wp[0] < 8
+                || wp[1] < 4
+                || wp[2] < 8
+                || wp[0] >= world_size[0] as i32 - 8
+                || wp[1] >= world_size[1] as i32 - 8
+                || wp[2] >= world_size[2] as i32 - 8
+            {
+                self.valid = false;
+                self.reason = "Точка пути вне границ карты";
+                self.est_cost_iu = 0;
+                return Vec::new();
+            }
+        }
+        {
+            let a = pts[0];
+            let b = *pts.last().unwrap();
+            let dx = i64::from(a[0] - b[0]);
+            let dy = i64::from(a[1] - b[1]);
+            let dz = i64::from(a[2] - b[2]);
+            if dx * dx + dy * dy + dz * dz <= 24 * 24 {
+                self.valid = false;
+                self.reason = "Слишком короткий участок";
+                self.est_cost_iu = 0;
+                return Vec::new();
+            }
         }
         let to_fx = |p: [i32; 3]| [Fx::from_int(p[0]), Fx::from_int(p[1]), Fx::from_int(p[2])];
         let min_r = Fx::from_int(tuning.min_turn_radius(self.lanes));
@@ -159,25 +187,16 @@ impl RailPlanner {
             self.est_cost_iu = 0;
             return Vec::new();
         }
-        // Reject tracks cutting straight through unbored solid rock (`P1-4`).
-        let mut rock_blocked = false;
-        let mut bridge_samples = 0u64;
-        let mut bridge_pier_height = 0u64;
-        for c in &lut {
-            let x = c.pos[0].to_int_trunc();
-            let y = c.pos[1].to_int_trunc();
-            let z = c.pos[2].to_int_trunc();
-            if !rock_blocked && [6i32, 14, 22].into_iter().any(|dy| solid_at(x, y + dy, z)) {
-                rock_blocked = true;
-            }
-            let gy = ground_y_at(x, y, z);
-            let gap = y.saturating_sub(gy);
-            if gap >= tuning.bridge_min_clearance_cells {
-                bridge_samples += 1;
-                bridge_pier_height = bridge_pier_height.saturating_add(gap as u64);
-            }
-        }
-        if rock_blocked {
+        // Reject tracks cutting through unbored solid rock using the exact multi-lane server check (`P1-3`).
+        let headroom_clear = sim_core::blast::rail::check_track_headroom_clear(
+            world_size,
+            tuning,
+            &lut,
+            total_len,
+            self.lanes,
+            |x, y, z| solid_at(x as i32, y as i32, z as i32),
+        );
+        if !headroom_clear {
             self.valid = false;
             self.reason = "Скала на пути: пробурите туннель буром «Крот»";
             self.est_cost_iu = 0;
@@ -192,6 +211,16 @@ impl RailPlanner {
                 })
                 .collect();
         }
+        let mut bridge_samples = 0u64;
+        for c in &lut {
+            let x = c.pos[0].to_int_trunc();
+            let y = c.pos[1].to_int_trunc();
+            let z = c.pos[2].to_int_trunc();
+            let gy = ground_y_at(x, y, z);
+            if y.saturating_sub(gy) >= tuning.bridge_min_clearance_cells {
+                bridge_samples += 1;
+            }
+        }
         self.valid = true;
         let len_cells = total_len.to_int_trunc().max(1) as u64;
         let bridge_len = bridge_samples.saturating_mul(8).min(len_cells);
@@ -202,17 +231,10 @@ impl RailPlanner {
         let bridge_rate = tuning
             .bridge_cost_iu_per_lane_cell
             .max(tuning.track_cost_iu_per_lane_cell);
-        let bridge_extra = if bridge_samples > 0 {
-            let girder_cost = bridge_len
-                .saturating_mul(u64::from(self.lanes))
-                .saturating_mul(bridge_rate);
-            let pier_cost = bridge_pier_height
-                .saturating_mul(u64::from(self.lanes))
-                .saturating_mul(bridge_rate / 2);
-            girder_cost.saturating_add(pier_cost)
-        } else {
-            0
-        };
+        // `bridge_cost_iu_per_lane_cell` already includes girders + piers on the server (`P2-1`).
+        let bridge_extra = bridge_len
+            .saturating_mul(u64::from(self.lanes))
+            .saturating_mul(bridge_rate);
         self.reason = if bridge_samples > 0 {
             "Мост (опоры)"
         } else {
@@ -1276,6 +1298,7 @@ fn sync_rail_meshes(
             let mut copy = planner.clone();
             let [nx, ny, nz] = scene.sim.size();
             let pts = copy.evaluate_preview_with_world(
+                [nx, ny, nz],
                 &tuning,
                 |_, y, _| y,
                 |x, y, z| {
@@ -1860,9 +1883,10 @@ fn handle_rail_planner_input(
     let ground_mode = panel
         .as_deref()
         .is_some_and(|p| p.ground_move || p.ground_fire || p.ground_patrol || p.electric_support_target);
-    let catalog_open = panel
-        .as_deref()
-        .is_some_and(|p| construction::context(&scene.sim, p, &edit) != construction::Context::Hidden);
+    let catalog_ctx = panel.as_deref().map_or(construction::Context::Hidden, |p| {
+        construction::context(&scene.sim, p, &edit)
+    });
+    let catalog_open = catalog_ctx != construction::Context::Hidden;
 
     let wp0_y = planner.waypoints.first().map(|p| p[1]);
     let lock_y = if planner.active && planner.tunnel_plane_lock {
@@ -1927,9 +1951,11 @@ fn handle_rail_planner_input(
                 && z < nz as i32
                 && sim.world.solid(x as u32, y as u32, z as u32)
         }
+        let wsize = scene.sim.size();
         if planner.hover != hover_pt {
             planner.hover = hover_pt;
             let _ = planner.evaluate_preview_with_world(
+                wsize,
                 &tuning,
                 |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                 |x, y, z| preview_solid(&scene.sim, x, y, z),
@@ -1946,6 +1972,7 @@ fn handle_rail_planner_input(
         if no_mods && keys.just_pressed(KeyCode::KeyC) {
             planner.tunnel_plane_lock = !planner.tunnel_plane_lock;
             let _ = planner.evaluate_preview_with_world(
+                wsize,
                 &tuning,
                 |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                 |x, y, z| preview_solid(&scene.sim, x, y, z),
@@ -1957,6 +1984,7 @@ fn handle_rail_planner_input(
         if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
             planner.adjust_lanes(-1);
             let _ = planner.evaluate_preview_with_world(
+                wsize,
                 &tuning,
                 |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                 |x, y, z| preview_solid(&scene.sim, x, y, z),
@@ -1966,6 +1994,7 @@ fn handle_rail_planner_input(
         } else if no_mods && keys.just_pressed(KeyCode::BracketRight) {
             planner.adjust_lanes(1);
             let _ = planner.evaluate_preview_with_world(
+                wsize,
                 &tuning,
                 |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                 |x, y, z| preview_solid(&scene.sim, x, y, z),
@@ -2027,6 +2056,7 @@ fn handle_rail_planner_input(
                 if planner.waypoints.len() < 3 && planner.waypoints.last().copied() != Some(p) {
                     planner.waypoints.push(p);
                     let _ = planner.evaluate_preview_with_world(
+                        wsize,
                         &tuning,
                         |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                         |x, y, z| preview_solid(&scene.sim, x, y, z),
@@ -2046,6 +2076,7 @@ fn handle_rail_planner_input(
                 scene.notice = "Планировщик ж/д закрыт".into();
             } else {
                 let _ = planner.evaluate_preview_with_world(
+                    wsize,
                     &tuning,
                     |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                     |x, y, z| preview_solid(&scene.sim, x, y, z),
@@ -2062,9 +2093,10 @@ fn handle_rail_planner_input(
             keys.reset(KeyCode::Enter);
             keys.reset(KeyCode::NumpadEnter);
             if planner.waypoints.len() >= 2 {
-                // Validate strictly the committed waypoints against live terrain & rock (`P1-4`)!
+                // Validate strictly the committed waypoints against live terrain & rock (`P1-3`)!
                 let saved_hover = planner.hover.take();
                 let _ = planner.evaluate_preview_with_world(
+                    wsize,
                     &tuning,
                     |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                     |x, y, z| preview_solid(&scene.sim, x, y, z),
@@ -2304,9 +2336,17 @@ fn handle_rail_planner_input(
         }
     }
 
-    // `KeyU` unmounts a selected mounted building onto clear ground beside the track (`P1-16`, `P1-5`).
-    // Works even when selecting a mounted `RailFieldFactory` whose 5-slot catalogue (`Q..T`) does not use `U`!
-    if no_mods && keys.just_pressed(KeyCode::KeyU) {
+    // `KeyU` unmounts a selected mounted building onto clear ground beside the track (`P1-16`, `P1-5`, `P2-5`).
+    // Works when the catalogue is closed or belongs to a `RailDepot` (4 slots) / `RailFieldFactory` (5 slots)
+    // that do not bind slot 6 (`U`), avoiding hijacking Engineer/KilFactory/Sandbox slot 6 on mixed selections.
+    let key_u_free_of_catalog = match catalog_ctx {
+        construction::Context::Hidden => true,
+        construction::Context::Factory(fid) => scene.sim.units.get(fid).is_some_and(|u| {
+            matches!(u.kind, RangeUnitKind::RailDepot | RangeUnitKind::RailFieldFactory)
+        }),
+        construction::Context::Engineer(_) | construction::Context::Sandbox => false,
+    };
+    if no_mods && key_u_free_of_catalog && keys.just_pressed(KeyCode::KeyU) {
         if let Some(b_uid) = selected.iter().copied().find(|&uid| {
             scene.sim.units.get(uid).is_some_and(|u| {
                 u.status.alive && scene.sim.allied(uid) && scene.sim.is_mounted_on_rail(uid)
@@ -2728,31 +2768,41 @@ mod tests {
         let _ = p.evaluate_preview(&tuning);
         assert!(!p.valid);
 
-        // Unbored solid rock along the corridor must be rejected (`P1-4`).
+        // Unbored solid rock along the corridor must be rejected (`P1-3`), and outer-lane rock
+        // must reject a 3-lane track even when the 1-lane centerline tunnel is bored!
+        let ws = [2048, 256, 2048];
         p.lanes = 1;
         p.waypoints = vec![[100, 16, 200], [420, 16, 200]];
         let pts_rock = p.evaluate_preview_with_world(
+            ws,
             &tuning,
             |_, y, _| y,
-            |x, y, _| (200..=260).contains(&x) && y >= 20,
+            |x, y, _| (120..=300).contains(&x) && y >= 20,
         );
         assert!(!p.valid, "unbored rock must invalidate planner preview");
         assert!(!pts_rock.is_empty(), "red preview ribbon should still render");
 
-        // Elevated bridge span must use `bridge_cost_iu_per_lane_cell` (`P2-4`).
+        // 1-lane bored tunnel (|z - 200| <= 16 open, solid outside) passes for 1 lane, fails for 3 lanes.
+        let tunnel_1lane = |x: i32, y: i32, z: i32| (120..=360).contains(&x) && y >= 20 && (z - 200).abs() > 16;
+        p.lanes = 1;
+        let _ = p.evaluate_preview_with_world(ws, &tuning, |_, y, _| y, tunnel_1lane);
+        assert!(p.valid, "1-lane track must fit inside a 1-lane bored tunnel");
+        p.lanes = 3;
+        let _ = p.evaluate_preview_with_world(ws, &tuning, |_, y, _| y, tunnel_1lane);
+        assert!(!p.valid, "3-lane track must reject solid rock in outer lanes");
+
+        // Elevated bridge span must price at exact server `len * lanes * bridge_cost_iu_per_lane_cell` (`P2-1`).
+        p.lanes = 1;
         let mut custom_tuning = tuning.clone();
         custom_tuning.track_cost_iu_per_lane_cell = 100;
         custom_tuning.bridge_cost_iu_per_lane_cell = 500;
-        let _ = p.evaluate_preview_with_world(&custom_tuning, |_, _, _| 0, |_, _, _| false);
+        let _ = p.evaluate_preview_with_world(ws, &custom_tuning, |_, _, _| 0, |_, _, _| false);
         assert!(p.valid);
-        let bridge_cost_500 = p.est_cost_iu;
+        assert_eq!(p.est_cost_iu, 320 * 500, "bridge preview must match server exact price without pier double-counting");
         custom_tuning.bridge_cost_iu_per_lane_cell = 1000;
-        let _ = p.evaluate_preview_with_world(&custom_tuning, |_, _, _| 0, |_, _, _| false);
+        let _ = p.evaluate_preview_with_world(ws, &custom_tuning, |_, _, _| 0, |_, _, _| false);
         assert!(p.valid);
-        assert!(
-            p.est_cost_iu > bridge_cost_500,
-            "bridge preview cost must scale with bridge_cost_iu_per_lane_cell"
-        );
+        assert_eq!(p.est_cost_iu, 320 * 1000);
     }
 
     #[test]

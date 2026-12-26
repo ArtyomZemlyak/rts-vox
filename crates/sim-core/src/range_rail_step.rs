@@ -3383,28 +3383,17 @@ impl BlastRange {
                 count,
                 lanes,
                 allied,
-                ..
+                prebuilt,
             } => {
-                if count < 2 || count > 3 || lanes == 0 || lanes > modding::rail::MAX_RAIL_LANES {
+                // Match `execute_rail_command` unconditionally (`P1-3`): reject hostile or prebuilt.
+                if !allied || prebuilt || count < 2 || count > 3 {
                     return Outcome::Rejected;
-                }
-                if self.battle_mode() && !allied {
-                    return Outcome::Rejected;
-                }
-                let pts = &waypoints[..usize::from(count)];
-                for &p in pts {
-                    if p[0] < 8
-                        || p[2] < 8
-                        || p[1] < 2
-                        || p[0] >= self.size[0] as i32 - 8
-                        || p[2] >= self.size[2] as i32 - 8
-                        || p[1] >= self.size[1] as i32 - 8
-                    {
-                        return Outcome::Rejected;
-                    }
                 }
                 let tuning = pr.map_or_else(RailTuning::stock, |p| {
                     let mut t = RailTuning::stock();
+                    if p.lane_pitch_cells > 0 {
+                        t.lane_pitch_cells = p.lane_pitch_cells;
+                    }
                     if p.base_turn_radius_cells > 0 {
                         t.base_turn_radius_cells = p.base_turn_radius_cells;
                     }
@@ -3416,46 +3405,19 @@ impl BlastRange {
                     }
                     t
                 });
-                let to_fx = |p: [i32; 3]| [Fx::from_int(p[0]), Fx::from_int(p[1]), Fx::from_int(p[2])];
-                let min_r = Fx::from_int(tuning.min_turn_radius(lanes));
-                let curves = if pts.len() == 2 {
-                    fx::rail::build_fillet_path(to_fx(pts[0]), None, to_fx(pts[1]), min_r, true)
+                if super::rail::validate_track_geometry_and_headroom(
+                    self.size,
+                    &tuning,
+                    &waypoints[..usize::from(count)],
+                    lanes,
+                    |x, y, z| self.world.solid(x, y, z),
+                )
+                .is_ok()
+                {
+                    Outcome::Applied
                 } else {
-                    fx::rail::build_fillet_path(
-                        to_fx(pts[0]),
-                        Some(to_fx(pts[1])),
-                        to_fx(pts[2]),
-                        min_r,
-                        true,
-                    )
-                };
-                let Some(curves) = curves else {
-                    return Outcome::Rejected;
-                };
-                let (total_len, lut) = fx::rail::bake_chain(&curves, Fx::from_int(8));
-                if total_len < Fx::from_int(16) || lut.len() < 2 {
-                    return Outcome::Rejected;
+                    Outcome::Rejected
                 }
-                let max_grade = Fx::from_ratio(tuning.max_grade_permille as i32, 1000);
-                if lut.iter().any(|s| s.tangent[1].abs() > max_grade) {
-                    return Outcome::Rejected;
-                }
-                // Check unbored rock clearance along the planned centerline (mirrors `add_track_line`).
-                for cs in &lut {
-                    let cx = cs.pos[0].to_int_trunc();
-                    let cy = cs.pos[1].to_int_trunc();
-                    let cz = cs.pos[2].to_int_trunc();
-                    for dy in [6i32, 14, 22] {
-                        let yy = cy + dy;
-                        if yy >= 0
-                            && yy < self.size[1] as i32
-                            && self.world.solid(cx as u32, yy as u32, cz as u32)
-                        {
-                            return Outcome::Rejected;
-                        }
-                    }
-                }
-                Outcome::Applied
             }
             Command::ToggleRailSwitch { node, .. } => {
                 if pr.is_some_and(|p| {
@@ -3468,25 +3430,39 @@ impl BlastRange {
                     Outcome::Rejected
                 }
             }
-            Command::DispatchTrain { train, .. } | Command::AppendRailStop { train, .. } => {
+            Command::DispatchTrain {
+                train, target_edge, ..
+            }
+            | Command::AppendRailStop {
+                train,
+                edge: target_edge,
+                ..
+            } => {
                 if pr.is_some_and(|p| {
-                    p.trains.iter().any(|t| {
-                        t.id == train
-                            && t.allied
-                            && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
-                    })
+                    p.sections
+                        .iter()
+                        .any(|s| s.edge == target_edge && s.allied)
+                        && p.trains.iter().any(|t| {
+                            t.id == train
+                                && t.allied
+                                && !matches!(
+                                    t.state,
+                                    TrainState::Derailing | TrainState::DerailSettled
+                                )
+                        })
                 }) {
                     Outcome::Applied
                 } else {
                     Outcome::Rejected
                 }
             }
-            Command::ToggleRailBore { train, .. } => {
+            Command::ToggleRailBore { train, enabled } => {
                 if pr.is_some_and(|p| {
                     p.trains.iter().any(|t| {
                         t.id == train
                             && t.allied
                             && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+                            && !(enabled && t.state == TrainState::WaitingSignal)
                             && t.car_units.iter().any(|&uid| {
                                 self.units.get(uid).is_some_and(|u| {
                                     u.status.alive && u.kind == RangeUnitKind::RailBorer
@@ -3501,15 +3477,23 @@ impl BlastRange {
             }
             Command::QueueRailCar { depot, kind, .. } => {
                 if kind.rail_car()
+                    && self
+                        .mining
+                        .as_ref()
+                        .is_some_and(|m| m.production.is_some())
                     && self.units.get(depot).is_some_and(|u| {
                         u.status.alive
                             && self.allied(depot)
                             && u.kind == RangeUnitKind::RailDepot
                             && !self.unit_under_construction(depot)
                     })
-                    && pr.is_some_and(|p| p.depots.iter().any(|d| d.unit_id == depot && d.allied))
+                    && pr.is_some_and(|p| {
+                        p.depots
+                            .iter()
+                            .any(|d| d.unit_id == depot && d.allied && d.queue.len() < 64)
+                    })
                 {
-                    Outcome::Applied
+                    Outcome::Queued
                 } else {
                     Outcome::Rejected
                 }
@@ -3575,12 +3559,18 @@ impl BlastRange {
                     && pr.is_some_and(|p| {
                         let a = p.trains.iter().find(|t| t.id == lead);
                         let b = p.trains.iter().find(|t| t.id == rear);
+                        let max_cars = usize::from(if p.max_cars_per_train > 0 {
+                            p.max_cars_per_train
+                        } else {
+                            RailTuning::stock().max_cars_per_train
+                        });
                         match (a, b) {
                             (Some(t1), Some(t2)) => {
-                                t1.allied
+                                let state_ok = t1.allied
                                     && t2.allied
-                                    && t1.vel_cells_s == 0
-                                    && t2.vel_cells_s == 0
+                                    && t1.vel_cells_s.abs() <= 5
+                                    && t2.vel_cells_s.abs() <= 5
+                                    && t1.car_units.len() + t2.car_units.len() <= max_cars
                                     && !matches!(
                                         t1.state,
                                         TrainState::Derailing | TrainState::DerailSettled
@@ -3588,7 +3578,27 @@ impl BlastRange {
                                     && !matches!(
                                         t2.state,
                                         TrainState::Derailing | TrainState::DerailSettled
-                                    )
+                                    );
+                                if !state_ok {
+                                    return false;
+                                }
+                                let rear_u = t2.lead_unit.or_else(|| t2.car_units.first().copied());
+                                let close = match rear_u.and_then(|u| self.units.get(u)) {
+                                    Some(ru) => {
+                                        let rp = ru.motion.pos.map(Fx::to_int_trunc);
+                                        let lim_sq: i64 = 260 * 260;
+                                        t1.car_units.iter().any(|&cu| {
+                                            self.units.get(cu).is_some_and(|u| {
+                                                let p1 = u.motion.pos.map(Fx::to_int_trunc);
+                                                let dx = i64::from(p1[0] - rp[0]);
+                                                let dz = i64::from(p1[2] - rp[2]);
+                                                dx * dx + dz * dz <= lim_sq
+                                            })
+                                        })
+                                    }
+                                    None => true,
+                                };
+                                close
                             }
                             _ => false,
                         }
@@ -3617,7 +3627,8 @@ impl BlastRange {
             Command::ToggleRailLoaderMode { loader } => {
                 if self.units.get(loader).is_some_and(|u| {
                     u.status.alive && self.allied(loader) && u.kind == RangeUnitKind::RailLoader
-                }) {
+                }) && pr.is_some_and(|p| p.loaders.iter().any(|l| l.unit_id == loader && l.allied))
+                {
                     Outcome::Applied
                 } else {
                     Outcome::Rejected

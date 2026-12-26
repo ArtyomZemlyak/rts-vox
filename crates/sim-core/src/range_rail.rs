@@ -314,6 +314,21 @@ impl RailEdge {
         true
     }
 
+    /// Claim every currently-unreserved lane in `lane_offset..lane_offset + width` for `train_id`
+    /// so a wide consist sharing an edge longitudinally with a narrower earlier-ID consist never
+    /// leaves its extra lanes unreserved (`P1-1`).
+    pub fn reserve_lanes_per_lane(&mut self, train_id: u16, lane_offset: u8, width: u8) {
+        let start = usize::from(lane_offset);
+        let end = (start + usize::from(width))
+            .min(usize::from(self.lanes))
+            .min(MAX_RAIL_LANES as usize);
+        for l in start..end {
+            if self.lane_reservations[l].is_none() {
+                self.lane_reservations[l] = Some(train_id);
+            }
+        }
+    }
+
     pub fn release_train(&mut self, train_id: u16) {
         for slot in &mut self.lane_reservations {
             if *slot == Some(train_id) {
@@ -1310,43 +1325,16 @@ impl RailNetwork {
         }
 
         // Native tunnel & trench excavation check: refuse laying track straight through undug
-        // solid rock/terrain! Players must first excavate trenches or bore tunnels (`RailBorer` /
-        // `Crawler`) so headroom along each lane is genuinely open before laying rails inside.
-        let pitch = Fx::from_int(self.tuning.lane_pitch_cells);
-        let clear_check_h = if lanes <= 1 {
-            self.tuning.clearance_height_cells.min(36)
-        } else {
-            self.tuning.wide_clearance_height_cells.min(48)
-        };
-        let mut headroom_total = 0u32;
-        let mut headroom_blocked = 0u32;
-        let mut hs = Fx::ZERO;
-        let h_step = Fx::from_int(12);
-        while hs <= total_len {
-            let cs = sample_lut(&lut, total_len, hs);
-            let cy = cs.pos[1].to_int_trunc();
-            for lane in 0..lanes {
-                let lat = lane_center_offset(lanes, 1, lane, pitch);
-                let wx = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
-                let wz = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
-                if wx >= 0 && wz >= 0 && wx < world.nx as i32 && wz < world.nz as i32 {
-                    let mut y = cy + 4;
-                    let y_end = (cy + clear_check_h).min(world.ny as i32 - 1);
-                    while y < y_end {
-                        headroom_total += 1;
-                        if world.solid(wx as u32, y as u32, wz as u32) {
-                            headroom_blocked += 1;
-                        }
-                        y += 4;
-                    }
-                }
-            }
-            if hs == total_len {
-                break;
-            }
-            hs = hs.add(h_step).min(total_len);
-        }
-        if headroom_total > 0 && headroom_blocked * 4 > headroom_total {
+        // solid rock/terrain! Uses the shared multi-lane headroom validator (`P1-3`) so server,
+        // client replica, and UI planner always agree 1-to-1.
+        if !check_track_headroom_clear(
+            [world.nx, world.ny, world.nz],
+            &self.tuning,
+            &lut,
+            total_len,
+            lanes,
+            |x, y, z| world.solid(x, y, z),
+        ) {
             return Err("track headroom obstructed — excavate trench or tunnel first");
         }
 
@@ -2832,7 +2820,17 @@ impl RailNetwork {
         if lead_id == rear_id {
             return Err("cannot couple train to itself");
         }
-        let (lead_edge, lead_s, lead_dir, lead_lanes, lead_off, lead_allied, lead_cars, lead_clen) = {
+        let (
+            lead_edge,
+            lead_s,
+            lead_dir,
+            lead_lanes,
+            lead_off,
+            lead_allied,
+            lead_cars,
+            lead_clen,
+            lead_trail_edges,
+        ) = {
             let lead = self
                 .trains
                 .get(usize::from(lead_id))
@@ -2847,6 +2845,7 @@ impl RailNetwork {
                 .cars
                 .last()
                 .map_or(Fx::ZERO, |c| c.offset_s.add(Fx::from_int(c.length_cells / 2)));
+            let trail_edges: Vec<u16> = lead.trail.iter().map(|&(pe, _, _)| pe).collect();
             (
                 lead.edge,
                 lead.s,
@@ -2856,6 +2855,7 @@ impl RailNetwork {
                 lead.allied,
                 lead.cars.len(),
                 clen,
+                trail_edges,
             )
         };
         let (rear_edge, rear_s, rear_lanes, rear_allied, rear_cars) = {
@@ -2885,6 +2885,18 @@ impl RailNetwork {
         let new_lanes = lead_lanes.max(rear_lanes);
         if new_lanes > edge_lanes {
             return Err("combined consist wider than track");
+        }
+        if new_lanes > lead_lanes {
+            for &pe in &lead_trail_edges {
+                let pe_lanes = self
+                    .edges
+                    .get(usize::from(pe))
+                    .and_then(|e| e.as_ref())
+                    .map_or(0, |e| e.lanes);
+                if new_lanes > pe_lanes {
+                    return Err("combined consist wider than trailing track");
+                }
+            }
         }
         // Check physical proximity (either on the same edge within tail+160 cells, or world distance <= 200 cells).
         let close = if lead_edge == rear_edge {
@@ -2984,7 +2996,6 @@ impl RailNetwork {
             tail_dir,
             tail_lanes,
             tail_off,
-            reserve_tail_edge,
             tail_car_len,
             lead_new_lanes,
             new_tid,
@@ -3017,8 +3028,9 @@ impl RailNetwork {
                 .map(|c| c.lanes_w.max(1))
                 .max()
                 .unwrap_or(1);
-            // Sample the tail car's actual track position so uncoupling across a switch stays exact!
-            let (_, te, ts, _, td) = self
+            // Sample the tail car's actual track position & lane offset so uncoupling across
+            // switches stays physically exact with ZERO sideways teleport (`P1-1`, `P2-2`)!
+            let (_, te, ts, toff, td) = self
                 .sample_car_point(t, last_car.offset_s)
                 .ok_or("cannot locate tail car on track")?;
             let edge = self
@@ -3029,58 +3041,13 @@ impl RailNetwork {
             if tail_lanes > edge.lanes {
                 return Err("tail car wider than edge");
             }
-            // Choose a lane offset for the detached tail car:
-            // 1. Prefer an unused parallel lane on `te` (accounting for lanes freed when `lead` narrows).
-            // 2. Otherwise (1-lane or full-width track), park longitudinally behind `lead` on the
-            //    same lane (`t.lane_offset`, provided no OTHER third train occupies those lanes).
-            let mut chosen_off: Option<(u8, bool)> = None;
-            if te != t.edge {
-                if let Some(alt) = edge.first_free_lane_offset(train_id, tail_lanes) {
-                    chosen_off = Some((alt, true));
-                } else {
-                    let t_trail_off = t
-                        .trail
-                        .iter()
-                        .rev()
-                        .find(|&&(pe, _, _)| pe == te)
-                        .map_or(0, |&(_, _, po)| po)
-                        .min(edge.lanes - tail_lanes);
-                    let same_lane_safe = (usize::from(t_trail_off)
-                        ..usize::from(t_trail_off) + usize::from(tail_lanes))
-                        .all(|l| edge.lane_reservations[l].is_none_or(|id| id == train_id));
-                    if same_lane_safe {
-                        chosen_off = Some((t_trail_off, false));
-                    }
-                }
-            } else {
-                let lead_keep_start = usize::from(t.lane_offset);
-                let lead_keep_end = lead_keep_start + usize::from(lead_new_lanes);
-                for off in 0..=(edge.lanes - tail_lanes) {
-                    let s0 = usize::from(off);
-                    let s1 = s0 + usize::from(tail_lanes);
-                    let overlaps_lead = s0 < lead_keep_end && lead_keep_start < s1;
-                    if !overlaps_lead
-                        && (s0..s1)
-                            .all(|l| edge.lane_reservations[l].is_none_or(|id| id == train_id))
-                    {
-                        chosen_off = Some((off, true));
-                        break;
-                    }
-                }
-                if chosen_off.is_none() {
-                    let same_off = t.lane_offset.min(edge.lanes - tail_lanes);
-                    let s0 = usize::from(same_off);
-                    let s1 = s0 + usize::from(tail_lanes);
-                    let no_third_train = (s0..s1)
-                        .all(|l| edge.lane_reservations[l].is_none_or(|id| id == train_id));
-                    if no_third_train {
-                        chosen_off = Some((same_off, false));
-                    }
-                }
-            }
-            let Some((tail_off, reserve_tail_edge)) = chosen_off else {
-                return Err("no safe lane on edge to detach tail car");
-            };
+            // Always detach longitudinally centered inside the car's current lateral footprint
+            // (`toff + (t.lanes - tail_lanes) / 2`) so detaching a 1-lane car from a 3-lane
+            // consist keeps exact world alignment with ZERO sideways jump (`P1-1`, `P2-2`).
+            let center_shift = t.lanes.saturating_sub(tail_lanes) / 2;
+            let tail_off = toff
+                .saturating_add(center_shift)
+                .min(edge.lanes - tail_lanes);
             let half = Fx::from_int(last_car.length_cells / 2);
             let nose_s = if td >= 0 {
                 ts.add(half).min(edge.total_len)
@@ -3094,7 +3061,6 @@ impl RailNetwork {
                 td,
                 tail_lanes,
                 tail_off,
-                reserve_tail_edge,
                 last_car.length_cells,
                 lead_new_lanes,
                 new_tid,
@@ -3114,16 +3080,19 @@ impl RailNetwork {
             lead.lanes = lead_new_lanes;
             if lead_new_lanes < old_lanes {
                 if let Some(Some(edge)) = self.edges.get_mut(usize::from(lead_edge)) {
+                    let lead_shift = old_lanes.saturating_sub(lead_new_lanes) / 2;
+                    let new_lead_off = lead_off
+                        .saturating_add(lead_shift)
+                        .min(edge.lanes - lead_new_lanes);
+                    lead.lane_offset = new_lead_off;
                     edge.release_train(train_id);
-                    let _ = edge.reserve_lanes(train_id, lead_off, lead_new_lanes);
+                    edge.reserve_lanes_per_lane(train_id, new_lead_off, lead_new_lanes);
                 }
             }
             c
         };
-        if reserve_tail_edge {
-            if let Some(Some(edge)) = self.edges.get_mut(usize::from(tail_edge)) {
-                let _ = edge.reserve_lanes(new_tid, tail_off, tail_lanes);
-            }
+        if let Some(Some(edge)) = self.edges.get_mut(usize::from(tail_edge)) {
+            edge.reserve_lanes_per_lane(new_tid, tail_off, tail_lanes);
         }
         let consist = Train {
             id: new_tid,
@@ -3482,7 +3451,7 @@ impl RailNetwork {
                 .and_then(|e| e.as_ref())
                 .map_or(Fx::ZERO, |e| e.total_len);
             if let Some(Some(edge)) = self.edges.get_mut(usize::from(train_edge)) {
-                edge.reserve_lanes(train_id, train_off, train_lanes);
+                edge.reserve_lanes_per_lane(train_id, train_off, train_lanes);
             }
             // Compute how much consist still overhangs behind the entry of `train_edge`.
             let covered_on_cur = if train_dir >= 0 {
@@ -3511,7 +3480,7 @@ impl RailNetwork {
                     keep_from = rev_idx;
                     if let Some(Some(edge)) = self.edges.get_mut(usize::from(pe)) {
                         if rem_overhang > Fx::ZERO {
-                            edge.reserve_lanes(train_id, poff, train_lanes);
+                            edge.reserve_lanes_per_lane(train_id, poff, train_lanes);
                             rem_overhang = rem_overhang.sub(edge.total_len);
                         }
                         rem_blend = rem_blend.sub(edge.total_len);
@@ -3544,6 +3513,9 @@ impl RailNetwork {
             let cur_dir = t.dir;
             let cur_s = t.s;
             let was_boring = t.state == TrainState::Boring;
+            let has_borer = t.cars.iter().any(|c| c.role == CarRole::TunnelBorer);
+            let resume_boring =
+                was_boring || (t.schedule.is_empty() && t.target_vel == Fx::ZERO && has_borer);
 
             // Longitudinal same-edge safety block: hold in `WaitingSignal` if another live consist
             // on overlapping lanes sits directly ahead on the same edge within braking margin.
@@ -3586,7 +3558,7 @@ impl RailNetwork {
             }
             if blocked_same_edge {
                 if let Some(Some(t_mut)) = self.trains.get_mut(tid) {
-                    if t_mut.state == TrainState::Moving {
+                    if matches!(t_mut.state, TrainState::Moving | TrainState::Boring) {
                         t_mut.state = TrainState::WaitingSignal;
                     }
                 }
@@ -3609,7 +3581,11 @@ impl RailNetwork {
             if dist_to_exit > lookahead {
                 if let Some(Some(t_mut)) = self.trains.get_mut(tid) {
                     if t_mut.state == TrainState::WaitingSignal {
-                        t_mut.state = TrainState::Moving;
+                        t_mut.state = if resume_boring {
+                            TrainState::Boring
+                        } else {
+                            TrainState::Moving
+                        };
                     }
                 }
                 continue;
@@ -3618,19 +3594,28 @@ impl RailNetwork {
                 if let Some(ns) = t.route.get(t.route_cursor + 1).copied() {
                     Some((ns.edge, ns.lane_offset, true))
                 } else if t.route.is_empty() {
-                    // Fallback to active outgoing branch at `exit_node` (`P1-07`) so
-                    // switch-driven trains waiting at a red signal recover once clear.
+                    // Fallback to active outgoing branch at `exit_node` (`P1-07`, `P0-2`) matching
+                    // `step_trains` so switch-driven trains waiting at a red signal recover once clear.
                     self.nodes
                         .get(usize::from(exit_node))
                         .and_then(|n| n.as_ref())
                         .and_then(|node| {
-                            if node.edges.is_empty() {
+                            if node.edges.len() < 2 {
                                 return None;
                             }
                             let idx = usize::from(node.switch_target) % node.edges.len();
-                            let cand = node.edges[idx];
+                            let mut cand = node.edges[idx];
                             if cand == cur_edge_id {
-                                return None;
+                                cand = *node.edges.iter().find(|&&eid| {
+                                    eid != cur_edge_id
+                                        && self
+                                            .edges
+                                            .get(usize::from(eid))
+                                            .and_then(|e| e.as_ref())
+                                            .is_some_and(|e| {
+                                                e.allied == train_allied && e.lanes >= train_lanes
+                                            })
+                                })?;
                             }
                             let ne = self.edges.get(usize::from(cand))?.as_ref()?;
                             if ne.allied == train_allied && ne.lanes >= train_lanes {
@@ -3668,12 +3653,22 @@ impl RailNetwork {
                     if !reserved {
                         t_mut.state = TrainState::WaitingSignal;
                     } else if t_mut.state == TrainState::WaitingSignal {
-                        t_mut.state = if was_boring {
+                        t_mut.state = if resume_boring {
                             TrainState::Boring
                         } else {
                             TrainState::Moving
                         };
                     }
+                }
+            } else if let Some(Some(t_mut)) = self.trains.get_mut(tid) {
+                // Final edge / dead-end spur with same-edge block cleared: release `WaitingSignal`
+                // so a longitudinally uncoupled consist or borer never deadlocks forever (`P0-2`)!
+                if t_mut.state == TrainState::WaitingSignal {
+                    t_mut.state = if resume_boring {
+                        TrainState::Boring
+                    } else {
+                        TrainState::Moving
+                    };
                 }
             }
         }
@@ -5387,4 +5382,107 @@ pub fn derail_impulse(
 #[inline]
 pub fn mounted_world_yaw(deck_head: i32, yaw_offset: i32) -> i32 {
     angle::norm(deck_head.wrapping_add(yaw_offset))
+}
+
+/// Shared deterministic multi-lane headroom check across every lane `0..lanes` (`P1-3`).
+/// Returns `true` when `<= 25%` of sampled headroom voxels (`cy+4..cy+clear_check_h`, step 4,
+/// stride 12 cells) are solid; used identically by `RailNetwork::add_track_line`, client replica
+/// pre-validation, and the 3D UI `RailPlanner`.
+pub fn check_track_headroom_clear(
+    world_size: [u32; 3],
+    tuning: &RailTuning,
+    lut: &[CurveSample],
+    total_len: Fx,
+    lanes: u8,
+    mut solid_at: impl FnMut(u32, u32, u32) -> bool,
+) -> bool {
+    let pitch = Fx::from_int(tuning.lane_pitch_cells);
+    let clear_check_h = if lanes <= 1 {
+        tuning.clearance_height_cells.min(36)
+    } else {
+        tuning.wide_clearance_height_cells.min(48)
+    };
+    let mut headroom_total = 0u32;
+    let mut headroom_blocked = 0u32;
+    let mut hs = Fx::ZERO;
+    let h_step = Fx::from_int(12);
+    while hs <= total_len {
+        let cs = sample_lut(lut, total_len, hs);
+        let cy = cs.pos[1].to_int_trunc();
+        for lane in 0..lanes {
+            let lat = lane_center_offset(lanes, 1, lane, pitch);
+            let wx = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
+            let wz = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
+            if wx >= 0 && wz >= 0 && wx < world_size[0] as i32 && wz < world_size[2] as i32 {
+                let mut y = cy + 4;
+                let y_end = (cy + clear_check_h).min(world_size[1] as i32 - 1);
+                while y < y_end {
+                    headroom_total += 1;
+                    if solid_at(wx as u32, y as u32, wz as u32) {
+                        headroom_blocked += 1;
+                    }
+                    y += 4;
+                }
+            }
+        }
+        if hs == total_len {
+            break;
+        }
+        hs = hs.add(h_step).min(total_len);
+    }
+    !(headroom_total > 0 && headroom_blocked * 4 > headroom_total)
+}
+
+/// Shared read-only `BuildRail` bounds, loop, turn radius, grade, and multi-lane headroom check
+/// matching `RailNetwork::add_track_line` 1-to-1 (`P1-3`).
+pub fn validate_track_geometry_and_headroom(
+    world_size: [u32; 3],
+    tuning: &RailTuning,
+    waypoints: &[[i32; 3]],
+    lanes: u8,
+    solid_at: impl FnMut(u32, u32, u32) -> bool,
+) -> Result<(Fx, Vec<CurveSample>), &'static str> {
+    if lanes == 0 || lanes > tuning.max_lanes {
+        return Err("invalid lane count");
+    }
+    if waypoints.len() < 2 {
+        return Err("need at least 2 waypoints");
+    }
+    for &wp in waypoints {
+        if wp[0] < 8
+            || wp[1] < 4
+            || wp[2] < 8
+            || wp[0] >= world_size[0] as i32 - 8
+            || wp[1] >= world_size[1] as i32 - 8
+            || wp[2] >= world_size[2] as i32 - 8
+        {
+            return Err("waypoint out of world bounds");
+        }
+    }
+    let wp_start = waypoints[0];
+    let wp_end = *waypoints.last().unwrap();
+    let dx = i64::from(wp_start[0] - wp_end[0]);
+    let dy = i64::from(wp_start[1] - wp_end[1]);
+    let dz = i64::from(wp_start[2] - wp_end[2]);
+    if dx * dx + dy * dy + dz * dz <= 24 * 24 {
+        return Err("zero-length loop edge");
+    }
+    let min_r = Fx::from_int(tuning.min_turn_radius(lanes));
+    let curves =
+        build_curves_from_waypoints(waypoints, min_r).ok_or("track turn radius too tight")?;
+    if curves.is_empty() {
+        return Err("degenerate track geometry");
+    }
+    let (total_len, lut) = bake_chain(&curves, Fx::from_int(CHORD_STEP_CELLS));
+    if total_len < Fx::from_int(16) || lut.len() < 2 {
+        return Err("track segment too short");
+    }
+    let max_grade = Fx::from_ratio(tuning.max_grade_permille as i32, 1000);
+    if lut.iter().any(|s| s.tangent[1].abs() > max_grade) {
+        return Err("track grade exceeds maximum slope");
+    }
+    if !check_track_headroom_clear(world_size, tuning, &lut, total_len, lanes, solid_at) {
+        return Err("track headroom obstructed — excavate trench or tunnel first");
+    }
+    Ok((total_len, lut))
 }
