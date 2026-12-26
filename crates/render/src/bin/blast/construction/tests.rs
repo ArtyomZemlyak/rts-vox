@@ -748,7 +748,12 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
     assert!(app.world().get::<Text>(live_clock).unwrap().0.is_empty());
     app.update();
     assert_eq!(app.world().get::<Node>(summary_key).unwrap().display, Display::None);
-    let details = recipe_details(app.world().resource::<Catalog>(), &app.world().resource::<Scene>().sim, recipe);
+    let details = recipe_details(
+        app.world().resource::<Catalog>(),
+        &app.world().resource::<Scene>().sim,
+        recipe,
+        None,
+    );
     assert!(details.contains("Масса") && details.contains("Энергия"),
         "live quotes stay in hover details, not recipe cells");
     let mass = app.world().resource::<Scene>().sim.production_quote(1, recipe)
@@ -1006,7 +1011,7 @@ fn actual_hover_and_capture_preview_share_the_real_quote_island() {
 
     let sim=&app.world().resource::<Scene>().sim;
     let cat=app.world().resource::<Catalog>();
-    let locked_t3=live_quote(cat,sim,None,RangeUnitKind::KilFactoryT3);
+    let locked_t3=live_quote(cat,sim,None,RangeUnitKind::KilFactoryT3,None);
     let expected_delta=sim.construction_cost(RangeUnitKind::KilFactoryT3).unwrap()
         .saturating_sub(sim.construction_cost(RangeUnitKind::KilFactoryT2).unwrap());
     assert_eq!(locked_t3.mass,Some(expected_delta),"locked T3 factory upgrade preview must quote incremental delta");
