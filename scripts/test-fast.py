@@ -120,7 +120,10 @@ def source_hash():
     paths = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "scripts/cargo-local.ps1"]
     paths += [ROOT / name for name in ("rust-toolchain", "rust-toolchain.toml") if (ROOT / name).exists()]
     data_exts = {".ron", ".rgba", ".png", ".svg", ".ttf", ".bin", ".txt", ".vox", ".vxp", ".vxm", ".vxf", ".tile", ".json", ".in"}
-    for folder, extensions in [("crates", {".rs", ".toml", ".wgsl"}),
+    # Both patched Bevy crates are path dependencies. Editing their local
+    # shading or camera code leaves Cargo.lock and crates/ unchanged.
+    code_exts = {".rs", ".toml", ".wgsl"}
+    for folder, extensions in [("crates", code_exts), ("patches", code_exts),
                                ("data", data_exts), (".cargo", {".toml"})]:
         base = ROOT / folder
         if not base.exists():
@@ -287,6 +290,19 @@ def pure_test_selection(package, target, names, features=()):
     return package == "sim-core" and bool(names) and all(n.startswith(prefixes) for n in names)
 
 
+def background_limits(priority, allowed):
+    """Keep a launcher's stricter constraints; use two logical CPUs at most."""
+    if not priority or not allowed:
+        raise RuntimeError("Cannot determine inherited background CPU settings")
+    mask = 0
+    # Prefer the usual 0 and 2, falling back only within the inherited set.
+    for _ in range(2):
+        remaining = allowed & ~mask
+        candidates = (remaining & 5) or remaining
+        mask |= candidates & -candidates
+    return (0x40 if priority == 0x40 else 0x4000), mask
+
+
 def background_environment():
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "2")
@@ -296,8 +312,16 @@ def background_environment():
         kernel.GetCurrentProcess.restype = ctypes.c_void_p
         kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         kernel.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        kernel.GetPriorityClass.argtypes = [ctypes.c_void_p]
+        kernel.GetPriorityClass.restype = ctypes.c_uint32
+        mask_ptr = ctypes.POINTER(ctypes.c_size_t)
+        kernel.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, mask_ptr, mask_ptr]
         handle = kernel.GetCurrentProcess()
-        if not kernel.SetPriorityClass(handle, 0x4000) or not kernel.SetProcessAffinityMask(handle, 5):
+        process, system = ctypes.c_size_t(), ctypes.c_size_t()
+        if not kernel.GetProcessAffinityMask(handle, ctypes.byref(process), ctypes.byref(system)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        priority, mask = background_limits(kernel.GetPriorityClass(handle), process.value)
+        if not kernel.SetPriorityClass(handle, priority) or not kernel.SetProcessAffinityMask(handle, mask):
             raise RuntimeError("Could not apply bounded background CPU settings")
     return env
 

@@ -15,6 +15,41 @@ spec.loader.exec_module(fast)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_patched_engine_sources_invalidate_binary_stamp(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(fast, "ROOT", Path(folder)):
+            for name in ("Cargo.toml", "Cargo.lock", "scripts/cargo-local.ps1"):
+                path = fast.ROOT / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+            initial = fast.source_hash()
+            for name in ("bevy_pbr/src/render/pbr.wgsl", "bevy_core_pipeline/src/lib.rs", "bevy_pbr/Cargo.toml"):
+                path = fast.ROOT / "patches" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"first")
+                before = fast.source_hash()
+                self.assertNotEqual(initial, before)
+                path.write_bytes(b"second")
+                changed = fast.source_hash()
+                self.assertNotEqual(before, changed)
+                initial = changed
+            ignored = fast.ROOT / "patches/bevy_pbr/target/cache.rs"
+            ignored.parent.mkdir()
+            ignored.write_bytes(b"generated")
+            self.assertEqual(initial, fast.source_hash())
+
+    def test_background_limits_respect_parent_and_never_raise_idle_priority(self):
+        for allowed in (1, 2, 0x05, 0x06, 0xc0, 0xff, 1 << 41):
+            priority, mask = fast.background_limits(0x40, allowed)
+            self.assertEqual(priority, 0x40)
+            self.assertEqual(mask & ~allowed, 0)
+            self.assertGreater(mask, 0)
+            self.assertLessEqual(mask.bit_count(), 2)
+        self.assertEqual(fast.background_limits(0x20, 0xff), (0x4000, 5))
+        self.assertEqual(fast.background_limits(0x40, 0xc0), (0x40, 0xc0))
+        for bad in ((0, 1), (0x20, 0)):
+            with self.assertRaises(RuntimeError):
+                fast.background_limits(*bad)
+
     def test_vxm_bytes_invalidate_source_hash(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(fast, "ROOT", Path(folder)):
             for name in ("Cargo.toml", "Cargo.lock", "scripts/cargo-local.ps1", "data/fleet/model.vxm"):
