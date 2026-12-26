@@ -1,0 +1,108 @@
+"""Camera and provenance checks for the portable viewer, no renderer needed."""
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+if __package__:
+    from . import world_gallery as gallery
+else:
+    import world_gallery as gallery
+
+
+class GalleryTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.pair = self.root/"left", self.root/"right"
+        self.out = self.root/"view"
+        self.pose = [5, 25, 45, 70, 5, 115, 0, 40]
+        for i, folder in enumerate(self.pair):
+            folder.mkdir()
+            # png_size verifies the signature and the IHDR dimensions.
+            img = folder/"front.png"
+            img.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"+struct.pack(">II", 192, 108)+bytes([i]))
+            row = dict(camera=self.pose, scene_sha256="1"*64, exe_sha256=str(i)*64,
+                       survey_sha256="3"*64, look="golden", zone=1, dimensions="192,108",
+                       aa="spatial", image_sha256=gallery.viewer.fingerprint(img))
+            (folder/"front.view.json").write_text(json.dumps(row))
+
+    def change(self, **fields):
+        path = self.pair[1]/"front.view.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_bytes()), **fields)))
+
+    @staticmethod
+    def thumbnails(_, paths):
+        for file in paths:
+            file.with_suffix(".preview.jpg").write_bytes(b"jpeg:"+file.read_bytes()[-1:])
+
+    def test_gallery_contains_only_its_own_images_and_both_build_stamps(self):
+        self.change(survey_sha256="5"*64)
+        for folder in self.pair:
+            (folder/"front.preview.jpg").write_bytes(b"stale")
+        with patch.object(gallery, "thumbnails", self.thumbnails):
+            gallery.build([self.pair], self.out)
+        manifest = json.loads((self.out/"manifest.json").read_bytes())
+        a, b = [manifest["frames"][0][k] for k in ("before", "after")]
+        self.assertNotEqual(a["exe"], b["exe"])
+        self.assertNotEqual(a["survey"], b["survey"])
+        self.assertNotEqual(a["image"], b["image"])
+        self.assertFalse(list(self.out.glob("*.png")))
+        page = (self.out/"index.html").read_text(encoding="utf-8")
+        self.assertIn('"previewOnly": true', page)
+        self.assertNotIn(str(self.root), page)
+        for record in (a, b):
+            self.assertEqual(record["image"], record["preview"])
+            self.assertIn(record["image"], page)
+            file = self.out/record["image"]
+            self.assertTrue(file.read_bytes().startswith(b"jpeg:"))
+            self.assertEqual(gallery.viewer.fingerprint(file), record["preview_sha256"])
+
+    def test_projection_timing_source_and_size_are_not_interchangeable(self):
+        base = json.loads((self.pair[0]/"front.view.json").read_bytes())
+        for field, value in (("camera", self.pose[:-1]+[45]), ("aa", "temporal"),
+                             ("zone", 2), ("scene_sha256", "0"*64), ("look", "dusk"),
+                             ("dimensions", "384,216"), ("camera", [float("nan")]*8)):
+            with self.subTest(field=field):
+                self.change(**{**base, field:value})
+                with self.assertRaises(ValueError):
+                    gallery.prepare(self.pair, None)
+
+    def test_replaced_images_and_incomplete_pairs_cannot_replace_the_page(self):
+        self.out.mkdir()
+        (self.out/"index.html").write_bytes(b"completed")
+        (self.pair[0]/"front.png").write_bytes(b"uncommitted")
+        with self.assertRaisesRegex(ValueError, "Changed image"):
+            gallery.build([self.pair], self.out)
+        self.assertEqual((self.out/"index.html").read_bytes(), b"completed")
+        for keys in ([], ["missing"], ["front", "front"]):
+            with self.assertRaises(ValueError):
+                gallery.prepare(self.pair, keys)
+        with self.assertRaises(ValueError):
+            gallery.build([self.pair], self.pair[0])
+
+    def test_only_the_same_save_and_beacon_mode_can_be_compared(self):
+        for folder in self.pair:
+            sidecar = folder/"front.view.json"
+            row = json.loads(sidecar.read_bytes())
+            sidecar.unlink()
+            meta = dict(snapshot="b"*64, exe="c"*64, zone=None, size="192,108",
+                        views={"front": self.pose}, look="golden", geo_tier=2, hud=True,
+                        aa="spatial", sha256={"front":row["image_sha256"]})
+            (folder/"meta.json").write_text(json.dumps(meta))
+        with patch.object(gallery, "thumbnails", self.thumbnails):
+            gallery.build([self.pair], self.out)
+        self.assertIn("Депо и магистраль", (self.out/"index.html").read_text(encoding="utf-8"))
+        for changes in (dict(snapshot="d"*64), dict(geo_tier=1), dict(hud=False),
+                        dict(scene="a"*64), dict(views={"../front":self.pose},
+                                                   sha256={"../front":"a"*64})):
+            (self.pair[1]/"meta.json").write_text(json.dumps(dict(meta, **changes)))
+            with self.assertRaises(ValueError):
+                gallery.prepare(self.pair, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

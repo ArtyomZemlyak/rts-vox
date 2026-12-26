@@ -24,6 +24,11 @@ class ProofCameras(unittest.TestCase):
 
     def test_named_and_manual_routes_preserve_angles_and_order(self):
         self.assertIsNone(proof.route_for())
+        names = ["toe", "yard", "mirrorbase", "path", "plateau", "southwide", "eagle"]
+        extra = proof.route_for(names)
+        self.assertEqual(list(extra), names)
+        self.assertEqual(extra["toe"], (678,316,262,415,315,591,0,44))
+        self.assertEqual(extra["eagle"][6], 12500)
         names = ["glade", "basin", "pond"]
         shots = proof.route_for(names)
         self.assertEqual(list(shots), names)

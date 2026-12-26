@@ -172,6 +172,34 @@ def band_profile(samples, radius=8):
                        for i in peaks[:5]])
 
 
+def texture_axes(samples, steps=(1, 3, 7)):
+    """Screen-space structure tensor, using centred differences inside the crop.
+
+    Coherence is dimensionless. The long axis follows a stripe, not its
+    gradient. A constant or isotropic patch has no preferred direction.
+    Perspective and cast shadows also align edges, so compare matched views.
+    """
+    a = np.asarray(samples, dtype=np.float64)
+    if a.ndim != 2 or not a.size or not np.isfinite(a).all():
+        raise ValueError("Expected finite brightness samples")
+    result = []
+    for k in steps:
+        if not isinstance(k, (int, np.integer)) or k < 1 or 2*k >= min(a.shape):
+            raise ValueError("Difference kernel exceeds the crop")
+        dx = a[k:-k, 2*k:] - a[k:-k, :-2*k]
+        dy = a[2*k:, k:-k] - a[:-2*k, k:-k]
+        x, y = np.mean(dx*dx), np.mean(dy*dy)
+        cross = 2*np.mean(dx*dy)
+        total = x+y
+        anisotropy = 0. if total < 1.e-10 else min(1., np.hypot(x-y, cross)/total)
+        angle = None
+        if anisotropy >= 1.e-4:
+            angle = round(float(90. + .5*np.degrees(np.arctan2(cross, x-y))), 2) % 180.
+        result.append(dict(radius_px=int(k), coherence=round(float(anisotropy), 4),
+                           axis_degrees=angle, contrast=round(float(np.sqrt(total/2)), 3)))
+    return result
+
+
 def wall_bands(image, rect):
     """Use a screen-space rectangle for a cliff outside the playable survey."""
     x0, y0, x1, y1 = rect
@@ -180,7 +208,8 @@ def wall_bands(image, rect):
         raise ValueError("Check screen rectangle and select 32 to 1024 pixels per axis")
     r, g, b = np.asarray(image.crop(rect).convert("RGB"), dtype=np.float64).transpose(2, 0, 1)
     brightness = .24*r+.68*g+.08*b
-    return dict(vertical_shift=band_profile(brightness),
+    return dict(texture_axes=texture_axes(brightness),
+                vertical_shift=band_profile(brightness),
                 horizontal_shift=band_profile(brightness.T))
 
 

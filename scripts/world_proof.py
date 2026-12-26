@@ -16,12 +16,12 @@ from PIL import Image
 
 if __package__:
     from . import world_survey as ws
-    from .range_views import LOOKS, VIEWS, fingerprint, write_page
+    from .range_views import LOOKS, STUDY_VIEWS as VIEWS, fingerprint, write_page
     from .world_capture import EXE, ROOT, capture_scene, png_size
     from .world_files import publish
 else:
     import world_survey as ws
-    from range_views import LOOKS, VIEWS, fingerprint, write_page
+    from range_views import LOOKS, STUDY_VIEWS as VIEWS, fingerprint, write_page
     from world_capture import EXE, ROOT, capture_scene, png_size
     from world_files import publish
 

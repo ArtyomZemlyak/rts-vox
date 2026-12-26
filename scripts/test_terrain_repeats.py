@@ -33,6 +33,36 @@ class RepeatTests(unittest.TestCase):
         out = tiles.wall_bands(Image.fromarray(a.T), (11, 1, 166, 93))
         self.assertEqual(out["horizontal_shift"], bands["vertical_shift"])
 
+    def test_texture_axes_use_the_line_direction_with_no_periodic_edges(self):
+        y, x = np.indices((96, 101))
+        for value, angle in ((x, 90.), (y, 0.), (x-y, 45.), (x+y, 135.)):
+            rows = tiles.texture_axes(7*value + 1.)
+            self.assertEqual(len(rows), 3)
+            for row in rows:
+                self.assertEqual(row["coherence"], 1.)
+                self.assertEqual(row["axis_degrees"], angle)
+            dim = tiles.texture_axes(-value*.3)
+            self.assertEqual([r["axis_degrees"] for r in dim], [angle]*3)
+            self.assertGreater(rows[0]["contrast"], dim[0]["contrast"])
+        a = np.full((52, 72), 177, dtype="u1")
+        self.assertTrue(all(r["axis_degrees"] is None and r["contrast"] == 0.
+                            for r in tiles.wall_bands(Image.fromarray(a), (0, 0, 72, 52))["texture_axes"]))
+        a[:, :3] -= 50
+        out = tiles.wall_bands(Image.fromarray(a), (3, 0, 72, 52))
+        self.assertEqual(out["texture_axes"][0]["coherence"], 0.)
+
+    def test_texture_axes_reject_incomplete_kernels_and_invalid_radiance(self):
+        for a, steps in ((np.zeros((16, 16)), [8]), (np.zeros((45, 50)), [0]),
+                         (np.zeros((52, 40)), [-2]), (np.full((40, 40), np.nan), [1])):
+            with self.assertRaises(ValueError):
+                tiles.texture_axes(a, steps)
+        y, x = np.indices((97, 97))
+        rows = tiles.texture_axes((x-48.)**2 + (y-48.)**2)
+        for row in rows:
+            self.assertEqual(row["coherence"], 0.)
+            self.assertIsNone(row["axis_degrees"])
+            self.assertGreater(row["contrast"], 0.)
+
     def test_wall_bands_are_linear_not_periodic_at_crop_boundary(self):
         a = np.zeros((121, 57))
         a[[0, -1]] = 210.

@@ -1,0 +1,178 @@
+"""Publish a small offline comparison from recorded views, without running the client.
+
+Accept world_build .view.json sidecars or the per-run meta.json used by rail_views.
+Recreate every JPEG in scratch space from the checked PNG. No viewer or source
+image depends on an external path once the gallery is copied to another machine.
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+if __package__:
+    from . import range_views as viewer, rail_views
+else:
+    import range_views as viewer
+    import rail_views
+
+
+def capture_info(folder):
+    by_view = {}
+    meta = folder/"meta.json"
+    if meta.is_file():
+        group = json.loads(meta.read_bytes())
+        sources = [k for k in ("scene", "snapshot") if k in group]
+        if len(sources) != 1:
+            raise ValueError(f"Expected a single source in {meta}")
+        source, = sources
+        for key, pose in group["views"].items():
+            by_view[key] = dict(
+                source=source, source_hash=group[source], camera=pose, zone=group.get("zone"),
+                dimensions=group["size"], look=group["look"], aa=group["aa"],
+                hud=group.get("hud", False), geo_tier=group.get("geo_tier", 0),
+                image_hash=group["sha256"][key], exe=group["exe"],
+                survey=group.get("survey"), trial=group.get("trial"))
+    for path in sorted(folder.glob("*.view.json")):
+        key = path.name[:-len(".view.json")]
+        if key in by_view:
+            raise ValueError(f"Ambiguous source for {key} in {folder}")
+        row = json.loads(path.read_bytes())
+        by_view[key] = dict(
+            source="scene", source_hash=row["scene_sha256"], camera=row["camera"],
+            zone=row["zone"], dimensions=row["dimensions"], look=row["look"],
+            aa=row["aa"], hud=False, geo_tier=0, image_hash=row["image_sha256"],
+            exe=row["exe_sha256"], survey=row["survey_sha256"], trial=None)
+    if not by_view:
+        raise ValueError(f"No recorded cameras in {folder}")
+    return by_view
+
+
+def validate(key, row):
+    pose = row["camera"]
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", key):
+        raise ValueError(f"Invalid frame name {key}")
+    if pose is None:
+        if key != "zone" or type(row["zone"]) is not int:
+            raise ValueError("An implicit pose requires a recorded zone")
+    elif (not isinstance(pose, list) or len(pose) != 8
+          or any(type(v) not in (int, float) or not math.isfinite(v) for v in pose)
+          or pose[:3] == pose[3:6] or pose[6] < 0 or not 0 < pose[7] < 180):
+        raise ValueError(f"Invalid camera {key}")
+    for field in ("source_hash", "image_hash", "exe", "survey"):
+        if not (field == "survey" and row[field] is None):
+            if not isinstance(row[field], str) or not re.fullmatch("[a-f0-9]{64}", row[field]):
+                raise ValueError(f"Invalid {field} for {key}")
+    if row["aa"] not in ("spatial", "temporal") or row["look"] not in viewer.LOOKS:
+        raise ValueError(f"Missing view settings for {key}")
+
+
+def prepare(pair, keys):
+    a, b = [capture_info(p) for p in pair]
+    if keys is None and a.keys() != b.keys():
+        raise ValueError("The camera sets differ. Select explicit matching views with --views.")
+    keys = list(a) if keys is None else list(keys)
+    if not keys or len(set(k.lower() for k in keys)) != len(keys):
+        raise ValueError("Expected distinct cameras")
+    records = {}
+    for key in keys:
+        if key not in a or key not in b:
+            raise ValueError(f"Missing view {key}")
+        for row in (a[key], b[key]):
+            validate(key, row)
+        for field in ("source", "source_hash", "camera", "zone", "dimensions",
+                      "look", "aa", "hud", "geo_tier"):
+            if a[key][field] != b[key][field]:
+                raise ValueError(f"Different {field} for {key}")
+        records[key] = (a[key], b[key])
+    if len({r[0]["look"] for r in records.values()}) != 1:
+        raise ValueError("Use one light rig per pair")
+    return records
+
+
+def collect(pair, keys, scratch):
+    records = prepare(pair, keys)
+    for key, rows in records.items():
+        for folder, row in zip(pair, rows):
+            target = scratch/(row["image_hash"]+".png")
+            src = folder/(key+".png")
+            if target.is_file():
+                if viewer.fingerprint(src) != row["image_hash"]:
+                    raise ValueError(f"Changed image {src}")
+            else:
+                shutil.copyfile(src, target)
+                if viewer.fingerprint(target) != row["image_hash"]:
+                    raise ValueError(f"Changed image {src}")
+            width, height = viewer.png_size(target)
+            if min(width, height) <= 0 or f"{width},{height}" != row["dimensions"]:
+                raise ValueError(f"Unexpected size for {src}")
+    return records
+
+
+def thumbnails(scratch, paths):
+    # Use the standard companion generator in bounded batches (Windows argv).
+    for start in range(0, len(paths), 16):
+        subprocess.run([sys.executable, "-B", str(viewer.ROOT/"scripts/image-preview.py"),
+                        *paths[start:start+16], "--max-dimension", "1088"],
+                       cwd=scratch, check=True, stdout=subprocess.DEVNULL)
+
+
+def build(pairs, out, *, keys=None, previous="До", current="После", title="Полигон"):
+    if not pairs or not previous or not current or previous == current:
+        raise ValueError("Name the two versions and supply at least one pair")
+    if any(out.resolve() == folder.resolve() for pair in pairs for folder in pair):
+        raise ValueError("Keep the gallery separate from the captured frames")
+    frames, audit = [], []
+    with tempfile.TemporaryDirectory() as work:
+        scratch = Path(work)
+        batches = [collect(pair, keys, scratch) for pair in pairs]
+        pics = sorted(scratch.glob("*.png"))
+        thumbnails(scratch, pics)
+        out.mkdir(parents=True, exist_ok=True)
+        images = {}
+        for original in pics:
+            preview = original.with_suffix(".preview.jpg")
+            digest = viewer.fingerprint(preview)
+            name = digest[:24] + ".jpg"
+            images[original.stem] = dict(image=name, preview=name, preview_sha256=digest)
+            viewer.publish(out/name, preview.read_bytes())
+        for i, batch in enumerate(batches):
+            look = next(iter(batch.values()))[0]["look"]
+            label = viewer.LOOKS.get(look, look)
+            photos = []
+            for key, (a, b) in batch.items():
+                names = rail_views.ROUTE if b["source"] == "snapshot" else viewer.STUDY_VIEWS
+                fallback = f'Зона {b["zone"]}' if key == "zone" else key
+                subject = names[key][0] if key in names else fallback
+                left, right = [images[r["image_hash"]] for r in (a, b)]
+                photos.append(dict(id=key, title=subject, camera=b["camera"],
+                                   size=list(map(int, b["dimensions"].split(","))),
+                                   before=left, **right))
+                audit.append(dict(group=i, view=key, before={**a, **left}, after={**b, **right}))
+            frames.append(dict(id=f"pair{i+1}", title=label, images=photos,
+                               previous=previous, current=current))
+    comparison = ("Позы камер совпадают" if all(p["before"]["camera"] for p in audit)
+                  else "Для камер без позы проверен номер зоны")
+    frames[0].update(brand=title, previewOnly=True,
+                     note=comparison+" · размер указан для исходного кадра · ссылки открывают JPG")
+    viewer.publish(out/"manifest.json", (json.dumps(dict(previous=previous, current=current,
+                   frames=audit), ensure_ascii=False, indent=2, allow_nan=False)+"\n").encode())
+    viewer.write_page(out/"index.html", frames)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--pair", nargs=2, type=Path, action="append", required=True,
+                     metavar=("BEFORE", "AFTER"))
+    cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--views", nargs="+")
+    cli.add_argument("--title", default="Полигон")
+    cli.add_argument("--left", default="До")
+    cli.add_argument("--right", default="После")
+    args = cli.parse_args()
+    build(args.pair, args.out, keys=args.views, title=args.title,
+          previous=args.left, current=args.right)
