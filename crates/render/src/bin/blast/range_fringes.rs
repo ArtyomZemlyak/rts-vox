@@ -1,5 +1,7 @@
 //! Static groups beyond the battlefield. Share the authored silhouettes
 //! and actual rasterised slopes, never the active root or destruction lists.
+#[path = "range_fringes/crown.rs"]
+pub(super) mod crown;
 use super::range_landscape::{hash, roll};
 use super::*;
 use render::ground_survey::GroundSurvey;
@@ -9,6 +11,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Patches {
     installed: Option<Arc<GroundSurvey>>,
+    pub(super) light: Option<Arc<render::gas::FringeLight>>,
     visible: bool,
     entities: Vec<Entity>,
 }
@@ -153,6 +156,7 @@ impl Patches {
             commands.entity(e).despawn();
         }
         self.installed = None;
+        self.light = None;
         self.visible = false;
     }
 
@@ -199,7 +203,11 @@ impl Patches {
         }
         let mut tiles = BTreeMap::<[i32; 2], grass::TileGeometry>::new();
         let tile = if layer == Layer::Trees { 1568 } else { 800 };
+        let mut exposure = (layer == Layer::Trees).then(|| crown::Exposure::new(s)).flatten();
         sites(s, layer, |site| {
+            if let Some(light) = &mut exposure {
+                light.pine(s, site);
+            }
             let [x, _, z] = site.base;
             let key = [x.div_euclid(tile), z.div_euclid(tile)];
             emit(tiles.entry(key).or_default(), site);
@@ -217,6 +225,7 @@ impl Patches {
                 self.entities.push(entity);
             }
         }
+        self.light = exposure.map(|light| light.finish(s.clone()));
         self.installed = Some(s.clone());
     }
 }

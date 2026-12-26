@@ -2073,15 +2073,8 @@ impl SurfacePalette {
 
     #[inline]
     pub(crate) fn map(&self, p: [i32; 3], m: u16) -> u16 {
-        match m {
-            10 | 17 => return 8,
-            12 | 19 => return 11,
-            16 => return 13,
-            18 => return 9,
-            _ => {}
-        }
         if !matches!(m, 2 | 3 | 6) || self.work.is_empty() {
-            return m;
+            return render::gas::distant::terrain_nibble(m) as u16;
         }
         let work = self.work.get(&p).copied().unwrap_or(0);
         if work == 0 {
@@ -2094,15 +2087,8 @@ impl SurfacePalette {
 fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
     // Only these materials have a damaged presentation palette. Air, soil,
     // vegetation and other materials cannot be tinted by SurfaceWork.
-    match m {
-        10 | 17 => return 8,
-        12 | 19 => return 11,
-        16 => return 13,
-        18 => return 9,
-        _ => {}
-    }
     if !matches!(m, 2 | 3 | 6) {
-        return u32::from(m);
+        return render::gas::distant::terrain_nibble(m);
     }
     let work = sim.surface_work.get(&p).copied().unwrap_or(0);
     if work == 0 {
@@ -2112,15 +2098,8 @@ fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
     surface_tint(m, work, cost)
 }
 fn surface_tint(m: u16, work: u32, cost: u32) -> u32 {
-    match m {
-        10 | 17 => return 8,
-        12 | 19 => return 11,
-        16 => return 13,
-        18 => return 9,
-        _ => {}
-    }
-    if work == 0 {
-        return m as u32;
+    if work == 0 || !matches!(m, 2 | 3 | 6) {
+        return render::gas::distant::terrain_nibble(m);
     }
     let level = (u64::from(work) * 3 / u64::from(cost.max(1))).min(2) as u32;
     if m == 3 {
@@ -2313,9 +2292,28 @@ pub(crate) fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[
     if sim.world.edits().is_empty() && unit_edits.is_empty() && sim.surface_changed.is_empty() {
         return;
     }
-    if !gas.prop_dirty && (!sim.world.edits().is_empty() || !sim.surface_changed.is_empty()) {
-        gas.prop_dirty = sim.world.edits().iter().any(|e| gas.window.holds([e.x as i32,e.y as i32,e.z as i32]))
-            || sim.surface_changed.iter().any(|p|gas.window.holds(*p));
+    // A tall arch or a crown can still own a mesh when the edited voxel is
+    // above/below the packed slice. A simultaneous in-slice edit must not
+    // hide this fact by leaving us a nonempty set of dirty terrain words.
+    let window = gas.window;
+    let world_y = window.span(1);
+    let spans_full_height = world_y.start <= 0 && world_y.end >= sim.size()[1] as i32;
+    if !gas.prop_vertical_dirty && !(gas.prop_dirty && spans_full_height) {
+        for p in sim.world.edits().iter()
+            .map(|e| [e.x as i32, e.y as i32, e.z as i32])
+            .chain(sim.surface_changed.iter().copied())
+        {
+            if window.span(0).contains(&p[0]) && window.span(2).contains(&p[2]) {
+                gas.prop_dirty = true;
+                if !world_y.contains(&p[1]) {
+                    gas.prop_vertical_dirty = true;
+                    break;
+                }
+                if spans_full_height {
+                    break;
+                }
+            }
+        }
     }
     // Distant columns must also receive edits outside the detailed window.
     if gas.params.distant.z > 0.0 {

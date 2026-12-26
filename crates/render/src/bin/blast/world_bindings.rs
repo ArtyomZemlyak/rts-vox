@@ -224,15 +224,7 @@ const fn allowed_owner_material(m: i32) -> bool {
     matches!(m, 2..=6 | 8 | 10..=12)
 }
 
-const fn terrain_nibble(mat: u16) -> u32 {
-    match mat {
-        10 | 17 => 8,
-        12 | 19 => 11,
-        16 => 13,
-        18 => 9,
-        other => other as u32,
-    }
-}
+use distant::terrain_nibble;
 
 /// Match both the playable range and the solo kit by their destructible
 /// owners, independent of file name, active camera and current zone.
@@ -555,7 +547,7 @@ pub(super) struct Batch {
     occupied_tiles: [u64; TILE_WORDS],
     visit_epoch: u32,
     entities: Vec<Entity>,
-    masked_distant: BTreeSet<[u32; 2]>,
+    pub(super) masked_distant: overview::Caps,
     distant_ready: bool,
 }
 
@@ -2193,7 +2185,6 @@ fn sync_distant_vertical_caps(
     let size = sim.size();
     let distant_live = gas.params.distant.w > 0.5 && size[0] > 0 && size[1] > 0 && size[2] > 0;
     let [nx, nz, step] = distant::grid(size);
-    let stride = distant::column_words(size[1]);
     let w = batch.window;
     let y_span = w.span(1);
 
@@ -2252,59 +2243,15 @@ fn sync_distant_vertical_caps(
         }
     }
 
-    let wanted_keys: BTreeSet<[u32; 2]> = wanted.keys().copied().collect();
     if !distant_live {
         batch.masked_distant.clear();
         batch.distant_ready = false;
         return;
     }
 
-    let mut column = Vec::new();
-    // Restore any columns no longer masked by an active 3D prop.
-    let retired: Vec<[u32; 2]> = batch
-        .masked_distant
-        .difference(&wanted_keys)
-        .copied()
-        .collect();
-    for [qx, qz] in retired {
-        if qx < nx && qz < nz {
-            column.resize(size[1] as usize, 0);
-            let x = (qx * step + step / 2).min(size[0] - 1);
-            let z = (qz * step + step / 2).min(size[2] - 1);
-            sim.world.column(x, z, 0, &mut column);
-            for (y, m) in column.iter_mut().enumerate() {
-                *m = super::surface_material(sim, [x as i32, y as i32, z as i32], *m) as u16;
-            }
-            let encoded = distant::encode_presentation(&column);
-            let off = (qx + nx * qz) as usize * stride;
-            gas.distant_uploads.push(off, &encoded[..stride]);
-        }
-        batch.masked_distant.remove(&[qx, qz]);
-    }
-
-    // Apply masked columns for newly added out-of-window props (or once distant upload finishes).
-    let force_all = !batch.distant_ready;
-    for ([qx, qz], spans) in wanted {
-        if !force_all && batch.masked_distant.contains(&[qx, qz]) {
-            continue;
-        }
-        column.resize(size[1] as usize, 0);
-        let x = (qx * step + step / 2).min(size[0] - 1);
-        let z = (qz * step + step / 2).min(size[2] - 1);
-        sim.world.column(x, z, 0, &mut column);
-        for (y, m) in column.iter_mut().enumerate() {
-            *m = super::surface_material(sim, [x as i32, y as i32, z as i32], *m) as u16;
-        }
-        for [y0, y1] in spans {
-            for y in y0.max(0) as usize..(y1.max(0) as usize).min(column.len()) {
-                column[y] = 0;
-            }
-        }
-        let encoded = distant::encode_presentation(&column);
-        let off = (qx + nx * qz) as usize * stride;
-        gas.distant_uploads.push(off, &encoded[..stride]);
-        batch.masked_distant.insert([qx, qz]);
-    }
+    // Compare the actual vertical intervals. A change of slice height can
+    // keep the same x/z key while moving the part covered by a mesh.
+    batch.masked_distant.sync(sim, gas, wanted);
     batch.distant_ready = true;
 }
 
@@ -2799,6 +2746,7 @@ pub(super) fn publish(
     let distant_just_finished =
         generation.is_some() && !batch.distant_ready && gas.params.distant.w > 0.5;
     let sim_t = gas.params.world_quality.y;
+    let vertical_dirty = std::mem::take(&mut gas.prop_vertical_dirty);
 
     if generation == batch.generation {
         if generation.is_none() {
@@ -2817,7 +2765,8 @@ pub(super) fn publish(
             let w = batch.window;
             let mut touched = [0u64; TILE_WORDS];
             let dirty_words: usize = gas.terrain_dirty.iter().map(|r| r.len()).sum();
-            if !gas.terrain_dirty.is_empty()
+            if !vertical_dirty
+                && !gas.terrain_dirty.is_empty()
                 && gas.terrain_revision != batch.terrain_revision
                 && dirty_words <= 8192
             {

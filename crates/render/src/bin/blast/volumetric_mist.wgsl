@@ -18,7 +18,7 @@ struct VolumetricMistUniform {
     march_cfg: vec4<f32>,    // x = max_march_dist (dm), y = near_clear_dist (dm), z = full_w, w = full_h
     mist_cfg: vec4<f32>,     // x = base_density, y = max_opacity, z = enabled (0/1), w = readability_scale
     scatter_cfg: vec4<f32>,  // x = hg_g, y = god_ray_gain, z = ambient_gain, w = sun_vis_scale
-    temporal_cfg: vec4<f32>, // x = history_valid (0/1), y = blend_alpha, z = jitter_frame, w = half_w / half_h packed? -> half_w
+    temporal_cfg: vec4<f32>, // x = history_valid (0/1), y = blend_alpha, z = jitter_frame, w = world quality / map profile
 };
 
 @group(0) @binding(0) var<uniform> u: VolumetricMistUniform;
@@ -103,6 +103,21 @@ fn cloud_transmission_at(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
     return mix(1.0, 0.12 + 0.88 * shaped, u.cloud_pivot.w);
 }
 
+// The depth integral of exp(-max(h, 0)) with a constant continuation
+// below the basin datum. h is dimensionless. Using endpoint densities
+// directly would darken ridges too much at a grazing camera angle.
+fn basin_column(h0: f32, h1: f32) -> f32 {
+    let a = min(h0, h1);
+    let b = max(h0, h1);
+    let span = b - a;
+    if span < 0.006 {
+        return exp(-max(0.0, 0.5 * (a + b)));
+    }
+    let below = min(b, 0.0) - min(a, 0.0);
+    let above = exp(-max(a, 0.0)) - exp(-max(b, 0.0));
+    return clamp((below + above) / span, 0.0, 1.0);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
     let half_dims = vec2<i32>(textureDimensions(out_mist));
@@ -142,6 +157,7 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
     let t_start = max(u.march_cfg.y, 0.0);
     let t_end = min(t_surf, max_march);
 
+    let basin = u.temporal_cfg.w > 1.5 && u.valley_cfg.w < 0.5;
     var inscatter = vec3<f32>(0.0);
     var transmittance = 1.0;
 
@@ -158,7 +174,7 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
         let valley_y = u.valley_cfg.x;
         let inv_scale_h = 1.0 / max(u.valley_cfg.y, 12.0);
         let wisp_amp = u.valley_cfg.z;
-        let base_sigma = u.mist_cfg.x * u.mist_cfg.w;
+        let base_sigma = u.mist_cfg.x * u.mist_cfg.w * select(1.0, 0.47, basin);
         let sun_color = u.key_rgb.rgb * (u.sun.w * u.scatter_cfg.w * u.scatter_cfg.y);
         let sky_color = u.sky.rgb * u.scatter_cfg.z;
         let drift = vec2<f32>(0.009, 0.005) * u.camera.w;
@@ -191,6 +207,27 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
                 break;
             }
         }
+    }
+
+    // The thin mineral layer is local to the Proving Ground. Integrate it
+    // through the whole valley, independently of the 16 close fog samples.
+    // The sky LUT still supplies the molecular atmosphere and sky colour.
+    if basin && !is_sky && t_surf > 780.0 {
+        let start = 780.0;
+        let finish = min(t_surf, 28500.0);
+        let y0 = (ro.y - u.valley_cfg.x) / 1790.0;
+        let dy = rd.y / 1790.0;
+        let column = basin_column(y0 + dy * start, y0 + dy * finish);
+        let tilt = 1.0 - smoothstep(0.24, 0.81, abs(rd.y));
+        let dusk = 1.0 - smoothstep(0.19, 0.41, u.sun.y);
+        let depth = (finish - start) * column * mix(0.35, 1.0, tilt);
+        let diffuse_tr = exp(-depth * mix(0.000024, 0.000032, dusk));
+        let facing = max(dot(rd, safe_dir3(u.sun.xyz)), 0.0);
+        let glint = facing * facing;
+        let air = u.sky.rgb * vec3(0.76, 0.83, 0.93)
+            + u.key_rgb.rgb * (0.024 + 0.11 * glint * glint) * u.scatter_cfg.w;
+        inscatter += transmittance * (1.0 - diffuse_tr) * air;
+        transmittance *= diffuse_tr;
     }
 
     // Enforce tactical readability opacity cap so silhouettes stay crisp.

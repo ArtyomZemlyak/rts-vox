@@ -392,14 +392,13 @@ fn rc_material_albedo(m: u32) -> vec3<f32> {
     if m == 9u || m == 10u { return vec3(0.14, 0.14, 0.15); }
     if m == 11u { return vec3(0.14, 0.24, 0.20); }
     if m == 12u { return vec3(0.28, 0.26, 0.22); }
-    if m == 13u || m == 14u || m == 16u { return vec3(0.16, 0.12, 0.10); }
+    if m == 13u { return vec3(0.16, 0.12, 0.10); }
+    if m == 14u { return vec3(0.32, 0.15, 0.06); }
     return vec3(0.26, 0.18, 0.10);
 }
 
 fn rc_material_emissive(m: u32) -> vec3<f32> {
     if m == 13u { return vec3(1.65, 0.40, 0.06); }
-    if m == 14u { return vec3(0.85, 0.26, 0.05); }
-    if m == 16u { return vec3(1.35, 0.62, 0.12); }
     return vec3(0.0);
 }
 

@@ -646,7 +646,7 @@ fn prepare_volumetric_mist(
                     if continuous { 1.0 } else { 0.0 },
                     0.16,
                     (fi & 63) as f32,
-                    v.half_size.width as f32,
+                    params.world_quality.z,
                 ),
             };
             v.uniform_offset = gpu.uniforms.push(&u);
@@ -692,7 +692,7 @@ fn prepare_volumetric_mist(
                 if history_valid { 1.0 } else { 0.0 },
                 0.16,
                 (frame_idx & 63) as f32,
-                created.half_size.width as f32,
+                params.world_quality.z,
             ),
         };
         created.uniform_offset = gpu.uniforms.push(&u);
@@ -858,7 +858,10 @@ impl Plugin for VolumetricMistPlugin {
             .world_mut()
             .resource_mut::<Assets<Shader>>()
             .add(Shader::from_wgsl(
-                include_str!("volumetric_mist.wgsl"),
+                render::gas::world_shader_source(
+                    "bin/blast/volumetric_mist.wgsl",
+                    include_str!("volumetric_mist.wgsl"),
+                ),
                 "render/src/bin/blast/volumetric_mist.wgsl",
             ));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -1087,6 +1090,11 @@ mod tests {
                 "volumetric_mist.wgsl:{line_no} contains unguarded normalize(): `{code}`"
             );
         }
+        // A separate mineral layer must never tint the sky, orthographic
+        // map view, or other scenes whose aerial light is LUT-only.
+        assert!(src.contains("u.temporal_cfg.w > 1.5 && u.valley_cfg.w < 0.5"));
+        assert!(src.contains("if basin && !is_sky && t_surf >"));
+        assert!(src.contains("let column = basin_column("));
         assert!(RAYMARCH_SAMPLED_TEXTURES <= 16);
         assert!(RAYMARCH_STORAGE_BUFFERS <= 8);
         assert!(UPSAMPLE_SAMPLED_TEXTURES <= 16);

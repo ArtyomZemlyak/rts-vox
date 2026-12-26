@@ -157,8 +157,7 @@ impl Tree {
             None => (y as f32,1.,Vec3::new(0.68,0.79,0.69)),
         };
         let base = Vec3::new(px,floor + var.base_sink - 0.65,pz);
-        let width = (height as f32 * 0.61).min(28.) * var.width_scale * spread;
-        let height = (height as f32 * var.height_scale + 0.65).min(70.);
+        let (width, height) = range_fringes::crown::dimensions(height, spread, &var);
         let rot = var.rest_rotation();
         let tile = (seed >> 18) & 7;
         let pivot = root_pivots()[tile as usize];
@@ -262,6 +261,34 @@ fn window_pages(w: TerrainWindow, padding: i32) -> impl Iterator<Item = [i32; 2]
     };
     let z_range = span(2);
     span(0).flat_map(move |tx| z_range.clone().map(move |tz| [tx, tz]))
+}
+
+/// Revisit the old detailed tiles as well as the new footprint. Cells
+/// entering or leaving a prop slot can sit outside both windows after a cut.
+fn candidate_tiles<T>(
+    tiles: &BTreeMap<[i32; 2], T>,
+    detailed: &BTreeSet<[i32; 2]>,
+    dirty: &HashSet<[i32; 2]>,
+    previous: &HashSet<[i32; 2]>,
+    next: Option<&HashSet<[i32; 2]>>,
+    window: TerrainWindow,
+    full_sweep: bool,
+) -> Vec<[i32; 2]> {
+    if full_sweep {
+        return tiles.keys().copied().collect();
+    }
+    let mut pages = BTreeSet::new();
+    if let Some(next) = next {
+        pages.extend(detailed.iter().copied());
+        pages.extend(window_pages(window, 128));
+        pages.extend(
+            next.symmetric_difference(previous)
+                .copied()
+                .map(tile_of_tree_key),
+        );
+    }
+    pages.extend(dirty.iter().copied());
+    pages.into_iter().filter(|p| tiles.contains_key(p)).collect()
 }
 
 /// Exact integer segment-capsule test matching `sim-core/src/blast.rs` & `auto_survey.rs`.
@@ -548,6 +575,7 @@ pub(super) fn publish(
     }
     if !active {
         woods.fringe.clear(&mut commands);
+        gas.fringe_light = None;
         return;
     }
     let canopy = woods.canopy.get_or_insert_with(|| {
@@ -580,6 +608,7 @@ pub(super) fn publish(
     woods.fringe.sync(range_fringes::Layer::Trees,&gas,&camera,&mut commands,&mut meshes,canopy,
         |geo,site|Tree::silhouette(geo,site.base,site.size.round() as i32,site.seed,
             gas.ground_survey.as_deref().map(|s|(s,site.moisture))));
+    gas.fringe_light.clone_from(&woods.fringe.light);
     let edits = scene.sim.world.edits();
     let stamp = edit_stamp(edits);
     let world_epoch = scene.sim.world.mutation_epoch();
@@ -647,38 +676,15 @@ pub(super) fn publish(
             .count();
         budget = budget.saturating_sub(reserved);
     }
-    let candidates: Vec<[i32; 2]> = if full_sweep {
-        woods.tiles.keys().copied().collect()
-    } else if !changed {
-        let mut set = BTreeSet::new();
-        for &coord in &dirty {
-            if woods.tiles.contains_key(&coord) {
-                set.insert(coord);
-            }
-        }
-        set.into_iter().collect()
-    } else {
-        let mut set: BTreeSet<[i32; 2]> = woods.elevated_tiles.clone();
-        for page in window_pages(batch.window(), 128) {
-            if woods.tiles.contains_key(&page) {
-                set.insert(page);
-            }
-        }
-        for &coord in &dirty {
-            if woods.tiles.contains_key(&coord) {
-                set.insert(coord);
-            }
-        }
-        if let Some(ref near_set) = near {
-            for &cell_key in near_set.symmetric_difference(&woods.near_cells) {
-                let coord = tile_of_tree_key(cell_key);
-                if woods.tiles.contains_key(&coord) {
-                    set.insert(coord);
-                }
-            }
-        }
-        set.into_iter().collect()
-    };
+    let candidates = candidate_tiles(
+        &woods.tiles,
+        &woods.elevated_tiles,
+        &dirty,
+        &woods.near_cells,
+        near.as_ref(),
+        batch.window(),
+        full_sweep,
+    );
     if let Some(near_set) = near {
         woods.near_cells = near_set;
     }
@@ -751,6 +757,175 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incremental_candidate_tiles_match_full_sweep_across_pans_cuts_budget_and_edits() {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct SimTree {
+            key: [i32; 2],
+            root: [i32; 3],
+            standing: bool,
+            visible: bool,
+            elevated: bool,
+        }
+
+        let mut ref_tiles: BTreeMap<[i32; 2], Vec<SimTree>> = BTreeMap::new();
+        for cz in 0..96i32 {
+            for cx in 0..96i32 {
+                if ((cx * 17 + cz * 31) % 3) == 0 {
+                    continue;
+                }
+                let x = cx * 28 + 12;
+                let z = cz * 28 + 14;
+                let key = if (cx + cz) % 19 == 0 { [-x, -z] } else { [cx, cz] };
+                assert_eq!(tile_of_tree_key(key), tile(x, z));
+                ref_tiles.entry(tile(x, z)).or_default().push(SimTree {
+                    key,
+                    root: [x, 32, z],
+                    standing: true,
+                    visible: false,
+                    elevated: false,
+                });
+            }
+        }
+        let mut inc_tiles = ref_tiles.clone();
+        let mut elevated_tiles: BTreeSet<[i32; 2]> = BTreeSet::new();
+        let mut near_cells: HashSet<[i32; 2]> = HashSet::new();
+        let mut built_initial = false;
+
+        let elevated_in_win = |w: TerrainWindow, x: i32, z: i32, prev: bool| -> bool {
+            let margin = if prev { 128 } else { 64 };
+            [x, z].into_iter().zip([0, 2]).all(|(p, axis)| {
+                let start = w.origin[axis];
+                p >= start - margin && p < start + w.dims[axis] as i32 + margin
+            })
+        };
+
+        let steps = [
+            // (origin_xz, changed, cut, budget, felled_xz)
+            ([0, 0], true, true, 40usize, None),
+            ([256, 128], true, false, 40, None),
+            ([256, 128], false, false, 40, Some([320, 210])),
+            ([1024, 1024], true, true, 25, None),
+            ([1152, 1024], true, false, 60, Some([1200, 1100])),
+            ([1152, 1024], false, false, 60, Some([1350, 1320])),
+            ([400, 1600], true, false, 50, None),
+        ];
+
+        for (step_idx, &(origin_xz, changed, cut, total_budget, felled)) in steps.iter().enumerate() {
+            let win = TerrainWindow {
+                origin: [origin_xz[0], 0, origin_xz[1]],
+                dims: [512, 128, 512],
+            };
+            let mut dirty = HashSet::new();
+            if let Some([fx, fz]) = felled {
+                let c = tile(fx, fz);
+                dirty.insert(c);
+                for map in [&mut ref_tiles, &mut inc_tiles] {
+                    if let Some(list) = map.get_mut(&c) {
+                        for tr in list.iter_mut().take(2) {
+                            tr.standing = false;
+                        }
+                    }
+                }
+            }
+            let near: HashSet<[i32; 2]> = ref_tiles
+                .values()
+                .flatten()
+                .filter(|tr| {
+                    tr.root[0] >= win.origin[0]
+                        && tr.root[0] < win.origin[0] + 256
+                        && tr.root[2] >= win.origin[2]
+                        && tr.root[2] < win.origin[2] + 256
+                })
+                .map(|tr| tr.key)
+                .collect();
+
+            // 1. Reference full sweep
+            {
+                let eff_near = if changed || !built_initial { &near } else { &near_cells };
+                let mut budget = total_budget;
+                if !changed && built_initial {
+                    let reserved = ref_tiles
+                        .iter()
+                        .filter(|(coord, _)| !dirty.contains(*coord))
+                        .flat_map(|(_, list)| list.iter())
+                        .filter(|tr| tr.elevated)
+                        .count();
+                    budget = budget.saturating_sub(reserved);
+                }
+                for (&coord, list) in &mut ref_tiles {
+                    let check = dirty.contains(&coord);
+                    if !changed && built_initial && !check {
+                        continue;
+                    }
+                    for tr in list {
+                        let visible = !eff_near.contains(&tr.key)
+                            && ((!check && tr.visible) || tr.standing);
+                        let detailed = visible
+                            && budget > 0
+                            && elevated_in_win(win, tr.root[0], tr.root[2], !cut && tr.elevated);
+                        budget -= usize::from(detailed);
+                        tr.visible = visible;
+                        tr.elevated = detailed;
+                    }
+                }
+            }
+
+            // 2. Incremental candidate sweep
+            {
+                let full_sweep = !built_initial;
+                let mut budget = total_budget;
+                if !changed && !full_sweep {
+                    let reserved: usize = elevated_tiles
+                        .iter()
+                        .filter(|coord| !dirty.contains(*coord))
+                        .filter_map(|coord| inc_tiles.get(coord))
+                        .flat_map(|list| list.iter())
+                        .filter(|tr| tr.elevated)
+                        .count();
+                    budget = budget.saturating_sub(reserved);
+                }
+                let candidates = candidate_tiles(
+                    &inc_tiles,
+                    &elevated_tiles,
+                    &dirty,
+                    &near_cells,
+                    (changed || full_sweep).then_some(&near),
+                    win,
+                    full_sweep,
+                );
+                if !full_sweep {
+                    assert!(candidates.len() < inc_tiles.len() / 2);
+                }
+                if changed || full_sweep {
+                    near_cells = near;
+                }
+                built_initial = true;
+                for coord in candidates {
+                    let list = inc_tiles.get_mut(&coord).unwrap();
+                    let mut has_elev = false;
+                    for tr in list {
+                        let visible = !near_cells.contains(&tr.key) && tr.standing;
+                        let detailed = visible
+                            && budget > 0
+                            && elevated_in_win(win, tr.root[0], tr.root[2], !cut && tr.elevated);
+                        budget -= usize::from(detailed);
+                        has_elev |= detailed;
+                        tr.visible = visible;
+                        tr.elevated = detailed;
+                    }
+                    if has_elev {
+                        elevated_tiles.insert(coord);
+                    } else {
+                        elevated_tiles.remove(&coord);
+                    }
+                }
+            }
+
+            assert_eq!(inc_tiles, ref_tiles, "mismatch at step {step_idx}");
+        }
+    }
+
     #[test]
     fn canopy_atlas_and_mesh_agree() {
         assert_eq!(PINES.len(), 5_592_404);

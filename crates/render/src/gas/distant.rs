@@ -89,31 +89,38 @@ pub fn encode(column: &[u16]) -> [u32; MAX_COLUMN_WORDS] {
     encode_inner(column, true)
 }
 
-/// Encode a column whose non-zero entries are already presentation palette IDs
-/// (`1..=14`), preserving worn steel (`9`, `10`) and worn concrete/rock (`12`)
-/// without re-applying the raw-material `10 -> 8` / `12 -> 11` remaps.
+/// Encode display IDs exactly once. In particular 10 is damaged steel,
+/// not raw sand, and 14 is exposed ironstone, not liquid concrete.
 pub fn encode_presentation(column: &[u16]) -> [u32; MAX_COLUMN_WORDS] {
     encode_inner(column, false)
 }
 
+/// Common four-bit terrain ABI, used by streaming, live edits, props and LOD.
+/// 0 and 15 are reserved for air and actors. A world voxel cannot be fuel
+/// (9, inventory) or water (11, separate volume). Simulation IDs stay intact.
+/// Hot flows share a glowing crust; cold vitrified sand shares the weathered
+/// mineral finish. Detached fragments still use their full physical material.
 #[inline]
-fn remap_material(raw: u16, remap_raw: bool) -> u32 {
-    if remap_raw {
-        match raw {
-            10 | 17 => 8,
-            12 | 19 => 11,
-            16 => 13,
-            18 => 9,
-            _ => u32::from(raw).min(14),
-        }
-    } else {
-        u32::from(raw).min(14)
+pub const fn terrain_nibble(raw: u16) -> u32 {
+    match raw {
+        0..=8 | 12 => raw as u32,
+        10 => 8,
+        13 | 14 | 16 => 13,
+        17 => 14, // ferrite
+        18 => 9,  // rich ore
+        19 => 11, // energy seam
+        _ => 6,   // unknown solid: never make an ore, actor or adjacent nibble
     }
 }
 
 #[inline]
+fn remap_material(raw: u16, remap_raw: bool) -> u32 {
+    if remap_raw { terrain_nibble(raw) } else { u32::from(raw).min(14) }
+}
+
+#[inline]
 fn is_ground(m: u32) -> bool {
-    matches!(m, 1 | 6 | 7 | 8 | 11)
+    matches!(m, 1 | 6..=9 | 11 | 14)
 }
 
 #[inline]
@@ -268,10 +275,9 @@ pub fn mark_surface(words: &mut [u32], height: u32) {
         return;
     }
     for pair in words.chunks_exact_mut(2) {
-        let natural = |m| matches!(m, 1 | 6..=8);
         let y = pair[0];
         let m = pair[1];
-        if y >> 16 == height && y & 65535 == 0 && natural(m & 15) && natural((m >> 4) & 15) {
+        if y >> 16 == height && y & 65535 == 0 && is_ground(m & 15) && is_ground((m >> 4) & 15) {
             pair[1] |= AUTHORED_SURFACE;
             break;
         }
@@ -320,7 +326,7 @@ mod tests {
         assert_eq!((words[1] >> 24) & 3, 1);
         words[1] &= !AUTHORED_SURFACE;
         assert_eq!(words, original);
-        for bad in [2, 4, 9, 10, 11, 12] {
+        for bad in [2, 3, 4, 5, 10, 12, 13] {
             column[386] = bad;
             words = encode_presentation(&column);
             let unchanged = words;
@@ -338,6 +344,34 @@ mod tests {
         mark_surface(&mut compact[..SPANS], 64);
         assert_eq!(compact, unchanged);
     }
+    #[test]
+    fn ore_columns_keep_ground_support_across_covered_and_exposed_seams() {
+        for (physical, code) in [(17, 14), (18, 9), (19, 11)] {
+            for buried in [true, false] {
+                let mut column = [0; 320];
+                column[..24].fill(6);
+                column[10..if buried { 14 } else { 24 }].fill(physical);
+                let mut words = encode(&column);
+                let mapped = column.map(|m| terrain_nibble(m) as u16);
+                assert_eq!(words, encode_presentation(&mapped));
+                assert_eq!(words[0], 24 << 16);
+                assert!(words[2..].iter().all(|w| *w == 0));
+                mark_surface(&mut words, 24);
+                assert_ne!(words[1] & AUTHORED_SURFACE, 0);
+                assert_eq!(material(words, 320, 23), if buried { 6 } else { code });
+                column[8] = 0;
+                let mut cut = encode(&column);
+                mark_surface(&mut cut, 24);
+                assert!(cut.chunks_exact(2).all(|p| p[1] & AUTHORED_SURFACE == 0));
+            }
+        }
+        let ore = [17, 18, 19].map(terrain_nibble);
+        for id in 0..17 {
+            assert!(!ore.contains(&terrain_nibble(id)), "false seam for {id}");
+        }
+        assert!((0..=u16::MAX).all(|id| terrain_nibble(id) < 15));
+    }
+
     #[test]
     fn distant_pg2_granite_has_full_support_at_the_ridge_stencil() {
         // Exclusive surface heights around (5514, 4530), sampled every 4 voxels.
@@ -369,7 +403,7 @@ mod tests {
     #[test]
     fn distant_caps_stop_at_air_architecture_and_damage() {
         for height in [192, 1024] {
-            for barrier in [0, 2, 3, 5, 9, 10, 12, 13, 14] {
+            for barrier in [0, 2, 3, 4, 5, 10, 12, 13] {
                 let mut column = vec![0; height];
                 column[..32].fill(1);
                 column[32] = 6;

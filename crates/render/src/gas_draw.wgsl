@@ -574,8 +574,10 @@ fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f
     }
     if concrete_damage { c=mix(vec3(0.29,0.265,0.22),vec3(0.065,0.062,0.053),grain*0.45+0.13); }
     if code==13u { c=vec3(1.3,0.27,0.035)*(0.8+0.2*grain); }
-    if code==14u { c=vec3(0.72,0.24,0.065)*(0.8+0.2*grain); }
-    if code==16u { c=vec3(1.05,0.52,0.11)*(0.82+0.18*grain); }
+    if code==14u {
+        let ore=ore_vein_mask(pos,0.24,vec2(3.1,8.7));
+        c=mix(vec3(0.13,0.061,0.029),vec3(0.39,0.178,0.062),smoothstep(0.22,0.85,ore.y));
+    }
     // Larger planes should not compete with half-cell unit markings.
     let amplitude=select(0.38,0.18,m==1u || m==2u || m==4u || m==5u || m==6u || m==7u || m==8u);
     c*=0.89+(grain-0.5)*amplitude+variation*0.14;
@@ -786,7 +788,7 @@ fn sample_water_wetness(pos:vec3<f32>,code:u32)->f32 {
     if arrayLength(&ground_detail)<=WATER_BASE || ground_detail[3u]==0u {
         return 0.0;
     }
-    if code==4u || code==11u || code==13u || code==14u || code==16u {
+    if code==4u || code==13u {
         return 0.0;
     }
     if any(pos.xz<vec2(0.0)) || any(pos.xz>=vec2(16384.0)) {return 0.0;}
@@ -844,6 +846,9 @@ fn sample_water_wetness(pos:vec3<f32>,code:u32)->f32 {
 }
 
 struct GroundStampSample {
+    // x = pressed tread, y = displaced shoulder. Render-only, just like
+    // normal_xz. Keep hover wash and fire out of the liquid mask.
+    contact:vec2<f32>,
     albedo_mul:f32,
     roughness_delta:f32,
     blast_fracture:f32,
@@ -854,7 +859,7 @@ struct GroundStampSample {
 // Bounded O(1) spatial-grid evaluation of dynamic vehicle tread ruts, hover vortex
 // disturbance rings, and persistent scorched blast craters with height & normal gating.
 fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32,dpos_dx_xz:vec2<f32>,dpos_dy_xz:vec2<f32>)->GroundStampSample {
-    var out=GroundStampSample(1.0,0.0,0.0,0.0,vec2(0.0));
+    var out=GroundStampSample(vec2(0.0),1.0,0.0,0.0,0.0,vec2(0.0));
     if arrayLength(&ground_detail)<=STAMPS_BASE || ground_detail[0u]==0u {
         return out;
     }
@@ -951,6 +956,10 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32,dpos_dx_xz:vec2
             // Depressed trough sidewall slope + displaced soil lip + cleat relief:
             let wall_profile=smoothstep(secondary*0.42,secondary*0.92,abs_across)
                 *(1.0-smoothstep(secondary*0.95,secondary*1.34,abs_across));
+            // Overlapping stamps must not turn a stationary tread into
+            // an ever brighter ridge. Fade both lobes together below a pixel.
+            let resolved=1.0-smoothstep(0.55,2.1,px_fp/max(secondary,0.25));
+            out.contact=max(out.contact,w*resolved*vec2(w_trough,wall_profile*(1.0-w_trough)));
             let wall_slope=sign(across)*wall_profile*0.34;
             out.normal_xz+=(perp*wall_slope+cleat_normal)*w;
             out.roughness_delta=min(out.roughness_delta,tread_r_delta);
@@ -1084,7 +1093,7 @@ fn terrain_splat_eligible(code:u32)->bool {
     // and height-splat organically with adjacent grass/earth; vertical concrete walls
     // are kept crisp in evaluate_terrain_pbr & planar_neighbor_material.
     return code==1u || code==2u || code==6u || code==7u || code==8u
-        || code==9u || code==11u || code==12u || code==13u || code==14u || code==16u;
+        || ore_material(code) || code==12u || code==13u;
 }
 
 fn layer_inv_scale(layer:u32)->f32 {
@@ -1123,9 +1132,9 @@ fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32
     }
     if code==2u {return 10u;}
     if code==6u {return select(6u,7u,p.terrain_wrap.w<=43.0);}
-    if code==9u || code==11u {return 7u;}
+    if ore_material(code) {return 7u;}
     if code==12u {return 10u;}
-    if code==13u || code==14u || code==16u {return 11u;}
+    if code==13u {return 11u;}
     return 0u;
 }
 
@@ -1834,7 +1843,7 @@ fn screen_contact_shadow(
 }
 
 // 3D domain-warped geological mineral fracture vein (x), dipping sedimentary
-// bedding (y), and fine crystalline fleck grain (z) shared across Ferrite (17->8 cut),
+// bedding (y), and fine crystalline fleck grain (z) shared across Ferrite (17->14 cut),
 // Rich Vein (18->9), and Energy Seam (19->11).
 fn ore_vein_mask(pos:vec3<f32>,freq:f32,shift:vec2<f32>)->vec3<f32> {
     let n0=noise2_grad(pos.xz*freq+vec2(pos.y*(freq*0.78),-pos.y*(freq*0.58))+shift).x;
@@ -1848,7 +1857,7 @@ fn ore_vein_mask(pos:vec3<f32>,freq:f32,shift:vec2<f32>)->vec3<f32> {
     return vec3(vein,band,n2);
 }
 
-// Multi-frequency ridged slag fracture crevices for scorched crater rims (13, 14, 16).
+// The three hot simulation materials share terrain code 13.
 fn slag_crevice_mask(pos:vec3<f32>,height_val:f32)->f32 {
     let n0=noise2_grad(pos.xz*0.68+vec2(pos.y*0.42,-pos.y*0.31)).x;
     let n1=noise2_grad(pos.xz*1.55+vec2(-pos.y*0.75,pos.y*0.58)+vec2(9.3,4.1)).x;
@@ -1860,10 +1869,10 @@ fn slag_crevice_mask(pos:vec3<f32>,height_val:f32)->f32 {
 
 // Physically bounded cooling slag incandescence (deep crimson -> molten amber -> warm gold)
 // with zero neon blowout.
-fn slag_cooling_glow(code:u32,crevice:f32)->vec3<f32> {
+fn slag_cooling_glow(crevice:f32)->vec3<f32> {
     let ember=vec3(0.42,0.045,0.006);
-    let molten=select(select(vec3(0.88,0.24,0.032),vec3(1.18,0.52,0.095),code==16u),vec3(1.12,0.22,0.022),code==13u);
-    let hot_core=select(select(vec3(1.15,0.44,0.075),vec3(1.42,0.82,0.22),code==16u),vec3(1.38,0.48,0.065),code==13u);
+    let molten=vec3(1.12,0.22,0.022);
+    let hot_core=vec3(1.38,0.48,0.065);
     let mid=mix(ember,molten,smoothstep(0.12,0.68,crevice));
     return mix(mid,hot_core,smoothstep(0.72,0.98,crevice));
 }
@@ -2040,6 +2049,14 @@ fn evaluate_terrain_pbr_procedural(
             let wd=noise2_grad(uv*vec2(0.18,0.85));
             grad_uv+=wd.yz*vec2(0.18,0.85)*(0.32*w_wd);
         }
+    } else if code==14u {
+        let ore=ore_vein_mask(pos,0.24,vec2(3.1,8.7));
+        let rib=smoothstep(0.54,0.90,ore.x*0.72+ore.z*0.22+0.12);
+        roughness=mix(0.74,0.34,rib);
+        f0=mix(0.048,0.145,rib);
+        micro_ao*=mix(0.86,1.0,rib);
+        let band=noise2_grad(uv*vec2(0.21,0.62)+vec2(3.1,8.7));
+        grad_uv+=band.yz*vec2(0.21,0.62)*(0.32*octave_fade(0.62,px_fp));
     } else if code==9u {
         let ov=ore_vein_mask(pos,0.18,vec2(17.4,5.2));
         let vein=smoothstep(0.44,0.88,ov.x);
@@ -2063,11 +2080,11 @@ fn evaluate_terrain_pbr_procedural(
             let cn=noise2_grad(uv*0.46+vec2(15.3,6.9));
             grad_uv+=cn.yz*(0.46*0.42*w_c);
         }
-    } else if code==13u || code==14u || code==16u {
+    } else if code==13u {
         crevice=slag_crevice_mask(pos,0.45);
         let crack=pow(crevice,2.2);
         let crust=clamp(albedo*vec3(0.16,0.15,0.14),vec3(0.02),vec3(0.14));
-        let vitrified=clamp(slag_cooling_glow(code,crevice)*0.32,vec3(0.0),vec3(0.75));
+        let vitrified=clamp(slag_cooling_glow(crevice)*0.32,vec3(0.0),vec3(0.75));
         albedo=clamp(mix(crust,vitrified,crack*0.45),vec3(0.02),vec3(0.75));
         roughness=mix(0.88,0.26,crack);
         micro_ao*=mix(0.74,1.0,crack);
@@ -2206,8 +2223,13 @@ fn range_plain(pos:vec3<f32>,d:WorldDerivs,grain:f32,canopy:f32,ny:f32)->PbrLaye
     return s;
 }
 
+// Free water collects at the edges before it covers the pressed tread.
+fn surface_film(amount:f32,contact:vec2<f32>)->f32 {
+    return saturate(amount*(1.-.78*contact.x)+.31*contact.y*smoothstep(.03,.38,amount));
+}
+
 fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDerivs,
-    footprint:f32,grain:f32,wet:f32)->TerrainPbr {
+    footprint:f32,grain:f32,wet:f32,track_contact:vec2<f32>,rain:f32)->TerrainPbr {
     var s=src;
     let xy=pos.xz;
     let field=survey_at(xy,1);
@@ -2576,11 +2598,17 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             +0.26*(flake-0.5)+0.25*(0.5-grain)+0.22*watercourse;
     let margin=smoothstep(0.23,0.85,biome.z+0.55*ragged)*(1.0-rolling);
     let mud=saturate(0.53*shore+0.45*margin+0.30*wash+0.18*moisture+shallow*0.4*smoothstep(0.38,0.74,pool));
-    let film=shallow*smoothstep(0.82,0.96,pool+0.35*margin+0.18*wash);
+    // Depression capacity comes from the survey; the waterline can also
+    // move independently with the simulation. Keep upland stone matte.
+    let low=saturate(.38*doline+.26*watercourse+.24*moisture+.20*wheelway+.24*yard_run);
+    let collected=pool+.35*margin+.18*wash;
+    let standing=smoothstep(.80,.96,collected+.06*low);
+    let drizzled=rain*smoothstep(.46,.79,low)*smoothstep(.42,.82,collected+.22*low);
+    let film=shallow*surface_film(max(standing,drizzled),track_contact);
     s.albedo=mix(s.albedo,s.albedo*vec3(0.38,0.36,0.30),mud);
     s.albedo*=mix(vec3(1.0),vec3(0.42,0.35,0.25),margin)*(1.0-0.50*film);
-    s.roughness=mix(mix(s.roughness,0.62,mud),0.28,film);
-    s.f0=mix(s.f0,0.019,film);
+    s.roughness=mix(mix(s.roughness,0.62,mud),0.115,film);
+    s.f0=mix(s.f0,0.0204,film);
     s.normal=safe_direction(mix(s.normal,vec3(0.0,1.0,0.0),film*0.92));
     s.ao*=mix(1.0,0.71+0.29*plant.w,1.0-film)*(1.0-0.34*biome.x-0.14*talus);
     return s;
@@ -2800,7 +2828,7 @@ fn evaluate_terrain_pom(
     let ash_idx=i32(min(9u,max_layer));
     let ash_s=layer_inv_scale(9u);
     let ash_sc=vec2(ash_s,-ash_s);
-    let can_ash=dom_code!=2u && dom_code!=13u && dom_code!=14u && dom_code!=16u;
+    let can_ash=dom_code!=2u && dom_code!=13u;
     let ash_w=select(0.0,smoothstep(0.08,0.72,stamps.blast_fracture)*0.82,can_ash);
     pom_depth=mix(pom_depth,0.25,ash_w);
     let intact_concrete=code==2u && face_n.y>=0.78 && stamps.blast_fracture==0.0 && stamps.scorch_matte==0.0;
@@ -2955,8 +2983,8 @@ fn evaluate_terrain_pbr(
         // Pure 2-axis triplanar cliff / steep crater wall / crisp architectural wall fast path.
         var cliff_layer=6u;
         if code==2u || code==12u {cliff_layer=10u;}
-        else if code==9u || code==11u {cliff_layer=7u;}
-        else if code==13u || code==14u || code==16u {cliff_layer=11u;}
+        else if ore_material(code) {cliff_layer=7u;}
+        else if code==13u {cliff_layer=11u;}
         else if stamps.blast_fracture>0.48 && code!=6u {cliff_layer=8u;}
         let cliff=sample_rock_face(cliff_layer,pos,face_n,derivs,macro_s.rg);
         albedo=cliff.pbr.albedo;
@@ -3058,20 +3086,21 @@ fn evaluate_terrain_pbr(
 
     // Dark carbonized/vitrified slag crust (diffuse albedo strictly <= 0.75);
     // hot incandescence lives in narrow fracture crevices via additive emissive.
-    if code==13u || code==14u || code==16u {
+    if code==13u {
         crevice=slag_crevice_mask(pos,height_val);
         let crack=pow(crevice,2.2);
         let crust=clamp(albedo*vec3(0.24,0.22,0.21),vec3(0.02),vec3(0.16));
-        let vitrified=clamp(slag_cooling_glow(code,crevice)*0.34,vec3(0.0),vec3(0.75));
+        let vitrified=clamp(slag_cooling_glow(crevice)*0.34,vec3(0.0),vec3(0.75));
         albedo=clamp(mix(crust,vitrified,crack*0.45),vec3(0.02),vec3(0.75));
         roughness=mix(max(roughness,0.88),0.26,crack);
         ao*=mix(0.74,1.0,crack);
         f0=mix(0.040,0.068,crack);
     }
 
+    let overcast_damp=smoothstep(0.34,0.41,p.key_rgb.w)*select(0.0,1.0,p.world_quality.x>0.5);
     if p.survey_grid.x>0.0 && p.world_quality.z>1.5 && is_natural && stamps.blast_fracture<0.92 && immersion<1.0 {
         let local=range_ground(TerrainPbr(albedo,n_world,roughness,f0,ao,crevice,pom.self_shadow),
-            code,shade_pos,face_n,derivs,px_fp,height_val,wet);
+            code,shade_pos,face_n,derivs,px_fp,height_val,wet,stamps.contact,overcast_damp);
         // Progressively bury the surveyed surface under the ejected soil.
         // A hard threshold here printed the outline of each pressure cell.
         let cover=max(immersion,smoothstep(0.06,0.92,stamps.blast_fracture));
@@ -3085,28 +3114,20 @@ fn evaluate_terrain_pbr(
     // Geological mineral strata PBR overlays (`17` Ferrite banded ironstone on excavated cuts/walls,
     // `18->9` dark basalt with faceted titanium-magnetite seams, `19->11` oil-shale with fractured emerald veins).
     // Applied after `range_ground` so quarry cuts remain crisp across both skirmish and surveyed maps.
-    if code==8u {
-        var ref_y=max(0.0,p.terrain_wrap.w-1.0);
-        if p.survey_grid.x>0.0 && p.world_quality.z>1.5 {
-            ref_y=dot(survey_at(pos.xz,0).zw,vec2(255.0,65280.0));
-        }
-        // Restrict banded Ferrite ironstone strictly to subsurface cuts & quarry walls below
-        // grade so surface roads, beaches, and above-ground sand/gravel berms stay untouched.
-        let ferrite_w=smoothstep(ref_y-0.5,ref_y-3.5,pos.y);
-        if ferrite_w>0.01 {
-            let ov=ore_vein_mask(pos,0.24,vec2(3.1,8.7));
-            let strata_band=smoothstep(0.22,0.82,ov.y*0.76+(1.0-height_val)*0.24);
-            let iron_rib=smoothstep(0.56,0.90,ov.x*0.72+ov.z*0.22+height_val*0.24);
-            let host=albedo*vec3(1.10,0.72,0.44)+vec3(0.022,0.011,0.006);
-            let ochre_bed=vec3(0.26,0.125,0.048)*(0.62+0.72*height_val);
-            let iron_matrix=mix(host,ochre_bed,strata_band*0.78);
-            let hematite_vein=vec3(0.42,0.21,0.085);
-            let ferr_albedo=mix(iron_matrix,hematite_vein,iron_rib*0.64);
-            albedo=mix(albedo,ferr_albedo,ferrite_w*0.84);
-            roughness=mix(roughness,mix(0.74,0.34,iron_rib),ferrite_w);
-            f0=mix(f0,mix(0.048,0.145,iron_rib),ferrite_w);
-            ao=mix(ao,clamp(ao*mix(0.86,1.04,iron_rib),0.48,1.0),ferrite_w);
-        }
+    if code==14u {
+        // Only a physical ferrite voxel can expose a vein. Never infer it
+        // from elevation: authored ramps and sand can also sit below grade.
+        let ov=ore_vein_mask(pos,0.24,vec2(3.1,8.7));
+        let strata_band=smoothstep(0.22,0.82,ov.y*0.76+(1.0-height_val)*0.24);
+        let iron_rib=smoothstep(0.56,0.90,ov.x*0.72+ov.z*0.22+height_val*0.24);
+        let host=albedo*vec3(1.10,0.72,0.44)+vec3(0.022,0.011,0.006);
+        let ochre_bed=vec3(0.26,0.125,0.048)*(0.62+0.72*height_val);
+        let iron_matrix=mix(host,ochre_bed,strata_band*0.78);
+        let hematite_vein=vec3(0.42,0.21,0.085);
+        albedo=mix(albedo,mix(iron_matrix,hematite_vein,iron_rib*0.64),0.84);
+        roughness=mix(0.74,0.34,iron_rib);
+        f0=mix(0.048,0.145,iron_rib);
+        ao=clamp(ao*mix(0.86,1.04,iron_rib),0.48,1.0);
     } else if code==9u {
         let ov=ore_vein_mask(pos,0.34,vec2(17.4,5.2));
         let vein=smoothstep(0.54,0.90,ov.x*0.78+height_val*0.28);
@@ -3130,7 +3151,11 @@ fn evaluate_terrain_pbr(
         ao=clamp(ao*mix(0.84,1.05,crystal),0.48,1.0);
     }
     albedo*=stamps.albedo_mul;
-    roughness=clamp(roughness+stamps.roughness_delta,0.08,0.96);
+    // Keep the dry compacted tread sheen. When a wet surface drains,
+    // cleat polishing cannot override the newly exposed rough soil.
+    let drained=stamps.contact.x*max(overcast_damp,wet);
+    let cleat=mix(stamps.roughness_delta,max(stamps.roughness_delta,0.0),drained);
+    roughness=clamp(roughness+cleat,0.08,0.96);
     if stamps.scorch_matte>0.01 {
         let ash_rough=clamp(0.88+0.07*stamps.scorch_matte,0.88,0.95);
         roughness=mix(roughness,max(roughness,ash_rough),clamp(stamps.scorch_matte*1.15,0.0,1.0));
@@ -3138,7 +3163,6 @@ fn evaluate_terrain_pbr(
 
     // Shoreline Angstrom wet darkening + specular water-film gloss modulated by cavity wetness bias.
     let raw_wet_shade=p.survey_grid.x<=0.0 || p.world_quality.z<=1.5 || submerged || !is_natural || stamps.blast_fracture>=0.92;
-    let overcast_damp=smoothstep(0.34,0.41,p.key_rgb.w)*select(0.0,1.0,p.world_quality.x>0.5);
     let w_eff=clamp(wet*(0.78+0.32*wet_bias),0.0,1.0);
     if wet>0.001 && raw_wet_shade {
         let fines=w_eff*(1.0-w_eff)*smoothstep(0.60,0.94,face_n.y)*(1.0-height_val);
@@ -3150,19 +3174,20 @@ fn evaluate_terrain_pbr(
     }
     // Grazing Fresnel sky-glint micro-puddles on horizontal wet flats (including surveyed PG v2
     // shorelines) and subtle rain-damp cavity puddles on flat roads/ruts/hollows in Overcast.
-    if face_n.y>0.85 && (wet>0.001 || overcast_damp>0.01) {
+    // Surveyed steppe already resolved a slope- and catchment-dependent
+    // film above. Do not varnish it a second time using unrelated noise.
+    if raw_wet_shade && !submerged && face_n.y>0.90 && (wet>0.001 || overcast_damp>0.01) {
         let puddle_n=noise2_grad(pos.xz*0.24+vec2(3.1,7.4)).x;
         let cavity=clamp((1.0-height_val)*0.65+wet_bias*0.35,0.0,1.0);
         let shore_puddle=smoothstep(0.42,0.78,cavity*0.72+puddle_n*0.42)*smoothstep(0.18,0.72,w_eff);
-        let rain_cavity=clamp(cavity*0.65+saturate(1.0-stamps.albedo_mul)*0.55+puddle_n*0.38,0.0,1.0);
-        let rain_puddle=smoothstep(0.68,0.92,rain_cavity)*overcast_damp*0.72;
-        let puddle=max(shore_puddle,rain_puddle);
+        let rain_cavity=clamp(cavity*0.65+puddle_n*0.38,0.0,1.0);
+        let cool=1.0-smoothstep(.04,.40,stamps.scorch_matte);
+        let rain_puddle=smoothstep(0.68,0.92,rain_cavity)*overcast_damp*0.72*cool;
+        let puddle=surface_film(max(shore_puddle,rain_puddle),stamps.contact)*smoothstep(.90,.995,face_n.y);
         if puddle>0.001 {
-            if raw_wet_shade || rain_puddle>shore_puddle {
-                albedo*=mix(1.0,0.82,puddle);
-            }
-            roughness=mix(roughness,0.04,puddle*0.85);
-            f0=mix(f0,0.062,puddle);
+            albedo*=mix(1.0,0.82,puddle);
+            roughness=mix(roughness,0.10,puddle);
+            f0=mix(f0,0.0204,puddle);
             n_world=safe_direction(mix(n_world,face_n,puddle*0.82));
         }
     }
@@ -3428,26 +3453,29 @@ fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->f32 {
     return mix(shallow,max(cut,rim),deep);
 }
 
+fn ore_material(m:u32)->bool {return m==9u || m==11u || m==14u;}
 fn natural_ground(m:u32)->bool {
-    return m==1u || m==6u || m==7u || m==8u;
+    return m==1u || (m>=6u && m<=8u) || ore_material(m);
 }
 
 // Warp only the shading lookup. Surface depth, GI tags and occlusion stay
 // on the original voxel, and neither air nor structures can bleed into it.
 fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
     let fade=octave_fade(0.38,footprint);
-    if !natural_ground(m) || fade<=0.01 {return m;}
+    if !natural_ground(m) || ore_material(m) || fade<=0.01 {return m;}
     let lo=noise2_grad(pos.xz*0.38+vec2(4.1,9.7));
     let hi=noise2_grad(pos.xz*1.45+vec2(17.3,2.9));
     let warp=(lo.yz*0.48+vec2(lo.x-0.5,(hi.x-0.5)*octave_fade(1.45,footprint))*1.18)*fade;
     let q=vec3<i32>(floor(pos+vec3(warp.x,-0.08,warp.y)));
     let neighbour=raw_material(q);
-    return select(m,neighbour,natural_ground(neighbour));
+    return select(m,neighbour,natural_ground(neighbour) && !ore_material(neighbour));
 }
 
 // Opaque colour is written before the mesh/sky passes. This entry point must
 // never read `scene`: the attachment is still being built, not postprocessed.
-fn exterior_relief(xz:vec2<f32>)->f32 {
+// Height and baked light use the identical texel convention, including
+// the four expanding strips. Coarse and fine planes meet on the last ring.
+fn exterior_field(xz:vec2<f32>,light:bool)->vec4<f32> {
     let map=xz*p.survey_grid.xy;
     let dim=textureDimensions(range_ground_tex,0);
     let rows=dim.y/4u;
@@ -3459,13 +3487,17 @@ fn exterior_relief(xz:vec2<f32>)->f32 {
         let side=select(select(0u,1u,map.y>1.),select(2u,3u,map.x>1.),lateral);
         let along=(select(map.x,map.y,lateral)+r)/(1.+2.*r);
         let at=vec2(along*f32(dim.x-1u),f32(side*rows)+ring)+vec2(.5);
-        let close=textureSampleLevel(range_ground_tex,terrain_pbr_sampler,at/vec2<f32>(dim),13,0.);
-        return dot(close.xy,vec2(255.,65280.));
+        return textureSampleLevel(range_ground_tex,terrain_pbr_sampler,
+            at/vec2<f32>(dim),select(13,15,light),0.);
     }
     let uv=map*.2+vec2(.4);
     let margin=vec2(.5)/vec2<f32>(dim);
-    let field=textureSampleLevel(range_ground_tex,terrain_pbr_sampler,clamp(uv,margin,vec2(1.)-margin),11,0.);
-    return dot(field.xy,vec2(255.,65280.));
+    return textureSampleLevel(range_ground_tex,terrain_pbr_sampler,
+        clamp(uv,margin,vec2(1.)-margin),select(11,14,light),0.);
+}
+
+fn exterior_relief(xz:vec2<f32>)->f32 {
+    return dot(exterior_field(xz,false).xy,vec2(255.,65280.));
 }
 
 // A separate, sunlit backdrop. No dynamic terrain stamps, live sky rays,
@@ -3522,23 +3554,34 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     // joint families. Retain the mass of the beds when far below a pixel.
     let ledge=smoothstep(.033,.26,1.-n.y+.102*(breakage-.5));
     if ledge>.003 && p.terrain_pbr.x>.5 && textureNumLayers(terrain_albedo_h)>=18u {
-        let scale=.46;
-        let coarse=WorldDerivs(d.dpos_dx*scale,d.dpos_dy*scale);
-        let edge=sample_rock_face(6u,pos*scale,n,coarse,vec2(basin,hummock.x));
+        // Bend the two projections together in world space. Apply the
+        // Jacobian to both gradients to preserve mip selection along a fold.
+        let fold=noise2_grad(pos.xz/764.+vec2(4.7,51.3));
+        let shear=noise2_grad(pos.xz/297.+vec2(31.7,17.2));
+        let shift_a=vec3(186.,97.,-142.);
+        let shift_b=vec3(-51.,37.,41.);
+        let scale=.61;
+        let rock_pos=pos+shift_a*(fold.x-.5)+shift_b*(shear.x-.5);
+        let da=fold.yz/764.;
+        let db=shear.yz/297.;
+        let ddx=d.dpos_dx+shift_a*dot(da,d.dpos_dx.xz)+shift_b*dot(db,d.dpos_dx.xz);
+        let ddy=d.dpos_dy+shift_a*dot(da,d.dpos_dy.xz)+shift_b*dot(db,d.dpos_dy.xz);
+        let coarse=WorldDerivs(ddx*scale,ddy*scale);
+        let edge=sample_rock_face(6u,rock_pos*scale,n,coarse,vec2(basin,hummock.x));
         let face=edge.pbr;
         let stain=smoothstep(.26,.64,edge.height+.41*(strata-.5));
         let ferric=mix(vec3(.58,.42,.33),vec3(1.09,.87,.67),stain);
-        let chipped=mix(albedo,face.albedo*ferric,.76);
+        let chipped=mix(albedo,face.albedo*ferric,.65);
         albedo=mix(albedo,chipped,ledge);
         ao=mix(ao,face.ao,ledge);
-        lit_n=safe_direction(lit_n+ledge*(face.normal-n)*1.72);
+        lit_n=safe_direction(lit_n+ledge*(face.normal-n)*1.49);
     }
     var micro_sh=1.0;
     if away<170. {
         let seam_noise=clamp(.58*(breakage-.5)+.42*(flecks.x-.5),-.36,.36);
         let join=1.-smoothstep(0.,115.*(1.+seam_noise),away);
         if join>.001 {
-            let blank=GroundStampSample(1.,0.,0.,0.,vec2(0.));
+            let blank=GroundStampSample(vec2(0.),1.,0.,0.,0.,vec2(0.));
             let near=evaluate_terrain_pbr(8u,pos,n,foot/max(.18,abs(dot(n,rd))),blank,0.,0.,d,0.,-rd);
             albedo=mix(albedo,near.albedo,join);
             lit_n=safe_direction(mix(lit_n,near.normal,join));
@@ -3547,13 +3590,42 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         }
     }
     let nl=max(0.,dot(lit_n,sun));
+    // A close match to either authored sun replaces the sparse ray with
+    // horizon visibility. Sky occlusion is independent of sun direction.
+    // Always keep local, moving casters and live cloud transmittance.
     var direct=nl*micro_sh;
+    var visibility=vec4(1.,1.,1.,.5);
+    var baked=0.;
+    if textureNumLayers(range_ground_tex)>=16u {
+        visibility=exterior_field(pos.xz,true);
+        baked=saturate(p.survey_grid.z+p.survey_grid.w);
+        let shelter=1.-visibility.b;
+        // Sedimentary scarps retain oxidized red beds. The less
+        // weathered high ground cuts into cooler, greyer bedrock.
+        let crown=visibility.a-.5;
+        let back=smoothstep(1040.,9930.,away);
+        let toe=smoothstep(.03,.31,-crown);
+        let banded=clamp(.20*weather+.39*breakage+.41*strata+.26*crown,0.,1.);
+        let chalk=smoothstep(.49,.76,banded);
+        let ochre=mix(vec3(.64,.39,.27),vec3(.99,.78,.62),chalk);
+        let felsic=mix(vec3(.48,.46,.49),vec3(.88,.81,.76),chalk);
+        let oxide=mix(ochre,felsic,back)*mix(1.0,.73,toe);
+        let buff=(1.-back)*.18*max(0.,2.*crown);
+        albedo*=mix(vec3(1.),oxide+vec3(buff),ledge);
+        ao*=1.-.86*shelter;
+        ao*=1.-.21*toe;
+    }
     if nl>0. {
-        for(var i=0;i<6;i++) {
-            let r=118.*exp2(f32(i)*.83);
-            let q=pos+sun*r;
-            direct*=smoothstep(-.052,.008,(q.y-exterior_relief(q.xz)+8.)/r);
+        var dynamic_visibility=1.;
+        if baked<.9999 {
+            for(var i=0;i<6;i++) {
+                let r=118.*exp2(f32(i)*.83);
+                let q=pos+sun*r;
+                dynamic_visibility*=smoothstep(-.052,.008,(q.y-exterior_relief(q.xz)+8.)/r);
+            }
         }
+        let fixed_visibility=select(0.,dot(visibility.rg,p.survey_grid.zw),baked>0.);
+        direct*=fixed_visibility+(1.-baked)*dynamic_visibility;
         // The woodland runs out before the last cascade. Fade with
         // the scattered crowns instead of cutting through the foothills.
         if away<9450. {
@@ -3715,7 +3787,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         let wet=select(sample_water_wetness(pos,shade_m),0.0,immersion>=1.);
         var stamps=sample_ground_stamps(pos,normal,footprint,derivs.dpos_dx.xz,derivs.dpos_dy.xz);
         if submerged {
-            stamps=GroundStampSample(1.0,0.0,0.0,0.0,vec2(0.0));
+            stamps=GroundStampSample(vec2(0.0),1.0,0.0,0.0,0.0,vec2(0.0));
         }
         if natural_ground(m) && !submerged {
             var scar=ejecta;
@@ -3816,9 +3888,9 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         lit+=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,solar*select(1.,3.14159265,shared_light));
         let bounce_tint=select(vec3(0.06,0.042,0.025),vec3(0.012,0.008,0.0045)*sky_vis,p.world_quality.z>0.5);
         lit+=c*bounce_tint*(1.0-saturate(shade_n.y))*pbr.ao*contact_ambient;
-        if metric_mode==0u && (shade_m==13u || shade_m==14u || shade_m==16u) {
+        if metric_mode==0u && shade_m==13u {
             let crack=pbr.crevice;
-            lit+=slag_cooling_glow(shade_m,crack)*(pow(crack,2.2)*0.62)*p.look.x;
+            lit+=slag_cooling_glow(crack)*(pow(crack,2.2)*0.62)*p.look.x;
         }
         if metric_mode==0u && shade_m==11u {
             let crystal_core=pbr.crevice;

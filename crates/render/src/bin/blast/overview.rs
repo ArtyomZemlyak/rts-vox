@@ -205,7 +205,16 @@ fn mark_relief(
     }
 }
 
-pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInput>) {
+#[path = "overview/caps.rs"]
+mod caps;
+pub(super) use caps::Caps;
+
+pub fn sync(
+    scene: Res<Scene>,
+    mut far: ResMut<Distant>,
+    mut gas: ResMut<GasInput>,
+    batch: Option<Res<world_bindings::Batch>>,
+) {
     let size = scene.sim.size();
     let key = (size, scene.generation);
     gas.distant_uploads.retire();
@@ -316,14 +325,16 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
         }
         merged.push(r);
     }
+    // Keep far.words authoritative and unmasked. The upload can span
+    // unchanged columns in the gap between two edits, or a full reset slab.
+    let caps = batch.as_deref().map(|b| &b.masked_distant);
     for r in merged {
-        gas.distant_uploads.push(r.start, &far.words[r]);
+        Caps::upload(caps, &scene.sim, &mut gas, r.start, &far.words[r]);
     }
     // Limit startup/reset transfer to 4 MiB per frame. Panning uploads nothing.
     let end = (far.upload + 1024 * 1024).min(far.words.len());
     if end > far.upload {
-        gas.distant_uploads
-            .push(far.upload, &far.words[far.upload..end]);
+        Caps::upload(caps, &scene.sim, &mut gas, far.upload, &far.words[far.upload..end]);
         far.upload = end;
     }
     if far.upload == far.words.len() && far.dirty.is_empty() {
@@ -649,6 +660,100 @@ mod tests {
     }
 
     #[test]
+    fn merged_overview_upload_keeps_live_caps_and_restores_edited_column() {
+        use voxel::world::Edit;
+        let mut sim = BlastRange::new(config(false, false));
+        let size = sim.size();
+        let stride = distant::column_words(size[1]);
+        let [_, _, step] = distant::grid(size);
+        let x = step + step / 2;
+        let z = step / 2;
+        for y in 27..=40 {
+            sim.world.queue_edit(Edit::put(x, y, z, 2));
+        }
+        sim.world.flush();
+        let mut caps = Caps::default();
+        let mut gas = GasInput::default();
+        caps.sync(&sim, &mut gas, [([1, 0], vec![[34, 41]])].into());
+        let latest = |g: &GasInput, y| {
+            let (start, patch) = g.distant_uploads.patches.last().unwrap();
+            material(&patch[stride - start..2 * stride - start], size[1], y)
+        };
+        assert_eq!(latest(&gas, 33), 2);
+        assert_eq!(latest(&gas, 34), 0);
+        // The middle column is in a gap bridged by the upload coalescer.
+        // Subsequent ground edits must survive both the cap and its removal.
+        sim.world.queue_edit(Edit::put(x, 27, z, 3));
+        sim.world.flush();
+        let mut column = vec![0; size[1] as usize];
+        let raw = dirty_column(&sim, &mut column, x, z);
+        let mut merged = vec![0; 3 * stride];
+        merged[stride..2 * stride].copy_from_slice(&raw[..stride]);
+        Caps::upload(Some(&caps), &sim, &mut gas, 0, &merged);
+        assert_eq!(latest(&gas, 27), 3);
+        assert_eq!(latest(&gas, 40), 0);
+        assert_eq!(material(&merged[stride..], size[1], 40), 2);
+        assert!(gas.distant_uploads.patches.last().unwrap().1[..stride].iter().all(|w| *w == 0));
+        caps.sync(&sim, &mut gas, [([1, 0], vec![[39, 41]])].into());
+        assert_eq!(latest(&gas, 34), 2);
+        assert_eq!(latest(&gas, 39), 0);
+        caps.sync(&sim, &mut gas, Default::default());
+        assert_eq!(latest(&gas, 27), 3);
+        assert_eq!(latest(&gas, 40), 2);
+        // A wide roof emits a single upload. Gaps and another row must
+        // not overwrite untouched neighbours in the distant buffer.
+        let mut gas = GasInput::default();
+        let plan = [0, 1, 2, 4].map(|x| ([x, 0], vec![[34, 41]]));
+        caps.sync(&sim, &mut gas, plan.into());
+        let patches = &gas.distant_uploads.patches;
+        assert_eq!(patches.len(), 2);
+        assert_eq!((patches[0].0, patches[0].1.len()), (0, 3 * stride));
+        assert_eq!(material(&patches[0].1[stride..], size[1], 40), 0);
+        assert_eq!((patches[1].0, patches[1].1.len()), (4 * stride, stride));
+        caps.sync(&sim, &mut gas, Default::default());
+        let patches = &gas.distant_uploads.patches;
+        assert_eq!(patches.len(), 2);
+        assert_eq!(material(&patches[0].1[stride..], size[1], 40), 2);
+    }
+
+    #[test]
+    fn horizontal_prop_ownership_survives_simultaneous_vertical_and_local_edits() {
+        use voxel::world::Edit;
+        let mut sim = BlastRange::new(config(false, false));
+        let mut gas = GasInput::default();
+        gas.window = TerrainWindow { origin: [0, 8, 0], dims: [16, 16, 16] };
+        gas.terrain_words = Arc::new(vec![0; gas.window.words()]);
+        gas.terrain_column_top = vec![0; 16 * 16];
+        sim.world.queue_edit(Edit::put(21, 30, 1, 2));
+        sim.world.flush();
+        apply_terrain(&sim, &mut gas, &[]);
+        assert!(!gas.prop_dirty);
+        sim.world.queue_edit(Edit::put(2, 20, 1, 2));
+        sim.world.queue_edit(Edit::put(5, 33, 5, 3));
+        sim.world.flush();
+        apply_terrain(&sim, &mut gas, &[]);
+        assert!(gas.prop_dirty && gas.prop_vertical_dirty);
+        assert!(!gas.terrain_dirty.is_empty());
+    }
+
+    #[test]
+    fn every_terrain_path_agrees_on_the_mining_palette_including_damage_and_melt() {
+        let sim = BlastRange::new(config(false, false));
+        let snapshot = super::super::SurfacePalette::capture(&sim);
+        for id in 0..=19 {
+            let code = distant::terrain_nibble(id);
+            assert_eq!(surface_material(&sim, [0; 3], id), code);
+            assert_eq!(u32::from(snapshot.map([0; 3], id)), code);
+            assert_eq!(surface_tint(id, 0, 1), code);
+            if !matches!(id, 2 | 3 | 6) {
+                assert_eq!(surface_tint(id, 42, 42), code);
+            }
+        }
+        assert_eq!(surface_tint(3, 42, 42), 10);
+        assert_eq!(surface_tint(2, 42, 42), 12);
+    }
+
+    #[test]
     fn full_build_and_sparse_sync_preserve_worn_steel_concrete_and_sand_presentation() {
         use voxel::world::Edit;
         let mut sim = BlastRange::new(super::super::weapon_config(
@@ -695,7 +800,7 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert_eq!(material(&full_words[0..stride], size[1], 30), 8, "sand 10 -> ochre 8");
-        assert_eq!(material(&full_words[0..stride], size[1], 35), 11, "vitrified 12 -> 11");
+        assert_eq!(material(&full_words[0..stride], size[1], 35), 12, "vitrified mineral crust must not glow like an energy seam");
         assert_eq!(material(&full_words[0..stride], size[1], 40), 13, "scorched 16 -> 13");
         assert_eq!(
             material(&full_words[stride..2 * stride], size[1], 30),
@@ -705,7 +810,7 @@ mod tests {
         assert_eq!(
             material(&full_words[2 * stride..3 * stride], size[1], 30),
             12,
-            "worn concrete must keep presentation 12 instead of remapping to 11"
+            "worn concrete must keep presentation 12"
         );
 
         let granite = &full_words[3 * stride..4 * stride];

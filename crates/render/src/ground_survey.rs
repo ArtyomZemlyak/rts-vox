@@ -9,9 +9,13 @@ use std::borrow::Cow;
 
 // Surface masks 0..7, diffuse transfer 8..10, outlying terrain 11,
 // service routes and compacted work surfaces 12, fine exterior strips 13.
+// V5 is still the base format, including runtime-generated maps. Only an
+// authored backdrop with a horizon bake adds the last two planes.
 pub const LAYERS: u32 = 14;
+pub const HORIZON_LAYERS: u32 = 16;
+const HORIZON_MAGIC: &[u8; 8] = b"RTSVGS06";
 pub const HEADER: usize = 80;
-pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * LAYERS as usize * 4;
+pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * HORIZON_LAYERS as usize * 4;
 const MAGIC: &[u8; 8] = b"RTSVGS05";
 const EXTERIOR_MAGIC: &[u8; 8] = b"RTSVGS04";
 const TRACK_MAGIC: &[u8; 8] = b"RTSVGS03";
@@ -21,6 +25,9 @@ const LEGACY_MAGIC: &[u8; 8] = b"RTSVGS01";
 #[derive(Debug)]
 pub struct GroundSurvey {
     bytes: Cow<'static, [u8]>,
+    // Mapped files retain the verified header without copying the planes.
+    // Runtime synthesis never creates a file, so its first pixel is at zero.
+    first_plane: usize,
     layers: u32,
     pub key: u64,
     pub size: [u32; 2],
@@ -40,6 +47,7 @@ impl GroundSurvey {
             return Err("truncated ground survey header".into());
         }
         let layers = match &bytes[..8] {
+            v if v == HORIZON_MAGIC => HORIZON_LAYERS,
             v if v == MAGIC => LAYERS,
             v if v == EXTERIOR_MAGIC => 12,
             v if v == TRACK_MAGIC => 8,
@@ -119,27 +127,31 @@ impl GroundSurvey {
             apron,
             layers,
             bytes,
+            first_plane: HEADER,
             key,
             size,
             suns,
         })
     }
 
-    pub(crate) fn from_sealed_v5(
-        bytes: Vec<u8>,
+    /// Typed output of auto_survey, never a path for external bytes.
+    pub(crate) fn from_runtime_planes(
+        pixels: Vec<u8>,
         key: u64,
         size: [u32; 2],
         suns: [[f32; 2]; 2],
-        apron: [f32; 4],
     ) -> Self {
+        let [nx, nz] = size.map(|v| v / PITCH);
+        assert_eq!(pixels.len(), (nx * nz * LAYERS * 4) as usize);
         Self {
-            bytes: Cow::Owned(bytes),
+            bytes: Cow::Owned(pixels),
+            first_plane: 0,
             layers: LAYERS,
             key,
             size,
             exterior: None,
             suns,
-            apron,
+            apron: [0.0; 4],
         }
     }
 
@@ -158,7 +170,7 @@ impl GroundSurvey {
     }
 
     pub fn pixels(&self) -> &[u8] {
-        &self.bytes[HEADER..]
+        &self.bytes[self.first_plane..]
     }
 
     pub fn channel(&self, x: i32, z: i32, layer: u32, index: usize) -> f32 {
@@ -364,6 +376,27 @@ mod tests {
         bytes[end..end + 4].copy_from_slice(&[70, 42, 34, 128]);
         seal(&mut bytes);
         bytes
+    }
+
+    #[test]
+    fn optional_horizon_has_a_strict_layer_count_and_checksum() {
+        let v5 = miniature();
+        let base = GroundSurvey::decode(v5.clone().into()).unwrap();
+        assert_eq!(base.layers(), LAYERS);
+        let mut v6 = v5.clone();
+        v6[..8].copy_from_slice(HORIZON_MAGIC);
+        seal(&mut v6);
+        assert!(GroundSurvey::decode(v6.clone().into()).is_err());
+        v6[20..24].copy_from_slice(&HORIZON_LAYERS.to_le_bytes());
+        v6.resize(HEADER + 12 * 8 * 4 * HORIZON_LAYERS as usize, 174);
+        seal(&mut v6);
+        let extended = GroundSurvey::decode(v6.clone().into()).unwrap();
+        assert_eq!(extended.layers(), HORIZON_LAYERS);
+        assert_eq!(extended.cell(3, 5, 14), Some([174; 4]));
+        assert_eq!(extended.cell(3, 5, 15), Some([174; 4]));
+        assert_eq!(extended.cell(3, 5, 0), base.cell(3, 5, 0));
+        *v6.last_mut().unwrap() ^= 1;
+        assert!(GroundSurvey::decode(v6.into()).is_err());
     }
 
     #[test]

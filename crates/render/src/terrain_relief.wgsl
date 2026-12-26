@@ -38,7 +38,7 @@ fn column_material(v:vec2<u32>,y:u32)->u32 {
     let i=v.x+config.x*((y%config.y)+config.y*v.y);
     return (terrain[i>>3u]>>((i&7u)*4u))&15u;
 }
-fn soil(m:u32)->bool {return m==1u || (m>=6u && m<=8u) || m==13u || m==14u || m==16u;}
+fn soil(m:u32)->bool {return m==1u || (m>=6u && m<=9u) || m==11u || m==13u || m==14u;}
 fn supported_soil(v:vec2<u32>,y:u32,wy:u32)->bool {
     if wy>0u && y<wy+3u {return false;}
     if y>=wy+1u && !soil(column_material(v,y-1u)) {return false;}

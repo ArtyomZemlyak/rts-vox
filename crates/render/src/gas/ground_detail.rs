@@ -152,6 +152,7 @@ struct UnitCursor {
     left_last: Vec2,
     right_last: Vec2,
     hover_last: Vec2,
+    tracks: TrackLoad,
 }
 
 #[derive(Clone, Default)]
@@ -231,6 +232,42 @@ impl Default for GroundDetail {
     }
 }
 
+/// Estimate contact from this hull, including a changed track or missing armour.
+/// The bulk density is the one used by motion. The broad footprint is an
+/// optical approximation: no per-link ground forces are written to the sim.
+#[derive(Clone, Copy, Debug, Default)]
+struct TrackLoad {
+    key: (u64, u16, [u8; 3]),
+    gauge: f32,
+    half_width: f32,
+    volume_m3: f32,
+}
+
+impl TrackLoad {
+    fn sample(&mut self, body: &voxel::unit::UnitBody, scale: f32) {
+        let v = &body.vol;
+        let key = (body.edit_rev(), body.mm, [v.nx, v.ny, v.nz]);
+        if self.key != key {
+            self.key = key;
+            (self.gauge, self.half_width) = track_footprint_of(body, scale);
+            self.volume_m3 = body.volume_mm3() as f32 * 1.0e-9;
+        }
+    }
+
+    fn response(&self, density: i32, length: f32, speed: f32) -> f32 {
+        // Both treads bear on roughly the middle two thirds of the hull.
+        let metres = voxel::unit::WORLD_MM as f32 * 0.001;
+        let area = (4.0 * self.half_width * 0.66 * length * metres * metres).max(0.01);
+        let kpa = 0.00981 * self.volume_m3 * density.max(1) as f32 / area;
+        // A soft knee keeps compact machines from printing solid black.
+        // Dwell time is a function of speed, never of the render frame rate.
+        let speed_ms = speed.abs() * metres;
+        let pressure = 0.56 + 0.75 * kpa / (kpa + 78.0);
+        let dwell = 1.09 - 0.28 * speed_ms / (speed_ms + 6.5);
+        (pressure * dwell).clamp(0.49, 1.21)
+    }
+}
+
 fn track_footprint_of(body: &voxel::unit::UnitBody, scale: f32) -> (f32, f32) {
     let nz = usize::from(body.vol.nz);
     let mut support = (nz.div_ceil(2)..nz)
@@ -269,13 +306,15 @@ pub fn classify_chassis(unit: &RangeUnit) -> ChassisClass {
 }
 
 fn surface_track_receptivity(mat: u16) -> f32 {
+    // probe_ground_surface returns a physical range-materials.ron ID.
+    // The four-bit rendering codes for damaged metal and ore do not apply.
     match mat {
-        1 | 7 => 1.0,       // soil, turf/grass
-        8 => 0.86,          // compacted dirt road
-        5 => 0.35,          // timber planking (faint dust/scuff)
-        2 | 12 => 0.24,     // concrete pad (subtle rubber/dust track scuff)
-        6 => 0.22,          // rock (subtle dust scuff)
-        3 | 9 | 10 => 0.08, // structural/damaged steel (very faint dust scuff)
+        1 | 7 | 10 => 1.0, // loose soil, grass and dry sand
+        8 => 0.86,         // compacted dirt road
+        5 => 0.35,         // timber
+        2 | 12 => 0.24,    // concrete and vitrified sand
+        6 | 17..=19 => 0.22, // bedrock and freshly exposed ore
+        3 => 0.08,         // steel
         _ => 0.0,
     }
 }
@@ -552,7 +591,14 @@ impl GroundDetail {
                     cursor.seeded = false;
                     return;
                 }
-                let (half_gauge, rut_half_w) = track_footprint_of(&unit.body, scale);
+                cursor.tracks.sample(&unit.body, scale);
+                let half_gauge = cursor.tracks.gauge;
+                let rut_half_w = cursor.tracks.half_width;
+                let pressure = cursor.tracks.response(
+                    unit.motion.chassis.density,
+                    world_len,
+                    unit.motion.drive.vel.to_f64_lossy() as f32,
+                );
                 let step_dist = (rut_half_w * 0.92).clamp(1.8, 3.4);
                 let center_xz = Vec2::new(pos.x, pos.z);
                 let left_xz = center_xz - right * half_gauge;
@@ -575,7 +621,7 @@ impl GroundDetail {
                                     dir: forward,
                                     secondary: rut_half_w,
                                     kind: StampKind::Tread,
-                                    strength: 0.56 * rec,
+                                    strength: 0.56 * rec * pressure,
                                     serial: 0,
                                 });
                             }
@@ -614,7 +660,7 @@ impl GroundDetail {
                                     dir: seg_dir,
                                     secondary: rut_half_w,
                                     kind: StampKind::Tread,
-                                    strength: 0.78 * rec,
+                                    strength: 0.78 * rec * pressure,
                                     serial: 0,
                                 });
                             }
@@ -1106,6 +1152,54 @@ mod tests {
     }
 
     #[cfg(feature = "foundry")]
+    #[test]
+    fn track_pressure_uses_physical_sand_and_ore_ids_before_packing() {
+        let rec = surface_track_receptivity;
+        assert_eq!(rec(10), rec(1));
+        assert!(rec(10) > rec(8) && rec(8) > rec(12) && rec(12) > rec(3));
+        for ore in 17..=19 {
+            assert_eq!(rec(ore), rec(6));
+            assert!(rec(ore) > 0.0 && rec(ore) < rec(8));
+        }
+        for absent in [0, 4, 9, 11, 13, 14, 15, 16] {
+            assert_eq!(rec(absent), 0.0);
+        }
+    }
+
+    #[test]
+    fn tread_response_follows_pressure_and_speed_in_physical_units() {
+        let shoe = TrackLoad { volume_m3: 25.0, half_width: 4.0, ..Default::default() };
+        let wide = TrackLoad { half_width: 7.0, ..shoe };
+        let middle = shoe.response(2400, 62., 32.);
+        assert!(middle > wide.response(2400, 62., 32.));
+        assert!(middle > shoe.response(1200, 62., 32.));
+        assert!(middle > shoe.response(2400, 62., 125.));
+        assert!(middle < shoe.response(2400, 62., 0.));
+        assert_eq!(middle, shoe.response(2400, 62., -32.));
+        assert!(shoe.response(i32::MAX, 1., 0.) * 0.78 < 0.96);
+    }
+
+    #[test]
+    fn tread_load_is_invalidated_by_hull_damage_and_grid_replacement() {
+        use voxel::unit::{Part, UnitBody};
+        let mut b = UnitBody::new(8, 8, 8, 2);
+        b.mm = 100;
+        b.set(0, 0, 5, Part::Armour);
+        b.set(0, 0, 7, Part::Armour);
+        let mut load = TrackLoad::default();
+        load.sample(&b, 1.);
+        let first = load.volume_m3;
+        let gauge = load.gauge;
+        assert!(first > 0.);
+        assert!(b.remove(0, 0, 7));
+        load.sample(&b, 1.);
+        assert!(load.volume_m3 < first && load.gauge < gauge);
+        let missing = load.volume_m3;
+        b.mm = 200;
+        load.sample(&b, 2.);
+        assert_eq!(load.volume_m3, 8.0 * missing);
+    }
+
     #[test]
     fn ground_detail_tracks_use_whole_support_cells() {
         for (kind, expected) in [

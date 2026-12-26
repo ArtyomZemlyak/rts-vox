@@ -147,7 +147,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ign = fract(52.9829189 * fract(dot(vec2<f32>(hp), vec2(0.06711056, 0.00583715))));
             let angle = ign * 3.14159265;
             let disk_off = (sun_t * cos(angle) + sun_b * sin(angle)) * 0.011;
-            let soil = m == 1u || (m >= 6u && m <= 8u);
+            let soil = m == 1u || (m >= 6u && m <= 9u) || m == 11u || m == 14u;
             let bias = select(surface_offset, max(surface_offset, 0.55 + 0.34 * min(fp_w, 3.0)),
                 soil && p.world_quality.z > 1.5);
             let origin = pos + normal * bias;

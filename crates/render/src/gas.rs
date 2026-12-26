@@ -280,6 +280,13 @@ impl TerrainWindow {
     }
 }
 
+/// A transient copy of only the two exterior lighting planes. Preserve
+/// the verified survey and reject a late upload from an earlier scene.
+pub struct FringeLight {
+    pub source: Arc<GroundSurvey>,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Resource, Clone)]
 pub struct GasInput {
     pub params: GasParams,
@@ -289,9 +296,13 @@ pub struct GasInput {
     pub prop_mask: Arc<Vec<u32>>,
     pub canopy: canopy::CanopyGrid,
     pub ground_survey: Option<Arc<GroundSurvey>>,
+    pub fringe_light: Option<Arc<FringeLight>>,
     pub plant_cover: Option<Arc<plant_cover::PlantCover>>,
     pub prop_revision: u64,
     pub prop_dirty: bool,
+    /// Edits outside the vertical slice have no corresponding packed word.
+    /// Keep a separate invalidation for props that extend above/below it.
+    pub prop_vertical_dirty: bool,
     /// Bounded sparse heat/burn table used only by laboratory diagnostics.
     pub metric_words: Arc<Vec<u32>>,
     pub metric_revision: u64,
@@ -362,9 +373,11 @@ impl Default for GasInput {
             prop_mask: default(),
             canopy: default(),
             ground_survey: None,
+            fringe_light: None,
             plant_cover: None,
             prop_revision: 0,
             prop_dirty: false,
+            prop_vertical_dirty: false,
             metric_revision: 0,
             ground_detail: ground_detail::GroundDetail::default(),
             water_regions: default(),
@@ -454,9 +467,11 @@ impl ExtractResource for GasInput {
             prop_mask: source.prop_mask.clone(),
             canopy: source.canopy.clone(),
             ground_survey: source.ground_survey.clone(),
+            fringe_light: source.fringe_light.clone(),
             plant_cover: source.plant_cover.clone(),
             prop_revision: source.prop_revision,
             prop_dirty: false,
+            prop_vertical_dirty: false,
             metric_revision: source.metric_revision,
             ground_detail: source.ground_detail.extract_snapshot(),
             water_regions: source.water_regions.clone(),
@@ -1674,18 +1689,17 @@ struct Shaders {
     plume_half: Handle<Shader>,
     surf_half: Handle<Shader>,
 }
+/// Shared by the terrain and valley passes during local material studies.
+/// Normal and proof runs use the embedded source with no loose-file dependency.
+pub fn world_shader_source(name: &str, embedded: &str) -> String {
+    std::env::var_os("RTS_VOX_SHADER_DIR")
+        .and_then(|dir| std::fs::read_to_string(std::path::Path::new(&dir).join(name)).ok())
+        .unwrap_or_else(|| embedded.to_owned())
+}
+
 impl Plugin for GasPlugin {
     fn build(&self, app: &mut App) {
-        // Optional development source directory for visual iteration. Releases
-        // use embedded shaders; no runtime files are needed to play a capture.
-        let source = |name: &str, embedded: &str| -> String {
-            if let Ok(dir) = std::env::var("RTS_VOX_SHADER_DIR") {
-                std::fs::read_to_string(std::path::Path::new(&dir).join(name))
-                    .unwrap_or_else(|_| embedded.to_owned())
-            } else {
-                embedded.to_owned()
-            }
-        };
+        let source = world_shader_source;
         let common = format!("{}\n{}", source("terrain_common.wgsl", include_str!("terrain_common.wgsl")),
             source("terrain_surface.wgsl", include_str!("terrain_surface.wgsl")));
         let mut assets = app.world_mut().resource_mut::<Assets<Shader>>();
@@ -2265,6 +2279,7 @@ struct Pipeline {
     range_ground: TextureView,
     plant_cover: plant_cover::Gpu,
     installed_survey: Option<Arc<GroundSurvey>>,
+    installed_fringe: Option<Arc<FringeLight>>,
     world_vfx: world_vfx::WorldVfxGpu,
 }
 impl Pipeline {
@@ -2388,6 +2403,7 @@ fn range_sky_view(device: &RenderDevice, queue: &RenderQueue) -> TextureView {
 
 fn range_ground_view(
     device: &RenderDevice, queue: &RenderQueue, survey: Option<&GroundSurvey>,
+    light: Option<&FringeLight>,
 ) -> TextureView {
     // A one-cell placeholder keeps the binding layout identical when there
     // is no survey. No map-sized allocation or upload on those scenes.
@@ -2405,8 +2421,25 @@ fn range_ground_view(
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
     };
-    device.create_texture_with_data(queue, &desc, TextureDataOrder::MipMajor, pixels)
-        .create_view(&TextureViewDescriptor::default())
+    let texture = device.create_texture_with_data(queue, &desc, TextureDataOrder::MipMajor, pixels);
+    if let Some(light) = light {
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: Origin3d { x: 0, y: 0, z: SURVEY_LAYERS },
+                aspect: TextureAspect::All,
+            },
+            &light.bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            Extent3d { width, height, depth_or_array_layers: 2 },
+        );
+    }
+    texture.create_view(&TextureViewDescriptor::default())
 }
 
 fn frag_entry(binding: u32, entry: BindGroupLayoutEntryBuilder) -> BindGroupLayoutEntry {
@@ -3028,9 +3061,10 @@ fn init(
         range_sky: range_sky_view(&device, &queue),
         terrain_sky: UniformBuffer::from(WorldSky::default()),
         sky_filter: WorldSky::sampler(&device),
-        range_ground: range_ground_view(&device, &queue, None),
+        range_ground: range_ground_view(&device, &queue, None, None),
         plant_cover: plant_cover::Gpu::new(&device, &queue, None),
         installed_survey: None,
+        installed_fringe: None,
         world_vfx: world_vfx::WorldVfxGpu::load(&device, &queue),
     });
 }
@@ -3085,9 +3119,23 @@ fn prepare(
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         _ => false,
     };
-    if !same_survey {
-        pipeline.range_ground = range_ground_view(&device, &queue, input.ground_survey.as_deref());
+    let light = input.fringe_light.as_ref().filter(|l| {
+        input.ground_survey.as_ref().is_some_and(|s| {
+            Arc::ptr_eq(&l.source, s)
+                && s.layers() == crate::ground_survey::HORIZON_LAYERS
+                && l.bytes.len() == s.pixels().len() / s.layers() as usize * 2
+        })
+    });
+    let same_light = match (pipeline.installed_fringe.as_ref(), light) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a,b),
+        _ => false,
+    };
+    if !same_survey || !same_light {
+        pipeline.range_ground = range_ground_view(&device, &queue,
+            input.ground_survey.as_deref(), light.map(Arc::as_ref));
         pipeline.installed_survey.clone_from(&input.ground_survey);
+        pipeline.installed_fringe = light.cloned();
     }
     if pipeline.metric_revision != input.metric_revision {
         let bytes = input.metric_words.len() * 4;
@@ -5315,7 +5363,10 @@ mod lighting_tests {
         assert_eq!(playable.matches("physical_aerial_haze(").count(), 1);
         assert!(playable.contains("p.sky,vertical_scale,is_ortho)"));
         assert!(terrain.contains("metric_mode==0u && normal.y>0.5"));
-        assert!(terrain.contains("select(m,neighbour,natural_ground(neighbour))"));
+        // Biome edges may borrow natural soil but never hide a revealed
+        // deposit, or paint one where the simulation reports ordinary soil.
+        assert!(terrain.contains("if !natural_ground(m) || ore_material(m) || fade<=0.01 {return m;}"));
+        assert!(terrain.contains("select(m,neighbour,natural_ground(neighbour) && !ore_material(neighbour))"));
         assert!(terrain.contains("sample_voxel_gi(px,full_dims,pos,normal,sun,m,gi_footprint)"));
         assert!(terrain.contains("evaluate_terrain_pbr(shade_m,"));
         let mesh = composite.find("physical_aerial_haze(bg.rgb,world_pos").unwrap();
@@ -5511,6 +5562,12 @@ mod lighting_tests {
         assert!(draw.contains("fn physical_aerial_haze("));
         assert!(draw.contains("fn sample_ground_stamps("));
         assert!(draw.contains("fn sample_water_wetness("));
+        // Both surveyed and fallback terrain use the physical tread contact.
+        // Soot and albedo-only stamps must not become water displacement.
+        assert!(draw.contains("out.contact=max(out.contact,"));
+        assert!(draw.contains("surface_film(max(standing,drizzled),track_contact)"));
+        assert!(draw.contains("surface_film(max(shore_puddle,rain_puddle),stamps.contact)"));
+        assert_eq!(draw.matches("0.0204,").count(), 2);
         assert!(draw.contains("fn thermal_haze_bg("));
         assert!(draw.contains("if plume_hot>0.04"));
         assert!(draw.contains("smoothstep(0.04,0.45,plume_hot)"));

@@ -11,7 +11,7 @@
 use crate::ground_survey::{GroundSurvey, HEADER, LAYERS, MAX_BYTES};
 use bevy::math::{Vec2, Vec3};
 use modding::{
-    ground_survey::{checksum, terrain_key, PITCH},
+    ground_survey::{terrain_key, PITCH},
     range::RangeLayout,
 };
 use sim_core::blast::RangeTerrain;
@@ -24,7 +24,6 @@ pub const STOCK_SUNS: [[f32; 2]; 2] = [[0.42, -2.24], [0.19, -2.60]];
 /// Proving Ground v2 `Mood::Golden` and `Mood::Dusk` sun angles.
 pub const RANGE_SUNS: [[f32; 2]; 2] = [[0.448, -1.18], [0.245, -0.75]];
 
-const MAGIC: &[u8; 8] = b"RTSVGS05";
 const ROAD_GRADE_SHOULDER: i32 = 80;
 
 fn road_grade(x: i32, z: i32, a: [i32; 2], b: [i32; 2], half: i32, rise: u32) -> Option<u32> {
@@ -1098,25 +1097,11 @@ pub fn synthesize_with_suns(map: &RangeLayout, suns: [[f32; 2]; 2]) -> Result<Gr
         }
     }
 
-    let mut bytes = vec![0u8; total_bytes];
-    bytes[..8].copy_from_slice(MAGIC);
-    bytes[8..12].copy_from_slice(&size[0].to_le_bytes());
-    bytes[12..16].copy_from_slice(&size[1].to_le_bytes());
-    bytes[16..20].copy_from_slice(&PITCH.to_le_bytes());
-    bytes[20..24].copy_from_slice(&LAYERS.to_le_bytes());
-    bytes[24..32].copy_from_slice(&0u64.to_le_bytes());
+    // No serialized envelope is needed between two in-process owners.
+    // External packs still go through GroundSurvey::decode and checksum.
     let key = terrain_key(map);
-    bytes[32..40].copy_from_slice(&key.to_le_bytes());
-    for (slot, &[el, az]) in [48usize, 56].into_iter().zip(&suns) {
-        bytes[slot..slot + 4].copy_from_slice(&el.to_bits().to_le_bytes());
-        bytes[slot + 4..slot + 8].copy_from_slice(&az.to_bits().to_le_bytes());
-    }
-
-    // Split planes into contiguous mutable slices so all 11 active plane writes stay cache-friendly.
-    let (
-        p0_slice,
-        rest,
-    ) = bytes[HEADER..].split_at_mut(plane_bytes);
+    let mut pixels = vec![0u8; plane_bytes * LAYERS as usize];
+    let (p0_slice, rest) = pixels.split_at_mut(plane_bytes);
     let (p1_slice, rest) = rest.split_at_mut(plane_bytes);
     let (p2_slice, rest) = rest.split_at_mut(plane_bytes);
     let (p3_slice, rest) = rest.split_at_mut(plane_bytes);
@@ -1343,20 +1328,13 @@ pub fn synthesize_with_suns(map: &RangeLayout, suns: [[f32; 2]; 2]) -> Result<Gr
         );
     }
 
-    let integrity = checksum([&bytes[..40], &bytes[48..]]);
-    bytes[40..48].copy_from_slice(&integrity.to_le_bytes());
-    Ok(GroundSurvey::from_sealed_v5(
-        bytes,
-        key,
-        size,
-        suns,
-        [0.0; 4],
-    ))
+    Ok(GroundSurvey::from_runtime_planes(pixels, key, size, suns))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use modding::ground_survey::checksum;
     use modding::range::{RangeBlock, RangeCanyon, RangeForest, RangeMound, RangeRoad};
 
     #[test]
@@ -1479,7 +1457,7 @@ mod tests {
         let pack = synthesize_with_suns(&map, suns).unwrap();
         // Verify full binary RTSVGS05 header + FNV-1a checksum round-trips through GroundSurvey::decode!
         let mut raw_header = vec![0u8; HEADER + pack.pixels().len()];
-        raw_header[..8].copy_from_slice(MAGIC);
+        raw_header[..8].copy_from_slice(b"RTSVGS05");
         raw_header[8..12].copy_from_slice(&pack.size[0].to_le_bytes());
         raw_header[12..16].copy_from_slice(&pack.size[1].to_le_bytes());
         raw_header[16..20].copy_from_slice(&PITCH.to_le_bytes());
@@ -1494,6 +1472,12 @@ mod tests {
         raw_header[40..48].copy_from_slice(&integrity.to_le_bytes());
         let decoded = GroundSurvey::decode(raw_header.into()).unwrap();
         decoded.validate_for(&map).unwrap();
+        assert_eq!(pack.pixels(), decoded.pixels());
+        assert_eq!(pack.layers(), decoded.layers());
+        assert_eq!(pack.suns, decoded.suns);
+        assert_eq!(pack.apron, decoded.apron);
+        assert_eq!(pack.exterior, decoded.exterior);
+        assert_eq!(pack.cell(160, 152, 0), decoded.cell(160, 152, 0));
 
         // 1. Mound crest height > base datum, and opposite flanks have opposite X normal tilt.
         let crest = pack.cell(160, 152, 0).unwrap();

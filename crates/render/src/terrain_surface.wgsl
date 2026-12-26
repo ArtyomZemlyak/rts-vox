@@ -1,6 +1,6 @@
 // Quadratic cardinal B-spline of the live binary solid. One bit per
 // coefficient, x fastest, then z, then y. F is positive outside, not an SDF.
-fn earth(m:u32)->bool {return m==1u || (m>=6u && m<=8u) || m==13u || m==14u || m==16u;}
+fn earth(m:u32)->bool {return m==1u || (m>=6u && m<=9u) || m==11u || m==13u || m==14u;}
 fn bw(t:f32)->vec3<f32> {return vec3(0.5*(1.0-t)*(1.0-t),0.5+t-t*t,0.5*t*t);}
 fn dbw(t:f32)->vec3<f32> {return vec3(t-1.0,1.0-2.0*t,t);}
 fn layer(bits:u32,x:vec3<f32>,z:vec3<f32>,dx:vec3<f32>,dz:vec3<f32>)->vec3<f32> {
