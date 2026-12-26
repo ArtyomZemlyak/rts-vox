@@ -512,10 +512,21 @@ impl BlastRange {
             Some(gun) => gun.export_from(&self.gun),
             None => out.gun = Some(PublishedUnit::from_unit(&self.gun)),
         }
+        out.rail = self.rails.as_ref().map(|r| {
+            r.publish_with_economy(
+                &self.matter.economy.ledger,
+                self.mining.as_ref().map(|m| m.data()),
+            )
+        });
         if out.units.len() > self.units.len() {
             out.units.truncate(self.units.len());
         }
         for (i, src) in self.units.iter().enumerate() {
+            if let Some(rail) = &mut out.rail {
+                if let Some((w,s)) = src.custom_rail_form() {
+                    rail.custom_bodies.push((i,w,s));
+                }
+            }
             if i < out.units.len() {
                 out.units[i].export_from(src);
             } else {
@@ -839,15 +850,6 @@ impl BlastRange {
 
         out.shields.clone_from(&self.shields);
         out.shield_hits.clone_from(&self.shield_hits);
-        out.rail = self
-            .rails
-            .as_ref()
-            .map(|r| {
-                r.publish_with_economy(
-                    &self.matter.economy.ledger,
-                    self.mining.as_ref().map(|m| m.data()),
-                )
-            });
         match &mut out.streams {
             Some(s) => s.clone_from(&self.streams),
             None => out.streams = Some(self.streams.clone()),
@@ -1012,13 +1014,27 @@ impl BlastRange {
         if self.units.len() > frame.units.len() {
             self.units.truncate(frame.units.len());
         }
+        // Construct the correct initial hull before applying live dents.
+        // Simply replacing the volume later leaves an incorrect original
+        // shape, armour template and motion in a newly added roster slot.
+        let mut forms = frame.rail.iter().flat_map(|r| &r.custom_bodies).copied().peekable();
         for (i, src) in frame.units.iter().enumerate() {
-            if i < self.units.len() {
-                src.apply_to(&mut self.units[i], bootstrap);
-            } else {
-                let mut u = RangeUnit::of_kind(src.kind, src.at);
-                src.apply_to(&mut u, true);
+            let form = forms.next_if(|&(uid,_,_)| uid == i).map(|(_,w,s)| (w,s));
+            if let Some(unit) = self.units.get_mut(i) {
+                if unit.kind == src.kind && unit.custom_rail_form() == form {
+                    src.apply_to(unit, bootstrap);
+                    continue;
+                }
+            }
+            let mut u = match form.and_then(|(w,s)| RangeUnit::custom_rail_body(src.kind,w,s)) {
+                Some(body) => RangeUnit::with_body(src.kind, src.at, body),
+                None => RangeUnit::of_kind(src.kind, src.at),
+            };
+            src.apply_to(&mut u, true);
+            if i == self.units.len() {
                 self.units.push(u);
+            } else {
+                self.units[i] = u;
             }
         }
         self.motion_defaults.clone_from(&frame.motion_defaults);

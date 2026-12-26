@@ -180,6 +180,45 @@ enum RailUnitFunding {
     TestUnfunded,
 }
 
+impl RangeUnit {
+    /// Match the exact procedural stock, including parked and destroyed units.
+    /// Decimetres account for 200 mm cells on the widest train variants.
+    pub(super) fn custom_rail_form(&self) -> Option<(u8, u8)> {
+        let dm = |n: u8| usize::from(n) * usize::from(self.body.mm) / 100;
+        match self.kind {
+            RangeUnitKind::RailDeck | RangeUnitKind::RailLoco => {
+                let lanes = ((dm(self.body.vol.nz) + 4) / 40).clamp(1, 8) as u8;
+                let slots = if self.kind == RangeUnitKind::RailDeck {
+                    (dm(self.body.vol.nx) / 60).clamp(1, 4) as u8
+                } else {
+                    2
+                };
+                ((lanes, slots) != (1, 2)).then_some((lanes, slots))
+            }
+            RangeUnitKind::RailDepot => {
+                let lanes = (usize::from(self.body.vol.nz).saturating_sub(16) / 20)
+                    .clamp(1, 8) as u8;
+                (lanes != 2).then_some((lanes, 1))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn custom_rail_body(
+        kind: RangeUnitKind, width: u8, slots: u8,
+    ) -> Option<voxel::UnitBody> {
+        match kind {
+            RangeUnitKind::RailDeck if (width, slots) != (1, 2) =>
+                Some(voxel::unit::rail_deck(width, slots)),
+            RangeUnitKind::RailLoco if width > 1 && slots == 2 =>
+                Some(voxel::unit::rail_loco_bank(width)),
+            RangeUnitKind::RailDepot if width != 2 && slots == 1 =>
+                Some(voxel::unit::rail_depot(width)),
+            _ => None,
+        }
+    }
+}
+
 impl BlastRange {
     /// Before placing the first section use the same validated table as ensure_rails.
     pub fn rail_tuning(&self) -> &RailTuning {
@@ -578,7 +617,12 @@ impl BlastRange {
     /// salvageable remainder into the side store via `refine_at_dock` (preserving `MaterialMix`
     /// and tailings), sinks any unstored overflow to `Sink::ContainerBreach`, clears mix,
     /// and retires the empty container.
-    fn breach_rail_raw_container(&mut self, cid: ContainerId, allied: bool, actor_unit: usize) -> bool {
+    fn breach_rail_raw_container(
+        &mut self,
+        cid: crate::matter::ContainerId,
+        allied: bool,
+        actor_unit: usize,
+    ) -> bool {
         let held = self.matter.economy.ledger.held(cid);
         if held > 0 {
             let loss = self
@@ -942,15 +986,7 @@ impl BlastRange {
         for (uid, (width, slots)) in shapes {
             let unit = self.units.get(uid)?;
             let (kind, at, allied) = (unit.kind, unit.at, self.allied(uid));
-            let hull = match kind {
-                RangeUnitKind::RailDeck if (width, slots) != (1, 2) =>
-                    voxel::unit::rail_deck(width, slots),
-                RangeUnitKind::RailDepot if width != 2 && slots == 1 =>
-                    voxel::unit::rail_depot(width),
-                RangeUnitKind::RailLoco if width > 1 && slots == 2 =>
-                    voxel::unit::rail_loco_bank(width),
-                _ => return None,
-            };
+            let hull = RangeUnit::custom_rail_body(kind, width, slots)?;
             self.apply_custom_rail_body(uid, kind, at, allied, hull);
         }
         Some(())
@@ -1018,46 +1054,13 @@ impl BlastRange {
         self.units[id] = u;
     }
 
-    /// Collect `(unit_id, lanes_w, len_slots)` for EVERY unit (live OR destroyed wreck)
-    /// whose voxel body was customized away from `rail_deck_default()` / `rail_depot_default()`,
-    /// persisted in Envelope `99` v2 so `unit_damage` and `matter.load_version` restore
-    /// bit-exactly even after train retirement (`NEW-P0-2`).
+    /// Persist custom templates in roster order, including retired cars.
     pub(crate) fn custom_rail_body_records(&self) -> Vec<(usize, u8, u8)> {
-        let mut out = Vec::new();
-        for (uid, u) in self.units.iter().enumerate() {
-            match u.kind {
-                RangeUnitKind::RailDeck => {
-                    let world_len =
-                        usize::from(u.body.vol.nx) * usize::from(u.body.mm) / 100;
-                    let world_wid =
-                        usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100;
-                    let len_slots = (world_len / 60).clamp(1, 4) as u8;
-                    let lanes_w = ((world_wid + 4) / 40).clamp(1, 8) as u8;
-                    if lanes_w != 1 || len_slots != 2 {
-                        out.push((uid, lanes_w, len_slots));
-                    }
-                }
-                RangeUnitKind::RailLoco => {
-                    let width_dm = usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100;
-                    let lanes = ((width_dm + 4) / 40).clamp(1,8) as u8;
-                    if lanes > 1 {
-                        out.push((uid,lanes,2));
-                    }
-                }
-                RangeUnitKind::RailDepot => {
-                    let lanes = ((usize::from(u.body.vol.nz).saturating_sub(16)) / 20)
-                        .clamp(1, 8) as u8;
-                    if lanes != 2 {
-                        out.push((uid, lanes, 1));
-                    }
-                }
-                _ => {}
-            }
-        }
-        out
+        self.units.iter().enumerate().filter_map(|(id,u)| {
+            u.custom_rail_form().map(|(width, slots)| (id,width,slots))
+        }).collect()
     }
 
-    /// Exact template matter cost for a rolling-stock car of `(kind, lanes_w, len_slots)`.
     fn collapse_mounted_building(&mut self, uid: usize) {
         let Some(u) = self.units.get_mut(uid) else {
             return;

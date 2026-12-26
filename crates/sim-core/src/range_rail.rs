@@ -586,6 +586,9 @@ pub struct PublishedRail {
     /// Plain scalar data. Preview curves, prices, limits and materials must agree
     /// with the authoritative network even with a non-stock balance.
     pub tuning: RailTuning,
+    /// Sorted roster indices, lane widths and slot counts of multi-lane locomotives,
+    /// platforms and depots, including wrecks outside a live consist.
+    pub custom_bodies: Vec<(usize, u8, u8)>,
 }
 
 #[derive(Clone, Debug)]
