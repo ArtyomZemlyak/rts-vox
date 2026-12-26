@@ -649,46 +649,58 @@ fn available_mass_for(
                     .map(|(held, _)| held);
             };
             let store_held = sim.side_store(true).map_or(0, |(h, _)| h);
-            let store_connected = matches!(
-                p_unit.kind,
-                RangeUnitKind::GrebenStorage | RangeUnitKind::RailDepot
-            ) || sim.supply_radius() == 0
-                || sim.factory_supply_connected(actor);
-            let mut total = if store_connected {
-                store_held
-            } else if let Some((_, _, pipe_cost)) = sim.factory_supply_quote(actor) {
-                if store_held >= pipe_cost {
-                    store_held - pipe_cost
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-            // Mounted `RailFieldFactory` draws directly from onboard `RailWagon`/`RailBorer` cargo!
-            if p_unit.kind == RangeUnitKind::RailFieldFactory {
-                if let Some(tid) = sim.consist_of(actor) {
-                    if let Some(r) = sim.rails.as_ref() {
-                        if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
-                            for c in &t.cars {
-                                if let Some((held, _)) = sim.tank_fill(c.unit_id) {
-                                    total = total.saturating_add(held);
+            let mut pipe_shortfall = 0u64;
+            let mut total = if p_unit.kind == RangeUnitKind::RailFieldFactory {
+                if sim.is_mounted_on_rail(actor) {
+                    // Mounted `RailFieldFactory` draws ONLY from onboard `RailWagon`/`RailBorer`
+                    // cargo on its consist (never from the global store!).
+                    let mut sum = 0u64;
+                    if let Some(tid) = sim.consist_of(actor) {
+                        if let Some(r) = sim.rails.as_ref() {
+                            if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
+                                for c in &t.cars {
+                                    if let Some((held, _)) = sim.tank_fill(c.unit_id) {
+                                        sum = sum.saturating_add(held);
+                                    }
                                 }
                             }
-                        }
-                    } else if let Some(pr) = sim.published_rail.as_ref() {
-                        if let Some(t) = pr.trains.iter().find(|t| t.id == tid) {
-                            for &cuid in &t.car_units {
-                                if let Some((held, _)) = sim.tank_fill(cuid) {
-                                    total = total.saturating_add(held);
+                        } else if let Some(pr) = sim.published_rail.as_ref() {
+                            if let Some(t) = pr.trains.iter().find(|t| t.id == tid) {
+                                for &cuid in &t.car_units {
+                                    if let Some((held, _)) = sim.tank_fill(cuid) {
+                                        sum = sum.saturating_add(held);
+                                    }
                                 }
                             }
                         }
                     }
+                    sum
+                } else {
+                    // Unmounted `RailFieldFactory` draws directly from the side store (`!is_factory`).
+                    store_held
                 }
-            }
+            } else {
+                let store_connected = matches!(
+                    p_unit.kind,
+                    RangeUnitKind::GrebenStorage | RangeUnitKind::RailDepot
+                ) || sim.supply_radius() == 0
+                    || sim.factory_supply_connected(actor);
+                if store_connected {
+                    store_held
+                } else if let Some((_, _, pipe_cost)) = sim.factory_supply_quote(actor) {
+                    if store_held >= pipe_cost {
+                        store_held - pipe_cost
+                    } else {
+                        pipe_shortfall = pipe_cost - store_held;
+                        0
+                    }
+                } else {
+                    0
+                }
+            };
             let reach2 = sim.commander_supply_reach().pow(2);
             let fp = p_unit.motion.pos;
+            let mut cmd_total = 0u64;
             for (cid, cu) in sim.units.iter().enumerate() {
                 if cu.status.alive
                     && sim.allied(cid)
@@ -699,10 +711,11 @@ fn available_mass_for(
                     let dx = i64::from(cp[0].to_int_trunc() - fp[0].to_int_trunc());
                     let dz = i64::from(cp[2].to_int_trunc() - fp[2].to_int_trunc());
                     if dx * dx + dz * dz <= reach2 {
-                        total = total.saturating_add(sim.tank_fill(cid).map_or(0, |(h, _)| h));
+                        cmd_total = cmd_total.saturating_add(sim.tank_fill(cid).map_or(0, |(h, _)| h));
                     }
                 }
             }
+            total = total.saturating_add(cmd_total.saturating_sub(pipe_shortfall));
             Some(total)
         }
         Context::Engineer(actor) => {
@@ -1446,6 +1459,25 @@ fn execute_recipe_choice(
                             .then_some(t.id)
                     })
                 })
+            } else if let Some(pr) = scene.sim.published_rail.as_ref() {
+                pr.depots.iter().find(|d| d.unit_id == actor).and_then(|dep| {
+                    let reach = pr.loader_reach_cells.max(60);
+                    let max_cars = usize::from(pr.max_cars_per_train.max(1));
+                    pr.trains.iter().find_map(|t| {
+                        let stopped = t.vel_cells_s.abs() <= 2
+                            && !matches!(
+                                t.state,
+                                sim_core::blast::rail::TrainState::Derailing
+                                    | sim_core::blast::rail::TrainState::DerailSettled
+                            );
+                        (t.allied == dep.allied
+                            && t.edge == dep.edge
+                            && (t.s_cells - dep.s_cells).abs() <= reach
+                            && stopped
+                            && t.car_units.len() < max_cars)
+                            .then_some(t.id)
+                    })
+                })
             } else {
                 None
             };
@@ -1454,14 +1486,18 @@ fn execute_recipe_choice(
             (1, None)
         };
         let deck_lanes = planner_lanes.unwrap_or(depot_lanes).clamp(1, depot_lanes);
+        let deck_slots = if deck_lanes >= 2 { 3u8 } else { 2u8 };
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
             let cmd = if is_rail_depot {
                 Command::QueueRailCar {
                     depot: actor,
                     kind,
-                    lanes_w: if kind == RangeUnitKind::RailDeck { deck_lanes } else { 1 },
-                    len_slots: 2,
+                    lanes_w: match kind {
+                        RangeUnitKind::RailDeck | RangeUnitKind::RailLoco => deck_lanes,
+                        _ => 1,
+                    },
+                    len_slots: if kind == RangeUnitKind::RailDeck { deck_slots } else { 2 },
                     train: couple_train,
                 }
             } else {
@@ -4482,10 +4518,12 @@ pub fn refresh(
                 } else if let Context::Factory(actor) = context {
                     if scene.sim.units[actor].kind == RangeUnitKind::RailDepot {
                         "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый состав · [/] в планировщике — ширина платформы.".into()
-                    } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory
-                        && scene.sim.is_mounted_on_rail(actor)
-                    {
-                        "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()
+                    } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory {
+                        if scene.sim.is_mounted_on_rail(actor) {
+                            "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()
+                        } else {
+                            "Полевой цех: производство со склада · [M] монтаж на широкую бронеплатформу.".into()
+                        }
                     } else if scene.sim.units[actor].kind == RangeUnitKind::GrebenStorage {
                         "Сборка техники: нужны масса склада и местное питание. ПКМ по слоту отменяет заказ.".into()
                     } else if scene.sim.supply_radius() == 0 {

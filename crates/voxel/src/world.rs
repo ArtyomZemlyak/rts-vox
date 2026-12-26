@@ -5695,7 +5695,9 @@ mod fill_tests {
         for y in 16..20 {
             w.queue_edit(Edit::put(32, y, 32, 4));
         }
-        w.flush();
+        while w.has_pending_edits() {
+            w.flush();
+        }
 
         // Open ground returns None (zero overhead on flat maps).
         assert_eq!(w.lower_floor_clearance(54, 54, 20, 16, 8, 16, &[4, 5]), None);

@@ -682,7 +682,7 @@ fn setup_bank(
 
 /// Mute toggle hotkey (`Ctrl+M`, `AudioVolumeMute`, or bare `M` when not consumed by battle `MoveOrder`).
 /// Runs after `panel::actions` so battle mode's `M` (MoveOrder) always takes precedence.
-fn toggle_mute_input(
+pub(super) fn toggle_mute_input(
     keys: Res<ButtonInput<KeyCode>>,
     scene: Res<Scene>,
     mut cfg: ResMut<AudioConfig>,
