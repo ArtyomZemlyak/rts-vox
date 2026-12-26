@@ -6,12 +6,17 @@
 use fx::Fx;
 use modding::{
     explosion::ExplosionConfig,
+    rail::RangeRailLine,
     range::{RangeLayout, RangeUnitDef, RangeUnitKind},
 };
 use sim_core::blast::{battle::commands::Command, BlastRange};
 use std::time::Instant;
 
-fn make_arena(extra_units: Vec<RangeUnitDef>, start: bool) -> BlastRange {
+fn make_arena(
+    extra_units: Vec<RangeUnitDef>,
+    rails: Vec<RangeRailLine>,
+    start: bool,
+) -> BlastRange {
     let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
     let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
     layout.size = [1024, 128, 1024];
@@ -22,6 +27,8 @@ fn make_arena(extra_units: Vec<RangeUnitDef>, start: bool) -> BlastRange {
     layout.shields.clear();
     layout.course = None;
     layout.battle = true;
+    layout.endless_battle = true;
+    layout.rails = rails;
     layout.units = vec![
         RangeUnitDef {
             kind: RangeUnitKind::Base,
@@ -32,7 +39,7 @@ fn make_arena(extra_units: Vec<RangeUnitDef>, start: bool) -> BlastRange {
         RangeUnitDef {
             kind: RangeUnitKind::Base,
             allied: false,
-            at: [900, 16, 900],
+            at: [900, 16, 100],
             weapon: None,
         },
     ];
@@ -68,7 +75,7 @@ fn measure_ticks(r: &mut BlastRange, warmup: u32, samples: u32) -> (f64, f64) {
 }
 
 fn main() {
-    let mut base_2u = make_arena(Vec::new(), true);
+    let mut base_2u = make_arena(Vec::new(), Vec::new(), true);
     let (base2_mean, base2_p95) = measure_ticks(&mut base_2u, 20, 120);
 
     // Apples-to-apples rail-free baseline with 16 extra live units (18 total, matching 12 cars + 4 mounted turrets!).
@@ -80,7 +87,7 @@ fn main() {
             weapon: None,
         })
         .collect();
-    let mut base_18u = make_arena(parked_16, true);
+    let mut base_18u = make_arena(parked_16, Vec::new(), true);
     let (base18_mean, base18_p95) = measure_ticks(&mut base_18u, 20, 120);
 
     // Mounted TurretT1 emplacements that will bolt onto each train's RailDeck.
@@ -92,23 +99,24 @@ fn main() {
             weapon: None,
         })
         .collect();
-    let mut rail = make_arena(turrets, false);
-    // Long 4-lane mainline (120 -> 900) + crossing laid in Setup phase before battle starts.
-    rail.execute_command(Command::BuildRail {
-        waypoints: [[120, 16, 400], [520, 16, 400], [0, 0, 0]],
-        count: 2,
-        lanes: 4,
-        allied: true,
-        prebuilt: true,
-    });
-    rail.execute_command(Command::BuildRail {
-        waypoints: [[520, 16, 400], [900, 16, 400], [0, 0, 0]],
-        count: 2,
-        lanes: 4,
-        allied: true,
-        prebuilt: true,
-    });
-    rail.start_battle().unwrap();
+    let mut rail = make_arena(
+        turrets,
+        vec![
+            RangeRailLine {
+                waypoints: vec![[120, 16, 400], [520, 16, 400]],
+                lanes: 4,
+                allied: true,
+                prebuilt: true,
+            },
+            RangeRailLine {
+                waypoints: vec![[520, 16, 400], [900, 16, 400]],
+                lanes: 4,
+                allied: true,
+                prebuilt: true,
+            },
+        ],
+        true,
+    );
     rail.execute_command(Command::AddRailCrossing { edge: 0, s: 220 });
 
     // Spawn 4 simultaneous trains sharing the 4-lane mainline (12 cars + 4 mounted turrets = 18 units total!).
@@ -170,7 +178,7 @@ fn main() {
         heavy_units.push(RangeUnitDef {
             kind: RangeUnitKind::Tank,
             allied: i % 2 == 0,
-            at: [160 + (i % 10) * 72, 16, 140 + (i / 10) * 90],
+            at: [180 + (i % 10) * 68, 16, 240 + (i / 10) * 60],
             weapon: None,
         });
     }
@@ -199,7 +207,7 @@ fn main() {
         RangeUnitDef {
             kind: RangeUnitKind::Base,
             allied: false,
-            at: [900, 16, 900],
+            at: [900, 16, 100],
             weapon: None,
         },
     ];
@@ -209,29 +217,47 @@ fn main() {
         b.ai = None;
     }
     layout.economy = Some(econ);
-    let mut heavy = BlastRange::with_layout(cfg, layout).unwrap();
     // Four 4-lane corridors (edges 0..4) + 1-lane borer spur (edge 4) into the ore mountain.
-    for (idx, z) in [320i32, 480, 620, 720].into_iter().enumerate() {
-        heavy.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, z], [880, 16, z], [0, 0, 0]],
-            count: 2,
+    layout.rails = vec![
+        RangeRailLine {
+            waypoints: vec![[120, 16, 320], [880, 16, 320]],
             lanes: 4,
             allied: true,
             prebuilt: true,
-        });
+        },
+        RangeRailLine {
+            waypoints: vec![[120, 16, 480], [880, 16, 480]],
+            lanes: 4,
+            allied: true,
+            prebuilt: true,
+        },
+        RangeRailLine {
+            waypoints: vec![[120, 16, 620], [880, 16, 620]],
+            lanes: 4,
+            allied: true,
+            prebuilt: true,
+        },
+        RangeRailLine {
+            waypoints: vec![[120, 16, 720], [880, 16, 720]],
+            lanes: 4,
+            allied: true,
+            prebuilt: true,
+        },
+        RangeRailLine {
+            waypoints: vec![[120, 16, 840], [636, 16, 840]],
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        },
+    ];
+    let mut heavy = BlastRange::with_layout(cfg, layout).unwrap();
+    heavy.start_battle().unwrap();
+    for idx in 0..4u16 {
         heavy.execute_command(Command::AddRailCrossing {
-            edge: idx as u16,
+            edge: idx,
             s: 360,
         });
     }
-    heavy.execute_command(Command::BuildRail {
-        waypoints: [[120, 16, 840], [636, 16, 840], [0, 0, 0]],
-        count: 2,
-        lanes: 1,
-        allied: true,
-        prebuilt: true,
-    });
-    heavy.start_battle().unwrap();
     // 15 moving consists on the 4-lane corridors + 1 active RailBorer boring rock = 16 trains!
     for edge in 0..4u16 {
         let count = if edge < 3 { 4 } else { 3 };
