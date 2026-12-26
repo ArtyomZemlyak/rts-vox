@@ -1396,6 +1396,9 @@ impl BlastRange {
                                 .ledger
                                 .sink(cid, held, Sink::ContainerBreach);
                         }
+                        if let Some(m) = self.mining.as_mut() {
+                            m.regions.clamp_mix_to_held(cid, 0);
+                        }
                         if self.matter.economy.ledger.retire_empty(cid) {
                             car.cargo = None;
                         }
@@ -1438,6 +1441,9 @@ impl BlastRange {
                             .economy
                             .ledger
                             .sink(cid, held, Sink::ContainerBreach);
+                    }
+                    if let Some(m) = self.mining.as_mut() {
+                        m.regions.clamp_mix_to_held(cid, 0);
                     }
                     if self.matter.economy.ledger.retire_empty(cid) {
                         car.cargo = None;
@@ -2158,6 +2164,56 @@ impl BlastRange {
             }
             let side = usize::from(!loader.allied);
             let store_opt = side_stores[side];
+            // When in `UnloadFromTrain` mode, also drain any ore already sitting in `loader.buffer`
+            // (e.g., after toggling `LoadToTrain -> UnloadFromTrain` or direct crawler dumps, `P2-6`)!
+            if loader.mode == LoaderMode::UnloadFromTrain {
+                if let Some(store_id) = store_opt {
+                    if self.matter.economy.ledger.held(loader.buffer) > 0 {
+                        if let (Some(m), Some(bank)) = (self.mining.as_mut(), bank_opt) {
+                            let econ_data = m.data().clone();
+                            let _ = m.regions.refine_at_dock(
+                                &mut self.matter.economy.ledger,
+                                &econ_data,
+                                bank,
+                                loader.buffer,
+                                store_id,
+                                loader.unit_id as u16,
+                                loader_rate,
+                            );
+                        } else {
+                            let avail = self
+                                .matter
+                                .economy
+                                .ledger
+                                .held(loader.buffer)
+                                .min(loader_rate);
+                            let room = self.matter.economy.ledger.room(store_id);
+                            if avail > 0 && room > 0 {
+                                let refined = (avail * refine_num / refine_den).min(room);
+                                let raw_taken = if refined > 0 {
+                                    (refined * refine_den / refine_num).min(avail)
+                                } else {
+                                    avail.min(refine_den)
+                                };
+                                let loss = raw_taken.saturating_sub(refined);
+                                if refined > 0 {
+                                    self.matter
+                                        .economy
+                                        .ledger
+                                        .transfer(loader.buffer, store_id, refined);
+                                }
+                                if loss > 0 {
+                                    self.matter.economy.ledger.sink(
+                                        loader.buffer,
+                                        loss,
+                                        Sink::RefiningLoss,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let loader_pos = self.units[loader.unit_id].motion.pos;
             let reach_i = i64::from(rails.tuning.loader_reach_cells);
             let reach_sq = reach_i * reach_i;
@@ -3189,6 +3245,34 @@ impl BlastRange {
                     Outcome::Applied
                 } else {
                     Outcome::Rejected
+                }
+            }
+            Command::UncoupleTrain { train } => {
+                let res = if battle_ended {
+                    Err("battle ended")
+                } else if let Some(r) = self.rails.as_mut() {
+                    let allied_ok = r
+                        .trains
+                        .get(usize::from(train))
+                        .and_then(|t| t.as_ref())
+                        .is_some_and(|t| t.allied);
+                    if allied_ok {
+                        r.uncouple_tail(train)
+                    } else {
+                        Err("enemy or missing train")
+                    }
+                } else {
+                    Err("no rail network")
+                };
+                match res {
+                    Ok(new_tid) => {
+                        self.recompute_train_mass_tons(train);
+                        self.sync_train_poses_only(train);
+                        self.recompute_train_mass_tons(new_tid);
+                        self.sync_train_poses_only(new_tid);
+                        Outcome::Applied
+                    }
+                    Err(_) => Outcome::Rejected,
                 }
             }
             _ => return None,

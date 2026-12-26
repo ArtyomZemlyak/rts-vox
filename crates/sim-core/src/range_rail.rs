@@ -2936,6 +2936,113 @@ impl RailNetwork {
         Ok(())
     }
 
+    /// Split the last car off a stopped, non-derailed consist (`cars.len() >= 2`) into
+    /// its own independent consist parked behind the lead train (`P0-10`).
+    /// Pre-validates free train slot and edge lane capacity before mutating anything!
+    pub fn uncouple_tail(&mut self, train_id: u16) -> Result<u16, &'static str> {
+        let (allied, tail_edge, tail_s, tail_dir, tail_lanes, tail_car_len, lead_new_lanes) = {
+            let t = self
+                .trains
+                .get(usize::from(train_id))
+                .and_then(|o| o.as_ref())
+                .ok_or("unknown train")?;
+            if t.cars.len() < 2 {
+                return Err("need at least 2 cars to uncouple");
+            }
+            if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
+                return Err("cannot uncouple derailed train");
+            }
+            if t.vel != Fx::ZERO {
+                return Err("train must stop before uncoupling");
+            }
+            let free_slot = self.trains.iter().any(Option::is_none)
+                || self.trains.len() < self.tuning.max_trains;
+            if !free_slot {
+                return Err("train capacity reached");
+            }
+            let last_car = t.cars.last().unwrap();
+            let tail_lanes = last_car.lanes_w.max(1);
+            let lead_new_lanes = t.cars[..t.cars.len() - 1]
+                .iter()
+                .map(|c| c.lanes_w.max(1))
+                .max()
+                .unwrap_or(1);
+            // Sample the tail car's actual track position so uncoupling across a switch stays exact!
+            let (_, te, ts, _, td) = self
+                .sample_car_point(t, last_car.offset_s)
+                .ok_or("cannot locate tail car on track")?;
+            let edge = self
+                .edges
+                .get(usize::from(te))
+                .and_then(|e| e.as_ref())
+                .ok_or("tail edge missing")?;
+            if tail_lanes > edge.lanes {
+                return Err("tail car wider than edge");
+            }
+            // If tail rests on the same edge as lead, verify a free lane exists (excluding lead's
+            // narrowed lane count if lead shrinks, or free parallel lane).
+            let lane_ok = if te != t.edge {
+                edge.first_free_lane_offset(u16::MAX, tail_lanes).is_some()
+            } else {
+                // Lead keeps `t.lane_offset..t.lane_offset+lead_new_lanes`; check if another lane
+                // is free on `te` for the detached car, OR allow sharing the same edge slot behind it
+                // when `edge.lanes == 1` only if a parallel lane isn't required — wait: each train
+                // holds exclusive lanes on its edge for signal safety, so require a free lane!
+                edge.first_free_lane_offset(u16::MAX, tail_lanes).is_some()
+                    || (lead_new_lanes < t.lanes
+                        && (usize::from(t.lane_offset) + usize::from(lead_new_lanes)
+                            + usize::from(tail_lanes)
+                            <= usize::from(edge.lanes)))
+            };
+            if !lane_ok {
+                return Err("no free parallel lane on edge to detach tail car");
+            }
+            let half = Fx::from_int(last_car.length_cells / 2);
+            let nose_s = if td >= 0 {
+                ts.add(half).min(edge.total_len)
+            } else {
+                ts.sub(half).max(Fx::ZERO)
+            };
+            (
+                t.allied,
+                te,
+                nose_s,
+                td,
+                tail_lanes,
+                last_car.length_cells,
+                lead_new_lanes,
+            )
+        };
+
+        let gap = self.tuning.coupler_gap_cells;
+        let detached_car = {
+            let lead = self.trains[usize::from(train_id)].as_mut().unwrap();
+            let mut c = lead.cars.pop().unwrap();
+            c.offset_s = Fx::from_int(tail_car_len / 2);
+            Self::recompute_car_offsets(&mut lead.cars, gap);
+            let old_lanes = lead.lanes;
+            let lead_edge = lead.edge;
+            let lead_off = lead.lane_offset;
+            lead.lanes = lead_new_lanes;
+            if lead_new_lanes < old_lanes {
+                if let Some(Some(edge)) = self.edges.get_mut(usize::from(lead_edge)) {
+                    edge.release_train(train_id);
+                    let _ = edge.reserve_lanes(train_id, lead_off, lead_new_lanes);
+                }
+            }
+            c
+        };
+        let new_tid = self.spawn_train(
+            allied,
+            tail_lanes,
+            tail_edge,
+            tail_s,
+            tail_dir,
+            vec![detached_car],
+        )?;
+        Ok(new_tid)
+    }
+
     /// Physically reverse a consist in place so every car and mounted building
     /// remains at its exact world position and orientation (`P1-02`, `P2-4`).
     /// Rejects mid-junction reversal while trailing cars still overhang onto `trail`.
@@ -3515,7 +3622,39 @@ impl RailNetwork {
             if target_s >= Fx::ZERO && target_s <= edge.total_len {
                 let mut cs = sample_lut(lut, edge.total_len, target_s);
                 let pitch = Fx::from_int(self.tuning.lane_pitch_cells);
-                let lat = lane_center_offset(edge.lanes, train.lanes, cur_lane_off, pitch);
+                let mut lat = lane_center_offset(edge.lanes, train.lanes, cur_lane_off, pitch);
+                // Smooth lateral lane-offset ramp (`P1-16`): when crossing a junction between
+                // edges of different lane counts/offsets, linearly blend lateral shift over 64
+                // cells from the entry node so cars glide smoothly without sideways snapping!
+                if trail_idx > 0 {
+                    let dist_from_entry = if cur_dir >= 0 {
+                        target_s
+                    } else {
+                        edge.total_len.sub(target_s)
+                    };
+                    let blend_len = Fx::from_int(64);
+                    if dist_from_entry >= Fx::ZERO && dist_from_entry < blend_len {
+                        let (prev_edge_id, prev_dir, prev_lane_off) = train.trail[trail_idx - 1];
+                        if let Some(Some(prev_e)) = self.edges.get(usize::from(prev_edge_id)) {
+                            let prev_lat_raw = lane_center_offset(
+                                prev_e.lanes,
+                                train.lanes,
+                                prev_lane_off,
+                                pitch,
+                            );
+                            // Align sign when travel direction flipped across the node.
+                            let prev_lat = if prev_dir == cur_dir {
+                                prev_lat_raw
+                            } else {
+                                prev_lat_raw.neg()
+                            };
+                            if prev_lat != lat {
+                                let t = dist_from_entry.div(blend_len);
+                                lat = prev_lat.add(lat.sub(prev_lat).mul(t));
+                            }
+                        }
+                    }
+                }
                 cs.pos = [
                     cs.pos[0].add(cs.right[0].mul(lat)),
                     cs.pos[1].add(cs.right[1].mul(lat)),

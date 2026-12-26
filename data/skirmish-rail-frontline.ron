@@ -1,0 +1,52 @@
+(
+    title: "Железнодорожный рубеж",
+    briefing: "Многопутная ж/д база (1–8 полос): депо сборки составов, два портала погрузки (база и карьер), 3-путная стрелка в укреплённую скальную траншею и скальный хребет для проходки туннеля буром «Крот». Собирайте бронепоезда в депо, монтируйте турели [M] на платформы и бейте вражеский гарнизон.",
+    world_height: Some(256),
+    world_side: Some(1536),
+    ready: Some((store: 500000000)),
+    zone: (
+        name: "Железнодорожный рубеж",
+        min: (32, 32),
+        max: (1504, 1504),
+        spawn: (80, 16, 80),
+        target: (1280, 16, 1280),
+    ),
+    idle_enemies: false,
+    focus: Some(4),
+    blocks: [
+        // Ровная база полигона (очистка рельефа при запуске поверх range-km).
+        (min: (32, 0, 32), max: (1504, 160, 1504), material: 0),
+        (min: (32, 0, 32), max: (1504, 16, 1504), material: 1),
+        // Укреплённые скальные борта 3-путной фронтовой траншеи (z = 1150..1430, x = 820).
+        (min: (680, 16, 1150), max: (750, 48, 1430), material: 6),
+        (min: (890, 16, 1150), max: (960, 48, 1430), material: 6),
+        // Скальный хребет на востоке для проходки нативного горизонтального туннеля (x = 1140..1400).
+        (min: (1140, 16, 520), max: (1400, 96, 840), material: 6),
+        // Железорудная залежь рядом с карьерным погрузчиком (mat = 17, ferrite).
+        (min: (740, 16, 360), max: (920, 32, 460), material: 17),
+    ],
+    rails: [
+        // 3-путная главная магистраль: депо -> разгрузочный портал у базы -> развилка [540, 16, 680] -> карьерный портал.
+        (waypoints: [(100, 16, 680), (980, 16, 680)], lanes: 3, allied: true, prebuilt: true),
+        // Плавная 3-путная стрелка (R >= 400, 45° съезд + 45° дуга) в южную фронтовую траншею.
+        (waypoints: [(540, 16, 680), (820, 16, 960), (820, 16, 1440)], lanes: 3, allied: true, prebuilt: true),
+        // 1-путная ветка до портала скального хребта (дальше бурит RailBorer «Крот»).
+        (waypoints: [(980, 16, 680), (1140, 16, 680)], lanes: 1, allied: true, prebuilt: true),
+    ],
+    units: [
+        (kind: Base, allied: true, at: (200, 16, 420)),
+        (kind: GrebenStorage, allied: true, at: (440, 16, 480)),
+        (kind: PowerPlantT1, allied: true, at: (200, 16, 220)),
+        (kind: Crawler, allied: true, at: (820, 16, 520)),
+        (kind: RailDepot, allied: true, at: (200, 16, 680)),
+        (kind: RailLoader, allied: true, at: (440, 16, 680)),
+        (kind: RailLoader, allied: true, at: (820, 16, 680)),
+        (kind: Commander, allied: true, at: (200, 16, 900)),
+        (kind: TurretT1, allied: true, at: (360, 16, 900)),
+        (kind: ArtilleryTurretT2, allied: true, at: (500, 16, 900)),
+        (kind: Base, allied: false, at: (1280, 16, 1280)),
+        (kind: Tank, allied: false, at: (1080, 16, 1100)),
+        (kind: Tank, allied: false, at: (1080, 16, 1280)),
+        (kind: TurretT1, allied: false, at: (1080, 16, 960)),
+    ],
+)

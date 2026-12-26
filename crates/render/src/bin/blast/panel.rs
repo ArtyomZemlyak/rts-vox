@@ -1025,6 +1025,10 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                 false,
                 vec![("Скоба: готовая стройка", Action::Skirmish(25))],
             ),
+            (
+                false,
+                vec![("Железнодорожный рубеж · поезда", Action::Skirmish(28))],
+            ),
             (false, vec![("Режим испытаний / сброс", Action::RangeMode)]),
             (false, vec![("Сценарии испытаний", Action::ScenarioMenu)]),
             (

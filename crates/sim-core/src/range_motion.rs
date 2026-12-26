@@ -2087,6 +2087,9 @@ impl Motion {
         if let Some(hunt) = &mut self.hunt {
             std::sync::Arc::make_mut(hunt).install_underpass_ref(opt);
         }
+        if let Some(coarse) = &mut self.coarse {
+            std::sync::Arc::make_mut(coarse).search.set_underpass_ref(opt);
+        }
     }
     pub(super) fn set_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
         if self.underpass_ref != opt {
@@ -2096,6 +2099,9 @@ impl Motion {
             self.segment_proofs.clear();
             if let Some(hunt) = &mut self.hunt {
                 std::sync::Arc::make_mut(hunt).set_underpass_ref(opt);
+            }
+            if let Some(coarse) = &mut self.coarse {
+                std::sync::Arc::make_mut(coarse).search.set_underpass_ref(opt);
             }
         }
     }
@@ -5946,11 +5952,12 @@ impl Motion {
         others: &[Obstacle],
     ) -> Option<[i32; 2]> {
         let mut corr_pts = raw_path.to_vec();
-        nav::vehicle::coarse::smooth_corridor_path(
+        nav::vehicle::coarse::smooth_corridor_path_underpass(
             w,
             rubble,
             shape,
             self.coarse_config(),
+            self.underpass_ref,
             from,
             &mut corr_pts,
             48,
@@ -7411,6 +7418,7 @@ impl Motion {
             return CoarseAdvance::Pending;
         }
         let pending = std::sync::Arc::make_mut(&mut pending_arc);
+        pending.search.set_underpass_ref(self.underpass_ref);
         if !self.rigs.is_empty()
             && pending.search.spent() == 0
             && left >= pending.search.max_test()
@@ -8040,11 +8048,12 @@ impl Motion {
             }
         }
         let own = Obstacle::of(self, b);
-        nav::vehicle::coarse::smooth_corridor_path(
+        nav::vehicle::coarse::smooth_corridor_path_underpass(
             w,
             rubble,
             shape,
             self.coarse_config(),
+            self.underpass_ref,
             [self.pos[0], self.pos[2]],
             &mut self.path,
             48,
@@ -8095,11 +8104,12 @@ impl Motion {
             return;
         }
         let shape = self.shape(b);
-        nav::vehicle::coarse::smooth_corridor_path(
+        nav::vehicle::coarse::smooth_corridor_path_underpass(
             w,
             rubble,
             shape,
             self.coarse_config(),
+            self.underpass_ref,
             [self.pos[0], self.pos[2]],
             &mut self.path,
             48,
@@ -9378,6 +9388,7 @@ impl Motion {
             self.navigation.grade_exit_slack_mm,
             voxel::unit::WORLD_MM as i32,
         ));
+        search.set_underpass_ref(self.underpass_ref);
         if !self.enabled || !self.valid_coarse_goal(search.goal()) {
             return false;
         }

@@ -93,10 +93,35 @@ pub fn smooth_corridor_path(
     max_tests: usize,
     extra_clear: impl Fn([i32; 2], [i32; 2]) -> bool,
 ) {
+    smooth_corridor_path_underpass(
+        world,
+        rubble,
+        shape,
+        cfg,
+        None,
+        origin,
+        path,
+        max_tests,
+        extra_clear,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn smooth_corridor_path_underpass(
+    world: &World,
+    rubble: &Rubble,
+    shape: Shape,
+    cfg: Config,
+    underpass_ref: Option<(u32, u32)>,
+    origin: [Fx; 2],
+    path: &mut Vec<[i32; 2]>,
+    max_tests: usize,
+    extra_clear: impl Fn([i32; 2], [i32; 2]) -> bool,
+) {
     if path.len() < 2 || max_tests == 0 {
         return;
     }
-    let mut ground = Ground::new(world, rubble, shape, cfg);
+    let mut ground = Ground::new(world, rubble, shape, cfg).with_underpass_ref(underpass_ref);
     let mut anchor = origin.map(Fx::to_int_trunc);
     let mut read_idx = 0usize;
     let mut tests_spent = 0usize;
@@ -226,6 +251,8 @@ struct Ground<'a> {
     local_grade: bool,
     /// Previous row of this corridor only; never retained across world views.
     row: Vec<[u16; 2]>,
+    /// Optional sparse 2-layer underpass floor reference `(ref_y, body_h)` (`P2-5`).
+    underpass_ref: Option<(u32, u32)>,
     explain: bool,
     refusal: Option<transition::TransitionProof>,
 }
@@ -249,7 +276,63 @@ impl<'a> Ground<'a> {
             tan_tilt,
             local_grade: cfg.local_grade,
             row: Vec::new(),
+            underpass_ref: None,
             explain:false,refusal:None,
+        }
+    }
+    fn with_underpass_ref(mut self, underpass_ref: Option<(u32, u32)>) -> Self {
+        self.underpass_ref = underpass_ref;
+        self
+    }
+    /// Sample an 8x8 tile's `[bottom, top]` floor heights using `lower_floor_clearance`
+    /// when navigating under bridges or inside rock tunnels (`P2-5`).
+    fn tile_underpass(&self, tx: u32, tz: u32, ref_y: u32, clearance: u32) -> [u16; 2] {
+        let x0 = tx * 8;
+        let z0 = tz * 8;
+        let mut lo = u16::MAX;
+        let mut hi = 0u16;
+        for dz in [0u32, 2, 4, 6, 7] {
+            let z = z0 + dz;
+            if z >= self.world.nz {
+                continue;
+            }
+            for dx in [0u32, 2, 4, 6, 7] {
+                let x = x0 + dx;
+                if x >= self.world.nx {
+                    continue;
+                }
+                match self
+                    .world
+                    .lower_floor_clearance(x, z, ref_y, clearance, 24, self.yielding)
+                {
+                    Some(y) => {
+                        let y16 = y.min(u32::from(u16::MAX)) as u16;
+                        lo = lo.min(y16);
+                        hi = hi.max(y16);
+                    }
+                    None => {
+                        // Solid pier or insufficient overhead clearance blocks this tile.
+                        return [0, u16::MAX / 2];
+                    }
+                }
+            }
+        }
+        if lo == u16::MAX {
+            [0, 0]
+        } else {
+            [lo, hi]
+        }
+    }
+    fn read_tile_row(&self, tx0: u32, tz: u32, width: usize) -> Vec<[u16; 2]> {
+        if let Some((ref_y, clearance)) = self.underpass_ref {
+            (0..width)
+                .map(|c| self.tile_underpass(tx0 + c as u32, tz, ref_y, clearance))
+                .collect()
+        } else {
+            self.world
+                .floor_tile_row(tx0, tz, width, self.yielding)
+                .unwrap()
+                .collect()
         }
     }
     fn read_radius(&self) -> i32 {
@@ -300,10 +383,13 @@ impl<'a> Ground<'a> {
             && hi[1] < self.world.nz as i32 - 1
     }
     fn corner_floor(&self, tx: usize, tz: usize, with_debris: bool) -> i32 {
-        let [bot, top] = self
-            .world
-            .floor_tile(tx as u32, tz as u32, self.yielding)
-            .unwrap_or([0, 0]);
+        let [bot, top] = if let Some((ref_y, clearance)) = self.underpass_ref {
+            self.tile_underpass(tx as u32, tz as u32, ref_y, clearance)
+        } else {
+            self.world
+                .floor_tile(tx as u32, tz as u32, self.yielding)
+                .unwrap_or([0, 0])
+        };
         let d = if with_debris {
             self.debris.top(tx, tz)
         } else {
@@ -399,7 +485,12 @@ impl<'a> Ground<'a> {
         // Tiny corridors already read only a handful of contiguous tiles.
         // Shared requirements amortize their lookup across standard and broad
         // corridors alike. Rubble must retain its live, exact tile overlay.
-        if !wide_belly && !self.explain && no_debris && (end[0] - first[0]) * (end[1] - first[1]) >= 16 {
+        if self.underpass_ref.is_none()
+            && !wide_belly
+            && !self.explain
+            && no_debris
+            && (end[0] - first[0]) * (end[1] - first[1]) >= 16
+        {
             if let Some(clear) = self.world.prepared_floor_passage(
                 first,
                 end,
@@ -433,11 +524,23 @@ impl<'a> Ground<'a> {
             'grade_rows: for z in lo[1] / 8..=hi[1] / 8 {
                 let mut left = [u16::MAX, 0];
                 let mut hist_x = [[u16::MAX, 0]; 16];
-                let tiles = self
-                    .world
-                    .floor_tile_row(lo[0] as u32 / 8, z as u32, width, self.yielding)
-                    .unwrap();
-                for (column, [bottom, world_top]) in tiles.enumerate() {
+                let underpass_tiles = self
+                    .underpass_ref
+                    .map(|_| self.read_tile_row(lo[0] as u32 / 8, z as u32, width));
+                let world_tiles = self
+                    .underpass_ref
+                    .is_none()
+                    .then(|| {
+                        self.world
+                            .floor_tile_row(lo[0] as u32 / 8, z as u32, width, self.yielding)
+                            .unwrap()
+                    });
+                let tiles_iter: Box<dyn Iterator<Item = [u16; 2]> + '_> = match (underpass_tiles, world_tiles) {
+                    (Some(v), _) => Box::new(v.into_iter()),
+                    (None, Some(it)) => Box::new(it),
+                    (None, None) => unreachable!(),
+                };
+                for (column, [bottom, world_top]) in tiles_iter.enumerate() {
                     min_support_bottom = min_support_bottom.min(bottom);
                     let d_top = if no_debris {
                         0
@@ -532,11 +635,23 @@ impl<'a> Ground<'a> {
             let mut ok = true;
             for z in lo[1] / 8..=hi[1] / 8 {
                 let width = (hi[0] / 8 - lo[0] / 8 + 1) as usize;
-                let tiles = self
-                    .world
-                    .floor_tile_row(lo[0] as u32 / 8, z as u32, width, self.yielding)
-                    .unwrap();
-                for (column, [bottom, top]) in tiles.enumerate() {
+                let underpass_tiles = self
+                    .underpass_ref
+                    .map(|_| self.read_tile_row(lo[0] as u32 / 8, z as u32, width));
+                let world_tiles = self
+                    .underpass_ref
+                    .is_none()
+                    .then(|| {
+                        self.world
+                            .floor_tile_row(lo[0] as u32 / 8, z as u32, width, self.yielding)
+                            .unwrap()
+                    });
+                let tiles_iter: Box<dyn Iterator<Item = [u16; 2]> + '_> = match (underpass_tiles, world_tiles) {
+                    (Some(v), _) => Box::new(v.into_iter()),
+                    (None, Some(it)) => Box::new(it),
+                    (None, None) => unreachable!(),
+                };
+                for (column, [bottom, top]) in tiles_iter.enumerate() {
                     let top = if no_debris {
                         top
                     } else {
@@ -626,7 +741,8 @@ impl<'a> Ground<'a> {
                 let wall_cap = i32::from(max_support_top)
                     .saturating_add(self.step)
                     .saturating_add((self.step / 2).max(2));
-                let contact_cert_ok = !c_debris
+                let contact_cert_ok = self.underpass_ref.is_none()
+                    && !c_debris
                     && (self
                         .world
                         .prepared_floor_upper(c_lo, c_hi, self.yielding)
@@ -644,11 +760,21 @@ impl<'a> Ground<'a> {
                     self.row.fill([u16::MAX, 0]);
                     for tz in c_first[1]..c_end[1] {
                         let mut left = [u16::MAX, 0];
-                        let tiles = self
-                            .world
-                            .floor_tile_row(c_first[0] as u32, tz as u32, c_width, self.yielding)
-                            .unwrap();
-                        for (col, [bottom, world_top]) in tiles.enumerate() {
+                        let underpass_tiles = self
+                            .underpass_ref
+                            .map(|_| self.read_tile_row(c_first[0] as u32, tz as u32, c_width));
+                        let world_tiles = self.underpass_ref.is_none().then(|| {
+                            self.world
+                                .floor_tile_row(c_first[0] as u32, tz as u32, c_width, self.yielding)
+                                .unwrap()
+                        });
+                        let tiles_iter: Box<dyn Iterator<Item = [u16; 2]> + '_> =
+                            match (underpass_tiles, world_tiles) {
+                                (Some(v), _) => Box::new(v.into_iter()),
+                                (None, Some(it)) => Box::new(it),
+                                (None, None) => unreachable!(),
+                            };
+                        for (col, [bottom, world_top]) in tiles_iter.enumerate() {
                             let top = if c_debris {
                                 world_top.max(self.debris.top(c_first[0] + col, tz))
                             } else {
@@ -776,7 +902,7 @@ impl<'a> Ground<'a> {
             let drop_sup = (gxs_num.abs() * over_r / ws + gzs_num.abs() * over_r / hs).min(sup_cap);
             let max_tilt_drop = drop0.max(drop45).max(drop_sup);
 
-            if !h_debris {
+            if self.underpass_ref.is_none() && !h_debris {
                 if let Some(upper) = self.world.prepared_floor_upper(over_lo, over_hi, self.yielding) {
                     if i32::from(upper) <= max_belly - max_tilt_drop {
                         return true;
@@ -803,11 +929,21 @@ impl<'a> Ground<'a> {
             let h_width = h_end[0] - h_first[0];
             for tz in h_first[1]..h_end[1] {
                 let dz = (tz as i32 * 8 + 4) - mz;
-                let tiles = self
-                    .world
-                    .floor_tile_row(h_first[0] as u32, tz as u32, h_width, self.yielding)
-                    .unwrap();
-                for (col, [_bottom, top]) in tiles.enumerate() {
+                let underpass_tiles = self
+                    .underpass_ref
+                    .map(|_| self.read_tile_row(h_first[0] as u32, tz as u32, h_width));
+                let world_tiles = self.underpass_ref.is_none().then(|| {
+                    self.world
+                        .floor_tile_row(h_first[0] as u32, tz as u32, h_width, self.yielding)
+                        .unwrap()
+                });
+                let tiles_iter: Box<dyn Iterator<Item = [u16; 2]> + '_> =
+                    match (underpass_tiles, world_tiles) {
+                        (Some(v), _) => Box::new(v.into_iter()),
+                        (None, Some(it)) => Box::new(it),
+                        (None, None) => unreachable!(),
+                    };
+                for (col, [_bottom, top]) in tiles_iter.enumerate() {
                     let top = if h_debris {
                         top.max(self.debris.top(h_first[0] + col, tz))
                     } else {
@@ -1048,6 +1184,7 @@ pub struct Search {
     cfg: Config,
     // Derived from cfg on construction/load; absent from the saved frontier.
     cell_shift: Option<u32>,
+    underpass_ref: Option<(u32, u32)>,
     from: [Fx; 2],
     to: [i32; 2],
     origin: [i32; 2],
@@ -1095,6 +1232,7 @@ impl Search {
             cell_shift: (cfg.cell as u32)
                 .is_power_of_two()
                 .then(|| (cfg.cell as u32).trailing_zeros()),
+            underpass_ref: None,
             from,
             to,
             origin,
@@ -1318,7 +1456,8 @@ impl Search {
         preview: bool,
     ) -> (Option<Result<Route, Refusal>>, Option<Route>, u64) {
         let mut walk = Walk {
-            ground: Ground::new(world, rubble, self.shape, self.cfg),
+            ground: Ground::new(world, rubble, self.shape, self.cfg)
+                .with_underpass_ref(self.underpass_ref),
             meter: Meter { budget, spent: 0 },
             explored: self.explored,
         };
@@ -2027,6 +2166,12 @@ impl Search {
     #[inline]
     pub fn set_grade_slack(&mut self, grade_slack: Fx) {
         self.shape.grade_slack = grade_slack;
+    }
+    /// Set optional sparse 2-layer underpass floor reference `(ref_y, body_h)` for
+    /// routing under elevated rail bridges or through rock tunnels (`P2-5`).
+    #[inline]
+    pub fn set_underpass_ref(&mut self, underpass_ref: Option<(u32, u32)>) {
+        self.underpass_ref = underpass_ref;
     }
     /// A search read back for a world of `size` columns. `None` when the
     /// bytes do not describe one.
@@ -3685,6 +3830,54 @@ mod tests {
         );
         let steep_proof = transition_proof(&steep, &rubble, walker04, [400, 512], [448, 512], cfg);
         assert_eq!(steep_proof.first_refusal, Some(transition::Reason::Normal));
+    }
+
+    #[test]
+    fn coarse_search_underpass_routes_under_elevated_bridge() {
+        // Elevated bridge deck spanning the entire X width (`z = 220..280, y = 44..52`)
+        // over flat ground (`y = 16`): top-surface coarse search sees an impassable wall,
+        // while `set_underpass_ref(Some((16, 20)))` routes directly underneath!
+        struct FullSpanBridge;
+        impl voxel::Generator for FullSpanBridge {
+            fn material(&self, _x: u32, y: u32, z: u32) -> Mat {
+                if y < 16 {
+                    10
+                } else if (220..280).contains(&z) && (44..52).contains(&y) {
+                    6
+                } else {
+                    AIR
+                }
+            }
+        }
+        let world = World::new(512, 80, 512, 100_000, Box::new(FullSpanBridge));
+        world.prepare_navigation([4, 5]);
+        let rubble = Rubble::default();
+        let cfg = Config {
+            cell: 64,
+            nodes: 2048,
+            yielding: [4, 5],
+            local_grade: false,
+            restarts: 0,
+        };
+        let from = [256, 128].map(Fx::from_int);
+        let to = [256, 384];
+
+        // Without underpass_ref, the full-span bridge deck blocks coarse A*.
+        let mut blocked = Search::new([world.nx, world.nz], shape(), from, to, cfg).unwrap();
+        assert!(
+            blocked.advance(&world, &rubble, u64::MAX).0.unwrap().is_err(),
+            "top-surface coarse search should treat an elevated wall-to-wall bridge as blocked"
+        );
+
+        // With underpass_ref `(16, 20)`, coarse A* routes smoothly under the bridge!
+        let mut under = Search::new([world.nx, world.nz], shape(), from, to, cfg).unwrap();
+        under.set_underpass_ref(Some((16, 20)));
+        let route = under
+            .advance(&world, &rubble, u64::MAX)
+            .0
+            .unwrap()
+            .expect("coarse search with underpass_ref must route underneath the bridge");
+        assert!(complete(Some(route)));
     }
 }
 

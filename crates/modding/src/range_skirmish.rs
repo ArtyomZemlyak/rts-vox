@@ -39,6 +39,8 @@ pub struct Skirmish {
     pub idle_enemies: bool,
     #[serde(default)]
     pub mission: Option<Mission>,
+    #[serde(default)]
+    pub rails: Vec<crate::rail::RangeRailLine>,
 }
 impl Skirmish {
     pub fn from_ron(src: &str) -> Result<Self, String> {
@@ -80,16 +82,19 @@ impl Skirmish {
         }
         layout.battle = true;
         layout.endless_battle = true;
-        if self.script.iter().any(|order| {
-            matches!(
-                order.order,
-                ScriptedOrder::Dig(_) | ScriptedOrder::Reclaim(_)
-            )
-        }) {
+        if !self.rails.is_empty()
+            || self.script.iter().any(|order| {
+                matches!(
+                    order.order,
+                    ScriptedOrder::Dig(_) | ScriptedOrder::Reclaim(_)
+                )
+            })
+        {
             layout
                 .economy
                 .get_or_insert_with(crate::range_economy::RangeEconomy::stock);
         }
+        layout.rails = self.rails.clone();
         if let Some(height) = self.world_height {
             layout.size[1] = height;
         }
@@ -240,6 +245,7 @@ pub const STOCK: &[&str] = &[
     include_str!("../../../data/skirmish-skoba.ron"),
     include_str!("../../../data/skirmish-greben.ron"),
     include_str!("../../../data/skirmish-crawler-destruction.ron"),
+    include_str!("../../../data/skirmish-rail-frontline.ron"),
 ];
 pub fn stock(id: usize) -> Result<Skirmish, String> {
     Skirmish::from_ron(STOCK.get(id).ok_or("Unknown encounter")?)
