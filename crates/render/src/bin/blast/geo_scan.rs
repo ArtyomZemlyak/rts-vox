@@ -2,9 +2,12 @@
 //! subsurface X-ray tomography, peripheral signal-attenuation static, and
 //! Tier 1 → Tier 2 calibration (`16-ui.md`, `ui-optical-work.md`, `ADR-932`).
 //!
-//! Strictly read-only on `sim-core` (`BlastRange::world`, `survey_geology`):
+//! Strictly read-only on `sim-core` (`BlastRange::world`, `survey_geology_disc`):
 //! zero simulation mutation, zero `GOLDEN_600` drift.
 use super::*;
+#[path = "geo_scan/domain.rs"]
+mod domain;
+use domain::{Domain, Ground, Pulse};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
@@ -23,7 +26,7 @@ pub const T1_CLEAR_RADIUS_F: f32 = 400.0;
 pub const T1_LIFETIME_S: f32 = 55.0;
 
 // Tier 2 ("Томограф Т2"): calibrated 84 m radius (`168 m` sweep), crisp 62 m core,
-// 62..84 m fringe, +25 s longevity, unlocks exact quantitative tonnage readouts.
+// 62..84 m fringe, +25 s longevity, unlocks quantitative tonnage estimates.
 pub const T2_RADIUS_CELLS: i32 = 840;
 pub const T2_CLEAR_RADIUS_F: f32 = 620.0;
 pub const T2_CALIBRATE_S: f32 = 2.6;
@@ -114,7 +117,9 @@ pub struct GeoBeacon {
     pub secondary_hotspot: Option<HotspotSample>,
     vertex_meta: Vec<VertexKind>,
     rim_edges: Vec<RimEdge>,
-    world_epoch: u64,
+    domain: Domain,
+    next_scan_s: f32,
+    last_pulse: Option<Pulse>,
     field_mesh: Handle<Mesh>,
     field_entity: Entity,
     rig_root: Entity,
@@ -343,7 +348,7 @@ pub fn stratum_short_name_ru(mat: u16) -> &'static str {
 }
 
 /// Qualitative geological density class for uncalibrated Tier 1 Seismic Beacons
-/// (avoids exact tonnage spoilers until upgraded to Tier 2 Tomograph).
+/// (hides numerical estimates until upgraded to Tier 2 Tomograph).
 pub fn qualitative_band_ru(iu: u64, is_rock: bool) -> &'static str {
     if is_rock {
         return if iu > 0 { "основа" } else { "нет" };
@@ -370,65 +375,20 @@ pub fn qualitative_sector_rating_ru(survey: &GeologicalSurvey) -> &'static str {
     }
 }
 
-/// Computes a ready-to-excavate `26 × 26 m` quarry footprint centered on the
-/// beacon's richest detected ore hotspot (or beacon center if barren).
-pub fn recommended_quarry_rect(sim: &BlastRange, beacon: &GeoBeacon) -> ([i32; 2], [i32; 2]) {
+/// Prefer the richest detected seam and leave room for the crawler ramp.
+pub fn recommended_quarry_rect(sim: &BlastRange, beacon: &GeoBeacon) -> Option<([i32; 2], [i32; 2])> {
     let center = beacon
         .hotspot
         .map_or([beacon.pos[0], beacon.pos[2]], |h| h.xz);
-    let half = 130_i32; // 26 x 26 m — wide enough for automatic 1:6 two-lane haul ramp.
-    let size = sim.size();
-    let lo_x = (center[0] - half).clamp(64, (size[0] as i32 - 64 - half * 2).max(64));
-    let lo_z = (center[1] - half).clamp(64, (size[2] as i32 - 64 - half * 2).max(64));
-    let hi_x = (lo_x + half * 2).min(size[0] as i32 - 64);
-    let hi_z = (lo_z + half * 2).min(size[2] as i32 - 64);
-    ([lo_x, lo_z], [hi_x, hi_z])
+    let bounds = super::mining_regions::draft::Draft::from_sim(sim);
+    let rect = bounds.centered(center, 260);
+    bounds.valid(rect).then_some(rect)
 }
 
 #[inline]
 fn in_map_bounds(sim: &BlastRange, x: f32, z: f32) -> bool {
     let size = sim.size();
     x >= 12.0 && z >= 12.0 && x <= size[0] as f32 - 12.0 && z <= size[2] as f32 - 12.0
-}
-
-/// Returns the natural ground ceiling at `(wx, wz)`, clamping strictly below any
-/// above-ground building/unit footprint so X-ray never scans building hulls.
-fn ground_ceiling_under_buildings(sim: &BlastRange, wx: i32, wz: i32) -> i32 {
-    let mut cap = sim_core::blast::motion::floor(&sim.world, wx, wz);
-    for u in &sim.units {
-        if !u.status.alive {
-            continue;
-        }
-        let (lo, hi) = u.bounds();
-        if wx >= lo[0] - 8 && wx <= hi[0] + 8 && wz >= lo[2] - 8 && wz <= hi[2] + 8 {
-            cap = cap.min(lo[1]);
-        }
-    }
-    cap.max(1)
-}
-
-/// Returns padded horizontal footprints of tall standing buildings (`height >= 40` cells,
-/// e.g. `GrebenStorage`, `Base`, factories) so `EditorCamera` X-ray slabs cleanly cut around
-/// building hulls instead of bleeding over multi-story facades.
-fn tall_structure_footprints(sim: &BlastRange) -> Vec<([i32; 2], [i32; 2])> {
-    let mut out = Vec::new();
-    for u in &sim.units {
-        if !u.status.alive {
-            continue;
-        }
-        let (lo, hi) = u.bounds();
-        if hi[1] - lo[1] >= 40 {
-            out.push(([lo[0] - 14, lo[2] - 14], [hi[0] + 14, hi[2] + 14]));
-        }
-    }
-    out
-}
-
-#[inline]
-fn inside_any_footprint(footprints: &[([i32; 2], [i32; 2])], wx: i32, wz: i32) -> bool {
-    footprints
-        .iter()
-        .any(|&(lo, hi)| wx >= lo[0] && wx <= hi[0] && wz >= lo[1] && wz <= hi[1])
 }
 
 /// Splits a vertical sequence of ore hit intervals into contiguous geological
@@ -476,8 +436,9 @@ fn pick_dominant_contiguous_band(
 /// Scans ALL three subterranean ore strata (`18`, `19`, `17`) independently in a
 /// single cached column pass, isolating each mineral's dominant contiguous seam
 /// strictly below above-ground structures.
-fn scan_column_bands(sim: &BlastRange, wx: i32, wz: i32) -> (i32, [BandSpan; 3]) {
-    let surf_y = ground_ceiling_under_buildings(sim, wx, wz);
+fn scan_column_bands(ground: Ground<'_>, wx: i32, wz: i32) -> (i32, [BandSpan; 3]) {
+    let sim = ground.sim;
+    let surf_y = ground.ceiling(wx, wz);
     let top = sim.world.column_ceiling(wx as u32, wz as u32).min(surf_y as u32 + 1);
     if top <= 2 {
         return (surf_y, [BandSpan::default(); 3]);
@@ -541,13 +502,13 @@ fn push_quad(
 ///    actual underground `y_lo..y_hi` depths with outward-facing top & cliff faces,
 /// 3. Exposed 3D top rim edges for crisp CAD/tomography holographic wireframes.
 fn build_xray_tomography(
-    sim: &BlastRange,
+    ground: Ground<'_>,
     center_xz: [i32; 2],
     radius_cells: i32,
     clear_radius_f: f32,
     tier: u8,
 ) -> (Mesh, Vec<VertexKind>, Vec<RimEdge>, Option<HotspotSample>, Option<HotspotSample>) {
-    let size = sim.size();
+    let size = ground.sim.size();
     let max_x = size[0] as i32 - 2;
     let max_z = size[2] as i32 - 2;
     let radius_f = radius_cells as f32;
@@ -573,7 +534,7 @@ fn build_xray_tomography(
             let inside = raw_x >= 12 && raw_z >= 12 && raw_x <= max_x - 10 && raw_z <= max_z - 10;
             let wx = raw_x.clamp(12, max_x - 10);
             let wz = raw_z.clamp(12, max_z - 10);
-            let sy = ground_ceiling_under_buildings(sim, wx, wz) as f32 + 0.35;
+            let sy = ground.ceiling(wx, wz) as f32 + 0.35;
             positions.push([wx as f32, sy, wz as f32]);
             normals.push([0.0, 1.0, 0.0]);
             colors.push([0.0, 0.0, 0.0, 0.0]);
@@ -623,8 +584,6 @@ fn build_xray_tomography(
     let mut best_primary: Option<(u64, HotspotSample)> = None;
     let mut best_by_mat: [Option<(u64, HotspotSample)>; 3] = [None, None, None];
 
-    let tall_buildings = tall_structure_footprints(sim);
-
     for gz in -half..=half {
         for gx in -half..=half {
             let dx = gx * step;
@@ -638,12 +597,12 @@ fn build_xray_tomography(
                 || raw_z < 16
                 || raw_x > max_x - 14
                 || raw_z > max_z - 14
-                || inside_any_footprint(&tall_buildings, raw_x, raw_z)
+                || ground.tall_structure(raw_x, raw_z)
             {
                 continue;
             }
             grid_dist[idx] = dist;
-            let (surf_y, bands) = scan_column_bands(sim, raw_x, raw_z);
+            let (surf_y, bands) = scan_column_bands(ground, raw_x, raw_z);
             grid_surf[idx] = surf_y;
             grid_bands[idx] = bands;
 
@@ -1020,14 +979,10 @@ fn deploy_beacon(
     let tier = initial_tier.clamp(1, 2);
     let radius_cells = if tier >= 2 { T2_RADIUS_CELLS } else { T1_RADIUS_CELLS };
     let clear_radius_f = if tier >= 2 { T2_CLEAR_RADIUS_F } else { T1_CLEAR_RADIUS_F };
-    let min = [(cx - radius_cells).max(1), (cz - radius_cells).max(1)];
-    let max = [
-        (cx + radius_cells).min(size[0] as i32 - 2),
-        (cz + radius_cells).min(size[2] as i32 - 2),
-    ];
-    let survey = sim.survey_geology(min, max, 3);
+    let survey = sim.survey_geology_disc([cx, cz], radius_cells, 3);
+    let domain = Domain::new(sim, [cx, cz], radius_cells);
     let (mesh, vertex_meta, rim_edges, hotspot, secondary_hotspot) =
-        build_xray_tomography(sim, [cx, cz], radius_cells, clear_radius_f, tier);
+        build_xray_tomography(domain.ground(sim), [cx, cz], radius_cells, clear_radius_f, tier);
     let field_mesh = meshes.add(mesh);
 
     let ring_mat = materials.add(StandardMaterial {
@@ -1159,7 +1114,9 @@ fn deploy_beacon(
         secondary_hotspot,
         vertex_meta,
         rim_edges,
-        world_epoch: sim.world.mutation_epoch(),
+        domain,
+        next_scan_s: 0.0,
+        last_pulse: None,
         field_mesh,
         field_entity,
         rig_root,
@@ -1308,7 +1265,6 @@ fn update_beacons_and_meshes(
         geo.cooldown_s = (geo.cooldown_s - dt).max(0.0);
     }
 
-    let world_epoch = scene.sim.world.mutation_epoch();
     let mut expired = Vec::new();
     for b in &mut geo.beacons {
         b.age_s += dt;
@@ -1318,7 +1274,8 @@ fn update_beacons_and_meshes(
         }
 
         // Handle Tier 2 calibration completion: expand radius 64m -> 84m, rebuild 3D tomography, extend lifetime.
-        let mut needs_rebuild = b.world_epoch != world_epoch;
+        let xz = [b.pos[0], b.pos[2]];
+        let mut needs_rebuild = false;
         if b.calibrating_s > 0.0 {
             b.calibrating_s = (b.calibrating_s - dt).max(0.0);
             if b.calibrating_s <= 0.0 {
@@ -1328,25 +1285,20 @@ fn update_beacons_and_meshes(
                 b.lifetime_s += T2_BONUS_LIFETIME_S;
                 b.pulse_clock_s = 0.0;
                 b.wave_r = 0.0;
+                b.domain = Domain::new(&scene.sim, xz, b.radius_cells);
                 needs_rebuild = true;
             }
         }
 
-        if needs_rebuild {
-            b.world_epoch = world_epoch;
-            let size = scene.sim.size();
-            let min = [
-                (b.pos[0] - b.radius_cells).max(1),
-                (b.pos[2] - b.radius_cells).max(1),
-            ];
-            let max = [
-                (b.pos[0] + b.radius_cells).min(size[0] as i32 - 2),
-                (b.pos[2] + b.radius_cells).min(size[2] as i32 - 2),
-            ];
-            b.survey = scene.sim.survey_geology(min, max, 3);
+        // Coalesce local excavation ticks, but refresh immediately on pause
+        // or calibration. Keep the last epoch until checked.
+        let due = domain::scan_due(&mut b.next_scan_s, b.age_s, needs_rebuild || dt == 0.0);
+        if needs_rebuild || (due && b.domain.refresh(&scene.sim, xz, b.radius_cells)) {
+            b.last_pulse = None;
+            b.survey = scene.sim.survey_geology_disc(xz, b.radius_cells, 3);
             let (new_mesh, meta, edges, hot1, hot2) = build_xray_tomography(
-                &scene.sim,
-                [b.pos[0], b.pos[2]],
+                b.domain.ground(&scene.sim),
+                xz,
                 b.radius_cells,
                 b.clear_radius_f,
                 b.tier,
@@ -1416,12 +1368,15 @@ fn update_beacons_and_meshes(
                     * Quat::from_rotation_x(0.24 * (b.age_s * 2.0).sin());
             }
         }
-        if let Some(mut rmat) = materials.get_mut(&b.ring_mat) {
-            let glow = 1.0 + pulse_kick * 1.5;
-            if b.is_calibrating() {
-                rmat.emissive = LinearRgba::new(2.6 * glow, 1.55 * glow, 0.32 * glow, 1.0);
-            } else {
-                rmat.emissive = LinearRgba::new(0.42 * glow, 3.2 * glow, 3.8 * glow, 1.0);
+        let glow = 1.0 + pulse_kick * 1.5;
+        let emissive = if b.is_calibrating() {
+            LinearRgba::new(2.6 * glow, 1.55 * glow, 0.32 * glow, 1.0)
+        } else {
+            LinearRgba::new(0.42 * glow, 3.2 * glow, 3.8 * glow, 1.0)
+        };
+        if materials.get(&b.ring_mat).is_some_and(|m| m.emissive != emissive) {
+            if let Some(mut rmat) = materials.get_mut(&b.ring_mat) {
+                rmat.emissive = emissive;
             }
         }
 
@@ -1431,10 +1386,17 @@ fn update_beacons_and_meshes(
         } else {
             (b.age_s * 6.0) as u32
         };
+        let pulse = Pulse {
+            wave: b.wave_r, reveal: b.reveal_r, flicker: flicker_bucket, still: static_mode,
+        };
+        if b.last_pulse == Some(pulse) {
+            continue;
+        }
         if let Some(mut mesh) = meshes.get_mut(&b.field_mesh) {
             if let Some(VertexAttributeValues::Float32x4(cols)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
             {
+                b.last_pulse = Some(pulse);
                 for (dst, &kind) in cols.iter_mut().zip(&b.vertex_meta) {
                     *dst = compute_vertex_rgba(
                         kind,
@@ -1457,7 +1419,7 @@ fn update_beacons_and_meshes(
 
 fn draw_terrain_circle(
     giz: &mut Gizmos,
-    sim: &BlastRange,
+    ground: Ground<'_>,
     cx: f32,
     cz: f32,
     radius: f32,
@@ -1471,11 +1433,11 @@ fn draw_terrain_circle(
         let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
         let x = cx + ang.cos() * radius;
         let z = cz + ang.sin() * radius;
-        if !in_map_bounds(sim, x, z) {
+        if !in_map_bounds(ground.sim, x, z) {
             prev = None;
             continue;
         }
-        let y = ground_ceiling_under_buildings(sim, x.round() as i32, z.round() as i32) as f32
+        let y = ground.ceiling(x.round() as i32, z.round() as i32) as f32
             + 0.55
             + y_bias;
         let p = Vec3::new(x, y, z);
@@ -1488,7 +1450,7 @@ fn draw_terrain_circle(
 
 fn draw_dashed_terrain_circle(
     giz: &mut Gizmos,
-    sim: &BlastRange,
+    ground: Ground<'_>,
     cx: f32,
     cz: f32,
     radius: f32,
@@ -1504,13 +1466,13 @@ fn draw_dashed_terrain_circle(
         let z0 = cz + a0.sin() * radius;
         let x1 = cx + a1.cos() * radius;
         let z1 = cz + a1.sin() * radius;
-        if !in_map_bounds(sim, x0, z0) || !in_map_bounds(sim, x1, z1) {
+        if !in_map_bounds(ground.sim, x0, z0) || !in_map_bounds(ground.sim, x1, z1) {
             continue;
         }
-        let y0 = ground_ceiling_under_buildings(sim, x0.round() as i32, z0.round() as i32) as f32
+        let y0 = ground.ceiling(x0.round() as i32, z0.round() as i32) as f32
             + 0.55
             + y_bias;
-        let y1 = ground_ceiling_under_buildings(sim, x1.round() as i32, z1.round() as i32) as f32
+        let y1 = ground.ceiling(x1.round() as i32, z1.round() as i32) as f32
             + 0.55
             + y_bias;
         giz.line(Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1), color);
@@ -1579,6 +1541,7 @@ fn draw_geo_scan_gizmos(
     let demo_active = geo.demo_active();
 
     for b in &geo.beacons {
+        let ground = b.domain.ground(&scene.sim);
         let is_sel = geo.selected_beacon == Some(b.id);
         let cx = b.pos[0] as f32;
         let cz = b.pos[2] as f32;
@@ -1597,7 +1560,7 @@ fn draw_geo_scan_gizmos(
 
         // 1. Crisp inner high-accuracy core ring (`clear_radius`) + broken/noisy outer fringe perimeter (`radius`).
         let core_c = theme::CYAN.with_alpha(if is_sel { 0.62 } else { 0.34 });
-        draw_dashed_terrain_circle(&mut giz, &scene.sim, cx, cz, clear_f, 72, 0.25, core_c);
+        draw_dashed_terrain_circle(&mut giz, ground, cx, cz, clear_f, 72, 0.25, core_c);
         let outer_c = theme::CYAN.with_alpha(if is_sel { 0.44 } else { 0.24 });
         for seg in 0..96usize {
             let h = hash_2d(seg as i32, flicker_bucket as i32, 521);
@@ -1613,8 +1576,8 @@ fn draw_geo_scan_gizmos(
             if !in_map_bounds(&scene.sim, x0, z0) || !in_map_bounds(&scene.sim, x1, z1) {
                 continue;
             }
-            let y0 = ground_ceiling_under_buildings(&scene.sim, x0.round() as i32, z0.round() as i32) as f32 + 0.80;
-            let y1 = ground_ceiling_under_buildings(&scene.sim, x1.round() as i32, z1.round() as i32) as f32 + 0.80;
+            let y0 = ground.ceiling(x0.round() as i32, z0.round() as i32) as f32 + 0.80;
+            let y1 = ground.ceiling(x1.round() as i32, z1.round() as i32) as f32 + 0.80;
             let c = if h > 0.86 && is_sel {
                 Color::WHITE.with_alpha(0.55)
             } else {
@@ -1643,8 +1606,8 @@ fn draw_geo_scan_gizmos(
                 outer_c
             };
             giz.line(
-                Vec3::new(p0x, ground_ceiling_under_buildings(&scene.sim, p0x as i32, p0z as i32) as f32 + 0.85, p0z),
-                Vec3::new(p1x, ground_ceiling_under_buildings(&scene.sim, p1x as i32, p1z as i32) as f32 + 0.85, p1z),
+                Vec3::new(p0x, ground.ceiling(p0x as i32, p0z as i32) as f32 + 0.85, p0z),
+                Vec3::new(p1x, ground.ceiling(p1x as i32, p1z as i32) as f32 + 0.85, p1z),
                 tick_c,
             );
         }
@@ -1654,7 +1617,7 @@ fn draw_geo_scan_gizmos(
         let bc_base = Vec3::new(cx, bc_y, cz);
         draw_terrain_circle(
             &mut giz,
-            &scene.sim,
+            ground,
             cx,
             cz,
             14.0,
@@ -1709,8 +1672,8 @@ fn draw_geo_scan_gizmos(
                 if !in_map_bounds(&scene.sim, ax, az) || !in_map_bounds(&scene.sim, bx, bz) {
                     continue;
                 }
-                let py_a = ground_ceiling_under_buildings(&scene.sim, ax as i32, az as i32) as f32 + 0.90;
-                let py_b = ground_ceiling_under_buildings(&scene.sim, bx as i32, bz as i32) as f32 + 0.90;
+                let py_a = ground.ceiling(ax as i32, az as i32) as f32 + 0.90;
+                let py_b = ground.ceiling(bx as i32, bz as i32) as f32 + 0.90;
                 let atten = ((r - clear_f) / band_w).clamp(0.0, 1.0);
                 let static_c = if h2 > 0.78 {
                     Color::WHITE.with_alpha(0.38 * atten)
@@ -1736,7 +1699,7 @@ fn draw_geo_scan_gizmos(
             let r_main = b.wave_r.min(rad_f);
             draw_terrain_circle(
                 &mut giz,
-                &scene.sim,
+                ground,
                 cx,
                 cz,
                 r_main,
@@ -1747,7 +1710,7 @@ fn draw_geo_scan_gizmos(
             if r_main > 18.0 {
                 draw_terrain_circle(
                     &mut giz,
-                    &scene.sim,
+                    ground,
                     cx,
                     cz,
                     r_main - 14.0,
@@ -1759,7 +1722,7 @@ fn draw_geo_scan_gizmos(
             if r_main > 42.0 {
                 draw_dashed_terrain_circle(
                     &mut giz,
-                    &scene.sim,
+                    ground,
                     cx,
                     cz,
                     r_main - 36.0,
@@ -1781,8 +1744,8 @@ fn draw_geo_scan_gizmos(
                     continue;
                 }
                 giz.line(
-                    Vec3::new(p0x, ground_ceiling_under_buildings(&scene.sim, p0x as i32, p0z as i32) as f32 + 0.95, p0z),
-                    Vec3::new(p1x, ground_ceiling_under_buildings(&scene.sim, p1x as i32, p1z as i32) as f32 + 0.95, p1z),
+                    Vec3::new(p0x, ground.ceiling(p0x as i32, p0z as i32) as f32 + 0.95, p0z),
+                    Vec3::new(p1x, ground.ceiling(p1x as i32, p1z as i32) as f32 + 0.95, p1z),
                     theme::CYAN.with_alpha((if k % 2 == 0 { 0.36 } else { 0.68 }) * wave_fade),
                 );
             }
@@ -1812,11 +1775,13 @@ fn draw_geo_scan_gizmos(
             } else {
                 theme::AMBER.with_alpha(0.70)
             };
+            let preview = domain::Foundations::new(&scene.sim, [hx, hz], T1_RADIUS_CELLS);
+            let ground = preview.ground(&scene.sim);
             let cx = hx as f32;
             let cz = hz as f32;
             draw_dashed_terrain_circle(
                 &mut giz,
-                &scene.sim,
+                ground,
                 cx,
                 cz,
                 T1_RADIUS_CELLS as f32,
@@ -1826,7 +1791,7 @@ fn draw_geo_scan_gizmos(
             );
             draw_terrain_circle(
                 &mut giz,
-                &scene.sim,
+                ground,
                 cx,
                 cz,
                 T1_CLEAR_RADIUS_F,

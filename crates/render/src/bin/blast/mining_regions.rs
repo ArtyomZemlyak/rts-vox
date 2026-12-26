@@ -1,6 +1,9 @@
 //! Interactive Mining Region selection tool (`[G]` / `Участок`), live geological
 //! strata scanner, terrain-projected 3D quarry contours, minimap overlays, and
 //! stationary optical inspector controls (`16-ui.md`, `ui-optical-work.md`).
+#[path = "mining_regions/draft.rs"]
+pub(super) mod draft;
+use self::draft::Draft;
 use super::*;
 use bevy::text::LetterSpacing;
 use bevy::ui::FocusPolicy;
@@ -43,16 +46,14 @@ impl ToolState {
         self.hover_xz = None;
     }
 
-    pub fn active_draft_rect(&self) -> Option<([i32; 2], [i32; 2])> {
-        let (a, b) = match (self.drag_anchor, self.drag_cursor) {
-            (Some(a), Some(b)) => (a, b),
-            _ => {
-                let h = self.hover_xz?;
-                // Subtle 12x12m geological probe footprint under cursor before dragging.
-                ([h[0] - 60, h[1] - 60], [h[0] + 60, h[1] + 60])
-            }
+    fn active_draft_rect(&self, bounds: Draft) -> Option<draft::Rect> {
+        let a = self.drag_anchor.or(self.hover_xz)?;
+        let b = if self.drag_anchor.is_some() {
+            self.drag_cursor.or(self.hover_xz).unwrap_or(a)
+        } else {
+            a
         };
-        Some(([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]))
+        Some(bounds.drag(a, b))
     }
 }
 
@@ -1151,7 +1152,10 @@ fn handle_ui_and_world_input(
             }
             RegionButton::CreateQuarryFromBeacon => {
                 if let Some(beacon) = geo.selected() {
-                    let (min, max) = geo_scan::recommended_quarry_rect(&scene.sim, beacon);
+                    let Some((min,max)) = geo_scan::recommended_quarry_rect(&scene.sim, beacon) else {
+                        scene.notice = "Слишком мало места для карьера с учётом отступа от края".into();
+                        continue;
+                    };
                     let mode = state.draft_mode;
                     let delivery = state.draft_delivery;
                     if scene
@@ -1179,7 +1183,7 @@ fn handle_ui_and_world_input(
                         );
                     } else {
                         scene.notice =
-                            "Не удалось создать участок по эпицентру (проверьте лимит участков)"
+                            "Проверьте запас породы, разгрузку и лимит участков"
                                 .into();
                     }
                 }
@@ -1189,7 +1193,7 @@ fn handle_ui_and_world_input(
                     if let Some(b) = geo.beacons.iter_mut().find(|b| b.id == sel) {
                         if b.start_t2_calibration() {
                             scene.notice = format!(
-                                "Сейсмомаяк #{:02}: калибровка Т2 ({:.1} с) — R 84 м и точные замеры",
+                                "Сейсмомаяк #{:02}: калибровка Т2 ({:.1} с) — R 84 м и оценка запасов",
                                 sel + 1,
                                 geo_scan::T2_CALIBRATE_S
                             );
@@ -1355,24 +1359,12 @@ fn handle_ui_and_world_input(
             if blocked {
                 return;
             }
-            let min = [anchor[0].min(end[0]), anchor[1].min(end[1])];
-            let max = [anchor[0].max(end[0]), anchor[1].max(end[1])];
-            let cfg = scene
-                .sim
-                .mining()
-                .map(|m| m.data().regions_config())
-                .unwrap_or_else(modding::range_economy::RangeMiningRegions::fallback);
-            // Allow single-click quick-stamp of a standard `12m x 12m` quarry patch too!
-            let (min, max) = if max[0] - min[0] < 16 && max[1] - min[1] < 16 {
-                ([anchor[0] - 64, anchor[1] - 64], [anchor[0] + 64, anchor[1] + 64])
-            } else {
-                (min, max)
-            };
-            if max[0] - min[0] < cfg.min_side || max[1] - min[1] < cfg.min_side {
+            let bounds = Draft::from_sim(&scene.sim);
+            let (min, max) = bounds.drag(anchor, end);
+            if !bounds.valid((min, max)) {
                 scene.notice = format!(
-                    "Участок слишком мал (минимум {:.1} × {:.1} м)",
-                    cfg.min_side as f32 * 0.1,
-                    cfg.min_side as f32 * 0.1
+                    "Каждая сторона участка должна быть от {:.1} до {:.1} м",
+                    bounds.min as f32 * 0.1, bounds.max as f32 * 0.1,
                 );
             } else {
                 let delivery = state.draft_delivery;
@@ -1953,12 +1945,8 @@ fn draw_world_gizmos(
 
     // 3. Draw live drag/probe rectangle, 3D subsurface borehole markers, and live 1:6 auto-ramp preview.
     if state.active_tool {
-        if let Some((min, max)) = state.active_draft_rect() {
-            let min_side = scene
-                .sim
-                .mining()
-                .map_or(40, |m| m.data().regions_config().min_side);
-            let valid = (max[0] - min[0]) >= min_side && (max[1] - min[1]) >= min_side;
+        if let Some((min, max)) = state.active_draft_rect(Draft::from_sim(&scene.sim)) {
+            let valid = Draft::from_sim(&scene.sim).valid((min,max));
             let (lc, cc) = if valid {
                 (theme::CYAN.with_alpha(0.92), Color::WHITE)
             } else {
@@ -2374,7 +2362,7 @@ fn refresh_ui(
 
     // Compute or reuse cached live GeologicalSurvey when `active_tool` is probing/dragging.
     if state.active_tool {
-        if let Some((min, max)) = state.active_draft_rect() {
+        if let Some((min, max)) = state.active_draft_rect(Draft::from_sim(&scene.sim)) {
             let epoch = scene.sim.world.mutation_epoch() ^ (scene.generation << 16);
             if state.cached_bounds != Some((min, max, epoch)) {
                 state.cached_survey = scene.sim.survey_geology(min, max, 1);
@@ -2653,7 +2641,7 @@ fn refresh_ui(
             }
             RegionText::CardSubtitle => {
                 if state.active_tool {
-                    if let Some((min, max)) = state.active_draft_rect() {
+                    if let Some((min, max)) = state.active_draft_rect(Draft::from_sim(&scene.sim)) {
                         let w = (max[0] - min[0]) as f32 * 0.1;
                         let d = (max[1] - min[1]) as f32 * 0.1;
                         if state.drag_anchor.is_some() {
@@ -2768,13 +2756,13 @@ fn refresh_ui(
                 } else if let Some(b) = selected_beacon {
                     if b.is_calibrating() {
                         (
-                            "Калибровка Т2: расширение до R 84 м и точные замеры...".into(),
+                            "Калибровка Т2: расширение до R 84 м и оценка запасов...".into(),
                             theme::AMBER,
                         )
                     } else if !b.is_calibrated_t2() {
                         (
                             format!(
-                                "Оценка: {} · Т2 откроет точные замеры",
+                                "Оценка: {} · Т2 покажет объёмы",
                                 geo_scan::qualitative_sector_rating_ru(&b.survey)
                             ),
                             theme::CYAN,
@@ -2783,13 +2771,13 @@ fn refresh_ui(
                         let sv = b.survey;
                         let s = if sv.expected_energy_boost > 0 {
                             format!(
-                                "Потенциал: +{} · Энергобуст: +{}",
+                                "Прогноз: +{} · Энергобуст: +{}",
                                 economy_display::mass(sv.expected_mass_iu),
                                 economy_display::energy_work(sv.expected_energy_boost),
                             )
                         } else {
                             format!(
-                                "Потенциал зоны: +{}",
+                                "Прогноз по зоне: +{}",
                                 economy_display::mass(sv.expected_mass_iu)
                             )
                         };
@@ -2812,7 +2800,7 @@ fn refresh_ui(
             RegionText::DeliveryLabel => {
                 let (del, origin) = if state.active_tool || selected_reg.is_none() {
                     let org = state
-                        .active_draft_rect()
+                        .active_draft_rect(Draft::from_sim(&scene.sim))
                         .map(|(lo, hi)| [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]);
                     (state.draft_delivery, org)
                 } else {
@@ -2865,16 +2853,20 @@ mod tests {
 
     #[test]
     fn tool_state_draft_rect_normalizes_drag_corners_and_probe() {
+        let bounds = Draft { size: [1000; 2], min: 40, max: 2400 };
         let mut s = ToolState::default();
-        assert_eq!(s.active_draft_rect(), None);
+        assert_eq!(s.active_draft_rect(bounds), None);
         s.hover_xz = Some([500, 600]);
-        assert_eq!(s.active_draft_rect(), Some(([440, 540], [560, 660])));
+        assert_eq!(s.active_draft_rect(bounds), Some(([440, 540], [560, 660])));
+        s.drag_anchor = s.hover_xz;
+        s.drag_cursor = Some([501,599]);
+        assert_eq!(s.active_draft_rect(bounds), Some(([440, 540], [560, 660])));
         s.drag_anchor = Some([720, 410]);
         s.drag_cursor = Some([510, 690]);
-        assert_eq!(s.active_draft_rect(), Some(([510, 410], [720, 690])));
+        assert_eq!(s.active_draft_rect(bounds), Some(([510, 410], [720, 690])));
         s.cancel_tool();
         assert!(!s.active_tool);
-        assert_eq!(s.active_draft_rect(), None);
+        assert_eq!(s.active_draft_rect(bounds), None);
     }
 
     #[test]
