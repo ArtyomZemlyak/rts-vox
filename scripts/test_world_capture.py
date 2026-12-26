@@ -58,6 +58,65 @@ class CaptureTest(unittest.TestCase):
                     capture.capture_scene("scene", "exe", self.log.parent, "golden",
                                           {"zone": None}, "1920,1080", battle_frames=frames)
 
+    def test_snapshot_uses_only_saved_layout_and_the_requested_beacon(self):
+        from unittest.mock import patch
+        root = self.log.parent
+        def invoke(**kwargs):
+            capture.capture_scene(root/"physical.bin", "client", root/"out", "golden",
+                                  {"zone": None}, "1600,900", load_snapshot=True, **kwargs)
+        with patch.object(capture, "run_capture", side_effect=RuntimeError("captured")) as run:
+            for tier, flag in [(0, None), (1, "--geo-beacon-demo"), (2, "--geo-beacon-demo-t2")]:
+                with self.assertRaisesRegex(RuntimeError, "^captured$"):
+                    invoke(geo_tier=tier)
+                cmd = run.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--load")+1], str(root/"physical.bin"))
+                self.assertTrue({"--zone", "--scene", "--start-battle"}.isdisjoint(cmd))
+                self.assertIn("--paused", cmd)
+                self.assertEqual([x for x in cmd if x.startswith("--geo-beacon")],
+                                 [] if not flag else [flag])
+            for bad in (dict(geo_tier=3), dict(geo_tier=-1), dict(battle_frames=4)):
+                with self.assertRaises(ValueError):
+                    invoke(**bad)
+            self.assertEqual(run.call_count, 3)
+
+    def test_rail_views_record_the_same_save_and_reject_a_moving_source(self):
+        import json
+        import struct
+        from unittest.mock import patch
+        if __package__:
+            from . import rail_views as rail
+        else:
+            import rail_views as rail
+        root = self.log.parent
+        save, exe = root/"proof.bin", root/"client.exe"
+        save.write_bytes(b"fixture")
+        exe.write_bytes(b"client")
+        def fake(source, client, out, look, poses, size, **kwargs):
+            self.assertEqual(source, save.resolve())
+            self.assertTrue(kwargs["load_snapshot"] and kwargs["hud"])
+            self.assertEqual(kwargs["geo_tier"], 2)
+            out.mkdir(exist_ok=True)
+            for name in poses:
+                (out/f"{name}.png").write_bytes(
+                    b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"+struct.pack(">II", 1600, 900))
+                (out/f"{name}.preview.jpg").touch()
+        with patch.object(rail.viewer, "capture_scene", fake), patch.object(rail.subprocess, "run"):
+            rail.capture(save, exe, root/"ok", tier=2, hud=True)
+        meta = json.loads((root/"ok/meta.json").read_text())
+        self.assertEqual(meta["snapshot"], rail.viewer.fingerprint(save))
+        self.assertEqual(meta["exe"], rail.viewer.fingerprint(exe))
+        self.assertEqual(set(meta["sha256"]), set(rail.ROUTE))
+        html = (root/"ok/index.html").read_text(encoding="utf-8")
+        self.assertIn("consist.preview.jpg", html)
+        self.assertIn('"previewOnly": true', html)
+        def changed(*args, **kwargs):
+            fake(*args, **kwargs)
+            save.write_bytes(b"new")
+        with patch.object(rail.viewer, "capture_scene", changed):
+            with self.assertRaisesRegex(RuntimeError, "changed during"):
+                rail.capture(save, exe, root/"bad", tier=2, hud=True)
+        self.assertFalse((root/"bad/index.html").exists())
+
     def test_material_proof_requires_uploaded_manifest_and_preserves_input(self):
         from unittest.mock import patch
         import hashlib

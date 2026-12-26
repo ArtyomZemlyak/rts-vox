@@ -47,7 +47,17 @@ pub fn save(path: &str, r: &BlastRange) -> BlastRange {
     std::fs::write(path, &bytes).expect("fixture file");
     let read = std::fs::read(path).expect("fixture file");
     let restored = BlastRange::restore(config(), &read).expect("fixture snapshot restores");
-    assert_eq!(restored.snapshot(), bytes, "snapshot round trip");
+    let copy = restored.snapshot();
+    if copy != bytes {
+        let first = bytes.iter().zip(&copy)
+            .position(|(a,b)| a != b)
+            .unwrap_or(bytes.len().min(copy.len()));
+        // Avoid printing entire worlds when a fixture cannot round-trip.
+        panic!(
+            "snapshot round trip differs at byte {first} (saved {} bytes, restored {})",
+            bytes.len(), copy.len()
+        );
+    }
     assert_eq!(restored.state_hash(), r.state_hash(), "restored hash");
     restored
 }

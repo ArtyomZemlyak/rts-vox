@@ -88,7 +88,7 @@ if (gallery[0]?.brand) {
   el("brand").textContent=gallery[0].brand;
   document.title=gallery[0].brand+" · RTS Vox";
   el("note").textContent=gallery[0].note;
-  el("keys").textContent="← → Ракурс";
+  el("keys").textContent="← → Ракурс" + (gallery.length > 1 ? "  ·  1–"+Math.min(gallery.length,9)+" Режим" : "");
 }
 
 function button(bar, text, callback) {
@@ -117,6 +117,7 @@ function display(node, photo, title) {
   node.alt = title;
   node.dataset.key = key;
   node.src = photo.preview;
+  if (gallery[0]?.previewOnly) return;
   const png = new Image();
   png.onload = () => { if (node.dataset.key === key) node.src = key; };
   png.src = key;
@@ -132,16 +133,18 @@ function show(index) {
     el("previous").textContent=group.previous || "Исходник";
     el("current").textContent=group.current || "Сейчас";
     display(el("earlier"), photo.before, photo.title + " · " + el("previous").textContent);
+    el("old").textContent = (group.previous || "До") + " ↗";
     el("old").href = photo.before.image;
     setSplit();
   }
   el("subject").textContent = photo.title;
   el("count").textContent = (position+1).toString().padStart(2,"0") + " / " + n.toString().padStart(2,"0");
-  const info = comparing ? (photo.description || el("previous").textContent+" слева, новая версия справа. Перетащите границу.") :
+  const info = comparing ? (photo.description || "Перетащите границу для сравнения") :
       group.id === "battle" ? "Живой бой · встречный сценарий с тяжёлой техникой" :
       group.title + " · " + (photo.camera[6] ? "Ортографическая камера" : "Угол обзора " + photo.camera[7] + "°");
-  el("description").textContent = info + " · " + photo.size.join(" × ");
-  el("full").textContent = comparing ? "После ↗" : "Открыть PNG ↗";
+  const compact = photo.preview === photo.image && photo.image.endsWith(".jpg");
+  el("description").textContent = info + (compact ? " · исходник " : " · ") + photo.size.join(" × ");
+  el("full").textContent = comparing ? (group.current || "После") + " ↗" : compact ? "Открыть JPG ↗" : "Открыть PNG ↗";
   el("full").href = photo.image;
   mark(strip, position);
   const target = "#" + group.id + "/" + photo.id;
@@ -188,7 +191,7 @@ window.addEventListener("keydown", event => {
   if (event.altKey || event.ctrlKey || event.metaKey || event.target === split) return;
   if (event.key === "ArrowLeft") show(position - 1);
   if (event.key === "ArrowRight") show(position + 1);
-  if (/^[1-5]$/.test(event.key) && gallery[+event.key-1])
+  if (/^[1-9]$/.test(event.key) && gallery[+event.key-1])
     select(gallery[+event.key-1], group.images[position].id);
 });
 if (gallery.length) navigate();

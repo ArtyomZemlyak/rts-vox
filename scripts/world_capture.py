@@ -90,8 +90,17 @@ def capture_limits(env, paused):
 
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
-                  battle_frames=None, materials=None, water_contact=None):
-    """Run one native load per light rig and verify every new PNG."""
+                  battle_frames=None, materials=None, water_contact=None,
+                  load_snapshot=False, geo_tier=0):
+    """Run one native load per light rig and verify every new PNG.
+
+    With load_snapshot the path is a physical save. It owns its layout,
+    roster and camera zone, so do not feed a second setup to the client.
+    """
+    if load_snapshot and battle_frames is not None:
+        raise ValueError("A physical save cannot be combined with a fresh battle")
+    if type(geo_tier) is not int or geo_tier not in (0, 1, 2):
+        raise ValueError("Geological showcase tier must be 0, 1 or 2")
     out.mkdir(parents=True, exist_ok=True)
     fps, workers = capture_limits(os.environ, battle_frames is None)
     env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RTS_VOX_MODEL="mesh")
@@ -124,7 +133,9 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     log = out / "capture.log"
     print(f"{look} · {len(route)} views · {dimensions} · cap {fps} fps · workers {workers}", flush=True)
     with tempfile.TemporaryDirectory(dir=out) as folder:
-        cmd = [str(exe), "--scene", str(scene), "--view", "overview", "--zone", str(zone),
+        source = (["--load", str(scene)] if load_snapshot else
+                  ["--scene", str(scene), "--zone", str(zone)])
+        cmd = [str(exe), *source, "--view", "overview",
                "--look", look, "--capture", folder,
                "--window", dimensions, "--profile-background", "--fps-limit", str(fps),
                "--mute", "--compute-workers", str(workers), "--nav-workers", str(workers),
@@ -133,6 +144,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             cmd.extend(["--ai-vs-ai", "--start-battle", "--frames", str(battle_frames+1)])
         else:
             cmd.extend(["--paused", "--frames", "5"])
+        if geo_tier:
+            cmd.append("--geo-beacon-demo-t2" if geo_tier == 2 else "--geo-beacon-demo")
         if aa != "spatial":
             cmd.extend(["--world-aa", aa])
         if meter is not None:
