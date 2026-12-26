@@ -171,91 +171,103 @@ fn main() {
         pure_rail_delta / 1000.0
     );
 
-    // Realistic heavy logistics scale (`P1-17`): 8 parallel rail lanes across four 4-lane corridors,
-    // 16 active trains (32 rolling-stock cars + 4 crossings + active RailBorer boring rock) + 80 allied ground units!
+    // Realistic heavy logistics scale (`P1-17`): four 4-lane rail corridors + 1-lane borer spur,
+    // 16 active trains (32 rolling-stock cars + 4 crossings + active RailBorer boring rock) + 80 allied ground units
+    // parked cleanly in the south staging yard (off-track so trains roll without ramming parked allies).
     let mut heavy_units: Vec<RangeUnitDef> = Vec::new();
     for i in 0..80i32 {
         heavy_units.push(RangeUnitDef {
             kind: RangeUnitKind::Tank,
             allied: true,
-            at: [180 + (i % 10) * 68, 16, 240 + (i / 10) * 60],
+            at: [120 + (i % 20) * 68, 16, 920 + (i / 20) * 72],
             weapon: None,
         });
     }
+    let build_heavy_layout = |with_rails: bool| {
+        let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.size = [1536, 128, 1280];
+        layout.ground_level = 16;
+        layout.clear_min = [16, 16];
+        layout.clear_max = [1520, 1264];
+        layout.blocks = vec![modding::range::RangeBlock {
+            min: [764, 16, 720],
+            max: [1100, 80, 840],
+            material: 17,
+        }];
+        layout.shields.clear();
+        layout.course = None;
+        layout.battle = true;
+        layout.endless_battle = true;
+        layout.units = vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                allied: true,
+                at: [100, 16, 100],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                allied: false,
+                at: [1400, 16, 100],
+                weapon: None,
+            },
+        ];
+        layout.units.extend(heavy_units.clone());
+        let mut econ = modding::range_economy::RangeEconomy::stock();
+        if let Some(b) = econ.balance.as_mut() {
+            b.ai = None;
+        }
+        layout.economy = Some(econ);
+        if with_rails {
+            // Four 4-lane corridors (edges 0..4) + 1-lane borer spur (edge 4) into the ore mountain.
+            layout.rails = vec![
+                RangeRailLine {
+                    waypoints: vec![[120, 16, 240], [1120, 16, 240]],
+                    lanes: 4,
+                    allied: true,
+                    prebuilt: true,
+                },
+                RangeRailLine {
+                    waypoints: vec![[120, 16, 380], [1120, 16, 380]],
+                    lanes: 4,
+                    allied: true,
+                    prebuilt: true,
+                },
+                RangeRailLine {
+                    waypoints: vec![[120, 16, 520], [1120, 16, 520]],
+                    lanes: 4,
+                    allied: true,
+                    prebuilt: true,
+                },
+                RangeRailLine {
+                    waypoints: vec![[120, 16, 660], [1120, 16, 660]],
+                    lanes: 4,
+                    allied: true,
+                    prebuilt: true,
+                },
+                RangeRailLine {
+                    waypoints: vec![[120, 16, 780], [760, 16, 780]],
+                    lanes: 1,
+                    allied: true,
+                    prebuilt: true,
+                },
+            ];
+        } else {
+            layout.rails.clear();
+        }
+        layout
+    };
     let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
-    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
-    layout.size = [1024, 128, 1024];
-    layout.ground_level = 16;
-    layout.clear_min = [16, 16];
-    layout.clear_max = [1008, 1008];
-    layout.blocks = vec![modding::range::RangeBlock {
-        min: [640, 16, 760],
-        max: [900, 80, 920],
-        material: 17,
-    }];
-    layout.shields.clear();
-    layout.course = None;
-    layout.battle = true;
-    layout.endless_battle = true;
-    layout.units = vec![
-        RangeUnitDef {
-            kind: RangeUnitKind::Base,
-            allied: true,
-            at: [100, 16, 100],
-            weapon: None,
-        },
-        RangeUnitDef {
-            kind: RangeUnitKind::Base,
-            allied: false,
-            at: [900, 16, 100],
-            weapon: None,
-        },
-    ];
-    layout.units.extend(heavy_units);
-    let mut econ = modding::range_economy::RangeEconomy::stock();
-    if let Some(b) = econ.balance.as_mut() {
-        b.ai = None;
-    }
-    layout.economy = Some(econ);
-    // Four 4-lane corridors (edges 0..4) + 1-lane borer spur (edge 4) into the ore mountain.
-    layout.rails = vec![
-        RangeRailLine {
-            waypoints: vec![[120, 16, 320], [880, 16, 320]],
-            lanes: 4,
-            allied: true,
-            prebuilt: true,
-        },
-        RangeRailLine {
-            waypoints: vec![[120, 16, 480], [880, 16, 480]],
-            lanes: 4,
-            allied: true,
-            prebuilt: true,
-        },
-        RangeRailLine {
-            waypoints: vec![[120, 16, 620], [880, 16, 620]],
-            lanes: 4,
-            allied: true,
-            prebuilt: true,
-        },
-        RangeRailLine {
-            waypoints: vec![[120, 16, 720], [880, 16, 720]],
-            lanes: 4,
-            allied: true,
-            prebuilt: true,
-        },
-        RangeRailLine {
-            waypoints: vec![[120, 16, 840], [636, 16, 840]],
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        },
-    ];
-    let mut heavy = BlastRange::with_layout(cfg, layout).unwrap();
+    let mut heavy_base = BlastRange::with_layout(cfg.clone(), build_heavy_layout(false)).unwrap();
+    heavy_base.start_battle().unwrap();
+    let (heavy_base_mean, heavy_base_p95) = measure_ticks(&mut heavy_base, 10, 60);
+
+    let mut heavy = BlastRange::with_layout(cfg, build_heavy_layout(true)).unwrap();
     heavy.start_battle().unwrap();
     for idx in 0..4u16 {
         heavy.execute_command(Command::AddRailCrossing {
             edge: idx,
-            s: 360,
+            s: 440,
         });
     }
     // 15 moving consists on the 4-lane corridors + 1 active RailBorer boring rock = 16 trains!
@@ -275,7 +287,7 @@ fn main() {
             heavy.execute_command(Command::DispatchTrain {
                 train: tid,
                 target_edge: edge,
-                target_s: 700,
+                target_s: 920,
             });
         }
     }
@@ -284,7 +296,7 @@ fn main() {
             true,
             1,
             4,
-            Fx::from_int(500),
+            Fx::from_int(600),
             1,
             &[(RangeUnitKind::RailBorer, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
         )
@@ -294,11 +306,18 @@ fn main() {
         enabled: true,
     });
     let (heavy_mean, heavy_p95) = measure_ticks(&mut heavy, 10, 60);
+    let heavy_delta = heavy_mean - heavy_base_mean;
     println!(
-        "rail-bench heavy scale (60 ticks, 16 trains / 32 cars + active RailBorer + 4 crossings + 82 ground units):\n  heavy total: mean={:.1}us ({:.3} ms/tick), p95={:.1}us ({:.3} ms/tick)",
+        "rail-bench heavy scale (60 ticks, 16 trains / 32 cars + active RailBorer + 4 crossings + 82 ground units):\n  rail-free 82u: mean={:.1}us ({:.3} ms/tick), p95={:.1}us ({:.3} ms/tick)\n  rail+82u (114u): mean={:.1}us ({:.3} ms/tick), p95={:.1}us ({:.3} ms/tick)\n  16-train+borer delta: {:+.1}us ({:+.3} ms/tick)",
+        heavy_base_mean,
+        heavy_base_mean / 1000.0,
+        heavy_base_p95,
+        heavy_base_p95 / 1000.0,
         heavy_mean,
         heavy_mean / 1000.0,
         heavy_p95,
-        heavy_p95 / 1000.0
+        heavy_p95 / 1000.0,
+        heavy_delta,
+        heavy_delta / 1000.0
     );
 }
