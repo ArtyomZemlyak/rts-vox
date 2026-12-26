@@ -2068,13 +2068,13 @@ fn handle_rail_planner_input(
     }
 
     // `Shift+K` uncouples the last car off a stopped allied consist (`P0-10`).
-    if shift_only && !catalog_open && keys.just_pressed(KeyCode::KeyK) {
+    if no_mods && shift && keys.just_pressed(KeyCode::KeyK) {
         if let Some(tid) = selected_train {
             let out = scene.sim.execute_command(Command::UncoupleTrain { train: tid });
             scene.notice = if out.accepted() {
                 format!("Хвостовой вагон отцеплен от состава #{tid}")
             } else {
-                "Не удалось отцепить вагон: остановите состав (≥2 ваг.) на свободном участке".into()
+                "Остановите состав из двух или более вагонов на прямом участке со свободной соседней колеёй".into()
             };
             keys.reset(KeyCode::KeyK);
             return;
@@ -2082,7 +2082,7 @@ fn handle_rail_planner_input(
     }
 
     // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 180 cells, `P0-10`).
-    if no_mods && keys.just_pressed(KeyCode::KeyK) {
+    if no_mods && !shift && keys.just_pressed(KeyCode::KeyK) {
         if let Some(lead) = selected_train {
             let mut rear = selected.iter().find_map(|&uid| {
                 let tid = scene.sim.consist_of(uid)?;

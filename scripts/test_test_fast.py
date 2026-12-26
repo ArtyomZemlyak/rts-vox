@@ -133,6 +133,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(groups["render", "bin:blast", ()].count("rail::tests::"), 1)
         self.assertIn("ui_motion::", groups["render", "bin:blast", ()])
         self.assertIn("probe_with_underpass_ref", groups["nav", "lib", ()])
+        self.assertIn("coarse_search_underpass", groups["nav", "lib", ()])
         self.assertIn("lower_floor_clearance", groups["voxel", "lib", ()])
 
     def test_walking_tiered_suites_exist_and_merge_without_duplicates(self):

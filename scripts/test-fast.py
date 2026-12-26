@@ -44,7 +44,7 @@ SUITES = {
         ("fx", "lib", ["rail::tests::"]),
         ("modding", "lib", ["rail::"]),
         ("voxel", "lib", ["lower_floor_clearance", "all_rail_templates_seat", "locomotive_banks_fit"]),
-        ("nav", "lib", ["probe_with_underpass_ref"]),
+        ("nav", "lib", ["probe_with_underpass_ref", "coarse_search_underpass"]),
         ("sim-core", "lib", RAIL_SIM_FILTERS),
         ("sim-core", "lib", RAIL_SIM_FILTERS, ("foundry",)),
         ("render", "lib", ["registered_foundry_models_bind_validate_and_render_damaged",
