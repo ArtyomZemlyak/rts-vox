@@ -3012,6 +3012,9 @@ impl BlastRange {
                 let routed = order == Order::Move
                     || matches!(order, Order::Dig(_) | Order::Reclaim(_))
                         && request.destination.is_some();
+                if routed && self.rails.is_some() {
+                    self.sync_underpass_ref_for(id, request.destination);
+                }
                 let current = (routed && fallback.is_none()).then(|| self.current_rubble());
                 let mut executor = orders::Executor {
                     units: &mut self.units,

@@ -1296,16 +1296,18 @@ fn find_target_deck_and_slot(
         let half_z = (i32::from(u.body.vol.nz) * i32::from(u.body.mm) / 200).max(16);
         let mut occupied: Vec<[i32; 2]> = Vec::new();
         if let Some(r) = sim.rails.as_ref() {
-            if let Some(&(tid, ci)) = r.unit_to_train.get(&uid) {
-                if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
-                    if let Some(car) = t.cars.get(ci) {
-                        for m in &car.mounted {
-                            occupied.push([
-                                m.local_offset[0].to_int_trunc(),
-                                m.local_offset[2].to_int_trunc(),
-                            ]);
-                        }
-                    }
+            if let Some(car) = r
+                .trains
+                .iter()
+                .flatten()
+                .flat_map(|t| t.cars.iter())
+                .find(|c| c.unit_id == uid)
+            {
+                for m in &car.mounted {
+                    occupied.push([
+                        m.local_offset[0].to_int_trunc(),
+                        m.local_offset[2].to_int_trunc(),
+                    ]);
                 }
             }
         }

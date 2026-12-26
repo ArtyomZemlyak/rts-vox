@@ -1708,6 +1708,9 @@ impl<'a> Probe<'a> {
     /// pose this proof needs no absence of yielding matter: only the floor
     /// participates in its interpolation, approach and bridging samples.
     fn uniform_floor(&self, lo: [i32; 2], hi: [i32; 2]) -> Option<Fx> {
+        if self.underpass_ref.is_some() {
+            return None;
+        }
         let [a, b] = self.yielding.as_slice() else {
             return None;
         };
@@ -2234,6 +2237,9 @@ impl<'a> Probe<'a> {
     /// The prepared tiles prove the complete support and belly footprint is
     /// one bare height. The proof is the same for driving and route search.
     fn flat_pose(&self, pos: [Fx; 2], s: Shape) -> Option<Pose> {
+        if self.underpass_ref.is_some() {
+            return None;
+        }
         // A prepared tile box can prove that every contact sample and every
         // footprint column sees the same bare floor. Do not repeat hundreds
         // of contact and belly probes for a turn on level, empty ground.
@@ -2368,7 +2374,7 @@ impl<'a> Probe<'a> {
             && hi[1] < self.world.nz as i32;
         let large_box =
             in_world && i64::from(hi[0] - lo[0] + 1) * i64::from(hi[1] - lo[1] + 1) >= 4096;
-        if !large_box {
+        if !large_box && self.underpass_ref.is_none() {
             if let Some(profile) = profile {
                 let top = if crush == CrushQuery::None {
                     self.world.prepared_floor_upper(lo, hi, profile)
@@ -2388,7 +2394,7 @@ impl<'a> Probe<'a> {
         // either disabled or already satisfied for a boolean crush flag.
         let first_tile = [lo[0].div_euclid(8), lo[1].div_euclid(8)];
         let last_tile = [hi[0].div_euclid(8), hi[1].div_euclid(8)];
-        let tile_profile = if large_box {
+        let tile_profile = if large_box && self.underpass_ref.is_none() {
             self.resolve_tile_profile(first_tile, last_tile, profile)
         } else {
             None
@@ -3047,6 +3053,8 @@ pub struct Hunt {
     to: [i32; 2],
     /// Materials the probe of each slice treats as yielding.
     yielding: Vec<Mat>,
+    /// Transient sparse 2-layer underpass/tunnel floor reference; never saved.
+    underpass_ref: Option<(u32, u32)>,
     /// What the slices before this one scanned. Answers about the world,
     /// so only as good as the world they came from: [`Hunt::forget`] drops
     /// the changed pages, and the search itself carries on.
@@ -3286,6 +3294,7 @@ impl Hunt {
             head,
             to,
             yielding: ground.yielding.to_vec(),
+            underpass_ref: ground.underpass_ref,
             columns: Columns::default(),
             n,
             rows,
@@ -3534,10 +3543,20 @@ impl Hunt {
         self.pending_connection()
             .is_some_and(|run| run.prefix_open(self.shape, poses))
     }
+    /// Update sparse 2-layer underpass/tunnel reference; drops cached columns on change.
+    pub fn set_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
+        let opt = opt.filter(|&(_, h)| h > 0);
+        if self.underpass_ref != opt {
+            self.underpass_ref = opt;
+            self.columns = Columns::default();
+        }
+    }
     /// Worker-local scratch over the search's already validated columns.
     /// A worker can extend/evict its copy without mutating another worker.
     pub fn sweep_probe<'a>(&self, world: &'a World, rubble: &'a Rubble) -> Probe<'a> {
-        Probe::for_search(world, &self.yielding, self.columns.clone()).with_rubble(rubble)
+        Probe::for_search(world, &self.yielding, self.columns.clone())
+            .with_rubble(rubble)
+            .with_underpass_ref_opt(self.underpass_ref)
     }
     /// Prepared answers must use this search's shape/yielding profile and the
     /// exact world/rubble being advanced. They are discarded after this slice.
@@ -3552,7 +3571,8 @@ impl Hunt {
         let carried = std::mem::take(&mut self.columns);
         let mut ground =
             Probe::for_search(world, &self.yielding, prepared.columns.unwrap_or(carried))
-                .with_rubble(rubble);
+                .with_rubble(rubble)
+                .with_underpass_ref_opt(self.underpass_ref);
         ground.prepared_routes.extend(
             prepared
                 .poses
@@ -3805,6 +3825,7 @@ impl Hunt {
             head: (initial % 8) as i32 * angle::FULL / 8,
             to,
             yielding: yielding.to_vec(),
+            underpass_ref: None,
             columns: Columns::default(),
             n,
             rows,
