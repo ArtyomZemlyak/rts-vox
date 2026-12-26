@@ -1390,6 +1390,25 @@ fn execute_recipe_choice(
                             .then_some(t.id)
                     })
                 })
+            } else if let Some(pr) = scene.sim.published_rail.as_ref() {
+                pr.depots.iter().find(|d| d.unit_id == actor).and_then(|dep| {
+                    let reach = pr.loader_reach_cells.max(60);
+                    let max_cars = usize::from(pr.max_cars_per_train.max(1));
+                    pr.trains.iter().find_map(|t| {
+                        let stopped = t.vel_cells_s.abs() <= 2
+                            && !matches!(
+                                t.state,
+                                sim_core::blast::rail::TrainState::Derailing
+                                    | sim_core::blast::rail::TrainState::DerailSettled
+                            );
+                        (t.allied == dep.allied
+                            && t.edge == dep.edge
+                            && (t.s_cells - dep.s_cells).abs() <= reach
+                            && stopped
+                            && t.car_units.len() < max_cars)
+                            .then_some(t.id)
+                    })
+                })
             } else {
                 None
             };
@@ -1398,14 +1417,18 @@ fn execute_recipe_choice(
             (1, None)
         };
         let deck_lanes = planner_lanes.unwrap_or(depot_lanes).clamp(1, depot_lanes);
+        let deck_slots = if deck_lanes >= 2 { 3u8 } else { 2u8 };
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
             let cmd = if is_rail_depot {
                 Command::QueueRailCar {
                     depot: actor,
                     kind,
-                    lanes_w: if kind == RangeUnitKind::RailDeck { deck_lanes } else { 1 },
-                    len_slots: 2,
+                    lanes_w: match kind {
+                        RangeUnitKind::RailDeck | RangeUnitKind::RailLoco => deck_lanes,
+                        _ => 1,
+                    },
+                    len_slots: if kind == RangeUnitKind::RailDeck { deck_slots } else { 2 },
                     train: couple_train,
                 }
             } else {
@@ -4426,10 +4449,12 @@ pub fn refresh(
                 } else if let Context::Factory(actor) = context {
                     if scene.sim.units[actor].kind == RangeUnitKind::RailDepot {
                         "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый состав · [/] в планировщике — ширина платформы.".into()
-                    } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory
-                        && scene.sim.is_mounted_on_rail(actor)
-                    {
-                        "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()
+                    } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory {
+                        if scene.sim.is_mounted_on_rail(actor) {
+                            "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()
+                        } else {
+                            "Полевой цех: производство со склада · [M] монтаж на широкую бронеплатформу.".into()
+                        }
                     } else if scene.sim.units[actor].kind == RangeUnitKind::GrebenStorage {
                         "Сборка техники: нужны масса склада и местное питание. ПКМ по слоту отменяет заказ.".into()
                     } else if scene.sim.supply_radius() == 0 {
