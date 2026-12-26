@@ -106,6 +106,7 @@ impl RailPlanner {
     }
 
     /// Evaluate prospective track curve validity and approximate matter cost.
+    #[cfg(test)]
     pub fn evaluate_preview(&mut self, tuning: &RailTuning) -> Vec<[f32; 3]> {
         self.evaluate_preview_with_world(tuning, |_, y, _| y, |_, _, _| false)
     }
