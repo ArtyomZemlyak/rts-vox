@@ -156,7 +156,7 @@ def thumbnails(scratch, paths):
 
 
 def build(pairs, out, *, keys=None, previous="До", current="После", title="Полигон",
-          terrain_revision=None):
+          terrain_revision=None, atlas_survey=None):
     if not pairs or not previous or not current or previous == current:
         raise ValueError("Name the two versions and supply at least one pair")
     if any(out.resolve() == folder.resolve() for pair in pairs for folder in pair):
@@ -166,8 +166,17 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
         scratch = Path(work)
         terrain = terrain_stamps(terrain_revision)
         batches = [collect(pair, keys, scratch, terrain=terrain) for pair in pairs]
+        extras = {}
+        if atlas_survey is not None:
+            if __package__:
+                from . import range_atlas
+            else:
+                import range_atlas
+            extras["atlas"], charts = range_atlas.build(atlas_survey, batches)
         pics = sorted(scratch.glob("*.png"))
         thumbnails(scratch, pics)
+        if atlas_survey is not None:
+            range_atlas.publish(out, charts)
         out.mkdir(parents=True, exist_ok=True)
         images = {}
         for original in pics:
@@ -195,10 +204,10 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
                   else "Для камер без позы проверен номер зоны")
     if terrain:
         comparison += " · две версии рельефа при одной планировке"
-    frames[0].update(brand=title, previewOnly=True,
+    frames[0].update(brand=title, previewOnly=True, **extras,
                      note=comparison+" · размер указан для исходного кадра · ссылки открывают JPG")
     viewer.publish(out/"manifest.json", (json.dumps(dict(previous=previous, current=current,
-                   frames=audit), ensure_ascii=False, indent=2, allow_nan=False)+"\n").encode())
+                   frames=audit, **extras), ensure_ascii=False, indent=2, allow_nan=False)+"\n").encode())
     viewer.write_page(out/"index.html", frames)
 
 
@@ -209,6 +218,8 @@ if __name__ == "__main__":
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--terrain-revision", nargs=2, type=Path, metavar=("BEFORE_RON","AFTER_RON"),
                      help="Compare changed height and habitat samples with an identical layout")
+    cli.add_argument("--atlas-survey", type=Path,
+                     help="Add an interactive field map using the exact AFTER ground survey")
     selection = cli.add_mutually_exclusive_group()
     selection.add_argument("--views", nargs="+")
     selection.add_argument("--route", choices=viewer.ROUTES)
@@ -218,4 +229,5 @@ if __name__ == "__main__":
     args = cli.parse_args()
     keys = viewer.ROUTES[args.route] if args.route else args.views
     build(args.pair, args.out, keys=keys, title=args.title,
-          previous=args.left, current=args.right, terrain_revision=args.terrain_revision)
+          previous=args.left, current=args.right, terrain_revision=args.terrain_revision,
+          atlas_survey=args.atlas_survey)

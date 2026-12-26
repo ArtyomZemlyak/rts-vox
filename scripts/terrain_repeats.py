@@ -28,7 +28,7 @@ def unpack(raw):
         raise ValueError("Truncated header")
     magic, width, length, pitch, count, rx, rz, _, digest, *_ = survey.HEADER.unpack_from(raw)
     if (magic, count) not in ((b"RTSVGS05", 14), (b"RTSVGS06", 16), (b"RTSVGS07", 18)) or rx or rz:
-        raise ValueError("Expected an unshifted V05/V06 survey")
+        raise ValueError("Expected an unshifted V05, V06 or V07 survey")
     if pitch != survey.PITCH or min(width, length) < pitch or width % pitch or length % pitch:
         raise ValueError("Invalid survey grid")
     shape = count, length // pitch, width // pitch, 4
@@ -39,7 +39,8 @@ def unpack(raw):
     return np.frombuffer(raw, "u1", offset=survey.HEADER.size).reshape(shape)
 
 
-def projection(camera, size, x, y, z):
+def projected_pixels(camera, size, x, y, z):
+    """Project unbounded points. The caller clips depth and pixel coordinates."""
     if len(camera) != 8 or not np.isfinite(camera).all():
         raise ValueError("Expected eight finite camera parameters")
     eye = np.array(camera[:3], dtype=float)
@@ -57,11 +58,17 @@ def projection(camera, size, x, y, z):
         return sum(a*b for a, b in zip(delta, v))
 
     depth = dot(view)
-    if np.any(depth <= 0):
-        raise ValueError("Patch behind camera")
-    pixels = size[1] / height if height else .5*size[1] / np.tan(.5*np.deg2rad(fov)) / depth
+    pixels = (size[1] / height if height else
+              .5*size[1] / np.tan(.5*np.deg2rad(fov)) / np.where(depth > 0, depth, 1.))
     row = .5*(size[1]-1) - pixels*dot(up)
     col = .5*(size[0]-1) + pixels*dot(right)
+    return row, col, depth
+
+
+def projection(camera, size, x, y, z):
+    row, col, depth = projected_pixels(camera, size, x, y, z)
+    if np.any(depth <= 0):
+        raise ValueError("Patch behind camera")
     if np.any((row < 0) | (col < 0) | (row > size[1]-1) | (col > size[0]-1)):
         raise ValueError("Rectangle extends beyond the captured frame")
     return row, col

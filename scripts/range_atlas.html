@@ -1,0 +1,184 @@
+<style>
+#map-open{font-size:14px;color:var(--accent);display:inline-flex;align-items:center;gap:8px}
+#map-open:hover{background:#383124}
+#atlas{--map-size:min(710px,calc(100svh - 181px),calc(96vw - 365px));padding:0 20px 14px;
+border-radius:11px;background:var(--base);color:var(--text);border:1px solid var(--edge);
+max-width:96vw;max-height:96svh}
+#atlas::backdrop{background:#050805ca;backdrop-filter:blur(4px)}
+body:has(#atlas[open]){overflow:hidden}
+#atlas header{gap:16px;height:68px}
+#atlas h2{flex:auto;font-weight:600;letter-spacing:-.4px;margin:0;font-size:20px}
+#atlas-close{font-size:25px;padding:0 8px}
+#atlas-content{display:grid;grid-template-columns:var(--map-size) 280px;gap:20px}
+#atlas-map{isolation:isolate;position:relative;aspect-ratio:1;border-radius:6px;overflow:hidden;
+background:#191f1b}
+#atlas-map img,#atlas-map svg,#map-scene{position:absolute;width:100%;height:100%;inset:0}
+#atlas-map img{user-select:none;pointer-events:none}
+#atlas-map svg{pointer-events:none}
+#map-region{fill:#13221e;opacity:.36;fill-rule:evenodd;shape-rendering:crispEdges}
+#map-scene button{position:absolute;height:25px;width:25px;border:1px solid #fff9;border-radius:50%;
+background:#14211eec;color:#fff;font-size:12px;padding:0;box-shadow:0 1px 5px #0006;
+transform:translate(-50%,-50%);font-variant-numeric:tabular-nums}
+#map-scene button[aria-pressed=true]{background:var(--accent);border-color:#322418;
+color:#191610;font-weight:700;z-index:2;outline:2px solid #fff;outline-offset:1px}
+#map-link{stroke:#302317;stroke-width:2;vector-effect:non-scaling-stroke}
+#map-aim{fill:var(--accent);stroke:#15150e;stroke-width:1.6;vector-effect:non-scaling-stroke}
+#atlas-list{overflow-y:auto;scrollbar-color:#606758 transparent;scrollbar-width:thin;
+padding:0 6px 0 0;max-height:var(--map-size);overscroll-behavior:contain}
+#atlas-list button{border:1px solid transparent;display:flex;align-items:center;gap:10px;
+font-size:14px;text-align:left;width:100%;padding:6px 8px;border-radius:6px}
+#atlas-list button:focus-visible{outline-offset:-2px}
+#atlas-list button[aria-pressed=true]{border-color:#87683c;background:#383124;color:var(--accent)}
+#atlas-list button>span:first-child{color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+#atlas-list img{width:63px;height:40px;object-fit:cover;border-radius:3px}
+#atlas-list small{display:block;color:var(--soft);font-size:11px;margin-top:3px}
+#atlas footer{display:block;font-size:13px;padding:12px 0 0}
+#atlas-legend{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#atlas-name{color:var(--text);font-size:15px}
+#atlas-help{margin:5px 0 0}
+#map-link,#map-aim{pointer-events:none}
+@media(min-width:761px) and (max-height:580px){#atlas{--map-size:min(444px,48vw)}}
+@media(max-width:800px){#atlas header{display:grid;grid-template-columns:1fr auto;height:auto}
+#atlas nav{grid-row:2;grid-column:span 2}#atlas{padding:0 12px 12px;--map-size:min(88vw,55svh)}
+#atlas-content{grid-template-columns:var(--map-size);gap:10px}
+#atlas-list{max-height:22svh}#atlas-legend{align-items:flex-start;flex-direction:column}}
+</style>
+<dialog id="atlas" aria-labelledby="atlas-heading" aria-describedby="atlas-help">
+<header><h2 id="atlas-heading">Карта ракурсов</h2>
+<nav id="atlas-scales" aria-label="Масштаб карты"></nav>
+<button type="button" id="atlas-close" aria-label="Закрыть карту">×</button></header>
+<div id="atlas-content">
+<div id="atlas-map">
+<img id="map-chart" alt="Рельеф после изменений. Ось Z направлена вверх, ось X вправо.">
+<svg viewBox="0 0 250 250" aria-hidden="true">
+<defs><pattern id="map-grid" width="25" height="25" patternUnits="userSpaceOnUse">
+<path d="M25 0H0V25" fill="none" stroke="#26231d" stroke-width=".58" opacity=".27"/>
+</pattern></defs>
+<rect width="100%" height="100%" fill="url(#map-grid)"/>
+<rect id="map-perimeter" x="100" y="100" width="50" height="50" stroke="#fbf8de" fill="none"
+ stroke-width=".6" stroke-dasharray="2,1.5"/>
+<path id="map-region"/><line id="map-link"/><circle id="map-aim" r="1.7"/>
+</svg><div id="map-scene"></div>
+</div>
+<div id="atlas-list" aria-label="Кадры в текущем освещении"></div>
+</div>
+<footer><div id="atlas-legend"><span id="atlas-name"></span><span id="atlas-unit"></span></div>
+<p id="atlas-help">Светлая область показывает охват камеры без учёта перекрытий. Нажмите номер или миниатюру, чтобы открыть кадр.</p>
+</footer></dialog>
+<script>
+(() => {
+  const atlas = gallery[0].atlas, dialog = el("atlas"), board = el("map-scene");
+  const list = el("atlas-list"), nav = el("atlas-scales"), n = atlas.grid;
+  const open = button(el("old").parentNode, "Карта ракурсов", launch);
+  open.id = "map-open";
+  open.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round"><path d="M1 3l4-2 6 2 4-2v12l-4 2-6-2-4 2zM5 1v12m6-10v12"/></svg>Карта';
+  el("old").before(open);
+  let current = 0, scale = 0, pins = [];
+  const poses = () => atlas.indices[gallery.indexOf(group)].map(i => atlas.poses[i]);
+
+  function coords(point) {
+    const map = atlas.maps[scale];
+    return {x:n*(point.x-map.origin)/map.size, y:n*(1-(point.z-map.origin)/map.size)};
+  }
+  function inside(p) {
+    return p.x >= 0 && p.y >= 0 && p.x <= n && p.y <= n;
+  }
+  function jump(index) {
+    dialog.close();
+    show(index);
+  }
+  function highlight(index, scroll) {
+    current = index;
+    const pose = poses()[index], aim = coords(pose), pin = pins[index];
+    const area = pose.regions[scale];
+    el("map-region").setAttribute("d",area ? "M0 0H"+n+"V"+n+"H0Z"+area : "");
+    for (const id of ["map-aim", "map-link"]) el(id).style.display = inside(aim) ? "" : "none";
+    for (const key of ["x","y"]) {
+      el("map-aim").setAttribute("c"+key,aim[key]);
+      el("map-link").setAttribute(key+"1",aim[key]);
+      el("map-link").setAttribute(key+"2",pin[key]);
+    }
+    const label = group.images[index].title;
+    el("atlas-name").textContent = (index+1)+" · "+label+(inside(aim) ? "" : " · цель за границей карты");
+    for (const bar of [board,list])
+      Array.from(bar.children).forEach((b,i) => b.setAttribute("aria-pressed",i===index));
+    if (scroll) list.children[index].scrollIntoView({block:"nearest"});
+  }
+  function arrange() {
+    // When multiple views aim at the same area, displace the labels only.
+    // The line always leads back to the original look-at point.
+    const spacing = n*28/Math.max(board.offsetWidth,200);
+    pins=[];
+    for (const p of poses()) {
+      const t=coords(p);
+      const bound=v=>Math.max(spacing*.6,Math.min(n-spacing*.6,v));
+      const q = {x:bound(t.x),y:bound(t.y)};
+      let spot=q;
+      for (let k=0;k<700;k++) {
+        const a = k*2.399963, r=spacing*.46*Math.sqrt(k);
+        spot = {x:bound(q.x+r*Math.sin(a)), y:bound(q.y+r*Math.cos(a))};
+        if (pins.every(s => Math.hypot(s.x-spot.x,s.y-spot.y)>=spacing)) break;
+      }
+      const node=board.children[pins.length];
+      node.style.left=100*spot.x/n+"%";
+      node.style.top=100*spot.y/n+"%";
+      node.hidden=!inside(t) && !p.regions[scale];
+      pins.push(spot);
+    }
+    highlight(current,false);
+  }
+  function choose(i) {
+    scale = i;
+    const map=atlas.maps[i];
+    el("map-chart").src=map.image;
+    el("map-perimeter").style.display=scale ? "" : "none";
+    el("atlas-unit").textContent=group.title+"  ·  "+map.size/10000+" км  ·  сетка "+map.size/100+" м";
+    mark(nav,scale);
+    arrange();
+  }
+  function launch() {
+    board.replaceChildren();
+    list.replaceChildren();
+    const points=poses();
+    group.images.forEach((photo,i) => {
+      const p=points[i], pin=button(board,photo.title,()=>jump(i));
+      pin.textContent=i+1;
+      const row=button(list,photo.title,()=>jump(i));
+      const idx=document.createElement("span"), desc=document.createElement("span");
+      const image=new Image(), detail=document.createElement("small");
+      idx.textContent=String(i+1).padStart(2,"0");
+      image.src=photo.preview;
+      image.alt="";
+      desc.textContent=photo.title;
+      const span=photo.camera[6];
+      detail.textContent=(span ? Math.round(span/10)+" м по вертикали" : "Перспектива")+" · "+p.pitch.toLocaleString("ru")+"°";
+      desc.append(detail);
+      row.append(idx,image,desc);
+      for (const b of [pin,row]) {
+        // Opening the modal under the pointer must keep the original view.
+        b.onpointermove=event=>{
+          if (current!==i && (event.movementX || event.movementY)) highlight(i,b===pin);
+        };
+        b.onfocus=()=>highlight(i,b===pin);
+      }
+    });
+    current=position;
+    dialog.showModal();
+    choose(insideInPlay(points[position]) ? 0 : 1);
+    highlight(position,true);
+  }
+  const insideInPlay=p=>p.x>=0 && p.z>=0 && p.x<=atlas.maps[0].size && p.z<=atlas.maps[0].size;
+  atlas.maps.forEach((m,i)=>button(nav,m.title,()=>choose(i)).textContent=m.title);
+  el("atlas-close").onclick=()=>dialog.close();
+  dialog.addEventListener("keydown",event=>{
+    event.stopPropagation();
+    if (["ArrowDown","ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      const step=event.key==="ArrowDown"?1:-1;
+      list.children[(current+list.children.length+step)%list.children.length].focus();
+    }
+  });
+  window.addEventListener("hashchange",()=>{ if (dialog.open) dialog.close(); });
+  new ResizeObserver(()=>{ if (dialog.open) arrange(); }).observe(board);
+})();
+</script>

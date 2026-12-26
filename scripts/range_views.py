@@ -186,6 +186,9 @@ def build_viewer(out, looks, pairs, battle, previous="Исходник"):
 def write_page(path, frames):
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
     payload = json.dumps(frames, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
+    if frames and frames[0].get("atlas"):
+        atlas = Path(__file__).with_name("range_atlas.html").read_text(encoding="utf-8")
+        template = template.replace("</html>", atlas+"\n</html>")
     page = template.replace("/*GALLERY*/[]", payload)
     publish(path, page.encode())
     print(path)
