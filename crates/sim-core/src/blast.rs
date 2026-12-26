@@ -8665,6 +8665,11 @@ impl BlastRange {
     ) -> Option<usize> {
         let (pa, pb) = (shot_point(a), shot_point(b));
         self.shields.iter().position(|s| {
+            if let Some(uid) = s.owner_unit {
+                if !self.units.get(uid).is_some_and(|u| u.status.alive) {
+                    return false;
+                }
+            }
             let d = s.dome();
             let in_a = inside(&d, &pa);
             let in_b = inside(&d, &pb);
@@ -10791,6 +10796,7 @@ impl BlastRange {
             } else {
                 Some(sr.network)
             };
+            r.sync_all_underpass_refs();
         }
         observe("heat", bytes.len() - s.left(), None);
         r.heat = Heat::load(&mut s, &r.world, &r.heat_tuning)?;
@@ -12413,6 +12419,7 @@ impl BlastRange {
         let flight_homes = manual_flight.then(|| (0..self.units.len())
             .map(|id| self.drone_home(id)).collect::<Vec<_>>());
         let driven = self.patrols_running && (!battle_mode || self.battle_movement_active());
+        self.sync_all_underpass_refs();
         if driven && !changed.is_empty() {
             let pass_id = motion::next_traffic_probe_pass();
             let mut traffic_order: Vec<usize> = (0..self.units.len())

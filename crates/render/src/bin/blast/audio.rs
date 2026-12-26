@@ -809,13 +809,6 @@ fn observe_and_play(
     //    (AudioOutput.stream == None) and any post-expires_at / custom-duration tail escape.
     if reset_world || world_silent {
         let _ = pool.silence_world();
-        obs.rail_loop_entity = None;
-        for (re, sink) in &mut rail_loop_sinks {
-            if let Some(s) = sink {
-                s.stop();
-            }
-            commands.entity(re).despawn();
-        }
         for (e, sink) in &live_world_voices {
             if let Some(s) = sink {
                 s.stop();

@@ -30,26 +30,28 @@ use modding::{
 use std::collections::BTreeSet;
 use voxel::store::CS;
 
-/// Use the same live deck test for an immediate order and a moving unit.
-/// False excludes dead, mounted and non-driving units from road braking.
+/// Immediate orders and the pre-navigation update must use the same floor.
+/// The physical gun is outside the unit vector and has no consist slot.
 fn update_passage(
     rails: &RailNetwork,
-    id: usize,
+    id: Option<usize>,
     unit: &mut RangeUnit,
     dest: Option<[i32; 2]>,
-) -> bool {
-    if rails.is_rail_bound(id) || !unit.status.alive || unit.kind.emplacement() {
+) {
+    if id.is_some_and(|id| rails.is_rail_bound(id))
+        || !unit.status.alive
+        || unit.kind.emplacement()
+    {
         unit.motion.set_underpass_ref(None);
-        return false;
+        return;
     }
     let at = unit.motion.pos.map(Fx::to_int_trunc);
     let goal = dest.or(unit.motion.destination);
     let below = rails.foundations.has_passage(&rails.sections, at, goal);
     unit.motion.set_underpass_ref(below.then(|| {
         let height = (u32::from(unit.body.vol.ny) * u32::from(unit.body.mm) / 100).max(16);
-        (at[1].max(0) as u32, height)
+        (BlastRange::quantize_underpass_y(at[1]), height)
     }));
-    true
 }
 
 impl BlastRange {
@@ -164,19 +166,24 @@ impl BlastRange {
         }
         if let Some(r) = &self.rails {
             let &(tid, ci) = r.unit_to_train.get(&id)?;
-            let car = r.trains.get(usize::from(tid))?.as_ref()?.cars.get(ci)?;
-            let slots = car.mounted.iter().map(|m| [
-                m.local_offset[0].to_int_trunc(),
-                m.local_offset[2].to_int_trunc(),
-            ]).collect();
+            let train = r.trains.get(usize::from(tid))?.as_ref()?;
+            if matches!(train.state, TrainState::Derailing | TrainState::DerailSettled) {
+                return None;
+            }
+            let slots = train.cars.get(ci)?.mounted.iter()
+                .map(|m| [m.local_offset[0].to_int_trunc(), m.local_offset[2].to_int_trunc()])
+                .collect();
             return Some((r.tuning.deck_height_cells, slots));
         }
         let view = self.published_rail.as_ref()?;
-        self.consist_of(id)?;
-        let slots = view.deck_slots.iter()
+        let train = view.trains.iter().find(|t| {
+            !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+                && t.car_units.contains(&id)
+        })?;
+        let slots = train.mounted_slots.iter()
             .filter_map(|&(deck, at)| (deck == id).then_some(at))
             .collect();
-        Some((view.deck_height, slots))
+        Some((view.deck_height_cells, slots))
     }
 
     /// Some(0) is an empty consist. None is a producer on the ground.
@@ -218,10 +225,18 @@ impl BlastRange {
                 if r.depots.iter().any(|d| d.unit_id == unit_id) {
                     return true;
                 }
-                let lanes = ((usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100)
+                // Match the underlying track edge's actual lane width (`1..=8`) so depots built
+                // on wide 3..=8-lane mainlines can assemble matching wide `RailDeck` cars and
+                // multi-loco consists in live gameplay!
+                let body_lanes = ((usize::from(u.body.vol.nz) * usize::from(u.body.mm) / 100)
                     .saturating_sub(16)
                     / 40)
                     .clamp(1, 8) as u8;
+                let edge_lanes = r
+                    .nearest_track_point(pos, Some(allied), r.tuning.loader_reach_cells)
+                    .and_then(|(eid, _)| r.edges.get(usize::from(eid)).and_then(|e| e.as_ref()))
+                    .map_or(body_lanes, |e| e.lanes);
+                let lanes = body_lanes.max(edge_lanes).clamp(1, edge_lanes);
                 r.register_depot(unit_id, pos, lanes, allied).is_some()
             }
             RangeUnitKind::RailLoader => {
@@ -417,28 +432,50 @@ impl BlastRange {
         false
     }
 
+    /// Quantize unit floor Y into 8-cell buckets for `underpass_ref` so 1-cell slope climbs
+    /// and walker gait bobbing never thrash navigation column/pose caches every tick.
+    #[inline]
+    fn quantize_underpass_y(uy: i32) -> u32 {
+        (uy.max(0) as u32) & !7
+    }
+
     /// Synchronize sparse 2-layer `underpass_ref` for a single ground unit (also called
     /// before manual `Command::Order` routing so orders issued between ticks immediately
     /// plan paths under elevated rail bridges and through tunnels).
     pub(crate) fn sync_underpass_ref_for(&mut self, unit_id: usize, dest: Option<[i32; 2]>) {
         let Some(r) = &self.rails else { return };
         let Some(u) = self.units.get_mut(unit_id) else { return };
-        update_passage(r, unit_id, u, dest);
+        update_passage(r, Some(unit_id), u, dest);
+    }
+
+    /// Synchronize sparse 2-layer `underpass_ref` across all ground units (plus `self.gun`
+    /// when `physical_gun()` is active). Called at tick start BEFORE early terrain-change and
+    /// coarse/fine planning passes, AND immediately after `restore_inner` so save/restore stays
+    /// bit-exact on rail bridge/tunnel worlds.
+    pub(crate) fn sync_all_underpass_refs(&mut self) {
+        let Some(r) = &self.rails else { return };
+        for (id, unit) in self.units.iter_mut().enumerate() {
+            update_passage(r, Some(id), unit, None);
+        }
+        if self.physical_gun() {
+            update_passage(r, None, &mut self.gun, None);
+        }
     }
 
     /// Apply smooth crossing yield braking to all road vehicles approaching a
-    /// closed `LevelCrossing` (never injects static obstacles into A*), and
-    /// update sparse 2-layer `underpass_ref` hints for ground units near rail
-    /// bridges or tunnels so they can drive underneath decks / through galleries.
+    /// closed `LevelCrossing` (never injects static obstacles into A*).
     pub(crate) fn apply_crossing_yields(&mut self) {
         let Some(r) = &self.rails else { return };
-        let has_crossings = !r.crossings.is_empty();
+        if r.crossings.is_empty() {
+            return;
+        }
         let brake = Fx::from_int(60);
         for (id, u) in self.units.iter_mut().enumerate() {
-            if !update_passage(r, id, u, None) {
-                continue;
-            }
-            if !has_crossings || u.motion.drive.vel <= Fx::ZERO {
+            if r.is_rail_bound(id)
+                || !u.status.alive
+                || u.kind.emplacement()
+                || u.motion.drive.vel <= Fx::ZERO
+            {
                 continue;
             }
             let head = u.motion.drive.head;
@@ -453,7 +490,8 @@ impl BlastRange {
     }
 
     /// Attach a moving one-way faction `RangeShield` dome to `owner_unit` (e.g.,
-    /// a shield generator or fortified car on a train consist).
+    /// a shield generator or fortified car on a train consist). Reuses dead unit-owned
+    /// slots so long matches never exceed the 256-shield envelope cap.
     pub fn spawn_unit_owned_shield(&mut self, owner_unit: usize, radius: i32) -> Option<usize> {
         let u = self.units.get(owner_unit)?;
         if !u.status.alive || radius < 16 {
@@ -461,8 +499,7 @@ impl BlastRange {
         }
         let allied = self.allied(owner_unit);
         let at = u.motion.pos.map(Fx::to_int_trunc);
-        let idx = self.shields.len();
-        self.shields.push(RangeShield {
+        let new_shield = RangeShield {
             at,
             radius,
             charge: self.shield_tuning.capacity,
@@ -470,7 +507,21 @@ impl BlastRange {
             hits: 0,
             allied: Some(allied),
             owner_unit: Some(owner_unit),
-        });
+        };
+        if let Some(dead_idx) = self.shields.iter().position(|s| {
+            s.owner_unit.is_some_and(|oid| {
+                !self.units.get(oid).is_some_and(|ou| ou.status.alive)
+            })
+        }) {
+            self.shields[dead_idx] = new_shield;
+            return Some(dead_idx);
+        }
+        let owned_count = self.shields.iter().filter(|s| s.owner_unit.is_some()).count();
+        if owned_count >= 256 {
+            return None;
+        }
+        let idx = self.shields.len();
+        self.shields.push(new_shield);
         Some(idx)
     }
 
@@ -735,7 +786,9 @@ impl BlastRange {
         t.total_mass_tons = mass_tons.max(20);
     }
 
-    /// Mount an existing building `building_unit` onto a `RailDeck` unit `deck_unit`.
+    /// Mount an existing building `building_unit` onto a stopped `RailDeck` unit `deck_unit`.
+    /// Validates alliance, proximity (`<= 360` cells), stopped host train, building footprint
+    /// compatibility with deck width, and bounded vertical offset.
     pub fn mount_unit_on_rail_deck(
         &mut self,
         deck_unit: usize,
@@ -748,6 +801,9 @@ impl BlastRange {
             return Err("unit kind cannot mount onto a RailDeck");
         }
         let building_kind = b.kind;
+        let b_pos = b.motion.pos;
+        let b_half_x = (i32::from(b.body.vol.nx) * i32::from(b.body.mm) / 200).max(10);
+        let b_half_z = (i32::from(b.body.vol.nz) * i32::from(b.body.mm) / 200).max(10);
         let d = self.units.get(deck_unit).ok_or("unknown deck")?;
         if !d.status.alive || d.kind != RangeUnitKind::RailDeck {
             return Err("host must be a living RailDeck");
@@ -758,9 +814,33 @@ impl BlastRange {
         if self.allied(deck_unit) != self.allied(building_unit) {
             return Err("cannot mount enemy building on allied deck");
         }
-        // Validate offset stays within the host RailDeck footprint.
+        // Check proximity (<= 360 cells = 36 m loading bay reach) so buildings cannot teleport cross-map!
+        let d_pos = d.motion.pos;
+        let dx = i64::from(b_pos[0].to_int_trunc() - d_pos[0].to_int_trunc());
+        let dz = i64::from(b_pos[2].to_int_trunc() - d_pos[2].to_int_trunc());
+        if dx * dx + dz * dz > 360i64 * 360i64 {
+            return Err("building too far from RailDeck");
+        }
+        // Host train must be stopped (or creeping <= 5 cells/s) and not derailed.
+        if let Some(tid) = self.consist_of(deck_unit) {
+            if let Some(r) = &self.rails {
+                if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
+                    if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
+                        return Err("cannot mount onto derailed RailDeck");
+                    }
+                    if t.vel.abs() > Fx::from_int(5) {
+                        return Err("train must stop before mounting buildings");
+                    }
+                }
+            }
+        }
+        // Validate offset & building footprint fit on the host RailDeck (wider buildings require wide decks!).
         let deck_half_x = (i32::from(d.body.vol.nx) * i32::from(d.body.mm) / 200).max(20);
         let deck_half_z = (i32::from(d.body.vol.nz) * i32::from(d.body.mm) / 200).max(16);
+        let b_min_half = b_half_x.min(b_half_z);
+        if b_min_half > deck_half_z + 18 || b_half_x.max(b_half_z) > deck_half_x + 20 {
+            return Err("building too wide for this RailDeck — build a wider multi-lane platform");
+        }
         if offset[0].abs() > deck_half_x || offset[2].abs() > deck_half_z {
             return Err("mount offset outside RailDeck footprint");
         }
@@ -768,9 +848,13 @@ impl BlastRange {
             .rails
             .as_ref()
             .map_or(16, |r| r.tuning.deck_height_cells);
+        let y_off = if offset[1] == 0 { deck_h } else { offset[1] };
+        if y_off < 0 || y_off > deck_h + 8 {
+            return Err("mount vertical offset out of deck bounds");
+        }
         let local_offset = [
             Fx::from_int(offset[0]),
-            Fx::from_int(if offset[1] == 0 { deck_h } else { offset[1] }),
+            Fx::from_int(y_off),
             Fx::from_int(offset[2]),
         ];
         self.ensure_rails()
@@ -917,6 +1001,17 @@ impl BlastRange {
                 continue;
             };
             if train.state == TrainState::DerailSettled {
+                // Even settled derailed ore wagons must breach cargo if their hull is destroyed!
+                for car in &train.cars {
+                    if let Some(cid) = car.cargo {
+                        if !self.units.get(car.unit_id).is_some_and(|u| u.status.alive) {
+                            let held = self.matter.economy.ledger.held(cid);
+                            if held > 0 {
+                                self.matter.economy.ledger.sink(cid, held, Sink::ContainerBreach);
+                            }
+                        }
+                    }
+                }
                 rails.trains[tid] = Some(train);
                 continue;
             }
@@ -951,13 +1046,24 @@ impl BlastRange {
                     let cargo_tons = (self.matter.economy.ledger.held(cid) / 4_000_000) as u32;
                     mass_tons = mass_tons.saturating_add(cargo_tons);
                 }
-                // Drop mounted buildings if their host deck died!
+                // Collapse mounted buildings & drop their shields if their host deck died!
                 let deck_alive = self
                     .units
                     .get(car.unit_id)
                     .is_some_and(|u| u.status.alive);
                 if !deck_alive && !car.mounted.is_empty() {
-                    car.mounted.clear();
+                    for m in car.mounted.drain(..) {
+                        if let Some(mu) = self.units.get_mut(m.unit_id) {
+                            mu.status.alive = false;
+                            mu.status.engine = false;
+                        }
+                        for sh in &mut self.shields {
+                            if sh.owner_unit == Some(m.unit_id) {
+                                sh.charge = 0;
+                                sh.down = self.shield_tuning.overload_ticks;
+                            }
+                        }
+                    }
                     need_cache_rebuild = true;
                 }
                 for m in &car.mounted {
@@ -1053,7 +1159,18 @@ impl BlastRange {
                     let lut_sample = rails.sample_edge_center(train.edge, train.s);
                     let dir_sign = Fx::from_int(if train.dir >= 0 { 1 } else { -1 });
                     for (ci, car) in train.cars.iter_mut().enumerate() {
-                        car.mounted.clear();
+                        for m in car.mounted.drain(..) {
+                            if let Some(mu) = self.units.get_mut(m.unit_id) {
+                                mu.status.alive = false;
+                                mu.status.engine = false;
+                            }
+                            for sh in &mut self.shields {
+                                if sh.owner_unit == Some(m.unit_id) {
+                                    sh.charge = 0;
+                                    sh.down = self.shield_tuning.overload_ticks;
+                                }
+                            }
+                        }
                         if let Some(u) = self.units.get_mut(car.unit_id) {
                             if let Some(cs) = lut_sample {
                                 let tang = [
@@ -1740,19 +1857,22 @@ impl BlastRange {
         self.rails = Some(rails);
         for (dep_uid, edge, s, dep_lanes, allied, mut ord) in completed_orders {
             let store_opt = side_stores[usize::from(!allied)];
+            let role = CarRole::from_kind(ord.kind).unwrap_or(CarRole::FlatDeck);
+            let (lanes_w, len_slots, side_locos) = match role {
+                CarRole::FlatDeck => (ord.lanes_w.clamp(1, dep_lanes), ord.len_slots.clamp(1, 4), 1),
+                CarRole::Locomotive => (1, 2, ord.lanes_w.clamp(1, dep_lanes)),
+                _ => (1, 2, 1),
+            };
             // Support direct coupling onto `ord.target_train` if stopped at this depot!
+            // Pre-validate `can_couple_car(target_tid, lanes_w)` BEFORE spawning any unit or
+            // `Hauler` container so coupling rejection NEVER leaks units or matter!
             let coupled = if let Some(target_tid) = ord.target_train {
                 let can_couple = self.rails.as_ref().is_some_and(|r| {
-                    r.trains
-                        .get(usize::from(target_tid))
-                        .and_then(|o| o.as_ref())
-                        .is_some_and(|t| {
-                            t.allied == allied
-                                && t.edge == edge
-                                && t.vel == Fx::ZERO
-                                && t.cars.len() < usize::from(r.tuning.max_cars_per_train)
-                                && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
-                        })
+                    r.can_couple_car(target_tid, lanes_w)
+                        && r.trains
+                            .get(usize::from(target_tid))
+                            .and_then(|o| o.as_ref())
+                            .is_some_and(|t| t.allied == allied && t.edge == edge && t.vel == Fx::ZERO)
                 });
                 if can_couple {
                     let sample_pos = self
@@ -1760,12 +1880,6 @@ impl BlastRange {
                         .as_ref()
                         .and_then(|r| r.sample_edge_center(edge, s))
                         .map_or([0, 0, 0], |cs| cs.pos.map(Fx::to_int_trunc));
-                    let role = CarRole::from_kind(ord.kind).unwrap_or(CarRole::FlatDeck);
-                    let (lanes_w, len_slots, side_locos) = match role {
-                        CarRole::FlatDeck => (ord.lanes_w.clamp(1, dep_lanes), ord.len_slots.clamp(1, 4), 1),
-                        CarRole::Locomotive => (1, 2, ord.lanes_w.clamp(1, dep_lanes)),
-                        _ => (1, 2, 1),
-                    };
                     if let Ok(uid) = self.spawn_rail_unit_internal(
                         ord.kind,
                         allied,
@@ -1883,6 +1997,132 @@ impl BlastRange {
             .is_some_and(|r| r.near_allied_track(p, allied, super::rail::clearance::PAD))
     }
 
+    /// Test-only helper to stamp prebuilt tracks in battle-phase fixtures without bypassing
+    /// live player authorization checks on `Command::BuildRail`.
+    #[cfg(test)]
+    pub(crate) fn add_prebuilt_rail_for_test(
+        &mut self,
+        waypoints: &[[i32; 3]],
+        lanes: u8,
+        allied: bool,
+    ) -> Result<u16, &'static str> {
+        let had_rails = self.rails.is_some();
+        let mut rails = self
+            .rails
+            .take()
+            .unwrap_or_else(|| RailNetwork::new(RailTuning::stock()));
+        let res = rails.add_track_line(
+            &mut self.world,
+            &mut self.dynamic_spans,
+            waypoints,
+            lanes,
+            allied,
+            true,
+        );
+        if res.is_ok() {
+            self.world.flush();
+        }
+        if res.is_ok() || had_rails {
+            self.rails = Some(rails);
+        }
+        if res.is_ok() {
+            for id in 0..self.units.len() {
+                if self.units[id].status.alive
+                    && !self.unit_under_construction(id)
+                    && matches!(
+                        self.units[id].kind,
+                        RangeUnitKind::RailDepot | RangeUnitKind::RailLoader
+                    )
+                {
+                    let _ = self.try_register_rail_structure(id);
+                }
+            }
+        }
+        res
+    }
+
+    /// Depot queue helper for unified HUD/Production queries (works on both local sim & replicas).
+    pub(crate) fn rail_depot_queue_kinds(&self, depot_uid: usize) -> Option<Vec<RangeUnitKind>> {
+        if let Some(r) = &self.rails {
+            let dep = r.depots.iter().find(|d| d.unit_id == depot_uid)?;
+            return (!dep.queue.is_empty())
+                .then(|| dep.queue.iter().map(|o| o.kind).collect());
+        }
+        let pr = self.published_rail.as_ref()?;
+        let dep = pr.depots.iter().find(|d| d.unit_id == depot_uid)?;
+        (!dep.queue.is_empty()).then(|| dep.queue.iter().map(|&(k, _, _)| k).collect())
+    }
+
+    /// Depot active progress `(elapsed_ticks, total_ticks, paid_iu, price_iu)` for UI/HUD.
+    pub(crate) fn rail_depot_progress(&self, depot_uid: usize) -> Option<(u32, u32, u64, u64)> {
+        if let Some(r) = &self.rails {
+            let dep = r.depots.iter().find(|d| d.unit_id == depot_uid)?;
+            let front = dep.queue.first()?;
+            let secs = self
+                .mining
+                .as_ref()
+                .and_then(|m| m.data().kind(front.kind))
+                .map(|k| k.build_secs)
+                .filter(|&s| s > 0);
+            let total = secs
+                .map(|s| s * TICKS_PER_SECOND as u32)
+                .unwrap_or_else(|| super::rail::DepotOrder::nominal_ticks(front.kind))
+                .max(front.ticks_left)
+                .max(1);
+            let elapsed = total.saturating_sub(front.ticks_left);
+            let price = self.production_cost(front.kind).unwrap_or(0);
+            return Some((elapsed, total, front.paid_iu, price));
+        }
+        let pr = self.published_rail.as_ref()?;
+        let dep = pr.depots.iter().find(|d| d.unit_id == depot_uid)?;
+        let &(kind, elapsed, total) = dep.queue.first()?;
+        let price = self.production_cost(kind).unwrap_or(0);
+        Some((u32::from(elapsed), u32::from(total.max(1)), 0, price))
+    }
+
+    /// All living depots with active build queues (for Global Production HUD).
+    pub(crate) fn rail_depot_active_lines(&self) -> Vec<usize> {
+        if let Some(r) = &self.rails {
+            return r
+                .depots
+                .iter()
+                .filter(|d| {
+                    !d.queue.is_empty()
+                        && self.units.get(d.unit_id).is_some_and(|u| u.status.alive)
+                })
+                .map(|d| d.unit_id)
+                .collect();
+        }
+        self.published_rail
+            .as_ref()
+            .map(|pr| {
+                pr.depots
+                    .iter()
+                    .filter(|d| {
+                        !d.queue.is_empty()
+                            && self.units.get(d.unit_id).is_some_and(|u| u.status.alive)
+                    })
+                    .map(|d| d.unit_id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Cancel the last queued rolling-stock car on `depot_uid` (wired to `Command::Cancel`).
+    pub(crate) fn cancel_rail_depot_order(&mut self, depot_uid: usize, side: bool) -> bool {
+        let Some(r) = &mut self.rails else {
+            return false;
+        };
+        let Some(dep) = r
+            .depots
+            .iter_mut()
+            .find(|d| d.unit_id == depot_uid && d.allied == side)
+        else {
+            return false;
+        };
+        dep.queue.pop().is_some()
+    }
+
     /// Execute any rail-domain `Command`; returns `None` for non-rail commands.
     pub(crate) fn execute_rail_command(
         &mut self,
@@ -1898,7 +2138,11 @@ impl BlastRange {
                 prebuilt,
             } => {
                 let n = usize::from(count).clamp(0, 3);
-                if n < 2 {
+                // Player commands may never lay enemy track or conjure free `prebuilt`
+                // concrete/steel voxels during an active live battle!
+                let prebuilt_allowed =
+                    !prebuilt || !self.battle_mode() || self.battle.phase == battle::Phase::Setup;
+                if n < 2 || !allied || !prebuilt_allowed {
                     Outcome::Rejected
                 } else {
                     let had_rails = self.rails.is_some();
@@ -1984,6 +2228,15 @@ impl BlastRange {
                     .get(depot)
                     .is_some_and(|u| u.status.alive && u.kind == RangeUnitKind::RailDepot)
                     && !self.unit_under_construction(depot);
+                // Read build duration from `data/range-economy.ron` (data-driven, never hardcoded).
+                let ticks = self
+                    .mining
+                    .as_ref()
+                    .and_then(|m| m.data().kind(kind))
+                    .map(|k| k.build_secs)
+                    .filter(|&s| s > 0)
+                    .map(|s| s * TICKS_PER_SECOND as u32)
+                    .unwrap_or_else(|| super::rail::DepotOrder::nominal_ticks(kind));
                 if !kind.rail_car() || !depot_alive {
                     Outcome::Rejected
                 } else if let Some(r) = &mut self.rails {
@@ -1992,13 +2245,6 @@ impl BlastRange {
                         .iter_mut()
                         .find(|d| d.unit_id == depot && d.allied && d.queue.len() < 64)
                     {
-                        let ticks = match kind {
-                            RangeUnitKind::RailLoco => 18 * TICKS_PER_SECOND as u32,
-                            RangeUnitKind::RailWagon => 10 * TICKS_PER_SECOND as u32,
-                            RangeUnitKind::RailDeck => 12 * TICKS_PER_SECOND as u32,
-                            RangeUnitKind::RailBorer => 24 * TICKS_PER_SECOND as u32,
-                            _ => 12 * TICKS_PER_SECOND as u32,
-                        };
                         dep.queue.push(DepotOrder {
                             kind,
                             lanes_w: lanes_w.clamp(1, dep.lanes),
@@ -2021,28 +2267,43 @@ impl BlastRange {
                 offset,
                 yaw,
             } => {
-                if self.mount_unit_on_rail_deck(deck, building, offset, yaw).is_ok() {
+                // Player commands may only mount allied buildings onto allied decks!
+                if self.units.get(deck).is_some_and(|u| u.status.alive)
+                    && self.allied(deck)
+                    && self.mount_unit_on_rail_deck(deck, building, offset, yaw).is_ok()
+                {
                     Outcome::Applied
                 } else {
                     Outcome::Rejected
                 }
             }
             Command::ToggleRailBore { train, enabled } => {
-                if let Some(Some(t)) = self
+                let has_live_borer = self
+                    .rails
+                    .as_ref()
+                    .and_then(|r| r.trains.get(usize::from(train)))
+                    .and_then(|t| t.as_ref())
+                    .is_some_and(|t| {
+                        t.allied
+                            && !matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+                            && t.cars.iter().any(|c| {
+                                c.role == CarRole::TunnelBorer
+                                    && self.units.get(c.unit_id).is_some_and(|u| u.status.alive)
+                            })
+                    });
+                if !has_live_borer {
+                    Outcome::Rejected
+                } else if let Some(Some(t)) = self
                     .rails
                     .as_mut()
                     .and_then(|r| r.trains.get_mut(usize::from(train)))
                 {
-                    if !t.allied {
-                        Outcome::Rejected
+                    t.state = if enabled {
+                        TrainState::Boring
                     } else {
-                        t.state = if enabled {
-                            TrainState::Boring
-                        } else {
-                            TrainState::Idle
-                        };
-                        Outcome::Applied
-                    }
+                        TrainState::Idle
+                    };
+                    Outcome::Applied
                 } else {
                     Outcome::Rejected
                 }

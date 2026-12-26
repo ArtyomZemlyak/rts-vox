@@ -2106,10 +2106,12 @@ impl World {
     /// slab for a lower solid floor within `ref_y + max_step_up` that has at
     /// least `min_headroom` contiguous air cells above it.
     ///
-    /// Returns `Some((floor_y, ceiling_y))` where `floor_y` is the first open
-    /// cell above the lower solid floor (`y + 1`) and `ceiling_y` is the first
-    /// solid cell of the overhead roof above that open cavity. Returns `None`
-    /// on ordinary open ground or when overhead headroom is insufficient.
+    /// Returns `Some((floor_y, ceiling_y, yielding_span))` where `floor_y` is the first
+    /// open/yielding cell above the lower solid floor (`y + 1`), `ceiling_y` is the first
+    /// non-yielding solid cell of the overhead roof above that cavity, and `yielding_span`
+    /// captures any crushable foliage inside the cavity. Scanning stops at
+    /// `ref_y.saturating_sub(max_drop)` so vehicles high above a tunnel never snap down.
+    #[allow(clippy::too_many_arguments)]
     pub fn lower_floor_clearance(
         &self,
         x: u32,
@@ -2117,7 +2119,9 @@ impl World {
         min_headroom: u32,
         ref_y: u32,
         max_step_up: u32,
-    ) -> Option<(u32, u32)> {
+        max_drop: u32,
+        yielding: &[Mat],
+    ) -> Option<(u32, u32, [u16; 2])> {
         if x >= self.nx || z >= self.nz || min_headroom == 0 {
             return None;
         }
@@ -2125,27 +2129,36 @@ impl World {
         if top <= ref_y.saturating_add(min_headroom) {
             return None;
         }
+        let is_rigid = |y: u32| -> bool {
+            self.solid(x, y, z)
+                && (yielding.is_empty() || !yielding.contains(&self.material(x, y, z)))
+        };
         let search_hi = ref_y.saturating_add(max_step_up).min(self.ny.saturating_sub(1));
+        let search_lo = ref_y.saturating_sub(max_drop);
         let mut y = search_hi;
-        // Find the first solid floor cell at or below `search_hi` that has an
-        // air cell directly above it, then verify `>= min_headroom` open air
-        // cells capped by an overhead roof (`ceiling_y < top`).
+        // Find the first rigid solid floor cell in `[search_lo, search_hi]` with a non-rigid
+        // cell directly above it, then verify `>= min_headroom` open/yielding cells capped by
+        // an overhead rigid roof (`ceiling_y < top`).
         loop {
-            if self.solid(x, y, z) {
+            if is_rigid(y) {
                 let floor_y = y + 1;
-                if floor_y + min_headroom <= self.ny && !self.solid(x, floor_y, z) {
+                if floor_y + min_headroom <= self.ny && !is_rigid(floor_y) {
                     let mut air = 0u32;
                     let mut cy = floor_y;
-                    while cy < top && !self.solid(x, cy, z) {
+                    let mut span = [u16::MAX, 0u16];
+                    while cy < top && !is_rigid(cy) {
+                        if self.solid(x, cy, z) {
+                            span = [span[0].min(cy as u16), span[1].max(cy as u16)];
+                        }
                         air += 1;
                         cy += 1;
                     }
                     if air >= min_headroom && cy < top {
-                        return Some((floor_y, cy));
+                        return Some((floor_y, cy, span));
                     }
                 }
             }
-            if y == 0 {
+            if y <= search_lo {
                 break;
             }
             y -= 1;
@@ -5678,13 +5691,27 @@ mod fill_tests {
                 }
             }
         }
+        // Add crushable foliage (mat 4) underneath part of the bridge at (32, 16..20, 32).
+        for y in 16..20 {
+            w.queue_edit(Edit::put(32, y, 32, 4));
+        }
         w.flush();
 
         // Open ground returns None (zero overhead on flat maps).
-        assert_eq!(w.lower_floor_clearance(54, 54, 20, 16, 8), None);
+        assert_eq!(w.lower_floor_clearance(54, 54, 20, 16, 8, 16, &[4, 5]), None);
         // Under the elevated rail bridge: finds floor y=16 and roof y=44!
-        assert_eq!(w.lower_floor_clearance(30, 30, 20, 16, 8), Some((16, 44)));
+        assert_eq!(
+            w.lower_floor_clearance(30, 30, 20, 16, 8, 16, &[4, 5]),
+            Some((16, 44, [u16::MAX, 0]))
+        );
+        // Yielding foliage beneath the bridge is skipped as crushable span `[16, 19]`.
+        assert_eq!(
+            w.lower_floor_clearance(32, 32, 20, 16, 8, 16, &[4, 5]),
+            Some((16, 44, [16, 19]))
+        );
+        // A unit high above (ref_y = 48, max_drop = 16 -> search_lo = 32) never snaps down to y = 16!
+        assert_eq!(w.lower_floor_clearance(30, 30, 20, 48, 8, 16, &[4, 5]), None);
         // Under the low slab with only 10-cell air gap: rejected for 20-cell headroom!
-        assert_eq!(w.lower_floor_clearance(8, 8, 20, 16, 8), None);
+        assert_eq!(w.lower_floor_clearance(8, 8, 20, 16, 8, 16, &[4, 5]), None);
     }
 }

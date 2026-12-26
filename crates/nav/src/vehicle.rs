@@ -1106,18 +1106,23 @@ impl<'a> Probe<'a> {
         if let Some((ref_y, min_headroom)) = self.underpass_ref {
             let ceiling = self.world.column_ceiling(x as u32, z as u32);
             if ceiling > ref_y.saturating_add(min_headroom) {
-                if let Some((lower_floor, roof_y)) =
-                    self.world
-                        .lower_floor_clearance(x as u32, z as u32, min_headroom, ref_y, 12)
-                {
+                if let Some((lower_floor, roof_y, span)) = self.world.lower_floor_clearance(
+                    x as u32,
+                    z as u32,
+                    min_headroom,
+                    ref_y,
+                    16,
+                    16,
+                    self.yielding.as_slice(),
+                ) {
                     let mut f = lower_floor as u16;
                     if let Some(top) = self.rubble.and_then(|r| r.get(&[x, z])) {
-                        if u32::from(*top) <= ref_y.saturating_add(12) {
+                        if u32::from(*top) <= ref_y.saturating_add(16) {
                             f = f.max(*top);
                         }
                     }
                     if u32::from(f).saturating_add(min_headroom) <= roof_y {
-                        return (f, [u16::MAX, 0]);
+                        return (f, span);
                     }
                 }
             }
@@ -3543,12 +3548,29 @@ impl Hunt {
         self.pending_connection()
             .is_some_and(|run| run.prefix_open(self.shape, poses))
     }
-    /// Update sparse 2-layer underpass/tunnel reference; drops cached columns on change.
+    /// Update sparse 2-layer underpass/tunnel reference; invalidates cached columns,
+    /// probed poses, and in-flight connection sweeps so save/restore stays bit-identical.
     pub fn set_underpass_ref(&mut self, opt: Option<(u32, u32)>) {
         let opt = opt.filter(|&(_, h)| h > 0);
         if self.underpass_ref != opt {
             self.underpass_ref = opt;
             self.columns = Columns::default();
+            self.poses = fx::lookup::Lookup::new();
+            if let Some(pending) = &mut self.prelude {
+                if let Some(run) = &mut pending.straight {
+                    run.restart();
+                } else {
+                    pending.goal_cursor = 0;
+                }
+            }
+            if let Some((_, _, run)) = &mut self.connection {
+                run.restart();
+            }
+            if let Some(e) = &mut self.expansion {
+                if let Some((_, _, run)) = &mut e.pending {
+                    run.restart();
+                }
+            }
         }
     }
     /// Worker-local scratch over the search's already validated columns.

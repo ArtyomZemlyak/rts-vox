@@ -102,7 +102,7 @@ impl Index {
             s.state.passable()
                 && match s.kind {
                     SectionKind::Bridge => y < s.bbox_min[1],
-                    SectionKind::Tunnel => y < s.bbox_max[1],
+                    SectionKind::Tunnel => y >= s.bbox_min[1] - 12 && y < s.bbox_max[1],
                     _ => false,
                 }
         };
@@ -193,7 +193,7 @@ mod tests {
                 let x = b.lo[0] + PAD;
                 let z = b.lo[1] + PAD;
                 for u in [x - 121, x - 120, x, x + 279, x + 280] {
-                    for y in [49, 50, 86, 87] {
+                    for y in [37, 38, 49, 50, 86, 87] {
                         for dest in [
                             None,
                             Some([u, z + 56]),
@@ -204,7 +204,9 @@ mod tests {
                             let expected = sections.iter().flatten().any(|s| {
                                 let below = match s.kind {
                                     SectionKind::Bridge => y < s.bbox_min[1],
-                                    SectionKind::Tunnel => y < s.bbox_max[1],
+                                    SectionKind::Tunnel => {
+                                        y >= s.bbox_min[1] - 12 && y < s.bbox_max[1]
+                                    }
                                     _ => false,
                                 };
                                 below

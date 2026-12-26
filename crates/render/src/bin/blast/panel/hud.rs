@@ -254,7 +254,7 @@ fn button_icon(
         }
         let e = label(p, font, text, 13.0, theme::TEXT);
         if let Action::SelectUnit(id) = action {
-            let tid = if id < 64 { 100 + id as u16 } else { 1000 + id as u16 };
+            let tid = if id < 64 { 100 + id as u16 } else { 10_000 + id as u16 };
             p.commands().entity(e).insert(HudText(tid));
         } else if action == Action::Pause {
             p.commands().entity(e).insert(HudText(4));
@@ -455,7 +455,7 @@ fn spawn_roster_tile(
             }
         });
         let text_id = match slot {
-            RosterSlot::Unit(id) => if id < 64 { 100 + id as u16 } else { 1000 + id as u16 },
+            RosterSlot::Unit(id) => if id < 64 { 100 + id as u16 } else { 10_000 + id as u16 },
             RosterSlot::Kind(idx) => 2200 + idx as u16,
         };
         p.spawn((
@@ -2685,8 +2685,8 @@ pub fn refresh(
                 } else {
                     theme::MUTED
                 }),
-                n if (100..164).contains(&n) || (1064..1000 + modding::range::MAX_RANGE_UNITS as u16).contains(&n) => {
-                    let unit_id = if n < 164 { (n - 100) as usize } else { (n - 1000) as usize };
+                n if (100..164).contains(&n) || (10_064..10_000 + modding::range::MAX_RANGE_UNITS as u16).contains(&n) => {
+                    let unit_id = if n < 164 { (n - 100) as usize } else { (n - 10_000) as usize };
                     Some(if selected_ids.contains(&unit_id) {
                         Color::WHITE
                     } else {
@@ -2837,8 +2837,8 @@ pub fn refresh(
                         )
                     },
                 ),
-            n if (100..164).contains(&n) || (1064..1000 + modding::range::MAX_RANGE_UNITS as u16).contains(&n) => {
-                let unit_id = if n < 164 { (n - 100) as usize } else { (n - 1000) as usize };
+            n if (100..164).contains(&n) || (10_064..10_000 + modding::range::MAX_RANGE_UNITS as u16).contains(&n) => {
+                let unit_id = if n < 164 { (n - 100) as usize } else { (n - 10_000) as usize };
                 view.units.get(unit_id).map_or_else(String::new, |u| {
                     format!("{} {:02}", crate::unit_names::names(u.kind).short, unit_id + 1)
                 })
