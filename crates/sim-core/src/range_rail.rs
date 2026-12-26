@@ -103,6 +103,63 @@ pub fn track_headroom_clear(
     blocked * 4 <= samples
 }
 
+fn track_sections(total: Fx, cells: i32) -> impl ExactSizeIterator<Item = (Fx, Fx)> {
+    let count = ((total.to_int_trunc() + cells - 1) / cells).max(1) as u32;
+    let length = Fx::from_int(cells);
+    (0..count).map(move |i| {
+        let start = length.mul(Fx::from_int(i as i32)).min(total);
+        let end = if i + 1 == count { total }
+            else { length.mul(Fx::from_int((i + 1) as i32)).min(total) };
+        (start, end)
+    })
+}
+
+fn section_probes(s0: Fx, s1: Fx) -> impl Iterator<Item = Fx> {
+    let stride = Fx::from_int(CHORD_STEP_CELLS);
+    std::iter::successors(Some(s0), move |s| {
+        (*s < s1).then(|| s.add(stride).min(s1))
+    })
+}
+
+fn bridge_span(samples: u32, gaps: u32) -> bool {
+    samples > 0 && gaps * 3 >= samples
+}
+
+fn section_cost(tuning: &RailTuning, lanes: u8, span: Fx, bridge: bool) -> u64 {
+    let rate = if bridge {
+        tuning.bridge_cost_iu_per_lane_cell
+    } else {
+        tuning.track_cost_iu_per_lane_cell
+    };
+    (span.to_int_trunc().max(1) as u64)
+        .saturating_mul(u64::from(lanes))
+        .saturating_mul(rate)
+}
+
+/// Classify and bill whole sections just as the builder does. Counting
+/// individual over-water samples gives a different price near the abutment.
+pub fn quote_track(
+    tuning: &RailTuning, lanes: u8, lut: &[ChordSample], total: Fx,
+    ground_y_at: impl Fn(i32, i32, i32) -> i32,
+) -> (u64, bool) {
+    let mut price = 0u64;
+    let mut any_bridge = false;
+    for (s0, s1) in track_sections(total, tuning.section_len_cells) {
+        let mut samples = 0;
+        let mut gaps = 0;
+        for s in section_probes(s0, s1) {
+            let [x, y, z] = sample_lut(lut, total, s).pos.map(Fx::to_int_trunc);
+            samples += 1;
+            let gap = y.saturating_sub(ground_y_at(x, y, z));
+            gaps += u32::from(gap >= tuning.bridge_min_clearance_cells);
+        }
+        let bridge = bridge_span(samples, gaps);
+        any_bridge |= bridge;
+        price = price.saturating_add(section_cost(tuning, lanes, s1.sub(s0), bridge));
+    }
+    (price, any_bridge)
+}
+
 /// Share the same chord table with the planner and both command paths. Only
 /// the authoritative network checks live junctions and claims capacity.
 pub struct TrackGeometry {
@@ -1491,10 +1548,8 @@ impl RailNetwork {
         }
 
         // Pre-validate slot capacities BEFORE mutating `self.nodes`/`self.edges` (`P1-04`).
-        let sec_len = Fx::from_int(self.tuning.section_len_cells);
-        let count = ((total_len.to_int_trunc() + self.tuning.section_len_cells - 1)
-            / self.tuning.section_len_cells)
-            .max(1);
+        let sections = track_sections(total_len, self.tuning.section_len_cells);
+        let count = sections.len();
         let need_nodes = usize::from(existing_a.is_none()) + usize::from(existing_b.is_none());
         let free_nodes = self.nodes.iter().filter(|n| n.is_none()).count()
             + self.tuning.max_nodes.saturating_sub(self.nodes.len());
@@ -1508,7 +1563,7 @@ impl RailNetwork {
         if free_edges < 1 {
             return Err("edge capacity reached");
         }
-        if free_sections < count as usize {
+        if free_sections < count {
             return Err("section capacity reached");
         }
 
@@ -1516,7 +1571,7 @@ impl RailNetwork {
         // interior of an existing straight passable edge (`P1-16`), provided spare slots exist.
         let mut resolved_a = existing_a;
         let mut resolved_b = existing_b;
-        if resolved_a.is_none() && free_edges >= 2 && free_sections >= count as usize + 2 {
+        if resolved_a.is_none() && free_edges >= 2 && free_sections >= count + 2 {
             resolved_a = self.try_split_edge_at(world, wp_start, allied);
         }
         if resolved_b.is_none() {
@@ -1524,7 +1579,7 @@ impl RailNetwork {
                 + self.tuning.max_edges.saturating_sub(self.edges.len());
             let cur_free_secs = self.sections.iter().filter(|s| s.is_none()).count()
                 + self.tuning.max_sections.saturating_sub(self.sections.len());
-            if cur_free_edges >= 2 && cur_free_secs >= count as usize + 2 {
+            if cur_free_edges >= 2 && cur_free_secs >= count + 2 {
                 resolved_b = self.try_split_edge_at(world, wp_end, allied);
             }
         }
@@ -1602,18 +1657,12 @@ impl RailNetwork {
         } else {
             self.tuning.wide_clearance_height_cells
         };
-        let mut section_ids = Vec::with_capacity(count as usize);
+        let mut section_ids = Vec::with_capacity(count);
         let mut any_bridge = false;
         let mut bridge_min = [i32::MAX; 3];
         let mut bridge_max = [i32::MIN; 3];
 
-        for i in 0..count {
-            let s0 = sec_len.mul(Fx::from_int(i)).min(total_len);
-            let s1 = if i + 1 == count {
-                total_len
-            } else {
-                sec_len.mul(Fx::from_int(i + 1)).min(total_len)
-            };
+        for (s0, s1) in sections {
             let (kind, bbox_min, bbox_max, trench_depth, has_roof, target_cells) =
                 self.classify_section(world, &lut, total_len, s0, s1, lanes, half_w, clear_h);
             if kind == SectionKind::Bridge {
@@ -1623,15 +1672,9 @@ impl RailNetwork {
                     bridge_max[a] = bridge_max[a].max(bbox_max[a]);
                 }
             }
-            let len_cells = (s1.sub(s0).to_int_trunc()).max(1) as u64;
-            let unit_cost = if kind == SectionKind::Bridge {
-                self.tuning.bridge_cost_iu_per_lane_cell
-            } else {
-                self.tuning.track_cost_iu_per_lane_cell
-            };
-            let total_cost = len_cells
-                .saturating_mul(u64::from(lanes))
-                .saturating_mul(unit_cost);
+            let total_cost = section_cost(
+                &self.tuning, lanes, s1.sub(s0), kind == SectionKind::Bridge,
+            );
             let state = if prebuilt {
                 SectionState::Operational
             } else {
@@ -1702,11 +1745,9 @@ impl RailNetwork {
         let mut bridge_samples = 0u32;
         let mut roof_samples = 0u32;
         let mut trench_depth_sum = 0i64;
-        let mut s = s0;
-        let stride = Fx::from_int(8);
         let pitch = Fx::from_int(self.tuning.lane_pitch_cells);
 
-        while s <= s1 {
+        for s in section_probes(s0, s1) {
             let cs = sample_lut(lut, total_len, s);
             let cx = cs.pos[0].to_int_trunc();
             let cy = cs.pos[1].to_int_trunc();
@@ -1780,10 +1821,6 @@ impl RailNetwork {
             }
             trench_depth_sum += i64::from(side_h[0].min(side_h[1]));
             samples += 1;
-            if s == s1 {
-                break;
-            }
-            s = s.add(stride).min(s1);
         }
 
         let avg_trench = if samples > 0 {
@@ -1792,7 +1829,7 @@ impl RailNetwork {
             0
         };
         let has_roof = samples > 0 && roof_samples * 2 >= samples;
-        let kind = if samples > 0 && bridge_samples * 3 >= samples {
+        let kind = if bridge_span(samples, bridge_samples) {
             SectionKind::Bridge
         } else if has_roof {
             SectionKind::Tunnel

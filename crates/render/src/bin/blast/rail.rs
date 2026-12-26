@@ -163,36 +163,12 @@ impl RailPlanner {
                 })
                 .collect();
         }
-        let mut bridge_samples = 0u64;
-        for c in &lut {
-            let x = c.pos[0].to_int_trunc();
-            let y = c.pos[1].to_int_trunc();
-            let z = c.pos[2].to_int_trunc();
-            let gy = ground_y_at(x, y, z);
-            if y.saturating_sub(gy) >= tuning.bridge_min_clearance_cells {
-                bridge_samples += 1;
-            }
-        }
+        let (price, bridge) = sim_core::blast::rail::quote_track(
+            tuning, self.lanes, &lut, total_len, ground_y_at,
+        );
         self.valid = true;
-        let len_cells = total_len.to_int_trunc().max(1) as u64;
-        let bridge_len = bridge_samples.saturating_mul(8).min(len_cells);
-        let surface_len = len_cells.saturating_sub(bridge_len);
-        let base_cost = surface_len
-            .saturating_mul(u64::from(self.lanes))
-            .saturating_mul(tuning.track_cost_iu_per_lane_cell);
-        let bridge_rate = tuning
-            .bridge_cost_iu_per_lane_cell
-            .max(tuning.track_cost_iu_per_lane_cell);
-        // `bridge_cost_iu_per_lane_cell` already includes girders + piers on the server (`P2-1`).
-        let bridge_extra = bridge_len
-            .saturating_mul(u64::from(self.lanes))
-            .saturating_mul(bridge_rate);
-        self.reason = if bridge_samples > 0 {
-            "Мост (опоры)"
-        } else {
-            "Путь корректен"
-        };
-        self.est_cost_iu = base_cost.saturating_add(bridge_extra);
+        self.reason = if bridge { "Мост (опоры)" } else { "Путь корректен" };
+        self.est_cost_iu = price;
         lut.iter()
             .map(|c| {
                 [
@@ -1794,7 +1770,7 @@ fn handle_rail_planner_input(
             if x < 0 || z < 0 || x >= nx as i32 || z >= nz as i32 {
                 return y;
             }
-            let top = (y.saturating_sub(2)).clamp(1, ny as i32 - 1);
+            let top = y.saturating_sub(1).clamp(0, ny as i32 - 1);
             for yy in (0..=top).rev() {
                 if sim.world.solid(x as u32, yy as u32, z as u32) {
                     return yy + 1;
@@ -2685,6 +2661,14 @@ mod tests {
         let _ = p.evaluate_preview_with_world(ws, &custom_tuning, |_, _, _| 0, |_, _, _| false);
         assert!(p.valid);
         assert_eq!(p.est_cost_iu, 320 * 1000);
+        // Of 21 probes on the first 16 m section, 6 gaps keep the
+        // embankment, 7 trigger the girder tariff for that whole section.
+        for (limit, expected) in [(144, 320 * 100), (152, 160 * (1000 + 100))] {
+            let _ = p.evaluate_preview_with_world(ws, &custom_tuning,
+                |x, y, _| if x < limit { 0 } else { y }, |_, _, _| false);
+            assert!(p.valid);
+            assert_eq!(p.est_cost_iu, expected);
+        }
     }
 
     #[test]
