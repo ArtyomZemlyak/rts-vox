@@ -2180,6 +2180,23 @@ fn polish_rail_field_factory_rally_loader_buffer_drain_and_stock_skirmish_28() {
     let snap = r_skirm.snapshot();
     let mut restored_skirm = BlastRange::restore(cfg, &snap).expect("skirmish 28 snapshot restores");
     assert_eq!(r_skirm.state_hash(), restored_skirm.state_hash());
+    // Client replica must receive both starting trains AND wide 3x3 RailDeck voxel geometry!
+    let replica = r_skirm.build_replica().expect("skirmish 28 replica builds");
+    assert_eq!(replica.units.len(), r_skirm.units.len());
+    let deck_uid = r_skirm.rails.as_ref().unwrap().trains[0].as_ref().unwrap().cars[1].unit_id;
+    assert_eq!(
+        (
+            replica.units[deck_uid].body.vol.nx,
+            replica.units[deck_uid].body.vol.nz,
+            replica.units[deck_uid].body.mm,
+        ),
+        (
+            r_skirm.units[deck_uid].body.vol.nx,
+            r_skirm.units[deck_uid].body.vol.nz,
+            r_skirm.units[deck_uid].body.mm,
+        ),
+        "client replica must sync custom wide 3x3 RailDeck voxel body dimensions"
+    );
     for _ in 0..5 {
         r_skirm.step();
         restored_skirm.step();
