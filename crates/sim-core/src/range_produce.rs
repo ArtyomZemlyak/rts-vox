@@ -859,6 +859,62 @@ impl BlastRange {
         }
     }
 
+    /// Available for this line in isolation, before competing orders.
+    /// Automatic supply construction can spend the store and the nearest
+    /// commander's tank. The production phase may then draw from other
+    /// commanders in reach. No money or matter moves when quoting the UI.
+    pub fn production_accessible_matter(&self, id: usize) -> Option<Amount> {
+        let factory = self.units.get(id).filter(|u| u.status.alive)?;
+        let allied = self.allied(id);
+        let reach2 = self.commander_supply_reach().pow(2);
+        let at = factory.motion.pos;
+        let mut reserve = 0u64;
+        let mut nearest = None;
+        for (cid, unit) in self.units.iter().enumerate() {
+            if unit.kind != RangeUnitKind::Commander || !unit.status.alive
+                || self.allied(cid) != allied || self.unit_under_construction(cid)
+            {
+                continue;
+            }
+            let pos = unit.motion.pos;
+            let dx = i64::from(pos[0].to_int_trunc() - at[0].to_int_trunc());
+            let dz = i64::from(pos[2].to_int_trunc() - at[2].to_int_trunc());
+            let d = dx*dx + dz*dz;
+            if d <= reach2 {
+                let held = self.tank_fill(cid).map_or(0, |(h, _)| h);
+                reserve = reserve.saturating_add(held);
+                if held > 0 && nearest.is_none_or(|(best, _)| d < best) {
+                    nearest = Some((d, held));
+                }
+            }
+        }
+        // An empty mounted consist is still a local source. Do not also
+        // count the remote base when the production line uses its wagons.
+        if factory.kind == RangeUnitKind::RailFieldFactory {
+            if let Some(held) = self.rail_factory_cargo(id) {
+                return Some(held.saturating_add(reserve));
+            }
+        }
+        let store = self.side_store(allied).map_or(0, |(h, _)| h);
+        if !is_factory(factory.kind) || self.supply_radius() == 0 {
+            return Some(store.saturating_add(reserve));
+        }
+        let Some((_, _, cost)) = self.factory_supply_quote(id) else {
+            return Some(reserve);
+        };
+        // A shorter or replacement connection reuses what was paid into
+        // its pipe container, just as in production_phase.
+        let paid = self.mining.as_ref()
+            .and_then(|m| m.production.as_ref())
+            .and_then(|p| p.pipes.get(&id))
+            .map_or(0, |p| self.matter.economy.ledger.held(p.container));
+        let missing = cost.saturating_sub(paid);
+        if store.saturating_add(nearest.map_or(0, |(_, held)| held)) < missing {
+            return Some(reserve);
+        }
+        Some(store.saturating_add(reserve).saturating_sub(missing))
+    }
+
     /// Closest completed allied storage, distance and one-off connection cost.
     pub fn factory_supply_quote(&self, id: usize) -> Option<(usize, u32, Amount)> {
         if !self.units.get(id).is_some_and(|u| is_factory(u.kind)) { return None; }

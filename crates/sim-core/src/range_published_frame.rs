@@ -1137,7 +1137,13 @@ impl BlastRange {
 
         self.shields.clone_from(&frame.shields);
         self.shield_hits.clone_from(&frame.shield_hits);
-        self.published_rail = frame.rail.clone();
+        // A checkout/checkin can leave a complete but obsolete rail network
+        // in the read replica. Its container IDs belong to the previous
+        // ledger. After publication only the frame owns the train mapping.
+        if self.is_replica() {
+            self.rails = None;
+        }
+        self.published_rail.clone_from(&frame.rail);
         if let Some(s) = &frame.streams {
             self.streams.clone_from(s);
         }

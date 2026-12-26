@@ -7772,6 +7772,7 @@ impl BlastRange {
             self.collapse = collapse;
             self.published_explosion_or_section_busy = None;
             self.published_unloading_bays = None;
+            self.published_rail = None;
             self.matter.published_felling_pending = None;
             self.kinetic.published_pending = None;
             self.battle.published_wave_progress = None;

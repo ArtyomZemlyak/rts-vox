@@ -30,6 +30,28 @@ use modding::{
 use std::collections::BTreeSet;
 use voxel::store::CS;
 
+/// Use the same live deck test for an immediate order and a moving unit.
+/// False excludes dead, mounted and non-driving units from road braking.
+fn update_passage(
+    rails: &RailNetwork,
+    id: usize,
+    unit: &mut RangeUnit,
+    dest: Option<[i32; 2]>,
+) -> bool {
+    if rails.is_rail_bound(id) || !unit.status.alive || unit.kind.emplacement() {
+        unit.motion.set_underpass_ref(None);
+        return false;
+    }
+    let at = unit.motion.pos.map(Fx::to_int_trunc);
+    let goal = dest.or(unit.motion.destination);
+    let below = rails.foundations.has_passage(&rails.sections, at, goal);
+    unit.motion.set_underpass_ref(below.then(|| {
+        let height = (u32::from(unit.body.vol.ny) * u32::from(unit.body.mm) / 100).max(16);
+        (at[1].max(0) as u32, height)
+    }));
+    true
+}
+
 impl BlastRange {
     /// Lazily initialize `RailNetwork` with stock `data/rail.ron` tuning.
     pub fn ensure_rails(&mut self) -> &mut RailNetwork {
@@ -39,12 +61,20 @@ impl BlastRange {
 
     #[inline]
     pub fn is_rail_bound(&self, id: usize) -> bool {
-        self.rails.as_ref().is_some_and(|r| r.is_rail_bound(id))
+        self.consist_of(id).is_some()
     }
 
     #[inline]
     pub fn is_mounted_on_rail(&self, id: usize) -> bool {
-        self.rails.as_ref().is_some_and(|r| r.is_mounted(id))
+        if let Some(r) = &self.rails {
+            return r.is_mounted(id);
+        }
+        self.published_rail.as_ref().is_some_and(|pr| {
+            pr.trains.iter().any(|t| {
+                t.state != TrainState::DerailSettled
+                    && t.mounted_units.iter().any(|&(m, _)| m == id)
+            })
+        })
     }
 
     /// True if heavy artillery mounted on a `RailDeck` has come to a stop and
@@ -81,8 +111,9 @@ impl BlastRange {
             pr.trains
                 .iter()
                 .find(|t| {
-                    t.car_units.contains(&id)
-                        || t.mounted_units.iter().any(|&(m, _)| m == id)
+                    t.state != TrainState::DerailSettled
+                        && (t.car_units.contains(&id)
+                            || t.mounted_units.iter().any(|&(m, _)| m == id))
                 })
                 .map(|t| t.id)
         })
@@ -123,6 +154,49 @@ impl BlastRange {
                 .find(|&&(uid, _, _)| uid == unit_id)
                 .map(|&(_, held, cap)| (held, cap))
         })
+    }
+
+    /// Return the deck height and occupied anchor points for a placement
+    /// order. A loose or fully derailed vehicle cannot receive buildings.
+    pub fn rail_deck_layout(&self, id: usize) -> Option<(i32, Vec<[i32; 2]>)> {
+        if self.units.get(id)?.kind != RangeUnitKind::RailDeck {
+            return None;
+        }
+        if let Some(r) = &self.rails {
+            let &(tid, ci) = r.unit_to_train.get(&id)?;
+            let car = r.trains.get(usize::from(tid))?.as_ref()?.cars.get(ci)?;
+            let slots = car.mounted.iter().map(|m| [
+                m.local_offset[0].to_int_trunc(),
+                m.local_offset[2].to_int_trunc(),
+            ]).collect();
+            return Some((r.tuning.deck_height_cells, slots));
+        }
+        let view = self.published_rail.as_ref()?;
+        self.consist_of(id)?;
+        let slots = view.deck_slots.iter()
+            .filter_map(|&(deck, at)| (deck == id).then_some(at))
+            .collect();
+        Some((view.deck_height, slots))
+    }
+
+    /// Some(0) is an empty consist. None is a producer on the ground.
+    pub(crate) fn rail_factory_cargo(&self, id: usize) -> Option<u64> {
+        if let Some(r) = &self.rails {
+            let &(tid, _, _, _) = r.mounted_to_car.get(&id)?;
+            let train = r.trains.get(usize::from(tid))?.as_ref()?;
+            return Some(train.cars.iter()
+                .filter_map(|car| car.cargo)
+                .map(|cid| self.matter.economy.ledger.held(cid))
+                .fold(0, u64::saturating_add));
+        }
+        let view = self.published_rail.as_ref()?;
+        let train = view.trains.iter().find(|t| {
+            t.state != TrainState::DerailSettled && t.mounted_units.iter().any(|&(uid, _)| uid == id)
+        })?;
+        Some(view.wagon_cargo.iter()
+            .filter(|(uid, _, _)| train.car_units.contains(uid))
+            .map(|&(_, held, _)| held)
+            .fold(0, u64::saturating_add))
     }
 
     /// Auto-register a finished `RailDepot` or `RailLoader` onto the nearest allied track.
@@ -349,38 +423,7 @@ impl BlastRange {
     pub(crate) fn sync_underpass_ref_for(&mut self, unit_id: usize, dest: Option<[i32; 2]>) {
         let Some(r) = &self.rails else { return };
         let Some(u) = self.units.get_mut(unit_id) else { return };
-        if r.is_rail_bound(unit_id) || !u.status.alive || u.kind.emplacement() {
-            u.motion.set_underpass_ref(None);
-            return;
-        }
-        let ux = u.motion.pos[0].to_int_trunc();
-        let uy = u.motion.pos[1].to_int_trunc();
-        let uz = u.motion.pos[2].to_int_trunc();
-        let goal = dest.or(u.motion.destination);
-        let (x_lo, x_hi, z_lo, z_hi) = match goal {
-            Some([gx, gz]) => (ux.min(gx), ux.max(gx), uz.min(gz), uz.max(gz)),
-            None => (ux, ux, uz, uz),
-        };
-        let near_underpass = r.sections.iter().flatten().any(|sec| {
-            let y_ok = match sec.kind {
-                super::rail::SectionKind::Bridge => uy < sec.bbox_min[1],
-                super::rail::SectionKind::Tunnel => uy < sec.bbox_max[1],
-                _ => false,
-            };
-            y_ok && matches!(
-                sec.state,
-                SectionState::Operational | SectionState::Damaged | SectionState::Flooded
-            ) && x_hi >= sec.bbox_min[0] - 120
-                && x_lo <= sec.bbox_max[0] + 120
-                && z_hi >= sec.bbox_min[2] - 120
-                && z_lo <= sec.bbox_max[2] + 120
-        });
-        if near_underpass {
-            let body_h = ((u32::from(u.body.vol.ny) * u32::from(u.body.mm)) / 100).max(16);
-            u.motion.set_underpass_ref(Some((uy.max(0) as u32, body_h)));
-        } else {
-            u.motion.set_underpass_ref(None);
-        }
+        update_passage(r, unit_id, u, dest);
     }
 
     /// Apply smooth crossing yield braking to all road vehicles approaching a
@@ -390,51 +433,10 @@ impl BlastRange {
     pub(crate) fn apply_crossing_yields(&mut self) {
         let Some(r) = &self.rails else { return };
         let has_crossings = !r.crossings.is_empty();
-        // Collect bounding boxes + kind of elevated Bridge and roofed Tunnel sections once.
-        let mut underpass_boxes: Vec<(super::rail::SectionKind, [i32; 3], [i32; 3])> = Vec::new();
-        for sec in r.sections.iter().flatten() {
-            if matches!(sec.kind, super::rail::SectionKind::Bridge | super::rail::SectionKind::Tunnel)
-                && matches!(
-                    sec.state,
-                    SectionState::Operational | SectionState::Damaged | SectionState::Flooded
-                )
-            {
-                underpass_boxes.push((sec.kind, sec.bbox_min, sec.bbox_max));
-            }
-        }
         let brake = Fx::from_int(60);
         for (id, u) in self.units.iter_mut().enumerate() {
-            if r.is_rail_bound(id) || !u.status.alive || u.kind.emplacement() {
-                u.motion.set_underpass_ref(None);
+            if !update_passage(r, id, u, None) {
                 continue;
-            }
-            if underpass_boxes.is_empty() {
-                u.motion.set_underpass_ref(None);
-            } else {
-                let ux = u.motion.pos[0].to_int_trunc();
-                let uy = u.motion.pos[1].to_int_trunc();
-                let uz = u.motion.pos[2].to_int_trunc();
-                let (x_lo, x_hi, z_lo, z_hi) = match u.motion.destination {
-                    Some([gx, gz]) => (ux.min(gx), ux.max(gx), uz.min(gz), uz.max(gz)),
-                    None => (ux, ux, uz, uz),
-                };
-                let near_underpass = underpass_boxes.iter().any(|&(kind, bmin, bmax)| {
-                    let y_ok = match kind {
-                        super::rail::SectionKind::Bridge => uy < bmin[1],
-                        super::rail::SectionKind::Tunnel => uy < bmax[1],
-                        _ => false,
-                    };
-                    y_ok && x_hi >= bmin[0] - 120
-                        && x_lo <= bmax[0] + 120
-                        && z_hi >= bmin[2] - 120
-                        && z_lo <= bmax[2] + 120
-                });
-                if near_underpass {
-                    let body_h = ((u32::from(u.body.vol.ny) * u32::from(u.body.mm)) / 100).max(16);
-                    u.motion.set_underpass_ref(Some((uy.max(0) as u32, body_h)));
-                } else {
-                    u.motion.set_underpass_ref(None);
-                }
             }
             if !has_crossings || u.motion.drive.vel <= Fx::ZERO {
                 continue;

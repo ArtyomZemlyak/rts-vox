@@ -485,6 +485,9 @@ pub struct RailLoaderState {
 #[derive(Clone, Debug, Default)]
 pub struct PublishedRail {
     pub(crate) foundations: std::sync::Arc<clearance::Index>,
+    // Deck-local coordinates remain valid across curves and changes of grade.
+    pub(crate) deck_height: i32,
+    pub(crate) deck_slots: Vec<(usize, [i32; 2])>,
     pub sections: Vec<PublishedRailSection>,
     pub trains: Vec<PublishedTrain>,
     pub crossings: Vec<PublishedCrossing>,
@@ -2523,6 +2526,7 @@ impl RailNetwork {
     pub fn publish(&self, ledger: &Ledger) -> PublishedRail {
         let mut out = PublishedRail {
             foundations: self.foundations.clone(),
+            deck_height: self.tuning.deck_height_cells,
             ..Default::default()
         };
         for (nid, n_opt) in self.nodes.iter().enumerate() {
@@ -2593,6 +2597,10 @@ impl RailNetwork {
                 }
                 for m in &car.mounted {
                     mounted_units.push((m.unit_id, car.unit_id));
+                    out.deck_slots.push((car.unit_id, [
+                        m.local_offset[0].to_int_trunc(),
+                        m.local_offset[2].to_int_trunc(),
+                    ]));
                 }
             }
             out.trains.push(PublishedTrain {

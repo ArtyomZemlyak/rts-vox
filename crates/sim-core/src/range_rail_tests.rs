@@ -1299,6 +1299,11 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         Outcome::Applied
     );
 
+    // Check in with a complete but soon-to-be outdated local train.
+    let mut client = r.fork_for_worker().expect("copy the mounted consist");
+    client.set_replica_mode(true);
+    assert!(client.rails.is_some());
+
     // Step so Crawler unloads into RailLoader buffer -> RailLoader fills RailWagon!
     for _ in 0..35 {
         r.step();
@@ -1309,14 +1314,33 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         "Crawler -> RailLoader (LoadToTrain) -> RailWagon must transfer conserved ore into wagon"
     );
 
-    // Ensure global allied store is EMPTY so RailFieldFactory MUST draw exclusively from onboard wagon!
+    let mut frame = super::published_frame::PublishedSimFrame::new();
     let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    r.matter.economy.ledger.generate(store, 90_000_000);
+    assert!(r.matter.economy.ledger.held(store) > 0);
+    r.export_published_frame(&mut frame);
+    client.apply_published_frame(&mut frame);
+    assert!(client.rails.is_none() && client.published_rail.is_some());
+    for view in [&r, &client] {
+        assert!(view.is_mounted_on_rail(factory_uid));
+        assert!(view.is_rail_bound(wagon_uid));
+        assert_eq!(view.rail_deck_layout(wagon_uid), None);
+        let height = r.rails.as_ref().unwrap().tuning.deck_height_cells;
+        assert_eq!(
+            view.rail_deck_layout(deck_uid),
+            Some((height, vec![[-10, 0], [36, 0]]))
+        );
+        assert_eq!(view.production_accessible_matter(factory_uid), Some(wagon_held));
+    }
+
+    // Now empty the global store. The available amount stays unchanged.
     let store_held = r.matter.economy.ledger.held(store);
     if store_held > 0 {
         r.matter.economy.ledger.sink(store, store_held, crate::matter::Sink::RefiningLoss);
     }
     assert_eq!(r.matter.economy.ledger.held(store), 0);
 
+    assert_eq!(r.production_accessible_matter(factory_uid), Some(wagon_held));
     // Queue a Tank on the mounted RailFieldFactory — must pay from onboard RailWagon!
     assert_eq!(
         r.execute_command(Command::Produce {
@@ -1334,6 +1358,9 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         wagon_after_prod < wagon_before_prod,
         "mounted RailFieldFactory must draw construction matter from onboard RailWagon when global store is empty"
     );
+    r.export_published_frame(&mut frame);
+    client.apply_published_frame(&mut frame);
+    assert_eq!(client.production_accessible_matter(factory_uid), Some(wagon_after_prod));
     assert!(r.matter.economy.ledger.balanced());
 }
 

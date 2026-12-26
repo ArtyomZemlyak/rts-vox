@@ -1274,7 +1274,6 @@ fn find_target_deck_and_slot(
     max_dist: i32,
 ) -> Option<(usize, [i32; 3])> {
     let max_d2 = i64::from(max_dist) * i64::from(max_dist);
-    let deck_h = sim.rails.as_ref().map_or(16, |r| r.tuning.deck_height_cells);
     let mut best: Option<(i64, usize, [i32; 3])> = None;
     for (uid, u) in sim.units.iter().enumerate() {
         if !u.status.alive
@@ -1294,23 +1293,9 @@ fn find_target_deck_and_slot(
         }
         let half_x = (i32::from(u.body.vol.nx) * i32::from(u.body.mm) / 200).max(20);
         let half_z = (i32::from(u.body.vol.nz) * i32::from(u.body.mm) / 200).max(16);
-        let mut occupied: Vec<[i32; 2]> = Vec::new();
-        if let Some(r) = sim.rails.as_ref() {
-            if let Some(car) = r
-                .trains
-                .iter()
-                .flatten()
-                .flat_map(|t| t.cars.iter())
-                .find(|c| c.unit_id == uid)
-            {
-                for m in &car.mounted {
-                    occupied.push([
-                        m.local_offset[0].to_int_trunc(),
-                        m.local_offset[2].to_int_trunc(),
-                    ]);
-                }
-            }
-        }
+        let Some((deck_h, occupied)) = sim.rail_deck_layout(uid) else {
+            continue;
+        };
         if let Some(slot) = pick_free_deck_slot(half_x, half_z, deck_h, &occupied) {
             if best.is_none_or(|(bd, _, _)| d2 < bd) {
                 best = Some((d2, uid, slot));

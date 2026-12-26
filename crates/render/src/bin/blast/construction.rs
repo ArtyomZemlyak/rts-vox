@@ -642,68 +642,12 @@ fn available_mass_for(
             if let Some(p) = publication.filter(|p| p.view.is_none()) {
                 return p.matter_total.map(|(held, _)| held);
             }
-            let Some(p_unit) = sim.units.get(actor).filter(|u| u.status.alive) else {
-                return publication
+            sim.production_accessible_matter(actor).or_else(|| {
+                publication
                     .and_then(|p| p.matter_total)
                     .or_else(|| sim.side_store(true))
-                    .map(|(held, _)| held);
-            };
-            let store_held = sim.side_store(true).map_or(0, |(h, _)| h);
-            let store_connected = matches!(
-                p_unit.kind,
-                RangeUnitKind::GrebenStorage | RangeUnitKind::RailDepot
-            ) || sim.supply_radius() == 0
-                || sim.factory_supply_connected(actor);
-            let mut total = if store_connected {
-                store_held
-            } else if let Some((_, _, pipe_cost)) = sim.factory_supply_quote(actor) {
-                if store_held >= pipe_cost {
-                    store_held - pipe_cost
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-            // Mounted `RailFieldFactory` draws directly from onboard `RailWagon`/`RailBorer` cargo!
-            if p_unit.kind == RangeUnitKind::RailFieldFactory {
-                if let Some(tid) = sim.consist_of(actor) {
-                    if let Some(r) = sim.rails.as_ref() {
-                        if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
-                            for c in &t.cars {
-                                if let Some((held, _)) = sim.tank_fill(c.unit_id) {
-                                    total = total.saturating_add(held);
-                                }
-                            }
-                        }
-                    } else if let Some(pr) = sim.published_rail.as_ref() {
-                        if let Some(t) = pr.trains.iter().find(|t| t.id == tid) {
-                            for &cuid in &t.car_units {
-                                if let Some((held, _)) = sim.tank_fill(cuid) {
-                                    total = total.saturating_add(held);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let reach2 = sim.commander_supply_reach().pow(2);
-            let fp = p_unit.motion.pos;
-            for (cid, cu) in sim.units.iter().enumerate() {
-                if cu.status.alive
-                    && sim.allied(cid)
-                    && cu.kind == RangeUnitKind::Commander
-                    && !sim.unit_under_construction(cid)
-                {
-                    let cp = cu.motion.pos;
-                    let dx = i64::from(cp[0].to_int_trunc() - fp[0].to_int_trunc());
-                    let dz = i64::from(cp[2].to_int_trunc() - fp[2].to_int_trunc());
-                    if dx * dx + dz * dz <= reach2 {
-                        total = total.saturating_add(sim.tank_fill(cid).map_or(0, |(h, _)| h));
-                    }
-                }
-            }
-            Some(total)
+                    .map(|(held, _)| held)
+            })
         }
         Context::Engineer(actor) => {
             if let Some(p) = publication.filter(|p| p.view.is_none()) {
