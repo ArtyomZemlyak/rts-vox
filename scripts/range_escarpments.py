@@ -26,6 +26,22 @@ WEST = (
     (1813, -1079, .42, 475, 170, 135, -.034),
     (2520, -1256, .48, 532, 264, 342, .17),
 )
+# Cross-cut the long continuation of the southern plateau. A headland
+# and two broken toes stand west of a wash, a lower shelf to the east.
+# Use the same signed distances as the other outcrops at both resolutions.
+SOUTH = (
+    (6022, -668, -.46, 432, 217, 526, .107),
+    (5928, -404, -.31, 321, 128, 446, .135),
+    (5627, -525, -.75, 181, 102, 331, .164),
+    (5402, -397, -.39, 144, 83, 241, -.073),
+    (5543, -211, -.86, 107, 71, 213, .077),
+    (6194, -253, .04, 135, 82, 471, -.081),
+    (6558, -551, .86, 227, 122, 458, .124),
+    (7052, -451, -.57, 348, 168, 441, .104),
+    (7355, -660, -.22, 185, 97, 376, -.098),
+    (7729, -352, .28, 237, 114, 364, -.132),
+    (7855, -573, .12, 151, 92, 288, -.066),
+)
 # A different silhouette across the map. Survey in coordinates measured
 # inward from the opposite corner, including an isolated detached stack.
 EAST = (
@@ -95,6 +111,73 @@ def weather(x,z):
     return valley, joint, seam, wear, notch
 
 
+def divide(x, z, height, run):
+    """Continue the eastern drainage between two offset, dipping ridges.
+
+    The dry valley widens into a fork in the far field. One branch cuts a
+    notch across the high block and the other disappears behind a nearer
+    spur. Sculpt before routing water. This operation is outside the fine
+    belt and changes neither the last coarse/fine blend nor the playable map.
+    """
+    gate = ramp(3680., 8310., run)*ramp(82., 521., height)
+    if not np.any(gate):
+        return height
+    # Strike along the valley, then a short, offset relay to the north.
+    dx, dz = x-18400., z-17060.
+    along = .754*dx + .657*dz
+    cross = .754*dz - .657*dx
+    offset = 535.*np.sin(along/2190.-.4) + 145.*np.sin(.0031*along+.8)
+    fault = 160.*np.sin(.0019*cross-.0026*along) + 46.*np.sin(.0051*along+.0046*cross)
+    cut = cross - offset - fault
+    split = ramp(-1130., 3000., along)
+    trunk = cut + 1980.*ramp(-460., 9500., along)
+    arm = cut - 3180.*ramp(-1480., 7410., along)
+    span = 2010. + 1930.*ramp(-7510., 12400., along)
+    bed = 1.-ramp(100., span, abs(trunk))
+    branch = split*(1.-ramp(164., span*.74, abs(arm)))
+    valley = np.maximum(bed, .86*branch)
+    # Taper the anticlinal crests across the wash. Their exposed slopes
+    # retain the broken DEM profile instead of being vertical displacements.
+    rib = (1.-ramp(280., 2370., abs(cut+3210.+.19*along)))
+    rib *= 1.-ramp(1850., 5740., abs(along-1570.))
+    fore = 1.-ramp(0., 2130., abs(cut-3020.+.11*along))
+    fore *= 1.-ramp(980., 5440., abs(along+1840.))
+    back = 1.-ramp(67., 3420., abs(cut-6220.-.22*along))
+    back *= 1.-ramp(1410., 5080., abs(along-2760.))
+    relief = height*(1.+gate*(.39*rib+.52*fore+.29*back))
+    return relief*(1.-.68*gate*valley)
+
+
+def weather_rim(x, z, run, height, valley, joint, seam, wear, notch):
+    """Cut transverse benches through the stretched last row of relief.
+
+    Every term is evaluated in world space. Keep the terrain join, the
+    low deployment flats and the remote end of the detail strip fixed.
+    """
+    rock = ramp(52., 203., height)
+    depth = ramp(9., 159., run)*(1.-ramp(865., 1770., run))
+    rim = rock*depth
+    # Soft layers recede below hard caps. Discontinuous cross joints form
+    # notches in the caps with lingering raised plates between gullies.
+    bed = height + 24.*valley - .052*x + .046*z + 12.*joint
+    breach = ramp(.36, 1.14, notch+.21*seam-.17*joint)
+    terrace = (ramp(-47., -9., bed)-ramp(62., 109., bed))*24.
+    terrace += (ramp(137., 161., bed)-ramp(211., 249., bed))*19.
+    cut = 12.*joint + 5.2*seam + 3.8*wear + terrace - (30.+terrace)*breach
+    # The southern wash forks upstream of the saddle. The main gully
+    # leaves a low shoulder on its eastern side.
+    t = (-z-320.)*.001
+    axis = 6830. + 193.*t + 24.*valley - 15.*joint + 11.*seam
+    limb = axis - 46. - 439.*t
+    fork = ramp(0., .41, t)
+    width = 64.+74.*ramp(-.32, .44, t)
+    main = 1.-ramp(16., width, np.abs(x-axis))
+    feeder = (1.-ramp(5., 83., np.abs(x-limb)))*fork
+    mouth = ramp(0., 231., -z)*(1.-ramp(733., 1410., -z))
+    score = np.maximum(90.*main, 59.*feeder)*mouth
+    return height + rim*np.clip(cut-score, -.42*height, 63.)
+
+
 def breakwalls(x,z,side,relief,run):
     """Cemented, tilted cap rock above talus with intermittent cuts.
 
@@ -115,7 +198,7 @@ def breakwalls(x,z,side,relief,run):
     result = relief+mass*(.20+.80*zone)*(
         bench*(1.-ramp(438.,888.,edge))+breakage*(.37+.49*ramp(18.,143.,relief)))
     result += far*zone*(104.*ramp(410.,516.,edge)+68.*ramp(952.,1091.,edge))
-    for u,v,shapes in [(x,z,WEST),(side-x,side-z,EAST)]:
+    for u,v,shapes in [(x,z,WEST+SOUTH),(side-x,side-z,EAST)]:
         for cx,cz,angle,span,width,cap,dip in shapes:
             lim = span+width+.94*cap+152.
             take = (abs(u-cx)<lim)&(abs(v-cz)<lim)&(run>0.)
@@ -140,4 +223,6 @@ def breakwalls(x,z,side,relief,run):
             solid = np.minimum(top,debris)+(.40*top-4.*crack)*ledge+.17*top*lip
             crown = np.minimum(solid,top-5.*crack)
             result[take] = np.maximum(result[take],crown)
-    return relief+(result-relief)*ramp(83.,325.,run)
+    base = relief+(result-relief)*ramp(83.,325.,run)
+    shaped = weather_rim(x, z, run, base, valley, joint, seam, wear, notch)
+    return divide(x, z, shaped, run)

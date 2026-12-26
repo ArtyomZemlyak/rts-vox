@@ -76,11 +76,18 @@ def preview(belt,inside):
     The preview samples the extended rectangle at the same total image size.
     Each side has its own radial pitch for non-square maps.
     """
+    if not rings(inside.shape[0]) or not np.any(belt):
+        return None
+    return preview_field(belt[:,:,0].astype("f")+256.*belt[:,:,1], inside)
+
+
+def preview_field(values, inside):
+    """Unwrap a single strip channel using the same world coordinates as height."""
     nz,nx = inside.shape
     n = max(nx,nz)
     k = rings(nz)
-    if not k or not np.any(belt):
-        return None
+    if values.shape != inside.shape or not k:
+        raise ValueError("Invalid exterior strip dimensions")
     pad = k/n
     z,x = np.indices((nz,nx),dtype="f")
     u = (x+.5)/nx*(1.+2.*pad)-pad
@@ -89,7 +96,6 @@ def preview(belt,inside):
     side = sides.argmax(axis=0)
     r = np.maximum(0.,sides.max(axis=0))
     col = ((np.where(side<2,u,v)+r)/(1.+2.*r)).clip(0.,1.)
-    values = belt[:,:,0].astype("f")+256.*belt[:,:,1]
     result = map_coordinates(values,(side*(k+1)+r*n,col*(nx-1)),order=1,mode="nearest")
     centre = map_coordinates(inside.astype("f"),(v*nz-.5,u*nx-.5),order=1,mode="nearest")
     return np.where(r>0.,result,centre)

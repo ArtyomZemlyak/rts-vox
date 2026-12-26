@@ -121,15 +121,23 @@ def service_fields(x, z, side):
 
 
 def ecology(x, z, side, service):
-    """Regrowth along unused margins and sparse islands within each yard."""
+    """Dry strips and colonies share the weather field of the rocky basin."""
+    if __package__:
+        from .range_escarpments import weather
+    else:
+        from range_escarpments import weather
+
     extent = np.minimum(np.maximum(x,z), side-np.minimum(x,z))
-    windrow = 87.*np.sin(.017*x-.011*z)+60.*np.cos(.025*x+.033*z)
+    broad, drift, gravel, grit, split = weather(x, z)
+    windrow = np.clip(86.*broad+59.*drift, -149., 149.)
     core = 1.-ease(2210.,2670.,extent+windrow)
-    coarse = np.sin(x*.018+np.sin(z*.023)*1.6)+np.cos(z*.035-.008*x)+np.sin(z*.020+x*.022)
-    spot = np.cos(.057*x+.036*z)+.61*np.cos(.061*z-.038*x)
-    broken = .24*np.cos(.017*z-.044*x)+.33*np.sin(.028*x+.019*z)
-    regrowth = (.11+.88*ease(-.84,1.18,coarse+.61*spot+broken)) * core
+    # No sinusoidal planting rows. Shapes are stationary in world space
+    # and keep the same phase when sampling a subregion or changing LOD.
+    field = .51*broad+.61*drift+.53*gravel+.22*grit-.28*split
+    colony = ease(-.64,.78,field)
+    regrowth = (.075+.91*colony)*core
     lane,spur,fade,apron = np.moveaxis(service,-1,0)
     rolled = np.maximum(ease(.22,.62,lane),ease(.25,.68,spur)*fade)
-    clear = np.maximum(rolled,apron)
+    desert = core*(1.-colony)*ease(-.31,.91,-.76*drift+.48*grit)
+    clear = np.maximum(np.maximum(rolled,apron),.68*desert)
     return regrowth*(1.-clear),clear

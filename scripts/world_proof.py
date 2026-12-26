@@ -55,7 +55,7 @@ def changes(before, after, terrain):
         raise ValueError("Truncated ground survey header")
     first = ws.HEADER.unpack_from(before)
     nz, nx = terrain.height.shape
-    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14}.get(first[0])
+    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14,b"RTSVGS06":16}.get(first[0])
     if (not count or first[1:7] != (nx*ws.PITCH, nz*ws.PITCH, ws.PITCH, count, 0, 0)
             or first[7] != terrain.key or before[:40] != after[:40]
             or before[48:ws.HEADER.size] != after[48:ws.HEADER.size]):
@@ -68,16 +68,23 @@ def changes(before, after, terrain):
 
     delta = layers(before) != layers(after)
     counts = delta.sum(axis=(1, 2))
-    fields = {key: int(counts[i,j]) for i, names in enumerate(ws.LAYERS[:count])
+    fields = {key: int(counts[i,j]) for i, names in enumerate(ws.ALL_LAYERS[:count])
               for j, key in enumerate(names) if counts[i,j]}
     if not fields:
         raise ValueError("The ground packs are identical")
-    # Planes 11 and 13 are outside the map. Never aim at an unrelated patch
+    # Planes 11 and 13..15 are outside the map. Never aim at an unrelated patch
     # of playable soil because a distant ridge shares its texel index.
     changed = delta[:11].any(axis=(0,3))
     if count > 12:
         changed |= delta[12].any(axis=2)
-    exterior = sum(int(delta[j].any(axis=2).sum()) for j in (11,13) if j<count)
+    # Each lighting layer is co-located with the elevation it shades.
+    exterior = 0
+    for height, light in ((11,14),(13,15)):
+        if height < count:
+            changed_outside = delta[height].any(axis=2)
+            if light < count:
+                changed_outside |= delta[light].any(axis=2)
+            exterior += int(changed_outside.sum())
     # Material properties also live in dry cells for future flooding. Prefer
     # the current free surface when the artist has changed only the medium.
     wet = changed & (terrain.water > 0)

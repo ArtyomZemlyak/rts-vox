@@ -22,11 +22,11 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter as blur, map_c
 
 if __package__:
     from .world_files import publish
-    from . import terrain_light, terrain_belt
+    from . import terrain_light, terrain_belt, terrain_horizon
     from . import terrain_relief_v6 as relief
 else:
     from world_files import publish
-    import terrain_light, terrain_belt
+    import terrain_light, terrain_belt, terrain_horizon
     import terrain_relief_v6 as relief
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +48,7 @@ LAYERS = (
     ("service_route", "service_spur", "service_fade", "hardstand"),
     ("belt_low", "belt_high", "belt_normal_x", "belt_normal_z"),
 )
+ALL_LAYERS = LAYERS + terrain_horizon.FIELDS
 NO_APRON = (0., 0., 0., 0.)
 SUNS = ((.42, -2.24), (.19, -2.60))
 EDITABLE = ("grass", "bedrock", "moisture", "wash", "shore", "forest_litter",
@@ -400,6 +401,11 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         cap = .96*(1.-clip((26.-verge)/32.))
         turf = np.maximum(turf, clip(regrowth)*cap*(~wet))
         turf = turf*(1.-clip(extra.get("clearing",0.)))
+    if "finish_grassland" in extra:
+        turf, rock, moist, leeward = extra["finish_grassland"](turf, rock, moist, leeward)
+        for mask in (turf, rock, moist, leeward):
+            if mask.shape != height.shape or not np.all((mask >= 0.) & (mask <= 1.)):
+                raise ValueError("Invalid grassland field")
     low, high = (height % 256)/255, np.floor(height/256)/255
     # Ordinary roads stop showing parallel tracks before each dead end.
     endpoints = np.zeros_like(height, dtype=bool)
@@ -432,15 +438,23 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     ])
     if data.shape != (len(LAYERS), *height.shape, 4) or not np.isfinite(data).all():
         raise ValueError("inconsistent or nonfinite ground fields")
-    return unorm_bytes(data)
+    base = unorm_bytes(data)
+    if not extra.get("bake_horizon", False):
+        return base
+    return np.concatenate((base, terrain_horizon.encode(base, PITCH, suns)))
 
 
 def encode(terrain, layers, suns=SUNS, apron=NO_APRON):
     nz, nx = terrain.height.shape
-    if layers.shape != (len(LAYERS), nz, nx, 4) or layers.dtype != np.uint8:
+    count = len(layers)
+    if (count not in (len(LAYERS), len(ALL_LAYERS))
+            or layers.shape != (count,nz,nx,4) or layers.dtype != np.uint8):
         raise ValueError("Invalid byte counts for a ground survey")
+    if count == len(ALL_LAYERS):
+        terrain_horizon.audit_seams(layers)
     payload = layers.tobytes()
-    header = HEADER.pack(b"RTSVGS05", nx*PITCH, nz*PITCH, PITCH, len(LAYERS),
+    magic = b"RTSVGS06" if count == len(ALL_LAYERS) else b"RTSVGS05"
+    header = HEADER.pack(magic, nx*PITCH, nz*PITCH, PITCH, count,
                          0, 0, terrain.key, 0, *suns[0], *suns[1], *apron)
     integrity = checksum(header[:40], header[48:], payload)
     return header[:40] + struct.pack("<Q", integrity) + header[48:] + payload
@@ -469,7 +483,7 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
     stats = {}
     height = terrain.height
     fields = {"height_dm": height, "water_dm": terrain.water, "surface_id": terrain.mat}
-    for l, channels in enumerate(LAYERS):
+    for l, channels in enumerate(ALL_LAYERS[:len(layers)]):
         for k, name in enumerate(channels):
             if name.startswith("belt_") or name in ("height_low", "height_high", "out_low", "out_high"):
                 continue
@@ -482,6 +496,14 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
     fields["out_height_dm"] = layers[11,:,:,0].astype("f")+256.*layers[11,:,:,1]
     belt = terrain_belt.preview(layers[13],height)
     fields["belt_height_dm"] = np.zeros_like(height) if belt is None else belt
+    seams = None
+    if len(layers) == len(ALL_LAYERS):
+        seams = terrain_horizon.audit_seams(layers)
+        # The interior stores its own direct solar fields and tangent-relative
+        # sky. The crest channel only describes the exterior; show neutral inside.
+        interior = (layers[3,:,:,0], layers[3,:,:,1], layers[8,:,:,3], np.full_like(height, 127.5, dtype="f"))
+        for k, key in enumerate(terrain_horizon.FIELDS[1]):
+            fields[key] = terrain_belt.preview_field(layers[15,:,:,k].astype("f"), interior[k]) / 255.
     for name, field in fields.items():
         low, high = map(float, [field.min(), field.max()])
         stats[name] = {"min": low, "max": high, "mean": float(field.mean()), "nonzero": int(np.count_nonzero(field))}
@@ -494,15 +516,17 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
                             ([16, 29, 128, 255], [29, 91, 178, 226], [42, 114, 147, 153])], axis=-1)
         Image.fromarray(rgb.astype("u1")).save(folder / (name + ".png"))
     pad = terrain_belt.rings(height.shape[0])/max(height.shape)
-    manifest = dict(format="RTSVGS05",
+    manifest = dict(format=data[:8].decode("ascii"),
                     belt_origin_dm=[-pad*v*PITCH for v in reversed(height.shape)],
                     belt_step_dm=(1.+2.*pad)*PITCH, scene=scene.name,
                     out_origin_dm=[-2*v*PITCH for v in reversed(height.shape)], out_step_dm=PITCH*5,
                     ground_key=f"{terrain.key:016x}",
                     size_dm=[v*PITCH for v in reversed(height.shape)], step_dm=PITCH,
-                    origin_dm=[0, 0], apron_dm=HEADER.unpack_from(data)[-4:], layer_layout=LAYERS, suns_radians=suns, fields=stats,
+                    origin_dm=[0, 0], apron_dm=HEADER.unpack_from(data)[-4:], layer_layout=ALL_LAYERS[:len(layers)], suns_radians=suns, fields=stats,
                     sha256=sha256(data).hexdigest(), editable=EDITABLE,
                     inputs=provenance(scene, inputs))
+    if seams is not None:
+        manifest["exterior_seams"] = seams
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False)+"\n", encoding="utf-8")
     page = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
     safe_json = json.dumps(manifest, ensure_ascii=False).replace("<", "\\u003c")

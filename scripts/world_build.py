@@ -22,9 +22,10 @@ from PIL import Image
 import scipy
 
 if __package__:
-    from . import world_capture, world_survey as ws
+    from . import world_capture, world_proof, world_survey as ws
 else:
     import world_capture
+    import world_proof
     import world_survey as ws
 
 RECORD = "build.json"
@@ -129,23 +130,23 @@ def compile_map(scene, out, *, exe=None, verify=False, paint=None, mode="auto"):
     dependencies = ws.provenance(scene, sources)
     cached = previous(out)
     pack = out / PACK
-    report_fields = ("height_dm", "water_dm", "surface_id", "out_height_dm", "belt_height_dm",
-                     *(key for layer in ws.LAYERS for key in layer
-                       if not key.startswith("belt_") and key not in ("height_low", "height_high", "out_low", "out_high")))
-    report = ("index.html", "manifest.json", *(key+".png" for key in report_fields))
-    # Do not let a manifest supply paths. Only inspect the fixed output set.
     hashes = cached.get("outputs")
-    if not isinstance(hashes, dict) or set(hashes) != {PACK, *report}:
-        hashes = {}
-    reused = (not verify and cached.get("inputs") == inputs and bool(hashes)
+    reused = (not verify and cached.get("inputs") == inputs
+              and isinstance(hashes, dict) and PACK in hashes
               and matches(out, {PACK: hashes[PACK]}))
     if reused:
         data = pack.read_bytes()
-        layers = np.frombuffer(data, np.uint8, offset=ws.HEADER.size).reshape(len(ws.LAYERS), *terrain.height.shape, 4)
+        layers = np.frombuffer(data, np.uint8, offset=ws.HEADER.size).reshape(ws.HEADER.unpack_from(data)[4], *terrain.height.shape, 4)
     else:
         layers = ws.compile_layers(terrain, suns=recipe["suns"], recipe=recipe["recipe"])
         apply_masks(layers, masks)
         data = ws.encode(terrain, layers, recipe["suns"], recipe["apron"])
+    # The optional horizon produces eight additional maps. Derive their
+    # paths from the fixed schema, never from untrusted manifest keys.
+    report_fields = ("height_dm", "water_dm", "surface_id", "out_height_dm", "belt_height_dm",
+                     *(key for layer in ws.ALL_LAYERS[:len(layers)] for key in layer
+                       if key not in ("height_low", "height_high", "out_low", "out_high", *ws.LAYERS[13])))
+    report = ("index.html", "manifest.json", *(key+".png" for key in report_fields))
     if verify and (not pack.is_file() or pack.read_bytes() != data):
         raise ValueError(f"{pack}: stale or missing survey")
     with TemporaryDirectory() as work:
@@ -154,7 +155,8 @@ def compile_map(scene, out, *, exe=None, verify=False, paint=None, mode="auto"):
         if not reused and not verify:
             candidate.write_bytes(data)
         subprocess.run([exe, scene, "--check", pack if reused or verify else candidate], check=True)
-        if reused and cached.get("sources") == dependencies and matches(out, hashes):
+        if (reused and set(hashes) == {PACK, *report}
+                and cached.get("sources") == dependencies and matches(out, hashes)):
             state = "cached"
         else:
             ws.diagnostics(stage, scene, terrain, data, layers, recipe["suns"], sources)
@@ -176,6 +178,29 @@ def compile_map(scene, out, *, exe=None, verify=False, paint=None, mode="auto"):
     return state
 
 
+def capture_views(scene, exe, folder, look, route, zone, survey):
+    """Reuse the proof cameras, recording the exact pack, client and frame."""
+    def stamp():
+        return dict(scene_sha256=world_proof.fingerprint(scene),
+                    exe_sha256=world_proof.fingerprint(exe),
+                    survey_sha256=world_proof.fingerprint(survey))
+
+    hashes = stamp()
+    dims = "1920,1080"
+    world_capture.capture_scene(scene, exe, folder, look, route, dims, zone=zone, survey=survey)
+    if hashes != stamp():
+        raise ValueError("Binary, scene or survey changed during capture")
+    images = []
+    for key, camera in route.items():
+        image = folder / f"{key}.png"
+        record = dict(hashes, camera=camera, look=look, zone=zone, dimensions=dims,
+                      aa="spatial", image_sha256=world_proof.fingerprint(image))
+        ws.publish(image.with_suffix(".view.json"), (json.dumps(record, indent=2)+"\n").encode())
+        images.append(str(image))
+    subprocess.run([sys.executable, "-B", str(ws.ROOT/"scripts/image-preview.py"), *images,
+                    "--max-dimension", "1100"], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scene", type=Path)
@@ -188,16 +213,22 @@ def main():
     options.add_argument("--capture", nargs="+", choices=("golden", "dusk", "overcast"))
     parser.add_argument("--exe", type=Path, default=world_capture.EXE)
     parser.add_argument("--zone", type=int, default=1)
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument("--views", nargs="+", choices=world_proof.VIEWS)
+    camera.add_argument("--camera", action="append", help="Eye x,y,z and aim x,y,z in dm, ortho span, FOV")
     args = parser.parse_args()
+    if (args.views or args.camera) and not args.capture:
+        parser.error("--views and --camera require --capture")
+    try:
+        route = world_proof.route_for(args.views, args.camera) or {"zone": None}
+    except ValueError as exc:
+        parser.error(str(exc))
     compile_map(args.scene, args.out, exe=args.sampler, verify=args.verify,
                 paint=args.paint, mode=args.recipe)
     for look in args.capture or []:
         folder = args.out.resolve() / "frames" / look
-        world_capture.capture_scene(args.scene.resolve(), args.exe.resolve(strict=True), folder,
-                                    look, {"zone": None}, "1920,1080", zone=args.zone,
-                                    survey=(args.out / PACK).resolve())
-        subprocess.run([sys.executable, "-B", str(ws.ROOT/"scripts/image-preview.py"), str(folder/"zone.png"),
-                        "--max-dimension", "1100"], check=True)
+        capture_views(args.scene.resolve(), args.exe.resolve(strict=True), folder, look,
+                      route, args.zone, (args.out / PACK).resolve())
 
 
 if __name__ == "__main__":

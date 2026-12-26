@@ -76,6 +76,42 @@ class PaintedSurvey(unittest.TestCase):
                 self.read()
             path.unlink()
 
+    def test_verified_camera_sidecar_tracks_exact_frame_and_pack(self):
+        image = self.out / "view-01.png"
+        exe = self.root / "client"
+        exe.write_bytes(b"native")
+        survey = self.root / "survey.bin"
+        survey.write_bytes(b"terrain")
+        pose = "6605,2571,1233,6249,550,-323,0,49"
+        route = wb.world_proof.route_for(cameras=[pose])
+        def record(scene, binary, folder, look, shots, size, **kwargs):
+            self.assertEqual(shots, route)
+            self.assertEqual(size, "1920,1080")
+            self.assertEqual(kwargs["survey"], survey)
+            self.assertEqual(kwargs["zone"], 7)
+            folder.mkdir(exist_ok=True)
+            image.write_bytes(b"frame")
+        with patch.object(wb.world_capture, "capture_scene", side_effect=record), \
+                patch.object(wb.subprocess, "run") as preview:
+            wb.capture_views(self.scene, exe, self.out, "golden", route, 7, survey)
+            self.assertIn(str(image), preview.call_args.args[0])
+            data = json.loads(image.with_suffix(".view.json").read_bytes())
+            self.assertEqual(data["camera"], list(route["view-01"]))
+            self.assertEqual(data["image_sha256"], wb.digest(b"frame"))
+            self.assertEqual(data["survey_sha256"], wb.digest(b"terrain"))
+            self.assertEqual(data["exe_sha256"], wb.digest(b"native"))
+            self.assertEqual(data["scene_sha256"], wb.digest(b"fixture"))
+            self.assertEqual(data["zone"], 7)
+
+    def test_rejects_pack_changed_while_taking_picture(self):
+        path = self.root / "survey.bin"
+        path.write_bytes(b"terrain")
+        with patch.object(wb.world_capture, "capture_scene",
+                          side_effect=lambda *a, **k: path.write_bytes(b"other pack")):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                wb.capture_views(self.scene, self.scene, self.out, "dusk", {"zone": None}, 1, path)
+        self.assertFalse((self.out / "zone.view.json").exists())
+
     def test_physical_digest_covers_generator_output_including_nonvisual_tags(self):
         key = wb.physical_digest(self.terrain)
         for column in ("height", "mat", "water", "flags"):

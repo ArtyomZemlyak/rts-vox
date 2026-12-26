@@ -160,6 +160,99 @@ def hinterland(ground,x=None,z=None):
     return pg.GROUND+np.clip(relief,0.,4250.)
 
 
+def drainage_sculpt(height, pitch, side, datum):
+    """Branching cuts in decimetres, restricted to the distant scenery.
+
+    Route water on the whole massif before splitting the four fine strips.
+    Demand both an upstream catchment and a concave valley. A planar slope
+    must not turn into a comb of aligned D8 channels. A second, wider scale
+    connects the mouths and tapers the exposed headlands into the basin.
+    """
+    if (height.ndim != 2 or min(height.shape) < 3 or pitch <= 0 or side <= 0
+            or not np.isfinite([pitch,side,datum]).all() or not np.isfinite(height).all()):
+        raise ValueError("Invalid backdrop for drainage")
+    z, x = np.indices(height.shape, dtype='f')
+    dx = np.maximum(0., np.abs((x+.5-height.shape[1]/2)*pitch)-side/2)
+    dz = np.maximum(0., np.abs((z+.5-height.shape[0]/2)*pitch)-side/2)
+    distance = np.hypot(dx, dz)
+    above = np.maximum(0., height.astype('f')-datum)
+    # The playable kilometre, the terrain join and its first apron are fixed.
+    fade = ease(160., 1240., distance)*ease(32., 206., above)
+    far = ease(1100., 6860., distance)
+    h = blur(above, .78)
+    catchment = np.log2(relief.flow_accumulation(h)).astype('f')
+    trace = blur(ease(2.1, 6.8, catchment), .68)
+    trunk = blur(ease(3.4, 8.9, catchment), 1.68)
+    near = blur(h, 2.45)
+    wide = blur(h, 8.4)
+    grade = np.hypot(*np.gradient(near, pitch))
+    # Curvature relative to the local grade avoids amplifying every cliff.
+    concave = ease(.024, .79, (near-h)/(pitch*(.35+grade)))
+    basin = ease(.24, 3.35, (wide-near)/(pitch*(.46+grade)))
+    gully = concave*np.minimum(1., 1.82*trace+.14*basin)
+    valley = basin*np.minimum(1., 2.6*trunk+.31*concave)
+    incision = (gully*(46.+122.*far) + valley*(61.+238.*far))
+    incision *= .50+.50*ease(.035, .51, grade)
+    # Ground reappears as fans at lower concave toes. Do not lift ridges
+    # or fill a flat lake. Keep some carriers below the shoulders intact.
+    fan = blur(incision, 2.45)*concave*(1.-ease(.12, .43, grade))
+    cut = np.minimum(.34*above, incision)
+    delta = (np.minimum(22., .42*fan)-cut)*fade
+    return delta.astype('f')
+
+
+def weathered_backdrop(ground):
+    """Address one continuous displacement from both survey resolutions."""
+    base = hinterland(ground)
+    sculpt = drainage_sculpt(base, pg.CELL*5, pg.SIDE, pg.GROUND)
+    def detail(a, b):
+        delta = map_coordinates(sculpt, (b, a), mode='nearest', order=1)
+        fine = hinterland(ground, a, b)
+        return np.clip(fine+delta, pg.GROUND, pg.GROUND+4250.)
+    return np.clip(base+sculpt, pg.GROUND, pg.GROUND+4250.), detail
+
+
+def grassland(height, verge, shore, wash, litter, service, wet):
+    """Dry colluvium and runoff pockets on gentle, open foothills.
+
+    Height, roads, water and the steep rock habitat remain authoritative.
+    Moisture for the growing season follows catchments at a longer wavelength
+    than the wet micro-depressions used for puddles.
+    """
+    h = height.astype('f')
+    p = float(pg.CELL)
+    gentle = np.hypot(*np.gradient(blur(h, 1.15), p))
+    keep = np.maximum.reduce((shore, wash, litter, service[..., 3],
+                              service[..., 0], service[..., 1]*service[..., 2]))
+    blend = (1.-ease(.26, .62, gentle))*ease(19., 69., verge)
+    blend *= (~wet)*ease(7., 35., h-pg.GROUND)*(1.-ease(.04, .46, keep))
+    # Root-zone water can spread through a metre of loose sediment. Route
+    # a separate seasonal field on the smoothed, permeable layer. The seed
+    # is local to this map and has no effect on simulation randomness.
+    rng = np.random.default_rng(0x24fe35a1)
+    def soil(width):
+        return blur(rng.standard_normal(h.shape, dtype=np.float32), width) * (3.5449*width)
+    broad, small = soil(10.6), soil(2.9)
+    swale = blur(h, 3.65)+6.4*small+9.3*broad
+    catchment = np.log2(relief.flow_accumulation(swale)).astype('f')
+    run = clip(blur(catchment, 1.55)/5.5)
+    hollow = np.tanh((blur(h, 8.4)-blur(h, 2.4))/(14.+70.*gentle))
+    pockets = clip(.44-.17*broad-.17*small+.32*run+.24*hollow)
+    return blend, pockets, run
+
+
+def steppe_fields(zone, turf, rock, moist, leeward):
+    strength, pocket, runoff = zone
+    # A thin, rocky pioneer patch alternates with connected meadow. Maintain
+    # the underlying rock mask on talus and let a hard floor show through.
+    share = strength*(1.-ease(.22, .76, rock))*ease(.03, .14, turf)
+    grass = turf*(1.-.84*share)+share*clip(.085+.71*ease(.24,.91,pocket))*.84
+    stone = rock + strength*(1.-rock)*.26*(1.-ease(.04,.37,pocket))
+    moisture = moist + share*(.025+.29*runoff+.16*pocket-moist)*.78
+    shelter = leeward + share*(.32+.25*pocket+.30*runoff-leeward)*.73
+    return tuple(clip(a) for a in (grass, stone, moisture, shelter))
+
+
 def art_fields(terrain, x, z, verge):
     height = terrain.height
     _, masks = pg.erosion_for(bytes.fromhex(pg.heightfield(apply_erosion=False)))
@@ -196,19 +289,23 @@ def art_fields(terrain, x, z, verge):
     # Feather between basins on land so overspill has no hard optical seam.
     mineral = (1.-ease(3875.,4460.,x))*ease(3690.,3990.,z)*(1.-ease(4680.,5120.,z))
     extinction = [a + (b-a)*mineral for a,b in zip((2.18,1.33,1.09),(6.9,5.1,3.6))]
-    return dict(hinterland=hinterland(height),
-                exterior_detail=lambda a,b: hinterland(height,a,b),
+    outer, detail = weathered_backdrop(height)
+    litter = forest_floor(x,z,verge)
+    shore = np.maximum(shore, base["shore"])
+    zone = grassland(height, verge, shore, wash, litter, service, terrain.water > 0)
+    return dict(hinterland=outer, bake_horizon=True, exterior_detail=detail,
+                finish_grassland=lambda *fields: steppe_fields(zone, *fields),
                 service=service, regrowth=regrowth, clearing=clearing, caprock=caprock,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
-                mineral=mineral, shore=np.maximum(shore, base["shore"]), wash=wash, wear=wear, deposit=deposit,
-                litter=forest_floor(x,z,verge), traffic=traffic, embankment=bank, apron=aisle,
+                mineral=mineral, shore=shore, wash=wash, wear=wear, deposit=deposit,
+                litter=litter, traffic=traffic, embankment=bank, apron=aisle,
                 oxidation=.31+.69*(1-ease(3950,4580,x)))
 
 
 def recipe():
     pg.kit.check_bindings(pg.MAP.read_bytes(), pg.BINDINGS.read_bytes())
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
-                inputs=(Path(__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
+                inputs=(Path(__file__), Path(world.terrain_horizon.__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
                         Path(pg.foreland.__file__), Path(yard.__file__), Path(rock.__file__),
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 

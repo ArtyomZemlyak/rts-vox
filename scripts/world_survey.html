@@ -14,7 +14,17 @@ figcaption{display:grid;gap:.45em}.scale{height:6px;border-radius:4px;background
 @media(max-width:780px){section{display:flex;flex-direction:column-reverse}nav{grid-template-columns:repeat(2,minmax(0,1fr))}button{padding:4px 8px}img{max-height:52vh}}
 #stage{position:relative;width:fit-content;max-width:100%;margin:12px auto;line-height:0;isolation:isolate}
 #playable{position:absolute;box-sizing:border-box;border:1px solid #fff9d6;box-shadow:0 0 0 1px #11222bd9,inset 0 0 0 1px #11222bd9;pointer-events:none}
-#stage img{margin:0}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair;image-rendering:pixelated}
+#stage img{margin:0}
+#other,#bar{position:absolute;inset:0;pointer-events:none}
+#other{width:100%;height:100%;max-height:none;clip-path:inset(0 0 0 var(--split,50%))}
+#bar{left:var(--split,50%);width:1px;background:#fff9d6;box-shadow:0 0 0 1px #12191d88}
+#other[hidden],#bar[hidden],#compare[hidden]{display:none}
+#compare{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:6px 0;color:#a7c7c7;font-size:13px}
+#peer{font:inherit;color:#edf5ee;background:#1b292e;border:1px solid #426166;padding:4px 8px;border-radius:4px;max-width:100%}
+#compare input{flex:1;min-width:120px;max-width:320px}
+#compare :focus-visible{outline:2px solid #e2c482}
+#limits{font-variant-numeric:tabular-nums}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair;image-rendering:pixelated}
 #brush{position:absolute;border-radius:50%;border:1px solid white;box-shadow:0 0 0 1px #1119;pointer-events:none;transform:translate(-50%,-50%)}
 #tools{margin:.5rem 0;background:#172329;padding:10px;border-radius:6px;border:1px solid #2b3c43}
 .row[hidden],#tools[hidden]{display:none}
@@ -30,6 +40,10 @@ button:disabled{opacity:.5;cursor:default}#tools p{font-size:13px;color:#a7c7c7}
 <div><div id="info"></div><a href="manifest.json">Состав слоёв и контрольные суммы</a></div></header>
 <section><nav aria-label="Слой"></nav>
 <figure><div class="row"><strong id="name"></strong><span id="value"></span></div>
+<div id="compare"><label for="peer">Справа</label>
+<select id="peer" aria-label="Слой для сравнения"></select>
+<input type="range" min="0" max="100" step="1" value="50" hidden id="split" aria-label="Доля основного слоя">
+<span id="limits"></span></div>
 <div id="tools" hidden>
 <div class="row"><label><input id="edit" type="checkbox">Кисть</label>
 <label><input id="relief" type="checkbox">Фон рельефа</label>
@@ -43,11 +57,12 @@ button:disabled{opacity:.5;cursor:default}#tools p{font-size:13px;color:#a7c7c7}
 <label>Плавность <input id="falloff" type="range" min="0" max="100" value="55"><output id="soft"></output></label></div>
 <p id="message" aria-live="polite"></p>
 </div>
-<div id="stage"><img id="map" alt=""><canvas hidden id="paint" aria-label="Художественная маска"></canvas><div id="brush" hidden></div><div id="playable" hidden></div></div>
+<div id="stage"><img id="map" alt=""><img id="other" hidden alt=""><div id="bar" hidden></div><canvas hidden id="paint" aria-label="Художественная маска"></canvas><div id="brush" hidden></div><div id="playable" hidden></div></div>
 <div class="row"><small id="coords">Наведите на карту для координат</small><small id="status"></small></div>
 <figcaption><div class="scale"></div><div class="row"><span id="min"></span><span id="mean"></span><span id="max"></span></div>
+<small id="seams" hidden></small>
 <small id="footprint" hidden>Рамка показывает игровую область. Внутри неё движок использует подробный рельеф. Окружающие горы видны за рамкой.</small>
-<small>Цветовая шкала охватывает диапазон выбранного слоя. Ось X направлена вправо, Z вниз. Ячейки отсчитываются от левого верхнего угла слоя. Выберите слой слева или клавишами ↑ и ↓.</small></figcaption>
+<small>Каждый слой имеет свою цветовую шкалу. Снизу показана шкала основного слоя. Ось X направлена вправо, Z вниз. Ячейки отсчитываются от левого верхнего угла слоя. Выберите слой слева или клавишами ↑ и ↓.</small></figcaption>
 </figure></section></main>
 <script>
 const data=/*DATA*/;
@@ -56,15 +71,20 @@ service_route:'Большой проезд',service_spur:'Подъезд тех�
     extinction_r:'Вода · ослабление красного',extinction_g:'Вода · ослабление зелёного',extinction_b:'Вода · ослабление синего',mineral:'Вода · взвесь',
     through:'Проезд прямо',turn_left:'Левый поворот',turn_right:'Правый поворот',junction:'Развилка',
     belt_height_dm:'Ближние отроги и игровая карта',
+    ridge_golden:'Дальние горы · солнце днём',ridge_dusk:'Дальние горы · солнце в сумерках',
+    ridge_sky:'Дальние горы · видимость неба',ridge_crest:'Дальние горы · гребни и лощины',
+    belt_golden:'Ближние отроги · солнце днём',belt_dusk:'Ближние отроги · солнце в сумерках',
+    belt_sky:'Ближние отроги · видимость неба',belt_crest:'Ближние отроги · гребни и лощины',
     out_height_dm:'За границей карты · высота',out_normal_x:'За границей карты · нормаль X',out_normal_z:'За границей карты · нормаль Z',
     sky_access:'Открытая часть неба с учётом наклона',sky_direction_x:'Открытое небо по X',sky_direction_z:'Открытое небо по Z'};
 for(const [key,source] of [['sky','небо'],['golden','низкое солнце'],['dusk','закат']])
     for(const channel of ['r','g','b']) names[key+'_return_'+channel]='Рассеянный свет · '+source+' · '+channel.toUpperCase();
 const el=id=>document.getElementById(id),keys=Object.keys(data.fields),nav=document.querySelector('nav'),map=el('map');
 el('title').textContent=data.scene;
+function distant(key){return key.startsWith('out_')||key.startsWith('ridge_')}
 function extent(key){
     if(key.startsWith('belt_')) return [data.belt_step_dm,...data.belt_origin_dm];
-    return key.startsWith('out_')?[data.out_step_dm,...data.out_origin_dm]:[data.step_dm,...data.origin_dm];
+    return distant(key)?[data.out_step_dm,...data.out_origin_dm]:[data.step_dm,...data.origin_dm];
 }
 // The photograph and heat map stay separate from the transparent author layer.
 // No pixel reads from file:// assets, so export also works completely offline.
@@ -87,8 +107,39 @@ function state(){
     el('status').textContent=dirty.length?'Без экспорта · '+dirty.join(', '):'';
     el('message').textContent='Белый задаёт максимум, чёрный минимум. Ластик возвращает расчётное значение. Сохраните PNG нужных слоёв в одной папке для --paint.';
 }
+// A field can be compared only with another image in the same world frame.
+// Deliberately keep this view out of the paint canvas and exported mask.
+function grid(k){return k.startsWith('belt_')?'belt':distant(k)?'outer':'map'}
+const peers=new Map(),peer=el('peer'),split=el('split');
+function compare(){
+    const rhs=peer.value;
+    const visible=!el('compare').hidden&&rhs&&rhs!==field&&grid(rhs)===grid(field);
+    el('other').hidden=el('bar').hidden=split.hidden=!visible;
+    el('limits').textContent='';
+    if(!visible)return;
+    const scale=data.fields[rhs];
+    el('other').src=rhs+'.png';
+    el('other').alt=names[rhs];
+    el('limits').textContent=rhs==='surface_id'?'Справа разные материалы':
+        fmtValue(rhs,scale.min)+' – '+fmtValue(rhs,scale.max);
+    split.oninput();
+}
+split.oninput=()=>{
+    el('stage').style.setProperty('--split',split.value+'%');
+    split.setAttribute('aria-valuetext',names[field]+' '+split.value+'%, '+names[peer.value]+' '+(100-split.value)+'%');
+};
+peer.onchange=()=>{peers.set(grid(field),peer.value);compare()};
+function comparisons(){
+    const group=grid(field);
+    const options=keys.filter(k=>k!==field&&grid(k)===group);
+    const selected=peers.get(group);
+    peer.replaceChildren(new Option('Без сравнения',''),...options.map(k=>new Option(names[k],k)));
+    peer.value=options.includes(selected)?selected:'';
+}
 function background(){
     const editing=active()&&el('edit').checked;
+    el('compare').hidden=editing||active()&&(el('relief').checked||edits.has(field));
+    compare();
     map.src=(active()&&el('relief').checked?'height_dm':field)+'.png';
     canvas.hidden=!active()||(!editing&&!edits.has(field));
     canvas.style.pointerEvents=editing?'auto':'none';brush.hidden=true;
@@ -96,6 +147,7 @@ function background(){
 function selectField(k){
     finish();
     field=k;
+    comparisons();
     el('tools').hidden=!active();
     ctx.clearRect(0,0,width,height);
     if(edits.has(k))ctx.putImageData(edits.get(k).pixels,0,0);
@@ -184,20 +236,32 @@ updateSliders();
 window.addEventListener('beforeunload',e=>{
     if([...edits.values()].some(v=>v.dirty)){e.preventDefault();e.returnValue=true;}
 });
+function fmtValue(k,v){
+    return k.endsWith('_dm')?(v/10).toFixed(2).replace('.',',')+' м':v.toFixed(3).replace('.',',');
+}
 let current=0;
 function show(i){
     current=(i+keys.length)%keys.length;
     const k=keys[current],f=data.fields[k];
-    const fmt=v=>k.endsWith('_dm')?(v/10).toFixed(2).replace('.',',')+' м':v.toFixed(3).replace('.',',');
+    const fmt=v=>fmtValue(k,v);
     for(const [j,item] of [...nav.children].entries())item.setAttribute('aria-pressed',j===current);
     const [d,ox,oz]=extent(k),box=el('playable');
-    box.hidden=el('footprint').hidden=!(k.startsWith('out_')||k.startsWith('belt_'));
+    box.hidden=el('footprint').hidden=!(distant(k)||k.startsWith('belt_'));
+    const audit=data.exterior_seams, note=el('seams');
+    note.hidden=box.hidden||!audit;
+    if(!note.hidden){
+        const err=Math.max(...Object.values(audit.max_channel_error_unorm8));
+        const f=v=>v.toLocaleString('ru',{maximumFractionDigits:2});
+        note.textContent='Пар вершин на углах — '+audit.corner_pairs+', стыков с дальней сеткой — '+audit.rim_vertices+
+            '. Максимальное расхождение высот '+f(audit.max_height_error_dm*10)+
+            ' см, света '+f(err)+' из 255.'+(k==='belt_crest'?' Внутри рамки показано нейтральное значение.':'');
+    }
     if(!box.hidden){
         const [x,z]=data.origin_dm,[w,h]=data.size_dm;
         Object.assign(box.style,{left:100*(x-ox)/(width*d)+'%',top:100*(z-oz)/(height*d)+'%',
             width:100*w/(width*d)+'%',height:100*h/(height*d)+'%'});
     }
-    el('info').textContent=[width,height].map(n=>+(n*d/10).toFixed(2)).join(' × ')+' м · шаг '+(d/10).toLocaleString('ru')+' м';
+    el('info').textContent=[width,height].map(n=>+(n*d/10).toFixed(2)).join(' × ')+' м · '+(k.startsWith('belt_')?'шаг предпросмотра ':'шаг ')+(d/10).toLocaleString('ru')+' м';
     el('coords').textContent='';
     el('name').textContent=names[k];
     el('value').textContent='Ненулевых ячеек '+f.nonzero.toLocaleString('ru');
@@ -208,6 +272,6 @@ function show(i){
     map.alt=names[k];selectField(k);
 }
 keys.forEach((key,i)=>{const b=document.createElement('button');b.textContent=names[key];b.onclick=()=>show(i);nav.appendChild(b)});
-document.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement)return;if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();show(current+(e.key==='ArrowDown'?1:-1));nav.children[current].focus()}});
+document.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();show(current+(e.key==='ArrowDown'?1:-1));nav.children[current].focus()}});
 show(0);
 </script></html>
