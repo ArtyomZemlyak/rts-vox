@@ -70,27 +70,26 @@ fn sample_radiance_cache_2cascade(
 ) -> RadianceSample {
     let sample_pos = world_pos + normal * normal_bias;
     let w0 = radiance_cascade_weight(sample_pos, rc.l0_origin_spacing, rc.l0_dims_inv.xyz);
-    let w1 = radiance_cascade_weight(sample_pos, rc.l1_origin_spacing, rc.l1_dims_inv.xyz);
-    var s0 = vec4(0.0, 0.0, 0.0, 1.0);
-    var s1 = vec4(0.0, 0.0, 0.0, 1.0);
-    if w0 > 0.001 {
-        s0 = sample_radiance_cascade(l0_tex, smp, sample_pos, normal, rc.l0_origin_spacing, rc.l0_dims_inv);
-    }
-    if w0 < 0.999 && w1 > 0.001 {
-        // Lift L1 normal bias slightly to prevent thin-wall light leaking at 6.4 m spacing.
-        let l1_pos = world_pos + normal * max(normal_bias, rc.l1_origin_spacing.w * 0.22);
-        s1 = sample_radiance_cascade(l1_tex, smp, l1_pos, normal, rc.l1_origin_spacing, rc.l1_dims_inv);
-    }
-    let cov = max(w0, w1);
+    // Attenuate the same L1 point that we sample. This bias also matches
+    // Bevy's live irradiance volume for a coincident mesh.
+    let l1_pos = world_pos + normal * max(normal_bias, rc.l1_origin_spacing.w * 0.22);
+    let w1 = radiance_cascade_weight(l1_pos, rc.l1_origin_spacing, rc.l1_dims_inv.xyz);
+    // L0 owns its entire share. L1 can only replace the remaining
+    // fallback. An almost absent L1 must not halve the weight of L0.
+    let far_share = (1.0 - w0) * w1;
+    let cov = w0 + far_share;
     if cov <= 0.001 {
         return RadianceSample(vec3(0.0), 1.0, 0.0);
     }
-    var blended = s1;
-    if w0 >= 0.999 || w1 <= 0.001 {
-        blended = s0;
-    } else if w0 > 0.001 {
-        blended = mix(s1, s0, w0);
+    var s0 = vec4(0.0, 0.0, 0.0, 1.0);
+    var s1 = vec4(0.0, 0.0, 0.0, 1.0);
+    if w0 > 0.0 {
+        s0 = sample_radiance_cascade(l0_tex, smp, sample_pos, normal, rc.l0_origin_spacing, rc.l0_dims_inv);
     }
+    if far_share > 0.0 {
+        s1 = sample_radiance_cascade(l1_tex, smp, l1_pos, normal, rc.l1_origin_spacing, rc.l1_dims_inv);
+    }
+    let blended = mix(s0, s1, far_share / cov);
     return RadianceSample(blended.rgb, blended.a, cov);
 }
 fn sample_coarse_voxel(q: vec3<i32>) -> u32 {

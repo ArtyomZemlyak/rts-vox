@@ -3,6 +3,8 @@
 
 mod bounds;
 mod bricks;
+#[cfg(test)]
+mod frag_layout_tests;
 mod hinterland;
 mod terrain_cast;
 #[cfg(test)]
@@ -1689,6 +1691,16 @@ struct Shaders {
     plume_half: Handle<Shader>,
     surf_half: Handle<Shader>,
 }
+/// The same light layout and shadow bindings as the terrain receiver.
+/// Reuse only the declarations. PCSS, terrain uniforms and fragment-only
+/// helpers are not part of a volumetric compute pass.
+pub fn with_view_shadow_bindings(body: &str) -> String {
+    let (bindings, _) = include_str!("mesh_shadows.wgsl")
+        .split_once("// End of shared view shadow bindings.")
+        .expect("mesh shadow declaration boundary");
+    shadows::source(&format!("{bindings}\n{body}"))
+}
+
 /// Shared by the terrain and valley passes during local material studies.
 /// Normal and proof runs use the embedded source with no loose-file dependency.
 pub fn world_shader_source(name: &str, embedded: &str) -> String {
@@ -2036,6 +2048,11 @@ fn voxel_gi_dimensions(size: Extent3d) -> UVec2 {
 struct HalfResTargets {
     full_size: Extent3d,
     surface_id: TextureView,
+    film_gain: TextureView,
+    water_bed: TextureView,
+    bare_bed: TextureView,
+    prepassed: Option<(Entity, TextureViewId)>,
+    shaded: Option<(Entity, TextureViewId)>,
     half_dims: UVec2,
     gi_dims: UVec2,
     _gi_sky: Texture,
@@ -2047,15 +2064,34 @@ struct HalfResTargets {
     _surf_half: Texture,
     surf_half_view: TextureView,
 }
+// ShadeTerrain samples layer 0 while writing the disjoint subresource 1.
+// Water reads both in a later pass, with one texture slot for the pair.
+fn bed_views() -> [TextureViewDescriptor<'static>; 4] {
+    let single = |base_array_layer| TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2),
+        base_array_layer,
+        array_layer_count: Some(1),
+        ..default()
+    };
+    let array = |layers| TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        array_layer_count: Some(layers),
+        ..default()
+    };
+    [single(0), single(1), array(2), array(1)]
+}
+
 impl HalfResTargets {
     fn new(device: &RenderDevice, half_dims: UVec2, full_size: Extent3d) -> Self {
-        let surface_id = device.create_texture(&TextureDescriptor {
-            label: Some("terrain surface id"),
-            size: full_size, mip_level_count: 1, sample_count: 1,
+        let bed = device.create_texture(&TextureDescriptor {
+            label: Some("terrain surface id and film reflection gain"),
+            size: Extent3d { depth_or_array_layers: 2, ..full_size },
+            mip_level_count: 1, sample_count: 1,
             dimension: TextureDimension::D2, format: TextureFormat::R8Uint,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-        }).create_view(&TextureViewDescriptor::default());
+        });
+        let [surface_id, film_gain, water_bed, bare_bed] = bed_views().map(|view| bed.create_view(&view));
         let gi_dims = voxel_gi_dimensions(full_size);
         let make_2d = |label: &'static str, format: TextureFormat, size: UVec2| {
             let tex = device.create_texture(&TextureDescriptor {
@@ -2104,7 +2140,8 @@ impl HalfResTargets {
             ..default()
         });
         Self {
-            full_size, surface_id, half_dims, gi_dims,
+            full_size, surface_id, film_gain, water_bed, bare_bed,
+            prepassed: None, shaded: None, half_dims, gi_dims,
             _gi_sky: gi_sky,
             gi_sky_view,
             _gi_bounce: gi_bounce,
@@ -2537,7 +2574,6 @@ fn water_layout() -> BindGroupLayoutDescriptor {
             frag_entry(17, texture_2d(TextureSampleType::Float { filterable: false })),
             frag_entry(18, storage_buffer_read_only::<Vec<UVec4>>(false)),
             frag_entry(20, storage_buffer_read_only::<Vec<u32>>(false)),
-            frag_entry(21, texture_2d(TextureSampleType::Uint)),
             frag_entry(23, texture_depth_2d()),
             // Packed water_norm_foam (29) + half-res 4-mip prev_hdr_color (30) + Hi-Z (17):
             // exact 16/16 sampled textures, 4/8 storage buffers.
@@ -2551,6 +2587,7 @@ fn water_layout() -> BindGroupLayoutDescriptor {
             frag_entry(37, sampler(SamplerBindingType::Filtering)),
             frag_entry(38, uniform_buffer::<WorldSky>(false)),
             frag_entry(40, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(46, texture_2d_array(TextureSampleType::Uint)),
         ],
     )
 }
@@ -2859,7 +2896,13 @@ fn init(
     let mut colour_desc = desc.clone();
     colour_desc.label = Some("voxel world colour".into());
     colour_desc.layout = vec![colour_layout.clone()];
-    colour_desc.fragment.as_mut().unwrap().entry_point = Some("terrain_fragment".into());
+    let colour_fragment = colour_desc.fragment.as_mut().unwrap();
+    colour_fragment.entry_point = Some("terrain_fragment".into());
+    colour_fragment.targets.push(Some(ColorTargetState {
+        format: TextureFormat::R8Uint,
+        blend: None,
+        write_mask: ColorWrites::RED,
+    }));
     let water_layout = water_layout();
     let mut water_desc = desc.clone();
     water_desc.label = Some("water optical pass".into());
@@ -3094,6 +3137,11 @@ fn prepare(
     trace: Option<Res<crate::timeline::RenderTrace>>,
 ) -> Result<(), BevyError> {
     let (device, queue) = gpu;
+    // A skipped or warming view must never reuse the previous frame's mask.
+    if let Some(targets) = &mut pipeline.half_targets {
+        targets.prepassed = None;
+        targets.shaded = None;
+    }
     pipeline.water.prepare(&device,&queue,&input.water_regions);
     // The local contact pages follow the shoreline atlas in the same buffer.
     // Header zero retires old data. No copy for identical paused frames.
@@ -3122,7 +3170,7 @@ fn prepare(
     let light = input.fringe_light.as_ref().filter(|l| {
         input.ground_survey.as_ref().is_some_and(|s| {
             Arc::ptr_eq(&l.source, s)
-                && s.layers() == crate::ground_survey::HORIZON_LAYERS
+                && s.layers() >= crate::ground_survey::HORIZON_LAYERS
                 && l.bytes.len() == s.pixels().len() / s.layers() as usize * 2
         })
     });
@@ -3653,12 +3701,12 @@ fn prepare(
 }
 
 fn terrain_prepass(
-    view: ViewQuery<(&ViewDepthTexture, &ViewPrepassTextures), With<GasCamera>>,
+    view: ViewQuery<(Entity, &ViewDepthTexture, &ViewPrepassTextures), With<GasCamera>>,
     mut pipeline: ResMut<Pipeline>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (depth, prepass) = view.into_inner();
+    let (entity, depth, prepass) = view.into_inner();
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-bricks");
@@ -3790,6 +3838,9 @@ fn terrain_prepass(
         prepass.size,
     );
     let pipeline=&mut *pipeline;
+    let targets = pipeline.half_targets.as_mut().expect("targets allocated above");
+    targets.prepassed = Some((entity, mesh_depth_id));
+    targets.shaded = None;
     pipeline.water.draw(&mut ctx, &cache, &pipeline.uniform, &pipeline.terrain, prepass.size);
 }
 
@@ -4526,7 +4577,15 @@ fn shade_terrain(
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("voxel terrain colour"),
-            color_attachments: &[Some(target.get_color_attachment())],
+            color_attachments: &[
+                Some(target.get_color_attachment()),
+                Some(RenderPassColorAttachment {
+                    view: &pipeline.half_targets.as_ref().unwrap().film_gain,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations { load: LoadOp::Clear(Default::default()), store: StoreOp::Store },
+                }),
+            ],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -4537,6 +4596,7 @@ fn shade_terrain(
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
+    pipeline.half_targets.as_mut().unwrap().shaded = Some((entity, depth.id()));
 }
 /// Resolve simulated optical water after `main_opaque_pass_3d` and `Contact`
 /// and strictly before `render_sky` and `main_transparent_pass_3d`. Snapshotting
@@ -4606,7 +4666,10 @@ fn draw_water(
     ) else {
         return;
     };
-    pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    let targets = pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    if targets.prepassed != Some((entity, depth.id())) {
+        return;
+    }
     if !encode_tile_lights(&mut ctx, &mut pipeline, &rc, &cache, entity, depth, prepass.size) {
         return;
     }
@@ -4668,6 +4731,14 @@ fn draw_water(
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
     {
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+        // The colour pipeline can still be compiling while the water
+        // pipeline is ready. In that case the bed material is current,
+        // but the film layer may belong to a different camera.
+        let bed = if half_targets.shaded == Some((entity, depth.id())) {
+            &half_targets.water_bed
+        } else {
+            &half_targets.bare_bed
+        };
         let water_tex = [
             scene_copy_view.id(),
             depth.id(),
@@ -4676,7 +4747,7 @@ fn draw_water(
             half_targets.gi_sky_view.id(),
             half_targets.gi_bounce_view.id(),
             hiz_view.id(),
-            half_targets.surface_id.id(),
+            bed.id(),
             pipeline.water.view.id(),
             hiz.water_norm_foam_view.id(),
             prev_hdr_view.id(),
@@ -4721,7 +4792,6 @@ fn draw_water(
                     bg_entry(17, hiz_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
-                    bg_entry(21, &half_targets.surface_id),
                     bg_entry(23, &pipeline.water.view),
                     bg_entry(29, &hiz.water_norm_foam_view),
                     bg_entry(30, prev_hdr_view),
@@ -4733,6 +4803,7 @@ fn draw_water(
                     bg_entry(37, &pipeline.sky_filter),
                     bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
                     bg_entry(40, &pipeline.clouds.0),
+                    bg_entry(46, bed),
                 ],
             );
             pipeline.cached_water_group = Some((water_tex, water_smp, water_buf, bg));
@@ -5158,7 +5229,7 @@ mod lighting_tests {
         let w_layout = water_layout();
         assert_eq!(
             w_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 15, 16, 17, 18, 20, 21, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40]
+            [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 15, 16, 17, 18, 20, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40, 46]
         );
         let w_stores = w_layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
@@ -5316,6 +5387,69 @@ mod lighting_tests {
     }
 
     #[test]
+    fn wet_ground_uses_separate_read_write_layers_and_keeps_fallback_on_dry_pixels() {
+        let [id, gain, both, bare] = bed_views();
+        assert_eq!(bare.dimension, Some(TextureViewDimension::D2Array));
+        assert_eq!((bare.base_array_layer, bare.array_layer_count), (0, Some(1)));
+        assert_eq!(id.base_array_layer, 0);
+        assert_eq!(gain.base_array_layer, 1);
+        for view in [id, gain] {
+            assert_eq!(view.dimension, Some(TextureViewDimension::D2));
+            assert_eq!(view.array_layer_count, Some(1));
+        }
+        assert_eq!(both.dimension, Some(TextureViewDimension::D2Array));
+        assert_eq!((both.base_array_layer, both.array_layer_count), (0, Some(2)));
+        let layout = water_layout();
+        assert!(layout.entries.iter().any(|e| e.binding == 46 && matches!(e.ty,
+            BindingType::Texture { sample_type: TextureSampleType::Uint,
+                                   view_dimension: TextureViewDimension::D2Array, .. })));
+        let terrain = include_str!("gas_draw.wgsl");
+        let water = include_str!("water_pass.wgsl");
+        let optics = include_str!("water_optics.wgsl");
+        assert!(terrain.contains("TerrainOut(vec4(lit,1.0),0u)"));
+        assert!(terrain.contains("film_gain*air.transmittance"));
+        assert!(water.contains("textureLoad(bed_layers,px,1,0)"));
+        assert!(water.contains("textureLoad(bed_layers,px,0,0).x&15u"));
+        assert!(water.contains("if water_d<=bed_depth {"));
+        assert!(water.contains("WaterOut(vec4(result,1.),bed_depth)"));
+        assert!(water.contains("if textureNumLayers(bed_layers)>1u"));
+        assert!(terrain.contains("shadow_vis*(1.-film_share)"));
+        assert!(terrain.contains("film_gain*air.transmittance/luminance"));
+        assert!(optics.contains("base+(reflected-fallback)*visible"));
+        assert!(optics.contains("if gain<.00012 {return base;}"));
+        // Test the nonlinear 8-bit encoding over the full reflectance range.
+        for value in 0..=10_000 {
+            let f = value as f32 * 0.0001;
+            let stored = (f.sqrt() * 255.).round() as u8;
+            let gain = (f32::from(stored) / 255.).powi(2);
+            assert!((gain - f).abs() <= 1. / 255.);
+            if f == 0. { assert_eq!(gain, 0.); }
+            if f < 0.025 { assert!((gain - f).abs() < 0.00064); }
+            // The marker is relative to the HDR surface. Multiplying the
+            // surface by scalar contact occlusion must attenuate the
+            // replacement identically, even for a black SSR blocker.
+            for transmittance in [0.2, 0.64, 1.] {
+                let dry = 0.11_f32;
+                let incident = 0.41_f32;
+                let base = dry + incident * f;
+                let share = incident * f / base;
+                let packed = (share.sqrt() * 255.).round() as u8;
+                let shaded = base * transmittance;
+                let visible = (f32::from(packed) / 255.).powi(2) * shaded / incident;
+                for hit in [0., 0.74] {
+                    let actual = shaded + (hit - incident) * visible;
+                    let expected = (dry + hit * f) * transmittance;
+                    assert!((actual - expected).abs() <= shaded / 255. + 1e-6);
+                    assert!(actual >= 0.);
+                }
+            }
+            let expected = 0.11 + 0.74 * gain;
+            let base = 0.11 + 0.41 * gain;
+            assert!((base + (0.74 - 0.41) * gain - expected).abs() < 0.000001);
+        }
+    }
+
+    #[test]
     fn ground_detail_wgsl_offsets_and_syntax_invariants_match_host() {
         let draw_src = include_str!("gas_draw.wgsl");
         assert!(draw_src.contains(&format!("const STAMP_DIR_BASE:u32={}u;", ground_detail::STAMP_DIR_BASE)));
@@ -5356,11 +5490,16 @@ mod lighting_tests {
         // Exterior returns before the playable material path. Each branch
         // must apply aerial perspective exactly once, including in plan view.
         let shade = terrain.split_once("@fragment fn terrain_fragment(").unwrap().1;
-        let (outer, playable) = shade.split_once("return vec4(outside,1.);").unwrap();
+        let (outer, playable) = shade.split_once("return TerrainOut(vec4(outside,1.),0u);").unwrap();
         assert_eq!(outer.matches("physical_aerial_haze(").count(), 1);
         assert!(outer.contains("if (sid_raw&32u)!=0u"));
         assert!(outer.contains("p.sky,vertical_scale,plan)"));
-        assert_eq!(playable.matches("physical_aerial_haze(").count(), 1);
+        // The playable layer applies the same haze exactly once. It also
+        // exposes the transmittance for the part replaced by water.
+        assert!(!playable.contains("physical_aerial_haze("));
+        assert_eq!(playable.matches("aerial_haze_factors(").count(), 1);
+        assert_eq!(playable.matches("lit*air.transmittance+air.inscatter").count(), 1);
+        assert_eq!(playable.matches("film_gain*air.transmittance").count(), 1);
         assert!(playable.contains("p.sky,vertical_scale,is_ortho)"));
         assert!(terrain.contains("metric_mode==0u && normal.y>0.5"));
         // Biome edges may borrow natural soil but never hide a revealed
@@ -5552,6 +5691,12 @@ mod lighting_tests {
             include_str!("water_pass.wgsl"),
             include_str!("water_optics.wgsl"),
         );
+        frag_layout_tests::check(&draw, &[
+            ("fragment", composite_layout()),
+            ("terrain_fragment", terrain_colour_layout()),
+            ("sky_background_fragment", sky_bg_layout()),
+        ]);
+        frag_layout_tests::check(&water_pass, &[("water_fragment", water_layout())]);
         assert_eq!(draw.matches("fn voxel_sky_and_bounce(").count(), 1);
         assert_eq!(water_pass.matches("fn voxel_sky_and_bounce(").count(), 1);
         assert_eq!(draw.matches("armor_flash_response(").count(), 4);

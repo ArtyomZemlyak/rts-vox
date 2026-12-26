@@ -2,6 +2,35 @@
 use super::*;
 use bevy::camera::{CameraProjection, RenderTargetInfo};
 
+#[test]
+fn overview_keeps_both_foreground_corners_above_the_outer_ridge() {
+    for (eye, aim, height) in [
+        (Vec3::new(6528.,5929.,-5471.),Vec3::new(5057.,-354.,4607.),9850.),
+        (Vec3::new(4813.,5050.,5231.),Vec3::new(4813.,275.,5001.),12500.),
+    ] {
+        let tr = Transform::from_translation(eye).looking_at(aim, Vec3::Y);
+        let mut p = Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: height },
+            far: 30000.,
+            ..OrthographicProjection::default_3d()
+        });
+        landscape_clip(&tr,&mut p,Some([272,8009]),10000);
+        let Projection::Orthographic(ortho) = &mut p else { unreachable!() };
+        for x in [-1.,1.] {
+            let at = tr.transform_point(Vec3::new(x*height*8./9., -0.5*height, -ortho.near));
+            assert!(at.y > 8009., "corner at {at:?}");
+        }
+        // A map change and a return to the tank both remove the extension.
+        landscape_clip(&tr,&mut p,None,10000);
+        let Projection::Orthographic(ortho) = &mut p else { unreachable!() };
+        assert_eq!(ortho.near,1.);
+        ortho.scaling_mode = bevy::camera::ScalingMode::FixedVertical { viewport_height: 590. };
+        landscape_clip(&tr,&mut p,Some([272,8009]),10000);
+        let Projection::Orthographic(ortho) = &p else { unreachable!() };
+        assert_eq!(ortho.near,1.);
+    }
+}
+
 fn app() -> (App, Entity) {
     let mut app = panel::hud::tests::app();
     app.init_resource::<pilot::Pilot>()

@@ -339,6 +339,16 @@ fn calculate_contact_shadow(
 fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
 ) -> vec4<f32> {
+    return apply_pbr_lighting_with_solar_scatter(in, vec3(0.0));
+}
+
+// Optional thin-leaf response to the first directional light. Reuse its
+// already computed cascade and contact shadows before exposure. All other
+// materials keep their original entry point and zero extra radiance.
+fn apply_pbr_lighting_with_solar_scatter(
+    in: pbr_types::PbrInput,
+    solar_scatter: vec3<f32>,
+) -> vec4<f32> {
     var output_color: vec4<f32> = in.material.base_color;
 
     let emissive = in.material.emissive;
@@ -631,7 +641,8 @@ fn apply_pbr_lighting(
 #endif
 #endif
 
-        var light_contrib = lighting::directional_light(i, &lighting_input, enable_diffuse);
+        let scatter = select(vec3(0.0), solar_scatter, i == 0u && enable_diffuse);
+        var light_contrib = lighting::directional_light_with_scatter(i, &lighting_input, enable_diffuse, scatter);
 
 #ifdef DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES
         light_contrib = shadows::cascade_debug_visualization(light_contrib, i, view_z);

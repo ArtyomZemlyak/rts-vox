@@ -838,6 +838,15 @@ fn directional_light(
     input: ptr<function, LightingInput>,
     enable_diffuse: bool
 ) -> vec3<f32> {
+    return directional_light_with_scatter(light_id, input, enable_diffuse, vec3(0.0));
+}
+
+fn directional_light_with_scatter(
+    light_id: u32,
+    input: ptr<function, LightingInput>,
+    enable_diffuse: bool,
+    scatter: vec3<f32>,
+) -> vec3<f32> {
     // Unpack.
     let diffuse_color = (*input).diffuse_color;
     let NdotV = (*input).layers[LAYER_BASE].NdotV;
@@ -914,7 +923,9 @@ fn directional_light(
     }
 #endif
 
-color *= (*light).color.rgb * texture_sample;
+    // The thin-sheet lobe has its own angular term. It still sees the
+    // same light texture and atmospheric solar transmission as reflection.
+    color = (color + scatter) * ((*light).color.rgb * texture_sample);
 
 #ifdef ATMOSPHERE
     let P = (*input).P;

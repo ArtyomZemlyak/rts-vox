@@ -17,6 +17,15 @@ struct Bush {
 }
 
 impl Bush {
+    fn branch_heading(&self, i: u32) -> f32 {
+        (roll(self.seed, 1) + i as f32 * 0.38197 + roll(self.seed, i * 10 + 91) * 0.091)
+            * std::f32::consts::TAU
+    }
+
+    fn bunch_heading(&self) -> f32 {
+        roll(self.seed, 2) * std::f32::consts::TAU
+    }
+
     fn present(&self, sim: &BlastRange) -> bool {
         let [x, y, z] = self.base;
         let material = |h| sim_core::blast::material(&sim.world, [x, h, z]);
@@ -67,7 +76,7 @@ impl Bush {
         };
         for i in 0..rays {
             let uid = i * 10 + 91;
-            let phase = (r(1) + i as f32 * 0.38197 + r(uid) * 0.091) * std::f32::consts::TAU;
+            let phase = self.branch_heading(i);
             let forward = Vec3::new(phase.sin(), 0., phase.cos());
             let side = Vec3::new(-forward.z, 0., forward.x);
             let width = self.radius * (0.43 + r(uid + 2) * 0.44);
@@ -160,7 +169,7 @@ fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
     } else {
         0.91 + width * (0.41 + 0.42 * r(4))
     };
-    let heading = r(2) * std::f32::consts::TAU;
+    let heading = site.bunch_heading();
     let fans = if broad && site.radius>5.5 {3} else {2};
     for i in 0..fans {
         let angle = heading + (i as f32) * (1.91 + 0.74 * r(6));
@@ -662,7 +671,7 @@ pub(super) fn publish(
             render::look::Tile {
                 size: 1024,
                 mips: 11,
-                rgba: grass::castano_coverage_mips(pixels, 1024, 11, 0.41),
+                rgba: grass::atlas_mips(pixels, 0.41),
             },
             true,
         );
@@ -792,11 +801,25 @@ pub(super) fn publish(
         if let Some(cover) = &mut gas.plant_cover {
             Arc::make_mut(cover).repaint(&changed, |coord, bed| {
                 if let Some(t) = state.tiles.get(&coord) {
+                    let mut stamp = |b: &Bush, woody: bool| {
+                        if !pg_authored {
+                            bed.root(b.base, b.radius, woody);
+                            return;
+                        }
+                        bed.slope_root(b.base, b.radius, woody, || {
+                            let angle = if woody { b.branch_heading(0) } else { b.bunch_heading() };
+                            let (sin, cos) = angle.sin_cos();
+                            render::gas::plant_cover::Fan {
+                                across: Vec2::new(sin, cos),
+                                grade: plant_grade(fields, b.base[0], b.base[2]),
+                            }
+                        });
+                    };
                     for b in &t.plants {
-                        bed.root(b.base, b.radius, true);
+                        stamp(b, true);
                     }
                     for b in &t.bunches {
-                        bed.root(b.base, b.radius, false);
+                        stamp(b, false);
                     }
                 }
             });
@@ -906,10 +929,8 @@ mod tests {
     fn survey_tracks_real_roads_and_wet_banks() {
         let fields = world_quality::built_in();
         assert_eq!(fields.grid(), [625, 625]);
-        assert_eq!(
-            fields.pixels().len(),
-            625 * 625 * render::ground_survey::LAYERS as usize * 4
-        );
+        assert_eq!(fields.layers(), render::ground_survey::HORIZON_LAYERS);
+        assert_eq!(fields.pixels().len(), 625 * 625 * fields.layers() as usize * 4);
         assert!(fields.channel(3024, 3024, 1, 1) < 0.05);
         assert!(fields.channel(3450, 4420, 2, 2) > 0.42);
         assert!(fields.channel(3490, 4420, 2, 2) > fields.channel(2520, 1620, 2, 2));

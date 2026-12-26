@@ -1634,6 +1634,53 @@ mod tests {
     use bevy::shader::{ShaderCache, ValidateShader};
 
     #[test]
+    fn cascade_join_preserves_near_weight_when_far_coverage_vanishes() {
+        let lighting = include_str!("../voxel_gi_common.wgsl");
+        let feedback = include_str!("../radiance_cache_update.wgsl");
+        assert!(lighting.contains("radiance_cascade_weight(l1_pos, rc.l1_origin_spacing"));
+        assert!(lighting.contains("sample_radiance_cascade(l1_tex, smp, l1_pos"));
+        assert!(lighting.contains("let far_share = (1.0 - w0) * w1;"));
+        assert!(lighting.contains("let cov = w0 + far_share;"));
+        assert!(lighting.contains("mix(s0, s1, far_share / cov)"));
+        assert!(feedback.contains("mix(sky_at_hit, sky_at_hit * prev_gi.sky_vis + prev_gi.bounce, prev_gi.coverage)"));
+
+        // Independently identify each source by a primary colour. At
+        // partial coverage the caller still supplies the third term.
+        let weights = |near: f32, far: f32| {
+            let outer = (1. - near) * far;
+            let coverage = near + outer;
+            if coverage <= 0.001 {
+                return Vec3::Z;
+            }
+            Vec3::Z.lerp(Vec3::X.lerp(Vec3::Y, outer / coverage), coverage)
+        };
+        for x in 0..=64 {
+            for y in 0..=64 {
+                let near = x as f32 / 64.;
+                let far = y as f32 / 64.;
+                let w = weights(near, far);
+                let reference = Vec3::Z.lerp(Vec3::Y, far).lerp(Vec3::X, near);
+                assert!(w.min_element() >= -1e-6);
+                assert!((w.element_sum() - 1.).abs() < 1e-6);
+                assert!(w.distance(reference) < 1e-6);
+            }
+        }
+        // Both levels touch the bottom of the world. L0 is halfway
+        // through its lateral fade at x = 1.75 * 16 = 28 dm.
+        let fade = |y: f32, bias: f32| {
+            let t = (((y + bias) / L1_SPACING - 0.5) / 1.5).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let bias = L1_SPACING * 0.22;
+        assert!(fade(29.26, 4.5) < 0.001 && fade(29.27, 4.5) > 0.001);
+        let a = weights(0.5, fade(29.26, bias));
+        let b = weights(0.5, fade(29.27, bias));
+        assert!(a.distance(b) < 0.00005);
+        assert_eq!((a.x, b.x), (0.5, 0.5));
+        assert!((fade(70.71, bias) - fade(70.71, 4.5) - 0.14919).abs() < 0.00001);
+    }
+
+    #[test]
     fn vram_ray_budget_and_128m_l1_vertical_coverage() {
         let vram = total_vram_bytes();
         assert!(

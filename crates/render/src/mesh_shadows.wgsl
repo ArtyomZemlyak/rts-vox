@@ -23,6 +23,7 @@ struct MeshLights {
 @group(0) @binding(10) var mesh_shadow_sampler:sampler_comparison;
 @group(0) @binding(11) var<uniform> mesh_lights:MeshLights;
 
+// End of shared view shadow bindings.
 const PCSS_DISK: array<vec2<f32>, 8> = array<vec2<f32>, 8>(
     vec2<f32>( 0.125, -0.375),
     vec2<f32>(-0.125,  0.375),

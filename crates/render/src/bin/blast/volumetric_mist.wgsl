@@ -3,13 +3,14 @@
 //    exponential valley height-mist, exact clouds.rs cloud-shadow sync,
 //    dual-lobe Henyey-Greenstein forward scattering, temporal disocclusion clamp).
 // 2) Full-resolution depth-aware 4-tap bilateral upsample & HDR composite pass.
-// Self-contained WGSL: zero #import directives, zero shader defs, zero signed %,
-// guarded normalizations, <= 4/16 sampled textures, 0/8 storage buffers.
+// Shared shadow declarations from mesh_shadows.wgsl: zero #import directives, zero shader defs, zero signed %,
+// guarded normalizations, <= 5/16 sampled textures, 0/8 storage buffers.
 
 struct VolumetricMistUniform {
     world_from_clip: mat4x4<f32>,
     prev_clip_from_world: mat4x4<f32>,
     camera: vec4<f32>,       // xyz = camera world pos (dm), w = sim_time_s
+    forward: vec4<f32>,      // xyz = view depth axis for shadow cascades
     sun: vec4<f32>,          // xyz = sun dir, w = sun strength
     key_rgb: vec4<f32>,      // rgb = direct sun linear RGB, w = cloud shadow amp
     sky: vec4<f32>,          // rgb = sky fill linear RGB, w = haze density
@@ -30,13 +31,14 @@ struct VolumetricMistUniform {
 @group(0) @binding(6) var out_mist: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var out_depth: texture_storage_2d<r32float, write>;
 
-@group(0) @binding(10) var scene_tex: texture_2d<f32>;
-@group(0) @binding(11) var up_view_depth: texture_depth_2d;
-@group(0) @binding(12) var mist_half: texture_2d<f32>;
-@group(0) @binding(13) var depth_half: texture_2d<f32>;
-@group(0) @binding(14) var<uniform> up_u: VolumetricMistUniform;
+@group(0) @binding(12) var scene_tex: texture_2d<f32>;
+@group(0) @binding(13) var up_view_depth: texture_depth_2d;
+@group(0) @binding(14) var mist_half: texture_2d<f32>;
+@group(0) @binding(15) var depth_half: texture_2d<f32>;
+@group(0) @binding(16) var<uniform> up_u: VolumetricMistUniform;
 
 const PI: f32 = 3.14159265359;
+const BASIN_SCALE: f32 = 0.47;
 const CLOUD_PERIOD_INV: f32 = 1.0 / 13600.0;
 
 fn safe_dir3(v: vec3<f32>) -> vec3<f32> {
@@ -103,6 +105,56 @@ fn cloud_transmission_at(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
     return mix(1.0, 0.12 + 0.88 * shaped, u.cloud_pivot.w);
 }
 
+// Match the sun that illuminates the terrain. No density or colour is
+// stored in shadow depth. Other lights and unshadowed skies stay intact.
+fn valley_light(sun: vec3<f32>) -> u32 {
+    let count = min(mesh_lights.n_directional_lights, $DIRECTIONALu);
+    for (var i = 0u; i < count; i++) {
+        let light = &mesh_lights.directional_lights[i];
+        if ((*light).flags & 1u) != 0u && (*light).num_cascades != 0u
+            && dot((*light).direction_to_light, sun) > 0.99 {
+            return i;
+        }
+    }
+    return $DIRECTIONALu;
+}
+
+// The same directional array contains mesh casters and the current
+// terrain silhouette injected by terrain_cast. A sample just inside a
+// cascade edge can share its footprint with the next larger cascade.
+fn valley_visibility(light_id: u32, pos: vec3<f32>) -> f32 {
+    let light = &mesh_lights.directional_lights[light_id];
+    let count = min((*light).num_cascades, $CASCADESu);
+    let z = dot(pos - u.camera.xyz, u.forward.xyz);
+    var left = 1.0;
+    var blocked = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let c = &(*light).cascades[i];
+        let far = (*c).far_bound;
+        if z >= far { continue; }
+        let layer = (*light).depth_texture_base_index + i;
+        if layer >= textureNumLayers(mesh_shadow_maps) { break; }
+        let bias = (*light).direction_to_light * max((*light).shadow_depth_bias, 0.0);
+        let clip = (*c).clip_from_world * vec4<f32>(pos + bias, 1.0);
+        if clip.w <= 0.0 { continue; }
+        let q = clip.xyz / clip.w;
+        let uv = q.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+        let edge = min(uv, 1.0 - uv);
+        let pad = min(min(edge.x, edge.y), min(q.z, 1.0 - q.z));
+        if pad <= 0.0 { continue; }
+        let blend = select(clamp((*light).cascades_overlap_proportion, 0.0, 0.12),
+                           0.08, i + 1u == count);
+        let weight = smoothstep(0.0, 0.007, pad) *
+            smoothstep(0.0, max(0.001, far * blend), far - z);
+        let lit = textureSampleCompareLevel(
+            mesh_shadow_maps, mesh_shadow_sampler, uv, i32(layer), q.z);
+        blocked += left * weight * (1.0 - lit);
+        left *= 1.0 - weight;
+        if left <= 0.002 { break; }
+    }
+    return clamp(1.0 - blocked, 0.0, 1.0);
+}
+
 // The depth integral of exp(-max(h, 0)) with a constant continuation
 // below the basin datum. h is dimensionless. Using endpoint densities
 // directly would darken ridges too much at a grazing camera angle.
@@ -116,6 +168,53 @@ fn basin_column(h0: f32, h1: f32) -> f32 {
     let below = min(b, 0.0) - min(a, 0.0);
     let above = exp(-max(a, 0.0)) - exp(-max(b, 0.0));
     return clamp((below + above) / span, 0.0, 1.0);
+}
+
+// Sample equal amounts of the exponential profile along a perspective ray.
+// Below the valley datum density is constant. Above it the inverse of the
+// integrated column is logarithmic. Reflect the CDF for a descending ray.
+struct MistPath {
+    density: f32,
+    mass: f32,
+    flat: f32,
+    bottom_inv: f32,
+    slope_inv: f32,
+    down: bool,
+};
+
+fn mist_path(h0: f32, h1: f32) -> MistPath {
+    let a = min(h0, h1);
+    let b = max(h0, h1);
+    let span = b - a;
+    let column = basin_column(a, b);
+    let flat = min(0.0, b) - min(0.0, a);
+    let mapped = span > 0.006 && b > 0.0 && a < 12.0;
+    return MistPath(column, column * span, flat, exp(clamp(a, 0.0, 12.0)),
+        select(0.0, 1.0 / max(span, 1e-6), mapped), h0 > h1);
+}
+
+fn mist_fraction(path: MistPath, q: f32) -> f32 {
+    if path.slope_inv == 0.0 {
+        return q;
+    }
+    let mass = select(q, 1.0 - q, path.down) * path.mass;
+    let upper = max(0.0, mass - path.flat) * path.bottom_inv;
+    let extent = min(path.flat, mass) - log(max(1e-8, 1.0 - upper));
+    let f = clamp(extent * path.slope_inv, 0.0, 1.0);
+    return select(f, 1.0 - f, path.down);
+}
+
+// The middle layer contributes to the same optical depth in both passes.
+fn mineral_tau(altitude: f32, direction: f32, distance: f32, sun_y: f32) -> f32 {
+    let start = 780.0;
+    let finish = clamp(distance, start, 28500.0);
+    let y0 = altitude / 1790.0;
+    let dy = direction / 1790.0;
+    let column = basin_column(y0 + dy * start, y0 + dy * finish);
+    let tilt = 1.0 - smoothstep(0.24, 0.81, abs(direction));
+    let dusk = 1.0 - smoothstep(0.19, 0.41, sun_y);
+    let depth = (finish - start) * column * mix(0.35, 1.0, tilt);
+    return depth * mix(0.000024, 0.000032, dusk);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -166,6 +265,10 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
         let ds = (t_end - t_start) / f32(steps);
         let jitter = spatio_temporal_jitter(hp, u.temporal_cfg.z);
         let sun = safe_dir3(u.sun.xyz);
+        var sun_id = $DIRECTIONALu;
+        if basin && u.scatter_cfg.w > 0.0 {
+            sun_id = valley_light(sun);
+        }
         let cos_theta = dot(rd, sun);
         let hg_fwd = hg_phase_norm(cos_theta, clamp(u.scatter_cfg.x, 0.05, 0.88));
         let hg_broad = hg_phase_norm(cos_theta, 0.22);
@@ -174,16 +277,27 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
         let valley_y = u.valley_cfg.x;
         let inv_scale_h = 1.0 / max(u.valley_cfg.y, 12.0);
         let wisp_amp = u.valley_cfg.z;
-        let base_sigma = u.mist_cfg.x * u.mist_cfg.w * select(1.0, 0.47, basin);
+        let base_sigma = u.mist_cfg.x * u.mist_cfg.w * select(1.0, BASIN_SCALE, basin);
         let sun_color = u.key_rgb.rgb * (u.sun.w * u.scatter_cfg.w * u.scatter_cfg.y);
         let sky_color = u.sky.rgb * u.scatter_cfg.z;
         let drift = vec2<f32>(0.009, 0.005) * u.camera.w;
 
+        var path: MistPath;
+        if basin {
+            let altitude = ro.y - valley_y;
+            path = mist_path((altitude + t_start * rd.y) * inv_scale_h,
+                (altitude + t_end * rd.y) * inv_scale_h);
+        }
         for (var k = 0u; k < steps; k = k + 1u) {
-            let t = t_start + (f32(k) + jitter) * ds;
+            let q = f32(k) + jitter;
+            var t = t_start + q * ds;
+            var h_falloff = path.density;
+            if basin {
+                t = mix(t_start, t_end, mist_fraction(path, q / f32(steps)));
+            } else {
+                h_falloff = exp(-max(ro.y + rd.y * t - valley_y, 0.0) * inv_scale_h);
+            }
             let pos = ro + rd * t;
-            let alt = max(pos.y - valley_y, 0.0);
-            let h_falloff = exp(-alt * inv_scale_h);
 
             // Soft organic valley mist wisps (drifting gently on sim time).
             let n1 = mist_noise(pos.xz * 0.0017 + drift);
@@ -197,9 +311,15 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
             let cloud_vis = cloud_transmission_at(pos, sun);
             // Deep valley hollows below datum receive softer indirect fill vs sunlit shafts.
             let ridge_vis = smoothstep(-28.0, 26.0, pos.y - valley_y);
-            let direct_light = sun_color * (cloud_vis * (0.35 + 0.65 * ridge_vis) * phase);
-
             let step_tau = sigma_t * ds;
+            var sunlight = cloud_vis * (0.35 + 0.65 * ridge_vis);
+            // Negligible optical weight at high altitude. Only the direct
+            // source term can be blocked. Never attenuate sky or extinction.
+            if sun_id < $DIRECTIONALu && step_tau > 0.000035 {
+                sunlight *= valley_visibility(sun_id, pos);
+            }
+            let direct_light = sun_color * (sunlight * phase);
+
             let step_tr = exp(-step_tau);
             inscatter += transmittance * (direct_light + sky_color) * (1.0 - step_tr);
             transmittance *= step_tr;
@@ -213,15 +333,7 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
     // through the whole valley, independently of the 16 close fog samples.
     // The sky LUT still supplies the molecular atmosphere and sky colour.
     if basin && !is_sky && t_surf > 780.0 {
-        let start = 780.0;
-        let finish = min(t_surf, 28500.0);
-        let y0 = (ro.y - u.valley_cfg.x) / 1790.0;
-        let dy = rd.y / 1790.0;
-        let column = basin_column(y0 + dy * start, y0 + dy * finish);
-        let tilt = 1.0 - smoothstep(0.24, 0.81, abs(rd.y));
-        let dusk = 1.0 - smoothstep(0.19, 0.41, u.sun.y);
-        let depth = (finish - start) * column * mix(0.35, 1.0, tilt);
-        let diffuse_tr = exp(-depth * mix(0.000024, 0.000032, dusk));
+        let diffuse_tr = exp(-mineral_tau(ro.y - u.valley_cfg.x, rd.y, t_surf, u.sun.y));
         let facing = max(dot(rd, safe_dir3(u.sun.xyz)), 0.0);
         let glint = facing * facing;
         let air = u.sky.rgb * vec3(0.76, 0.83, 0.93)
@@ -295,6 +407,54 @@ struct In {
     @location(0) uv: vec2<f32>,
 };
 
+// A subpixel cable, pine needle or rail may have no sample at its own
+// depth. Bilateral normalization then gives it the whole mountain's fog.
+// Keep the sampled illumination, but bound the optical length by the
+// foreground ray including the densest permitted wisp at every point.
+fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<f32> {
+    let uv = (vec2<f32>(px) + 0.5) / vec2<f32>(textureDimensions(up_view_depth));
+    let ndc = uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+    let near = up_u.world_from_clip * vec4(ndc, 1.0, 1.0);
+    let sky = depth <= 0.0;
+    let hit = up_u.world_from_clip * vec4(ndc, select(depth, 0.5, sky), 1.0);
+    let ro = near.xyz / max(abs(near.w), 1e-6);
+    let ray = hit.xyz / max(abs(hit.w), 1e-6) - ro;
+    let rd = safe_dir3(ray);
+    let far = max(up_u.march_cfg.x, 100.0);
+    let distance = select(length(ray), far, sky);
+    let start = max(up_u.march_cfg.y, 0.0);
+    let end = min(distance, far);
+    let y = ro.y - up_u.valley_cfg.x;
+    let inv_h = 1.0 / max(up_u.valley_cfg.y, 12.0);
+    var low_tau = 0.0;
+    if end > start + 2.0 {
+        let local = (end - start) * basin_column(
+            (y + rd.y * start) * inv_h, (y + rd.y * end) * inv_h);
+        low_tau = local * up_u.mist_cfg.x * up_u.mist_cfg.w * BASIN_SCALE;
+    }
+    let dust_tau = select(mineral_tau(y, rd.y, distance, up_u.sun.y), 0.0, sky);
+    let cap = clamp(up_u.mist_cfg.y, 0.0, 0.75);
+    if missing {
+        // A one-pixel silhouette (or gap) may have no half-res sample of
+        // its own depth class. Reconstruct the mean column on the actual
+        // ray, without borrowing sun shafts or mineral haze from the sky.
+        let low_tr = exp(-low_tau);
+        let dust_tr = exp(-dust_tau);
+        let low = up_u.sky.rgb * up_u.scatter_cfg.z;
+        let facing = max(dot(rd, safe_dir3(up_u.sun.xyz)), 0.0);
+        let glint = facing * facing;
+        let dust = up_u.sky.rgb * vec3(0.76, 0.83, 0.93)
+            + up_u.key_rgb.rgb * (0.024 + 0.11 * glint * glint) * up_u.scatter_cfg.w;
+        let opacity = 1.0 - low_tr * dust_tr;
+        let light = (1.0 - low_tr) * low + low_tr * (1.0 - dust_tr) * dust;
+        return vec4(light * min(1.0, cap / max(opacity, 1e-6)), 1.0 - min(opacity, cap));
+    }
+    let peak = 1.0 + 0.5 * abs(up_u.valley_cfg.z);
+    let permitted = min(1.0 - exp(-(low_tau * peak + dust_tau)), cap);
+    let scale = min(1.0, permitted / max(1.0 - haze.a, 1e-6));
+    return vec4(haze.rgb * scale, 1.0 - (1.0 - haze.a) * scale);
+}
+
 @fragment
 fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     let px = vec2<i32>(input.position.xy);
@@ -307,6 +467,13 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     let max_hp = max(half_dims - vec2<i32>(1), vec2<i32>(0));
     let d_full = textureLoad(up_view_depth, px, 0);
     let full_sky = d_full <= 0.0;
+    // Raymarch stores the exact current depth and ray at 2*hp, not the
+    // centre of a 2x2 square. This also covers odd-sized viewports.
+    if all((px & vec2<i32>(1)) == vec2<i32>(0)) {
+        let tap = textureLoad(mist_half, px / 2, 0);
+        let rgb = max(base.rgb * clamp(tap.a, 0.0, 1.0) + max(tap.rgb, vec3(0.0)), vec3(0.0));
+        return vec4(rgb, base.a);
+    }
 
     // Depth-aware 4-tap bilateral upsample across the surrounding half-res texels.
     let h_pos = vec2<f32>(px) * 0.5;
@@ -331,6 +498,9 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     var w_acc = 0.0;
     var best_tap = h0;
     var best_err = 1e9;
+    var best_weight = 0.0;
+    var best_depth = 0.0;
+    var depth_acc = 0.0;
     var has_match = false;
 
     for (var i = 0u; i < 4u; i = i + 1u) {
@@ -342,23 +512,33 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
         }
         has_match = true;
         let err = select(abs(d_full - dh) / max(max(d_full, dh), 1e-6), 0.0, full_sky);
+        let wd = exp(-err * 14.0);
         if err < best_err {
+            best_weight = wd;
             best_err = err;
             best_tap = tp;
+            best_depth = dh;
         }
-        let wd = exp(-err * 14.0);
         let w = bw[i] * wd;
         mist_acc += textureLoad(mist_half, tp, 0) * w;
         w_acc += w;
+        depth_acc += w * dh;
     }
 
+    // With only one odd coordinate, both nonzero bilinear weights
+    // can land on the wrong side of an edge. A much closer zero-weight
+    // tap wins then. Flat surfaces retain their exact bilinear weights.
+    let blend = w_acc > max(1e-5, 0.125 * best_weight);
     var mist = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if has_match {
-        mist = select(
-            textureLoad(mist_half, best_tap, 0),
-            mist_acc / max(w_acc, 1e-6),
-            w_acc > 1e-5,
-        );
+        mist = select(textureLoad(mist_half, best_tap, 0),
+            mist_acc / max(w_acc, 1e-6), blend);
+    }
+    let sampled_depth = select(best_depth, depth_acc / max(w_acc, 1e-6), blend);
+    let missing = !has_match || (!full_sky && best_err > 0.36 && best_depth > d_full);
+    if up_u.temporal_cfg.w > 1.5 && up_u.valley_cfg.w < 0.5
+        && (missing || (!full_sky && sampled_depth < 0.92 * d_full)) {
+        mist = edge_mist(px, d_full, mist, missing);
     }
     let out_rgb = max(base.rgb * clamp(mist.a, 0.0, 1.0) + max(mist.rgb, vec3<f32>(0.0)), vec3<f32>(0.0));
     return vec4<f32>(out_rgb, base.a);

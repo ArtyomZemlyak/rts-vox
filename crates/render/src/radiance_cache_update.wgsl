@@ -678,7 +678,9 @@ fn rc_update_probe(
                 select(3.5, 8.0, is_l1),
             );
             let sky_at_hit = surface_irradiance(scene_sky, hit_n, rc_eval_sky_sh(hit_n));
-            let prev_indirect = sky_at_hit * prev_gi.sky_vis + prev_gi.bounce;
+            // Continue to open sky at the outer edge, as we already do
+            // beyond both volumes. Do not feed a hard L1 border back into L0.
+            let prev_indirect = mix(sky_at_hit, sky_at_hit * prev_gi.sky_vis + prev_gi.bounce, prev_gi.coverage);
             let multi_bounce = albedo * prev_indirect;
 
             ray_rad = albedo * (direct_sun + combat_irrad) + multi_bounce + emissive;

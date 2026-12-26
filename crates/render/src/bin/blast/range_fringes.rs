@@ -54,6 +54,22 @@ pub(super) fn patch(x: i32, z: i32, step: i32, offset: [i32; 2]) -> f32 {
     at(b) * (1. - v) + at(b + 1) * v
 }
 
+// Only the inner tree belt has silhouettes large enough for the sun map.
+// Split whole mesh batches at installation. The far forest and every brush
+// card keep the low-frequency survey lighting without any extra shadow draw.
+const NEAR_PINE_BELT: i32 = 1280;
+
+fn casts_sun(survey: &GroundSurvey, layer: Layer, x: i32, z: i32) -> bool {
+    if layer != Layer::Trees || survey.layers() < render::ground_survey::HORIZON_LAYERS {
+        return false;
+    }
+    let [w, d] = survey.size.map(|v| v as i32);
+    let dx = x - x.clamp(0, w);
+    let dz = z - z.clamp(0, d);
+    let r2 = i64::from(dx).pow(2) + i64::from(dz).pow(2);
+    r2 > 0 && r2 <= i64::from(NEAR_PINE_BELT).pow(2)
+}
+
 fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
     if s.exterior.is_none() {
         return;
@@ -201,7 +217,7 @@ impl Patches {
         if !enabled || self.installed.is_some() {
             return;
         }
-        let mut tiles = BTreeMap::<[i32; 2], grass::TileGeometry>::new();
+        let mut tiles = BTreeMap::<([i32; 2], bool), grass::TileGeometry>::new();
         let tile = if layer == Layer::Trees { 1568 } else { 800 };
         let mut exposure = (layer == Layer::Trees).then(|| crown::Exposure::new(s)).flatten();
         sites(s, layer, |site| {
@@ -209,20 +225,20 @@ impl Patches {
                 light.pine(s, site);
             }
             let [x, _, z] = site.base;
-            let key = [x.div_euclid(tile), z.div_euclid(tile)];
+            let key = ([x.div_euclid(tile), z.div_euclid(tile)], casts_sun(s, layer, x, z));
             emit(tiles.entry(key).or_default(), site);
         });
-        for geometry in tiles.into_values() {
+        for ((_, casts), geometry) in tiles {
             if !geometry.indices.is_empty() {
-                let entity = commands
-                    .spawn((
-                        Mesh3d(meshes.add(geometry.into_mesh())),
-                        MeshMaterial3d(material.clone()),
-                        Transform::IDENTITY,
-                        bevy::light::NotShadowCaster,
-                    ))
-                    .id();
-                self.entities.push(entity);
+                let mut entity = commands.spawn((
+                    Mesh3d(meshes.add(geometry.into_mesh())),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                ));
+                if !casts {
+                    entity.insert(bevy::light::NotShadowCaster);
+                }
+                self.entities.push(entity.id());
             }
         }
         self.light = exposure.map(|light| light.finish(s.clone()));
@@ -258,6 +274,16 @@ mod tests {
             };
             let roots = one();
             assert_eq!(roots, one());
+            let casters = roots.iter().filter(|&&(x, z, _)| casts_sun(map, layer, x, z)).count();
+            if layer == Layer::Trees {
+                assert!(casters > 0 && 5 * casters < roots.len(), "near trees {casters} / {}", roots.len());
+                assert!(casts_sun(map, layer, -NEAR_PINE_BELT, 10));
+                assert!(!casts_sun(map, layer, -NEAR_PINE_BELT, -1));
+                assert!(!casts_sun(map, layer, 3, 5));
+            } else {
+                assert_eq!(casters, 0);
+            }
+            println!("{layer:?} sun casters {casters} of {}", roots.len());
             let mut corners = [0; 4];
             for &(x, z, _) in &roots {
                 let bank = if x < 0 {

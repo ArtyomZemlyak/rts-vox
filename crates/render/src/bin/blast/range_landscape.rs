@@ -13,6 +13,8 @@ mod gravel;
 mod instancing;
 #[path = "range_landscape/rim.rs"]
 mod rim;
+#[path = "range_landscape/scarp.rs"]
+mod scarp;
 #[path = "range_landscape/talus.rs"]
 mod talus;
 
@@ -25,6 +27,7 @@ const ORM: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-
 
 struct Stone {
     entity: Entity,
+    footing: Footing,
     anchor: [i32; 3],
     kind: usize,
     near_radius_sq: f32,
@@ -168,6 +171,60 @@ struct Placement {
     tone: usize,
 }
 
+// The same eight points used by seat_boulder in both closed meshes.
+const FOOTPRINT: [(f32, f32); 8] = [
+    (-0.30, 0.),
+    (0.30, 0.),
+    (0., -0.31),
+    (0., 0.31),
+    (-0.21, -0.19),
+    (-0.21, 0.19),
+    (0.21, -0.19),
+    (0.21, 0.19),
+];
+
+/// Large rocks can cross a 12.8 m tile boundary by much more than the
+/// gravel margin. Retain the buried support voxels, matching each original
+/// landing site, independently of camera distance.
+struct Footing {
+    contacts: [[i32; 3]; 8],
+    crosses_tile: bool,
+}
+
+impl Footing {
+    fn new(sim: &BlastRange, rock: &Placement, profiles: &[rim::Profile; 2]) -> Self {
+        let local = if let Some(profile) = profiles.get(rock.kind) {
+            profile.contacts
+        } else {
+            FOOTPRINT.map(|(u, v)| Vec3::new(u, -0.13, v))
+        };
+        let contacts = local.map(|sample| {
+            let p = rock.pose.transform_point(sample).floor().as_ivec3();
+            // The authored surface sets the original landing height even
+            // when loading after a blast. A neighbouring hill crest may be
+            // higher than the buried foot and a loose mound may be lower.
+            let cap = ground(sim, p.x, p.z) - 1;
+            [p.x, p.y.min(cap).max(0), p.z]
+        });
+        let tile = gravel::tile(rock.anchor[0], rock.anchor[2]);
+        let crosses_tile = contacts.iter().any(|&[x, _, z]| gravel::tile(x, z) != tile);
+        Self { contacts, crosses_tile }
+    }
+
+    fn intact(&self, sim: &BlastRange) -> bool {
+        self.contacts.iter().all(|&[x, y, z]| {
+            sim.world.solid(x as u32, y as u32, z as u32)
+        })
+    }
+
+    fn touched(&self, [x, _, z]: [i32; 3], tiles: &std::collections::BTreeSet<gravel::Key>) -> bool {
+        tiles.contains(&gravel::tile(x, z))
+            || (self.crosses_tile && self.contacts.iter().any(|&[a, _, b]| {
+                tiles.contains(&gravel::tile(a, b))
+            }))
+    }
+}
+
 fn natural(sim: &BlastRange, [x, y, z]: [i32; 3]) -> bool {
     matches!(
         sim_core::blast::material(&sim.world, [x, y - 1, z]),
@@ -222,16 +279,7 @@ fn seat_boulder(pose: &mut Transform, mut elevation: impl FnMut(i32, i32) -> i32
     }
     let h = pose.scale.y;
     let mut sink = 0.0f32;
-    for (u, v) in [
-        (-0.30, 0.),
-        (0.30, 0.),
-        (0., -0.31),
-        (0., 0.31),
-        (-0.21, -0.19),
-        (-0.21, 0.19),
-        (0.21, -0.19),
-        (0.21, 0.19),
-    ] {
+    for (u, v) in FOOTPRINT {
         let base = pose.transform_point(Vec3::new(u, -0.13, v));
         let floor = elevation(base.x.floor() as i32, base.z.floor() as i32);
         sink = sink.max(base.y - floor as f32 + 0.45);
@@ -714,33 +762,12 @@ fn place(
         let kind = (if face { 0 } else { 2 }) + (seed as usize & 1);
         let mut centre = Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
         let (rotation, scale) = if face {
-            // The scans face local +Z, the lip towards -Z. Fit the
-            // vertical fall to the backing slope and overlap the edges.
-            if steep < 0.48 {
-                return false;
-            }
-            // A broad fractured sill and a narrower band of dipping beds.
-            // Fit dimensions along the slope rather than pulling a flat
-            // patch vertically across the top of the cliff.
-            let span = if kind == 0 { 0.89 } else { 0.52 };
-            let depth = length * span * (0.91 + r(7) * 0.24) / (1. + steep * steep).sqrt();
-            let height = (depth * steep).clamp(length * 0.22, length * 1.05);
-            let yaw = slope.x.atan2(slope.y) + (r(8) - 0.5) * 0.14;
-            // Open scans have no underside. Require a solid back at both
-            // shoulders so they never cantilever across a summit or gully.
-            let forward = Vec2::new(yaw.sin(), yaw.cos());
-            let roll = (r(5) - 0.5) * 0.12;
-            let pitch = (steep.atan() - (height / depth).atan()).clamp(-0.25, 0.44);
-            let rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
-            let scale = Vec3::new(length, height, depth);
-            centre.y -= height * (0.007 + r(9) * 0.018);
-            centre += Vec3::new(forward.x, 0., forward.y) * depth * 0.018;
-            let Some(scale) = profiles[kind].fit(&mut centre, rotation, scale, |u, v| {
-                ground(sim, u, v)
+            let Some(frame) = profiles[kind].ledge(&mut centre, slope, length, seed, kind, |p| {
+                ground(sim, p.x.floor() as i32, p.z.floor() as i32) as f32
             }) else {
                 return false;
             };
-            (rotation, scale)
+            frame
         } else {
             // Loose stone comes to rest on shelves or at the foot of the wall.
             // High-angle faces are occupied by the bedrock mesh alone.
@@ -1147,6 +1174,10 @@ pub(super) fn publish(
             if state.gravel.take_on(&scene.sim, rock) {
                 return;
             }
+            let footing = Footing::new(&scene.sim, &rock, &lib.profiles);
+            if !footing.intact(&scene.sim) {
+                return;
+            }
             let shape = &lib.shapes[rock.kind][1];
             let entity = commands
                 .spawn((
@@ -1161,6 +1192,7 @@ pub(super) fn publish(
                 .id();
             state.rocks.push(Stone {
                 entity,
+                footing,
                 anchor: rock.anchor,
                 kind: rock.kind,
                 near_radius_sq: (rock.pose.scale.x * 12.).clamp(95., 980.).powi(2),
@@ -1205,11 +1237,11 @@ pub(super) fn publish(
             state.gravel.prune_scope(&scene.sim, &scope, &mut commands);
             state.rocks.retain(|rock| {
                 if let gravel::DirtyScope::Tiles(ref dirty) = scope {
-                    if !dirty.contains(&gravel::tile(rock.anchor[0], rock.anchor[2])) {
+                    if !rock.footing.touched(rock.anchor, dirty) {
                         return true;
                     }
                 }
-                let alive = natural(&scene.sim, rock.anchor);
+                let alive = natural(&scene.sim, rock.anchor) && rock.footing.intact(&scene.sim);
                 if !alive {
                     commands.entity(rock.entity).despawn();
                 }
@@ -1348,7 +1380,7 @@ mod tests {
             interpolated: false,
             relief: Vec::new(),
         });
-        // Place 2 large rock mounds (`scale.x >= 12` -> 3D boulders) and 2 small ones (`scale.x < 12` -> gravel)
+        // Place 3 large rock mounds (one crosses x=128) and 2 small gravel mounds
         // at `z < 100` (outside `foreland::scatter`).
         layout.mounds = vec![
             modding::range::RangeMound {
@@ -1367,8 +1399,12 @@ mod tests {
                 min: [360, 16, 60],
                 max: [370, 24, 70],
             },
+            modding::range::RangeMound {
+                min: [109, 16, 52],
+                max: [145, 26, 88],
+            },
         ];
-        layout.rock_mounds = vec![0, 1, 2, 3];
+        layout.rock_mounds = vec![0, 1, 2, 3, 4];
         let survey = Arc::new(render::auto_survey::synthesize(&layout).unwrap());
         let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
 
@@ -1448,8 +1484,36 @@ mod tests {
 
         app.update();
         let (boulders_0, gravel_0) = count_scene_meshes(&mut app);
-        assert_eq!(boulders_0, 2, "expected 2 3D boulder entities");
+        assert_eq!(boulders_0, 3, "expected 3 3D boulder entities");
         assert_eq!(gravel_0, 2 * 384, "expected 2 hardware-instanced gravel chips (384 indices each)");
+
+        // Open a cut under the widest shoulder of the third boulder. Its
+        // centre (127) lies outside the gravel halo (x >= 132). Leave
+        // that centre AND its nearest neighbour intact, even on reload.
+        let (x, y, z) = {
+            let world = app.world_mut();
+            let mut query = world.query_filtered::<&Transform, With<Mesh3d>>();
+            let pose = query.iter(world).find(|p| p.translation.x.floor() == 127.).unwrap();
+            let p = FOOTPRINT
+                .map(|(u, v)| pose.transform_point(Vec3::new(u, -0.13, v)).floor().as_ivec3())
+                .into_iter()
+                .max_by_key(|p| p.x)
+                .unwrap();
+            assert!(p.x >= 132);
+            let scene = world.resource::<Scene>();
+            (p.x, p.y.min(ground(&scene.sim, p.x, p.z) - 1), p.z)
+        };
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(x as u32, y as u32, z as u32));
+            assert_eq!(scene.sim.world.flush().applied, 1);
+            assert!(natural(&scene.sim, [127, 26, 70]));
+        }
+        app.update();
+        assert_eq!(count_scene_meshes(&mut app), (2, 2 * 384));
+        app.world_mut().resource_mut::<Scene>().generation += 1;
+        app.update();
+        assert_eq!(count_scene_meshes(&mut app), (2, 2 * 384));
 
         // 1. Paused `Edit::dig` under boulder 0 `(90, 25, 70)` and gravel 2 `(345, 23, 65)` (`tick == 0`, `removed == 0`).
         {
@@ -1546,7 +1610,7 @@ mod tests {
             let proto = &lib.debris.shapes[piece.kind];
             legacy_talus_bytes += proto.vertex_count * 64 + proto.index_count * 4;
         });
-        assert_eq!(talus_stones, 2535);
+        assert_eq!(talus_stones, talus::PROVING_GROUND_SCREE);
         assert!(talus_chips > 0 && talus_blocks > 0);
 
         const PROVING_GROUND_GRAVEL_STONES: usize = 10_981;
@@ -1562,7 +1626,8 @@ mod tests {
         let talus_instance_bytes = talus_stones * instancing::GPU_INSTANCE_STRIDE_BYTES;
         let total_instance_bytes = gravel_instance_bytes + talus_instance_bytes;
         let gravel_talus_total_bytes = debris_unique_proto_bytes + total_instance_bytes;
-        let full_landscape_total_bytes = all_9_proto_bytes + total_instance_bytes;
+        let full_landscape_total_bytes = all_9_proto_bytes + total_instance_bytes
+            + scarp::MAX_SHELVES * instancing::GPU_INSTANCE_STRIDE_BYTES;
 
         // Honest per-view VRAM accounting (`128 B` shared + `184 B` per active view):
         // `NotShadowCaster` restricts all `10,981` gravel pebbles and `piece.kind == 0`
@@ -1570,7 +1635,7 @@ mod tests {
         // blocks expand up to `1 + 4` CSM views worst-case.
         let honest_view_instance_bytes = instancing::instance_vram_bytes(
             PROVING_GROUND_GRAVEL_STONES + talus_chips,
-            talus_blocks,
+            talus_blocks + scarp::MAX_SHELVES,
             instancing::CSM_SHADOW_VIEWS,
         );
         let honest_full_landscape_vram_bytes = all_9_proto_bytes + honest_view_instance_bytes;
@@ -1852,14 +1917,18 @@ mod tests {
                 &Visibility,
                 Has<instancing::GravelInstance>,
                 Has<instancing::TalusInstance>,
+                Has<scarp::ShelfInstance>,
             )>();
             let mut boulders = BTreeSet::new();
             let mut gravel = BTreeSet::new();
             let mut talus = BTreeSet::new();
             let mut playable_positions = Vec::new();
-            for (id, tf, vis, is_gravel, is_talus) in q.iter(world) {
+            let mut shelves = 0;
+            for (id, tf, vis, is_gravel, is_talus, is_shelf) in q.iter(world) {
                 assert_eq!(*vis, expected_vis);
-                if is_talus {
+                if is_shelf {
+                    shelves += 1;
+                } else if is_talus {
                     talus.insert(id);
                 } else if is_gravel {
                     gravel.insert(id);
@@ -1869,6 +1938,7 @@ mod tests {
                     playable_positions.push((id, tf.translation));
                 }
             }
+            assert!((64..=scarp::MAX_SHELVES).contains(&shelves));
             (boulders, gravel, talus, playable_positions)
         };
 
@@ -1880,7 +1950,7 @@ mod tests {
             boulders_init.len(),
             gravel_init.len(),
         );
-        assert_eq!(talus_init.len(), 2535);
+        assert_eq!(talus_init.len(), talus::PROVING_GROUND_SCREE);
 
         // Pick one procedural boulder and one procedural gravel stone, and blast a shallow
         // 3-voxel-deep crater across both so the crater floor is still natural soil (`mat = 1`)

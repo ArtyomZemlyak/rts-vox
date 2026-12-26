@@ -24,6 +24,9 @@ sim-core = { path = "../sim-core" }
 modding = { path = "../modding" }
 fx = { path = "../fx" }
 
+[dev-dependencies]
+naga = { version = "=29.0.4", default-features = false, features = ["wgsl-in"] }
+
 [features]
 default = ["foundry"]
 # Opt-in ECS tracing and real system names; only existing Bevy dependencies.

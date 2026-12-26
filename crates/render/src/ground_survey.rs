@@ -10,12 +10,14 @@ use std::borrow::Cow;
 // Surface masks 0..7, diffuse transfer 8..10, outlying terrain 11,
 // service routes and compacted work surfaces 12, fine exterior strips 13.
 // V5 is still the base format, including runtime-generated maps. Only an
-// authored backdrop with a horizon bake adds the last two planes.
+// authored backdrop adds the 14..16 horizon and optional 16..18 return planes.
 pub const LAYERS: u32 = 14;
 pub const HORIZON_LAYERS: u32 = 16;
 const HORIZON_MAGIC: &[u8; 8] = b"RTSVGS06";
+pub const RETURN_LAYERS: u32 = 18;
+const RETURN_MAGIC: &[u8; 8] = b"RTSVGS07";
 pub const HEADER: usize = 80;
-pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * HORIZON_LAYERS as usize * 4;
+pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * RETURN_LAYERS as usize * 4;
 const MAGIC: &[u8; 8] = b"RTSVGS05";
 const EXTERIOR_MAGIC: &[u8; 8] = b"RTSVGS04";
 const TRACK_MAGIC: &[u8; 8] = b"RTSVGS03";
@@ -47,6 +49,7 @@ impl GroundSurvey {
             return Err("truncated ground survey header".into());
         }
         let layers = match &bytes[..8] {
+            v if v == RETURN_MAGIC => RETURN_LAYERS,
             v if v == HORIZON_MAGIC => HORIZON_LAYERS,
             v if v == MAGIC => LAYERS,
             v if v == EXTERIOR_MAGIC => 12,
@@ -395,6 +398,21 @@ mod tests {
         assert_eq!(extended.cell(3, 5, 14), Some([174; 4]));
         assert_eq!(extended.cell(3, 5, 15), Some([174; 4]));
         assert_eq!(extended.cell(3, 5, 0), base.cell(3, 5, 0));
+        let mut v7 = v6.clone();
+        v7[..8].copy_from_slice(RETURN_MAGIC);
+        seal(&mut v7);
+        assert!(GroundSurvey::decode(v7.clone().into()).is_err());
+        v7[20..24].copy_from_slice(&RETURN_LAYERS.to_le_bytes());
+        v7.resize(HEADER + 12 * 8 * 4 * RETURN_LAYERS as usize, 83);
+        seal(&mut v7);
+        let reflected = GroundSurvey::decode(v7.clone().into()).unwrap();
+        assert_eq!(reflected.layers(), RETURN_LAYERS);
+        assert_eq!(reflected.cell(3, 5, 15), extended.cell(3, 5, 15));
+        assert_eq!(reflected.cell(3, 5, 16), Some([83; 4]));
+        assert_eq!(reflected.cell(3, 5, 17), Some([83; 4]));
+        *v7.last_mut().unwrap() ^= 1;
+        assert!(GroundSurvey::decode(v7.into()).is_err());
+
         *v6.last_mut().unwrap() ^= 1;
         assert!(GroundSurvey::decode(v6.into()).is_err());
     }

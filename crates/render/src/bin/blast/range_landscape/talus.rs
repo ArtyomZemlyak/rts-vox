@@ -79,6 +79,11 @@ fn sample(fields: &GroundSurvey, x: i32, z: i32) -> Option<(f32, Vec2)> {
         .map(|(h, s)| (h, Vec2::from_array(s)))
 }
 
+// Verified against the checked-in Proving Ground survey, including the
+// eight-point seating test. Both instancing paths must draw the same IDs.
+#[cfg(test)]
+pub(super) const PROVING_GROUND_SCREE: usize = 2464;
+
 pub(super) fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
     if fields.exterior.is_none() {
         return;
@@ -125,6 +130,13 @@ pub(super) fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
             let supply = (0.63 * outwash + 0.37 * ravine - 0.27).max(0.);
             let weight = (0.013 + 0.94 * supply * wall + 0.077 * supply)
                 * (1. - (away as f32 / extent as f32).powi(5));
+            // The eroded, bedded walls shed blocks into their own aprons.
+            // Leave valleys and remote hills at the previous background rate.
+            let weight = if fields.layers() >= render::ground_survey::HORIZON_LAYERS {
+                weight * (1. + 0.5 * wall * (1. - (away as f32 / extent as f32).powi(2)))
+            } else {
+                weight
+            };
             if r(8) > weight {
                 continue;
             }
@@ -248,6 +260,7 @@ impl Debris {
         }
         lib.debris
             .spawn_instances(s, commands, visible, &mut self.objects);
+        scarp::spawn(s, lib, commands, &mut self.objects);
         self.installed = Some(Arc::clone(s));
     }
 }
@@ -430,7 +443,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(initial_ids.len(), 2535);
+        assert_eq!(initial_ids.len(), PROVING_GROUND_SCREE);
         assert!(chip_count > 0 && block_count > 0);
 
         // Simulate `world_quality::publish` dropping `world_quality.x = 0.0` and

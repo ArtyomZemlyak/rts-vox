@@ -591,6 +591,14 @@ fn shade_bed_mesh(
     return out_under;
 }
 
+// View of the joint R8Uint attachment after both layers have been
+// published. Terrain could read only layer zero while writing layer one.
+@group(0) @binding(46) var bed_layers:texture_2d_array<u32>;
+
+fn bed_material(px:vec2<i32>)->u32 {
+    return textureLoad(bed_layers,px,0,0).x&15u;
+}
+
 struct WaterOut {
     @location(0) color:vec4<f32>,
     @builtin(frag_depth) depth:f32,
@@ -600,9 +608,13 @@ struct WaterOut {
     if u32(p.look.y)!=0u {discard;}
     let px=vec2<i32>(input.position.xy);
     let water_d=water_front(px);
-    if water_d<=0.0 {discard;}
+    var film=0u;
+    if textureNumLayers(bed_layers)>1u {
+        film=textureLoad(bed_layers,px,1,0).x;
+    }
+    if water_d<=0.0 && film==0u {discard;}
     let bed_depth=textureLoad(depth,px,0);
-    let wet_pixel=water_d>bed_depth;
+    let wet_pixel=water_d>bed_depth || (film!=0u && bed_depth>0.);
     if !wet_pixel {discard;}
 
     let full_dims=vec2<i32>(textureDimensions(depth));
@@ -611,17 +623,26 @@ struct WaterOut {
     let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
     let ro=near.xyz/near.w;
     let rd=safe_direction(far.xyz/far.w-ro);
+    if water_d<=bed_depth {
+        let surface=p.world_from_clip*vec4(ndc,bed_depth,1.);
+        let at=surface.xyz/surface.w;
+        let base=textureLoad(scene,px,0).rgb;
+        // Thin films change only the weighted sky reflection. No refraction,
+        // new water column, depth bias or second direct sun contribution.
+        let result=film_reflection(base,at,rd,full_dims,film);
+        return WaterOut(vec4(result,1.),bed_depth);
+    }
     let water_op=p.world_from_clip*vec4(ndc,water_d,1.0);
     let world_pos=water_op.xyz/water_op.w;
-    let world_normal=textureLoad(normals,px,0).xyz*2.0-vec3(1.0);
-    let section_face=dot(p.section.xyz,p.section.xyz)>0.5 &&
+    let world_normal=safe_direction(textureLoad(normals,px,0).xyz*2.0-vec3(1.0));
+    let section_face=bed_depth>0. && dot(p.section.xyz,p.section.xyz)>0.5 &&
         abs(dot(world_pos,p.section.xyz)+p.section.w)<0.04 && dot(world_normal,-p.section.xyz)>0.98;
     if section_face {discard;}
 
     let sun=safe_direction(p.sun.xyz);
     let base=textureLoad(scene,px,0).rgb;
     var under=base;
-    let m=surface_material(px);
+    let m=bed_material(px);
     let bed_mesh=bed_depth>0.0 && (m==0u || m==15u);
     let bed_op=p.world_from_clip*vec4(ndc,max(bed_depth,0.00001),1.0);
     let bed_pos=bed_op.xyz/bed_op.w;

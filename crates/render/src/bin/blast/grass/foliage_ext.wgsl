@@ -33,7 +33,7 @@
     mesh_functions,
     mesh_view_bindings as view_bindings,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting_with_solar_scatter, main_pass_post_lighting_processing},
     view_transformations::position_world_to_clip,
 }
 #endif
@@ -671,16 +671,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     h_tip = foliage_height_weight(in.uv);
 #endif
 
-    let lit = apply_pbr_lighting(p);
-
-    // Physically bounded chlorophyll subsurface scattering (strictly <= 0.35 * sun).
+    // Bound the leaf response before the sun, cloud texture, local shadows
+    // and exposure. A leaf behind rock must not emit the missing sunlight.
     var sss = vec3<f32>(0.0);
     if view_bindings::lights.n_directional_lights > 0u && foliage.sss_tint.a > 0.001 {
         let sun_l = view_bindings::lights.directional_lights[0u];
         let sun_dir = foliage_unit3(sun_l.direction_to_light, vec3<f32>(0.0, 1.0, 0.0));
         let sun_horizon = smoothstep(0.0, 0.14, sun_dir.y);
-        let exposure = max(view_bindings::view.exposure, 0.0);
-        let sun_rad = max(sun_l.color.rgb, vec3<f32>(0.0)) * (exposure * 0.318309886 * sun_horizon);
         let back_dir = foliage_unit3(sun_dir + p.N * 0.35, sun_dir);
         let back_lobe = pow(saturate(dot(-p.V, back_dir)), 3.0);
         let wrap_sun = saturate((dot(p.N, sun_dir) + 0.45) * 0.689655);
@@ -690,11 +687,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             * thickness
             * (1.0 - scorch * 0.90);
         let tint = clamp(foliage.sss_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        sss = sun_rad * p.material.base_color.rgb * tint * min(sss_raw, 0.35);
+        sss = p.material.base_color.rgb * tint * (0.318309886 * sun_horizon * min(sss_raw, 0.35));
     }
 
     var out: FragmentOutput;
-    out.color = main_pass_post_lighting_processing(p, vec4<f32>(lit.rgb + sss, lit.a));
+    let lit = apply_pbr_lighting_with_solar_scatter(p, sss);
+    out.color = main_pass_post_lighting_processing(p, lit);
     return out;
 }
 

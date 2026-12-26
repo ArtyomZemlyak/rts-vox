@@ -23,10 +23,13 @@ use bevy::render::render_resource::PrimitiveTopology;
 use bevy::render::storage::ShaderBuffer;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "grass/card_mips.rs"]
+mod card_mips;
+pub(super) use card_mips::{atlas_mips, leaf_mips, twig_mips};
 #[path = "grass/foliage_ext.rs"]
 pub(super) mod foliage_ext;
 pub(super) use foliage_ext::{
-    castano_coverage_mips, classify_biome, make_foliage_material, BiomeKind, FoliageLayer,
+    classify_biome, make_foliage_material, BiomeKind, FoliageLayer,
     FoliageMaterial, FoliageShared,
 };
 
@@ -675,12 +678,22 @@ fn stand_density(turf: f32, wild: f32, wet: f32, pocket: f32, debris: f32, roote
 /// paired with smooth radial ring-edge alpha fade (`42..48 m`) in `FoliageExt` so the
 /// bounded 96×96 m blade ring never shows a hard square pop-in border.
 fn detail_sprays(rgba: &[u8]) -> Vec<u8> {
-    castano_coverage_mips(rgba, 1024, 11, 0.42)
+    atlas_mips(rgba, 0.42)
+}
+
+#[derive(Clone, Copy)]
+struct MeadowSite {
+    clump: f32,
+    trimmed: bool,
+    seed: u32,
+    ecology: Vec2,
+    arched: bool,
 }
 
 /// Three splayed fans from one root system. Dense herbs use a second
 /// segment per fan. Both stay within the existing per-tile triangle cap.
-fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, clump: f32, trimmed: bool, seed: u32, ecology: Vec2) {
+fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) {
+    let MeadowSite { clump, trimmed, seed, ecology, arched } = site;
     let roll = |s| hash_u01(mix32(seed ^ s));
     let wet = ecology.x.clamp(0.,1.);
     let forest = ecology.y.clamp(0.,1.);
@@ -727,19 +740,43 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, clump: f32, trimme
         let columns = if spreading { 3u32 } else { 2u32 };
         let i = out.positions.len() as u32;
         let mirror = roll(51 + j)<0.5;
+        // A rosette folded across its centre turns into a little pyramid.
+        // On the hand-surveyed valley spend the same six vertices across
+        // three heights, turning outwards as the leaves open. Reversing U
+        // when swapping the axes keeps the original triangle winding.
+        let bow = arched && spreading;
+        let twist = if bow { roll(58 + j) - 0.5 } else { 0. };
+        let reach = if bow { 0.54 + 0.44 * roll(62 + j) } else { 0. };
         for column in 0..columns {
-            let u = column as f32 / (columns-1) as f32;
-            let x = u * 2.0 - 1.0;
-            let edge = if spreading { x.abs() } else { 0.0 };
-            for t in [0.,1.] {
-                let span = width0 + (0.85-width0)*t;
-                let lift = t*height*(1.0-edge*(0.23+0.21*roll(56+j)));
-                let mut pos = base + Vec3::Y*lift + lean*(t - edge*(0.29+0.61*t))
-                    + axis*extent*span*x + Vec3::new(0.13,0.,0.07)*(height*t);
-                let follow = grade.dot((pos - at).xz()) * if t < 0.5 { 1.0 } else { 0.65 };
+            let section = column as f32 / (columns-1) as f32;
+            for end in [0.,1.] {
+                let (u, t) = if bow { (1. - end, section) } else { (section, end) };
+                let x = u * 2. - 1.;
+                let edge = if spreading && !bow { x.abs() } else { 0. };
+                let (mut pos, n) = if bow {
+                    let bend = t * t;
+                    let shoulder = t * (1. - t);
+                    let height_t = height * (t + 0.93 * shoulder + 0.23 * twist * x * t);
+                    let span = extent * (0.32 + 0.35 * t + 0.75 * shoulder);
+                    let offset = along * (height * reach * (0.16 * t + 0.84 * bend)
+                        + x * twist * span * t * 0.56)
+                        + axis * (span * x + twist * height * bend * 0.33);
+                    let normal = Vec3::Y + axis * (0.49 * x + twist * t * 0.34)
+                        + along * (0.85 - 0.69 * t);
+                    (base + offset + Vec3::Y * height_t, normal.normalize())
+                } else {
+                    let span = width0 + (0.85-width0)*t;
+                    let lift = t*height*(1.0-edge*(0.23+0.21*roll(56+j)));
+                    let p = base + Vec3::Y*lift + lean*(t - edge*(0.29+0.61*t))
+                        + axis*extent*span*x + Vec3::new(0.13,0.,0.07)*(height*t);
+                    let normal = (Vec3::Y + axis * (0.45*x) + along*(0.36*t)).normalize();
+                    (p, normal)
+                };
+                let follow = grade.dot((pos - at).xz()) * if bow {
+                    1. - 0.29 * t
+                } else if t < 0.5 { 1. } else { 0.65 };
                 pos.y += follow;
                 let above_ground = (pos.y - (at.y + follow)).max(0.0);
-                let n = (Vec3::Y + axis * (0.45*x) + along*(0.36*t)).normalize();
                 out.positions.push(pos.to_array());
                 out.normals.push(n.to_array());
                 let light = (0.46 + 0.59*t)*(1.0 - 0.17*edge);
@@ -1007,7 +1044,14 @@ fn build_ring_tile(
                 let at = Vec3::new(sub_x, sample.y as f32, sub_z);
                 let growth = 0.48 * clump.max(wet_grass) + 0.32 * pocket +
                     0.20 * fields.filtered(wx, wz, 2, 0);
-                emit_meadow(&mut out, at, super::range_scrub::plant_grade(fields,wx,wz), growth, trimmed && border < 0.5, seed, ecology);
+                let site = MeadowSite {
+                    clump: growth,
+                    trimmed: trimmed && border < 0.5,
+                    seed,
+                    ecology,
+                    arched: fields.layers() >= 16,
+                };
+                emit_meadow(&mut out, at, super::range_scrub::plant_grade(fields,wx,wz), site);
                 out.tuft_count += 1;
                 out.border_tuft_count += usize::from(border > 0.0);
                 continue;
@@ -1509,7 +1553,8 @@ mod tests {
         for seed in 0..512 {
             let mut geo = TileGeometry::default();
             let ecology = [Vec2::ZERO, Vec2::X, Vec2::Y][seed as usize % 3];
-            emit_meadow(&mut geo,root,grade,0.68,false,seed,ecology);
+            let site = MeadowSite { clump: 0.68, trimmed: false, seed, ecology, arched: false };
+            emit_meadow(&mut geo, root, grade, site);
             assert!(matches!(geo.triangle_count(), 6 | 12));
             assert!(geo.indices.iter().all(|i| (*i as usize) < geo.positions.len()));
             let island = |[u,v]:[f32;2]| (4.*u) as usize + 4*(2.*v) as usize;
@@ -1524,6 +1569,55 @@ mod tests {
             }
         }
         assert!(kinds.into_iter().all(|seen| seen));
+    }
+
+    #[test]
+    fn arched_meadow_preserves_root_contact_uv_island_and_triangle_cost() {
+        let root = Vec3::new(77., 320., 65.);
+        let mut shaped = [false; 4];
+        for seed in 0..512 {
+            let grade = [Vec2::ZERO, Vec2::new(0.34, -0.5), Vec2::new(-0.2, 0.7)][seed as usize % 3];
+            let site = MeadowSite {
+                clump: 0.68,
+                trimmed: seed % 2 == 0,
+                seed,
+                ecology: [Vec2::ZERO, Vec2::Y, Vec2::X][seed as usize % 3],
+                arched: true,
+            };
+            let mut fan = TileGeometry::default();
+            let mut old = TileGeometry::default();
+            emit_meadow(&mut fan, root, grade, site);
+            emit_meadow(&mut old, root, grade, MeadowSite { arched: false, ..site });
+            assert_eq!(fan.indices, old.indices);
+            assert_eq!(fan.positions.len(), old.positions.len());
+            if fan.triangle_count() == 6 {
+                assert_eq!(fan.positions, old.positions);
+                continue;
+            }
+            assert_eq!(fan.triangle_count(), 12);
+            let island = |[u,v]:[f32;2]| (4.*u) as usize + 4*(2.*v) as usize;
+            let chosen = island(old.uvs[0]);
+            shaped[chosen-4] = true;
+            assert!(fan.uvs.iter().all(|uv| island(*uv) == chosen));
+            assert!(fan.normals.iter().all(|&n| Vec3::from_array(n).is_normalized()));
+            for stalk in fan.positions.chunks_exact(6) {
+                let offsets = |i: usize| Vec3::from_array(stalk[i]) - root;
+                for i in [0, 1] {
+                    let d = offsets(i);
+                    assert!((d.y - grade.dot(d.xz()) + 0.51).abs() < 0.0001);
+                }
+                let centre = |row: usize| (offsets(row) + offsets(row + 1)) * 0.5;
+                let chord = (centre(0) + centre(4)) * 0.5;
+                let apex = centre(2) - chord;
+                assert!(apex.y - grade.dot(apex.xz()) > 0.10, "lost arch {seed}");
+            }
+            for tri in fan.indices.chunks_exact(3) {
+                let v = |i: usize| Vec3::from_array(fan.positions[tri[i] as usize]);
+                let cross = (v(1)-v(0)).cross(v(2)-v(0));
+                assert!(cross.length_squared() > 0.001);
+            }
+        }
+        assert!(shaped.into_iter().all(|seen| seen));
     }
 
     #[test]

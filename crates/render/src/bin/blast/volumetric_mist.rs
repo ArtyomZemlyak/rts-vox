@@ -9,6 +9,7 @@ use bevy::{
         prepass::PreviousViewData, tonemapping::tonemapping, Core3d, Core3dSystems,
         FullscreenShader,
     },
+    pbr::{GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset, ViewShadowBindings},
     post_process::bloom::bloom,
     prelude::*,
     render::{
@@ -17,7 +18,7 @@ use bevy::{
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         render_resource::{
             binding_types::{
-                sampler, texture_2d, texture_depth_2d, texture_storage_2d, uniform_buffer,
+                sampler, texture_2d, texture_2d_array, texture_depth_2d, texture_storage_2d, uniform_buffer,
             },
             AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
             BindGroupLayoutEntries, BufferId, CachedComputePipelineId, CachedRenderPipelineId,
@@ -25,7 +26,7 @@ use bevy::{
             ComputePipelineDescriptor, DynamicUniformBuffer, Extent3d, FilterMode, FragmentState,
             MipmapFilterMode, Operations, PipelineCache, RenderPassColorAttachment,
             RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
-            SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, Specializer,
+            SamplerBindingType, SamplerDescriptor, SamplerId, ShaderStages, ShaderType, Specializer,
             SpecializerKey, StorageTextureAccess, Texture, TextureDataOrder, TextureDescriptor,
             TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
             TextureViewDescriptor, TextureViewDimension, TextureViewId, Variants,
@@ -43,7 +44,7 @@ use render::{
 
 /// Shader binding slot counts for `volumetric_mist.wgsl` (asserted in tests).
 #[cfg(test)]
-pub(super) const RAYMARCH_SAMPLED_TEXTURES: usize = 4;
+pub(super) const RAYMARCH_SAMPLED_TEXTURES: usize = 5;
 #[cfg(test)]
 pub(super) const RAYMARCH_STORAGE_BUFFERS: usize = 0;
 #[cfg(test)]
@@ -251,6 +252,7 @@ struct VolumetricMistUniform {
     world_from_clip: Mat4,
     prev_clip_from_world: Mat4,
     camera: Vec4,
+    forward: Vec4,
     sun: Vec4,
     key_rgb: Vec4,
     sky: Vec4,
@@ -292,6 +294,13 @@ impl Specializer<RenderPipeline> for UpsampleSpecializer {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct MarchBindings {
+    textures: [TextureViewId; 7],
+    uniforms: [BufferId; 2],
+    shadow_sampler: SamplerId,
+}
+
 #[derive(Component)]
 struct ViewVolumetricMist {
     full_size: Extent3d,
@@ -310,7 +319,7 @@ struct ViewVolumetricMist {
     prev_scene_sig: Option<(u64, Mood, bool)>,
     uniform_offset: u32,
     upsample_pipe: CachedRenderPipelineId,
-    cached_raymarch_bg: [Option<([TextureViewId; 6], BufferId, BindGroup)>; 2],
+    cached_raymarch_bg: [Option<(MarchBindings, BindGroup)>; 2],
     cached_upsample_bg: [Option<([TextureViewId; 4], BufferId, BindGroup)>; 2],
 }
 
@@ -429,6 +438,9 @@ fn init_volumetric_mist_gpu(
                     7,
                     texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 ),
+                (9, texture_2d_array(TextureSampleType::Depth)),
+                (10, sampler(SamplerBindingType::Comparison)),
+                (11, uniform_buffer::<GpuLights>(true)),
             ),
         ),
     );
@@ -446,11 +458,11 @@ fn init_volumetric_mist_gpu(
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             (
-                (10, texture_2d(TextureSampleType::Float { filterable: false })),
-                (11, texture_depth_2d()),
                 (12, texture_2d(TextureSampleType::Float { filterable: false })),
-                (13, texture_2d(TextureSampleType::Float { filterable: false })),
-                (14, uniform_buffer::<VolumetricMistUniform>(true)),
+                (13, texture_depth_2d()),
+                (14, texture_2d(TextureSampleType::Float { filterable: false })),
+                (15, texture_2d(TextureSampleType::Float { filterable: false })),
+                (16, uniform_buffer::<VolumetricMistUniform>(true)),
             ),
         ),
     );
@@ -556,6 +568,7 @@ fn prepare_volumetric_mist(
         }
         let world_from_view = view.world_from_view.to_matrix();
         let view_from_world = world_from_view.inverse();
+        let forward = (-world_from_view.z_axis.truncate()).normalize_or_zero().extend(0.);
         let unjittered_clip_from_world = view.clip_from_view * view_from_world;
         let world_from_clip = world_from_view * sampled_proj.inverse();
         let is_ortho = view.clip_from_view.w_axis.w.abs() > 0.5;
@@ -619,6 +632,7 @@ fn prepare_volumetric_mist(
                 world_from_clip,
                 prev_clip_from_world: prev_c,
                 camera: view.world_from_view.translation().extend(params.world_quality.y),
+                forward,
                 sun: params.sun,
                 key_rgb: params.key_rgb,
                 sky: params.sky,
@@ -665,6 +679,7 @@ fn prepare_volumetric_mist(
             world_from_clip,
             prev_clip_from_world: prev_clip,
             camera: view.world_from_view.translation().extend(params.world_quality.y),
+            forward,
             sun: params.sun,
             key_rgb: params.key_rgb,
             sky: params.sky,
@@ -704,7 +719,18 @@ fn prepare_volumetric_mist(
 }
 
 fn draw_volumetric_mist(
-    view: ViewQuery<(&ViewTarget, &ViewDepthTexture, &mut ViewVolumetricMist), With<GasCamera>>,
+    view: ViewQuery<
+        (
+            &ViewTarget,
+            &ViewDepthTexture,
+            &mut ViewVolumetricMist,
+            &ViewShadowBindings,
+            &ViewLightsUniformOffset,
+        ),
+        With<GasCamera>,
+    >,
+    lights: Res<LightMeta>,
+    samplers: Res<ShadowSamplers>,
     gpu: Option<Res<VolumetricMistGpu>>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -712,7 +738,7 @@ fn draw_volumetric_mist(
     let Some(gpu) = gpu else {
         return;
     };
-    let (target, view_depth, mut vm) = view.into_inner();
+    let (target, view_depth, mut vm, shadows, offset) = view.into_inner();
     if !vm.enabled {
         vm.history_valid = false;
         return;
@@ -732,6 +758,14 @@ fn draw_volumetric_mist(
     ) else {
         return;
     };
+    let (Some(shadow_binding), Some(shadow_buffer)) =
+        (lights.view_gpu_lights.binding(), lights.view_gpu_lights.buffer())
+    else {
+        vm.history_valid = false;
+        return;
+    };
+    let shadow_map = &shadows.directional_light_depth_texture_view;
+    let shadow_sampler = &samplers.directional_light_comparison_sampler;
     let u_buf_id = u_buf.id();
 
     let read_i = vm.read_idx;
@@ -741,17 +775,22 @@ fn draw_volumetric_mist(
     let span = diagnostics.time_span(ctx.command_encoder(), "volumetric-mist");
 
     // 1. Half-res temporal volumetric raymarch compute pass.
-    let rm_tex_key = [
-        view_depth.view().id(),
-        vm.mist_views[read_i].id(),
-        vm.depth_views[read_i].id(),
-        gpu.cloud_view.id(),
-        vm.mist_views[write_i].id(),
-        vm.depth_views[write_i].id(),
-    ];
+    let key = MarchBindings {
+        textures: [
+            view_depth.view().id(),
+            vm.mist_views[read_i].id(),
+            vm.depth_views[read_i].id(),
+            gpu.cloud_view.id(),
+            vm.mist_views[write_i].id(),
+            vm.depth_views[write_i].id(),
+            shadow_map.id(),
+        ],
+        uniforms: [u_buf_id, shadow_buffer.id()],
+        shadow_sampler: shadow_sampler.id(),
+    };
     if vm.cached_raymarch_bg[read_i]
         .as_ref()
-        .is_none_or(|(tk, bk, _)| *tk != rm_tex_key || *bk != u_buf_id)
+        .is_none_or(|(cached, _)| *cached != key)
     {
         let bg = ctx.render_device().create_bind_group(
             "volumetric_mist_raymarch_bg",
@@ -765,11 +804,14 @@ fn draw_volumetric_mist(
                 (5, &gpu.linear_clamp),
                 (6, &vm.mist_views[write_i]),
                 (7, &vm.depth_views[write_i]),
+                (9, shadow_map),
+                (10, shadow_sampler),
+                (11, shadow_binding),
             )),
         );
-        vm.cached_raymarch_bg[read_i] = Some((rm_tex_key, u_buf_id, bg));
+        vm.cached_raymarch_bg[read_i] = Some((key, bg));
     }
-    let rm_bg = &vm.cached_raymarch_bg[read_i].as_ref().unwrap().2;
+    let rm_bg = &vm.cached_raymarch_bg[read_i].as_ref().unwrap().1;
     {
         let mut pass = ctx
             .command_encoder()
@@ -778,7 +820,7 @@ fn draw_volumetric_mist(
                 timestamp_writes: None,
             });
         pass.set_pipeline(raymarch_pipe);
-        pass.set_bind_group(0, rm_bg, &[vm.uniform_offset]);
+        pass.set_bind_group(0, rm_bg, &[vm.uniform_offset, offset.offset]);
         pass.dispatch_workgroups(
             vm.half_size.width.div_ceil(8),
             vm.half_size.height.div_ceil(8),
@@ -802,11 +844,11 @@ fn draw_volumetric_mist(
             "volumetric_mist_upsample_bg",
             &cache.get_bind_group_layout(&gpu.upsample_layout),
             &BindGroupEntries::with_indices((
-                (10, post.source),
-                (11, view_depth.view()),
-                (12, &vm.mist_views[write_i]),
-                (13, &vm.depth_views[write_i]),
-                (14, u_binding),
+                (12, post.source),
+                (13, view_depth.view()),
+                (14, &vm.mist_views[write_i]),
+                (15, &vm.depth_views[write_i]),
+                (16, u_binding),
             )),
         );
         vm.cached_upsample_bg[write_i] = Some((up_tex_key, u_buf_id, bg));
@@ -858,10 +900,10 @@ impl Plugin for VolumetricMistPlugin {
             .world_mut()
             .resource_mut::<Assets<Shader>>()
             .add(Shader::from_wgsl(
-                render::gas::world_shader_source(
+                render::gas::with_view_shadow_bindings(&render::gas::world_shader_source(
                     "bin/blast/volumetric_mist.wgsl",
                     include_str!("volumetric_mist.wgsl"),
-                ),
+                )),
                 "render/src/bin/blast/volumetric_mist.wgsl",
             ));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -890,6 +932,102 @@ impl Plugin for VolumetricMistPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_density_fog_samples_cover_the_same_mass_in_both_view_directions() {
+        // Independent double precision reference for the two branches of the
+        // valley integral. The shader uses the same 16 samples as before.
+        let cumulative = |h: f64| if h < 0. { h } else { -(-h).exp_m1() };
+        for (start, end) in [(0_f32, 14_f32), (-5., 26.), (0.05, 3.), (0.44, 0.44), (-4., -1.)] {
+            for (a, b) in [(start, end), (end, start)] {
+                let lo = a.min(b);
+                let hi = a.max(b);
+                let span = hi - lo;
+                let flat = hi.min(0.) - lo.min(0.);
+                let mass = flat + (-lo.max(0.)).exp() - (-hi.max(0.)).exp();
+                let mut last = -1.;
+                for i in 0..16 {
+                    let u = (i as f32 + 0.5) / 16.;
+                    let weight = if b < a { 1. - u } else { u } * mass;
+                    let t = if span < 0.006 || hi <= 0. {
+                        u
+                    } else {
+                        let top = (weight - flat).max(0.) * lo.max(0.).exp();
+                        let run = weight.min(flat) - (1. - top).max(1e-8).ln();
+                        if a > b { 1. - run / span } else { run / span }
+                    };
+                    assert!(t > last && t < 1.);
+                    last = t;
+                    if a == b {
+                        assert_eq!(u, t);
+                        continue;
+                    }
+                    let f = cumulative(f64::from(a + t * (b - a))) - cumulative(f64::from(a));
+                    let total = cumulative(f64::from(b)) - cumulative(f64::from(a));
+                    assert!((f / total - f64::from(u)).abs() < 5e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_foreground_cannot_inherit_the_mountains_optical_depth() {
+        let mut p = GasParams::default();
+        p.world_quality = Vec4::new(1.0, 0.0, 2.0, 0.0);
+        for mood in [Mood::Golden, Mood::Dusk] {
+            mood.for_site(render::look::scene(), &mut p, true);
+            let f = mist_profile(mood, &p, false, 0.);
+            let opacity = |distance: f32, wisp: f32| {
+                let extent = (distance.min(f.max_march_dm) - f.near_clear_dm).max(0.);
+                let tau = extent * f.base_density * 0.47 * wisp;
+                1. - (-tau).exp()
+            };
+            let upper = 1. + 0.5 * f.wisp_amp;
+            assert_eq!(opacity(65., upper), 0.);
+            assert!(opacity(225., upper) < 0.011);
+            assert!(opacity(2050., 1.) > 0.1);
+        }
+    }
+
+    #[test]
+    fn half_rate_mist_respects_the_exact_ray_and_uses_depth_on_alternating_edges() {
+        let choose = |px: [u32; 2], full: f32, taps: [f32; 4]| {
+            let frac = px.map(|v| (v % 2) as f32 * 0.5);
+            let [x, y] = frac;
+            if x == 0. && y == 0. {
+                assert_eq!(taps[0], full);
+                return Some(full);
+            }
+            let bu = [(1. - x) * (1. - y), x * (1. - y), (1. - x) * y, x * y];
+            let mut best = None;
+            let (mut closest, mut weight, mut sum) = (0_f32, 0_f32, 0_f32);
+            for (d, b) in taps.into_iter().zip(bu) {
+                if (d <= 0.) != (full <= 0.) { continue; }
+                let err = (d - full).abs() / d.max(full).max(1e-6);
+                let wd = (-14. * err).exp();
+                if wd > closest {
+                    best = Some(d);
+                    closest = wd;
+                }
+                weight += b * wd;
+                sum += d * b * wd;
+            }
+            if weight > (0.125 * closest).max(1e-5) { Some(sum / weight) } else { best }
+        };
+        let (near, far) = (0.001, 0.0005);
+        assert_eq!(choose([100, 100], near, [near, far, far, far]), Some(near));
+        assert_eq!(choose([101, 100], far, [near, near, far, far]), Some(far));
+        assert_eq!(choose([100, 101], far, [near, far, near, far]), Some(far));
+        assert_eq!(choose([101, 101], far, [far; 4]), Some(far));
+        assert_eq!(choose([101, 100], far, [0.; 4]), None);
+        assert_eq!(choose([101, 100], 0., [near; 4]), None);
+        let shader = include_str!("volumetric_mist.wgsl");
+        assert!(shader.contains("let fp = clamp(hp * 2,"));
+        assert!(shader.contains("let h_pos = vec2<f32>(px) * 0.5;"));
+        assert!(shader.contains("0.125 * best_weight"));
+        assert!(shader.contains("let missing = !has_match"));
+        assert!(shader.contains("let dust_tau = select(mineral_tau(y, rd.y, distance, up_u.sun.y), 0.0, sky);"));
+    }
 
     #[test]
     fn legacy_mood_and_diagnostic_look_bypass_volumetric_mist() {
@@ -1074,7 +1212,12 @@ mod tests {
     fn volumetric_mist_wgsl_validates_in_naga_and_respects_slot_and_syntax_invariants() {
         use bevy::render::render_resource::{DownlevelFlags, WgpuFeatures};
         use bevy::shader::{ShaderCache, ValidateShader};
-        let src = include_str!("volumetric_mist.wgsl");
+        let src = render::gas::with_view_shadow_bindings(include_str!("volumetric_mist.wgsl"));
+        assert!(!src.contains('$'));
+        assert!(src.contains("sunlight *= valley_visibility(sun_id, pos);"));
+        assert!(src.contains("direct_light + sky_color"));
+        assert!(src.contains("layer >= textureNumLayers(mesh_shadow_maps)"));
+        assert!(!src.contains("PCSS_DISK"));
         for (line_no, line) in src.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
             assert!(
@@ -1095,6 +1238,10 @@ mod tests {
         assert!(src.contains("u.temporal_cfg.w > 1.5 && u.valley_cfg.w < 0.5"));
         assert!(src.contains("if basin && !is_sky && t_surf >"));
         assert!(src.contains("let column = basin_column("));
+        assert!(src.contains("mist_fraction(path, q / f32(steps))"));
+        assert!(src.contains("mist = edge_mist(px, d_full, mist, missing);"));
+        assert!(src.contains("sampled_depth < 0.92 * d_full"));
+        assert!(src.contains("BASIN_SCALE: f32 = 0.47;"));
         assert!(RAYMARCH_SAMPLED_TEXTURES <= 16);
         assert!(RAYMARCH_STORAGE_BUFFERS <= 8);
         assert!(UPSAMPLE_SAMPLED_TEXTURES <= 16);

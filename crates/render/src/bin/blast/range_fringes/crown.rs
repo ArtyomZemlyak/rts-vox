@@ -1,6 +1,6 @@
 //! Project the silhouettes of the static, out-of-bounds woodland into
-//! the two existing direct-light channels. Cross cards cast no geometric
-//! shadow. Only their common crown contributes and only at installation.
+//! two static sunlight channels and the sky view at installation. Nearby
+//! pines can also enter the live directional cascades.
 use super::{GroundSurvey, Site};
 use bevy::prelude::*;
 use render::{
@@ -18,7 +18,7 @@ pub(crate) fn dimensions(
     (width, height)
 }
 
-type Coverage = [f32; 2];
+type Coverage = [f32; 3];
 
 struct Grid {
     nx: usize,
@@ -29,6 +29,38 @@ struct Grid {
 impl Grid {
     fn plane(&self) -> usize {
         self.nx * self.nz
+    }
+
+    // A porous crown also obscures the sky when the tree is already in
+    // shadow. For a small horizontal disk, the diffuse transfer kernel at
+    // radius d is proportional to H² / (H² + d²)². Its integral out to d
+    // is d² / (H² + d²). Use three radial bins, with the finite disk radius
+    // included in H to bound the value directly beneath a wide crown.
+    fn diffuse(
+        &self,
+        energy: &mut [Coverage],
+        centre: Vec2,
+        h: f32,
+        width: f32,
+        mut on_ground: impl FnMut(Vec2) -> f32,
+    ) {
+        let radius = width * 0.36;
+        let area = std::f32::consts::PI * radius * radius;
+        let scale = h.hypot(radius);
+        // Keep only the local 80% of the kernel (d <= 2H). Half of
+        // the integral lies under d <= H. Bilinear splats cover the bin
+        // interiors; the far atlas integrates the same projected area.
+        let mut tap = |p, weight| {
+            let gain = on_ground(p).clamp(0., 1.);
+            if gain > 0. {
+                self.scatter(energy, p, 2, area * weight * gain);
+            }
+        };
+        tap(centre, 0.20);
+        for axis in [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y] {
+            tap(centre + axis * (0.734 * scale), 0.075);
+            tap(centre + (axis + axis.perp()) * (0.964 * scale), 0.075);
+        }
     }
 
     fn scatter(&self, energy: &mut [Coverage], pos: Vec2, channel: usize, area: f32) {
@@ -108,7 +140,7 @@ pub(super) struct Exposure {
 impl Exposure {
     pub(super) fn new(survey: &GroundSurvey) -> Option<Self> {
         let [nx, nz] = survey.grid().map(|n| n as usize);
-        if survey.layers() != HORIZON_LAYERS || nz / 4 < 12 || survey.exterior.is_none() {
+        if survey.layers() < HORIZON_LAYERS || nz / 4 < 12 || survey.exterior.is_none() {
             return None;
         }
         Some(Self {
@@ -120,7 +152,7 @@ impl Exposure {
             suns: survey
                 .suns
                 .map(|[e, a]| (vec2(a.sin(), a.cos()), e.tan().clamp(0.11, 12.))),
-            energy: vec![[0.; 2]; 2 * nx * nz],
+            energy: vec![[0.; 3]; 2 * nx * nz],
         })
     }
 
@@ -134,6 +166,16 @@ impl Exposure {
         let (width, h) = dimensions(site.size.round() as i32, 1.08 + 0.29 * site.moisture, &var);
         let tip = var.rest_rotation() * Vec3::Y * h;
         let slope = Vec2::from_array(slope);
+        let centre = root + 0.42 * tip.xz();
+        let height = (0.42 * tip.y).max(0.1);
+        self.grid
+            .diffuse(&mut self.energy, centre, height, width, |p| {
+                let Some((y, _)) = survey.exterior_surface(p.x, p.y) else {
+                    return 0.;
+                };
+                // No contact across a ravine or onto a higher ledge.
+                (1. - ((floor - y) / height).abs()).max(0.)
+            });
         for (channel, (dir, tangent)) in self.suns.into_iter().enumerate() {
             // Intersect the stem axis with its local receiver plane. Bound
             // grazing rays and clip samples that crossed another ridge.
@@ -162,7 +204,7 @@ impl Exposure {
         let (nx, nz) = (grid.nx, grid.nz);
         let rows = nz / 4;
         let plane = grid.plane();
-        let mut bytes = source.pixels()[14 * plane * 4..].to_vec();
+        let mut bytes = source.pixels()[14 * plane * 4..16 * plane * 4].to_vec();
         let (far, belt) = self.energy.split_at_mut(plane);
         // Two sides address the very same corner. Reunite their splats.
         for (i, a, j, b) in [
@@ -174,7 +216,7 @@ impl Exposure {
             for r in 0..rows {
                 let left = (i * rows + r) * nx + a;
                 let right = (j * rows + r) * nx + b;
-                for ch in 0..2 {
+                for ch in 0..3 {
                     let sum = belt[left][ch] + belt[right][ch];
                     belt[left][ch] = sum;
                     belt[right][ch] = sum;
@@ -182,7 +224,7 @@ impl Exposure {
             }
         }
         // Filter coverage, keeping the final strip coincident with the far
-        // grid. Ground occlusion, sky fraction and the crest field are intact.
+        // grid. Combine tree and terrain visibility below. Preserve the crest.
         for side in 0..4 {
             for ring in rows.saturating_sub(8)..rows {
                 let r = ring as f32 / nx.max(nz) as f32;
@@ -201,7 +243,7 @@ impl Exposure {
                     let [x, z] = at.floor().as_ivec2().to_array();
                     let [fx, fz] = (at - at.floor()).to_array();
                     let cell = &mut belt[(side * rows + ring) * nx + i];
-                    for ch in 0..2 {
+                    for ch in 0..3 {
                         let row = |j: i32| {
                             let idx = j.clamp(0, nz as i32 - 1) as usize * nx;
                             let v = |i: i32| far[idx + i.clamp(0, nx as i32 - 1) as usize][ch];
@@ -220,6 +262,10 @@ impl Exposure {
                     pixel[ch] = (pixel[ch] as f32 * transmit).round() as u8;
                 }
             }
+            if coverage[2] > 0. {
+                let sky = 0.22 + 0.78 * (-coverage[2]).exp();
+                pixel[2] = (pixel[2] as f32 * sky).round() as u8;
+            }
         }
         Arc::new(FringeLight { source, bytes })
     }
@@ -236,9 +282,9 @@ mod tests {
             nz: 128,
             size: Vec2::splat(2048.),
         };
-        let mut v = vec![[0.; 2]; 2 * g.plane()];
+        let mut v = vec![[0.; 3]; 2 * g.plane()];
         g.scatter(&mut v, Vec2::splat(400.), 1, 250.);
-        assert!(v.iter().all(|c| *c == [0.; 2]));
+        assert!(v.iter().all(|c| *c == [0.; 3]));
         g.scatter(&mut v, vec2(400., -164.), 0, 250.);
         let first = &v[g.plane()..][..128 * 32];
         assert!(
@@ -250,14 +296,42 @@ mod tests {
         assert!(v[..g.plane()]
             .iter()
             .chain(v[g.plane() + 128 * 32..].iter())
-            .all(|c| *c == [0.; 2]));
+            .all(|c| *c == [0.; 3]));
         g.scatter(&mut v, vec2(1111., 3048.), 1, 147.);
         assert!((v[..g.plane()].iter().map(|a| a[1]).sum::<f32>() * 6400. - 147.).abs() < 0.01);
         assert!(v[g.plane()..].iter().all(|c| c[1] == 0.));
     }
 
     #[test]
-    fn paired_forest_suns_only_attenuate_direct_light_and_keep_corner_pairs_closed() {
+    fn canopy_sky_coverage_conserves_projected_area_and_rejects_high_receivers() {
+        let g = Grid {
+            nx: 128,
+            nz: 128,
+            size: Vec2::splat(2048.),
+        };
+        let mut v = vec![[0.; 3]; 2 * g.plane()];
+        // Entire footprint on the coarse, 8 m grid.
+        let centre = vec2(1111., 3048.);
+        let disk = std::f32::consts::PI * (0.36_f32 * 23.).powi(2);
+        g.diffuse(&mut v, centre, 19., 23., |_| 1.);
+        let total = |v: &[Coverage]| v.iter().map(|s| s[2]).sum::<f32>() * 6400.;
+        assert!((total(&v) - 0.8 * disk).abs() < 0.01);
+        assert!(v.iter().all(|s| s[0] == 0. && s[1] == 0.));
+        v.fill([0.; 3]);
+        g.diffuse(&mut v, centre, 19., 23., |_| -1.);
+        assert_eq!(total(&v), 0.);
+        g.diffuse(&mut v, centre, 19., 23., |p| {
+            if p.x < centre.x {
+                0.
+            } else {
+                1.
+            }
+        });
+        assert!(total(&v) > 0.4 * disk && total(&v) < 0.8 * disk);
+    }
+
+    #[test]
+    fn paired_forest_suns_and_sky_preserve_crest_and_keep_corner_pairs_closed() {
         let pack = crate::world_quality::built_in().clone();
         let mut exposure = Exposure::new(&pack).unwrap();
         let g = &exposure.grid;
@@ -268,19 +342,21 @@ mod tests {
             exposure.pine(&pack, site)
         });
         let result = exposure.finish(pack.clone());
-        let src = &pack.pixels()[14 * plane * 4..];
-        let mut count = [0; 2];
+        let src = &pack.pixels()[14 * plane * 4..16 * plane * 4];
+        assert_eq!(result.bytes.len(), src.len());
+        let mut count = [0; 3];
         let mut unequal = 0;
         for (a, b) in result.bytes.chunks_exact(4).zip(src.chunks_exact(4)) {
-            assert_eq!(a[2..], b[2..]);
-            for k in 0..2 {
+            assert_eq!(a[3], b[3]);
+            assert!(a[2] as f32 + 0.5 >= 0.22 * b[2] as f32);
+            for k in 0..3 {
                 assert!(a[k] <= b[k]);
                 count[k] += usize::from(a[k] < b[k]);
             }
             unequal += usize::from((b[0] - a[0]) != (b[1] - a[1]));
         }
         assert!(
-            count[0] > 1000 && count[1] > 1000 && unequal > 1000,
+            count.iter().all(|&n| n > 1000) && unequal > 1000,
             "{count:?}, {unequal}"
         );
         for (i, a, j, b) in [

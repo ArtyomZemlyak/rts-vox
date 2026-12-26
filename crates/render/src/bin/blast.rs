@@ -4567,9 +4567,41 @@ fn map_pan(base: Vec3, pan: &mut Vec2, size: [u32; 3]) -> Vec3 {
 #[derive(Resource)]
 struct StudioCamera(Option<(Vec3,Vec3)>);
 
+/// In an orthographic overview the near plane spans the full width of
+/// the picture. The downhill edge can lie below an exterior ridge even
+/// when the eye clears the playable ground. Extend the depth interval
+/// along the ray. Keep the eye, aim, screen scale and pick axes fixed.
+fn landscape_clip(
+    transform: &Transform,
+    projection: &mut Projection,
+    exterior: Option<[u16; 2]>,
+    map_span: u32,
+) {
+    let Projection::Orthographic(ortho) = projection else { return };
+    let bevy::camera::ScalingMode::FixedVertical { viewport_height } = ortho.scaling_mode else {
+        return;
+    };
+    ortho.near = 1.;
+    let Some([_, top]) = exterior else { return };
+    let down = (transform.rotation * Vec3::Z).y;
+    if down <= 0. || top == 0 || map_span == 0 {
+        return;
+    }
+    let zoom = viewport_height / map_span as f32;
+    let t = ((zoom - 0.19) / 0.27).clamp(0., 1.);
+    let w = t * t * (3. - 2. * t);
+    let half = viewport_height * 0.5 * (transform.rotation * Vec3::Y).y.abs();
+    let delta = transform.translation.y - half - f32::from(top) - 16.;
+    // Avoid pulling in an entire opposite range when looking along a
+    // nearly horizontal ray in the commander view.
+    let extension = (1. - delta / down.max(0.25)).clamp(0., 1.65 * viewport_height);
+    ortho.near = 1. - w * extension;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn framing(
     studio: Option<Res<StudioCamera>>,
+    gas: Option<Res<GasInput>>,
     parts: Query<(&Witness, &Transform), Without<GasCamera>>,
     scene: Res<Scene>,
     mut pilot: ResMut<pilot::Pilot>,
@@ -4595,6 +4627,8 @@ fn framing(
     let pullback = u * u * (3.0 - 2.0 * u);
     let aim_x = if scene.energy { 285.0 } else { 207.0 };
     let rise = if scene.energy { 20.0 } else { 34.0 };
+    let landscape = gas.as_ref().and_then(|g| g.ground_survey.as_ref()).and_then(|s| s.exterior);
+    let span = scene.sim.size()[0].max(scene.sim.size()[2]);
     for (mut transform, mut projection, camera) in &mut camera {
         let aspect = camera
             .logical_viewport_size()
@@ -4618,6 +4652,9 @@ fn framing(
         // Reproducible world-space witnesses, including maps with no controllable unit.
         let view = if scene.paused && scene.out.is_some() { scene.captured } else { 0 };
         if (scene.out.is_some() || scene.realtime) && world_bindings::witness(&mut transform, &mut projection, aspect, view) {
+            if landscape.is_some() {
+                landscape_clip(&transform, &mut projection, landscape, span);
+            }
             continue;
         }
         if pilot.camera(&scene, &visual, &mut transform, &mut projection, aspect) {
@@ -4925,6 +4962,7 @@ fn framing(
                 }
             }
         }
+        landscape_clip(&transform, &mut projection, landscape, span);
         if !workshop.editing && !laboratory.as_ref().is_some_and(|lab| lab.active()) {
             let ortho_height = match &*projection {
                 Projection::Orthographic(p) => match p.scaling_mode {

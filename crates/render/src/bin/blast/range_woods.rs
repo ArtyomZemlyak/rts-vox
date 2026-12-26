@@ -163,6 +163,19 @@ impl Tree {
         let pivot = root_pivots()[tile as usize];
         let tone = 0.66 + (seed & 255) as f32 * (0.50 / 255.);
         let tone = tint * tone;
+        let vertex = |geo: &mut grass::TileGeometry, local: Vec3, normal: Vec3, t: f32, u: f32, v: f32| {
+            let world_pos = base + rot * local;
+            let above_ground = (world_pos.y - floor).max(0.0);
+            geo.positions.push(world_pos.to_array());
+            geo.normals.push((rot * normal.normalize()).to_array());
+            geo.colors
+                .push((tone * (0.62 + 0.57 * t)).extend(1.).to_array());
+            geo.uvs.push([
+                ((tile % 4) as f32 + 0.008 + u * 0.984) * 0.25,
+                ((tile / 4) as f32 + 0.004 + v * (pivot.y - 0.004)) * 0.5,
+            ]);
+            geo.uvs_b.push([above_ground, height.max(1.0)]);
+        };
         let n = 3;
         for i in 0..n {
             let angle = (i as f32) * std::f32::consts::PI / (n as f32);
@@ -172,26 +185,44 @@ impl Tree {
                 let t = 1. - v;
                 let side = dir * (u - pivot.x);
                 let local = (side * width * (1.1 - 0.20 * t)) + Vec3::Y * height * t;
-                // The three intersecting sheets represent one crown. Keep
-                // the backlit edge out of the near-horizontal GGX lobe.
-                let normal = Vec3::Y * (0.84 + t * 0.64) + side * 0.82;
-                let world_pos = base + rot * local;
-                let above_ground = (world_pos.y - floor).max(0.0);
-                geo.positions.push(world_pos.to_array());
-                geo.normals.push((rot * normal.normalize()).to_array());
-                geo.colors
-                    .push((tone * (0.62 + 0.57 * t)).extend(1.).to_array());
-                geo.uvs.push([
-                    ((tile % 4) as f32 + 0.008 + u * 0.984) * 0.25,
-                    ((tile / 4) as f32 + 0.004 + v * (pivot.y - 0.004)) * 0.5,
-                ]);
-                geo.uvs_b.push([above_ground, height.max(1.0)]);
+                // All sheets share one radial crown. Keep sky light at
+                // the skirt, then turn the tips towards the sky. The
+                // foliage fragment still owns backlight and occlusion.
+                let normal = Vec3::Y * (0.62 + t * 0.52) + side * 1.74;
+                vertex(geo, local, normal, t, u, v);
             };
             add(0., 1.);
             add(1., 1.);
             add(1., 0.);
             add(0., 0.);
             geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
+        }
+        // At map scale the three upright silhouettes converge to lines
+        // above the tree. Fold an irregular patch of the same needles
+        // across the whorl inside the crown. Each vertex receives the
+        // same wind coordinates as the vertical branches at that height.
+        // Leave the large off-map forest on the six-triangle budget.
+        if outside.is_none() {
+            let j = geo.positions.len() as u32;
+            let turn = (seed.rotate_left(13) & 255) as f32 * (std::f32::consts::FRAC_PI_2 / 256.);
+            vertex(geo, Vec3::Y * (0.74 * height), Vec3::Y, 0.74, pivot.x, 0.175);
+            // Adjacent faces share their UV edge. Flip the twig fan and
+            // vary its reach so tips follow the gaps of the source tree.
+            let whorl = [
+                (0.380, 0.88,  0.320, 0.744),
+                (0.470, 1.08, -0.290, 0.709),
+                (0.410, 0.97,  0.348, 0.674),
+                (0.335, 1.17, -0.283, 0.744),
+            ];
+            for (k, (t, reach, u, v)) in whorl.into_iter().enumerate() {
+                let (x, z) = (turn + k as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+                let arm = Vec3::new(x, 0., z) * reach;
+                let local = arm * (0.427 * width) + Vec3::Y * (t * height);
+                vertex(geo, local, Vec3::Y + arm * 0.81, t, pivot.x + u, v);
+            }
+            for k in 0..4 {
+                geo.indices.extend([j, j + 1 + k, j + 1 + (k + 1) % 4]);
+            }
         }
     }
 }
@@ -583,7 +614,7 @@ pub(super) fn publish(
             render::look::Tile {
                 size: 1024,
                 mips: 11,
-                rgba: grass::castano_coverage_mips(PINES, 1024, 11, 0.42),
+                rgba: grass::atlas_mips(PINES, 0.42),
             },
             true,
         ));
@@ -951,8 +982,35 @@ mod tests {
                     .lerp(Vec3::from_array(batch.positions[offset + j + 1]), pivot.x)
             };
             assert!(base(0).distance(base(4)) < 0.001 && base(0).distance(base(8)) < 0.001);
+            for j in [0, 4, 8] {
+                let normal = |k: usize| Vec3::from_array(batch.normals[offset + j + k]);
+                let skirt = normal(0).dot(normal(1));
+                let tip = normal(2).dot(normal(3));
+                assert!(skirt < 0.15 && skirt + 0.28 < tip);
+                // The edge directions may be tilted by pine_variation.
+                // Measure them in the tree's own frame, not world up.
+                let y = pine_variation(600, 151).rest_rotation() * Vec3::Y;
+                assert!((0..4).all(|k| normal(k).dot(y) > 0.47));
+            }
+            // The folded branch whorl must face up, stay on its own
+            // atlas island and shake in phase with the upright cards.
+            let up = pine_variation(600, 151).rest_rotation() * Vec3::Y;
+            let peak = Vec3::from_array(batch.positions[offset + 12]);
+            let mut projected = 0.;
+            for k in 0..4 {
+                let r = offset + 13 + k;
+                let b = Vec3::from_array(batch.positions[r]) - peak;
+                let c = Vec3::from_array(batch.positions[offset + 13 + ((k + 1) % 4)]) - peak;
+                let area = b.cross(c).dot(up) * 0.5;
+                assert!(area > 0. && b.dot(up) < -6.);
+                projected += area;
+                assert_eq!(batch.uvs_b[r][1], batch.uvs_b[offset][1]);
+                let uv = batch.uvs[r];
+                assert_eq!((uv[0] * 4.) as u32 + 4 * (uv[1] * 2.) as u32, i);
+            }
+            assert!(projected > 30.);
         }
-        assert_eq!(batch.triangle_count(), 48);
+        assert_eq!(batch.triangle_count(), 80);
         assert!(batch.uvs.iter().flatten().all(|v| *v > 0. && *v < 1.));
         assert!(batch
             .normals
@@ -1055,7 +1113,7 @@ mod tests {
 
         app.update();
         let before = total_indices(&mut app);
-        assert_eq!(before, roots.len() * 18);
+        assert_eq!(before, roots.len() * 30);
 
         // Fell one tree trunk while paused (`sim.tick == 0`, `sim.removed == 0`).
         let [rx, ry, rz] = roots[0];
@@ -1073,7 +1131,7 @@ mod tests {
         let after = total_indices(&mut app);
         assert_eq!(
             after,
-            (roots.len() - 1) * 18,
+            (roots.len() - 1) * 30,
             "paused trunk edit must immediately remove felled canopy silhouette"
         );
     }

@@ -472,7 +472,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
             let tap_d=textureLoad(depth,tap,0);
             if tap_d>0.0 && water_front(tap)>tap_d {
                 let tap_raw=textureLoad(scene,tap,0).rgb;
-                let tap_m=surface_material(tap);
+                let tap_m=bed_material(tap);
                 if tap_m==0u || tap_m==15u {
                     floor_rgb=shade_bed_mesh(tap,tap_d,tap_raw,size,rd,sun);
                 } else {
@@ -638,4 +638,33 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let coverage=smoothstep(.02,.61,col_depth+irregular)*smoothstep(.01,.26,col_depth);
     let fade_edge=edge*(1.-smoothstep(.35,1.9,col_depth));
     return mix(under,lit,select(coverage*(1.-fade_edge*.48),thin_wet,bed_mesh));
+}
+
+// Reflection on smooth films in bare-earth depressions. Use the same
+// reverse-Z screen trace and out-of-view relief as the pool. Reconstruct
+// the exact planar SH basis and replace its already attenuated contribution.
+fn film_reflection(base:vec3<f32>,at:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,packed:u32)->vec3<f32> {
+    let mirror=vec3(rd.x,-rd.y,rd.z);
+    let dims=vec2<f32>(size);
+    let coverage=f32(packed)/255.;
+    let fallback=max(vec3(0.),eval_sky_sh(mirror));
+    let coeff=vec3(.2126,.7152,.0722);
+    let weighted_y=coverage*coverage*max(0.,dot(base,coeff));
+    let gain=weighted_y/max(1e-6,dot(fallback,coeff));
+    // The full 8.0 HDR SSR hit changes a channel by <0.001 here.
+    if gain<.00012 {return base;}
+    let sun=safe_direction(p.sun.xyz);
+    var reflected=water_sky_reflection(mirror,at,sun);
+    let hit=trace_water_ssr(at,mirror,rd,size,dims,.19);
+    if hit.weight<.99 && p.world_quality.x>.5 {
+        let up=vec3(0.,1.,0.);
+        let sky=surface_irradiance(scene_sky,up,eval_sky_sh(up));
+        let ridge=water_relief(at,mirror,dims,sky);
+        reflected=mix(reflected,ridge.rgb,ridge.weight);
+    }
+    reflected=mix(reflected,hit.rgb,hit.weight);
+    // Contact occlusion has a weak chromatic term. Bound each subtraction
+    // by the amount that actually survived in that channel.
+    let visible=min(vec3(gain),max(base,vec3(0.))/max(fallback,vec3(1e-6)));
+    return max(vec3(0.),base+(reflected-fallback)*visible);
 }

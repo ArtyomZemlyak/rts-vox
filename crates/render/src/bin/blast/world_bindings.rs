@@ -1194,7 +1194,7 @@ pub(super) fn foliage_cutout(bytes: &[u8; 1_398_100]) -> Image {
     render::tex::tile_image(render::look::Tile {
         size: 512,
         mips: 10,
-        rgba: bytes.to_vec(),
+        rgba: super::grass::leaf_mips(bytes),
     }, true)
 }
 
@@ -2930,9 +2930,9 @@ pub(super) fn publish(
                 let needles = imgs.add(render::tex::tile_image(render::look::Tile {
                     size: 1024,
                     mips: 11,
-                    rgba: include_bytes!(
+                    rgba: super::grass::twig_mips(include_bytes!(
                         "../../../../../data/asset-studio/world/range-needles.rgba"
-                    ).to_vec(),
+                    )),
                 }, true));
                 // The bark uses the trunk's arc length in metres. Only the
                 // colour is sRGB. ARM and the tangent-space normal are linear.

@@ -4561,6 +4561,7 @@ dependencies = [
  "fx",
  "meshing",
  "modding",
+ "naga",
  "serde",
  "serde_json",
  "sim-core",

@@ -965,6 +965,14 @@ mod tests {
         assert!(wgsl.contains("MAX_BEND_RAD"));
         assert!(wgsl.contains("min(foliage.sss_tint.a, 0.35)"));
         assert!(wgsl.contains("min(sss_raw, 0.35)"));
+        assert!(wgsl.contains("apply_pbr_lighting_with_solar_scatter(p, sss)"));
+        assert!(!wgsl.contains("lit.rgb + sss") && !wgsl.contains("sun_l.color.rgb"));
+        let functions = include_str!("../../../../../../patches/bevy_pbr/src/render/pbr_functions.wgsl");
+        let lights = include_str!("../../../../../../patches/bevy_pbr/src/render/pbr_lighting.wgsl");
+        let pass = functions.split_once("lighting::directional_light_with_scatter(").unwrap().1;
+        assert!(pass.contains("direct_light += light_contrib * shadow;"));
+        assert!(functions.contains("i == 0u && enable_diffuse"));
+        assert!(lights.contains("(color + scatter) * ((*light).color.rgb * texture_sample)"));
         assert!(wgsl.contains("foliage_ring_fade("));
         assert!(wgsl.contains("sample_foliage_stamps("));
         // P2-9: both MAY_DISCARD and !MAY_DISCARD prepass paths must guard `ring <= 0.001`.
