@@ -315,11 +315,18 @@ impl Validator {
         {
             return Ok(());
         }
+        let rail_straddle = matches!(kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader)
+            && sim.near_allied_rail(at, true);
         if shape.columns.iter().any(|(p, ys)| {
             let x = at[0] + p[0] - shape.cell / 2;
             let z = at[2] + p[1] - shape.cell / 2;
             ys.iter().any(|y| {
                 let y = at[1] + y - shape.cell / 2;
+                // Track-straddling `RailDepot`/`RailLoader` portals sit directly across
+                // the 1-2 cell ballast/rail bed (`y <= at[1] + 1`) on allied tracks.
+                if rail_straddle && y <= at[1] + 1 {
+                    return false;
+                }
                 // A coarse model cell occupies the whole cube, not its centre.
                 // Read packed occupancy words instead of 512 scalar queries.
                 if shape.cell == 1 {

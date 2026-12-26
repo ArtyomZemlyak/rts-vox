@@ -900,7 +900,8 @@ impl BlastRange {
                     || dock.is_some_and(|d| {
                         let d = usize::from(d);
                         d >= self.units.len()
-                            || m.data.store(self.units[d].kind) == 0
+                            || (m.data.store(self.units[d].kind) == 0
+                                && self.units[d].kind != modding::range::RangeUnitKind::RailLoader)
                             || h.sides[d] != h.sides[id]
                     })
                 {

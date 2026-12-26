@@ -11,7 +11,7 @@ use modding::{
 use sim_core::blast::{battle::commands::Command, BlastRange};
 use std::time::Instant;
 
-fn make_arena(extra_units: Vec<RangeUnitDef>) -> BlastRange {
+fn make_arena(extra_units: Vec<RangeUnitDef>, start: bool) -> BlastRange {
     let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
     let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
     layout.size = [1024, 128, 1024];
@@ -43,7 +43,9 @@ fn make_arena(extra_units: Vec<RangeUnitDef>) -> BlastRange {
     }
     layout.economy = Some(econ);
     let mut r = BlastRange::with_layout(cfg, layout).unwrap();
-    r.start_battle().unwrap();
+    if start {
+        r.start_battle().unwrap();
+    }
     r
 }
 
@@ -66,7 +68,7 @@ fn measure_ticks(r: &mut BlastRange, warmup: u32, samples: u32) -> (f64, f64) {
 }
 
 fn main() {
-    let mut base_2u = make_arena(Vec::new());
+    let mut base_2u = make_arena(Vec::new(), true);
     let (base2_mean, base2_p95) = measure_ticks(&mut base_2u, 20, 120);
 
     // Apples-to-apples rail-free baseline with 16 extra live units (18 total, matching 12 cars + 4 mounted turrets!).
@@ -78,7 +80,7 @@ fn main() {
             weapon: None,
         })
         .collect();
-    let mut base_18u = make_arena(parked_16);
+    let mut base_18u = make_arena(parked_16, true);
     let (base18_mean, base18_p95) = measure_ticks(&mut base_18u, 20, 120);
 
     // Mounted TurretT1 emplacements that will bolt onto each train's RailDeck.
@@ -86,12 +88,12 @@ fn main() {
         .map(|i| RangeUnitDef {
             kind: RangeUnitKind::TurretT1,
             allied: true,
-            at: [200 + i * 110, 16, 200],
+            at: [200 + i * 60, 16, 260],
             weapon: None,
         })
         .collect();
-    let mut rail = make_arena(turrets);
-    // Long 4-lane mainline (120 -> 900) + crossing so 4 parallel trains roll freely for 120 ticks.
+    let mut rail = make_arena(turrets, false);
+    // Long 4-lane mainline (120 -> 900) + crossing laid in Setup phase before battle starts.
     rail.execute_command(Command::BuildRail {
         waypoints: [[120, 16, 400], [520, 16, 400], [0, 0, 0]],
         count: 2,
@@ -106,6 +108,7 @@ fn main() {
         allied: true,
         prebuilt: true,
     });
+    rail.start_battle().unwrap();
     rail.execute_command(Command::AddRailCrossing { edge: 0, s: 220 });
 
     // Spawn 4 simultaneous trains sharing the 4-lane mainline (12 cars + 4 mounted turrets = 18 units total!).

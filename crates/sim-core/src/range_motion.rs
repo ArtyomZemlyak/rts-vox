@@ -617,6 +617,7 @@ struct WorkerTrafficColumns {
     world_ptr: usize,
     rubble_ptr: usize,
     yielding: Vec<voxel::store::Mat>,
+    underpass_ref: Option<(u32, u32)>,
     columns: nav::vehicle::Columns,
 }
 
@@ -634,12 +635,6 @@ fn with_traffic_probe<'a, R>(
     pass_id: u64,
     f: impl FnOnce(&mut nav::vehicle::Probe<'a>) -> R,
 ) -> R {
-    if underpass_ref.is_some() {
-        let mut probe = nav::vehicle::Probe::with_yield(w, yielding)
-            .with_rubble(rubble)
-            .with_underpass_ref_opt(underpass_ref);
-        return f(&mut probe);
-    }
     let world_ptr = w as *const World as usize;
     let rubble_ptr = rubble as *const nav::vehicle::Rubble as usize;
     TRAFFIC_COLUMNS.with(|slot| match slot.try_borrow_mut() {
@@ -648,6 +643,7 @@ fn with_traffic_probe<'a, R>(
                 || guard.world_ptr != world_ptr
                 || guard.rubble_ptr != rubble_ptr
                 || guard.yielding.as_slice() != yielding
+                || guard.underpass_ref != underpass_ref
             {
                 guard.columns.clear();
                 guard.pass = pass_id;
@@ -655,15 +651,20 @@ fn with_traffic_probe<'a, R>(
                 guard.rubble_ptr = rubble_ptr;
                 guard.yielding.clear();
                 guard.yielding.extend_from_slice(yielding);
+                guard.underpass_ref = underpass_ref;
             }
             let cols = std::mem::take(&mut guard.columns);
-            let mut probe = nav::vehicle::Probe::for_search(w, yielding, cols).with_rubble(rubble);
+            let mut probe = nav::vehicle::Probe::for_search(w, yielding, cols)
+                .with_rubble(rubble)
+                .with_underpass_ref_opt(underpass_ref);
             let out = f(&mut probe);
             guard.columns = probe.take_columns();
             out
         }
         Err(_) => {
-            let mut probe = nav::vehicle::Probe::with_yield(w, yielding).with_rubble(rubble);
+            let mut probe = nav::vehicle::Probe::with_yield(w, yielding)
+                .with_rubble(rubble)
+                .with_underpass_ref_opt(underpass_ref);
             f(&mut probe)
         }
     })
@@ -3468,7 +3469,10 @@ impl Motion {
                 self.terrain_detail,
                 self.rigs.is_empty(),
             )
-            .map(std::sync::Arc::new);
+            .map(|mut h| {
+                h.set_underpass_ref(self.underpass_ref);
+                std::sync::Arc::new(h)
+            });
         }
         if self.coarse.is_some() {
             let mut b = Blob::new();
@@ -9473,7 +9477,9 @@ impl Motion {
         if slice == 0 {
             // Changes must still invalidate cached terrain during a skipped slice.
             detail("route_forget_begin");
-            std::sync::Arc::make_mut(&mut hunt_arc).forget(changed);
+            let hunt = std::sync::Arc::make_mut(&mut hunt_arc);
+            hunt.set_underpass_ref(self.underpass_ref);
+            hunt.forget(changed);
             detail("route_forget_end");
             return HuntAdvance::Pending(hunt_arc, allow_prefix);
         }

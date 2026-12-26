@@ -439,7 +439,9 @@ fn tooltip_anchor(viewport: Vec2, deck_height: f32) -> (Val, Val, Val, Val, f32)
 
 /// Cache local occupied bounds once per template/scene, never scan voxels per frame.
 #[derive(Default)]
-pub(super) struct BoundsCache(std::collections::BTreeMap<(u64, usize), Vec<([i32; 3], [i32; 3])>>);
+pub(super) struct BoundsCache(
+    std::collections::BTreeMap<(u64, usize, u16, u16, u16), Vec<([i32; 3], [i32; 3])>>,
+);
 fn occupied_bounds(body: &voxel::unit::UnitBody) -> ([i32; 3], [i32; 3]) {
     let mut lo = [i32::MAX; 3];
     let mut hi = [0; 3];
@@ -540,6 +542,9 @@ fn command_visible(action: Action, kind: RangeUnitKind, armed: bool, fighting: b
                 | RangeUnitKind::KilFactoryT3
                 | RangeUnitKind::KilFactoryT4
                 | RangeUnitKind::NuclearSilo
+                | RangeUnitKind::RailDepot
+                | RangeUnitKind::RailLoader
+                | RangeUnitKind::RailFieldFactory
         ),
         Action::CrawlerMode(_)
         | Action::MiningRegionTool
@@ -646,7 +651,13 @@ fn unit_boxes<'a>(
 ) -> &'a [([i32; 3], [i32; 3])] {
     bounds
         .0
-        .entry((generation, u.kind.index()))
+        .entry((
+            generation,
+            u.kind.index(),
+            u.body.vol.nx,
+            u.body.vol.nz,
+            u.body.mm,
+        ))
         .or_insert_with(|| {
             std::iter::once(&u.body)
                 .chain(u.body.segments.iter().map(|s| &s.body))
@@ -751,7 +762,8 @@ fn format_local_status(
     }
 
     if kind.is_rail() {
-        if let Some(tid) = scene.sim.consist_of(id) {
+        if kind != RangeUnitKind::RailFieldFactory {
+            if let Some(tid) = scene.sim.consist_of(id) {
             let summary = scene
                 .sim
                 .published_rail
@@ -803,6 +815,7 @@ fn format_local_status(
                 }
                 return line;
             }
+        }
         }
         return match kind {
             RangeUnitKind::RailDepot => {

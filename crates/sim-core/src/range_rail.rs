@@ -457,6 +457,21 @@ pub struct DepotOrder {
     pub paid_iu: u64,
 }
 
+impl DepotOrder {
+    /// Nominal build duration (ticks) fallback when `RangeEconomy` is unavailable.
+    #[inline]
+    pub fn nominal_ticks(kind: RangeUnitKind) -> u32 {
+        let secs = match kind {
+            RangeUnitKind::RailLoco => 18,
+            RangeUnitKind::RailWagon => 10,
+            RangeUnitKind::RailDeck => 12,
+            RangeUnitKind::RailBorer => 24,
+            _ => 12,
+        };
+        secs * 20
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RailDepotState {
     pub unit_id: usize,
@@ -490,6 +505,11 @@ pub struct PublishedRail {
     /// Live `(unit_id, held_iu, cap_iu)` for every `RailWagon`/`RailBorer` cargo container
     /// so client replicas render live hopper fill and telemetry without `self.rails`.
     pub wagon_cargo: Vec<(usize, u64, u64)>,
+    /// Live tuning parameters needed by client replica UI/renderers (never hardcoded).
+    pub lane_pitch_cells: i32,
+    pub deck_height_cells: i32,
+    pub loader_reach_cells: i32,
+    pub max_cars_per_train: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -510,6 +530,9 @@ pub struct PublishedRailSection {
     pub allied: bool,
     pub kind: SectionKind,
     pub state: SectionState,
+    pub s0_cells: i32,
+    pub s1_cells: i32,
+    pub sample_stride_cells: i32,
     pub samples: Vec<([i32; 3], [i32; 3])>, // (center_pos_cells, right_milli)
     pub build_permille: u16,
     pub reserved_mask: u8,
@@ -523,6 +546,9 @@ pub struct PublishedTrain {
     pub allied: bool,
     pub lanes: u8,
     pub lane_offset: u8,
+    pub edge: u16,
+    pub s_cells: i32,
+    pub dir: i8,
     pub state: TrainState,
     pub vel_cells_s: i32,
     pub target_vel_cells_s: i32,
@@ -531,6 +557,7 @@ pub struct PublishedTrain {
     pub lead_unit: Option<usize>,
     pub car_units: Vec<usize>,
     pub mounted_units: Vec<(usize, usize)>, // (mounted_unit_id, host_deck_unit_id)
+    pub mounted_slots: Vec<(usize, [i32; 2])>, // (host_deck_unit_id, [local_ox, local_oz])
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -540,12 +567,16 @@ pub struct PublishedCrossing {
     pub gate_closed: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PublishedDepot {
     pub unit_id: usize,
+    pub edge: u16,
+    pub s_cells: i32,
     pub lanes: u8,
     pub allied: bool,
     pub queued: u16,
+    /// `(kind, elapsed_ticks, total_ticks)` for live UI queue/progress/cancellation parity.
+    pub queue: Vec<(RangeUnitKind, u16, u16)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -922,6 +953,69 @@ impl RailNetwork {
             }
         }
 
+        // Native tunnel & trench excavation check: refuse laying track straight through undug
+        // solid rock/terrain! Players must first excavate trenches or bore tunnels (`RailBorer` /
+        // `Crawler`) so headroom along each lane is genuinely open before laying rails inside.
+        let pitch = Fx::from_int(self.tuning.lane_pitch_cells);
+        let clear_check_h = if lanes <= 1 {
+            self.tuning.clearance_height_cells.min(36)
+        } else {
+            self.tuning.wide_clearance_height_cells.min(48)
+        };
+        let mut headroom_total = 0u32;
+        let mut headroom_blocked = 0u32;
+        let mut hs = Fx::ZERO;
+        let h_step = Fx::from_int(12);
+        while hs <= total_len {
+            let cs = sample_lut(&lut, total_len, hs);
+            let cy = cs.pos[1].to_int_trunc();
+            for lane in 0..lanes {
+                let lat = lane_center_offset(lanes, 1, lane, pitch);
+                let wx = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
+                let wz = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
+                if wx >= 0 && wz >= 0 && wx < world.nx as i32 && wz < world.nz as i32 {
+                    let mut y = cy + 4;
+                    let y_end = (cy + clear_check_h).min(world.ny as i32 - 1);
+                    while y < y_end {
+                        headroom_total += 1;
+                        if world.solid(wx as u32, y as u32, wz as u32) {
+                            headroom_blocked += 1;
+                        }
+                        y += 4;
+                    }
+                }
+            }
+            if hs == total_len {
+                break;
+            }
+            hs = hs.add(h_step).min(total_len);
+        }
+        if headroom_total > 0 && headroom_blocked * 4 > headroom_total {
+            return Err("track headroom obstructed — excavate trench or tunnel first");
+        }
+
+        // Pre-validate slot capacities BEFORE mutating `self.nodes`/`self.edges` so a capacity
+        // error can never leave behind orphan nodes or empty-section edges!
+        let sec_len = Fx::from_int(self.tuning.section_len_cells);
+        let count = ((total_len.to_int_trunc() + self.tuning.section_len_cells - 1)
+            / self.tuning.section_len_cells)
+            .max(1);
+        let free_nodes = self.nodes.iter().filter(|n| n.is_none()).count()
+            + self.tuning.max_nodes.saturating_sub(self.nodes.len());
+        let free_edges = self.edges.iter().filter(|e| e.is_none()).count()
+            + self.tuning.max_edges.saturating_sub(self.edges.len());
+        let free_sections = self.sections.iter().filter(|s| s.is_none()).count()
+            + self.tuning.max_sections.saturating_sub(self.sections.len());
+        if free_nodes < 2 {
+            return Err("node capacity reached");
+        }
+        if free_edges < 1 {
+            return Err("edge capacity reached");
+        }
+        if free_sections < count as usize {
+            return Err("section capacity reached");
+        }
+
         let start_tan = lut.first().unwrap().tangent;
         let end_tan = lut.last().unwrap().tangent;
         let node_a = self
@@ -955,10 +1049,6 @@ impl RailNetwork {
         .ok_or("edge capacity reached")? as u16;
 
         // Partition edge into <= section_len_cells physical segments.
-        let sec_len = Fx::from_int(self.tuning.section_len_cells);
-        let count = ((total_len.to_int_trunc() + self.tuning.section_len_cells - 1)
-            / self.tuning.section_len_cells)
-            .max(1);
         let half_w = (i32::from(lanes) * self.tuning.lane_pitch_cells) / 2 + 4;
         let clear_h = if lanes <= 1 {
             self.tuning.clearance_height_cells
@@ -1361,7 +1451,7 @@ impl RailNetwork {
             };
             let allied = edge.allied;
             let edge_total_len = edge.total_len;
-            let edge_has_span = edge.dynamic_span_idx.is_some();
+            let edge_span_idx = edge.dynamic_span_idx;
             let side = usize::from(!allied);
             let Some(store_id) = side_stores[side] else {
                 continue;
@@ -1376,6 +1466,7 @@ impl RailNetwork {
             let lanes = sec.lanes;
             let is_bridge = sec.kind == SectionKind::Bridge;
             let lat_step = if is_bridge { 2usize } else { 4usize };
+            let pier_step_stride = (pier_spacing / 2).max(1) as u32;
 
             while sec.build_cursor <= len_steps && budget > 0 {
                 let s = sec
@@ -1450,6 +1541,72 @@ impl RailNetwork {
                     if !affordable || !slice_complete {
                         break;
                     }
+                    // Budgeted, matter-conserved bridge pier construction at pier intervals:
+                    // never exceeds `budget` and never marks unpaid piers `Operational`!
+                    if is_bridge
+                        && (sec.build_cursor == 0
+                            || sec.build_cursor == len_steps
+                            || sec.build_cursor % pier_step_stride == 0)
+                    {
+                        let y_deck_bot = (cy - deck_thick).max(1);
+                        let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
+                        let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
+                        let mut y_ground = y_deck_bot - 1;
+                        while y_ground > 1
+                            && cx > 0
+                            && cz > 0
+                            && cx < world.nx as i32
+                            && cz < world.nz as i32
+                            && !world.solid(cx as u32, y_ground as u32, cz as u32)
+                        {
+                            y_ground -= 1;
+                        }
+                        if y_deck_bot > y_ground + 2 {
+                            let px0 = (cx - pier_half).max(1);
+                            let px1 = (cx + pier_half).min(world.nx as i32 - 1);
+                            let pz0 = (cz - pier_half).max(1);
+                            let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
+                            'pier: for y in y_ground..y_deck_bot {
+                                for z in pz0..pz1 {
+                                    for x in px0..px1 {
+                                        if budget == 0 {
+                                            slice_complete = false;
+                                            break 'pier;
+                                        }
+                                        let k = [x as u32, y as u32, z as u32];
+                                        if world.solid(k[0], k[1], k[2])
+                                            || !queued_this_tick.insert(k)
+                                        {
+                                            continue;
+                                        }
+                                        if ledger.held(store_id) < rail_cost
+                                            || !ledger.can_deposit_ground(ground_id, rail_cost)
+                                        {
+                                            queued_this_tick.remove(&k);
+                                            affordable = false;
+                                            slice_complete = false;
+                                            break 'pier;
+                                        }
+                                        if ledger.transfer(store_id, ground_id, rail_cost)
+                                            == rail_cost
+                                        {
+                                            let ok = ledger.unreveal_ground(ground_id, rail_cost);
+                                            debug_assert!(ok);
+                                            world.queue_edit(Edit::put(k[0], k[1], k[2], rail_mat));
+                                            sec.paid_matter =
+                                                sec.paid_matter.saturating_add(rail_cost);
+                                            sec.placed_cells = sec.placed_cells.saturating_add(1);
+                                            sec.intact_cells = sec.intact_cells.saturating_add(1);
+                                            budget -= 1;
+                                        }
+                                    }
+                                }
+                            }
+                            if !affordable || !slice_complete {
+                                break;
+                            }
+                        }
+                    }
                 }
                 if !affordable || !slice_complete {
                     break;
@@ -1460,89 +1617,82 @@ impl RailNetwork {
                 sec.target_cells = sec.placed_cells.max(1);
                 sec.intact_cells = sec.placed_cells.max(1);
                 sec.state = SectionState::Operational;
-                // Register collapsible piers + DynamicSpan for progressively built bridges!
-                if is_bridge && !edge_has_span {
+                // Register or extend collapsible piers + DynamicSpan for EVERY bridge section!
+                if is_bridge {
                     let s0 = sec.s0;
                     let s1 = sec.s1;
                     let bmin = sec.bbox_min;
                     let bmax = sec.bbox_max;
                     let mut piers = Vec::new();
-                    let mut sp = s0;
                     let mut deck_top = bmin[1] + deck_thick + 1;
-                    while sp <= s1 {
-                        let cs = sample_lut(&lut, edge_total_len, sp);
-                        let cy = cs.pos[1].to_int_trunc();
-                        deck_top = deck_top.max(cy.min(world.ny as i32 - 2) + 1);
-                        let y_deck_bot = (cy - deck_thick).max(1);
-                        for lane in 0..lanes {
-                            let lat_center = lane_center_offset(lanes, 1, lane, pitch);
-                            let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
-                            let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
-                            let mut y_ground = y_deck_bot - 1;
-                            while y_ground > 1
-                                && cx > 0
-                                && cz > 0
-                                && cx < world.nx as i32
-                                && cz < world.nz as i32
-                                && !world.solid(cx as u32, y_ground as u32, cz as u32)
-                            {
-                                y_ground -= 1;
-                            }
-                            if y_deck_bot > y_ground + 2 {
-                                let px0 = (cx - pier_half).max(1);
-                                let px1 = (cx + pier_half).min(world.nx as i32 - 1);
-                                let pz0 = (cz - pier_half).max(1);
-                                let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
-                                for y in y_ground..y_deck_bot {
-                                    for z in pz0..pz1 {
-                                        for x in px0..px1 {
-                                            let k = [x as u32, y as u32, z as u32];
-                                            if !world.solid(k[0], k[1], k[2])
-                                                && queued_this_tick.insert(k)
-                                                && ledger.held(store_id) >= rail_cost
-                                                && ledger.can_deposit_ground(ground_id, rail_cost)
-                                            {
-                                                if ledger.transfer(store_id, ground_id, rail_cost)
-                                                    == rail_cost
-                                                {
-                                                    let _ =
-                                                        ledger.unreveal_ground(ground_id, rail_cost);
-                                                    world.queue_edit(Edit::put(
-                                                        k[0], k[1], k[2], rail_mat,
-                                                    ));
-                                                }
-                                            }
-                                        }
-                                    }
+                    let mut step_idx = 0u32;
+                    while step_idx <= len_steps {
+                        if step_idx == 0
+                            || step_idx == len_steps
+                            || step_idx % pier_step_stride == 0
+                        {
+                            let sp = s0.add(Fx::from_int((step_idx * 2) as i32)).min(s1);
+                            let cs = sample_lut(&lut, edge_total_len, sp);
+                            let cy = cs.pos[1].to_int_trunc();
+                            deck_top = deck_top.max(cy.min(world.ny as i32 - 2) + 1);
+                            let y_deck_bot = (cy - deck_thick).max(1);
+                            for lane in 0..lanes {
+                                let lat_center = lane_center_offset(lanes, 1, lane, pitch);
+                                let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
+                                let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
+                                let mut y_ground = y_deck_bot - 1;
+                                while y_ground > 1
+                                    && cx > 0
+                                    && cz > 0
+                                    && cx < world.nx as i32
+                                    && cz < world.nz as i32
+                                    && !world.solid(cx as u32, y_ground as u32, cz as u32)
+                                {
+                                    y_ground -= 1;
                                 }
-                                piers.push(RangeBlock {
-                                    min: [px0, y_ground, pz0],
-                                    max: [px1, y_deck_bot, pz1],
-                                    material: rail_mat,
-                                });
+                                if y_deck_bot > y_ground + 2 {
+                                    let px0 = (cx - pier_half).max(1);
+                                    let px1 = (cx + pier_half).min(world.nx as i32 - 1);
+                                    let pz0 = (cz - pier_half).max(1);
+                                    let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
+                                    piers.push(RangeBlock {
+                                        min: [px0, y_ground, pz0],
+                                        max: [px1, y_deck_bot, pz1],
+                                        material: rail_mat,
+                                    });
+                                }
                             }
                         }
-                        if sp == s1 {
-                            break;
-                        }
-                        sp = sp.add(Fx::from_int(pier_spacing)).min(s1);
+                        step_idx += 1;
                     }
                     if !piers.is_empty() && bmin[0] < bmax[0] {
-                        let span_idx = dynamic_spans.len();
-                        dynamic_spans.push(DynamicSpan {
-                            deck: RangeBlock {
-                                min: [bmin[0].max(0), bmin[1].max(0), bmin[2].max(0)],
-                                max: [
-                                    bmax[0].min(world.nx as i32),
-                                    deck_top.min(world.ny as i32),
-                                    bmax[2].min(world.nz as i32),
-                                ],
-                                material: rail_mat,
-                            },
-                            piers,
-                        });
-                        if let Some(Some(edge_mut)) = self.edges.get_mut(usize::from(sec_edge)) {
-                            edge_mut.dynamic_span_idx = Some(span_idx);
+                        let dmin = [bmin[0].max(0), bmin[1].max(0), bmin[2].max(0)];
+                        let dmax = [
+                            bmax[0].min(world.nx as i32),
+                            deck_top.min(world.ny as i32),
+                            bmax[2].min(world.nz as i32),
+                        ];
+                        if let Some(existing_idx) = edge_span_idx {
+                            if let Some(span) = dynamic_spans.get_mut(existing_idx) {
+                                for a in 0..3 {
+                                    span.deck.min[a] = span.deck.min[a].min(dmin[a]);
+                                    span.deck.max[a] = span.deck.max[a].max(dmax[a]);
+                                }
+                                span.piers.extend(piers);
+                            }
+                        } else {
+                            let span_idx = dynamic_spans.len();
+                            dynamic_spans.push(DynamicSpan {
+                                deck: RangeBlock {
+                                    min: dmin,
+                                    max: dmax,
+                                    material: rail_mat,
+                                },
+                                piers,
+                            });
+                            if let Some(Some(edge_mut)) = self.edges.get_mut(usize::from(sec_edge)) {
+                                edge_mut.dynamic_span_idx = Some(span_idx);
+                            }
                         }
                     }
                 }
@@ -1682,8 +1832,30 @@ impl RailNetwork {
         if node.edges.is_empty() {
             return false;
         }
+        if self.is_junction_occupied(node_id) {
+            return false;
+        }
+        let Some(Some(node_mut)) = self.nodes.get_mut(usize::from(node_id)) else {
+            return false;
+        };
+        let deg = node_mut.edges.len().min(255);
+        if deg == 0 {
+            return false;
+        }
+        node_mut.switch_target = match branch {
+            Some(b) => (usize::from(b) % deg) as u8,
+            None => ((usize::from(node_mut.switch_target) + 1) % deg) as u8,
+        };
+        true
+    }
+
+    /// True if ANY live car (nose, body, or rear cars on `trail`) of any non-derailed train
+    /// lies within 48 cells of junction `node_id`.
+    pub fn is_junction_occupied(&self, node_id: u16) -> bool {
+        let Some(Some(node)) = self.nodes.get(usize::from(node_id)) else {
+            return false;
+        };
         let npos = node.pos;
-        // Lock switch if any active train nose/tail is within 48 cells of the junction.
         for t in self.trains.iter().flatten() {
             if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
                 continue;
@@ -1692,19 +1864,20 @@ impl RailNetwork {
                 let dx = i64::from(cs.pos[0].to_int_trunc() - npos[0]);
                 let dz = i64::from(cs.pos[2].to_int_trunc() - npos[2]);
                 if dx * dx + dz * dz <= 48 * 48 {
-                    return false;
+                    return true;
+                }
+            }
+            for c in &t.cars {
+                if let Some((cs, _, _, _)) = self.sample_car_point(t, c.offset_s) {
+                    let dx = i64::from(cs.pos[0].to_int_trunc() - npos[0]);
+                    let dz = i64::from(cs.pos[2].to_int_trunc() - npos[2]);
+                    if dx * dx + dz * dz <= 48 * 48 {
+                        return true;
+                    }
                 }
             }
         }
-        let Some(Some(node_mut)) = self.nodes.get_mut(usize::from(node_id)) else {
-            return false;
-        };
-        let deg = node_mut.edges.len() as u8;
-        node_mut.switch_target = match branch {
-            Some(b) => b % deg,
-            None => (node_mut.switch_target + 1) % deg,
-        };
-        true
+        false
     }
 
     /// Sample an edge's centerline `ChordSample` at arc-length `s`.
@@ -1715,10 +1888,18 @@ impl RailNetwork {
     }
 
     /// Add a level crossing where a road or corridor crosses an edge at arc-length `s`.
+    /// Clamps `s` to `[0, edge.total_len]` and deduplicates crossings within 32 cells on the same edge.
     pub fn add_crossing(&mut self, edge_id: u16, s: Fx) -> Option<u16> {
         let edge = self.edges.get(usize::from(edge_id))?.as_ref()?;
+        let clamped_s = s.clamp(Fx::ZERO, edge.total_len);
+        // Deduplicate: refuse stacking crossings within 32 cells of an existing crossing on `edge_id`.
+        for c in self.crossings.iter().flatten() {
+            if c.edge == edge_id && c.s.sub(clamped_s).abs() <= Fx::from_int(32) {
+                return None;
+            }
+        }
         let lut = self.chord_luts.get(&edge_id)?;
-        let cs = sample_lut(lut, edge.total_len, s);
+        let cs = sample_lut(lut, edge.total_len, clamped_s);
         let pos = cs.pos.map(|v| v.to_int_trunc());
         let half_width = (i32::from(edge.lanes) * self.tuning.lane_pitch_cells) / 2 + 24;
         let id = Self::alloc_slot(
@@ -1727,7 +1908,7 @@ impl RailNetwork {
             LevelCrossing {
                 pos,
                 edge: edge_id,
-                s,
+                s: clamped_s,
                 half_width,
                 axis: [cs.tangent[0], cs.tangent[2]],
                 gate_closed: false,
@@ -1783,7 +1964,12 @@ impl RailNetwork {
     ) -> Option<Vec<RouteStep>> {
         let se = self.edges.get(usize::from(start_edge))?.as_ref()?;
         let te = self.edges.get(usize::from(target_edge))?.as_ref()?;
-        if se.lanes < train_lanes || te.lanes < train_lanes || !self.edge_passable(target_edge) {
+        if se.allied != allied
+            || te.allied != allied
+            || se.lanes < train_lanes
+            || te.lanes < train_lanes
+            || !self.edge_passable(target_edge)
+        {
             return None;
         }
         let start_lane = se.first_free_lane_offset(train_id, train_lanes).unwrap_or(0);
@@ -2014,36 +2200,76 @@ impl RailNetwork {
         }
     }
 
+    /// Pre-validate whether a car of width `lanes_w` can legally couple onto `train_id`
+    /// without violating `max_cars_per_train`, track width, or contiguous lane reservations.
+    pub fn can_couple_car(&self, train_id: u16, lanes_w: u8) -> bool {
+        let Some(Some(t)) = self.trains.get(usize::from(train_id)) else {
+            return false;
+        };
+        if t.cars.len() >= usize::from(self.tuning.max_cars_per_train)
+            || matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+        {
+            return false;
+        }
+        let Some(Some(edge)) = self.edges.get(usize::from(t.edge)) else {
+            return false;
+        };
+        let new_lanes = t.lanes.max(lanes_w);
+        if lanes_w == 0 || new_lanes > edge.lanes {
+            return false;
+        }
+        if new_lanes > t.lanes {
+            let fits_in_place = usize::from(t.lane_offset) + usize::from(new_lanes)
+                <= usize::from(edge.lanes)
+                && (usize::from(t.lane_offset)
+                    ..usize::from(t.lane_offset) + usize::from(new_lanes))
+                    .all(|l| {
+                        edge.lane_reservations[l].is_none()
+                            || edge.lane_reservations[l] == Some(train_id)
+                    });
+            fits_in_place || edge.first_free_lane_offset(train_id, new_lanes).is_some()
+        } else {
+            true
+        }
+    }
+
     /// Couple an additional rolling-stock car onto the rear of an existing train `train_id`.
     pub fn couple_car_to_train(
         &mut self,
         train_id: u16,
         car: TrainCar,
     ) -> Result<(), &'static str> {
-        let max_cars = usize::from(self.tuning.max_cars_per_train);
+        if !self.can_couple_car(train_id, car.lanes_w) {
+            return Err("car cannot couple onto train on current track lanes");
+        }
         let gap = self.tuning.coupler_gap_cells;
-        let edge_lanes = {
-            let t = self
-                .trains
-                .get(usize::from(train_id))
-                .and_then(|o| o.as_ref())
-                .ok_or("unknown train")?;
-            if t.cars.len() >= max_cars {
-                return Err("train at max_cars_per_train");
-            }
-            if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
-                return Err("cannot couple onto derailed train");
-            }
-            self.edges
-                .get(usize::from(t.edge))
-                .and_then(|e| e.as_ref())
-                .map_or(t.lanes, |e| e.lanes)
+        let (edge_id, old_lanes, new_lanes, old_off) = {
+            let t = self.trains[usize::from(train_id)].as_ref().unwrap();
+            (t.edge, t.lanes, t.lanes.max(car.lanes_w), t.lane_offset)
         };
-        if car.lanes_w > edge_lanes {
-            return Err("car wider than track");
+        let mut new_off = old_off;
+        if new_lanes > old_lanes {
+            if let Some(Some(edge)) = self.edges.get_mut(usize::from(edge_id)) {
+                let in_place = usize::from(old_off) + usize::from(new_lanes)
+                    <= usize::from(edge.lanes)
+                    && (usize::from(old_off)..usize::from(old_off) + usize::from(new_lanes))
+                        .all(|l| {
+                            edge.lane_reservations[l].is_none()
+                                || edge.lane_reservations[l] == Some(train_id)
+                        });
+                new_off = if in_place {
+                    old_off
+                } else {
+                    edge.first_free_lane_offset(train_id, new_lanes)
+                        .ok_or("no free lanes for wider car")?
+                };
+                edge.release_train(train_id);
+                let _ = edge.reserve_lanes(train_id, new_off, new_lanes);
+            }
         }
         let t_mut = self.trains[usize::from(train_id)].as_mut().unwrap();
-        t_mut.lanes = t_mut.lanes.max(car.lanes_w);
+        t_mut.lanes = new_lanes;
+        t_mut.lane_offset = new_off;
         t_mut.cars.push(car);
         Self::recompute_car_offsets(&mut t_mut.cars, gap);
         self.rebuild_derived_caches();
@@ -2087,12 +2313,20 @@ impl RailNetwork {
 
         // If reversing direction, physically anchor the new nose at the old tail and
         // reverse car ordering so every car remains at its exact physical coordinates!
+        // Reject mid-junction reversal if rear cars still straddle a previous edge on `trail`
+        // (avoids teleporting straddling rear cars forward onto `se`).
         let reversing = route[0].dir != sdir;
         let tail_sample = if reversing {
             let consist_len = t
                 .cars
                 .last()
                 .map_or(Fx::ZERO, |c| c.offset_s.add(Fx::from_int(c.length_cells / 2)));
+            let straddling = !t.trail.is_empty()
+                && ((sdir >= 0 && cur_s < consist_len)
+                    || (sdir < 0 && cur_s.add(consist_len) > se_len));
+            if straddling {
+                return false;
+            }
             let tail_s = if sdir >= 0 {
                 cur_s.sub(consist_len).clamp(Fx::ZERO, se_len)
             } else {
@@ -2103,7 +2337,9 @@ impl RailNetwork {
             None
         };
 
-        // Align unlocked switches along the planned route so visual lamps match the route.
+        // Align ONLY unlocked switches along the planned route so visual lamps match the route
+        // without throwing a switch underneath another occupying consist.
+        let mut align_switches: Vec<(u16, u16)> = Vec::new();
         for pair in route.windows(2) {
             let (e0, e1) = (pair[0].edge, pair[1].edge);
             if let (Some(Some(ea)), Some(Some(eb))) = (
@@ -2118,11 +2354,16 @@ impl RailNetwork {
                     None
                 };
                 if let Some(nid) = shared {
-                    if let Some(Some(node)) = self.nodes.get_mut(usize::from(nid)) {
-                        if let Some(pos) = node.edges.iter().position(|&eid| eid == e1) {
-                            node.switch_target = pos as u8;
-                        }
+                    if !self.is_junction_occupied(nid) {
+                        align_switches.push((nid, e1));
                     }
+                }
+            }
+        }
+        for (nid, e1) in align_switches {
+            if let Some(Some(node)) = self.nodes.get_mut(usize::from(nid)) {
+                if let Some(pos) = node.edges.iter().position(|&eid| eid == e1) {
+                    node.switch_target = pos.min(255) as u8;
                 }
             }
         }
@@ -2183,6 +2424,7 @@ impl RailNetwork {
     }
 
     /// Register a `RailDepot` assembly hall on the nearest compatible track edge.
+    /// Clamps `lanes` to the track edge's actual lane width (`1..=edge.lanes`).
     pub fn register_depot(
         &mut self,
         unit_id: usize,
@@ -2191,10 +2433,16 @@ impl RailNetwork {
         allied: bool,
     ) -> Option<(u16, Fx)> {
         let (edge, s) = self.nearest_track_point(pos, Some(allied), self.tuning.loader_reach_cells)?;
+        let edge_lanes = self
+            .edges
+            .get(usize::from(edge))
+            .and_then(|e| e.as_ref())
+            .map_or(1, |e| e.lanes);
+        let clamped_lanes = lanes.clamp(1, edge_lanes);
         if let Some(existing) = self.depots.iter_mut().find(|d| d.unit_id == unit_id) {
             existing.edge = edge;
             existing.s = s;
-            existing.lanes = lanes;
+            existing.lanes = clamped_lanes;
             existing.allied = allied;
             return Some((edge, s));
         }
@@ -2202,7 +2450,7 @@ impl RailNetwork {
             unit_id,
             edge,
             s,
-            lanes,
+            lanes: clamped_lanes,
             allied,
             queue: Vec::new(),
         });
@@ -2511,7 +2759,13 @@ impl RailNetwork {
 
     /// Build the bounded `PublishedRail` view for client replica & rendering.
     pub fn publish(&self, ledger: &Ledger) -> PublishedRail {
-        let mut out = PublishedRail::default();
+        let mut out = PublishedRail {
+            lane_pitch_cells: self.tuning.lane_pitch_cells,
+            deck_height_cells: self.tuning.deck_height_cells,
+            loader_reach_cells: self.tuning.loader_reach_cells,
+            max_cars_per_train: self.tuning.max_cars_per_train,
+            ..PublishedRail::default()
+        };
         for (nid, n_opt) in self.nodes.iter().enumerate() {
             let Some(n) = n_opt else { continue };
             out.rail_nodes.push(PublishedRailNode {
@@ -2533,7 +2787,8 @@ impl RailNetwork {
             };
             let mut samples = Vec::new();
             let mut s = sec.s0;
-            let stride = Fx::from_int(16);
+            const SAMPLE_STRIDE: i32 = 16;
+            let stride = Fx::from_int(SAMPLE_STRIDE);
             while s <= sec.s1 {
                 let cs = sample_lut(lut, edge.total_len, s);
                 samples.push((
@@ -2563,6 +2818,9 @@ impl RailNetwork {
                 allied: edge.allied,
                 kind: sec.kind,
                 state: sec.state,
+                s0_cells: sec.s0.to_int_trunc(),
+                s1_cells: sec.s1.to_int_trunc(),
+                sample_stride_cells: SAMPLE_STRIDE,
                 samples,
                 build_permille,
                 reserved_mask: mask,
@@ -2573,6 +2831,7 @@ impl RailNetwork {
         for (tid, t_opt) in self.trains.iter().enumerate() {
             let Some(t) = t_opt else { continue };
             let mut mounted_units = Vec::new();
+            let mut mounted_slots = Vec::new();
             for car in &t.cars {
                 if let Some(cid) = car.cargo {
                     let c = ledger.get(cid);
@@ -2580,6 +2839,10 @@ impl RailNetwork {
                 }
                 for m in &car.mounted {
                     mounted_units.push((m.unit_id, car.unit_id));
+                    mounted_slots.push((
+                        car.unit_id,
+                        [m.local_offset[0].to_int_trunc(), m.local_offset[2].to_int_trunc()],
+                    ));
                 }
             }
             out.trains.push(PublishedTrain {
@@ -2587,6 +2850,9 @@ impl RailNetwork {
                 allied: t.allied,
                 lanes: t.lanes,
                 lane_offset: t.lane_offset,
+                edge: t.edge,
+                s_cells: t.s.to_int_trunc(),
+                dir: t.dir,
                 state: t.state,
                 vel_cells_s: t.vel.to_int_trunc(),
                 target_vel_cells_s: t.target_vel.to_int_trunc(),
@@ -2595,6 +2861,7 @@ impl RailNetwork {
                 lead_unit: t.cars.first().map(|c| c.unit_id),
                 car_units: t.cars.iter().map(|c| c.unit_id).collect(),
                 mounted_units,
+                mounted_slots,
             });
         }
         for c_opt in &self.crossings {
@@ -2608,9 +2875,24 @@ impl RailNetwork {
         for d in &self.depots {
             out.depots.push(PublishedDepot {
                 unit_id: d.unit_id,
+                edge: d.edge,
+                s_cells: d.s.to_int_trunc(),
                 lanes: d.lanes,
                 allied: d.allied,
                 queued: d.queue.len().min(u16::MAX as usize) as u16,
+                queue: d
+                    .queue
+                    .iter()
+                    .map(|ord| {
+                        let total = DepotOrder::nominal_ticks(ord.kind).max(ord.ticks_left).max(1);
+                        let elapsed = total.saturating_sub(ord.ticks_left);
+                        (
+                            ord.kind,
+                            elapsed.min(u16::MAX as u32) as u16,
+                            total.min(u16::MAX as u32) as u16,
+                        )
+                    })
+                    .collect(),
             });
         }
         for l in &self.loaders {

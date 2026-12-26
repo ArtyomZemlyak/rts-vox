@@ -631,11 +631,25 @@ impl BlastRange {
     }
     /// Orders queued at this producer, front first; `None` without a line.
     pub fn production_queue(&self, id: usize) -> Option<Vec<RangeUnitKind>> {
+        if self
+            .units
+            .get(id)
+            .is_some_and(|u| u.kind == RangeUnitKind::RailDepot)
+        {
+            return self.rail_depot_queue_kinds(id);
+        }
         let p = self.mining.as_ref()?.production.as_ref()?;
         Some(p.line(id)?.queue.iter().copied().collect())
     }
     /// Current product for a single-unit status readout.
     pub fn production_front(&self, id: usize) -> Option<RangeUnitKind> {
+        if self
+            .units
+            .get(id)
+            .is_some_and(|u| u.kind == RangeUnitKind::RailDepot)
+        {
+            return self.rail_depot_queue_kinds(id)?.first().copied();
+        }
         self.mining.as_ref()?.production()?.line(id)?.queue.front().copied()
     }
     /// Matter paid for this producer's front order.
@@ -711,6 +725,13 @@ impl BlastRange {
     }
     /// Elapsed and required build ticks, paid and required matter for the front order.
     pub fn production_progress(&self, id: usize) -> Option<(u32, u32, Amount, Amount)> {
+        if self
+            .units
+            .get(id)
+            .is_some_and(|u| u.kind == RangeUnitKind::RailDepot)
+        {
+            return self.rail_depot_progress(id);
+        }
         let p = self.mining.as_ref()?.production.as_ref()?;
         let line = p.line(id)?;
         line.queue.front()?;
@@ -938,12 +959,17 @@ impl BlastRange {
     }
     /// Producer slots with lines, in slot order.
     pub fn production_lines(&self) -> Vec<usize> {
-        self.mining
+        let mut out = self
+            .mining
             .as_ref()
             .and_then(|m| m.production.as_ref())
             .map_or_else(Vec::new, |p| {
                 p.lines.iter().map(|l| usize::from(l.slot)).collect()
-            })
+            });
+        out.extend(self.rail_depot_active_lines());
+        out.sort_unstable();
+        out.dedup();
+        out
     }
     /// Whether the snapshot carries production: version 65 (ADR-675).
     pub(crate) fn has_production(&self) -> bool {
@@ -1201,6 +1227,13 @@ impl BlastRange {
             || !self.units.get(actor).is_some_and(|u| u.status.alive)
         {
             return Outcome::Rejected;
+        }
+        if self.units[actor].kind == RangeUnitKind::RailDepot {
+            return if self.cancel_rail_depot_order(actor, side) {
+                Outcome::Applied
+            } else {
+                Outcome::Rejected
+            };
         }
         let Some(m) = self.mining.as_mut() else {
             return Outcome::Rejected;
@@ -1513,11 +1546,27 @@ impl BlastRange {
                 && spawn_at[0] < self.size[0] as i32
                 && spawn_at[2] < self.size[2] as i32
             {
-                // Drop launched vehicles cleanly onto ground level beside the deck (never floating!).
-                spawn_at[1] = self
+                // Drop launched vehicles cleanly onto ground level beside the deck; inside a
+                // rock tunnel or under a bridge use `lower_floor_clearance` so vehicles never
+                // teleport onto the mountain roof!
+                let deck_floor_ref = (self.units[slot].motion.pos[1].to_int_trunc() - 16).max(0) as u32;
+                let floor_y = self
                     .world
-                    .column_ceiling(spawn_at[0] as u32, spawn_at[2] as u32)
-                    as i32;
+                    .lower_floor_clearance(
+                        spawn_at[0] as u32,
+                        spawn_at[2] as u32,
+                        28,
+                        deck_floor_ref,
+                        16,
+                        16,
+                        &[],
+                    )
+                    .map(|(fy, _, _)| fy)
+                    .unwrap_or_else(|| {
+                        self.world
+                            .column_ceiling(spawn_at[0] as u32, spawn_at[2] as u32)
+                    });
+                spawn_at[1] = floor_y as i32;
             }
             let product = self.spawn(kind, allied, spawn_at, blank);
             if is_factory(self.units[slot].kind) {

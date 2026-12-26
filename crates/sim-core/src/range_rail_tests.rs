@@ -62,16 +62,8 @@ fn rail_multi_lane_routing_sharing_and_conserved_construction() {
     // Build a 3-lane mainline (edge 0, prebuilt) branching at [500, 16, 400] into:
     // - 1-lane spur (edge 1, progressive conserved build!)
     // - 3-lane heavy branch (edge 2, prebuilt)
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [500, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 3,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [500, 16, 400]], 3, true)
+        .unwrap();
     assert_eq!(
         r.execute_command(Command::BuildRail {
             waypoints: [[500, 16, 400], [820, 16, 400], [0, 0, 0]],
@@ -82,16 +74,8 @@ fn rail_multi_lane_routing_sharing_and_conserved_construction() {
         }),
         Outcome::Applied
     );
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[500, 16, 400], [500, 16, 780], [0, 0, 0]],
-            count: 2,
-            lanes: 3,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[500, 16, 400], [500, 16, 780]], 3, true)
+        .unwrap();
 
     // Step until progressive conserved construction completes edge 1; check Ledger every tick!
     for _ in 0..40 {
@@ -181,16 +165,8 @@ fn rail_trench_cover_and_crater_derailment() {
     };
     let mut r = flat_rail_range([1024, 96, 1024], vec![wall_n, wall_s], Vec::new());
 
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[140, 16, 400], [740, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[140, 16, 400], [740, 16, 400]], 1, true)
+        .unwrap();
 
     // Track laid inside the excavated corridor must classify as SectionKind::Trench!
     {
@@ -302,16 +278,8 @@ fn moving_buildings_on_wide_deck_and_one_way_mobile_shield() {
     let plant_id = 3usize;
     let arty_id = 4usize;
 
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [860, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 3,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [860, 16, 400]], 3, true)
+        .unwrap();
 
     // Spawn a 3-lane front-pushing fortress consist: twin side-by-side locos + 3-lane x 3-slot flat deck.
     let tid = r
@@ -436,16 +404,8 @@ fn native_horizontal_tunnel_boring_fills_ore_wagons_and_conserves_matter() {
     let mut r = flat_rail_range([1024, 112, 1024], vec![mountain], Vec::new());
 
     // Build approach track right up to the mountain face.
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [340, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [340, 16, 400]], 1, true)
+        .unwrap();
 
     // Spawn RailBorer «Крот» nose + RailWagon + RailLoco facing +X into the mountain.
     let tid = r
@@ -506,16 +466,8 @@ fn rail_snapshot_restore_multiworker_and_published_frame_parity() {
     );
     let turret_id = 2usize;
 
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 2,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 2, true)
+        .unwrap();
     assert_eq!(
         r.execute_command(Command::AddRailCrossing { edge: 0, s: 420 }),
         Outcome::Applied
@@ -647,16 +599,8 @@ fn rail_loader_unloads_with_refining_yield_and_depot_assembles_cars() {
     let loader_uid = 2usize;
     let depot_uid = 3usize;
 
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 3,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 3, true)
+        .unwrap();
 
     // Register loader (UnloadFromTrain) and 3-lane depot on the 3-lane track.
     {
@@ -826,16 +770,8 @@ fn level_crossing_yields_road_vehicle_and_consist_mass_rams_enemy() {
     let road_tank = 2usize;
     let enemy_tank = 3usize;
 
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [880, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [880, 16, 400]], 1, true)
+        .unwrap();
     assert_eq!(
         r.execute_command(Command::AddRailCrossing { edge: 0, s: 300 }),
         Outcome::Applied
@@ -946,7 +882,7 @@ fn rail_untrusted_envelope99_and_rejected_build_determinism() {
             count: 2,
             lanes: 1,
             allied: true,
-            prebuilt: true,
+            prebuilt: false,
         }),
         Outcome::Rejected
     );
@@ -957,16 +893,8 @@ fn rail_untrusted_envelope99_and_rejected_build_determinism() {
     assert_eq!(restored_clean.state_hash(), hash_before);
 
     // Build a valid 1-lane rail so we get a genuine envelope 99 snapshot to fuzz.
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[80, 16, 256], [420, 16, 256], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[80, 16, 256], [420, 16, 256]], 1, true)
+        .unwrap();
     let snap = r.snapshot();
     assert!(BlastRange::restore(cfg.clone(), &snap).is_some());
 
@@ -999,36 +927,12 @@ fn rail_reversal_switch_steering_and_trail_deadlock_freedom() {
     // edge 0: [120,16,400] -> [500,16,400]
     // edge 1: [500,16,400] -> [840,16,400]
     // edge 2: [500,16,400] -> [500,16,760]
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [500, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[500, 16, 400], [840, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[500, 16, 400], [500, 16, 760], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [500, 16, 400]], 1, true)
+        .unwrap();
+    r.add_prebuilt_rail_for_test(&[[500, 16, 400], [840, 16, 400]], 1, true)
+        .unwrap();
+    r.add_prebuilt_rail_for_test(&[[500, 16, 400], [500, 16, 760]], 1, true)
+        .unwrap();
 
     let tid = r
         .spawn_rail_train_at(
@@ -1109,16 +1013,8 @@ fn rail_bridge_pier_collapse_breaks_section_and_derails_train() {
     };
     let mut r = flat_rail_range([1024, 112, 1024], vec![west_plateau, east_plateau], Vec::new());
 
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[140, 32, 400], [820, 32, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[140, 32, 400], [820, 32, 400]], 1, true)
+        .unwrap();
 
     let has_bridge = r
         .rails
@@ -1221,16 +1117,8 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
     let factory_uid = 4usize;
     let plant_uid = 5usize;
 
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 2,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 2, true)
+        .unwrap();
     // RailLoader was auto-registered as LoadToTrain by BuildRail!
     assert_eq!(r.rails.as_ref().unwrap().loaders.len(), 1);
     assert_eq!(r.rails.as_ref().unwrap().loaders[0].unit_id, loader_uid);
@@ -1384,11 +1272,11 @@ fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
                 at: [240, 16, 220],
                 weapon: None,
             },
-            // Shield generator module to mount onto a wide RailDeck.
+            // Shield generator module to mount onto a wide RailDeck (within loading reach).
             RangeUnitDef {
                 kind: RangeUnitKind::KupelT4,
                 allied: true,
-                at: [720, 16, 180],
+                at: [380, 16, 120],
                 weapon: None,
             },
             // Ground tank north of the high rail bridge (at x = 480, z = 280), ordered to drive UNDER it to z = 540!
@@ -1405,16 +1293,8 @@ fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
     let under_tank = 4usize;
 
     // 1. Build a surface line past the base-adjacent loader -> auto-registers as `UnloadFromTrain`!
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[140, 16, 220], [520, 16, 220], [0, 0, 0]],
-            count: 2,
-            lanes: 3,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[140, 16, 220], [520, 16, 220]], 3, true)
+        .unwrap();
     assert_eq!(
         r.rails.as_ref().unwrap().loaders[0].mode,
         LoaderMode::UnloadFromTrain,
@@ -1479,16 +1359,8 @@ fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
     assert_eq!(r.dome_crossed_for(outside, sc, Some(false)), Some(sh_idx));
 
     // 3. Build high elevated rail bridge (y = 56) over the gorge and drive `under_tank` underneath it!
-    assert_eq!(
-        r.execute_command(Command::BuildRail {
-            waypoints: [[120, 56, 400], [840, 56, 400], [0, 0, 0]],
-            count: 2,
-            lanes: 1,
-            allied: true,
-            prebuilt: true,
-        }),
-        Outcome::Applied
-    );
+    r.add_prebuilt_rail_for_test(&[[120, 56, 400], [840, 56, 400]], 1, true)
+        .unwrap();
     assert_eq!(
         r.execute_command(Command::Order {
             actor: under_tank,
@@ -1497,9 +1369,23 @@ fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
         }),
         Outcome::Applied
     );
-    for _ in 0..150 {
+    for _ in 0..40 {
         r.step();
     }
+    // Mid-underpass snapshot/restore MUST be bit-exact (re-syncs `underpass_ref` + `Hunt`!)
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let snap_mid = r.snapshot();
+    let mut restored_mid = BlastRange::restore(cfg, &snap_mid).expect("underpass snapshot restores");
+    assert_eq!(r.state_hash(), restored_mid.state_hash());
+    for _ in 0..110 {
+        r.step();
+        restored_mid.step();
+    }
+    assert_eq!(
+        r.state_hash(),
+        restored_mid.state_hash(),
+        "mid-underpass save/restore must stay bit-exact across remaining steps"
+    );
     let tank_pos = r.units[under_tank].motion.pos;
     assert!(
         tank_pos[2].to_int_trunc() >= 450,
@@ -1511,5 +1397,192 @@ fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
         "tank driving under rail bridge must stay on the y=16 gorge floor, not climb onto y=56 deck (got y={})",
         tank_pos[1].to_int_trunc()
     );
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_review_fixes_security_tunnel_rock_check_depot_cancel_and_loader_haul_restore() {
+    let solid_mountain = RangeBlock {
+        min: [400, 16, 620],
+        max: [720, 88, 800],
+        material: 6,
+    };
+    let mut r = flat_rail_range(
+        [1024, 128, 1024],
+        vec![solid_mountain],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::RailDepot,
+                allied: true,
+                at: [300, 16, 400],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::RailLoader,
+                allied: true,
+                at: [520, 16, 400],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Crawler,
+                allied: true,
+                at: [520, 16, 280],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::PowerPlantT3,
+                allied: true,
+                at: [320, 16, 260],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::TurretT1,
+                allied: true,
+                at: [880, 16, 120],
+                weapon: None,
+            },
+        ],
+    );
+    let depot_uid = 2usize;
+    let loader_uid = 3usize;
+    let crawler_uid = 4usize;
+    let huge_plant_uid = 5usize;
+    let far_turret_uid = 6usize;
+
+    // 1. Live-battle security: enemy track & free prebuilt track MUST be rejected during Fighting!
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: false,
+            prebuilt: false,
+        }),
+        Outcome::Rejected
+    );
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 16, 400], [820, 16, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Rejected
+    );
+    // 2. Native tunnel rule: laying track straight through undug solid rock MUST be rejected!
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[320, 16, 700], [780, 16, 700], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: false,
+        }),
+        Outcome::Rejected
+    );
+
+    // 3. Build a 3-lane mainline cleanly -> depot registers as 3-lane and supports queue/cancel/HUD!
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 3, true)
+        .unwrap();
+    assert_eq!(r.rails.as_ref().unwrap().depots[0].lanes, 3);
+    assert_eq!(
+        r.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailDeck,
+            lanes_w: 3,
+            len_slots: 3,
+            train: None,
+        }),
+        Outcome::Queued
+    );
+    assert_eq!(r.production_queue(depot_uid), Some(vec![RangeUnitKind::RailDeck]));
+    assert_eq!(r.production_front(depot_uid), Some(RangeUnitKind::RailDeck));
+    assert!(r.production_progress(depot_uid).is_some());
+    assert!(r.production_lines().contains(&depot_uid));
+    assert_eq!(
+        r.execute_command(Command::Cancel { actor: depot_uid }),
+        Outcome::Applied
+    );
+    assert_eq!(r.production_queue(depot_uid), None);
+
+    // 4. Mount guards: oversized PowerPlantT3 on 1-lane deck, far turret (>360), huge offset[1],
+    //    and ToggleRailBore on non-borer train MUST all be rejected!
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(280),
+            1,
+            &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailDeck, 1, 2)],
+        )
+        .unwrap();
+    let deck_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[1]
+        .unit_id;
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: huge_plant_uid,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Rejected
+    );
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: far_turret_uid,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Rejected
+    );
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: huge_plant_uid,
+            offset: [0, 5000, 0],
+            yaw: 0,
+        }),
+        Outcome::Rejected
+    );
+    assert_eq!(
+        r.execute_command(Command::ToggleRailBore {
+            train: tid,
+            enabled: true,
+        }),
+        Outcome::Rejected
+    );
+
+    // 5. Save/restore while Crawler is actively hauling to RailLoader (`store == 0`) MUST succeed!
+    let crawler_tank = r.mining.as_ref().unwrap().tank(crawler_uid).unwrap();
+    r.matter.economy.ledger.generate(crawler_tank, 20_000_000);
+    assert_eq!(
+        r.execute_command(Command::UnloadCrawler {
+            actor: crawler_uid,
+            dock: Some(loader_uid),
+        }),
+        Outcome::Applied
+    );
+    r.step();
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let snap = r.snapshot();
+    let restored = BlastRange::restore(cfg, &snap)
+        .expect("snapshot while Crawler is hauling to RailLoader must restore cleanly");
+    assert_eq!(r.state_hash(), restored.state_hash());
+
+    // 6. PublishedRail replica parity checks (`sample_stride_cells == 16`, `edge`/`s_cells`).
+    let pr = r
+        .rails
+        .as_ref()
+        .unwrap()
+        .publish(&r.matter.economy.ledger);
+    assert_eq!(pr.sections[0].sample_stride_cells, 16);
+    assert_eq!(pr.sections[0].s0_cells, 0);
+    assert_eq!(pr.trains[0].edge, 0);
     assert!(r.matter.economy.ledger.balanced());
 }
