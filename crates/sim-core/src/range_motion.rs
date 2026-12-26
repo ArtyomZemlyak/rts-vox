@@ -630,9 +630,16 @@ fn with_traffic_probe<'a, R>(
     w: &'a World,
     rubble: &'a nav::vehicle::Rubble,
     yielding: &[voxel::store::Mat],
+    underpass_ref: Option<(u32, u32)>,
     pass_id: u64,
     f: impl FnOnce(&mut nav::vehicle::Probe<'a>) -> R,
 ) -> R {
+    if underpass_ref.is_some() {
+        let mut probe = nav::vehicle::Probe::with_yield(w, yielding)
+            .with_rubble(rubble)
+            .with_underpass_ref_opt(underpass_ref);
+        return f(&mut probe);
+    }
     let world_ptr = w as *const World as usize;
     let rubble_ptr = rubble as *const nav::vehicle::Rubble as usize;
     TRAFFIC_COLUMNS.with(|slot| match slot.try_borrow_mut() {
@@ -2077,6 +2084,10 @@ impl Motion {
             self.underpass_ref = opt;
             self.terrain_columns = Default::default();
             self.ground_memo = None;
+            self.segment_proofs.clear();
+            if let Some(hunt) = &mut self.hunt {
+                std::sync::Arc::make_mut(hunt).set_underpass_ref(opt);
+            }
         }
     }
     pub fn new(at: [i32; 3], kind: modding::range::RangeUnitKind, body: &UnitBody) -> Self {
@@ -5946,7 +5957,7 @@ impl Motion {
             x as i32
         };
         let blockers = self.local_blockers(from, shape, others);
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         for target_arc in [96i32, 128, 160, 200, 240, 288, 336, 384] {
             let mut seg_start = [from[0].to_int_trunc(), from[1].to_int_trunc()];
             let mut acc = 0i32;
@@ -6064,7 +6075,7 @@ impl Motion {
             },
             ..shape
         };
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         let mut prev_pose = probe.geometry_pose(from, head, shape);
         if prev_pose.blocked != 0 || prev_pose.tilt {
             return false;
@@ -6285,7 +6296,7 @@ impl Motion {
         } else {
             way
         };
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         let p0 = probe.pose_crush_flag(from, self.drive.head, shape);
         let pe = probe.pose_crush_flag(end, end_head, shape);
         if p0.refused() || pe.refused() || p0.crush != 0 || pe.crush != 0 {
@@ -7405,7 +7416,7 @@ impl Motion {
                 w, rubble, shape, cfg, end_node, goal,
             ) {
                 let mut probe =
-                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
                 let goal_offs = [
                     [-16, 0],
                     [16, 0],
@@ -7494,7 +7505,8 @@ impl Motion {
                         if let Some(&alt) = plan.path.last() {
                             if alt != dest {
                                 let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding)
-                                    .with_rubble(rubble);
+                                    .with_rubble(rubble)
+                                    .with_underpass_ref_opt(self.underpass_ref);
                                 let dx = dest[0] - alt[0];
                                 let dz = dest[1] - alt[1];
                                 let steps = dx.abs().max(dz.abs());
@@ -7559,7 +7571,7 @@ impl Motion {
                 }
                 cands.sort_by_key(|&(d2, _)| d2);
                 let mut probe =
-                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
                 for (_, pt) in cands {
                     let probe_head = if self.omnidirectional_walk()
                         || (pt[0] == origin_i[0] && pt[1] == origin_i[1])
@@ -7608,7 +7620,7 @@ impl Motion {
                 let cfg = self.coarse_config();
                 let cell = cfg.cell.max(1);
                 let mut probe =
-                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
                 let offsets = [
                     [-16, 0],
                     [16, 0],
@@ -7723,7 +7735,7 @@ impl Motion {
                     cand
                 } else {
                     let mut check =
-                        nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                        nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
                     let pose =
                         check.geometry_pose(cand.map(Fx::from_int), self.drive.head, shape);
                     if pose.blocked != 0 || pose.tilt || pose.steep {
@@ -7748,7 +7760,8 @@ impl Motion {
                 &self.yielding,
                 nav::vehicle::Columns::default(),
             )
-            .with_rubble(rubble);
+            .with_rubble(rubble)
+            .with_underpass_ref_opt(self.underpass_ref);
             match nav::vehicle::Hunt::begin(
                 &mut ground,
                 shape,
@@ -7823,8 +7836,9 @@ impl Motion {
             })
             .map(|p| p.probe.fork_route().take_columns())
             .unwrap_or_default();
-        let mut ground =
-            nav::vehicle::Probe::for_search(w, &self.yielding, columns).with_rubble(rubble);
+        let mut ground = nav::vehicle::Probe::for_search(w, &self.yielding, columns)
+            .with_rubble(rubble)
+            .with_underpass_ref_opt(self.underpass_ref);
         let budget = self
             .navigation
             .search_nodes_per_tick
@@ -8099,7 +8113,7 @@ impl Motion {
         if !check_hip_cliff {
             return;
         }
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         let max_drop = shape.step + 4;
         let in_bounds = |p: [i32; 2]| {
             p[0] >= EDGE
@@ -8675,7 +8689,9 @@ impl Motion {
         self.restore_terrain_columns_from(&mut spec.motion);
         let (position, head, shape, current) = spec.ground_meta?;
         let cols = std::mem::take(&mut self.terrain_columns);
-        let probe = nav::vehicle::Probe::for_search(w, &self.yielding, cols).with_rubble(rubble);
+        let probe = nav::vehicle::Probe::for_search(w, &self.yielding, cols)
+            .with_rubble(rubble)
+            .with_underpass_ref_opt(self.underpass_ref);
         Some(PreparedGround {
             world: w,
             rubble,
@@ -8728,7 +8744,7 @@ impl Motion {
             entry[1] + (entry[1] - here_i[1]).signum() * 6,
         ];
         let shape = self.shape(b);
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         let cur = probe.geometry_pose(here, self.drive.head, shape);
         let own = Obstacle::of(self, b);
         for target in [push, entry] {
@@ -8863,7 +8879,7 @@ impl Motion {
         let shape = self.shape(b);
         let mut owned_probe = match ground {
             Some(_) => None,
-            None => Some(nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble)),
+            None => Some(nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref)),
         };
         let probe: &mut nav::vehicle::Probe<'_> = match ground {
             Some(p) => p,
@@ -9489,6 +9505,7 @@ impl Motion {
         }
         detail("route_forget_begin");
         let hunt = std::sync::Arc::make_mut(&mut hunt_arc);
+        hunt.set_underpass_ref(self.underpass_ref);
         hunt.forget(changed);
         detail("route_forget_end");
         let half = shape_now.half.map(Fx::from_int);
@@ -9879,7 +9896,7 @@ impl Motion {
         };
         let dist = dx.unsigned_abs().max(dz.unsigned_abs());
         let steps = dist.div_ceil(4).max(1);
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         let mut prev_pose: Option<nav::vehicle::Pose> = None;
         for step in 0..=steps {
             let pt = [
@@ -9928,7 +9945,7 @@ impl Motion {
         let way = angle::atan2(dz << 16, dx << 16);
         let pose_head = way;
         let steps = dist.div_ceil(4).max(1);
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         let mut prev_pose: Option<nav::vehicle::Pose> = None;
         let mut last_ok = 0u64;
         for step in 0..=steps {
@@ -10357,7 +10374,8 @@ impl Motion {
                     return;
                 };
                 let yielding = self.yielding.clone();
-                with_traffic_probe(w, rubble, &yielding, pass_id, |probe| {
+                let underpass_ref = self.underpass_ref;
+                with_traffic_probe(w, rubble, &yielding, underpass_ref, pass_id, |probe| {
                     for seg_idx in first_hit..self.path.len() {
                         let seg_to = self.path[seg_idx];
                         let seg_from = if seg_idx == self.cursor {
@@ -10625,7 +10643,7 @@ impl Motion {
             return false;
         }
         let shape = self.shape(b);
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
         if probe
             .geometry_pose(pos.map(Fx::from_int), head, shape)
             .refused()

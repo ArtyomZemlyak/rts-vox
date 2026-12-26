@@ -343,6 +343,46 @@ impl BlastRange {
         false
     }
 
+    /// Synchronize sparse 2-layer `underpass_ref` for a single ground unit (also called
+    /// before manual `Command::Order` routing so orders issued between ticks immediately
+    /// plan paths under elevated rail bridges and through tunnels).
+    pub(crate) fn sync_underpass_ref_for(&mut self, unit_id: usize, dest: Option<[i32; 2]>) {
+        let Some(r) = &self.rails else { return };
+        let Some(u) = self.units.get_mut(unit_id) else { return };
+        if r.is_rail_bound(unit_id) || !u.status.alive || u.kind.emplacement() {
+            u.motion.set_underpass_ref(None);
+            return;
+        }
+        let ux = u.motion.pos[0].to_int_trunc();
+        let uy = u.motion.pos[1].to_int_trunc();
+        let uz = u.motion.pos[2].to_int_trunc();
+        let goal = dest.or(u.motion.destination);
+        let (x_lo, x_hi, z_lo, z_hi) = match goal {
+            Some([gx, gz]) => (ux.min(gx), ux.max(gx), uz.min(gz), uz.max(gz)),
+            None => (ux, ux, uz, uz),
+        };
+        let near_underpass = r.sections.iter().flatten().any(|sec| {
+            let y_ok = match sec.kind {
+                super::rail::SectionKind::Bridge => uy < sec.bbox_min[1],
+                super::rail::SectionKind::Tunnel => uy < sec.bbox_max[1],
+                _ => false,
+            };
+            y_ok && matches!(
+                sec.state,
+                SectionState::Operational | SectionState::Damaged | SectionState::Flooded
+            ) && x_hi >= sec.bbox_min[0] - 120
+                && x_lo <= sec.bbox_max[0] + 120
+                && z_hi >= sec.bbox_min[2] - 120
+                && z_lo <= sec.bbox_max[2] + 120
+        });
+        if near_underpass {
+            let body_h = ((u32::from(u.body.vol.ny) * u32::from(u.body.mm)) / 100).max(16);
+            u.motion.set_underpass_ref(Some((uy.max(0) as u32, body_h)));
+        } else {
+            u.motion.set_underpass_ref(None);
+        }
+    }
+
     /// Apply smooth crossing yield braking to all road vehicles approaching a
     /// closed `LevelCrossing` (never injects static obstacles into A*), and
     /// update sparse 2-layer `underpass_ref` hints for ground units near rail
@@ -350,8 +390,8 @@ impl BlastRange {
     pub(crate) fn apply_crossing_yields(&mut self) {
         let Some(r) = &self.rails else { return };
         let has_crossings = !r.crossings.is_empty();
-        // Collect bounding boxes of elevated Bridge and roofed Tunnel sections once.
-        let mut underpass_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+        // Collect bounding boxes + kind of elevated Bridge and roofed Tunnel sections once.
+        let mut underpass_boxes: Vec<(super::rail::SectionKind, [i32; 3], [i32; 3])> = Vec::new();
         for sec in r.sections.iter().flatten() {
             if matches!(sec.kind, super::rail::SectionKind::Bridge | super::rail::SectionKind::Tunnel)
                 && matches!(
@@ -359,7 +399,7 @@ impl BlastRange {
                     SectionState::Operational | SectionState::Damaged | SectionState::Flooded
                 )
             {
-                underpass_boxes.push((sec.bbox_min, sec.bbox_max));
+                underpass_boxes.push((sec.kind, sec.bbox_min, sec.bbox_max));
             }
         }
         let brake = Fx::from_int(60);
@@ -374,12 +414,20 @@ impl BlastRange {
                 let ux = u.motion.pos[0].to_int_trunc();
                 let uy = u.motion.pos[1].to_int_trunc();
                 let uz = u.motion.pos[2].to_int_trunc();
-                let near_underpass = underpass_boxes.iter().any(|&(bmin, bmax)| {
-                    ux >= bmin[0] - 120
-                        && ux <= bmax[0] + 120
-                        && uz >= bmin[2] - 120
-                        && uz <= bmax[2] + 120
-                        && uy < bmax[1]
+                let (x_lo, x_hi, z_lo, z_hi) = match u.motion.destination {
+                    Some([gx, gz]) => (ux.min(gx), ux.max(gx), uz.min(gz), uz.max(gz)),
+                    None => (ux, ux, uz, uz),
+                };
+                let near_underpass = underpass_boxes.iter().any(|&(kind, bmin, bmax)| {
+                    let y_ok = match kind {
+                        super::rail::SectionKind::Bridge => uy < bmin[1],
+                        super::rail::SectionKind::Tunnel => uy < bmax[1],
+                        _ => false,
+                    };
+                    y_ok && x_hi >= bmin[0] - 120
+                        && x_lo <= bmax[0] + 120
+                        && z_hi >= bmin[2] - 120
+                        && z_lo <= bmax[2] + 120
                 });
                 if near_underpass {
                     let body_h = ((u32::from(u.body.vol.ny) * u32::from(u.body.mm)) / 100).max(16);
