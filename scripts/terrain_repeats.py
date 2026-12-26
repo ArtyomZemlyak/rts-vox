@@ -4,6 +4,7 @@ Positions and distances are world decimetres. Rectify the image to the survey
 surface before testing offsets. Overhangs, trees, water and hidden ground are
 NOT covered by this model. Use the same clear rectangle in both captures.
 For an outlying cliff, --wall uses screen pixels, with no reprojection.
+For a visible map edge, --edge z0 4160 5072 compares SDR luma in 2 m spans.
 The camera is eye XYZ, aim XYZ, orthographic height (0 for perspective), FOV.
 """
 import argparse
@@ -213,6 +214,76 @@ def wall_bands(image, rect):
                 horizontal_shift=band_profile(brightness.T))
 
 
+def edge_samples(layers, side, start, stop, step):
+    """Paired transects in dm. Positive distances point into the field.
+
+    Use the same height grids as the light baker. Like --rect this models
+    bare ground, with bilinear (not depth-buffer) heights. Users must check
+    the chosen strip visually for occluders.
+    """
+    if __package__:
+        from .terrain_horizon import Relief
+    else:
+        from terrain_horizon import Relief
+    if side not in ("x0", "x1", "z0", "z1"):
+        raise ValueError("Select x0, x1, z0 or z1")
+    n, m = layers.shape[1:3]
+    if n < 48 or m < 2 or layers.shape[0] < 14:
+        raise ValueError("The exterior survey strip is missing")
+    width, length = m*survey.PITCH, n*survey.PITCH
+    along, depth = (width, length) if side.startswith("z") else (length, width)
+    if not (1 <= step <= 4 and 0 <= start < stop <= along and 16*step <= stop-start <= 1024*step):
+        raise ValueError("Pick a visible interval of 16 to 1024 samples")
+    tangent = np.arange(start, stop, step, dtype=float)
+    distance = np.arange(-50., 51., 20.)[:, None]
+    run = distance if side.endswith("0") else depth-distance
+    a, b = np.broadcast_arrays(tangent, run)
+    x, z = (a, b) if side.startswith("z") else (b, a)
+
+    def decode(index, low):
+        plane = layers[index].astype("f")
+        return plane[:, :, low] + 256*plane[:, :, low+1]
+
+    relief = Relief(decode(0, 2), decode(11, 0), decode(13, 0))
+    y = relief.at(x/survey.PITCH, z/survey.PITCH)
+    return x, y, z
+
+
+def edge_metrics(luma):
+    """Compare the jump across the join to four equal adjacent spans."""
+    if (luma.ndim != 2 or luma.shape[0] != 6 or luma.shape[1] < 16
+            or not np.isfinite(luma).all()):
+        raise ValueError("Expected six finite samples along each of at least 16 transects")
+    delta = np.diff(luma.astype(float), axis=0)
+    centre = delta[2]
+    flank = delta[[0, 1, 3, 4]]
+    return dict(transects=int(len(centre)), offsets_dm=[-50, -30, -10, 10, 30, 50],
+                luma_medians=np.round(np.median(luma, axis=1), 2).tolist(),
+                signed_jump=round(float(np.median(centre)), 3),
+                flank_jump=round(float(np.median(flank)), 3),
+                abs_jump=round(float(np.median(np.abs(centre))), 3),
+                abs_flank=round(float(np.median(np.abs(flank))), 3),
+                residual=round(float(np.median(centre-np.median(flank, axis=0))), 3))
+
+
+def edge_profile(image, layers, camera, side, start, stop, step=4):
+    if camera[6] != 0:
+        raise ValueError("The orthographic view deliberately marks the playable edge")
+    xyz = edge_samples(layers, side, start, stop, step)
+    uv = projection(camera, image.size, *xyz)
+    # Do not silently include transects that fold back on screen or whose
+    # centre pair falls inside one pixel. Record the retained sample count.
+    diff = np.diff(np.asarray(uv), axis=1)
+    chord = diff.sum(axis=1, keepdims=True)
+    visible = ((diff*chord).sum(axis=0) > 0).all(axis=0) & ((diff[:, 2]**2).sum(axis=0) >= 1.)
+    if np.count_nonzero(visible) < max(16, .75*len(visible)):
+        raise ValueError("Choose a steeper or closer camera to see both sides of the strip")
+    rgb = np.asarray(image.convert("RGB"))
+    luma = sum(w*map_coordinates(rgb[:, :, i], uv, output="f", order=1)
+               for i, w in enumerate((.2126, .7152, .0722)))
+    return dict(candidates=int(len(visible)), **edge_metrics(luma[:, visible]))
+
+
 def checked_camera(image, survey_hash, image_hash, manual=None):
     """Read an unambiguous pose, rejecting stale neighbours and mismatched packs."""
     path = image.with_suffix(".view.json")
@@ -238,10 +309,12 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--rect", type=int, nargs=4, metavar=("X0", "Z0", "X1", "Z1"))
     mode.add_argument("--wall", type=int, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
-    parser.add_argument("--step", type=int, choices=(1, 2, 3, 4), help="Sampling pitch in dm (default 2)")
+    mode.add_argument("--edge", nargs=3, metavar=("SIDE", "START", "STOP"),
+                      help="Perspective join, SIDE in x0, x1, z0, z1 and interval along that edge in dm")
+    parser.add_argument("--step", type=int, choices=(1, 2, 3, 4), help="Sampling pitch in dm (rect 2, edge 4)")
     a = parser.parse_args()
     if a.wall is not None and a.step is not None:
-        parser.error("--step is a world-space pitch for --rect")
+        parser.error("--step is a world-space pitch for --rect or --edge")
     raw = a.survey.read_bytes()
     survey_hash = hashlib.sha256(raw).hexdigest()
     image_hash = hashlib.sha256(a.image.read_bytes()).hexdigest()
@@ -250,6 +323,15 @@ def main():
     with Image.open(a.image) as image:
         if a.wall is not None:
             result = dict(rect_px=a.wall, size_px=image.size, results=wall_bands(image, a.wall))
+        elif a.edge is not None:
+            side, lo, hi = a.edge
+            try:
+                lo, hi = int(lo), int(hi)
+            except ValueError:
+                parser.error("--edge START and STOP must be integers in dm")
+            step = a.step or 4
+            profile = edge_profile(image, layers, camera, side, lo, hi, step)
+            result = dict(edge=side, interval_dm=[lo, hi], size_px=image.size, step_dm=step, results=profile)
         else:
             step = a.step or 2
             result = dict(rect_dm=a.rect, step_dm=step, results=analyze(image, layers, camera, a.rect, step))

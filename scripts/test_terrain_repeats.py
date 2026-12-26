@@ -101,6 +101,50 @@ class RepeatTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     tiles.unpack(bad)
 
+    def test_equal_edge_spans_distinguish_a_step_from_a_gradient(self):
+        flat = np.broadcast_to(np.arange(6)[:, None]*3., (6, 40)).copy()
+        self.assertEqual(tiles.edge_metrics(flat)["residual"], 0.)
+        flat[3:] += 12.
+        flat[1:, 0:4] += 90.
+        result = tiles.edge_metrics(flat)
+        self.assertEqual(result["residual"], 12.)
+        self.assertEqual(result["signed_jump"], 15.)
+        self.assertEqual(result["abs_flank"], 3.)
+        with self.assertRaises(ValueError):
+            tiles.edge_metrics(flat[:, :14])
+        flat[2, 15] = np.nan
+        with self.assertRaises(ValueError):
+            tiles.edge_metrics(flat)
+
+    def test_four_edges_keep_outside_to_inside_sign_and_strip_identity(self):
+        layers = np.zeros((16, 64, 80, 4), dtype="u1")
+        layers[0, :, :, 3] = 2
+        for pos, side in enumerate(("z0", "z1", "x0", "x1")):
+            layers[13, pos*16:(pos+1)*16, :, 0] = 20+pos
+            x, y, z = tiles.edge_samples(layers, side, 200, 400, 4)
+            self.assertEqual(x.shape, (6, 50))
+            np.testing.assert_allclose(y[0:3], 20+pos)
+            np.testing.assert_allclose(y[3:], 512.)
+            dist = x if side.startswith("x") else z
+            self.assertEqual(dist[3, 0]-dist[2, 0], 20. if side.endswith("0") else -20.)
+        for args in [("bad", 200, 400, 4), ("z0", 10, 22, 4), ("x0", 0, 1050, 4)]:
+            with self.assertRaises(ValueError):
+                tiles.edge_samples(layers, *args)
+
+    def test_edge_camera_measures_sdr_jump_and_rejects_plan_and_hidden_edges(self):
+        layers = np.zeros((16, 64, 64, 4), dtype="u1")
+        im = np.full((300, 240), 82, dtype="u1")
+        im[150:] = 126
+        camera = (500., 300., 200., 500., 0., 0., 0., 70.)
+        args = (Image.fromarray(im), layers)
+        stats = tiles.edge_profile(*args, camera, "z0", 444, 560)
+        self.assertEqual(stats["signed_jump"], 44.)
+        self.assertEqual(stats["abs_flank"], 0.)
+        self.assertEqual(stats["transects"], 29)
+        for alternate in [(*camera[:6], 500, 60), (500., 0., 400., *camera[3:])]:
+            with self.assertRaises(ValueError):
+                tiles.edge_profile(*args, alternate, "z0", 444, 560)
+
     def test_perspective_and_orthographic(self):
         camera = (0, 0, 40, 0, 0, 0, 0, 90)
         size = (101, 51)
