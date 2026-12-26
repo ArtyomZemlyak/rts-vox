@@ -106,6 +106,7 @@ impl RailPlanner {
     }
 
     /// Evaluate prospective track curve validity and approximate matter cost.
+    #[cfg(test)]
     pub fn evaluate_preview(&mut self, tuning: &RailTuning) -> Vec<[f32; 3]> {
         self.evaluate_preview_with_world(tuning, |_, y, _| y, |_, _, _| false)
     }
@@ -2774,7 +2775,7 @@ mod tests {
         let mut sim = BlastRange::new(config(false, false));
         sim.rails = None;
         let mk_sec = |id: u16, kind: SectionKind, x0: i32, x1: i32, z: i32| PublishedRailSection {
-            id,
+            id: u32::from(id),
             edge: id,
             lanes: 2,
             allied: true,
