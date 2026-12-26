@@ -2438,6 +2438,7 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
 
     // 2. P1-3 & P2-3: Rejected replica rail command must NEVER enter `client_outbox`,
     // and valid `QueueRailCar` on replica must return `Outcome::Queued`.
+    replica.enable_client_outbox(true);
     let _ = replica.take_client_outbox();
     let bad_rail = Command::BuildRail {
         waypoints: [[100, 32, 400], [500, 32, 400], [0, 0, 0]],
