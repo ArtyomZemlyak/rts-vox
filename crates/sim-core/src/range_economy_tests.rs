@@ -371,7 +371,7 @@ fn a_dig_order_needs_a_tank_a_face_in_the_map_and_no_destination() {
     assert!(p.mining().is_none() && p.tank_held(0).is_none());
     assert!(!p.battle_order(0, Order::Dig(FACE), None));
     assert_ne!(
-        u32::from_le_bytes(p.snapshot()[8..12].try_into().unwrap()),
+        crate::blast::snapshot_economy_version(&p.snapshot()),
         62
     );
     r.step();

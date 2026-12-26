@@ -238,6 +238,12 @@ impl RangeUnit {
     /// Only call on newly instantiated stock bodies. Arbitrary user bodies
     /// bring their own validated data even when they use the same unit kind.
     pub(super) fn link_stock(&mut self) {
+        // Pre-84 construction sites continue printing the clipped, unjointed
+        // hull. Restore reconstructs that same grid without a stock rig.
+        // Neither the current classic plan nor the Foundry plan fits it.
+        if self.kind == RangeUnitKind::GrebenStorage && !self.full_greben() {
+            return;
+        }
         #[cfg(feature = "foundry")]
         {
             let plan = if self.kind == RangeUnitKind::SkobaDrone {

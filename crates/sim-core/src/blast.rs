@@ -102,6 +102,36 @@ use voxel::{Generator, World};
 mod snapshot_limits;
 pub use snapshot_limits::{SnapshotDecodeError, SnapshotLimits};
 
+// The clock wrapper is always present. Foundry inserts a catalog tag and
+// an eight-byte fingerprint ahead of the optional geometry records.
+#[cfg(test)]
+pub(crate) fn snapshot_payload_offset(bytes: &[u8]) -> usize {
+    assert_eq!(&bytes[..4], &67u32.to_le_bytes());
+    assert_eq!(&bytes[4..8], &(crate::TICKS_PER_SECOND as u32).to_le_bytes());
+    #[cfg(feature = "foundry")]
+    {
+        assert_eq!(&bytes[8..12], &96u32.to_le_bytes());
+        assert_eq!(&bytes[12..20], &crate::blast::foundry::catalog_fingerprint().to_le_bytes());
+        20
+    }
+    #[cfg(not(feature = "foundry"))]
+    { 8 }
+}
+
+#[cfg(test)]
+pub(crate) fn snapshot_economy_version(bytes: &[u8]) -> u32 {
+    let pos = snapshot_payload_offset(bytes);
+    let mut scan = fx::blob::Scan::new(&bytes[pos..]);
+    let mut tag = scan.u32();
+    // A wreck may add a structural baseline outside the economy snapshot.
+    if tag == 90 {
+        nav::vehicle::support::Structures::load_baseline(&mut scan).unwrap();
+        tag = scan.u32();
+    }
+    assert!(scan.ok());
+    tag
+}
+
 #[cfg(test)]
 #[path = "range_contact_read_tests.rs"]
 mod contact_read_tests;
@@ -1654,6 +1684,12 @@ impl RangeUnit {
         Self::of_kind_geometry(kind, at, articulated_siege, true)
     }
     fn of_kind_geometry(kind: RangeUnitKind, at: [i32; 3], articulated_siege: bool, full_greben: bool) -> Self {
+        // An explicitly saved, clipped Greben has different cell indices and
+        // paid mass. Only a full building may use the current catalog body.
+        // This is reached after the clock and catalog checks on load.
+        if kind == RangeUnitKind::GrebenStorage && !full_greben {
+            return Self::of_kind_original_geometry(kind, at, articulated_siege, false);
+        }
         #[cfg(feature = "foundry")]
         if let Some(unit) = foundry::spawn(kind, at) {
             return unit;

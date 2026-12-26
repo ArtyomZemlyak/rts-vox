@@ -1,4 +1,5 @@
 use super::*;
+use crate::blast::snapshot_payload_offset;
 const BATCH: Amount = 4_082_000;
 const COMMANDER_GENERATION: u64 = 600;
 const BASE_GENERATION: u64 = 2000;
@@ -26,7 +27,18 @@ fn greben_geometry_scene(full_first: bool) -> BlastRange {
     r.matter = crate::blast::matter::Matter::new(&r.units);
     r.combustion = crate::blast::fire::Combustion::new(&r.units, &mut r.matter);
     for id in 0..2 {
-        let p = [if r.units[id].full_greben() {160} else {60}, 60, 20];
+        let unit = &r.units[id];
+        let v = &unit.body.vol;
+        // A 400 mm catalog uses half as many cells along each axis as the
+        // 200 mm original. Damage one actual outer armour cell on each.
+        let p = (0..v.nz as usize)
+            .flat_map(|z| (0..v.ny as usize).rev().map(move |y| (y, z)))
+            .find_map(|(y, z)| {
+                (0..v.nx as usize).rev().find(|&x| {
+                    v.get(x, y, z) && unit.body.part_at(x, y, z) == voxel::unit::Part::Armour
+                }).map(|x| [x, y, z])
+            })
+            .expect("storage has armour");
         assert!(r.units[id].body.remove(p[0], p[1], p[2]));
         r.units[id].removed.push(p.map(|v|v as u8));
         r.matter.annihilate_removed(id, &r.units[id], 0, 0);
@@ -39,21 +51,23 @@ fn greben_geometry_scene(full_first: bool) -> BlastRange {
 fn greben_full_and_legacy_modules_keep_damage_and_matter_owners_on_restore() {
     let mut r = greben_geometry_scene(true);
     let bytes = r.snapshot();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 84);
+    let pos = snapshot_payload_offset(&bytes);
+    assert_eq!(&bytes[pos..pos + 4], &84u32.to_le_bytes());
     let mut copy = BlastRange::restore(r.config, &bytes).expect("mixed storage geometry restores");
     assert!(copy.units[0].full_greben() && !copy.units[1].full_greben());
     assert_eq!(bytes, copy.snapshot());
     for _ in 0..20 {r.step();copy.step();assert_eq!(r.state_hash(),copy.state_hash());assert!(r.matter.economy.ledger.balanced());}
-    let mut bad = bytes.clone(); bad[12..16].copy_from_slice(&0u32.to_le_bytes());
+    let mut bad = bytes.clone(); bad[pos + 4..pos + 8].copy_from_slice(&0u32.to_le_bytes());
     assert!(BlastRange::restore(r.config, &bad).is_none());
-    let mut bad = bytes; bad[16..20].copy_from_slice(&2u32.to_le_bytes());
+    let mut bad = bytes; bad[pos + 8..pos + 12].copy_from_slice(&2u32.to_le_bytes());
     assert!(BlastRange::restore(r.config, &bad).is_none(), "non-storage slot accepted");
 }
 
 #[test]
 fn greben_pre84_snapshot_preserves_the_clipped_template_without_creating_matter() {
     let r = greben_geometry_scene(false);let bytes = r.snapshot();
-    assert_ne!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()),84);
+    let pos = snapshot_payload_offset(&bytes);
+    assert_ne!(&bytes[pos..pos + 4], &84u32.to_le_bytes());
     let copy = BlastRange::restore(r.config,&bytes).expect("old storage damage restores");
     assert!(copy.units.iter().all(|u|!u.full_greben()));
     assert_eq!(bytes,copy.snapshot());assert_eq!(r.state_hash(),copy.state_hash());
@@ -69,6 +83,8 @@ fn greben_unstarted_and_partial_sites_keep_their_paid_geometry_across_restore() 
             RangeUnitDef{kind:RangeUnitKind::Tank,allied:false,at:[1450,16,1450],weapon:None}];
         let mut e=legacy_economy();e.production.as_mut().unwrap().producers.retain(|p|p.kind==RangeUnitKind::GrebenStorage);l.economy=Some(e);
         let cfg=ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+        // First payment must not fit the full-size rig to an old clipped grid.
+        l.linked_parts = true;
         let mut r=BlastRange::with_layout(cfg,l).unwrap();r.start_battle().unwrap();
         let site=r.create_construction_site(RangeUnitKind::GrebenStorage,true,[950,16,700]).unwrap();
         r.set_construction_quota(site,0);
@@ -80,7 +96,27 @@ fn greben_unstarted_and_partial_sites_keep_their_paid_geometry_across_restore() 
         }
         let tank=r.mining().unwrap().tank(0).unwrap();r.matter.economy.ledger.generate(tank,quantum*1024);
         let bytes=r.snapshot();
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap())==84,!legacy);
+        // This fixture includes one articulated commander. Its model list
+        // and optional foot markers precede the storage-site extension.
+        let pos = snapshot_payload_offset(&bytes);
+        let mut scan = fx::blob::Scan::new(&bytes[pos..]);
+        let mut tag = scan.u32();
+        if tag == 89 {
+            assert_eq!(scan.u32(), 1);
+            assert_eq!(scan.u32(), 0);
+            tag = scan.u32();
+        }
+        if tag == 85 {
+            tag = scan.u32();
+        }
+        assert!(scan.ok());
+        assert_eq!(tag == 84, !legacy, "storage extension, outer tag {tag}");
+        if !legacy {
+            assert_eq!(scan.u32(), 0, "no completed storage in this layout");
+            assert_eq!(scan.u32(), 1, "one full-geometry construction site");
+            assert_eq!(scan.u32(), site as u32);
+            assert!(scan.ok());
+        }
         let mut copy=BlastRange::restore(cfg,&bytes).expect("unstarted storage geometry");
         assert_eq!(bytes,copy.snapshot());
         for _ in 0..3 {
@@ -90,6 +126,12 @@ fn greben_unstarted_and_partial_sites_keep_their_paid_geometry_across_restore() 
             assert_eq!(r.units[id].full_greben(),!legacy);
             assert_eq!(r.snapshot(),copy.snapshot());assert!(r.matter.economy.ledger.balanced());
             copy=BlastRange::restore(cfg,&r.snapshot()).expect("partial storage geometry");
+            assert_eq!(copy.units[id].full_greben(), !legacy);
+            assert_eq!(r.units[id].body.joints.is_some(), copy.units[id].body.joints.is_some());
+            if legacy {
+                assert!(copy.units[id].body.joints.is_none());
+            }
+            assert_eq!(r.state_hash(), copy.state_hash());
         }
     }
 }
@@ -586,13 +628,16 @@ fn c2_p0a_commander_leg_repair_clears_legs_buckled_and_restores() {
         .find(|(id, u)| u.kind == RangeUnitKind::Strider && r.allied(*id))
         .unwrap()
         .0;
+    // Foundry sockets use the root's current connectivity as their seed.
+    // Peel from the distal link first and keep downstream mounts attached.
+    r.units[target].refresh_damage(target);
     let leg0 = r.units[target].body.legs[0];
+    let links = [Some(leg0.shin), Some(leg0.thigh), leg0.foot];
     let body_c = r.matter.body_container(target);
     let ground = r.matter.economy.ground;
     let mut removed_matter = 0u64;
-    // Peel outer cells across `[thigh, shin]` while keeping every remaining cell attached
-    // to the weld pivot (`segment_loose_mask == 0`) and unsevered along `x`.
-    'links: for &seg_id in &[usize::from(leg0.thigh), usize::from(leg0.shin)] {
+    // Do not turn a buckling test into a test of severed links.
+    'links: for &seg_id in &[usize::from(leg0.shin), usize::from(leg0.thigh)] {
         let quantum = r.matter.body_quantum(target, seg_id + 1);
         let dims = [
             usize::from(r.units[target].body.segments[seg_id].body.vol.nx),
@@ -613,7 +658,9 @@ fn c2_p0a_commander_leg_repair_clears_legs_buckled_and_restores() {
                         let part = r.units[target].body.segments[seg_id].body.part_at(x, y, z);
                         assert!(r.units[target].body.segments[seg_id].body.remove(x, y, z));
                         if r.units[target].integrity_model.severed_legs(&r.units[target].body)[0]
-                            || r.units[target].segment_loose_mask(seg_id).solid_count() > 0
+                            || links.into_iter().flatten().any(|id| {
+                                r.units[target].segment_loose_mask(usize::from(id)).solid_count() > 0
+                            })
                         {
                             r.units[target].body.segments[seg_id].body.set(x, y, z, part);
                             continue;
@@ -705,8 +752,17 @@ fn commander_bootstraps_turrets_at_the_intended_pace_and_keeps_books() {
     };
     let first = r.create_construction_site(RangeUnitKind::TurretT1, true, [1250, 16, 1100]).unwrap();
     let stocked = run(&mut r, first);
-    assert!((19 * crate::TICKS_PER_SECOND as u32..=21 * crate::TICKS_PER_SECOND as u32).contains(&stocked),
-        "stocked turret took {stocked} ticks");
+    // One commander alone supplies 60% of the legacy printer's demand.
+    // The catalog turret is much smaller than the classic voxel body.
+    // Check both against independent throughput limits, allowing up to
+    // one second for the builder to aim and prime the tool.
+    let hz = crate::TICKS_PER_SECOND as u64;
+    let rate = r.economic_rules().print_per_second * COMMANDER_GENERATION / COMMANDER_BUILD_DEMAND;
+    let print_ticks = (cost * hz).div_ceil(rate);
+    assert!((print_ticks..=print_ticks + hz).contains(&u64::from(stocked)),
+        "stocked turret cost {cost}, expected {print_ticks} ticks plus aim, took {stocked}");
+    #[cfg(not(feature = "foundry"))]
+    assert!((19 * hz..=21 * hz).contains(&u64::from(stocked)));
     let held = r.matter.economy.ledger.held(tank);
     assert_eq!(r.matter.economy.ledger.transfer(tank, ground, held), held);
     r.units[id].motion.pos = [1000, 16, 600].map(Fx::from_int);
@@ -714,8 +770,12 @@ fn commander_bootstraps_turrets_at_the_intended_pace_and_keeps_books() {
     r.units[id].update_pose(0);
     let second = r.create_construction_site(RangeUnitKind::TurretT1, true, [1250, 16, 600]).unwrap();
     let empty = run(&mut r, second);
-    assert!((57 * crate::TICKS_PER_SECOND as u32..=63 * crate::TICKS_PER_SECOND as u32).contains(&empty),
-        "empty turret took {empty} ticks");
+    let supply_ticks = (cost * hz).div_ceil(COMMANDER_MATTER_PER_SECOND);
+    assert!((supply_ticks..=supply_ticks + hz).contains(&u64::from(empty)),
+        "empty turret cost {cost}, expected {supply_ticks} ticks plus aim, took {empty}");
+    assert!(empty > stocked);
+    #[cfg(not(feature = "foundry"))]
+    assert!((57 * hz..=63 * hz).contains(&u64::from(empty)));
     let capacity = r.matter.economy.ledger.get(tank).cap;
     r.matter.economy.ledger.generate(tank, capacity);
     r.commander_matter_phase();
@@ -1198,8 +1258,11 @@ fn higher_tier_construction_keeps_every_part_paid_and_round_trips() {
         let unit = usize::from(site.unit.unwrap());
         let body = r.matter.body_container(unit);
         let store = r.mining().unwrap().haul().unwrap().store(true);
-        let density = Amount::from(r.matter.source_density(STEEL));
-        let first = (BATCH / density).max(1) * density;
+        // A catalog body can be lighter than one batch. Always exercise
+        // a real partial delivery and the final one in whole physical cells.
+        let density = site_quantum(&site);
+        let first = (BATCH.min(site.required / 2) / density).max(1) * density;
+        assert!(first > 0 && first < site.required);
         for delivered in [first, site.required] {
             let previous = site.delivered;
             let amount = delivered - previous;
@@ -1496,8 +1559,18 @@ fn skoba_forms_restore_damaged_cargo_cells_and_reject_malformed_metadata() {
         r.units[id].refresh_damage(id);
         r.units[id].update_pose(0);
     }
-    let cell = [12usize, 4, 20]; // Cargo-only cell, absent from the open frame.
-    assert!(!voxel::unit::skoba().vol.get(cell[0], cell[1], cell[2]));
+    let open = crate::blast::RangeUnit::of_kind(RangeUnitKind::SkobaDrone, [0; 3]);
+    let v = &r.units[1].body.vol;
+    let bare = &open.body.vol;
+    assert_eq!((v.nx, v.ny, v.nz), (bare.nx, bare.ny, bare.nz));
+    let cell = (0..v.nz as usize)
+        .flat_map(|z| (0..v.ny as usize).map(move |y| (y, z)))
+        .find_map(|(y, z)| {
+            (0..v.nx as usize)
+                .find(|&x| v.get(x, y, z) && !bare.get(x, y, z))
+                .map(|x| [x, y, z])
+        })
+        .expect("cargo has cells absent from the open frame");
     assert!(r.units[1].body.remove(cell[0], cell[1], cell[2]));
     r.units[1].removed.push(cell.map(|v| v as u8));
     r.matter.annihilate_body(1, 1);
@@ -1507,25 +1580,27 @@ fn skoba_forms_restore_damaged_cargo_cells_and_reject_malformed_metadata() {
     assert_eq!(bytes, back.snapshot());
     assert!(back.units[1].body.vol == r.units[1].body.vol);
     assert!(back.matter.economy.ledger.balanced());
+    let pos = snapshot_payload_offset(&bytes);
+    assert_eq!(&bytes[pos..pos + 4], &77u32.to_le_bytes());
     for (at, value) in [
-        (12, u32::MAX),
-        (16, u32::MAX),
-        (21, 0),
-        (21, r.units.len() as u32),
+        (pos + 4, u32::MAX),
+        (pos + 8, u32::MAX),
+        (pos + 13, 0),
+        (pos + 13, r.units.len() as u32),
     ] {
         let mut bad = bytes.clone();
         bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
         assert!(BlastRange::restore(r.config, &bad).is_none(), "field {at}");
     }
     let mut open = bytes.clone();
-    open[20] = 0;
+    open[pos + 12] = 0;
     assert_eq!(BlastRange::restore(r.config, &open).unwrap().units[0].skoba_form, 0);
     for form in [3, 255] {
         let mut bad = bytes.clone();
-        bad[20] = form;
+        bad[pos + 12] = form;
         assert!(BlastRange::restore(r.config, &bad).is_none());
     }
-    for end in 12..26 {
+    for end in pos + 4..pos + 18 {
         assert!(BlastRange::restore(r.config, &bytes[..end]).is_none());
     }
 }
@@ -1663,9 +1738,12 @@ fn a_delivery_does_not_repair_already_built_cells_or_erase_dents() {
 #[test]
 fn a_destroyed_site_releases_drones_and_returns_loaded_material() {
     let mut r = range();
-    r.create_construction_site(RangeUnitKind::TurretT1, true, [2300, 16, 1000])
-        .unwrap();
-    r.set_construction_quota(0, 1);
+    // A compact Foundry T1 turret can fit into one load. A hall needs
+    // multiple flights in both catalogs, so there is cargo to return.
+    let kind = RangeUnitKind::KilFactoryT1;
+    assert!(r.construction_cost(kind).unwrap() > r.economic_rules().drone_batch);
+    r.create_construction_site(kind, true, [2300, 16, 1000]).unwrap();
+    assert!(r.set_construction_quota(0, 1));
     // Seed the first delivery, then destroy the construction while a new
     // loaded batch is travelling toward it.
     for _ in 0..1600 {

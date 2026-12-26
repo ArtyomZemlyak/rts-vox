@@ -439,7 +439,7 @@ fn a_restore_mid_reclaim_continues_bit_for_bit() {
     }
     assert_eq!(reclaim(&a).piece_work(0), Some((id, 15)));
     let bytes = a.snapshot();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 64);
+    assert_eq!(crate::blast::snapshot_economy_version(&bytes), 64);
     let mut b = BlastRange::restore(config(), &bytes).expect("restore mid-reclaim");
     assert_eq!(b.snapshot(), bytes);
     // Work on a piece that is not there is refused, and so is work past
@@ -529,7 +529,7 @@ fn a_dead_diggers_cargo_breaches_and_the_rest_is_reclaimed_by_digging() {
     assert_eq!(p.tank_held(0), Some(cargo));
     assert_eq!(p.matter.economy.ledger.sunk(Sink::ContainerBreach), 0);
     assert_eq!(
-        u32::from_le_bytes(p.snapshot()[8..12].try_into().unwrap()),
+        crate::blast::snapshot_economy_version(&p.snapshot()),
         62
     );
 }
@@ -547,7 +547,10 @@ fn a_restored_dead_digger_is_breached_once() {
     for _ in 0..4 {
         a.step();
     }
-    a.units[0].status.alive = false;
+    // A status-only death would resurrect the intact hull on restore.
+    let cargo = a.tank_held(0).expect("loaded digger");
+    assert!(cargo > 0);
+    a.destroy_core_for_test(0);
     a.step();
     let hull = a.units[0].motion.pos.map(|v| v.to_int_trunc());
     let hull = [hull[0], hull[1] + 4, hull[2]];
@@ -556,11 +559,14 @@ fn a_restored_dead_digger_is_breached_once() {
     let bytes = a.snapshot();
     let mut b = BlastRange::restore(config(), &bytes).expect("restore");
     assert_eq!(b.snapshot(), bytes);
+    assert!(!b.units[0].status.alive, "wreck restored as a living digger");
+    assert_eq!(reclaim(&b).lost, cargo / 4);
     for tick in 0..20 {
         a.step();
         b.step();
         assert_eq!(a.state_hash(), b.state_hash(), "tick {tick}");
         assert_books(&b, 0);
+        assert_eq!(reclaim(&b).lost, cargo / 4, "second breach at tick {tick}");
     }
     assert_eq!(reclaim(&a).lost, reclaim(&b).lost);
 }
@@ -590,7 +596,7 @@ fn with_banks_a_piece_that_does_not_fit_sends_the_tank_to_haul() {
     assert!(r.hauling(0), "the piece filled the tank's room: it hauls");
     // Stores and reclaim: version 64 with the haul's section.
     let bytes = r.snapshot();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 64);
+    assert_eq!(crate::blast::snapshot_economy_version(&bytes), 64);
     let mut b = BlastRange::restore(config(), &bytes).expect("restore with banks");
     assert_eq!(b.snapshot(), bytes);
     let mut came_back = false;

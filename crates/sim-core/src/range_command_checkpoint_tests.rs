@@ -690,6 +690,13 @@ fn snapshot_decode_limits_reach_the_embedded_world_before_construction() {
     let mut physical = fx::blob::Blob::new();
     physical.u32(67);
     physical.u32(crate::TICKS_PER_SECOND as u32);
+    // Foundry verifies the catalog before even reading the layout header.
+    // Keep this forged world valid up to the allocation guard in both builds.
+    #[cfg(feature = "foundry")]
+    {
+        physical.u32(96);
+        physical.u64(crate::blast::foundry::catalog_fingerprint());
+    }
     physical.u32(27);
     physical.bool(true);
     physical.bool(false);

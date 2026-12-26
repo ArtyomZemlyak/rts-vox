@@ -2,6 +2,7 @@
 use super::super::super::battle::commands::{Command, Outcome};
 use super::super::super::battle::Order;
 use super::super::super::BlastRange;
+use crate::blast::snapshot_economy_version as version;
 use crate::matter::{Amount, Sink};
 use modding::explosion::ExplosionConfig;
 use modding::range::{RangeBlock, RangeLayout, RangeUnitDef, RangeUnitKind, MAX_RANGE_UNITS};
@@ -173,26 +174,6 @@ fn run(
         }
     }
     false
-}
-
-fn version(bytes: &[u8]) -> u32 {
-    let mut scan = fx::blob::Scan::new(bytes);
-    let mut outer = scan.u32();
-    if outer == 67 {
-        let _tps = scan.u32();
-        outer = scan.u32();
-    }
-    if outer == 96 {
-        let _fp = scan.u64();
-        outer = scan.u32();
-    }
-    // A wreck adds the structure baseline outside the economy snapshot.
-    if outer == 90 {
-        nav::vehicle::support::Structures::load_baseline(&mut scan).unwrap();
-        scan.u32()
-    } else {
-        outer
-    }
 }
 
 #[test]
@@ -483,6 +464,7 @@ fn pryaha_is_exclusive_to_t4_and_restores_during_physical_exit() {
     l.units = vec![RangeUnitDef { kind: KilFactoryT4, allied: true, at: [1000, 16, 800], weapon: None }];
     e.balance = None;
     e.bank.as_mut().unwrap().base_store = 1 << 40;
+    let density = u64::from(e.kind(PryahaT4).unwrap().body_density);
     e.kind_mut(PryahaT4).unwrap().build_secs = 1;
     let prod = e.production.as_mut().unwrap();
     prod.supply_radius = 0;
@@ -493,18 +475,19 @@ fn pryaha_is_exclusive_to_t4_and_restores_during_physical_exit() {
     r.set_physics_workers(1);
     r.set_navigation_workers(1);
     let cost = r.production_cost(PryahaT4).unwrap();
-    // Foundry Pryaha T4 raster hull has fewer solid cells than the classic body.
-    let expected = if cfg!(feature = "foundry") {
-        103_752_000
-    } else {
-        125_858_880
-    };
-    assert_eq!(cost, expected);
+    // Independently measured hull volumes in 100 mm world voxels. The
+    // price follows the selected economy's density, including modded values.
+    let volume = if cfg!(feature = "foundry") { 288_200 } else { 349_608 };
+    assert!(density > 0);
+    assert_eq!(cost, volume * density);
     seed(&mut r, true, cost);
     assert_eq!(r.enqueue_product(0, PryahaT4, true), Outcome::Applied);
     for _ in 0..BUILD { r.production_phase(); }
     assert_eq!(r.factory_exiting_unit(0), Some(1));
     assert_eq!(r.units[1].kind, PryahaT4);
+    let account = r.matter.body_of(1).expect("produced loom");
+    assert_eq!(r.matter.economy.ledger.held(account), cost);
+    assert_eq!(r.matter.template_matter(&r.units[1]), cost);
     for _ in 0..8 { r.step(); }
     let mut saved = BlastRange::restore(r.config, &r.snapshot()).expect("restore loom in gate");
     saved.set_physics_workers(1);

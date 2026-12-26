@@ -105,7 +105,7 @@ fn factory_birth(f: &RangeUnit) -> [i32; 3] {
 }
 
 /// The open bay includes the space behind the product centre.
-fn factory_bay(p: &RangeUnit, plan: voxel::unit::kil::Plan) -> ([i32; 3], [i32; 3]) {
+pub(crate) fn factory_bay(p: &RangeUnit, plan: voxel::unit::kil::Plan) -> ([i32; 3], [i32; 3]) {
     let c = p.motion.pos.map(Fx::to_int_trunc);
     use voxel::unit::kil::{BAY_END, HALF_LENGTH};
     let (width, height) = plan.opening();

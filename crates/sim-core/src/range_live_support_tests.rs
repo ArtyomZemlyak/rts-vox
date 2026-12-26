@@ -383,6 +383,13 @@ fn destroy_unit_above(r: &mut crate::blast::BlastRange, id: usize, cut_y_world: 
     assert!(!r.units[id].status.alive, "unit {id} must be destroyed");
 }
 
+impl crate::blast::BlastRange {
+    /// A snapshot derives life and death from remaining connected material.
+    pub(in crate::blast) fn destroy_core_for_test(&mut self, slot: usize) {
+        destroy_unit_above(self, slot, None);
+    }
+}
+
 fn make_flat_range_layout(
     size: [i32; 3],
     target_xz: [i32; 2],

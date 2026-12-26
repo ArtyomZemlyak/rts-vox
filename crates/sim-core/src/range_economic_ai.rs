@@ -967,7 +967,8 @@ impl BlastRange {
     ) -> Option<[i32; 3]> {
         let at = self.units[id].motion.ground_pos().map(|v| v.to_int_trunc());
         let is_crawler = self.units[id].kind == modding::range::RangeUnitKind::Crawler;
-        let building_pad = if is_crawler { 48 } else { 16 };
+        let cut_radius = self.mining.as_ref()?.data().kind(self.units[id].kind)?.dig_radius as i32;
+        let building_pad = cut_radius.max(if is_crawler { 48 } else { 16 });
         let offsets: &[[i32; 2]] = if is_crawler {
             &[
                 [0, 90],
@@ -1045,25 +1046,24 @@ impl BlastRange {
                 {
                     return true;
                 }
-                if factory_tier_num(u.kind) > 0 {
-                    let fx = u.pose.x.x.raw();
-                    let fz = u.pose.x.z.raw();
-                    let in_ramp = if fx.abs() >= fz.abs() {
-                        let ahead = if fx > 0 {
-                            x < hi[0] + building_pad && x > lo[0] - 520
-                        } else {
-                            x > lo[0] - building_pad && x < hi[0] + 520
-                        };
-                        ahead && z >= lo[2] - 80 && z <= hi[2] + 80
+                if let Some(plan) = super::economy::produce::kil_plan(u.kind) {
+                    // A point cut must leave the entire swept doorway intact.
+                    // Reserving the width of the whole hall plus 16 m here
+                    // starved a commander on the shoulder of a T1 gate.
+                    let (bay_lo, bay_hi) = super::economy::produce::factory_bay(u, plan);
+                    let axis = if u.pose.x.x.raw().abs() >= u.pose.x.z.raw().abs() { 0 } else { 2 };
+                    let lateral = 2 - axis;
+                    let p = [x, 0, z];
+                    let front = if axis == 0 { u.pose.x.x.raw() } else { u.pose.x.z.raw() };
+                    let ahead = if front > 0 {
+                        (lo[axis] - 520..lo[axis]).contains(&p[axis])
                     } else {
-                        let ahead = if fz > 0 {
-                            z < hi[2] + building_pad && z > lo[2] - 520
-                        } else {
-                            z > lo[2] - building_pad && z < hi[2] + 520
-                        };
-                        ahead && x >= lo[0] - 80 && x <= hi[0] + 80
+                        (hi[axis]..hi[axis] + 520).contains(&p[axis])
                     };
-                    if in_ramp {
+                    if ahead
+                        && p[lateral] >= bay_lo[lateral] - building_pad
+                        && p[lateral] < bay_hi[lateral] + building_pad
+                    {
                         return true;
                     }
                 }
@@ -2652,6 +2652,9 @@ mod tests {
         for y in 16..55 {
             r.world.queue_edit(voxel::Edit::put(900, y, 1690, 5));
         }
+        // Richer than soil but directly in the exit lane, never a valid
+        // excavation target while the gate is facing the commander.
+        r.world.queue_edit(voxel::Edit::put(990, 15, 1600, 6));
         r.world.flush();
         let face = r.economic_face(0).expect("ground within reach");
         assert_eq!(face, [900, 15, 1690]);
@@ -2662,6 +2665,9 @@ mod tests {
                 || face[2] < lo[2] - 16
                 || face[2] >= hi[2] + 16
         );
+        r.units[factory].motion.drive.head = fx::angle::QUARTER;
+        r.units[factory].update_pose(fx::angle::QUARTER);
+        assert_eq!(r.economic_face(0), Some([990, 15, 1600]));
     }
 
     #[test]
