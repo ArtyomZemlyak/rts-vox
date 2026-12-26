@@ -1092,6 +1092,33 @@ mod tests {
         assert!(parse(&bad_finish, RangeUnitKind::Tank).is_none());
     }
 
+    // The railway is parametric (notably deck width and length). Its rendered
+    // surface comes from the same voxel body that receives the hit, even with
+    // Foundry enabled. Exercise a physical layer on all seven rail prototypes.
+    fn check_procedural_rail_damage(kind: RangeUnitKind) {
+        let mut unit = RangeUnit::of_kind(kind, [0; 3]);
+        assert!(unit.authored_template().is_none(), "{kind:?} claims an unregistered shell");
+        let body = &mut unit.body;
+        let [nx, ny, nz] = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
+        let [x, y, z] = (0..ny)
+            .rev()
+            .flat_map(|y| (0..nz).flat_map(move |z| (0..nx).map(move |x| [x, y, z])))
+            .find(|&[x, y, z]| body.vol.get(x, y, z))
+            .expect("rail body cannot be empty");
+        let render = |body: &UnitBody| {
+            let mut out = std::array::from_fn(|_| MeshBuf::default());
+            crate::model::unit_to_mesh(
+                body, [0.2, 0.4, 0.8], (y, y + 1), [0.; 3], &mut out, None, |_| 0.,
+            );
+            check_buffers(&out);
+            out.map(|b| (b.pos, b.idx))
+        };
+        let before = render(body);
+        assert!(before.iter().any(|(_, idx)| !idx.is_empty()), "{kind:?} missing surface");
+        assert!(body.remove(x, y, z));
+        assert!(before != render(body), "{kind:?} ignored a destroyed exterior cell");
+    }
+
     #[test]
     fn registered_foundry_models_bind_validate_and_render_damaged() {
         for kind in RangeUnitKind::ALL {
@@ -1100,6 +1127,11 @@ mod tests {
                 sim_core::blast::foundry::registered(kind),
                 "catalog mismatch for {kind:?}"
             );
+            assert_eq!(available(kind), registered(kind), "{kind:?} missing catalog asset");
+            if kind.is_rail() && !registered(kind) {
+                check_procedural_rail_damage(kind);
+                continue;
+            }
             assert!(available(kind), "{kind:?} missing from catalog");
             let unit = RangeUnit::of_kind(kind, [0; 3]);
             let source = unit
