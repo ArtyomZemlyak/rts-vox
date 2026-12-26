@@ -2428,9 +2428,30 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
         replica.published_rail.is_some(),
         "P0-1: replica must publish initial rail snapshot after reset_world"
     );
+    let col_mats: Vec<(u32, u16)> = (22..=34)
+        .map(|y| (y, replica.world.material(620, y, 680)))
+        .collect();
+    let secs_dbg: Vec<_> = replica
+        .published_rail
+        .as_ref()
+        .unwrap()
+        .sections
+        .iter()
+        .filter(|s| s.edge == 0)
+        .map(|s| (s.id, s.kind, s.s0_cells, s.s1_cells, s.bbox_xz))
+        .collect();
+    let row_x: Vec<(u32, u16)> = (540..=700)
+        .step_by(16)
+        .map(|x| (x, replica.world.material(x, 31, 680)))
+        .collect();
+    let row_z: Vec<(u32, u16)> = (660..=700)
+        .step_by(2)
+        .map(|z| (z, replica.world.material(620, 31, z)))
+        .collect();
     assert!(
         replica.world.solid(620, 31, 680),
-        "P0-1: prebuilt 3-lane canyon bridge deck voxels must be present in replica.world!"
+        "P0-1: bridge missing! pending={} col={col_mats:?} secs0={secs_dbg:?} row_x={row_x:?} row_z={row_z:?}",
+        replica.world.has_pending_edits()
     );
 
     // 2. P1-3 & P2-3: Rejected replica rail command must NEVER enter `client_outbox`,
