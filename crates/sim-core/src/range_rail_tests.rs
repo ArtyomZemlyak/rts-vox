@@ -98,6 +98,85 @@ fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
 }
 
 #[test]
+fn rail_tail_keeps_platform_and_cargo_when_an_adjacent_lane_is_occupied() {
+    use super::rail::{DepotOrder, RailDepotState};
+    let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
+    for z in [410, 600] {
+        r.add_prebuilt_rail_for_test(&[[120, 16, z], [890, 16, z]], 3, true).unwrap();
+    }
+    let diesel = (RangeUnitKind::RailLoco, 1, 2);
+    let deck = (RangeUnitKind::RailDeck, 2, 2);
+    let lead = r.spawn_rail_train_at(true, 2, 0, Fx::from_int(640), 1,
+        &[diesel, (RangeUnitKind::RailWagon, 1, 2), deck]).unwrap();
+    let blocker = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(640), 1, &[diesel]).unwrap();
+    let net = r.rails.as_ref().unwrap();
+    let consist = net.trains[usize::from(lead)].as_ref().unwrap();
+    let stock = consist.cars[1].cargo.unwrap();
+    let platform = consist.cars[2].unit_id;
+    r.matter.economy.ledger.generate(stock, 137);
+    let before = net.trains.clone();
+    let busy = net.edges[0].as_ref().unwrap().lane_reservations;
+    assert_eq!(&busy[..3], &[Some(lead), Some(lead), Some(blocker)]);
+    let signature = r.state_hash();
+    assert_eq!(r.execute_command(Command::UncoupleTrain { train: lead }), Outcome::Rejected);
+    assert_eq!(r.state_hash(), signature);
+    let net = r.rails.as_mut().unwrap();
+    assert_eq!(net.trains, before);
+    assert_eq!(net.edges[0].as_ref().unwrap().lane_reservations, busy);
+    assert_eq!(net.consist_of(platform), Some(lead));
+    assert_eq!(r.matter.economy.ledger.held(stock), 137);
+
+    // Remove the neighbouring consist but leave a targeted delivery behind.
+    // The vacant slot is not a valid new identity for the detached platform.
+    net.trains[usize::from(blocker)] = None;
+    net.edges[0].as_mut().unwrap().release_train(blocker);
+    net.depots.push(RailDepotState {
+        unit_id: 0, edge: 0, s: Fx::from_int(640), lanes: 3, allied: true,
+        queue: vec![DepotOrder {
+            kind: RangeUnitKind::RailWagon, lanes_w: 1, len_slots: 2,
+            target_train: Some(blocker), ticks_left: 2, total_ticks: 2,
+            paid_iu: 0, cost_iu: 1, escrow: None,
+        }],
+    });
+    let detached = net.uncouple_tail(lead).unwrap();
+    assert_ne!(detached, blocker);
+    assert_eq!(net.consist_of(platform), Some(detached));
+    let lane = &net.edges[0].as_ref().unwrap().lane_reservations[..3];
+    assert_eq!(lane, &[Some(lead), Some(detached), Some(detached)]);
+    assert_eq!(net.trains[usize::from(lead)].as_ref().unwrap().cars.len(), 2);
+    assert_eq!(net.trains[usize::from(detached)].as_ref().unwrap().cars.len(), 1);
+    // A real order follows the target when the two trains join again.
+    net.depots[0].queue[0].target_train = Some(detached);
+    assert_eq!(net.available_train_id(), Some(blocker));
+    net.couple_trains(lead, detached).unwrap();
+    assert_eq!(net.depots[0].queue[0].target_train, Some(lead));
+    assert_eq!(net.consist_of(platform), Some(lead));
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_failed_coupling_does_not_vacate_the_rear_edge() {
+    let mut r = flat_rail_range([768, 96, 768], Vec::new(), Vec::new());
+    for z in [300, 490] {
+        r.add_prebuilt_rail_for_test(&[[120, 16, z], [650, 16, z]], 3, true).unwrap();
+    }
+    let single = [(RangeUnitKind::RailLoco, 1, 2)];
+    let lead = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(450), 1, &single).unwrap();
+    let _obstacle = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(450), 1, &single).unwrap();
+    let rear = r.spawn_rail_train_at(true, 2, 1, Fx::from_int(450), 1,
+        &[(RangeUnitKind::RailDeck, 2, 2)]).unwrap();
+    let net = r.rails.as_mut().unwrap();
+    let reservations = |n: &super::rail::RailNetwork| {
+        n.edges.iter().flatten().map(|edge| edge.lane_reservations).collect::<Vec<_>>()
+    };
+    let before = reservations(net);
+    let consists = net.trains.clone();
+    assert_eq!(net.couple_trains(lead, rear), Err("no free lanes for coupled consist"));
+    assert_eq!(reservations(net), before);
+    assert_eq!(net.trains, consists);
+}
+
+#[test]
 fn rail_multi_lane_routing_sharing_and_conserved_construction() {
     let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
     // Seed allied store so progressive construction can pay for concrete & steel voxels.

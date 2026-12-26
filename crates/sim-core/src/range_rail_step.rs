@@ -1179,9 +1179,7 @@ impl BlastRange {
             if edge.first_free_lane_offset(u16::MAX, lanes).is_none() {
                 return Err("track lanes occupied");
             }
-            let free_train_slot = r.trains.iter().any(Option::is_none)
-                || r.trains.len() < r.tuning.max_trains;
-            if !free_train_slot {
+            if r.available_train_id().is_none() {
                 return Err("train capacity reached");
             }
             for &(kind, _, _) in specs {

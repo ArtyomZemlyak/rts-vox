@@ -324,6 +324,28 @@ impl RailEdge {
         }
     }
 
+    // Track reservations cover an entire edge per train. Work on the actual
+    // occupied slots, allowing the caller to model a complete ownership swap.
+    fn lane_span(
+        &self,
+        width: u8,
+        preferred: u8,
+        allowed: impl Fn(usize, Option<u16>) -> bool,
+    ) -> Option<u8> {
+        if width == 0 || self.lanes > MAX_RAIL_LANES {
+            return None;
+        }
+        let last = self.lanes.checked_sub(width)?;
+        (0..=last)
+            .filter(|&off| {
+                (off..off + width).all(|i| {
+                    let i = usize::from(i);
+                    allowed(i, self.lane_reservations[i])
+                })
+            })
+            .min_by_key(|&off| off.abs_diff(preferred))
+    }
+
     pub fn first_free_lane_offset(&self, train_id: u16, width: u8) -> Option<u8> {
         if width == 0 || width > self.lanes {
             return None;
@@ -646,6 +668,16 @@ pub struct PublishedLoader {
     pub allied: bool,
     pub mode: LoaderMode,
     pub buffer_iu: u64,
+}
+
+struct Berth {
+    id: u16,
+    allied: bool,
+    lanes: u8,
+    lane_offset: u8,
+    edge: u16,
+    s: Fx,
+    dir: i8,
 }
 
 /// Complete deterministic railway subsystem embedded in `BlastRange`.
@@ -2608,6 +2640,28 @@ impl RailNetwork {
         Some(rev_steps)
     }
 
+    /// A queued delivery still names its train while the train is away.
+    /// Pin retired IDs until cancellation, so a new consist cannot inherit
+    /// either the order or its deposit. Called before funding and placement.
+    pub(super) fn available_train_id(&self) -> Option<u16> {
+        let mut pinned = [false; MAX_TRAINS];
+        for depot in &self.depots {
+            for target in depot.queue.iter().filter_map(|order| order.target_train) {
+                if let Some(reserved) = pinned.get_mut(usize::from(target)) {
+                    *reserved = true;
+                }
+            }
+        }
+        let limit = self.tuning.max_trains.min(MAX_TRAINS);
+        (0..self.trains.len().min(limit))
+            .find(|&i| self.trains[i].is_none() && !pinned[i])
+            .or_else(|| {
+                let next = self.trains.len();
+                (next < limit && !pinned[next]).then_some(next)
+            })
+            .map(|i| i as u16)
+    }
+
     /// Spawn a modular train consist onto `edge_id` at `s`, coupling `cars` in
     /// order (`cars[0]` is nose/front). Computes exact `offset_s` from car
     /// lengths and `coupler_gap_cells`.
@@ -2618,7 +2672,7 @@ impl RailNetwork {
         edge_id: u16,
         s: Fx,
         dir: i8,
-        mut cars: Vec<TrainCar>,
+        cars: Vec<TrainCar>,
     ) -> Result<u16, &'static str> {
         if cars.is_empty() || cars.len() > usize::from(self.tuning.max_cars_per_train) {
             return Err("invalid car count");
@@ -2635,55 +2689,59 @@ impl RailNetwork {
             .first_free_lane_offset(u16::MAX, lanes)
             .ok_or("track lanes occupied")?;
 
-        let gap = self.tuning.coupler_gap_cells;
-        let mut cursor = Fx::ZERO;
-        for (i, car) in cars.iter_mut().enumerate() {
-            let half = Fx::from_int(car.length_cells / 2);
-            if i == 0 {
-                car.offset_s = half;
-                cursor = Fx::from_int(car.length_cells + gap);
-            } else {
-                car.offset_s = cursor.add(half);
-                cursor = cursor.add(Fx::from_int(car.length_cells + gap));
-            }
-        }
-
-        let dir_norm = if dir >= 0 { 1 } else { -1 };
-        let train_id = Self::alloc_slot(
-            &mut self.trains,
-            self.tuning.max_trains,
-            Train {
-                id: 0,
+        let id = self.available_train_id().ok_or("train capacity reached")?;
+        self.park_train(
+            Berth {
+                id,
                 allied,
                 lanes,
                 lane_offset,
-                cars,
                 edge: edge_id,
                 s: s.clamp(Fx::ZERO, edge.total_len),
-                dir: dir_norm,
-                vel: Fx::ZERO,
-                target_vel: Fx::ZERO,
-                route: Vec::new(),
-                route_cursor: 0,
-                schedule: Vec::new(),
-                stop_cursor: 0,
-                dwell_ticks: 0,
-                state: TrainState::Idle,
-                brace_ticks: 0,
-                total_mass_tons: 40,
-                trail: Vec::new(),
+                dir,
             },
-        )
-        .ok_or("train capacity reached")? as u16;
+            cars,
+        );
+        Ok(id)
+    }
 
-        if let Some(Some(t)) = self.trains.get_mut(usize::from(train_id)) {
-            t.id = train_id;
+    /// The caller has already checked the identity, lane span and capacity.
+    /// No fallible selection after releasing a car or consuming its payment.
+    fn park_train(&mut self, berth: Berth, mut cars: Vec<TrainCar>) {
+        let Berth { id, allied, lanes, lane_offset, edge, s, dir } = berth;
+        Self::recompute_car_offsets(&mut cars, self.tuning.coupler_gap_cells);
+        let parked = Train {
+            id,
+            allied,
+            lanes,
+            lane_offset,
+            cars,
+            edge,
+            s,
+            dir: if dir >= 0 { 1 } else { -1 },
+            vel: Fx::ZERO,
+            target_vel: Fx::ZERO,
+            route: Vec::new(),
+            route_cursor: 0,
+            schedule: Vec::new(),
+            stop_cursor: 0,
+            dwell_ticks: 0,
+            state: TrainState::Idle,
+            brace_ticks: 0,
+            total_mass_tons: 40,
+            trail: Vec::new(),
+        };
+        let idx = usize::from(id);
+        if idx == self.trains.len() {
+            self.trains.push(Some(parked));
+        } else {
+            debug_assert!(self.trains[idx].is_none());
+            self.trains[idx] = Some(parked);
         }
-        if let Some(Some(edge_mut)) = self.edges.get_mut(usize::from(edge_id)) {
-            edge_mut.reserve_lanes(train_id, lane_offset, lanes);
-        }
+        let track = self.edges[usize::from(edge)].as_mut().expect("checked berth");
+        let reserved = track.reserve_lanes(id, lane_offset, lanes);
+        debug_assert!(reserved);
         self.rebuild_train_unit_maps();
-        Ok(train_id)
     }
 
     /// Mount an existing building (`unit_id`) onto a `FlatDeck` car (`car_unit_id`).
@@ -2954,32 +3012,27 @@ impl RailNetwork {
             return Err("trains too far apart to couple");
         }
         // Release rear train's edge reservations first so wider lane expansion on `lead_edge` succeeds.
-        if let Some(Some(edge)) = self.edges.get_mut(usize::from(rear_edge)) {
+        // A wider train must fit before the rear train releases its track.
+        // Overlap with either participant is legal. Other reservations are
+        // live even if the total lane count looks sufficient.
+        let new_off = self.edges[usize::from(lead_edge)]
+            .as_ref()
+            .and_then(|edge| edge.lane_span(new_lanes, lead_off, |_, owner| {
+                owner.is_none_or(|id| id == lead_id || id == rear_id)
+            }))
+            .ok_or("no free lanes for coupled consist")?;
+        for edge in self.edges.iter_mut().flatten() {
             edge.release_train(rear_id);
         }
-        if let Some(Some(edge)) = self.edges.get_mut(usize::from(lead_edge)) {
-            edge.release_train(rear_id);
-        }
-        let mut new_off = lead_off;
-        if new_lanes > lead_lanes {
-            if let Some(Some(edge)) = self.edges.get_mut(usize::from(lead_edge)) {
-                let in_place = usize::from(lead_off) + usize::from(new_lanes)
-                    <= usize::from(edge.lanes)
-                    && (usize::from(lead_off)..usize::from(lead_off) + usize::from(new_lanes))
-                        .all(|l| {
-                            edge.lane_reservations[l].is_none()
-                                || edge.lane_reservations[l] == Some(lead_id)
-                        });
-                new_off = if in_place {
-                    lead_off
-                } else if let Some(alt) = edge.first_free_lane_offset(lead_id, new_lanes) {
-                    alt
-                } else {
-                    // Restore rear reservation on failure.
-                    return Err("no free lanes for coupled consist");
-                };
-                edge.release_train(lead_id);
-                let _ = edge.reserve_lanes(lead_id, new_off, new_lanes);
+        let edge = self.edges[usize::from(lead_edge)].as_mut().unwrap();
+        edge.release_train(lead_id);
+        let reserved = edge.reserve_lanes(lead_id, new_off, new_lanes);
+        debug_assert!(reserved);
+        for depot in &mut self.depots {
+            for order in &mut depot.queue {
+                if order.target_train == Some(rear_id) {
+                    order.target_train = Some(lead_id);
+                }
             }
         }
         let rear_taken = self.trains[usize::from(rear_id)].take().unwrap();
@@ -3005,111 +3058,58 @@ impl RailNetwork {
         Ok(())
     }
 
-    /// Split the last car off a stopped, non-derailed consist (`cars.len() >= 2`) into
-    /// its own independent consist parked behind the lead train (`P0-10`).
-    /// Pre-validates free train slot and edge lane capacity before mutating anything!
+    /// Separate the last car at its physical position on the rail network.
+    /// If there is no parallel lane the command fails without disturbing the
+    /// moving parts, cargo, schedule, unit maps or track reservations.
     pub fn uncouple_tail(&mut self, train_id: u16) -> Result<u16, &'static str> {
-        let (allied, tail_edge, tail_s, tail_dir, tail_lanes, tail_car_len, lead_new_lanes) = {
-            let t = self
-                .trains
-                .get(usize::from(train_id))
-                .and_then(|o| o.as_ref())
-                .ok_or("unknown train")?;
-            if t.cars.len() < 2 {
-                return Err("need at least 2 cars to uncouple");
-            }
-            if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
-                return Err("cannot uncouple derailed train");
-            }
-            if t.vel != Fx::ZERO {
-                return Err("train must stop before uncoupling");
-            }
-            let free_slot = self.trains.iter().any(Option::is_none)
-                || self.trains.len() < self.tuning.max_trains;
-            if !free_slot {
-                return Err("train capacity reached");
-            }
-            let last_car = t.cars.last().unwrap();
-            let tail_lanes = last_car.lanes_w.max(1);
-            let lead_new_lanes = t.cars[..t.cars.len() - 1]
-                .iter()
-                .map(|c| c.lanes_w.max(1))
-                .max()
-                .unwrap_or(1);
-            // Sample the tail car's actual track position so uncoupling across a switch stays exact!
-            let (_, te, ts, _, td) = self
-                .sample_car_point(t, last_car.offset_s)
-                .ok_or("cannot locate tail car on track")?;
-            let edge = self
-                .edges
-                .get(usize::from(te))
-                .and_then(|e| e.as_ref())
-                .ok_or("tail edge missing")?;
-            if tail_lanes > edge.lanes {
-                return Err("tail car wider than edge");
-            }
-            // If tail rests on the same edge as lead, verify a free lane exists (excluding lead's
-            // narrowed lane count if lead shrinks, or free parallel lane).
-            let lane_ok = if te != t.edge {
-                edge.first_free_lane_offset(u16::MAX, tail_lanes).is_some()
+        let t = self.trains.get(usize::from(train_id))
+            .and_then(Option::as_ref).ok_or("unknown train")?;
+        if t.cars.len() < 2 {
+            return Err("need at least 2 cars to uncouple");
+        }
+        if matches!(t.state, TrainState::Derailing | TrainState::DerailSettled)
+            || t.vel != Fx::ZERO
+        {
+            return Err("train must be stopped on track");
+        }
+        let id = self.available_train_id().ok_or("train capacity reached")?;
+        let (last, kept) = t.cars.split_last().unwrap();
+        let width = kept.iter().map(|c| c.lanes_w.max(1)).max().unwrap();
+        let lead = self.edges.get(usize::from(t.edge))
+            .and_then(Option::as_ref).ok_or("lead edge missing")?;
+        if !lead.lanes_free_for(train_id, t.lane_offset, width) {
+            return Err("lead no longer fits its reservation");
+        }
+        let (_, edge_id, center, off, dir) = self.sample_car_point(t, last.offset_s)
+            .ok_or("cannot locate tail car on track")?;
+        let edge = self.edges.get(usize::from(edge_id))
+            .and_then(Option::as_ref).ok_or("tail edge missing")?;
+        let lanes = last.lanes_w.max(1);
+        let remaining = usize::from(t.lane_offset)..usize::from(t.lane_offset)+usize::from(width);
+        let lane_offset = edge.lane_span(lanes, off, |i, owner| {
+            if edge_id == t.edge {
+                !remaining.contains(&i) && owner.is_none_or(|o| o == train_id)
             } else {
-                // Lead keeps `t.lane_offset..t.lane_offset+lead_new_lanes`; check if another lane
-                // is free on `te` for the detached car, OR allow sharing the same edge slot behind it
-                // when `edge.lanes == 1` only if a parallel lane isn't required — wait: each train
-                // holds exclusive lanes on its edge for signal safety, so require a free lane!
-                edge.first_free_lane_offset(u16::MAX, tail_lanes).is_some()
-                    || (lead_new_lanes < t.lanes
-                        && (usize::from(t.lane_offset) + usize::from(lead_new_lanes)
-                            + usize::from(tail_lanes)
-                            <= usize::from(edge.lanes)))
-            };
-            if !lane_ok {
-                return Err("no free parallel lane on edge to detach tail car");
+                owner.is_none()
             }
-            let half = Fx::from_int(last_car.length_cells / 2);
-            let nose_s = if td >= 0 {
-                ts.add(half).min(edge.total_len)
-            } else {
-                ts.sub(half).max(Fx::ZERO)
-            };
-            (
-                t.allied,
-                te,
-                nose_s,
-                td,
-                tail_lanes,
-                last_car.length_cells,
-                lead_new_lanes,
-            )
-        };
-
-        let gap = self.tuning.coupler_gap_cells;
-        let detached_car = {
-            let lead = self.trains[usize::from(train_id)].as_mut().unwrap();
-            let mut c = lead.cars.pop().unwrap();
-            c.offset_s = Fx::from_int(tail_car_len / 2);
-            Self::recompute_car_offsets(&mut lead.cars, gap);
-            let old_lanes = lead.lanes;
-            let lead_edge = lead.edge;
-            let lead_off = lead.lane_offset;
-            lead.lanes = lead_new_lanes;
-            if lead_new_lanes < old_lanes {
-                if let Some(Some(edge)) = self.edges.get_mut(usize::from(lead_edge)) {
-                    edge.release_train(train_id);
-                    let _ = edge.reserve_lanes(train_id, lead_off, lead_new_lanes);
-                }
-            }
-            c
-        };
-        let new_tid = self.spawn_train(
-            allied,
-            tail_lanes,
-            tail_edge,
-            tail_s,
-            tail_dir,
-            vec![detached_car],
-        )?;
-        Ok(new_tid)
+        }).ok_or("no free parallel lane on edge to detach tail car")?;
+        let half = Fx::from_int(last.length_cells / 2);
+        let s = if dir >= 0 { center.add(half) } else { center.sub(half) };
+        let back = if dir >= 0 { s.sub(Fx::from_int(last.length_cells)) }
+                   else { s.add(Fx::from_int(last.length_cells)) };
+        if s.min(back) < Fx::ZERO || s.max(back) > edge.total_len {
+            return Err("move the full tail past the switch first");
+        }
+        let berth = Berth { id, allied: t.allied, lanes, lane_offset, edge: edge_id, s, dir };
+        let lead = self.trains[usize::from(train_id)].as_mut().unwrap();
+        let car = lead.cars.pop().unwrap();
+        lead.lanes = width;
+        let edge = self.edges[usize::from(lead.edge)].as_mut().unwrap();
+        edge.release_train(train_id);
+        let reserved = edge.reserve_lanes(train_id, lead.lane_offset, width);
+        debug_assert!(reserved);
+        self.park_train(berth, vec![car]);
+        Ok(id)
     }
 
     /// Physically reverse a consist in place so every car and mounted building
