@@ -238,7 +238,7 @@ def junctions(roads, x, z):
     return data
 
 
-def exposure(h, suns):
+def exposure(h, suns, *, sky_only=False):
     """Sky access from 12 horizon directions and two directional visibilities."""
     z, x = np.indices(h.shape, dtype=np.float32)
     nz, nx = h.shape
@@ -261,6 +261,8 @@ def exposure(h, suns):
             obstruction = np.maximum(obstruction, (rise-1)/(radius*PITCH)-math.tan(elevation))
         return clip(.52-obstruction*6)
 
+    if sky_only:
+        return 1-horizon, None, None
     return 1-horizon, *(sun(*angles) for angles in suns)
 
 
@@ -371,7 +373,16 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     length = np.sqrt(1+gx*gx+gz*gz)
     normal_x, normal_z = -gx/length, -gz/length
     drainage = clip(blur(np.log(relief.flow_accumulation(r)), .8) / 2.8)
-    access, golden, dusk = exposure(r, suns)
+    joined = extra.get('surroundings', False)
+    access, golden, dusk = exposure(r, suns, sky_only=joined)
+    outer = outer_relief(extra.get("hinterland"),height.shape)
+    belt = terrain_belt.encode(extra.get('hinterland'),height.shape,PITCH,extra.get('exterior_detail'))
+    surroundings = None
+    if joined:
+        if not extra.get("bake_horizon", False) or not extra.get("bake_return", False):
+            raise ValueError("Cross-border light requires exterior visibility and return")
+        surroundings = terrain_horizon.Surroundings(r,outer,belt,PITCH)
+        golden, dusk = (surroundings.sun(*preset) for preset in suns)
     cavity = clip(.5 + (blur(height, 2.4)-height)*.026)
     moist = clip(np.maximum(shore, wash) + .27*drainage + .12*(cavity-.5))
     turf = blur(np.where(mat == 7, 1., np.where(mat == 0, .58, .04)), 1.02)
@@ -433,10 +444,10 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         np.stack(surface, axis=-1),
         np.stack(optics, axis=-1),
         junctions(terrain.roads, x, z),
-        *terrain_light.transfer(r, mat, wet, PITCH, suns, (golden,dusk)),
-        outer_relief(extra.get("hinterland"),height.shape),
+        *terrain_light.transfer(r, mat, wet, PITCH, suns, (golden,dusk), surroundings=surroundings),
+        outer,
         service,
-        terrain_belt.encode(extra.get('hinterland'),height.shape,PITCH,extra.get('exterior_detail')),
+        belt,
     ])
     if data.shape != (len(LAYERS), *height.shape, 4) or not np.isfinite(data).all():
         raise ValueError("inconsistent or nonfinite ground fields")
@@ -448,7 +459,10 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     lit = np.concatenate((base, terrain_horizon.encode(base, PITCH, suns)))
     if not extra.get("bake_return", False):
         return lit
-    return np.concatenate((lit, terrain_horizon.bake_return(lit, PITCH, suns, mat, wet)))
+    line = extra.get('snow_line')
+    if surroundings is not None:
+        surroundings.reflect(lit,suns,snow_line=line)
+    return np.concatenate((lit, terrain_horizon.bake_return(lit, PITCH, suns, mat, wet,snow_line=line)))
 
 
 def encode(terrain, layers, suns=SUNS, apron=NO_APRON):

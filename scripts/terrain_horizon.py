@@ -67,6 +67,110 @@ class Relief:
         return result
 
 
+class Surroundings:
+    """Extra horizon *outside* the finite battlefield, in survey texels.
+
+    Rays start at the rectangle exit. A high peak must cast the same
+    shadow on either side of the border. Testing the centre again would
+    double count its form factors. At a cliff the actual exit varies per
+    receiver, so a held copy of the last row is not a valid continuation.
+    """
+    def __init__(self, inside, outer, belt, pitch):
+        def height(grid):
+            code = np.rint(np.asarray(grid[...,:2],"d")*255.).astype("f")
+            return code[...,0]+256.*code[...,1]
+        self.relief = Relief(inside, height(outer), height(belt))
+        self.pitch = pitch
+        z,x = np.indices(inside.shape, dtype='f')
+        self.x, self.z = x+.5, z+.5
+        self.excluded = np.zeros_like(inside,dtype="f")
+        self.visible = []
+
+    def begin(self):
+        self.excluded.fill(0.)
+        self.visible.clear()
+
+    def slope(self, dx, dz, *, solar=False):
+        x,z = self.x, self.z
+        terrain = self.relief
+        def exit_distance(q, extent, direction):
+            if abs(direction)<1.e-6:
+                return np.inf
+            return ((extent if direction>0 else 0.)-q)/direction
+        start = np.minimum(exit_distance(x,terrain.nx,dx), exit_distance(z,terrain.nz,dz))
+        best = np.full(x.shape,-1.e6,dtype='f')
+        span = np.zeros_like(x)
+        # Trace from the exit into the belt, then on through both ridges.
+        # Limit the azimuth quadrature for the sky, which is much broader.
+        reach = min(2200.,3.55*terrain.n)
+        distances = radii(.9,reach) if solar else (
+            .75, 2., 4., 7., 12., 20., 33., 53., 88., 140.,
+            193., 260., 348., 458., 590., 737., 901., 1084., 1290., 1540., 1810., 2080.)
+        bias = self.pitch*(.095 if solar else .05)
+        for travel in distances:
+            if travel>reach:
+                break
+            dist = start+travel
+            hit = terrain.at(x+dx*dist, z+dz*dist)
+            angle = (hit-terrain.inside-bias)/(self.pitch*dist)
+            if not solar:
+                np.copyto(span,dist,where=angle>best)
+            np.maximum(best, angle, out=best)
+        return best if solar else (best, span)
+
+    def sun(self, elevation, azimuth):
+        dx,dz = math.sin(azimuth), math.cos(azimuth)
+        peak = self.slope(dx, dz, solar=True)
+        # Compare *actual* cells on the way out. Extending an edge sample
+        # along a diagonal creates an invisible wall beyond the battlefield.
+        # Both intervals use the angular solar disk of the exterior solver.
+        terrain = self.relief
+        reach = min(2200., math.hypot(terrain.nx, terrain.nz))
+        for distance in radii(1., reach):
+            h = sample(terrain.inside, self.x-.5+dx*distance, self.z-.5+dz*distance,
+                       fill=-1.e6)
+            slope = (h-terrain.inside-.095*self.pitch)/(self.pitch*distance)
+            np.maximum(peak, slope, out=peak)
+        return smooth(.5+(elevation-np.arctan(peak))/.047)
+
+    def extend(self, ux, uz, a, ny, weight, horizon):
+        """Add only the newly covered portion of the projected hemisphere."""
+        slope, distance = self.slope(ux,uz)
+        after = np.maximum(horizon,slope)
+        extra = projected_angle(a,ny,after)-projected_angle(a,ny,horizon)
+        new = np.maximum(extra,0.)*np.float32(weight)
+        self.excluded += new
+        # A single radiance sample represents the exposed interval in
+        # this direction. Keep it only if the wall can exchange light.
+        i = np.flatnonzero(new>2.e-6).astype("i")
+        if i.size:
+            self.visible.append((i,ux,uz,distance.ravel()[i],new.ravel()[i]))
+        return after
+
+    def reflect(self, planes, suns, *, snow_line=None):
+        """One exchange with exterior rock. The locals already contain
+        their mutually visible exchanges. No light from behind a nearer
+        object and no second albedo on the material receiving this light.
+        """
+        outer, belt = exterior_emitters(planes,suns,snow_line=snow_line)
+        h = self.relief.inside
+        senders = [Relief(np.zeros_like(h),outer[...,i],belt[...,i]) for i in range(4)]
+        bounce = np.zeros((h.size,3,3), dtype="f")
+        for idx,dx,dz,dist,weight in self.visible:
+            x,z = self.x.ravel()[idx]+dx*dist, self.z.ravel()[idx]+dz*dist
+            rgb = np.stack([s.at(x,z) for s in senders],axis=1)
+            warmth = np.clip(rgb[:,3]/np.maximum(1.e-6, rgb[:,:3].sum(1)),0.,1.)
+            tint = np.array([.94,1.,1.15],dtype='f')+warmth[:,None]*np.array([.54,-.09,-.63],dtype='f')
+            tint /= (tint*np.array([.2126,.7152,.0722],dtype='f')).sum(1,keepdims=True)
+            fac = weight/self.total.ravel()[idx]
+            bounce[idx] += (rgb[:,[2,0,1]]*fac[:,None])[...,None]*tint[:,None,:]
+        old = planes[8:11,...,:3].astype("f")/255.
+        out = old*old + bounce.transpose(1,0,2).reshape(old.shape)
+        if not np.isfinite(out).all() or out.min() < 0. or out.max()>1.:
+            raise ValueError("Invalid return flux onto battlefield")
+        planes[8:11,...,:3] = np.rint(np.sqrt(out)*255.).astype("u1")
+
+
 def radii(start, end):
     d = start
     while d < end:
@@ -188,7 +292,7 @@ RETURN_FIELDS = (
 )
 
 
-def outgoing(normal, visibility, high, suns, *, material=None, wet=None):
+def outgoing(normal, visibility, high, suns, *, material=None, wet=None, ice=None):
     """First reflected irradiance of the *sender*, before the form factor.
 
     Two chromatic bases (sandstone and upper grey ridges) share one
@@ -204,6 +308,9 @@ def outgoing(normal, visibility, high, suns, *, material=None, wet=None):
     if material is None:
         rho = .127 + .033*high - .028*(1.-ny)
         warm = 1.-high
+        if ice is not None:
+            rho += (.728-rho)*ice
+            warm *= 1.-ice
     else:
         albedo = diffuse_proxy(material, wet)
         rho = albedo[...,0]*.2126 + albedo[...,1]*.7152 + albedo[...,2]*.0722
@@ -217,7 +324,35 @@ def outgoing(normal, visibility, high, suns, *, material=None, wet=None):
     return out
 
 
-def bake_return(planes, pitch, suns, material, wet):
+def ice_share(normal, horizon, above):
+    """Late snow for diffuse transfer. Fine wind streaks belong to the shader."""
+    nx, nz = np.moveaxis(normal.astype("f")*(2./255.)-1., 2, 0)
+    up = np.sqrt(np.maximum(0.,1.-nx*nx-nz*nz))
+    shelter = 1.-horizon[...,2].astype("f")/255.
+    crest = horizon[...,3].astype("f")/255.-.5
+    lee = nx*.73-nz*.68
+    drift = np.clip(.92*shelter-1.11*crest,-.33,.6)
+    packed = above+369.*lee+890.*drift
+    winter = smooth((packed+860.)/1830.)
+    foot = up+.055*lee+.096*drift+.063*winter
+    base = smooth((foot-.38)/.44)
+    return base*smooth((winter+.52*foot-.70)/.53)*smooth((above+1570.)/1020.)
+
+
+def exterior_emitters(planes, suns, *, snow_line=None):
+    if snow_line is not None and not np.isfinite(snow_line):
+        raise ValueError("Provide a finite snow line in decimetres")
+    base_y = float(np.median(planes[0,...,2].astype("f")+256.*planes[0,...,3].astype("f")))
+    def emitter(grid, horizon):
+        height = planes[grid,...,0].astype("f")+256.*planes[grid,...,1].astype("f")
+        normal, light = planes[grid,...,2:], planes[horizon]
+        high = smooth((height-base_y-710.)/1200.)
+        ice = None if snow_line is None else ice_share(normal,light,height-snow_line)
+        return outgoing(normal,light[...,:3].astype("f")/255.,high,suns,ice=ice)
+    return emitter(11,14), emitter(13,15)
+
+
+def bake_return(planes, pitch, suns, material, wet, *, snow_line=None):
     """Cosine-weighted light from static rock and earth, one diffuse bounce.
 
     Use the same coordinate transforms, interpolation and outgoing areas
@@ -231,14 +366,7 @@ def bake_return(planes, pitch, suns, material, wet):
     sky = planes[8,...,3:4]
     incident = np.concatenate((planes[3,...,:2],sky),axis=-1).astype("f")/255.
     centre = outgoing(planes[0,...,:2], incident, None, suns, material=material, wet=wet)
-    base_y = float(np.median(planes[0,...,2].astype("f")+256.*planes[0,...,3].astype("f")))
-
-    def emitter(grid, horizon):
-        height = planes[grid,...,0].astype("f")+256.*planes[grid,...,1].astype("f")
-        high = smooth((height-base_y-710.)/1200.)
-        return outgoing(planes[grid,...,2:],planes[horizon,...,:3].astype("f")/255.,high,suns)
-
-    outer, belt = emitter(11,14), emitter(13,15)
+    outer, belt = exterior_emitters(planes,suns,snow_line=snow_line)
     charts = [Relief(centre[...,k],outer[...,k],belt[...,k]) for k in range(4)]
 
     def senders(x,z):

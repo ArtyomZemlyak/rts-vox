@@ -20,6 +20,61 @@ def fixture():
 
 
 class Horizon(unittest.TestCase):
+    def test_sun_and_terrain_exchange_use_the_far_side_of_each_edge(self):
+        height = np.full((64,64),272.,dtype='f')
+        suns = ((math.radians(26.),math.pi/2),(.42,math.pi))
+        x = np.indices(height.shape)[1]
+        for raised in (False,True):
+            outer = height+np.where((x>40)&raised,530.,0.)
+            profile = hz.Surroundings(height,ws.outer_relief(outer,height.shape),
+                                       terrain_belt.encode(outer,height.shape,16),16)
+            gold,dusk = [profile.sun(*s) for s in suns]
+            transfer = ws.terrain_light.transfer(height, np.full(height.shape,6),
+                                         np.zeros_like(height,dtype=bool),16,suns,
+                                         (gold,dusk),surroundings=profile)
+            sky = transfer[0,...,3]
+            np.testing.assert_allclose(sky+profile.excluded/profile.total,1.,atol=2.e-6)
+            np.testing.assert_allclose(dusk,1.)
+            if not raised:
+                np.testing.assert_allclose(sky,1.)
+                np.testing.assert_allclose(gold,1.)
+                self.assertEqual(float(np.max(transfer[...,:3])),0.)
+                continue
+            self.assertGreater(float(sky[:,0].mean()),float(sky[:,-1].mean())+.10)
+            np.testing.assert_array_equal(gold[:,-1],0.)
+            np.testing.assert_array_equal(gold[:,0],1.)
+            self.assertLess(float(transfer[1,:,-4,3].mean()),.49)
+            planes = np.zeros((16,64,64,4),dtype='u1')
+            planes[0,...,2:] = [16,1]
+            planes[[11,13],...,:2] = [16,1]
+            planes[[11,13],...,2:] = 128
+            planes[14:16,...] = 255
+            profile.reflect(planes,suns)
+            self.assertGreater(int(np.max(planes[8:11,...,:3])),0)
+
+    def test_diagonal_sun_does_not_extrude_the_last_column_into_an_invisible_wall(self):
+        flat = np.full((64,64),272.,dtype='f')
+        ridge = flat.copy()
+        ridge[40:,63] += 428.
+        raw = ws.outer_relief(flat,flat.shape)
+        belt = terrain_belt.encode(flat,flat.shape,16)
+        rays = hz.Surroundings(ridge,raw,belt,16)
+        sun = (.42,math.pi/4)
+        legacy = ws.exposure(ridge,(sun,sun))[1]
+        self.assertEqual(float(legacy[31,62]),0.)
+        image = rays.sun(*sun)
+        self.assertEqual(float(image[31,62]),1.)
+        self.assertEqual(float(image[42,62]),0.)
+
+    def test_snow_fills_cold_shelves_and_leaves_sheer_walls_exposed(self):
+        normal = np.uint8([[[127,127],[255,127],[127,127],[127,127]]])
+        horizon = np.uint8([[[255,255,255,127]]*4])
+        cover = hz.ice_share(normal,horizon,np.float32([[2000,2000,-4300,0]]))
+        self.assertGreater(float(cover[0,0]),.95)
+        self.assertEqual(float(cover[0,1]),0.)
+        self.assertEqual(float(cover[0,2]),0.)
+        self.assertTrue(0.<cover[0,3]<1.)
+
     def test_isolated_crests_keep_diagonal_rock_beds_and_broad_mesas(self):
         field = np.zeros((151, 151), dtype='f')
         field[74, 75] = 900.

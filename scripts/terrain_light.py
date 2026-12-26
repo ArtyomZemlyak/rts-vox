@@ -27,7 +27,7 @@ def projected_angle(a, b, slope):
     return a*np.arctan(t) + (a*t + b*t*t)/(1.+t*t)
 
 
-def form_factors(height, pitch, reach=64, bias=.35):
+def form_factors(height, pitch, reach=64, bias=.35, *, surroundings=None):
     """Return a sparse cosine-weighted matrix, sky fraction, normals and bent sky directions.
 
     At each azimuth, intervals between successive *record* slopes are
@@ -49,6 +49,8 @@ def form_factors(height, pitch, reach=64, bias=.35):
     moment = np.zeros((3,*h.shape),dtype=np.float32)
     rows,cols,data = [],[],[]
     depth, stride = h.shape
+    if surroundings is not None:
+        surroundings.begin()
     for (ux,uz), weight in zip(DIRECTIONS, width, strict=True):
         step = math.hypot(ux,uz)
         a = (nx*ux+nz*uz)/step
@@ -105,6 +107,8 @@ def form_factors(height, pitch, reach=64, bias=.35):
         # Cosine-weighted first moment of the remaining visible sky. The
         # horizontal and vertical integrals use sin(e) and cos(e) at the
         # final horizon. No terrain samples beyond the silhouette contribute.
+        if surroundings is not None:
+            horizon = surroundings.extend(ux/step,uz/step,a,ny,weight,horizon)
         ce = 1./np.hypot(1.,horizon)
         se = ce*horizon
         horizontal = a*(2.-3.*se+se**3) + ny*ce**3
@@ -122,6 +126,9 @@ def form_factors(height, pitch, reach=64, bias=.35):
         transport = csr_matrix((f,(i,j)),shape=transport.shape)
         transport.eliminate_zeros()
     sky = (1.-transport.sum(axis=1).A1).reshape(h.shape)
+    if surroundings is not None:
+        surroundings.total = total
+        sky -= surroundings.excluded/total
     if sky.min() < -1e-4 or not np.isfinite(sky).all():
         raise ValueError("Terrain transfer exceeds the incident hemisphere")
     moment[1] = np.maximum(1e-6,moment[1])
@@ -162,13 +169,13 @@ def propagate(matrix, reflectance, incoming, bounces=2):
     return result.reshape(*reflectance.shape[:2],-1,3)
 
 
-def transfer(height, material, wet, pitch, suns, shadows):
+def transfer(height, material, wet, pitch, suns, shadows, *, surroundings=None):
     """Three RGBA maps. RGB stores sqrt(response to unit incident light).
 
     Sky alpha is sky access. The two sunlight alphas hold the horizontal
     components of the sky direction. This keeps all lighting in one array.
     """
-    matrix, sky, (nx,ny,nz), bent = form_factors(height,pitch)
+    matrix, sky, (nx,ny,nz), bent = form_factors(height,pitch,surroundings=surroundings)
     incident = [sky]
     for (elevation,azimuth), visibility in zip(suns,shadows,strict=True):
         cos_sun = (nx*math.sin(azimuth)+nz*math.cos(azimuth))*math.cos(elevation)
