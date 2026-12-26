@@ -765,12 +765,13 @@ fn main() {
     let mut compute_workers = None;
     let mut gas_cell_mm = None;
     let mut verify_packs = false;
-    let mut geo_beacon_demo = false;
+    let mut geo_beacon_demo: u8 = 0;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--geo-beacon-demo" => geo_beacon_demo = true,
+            "--geo-beacon-demo" => geo_beacon_demo = 1,
+            "--geo-beacon-demo-t2" => geo_beacon_demo = 2,
             "--look" => {
                 i += 1;
                 mood = knobs::world_mood(&args[i]);
@@ -1891,7 +1892,7 @@ fn main() {
         .add_plugins(ui_layout::install)
         .add_plugins(mining_regions::install)
         .add_plugins(geo_scan::install)
-        .insert_resource(geo_scan::GeoScanState::with_demo(geo_beacon_demo))
+        .insert_resource(geo_scan::GeoScanState::with_demo_mode(geo_beacon_demo))
         .add_systems(Startup, (setup, workbench::setup, panel::setup, range_clouds::detect))
         .add_systems(
             PreUpdate,

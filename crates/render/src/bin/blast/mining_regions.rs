@@ -75,6 +75,7 @@ enum RegionButton {
     FinishRegion,
     RemoveRegion,
     CreateQuarryFromBeacon,
+    UpgradeBeaconT2,
     PulseBeacon,
     RemoveBeacon,
     FocusCamera,
@@ -461,12 +462,19 @@ fn setup_ui(
                     spawn_text_button(
                         row,
                         &data,
-                        "Карьер по эпицентру",
+                        "Карьер здесь",
                         RegionButton::CreateQuarryFromBeacon,
                         None,
                     );
+                    spawn_text_button(
+                        row,
+                        &data,
+                        "Т2 томограф",
+                        RegionButton::UpgradeBeaconT2,
+                        None,
+                    );
                     spawn_text_button(row, &data, "Импульс", RegionButton::PulseBeacon, None);
-                    spawn_text_button(row, &data, "Снять зонд", RegionButton::RemoveBeacon, None);
+                    spawn_text_button(row, &data, "Снять", RegionButton::RemoveBeacon, None);
                 });
             });
 
@@ -960,7 +968,7 @@ fn handle_ui_and_world_input(
                         p.clear_ground_modes();
                     }
                     scene.notice =
-                        "Геозонд [H]: кликните ЛКМ по рельефу для сброса сейсмомаяка (радиус 28 м)."
+                        "Геозонд [H]: кликните ЛКМ по рельефу для сброса сейсмомаяка (3D-рентген R 64 м)."
                             .into();
                 } else {
                     geo.cancel_placing();
@@ -1176,6 +1184,19 @@ fn handle_ui_and_world_input(
                     }
                 }
             }
+            RegionButton::UpgradeBeaconT2 => {
+                if let Some(sel) = geo.selected_beacon {
+                    if let Some(b) = geo.beacons.iter_mut().find(|b| b.id == sel) {
+                        if b.start_t2_calibration() {
+                            scene.notice = format!(
+                                "Сейсмомаяк #{:02}: калибровка Т2 ({:.1} с) — R 84 м и точные замеры",
+                                sel + 1,
+                                geo_scan::T2_CALIBRATE_S
+                            );
+                        }
+                    }
+                }
+            }
             RegionButton::PulseBeacon => {
                 if let Some(sel) = geo.selected_beacon {
                     if let Some(b) = geo.beacons.iter_mut().find(|b| b.id == sel) {
@@ -1296,7 +1317,7 @@ fn handle_ui_and_world_input(
                     geo.pending_deploy = Some(xz);
                     geo.cancel_placing();
                     state.selected_region = None;
-                    scene.notice = "Сейсмомаяк установлен · акустическое сканирование R 28 м".into();
+                    scene.notice = "Сейсмомаяк установлен · 3D-рентген пластов R 64 м".into();
                 } else {
                     scene.notice = format!(
                         "Геозонд на перезарядке ({:.1} с)",
@@ -2206,7 +2227,7 @@ fn refresh_ui(
         if state
             .selected_region
             .is_none_or(|rid| !regs.iter().any(|r| r.id == rid))
-            && !geo.demo_enabled
+            && !geo.demo_active()
             && geo.selected_beacon.is_none()
         {
             state.selected_region = regs.first().map(|r| r.id);
@@ -2252,7 +2273,7 @@ fn refresh_ui(
     }
     for (ring_idx, mut node, mut border, mut bg) in &mut beacon_map_q {
         if let Some(b) = geo.beacons.get(ring_idx.0).filter(|_| shown) {
-            let r_px = (geo_scan::SCAN_RADIUS_F / mw) * MINIMAP_PX;
+            let r_px = (b.radius_f() / mw) * MINIMAP_PX;
             let cx = (b.pos[0] as f32 / mw).clamp(0.0, 1.0) * MINIMAP_PX;
             let cz = (b.pos[2] as f32 / mz).clamp(0.0, 1.0) * MINIMAP_PX;
             let x0 = (cx - r_px).clamp(0.0, MINIMAP_PX - 4.0);
@@ -2420,6 +2441,11 @@ fn refresh_ui(
             RegionButton::CreateQuarryFromBeacon
             | RegionButton::PulseBeacon
             | RegionButton::RemoveBeacon => (beacon_inspect, false),
+            RegionButton::UpgradeBeaconT2 => (
+                beacon_inspect
+                    && selected_beacon.is_some_and(|b| !b.is_calibrated_t2() && !b.is_calibrating()),
+                false,
+            ),
         };
         let want_disp = if visible { Display::Flex } else { Display::None };
         if node.display != want_disp {
@@ -2432,30 +2458,40 @@ fn refresh_ui(
         if bg.0 != next_bg {
             bg.0 = next_bg;
         }
-        let (want_rect, next_border) =
-            if matches!(btn, RegionButton::SetMode(_) | RegionButton::CreateQuarryFromBeacon) {
-                let accent = active || matches!(btn, RegionButton::CreateQuarryFromBeacon);
-                (
-                    UiRect {
-                        bottom: px(if accent { 2.0 } else { 1.0 }),
-                        top: px(1.0),
-                        left: px(1.0),
-                        right: px(1.0),
+        let (want_rect, next_border) = if matches!(
+            btn,
+            RegionButton::SetMode(_)
+                | RegionButton::CreateQuarryFromBeacon
+                | RegionButton::UpgradeBeaconT2
+        ) {
+            let is_upgrade = matches!(btn, RegionButton::UpgradeBeaconT2);
+            let accent = active
+                || matches!(
+                    btn,
+                    RegionButton::CreateQuarryFromBeacon | RegionButton::UpgradeBeaconT2
+                );
+            let rail_c = if is_upgrade { theme::AMBER } else { theme::CYAN };
+            (
+                UiRect {
+                    bottom: px(if accent { 2.0 } else { 1.0 }),
+                    top: px(1.0),
+                    left: px(1.0),
+                    right: px(1.0),
+                },
+                BorderColor {
+                    bottom: if accent {
+                        rail_c
+                    } else if interaction != Interaction::None {
+                        theme::CYAN.with_alpha(0.45)
+                    } else {
+                        theme::OPTICAL.frame
                     },
-                    BorderColor {
-                        bottom: if accent {
-                            theme::CYAN
-                        } else if interaction != Interaction::None {
-                            theme::CYAN.with_alpha(0.45)
-                        } else {
-                            theme::OPTICAL.frame
-                        },
-                        top: theme::OPTICAL.frame,
-                        left: theme::OPTICAL.frame,
-                        right: theme::OPTICAL.frame,
-                    },
-                )
-            } else {
+                    top: theme::OPTICAL.frame,
+                    left: theme::OPTICAL.frame,
+                    right: theme::OPTICAL.frame,
+                },
+            )
+        } else {
             (
                 UiRect::all(px(1.0)),
                 BorderColor::all(if active {
@@ -2573,7 +2609,11 @@ fn refresh_ui(
                 } else if geo.placing_beacon {
                     ("СБРОС СЕЙСМОМАЯКА · [H]".into(), theme::TEXT)
                 } else if let Some(b) = selected_beacon {
-                    (format!("СЕЙСМОМАЯК #{:02}", b.id + 1), theme::TEXT)
+                    if b.is_calibrated_t2() {
+                        (format!("ТОМОГРАФ #{:02} · Т2", b.id + 1), theme::TEXT)
+                    } else {
+                        (format!("СЕЙСМОМАЯК #{:02} · Т1", b.id + 1), theme::TEXT)
+                    }
                 } else if let Some(ref r) = selected_reg {
                     (format!("УЧАСТОК ДОБЫЧИ #{:02}", r.id + 1), theme::TEXT)
                 } else {
@@ -2594,7 +2634,11 @@ fn refresh_ui(
                         (format!("{:.0}с", geo.cooldown_s.ceil()), theme::AMBER)
                     }
                 } else if let Some(b) = selected_beacon {
-                    (format!("СКАН {:.0}с", b.remaining_s().ceil()), theme::CYAN)
+                    if b.is_calibrating() {
+                        (format!("КАЛИБР. {:.0}с", b.calibrating_s.ceil()), theme::AMBER)
+                    } else {
+                        (format!("СКАН {:.0}с", b.remaining_s().ceil()), theme::CYAN)
+                    }
                 } else if let Some(ref r) = selected_reg {
                     if r.finishing {
                         ("ДОРАБОТКА".into(), theme::AMBER)
@@ -2631,21 +2675,38 @@ fn refresh_ui(
                     }
                 } else if geo.placing_beacon {
                     (
-                        "ЛКМ по рельефу · акустический скан пластов R 28 м".into(),
+                        "ЛКМ по рельефу · 3D-рентген пластов R 64 м (помехи >40 м)".into(),
                         theme::MUTED,
                     )
                 } else if let Some(b) = selected_beacon {
+                    let r_m = b.radius_cells as f32 * 0.1;
+                    let c_m = b.clear_radius_f * 0.1;
                     if let Some(hot) = b.hotspot {
                         let depth_m = hot.depth_vox as f32 * 0.1;
-                        (
-                            format!(
-                                "R 28 м · Пик: {} (гл. {depth_m:.1} м)",
-                                geo_scan::stratum_name_ru(hot.mat)
-                            ),
-                            theme::TEXT,
-                        )
+                        let ore = geo_scan::stratum_short_name_ru(hot.mat);
+                        let depth_label = if hot.depth_vox <= 2 {
+                            "у верх.".to_string()
+                        } else if b.is_calibrated_t2() {
+                            format!("гл. {depth_m:.1} м")
+                        } else {
+                            format!("~{depth_m:.0} м")
+                        };
+                        if b.is_calibrated_t2() {
+                            (
+                                format!("R {r_m:.0} м (чётко {c_m:.0} м) · Пик: {ore} ({depth_label})"),
+                                theme::TEXT,
+                            )
+                        } else {
+                            (
+                                format!("R {r_m:.0} м (шум >{c_m:.0} м) · Пик: {ore} ({depth_label})"),
+                                theme::TEXT,
+                            )
+                        }
                     } else {
-                        ("R 28 м · Промышленных жил не обнаружено".into(), theme::MUTED)
+                        (
+                            format!("R {r_m:.0} м · Промышленных жил не обнаружено"),
+                            theme::MUTED,
+                        )
                     }
                 } else if let Some(ref r) = selected_reg {
                     let w = (r.max[0] - r.min[0]) as f32 * 0.1;
@@ -2666,8 +2727,15 @@ fn refresh_ui(
                 const NAMES: [&str; 4] = ["Феррит", "Жила", "Энерго", "Порода"];
                 let name = NAMES.get(idx).copied().unwrap_or("Порода");
                 let val = seg_raw.get(idx).copied().unwrap_or(0);
+                let qualitative_t1 =
+                    beacon_inspect && selected_beacon.is_some_and(|b| !b.is_calibrated_t2());
+                let display = if qualitative_t1 {
+                    geo_scan::qualitative_band_ru(val, idx == 3).to_string()
+                } else {
+                    economy_display::mass(val)
+                };
                 (
-                    format!("{name}: {}", economy_display::mass(val)),
+                    format!("{name}: {display}"),
                     if val > 0 { theme::TEXT } else { theme::MUTED },
                 )
             }
@@ -2693,25 +2761,40 @@ fn refresh_ui(
                             "Активно зондов: {}/{} · Длительность {:.0} с",
                             geo.beacons.len(),
                             geo_scan::MAX_BEACONS,
-                            geo_scan::BEACON_LIFETIME_S,
+                            geo_scan::T1_LIFETIME_S,
                         ),
                         theme::CYAN,
                     )
                 } else if let Some(b) = selected_beacon {
-                    let sv = b.survey;
-                    let s = if sv.expected_energy_boost > 0 {
-                        format!(
-                            "Потенциал: +{} · Энергобуст: +{}",
-                            economy_display::mass(sv.expected_mass_iu),
-                            economy_display::energy_work(sv.expected_energy_boost),
+                    if b.is_calibrating() {
+                        (
+                            "Калибровка Т2: расширение до R 84 м и точные замеры...".into(),
+                            theme::AMBER,
+                        )
+                    } else if !b.is_calibrated_t2() {
+                        (
+                            format!(
+                                "Оценка: {} · Т2 откроет точные замеры",
+                                geo_scan::qualitative_sector_rating_ru(&b.survey)
+                            ),
+                            theme::CYAN,
                         )
                     } else {
-                        format!(
-                            "Потенциал зоны: +{}",
-                            economy_display::mass(sv.expected_mass_iu)
-                        )
-                    };
-                    (s, theme::CYAN)
+                        let sv = b.survey;
+                        let s = if sv.expected_energy_boost > 0 {
+                            format!(
+                                "Потенциал: +{} · Энергобуст: +{}",
+                                economy_display::mass(sv.expected_mass_iu),
+                                economy_display::energy_work(sv.expected_energy_boost),
+                            )
+                        } else {
+                            format!(
+                                "Потенциал зоны: +{}",
+                                economy_display::mass(sv.expected_mass_iu)
+                            )
+                        };
+                        (s, theme::CYAN)
+                    }
                 } else if let Some(ref r) = selected_reg {
                     let rem: u64 = r.survey_iu.into_iter().fold(0u64, u64::saturating_add);
                     (
