@@ -764,58 +764,72 @@ fn format_local_status(
     if kind.is_rail() {
         if kind != RangeUnitKind::RailFieldFactory {
             if let Some(tid) = scene.sim.consist_of(id) {
-            let summary = scene
-                .sim
-                .published_rail
-                .as_ref()
-                .and_then(|pr| pr.trains.iter().find(|t| t.id == tid))
-                .map(|t| {
-                    let state = match t.state {
-                        sim_core::blast::rail::TrainState::Idle => "Стоянка",
-                        sim_core::blast::rail::TrainState::Moving => "В пути",
-                        sim_core::blast::rail::TrainState::WaitingSignal => "Ждёт сигнал",
-                        sim_core::blast::rail::TrainState::Loading => "Погрузка",
-                        sim_core::blast::rail::TrainState::Unloading => "Выгрузка",
-                        sim_core::blast::rail::TrainState::Boring => "Бурение",
-                        sim_core::blast::rail::TrainState::Bracing => "На опорах",
-                        sim_core::blast::rail::TrainState::Derailing
-                        | sim_core::blast::rail::TrainState::DerailSettled => "Сход",
+                let format_train_line =
+                    |lanes: u8,
+                     state: sim_core::blast::rail::TrainState,
+                     vel_cells_s: f32,
+                     mass_tons: u32,
+                     braced: bool| {
+                        let st_label = match state {
+                            sim_core::blast::rail::TrainState::Idle => "Стоянка",
+                            sim_core::blast::rail::TrainState::Moving => "В пути",
+                            sim_core::blast::rail::TrainState::WaitingSignal => "Ждёт сигнал",
+                            sim_core::blast::rail::TrainState::Loading => "Погрузка",
+                            sim_core::blast::rail::TrainState::Unloading => "Выгрузка",
+                            sim_core::blast::rail::TrainState::Boring => "Бурение",
+                            sim_core::blast::rail::TrainState::Bracing => "На опорах",
+                            sim_core::blast::rail::TrainState::Derailing
+                            | sim_core::blast::rail::TrainState::DerailSettled => "Сход",
+                        };
+                        let speed_ms = vel_cells_s * 0.1;
+                        let mut s = format!(
+                            "Состав #{tid} · {lanes} пол. · {st_label} · {speed_ms:.1} м/с · {mass_tons} т"
+                        );
+                        if braced {
+                            s.push_str(" · ОПОРЫ");
+                        }
+                        s
                     };
-                    let speed_ms = t.vel_cells_s as f32 * 0.1;
-                    let mut s = format!(
-                        "Состав #{tid} · {} пол. · {state} · {speed_ms:.1} м/с · {} т",
-                        t.lanes, t.total_mass_tons
-                    );
-                    if t.brace_ticks > 0 {
-                        s.push_str(" · ОПОРЫ");
-                    }
-                    s
-                })
-                .or_else(|| {
-                    scene.sim.rails.as_ref().and_then(|r| {
-                        r.trains.get(usize::from(tid))?.as_ref().map(|t| {
-                            format!(
-                                "Состав #{tid} · {} пол. · {} ваг. · {:.1} м/с",
-                                t.lanes,
-                                t.cars.len(),
-                                t.vel.to_f64_lossy() * 0.1
-                            )
-                        })
+                let summary = scene
+                    .sim
+                    .published_rail
+                    .as_ref()
+                    .and_then(|pr| pr.trains.iter().find(|t| t.id == tid))
+                    .map(|t| {
+                        format_train_line(
+                            t.lanes,
+                            t.state,
+                            t.vel_cells_s as f32,
+                            t.total_mass_tons,
+                            t.brace_ticks > 0,
+                        )
                     })
-                });
-            if let Some(mut line) = summary {
-                if let Some((held, cap)) = scene.sim.tank_fill(id) {
-                    if cap > 0 {
-                        line.push_str(&format!(
-                            " · Руда {} / {}",
-                            economy_display::mass(held),
-                            economy_display::mass(cap)
-                        ));
+                    .or_else(|| {
+                        scene.sim.rails.as_ref().and_then(|r| {
+                            r.trains.get(usize::from(tid))?.as_ref().map(|t| {
+                                format_train_line(
+                                    t.lanes,
+                                    t.state,
+                                    t.vel.to_f64_lossy() as f32,
+                                    t.total_mass_tons,
+                                    t.brace_ticks > 0,
+                                )
+                            })
+                        })
+                    });
+                if let Some(mut line) = summary {
+                    if let Some((held, cap)) = scene.sim.tank_fill(id) {
+                        if cap > 0 {
+                            line.push_str(&format!(
+                                " · Руда {} / {}",
+                                economy_display::mass(held),
+                                economy_display::mass(cap)
+                            ));
+                        }
                     }
+                    return line;
                 }
-                return line;
             }
-        }
         }
         return match kind {
             RangeUnitKind::RailDepot => {
@@ -866,10 +880,25 @@ fn format_local_status(
                 }
             }
             RangeUnitKind::RailFieldFactory => {
-                if scene.sim.is_mounted_on_rail(id) {
-                    "Полевой цех на платформе · бортовые вагоны (выпуск на стоянке)".into()
+                let prod_suffix = if let Some((elapsed, total, _, _)) = scene.sim.production_progress(id) {
+                    let pct = if total > 0 {
+                        (u64::from(elapsed) * 100 / u64::from(total)).min(100)
+                    } else {
+                        0
+                    };
+                    let q_len = scene.sim.production_queue(id).map_or(1, |q| q.len());
+                    format!(" · сборка {pct}% (очередь {q_len})")
                 } else {
-                    "Полевой цех · [M] монтаж на бронеплатформу".into()
+                    String::new()
+                };
+                if scene.sim.is_mounted_on_rail(id) {
+                    format!(
+                        "Полевой цех на платформе · бортовые вагоны{prod_suffix} · [U] демонтаж"
+                    )
+                } else {
+                    format!(
+                        "Полевой цех{prod_suffix} · [M] монтаж на бронеплатформу"
+                    )
                 }
             }
             _ => "Ж/Д модуль".into(),

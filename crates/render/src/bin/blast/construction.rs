@@ -242,7 +242,7 @@ pub(super) enum Context {
 pub struct Catalog {
     context: Context,
     legacy_requested: bool,
-    planned_rail_lanes: Option<u8>,
+    planned_rail_form: Option<(Option<u8>, u8)>,
     aux_visible: bool,
     generation: u64,
     tier: u8,
@@ -695,9 +695,11 @@ struct LiveQuote {
 }
 
 /// Use the same dimensions for the label, the hover tooltip and the order.
-fn deck_form(planned: Option<u8>, depot_lanes: u8) -> (u8, u8) {
+fn deck_form(planner: Option<&super::rail::RailPlanner>, depot_lanes: u8) -> (u8, u8) {
+    let planned = planner.and_then(|p| p.active.then_some(p.lanes).or(p.depot_lanes_override));
     let lanes = planned.unwrap_or(depot_lanes).clamp(1, depot_lanes.max(1));
-    (lanes, if lanes >= 2 { 3 } else { 2 })
+    let slots = planner.map_or(if lanes >= 2 { 3 } else { 2 }, |p| p.depot_len_slots.clamp(2, 4));
+    (lanes, slots)
 }
 
 fn live_quote(
@@ -705,6 +707,7 @@ fn live_quote(
     sim: &BlastRange,
     available_mass: Option<u64>,
     kind: RangeUnitKind,
+    rail_planner: Option<&super::rail::RailPlanner>,
 ) -> LiveQuote {
     let generation_per_sec = sim.economic_rules().generation(kind);
     let mut locked_tier = None;
@@ -713,7 +716,7 @@ fn live_quote(
             locked_tier = required_factory_tier(sim, actor, kind);
             let quote = if matches!(kind, RangeUnitKind::RailDeck | RangeUnitKind::RailLoco) {
                 sim.rail_depot_options(actor).and_then(|(width, _)| {
-                    let (lanes, slots) = deck_form(c.planned_rail_lanes, width);
+                    let (lanes, slots) = deck_form(rail_planner, width);
                     sim.rail_car_quote(actor, kind, lanes, slots)
                 })
             } else {
@@ -1021,9 +1024,14 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
 }
 
 /// Details use live economic quotes, never copied balance constants.
-fn recipe_details(c: &Catalog, sim: &BlastRange, kind: RangeUnitKind) -> String {
+fn recipe_details(
+    c: &Catalog,
+    sim: &BlastRange,
+    kind: RangeUnitKind,
+    rail_planner: Option<&super::rail::RailPlanner>,
+) -> String {
     let available = available_mass_for(c.context, sim, None);
-    let q = live_quote(c, sim, available, kind);
+    let q = live_quote(c, sim, available, kind, rail_planner);
     let mut info = format!("{}\u{00a0}·\u{00a0}T{}", name(kind).to_uppercase(), tier(kind));
     let mass_str = q
         .mass
@@ -1066,7 +1074,11 @@ fn recipe_details(c: &Catalog, sim: &BlastRange, kind: RangeUnitKind) -> String 
 pub fn tooltip(
     c: Res<Catalog>,
     panel: Res<panel::Panel>,
-    (scene, publication): (Res<Scene>, Option<Res<super::ui_snapshot::UiSnapshot>>),
+    (scene, publication, rail_planner): (
+        Res<Scene>,
+        Option<Res<super::ui_snapshot::UiSnapshot>>,
+        Option<Res<super::rail::RailPlanner>>,
+    ),
     time: Res<Time>,
     scale: Res<UiScale>,
     mut spatial: ResMut<spatial_ui::State>,
@@ -1208,10 +1220,10 @@ pub fn tooltip(
         }
 
         let available = available_mass_for(c.context, &scene.sim, publication.as_deref());
-        let q = live_quote(&c, &scene.sim, available, kind);
+        let q = live_quote(&c, &scene.sim, available, kind, rail_planner.as_deref());
 
         if !labels.is_empty() {
-            let full = recipe_details(&c, &scene.sim, kind);
+            let full = recipe_details(&c, &scene.sim, kind, rail_planner.as_deref());
             let body: Vec<&str> = full
                 .lines()
                 .skip(1)
@@ -1353,7 +1365,7 @@ fn execute_recipe_choice(
     panel: &mut panel::Panel,
     edit: &mut Workshop,
     force_new_train: bool,
-    planner_lanes: Option<u8>,
+    rail_planner: Option<&super::rail::RailPlanner>,
 ) -> bool {
     let list = choices(c, &scene.sim);
     let per_page = c.per_page.max(1);
@@ -1376,7 +1388,7 @@ fn execute_recipe_choice(
             (1, [None; modding::rail::MAX_RAIL_LANES as usize])
         };
         let depot_lanes = depot_lanes.clamp(1, modding::rail::MAX_RAIL_LANES);
-        let (deck_lanes, deck_slots) = deck_form(planner_lanes, depot_lanes);
+        let (deck_lanes, deck_slots) = deck_form(rail_planner, depot_lanes);
         // Only a deck widens the consist on coupling. Alt always requests a separate train.
         let modular = matches!(kind, RangeUnitKind::RailDeck | RangeUnitKind::RailLoco);
         let width = if modular { deck_lanes } else { 1 };
@@ -1401,7 +1413,9 @@ fn execute_recipe_choice(
             }
         }
         scene.notice = if is_rail_depot && accepted > 0 {
-            let width_tag = if modular {
+            let width_tag = if kind == RangeUnitKind::RailDeck {
+                format!(" ({deck_lanes}×{deck_slots})")
+            } else if modular {
                 format!(" ({deck_lanes} пут.)")
             } else {
                 String::new()
@@ -1534,9 +1548,11 @@ pub fn input(
             }
         }
     }
-    let planned = rail_planner.as_ref().map(|p| p.lanes);
-    if c.planned_rail_lanes != planned {
-        c.planned_rail_lanes = planned;
+    let planned = rail_planner.as_ref().map(|p| (
+        p.active.then_some(p.lanes).or(p.depot_lanes_override), p.depot_len_slots,
+    ));
+    if c.planned_rail_form != planned {
+        c.planned_rail_form = planned;
     }
     let next = if lab.active() || pilot.active() || menu.as_ref().is_some_and(|m| m.shown()) {
         Context::Hidden
@@ -1697,7 +1713,7 @@ pub fn input(
                     &mut panel,
                     &mut edit,
                     alt_held,
-                    planned,
+                    rail_planner.as_deref(),
                 ) {
                     selected = true;
                 }
@@ -1736,10 +1752,11 @@ pub fn input(
         }
     }
 
-    // Recipe slot hotkeys Q W E R T Y U I O ONLY when NOT placing a building (so Q/E stay free for preview yaw).
+    // Recipe slot hotkeys Q W E R T Y U I O ONLY when NOT placing a building and NOT in rail planner (`P1-19`).
     if c.pending.is_none()
         && !alt_held
         && !edit.editing
+        && !rail_planner.as_ref().is_some_and(|p| p.active)
         && !knobs.as_ref().is_some_and(|k| k.editing.is_some())
         && (!ctrl_held || matches!(next, Context::Factory(_)))
     {
@@ -1775,7 +1792,7 @@ pub fn input(
                     &mut panel,
                     &mut edit,
                     alt_held,
-                    planned,
+                    rail_planner.as_deref(),
                 ) {
                     selected = true;
                 }
@@ -3179,7 +3196,11 @@ pub fn refresh(
         Option<Res<Time>>,
         Option<Res<UiScale>>,
     ),
-    (scene, publication): (Res<Scene>, Option<Res<super::ui_snapshot::UiSnapshot>>),
+    (scene, publication, rail_planner): (
+        Res<Scene>,
+        Option<Res<super::ui_snapshot::UiSnapshot>>,
+        Option<Res<super::rail::RailPlanner>>,
+    ),
     panel: Res<panel::Panel>,
     edit: Res<Workshop>,
     lab: Res<laboratory::Laboratory>,
@@ -3693,7 +3714,7 @@ pub fn refresh(
     let available_mass = available_mass_for(context, &scene.sim, publication.as_deref());
     let slot_quotes: Vec<LiveQuote> = page
         .iter()
-        .map(|&k| live_quote(&c, &scene.sim, available_mass, k))
+        .map(|&k| live_quote(&c, &scene.sim, available_mass, k, rail_planner.as_deref()))
         .collect();
     let slot_counts: Vec<usize> = page
         .iter()
@@ -4416,7 +4437,7 @@ pub fn refresh(
                     "ЛКМ — разместить · Shift — очередь построек · ПКМ / Esc — закрыть размещение".into()
                 } else if let Context::Factory(actor) = context {
                     if scene.sim.units[actor].kind == RangeUnitKind::RailDepot {
-                        "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый состав · [/] в планировщике — ширина платформы или локомотива.".into()
+                        "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый · [/] — ширина · Shift+[/] — длина (2..4 секц.).".into()
                     } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory {
                         if scene.sim.is_mounted_on_rail(actor) {
                             "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()

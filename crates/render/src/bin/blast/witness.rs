@@ -2132,7 +2132,12 @@ fn build_body(
             Some(s) => (&pristine.segments[s].body.vol, &body.vol),
             None => (&pristine.vol, &unit.body.vol),
         };
+        let dims_match = (before.nx, before.ny, before.nz, pristine.mm)
+            == (now.nx, now.ny, now.nz, unit.body.mm);
         let lost = |v: Vec3| {
+            if !dims_match {
+                return false;
+            }
             let [x, y, z] = v.floor().as_ivec3().to_array().map(|q| q as usize);
             x < before.nx as usize && y < before.ny as usize && z < before.nz as usize
                 && before.get(x, y, z)

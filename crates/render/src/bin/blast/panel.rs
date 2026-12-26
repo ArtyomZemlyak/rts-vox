@@ -1429,9 +1429,10 @@ pub fn actions(
         Option<Res<frontend::Menu>>,
         Option<ResMut<render::world_light::Mood>>,
     ),
-    (pilot, catalog, mut mouse, cameras): (
+    (pilot, catalog, rail_planner, mut mouse, cameras): (
         Option<Res<pilot::Pilot>>,
         Option<Res<construction::Catalog>>,
+        Option<Res<super::rail::RailPlanner>>,
         Option<ResMut<ButtonInput<MouseButton>>>,
         Query<(&Camera, &GlobalTransform), With<GasCamera>>,
     ),
@@ -1513,7 +1514,9 @@ pub fn actions(
 
     // Combat command matrix hotkeys: M (Move), T/F (Attack), S (Stop), P (Patrol), D/A (Fire-at-will), I (More).
     let mut hotkey_actions: Vec<Action> = Vec::new();
-    let command_keys = command_keys_enabled(scene.sim.battle_mode(), &edit, pilot.as_deref(), overrides.as_deref(), catalog.as_deref());
+    let rail_planning = rail_planner.as_ref().is_some_and(|r| r.active);
+    let command_keys = !rail_planning
+        && command_keys_enabled(scene.sim.battle_mode(), &edit, pilot.as_deref(), overrides.as_deref(), catalog.as_deref());
     let catalog_open = catalog.as_ref().is_some_and(|c| !c.is_hidden());
     let ctrl_or_alt = keys.pressed(KeyCode::ControlLeft)
         || keys.pressed(KeyCode::ControlRight)

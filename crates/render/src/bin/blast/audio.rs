@@ -522,6 +522,9 @@ struct AudioObserver {
     rail_loop_entity: Option<Entity>,
     prev_train_speeds: BTreeMap<u16, i32>,
     prev_train_cars: BTreeMap<u16, usize>,
+    prev_train_states: BTreeMap<u16, sim_core::blast::rail::TrainState>,
+    prev_train_braking: BTreeMap<u16, bool>,
+    last_horn_tick: BTreeMap<u16, u32>,
     clock_secs: f32,
     ui_serial: u32,
     /// Prevent spamming build/birth chimes on the very first observed frame.
@@ -547,6 +550,9 @@ impl AudioObserver {
             .collect();
         self.prev_train_speeds.clear();
         self.prev_train_cars.clear();
+        self.prev_train_states.clear();
+        self.prev_train_braking.clear();
+        self.last_horn_tick.clear();
         self.primed = true;
     }
 
@@ -1201,40 +1207,100 @@ fn observe_and_play(
                 ));
             }
 
-            // Railways: locomotive departure horn, air-brake hiss, and coupler clank.
+            // Railways: locomotive departure horn (state transition + cooldown, never on wrecks),
+            // braking-onset air-brake hiss (single trigger per braking event, `P1-20`), and coupler clank.
             let mut next_train_speeds = BTreeMap::new();
             let mut next_train_cars = BTreeMap::new();
-            let mut observe_train_sfx = |tid: u16, vel: i32, cars: usize, pos: Vec3| {
-                if let Some(&prev_v) = obs.prev_train_speeds.get(&tid) {
-                    if prev_v < 2 && vel >= 4 {
-                        requests.push(PlayRequest::world(SfxKind::RailHorn, pos, sim.tick ^ u32::from(tid)));
-                    } else if prev_v >= 20 && vel + 2 <= prev_v {
-                        requests.push(PlayRequest::world(SfxKind::RailBrakeHiss, pos, sim.tick ^ u32::from(tid)));
+            let mut next_train_states = BTreeMap::new();
+            let mut next_train_braking = BTreeMap::new();
+            let mut observe_train_sfx = |tid: u16,
+                                         state: sim_core::blast::rail::TrainState,
+                                         vel: i32,
+                                         cars: usize,
+                                         alive: bool,
+                                         pos: Vec3| {
+                use sim_core::blast::rail::TrainState;
+                let derailed = matches!(state, TrainState::Derailing | TrainState::DerailSettled);
+                if alive && !derailed {
+                    if let Some(&prev_st) = obs.prev_train_states.get(&tid) {
+                        let was_stopped = matches!(
+                            prev_st,
+                            TrainState::Idle
+                                | TrainState::WaitingSignal
+                                | TrainState::Loading
+                                | TrainState::Unloading
+                        );
+                        let horn_ready = obs
+                            .last_horn_tick
+                            .get(&tid)
+                            .is_none_or(|&t| sim.tick.saturating_sub(t) >= 60);
+                        if was_stopped && state == TrainState::Moving && horn_ready {
+                            requests.push(PlayRequest::world(
+                                SfxKind::RailHorn,
+                                pos,
+                                sim.tick ^ u32::from(tid),
+                            ));
+                            obs.last_horn_tick.insert(tid, sim.tick);
+                        }
                     }
-                }
-                if let Some(&prev_c) = obs.prev_train_cars.get(&tid) {
-                    if cars != prev_c {
-                        requests.push(PlayRequest::world(SfxKind::RailCouplerClank, pos, sim.tick ^ u32::from(tid)));
+                    let is_braking = obs
+                        .prev_train_speeds
+                        .get(&tid)
+                        .is_some_and(|&prev_v| prev_v >= 20 && vel + 2 <= prev_v);
+                    let was_braking = obs.prev_train_braking.get(&tid).copied().unwrap_or(false);
+                    if is_braking && !was_braking {
+                        requests.push(PlayRequest::world(
+                            SfxKind::RailBrakeHiss,
+                            pos,
+                            sim.tick ^ u32::from(tid),
+                        ));
+                    }
+                    next_train_braking.insert(tid, is_braking);
+                    if let Some(&prev_c) = obs.prev_train_cars.get(&tid) {
+                        if cars != prev_c {
+                            requests.push(PlayRequest::world(
+                                SfxKind::RailCouplerClank,
+                                pos,
+                                sim.tick ^ u32::from(tid),
+                            ));
+                        }
                     }
                 }
                 next_train_speeds.insert(tid, vel);
                 next_train_cars.insert(tid, cars);
+                next_train_states.insert(tid, state);
             };
             if let Some(pr) = sim.published_rail.as_ref() {
                 for t in &pr.trains {
                     if let Some(u) = t.lead_unit.and_then(|uid| sim.units.get(uid)) {
-                        observe_train_sfx(t.id, t.vel_cells_s, t.car_units.len(), fx_point(u.motion.pos));
+                        observe_train_sfx(
+                            t.id,
+                            t.state,
+                            t.vel_cells_s,
+                            t.car_units.len(),
+                            u.status.alive,
+                            fx_point(u.motion.pos),
+                        );
                     }
                 }
             } else if let Some(r) = sim.rails.as_ref() {
                 for t in r.trains.iter().flatten() {
                     if let Some(u) = t.cars.first().and_then(|c| sim.units.get(c.unit_id)) {
-                        observe_train_sfx(t.id, t.vel.to_int_trunc(), t.cars.len(), fx_point(u.motion.pos));
+                        observe_train_sfx(
+                            t.id,
+                            t.state,
+                            t.vel.to_int_trunc(),
+                            t.cars.len(),
+                            u.status.alive,
+                            fx_point(u.motion.pos),
+                        );
                     }
                 }
             }
             obs.prev_train_speeds = next_train_speeds;
             obs.prev_train_cars = next_train_cars;
+            obs.prev_train_states = next_train_states;
+            obs.prev_train_braking = next_train_braking;
 
             // Construction / unit production completion chime
             let mut built = false;

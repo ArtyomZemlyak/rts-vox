@@ -28,6 +28,7 @@ enum Work {
     Depot {
         ticks: u32,
         build: u32,
+        paid: u64,
         cost: u64,
     },
     Construction {
@@ -38,8 +39,10 @@ enum Work {
 impl Work {
     fn detail(&self) -> String {
         match *self {
-            Self::Depot { cost, .. } => format!(
-                "При выдаче {} массы", economy_display::mass_cost(cost)
+            Self::Depot { paid, cost, .. } => format!(
+                "Оплачено {} / {} массы",
+                economy_display::mass_cost(paid),
+                economy_display::mass_cost(cost)
             ),
             Self::Production {
                 ticks,
@@ -88,8 +91,8 @@ impl Work {
     }
 }
 
-/// A railway depot charges the entire body on delivery. The last tick
-/// retries if the bay is occupied or the store lacks the full price.
+/// Only funded ticks complete. The last tick waits for a valid bay
+/// and commits the remaining matter when the rolling stock can leave.
 pub(super) fn depot_time(ticks: u32, build: u32) -> String {
     if ticks.saturating_add(1) >= build {
         "выдача".into()
@@ -194,7 +197,7 @@ pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
             let progress = current.map_or(0, |p| progress_percent(depot, p));
             let work = current.map(|(ticks, build, paid, cost)| {
                 if depot {
-                    Work::Depot { ticks, build, cost }
+                    Work::Depot { ticks, build, paid, cost }
                 } else {
                     Work::Production { ticks, build, paid, cost }
                 }
@@ -1291,12 +1294,18 @@ mod tests {
         assert_eq!(progress_percent(true, half), 50);
         assert_eq!(progress_percent(false, half), 0);
         assert_eq!(progress_percent(false, (36_000, 72_000, 39, 100)), 39);
-        let last = Work::Depot { ticks: 71_999, build: 72_000, cost: 100 };
+        let last = Work::Depot { ticks: 71_999, build: 72_000, paid: 99, cost: 100 };
         assert_eq!(last.eta(), "выдача");
         assert!(!last.ready());
-        assert!(!last.detail().contains("0%"));
-        assert_eq!(deck_form(Some(8), 3), (3, 3));
-        assert_eq!(deck_form(Some(1), 3), (1, 2));
+        assert!(last.detail().contains(&economy_display::mass_cost(99)));
+        let mut planner = super::super::super::rail::RailPlanner::default();
+        planner.depot_lanes_override = Some(8);
+        planner.depot_len_slots = 4;
+        assert_eq!(deck_form(Some(&planner), 3), (3, 4));
+        planner.active = true;
+        planner.lanes = 1;
+        planner.adjust_depot_slots(-2);
+        assert_eq!(deck_form(Some(&planner), 3), (1, 2));
         assert_eq!(deck_form(None, 2), (2, 3));
     }
 

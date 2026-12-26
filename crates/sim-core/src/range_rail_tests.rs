@@ -26,6 +26,7 @@ fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: V
     layout.shields.clear();
     layout.course = None;
     layout.battle = true;
+    layout.endless_battle = true;
     layout.units = vec![
         RangeUnitDef {
             kind: RangeUnitKind::Base,
@@ -343,12 +344,13 @@ fn moving_buildings_on_wide_deck_and_one_way_mobile_shield() {
         .cars[1]
         .unit_id;
 
-    // Mount real TurretT1, PowerPlantT1, and ArtilleryTurretT2 directly onto the 3-lane RailDeck!
+    // Mount real TurretT1, PowerPlantT1, and ArtilleryTurretT2 directly onto the 3-lane RailDeck
+    // with non-overlapping deck placements!
     assert_eq!(
         r.execute_command(Command::MountOnRailDeck {
             deck: deck_uid,
             building: turret_id,
-            offset: [20, 16, -24],
+            offset: [56, 16, -34],
             yaw: 0,
         }),
         Outcome::Applied
@@ -357,7 +359,7 @@ fn moving_buildings_on_wide_deck_and_one_way_mobile_shield() {
         r.execute_command(Command::MountOnRailDeck {
             deck: deck_uid,
             building: plant_id,
-            offset: [-20, 16, 24],
+            offset: [0, 16, 36],
             yaw: 0,
         }),
         Outcome::Applied
@@ -366,7 +368,7 @@ fn moving_buildings_on_wide_deck_and_one_way_mobile_shield() {
         r.execute_command(Command::MountOnRailDeck {
             deck: deck_uid,
             building: arty_id,
-            offset: [0, 16, 0],
+            offset: [-36, 16, -24],
             yaw: 0,
         }),
         Outcome::Applied
@@ -1337,7 +1339,7 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
     let factory_uid = 4usize;
     let plant_uid = 5usize;
 
-    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 2, true)
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [820, 16, 400]], 4, true)
         .unwrap();
     // RailLoader was auto-registered as LoadToTrain by BuildRail!
     assert_eq!(r.rails.as_ref().unwrap().loaders.len(), 1);
@@ -1354,17 +1356,17 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         Outcome::Applied
     );
 
-    // Spawn 2-lane consist right under loader: loco + deck (carrying factory + plant) + empty wagon.
+    // Spawn 3-lane consist right under loader: loco + wide 3x3 deck (carrying factory + plant) + empty wagon.
     let tid = r
         .spawn_rail_train_at(
             true,
-            2,
+            4,
             0,
             Fx::from_int(260),
             1,
             &[
                 (RangeUnitKind::RailLoco, 1, 2),
-                (RangeUnitKind::RailDeck, 2, 3),
+                (RangeUnitKind::RailDeck, 4, 3),
                 (RangeUnitKind::RailWagon, 1, 2),
             ],
         )
@@ -1376,16 +1378,31 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         r.execute_command(Command::MountOnRailDeck {
             deck: deck_uid,
             building: factory_uid,
-            offset: [-10, 16, 0],
+            offset: [0, 16, -23],
             yaw: 0,
         }),
         Outcome::Applied
     );
+    // Different anchors can still overlap. The mouse picker uses
+    // this same test and must find a supported alternative.
+    for offset in [[0, 16, 0], [0, 1, 50], [0, 16, 77]] {
+        assert_eq!(
+            r.execute_command(Command::MountOnRailDeck {
+                deck: deck_uid,
+                building: plant_uid,
+                offset,
+                yaw: 0,
+            }),
+            Outcome::Rejected
+        );
+    }
+    let suggested = r.rail_deck_slot(deck_uid, plant_uid, 0).unwrap();
+    assert!(suggested[2] >= 47 || suggested[0].unsigned_abs() >= 70);
     assert_eq!(
         r.execute_command(Command::MountOnRailDeck {
             deck: deck_uid,
             building: plant_uid,
-            offset: [36, 16, 0],
+            offset: [0, 16, 50],
             yaw: 0,
         }),
         Outcome::Applied
@@ -1420,7 +1437,7 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         let height = r.rails.as_ref().unwrap().tuning.deck_height_cells;
         assert_eq!(
             view.rail_deck_layout(deck_uid),
-            Some((height, vec![[-10, 0], [36, 0]]))
+            Some((height, vec![[0, -23], [0, 50]]))
         );
         assert_eq!(view.production_accessible_matter(factory_uid), Some(wagon_held));
     }
@@ -1535,10 +1552,18 @@ fn rail_frontline_ron_scenario_loads_and_steps_cleanly() {
     let mut r = BlastRange::with_layout(cfg.clone(), layout).expect("frontline scenario builds");
     r.start_battle().unwrap();
     let rails = r.rails.as_ref().expect("layout.rails initialized RailNetwork");
-    assert_eq!(rails.edges.iter().flatten().count(), 3);
+    assert_eq!(rails.edges.iter().flatten().count(), 4);
+    assert_eq!(rails.depots.len(), 1);
+    assert_eq!(rails.depots[0].lanes, 3);
+    assert_eq!(
+        rails.loaders.len(),
+        2,
+        "frontline scenario must register both base UnloadFromTrain and quarry LoadToTrain loaders"
+    );
     assert!(
-        !rails.depots.is_empty() && !rails.loaders.is_empty(),
-        "authored RailDepot and RailLoader must auto-register on layout load"
+        rails.loaders.iter().any(|l| l.mode == LoaderMode::UnloadFromTrain)
+            && rails.loaders.iter().any(|l| l.mode == LoaderMode::LoadToTrain),
+        "frontline scenario must auto-configure base unload and quarry load modes"
     );
     assert!(
         rails.sections.iter().flatten().any(|s| s.kind == SectionKind::Trench),
@@ -1659,6 +1684,12 @@ fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
         yaw: 0,
     };
     // A malformed order must not create a mount, shield, or partial payment.
+    let height = r.units[kupel_uid].motion.pos[1];
+    let standing = r.units[deck_uid].motion.pos[1];
+    r.units[kupel_uid].motion.pos[1] = standing.add(Fx::from_int(129));
+    assert_eq!(r.execute_command(mount([0, 16, 0])), Outcome::Rejected);
+    r.units[kupel_uid].motion.pos[1] = height;
+    assert!(r.rail_deck_slot(deck_uid, kupel_uid, fx::angle::FULL / 8).is_none());
     assert_eq!(r.execute_command(mount([i32::MIN, 0, 0])), Outcome::Rejected);
     assert_eq!(r.execute_command(mount([0, 0, i32::MIN])), Outcome::Rejected);
     let at = usize::from(tid);
@@ -1923,5 +1954,522 @@ fn rail_review_fixes_security_tunnel_rock_check_depot_cancel_and_loader_haul_res
     assert_eq!(pr.sections[0].sample_stride_cells, 16);
     assert_eq!(pr.sections[0].s0_cells, 0);
     assert_eq!(pr.trains[0].edge, 0);
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn carbon_p0_crossing_overflow_mounted_collapse_and_dead_train_retirement() {
+    let mut r = flat_rail_range(
+        [1024, 128, 1024],
+        Vec::new(),
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [400, 16, 260],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::TurretT1,
+                allied: true,
+                at: [300, 16, 260],
+                weapon: None,
+            },
+        ],
+    );
+    let tank_uid = 2usize;
+    let turret_uid = 3usize;
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [860, 16, 400]], 3, true)
+        .unwrap();
+    assert_eq!(
+        r.execute_command(Command::AddRailCrossing { edge: 0, s: 280 }),
+        Outcome::Applied
+    );
+
+    // P0-01: distant destination (`|dx|, |dz| > 2000`) must not overflow in `crossing_holds_unit`.
+    r.units[tank_uid].motion.destination = Some([4800, 4800]);
+    let _ = r.crossing_holds_unit(tank_uid);
+
+    // Spawn a custom 3x3 RailDeck consist and mount a TurretT1 onto it.
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            3,
+            0,
+            Fx::from_int(300),
+            1,
+            &[(RangeUnitKind::RailDeck, 3, 3)],
+        )
+        .unwrap();
+    let deck_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[0]
+        .unit_id;
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: turret_uid,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+
+    // Destroy the RailDeck core canonically and step so mounted collapse + dead-train retirement run!
+    {
+        let u = &mut r.units[deck_uid];
+        let root_before = u.removed.len();
+        let seg_before = u.seg_removed.len();
+        let (nx, ny, nz) = (
+            usize::from(u.body.vol.nx),
+            usize::from(u.body.vol.ny),
+            usize::from(u.body.vol.nz),
+        );
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    if u.body.vol.get(x, y, z) && u.body.part_at(x, y, z) == voxel::Part::Core {
+                        let k = [x as u8, y as u8, z as u8];
+                        if u.body.remove(x, y, z) {
+                            u.removed.push(k);
+                        }
+                    }
+                }
+            }
+        }
+        u.refresh_damage(deck_uid);
+        r.matter
+            .annihilate_removed(deck_uid, &r.units[deck_uid], root_before, seg_before);
+    }
+    r.step();
+    assert!(r.matter.economy.ledger.balanced());
+
+    // P0-02: mounted TurretT1 must be canonically dead (0 core voxels, !alive).
+    assert!(
+        !r.units[turret_uid].status.alive,
+        "mounted building must collapse when host RailDeck is destroyed"
+    );
+    // NEW-P0-1: 100%-destroyed train must retire and release edge lane reservations.
+    let rails = r.rails.as_ref().unwrap();
+    assert!(
+        rails.trains[usize::from(tid)].is_none(),
+        "train with all cars dead must retire and free its slot"
+    );
+    assert!(
+        rails.edges[0]
+            .as_ref()
+            .unwrap()
+            .lane_reservations
+            .iter()
+            .all(Option::is_none),
+        "retired dead train must release all lane reservations"
+    );
+
+    // P0-02 + NEW-P0-2: snapshot/restore after retirement of custom 3x3 RailDeck & collapsed turret
+    // must restore bit-exactly without resurrecting the turret or mismatching body tables!
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let snap = r.snapshot();
+    let restored = BlastRange::restore(cfg, &snap)
+        .expect("snapshot with retired custom 3x3 RailDeck & collapsed mounted turret must restore");
+    assert!(!restored.units[turret_uid].status.alive);
+    assert_eq!(r.state_hash(), restored.state_hash());
+}
+
+#[test]
+fn carbon_p0_underpass_hunt_restore_envelope99_isolation_and_replica_near_rail() {
+    let mut r = flat_rail_range(
+        [1024, 160, 1024],
+        vec![
+            RangeBlock {
+                min: [120, 16, 340],
+                max: [260, 56, 460],
+                material: 6,
+            },
+            RangeBlock {
+                min: [620, 16, 340],
+                max: [780, 56, 460],
+                material: 6,
+            },
+        ],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [440, 16, 260],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: false,
+                at: [440, 16, 560],
+                weapon: None,
+            },
+        ],
+    );
+    let allied_tank = 2usize;
+    let enemy_tank = 3usize;
+    r.add_prebuilt_rail_for_test(&[[180, 56, 400], [700, 56, 400]], 1, true)
+        .unwrap();
+    assert_eq!(
+        r.execute_command(Command::Order {
+            actor: allied_tank,
+            order: super::battle::Order::Attack(enemy_tank),
+            destination: None,
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..8 {
+        r.step();
+    }
+
+    // P0-03: active Hunt crossing under an elevated rail bridge restores bit-exactly!
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let snap = r.snapshot();
+    let mut restored = BlastRange::restore(cfg.clone(), &snap).expect("underpass Hunt restores");
+    assert_eq!(r.state_hash(), restored.state_hash());
+    for _ in 0..6 {
+        r.step();
+        restored.step();
+    }
+    assert_eq!(r.state_hash(), restored.state_hash());
+
+    // P0-08: client replica (`rails == None`, `published_rail == Some`) answers `near_allied_rail`.
+    let mut frame = super::published_frame::PublishedSimFrame::default();
+    r.export_published_frame(&mut frame);
+    let mut replica = BlastRange::restore(cfg.clone(), &snap).unwrap();
+    replica.set_replica_mode(true);
+    replica.rails = None;
+    replica.apply_published_frame(&mut frame);
+    assert!(replica.rails.is_none());
+    assert!(
+        replica.near_allied_rail([440, 16, 400], true),
+        "replica must recognize allied rail proximity from published_rail"
+    );
+    assert!(!replica.near_allied_rail([900, 16, 900], true));
+
+    // P0-04: Envelope 99 must reject aliased container IDs (e.g. loader buffer == allied store).
+    let store_id = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    let bad_rails = {
+        let mut clone = r.rails.clone().unwrap();
+        clone.loaders.push(super::rail::RailLoaderState {
+            unit_id: allied_tank,
+            edge: 0,
+            s: Fx::from_int(200),
+            allied: true,
+            mode: LoaderMode::LoadToTrain,
+            buffer: store_id,
+        });
+        clone
+    };
+    let mut non_rail = std::collections::BTreeSet::new();
+    non_rail.insert(store_id);
+    let bad_snap = super::rail::SavedRailEnvelope {
+        network: bad_rails,
+        dynamic_spans: Vec::new(),
+        owned_shields: Vec::new(),
+        custom_bodies: Vec::new(),
+    };
+    assert!(
+        !bad_snap.validate_against(
+            r.size(),
+            &r.units,
+            |id| r.allied(id),
+            &r.matter.economy.ledger,
+            &non_rail,
+        ),
+        "validate_against must reject a loader buffer aliasing the allied store container"
+    );
+}
+
+#[test]
+fn carbon_p0_borer_post_flush_credit_full_hopper_pause_and_zero_pulverised() {
+    let ore_mountain = RangeBlock {
+        min: [340, 16, 300],
+        max: [620, 96, 500],
+        material: 17,
+    };
+    let mut r = flat_rail_range([1024, 160, 1024], vec![ore_mountain], Vec::new());
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [336, 16, 400]], 1, true)
+        .unwrap();
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            1,
+            0,
+            Fx::from_int(210),
+            1,
+            &[(RangeUnitKind::RailBorer, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+        )
+        .unwrap();
+    // Fill borer & wagon hoppers almost to capacity so the borer must credit confirmed digs
+    // and then pause cleanly without ever pulverising rock!
+    let (borer_cid, wagon_cid) = {
+        let t = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap();
+        (t.cars[0].cargo.unwrap(), t.cars[1].cargo.unwrap())
+    };
+    let cap_b = r.matter.economy.ledger.room(borer_cid);
+    let cap_w = r.matter.economy.ledger.room(wagon_cid);
+    r.matter.economy.ledger.generate(borer_cid, cap_b);
+    r.matter.economy.ledger.generate(wagon_cid, cap_w.saturating_sub(25_000));
+    let pulv_before = r.matter.economy.ledger.sunk(crate::matter::Sink::Pulverised);
+
+    assert_eq!(
+        r.execute_command(Command::ToggleRailBore {
+            train: tid,
+            enabled: true,
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..30 {
+        r.step();
+        assert!(r.matter.economy.ledger.balanced());
+    }
+    assert_eq!(
+        r.matter.economy.ledger.sunk(crate::matter::Sink::Pulverised),
+        pulv_before,
+        "RailBorer must NEVER sink bored rock to Sink::Pulverised"
+    );
+    assert!(
+        r.matter.economy.ledger.held(wagon_cid) > cap_w.saturating_sub(25_000),
+        "RailBorer must credit confirmed post-flush ore into wagon hopper"
+    );
+    // Once full, velocity must halt at zero (hopper-full pause).
+    assert_eq!(
+        r.rails.as_ref().unwrap().trains[usize::from(tid)]
+            .as_ref()
+            .unwrap()
+            .vel,
+        Fx::ZERO,
+        "RailBorer must pause when all hoppers are full"
+    );
+
+    // P1-09: WaitingSignal cannot be bypassed by ToggleRailBore.
+    r.rails.as_mut().unwrap().trains[usize::from(tid)]
+        .as_mut()
+        .unwrap()
+        .state = TrainState::WaitingSignal;
+    assert_eq!(
+        r.execute_command(Command::ToggleRailBore {
+            train: tid,
+            enabled: true,
+        }),
+        Outcome::Rejected
+    );
+}
+
+#[test]
+fn carbon_p0_p1_depot_escrow_couple_unmount_mid_edge_split_repair_demolish_and_shuttle() {
+    let mut r = flat_rail_range(
+        [1024, 128, 1024],
+        vec![
+            RangeBlock {
+                min: [120, 16, 620],
+                max: [240, 36, 740],
+                material: 6,
+            },
+            RangeBlock {
+                min: [380, 16, 620],
+                max: [520, 36, 740],
+                material: 6,
+            },
+        ],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::RailDepot,
+                allied: true,
+                at: [260, 16, 400],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::TurretT1,
+                allied: true,
+                at: [360, 16, 260],
+                weapon: None,
+            },
+        ],
+    );
+    let depot_uid = 2usize;
+    let turret_uid = 3usize;
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    r.matter.economy.ledger.generate(store, 200_000_000);
+
+    // Mainline edge 0: [120, 16, 400] -> [840, 16, 400].
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [840, 16, 400]], 3, true)
+        .unwrap();
+    // P1-04 / mid-edge junction split: branch starting midway along edge 0 at [500, 16, 400]!
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[500, 16, 400], [500, 16, 200], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: false,
+        }),
+        Outcome::Applied
+    );
+    assert!(
+        r.rails.as_ref().unwrap().edges.iter().flatten().count() >= 3,
+        "branching off mid-edge must split the host edge and create a junction node"
+    );
+
+    // P1-01: progressive bridge across chasm (x=240..380 at y=36, z=680) registers DynamicSpan on completion!
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[180, 36, 680], [440, 36, 680], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: false,
+        }),
+        Outcome::Applied
+    );
+    let bridge_edge = (r.rails.as_ref().unwrap().edges.len() - 1) as u16;
+    for _ in 0..160 {
+        r.step();
+        assert!(r.matter.economy.ledger.balanced());
+        if r.rails.as_ref().unwrap().edge_passable(bridge_edge) {
+            break;
+        }
+    }
+    assert!(
+        r.rails.as_ref().unwrap().edge_passable(bridge_edge),
+        "progressive bridge must finish construction"
+    );
+    assert!(
+        !r.dynamic_spans.is_empty(),
+        "progressively built rail bridge must register collapsible DynamicSpan piers"
+    );
+
+    // P0-10: depot streams escrow per tick and Cancel refunds escrow cleanly!
+    let store_before_q = r.matter.economy.ledger.held(store);
+    assert_eq!(
+        r.execute_command(Command::QueueRailCar {
+            depot: depot_uid,
+            kind: RangeUnitKind::RailDeck,
+            lanes_w: 2,
+            len_slots: 2,
+            train: None,
+        }),
+        Outcome::Queued
+    );
+    for _ in 0..5 {
+        r.step();
+    }
+    let (_, _, paid_mid, price_mid) = r.rail_depot_progress(depot_uid).expect("active depot progress");
+    assert!(
+        paid_mid > 0 && paid_mid < price_mid,
+        "RailDepot must stream escrow incrementally each tick (paid={paid_mid}, price={price_mid})"
+    );
+    assert_eq!(
+        r.execute_command(Command::Cancel { actor: depot_uid }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.matter.economy.ledger.held(store),
+        store_before_q,
+        "cancelling a RailDepot order must refund streamed escrow back to the side store"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+
+    // P0-10 (`CoupleTrains`) + P1-16 (`UnmountFromRailDeck`) + P1-15 (`AppendRailStop`) + P1-02 reversal:
+    let t_lead = r
+        .spawn_rail_train_at(true, 1, 0, Fx::from_int(300), 1, &[(RangeUnitKind::RailLoco, 1, 2)])
+        .unwrap();
+    let t_rear = r
+        .spawn_rail_train_at(true, 2, 0, Fx::from_int(140), 1, &[(RangeUnitKind::RailDeck, 2, 2)])
+        .unwrap();
+    let deck_uid = r.rails.as_ref().unwrap().trains[usize::from(t_rear)]
+        .as_ref()
+        .unwrap()
+        .cars[0]
+        .unit_id;
+    assert_eq!(
+        r.execute_command(Command::CoupleTrains {
+            lead: t_lead,
+            rear: t_rear,
+        }),
+        Outcome::Applied
+    );
+    assert!(r.rails.as_ref().unwrap().trains[usize::from(t_rear)].is_none());
+    assert_eq!(
+        r.rails.as_ref().unwrap().trains[usize::from(t_lead)]
+            .as_ref()
+            .unwrap()
+            .cars
+            .len(),
+        2
+    );
+
+    // Mount -> Unmount roundtrip (`P1-16`).
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: turret_uid,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    assert!(r.is_mounted_on_rail(turret_uid));
+    assert_eq!(
+        r.execute_command(Command::UnmountFromRailDeck {
+            building: turret_uid,
+        }),
+        Outcome::Applied
+    );
+    assert!(!r.is_mounted_on_rail(turret_uid));
+
+    // P1-15 (`AppendRailStop`) shuttle loop:
+    assert_eq!(
+        r.execute_command(Command::AppendRailStop {
+            train: t_lead,
+            edge: 0,
+            s: 360,
+            action: 0,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::AppendRailStop {
+            train: t_lead,
+            edge: 0,
+            s: 120,
+            action: 0,
+        }),
+        Outcome::Applied
+    );
+    // Origin stop (300) is auto-seeded on first AppendRailStop so Shift+RMB forms a shuttle loop!
+    assert_eq!(
+        r.rails.as_ref().unwrap().trains[usize::from(t_lead)]
+            .as_ref()
+            .unwrap()
+            .schedule
+            .len(),
+        3
+    );
+
+    // P1-11 (`RepairRail` & `DemolishRail`) on the unoccupied bridge edge:
+    if let Some(sid) = r.rails.as_ref().unwrap().edges[usize::from(bridge_edge)]
+        .as_ref()
+        .unwrap()
+        .sections
+        .first()
+        .copied()
+    {
+        r.rails.as_mut().unwrap().sections[sid as usize]
+            .as_mut()
+            .unwrap()
+            .state = super::rail::SectionState::Damaged;
+    }
+    assert_eq!(
+        r.execute_command(Command::RepairRail { edge: bridge_edge }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::DemolishRail { edge: bridge_edge }),
+        Outcome::Applied
+    );
+    assert!(r.rails.as_ref().unwrap().edges[usize::from(bridge_edge)].is_none());
     assert!(r.matter.economy.ledger.balanced());
 }

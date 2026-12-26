@@ -116,6 +116,27 @@ struct DeckPlacement {
     occupied: Vec<RailFootprint>,
 }
 
+#[cfg(test)]
+mod rail_placement_tests {
+    use super::*;
+    #[test]
+    fn rail_deck_slot_picker_fills_multiple_slots_without_overlap() {
+        let mut layout = DeckPlacement {
+            height: 16, limit: [70,38], half: [20,19], occupied: Vec::new(),
+        };
+        for _ in 0..9 {
+            let [x, y, z] = layout.suggest().expect("a 3 by 3 arrangement must fit");
+            assert_eq!(y, 16);
+            assert!(layout.occupied.iter().all(|other| {
+                x.abs_diff(other.at[0]) >= 40 || z.abs_diff(other.at[1]) >= 38
+            }));
+            layout.occupied.push(RailFootprint { at: [x,z], half: layout.half });
+        }
+        assert!(layout.suggest().is_none());
+        assert!(!layout.fits([i32::MIN, i32::MAX]));
+    }
+}
+
 impl DeckPlacement {
     fn fits(&self, at: [i32; 2]) -> bool {
         (0..2).all(|i| at[i].unsigned_abs() <= self.limit[i] as u32)
@@ -990,8 +1011,8 @@ impl BlastRange {
 
     /// Append a custom-body rail car unit into `BlastRange` while keeping every
     /// ledger container, actor slot, and snapshot invariant balanced.
-    /// - `PreFundedBody(cid)`: takes ownership of a fully funded `Kind::Body` escrow container (`P0-10`).
-    /// - `FromStore(store_id)`: transfers `cost` from `store_id` into a fresh `Kind::Body` container (`P0-06`).
+    /// A deposit retains the partial balance until an eligible consist
+    /// and free position have passed all delivery checks.
     /// - `TestUnfunded`: only for test helpers / sandbox fixtures without live production (`P0-06`).
     fn spawn_rail_unit_internal(
         &mut self,
@@ -2297,10 +2318,24 @@ impl BlastRange {
                     if !cu.status.alive {
                         continue;
                     }
-                    // Strict per-car world distance check (`P1-08`): never teleport ore to distant rear cars!
-                    let dx = i64::from(cu.motion.pos[0].to_int_trunc() - loader_pos[0].to_int_trunc());
-                    let dz = i64::from(cu.motion.pos[2].to_int_trunc() - loader_pos[2].to_int_trunc());
-                    if dx * dx + dz * dz > reach_sq {
+                    // Strict per-car hull proximity check (`P1-08`): measure distance from the
+                    // loader gantry to the closest point along the wagon's longitudinal hull
+                    // segment so distant rear wagons cannot teleport ore, while a wagon coupled
+                    // directly behind a locomotive stopped at `loader.s` engages the gantry.
+                    let rx = i128::from(loader_pos[0].to_int_trunc() - cu.motion.pos[0].to_int_trunc());
+                    let rz = i128::from(loader_pos[2].to_int_trunc() - cu.motion.pos[2].to_int_trunc());
+                    let fx_raw = i128::from(cu.pose.x.x.raw());
+                    let fz_raw = i128::from(cu.pose.x.z.raw());
+                    let half_len = i128::from(car.length_cells / 2);
+                    let proj = ((rx * fx_raw + rz * fz_raw) >> fx::FRAC_BITS)
+                        .clamp(-half_len, half_len);
+                    let cx = i128::from(cu.motion.pos[0].to_int_trunc())
+                        + ((proj * fx_raw) >> fx::FRAC_BITS);
+                    let cz = i128::from(cu.motion.pos[2].to_int_trunc())
+                        + ((proj * fz_raw) >> fx::FRAC_BITS);
+                    let dx = i128::from(loader_pos[0].to_int_trunc()) - cx;
+                    let dz = i128::from(loader_pos[2].to_int_trunc()) - cz;
+                    if dx * dx + dz * dz > i128::from(reach_sq) {
                         continue;
                     }
                     match loader.mode {
@@ -2494,7 +2529,19 @@ impl BlastRange {
     /// Runs BEFORE `step_in_pool` captures `before`/`positions`/`hulls` so every
     /// per-unit scratch buffer stays identically sized with `self.units.len()`.
     pub(crate) fn step_rail_depots(&mut self) {
-        if !self.has_production() {
+        if !self
+            .mining
+            .as_ref()
+            .is_some_and(|m| m.production.is_some())
+        {
+            return;
+        }
+        if self.battle_mode()
+            && !matches!(
+                self.battle.phase,
+                super::battle::Phase::Setup | super::battle::Phase::Fighting
+            )
+        {
             return;
         }
         let Some(mut rails) = self.rails.take() else {
@@ -2955,7 +3002,10 @@ impl BlastRange {
                 train,
             } => {
                 let depot_alive = !battle_ended
-                    && self.has_production()
+                    && self
+                        .mining
+                        .as_ref()
+                        .is_some_and(|m| m.production.is_some())
                     && self
                         .units
                         .get(depot)

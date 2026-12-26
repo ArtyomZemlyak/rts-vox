@@ -55,6 +55,12 @@ struct RailPlannerPreviewMesh;
 pub struct RailPlanner {
     pub active: bool,
     pub lanes: u8,
+    /// Optional explicit width override for `RailDepot` rolling-stock orders (`None` = match depot lanes, `P0-10`).
+    pub depot_lanes_override: Option<u8>,
+    /// Selected flatbed length in 6m slots (`2..=4`) for `RailDeck` orders (`P1-12`).
+    pub depot_len_slots: u8,
+    /// Lock cursor elevation to `waypoints[0][1]` to lay track inside excavated rock tunnels (`P0-09`).
+    pub tunnel_plane_lock: bool,
     pub waypoints: Vec<[i32; 3]>,
     pub hover: Option<[i32; 3]>,
     pub valid: bool,
@@ -67,6 +73,9 @@ impl Default for RailPlanner {
         Self {
             active: false,
             lanes: 1,
+            depot_lanes_override: None,
+            depot_len_slots: 3,
+            tunnel_plane_lock: false,
             waypoints: Vec::new(),
             hover: None,
             valid: false,
@@ -82,12 +91,18 @@ impl RailPlanner {
         self.lanes = next as u8;
     }
 
+    pub fn adjust_depot_slots(&mut self, delta: i8) {
+        let next = (i16::from(self.depot_len_slots) + i16::from(delta)).clamp(2, 4);
+        self.depot_len_slots = next as u8;
+    }
+
     pub fn clear(&mut self) {
         self.waypoints.clear();
         self.hover = None;
         self.valid = false;
         self.reason = "";
         self.est_cost_iu = 0;
+        self.tunnel_plane_lock = false;
     }
 
     /// Evaluate prospective track curve validity and approximate matter cost.
@@ -149,22 +164,27 @@ impl RailPlanner {
     }
 
     pub fn notice_text(&self) -> String {
+        let lock_tag = if self.tunnel_plane_lock {
+            " · ТУННЕЛЬ[Y]"
+        } else {
+            ""
+        };
         if self.waypoints.is_empty() {
             format!(
-                "Ж/Д планировщик ({} пут.) · ЛКМ: точка, [/]: ширина, X: переезд, Esc: выход",
+                "Ж/Д планировщик ({} пут.{lock_tag}) · ЛКМ: точка, [/]: ширина, C: уровень туннеля, R: ремонт, Del: снос, X: переезд",
                 self.lanes
             )
         } else if self.valid {
             format!(
-                "Ж/Д ({} пут., {} тчк) · {} · ~{} тыс. IU · Enter: построить, ПКМ: отменить точку",
+                "Ж/Д ({} пут., {} тчк{lock_tag}) · {} · ~{} · Enter: построить, C: туннель, ПКМ: назад",
                 self.lanes,
                 self.waypoints.len(),
                 self.reason,
-                (self.est_cost_iu / 1000).max(1)
+                economy_display::mass(self.est_cost_iu),
             )
         } else {
             format!(
-                "Ж/Д ({} пут., {} тчк) · {} · [/]: ширина, ПКМ: назад",
+                "Ж/Д ({} пут., {} тчк{lock_tag}) · {} · [/]: ширина, C: туннель, ПКМ: назад",
                 self.lanes,
                 self.waypoints.len(),
                 self.reason
@@ -176,7 +196,8 @@ impl RailPlanner {
 #[derive(Resource, Default)]
 struct RailRenderState {
     generation: Option<u64>,
-    last_signature: u64,
+    last_geom_sig: u64,
+    last_signal_sig: u64,
     last_hopper_tick: Option<u32>,
     last_hopper_had_moving: bool,
     last_vfx_tick: Option<u32>,
@@ -210,6 +231,9 @@ fn placing_mining_tool(
 
 /// Run after the other input handlers so a new ground command, quarry, beacon
 /// or building placement also dismisses the rail preview in this frame.
+/// Immediately close and hide the track planner whenever the player enters menu,
+/// laboratory, first-person pilot, map workshop editing, building placement,
+/// or mining/geo-scan tools (`P2-13`).
 #[allow(clippy::too_many_arguments)]
 fn reset_rail_planner_when_inactive(
     mut commands: Commands,
@@ -243,7 +267,8 @@ fn reset_rail_planner_when_inactive(
     }
 }
 
-/// Install the railway 3D renderer, underground x-ray, hopper fill, VFX, and planner systems.
+/// Install the railway 3D renderer, underground x-ray, hopper fill, VFX, and planner systems
+/// with explicit Update schedule ordering (`P1-19`).
 pub fn install(app: &mut App) {
     app.init_resource::<RailRenderState>()
         .init_resource::<RailPlanner>()
@@ -258,13 +283,22 @@ pub fn install(app: &mut App) {
                     .before(workbench::input),
                 handle_rail_planner_input
                     .run_if(frontend::in_session)
+                    .after(frontend::input)
+                    .after(spatial_ui::input)
                     .before(panel::actions)
                     .before(construction::input)
                     .before(workbench::input)
                     .before(audio::toggle_mute_input),
-                sync_rail_meshes.run_if(frontend::in_session),
-                sync_rail_hoppers.run_if(frontend::in_session),
-                emit_rail_vfx.run_if(frontend::in_session),
+                sync_rail_meshes
+                    .run_if(frontend::in_session)
+                    .after(advance),
+                sync_rail_hoppers
+                    .run_if(frontend::in_session)
+                    .after(moving::animate),
+                emit_rail_vfx
+                    .run_if(frontend::in_session)
+                    .after(advance)
+                    .before(fire::draw),
             ),
         );
 }
@@ -456,39 +490,46 @@ impl RawTriBuf {
     }
 }
 
-/// Allocation-free signature over live rail geometry/signals (works on both local sim & client replica).
-fn rail_signature_live(sim: &BlastRange) -> Option<u64> {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut mix = |v: u64| {
-        h ^= v;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+/// Split allocation-free signatures `(geom_sig, signal_sig)` over live rail state
+/// so block-signal / switch-lamp / crossing-gate changes rebuild ONLY the lightweight
+/// `signals` mesh without re-tessellating bed, sleepers, piers, steel rails, or x-ray (`P1-17`).
+fn rail_signature_live(sim: &BlastRange) -> Option<(u64, u64)> {
+    let mut hg = 0xcbf2_9ce4_8422_2325u64;
+    let mut hs = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix_g = |v: u64| {
+        hg ^= v;
+        hg = hg.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let mut mix_s = |v: u64| {
+        hs ^= v;
+        hs = hs.wrapping_mul(0x0000_0100_0000_01b3);
     };
     if let Some(pr) = sim.published_rail.as_ref() {
         if pr.sections.is_empty() && pr.rail_nodes.is_empty() && pr.crossings.is_empty() {
             return None;
         }
-        mix(pr.sections.len() as u64);
-        mix(pr.rail_nodes.len() as u64);
-        mix(pr.crossings.len() as u64);
+        mix_g(pr.sections.len() as u64);
+        mix_g(pr.rail_nodes.len() as u64);
+        mix_g(pr.crossings.len() as u64);
         for s in &pr.sections {
-            mix(u64::from(s.id));
-            mix(u64::from(s.lanes));
-            mix(s.kind as u64);
-            mix(s.state as u64);
-            mix(u64::from(s.reserved_mask));
-            mix(u64::from(s.build_permille));
+            mix_g(u64::from(s.id));
+            mix_g(u64::from(s.lanes));
+            mix_g(s.kind as u64);
+            mix_g(s.state as u64);
+            mix_g(u64::from(s.build_permille));
+            mix_g(s.samples.len() as u64);
+            mix_s(u64::from(s.id) | ((s.state as u64) << 16) | (u64::from(s.reserved_mask) << 24));
         }
         for n in &pr.rail_nodes {
-            mix(u64::from(n.id) | (u64::from(n.switch_target) << 16));
+            mix_g(u64::from(n.id) | (u64::from(n.degree) << 16) | (u64::from(n.lanes) << 24));
+            mix_s(u64::from(n.id) | (u64::from(n.switch_target) << 16));
         }
         for c in &pr.crossings {
-            mix(
-                (c.pos[0] as u64)
-                    ^ ((c.pos[2] as u64).rotate_left(17))
-                    ^ (u64::from(c.gate_closed) << 33),
-            );
+            let cp = (c.pos[0] as u64) ^ ((c.pos[2] as u64).rotate_left(17));
+            mix_g(cp);
+            mix_s(cp ^ (u64::from(c.gate_closed) << 33));
         }
-        return Some(h);
+        return Some((hg, hs));
     }
     let r = sim.rails.as_ref()?;
     if r.sections.iter().all(|s| s.is_none()) && r.crossings.iter().all(|c| c.is_none()) {
@@ -516,28 +557,105 @@ fn rail_signature_live(sim: &BlastRange) -> Option<u64> {
         } else {
             ((u64::from(s.placed_cells) * 1000) / u64::from(s.target_cells)).min(1000)
         };
-        mix(sid as u64);
-        mix(u64::from(lanes));
-        mix(s.kind as u64);
-        mix(s.state as u64);
-        mix(u64::from(mask));
-        mix(permille);
+        mix_g(sid as u64);
+        mix_g(u64::from(lanes));
+        mix_g(s.kind as u64);
+        mix_g(s.state as u64);
+        mix_g(permille);
+        mix_g(s.s1.sub(s.s0).to_int_trunc() as u64);
+        mix_s((sid as u64) | ((s.state as u64) << 16) | (u64::from(mask) << 24));
     }
-    mix(sec_count);
+    mix_g(sec_count);
     for (nid, n_opt) in r.nodes.iter().enumerate() {
         if let Some(n) = n_opt {
-            mix((nid as u64) | (u64::from(n.switch_target) << 16));
+            mix_g((nid as u64) | ((n.edges.len() as u64) << 16) | (u64::from(n.lanes) << 24));
+            mix_s((nid as u64) | (u64::from(n.switch_target) << 16));
         }
     }
     for c in r.crossings.iter().flatten() {
-        mix(
-            (c.pos[0] as u64)
-                ^ ((c.pos[2] as u64).rotate_left(17))
-                ^ (u64::from(c.gate_closed) << 33),
-        );
+        let cp = (c.pos[0] as u64) ^ ((c.pos[2] as u64).rotate_left(17));
+        mix_g(cp);
+        mix_s(cp ^ (u64::from(c.gate_closed) << 33));
     }
-    Some(h)
+    Some((hg, hs))
 }
+
+fn build_section_signal_only(
+    sec: &PublishedRailSection,
+    lane_pitch: f32,
+    signals: &mut RawTriBuf,
+) {
+    if sec.samples.len() < 2 {
+        return;
+    }
+    let lanes = sec.lanes.clamp(1, MAX_RAIL_LANES);
+    let total_hw = (f32::from(lanes) * lane_pitch) * 0.5 + 3.0;
+    let (p0, r0_raw) = sec.samples[0];
+    let right = Vec3::new(r0_raw[0] as f32, 0.0, r0_raw[2] as f32).normalize_or(Vec3::Z);
+    let mast_pos = Vec3::new(p0[0] as f32, p0[1] as f32, p0[2] as f32) + right * (total_hw + 5.5);
+    let lamp_color = if sec.state == SectionState::Broken {
+        [2.6, 0.24, 0.18, 1.0]
+    } else if sec.reserved_mask != 0 {
+        [2.4, 0.36, 0.16, 1.0]
+    } else if matches!(sec.state, SectionState::Damaged | SectionState::Flooded) {
+        [2.3, 1.55, 0.22, 1.0]
+    } else {
+        [0.24, 2.25, 1.10, 1.0]
+    };
+    signals.push_box(mast_pos + Vec3::Y * 24.0, Vec3::new(1.8, 2.2, 1.8), lamp_color);
+}
+
+fn build_dynamic_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawTriBuf) {
+    for sec in &pr.sections {
+        build_section_signal_only(sec, lane_pitch, signals);
+    }
+    // Switch lamps oriented along each junction node's track lateral normal (`P1-20`).
+    for n in &pr.rail_nodes {
+        if n.degree >= 3 {
+            let p = Vec3::new(n.pos[0] as f32, n.pos[1] as f32, n.pos[2] as f32);
+            let fwd = Vec3::new(n.tangent_milli[0] as f32, 0.0, n.tangent_milli[2] as f32)
+                .normalize_or(Vec3::X);
+            let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
+            let off = (f32::from(n.lanes) * lane_pitch) * 0.5 + 8.0;
+            let col = if n.switch_target % 2 == 0 {
+                [0.24, 2.20, 1.45, 1.0]
+            } else {
+                [2.40, 1.65, 0.28, 1.0]
+            };
+            signals.push_box(p + right * off + Vec3::Y * 17.0, Vec3::new(2.4, 2.4, 2.4), col);
+        }
+    }
+    // Level crossing warning beacons + animated gate barrier oriented along track normal (`P1-20`).
+    for c in &pr.crossings {
+        let p = Vec3::new(c.pos[0] as f32, c.pos[1] as f32, c.pos[2] as f32);
+        let fwd = Vec3::new(c.tangent_milli[0] as f32, 0.0, c.tangent_milli[2] as f32)
+            .normalize_or(Vec3::X);
+        let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
+        let hw = (c.half_width as f32).max(24.0);
+        let bar_y = if c.gate_closed { 9.0 } else { 22.0 };
+        let bar_col = if c.gate_closed {
+            [2.60, 0.32, 0.18, 1.0]
+        } else {
+            [2.10, 1.65, 0.28, 1.0]
+        };
+        signals.push_box(p + right * hw + Vec3::Y * bar_y, Vec3::new(1.8, 1.8, 1.8), bar_col);
+        signals.push_box(p - right * hw + Vec3::Y * bar_y, Vec3::new(1.8, 1.8, 1.8), bar_col);
+        if c.gate_closed {
+            signals.push_beam_tapered(
+                p - right * hw + Vec3::Y * 8.0,
+                p + right * hw + Vec3::Y * 8.0,
+                fwd,
+                fwd,
+                Vec3::Y,
+                1.0,
+                1.2,
+                [1.35, 0.28, 0.16, 1.0],
+                true,
+            );
+        }
+    }
+}
+
 
 fn build_section_geometry(
     sec: &PublishedRailSection,
@@ -890,15 +1008,14 @@ fn sync_rail_meshes(
     }
     ensure_rail_entities(&mut commands, &mut meshes, &mut materials, &mut state);
 
-    let sig = sig_opt.unwrap_or(0);
-    if gen_changed || state.last_signature != sig {
+    let (geom_sig, signal_sig) = sig_opt.unwrap_or((0, 0));
+    let geom_dirty = gen_changed || state.last_geom_sig != geom_sig;
+    let sig_dirty = geom_dirty || state.last_signal_sig != signal_sig;
+    if sig_dirty {
         state.generation = Some(scene.generation);
-        state.last_signature = sig;
+        state.last_geom_sig = geom_sig;
+        state.last_signal_sig = signal_sig;
 
-        let mut bed = RawTriBuf::default();
-        let mut steel = RawTriBuf::default();
-        let mut signals = RawTriBuf::default();
-        let mut xray = RawTriBuf::default();
         let tuning = scene.sim.rail_tuning();
         let lane_pitch = tuning.lane_pitch_cells as f32;
         let bed_mat = tuning.bed_material;
@@ -920,84 +1037,65 @@ fn sync_rail_meshes(
             .as_ref()
             .or(owned_pr.as_ref());
 
-        if let Some(pr) = pr_ref {
-            let ground_y = |x: i32, pier_top_i: i32, z: i32| -> f32 {
-                let w = &scene.sim.world;
-                if x < 0 || z < 0 || x >= w.nx as i32 || z >= w.nz as i32 {
-                    return 1.0;
-                }
-                let start_y = (pier_top_i - 1).clamp(1, (w.ny as i32).saturating_sub(2));
-                for y in (1..=start_y).rev() {
-                    if w.solid(x as u32, y as u32, z as u32) {
-                        let m = w.material(x as u32, y as u32, z as u32);
-                        if m != bed_mat && m != rail_mat {
-                            return (y + 1) as f32;
+        let mut signals = RawTriBuf::default();
+        if geom_dirty {
+            let mut bed = RawTriBuf::default();
+            let mut steel = RawTriBuf::default();
+            let mut xray = RawTriBuf::default();
+            if let Some(pr) = pr_ref {
+                let ground_y = |x: i32, pier_top_i: i32, z: i32| -> f32 {
+                    let w = &scene.sim.world;
+                    if x < 0 || z < 0 || x >= w.nx as i32 || z >= w.nz as i32 {
+                        return 1.0;
+                    }
+                    let start_y = (pier_top_i - 1).clamp(1, (w.ny as i32).saturating_sub(2));
+                    for y in (1..=start_y).rev() {
+                        if w.solid(x as u32, y as u32, z as u32) {
+                            let m = w.material(x as u32, y as u32, z as u32);
+                            if m != bed_mat && m != rail_mat {
+                                return (y + 1) as f32;
+                            }
                         }
                     }
-                }
-                1.0
-            };
-            for sec in &pr.sections {
-                build_section_geometry(
-                    sec,
-                    lane_pitch,
-                    &ground_y,
-                    &mut bed,
-                    &mut steel,
-                    &mut signals,
-                    &mut xray,
-                );
-            }
-            // Junction / switch indicators on rail nodes with >= 3 incident branches.
-            for n in &pr.rail_nodes {
-                if n.degree >= 3 {
-                    let p = Vec3::new(n.pos[0] as f32, n.pos[1] as f32, n.pos[2] as f32);
-                    let off = (f32::from(n.lanes) * lane_pitch) * 0.5 + 8.0;
-                    steel.push_box(
-                        p + Vec3::new(off, 8.0, 0.0),
-                        Vec3::new(1.5, 8.0, 1.5),
-                        [0.24, 0.28, 0.34, 1.0],
-                    );
-                    let col = if n.switch_target % 2 == 0 {
-                        [0.24, 2.20, 1.45, 1.0]
-                    } else {
-                        [2.40, 1.65, 0.28, 1.0]
-                    };
-                    signals.push_box(p + Vec3::new(off, 17.0, 0.0), Vec3::new(2.4, 2.4, 2.4), col);
-                }
-            }
-            // Level crossing gate bars & warning beacons.
-            for c in &pr.crossings {
-                let p = Vec3::new(c.pos[0] as f32, c.pos[1] as f32, c.pos[2] as f32);
-                let hw = (c.half_width as f32).max(24.0);
-                let bar_y = if c.gate_closed { 9.0 } else { 22.0 };
-                let bar_col = if c.gate_closed {
-                    [2.60, 0.32, 0.18, 1.0]
-                } else {
-                    [2.10, 1.65, 0.28, 1.0]
+                    1.0
                 };
-                signals.push_box(p + Vec3::new(hw, bar_y, 0.0), Vec3::new(1.8, 1.8, 1.8), bar_col);
-                signals.push_box(p + Vec3::new(-hw, bar_y, 0.0), Vec3::new(1.8, 1.8, 1.8), bar_col);
-                if c.gate_closed {
-                    steel.push_beam_tapered(
-                        p + Vec3::new(-hw, 8.0, 0.0),
-                        p + Vec3::new(hw, 8.0, 0.0),
-                        Vec3::Z,
-                        Vec3::Z,
-                        Vec3::Y,
-                        1.0,
-                        1.2,
-                        [0.92, 0.28, 0.16, 1.0],
-                        true,
+                for sec in &pr.sections {
+                    let mut dummy_sig = RawTriBuf::default();
+                    build_section_geometry(
+                        sec,
+                        lane_pitch,
+                        &ground_y,
+                        &mut bed,
+                        &mut steel,
+                        &mut dummy_sig,
+                        &mut xray,
                     );
                 }
+                // Static switch mast posts oriented along each junction node's lateral normal (`P1-20`).
+                for n in &pr.rail_nodes {
+                    if n.degree >= 3 {
+                        let p = Vec3::new(n.pos[0] as f32, n.pos[1] as f32, n.pos[2] as f32);
+                        let fwd = Vec3::new(n.tangent_milli[0] as f32, 0.0, n.tangent_milli[2] as f32)
+                            .normalize_or(Vec3::X);
+                        let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
+                        let off = (f32::from(n.lanes) * lane_pitch) * 0.5 + 8.0;
+                        steel.push_box(
+                            p + right * off + Vec3::Y * 8.0,
+                            Vec3::new(1.5, 8.0, 1.5),
+                            [0.24, 0.28, 0.34, 1.0],
+                        );
+                    }
+                }
+                build_dynamic_signals(pr, lane_pitch, &mut signals);
             }
+            set_mesh_and_vis(&mut commands, &mut meshes, state.bed_entity, state.bed_mesh.as_ref(), &bed);
+            set_mesh_and_vis(&mut commands, &mut meshes, state.steel_entity, state.steel_mesh.as_ref(), &steel);
+            set_mesh_and_vis(&mut commands, &mut meshes, state.xray_entity, state.xray_mesh.as_ref(), &xray);
+        } else if let Some(pr) = pr_ref {
+            // Fast signal-only update (`P1-17`): zero bed/steel/piers/xray rebuild!
+            build_dynamic_signals(pr, lane_pitch, &mut signals);
         }
-
-        set_mesh_and_vis(&mut commands, &mut meshes, state.bed_entity, state.bed_mesh.as_ref(), &bed);
-        set_mesh_and_vis(&mut commands, &mut meshes, state.steel_entity, state.steel_mesh.as_ref(), &steel);
         set_mesh_and_vis(&mut commands, &mut meshes, state.signal_entity, state.signal_mesh.as_ref(), &signals);
-        set_mesh_and_vis(&mut commands, &mut meshes, state.xray_entity, state.xray_mesh.as_ref(), &xray);
     }
 
     // Update planner 3D track preview ribbon ONLY when planner state actually changes.
@@ -1252,18 +1350,40 @@ fn emit_rail_vfx(
 }
 
 /// Raycast cursor onto world terrain (voxel hit first, ground-plane fallback) snapped to 4-cell grid.
-/// Preserves excavated tunnel floor elevations when the ray hits beneath a rock roof.
+/// When `lock_y` is `Some(target_y)` (`P0-09` tunnel elevation lock), projects the ray directly onto
+/// the horizontal plane `y = target_y` so players can lay tracks inside excavated rock tunnels beneath
+/// solid mountain roofs! Also auto-detects open tunnel headroom at `wp0_y` when the surface hit is
+/// above an excavated gallery.
 fn cursor_terrain_point(
     sim: &BlastRange,
     window: &Window,
     camera: &Camera,
     cam_tf: &GlobalTransform,
+    lock_y: Option<i32>,
+    auto_tunnel_y: Option<i32>,
 ) -> Option<[i32; 3]> {
     if !window.focused {
         return None;
     }
     let cursor = window.cursor_position()?;
     let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
+    let size = sim.size();
+    let max_x = size[0].saturating_sub(9).max(8) as i32;
+    let max_z = size[2].saturating_sub(9).max(8) as i32;
+    let max_y = size[1].saturating_sub(9).max(4) as i32;
+
+    if let Some(ty) = lock_y {
+        if ray.direction.y.abs() >= 0.001 {
+            let d = (ty as f32 - ray.origin.y) / ray.direction.y;
+            if d >= 0.0 {
+                let p = ray.origin + ray.direction * d;
+                let x = ((p.x.round() as i32 / 4) * 4).clamp(8, max_x);
+                let z = ((p.z.round() as i32 / 4) * 4).clamp(8, max_z);
+                return Some([x, ty.clamp(4, max_y), z]);
+            }
+        }
+    }
+
     let (raw, from_voxel_hit) = if let Some((hit, _)) = workbench::pick(sim, ray) {
         (hit, true)
     } else {
@@ -1279,13 +1399,31 @@ fn cursor_terrain_point(
         let z = p.z.round() as i32;
         ([x, sim_core::blast::motion::floor(&sim.world, x, z), z], false)
     };
-    let size = sim.size();
-    let max_x = size[0].saturating_sub(9).max(8) as i32;
-    let max_z = size[2].saturating_sub(9).max(8) as i32;
-    let max_y = size[1].saturating_sub(9).max(4) as i32;
     let x = ((raw[0] / 4) * 4).clamp(8, max_x);
     let z = ((raw[2] / 4) * 4).clamp(8, max_z);
     let surface_y = sim_core::blast::motion::floor(&sim.world, x, z);
+
+    // Auto-tunnel projection (`P0-09`): if `wp0` sits at `auto_y` and cursor hit a mountain
+    // roof above `auto_y + 24`, intersect the plane `y = auto_y` and snap there if open gallery
+    // headroom exists inside the mountain!
+    if let Some(ay) = auto_tunnel_y {
+        if surface_y > ay + 24 && ray.direction.y.abs() >= 0.001 {
+            let d = (ay as f32 - ray.origin.y) / ray.direction.y;
+            if d >= 0.0 {
+                let p = ray.origin + ray.direction * d;
+                let tx = ((p.x.round() as i32 / 4) * 4).clamp(8, max_x);
+                let tz = ((p.z.round() as i32 / 4) * 4).clamp(8, max_z);
+                let open_gallery = (4..=20).step_by(4).all(|dy| {
+                    let cy = ay + dy;
+                    cy < size[1] as i32 && !sim.world.solid(tx as u32, cy as u32, tz as u32)
+                });
+                if open_gallery {
+                    return Some([tx, ay.clamp(4, max_y), tz]);
+                }
+            }
+        }
+    }
+
     let y = if from_voxel_hit
         && raw[1] + 16 < surface_y
         && raw[1] >= 3
@@ -1339,13 +1477,13 @@ fn nearest_track_edge_s(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Optio
     best.map(|(_, e, s)| (e, s))
 }
 
-/// Find nearest junction node (`degree >= 3`) within `max_dist` cells.
+/// Find nearest ALLIED junction node (`degree >= 3`) within `max_dist` cells (`P2-11`).
 fn nearest_junction_node(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Option<u16> {
     let max_d2 = i64::from(max_dist) * i64::from(max_dist);
     let mut best: Option<(i64, u16)> = None;
     if let Some(pr) = sim.published_rail.as_ref() {
         for n in &pr.rail_nodes {
-            if n.degree < 3 {
+            if !n.allied || n.degree < 3 {
                 continue;
             }
             let dx = i64::from(n.pos[0] - pos[0]);
@@ -1358,7 +1496,7 @@ fn nearest_junction_node(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Opti
     } else if let Some(r) = sim.rails.as_ref() {
         for (nid, n_opt) in r.nodes.iter().enumerate() {
             let Some(n) = n_opt else { continue };
-            if n.edges.len() < 3 {
+            if !n.allied || n.edges.len() < 3 {
                 continue;
             }
             let dx = i64::from(n.pos[0] - pos[0]);
@@ -1372,90 +1510,48 @@ fn nearest_junction_node(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Opti
     best.map(|(_, id)| id)
 }
 
-/// Choose the first free local `(x, deck_h, z)` mounting slot on a `RailDeck`
-/// given its half-extents `(half_x, half_z)` and existing mounted local offsets.
-fn pick_free_deck_slot(
-    deck_half_x: i32,
-    deck_half_z: i32,
-    deck_h: i32,
-    occupied: &[[i32; 2]],
-) -> Option<[i32; 3]> {
-    let margin_x = (deck_half_x - 16).max(0);
-    let margin_z = (deck_half_z - 14).max(0);
-    let xs: [i32; 3] = if margin_x >= 24 {
-        [0, -margin_x.min(40), margin_x.min(40)]
-    } else {
-        [0, 0, 0]
-    };
-    let zs: [i32; 3] = if margin_z >= 20 {
-        [0, -margin_z.min(36), margin_z.min(36)]
-    } else {
-        [0, 0, 0]
-    };
-    for &x in &xs {
-        for &z in &zs {
-            if x.abs() > deck_half_x || z.abs() > deck_half_z {
-                continue;
-            }
-            let clash = occupied
-                .iter()
-                .any(|&[ox, oz]| (ox - x).abs() < 14 && (oz - z).abs() < 14);
-            if !clash {
-                return Some([x, deck_h, z]);
-            }
-        }
+/// Mouse distance is independent of the building's reach. For a keyboard
+/// mount the origin is the building. For a click it is the pick ray's hit.
+fn deck_distance(origin: [i32; 3], at: [i32; 3], max_dist: i32) -> Option<i64> {
+    let span = i64::from(max_dist);
+    let delta = |i: usize| i64::from(at[i]) - i64::from(origin[i]);
+    let (dx, dz) = (delta(0), delta(2));
+    if delta(1).abs() > 128 || dx.abs() > span || dz.abs() > span {
+        return None;
     }
-    None
+    let d2 = dx * dx + dz * dz;
+    (d2 <= span * span).then_some(d2)
 }
 
-/// Find the closest living, coupled, non-derailed allied `RailDeck` to `origin`
-/// within `max_dist` cells and return `(deck_uid, free_local_offset)`.
-/// Works identically on both local `sim.rails` and client-replica `sim.published_rail`.
 fn find_target_deck_and_slot(
     sim: &BlastRange,
+    building: usize,
     origin: [i32; 3],
     max_dist: i32,
 ) -> Option<(usize, [i32; 3])> {
-    let max_d2 = i64::from(max_dist) * i64::from(max_dist);
-    let mut best: Option<(i64, usize, [i32; 3])> = None;
-    for (uid, u) in sim.units.iter().enumerate() {
-        if !u.status.alive
-            || u.kind != RangeUnitKind::RailDeck
-            || !sim.allied(uid)
-            || sim.unit_under_construction(uid)
-        {
-            continue;
-        }
-        let px = u.motion.pos[0].to_int_trunc();
-        let pz = u.motion.pos[2].to_int_trunc();
-        let dx = i64::from(px - origin[0]);
-        let dz = i64::from(pz - origin[2]);
-        let d2 = dx * dx + dz * dz;
-        if d2 > max_d2 {
-            continue;
-        }
-        let half_x = (i32::from(u.body.vol.nx) * i32::from(u.body.mm) / 200).max(20);
-        let half_z = (i32::from(u.body.vol.nz) * i32::from(u.body.mm) / 200).max(16);
-        let Some((deck_h, occupied)) = sim.rail_deck_layout(uid) else {
-            continue;
-        };
-        if let Some(slot) = pick_free_deck_slot(half_x, half_z, deck_h, &occupied) {
-            if best.is_none_or(|(bd, _, _)| d2 < bd) {
-                best = Some((d2, uid, slot));
-            }
-        }
-    }
-    best.map(|(_, uid, slot)| (uid, slot))
+    sim.units.iter().enumerate()
+        .filter(|(uid, u)| u.status.alive && u.kind == RangeUnitKind::RailDeck && sim.allied(*uid))
+        .filter_map(|(uid, u)| {
+            let at = u.motion.pos.map(Fx::to_int_trunc);
+            let d2 = deck_distance(origin, at, max_dist)?;
+            Some((d2, uid, sim.rail_deck_slot(uid, building, 0)?))
+        })
+        .min_by_key(|&(d2, uid, _)| (d2, uid))
+        .map(|(_, uid, slot)| (uid, slot))
 }
 
 /// Interactive controls for the multi-lane railway system:
 /// - `J`: toggle multi-lane track planner (`LMB` waypoint, `RMB`/`Backspace` undo,
-///   `[`/`]` lanes `1..=8`, `Enter` build, `X` add level crossing, `Esc` exit)
-/// - `RMB` on track with any rail car selected: dispatch train (`Command::DispatchTrain`)
-/// - `M` (or `RMB` on a `RailDeck`) with a mountable building selected: mount on deck (`Command::MountOnRailDeck`)
-/// - `L` with a `RailLoader` selected: toggle LoadToTrain / UnloadFromTrain (`Command::ToggleRailLoaderMode`)
-/// - `T` near a 3+-way junction: toggle switch (`Command::ToggleRailSwitch`)
-/// - `B` with a `RailBorer` consist selected: toggle horizontal tunnel boring (`Command::ToggleRailBore`)
+///   `[`/`]` lanes `1..=8`, `C` tunnel elevation lock, `R` repair edge, `Delete` demolish edge,
+///   `X` add level crossing, `Enter` build, `Esc` exit)
+/// - `RMB` (`Shift+RMB`) on track with a rail train selected: dispatch (`AppendRailStop` shuttle)
+/// - `M` (stationary emplacements only) or `RMB` on a `RailDeck`: mount on deck (`MountOnRailDeck`)
+/// - `U` with a mounted building selected: unmount onto ground (`UnmountFromRailDeck`)
+/// - `K` with stopped allied train(s) selected: couple trains (`CoupleTrains`)
+/// - `L` with a `RailLoader` selected: toggle LoadToTrain / UnloadFromTrain
+/// - `T` near an allied 3+-way junction: toggle switch (`ToggleRailSwitch`)
+/// - `B` with a `RailBorer` consist selected: toggle horizontal tunnel boring (`ToggleRailBore`)
+/// - `[`/`]` (`Shift+[/]`) with a `RailDepot` selected: adjust car lanes (`1..=depot`) & deck slots (`2..=4`)
 #[allow(clippy::too_many_arguments)]
 fn handle_rail_planner_input(
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -1484,6 +1580,7 @@ fn handle_rail_planner_input(
 
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let no_mods = !ctrl && !alt;
     let placing_building = catalog.as_deref().is_some_and(|c| c.placing());
     let toggle = no_mods && !placing_building && keys.just_pressed(KeyCode::KeyJ);
@@ -1495,7 +1592,10 @@ fn handle_rail_planner_input(
         return;
     }
     if !planner.active && !toggle && !pointer && !switch
-        && !(no_mods && keys.any_just_pressed([KeyCode::KeyM, KeyCode::KeyL, KeyCode::KeyB]))
+        && !(no_mods && keys.any_just_pressed([
+            KeyCode::KeyM, KeyCode::KeyL, KeyCode::KeyB, KeyCode::KeyK, KeyCode::KeyU,
+            KeyCode::BracketLeft, KeyCode::BracketRight,
+        ]))
     {
         // No idle cursor ray through a full voxel field or selection allocation.
         return;
@@ -1506,12 +1606,21 @@ fn handle_rail_planner_input(
     let catalog_open = switch && panel
         .as_deref()
         .is_some_and(|p| construction::context(&scene.sim, p, &edit) != construction::Context::Hidden);
+
+    let wp0_y = planner.waypoints.first().map(|p| p[1]);
+    let lock_y = if planner.active && planner.tunnel_plane_lock {
+        wp0_y.or(planner.hover.map(|p| p[1]))
+    } else {
+        None
+    };
+    let auto_tunnel_y = if planner.active { wp0_y } else { None };
+
     let hover_pt = if !ui_captured && (planner.active || toggle || pointer || switch) {
         windows
             .single()
             .ok()
             .zip(cameras.single().ok())
-            .and_then(|(w, (cam, tf))| cursor_terrain_point(&scene.sim, w, cam, tf))
+            .and_then(|(w, (cam, tf))| cursor_terrain_point(&scene.sim, w, cam, tf, lock_y, auto_tunnel_y))
     } else {
         None
     };
@@ -1549,6 +1658,13 @@ fn handle_rail_planner_input(
             keys.reset(KeyCode::Escape);
             return;
         }
+        if no_mods && keys.just_pressed(KeyCode::KeyC) {
+            planner.tunnel_plane_lock = !planner.tunnel_plane_lock;
+            let _ = planner.evaluate_preview(&tuning);
+            scene.notice = planner.notice_text();
+            keys.reset(KeyCode::KeyC);
+            return;
+        }
         if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
             planner.adjust_lanes(-1);
             let _ = planner.evaluate_preview(&tuning);
@@ -1559,6 +1675,38 @@ fn handle_rail_planner_input(
             let _ = planner.evaluate_preview(&tuning);
             scene.notice = planner.notice_text();
             keys.reset(KeyCode::BracketRight);
+        }
+        // `KeyR` inside planner: repair hovered damaged/broken allied track (`P1-11`).
+        if no_mods && keys.just_pressed(KeyCode::KeyR) {
+            if let Some((edge, _)) = hover_pt.and_then(|p| nearest_track_edge_s(&scene.sim, p, 96))
+            {
+                let out = scene.sim.execute_command(Command::RepairRail { edge });
+                scene.notice = if out.accepted() {
+                    format!("Ветка #{edge} поставлена в ремонт")
+                } else {
+                    format!("Ветка #{edge}: ремонт не требуется или путь занят")
+                };
+            } else {
+                scene.notice = "Наведите курсор на повреждённый путь для ремонта".into();
+            }
+            keys.reset(KeyCode::KeyR);
+            return;
+        }
+        // `Delete` inside planner: demolish hovered unoccupied allied track (`P1-11`).
+        if no_mods && keys.just_pressed(KeyCode::Delete) {
+            if let Some((edge, _)) = hover_pt.and_then(|p| nearest_track_edge_s(&scene.sim, p, 96))
+            {
+                let out = scene.sim.execute_command(Command::DemolishRail { edge });
+                scene.notice = if out.accepted() {
+                    format!("Ветка #{edge} демонтирована")
+                } else {
+                    format!("Не удалось демонтировать ветку #{edge}: освободите путь/депо")
+                };
+            } else {
+                scene.notice = "Наведите курсор на союзный путь для демонтажа".into();
+            }
+            keys.reset(KeyCode::Delete);
+            return;
         }
         if no_mods && keys.just_pressed(KeyCode::KeyX) {
             if let Some((edge, s)) = hover_pt.and_then(|p| nearest_track_edge_s(&scene.sim, p, 80))
@@ -1642,6 +1790,51 @@ fn handle_rail_planner_input(
 
     // Outside track planner: live railway operational controls!
     let selected = edit.battle_selected_ids(&scene.sim);
+    let selected_depot_lanes: Option<u8> = selected.iter().find_map(|&uid| {
+        let u = scene.sim.units.get(uid)?;
+        if !u.status.alive || u.kind != RangeUnitKind::RailDepot || !scene.sim.allied(uid) {
+            return None;
+        }
+        scene
+            .sim
+            .rails
+            .as_ref()
+            .and_then(|r| r.depots.iter().find(|d| d.unit_id == uid).map(|d| d.lanes))
+            .or_else(|| {
+                scene.sim.published_rail.as_ref().and_then(|pr| {
+                    pr.depots.iter().find(|d| d.unit_id == uid).map(|d| d.lanes)
+                })
+            })
+    });
+    // Adjust RailDepot build width (`[`/`]`) and flatbed length slots (`Shift+[/]`, `P0-10`, `P1-12`).
+    if let Some(max_depot_lanes) = selected_depot_lanes {
+        if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
+            if shift {
+                planner.adjust_depot_slots(-1);
+                scene.notice = format!("Длина платформы депо: {} секц.", planner.depot_len_slots);
+            } else {
+                let cur = planner.depot_lanes_override.unwrap_or(max_depot_lanes);
+                let next = cur.saturating_sub(1).clamp(1, max_depot_lanes);
+                planner.depot_lanes_override = Some(next);
+                scene.notice = format!("Ширина сборки депо: {next} / {max_depot_lanes} пут.");
+            }
+            keys.reset(KeyCode::BracketLeft);
+            return;
+        } else if no_mods && keys.just_pressed(KeyCode::BracketRight) {
+            if shift {
+                planner.adjust_depot_slots(1);
+                scene.notice = format!("Длина платформы депо: {} секц.", planner.depot_len_slots);
+            } else {
+                let cur = planner.depot_lanes_override.unwrap_or(max_depot_lanes);
+                let next = cur.saturating_add(1).clamp(1, max_depot_lanes);
+                planner.depot_lanes_override = Some(next);
+                scene.notice = format!("Ширина сборки депо: {next} / {max_depot_lanes} пут.");
+            }
+            keys.reset(KeyCode::BracketRight);
+            return;
+        }
+    }
+
     let selected_train = selected.iter().find_map(|&uid| {
         scene
             .sim
@@ -1657,8 +1850,8 @@ fn handle_rail_planner_input(
             })
         });
 
-    // RMB on/near a railway edge dispatches the selected train consist, OR mounts a
-    // selected mountable building onto a clicked allied `RailDeck`!
+    // RMB (`Shift+RMB`) on/near a railway edge dispatches or appends a shuttle stop (`P1-15`),
+    // OR mounts a selected mountable building onto a clicked allied `RailDeck`!
     if !ui_captured
         && !placing_building
         && !ground_mode
@@ -1685,12 +1878,9 @@ fn handle_rail_planner_input(
                     })
                 });
                 if let Some(b_uid) = mountable_sel {
-                    if let Some((deck_uid, offset)) = find_target_deck_and_slot(&scene.sim, p, 48) {
-                        let bpos = scene.sim.units[b_uid].motion.pos.map(Fx::to_int_trunc);
-                        let dpos = scene.sim.units[deck_uid].motion.pos.map(Fx::to_int_trunc);
-                        let dist2 = i64::from(bpos[0] - dpos[0]).pow(2)
-                            + i64::from(bpos[2] - dpos[2]).pow(2);
-                        if dist2 <= i64::from(tuning.mount_reach_cells).pow(2) {
+                    if let Some((deck_uid, offset)) =
+                        find_target_deck_and_slot(&scene.sim, b_uid, p, 48)
+                    {
                             let b_kind = scene.sim.units[b_uid].kind;
                             let out = scene.sim.execute_command(Command::MountOnRailDeck {
                                 deck: deck_uid,
@@ -1708,8 +1898,7 @@ fn handle_rail_planner_input(
                                 "Не удалось смонтировать: остановите состав и проверьте слот/габарит".into()
                             };
                             mouse.reset(MouseButton::Right);
-                            return;
-                        }
+                        return;
                     }
                 }
                 if pure_rail_selection {
@@ -1717,13 +1906,26 @@ fn handle_rail_planner_input(
                         if let Some((target_edge, target_s)) =
                             nearest_track_edge_s(&scene.sim, p, 96)
                         {
-                            let out = scene.sim.execute_command(Command::DispatchTrain {
-                                train,
-                                target_edge,
-                                target_s,
-                            });
+                            let out = if shift {
+                                scene.sim.execute_command(Command::AppendRailStop {
+                                    train,
+                                    edge: target_edge,
+                                    s: target_s,
+                                    action: 0,
+                                })
+                            } else {
+                                scene.sim.execute_command(Command::DispatchTrain {
+                                    train,
+                                    target_edge,
+                                    target_s,
+                                })
+                            };
                             scene.notice = if out.accepted() {
-                                format!("Состав #{train} отправлен на ветку #{target_edge}")
+                                if shift {
+                                    format!("Состав #{train}: добавлена челночная остановка на ветке #{target_edge}")
+                                } else {
+                                    format!("Состав #{train} отправлен на ветку #{target_edge}")
+                                }
                             } else {
                                 "Маршрут недоступен: проверьте ширину колеи и целостность пути".into()
                             };
@@ -1736,43 +1938,118 @@ fn handle_rail_planner_input(
         }
     }
 
-    // `KeyM` mounts a selected mountable building onto the hovered or nearest allied `RailDeck`.
-    if no_mods && scene.sim.battle_mode() && keys.just_pressed(KeyCode::KeyM) {
-        if let Some(b_uid) = selected.iter().copied().find(|&uid| {
+    // `KeyM`: ONLY intercept when ALL selected units are stationary mountable emplacements
+    // (NEVER steals `M` Move from mobile `KupelT4`/`PryahaT4` or mixed armies, `P1-18`)!
+    let all_stationary_mountable = !selected.is_empty()
+        && selected.iter().all(|&uid| {
             scene.sim.units.get(uid).is_some_and(|u| {
                 u.status.alive
                     && scene.sim.allied(uid)
+                    && u.kind.emplacement()
                     && u.kind.mountable_on_deck()
                     && !scene.sim.is_mounted_on_rail(uid)
                     && !scene.sim.unit_under_construction(uid)
             })
-        }) {
-            let b_origin = scene.sim.units[b_uid]
-                .motion
-                .pos
-                .map(Fx::to_int_trunc);
-            if let Some((deck_uid, offset)) = find_target_deck_and_slot(&scene.sim, b_origin, tuning.mount_reach_cells) {
-                let b_kind = scene.sim.units[b_uid].kind;
-                let out = scene.sim.execute_command(Command::MountOnRailDeck {
-                    deck: deck_uid,
-                    building: b_uid,
-                    offset,
-                    yaw: 0,
-                });
-                scene.notice = if out.accepted() {
-                    format!(
-                        "{} смонтирован на платформу #{}",
-                        crate::unit_names::names(b_kind).full,
-                        deck_uid + 1
-                    )
-                } else {
-                    "Не удалось смонтировать: остановите состав и проверьте слот/габарит".into()
-                };
+        });
+    if no_mods && scene.sim.battle_mode() && all_stationary_mountable && keys.just_pressed(KeyCode::KeyM) {
+        let b_uid = selected[0];
+        let bu = &scene.sim.units[b_uid];
+        let b_origin = bu.motion.pos.map(Fx::to_int_trunc);
+        if let Some((deck_uid, offset)) =
+            find_target_deck_and_slot(&scene.sim, b_uid, b_origin, tuning.mount_reach_cells)
+        {
+            let b_kind = scene.sim.units[b_uid].kind;
+            let out = scene.sim.execute_command(Command::MountOnRailDeck {
+                deck: deck_uid,
+                building: b_uid,
+                offset,
+                yaw: 0,
+            });
+            scene.notice = if out.accepted() {
+                format!(
+                    "{} смонтирован на платформу #{}",
+                    crate::unit_names::names(b_kind).full,
+                    deck_uid + 1
+                )
             } else {
-                scene.notice = "Рядом нет остановленной свободной бронеплатформы (RailDeck)".into();
-            }
+                "Не удалось смонтировать: остановите состав и проверьте слот/габарит".into()
+            };
             keys.reset(KeyCode::KeyM);
             return;
+        }
+    }
+
+    // `KeyU` unmounts a selected mounted building onto clear ground beside the track (`P1-16`).
+    if no_mods && !catalog_open && keys.just_pressed(KeyCode::KeyU) {
+        if let Some(b_uid) = selected.iter().copied().find(|&uid| {
+            scene.sim.units.get(uid).is_some_and(|u| {
+                u.status.alive && scene.sim.allied(uid) && scene.sim.is_mounted_on_rail(uid)
+            })
+        }) {
+            let b_kind = scene.sim.units[b_uid].kind;
+            let out = scene
+                .sim
+                .execute_command(Command::UnmountFromRailDeck { building: b_uid });
+            scene.notice = if out.accepted() {
+                format!("{} снят с платформы на грунт", crate::unit_names::names(b_kind).full)
+            } else {
+                "Не удалось снять с платформы: остановите состав и освободите площадку рядом".into()
+            };
+            keys.reset(KeyCode::KeyU);
+            return;
+        }
+    }
+
+    // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 180 cells, `P0-10`).
+    if no_mods && !catalog_open && keys.just_pressed(KeyCode::KeyK) {
+        if let Some(lead) = selected_train {
+            let mut rear = selected.iter().find_map(|&uid| {
+                let tid = scene.sim.consist_of(uid)?;
+                (tid != lead).then_some(tid)
+            });
+            if rear.is_none() {
+                // Find nearest other stopped allied train within 180 cells of lead train's lead unit.
+                let lead_pos = selected
+                    .iter()
+                    .find(|&&uid| scene.sim.consist_of(uid) == Some(lead))
+                    .and_then(|&uid| scene.sim.units.get(uid))
+                    .map(|u| u.motion.pos.map(Fx::to_int_trunc));
+                if let Some(lp) = lead_pos {
+                    let mut best: Option<(i64, u16)> = None;
+                    for (uid, u) in scene.sim.units.iter().enumerate() {
+                        if !u.status.alive || !scene.sim.allied(uid) || !u.kind.rail_car() {
+                            continue;
+                        }
+                        let Some(tid) = scene.sim.consist_of(uid) else {
+                            continue;
+                        };
+                        if tid == lead {
+                            continue;
+                        }
+                        let up = u.motion.pos.map(Fx::to_int_trunc);
+                        let dx = i64::from(up[0] - lp[0]);
+                        let dz = i64::from(up[2] - lp[2]);
+                        let d2 = dx * dx + dz * dz;
+                        if d2 <= 220 * 220 && best.is_none_or(|(bd, _)| d2 < bd) {
+                            best = Some((d2, tid));
+                        }
+                    }
+                    rear = best.map(|(_, tid)| tid);
+                }
+            }
+            if let Some(rear_tid) = rear {
+                let out = scene.sim.execute_command(Command::CoupleTrains {
+                    lead,
+                    rear: rear_tid,
+                });
+                scene.notice = if out.accepted() {
+                    format!("Составы #{lead} и #{rear_tid} сцеплены")
+                } else {
+                    "Не удалось сцепить составы: остановите оба рядом на совместимой колее".into()
+                };
+                keys.reset(KeyCode::KeyK);
+                return;
+            }
         }
     }
 
@@ -2141,17 +2418,10 @@ mod tests {
     }
 
     #[test]
-    fn rail_deck_slot_picker_fills_multiple_slots_without_overlap() {
-        let mut occupied = Vec::new();
-        for _ in 0..9 {
-            let slot = pick_free_deck_slot(90, 58, 16, &occupied)
-                .expect("3-lane x 3-slot deck must accommodate up to 9 distinct slots");
-            assert_eq!(slot[1], 16);
-            assert!(occupied
-                .iter()
-                .all(|&[ox, oz]| (ox - slot[0]).abs() >= 14 || (oz - slot[2]).abs() >= 14));
-            occupied.push([slot[0], slot[2]]);
-        }
-        assert!(pick_free_deck_slot(90, 58, 16, &occupied).is_none());
+    fn rail_deck_mouse_and_key_pick_reject_wrong_levels_and_invalid_coordinates() {
+        assert_eq!(deck_distance([10, 0, 0], [13, 30, 4], 5), Some(25));
+        assert_eq!(deck_distance([10, 0, 0], [13, 129, 4], 5), None);
+        assert_eq!(deck_distance([i32::MIN; 3], [i32::MAX; 3], 360), None);
+        assert_eq!(deck_distance([0; 3], [0, -128, 49], 48), None);
     }
 }

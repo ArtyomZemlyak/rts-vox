@@ -3330,6 +3330,7 @@ fn advance(
     }
     if !pilot.active()
         && !workshop.editing
+        && !rail_planning
         && keys.just_pressed(KeyCode::KeyF)
         && scene.sim.refire()
     {
@@ -3343,16 +3344,16 @@ fn advance(
     if !workshop.editing && keys.just_pressed(KeyCode::Space) {
         scene.paused = !scene.paused;
     }
-    if !workshop.editing && keys.just_pressed(KeyCode::Digit1) {
+    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::Digit1) {
         scene.view = 1;
     }
-    if !workshop.editing && keys.just_pressed(KeyCode::Digit2) {
+    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::Digit2) {
         scene.view = 2;
     }
-    if !workshop.editing && keys.just_pressed(KeyCode::Digit3) {
+    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::Digit3) {
         scene.view = 3;
     }
-    if !workshop.editing && keys.just_pressed(KeyCode::KeyC) {
+    if !workshop.editing && !rail_planning && keys.just_pressed(KeyCode::KeyC) {
         scene.view = 0;
     }
     let solo_range_keys = !scene.sim.battle_mode() && !pilot.active();
