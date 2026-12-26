@@ -208,6 +208,10 @@ pub enum Command {
         edge: u16,
         s: i32,
     },
+    /// Toggle a registered `RailLoader` portal between `LoadToTrain` and `UnloadFromTrain`.
+    ToggleRailLoaderMode {
+        loader: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

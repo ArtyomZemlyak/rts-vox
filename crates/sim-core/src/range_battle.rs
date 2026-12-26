@@ -2968,7 +2968,8 @@ impl BlastRange {
             | commands::Command::QueueRailCar { .. }
             | commands::Command::MountOnRailDeck { .. }
             | commands::Command::ToggleRailBore { .. }
-            | commands::Command::AddRailCrossing { .. } => {
+            | commands::Command::AddRailCrossing { .. }
+            | commands::Command::ToggleRailLoaderMode { .. } => {
                 // On a client replica, forward rail commands directly to `SimWorker` via
                 // `client_outbox` without mutating local `replica.rails` / `replica.world`!
                 let outcome = if self.replica_mode {

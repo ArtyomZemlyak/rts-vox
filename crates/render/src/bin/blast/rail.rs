@@ -1230,10 +1230,100 @@ fn nearest_junction_node(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Opti
     best.map(|(_, id)| id)
 }
 
+/// Choose the first free local `(x, deck_h, z)` mounting slot on a `RailDeck`
+/// given its half-extents `(half_x, half_z)` and existing mounted local offsets.
+fn pick_free_deck_slot(
+    deck_half_x: i32,
+    deck_half_z: i32,
+    deck_h: i32,
+    occupied: &[[i32; 2]],
+) -> Option<[i32; 3]> {
+    let margin_x = (deck_half_x - 16).max(0);
+    let margin_z = (deck_half_z - 14).max(0);
+    let xs: [i32; 3] = if margin_x >= 24 {
+        [0, -margin_x.min(40), margin_x.min(40)]
+    } else {
+        [0, 0, 0]
+    };
+    let zs: [i32; 3] = if margin_z >= 20 {
+        [0, -margin_z.min(36), margin_z.min(36)]
+    } else {
+        [0, 0, 0]
+    };
+    for &x in &xs {
+        for &z in &zs {
+            if x.abs() > deck_half_x || z.abs() > deck_half_z {
+                continue;
+            }
+            let clash = occupied
+                .iter()
+                .any(|&[ox, oz]| (ox - x).abs() < 14 && (oz - z).abs() < 14);
+            if !clash {
+                return Some([x, deck_h, z]);
+            }
+        }
+    }
+    None
+}
+
+/// Find the closest living allied `RailDeck` to `origin` within `max_dist` cells
+/// and return `(deck_uid, free_local_offset)`.
+fn find_target_deck_and_slot(
+    sim: &BlastRange,
+    origin: [i32; 3],
+    max_dist: i32,
+) -> Option<(usize, [i32; 3])> {
+    let max_d2 = i64::from(max_dist) * i64::from(max_dist);
+    let deck_h = sim.rails.as_ref().map_or(16, |r| r.tuning.deck_height_cells);
+    let mut best: Option<(i64, usize, [i32; 3])> = None;
+    for (uid, u) in sim.units.iter().enumerate() {
+        if !u.status.alive
+            || u.kind != RangeUnitKind::RailDeck
+            || !sim.allied(uid)
+            || sim.unit_under_construction(uid)
+        {
+            continue;
+        }
+        let px = u.motion.pos[0].to_int_trunc();
+        let pz = u.motion.pos[2].to_int_trunc();
+        let dx = i64::from(px - origin[0]);
+        let dz = i64::from(pz - origin[2]);
+        let d2 = dx * dx + dz * dz;
+        if d2 > max_d2 {
+            continue;
+        }
+        let half_x = (i32::from(u.body.vol.nx) * i32::from(u.body.mm) / 200).max(20);
+        let half_z = (i32::from(u.body.vol.nz) * i32::from(u.body.mm) / 200).max(16);
+        let mut occupied: Vec<[i32; 2]> = Vec::new();
+        if let Some(r) = sim.rails.as_ref() {
+            if let Some(&(tid, ci)) = r.unit_to_train.get(&uid) {
+                if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
+                    if let Some(car) = t.cars.get(ci) {
+                        for m in &car.mounted {
+                            occupied.push([
+                                m.local_offset[0].to_int_trunc(),
+                                m.local_offset[2].to_int_trunc(),
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(slot) = pick_free_deck_slot(half_x, half_z, deck_h, &occupied) {
+            if best.is_none_or(|(bd, _, _)| d2 < bd) {
+                best = Some((d2, uid, slot));
+            }
+        }
+    }
+    best.map(|(_, uid, slot)| (uid, slot))
+}
+
 /// Interactive controls for the multi-lane railway system:
 /// - `J`: toggle multi-lane track planner (`LMB` waypoint, `RMB`/`Backspace` undo,
 ///   `[`/`]` lanes `1..=8`, `Enter` build, `X` add level crossing, `Esc` exit)
 /// - `RMB` on track with any rail car selected: dispatch train (`Command::DispatchTrain`)
+/// - `M` (or `RMB` on a `RailDeck`) with a mountable building selected: mount on deck (`Command::MountOnRailDeck`)
+/// - `L` with a `RailLoader` selected: toggle LoadToTrain / UnloadFromTrain (`Command::ToggleRailLoaderMode`)
 /// - `T` near a 3+-way junction: toggle switch (`Command::ToggleRailSwitch`)
 /// - `B` with a `RailBorer` consist selected: toggle horizontal tunnel boring (`Command::ToggleRailBore`)
 #[allow(clippy::too_many_arguments)]
@@ -1385,23 +1475,129 @@ fn handle_rail_planner_input(
             .and_then(|_| scene.sim.consist_of(uid))
     });
 
-    // RMB on/near a railway edge dispatches the selected train consist.
+    // RMB on/near a railway edge dispatches the selected train consist, OR mounts a
+    // selected mountable building onto a clicked allied `RailDeck`!
     if !ui_captured && mouse.just_pressed(MouseButton::Right) {
-        if let (Some(train), Some(p)) = (selected_train, hover_pt) {
-            if let Some((target_edge, target_s)) = nearest_track_edge_s(&scene.sim, p, 96) {
-                let out = scene.sim.execute_command(Command::DispatchTrain {
-                    train,
-                    target_edge,
-                    target_s,
+        if let Some(p) = hover_pt {
+            let mountable_sel = selected.iter().copied().find(|&uid| {
+                scene.sim.units.get(uid).is_some_and(|u| {
+                    u.status.alive
+                        && scene.sim.allied(uid)
+                        && u.kind.mountable_on_deck()
+                        && !scene.sim.is_mounted_on_rail(uid)
+                        && !scene.sim.unit_under_construction(uid)
+                })
+            });
+            if let Some(b_uid) = mountable_sel {
+                if let Some((deck_uid, offset)) = find_target_deck_and_slot(&scene.sim, p, 96) {
+                    let b_kind = scene.sim.units[b_uid].kind;
+                    let out = scene.sim.execute_command(Command::MountOnRailDeck {
+                        deck: deck_uid,
+                        building: b_uid,
+                        offset,
+                        yaw: 0,
+                    });
+                    scene.notice = if out.accepted() {
+                        format!(
+                            "{} смонтирован на платформу #{}",
+                            crate::unit_names::names(b_kind).full,
+                            deck_uid + 1
+                        )
+                    } else {
+                        "Не удалось смонтировать: нет свободного слота на платформе".into()
+                    };
+                    mouse.reset(MouseButton::Right);
+                    return;
+                }
+            }
+            if let Some(train) = selected_train {
+                if let Some((target_edge, target_s)) = nearest_track_edge_s(&scene.sim, p, 96) {
+                    let out = scene.sim.execute_command(Command::DispatchTrain {
+                        train,
+                        target_edge,
+                        target_s,
+                    });
+                    scene.notice = if out.accepted() {
+                        format!("Состав #{train} отправлен на ветку #{target_edge}")
+                    } else {
+                        "Маршрут недоступен: проверьте ширину колеи и целостность пути".into()
+                    };
+                    mouse.reset(MouseButton::Right);
+                    return;
+                }
+            }
+        }
+    }
+
+    // `KeyM` mounts a selected mountable building onto the hovered or nearest allied `RailDeck`.
+    if keys.just_pressed(KeyCode::KeyM) && !edit.editing {
+        if let Some(b_uid) = selected.iter().copied().find(|&uid| {
+            scene.sim.units.get(uid).is_some_and(|u| {
+                u.status.alive
+                    && scene.sim.allied(uid)
+                    && u.kind.mountable_on_deck()
+                    && !scene.sim.is_mounted_on_rail(uid)
+                    && !scene.sim.unit_under_construction(uid)
+            })
+        }) {
+            let origin = hover_pt.unwrap_or_else(|| {
+                scene.sim.units[b_uid]
+                    .motion
+                    .pos
+                    .map(Fx::to_int_trunc)
+            });
+            if let Some((deck_uid, offset)) = find_target_deck_and_slot(&scene.sim, origin, 420) {
+                let b_kind = scene.sim.units[b_uid].kind;
+                let out = scene.sim.execute_command(Command::MountOnRailDeck {
+                    deck: deck_uid,
+                    building: b_uid,
+                    offset,
+                    yaw: 0,
                 });
                 scene.notice = if out.accepted() {
-                    format!("Состав #{train} отправлен на ветку #{target_edge}")
+                    format!(
+                        "{} смонтирован на платформу #{}",
+                        crate::unit_names::names(b_kind).full,
+                        deck_uid + 1
+                    )
                 } else {
-                    "Маршрут недоступен: проверьте ширину колеи и целостность пути".into()
+                    "Не удалось смонтировать модуль на платформу".into()
                 };
-                mouse.reset(MouseButton::Right);
-                return;
+            } else {
+                scene.notice = "Рядом нет свободной бронеплатформы (RailDeck)".into();
             }
+            keys.reset(KeyCode::KeyM);
+            return;
+        }
+    }
+
+    // `KeyL` toggles a selected `RailLoader` between `LoadToTrain` and `UnloadFromTrain`.
+    if keys.just_pressed(KeyCode::KeyL) && !edit.editing {
+        if let Some(loader_uid) = selected.iter().copied().find(|&uid| {
+            scene.sim.units.get(uid).is_some_and(|u| {
+                u.status.alive && scene.sim.allied(uid) && u.kind == RangeUnitKind::RailLoader
+            })
+        }) {
+            let out = scene
+                .sim
+                .execute_command(Command::ToggleRailLoaderMode { loader: loader_uid });
+            if out.accepted() {
+                let mode_str = scene
+                    .sim
+                    .rails
+                    .as_ref()
+                    .and_then(|r| r.loaders.iter().find(|l| l.unit_id == loader_uid))
+                    .map(|l| match l.mode {
+                        sim_core::blast::rail::LoaderMode::LoadToTrain => "Погрузка → состав",
+                        sim_core::blast::rail::LoaderMode::UnloadFromTrain => "Выгрузка → склад",
+                    })
+                    .unwrap_or("Режим переключён");
+                scene.notice = format!("Портал #{}: {mode_str}", loader_uid + 1);
+            } else {
+                scene.notice = "Портал не привязан к железнодорожному пути".into();
+            }
+            keys.reset(KeyCode::KeyL);
+            return;
         }
     }
 
@@ -1607,5 +1803,20 @@ mod tests {
         p.waypoints = vec![[100, 16, 200], [200, 66, 200]];
         let _ = p.evaluate_preview(&tuning);
         assert!(!p.valid);
+    }
+
+    #[test]
+    fn rail_deck_slot_picker_fills_multiple_slots_without_overlap() {
+        let mut occupied = Vec::new();
+        for _ in 0..9 {
+            let slot = pick_free_deck_slot(90, 58, 16, &occupied)
+                .expect("3-lane x 3-slot deck must accommodate up to 9 distinct slots");
+            assert_eq!(slot[1], 16);
+            assert!(occupied
+                .iter()
+                .all(|&[ox, oz]| (ox - slot[0]).abs() >= 14 || (oz - slot[2]).abs() >= 14));
+            occupied.push([slot[0], slot[2]]);
+        }
+        assert!(pick_free_deck_slot(90, 58, 16, &occupied).is_none());
     }
 }

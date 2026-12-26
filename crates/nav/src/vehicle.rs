@@ -1039,6 +1039,11 @@ impl<'a> Probe<'a> {
         self.underpass_ref = (min_headroom > 0).then_some((ref_y, min_headroom));
         self
     }
+    /// Optional variant of [`Self::with_underpass_ref`] (`None` preserves standard top-surface scanning).
+    pub fn with_underpass_ref_opt(mut self, opt: Option<(u32, u32)>) -> Self {
+        self.underpass_ref = opt.filter(|&(_, h)| h > 0);
+        self
+    }
     /// Bounded cache for long searches, moved between slices without clearing
     /// or allocating a dense window over the remaining distance.
     pub fn for_search(world: &'a World, yielding: &[Mat], mut columns: Columns) -> Self {

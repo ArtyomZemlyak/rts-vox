@@ -315,6 +315,8 @@ impl RangeUnitKind {
                 | Self::PowerPlantT3
                 | Self::RailFieldFactory
                 | Self::GrebenStorage
+                | Self::KupelT4
+                | Self::PryahaT4
         )
     }
     pub const fn canister(self) -> bool {

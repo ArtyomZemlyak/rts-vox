@@ -157,11 +157,33 @@ impl BlastRange {
                 let ok = if r.loaders.iter().any(|l| l.unit_id == unit_id) {
                     true
                 } else {
+                    // Auto-select `UnloadFromTrain` when built right beside a friendly Base or
+                    // GrebenStorage (`<= 260` cells), otherwise `LoadToTrain` for quarry bays.
+                    let near_storage = self.units.iter().enumerate().any(|(oid, ou)| {
+                        oid != unit_id
+                            && ou.status.alive
+                            && self.allied(oid) == allied
+                            && !self.unit_under_construction(oid)
+                            && matches!(
+                                ou.kind,
+                                RangeUnitKind::Base | RangeUnitKind::GrebenStorage
+                            )
+                            && {
+                                let dx = i64::from(ou.at[0] - pos[0]);
+                                let dz = i64::from(ou.at[2] - pos[2]);
+                                dx * dx + dz * dz <= 260i64 * 260i64
+                            }
+                    });
+                    let mode = if near_storage {
+                        LoaderMode::UnloadFromTrain
+                    } else {
+                        LoaderMode::LoadToTrain
+                    };
                     r.register_loader(
                         unit_id,
                         pos,
                         allied,
-                        LoaderMode::LoadToTrain,
+                        mode,
                         &mut self.matter.economy.ledger,
                     )
                     .is_some()
@@ -322,19 +344,51 @@ impl BlastRange {
     }
 
     /// Apply smooth crossing yield braking to all road vehicles approaching a
-    /// closed `LevelCrossing` (never injects static obstacles into A*).
+    /// closed `LevelCrossing` (never injects static obstacles into A*), and
+    /// update sparse 2-layer `underpass_ref` hints for ground units near rail
+    /// bridges or tunnels so they can drive underneath decks / through galleries.
     pub(crate) fn apply_crossing_yields(&mut self) {
         let Some(r) = &self.rails else { return };
-        if r.crossings.is_empty() {
-            return;
+        let has_crossings = !r.crossings.is_empty();
+        // Collect bounding boxes of elevated Bridge and roofed Tunnel sections once.
+        let mut underpass_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+        for sec in r.sections.iter().flatten() {
+            if matches!(sec.kind, super::rail::SectionKind::Bridge | super::rail::SectionKind::Tunnel)
+                && matches!(
+                    sec.state,
+                    SectionState::Operational | SectionState::Damaged | SectionState::Flooded
+                )
+            {
+                underpass_boxes.push((sec.bbox_min, sec.bbox_max));
+            }
         }
         let brake = Fx::from_int(60);
         for (id, u) in self.units.iter_mut().enumerate() {
-            if r.is_rail_bound(id)
-                || !u.status.alive
-                || u.kind.emplacement()
-                || u.motion.drive.vel <= Fx::ZERO
-            {
+            if r.is_rail_bound(id) || !u.status.alive || u.kind.emplacement() {
+                u.motion.set_underpass_ref(None);
+                continue;
+            }
+            if underpass_boxes.is_empty() {
+                u.motion.set_underpass_ref(None);
+            } else {
+                let ux = u.motion.pos[0].to_int_trunc();
+                let uy = u.motion.pos[1].to_int_trunc();
+                let uz = u.motion.pos[2].to_int_trunc();
+                let near_underpass = underpass_boxes.iter().any(|&(bmin, bmax)| {
+                    ux >= bmin[0] - 120
+                        && ux <= bmax[0] + 120
+                        && uz >= bmin[2] - 120
+                        && uz <= bmax[2] + 120
+                        && uy < bmax[1]
+                });
+                if near_underpass {
+                    let body_h = ((u32::from(u.body.vol.ny) * u32::from(u.body.mm)) / 100).max(16);
+                    u.motion.set_underpass_ref(Some((uy.max(0) as u32, body_h)));
+                } else {
+                    u.motion.set_underpass_ref(None);
+                }
+            }
+            if !has_crossings || u.motion.drive.vel <= Fx::ZERO {
                 continue;
             }
             let head = u.motion.drive.head;
@@ -643,6 +697,7 @@ impl BlastRange {
         if !b.status.alive || !b.kind.mountable_on_deck() {
             return Err("unit kind cannot mount onto a RailDeck");
         }
+        let building_kind = b.kind;
         let d = self.units.get(deck_unit).ok_or("unknown deck")?;
         if !d.status.alive || d.kind != RangeUnitKind::RailDeck {
             return Err("host must be a living RailDeck");
@@ -673,6 +728,18 @@ impl BlastRange {
         if let Some(tid) = self.consist_of(deck_unit) {
             self.recompute_train_mass_tons(tid);
             self.sync_train_poses_only(tid);
+        }
+        // Mounting a shield-generator module (`KupelT4`/`PryahaT4`) onto a `RailDeck`
+        // automatically activates its moving one-way faction `RangeShield` dome!
+        let shield_radius = match building_kind {
+            RangeUnitKind::KupelT4 => Some(110),
+            RangeUnitKind::PryahaT4 => Some(90),
+            _ => None,
+        };
+        if let Some(rad) = shield_radius {
+            if !self.shields.iter().any(|s| s.owner_unit == Some(building_unit)) {
+                let _ = self.spawn_unit_owned_shield(building_unit, rad);
+            }
         }
         Ok(())
     }
@@ -1945,6 +2012,28 @@ impl BlastRange {
                     .is_some()
                 {
                     Outcome::Applied
+                } else {
+                    Outcome::Rejected
+                }
+            }
+            Command::ToggleRailLoaderMode { loader } => {
+                let ok_unit = self.units.get(loader).is_some_and(|u| {
+                    u.status.alive && u.kind == RangeUnitKind::RailLoader && self.allied(loader)
+                });
+                if ok_unit {
+                    if let Some(st) = self
+                        .rails
+                        .as_mut()
+                        .and_then(|r| r.loaders.iter_mut().find(|l| l.unit_id == loader && l.allied))
+                    {
+                        st.mode = match st.mode {
+                            LoaderMode::LoadToTrain => LoaderMode::UnloadFromTrain,
+                            LoaderMode::UnloadFromTrain => LoaderMode::LoadToTrain,
+                        };
+                        Outcome::Applied
+                    } else {
+                        Outcome::Rejected
+                    }
                 } else {
                     Outcome::Rejected
                 }

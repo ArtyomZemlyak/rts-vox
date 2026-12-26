@@ -1358,3 +1358,158 @@ fn rail_frontline_ron_scenario_loads_and_steps_cleanly() {
     }
     assert_eq!(r.state_hash(), restored.state_hash());
 }
+
+#[test]
+fn rail_kupel_mount_auto_shield_loader_toggle_and_bridge_underpass() {
+    // High twin plateaus (y = 56 -> 4.0 m clearance above y = 16 floor) spanning an open gorge
+    // so a ground Tank can drive cleanly UNDERNEATH the elevated rail bridge!
+    let west = RangeBlock {
+        min: [80, 16, 340],
+        max: [320, 56, 460],
+        material: 6,
+    };
+    let east = RangeBlock {
+        min: [640, 16, 340],
+        max: [880, 56, 460],
+        material: 6,
+    };
+    let mut r = flat_rail_range(
+        [1024, 160, 1024],
+        vec![west, east],
+        vec![
+            // Base-adjacent RailLoader (within 260 cells of allied Base at [100, 16, 100]) -> auto UnloadFromTrain!
+            RangeUnitDef {
+                kind: RangeUnitKind::RailLoader,
+                allied: true,
+                at: [240, 16, 220],
+                weapon: None,
+            },
+            // Shield generator module to mount onto a wide RailDeck.
+            RangeUnitDef {
+                kind: RangeUnitKind::KupelT4,
+                allied: true,
+                at: [720, 16, 180],
+                weapon: None,
+            },
+            // Ground tank north of the high rail bridge (at x = 480, z = 280), ordered to drive UNDER it to z = 540!
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [480, 16, 280],
+                weapon: None,
+            },
+        ],
+    );
+    let loader_uid = 2usize;
+    let kupel_uid = 3usize;
+    let under_tank = 4usize;
+
+    // 1. Build a surface line past the base-adjacent loader -> auto-registers as `UnloadFromTrain`!
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[140, 16, 220], [520, 16, 220], [0, 0, 0]],
+            count: 2,
+            lanes: 3,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.rails.as_ref().unwrap().loaders[0].mode,
+        LoaderMode::UnloadFromTrain,
+        "RailLoader built beside allied Base must auto-register as UnloadFromTrain"
+    );
+
+    // Toggle loader mode via Command::ToggleRailLoaderMode -> LoadToTrain and back!
+    assert_eq!(
+        r.execute_command(Command::ToggleRailLoaderMode { loader: loader_uid }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.rails.as_ref().unwrap().loaders[0].mode,
+        LoaderMode::LoadToTrain
+    );
+    assert_eq!(
+        r.execute_command(Command::ToggleRailLoaderMode { loader: loader_uid }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.rails.as_ref().unwrap().loaders[0].mode,
+        LoaderMode::UnloadFromTrain
+    );
+
+    // 2. Mount `KupelT4` onto a 3-lane RailDeck -> MUST auto-spawn a moving one-way `RangeShield`!
+    let tid = r
+        .spawn_rail_train_at(
+            true,
+            3,
+            0,
+            Fx::from_int(300),
+            1,
+            &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailDeck, 3, 2)],
+        )
+        .unwrap();
+    let deck_uid = r.rails.as_ref().unwrap().trains[usize::from(tid)]
+        .as_ref()
+        .unwrap()
+        .cars[1]
+        .unit_id;
+    let shields_before = r.shields.len();
+    assert_eq!(
+        r.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: kupel_uid,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.shields.len(),
+        shields_before + 1,
+        "mounting KupelT4 onto a RailDeck must auto-activate a moving one-way RangeShield"
+    );
+    let sh_idx = r.shields.len() - 1;
+    assert_eq!(r.shields[sh_idx].owner_unit, Some(kupel_uid));
+    assert_eq!(r.shields[sh_idx].allied, Some(true));
+    let sc = r.shields[sh_idx].at;
+    let outside = [sc[0] + 150, sc[1], sc[2]];
+    assert_eq!(r.dome_crossed_for(sc, outside, Some(true)), None);
+    assert_eq!(r.dome_crossed_for(outside, sc, Some(false)), Some(sh_idx));
+
+    // 3. Build high elevated rail bridge (y = 56) over the gorge and drive `under_tank` underneath it!
+    assert_eq!(
+        r.execute_command(Command::BuildRail {
+            waypoints: [[120, 56, 400], [840, 56, 400], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: true,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        r.execute_command(Command::Order {
+            actor: under_tank,
+            order: super::battle::Order::Move,
+            destination: Some([480, 540]),
+        }),
+        Outcome::Applied
+    );
+    for _ in 0..150 {
+        r.step();
+    }
+    let tank_pos = r.units[under_tank].motion.pos;
+    assert!(
+        tank_pos[2].to_int_trunc() >= 450,
+        "ground tank must drive cleanly UNDERNEATH the high rail bridge (got z={})",
+        tank_pos[2].to_int_trunc()
+    );
+    assert!(
+        tank_pos[1].to_int_trunc() < 30,
+        "tank driving under rail bridge must stay on the y=16 gorge floor, not climb onto y=56 deck (got y={})",
+        tank_pos[1].to_int_trunc()
+    );
+    assert!(r.matter.economy.ledger.balanced());
+}

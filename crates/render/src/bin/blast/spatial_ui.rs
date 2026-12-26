@@ -805,9 +805,60 @@ fn format_local_status(
             }
         }
         return match kind {
-            RangeUnitKind::RailDepot => "Ж/Д Депо · сборка и ремонт составов".into(),
-            RangeUnitKind::RailLoader => "Портал погрузки / выгрузки составов".into(),
-            RangeUnitKind::RailFieldFactory => "Полевой цех · выпуск техники на ходу".into(),
+            RangeUnitKind::RailDepot => {
+                let info = scene
+                    .sim
+                    .published_rail
+                    .as_ref()
+                    .and_then(|pr| pr.depots.iter().find(|d| d.unit_id == id).map(|d| (d.lanes, usize::from(d.queued))))
+                    .or_else(|| {
+                        scene.sim.rails.as_ref().and_then(|r| {
+                            r.depots
+                                .iter()
+                                .find(|d| d.unit_id == id)
+                                .map(|d| (d.lanes, d.queue.len()))
+                        })
+                    });
+                match info {
+                    Some((lanes, q)) if q > 0 => format!("Ж/Д Депо ({lanes} пут.) · в очереди {q}"),
+                    Some((lanes, _)) => format!("Ж/Д Депо ({lanes} пут.) · готово к сборке"),
+                    None => "Ж/Д Депо · подведите рельсы для активации".into(),
+                }
+            }
+            RangeUnitKind::RailLoader => {
+                let info = scene
+                    .sim
+                    .published_rail
+                    .as_ref()
+                    .and_then(|pr| pr.loaders.iter().find(|l| l.unit_id == id).map(|l| (l.mode, l.buffer_iu)))
+                    .or_else(|| {
+                        scene.sim.rails.as_ref().and_then(|r| {
+                            r.loaders.iter().find(|l| l.unit_id == id).map(|l| {
+                                (l.mode, scene.sim.matter.economy.ledger.held(l.buffer))
+                            })
+                        })
+                    });
+                match info {
+                    Some((mode, buf)) => {
+                        let m = match mode {
+                            sim_core::blast::rail::LoaderMode::LoadToTrain => "Погрузка → состав",
+                            sim_core::blast::rail::LoaderMode::UnloadFromTrain => "Выгрузка → склад",
+                        };
+                        format!(
+                            "Портал · {m} · буфер {} · [L] режим",
+                            economy_display::mass(buf)
+                        )
+                    }
+                    None => "Портал погрузки · подведите рельсы для активации".into(),
+                }
+            }
+            RangeUnitKind::RailFieldFactory => {
+                if scene.sim.is_mounted_on_rail(id) {
+                    "Полевой цех на платформе · бортовые вагоны (выпуск на стоянке)".into()
+                } else {
+                    "Полевой цех · [M] монтаж на бронеплатформу".into()
+                }
+            }
             _ => "Ж/Д модуль".into(),
         };
     }
