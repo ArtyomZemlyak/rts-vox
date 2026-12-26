@@ -1028,7 +1028,8 @@ mod tests {
         assert!(shader.contains("let h_pos = vec2<f32>(px) * 0.5;"));
         assert!(shader.contains("0.125 * best_weight"));
         assert!(shader.contains("let missing = !has_match"));
-        assert!(shader.contains("let dust_tau = select(mineral_tau(y, rd.y, distance, up_u.sun.y), 0.0, sky);"));
+        assert!(shader.contains("if tactics && sky { return vec4(0.,0.,0.,1.); }"));
+        assert!(shader.contains("let dust_tau = select(mineral_tau(y, rd.y, distance, up_u.sun.y), 0.0, sky || tactics);"));
     }
 
     #[test]

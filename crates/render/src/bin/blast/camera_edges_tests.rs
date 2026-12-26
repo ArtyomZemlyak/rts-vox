@@ -58,6 +58,7 @@ fn app() -> (App, Entity) {
     let mut app = panel::hud::tests::app();
     app.init_resource::<pilot::Pilot>()
         .init_resource::<fire::Effects>()
+        .init_resource::<camera_impulse::ImpulseState>()
         .init_resource::<moving::Visual>()
         .init_resource::<streaming::Streaming>()
         .init_resource::<profile::Profile>()
