@@ -8094,7 +8094,10 @@ impl BlastRange {
         muzzle.map(Fx::to_int_trunc)
     }
     pub fn new(config: ExplosionConfig) -> Self {
-        Self::build(config, None)
+        let extended = config.motion == ProjectileMotion::Direct;
+        let witness = config.unit_ablation_resistance > 0;
+        Self::build_scene(config, None, extended, witness, false)
+            .expect("no authored rail or ready state in an empty range")
     }
     pub fn with_layout(
         config: ExplosionConfig,
@@ -8128,7 +8131,7 @@ impl BlastRange {
         config.unit_ablation_resistance = layout.unit_resistance;
         let extended = true;
         let witness = config.unit_ablation_resistance > 0;
-        Ok(Self::build_scene(config, Some(layout), extended, witness, init_rails))
+        Self::build_scene(config, Some(layout), extended, witness, init_rails)
     }
 
     /// Replace an experiment in place. All recoverable validation happens
@@ -8191,7 +8194,11 @@ impl BlastRange {
         let walking_ml = self.walking_ml_override.clone();
         let terrain = validator.prepare(&layout).map_err(|e| e.to_string())?;
         completed("validate");
-        let Some(old) = self.layout.as_ref().filter(|old| old.size == layout.size) else {
+        // Keep the live world until all fallible authored placements are
+        // accepted. Empty starts can still reuse the same terrain allocation.
+        let reuse = layout.rails.is_empty() && layout.rail_trains.is_empty()
+            && layout.rail_crossings.is_empty() && layout.ready.is_none();
+        let Some(old) = self.layout.as_ref().filter(|old| reuse && old.size == layout.size) else {
             let world = World::new(
                 layout.size[0],
                 layout.size[1],
@@ -8210,7 +8217,7 @@ impl BlastRange {
                 self.replica_mode,
                 true,
                 &mut completed,
-            );
+            )?;
             next.configure_enemy_ai(ai_tuning)
                 .expect("validated AI tuning");
             next.set_battle_ai_ml_overrides(Some(ml_allied), Some(ml_enemy));
@@ -8237,7 +8244,7 @@ impl BlastRange {
             self.replica_mode,
             true,
             &mut completed,
-        );
+        )?;
         next.configure_enemy_ai(ai_tuning)
             .expect("validated AI tuning");
         next.set_battle_ai_ml_overrides(Some(ml_allied), Some(ml_enemy));
@@ -8251,18 +8258,13 @@ impl BlastRange {
         })
     }
 
-    fn build(config: ExplosionConfig, layout: Option<RangeLayout>) -> Self {
-        let extended = layout.is_some() || config.motion == ProjectileMotion::Direct;
-        let witness = config.unit_ablation_resistance > 0;
-        Self::build_scene(config, layout, extended, witness, true)
-    }
     fn build_scene(
         config: ExplosionConfig,
         layout: Option<RangeLayout>,
         extended: bool,
         witness: bool,
         init_rails: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let size = layout.as_ref().map_or(SIZE, |r| r.size);
         let world = World::new(
             size[0],
@@ -8298,19 +8300,7 @@ impl BlastRange {
             false,
             true,
             &mut |_| {},
-        )
-    }
-    fn build_in_world_observed(
-        config: ExplosionConfig,
-        layout: Option<RangeLayout>,
-        extended: bool,
-        witness: bool,
-        world: World,
-        completed: &mut impl FnMut(&'static str),
-    ) -> Self {
-        Self::build_in_world_observed_for(
-            config, layout, extended, witness, world, false, true, completed,
-        )
+        ).expect("generated walking arenas have no authored trains or ready state")
     }
     #[allow(clippy::too_many_arguments)]
     fn build_in_world_observed_for(
@@ -8322,7 +8312,7 @@ impl BlastRange {
         replica: bool,
         init_rails: bool,
         completed: &mut impl FnMut(&'static str),
-    ) -> Self {
+    ) -> Result<Self, String> {
         let navigation = modding::navigation::Navigation::from_ron(include_str!(
             "../../../data/range-navigation.ron"
         ))
@@ -8560,7 +8550,7 @@ impl BlastRange {
         result.gun.update_pose(result.turret.angle);
         result.sync_ground_admission();
         if init_rails {
-            result.init_layout_rails();
+            result.init_layout_rails()?;
         }
         if let Some(layout) = result
             .layout
@@ -8621,9 +8611,9 @@ impl BlastRange {
                 }
             }
         }
-        result.apply_ready().expect("ready scenario initialization");
+        result.apply_ready()?;
         completed("components");
-        result
+        Ok(result)
     }
     fn apply_ready(&mut self) -> Result<(), String> {
         let Some(ready) = self.layout.as_ref().and_then(|layout| layout.ready.clone()) else {
@@ -10391,7 +10381,7 @@ impl BlastRange {
         let mut r = if let Some(layout) = layout {
             Self::with_saved_layout_for_restore(config, layout).ok()?
         } else {
-            Self::build_scene(config, None, extended, witness, false)
+            Self::build_scene(config, None, extended, witness, false).ok()?
         };
         // Clear any layout-initialized railway state so snapshots without Envelope 99
         // never inherit stale `init_layout_rails()` networks or spans (`P0-04`).

@@ -414,8 +414,9 @@ impl BlastRange {
                 self.witness,
                 world,
                 true,
+                false, // The first authoritative frame supplies the roster and rail poses.
                 &mut |_| {},
-            )
+            )?
         } else {
             let mut reader = self.fork_for_worker()?;
             reader.world.compact_reader();

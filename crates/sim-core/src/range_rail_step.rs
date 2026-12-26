@@ -498,67 +498,79 @@ impl BlastRange {
 
     /// Construct any authored `layout.rails` lines, crossings, and starting train
     /// consists on scene initialization and auto-register pre-placed `RailDepot`/`RailLoader`.
-    pub(crate) fn init_layout_rails(&mut self) {
+    pub(crate) fn init_layout_rails(&mut self) -> Result<(), String> {
         let (lines, crossings, trains) = match self.layout.as_ref() {
             Some(l) if !l.rails.is_empty() => (
-                l.rails.clone(),
-                l.rail_crossings.clone(),
-                l.rail_trains.clone(),
+                l.rails.clone(), l.rail_crossings.clone(), l.rail_trains.clone(),
             ),
-            _ => return,
+            Some(l) if !l.rail_crossings.is_empty() || !l.rail_trains.is_empty() => {
+                return Err("rail crossings or trains require a track".into());
+            }
+            _ => return Ok(()),
         };
         let mut net = RailNetwork::new(RailTuning::stock());
-        for line in &lines {
-            let _ = net.add_track_line(
+        for (index, line) in lines.iter().enumerate() {
+            net.add_track_line(
                 &mut self.world,
                 &mut self.dynamic_spans,
                 &line.waypoints,
                 line.lanes,
                 line.allied,
                 line.prebuilt,
-            );
+            ).map_err(|why| format!("rail line {index}: {why}"))?;
         }
-        // Drain all prebuilt track/bridge edits completely (`P0-05`).
         while self.world.has_pending_edits() {
             self.world.flush();
         }
-        for cr in &crossings {
-            let _ = net.add_crossing(cr.edge, Fx::from_int(cr.s));
+
+        // Authored stations must be on the edge. The interactive tools
+        // may clamp a pointer to a rail end. Doing so here would hide a
+        // broken reference after inserting, removing or reordering lines.
+        let station = |edge: u16, at: i32| {
+            net.edges.get(usize::from(edge)).and_then(Option::as_ref)
+                .is_some_and(|e| (0..=e.total_len.to_int_trunc()).contains(&at))
+        };
+        for (index, tr) in trains.iter().enumerate() {
+            tr.validate(self.units.len()).map_err(|why| format!("rail train {index}: {why}"))?;
+            if !station(tr.edge, tr.s) {
+                return Err(format!("rail train {index}: station outside track"));
+            }
+        }
+        for (index, cr) in crossings.iter().enumerate() {
+            if !station(cr.edge, cr.s) {
+                return Err(format!("rail crossing {index}: station outside track"));
+            }
+        }
+        for (index, cr) in crossings.iter().enumerate() {
+            net.add_crossing(cr.edge, Fx::from_int(cr.s))
+                .ok_or_else(|| format!("rail crossing {index}: cannot add crossing"))?;
         }
         self.rails = Some(net);
         for uid in 0..self.units.len() {
-            if matches!(
-                self.units[uid].kind,
-                RangeUnitKind::RailDepot | RangeUnitKind::RailLoader
-            ) {
+            if matches!(self.units[uid].kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader) {
+                // A disconnected facility can acquire track during play.
                 let _ = self.try_register_rail_structure(uid);
             }
         }
-        for tr in &trains {
-            let Ok(tid) = self.spawn_rail_train_at(
-                tr.allied,
-                tr.lanes,
-                tr.edge,
-                Fx::from_int(tr.s),
-                tr.dir,
-                &tr.cars,
-            ) else {
-                continue;
-            };
+        for (index, tr) in trains.iter().enumerate() {
+            let tid = self.spawn_rail_train_at(
+                tr.allied, tr.lanes, tr.edge, Fx::from_int(tr.s), tr.dir, &tr.cars,
+            ).map_err(|why| format!("rail train {index}: {why}"))?;
             for m in &tr.mounts {
                 let deck_uid = self
                     .rails
                     .as_ref()
                     .and_then(|r| r.trains.get(usize::from(tid)).and_then(|t| t.as_ref()))
                     .and_then(|t| t.cars.get(m.car_index))
-                    .map(|c| c.unit_id);
-                if let Some(deck_uid) = deck_uid {
-                    let _ = self.mount_unit_on_rail_deck(deck_uid, m.unit_index, m.offset, m.yaw);
-                }
+                    .map(|c| c.unit_id)
+                    .ok_or_else(|| format!("rail train {index}: missing car {}", m.car_index))?;
+                self.mount_unit_on_rail_deck(deck_uid, m.unit_index, m.offset, m.yaw)
+                    .map_err(|why| format!("rail train {index}, mount {}: {why}", m.unit_index))?;
             }
             self.recompute_train_mass_tons(tid);
             self.sync_train_poses_only(tid);
         }
+        Ok(())
     }
 
     /// Conserved breach of a destroyed raw-ore `RailWagon`/`RailLoader` container (`P2-6`):
