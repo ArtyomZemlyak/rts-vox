@@ -256,7 +256,7 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
         );
         assert!(
             crate::unit_names::picture(&restored, 0).is_some(),
-            "restored foundry TurretT1 must resolve its VXM1 pack"
+            "restored foundry TurretT1 must resolve its authored pack"
         );
     }
     let template = restored.units[0]
@@ -298,30 +298,42 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
     if let Some(pack) = pack {
         let build_pack = |view: render::model::polygon::View| -> usize {
             let mut total = 0;
+            let mut shell = 0;
+            let pbr = pack.is_pbr() && view != render::model::polygon::View::Cells;
             for upper in [false, true] {
-                let mut buffers = std::array::from_fn(|_| MeshBuf::default());
-                pack.draw(
-                    None,
-                    [0.; 3],
-                    [1.; 3],
-                    &mut buffers,
-                    |[x, y, z]| {
-                        (y >= body.turret_y) == upper
-                            && body.vol.get(x.into(), y.into(), z.into())
-                    },
-                    |cell| {
-                        chunk.dents.get(&cell).map_or(0., |&work| {
-                            let cost = sim_core::blast::unit_work(
-                                &body,
-                                cell.map(usize::from),
-                                &scene.sim.config,
-                            );
-                            work as f32 / cost.max(1) as f32
-                        })
-                    },
-                    view,
-                );
-                total += buffers.iter().map(|b| b.pos.len()).sum::<usize>();
+                let present = |[x, y, z]: [u8; 3]| {
+                    (y >= body.turret_y) == upper
+                        && body.vol.get(x.into(), y.into(), z.into())
+                };
+                let dent = |cell: [u8; 3]| {
+                    chunk.dents.get(&cell).map_or(0., |&work| {
+                        let cost = sim_core::blast::unit_work(
+                            &body,
+                            cell.map(usize::from),
+                            &scene.sim.config,
+                        );
+                        work as f32 / cost.max(1) as f32
+                    })
+                };
+                if pbr {
+                    // Evaluate the dense VXM2 reference directly. The live draw
+                    // and picker can use the sparse list of surviving owners.
+                    for (surface, mesh) in pack.pbr_surfaces(
+                        None, [0.; 3], [1.; 3], present, dent, None,
+                    ) {
+                        if matches!(surface, MaterialSurface::Shell(_)) {
+                            shell += mesh.pos.len();
+                        }
+                        total += mesh.pos.len();
+                    }
+                } else {
+                    let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+                    pack.draw(None, [0.; 3], [1.; 3], &mut buffers, present, dent, view);
+                    total += buffers.iter().map(|b| b.pos.len()).sum::<usize>();
+                }
+            }
+            if pbr {
+                assert!(shell > 0, "test requires surviving PBR armour");
             }
             total
         };

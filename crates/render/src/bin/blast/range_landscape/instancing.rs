@@ -10,34 +10,43 @@
 use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::camera::visibility::{NoAutoAabb, NoCpuCulling};
 use bevy::light::NotShadowCaster;
+#[cfg(test)]
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
+#[cfg(test)]
 use bevy::render::batching::gpu_preprocessing::PreprocessWorkItem;
 
 /// Per-instance GPU transform/input record size (`MeshInputUniform`: 96 bytes).
+#[cfg(test)]
 pub(super) const GPU_INSTANCE_INPUT_BYTES: usize =
     std::mem::size_of::<bevy::pbr::MeshInputUniform>();
 
 /// Per-instance GPU frustum-culling AABB record size (`MeshCullingData`: 32 bytes).
+#[cfg(test)]
 pub(super) const GPU_INSTANCE_CULL_BYTES: usize =
     std::mem::size_of::<bevy::pbr::MeshCullingData>();
 
 /// Shared view-independent GPU buffer bytes per hardware-instanced stone (`96 + 32 = 128` bytes).
+#[cfg(test)]
 pub(super) const GPU_INSTANCE_STRIDE_BYTES: usize =
     GPU_INSTANCE_INPUT_BYTES + GPU_INSTANCE_CULL_BYTES;
 
 /// Per-view GPU output uniform record size (`MeshUniform`: 176 bytes).
+#[cfg(test)]
 pub(super) const GPU_VIEW_UNIFORM_BYTES: usize =
     std::mem::size_of::<bevy::pbr::MeshUniform>();
 
 /// Per-view GPU compute preprocess work-item size (`PreprocessWorkItem`: 8 bytes).
+#[cfg(test)]
 pub(super) const GPU_VIEW_WORK_ITEM_BYTES: usize = std::mem::size_of::<PreprocessWorkItem>();
 
 /// Additional GPU buffer bytes per active view (`176 + 8 = 184` bytes).
+#[cfg(test)]
 pub(super) const GPU_VIEW_INSTANCE_BYTES: usize =
     GPU_VIEW_UNIFORM_BYTES + GPU_VIEW_WORK_ITEM_BYTES;
 
 /// Directional CSM cascade views configured by `presentation` (`4` cascades).
+#[cfg(test)]
 pub(super) const CSM_SHADOW_VIEWS: usize = 4;
 
 /// Total GPU instance buffer bytes including Bevy 0.19's `184 B` per active view
@@ -47,6 +56,7 @@ pub(super) const CSM_SHADOW_VIEWS: usize = 4;
 /// view (`128 + 184 = 312 B`), whereas shadow-casting blocks can expand into up
 /// to `1 + csm_views` active views (`128 + 5 * 184 = 1,048 B` worst case).
 #[inline]
+#[cfg(test)]
 pub(super) const fn instance_vram_bytes(
     non_shadow_instances: usize,
     shadow_caster_instances: usize,
@@ -66,13 +76,16 @@ pub(super) struct GravelInstance;
 pub(super) struct TalusInstance;
 
 /// Canonical indexed rock prototype mesh with precomputed local [`Aabb`] and
-/// exact GPU vertex + index buffer byte footprint.
+/// test-only GPU vertex + index buffer accounting.
 #[derive(Clone, Debug)]
 pub(super) struct PrototypeMesh {
     pub(super) handle: Handle<Mesh>,
     pub(super) aabb: Aabb,
+    #[cfg(test)]
     pub(super) vertex_count: usize,
+    #[cfg(test)]
     pub(super) index_count: usize,
+    #[cfg(test)]
     pub(super) gpu_bytes: usize,
 }
 
@@ -86,6 +99,7 @@ pub(super) fn index_rock_mesh(mut mesh: Mesh) -> Mesh {
 }
 
 /// Exact GPU vertex-buffer + index-buffer byte size of `mesh`.
+#[cfg(test)]
 pub(super) fn mesh_gpu_bytes(mesh: &Mesh) -> usize {
     (mesh.get_vertex_size() as usize) * mesh.count_vertices()
         + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len)
@@ -114,21 +128,27 @@ pub(super) fn assert_valid_indexed_tangent_space(mesh: &Mesh) {
 
 impl PrototypeMesh {
     /// Index `raw_mesh`, rebuild smooth MikkTSpace tangents, compute and cache its
-    /// exact local [`Aabb`] (`mesh.final_aabb`) and GPU byte size, and register it
+    /// exact local [`Aabb`] (`mesh.final_aabb`) and register it
     /// once in `Assets<Mesh>`.
     pub(super) fn register(meshes: &mut Assets<Mesh>, raw_mesh: Mesh) -> Self {
         let mut mesh = index_rock_mesh(raw_mesh);
         let aabb = mesh.compute_aabb().expect("rock prototype positions");
         mesh.final_aabb = Some(aabb.into());
+        #[cfg(test)]
         let vertex_count = mesh.count_vertices();
+        #[cfg(test)]
         let index_count = mesh.indices().map_or(vertex_count, |idx| idx.len());
+        #[cfg(test)]
         let gpu_bytes = mesh_gpu_bytes(&mesh);
         let handle = meshes.add(mesh);
         Self {
             handle,
             aabb,
+            #[cfg(test)]
             vertex_count,
+            #[cfg(test)]
             index_count,
+            #[cfg(test)]
             gpu_bytes,
         }
     }

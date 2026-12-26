@@ -1364,6 +1364,19 @@ fn recipe_hotkeys_q_to_o_batch_orders_rmb_tail_cancel_and_yaw_guard() {
 #[test]
 fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
     let mut app = app();
+    {
+        // The stock factory pays for its pipe in the first production phase.
+        // Before payment even a full distant store cannot fund its tooltip.
+        let mut scene = app.world_mut().resource_mut::<Scene>();
+        let sim = &mut scene.sim;
+        let (_, _, cost) = sim.factory_supply_quote(1).unwrap();
+        let held = sim.side_store(true).unwrap().0;
+        assert!(held > cost && !sim.factory_supply_connected(1));
+        assert_eq!(available_mass_for(Context::Factory(1), sim, None), Some(0));
+        sim.step();
+        assert!(sim.factory_supply_connected(1));
+        assert_eq!(available_mass_for(Context::Factory(1), sim, None), Some(held - cost));
+    }
     let window = app
         .world_mut()
         .spawn(Window {
