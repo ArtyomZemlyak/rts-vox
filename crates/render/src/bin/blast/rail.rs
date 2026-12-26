@@ -1631,6 +1631,9 @@ fn handle_rail_planner_input(
     let toggle = no_mods && !placing_building && keys.just_pressed(KeyCode::KeyJ);
     let switch = no_mods && keys.just_pressed(KeyCode::KeyT);
     let unmount = !ctrl && keys.just_pressed(KeyCode::KeyU);
+    // K has no recipe slot. A mounted factory may show its production
+    // palette while selected, but a pending foundation still owns input.
+    let coupler = no_mods && !placing_building && keys.just_pressed(KeyCode::KeyK);
     let pointer = mouse.just_pressed(MouseButton::Right);
     if !toggle && placing_mining_tool(mining.as_deref(), geo.as_deref()) {
         // In particular, RMB cancels the draft or beacon. It must not
@@ -1699,7 +1702,7 @@ fn handle_rail_planner_input(
             }
             let top = (y.saturating_sub(2)).clamp(1, ny as i32 - 1);
             for yy in (0..=top).rev() {
-                if sim.world.get(x as u32, yy as u32, z as u32) != voxel::store::AIR {
+                if sim.world.solid(x as u32, yy as u32, z as u32) {
                     return yy + 1;
                 }
             }
@@ -2068,7 +2071,7 @@ fn handle_rail_planner_input(
     }
 
     // `Shift+K` uncouples the last car off a stopped allied consist (`P0-10`).
-    if no_mods && shift && keys.just_pressed(KeyCode::KeyK) {
+    if coupler && shift {
         if let Some(tid) = selected_train {
             let out = scene.sim.execute_command(Command::UncoupleTrain { train: tid });
             scene.notice = if out.accepted() {
@@ -2082,7 +2085,7 @@ fn handle_rail_planner_input(
     }
 
     // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 180 cells, `P0-10`).
-    if no_mods && !shift && keys.just_pressed(KeyCode::KeyK) {
+    if coupler && !shift {
         if let Some(lead) = selected_train {
             let mut rear = selected.iter().find_map(|&uid| {
                 let tid = scene.sim.consist_of(uid)?;
