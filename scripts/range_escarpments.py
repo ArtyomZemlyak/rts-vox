@@ -111,6 +111,64 @@ def weather(x,z):
     return valley, joint, seam, wear, notch
 
 
+def unsupported_tips(height, pitch, side):
+    """Erode isolated tips on the coarse horizon without rounding ridges.
+
+    A point can follow a crest through two opposite neighbours, including
+    diagonals, or belong to any of four adjacent 2x2 ledges. Keep the
+    highest supported formation plus a small fractured lip. Read one
+    unmodified DEM for all decisions. The inner belt is always untouched.
+    """
+    padded = np.pad(height, 1, mode="edge")
+    n, s = padded[:-2,1:-1], padded[2:,1:-1]
+    w, e = padded[1:-1,:-2], padded[1:-1,2:]
+    nw, ne = padded[:-2,:-2], padded[:-2,2:]
+    sw, se = padded[2:,:-2], padded[2:,2:]
+    support = np.maximum.reduce([
+        np.minimum(n, s), np.minimum(w, e),
+        np.minimum(nw, se), np.minimum(ne, sw),
+        np.minimum(np.minimum(n, w), nw), np.minimum(np.minimum(n, e), ne),
+        np.minimum(np.minimum(s, w), sw), np.minimum(np.minimum(s, e), se),
+    ])
+    dx = np.maximum(0., np.abs(np.arange(height.shape[1], dtype='f')
+                               - (height.shape[1]-1)*.5)*pitch - side*.5)
+    dz = np.maximum(0., np.abs(np.arange(height.shape[0], dtype='f')
+                               - (height.shape[0]-1)*.5)*pitch - side*.5)
+    distance = np.hypot(dz[:,None], dx[None,:])
+    return np.maximum(0., height-support-.47*pitch)*ramp(3640., 3890., distance)
+
+
+def eastern_basin(x, z, run, height, uplift, ledges):
+    """Expose one continuous reach of the USGS valley on the high skyline.
+
+    In the near field multiple overlapping levels of detail still supply
+    the smaller mesas. A single rotated watershed here keeps its drainage
+    divide, sheer breaks and satellite ridges in the original order.
+    """
+    dx, dz = x - 5000., z - 5000.
+    along = .754*dx + .657*dz
+    across = .754*dz - .657*dx
+    weight = ramp(4980.,10820.,run)*ramp(6600.,14100.,along)
+    weight *= 1.-ramp(8200.,14600.,np.abs(across))
+    if not np.any(weight):
+        return height
+    # Anchor the actual watercourse between two ridges. Never tile or
+    # mirror the end of the source across the high sky.
+    i = 370. + .004*along + .019*across
+    j = 121. + .0148*along - .00094*across
+    margin = np.minimum(np.minimum(i, uplift.shape[1]-1-i),
+                        np.minimum(j, uplift.shape[0]-1-j))
+    weight *= .98*ramp(0.,33.,margin)
+    mask = weight > 0.
+    ij = (j[mask],i[mask])
+    backbone = map_coordinates(uplift,ij,order=1,mode='nearest')
+    spur = map_coordinates(ledges,ij,order=1,mode='nearest')
+    face = np.maximum(0.,4.8*(backbone-55.)+1.4*spur)
+    result = height.copy()
+    result[mask] += weight[mask]*(face-height[mask])
+    return result
+
+
 def divide(x, z, height, run):
     """Continue the eastern drainage between two offset, dipping ridges.
 

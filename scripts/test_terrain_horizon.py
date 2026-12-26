@@ -7,9 +7,9 @@ import unittest
 import numpy as np
 
 if __package__:
-    from . import terrain_horizon as hz, world_survey as ws, terrain_belt
+    from . import terrain_horizon as hz, world_survey as ws, terrain_belt, range_escarpments as rock
 else:
-    import terrain_horizon as hz, world_survey as ws, terrain_belt
+    import terrain_horizon as hz, world_survey as ws, terrain_belt, range_escarpments as rock
 
 
 def fixture():
@@ -20,6 +20,46 @@ def fixture():
 
 
 class Horizon(unittest.TestCase):
+    def test_isolated_crests_keep_diagonal_rock_beds_and_broad_mesas(self):
+        field = np.zeros((151, 151), dtype='f')
+        field[74, 75] = 900.
+        field[12, 14] = 700.
+        field[14, 17:19] = [680., 700.]
+        field[29:31, 31:33] = 460.
+        field[21, 21] = field[22, 22] = field[23, 23] = 765.
+        before = field.copy()
+        cuts = rock.unsupported_tips(field, 80., 400.)
+        np.testing.assert_array_equal(field, before)
+        self.assertEqual(cuts[74, 75], 0.)
+        self.assertGreater(cuts[12, 14], 650.)
+        self.assertTrue(np.all(cuts[14, 17:19] > 640.))
+        self.assertTrue(np.all(cuts[29:31, 31:33] == 0.))
+        self.assertEqual(cuts[22, 22], 0.)
+        z, x = np.indices(field.shape, dtype='f')
+        plane = x * 28. + z * 19.
+        self.assertFalse(np.any(rock.unsupported_tips(plane, 80., 400.)))
+
+    def test_eastern_skyline_preserves_the_rim_and_never_repeats_the_source(self):
+        # Linear gradient source makes swapped axes, reflection or wrap visible.
+        zz, xx = np.indices((625, 625), dtype=np.float32)
+        uplift = 55.0 + 0.3*xx + 0.6*zz
+        ledges = np.full_like(uplift, 4.)
+        x = np.array([10001., 12000., -10000., 20000., 47000., 20000.])
+        z = np.array([6500., 12000., -8000., 18000., 45000., -9000.])
+        run = np.hypot(np.maximum(0., np.abs(x-5000.)-5000.),
+                       np.maximum(0., np.abs(z-5000.)-5000.))
+        ground = np.array([3., 40., 1000., 900., 1300., 650.])
+        before = ground.copy()
+        after = rock.eastern_basin(x, z, run, ground, uplift, ledges)
+        np.testing.assert_array_equal(ground, before)
+        fixed = [0, 1, 2, 4, 5]
+        np.testing.assert_array_equal(after[fixed], before[fixed])
+        # Along and across the axis of the valley at (2000 m, 1800 m).
+        i = 370. + .004*19851. - .019*53.
+        j = 121. + .0148*19851. + .00094*53.
+        target = 4.8*(.3*i + .6*j) + 1.4*4.
+        self.assertAlmostEqual(after[3], 0.02*ground[3]+0.98*target, places=3)
+
     def test_flat_land_and_matching_sun_axis(self):
         # Azimuth zero means +Z, pi/2 means +X in look::sun_dir_at.
         h = fixture().height

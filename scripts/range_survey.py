@@ -156,7 +156,9 @@ def hinterland(ground,x=None,z=None):
     strength = ease(55.,228.,cut+.25*skirt+cap)
     bedding = 70.*ease(-50.,43.,relief-dip)+53.*ease(-64.,85.,relief-dip-169.)
     relief += apron*strength*bedding*(1.-.84*ease(3200.,6380.,land))
-    relief = rock.breakwalls((i+.5)*pg.CELL,(j+.5)*pg.CELL,pg.SIDE,relief,run)
+    wx,wz = (i+.5)*pg.CELL,(j+.5)*pg.CELL
+    relief = rock.breakwalls(wx,wz,pg.SIDE,relief,run)
+    relief = rock.eastern_basin(wx,wz,run,relief,uplift,ledges)
     return pg.GROUND+np.clip(relief,0.,4250.)
 
 
@@ -205,6 +207,7 @@ def weathered_backdrop(ground):
     """Address one continuous displacement from both survey resolutions."""
     base = hinterland(ground)
     sculpt = drainage_sculpt(base, pg.CELL*5, pg.SIDE, pg.GROUND)
+    sculpt -= rock.unsupported_tips(base+sculpt, pg.CELL*5, pg.SIDE)
     def detail(a, b):
         delta = map_coordinates(sculpt, (b, a), mode='nearest', order=1)
         fine = hinterland(ground, a, b)
