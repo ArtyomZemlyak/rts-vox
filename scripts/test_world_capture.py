@@ -25,6 +25,39 @@ class CaptureTest(unittest.TestCase):
         capture.run_capture([interpreter or sys.executable, "-B", "-c", code],
                             os.environ.copy(), self.log, timeout)
 
+    def test_quiet_stills_and_explicit_limits_do_not_schedule_unbounded_work(self):
+        self.assertEqual(capture.capture_limits({}, True), (15, 1))
+        self.assertEqual(capture.capture_limits({}, False), (200, 2))
+        env = dict(RTS_VOX_CAPTURE_FPS="12", RTS_VOX_CAPTURE_WORKERS="2", RAYON_NUM_THREADS="1")
+        self.assertEqual(capture.capture_limits(env, False), (12, 1))
+        for key, invalid in {"RTS_VOX_CAPTURE_FPS": ["", "0", "201", "1.5", "-1"],
+                             "RTS_VOX_CAPTURE_WORKERS": ["0", "3", "many"]}.items():
+            for value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    capture.capture_limits({key: value}, True)
+
+    def test_capture_caps_apply_to_native_workers_and_long_supervised_films(self):
+        from unittest.mock import patch
+        class Recorded(Exception):
+            pass
+        def record(args, env, log, timeout=600):
+            self.assertEqual(args[args.index("--fps-limit") + 1], "12")
+            self.assertIn("--profile-background", args)
+            self.assertIn("--mute", args)
+            for name in ("compute", "nav", "physics"):
+                self.assertEqual(args[args.index(f"--{name}-workers") + 1], "1")
+            self.assertEqual(env["RAYON_NUM_THREADS"], "1")
+            self.assertNotIn("RTS_VOX_SHADER_DIR", env)
+            self.assertEqual(timeout, 600 if "--paused" in args else 720)
+            raise Recorded()
+        caps = dict(RTS_VOX_CAPTURE_FPS="12", RTS_VOX_CAPTURE_WORKERS="1",
+                    RTS_VOX_SHADER_DIR="unused")
+        with patch.dict(os.environ, caps), patch.object(capture, "run_capture", record):
+            for frames in (None, 7199):
+                with self.subTest(frames=frames), self.assertRaises(Recorded):
+                    capture.capture_scene("scene", "exe", self.log.parent, "golden",
+                                          {"zone": None}, "1920,1080", battle_frames=frames)
+
     def test_material_proof_requires_uploaded_manifest_and_preserves_input(self):
         from unittest.mock import patch
         import hashlib

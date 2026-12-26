@@ -70,12 +70,31 @@ def png_size(file):
     return struct.unpack(">II", header[16:])
 
 
+def capture_limits(env, paused):
+    """Paused proofs need stable frames, not a high refresh rate.
+
+    Keep historical live-film timing unless the caller asks for a lower cap.
+    These values are scoped to this subprocess, never installed system-wide.
+    """
+    def setting(key, default, ceiling):
+        value = env.get(key, str(default))
+        if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= ceiling:
+            raise ValueError(f"{key} must be in 1..{ceiling}")
+        return int(value)
+    fps = setting("RTS_VOX_CAPTURE_FPS", 15 if paused else 200, 200)
+    workers = setting("RTS_VOX_CAPTURE_WORKERS", 1 if paused else 2, 2)
+    if env.get("RAYON_NUM_THREADS") == "1":
+        workers = 1
+    return fps, workers
+
+
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
                   battle_frames=None, materials=None, water_contact=None):
     """Run one native load per light rig and verify every new PNG."""
     out.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL="mesh")
+    fps, workers = capture_limits(os.environ, battle_frames is None)
+    env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RTS_VOX_MODEL="mesh")
     env.pop("RTS_VOX_SHADER_DIR", None)
     env.pop("RTS_VOX_WORLD_FOV", None)
     env.pop("RTS_VOX_WORLD_INTERVAL", None)
@@ -103,12 +122,13 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     else:
         env["RTS_VOX_WORLD_CAMERA"] = "|".join(",".join(map(str, c)) for c in route.values())
     log = out / "capture.log"
-    print(f"{look} · {len(route)} views · {dimensions}", flush=True)
+    print(f"{look} · {len(route)} views · {dimensions} · cap {fps} fps · workers {workers}", flush=True)
     with tempfile.TemporaryDirectory(dir=out) as folder:
         cmd = [str(exe), "--scene", str(scene), "--view", "overview", "--zone", str(zone),
                "--look", look, "--capture", folder,
-               "--window", dimensions, "--profile-background", "--fps-limit", "200",
-               "--mute", "--compute-workers", "2", "--nav-workers", "2", "--physics-workers", "2"]
+               "--window", dimensions, "--profile-background", "--fps-limit", str(fps),
+               "--mute", "--compute-workers", str(workers), "--nav-workers", str(workers),
+               "--physics-workers", str(workers)]
         if battle_frames is not None:
             cmd.extend(["--ai-vs-ai", "--start-battle", "--frames", str(battle_frames+1)])
         else:
@@ -127,7 +147,15 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             cmd.extend(["--ground-materials", str(materials)])
         if not hud:
             cmd.append("--clean-capture")
-        run_capture(cmd, env, log)
+        # A long route at a low explicit frame cap must fit the supervisor's
+        # deadline even without any stalls. Keep its usual limit on short proofs.
+        # Match world_bindings::camera_delay (first frame warms up a moving camera).
+        route_frames = 12 * len(route) if interval is None else 32 + (len(route) - 1) * interval
+        frames = battle_frames + 1 if battle_frames is not None else 5 + route_frames
+        if frames > 480 * fps:
+            run_capture(cmd, env, log, timeout=120 + (frames + fps - 1) // fps)
+        else:
+            run_capture(cmd, env, log)
         data = log.read_text(encoding="utf-8", errors="replace")
         if "CAPTURE complete" not in data:
             raise RuntimeError(f"Incomplete native capture. See {log}")
