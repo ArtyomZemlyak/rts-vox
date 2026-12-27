@@ -132,6 +132,21 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(play["shooter"][1][6],590.256)
         self.assertTrue(all(pose[6]==0 for _,pose in gallery.viewer.RIDGE_VIEWS.values()))
 
+    def test_road_cuts_keep_ground_targets_and_magnify_without_parallax(self):
+        names = gallery.viewer.ROUTES["cuts"]
+        views = gallery.viewer.STUDY_VIEWS
+        self.assertEqual(len(names),len(set(names)))
+        for key in names:
+            self.assertGreater(views[key][1][6],0)
+        for key in ("ford","rut","slip","gravel","reedflat"):
+            self.assertIn("map"+key,names)
+            self.assertEqual(views["map"+key][1][3:6],views[key][1][3:6])
+        for key in ("rut","reedflat"):
+            wide = views["map"+key][1]
+            close = views["zoom"+key][1]
+            self.assertEqual(wide[:6],close[:6])
+            self.assertLess(close[6],wide[6])
+
     def test_projection_timing_source_and_size_are_not_interchangeable(self):
         base = json.loads((self.pair[0]/"front.view.json").read_bytes())
         for field, value in (("camera", self.pose[:-1]+[45]), ("aa", "temporal"),

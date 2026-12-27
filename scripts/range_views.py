@@ -160,6 +160,20 @@ BENCH_VIEWS = {
     "northbowl": ("Выход из котловины", (4715.822,1594.08,4938.519,4399.789,244.115,7103.924,1680,40)),
 }
 
+# The first seven frames re-use the target of an archived ground-level
+# camera. Keep the two pairs of magnifications on exactly the same ray.
+CUT_VIEWS = {
+    "mapford": ("Разъезд с высоты игрока", (4552,962,2160,4390,270,3270,430.887,40)),
+    "maprut": ("Колея под обрывом", (6981,953,3932,6819,261,5042,430.887,40)),
+    "zoomrut": ("Верхняя кромка выемки", (6981,953,3932,6819,261,5042,200.687,40)),
+    "mapslip": ("Сосны у поворота", (5830,911,5436,5668,219,6546,430.887,40)),
+    "mapgravel": ("Галечник у склона", (5555,958,5464,5393,266,6574,430.887,40)),
+    "mapreedflat": ("Заводи над карьером", (3736,994,3128,3574,302,4238,430.887,40)),
+    "zoomreedflat": ("Кромка тростника", (3736,994,3128,3574,302,4238,200.687,40)),
+    "wideforest": ("Лес в глубине теснины", (3181.669,1608.568,6280.043,2908.041,439.738,8154.902,1380,40)),
+    "alpglance": ("Хребет у границы неба", (6847.379,10525.247,5605.367,4983.596,2563.902,18375.732,12630,40)),
+}
+
 # Start with the actual map extent and end at the perspective skyline.
 # The shorter circuit must retain both hard slopes even when the close-up
 # collection expands. Archive cameras never inherit new route membership.
@@ -170,6 +184,7 @@ ROUTES = {
     "sectors": tuple(SECTOR_VIEWS),
     "ravines": tuple(RETURN_VIEWS),
     "landmarks": tuple(BENCH_VIEWS),
+    "cuts": tuple(CUT_VIEWS),
     "skyline": tuple(RIDGE_VIEWS),
 }
 
@@ -179,6 +194,7 @@ STUDY_VIEWS = {
     **SECTOR_VIEWS,
     **RETURN_VIEWS,
     **BENCH_VIEWS,
+    **CUT_VIEWS,
     **RIDGE_VIEWS,
     "toe": ("У подножия", (678,316,262,415,315,591,0,44)),
     "yard": ("Проезд по базе", (2740,918,3010,1510,275,1520,0,45)),
