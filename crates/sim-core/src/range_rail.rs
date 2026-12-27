@@ -1937,7 +1937,7 @@ impl RailNetwork {
                         let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
                         let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
                         let cg = pier_column_ground(world, cx, cz, y_deck_bot, rail_mat, bed_mat);
-                        if y_deck_bot > cg + 2 {
+                        if y_deck_bot > cg + 1 {
                             step_airborne = true;
                         }
                     }
@@ -1979,7 +1979,7 @@ impl RailNetwork {
                                 }
                             }
                         }
-                        if y_deck_bot > min_y_ground + 2 {
+                        if y_deck_bot > min_y_ground + 1 {
                             stamped_any_pier = true;
                             for z in pz0..pz1 {
                                 for x in px0..px1 {
@@ -1991,11 +1991,14 @@ impl RailNetwork {
                                     }
                                 }
                             }
-                            piers.push(RangeBlock {
+                            let pier_blk = RangeBlock {
                                 min: [px0, min_y_ground, pz0],
                                 max: [px1, y_deck_bot, pz1],
                                 material: rail_mat,
-                            });
+                            };
+                            if !piers.contains(&pier_blk) {
+                                piers.push(pier_blk);
+                            }
                         }
                     }
                     if stamped_any_pier {
@@ -2158,7 +2161,7 @@ impl RailNetwork {
                                 }
                             }
                         }
-                        if y_deck_bot > min_y_ground + 2 {
+                        if y_deck_bot > min_y_ground + 1 {
                             'pier: for y in min_y_ground..y_deck_bot {
                                 for z in pz0..pz1 {
                                     for x in px0..px1 {
@@ -2215,10 +2218,6 @@ impl RailNetwork {
                     if is_bridge {
                         collect_bridge_lane_slice(cs, prev_cs, lat_center, &mut slice_cols);
                         for &(wx, wz, is_rail) in &slice_cols {
-                            if budget == 0 {
-                                slice_complete = false;
-                                break;
-                            }
                             if wx < 1
                                 || wz < 1
                                 || wx >= world.nx as i32 - 1
@@ -2226,11 +2225,39 @@ impl RailNetwork {
                             {
                                 continue;
                             }
+                            // Pre-check whole-column edit budget & matter cost (`P2-1a`) so a
+                            // downhill-graded bridge (`cy(s) == cy(s-1) - 1`) never places an
+                            // isolated bottom voxel without its upper 6-connected layers.
+                            let mut need_edits = 0usize;
+                            let mut need_cost = 0u64;
                             for y in y_deck_bot..=y_top {
-                                if budget == 0 {
-                                    slice_complete = false;
-                                    break;
+                                let key = [wx as u32, y as u32, wz as u32];
+                                if world.solid(key[0], key[1], key[2])
+                                    || in_unit(wx, y, wz)
+                                    || queued_this_tick.contains(&key)
+                                {
+                                    continue;
                                 }
+                                let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
+                                let cost = if mat == rail_mat { rail_cost } else { bed_cost };
+                                need_edits += 1;
+                                need_cost = need_cost.saturating_add(cost);
+                            }
+                            if need_edits == 0 {
+                                continue;
+                            }
+                            if budget < need_edits {
+                                slice_complete = false;
+                                break;
+                            }
+                            if ledger.held(store_id) < need_cost
+                                || !ledger.can_deposit_ground(ground_id, need_cost)
+                            {
+                                affordable = false;
+                                slice_complete = false;
+                                break;
+                            }
+                            for y in y_deck_bot..=y_top {
                                 let key = [wx as u32, y as u32, wz as u32];
                                 if world.solid(key[0], key[1], key[2])
                                     || in_unit(wx, y, wz)
@@ -2240,14 +2267,6 @@ impl RailNetwork {
                                 }
                                 let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
                                 let cost = if mat == rail_mat { rail_cost } else { bed_cost };
-                                if ledger.held(store_id) < cost
-                                    || !ledger.can_deposit_ground(ground_id, cost)
-                                {
-                                    queued_this_tick.remove(&key);
-                                    affordable = false;
-                                    slice_complete = false;
-                                    break;
-                                }
                                 let moved = ledger.transfer(store_id, ground_id, cost);
                                 if moved == cost {
                                     let ok = ledger.unreveal_ground(ground_id, cost);
@@ -2258,9 +2277,6 @@ impl RailNetwork {
                                     sec.intact_cells = sec.intact_cells.saturating_add(1);
                                     budget -= 1;
                                 }
-                            }
-                            if !affordable || !slice_complete {
-                                break;
                             }
                         }
                     } else {
@@ -2358,7 +2374,7 @@ impl RailNetwork {
                             let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
                             let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
                             let cg = pier_column_ground(world, cx, cz, y_deck_bot, rail_mat, bed_mat);
-                            if y_deck_bot > cg + 2 {
+                            if y_deck_bot > cg + 1 {
                                 step_airborne = true;
                             }
                             if want_pier {
@@ -2377,12 +2393,15 @@ impl RailNetwork {
                                         }
                                     }
                                 }
-                                if y_deck_bot > min_y_ground + 2 {
-                                    piers.push(RangeBlock {
+                                if y_deck_bot > min_y_ground + 1 {
+                                    let pier_blk = RangeBlock {
                                         min: [px0, min_y_ground, pz0],
                                         max: [px1, y_deck_bot, pz1],
                                         material: rail_mat,
-                                    });
+                                    };
+                                    if !piers.contains(&pier_blk) {
+                                        piers.push(pier_blk);
+                                    }
                                 }
                             }
                         }
@@ -2417,7 +2436,12 @@ impl RailNetwork {
                                     span.deck.min[a] = span.deck.min[a].min(dmin[a]);
                                     span.deck.max[a] = span.deck.max[a].max(dmax[a]);
                                 }
-                                span.piers.extend(piers);
+                                // Deduplicate piers across section boundaries & `RepairRail` (`NEW-P1-1`).
+                                for p in piers {
+                                    if !span.piers.contains(&p) {
+                                        span.piers.push(p);
+                                    }
+                                }
                             }
                         } else {
                             let span_idx = dynamic_spans.len();
