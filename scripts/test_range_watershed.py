@@ -148,6 +148,36 @@ class EscarpmentTests(unittest.TestCase):
             np.testing.assert_allclose(sample(x[q], z[q], height[q]), after[q], rtol=2.e-6, atol=.002)
         self.assertGreater(float(np.ptp(after[6:40, 82])), 12.)
 
+    def test_southern_cliff_uses_one_section_on_both_grids_before_the_wash(self):
+        z,x = np.indices((158,267),dtype='f')
+        x,z = 4390.+x*16.,54.-z*16.
+        h = np.full_like(x,220.)
+        j,i = np.indices((625,625),dtype='f')
+        # A pitched escarpment rising through the two survey windows.
+        base = 332.+107.*np.tanh(.216*(j-i*.32-179.))
+        seams = np.full_like(j,25.)
+        pattern = np.linspace(-1.,1.,80,dtype='f')[:,None].repeat(80,1)
+        wall = (pattern,pattern)
+        def sample(q):
+            return survey.south_bench(x[q],z[q],h[q],base,seams,wall)
+        full = sample(np.s_[:,:])
+        np.testing.assert_array_equal(h,220.)
+        np.testing.assert_array_equal(full[(z>=-74.)|(z<=-2210.)|(x<=4490.)|(x>=8420.)],220.)
+        self.assertGreater(float(np.ptp(full)),130.)
+        for q in (np.s_[::5,::5],np.s_[7::11,23:],
+                  np.s_[19:32,90:125],np.s_[:10,0]):
+            np.testing.assert_allclose(sample(q),full[q],atol=.002,rtol=2.e-6)
+        # A replacement spur must not close the fork. Apply a constant
+        # outcrop to isolate the order of the two operations.
+        xx = np.arange(6510.,7080.,5.,dtype='f')
+        zz = np.full_like(xx,-720.)
+        sculpt = survey.rock.breakwalls(xx,zz,10000.,np.full_like(xx,120.),-zz,
+                    headland=lambda a,b,c: np.full_like(c,411.))
+        reference = survey.rock.weather_rim(xx,zz,-zz,np.full_like(xx,411.),
+                                              *survey.rock.weather(xx,zz))
+        np.testing.assert_allclose(sculpt,reference,atol=.002)
+        self.assertGreater(float(np.ptp(sculpt)),44.)
+
     def test_wash_incises_both_branches_and_spares_low_ground(self):
         # At z = -720 the trunk and tributary run through the two
         # low points, leaving a peninsula of intact rock between them.

@@ -219,6 +219,50 @@ class ProvingGroundTests(unittest.TestCase):
             self.assertEqual(pg.tree_position(cx,cz),(x,z))
             self.assertEqual((x//28,z//28),(cx,cz))
 
+    def test_cut_for_a_stem_matches_simulation_around_two_bends(self):
+        # Natural height from the survey with offsets, followed by height
+        # of the same column from landscape-sample --window. Several plants
+        # passed a 0.4 slope in the source but faced grades over 3 in play.
+        for x,z,natural,expected in (
+                (6936,5059,377,377),(6936,5011,375,343),(6914,5013,382,327),
+                (6885,5045,389,330),(6896,5008,387,305),(6769,5135,453,302),
+                (6813,4886,462,405),(5728,6545,511,401),(5710,6541,509,366),
+                (5735,6514,503,335)):
+            self.assertEqual(pg.roadbed_y(x,z,natural),expected,(x,z))
+        # One horizontal road is 8 m wide. A one-decimetre rise rounds
+        # up exactly 4 m past the verge. Depressions stay below the datum.
+        for dz,y in [(0,0),(40,0),(79,0),(80,1),(81,1),(120,1)]:
+            self.assertEqual(pg.roadbed_y(5920,3240+dz,273),272+y)
+            self.assertEqual(pg.roadbed_y(5920,3240+dz,260),260)
+
+    def test_habitat_respects_the_final_road_cut_on_all_verges(self):
+        masks = re.findall(r'habitat: "([0-9a-f]+)"',self.text)
+        supported = rejected = 0
+        for (x,z,x1,_,_),cover in zip(pg.WOODS,masks,strict=True):
+            w = (x1+27)//28 - x//28
+            for i, density in enumerate(cover):
+                u,v = pg.tree_position(x//28+i%w,z//28+i//w)
+                if (u//128,v//128) not in pg.VERGES:
+                    continue
+                here = self.ground_at(u,v)
+                cut = pg.roadbed_y(u,v,here)
+                if cut == here:
+                    continue
+                def y(a,b):
+                    return pg.roadbed_y(u+a,v+b,self.ground_at(u+a,v+b))
+                dx,dz = y(10,0)-y(-10,0), y(0,10)-y(0,-10)
+                if dx*dx+dz*dz >= 17**2:
+                    self.assertEqual(density,"0",(u,v))
+                    rejected += 1
+                elif density != "0":
+                    near = [y(a,b)-cut for a,b in
+                            ((11,0),(-11,0),(0,11),(0,-11),(8,8),(-8,8),(8,-8),(-8,-8))]
+                    self.assertGreater(min(near),-12)
+                    self.assertLess(max(near),18)
+                    supported += 1
+        self.assertGreater(rejected,100)
+        self.assertGreater(supported,30)
+
     def test_upland_forest_checks_root_support_and_manual_stem_clearance(self):
         masks = re.findall(r'habitat: "([0-9a-f]+)"',self.text)
         admitted = set()

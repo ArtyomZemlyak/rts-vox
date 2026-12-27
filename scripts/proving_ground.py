@@ -7,7 +7,7 @@ blast --scene data/range-proving-ground-v2.ron --world-kit out/proving-ground-v2
 import argparse
 from hashlib import sha256
 import json
-from math import cos, hypot, sin
+from math import cos, hypot, isqrt, sin
 import os
 from pathlib import Path
 import subprocess
@@ -698,8 +698,8 @@ GROVES = (
 
 
 def surface_y(field, x, z):
-    # Sample the final field, including road grading. The raw sample()
-    # can be one or more voxels higher on the sloping road shoulder.
+    # The published valley before the runtime cut on the last 8 m of
+    # each shoulder. Use forest_y for the supporting ground of a pine.
     detail = 0
     if isinstance(field, cliffs.Surface):
         detail = field.offset(x, z)
@@ -856,6 +856,61 @@ def tree_position(cx, cz):
     return cx*28+mix(seed^0x2ccc6f21)%28, cz*28+mix(seed^0x5d23d40b)%28
 
 
+# Mirror the engine's *last* 8 m of road grading at the physical root.
+# The kilometre grid already contains the broader graded valley. Planting
+# on that grid alone puts trees on near-vertical walls of the actual cut.
+SHOULDER = 80
+
+
+def road_bins():
+    """Index the segments once per bake, including round ends at bends."""
+    bins = {}
+    for width, points in ROADS:
+        half = width//2
+        pad = half + SHOULDER
+        for (x,z), (u,v) in zip(points, points[1:]):
+            dx, dz = u-x, v-z
+            length2 = dx*dx + dz*dz
+            if not length2:
+                continue
+            entry = x, z, dx, dz, length2, half
+            for j in range((min(z,v)-pad)//128, (max(z,v)+pad)//128+1):
+                for i in range((min(x,u)-pad)//128, (max(x,u)+pad)//128+1):
+                    bins.setdefault((i,j), []).append(entry)
+    return bins
+
+
+VERGES = road_bins()
+
+
+def roadbed_y(x, z, natural):
+    """Integer equivalent of sim-core road_ground_bin and road_grade."""
+    if natural <= GROUND:
+        return natural
+    h = natural - GROUND
+    grade = h
+    for a,b,dx,dz,length2,half in VERGES.get((x//128,z//128), ()):
+        u,v = x-a, z-b
+        along = u*dx + v*dz
+        if along <= 0:
+            num, den = u*u + v*v, 1
+        elif along >= length2:
+            num, den = (u-dx)**2 + (v-dz)**2, 1
+        else:
+            num, den = (u*dz-v*dx)**2, length2
+        if num <= half*half*den:
+            return GROUND
+        if num < (half+SHOULDER)**2*den:
+            # floor(2*h*distance) suffices for exact half-up rounding.
+            twice = isqrt(4*h*h*num//den)
+            grade = min(grade,(twice-2*h*half+SHOULDER)//(2*SHOULDER))
+    return GROUND + grade
+
+
+def forest_y(field, x, z):
+    return roadbed_y(x,z,surface_y(field,x,z))
+
+
 def woodland(field, rect, soil_atlas):
     """Test the actual candidate under the tree, not the centre of its bin.
 
@@ -868,16 +923,30 @@ def woodland(field, rect, soil_atlas):
     for cz in range(z//28, (end_z+27)//28):
         for cx in range(x//28, (end_x+27)//28):
             u, v = tree_position(cx,cz)
-            dx = surface_y(field, u+10, v)-surface_y(field, u-10, v)
-            dz = surface_y(field, u, v+10)-surface_y(field, u, v-10)
-            grade = hypot(dx, dz)/20
+            coords = ((u+10,v),(u-10,v),(u,v+10),(u,v-10))
+            heights = [surface_y(field,a,b) for a,b in coords]
+            dx,dz = heights[0]-heights[1], heights[2]-heights[3]
+            cut = [roadbed_y(a,b,h) for (a,b),h in zip(coords,heights)]
+            grade = max(hypot(dx,dz),hypot(cut[0]-cut[1],cut[2]-cut[3]))/20
+            if grade >= .84:
+                data.append("0")
+                continue
+            here = forest_y(field,u,v)
+            # A narrow crest can have zero central slope above an abrupt
+            # drop. Check for a root plate on every shoulder of every road.
+            near = [forest_y(field,u+a,v+b)-here for a,b in
+                    ((11,0),(-11,0),(0,11),(0,-11),(8,8),(-8,8),(8,-8),(-8,-8))]
             soil = 1-smooth((grade-.30)/.54)
+            soil *= (1.-smooth((-min(near)-6.)/6.))*(1.-smooth((max(near)-9.)/9.))
+            if soil <= 0.:
+                data.append("0")
+                continue
             # Patches of pine, clearings on the crests and short bands
             # of growth along the contour. Break up both ellipse axes.
             k = .50 + .21*sin(u/97+v/71) + .21*cos(v/87-u/44)
             k += .20*sin(v/56+.54*cos(u/35)) + .11*cos(u/23+v/42)
-            bowl = sum(surface_y(field,u+a,v+b) for a,b in
-                       ((41,0),(-41,0),(0,41),(0,-41)))*.25 - surface_y(field,u,v)
+            bowl = sum(forest_y(field,u+a,v+b) for a,b in
+                       ((41,0),(-41,0),(0,41),(0,-41)))*.25 - here
             # Keep full patches of canopy together. Thin only at the rim
             # with a broken outer margin, as well as over exposed ridges.
             radial = hypot((2*u-x-end_x)/(end_x-x),(2*v-z-end_z)/(end_z-z))
@@ -898,26 +967,20 @@ def woodland(field, rect, soil_atlas):
                     fade = smooth((1.02-radial+.31*(retained-.50))/.34)
                     canopy += amount*(growth*fade-canopy)
             if z>=4400 and v>5160:
-                canopy *= .18+.82*smooth((surface_y(field,u,v)-GROUND-38)/61)
+                canopy *= .18+.82*smooth((here-GROUND-38)/61)
             # Highland forest needs a ledge with soil at the roots. A
             # summit can have zero central slope even above a sheer drop.
             hills = 4690 < u < 6520 and 4260 < v < 5080
             pit = 2460 < u < 4110 and 3500 < v < 5020
-            if (hills or pit) and soil > 0.:
+            if hills or pit:
                 # Blend the edge of the painted area into existing stands.
                 x0,z0,x1,z1 = (4690,4260,6520,5080) if hills else (2460,3500,4110,5020)
                 region = smooth(min(u-x0, v-z0, x1-u, z1-v)/94.)
                 initial = canopy
-                here = surface_y(field, u, v)
-                near = [surface_y(field,u+a,v+b)-here for a,b in
-                        ((11,0),(-11,0),(0,11),(0,-11),(8,8),(-8,8),(8,-8),(-8,-8))]
-                fall = -min(near)
-                head = max(near)
                 bare = smooth((here-GROUND-149)/69)
                 exposed = smooth((-bowl-4.)/21.)
                 # Low wet benches can carry dense groves, a bare mesa
                 # with a thin cap carries only the occasional older pine.
-                soil *= (1.-smooth((fall-7)/9))*(1.-smooth((head-14)/15))
                 soil *= 1.-bare*(.32+.68*exposed)
                 if hills:
                     soil *= 1.-smooth((here-GROUND-202)/33)*(1.-smooth((bowl-9)/15))
@@ -953,7 +1016,7 @@ def woodland(field, rect, soil_atlas):
                 growth = region*smooth((dist-72)/35) if canopy > initial else region
                 canopy = initial + growth*(canopy-initial)
                 soil *= smooth((dist-24)/11)
-            if (3220<u<3770 and 4070<v<4520 and surface_y(field,u,v) <= LAKE_Y+1):
+            if (3220<u<3770 and 4070<v<4520 and here <= LAKE_Y+1):
                 soil = 0.
             # The integer distance test removes competing roots. Let a
             # few more saplings survive in the light along woodland edges.

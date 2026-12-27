@@ -29,6 +29,58 @@ JOINTS = SOURCE.with_name("joints.jpg")
 JOINTS_DIGEST = "2b21d7eabedfe8b418fb68166d691088ebd993812420281721901c2cd2e892b7"
 
 
+WALL = SOURCE.with_name("wall.jpg")
+STRATA_DIGEST = "c8d4c436a63e61ae5d442069e845849dcec7d26a04d8b389c322256c72f81d77"
+
+
+def face_depth(path=WALL):
+    """Read an original wall study, white standing proud of the face."""
+    if sha256(path.read_bytes()).hexdigest() != STRATA_DIGEST:
+        raise ValueError(f"Check the displacement study for {path.name}")
+    with Image.open(path) as src:
+        if src.size != (1024,1024):
+            raise ValueError("Invalid wall extent")
+        raw = np.asarray(src.convert("L"))
+    # Remove the low band. Leave valley profiles to the elevation survey.
+    height = relief.dequantise_projected(raw)/255.
+    stone = blur(height,3.8)
+    fine = stone-blur(height,13.4)
+    broad = stone-blur(height,84.)
+    detail = np.tanh(5.4*broad+4.1*fine).astype('f')
+    # A steep wall covers a much larger vertical footprint per grid cell.
+    # Integrate the displacement in the vertical direction before fitting.
+    return detail, blur(detail,(19.,4.))
+
+
+def strata(x,z,base,grade,wall,u0,v0,tangent,dip,extent=(2260.,968.),span=1630.):
+    """Sample upright strata in a local geologic section.
+
+    Displacement normal to a steep contact moves its upper surface by
+    the local grade times the lateral displacement. Cap this correction
+    at 4.6 m and taper it at ledges, the toe and the study perimeter.
+    """
+    east,north = x-u0,z-v0
+    along = tangent[0]*east+tangent[1]*north
+    cross = tangent[0]*north-tangent[1]*east
+    relief = base-dip[0]*along-dip[1]*cross
+    u = .5 + along/extent[0]
+    v = .83 - relief/extent[1]
+    gate = ramp(.31,1.31,grade)*ramp(52.,117.,base)
+    gate *= ramp(span,.46*span,np.abs(cross))
+    gate *= ramp(0.,.143,np.minimum.reduce((u,1.-u,v,1.-v)))
+    use = gate>0.
+    out = np.zeros_like(base)
+    if np.any(use):
+        t = grade[use]
+        full, low = wall
+        uv = v[use]*len(full)-.5, u[use]*len(full)-.5
+        a = map_coordinates(full,uv,order=1,mode="nearest")
+        b = map_coordinates(low,uv,order=1,mode="nearest")
+        mask = a+ramp(.84,3.4,t)*(b-a)
+        out[use] = 46.*np.tanh(.426*t)*gate[use]*mask
+    return out
+
+
 def slickrock(path=JOINTS):
     """Two separate catchments in a single overhead study of jointed stone."""
     if sha256(path.read_bytes()).hexdigest() != JOINTS_DIGEST:
@@ -42,6 +94,68 @@ def slickrock(path=JOINTS):
     return blur(relief.dequantise_projected(raw)/255., 1.94)
 
 
+def joint_faces(x,z,mass,wall):
+    """Fit the vertical sections of the three most exposed escarpments.
+
+    The bedding planes cross the upper joints at different strikes. Only
+    the flanks are affected: keep the toe, tops and intervening saddles.
+    Register every section on the undisturbed height before adding any.
+    """
+    plane = blur(mass,1.05)
+    grade = np.hypot(*np.gradient(plane,16.))
+    west = strata(x,z,mass,grade,wall,1150.,8570.,
+                  (.81,.586),(.018,-.028), (2480.,957.),1470.)
+    bench = strata(x,z,mass,grade,wall,1010.,5860.,
+                   (-.302,-.953),(-.038,-.05),(2680.,860.),1190.)
+    east = strata(x,z,mass,grade,wall,9150.,1990.,
+                  (-.594,.804),(.048,.011),(2980.,796.),1360.)
+    return mass+west+.97*bench+.91*east
+
+
+def spill_depth(bed, mask):
+    """Least ascent to an open outlet on a source study, in source units.
+
+    Priority-Flood (Barnes, Lehman and Mulla, 2014). An edge or an
+    unpainted cell is an outlet. No flow is routed through an obstacle.
+    """
+    from heapq import heappop, heappush
+    from scipy.ndimage import binary_erosion
+
+    pending = []
+    interior = binary_erosion(mask, np.ones((3,3), bool))
+    for j,i in zip(*np.nonzero(mask & ~interior)):
+        heappush(pending, (float(bed[j,i]), int(j), int(i)))
+    surface = np.array(bed, dtype=float)
+    m,n = surface.shape
+    while pending:
+        h,j,i = heappop(pending)
+        for z in range(max(j-1,0),min(j+2,m)):
+            for x in range(max(i-1,0),min(i+2,n)):
+                if not interior[z,x]:
+                    continue
+                q = max(h, surface[z,x])
+                surface[z,x] = q
+                interior[z,x] = False
+                heappush(pending, (q,z,x))
+    return surface-bed
+
+
+def rock_roof(stone, weight):
+    """Damp small closed pits before expanding the elevation into beds.
+
+    A dark fleck on a generated slab should not cut through three layers
+    of sandstone. Protect open, even one-cell-wide, gullies and large
+    hollows. Only used on the two dry catchments of the control map.
+    """
+    from scipy.ndimage import label
+
+    depth = spill_depth(stone,weight>.01)
+    ids,_ = label(depth>.006,np.ones((3,3)))
+    area = np.bincount(ids.ravel())[ids]
+    fills = ramp(.004,.016,depth)*(1.-ramp(96.,266.,area))
+    return stone+.955*depth*fills
+
+
 def headwaters(x, z, surface, stone):
     """Register the two lobes of the study along different bedding planes.
 
@@ -49,31 +163,31 @@ def headwaters(x, z, surface, stone):
     east the other branching cut crosses the exposed end of the orange seam.
     Heights and dip are in map units. Feather on the shelves, not on the lip.
     """
-    def contact(u,v):
+    def contact(u,v,reach):
         weight = ramp(.005,.096,np.minimum.reduce((u,1.-u,v,1.-v)))
+        weight *= reach
         sample = map_coordinates(stone, (v*len(stone)-.5,u*len(stone)-.5),
                                  order=1, mode="nearest")
+        sample = rock_roof(sample,weight)
         detail = sample - blur(sample,1.58)
-        return sample, weight, 30.*np.tanh(detail*26.)
+        return sample, weight, 19.*np.tanh(detail*18.)
 
     u = .894-.000312*x+.000011*(z-8150.)
     v = .106+(10000.-z)/3460.-.000019*(x-1260.)
-    h,w,tooth = contact(u,v)
-    w *= ramp(.267,.479,u)*ramp(6630.,7524.,z)
+    h,w,tooth = contact(u,v,ramp(.267,.479,u)*ramp(6630.,7524.,z))
     lower = ramp(.404,.557,h)
     cliff = ramp(.497,.652,h)
     plane = 333.+.042*(z-8140.)-.035*(x-1060.)+121.*(h-.55)
     crest = plane+130.*lower+127.*cliff-83.*ramp(.394,.229,h)+.72*tooth
-    first = surface+.89*w*(crest-surface)
+    first = surface+.95*w*(crest-surface)
 
     u = .226+.000246*(x-9290.)+.000126*(z-1180.)
     v = .207+.000274*(z-1180.)-.000123*(x-9290.)
-    h,w,tooth = contact(u,v)
-    w *= (1.-ramp(.314,.458,u))*(1.-ramp(.431,.66,v))
+    h,w,tooth = contact(u,v,(1.-ramp(.314,.458,u))*(1.-ramp(.431,.66,v)))
     floor = 174.+.023*(x-9040.)-.038*(z-1290.)+94.*(h-.46)
     platform = 111.*ramp(.326,.474,h)+127.*ramp(.491,.596,h)
     crest = floor+platform+92.*ramp(.625,.705,h)-73.*ramp(.29,.144,h)+.76*tooth
-    return first+.92*w*(crest-first)
+    return first+.96*w*(crest-first)
 
 
 def north_fork(x, z, surface, lidar):
@@ -128,11 +242,14 @@ def counterforts(x, z, surface, lidar):
     north = surface+w*(np.maximum(11.,spur)-surface)
 
     dx,dz = x-1220.,z-5720.
-    h,apron,wear = cliff(146.+.074*dx+.009*dz,170.+.045*dz-.029*dx)
-    face = 148.+.459*(h-1440.)+.032*dz-.023*dx+wear
+    u,v = 370.+.028*dx+.052*dz, 453.-.093*dx-.012*dz
+    h,apron,wear = cliff(u,v)
+    face = 160.+.55*(h-1526.)+.011*dz-.029*dx+wear
     edge = x-.24*dz+.18*(apron-1740.)
     rise = z+.12*dx-.18*(apron-1810.)
     w = ramp(2430.,1720.,edge)*ramp(3970.,5070.,rise)*ramp(7660.,6790.,rise)
+    margin = np.minimum.reduce((u,v,624.-u,624.-v))
+    w *= ramp(5.,29.,margin)
     return north+w*(np.maximum(13.,face)-north)
 
 
@@ -422,6 +539,7 @@ def sandstone(x, z, lidar, control, old):
     mass = counterforts(x,z,mass,lidar)
     mass = haul_bank(x,z,mass,lidar)
     mass = headwaters(x,z,mass,slickrock())
+    mass = joint_faces(x,z,mass,face_depth())
     mass = np.maximum(0.,mass)
     mass = np.minimum(mass,601.)+91.*np.tanh(np.maximum(0.,mass-601.)/91.)
     weight = protected(x,z)

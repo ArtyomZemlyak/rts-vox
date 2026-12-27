@@ -290,7 +290,7 @@ def weather_rim(x, z, run, height, valley, joint, seam, wear, notch):
     return height + rim*np.clip(cut-score, -.42*height, 63.)
 
 
-def breakwalls(x,z,side,relief,run):
+def breakwalls(x,z,side,relief,run, *, headland=None):
     """Cemented, tilted cap rock above talus with intermittent cuts.
 
     Two contour transitions follow regional layers. Each headland nearer
@@ -342,5 +342,8 @@ def breakwalls(x,z,side,relief,run):
             crown = np.minimum(solid,top-5.*crack)
             result[take] = np.maximum(result[take],crown)
     base = relief+(result-relief)*ramp(83.,325.,run)
+    # Register any local outcrop before cutting the two tributaries.
+    if headland is not None:
+        base = headland(x, z, base)
     shaped = weather_rim(x, z, run, base, valley, joint, seam, wear, notch)
     return divide(x, z, shaped, run)

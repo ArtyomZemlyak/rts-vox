@@ -134,7 +134,43 @@ def canyon_reach(x, z, uplift, ledges):
     return (np.maximum(0.,relief)*valid).astype('f')
 
 
-def hinterland(ground,x=None,z=None, *, mountain=None):
+def south_bench(x,z,surface,uplift,ledges,wall):
+    """Continue the eroded headland along the southern wash.
+
+    Register the ledges on a second spur of the Zion survey. This cut
+    crosses the wall and the foot in one continuous height field. Both
+    the 1.6 m strip and the distant grid follow these world coordinates.
+    """
+    take = (x>4490.)&(x<8420.)&(z<0.)&(z>-2210.)
+    if not np.any(take):
+        return surface
+    east, north = x[take]-6500., z[take]+650.
+    a = 290.+.101*east+.021*north
+    b = 273.-.014*east+.074*north
+    h = map_coordinates(uplift, (b,a), order=1, mode='nearest')
+    joint = map_coordinates(ledges, (b,a), order=1, mode='nearest')
+    fall = .031*north-.023*east
+    relief = .70*h+.25*joint+fall
+    bed = h-.071*north-.025*east+.35*joint
+    relief += 42.*ease(244.,297.,bed)+25.*ease(414.,451.,bed)
+    # Take derivatives in survey coordinates. The two grids and the
+    # radial perimeter strips have different sample counts and pitch.
+    def sample(i,j):
+        return map_coordinates(uplift,(b+j,a+i),order=1,mode="nearest")
+    da = .5*(sample(1.,0.)-sample(-1.,0.))
+    db = .5*(sample(0.,1.)-sample(0.,-1.))
+    grade = np.hypot(.101*da-.014*db,.021*da+.074*db)
+    relief += 1.3*highlands.strata(x[take],z[take],relief,grade,wall,
+                                 6300.,-720.,(-.942,.335),(-.097,-.086),(3430.,736.),2160.)
+    relief = np.maximum(0.,relief)
+    exposure = ease(4490.,5030.,x[take])*ease(8420.,7630.,x[take])
+    exposure *= ease(-2210.,-1220.,z[take])*ease(-112.,-410.,z[take])
+    out = surface.copy()
+    out[take] += .81*exposure*(relief-out[take])
+    return out
+
+
+def hinterland(ground,x=None,z=None, *, mountain=None, section=None):
     """Join the near sandstone to a continuous highland beyond the playable square.
 
     The same metric coordinates address the 1.6 m perimeter strips and
@@ -163,7 +199,12 @@ def hinterland(ground,x=None,z=None, *, mountain=None):
     bank = wall*(.42+.58*approach)
     basement = np.maximum(bank, edge*(1.-ease(220.,2540.,run)))
     relief = edge+lip*(basement-edge)
-    relief = rock.breakwalls(wx,wz,pg.SIDE,relief,run)
+    if section is None:
+        section = highlands.face_depth()
+    def shoulder(x,z,base):
+        return south_bench(x,z,base,uplift,ledges,section)
+
+    relief = rock.breakwalls(wx,wz,pg.SIDE,relief,run,headland=shoulder)
     if mountain is None:
         relief = rock.eastern_basin(wx,wz,run,relief,uplift,ledges)
     relief = alpine.splice(wx,wz,run,relief,mountain)
@@ -214,12 +255,13 @@ def drainage_sculpt(height, pitch, side, datum):
 def weathered_backdrop(ground):
     """Address one continuous displacement from both survey resolutions."""
     divide = alpine.divide()
-    base = hinterland(ground, mountain=divide)
+    section = highlands.face_depth()
+    base = hinterland(ground, mountain=divide, section=section)
     sculpt = drainage_sculpt(base, pg.CELL*5, pg.SIDE, pg.GROUND)
     sculpt -= rock.unsupported_tips(base+sculpt, pg.CELL*5, pg.SIDE)
     def detail(a, b):
         delta = map_coordinates(sculpt, (b, a), mode='nearest', order=1)
-        fine = hinterland(ground, a, b, mountain=divide)
+        fine = hinterland(ground, a, b, mountain=divide, section=section)
         return np.clip(fine+delta, pg.GROUND, pg.GROUND+9650.)
     return np.clip(base+sculpt, pg.GROUND, pg.GROUND+9650.), detail
 
@@ -412,7 +454,7 @@ def recipe():
                         Path(fan.__file__), fan.SOURCE,
                         Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
                         Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),
-                        alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, pg.HIGHLANDS,
+                        alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, highlands.WALL, pg.HIGHLANDS,
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 

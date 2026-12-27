@@ -98,6 +98,56 @@ class AlpineRange(unittest.TestCase):
         bank = (abs(x-5230)<88)&(abs(z-7510)<35)
         self.assertGreater((near[bank]-opening[bank]).mean(),97.)
 
+    def test_rock_roofs_keep_open_gullies_and_large_basins(self):
+        raw = np.full((62,78),.63)
+        weight = np.ones_like(raw)
+        # A shallow crack curves into the study from the upper border.
+        raw[:23,48] = .42
+        raw[21,49:59] = .49
+        raw[30:35,8:13] = .52
+        raw[33:55,38:57] = .43
+        raw[17:19,11:13] = .39
+        weight[17,10] = 0.
+        # An unpainted area between the two headwaters also acts as an outlet.
+        filled = plateau.rock_roof(raw,weight)
+        np.testing.assert_array_equal(raw[:23],filled[:23])
+        np.testing.assert_array_equal(raw[33:55,38:57],filled[33:55,38:57])
+        self.assertGreater(float(filled[32,12]),.61)
+        self.assertLess(float(filled[32,12]),.63)
+        self.assertTrue(np.all(filled>=raw))
+        np.testing.assert_array_equal(plateau.rock_roof(raw,np.zeros_like(weight)),raw)
+
+    def test_flood_spills_through_lowest_pass_in_either_orientation(self):
+        raw = np.full((9,11),.8)
+        raw[2:6,3:8] = .25
+        raw[1,2],raw[0,1] = .51,.32
+        raw[6:,5] = .62
+        for n in range(4):
+            grid = np.rot90(raw,n)
+            depth = plateau.spill_depth(grid, np.ones_like(grid, bool))
+            expected = np.where(grid==.25,.26,0.)
+            np.testing.assert_allclose(depth,expected)
+
+    def test_strata_use_height_follow_dip_and_leave_flats_alone(self):
+        # A vertical gradient should move up the wall with the contact.
+        # Along strike, a matching elevation change cancels the apparent dip.
+        stripes = np.repeat(np.linspace(-1.,1.,80)[:,None],80,axis=1)
+        wall = (stripes,stripes)
+        x = np.array([0.,0.,300.,250.,50.,50.,1190.,10.])
+        z = np.array([0.,0.,0.,250.,0.,0.,0.,0.])
+        y = np.array([250.,470.,280.,300.,325.,325.,256.,30.])
+        g = np.array([2.,2.,2.,2.,0.,.31,2.,5.])
+        def sample(x,z,y,g,tangent):
+            return plateau.strata(x,z,y,g,wall,0.,0.,tangent,(.10,.10))
+        actual = sample(x,z,y,g,(1.,0.))
+        self.assertGreater(actual[0],0.)
+        self.assertLess(actual[1],0.)
+        np.testing.assert_allclose(actual[[2,3]],actual[0],rtol=0,atol=1.e-6)
+        np.testing.assert_array_equal(actual[4:],0.)
+        np.testing.assert_allclose(sample(-z,x,y,g,(0.,1.)),actual,rtol=0,atol=1.e-6)
+        for q in (np.s_[0::2],np.s_[1::2]):
+            np.testing.assert_allclose(sample(x[q],z[q],y[q],g[q],(1.,0.)),actual[q])
+
     def test_registered_headwaters_leave_the_middle_of_the_map_untouched(self):
         z,x = np.mgrid[8:10000:32.,8:10000:32.]
         base = np.full(x.shape,394.)
@@ -144,6 +194,7 @@ class AlpineRange(unittest.TestCase):
         for module in (alpine, plateau):
             self.assertEqual(sha256(module.SOURCE.read_bytes()).hexdigest(), module.DIGEST)
         self.assertEqual(sha256(plateau.JOINTS.read_bytes()).hexdigest(),plateau.JOINTS_DIGEST)
+        self.assertEqual(sha256(plateau.WALL.read_bytes()).hexdigest(),plateau.STRATA_DIGEST)
         with TemporaryDirectory() as tmp:
             src = Path(tmp)/"bad.jpg"
             src.write_bytes(b"not a source map")
@@ -153,6 +204,8 @@ class AlpineRange(unittest.TestCase):
                 plateau.design(0., 0., src)
             with self.assertRaises(ValueError):
                 plateau.slickrock(src)
+            with self.assertRaises(ValueError):
+                plateau.face_depth(src)
 
     def test_authored_fan_connects_without_an_edge_step(self):
         v,u = np.indices((32,32), dtype="f")
