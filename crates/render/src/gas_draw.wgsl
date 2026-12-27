@@ -5272,7 +5272,6 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     if u32(p.look.y)!=0u {discard;}
     let proj_w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
     let is_ortho=dot(proj_w,proj_w)<0.25;
-    if is_ortho {discard;}
     let px=vec2<i32>(input.position.xy);
     let bed_depth=textureLoad(depth,px,0);
     let water_d=water_front(px);
@@ -5283,6 +5282,17 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
     let ro=near.xyz/near.w;
     let rd=safe_direction(far.xyz/far.w-ro);
+    if is_ortho {
+        // Outer ring samples occupy [-2,3] times the map size. Keep real
+        // terrain, water and geometry at all depths. This runs before
+        // transparent objects. Parallel rays share the same horizon.
+        if d>0. || rd.y>=0. || p.world_quality.z<=1.5 ||
+            any(p.survey_grid.xy<=vec2(0.)) || dot(p.section.xyz,p.section.xyz)>.5 {discard;}
+        let datum=p.terrain_wrap.w-1.;
+        let foot=(ro.xz+rd.xz*((ro.y-datum)/max(-rd.y,1e-6)))*p.survey_grid.xy;
+        if all(foot>=vec2(-2.)) && all(foot<=vec2(3.)) {discard;}
+        return vec4(horizon_sky_radiance(rd,safe_direction(p.sun.xyz),p.sun.w),1.);
+    }
     let d_pos=select(0.00001,d,d>0.0);
     let opaque=p.world_from_clip*vec4(ndc,d_pos,1.0);
     let world_pos=opaque.xyz/opaque.w;

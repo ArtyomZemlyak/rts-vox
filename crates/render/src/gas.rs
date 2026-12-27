@@ -4830,11 +4830,46 @@ fn draw_water(
     span.end(ctx.command_encoder());
 }
 
+/// Orthographic rays are parallel. Their intersection with the horizontal
+/// datum is affine, so four corners bound the whole footprint at any roll.
+/// The surveyed exterior spans [-2, 3] times the playable width per axis.
+/// Skip the full-screen scene copy when no ray could leave that rectangle.
+fn needs_survey_horizon(u: &GasParams) -> bool {
+    if u.world_quality.z <= 1.5
+        || u.section.truncate().length_squared() > 0.5
+        || u.look.y != 0.0
+        || u.survey_grid.x <= 0.0
+        || u.survey_grid.y <= 0.0
+        || u.terrain_wrap.w <= 0.0
+    {
+        return false;
+    }
+    let from_clip = u.world_from_clip;
+    let back = from_clip.z_axis.truncate();
+    if back.y <= 0.0 {
+        return false;
+    }
+    let datum = u.terrain_wrap.w - 1.0;
+    for x in [-1.0, 1.0] {
+        for y in [-1.0, 1.0] {
+            let origin = from_clip.project_point3(Vec3::new(x, y, 1.0));
+            let hit = origin + back * ((datum - origin.y) / back.y);
+            let east = hit.x * u.survey_grid.x;
+            let north = hit.z * u.survey_grid.y;
+            // Expand by a small guard for jitter and arithmetic at the edge.
+            if !(-1.999..=2.999).contains(&east) || !(-1.999..=2.999).contains(&north) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Compose `range_sky` and the `pilot_ground` horizon plain after `render_sky`
 /// and strictly before `main_transmissive_pass_3d` / `main_transparent_pass_3d`
 /// so `Transparent3d` meshes, shields and particles against the sky or horizon
-/// are never overwritten by `GasSystems::Composite`. Skips in 0.00 ms on ortho
-/// views and diagnostic modes.
+/// are never overwritten by `GasSystems::Composite`. Skip diagnostic modes
+/// and orthographic views fully contained within the terrain survey.
 #[allow(clippy::too_many_arguments)]
 fn draw_sky_background(
     fallback: Res<FallbackImage>,
@@ -4866,14 +4901,15 @@ fn draw_sky_background(
         u.clip_from_world.y_axis.w,
         u.clip_from_world.z_axis.w,
     );
-    if proj_w.length_squared() < 0.25 {
+    let ortho = proj_w.length_squared() < 0.25;
+    if ortho && !needs_survey_horizon(u) {
         return;
     }
     let has_range_sky = u.world_quality.z > 1.5 && u.key_rgb.x > u.key_rgb.z;
     let has_pilot_ground = u.terrain_wrap.w > 0.0
         && u.camera.y > u.terrain_wrap.w - 1.0
         && u.section.truncate().length_squared() <= 0.5;
-    if !has_range_sky && !has_pilot_ground {
+    if !ortho && !has_range_sky && !has_pilot_ground {
         return;
     }
     let (camera, atmosphere, luts, environment, target, prepass, id, offset) = view.into_inner();
@@ -5147,6 +5183,53 @@ fn composite(
 mod lighting_tests {
     use super::*;
     use bevy::shader::{ShaderCache, ValidateShader};
+
+    #[test]
+    fn only_a_view_extending_past_the_survey_needs_the_overhead_sky() {
+        let mut u = GasParams::default();
+        u.terrain_wrap.w = 272.0;
+        u.survey_grid = Vec4::new(0.0001, 0.0001, 0.0, 0.0);
+        u.world_quality.z = 2.0;
+        u.section = Vec4::ZERO;
+        u.look.y = 0.0;
+        let setup = |eye: Vec3, aim: Vec3, height: f32, near: f32| {
+            let half = height * 0.5;
+            let w = half * (16.0 / 9.0);
+            let view = Mat4::look_at_rh(eye, aim, Vec3::Y);
+            let clip = Mat4::orthographic_rh(-w, w, -half, half, 48000.0, near);
+            (clip * view).inverse()
+        };
+        for near in [1.0, -18000.0] {
+            // Whole playable square and the 31.7 degree reverse view.
+            u.world_from_clip = setup(
+                Vec3::new(6528.2, 5928.6, -5471.2),
+                Vec3::new(5057.4, -354.3, 4606.7), 9850.0, near,
+            );
+            assert!(!needs_survey_horizon(&u));
+            u.world_from_clip = setup(
+                Vec3::new(4475.5, 2461.9, 12217.2),
+                Vec3::new(4982.3, 296.8, 8744.3), 3030.0, near,
+            );
+            assert!(!needs_survey_horizon(&u));
+            // Above the divide only the upper corners leave the 5 km patch.
+            u.world_from_clip = setup(
+                Vec3::new(6847.4, 10525.2, 5605.4),
+                Vec3::new(4983.6, 2563.9, 18375.7), 12630.0, near,
+            );
+            assert!(needs_survey_horizon(&u));
+        }
+        u.look.y = 1.0;
+        assert!(!needs_survey_horizon(&u));
+        u.look.y = 0.0;
+        u.section.x = 1.0;
+        assert!(!needs_survey_horizon(&u));
+        u.section.x = 0.0;
+        u.world_quality.z = 1.0;
+        assert!(!needs_survey_horizon(&u));
+        u.world_quality.z = 2.0;
+        u.survey_grid = Vec4::ZERO;
+        assert!(!needs_survey_horizon(&u));
+    }
 
     #[test]
     fn gi_pitch_is_recoverable_from_the_allocated_size_at_odd_edges() {
