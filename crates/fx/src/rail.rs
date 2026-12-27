@@ -74,6 +74,27 @@ pub const fn lerp3(a: [Fx; 3], b: [Fx; 3], t: Fx) -> [Fx; 3] {
     ]
 }
 
+// На осевой горизонтальной прямой смещение вдоль хорды уже равно сдвигу
+// координаты. Деление и обратное умножение в Q32.32 теряют младшие биты,
+// и при выборе опоры целая координата 108 попадает в ячейку 107.
+#[inline]
+fn chord_position(a: [Fx; 3], b: [Fx; 3], span: Fx, offset: Fx, frac: Fx) -> [Fx; 3] {
+    if a[1] == b[1] && span.0 > 0 && offset.0 >= 0 && offset <= span {
+        let axis = if a[0] == b[0] { 2 } else { 0 };
+        let delta = b[axis].sub(a[axis]);
+        if a[2 - axis] == b[2 - axis] && delta.abs() == span {
+            let mut p = a;
+            p[axis] = if delta.0 < 0 {
+                a[axis].sub(offset)
+            } else {
+                a[axis].add(offset)
+            };
+            return p;
+        }
+    }
+    lerp3(a, b, frac)
+}
+
 /// Скалярное произведение 3D-векторов `Fx`.
 #[inline]
 pub const fn dot3(a: [Fx; 3], b: [Fx; 3]) -> Fx {
@@ -288,12 +309,13 @@ pub fn bake_chords(curve: &TrackCurve, step: Fx) -> (Fx, Vec<ChordSample>) {
         let s0 = fine_s[cursor];
         let s1 = fine_s[cursor + 1];
         let ds = s1.sub(s0);
+        let offset = target_s.sub(s0);
         let frac = if ds.0 > 0 {
-            target_s.sub(s0).div(ds).max(Fx::ZERO).min(Fx::ONE)
+            offset.div(ds).max(Fx::ZERO).min(Fx::ONE)
         } else {
             Fx::ZERO
         };
-        let pos = lerp3(fine_pos[cursor], fine_pos[cursor + 1], frac);
+        let pos = chord_position(fine_pos[cursor], fine_pos[cursor + 1], ds, offset, frac);
         let tan = lerp3(fine_tan[cursor], fine_tan[cursor + 1], frac);
         out.push(frame_from_tangent(pos, tan));
     }
@@ -359,12 +381,13 @@ pub fn bake_chain(curves: &[TrackCurve], step: Fx) -> (Fx, Vec<ChordSample>) {
         let s0 = fine_s[cursor];
         let s1 = fine_s[cursor + 1];
         let ds = s1.sub(s0);
+        let offset = target_s.sub(s0);
         let frac = if ds.0 > 0 {
-            target_s.sub(s0).div(ds).max(Fx::ZERO).min(Fx::ONE)
+            offset.div(ds).max(Fx::ZERO).min(Fx::ONE)
         } else {
             Fx::ZERO
         };
-        let pos = lerp3(fine_pos[cursor], fine_pos[cursor + 1], frac);
+        let pos = chord_position(fine_pos[cursor], fine_pos[cursor + 1], ds, offset, frac);
         let tan = lerp3(fine_tan[cursor], fine_tan[cursor + 1], frac);
         out.push(frame_from_tangent(pos, tan));
     }
@@ -399,25 +422,23 @@ pub fn sample_chord(
     let last = n - 1;
     let step = if step.0 <= 0 { Fx::from_int(8) } else { step };
     // Последний отрезок `[last-1, last]` может иметь длину `rem = total_len - (last-1)*step`.
-    let idx_fx = s.div(step);
-    let mut idx = idx_fx.to_int_trunc().max(0) as usize;
-    let frac = if idx >= last - 1 {
-        idx = last - 1;
-        let base_s = step.mul(Fx::from_int(idx as i32));
-        let rem = total_len.sub(base_s);
-        if rem.0 > 0 {
-            s.sub(base_s).div(rem).max(Fx::ZERO).min(Fx::ONE)
-        } else {
-            Fx::ONE
-        }
+    let idx = (s.div(step).to_int_trunc().max(0) as usize).min(last - 1);
+    let base_s = step.mul(Fx::from_int(idx as i32));
+    let span = if idx == last - 1 {
+        total_len.sub(base_s)
     } else {
-        let base_s = step.mul(Fx::from_int(idx as i32));
-        s.sub(base_s).div(step).max(Fx::ZERO).min(Fx::ONE)
+        step
+    };
+    let offset = s.sub(base_s);
+    let frac = if span.0 > 0 {
+        offset.div(span).max(Fx::ZERO).min(Fx::ONE)
+    } else {
+        Fx::ONE
     };
     let a = chords[idx];
     let b = chords[idx + 1];
     let sample = ChordSample {
-        pos: lerp3(a.pos, b.pos, frac),
+        pos: chord_position(a.pos, b.pos, span, offset, frac),
         tangent: lerp3(a.tangent, b.tangent, frac),
         up: lerp3(a.up, b.up, frac),
         right: lerp3(a.right, b.right, frac),
@@ -745,6 +766,40 @@ mod tests {
         let fwd = heading_from_tangent(t, 1);
         let rev = heading_from_tangent(t, -1);
         assert_eq!(crate::angle::diff(rev, fwd).abs(), crate::angle::HALF);
+    }
+
+    #[test]
+    fn level_straights_hit_exact_support_cells_in_both_directions() {
+        let step = Fx::from_int(8);
+        for axis in [0, 2] {
+            for sign in [-1, 1] {
+                for length in [31, 320, 325] {
+                    let at = |s: Fx| {
+                        let mut p = [Fx::from_int(100), Fx::from_int(16), Fx::from_int(200)];
+                        p[axis] = p[axis].add(Fx::from_int(sign).mul(s));
+                        p
+                    };
+                    let line = |lo, hi| TrackCurve::Line {
+                        start: at(Fx::from_int(lo)),
+                        end: at(Fx::from_int(hi)),
+                        smooth_grade: true,
+                    };
+                    for (len, chords) in [
+                        bake_chords(&line(0, length), step),
+                        bake_chain(&[line(0, 13), line(13, length)], step),
+                    ] {
+                        assert_eq!(len, Fx::from_int(length));
+                        for i in 0..=length {
+                            for sub in [Fx::ZERO, Fx::from_ratio(1, 3)] {
+                                let s = Fx::from_int(i).add(sub);
+                                let pos = sample_chord(&chords, len, step, s, Fx::ZERO).pos;
+                                assert_eq!(pos, at(s.min(len)), "axis={axis} sign={sign} s={s:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
