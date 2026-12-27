@@ -14,7 +14,7 @@ use modding::{
     ground_survey::{terrain_key, PITCH},
     range::RangeLayout,
 };
-use sim_core::blast::RangeTerrain;
+use sim_core::blast::{road_contains, road_grade, RangeTerrain, ROAD_GRADE_SHOULDER};
 use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
 
 /// Stock non-Proving-Ground modern `Mood::Golden` and `Mood::Dusk` sun angles
@@ -23,73 +23,6 @@ pub const STOCK_SUNS: [[f32; 2]; 2] = [[0.42, -2.24], [0.19, -2.60]];
 
 /// Proving Ground v2 `Mood::Golden` and `Mood::Dusk` sun angles.
 pub const RANGE_SUNS: [[f32; 2]; 2] = [[0.448, -1.18], [0.245, -0.75]];
-
-const ROAD_GRADE_SHOULDER: i32 = 80;
-
-fn road_grade(x: i32, z: i32, a: [i32; 2], b: [i32; 2], half: i32, rise: u32) -> Option<u32> {
-    let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
-    let len2 = dx * dx + dz * dz;
-    if len2 == 0 {
-        return None;
-    }
-    let (px, pz) = (i128::from(x - a[0]), i128::from(z - a[1]));
-    let along = px * dx + pz * dz;
-    let (num, den) = if along <= 0 {
-        (px * px + pz * pz, 1)
-    } else if along >= len2 {
-        let (qx, qz) = (px - dx, pz - dz);
-        (qx * qx + qz * qz, 1)
-    } else {
-        ((px * px + pz * pz) * len2 - along * along, len2)
-    };
-    let at_least = |v: i128| v <= 0 || num >= v * v * den;
-    let half = i128::from(half);
-    let shoulder = i128::from(ROAD_GRADE_SHOULDER);
-    if half >= 0 && num <= half * half * den {
-        return Some(0);
-    }
-    if at_least(half + shoulder) {
-        return Some(rise);
-    }
-    let h = i128::from(rise);
-    let holds = |k: i128| {
-        let r = 2 * shoulder * k + 2 * h * half - shoulder;
-        r <= 0 || 4 * h * h * num >= r * r * den
-    };
-    let (mut lo, mut hi) = (0i128, h);
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2;
-        if holds(mid) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    Some(lo as u32)
-}
-
-fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> bool {
-    let dx = i128::from(b[0]) - i128::from(a[0]);
-    let dz = i128::from(b[1]) - i128::from(a[1]);
-    let px = i128::from(x) - i128::from(a[0]);
-    let pz = i128::from(z) - i128::from(a[1]);
-    let len2 = dx * dx + dz * dz;
-    if len2 == 0 {
-        return true;
-    }
-    let radius2 = radius * radius;
-    let dot = px * dx + pz * dz;
-    if dot <= 0 {
-        px * px + pz * pz <= radius2
-    } else if dot >= len2 {
-        let qx = px - dx;
-        let qz = pz - dz;
-        qx * qx + qz * qz <= radius2
-    } else {
-        let cross = px * dz - pz * dx;
-        cross * cross <= radius2 * len2
-    }
-}
 
 fn range_pad_surface(x: u32, z: u32, road: bool) -> u16 {
     if road {

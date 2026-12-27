@@ -2807,7 +2807,8 @@ fn changed_span<T: PartialEq>(
     (prefix..old.len() - suffix, prefix..next.len() - suffix)
 }
 
-const ROAD_GRADE_SHOULDER: i32 = 80;
+/// Width of the graded shoulder beyond each side of a road, in world cells.
+pub const ROAD_GRADE_SHOULDER: i32 = 80;
 
 /// Height above the road floor at `(x, z)` for one road segment, out of
 /// `rise` for the untouched ground: zero within `half` of the centre line,
@@ -2820,7 +2821,8 @@ const ROAD_GRADE_SHOULDER: i32 = 80;
 /// whose last bit depended on the platform's maths library (analysis 239,
 /// P-74); the test `road_grade_matches_the_former_float_profile` holds the
 /// two equal on every road column of the stock kilometre map.
-fn road_grade(x: i32, z: i32, a: [i32; 2], b: [i32; 2], half: i32, rise: u32) -> Option<u32> {
+#[inline]
+pub fn road_grade(x: i32, z: i32, a: [i32; 2], b: [i32; 2], half: i32, rise: u32) -> Option<u32> {
     let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
     let len2 = dx * dx + dz * dz;
     if len2 == 0 {
@@ -2868,7 +2870,10 @@ fn road_grade(x: i32, z: i32, a: [i32; 2], b: [i32; 2], half: i32, rise: u32) ->
 
 /// Exact squared-distance road membership. Cancel the common segment-length
 /// factors before squaring; the interior uses the 2D cross product identity.
-fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> bool {
+/// Parameters are the endpoints of a validated range road. Degenerate
+/// segments preserve historical replay behaviour.
+#[inline]
+pub fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> bool {
     let dx = i128::from(b[0]) - i128::from(a[0]);
     let dz = i128::from(b[1]) - i128::from(a[1]);
     let px = i128::from(x) - i128::from(a[0]);

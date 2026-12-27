@@ -6,6 +6,7 @@ use bevy::mesh::VertexAttributeValues;
 
 pub(super) struct Profile {
     points: Vec<Vec3>,
+    pub(super) extent: Vec3,
     pub(super) contacts: [Vec3; 8],
     pub(super) lips: [Vec3; 3],
 }
@@ -13,6 +14,7 @@ pub(super) struct Profile {
 impl Profile {
     pub(super) fn load(lib: &pack::Library, kind: usize) -> Self {
         let mut points = Vec::new();
+        let mut extent = Vec3::ZERO;
         let mut lips = [Vec3::NEG_Y; 3];
         // Layers use the same local coordinates. Both LODs must fit
         // without changing the position when the camera moves.
@@ -24,6 +26,7 @@ impl Profile {
                 panic!("Rock face with no positions");
             };
             for &[x, y, z] in vertices {
+                extent = extent.max(Vec3::new(x, y, z).abs());
                 if lod == 1 {
                     // Three exposed vertices on the actual low-detail mesh.
                     let bin = if x < -0.14 {
@@ -64,9 +67,23 @@ impl Profile {
         });
         Self {
             points,
+            extent,
             contacts,
             lips,
         }
+    }
+
+    pub(super) fn exposed(
+        &self,
+        centre: Vec3,
+        rotation: Quat,
+        scale: Vec3,
+        floor: impl Fn(Vec3) -> f32,
+    ) -> bool {
+        scale.x >= 31. && self.lips.iter().any(|&lip| {
+            let p = centre + rotation * (scale * lip);
+            p.y - floor(p) >= scale.y * 0.035
+        })
     }
 
     /// Both the editable rim and the outer valley use the same scans.
