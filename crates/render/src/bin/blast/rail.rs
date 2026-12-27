@@ -332,6 +332,11 @@ struct RawTriBuf {
     indices: Vec<u32>,
 }
 
+// The ghost and the click handler must quote the same support gaps as construction.
+fn preview_ground_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> i32 {
+    sim_core::blast::rail::rail_support_y(&sim.world, sim.rail_tuning(), x, y, z)
+}
+
 impl RawTriBuf {
     fn is_empty(&self) -> bool {
         self.positions.is_empty()
@@ -418,11 +423,7 @@ impl RawTriBuf {
         self.push_beam_tapered(a, b, right, right, Vec3::Y, hw, h, color, false);
     }
 
-    fn preview_ground_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> i32 {
-    sim_core::blast::rail::rail_support_y(&sim.world, sim.rail_tuning(), x, y, z)
-}
-
-/// Append an axis-aligned box (used for signal masts, crossing posts, and bridge piers).
+    /// Append an axis-aligned box (used for signal masts, crossing posts, and bridge piers).
     fn push_box(&mut self, center: Vec3, half: Vec3, color: [f32; 4]) {
         let lo = center - half;
         let hi = center + half;
