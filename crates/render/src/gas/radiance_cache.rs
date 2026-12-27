@@ -1194,6 +1194,16 @@ fn hold_irradiance(reference: bool, commits: u32, invalidated: bool) -> bool {
     reference && commits >= FULL_BUDGET_FRAMES && !invalidated
 }
 
+/// Whether the selected view requests GI. Pipeline warm-up and a successful
+/// dispatch are separate conditions in the render world.
+pub fn requested(input: &GasInput) -> bool {
+    input.terrain_valid
+        && input.params.world_quality.x > 0.5
+        && input.params.world_quality.z > 0.5
+        && (input.params.look.y as u32) == 0
+        && input.params.section.truncate().length_squared() < 0.5
+}
+
 /// Runs in `RenderSystems::PrepareAssets` strictly before `check_views_need_specialization`,
 /// `upload_light_probes`, and `prepare_view_bind_groups`:
 /// updates clipmap origins, packs the 64-slot `CombatLight` SSBO, selects `<= 256` active L0
@@ -1217,11 +1227,7 @@ pub(crate) fn prepare(
 ) {
     rc.updated_this_frame = false;
 
-    let enabled = input.terrain_valid
-        && input.params.world_quality.x > 0.5
-        && input.params.world_quality.z > 0.5
-        && (input.params.look.y as u32) == 0
-        && input.params.section.truncate().length_squared() < 0.5;
+    let enabled = requested(&input);
     let reenabled = enabled && !rc.was_enabled;
     rc.was_enabled = enabled;
     rc.enabled = enabled;
@@ -1648,6 +1654,28 @@ mod tests {
     use super::*;
     use crate::gas::shadows;
     use bevy::shader::{ShaderCache, ValidateShader};
+
+    #[test]
+    fn only_a_ready_exterior_with_lighting_requests_radiance_probes() {
+        let mut input = GasInput::default();
+        input.terrain_valid = true;
+        input.params.world_quality.x = 1.;
+        input.params.world_quality.z = 2.;
+        input.params.look.y = 0.;
+        input.params.section = Vec4::ZERO;
+        assert!(requested(&input));
+        input.terrain_valid = false;
+        assert!(!requested(&input));
+        input.terrain_valid = true;
+        input.params.section.x = 1.;
+        assert!(!requested(&input));
+        input.params.section = Vec4::ZERO;
+        input.params.look.y = 1.;
+        assert!(!requested(&input));
+        input.params.look.y = 0.;
+        input.params.world_quality.z = 0.;
+        assert!(!requested(&input));
+    }
 
     #[test]
     fn optical_reference_waits_for_two_full_coarse_sweeps_and_respects_invalidations() {

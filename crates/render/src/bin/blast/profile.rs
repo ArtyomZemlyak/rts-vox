@@ -405,6 +405,8 @@ pub fn begin(
     mut runtime_log: Option<ResMut<RuntimeLog>>,
     mut sim_worker: Option<ResMut<super::sim_worker::SimWorkerClient>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    physical: Option<Res<bevy::render::renderer::RenderAdapter>>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
     temporal: Query<
         (),
         (
@@ -472,6 +474,18 @@ pub fn begin(
             );
         } else {
             println!("PROFILE adapter=unavailable");
+        }
+        // Adapter capability and the feature set requested when creating
+        // this device are independent. Neither one proves a ray was cast.
+        if let (Some(adapter), Some(device)) = (physical, device) {
+            let query = bevy::render::render_resource::WgpuFeatures::EXPERIMENTAL_RAY_QUERY;
+            println!(
+                "PROFILE ray_query_adapter={} ray_query_device={} voxel_gi_requested={} optical_water_requested={}",
+                adapter.features().contains(query),
+                device.features().contains(query),
+                render::gas::radiance_cache::requested(&gas),
+                gas.params.world_quality.w > 0.5,
+            );
         }
         println!(
             "PROFILE compute_workers={}",
