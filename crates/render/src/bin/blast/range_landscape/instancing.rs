@@ -10,6 +10,7 @@
 use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::camera::visibility::{NoAutoAabb, NoCpuCulling};
 use bevy::light::NotShadowCaster;
+use bevy::mesh::Indices;
 #[cfg(test)]
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
@@ -89,12 +90,42 @@ pub(super) struct PrototypeMesh {
     pub(super) gpu_bytes: usize,
 }
 
+/// Bevy's vertex weld emits 32-bit triangle indices. Keep larger scans intact
+/// if even one vertex cannot be addressed with 16 bits.
+fn compact_indices(indices: &mut Indices) {
+    let Indices::U32(wide) = indices else {
+        return;
+    };
+    if let Ok(short) = wide
+        .iter()
+        .copied()
+        .map(u16::try_from)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        *indices = Indices::U16(short);
+    }
+}
+
+#[test]
+fn narrow_rock_indices_preserve_order_and_fall_back_without_wrapping() {
+    let mut small = Indices::U32(vec![65_535, 0, 3, 0, 3, 0]);
+    compact_indices(&mut small);
+    assert!(matches!(&small, Indices::U16(v) if v == &[65_535, 0, 3, 0, 3, 0]));
+    compact_indices(&mut small);
+    assert_eq!(small.iter().collect::<Vec<_>>(), [65_535, 0, 3, 0, 3, 0]);
+
+    let mut large = Indices::U32(vec![1, 0, 65_536]);
+    compact_indices(&mut large);
+    assert!(matches!(large, Indices::U32(ref v) if v == &[1, 0, 65_536]));
+}
+
 /// Convert an unindexed rock scan into an indexed `Mesh` with smooth shared-vertex
 /// MikkTSpace tangents while preserving UV chart cuts and normal splits.
 pub(super) fn index_rock_mesh(mut mesh: Mesh) -> Mesh {
     mesh.remove_attribute(Mesh::ATTRIBUTE_TANGENT);
     mesh.merge_duplicate_vertices().expect("unindexed rock scan");
     mesh.generate_tangents().expect("rock UVs");
+    compact_indices(mesh.indices_mut().expect("welded rock has indices"));
     mesh
 }
 
@@ -114,6 +145,10 @@ pub(super) fn assert_valid_indexed_tangent_space(mesh: &Mesh) {
     let indices = mesh.indices().expect("indexed rock prototype");
     assert!(indices.len() >= 3 && indices.len().is_multiple_of(3));
     assert!(indices.iter().all(|i| i < vertex_count));
+    assert_eq!(
+        matches!(indices, Indices::U16(_)),
+        indices.iter().all(|i| u16::try_from(i).is_ok())
+    );
     let Some(VertexAttributeValues::Float32x4(tangents)) =
         mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
     else {
