@@ -7,6 +7,10 @@ use modding::{
 };
 use std::borrow::Cow;
 
+// The headless sampler imports this file by path from sim-cli as well.
+#[path = "ground_survey/clip.rs"]
+mod clip;
+
 // Surface masks 0..7, diffuse transfer 8..10, outlying terrain 11,
 // service routes and compacted work surfaces 12, fine exterior strips 13.
 // V5 is still the base format, including runtime-generated maps. Only an
@@ -32,6 +36,7 @@ pub struct GroundSurvey {
     // Mapped files retain the verified header without copying the planes.
     // Runtime synthesis never creates a file, so its first pixel is at zero.
     first_plane: usize,
+    bounds: clip::TerrainBounds,
     layers: u32,
     pub key: u64,
     pub size: [u32; 2],
@@ -134,8 +139,9 @@ impl GroundSurvey {
         } else {
             None
         };
-        Ok(Self {
+        let mut survey = Self {
             exterior,
+            bounds: clip::TerrainBounds::default(),
             apron,
             layers,
             bytes,
@@ -143,7 +149,9 @@ impl GroundSurvey {
             key,
             size,
             suns,
-        })
+        };
+        survey.bounds = clip::TerrainBounds::build(&survey);
+        Ok(survey)
     }
 
     /// Typed output of auto_survey, never a path for external bytes.
@@ -158,6 +166,7 @@ impl GroundSurvey {
         Self {
             bytes: Cow::Owned(pixels),
             first_plane: 0,
+            bounds: clip::TerrainBounds::default(),
             layers: LAYERS,
             key,
             size,

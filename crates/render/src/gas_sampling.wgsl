@@ -3,6 +3,15 @@
 struct Cell { flow:vec4<f32>, matter:vec4<f32> };
 @group(0) @binding(4) var<storage,read> gas:array<Cell>;
 const N:i32=48;
+
+// An oblique survey can pull the orthographic near plane behind the
+// camera. This added depth is for terrain. Never integrate smoke or
+// choose a coarser sampling step from the extra air behind the eye.
+fn plume_camera_skip(origin:vec3<f32>,rd:vec3<f32>)->f32 {
+    let w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
+    return select(0.0,max(0.0,dot(p.camera.xyz-origin,rd)),dot(w,w)<0.25);
+}
+
 fn visibility_potential(m:vec4<f32>)->f32 {
     return (m.w*1.1+m.y*0.22)*1.55;
 }

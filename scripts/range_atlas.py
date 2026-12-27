@@ -73,13 +73,85 @@ def spans(mask):
     return "".join(f"M{x} {z}h{n}v1h-{n}z" for z,x,n in zip(rows,starts,lengths))
 
 
-def clip_near(camera, top, extent):
-    """Mirror blast::landscape_clip at very wide orthographic zooms (dm)."""
+def clip_tiles(terrain):
+    """Conservative elevation bounds for the 1.6 m field and its 5 km backdrop.
+
+    A sloping projection can meet the side of a cliff even when its summit
+    is outside the frame. Include the interpolation and triangle footprint.
+    """
+    if terrain.ridge is None:
+        return None
+    n, pitch = terrain.n, world_survey.PITCH
+    span = n*pitch
+    pieces = []
+
+    def tiles(h, step, origin, apron, side=None):
+        j,i = [np.arange(0,v,8) for v in h.shape]
+        top = np.maximum.reduceat(np.maximum.reduceat(h,j,axis=0),i,axis=1)
+        u,v = np.meshgrid(i,j)
+        a,b = np.minimum(i+7,h.shape[1]-1),np.minimum(j+7,h.shape[0]-1)
+        u1,v1 = np.meshgrid(a,b)
+        if side is None:
+            x0,x1 = origin+u*step,origin+u1*step
+            z0,z1 = origin+v*step,origin+v1*step
+        else:
+            def at(x,r):
+                along = x*(span+2.*r*pitch)/(n-1.) - r*pitch
+                edge = span+r*pitch if side&1 else -r*pitch
+                return (along,edge) if side<2 else (edge,along)
+            xx,zz = zip(*(at(q,r) for q in (u,u1) for r in (v,v1)))
+            x0,x1,z0,z1 = np.min(xx,0),np.max(xx,0),np.min(zz,0),np.max(zz,0)
+        px,pz = (x0+x1)*.5,(z0+z1)*.5
+        sx,sz = (x1-x0)*.5+apron,(z1-z0)*.5+apron
+        keep = np.ones(top.shape,bool)
+        if origin<0:
+            keep = np.maximum(abs(px-span*.5)+sx,abs(pz-span*.5)+sz) >= span*.5+terrain.rings*pitch
+        pieces.append(np.stack([px[keep],pz[keep],sx[keep],sz[keep],top[keep]],axis=0))
+
+    tiles(terrain.inside,pitch,.5*pitch,72.)
+    rows = terrain.rings+1
+    for side in range(4):
+        tiles(terrain.belt[rows*side:rows*(side+1)],0.,0.,72.,side)
+    tiles(terrain.ridge,2.5*pitch,-2.*span+2.5*pitch,160.)
+    return np.concatenate(pieces,axis=1)
+
+
+def local_near(camera, boxes, aspect=16./9.):
+    """Furthest point behind the eye inside both terrain bounds and the view."""
+    v = np.subtract(camera[:3],camera[3:6]).astype(float)
+    v /= np.linalg.norm(v)
+    level,down = np.hypot(v[0],v[2]),v[1]
+    if down<=.46 or not camera[6]:
+        return 1.
+    half = .5*camera[6]
+    px,pz,sx,sz,top = boxes
+    if level<1.e-6:
+        return float(min(1.,camera[1]-top.max()-16.))
+    nx,nz = v[0]/level,v[2]/level
+    x,z = px-camera[0],pz-camera[2]
+    h = x*nx+z*nz
+    r = sx*abs(nx)+sz*abs(nz)
+    many = top+16.-camera[1]
+    cross = abs(x*nz-z*nx)-sx*abs(nz)-sz*abs(nx)-half*aspect
+    low = (h-r)*down-many*level-half
+    upper = np.minimum(np.minimum((many+half*level)/down,(h+r+half*down)/level),
+                       (h+r)*level+many*down)
+    distance = np.maximum(cross,low)
+    weight = clip(1.-distance/132.)
+    pitch = clip((down-.46)/.055)
+    extension = np.maximum(0.,1.+upper)*weight*weight*(3.-2.*weight)
+    return float(1.-pitch*pitch*(3.-2.*pitch)*extension.max(initial=0.))
+
+
+def clip_near(camera, top, extent, bounds=None, aspect=16./9.):
+    """Mirror blast::landscape_clip, including the artist-authored horizon (dm)."""
     height = camera[6]
     v = np.subtract(camera[3:6], camera[:3]).astype("d")
     down = -v[1]/np.linalg.norm(v)
     if not height or down <= 0. or top <= 0.:
         return 1.
+    if bounds is not None:
+        return local_near(camera,bounds,aspect)
     zoom = clip((height/extent-.19)/.27)
     delta = camera[1] - .5*height*np.sqrt(max(0.,1.-down*down)) - top - 16.
     extra = np.clip(1.-delta/max(.25,down),0.,1.65*height)
@@ -115,6 +187,7 @@ def build(path, batches):
             if b["survey"] != stamp or b["source"] != "scene" or b["camera"] is None:
                 raise ValueError(f"Unverified atlas terrain or camera for {key}")
     planes, relief, top = read_relief(raw)
+    bounds = clip_tiles(relief)
     fine, outer = relief.inside, relief.outer
     cell = world_survey.PITCH
     field = cell*len(fine)
@@ -140,7 +213,7 @@ def build(path, batches):
             size = tuple(map(int, b["dimensions"].split(",")))
             key = (tuple(camera),size)
             if key not in lookup:
-                near = clip_near(camera,top,field)
+                near = clip_near(camera,top,field,bounds,size[0]/size[1])
                 regions = [footprint(camera,size,g,near) for g in grids]
                 view = np.subtract(camera[3:6],camera[:3])
                 pitch = np.degrees(np.arctan2(-view[1],np.hypot(view[0],view[2])))

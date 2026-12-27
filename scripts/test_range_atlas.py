@@ -18,13 +18,14 @@ class SpatialReview(unittest.TestCase):
         self.assertEqual(len(sector),26)
         field = sight.range_views.ROOT/"data/asset-studio/world/range-ground.bin"
         _, terrain, top = atlas.read_relief(field.read_bytes())
+        bounds = atlas.clip_tiles(terrain)
         axis = np.arange(20,10000,40)
         x,z = np.meshgrid(axis,axis)
         grid = (x, terrain.at(x/16.,z/16.),z)
         primary = np.zeros(x.shape,bool)
         directions = set()
         for key,(_,pose) in sector.items():
-            bearing,reach = sight.rays(pose, grid, top)
+            bearing,reach = sight.rays(pose, grid, top, bounds)
             directions.add(bearing)
             self.assertAlmostEqual(bearing[1],692/np.hypot(162,1110),4)
             if key.startswith("p"):
@@ -32,6 +33,18 @@ class SpatialReview(unittest.TestCase):
                 primary |= reach > 0.
         self.assertEqual(len(directions),4)
         self.assertTrue(primary.all())
+
+    def test_extra_angles_keep_oblique_and_overhead_evidence_separate(self):
+        names = sight.range_views.ROUTES["ravines"]
+        self.assertEqual(len(names),5)
+        self.assertEqual(names[-1],"mapdown")
+        self.assertTrue(set(names).isdisjoint(sight.range_views.SECTOR_VIEWS))
+        for key in (*names,*sight.range_views.ROUTES["landmarks"]):
+            _,p = sight.range_views.STUDY_VIEWS[key]
+            self.assertGreater(p[6],0.)
+            a,b,c = np.subtract(p[:3],p[3:6])
+            expected = 84. if key == "mapdown" else 31.6699
+            self.assertAlmostEqual(np.degrees(np.arctan2(b,np.hypot(a,c))),expected,3)
 
     def test_guard_clips_off_axis_and_upward_cameras(self):
         grid = (np.array([500,500,500],float),np.array([500,600,300],float),np.array([0,0,0],float))
@@ -81,6 +94,37 @@ class SpatialReview(unittest.TestCase):
         self.assertEqual(atlas.clip_near(camera,7268,10000),1)
         camera[6] = 0
         self.assertEqual(atlas.clip_near(camera,7268,10000),1)
+
+    def test_reverse_sector_and_close_pan_do_not_start_inside_the_ridge(self):
+        field = sight.range_views.ROOT/"data/asset-studio/world/range-ground.bin"
+        _, terrain, top = atlas.read_relief(field.read_bytes())
+        bounds = atlas.clip_tiles(terrain)
+        for key,(_,camera) in {**sight.range_views.SECTOR_VIEWS,**sight.range_views.RETURN_VIEWS}.items():
+            report = sight.near_margin(camera,terrain,top,bounds)
+            self.assertEqual(report["under"],0,key)
+            self.assertGreater(report["clearance_dm"],15.,key)
+        for h in (590., 2380., 3030., 3760., 5100., 6700.):
+            camera = [4475.493,2461.881,12217.176,4982.344,296.815,8744.31,h,40]
+            margin = sight.near_margin(camera,terrain,top,bounds)
+            self.assertEqual(margin["under"],0,h)
+            self.assertGreater(margin["clearance_dm"],15.,h)
+        for key in ["shooter","playhome","approach"]:
+            camera = sight.range_views.PLAY_VIEWS[key][1]
+            self.assertEqual(atlas.clip_near(camera,top,10000.,bounds),1.,key)
+        reverse = sight.range_views.SECTOR_VIEWS["r23"][1]
+        wide = atlas.clip_near(reverse,top,10000.,bounds,2.4)
+        self.assertLessEqual(wide,atlas.clip_near(reverse,top,10000.,bounds,1.))
+
+    def test_high_but_distant_granite_clears_the_field_at_the_default_pitch(self):
+        field = sight.range_views.ROOT/"data/asset-studio/world/range-ground.bin"
+        _, terrain, _ = atlas.read_relief(field.read_bytes())
+        pitch = np.degrees(np.arctan2(692.,np.hypot(162.,1110.)))
+        result = sight.skyline_margin(terrain,pitch)
+        self.assertEqual(result["over_square"],0)
+        self.assertGreater(result["clearance_m"],10.)
+        self.assertGreater(sight.skyline_margin(terrain,18.)["over_square"],0)
+        with self.assertRaises(ValueError):
+            sight.skyline_margin(terrain,0.)
 
     def test_atlas_requires_the_same_field_and_an_explicit_pose_in_every_pair(self):
         with tempfile.TemporaryDirectory() as work:

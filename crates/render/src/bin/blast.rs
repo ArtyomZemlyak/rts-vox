@@ -4567,6 +4567,38 @@ fn map_pan(base: Vec3, pan: &mut Vec2, size: [u32; 3]) -> Vec3 {
 #[derive(Resource)]
 struct StudioCamera(Option<(Vec3,Vec3)>);
 
+/// Clip against the terrain that can actually enter the picture. Keep
+/// the eye, aim, screen scale and pick axes fixed. Old heightfields have
+/// no local bounds, so retain their overview distance.
+fn survey_clip(
+    transform: &Transform,
+    projection: &mut Projection,
+    survey: Option<&render::ground_survey::GroundSurvey>,
+    map_span: u32,
+    aspect: f32,
+) {
+    landscape_clip(transform, projection, survey.and_then(|s| s.exterior), map_span);
+    let Some(s) = survey else { return };
+    let Projection::Orthographic(ortho) = projection else { return };
+    let bevy::camera::ScalingMode::FixedVertical { viewport_height } = ortho.scaling_mode else {
+        return;
+    };
+    let back = transform.rotation * Vec3::Z;
+    if back.y <= 0. { return; }
+    // Witnesses and orbit views are level. For any camera roll use
+    // the enclosing rectangle in the horizon-aligned basis.
+    let half = viewport_height * 0.5;
+    let level = back.x.hypot(back.z).max(0.000001);
+    let a = ((transform.rotation * Vec3::Y).y.abs() / level).min(1.);
+    let b = ((transform.rotation * Vec3::X).y.abs() / level).min(1.);
+    if let Some(near) = s.terrain_near(
+        transform.translation.to_array(), back.to_array(),
+        half * (a * aspect + b), half * (a + b * aspect),
+    ) {
+        ortho.near = near;
+    }
+}
+
 /// In an orthographic overview the near plane spans the full width of
 /// the picture. The downhill edge can lie below an exterior ridge even
 /// when the eye clears the playable ground. Extend the depth interval
@@ -4637,7 +4669,7 @@ fn framing(
     let pullback = u * u * (3.0 - 2.0 * u);
     let aim_x = if scene.energy { 285.0 } else { 207.0 };
     let rise = if scene.energy { 20.0 } else { 34.0 };
-    let landscape = gas.as_ref().and_then(|g| g.ground_survey.as_ref()).and_then(|s| s.exterior);
+    let survey = gas.as_ref().and_then(|g| g.ground_survey.as_deref());
     let span = scene.sim.size()[0].max(scene.sim.size()[2]);
     for (mut transform, mut projection, camera) in &mut camera {
         let aspect = camera
@@ -4662,8 +4694,8 @@ fn framing(
         // Reproducible world-space witnesses, including maps with no controllable unit.
         let view = if scene.paused && scene.out.is_some() { scene.captured } else { 0 };
         if (scene.out.is_some() || scene.realtime) && world_bindings::witness(&mut transform, &mut projection, aspect, view) {
-            if landscape.is_some() {
-                landscape_clip(&transform, &mut projection, landscape, span);
+            if survey.is_some_and(|s| s.exterior.is_some()) {
+                survey_clip(&transform, &mut projection, survey, span, aspect);
             }
             continue;
         }
@@ -4972,7 +5004,7 @@ fn framing(
                 }
             }
         }
-        landscape_clip(&transform, &mut projection, landscape, span);
+        survey_clip(&transform, &mut projection, survey, span, aspect);
         if !workshop.editing && !laboratory.as_ref().is_some_and(|lab| lab.active()) {
             let ortho_height = match &*projection {
                 Projection::Orthographic(p) => match p.scaling_mode {

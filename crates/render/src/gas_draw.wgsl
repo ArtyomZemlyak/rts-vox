@@ -3625,13 +3625,14 @@ fn aerial_haze_factors(
         return AerialHaze(mist_rad*total_fog,1.0-total_fog);
     }
     let clear_offset=select(45.0,290.0,is_ortho);
-    let eff_dist=max(0.0,dist-clear_offset);
+    let rd=delta/max(dist,1e-4);
+    let travel=select(dist,clamp(dot(world_pos-p.camera.xyz,rd),0.,dist),is_ortho);
+    let eff_dist=max(0.0,travel-clear_offset);
     if eff_dist<=1e-3 {
         return AerialHaze(vec3(0.0),1.0);
     }
-    let rd=delta/max(dist,1e-4);
     let valley=select(16.0,p.terrain_wrap.w-1.0,p.world_quality.z>0.5);
-    let h0=clamp((ray_origin.y-valley)*(1.0/185.0),0.0,8.0);
+    let h0=clamp((world_pos.y-travel*rd.y-valley)*(1.0/185.0),0.0,8.0);
     let h1=clamp((world_pos.y-valley)*(1.0/185.0),0.0,8.0);
     let dh=h1-h0;
     var valley_integral=exp(-0.5*(h0+h1));
@@ -4681,10 +4682,13 @@ fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
     let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
     let near=p.world_from_clip*vec4(ndc,1.0,1.0);
     let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
-    let ro=near.xyz/near.w;let rd=safe_direction(far.xyz/far.w-ro);
+    let clip_base=near.xyz/near.w;
+    let rd=safe_direction(far.xyz/far.w-clip_base);
+    let skipped=plume_camera_skip(clip_base,rd);
+    let ro=clip_base+rd*skipped;
     let d_pos=select(0.00001,d,d>0.0);
     let opaque=p.world_from_clip*vec4(ndc,d_pos,1.0);
-    let maxdist=length(opaque.xyz/opaque.w-ro);
+    let maxdist=max(0.0,length(opaque.xyz/opaque.w-clip_base)-skipped);
     // Reuse the voxel prepass once for base effects and every atmosphere region.
     let world_pos=opaque.xyz/opaque.w;
     let world_normal=textureLoad(normals,px,0).xyz*2.0-vec3(1.0);
@@ -4778,7 +4782,7 @@ fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
     // already resolved before `main_transparent_pass_3d`, so air-space `Transparent3d`
     // meshes, shields and particles sit cleanly above water, sky and the horizon plain.
     if mesh && (is_ortho || p.sky.w>0.0 || p.world_quality.z<=1.5) {
-        bg=vec4(physical_aerial_haze(bg.rgb,world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho),bg.a);
+        bg=vec4(physical_aerial_haze(bg.rgb,world_pos,clip_base,sun,p.sun.w,p.sky,vertical_scale,is_ortho),bg.a);
     } else if !wet_pixel && pilot_ground && (d<=0.0 || beyond_map) {
         horizon_dist=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);
     }
@@ -4819,7 +4823,7 @@ fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
     let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
     var surf_haze=AerialHaze(vec3(0.0),1.0);
     if d>0.0 && !beyond_map {
-        surf_haze=aerial_haze_factors(world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho);
+        surf_haze=aerial_haze_factors(world_pos,clip_base,sun,p.sun.w,p.sky,vertical_scale,is_ortho);
     }
     let fog_atten=surf_haze.transmittance;
     var volumes=0u;var receivers=0u;
@@ -4887,7 +4891,7 @@ fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
                 let near_k=p.world_from_clip*vec4(ndc_k,1.0,1.0);
                 let op_k=p.world_from_clip*vec4(ndc_k,max(d_k,0.00001),1.0);
                 let hit=op_k.xyz/op_k.w;
-                let dist=length(hit-near_k.xyz/near_k.w);
+                let dist=max(0.0,length(hit-near_k.xyz/near_k.w)-skipped);
                 min_hit=min(min_hit,hit);
                 max_hit=max(max_hit,hit);
                 min_neighbor_dist=min(min_neighbor_dist,dist);
@@ -4903,7 +4907,10 @@ fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
     if allow_half && volumes!=0u {
         let max_hp=half_dims-vec2(1);
         let max_fp=full_dims-vec2(1);
-        let depth_scale=select(28.0/max(d,1e-5),420.0,is_ortho);
+        // Orthographic scene depth is linear. Use a world-space filter
+        // width tied to pixel size, independent of both clip planes.
+        let ortho_scale=length(p.world_from_clip[2].xyz)/clamp(plume_depth_tol,2.4,16.);
+        let depth_scale=select(28.0/max(d,1e-5),ortho_scale,is_ortho);
         let fp_xm=min(max(hp_c-vec2(1,0),vec2(0))*2,max_fp);
         let fp_xp=min(min(hp_c+vec2(1,0),max_hp)*2,max_fp);
         let fp_ym=min(max(hp_c-vec2(0,1),vec2(0))*2,max_fp);

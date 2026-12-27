@@ -302,7 +302,8 @@ fn intersect_world(input:In) -> Out {
             let crossing=-side/slope;
             if slope>0.0 && side<0.0 {
                 if crossing>=limit {discard;}
-                let advance=max(0.0,crossing)+0.001;
+                // At long range the nominal bias is less than one float ULP.
+                let advance=crossing+max(0.001,crossing*2.3841858e-7);
                 ro+=rd*advance; limit-=advance; cut_entry=true;
             } else if slope<0.0 {
                 limit=min(limit,crossing);

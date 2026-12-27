@@ -53,11 +53,13 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let near = p.world_from_clip * vec4(ndc, 1.0, 1.0);
     let far = p.world_from_clip * vec4(ndc, 0.00001, 1.0);
-    let ro = near.xyz / near.w;
-    let rd = safe_direction(far.xyz / far.w - ro);
+    let clip_base = near.xyz / near.w;
+    let rd = safe_direction(far.xyz / far.w - clip_base);
+    let skipped = plume_camera_skip(clip_base,rd);
+    let ro = clip_base + rd * skipped;
     let d = max(textureLoad(depth, fp, 0),water_front(fp));
     let opaque = p.world_from_clip * vec4(ndc, max(d, 0.00001), 1.0);
-    let maxdist = length(opaque.xyz / opaque.w - ro);
+    let maxdist = max(0.0, length(opaque.xyz / opaque.w - clip_base) - skipped);
     let inv = 1.0 / select(vec3(1e-30), rd, rd != vec3(0.0));
     let lo = (reg.origin.xyz - ro) * inv;
     let hi = (reg.origin.xyz + vec3(f32(N) * reg.origin.w) - ro) * inv;

@@ -115,7 +115,7 @@ if __name__ == "__main__":
     parser.add_argument("--out",type=Path,required=True)
     parser.add_argument("--width",type=int,default=640)
     choices = parser.add_mutually_exclusive_group(required=True)
-    choices.add_argument("--route",choices=("sectors","gameplay"))
+    choices.add_argument("--route",choices=("sectors","gameplay","landmarks","ravines"))
     choices.add_argument("--view",nargs="+")
     args = parser.parse_args()
     publish(args.survey,args.out,args.view or range_views.ROUTES[args.route],args.width)

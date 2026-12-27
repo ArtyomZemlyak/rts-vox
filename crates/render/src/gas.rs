@@ -6275,6 +6275,10 @@ mod lighting_tests {
         }
 
         // 2. 5-tap cross bilateral denoise & scorched crater rim cooling slag invariants.
+        for src in [half, draw] {
+            assert!(src.contains("plume_camera_skip(clip_base,rd)"));
+        }
+        assert!(draw.contains("length(p.world_from_clip[2].xyz)/clamp(plume_depth_tol,2.4,16.)"));
         assert!(draw.contains("fn plume_depth_weight("));
         assert!(draw.contains("fn sample_plume_bilateral("));
         assert!(draw.contains("exp(-abs(z_i-z_c)*depth_scale)"));
@@ -6385,7 +6389,7 @@ mod lighting_tests {
             if z_c <= 0.0 {
                 return 1.0;
             }
-            let scale = if is_ortho { 420.0 } else { 28.0 / z_c.max(1e-5) };
+            let scale = if is_ortho { 2400.0 / 2.4 } else { 28.0 / z_c.max(1e-5) };
             (-(z_i - z_c).abs() * scale).exp()
         };
         // Sky vs solid silhouette: strictly 0.0 (zero halo bleed).
@@ -6396,6 +6400,13 @@ mod lighting_tests {
         assert!(depth_w(0.01, 0.00667, false) < 0.001);
         // Smooth ground neighbor at dist=100 vs dist=101: strongly accepted (> 0.70).
         assert!(depth_w(0.01, 0.0099, false) > 0.70);
+        // 0.24 m in world space at the same tactical zoom even if a
+        // high ridge enters behind the eye and the near plane moves.
+        let w = depth_w(0.8, 0.799, true);
+        for span in [2400.0_f32, 15400., 43200.] {
+            let delta = 2.4 / span;
+            assert!(((-delta * (span / 2.4)).exp() - w).abs() < 1e-4);
+        }
     }
 
     #[test]

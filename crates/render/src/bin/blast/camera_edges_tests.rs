@@ -3,6 +3,55 @@ use super::*;
 use bevy::camera::{CameraProjection, RenderTargetInfo};
 
 #[test]
+fn ridge_clearance_survives_a_reverse_orbit_at_play_zoom() {
+    let survey = render::ground_survey::GroundSurvey::decode(std::borrow::Cow::Borrowed(
+        include_bytes!("../../../../../data/asset-studio/world/range-ground.bin"),
+    )).unwrap();
+    // Look back at the headwall from the same sector at different zooms.
+    let eye = Vec3::new(4475.493, 2461.881, 12217.176);
+    let aim = Vec3::new(4982.344, 296.815, 8744.31);
+    let tr = Transform::from_translation(eye).looking_at(aim, Vec3::Y);
+    let mut p = Projection::Orthographic(OrthographicProjection {
+        far: 30000.,
+        ..OrthographicProjection::default_3d()
+    });
+    let ground = Vec3::new(2580., 617., 9210.);
+    for height in [590., 2380., 3030., 3760., 5100., 6700.] {
+        let Projection::Orthographic(ortho) = &mut p else { unreachable!() };
+        ortho.near = 1.;
+        ortho.scaling_mode = bevy::camera::ScalingMode::FixedVertical { viewport_height: height };
+        ortho.area = Rect::from_center_size(Vec2::ZERO, height * Vec2::new(16. / 9., 1.));
+        let view = tr.compute_affine().inverse().transform_point3(ground);
+        let before = ortho.get_clip_from_view().transform_point3(view);
+        survey_clip(&tr, &mut p, Some(&survey), 10000, 16. / 9.);
+        let Projection::Orthographic(ortho) = &p else { unreachable!() };
+        // Query emitted triangles, not the maxima used by the guard.
+        let mut margin = f32::INFINITY;
+        for i in -48..=48 {
+            for j in -27..=27 {
+                let v = Vec3::new(i as f32 * height / 54., j as f32 * height / 54., -ortho.near);
+                let a = tr.transform_point(v);
+                if let Some((y, _)) = survey.exterior_surface(a.x, a.z) {
+                    margin = margin.min(a.y - y);
+                }
+            }
+        }
+        assert!(margin.is_finite() && margin > 15., "{height} {margin}");
+        let after = ortho.get_clip_from_view().transform_point3(view);
+        assert!(before.truncate().distance(after.truncate()) < 1.0e-5);
+        assert!((0.0..=1.0).contains(&after.z));
+    }
+    // Returning to the firing range restores the original near distance.
+    let range = Transform::from_xyz(5725.439, 961.393, 2706.433)
+        .looking_at(Vec3::new(5563.439, 269.393, 3816.433), Vec3::Y);
+    let Projection::Orthographic(ortho) = &mut p else { unreachable!() };
+    ortho.scaling_mode = bevy::camera::ScalingMode::FixedVertical { viewport_height: 590.256 };
+    survey_clip(&range, &mut p, Some(&survey), 10000, 2.4);
+    let Projection::Orthographic(ortho) = p else { unreachable!() };
+    assert_eq!(ortho.near, 1.);
+}
+
+#[test]
 fn survey_overview_keeps_the_far_side_of_the_valley() {
     // At 31.7 degrees pitch the far end of this survey falls beyond
     // the original 2 km witness plane even at the middle of the frame.

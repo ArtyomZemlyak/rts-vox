@@ -16,7 +16,7 @@ else:
     import range_atlas as atlas, range_views, terrain_repeats
 
 
-def rays(camera, grid, top):
+def rays(camera, grid, top, bounds=None):
     """Reserve margins for the HUD. Return horizontal reach to the near plane."""
     delta = np.subtract(camera[:3], camera[3:6])
     run = np.hypot(delta[0], delta[2])
@@ -26,7 +26,7 @@ def rays(camera, grid, top):
     # Poses are recorded to a tenth of a millimetre. Remove only rounding drift.
     axis = tuple(np.round(delta/run, 4))
     row, col, distance = terrain_repeats.projected_pixels(camera, (1920,1080), *grid)
-    near = atlas.clip_near(camera, top, 10000.)
+    near = atlas.clip_near(camera, top, 10000., bounds)
     safe = (row >= 72) & (row < 868) & (col >= 40) & (col < 1880)
     return axis, np.where(safe, np.maximum(0.,distance-near)*run/np.linalg.norm(delta), 0.)
 
@@ -50,7 +50,7 @@ def obstruction(terrain, grid, axis, limit, pitch):
     return blocked
 
 
-def visibility(terrain, top, batches):
+def visibility(terrain, top, batches, bounds=None):
     """Evaluate cell centres every 4 m. Trace each orbit only once."""
     pitch = atlas.world_survey.PITCH
     samples = np.arange(20.,10000.,40., dtype="f")
@@ -61,7 +61,7 @@ def visibility(terrain, top, batches):
     for key, cameras in batches.items():
         by_axis = {}
         for camera in cameras:
-            axis, reach = rays(camera, grid, top)
+            axis, reach = rays(camera, grid, top, bounds)
             by_axis[axis] = np.maximum(by_axis.get(axis, 0.),reach)
             ranges[axis] = max(ranges.get(axis,0.),float(reach.max()))
         groups[key] = by_axis
@@ -87,9 +87,58 @@ def visibility(terrain, top, batches):
     return result
 
 
+def near_margin(camera, terrain, top, bounds, resolution=(97,55)):
+    """Sample the entire near plane, including the part behind the HUD.
+
+    Negative clearance means the camera starts in the ground. This is
+    independent of whether the projected target itself is visible.
+    """
+    direction = np.subtract(camera[3:6],camera[:3]).astype("d")
+    horizontal = np.hypot(direction[0],direction[2])
+    if not camera[6] or horizontal <= 0. or direction[1] >= 0. or min(resolution)<2:
+        raise ValueError("Expected an oblique, downward orthographic view")
+    direction /= np.linalg.norm(direction)
+    right = np.cross(direction,[0.,1.,0.])
+    right /= np.linalg.norm(right)
+    up = np.cross(right,direction)
+    near = atlas.clip_near(camera,top,10000.,bounds)
+    u,v = np.meshgrid(np.linspace(-8./9.,8./9.,resolution[0]),
+                      np.linspace(.5,-.5,resolution[1]))
+    origins = camera[:3]+near*direction+camera[6]*(u[...,None]*right+v[...,None]*up)
+    x,y,z = origins.transpose(2,0,1)
+    pitch = atlas.world_survey.PITCH
+    margin = y-terrain.at(x/pitch,z/pitch)
+    return dict(near_dm=round(float(near),2), clearance_dm=round(float(margin.min()),2),
+                under=int((margin<0.).sum()), samples=margin.size)
+
+
+def skyline_margin(terrain, angle, ground=272.):
+    """Can any distant summit project into the flat battlefield at this pitch?
+
+    Use the shortest ground distance to the 1 km square, so the estimate
+    covers every azimuth. The small foreground cliffs are local cover.
+    """
+    if not 0. < angle < 90.:
+        raise ValueError("Expected a downward pitch in degrees")
+    ridge = terrain.ridge if terrain.ridge is not None else terrain.outer
+    pitch = 5*atlas.world_survey.PITCH
+    shape = np.array(terrain.outer.shape)
+    # First and last samples coincide in both the 8 m and 4 m grids.
+    axis = 5000.+np.linspace(-.5,.5,len(ridge))*(shape[0]-1)*pitch
+    edge = np.maximum(0.,abs(axis-5000.)-5000.)
+    distance = np.hypot(edge[:,None],edge[None,:])
+    # Ignore the first 250 metres. This is the outer end of the apron.
+    remote = distance >= 2500.
+    excess = (ridge-ground)/np.tan(np.deg2rad(angle))-distance
+    return dict(pitch_deg=round(angle,4), datum_dm=ground, samples=int(remote.sum()),
+                over_square=int((remote & (excess>0.)).sum()),
+                clearance_m=round(-.1*float(excess[remote].max()),2))
+
+
 def review(path):
     raw = Path(path).read_bytes()
     _, terrain, top = atlas.read_relief(raw)
+    bounds = atlas.clip_tiles(terrain)
     sectors = range_views.SECTOR_VIEWS
     original = [c for _,c in range_views.PLAY_VIEWS.values()
                 if 0. < c[6] <= 3306 and c[0] > c[3] and c[2] < c[5] and
@@ -97,8 +146,15 @@ def review(path):
     routes = dict(gameplay_front=original, sectors_front=[c for k,(_,c) in sectors.items()
                                                         if k.startswith("p")],
                   sectors=[c for _,c in sectors.values()])
+    extra = range_views.RETURN_VIEWS
+    routes['sectors_oblique'] = routes['sectors']+[c for k,(_,c) in extra.items() if k != 'mapdown']
+    routes['overhead'] = [extra['mapdown'][1]]
+    routes['combined'] = routes['sectors_oblique']+routes['overhead']
+    pitch = np.degrees(np.arctan2(692.,np.hypot(162.,1110.)))
     return dict(survey=sha256(raw).hexdigest(), pitch_m=4, resolution=[1920,1080],
-                terrain_only=True, coverage=visibility(terrain,top,routes))
+                terrain_only=True, coverage=visibility(terrain,top,routes,bounds),
+                sector_near={k:near_margin(c,terrain,top,bounds) for k,(_,c) in {**sectors,**extra}.items()},
+                distant=skyline_margin(terrain,float(pitch)))
 
 
 if __name__ == "__main__":

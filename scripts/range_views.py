@@ -139,6 +139,27 @@ def sectors():
 
 SECTOR_VIEWS = sectors()
 
+# Oblique lines of sight into both slot canyons. Four retain the normal
+# gameplay pitch, the last looks down into otherwise hidden pockets.
+RETURN_VIEWS = {
+    "eastwash": ("Юго-восток · вдоль русла", (4963.74,2486.974,1809.288,8496.172,292.891,1394.539,3090,40)),
+    "westback": ("Северо-запад · с обратной стороны", (846.663,2494.184,12274.348,1361.994,292.891,8743.372,3090,40)),
+    "westface": ("Северо-запад · вдоль уступов", (3731.823,2556.652,5642.445,1457.279,292.891,8522.16,3090,40)),
+    "eastlip": ("Юго-восток · с края плато", (12079.102,2539.395,2869.972,8734.508,292.891,1429.323,3090,40)),
+    "mapdown": ("Схема рельефа · наклон 84°", (5000,18109.212,1978.453,5000,341.699,3845.894,15100,40)),
+}
+
+# Around 140 to 300 metres across at the standard gameplay pitch.
+BENCH_VIEWS = {
+    "overlook": ("Излучина у карьера", (3600.461,1258.824,2554.4,3366.41,259.052,4158.081,1100,40)),
+    "quarrylip": ("Вдоль кромки воды", (3617.572,1112.621,2859.966,3426.633,297.001,4168.259,795,40)),
+    "canyontoe": ("Над северным откосом", (5362.215,1292.371,6415.157,5140.885,346.938,7931.675,1010,40)),
+    "meadow": ("Восточный луг", (8388.384,1193.069,5078.662,8175.536,283.863,6537.07,950,40)),
+    "steps": ("Верховья теснины", (1432.8,1274.22,6883.409,1215.711,346.901,8370.872,980,40)),
+    "scout": ("Тропа разведки", (8025.895,1336.499,4146.716,7763.575,215.97,5944.096,1300,40)),
+    "northbowl": ("Выход из котловины", (4715.822,1594.08,4938.519,4399.789,244.115,7103.924,1680,40)),
+}
+
 # Start with the actual map extent and end at the perspective skyline.
 # The shorter circuit must retain both hard slopes even when the close-up
 # collection expands. Archive cameras never inherit new route membership.
@@ -147,6 +168,8 @@ ROUTES = {
                "eastspur", "shelf", "playarmy", "divide"),
     "gameplay": tuple(PLAY_VIEWS),
     "sectors": tuple(SECTOR_VIEWS),
+    "ravines": tuple(RETURN_VIEWS),
+    "landmarks": tuple(BENCH_VIEWS),
     "skyline": tuple(RIDGE_VIEWS),
 }
 
@@ -154,6 +177,8 @@ STUDY_VIEWS = {
     **VIEWS,
     **PLAY_VIEWS,
     **SECTOR_VIEWS,
+    **RETURN_VIEWS,
+    **BENCH_VIEWS,
     **RIDGE_VIEWS,
     "toe": ("У подножия", (678,316,262,415,315,591,0,44)),
     "yard": ("Проезд по базе", (2740,918,3010,1510,275,1520,0,45)),
