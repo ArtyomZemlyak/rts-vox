@@ -942,7 +942,32 @@ mod tests {
         assert_eq!(fields.pixels().len(), 625 * 625 * fields.layers() as usize * 4);
         assert!(fields.channel(3024, 3024, 1, 1) < 0.05);
         assert!(fields.channel(3450, 4420, 2, 2) > 0.42);
-        assert!(fields.channel(3490, 4420, 2, 2) > fields.channel(2520, 1620, 2, 2));
+        // Follow the same bank up through three 1.6 m cells. An unrelated
+        // point inland can be in a damp meadow without being on a shore.
+        let margin = fields.channel(3490, 4420, 2, 2);
+        assert!(margin > 0.5 && fields.channel(3490, 4420, 3, 2) > 0.4);
+        assert!(fields.channel(3490, 4404, 2, 2) > margin);
+        for z in [4436, 4452, 4468] {
+            assert!(margin > fields.channel(3490, z, 2, 2) + 0.25);
+            assert_eq!(fields.channel(3490, z, 3, 2), 0.);
+        }
+    }
+
+    #[test]
+    fn wet_meadow_contributes_moisture_without_creating_a_second_shore() {
+        let fields = world_quality::built_in();
+        let ecology = render::ground_survey::RIDGE_LAYERS;
+        let meadow = fields.channel(2520, 1620, 2, 2);
+        assert!(fields.channel(2520, 1620, ecology, 1) > 0.8);
+        assert!(meadow > 0.6);
+        for x in [2520, 2616, 2632, 2648] {
+            assert_eq!(fields.channel(x, 1620, 3, 2), 0.);
+            assert_eq!(fields.channel(x, 1620, 4, 2), 0.);
+        }
+        for x in [2616, 2632, 2648] {
+            assert!(fields.channel(x, 1620, ecology, 1) < 0.05);
+            assert!(meadow > fields.channel(x, 1620, 2, 2) + 0.25);
+        }
     }
 
     fn miniature_scrub_survey(size: [u32; 2], ground_y: u16) -> Arc<GroundSurvey> {
