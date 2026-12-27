@@ -168,12 +168,20 @@ class GalleryTests(unittest.TestCase):
         for probe, control in (("homeclose", "playarmy"), ("homehigh", "playhome")):
             self.assertEqual(views[probe][:6], views[control][:6])
             self.assertGreater(views[probe][6], views[control][6])
-        for key, elevation, azimuth in (
-            ("suncatch", .42, -2.24), ("sunlater", .19, -2.60),
-            ("sunleft", .42, -2.24 - .22), ("sunright", .42, -2.24 + .22)
+        # Use the actual pair baked for this site. Generic world directions
+        # can agree with a generated camera while missing this lake entirely.
+        survey = Path(__file__).resolve().parents[1]/"data/asset-studio/world/range-ground.bin"
+        with survey.open("rb") as f:
+            header = f.read(64)
+        self.assertEqual(header[:8], b"RTSVGS09")
+        ge, ga, de, da = struct.unpack_from("<4f", header, 48)
+        for key, target, elevation, azimuth in (
+            ("suncatch", "suncatch", ge, ga), ("sunlater", "suncatch", de, da),
+            ("sunleft", "suncatch", ge, ga - .22), ("sunright", "suncatch", ge, ga + .22),
+            ("poolgold", "poolgold", ge, ga), ("pooldusk", "poolgold", de, da),
         ):
             eye = views[key]
-            self.assertEqual(eye[3:6], views["suncatch"][3:6])
+            self.assertEqual(eye[3:6], views[target][3:6])
             self.assertGreater(eye[6], 0)
             x, y, z = (eye[i+3] - eye[i] for i in range(3))
             self.assertAlmostEqual(math.atan2(-y, math.hypot(x, z)), elevation, places=5)
