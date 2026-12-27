@@ -122,7 +122,7 @@ class ProvingGroundTests(unittest.TestCase):
     def test_published_relief_is_local_smooth_and_matches_the_generator(self):
         authored = pg.finished_terrain(self.packed)
         self.assertEqual(authored.patches,self.patches)
-        self.assertEqual([p.cell for p in self.patches],[2,2,1,8,8])
+        self.assertEqual([p.cell for p in self.patches],[2,2,1,4,8,8])
         for p in self.patches:
             minimum = 18_000 if p.cell == 8 else 20_000
             self.assertGreater(sum(n != 0 for n in p.offsets),minimum)
@@ -145,6 +145,57 @@ class ProvingGroundTests(unittest.TestCase):
                       for pair in ((r0,r1),(r0,r1[1:]),(r0[1:],r1),(r0[1:],r0))
                       for a,b in zip(*pair))
         self.assertLessEqual(biggest, 32)
+
+    def test_north_shelves_lock_to_the_grade_and_stay_above_the_road(self):
+        patch = self.patches[3]
+        packed = bytes.fromhex(self.packed)
+        record = pg.erosion_payload()[-pg.headland.RECORD:]
+        self.assertEqual(pg.headland.read(packed, record), patch)
+        with self.assertRaisesRegex(ValueError, "North relief mismatch"):
+            pg.headland.read(packed[2:]+packed[:2], record)
+        with self.assertRaisesRegex(ValueError, "North relief mismatch"):
+            pg.headland.read(packed, record[:125]+bytes([record[125]^1])+record[126:])
+        x,z = patch.origin
+        w,_ = patch.size
+        face = cut = 0
+        margin = 1.e9
+        for i,k in enumerate(memoryview(patch.offsets).cast('b')):
+            if k:
+                a,b = x + i%w * patch.cell, z + i//w * patch.cell
+                margin = min(margin,b-.4476*(a-5780)-7180)
+                face += k>=55
+                cut += k<=-10
+        self.assertGreater(margin, 222.)
+        self.assertGreater(face, 5000)
+        self.assertGreater(cut, 2000)
+
+    def test_northern_fir_stands_have_supported_roots_and_open_gaps(self):
+        cover = re.findall(r'habitat: "([0-9a-f]+)"',self.text)[pg.WOODS.index(pg.NORTH_WOOD)]
+        x,z,u,_,d = pg.NORTH_WOOD
+        width = (u+27)//28 - x//28
+        west = north = 0
+        for i,n in enumerate(cover):
+            if n=="0":
+                continue
+            cx,cz = x//28+i%width, z//28+i//width
+            a,b = pg.tree_position(cx,cz)
+            seed = (cx*73_856_093 ^ cz*19_349_663) & 0xFFFFFFFF
+            if seed%100 >= (d*int(n,16)+7)//15:
+                continue
+            if a<pg.WEST_LIMIT:
+                self.assertTrue(pg.west_cell(a,b))
+                west += 1
+                continue
+            north += 1
+            self.assertGreater(b-.4476*(a-5780)-7180, 240.)
+            self.assertTrue(5400<a<7232 and 7748<b<9560)
+            here = self.ground_at(a,b)
+            plate = [self.ground_at(a+dx,b+dz)-here for dx,dz in (
+                (11,0),(-11,0),(0,11),(0,-11),(8,8),(-8,8),(8,-8),(-8,-8))]
+            self.assertGreater(min(plate),-12)
+            self.assertLess(max(plate),18)
+        self.assertGreater(west,4000)
+        self.assertTrue(100<north<225)
 
     def test_foreland_uses_the_same_profile_and_leaves_both_zones_level(self):
         a,b = self.patches[-2:]

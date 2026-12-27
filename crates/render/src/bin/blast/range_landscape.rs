@@ -835,11 +835,13 @@ fn place(
                 && !grass::on_layout_road(Some(map), x, z)
                 && !grass::on_rail_corridor(sim, x, z)
         };
-        beds::scatter(fields, sim.ground_level(), |x, z, size, seed, face| {
+        let mut place_bed = |x, z, size, seed, face| {
             open(x, z)
                 && beds::intact(map, x, z, ground(sim, x, z))
                 && fit(x, z, size, seed, face, true)
-        });
+        };
+        beds::scatter(fields, sim.ground_level(), &mut place_bed);
+        beds::headland(fields, map, place_bed);
         cutbanks::scatter(fields, map, |x, z, size, seed, face| {
             open(x, z)
                 && cutbanks::bed_y(map, x, z) == Some(ground(sim, x, z))
@@ -1630,8 +1632,9 @@ mod tests {
             }
         }
 
-        // Exact `talus` scatter on built-in 1 km survey (`2,535` stones) + measured
-        // `range-proving-ground-v2.ron` gravel count (`10,981` stones).
+        // Exterior scree comes from the survey. Gravel uses the full map,
+        // including live supports and road cuts. Measured on 01751f2230b0d4ac
+        // via place() with the same predicate as gravel::take_on.
         let survey = world_quality::built_in();
         let mut talus_stones = 0usize;
         let mut talus_chips = 0usize;
@@ -1650,11 +1653,11 @@ mod tests {
         assert_eq!(talus_stones, talus::PROVING_GROUND_SCREE);
         assert!(talus_chips > 0 && talus_blocks > 0);
 
-        const PROVING_GROUND_GRAVEL_STONES: usize = 10_981;
+        use gravel::PROVING_GROUND_GRAVEL_STONES;
         let chip = lib.debris.chip_prototype();
         let legacy_gravel_bytes =
             PROVING_GROUND_GRAVEL_STONES * (chip.vertex_count * 64 + chip.index_count * 4);
-        assert_eq!(legacy_gravel_bytes, 107_525_952);
+        assert_eq!(legacy_gravel_bytes, 109_895_616);
         let legacy_total_bytes = legacy_gravel_bytes + legacy_talus_bytes;
 
         let debris_unique_proto_bytes: usize = lib.debris.shapes.iter().map(|p| p.gpu_bytes).sum();
@@ -1667,9 +1670,9 @@ mod tests {
             + scarp::MAX_SHELVES * instancing::GPU_INSTANCE_STRIDE_BYTES;
 
         // Honest per-view VRAM accounting (`128 B` shared + `184 B` per active view):
-        // `NotShadowCaster` restricts all `10,981` gravel pebbles and `piece.kind == 0`
-        // talus chips to `1` view (main camera), while only `piece.kind != 0` large talus
-        // blocks expand up to `1 + 4` CSM views worst-case.
+        // `NotShadowCaster` restricts all gravel pebbles and `piece.kind == 0`
+        // talus chips to the main camera. Large blocks and exterior shelves
+        // may also be drawn once per CSM cascade.
         let honest_view_instance_bytes = instancing::instance_vram_bytes(
             PROVING_GROUND_GRAVEL_STONES + talus_chips,
             talus_blocks + scarp::MAX_SHELVES,

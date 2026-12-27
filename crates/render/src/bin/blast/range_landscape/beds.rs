@@ -208,10 +208,205 @@ pub(super) fn scatter(
     }
 }
 
+// The northern switchback cuts through thick inclined beds. The same
+// 7.6 m contact is used by range_headland.py and gas_draw::cut_datum.
+fn split_height(p: Vec2) -> f32 {
+    let a = p.x / 183. + p.y / 427.;
+    let b = p.y / 95. - p.x / 289.;
+    0.043 * p.x - 0.051 * p.y + 5. * (a.sin() + 0.47 * b.cos())
+}
+
+// Look along strike for a break. A thin tooth sheds smaller fragments
+// than a broad, continuous wall, regardless of the runout distance.
+fn wall_span(s: &GroundSurvey, p: Vec2, axis: Vec2) -> f32 {
+    let level = |q: Vec2| elevation(s, q.x as i32, q.y as i32);
+    let mut width = 16.;
+    for sign in [-1., 1.] {
+        for step in 1..=3 {
+            let q = p + axis.perp() * (16. * sign * step as f32);
+            if fall(s, q.x as i32, q.y as i32).dot(axis) < 0.68 || (level(q) - level(p)).abs() > 19
+            {
+                break;
+            }
+            width += 16.;
+        }
+    }
+    width
+}
+
+// Match the candidate positions used by both the near and far forest.
+// A crown can reach over fallen stone, but its trunk needs a clear root.
+fn clear_stems(map: &modding::range::RangeLayout, x: i32, z: i32, width: f32) -> bool {
+    let r = (width * 0.53).ceil() as i32 + 2;
+    for j in (z - r) / 28..=(z + r) / 28 {
+        for i in (x - r) / 28..=(x + r) / 28 {
+            if let Some(tree) = modding::range::TreeSite::in_cell(Some(map), i as u32, j as u32) {
+                if (tree.x as i32 - x).pow(2) + (tree.z as i32 - z).pow(2) <= r * r {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn headland(
+    s: &GroundSurvey,
+    map: &modding::range::RangeLayout,
+    mut place: impl FnMut(i32, i32, f32, u32, bool) -> bool,
+) {
+    if s.size != [10000, 10000] || s.layers() < render::ground_survey::FLOODPLAIN_LAYERS {
+        return;
+    }
+    // Older maps lack the headland. Use its actual relief bounds and keep
+    // the same sites when an unrelated slope elsewhere on the map changes.
+    let Some([[x0, z0], [x1, z1]]) = map
+        .heightfield
+        .iter()
+        .flat_map(|f| f.relief.iter().map(|p| p.node_bounds()))
+        .find(|&[[x, z], [u, v]]| x <= 6400 && u >= 6400 && z <= 8400 && v >= 8400)
+    else {
+        return;
+    };
+    let mut fractures = Vec::new();
+    for z in (z0..z1).step_by(32) {
+        for x in (x0..x1).step_by(32) {
+            let (x, z) = (x / 16 * 16 + 8, z / 16 * 16 + 8);
+            let gradient = fall(s, x, z);
+            let grade = gradient.length();
+            if grade < 0.92 {
+                continue;
+            }
+            let p = Vec2::new(x as f32, z as f32);
+            let level = elevation(s, x, z) - map.ground_level;
+            let height = level as f32 - split_height(p);
+            let contact = (height / 76.).round() * 76.;
+            if level < 71 || (height - contact).abs() > 21. {
+                continue;
+            }
+            let axis = gradient / grade;
+            let source = p + axis * ((height - contact) / grade);
+            let span = wall_span(s, source, axis);
+            if span < 32. || !unoccupied(s, source, axis, span) {
+                continue;
+            }
+            let key = hash(((x as u32) << 16 | z as u32) ^ 0x66bd_75e9);
+            fractures.push((key, source, axis, span));
+        }
+    }
+    fractures.sort_unstable_by_key(|r| r.0);
+    let mut fans = Vec::new();
+    let mut sites: Vec<(Vec2, f32)> = Vec::new();
+    for (key, source, axis, span) in fractures {
+        if fans.len() >= 26 {
+            break;
+        }
+        let top = elevation(s, source.x as i32, source.y as i32);
+        let mut p = source;
+        let mut direction = axis;
+        for _ in 0..10 {
+            let q = p.as_ivec2();
+            let slope = fall(s, q.x, q.y);
+            if slope.length() < 0.62 || slope.dot(direction) <= 0. {
+                break;
+            }
+            direction = (direction * 0.36 + slope.normalize()).normalize();
+            p += 16. * direction;
+        }
+        let q = p.as_ivec2();
+        let bottom = elevation(s, q.x, q.y);
+        // The sediment pass already routes a finite amount of scree down
+        // the surveyed slope. Use its receivers, including hanging shelves.
+        if top - bottom < 29
+            || bottom < map.ground_level + 17
+            || s.channel(q.x, q.y, 4, 1) < 0.23
+            || fall(s, q.x, q.y).length() > 0.73
+            || fans
+                .iter()
+                .any(|&old: &Vec2| old.distance_squared(p) < 77. * 77.)
+        {
+            continue;
+        }
+        let span = span * (0.87 + roll(key, 16) * 0.35);
+        let size = (span * (0.25 + 0.18 * roll(key, 18))).clamp(15., 39.);
+        let run = ((top - bottom) as f32 * 0.39 + 22.).min(78.);
+        let previous = sites.len();
+        for i in 0..24 {
+            let seed = hash(key ^ (i + 317));
+            let (reach, width) = super::rockfall_size(i, seed, size);
+            let across = (roll(seed, 41) - 0.5) * (span * 0.43 + reach * run);
+            let point = p + direction * (reach * run - 6.) + direction.perp() * across;
+            let a = point.as_ivec2();
+            let y = elevation(s, a.x, a.y);
+            if y > bottom + 7
+                || y < map.ground_level + 12
+                || s.channel(a.x, a.y, 4, 1) < 0.13
+                || !unoccupied(s, point, direction, width)
+                || !clear_stems(map, a.x, a.y, width)
+                || sites.iter().any(|&(other, r)| {
+                    other.distance_squared(a.as_vec2()) < (0.27 * (r + width)).powi(2)
+                })
+            {
+                continue;
+            }
+            // Reserve on the immutable survey. Loading after a blast must
+            // not reroll other fans when one live support is gone.
+            sites.push((a.as_vec2(), width));
+            place(a.x, a.y, width, seed, false);
+        }
+        if sites.len() > previous {
+            fans.push(p);
+            if clear_stems(map, source.x as i32, source.y as i32, span) {
+                place(source.x as i32, source.y as i32, span, key, true);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{pack, rim, world_quality, Vec3, STONE};
     use super::*;
+    #[test]
+    fn headland_blocks_follow_scree_and_remain_stable_after_a_lost_support() {
+        let s = world_quality::built_in();
+        let mut map = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../../../../data/range-proving-ground-v2.ron"
+        ))
+        .unwrap();
+        let scatter = |map: &modding::range::RangeLayout, present: bool| {
+            let mut list = Vec::new();
+            headland(s, map, |x, z, width, seed, face| {
+                list.push((x, z, width, seed, face));
+                present
+            });
+            list
+        };
+        let sites = scatter(&map, true);
+        assert_eq!(sites, scatter(&map, false));
+        let top = |x, z| map.heightfield.as_ref().unwrap().height(x, z).unwrap();
+        let mut seeds = std::collections::BTreeSet::new();
+        let mut faces = 0;
+        let mut blocks = 0;
+        let mut chips = 0;
+        for &(x, z, size, _, face) in &sites {
+            assert!(seeds.insert((x, z)), "coincident anchors at {x},{z}");
+            assert!(clear_stems(&map, x, z, size));
+            assert_eq!(Some(top(x, z)), super::super::cutbanks::bed_y(&map, x, z));
+            assert!(s.channel(x, z, 1, 0) >= 0.72);
+            if face {
+                faces += 1;
+            } else {
+                assert!(s.channel(x, z, 4, 1) >= 0.13);
+                if size >= 12. { blocks += 1 } else { chips += 1 }
+            }
+        }
+        assert!((12..=26).contains(&faces));
+        assert!(blocks > 30 && chips > 90 && sites.len() <= 26 * 25);
+        map.heightfield.as_mut().unwrap().relief.clear();
+        assert!(scatter(&map, true).is_empty());
+    }
+
     #[test]
     fn resistant_beds_break_all_four_sides_without_lining_the_range_roads() {
         let s = world_quality::built_in();

@@ -15,11 +15,12 @@ from tempfile import TemporaryDirectory
 import zlib
 
 if __package__:
-    from . import world_kit as kit, range_cliffs as cliffs, range_foreland as foreland
+    from . import world_kit as kit, range_cliffs as cliffs, range_foreland as foreland, range_headland as headland
 else:
     import world_kit as kit
     import range_cliffs as cliffs
     import range_foreland as foreland
+    import range_headland as headland
 
 
 SLUG = "proving-ground-v2"
@@ -97,8 +98,13 @@ ROADS = (
 )
 
 # Feathered ellipses leave gaps for the tank route and both deployment squares.
+# Share one density grid for the west slope and the northern catchment.
+# WEST_LIMIT preserves the original, smaller ellipse on the west.
+WEST_LIMIT = 5370
+WEST_WOOD = (1350,6000,WEST_LIMIT,9590,70)
+NORTH_WOOD = (600,5800,7600,9800,70)
 WOODS = (
-    (320,2490,2660,6440,78), (1350,6000,5370,9590,70),
+    (320,2490,2660,6440,78), NORTH_WOOD,
     (2650,160,5300,2190,76), (5360,540,9290,2720,81),
     (7670,3040,9730,7450,71),
     # Quarry. The basin itself is open to the sky. Pines follow the
@@ -464,14 +470,21 @@ def road_distances(road, margin):
                 yield i, j, hypot(a-t*dx, b-t*dz) - width/2
 
 
+def erosion_payload():
+    raw = zlib.decompress(EROSION.read_bytes())
+    if len(raw) != 32+4*(SIDE//CELL)**2+headland.RECORD:
+        raise ValueError("Surface record changed. Rebuild with scripts/range_survey.py --erode")
+    return raw
+
+
 def erosion_fields(packed):
     """Erosion, wear and the seasonal soil atlas, with no numerical runtime."""
-    raw = zlib.decompress(EROSION.read_bytes())
+    raw = erosion_payload()
     count = (SIDE//CELL)**2
-    if len(raw) != 32+4*count or raw[:32] != sha256(packed).digest():
+    if raw[:32] != sha256(packed).digest():
         raise ValueError("Surface changed. Rebuild with scripts/range_survey.py --erode")
     return (memoryview(raw)[32:32+count].cast("b"),
-            raw[32+count:32+3*count], raw[32+3*count:])
+            raw[32+count:32+3*count], raw[32+3*count:32+4*count])
 
 
 def erosion_for(packed):
@@ -965,6 +978,59 @@ def forest_y(field, x, z):
     return roadbed_y(x,z,surface_y(field,x,z))
 
 
+def west_cell(u, v):
+    """RangeForest::contains on the original western ellipse (Q10)."""
+    x,z,_,end_z,_ = WEST_WOOD
+    dx = abs(2*u-x-WEST_LIMIT)*1024//(WEST_LIMIT-x)
+    dz = abs(2*v-z-end_z)*1024//(end_z-z)
+    return dx*dx+dz*dz < 1024**2
+
+
+def validate_headland_revision(before, after):
+    """Prove the two allowed edits in a before/after gallery of this map.
+
+    Restore the old layout for comparison only. The published frames always
+    retain the exact hashes of their own source scenes.
+    """
+    import re
+    packed = re.findall(rb'\bpacked: "([0-9a-f]+)"', after)
+    if len(packed)!=1 or len(packed[0])!=4*(SIDE//CELL)**2:
+        raise ValueError("Expected a complete proving ground heightfield")
+    field = bytes.fromhex(packed[0].decode("ascii"))
+    patch = headland.read(field, erosion_payload()[-headland.RECORD:])
+    token = patch.ron().encode("ascii") + b", "
+    if token in before or after.count(token)!=1:
+        raise ValueError("Expected one new published north relief patch")
+    restored = after.replace(token,b"")
+
+    def forest(layout, rect):
+        x,z,u,v,d = rect
+        prefix = (f'        (min: ({x},{z}), max: ({u},{v}), density: {d}, '
+                  'fade_at_edge: false, tree_height: Some((27, 65)), habitat: "').encode()
+        matches = re.findall(re.escape(prefix)+rb'([0-9a-f]+)"\),\n', layout)
+        width = (u+27)//28-x//28
+        if len(matches)!=1 or len(matches[0])!=width*((v+27)//28-z//28):
+            raise ValueError("Invalid northern forest extent or density")
+        return prefix+matches[0], matches[0], width
+
+    old, legacy, w = forest(before, WEST_WOOD)
+    new, mask, n = forest(restored, NORTH_WOOD)
+    if restored.replace(new, old, 1) != before:
+        raise ValueError("Only the northern patch and its forest may change")
+    # The outer ellipse grew. Preserve the previous multipliers at every
+    # original candidate, including the zeroes which kept clearings open.
+    for i, density in enumerate(mask):
+        cx = NORTH_WOOD[0]//28 + i%n
+        cz = NORTH_WOOD[1]//28 + i//n
+        x,z = tree_position(cx,cz)
+        if west_cell(x,z):
+            j = (cz-WEST_WOOD[1]//28)*w + cx-WEST_WOOD[0]//28
+            if density != legacy[j]:
+                raise ValueError("A western forest site changed")
+        elif density != ord("0") and not (5400<x<7232 and 7748<z<9560):
+            raise ValueError("New trees outside the northern headland")
+
+
 def woodland(field, rect, soil_atlas):
     """Test the actual candidate under the tree, not the centre of its bin.
 
@@ -977,6 +1043,10 @@ def woodland(field, rect, soil_atlas):
     for cz in range(z//28, (end_z+27)//28):
         for cx in range(x//28, (end_x+27)//28):
             u, v = tree_position(cx,cz)
+            west = rect == NORTH_WOOD and u < WEST_LIMIT
+            if west and not west_cell(u, v):
+                data.append("0")
+                continue
             coords = ((u+10,v),(u-10,v),(u,v+10),(u,v-10))
             heights = [surface_y(field,a,b) for a,b in coords]
             dx,dz = heights[0]-heights[1], heights[2]-heights[3]
@@ -1003,11 +1073,14 @@ def woodland(field, rect, soil_atlas):
                        ((41,0),(-41,0),(0,41),(0,-41)))*.25 - here
             # Keep full patches of canopy together. Thin only at the rim
             # with a broken outer margin, as well as over exposed ridges.
-            radial = hypot((2*u-x-end_x)/(end_x-x),(2*v-z-end_z)/(end_z-z))
+            a,b,c,d,_ = WEST_WOOD if west else rect
+            radial = hypot((2*u-a-c)/(c-a),(2*v-b-d)/(d-b))
             clump = .11*cos(u/114-v/156)+.12*sin(u/173+v/87)
             canopy = smooth((k+.007*bowl+clump-.20)/.33)
             canopy *= smooth((1.0-radial+clump*.34)/.29)
-            if outer:
+            if rect == NORTH_WOOD and not west:
+                canopy = headland.canopy(u, v, here-GROUND, bowl, k)
+            elif outer:
                 # The same rainwater that leaves the grass on a low bench
                 # feeds the trees above it. Preserve all painted quarry and
                 # gun-range shelves, deployment corners and main sight line.
@@ -1086,6 +1159,7 @@ def finished_terrain(packed):
         cliffs.quarry_patch(rise),
         cliffs.ridge_patch(rise, RIDGE_SPURS),
         cliffs.bank_patch(rise, BERMS, GROVES),
+        headland.read(bytes.fromhex(packed), erosion_payload()[-headland.RECORD:]),
         *foreland.patches(SIDE),
     ))
 

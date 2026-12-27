@@ -9,6 +9,32 @@ else:
 
 
 class DrainageTests(unittest.TestCase):
+    def test_outlet_prefers_a_low_saddle_and_respects_the_mask(self):
+        headland = survey.pg.headland
+        # Both routes reach an open edge. Going round the high rib is
+        # cheaper than digging through even a single tall column.
+        h = np.full((14,17), 38)
+        h[1:-1,-2] = 15
+        h[5:9,3:9] = 20
+        h[6,9:-2] = 21
+        h[6,11] = 72
+        h[5,10:13] = 24
+        spill = h + survey.highlands.spill_depth(h, np.ones_like(h, bool))
+        allowed = np.ones_like(h, bool)
+        allowed[[0,-1]] = False
+        allowed[:,[0,-1]] = False
+        # A lower basin behind a closed rim is not an outlet.
+        self.assertEqual(headland.outlet(h, spill, (7,5), 22, allowed, 4), [])
+        h[6,-1] = 15
+        spill = h + survey.highlands.spill_depth(h, np.ones_like(h, bool))
+        path = headland.outlet(h, spill, (7,5), 22, allowed, 4)
+        self.assertIn((5,11), path)
+        self.assertNotIn((6,11), path)
+        self.assertEqual(path[-1], (7,5))
+        self.assertEqual(h[path[0]], 15)
+        allowed[:,11] = False
+        self.assertEqual(headland.outlet(h, spill, (7,5), 22, allowed, 4), [])
+
     def test_no_incision_on_flat_plateau_or_open_planar_slope(self):
         z, x = np.indices((160,160), dtype="f")
         for h in (np.full_like(x, 500.), 330.+2.*x+7.*z):

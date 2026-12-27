@@ -22,7 +22,7 @@ fn clearance([w, d]: [u32; 2], p: Vec2) -> f32 {
     (-p.x).max(-p.y).max(p.x - w as f32).max(p.y - d as f32)
 }
 
-fn scatter(
+pub(super) fn scatter(
     field: &GroundSurvey,
     profiles: &[rim::Profile; 2],
     mut place: impl FnMut(talus::Piece),

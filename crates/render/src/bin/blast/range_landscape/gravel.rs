@@ -7,6 +7,10 @@ use std::ops::Range;
 
 pub(super) type Key = [i32; 2];
 const PITCH: i32 = 128;
+// Sampled on Proving Ground 01751f2230b0d4ac. The full-world anchor
+// test checks the same count used by the fast GPU budget test.
+#[cfg(test)]
+pub(super) const PROVING_GROUND_GRAVEL_STONES: usize = 11_223;
 /// Maximum horizontal reach (`±0.31 * 11.99 < 4` voxels) of a gravel slab across a tile edge.
 const BORDER_OVERHANG: i32 = 4;
 /// Outer footprint sample points matching `seat_boulder` (`range_landscape.rs:215-218`).
@@ -643,6 +647,7 @@ mod tests {
         });
         let count = |f: &Gravel| f.tiles.values().map(|t| t.anchors.len()).sum::<usize>();
         let n = count(&field);
+        assert_eq!(n, PROVING_GROUND_GRAVEL_STONES, "recheck the gravel GPU budget");
         let (&key, t) = field
             .tiles
             .iter()

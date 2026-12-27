@@ -74,6 +74,10 @@ def erode():
     mask[keep] = old_mask[keep]
     seedbed = stand_history((now >> 4).astype('i')+diff, mask)
     payload = sha256(source).digest()+diff.tobytes()+mask.tobytes()+seedbed.tobytes()
+    # Keep one signed, 40 cm relief for both voxel occupancy and the survey.
+    graded = (now.astype('i')+16*diff.astype('i')).astype('>u2').tobytes()
+    field = graded.hex()
+    payload += pg.headland.pack(graded, lambda u,v: pg.surface_y(field,u,v)-pg.GROUND)
     print('V6 residual:', np.count_nonzero(diff), 'samples, range', int(diff.min()),
           int(diff.max()), 'dm,', stats['droplets'], 'droplets')
     return zlib.compress(payload, 9)
@@ -91,6 +95,10 @@ def forest_floor(x,z,verge):
         roi = np.s_[v//pg.CELL:(v1+15)//pg.CELL,u//pg.CELL:(u1+15)//pg.CELL]
         a,b = x[roi],z[roi]
         radial = ((2*a-u-u1)/(u1-u))**2 + ((2*b-v-v1)/(v1-v))**2
+        if (u,v,u1,v1,d) == pg.NORTH_WOOD:
+            left,bottom,right,top,_ = pg.WEST_WOOD
+            old = ((2*a-left-right)/(right-left))**2 + ((2*b-bottom-top)/(top-bottom))**2
+            radial = np.where(a<pg.WEST_LIMIT,old,radial)
         shade = map_coordinates(cover, [b/28-z0-.5,a/28-x0-.5], order=1, mode="nearest")
         layer[roi] = np.maximum(layer[roi],shade*clip((1-radial)*1.76)*d*.01)
     for u,v,h in pg.GROVES:
@@ -472,7 +480,7 @@ def recipe():
     pg.kit.check_bindings(pg.MAP.read_bytes(), pg.BINDINGS.read_bytes())
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
                 inputs=(Path(__file__), Path(world.terrain_horizon.__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
-                        Path(pg.foreland.__file__), Path(yard.__file__), Path(rock.__file__), Path(drainage.__file__),
+                        Path(pg.foreland.__file__), Path(pg.headland.__file__), Path(yard.__file__), Path(rock.__file__), Path(drainage.__file__),
                         Path(world.terrain_crags.__file__), Path(world.terrain_belt.__file__),
                         Path(fan.__file__), fan.SOURCE,
                         Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,

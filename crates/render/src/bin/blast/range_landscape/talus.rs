@@ -82,7 +82,10 @@ fn sample(fields: &GroundSurvey, x: i32, z: i32) -> Option<(f32, Vec2)> {
 // Verified against the checked-in Proving Ground survey, including the
 // eight-point seating test. Both instancing paths must draw the same IDs.
 #[cfg(test)]
-pub(super) const PROVING_GROUND_SCREE: usize = 2510;
+const PROVING_GROUND_KINDS: [usize; 3] = [1861, 320, 328];
+#[cfg(test)]
+pub(super) const PROVING_GROUND_SCREE: usize =
+    PROVING_GROUND_KINDS[0] + PROVING_GROUND_KINDS[1] + PROVING_GROUND_KINDS[2];
 
 pub(super) fn scatter(fields: &GroundSurvey, mut place: impl FnMut(Piece)) {
     if fields.exterior.is_none() {
@@ -351,7 +354,7 @@ mod tests {
         };
         let pieces = seed();
         assert_eq!(pieces, seed());
-        let mut totals = [0_u32; 3];
+        let mut totals = [0_usize; 3];
         for piece in &pieces {
             let p = piece.pose.translation;
             let r = piece.pose.scale.length() * 0.5;
@@ -363,7 +366,7 @@ mod tests {
             totals[piece.kind] += 1;
         }
         println!("fragments and boulders: {totals:?}");
-        assert!(totals.iter().all(|&n| n > 0));
+        assert_eq!(totals, PROVING_GROUND_KINDS);
         assert!(pieces.len() < 10000);
     }
 
@@ -407,6 +410,32 @@ mod tests {
             lib.debris.materials.iter().map(|m| m.id()).collect();
 
         let chip_mesh_id = lib.debris.chip_prototype().handle.id();
+        // Entity allocation order can differ from ECS query order. Pair the
+        // actual spawn sequence with the canonical poses and palette entries.
+        let mut expected = std::collections::BTreeMap::new();
+        let mut ids = debris.objects.iter().copied();
+        scatter(gas.ground_survey.as_deref().unwrap(), |piece| {
+            let id = ids.next().expect("missing exterior stone");
+            assert!(expected.insert(id, piece).is_none());
+        });
+        // The same lifetime list also owns the coarse shelves. Check this
+        // suffix against its own source and prototype family.
+        let world = app.world();
+        scarp::scatter(gas.ground_survey.as_deref().unwrap(), &lib.profiles, |piece| {
+            let id = ids.next().expect("missing exterior shelf");
+            assert!(world.get::<scarp::ShelfInstance>(id).is_some());
+            assert!(world.get::<instancing::TalusInstance>(id).is_none());
+            assert_eq!(world.get::<Transform>(id).unwrap(), &piece.pose);
+            assert_eq!(
+                world.get::<Mesh3d>(id).unwrap().0.id(),
+                lib.shapes[piece.kind][1].handle.id()
+            );
+            assert_eq!(
+                world.get::<MeshMaterial3d<StandardMaterial>>(id).unwrap().0.id(),
+                lib.materials[piece.tone].id()
+            );
+        });
+        assert!(ids.next().is_none());
         let mut initial_ids = BTreeSet::new();
         let mut chip_count = 0usize;
         let mut block_count = 0usize;
@@ -426,6 +455,10 @@ mod tests {
             for (id, m, mat, pose, aabb, vis, no_auto_aabb, not_shadow, no_cpu_cull) in
                 q.iter(world)
             {
+                let piece = expected.remove(&id).expect("unexpected exterior stone");
+                assert_eq!(*pose, piece.pose);
+                assert_eq!(m.0.id(), lib.debris.shapes[piece.kind].handle.id());
+                assert_eq!(mat.0.id(), lib.debris.materials[piece.tone].id());
                 initial_ids.insert(id);
                 assert!(proto_ids.contains(&m.0.id()));
                 assert!(mat_ids.contains(&mat.0.id()));
@@ -443,12 +476,14 @@ mod tests {
                 }
             }
         }
+        assert!(expected.is_empty());
         assert_eq!(initial_ids.len(), PROVING_GROUND_SCREE);
-        assert!(chip_count > 0 && block_count > 0);
+        assert_eq!(chip_count, PROVING_GROUND_KINDS[0]);
+        assert_eq!(block_count, PROVING_GROUND_KINDS[1] + PROVING_GROUND_KINDS[2]);
 
         // Simulate `world_quality::publish` dropping `world_quality.x = 0.0` and
         // `world_quality.z = 1.0` when a metric overlay (`look.y != 0.0`) or section
-        // cut is active: all 2,535 talus entities stay alive (`Visibility::Hidden`).
+        // cut is active: all talus entities stay alive (`Visibility::Hidden`).
         gas.params.look.y = 1.0;
         gas.params.world_quality.x = 0.0;
         gas.params.world_quality.z = 1.0;
@@ -472,7 +507,7 @@ mod tests {
         }
 
         // Exiting the metric overlay (`world_quality.z = 2.0`, `look.y = 0.0`)
-        // restores `Visibility::Inherited` on the exact same 2,535 entities.
+        // restores `Visibility::Inherited` on the exact same entities.
         gas.params.look.y = 0.0;
         gas.params.world_quality.x = 1.0;
         gas.params.world_quality.z = 2.0;
