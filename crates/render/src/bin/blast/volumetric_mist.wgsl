@@ -4,7 +4,7 @@
 //    dual-lobe Henyey-Greenstein forward scattering, temporal disocclusion clamp).
 // 2) Full-resolution depth-aware 4-tap bilateral upsample & HDR composite pass.
 // Shared shadow declarations from mesh_shadows.wgsl: zero #import directives, zero shader defs, zero signed %,
-// guarded normalizations, <= 5/16 sampled textures, 0/8 storage buffers.
+// guarded normalizations, <= 6/16 sampled textures, 0/8 storage buffers.
 
 struct VolumetricMistUniform {
     world_from_clip: mat4x4<f32>,
@@ -20,6 +20,7 @@ struct VolumetricMistUniform {
     mist_cfg: vec4<f32>,     // x = base_density, y = max_opacity, z = enabled (0/1), w = readability_scale
     scatter_cfg: vec4<f32>,  // x = hg_g, y = god_ray_gain, z = ambient_gain, w = sun_vis_scale
     temporal_cfg: vec4<f32>, // x = history_valid (0/1), y = blend_alpha, z = jitter_frame, w = world quality / map profile
+    basin_uv: vec4<f32>,     // inverse field extent in dm, then actual map size
 };
 
 @group(0) @binding(0) var<uniform> u: VolumetricMistUniform;
@@ -30,6 +31,7 @@ struct VolumetricMistUniform {
 @group(0) @binding(5) var linear_clamp: sampler;
 @group(0) @binding(6) var out_mist: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var out_depth: texture_storage_2d<r32float, write>;
+@group(0) @binding(8) var basin_tex: texture_2d<f32>;
 
 @group(0) @binding(12) var scene_tex: texture_2d<f32>;
 @group(0) @binding(13) var up_view_depth: texture_depth_2d;
@@ -234,6 +236,32 @@ fn mineral_tau(altitude: f32, direction: f32, distance: f32, sun_y: f32) -> f32 
     return depth * mix(0.000024, 0.000032, dusk);
 }
 
+// The dry component is regional dust. Only the low, moisture-bearing
+// layer follows the survey. Fade to the old profile at the edge so the
+// extended ridges do not show the playable rectangle.
+fn valley_factor(water: f32, sun: vec3<f32>, key: vec3<f32>) -> f32 {
+    // Bracket sin(elevation) for the site's two baked sun directions.
+    let dusk = 1.0 - smoothstep(0.243, 0.433, sun.y);
+    let rain = smoothstep(0.01, 0.06, key.b - key.r);
+    let concentration = mix(3.8, 5.3, dusk) + 0.9 * rain;
+    return 0.35 + concentration * smoothstep(7.0 / 255.0, 202.0 / 255.0, water);
+}
+
+fn valley_weight(p: vec2<f32>, uv: vec4<f32>) -> f32 {
+    let edge = min(p, uv.zw - p);
+    return smoothstep(0.0, 248.0, min(edge.x, edge.y));
+}
+
+fn local_mist(pos: vec3<f32>, wisp: vec2<f32>, uv: vec4<f32>,
+    sun: vec3<f32>, key: vec3<f32>) -> f32 {
+    if uv.x <= 0.0 { return 1.0; }
+    let edge = valley_weight(pos.xz, uv);
+    if edge <= 0.0 { return 1.0; }
+    let offset = (wisp - vec2(0.5)) * 49.0;
+    let water = textureSampleLevel(basin_tex, linear_clamp, (pos.xz + offset) * uv.xy, 0.0).r;
+    return mix(1.0, valley_factor(water, sun, key), edge);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
     let half_dims = vec2<i32>(textureDimensions(out_mist));
@@ -326,7 +354,8 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
             let n1 = mist_noise(pos.xz * 0.0017 + drift);
             let n2 = mist_noise(pos.xz * 0.0041 - drift * 0.7);
             let wisp = 1.0 + wisp_amp * ((n1 * 0.65 + n2 * 0.35) - 0.5);
-            let sigma_t = max(base_sigma * h_falloff * wisp, 0.0);
+            let medium = local_mist(pos, vec2(n1, n2), u.basin_uv, sun, u.key_rgb.rgb);
+            let sigma_t = max(base_sigma * h_falloff * wisp * medium, 0.0);
             if sigma_t <= 1e-7 {
                 continue;
             }
@@ -475,6 +504,19 @@ fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<
         let local = (end - start) * basin_column(
             (y + rd.y * start) * inv_h, (y + rd.y * end) * inv_h);
         low_tau = local * up_u.mist_cfg.x * up_u.mist_cfg.w * BASIN_SCALE;
+        // Only a missing or deeper half-resolution neighbour reaches
+        // this path. Use the same height-weighted path through the map,
+        // with no animated jitter on a one-pixel silhouette.
+        if up_u.basin_uv.x > 0.0 {
+            let path = mist_path((y + rd.y * start) * inv_h, (y + rd.y * end) * inv_h);
+            var mean = 0.0;
+            for (var k = 0u; k < 4u; k++) {
+                let t = mix(start, end, mist_fraction(path, 0.125 + 0.25 * f32(k)));
+                mean += 0.25 * local_mist(ro + rd * t, vec2(0.5), up_u.basin_uv,
+                    up_u.sun.xyz, up_u.key_rgb.rgb);
+            }
+            low_tau *= mean;
+        }
     }
     let dust_tau = select(mineral_tau(y, rd.y, distance, up_u.sun.y), 0.0, sky || tactics);
     let cap = clamp(up_u.mist_cfg.y, 0.0, 0.75);

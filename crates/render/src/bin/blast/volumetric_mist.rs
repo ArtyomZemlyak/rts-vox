@@ -42,13 +42,16 @@ use render::{
     world_light::Mood,
 };
 
+#[path = "volumetric_mist/basins.rs"]
+mod basins;
+
 /// Shader binding slot counts for `volumetric_mist.wgsl` (asserted in tests).
 #[cfg(test)]
-pub(super) const RAYMARCH_SAMPLED_TEXTURES: usize = 5;
+pub(super) const RAYMARCH_SAMPLED_TEXTURES: usize = 6;
 #[cfg(test)]
 pub(super) const RAYMARCH_STORAGE_BUFFERS: usize = 0;
 #[cfg(test)]
-pub(super) const UPSAMPLE_SAMPLED_TEXTURES: usize = 4;
+pub(super) const UPSAMPLE_SAMPLED_TEXTURES: usize = 5;
 #[cfg(test)]
 pub(super) const UPSAMPLE_STORAGE_BUFFERS: usize = 0;
 
@@ -262,6 +265,7 @@ struct VolumetricMistUniform {
     mist_cfg: Vec4,
     scatter_cfg: Vec4,
     temporal_cfg: Vec4,
+    basin_uv: Vec4,
 }
 
 #[derive(Resource)]
@@ -296,7 +300,7 @@ impl Specializer<RenderPipeline> for UpsampleSpecializer {
 
 #[derive(PartialEq, Eq)]
 struct MarchBindings {
-    textures: [TextureViewId; 7],
+    textures: [TextureViewId; 8],
     uniforms: [BufferId; 2],
     shadow_sampler: SamplerId,
 }
@@ -320,7 +324,7 @@ struct ViewVolumetricMist {
     uniform_offset: u32,
     upsample_pipe: CachedRenderPipelineId,
     cached_raymarch_bg: [Option<(MarchBindings, BindGroup)>; 2],
-    cached_upsample_bg: [Option<([TextureViewId; 4], BufferId, BindGroup)>; 2],
+    cached_upsample_bg: [Option<([TextureViewId; 5], BufferId, BindGroup)>; 2],
 }
 
 impl ViewVolumetricMist {
@@ -408,6 +412,7 @@ struct VolumetricMistGpu {
     linear_clamp: Sampler,
     _cloud_tex: Texture,
     cloud_view: TextureView,
+    basins: basins::Basins,
     uniforms: DynamicUniformBuffer<VolumetricMistUniform>,
 }
 
@@ -438,6 +443,7 @@ fn init_volumetric_mist_gpu(
                     7,
                     texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 ),
+                (8, texture_2d(TextureSampleType::Float { filterable: true })),
                 (9, texture_2d_array(TextureSampleType::Depth)),
                 (10, sampler(SamplerBindingType::Comparison)),
                 (11, uniform_buffer::<GpuLights>(true)),
@@ -463,6 +469,8 @@ fn init_volumetric_mist_gpu(
                 (14, texture_2d(TextureSampleType::Float { filterable: false })),
                 (15, texture_2d(TextureSampleType::Float { filterable: false })),
                 (16, uniform_buffer::<VolumetricMistUniform>(true)),
+                (5, sampler(SamplerBindingType::Filtering)),
+                (8, texture_2d(TextureSampleType::Float { filterable: true })),
             ),
         ),
     );
@@ -522,6 +530,7 @@ fn init_volumetric_mist_gpu(
         linear_clamp,
         _cloud_tex: cloud_tex,
         cloud_view,
+        basins: basins::Basins::new(&device, &queue, None),
         uniforms: DynamicUniformBuffer::default(),
     });
 }
@@ -560,6 +569,8 @@ fn prepare_volumetric_mist(
     let (Some(gas), Some(mist_ctx), Some(mut gpu)) = (gas, mist_ctx, gpu) else {
         return Ok(());
     };
+    let changed = gpu.basins.sync(&device, &queue, &gas);
+    let basin_uv = gpu.basins.uv;
     gpu.uniforms.clear();
     let params = &gas.params;
     let pivot = mist_cloud_pivot(params, mist_ctx.world_size, mist_ctx.ground_y);
@@ -617,7 +628,7 @@ fn prepare_volumetric_mist(
             let prev_world_mat = prev_view
                 .map(|p| p.view_from_world.inverse())
                 .or(v.prev_world_from_view);
-            let continuous = v.history_valid
+            let continuous = v.history_valid && !changed
                 && mist_history_continuous(
                     v.prev_scene_sig,
                     scene_sig,
@@ -668,6 +679,7 @@ fn prepare_volumetric_mist(
                     1.0,
                 ),
                 scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
+                basin_uv,
                 temporal_cfg: temporal_settings(
                     params.world_quality.z, continuous, fi, gas.optical_reference,
                 ),
@@ -712,6 +724,7 @@ fn prepare_volumetric_mist(
                 1.0,
             ),
             scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
+            basin_uv,
             temporal_cfg: temporal_settings(
                 params.world_quality.z, history_valid, frame_idx, gas.optical_reference,
             ),
@@ -787,6 +800,7 @@ fn draw_volumetric_mist(
             vm.mist_views[read_i].id(),
             vm.depth_views[read_i].id(),
             gpu.cloud_view.id(),
+            gpu.basins.view.id(),
             vm.mist_views[write_i].id(),
             vm.depth_views[write_i].id(),
             shadow_map.id(),
@@ -810,6 +824,7 @@ fn draw_volumetric_mist(
                 (5, &gpu.linear_clamp),
                 (6, &vm.mist_views[write_i]),
                 (7, &vm.depth_views[write_i]),
+                (8, &gpu.basins.view),
                 (9, shadow_map),
                 (10, shadow_sampler),
                 (11, shadow_binding),
@@ -838,6 +853,7 @@ fn draw_volumetric_mist(
     let post = target.post_process_write();
     let up_tex_key = [
         post.source.id(),
+        gpu.basins.view.id(),
         view_depth.view().id(),
         vm.mist_views[write_i].id(),
         vm.depth_views[write_i].id(),
@@ -855,6 +871,8 @@ fn draw_volumetric_mist(
                 (14, &vm.mist_views[write_i]),
                 (15, &vm.depth_views[write_i]),
                 (16, u_binding),
+                (5, &gpu.linear_clamp),
+                (8, &gpu.basins.view),
             )),
         );
         vm.cached_upsample_bg[write_i] = Some((up_tex_key, u_buf_id, bg));
