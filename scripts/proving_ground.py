@@ -1076,7 +1076,7 @@ def build(verify=False):
             (stage / "frontline.ron").write_bytes(frontline_scene(scene))
             for path in (MAP, stage / "solo.ron", stage / "frontline.ron"):
                 subprocess.run([checker, path], cwd=kit.ROOT, check=True, timeout=300,
-                               env=dict(os.environ, RAYON_NUM_THREADS="2"))
+                               env=dict(os.environ, RAYON_NUM_THREADS="1"))
         return
     kit.publish(MAP, scene)
     kit.publish(RECIPE, recipe)
