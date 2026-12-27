@@ -2362,6 +2362,9 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     let biome=survey_at(xy,4);
     let doline=field.w;
     let watercourse=field.z;
+    // The survey already resolves the solid angle lost to the terrain
+    // horizon. Its macroscopic occlusion is applied once at lighting time.
+    let transfer=textureNumLayers(range_ground_tex)>=11u;
     let valley=noise2_grad(rot_anti_tile(xy)/254.0+vec2(0.7,5.9)).x;
     let swale=noise2_grad(xy/69.0+vec2(valley*1.6,-valley)).x;
     let broken=noise2_grad(rot_anti_tile(xy)/16.0+vec2(swale,grain)).x;
@@ -2400,6 +2403,18 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     let moisture=saturate(plant.b+0.13*ragged);
     let shore=saturate(max(wet,flow.z+0.25*ragged));
     let wash=flow.w;
+    // The survey stores probabilities in ground space, not colour. Keep
+    // scars, actively worn lanes and the fluctuating waterline authoritative.
+    var succession=vec4(0.);
+    if textureNumLayers(range_ground_tex)>=23u && in_play>.001 {
+        let eco=survey_at(xy,22);
+        let fraction=saturate(1.+.64*ragged+.34*(broken-.5));
+        succession=eco*(in_play*fraction*(1.-drive)*(1.-shore)*(1.-rolling));
+    }
+    let stones_below=succession.b;
+    let grove=succession.r*(1.-stones_below);
+    let marsh=succession.g*(1.-.78*stones_below);
+    let sage=succession.a*(1.-stones_below);
     let cover=saturate(0.31*valley+0.44*swale+0.25*broken+(grain-0.5)*0.29);
     let turf=saturate(plant.r*0.76+0.32*moisture+0.38*(1.0-cover)+0.18*ragged);
     let meadow=smoothstep(0.18,0.74,turf)*(1.0-rock)*(1.0-drive)*(1.0-0.57*shoulder)
@@ -2412,6 +2427,19 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     // soil / dry grass balance, leaving the colour of the underlying scan.
     let pigment=mix(dirt,herb,meadow)*vec3(1.40,1.11,0.92);
     s.albedo*=mix(vec3(1.0),pigment,0.43*(1.0-rock))*mix(1.0,mottle,0.61);
+    // Most of the iron oxide is masked by organic material in the green
+    // runs. Cool sage has a pale, reflective underside on the dry banks.
+    // The dark conifer litter gets warmer in the sunny gaps in the canopy.
+    let spray=max(marsh,max(grove,sage));
+    if spray>.001 {
+        let residue=mix(vec3(.48,.49,.35),vec3(.70,.80,.62),broken);
+        let cuticle=mix(vec3(.43,.64,.48),vec3(.68,1.08,.96),.31+.69*swale);
+        let greens=mix(vec3(.38,.78,.26),vec3(.84,.90,.38),smoothstep(.26,.65,cover));
+        let leaf=mix(vec3(1.),residue,grove);
+        let mat=mix(mix(leaf,cuticle,sage),greens,marsh);
+        s.albedo*=mat;
+        s.roughness=mix(s.roughness,.85,.58*spray);
+    }
     s.f0=mix(0.020,0.033,rock);
     // The survey stores the fraction occupied by grass colonies. The same
     // value drives nearby geometry. Keep a distinct layer of dry stems and
@@ -2433,12 +2461,15 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         *(1.-drive)*(1.-rock)*(1.-.78*shore)*(1.-.74*biome.x)*(1.-.42*shoulder);
     let root_soil=(1.-drive)*(1.-wall)*(1.-.62*wet);
     let litter=saturate(roots.g*(1.28+ragged+.56*(broken-.5)))*root_soil;
-    let herb_bed=habitat+(1.-habitat)*litter;
+    let herb_bed=max(habitat+(1.-habitat)*litter,max(.68*marsh,.43*sage))*(1.-.91*stones_below);
     if herb_bed>.012 && textureNumLayers(terrain_albedo_h)>=20u {
         let scale=1./22.;
         let straw=sample_pbr_layer(18u,xy*scale,derivs.dpos_dx.xz*scale,derivs.dpos_dy.xz*scale);
         let fresh=smoothstep(.12,.79,moisture+.43*(1.-cover)+.28*plant.r-.28+.15*(biome.w-.5)+.22*litter);
-        let hue=mix(vec3(1.05,.82,.59),vec3(.39,.71,.30),fresh);
+        let stalks=mix(vec3(1.05,.82,.59),vec3(.39,.71,.30),fresh);
+        let sage_leaf=mix(vec3(.40,.78,.54),vec3(.88,1.15,1.08),broken);
+        let new_leaf=mix(vec3(.58,.93,.35),vec3(1.45,1.07,.27),smoothstep(.29,.79,swale));
+        let hue=mix(mix(stalks,sage_leaf,sage),new_leaf,marsh);
         let crowns=smoothstep(.23,.82,straw.height+.28*ragged);
         // The rough seedbed is visible long after individual stems stop
         // resolving. Long drifts cross the finer footprints of the live roots.
@@ -2460,7 +2491,8 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         let slope=straw.normal_xy*1.22+.12*pocket.yz+.072*dapple.yz*near;
         s.normal=safe_direction(s.normal+vec3(slope.x,0.,-slope.y)*bed);
         s.roughness=mix(s.roughness,straw.roughness,bed);
-        s.ao*=mix(1.,straw.ao*mix(.97,.68,stand),herb_bed);
+        let turf_ao=straw.ao*mix(.97,.68,stand);
+        s.ao=select(s.ao*mix(1.,turf_ao,herb_bed),mix(s.ao,turf_ao,bed),transfer);
         s.f0=mix(s.f0,.013,herb_bed);
     }
     let base_ao=roots.r*root_soil*(1.-smoothstep(5.,17.,footprint));
@@ -2471,7 +2503,7 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         s.micro_shadow*=grass_transmission(xy,n,footprint,track_contact.x);
     }
     s.albedo*=mix(vec3(1.),vec3(.69,.77,.61),litter)*(1.-select(.24,.065,living)*base_ao);
-    s.ao*=1.-.55*base_ao;
+    if !transfer {s.ao*=1.-.55*base_ao;}
     // Cross-bedded ferruginous sandstone with a softer, darker clay lens
     // under each sill. The world-space bedding continues through corners.
     if rock>0.001 {
@@ -2507,7 +2539,7 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     let bank=land.y*smoothstep(1.0,8.0,pos.y-(p.terrain_wrap.w-1.0));
     let fan=max(shoulder,max(talus,max(rolling*(1.0-rock)*0.72,bank*(.56+.31*broken))));
     let deposited=max(shore, max(wash, watercourse*0.44));
-    let gravel=saturate(max(fan+drive,0.88*deposited)-rock*(0.68-0.61*talus));
+    let gravel=max(stones_below,saturate(max(fan+drive,0.88*deposited)-rock*(0.68-0.61*talus)));
     if gravel>0.012 {
         let sc=1.0/33.0;
         let aggregate=sample_pbr_layer_broken(4u,xy*sc,derivs.dpos_dx.xz*sc,derivs.dpos_dy.xz*sc,swale,footprint);
@@ -2515,13 +2547,17 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         let loam=mix(vec3(0.098,0.068,0.048),vec3(0.166,0.132,0.103),cover);
         let stain=smoothstep(0.33,0.70,0.40*swale+0.21*valley+0.24*broken+0.15*flake);
         let dust=loam*mix(vec3(0.67,0.62,0.60),vec3(1.26,1.14,0.97),stain);
-        let gravel_col=mix(dust,aggregate.albedo*vec3(1.25,0.87,0.67),0.36+0.56*chips);
+        let scree_col=mix(dust,aggregate.albedo*vec3(1.25,0.87,0.67),0.36+0.56*chips);
+        let calcite=mix(vec3(.24,.22,.187),aggregate.albedo*vec3(1.57,1.65,1.69),.26+.54*chips);
+        let gravel_col=mix(scree_col,calcite,stones_below);
         let coating=gravel*clamp(0.46+0.42*chips+0.51*ragged,0.24,0.92);
         s.albedo=mix(s.albedo,gravel_col,coating);
         s.albedo*=mix(1.0,0.57+0.67*stain+0.23*(flake-0.5),gravel);
         let gravel_n=vec3(aggregate.normal_xy.x,0.0,-aggregate.normal_xy.y);
         s.normal=safe_direction(s.normal+gravel_n*gravel*(0.54+0.48*chips));
-        s.ao*=mix(1.0,aggregate.ao,gravel);
+        // A buried surface cannot cast a second cavity shadow through
+        // its cover. Use the same exposed proportions as the albedos.
+        s.ao=select(s.ao*mix(1.,aggregate.ao,gravel),mix(s.ao,aggregate.ao,coating),transfer);
     }
     // Blocks disintegrate into smaller chips with the same parent colour
     // and bedding in the runout fan. Let the lichen and silt show through.
@@ -2536,19 +2572,20 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         let sorted=mix(grain_col,mix(dust_col,grain_col,.42+.53*chip),red);
         s.albedo=mix(s.albedo,sorted,mantle);
         s.normal=safe_direction(s.normal+vec3(chips.normal_xy.x,0.,-chips.normal_xy.y)*talus*.88);
-        s.ao*=mix(1.,chips.ao*.83,talus);
+        s.ao=select(s.ao*mix(1.,chips.ao*.83,talus),mix(s.ao,chips.ao*.83,mantle),transfer);
     }
     // Rounded river aggregate is sorted into bars, exposed where the bank
     // is steep, and progressively buried in fine deposits on the wet side.
-    let bank_strip=saturate(max(biome.z,shore*.74)*1.24+ragged*.26-.11);
+    let bank_strip=max(.93*stones_below,saturate(max(biome.z,shore*.74)*1.24+ragged*.26-.11));
     if bank_strip>.04 && textureNumLayers(terrain_albedo_h)>=20u {
         let pebbles=sample_pbr_layer(19u,xy*.05,derivs.dpos_dx.xz*.05,derivs.dpos_dy.xz*.05);
         let bar=smoothstep(.13,.76,.53*swale+.47*broken+.41*rolling+.20*(valley-.5));
         let stones=smoothstep(.36,.74,pebbles.height+.56*(bar-.38)+ragged*.36);
         let part=bank_strip*stones*(1.-drive)*(1.-wall);
-        s.albedo=mix(s.albedo,pebbles.albedo*vec3(1.04,.96,.93),part);
+        let cobble=mix(vec3(1.04,.96,.93),vec3(1.24,1.31,1.35),stones_below);
+        s.albedo=mix(s.albedo,pebbles.albedo*cobble,part);
         s.normal=safe_direction(s.normal+vec3(pebbles.normal_xy.x,0.,-pebbles.normal_xy.y)*part*.96);
-        s.ao*=mix(1.,pebbles.ao*.84,part);
+        s.ao=select(s.ao*mix(1.,pebbles.ao*.84,part),mix(s.ao,pebbles.ao*.84,part),transfer);
         s.roughness=mix(s.roughness,pebbles.roughness,part);
     }
     // Fade traffic out on the loading pads and garage approaches.
@@ -2810,7 +2847,11 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     // Depression capacity comes from the survey; the waterline can also
     // move independently with the simulation. Keep upland stone matte.
     let low=saturate(.38*doline+.26*watercourse+.24*moisture+.20*wheelway+.24*yard_run);
-    let collected=pool+.35*margin+.18*wash+sediment*(.066+.185*rain);
+    // The wet meadow fringe is wider than its active channel. A film can
+    // accumulate at its foot where runoff and a local depression coincide.
+    let catchment=smoothstep(.35,.76,.41*doline+.43*watercourse+.35*moisture);
+    let rill=marsh*catchment*(.39+.23*rain);
+    let collected=pool+.35*margin+.18*wash+sediment*(.066+.185*rain)+rill;
     let standing=smoothstep(.80,.96,collected+.06*low);
     let drizzled=rain*smoothstep(.46,.79,low)*smoothstep(.42,.82,collected+.22*low);
     let film=shallow*surface_film(max(standing,drizzled),track_contact);
@@ -2820,7 +2861,9 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     s.f0=mix(s.f0,0.0204,film);
     s.film=film;
     s.normal=safe_direction(mix(s.normal,vec3(0.0,1.0,0.0),film*0.92));
-    s.ao*=mix(1.0,0.71+0.29*plant.w,1.0-film)*(1.0-0.34*biome.x-0.14*talus);
+    let undergrowth=1.-.34*biome.x-.14*talus;
+    let shade=select(mix(1.,.71+.29*plant.w,1.-film),1.-.55*base_ao,transfer);
+    s.ao*=shade*undergrowth;
     return s;
 }
 
@@ -4163,6 +4206,16 @@ struct TerrainOut {
     @location(1) film:u32,
 }
 
+// A sub-texel cavity sees an opening a and a diffuse wall over (1-a).
+// With local reflectance rho the returning fraction at each bounce is
+// (1-a)*rho. Sum the geometric series for the unresolved material only.
+// Keep the survey's terrain exchange and moving contact shadows separate.
+fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
+    let a=saturate(ao);
+    let reflectance=clamp(albedo,vec3(0.),vec3(.85));
+    return vec3(a)/(vec3(1.)-(1.-a)*reflectance);
+}
+
 @fragment fn terrain_fragment(input:In)->TerrainOut {
     let px=vec2<i32>(input.position.xy);
     let d=textureLoad(depth,px,0);
@@ -4385,11 +4438,15 @@ struct TerrainOut {
     visibility*=contact_vis*cloud_vis*pbr.micro_shadow;
     let diffuse=micro_facing*select(mix(0.025*pbr.ao,1.0,visibility),visibility,p.world_quality.z>0.5);
     var ambient:vec3<f32>;
+    var access=vec3(pbr.ao);
+    if exchanged && p.world_quality.z>1.5 {
+        access=mix(access,pore_access(pbr.ao,c),use_survey*(1.-pbr.film));
+    }
     if p.world_quality.z>0.5 && p.sky_sh[6].w>0.5 {
         let sky_n=safe_direction(shade_n+sky_shift*use_survey*.85);
-        ambient=surface_irradiance(scene_sky,sky_n,eval_sky_sh(sky_n))*pbr.ao*contact_ambient;
+        ambient=surface_irradiance(scene_sky,sky_n,eval_sky_sh(sky_n))*access*contact_ambient;
     } else {
-        ambient=select(vec3(0.26,0.34,0.44),p.sky.rgb,p.world_quality.z>0.5)*(0.4+0.6*max(0.0,shade_n.y))*pbr.ao*contact_ambient;
+        ambient=select(vec3(0.26,0.34,0.44),p.sky.rgb,p.world_quality.z>0.5)*(0.4+0.6*max(0.0,shade_n.y))*access*contact_ambient;
     }
     ambient*=sky_vis;
     if p.world_quality.z>1.5 && metric_mode==0u && scene_sky.info.w<=0.0 {
@@ -4408,7 +4465,7 @@ struct TerrainOut {
         let coupled=diffuse_return*contact_ambient;
         gi_bounce_raw=mix(gi_bounce_raw,max(gi_bounce_raw,coupled),use_survey);
     }
-    let gi_bounce=gi_bounce_raw*pbr.ao;
+    let gi_bounce=gi_bounce_raw*access;
     let sky_occ=dot(sky_vis,vec3(1.0/3.0))*contact_ambient;
     let shared_light=p.world_quality.z>0.5 && scene_sky.info.x>0.;
     let scatter=select(1.0,diffuse_scatter(shade_n,v,sun,pbr.roughness),shared_light);
@@ -4419,7 +4476,7 @@ struct TerrainOut {
         lit+=spec.radiance;
         film_gain=spec.film_gain;
         let bounce_tint=select(vec3(0.06,0.042,0.025),vec3(0.012,0.008,0.0045)*sky_vis,p.world_quality.z>0.5);
-        lit+=c*bounce_tint*(1.0-saturate(shade_n.y))*pbr.ao*contact_ambient;
+        lit+=c*bounce_tint*(1.0-saturate(shade_n.y))*access*contact_ambient;
         if metric_mode==0u && shade_m==13u {
             let crack=pbr.crevice;
             lit+=slag_cooling_glow(crack)*(pow(crack,2.2)*0.62)*p.look.x;
