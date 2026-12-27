@@ -58,6 +58,36 @@ class CaptureTest(unittest.TestCase):
                     capture.capture_scene("scene", "exe", self.log.parent, "golden",
                                           {"zone": None}, "1920,1080", battle_frames=frames)
 
+    def test_charge_replay_keeps_orders_weapon_and_one_tick_per_image(self):
+        from unittest.mock import patch
+        root = self.log.parent
+        def invoke(**kwargs):
+            route = kwargs.pop("route", {"fixed": (1, 25, 30, 0, 0, 0, 128, 40)})
+            capture.capture_scene(root/"physical.bin", "client", root/"out", "golden",
+                                  route, "1600,900", **kwargs)
+        with patch.dict(os.environ, {"RTS_VOX_CAPTURE_FPS":"200", "RTS_VOX_CAPTURE_WORKERS":"2",
+                                     "RTS_VOX_FX_SHOTS":"battle","RTS_VOX_SHADER_DIR":"old"}), \
+                patch.object(capture,"run_capture",side_effect=RuntimeError("captured")) as run:
+            with self.assertRaisesRegex(RuntimeError, "^captured$"):
+                invoke(load_snapshot=True, replay=(45,"anni"))
+            cmd, env, _ = run.call_args.args
+            for key, value in [("--frames","46"),("--load",str(root/"physical.bin")),
+                               ("--weapon","anni"),("--fps-limit","15"),("--physics-workers","1"),
+                               ("--compute-workers","1"),("--nav-workers","1")]:
+                self.assertEqual(cmd[cmd.index(key)+1], value)
+            self.assertTrue({"--scene","--zone","--start-battle","--paused","--ai-vs-ai"}.isdisjoint(cmd))
+            self.assertTrue({"--mute","--profile-background","--skip-menu"}.issubset(cmd))
+            self.assertTrue({"RTS_VOX_FX_SHOTS","RTS_VOX_SHADER_DIR"}.isdisjoint(env))
+            self.assertEqual(env["RTS_VOX_WORLD_CAMERA"], "1,25,30,0,0,0,128,40")
+            self.assertEqual(env["RAYON_NUM_THREADS"], "1")
+            for bad in [dict(load_snapshot=False),dict(battle_frames=12),dict(interval=3),
+                        dict(geo_tier=1),dict(meter=(1,2,3)),dict(route={"a":(1,), "b":(2,)}),
+                        dict(replay=(False,"anni")),dict(replay=(10000,"anni")),
+                        dict(replay=(5,"unknown")),dict(replay=()),dict(replay=45)]:
+                with self.assertRaises(ValueError):
+                    invoke(**dict(dict(load_snapshot=True,replay=(45,"anni")), **bad))
+            self.assertEqual(run.call_count,1)
+
     def test_snapshot_uses_only_saved_layout_and_the_requested_beacon(self):
         from unittest.mock import patch
         root = self.log.parent

@@ -41,3 +41,48 @@ class FilmTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 film.encode("invalid", out, [], 30, (1920,1080))
             self.assertEqual(out.read_bytes(), b"previous")
+
+    def test_damage_cases_keep_the_camera_and_prefix_of_the_matching_replay(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            (root/"start.bin").write_bytes(b"synthetic")
+            plans = {}
+            for name in ("blast", "annihilation", "open", "walk", "shin", "salvo"):
+                n = 92 if name in ("walk","shin") else 110 if name=="salvo" else 45
+                last = n+320 if n==45 else n
+                (root/"verified.txt").write_text(
+                    f"case {name.title()}\nrate 20\nstart a123456789012345\n"
+                    f"frame {n} f123456789012345\nfinal {last} f123456789012345\n",
+                    encoding="utf-8")
+                (root/"ticks.csv").write_text("tick\n"+"".join(f"{i}\n" for i in range(last+1)),
+                                               encoding="utf-8")
+                p = plans[name] = film.fixture_plan(root)
+                self.assertEqual(p["ticks"], n)
+                self.assertEqual(p["weapon"], "anni" if name == "annihilation" else "shell")
+                self.assertEqual(len(p["inputs"]), 3)
+                self.assertEqual(set(p["inputs"]), {"verified.txt","ticks.csv","start.bin"})
+            self.assertEqual(plans["walk"]["camera"], plans["shin"]["camera"])
+            self.assertEqual(plans["blast"]["camera"], plans["annihilation"]["camera"])
+            self.assertNotEqual(plans["walk"]["camera"], plans["blast"]["camera"])
+
+    def test_a_missing_tick_or_a_mismatched_hash_stops_the_film_before_capture(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            (root/"start.bin").write_bytes(b"synthetic")
+            proof = "case Walk\nrate 20\nstart a123456789012345\nframe 92 c123456789012345\nfinal 92 c123456789012345\n"
+            rows = "tick\n"+"".join(f"{i}\n" for i in range(93))
+            with patch.object(film, "capture_scene") as run:
+                for text, ticks in [
+                    (proof.replace("Walk","Other"),rows),
+                    (proof.replace("20","30"),rows),
+                    (proof.replace("final 92 c","final 92 d"),rows),
+                    (proof.replace("frame 92","frame 90"),rows),
+                    (proof,rows.replace("34\n","33\n")),
+                    (proof,rows.replace("34\n","")),
+                ]:
+                    (root/"verified.txt").write_text(text, encoding="utf-8")
+                    (root/"ticks.csv").write_text(ticks, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        film.replay_fixture(root, root/"game", root, "golden", "spatial", (1600,900), None)
+                run.assert_not_called()

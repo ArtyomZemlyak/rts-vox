@@ -1,9 +1,10 @@
 """Record actual camera paths or combat ticks from the native renderer.
 
 All frames come from the game. FFmpeg only encodes and decodes the fixed
-sequence, with no interpolation. Neither mode is a performance benchmark.
+sequence, with no interpolation. These recordings are not performance benchmarks.
 """
 import argparse
+import csv
 from hashlib import sha256
 import json
 import math
@@ -16,10 +17,10 @@ import tempfile
 
 if __package__:
     from .world_capture import EXE, ROOT, capture_scene, png_size
-    from .range_views import EVENTS, VIEWS
+    from .range_views import EVENTS, VIEWS, fingerprint
 else:
     from world_capture import EXE, ROOT, capture_scene, png_size
-    from range_views import EVENTS, VIEWS
+    from range_views import EVENTS, VIEWS, fingerprint
 
 OUT = ROOT / "out" / "proving-ground-v2"
 # name, light, seconds, eye and aim in decimetres, vertical FOV
@@ -67,7 +68,7 @@ def process(cmd):
     return proc.stdout
 
 
-def encode(binary, dest, files, rate, dimensions):
+def encode(binary, dest, files, rate, dimensions, *, single_worker=False):
     if not files or any(png_size(frame) != dimensions for frame in files):
         raise ValueError("Expected complete frames at one resolution")
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
@@ -80,12 +81,12 @@ def encode(binary, dest, files, rate, dimensions):
                 shutil.copyfile(frame, link)
         temp_video = home / "native.mp4"
         cmd = [binary, "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
-               "-threads", "2", "-filter_threads", "1"]
+               "-threads", "1" if single_worker else "2", "-filter_threads", "1"]
         process([*cmd, "-framerate", rate, "-start_number", "0", "-i", home/"%05d.png",
-                 "-an", "-c:v", "libx264", "-threads", "3", "-pix_fmt", "yuv420p",
+                 "-an", "-c:v", "libx264", "-threads", "1" if single_worker else "3", "-pix_fmt", "yuv420p",
                  "-preset", "fast", "-crf", "15", "-movflags", "+faststart", temp_video])
         status = process([*cmd, "-progress", "pipe:1", "-i", temp_video, "-map", "0:v:0",
-                          "-threads", "2", "-f", "null", "-"])
+                          "-threads", "1" if single_worker else "2", "-f", "null", "-"])
         counts = re.findall(r"^frame=(\d+)", status, re.M)
         if not counts or int(counts[-1]) != len(files):
             raise ValueError("The decoded video frame count does not match the capture")
@@ -97,6 +98,65 @@ def events(log):
     return {name: int(frame) for name,frame,tick in marks if name in EVENTS and frame == tick}
 
 
+# Poses use the eight RTS_VOX_WORLD_CAMERA fields in game decimetres.
+# Walk and Shin must use exactly the same framing to compare speed and lean.
+HULL_CAMERA = (5348,514,3540,5401,301,3920,185,40)
+STRIDE_CAMERA = (5826,518,3584,5560,293,3830,158,40)
+DAMAGE = {
+    "open": (HULL_CAMERA, "shell", 45),
+    "blast": (HULL_CAMERA, "shell", 45),
+    "annihilation": (HULL_CAMERA, "anni", 45),
+    "salvo": ((5652,670,3308,5560,295,3900,262,40), "shell", 110),
+    "walk": (STRIDE_CAMERA, "shell", 92),
+    "shin": (STRIDE_CAMERA, "shell", 92),
+}
+
+
+def fixture_plan(root):
+    """Use the verified prefix only. --drive issues a later order outside start.bin."""
+    files = [root / name for name in ("verified.txt", "ticks.csv", "start.bin")]
+    proof, trace, save = files
+    match = re.fullmatch(
+        r"case (\w+)\nrate 20\nstart ([\da-f]{16})\nframe (\d+) ([\da-f]{16})\n"
+        r"final (\d+) ([\da-f]{16})\n?", proof.read_text(encoding="utf-8"), flags=re.ASCII,
+    )
+    if not match or match[1].lower() not in DAMAGE or not save.stat().st_size:
+        raise ValueError(f"Expected a verified damage_fixture in {root}")
+    key = match[1].lower()
+    camera, weapon, count = DAMAGE[key]
+    last = int(match[5])
+    can_drive = key in ("open", "blast", "annihilation")
+    if (int(match[3]) != count or last not in ({count, count+320} if can_drive else {count})
+            or (last == count and match[4] != match[6])):
+        raise ValueError("Unexpected capture or movement duration")
+    with trace.open(encoding="utf-8", newline="") as src:
+        ticks = [row.get("tick") for row in csv.DictReader(src)]
+    if ticks != [str(i) for i in range(last+1)]:
+        raise ValueError("Missing or repeated simulation tick")
+    return dict(case=key, start=match[2], end=match[4], ticks=count, weapon=weapon,
+                camera=list(camera), inputs={p.name: fingerprint(p) for p in files})
+
+
+def replay_fixture(root, exe, home, look, aa, size, encoder):
+    """Record without re-aiming a gun, recreating the roster or enabling AI."""
+    plan = fixture_plan(root)
+    folder = home / plan["case"]
+    folder.mkdir(parents=True, exist_ok=False)
+    before = fingerprint(exe)
+    capture_scene(root / "start.bin", exe, folder, look, {"camera": plan["camera"]},
+                  ",".join(map(str, size)), load_snapshot=True, aa=aa,
+                  replay=(plan["ticks"], plan["weapon"]))
+    if plan != fixture_plan(root) or before != fingerprint(exe):
+        raise ValueError("Input changed during capture")
+    frames = [folder / f"{n:04}.png" for n in range(1, plan["ticks"]+1)]
+    video = folder / "combat.mp4"
+    encode(encoder, video, frames, 20, size, single_worker=True)
+    plan.update(rate=20, look=look, dimensions=size, aa=aa, client=before,
+                hashes={p.name: fingerprint(p) for p in [*frames, video]})
+    (folder/"combat.json").write_text(json.dumps(plan, indent=2)+"\n", encoding="utf-8")
+    print(video, len(frames), "frames decoded", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=OUT/"film")
@@ -104,12 +164,19 @@ def main():
     parser.add_argument("--ffmpeg", type=Path)
     parser.add_argument("--dimensions", default="1920,1080")
     parser.add_argument("--aa", choices=["spatial","temporal"], default="spatial")
-    parser.add_argument("--mode", choices=["landscape","battle"], default="landscape")
+    parser.add_argument("--mode", choices=["landscape","battle","damage"], default="landscape")
     parser.add_argument("--shots", choices=list(RAILS), nargs="+", default=list(RAILS))
     parser.add_argument("--samples", type=int, help="Override the frame count per rail for tests")
     parser.add_argument("--ticks", type=int, default=180, help="Consecutive battle ticks at 20 Hz")
     parser.add_argument("--scene", type=Path, help="Override solo.ron or frontline.ron")
+    parser.add_argument("--fixture", type=Path, help="Verified damage_fixture folder for --mode damage")
+    parser.add_argument("--look", choices=["golden", "dusk"], help="Light for the damage replay")
     args = parser.parse_args()
+    if args.mode == "damage":
+        if args.fixture is None or args.scene is not None or args.samples is not None:
+            parser.error("--mode damage requires --fixture and uses its own scene and tick count")
+    elif args.fixture or args.look:
+        parser.error("--fixture and --look are for --mode damage")
     size = tuple(map(int, args.dimensions.split(",")))
     if len(size)!=2 or not all(180<=v<=8192 and v%2==0 for v in size):
         parser.error("Use two even dimensions in 180..8192")
@@ -118,6 +185,10 @@ def main():
     if len(set(args.shots)) != len(args.shots):
         parser.error("Duplicate shot")
     encoder = ffmpeg_binary(args.ffmpeg)
+    if args.mode == "damage":
+        replay_fixture(args.fixture.resolve(strict=True), args.exe.resolve(strict=True),
+                       args.out.resolve(), args.look or "golden", args.aa, size, encoder)
+        return
     battle = args.mode=="battle"
     rate = 20 if battle else 30
     scene = (args.scene or OUT/("frontline.ron" if battle else "solo.ron")).resolve(strict=True)

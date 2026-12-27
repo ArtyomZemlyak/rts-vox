@@ -92,18 +92,32 @@ def capture_limits(env, paused):
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
                   battle_frames=None, materials=None, water_contact=None,
-                  load_snapshot=False, geo_tier=0):
+                  load_snapshot=False, geo_tier=0, replay=None):
     """Run one native load per light rig and verify every new PNG.
 
     With load_snapshot the path is a physical save. It owns its layout,
     roster and camera zone, so do not feed a second setup to the client.
+    replay=(ticks, weapon) advances an existing save once per captured
+    image. A fresh battle would reset the stored orders and charges.
     """
     if load_snapshot and battle_frames is not None:
         raise ValueError("A physical save cannot be combined with a fresh battle")
+    ticks = battle_frames
+    if replay is not None:
+        if (not load_snapshot or not isinstance(replay, tuple) or len(replay) != 2
+                or type(replay[0]) is not int or not 1 <= replay[0] <= 9999
+                or replay[1] not in ("shell", "anni", "energy")
+                or len(route) != 1 or meter is not None or interval is not None
+                or water_contact is not None or geo_tier):
+            raise ValueError("A replay needs a save, one camera, 1..9999 ticks and a weapon")
+        ticks, weapon = replay
     if type(geo_tier) is not int or geo_tier not in (0, 1, 2):
         raise ValueError("Geological showcase tier must be 0, 1 or 2")
     out.mkdir(parents=True, exist_ok=True)
+    # Replays have a fixed simulation step regardless of the capture cap.
     fps, workers = capture_limits(os.environ, battle_frames is None)
+    if replay is not None:
+        fps, workers = min(15, fps), 1
     env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RTS_VOX_MODEL="mesh")
     env.pop("RTS_VOX_SHADER_DIR", None)
     env.pop("RTS_VOX_WORLD_FOV", None)
@@ -148,6 +162,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                "--physics-workers", str(workers)]
         if battle_frames is not None:
             cmd.extend(["--ai-vs-ai", "--start-battle", "--frames", str(battle_frames+1)])
+        elif replay is not None:
+            cmd.extend(["--skip-menu", "--weapon", weapon, "--frames", str(ticks + 1)])
         else:
             cmd.extend(["--paused", "--frames", "5"])
         if geo_tier:
@@ -170,7 +186,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         # deadline even without any stalls. Keep its usual limit on short proofs.
         # Match world_bindings::camera_delay (first frame warms up a moving camera).
         route_frames = 12 * len(route) if interval is None else 32 + (len(route) - 1) * interval
-        frames = battle_frames + 1 if battle_frames is not None else 5 + route_frames
+        frames = ticks + 1 if ticks is not None else 5 + route_frames
         if frames > 480 * fps:
             run_capture(cmd, env, log, timeout=120 + (frames + fps - 1) // fps)
         else:
@@ -178,6 +194,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         data = log.read_text(encoding="utf-8", errors="replace")
         if "CAPTURE complete" not in data:
             raise RuntimeError(f"Incomplete native capture. See {log}")
+        if replay is not None and "CLOCK realtime=false" not in data:
+            raise RuntimeError(f"Replay did not advance at fixed simulation steps. See {log}")
         if meter is not None and "LIGHT_METER centre=" not in data:
             raise RuntimeError(f"No light meter in capture. See {log}")
         if water_contact is not None and not contact_logged(data, water_contact):
@@ -187,10 +205,10 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         if materials is not None and f"Loaded earth candidate {stamp}" not in data:
             raise RuntimeError(f"Native capture did not load the requested materials. See {log}")
         files = sorted(Path(folder).glob("*.png"))
-        names = list(route) if battle_frames is None else [f"{i:04}" for i in range(1, battle_frames+1)]
+        names = list(route) if ticks is None else [f"{i:04}" for i in range(1, ticks+1)]
         if len(files) != len(names):
             raise RuntimeError(f"Expected {len(names)} frames, got {len(files)}. See {log}")
-        if battle_frames and [p.stem for p in files] != names:
+        if ticks is not None and [p.stem for p in files] != names:
             raise RuntimeError(f"Battle did not produce consecutive ticks. See {log}")
         for src in files:
             if png_size(src) != tuple(map(int, dimensions.split(","))):

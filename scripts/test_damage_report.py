@@ -5,7 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import damage_report as report
+if __package__:
+    from . import damage_report as report
+else:
+    import damage_report as report
 
 
 def create_trial(root, key, loss):
