@@ -9,6 +9,9 @@
 //!   `sim.tank_fill(id)` without mutating simulation state.
 //! - Player interactions commit exclusively via authoritative `Command::*`.
 
+#[path = "rail/turnout.rs"]
+mod turnout;
+
 use super::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -728,8 +731,10 @@ fn build_dynamic_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawT
 }
 
 
+#[allow(clippy::too_many_arguments)]
 fn build_section_geometry(
     sec: &PublishedRailSection,
+    turnout: Option<&turnout::Turnout>,
     lane_pitch: f32,
     ground_y_fn: &impl Fn(i32, i32, i32) -> f32,
     bed: &mut RawTriBuf,
@@ -826,6 +831,14 @@ fn build_section_geometry(
         for lane in 0..lanes {
             let lat_c = lane_center_offset(lanes, 1, lane, pitch_fx).to_f64_lossy() as f32;
             for side in [-RAIL_GAUGE_HALF, RAIL_GAUGE_HALF] {
+                if let Some(blade) = turnout {
+                    if seg_idx == 0 {
+                        blade.draw(steel, lat_c + side, rail_color);
+                    }
+                    if blade.replaces(seg_idx, sec.samples.len() - 1) {
+                        continue;
+                    }
+                }
                 let off0 = right0 * (lat_c + side) + Vec3::Y * SLEEPER_H;
                 let off1 = right1 * (lat_c + side) + Vec3::Y * SLEEPER_H;
                 steel.push_beam_tapered(
@@ -1130,10 +1143,12 @@ fn sync_rail_meshes(
                     }
                     1.0
                 };
+                let turnouts = turnout::plan(pr, lane_pitch);
                 for sec in &pr.sections {
                     let mut dummy_sig = RawTriBuf::default();
                     build_section_geometry(
                         sec,
+                        turnouts.get(&sec.id),
                         lane_pitch,
                         &ground_y,
                         &mut bed,
@@ -2456,7 +2471,7 @@ mod tests {
             let mut steel = RawTriBuf::default();
             let mut signals = RawTriBuf::default();
             let mut xray = RawTriBuf::default();
-            build_section_geometry(&tunnel, 40.0, &ground, &mut bed, &mut steel, &mut signals, &mut xray);
+            build_section_geometry(&tunnel, None, 40.0, &ground, &mut bed, &mut steel, &mut signals, &mut xray);
             assert_strictly_outward_winding(&bed, "tunnel bed");
             assert_strictly_outward_winding(&steel, "tunnel steel");
             assert_strictly_outward_winding(&signals, "tunnel signals");
@@ -2485,7 +2500,7 @@ mod tests {
         let mut steel = RawTriBuf::default();
         let mut signals = RawTriBuf::default();
         let mut xray = RawTriBuf::default();
-        build_section_geometry(&trench, 40.0, &ground, &mut bed, &mut steel, &mut signals, &mut xray);
+        build_section_geometry(&trench, None, 40.0, &ground, &mut bed, &mut steel, &mut signals, &mut xray);
         assert!(xray.is_empty(), "open Trench must not emit underground x-ray overlay");
         assert_strictly_outward_winding(&bed, "trench bed");
         assert_strictly_outward_winding(&steel, "trench steel");
@@ -2516,7 +2531,7 @@ mod tests {
         let mut b_steel = RawTriBuf::default();
         let mut b_sig = RawTriBuf::default();
         let mut b_xray = RawTriBuf::default();
-        build_section_geometry(&bridge, 40.0, &canyon_ground, &mut b_bed, &mut b_steel, &mut b_sig, &mut b_xray);
+        build_section_geometry(&bridge, None, 40.0, &canyon_ground, &mut b_bed, &mut b_steel, &mut b_sig, &mut b_xray);
         assert_strictly_outward_winding(&b_bed, "bridge bed + piers");
         assert_strictly_outward_winding(&b_steel, "bridge steel girders");
         let min_pier_y = b_bed.positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
@@ -2667,12 +2682,31 @@ mod tests {
         }
         p.lanes = 3;
         let clearance = custom_tuning.bridge_min_clearance_cells;
-        for (depth, expected) in [(clearance - 1, 320 * 100), (clearance, 160 * (1000 + 100))] {
-            p.evaluate_preview_with_world(ws, &custom_tuning, |x, y, z| {
-                if x == 108 && z > 200 { y - depth } else { y }
-            }, |_, _, _| false);
-            assert!(p.valid);
-            assert_eq!(p.est_cost_iu, expected * 3);
+        // A one-cell void at the first interior chord of an outer lane.
+        // Cell 107 must not be sampled in place of 108, even on reversed runs.
+        for along_x in [true, false] {
+            for reverse in [false, true] {
+                p.waypoints = if along_x {
+                    vec![[100, 16, 200], [420, 16, 200]]
+                } else {
+                    vec![[200, 16, 100], [200, 16, 420]]
+                };
+                if reverse {
+                    p.waypoints.reverse();
+                }
+                for (gap, depth, expected) in [
+                    (107, clearance, 320 * 100),
+                    (108, clearance - 1, 320 * 100),
+                    (108, clearance, 160 * (1000 + 100)),
+                ] {
+                    p.evaluate_preview_with_world(ws, &custom_tuning, |x, y, z| {
+                        let (s, cross) = if along_x { (x, z) } else { (z, x) };
+                        if s == gap && cross > 200 { y - depth } else { y }
+                    }, |_, _, _| false);
+                    assert!(p.valid);
+                    assert_eq!(p.est_cost_iu, expected * 3, "x={along_x} rev={reverse} s={gap}");
+                }
+            }
         }
     }
 
@@ -2690,6 +2724,30 @@ mod tests {
         assert_eq!(deck_distance([10, 0, 0], [13, 129, 4], 5), None);
         assert_eq!(deck_distance([i32::MIN; 3], [i32::MAX; 3], 360), None);
         assert_eq!(deck_distance([0; 3], [0, -128, 49], 48), None);
+    }
+
+    #[test]
+    fn frontline_turnout_joins_the_published_diagonal_across_the_short_last_span() {
+        // Use the authored line, not just idealised float samples. The last
+        // incoming section is shorter than the switch at the bridge exit.
+        let layout = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-rail-frontline.ron"
+        ))
+        .unwrap();
+        let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        let pitch = sim.rail_tuning().lane_pitch_cells as f32;
+        sim.set_replica_mode(true);
+        let pr = sim.published_rail.as_ref().unwrap();
+        let fork = pr
+            .sections
+            .iter()
+            .find(|s| s.edge == 2 && s.s0_cells == 0)
+            .unwrap();
+        let plan = turnout::plan(pr, pitch);
+        assert_eq!(plan.len(), 1);
+        let curve = plan.get(&fork.id).expect("curve belongs to the branch");
+        assert!(curve.replaces(0, fork.samples.len() - 1));
+        assert!(!curve.replaces(3, fork.samples.len() - 1));
     }
 
     #[test]
