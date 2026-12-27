@@ -13,7 +13,7 @@
 //!   stone/concrete/road/wall/rock borders to break up sterile architectural edges.
 //! - Incrementally diffs entering/exiting tiles, rebuilds dirty tiles immediately when
 //!   cratered/excavated, builds all visible tiles on frame 0 when paused/capturing, and hides
-//!   cleanly under `world_quality <= 0.5`, metric overlays, or `stream.props_suspended`.
+//!   cleanly under `world_quality <= 0.5`, metric overlays, or the map's grass distance limit.
 
 use super::*;
 use bevy::asset::RenderAssetUsages;
@@ -47,6 +47,7 @@ pub const MAX_TRIS_PER_TILE: usize = 4_800;
 const LIVE_BUILD_BUDGET: usize = 6;
 /// Ground-level forward look lead (in world voxels = `32 m`) for perspective camera focus.
 const PERSPECTIVE_GRASS_LEAD: f32 = 320.0;
+const MEADOW_MASK: f32 = 0.42;
 /// Border detection radii in voxels (`0.7 m` close edge, `1.6 m` outer verge).
 const BORDER_CLOSE_RADIUS: i32 = 7;
 const BORDER_OUTER_RADIUS: i32 = 16;
@@ -763,7 +764,7 @@ fn stand_density(turf: f32, wild: f32, wet: f32, pocket: f32, debris: f32, roote
 /// paired with smooth radial ring-edge alpha fade (`42..48 m`) in `FoliageExt` so the
 /// bounded 96×96 m blade ring never shows a hard square pop-in border.
 fn detail_sprays(rgba: &[u8]) -> Vec<u8> {
-    atlas_mips(rgba, 0.42)
+    atlas_mips(rgba, MEADOW_MASK)
 }
 
 #[derive(Clone, Copy)]
@@ -1381,13 +1382,17 @@ fn sync_grass(
     }
 
     // 2. Quality & visibility gates: hide cleanly when disabled, in metric mode, or zoomed out.
-    let props_suspended = stream.as_deref().is_some_and(|s| s.props_suspended);
+    let coverage = stream.as_deref().map_or(1., |s| {
+        s.meadow_coverage
+            .filter(|_| field.meadow)
+            .unwrap_or(if s.props_suspended { 0. } else { 1. })
+    });
     let stream_loading = stream.as_deref().is_some_and(|s| s.loading());
     let metric_active = lab.as_deref().is_some_and(|l| l.metric_mode() > 0)
         || gas.params.look.y > 0.5;
     let enabled = gas.terrain_valid
         && !stream_loading
-        && !props_suspended
+        && coverage > 0.
         && !metric_active
         && gas.params.world_quality.x > 0.5;
 
@@ -1503,6 +1508,16 @@ fn sync_grass(
             (coord, dx * dx + dz * dz)
         })
         .collect();
+    // A zoom along the same ray often leaves every tile clean. Refresh
+    // both depth and colour even when there is no mesh work this frame.
+    let alpha = MEADOW_MASK + (1. - MEADOW_MASK) * coverage;
+    if let Some(handle) = field.material.as_ref().filter(|_| meadow) {
+        if materials.get(handle).is_some_and(|m| m.base.base_color.alpha() != alpha) {
+            if let Some(mut mat) = materials.get_mut(handle) {
+                mat.base.base_color = mat.base.base_color.with_alpha(alpha);
+            }
+        }
+    }
     if pending.is_empty() {
         return;
     }
@@ -1536,7 +1551,8 @@ fn sync_grass(
                 mat.double_sided = false;
                 mat.perceptual_roughness = 0.96;
                 mat.reflectance = 0.05;
-                mat.alpha_mode = AlphaMode::Mask(0.42);
+                mat.alpha_mode = AlphaMode::Mask(MEADOW_MASK);
+                mat.base_color = mat.base_color.with_alpha(alpha);
                 layer = FoliageLayer::GrassMeadow;
             }
             make_foliage_material(
@@ -2076,6 +2092,62 @@ mod tests {
             tris_after < tris_before,
             "ECS sync_grass must rebuild dirty tile and reduce triangles after crater ({tris_after} < {tris_before})"
         );
+    }
+
+    #[test]
+    fn meadow_zoom_uses_one_material_across_both_prop_states_while_paused() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Mesh>();
+        app.init_asset::<Image>();
+        app.init_asset::<StandardMaterial>();
+        app.insert_resource(test_scene(make_sim(vec![])));
+        let mut gas = GasInput::default();
+        gas.ground_survey = Some(world_quality::built_in().clone());
+        gas.terrain_valid = true;
+        gas.params.world_quality.x = 1.;
+        app.insert_resource(gas);
+        app.init_resource::<streaming::Streaming>();
+        app.add_plugins(plugin);
+        app.world_mut().spawn((
+            GasCamera,
+            Transform::from_xyz(160., 220., 320.).looking_at(Vec3::new(160., 32., 160.), Vec3::Y),
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+        ));
+        let mut first = None;
+        for (suspended, coverage, visible) in [
+            (true, Some(0.25), true),
+            (false, Some(0.25), true),
+            (false, Some(0.75), true),
+            (true, Some(0.25), true),
+            (false, Some(0.), false),
+            (true, Some(0.), false),
+            (true, Some(0.25), true),
+            (false, None, true),
+            (true, None, false),
+        ] {
+            {
+                let mut stream = app.world_mut().resource_mut::<streaming::Streaming>();
+                stream.props_suspended = suspended;
+                stream.meadow_coverage = coverage;
+            }
+            app.update();
+            let field = app.world().resource::<GrassField>();
+            assert!(field.tile_count() > 0);
+            assert_eq!(field.visible, visible);
+            let id = field.material.as_ref().unwrap().id();
+            assert_eq!(*first.get_or_insert(id), id);
+            let materials = app.world().resource::<Assets<FoliageMaterial>>();
+            assert_eq!(materials.len(), 1);
+            let base = &materials.get(id).unwrap().base;
+            assert_eq!(base.alpha_mode, AlphaMode::Mask(MEADOW_MASK));
+            if visible {
+                let expected = MEADOW_MASK + (1. - MEADOW_MASK) * coverage.unwrap_or(1.);
+                let actual = base.base_color.alpha();
+                assert!((actual - expected).abs() < 1e-5,
+                    "suspended={suspended} coverage={coverage:?} got {actual}, want {expected}");
+            }
+        }
     }
 
     #[test]

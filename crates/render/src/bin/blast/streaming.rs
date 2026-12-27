@@ -128,6 +128,21 @@ fn canopy_steps(height: f32, local_limit: f32, prefetch_limit: f32) -> u8 {
     ((u * u * (3.0 - 2.0 * u) * f32::from(CANOPY_STEPS)).round() as u8).min(CANOPY_STEPS)
 }
 
+fn props_exit_height(local_limit: f32, prefetch_limit: f32) -> f32 {
+    (local_limit * 2.6).min(prefetch_limit)
+}
+
+// Geometry in the meadow ring reads the simulation directly. It can stay
+// visible while streamed prop instances are asleep. Use the same height
+// band in both directions so the visible undergrowth never depends on the
+// previous camera pose, including when paused.
+fn meadow_coverage(height: f32, local_limit: f32, prefetch_limit: f32) -> f32 {
+    let start = props_return_height(local_limit, prefetch_limit);
+    let end = props_exit_height(local_limit, prefetch_limit);
+    let t = ((height - start) / (end - start).max(1.0)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 pub(super) fn props_suspended(
     size: [u32; 3],
     height: f32,
@@ -141,7 +156,7 @@ pub(super) fn props_suspended(
     // Keep WKM3 roofs, windows, dormers, and 3D pines active through Kamenets (h=535)
     // and tactical zoom-outs (~1200) where the local window is still valid, with wide
     // hysteresis (`2.6x` enter / `2.0x` exit) so zooming near the boundary never flickers.
-    let enter = (local_limit * 2.6).min(prefetch_limit);
+    let enter = props_exit_height(local_limit, prefetch_limit);
     let exit = props_return_height(local_limit, prefetch_limit);
     if was_suspended {
         height > exit
@@ -186,6 +201,7 @@ pub struct Streaming {
     pub(super) map_scale: bool,
     pub(super) props_suspended: bool,
     pub(super) canopy_steps: u8,
+    pub(super) meadow_coverage: Option<f32>,
     allocation: Option<Allocation>,
     job: Option<Job>,
     displayed: Option<(Transform, Projection)>,
@@ -834,9 +850,10 @@ pub fn camera(
     let at_map_scale = !stream.invalid
         && viewport_height
             .is_some_and(|h| map_scale(scene.sim.size(), h, local_limit, stream.map_scale));
-    stream.canopy_steps = viewport_height
-        .filter(|_| scene.sim.layout.as_ref().is_some_and(|map| map.scattered_forest))
-        .map_or(0, |h| canopy_steps(h, local_limit, prefetch_limit));
+    let woodland = viewport_height
+        .filter(|_| scene.sim.layout.as_ref().is_some_and(|map| map.scattered_forest));
+    stream.canopy_steps = woodland.map_or(0, |h| canopy_steps(h, local_limit, prefetch_limit));
+    stream.meadow_coverage = woodland.map(|h| meadow_coverage(h, local_limit, prefetch_limit));
     let next_props_suspended = !stream.invalid
         && viewport_height.is_some_and(|h| {
             props_suspended(
@@ -1622,6 +1639,27 @@ mod tests {
             }
         }
         assert_eq!(canopy_steps(1380., 590.256, 4320.), CANOPY_STEPS);
+    }
+
+    #[test]
+    fn meadow_coverage_spans_the_prop_sleep_band_at_every_prefetch_limit() {
+        for (limit, prefetch) in [(590.256, 4320.), (460., 920.), (1000., 2500.)] {
+            let from = props_return_height(limit, prefetch);
+            let until = props_exit_height(limit, prefetch);
+            let mut last = 1.;
+            for h in 0..=3100 {
+                let v = meadow_coverage(h as f32, limit, prefetch);
+                assert!(v <= last && last - v < 0.012);
+                if h as f32 <= from { assert_eq!(v, 1.); }
+                if h as f32 >= until { assert_eq!(v, 0.); }
+                last = v;
+            }
+        }
+        let size = [10000, 1024, 10000];
+        let h = 1416.615;
+        assert!(props_suspended(size, h, 590.256, 4320., true));
+        assert!(!props_suspended(size, h, 590.256, 4320., false));
+        assert!((0.2..0.35).contains(&meadow_coverage(h, 590.256, 4320.)));
     }
 
     #[test]
