@@ -7505,6 +7505,8 @@ fn shot_point(p: [i32; 3]) -> Point {
 mod artillery;
 #[path = "range_contact.rs"]
 mod contact;
+#[path = "range_volume_rows.rs"]
+mod volume_rows;
 #[path = "range_fire.rs"]
 pub mod fire;
 #[path = "range_heat_exchange.rs"]

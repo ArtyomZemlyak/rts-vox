@@ -8,6 +8,8 @@ use sim_core::blast::RangeUnit;
 #[cfg(test)]
 #[path = "moving/history_tests.rs"]
 mod history_tests;
+#[path = "moving/coverage.rs"]
+mod coverage;
 #[path = "moving/packed.rs"]
 mod packed;
 #[cfg(test)]
@@ -2557,8 +2559,9 @@ struct Occupied {
     root_bits: Vec<u64>,
     segment_bits: Vec<Vec<u64>>,
     gone: Vec<bool>,
-    /// World cells survive camera shifts; only posed geometry changes
-    /// require transforming the body's voxels again.
+    // At native scale cache the sampled positions across camera shifts.
+    // Scaled bodies keep compact world-grid runs in words instead.
+    scaled: bool,
     world_cells: Vec<[i32; 3]>,
     bounds: Option<([i32; 3], [i32; 3])>,
     cells: Vec<usize>,
@@ -2600,107 +2603,20 @@ impl Occupied {
                 .all(|(bits, segment)| *bits == segment.body.vol.cols)
     }
 }
-/// Factor the exact fixed-point cell transform by axis. Divisions and basis
-/// products are shared by a whole row, without changing their rounding/order.
-struct CellFrame {
-    base: sim_core::damage::V3,
-    axes: [Vec<sim_core::damage::V3>; 3],
-}
-impl CellFrame {
-    fn new(frame: &sim_core::damage::Frame, dims: [usize; 3]) -> Self {
-        let basis = [frame.x, frame.y, frame.z];
-        Self {
-            base: frame.base,
-            axes: std::array::from_fn(|a| {
-                (0..dims[a])
-                    .map(|v| {
-                        basis[a].scale(
-                            fx::Fx::from_int(v as i32)
-                                .add(fx::Fx::from_ratio(1, 2))
-                                .sub(frame.centre[a])
-                                .div(frame.scale),
-                        )
-                    })
-                    .collect()
-            }),
-        }
-    }
-    fn world(&self, p: [usize; 3]) -> sim_core::damage::V3 {
-        self.base
-            .add(self.axes[0][p[0]])
-            .add(self.axes[1][p[1]])
-            .add(self.axes[2][p[2]])
-    }
-}
 fn unit_cells(u: &RangeUnit, window: &TerrainWindow, out: &mut Vec<usize>) {
-    unit_world_cells(u, |q| {
-        if let Some(i) = window.index(q.to_array()) {
-            out.push(i);
-        }
+    let end = [0, 1, 2].map(|i| window.span(i).end);
+    u.occupied_world_rows(window.origin, end, |[x, y, z], until| {
+        out.extend((x..until).filter_map(|i| window.index([i, y, z])));
     });
-}
-fn unit_world_cells(u: &RangeUnit, mut push: impl FnMut(IVec3)) {
-    let p = pose(u);
-    let rot = render::realtime::hull_rotation(p.up, p.yaw);
-    let centre = Vec3::from(render::model::root_centre(&u.body));
-    let turret = (u.turret_delta != 0 || u.turret_pitch != 0).then(|| {
-        CellFrame::new(
-            &u.root_frame(usize::from(u.body.turret_y)),
-            [
-                u.body.vol.nx as usize,
-                u.body.vol.ny as usize,
-                u.body.vol.nz as usize,
-            ],
-        )
-    });
-    solid_cells(&u.body.vol, |[x, y, z]| {
-        let q = if let Some(turret) = turret.as_ref().filter(|_| y >= u.body.turret_y as usize) {
-            let w = turret.world([x, y, z]);
-            IVec3::from([w.x, w.y, w.z].map(|v| v.to_int_trunc()))
-        } else {
-            (p.pos + rot * (Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5) - centre))
-                .floor()
-                .as_ivec3()
-        };
-        push(q);
-    });
-    for (i, (seg, frame)) in u.body.segments.iter().zip(&u.seg_frames).enumerate() {
-        if u.seg_gone.get(i).copied().unwrap_or(false) {
-            continue;
-        }
-        let b = &seg.body;
-        let frame = CellFrame::new(
-            frame,
-            [b.vol.nx as usize, b.vol.ny as usize, b.vol.nz as usize],
-        );
-        solid_cells(&b.vol, |cell| {
-            let w = frame.world(cell);
-            push(IVec3::new(
-                (w.x.raw() >> 32) as i32,
-                (w.y.raw() >> 32) as i32,
-                (w.z.raw() >> 32) as i32,
-            ));
-        });
-    }
-}
-/// Enumerate occupied runs without visiting erased/empty body voxels.
-fn solid_cells(vol: &voxel::topo::unit::UnitVol, mut visit: impl FnMut([usize; 3])) {
-    for z in 0..vol.nz as usize {
-        for y in 0..vol.ny as usize {
-            for (word, &bits) in vol.col(y, z).iter().enumerate() {
-                let mut bits = bits;
-                while bits != 0 {
-                    let x = word * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    if x < vol.nx as usize {
-                        visit([x, y, z]);
-                    }
-                }
-            }
-        }
-    }
 }
 
+// A native 10 cm body has at most one world sample per cell on average.
+// Retain those addresses across camera shifts for the serial radix path.
+fn cache_native_cells(u: &RangeUnit, lo: [i32; 3], hi: [i32; 3], out: &mut Vec<[i32; 3]>) {
+    u.occupied_world_rows(lo, hi.map(|v| v.saturating_add(1)), |[x, y, z], until| {
+        out.extend((x..until).map(|i| [i, y, z]));
+    });
+}
 pub(super) fn cells(sim: &BlastRange, window: &TerrainWindow) -> Vec<usize> {
     let mut out = Vec::new();
     for u in sim
@@ -2835,16 +2751,19 @@ impl WindowIndex {
     }
 }
 fn new_occupied(u: &RangeUnit, index: &WindowIndex, packed: bool) -> Occupied {
-    let (lo, hi) = u.bounds();
+    let (lo, hi) = u.occupancy_bounds();
     let hidden =
         (0..3).any(|a| hi[a] < index.window.origin[a] || lo[a] >= index.window.span(a).end);
+    let scaled = coverage::scaled(u);
     let mut world_cells = Vec::new();
-    if !hidden {
-        unit_world_cells(u, |p| world_cells.push(p.to_array()));
+    if !hidden && !scaled {
+        cache_native_cells(u, lo, hi, &mut world_cells);
     }
     let mut cells = world_cells.iter().filter_map(|&p| index.index(p)).collect();
     let mut words = Vec::new();
-    if packed {
+    if scaled && !hidden {
+        coverage::encode(u, index, &mut words);
+    } else if packed {
         packed::pack(&mut cells, &mut words);
     }
     Occupied {
@@ -2862,8 +2781,9 @@ fn new_occupied(u: &RangeUnit, index: &WindowIndex, packed: bool) -> Occupied {
             .map(|s| s.body.vol.cols.clone())
             .collect(),
         gone: u.seg_gone.clone(),
+        scaled,
         world_cells,
-        bounds: None,
+        bounds: scaled.then_some((lo, hi)),
         cells,
         words,
         packed,
@@ -2879,7 +2799,7 @@ fn update_occupied(
     packed: bool,
 ) -> bool {
     let window = &index.window;
-    let (lo, hi) = u.bounds();
+    let (lo, hi) = u.occupancy_bounds();
     if (0..3).any(|a| hi[a] < window.origin[a] || lo[a] >= window.origin[a] + window.dims[a] as i32)
     {
         old.hidden = true;
@@ -2897,7 +2817,10 @@ fn update_occupied(
         || (old.revision != u.revision && !old.same_geometry(u));
     if changed {
         old.world_cells.clear();
-        unit_world_cells(u, |p| old.world_cells.push(p.to_array()));
+        old.scaled = coverage::scaled(u);
+        if !old.scaled {
+            cache_native_cells(u, lo, hi, &mut old.world_cells);
+        }
         old.hidden = false;
         old.turret_delta = u.turret_delta;
         old.turret_pitch = u.turret_pitch;
@@ -2915,7 +2838,7 @@ fn update_occupied(
             }
             old.gone.clone_from(&u.seg_gone);
         }
-        old.bounds = None;
+        old.bounds = old.scaled.then_some((lo, hi));
     }
     if changed
         || old.packed != packed
@@ -2926,7 +2849,9 @@ fn update_occupied(
         old.cells
             .extend(old.world_cells.iter().filter_map(|&p| index.index(p)));
         old.words.clear();
-        if packed {
+        if old.scaled {
+            coverage::encode(u, index, &mut old.words);
+        } else if packed {
             packed::pack(&mut old.cells, &mut old.words);
         }
         old.packed = packed;
@@ -2997,7 +2922,17 @@ fn cached_words(
     let mut next = std::mem::take(&mut visual.scratch);
     next.clear();
     next.reserve(visual.occupied.len());
-    if packed {
+    // Do not expand a large actor to feed the small-roster radix path.
+    // Pack any native-scale neighbours just once for a mixed union.
+    let mixed = !packed && visual.cached.iter().any(|c| c.scaled && !c.words.is_empty());
+    if mixed {
+        for c in &mut visual.cached {
+            if !c.scaled && c.words.is_empty() && !c.cells.is_empty() {
+                packed::pack(&mut c.cells, &mut c.words);
+            }
+        }
+    }
+    if packed || mixed {
         packed::union_in(
             visual.cached.iter().map(|cached| cached.words.as_slice()),
             &mut next,
@@ -4870,7 +4805,9 @@ mod tests {
                 assert_eq!(packed::cells(&result), cells(&sim, &window));
                 let canonical = |cache: &Occupied| {
                     let mut cache = cache.clone();
-                    packed::pack(&mut cache.cells, &mut cache.words);
+                    if !cache.scaled {
+                        packed::pack(&mut cache.cells, &mut cache.words);
+                    }
                     cache.packed = true;
                     cache
                 };
@@ -5040,12 +4977,25 @@ mod tests {
                 }
             }
         }
+        let mut u = RangeUnit::of_kind(RangeUnitKind::Tank, [215, 8, 217]);
+        u.body.vol = v;
+        u.body.mm = 100;
+        u.body.turret_y = 7;
+        u.seg_gone.fill(true);
+        u.update_pose(0);
+        // Keep the synthetic three-word grid aligned to a cell boundary.
+        u.pose.centre = [fx::Fx::ZERO; 3];
+        let base = u.motion.pos.map(|c| c.to_int_trunc());
         let mut actual = Vec::new();
-        solid_cells(&v, |p| actual.push(p));
+        let (lo, hi) = u.occupancy_bounds();
+        cache_native_cells(&u, lo, hi, &mut actual);
+        let expected = expected.into_iter().map(|p| {
+            [0, 1, 2].map(|i| base[i] + p[i] as i32)
+        }).collect::<Vec<_>>();
         assert_eq!(actual, expected);
-        v.cols.fill(0);
+        u.body.vol.cols.fill(0);
         actual.clear();
-        solid_cells(&v, |p| actual.push(p));
+        cache_native_cells(&u, lo, hi, &mut actual);
         assert!(actual.is_empty());
     }
 
@@ -5058,35 +5008,24 @@ mod tests {
             u.motion.hull.up =
                 sim_core::damage::V3::new(Fx::from_ratio(1, 7), Fx::ONE, Fx::from_ratio(-1, 5));
             u.update_pose(-fx::angle::FULL / 9);
-            for (body, source) in std::iter::once((&u.body, u.root_frame(u.body.turret_y as usize)))
-                .chain(
-                    u.body
-                        .segments
-                        .iter()
-                        .zip(&u.seg_frames)
-                        .map(|(s, f)| (&s.body, *f)),
-                )
-            {
-                let dims = [
-                    body.vol.nx as usize,
-                    body.vol.ny as usize,
-                    body.vol.nz as usize,
-                ];
-                let factored = CellFrame::new(&source, dims);
-                for z in 0..dims[2] {
-                    for y in 0..dims[1] {
-                        for x in 0..dims[0] {
-                            let p = [x, y, z];
-                            assert_eq!(
-                                factored.world(p),
-                                source.world(
-                                    p.map(|v| Fx::from_int(v as i32).add(Fx::from_ratio(1, 2)))
-                                )
-                            );
+            let (lo, hi) = u.occupancy_bounds();
+            let mut got = Vec::new();
+            cache_native_cells(&u, lo, hi, &mut got);
+            got.sort_unstable();
+            got.dedup();
+            assert!(!got.is_empty());
+            let mut seen = 0;
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        if u.hit([x, y, z]).is_some() {
+                            assert_eq!(got.get(seen), Some(&[x, y, z]));
+                            seen += 1;
                         }
                     }
                 }
             }
+            assert_eq!(got.len(), seen);
         }
     }
 
