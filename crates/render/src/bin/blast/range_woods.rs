@@ -4,6 +4,7 @@
 use super::*;
 use bevy::render::storage::ShaderBuffer;
 use render::{gas::canopy::CanopyGrid, world_props::instances::pine_variation};
+use sim_core::blast::road_contains;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TILE: i32 = 448;
@@ -125,6 +126,12 @@ struct Tree {
     planted_width: Option<f32>,
 }
 
+enum CrownSite<'a> {
+    Stock,
+    Scattered,
+    Exterior(&'a render::ground_survey::GroundSurvey, f32),
+}
+
 impl Tree {
     fn standing(&self, sim: &BlastRange) -> bool {
         let [x, y, z] = self.root;
@@ -139,25 +146,40 @@ impl Tree {
         mat(stem - 1) == 5 && (0..stem - 1).all(|offset| mat(offset) == 5)
     }
 
-    fn emit(&self, geo: &mut grass::TileGeometry) {
-        Self::silhouette(geo,self.root,self.height,self.seed,None)
+    fn emit(&self, geo: &mut grass::TileGeometry, scattered: bool) {
+        let site = if scattered && self.planted_width.is_none() {
+            CrownSite::Scattered
+        } else {
+            CrownSite::Stock
+        };
+        Self::silhouette(geo, self.root, self.height, self.seed, site)
     }
 
-    fn silhouette(geo:&mut grass::TileGeometry, [x,y,z]:[i32;3], height:i32, seed:u32,
-        outside:Option<(&render::ground_survey::GroundSurvey,f32)>) {
+    fn silhouette(
+        geo: &mut grass::TileGeometry,
+        [x, y, z]: [i32; 3],
+        height: i32,
+        seed: u32,
+        site: CrownSite<'_>,
+    ) {
         let var = pine_variation(x, z);
         let px = x as f32 + 0.5 + var.jitter_xz.x;
         let pz = z as f32 + 0.5 + var.jitter_xz.y;
-        let (floor, spread, tint) = match outside {
-            Some((surface, wet)) => {
+        let (floor, spread, tint) = match site {
+            CrownSite::Exterior(surface, wet) => {
                 let Some((h, _)) = surface.exterior_surface(px,pz) else {return;};
                 let tint = Vec3::new(0.87,0.83,0.58).lerp(Vec3::new(0.54,0.73,0.65),wet);
                 (h,1.08+0.29*wet,tint)
             },
-            None => (y as f32,1.,Vec3::new(0.68,0.79,0.69)),
+            CrownSite::Scattered | CrownSite::Stock => {
+                (y as f32, 1., Vec3::new(0.68, 0.79, 0.69))
+            }
         };
         let base = Vec3::new(px,floor + var.base_sink - 0.65,pz);
-        let (width, height) = range_fringes::crown::dimensions(height, spread, &var);
+        let (width, height) = match site {
+            CrownSite::Scattered => range_fringes::crown::forest_card(height, &var),
+            _ => range_fringes::crown::dimensions(height, spread, &var),
+        };
         let rot = var.rest_rotation();
         let tile = (seed >> 18) & 7;
         let pivot = root_pivots()[tile as usize];
@@ -202,7 +224,7 @@ impl Tree {
         // across the whorl inside the crown. Each vertex receives the
         // same wind coordinates as the vertical branches at that height.
         // Leave the large off-map forest on the six-triangle budget.
-        if outside.is_none() {
+        if !matches!(site, CrownSite::Exterior(..)) {
             let j = geo.positions.len() as u32;
             let turn = (seed.rotate_left(13) & 255) as f32 * (std::f32::consts::FRAC_PI_2 / 256.);
             vertex(geo, Vec3::Y * (0.74 * height), Vec3::Y, 0.74, pivot.x, 0.175);
@@ -366,30 +388,6 @@ fn candidate_tiles<T>(
     }
     pages.extend(dirty.iter().copied());
     pages.into_iter().filter(|p| tiles.contains_key(p)).collect()
-}
-
-/// Exact integer segment-capsule test matching `sim-core/src/blast.rs` & `auto_survey.rs`.
-fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> bool {
-    let dx = i128::from(b[0]) - i128::from(a[0]);
-    let dz = i128::from(b[1]) - i128::from(a[1]);
-    let px = i128::from(x) - i128::from(a[0]);
-    let pz = i128::from(z) - i128::from(a[1]);
-    let len2 = dx * dx + dz * dz;
-    if len2 == 0 {
-        return true;
-    }
-    let radius2 = radius * radius;
-    let dot = px * dx + pz * dz;
-    if dot <= 0 {
-        px * px + pz * pz <= radius2
-    } else if dot >= len2 {
-        let qx = px - dx;
-        let qz = pz - dz;
-        qx * qx + qz * qz <= radius2
-    } else {
-        let cross = px * dz - pz * dx;
-        cross * cross <= radius2 * len2
-    }
 }
 
 /// Precomputed AABB acceleration for `sim-core::RangeTerrain::tree_cell` exclusions
@@ -681,7 +679,7 @@ pub(super) fn publish(
     });
     woods.fringe.sync(range_fringes::Layer::Trees,&gas,&camera,&mut commands,&mut meshes,canopy,
         |geo,site|Tree::silhouette(geo,site.base,site.size.round() as i32,site.seed,
-            gas.ground_survey.as_deref().map(|s|(s,site.moisture))));
+            gas.ground_survey.as_deref().map_or(CrownSite::Stock, |s| CrownSite::Exterior(s, site.moisture))));
     gas.fringe_light.clone_from(&woods.fringe.light);
     let edits = scene.sim.world.edits();
     let stamp = edit_stamp(edits);
@@ -846,7 +844,7 @@ pub(super) fn publish(
         }
         let mut geo = grass::TileGeometry::default();
         for tree in t.trees.iter().filter(|t| t.visible && t.elevated.is_none()) {
-            tree.emit(&mut geo);
+            tree.emit(&mut geo, scattered);
         }
         if let Some(old) = t.entity.take() {
             commands.entity(old).despawn();
@@ -1054,6 +1052,42 @@ mod tests {
     }
 
     #[test]
+    fn canopy_height_retains_tall_scattered_pines_at_the_mesh_handoff() {
+        // A 6.5 m tree in the proving ground reaches 8.31 m with its seeded
+        // variation. Measure along the actual tilted stem, not global Y.
+        let mut tree = Tree {
+            key: [4945 / 28, 7963 / 28],
+            root: [4945, 272, 7963],
+            height: 65,
+            stem_height: None,
+            seed: 1 << 18,
+            is_standing: true,
+            visible: true,
+            elevated: None,
+            planted_width: None,
+        };
+        let var = pine_variation(4945, 7963);
+        let up = var.rest_rotation() * Vec3::Y;
+        let length = |t: &Tree, scattered| {
+            let mut geo = grass::TileGeometry::default();
+            t.emit(&mut geo, scattered);
+            let d = Vec3::from_array(geo.positions[3]) - Vec3::from_array(geo.positions[0]);
+            let height = d.dot(up);
+            assert!((geo.uvs_b[3][1] - height).abs() < 0.002);
+            height
+        };
+        let target = tree.height as f32 * var.height_scale;
+        assert!(target > 83.);
+        assert!((length(&tree, true) - 0.65 - target).abs() < 0.002);
+        assert!((length(&tree, false) - 70.).abs() < 0.002);
+        tree.planted_width = Some(21.);
+        assert!((length(&tree, true) - 70.).abs() < 0.002);
+        tree.planted_width = None;
+        tree.height = 35;
+        assert_eq!(length(&tree, true), length(&tree, false));
+    }
+
+    #[test]
     fn canopy_atlas_and_mesh_agree() {
         assert_eq!(PINES.len(), 5_592_404);
         let mut batch = grass::TileGeometry::default();
@@ -1070,7 +1104,7 @@ mod tests {
                 planted_width: None,
             };
             let offset = batch.positions.len();
-            tree.emit(&mut batch);
+            tree.emit(&mut batch, false);
             let pivot = root_pivots()[i as usize];
             assert!((0.37..0.61).contains(&pivot.x) && (0.90..1.0).contains(&pivot.y));
             let base = |j| {
@@ -1509,7 +1543,7 @@ mod tests {
         assert!(checked_included > 100, "expected >= 100 admitted cells, got {checked_included}");
         // Verify Tree::silhouette emits matching per-vertex `uvs_b` heights.
         let mut geo = grass::TileGeometry::default();
-        Tree::silhouette(&mut geo, [600, 48, 600], 19, 1 << 18, None);
+        Tree::silhouette(&mut geo, [600, 48, 600], 19, 1 << 18, CrownSite::Stock);
         assert_eq!(geo.uvs_b.len(), geo.positions.len());
         assert!(geo.uvs_b.iter().any(|uv| uv[0] == 0.0));
         assert!(geo.uvs_b.iter().any(|uv| uv[0] > 14.0 && uv[0] < 24.0));
