@@ -34,11 +34,68 @@ impl Bush {
             && !grass::is_water_submerged(sim, x, y, z)
     }
 
-    fn emit(&self, geo: &mut grass::TileGeometry, fields: &GroundSurvey) {
-        self.emit_on(geo,plant_grade(fields,self.base[0],self.base[2]));
+    /// A shared middle pair bends the top of the spray independently
+    /// of the rooted stems. Rushes arch further out than cattails.
+    fn reeds(&self, geo: &mut grass::TileGeometry, grade: Vec2, variant: u32, colour: Vec3) {
+        let base = Vec3::from_array(self.base.map(|c| c as f32)) + Vec3::new(0.5, -1.02, 0.5);
+        let r = |i| roll(self.seed, i);
+        let count = r(27);
+        let rays = 3 + u32::from(count > 0.35) + u32::from(count > 0.86);
+        let rush = variant == 2;
+        for i in 0..rays {
+            let uid = i * 10 + 91;
+            let (sin, cos) = self.branch_heading(i).sin_cos();
+            let forward = Vec3::new(sin, 0., cos);
+            let across = Vec3::new(-cos, 0., sin);
+            let reach = if rush {
+                0.44 + 0.51 * r(uid + 3)
+            } else {
+                0.13 + 0.48 * r(uid + 3)
+            };
+            let h = self.radius * (1.24 + 0.78 * r(uid + 4) - reach * 0.38);
+            let width = self.radius * (0.32 + r(uid + 2) * 0.37);
+            let sweep = r(uid + 5) * 0.48 - 0.24;
+            let tint = colour * (0.80 + 0.31 * r(uid + 6));
+            let j = geo.positions.len() as u32;
+            for (t, lean, span) in [(0., 0., 0.34), (0.53, 0.26, 0.76), (1., 1., 1.)] {
+                let centre = base
+                    + Vec3::Y * (t * h)
+                    + (forward * reach + across * sweep) * (lean * self.radius);
+                let tangent = (across - forward * (sweep * t)).normalize();
+                for u in [0., 1.] {
+                    let edge = tangent * (2. * u - 1.);
+                    let mut pos = centre + edge * (width * span);
+                    let follow = grade.dot((pos - base).xz()) * (1. - 0.51 * t);
+                    pos.y += follow;
+                    let normal = (Vec3::Y * (0.56 + lean * reach) + forward * 0.83 + edge * 0.42)
+                        .normalize();
+                    geo.positions.push(pos.to_array());
+                    geo.normals.push(normal.to_array());
+                    geo.colors
+                        .push((tint * (0.42 + 0.55 * t)).extend(1.).to_array());
+                    geo.uvs.push([
+                        ((variant & 3) as f32 + 0.012 + u * 0.976) * 0.25,
+                        (variant / 4) as f32 * 0.5 + 0.003 + (1. - t) * 0.494,
+                    ]);
+                    geo.uvs_b
+                        .push([(pos.y - self.base[1] as f32 - follow).max(0.), h.max(0.5)]);
+                }
+            }
+            for k in [j, j + 2] {
+                geo.indices.extend([k, k + 1, k + 3, k, k + 3, k + 2]);
+            }
+        }
     }
 
-    fn emit_on(&self,geo:&mut grass::TileGeometry,grade:Vec2) {
+    fn emit(&self, geo: &mut grass::TileGeometry, fields: &GroundSurvey, floodplain: bool) {
+        let [x, _, z] = self.base;
+        let shore = floodplain
+            && self.moisture > 0.54
+            && fields.channel(x, z, 3, 2).max(fields.channel(x, z, 4, 2)) > 0.05;
+        self.emit_on(geo, plant_grade(fields, x, z), shore);
+    }
+
+    fn emit_on(&self, geo: &mut grass::TileGeometry, grade: Vec2, shore: bool) {
         let r = |i| roll(self.seed, i);
         let wet = self.moisture;
         let variant = if wet > 0.54 && r(36) < 0.78 {
@@ -66,6 +123,10 @@ impl Bush {
         } else {
             gold.lerp(olive, (0.53 * r(4) + 0.61 * wet).min(1.0))
         } * (0.74 + r(8) * 0.59);
+        if shore && matches!(variant, 2 | 5) {
+            self.reeds(geo, grade, variant, colour);
+            return;
+        }
         let base = Vec3::from_array(self.base.map(|c| c as f32)) + Vec3::new(0.5, -1.02, 0.5);
         let rays = if narrow {
             3
@@ -371,6 +432,20 @@ struct Thicket {
     bank: bool,
 }
 
+// The floodplain reach already starts at the maximum of these three
+// channels. At the water's edge they describe the same supply of water.
+fn bank_growth(floodplain: bool, reach: f32, shore: f32, wash: f32, fringe: f32) -> f32 {
+    if floodplain {
+        (0.78 * reach)
+            .max(shore)
+            .max(0.82 * wash)
+            .max(0.92 * fringe)
+    } else {
+        let fresh = (0.87 * shore + 0.66 * wash + fringe).min(1.);
+        1.16 * reach + 0.95 * fresh + 0.42 * wash
+    }
+}
+
 // A stable lottery per 1.6 m cell replaces overlapping rectangular plots.
 // Children of a colony can cross any number of render-tile boundaries.
 // Editing one gully must not perturb the random sequence in another.
@@ -378,6 +453,7 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
     const PITCH: i32 = modding::ground_survey::PITCH as i32;
     let [nx, _] = fields.grid().map(|n| n as usize);
     let [w, d] = fields.size.map(|n| n as i32);
+    let floodplain = pg_authored && fields.layers() >= render::ground_survey::FLOODPLAIN_LAYERS;
     for (i, reach) in margin(fields).into_iter().enumerate() {
         let u = (i % nx) as i32 * PITCH;
         let v = (i / nx) as i32 * PITCH;
@@ -389,14 +465,13 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
         let wash = fields.channel(u, v, 3, 3);
         let fringe = fields.channel(u, v, 4, 2);
         let shore = fields.channel(u, v, 3, 2);
-        let fresh = (0.87 * shore + 0.66 * wash + fringe).min(1.);
         let sheltered = ((wind - 0.45) * 2.).clamp(0., 1.);
         let soil = 0.032
             + 0.018 * turf
             + 0.118 * litter * litter
             + 0.053 * wind * drainage
             + 0.105 * turf * sheltered;
-        let rich = 1.16 * reach + 0.95 * fresh + 0.42 * wash;
+        let rich = bank_growth(floodplain, reach, shore, wash, fringe);
         let berm = if pg_authored && disturbed_bank(u + PITCH / 2, v + PITCH / 2) {
             1.12
         } else {
@@ -708,7 +783,7 @@ pub(super) fn publish(
         |geo,site| {
             let bush=Bush{base:site.base,seed:site.seed,radius:site.size,moisture:site.moisture};
             if roll(site.seed,19)<0.14 && site.size>4.9 {
-                bush.emit_on(geo,site.grade);
+                bush.emit_on(geo, site.grade, false);
             } else {
                 emit_bunch_at(geo,&bush,site.grade);
             }
@@ -777,6 +852,7 @@ pub(super) fn publish(
         changed.push(coord);
         dirty_chunks.insert(render_chunk(coord));
     }
+    let floodplain = pg_authored && fields.layers() >= render::ground_survey::FLOODPLAIN_LAYERS;
     for chunk_coord in dirty_chunks {
         let mut geo = grass::TileGeometry::default();
         let base_tx = chunk_coord[0] * RENDER_CHUNK_TILES;
@@ -785,7 +861,7 @@ pub(super) fn publish(
             for dx in 0..RENDER_CHUNK_TILES {
                 if let Some(t) = state.tiles.get(&[base_tx + dx, base_tz + dz]) {
                     for b in &t.plants {
-                        b.emit(&mut geo, fields);
+                        b.emit(&mut geo, fields, floodplain);
                     }
                     for b in &t.bunches {
                         emit_bunch(&mut geo, b, fields);
@@ -841,6 +917,72 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_water_source_cannot_spawn_three_colonies() {
+        assert_eq!(bank_growth(true, 1., 1., 1., 1.), 1.);
+        assert_eq!(bank_growth(true, 1., 1., 0., 0.), 1.);
+        assert_eq!(bank_growth(true, 0., 0., 0., 0.), 0.);
+        assert_eq!(bank_growth(true, 0.5, 0., 0., 0.), 0.39);
+        assert!(bank_growth(false, 1., 1., 1., 1.) > 2.5);
+    }
+
+    #[test]
+    fn wet_stems_share_a_bend_and_stay_rooted_on_a_sloping_bank() {
+        let mut observed = [false; 3];
+        let mut species = [false; 2];
+        let grade = Vec2::new(0.41, -0.24);
+        for seed in 0..96 {
+            let b = Bush {
+                base: [39, 72, 81],
+                radius: 5.3,
+                moisture: 0.89,
+                seed,
+            };
+            if roll(seed, 36) >= 0.78 {
+                continue;
+            }
+            let mut plain = grass::TileGeometry::default();
+            let mut bank = grass::TileGeometry::default();
+            b.emit_on(&mut plain, grade, false);
+            b.emit_on(&mut bank, grade, true);
+            assert_eq!(plain.positions.len(), 12);
+            let rays = bank.positions.len() / 6;
+            assert!((3..=5).contains(&rays));
+            observed[rays - 3] = true;
+            species[usize::from(bank.uvs[0][1] > 0.5)] = true;
+            assert_eq!(bank.positions.len(), 6 * rays);
+            assert_eq!(bank.indices.len(), 12 * rays);
+            assert_eq!(bank.uvs[0], plain.uvs[0]);
+            for i in 0..rays {
+                let j = 6 * i;
+                let id = &bank.indices[12 * i..12 * i + 12];
+                assert!(
+                    id.iter()
+                        .all(|&q| (q as usize) >= j && (q as usize) < j + 6)
+                );
+                for k in j..j + 6 {
+                    let p = Vec3::from(bank.positions[k]);
+                    let n = Vec3::from(bank.normals[k]);
+                    assert!(p.is_finite() && n.is_normalized());
+                    if k < j + 2 {
+                        let ground = 72. + grade.dot(p.xz() - Vec2::new(39.5, 81.5));
+                        assert!((p.y - ground + 1.02).abs() < 1.0e-4);
+                        assert_eq!(bank.uvs_b[k][0], 0.);
+                    }
+                }
+                let mid = |k: usize| {
+                    (Vec3::from(bank.positions[k]) + Vec3::from(bank.positions[k + 1])) * 0.5
+                };
+                let knee = mid(j + 2).xz() - mid(j).xz();
+                let top = mid(j + 4).xz() - mid(j).xz();
+                assert!((knee - 0.26 * top).length() < 1.0e-4);
+                assert!(bank.uvs_b[j + 4][0] > bank.uvs_b[j + 2][0]);
+            }
+        }
+        assert!(observed.into_iter().all(|yes| yes));
+        assert_eq!(species, [true; 2]);
+    }
+
     #[test]
     fn wet_margin_stops_at_ridges_and_grid_edges() {
         let w = 89;
