@@ -184,18 +184,48 @@ def thumbnails(scratch, paths):
                        cwd=scratch, check=True, stdout=subprocess.DEVNULL)
 
 
+def collect_history(folder, latest, batch, scratch, *, terrain):
+    """Match only available poses. A reused ID with different settings is an error."""
+    available = capture_info(folder)
+    keys = [key for key in batch if key in available]
+    if not keys:
+        raise ValueError(f"No matching historical views in {folder}")
+    checked = collect((folder, latest), keys, scratch, terrain=terrain)
+    # collect reads sidecars again. Never mix two snapshots if a capture was
+    # replaced while the first pair was being copied.
+    if any(row[1] != batch[key][1] for key, row in checked.items()):
+        raise ValueError("Current frames changed while matching history")
+    return {key: row[0] for key, row in checked.items()}
+
+
 def build(pairs, out, *, keys=None, previous="До", current="После", title="Полигон",
-          terrain_revision=None, atlas_survey=None, forest_revision=False):
+          terrain_revision=None, atlas_survey=None, forest_revision=False,
+          history=None, history_revision=None, history_name="Начало"):
     if not pairs or not previous or not current or previous == current:
         raise ValueError("Name the two versions and supply at least one pair")
-    if any(out.resolve() == folder.resolve() for pair in pairs for folder in pair):
+    if history is not None:
+        if len(history) != len(pairs) or not history_name or history_name in (previous, current):
+            raise ValueError("Supply a distinct history label and one folder per pair")
+    elif history_revision is not None:
+        raise ValueError("A historical terrain revision requires historical frames")
+    sources = [folder for pair in pairs for folder in pair] + list(history or ())
+    if any(out.resolve() == folder.resolve() for folder in sources):
         raise ValueError("Keep the gallery separate from the captured frames")
     frames, audit = [], []
     with tempfile.TemporaryDirectory() as work:
         scratch = Path(work)
-        terrain = terrain_stamps(terrain_revision, forest=forest_revision)
+        if forest_revision and terrain_revision is None and history_revision is None:
+            raise ValueError("A forest comparison requires terrain revisions")
+        terrain = terrain_stamps(terrain_revision,
+                                 forest=forest_revision and terrain_revision is not None)
         batches = [collect(pair, keys, scratch, terrain=terrain) for pair in pairs]
         extras = {}
+        if history is not None:
+            earlier = terrain_stamps(history_revision,
+                                     forest=forest_revision and history_revision is not None)
+            old = [collect_history(folder, pair[1], batch, scratch, terrain=earlier)
+                   for folder, pair, batch in zip(history, pairs, batches)]
+            extras["history_name"] = history_name
         if atlas_survey is not None:
             if __package__:
                 from . import range_atlas
@@ -227,11 +257,18 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
                                    size=list(map(int, b["dimensions"].split(","))),
                                    before=left, **right))
                 audit.append(dict(group=i, view=key, before={**a, **left}, after={**b, **right}))
+                if history is not None and key in old[i]:
+                    row = old[i][key]
+                    image = dict(images[row["image_hash"]], stage=history_name)
+                    photos[-1]["history"] = image
+                    audit[-1]["history"] = {**row, **image}
             frames.append(dict(id=f"pair{i+1}", title=label, images=photos,
                                previous=previous, current=current))
     comparison = ("Позы камер совпадают" if all(p["before"]["camera"] for p in audit)
                   else "Для камер без позы проверен номер зоны")
-    if terrain:
+    if history is not None:
+        comparison += " · B и H меняют исходный кадр"
+    if terrain or history_revision is not None:
         comparison += (" · менялись рельеф и лес при одной планировке" if forest_revision
                        else " · две версии рельефа при одной планировке")
     frames[0].update(brand=title, previewOnly=True, **extras,
@@ -246,6 +283,12 @@ if __name__ == "__main__":
     cli.add_argument("--pair", nargs=2, type=Path, action="append", required=True,
                      metavar=("BEFORE", "AFTER"))
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--history", type=Path, action="append", metavar="FOLDER",
+                     help="Optional earlier capture per pair, in pair order. Subsets allowed.")
+    cli.add_argument("--history-name", default="Начало")
+    cli.add_argument("--history-terrain-revision", nargs=2, type=Path,
+                     metavar=("EARLY_RON", "AFTER_RON"),
+                     help="Compare an earlier terrain with the same current frames")
     cli.add_argument("--terrain-revision", nargs=2, type=Path, metavar=("BEFORE_RON","AFTER_RON"),
                      help="Compare changed height and habitat samples with an identical layout")
     cli.add_argument("--forest-revision", action="store_true",
@@ -262,4 +305,6 @@ if __name__ == "__main__":
     keys = viewer.ROUTES[args.route] if args.route else args.views
     build(args.pair, args.out, keys=keys, title=args.title,
           previous=args.left, current=args.right, terrain_revision=args.terrain_revision,
-          atlas_survey=args.atlas_survey, forest_revision=args.forest_revision)
+          atlas_survey=args.atlas_survey, forest_revision=args.forest_revision,
+          history=args.history, history_name=args.history_name,
+          history_revision=args.history_terrain_revision)

@@ -61,6 +61,61 @@ class GalleryTests(unittest.TestCase):
             self.assertTrue(file.read_bytes().startswith(b"jpeg:"))
             self.assertEqual(gallery.viewer.fingerprint(file), record["preview_sha256"])
 
+    def test_partial_history_keeps_only_registered_camera_matches(self):
+        older = self.root/"older"
+        older.mkdir()
+        for folder in self.pair:
+            for suffix in (".png", ".view.json"):
+                (folder/("rear"+suffix)).write_bytes((folder/("front"+suffix)).read_bytes())
+        img = older/"front.png"
+        img.write_bytes((self.pair[0]/"front.png").read_bytes()[:-1]+b"z")
+        info = json.loads((self.pair[0]/"front.view.json").read_bytes())
+        info.update(exe_sha256="7"*64, image_sha256=gallery.viewer.fingerprint(img))
+        sidecar = older/"front.view.json"
+        sidecar.write_text(json.dumps(info))
+        with patch.object(gallery, "thumbnails", self.thumbnails):
+            gallery.build([self.pair], self.out, history=[older], history_name="Early")
+        front, rear = json.loads((self.out/"manifest.json").read_bytes())["frames"]
+        self.assertNotIn("history", rear)
+        self.assertEqual(front["history"]["stage"], "Early")
+        self.assertEqual(front["history"]["exe"], "7"*64)
+        archived = self.out/front["history"]["image"]
+        self.assertEqual(archived.read_bytes(), b"jpeg:z")
+        page = (self.out/"index.html").read_bytes()
+        self.assertIn(archived.name.encode(), page)
+        for key, value in (("camera", self.pose[:-1]+[45]), ("aa", "temporal"),
+                           ("scene_sha256", "9"*64), ("image_sha256", "8"*64)):
+            sidecar.write_text(json.dumps({**info, key: value}))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gallery.build([self.pair], self.out, history=[older])
+        self.assertEqual((self.out/"index.html").read_bytes(), page)
+
+    def test_history_checks_its_own_layout_and_pairs(self):
+        older = self.root/"older"
+        older.mkdir()
+        early, late = self.root/"early.ron", self.root/"late.ron"
+        for path, digits, folders in ((early, "12", [older]), (late, "34", self.pair)):
+            path.write_text(f'(units: [1], packed: "{digits}")')
+            for folder in folders:
+                if folder == older:
+                    (folder/"front.png").write_bytes((self.pair[0]/"front.png").read_bytes())
+                source = self.pair[0] if folder == older else folder
+                row = json.loads((source/"front.view.json").read_bytes())
+                row["scene_sha256"] = gallery.viewer.fingerprint(path)
+                (folder/"front.view.json").write_text(json.dumps(row))
+        with patch.object(gallery, "thumbnails", self.thumbnails):
+            gallery.build([self.pair], self.out, history=[older], history_revision=[early, late])
+        col = json.loads((self.out/"manifest.json").read_bytes())["frames"][0]
+        self.assertEqual(col["history"]["source_hash"], gallery.viewer.fingerprint(early))
+        self.assertEqual(col["after"]["source_hash"], gallery.viewer.fingerprint(late))
+        for kw in (dict(history=[older]), dict(history_revision=[early, late]),
+                   dict(history=[]), dict(history=[older], history_revision=[late, early])):
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                gallery.build([self.pair], self.out, **kw)
+        early.write_text('(units: [2], packed: "12")')
+        with self.assertRaisesRegex(ValueError, "common layout"):
+            gallery.build([self.pair], self.out, history=[older], history_revision=[early, late])
+
     def test_map_can_be_the_first_artifact_in_a_new_gallery(self):
         if __package__:
             from . import range_atlas as atlas
