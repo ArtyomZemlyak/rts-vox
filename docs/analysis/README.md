@@ -839,6 +839,6 @@
 | `742` | [742-dirt-town-physics-and-post-voxel-architecture-20261210.md](742-dirt-town-physics-and-post-voxel-architecture-20261210.md) — Dirt Town, замена вокселей и переносимые физические/рендерные идеи | 768 | — |
 | `743` | [743-main-documentation-reconciliation-20261210.md](743-main-documentation-reconciliation-20261210.md) — Полная сверка документации с `main@b780234a` | 110 | — |
 | `744` | [744-skirmish-economy-and-doctrines-20261225.md](744-skirmish-economy-and-doctrines-20261225.md) — Ускорение экономики схватки, калибровка T1–T4 и пять стратегических доктрин ИИ (2026-12-25) | 50 | — |
-| `745` | [745-integration-visual-review-20261226.md](745-integration-visual-review-20261226.md) — Слияние графики, экономики, геологии и проверка освещения Полигона | 511 | — |
+| `745` | [745-integration-visual-review-20261226.md](745-integration-visual-review-20261226.md) — Слияние графики, экономики, геологии и проверка освещения Полигона | 620 | — |
 | `746` | [746-realism-methods-20261226.md](746-realism-methods-20261226.md) — Игры, генераторы, прежние исследования и проверяемые решения для карты | 262 | — |
 | `747` | [747-independent-reviews-20261226.md](747-independent-reviews-20261226.md) — Проверки Neon и Carbon, рельеф, свет, следы и генерация | 137 | — |
