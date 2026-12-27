@@ -235,6 +235,22 @@ SPRUCE_VIEWS = {
     "spruce15": ("Трава · 152,5 м", (9123.623,1643.379,4948.21,8829.5,387,6963.5,1525,40)),
 }
 
+# Orient the orthographic pond probes by reflecting the Golden and Dusk
+# sun vectors in the horizontal plane. The flank views rotate by ±0.22 rad
+# around the same point. Keep the start and the combat zoom as controls.
+LIGHT_VIEWS = {
+    "homehigh": ("Масштаб над базой · дальний", (1747.058,1388.281,-541.88,1468.255,197.343,1368.44,1998,40)),
+    "homeclose": ("Контакт у техники · средний", (1615.439,943.393,246.433,1453.439,251.393,1356.433,918,40)),
+    "suncatch": ("Пруд в направлении солнца · Golden", (5412.013,550.811,4149.196,4968,298,3798,264,40)),
+    "sunslope": ("Взгляд круче отражённого луча", (5381.798,623.65,4125.297,4968,298,3798,264,40)),
+    "sunleft": ("К западу от блика", (5324.67,550.811,4237.628,4968,298,3798,264,40)),
+    "sunright": ("К востоку от блика", (5477.953,550.811,4043.835,4968,298,3798,264,40)),
+    "sunlater": ("Пруд в направлении солнца · Dusk", (5175.552,375.432,4143.002,4968,298,3798,178,40)),
+    "suncalm": ("Пруд в перспективе", (5230.075,462.261,4001.064,4968,298,3798,0,40)),
+    "shimmer": ("Влажные островки в заводи", (3958.479,578.144,4597.687,3525,302,4292,320,40)),
+    "catchroad": ("Отражение на разъезде", (4739.088,548.043,3591.449,4390,270,3270,386,40)),
+}
+
 # Start with the actual map extent and end at the perspective skyline.
 # The shorter circuit must retain both hard slopes even when the close-up
 # collection expands. Archive cameras never inherit new route membership.
@@ -246,6 +262,10 @@ ROUTES = {
     "ravines": tuple(RETURN_VIEWS),
     "landmarks": tuple(BENCH_VIEWS),
     "headland": ("p34", *HEADLAND_VIEWS, "protect", "r23", "full"),
+    "sunlight": ("playhome", "homehigh", "homeclose", "playarmy", "maprut", "mapgravel",
+                 "mapford", "mapreedflat", "zoomreedflat", "bank", "pond", "p34", "quarrylip",
+                 "westpass", "wideforest", "divide", "eastspur", "suncatch", "sunslope", "sunleft",
+                 "sunright", "sunlater", "suncalm", "shimmer", "catchroad", "line"),
     "cuts": tuple(CUT_VIEWS),
     "forest": tuple(FOREST_VIEWS),
     "spruce": tuple(SPRUCE_VIEWS),
@@ -259,6 +279,7 @@ STUDY_VIEWS = {
     **RETURN_VIEWS,
     **BENCH_VIEWS,
     **HEADLAND_VIEWS,
+    **LIGHT_VIEWS,
     **CUT_VIEWS,
     **FOREST_VIEWS,
     **SPRUCE_VIEWS,

@@ -157,6 +157,28 @@ class GalleryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "camera"):
             gallery.prepare(self.pair, None, terrain=stamps)
 
+    def test_sunlight_route_keeps_gameplay_and_straddles_the_reflection(self):
+        import math
+
+        route = gallery.viewer.ROUTES["sunlight"]
+        self.assertEqual(len(route), len(set(route)))
+        self.assertLessEqual(set(gallery.viewer.LIGHT_VIEWS), set(route))
+        self.assertTrue(set(gallery.viewer.LIGHT_VIEWS).isdisjoint(gallery.viewer.VIEWS))
+        views = {k: gallery.viewer.STUDY_VIEWS[k][1] for k in route}
+        for probe, control in (("homeclose", "playarmy"), ("homehigh", "playhome")):
+            self.assertEqual(views[probe][:6], views[control][:6])
+            self.assertGreater(views[probe][6], views[control][6])
+        for key, elevation, azimuth in (
+            ("suncatch", .42, -2.24), ("sunlater", .19, -2.60),
+            ("sunleft", .42, -2.24 - .22), ("sunright", .42, -2.24 + .22)
+        ):
+            eye = views[key]
+            self.assertEqual(eye[3:6], views["suncatch"][3:6])
+            self.assertGreater(eye[6], 0)
+            x, y, z = (eye[i+3] - eye[i] for i in range(3))
+            self.assertAlmostEqual(math.atan2(-y, math.hypot(x, z)), elevation, places=5)
+            self.assertAlmostEqual(math.atan2(x, z), azimuth, places=5)
+
     def test_headland_route_keeps_the_playable_sector_and_reverse_views(self):
         names = gallery.viewer.ROUTES["headland"]
         self.assertEqual(len(names), len(set(names)))
