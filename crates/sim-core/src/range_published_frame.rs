@@ -246,6 +246,7 @@ pub struct PublishedSimFrame {
     impact: Option<[i32; 3]>,
     impact_tick: u32,
     explosion_or_section_busy: bool,
+    impact_pressure: Option<u32>,
     removed: usize,
     removed_materials: [usize; 16],
     fire_tick: u32,
@@ -449,6 +450,21 @@ impl BlastRange {
         Ok(copy)
     }
 
+    /// Initial pressure at a placed charge or single-gun impact. The firing
+    /// configuration may already have reverted to its nominal energy. Publish
+    /// only the scalar needed by the first rendered step, never a wave copy.
+    pub fn impact_pressure(&self) -> Option<u32> {
+        let at = self.impact?;
+        if self.tick.checked_sub(self.impact_tick)? > 1 {
+            return None;
+        }
+        if self.replica_mode {
+            return self.published_impact_pressure;
+        }
+        let wave = &self.explosion.as_ref().filter(|e| e.at == at)?.wave;
+        Some(wave.pressure_at([wave.size() / 2; 3]))
+    }
+
     /// Exports one coherent presentation/replica frame on the worker thread,
     /// recycling heap allocations from `out` wherever unchanged within the same epoch.
     pub fn export_published_frame(&self, out: &mut PublishedSimFrame) {
@@ -466,6 +482,7 @@ impl BlastRange {
         out.velocity = self.velocity;
         out.impact = self.impact;
         out.impact_tick = self.impact_tick;
+        out.impact_pressure = self.impact_pressure();
         out.explosion_or_section_busy = self
             .explosion
             .as_ref()
@@ -934,6 +951,7 @@ impl BlastRange {
         self.velocity = frame.velocity;
         self.impact = frame.impact;
         self.impact_tick = frame.impact_tick;
+        self.published_impact_pressure = frame.impact_pressure;
         self.published_explosion_or_section_busy = Some(frame.explosion_or_section_busy);
         let bays = self.published_unloading_bays.get_or_insert_with(Vec::new);
         bays.clone_from(&frame.unloading_bays);
@@ -1282,6 +1300,30 @@ mod tests {
             },
         ];
         BlastRange::with_layout(config, layout).unwrap()
+    }
+
+    #[test]
+    fn published_frame_keeps_first_step_pressure_without_copying_the_wave() {
+        let mut worker = small_battle_arena();
+        worker.start_free_control().unwrap();
+        let mut replica = worker.build_replica().unwrap();
+        let mut frame = PublishedSimFrame::new();
+        assert_eq!(replica.impact_pressure(), None);
+        let config = worker.config;
+        assert!(worker.scenario_charge([200, 26, 300], 3500));
+        let pressure = config.at_power(3500).energy;
+        assert_eq!(worker.impact_pressure(), Some(pressure));
+        for expected in [Some(pressure), None] {
+            worker.step();
+            let hash = worker.state_hash();
+            worker.export_published_frame(&mut frame);
+            replica.apply_published_frame(&mut frame);
+            assert_eq!(worker.config.energy, config.energy);
+            assert_eq!(worker.impact_pressure(), expected);
+            assert_eq!(replica.impact_pressure(), expected);
+            assert!(replica.explosion.is_none());
+            assert_eq!(worker.state_hash(), hash);
+        }
     }
 
     #[test]

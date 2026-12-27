@@ -7630,6 +7630,7 @@ pub struct BlastRange {
     /// without instantiating duplicate Rayon thread pools on the render thread.
     pub(crate) replica_mode: bool,
     pub(crate) published_explosion_or_section_busy: Option<bool>,
+    pub(crate) published_impact_pressure: Option<u32>,
     pub(crate) published_unloading_bays: Option<Vec<(u16, usize, [i32; 2])>>,
     pub(crate) walking_ml_override: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
     pub shields: Vec<RangeShield>,
@@ -7794,6 +7795,7 @@ impl BlastRange {
             }));
             self.collapse = collapse;
             self.published_explosion_or_section_busy = None;
+            self.published_impact_pressure = None;
             self.published_unloading_bays = None;
             self.published_rail = None;
             self.matter.published_felling_pending = None;
@@ -8534,6 +8536,7 @@ impl BlastRange {
             physics_workers: DEFAULT_PHYSICS_WORKERS,
             replica_mode: replica,
             published_explosion_or_section_busy: None,
+            published_impact_pressure: None,
             published_unloading_bays: None,
             walking_ml_override: None,
             shields,
