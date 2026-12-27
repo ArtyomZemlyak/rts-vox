@@ -63,6 +63,9 @@ pub struct Source {
     pub at: [Fx; 3],
     /// Attached compartment; None denotes a released spill.
     pub unit: Option<usize>,
+    /// Free fuel displacement in world units per tick, from the saved
+    /// spill integrator. Zero in a compartment or after contact.
+    pub spill_velocity: [Fx; 3],
     pub intensity_milli: u32,
 }
 fn anchor(u: &RangeUnit, at: [u8; 3]) -> [Fx; 3] {
@@ -156,6 +159,7 @@ impl Combustion {
                 Some(Source {
                     at,
                     unit,
+                    spill_velocity: s.spill.as_ref().map_or([Fx::ZERO; 3], |p| p.velocity),
                     intensity_milli: (remaining * 1000 / tail.max(1)).min(1000) as u32,
                 })
             })
@@ -543,15 +547,24 @@ mod tests {
             ],
             velocity: [Fx::ZERO; 3],
         });
-        for _ in 0..100 {
+        let source = |r: &BlastRange| r.combustion.sources(&r.units, &r.matter)[0];
+        r.step_unit_fire();
+        let drop = source(&r);
+        assert!(drop.unit.is_none() && drop.spill_velocity[1] < Fx::ZERO);
+        assert_eq!(drop.spill_velocity, r.combustion.stocks[0].spill.as_ref().unwrap().velocity);
+        for _ in 1..100 {
             r.step_unit_fire();
         }
         let before = r.combustion.stocks[0].spill.as_ref().unwrap().at;
+        assert_eq!(source(&r).at, before);
+        assert_eq!(source(&r).spill_velocity, [Fx::ZERO; 3]);
         assert!(before[1] >= Fx::from_int(16) && before[1] < Fx::from_int(17));
         assert_eq!(r.combustion.stocks[0].held, held);
         r.world.queue_dig(500, 15, 500);
         r.world.flush();
-        for _ in 0..10 {
+        r.step_unit_fire();
+        assert!(source(&r).spill_velocity[1] < Fx::ZERO);
+        for _ in 1..10 {
             r.step_unit_fire();
         }
         assert!(

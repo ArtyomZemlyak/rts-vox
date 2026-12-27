@@ -95,6 +95,7 @@ pub struct Effects {
     alive: Vec<bool>,
     shell_fired: Vec<u32>,
     deaths: Vec<wreck::Flash>,
+    fuel_lights: Vec<wreck::Flame>,
     strikes: std::collections::VecDeque<(sim_core::blast::battle::Impact, u32)>,
     particles: Vec<Particle>,
     tracers: Vec<Tracer>,
@@ -304,6 +305,7 @@ impl Effects {
         self.alive.clear();
         self.shell_fired.clear();
         self.deaths.clear();
+        self.fuel_lights.clear();
         self.strikes.clear();
         self.particles.clear();
         self.tracers.clear();
@@ -1032,6 +1034,7 @@ impl Effects {
                 self.plume(at, now, false, 0.85);
             }
         }
+        self.fuel_lights.clear();
         for source in sim.combustion.sources(&sim.units, &sim.matter) {
             let mut at = point(source.at);
             if let Some(id) = source.unit {
@@ -1051,7 +1054,8 @@ impl Effects {
                     }
                 }
             }
-            self.burning_fuel(sim, at, now, source.intensity_milli);
+            let motion = point(source.spill_velocity) * sim_core::TICKS_PER_SECOND as f32;
+            self.burning_fuel(sim, at, motion, now, source.intensity_milli);
         }
         self.heat_spots.clear();
         let mut warmest = vec![None; sim.units.len()];
@@ -2304,6 +2308,9 @@ pub fn draw(
         } else if let Some(flash) = fx.deaths.get(slot.0) {
             flash.light(now, &mut light);
             transform.translation = flash.at;
+        } else if let Some(flame) = fx.fuel_lights.get(slot.0 - fx.deaths.len()) {
+            flame.light(now, &mut light);
+            transform.translation = flame.at;
         } else {
             light.intensity = 0.0;
         }

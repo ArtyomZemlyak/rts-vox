@@ -317,7 +317,17 @@ fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
     let edge = 1.0 - r2;
     let dome_z = sqrt(max(0.0, edge));
     var radial_env = edge * edge * exp(-r2 * 1.15);
-    if arch == ARCH_FIREBALL {
+    var entrained = 0.0;
+    if arch == ARCH_DENSE_SMOKE {
+        // Coherent pockets moving through the column. A smooth radial
+        // opacity curve alone leaves a row of perfectly circular caps,
+        // especially where the vent rises into its own dust.
+        let fold = noise2d(p * 3.75 + vec2<f32>(b_c * 0.7 + phase * 2.8, -t * 1.65));
+        let vein = mix(fold, b_c, 0.44);
+        entrained = smoothstep(0.33, 0.83, vein);
+        let mantle = clamp(edge + (vein - 0.61) * 1.18, 0.0, 1.0);
+        radial_env = edge * mantle * exp(-r2 * 1.08) * (0.32 + 0.72 * entrained);
+    } else if arch == ARCH_FIREBALL {
         // Break the density contour before tone mapping. Modulating only
         // colour leaves a row of white discs at a close camera distance.
         let folds = noise2d(p * 4.85 + vec2<f32>(phase, -t * 2.45));
@@ -402,6 +412,13 @@ fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
     if arch == ARCH_DENSE_SMOKE || arch == ARCH_DEBRIS_TRAIL {
         // Soot lightens subtly as it expands and entrains cool ambient air.
         albedo = mix(albedo * 0.78, albedo * 1.15, t);
+        // Rich soot is more absorbing in the column. Leave dilute trails,
+        // colder vapour and the illuminated rim on their own responses.
+        if arch == ARCH_DENSE_SMOKE {
+            let exhaust = 1.0 - smoothstep(0.47, 0.98, t);
+            let density = min(1.0, tau * 0.65 + 0.42 * entrained);
+            albedo *= mix(vec3(0.78, 0.75, 0.73), vec3(0.24, 0.25, 0.27), exhaust * density);
+        }
     }
 
     var radiance = albedo * (direct_lit + ambient_lit + silver_rim);

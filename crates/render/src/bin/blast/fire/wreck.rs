@@ -156,6 +156,35 @@ pub(super) struct Flash {
     scale: f32,
 }
 
+/// A live reservoir or spill, not a second detonation. Keep the terrain
+/// and mesh colours in sync, with a much shorter reach than a hull flash.
+#[derive(Clone, Copy)]
+pub(super) struct Flame {
+    pub(super) at: Vec3,
+    strength: f32,
+}
+
+impl Flame {
+    fn sample(self, now: f32) -> (Vec3, f32) {
+        let phase = self.at.x * 0.16 + self.at.z * 0.11;
+        let roll = (now * 11.6 + phase).sin() * 0.14 + (now * 17.1 - phase).sin() * 0.08;
+        let tint = Vec3::new(1., 0.295 + 0.17 * roll, 0.047);
+        (tint, self.strength * (0.90 + roll))
+    }
+
+    fn range(self) -> f32 {
+        11. + 16. * self.strength.sqrt()
+    }
+
+    pub(super) fn light(self, now: f32, light: &mut PointLight) {
+        let (c, strength) = self.sample(now);
+        light.color = Color::linear_rgb(c.x, c.y, c.z);
+        light.intensity = 1_040_000. * strength;
+        light.range = self.range();
+        light.radius = 1.75;
+    }
+}
+
 impl Flash {
     pub(super) const LIFE: f32 = 0.45;
     fn sample(&self, now: f32) -> (Vec3, f32) {
@@ -198,6 +227,24 @@ impl Effects {
             params.energy_sources[count] = render::gas::EnergySource {
                 weapon: Vec4::new(6., 0., f.range(), 0.),
                 energy: f.at.extend(10.5 * k),
+                beam: Vec4::ZERO,
+                control: colour.extend(1.),
+            };
+            count += 1;
+        }
+        let reserved = usize::from(self.nuclear.last().is_some_and(|(_, born)| now - born < 12.));
+        let slots = DEATH_LIGHTS.saturating_sub(self.deaths.len() + reserved);
+        for f in self.fuel_lights.iter().take(slots) {
+            if count == render::gas::ENERGY_SOURCES || count >= start + 3 {
+                break;
+            }
+            let (colour, k) = f.sample(now);
+            if k <= 0.01 {
+                continue;
+            }
+            params.energy_sources[count] = render::gas::EnergySource {
+                weapon: Vec4::new(6., 0., f.range(), 0.),
+                energy: f.at.extend(0.78 * k),
                 beam: Vec4::ZERO,
                 control: colour.extend(1.),
             };
@@ -315,8 +362,15 @@ impl Effects {
     /// The reservoir can fall into a crater long after its owner disappeared.
     /// Spawn close to the moving source. A bright tongue is shorter-lived
     /// than the soot it leaves behind. No heat is submitted back to the sim.
-    pub(super) fn burning_fuel(&mut self, sim: &BlastRange, at: Vec3, now: f32, amount: u32) {
-        if amount == 0 || self.particles.len() >= CAP || !at.is_finite() {
+    pub(super) fn burning_fuel(
+        &mut self,
+        sim: &BlastRange,
+        at: Vec3,
+        motion: Vec3,
+        now: f32,
+        amount: u32,
+    ) {
+        if amount == 0 || !motion.is_finite() || !at.is_finite() {
             return;
         }
         let scale = (amount.min(1000) as f32 / 1000.).sqrt();
@@ -337,6 +391,56 @@ impl Effects {
         let theta = now * 4.8 + 1.8 * (sample(11) - 0.5);
         let side = Vec3::new(theta.cos(), 0., theta.sin());
         let wind = Vec3::new(1.7, 0., 0.9);
+        // Only a genuinely moving spill pulls its flame into a short
+        // wake. The direction comes from the same fixed-step trajectory
+        // as the collision, including any inherited horizontal velocity.
+        let flying = motion.length_squared() > 0.0001;
+        let slip = motion.clamp_length_max(90.);
+        let lift = if flying { 0.9 } else { 2.45 };
+        let centre = at + Vec3::Y * (lift * scale);
+        let strength = scale * scale * if flying { 0.36 } else { 1. };
+        let light = Flame { at: centre, strength };
+        // At most three local spill sources, selected by power and stable
+        // source order. Projectile, strategic and hull light slots win.
+        let pos = self.fuel_lights.partition_point(|p| p.strength >= strength);
+        if pos < 3 {
+            self.fuel_lights.insert(pos, light);
+            self.fuel_lights.truncate(3);
+        }
+        if self.particles.len() >= CAP {
+            return;
+        }
+        if flying {
+            let tail = -slip * 0.034;
+            let lobes = if amount >= 500 { 2 } else { 1 };
+            for i in 0..lobes {
+                let k = 17 + 6 * i;
+                let follow = if i == 0 { 0.1 } else { 0.9 };
+                let across = side * (sample(k) - 0.5);
+                let root = centre + tail * follow + across * scale;
+                let vent = (0.25 - 0.16 * follow) * slip
+                    + wind
+                    + across * 6.
+                    + Vec3::Y * (3. + sample(k + 1) * 4.);
+                let edge = (2.05 + sample(k + 2) * 0.82) * (1. - 0.39 * follow) * scale;
+                let idx = self.particles.len();
+                self.add(root, vent, now, 0.13 + sample(k + 3) * 0.09, edge, false);
+                if let Some(p) = self.particles.get_mut(idx) {
+                    p.fuel = true;
+                }
+            }
+            if sim.tick.is_multiple_of(2) {
+                self.add(
+                    centre + tail,
+                    slip * 0.08 + side * 2.8 + Vec3::Y * 4.,
+                    now,
+                    0.54 + sample(63) * 0.54,
+                    (2.5 + sample(64) * 1.6) * scale,
+                    true,
+                );
+            }
+            return;
+        }
         let above = at + Vec3::Y * (0.62 * scale);
         let lobes = if amount >= 500 { 2 } else { 1 };
         for i in 0..lobes {
@@ -377,14 +481,56 @@ mod tests {
     use render::gas::{GasParams, ENERGY_SOURCES};
     use timeline::Kind;
     #[test]
+    fn falling_fuel_follows_the_real_velocity_then_lights_the_floor() {
+        let sim = BlastRange::with_layout(config(false, false), effects_battle_layout()).unwrap();
+        let at = Vec3::new(128., 66., 148.);
+        let mut fx = Effects::default();
+        fx.burning_fuel(&sim, at, Vec3::new(-16., -72., 0.), 3., 1000);
+        assert_eq!(fx.fuel_lights.len(), 1);
+        let air = fx.fuel_lights[0];
+        let mut flames = fx.particles.iter().filter(|p| p.fuel);
+        let head = flames.next().unwrap();
+        let tail = flames.next().unwrap();
+        assert!(head.velocity.y < 0. && head.at.y + 1. < tail.at.y);
+        assert!(head.life < 0.23 && tail.life < 0.23 && head.edge < 3.);
+        assert!(flames.next().is_none());
+        fx.clear();
+        assert!(fx.fuel_lights.is_empty());
+        fx.burning_fuel(&sim, at, Vec3::ZERO, 3., 1000);
+        let pool = fx.fuel_lights[0];
+        assert!(pool.strength > air.strength && pool.range() < 30.);
+        let mut params = GasParams::default();
+        let n = ENERGY_SOURCES - 1;
+        params.energy_sources[n - 1].weapon.x = 2.;
+        assert_eq!(fx.wreck_lights(&mut params, n, 3.), ENERGY_SOURCES);
+        assert_eq!(params.energy_sources[n - 1].weapon.x, 2.);
+        let s = &params.energy_sources[n];
+        let mut bulb = PointLight::default();
+        pool.light(3., &mut bulb);
+        assert_eq!(s.weapon.x, 6.);
+        assert_eq!(s.energy.truncate(), pool.at);
+        assert_eq!(s.weapon.z, bulb.range);
+        assert!(s.energy.w > 0. && bulb.intensity > 0.);
+        assert!(s.control.x > s.control.y && s.control.y > s.control.z);
+        for amount in [1, 200, 400, 800, 900] {
+            fx.burning_fuel(&sim, at, Vec3::ZERO, 3., amount);
+        }
+        assert_eq!(fx.fuel_lights.len(), 3);
+        assert!(fx.fuel_lights[2].strength > 0.79);
+        fx.destruction(Vec3::X, 3., Vec3::Z, 1.);
+        assert_eq!(fx.wreck_lights(&mut params, n, 3.), ENERGY_SOURCES);
+        assert_eq!(params.energy_sources[n].energy.x, 1.);
+    }
+
+    #[test]
     fn spill_has_a_narrow_updraft_and_never_vents_when_dry_or_over_budget() {
         let sim = BlastRange::with_layout(config(false, false), effects_battle_layout()).unwrap();
         let at = Vec3::new(128., 66., 148.);
         let mut fx = Effects::default();
-        fx.burning_fuel(&sim, at, 3.0, 0);
+        fx.burning_fuel(&sim, at, Vec3::ZERO, 3.0, 0);
         assert!(fx.particles.is_empty());
         fx.serial = u32::MAX - 1;
-        fx.burning_fuel(&sim, at, 3.0, 1000);
+        fx.burning_fuel(&sim, at, Vec3::ZERO, 3.0, 1000);
         let flames: Vec<_> = fx.particles.iter().filter(|p| p.fuel).collect();
         assert_eq!(flames.len(), 2);
         assert!(flames[0].at.distance(flames[1].at) < 1.3);
@@ -395,7 +541,7 @@ mod tests {
         let first = fx.particles[0];
         fx.particles.resize(CAP, first);
         let before = fx.replay_particles();
-        fx.burning_fuel(&sim, at, 3.1, 1000);
+        fx.burning_fuel(&sim, at, Vec3::ZERO, 3.1, 1000);
         assert_eq!(before, fx.replay_particles());
     }
 
