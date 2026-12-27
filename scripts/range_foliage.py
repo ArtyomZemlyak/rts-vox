@@ -310,9 +310,10 @@ def products(home):
     for i, patch in enumerate(grasses):
         floor.paste(patch.resize((256,512), Image.Resampling.LANCZOS), (256*i,0))
         u,v = 512*(i%2),512*(i//2)
-        region = atlas["groundcover"].crop((u,v,u+512,v+512))
-        # A thin transparent gutter prevents a fern tip appearing on the
-        # side of a different tuft as the lower mips are sampled.
+        # A single branch per bent surface. Three complete rosettes exposed
+        # a solid straight line across the bend when viewed from the bank.
+        region = atlas["shoots"].crop((u,v,u+512,v+512))
+        # Leave a gutter so an adjacent fern cannot bleed into a lower mip.
         floor.paste(region.resize((248,498), Image.Resampling.LANCZOS), (256*i+4,519))
     for name,img in (("range-leaves",branch(leafs,93151)), ("range-scrub",scrub),
                      ("range-meadow",floor), ("range-pines",atlas["ponderosa"]),
@@ -321,8 +322,9 @@ def products(home):
         # fill ratios. A dense bough must not set the cutoff of a bare twig.
         grid = {"range-meadow": (4,2), "range-scrub": (4,2),
                 "range-pines": (4,2), "range-needles": (2,2)}.get(name, (1,1))
-        # The second steppe cutout has fine cattail stems and distinct seed heads.
-        stems = [(1,1)] if name == "range-scrub" else []
+        # Reconnect only alpha-supported stems, including the thin panicles.
+        stems = {"range-scrub": [(1,1)],
+                 "range-meadow": [(i,1) for i in range(4)]}.get(name, [])
         yield ROOT / f"{name}.rgba", bake(img, grid, stems)
         print(name, round(np.mean(np.asarray(img)[:,:,3]>106),3))
 

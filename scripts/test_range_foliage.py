@@ -43,3 +43,23 @@ class FoliageTests(unittest.TestCase):
         for pos in [(66,92),(110,160),(122,87),(150,149),(180,72)]:
             self.assertIn(ids[pos], anchored)
         self.assertTrue(.09 < (alpha>106).mean() < .16)
+
+    def test_packed_shoots_leave_the_bend_open_and_the_stem_in_place(self):
+        tex = np.fromfile(foliage.ROOT/"range-meadow.rgba",np.uint8,count=1024**2*4)
+        lower = tex.reshape(1024,1024,4)[512:,:,3]
+        # Measured in texels, before the UV inset in grass::emit_meadow.
+        for cell, stem in enumerate((122.5, 64.5, 121., 110.5)):
+            with self.subTest(cell=cell):
+                solid = lower[:,cell*256:(cell+1)*256] >= 108
+                self.assertFalse(solid[:,[3,-4]].any() or solid[[3,-4]].any())
+                self.assertTrue(.04 < solid.mean() < .25)
+                # The fan has a horizontal hinge at half height. Dense
+                # silhouettes spanning it become flat ledges at a low angle.
+                self.assertLess(solid[230:281].mean(axis=1).max(), .5)
+                y,x = np.nonzero(solid)
+                base = y > y.max()-10
+                self.assertGreater(y.max(), 480)
+                self.assertLess(abs(np.median(x[base]) + .5 - stem), 1.5)
+                ids,_ = label(solid,np.ones((3,3)))
+                roots = np.unique(ids[y[base],x[base]])
+                self.assertGreater(np.isin(ids,roots).sum()/len(y), .90)

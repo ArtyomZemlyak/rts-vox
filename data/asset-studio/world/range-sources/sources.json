@@ -61,6 +61,16 @@
         2
       ],
       "image_sha256": "e1e9bc768c3c37eee3293b67834c044550eac614f09d59a09013ceea3eb26c11"
+    },
+    {
+      "id": "shoots",
+      "provider": "OpenAI ImageGen (built-in)",
+      "image": "shoots.png",
+      "grid": [
+        2,
+        2
+      ],
+      "image_sha256": "032fd8f27e4dfba4845da0d2fb7382a100ffa2cab97e0d2dd5d101367cf8d59a"
     }
   ]
 }

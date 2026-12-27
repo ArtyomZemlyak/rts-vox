@@ -798,7 +798,13 @@ fn meadow_species(site: MeadowSite, grade: Vec2) -> u32 {
     } else if roll(49) < 0.48 { 0 } else { 3 }
 }
 
-/// Three splayed fans from one root system. Dense herbs use a second
+// Stem centres in the bottom ten opaque rows of the four 256 px shoots,
+// after packing and before the UV inset. The panicle leans so far
+// right that centring the whole silhouette would split its three roots.
+const SHOOT_STEM_U: [f32; 4] = [122.5 / 256., 64.5 / 256., 121. / 256., 110.5 / 256.];
+const MEADOW_GUTTER: f32 = 0.011;
+
+/// Three splayed fans from one root system. Single shoots use a second
 /// segment per fan. Both stay within the existing per-tile triangle cap.
 fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) {
     let MeadowSite { clump, trimmed, seed, ecology, arched } = site;
@@ -827,9 +833,7 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
         let along = Vec3::new(-c, 0.0, s);
         let base = at - Vec3::Y * 0.51 + along * (0.05 + 0.37 * roll(20+j));
         let extent = width * (0.54 + 0.68 * roll(25+j));
-        // Bend the whole spray across its width. The centre stands up
-        // while the outer leaves fall back and down. An arch along the
-        // vertical texture axis would fold the leaf tips over the stem.
+        // The narrow grass fans and older surveys use a crosswise bend.
         let width0 = if spreading { 0.64 } else { 0.42 };
         let reach = if spreading { 0.32 } else { 0.49 };
         let lean = along * high * (reach + 0.28*roll(35+j));
@@ -837,13 +841,20 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
         let columns = if spreading { 3u32 } else { 2u32 };
         let i = out.positions.len() as u32;
         let mirror = roll(51 + j)<0.5;
-        // A rosette folded across its centre turns into a little pyramid.
-        // On the hand-surveyed valley spend the same six vertices across
-        // three heights, turning outwards as the leaves open. Reversing U
-        // when swapping the axes keeps the original triangle winding.
+        // Reversing U when swapping axes keeps the original winding.
+        // Pin the stem before mirroring. Keep flower spikes more upright
+        // than the lateral fern fronds and the streamside sedges.
         let bow = arched && spreading;
         let twist = if bow { roll(58 + j) - 0.5 } else { 0. };
-        let reach = if bow { 0.54 + 0.44 * roll(62 + j) } else { 0. };
+        let (stem, reach) = if bow {
+            let shoot = (herb - 4) as usize;
+            let tx = SHOOT_STEM_U[shoot];
+            let x = (2. * tx - 1.) / (1. - 2. * MEADOW_GUTTER);
+            let reach = [0.59, 0.19, 0.34, 0.40][shoot] + 0.35 * roll(62 + j);
+            (if mirror { -x } else { x }, reach)
+        } else {
+            (0., 0.)
+        };
         for column in 0..columns {
             let section = column as f32 / (columns-1) as f32;
             for end in [0.,1.] {
@@ -853,11 +864,11 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
                 let (mut pos, n) = if bow {
                     let bend = t * t;
                     let shoulder = t * (1. - t);
-                    let height_t = height * (t + 0.93 * shoulder + 0.23 * twist * x * t);
-                    let span = extent * (0.32 + 0.35 * t + 0.75 * shoulder);
-                    let offset = along * (height * reach * (0.16 * t + 0.84 * bend)
+                    let height_t = height * (t + 0.54 * shoulder + 0.23 * twist * x * t);
+                    let span = extent * (0.47 + 0.18 * t + 0.23 * shoulder);
+                    let offset = along * (height * reach * (0.38 * t + 0.62 * bend)
                         + x * twist * span * t * 0.56)
-                        + axis * (span * x + twist * height * bend * 0.33);
+                        + axis * (span * x - extent * 0.47 * stem + twist * height * bend * 0.33);
                     let normal = Vec3::Y + axis * (0.49 * x + twist * t * 0.34)
                         + along * (0.85 - 0.69 * t);
                     (base + offset + Vec3::Y * height_t, normal.normalize())
@@ -879,7 +890,8 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
                 let light = (0.46 + 0.59*t)*(1.0 - 0.17*edge);
                 out.colors.push((color*light).extend(1.0).to_array());
                 let tx = if mirror {1.-u} else {u};
-                out.uvs.push([((herb%4) as f32 + 0.011 + 0.978*tx)*0.25,
+                let u_in = MEADOW_GUTTER + (1. - 2. * MEADOW_GUTTER) * tx;
+                out.uvs.push([((herb%4) as f32 + u_in)*0.25,
                     ((herb/4) as f32 + 0.006 + 0.988*(1.-t))*0.5]);
                 out.uvs_b.push([above_ground, height]);
             }
@@ -1756,8 +1768,15 @@ mod tests {
             shaped[chosen-4] = true;
             assert!(fan.uvs.iter().all(|uv| island(*uv) == chosen));
             assert!(fan.normals.iter().all(|&n| Vec3::from_array(n).is_normalized()));
-            for stalk in fan.positions.chunks_exact(6) {
+            for (stalk, uv) in fan.positions.chunks_exact(6).zip(fan.uvs.chunks_exact(6)) {
                 let offsets = |i: usize| Vec3::from_array(stalk[i]) - root;
+                // The texture may be mirrored. Its stem must emerge from
+                // the 0.05..0.42 dm root cluster for either orientation.
+                let a = (uv[0][0] * 4.).fract();
+                let b = (uv[1][0] * 4.).fract();
+                let t = (SHOOT_STEM_U[chosen - 4] - a) / (b - a);
+                let radius = offsets(0).lerp(offsets(1), t).xz().length();
+                assert!((0.049..=0.421).contains(&radius), "detached stem {seed}");
                 for i in [0, 1] {
                     let d = offsets(i);
                     assert!((d.y - grade.dot(d.xz()) + 0.51).abs() < 0.0001);
