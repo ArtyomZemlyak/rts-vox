@@ -633,17 +633,35 @@ impl BlastRange {
         // broken reference after inserting, removing or reordering lines.
         let station = |edge: u16, at: i32| {
             net.edges.get(usize::from(edge)).and_then(Option::as_ref)
-                .is_some_and(|e| (0..=e.total_len.to_int_trunc()).contains(&at))
+                .map(|e| e.total_len.to_int_trunc()).filter(|&end| (0..=end).contains(&at))
         };
         for (index, tr) in trains.iter().enumerate() {
             let layout = self.layout.as_ref().expect("authored train layout");
             tr.validate(&layout.units).map_err(|why| format!("rail train {index}: {why}"))?;
-            if !station(tr.edge, tr.s) {
+            let Some(end) = station(tr.edge, tr.s) else {
                 return Err(format!("rail train {index}: station outside track"));
+            };
+            // A newly authored consist has no trail of previously traversed
+            // edges. Its tail must fit on this edge before we place any cars.
+            let room = if tr.dir > 0 { tr.s } else { end - tr.s };
+            let mut length = 0;
+            for (i, &(kind, width, slots)) in tr.cars.iter().enumerate() {
+                let role = CarRole::from_kind(kind)
+                    .ok_or_else(|| format!("rail train {index}: invalid car {i}"))?;
+                let (_, slots, _) = rail_form(role, tr.lanes, width, slots);
+                if i > 0 {
+                    length += net.tuning.coupler_gap_cells;
+                }
+                length += car_length(role, slots, net.tuning.deck_slot_len_cells);
+            }
+            if length > room {
+                return Err(format!(
+                    "rail train {index}: tail outside track (need {length} cells, have {room})"
+                ));
             }
         }
         for (index, cr) in crossings.iter().enumerate() {
-            if !station(cr.edge, cr.s) {
+            if station(cr.edge, cr.s).is_none() {
                 return Err(format!("rail crossing {index}: station outside track"));
             }
         }

@@ -1901,10 +1901,38 @@ fn rail_rejected_authored_train_preserves_the_original_scene_on_reset() {
     let copy = good.fork_for_worker().expect("restore without duplicating authored units");
     assert_eq!(good.units.len(), copy.units.len());
     assert_eq!(copy.state_hash(), good.state_hash());
+    // Head is on track in all four cases. Include the gap between the
+    // cars and check both directions on the 334-cell edge.
+    map.rail_trains[0].cars.push((RangeUnitKind::RailBorer, 1, 2));
+    let needed = 136 + modding::rail::RailTuning::stock().coupler_gap_cells + 132;
+    for (dir, just_fits) in [(1, needed), (-1, 334 - needed)] {
+        map.rail_trains[0].dir = dir;
+        map.rail_trains[0].s = just_fits;
+        BlastRange::with_layout(config, map.clone()).expect("tail flush with edge");
+        map.rail_trains[0].s -= i32::from(dir);
+        let err = r.reset_world(config, Some(map.clone()), &validator).unwrap_err();
+        assert!(err.contains("tail outside track"), "{err}");
+        assert_eq!(r.snapshot(), saved);
+    }
     map.rail_trains[0].s = 431;
     let err = r.reset_world(config, Some(map), &validator).unwrap_err();
     assert!(err.contains("rail train"), "{err}");
     assert_eq!(r.snapshot(), saved);
+}
+
+// Check the actual bounds, including the safety margin around the loader.
+fn frontline_spur_clearance(r: &BlastRange) -> usize {
+    let net = r.rails.as_ref().unwrap();
+    let t = net.trains[1].as_ref().unwrap();
+    assert_eq!((t.edge, t.dir, t.cars.len()), (3, 1, 2));
+    let branch = net.edges[usize::from(t.edge)].as_ref().unwrap();
+    let start = net.nodes[usize::from(branch.a)].as_ref().unwrap().pos[0];
+    let loader = net.loaders.iter().find(|l| l.edge == 1).unwrap().unit_id;
+    let tail = t.cars.last().unwrap().unit_id;
+    assert!(r.units[loader].bounds().1[0] < start);
+    assert!(start < r.units[tail].bounds().0[0]);
+    assert_eq!(branch.total_len.sub(t.s), Fx::from_int(24));
+    tail
 }
 
 #[test]
@@ -1945,6 +1973,7 @@ fn rail_frontline_ron_scenario_loads_and_steps_cleanly() {
     assert!(!r.dynamic_spans.is_empty(), "bridge span must register collapsible DynamicSpan");
     assert_eq!(rails.crossings.len(), 1, "frontline crossing must register");
     assert_eq!(rails.trains.iter().flatten().count(), 2, "armored frontline train + borer must spawn");
+    frontline_spur_clearance(&r);
     let front_train = rails.trains[0].as_ref().expect("frontline armored train");
     assert_eq!(front_train.cars[1].mounted.len(), 2, "two turrets must mount onto 3x3 RailDeck");
 
@@ -3046,11 +3075,14 @@ fn rail_replica_single_lane_split_and_restore_without_production() {
     //    AND the full-width 3-lane armored frontline consist (edge 2) in STOCK[28], keeping
     //    `Ledger::balanced()` and clean re-coupling!
     let pre_trains = sim.rails.as_ref().unwrap().trains.iter().flatten().count();
+    let tail = frontline_spur_clearance(&sim);
+    let pos = sim.units[tail].motion.pos;
     assert_eq!(
         sim.execute_command(Command::UncoupleTrain { train: 1 }),
         Outcome::Applied,
         "P0-2: 1-lane RailBorer consist on edge 3 must uncouple longitudinally"
     );
+    assert_eq!(sim.units[tail].motion.pos, pos, "the detached locomotive must stay put");
     assert_eq!(
         sim.execute_command(Command::UncoupleTrain { train: 0 }),
         Outcome::Applied,
@@ -3220,7 +3252,7 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     sim.start_battle().unwrap();
     {
         let rails = sim.rails.as_mut().unwrap();
-        // Borer train `tid = 1` sits on dead-end spur `edge 3` at `s = 296` (length 320, dist_to_exit = 24 <= 260).
+        // Borer train `tid = 1` sits on dead-end spur `edge 3` 24 cells before its end (within lookahead).
         rails.trains[1].as_mut().unwrap().state = TrainState::WaitingSignal;
         rails.step_signals();
         assert_ne!(
