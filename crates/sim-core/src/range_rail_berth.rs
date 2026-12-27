@@ -58,6 +58,25 @@ impl Train {
     }
 }
 
+/// Keep lane placement and history together until all checks (and any
+/// payment) succeed. Trail entries are stored oldest first.
+pub(super) struct LanePlan {
+    width: u8,
+    pub(super) head: u8,
+    trail: Vec<u8>,
+}
+
+impl LanePlan {
+    pub(super) fn install(self, t: &mut Train) {
+        debug_assert_eq!(self.trail.len(), t.trail.len());
+        t.lanes = self.width;
+        t.lane_offset = self.head;
+        for (entry, lane) in t.trail.iter_mut().zip(self.trail) {
+            entry.2 = lane;
+        }
+    }
+}
+
 impl RailNetwork {
     /// Follow the same signed path as sample_car_point. Never clamp newly
     /// added rolling stock to the origin of a track with too little room.
@@ -159,38 +178,52 @@ impl RailNetwork {
         self.admits_span(band, [t.id; 2])
     }
 
-    /// Check the entire new train, including any previous edges under the
-    /// rear bogies. Appending a car never sidesteps a blocker on its own
-    /// line. Widening must contain the old band of occupied lanes.
-    pub(super) fn joining_lane(&self, t: &Train, width: u8, length: Fx, rear: u16) -> Option<u8> {
-        let edge = self.edges.get(usize::from(t.edge))?.as_ref()?;
+    /// A wider consist must still cover its old lanes on every edge.
+    /// A short piece of trail can remain behind the last bogie while a
+    /// junction blends. Its saved offset must also fit after the shunt.
+    pub(super) fn joining_lanes(
+        &self, t: &Train, width: u8, length: Fx, rear: u16,
+    ) -> Option<LanePlan> {
+        let extra = width.checked_sub(t.lanes)?;
         let mut spans = Vec::new();
         if !self.footprints(t, length, |p| spans.push(p)) {
             return None;
         }
-        let max_start = edge.lanes.checked_sub(width)?.min(t.lane_offset);
-        let min_start = t.lane_offset.saturating_sub(width.checked_sub(t.lanes)?);
-        (min_start..=max_start).rev().find(|&lane| {
-            for (index, span) in spans.iter().copied().enumerate() {
-                let mut next = Footprint { width, ..span };
-                if index == 0 {
-                    next.lane = lane;
+        let mut plan = LanePlan {
+            width,
+            head: t.lane_offset,
+            trail: t.trail.iter().map(|&(_, _, lane)| lane).collect(),
+        };
+        let path = std::iter::once((t.edge, t.dir, t.lane_offset))
+            .chain(t.trail.iter().rev().copied());
+        for (index, (id, _, old)) in path.enumerate() {
+            let edge = self.edges.get(usize::from(id))?.as_ref()?;
+            let first = old.saturating_sub(extra);
+            let last = edge.lanes.min(MAX_RAIL_LANES).checked_sub(width)?.min(old);
+            let lane = (first..=last).rev().find(|&lane| {
+                if let Some(span) = spans.get(index) {
+                    let next = Footprint { lane, width, ..*span };
+                    self.admits_span(next, [t.id, rear])
+                        && !spans[..index].iter().any(|&p| next.intersects(p))
+                } else {
+                    // History with no bogies left on it does not reserve
+                    // fresh space. Never widen into a different route claim.
+                    extra == 0 || edge.lane_reservations
+                        [usize::from(lane)..usize::from(lane + width)]
+                        .iter().all(|id| id.is_none_or(|id| id == t.id || id == rear))
                 }
-                if !self.admits_span(next, [t.id, rear]) {
-                    return false;
-                }
-                for (j, mut earlier) in spans[..index].iter().copied().enumerate() {
-                    earlier.width = width;
-                    if j == 0 {
-                        earlier.lane = lane;
-                    }
-                    if next.intersects(earlier) {
-                        return false;
-                    }
-                }
+            })?;
+            if let Some(span) = spans.get_mut(index) {
+                span.lane = lane;
+                span.width = width;
             }
-            true
-        })
+            if index == 0 {
+                plan.head = lane;
+            } else {
+                plan.trail[t.trail.len() - index] = lane;
+            }
+        }
+        Some(plan)
     }
 
     /// Narrowing a stopped train cannot introduce a fresh conflict with a

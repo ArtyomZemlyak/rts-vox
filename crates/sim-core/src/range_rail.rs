@@ -123,8 +123,35 @@ fn section_probes(s0: Fx, s1: Fx) -> impl Iterator<Item = Fx> {
     })
 }
 
-fn bridge_span(samples: u32, gaps: u32) -> bool {
-    samples > 0 && gaps * 3 >= samples
+/// First free cell above the highest support under a rail. A deeper
+/// search cannot affect whether the clearance threshold has been met.
+pub fn rail_support_y(world: &World, tuning: &RailTuning, x: i32, y: i32, z: i32) -> i32 {
+    if x < 0 || z < 0 || x >= world.nx as i32 || z >= world.nz as i32 || y < 1 || y > world.ny as i32 {
+        return y;
+    }
+    let low = y.saturating_sub(tuning.bridge_min_clearance_cells).max(0);
+    for gy in (low..y).rev() {
+        if world.solid(x as u32, gy as u32, z as u32) {
+            return gy + 1;
+        }
+    }
+    low
+}
+
+/// Even a short gap on an outside lane needs a connected deck at an
+/// abutment. Quote exactly the same samples as the section builder.
+fn needs_deck(
+    tuning: &RailTuning, cs: ChordSample, lanes: u8,
+    ground_y_at: &impl Fn(i32, i32, i32) -> i32,
+) -> bool {
+    let pitch = Fx::from_int(tuning.lane_pitch_cells);
+    let y = cs.pos[1].to_int_trunc();
+    (0..lanes).any(|lane| {
+        let lat = lane_center_offset(lanes, 1, lane, pitch);
+        let x = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
+        let z = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
+        y.saturating_sub(ground_y_at(x, y, z)) >= tuning.bridge_min_clearance_cells
+    })
 }
 
 fn section_cost(tuning: &RailTuning, lanes: u8, span: Fx, bridge: bool) -> u64 {
@@ -147,15 +174,9 @@ pub fn quote_track(
     let mut price = 0u64;
     let mut any_bridge = false;
     for (s0, s1) in track_sections(total, tuning.section_len_cells) {
-        let mut samples = 0;
-        let mut gaps = 0;
-        for s in section_probes(s0, s1) {
-            let [x, y, z] = sample_lut(lut, total, s).pos.map(Fx::to_int_trunc);
-            samples += 1;
-            let gap = y.saturating_sub(ground_y_at(x, y, z));
-            gaps += u32::from(gap >= tuning.bridge_min_clearance_cells);
-        }
-        let bridge = bridge_span(samples, gaps);
+        let bridge = section_probes(s0, s1).any(|s| {
+            needs_deck(tuning, sample_lut(lut, total, s), lanes, &ground_y_at)
+        });
         any_bridge |= bridge;
         price = price.saturating_add(section_cost(tuning, lanes, s1.sub(s0), bridge));
     }
@@ -1393,15 +1414,9 @@ impl RailNetwork {
                 };
                 let (kind, bbox_min, bbox_max, trench_depth, has_roof, target_cells) =
                     self.classify_section(world, lut, tlen, s0, s1, lanes, half_w, clear_h);
-                let len_cells = (s1.sub(s0).to_int_trunc()).max(1) as u64;
-                let unit_cost = if kind == SectionKind::Bridge {
-                    self.tuning.bridge_cost_iu_per_lane_cell
-                } else {
-                    self.tuning.track_cost_iu_per_lane_cell
-                };
-                let total_cost = len_cells
-                    .saturating_mul(u64::from(lanes))
-                    .saturating_mul(unit_cost);
+                let total_cost = section_cost(
+                    &self.tuning, lanes, s1.sub(s0), kind == SectionKind::Bridge,
+                );
                 let tc = target_cells.max(1);
                 if let Some(sid) = Self::alloc_slot(
                     &mut self.sections,
@@ -1739,22 +1754,10 @@ impl RailNetwork {
             bmax[1] = bmax[1].max((cy + clear_h).min(world.ny as i32 - 1));
             bmax[2] = bmax[2].max((cz + half_w).min(world.nz as i32 - 1));
 
-            // Check gap beneath track centerline -> Bridge detection.
-            let mut drop = 0i32;
-            while drop < self.tuning.bridge_min_clearance_cells + 4 {
-                let y = cy - 1 - drop;
-                if y < 0
-                    || cx < 0
-                    || cz < 0
-                    || cx >= world.nx as i32
-                    || cz >= world.nz as i32
-                    || world.solid(cx as u32, y as u32, cz as u32)
-                {
-                    break;
-                }
-                drop += 1;
-            }
-            if drop >= self.tuning.bridge_min_clearance_cells {
+            let sample_bridge = needs_deck(&self.tuning, cs, lanes, &|x, y, z| {
+                rail_support_y(world, &self.tuning, x, y, z)
+            });
+            if sample_bridge {
                 bridge_samples += 1;
             }
 
@@ -1809,7 +1812,7 @@ impl RailNetwork {
             0
         };
         let has_roof = samples > 0 && roof_samples * 2 >= samples;
-        let kind = if bridge_span(samples, bridge_samples) {
+        let kind = if bridge_samples > 0 {
             SectionKind::Bridge
         } else if has_roof {
             SectionKind::Tunnel
@@ -1818,10 +1821,23 @@ impl RailNetwork {
         } else {
             SectionKind::Surface
         };
-        // Approximate structural cells (ballast slab + dual rail strips per lane).
+        // Approximate structural cells: solid 6-connected bridge deck (`33 * (deck_thick + 1)`
+        // per airborne lane-cell) vs ballast slab + dual rail strips on land (`P0-1` Ловушка Г).
         let len = (s1.sub(s0).to_int_trunc()).max(1) as u32;
-        let per_step = u32::from(lanes) * (pitch.to_int_trunc() as u32 / 2);
-        let target_cells = (len / 2).max(1).saturating_mul(per_step.max(4));
+        let target_cells = if kind == SectionKind::Bridge {
+            let air_len = bridge_samples.saturating_mul(CHORD_STEP_CELLS as u32).min(len);
+            let land_len = len.saturating_sub(air_len);
+            let deck_h = u32::from((self.tuning.bridge_deck_thick_cells + 1).max(1) as u16);
+            air_len
+                .saturating_mul(u32::from(lanes))
+                .saturating_mul(33)
+                .saturating_mul(deck_h)
+                .saturating_add(land_len.saturating_mul(u32::from(lanes)).saturating_mul(33))
+                .max(1)
+        } else {
+            let per_step = u32::from(lanes) * (pitch.to_int_trunc() as u32 / 2);
+            (len / 2).max(1).saturating_mul(per_step.max(4))
+        };
         (kind, bmin, bmax, avg_trench, has_roof, target_cells)
     }
 
@@ -1835,23 +1851,22 @@ impl RailNetwork {
         lanes: u8,
         dynamic_spans: &mut Vec<DynamicSpan>,
         any_bridge: bool,
-        bridge_min: [i32; 3],
-        bridge_max: [i32; 3],
+        _bridge_min: [i32; 3],
+        _bridge_max: [i32; 3],
         edge_id: u16,
     ) {
         let bed_mat = self.tuning.bed_material;
         let rail_mat = self.tuning.rail_material;
         let pitch = Fx::from_int(self.tuning.lane_pitch_cells);
+        let half_w = (i32::from(lanes) * self.tuning.lane_pitch_cells) / 2 + 4;
         let deck_thick = self.tuning.bridge_deck_thick_cells;
         let pier_spacing = self.tuning.bridge_pier_spacing_cells;
         let pier_half = self.tuning.bridge_pier_width_cells / 2;
         let mut piers: Vec<RangeBlock> = Vec::new();
         let mut last_pier_s = -pier_spacing;
-        let mut bridge_deck_top = if any_bridge {
-            bridge_min[1].saturating_add(deck_thick).saturating_add(1)
-        } else {
-            0
-        };
+        let mut air_min = [i32::MAX; 3];
+        let mut air_max = [i32::MIN; 3];
+        let mut slice_cols: Vec<(i32, i32, bool)> = Vec::with_capacity(96);
 
         for &sid in section_ids {
             let Some(Some(sec)) = self.sections.get_mut(sid as usize) else {
@@ -1860,66 +1875,116 @@ impl RailNetwork {
             let is_bridge = sec.kind == SectionKind::Bridge;
             let mut placed = 0u32;
             let mut s = sec.s0;
-            let step = Fx::from_int(2);
-            let lat_step = if is_bridge { 2usize } else { 4usize };
+            let step = Fx::from_int(if is_bridge { 1 } else { 2 });
             while s <= sec.s1 {
                 let cs = sample_lut(lut, total_len, s);
+                let prev_cs = if is_bridge && s > Fx::ZERO {
+                    Some(sample_lut(lut, total_len, s.sub(Fx::from_int(1)).max(Fx::ZERO)))
+                } else {
+                    None
+                };
                 let cy = cs.pos[1].to_int_trunc();
+                let y_deck_bot = (cy - deck_thick).max(1);
+                let y_top = cy.min(world.ny as i32 - 2);
+                let mut step_airborne = false;
+
                 for lane in 0..lanes {
                     let lat_center = lane_center_offset(lanes, 1, lane, pitch);
-                    for d_lat in (-16..=16).step_by(lat_step) {
-                        let lat = lat_center.add(Fx::from_int(d_lat));
-                        let wx = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
-                        let wz = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
-                        if wx < 1
-                            || wz < 1
-                            || wx >= world.nx as i32 - 1
-                            || wz >= world.nz as i32 - 1
-                        {
-                            continue;
+                    if is_bridge {
+                        // Solid 6-connected monolithic deck slice with Manhattan bridging for
+                        // diagonal and curved bridges (`P0-1` Ловушка Б).
+                        collect_bridge_lane_slice(cs, prev_cs, lat_center, &mut slice_cols);
+                        for &(wx, wz, is_rail) in &slice_cols {
+                            if wx < 1
+                                || wz < 1
+                                || wx >= world.nx as i32 - 1
+                                || wz >= world.nz as i32 - 1
+                            {
+                                continue;
+                            }
+                            for y in y_deck_bot..=y_top {
+                                let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
+                                if !world.solid(wx as u32, y as u32, wz as u32) {
+                                    world.queue_edit(Edit::put(wx as u32, y as u32, wz as u32, mat));
+                                    placed += 1;
+                                }
+                            }
                         }
-                        let is_rail = (d_lat.abs() - 10).abs() <= 2;
-                        let y_bot = if is_bridge { (cy - deck_thick).max(1) } else { (cy - 2).max(1) };
-                        let y_top = cy.min(world.ny as i32 - 2);
-                        if is_bridge {
-                            bridge_deck_top = bridge_deck_top.max(y_top + 1);
-                        }
-                        for y in y_bot..=y_top {
-                            let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
-                            if !world.solid(wx as u32, y as u32, wz as u32) {
-                                world.queue_edit(Edit::put(wx as u32, y as u32, wz as u32, mat));
-                                placed += 1;
+                    } else {
+                        for d_lat in (-16..=16).step_by(4) {
+                            let lat = lat_center.add(Fx::from_int(d_lat));
+                            let wx = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
+                            let wz = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
+                            if wx < 1
+                                || wz < 1
+                                || wx >= world.nx as i32 - 1
+                                || wz >= world.nz as i32 - 1
+                            {
+                                continue;
+                            }
+                            let is_rail = (d_lat.abs() - 10).abs() <= 2;
+                            let y_bot = (cy - 2).max(1);
+                            for y in y_bot..=y_top {
+                                let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
+                                if !world.solid(wx as u32, y as u32, wz as u32) {
+                                    world.queue_edit(Edit::put(wx as u32, y as u32, wz as u32, mat));
+                                    placed += 1;
+                                }
                             }
                         }
                     }
+                    if is_bridge {
+                        let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
+                        let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
+                        let cg = pier_column_ground(world, cx, cz, y_deck_bot, rail_mat, bed_mat);
+                        if y_deck_bot > cg + 2 {
+                            step_airborne = true;
+                        }
+                    }
                 }
-                // Stamp bridge piers down to solid ground across all lanes at `pier_spacing` intervals.
+                if step_airborne {
+                    let cx0 = cs.pos[0].to_int_trunc();
+                    let cz0 = cs.pos[2].to_int_trunc();
+                    let rx = cs.right[0].abs().mul(Fx::from_int(half_w)).to_int_trunc()
+                        + cs.tangent[0].abs().mul(Fx::from_int(8)).to_int_trunc()
+                        + 2;
+                    let rz = cs.right[2].abs().mul(Fx::from_int(half_w)).to_int_trunc()
+                        + cs.tangent[2].abs().mul(Fx::from_int(8)).to_int_trunc()
+                        + 2;
+                    air_min[0] = air_min[0].min(cx0 - rx);
+                    air_min[1] = air_min[1].min(y_deck_bot);
+                    air_min[2] = air_min[2].min(cz0 - rz);
+                    air_max[0] = air_max[0].max(cx0 + rx);
+                    air_max[1] = air_max[1].max(y_top + 1);
+                    air_max[2] = air_max[2].max(cz0 + rz);
+                }
+                // Stamp bridge piers down to per-column natural terrain ground across all lanes.
                 let si = s.to_int_trunc();
                 if is_bridge && si - last_pier_s >= pier_spacing {
-                    last_pier_s = si;
-                    let y_deck_bot = (cy - deck_thick).max(1);
+                    let mut stamped_any_pier = false;
                     for lane in 0..lanes {
                         let lat_center = lane_center_offset(lanes, 1, lane, pitch);
                         let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
                         let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
-                        let mut y_ground = y_deck_bot - 1;
-                        while y_ground > 1
-                            && cx > 0
-                            && cz > 0
-                            && cx < world.nx as i32
-                            && cz < world.nz as i32
-                            && !world.solid(cx as u32, y_ground as u32, cz as u32)
-                        {
-                            y_ground -= 1;
+                        let px0 = (cx - pier_half).max(1);
+                        let px1 = (cx + pier_half).min(world.nx as i32 - 1);
+                        let pz0 = (cz - pier_half).max(1);
+                        let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
+                        let mut min_y_ground = y_deck_bot;
+                        for z in pz0..pz1 {
+                            for x in px0..px1 {
+                                let g = pier_column_ground(world, x, z, y_deck_bot, rail_mat, bed_mat);
+                                if g < min_y_ground {
+                                    min_y_ground = g;
+                                }
+                            }
                         }
-                        if y_deck_bot > y_ground + 2 {
-                            let px0 = (cx - pier_half).max(1);
-                            let px1 = (cx + pier_half).min(world.nx as i32 - 1);
-                            let pz0 = (cz - pier_half).max(1);
-                            let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
-                            for y in y_ground..y_deck_bot {
-                                for z in pz0..pz1 {
-                                    for x in px0..px1 {
+                        if y_deck_bot > min_y_ground + 2 {
+                            stamped_any_pier = true;
+                            for z in pz0..pz1 {
+                                for x in px0..px1 {
+                                    let g = pier_column_ground(world, x, z, y_deck_bot, rail_mat, bed_mat);
+                                    for y in g..y_deck_bot {
                                         if !world.solid(x as u32, y as u32, z as u32) {
                                             world.queue_edit(Edit::put(x as u32, y as u32, z as u32, rail_mat));
                                         }
@@ -1927,11 +1992,14 @@ impl RailNetwork {
                                 }
                             }
                             piers.push(RangeBlock {
-                                min: [px0, y_ground, pz0],
+                                min: [px0, min_y_ground, pz0],
                                 max: [px1, y_deck_bot, pz1],
                                 material: rail_mat,
                             });
                         }
+                    }
+                    if stamped_any_pier {
+                        last_pier_s = si;
                     }
                 }
                 if s == sec.s1 {
@@ -1944,21 +2012,21 @@ impl RailNetwork {
             sec.intact_cells = placed.max(1);
         }
 
-        if any_bridge && !piers.is_empty() && bridge_min[0] < bridge_max[0] {
+        if any_bridge && !piers.is_empty() && air_min[0] < air_max[0] {
             let span_idx = dynamic_spans.len();
-            // Inclusive of top rail layer `y == cy` (`max[1] = bridge_deck_top`) so pier
-            // collapse detaches the rails too and immediately breaks track integrity!
+            // Bound `DynamicSpan.deck` strictly to the actual airborne canyon span (`±8` abutment
+            // overlap, `P0-1` Ловушка Г) so pier collapse drops the viaduct without carving rock banks.
             dynamic_spans.push(DynamicSpan {
                 deck: RangeBlock {
                     min: [
-                        bridge_min[0].max(0),
-                        bridge_min[1].max(0),
-                        bridge_min[2].max(0),
+                        air_min[0].max(0),
+                        air_min[1].max(0),
+                        air_min[2].max(0),
                     ],
                     max: [
-                        bridge_max[0].min(world.nx as i32),
-                        bridge_deck_top.min(world.ny as i32),
-                        bridge_max[2].min(world.nz as i32),
+                        air_max[0].min(world.nx as i32),
+                        air_max[1].min(world.ny as i32),
+                        air_max[2].min(world.nz as i32),
                     ],
                     material: rail_mat,
                 },
@@ -2037,121 +2105,72 @@ impl RailNetwork {
 
             let sec = self.sections[sid].as_mut().unwrap();
             sec.state = SectionState::Building;
-            let len_steps = ((sec.s1.sub(sec.s0).to_int_trunc()) / 2).max(1) as u32;
             let lanes = sec.lanes;
             let is_bridge = sec.kind == SectionKind::Bridge;
-            let lat_step = if is_bridge { 2usize } else { 4usize };
-            let pier_step_stride = (pier_spacing / 2).max(1) as u32;
+            let s_step: i32 = if is_bridge { 1 } else { 2 };
+            let len_steps = ((sec.s1.sub(sec.s0).to_int_trunc()) / s_step).max(1) as u32;
+            let pier_step_stride = (pier_spacing / s_step).max(1) as u32;
+            let mut slice_cols: Vec<(i32, i32, bool)> = Vec::with_capacity(96);
 
             while sec.build_cursor <= len_steps && budget > 0 {
                 let s = sec
                     .s0
-                    .add(Fx::from_int((sec.build_cursor * 2) as i32))
+                    .add(Fx::from_int((sec.build_cursor * s_step as u32) as i32))
                     .min(sec.s1);
                 let cs = sample_lut(&lut, edge_total_len, s);
+                let prev_cs = if is_bridge && s > Fx::ZERO {
+                    Some(sample_lut(
+                        &lut,
+                        edge_total_len,
+                        s.sub(Fx::from_int(1)).max(Fx::ZERO),
+                    ))
+                } else {
+                    None
+                };
                 let cy = cs.pos[1].to_int_trunc();
+                let y_deck_bot = (cy - deck_thick).max(1);
+                let y_top = cy.min(world.ny as i32 - 2);
+                let is_pier_step = is_bridge
+                    && (sec.build_cursor == 0
+                        || sec.build_cursor == len_steps
+                        || sec.build_cursor % pier_step_stride == 0);
                 let mut affordable = true;
                 let mut slice_complete = true;
 
                 for lane in 0..lanes {
                     let lat_center = lane_center_offset(lanes, 1, lane, pitch);
-                    for d_lat in (-16..=16).step_by(lat_step) {
-                        if budget == 0 {
-                            slice_complete = false;
-                            break;
-                        }
-                        let lat = lat_center.add(Fx::from_int(d_lat));
-                        let wx = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
-                        let wz = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
-                        if wx < 1
-                            || wz < 1
-                            || wx >= world.nx as i32 - 1
-                            || wz >= world.nz as i32 - 1
-                        {
-                            continue;
-                        }
-                        let is_rail = (d_lat.abs() - 10).abs() <= 2;
-                        let y_bot = if is_bridge {
-                            (cy - deck_thick).max(1)
-                        } else {
-                            (cy - 1).max(1)
-                        };
-                        let y_top = cy.min(world.ny as i32 - 2);
-                        for y in y_bot..=y_top {
-                            if budget == 0 {
-                                slice_complete = false;
-                                break;
-                            }
-                            let key = [wx as u32, y as u32, wz as u32];
-                            if world.solid(key[0], key[1], key[2])
-                                || in_unit(wx, y, wz)
-                                || !queued_this_tick.insert(key)
-                            {
-                                continue;
-                            }
-                            let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
-                            let cost = if mat == rail_mat { rail_cost } else { bed_cost };
-                            if ledger.held(store_id) < cost
-                                || !ledger.can_deposit_ground(ground_id, cost)
-                            {
-                                queued_this_tick.remove(&key);
-                                affordable = false;
-                                slice_complete = false;
-                                break;
-                            }
-                            let moved = ledger.transfer(store_id, ground_id, cost);
-                            if moved == cost {
-                                let ok = ledger.unreveal_ground(ground_id, cost);
-                                debug_assert!(ok);
-                                world.queue_edit(Edit::put(key[0], key[1], key[2], mat));
-                                sec.paid_matter = sec.paid_matter.saturating_add(cost);
-                                sec.placed_cells = sec.placed_cells.saturating_add(1);
-                                sec.intact_cells = sec.intact_cells.saturating_add(1);
-                                budget -= 1;
-                            }
-                        }
-                        if !affordable || !slice_complete {
-                            break;
-                        }
-                    }
-                    if !affordable || !slice_complete {
-                        break;
-                    }
-                    // Budgeted, matter-conserved bridge pier construction at pier intervals:
-                    // scan down through already-placed `rail_mat`/`bed_mat` pier voxels to
-                    // reach natural terrain ground (`P1-01`).
-                    if is_bridge
-                        && (sec.build_cursor == 0
-                            || sec.build_cursor == len_steps
-                            || sec.build_cursor % pier_step_stride == 0)
-                    {
-                        let y_deck_bot = (cy - deck_thick).max(1);
+                    // STEP 1 (PIER FIRST, `P0-1` Ловушка В): On bridge pier steps, build the pier
+                    // bottom-up from per-column natural ground all the way to `y_deck_bot` BEFORE
+                    // placing any deck slice voxels so zero unanchored deck voxels exist on any tick!
+                    if is_pier_step {
                         let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
                         let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
-                        let mut y_ground = y_deck_bot - 1;
-                        while y_ground > 1
-                            && cx > 0
-                            && cz > 0
-                            && cx < world.nx as i32
-                            && cz < world.nz as i32
-                            && {
-                                let m = world.material(cx as u32, y_ground as u32, cz as u32);
-                                m == AIR || m == rail_mat || m == bed_mat
+                        let px0 = (cx - pier_half).max(1);
+                        let px1 = (cx + pier_half).min(world.nx as i32 - 1);
+                        let pz0 = (cz - pier_half).max(1);
+                        let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
+                        let mut min_y_ground = y_deck_bot;
+                        for z in pz0..pz1 {
+                            for x in px0..px1 {
+                                let g = pier_column_ground(world, x, z, y_deck_bot, rail_mat, bed_mat);
+                                if g < min_y_ground {
+                                    min_y_ground = g;
+                                }
                             }
-                        {
-                            y_ground -= 1;
                         }
-                        if y_deck_bot > y_ground + 2 {
-                            let px0 = (cx - pier_half).max(1);
-                            let px1 = (cx + pier_half).min(world.nx as i32 - 1);
-                            let pz0 = (cz - pier_half).max(1);
-                            let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
-                            'pier: for y in y_ground..y_deck_bot {
+                        if y_deck_bot > min_y_ground + 2 {
+                            'pier: for y in min_y_ground..y_deck_bot {
                                 for z in pz0..pz1 {
                                     for x in px0..px1 {
                                         if budget == 0 {
                                             slice_complete = false;
                                             break 'pier;
+                                        }
+                                        let g = pier_column_ground(
+                                            world, x, z, y_deck_bot, rail_mat, bed_mat,
+                                        );
+                                        if y < g {
+                                            continue;
                                         }
                                         let k = [x as u32, y as u32, z as u32];
                                         if world.solid(k[0], k[1], k[2])
@@ -2188,6 +2207,121 @@ impl RailNetwork {
                             }
                         }
                     }
+
+                    // STEP 2: Place deck/bed slice. For `is_bridge`, `collect_bridge_lane_slice`
+                    // orders columns center-outward (`0, -1, 1, ..., -16, 16`) with 6-connected
+                    // Manhattan bridging to both `d_lat ± 1` and `prev_s`, so every partial-budget
+                    // tick remains 100% 6-connected to the finished pier or prior solid slice!
+                    if is_bridge {
+                        collect_bridge_lane_slice(cs, prev_cs, lat_center, &mut slice_cols);
+                        for &(wx, wz, is_rail) in &slice_cols {
+                            if budget == 0 {
+                                slice_complete = false;
+                                break;
+                            }
+                            if wx < 1
+                                || wz < 1
+                                || wx >= world.nx as i32 - 1
+                                || wz >= world.nz as i32 - 1
+                            {
+                                continue;
+                            }
+                            for y in y_deck_bot..=y_top {
+                                if budget == 0 {
+                                    slice_complete = false;
+                                    break;
+                                }
+                                let key = [wx as u32, y as u32, wz as u32];
+                                if world.solid(key[0], key[1], key[2])
+                                    || in_unit(wx, y, wz)
+                                    || !queued_this_tick.insert(key)
+                                {
+                                    continue;
+                                }
+                                let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
+                                let cost = if mat == rail_mat { rail_cost } else { bed_cost };
+                                if ledger.held(store_id) < cost
+                                    || !ledger.can_deposit_ground(ground_id, cost)
+                                {
+                                    queued_this_tick.remove(&key);
+                                    affordable = false;
+                                    slice_complete = false;
+                                    break;
+                                }
+                                let moved = ledger.transfer(store_id, ground_id, cost);
+                                if moved == cost {
+                                    let ok = ledger.unreveal_ground(ground_id, cost);
+                                    debug_assert!(ok);
+                                    world.queue_edit(Edit::put(key[0], key[1], key[2], mat));
+                                    sec.paid_matter = sec.paid_matter.saturating_add(cost);
+                                    sec.placed_cells = sec.placed_cells.saturating_add(1);
+                                    sec.intact_cells = sec.intact_cells.saturating_add(1);
+                                    budget -= 1;
+                                }
+                            }
+                            if !affordable || !slice_complete {
+                                break;
+                            }
+                        }
+                    } else {
+                        for d_lat in (-16..=16).step_by(4) {
+                            if budget == 0 {
+                                slice_complete = false;
+                                break;
+                            }
+                            let lat = lat_center.add(Fx::from_int(d_lat));
+                            let wx = cs.pos[0].add(cs.right[0].mul(lat)).to_int_trunc();
+                            let wz = cs.pos[2].add(cs.right[2].mul(lat)).to_int_trunc();
+                            if wx < 1
+                                || wz < 1
+                                || wx >= world.nx as i32 - 1
+                                || wz >= world.nz as i32 - 1
+                            {
+                                continue;
+                            }
+                            let is_rail = (d_lat.abs() - 10).abs() <= 2;
+                            let y_bot = (cy - 1).max(1);
+                            for y in y_bot..=y_top {
+                                if budget == 0 {
+                                    slice_complete = false;
+                                    break;
+                                }
+                                let key = [wx as u32, y as u32, wz as u32];
+                                if world.solid(key[0], key[1], key[2])
+                                    || in_unit(wx, y, wz)
+                                    || !queued_this_tick.insert(key)
+                                {
+                                    continue;
+                                }
+                                let mat = if y == y_top && is_rail { rail_mat } else { bed_mat };
+                                let cost = if mat == rail_mat { rail_cost } else { bed_cost };
+                                if ledger.held(store_id) < cost
+                                    || !ledger.can_deposit_ground(ground_id, cost)
+                                {
+                                    queued_this_tick.remove(&key);
+                                    affordable = false;
+                                    slice_complete = false;
+                                    break;
+                                }
+                                let moved = ledger.transfer(store_id, ground_id, cost);
+                                if moved == cost {
+                                    let ok = ledger.unreveal_ground(ground_id, cost);
+                                    debug_assert!(ok);
+                                    world.queue_edit(Edit::put(key[0], key[1], key[2], mat));
+                                    sec.paid_matter = sec.paid_matter.saturating_add(cost);
+                                    sec.placed_cells = sec.placed_cells.saturating_add(1);
+                                    sec.intact_cells = sec.intact_cells.saturating_add(1);
+                                    budget -= 1;
+                                }
+                            }
+                            if !affordable || !slice_complete {
+                                break;
+                            }
+                        }
+                    }
+                    if !affordable || !slice_complete {
+                        break;
+                    }
                 }
                 if !affordable || !slice_complete {
                     break;
@@ -2198,65 +2332,84 @@ impl RailNetwork {
                 sec.target_cells = sec.placed_cells.max(1);
                 sec.intact_cells = sec.placed_cells.max(1);
                 sec.state = SectionState::Operational;
-                // Register or extend collapsible piers + DynamicSpan for EVERY bridge section!
-                // Scan down skipping already-placed `rail_mat`/`bed_mat` piers so `y_ground`
-                // resolves to natural terrain floor (`P1-01`).
+                // Register or extend collapsible piers + airborne-bounded `DynamicSpan` (`P0-1`).
                 if is_bridge {
                     let s0 = sec.s0;
                     let s1 = sec.s1;
-                    let bmin = sec.bbox_min;
-                    let bmax = sec.bbox_max;
+                    let half_w = (i32::from(lanes) * self.tuning.lane_pitch_cells) / 2 + 4;
                     let mut piers = Vec::new();
-                    let mut deck_top = bmin[1] + deck_thick + 1;
+                    let mut air_min = [i32::MAX; 3];
+                    let mut air_max = [i32::MIN; 3];
                     let mut step_idx = 0u32;
                     while step_idx <= len_steps {
-                        if step_idx == 0
+                        let sp = s0
+                            .add(Fx::from_int((step_idx * s_step as u32) as i32))
+                            .min(s1);
+                        let cs = sample_lut(&lut, edge_total_len, sp);
+                        let cy = cs.pos[1].to_int_trunc();
+                        let y_deck_bot = (cy - deck_thick).max(1);
+                        let y_top = cy.min(world.ny as i32 - 2);
+                        let want_pier = step_idx == 0
                             || step_idx == len_steps
-                            || step_idx % pier_step_stride == 0
-                        {
-                            let sp = s0.add(Fx::from_int((step_idx * 2) as i32)).min(s1);
-                            let cs = sample_lut(&lut, edge_total_len, sp);
-                            let cy = cs.pos[1].to_int_trunc();
-                            deck_top = deck_top.max(cy.min(world.ny as i32 - 2) + 1);
-                            let y_deck_bot = (cy - deck_thick).max(1);
-                            for lane in 0..lanes {
-                                let lat_center = lane_center_offset(lanes, 1, lane, pitch);
-                                let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
-                                let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
-                                let mut y_ground = y_deck_bot - 1;
-                                while y_ground > 1
-                                    && cx > 0
-                                    && cz > 0
-                                    && cx < world.nx as i32
-                                    && cz < world.nz as i32
-                                    && {
-                                        let m = world.material(cx as u32, y_ground as u32, cz as u32);
-                                        m == AIR || m == rail_mat || m == bed_mat
+                            || step_idx % pier_step_stride == 0;
+                        let mut step_airborne = false;
+                        for lane in 0..lanes {
+                            let lat_center = lane_center_offset(lanes, 1, lane, pitch);
+                            let cx = cs.pos[0].add(cs.right[0].mul(lat_center)).to_int_trunc();
+                            let cz = cs.pos[2].add(cs.right[2].mul(lat_center)).to_int_trunc();
+                            let cg = pier_column_ground(world, cx, cz, y_deck_bot, rail_mat, bed_mat);
+                            if y_deck_bot > cg + 2 {
+                                step_airborne = true;
+                            }
+                            if want_pier {
+                                let px0 = (cx - pier_half).max(1);
+                                let px1 = (cx + pier_half).min(world.nx as i32 - 1);
+                                let pz0 = (cz - pier_half).max(1);
+                                let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
+                                let mut min_y_ground = y_deck_bot;
+                                for z in pz0..pz1 {
+                                    for x in px0..px1 {
+                                        let g = pier_column_ground(
+                                            world, x, z, y_deck_bot, rail_mat, bed_mat,
+                                        );
+                                        if g < min_y_ground {
+                                            min_y_ground = g;
+                                        }
                                     }
-                                {
-                                    y_ground -= 1;
                                 }
-                                if y_deck_bot > y_ground + 2 {
-                                    let px0 = (cx - pier_half).max(1);
-                                    let px1 = (cx + pier_half).min(world.nx as i32 - 1);
-                                    let pz0 = (cz - pier_half).max(1);
-                                    let pz1 = (cz + pier_half).min(world.nz as i32 - 1);
+                                if y_deck_bot > min_y_ground + 2 {
                                     piers.push(RangeBlock {
-                                        min: [px0, y_ground, pz0],
+                                        min: [px0, min_y_ground, pz0],
                                         max: [px1, y_deck_bot, pz1],
                                         material: rail_mat,
                                     });
                                 }
                             }
                         }
+                        if step_airborne {
+                            let cx0 = cs.pos[0].to_int_trunc();
+                            let cz0 = cs.pos[2].to_int_trunc();
+                            let rx = cs.right[0].abs().mul(Fx::from_int(half_w)).to_int_trunc()
+                                + cs.tangent[0].abs().mul(Fx::from_int(8)).to_int_trunc()
+                                + 2;
+                            let rz = cs.right[2].abs().mul(Fx::from_int(half_w)).to_int_trunc()
+                                + cs.tangent[2].abs().mul(Fx::from_int(8)).to_int_trunc()
+                                + 2;
+                            air_min[0] = air_min[0].min(cx0 - rx);
+                            air_min[1] = air_min[1].min(y_deck_bot);
+                            air_min[2] = air_min[2].min(cz0 - rz);
+                            air_max[0] = air_max[0].max(cx0 + rx);
+                            air_max[1] = air_max[1].max(y_top + 1);
+                            air_max[2] = air_max[2].max(cz0 + rz);
+                        }
                         step_idx += 1;
                     }
-                    if !piers.is_empty() && bmin[0] < bmax[0] {
-                        let dmin = [bmin[0].max(0), bmin[1].max(0), bmin[2].max(0)];
+                    if !piers.is_empty() && air_min[0] < air_max[0] {
+                        let dmin = [air_min[0].max(0), air_min[1].max(0), air_min[2].max(0)];
                         let dmax = [
-                            bmax[0].min(world.nx as i32),
-                            deck_top.min(world.ny as i32),
-                            bmax[2].min(world.nz as i32),
+                            air_max[0].min(world.nx as i32),
+                            air_max[1].min(world.ny as i32),
+                            air_max[2].min(world.nz as i32),
                         ];
                         if let Some(existing_idx) = edge_span_idx {
                             if let Some(span) = dynamic_spans.get_mut(existing_idx) {
@@ -2943,6 +3096,10 @@ impl RailNetwork {
         }
         let edge = self.edges.get(usize::from(t.edge))?.as_ref()?;
         let width = t.lanes.max(lanes_w);
+        if !t.trail.is_empty() {
+            return self.joining_lanes(t, width, t.occupied_length(), t.id)
+                .map(|plan| plan.head);
+        }
         // A lane shared longitudinally can show the ID of another car
         // ahead or behind. Width eligibility is for the queue. The final
         // delivery also checks the actual extension before payment.
@@ -3007,13 +3164,12 @@ impl RailNetwork {
         if length <= 0 || room < extended {
             return Err("not enough track behind train");
         }
-        let new_off = self.joining_lane(t, new_lanes, extended, train_id)
+        let plan = self.joining_lanes(t, new_lanes, extended, train_id)
             .ok_or("no clearance for new car")?;
         let car = build()?;
         debug_assert_eq!((car.lanes_w, car.length_cells), (lanes_w, length));
         let t_mut = self.trains[usize::from(train_id)].as_mut().unwrap();
-        t_mut.lanes = new_lanes;
-        t_mut.lane_offset = new_off;
+        plan.install(t_mut);
         if car.role == CarRole::TunnelBorer
             && t_mut
                 .cars
@@ -3045,7 +3201,6 @@ impl RailNetwork {
             lead_allied,
             lead_cars,
             lead_clen,
-            lead_trail_edges,
         ) = {
             let lead = self
                 .trains
@@ -3058,7 +3213,6 @@ impl RailNetwork {
                 return Err("lead train must be stopped");
             }
             let clen = lead.occupied_length();
-            let trail_edges: Vec<u16> = lead.trail.iter().map(|&(pe, _, _)| pe).collect();
             (
                 lead.edge,
                 lead.s,
@@ -3067,7 +3221,6 @@ impl RailNetwork {
                 lead.allied,
                 lead.cars.len(),
                 clen,
-                trail_edges,
             )
         };
         let (rear_edge, rear_s, rear_lanes, rear_allied, rear_cars) = {
@@ -3098,18 +3251,6 @@ impl RailNetwork {
         if new_lanes > edge_lanes {
             return Err("combined consist wider than track");
         }
-        if new_lanes > lead_lanes {
-            for &pe in &lead_trail_edges {
-                let pe_lanes = self
-                    .edges
-                    .get(usize::from(pe))
-                    .and_then(|e| e.as_ref())
-                    .map_or(0, |e| e.lanes);
-                if new_lanes > pe_lanes {
-                    return Err("combined consist wider than trailing track");
-                }
-            }
-        }
         // Check physical proximity (either on the same edge within tail+160 cells, or world distance <= 200 cells).
         let close = if lead_edge == rear_edge {
             let tail_s = if lead_dir >= 0 {
@@ -3136,7 +3277,7 @@ impl RailNetwork {
         let rear = self.trains[usize::from(rear_id)].as_ref().expect("verified rear");
         let extended = lead_clen.add(Fx::from_int(self.tuning.coupler_gap_cells))
             .add(rear.occupied_length());
-        let new_off = self.joining_lane(lead, new_lanes, extended, rear_id)
+        let plan = self.joining_lanes(lead, new_lanes, extended, rear_id)
             .ok_or("no free lanes for coupled consist")?;
         for depot in &mut self.depots {
             for order in &mut depot.queue {
@@ -3148,8 +3289,7 @@ impl RailNetwork {
         let rear_taken = self.trains[usize::from(rear_id)].take().expect("verified rear");
         let gap = self.tuning.coupler_gap_cells;
         if let Some(Some(lead)) = self.trains.get_mut(usize::from(lead_id)) {
-            lead.lanes = new_lanes;
-            lead.lane_offset = new_off;
+            plan.install(lead);
             for car in rear_taken.cars {
                 if car.role == CarRole::TunnelBorer
                     && lead
@@ -3190,7 +3330,12 @@ impl RailNetwork {
         let lead = self.edges.get(usize::from(t.edge))
             .and_then(Option::as_ref).ok_or("lead edge missing")?;
         let lead_off = t.lane_offset + t.lanes.saturating_sub(width) / 2;
-        if t.lanes < width || lead_off.saturating_add(width) > lead.lanes {
+        if t.lanes < width || lead_off.saturating_add(width) > lead.lanes
+            || t.trail.iter().any(|&(id, _, off)| {
+                self.edges.get(usize::from(id)).and_then(Option::as_ref)
+                    .is_none_or(|e| off.saturating_add(t.lanes) > e.lanes)
+            })
+        {
             return Err("lead no longer fits its reservation");
         }
         let (_, edge_id, center, off, dir) = self.sample_car_point(t, last.offset_s)
@@ -5495,4 +5640,109 @@ pub fn derail_impulse(
 #[inline]
 pub fn mounted_world_yaw(deck_head: i32, yaw_offset: i32) -> i32 {
     angle::norm(deck_head.wrapping_add(yaw_offset))
+}
+#[inline]
+fn push_slice_col(out: &mut Vec<(i32, i32, bool)>, x: i32, z: i32, is_rail: bool) {
+    if let Some(existing) = out.iter_mut().find(|c| c.0 == x && c.1 == z) {
+        existing.2 |= is_rail;
+    } else {
+        out.push((x, z, is_rail));
+    }
+}
+
+/// Emit a 6-connected Manhattan bridge from `from` (exclusive unless `from == to`) to `to`
+/// (inclusive), guaranteeing zero diagonal disconnects or moiré holes on angled/curved bridges.
+#[inline]
+fn emit_manhattan_columns(
+    from: (i32, i32),
+    to: (i32, i32),
+    is_rail: bool,
+    out: &mut Vec<(i32, i32, bool)>,
+) {
+    let (mut mx, mut mz) = from;
+    if mx == to.0 && mz == to.1 {
+        push_slice_col(out, to.0, to.1, is_rail);
+        return;
+    }
+    while mx != to.0 {
+        mx += (to.0 - mx).signum();
+        push_slice_col(out, mx, mz, is_rail);
+    }
+    while mz != to.1 {
+        mz += (to.1 - mz).signum();
+        push_slice_col(out, mx, mz, is_rail);
+    }
+}
+
+/// Collect a 100% 6-connected solid bridge lane cross-section (`d_lat = -16..=16`), ordered
+/// center-outward (`0, -1, +1, ..., -16, +16`) with Manhattan bridging to both the adjacent
+/// lateral column and the prior longitudinal slice `prev_cs` (`P0-1` Ловушки Б, В).
+fn collect_bridge_lane_slice(
+    cs: ChordSample,
+    prev_cs: Option<ChordSample>,
+    lat_center: Fx,
+    out: &mut Vec<(i32, i32, bool)>,
+) {
+    out.clear();
+    let sample_xz = |s: ChordSample, lat: Fx| -> (i32, i32) {
+        (
+            s.pos[0].add(s.right[0].mul(lat)).to_int_trunc(),
+            s.pos[2].add(s.right[2].mul(lat)).to_int_trunc(),
+        )
+    };
+    let c0 = sample_xz(cs, lat_center);
+    if let Some(pcs) = prev_cs {
+        let p0 = sample_xz(pcs, lat_center);
+        emit_manhattan_columns(p0, c0, false, out);
+    } else {
+        push_slice_col(out, c0.0, c0.1, false);
+    }
+    let mut prev_neg = c0;
+    let mut prev_pos = c0;
+    for k in 1..=16i32 {
+        let is_rail = (k - 10).abs() <= 2;
+        let lat_neg = lat_center.add(Fx::from_int(-k));
+        let cur_neg = sample_xz(cs, lat_neg);
+        emit_manhattan_columns(prev_neg, cur_neg, is_rail, out);
+        if let Some(pcs) = prev_cs {
+            let p_neg = sample_xz(pcs, lat_neg);
+            emit_manhattan_columns(p_neg, cur_neg, is_rail, out);
+        }
+        prev_neg = cur_neg;
+
+        let lat_pos = lat_center.add(Fx::from_int(k));
+        let cur_pos = sample_xz(cs, lat_pos);
+        emit_manhattan_columns(prev_pos, cur_pos, is_rail, out);
+        if let Some(pcs) = prev_cs {
+            let p_pos = sample_xz(pcs, lat_pos);
+            emit_manhattan_columns(p_pos, cur_pos, is_rail, out);
+        }
+        prev_pos = cur_pos;
+    }
+}
+
+/// Scan downward from `y_deck_bot - 1` skipping `AIR`, `rail_mat`, and `bed_mat` to find the
+/// natural terrain support Y for a single bridge pier column `(x, z)` (`P0-1` Ловушка В).
+#[inline]
+fn pier_column_ground(
+    world: &World,
+    x: i32,
+    z: i32,
+    y_deck_bot: i32,
+    rail_mat: u16,
+    bed_mat: u16,
+) -> i32 {
+    let mut y = y_deck_bot - 1;
+    if x <= 0 || z <= 0 || x >= world.nx as i32 || z >= world.nz as i32 {
+        return y.max(1);
+    }
+    while y > 1 {
+        let m = world.material(x as u32, y as u32, z as u32);
+        if m == AIR || m == rail_mat || m == bed_mat {
+            y -= 1;
+        } else {
+            break;
+        }
+    }
+    y
 }

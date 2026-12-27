@@ -887,6 +887,9 @@ impl BlastRange {
     pub fn production_accessible_matter(&self, id: usize) -> Option<Amount> {
         let factory = self.units.get(id).filter(|u| u.status.alive)?;
         let allied = self.allied(id);
+        if factory.kind == RangeUnitKind::RailFieldFactory && self.rail_factory_disabled(id) {
+            return Some(0);
+        }
         if factory.kind == RangeUnitKind::RailDepot {
             // Depot assembly debits the side store only, at delivery.
             return Some(self.side_store(allied).map_or(0, |(held, _)| held));
@@ -1364,7 +1367,7 @@ impl BlastRange {
         if self.economic_power.as_ref().is_none_or(|(tick, _)| *tick != self.tick) {
             self.economic_power = Some((self.tick, self.construction_power_networks()));
         }
-        let powered: Vec<_> = (0..self.units.len()).map(|id| self.economic_power_tick(id)).collect();
+        let mut powered: Vec<_> = (0..self.units.len()).map(|id| self.economic_power_tick(id)).collect();
         let open = self.production_open();
         let sides: Vec<bool> = (0..self.units.len()).map(|id| self.allied(id)).collect();
         let supply = self.mining.as_ref().and_then(|m| m.data().production.as_ref())
@@ -1412,6 +1415,14 @@ impl BlastRange {
         if let Some(r) = &self.rails {
             for (&muid, &(tid, _, _, _)) in &r.mounted_to_car {
                 if self.units.get(muid).is_some_and(|u| u.status.alive && u.kind == RangeUnitKind::RailFieldFactory) {
+                    if self.rail_factory_disabled(muid) {
+                        // Do not debit a wagon, a commander or the unmounted
+                        // base path. A fully paid product must also wait.
+                        powered[muid] = false;
+                        moving_rail_factories.insert(muid);
+                        onboard_wagons.insert(muid, Vec::new());
+                        continue;
+                    }
                     if let Some(Some(t)) = r.trains.get(usize::from(tid)) {
                         if !t.can_transfer(&r.tuning) {
                             moving_rail_factories.insert(muid);
