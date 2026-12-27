@@ -310,7 +310,7 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let scatter = select(1.0, diffuse_scatter(normal, view_dir, sun, roughness), shared_light);
     let direct_vis = select(mix(0.04, 1.0, visibility), visibility, shared_light);
     let direct_diff = kd * albedo * sun_colour * (n_dot_l * direct_vis * scatter);
-    let direct_spec = spec_brdf * sun_colour * (n_dot_l * visibility * select(1., 3.14159265, shared_light));
+    let direct_spec = spec_brdf * specular_sun(sun_colour, shared_light) * (n_dot_l * visibility);
 
     let fresnel_v = pow(1.0 - n_dot_v, 5.0);
     let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * fresnel_v;

@@ -5973,7 +5973,12 @@ mod lighting_tests {
         assert!(draw.contains("fn horizon_sky_radiance("));
         assert!(draw.contains("smoothstep(0.0,0.018,-rd.y)"));
         assert!(draw.contains("let stride=3.5;"));
-        assert!(draw.contains("terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,solar*"));
+        assert!(draw.contains("terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light)"));
+        assert!(draw.contains("specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.)"));
+        assert!(include_str!("fragment_shade.wgsl").contains("spec_brdf * specular_sun(sun_colour, shared_light)"));
+        assert!(include_str!("world_irradiance.wgsl").contains("irradiance_over_pi*select(1.,3.14159265,shared_sky)"));
+        assert!(draw.contains("min(footprint,ray_pitch),recover"));
+        assert!(draw.contains("smoothstep(1.6,2.2,receiver_pitch)"));
         assert!(draw.contains("diffuse_scatter(shade_n,v,sun,pbr.roughness)"));
         assert!(draw.contains("let solar=surface_sun(scene_sky,pos,sun)"));
         assert!(draw.contains("surface_irradiance(scene_sky,sky_n,eval_sky_sh(sky_n))"));
@@ -5995,7 +6000,11 @@ mod lighting_tests {
         assert_eq!(water.matches("trace_shadow_voxel(").count(), 1);
         assert!(water.contains("cloud_vis=incident*select(1.,direct,calm)"));
         assert!(water.contains("col_depth+irregular"));
-        assert!(water.contains("solar*(direct*incident*nl_w*spec_w)"));
+        assert!(water.contains("let incoming=specular_sun(solar,p.world_quality.z>0.5 && scene_sky.info.x>0.);"));
+        assert!(water.contains("glitter=incoming*(direct*incident*nl_w*spec_w)"));
+        assert!(water.contains("lake_facets(pw.xz,wx_dx,wx_dy,time)"));
+        assert!(water.contains("rms*rms*(1.-keep*keep)"));
+        assert!(water.contains("wind.z*glint_gain*glint_gain"));
         assert!(!water.contains("pw.x<4000."));
         assert!(!water.contains("pow(align,380.0)"));
 

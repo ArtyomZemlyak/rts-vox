@@ -59,6 +59,13 @@ fn surface_sun(scene_sky:WorldSky,pos:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
     return (*light).color.rgb*transmission*(scene_sky.info.z/3.14159265);
 }
 
+// surface_sun already contains the Lambert 1/pi. A microfacet BRDF
+// includes its own distribution normalization. Undo the diffuse factor
+// once for the physical sky, preserving the historical editor look.
+fn specular_sun(irradiance_over_pi:vec3<f32>,shared_sky:bool)->vec3<f32> {
+    return irradiance_over_pi*select(1.,3.14159265,shared_sky);
+}
+
 fn surface_irradiance(scene_sky:WorldSky,n:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
     if scene_sky.info.w<=0.0 || p.world_quality.z<0.5 {return fallback;}
     let local=(scene_sky.probe_from_world*vec4(n,0.)).xyz;

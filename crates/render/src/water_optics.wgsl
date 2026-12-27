@@ -341,6 +341,44 @@ fn water_medium(xz:vec2<f32>)->vec4<f32> {
     return textureSampleLevel(range_ground_tex,vfx_sampler,uv,6,0.)*vec4(8.,8.,8.,1.);
 }
 
+// Waves have finite extent. Two independent quadrature amplitudes are
+// advected at group velocity (half the deep-water phase velocity).
+// Differentiate the envelope too, so no regular cross-hatch survives
+// where the wave trains overlap. All coordinates are in world dm.
+fn wind_packet(pos:vec2<f32>,dx:vec2<f32>,dy:vec2<f32>,k:vec2<f32>,
+               rms:f32,phase:f32,seed:vec2<f32>)->vec3<f32> {
+    let ax=dot(dx,k);
+    let ay=dot(dy,k);
+    let span2=ax*ax+ay*ay;
+    let keep=(1.-smoothstep(1.7,9.87,span2))/(1.+span2/24.);
+    let variance=.5*rms*rms*(1.-keep*keep);
+    if keep<=.001 {return vec3(0.,0.,variance);}
+    let heading=k*inverseSqrt(dot(k,k));
+    let side=vec2(-heading.y,heading.x);
+    let u=dot(pos,k);
+    let v=dot(pos,vec2(-k.y,k.x));
+    let uv=vec2((u-.5*phase)*.137,v*.238)+seed;
+    let a=noise2_grad(uv);
+    let b=noise2_grad(uv+vec2(57.16,86.51));
+    let s=sin(u-phase);
+    let c=cos(u-phase);
+    let amp=(a.x-.5)*c-(b.x-.5)*s;
+    let du=.137*(s*a.y+c*b.y);
+    let dv=.238*(s*a.z+c*b.z);
+    let slope=(heading*(amp+du)+side*dv)*(rms*keep*4.);
+    return vec3(slope,variance);
+}
+
+fn lake_facets(pos:vec2<f32>,dx:vec2<f32>,dy:vec2<f32>,time:f32)->vec3<f32> {
+    // Rad/dm, omega = sqrt(98.1 |k|). Transfer unresolved slope energy
+    // to the specular distribution using the two projected pixel axes.
+    let a=wind_packet(pos,dx,dy,vec2(.49,.314),.061,7.56*time,vec2(2.4,11.9));
+    let b=wind_packet(pos,dx,dy,vec2(.286,.864),.044,9.45*time,vec2(16.1,42.57));
+    let c=wind_packet(pos,dx,dy,vec2(1.27,-.23),.048,11.25*time,vec2(51.5,36.1));
+    let d=wind_packet(pos,dx,dy,vec2(.92,1.35),.032,12.66*time,vec2(5.5,89.));
+    return a+b+c+d;
+}
+
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
                 rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>,bed_mesh:bool)->vec3<f32> {
     let time=p.world_quality.y;
@@ -431,7 +469,16 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         +b.yz*(0.020*ripple_fade_b)
         +cap_wave
         +vec2(0.018,0.010)*(sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7)*ripple_fade_b);
-    let wave=clamp(swell,vec2(-0.45),vec2(0.45))+ambient_wave*(0.28+0.72*wave_damp);
+    var wind=vec3(0.);
+    let detailed=horiz_top && p.world_quality.z>1.5 && p.survey_grid.x>0.;
+    if detailed {
+        wind=lake_facets(pw.xz,wx_dx,wx_dy,time);
+    }
+    let gain=.28+.72*wave_damp;
+    let base_wave=clamp(swell,vec2(-0.45),vec2(0.45))+ambient_wave*gain;
+    // The sky and scene are filtered over a broad reflection cone.
+    // The narrow sun resolves the capillary normals within that cone.
+    let wave=base_wave+wind.xy*(.22*gain);
 
     var n=safe_direction(vec3(wave.x,1.0,wave.y))*select(-1.0,1.0,base_n.y>=0.0);
     if abs(base_n.y)<0.5 {
@@ -487,10 +534,13 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     // below the water. Use a single live test from the surface for the sun,
     // reflected highlight, suspended sediment and foam. The bottom is already lit.
     let v_w=-rd;
-    let nl_w=saturate(dot(n,sun));
-    let nv_w=max(0.04,saturate(dot(n,v_w)));
+    let glint_gain=.72+.28*wave_damp;
+    let facets=base_wave+wind.xy*glint_gain;
+    let glint_n=select(n,safe_direction(vec3(facets.x,1.,facets.y)),detailed);
+    let nl_w=saturate(dot(glint_n,sun));
+    let nv_w=max(0.04,saturate(dot(glint_n,v_w)));
     let h_w=safe_direction(sun+v_w);
-    let nh_w=saturate(dot(n,h_w));
+    let nh_w=saturate(dot(glint_n,h_w));
     let calm=p.survey_grid.x>0.;
     let specular=nl_w>0. && nh_w>.55;
     let daylight=above && p.sun.w>0. && sun.y>0.;
@@ -563,14 +613,18 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         // Footprint-broadened GGX solar specular (anti-aliased across distance).
         let r_w=sqrt(clamp(0.062*0.062+clamp(water_fp*0.024,0.0,0.28),0.004,0.45));
         let a_w=r_w*r_w;
-        let a2_w=max(a_w*a_w,0.0004);
+        let filtered=.000111+wind.z*glint_gain*glint_gain+min(.025,water_fp*water_fp*.00006);
+        let a2_w=select(max(a_w*a_w,0.0004),filtered,detailed);
         let denom_w=1.0+nh_w*nh_w*(a2_w-1.0);
         let d_ggx_w=a2_w/(3.14159265*denom_w*denom_w);
         let vh_w=saturate(dot(v_w,h_w));
         let f_w=0.02+0.98*pow(1.0-vh_w,5.0);
         let vis_w=0.5/(nl_w*sqrt(nv_w*nv_w*(1.0-a2_w)+a2_w)+nv_w*sqrt(nl_w*nl_w*(1.0-a2_w)+a2_w));
-        let spec_w=min(d_ggx_w*vis_w*f_w,2.2);
-        glitter=solar*(direct*incident*nl_w*spec_w);
+        // Replace the hard cap with a smooth shoulder on intense glints.
+        let spec=d_ggx_w*vis_w*f_w;
+        let spec_w=select(min(spec,2.2),spec/(1.+.84*spec),detailed);
+        let incoming=specular_sun(solar,p.world_quality.z>0.5 && scene_sky.info.x>0.);
+        glitter=incoming*(direct*incident*nl_w*spec_w);
     }
 
     // Detect nearby dry shoreline contact (bounded 4-tap neighbor check).

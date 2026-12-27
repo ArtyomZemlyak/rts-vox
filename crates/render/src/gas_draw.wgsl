@@ -1628,6 +1628,7 @@ fn contact_shadow_probe(
     fdims:vec2<f32>,
     full_dims:vec2<i32>,
     allow_mesh_ao:bool,
+    ground_weight:f32,
 )->vec3<f32> {
     if clip.w<=0.0 {return vec3(0.0);}
     let ndc_s=clip.xyz/clip.w;
@@ -1645,7 +1646,7 @@ fn contact_shadow_probe(
     let dist_fade=1.0-smoothstep(0.55,1.0,t/max_dist);
     let thick_fade=1.0-smoothstep(thickness*0.55,thickness,delta_v);
     let base_w=dist_fade*thick_fade;
-    let sun_w=base_w*select(0.52,1.0,is_mesh);
+    let sun_w=base_w*select(.52*min(1.,ground_weight),1.0,is_mesh);
     let mesh_w=select(0.0,base_w,is_mesh && allow_mesh_ao);
     let hit_dist=length(hit_pos-origin_pos);
     // Crisp near-ground crevice contact AO (<= 12 world units = 1.2 m) for tracks,
@@ -1723,6 +1724,7 @@ fn screen_contact_shadow(
     sun:vec3<f32>,
     geom_facing:f32,
     px_fp:f32,
+    receiver_pitch:f32,
 )->vec3<f32> {
     let strength=p.terrain_pbr.y;
     if strength<=0.01 || px_fp>2.2 {return vec3(1.0,1.0,0.0);}
@@ -1733,6 +1735,9 @@ fn screen_contact_shadow(
     let step_len=max_dist*(1.0/6.0);
     let p0=pos+normal*clamp(0.18+px_fp*0.14,0.18,0.55);
     let thickness=clamp(2.2+px_fp*2.4,2.2,11.0);
+    // Do not recover fine self-shadowing on unresolved slopes. A nearest
+    // depth test there would probe the pixel's own tangent plane.
+    let ground_weight=(1.-smoothstep(1.6,2.2,receiver_pitch))/max(fp_fade,1e-5);
     let fdims=vec2<f32>(full_dims);
     // On shaded slopes (geom_facing <= -0.05), project the march direction above
     // the tangent plane so omni contact AO still grounds tank tracks and plinths.
@@ -1746,7 +1751,7 @@ fn screen_contact_shadow(
     var crevice_occ=0.0;
     for(var k=1;k<=6;k++) {
         let t=(f32(k)-0.55+0.45*ign)*step_len;
-        let probe=contact_shadow_probe(p0_clip+sun_clip*t,p0+probe_dir*t,pos,v,t,max_dist,thickness,fdims,full_dims,k<=4);
+        let probe=contact_shadow_probe(p0_clip+sun_clip*t,p0+probe_dir*t,pos,v,t,max_dist,thickness,fdims,full_dims,k<=4,ground_weight);
         sun_occ=max(sun_occ,probe.x);
         mesh_occ=max(mesh_occ,probe.y);
         crevice_occ=max(crevice_occ,probe.z);
@@ -1763,8 +1768,8 @@ fn screen_contact_shadow(
     let pen_base=p0+probe_dir*pen_t+n_lift;
     let pen_base_clip=p0_clip+sun_clip*pen_t+p.clip_from_world*vec4(n_lift,0.0);
     let pen_side_clip=p.clip_from_world*vec4(sun_side*pen_spread,0.0);
-    let pen_a=contact_shadow_probe(pen_base_clip+pen_side_clip,pen_base+sun_side*pen_spread,pos,v,pen_t,max_dist,thickness,fdims,full_dims,true);
-    let pen_b=contact_shadow_probe(pen_base_clip-pen_side_clip,pen_base-sun_side*pen_spread,pos,v,pen_t,max_dist,thickness,fdims,full_dims,true);
+    let pen_a=contact_shadow_probe(pen_base_clip+pen_side_clip,pen_base+sun_side*pen_spread,pos,v,pen_t,max_dist,thickness,fdims,full_dims,true,ground_weight);
+    let pen_b=contact_shadow_probe(pen_base_clip-pen_side_clip,pen_base-sun_side*pen_spread,pos,v,pen_t,max_dist,thickness,fdims,full_dims,true,ground_weight);
 
     let pen_avg=(sun_occ+pen_a.x+pen_b.x)*(1.0/3.0);
     let soft_weight=0.38*(1.0-crevice_occ*0.75);
@@ -4163,7 +4168,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     }
     if continuity>0. {
         let material=TerrainPbr(albedo,lit_n,roughness,f0,ao,0.,micro_sh,0.);
-        let key=solar*select(1.,3.14159265,scene_sky.info.x>0.);
+        let key=specular_sun(solar,scene_sky.info.x>0.);
         let spec=terrain_pbr_specular(8u,material,-rd,sun,spec_vis*cloud_vis,
                                       ambient,near_fp,sky_access,key).radiance;
         radiance+=continuity*spec;
@@ -4389,7 +4394,16 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     // Omni Contact-AO Grounding: evaluate contact_ambient even on shaded sides
     // (geom_facing <= -0.05) so buildings and tank tracks anchor into the earth.
     if !section_face && metric_mode==0u && p.world_quality.z>0.5 && p.terrain_pbr.y>0.01 {
-        let contact=screen_contact_shadow(px,full_dims,pos,shade_geo,v,sun,geom_facing,footprint);
+        // Contact rays have finite length in screen space. A foreshortened
+        // receiver can still resolve the ray across a chassis, even if a
+        // full ground texel is too wide for a terrain self-shadow test.
+        let ray_scale=length(cross(sun,v));
+        let ray_pitch=gi_footprint/max(.18,ray_scale);
+        // Preserve the resolved close-up trace. For wider footprints
+        // open the mesh path as the original ground test fades out.
+        let recover=select(0.,smoothstep(1.6,2.2,footprint),p.world_quality.z>1.5 && p.survey_grid.x>0.);
+        let mesh_pitch=mix(footprint,min(footprint,ray_pitch),recover);
+        let contact=screen_contact_shadow(px,full_dims,pos,shade_geo,v,sun,geom_facing,mesh_pitch,footprint);
         contact_vis=contact.x;
         contact_ambient=contact.y;
         crevice_occ=contact.z;
@@ -4446,7 +4460,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     var lit=c*(ambient+gi_bounce+solar*(diffuse*scatter));
     var film_gain=0.;
     if !section_face {
-        let spec=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,solar*select(1.,3.14159265,shared_light));
+        let spec=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light));
         lit+=spec.radiance;
         film_gain=spec.film_gain;
         let bounce_tint=select(vec3(0.06,0.042,0.025),vec3(0.012,0.008,0.0045)*sky_vis,p.world_quality.z>0.5);
@@ -5379,7 +5393,8 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
         let solar_h=surface_sun(scene_sky,plain,sun);
         let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0,0.0,1.0,0.);
         let lit=albedo*(ambient+solar_h*max(0.0,sun.y)*vis_h)
-            +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,solar_h).radiance;
+            +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,
+                specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.)).radiance;
         let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
         let horizon_col=horizon_sky_radiance(rd,sun,p.sun.w);
         let far_trans=exp(-max(distance-1400.0,0.0)*0.00028);
