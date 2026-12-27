@@ -199,6 +199,21 @@ FOREST_VIEWS = {
     for key, (span, title) in FOREST_SPANS.items()
 }
 
+# Eastern grove and high crowns. The first six poses must keep this order:
+# prefetch the field, revisit both sides of the detail band, then sample
+# the density of the undergrowth at three intermediate scales.
+SPRUCE_VIEWS = {
+    "sprucerow": ("С высоты разведки", (9331.899,2533.048,3521.14,8829.5,387,6963.5,2998.501,40)),
+    "sprucefar": ("Восточная роща · 141,66 м", (9108.303,1577.938,5053.18,8829.5,387,6963.5,1416.615,40)),
+    "sprucenear": ("У высокой сосны · 59 м", (8991.5,1079,5853.5,8829.5,387,6963.5,590.256,40)),
+    "sprucemid": ("Кроны на склоне · 96 м", (9103.128,1555.83,5088.641,8829.5,387,6963.5,960,40)),
+    "spruceback": ("После приближения · 141,66 м", (9108.303,1577.938,5053.18,8829.5,387,6963.5,1416.615,40)),
+    "spruceagain": ("Возврат к сосне · 59 м", (8991.5,1079,5853.5,8829.5,387,6963.5,590.256,40)),
+    "spruce12": ("Трава · 121 м", (9079.099,1453.188,5253.284,8829.5,387,6963.5,1210,40)),
+    "spruce13": ("Трава · 130 м", (9091.82,1507.529,5166.12,8829.5,387,6963.5,1300,40)),
+    "spruce15": ("Трава · 152,5 м", (9123.623,1643.379,4948.21,8829.5,387,6963.5,1525,40)),
+}
+
 # Start with the actual map extent and end at the perspective skyline.
 # The shorter circuit must retain both hard slopes even when the close-up
 # collection expands. Archive cameras never inherit new route membership.
@@ -211,6 +226,7 @@ ROUTES = {
     "landmarks": tuple(BENCH_VIEWS),
     "cuts": tuple(CUT_VIEWS),
     "forest": tuple(FOREST_VIEWS),
+    "spruce": tuple(SPRUCE_VIEWS),
     "skyline": tuple(RIDGE_VIEWS),
 }
 
@@ -222,6 +238,7 @@ STUDY_VIEWS = {
     **BENCH_VIEWS,
     **CUT_VIEWS,
     **FOREST_VIEWS,
+    **SPRUCE_VIEWS,
     **RIDGE_VIEWS,
     "toe": ("У подножия", (678,316,262,415,315,591,0,44)),
     "yard": ("Проезд по базе", (2740,918,3010,1510,275,1520,0,45)),

@@ -66,6 +66,15 @@ class ProofCameras(unittest.TestCase):
         with self.assertRaises(ValueError):
             proof.route_for(cameras=["10,11,12,9,0,9,0,40"],route="review")
 
+    def test_spruce_revisits_the_same_crowns_then_samples_the_meadow(self):
+        path = proof.route_for(route="spruce")
+        self.assertEqual(list(path)[:6], ["sprucerow", "sprucefar", "sprucenear",
+                                          "sprucemid", "spruceback", "spruceagain"])
+        self.assertEqual(path["sprucefar"], path["spruceback"])
+        self.assertEqual(path["sprucenear"], path["spruceagain"])
+        self.assertEqual([p[6] for p in list(path.values())[6:]], [1210,1300,1525])
+        self.assertEqual(len({tuple(p[3:6]) for p in path.values()}), 1)
+
     def test_forest_returns_measure_camera_history_inside_each_flight(self):
         path = proof.route_for(route="forest")
         self.assertEqual(len(path), 16)

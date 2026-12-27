@@ -116,6 +116,20 @@ def clip_tiles(terrain):
     return np.concatenate(pieces,axis=1)
 
 
+def framed_camera(camera):
+    """Match the axial pullback in blast::world_bindings::parse_cameras (dm)."""
+    axis = np.subtract(camera[:3], camera[3:6]).astype(float)
+    if camera[6] <= 0. or axis[1] <= 0.:
+        return tuple(camera)
+    length = np.linalg.norm(axis)
+    up_y = np.hypot(axis[0], axis[2])/length
+    clearance = camera[6]*.5*up_y + 24.
+    if clearance <= axis[1]:
+        return tuple(camera)
+    pullback = min(clearance/axis[1]-1., max(0., 18000./length-1.))
+    return (*map(float, camera[:3]+axis*pullback), *camera[3:])
+
+
 def local_near(camera, boxes, aspect=16./9.):
     """Furthest point behind the eye inside both terrain bounds and the view."""
     v = np.subtract(camera[:3],camera[3:6]).astype(float)
@@ -209,7 +223,7 @@ def build(path, batches):
     for batch in batches:
         row = []
         for _, b in batch.values():
-            camera = b["camera"]
+            camera = framed_camera(b["camera"])
             size = tuple(map(int, b["dimensions"].split(",")))
             key = (tuple(camera),size)
             if key not in lookup:

@@ -18,6 +18,7 @@ else:
 
 def rays(camera, grid, top, bounds=None):
     """Reserve margins for the HUD. Return horizontal reach to the near plane."""
+    camera = atlas.framed_camera(camera)
     delta = np.subtract(camera[:3], camera[3:6])
     run = np.hypot(delta[0], delta[2])
     if not camera[6] or run <= 0. or delta[1] <= 0.:
@@ -93,6 +94,7 @@ def near_margin(camera, terrain, top, bounds, resolution=(97,55)):
     Negative clearance means the camera starts in the ground. This is
     independent of whether the projected target itself is visible.
     """
+    camera = atlas.framed_camera(camera)
     direction = np.subtract(camera[3:6],camera[:3]).astype("d")
     horizontal = np.hypot(direction[0],direction[2])
     if not camera[6] or horizontal <= 0. or direction[1] >= 0. or min(resolution)<2:
@@ -154,6 +156,8 @@ def review(path):
     return dict(survey=sha256(raw).hexdigest(), pitch_m=4, resolution=[1920,1080],
                 terrain_only=True, coverage=visibility(terrain,top,routes,bounds),
                 sector_near={k:near_margin(c,terrain,top,bounds) for k,(_,c) in {**sectors,**extra}.items()},
+                forest_near={k:near_margin(c,terrain,top,bounds) for k,(_,c) in
+                             {**range_views.FOREST_VIEWS, **range_views.SPRUCE_VIEWS}.items()},
                 distant=skyline_margin(terrain,float(pitch)))
 
 

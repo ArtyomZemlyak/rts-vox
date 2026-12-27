@@ -95,14 +95,32 @@ class SpatialReview(unittest.TestCase):
         camera[6] = 0
         self.assertEqual(atlas.clip_near(camera,7268,10000),1)
 
+    def test_capture_eye_moves_on_axis_before_clipping_the_western_headwall(self):
+        view = sight.range_views.FOREST_VIEWS["widetop"][1]
+        moved = atlas.framed_camera(view)
+        np.testing.assert_allclose(moved[:3], [3192.600,1655.260,6205.147], atol=.002)
+        self.assertEqual(moved[3:], view[3:])
+        near = sight.range_views.FOREST_VIEWS["widepan"][1]
+        self.assertEqual(atlas.framed_camera(near), near)
+        perspective = (*view[:6],0,40)
+        self.assertEqual(atlas.framed_camera(perspective), perspective)
+        # Grazing views respect the 18,000 dm cap on distance to the target.
+        flat = (25.,4.,1000., 25.,3.,0., 1200.,40.)
+        shifted = atlas.framed_camera(flat)
+        self.assertAlmostEqual(np.linalg.norm(np.subtract(shifted[:3],flat[3:6])),18000.)
+
     def test_reverse_sector_and_close_pan_do_not_start_inside_the_ridge(self):
         field = sight.range_views.ROOT/"data/asset-studio/world/range-ground.bin"
         _, terrain, top = atlas.read_relief(field.read_bytes())
         bounds = atlas.clip_tiles(terrain)
-        for key,(_,camera) in {**sight.range_views.SECTOR_VIEWS,**sight.range_views.RETURN_VIEWS}.items():
+        cameras = {**sight.range_views.SECTOR_VIEWS, **sight.range_views.RETURN_VIEWS,
+                   **sight.range_views.FOREST_VIEWS, **sight.range_views.SPRUCE_VIEWS}
+        for key,(_,camera) in cameras.items():
             report = sight.near_margin(camera,terrain,top,bounds)
             self.assertEqual(report["under"],0,key)
             self.assertGreater(report["clearance_dm"],15.,key)
+            if key == 'widetop':
+                self.assertLess(report['near_dm'], -400.)
         for h in (590., 2380., 3030., 3760., 5100., 6700.):
             camera = [4475.493,2461.881,12217.176,4982.344,296.815,8744.31,h,40]
             margin = sight.near_margin(camera,terrain,top,bounds)
