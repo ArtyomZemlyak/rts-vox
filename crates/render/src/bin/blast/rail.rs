@@ -2693,7 +2693,7 @@ mod tests {
     }
 
     #[test]
-    fn grass_rail_corridor_skips_tunnels_and_bridges_and_culls_by_bbox() {
+    fn grass_rail_corridor_respects_deck_height_on_live_and_published_sections() {
         let mut layout = modding::range::RangeLayout::from_ron(
             include_str!("../../../../../data/range-cover.ron"),
         ).unwrap();
@@ -2715,20 +2715,21 @@ mod tests {
             sec.kind = [SectionKind::Surface, SectionKind::Tunnel, SectionKind::Bridge][sec.edge as usize];
         }
         network.rebuild_derived_caches();
-        for (z, expected) in [(200, true), (300, false), (400, false), (600, false)] {
-            assert_eq!(super::super::grass::on_rail_corridor(&sim, 180, z), expected);
-        }
+        let check = |sim: &BlastRange| {
+            use super::super::grass::{on_rail_corridor, on_rail_corridor_at_y};
+            assert!(on_rail_corridor(sim, 180, 200));
+            assert!(!on_rail_corridor(sim, 180, 300));
+            for z in [400, 600] {
+                for (y, expected) in [(1, false), (2, true), (16, true), (30, true), (31, false)] {
+                    assert_eq!(on_rail_corridor_at_y(sim, 180, y, z), expected, "y={y} z={z}");
+                }
+                assert!(!on_rail_corridor_at_y(sim, 180, 16, z + 64));
+            }
+        };
+        check(&sim);
         sim.set_replica_mode(true);
-        assert!(super::super::grass::on_rail_corridor(&sim, 180, 200));
-        assert!(!super::super::grass::on_rail_corridor(&sim, 180, 300));
-        assert!(
-            !super::super::grass::on_rail_corridor(&sim, 180, 400),
-            "underground Tunnel must not strip foliage on the mountain roof above it"
-        );
-        assert!(
-            !super::super::grass::on_rail_corridor(&sim, 180, 600),
-            "elevated Bridge must not strip foliage on the canyon floor below it"
-        );
+        assert!(sim.rails.is_none() && sim.published_rail.is_some());
+        check(&sim);
     }
 
     #[test]

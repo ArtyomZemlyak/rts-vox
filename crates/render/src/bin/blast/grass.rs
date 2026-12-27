@@ -367,34 +367,47 @@ pub(super) fn is_water_submerged(sim: &BlastRange, x: i32, y: i32, z: i32) -> bo
         || sim.water.amount([ux, uy + 1, uz]) > 0
 }
 
-/// Do not let grass, brush and rocks poke through the ballast. Query only
-/// overlapping section boxes. The client stores a compact list with holes
-/// removed, so a section slot is a key and not a position in that list.
+/// Rock placements use the same soil column as range_landscape::ground.
 pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
+    if sim.rails.is_none() && sim.published_rail.is_none() {
+        return false;
+    }
+    on_rail_corridor_at_y(sim, x, super::range_landscape::ground(sim, x, z), z)
+}
+
+/// Exclude the ballast, deck and tunnel floor, keeping the valley below a
+/// bridge and the trees above a tunnel. Both paths use the section index
+/// and the same integer samples. The published array omits vacant slots.
+pub(super) fn on_rail_corridor_at_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
+    use sim_core::blast::rail::SectionKind;
     if sim.rails.is_none() && sim.published_rail.is_none() {
         return false;
     }
     let point = Vec2::new(x as f32, z as f32);
     let pitch = sim.rail_tuning().lane_pitch_cells.max(16) as f32;
-    let touches = |lanes: u8, a: [i32; 3], b: [i32; 3]| {
+    let touches = |lanes: u8, kind: SectionKind, start: [i32; 3], end: [i32; 3]| {
         let half = f32::from(lanes.max(1)) * pitch * 0.5 + 10.0;
-        let a = Vec2::new(a[0] as f32, a[2] as f32);
-        let b = Vec2::new(b[0] as f32, b[2] as f32);
+        let a = Vec2::new(start[0] as f32, start[2] as f32);
+        let b = Vec2::new(end[0] as f32, end[2] as f32);
         let v = b - a;
         let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
-        point.distance_squared(a + t * v) < half * half
+        if point.distance_squared(a + t * v) >= half * half {
+            return false;
+        }
+        if matches!(kind, SectionKind::Tunnel | SectionKind::Bridge) {
+            let track_y = start[1] as f32 + t * (end[1] as f32 - start[1] as f32);
+            return (y as f32 - track_y).abs() <= 14.0;
+        }
+        true
     };
     sim.rail_sections_near(x, z).any(|id| {
         if let Some(network) = sim.rails.as_ref() {
             let Some(Some(sec)) = network.sections.get(id) else { return false };
-            if matches!(sec.kind, sim_core::blast::rail::SectionKind::Tunnel | sim_core::blast::rail::SectionKind::Bridge) {
-                return false;
-            }
             let mut s = sec.s0;
             let mut prev = None;
             while let Some(sample) = network.sample_edge_center(sec.edge, s) {
                 let p = sample.pos.map(fx::Fx::to_int_trunc);
-                if prev.is_some_and(|a| touches(sec.lanes, a, p)) {
+                if prev.is_some_and(|a| touches(sec.lanes, sec.kind, a, p)) {
                     return true;
                 }
                 if s >= sec.s1 {
@@ -410,10 +423,7 @@ pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
             return false;
         };
         let sec = &view.sections[i];
-        if matches!(sec.kind, sim_core::blast::rail::SectionKind::Tunnel | sim_core::blast::rail::SectionKind::Bridge) {
-            return false;
-        }
-        sec.samples.windows(2).any(|w| touches(sec.lanes, w[0].0, w[1].0))
+        sec.samples.windows(2).any(|w| touches(sec.lanes, sec.kind, w[0].0, w[1].0))
     })
 }
 
@@ -528,13 +538,13 @@ fn validate_site(
     survey: Option<&render::ground_survey::GroundSurvey>,
 ) -> Option<GroundSample> {
     let layout = sim.layout.as_ref();
-    if in_stock_firing_lane(layout, x, z)
-        || on_layout_road(layout, x, z)
-        || on_rail_corridor(sim, x, z)
-    {
+    if in_stock_firing_lane(layout, x, z) || on_layout_road(layout, x, z) {
         return None;
     }
     let sample = sample_ground(sim, x, z)?;
+    if on_rail_corridor_at_y(sim, x, sample.y, z) {
+        return None;
+    }
     // A flat sand pad can support patches where traffic has ceased. The
     // actual graded road was excluded above, and a crater must remain bare.
     let reclaimed = match sample.mat {
