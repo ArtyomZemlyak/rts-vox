@@ -2828,7 +2828,7 @@ mod tests {
     fn grass_rail_corridor_skips_tunnels_and_bridges_and_culls_by_bbox() {
         let mut sim = BlastRange::new(config(false, false));
         sim.rails = None;
-        let mk_sec = |id: u16, kind: SectionKind, x0: i32, x1: i32, z: i32| PublishedRailSection {
+        let mk_sec = |id: u16, kind: SectionKind, x0: i32, x1: i32, y: i32, z: i32| PublishedRailSection {
             id: u32::from(id),
             edge: id,
             lanes: 2,
@@ -2843,26 +2843,34 @@ mod tests {
             s1_cells: x1 - x0,
             sample_stride_cells: 16,
             bbox_xz: [x0, z - 40, x1, z + 40],
-            samples: vec![([x0, 16, z], [0, 0, 1000]), ([x1, 16, z], [0, 0, 1000])],
+            samples: vec![([x0, y, z], [0, 0, 1000]), ([x1, y, z], [0, 0, 1000])],
         };
         sim.published_rail = Some(PublishedRail {
             lane_pitch_cells: 40,
             sections: vec![
-                mk_sec(0, SectionKind::Surface, 100, 260, 200),
-                mk_sec(1, SectionKind::Tunnel, 100, 260, 400),
-                mk_sec(2, SectionKind::Bridge, 100, 260, 600),
+                mk_sec(0, SectionKind::Surface, 100, 260, 16, 200),
+                mk_sec(1, SectionKind::Tunnel, 100, 260, 16, 400),
+                mk_sec(2, SectionKind::Bridge, 100, 260, 48, 600),
             ],
             ..PublishedRail::default()
         });
         assert!(super::super::grass::on_rail_corridor(&sim, 180, 200));
         assert!(!super::super::grass::on_rail_corridor(&sim, 180, 300));
         assert!(
-            !super::super::grass::on_rail_corridor(&sim, 180, 400),
+            !super::super::grass::on_rail_corridor_at_y(&sim, 180, 64, 400),
             "underground Tunnel must not strip foliage on the mountain roof above it"
         );
         assert!(
-            !super::super::grass::on_rail_corridor(&sim, 180, 600),
+            super::super::grass::on_rail_corridor_at_y(&sim, 180, 16, 400),
+            "tunnel floor itself must stay free of bushes"
+        );
+        assert!(
+            !super::super::grass::on_rail_corridor_at_y(&sim, 180, 16, 600),
             "elevated Bridge must not strip foliage on the canyon floor below it"
+        );
+        assert!(
+            super::super::grass::on_rail_corridor_at_y(&sim, 180, 48, 600),
+            "concrete bridge deck itself must stay free of bushes"
         );
     }
 

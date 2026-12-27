@@ -364,26 +364,25 @@ pub(super) fn is_water_submerged(sim: &BlastRange, x: i32, y: i32, z: i32) -> bo
         || sim.water.amount([ux, uy + 1, uz]) > 0
 }
 
-/// True if `(x, z)` sits inside a live surface/trench railway corridor (ballast + verges)
-/// so grass, scrub, and decorative stones never poke through steel rails or sleepers.
-/// Uses O(1) per-section AABB culling and skips deep underground `Tunnel`s and elevated
-/// `Bridge`s so mountain roofs above tunnels keep their natural foliage (`P1-3`).
-pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
+/// True if `(x, y, z)` sits inside a live railway corridor (ballast + verges) at track elevation
+/// so grass, scrub, and decorative stones never poke through steel rails, sleepers, or concrete
+/// bridge decks, while still preserving natural foliage on mountain roofs above deep `Tunnel`s
+/// (`y > track_y + 14`) and canyon floors below elevated `Bridge`s (`y < track_y - 14`).
+pub(super) fn on_rail_corridor_at_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
     use sim_core::blast::rail::SectionKind;
     let point = Vec2::new(x as f32, z as f32);
     let pad = 10i32;
     if let Some(pr) = sim.published_rail.as_ref() {
         let pitch = (pr.lane_pitch_cells.max(16)) as f32;
         return pr.sections.iter().any(|sec| {
-            if matches!(sec.kind, SectionKind::Tunnel | SectionKind::Bridge)
-                || sec.samples.len() < 2
-            {
+            if sec.samples.len() < 2 {
                 return false;
             }
             let [min_x, min_z, max_x, max_z] = sec.bbox_xz;
             if x < min_x - pad || x > max_x + pad || z < min_z - pad || z > max_z + pad {
                 return false;
             }
+            let y_sensitive = matches!(sec.kind, SectionKind::Tunnel | SectionKind::Bridge);
             let hw = f32::from(sec.lanes.max(1)) * pitch * 0.5 + 10.0;
             let thresh_sq = hw * hw;
             sec.samples.windows(2).any(|pair| {
@@ -398,23 +397,31 @@ pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
                 }
                 let v = b - a;
                 let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
-                point.distance_squared(a + t * v) < thresh_sq
+                if point.distance_squared(a + t * v) >= thresh_sq {
+                    return false;
+                }
+                if y_sensitive {
+                    let track_y = pair[0].0[1] as f32 + (pair[1].0[1] - pair[0].0[1]) as f32 * t;
+                    (y as f32 - track_y).abs() <= 14.0
+                } else {
+                    true
+                }
             })
         });
     }
     if let Some(r) = sim.rails.as_ref() {
         return r.sections.iter().flatten().any(|sec| {
-            if matches!(sec.kind, SectionKind::Tunnel | SectionKind::Bridge)
-                || x < sec.bbox_min[0] - pad
+            if x < sec.bbox_min[0] - pad
                 || x > sec.bbox_max[0] + pad
                 || z < sec.bbox_min[2] - pad
                 || z > sec.bbox_max[2] + pad
             {
                 return false;
             }
+            let y_sensitive = matches!(sec.kind, SectionKind::Tunnel | SectionKind::Bridge);
             let hw = f32::from(sec.lanes.max(1)) * r.tuning.lane_pitch_cells as f32 * 0.5 + 10.0;
             let thresh_sq = hw * hw;
-            let mut prev: Option<Vec2> = None;
+            let mut prev: Option<(Vec2, f32)> = None;
             let mut s = sec.s0;
             let step = fx::Fx::from_int(16);
             loop {
@@ -425,14 +432,17 @@ pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
                     cs.pos[0].to_f64_lossy() as f32,
                     cs.pos[2].to_f64_lossy() as f32,
                 );
-                if let Some(a) = prev {
+                let py = cs.pos[1].to_f64_lossy() as f32;
+                if let Some((a, ay)) = prev {
                     let v = p - a;
                     let t = ((point - a).dot(v) / v.length_squared().max(1.0)).clamp(0.0, 1.0);
                     if point.distance_squared(a + t * v) < thresh_sq {
-                        return true;
+                        if !y_sensitive || (y as f32 - (ay + (py - ay) * t)).abs() <= 14.0 {
+                            return true;
+                        }
                     }
                 }
-                prev = Some(p);
+                prev = Some((p, py));
                 if s >= sec.s1 {
                     break;
                 }
@@ -442,6 +452,17 @@ pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
         });
     }
     false
+}
+
+/// True if the surface at `(x, z)` sits inside a live railway corridor (ballast, sleepers,
+/// or concrete bridge deck). Uses O(1) AABB culling and preserves canyon floors under bridges
+/// and mountain roofs above tunnels.
+pub(super) fn on_rail_corridor(sim: &BlastRange, x: i32, z: i32) -> bool {
+    if sim.published_rail.is_none() && sim.rails.is_none() {
+        return false;
+    }
+    let y = sim_core::blast::motion::floor(&sim.world, x, z);
+    on_rail_corridor_at_y(sim, x, y, z)
 }
 
 /// True if `(x, z)` sits inside a road corridor declared by the active layout.

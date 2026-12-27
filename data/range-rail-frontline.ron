@@ -37,11 +37,11 @@
         // edge 0: 3-путная главная магистраль: депо -> переезд -> разгрузочный портал -> 3-путный мост через каньон.
         (waypoints: [(100, 32, 680), (760, 32, 680)], lanes: 3, allied: true, prebuilt: true),
         // edge 1: 3-путное продолжение к карьерному порталу.
-        (waypoints: [(760, 32, 680), (940, 32, 680)], lanes: 3, allied: true, prebuilt: true),
+        (waypoints: [(760, 32, 680), (980, 32, 680)], lanes: 3, allied: true, prebuilt: true),
         // edge 2: плавная 3-путная стрелка (R >= 400, 45° дуга) в южную фронтовую траншею.
         (waypoints: [(760, 32, 680), (1040, 32, 960), (1040, 32, 1400)], lanes: 3, allied: true, prebuilt: true),
         // edge 3: 1-путная ветка до портала скального хребта (дальше бурит RailBorer «Крот»).
-        (waypoints: [(940, 32, 680), (1260, 32, 680)], lanes: 1, allied: true, prebuilt: true),
+        (waypoints: [(980, 32, 680), (1260, 32, 680)], lanes: 1, allied: true, prebuilt: true),
     ],
     rail_crossings: [
         (edge: 0, s: 240),
@@ -66,7 +66,7 @@
         (
             allied: true,
             edge: 3,
-            s: 296,
+            s: 256,
             dir: 1,
             lanes: 1,
             cars: [
@@ -83,10 +83,10 @@
         // Автоматически регистрируются на 3-путной магистрали при загрузке карты:
         // - RailDepot на [180, 32, 680] (3 пути)
         // - Базовый RailLoader на [420, 32, 680] (<= 260 от GrebenStorage -> авто-режим UnloadFromTrain!)
-        // - Карьерный RailLoader на [840, 32, 680] (рядом с залежью -> авто-режим LoadToTrain!)
+        // - Карьерный RailLoader на [912, 32, 680] (рядом с залежью -> авто-режим LoadToTrain!)
         (kind: RailDepot, allied: true, at: (180, 32, 680)),
         (kind: RailLoader, allied: true, at: (420, 32, 680)),
-        (kind: RailLoader, allied: true, at: (840, 32, 680)),
+        (kind: RailLoader, allied: true, at: (912, 32, 680)),
         // Командир и башни (смонтированные на 3x3 платформу бронепоезда «Фронт»).
         (kind: Commander, allied: true, at: (200, 32, 900)),
         (kind: TurretT1, allied: true, at: (820, 32, 980)),

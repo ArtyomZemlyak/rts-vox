@@ -290,11 +290,14 @@ fn site(sim: &BlastRange, x: i32, z: i32, pg_authored: bool) -> Option<i32> {
     {
         return None;
     }
-    if grass::on_layout_road(sim.layout.as_ref(), x, z) || grass::on_rail_corridor(sim, x, z) {
+    if grass::on_layout_road(sim.layout.as_ref(), x, z) {
         return None;
     }
     let y = ground(sim, x, z);
-    if y <= 1 || downhill(sim, x, z, 5).length_squared() > 0.72 {
+    if y <= 1
+        || grass::on_rail_corridor_at_y(sim, x, y, z)
+        || downhill(sim, x, z, 5).length_squared() > 0.72
+    {
         return None;
     }
     Some(y)
@@ -480,15 +483,14 @@ impl Understory {
     fn seed(&mut self, sim: &BlastRange, fields: &GroundSurvey, pg_authored: bool) {
         seed_bunches(fields, |x, z, radius, seed| {
             let y = ground(sim, x, z);
-            if y <= 1 {
+            if y <= 1 || grass::on_rail_corridor_at_y(sim, x, y, z) {
                 return false;
             }
             let top = sim_core::blast::material(&sim.world, [x, y - 1, z]);
             let reclaimed = top == 8
                 && fields.layers() >= 13
                 && fields.filtered(x, z, 2, 0) > 0.18
-                && !grass::on_layout_road(sim.layout.as_ref(), x, z)
-                && !grass::on_rail_corridor(sim, x, z);
+                && !grass::on_layout_road(sim.layout.as_ref(), x, z);
             if !matches!(top, 1 | 7 | 10) && !reclaimed {
                 return false;
             }
