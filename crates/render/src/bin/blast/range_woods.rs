@@ -3,7 +3,7 @@
 //! grouped silhouettes while their cells are owned by the active window.
 use super::*;
 use bevy::render::storage::ShaderBuffer;
-use render::{gas::canopy::CanopyGrid, world_props::instances::pine_variation};
+use render::{gas::canopy::CanopyGrid, world_props::instances::{grove_variation, pine_variation}};
 use sim_core::blast::road_contains;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -162,7 +162,11 @@ impl Tree {
         seed: u32,
         site: CrownSite<'_>,
     ) {
-        let var = pine_variation(x, z);
+        let var = if matches!(site, CrownSite::Scattered) {
+            grove_variation(x, z)
+        } else {
+            pine_variation(x, z)
+        };
         let px = x as f32 + 0.5 + var.jitter_xz.x;
         let pz = z as f32 + 0.5 + var.jitter_xz.y;
         let (floor, spread, tint) = match site {
@@ -1053,11 +1057,11 @@ mod tests {
 
     #[test]
     fn canopy_height_retains_tall_scattered_pines_at_the_mesh_handoff() {
-        // A 6.5 m tree in the proving ground reaches 8.31 m with its seeded
-        // variation. Measure along the actual tilted stem, not global Y.
+        // A 6.5 m tree on the proving ground reaches 8.32 m in its stand.
+        // Measure the crown along its own tilted stem.
         let mut tree = Tree {
-            key: [4945 / 28, 7963 / 28],
-            root: [4945, 272, 7963],
+            key: [2025 / 28, 3122 / 28],
+            root: [2025, 272, 3122],
             height: 65,
             stem_height: None,
             seed: 1 << 18,
@@ -1066,7 +1070,9 @@ mod tests {
             elevated: None,
             planted_width: None,
         };
-        let var = pine_variation(4945, 7963);
+        let var = grove_variation(2025, 3122);
+        let single = pine_variation(2025, 3122);
+        assert!(tree.height as f32 * single.height_scale > 70.);
         let up = var.rest_rotation() * Vec3::Y;
         let length = |t: &Tree, scattered| {
             let mut geo = grass::TileGeometry::default();
@@ -1084,6 +1090,9 @@ mod tests {
         assert!((length(&tree, true) - 70.).abs() < 0.002);
         tree.planted_width = None;
         tree.height = 35;
+        assert!((length(&tree, true) - 0.65 - 35. * var.height_scale).abs() < 0.002);
+        assert!((length(&tree, false) - 0.65 - 35. * single.height_scale).abs() < 0.002);
+        tree.planted_width = Some(21.);
         assert_eq!(length(&tree, true), length(&tree, false));
     }
 

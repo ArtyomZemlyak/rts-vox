@@ -61,6 +61,39 @@ fn unit_f32(bits: u32) -> f32 {
 
 /// Pure deterministic conifer silhouette/pose variation from integer world coordinates `(x, z)`.
 pub fn pine_variation(x: i32, z: i32) -> PineVariation {
+    pine_at(x, z, false)
+}
+
+// Smooth in world space across streaming tile boundaries. Divide by the
+// length of the four interpolation weights so that the middle of a patch
+// has as much variation as a corner. Coordinates and spans are in dm.
+fn stand_sample(at: Vec2, span: f32, seed: u32) -> f32 {
+    let p = Vec2::new(0.8 * at.x + 0.6 * at.y, 0.8 * at.y - 0.6 * at.x) / span;
+    let base = p.floor();
+    let f = p - base;
+    let w = f * f * (Vec2::splat(3.) - 2. * f);
+    let cell = base.as_ivec2();
+    let sample = |delta: IVec2| {
+        let q = cell + delta;
+        let h = (q.x as u32).wrapping_mul(0x9e37_79b9)
+            ^ (q.y as u32).wrapping_mul(0x85eb_ca6b)
+            ^ seed;
+        unit_f32(mix32(h)) - 0.5
+    };
+    let a = sample(IVec2::ZERO) * (1. - w.x) + sample(IVec2::X) * w.x;
+    let b = sample(IVec2::Y) * (1. - w.x) + sample(IVec2::ONE) * w.x;
+    let inv = Vec2::ONE - w;
+    let norm = w * w + inv * inv;
+    (a * inv.y + b * w.y) / (norm.x * norm.y).sqrt()
+}
+
+/// The scattered forest uses the same root, tilt and yaw at all LODs.
+/// Only the visual age of a tree is related to that of its neighbours.
+pub fn grove_variation(x: i32, z: i32) -> PineVariation {
+    pine_at(x, z, true)
+}
+
+fn pine_at(x: i32, z: i32, grouped: bool) -> PineVariation {
     let base = mix32(
         (x as u32).wrapping_mul(0x9e37_79b9)
             ^ (z as u32).wrapping_mul(0x85eb_ca6b)
@@ -71,13 +104,24 @@ pub fn pine_variation(x: i32, z: i32) -> PineVariation {
     let h3 = mix32(base ^ 0xd3a2_646c);
     let h4 = mix32(base ^ 0xfd70_46c5);
 
-    let t_height = unit_f32(h1);
     let t_aspect = unit_f32(h1 >> 16);
-    let bucket = (base >> 24) % 100;
-    let (height_scale, aspect_ratio) = if bucket < 22 {
+    let (young, mature, t_height) = if grouped {
+        let p = Vec2::new(x as f32, z as f32);
+        let stand = stand_sample(p, 185., 0x78a1_93f7);
+        let gap = stand_sample(Vec2::new(p.y - 440., p.x + 361.), 86., 0xbcae_7391);
+        let tree = unit_f32(mix32(base ^ 0xf127_0c93)) - 0.5;
+        let age = (stand + 0.33 * gap + 0.25 * tree) / (1. + 0.33_f32.powi(2) + 0.25_f32.powi(2)).sqrt();
+        // Keep roughly one quarter young trees and one fifth veterans.
+        let within = (0.4 * unit_f32(h1) + 0.6 * (age + 0.5)).clamp(0., 1.);
+        (age < -0.209, age < 0.273, within)
+    } else {
+        let bucket = (base >> 24) % 100;
+        (bucket < 22, bucket < 75, unit_f32(h1))
+    };
+    let (height_scale, aspect_ratio) = if young {
         // Sapling / young conifer (`0.72..=0.88`), slightly fuller lower crown.
         (0.72 + t_height * 0.16, 0.94 + t_aspect * 0.22)
-    } else if bucket < 75 {
+    } else if mature {
         // Standard mature conifer (`0.92..=1.10`), full narrow-to-wind-sculpted aspect spread.
         (0.92 + t_height * 0.18, 0.86 + t_aspect * 0.32)
     } else {
@@ -159,6 +203,43 @@ fn world_props_wind_freezes_at_simulation_time_and_lod_has_hysteresis() {
     assert_eq!(pine_lod(18., 2), 2);
     assert_eq!(pine_lod(15., 1), 2);
     assert_eq!(pine_lod(21., 2), 1);
+}
+
+#[test]
+fn scattered_pines_share_age_locally_and_keep_each_trunk_at_its_own_root() {
+    let mut ages = [0; 3];
+    let mut near = 0.;
+    let mut far = 0.;
+    let mut count = 0;
+    for z in -32..64 {
+        for x in -32..64 {
+            let (x, z) = (x * 28 + 9, z * 28 + 17);
+            let stock = pine_variation(x, z);
+            let here = grove_variation(x, z);
+            assert_eq!(here, grove_variation(x, z));
+            assert_eq!(stock.rest_rotation(), here.rest_rotation());
+            assert_eq!(stock.jitter_xz, here.jitter_xz);
+            assert_eq!(stock.base_sink, here.base_sink);
+            let h = here.height_scale;
+            assert_eq!(h * here.aspect_ratio, here.width_scale);
+            let group = match h {
+                0.72..=0.88 => 0,
+                0.92..=1.10 => 1,
+                1.12..=1.28 => 2,
+                _ => panic!("height scale outside the authored groups: {h}"),
+            };
+            ages[group] += 1;
+            for (dx, dz) in [(28, 0), (0, 28)] {
+                near += (h - grove_variation(x + dx, z + dz).height_scale).powi(2);
+                far += (h - grove_variation(x + 12 * dx, z + 12 * dz).height_scale).powi(2);
+            }
+            count += 1;
+        }
+    }
+    assert!(near > 0.1 * far && near < 0.65 * far);
+    for group in ages {
+        assert!(group * 10 > count && group * 10 < 7 * count);
+    }
 }
 
 #[test]

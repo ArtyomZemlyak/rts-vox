@@ -3,7 +3,7 @@ use super::*;
 use render::gas::distant;
 use render::world_props::{
     damage::{Bounds, CAP, DIRECTORY, Mask},
-    instances::{PineVariation, pine_lod, pine_lod_xz_boost, pine_variation, wind},
+    instances::{PineVariation, grove_variation, pine_lod, pine_lod_xz_boost, pine_variation, wind},
     pack,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -624,7 +624,12 @@ impl Batch {
         let width = planted_width.unwrap_or_else(|| range_fringes::crown::forest_width(height, scattered));
         let base = Vec3::new(x as f32, y as f32, z as f32);
         let anchor = if planted_width.is_some() { base } else { base + Vec3::new(0.5, -0.65, 0.5) };
-        plant_pine(&mut instances, anchor, width, height as f32, pine_variation(x, z));
+        let var = if scattered && planted_width.is_none() {
+            grove_variation(x, z)
+        } else {
+            pine_variation(x, z)
+        };
+        plant_pine(&mut instances, anchor, width, height as f32, var);
         if planted_width.is_some() {
             let tree = planted_species(instances.pop().unwrap(), &self.library);
             instances.push(tree);
@@ -1612,14 +1617,21 @@ struct ForestEval {
 }
 
 impl ForestEval {
-    // Keep the physical footprint and the remaining-leaf fraction. Only
-    // expand the drawing to meet the survey silhouette on mature trees.
+    // Match the distant crown even after an edit leaves only part of
+    // the canopy. Keep the physical footprint and surviving leaf fraction.
     fn with_crown(mut self, map: Option<&RangeLayout>) -> Self {
         if map.is_some_and(|m| m.scattered_forest) {
             let width = range_fringes::crown::forest_width;
-            let ratio = width(self.tree_height, true) / width(self.tree_height, false);
+            let [x, _, z] = self.anchor;
+            let single = pine_variation(x, z);
+            let stand = grove_variation(x, z);
+            let spread = stand.width_scale / single.width_scale;
+            let ratio = spread * width(self.tree_height, true) / width(self.tree_height, false);
             self.inst.pose.scale.x *= ratio;
+            self.inst.pose.scale.y *= stand.height_scale / single.height_scale;
             self.inst.pose.scale.z *= ratio;
+            // A stump reuses the recorded width with the stock transform.
+            self.width *= spread;
         }
         self
     }
@@ -5986,6 +5998,17 @@ mod tests {
             let SlotSpec::ForestCell { anchor, .. } = slot.spec else {
                 unreachable!();
             };
+            if scattered {
+                let SlotSpec::ForestCell { top_y, .. } = slot.spec else {
+                    unreachable!();
+                };
+                let [x, y, z] = anchor;
+                let grouped = grove_variation(x, z);
+                let height = (top_y - y) as f32 * grouped.height_scale;
+                let crown = app.world().get::<Plant>(slot.entities[0]).unwrap();
+                assert!((crown.base_scale.y - height).abs() < 0.0001);
+                assert_eq!(slot.entities.len(), 2);
+            }
             let leaf_row = slot
                 .masked_rows
                 .iter()
