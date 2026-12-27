@@ -153,11 +153,18 @@ def review(path):
     routes['overhead'] = [extra['mapdown'][1]]
     routes['combined'] = routes['sectors_oblique']+routes['overhead']
     pitch = np.degrees(np.arctan2(692.,np.hypot(162.,1110.)))
+    # Close-ups check clipping independently of the fixed whole-map
+    # coverage sample. Revisiting a landmark must not inflate coverage.
+    def margins(route):
+        return {key: near_margin(range_views.STUDY_VIEWS[key][1], terrain, top, bounds)
+                for key in range_views.ROUTES[route]}
+
     return dict(survey=sha256(raw).hexdigest(), pitch_m=4, resolution=[1920,1080],
                 terrain_only=True, coverage=visibility(terrain,top,routes,bounds),
                 sector_near={k:near_margin(c,terrain,top,bounds) for k,(_,c) in {**sectors,**extra}.items()},
                 forest_near={k:near_margin(c,terrain,top,bounds) for k,(_,c) in
                              {**range_views.FOREST_VIEWS, **range_views.SPRUCE_VIEWS}.items()},
+                cuts_near=margins("cuts"), heads_near=margins("headland"),
                 distant=skyline_margin(terrain,float(pitch)))
 
 

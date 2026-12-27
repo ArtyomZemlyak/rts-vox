@@ -181,6 +181,20 @@ CUT_VIEWS = {
     "alpglance": ("Хребет у границы неба", (6847.379,10525.247,5605.367,4983.596,2563.902,18375.732,12630,40)),
 }
 
+# Cross the northern switchback, then examine the toe from the road.
+# The opening sector and final two reverse views stay common with earlier maps.
+HEADLAND_VIEWS = {
+    "headrise": ("Уступы над поворотом", (6693,1598,6516,6411,543,8448,1340,40)),
+    "headwall": ("Северная стена и дно ложбины", (7974,1764,6640,6421,574,8560,1682,40)),
+    "headplan": ("Вид сверху на места срыва", (6542,2375,8476,6427,557,8646,1835,40)),
+    "headstrike": ("Вдоль слоёв породы", (7834,1447,8834,6504,560,8730,1220,40)),
+    "headback": ("Обратный склон и дорога", (4750,1842,9635,6390,572,8680,1620,40)),
+    "headroad": ("Взгляд с проезда", (6558,813,7232,6572,519,8300,940,40)),
+    "headbend": ("Сосны у изгиба лога", (5757,1524,7628,5850,463,8472,774,40)),
+    "headcleft": ("Расселина между пластами", (7246,1547,7737,6500,591,8635,685,40)),
+    "headstair": ("Подножие южного уступа", (6760,915,7226,6529,469,8006,572,40)),
+}
+
 # Revisit the same pose from above and below each canopy transition.
 # The path order is part of the test. The centre, ray and FOV stay fixed.
 FOREST_SPANS = {
@@ -231,6 +245,7 @@ ROUTES = {
     "sectors": tuple(SECTOR_VIEWS),
     "ravines": tuple(RETURN_VIEWS),
     "landmarks": tuple(BENCH_VIEWS),
+    "headland": ("p34", *HEADLAND_VIEWS, "protect", "r23", "full"),
     "cuts": tuple(CUT_VIEWS),
     "forest": tuple(FOREST_VIEWS),
     "spruce": tuple(SPRUCE_VIEWS),
@@ -243,6 +258,7 @@ STUDY_VIEWS = {
     **SECTOR_VIEWS,
     **RETURN_VIEWS,
     **BENCH_VIEWS,
+    **HEADLAND_VIEWS,
     **CUT_VIEWS,
     **FOREST_VIEWS,
     **SPRUCE_VIEWS,

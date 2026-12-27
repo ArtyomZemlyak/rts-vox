@@ -98,18 +98,28 @@ def normalise_forest(layout):
     return start+header+b"\n".join(normalise(row) for row in rows.split(b"\n"))+b"\n    ]),"+rest
 
 
-def terrain_stamps(pair, *, forest=False):
+def terrain_stamps(pair, *, forest=False, headland=False):
     """Match two recorded RON files, permitting only compatible terrain grids.
 
     Keep camera metadata, units, forest extents, roads and kit instances fixed.
     The two hashes remain distinct and are attached to every published frame.
     """
     if pair is None:
-        if forest:
+        if forest or headland:
             raise ValueError("A forest comparison requires both terrain revisions")
         return None
     if len(pair) != 2:
         raise ValueError("Supply both versions of the terrain")
+    if headland:
+        if forest:
+            raise ValueError("Keep the old planting mode when comparing the north relief")
+        if __package__:
+            from . import proving_ground as pg
+        else:
+            import proving_ground as pg
+        frames = [path.read_bytes() for path in pair]
+        pg.validate_headland_revision(*(b.replace(b"\r\n",b"\n") for b in frames))
+        return tuple(sha256(b).hexdigest() for b in frames)
     fields = re.compile(rb'\b(packed|habitat): "([0-9a-f]+)"')
 
     def describe(path):
@@ -199,7 +209,7 @@ def collect_history(folder, latest, batch, scratch, *, terrain):
 
 
 def build(pairs, out, *, keys=None, previous="До", current="После", title="Полигон",
-          terrain_revision=None, atlas_survey=None, forest_revision=False,
+          terrain_revision=None, atlas_survey=None, forest_revision=False, headland_revision=False,
           history=None, history_revision=None, history_name="Начало"):
     if not pairs or not previous or not current or previous == current:
         raise ValueError("Name the two versions and supply at least one pair")
@@ -217,7 +227,8 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
         if forest_revision and terrain_revision is None and history_revision is None:
             raise ValueError("A forest comparison requires terrain revisions")
         terrain = terrain_stamps(terrain_revision,
-                                 forest=forest_revision and terrain_revision is not None)
+                                 forest=forest_revision and terrain_revision is not None,
+                                 headland=headland_revision)
         batches = [collect(pair, keys, scratch, terrain=terrain) for pair in pairs]
         extras = {}
         if history is not None:
@@ -269,7 +280,8 @@ def build(pairs, out, *, keys=None, previous="До", current="После", title
     if history is not None:
         comparison += " · B и H меняют исходный кадр"
     if terrain or history_revision is not None:
-        comparison += (" · менялись рельеф и лес при одной планировке" if forest_revision
+        comparison += (" · северный мыс и его лес при одной планировке" if headland_revision
+                       else " · менялись рельеф и лес при одной планировке" if forest_revision
                        else " · две версии рельефа при одной планировке")
     frames[0].update(brand=title, previewOnly=True, **extras,
                      note=comparison+" · размер указан для исходного кадра · ссылки открывают JPG")
@@ -293,6 +305,8 @@ if __name__ == "__main__":
                      help="Compare changed height and habitat samples with an identical layout")
     cli.add_argument("--forest-revision", action="store_true",
                      help="Also allow stem heights and spacing to change on generated stands")
+    cli.add_argument("--headland-revision", action="store_true",
+                     help="Check the published north patch and western trees against the previous RON")
     cli.add_argument("--atlas-survey", type=Path,
                      help="Add an interactive field map using the exact AFTER ground survey")
     selection = cli.add_mutually_exclusive_group()
@@ -306,5 +320,6 @@ if __name__ == "__main__":
     build(args.pair, args.out, keys=keys, title=args.title,
           previous=args.left, current=args.right, terrain_revision=args.terrain_revision,
           atlas_survey=args.atlas_survey, forest_revision=args.forest_revision,
+          headland_revision=args.headland_revision,
           history=args.history, history_name=args.history_name,
           history_revision=args.history_terrain_revision)

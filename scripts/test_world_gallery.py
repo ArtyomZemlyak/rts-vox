@@ -157,6 +157,60 @@ class GalleryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "camera"):
             gallery.prepare(self.pair, None, terrain=stamps)
 
+    def test_headland_route_keeps_the_playable_sector_and_reverse_views(self):
+        names = gallery.viewer.ROUTES["headland"]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(names[0], "p34")
+        self.assertEqual(names[-3:], ("protect", "r23", "full"))
+        for key in names:
+            self.assertEqual(len(gallery.viewer.STUDY_VIEWS[key][1]), 8)
+        self.assertEqual(gallery.viewer.STUDY_VIEWS["p34"], gallery.viewer.SECTOR_VIEWS["p34"])
+        self.assertTrue(set(gallery.viewer.HEADLAND_VIEWS).isdisjoint(gallery.viewer.VIEWS))
+
+    def test_headland_comparison_preserves_all_other_layout_bytes(self):
+        if __package__:
+            from . import proving_ground as pg
+        else:
+            import proving_ground as pg
+        import re
+
+        current = pg.MAP.read_bytes().replace(b"\r\n",b"\n")
+        field = bytes.fromhex(re.search(rb'packed: "([a-f0-9]+)"',current)[1].decode())
+        patch = pg.headland.read(field,pg.erosion_payload()[-pg.headland.RECORD:])
+        marker = patch.ron().encode()+b", "
+        # Reconstruct the old rectangle with the same multipliers at every
+        # shared cell. This test needs no archived builds or Git checkout.
+        x,z,u,v,_ = pg.NORTH_WOOD
+        left,bottom,right,top,_ = pg.WEST_WOOD
+        width = (u+27)//28 - x//28
+        prefix = f'        (min: ({x},{z}), max: ({u},{v}), density: 70'.encode()
+        forest = next(row for row in current.splitlines() if row.startswith(prefix))
+        mask = forest.split(b'habitat: "')[1].split(b'"')[0]
+        clipped = bytes(mask[(j-z//28)*width + i-x//28]
+                        for j in range(bottom//28,(top+27)//28)
+                        for i in range(left//28,(right+27)//28))
+        old = forest.replace(mask,clipped).replace(prefix,
+            f'        (min: ({left},{bottom}), max: ({right},{top}), density: 70'.encode())
+        a,b = (self.root/name for name in ("before.ron","after.ron"))
+        a.write_bytes(current.replace(marker,b"").replace(forest,old))
+        b.write_bytes(current)
+        stamps = gallery.terrain_stamps((a,b),headland=True)
+        self.assertEqual(stamps,tuple(gallery.viewer.fingerprint(f) for f in (a,b)))
+        for flag in ({}, dict(forest=True), dict(headland=True,forest=True)):
+            with self.assertRaises(ValueError):
+                gallery.terrain_stamps((a,b),**flag)
+        for data in (
+            current.replace(marker,marker+marker,1),
+            current.replace(b"allied: true",b"allied: false",1),
+            current.replace(b"width: ",b"width: 2",1),
+            current.replace(mask,b"0"*len(mask),1),
+            current.replace(mask,b"1"+mask[1:],1),
+        ):
+            self.assertNotEqual(data,current)
+            b.write_bytes(data)
+            with self.assertRaises(ValueError):
+                gallery.terrain_stamps((a,b),headland=True)
+
     def test_forest_comparison_keeps_boundaries_roster_and_density_locked(self):
         maps = [self.root / (name+".ron") for name in ("before","after")]
         sample = ('(units: [(1,2)],\n    forest_regions: Some([\n'

@@ -26,7 +26,8 @@ class ReliefCases(unittest.TestCase):
             def at(self,x,z):
                 return 330.+.12*x+.08*z
 
-        for key in ("p14","w22","r23","e22","shooter",*relief.range_views.ROUTES["cuts"]):
+        for key in ("p14","w22","r23","e22","shooter",*relief.range_views.ROUTES["cuts"],
+                    *relief.range_views.ROUTES["headland"]):
             cam = relief.range_views.STUDY_VIEWS[key][1]
             x,y,z = relief.surface(Plane(),(0.,900.),cam,192)
             self.assertTrue(np.isfinite(y).all(),key)

@@ -1,0 +1,99 @@
+{
+  "after": {
+    "columns_sha256": "d650c577c7a37d23971f9dc1c8bdca307ea204844d279592dcdf81cb3327732b",
+    "strips": [
+      {
+        "box": [
+          5356,
+          7664,
+          1944,
+          1028
+        ],
+        "terrain_key": "01751f2230b0d4ac",
+        "window_sha256": "a60d4e9d17af500df060bac76af7aa48b2e2355534c54c7a1a5990db2109cb88"
+      },
+      {
+        "box": [
+          5356,
+          8692,
+          1944,
+          1000
+        ],
+        "terrain_key": "01751f2230b0d4ac",
+        "window_sha256": "178167558ad6629a6413c7b3c7c05a0e4eda0fdf15bff6ec590e613a5939a8ac"
+      }
+    ],
+    "terrain_key": "01751f2230b0d4ac"
+  },
+  "allowed": [],
+  "before": {
+    "columns_sha256": "798cf1303cc41f3cb013b9f7cf7210098ad28023577cc3f69bef2b33eed59775",
+    "strips": [
+      {
+        "box": [
+          5356,
+          7664,
+          1944,
+          1028
+        ],
+        "terrain_key": "70a38efe1fbfbff0",
+        "window_sha256": "198d6b9ec3bca785bdeb3f4bfd54bea940648b2c680dd6845cecc3f79b1fa3b6"
+      },
+      {
+        "box": [
+          5356,
+          8692,
+          1944,
+          1000
+        ],
+        "terrain_key": "70a38efe1fbfbff0",
+        "window_sha256": "6b2879fdc673a5fd41e80afe84ca3f54877b8f6cb5e3a37cf309b4ad8ca1420a"
+      }
+    ],
+    "terrain_key": "70a38efe1fbfbff0"
+  },
+  "box": [
+    5356,
+    7664,
+    1944,
+    2028
+  ],
+  "changes": {
+    "added_voxels": 26342898,
+    "changed": 1070687,
+    "changed_bounds": [
+      5404,
+      7822,
+      7179,
+      9420
+    ],
+    "columns": 3942432,
+    "height": 981111,
+    "maximum_dm": 103,
+    "minimum_dm": -43,
+    "nearest_road_dm": 280.4086,
+    "nearest_water_dm": null,
+    "protected": [],
+    "removed_voxels": 1434545,
+    "road_flag": 0,
+    "roots_added": 142,
+    "roots_removed": 0,
+    "terrain": 981111,
+    "top_material": 0,
+    "tree_cell": 111328,
+    "violations": {
+      "pins": 0,
+      "rim": 0,
+      "road": 0,
+      "water": 0
+    },
+    "water_level": 0
+  },
+  "inputs": {
+    "after": "1666aa6ac53ae7f1c40876611145ff45fe128a86ab3274f316c7d993e7e914b1",
+    "before": "9bb19152910ef22f99fc98638003a280febfee0dac209d6e5f8ded4ddeda25eb",
+    "sampler": "59c2ce7a99e059e6e5c11951fecca78d294181a595f8571e8438092d094baffc"
+  },
+  "passed": true,
+  "schema": "terrain-window/3"
+}
