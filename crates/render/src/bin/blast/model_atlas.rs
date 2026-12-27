@@ -832,7 +832,8 @@ fn sync_kinematics_buffer(
                 RenderAssetUsages::default(),
             ));
             *kinematics = Some(h.clone());
-            return (h, resized_existing && !missing);
+            // An evicted buffer also needs all existing materials rebound.
+            return (h, true);
         }
         let h = kinematics.as_ref().unwrap().clone();
         if let Some(mut buf) = buffers.get_mut(&h) {
@@ -961,36 +962,100 @@ impl ArmorShared {
     }
 }
 
-/// A first cut, detached part or wreck can require a material nobody else
-/// has drawn yet. Publish that asset before Bevy drains asset events. Waiting
-/// until Last to create it leaves the mesh unbound for the contact frame.
-/// Shield animation stays in Last, where this frame's view visibility is known.
-#[allow(clippy::type_complexity)]
+impl ArmorShared {
+    /// Reserve a single strided table across startup, growth and reuse.
+    /// The table never shrinks, even across a scene generation change.
+    fn reserve_units(&mut self, units: usize) -> bool {
+        use render::model::armor_ext::{
+            DEFAULT_KINEMATICS_CAPACITY, UNIT_STRIDE, UNIT_TAG_BASE,
+            default_kinematics_slots, resize_kinematics_slots,
+        };
+        let min = (UNIT_TAG_BASE as usize).saturating_add(units.saturating_mul(UNIT_STRIDE as usize));
+        let capacity = min.max(DEFAULT_KINEMATICS_CAPACITY).next_power_of_two();
+        if self.kinematics_slots.is_empty() {
+            self.kinematics_slots = default_kinematics_slots(capacity);
+        } else if capacity > self.kinematics_slots.len() {
+            resize_kinematics_slots(&mut self.kinematics_slots, capacity);
+            return true;
+        }
+        false
+    }
+
+    fn rebind_armor(
+        &self,
+        extended: &mut Assets<Armor>,
+        buffer: &Handle<bevy::render::storage::ShaderBuffer>,
+    ) {
+        for h in self.shells.values().chain(self.shield_armor.iter()) {
+            if let Some(mut mat) = extended.get_mut(h) {
+                mat.extension.kinematics = buffer.clone();
+            }
+        }
+    }
+}
+
+/// Publish the first draws and their shared buffer before Bevy drains asset
+/// events. Creating either in Last can hide a new hull, wreck or shield for
+/// one frame. Leave visibility-dependent animation in Last. The camera
+/// plugin orders CheckVisibility *after* AssetEventSystems.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn prepare_shell_changes(
     mut bank: ResMut<PbrMaterialBank>,
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
+    scene: Option<Res<Scene>>,
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
+    mut storage_buffers: Option<ResMut<Assets<bevy::render::storage::ShaderBuffer>>>,
+    changed_ids: Query<&Witness, Changed<Witness>>,
     changes: Query<
-        (Option<&Standard>, Option<&ShellBase>),
+        (Option<&Standard>, Option<&ShellBase>, Option<&Witness>),
         (
             Or<(With<Witness>, With<fragments::Surface>, With<Gun>)>,
             Or<(Changed<Standard>, Changed<ShellBase>)>,
         ),
     >,
 ) {
-    // At startup the first sync still owns allocation of the shared buffer.
-    let Some(buffer) = bank.shared.kinematics.clone() else { return };
-    for (plain, shell) in &changes {
+    use render::model::armor_ext::{DEFAULT_WEATHER, SHIELD_IMPACT_IDLE};
+
+    if storage_buffers.is_none()
+        || (bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none())
+    {
+        return;
+    }
+    // A changed entity can arrive without a Scene (standalone views),
+    // or regain its shell after a diagnostic override. Stable records are
+    // already included in the existing capacity.
+    let units = changed_ids.iter()
+        .chain(changes.iter().filter_map(|(_, _, witness)| witness))
+        .fold(scene.as_deref().map_or(0, |s| s.sim.units.len()),
+            |n, w| n.max(w.0.saturating_add(1)));
+    let shared = &mut bank.shared;
+    let resized = shared.reserve_units(units);
+    let (buffer, replaced) = sync_kinematics_buffer(
+        &mut shared.kinematics, &shared.kinematics_slots, &[], resized, &mut storage_buffers,
+    );
+    if replaced {
+        shared.rebind_armor(&mut extended, &buffer);
+    }
+    for (plain, shell, _) in &changes {
         let Some(current) = plain.or_else(|| shell.map(|s| &s.0)) else { continue };
         let id = current.0.id();
         if bank.shared.shells.contains_key(&id) { continue; }
         let Some(kind) = classify_base_material(&current.0, &bank, atlas.as_deref()) else { continue };
-        if matches!(kind, ArmorBaseKind::EnergyPowered) { continue; }
         let Some(base) = materials.get(&current.0) else { continue };
-        bank.shared.shell(id, kind, base, faction.as_deref(), &mut images, &mut extended, buffer.clone());
+        if matches!(kind, ArmorBaseKind::EnergyPowered) {
+            let time = scene.as_deref()
+                .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
+            let weather = bank.shared.last_weather.unwrap_or(DEFAULT_WEATHER);
+            ensure_shared_shield_armor(
+                &mut bank.shared, base, faction.as_deref(), &mut images, &mut extended,
+                time, SHIELD_IMPACT_IDLE, buffer.clone(), weather,
+            );
+        } else {
+            bank.shared.shell(id, kind, base, faction.as_deref(), &mut images, &mut extended, buffer.clone());
+        }
     }
 }
 
@@ -1061,9 +1126,9 @@ pub(super) fn sync_armor(
     ),
 ) {
     use render::model::armor_ext::{
-        DEFAULT_KINEMATICS_CAPACITY, SHIELD_IMPACT_IDLE, SHIELD_TAG_BASE, UNIT_DECAL_SLOTS,
-        UNIT_STRIDE, UNIT_TAG_BASE, default_kinematics_slots, reset_unit_slots,
-        resize_kinematics_slots, unit_slot_base, vehicle_barrel_slot, vehicle_barrel_state,
+        SHIELD_IMPACT_IDLE, SHIELD_TAG_BASE, UNIT_DECAL_SLOTS,
+        UNIT_STRIDE, UNIT_TAG_BASE, reset_unit_slots,
+        unit_slot_base, vehicle_barrel_slot, vehicle_barrel_state,
         vehicle_decal_slot,
     };
 
@@ -1154,18 +1219,7 @@ pub(super) fn sync_armor(
         locals.max_seen_unit_id = locals.max_seen_unit_id.max(w.0.saturating_add(1));
     }
 
-    let min_cap = (UNIT_TAG_BASE as usize)
-        .saturating_add(locals.max_seen_unit_id.saturating_mul(UNIT_STRIDE as usize));
-    let want_cap = min_cap
-        .max(DEFAULT_KINEMATICS_CAPACITY)
-        .next_power_of_two();
-    let mut resized_existing = false;
-    if bank.shared.kinematics_slots.is_empty() {
-        bank.shared.kinematics_slots = default_kinematics_slots(want_cap);
-    } else if want_cap > bank.shared.kinematics_slots.len() {
-        resize_kinematics_slots(&mut bank.shared.kinematics_slots, want_cap);
-        resized_existing = true;
-    }
+    let resized_existing = bank.shared.reserve_units(locals.max_seen_unit_id);
 
     let unit_alive = |uid: usize| -> bool {
         scene
@@ -1333,16 +1387,7 @@ pub(super) fn sync_armor(
         )
     };
     if resized_existing {
-        for handle in bank.shared.shells.values() {
-            if let Some(mut mat) = extended.get_mut(handle) {
-                mat.extension.kinematics = kin_buffer_h.clone();
-            }
-        }
-        if let Some(shield_h) = bank.shared.shield_armor.as_ref() {
-            if let Some(mut mat) = extended.get_mut(shield_h) {
-                mat.extension.kinematics = kin_buffer_h.clone();
-            }
-        }
+        bank.shared.rebind_armor(&mut extended, &kin_buffer_h);
     }
     if bank.shared
         .last_weather
@@ -1550,7 +1595,7 @@ pub(super) fn sync_field_shield_domes(
         .as_deref()
         .map_or(1.0, |s| s.sim.shield_tuning().capacity.max(1) as f32);
     let active_domes = desired_len.min(MAX_SHIELD_SLOTS.saturating_sub(1));
-    let (kin_h, _) = {
+    let (kin_h, rebound) = {
         let ArmorShared {
             ref mut kinematics,
             ref mut kinematics_slots,
@@ -1616,6 +1661,10 @@ pub(super) fn sync_field_shield_domes(
             &mut storage_buffers,
         )
     };
+
+    if rebound {
+        bank.shared.rebind_armor(&mut extended, &kin_h);
+    }
 
     let Some(s) = scene.as_deref() else {
         return;
@@ -2600,6 +2649,91 @@ mod tests {
         assert_eq!(app.world().resource::<Assets<Armor>>().len(), 3);
         // 1 shared micro-grain image + 4 shared Faction PBR Bank textures (albedo, normal, orm, grime).
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 5);
+    }
+
+    #[test]
+    fn new_shells_and_shared_buffer_publish_together_at_boot_resize_and_recovery() {
+        use bevy::asset::{AssetEvent, AssetEventSystems};
+        use bevy::render::storage::ShaderBuffer;
+        use render::model::armor_ext::{DEFAULT_KINEMATICS_CAPACITY, UNIT_STRIDE, UNIT_TAG_BASE};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .add_systems(PostUpdate, prepare_shell_changes.before(AssetEventSystems))
+            .add_systems(Last, sync_armor);
+        let [clean, off, wreck, shield, faded, spent] = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| mats.add(StandardMaterial::default()))
+        };
+        {
+            let mut bank = app.world_mut().resource_mut::<PbrMaterialBank>();
+            bank.insert_variants(1, clean.clone(), off, wreck.clone());
+            bank.energy = Some(Variants { clean: shield.clone(), unpowered: faded, burned: spent });
+        }
+        let spawn = |app: &mut App, index, h: Handle<StandardMaterial>| app.world_mut().spawn((
+            Witness(index, Transform::IDENTITY, None, false),
+            MeshMaterial3d(h),
+        )).id();
+        let binding = |app: &App, id: Entity| {
+            let h = &app.world().get::<MeshMaterial3d<Armor>>(id).unwrap().0;
+            let mat = app.world().resource::<Assets<Armor>>().get(h).unwrap();
+            (h.id(), mat.extension.kinematics.id())
+        };
+        let mut mats = app.world().resource::<Messages<AssetEvent<Armor>>>().get_cursor_current();
+        let mut bufs = app.world().resource::<Messages<AssetEvent<ShaderBuffer>>>().get_cursor_current();
+        let mut new_buffers = |app: &App| {
+            bufs.read(app.world().resource::<Messages<AssetEvent<ShaderBuffer>>>())
+                .filter_map(|e| match e { AssetEvent::Added { id } => Some(*id), _ => None })
+                .collect::<Vec<_>>()
+        };
+        let hull = spawn(&mut app, 0, clean);
+        let energy = spawn(&mut app, 0, shield);
+        app.update();
+        let (a, first) = binding(&app, hull);
+        let (b, shared) = binding(&app, energy);
+        assert_ne!(a, b);
+        assert_eq!(first, shared);
+        assert_eq!(new_buffers(&app), [first]);
+        let added = mats.read(app.world().resource::<Messages<AssetEvent<Armor>>>())
+            .filter_map(|e| match e { AssetEvent::Added { id } => Some(*id), _ => None })
+            .collect::<Vec<_>>();
+        assert_eq!(added.len(), 2);
+        assert!(added.contains(&a) && added.contains(&b));
+
+        // A previously unseen material lands on the growth frame.
+        let uid = (DEFAULT_KINEMATICS_CAPACITY - UNIT_TAG_BASE as usize) / UNIT_STRIDE as usize;
+        let dead = spawn(&mut app, uid, wreck);
+        app.update();
+        let (c, grown) = binding(&app, dead);
+        assert_ne!(grown, first);
+        assert_eq!(new_buffers(&app), [grown]);
+        assert_eq!(binding(&app, hull), (a, grown));
+        assert_eq!(binding(&app, energy), (b, grown));
+        let changes = mats.read(app.world().resource::<Messages<AssetEvent<Armor>>>())
+            .copied().collect::<Vec<_>>();
+        assert!(changes.iter().any(|e| matches!(e, AssetEvent::Added { id } if *id == c)));
+        for old in [a, b] {
+            assert!(changes.iter().any(|e| matches!(e, AssetEvent::Modified { id } if *id == old)));
+        }
+
+        // Recreate a lost asset even if no entity changes its material.
+        assert!(app.world_mut().resource_mut::<Assets<ShaderBuffer>>().remove(grown).is_some());
+        app.update();
+        let (same, restored) = binding(&app, dead);
+        assert_eq!(same, c);
+        assert_ne!(restored, grown);
+        assert_eq!(new_buffers(&app), [restored]);
+        assert_eq!(binding(&app, hull), (a, restored));
+        assert_eq!(binding(&app, energy), (b, restored));
+        app.update();
+        assert!(new_buffers(&app).is_empty());
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 3);
     }
 
     #[test]

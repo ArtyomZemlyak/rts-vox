@@ -1878,12 +1878,15 @@ fn main() {
         .init_resource::<model_atlas::PbrMaterialBank>()
         .add_systems(
             PostUpdate,
-            model_atlas::prepare_shell_changes.before(bevy::asset::AssetEventSystems),
+            model_atlas::prepare_shell_changes
+                .before(model_atlas::sync_field_shield_domes)
+                .before(bevy::asset::AssetEventSystems),
         )
         .add_systems(Last, model_atlas::sync_armor)
         .add_systems(
             PostUpdate,
             model_atlas::sync_field_shield_domes
+                .before(bevy::asset::AssetEventSystems)
                 .before(bevy::transform::TransformSystems::Propagate)
                 .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
                 .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)

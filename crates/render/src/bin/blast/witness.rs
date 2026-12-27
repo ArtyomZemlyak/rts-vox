@@ -2805,7 +2805,19 @@ pub(super) fn update(
             art.cuts[id] = Some(tick);
         }
     }
+    // The simulator can hand a leg to the debris solver before a mesh
+    // worker completes. A still-useful older hull may be shown for a
+    // frame, but a detached part must never be shown in both places.
+    // Extra picture-only attachments have no entry in seg_gone.
+    let detached = |id: usize, part: Option<usize>| {
+        part.and_then(|i| scene.sim.units.get(id)?.seg_gone.get(i)) == Some(&true)
+    };
+    let mut shed = Vec::new();
     for (entity, w, (plain, shell)) in &mut old {
+        if detached(w.0, w.2) {
+            shed.push((w.0, entity));
+            continue;
+        }
         let mut mat = plain.or_else(|| shell.map(|s| s.map_unchanged(|base| &mut base.0))).unwrap();
         if let Some(unit) = art.geometry.units.get(w.0) {
             if unit.revision.dead {
@@ -3043,6 +3055,7 @@ pub(super) fn update(
             let base = Vec3::from(unit.anchor.map(|v| v as f32));
             let heat = model_atlas::heat_bucket(art.cuts[id], tick);
             for part in shared {
+                if detached(id, part.segment) { continue; }
                 let mut transform = part.local;
                 transform.translation += base;
                 commands.spawn((
@@ -3055,6 +3068,7 @@ pub(super) fn update(
             let allied = battle_mode.then(|| scene.sim.allied(id));
             let team_tint = body_tint(allied, id);
             for mut b in parts {
+                if detached(id, b.segment) { continue; }
                 // Sections need damaged shell vertices too. Retain them only
                 // in the laboratory, not across the whole battle roster.
                 // Check per-part `b.intact` + `built_revision.dead` (not unit-wide
@@ -3103,6 +3117,13 @@ pub(super) fn update(
             if replaced.get(w.0).copied().unwrap_or(false) {
                 commands.entity(entity).despawn();
             }
+        }
+    }
+    // Whole replacements already retire their previous draws. Otherwise
+    // remove just the detached entities, even if every worker is busy.
+    for (id, entity) in shed {
+        if !replaced.get(id).copied().unwrap_or(false) {
+            commands.entity(entity).despawn();
         }
     }
     let first = art.next_mesh;
@@ -3753,6 +3774,84 @@ mod tests {
             .collect();
         parts.sort_by_key(|(seg, turret, id)| (*seg, *turret, *id));
         parts
+    }
+
+    #[test]
+    fn saturated_workers_neither_hold_nor_resurrect_a_detached_segment() {
+        let n = max_concurrent_mesh_jobs();
+        let mut sim = single(RangeUnitKind::Strider);
+        for _ in 1..n {
+            sim.units.push(RangeUnit::of_kind(RangeUnitKind::Strider, [300, 16, 300]));
+        }
+        let before = snapshot(&sim, 0).revision;
+        assert!(sim.units[0].seg_gone.len() > 1);
+        let mut app = witness_test_app(sim);
+        let pool = AsyncComputeTaskPool::get();
+        {
+            let mut art = app.world_mut().resource_mut::<WitnessArt>();
+            art.pending = (0..n).map(|_| Some(Pending {
+                revision: before,
+                publish: None,
+                task: pool.spawn(std::future::pending()),
+            })).collect();
+        }
+        let cube = app.world().resource::<Art>().cube.clone();
+        let material = app.world().resource::<WitnessArt>().materials[0].clone();
+        let burned = app.world().resource::<WitnessArt>().burned_materials[0].clone();
+        for segment in [None, Some(0), Some(1)] {
+            app.world_mut().spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(material.clone()),
+                Witness(0, Transform::IDENTITY, segment, false),
+            ));
+        }
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let u = &mut scene.sim.units[0];
+            u.status.alive = false;
+            u.seg_gone[0] = true;
+            u.revision += 1;
+        }
+        let check = |app: &mut App| {
+            let ids = unit_mesh_ids(app.world_mut(), 0);
+            assert_eq!(ids.iter().map(|t| t.0).collect::<Vec<_>>(), [None, Some(1)]);
+            let world = app.world_mut();
+            let mut draws = world.query::<(&Witness, &MeshMaterial3d<StandardMaterial>)>();
+            assert!(draws.iter(world).filter(|(w, _)| w.0 == 0).all(|(_, m)| m.0 == burned));
+        };
+        // All workers still busy. The foot leaves its parent immediately.
+        app.update();
+        check(&mut app);
+        assert!(app.world().resource::<WitnessArt>().pending.iter().all(Option::is_some));
+
+        // The outstanding pre-impact mesh arrives after handoff. Its hull
+        // is usable, but its detached component must not be spawned again.
+        let task = pool.spawn(async move {
+            [None, Some(0), Some(1)].into_iter().map(|segment| Built {
+                mesh: Mesh::from(Cuboid::new(1.0, 1.0, 1.0)),
+                finish: Surface::Finish(0),
+                local: Transform::IDENTITY,
+                segment,
+                turret: false,
+                intact: false,
+            }).collect::<Vec<_>>()
+        });
+        app.world_mut().resource_mut::<WitnessArt>().pending[0].as_mut().unwrap().task = task;
+        for _ in 0..2000 {
+            app.update();
+            check(&mut app);
+            if app.world().resource::<WitnessArt>().seen[0] == Some(before) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        {
+            let art = app.world().resource::<WitnessArt>();
+            assert_eq!(art.seen[0], Some(before));
+            assert_ne!(before, art.geometry.units[0].revision);
+            assert_eq!(art.pending[0].as_ref().unwrap().revision, art.geometry.units[0].revision);
+        }
+        wait_unit_revision(&mut app, 0);
+        let settled = unit_mesh_ids(app.world_mut(), 0);
+        assert!(!settled.is_empty() && settled.iter().all(|t| t.0 != Some(0)));
     }
 
     #[test]
