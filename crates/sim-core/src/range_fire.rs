@@ -391,6 +391,17 @@ impl BlastRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Heat is stored as energy. The ignition threshold is expressed per
+    // 100 mm cube, while an authored tank uses 200 mm cells.
+    fn ignition_energy(r: &BlastRange, id: usize) -> u32 {
+        let mm = r.units[id].body.mm;
+        let need = r.combustion.tuning.ignition;
+        let energy = (u64::from(need) * u64::from(mm).pow(3))
+            .div_ceil(u64::from(voxel::unit::WORLD_MM).pow(3)) as u32;
+        assert_eq!(temperature(energy, mm), need);
+        assert!(temperature(energy - 1, mm) < need);
+        energy
+    }
     fn range() -> BlastRange {
         let c = modding::explosion::ExplosionConfig::from_ron(include_str!(
             "../../../data/flamethrower.ron"
@@ -410,7 +421,7 @@ mod tests {
         Cell {
             unit: id as u16,
             part: 0,
-            at: r.combustion.tuning.reservoir(r.units[id].kind).at,
+            at: r.combustion.reservoir_cell(&r.units[id]),
         }
     }
     #[test]
@@ -433,7 +444,7 @@ mod tests {
         let mut edited = range();
         for r in [&mut reference, &mut edited] {
             let p = cell(r, 0);
-            r.thermals.deposit(p, 120, &r.thermal_tuning);
+            r.thermals.deposit(p, ignition_energy(r, 0), &r.thermal_tuning);
         }
         for tick in 0..65 {
             if let Some(value) = match tick {
@@ -478,8 +489,8 @@ mod tests {
         let mut r = range();
         let fuel = r.combustion.remaining(0, &r.matter);
         let p = cell(&r, 0);
-        r.thermals
-            .deposit(p, r.combustion.tuning.ignition - 1, &r.thermal_tuning);
+        let energy = ignition_energy(&r, 0);
+        r.thermals.deposit(p, energy - 1, &r.thermal_tuning);
         r.step_unit_fire();
         assert_eq!(r.combustion.remaining(0, &r.matter), fuel);
         r.thermals.deposit(p, 1, &r.thermal_tuning);
@@ -488,7 +499,7 @@ mod tests {
         assert_eq!(r.combustion.consumed, 4);
         assert_eq!(r.combustion.generated_heat, 200);
         assert_eq!(r.matter.economy.ledger.sunk(Sink::Combustion), 4);
-        assert!(r.thermals.heat(p) > r.combustion.tuning.ignition);
+        assert!(r.thermals.heat(p) > energy);
         assert_eq!(r.combustion.remaining(1, &r.matter), fuel);
         assert!(r.matter.economy.ledger.balanced());
     }
@@ -502,7 +513,7 @@ mod tests {
             .economy
             .ledger
             .sink(held, fuel - 6, Sink::ContainerBreach);
-        r.thermals.deposit(p, 120, &r.thermal_tuning);
+        r.thermals.deposit(p, ignition_energy(&r, 0), &r.thermal_tuning);
         r.step_unit_fire();
         assert_eq!(r.combustion.remaining(0, &r.matter), 2);
         assert!(r.combustion.sources(&r.units, &r.matter)[0].intensity_milli < 1000);
@@ -554,13 +565,17 @@ mod tests {
         let mut r = range();
         let p = cell(&r, 1);
         let fuel = r.combustion.remaining(1, &r.matter);
+        // Preheat to just below ignition. The spill's heat is shared only
+        // after every stock has been evaluated for this step.
+        let energy = ignition_energy(&r, 1);
+        r.thermals.deposit(p, energy - 1, &r.thermal_tuning);
         r.combustion.stocks[0].burning = true;
         r.combustion.stocks[0].spill = Some(Spill {
             at: anchor(&r.units[1], p.at),
             velocity: [Fx::ZERO; 3],
         });
         r.step_unit_fire();
-        assert!(r.thermals.heat(p) >= 120);
+        assert!(r.thermals.heat(p) >= energy);
         assert_eq!(r.combustion.remaining(1, &r.matter), fuel);
         r.step_unit_fire();
         assert!(r.combustion.remaining(1, &r.matter) < fuel);
@@ -569,8 +584,14 @@ mod tests {
     fn compartment_breach_releases_fuel_and_burning_snapshot_replays() {
         let mut a = range();
         let p = cell(&a, 0);
-        a.thermals.deposit(p, 120, &a.thermal_tuning);
-        a.step();
+        a.thermals.deposit(p, ignition_energy(&a, 0), &a.thermal_tuning);
+        // Allow several fixed steps for a larger cell to reach softening.
+        for _ in 0..12 {
+            a.step();
+            if p.body(&a.units).is_none() {
+                break;
+            }
+        }
         assert!(
             p.body(&a.units).is_none(),
             "fire must physically soften the engine cell"
@@ -589,7 +610,14 @@ mod tests {
     }
     #[test]
     fn older_snapshots_do_not_invent_fuel_and_invalid_inventory_is_rejected() {
-        let mut r = range();
+        // A v33 payload predates both articulated feet and the structure
+        // baseline. Keep their optional header records out of this fixture.
+        let fixture = range();
+        let mut layout = fixture.layout.as_ref().unwrap().clone();
+        layout.blocks.clear();
+        layout.units.truncate(2);
+        let mut r = BlastRange::with_layout(fixture.config, layout).unwrap();
+        r.control();
         r.combustion.stocks[0].held = Some(r.matter.body_container(0));
         assert!(BlastRange::restore(r.config, &r.snapshot()).is_none());
         r.combustion = Combustion::empty(r.units.len());
@@ -602,7 +630,8 @@ mod tests {
         let mut tail = Blob::new();
         r.save_after(&mut tail, 33);
         bytes.truncate(bytes.len() - tail.v.len());
-        bytes[8..12].copy_from_slice(&33u32.to_le_bytes());
+        let version = crate::blast::snapshot_payload_offset(&bytes);
+        bytes[version..version + 4].copy_from_slice(&33u32.to_le_bytes());
         let restored = BlastRange::restore(r.config, &bytes).unwrap();
         assert_eq!(restored.combustion.remaining(0, &restored.matter), 0);
         assert_eq!(r.state_hash(), restored.state_hash());

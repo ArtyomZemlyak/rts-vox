@@ -816,6 +816,32 @@ impl Model {
     }
 }
 
+// Project the joints into the segment's own volume. A classic link is
+// longitudinal in its local X axis. An authored link may be oblique in a
+// full-body grid, with the grid centre completely outside the link.
+#[cfg(test)]
+pub(crate) fn link_cut_plane(
+    body: &UnitBody,
+    seg_idx: u8,
+    end_a: (i16, i16, i16),
+    end_b: (i16, i16, i16),
+) -> (usize, usize) {
+    let root = crate::damage::Frame::new(
+        body,
+        crate::damage::V3::new(Fx::ZERO, Fx::ZERO, Fx::ZERO),
+        0,
+        crate::damage::V3::UP,
+    );
+    let frames = crate::damage::segment_frames(&root, body, 0, 0);
+    let idx = usize::from(seg_idx);
+    let a = joint_half(&root, &frames[idx], end_a);
+    let b = joint_half(&root, &frames[idx], end_b);
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let axis = (0..3).max_by_key(|&k| d[k].abs()).unwrap();
+    let mid = ((a[axis] + b[axis]) / 4).max(0) as usize;
+    (axis, mid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -838,19 +864,8 @@ mod tests {
         end_a: (i16, i16, i16),
         end_b: (i16, i16, i16),
     ) -> u32 {
-        let root = crate::damage::Frame::new(
-            body,
-            crate::damage::V3::new(Fx::ZERO, Fx::ZERO, Fx::ZERO),
-            0,
-            crate::damage::V3::UP,
-        );
-        let frames = crate::damage::segment_frames(&root, body, 0, 0);
+        let (axis, mid) = link_cut_plane(body, seg_idx, end_a, end_b);
         let idx = usize::from(seg_idx);
-        let a = joint_half(&root, &frames[idx], end_a);
-        let b = joint_half(&root, &frames[idx], end_b);
-        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let axis = (0..3).max_by_key(|&k| d[k].abs()).unwrap();
-        let mid = ((a[axis] + b[axis]) / 4).max(0) as usize;
         let seg = &mut body.segments[idx].body;
         let (nx, ny, nz) = (seg.vol.nx as usize, seg.vol.ny as usize, seg.vol.nz as usize);
         let mut removed = 0u32;

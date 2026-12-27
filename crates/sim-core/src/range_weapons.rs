@@ -2333,18 +2333,9 @@ mod tests {
         assert!(r.explosion.is_none());
     }
 
-    #[test]
-    fn stock_kinetic_spall_keeps_cover_and_a_finite_work_budget() {
-        let mut r = stock_kinetic_range();
+    fn assert_kinetic_budget(r: &BlastRange) {
         let config = r.config;
-        let (at, _, _) = hull_side(&r);
-        r.kinetic_hit(
-            at,
-            [Fx::ZERO, Fx::ZERO, Fx::from_int(config.shell_speed)],
-            &config,
-        );
         let u = &r.units[0];
-        assert!(u.removed.iter().any(|p| p[0] != 30), "no lateral fracture");
         let spent: u64 = u
             .removed
             .iter()
@@ -2367,7 +2358,49 @@ mod tests {
             "spall created free work: {spent}"
         );
         assert_eq!(u.annihilated_mm3(), 0);
+        assert!(r.matter.spent_mj <= u64::from(config.material_energy_j) * 1000);
         assert!(r.matter.economy.ledger.balanced());
+    }
+
+    #[test]
+    fn stock_kinetic_spall_keeps_cover_and_a_finite_work_budget() {
+        let mut thick = stock_kinetic_range();
+        let config = thick.config;
+        let (at, from, cell) = hull_side(&thick);
+        let speed = Fx::from_int(config.shell_speed * (at[2] - from[2]));
+        thick.kinetic_hit(at, [Fx::ZERO, Fx::ZERO, speed], &config);
+        assert_kinetic_budget(&thick);
+        let u = &thick.units[0];
+        assert!(!u.removed.is_empty());
+        assert!(u.removed.iter().all(|p| usize::from(p[0]) == cell[0]));
+        assert!(u.dents.keys().any(|p| usize::from(p[0]) != cell[0]));
+        let thin = if u.body.mm == 200 {
+            // The authored belt consumes the available fracture energy.
+            let (next, _) = thick.matter.body_price(&u.body, cell);
+            assert!(u64::from(config.material_energy_j) * 1000 - thick.matter.spent_mj < next);
+            [10, 1, 0]
+        } else {
+            // The classic belt is perforated across its full width. Lateral
+            // work is shared among many neighbours, leaving only dents.
+            assert_eq!(u.removed.len(), usize::from(u.body.vol.nz));
+            [31, 1, 1]
+        };
+
+        // A shot through the running gear crosses a void below the floor.
+        // Fewer connected neighbours share the same finite spall budget.
+        let mut r = stock_kinetic_range();
+        let (at, from, cell) = armour_face(&r.units[0], thin);
+        let speed = Fx::from_int(config.shell_speed * (at[2] - from[2]));
+        r.kinetic_hit(at, [Fx::ZERO, Fx::ZERO, speed], &config);
+        assert_kinetic_budget(&r);
+        let u = &r.units[0];
+        assert!(
+            u.removed.iter().any(|p| usize::from(p[0]) != cell[0]),
+            "no lateral fracture at {cell:?}: {} cuts, {} dents, {} pending",
+            u.removed.len(),
+            u.dents.len(),
+            r.pending_kinetic_impacts()
+        );
 
         let mut covered = kinetic_range(vec![modding::range::RangeBlock {
             min: [230, 16, 320],
@@ -2449,25 +2482,43 @@ mod tests {
         }
         assert!(a.shell.is_none(), "the bounced round never landed");
     }
-    /// The tank's side belt: armour two cells high along the whole hull
-    /// on its `-z` face (local `y` 11 and 12). The struck cell on its
-    /// lower row, the world cell and the free one outside it.
+    /// A continuous strip on the tank's local -Z face and the adjacent
+    /// free world cell. Side and head-on probes both need flat plating.
     fn hull_side(r: &BlastRange) -> ([i32; 3], [i32; 3], [usize; 3]) {
         let u = &r.units[0];
-        let cell = [30, 11, 0];
-        for x in cell[0] - 3..=cell[0] + 8 {
-            for y in 11..=12 {
+        // A 1.2 m by 20 cm strip is twelve by two classic cells, or six
+        // by one authored cell. Use the exposed face, not the inner half
+        // of a 20 cm cell when the test ray advances in world decimetres.
+        let stride = usize::from(u.body.mm / voxel::unit::WORLD_MM);
+        assert!(matches!(stride, 1 | 2));
+        // On the sculpted side the belt above the centre is recessed.
+        // Aim through the continuous plating beside the engine bay.
+        let cell = if stride == 2 { [11, 5, 0] } else { [30, 11, 0] };
+        for x in cell[0] - 3 / stride..cell[0] - 3 / stride + 12 / stride {
+            for y in cell[1]..cell[1] + 2 / stride {
                 assert!(u.body.vol.get(x, y, 0));
                 assert_eq!(u.body.part_at(x, y, 0), voxel::Part::Armour);
             }
         }
-        let p = u.world_pos(cell);
-        assert_eq!(
-            u.hit(p),
-            Some((0, cell)),
-            "the belt is not where the test looks"
-        );
-        (p, [p[0], p[1], p[2] - 1], cell)
+        armour_face(u, cell)
+    }
+
+    fn armour_face(
+        u: &RangeUnit, cell: [usize; 3],
+    ) -> ([i32; 3], [i32; 3], [usize; 3]) {
+        let stride = usize::from(u.body.mm / voxel::unit::WORLD_MM);
+        let mut p = u.world_pos(cell);
+        let outward = if u.root_frame(cell[1]).z.z < Fx::ZERO { 1 } else { -1 };
+        for _ in 1..stride {
+            let outer = [p[0], p[1], p[2] + outward];
+            if u.hit(outer) == Some((0, cell)) {
+                p = outer;
+            }
+        }
+        let from = [p[0], p[1], p[2] + outward];
+        assert_eq!(u.hit(p), Some((0, cell)), "the belt is not where the test looks");
+        assert!(!u.solid(from), "a round must approach from outside the hull");
+        (p, from, cell)
     }
 
     /// **A shallow strike deflects off a machine's intact armour**
@@ -2517,8 +2568,7 @@ mod tests {
         r.units[0].update_pose(yaw);
         let u = &r.units[0];
         // The side belt, as in `hull_side`.
-        let cell = [30, 11, 0];
-        let at = u.world_pos(cell);
+        let (at, _, cell) = hull_side(&r);
         let frame = u.root_frame(cell[1]);
         let v = frame
             .x

@@ -16613,11 +16613,18 @@ mod tests {
     fn a_severed_barrel_stops_an_already_charged_range_shot() {
         let c = config();
         let mut r = BlastRange::new(c);
-        for z in 0..30 {
-            for y in 0..30 {
-                r.gun.body.remove(54, y, z);
+        let barrel = *r.gun.weapon_path(0).expect("a stock tank has a barrel");
+        assert_eq!(barrel.axis, 0);
+        let mid = usize::from(barrel.min[0]) + usize::from(barrel.max[0] - barrel.min[0]) / 2;
+        let mut removed = 0;
+        for z in barrel.min[2]..barrel.max[2] {
+            for y in barrel.min[1]..barrel.max[1] {
+                if r.gun.body.remove(mid, usize::from(y), usize::from(z)) {
+                    removed += 1;
+                }
             }
         }
+        assert!(removed > 0);
         r.gun.status = r.gun.body.status(&mut r.gun.connectivity);
         assert!(r.gun.status.alive && !r.gun.status.weapon);
         r.fire_tick = 0;
@@ -17484,6 +17491,19 @@ mod tests {
     fn density_a_leg_whose_mount_is_gone_falls_off_whole() {
         check_a_leg_whose_mount_is_gone_falls_off_whole(true);
     }
+    // An authored socket is retained by its parent pins, which need
+    // not coincide with the classic pivot neighbourhood.
+    fn thigh_support(u: &RangeUnit, thigh: usize) -> Vec<[u8; 3]> {
+        if u.socketed(thigh) {
+            let joints = u.body.segments[thigh].body.joints.as_ref().unwrap();
+            let mut cells: Vec<_> = joints.mount().iter().map(|&(p, _)| p).collect();
+            cells.sort_unstable();
+            cells.dedup();
+            cells
+        } else {
+            u.segment_mounts(thigh).to_vec()
+        }
+    }
     fn check_a_leg_whose_mount_is_gone_falls_off_whole(tune_density: bool) {
         let mut a = BlastRange::with_layout(config(), walker_layout()).unwrap();
         if tune_density {
@@ -17507,7 +17527,7 @@ mod tests {
                 .map(|x| [x, y, z])
         })).unwrap();
         a.units[0].seg_dents.insert((shin as u8, mark), 37);
-        let mounts = a.units[0].segment_mounts(thigh).to_vec();
+        let mounts = thigh_support(&a.units[0], thigh);
         assert!(!mounts.is_empty(), "the thigh has no mount");
         let leg_cells: u32 = a.units[0]
             .body
@@ -17552,7 +17572,9 @@ mod tests {
             .sum();
         assert!(shed >= leg_cells, "shed {shed} of {leg_cells} leg cells");
         assert!(a.matter.economy.ledger.balanced());
-        let amount = 785;
+        let amount = a.matter.body_quantum(0, 0);
+        assert_eq!(amount, 785);
+        assert_eq!(amount, a.matter.body_quantum(0, shin + 1));
         assert_eq!(
             a.matter.economy.ledger.held(a.matter.body_container(0)),
             held - (u64::from(shed) + mounts.len() as u64) * amount
@@ -17585,7 +17607,7 @@ mod tests {
         assert!(a.units[0].motion.feet.iter().all(|f| f.planted()));
         let leg = a.units[0].body.legs[0];
         let thigh = leg.thigh as usize;
-        let mounts = a.units[0].segment_mounts(thigh).to_vec();
+        let mounts = thigh_support(&a.units[0], thigh);
         for m in &mounts {
             let [x, y, z] = m.map(usize::from);
             assert!(a.units[0].body.remove(x, y, z));
@@ -17633,23 +17655,33 @@ mod tests {
             let b = &a.units[0].body.segments[shin].body;
             (b.vol.nx as usize, b.vol.ny as usize, b.vol.nz as usize)
         };
-        let cut = nx / 2;
+        let (axis, cut) =
+            crate::integrity::link_cut_plane(&a.units[0].body, leg.shin, leg.knee, leg.ankle);
+        let original = a.units[0].body.segments[shin].body.solid_count() as usize;
         let mut taken = 0;
         for z in 0..nz {
             for y in 0..ny {
-                if a.units[0].body.segments[shin].body.remove(cut, y, z) {
-                    a.units[0]
-                        .seg_removed
-                        .push((shin as u8, [cut as u8, y as u8, z as u8]));
-                    taken += 1;
+                for x in 0..nx {
+                    if [x, y, z][axis] == cut && a.units[0].body.segments[shin].body.remove(x, y, z) {
+                        a.units[0].seg_removed.push((leg.shin, [x as u8, y as u8, z as u8]));
+                        taken += 1;
+                    }
                 }
             }
         }
-        assert!(taken > 0 && taken < 60, "the cut took {taken} cells");
+        assert!(taken > 0 && taken < 60 && taken * 2 < original, "the cut took {taken}/{original} cells");
         a.matter.annihilate_body(0, taken);
         a.units[0].refresh_damage(0);
         let u = &a.units[0];
-        assert!(u.seg_gone[shin], "severed shin stayed on the skeleton");
+        if u.socketed(shin) {
+            // The piece above the cut stays attached to the knee. The free
+            // end transfers to a section and can no longer support the foot.
+            assert!(!u.seg_gone[leg.thigh as usize]);
+            assert!(!u.seg_gone[shin] && u.seg_sections[shin].is_some());
+            assert!(u.seg_gone[leg.foot.expect("socketed foot") as usize]);
+        } else {
+            assert!(u.seg_gone[shin], "severed shin stayed on the skeleton");
+        }
         assert_eq!(u.motion.legs_lost, [false, true, false, false]);
         assert!(u.status.alive);
     }
