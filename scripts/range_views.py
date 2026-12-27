@@ -332,6 +332,9 @@ def write_page(path, frames):
     if frames and frames[0].get("atlas"):
         atlas = Path(__file__).with_name("range_atlas.html").read_text(encoding="utf-8")
         template = template.replace("</html>", atlas+"\n</html>")
+    if frames and frames[0].get("model_heights"):
+        scale = Path(__file__).with_name("range_scale.html").read_text(encoding="utf-8")
+        template = template.replace("</html>", scale+"\n</html>")
     page = template.replace("/*GALLERY*/[]", payload)
     publish(path, page.encode())
     print(path)

@@ -1,0 +1,99 @@
+<style>
+#ruler{position:absolute;border-left:2px solid #fff9db;pointer-events:none;filter:drop-shadow(0 1px 2px #151008);isolation:isolate}
+#ruler:before,#ruler:after{content:"";position:absolute;left:-6px;background:#fff9db;width:12px;height:2px}
+#ruler:before{top:-1px}
+#ruler:after{bottom:-1px}
+#ruler span{position:absolute;left:8px;top:50%;transform:translateY(-50%);white-space:nowrap;
+background:#111713dc;color:#ffe4a0;border-radius:4px;padding:3px 7px;font-size:12px;font-weight:600}
+#ruler.end span{left:auto;right:9px}
+#frame.ruler-on{cursor:crosshair}
+#heights{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0}
+#heights button{border:1px solid var(--edge);text-align:left;padding:7px 10px 6px;border-radius:5px;font-size:13px;
+font-variant-numeric:tabular-nums;flex:1 0 auto;min-width:105px}
+#heights button[aria-pressed=true]{color:var(--accent);border-color:#b08954;background:#383124}
+#heights button:after{content:"";display:block;width:var(--length);height:3px;margin-top:6px;background:currentColor;border-radius:2px}
+#measure-help{margin:0 0 10px;color:var(--soft);font-size:13px;line-height:1.55}
+</style>
+<script>
+{
+  const viewport = el("frame"), meter = document.createElement("div");
+  const legend = document.createElement("span"), choices = document.createElement("div");
+  const tip = document.createElement("p"), toggle = document.createElement("button");
+  const units = gallery[0].model_heights;
+  const titles = {Commander:"Командир", Tank:"Танк", EclipseT1:"Eclipse T1", Strider:"Страйдер"};
+  const metric = value => value.toLocaleString("ru-RU", {maximumFractionDigits:2}) + " м";
+  let height = 10, visible = true, x = .43, y = .56;
+  meter.id = "ruler";
+  meter.append(legend);
+  viewport.append(meter);
+  choices.id = "heights";
+  choices.setAttribute("role", "group");
+  choices.setAttribute("aria-label", "Выбрать высоту линейки");
+  tip.id = "measure-help";
+  el("strip").after(choices, tip);
+  toggle.type = "button";
+  toggle.className = "compare";
+  toggle.textContent = "Линейка";
+  toggle.setAttribute("aria-describedby", tip.id);
+  document.querySelector(".actions").prepend(toggle);
+
+  function updateMeter() {
+    const photo = group.images[position];
+    const px = photo.vertical_px_per_m;
+    const active = Boolean(px && visible);
+    toggle.disabled = !px;
+    toggle.setAttribute("aria-pressed", String(active));
+    viewport.classList.toggle("ruler-on", active);
+    meter.hidden = !active;
+    tip.textContent = px
+      ? "Выберите высоту и щёлкните у основания объекта. Линейку можно перетащить. Вертикальный отрезок в исходном кадре занимает "
+        + (height*px).toLocaleString("ru-RU", {maximumFractionDigits:1}) + " пикс. Высоты моделей измерены в исходной позе Foundry."
+      : "В перспективе размер зависит от расстояния. Для линейки откройте «Игровой вид». Здесь указаны высоты моделей в исходной позе Foundry.";
+    if (!active) return;
+    // The full-screen viewer fits the entire image, including on ultrawide displays.
+    const w = viewport.clientWidth, h = viewport.clientHeight;
+    const scale = Math.min(w/photo.size[0], h/photo.size[1]);
+    const vertical = height * px * scale;
+    const width = photo.size[0]*scale, field = photo.size[1]*scale;
+    const X = (w-width)/2 + Math.max(8, Math.min(width-8, x*width));
+    const Y = (h-field)/2 + Math.max(vertical+5, Math.min(field-5, y*field));
+    meter.style.left = X+"px";
+    meter.style.top = (Y-vertical)+"px";
+    meter.style.height = vertical+"px";
+    meter.classList.toggle("end", X > w-96 || (X > 96 && x < .5));
+    legend.textContent = metric(height);
+  }
+
+  for (const [label, value] of [["Ориентир",10], ...Object.entries(units).map(([id,v]) => [titles[id],v])]) {
+    const btn = button(choices, label+" · "+metric(value), () => {
+      height = value;
+      visible = true;
+      for (const b of choices.children) b.setAttribute("aria-pressed", String(b === btn));
+      updateMeter();
+    });
+    btn.textContent = btn.title;
+    btn.setAttribute("aria-pressed", String(btn === choices.firstElementChild));
+    btn.style.setProperty("--length", Math.min(100, value*10)+"%");
+  }
+  toggle.onclick = () => {visible = !visible; updateMeter();};
+  function locate(e) {
+    const box = viewport.getBoundingClientRect();
+    const [w,h] = group.images[position].size;
+    const scale = Math.min(box.width/w, box.height/h);
+    x = Math.max(0, Math.min(1, .5+(e.clientX-box.left-box.width/2)/(w*scale)));
+    y = Math.max(0, Math.min(1, .5+(e.clientY-box.top-box.height/2)/(h*scale)));
+    updateMeter();
+  }
+  viewport.addEventListener("pointerdown", e => {
+    if (meter.hidden || !e.isPrimary || e.button !== 0 || e.target.closest("button")) return;
+    viewport.setPointerCapture(e.pointerId);
+    locate(e);
+  });
+  viewport.addEventListener("pointermove", e => {
+    if (!meter.hidden && e.isPrimary && viewport.hasPointerCapture(e.pointerId)) locate(e);
+  });
+  viewport.addEventListener("viewchange", updateMeter);
+  new ResizeObserver(updateMeter).observe(viewport);
+  updateMeter();
+}
+</script>

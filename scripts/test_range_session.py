@@ -15,6 +15,53 @@ else:
 
 
 class RangeReviewSession(unittest.TestCase):
+    def test_scale_ruler_is_orthographic_and_foreshortened(self):
+        # Ten metres vertical, field 100 m, 3:4:5 eye slope -> 80 pixels.
+        a = (40, 30, 0, 0, 0, 0, 1000, 40)
+        b = (80, 60, 0, 0, 0, 0, 1000, 40)
+        self.assertAlmostEqual(scale.vertical_pixels(10, a, 1000), 80)
+        self.assertAlmostEqual(scale.vertical_pixels(10, b, 1000), 80)
+        self.assertAlmostEqual(scale.vertical_pixels(10, (*a[:6], 500, 40), 1000), 160)
+        with self.assertRaises(ValueError):
+            scale.vertical_pixels(10, scale.VIEWS["road"])
+
+    def test_scale_of_current_foundry_attachments_not_empty_grid(self):
+        # Independently published envelopes exclude the empty top of the grid.
+        # The Commander has articulated parts. Eclipse uses a single frame.
+        for kind in ("Commander", "EclipseT1"):
+            with self.subTest(kind=kind):
+                m = scale.measure_model(kind)
+                folder = scale.ROOT/"data/asset-studio/foundry"/kind
+                ref = json.loads((folder/"stats.json").read_bytes())
+                self.assertAlmostEqual(m["intact_m"], ref["envelope_m"][1], delta=.001)
+                self.assertLessEqual(m["intact_m"], m["occupied_m"]+.001)
+                self.assertEqual(m["vxm_sha256"], views.fingerprint(folder/"model.vxm"))
+                self.assertGreater(m["vertical_px"]["lead"], m["vertical_px"]["march"])
+                self.assertGreater(m["vertical_px"]["march"], m["vertical_px"]["farcolumn"])
+
+    def test_ruler_gallery_only_accepts_current_gameplay_images(self):
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            report = {"units": {"Tank": {"intact_m": 3.18}}}
+            scale.column_page(folder, report)
+            page = folder/"index.html"
+            self.assertFalse(page.exists())
+            (folder/"column.ron").write_bytes(scale.column_scene(scale.SCENE.read_bytes()))
+            for name in scale.GAME_VIEWS:
+                (folder/(name+".png")).write_bytes(
+                    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"+struct.pack(">II", 1920, 1080))
+                (folder/(name+".preview.jpg")).write_bytes(b"preview")
+            record = scale.manifest(folder, Path(__file__), True)
+            (folder/"build.json").write_text(json.dumps(record))
+            scale.column_page(folder, report)
+            snapshot = page.read_bytes()
+            self.assertIn(b"function updateMeter()", snapshot)
+            self.assertIn(b'"vertical_px_per_m": null', snapshot)
+            (folder/"lead.png").write_bytes((folder/"lead.png").read_bytes()+b"changed")
+            with self.assertRaisesRegex(ValueError, "Bad scale frame"):
+                scale.column_page(folder, report)
+            self.assertEqual(snapshot, page.read_bytes())
+
     def test_scale_deployment_preserves_terrain_enemy_and_neutral_units(self):
         battle = session.SCENE.read_bytes()
         column = scale.column_scene(battle)

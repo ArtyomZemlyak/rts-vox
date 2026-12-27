@@ -173,6 +173,7 @@ function show(index) {
   el("full").textContent = comparing ? (group.current || "После") + " ↗" : compact ? "Открыть JPG ↗" : "Открыть PNG ↗";
   el("full").href = photo.image;
   mark(strip, position);
+  el("frame").dispatchEvent(new Event("viewchange"));
   const target = "#" + group.id + "/" + photo.id;
   if (location.hash !== target) location.replace(target);
 }
