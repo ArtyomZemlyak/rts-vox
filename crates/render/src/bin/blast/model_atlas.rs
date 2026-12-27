@@ -66,6 +66,8 @@ impl Variants {
 /// shields (`FieldShieldDome` + `Surface::Energy`) and ONE `@binding(109)` `ShaderBuffer`.
 #[derive(Default)]
 struct ArmorShared {
+    shells: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
+    last_weather: Option<Vec4>,
     grain: Option<Handle<Image>>,
     fallback_faction: Option<FactionPbrHandles>,
     kinematics: Option<Handle<bevy::render::storage::ShaderBuffer>>,
@@ -150,12 +152,10 @@ struct ShieldHitHistory {
 
 #[derive(Default)]
 pub(super) struct ArmorSyncLocals {
-    cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
     vehicle_generation: Option<u64>,
     pending_generation_reset: bool,
     max_seen_unit_id: usize,
     shield_positions: Vec<Vec3>,
-    last_weather: Option<Vec4>,
     unit_damage_revs: Vec<Option<(u64, bool)>>,
     unit_muzzles: Vec<Option<(RangeUnitKind, u64, [f32; 4])>>,
 }
@@ -929,6 +929,71 @@ fn desired_entity_mesh_tag(
     None
 }
 
+impl ArmorShared {
+    #[allow(clippy::too_many_arguments)]
+    fn shell(
+        &mut self,
+        id: AssetId<StandardMaterial>,
+        kind: ArmorBaseKind,
+        base: &StandardMaterial,
+        faction: Option<&FactionPbrHandles>,
+        images: &mut Assets<Image>,
+        extended: &mut Assets<Armor>,
+        buffer: Handle<bevy::render::storage::ShaderBuffer>,
+    ) -> Handle<Armor> {
+        use render::model::armor_ext::{DEFAULT_WEATHER, SHIELD_IMPACT_IDLE};
+        debug_assert!(!matches!(kind, ArmorBaseKind::EnergyPowered));
+        let Self { shells, grain, fallback_faction, last_weather, .. } = self;
+        shells.entry(id).or_insert_with(|| {
+            build_armor_material(
+                base,
+                grain,
+                fallback_faction,
+                faction,
+                images,
+                extended,
+                armor_params_for(kind, 0.0),
+                SHIELD_IMPACT_IDLE,
+                buffer,
+                last_weather.unwrap_or(DEFAULT_WEATHER),
+            )
+        }).clone()
+    }
+}
+
+/// A first cut, detached part or wreck can require a material nobody else
+/// has drawn yet. Publish that asset before Bevy drains asset events. Waiting
+/// until Last to create it leaves the mesh unbound for the contact frame.
+/// Shield animation stays in Last, where this frame's view visibility is known.
+#[allow(clippy::type_complexity)]
+pub(super) fn prepare_shell_changes(
+    mut bank: ResMut<PbrMaterialBank>,
+    atlas: Option<Res<Atlas>>,
+    faction: Option<Res<FactionPbrHandles>>,
+    materials: Res<Assets<StandardMaterial>>,
+    mut extended: ResMut<Assets<Armor>>,
+    mut images: ResMut<Assets<Image>>,
+    changes: Query<
+        (Option<&Standard>, Option<&ShellBase>),
+        (
+            Or<(With<Witness>, With<fragments::Surface>, With<Gun>)>,
+            Or<(Changed<Standard>, Changed<ShellBase>)>,
+        ),
+    >,
+) {
+    // At startup the first sync still owns allocation of the shared buffer.
+    let Some(buffer) = bank.shared.kinematics.clone() else { return };
+    for (plain, shell) in &changes {
+        let Some(current) = plain.or_else(|| shell.map(|s| &s.0)) else { continue };
+        let id = current.0.id();
+        if bank.shared.shells.contains_key(&id) { continue; }
+        let Some(kind) = classify_base_material(&current.0, &bank, atlas.as_deref()) else { continue };
+        if matches!(kind, ArmorBaseKind::EnergyPowered) { continue; }
+        let Some(base) = materials.get(&current.0) else { continue };
+        bank.shared.shell(id, kind, base, faction.as_deref(), &mut images, &mut extended, buffer.clone());
+    }
+}
+
 /// Resolve only new draws and material changes, including diagnostic restoration.
 /// Wraps `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`), `Atlas` hulls
 /// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
@@ -1268,7 +1333,7 @@ pub(super) fn sync_armor(
         )
     };
     if resized_existing {
-        for handle in locals.cache.values() {
+        for handle in bank.shared.shells.values() {
             if let Some(mut mat) = extended.get_mut(handle) {
                 mat.extension.kinematics = kin_buffer_h.clone();
             }
@@ -1279,12 +1344,12 @@ pub(super) fn sync_armor(
             }
         }
     }
-    if locals
+    if bank.shared
         .last_weather
         .is_none_or(|prev| (prev - weather).abs().max_element() > 1e-4)
     {
-        locals.last_weather = Some(weather);
-        for handle in locals.cache.values() {
+        bank.shared.last_weather = Some(weather);
+        for handle in bank.shared.shells.values() {
             if let Some(mut mat) = extended.get_mut(handle) {
                 mat.extension.weather = weather;
             }
@@ -1338,32 +1403,10 @@ pub(super) fn sync_armor(
                     )
                 }
             }
-            ArmorBaseKind::Vxm1 { .. } | ArmorBaseKind::Vxm2 { .. } => {
-                let params = armor_params_for(kind, sim_time);
-                let ArmorShared {
-                    ref mut grain,
-                    ref mut fallback_faction,
-                    ..
-                } = bank.shared;
-                locals
-                    .cache
-                    .entry(current.0.id())
-                    .or_insert_with(|| {
-                        build_armor_material(
-                            base,
-                            grain,
-                            fallback_faction,
-                            faction.as_deref(),
-                            &mut images,
-                            &mut extended,
-                            params,
-                            SHIELD_IMPACT_IDLE,
-                            kin_buffer_h.clone(),
-                            weather,
-                        )
-                    })
-                    .clone()
-            }
+            ArmorBaseKind::Vxm1 { .. } | ArmorBaseKind::Vxm2 { .. } => bank.shared.shell(
+                current.0.id(), kind, base, faction.as_deref(), &mut images, &mut extended,
+                kin_buffer_h.clone(),
+            ),
         };
 
         let want_tag =
@@ -2557,6 +2600,51 @@ mod tests {
         assert_eq!(app.world().resource::<Assets<Armor>>().len(), 3);
         // 1 shared micro-grain image + 4 shared Faction PBR Bank textures (albedo, normal, orm, grime).
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 5);
+    }
+
+    #[test]
+    fn first_wreck_has_a_material_event_in_the_same_frame_without_unused_variants() {
+        use bevy::asset::{AssetEvent, AssetEventSystems};
+        use bevy::render::storage::ShaderBuffer;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Armor>()
+            .init_asset::<ShaderBuffer>()
+            .init_resource::<PbrMaterialBank>()
+            .add_systems(PostUpdate, prepare_shell_changes.before(AssetEventSystems))
+            .add_systems(Last, sync_armor);
+        let [clean, off, dead] = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| mats.add(StandardMaterial::default()))
+        };
+        app.world_mut().resource_mut::<PbrMaterialBank>()
+            .insert_variants(1, clean.clone(), off, dead.clone());
+        let spawn = |app: &mut App, index| app.world_mut().spawn((
+            Witness(index, Transform::IDENTITY, None, false),
+            MeshMaterial3d(clean.clone()),
+        )).id();
+        let one = spawn(&mut app, 0);
+        let two = spawn(&mut app, 1);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 1);
+        let events = |app: &App| app.world().resource::<Messages<AssetEvent<Armor>>>().get_cursor_current();
+        let mut seen = events(&app);
+        let kill = |app: &mut App, id: Entity| {
+            app.world_mut().entity_mut(id).get_mut::<ShellBase>().unwrap().0.0 = dead.clone();
+            app.update();
+            app.world().get::<MeshMaterial3d<Armor>>(id).unwrap().0.id()
+        };
+        let burned = kill(&mut app, one);
+        assert!(seen.read(app.world().resource::<Messages<AssetEvent<Armor>>>())
+            .any(|e| matches!(e, AssetEvent::Added { id } if *id == burned)));
+        assert_eq!(kill(&mut app, two), burned);
+        assert!(!seen.read(app.world().resource::<Messages<AssetEvent<Armor>>>())
+            .any(|e| matches!(e, AssetEvent::Added { .. })));
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 2);
     }
 
     #[test]

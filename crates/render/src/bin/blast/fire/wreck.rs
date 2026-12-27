@@ -1,0 +1,554 @@
+//! Presentation of placed charges and one transition from a live hull to a wreck.
+//! The simulation owns body cuts, detached masses, ground damage and heat.
+use super::*;
+use sim_core::blast::{battle::Impact, RangeUnit};
+
+const RECENT: u32 = sim_core::TICKS_PER_SECOND as u32 / 3;
+
+pub(super) fn cold(c: &ExplosionConfig) -> bool {
+    c.delivery == Delivery::Blast
+        && c.material_energy_j == 0
+        && c.heat_units == 0
+        && c.gas_fuel_milli == 0
+}
+
+/// The old range gun can dress an impact with extra block meshes. In
+/// a battle its global impact is a placed charge, already represented by
+/// the simulation's fragments. Annihilation never creates solid debris.
+pub(crate) fn legacy_ejecta(sim: &BlastRange) -> bool {
+    !sim.battle_mode() && !cold(&sim.config)
+}
+
+/// A scenario charge can be planted between two steps, including before
+/// the first step of a save. It has no actor and no battle impact record.
+pub(crate) fn charge_this_tick(sim: &BlastRange) -> Option<(Impact, ExplosionConfig)> {
+    if !sim.battle_mode()
+        || sim.config.delivery != Delivery::Blast
+        || sim.impact_tick.checked_add(1) != Some(sim.tick)
+    {
+        return None;
+    }
+    let at = sim.impact?;
+    let mut c = sim.config;
+    let weapon = if cold(&c) {
+        BattleWeapon::Annihilation
+    } else if c.motion == modding::explosion::ProjectileMotion::Direct {
+        BattleWeapon::Energy
+    } else {
+        BattleWeapon::Blast
+    };
+    if let Some(pressure) = sim.impact_pressure() {
+        let milli = (u64::from(pressure) * 1000 / u64::from(c.energy.max(1)))
+            .clamp(1, 1_000_000_000) as u32;
+        c.gas_source_radius = c.gas_radius_at_power(milli);
+        c.energy = pressure;
+    }
+    let from = [at[0], at[1] + 1, at[2]];
+    Some((Impact { weapon, at, from }, c))
+}
+
+#[derive(Clone, Copy)]
+struct Strike {
+    centre: Vec3,
+    incident: Vec3,
+    cold: bool,
+    planted: bool,
+}
+
+fn at(point: [i32; 3]) -> Vec3 {
+    Vec3::from(point.map(|n| n as f32))
+}
+
+impl Effects {
+    // The last shell can finish just before the hull loses connectivity.
+    // Keep a short visual history. It is not damage attribution or scoring.
+    pub(super) fn remember_impacts(&mut self, sim: &BlastRange) {
+        while self
+            .strikes
+            .front()
+            .is_some_and(|(_, tick)| sim.tick.saturating_sub(*tick) > RECENT)
+        {
+            self.strikes.pop_front();
+        }
+        for impact in &sim.battle.impacts {
+            if impact.weapon.bursts() || impact.weapon == BattleWeapon::Kinetic {
+                if self.strikes.len() == 32 {
+                    self.strikes.pop_front();
+                }
+                self.strikes.push_back((*impact, sim.tick));
+            }
+        }
+    }
+
+    fn strike(&self, sim: &BlastRange, core: Vec3) -> Option<Strike> {
+        let recent = |tick| sim.tick.checked_sub(tick).is_some_and(|d| d <= RECENT);
+        let mut closest = None;
+        let mut best = f32::INFINITY;
+        let mut consider = |s: Strike, c: &ExplosionConfig| {
+            let radius = c.half_cells as f32 * c.cell_units as f32;
+            let d = core.distance_squared(s.centre);
+            if d <= radius * radius && d < best {
+                best = d;
+                closest = Some(s);
+            }
+        };
+        if sim.battle_mode() {
+            let previous = self
+                .strikes
+                .iter()
+                .rev()
+                .filter(|(_, tick)| *tick != sim.tick && recent(*tick))
+                .map(|&(i, _)| i);
+            let waves = sim.battle.wave_progress().map(|w| Impact {
+                weapon: w.weapon,
+                at: w.at,
+                from: w.at,
+            });
+            // Test fresh impacts first. At equal distance keep the last
+            // free sweep sample in preference to a directionless wave.
+            for i in sim
+                .battle
+                .impacts
+                .iter()
+                .copied()
+                .chain(previous)
+                .chain(waves)
+            {
+                if !i.weapon.bursts() && i.weapon != BattleWeapon::Kinetic {
+                    continue;
+                }
+                let centre = at(i.at);
+                consider(
+                    Strike {
+                        centre,
+                        incident: centre - at(i.from),
+                        cold: i.weapon == BattleWeapon::Annihilation,
+                        planted: false,
+                    },
+                    sim.battle.config(i.weapon),
+                );
+            }
+        }
+        if let Some(p) = sim.impact.filter(|_| recent(sim.impact_tick)) {
+            let centre = at(p);
+            let incident = if sim.battle_mode() {
+                Vec3::ZERO
+            } else {
+                centre - self.last_kinetic_shell.unwrap_or(centre)
+            };
+            consider(
+                Strike {
+                    centre,
+                    incident,
+                    cold: cold(&sim.config),
+                    planted: sim.battle_mode(),
+                },
+                &sim.config,
+            );
+        }
+        closest
+    }
+
+    pub(super) fn annihilation_at(&self, sim: &BlastRange, core: Vec3) -> bool {
+        self.strike(sim, core).is_some_and(|s| s.cold)
+    }
+
+    pub(super) fn lost_hull(&mut self, sim: &BlastRange, unit: &RangeUnit, now: f32) {
+        let core = at(
+            unit.world_pos([unit.body.core.0, unit.body.core.1, unit.body.core.2].map(usize::from))
+        );
+        let vent = destruction_origin(unit);
+        let strike = self.strike(sim, core);
+        if submerged_contact(sim, core, core) {
+            return;
+        }
+        self.shock_contact(vent, now);
+        if let Some(s) = strike.filter(|s| s.cold) {
+            if !(s.planted && charge_this_tick(sim).is_some()) {
+                self.cold_aftermath(vent, now);
+            }
+            return;
+        }
+        let axis = strike.map_or(Vec3::ZERO, |s| {
+            let offset = core - s.centre;
+            let impulse = offset.normalize_or_zero() + s.incident.normalize_or_zero() * 0.55;
+            impulse.with_y(0.).normalize_or_zero()
+        });
+        let vol = &unit.body.vol;
+        let length = (vol.nx as f32 * vol.ny as f32 * vol.nz as f32).cbrt() * unit.body.mm as f32
+            / voxel::unit::WORLD_MM as f32;
+        let scale = (length / 40.).sqrt().clamp(0.65, 1.65);
+        self.destruction(vent, now, axis, scale);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Flash {
+    pub(super) at: Vec3,
+    pub(super) born: f32,
+    scale: f32,
+}
+
+impl Flash {
+    pub(super) const LIFE: f32 = 0.45;
+    fn sample(&self, now: f32) -> (Vec3, f32) {
+        let t = ((now - self.born) / Self::LIFE).clamp(0., 1.);
+        // The early incandescent discharge recedes before the orange afterglow.
+        let colour = Vec3::new(1., 0.51, 0.19).lerp(Vec3::new(1., 0.125, 0.022), smooth01(t * 3.1));
+        let pulse = (1. - smooth01(t)) * (0.36 + 0.64 * (1. - smooth01(t * 3.25)));
+        (colour, pulse * self.scale * self.scale)
+    }
+    fn range(&self) -> f32 {
+        95. * self.scale
+    }
+    pub(super) fn light(&self, now: f32, light: &mut PointLight) {
+        let (c, strength) = self.sample(now);
+        light.color = Color::linear_rgb(c.x, c.y, c.z);
+        light.intensity = 14_000_000. * strength;
+        light.range = self.range();
+        light.radius = 4. * self.scale;
+    }
+}
+
+impl Effects {
+    // The Bevy point lights above only reach meshes. Terrain uses the
+    // existing tile cull and visibility ray. Never evict a weapon light.
+    pub(super) fn wreck_lights(
+        &self,
+        params: &mut render::gas::GasParams,
+        mut count: usize,
+        now: f32,
+    ) -> usize {
+        let start = count;
+        for f in self.deaths.iter().rev() {
+            if count == render::gas::ENERGY_SOURCES || count >= start + 3 {
+                break;
+            }
+            let (colour, k) = f.sample(now);
+            if k <= 0.01 {
+                continue;
+            }
+            params.energy_sources[count] = render::gas::EnergySource {
+                weapon: Vec4::new(6., 0., f.range(), 0.),
+                energy: f.at.extend(10.5 * k),
+                beam: Vec4::ZERO,
+                control: colour.extend(1.),
+            };
+            count += 1;
+        }
+        count
+    }
+
+    /// Vent, incandescent material, unpowered spall and cooling exhaust.
+    /// No secondary damage, fuel, gameplay fragments or persistent lights.
+    pub(super) fn destruction(&mut self, at: Vec3, now: f32, impulse: Vec3, scale: f32) {
+        let needed = self
+            .particles
+            .len()
+            .saturating_add(DEATH_PARTICLES)
+            .saturating_sub(CAP);
+        self.timeline.evict(needed);
+        self.particles.drain(..needed);
+        if self.deaths.len() == DEATH_LIGHTS {
+            self.deaths.remove(0);
+        }
+        self.deaths.push(Flash {
+            at,
+            born: now,
+            scale,
+        });
+        let key = self.serial ^ at.x.to_bits().rotate_left(11) ^ at.z.to_bits().rotate_left(19);
+        let sample = |i: u32| noise(key.wrapping_add(i));
+        let theta = std::f32::consts::TAU * sample(801);
+        let axis = impulse.normalize_or(Vec3::new(theta.cos(), 0., theta.sin()));
+        let side = Vec3::Y.cross(axis);
+        let fan = |i: u32| {
+            let a = (sample(i) * 2. - 1.) * if i.is_multiple_of(3) { 1.82 } else { 0.83 };
+            let sign = if i.is_multiple_of(4) { -1. } else { 1. };
+            axis * (a.cos() * sign) + side * a.sin()
+        };
+        self.timeline.push(
+            timeline::Kind::Wreck,
+            self.serial,
+            at,
+            axis,
+            16. * scale,
+            now,
+        );
+
+        // A short additive core, separate from the shell's volumetric plume.
+        self.add(at, Vec3::Y * 8., now, 0.145, 13. * scale, false);
+        self.particles.last_mut().unwrap().contact = Some(ContactKind::Flash);
+        for i in 0..10u32 {
+            let k = i * 23;
+            let dir = fan(k);
+            let vent = if i < 3 { 1. } else { 0.46 };
+            let velocity =
+                dir * (9. + sample(k + 2) * 26.) + Vec3::Y * (14. + vent * sample(k + 3) * 27.);
+            self.add_burst_flame(
+                at + dir * ((2. + sample(k + 1) * 4.) * scale),
+                velocity * scale,
+                now,
+                0.17 + vent * (0.21 + 0.23 * sample(k + 4)),
+                (3. + vent * 8. * sample(k + 5)) * scale,
+            );
+        }
+        // Lighter sparks outrun the lobes. Wide plates tumble along a
+        // shorter arc and can rebound on dry surfaces. Both have gravity.
+        for i in 0..20u32 {
+            let k = 240 + i * 13;
+            let dir = fan(k);
+            let (kind, reach, lift, life, edge) = if i < 12 {
+                (
+                    ContactKind::Spark,
+                    45. + sample(k + 1) * 69.,
+                    22. + sample(k + 2) * 56.,
+                    0.33 + sample(k + 3) * 0.51,
+                    0.46 + sample(k + 4) * 0.68,
+                )
+            } else {
+                (
+                    ContactKind::Chip,
+                    22. + sample(k + 1) * 44.,
+                    15. + sample(k + 2) * 31.,
+                    1.16 + sample(k + 3) * 0.55,
+                    1.35 + sample(k + 4) * 2.1,
+                )
+            };
+            let speed = scale.sqrt();
+            let origin = at + dir * ((3. + sample(k + 5) * 3.) * scale);
+            self.add(
+                origin,
+                (dir * reach + Vec3::Y * lift) * speed,
+                now,
+                life,
+                edge * scale,
+                false,
+            );
+            self.particles.last_mut().unwrap().contact = Some(kind);
+        }
+        for i in 0..10u32 {
+            let k = 514 + i * 31;
+            let dir = fan(k);
+            let offset = dir * (2. + sample(k + 1) * 5.) + Vec3::Y * (2. + sample(k + 2) * 5.);
+            let drift = dir * (4. + sample(k + 3) * 8.) + Vec3::Y * (9. + sample(k + 4) * 14.);
+            self.add(
+                at + offset * scale,
+                drift * scale,
+                now,
+                1.35 + sample(k + 5) * 1.25,
+                (5.2 + sample(k + 6) * 6.) * scale,
+                true,
+            );
+        }
+    }
+}
+
+impl Effects {
+    /// The reservoir can fall into a crater long after its owner disappeared.
+    /// Spawn close to the moving source. A bright tongue is shorter-lived
+    /// than the soot it leaves behind. No heat is submitted back to the sim.
+    pub(super) fn burning_fuel(&mut self, sim: &BlastRange, at: Vec3, now: f32, amount: u32) {
+        if amount == 0 || self.particles.len() >= CAP || !at.is_finite() {
+            return;
+        }
+        let scale = (amount.min(1000) as f32 / 1000.).sqrt();
+        let key = self.serial ^ at.x.to_bits().rotate_left(7) ^ at.z.to_bits().rotate_left(16);
+        let sample = |i: u32| noise(key.wrapping_add(i));
+        if submerged_contact(sim, at, at) {
+            if let Some(top) = surface_fx::water_at_foot(sim, at) {
+                let idx = self.particles.len();
+                self.add(top, Vec3::Y * 9., now, 0.65, 4.2 * scale, true);
+                if let Some(p) = self.particles.get_mut(idx) {
+                    p.steam = true;
+                }
+            }
+            return;
+        }
+        let theta = now * 4.8 + 2.6 * (sample(11) - 0.5);
+        let side = Vec3::new(theta.cos(), 0., theta.sin());
+        let wind = Vec3::new(1.7, 0., 0.9);
+        let above = at + Vec3::Y * (0.62 * scale);
+        let lobes = if amount >= 500 { 2 } else { 1 };
+        for i in 0..lobes {
+            let k = i * 7;
+            let drift = side * if i == 0 { 1. } else { -1. };
+            let root = above + drift * ((0.45 + sample(k + 3) * 1.13) * scale);
+            let edge = (3.22 + sample(k + 4) * 1.88) * scale * if i == 0 { 1. } else { 0.72 };
+            let vel = wind + drift * (0.65 + sample(k) * 3.) + Vec3::Y * (8.5 + sample(k + 1) * 9.);
+            let idx = self.particles.len();
+            self.add(root, vel, now, 0.26 + sample(k + 2) * 0.27, edge, false);
+            if let Some(p) = self.particles.get_mut(idx) {
+                p.fuel = true;
+            }
+        }
+        if sim.tick.is_multiple_of(2) {
+            let drift = wind * 1.7 + side * 2.7 + Vec3::Y * (8.3 + sample(141) * 5.5);
+            self.add(
+                above + Vec3::Y * (3.52 * scale) + side * scale,
+                drift,
+                now,
+                1.4 + sample(13) * 1.22,
+                (5.2 + sample(9) * 3.9) * scale,
+                true,
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use render::gas::{GasParams, ENERGY_SOURCES};
+    use timeline::Kind;
+    #[test]
+    fn spill_has_a_narrow_updraft_and_never_vents_when_dry_or_over_budget() {
+        let sim = BlastRange::with_layout(config(false, false), effects_battle_layout()).unwrap();
+        let at = Vec3::new(128., 66., 148.);
+        let mut fx = Effects::default();
+        fx.burning_fuel(&sim, at, 3.0, 0);
+        assert!(fx.particles.is_empty());
+        fx.serial = u32::MAX - 1;
+        fx.burning_fuel(&sim, at, 3.0, 1000);
+        let flames: Vec<_> = fx.particles.iter().filter(|p| p.fuel).collect();
+        assert_eq!(flames.len(), 2);
+        for p in flames {
+            assert!(is_gpu_vfx_particle(p) && !p.smoke && !p.burst_flame && !p.burst_flash);
+            assert!(p.at.distance(at) < 2. && p.velocity.y > 0. && p.life < 0.55);
+        }
+        let first = fx.particles[0];
+        fx.particles.resize(CAP, first);
+        let before = fx.replay_particles();
+        fx.burning_fuel(&sim, at, 3.1, 1000);
+        assert_eq!(before, fx.replay_particles());
+    }
+
+    #[test]
+    fn wreck_vents_follow_the_impulse_and_taper_after_the_flash() {
+        let mut fx = Effects::default();
+        fx.serial = u32::MAX - 5;
+        fx.destruction(Vec3::new(162., 34., 197.), 0., Vec3::X, 1.);
+        assert_eq!(fx.particles.len(), DEATH_PARTICLES);
+        let count = |kind| {
+            fx.particles
+                .iter()
+                .filter(|p| p.contact == Some(kind))
+                .count()
+        };
+        assert_eq!(count(ContactKind::Flash), 1);
+        assert_eq!(count(ContactKind::Spark), 12);
+        assert_eq!(count(ContactKind::Chip), 8);
+        assert_eq!(fx.particles.iter().filter(|p| p.smoke).count(), 10);
+        assert_eq!(fx.particles.iter().filter(|p| p.burst_flame).count(), 10);
+        assert!(!fx.particles.iter().any(|p| p.burst_flash));
+        let mut other = Effects::default();
+        other.serial = u32::MAX - 5;
+        other.destruction(Vec3::new(162., 34., 197.), 0., Vec3::NEG_X, 1.);
+        for (l, r) in fx.particles.iter().zip(&other.particles) {
+            assert!(l.at.is_finite() && l.velocity.is_finite());
+            assert!((l.velocity.x + r.velocity.x).abs() < 0.0001);
+            assert!((l.velocity.z + r.velocity.z).abs() < 0.0001);
+            assert_eq!(l.velocity.y, r.velocity.y);
+            assert!(l.life > 0. && l.edge > 0.);
+            if l.contact == Some(ContactKind::Chip) {
+                assert!(!is_gpu_vfx_particle(l));
+            }
+        }
+        let flash = fx.deaths[0];
+        let (early, k) = flash.sample(0.);
+        let (late, k2) = flash.sample(0.24);
+        assert!(early.y > late.y && k > k2 && k2 > 0.);
+        assert_eq!(flash.sample(Flash::LIFE).1, 0.);
+        let mut light = PointLight::default();
+        flash.light(0.24, &mut light);
+        let mut p = GasParams::default();
+        assert_eq!(fx.wreck_lights(&mut p, 0, 0.24), 1);
+        let s = &p.energy_sources[0];
+        assert_eq!(s.energy.truncate(), flash.at);
+        assert_eq!(s.weapon.z, light.range);
+        assert_eq!(s.control.truncate(), late);
+        assert!((light.intensity / 14_000_000. - s.energy.w / 10.5).abs() < 0.00001);
+        assert_eq!(fx.wreck_lights(&mut p, 0, Flash::LIFE), 0);
+    }
+
+    #[test]
+    fn limited_wreck_spill_uses_only_free_terrain_light_slots() {
+        let mut fx = Effects::default();
+        for i in 0..DEATH_LIGHTS {
+            fx.destruction(Vec3::X * i as f32, 0., Vec3::Z, 1.);
+        }
+        let mut p = GasParams::default();
+        assert_eq!(fx.wreck_lights(&mut p, 0, 0.), 3);
+        assert_eq!(p.energy_sources[0].energy.x, (DEATH_LIGHTS - 1) as f32);
+        for n in [ENERGY_SOURCES, ENERGY_SOURCES - 1, ENERGY_SOURCES - 2] {
+            let mut p = GasParams::default();
+            for s in &mut p.energy_sources[..n] {
+                s.weapon.x = 2.;
+            }
+            assert_eq!(fx.wreck_lights(&mut p, n, 0.), ENERGY_SOURCES);
+            assert!(p.energy_sources[..n].iter().all(|s| s.weapon.x == 2.));
+            assert!(p.energy_sources[n..].iter().all(|s| s.weapon.x == 6.));
+        }
+    }
+
+    #[test]
+    fn placed_charge_emits_once_and_keeps_cold_and_hot_deaths_distinct() {
+        for ice in [false, true] {
+            let config = config(ice, ice);
+            let mut sim = BlastRange::with_layout(config, effects_battle_layout()).unwrap();
+            sim.start_free_control().unwrap();
+            let u = &sim.units[0];
+            let hit = u.world_pos([u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from));
+            let power = if ice { 1000 } else { 3500 };
+            assert!(sim.scenario_charge(hit, power));
+            assert!(!legacy_ejecta(&sim));
+            assert!(charge_this_tick(&sim).is_none());
+            let mut fx = Effects::default();
+            fx.before(&sim);
+            let before = (sim.impact, sim.impact_tick);
+            sim.step();
+            let (event, actual) = charge_this_tick(&sim).unwrap();
+            assert_eq!(before, (sim.impact, sim.impact_tick));
+            assert!(sim.battle.impacts.is_empty());
+            assert_eq!(event.at, hit);
+            assert_eq!(actual.energy, config.at_power(power).energy);
+            assert_eq!(actual.gas_source_radius, config.gas_radius_at_power(power));
+            assert_eq!(cold(&actual), ice);
+            assert!(!sim.units[0].status.alive);
+            let hash = sim.state_hash();
+            let mut gas = GasInput::default();
+            configure_gas(&sim, ice, ice, &mut gas);
+            emit_battle_impacts_to_gas(&sim, &mut gas);
+            assert_eq!(gas.atmosphere.peak_pending, 1);
+            fx.capture(&sim);
+            let first = fx.replay_particles();
+            fx.capture(&sim);
+            assert_eq!(fx.replay_particles(), first);
+            assert_eq!(sim.state_hash(), hash);
+            let events = |k| fx.timeline.events.iter().filter(|e| e.kind == k).count();
+            if ice {
+                assert_eq!((events(Kind::Blast), events(Kind::Wreck)), (0, 0));
+                assert_eq!(fx.particles.iter().filter(|p| p.cold_vapor).count(), 7);
+                assert!(fx.deaths.is_empty());
+                assert!(!fx.particles.iter().any(|p| p.burst_flash || p.burst_flame));
+            } else {
+                assert_eq!((events(Kind::Blast), events(Kind::Wreck)), (1, 1));
+                assert_eq!(fx.deaths.len(), 1);
+                assert!(fx.particles.iter().any(|p| p.burst_flash));
+            }
+            fx.before(&sim);
+            sim.step();
+            assert!(charge_this_tick(&sim).is_none());
+            emit_battle_impacts_to_gas(&sim, &mut gas);
+            assert_eq!(gas.atmosphere.peak_pending, 1);
+            fx.capture(&sim);
+            assert_eq!(
+                fx.timeline
+                    .events
+                    .iter()
+                    .filter(|e| e.kind == Kind::Wreck)
+                    .count(),
+                usize::from(!ice)
+            );
+        }
+    }
+}

@@ -176,7 +176,7 @@ mod tests {
                 fx.add(Vec3::ZERO, Vec3::ZERO, 0., 10., 1., true);
             }
             for i in 0..150 {
-                fx.destruction(Vec3::X * i as f32, 0.5);
+                fx.destruction(Vec3::X * i as f32, 0.5, Vec3::Z, 1.0);
             }
             fx.shell_burst(Vec3::Y, 1., 2300, 32);
             assert_eq!(fx.particles.len(), CAP);

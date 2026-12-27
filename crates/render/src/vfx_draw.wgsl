@@ -43,6 +43,7 @@ const ARCH_GROUND_DUST: u32 = 3u;
 const ARCH_DEBRIS_TRAIL: u32 = 4u;
 const ARCH_STEAM_VAPOR: u32 = 5u;
 const ARCH_COLD_VAPOR: u32 = 6u;
+const ARCH_FUEL: u32 = 7u;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -142,7 +143,7 @@ fn vs_vfx(
     if stretch_max > 1.05 && speed_perp > 0.25 {
         let major = v_perp * (1.0 / speed_perp);
         let minor = unit_vec3(cross(view_fwd, major), up);
-        let stretch_gain = select(0.032, 0.085, arch == ARCH_HOT_SPARK);
+        let stretch_gain = select(0.032, 0.085, arch == ARCH_HOT_SPARK || arch == ARCH_FUEL);
         let aspect = clamp(1.0 + speed_perp * stretch_gain, 1.0, stretch_max);
         right = major;
         up = minor;
@@ -277,7 +278,19 @@ fn blackbody_fire(heat: f32) -> vec3<f32> {
 
 @fragment
 fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
-    let p = in.quad_uv;
+    let t = in.state.x;
+    let radius = in.state.y;
+    let arch = u32(in.state.z + 0.5);
+    let phase = in.state.w;
+    let uv = in.quad_uv;
+    var p = uv;
+    if arch == ARCH_FUEL {
+        // The major axis follows projected buoyancy. Break up the tip,
+        // keeping a shared, warmer root at the actual fuel position.
+        let tip = smoothstep(-0.88, 0.88, uv.x);
+        let bend = tip * (0.18 * sin(phase + 2.8 * uv.x - 6.4 * t) + 0.10 * sin(1.42 * phase + 4.5 * t));
+        p = vec2<f32>(uv.x, (uv.y + bend) * mix(1.04, 2.16, tip));
+    }
     let r2 = dot(p, p);
     if r2 >= 1.0 {
         discard;
@@ -287,11 +300,6 @@ fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
-
-    let t = in.state.x;
-    let radius = in.state.y;
-    let arch = u32(in.state.z + 0.5);
-    let phase = in.state.w;
 
     let depth_fade = soft_depth_fade(in.clip_pos.xy, in.world_pos, radius);
     if depth_fade <= 0.002 {
@@ -391,7 +399,15 @@ fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
     var radiance = albedo * (direct_lit + ambient_lit + silver_rim);
 
     // Incandescent blackbody fire core for fireballs and hot early blast smoke.
-    if arch == ARCH_FIREBALL {
+    if arch == ARCH_FUEL {
+        let tip = smoothstep(-0.72, 0.89, uv.x);
+        let core = (1.0 - r) * (1.0 - 0.38 * tip);
+        let front = 0.16 + 0.56 * core + 0.54 * (b_c - 0.5) + 0.16 * (1.0 - tip);
+        let cool = 1.0 - smoothstep(0.10, 0.90, t);
+        let heat = clamp(front * cool, 0.0, 0.92);
+        let light = blackbody_fire(heat) * (0.42 + 0.56 * dome_z);
+        radiance = mix(radiance * 0.65, light, smoothstep(0.035, 0.38, heat));
+    } else if arch == ARCH_FIREBALL {
         let fissure = smoothstep(0.24, 0.82, (1.0 - b_c) * 0.62 + (1.0 - r) * 0.58);
         let heat = clamp((1.0 - smoothstep(0.06, 0.88, t)) * (0.55 + 0.75 * fissure), 0.0, 1.0);
         let fire_col = blackbody_fire(heat) * (0.65 + 0.35 * dome_z);

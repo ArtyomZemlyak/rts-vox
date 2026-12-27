@@ -4199,7 +4199,9 @@ pub(super) fn sync_village_lights(
     // Publish active Dusk village spill lights and active unit beacons into the tiled
     // terrain point-light path (`weapon.x = 5.0` = terrain-only, never double-lights PBR meshes).
     let mut count = (gas.params.energy_count.x.max(0.0) as usize).min(render::gas::ENERGY_SOURCES);
-    while count > 0 && gas.params.energy_sources[count - 1].weapon.x >= 4.5 {
+    // The battle pass owns transient wrecks (tag 6). Replace only the
+    // tail appended here, including when a paused view is refreshed.
+    while count > 0 && gas.params.energy_sources[count - 1].weapon.x == 5.0 {
         gas.params.energy_sources[count - 1] = render::gas::EnergySource::default();
         count -= 1;
     }
@@ -5614,6 +5616,20 @@ mod tests {
         );
         assert!((active_after[0].6.x - 300.0).abs() < 1e-3);
         assert!((active_after[1].6.x - 330.0).abs() < 1e-3);
+
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.params.energy_count.x = 1.0;
+            gas.params.energy_sources[0].weapon.x = 6.0;
+        }
+        for _ in 0..2 {
+            app.update();
+            let gas = app.world().resource::<GasInput>();
+            assert_eq!(gas.params.energy_count.x, 3.0);
+            assert_eq!(gas.params.energy_sources[0].weapon.x, 6.0);
+            assert_eq!(gas.params.energy_sources[1].weapon.x, 5.0);
+            assert_eq!(gas.params.energy_sources[2].weapon.x, 5.0);
+        }
     }
 
     #[test]

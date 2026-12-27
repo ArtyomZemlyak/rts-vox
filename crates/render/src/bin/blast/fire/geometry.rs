@@ -233,7 +233,10 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
     let particle_smoke = input
         .particles
         .iter()
-        .filter(|(p, _, _)| p.smoke && !(input.gpu_vfx_active && is_gpu_vfx_particle(p)))
+        .filter(|(p, _, _)| {
+            (p.smoke || p.contact == Some(ContactKind::Chip))
+                && !(input.gpu_vfx_active && is_gpu_vfx_particle(p))
+        })
         .count();
     let particle_splat = input
         .particles
@@ -777,19 +780,8 @@ fn hot(input: Input<'_>) -> MeshBuf {
             continue;
         }
         if let Some(kind) = p.contact {
-            let col = contact_colour(kind, t);
             if kind == ContactKind::Chip {
-                let start = hot.pos.len();
-                cube(&mut hot, at, p.edge, col);
-                let age = (now - p.born).max(0.0);
-                let rotation = Quat::from_rotation_y(age * (6.0 + noise(p.seed) * 13.0))
-                    * Quat::from_rotation_x(age * (5.0 + noise(p.seed.wrapping_add(9)) * 11.0));
-                for p in &mut hot.pos[start..] {
-                    *p = (at + rotation * (Vec3::from(*p) - at)).to_array();
-                }
-                for n in &mut hot.nrm[start..] {
-                    *n = (rotation * Vec3::from(*n)).to_array();
-                }
+                spall::append(&mut hot, p, at, t, now, true);
             }
             continue;
         }
@@ -954,6 +946,9 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             continue;
         }
         if !p.smoke {
+            if p.contact == Some(ContactKind::Chip) {
+                spall::append(&mut smoke, p, at, t, input.now, false);
+            }
             if t <= 0.36
                 || !(p.burst_flame
                     || matches!(p.contact, Some(ContactKind::Spark | ContactKind::Chip)))
@@ -2305,6 +2300,7 @@ mod tests {
             seed: 42,
             smoke: false,
             cold_vapor: false,
+            fuel: false,
             trail_smoke: false,
             steam: false,
             stream: false,

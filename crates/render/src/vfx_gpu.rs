@@ -58,6 +58,7 @@ pub enum ParticleArchetype {
     DebrisTrail = 4,
     SteamVapor = 5,
     ColdVapor = 6,
+    FuelFlame = 7,
 }
 
 /// GPU particle blend bucket selection.
@@ -174,7 +175,9 @@ impl GpuParticle {
             let t = (cur_age / life.max(1e-4)).clamp(0.0, 1.0);
             let accel_y = if arch == ParticleArchetype::DenseSmoke as u32 {
                 7.2 + (2.1 - 7.2) * t
-            } else if arch == ParticleArchetype::Fireball as u32 {
+            } else if arch == ParticleArchetype::Fireball as u32
+                || arch == ParticleArchetype::FuelFlame as u32
+            {
                 14.5 + (3.2 - 14.5) * t
             } else if arch == ParticleArchetype::HotSpark as u32 {
                 -gravity

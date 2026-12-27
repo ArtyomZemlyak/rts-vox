@@ -53,6 +53,7 @@ const ARCH_GROUND_DUST: u32 = 3u;
 const ARCH_DEBRIS_TRAIL: u32 = 4u;
 const ARCH_STEAM_VAPOR: u32 = 5u;
 const ARCH_COLD_VAPOR: u32 = 6u;
+const ARCH_FUEL: u32 = 7u;
 
 fn hash31(q: vec3<i32>, salt: u32) -> f32 {
     var h = (bitcast<u32>(q.x) * 73856093u)
@@ -191,7 +192,7 @@ fn integrate_particles(
         accel.y = mix(7.2, 2.1, t);
         curl_gain = 5.4;
         curl_freq = 0.075;
-    } else if arch == ARCH_FIREBALL {
+    } else if arch == ARCH_FIREBALL || arch == ARCH_FUEL {
         // Intense thermal updraft early, curling outward as the crown rolls over.
         accel.y = mix(14.5, 3.2, t);
         curl_gain = 8.2;
@@ -302,7 +303,7 @@ fn cull_and_compact(
 
     // Conservative bounding radius matching vfx_draw.wgsl stretch & dust aspect.
     let speed = sqrt(dot(vel, vel));
-    let stretch_gain = select(0.032, 0.085, arch == ARCH_HOT_SPARK);
+    let stretch_gain = select(0.032, 0.085, arch == ARCH_HOT_SPARK || arch == ARCH_FUEL);
     let dust_pad = select(1.0, 1.18, arch == ARCH_GROUND_DUST);
     let cull_r = max(radius, 0.15) * dust_pad * clamp(1.0 + speed * stretch_gain, 1.0, stretch_max);
 

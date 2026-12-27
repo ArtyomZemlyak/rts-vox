@@ -1873,6 +1873,10 @@ fn main() {
             grass::plugin,
         ))
         .init_resource::<model_atlas::PbrMaterialBank>()
+        .add_systems(
+            PostUpdate,
+            model_atlas::prepare_shell_changes.before(bevy::asset::AssetEventSystems),
+        )
         .add_systems(Last, model_atlas::sync_armor)
         .add_systems(
             PostUpdate,
@@ -2730,13 +2734,16 @@ fn setup(
 // Explicit ECS inputs and disjoint filters describe the visual update borrows.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn emit_battle_impacts_to_gas(sim: &BlastRange, gas: &mut GasInput) {
-    for impact in sim.battle.impacts.iter().filter(|i| i.weapon.bursts()) {
+    let charge = fire::charge_this_tick(sim);
+    let ordnance = sim.battle.impacts.iter()
+        .filter(|i| i.weapon.bursts())
+        .map(|i| (i, sim.battle.config(i.weapon)));
+    for (impact, c) in ordnance.chain(charge.as_ref().map(|(i, c)| (i, c))) {
         if impact.weapon != sim_core::blast::battle::Weapon::Nuclear
             && fire::submerged_contact(sim, Vec3::from(impact.from.map(|v|v as f32)), Vec3::from(impact.at.map(|v|v as f32))) {
             continue;
         }
         let mut params = gas.params;
-        let c = sim.battle.config(impact.weapon);
         params.origin.w = c.gas_cell_units as f32;
         params.control.z = 1.0;
         params.control.y = 0.0;
@@ -2824,13 +2831,16 @@ fn emit_standalone_impact_and_fire_gas(
     gas: &mut GasInput,
     runtime_log: Option<&mut RuntimeLog>,
 ) {
-    if (sim.impact, sim.impact_tick) != before_impact {
+    // Placed charges already used their own gas profile in the battle loop.
+    // They can precede both the snapshot and the client's before-step sample.
+    let placed = fire::charge_this_tick(sim).is_some();
+    if placed || (sim.impact, sim.impact_tick) != before_impact {
         if let Some(at) = sim.impact {
             // Solid shot contacts use their own bounded spark/spall layer.
             // An empty cold gas field still adds explosion lighting/soot,
             // so do not deposit one for a non-explosive projectile.
             let point = Vec3::from(at.map(|v| v as f32));
-            if sim.config.delivery != Delivery::Kinetic &&
+            if !placed && sim.config.delivery != Delivery::Kinetic &&
                 !fire::submerged_contact(sim,previous_shell.unwrap_or(point),point) {
                 gas.params.control.z = 1.0;
                 let outward = previous_shell.map_or(Vec3::Y, |p| p - point);
@@ -4024,7 +4034,7 @@ fn advance(
         }
         // Small cosmetic chips are sampled only from actual terrain edits.
         // Larger conserved pieces remain owned by the fragment simulation.
-        if let Some(at) = scene.sim.impact {
+        if let Some(at) = scene.sim.impact.filter(|_| fire::legacy_ejecta(&scene.sim)) {
             let room = EJECTA_CAP.saturating_sub(debris.iter_mut().count());
             let per_tick = if scene.sim.config.material_energy_j == 0 {
                 16

@@ -2775,7 +2775,7 @@ pub(super) fn update(
         },
         Sampling {
             stride: std::num::NonZeroUsize::new(97).unwrap(),
-            per_unit: 32,
+            per_unit: if fire::legacy_ejecta(&scene.sim) { 32 } else { 0 },
         },
     );
     // Timestamp the removal (root OR articulated segment), not asynchronous

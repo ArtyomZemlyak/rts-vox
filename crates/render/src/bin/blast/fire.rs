@@ -1,6 +1,14 @@
 //! Bounded combat effects, terrain contact and cooling debris.
 //! Pure presentation; body integrity and stream contacts come from sim-core.
 use super::*;
+#[path = "fire/wreck.rs"]
+mod wreck;
+pub(super) use wreck::{charge_this_tick, legacy_ejecta};
+#[path = "fire/spall.rs"]
+mod spall;
+#[path = "fire/trails.rs"]
+mod trails;
+use trails::emit_fragment_trails_to_gpu;
 #[path = "fire/geometry.rs"]
 mod geometry;
 #[path = "fire/nuclear.rs"]
@@ -53,6 +61,7 @@ struct Particle {
     seed: u32,
     smoke: bool,
     cold_vapor: bool,
+    fuel: bool,
     steam: bool,
     trail_smoke: bool,
     burst_dust: bool,
@@ -84,7 +93,8 @@ pub struct Effects {
     pub(super) timeline: timeline::Timeline,
     alive: Vec<bool>,
     shell_fired: Vec<u32>,
-    deaths: Vec<(Vec3, f32)>,
+    deaths: Vec<wreck::Flash>,
+    strikes: std::collections::VecDeque<(sim_core::blast::battle::Impact, u32)>,
     particles: Vec<Particle>,
     tracers: Vec<Tracer>,
     reclaim_flights: Vec<ReclaimFlight>,
@@ -183,7 +193,7 @@ fn contact_colour(kind: ContactKind, t: f32) -> [f32; 4] {
         }
         ContactKind::Chip => {
             let metal =
-                Vec3::new(2.2, 1.45, 0.65).lerp(Vec3::new(0.32, 0.36, 0.40), smooth01(t / 0.42));
+                Vec3::new(4.6, 1.48, 0.29).lerp(Vec3::new(0.084, 0.093, 0.104), smooth01(t / 0.34));
             metal.extend(1.0 - smooth01((t - 0.75) / 0.25)).to_array()
         }
         ContactKind::Dust | ContactKind::Foliage => [0.45, 0.43, 0.40, 0.0],
@@ -293,6 +303,7 @@ impl Effects {
         self.alive.clear();
         self.shell_fired.clear();
         self.deaths.clear();
+        self.strikes.clear();
         self.particles.clear();
         self.tracers.clear();
         self.reclaim_flights.clear();
@@ -336,43 +347,6 @@ impl Effects {
                 .map(|u| u.status.alive),
         );
     }
-    // A kill has no weapon tag. Match the core position
-    // against live waves and recent impacts, including the last wave's exit tick.
-    // A nearer conventional blast wins when weapons overlap.
-    fn annihilation_at(&self, sim: &BlastRange, core: Vec3) -> bool {
-        let distance = |at: [i32; 3]| core.distance_squared(Vec3::from(at.map(|v| v as f32)));
-        let recent = |tick| sim.tick.saturating_sub(tick) <= sim_core::TICKS_PER_SECOND as u32 / 3;
-        if !sim.battle_mode() {
-            let c = &sim.config;
-            let radius = c.half_cells as f32 * c.cell_units as f32;
-            return c.delivery == Delivery::Blast
-                && c.material_energy_j == 0
-                && c.heat_units == 0
-                && c.gas_fuel_milli == 0
-                && recent(sim.impact_tick)
-                && sim.impact.is_some_and(|at| distance(at) <= radius * radius);
-        }
-        let waves = sim.battle.wave_progress().map(|w| (w.weapon, w.at));
-        let impacts = sim.battle.impacts.iter().map(|i| (i.weapon, i.at));
-        let tail = self
-            .energy_impacts
-            .iter()
-            .filter(|(_, tick)| recent(*tick) && *tick != sim.tick)
-            .map(|(i, _)| (i.weapon, i.at));
-        waves
-            .chain(impacts)
-            .chain(tail)
-            .filter(|(weapon, _)| weapon.bursts())
-            .filter_map(|(weapon, at)| {
-                let c = sim.battle.config(weapon);
-                let radius = c.half_cells as f32 * c.cell_units as f32;
-                let d = distance(at);
-                (d <= radius * radius).then_some((d, weapon))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .is_some_and(|(_, weapon)| weapon == BattleWeapon::Annihilation)
-    }
-
     fn cold_aftermath(&mut self, at: Vec3, now: f32) {
         // No death light, hot particles or generic wreck flash. Real reservoirs
         // and spills are rendered separately by the combustion source pass.
@@ -395,64 +369,6 @@ impl Effects {
         }
     }
 
-    fn destruction(&mut self, at: Vec3, now: f32) {
-        let needed = self
-            .particles
-            .len()
-            .saturating_add(DEATH_PARTICLES)
-            .saturating_sub(CAP);
-        self.timeline.evict(needed);
-        self.particles.drain(..needed);
-        if self.deaths.len() == DEATH_LIGHTS {
-            self.deaths.remove(0);
-        }
-        self.deaths.push((at, now));
-        self.timeline
-            .push(timeline::Kind::Wreck, self.serial, at, Vec3::Y, 16.0, now);
-        self.add(at, Vec3::ZERO, now, 0.14, 16.0, false);
-        for i in 0..18u32 {
-            let seed = self.serial.wrapping_add(i * 13);
-            let angle = std::f32::consts::TAU * (i as f32 + noise(seed)) / 18.0;
-            let radial = Vec3::new(angle.cos(), 0.0, angle.sin());
-            self.add_burst_flame(
-                at + radial * 4.0,
-                radial * (10.0 + noise(seed + 1) * 22.0) + Vec3::Y * (9.0 + noise(seed + 2) * 20.0),
-                now,
-                0.24 + noise(seed + 3) * 0.32,
-                3.0 + noise(seed + 4) * 7.0,
-            );
-        }
-        for i in 0..12u32 {
-            let seed = self.serial.wrapping_add(i * 17);
-            self.add(
-                at,
-                Vec3::new(
-                    noise(seed) * 60.0 - 30.0,
-                    12.0 + noise(seed + 1) * 32.0,
-                    noise(seed + 2) * 60.0 - 30.0,
-                ),
-                now,
-                0.3 + noise(seed + 3) * 0.5,
-                0.5 + noise(seed + 4),
-                false,
-            );
-        }
-        for i in 0..10u32 {
-            let seed = self.serial.wrapping_add(i * 19);
-            self.add(
-                at + Vec3::new(noise(seed) * 12.0 - 6.0, 4.0, noise(seed + 1) * 12.0 - 6.0),
-                Vec3::new(
-                    noise(seed + 2) * 8.0 - 4.0,
-                    9.0 + noise(seed + 3) * 9.0,
-                    noise(seed + 4) * 8.0 - 4.0,
-                ),
-                now,
-                1.2 + noise(seed + 5) * 1.2,
-                5.0 + noise(seed + 6) * 5.0,
-                true,
-            );
-        }
-    }
     fn add(&mut self, at: Vec3, velocity: Vec3, now: f32, life: f32, edge: f32, smoke: bool) {
         if self.particles.len() >= CAP {
             return;
@@ -471,6 +387,7 @@ impl Effects {
             seed,
             smoke,
             cold_vapor: false,
+            fuel: false,
             steam: false,
             trail_smoke: false,
             burst_dust: false,
@@ -837,7 +754,7 @@ impl Effects {
             }
         }
     }
-    /// Presentation-only contact: a hot pinch, sparks and cold cubic spall.
+    /// Presentation-only contact with a hot pinch, sparks and cooling spall.
     /// Reserve the complete burst even when old smoke has filled the pool.
     fn kinetic_contact(&mut self, at: Vec3, normal: Vec3, now: f32) {
         let needed = self
@@ -927,7 +844,8 @@ impl Effects {
         self.particles.retain(|p| now - p.born < p.life);
         self.nuclear.retain(|(_, born)| now - born < nuclear::LIFE);
         self.nuclear_fronts.retain(|f| now - f.born < nuclear::LIFE);
-        self.deaths.retain(|(_, born)| now - born < 0.45);
+        self.deaths.retain(|f| now - f.born < wreck::Flash::LIFE);
+        self.remember_impacts(sim);
         self.tracers.retain(|p| now - p.born < TRACER_LIFE);
         self.reclaim_flights
             .retain(|p| now - p.born < RECLAIM_FLIGHT_LIFE);
@@ -978,7 +896,9 @@ impl Effects {
                 );
             }
         }
-        for i in &sim.battle.impacts {
+        let charge = charge_this_tick(sim);
+        let ordnance = sim.battle.impacts.iter().map(|i| (i, sim.battle.config(i.weapon), false));
+        for (i, c, placed) in ordnance.chain(charge.as_ref().map(|(i, c)| (i, c, true))) {
             let from = Vec3::from(i.from.map(|v| v as f32));
             let hit = Vec3::from(i.at.map(|v| v as f32));
             if i.weapon.energetic() {
@@ -998,11 +918,12 @@ impl Effects {
                     | BattleWeapon::Siege
                     | BattleWeapon::Nuclear
             ) {
-                let c = sim.battle.config(i.weapon);
                 self.shell_burst(at, now, c.energy, c.gas_source_radius);
                 if i.weapon == BattleWeapon::Nuclear {
                     self.nuclear_cloud(at, now, (c.half_cells as i32 * c.cell_units) as f32);
                 }
+            } else if placed && i.weapon == BattleWeapon::Annihilation {
+                self.cold_aftermath(at, now);
             } else if i.weapon == BattleWeapon::Kinetic {
                 let incoming = (hit - from).normalize_or_zero();
                 let normal = if incoming.y < -0.5 {
@@ -1061,15 +982,7 @@ impl Effects {
         {
             let dead = !u.status.alive;
             if dead && self.alive.get(id) == Some(&true) {
-                let at = destruction_origin(u);
-                self.shock_contact(at, now);
-                let (x, y, z) = u.body.core;
-                let cell = u.world_pos([x, y, z].map(usize::from));
-                if self.annihilation_at(sim, Vec3::from(cell.map(|v| v as f32))) {
-                    self.cold_aftermath(at, now);
-                } else {
-                    self.destruction(at, now);
-                }
+                self.lost_hull(sim, u, now);
             }
             if id >= self.alive.len() {
                 self.alive.push(u.status.alive);
@@ -1137,11 +1050,7 @@ impl Effects {
                     }
                 }
             }
-            let scale = (source.intensity_milli as f32 / 1000.0).sqrt();
-            self.plume(at, now, true, 1.6 * scale);
-            if source.intensity_milli >= 500 {
-                self.plume(at + Vec3::new(2.5, -0.5, 2.0), now, true, scale);
-            }
+            self.burning_fuel(sim, at, now, source.intensity_milli);
         }
         self.heat_spots.clear();
         let mut warmest = vec![None; sim.units.len()];
@@ -1488,7 +1397,7 @@ impl Effects {
             .iter_mut()
             .rev()
             .take_while(|p| p.born == now)
-            .filter(|p| p.contact == Some(ContactKind::Spark))
+            .filter(|p| matches!(p.contact, Some(ContactKind::Spark | ContactKind::Chip)))
             .take(64)
         {
             surface_fx::plan_bounce(sim, p);
@@ -1540,6 +1449,7 @@ impl Effects {
         self.publish_surface(sim, params, timeline::seconds(sim.tick, fraction));
         params.energy_count = Vec4::new(0.0, 0.0, 0.0, f32::from(sim.battle_mode()));
         if !sim.battle_mode() {
+            params.energy_count.x = self.wreck_lights(params, 0, timeline::seconds(sim.tick, fraction)) as f32;
             return;
         }
         let prev_skimming = projectiles::prev_skimming_positions(params);
@@ -1642,7 +1552,7 @@ impl Effects {
             fraction,
             &prev_skimming,
         );
-        params.energy_count.x = count as f32;
+        params.energy_count.x = self.wreck_lights(params, count, timeline::seconds(sim.tick, fraction)) as f32;
     }
     /// Emit bounded 3D sunlit foliage clumps and canopy dust from authoritative
     /// `Matter::pulverized_visual` events, plus subtle cooling ember sparks from
@@ -2088,7 +1998,28 @@ fn emit_particle_to_gpu(
             }
             return;
         }
-        // Burst flames and sustained wreck fire tongues -> 6-way lit blackbody fireballs.
+        if p.fuel {
+            let got = GpuParticle::new(
+                p.at,
+                p.velocity,
+                p.life,
+                (p.edge * 0.84).max(0.22),
+                (p.edge * 0.52).max(0.16),
+                eff_floor,
+                0.78,
+                [0.11, 0.068, 0.034, 0.87],
+                ParticleArchetype::FuelFlame,
+                ParticleBlend::AlphaLit,
+                2.45,
+                0.0,
+                p.seed,
+            );
+            if let Some(gp) = got.advance_for_age(age, gravity) {
+                queue.push(gp);
+            }
+            return;
+        }
+        // Burst flame and short-lived impact fire.
         let r0 = (p.edge * 0.65).max(0.55);
         let r1 = (p.edge * 1.45).max(1.2);
         if let Some(gp) = GpuParticle::new(
@@ -2207,78 +2138,6 @@ fn emit_particle_to_gpu(
     .advance_for_age(age, gravity)
     {
         queue.push(gp);
-    }
-}
-
-fn emit_fragment_trails_to_gpu(
-    queue: &mut render::vfx_gpu::GpuVfxQueue,
-    sim: &BlastRange,
-    fragments_gpu: &render::fragment_gpu::FragmentGpuInput,
-    trail_phase: u32,
-    floor_y: f32,
-) {
-    use render::vfx_gpu::{GpuParticle, ParticleArchetype, ParticleBlend};
-    let mut trails = Vec::with_capacity(64);
-    fragments_gpu.sample_flying_trails(trail_phase, 64, 0.35, &mut trails);
-    for (idx, tr) in trails.into_iter().enumerate() {
-        // Foliage clumps should not emit combustion smoke trails.
-        if tr.material == 4 {
-            continue;
-        }
-        let seed = tr
-            .slot_idx
-            .wrapping_mul(73_856_093)
-            ^ trail_phase.wrapping_mul(19_349_663)
-            ^ (idx as u32).wrapping_mul(83_492_791);
-        let molten = matches!(tr.material, 13 | 14 | 16);
-        let shade = if molten {
-            [0.09, 0.085, 0.085]
-        } else if tr.material == 3 {
-            [0.16, 0.16, 0.17]
-        } else {
-            [0.29, 0.24, 0.18]
-        };
-        let eff_floor = if let Some(terrain_y) = probe_terrain_floor(sim, tr.pos) {
-            terrain_y.min(tr.pos.y)
-        } else if floor_y > -500.0 {
-            floor_y.min(tr.pos.y)
-        } else {
-            -1000.0
-        };
-        let r0 = (tr.radius * 0.72).clamp(0.45, 2.2);
-        let r1 = (tr.radius * 2.15).clamp(1.2, 5.5);
-        queue.push(GpuParticle::new(
-            tr.pos,
-            tr.vel * 0.12 + Vec3::Y * 1.8,
-            if molten { 0.85 } else { 0.58 } + noise(seed) * 0.35,
-            r0,
-            r1,
-            eff_floor,
-            1.45,
-            [shade[0], shade[1], shade[2], if molten { 0.42 } else { 0.28 }],
-            ParticleArchetype::DebrisTrail,
-            ParticleBlend::AlphaLit,
-            1.8,
-            0.0,
-            seed,
-        ));
-        if molten && (seed & 1) == 0 {
-            queue.push(GpuParticle::new(
-                tr.pos,
-                tr.vel * 0.35 + Vec3::new(noise(seed + 3) - 0.5, 0.5, noise(seed + 7) - 0.5) * 6.0,
-                0.28 + noise(seed + 11) * 0.22,
-                0.32,
-                0.12,
-                eff_floor,
-                0.35,
-                [9.5, 4.8, 1.2, 0.90],
-                ParticleArchetype::HotSpark,
-                ParticleBlend::Additive,
-                5.5,
-                0.35,
-                seed.wrapping_add(17),
-            ));
-        }
     }
 }
 
@@ -2441,13 +2300,9 @@ pub fn draw(
             light.radius = 180.0;
             light.intensity = sample.intensity;
             transform.translation = at + Vec3::Y * sample.height;
-        } else if let Some(&(at, born)) = fx.deaths.get(slot.0) {
-            light.color = Color::srgb(1.0, 0.43, 0.10);
-            light.range = 95.0;
-            light.radius = 4.0;
-            let t = ((now - born) / 0.45).clamp(0.0, 1.0);
-            light.intensity = 14_000_000.0 * (1.0 - smooth01(t));
-            transform.translation = at;
+        } else if let Some(flash) = fx.deaths.get(slot.0) {
+            flash.light(now, &mut light);
+            transform.translation = flash.at;
         } else {
             light.intensity = 0.0;
         }
@@ -3498,9 +3353,11 @@ mod tests {
         let at = Vec3::new(192.0, 20.0, 320.0);
         assert!(!effects.annihilation_at(&sim, at));
         sim.impact = Some([192, 20, 320]);
+        assert!(!legacy_ejecta(&sim));
         assert!(effects.annihilation_at(&sim, at));
         assert!(!effects.annihilation_at(&sim, at + Vec3::X * 100.0));
         sim.config = config(true, false);
+        assert!(legacy_ejecta(&sim));
         assert!(!effects.annihilation_at(&sim, at));
     }
 
@@ -3534,11 +3391,11 @@ mod tests {
     fn simultaneous_destructions_keep_the_particle_and_light_caps() {
         let mut fx = Effects::default();
         for i in 0..100 {
-            fx.destruction(Vec3::new(i as f32, 0.0, 0.0), 0.0);
+            fx.destruction(Vec3::new(i as f32, 0.0, 0.0), 0.0, Vec3::Z, 1.0);
         }
         assert_eq!(fx.particles.len(), CAP);
         assert_eq!(fx.deaths.len(), DEATH_LIGHTS);
-        assert_eq!(fx.deaths.last().unwrap().0.x, 99.0);
+        assert_eq!(fx.deaths.last().unwrap().at.x, 99.0);
     }
     #[test]
     fn healthy_damaged_and_destroyed_units_have_distinct_effects() {
