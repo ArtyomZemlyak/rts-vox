@@ -418,7 +418,11 @@ impl RawTriBuf {
         self.push_beam_tapered(a, b, right, right, Vec3::Y, hw, h, color, false);
     }
 
-    /// Append an axis-aligned box (used for signal masts, crossing posts, and bridge piers).
+    fn preview_ground_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> i32 {
+    sim_core::blast::rail::rail_support_y(&sim.world, sim.rail_tuning(), x, y, z)
+}
+
+/// Append an axis-aligned box (used for signal masts, crossing posts, and bridge piers).
     fn push_box(&mut self, center: Vec3, half: Vec3, color: [f32; 4]) {
         let lo = center - half;
         let hi = center + half;
@@ -1204,7 +1208,7 @@ fn sync_rail_meshes(
             let pts = copy.evaluate_preview_with_world(
                 [nx, ny, nz],
                 tuning,
-                |_, y, _| y,
+                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
                 |x, y, z| {
                     x >= 0
                         && y >= 0
@@ -1765,19 +1769,6 @@ fn handle_rail_planner_input(
     let tuning = scene.sim.rail_tuning().clone();
 
     if planner.active {
-        fn preview_ground_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> i32 {
-            let [nx, ny, nz] = sim.size();
-            if x < 0 || z < 0 || x >= nx as i32 || z >= nz as i32 {
-                return y;
-            }
-            let top = y.saturating_sub(1).clamp(0, ny as i32 - 1);
-            for yy in (0..=top).rev() {
-                if sim.world.solid(x as u32, yy as u32, z as u32) {
-                    return yy + 1;
-                }
-            }
-            0
-        }
         fn preview_solid(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
             let [nx, ny, nz] = sim.size();
             x >= 0
@@ -2366,6 +2357,10 @@ fn handle_rail_planner_input(
                     } else {
                         format!("Состав #{train}: проходка туннеля остановлена")
                     };
+                } else {
+                    scene.notice = format!(
+                        "Состав #{train}: нельзя переключить проходку (красный сигнал или сход)"
+                    );
                 }
                 keys.reset(KeyCode::KeyB);
             }
@@ -2661,13 +2656,22 @@ mod tests {
         let _ = p.evaluate_preview_with_world(ws, &custom_tuning, |_, _, _| 0, |_, _, _| false);
         assert!(p.valid);
         assert_eq!(p.est_cost_iu, 320 * 1000);
-        // Of 21 probes on the first 16 m section, 6 gaps keep the
-        // embankment, 7 trigger the girder tariff for that whole section.
-        for (limit, expected) in [(144, 320 * 100), (152, 160 * (1000 + 100))] {
+        // A single airborne probe at an abutment needs the whole first
+        // section. At the shared endpoint both sections need support.
+        for (gap_x, expected) in [(99, 320 * 100), (100, 160 * (1000 + 100)), (260, 320 * 1000)] {
             let _ = p.evaluate_preview_with_world(ws, &custom_tuning,
-                |x, y, _| if x < limit { 0 } else { y }, |_, _, _| false);
+                |x, y, _| if x == gap_x { 0 } else { y }, |_, _, _| false);
             assert!(p.valid);
             assert_eq!(p.est_cost_iu, expected);
+        }
+        p.lanes = 3;
+        let clearance = custom_tuning.bridge_min_clearance_cells;
+        for (depth, expected) in [(clearance - 1, 320 * 100), (clearance, 160 * (1000 + 100))] {
+            p.evaluate_preview_with_world(ws, &custom_tuning, |x, y, z| {
+                if x == 108 && z > 200 { y - depth } else { y }
+            }, |_, _, _| false);
+            assert!(p.valid);
+            assert_eq!(p.est_cost_iu, expected * 3);
         }
     }
 

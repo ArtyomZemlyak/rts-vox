@@ -438,6 +438,21 @@ impl BlastRange {
         d2 <= r * r
     }
 
+    /// A mounted line loses all feeds during the fall. After settling,
+    /// the train is removed from the mount index and normal ground rules
+    /// take over. The published frame can retain its former cargo list.
+    pub(crate) fn rail_factory_disabled(&self, id: usize) -> bool {
+        if let Some(r) = &self.rails {
+            let Some(&(tid, ..)) = r.mounted_to_car.get(&id) else { return false };
+            return r.trains.get(usize::from(tid)).and_then(Option::as_ref)
+                .is_none_or(|t| matches!(t.state, TrainState::Derailing | TrainState::DerailSettled));
+        }
+        self.published_rail.as_ref().is_some_and(|view| {
+            view.trains.iter().any(|t| t.state == TrainState::Derailing
+                && t.mounted_units.iter().any(|&(uid, _)| uid == id))
+        })
+    }
+
     /// Keep the host first, followed by neighbouring trains in slot order.
     /// The ledger itself is debited when each line runs, never at quote time.
     pub(crate) fn rail_factory_containers(&self, id: usize) -> Option<Vec<crate::matter::ContainerId>> {
@@ -3304,11 +3319,21 @@ impl BlastRange {
                     .as_mut()
                     .and_then(|r| r.trains.get_mut(usize::from(train)))
                 {
-                    t.state = if enabled {
-                        TrainState::Boring
+                    if enabled {
+                        // Clear any prior `DispatchTrain` schedule/route/target_vel so
+                        // `WaitingSignal` resumes `Boring` and junction lookahead reserves
+                        // outgoing switch branches cleanly (`P1-1`).
+                        t.state = TrainState::Boring;
+                        t.schedule.clear();
+                        t.stop_cursor = 0;
+                        t.dwell_ticks = 0;
+                        t.route.clear();
+                        t.route_cursor = 0;
+                        t.target_vel = Fx::ZERO;
                     } else {
-                        TrainState::Idle
-                    };
+                        t.state = TrainState::Idle;
+                        t.target_vel = Fx::ZERO;
+                    }
                     Outcome::Applied
                 } else {
                     Outcome::Rejected
