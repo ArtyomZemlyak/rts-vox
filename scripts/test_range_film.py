@@ -42,6 +42,18 @@ class FilmTests(unittest.TestCase):
                 film.encode("invalid", out, [], 30, (1920,1080))
             self.assertEqual(out.read_bytes(), b"previous")
 
+    def test_recording_requires_both_authoritative_states_at_exact_ticks(self):
+        plan = dict(ticks=45, start="1123456789012345", end="2123456789012345")
+        a = "REPLAY_STATE start tick=0 hash=1123456789012345"
+        b = "REPLAY_STATE frame=45 tick=45 hash=2123456789012345"
+        log = f"{a}\nCAPTURE first removal\n{b}\nCLOCK realtime=false\n"
+        self.assertEqual(film.verify_replay_state(log, plan), [a,b])
+        for bad in [log.replace("tick=45","tick=46"), log.replace("frame=45","frame=44"),
+                    log.replace("2123456","0123456"), log.replace(a,""), log+f"{b}\n",
+                    log.replace(a,b), f"{b}\n{a}", ""]:
+            with self.assertRaisesRegex(ValueError, "state mismatch"):
+                film.verify_replay_state(bad, plan)
+
     def test_damage_cases_keep_the_camera_and_prefix_of_the_matching_replay(self):
         with TemporaryDirectory() as td:
             root = Path(td)

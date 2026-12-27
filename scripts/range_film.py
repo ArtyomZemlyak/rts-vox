@@ -137,6 +137,16 @@ def fixture_plan(root):
                 camera=list(camera), inputs={p.name: fingerprint(p) for p in files})
 
 
+def verify_replay_state(log, plan):
+    """Bind the video to the saved simulation, before and after the last recorded tick."""
+    lines = [line for line in log.splitlines() if line.startswith("REPLAY_STATE ")]
+    expected = [f"REPLAY_STATE start tick=0 hash={plan['start']}",
+                f"REPLAY_STATE frame={plan['ticks']} tick={plan['ticks']} hash={plan['end']}"]
+    if lines != expected:
+        raise ValueError(f"Replay state mismatch. Expected {expected}, read {lines[:3]}")
+    return lines
+
+
 def replay_fixture(root, exe, home, look, aa, size, encoder):
     """Record without re-aiming a gun, recreating the roster or enabling AI."""
     plan = fixture_plan(root)
@@ -148,6 +158,8 @@ def replay_fixture(root, exe, home, look, aa, size, encoder):
                   replay=(plan["ticks"], plan["weapon"]))
     if plan != fixture_plan(root) or before != fingerprint(exe):
         raise ValueError("Input changed during capture")
+    plan["client_states"] = verify_replay_state(
+        (folder / "capture.log").read_text(encoding="utf-8", errors="replace"), plan)
     frames = [folder / f"{n:04}.png" for n in range(1, plan["ticks"]+1)]
     video = folder / "combat.mp4"
     encode(encoder, video, frames, 20, size, single_worker=True)

@@ -1315,6 +1315,9 @@ fn main() {
         );
         let sim = read_snapshot(file, weapon_config(energy, anni, power, delivery))
             .expect("--load snapshot");
+        if all_frames && out.is_some() && std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
+            println!("REPLAY_STATE start tick={} hash={:016x}", sim.tick, sim.state_hash());
+        }
         layout = sim.layout.clone();
         view = 1;
         drive = sim.player;
@@ -3896,6 +3899,21 @@ fn advance(
             scene.step_us.max(us)
         };
         scene.frame += 1;
+        // Offline numbered captures finish one step after the last saved
+        // image. At this barrier the worker has no speculative tick ahead.
+        // Query its authoritative state, never hash the display replica.
+        if !scene.realtime
+            && scene.all_frames
+            && scene.out.is_some()
+            && scene.frame.checked_add(1) == Some(scene.finish)
+            && std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1")
+        {
+            let hash = match sim_worker.as_deref_mut() {
+                Some(worker) => worker.authoritative_state_hash(&scene.sim),
+                None => scene.sim.state_hash(),
+            };
+            println!("REPLAY_STATE frame={} tick={} hash={hash:016x}", scene.frame, scene.sim.tick);
+        }
         fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         let terrain_started = std::time::Instant::now();
         let patch_start = gas.terrain_dirty.len();

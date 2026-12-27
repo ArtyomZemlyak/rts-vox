@@ -163,6 +163,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         if battle_frames is not None:
             cmd.extend(["--ai-vs-ai", "--start-battle", "--frames", str(battle_frames+1)])
         elif replay is not None:
+            env["RTS_VOX_CAPTURE_VERIFY_STATE"] = "1"
             cmd.extend(["--skip-menu", "--weapon", weapon, "--frames", str(ticks + 1)])
         else:
             cmd.extend(["--paused", "--frames", "5"])
