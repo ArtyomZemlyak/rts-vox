@@ -239,12 +239,18 @@ fn mineral_tau(altitude: f32, direction: f32, distance: f32, sun_y: f32) -> f32 
 // The dry component is regional dust. Only the low, moisture-bearing
 // layer follows the survey. Fade to the old profile at the edge so the
 // extended ridges do not show the playable rectangle.
-fn valley_factor(water: f32, sun: vec3<f32>, key: vec3<f32>) -> f32 {
+fn valley_factor(water: f32, altitude: f32, wisp: vec2<f32>, sun: vec3<f32>, key: vec3<f32>) -> f32 {
     // Bracket sin(elevation) for the site's two baked sun directions.
     let dusk = 1.0 - smoothstep(0.243, 0.433, sun.y);
     let rain = smoothstep(0.01, 0.06, key.b - key.r);
-    let concentration = mix(3.8, 5.3, dusk) + 0.9 * rain;
-    return 0.35 + concentration * smoothstep(7.0 / 255.0, 202.0 / 255.0, water);
+    // Moist air stays below a moving inversion. The regional haze keeps
+    // its original vertical profile. Break the wet layer above the crowns
+    // so distant faces seen over the water retain their relief.
+    let curl = dot(wisp - vec2(0.5), vec2(0.62, 0.38));
+    let ceiling = mix(66.0, 78.0, dusk) + 80.0 * curl;
+    let layer = 1.0 - smoothstep(ceiling - 38.0, ceiling + 38.0, altitude);
+    let concentration = mix(4.85, 6.4, dusk) + 0.9 * rain;
+    return 0.35 + (0.18 + concentration * layer) * smoothstep(7.0 / 255.0, 202.0 / 255.0, water);
 }
 
 fn valley_weight(p: vec2<f32>, uv: vec4<f32>) -> f32 {
@@ -252,14 +258,14 @@ fn valley_weight(p: vec2<f32>, uv: vec4<f32>) -> f32 {
     return smoothstep(0.0, 248.0, min(edge.x, edge.y));
 }
 
-fn local_mist(pos: vec3<f32>, wisp: vec2<f32>, uv: vec4<f32>,
+fn local_mist(pos: vec3<f32>, wisp: vec2<f32>, uv: vec4<f32>, datum: f32,
     sun: vec3<f32>, key: vec3<f32>) -> f32 {
     if uv.x <= 0.0 { return 1.0; }
     let edge = valley_weight(pos.xz, uv);
     if edge <= 0.0 { return 1.0; }
     let offset = (wisp - vec2(0.5)) * 49.0;
     let water = textureSampleLevel(basin_tex, linear_clamp, (pos.xz + offset) * uv.xy, 0.0).r;
-    return mix(1.0, valley_factor(water, sun, key), edge);
+    return mix(1.0, valley_factor(water, pos.y - datum, wisp, sun, key), edge);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -354,7 +360,7 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
             let n1 = mist_noise(pos.xz * 0.0017 + drift);
             let n2 = mist_noise(pos.xz * 0.0041 - drift * 0.7);
             let wisp = 1.0 + wisp_amp * ((n1 * 0.65 + n2 * 0.35) - 0.5);
-            let medium = local_mist(pos, vec2(n1, n2), u.basin_uv, sun, u.key_rgb.rgb);
+            let medium = local_mist(pos, vec2(n1, n2), u.basin_uv, valley_y, sun, u.key_rgb.rgb);
             let sigma_t = max(base_sigma * h_falloff * wisp * medium, 0.0);
             if sigma_t <= 1e-7 {
                 continue;
@@ -513,7 +519,7 @@ fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<
             for (var k = 0u; k < 4u; k++) {
                 let t = mix(start, end, mist_fraction(path, 0.125 + 0.25 * f32(k)));
                 mean += 0.25 * local_mist(ro + rd * t, vec2(0.5), up_u.basin_uv,
-                    up_u.sun.xyz, up_u.key_rgb.rgb);
+                    up_u.valley_cfg.x, up_u.sun.xyz, up_u.key_rgb.rgb);
             }
             low_tau *= mean;
         }
@@ -523,10 +529,24 @@ fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<
     if missing {
         // A one-pixel silhouette (or gap) may have no half-res sample of
         // its own depth class. Reconstruct the mean column on the actual
-        // ray, without borrowing sun shafts or mineral haze from the sky.
+        // ray. A one-pixel hole between backlit needles shares the nearby
+        // source term but must keep its own path length and extinction.
         let low_tr = exp(-low_tau);
         let dust_tr = exp(-dust_tau);
-        let low = up_u.sky.rgb * up_u.scatter_cfg.z;
+        var low = up_u.sky.rgb * up_u.scatter_cfg.z;
+        let opacity_near = 1.0 - haze.a;
+        if opacity_near > 0.0007 && low_tau > 0.0001 {
+            let ct = dot(rd, safe_dir3(up_u.sun.xyz));
+            let phase = mix(hg_phase_norm(ct, 0.22),
+                hg_phase_norm(ct, clamp(up_u.scatter_cfg.x, 0.05, 0.88)), 0.64);
+            let direct = up_u.key_rgb.rgb *
+                (up_u.sun.w * up_u.scatter_cfg.w * up_u.scatter_cfg.y * phase);
+            // Recover only incident sunlight. Cap its magnitude by the
+            // unoccluded phase lobe, and do not import a neighbour's tint.
+            let excess = (haze.rgb / opacity_near) - low;
+            let sun_vis = clamp(dot(excess, direct) / max(dot(direct, direct), 1e-8), 0.0, 1.0);
+            low += direct * (sun_vis * smoothstep(0.0007, 0.004, opacity_near));
+        }
         let facing = max(dot(rd, safe_dir3(up_u.sun.xyz)), 0.0);
         let glint = facing * facing;
         let dust = up_u.sky.rgb * vec3(0.76, 0.83, 0.93)
@@ -628,6 +648,14 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     let missing = !has_match || (!full_sky && best_err > 0.36 && (tactical || best_depth > d_full));
     let behind = select((sampled_depth < 0.92 * d_full), ((d_full - sampled_depth) * gain > 0.08), tactical);
     if up_u.temporal_cfg.w > 1.5 && (missing || (!full_sky && behind)) {
+        if missing && !has_match && !tactical {
+            // All four taps cross the silhouette. Use their local radiance
+            // to estimate a scalar light fraction, never their final colour.
+            mist = vec4(0.0);
+            for (var k = 0u; k < 4u; k++) {
+                mist += textureLoad(mist_half, taps[k], 0) * bw[k];
+            }
+        }
         mist = edge_mist(px, d_full, mist, missing);
     }
     let out_rgb = max(base.rgb * clamp(mist.a, 0.0, 1.0) + max(mist.rgb, vec3<f32>(0.0)), vec3<f32>(0.0));

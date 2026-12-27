@@ -183,6 +183,52 @@ mod tests {
     }
 
     #[test]
+    fn wet_layer_recedes_below_the_crowns_even_in_backlight() {
+        let src = include_str!("../volumetric_mist.wgsl");
+        let use_layer = |h: f32, dusk: f32, wind: f32| -> f32 {
+            let ceiling = 66. + 12. * dusk + 80. * wind;
+            let u = ((h - ceiling + 38.) / 76.).clamp(0., 1.);
+            1. - u * u * (3. - 2. * u)
+        };
+        assert!(src.contains("mix(66.0, 78.0, dusk) + 80.0 * curl"));
+        assert!(src.contains("smoothstep(ceiling - 38.0, ceiling + 38.0, altitude)"));
+        assert!(src.contains("pos.y - datum"));
+        // Test the mean wind at the surface of each pool and a ridge
+        // above the largest possible excursion of the inversion.
+        for dusk in [0., 1.] {
+            assert_eq!(use_layer(-5., dusk, 0.), 1.);
+            assert!(use_layer(41., dusk, 0.) > 0.87);
+            assert!(use_layer(112., dusk, 0.) < 0.02);
+            for wind in [-0.5, 0., 0.5] {
+                assert_eq!(use_layer(160., dusk, wind), 0.);
+            }
+        }
+        assert!(use_layer(70., 1., 0.) > use_layer(70., 0., 0.));
+    }
+
+    #[test]
+    fn needle_gap_inherits_light_but_keeps_its_own_optical_thickness() {
+        let src = include_str!("../volumetric_mist.wgsl");
+        assert!(src.contains("haze.rgb / opacity_near"));
+        assert!(src.contains("dot(excess, direct) / max(dot(direct, direct)"));
+        let ambient = Vec3::splat(0.13);
+        let sun = Vec3::new(1.2, 0.72, 0.46);
+        let radiance = |haze: Vec3, opacity: f32, gap: f32| {
+            let delta = haze / opacity - ambient;
+            let visible = (delta.dot(sun) / sun.length_squared()).clamp(0., 1.);
+            gap * (ambient + visible * sun)
+        };
+        for thickness in [0.01, 0.15, 0.42] {
+            for visibility in [0.0_f32, 0.4, 1., 2.] {
+                let neighbour = thickness * (ambient + visibility * sun);
+                let reference = 0.07 * (ambient + visibility.min(1.) * sun);
+                assert!(radiance(neighbour, thickness, 0.07).distance(reference) < 1e-6);
+                assert_eq!(radiance(neighbour, thickness, 0.), Vec3::ZERO);
+            }
+        }
+    }
+
+    #[test]
     fn proving_ground_mist_is_local_to_low_wet_ground() {
         let file = include_bytes!("../../../../../../data/asset-studio/world/range-ground.bin");
         let s = GroundSurvey::decode(Cow::Borrowed(file)).unwrap();
