@@ -4,6 +4,45 @@ use bevy::platform::collections::HashMap;
 use render::fragment_gpu::{FragmentGpuInput, GpuActiveMotion, GpuFragmentSlot};
 use sim_core::{burst::Fragment, damage::V3};
 
+// The last two tones are valid botanical colours. Keep paint separate
+// even when an authored finish happens to use 0xfe as its first byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ColourSource {
+    Base,
+    Foliage(u8),
+    Paint([u8; 2]),
+}
+
+fn colour_source(material: u16, paint: Option<[u8; 3]>, tone: u8) -> ColourSource {
+    match (material, paint) {
+        (13 | 14 | 16, _) => ColourSource::Base,
+        (_, Some([_, finish, part])) => ColourSource::Paint([finish, part]),
+        (4, None) => ColourSource::Foliage(tone),
+        _ => ColourSource::Base,
+    }
+}
+
+#[test]
+fn active_foliage_keeps_all_tones_distinct_from_painted_and_hot_fragments() {
+    use render::world_props::pack::FOLIAGE_TONE_TINTS;
+    let base = super::material_colour(4);
+    let mut keys = Vec::new();
+    for (tone, tint) in FOLIAGE_TONE_TINTS.into_iter().enumerate() {
+        let tone = tone as u8;
+        let key = colour_source(4, None, tone);
+        assert!(keys.iter().all(|previous| key != *previous));
+        keys.push(key);
+        assert_ne!(key, colour_source(4, Some([0, 0xfe, tone]), tone));
+        let leaf = super::tinted_foliage_colour(tone);
+        assert_eq!(leaf[3], base[3]);
+        for channel in 0..3 {
+            assert_eq!(leaf[channel], base[channel] * tint[channel]);
+        }
+    }
+    assert_eq!(colour_source(13, Some([2, 1, 0]), 3), ColourSource::Base);
+    assert_eq!(colour_source(4, Some([0, 4, 2]), 5), ColourSource::Paint([4, 2]));
+}
+
 #[derive(Clone, Copy)]
 struct SlotCpuMeta {
     alive: bool,
@@ -36,7 +75,7 @@ pub struct Instancer {
     new_birth_indices: Vec<usize>,
     active_motion: Vec<GpuActiveMotion>,
     chunk_indices: Vec<usize>,
-    colour_cache: HashMap<(u8, u16, Option<[u8; 2]>), u16>,
+    colour_cache: HashMap<(u8, u16, ColourSource), u16>,
     generation: Option<u64>,
     last_mode: u8,
     last_look_id: Option<u8>,
@@ -114,7 +153,7 @@ impl Instancer {
     }
 
     fn resolve_colour(
-        colour_cache: &mut HashMap<(u8, u16, Option<[u8; 2]>), u16>,
+        colour_cache: &mut HashMap<(u8, u16, ColourSource), u16>,
         gpu: &mut FragmentGpuInput,
         scene: &Scene,
         f: &Fragment,
@@ -126,14 +165,8 @@ impl Instancer {
             let c = super::super::laboratory::fragment_metric_colour(f, &scene.sim, mode);
             return gpu.palette.intern(c);
         }
-        let paint_key = if matches!(f.material, 13 | 14 | 16) {
-            None
-        } else if f.material == 4 && f.paint.is_none() {
-            Some([0xFE, foliage_tone & 3])
-        } else {
-            f.paint.map(|p| [p[1], p[2]])
-        };
-        let cache_key = (look_id, f.material, paint_key);
+        let source = colour_source(f.material, f.paint, foliage_tone);
+        let cache_key = (look_id, f.material, source);
         if let Some(&id) = colour_cache.get(&cache_key) {
             return id;
         }

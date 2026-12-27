@@ -237,7 +237,8 @@ pub fn woodland_foliage_tone(map: Option<&modding::range::RangeLayout>, x: i32, 
 
 pub fn tinted_foliage_colour(tone: u8) -> [f32; 4] {
     let mut base = material_colour(4);
-    let tint = render::world_props::pack::FOLIAGE_TONE_TINTS[(tone & 3) as usize];
+    use render::world_props::pack::FOLIAGE_TONE_TINTS;
+    let tint = FOLIAGE_TONE_TINTS[usize::from(tone) % FOLIAGE_TONE_TINTS.len()];
     base[0] *= tint[0];
     base[1] *= tint[1];
     base[2] *= tint[2];
