@@ -12,6 +12,7 @@ mod terrain_gpu_tests;
 mod display;
 pub mod distant;
 pub mod distant_mip;
+pub mod solar;
 pub mod radiance_cache;
 pub mod ground_detail;
 pub mod water_waves;
@@ -299,6 +300,7 @@ pub struct GasInput {
     pub canopy: canopy::CanopyGrid,
     pub ground_survey: Option<Arc<GroundSurvey>>,
     pub fringe_light: Option<Arc<FringeLight>>,
+    pub sun_rows: Option<Arc<solar::SunRows>>,
     pub plant_cover: Option<Arc<plant_cover::PlantCover>>,
     pub prop_revision: u64,
     pub prop_dirty: bool,
@@ -379,6 +381,7 @@ impl Default for GasInput {
             canopy: default(),
             ground_survey: None,
             fringe_light: None,
+            sun_rows: None,
             plant_cover: None,
             prop_revision: 0,
             prop_dirty: false,
@@ -474,6 +477,7 @@ impl ExtractResource for GasInput {
             canopy: source.canopy.clone(),
             ground_survey: source.ground_survey.clone(),
             fringe_light: source.fringe_light.clone(),
+            sun_rows: source.sun_rows.clone(),
             plant_cover: source.plant_cover.clone(),
             prop_revision: source.prop_revision,
             prop_dirty: false,
@@ -2332,6 +2336,7 @@ struct Pipeline {
     plant_cover: plant_cover::Gpu,
     installed_survey: Option<Arc<GroundSurvey>>,
     installed_fringe: Option<Arc<FringeLight>>,
+    installed_sun: Option<Arc<solar::SunRows>>,
     world_vfx: world_vfx::WorldVfxGpu,
 }
 impl Pipeline {
@@ -3123,6 +3128,7 @@ fn init(
         plant_cover: plant_cover::Gpu::new(&device, &queue, None),
         installed_survey: None,
         installed_fringe: None,
+        installed_sun: None,
         world_vfx: world_vfx::WorldVfxGpu::load(&device, &queue),
     });
 }
@@ -3199,6 +3205,32 @@ fn prepare(
             input.ground_survey.as_deref(), light.map(Arc::as_ref));
         pipeline.installed_survey.clone_from(&input.ground_survey);
         pipeline.installed_fringe = light.cloned();
+        pipeline.installed_sun = None;
+    }
+    {
+        let pipeline = &mut *pipeline;
+        solar::upload(
+            input.ground_survey.as_ref(),
+            &mut pipeline.installed_sun,
+            input.sun_rows.as_ref(),
+            |width, row, bytes| {
+                queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture: pipeline.range_ground.texture(),
+                        mip_level: 0,
+                        origin: Origin3d { x: 0, y: row, z: 3 },
+                        aspect: TextureAspect::All,
+                    },
+                    bytes,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: Some(1),
+                    },
+                    Extent3d { width, height: 1, depth_or_array_layers: 1 },
+                );
+            },
+        );
     }
     if pipeline.metric_revision != input.metric_revision {
         let bytes = input.metric_words.len() * 4;

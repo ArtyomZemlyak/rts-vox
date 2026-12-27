@@ -265,7 +265,7 @@ impl GroundSurvey {
         if self.layers >= RIDGE_LAYERS { 2 } else { 1 }
     }
 
-    fn ridge_height(&self, u: f32, v: f32) -> f32 {
+    pub(crate) fn ridge_height(&self, u: f32, v: f32) -> f32 {
         let [nx, nz] = self.grid();
         let quadrant = |q: f32, n: u32| {
             let span = (n - 1) as f32;
@@ -377,7 +377,7 @@ impl GroundSurvey {
         Some((y, slopes))
     }
 
-    fn sample_height(&self, u: f32, v: f32, layer: u32, offset: usize) -> f32 {
+    pub(crate) fn sample_height(&self, u: f32, v: f32, layer: u32, offset: usize) -> f32 {
         let [nx, nz] = self.grid();
         let span = |u: f32, n: u32| {
             let p = (u * n as f32 - 0.5).clamp(0., n as f32 - 1.);

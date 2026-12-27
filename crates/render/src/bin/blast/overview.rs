@@ -5,10 +5,14 @@ use render::gas::distant;
 use std::sync::{atomic::AtomicBool, mpsc, Mutex};
 use voxel::world::columns::Columns;
 
+#[path = "overview/sun.rs"]
+mod sun;
+
 #[derive(Resource, Default)]
 pub struct Distant {
     key: Option<([u32; 3], u64)>,
     job: Option<Job>,
+    sun: sun::State,
     words: Vec<u32>,
     upload: usize,
     dirty: BTreeSet<[u32; 2]>,
@@ -227,6 +231,7 @@ pub fn sync(
         gas.params.distant = Vec4::ZERO;
         gas.params.distant_bounds = Vec4::ZERO;
         gas.distant_edits.clear();
+        gas.sun_rows = None;
         if size[0] <= TERRAIN_WINDOW[0] && size[2] <= TERRAIN_WINDOW[2] {
             return;
         }
@@ -276,6 +281,10 @@ pub fn sync(
             receiver: Mutex::new(receiver),
             cancel,
         });
+    } else {
+        // On entry the survey is selected later, in PostUpdate. A changed
+        // generation must never sample the map from the previous scene.
+        far.sun.begin(&scene.sim.world, &gas);
     }
     far.dirty.extend(std::mem::take(&mut gas.distant_edits));
     let result = far
@@ -287,6 +296,7 @@ pub fn sync(
         far.words = words;
     }
     if far.words.is_empty() {
+        far.sun.publish(&mut gas);
         return;
     }
     let [nx, nz, step] = distant::grid(size);
@@ -303,6 +313,7 @@ pub fn sync(
         if q[0] >= nx || q[1] >= nz {
             continue;
         }
+        far.sun.dirty(&scene.sim.world, q, step);
         let x = (q[0] * step + step / 2).min(size[0] - 1);
         let z = (q[1] * step + step / 2).min(size[2] - 1);
         let next = dirty_column(&scene.sim, &mut column, x, z);
@@ -314,6 +325,7 @@ pub fn sync(
             }
         }
     }
+    far.sun.publish(&mut gas);
     changed.sort_unstable_by_key(|r| r.start);
     let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
     for r in changed {
