@@ -1358,6 +1358,9 @@ impl BlastRange {
                                 | crate::blast::rail::TrainState::DerailSettled
                         ) {
                             moving_rail_factories.insert(muid);
+                            // Keep an explicit empty wagon list so `onboard_wagons.get(&factory)`
+                            // never falls through to the unmounted base store during `Derailing` (`P2-2`).
+                            onboard_wagons.insert(muid, Vec::new());
                             continue;
                         }
                         if t.vel.abs() > fx::Fx::from_int(5) {

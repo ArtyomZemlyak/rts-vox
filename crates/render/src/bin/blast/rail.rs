@@ -2546,6 +2546,10 @@ fn handle_rail_planner_input(
                     } else {
                         format!("Состав #{train}: проходка туннеля остановлена")
                     };
+                } else {
+                    scene.notice = format!(
+                        "Состав #{train}: нельзя переключить проходку (красный сигнал или сход)"
+                    );
                 }
                 keys.reset(KeyCode::KeyB);
             }

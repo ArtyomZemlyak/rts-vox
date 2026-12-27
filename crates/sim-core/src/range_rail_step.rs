@@ -104,8 +104,9 @@ impl BlastRange {
             pr.trains
                 .iter()
                 .find(|t| {
-                    t.car_units.contains(&id)
-                        || t.mounted_units.iter().any(|&(m, _)| m == id)
+                    !matches!(t.state, TrainState::DerailSettled)
+                        && (t.car_units.contains(&id)
+                            || t.mounted_units.iter().any(|&(m, _)| m == id))
                 })
                 .map(|t| t.id)
         })
@@ -3193,11 +3194,21 @@ impl BlastRange {
                     .as_mut()
                     .and_then(|r| r.trains.get_mut(usize::from(train)))
                 {
-                    t.state = if enabled {
-                        TrainState::Boring
+                    if enabled {
+                        // Clear any prior `DispatchTrain` schedule/route/target_vel so
+                        // `WaitingSignal` resumes `Boring` and junction lookahead reserves
+                        // outgoing switch branches cleanly (`P1-1`).
+                        t.state = TrainState::Boring;
+                        t.schedule.clear();
+                        t.stop_cursor = 0;
+                        t.dwell_ticks = 0;
+                        t.route.clear();
+                        t.route_cursor = 0;
+                        t.target_vel = Fx::ZERO;
                     } else {
-                        TrainState::Idle
-                    };
+                        t.state = TrainState::Idle;
+                        t.target_vel = Fx::ZERO;
+                    }
                     Outcome::Applied
                 } else {
                     Outcome::Rejected

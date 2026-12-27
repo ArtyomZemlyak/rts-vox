@@ -2542,3 +2542,274 @@ fn carbon_v2_p0_p1_replica_prebuilt_reset_deadlock_pass1_and_outbox() {
     }
     let _ = base_layout;
 }
+
+#[test]
+fn carbon_v3_solid_6connected_bridges_bore_reset_trail_and_derail_factory() {
+    use super::rail::SectionState;
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let layout = modding::range::RangeLayout::from_ron(include_str!(
+        "../../../data/range-rail-frontline.ron"
+    ))
+    .expect("rail frontline layout");
+
+    // 1. P0-1 (Ловушка А + Prebuilt bridge vs CollapseLayer):
+    // Western canyon abutment section (`sec 2`, x=420..580) MUST be `SectionKind::Bridge`,
+    // and perturbing a voxel in the bridge's `cy=0` chunk must NOT collapse ANY bridge deck voxel!
+    let mut sim = BlastRange::with_layout(cfg.clone(), layout).unwrap();
+    sim.start_battle().unwrap();
+    {
+        let rails = sim.rails.as_ref().unwrap();
+        let sec2 = rails.sections[2].as_ref().expect("edge 0 sec 2");
+        assert_eq!(
+            sec2.kind,
+            SectionKind::Bridge,
+            "P0-1 Ловушка А: western canyon section x=420..580 must be Bridge, not Surface"
+        );
+    }
+    // Perturb a canyon-floor voxel in the exact `cy=0` chunk beneath the bridge deck.
+    sim.world.queue_edit(voxel::Edit::dig(600, 3, 680));
+    let collapsed_before = sim.collapsed_cells;
+    for _ in 0..10 {
+        sim.step();
+        assert!(sim.matter.economy.ledger.balanced());
+    }
+    assert_eq!(
+        sim.collapsed_cells, collapsed_before,
+        "P0-1: prebuilt 6-connected bridge must NOT collapse when a voxel in its chunk changes!"
+    );
+    let solid_span = (540..700u32)
+        .filter(|&x| sim.world.solid(x, 31, 680))
+        .count();
+    assert_eq!(
+        solid_span, 160,
+        "P0-1: all 160 longitudinal bridge deck cells x=540..700 must be solid (zero 2x2 gaps)"
+    );
+    for &sid in &sim.rails.as_ref().unwrap().edges[0].as_ref().unwrap().sections {
+        assert_eq!(
+            sim.rails.as_ref().unwrap().sections[sid as usize]
+                .as_ref()
+                .unwrap()
+                .state,
+            SectionState::Operational
+        );
+    }
+
+    // 2. P1-1: `ToggleRailBore { enabled: true }` after `DispatchTrain` clears stale schedule/route/target_vel
+    // so a temporary `WaitingSignal` recovers cleanly into `TrainState::Boring`.
+    assert_eq!(
+        sim.execute_command(Command::DispatchTrain {
+            train: 1,
+            target_edge: 3,
+            target_s: 280,
+        }),
+        Outcome::Applied
+    );
+    assert_eq!(
+        sim.execute_command(Command::ToggleRailBore {
+            train: 1,
+            enabled: true,
+        }),
+        Outcome::Applied
+    );
+    {
+        let rails = sim.rails.as_mut().unwrap();
+        let t1 = rails.trains[1].as_mut().unwrap();
+        assert_eq!(t1.state, TrainState::Boring);
+        assert!(t1.schedule.is_empty(), "P1-1: ToggleRailBore must clear stale schedule");
+        assert!(t1.route.is_empty(), "P1-1: ToggleRailBore must clear stale route");
+        assert_eq!(t1.target_vel, Fx::ZERO, "P1-1: ToggleRailBore must zero target_vel");
+        t1.state = TrainState::WaitingSignal;
+        rails.step_signals();
+        assert_eq!(
+            rails.trains[1].as_ref().unwrap().state,
+            TrainState::Boring,
+            "P1-1: boring train paused by WaitingSignal must recover into TrainState::Boring"
+        );
+    }
+
+    // 3. P0-1 (Ловушки Б & В): Player-built (`prebuilt: false`) 45° DIAGONAL bridge over a deep
+    // canyon built under live `rail_edits_in_flight = 2048` + `CollapseLayer` every single tick!
+    let mut diag = flat_rail_range(
+        [768, 128, 768],
+        vec![
+            RangeBlock {
+                min: [140, 16, 140],
+                max: [260, 32, 520],
+                material: 6,
+            },
+            RangeBlock {
+                min: [380, 16, 140],
+                max: [520, 32, 520],
+                material: 6,
+            },
+            RangeBlock {
+                min: [260, 4, 140],
+                max: [380, 16, 520],
+                material: 0,
+            },
+        ],
+        Vec::new(),
+    );
+    let store = diag.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    diag.matter.economy.ledger.generate(store, 300_000_000);
+    assert_eq!(
+        diag.execute_command(Command::BuildRail {
+            waypoints: [[200, 32, 200], [440, 32, 440], [0, 0, 0]],
+            count: 2,
+            lanes: 1,
+            allied: true,
+            prebuilt: false,
+        }),
+        Outcome::Applied,
+        "45-degree diagonal player-built bridge must be accepted"
+    );
+    let mut built_tick = None;
+    for tick in 0..140 {
+        diag.step();
+        assert!(diag.matter.economy.ledger.balanced());
+        let all_op = diag
+            .rails
+            .as_ref()
+            .unwrap()
+            .sections
+            .iter()
+            .flatten()
+            .all(|s| s.state == SectionState::Operational);
+        if all_op {
+            built_tick = Some(tick);
+            break;
+        }
+    }
+    assert!(
+        built_tick.is_some(),
+        "P0-1: 45-degree diagonal bridge must complete within 140 ticks under live budget"
+    );
+    // Step 15 MORE ticks AFTER completion so `CollapseLayer` + `invalidate_rail_from_changes`
+    // run completely on the finished diagonal bridge!
+    for _ in 0..15 {
+        diag.step();
+        assert!(diag.matter.economy.ledger.balanced());
+    }
+    assert_eq!(
+        diag.collapsed_cells, 0,
+        "P0-1 Ловушки Б & В: 45-degree player-built bridge must have ZERO collapsed cells!"
+    );
+    for sec in diag.rails.as_ref().unwrap().sections.iter().flatten() {
+        assert_eq!(
+            sec.state,
+            SectionState::Operational,
+            "P0-1: finished diagonal bridge section must remain Operational after CollapseLayer"
+        );
+    }
+
+    // 4. P2-1: `couple_trains` and `uncouple_tail` preserve `poff + lanes <= pe.lanes` on `trail`.
+    let mut r_tr = flat_rail_range([1024, 128, 1024], Vec::new(), Vec::new());
+    r_tr.add_prebuilt_rail_for_test(&[[100, 16, 400], [420, 16, 400]], 2, true)
+        .unwrap();
+    r_tr.add_prebuilt_rail_for_test(&[[420, 16, 400], [740, 16, 400]], 2, true)
+        .unwrap();
+    let t_lead = r_tr
+        .spawn_rail_train_at(
+            true,
+            1,
+            1,
+            Fx::from_int(60),
+            1,
+            &[(RangeUnitKind::RailLoco, 1, 2)],
+        )
+        .unwrap();
+    let t_rear = r_tr
+        .spawn_rail_train_at(
+            true,
+            2,
+            0,
+            Fx::from_int(300),
+            1,
+            &[(RangeUnitKind::RailDeck, 2, 2)],
+        )
+        .unwrap();
+    {
+        let rails = r_tr.rails.as_mut().unwrap();
+        // Simulate 1-lane lead having entered from edge 0 on lane `poff = 1`.
+        rails.trains[usize::from(t_lead)]
+            .as_mut()
+            .unwrap()
+            .trail
+            .push((0, 1, 1));
+        rails.trains[usize::from(t_lead)].as_mut().unwrap().lane_offset = 1;
+        rails.couple_trains(t_lead, t_rear).expect("P2-1 couple with trail");
+        let lead = rails.trains[usize::from(t_lead)].as_ref().unwrap();
+        assert_eq!(lead.lanes, 2);
+        assert_eq!(lead.lane_offset, 0);
+        assert_eq!(
+            lead.trail[0].2, 0,
+            "P2-1: expanding consist must clamp trailing edge poff to pe.lanes - new_lanes (0)"
+        );
+    }
+
+    // 5. P2-2: Mounted `RailFieldFactory` during `TrainState::Derailing` must NOT draw base store.
+    let mut r_df = flat_rail_range(
+        [1024, 128, 1024],
+        Vec::new(),
+        vec![RangeUnitDef {
+            kind: RangeUnitKind::RailFieldFactory,
+            allied: true,
+            at: [300, 16, 260],
+            weapon: None,
+        }],
+    );
+    let fact_uid = r_df
+        .units
+        .iter()
+        .position(|u| u.kind == RangeUnitKind::RailFieldFactory)
+        .unwrap();
+    let df_store = r_df.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    r_df.matter.economy.ledger.generate(df_store, 200_000_000);
+    r_df.add_prebuilt_rail_for_test(&[[100, 16, 400], [820, 16, 400]], 2, true)
+        .unwrap();
+    let df_tid = r_df
+        .spawn_rail_train_at(
+            true,
+            2,
+            0,
+            Fx::from_int(420),
+            1,
+            &[(RangeUnitKind::RailDeck, 2, 2)],
+        )
+        .unwrap();
+    let deck_uid = r_df.rails.as_ref().unwrap().trains[usize::from(df_tid)]
+        .as_ref()
+        .unwrap()
+        .cars[0]
+        .unit_id;
+    assert_eq!(
+        r_df.execute_command(Command::MountOnRailDeck {
+            deck: deck_uid,
+            building: fact_uid,
+            offset: [0, 16, 0],
+            yaw: 0,
+        }),
+        Outcome::Applied
+    );
+    assert!(
+        r_df.execute_command(Command::Produce {
+            actor: fact_uid,
+            kind: RangeUnitKind::Tank,
+        })
+        .accepted()
+    );
+    r_df.rails.as_mut().unwrap().trains[usize::from(df_tid)]
+        .as_mut()
+        .unwrap()
+        .state = TrainState::Derailing;
+    let store_before_derail = r_df.matter.economy.ledger.held(df_store);
+    for _ in 0..6 {
+        r_df.step();
+        assert!(r_df.matter.economy.ledger.balanced());
+    }
+    assert_eq!(
+        r_df.matter.economy.ledger.held(df_store),
+        store_before_derail,
+        "P2-2: mounted RailFieldFactory during TrainState::Derailing must NOT draw base store!"
+    );
+}

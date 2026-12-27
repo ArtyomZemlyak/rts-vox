@@ -665,79 +665,105 @@ fn available_mass_for(
                     let fp = p_unit.motion.pos.map(fx::Fx::to_int_trunc);
                     if let Some(tid) = sim.consist_of(actor) {
                         if let Some(r) = sim.rails.as_ref() {
-                            let reach_sq = i64::from(r.tuning.factory_onboard_supply_reach_cells)
-                                .saturating_mul(i64::from(
-                                    r.tuning.factory_onboard_supply_reach_cells,
-                                ));
-                            for (otid, t_opt) in r.trains.iter().enumerate() {
-                                let Some(t) = t_opt else { continue };
-                                if !t.allied
-                                    || matches!(
-                                        t.state,
+                            let host_derailed = r
+                                .trains
+                                .get(usize::from(tid))
+                                .and_then(|o| o.as_ref())
+                                .is_none_or(|ht| {
+                                    matches!(
+                                        ht.state,
                                         sim_core::blast::rail::TrainState::Derailing
                                             | sim_core::blast::rail::TrainState::DerailSettled
                                     )
-                                {
-                                    continue;
-                                }
-                                let own = otid == usize::from(tid);
-                                for c in &t.cars {
-                                    let Some(cu) = sim.units.get(c.unit_id) else {
-                                        continue;
-                                    };
-                                    if !cu.status.alive {
+                                });
+                            if !host_derailed {
+                                let reach_sq = i64::from(r.tuning.factory_onboard_supply_reach_cells)
+                                    .saturating_mul(i64::from(
+                                        r.tuning.factory_onboard_supply_reach_cells,
+                                    ));
+                                for (otid, t_opt) in r.trains.iter().enumerate() {
+                                    let Some(t) = t_opt else { continue };
+                                    if !t.allied
+                                        || matches!(
+                                            t.state,
+                                            sim_core::blast::rail::TrainState::Derailing
+                                                | sim_core::blast::rail::TrainState::DerailSettled
+                                        )
+                                    {
                                         continue;
                                     }
-                                    if !own {
-                                        let cp = cu.motion.pos.map(fx::Fx::to_int_trunc);
-                                        let dx = i64::from(cp[0] - fp[0]);
-                                        let dy = i64::from(cp[1] - fp[1]);
-                                        let dz = i64::from(cp[2] - fp[2]);
-                                        if dx * dx + dy * dy + dz * dz > reach_sq {
+                                    let own = otid == usize::from(tid);
+                                    for c in &t.cars {
+                                        let Some(cu) = sim.units.get(c.unit_id) else {
+                                            continue;
+                                        };
+                                        if !cu.status.alive {
                                             continue;
                                         }
-                                    }
-                                    if let Some((held, _)) = sim.tank_fill(c.unit_id) {
-                                        raw_sum = raw_sum.saturating_add(held);
+                                        if !own {
+                                            let cp = cu.motion.pos.map(fx::Fx::to_int_trunc);
+                                            let dx = i64::from(cp[0] - fp[0]);
+                                            let dy = i64::from(cp[1] - fp[1]);
+                                            let dz = i64::from(cp[2] - fp[2]);
+                                            if dx * dx + dy * dy + dz * dz > reach_sq {
+                                                continue;
+                                            }
+                                        }
+                                        if let Some((held, _)) = sim.tank_fill(c.unit_id) {
+                                            raw_sum = raw_sum.saturating_add(held);
+                                        }
                                     }
                                 }
                             }
                         } else if let Some(pr) = sim.published_rail.as_ref() {
-                            let reach = if pr.factory_onboard_supply_reach_cells > 0 {
-                                pr.factory_onboard_supply_reach_cells
-                            } else {
-                                modding::rail::RailTuning::stock().factory_onboard_supply_reach_cells
-                            };
-                            let reach_sq = i64::from(reach).saturating_mul(i64::from(reach));
-                            for t in &pr.trains {
-                                if !t.allied
-                                    || matches!(
-                                        t.state,
+                            let host_derailed = pr
+                                .trains
+                                .iter()
+                                .find(|ht| ht.id == tid)
+                                .is_none_or(|ht| {
+                                    matches!(
+                                        ht.state,
                                         sim_core::blast::rail::TrainState::Derailing
                                             | sim_core::blast::rail::TrainState::DerailSettled
                                     )
-                                {
-                                    continue;
-                                }
-                                let own = t.id == tid;
-                                for &cuid in &t.car_units {
-                                    let Some(cu) = sim.units.get(cuid) else {
-                                        continue;
-                                    };
-                                    if !cu.status.alive {
+                                });
+                            if !host_derailed {
+                                let reach = if pr.factory_onboard_supply_reach_cells > 0 {
+                                    pr.factory_onboard_supply_reach_cells
+                                } else {
+                                    modding::rail::RailTuning::stock().factory_onboard_supply_reach_cells
+                                };
+                                let reach_sq = i64::from(reach).saturating_mul(i64::from(reach));
+                                for t in &pr.trains {
+                                    if !t.allied
+                                        || matches!(
+                                            t.state,
+                                            sim_core::blast::rail::TrainState::Derailing
+                                                | sim_core::blast::rail::TrainState::DerailSettled
+                                        )
+                                    {
                                         continue;
                                     }
-                                    if !own {
-                                        let cp = cu.motion.pos.map(fx::Fx::to_int_trunc);
-                                        let dx = i64::from(cp[0] - fp[0]);
-                                        let dy = i64::from(cp[1] - fp[1]);
-                                        let dz = i64::from(cp[2] - fp[2]);
-                                        if dx * dx + dy * dy + dz * dz > reach_sq {
+                                    let own = t.id == tid;
+                                    for &cuid in &t.car_units {
+                                        let Some(cu) = sim.units.get(cuid) else {
+                                            continue;
+                                        };
+                                        if !cu.status.alive {
                                             continue;
                                         }
-                                    }
-                                    if let Some((held, _)) = sim.tank_fill(cuid) {
-                                        raw_sum = raw_sum.saturating_add(held);
+                                        if !own {
+                                            let cp = cu.motion.pos.map(fx::Fx::to_int_trunc);
+                                            let dx = i64::from(cp[0] - fp[0]);
+                                            let dy = i64::from(cp[1] - fp[1]);
+                                            let dz = i64::from(cp[2] - fp[2]);
+                                            if dx * dx + dy * dy + dz * dz > reach_sq {
+                                                continue;
+                                            }
+                                        }
+                                        if let Some((held, _)) = sim.tank_fill(cuid) {
+                                            raw_sum = raw_sum.saturating_add(held);
+                                        }
                                     }
                                 }
                             }

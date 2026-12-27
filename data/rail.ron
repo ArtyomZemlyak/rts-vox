@@ -22,7 +22,7 @@
     rail_material: 3,              // steel rails & bridge girders (mat 3)
     rail_edits_in_flight: 2048,    // dedicated sub-pool inside MAX_VOXEL_EDITS_PER_TICK
     track_cost_iu_per_lane_cell: 8000,   // ~800k IU/m = 8 M/m per lane (surface ballast+steel)
-    bridge_cost_iu_per_lane_cell: 20000, // ~2.0 M/m*10 per lane (deck + piers)
+    bridge_cost_iu_per_lane_cell: 95000, // ~9.5 M/m*10 per lane (solid 6-connected deck + piers)
     damage_ratio_permille: 200,    // >20% missing structural voxels -> SectionState::Damaged
     broken_ratio_permille: 500,    // >50% missing structural voxels -> SectionState::Broken
     max_water_depth_cells: 12,     // >1.2 m standing water floods / drags track section
