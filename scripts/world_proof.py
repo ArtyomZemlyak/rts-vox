@@ -62,7 +62,7 @@ def exterior_deltas(left, right):
         for channel in (sunlight, bounce):
             if channel < len(left):
                 moved |= (left[channel] != right[channel]).any(axis=-1)
-        if height == 11 and len(left) == 22:
+        if height == 11 and len(left) >= 22:
             # Even ridge samples coincide with the distant light receivers.
             # Count a shared edge once. A change to a fine-only sample must
             # still take the camera to the new rock face.
@@ -89,7 +89,7 @@ def changes(before, after, terrain):
         raise ValueError("Truncated ground survey header")
     first = ws.HEADER.unpack_from(before)
     nz, nx = terrain.height.shape
-    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14,b"RTSVGS06":16,b"RTSVGS07":18,b"RTSVGS08":22}.get(first[0])
+    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14,b"RTSVGS06":16,b"RTSVGS07":18,b"RTSVGS08":22,b"RTSVGS09":23}.get(first[0])
     if (not count or first[1:7] != (nx*ws.PITCH, nz*ws.PITCH, ws.PITCH, count, 0, 0)
             or first[7] != terrain.key or before[:40] != after[:40]
             or before[48:ws.HEADER.size] != after[48:ws.HEADER.size]):
@@ -107,11 +107,13 @@ def changes(before, after, terrain):
               for j, key in enumerate(names) if counts[i,j]}
     if not fields:
         raise ValueError("The ground packs are identical")
-    # Planes 11 and 13 onwards are outside the map. Never aim at an unrelated patch
+    # Planes 11 and 13..21 are outside the map. Never aim at an unrelated patch
     # of playable soil because a distant ridge shares its texel index.
     changed = delta[:11].any(axis=(0,3))
     if count > 12:
         changed |= delta[12].any(axis=2)
+    if count > 22:
+        changed |= delta[22].any(axis=2)
     exterior = sum(int(changed.sum()) for _,changed in exterior_deltas(a,b))
     # Material properties also live in dry cells for future flooding. Prefer
     # the current free surface when the artist has changed only the medium.

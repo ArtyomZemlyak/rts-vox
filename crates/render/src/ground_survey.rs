@@ -22,8 +22,11 @@ pub const RETURN_LAYERS: u32 = 18;
 const RETURN_MAGIC: &[u8; 8] = b"RTSVGS07";
 pub const RIDGE_LAYERS: u32 = 22;
 const RIDGE_MAGIC: &[u8; 8] = b"RTSVGS08";
+/// A ground-space RGBA field for woodland succession, seeps, shingle and sage.
+pub const FLOODPLAIN_LAYERS: u32 = RIDGE_LAYERS + 1;
+const FLOODPLAIN_MAGIC: &[u8; 8] = b"RTSVGS09";
 pub const HEADER: usize = 80;
-pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * RIDGE_LAYERS as usize * 4;
+pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * FLOODPLAIN_LAYERS as usize * 4;
 const MAGIC: &[u8; 8] = b"RTSVGS05";
 const EXTERIOR_MAGIC: &[u8; 8] = b"RTSVGS04";
 const TRACK_MAGIC: &[u8; 8] = b"RTSVGS03";
@@ -56,6 +59,7 @@ impl GroundSurvey {
             return Err("truncated ground survey header".into());
         }
         let layers = match &bytes[..8] {
+            v if v == FLOODPLAIN_MAGIC => FLOODPLAIN_LAYERS,
             v if v == RIDGE_MAGIC => RIDGE_LAYERS,
             v if v == RETURN_MAGIC => RETURN_LAYERS,
             v if v == HORIZON_MAGIC => HORIZON_LAYERS,
@@ -123,7 +127,11 @@ impl GroundSurvey {
                     }
                 }
                 if layers >= RIDGE_LAYERS {
-                    for c in bytes[HEADER + RETURN_LAYERS as usize * plane..].chunks_exact(4) {
+                    // The four elevation quadrants end before the interior
+                    // ecology layer. Its red and green channels are not height.
+                    let first = HEADER + RETURN_LAYERS as usize * plane;
+                    let end = HEADER + RIDGE_LAYERS as usize * plane;
+                    for c in bytes[first..end].chunks_exact(4) {
                         let h = u16::from_le_bytes([c[0], c[1]]);
                         limits = [limits[0].min(h), limits[1].max(h)];
                     }
@@ -453,8 +461,21 @@ mod tests {
             }
         }
         seal(&mut bytes);
-        let s = GroundSurvey::decode(bytes.into()).unwrap();
+        let s = GroundSurvey::decode(bytes.clone().into()).unwrap();
         assert_eq!(s.exterior.unwrap()[1], high);
+        bytes[..8].copy_from_slice(FLOODPLAIN_MAGIC);
+        seal(&mut bytes);
+        assert!(GroundSurvey::decode(bytes.clone().into()).is_err());
+        bytes[20..24].copy_from_slice(&FLOODPLAIN_LAYERS.to_le_bytes());
+        bytes.resize(HEADER + cells * FLOODPLAIN_LAYERS as usize * 4, 255);
+        seal(&mut bytes);
+        let latest = GroundSurvey::decode(bytes.clone().into()).unwrap();
+        assert_eq!(latest.layers(), FLOODPLAIN_LAYERS);
+        assert_eq!(latest.exterior, s.exterior);
+        assert_eq!(latest.cell(3, 5, RIDGE_LAYERS), Some([255; 4]));
+        assert_eq!(latest.exterior_surface(512., -360.), s.exterior_surface(512., -360.));
+        *bytes.last_mut().unwrap() = 0;
+        assert!(GroundSurvey::decode(bytes.into()).is_err());
         assert!(high > at(126, 126));
         for z in 0..2 * n - 1 {
             for x in [0, 1, 62, 63, 64, 125, 126] {

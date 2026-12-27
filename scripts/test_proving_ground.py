@@ -340,11 +340,17 @@ class ProvingGroundTests(unittest.TestCase):
             for j in range(z//pg.CELL-1,w//pg.CELL+2):
                 for i in range(x//pg.CELL-1,u//pg.CELL+2):
                     self.assertEqual(residual[j*stride+i], 0)
-        # Lighting grids plus four overlapping ridge quadrants.
+        # Lighting grids, four overlapping ridge quadrants and floodplain.
         survey = (pg.HOME/'range-ground.bin').read_bytes()
-        self.assertEqual(survey[:8], b'RTSVGS08')
-        self.assertEqual(len(survey), 80 + count*88)
+        self.assertEqual(survey[:8], b'RTSVGS09')
+        self.assertEqual(len(survey), 80 + count*92)
         survey = survey[80:]
+        catchment = survey[88*count:92*count]
+        for channel in range(4):
+            self.assertGreater(sum(v>50 for v in catchment[channel::4]), count//40)
+        for x,z in [(pg.LAKE_X,pg.LAKE_Z),(pg.POND_X,pg.POND_Z)]:
+            k = 4*(z//pg.CELL*stride+x//pg.CELL)
+            self.assertEqual(catchment[k:k+4],bytes(4))
         floor = survey[16*count:20*count]
         water = survey[24*count:28*count]
         for x,z,values in [(pg.LAKE_X,pg.LAKE_Z,[220,163,115,255]),

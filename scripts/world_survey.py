@@ -50,9 +50,11 @@ LAYERS = (
 )
 HORIZON_LAYERS = LAYERS + terrain_horizon.FIELDS
 RETURN_LAYERS = HORIZON_LAYERS + terrain_horizon.RETURN_FIELDS
-ALL_LAYERS = RETURN_LAYERS + terrain_crags.FIELDS
+RIDGE_LAYERS = RETURN_LAYERS + terrain_crags.FIELDS
+ALL_LAYERS = RIDGE_LAYERS + (("woodland", "seep", "shingle", "sage"),)
 VERSIONS = {len(LAYERS): b"RTSVGS05", len(HORIZON_LAYERS): b"RTSVGS06",
-            len(RETURN_LAYERS): b"RTSVGS07", len(ALL_LAYERS): b"RTSVGS08"}
+            len(RETURN_LAYERS): b"RTSVGS07", len(RIDGE_LAYERS): b"RTSVGS08",
+            len(ALL_LAYERS): b"RTSVGS09"}
 NO_APRON = (0., 0., 0., 0.)
 SUNS = ((.42, -2.24), (.19, -2.60))
 EDITABLE = ("grass", "bedrock", "moisture", "wash", "shore", "forest_litter",
@@ -386,6 +388,13 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         quadrants = terrain_crags.encode(extra.get('hinterland'), extra.get('exterior_detail'),
                                           PITCH, terrain_belt.rings(height.shape[0]))
         ridge = terrain_crags.decode(quadrants,extra['hinterland'])
+    floodplain = extra.get('floodplain')
+    if floodplain is not None:
+        if quadrants is None:
+            raise ValueError("Floodplain layer requires the four ridge quadrants")
+        if (floodplain.shape != (*height.shape,4)
+                or not np.all((floodplain>=0.) & (floodplain<=1.))):
+            raise ValueError("Expected four bounded ground-space floodplain channels")
     surroundings = None
     if joined:
         if not extra.get("bake_horizon", False) or not extra.get("bake_return", False):
@@ -472,7 +481,12 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     if surroundings is not None:
         surroundings.reflect(lit,suns,snow_line=line)
     bounce = terrain_horizon.bake_return(lit, PITCH, suns, mat, wet, snow_line=line, ridge=ridge)
-    return np.concatenate((lit,bounce) if quadrants is None else (lit,bounce,quadrants))
+    parts = [lit,bounce]
+    if quadrants is not None:
+        parts.append(quadrants)
+    if floodplain is not None:
+        parts.append(unorm_bytes(floodplain)[None])
+    return np.concatenate(parts)
 
 
 def encode(terrain, layers, suns=SUNS, apron=NO_APRON):

@@ -174,6 +174,30 @@ class Horizon(unittest.TestCase):
         self.assertGreater(result[0,1,2],.04)
         np.testing.assert_allclose(result[...,3],result[...,:3].sum(axis=-1))
 
+    def test_floodplain_channels_extend_only_a_complete_ridge_and_never_its_heights(self):
+        t = fixture()
+        coarse = np.full_like(t.height,200.)
+        RGBA = np.broadcast_to(np.array([1.,.5,.25,0.],dtype='f'), (*coarse.shape,4))
+
+        def recipe(*args):
+            return dict(ws.ecological_fields(*args),hinterland=coarse,
+                        exterior_detail=lambda a,b: 200. + np.zeros_like(a+b),
+                        detailed_ridge=True,surroundings=True,bake_horizon=True,
+                        bake_return=True,floodplain=RGBA)
+
+        layers = ws.compile_layers(t,recipe=recipe)
+        self.assertEqual(layers.shape,(23,52,74,4))
+        self.assertEqual(ws.HEADER.unpack_from(ws.encode(t,layers))[:5],
+                         (b"RTSVGS09",1184,832,16,23))
+        np.testing.assert_array_equal(layers[22,4,5],[255,128,64,0])
+        self.assertEqual(hz.audit_seams(layers),hz.audit_seams(layers[:22]))
+        for changes in (dict(detailed_ridge=False), dict(floodplain=RGBA[1:]),
+                        dict(floodplain=RGBA[...,:3]),dict(floodplain=RGBA+np.nan),
+                        dict(floodplain=RGBA*1.1)):
+            with self.subTest(settings=list(changes)):
+                with self.assertRaisesRegex(ValueError,'[Ff]loodplain'):
+                    ws.compile_layers(t,recipe=lambda *a: dict(recipe(*a),**changes))
+
     def test_subsampled_ridge_preserves_light_receivers_and_closes_every_quadrant(self):
         t = fixture()
         coarse = np.full_like(t.height, 200.)

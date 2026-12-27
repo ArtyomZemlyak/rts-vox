@@ -173,6 +173,23 @@ class ProofCameras(unittest.TestCase):
                 self.assertEqual(shots["rim-east"][3:5], (64*16,776))
                 self.assertEqual(shots["rim-north"][4], 297)
 
+    def test_ground_succession_is_interior_even_after_the_four_crag_quadrants(self):
+        shape = (52,58)
+        t = ws.Terrain(42,np.full(shape,280.,dtype="f"),np.zeros(shape,"u2"),
+                       np.zeros(shape,"u2"),np.zeros(shape,"u2"),[])
+        layers = np.zeros((23,*shape,4),dtype="u1")
+        before = ws.encode(t,layers)
+        layers[22,4,36,:] = (255,255,90,110)
+        layers[22,21,5,1] = 62
+        after = ws.encode(t,layers)
+        self.assertEqual(after[:8],b"RTSVGS09")
+        stats, mask = proof.changes(before,after,t)
+        self.assertEqual(stats["exterior_cells"],0)
+        self.assertEqual(stats["cells"],2)
+        self.assertEqual(stats["fields"],dict(woodland=1,seep=2,shingle=1,sage=1))
+        self.assertEqual(np.argwhere(mask).tolist(),[[4,36],[21,5]])
+        self.assertEqual(proof.exterior_cameras(t,before,after),{})
+
     def test_quadrants_target_the_real_slope_and_count_shared_samples_once(self):
         shape = (52,58)
         t = ws.Terrain(42,np.full(shape,280.,dtype="f"),np.zeros(shape,"u2"),

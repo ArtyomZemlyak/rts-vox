@@ -392,7 +392,7 @@ def audit_seams(planes):
     Integer heights are decimetres and light is linear UNORM8. A single
     broken vertex must fail even when the average over the route is fine.
     """
-    if planes.ndim != 4 or planes.shape[0] not in (16,18,22) or planes.shape[-1] != 4 or planes.dtype != np.uint8:
+    if planes.ndim != 4 or planes.shape[0] not in (16,18,22,23) or planes.shape[-1] != 4 or planes.dtype != np.uint8:
         raise ValueError("Expected a horizon or reflected-light RGBA8 survey")
     nz, nx = planes.shape[1:3]
     rows = terrain_belt.rings(nz) + 1
@@ -430,7 +430,7 @@ def audit_seams(planes):
     def height(a):
         return a[..., 0].astype("f") + a[..., 1].astype("f")*256.
 
-    if len(planes) == 22:
+    if len(planes) >= 22:
         dense = terrain_crags.decode(planes[18:22], height(planes[11]))
         # Integer midpoints may differ by 5 cm after the second rounding.
         if np.max(np.abs(sample(dense,2*x,2*z)-sample(height(planes[11]),x,z))) > .511:

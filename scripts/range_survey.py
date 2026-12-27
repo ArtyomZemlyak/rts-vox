@@ -10,10 +10,10 @@ import numpy as np
 from scipy.ndimage import gaussian_filter as blur, map_coordinates
 
 if __package__:
-    from . import terrain_runoff as drainage
+    from . import terrain_runoff as drainage, range_floodplain as flood
     from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 else:
-    import terrain_runoff as drainage
+    import terrain_runoff as drainage, range_floodplain as flood
     import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 
 DEST = pg.HOME / 'range-ground.bin'
@@ -314,6 +314,8 @@ def stand_history(height, mask):
     dapple = .67*pocket+.29*flow+.39*blur(fines-wear,2.4)
     home = .425+.55*(colony-.45)+.20*shade+.22*draw
     value = home+.63*(blur(dapple,4.1)-.42)+.47*(dapple-.46)
+    stands = flood.register(x*pg.CELL,z*pg.CELL,pg.SIDE)
+    value = flood.nursery(clip(value),stands,grade,pocket)
     return np.rint(clip(value)*255.).astype('u1')
 
 
@@ -431,13 +433,18 @@ def art_fields(terrain, x, z, verge):
     shelf = shelf_soil(height, zone, litter, deposit)
     basins = fan.guides(x, z, pg.SIDE, height, pg.GROUND, terrain.water>0, verge, service)
 
+    field = flood.register(x,z,pg.SIDE)
+    cover = flood.ground(field,height,pg.GROUND,pg.CELL,verge,service,shore,terrain.water>0,
+                         litter,zone[1])
+
     def finish(*fields):
         grassland = steppe_fields(zone, *fields)
-        return fan.mix(basins,*apply_shelf_soil(shelf, *grassland))
+        shoulder = fan.mix(basins,*apply_shelf_soil(shelf,*grassland))
+        return flood.meadow(cover,*shoulder)
 
     return dict(hinterland=outer, bake_horizon=True, bake_return=True, exterior_detail=detail,
                 surroundings=True, detailed_ridge=True, snow_line=pg.GROUND+3310.,
-                finish_grassland=finish,
+                finish_grassland=finish, floodplain=cover,
                 service=service, regrowth=regrowth, clearing=clearing, caprock=caprock,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
                 mineral=mineral, shore=shore, wash=wash, wear=wear, deposit=deposit,
@@ -455,6 +462,7 @@ def recipe():
                         Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
                         Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),
                         alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, highlands.WALL, pg.HIGHLANDS,
+                        Path(flood.__file__), flood.SOURCE,
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 
