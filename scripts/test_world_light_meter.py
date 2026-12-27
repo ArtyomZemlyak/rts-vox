@@ -30,6 +30,45 @@ class TestLightMeter(unittest.TestCase):
         self.assertEqual(rows[1]["mesh"]["rgb"], [110, 110, 110])
         self.assertEqual(rows[5]["terrain"]["y"], 95.)
 
+    def test_projected_chips_on_a_rotated_and_foreshortened_card(self):
+        # Look east with sin(elevation) = 0.6. +Z points right, +X points up.
+        j, i = np.mgrid[:384, :640]
+        x = (191.5-j) / 1.8
+        z = (i-319.5) / 3.
+        plate = np.full((384, 640, 3), 9, dtype=np.uint8)
+        for k, grey in enumerate((55, 121, 190)):
+            for pos, value in ((k*16+8, grey), (-8-k*16, grey-11), (-56-k*16, grey-14)):
+                plate[(abs(x-pos) < 7) & (abs(z) < 48)] = value
+        plate[:, 320:] //= 2
+        centre = (1500, 20, 2000)
+        camera = (1100, 320, 2000, *centre, 128, 40)
+        rows = meter.measure(plate, camera, centre)
+        self.assertEqual(meter.inspect(rows), [])
+        for row, control in zip(rows, meter.measure(test_card())):
+            for path in ("terrain", "mesh", "fragment"):
+                self.assertEqual(row[path]["rgb"], control[path]["rgb"])
+                self.assertGreater(row[path]["pixels"], 100)
+
+    def test_camera_sweep_keeps_card_centred_and_has_enough_samples(self):
+        centre = (5660, 272, 3220)
+        views = meter.play_views(centre)
+        self.assertEqual(views["close"][:6], views["playarmy"][:6])
+        self.assertEqual(views["pullback"][6:], views["playarmy"][6:])
+        self.assertNotEqual(views["pullback"][:3], views["playarmy"][:3])
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for camera in views.values():
+            self.assertEqual(camera[3:6], centre)
+            rows = meter.measure(image, camera, centre)
+            for path in ("terrain", "mesh", "fragment"):
+                self.assertTrue(all(row[path]["pixels"] >= 8 for row in rows))
+        for height in (0., 40., 5000.):
+            with self.assertRaises(ValueError):
+                meter.measure(image, (*views["playhome"][:6], height, 40), centre)
+        with self.assertRaises(ValueError):
+            meter.measure(image, views["bench"])
+        with self.assertRaises(ValueError):
+            meter.measure(image, (5700, 272, 3221, *centre, 128, 40), centre)
+
     def test_missing_fragments(self):
         a = test_card()
         a[:, 464:] = 10

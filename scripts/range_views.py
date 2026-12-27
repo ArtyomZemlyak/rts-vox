@@ -92,6 +92,13 @@ RIDGE_VIEWS = {
 }
 
 
+def at_play_angle(name, centre, *, height=None):
+    """Move a gameplay frame to a new target, preserving the eye displacement."""
+    pose = PLAY_VIEWS[name][1]
+    eye = tuple(round(float(c) + a - b, 3) for c, a, b in zip(centre, pose[:3], pose[3:6], strict=True))
+    return (*eye, *centre, pose[6] if height is None else height, pose[7])
+
+
 def sectors():
     """Survey the whole 1 km map at the normal pitch, with space for the HUD.
 

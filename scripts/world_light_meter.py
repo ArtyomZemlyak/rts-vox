@@ -23,19 +23,83 @@ LIGHTS = ("golden", "dusk", "overcast")
 CHIPS = (.06, .18, .54)
 
 
-def measure(rgb):
+def play_views(centre):
+    """Reuse the angle and eye displacement of the surveyed game camera."""
+    if __package__:
+        from .range_views import PLAY_VIEWS, at_play_angle
+    else:
+        from range_views import PLAY_VIEWS, at_play_angle
+
+    def anchor(key, height=None):
+        return at_play_angle(key, centre, height=height)
+
+    # Same magnification at two axial distances, then same eye at two
+    # magnifications. These pairs distinguish optical depth from footprint.
+    return {"close": anchor("playarmy", 128), "playarmy": anchor("playarmy"),
+            "bench": anchor("bench"), "playhome": anchor("playhome"),
+            "pullback": anchor("scouthome", PLAY_VIEWS["playarmy"][1][6])}
+
+
+def chip_sampler(rgb, camera, centre):
+    """Return original pixel samples from a level orthographic card in world dm."""
+    if __package__:
+        from .terrain_repeats import projection
+    else:
+        from terrain_repeats import projection
+
+    h, w, _ = rgb.shape
+    if len(camera) != 8 or not camera[6] > 0.:
+        raise ValueError("Chips need an orthographic camera")
+    x, y, z = centre
+    # Project the two axes plus the elevation of the two kinds of mesh.
+    # Top faces are 0.12 dm above the plane used by terrain. Never interpolate
+    # between adjacent chips or count a pixel twice in the median.
+    u = np.array([0., 1., 0., 0.])
+    v = np.array([0., 0., 1., 0.])
+    r, c = projection(camera, (w, h), x+u, y+np.array([0., 0., 0., .12]), z+v)
+    pixels = np.column_stack((r, c))
+    basis = pixels[1:3] - pixels[0]
+    if abs(np.linalg.det(basis)) < 1.e-6:
+        raise ValueError("Card is edge on")
+    inverse = np.linalg.inv(basis)
+    margin = np.array([4., 6.]) @ np.abs(basis)
+
+    def sample(dx, dz):
+        pos = pixels[0 if dx > 0 else 3] + np.array([dx, dz]) @ basis
+        lo = np.ceil(pos-margin).astype(int)
+        hi = np.floor(pos+margin).astype(int)
+        if np.any(lo < 0) or np.any(hi >= (h, w)):
+            raise ValueError("Card extends beyond the captured frame")
+        j, i = np.mgrid[lo[0]:hi[0]+1, lo[1]:hi[1]+1]
+        offsets = (np.stack((j, i), axis=-1)-pos) @ inverse
+        inside = (np.abs(offsets) < [4., 6.]).all(axis=-1)
+        if inside.sum() < 8:
+            raise ValueError("Too few independent chip pixels at this scale")
+        return rgb[j[inside], i[inside]].astype(float)
+
+    return sample
+
+
+def measure(rgb, camera=None, centre=None):
     h, w, channels = rgb.shape
     if w * 2 < 3 * h or channels != 3 or h < 256:
         raise ValueError(f"Expected a 3:2 or wider RGB capture at least 256 px high, got {rgb.shape}")
 
-    def sample(x, z):
+    def target(x, z):
         scale = h / 128
         cx, cy = w / 2 - x * scale, h / 2 - z * scale
         crop = rgb[round(cy-6*scale):round(cy+6*scale), round(cx-4*scale):round(cx+4*scale)]
-        a = crop.reshape(-1, 3).astype(float)
+        return crop.reshape(-1, 3).astype(float)
+
+    if (camera is None) != (centre is None):
+        raise ValueError("Provide both a camera and the centre of the card")
+    pixels = target if camera is None else chip_sampler(rgb, camera, centre)
+
+    def sample(x, z):
+        a = pixels(x, z)
         colour = np.median(a, axis=0)
         brightness = a @ [.2126, .7152, .0722]
-        return dict(rgb=colour.tolist(), y=round(float(np.median(brightness)), 2),
+        return dict(pixels=len(a), rgb=colour.tolist(), y=round(float(np.median(brightness)), 2),
                     spread=round(float(np.ptp(np.percentile(brightness, [10, 90]))), 2))
 
     rows = []
@@ -72,6 +136,8 @@ def main():
     parser.add_argument("--centre", type=int, nargs=3, default=(5660, 272, 3220))
     parser.add_argument("--zone", type=int, default=1)
     parser.add_argument("--survey", type=Path)
+    parser.add_argument("--sweep", action="store_true",
+                        help="Measure the same card at game pitch with matched eye and zoom pairs")
     parser.add_argument("--looks", choices=LIGHTS, nargs="+", default=LIGHTS)
     parser.add_argument("--out", type=Path, default=ROOT / "out/proving-ground-v2/meter")
     parser.add_argument("--exe", type=Path, default=EXE)
@@ -82,6 +148,8 @@ def main():
     survey = args.survey.resolve(strict=True) if args.survey else None
     route = {"target": (x, y+220, z-1, x, y, z, 128),
              "perspective": (x+1, y+180, z-131, x, y, z, 0, 32)}
+    sweep = play_views(args.centre) if args.sweep else {}
+    route.update(sweep)
     report = dict(centre=args.centre, zone=args.zone, cameras=route, looks={},
                   inputs={p.name: sha256(p.read_bytes()).hexdigest() for p in (scene, exe, survey) if p},
                   units="median display RGB and luma code values (0..255), terrain/fragment minus mesh")
@@ -98,8 +166,18 @@ def main():
         for row in rows:
             print(look, row["side"], row["reflectance"], row["terrain"]["y"],
                   row["mesh"]["y"], row["fragment"]["y"], row["delta_y"], row["fragment_delta_y"])
-        subprocess.run([sys.executable, "-B", str(ROOT / "scripts/image-preview.py"), str(png),
-                        str(out / look / "perspective.png"), "--max-dimension", "960"],
+        for name, camera in sweep.items():
+            with Image.open(out / look / f"{name}.png") as img:
+                tilted = measure(np.asarray(img.convert("RGB")), camera, args.centre)
+            issues = inspect(tilted)
+            report["looks"][look].setdefault("sweep", {})[name] = dict(rows=tilted, warnings=issues)
+            warnings.extend(f"{look} {name} {issue}" for issue in issues)
+            values = [tilted[i][path]["y"] for i in (1, 4)
+                      for path in ("terrain", "mesh", "fragment")]
+            print(look, name, "18% lit / shade (ground, mesh, fragment)", *values)
+        subprocess.run([sys.executable, "-B", str(ROOT / "scripts/image-preview.py"),
+                        *(str(out / look / f"{name}.png") for name in route),
+                        "--max-dimension", "960"],
                        check=True, stdout=subprocess.DEVNULL)
     (out / "meter.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if warnings:

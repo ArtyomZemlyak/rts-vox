@@ -34,6 +34,18 @@ class RangeReviewSession(unittest.TestCase):
         with self.assertRaises(ValueError):
             scale.column_scene(b"no roster")
 
+    def test_scale_gameplay_reuses_player_zoom_and_keeps_default_shots(self):
+        self.assertEqual(len(scale.VIEWS), 3)
+        self.assertEqual(len(scale.GAME_VIEWS), 7)
+        for key, pose in scale.VIEWS.items():
+            self.assertEqual(scale.GAME_VIEWS[key], pose)
+        for here, ref in [("march", "playhome"), ("lead", "playarmy"), ("farcolumn", "scouthome")]:
+            shot, original = scale.GAME_VIEWS[here], views.PLAY_VIEWS[ref][1]
+            self.assertEqual(shot[3:6], (3708, 307, 3710))
+            self.assertEqual(shot[6:], original[6:])
+            for axis in range(3):
+                self.assertAlmostEqual(shot[axis] - shot[axis+3], original[axis] - original[axis+3])
+
     def test_measurement_never_takes_over_an_existing_folder(self):
         with TemporaryDirectory() as tmp, patch.object(session.shutil, "which", return_value="pwsh"):
             out = Path(tmp)
