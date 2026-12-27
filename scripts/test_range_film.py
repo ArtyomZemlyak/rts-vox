@@ -73,6 +73,15 @@ class FilmTests(unittest.TestCase):
                 self.assertEqual(p["weapon"], "anni" if name == "annihilation" else "shell")
                 self.assertEqual(len(p["inputs"]), 3)
                 self.assertEqual(set(p["inputs"]), {"verified.txt","ticks.csv","start.bin"})
+                self.assertEqual(p["framing"], "detail")
+                for name_view, pose in [
+                    ("opening", [5725.439,961.393,2706.433,5563.439,269.393,3816.433,590.256,40]),
+                    ("command", [5838.803,1481.938,1849.68,5560,291,3760,1416.615,40]),
+                ]:
+                    self.assertEqual(film.fixture_plan(root, name_view),
+                                     dict(p, framing=name_view, camera=pose))
+                with self.assertRaisesRegex(ValueError, "framing"):
+                    film.fixture_plan(root, "bad")
             self.assertEqual(plans["walk"]["camera"], plans["shin"]["camera"])
             self.assertEqual(plans["blast"]["camera"], plans["annihilation"]["camera"])
             self.assertNotEqual(plans["walk"]["camera"], plans["blast"]["camera"])

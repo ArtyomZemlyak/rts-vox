@@ -17,10 +17,10 @@ import tempfile
 
 if __package__:
     from .world_capture import EXE, ROOT, capture_scene, png_size
-    from .range_views import EVENTS, VIEWS, fingerprint
+    from .range_views import EVENTS, PLAY_VIEWS, VIEWS, at_play_angle, fingerprint
 else:
     from world_capture import EXE, ROOT, capture_scene, png_size
-    from range_views import EVENTS, VIEWS, fingerprint
+    from range_views import EVENTS, PLAY_VIEWS, VIEWS, at_play_angle, fingerprint
 
 OUT = ROOT / "out" / "proving-ground-v2"
 # name, light, seconds, eye and aim in decimetres, vertical FOV
@@ -112,7 +112,7 @@ DAMAGE = {
 }
 
 
-def fixture_plan(root):
+def fixture_plan(root, framing="detail"):
     """Use the verified prefix only. --drive issues a later order outside start.bin."""
     files = [root / name for name in ("verified.txt", "ticks.csv", "start.bin")]
     proof, trace, save = files
@@ -124,6 +124,14 @@ def fixture_plan(root):
         raise ValueError(f"Expected a verified damage_fixture in {root}")
     key = match[1].lower()
     camera, weapon, count = DAMAGE[key]
+    if framing == "opening":
+        # Calibrated against the zone-1 HUD, including the screen-up offset.
+        camera = PLAY_VIEWS["shooter"][1]
+    elif framing == "command":
+        # Centre the area between the six starting vehicles at base zoom.
+        camera = at_play_angle("playhome", (5560, 291, 3760))
+    elif framing != "detail":
+        raise ValueError(f"Unknown replay framing {framing}")
     last = int(match[5])
     can_drive = key in ("open", "blast", "annihilation")
     if (int(match[3]) != count or last not in ({count, count+320} if can_drive else {count})
@@ -133,7 +141,7 @@ def fixture_plan(root):
         ticks = [row.get("tick") for row in csv.DictReader(src)]
     if ticks != [str(i) for i in range(last+1)]:
         raise ValueError("Missing or repeated simulation tick")
-    return dict(case=key, start=match[2], end=match[4], ticks=count, weapon=weapon,
+    return dict(case=key, framing=framing, start=match[2], end=match[4], ticks=count, weapon=weapon,
                 camera=list(camera), inputs={p.name: fingerprint(p) for p in files})
 
 
@@ -147,16 +155,16 @@ def verify_replay_state(log, plan):
     return lines
 
 
-def replay_fixture(root, exe, home, look, aa, size, encoder):
+def replay_fixture(root, exe, home, look, aa, size, encoder, framing="detail"):
     """Record without re-aiming a gun, recreating the roster or enabling AI."""
-    plan = fixture_plan(root)
+    plan = fixture_plan(root, framing)
     folder = home / plan["case"]
     folder.mkdir(parents=True, exist_ok=False)
     before = fingerprint(exe)
     capture_scene(root / "start.bin", exe, folder, look, {"camera": plan["camera"]},
                   ",".join(map(str, size)), load_snapshot=True, aa=aa,
                   replay=(plan["ticks"], plan["weapon"]))
-    if plan != fixture_plan(root) or before != fingerprint(exe):
+    if plan != fixture_plan(root, framing) or before != fingerprint(exe):
         raise ValueError("Input changed during capture")
     plan["client_states"] = verify_replay_state(
         (folder / "capture.log").read_text(encoding="utf-8", errors="replace"), plan)
@@ -183,12 +191,14 @@ def main():
     parser.add_argument("--scene", type=Path, help="Override solo.ron or frontline.ron")
     parser.add_argument("--fixture", type=Path, help="Verified damage_fixture folder for --mode damage")
     parser.add_argument("--look", choices=["golden", "dusk"], help="Light for the damage replay")
+    parser.add_argument("--framing", choices=["detail", "opening", "command"],
+                        help="Damage replay at contact distance, zone-1 start or base zoom")
     args = parser.parse_args()
     if args.mode == "damage":
         if args.fixture is None or args.scene is not None or args.samples is not None:
             parser.error("--mode damage requires --fixture and uses its own scene and tick count")
-    elif args.fixture or args.look:
-        parser.error("--fixture and --look are for --mode damage")
+    elif args.fixture or args.look or args.framing:
+        parser.error("--fixture, --look and --framing are for --mode damage")
     size = tuple(map(int, args.dimensions.split(",")))
     if len(size)!=2 or not all(180<=v<=8192 and v%2==0 for v in size):
         parser.error("Use two even dimensions in 180..8192")
@@ -199,7 +209,8 @@ def main():
     encoder = ffmpeg_binary(args.ffmpeg)
     if args.mode == "damage":
         replay_fixture(args.fixture.resolve(strict=True), args.exe.resolve(strict=True),
-                       args.out.resolve(), args.look or "golden", args.aa, size, encoder)
+                       args.out.resolve(), args.look or "golden", args.aa, size, encoder,
+                       args.framing or "detail")
         return
     battle = args.mode=="battle"
     rate = 20 if battle else 30
