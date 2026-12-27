@@ -33,6 +33,23 @@ WALL = SOURCE.with_name("wall.jpg")
 STRATA_DIGEST = "c8d4c436a63e61ae5d442069e845849dcec7d26a04d8b389c322256c72f81d77"
 
 
+BENCHES = SOURCE.with_name("benches.jpg")
+BENCHES_DIGEST = "c9efdf387df7a6a3b8acb4d6686175660bb1bff7c449de311315301803623647"
+
+
+def outcrops(path=BENCHES):
+    """Height of the weathered shelves above the two dry washes."""
+    if sha256(path.read_bytes()).hexdigest() != BENCHES_DIGEST:
+        raise ValueError(f"Check the spur study for {path.name}")
+    with Image.open(path) as src:
+        if src.size != (1024,1024):
+            raise ValueError("Invalid outcrop extent")
+        raw = np.asarray(src.convert("L"))
+    # The guide is an artist's relief, not a measured elevation. Smooth in
+    # source space before the two independent registrations below.
+    return blur(relief.dequantise_projected(raw)/255.,1.84)
+
+
 def face_depth(path=WALL):
     """Read an original wall study, white standing proud of the face."""
     if sha256(path.read_bytes()).hexdigest() != STRATA_DIGEST:
@@ -321,7 +338,7 @@ DRAWS = (
     # A shorter inlet that breaks the western cap, aligned with the notch.
     ((124,7020,103,508),(367,6830,133,461),(448,6560,139,420),
      (865,6380,171,379),(1030,5940,196,328),(1500,5758,205,269),
-     (1695,5475,235,243),(2018,5380,206,195),(2102,5066,169,207)),
+     (1695,5475,235,243),(2018,5380,206,195),*pg.WEST_WASH[2:]),
     ((136,5260,71,510),(362,5510,97,440),(732,5560,137,383),
      (1015,5840,110,341),(1030,5940,120,328)),
     # Headcut across a band of orange sandstone on the eastern overlook.
@@ -491,6 +508,52 @@ def carved_beds(x, z, stone, mapped, control):
     return out
 
 
+def stepped_fans(x,z,study):
+    """Fall line from the plateau into the western approach and the north ramp.
+
+    Fit the ravines to the high side of the road. Its centre is used only
+    for clearance. The escarpment follows catchments in the source field.
+    """
+    def shelf(u,v,extent,rise,dip):
+        q = np.minimum.reduce((u,v,1.-u,1.-v))
+        w = extent*ramp(.002,.047,q)
+        h = map_coordinates(study,(v*len(study)-.5,u*len(study)-.5),order=1,mode="nearest")
+        # Reconstruct the step over several cells. Keep coherent edges
+        # without treating every grey fleck as a separate stone pillar.
+        h = .46*h + .54*blur(h,1.18)
+        crown = ramp(.39,.75,h)
+        # A soft layer below the top ledge retreats and breaks into blocks
+        # on the old erosion apron. The small and broad forms must line up.
+        seat = blur(h,2.1)
+        breakage = 12.*np.tanh(9.*(h-seat))
+        elevation = rise*(15.+287.*h+65.*crown+breakage)+dip
+        return np.maximum(8.,elevation), w
+
+    _,route = pg.ROADS[2]
+    xp,zp = np.array(route).T
+    dx,dz = x-2120.,z-5500.
+    bank = np.interp(z,zp,xp)-x
+    high = ramp(730.,1520.,x-.20*dz)
+    high *= ramp(2480.,3300.,z)*ramp(7690.,6770.,z)
+    high *= ramp(48.,214.,bank)
+    u = .483+.000228*dx+.000089*dz
+    v = .530+.000093*dx-.000188*dz
+    west,w = shelf(u,v,high,1.120,.012*dz-.082*dx)
+
+    # The upper sandstone bench dips towards the switchback. Register the
+    # shorter, separate branch of the catchment here. Do not copy the fork
+    # that opens onto the western road.
+    dx,dz = x-5580.,z-8220.
+    bank = z-.32*dx
+    brink = z-.19*dx
+    high = ramp(3870.,4660.,x)*ramp(7400.,6500.,x)
+    high *= ramp(7210.,7630.,bank)*ramp(9470.,8650.,brink)
+    u = .408-.000078*dx-.000263*dz
+    v = .447+.000170*dx-.000062*dz
+    north,q = shelf(u,v,high,1.14,.068*dz-.023*dx)
+    return west*w+north*q, w+q
+
+
 def sandstone(x, z, lidar, control, old):
     """Blend two drainage networks before the roads are cut.
 
@@ -555,8 +618,14 @@ def sandstone(x, z, lidar, control, old):
     # while letting the new bank descend right to the cut.
     bank = ramp(3010.,3590.,x)*ramp(7310.,6880.,x)
     bank *= ramp(7110.,7350.,z-.29*(x-5230.))
+    # Keep one height surface through the shared road margin. Cross-cut
+    # washes can erode the old shoulder, but never the protected approach.
+    fan, extent = stepped_fans(x,z,outcrops())
+    fit = ramp(.024,.55,weight)*ramp(98.,293.,clearance)
     weight *= (1.-bank)*ramp(145.,460.,clearance) + bank*ramp(99.,174.,clearance)
     mixed = old+(mass-old)*weight
+    mixed += fit*(fan-extent*mixed)
+    weight += (1.-weight)*fit*extent
     residual = mixed-blur(mixed,7.1)
     joint = .50*residual + .36*(mixed-blur(mixed,1.3))
     return mixed, 123.*np.tanh(joint/62.), weight

@@ -390,6 +390,18 @@ def apply_shelf_soil(shelf, grass, stone, moisture, shelter):
     return tuple(clip(a) for a in (turf,rock,damp,shade))
 
 
+def road_cut(height, verge, wet, embankment):
+    """Expose bedrock on steep, raised road cuts outside the running surface.
+
+    Measure the final slope at the same scale as the material survey. Do
+    not repaint the foot of the cut, the firing lanes or a water cell.
+    """
+    gz,gx = np.gradient(blur(height,.62),pg.CELL)
+    cut = ease(.56,1.28,np.hypot(gx,gz))*ease(5.,29.,height-pg.GROUND)
+    cut *= ease(0.,19.,verge)*(1.-ease(68.,120.,verge))
+    return np.where(wet,0.,cut*(1.-embankment))
+
+
 def art_fields(terrain, x, z, verge):
     height = terrain.height
     _, masks = pg.erosion_for(bytes.fromhex(pg.heightfield(apply_erosion=False)))
@@ -417,6 +429,8 @@ def art_fields(terrain, x, z, verge):
     exposure = ease(7,35,height-pg.GROUND)*(1.-ease(2090.,2220.,pads))
     abrasion = .69 + .18*np.sin(.028*x-.037*z) + .09*np.cos(.031*x+.046*z)
     caprock = exposure*clip(abrasion+.38*np.hypot(gx,gz))
+    cut = road_cut(height,verge,terrain.water>0,bank)
+    caprock = np.maximum(caprock,cut)
     regrowth *= 1.-caprock
     clearing = np.maximum(clearing,caprock)
     # Let true centre lines run into the yard. world_survey already stops
@@ -440,7 +454,9 @@ def art_fields(terrain, x, z, verge):
     def finish(*fields):
         grassland = steppe_fields(zone, *fields)
         shoulder = fan.mix(basins,*apply_shelf_soil(shelf,*grassland))
-        return flood.meadow(cover,*shoulder)
+        turf,stone,wet,lee = flood.meadow(cover,*shoulder)
+        # Later habitat passes can restore a turf layer over fresh cuts.
+        return turf*(1.-cut),np.maximum(stone,cut),wet,lee
 
     return dict(hinterland=outer, bake_horizon=True, bake_return=True, exterior_detail=detail,
                 surroundings=True, detailed_ridge=True, snow_line=pg.GROUND+3310.,
@@ -461,7 +477,7 @@ def recipe():
                         Path(fan.__file__), fan.SOURCE,
                         Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
                         Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),
-                        alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, highlands.WALL, pg.HIGHLANDS,
+                        alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, highlands.WALL, highlands.BENCHES, pg.HIGHLANDS,
                         Path(flood.__file__), flood.SOURCE,
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 

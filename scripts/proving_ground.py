@@ -582,6 +582,58 @@ def settle_verge(grid, cuts):
         grid[j][i] = round(h),grid[j][i][1]
 
 
+# (x, z, half-width, height above the plain), in decimetres. The main
+# channel also sets the tail of the upstream cut in range_highlands.
+WEST_WASH = (
+    (1960, 5360, 26, 123), (2056, 5392, 34, 107), (2144, 5450, 39, 96),
+    (2200, 5443, 33, 86), (2272, 5384, 28, 78), (2336, 5352, 48, 67),
+)
+WEST_FORK = (
+    (2188, 5858, 29, 152), (2222, 5896, 35, 136), (2296, 5940, 26, 121),
+    (2368, 5928, 35, 97), (2384, 5898, 44, 89),
+)
+
+
+def open_west_wash(grid):
+    """Continue two dry draws across the join between surveys.
+
+    The legacy uplift is high in a narrow strip where the new shelf fades
+    back to the protected lowland. Work on the graded surface and only
+    remove material. Stop before the protected approach and road shoulder.
+    """
+    segments = [(a, b) for line in (WEST_WASH, WEST_FORK) for a, b in zip(line, line[1:])]
+    for j in range(4960//CELL, 6144//CELL):
+        z = j*CELL + CELL//2
+        for i in range(1920//CELL, 2512//CELL):
+            x = i*CELL + CELL//2
+            edge = hypot(x-3380, z-5540)-1010
+            if edge <= 0:
+                continue
+            h, m = grid[j][i]
+            roof = h-GROUND
+            bend = sin(x/57.+z/92.) + .57*cos(x/31.-z/58.)
+            for (x0, z0, r0, y0), (x1, z1, r1, y1) in segments:
+                dx, dz = x1-x0, z1-z0
+                t = max(0., min(1., ((x-x0)*dx+(z-z0)*dz)/(dx*dx+dz*dz)))
+                y, r = y0+(y1-y0)*t, r0+(r1-r0)*t
+                d = hypot(x-x0-dx*t, z-z0-dz*t)
+                k = max(0., d-r+8.*bend)
+                alluvium = .17*d + .29*k
+                scarp = 26.*smooth((k+6.*bend-27)/24) + 35.*smooth((k-96)/45)
+                roof = min(roof, y+alluvium+scarp)
+            # The remnant between the two outlets is a dipping ledge.
+            a, b = x-2230, z-5660
+            bedding = 153. + .06*a + .097*b + 5.*sin(a/53.+b/99.)
+            joint = abs(b-62.-.72*a+18.*cos(a/44.+b/74.))
+            limit = bedding + 38.*smooth((joint-27)/52)
+            limit += max(0., abs(b+20)-158)*.72 + max(0., abs(a-8)-57)*.62
+            trim = smooth(edge/35)*smooth((x-1930)/85)*smooth((6144-z)/84)
+            cut = round((h-GROUND-min(roof, limit))*trim)
+            if cut > 0:
+                h -= cut
+                grid[j][i] = h, 0 if m == 6 and h <= GROUND+92 else m
+
+
 def heightfield(apply_erosion=True, *, source=None):
     """Preserve the historical road cut on the base survey used by erosion."""
     axis = range(CELL // 2, SIDE, CELL)
@@ -660,6 +712,8 @@ def heightfield(apply_erosion=True, *, source=None):
             # used to lose its mineral layer far above the road grade.
             silt = d < 145 or h <= GROUND+52
             grid[j][i] = h, 0 if m == 6 and silt else m
+    if cut_bank:
+        open_west_wash(grid)
     weather_faces(grid)
     # Cut the apron after road grading. There is a dry perimeter, including
     # the bilinear footprint, separating each pool from the haul road.

@@ -47,6 +47,7 @@ class AlpineRange(unittest.TestCase):
             np.testing.assert_allclose(level,floor)
             self.assertTrue((width > 0).all())
             self.assertLessEqual(floor[-1],floor[0]-130.)
+            self.assertTrue(np.all(np.diff(floor) <= 0.), path)
         # Strip the design fields away to check the section operator itself.
         z,x = np.mgrid[0:10000:40.,0:10000:40.]
         stone = np.full(x.shape,455.)
@@ -79,6 +80,26 @@ class AlpineRange(unittest.TestCase):
         self.assertGreater(mouth.sum(),40)
         self.assertGreater(np.mean(after[mouth]-lower[mouth]),48.)
         self.assertLess(float(abs(after[lip]-lower[lip]).max()),7.)
+
+    def test_two_washes_stay_local_and_have_independent_outlets(self):
+        z,x = np.mgrid[8:10000:32.,8:10000:32.]
+        guide = plateau.outcrops()
+        self.assertTrue(np.all(np.isfinite(guide)))
+        uplift, coverage = plateau.stepped_fans(x,z,guide)
+        self.assertTrue(np.all((coverage >= 0.) & (coverage <= 1.)))
+        self.assertTrue(np.all((uplift >= 0.) & (uplift < 697.)))
+        west = (x < 3900) & (z > 2450) & (z < 7700)
+        north = (x > 3800) & (z > 6500)
+        self.assertFalse(coverage[~(west | north)].any())
+        for part in (west, north):
+            active = (coverage > .99) & part
+            self.assertGreater(active.sum(), 80)
+            heights = uplift[active]
+            self.assertGreater(np.percentile(heights,90)-np.percentile(heights,10),140.)
+        # Nothing gets remapped to the firing lanes, mine or either deployment.
+        for cx,cz in [(5510,3675),(3320,4320),(1420,1420),(8580,8580)]:
+            core = (abs(x-cx)<300) & (abs(z-cz)<300)
+            self.assertFalse((coverage*plateau.protected(x,z))[core].any())
 
     def test_scanned_banks_face_the_road_without_lifting_the_base(self):
         z,x = np.mgrid[8:10000:32.,8:10000:32.]
@@ -195,6 +216,7 @@ class AlpineRange(unittest.TestCase):
             self.assertEqual(sha256(module.SOURCE.read_bytes()).hexdigest(), module.DIGEST)
         self.assertEqual(sha256(plateau.JOINTS.read_bytes()).hexdigest(),plateau.JOINTS_DIGEST)
         self.assertEqual(sha256(plateau.WALL.read_bytes()).hexdigest(),plateau.STRATA_DIGEST)
+        self.assertEqual(sha256(plateau.BENCHES.read_bytes()).hexdigest(),plateau.BENCHES_DIGEST)
         with TemporaryDirectory() as tmp:
             src = Path(tmp)/"bad.jpg"
             src.write_bytes(b"not a source map")
@@ -206,6 +228,8 @@ class AlpineRange(unittest.TestCase):
                 plateau.slickrock(src)
             with self.assertRaises(ValueError):
                 plateau.face_depth(src)
+            with self.assertRaises(ValueError):
+                plateau.outcrops(src)
 
     def test_authored_fan_connects_without_an_edge_step(self):
         v,u = np.indices((32,32), dtype="f")
@@ -219,6 +243,41 @@ class AlpineRange(unittest.TestCase):
         z = np.full_like(x, 10000.+7200.)
         new = alpine.splice(x,z,z-10000.,hill,mountain)
         self.assertGreater(float(new.min()), 850.)
+
+    def test_western_discharge_excludes_protected_soil_and_roads(self):
+        pg = plateau.pg
+        rows, cols = range(292, 397), range(112, 171)
+        flat = (pg.GROUND+308, 6)
+        grid = {j: {i: flat for i in cols} for j in rows}
+        pg.open_west_wash(grid)
+        x,z = np.meshgrid(np.array(cols)*pg.CELL+pg.CELL//2,
+                          np.array(rows)*pg.CELL+pg.CELL//2)
+        grades = np.array([[grid[j][i][0] for i in cols] for j in rows])
+        self.assertTrue(np.all(grades <= flat[0]))
+        self.assertTrue(np.all(grades[plateau.protected(x,z) == 0] == flat[0]))
+        for road in pg.ROADS:
+            for i,j,d in pg.road_distances(road, 96):
+                if i in cols and j in rows and d <= 96:
+                    self.assertEqual(grid[j][i], flat)
+        for channel in (pg.WEST_WASH, pg.WEST_FORK):
+            y = [grid[cz//pg.CELL][cx//pg.CELL][0] for cx,cz,_,_ in channel]
+            self.assertTrue(np.all(np.diff(y) <= 0), y)
+            self.assertLess(y[-1], flat[0]-120)
+
+    def test_western_basin_drains_after_road_grading_and_erosion(self):
+        # The source profile alone can pass while the final survey traps
+        # several metres of water at the seam between two heightfields.
+        if __package__:
+            from . import terrain_repeats
+        else:
+            import terrain_repeats
+        surface = terrain_repeats.unpack((plateau.pg.HOME/"range-ground.bin").read_bytes())[0]
+        heights = surface[:,:,2].astype(float) + surface[:,:,3]*256.
+        zone = np.s_[275:430, 68:200]
+        z,x = np.indices(heights.shape)*16+8
+        west = (x > 1810)&(x < 2340)&(z > 4900)&(z < 6010)
+        reach = plateau.spill_depth(heights[zone], np.ones_like(heights[zone], bool))
+        self.assertLessEqual(reach[west[zone]].max(), 10.)
 
     def test_firing_positions_and_mine_approach_keep_their_grades(self):
         x,z = np.meshgrid(np.arange(8,10000,16), np.arange(8,10000,16))

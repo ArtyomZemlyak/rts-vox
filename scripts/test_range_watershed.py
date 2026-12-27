@@ -77,6 +77,21 @@ class HabitatTests(unittest.TestCase):
 
 
 class EscarpmentTests(unittest.TestCase):
+    def test_road_cut_filters_steep_raised_banks_only(self):
+        z,x = np.mgrid[-8:9.,-8:9.]
+        grade = survey.pg.GROUND + 210. + 1.62*survey.pg.CELL*x
+        verge = np.full_like(x, 35.)
+        wet = z == -2
+        bank = (z == 2).astype(float)
+        cut = survey.road_cut(grade, verge, wet, bank)
+        self.assertGreater(cut[8,8],.99)
+        self.assertTrue(np.all((0 <= cut) & (cut <= 1.)))
+        self.assertFalse(cut[wet | (bank > .5)].any())
+        for d in (-30.,0.,120.,160.):
+            self.assertFalse(survey.road_cut(grade, 0*x+d, wet, bank).any())
+        for h in (grade*0.+500., grade-500., 380.+.22*survey.pg.CELL*x):
+            self.assertFalse(survey.road_cut(h, verge, wet, bank).any())
+
     def test_big_headlands_remain_keyed_to_their_faults_and_overlap_between_grids(self):
         rock = survey.rock
         known = dict((item[:2], item[2:]) for item in rock.WEST + rock.EAST)
