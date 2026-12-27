@@ -21,6 +21,7 @@ pub mod impact;
 pub mod water_waves;
 pub mod sky_mask;
 pub mod canopy;
+pub mod ground_history;
 pub mod clouds;
 pub(crate) mod hiz;
 pub(crate) mod temporal;
@@ -301,6 +302,7 @@ pub struct GasInput {
     /// Visible rays only. Published alongside StandardMaterial instances.
     pub prop_mask: Arc<Vec<u32>>,
     pub canopy: canopy::CanopyGrid,
+    pub ground_history: ground_history::Heights,
     pub ground_survey: Option<Arc<GroundSurvey>>,
     pub fringe_light: Option<Arc<FringeLight>>,
     pub sun_rows: Option<Arc<solar::SunRows>>,
@@ -382,6 +384,7 @@ impl Default for GasInput {
             metric_words: Arc::new(vec![0; (8192 + 16) * 4]),
             prop_mask: default(),
             canopy: default(),
+            ground_history: default(),
             ground_survey: None,
             fringe_light: None,
             sun_rows: None,
@@ -478,6 +481,7 @@ impl ExtractResource for GasInput {
             metric_words: source.metric_words.clone(),
             prop_mask: source.prop_mask.clone(),
             canopy: source.canopy.clone(),
+            ground_history: source.ground_history.extracted(),
             ground_survey: source.ground_survey.clone(),
             fringe_light: source.fringe_light.clone(),
             sun_rows: source.sun_rows.clone(),
@@ -3535,6 +3539,7 @@ fn prepare(
     pipeline.bricks.sync_canopy(&input.canopy, &queue);
     pipeline.bricks.prepare(
         input.window,
+        &input.ground_history,
         &input.patches,
         distant_uploaded,
         &input.distant_uploads.patches,

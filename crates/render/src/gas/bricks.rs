@@ -109,6 +109,7 @@ pub(super) struct Bricks {
     relief_indices: Buffer,
     relief_pending: u32,
     canopy: canopy::CanopyGrid,
+    ground_history: ground_history::Heights,
     origin: UniformBuffer<ReliefWindow>,
     previous_origin: Option<[i32; 3]>,
     distant_config: UniformBuffer<DistantMipConfig>,
@@ -217,7 +218,7 @@ impl Bricks {
             buffer: make_buffer(
                 "terrain occupied bricks and distant mip",
                 RELIEF_BASE + 2 * RELIEF_COLUMNS + 2 * (RELIEF_COLUMNS / 64)
-                    + crate::world_props::damage::CAP + canopy::WORDS,
+                    + crate::world_props::damage::CAP + canopy::WORDS + ground_history::WORDS,
             ),
             indices: make_buffer("terrain dirty bricks", DISTANT_MIP_BASE),
             coarse_indices: make_buffer("terrain dirty coarse bricks", DISTANT_MIP_BASE),
@@ -231,6 +232,7 @@ impl Bricks {
             relief_indices: make_buffer("dirty relief tiles", RELIEF_COLUMNS / 64),
             relief_pending: 0,
             canopy: default(),
+            ground_history: default(),
             origin: UniformBuffer::from(ReliefWindow::default()),
             previous_origin: None,
             distant_config: UniformBuffer::from(DistantMipConfig::default()),
@@ -275,6 +277,7 @@ impl Bricks {
     pub fn prepare(
         &mut self,
         window: TerrainWindow,
+        history: &ground_history::Heights,
         patches: &[Range<usize>],
         distant_uploaded: bool,
         distant_patches: &[(usize, Arc<[u32]>)],
@@ -442,7 +445,15 @@ impl Bricks {
         let prev_origin = self.previous_origin;
         let moved = prev_origin != Some(window.origin);
         let y_moved = prev_origin.is_some_and(|p| p[1] != window.origin[1]);
-        if patches.is_empty() && self.pending == 0 && !self.full && !moved {
+        let mut references_changed = false;
+        history.updates(&self.ground_history, |offset, data, tile| {
+            queue.write_buffer(&self.buffer, (4 * offset) as u64, super::le_bytes(data).as_ref());
+            if !self.full {
+                references_changed |= ground_history::mark_columns(&mut self.dirty, window, tile);
+            }
+        });
+        self.ground_history = history.extracted();
+        if patches.is_empty() && self.pending == 0 && !self.full && !moved && !references_changed {
             return;
         }
         if y_moved
@@ -506,7 +517,11 @@ impl Bricks {
         self.previous_origin = Some(window.origin);
         let [ox, oy, oz] = window.origin.map(|v| v as u32);
         self.origin.set(ReliefWindow {
-            origin: UVec4::new(ox, oy, oz, u32::from(cols[0] != 0 && oy + window.dims[1] < distant_bounds.y as u32)),
+            origin: UVec4::new(
+                ox, oy, oz,
+                u32::from(cols[0] != 0 && oy + window.dims[1] < distant_bounds.y as u32)
+                    | (u32::from(history.active()) << 1),
+            ),
             keep,
         });
         self.origin.write_buffer(device, queue);

@@ -291,6 +291,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         accel.sync_canopy(&forest, &queue);
         accel.prepare(
             window,
+            &default(),
             &patches,
             true,
             &[(0, ridge.into())],

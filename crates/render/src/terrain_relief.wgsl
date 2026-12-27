@@ -34,6 +34,18 @@ fn canopy_cell(xz:vec2<u32>,m:u32)->bool {
     return ((bricks[addr]>>((idx&15u)*2u+(m-4u)))&1u)!=0u;
 }
 
+// ground_history.rs follows the canopy in the existing brick buffer.
+// The tag is absolute: an evicted slot must never describe a new hillside.
+fn generated_soil_height(xz:vec2<u32>)->u32 {
+    if (relief_window.origin.w&2u)==0u {return 0u;}
+    let tile=xz>>vec2(5u);
+    let slot=vec2<u32>(tile)%vec2(41u);
+    let base=6459779u+514u*(slot.x+41u*slot.y);
+    if base+514u>arrayLength(&bricks) {return 0u;}
+    if bricks[base]!=tile.x+1u || bricks[base+1u]!=tile.y+1u {return 0u;}
+    let i=(xz.x&31u)+32u*(xz.y&31u);
+    return (bricks[base+2u+(i>>1u)]>>((i&1u)*16u))&65535u;
+}
 fn column_material(v:vec2<u32>,y:u32)->u32 {
     let i=v.x+config.x*((y%config.y)+config.y*v.y);
     return (terrain[i>>3u]>>((i&7u)*4u))&15u;
@@ -77,11 +89,22 @@ fn relief_columns(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_i
         if m!=0u && m!=15u && !canopy_cell(world_xz,m) {
             atomicMax(&top_static,top);
             if soil(m) && top<65536u && supported_soil(v,y,wy) {
-                let old=bricks[at];
-                let keep_history=all(world_xz>=relief_window.keep.xy) && all(world_xz<relief_window.keep.zw);
-                let scar=keep_history && ((top<y_ceil && (old&65535u)>top) || ((old&65535u)==top && (old&0x100000u)!=0u));
-                if scar {atomicOr(&tile_scar,0x8000u);}
-                word=top|(m<<16u)|select(0u,0x100000u,scar);
+                let original=generated_soil_height(world_xz);
+                var loss=0u;
+                if original!=0u {
+                    // Absolute, including the first frame after a load or a
+                    // camera jump. Ignore sections clipped by this Y window.
+                    if original<=y_ceil && top<original {loss=original-top;}
+                } else {
+                    // No reference page yet, or a non-surveyed generator.
+                    let old=bricks[at];
+                    let prev=old&65535u;
+                    let keep_history=all(world_xz>=relief_window.keep.xy) && all(world_xz<relief_window.keep.zw);
+                    if keep_history && top<=prev && top<y_ceil {loss=prev-top+(old>>21u);}
+                }
+                if loss>0u {atomicOr(&tile_scar,0x8000u);}
+                // 16-bit top, 4-bit material, 1-bit cut, 11-bit lost height.
+                word=top|(m<<16u)|select(0u,0x100000u,loss>0u)|(min(loss,2047u)<<21u);
             }
             break;
         }
@@ -133,7 +156,7 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
     var valid=true;
     var flat_tile=true;
     let room=i32(relief_window.origin.y+config.y)-h;
-    let scroll_top=relief_window.origin.w!=0u;
+    let scroll_top=(relief_window.origin.w&1u)!=0u;
     // Bilateral opposite-pair relief filter: smooths continuous natural slopes up
     // to ~68 deg (where opposite pairs cancel and second differences stay small)
     // while keeping vertical cliffs, non-earth walls, overhangs, and sharp blast

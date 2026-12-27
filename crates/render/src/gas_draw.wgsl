@@ -3912,8 +3912,12 @@ fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->vec2<f32> {
             let col=bricks[1059200u+at.x+at.y*dims.x];
             let w=1.0-t*0.56;
             let scar=w*f32((col>>20u)&1u);
-            covered+=scar;
-            nearby+=scar*(1.-smoothstep(6.,14.,abs(f32(col&65535u)-pos.y)));
+            // The lip can be metres above its new floor. Confine deposition to
+            // the span actually excavated, with a soft tail at either end.
+            let dy=pos.y-f32(col&65535u);
+            let gap=max(-dy,dy-f32(col>>21u));
+            covered+=scar*(1.-smoothstep(6.,14.,gap));
+            nearby+=scar*(1.-smoothstep(6.,14.,abs(dy)));
             mass+=w;
         }
         disk=vec2(-0.73737*disk.x-0.67549*disk.y,0.67549*disk.x-0.73737*disk.y);

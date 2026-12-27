@@ -251,6 +251,11 @@ pub fn publish(scene: Res<Scene>, mood: Res<Mood>, mut gas: ResMut<GasInput>) {
     } else {
         1.0
     };
+    if gas.terrain_valid {
+        let world = &scene.sim.world;
+        let surveyed = gas.ground_survey.as_ref().is_some_and(|s| s.size == [world.nx, world.nz]);
+        gas.ground_history.sync(world, scene.generation, gas.window, surveyed);
+    }
 }
 
 #[cfg(test)]
