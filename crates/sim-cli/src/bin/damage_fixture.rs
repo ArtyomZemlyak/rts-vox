@@ -4,7 +4,12 @@
 //! wreck after capture. No display, PBR packs or graphics hardware required.
 //!
 //! Cases: salvo (three weapons), blast and annihilation (charges at a
-//! tank's core), open (empty control lane). Only the latter three can drive.
+//! tank's core), open (empty control lane), walk and shin (the same
+//! Strider move, with a charge on the shin only in the second case).
+//! --drive applies to the two tank charges and their open control.
+//! Walk and shin distinguish a foot being planted, the hull's contact,
+//! the target speed requested by the controller and the actual speed.
+//! A motor or limp sample is meaningful only when its flag is set.
 //! Save coordinates are decimetres and motion uses signed Q32.32. The
 //! sample at tick 45 precedes the optional movement order. Ground heights
 //! exclude loose debris and units. surface.csv samples 128 by 128 ground
@@ -26,6 +31,8 @@ enum Case {
     Blast,
     Annihilation,
     Open,
+    Walk,
+    Shin,
 }
 
 impl Case {
@@ -35,7 +42,9 @@ impl Case {
             "blast" => Self::Blast,
             "annihilation" => Self::Annihilation,
             "open" => Self::Open,
-            _ => panic!("expected salvo, blast, annihilation or open"),
+            "walk" => Self::Walk,
+            "shin" => Self::Shin,
+            _ => panic!("expected salvo, blast, annihilation, open, walk or shin"),
         }
     }
     fn preset(self) -> ExplosionConfig {
@@ -46,8 +55,13 @@ impl Case {
         };
         ExplosionConfig::from_ron(source).expect("weapon preset")
     }
+    fn walker(self) -> bool {
+        matches!(self, Self::Walk | Self::Shin)
+    }
     fn duration(self) -> u32 {
-        if self == Case::Salvo {
+        if self.walker() {
+            92
+        } else if self == Case::Salvo {
             110
         } else {
             45
@@ -61,7 +75,26 @@ impl Case {
             }
         } else {
             r.start_free_control().expect("open range");
-            if self != Case::Open {
+            if self.walker() {
+                assert!(r.battle_order(4, Order::Move, Some([5560, 3750])));
+                let u = &r.units[4];
+                let shin = usize::from(u.body.legs[1].shin);
+                // The authored shin occupies a small oblique volume. Aim
+                // inside it in its own frame, never at the empty grid centre.
+                let cell = [16, 5, 18];
+                let centre =
+                    u.seg_frames[shin].world(cell.map(|v| fx::Fx::from_ratio(2 * v + 1, 2)));
+                let at = [centre.x, centre.y, centre.z].map(fx::Fx::to_int_trunc);
+                assert_eq!(
+                    u.hit(at),
+                    Some((shin + 1, cell.map(|v| v as usize))),
+                    "the witness cell must still be a solid part of this shin"
+                );
+                println!("{self:?}, leg 1, segment {shin}, witness {at:?}");
+                if self == Case::Shin {
+                    assert!(r.scenario_charge(at, 500));
+                }
+            } else if self != Case::Open {
                 let u = &r.units[3];
                 let (x, y, z) = u.body.core;
                 let at = u.world_pos([x, y, z].map(usize::from));
@@ -107,8 +140,12 @@ fn place(case: Case) -> RangeLayout {
     if case != Case::Open {
         add(false, Tank, [5400, y + 2, 3920], None);
     }
-    add(false, Strider, [5560, y, 3890], None);
+    add(case.walker(), Strider, [5560, y, 3890], None);
     add(false, Tank, [5720, y + 2, 3920], None);
+    if case.walker() {
+        // Face down the lane. The other five machines keep their usual yaw.
+        map.unit_yaws = vec![0, 0, 0, 2, 3, 2];
+    }
     map.validate().expect("combat layout");
     assert_eq!(key, modding::ground_survey::terrain_key(&map));
     println!("Terrain {key:016x}");
@@ -201,6 +238,55 @@ fn observe(s: &BlastRange, case: Case, rows: &mut String) {
         )
         .unwrap();
     }
+    if case.walker() {
+        let u = &s.units[4];
+        let motion = &u.motion;
+        let lost = motion.legs_lost.iter().filter(|&&b| b).count();
+        let planted = motion
+            .feet
+            .iter()
+            .zip(&motion.legs_lost)
+            .filter(|(foot, lost)| !**lost && foot.planted())
+            .count();
+        let foot = u.body.legs[1].foot.expect("authored foot");
+        let plate = fs
+            .iter()
+            .filter(|f| f.chunk.as_ref().and_then(|c| c.segment) == Some(foot))
+            .map(|f| f.count)
+            .max()
+            .unwrap_or(0);
+        let [x, y, z] = motion.pos.map(|v| v.raw());
+        let up = motion.hull.up;
+        write!(
+            rows,
+            ",{x},{y},{z},{lost},{planted},{},{},{plate},{},{},{},{},{}",
+            u.seg_detached,
+            u8::from(u.seg_gone[usize::from(foot)]),
+            motion.drive.vel.raw(),
+            up.x.raw(),
+            up.y.raw(),
+            up.z.raw(),
+            u8::from(motion.blocked)
+        )
+        .unwrap();
+        let trace = motion.anchor_trace().expect("walker controller trace");
+        let limp = trace.ml.limp;
+        write!(
+            rows,
+            ",{},{},{},{},{},{},{},{},{},{}",
+            u8::from(motion.hull.grounded()),
+            u8::from(motion.destination.is_some()),
+            u8::from(trace.motor_command.is_some()),
+            trace.motor_command.map_or(0, |(speed, _, _)| speed.raw()),
+            u8::from(limp.active),
+            limp.speed_scale.raw(),
+            limp.sway_local_x.raw(),
+            limp.sway_local_z.raw(),
+            limp.lift_mult.raw(),
+            limp.preload_boost.raw()
+        )
+        .unwrap();
+    }
     rows.push('\n');
 }
 
@@ -216,8 +302,12 @@ fn surface(s: &BlastRange, x: i32, z: i32) -> i32 {
 
 fn height_patch(s: &BlastRange, case: Case, rows: &mut String) {
     // The leftmost target in the camera (the high-X lane) receives the
-    // annihilation round in the salvo. Single charges use the low-X lane.
-    let x = if case == Case::Salvo { 5720 } else { 5400 };
+    // annihilation round in the salvo. The walker starts in the middle.
+    let (x, z0) = match case {
+        Case::Salvo => (5720, 3920),
+        Case::Walk | Case::Shin => (5560, 3890),
+        _ => (5400, 3920),
+    };
     if rows.is_empty() {
         rows.push_str("tick,z_dm");
         for i in x - 64..x + 64 {
@@ -225,7 +315,7 @@ fn height_patch(s: &BlastRange, case: Case, rows: &mut String) {
         }
         rows.push('\n');
     }
-    for z in 3920 - 64..3920 + 64 {
+    for z in z0 - 64..z0 + 64 {
         write!(rows, "{},{z}", s.tick).unwrap();
         for i in x - 64..x + 64 {
             write!(rows, ",{}", surface(s, i, z)).unwrap();
@@ -270,6 +360,17 @@ fn flight(s: &mut BlastRange, case: Case, drive: bool) -> (u64, u64, String, Ter
             write!(&mut trace, ",x{x}_{field}").unwrap();
         }
     }
+    if case.walker() {
+        // Enable the existing read-only controller trace on each run
+        // after taking the snapshot. It is not part of save data.
+        s.units[4].motion.trace_anchors(true);
+        trace.push_str(concat!(
+            ",strider_x_q32,strider_y_q32,strider_z_q32,legs_lost,planted,shed,",
+            "foot_gone,foot_largest_cells,strider_speed_q32,up_x_q32,up_y_q32,up_z_q32,strider_blocked,",
+            "grounded,has_destination,has_motor,motor_speed_q32,limp,limp_speed_scale_q32,",
+            "limp_sway_x_q32,limp_sway_z_q32,limp_lift_q32,limp_preload_q32"
+        ));
+    }
     trace.push('\n');
     observe(s, case, &mut trace);
     while s.tick < case.duration() {
@@ -301,8 +402,12 @@ fn main() {
     let case = Case::parse(args[0].to_str().expect("case name"));
     let drive = args.len() == 3;
     assert!(
-        !drive || case != Case::Salvo,
+        !drive || matches!(case, Case::Open | Case::Blast | Case::Annihilation),
         "drive is for the single-target comparisons"
+    );
+    assert!(
+        !case.walker() || cfg!(feature = "foundry"),
+        "walk and shin use the stock Strider from --features foundry"
     );
     let out = Path::new(&args[1]);
     if let Some(parent) = out.parent().filter(|s| !s.as_os_str().is_empty()) {
