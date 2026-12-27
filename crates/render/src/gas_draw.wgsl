@@ -485,7 +485,7 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
             let ray=centre-origin;
             var visible=false;
             if e.weapon.x>=5.5 && !armor {
-                visible=impact_visible(origin,safe_direction(ray),max(0.0,length(ray)-0.02),false);
+                visible=impact_visible(origin,safe_direction(ray),max(0.0,length(ray)-0.02),false,e.weapon.z<=32.);
             } else {
                 visible=trace_shadow_voxel(origin,safe_direction(ray),max(0.0,length(ray)-0.02),false);
             }
@@ -1686,7 +1686,14 @@ fn evaluate_planar_pbr_sample(
     if stamps.blast_fracture>0.04 {
         let sc_ash=layer_inv_scale(9u);
         let ash=sample_pbr_layer(9u,uv_xz*sc_ash,ddx_xz*sc_ash,ddy_xz*sc_ash);
-        samp=height_blend_pbr(samp,ash,clamp(stamps.blast_fracture*0.78,0.0,0.88),0.16);
+        // A deep deposit buries the original turf even where a tall
+        // blade in the scan wins the height comparison. Keep the fine
+        // height blend at the lip and leave exposed ore and rock alone.
+        let a=height_alpha(samp.height,ash.height,clamp(stamps.blast_fracture*0.78,0.0,0.88),0.16);
+        let soil=code==1u || code==7u || code==8u;
+        let buried=select(0.,smoothstep(.42,.92,stamps.blast_fracture),
+            soil && p.survey_grid.x>0. && p.world_quality.z>1.5);
+        samp=lerp_layer(samp,ash,max(a,buried));
     }
     if wet>0.04 {
         let sc_mud=layer_inv_scale(8u);
@@ -5311,7 +5318,7 @@ fn past_survey(ro:vec3<f32>,rd:vec3<f32>,d:f32,hit:vec3<f32>)->bool {
                 if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
-                    let visible=length(delta)<=0.25 || impact_visible(pos+ground.normal*surface_offset,safe_direction(delta),max(0.0,length(delta)-5.0),true);
+                    let visible=length(delta)<=0.25 || impact_visible(pos+ground.normal*surface_offset,safe_direction(delta),max(0.0,length(delta)-5.0),true,false);
                     vis_f=select(0.0,1.0,visible);
                 }
                 // Hot shell residue stains the surface without turning the

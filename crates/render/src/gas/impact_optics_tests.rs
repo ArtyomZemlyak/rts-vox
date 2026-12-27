@@ -61,6 +61,57 @@ fn local_flash_visibility_can_cross_a_window_or_stop_before_a_blocker() {
 }
 
 #[test]
+fn short_emitters_stay_on_the_fitted_floor_and_large_flashes_keep_their_budget() {
+    assert!(DRAW.contains("length(ray)-0.02),false,e.weapon.z<=32.)"));
+    assert!(SAMPLE.contains("select(min(limit,contact),limit,compact)"));
+    assert!(SAMPLE.contains("if !local_contains_safe(ro+rd*near_len)"));
+    assert!(SURFACE.contains("length(delta) - 5.0), true, false)"));
+    // The classification is constant across the whole pool of light.
+    // The origin can move by up to 0.12 dm along the receiver normal.
+    for range in [11_f32, 27., 32., 32.01, 61.75, 95.] {
+        for s in 1..=64 {
+            let at = range * s as f32 / 64.;
+            let limit = (at + 0.12 - 0.02).max(0.);
+            let fit = if range <= 32. { limit } else { limit.min(9.) };
+            assert!(fit <= 32.11);
+            if range <= 32. {
+                assert_eq!(fit, limit);
+            } else {
+                assert!(fit <= 9.);
+            }
+        }
+    }
+}
+
+#[test]
+fn ash_can_completely_bury_a_tall_grass_sample_but_preserves_the_lip() {
+    assert!(DRAW.contains("let soil=code==1u || code==7u || code==8u;"));
+    assert!(DRAW.contains("soil && p.survey_grid.x>0. && p.world_quality.z>1.5"));
+    assert!(DRAW.contains("smoothstep(.42,.92,stamps.blast_fracture)"));
+    assert!(DRAW.contains("samp=lerp_layer(samp,ash,max(a,buried))"));
+    // A tall texel in the old turf previously dominated low ash
+    // even under a full-depth layer of ejecta.
+    let blend = |cover: f32, soil: bool| {
+        let w = 0.78 * cover;
+        let a = 0.94 + (1. - w);
+        let b = 0.10 + w;
+        let floor = a.max(b) - 0.16;
+        let wa = (a - floor).max(0.);
+        let wb = (b - floor).max(0.);
+        let t = ((cover - 0.42) / 0.5).clamp(0., 1.);
+        let buried = if soil { t * t * (3. - 2. * t) } else { 0. };
+        (wb / (wa + wb)).max(buried)
+    };
+    assert_eq!(blend(1., false), 0.);
+    assert_eq!(blend(0.42, true), 0.);
+    assert_eq!(blend(0.92, true), 1.);
+    for i in 1..=100 {
+        let q = i as f32 / 100.;
+        assert!(blend(q, true) >= blend(q - 0.01, true));
+    }
+}
+
+#[test]
 fn continuous_bowl_fit_keeps_the_gradient_of_a_slope_beneath_short_terraces() {
     // At every fractional phase, the projected local tent has zero
     // first moment. It also annihilates the period-2 and period-4

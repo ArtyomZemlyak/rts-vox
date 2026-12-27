@@ -16,12 +16,17 @@ fn plume_camera_skip(origin:vec3<f32>,rd:vec3<f32>)->f32 {
 // few decimetres of the ray. The original columns can stand above the
 // reconstructed surface. Starting a raw shadow ray inside such a column
 // leaves parallel black cuts even on the sun-facing bank.
-fn impact_visible(ro:vec3<f32>,rd:vec3<f32>,limit:f32,actors:bool)->bool {
+fn impact_visible(ro:vec3<f32>,rd:vec3<f32>,limit:f32,actors:bool,compact:bool)->bool {
     if limit<=0.0 {return true;}
     if p.world_quality.z<=1.5 || !local_contains_safe(ro) || limit>165.0 {
         return trace_shadow_voxel(ro,rd,limit,actors);
     }
-    let near_len=min(limit,mix(9.0,4.0,smoothstep(.15,.80,abs(rd.y))));
+    // A compact lamp (range <= 3.2 m) can graze an entire fitted
+    // crater floor. Switching back to voxel columns partway through
+    // the ray projects a hard wedge from the first covered step.
+    // Choose by emitter range, never by distance to a pixel.
+    let contact=mix(9.0,4.0,smoothstep(.15,.80,abs(rd.y)));
+    let near_len=select(min(limit,contact),limit,compact);
     if !local_contains_safe(ro+rd*near_len) {
         return trace_shadow_voxel(ro,rd,limit,actors);
     }
