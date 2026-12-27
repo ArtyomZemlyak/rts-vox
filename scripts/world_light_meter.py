@@ -21,6 +21,10 @@ else:
 
 LIGHTS = ("golden", "dusk", "overcast")
 CHIPS = (.06, .18, .54)
+OVERHEAD_CENTRE = (5660, 272, 3220)
+# The overhead reference has trees between the player and the lit chips.
+# The same road has an open stretch visible from all five gameplay poses.
+SWEEP_CENTRE = (6256, 272, 3250)
 
 
 def play_views(centre):
@@ -130,10 +134,26 @@ def inspect(rows):
     return warnings
 
 
-def main():
+def assessment(rows, limit=None):
+    """Report the worst spread between renderers for a single matching chip."""
+    warnings = inspect(rows)
+    def gap(row):
+        samples = [row[path]["y"] for path in ("terrain", "mesh", "fragment")]
+        return round(max(samples)-min(samples), 2)
+    worst = max(rows, key=gap)
+    peak = gap(worst)
+    if limit is not None and peak > limit:
+        warnings.append(f'{worst["side"]} {worst["reflectance"]} luma gap {peak} exceeds {limit}')
+    return dict(rows=rows, warnings=warnings, max_gap=peak,
+                worst_chip=[worst["side"], worst["reflectance"]])
+
+
+def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scene", type=Path, default=ROOT / "data/range-proving-ground-v2.ron")
-    parser.add_argument("--centre", type=int, nargs=3, default=(5660, 272, 3220))
+    parser.add_argument("--centre", type=int, nargs=3,
+                        help="World dm. Defaults to the open road for --sweep, original target otherwise")
+    parser.add_argument("--max-gap", type=float, help="Fail above this luma gap on a matched chip (0..255)")
     parser.add_argument("--zone", type=int, default=1)
     parser.add_argument("--survey", type=Path)
     parser.add_argument("--sweep", action="store_true",
@@ -141,7 +161,16 @@ def main():
     parser.add_argument("--looks", choices=LIGHTS, nargs="+", default=LIGHTS)
     parser.add_argument("--out", type=Path, default=ROOT / "out/proving-ground-v2/meter")
     parser.add_argument("--exe", type=Path, default=EXE)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.max_gap is not None and not 0 <= args.max_gap <= 255:
+        parser.error("--max-gap must be in [0, 255]")
+    if args.centre is None:
+        args.centre = SWEEP_CENTRE if args.sweep else OVERHEAD_CENTRE
+    return args
+
+
+def main():
+    args = options()
     x, y, z = args.centre
     scene, exe = (p.resolve(strict=True) for p in (args.scene, args.exe))
     out = args.out.resolve()
@@ -150,7 +179,7 @@ def main():
              "perspective": (x+1, y+180, z-131, x, y, z, 0, 32)}
     sweep = play_views(args.centre) if args.sweep else {}
     route.update(sweep)
-    report = dict(centre=args.centre, zone=args.zone, cameras=route, looks={},
+    report = dict(centre=args.centre, zone=args.zone, cameras=route, looks={}, max_gap_limit=args.max_gap,
                   inputs={p.name: sha256(p.read_bytes()).hexdigest() for p in (scene, exe, survey) if p},
                   units="median display RGB and luma code values (0..255), terrain/fragment minus mesh")
     warnings = []
@@ -160,18 +189,20 @@ def main():
         png = out / look / "target.png"
         with Image.open(png) as img:
             rows = measure(np.asarray(img.convert("RGB")))
-        issues = inspect(rows)
-        report["looks"][look] = dict(rows=rows, warnings=issues)
-        warnings.extend(f"{look} {issue}" for issue in issues)
+        result = assessment(rows, args.max_gap)
+        result["images"] = {name: sha256((out / look / f"{name}.png").read_bytes()).hexdigest()
+                            for name in route}
+        report["looks"][look] = result
+        warnings.extend(f"{look} {issue}" for issue in result["warnings"])
         for row in rows:
             print(look, row["side"], row["reflectance"], row["terrain"]["y"],
                   row["mesh"]["y"], row["fragment"]["y"], row["delta_y"], row["fragment_delta_y"])
         for name, camera in sweep.items():
             with Image.open(out / look / f"{name}.png") as img:
                 tilted = measure(np.asarray(img.convert("RGB")), camera, args.centre)
-            issues = inspect(tilted)
-            report["looks"][look].setdefault("sweep", {})[name] = dict(rows=tilted, warnings=issues)
-            warnings.extend(f"{look} {name} {issue}" for issue in issues)
+            check = assessment(tilted, args.max_gap)
+            result.setdefault("sweep", {})[name] = check
+            warnings.extend(f"{look} {name} {issue}" for issue in check["warnings"])
             values = [tilted[i][path]["y"] for i in (1, 4)
                       for path in ("terrain", "mesh", "fragment")]
             print(look, name, "18% lit / shade (ground, mesh, fragment)", *values)

@@ -21,6 +21,21 @@ def test_card():
 
 
 class TestLightMeter(unittest.TestCase):
+    def test_sweep_uses_open_road_and_honours_explicit_site(self):
+        self.assertEqual(meter.options([]).centre, (5660, 272, 3220))
+        self.assertEqual(meter.options(["--sweep"]).centre, (6256, 272, 3250))
+        custom = meter.options(["--sweep", "--centre", "10", "20", "30"])
+        self.assertEqual(tuple(custom.centre), (10, 20, 30))
+        self.assertIsNone(custom.max_gap)
+
+    def test_peak_gap_includes_terrain_against_fragment(self):
+        rows = meter.measure(test_card())
+        self.assertEqual(meter.assessment(rows, 14)["warnings"], [])
+        result = meter.assessment(rows, 13.99)
+        self.assertEqual(result["max_gap"], 14.)
+        self.assertEqual(result["worst_chip"][0], "lit")
+        self.assertIn("luma gap", result["warnings"][0])
+
     def test_matched_regions_and_sign(self):
         rows = meter.measure(test_card())
         self.assertEqual(meter.inspect(rows), [])
@@ -50,7 +65,7 @@ class TestLightMeter(unittest.TestCase):
                 self.assertGreater(row[path]["pixels"], 100)
 
     def test_camera_sweep_keeps_card_centred_and_has_enough_samples(self):
-        centre = (5660, 272, 3220)
+        centre = meter.SWEEP_CENTRE
         views = meter.play_views(centre)
         self.assertEqual(views["close"][:6], views["playarmy"][:6])
         self.assertEqual(views["pullback"][6:], views["playarmy"][6:])
