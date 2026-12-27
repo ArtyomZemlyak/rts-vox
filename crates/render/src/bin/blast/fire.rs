@@ -96,6 +96,7 @@ pub struct Effects {
     shell_fired: Vec<u32>,
     deaths: Vec<wreck::Flash>,
     fuel_lights: Vec<wreck::Flame>,
+    fuel_primed: bool,
     strikes: std::collections::VecDeque<(sim_core::blast::battle::Impact, u32)>,
     particles: Vec<Particle>,
     tracers: Vec<Tracer>,
@@ -306,6 +307,7 @@ impl Effects {
         self.shell_fired.clear();
         self.deaths.clear();
         self.fuel_lights.clear();
+        self.fuel_primed = false;
         self.strikes.clear();
         self.particles.clear();
         self.tracers.clear();
@@ -350,6 +352,43 @@ impl Effects {
                 .map(|u| u.status.alive),
         );
     }
+    // A paused snapshot has current combustion but no newly completed tick.
+    // Seed only these continuous sources. Replaying a full capture here would
+    // also repeat impacts, fragments and deaths or consume a timeline tick.
+    pub(super) fn prime_paused_fuel(&mut self, sim: &BlastRange) {
+        if self.fuel_primed || self.timeline.tick.is_some() || sim.tick == 0 {
+            return;
+        }
+        self.fuel_primed = true;
+        self.capture_fuel(sim, timeline::seconds(sim.tick, 0.0));
+    }
+
+    fn capture_fuel(&mut self, sim: &BlastRange, now: f32) {
+        self.fuel_lights.clear();
+        for source in sim.combustion.sources(&sim.units, &sim.matter) {
+            let mut at = point(source.at);
+            if let Some(id) = source.unit {
+                // Internal compartment fire vents at the roof above the actual
+                // reservoir; released fuel burns at its physical spill position.
+                let u = &sim.units[id];
+                let [x, _, z] = sim.combustion.reservoir_cell(u).map(usize::from);
+                let vol = &u.body.vol;
+                if x < usize::from(vol.nx) && z < usize::from(vol.nz) {
+                    if let Some(y) = (0..usize::from(vol.ny)).rev().find(|&y| vol.get(x, y, z)) {
+                        let p = u.pose.world([
+                            fx::Fx::from_ratio((x * 2 + 1) as i32, 2),
+                            fx::Fx::from_int(y as i32 + 1),
+                            fx::Fx::from_ratio((z * 2 + 1) as i32, 2),
+                        ]);
+                        at = point([p.x, p.y, p.z]);
+                    }
+                }
+            }
+            let motion = point(source.spill_velocity) * sim_core::TICKS_PER_SECOND as f32;
+            self.burning_fuel(sim, at, motion, now, source.intensity_milli);
+        }
+    }
+
     fn cold_aftermath(&mut self, at: Vec3, now: f32) {
         // No death light, hot particles or generic wreck flash. Real reservoirs
         // and spills are rendered separately by the combustion source pass.
@@ -1034,29 +1073,7 @@ impl Effects {
                 self.plume(at, now, false, 0.85);
             }
         }
-        self.fuel_lights.clear();
-        for source in sim.combustion.sources(&sim.units, &sim.matter) {
-            let mut at = point(source.at);
-            if let Some(id) = source.unit {
-                // Internal compartment fire vents at the roof above the actual
-                // reservoir; released fuel burns at its physical spill position.
-                let u = &sim.units[id];
-                let [x, _, z] = sim.combustion.reservoir_cell(u).map(usize::from);
-                let vol = &u.body.vol;
-                if x < usize::from(vol.nx) && z < usize::from(vol.nz) {
-                    if let Some(y) = (0..usize::from(vol.ny)).rev().find(|&y| vol.get(x, y, z)) {
-                        let p = u.pose.world([
-                            fx::Fx::from_ratio((x * 2 + 1) as i32, 2),
-                            fx::Fx::from_int(y as i32 + 1),
-                            fx::Fx::from_ratio((z * 2 + 1) as i32, 2),
-                        ]);
-                        at = point([p.x, p.y, p.z]);
-                    }
-                }
-            }
-            let motion = point(source.spill_velocity) * sim_core::TICKS_PER_SECOND as f32;
-            self.burning_fuel(sim, at, motion, now, source.intensity_milli);
-        }
+        self.capture_fuel(sim, now);
         self.heat_spots.clear();
         let mut warmest = vec![None; sim.units.len()];
         let mut raw_spots = Vec::new();
@@ -3405,6 +3422,51 @@ mod tests {
         assert_eq!(fx.deaths.len(), DEATH_LIGHTS);
         assert_eq!(fx.deaths.last().unwrap().at.x, 99.0);
     }
+    #[test]
+    fn loading_a_paused_spill_seeds_just_the_live_fuel_once() {
+        let cfg = config(false, true);
+        let mut a = BlastRange::with_layout(cfg, effects_battle_layout()).unwrap();
+        a.start_free_control().unwrap();
+        let unit = &a.units[0];
+        let at = unit.world_pos(a.combustion.reservoir_cell(unit).map(usize::from));
+        assert!(a.scenario_charge(at, 1000));
+        for _ in 0..3 {
+            a.step();
+        }
+        let mut sim = BlastRange::restore(cfg, &a.snapshot()).unwrap();
+        let before = sim.state_hash();
+        assert_eq!(before, a.state_hash());
+        let sources = sim.combustion.sources(&sim.units, &sim.matter);
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].unit.is_none());
+        let mut effects = Effects::default();
+        effects.prime_paused_fuel(&sim);
+        assert!(effects.particles.iter().any(|p| p.fuel));
+        assert_eq!(effects.fuel_lights.len(), 1);
+        assert!(effects.deaths.is_empty() && effects.nuclear.is_empty());
+        assert!(effects.timeline.tick.is_none() && effects.tracers.is_empty());
+        let seeded = effects.replay_particles();
+        for _ in 0..12 {
+            effects.prime_paused_fuel(&sim);
+        }
+        assert_eq!(effects.replay_particles(), seeded);
+        assert_eq!(effects.fuel_lights.len(), 1);
+        assert_eq!(sim.state_hash(), before);
+        effects.clear();
+        effects.prime_paused_fuel(&sim);
+        assert_eq!(effects.replay_particles(), seeded);
+        effects.before(&sim);
+        sim.step();
+        effects.capture(&sim);
+        let active = effects.replay_particles();
+        let mut replay = Effects::default();
+        replay.restore_replay(effects);
+        replay.prime_paused_fuel(&sim);
+        assert_eq!(replay.replay_particles(), active);
+        assert_eq!(replay.timeline.tick, Some(sim.tick));
+        assert_eq!(replay.fuel_lights.len(), 1);
+    }
+
     #[test]
     fn healthy_damaged_and_destroyed_units_have_distinct_effects() {
         let mut r = BlastRange::new(config(true, false));

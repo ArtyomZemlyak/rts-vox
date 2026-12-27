@@ -3681,6 +3681,7 @@ fn advance(
                 false,
             );
         }
+        fire_fx.prime_paused_fuel(&scene.sim);
         gas.ground_detail.observe_sim(&scene.sim, scene.generation);
         fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         return;
