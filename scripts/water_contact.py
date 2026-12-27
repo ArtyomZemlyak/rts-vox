@@ -22,7 +22,7 @@ else:
     import world_capture as capture
     from world_files import finish
 
-N = 72
+N = capture.CONTACT_SAMPLES
 RATE = 20
 FIRST = 5
 END = 69
@@ -88,6 +88,20 @@ def analyze(root, name):
     verify(rows, split)
     return rows
 
+def capture_pair(scene, exe, root, contact, pose):
+    """Use one frozen background for the full control and depth sequences."""
+    if root.exists() and any(root.iterdir()):
+        raise ValueError(f"Choose an empty water pair folder, found {root}")
+    capture.capture_scene(scene, exe, root, "golden",
+                          {f"{i:04}":pose for i in range(2*N)}, "1280,720",
+                          zone=7, water_contact=(*contact, "pair"), interval=2)
+    for offset, mode in enumerate(METHODS):
+        (root/mode).mkdir()
+        for i in range(N):
+            (root/f"{offset*N+i:04}.png").rename(frame(root,mode,i))
+    return views.fingerprint(root/"capture.log")
+
+
 def render(scene, exe, out, encoder, names):
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"Choose an empty water test folder, found {out}")
@@ -102,10 +116,9 @@ def render(scene, exe, out, encoder, names):
         title, contact, pose = TESTS[name]
         root = out/name
         movies = {}
+        paired_log = capture_pair(scene, exe, root, contact, pose)
+        rows = analyze(root,name)
         for mode in METHODS:
-            capture.capture_scene(scene,exe,root/mode,"golden",
-                                  {f"{i:04}":pose for i in range(N)}, "1280,720",
-                                  zone=7, water_contact=(*contact,mode), interval=2)
             files = [frame(root,mode,i) for i in range(N)]
             movie = root/f"{mode}.mp4"
             film.encode(encoder,movie,files,RATE,SIZE)
@@ -113,8 +126,8 @@ def render(scene, exe, out, encoder, names):
             subprocess.run([sys.executable,"-B",views.ROOT/"scripts/image-preview.py",
                             *(files[i] for i in MARKS),"--max-dimension","1088"],
                            stdout=subprocess.DEVNULL,check=True)
-        rows = analyze(root,name)
-        output["trials"][name] = dict(pose=pose,cell=contact,rows=rows,movies=movies)
+        output["trials"][name] = dict(pose=pose,cell=contact,rows=rows,movies=movies,
+                                     paired_log=paired_log)
 
         def photo(mode, i):
             path = frame(root, mode, i)
@@ -131,9 +144,11 @@ def render(scene, exe, out, encoder, names):
                        f"больше 12 из 255 слева у {old} пикселей, справа у {new}.")
             images.append(dict(id=f"{i:04}",title=label,camera=pose,description=msg,
                                before=photo("ring",i),**photo("flux",i)))
-        pages.append(dict(id=name,title=title,images=images,previous="Кольца",
+        clips = [dict(title=caption, path=(root/f"{m}.mp4").relative_to(out).as_posix())
+                 for m,caption in zip(METHODS, ("Кольца", "Волна по глубине"), strict=True)]
+        pages.append(dict(id=name,title=title,images=images,contactVideos=clips,previous="Кольца",
                           current="Волна по глубине",brand="Реакция воды",
-                          note="Один и тот же кадр игры на паузе. Меняется только время с момента касания."))
+                          note="Мир на паузе · 72 отсчёта по 50 мс · В режиме сравнения слева показаны кольца."))
     if inputs != {path.name: views.fingerprint(path) for path in (scene,exe)}:
         raise ValueError("Inputs changed during the paired native test")
     views.write_page(out/"index.html", pages)

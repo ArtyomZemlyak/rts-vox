@@ -526,6 +526,16 @@ fn init_volumetric_mist_gpu(
     });
 }
 
+fn temporal_settings(quality: f32, history: bool, frame: u32, reference: bool) -> Vec4 {
+    // An optical A/B still raymarches the mist. A fixed sample phase with
+    // no history avoids both drift and carry-over from the first trajectory.
+    if reference {
+        Vec4::new(0.0, 0.16, 0.0, quality)
+    } else {
+        Vec4::new(if history { 1.0 } else { 0.0 }, 0.16, (frame & 63) as f32, quality)
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare_volumetric_mist(
     mut commands: Commands,
@@ -658,11 +668,8 @@ fn prepare_volumetric_mist(
                     1.0,
                 ),
                 scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
-                temporal_cfg: Vec4::new(
-                    if continuous { 1.0 } else { 0.0 },
-                    0.16,
-                    (fi & 63) as f32,
-                    params.world_quality.z,
+                temporal_cfg: temporal_settings(
+                    params.world_quality.z, continuous, fi, gas.optical_reference,
                 ),
             };
             v.uniform_offset = gpu.uniforms.push(&u);
@@ -705,11 +712,8 @@ fn prepare_volumetric_mist(
                 1.0,
             ),
             scatter_cfg: Vec4::new(prof.hg_g, prof.god_ray_gain, prof.ambient_gain, sun_vis),
-            temporal_cfg: Vec4::new(
-                if history_valid { 1.0 } else { 0.0 },
-                0.16,
-                (frame_idx & 63) as f32,
-                params.world_quality.z,
+            temporal_cfg: temporal_settings(
+                params.world_quality.z, history_valid, frame_idx, gas.optical_reference,
             ),
         };
         created.uniform_offset = gpu.uniforms.push(&u);
@@ -934,6 +938,15 @@ impl Plugin for VolumetricMistPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optical_pairs_keep_rays_but_never_mix_the_previous_exposure() {
+        let start = temporal_settings(2., false, 0, true);
+        assert_eq!(start, Vec4::new(0., 0.16, 0., 2.));
+        assert_eq!(temporal_settings(2., true, 127, true), start);
+        assert_eq!(temporal_settings(2., true, 127, false), Vec4::new(1., 0.16, 63., 2.));
+        assert_eq!(temporal_settings(1., false, 65, false), Vec4::new(0., 0.16, 1., 1.));
+    }
 
     #[test]
     fn equal_density_fog_samples_cover_the_same_mass_in_both_view_directions() {

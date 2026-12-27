@@ -9,9 +9,36 @@ fn load() -> Water {
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(&bytes[..8], b"RTSWATR1");
     assert_eq!(bytes.len(), 32 + 16 * 160136);
-    assert_eq!(&bytes[8..16], &0xdfe045fa40224375u64.to_le_bytes());
+    // The survey hash changes when a dry ridge or forest is edited. Check
+    // both the *current* map key and the unchanged liquid fixture, so a
+    // terrain change never makes us silently accept a different body of water.
+    let world = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let raw = modding::range::RangeLayout::from_ron(
+        &std::fs::read_to_string(world.join("range-proving-ground-v2.ron")).unwrap(),
+    )
+    .unwrap();
+    let editor = modding::range::RangeEditor::from_ron(
+        &std::fs::read_to_string(world.join("range-editor.ron")).unwrap(),
+    )
+    .unwrap();
+    let ground = raw
+        .ground_level
+        .max(sim_core::blast::FLOOR + editor.subsoil_units);
+    let map = raw.with_ground_level(ground).unwrap();
+    let key = modding::ground_survey::terrain_key(&map);
+    assert_eq!(
+        &bytes[8..16],
+        &key.to_le_bytes(),
+        "stale Proving Ground dump"
+    );
+    assert_eq!(
+        modding::ground_survey::checksum([&bytes[32..]]),
+        0x5297_e33c_5eda_8ca9,
+        "review the pool geometry, contact positions and volume tolerances"
+    );
     let mut water = Water::new();
     let word = |cell: &[u8], i: usize| u32::from_le_bytes(cell[i..i + 4].try_into().unwrap());
+    assert_eq!([16, 20, 24].map(|i| word(&bytes, i)), map.size);
     assert_eq!(word(&bytes, 28), water.tuning.units_per_voxel);
     for cell in bytes[32..].chunks_exact(16) {
         let p = [word(cell, 0), word(cell, 4), word(cell, 8)];
@@ -68,9 +95,11 @@ fn real_contact_budget() {
                     }
                 }
                 assert_eq!(snap.words().len(), 1 + n * STRIDE);
-                assert!(!player
-                    .sample(1, &water, t, events.iter().copied())
-                    .changed(&snap));
+                assert!(
+                    !player
+                        .sample(1, &water, t, events.iter().copied())
+                        .changed(&snap)
+                );
                 for (i, p) in player.patches.iter().enumerate() {
                     let g = &p.grid;
                     assert_eq!(p.tick, frame);

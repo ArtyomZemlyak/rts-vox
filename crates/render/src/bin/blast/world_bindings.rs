@@ -165,6 +165,10 @@ pub(super) fn camera_count() -> usize {
     witnesses().len()
 }
 
+pub(super) fn fixed_camera() -> bool {
+    witnesses().windows(2).all(|pair| pair[0] == pair[1])
+}
+
 pub(super) fn profile_camera() -> Option<[f32; 8]> {
     witnesses().first().copied()
 }

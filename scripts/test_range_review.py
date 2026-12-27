@@ -48,6 +48,25 @@ class ReviewInputs(unittest.TestCase):
             self.assertEqual(measure.call_count, 2)
             with self.assertRaises(ValueError):
                 review.check_contact(root, dict(inputs,engine="aa"))
+            for name, (_,cell,_) in c.TESTS.items():
+                x,y,z = cell
+                log = root/name/"capture.log"
+                log.write_text(f"WATER_CONTACT mode=pair pos={[x+.5, y, z+.5]}\nCAPTURE complete: 144 images")
+                data["trials"][name]["paired_log"] = review.fingerprint(log)
+            path.write_text(json.dumps(data))
+            self.assertEqual(review.check_contact(root, inputs), result)
+            original = log.read_text()
+            for stale in (original.replace("144","72"), original.replace("pair","ring")):
+                log.write_text(stale)
+                data["trials"][name]["paired_log"] = review.fingerprint(log)
+                path.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    review.check_contact(root, inputs)
+            log.write_text(original)
+            with self.assertRaises(ValueError):
+                review.check_contact(root, inputs)
+            data["trials"][name]["paired_log"] = review.fingerprint(log)
+            path.write_text(json.dumps(data))
             measure.return_value = {"different": []}
             with self.assertRaises(ValueError):
                 review.check_contact(root, inputs)

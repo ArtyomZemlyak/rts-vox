@@ -155,6 +155,34 @@ class CaptureTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No water contact"):
                 capture_study(hit)
 
+    def test_water_pair_requires_one_fixed_optical_reference(self):
+        from unittest.mock import patch
+        out = self.log.parent / "result"
+        def shoot(n, *, moved=False, aa="spatial"):
+            poses = {str(i): (1,5,8,2,2,0,0,45) for i in range(n)}
+            if moved:
+                poses["72"] = (2,5,8,2,2,0,0,45)
+            capture.capture_scene("scene", "exe", out, "golden", poses, "1280,720",
+                                  water_contact=(60,12,64,"pair"), interval=2, aa=aa)
+        with patch.object(capture,"run_capture") as run:
+            for n in (143,145):
+                with self.assertRaisesRegex(ValueError, "144 identical"):
+                    shoot(n)
+            with self.assertRaisesRegex(ValueError, "144 identical"):
+                shoot(144, moved=True)
+            with self.assertRaisesRegex(ValueError, "spatial AA"):
+                shoot(144, aa="temporal")
+            run.assert_not_called()
+            def inspect(cmd,env,log):
+                self.assertIn("--paused", cmd)
+                self.assertEqual(cmd[cmd.index("--water-contact")+1], "60,12,64,pair")
+                self.assertEqual(len(env["RTS_VOX_WORLD_CAMERA"].split("|")), 144)
+                log.write_text("CAPTURE complete\nWATER_CONTACT mode=ring pos=[60.5, 12.0, 64.5]")
+            run.side_effect = inspect
+            with self.assertRaisesRegex(RuntimeError, "No water contact"):
+                shoot(144)
+            run.assert_called_once()
+
     def test_water_log_rejects_wrong_cell_or_duplicate_marker(self):
         pos = (60, 12, 64, "flux")
         hit = "WATER_CONTACT mode=flux pos=[60.5, 11.75, 64.5]"

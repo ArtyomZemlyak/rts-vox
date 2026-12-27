@@ -170,9 +170,16 @@ def check_contact(folder, inputs):
         root = folder/name
         _, cell, pose = contact.TESTS[name]
         require(trial["cell"] == list(cell) and trial["pose"] == list(pose), root)
+        if "paired_log" in trial:
+            capture_log = root/"capture.log"
+            require(fingerprint(capture_log) == trial["paired_log"], root)
+            log = capture_log.read_text(encoding="utf-8", errors="replace")
+            require(contact.capture.contact_logged(log, (*cell,"pair"))
+                    and f"CAPTURE complete: {2*contact.N} images" in log, root)
         for mode in contact.METHODS:
-            log = (root/mode/"capture.log").read_text(encoding="utf-8", errors="replace")
-            require(contact.capture.contact_logged(log, (*cell,mode)) and "CAPTURE complete" in log, root)
+            if "paired_log" not in trial:  # Archived runs used two processes.
+                log = (root/mode/"capture.log").read_text(encoding="utf-8", errors="replace")
+                require(contact.capture.contact_logged(log, (*cell,mode)) and "CAPTURE complete" in log, root)
             require(fingerprint(root/f"{mode}.mp4") == trial["movies"][mode], root)
             for i in contact.MARKS:
                 path = contact.frame(root,mode,i).with_suffix(".preview.jpg")

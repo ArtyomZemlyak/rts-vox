@@ -970,7 +970,7 @@ fn main() {
                 i += 1;
                 water_study = args.get(i).and_then(|s| water_probe::Settings::parse(s));
                 if water_study.is_none() {
-                    eprintln!("--water-contact expects X,Y,Z,ring or X,Y,Z,flux at the water surface (dm)");
+                    eprintln!("--water-contact expects X,Y,Z,ring|flux|pair at the water surface (dm)");
                     std::process::exit(2);
                 }
             }
@@ -1266,9 +1266,11 @@ fn main() {
     );
     let recording = Recording::new(record_dir, record_seconds).expect("record setup");
     assert!(!clean_capture || out.is_some(), "--clean-capture requires --capture or --shots");
-    if water_study.is_some() && (!all_frames || out.is_none() || !pause_at_start
-        || meter.is_some() || world_bindings::camera_count() < 6) {
-        eprintln!("--water-contact needs --paused --capture and at least six camera samples, without --light-meter");
+    if water_study.as_ref().is_some_and(|study| {
+        !all_frames || out.is_none() || !pause_at_start || meter.is_some()
+            || !study.accepts(world_bindings::camera_count(), world_bindings::fixed_camera(), temporal_aa)
+    }) {
+        eprintln!("--water-contact needs --paused --capture without --light-meter and at least six camera samples. Pair needs exactly 144 identical cameras with spatial AA.");
         std::process::exit(2);
     }
     if meter.is_some() && out.is_none() {

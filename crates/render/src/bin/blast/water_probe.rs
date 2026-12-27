@@ -3,9 +3,42 @@
 //! materials and wind stay fixed while the response advances at 20 Hz.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Ring,
+    Flux,
+    Pair,
+}
+
+const SAMPLES: usize = 72;
+const LEAD: usize = 5;
+
+impl Mode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ring => "ring",
+            Self::Flux => "flux",
+            Self::Pair => "pair",
+        }
+    }
+
+    // One loading of the same world is important even when the wind is
+    // stopped. Coincident leaf cards can win different depth ties on reload.
+    fn sample(self, captured: usize) -> Option<(bool, usize)> {
+        let (flux, local) = match self {
+            Self::Ring => (false, captured),
+            Self::Flux => (true, captured),
+            Self::Pair if captured < SAMPLES => (false, captured),
+            Self::Pair if captured < 2 * SAMPLES => (true, captured - SAMPLES),
+            Self::Pair => return None,
+        };
+        Some((flux, local.checked_sub(LEAD)?))
+    }
+}
+
 pub(super) struct Settings {
     cell: [u16; 3],
-    flux: bool,
+    mode: Mode,
 }
 
 impl Settings {
@@ -13,12 +46,20 @@ impl Settings {
         let mut fields = text.split(',');
         let mut coord = || fields.next()?.parse::<u16>().ok().filter(|n| *n <= 16384);
         let cell = [coord()?, coord()?, coord()?];
-        let flux = match fields.next()? {
-            "flux" => true,
-            "ring" => false,
+        let mode = match fields.next()? {
+            "flux" => Mode::Flux,
+            "ring" => Mode::Ring,
+            "pair" => Mode::Pair,
             _ => return None,
         };
-        (cell[1] > 0 && fields.next().is_none()).then_some(Self { cell, flux })
+        (cell[1] > 0 && fields.next().is_none()).then_some(Self { cell, mode })
+    }
+
+    pub(super) fn accepts(&self, count: usize, fixed_camera: bool, temporal: bool) -> bool {
+        match self.mode {
+            Mode::Pair => count == 2 * SAMPLES && fixed_camera && !temporal,
+            _ => count >= LEAD + 1,
+        }
     }
 
     pub(super) fn contact(self, sim: &BlastRange) -> Option<Probe> {
@@ -29,13 +70,10 @@ impl Settings {
             return None;
         }
         let at = effects.shell_splashes(0.0).next()?.at;
-        println!(
-            "WATER_CONTACT mode={} pos={at:?}",
-            if self.flux { "flux" } else { "ring" }
-        );
+        println!("WATER_CONTACT mode={} pos={at:?}", self.mode.label());
         Some(Probe {
             effects,
-            flux: self.flux,
+            mode: self.mode,
         })
     }
 }
@@ -43,7 +81,7 @@ impl Settings {
 #[derive(Resource)]
 pub(super) struct Probe {
     effects: fire::Effects,
-    flux: bool,
+    mode: Mode,
 }
 
 impl Probe {
@@ -53,7 +91,8 @@ impl Probe {
         gas: &mut GasInput,
         waves: &mut render::gas::water_waves::Player,
     ) {
-        let Some(tick) = scene.captured.checked_sub(5) else {
+        gas.optical_reference = self.mode == Mode::Pair;
+        let Some((flux, tick)) = self.mode.sample(scene.captured) else {
             gas.params.ripples.fill(Vec4::ZERO);
             gas.water_waves = default();
             waves.reset();
@@ -62,7 +101,7 @@ impl Probe {
         let age = tick as f32 / sim_core::TICKS_PER_SECOND as f32;
         self.effects
             .publish_surface(&scene.sim, &mut gas.params, age);
-        gas.water_waves = if self.flux {
+        gas.water_waves = if flux {
             waves.sample(
                 scene.generation,
                 &scene.sim.water,
@@ -73,6 +112,31 @@ impl Probe {
             default()
         };
     }
+}
+
+#[test]
+fn paired_contact_has_two_identical_ages_and_an_independent_preroll() {
+    assert!(Settings::parse("3716,312,4151,pair").is_some());
+    for i in 0..SAMPLES {
+        assert_eq!(Mode::Pair.sample(i), Mode::Ring.sample(i));
+        assert_eq!(Mode::Pair.sample(i + SAMPLES), Mode::Flux.sample(i));
+    }
+    assert_eq!(Mode::Pair.sample(4), None);
+    assert_eq!(Mode::Pair.sample(5), Some((false, 0)));
+    assert_eq!(Mode::Pair.sample(69), Some((false, 64)));
+    assert_eq!(Mode::Pair.sample(76), None);
+    assert_eq!(Mode::Pair.sample(77), Some((true, 0)));
+    assert_eq!(Mode::Pair.sample(141), Some((true, 64)));
+    assert_eq!(Mode::Pair.sample(144), None);
+    let pair = Settings::parse("3716,312,4151,pair").unwrap();
+    assert!(pair.accepts(144, true, false));
+    assert!(!pair.accepts(145, true, false));
+    assert!(!pair.accepts(143, true, false));
+    assert!(!pair.accepts(144, false, false));
+    assert!(!pair.accepts(144, true, true));
+    let flux = Settings::parse("3716,312,4151,flux").unwrap();
+    assert!(flux.accepts(6, false, true));
+    assert!(!flux.accepts(5, true, false));
 }
 
 #[test]

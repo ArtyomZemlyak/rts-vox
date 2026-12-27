@@ -17,6 +17,62 @@ def pair():
 
 
 class WaterContact(unittest.TestCase):
+    def test_pair_uses_one_load_and_keeps_all_native_frames_in_order(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        _, cell, pose = c.TESTS["split"]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)/"split"
+            def capture(scene, exe, out, look, route, size, **kwargs):
+                self.assertEqual(kwargs["water_contact"], (*cell, "pair"))
+                self.assertEqual(list(route.values()), [pose] * 144)
+                out.mkdir()
+                (out/"capture.log").write_bytes(b"native")
+                for i,key in enumerate(route):
+                    (out/f"{key}.png").write_bytes(bytes([i]))
+            with patch.object(c.capture, "capture_scene", side_effect=capture) as run:
+                log = c.capture_pair("scene","exe",root,cell,pose)
+                run.assert_called_once()
+                self.assertEqual(log, c.views.fingerprint(root/"capture.log"))
+                for j,mode in enumerate(("ring","flux")):
+                    for i in range(72):
+                        self.assertEqual(c.frame(root,mode,i).read_bytes(), bytes([j*72+i]))
+                with self.assertRaisesRegex(ValueError, "empty water pair"):
+                    c.capture_pair("scene","exe",root,cell,pose)
+                run.assert_called_once()
+
+    def test_comparison_links_each_of_the_two_recordings_to_the_right_pool(self):
+        import json
+        import re
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        def encode(_, video, files, rate, size):
+            self.assertEqual(len(files), 72)
+            self.assertEqual(rate, 20)
+            self.assertEqual(size, (1280,720))
+            video.write_bytes(b"synthetic movie")
+        def take(_, __, root, contact, pose):
+            root.mkdir()
+            return "paired"
+        with TemporaryDirectory() as tmp, patch.object(c, "capture_pair", side_effect=take), \
+                patch.object(c, "analyze", return_value=pair()), \
+                patch.object(c.film, "encode", side_effect=encode), patch.object(c.subprocess,"run"):
+            home = Path(tmp)
+            scene, exe = home/"test.ron", home/"engine"
+            scene.write_bytes(b"scene")
+            exe.write_bytes(b"engine")
+            out = home/"study"
+            c.render(scene, exe, out, None, list(c.TESTS))
+            page = (out/"index.html").read_text(encoding="utf-8")
+            payload = json.loads(re.search(r"const gallery = (\[.*\]);", page).group(1))
+            self.assertEqual(len(payload), 2)
+            for item in payload:
+                self.assertEqual([link["path"] for link in item["contactVideos"]],
+                                 [f"{item['id']}/{m}.mp4" for m in c.METHODS])
+                self.assertTrue(all((out/link["path"]).is_file() for link in item["contactVideos"]))
+
     def test_strictly_greater_threshold_and_zero_for_upper_pool(self):
         image = np.zeros((720,4,3), "i2")
         changed = image.copy()

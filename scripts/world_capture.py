@@ -13,6 +13,7 @@ EXE = ROOT / "target/release" / ("blast.exe" if os.name == "nt" else "blast")
 
 
 FAILURES = (b"panicked", b"ERROR", b"DeviceLost")
+CONTACT_SAMPLES = 72
 
 
 def contact_logged(data, expected):
@@ -112,11 +113,16 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     if not route or aa not in {"spatial", "temporal"}:
         raise ValueError("Expected a camera and a supported AA mode")
     if water_contact is not None:
-        if (len(water_contact) != 4 or water_contact[3] not in ("ring","flux")
+        if (len(water_contact) != 4 or water_contact[3] not in ("ring","flux","pair")
                 or not all(type(v) is int and 0 <= v <= 16384 for v in water_contact[:3])
                 or water_contact[1] == 0 or len(route) < 6
                 or battle_frames is not None or meter is not None):
-            raise ValueError("Water contact needs X,Y,Z,ring|flux and at least six paused frames")
+            raise ValueError("Water contact needs X,Y,Z,ring|flux|pair and at least six paused frames")
+        if water_contact[3] == "pair":
+            pose = next(iter(route.values()))
+            if (aa != "spatial" or pose is None or len(route) != 2 * CONTACT_SAMPLES
+                    or any(p != pose for p in route.values())):
+                raise ValueError("A water pair needs 144 identical cameras and spatial AA")
     if battle_frames is not None:
         if (len(route) != 1 or meter is not None or interval is not None
                 or not isinstance(battle_frames, int) or not 1 <= battle_frames <= 9999):

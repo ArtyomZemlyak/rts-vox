@@ -345,6 +345,9 @@ pub struct GasInput {
     data_frame: Option<usize>,
     /// Unified 64-slot dynamic combat lights ranked on CPU for `tile_lights` and radiance cache GI.
     pub combat_lights: radiance_cache::CombatLightInput,
+    /// Fixed-camera optical A/B only. Hold irradiance and sample mist at a
+    /// constant phase while the isolated effect advances. Independent of pause.
+    pub optical_reference: bool,
     /// Compact `32 x 32` sampled terrain elevation grid extracted from `terrain_column_top`
     /// so `radiance_cache::prepare` anchors focus Y to actual visible mountain/ground relief.
     pub(crate) coarse_heights: radiance_cache::CoarseTerrainHeights,
@@ -403,6 +406,7 @@ impl Default for GasInput {
             trace: None,
             data_frame: None,
             combat_lights: default(),
+            optical_reference: false,
             coarse_heights: default(),
         }
     }
@@ -499,6 +503,7 @@ impl ExtractResource for GasInput {
             trace: None,
             data_frame: source.trace.as_ref().map(|t| t.tag.row),
             combat_lights: source.combat_lights.clone(),
+            optical_reference: source.optical_reference,
             coarse_heights: if source.terrain_valid {
                 radiance_cache::CoarseTerrainHeights::from_window(
                     source.window,
@@ -855,6 +860,16 @@ pub struct GasPlugin;
 #[cfg(test)]
 mod window_tests {
     use super::*;
+    #[test]
+    fn optical_reference_is_off_by_default_and_explicitly_extracted() {
+        let mut source = GasInput::default();
+        assert!(!GasInput::extract_resource(&source).optical_reference);
+        source.optical_reference = true;
+        assert!(GasInput::extract_resource(&source).optical_reference);
+        source.optical_reference = false;
+        assert!(!GasInput::extract_resource(&source).optical_reference);
+    }
+
     #[test]
     fn lagging_journal_preserves_every_edit_without_growing_with_repeats() {
         let mut source = GasInput {

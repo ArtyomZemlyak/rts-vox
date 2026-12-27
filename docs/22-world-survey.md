@@ -423,16 +423,19 @@ python -B -m unittest scripts.test_water_lab
 
 ### Касание в клиенте
 
-Проба вызывает тот же обработчик входа в воду, что и снаряд. `--water-contact X,Y,Z,ring|flux` действует только с `--paused --capture` и серией камер. Клиент не стреляет и не двигает симуляцию. Скрипт ставит одинаковую камеру на 72 отсчёта по 50 мс и использует две позиции. Дождитесь окончания всех четырёх проходов, чтобы сравнить полный цикл от покоя до покоя. Нужен FFmpeg с libx264. Каталог для новой серии должен быть свободен.
+Проба вызывает тот же обработчик входа в воду, что и снаряд. Клиент принимает `--water-contact X,Y,Z,ring|flux|pair` с `--paused --capture` и серией камер. Выстрела и шага симуляции нет. Отдельные `ring` и `flux` позволяют воспроизводить исходные опыты. Для сравнения применяется `pair` с пространственным сглаживанием и 144 одинаковыми позициями. При одной загрузке сначала записываются кольца, затем волна по глубине. В каждом отрезке 72 отсчёта по 50 мс. Пять отсчётов до контакта и три после затухания должны полностью совпасть с первым кадром.
+
+У пруда и у пары луж свои запуски. Скрипт запускает их последовательно, делит кадры без перекодирования, проверяет пиксели каждого PNG и создаёт четыре коротких ролика. Хеш единого лога каждой пары записан в `paired_log`. Старые отчёты проверяются по двум отдельным логам. Нужен FFmpeg с libx264 и свободный каталог. Для одного места можно добавить `--tests split` или `--tests pond`. Для публикации нужны оба.
 
 ```powershell
-python -B -m unittest scripts.test_water_contact scripts.test_world_capture
-python -B scripts/water_contact.py --out out/proving-ground-next/contact --ffmpeg (Get-Command ffmpeg).Source
-$env:RTS_WATER_SAMPLE = (Resolve-Path out/liquid.bin).Path
-.\scripts\cargo-local.ps1 test --locked --profile sim-test -j4 -p render --lib real_contact_budget -- --ignored --nocapture
+python -B -m unittest scripts.test_water_contact scripts.test_world_capture scripts.test_range_review
+python -B scripts/world_guard.py --min-disk 40 -- python -B scripts/water_contact.py --out out/pg-contact --ffmpeg (Get-Command ffmpeg).Source
+python -B scripts/world_guard.py --min-disk 40 -- target/sim-test/landscape-sample.exe data/range-proving-ground-v2.ron --water out/pg-liquid.bin
+$env:RTS_WATER_SAMPLE = (Resolve-Path out/pg-liquid.bin).Path
+.\scripts\cargo-local.ps1 test --locked --profile sim-test -j1 -p render --lib real_contact_budget -- --ignored --nocapture --test-threads=1
 ```
 
-[Нативное сравнение](../out/proving-ground-next/contact/index.html) показывает удар в пруду и тест сухого перешейка. [Таблица и хеши](../out/proving-ground-next/contact/results.json) сохраняют результаты по кадрам. Численный тест CPU ожидает выгрузку Полигона с ключом `dfe045fa40224375`, изначально полными 160 136 клетками и 4096 единицами объёма на литр. При правке карты подготовьте новый образец и пересмотрите эти условия вместе с контрольными координатами. [Результаты и ограничения](24-graphics-radar.md#как-волна-ведёт-себя-в-движке).
+[Нативное сравнение](../out/proving-ground-next/contact/index.html) показывает удар в пруду и тест сухого перешейка. [Таблица и хеши](../out/proving-ground-next/contact/results.json) сохраняют результаты по кадрам. В ручной [проверке процессора](../crates/render/src/gas/water_waves_budget.rs) ключ проверяется по текущему RON с учётом уровня грунта редактора. Размер карты, объём каждой из 160 136 ячеек и контрольная сумма всех записей проверяются отдельно. После изменения сухого рельефа заново выгрузите воду. Если менялся сам водоём, пересмотрите ячейки удара, положение сухой полосы и численные ограничения. [Результаты и ограничения](24-graphics-radar.md#как-волна-ведёт-себя-в-движке).
 
 ## Единый просмотр сборки
 

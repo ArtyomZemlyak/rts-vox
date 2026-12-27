@@ -956,6 +956,7 @@ pub(crate) struct RadianceCache {
     was_enabled: bool,
     pub enabled: bool,
     pub ready: bool,
+    hold_irradiance: bool,
     updated_this_frame: bool,
 }
 
@@ -1070,6 +1071,7 @@ pub(crate) fn init(
         was_enabled: false,
         enabled: false,
         ready: false,
+        hold_irradiance: false,
         updated_this_frame: false,
     });
 }
@@ -1181,6 +1183,15 @@ pub fn terrain_patches_world_aabbs(
         }
     }
     out
+}
+
+const FULL_BUDGET_FRAMES: u32 = 16;
+
+// Only a fixed optical reference may stop refreshing the cache. Count
+// *committed* updates, not app frames: shaders can be compiling at startup.
+// The buffers, exposure and PBR hook stay live for both halves of the pair.
+fn hold_irradiance(reference: bool, commits: u32, invalidated: bool) -> bool {
+    reference && commits >= FULL_BUDGET_FRAMES && !invalidated
 }
 
 /// Runs in `RenderSystems::PrepareAssets` strictly before `check_views_need_specialization`,
@@ -1305,7 +1316,12 @@ pub(crate) fn prepare(
     if l0_reset {
         rc.warmup_frames = 0;
     }
-    let clean_budget = if rc.warmup_frames < 16 || l0_reset {
+    rc.hold_irradiance = hold_irradiance(
+        input.optical_reference,
+        rc.warmup_frames,
+        rc.l0_needs_invalidate || rc.l1_needs_invalidate || !dirty_aabbs.is_empty() || spike != 0,
+    );
+    let clean_budget = if rc.warmup_frames < FULL_BUDGET_FRAMES || l0_reset {
         L0_MAX_ACTIVE_BRICKS as usize
     } else {
         64
@@ -1436,7 +1452,7 @@ pub(super) fn encode_update(
     luts: Option<&AtmosphereTextures>,
     environment: Option<&RenderEnvironmentMap>,
 ) {
-    if !rc.enabled || rc.updated_this_frame {
+    if !rc.enabled || rc.hold_irradiance || rc.updated_this_frame {
         return;
     }
     let (Some(inv_l0), Some(inv_l1), Some(upd_l0), Some(upd_l1)) = (
@@ -1632,6 +1648,16 @@ mod tests {
     use super::*;
     use crate::gas::shadows;
     use bevy::shader::{ShaderCache, ValidateShader};
+
+    #[test]
+    fn optical_reference_waits_for_two_full_coarse_sweeps_and_respects_invalidations() {
+        for commits in 0..2 * L1_SLICE_MOD {
+            assert!(!hold_irradiance(true, commits, false));
+        }
+        assert!(hold_irradiance(true, 2 * L1_SLICE_MOD, false));
+        assert!(!hold_irradiance(true, 90, true));
+        assert!(!hold_irradiance(false, u32::MAX, false));
+    }
 
     #[test]
     fn cascade_join_preserves_near_weight_when_far_coverage_vanishes() {
