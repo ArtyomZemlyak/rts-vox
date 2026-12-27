@@ -8,6 +8,9 @@ use render::world_props::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "world_bindings/forest_detail.rs"]
+mod forest_detail;
+
 const TILE_CELLS: i32 = 64;
 const TILE_GRID: usize = 20;
 const TILE_WORDS: usize = (TILE_GRID * TILE_GRID + 63) / 64;
@@ -540,6 +543,7 @@ pub(super) struct VillageLightPool {
 pub(super) struct Batch {
     library: AssetsByName,
     range_library: bool,
+    scattered_forest: bool,
     pine_tris: [usize; 3],
     last_mood: Option<render::world_light::Mood>,
     generation: Option<u64>,
@@ -2946,6 +2950,7 @@ pub(super) fn publish(
 
     let Some(source) = source else {
         batch.generation = None;
+        batch.scattered_forest = false;
         batch.window = gas.window;
         batch.terrain_revision = gas.terrain_revision;
         gas.prop_dirty = false;
@@ -3136,6 +3141,7 @@ pub(super) fn publish(
         && windows_overlap(old_w, w);
 
     batch.generation = generation;
+    batch.scattered_forest = matches!(source, BindingSource::Layout(map, _) if map.scattered_forest);
     batch.window = w;
     batch.terrain_revision = gas.terrain_revision;
     gas.prop_dirty = false;
@@ -3754,7 +3760,8 @@ static PLANT_SPAWN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 
 #[derive(Default)]
 pub(super) struct PlantAnimCache {
-    lod_key: Option<([u32; 3], [u32; 4], u32, u32, bool, u64, u64, [usize; 3], usize)>,
+    lod_key: Option<([u32; 3], [u32; 4], u32, u32, bool, bool, u64, u64, [usize; 3], usize)>,
+    crowns: forest_detail::Crowns,
     last_wind_tick: Option<i32>,
 }
 
@@ -3834,6 +3841,7 @@ pub(super) fn animate(
         .unwrap_or(1080.0);
 
     // Hoist camera projection scale factor out of per-plant loops (eliminates 2*N tan() calls/frame).
+    let survey = batch.scattered_forest && matches!(projection, Projection::Orthographic(_));
     let (is_persp, proj_scale, proj_bits) = match projection {
         Projection::Perspective(p) => (
             true,
@@ -3841,7 +3849,12 @@ pub(super) fn animate(
             p.fov.to_bits(),
         ),
         Projection::Orthographic(p) => {
-            let h = p.area.height().max(1.0);
+            let h = match p.scaling_mode {
+                bevy::camera::ScalingMode::FixedVertical { viewport_height } if survey => {
+                    viewport_height * p.scale
+                }
+                _ => p.area.height(),
+            }.max(1.0);
             (false, viewport_px / h, h.to_bits())
         }
         _ => (false, 1.0, 0),
@@ -3864,6 +3877,7 @@ pub(super) fn animate(
         viewport_px.to_bits(),
         proj_bits,
         is_persp,
+        survey,
         gas.prop_revision,
         PLANT_SPAWN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
         batch.pine_tris,
@@ -3911,8 +3925,12 @@ pub(super) fn animate(
         if !plant.pine {
             continue;
         }
-        pine_count += 1;
         let px = pixels_at(pose.translation, plant.base_scale.x);
+        if survey {
+            anim_cache.crowns.record(pose.translation, px);
+            continue;
+        }
+        pine_count += 1;
         match choose_pine_detail(px, plant.lod, cut) {
             0 => bucket_near += 1,
             1 => bucket_mid += 1,
@@ -3920,6 +3938,9 @@ pub(super) fn animate(
         }
     }
     let budget_cap = 800_000usize;
+    if survey {
+        anim_cache.crowns.resolve(lod_weights, budget_cap);
+    }
     let allow_near = if pine_count * lod_weights[2] >= budget_cap {
         0
     } else {
@@ -3937,21 +3958,26 @@ pub(super) fn animate(
         let pixels = pixels_at(pose.translation, plant.base_scale.x);
 
         if plant.pine {
-            let mut lod = choose_pine_detail(pixels, plant.lod, cut);
-            if lod == 0 {
-                if force_near_demote && (pixels < 100.0 || near_used >= allow_near) {
-                    lod = 1;
-                } else {
-                    near_used += 1;
+            let lod = if survey {
+                anim_cache.crowns.level(pose.translation, pixels)
+            } else {
+                let mut lod = choose_pine_detail(pixels, plant.lod, cut);
+                if lod == 0 {
+                    if force_near_demote && (pixels < 100.0 || near_used >= allow_near) {
+                        lod = 1;
+                    } else {
+                        near_used += 1;
+                    }
                 }
-            }
-            if lod == 1 {
-                if force_mid_demote && (pixels < 32.0 || mid_used >= allow_mid) {
-                    lod = 2;
-                } else {
-                    mid_used += 1;
+                if lod == 1 {
+                    if force_mid_demote && (pixels < 32.0 || mid_used >= allow_mid) {
+                        lod = 2;
+                    } else {
+                        mid_used += 1;
+                    }
                 }
-            }
+                lod
+            };
             if plant.lod != lod {
                 if let Some(asset) = conifer_at(&batch.library, pose.translation, lod) {
                     mesh.0 = asset.mesh.clone();
@@ -5113,6 +5139,39 @@ mod tests {
             app.world().get::<Transform>(trunk).unwrap().rotation,
             "paired pine crown and trunk must sway in exact wind lockstep"
         );
+        if range {
+            // FixedVertical changes before the camera system has recomputed
+            // area. Return to the same paused view from opposite zoom levels.
+            app.world_mut().resource_mut::<Batch>().scattered_forest = true;
+            let mut at = |px: f32| {
+                let viewport_height = 1080. * 12. / px;
+                *app.world_mut().get_mut::<Projection>(cam).unwrap() =
+                    Projection::Orthographic(OrthographicProjection {
+                        scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height },
+                        ..OrthographicProjection::default_3d()
+                    });
+                app.update();
+                let world = app.world();
+                let tree = world.get::<Plant>(crown).unwrap();
+                let pose = world.get::<Transform>(crown).unwrap();
+                assert_eq!(
+                    world.get::<Transform>(trunk).unwrap().scale,
+                    Vec3::new(12.0, 28.0, 12.0)
+                );
+                (
+                    tree.lod,
+                    world.get::<Mesh3d>(crown).unwrap().0.id(),
+                    pose.scale,
+                    world.get::<bevy::light::NotShadowCaster>(crown).is_some(),
+                )
+            };
+            for (lo, stop, hi, mid) in [(45., 62., 82., 1), (12., 18., 24., 2)] {
+                assert_eq!(at(lo).0, mid);
+                let before = at(stop);
+                assert_eq!(at(hi).0, mid - 1);
+                assert_eq!(at(stop), before);
+            }
+        }
     }
 
     #[test]
