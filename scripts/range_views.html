@@ -33,13 +33,17 @@ border-radius:4px;font-size:12px;pointer-events:none;left:16px}
 #current{left:auto;right:16px}
 #expand{position:absolute;top:16px;right:16px;display:grid;place-items:center;
 background:#111713bb;border-radius:5px;padding:9px}
-.row{height:73px;justify-content:space-between}
+.row{min-height:73px;justify-content:space-between}
 h1{font-size:clamp(17px,1.3vw,23px);font-weight:550;letter-spacing:-.35px;margin:0}
-#count{font-variant-numeric:tabular-nums;color:var(--accent);font-size:14px;letter-spacing:.6px}
+#count{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--accent);font-size:14px;letter-spacing:.6px}
 #description,footer{font-size:13px;color:var(--soft)}
-.actions{gap:8px;white-space:nowrap}
+.actions{gap:8px;white-space:nowrap;flex-wrap:wrap;justify-content:flex-end}
 .actions button,.actions a{padding:7px 11px;font-size:14px;border:1px solid var(--edge);border-radius:5px}
 .actions button{font-size:19px;line-height:1;height:35px}
+.actions .compare{font:500 14px "Segoe UI",sans-serif}
+.actions .compare:disabled{color:var(--soft);opacity:.5;cursor:default}
+.actions .compare[aria-pressed=true]{color:var(--accent);border-color:#b08954;background:#383124}
+@media(max-width:600px){.actions{justify-content:flex-start}.actions button,.actions a{padding:7px}}
 #strip{position:relative;display:flex;gap:9px;overflow-x:auto;scrollbar-color:#555d55 #191d19;scrollbar-width:thin;padding:4px 2px 10px}
 #strip button{padding:0;border-radius:4px;opacity:.65;position:relative;flex:0 0 clamp(88px,8.5vw,143px);aspect-ratio:16/9}
 #strip img{display:block;width:100%;height:100%;object-fit:cover;border-radius:4px}
@@ -48,7 +52,7 @@ h1{font-size:clamp(17px,1.3vw,23px);font-weight:550;letter-spacing:-.35px;margin
 footer{padding:7px 0 18px;font-size:12px;justify-content:space-between}
 [hidden]{display:none!important}
 @media(max-width:800px){header{height:auto;align-items:start;gap:4px;flex-direction:column;padding:10px 0}
-nav{width:100%}nav button{padding:6px 9px}.row{height:auto;gap:9px;flex-wrap:wrap;padding:10px 0}.actions{margin-left:auto}
+nav{width:100%}nav button{padding:6px 9px}.row{min-height:0;gap:9px;flex-wrap:wrap;padding:10px 0}.actions{margin-left:auto}
 #expand{right:7px;top:7px}.tag{font-size:10px;padding:4px 7px}footer{flex-wrap:wrap;gap:5px}}
 </style>
 <main>
@@ -70,6 +74,8 @@ nav{width:100%}nav button{padding:6px 9px}.row{height:auto;gap:9px;flex-wrap:wra
 </figure>
 <div class="row"><div aria-live="polite"><h1 id="subject"></h1><div id="description"></div></div>
 <div class="actions">
+<button id="compareNow" class="compare" type="button" aria-pressed="false" aria-keyshortcuts="B" hidden>Сравнить · B</button>
+<button id="compareFirst" class="compare" type="button" aria-pressed="false" aria-keyshortcuts="H" hidden>Начало · H</button>
 <a id="old" target="_blank" rel="noopener" hidden>До ↗</a>
 <a id="full" target="_blank" rel="noopener">Открыть PNG ↗</a>
 <button id="prev" aria-label="Предыдущий кадр">←</button>
@@ -122,25 +128,45 @@ function display(node, photo, title) {
   png.onload = () => { if (node.dataset.key === key) node.src = key; };
   png.src = key;
 }
+const hasHistory = gallery.some(g => g.images.some(p => p.history));
+let baseline = gallery[0]?.startLatest ? null : "before";
+function togglePair(key) {
+  if (!group?.images[position]?.[key]) return;
+  baseline = baseline === key ? null : key;
+  show(position);
+}
+el("compareNow").onclick = () => togglePair("before");
+el("compareFirst").onclick = () => togglePair("history");
 function show(index) {
   const n = group.images.length;
   position = (index+n)%n;
   const photo = group.images[position];
-  const comparing = Boolean(photo.before);
+  const source = baseline ? photo[baseline] : null;
+  const comparing = Boolean(source);
+  for (const [id, key] of [["compareNow", "before"], ["compareFirst", "history"]]) {
+    const control = el(id);
+    control.hidden = key === "history" ? !hasHistory : !photo[key];
+    control.disabled = !photo[key];
+    control.setAttribute("aria-pressed", String(comparing && baseline === key));
+    control.title = !photo[key] ? "Нет раннего кадра с той же камерой" :
+        photo[key].stage || group.previous || "Сравнить кадры";
+  }
+  el("compareNow").textContent = hasHistory ? "Прошлый · B" : "Сравнить · B";
   display(el("latest"), photo, photo.title + " · " + group.title);
   el("comparison").hidden = el("old").hidden = !comparing;
   if (comparing) {
-    el("previous").textContent=group.previous || "Исходник";
+    el("previous").textContent=source.stage || group.previous || "Исходник";
     el("current").textContent=group.current || "Сейчас";
-    display(el("earlier"), photo.before, photo.title + " · " + el("previous").textContent);
-    el("old").textContent = (group.previous || "До") + " ↗";
-    el("old").href = photo.before.image;
+    display(el("earlier"), source, photo.title + " · " + el("previous").textContent);
+    el("old").textContent = (source.stage || group.previous || "До") + " ↗";
+    el("old").href = source.image;
     setSplit();
   }
   el("subject").textContent = photo.title;
   el("count").textContent = (position+1).toString().padStart(2,"0") + " / " + n.toString().padStart(2,"0");
   const info = comparing ? (photo.description || "Перетащите границу для сравнения") :
       group.id === "battle" ? "Живой бой · встречный сценарий с тяжёлой техникой" :
+      !photo.camera ? (photo.description || group.title) :
       group.title + " · " + (photo.camera[6] ? "Ортографическая камера" : "Угол обзора " + photo.camera[7] + "°");
   const compact = photo.preview === photo.image && photo.image.endsWith(".jpg");
   el("description").textContent = info + (compact ? " · исходник " : " · ") + photo.size.join(" × ");
@@ -155,13 +181,29 @@ function select(next, id) {
     group = next;
     mark(modes, gallery.indexOf(next));
     strip.replaceChildren();
+    const thumbs = [];
     group.images.forEach((photo, i) => {
       const t = button(strip, photo.title, () => show(i));
       const image = new Image();
-      image.src = photo.preview;
       image.alt = "";
+      image.fetchPriority = "low";
       t.append(image);
+      thumbs.push([image, photo.preview]);
     });
+    // Reserve room for both full-size previews on a small local HTTP server.
+    // Switching tabs detaches the old strip and stops submitting its requests.
+    let index = 0;
+    function loadThumb() {
+      const pair = thumbs[index++];
+      if (!pair || !pair[0].isConnected) return;
+      const [image, source] = pair;
+      image.onload = image.onerror = () => {
+        image.onload = image.onerror = null;
+        loadThumb();
+      };
+      image.src = source;
+    }
+    for (let lane = 0; lane < 2; lane++) loadThumb();
   }
   show(Math.max(0, group.images.findIndex(p => p.id === id)));
 }
@@ -188,7 +230,10 @@ document.addEventListener("fullscreenchange", () => {
 });
 window.addEventListener("hashchange", navigate);
 window.addEventListener("keydown", event => {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.target === split) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest?.("dialog")) return;
+  if (!event.repeat && event.code === "KeyB") togglePair("before");
+  if (!event.repeat && event.code === "KeyH") togglePair("history");
+  if (event.target === split) return;
   if (event.key === "ArrowLeft") show(position - 1);
   if (event.key === "ArrowRight") show(position + 1);
   if (/^[1-9]$/.test(event.key) && gallery[+event.key-1])
