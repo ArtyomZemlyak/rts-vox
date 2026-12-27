@@ -112,6 +112,22 @@ pub(super) fn map_scale(
     }
 }
 
+// The expensive batch may stay warm beyond tactical zoom. Finish
+// handing crowns to the map renderer before the *return* boundary so
+// the same projection has the same owner from both zoom directions.
+fn props_return_height(local_limit: f32, prefetch_limit: f32) -> f32 {
+    (local_limit * 2.0).min(prefetch_limit * 0.85)
+}
+
+pub(super) const CANOPY_STEPS: u8 = 32;
+
+fn canopy_steps(height: f32, local_limit: f32, prefetch_limit: f32) -> u8 {
+    let start = 1.12 * local_limit;
+    let end = props_return_height(local_limit, prefetch_limit);
+    let u = ((height - start) / (end - start).max(1.0)).clamp(0.0, 1.0);
+    ((u * u * (3.0 - 2.0 * u) * f32::from(CANOPY_STEPS)).round() as u8).min(CANOPY_STEPS)
+}
+
 pub(super) fn props_suspended(
     size: [u32; 3],
     height: f32,
@@ -126,7 +142,7 @@ pub(super) fn props_suspended(
     // and tactical zoom-outs (~1200) where the local window is still valid, with wide
     // hysteresis (`2.6x` enter / `2.0x` exit) so zooming near the boundary never flickers.
     let enter = (local_limit * 2.6).min(prefetch_limit);
-    let exit = (local_limit * 2.0).min(prefetch_limit * 0.85);
+    let exit = props_return_height(local_limit, prefetch_limit);
     if was_suspended {
         height > exit
     } else {
@@ -169,6 +185,7 @@ pub struct Streaming {
     invalid: bool,
     pub(super) map_scale: bool,
     pub(super) props_suspended: bool,
+    pub(super) canopy_steps: u8,
     allocation: Option<Allocation>,
     job: Option<Job>,
     displayed: Option<(Transform, Projection)>,
@@ -817,6 +834,9 @@ pub fn camera(
     let at_map_scale = !stream.invalid
         && viewport_height
             .is_some_and(|h| map_scale(scene.sim.size(), h, local_limit, stream.map_scale));
+    stream.canopy_steps = viewport_height
+        .filter(|_| scene.sim.layout.as_ref().is_some_and(|map| map.scattered_forest))
+        .map_or(0, |h| canopy_steps(h, local_limit, prefetch_limit));
     let next_props_suspended = !stream.invalid
         && viewport_height.is_some_and(|h| {
             props_suspended(
@@ -1579,6 +1599,29 @@ mod tests {
         // Near map edge -> clamped cleanly inside [0, size - 1].
         let edge_focus = perspective_window_focus(Vec3::new(9900.0, 360.0, 9900.0), fwd, 256.0, size);
         assert!(edge_focus.z <= 9999.0);
+    }
+
+    #[test]
+    fn canopy_transfer_finishes_before_the_hysteresis_band_in_both_directions() {
+        let size = [10000, 1024, 10000];
+        for (limit, prefetch) in [(590.256, 4320.), (460., 920.), (1000., 2500.)] {
+            let mut last = 0;
+            for h in 1..=3100 {
+                let height = h as f32;
+                let step = canopy_steps(height, limit, prefetch);
+                assert!(step >= last && step - last <= 1);
+                last = step;
+                if !map_scale(size, height, limit, false) {
+                    assert_eq!(step, 0);
+                }
+                if props_suspended(size, height, limit, prefetch, true)
+                    || props_suspended(size, height, limit, prefetch, false)
+                {
+                    assert_eq!(step, CANOPY_STEPS);
+                }
+            }
+        }
+        assert_eq!(canopy_steps(1380., 590.256, 4320.), CANOPY_STEPS);
     }
 
     #[test]

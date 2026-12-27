@@ -174,6 +174,31 @@ CUT_VIEWS = {
     "alpglance": ("Хребет у границы неба", (6847.379,10525.247,5605.367,4983.596,2563.902,18375.732,12630,40)),
 }
 
+# Revisit the same pose from above and below each canopy transition.
+# The path order is part of the test. The centre, ray and FOV stay fixed.
+FOREST_SPANS = {
+    "widefar": (1965, "Начало перехода"),
+    "widepan": (1380, "138 м при приближении"),
+    "widenearest": (795, "79,5 м при приближении"),
+    "wideout": (1380, "138 м при отдалении"),
+    "widerepeat": (1380, "138 м без движения"),
+    "widetop": (2800, "Переход с высоты"),
+    "widein": (1380, "Возврат к 138 м сверху"),
+    "wide1190": (1190, "119 м при приближении"),
+    "wide960": (960, "96 м при приближении"),
+    "wide790": (795, "Возврат к 79,5 м сверху"),
+    "wide640": (640, "64 м при приближении"),
+    "wide520": (520, "Ближний лес"),
+    "wide640b": (640, "64 м при отдалении"),
+    "wide795b": (795, "79,5 м при отдалении"),
+    "wide960b": (960, "96 м при отдалении"),
+    "wide1190b": (1190, "119 м при отдалении"),
+}
+FOREST_VIEWS = {
+    key: (title, (*CUT_VIEWS["wideforest"][1][:6], span, CUT_VIEWS["wideforest"][1][7]))
+    for key, (span, title) in FOREST_SPANS.items()
+}
+
 # Start with the actual map extent and end at the perspective skyline.
 # The shorter circuit must retain both hard slopes even when the close-up
 # collection expands. Archive cameras never inherit new route membership.
@@ -185,6 +210,7 @@ ROUTES = {
     "ravines": tuple(RETURN_VIEWS),
     "landmarks": tuple(BENCH_VIEWS),
     "cuts": tuple(CUT_VIEWS),
+    "forest": tuple(FOREST_VIEWS),
     "skyline": tuple(RIDGE_VIEWS),
 }
 
@@ -195,6 +221,7 @@ STUDY_VIEWS = {
     **RETURN_VIEWS,
     **BENCH_VIEWS,
     **CUT_VIEWS,
+    **FOREST_VIEWS,
     **RIDGE_VIEWS,
     "toe": ("У подножия", (678,316,262,415,315,591,0,44)),
     "yard": ("Проезд по базе", (2740,918,3010,1510,275,1520,0,45)),

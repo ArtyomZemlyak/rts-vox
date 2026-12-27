@@ -8,12 +8,18 @@ use render::{
 };
 use std::sync::Arc;
 
+/// The same envelope drives interactive, elevated and atlas crowns.
+/// Preserve the narrower stock silhouettes on legacy layouts.
+pub(crate) fn forest_width(height: i32, scattered: bool) -> f32 {
+    (height as f32 * 0.61).min(if scattered { 28. } else { 18. })
+}
+
 pub(crate) fn dimensions(
     height: i32,
     spread: f32,
     var: &render::world_props::instances::PineVariation,
 ) -> (f32, f32) {
-    let width = (height as f32 * 0.61).min(28.) * var.width_scale * spread;
+    let width = forest_width(height, true) * var.width_scale * spread;
     let height = (height as f32 * var.height_scale + 0.65).min(70.);
     (width, height)
 }

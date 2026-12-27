@@ -66,6 +66,35 @@ class ProofCameras(unittest.TestCase):
         with self.assertRaises(ValueError):
             proof.route_for(cameras=["10,11,12,9,0,9,0,40"],route="review")
 
+    def test_forest_returns_measure_camera_history_inside_each_flight(self):
+        path = proof.route_for(route="forest")
+        self.assertEqual(len(path), 16)
+        self.assertEqual(len({p[:6]+p[7:] for p in path.values()}), 1)
+        self.assertEqual([p[6] for p in path.values()],
+                         [1965,1380,795,1380,1380,2800,1380,1190,960,795,640,520,640,795,960,1190])
+        with TemporaryDirectory() as name:
+            folder = Path(name)
+            for key in path:
+                a = np.zeros((8, 12, 4), dtype="u1")
+                if key == "wideout":
+                    a[0, 0, 0] = 9
+                    a[4, 6, 2] = 10
+                    a[0, 1, 0] = 255
+                    a[:, :, 3] = 255
+                Image.fromarray(a).save(folder/f"{key}.png")
+            rows = proof.return_deltas(path, folder)
+            self.assertEqual(rows["wideout"]["previous"], "widepan")
+            self.assertEqual(rows["wideout"]["above_9"], 2)
+            self.assertEqual(rows["wideout"]["centre_above_9"], 1)
+            self.assertEqual(rows["widerepeat"]["above_9"], 2)
+            self.assertEqual(rows["widein"]["above_9"], 0)
+            self.assertEqual(rows["wide795b"]["previous"], "wide790")
+            self.assertEqual(rows["wide640b"]["previous"], "wide640")
+            self.assertNotIn("widefar", rows)
+            Image.new("RGB", (4, 8)).save(folder/"wideout.png")
+            with self.assertRaisesRegex(ValueError, "dimensions"):
+                proof.return_deltas(path, folder)
+
     def test_named_and_manual_routes_preserve_angles_and_order(self):
         self.assertIsNone(proof.route_for())
         names = ["toe", "yard", "mirrorbase", "path", "plateau", "southwide", "eagle"]

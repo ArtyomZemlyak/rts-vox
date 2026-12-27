@@ -210,6 +210,30 @@ def difference(a, b):
             "mean_rgb_delta": round(float(delta.mean()), 5)}
 
 
+def return_deltas(route, folder):
+    """Compare successive visits to identical poses within one paused flight."""
+    last, results = {}, {}
+    for key, pose in route.items():
+        if pose is None:
+            continue
+        camera = tuple(pose)
+        prev = last.get(camera)
+        last[camera] = key
+        if prev is None:
+            continue
+        with Image.open(folder/f"{prev}.png") as first, Image.open(folder/f"{key}.png") as second:
+            if first.size != second.size:
+                raise ValueError("Return capture dimensions changed")
+            a, b = [np.asarray(image.convert("RGB"), "i2") for image in (first, second)]
+        diff = np.abs(a-b).max(axis=2)
+        h, w = diff.shape
+        centre = diff[h//4:h-h//4, w//4:w-w//4]
+        results[key] = dict(previous=prev, pixels=diff.size, above_9=int((diff > 9).sum()),
+                            centre_pixels=centre.size, centre_above_9=int((centre > 9).sum()),
+                            mean_peak=round(float(diff.mean()), 5))
+    return results
+
+
 def build(scene, exe, out, survey, base, look, zone, sampler=None, *, route=None, labels=None,
           materials=None):
     prescribed = bool(route)
@@ -259,6 +283,9 @@ def build(scene, exe, out, survey, base, look, zone, sampler=None, *, route=None
         images.append(dict(id=key, title=title, description=message,
                            camera=pose, before=photo(first), **photo(second)))
     report = dict(scene=scene.name, inputs=hashes, zone=zone, look=look, edit=edit, shots=shots)
+    visits = {side: return_deltas(route, out/side) for side in ("before", "after")}
+    if visits["after"]:
+        report["returns"] = visits
     publish(out/"proof.json", (json.dumps(report, indent=2, ensure_ascii=False)+"\n").encode())
     note = scene.name + (" · Ячеек с правкой " + str(edit["cells"]) + " · " +
                          ", ".join(edit["fields"]) if edit else " · Штатная поверхность и подключённые поля")

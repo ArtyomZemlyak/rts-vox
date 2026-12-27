@@ -190,11 +190,17 @@ def capture_views(scene, exe, folder, look, route, zone, survey):
     world_capture.capture_scene(scene, exe, folder, look, route, dims, zone=zone, survey=survey)
     if hashes != stamp():
         raise ValueError("Binary, scene or survey changed during capture")
+    visits = world_proof.return_deltas(route, folder)
+    recorded = {}
     images = []
     for key, camera in route.items():
         image = folder / f"{key}.png"
         record = dict(hashes, camera=camera, look=look, zone=zone, dimensions=dims,
                       aa="spatial", image_sha256=world_proof.fingerprint(image))
+        if key in visits:
+            delta = visits[key]
+            record["return_delta"] = dict(delta, previous_sha256=recorded[delta["previous"]])
+        recorded[key] = record["image_sha256"]
         ws.publish(image.with_suffix(".view.json"), (json.dumps(record, indent=2)+"\n").encode())
         images.append(str(image))
     subprocess.run([sys.executable, "-B", str(ws.ROOT/"scripts/image-preview.py"), *images,

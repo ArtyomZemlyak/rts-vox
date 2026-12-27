@@ -609,9 +609,10 @@ impl Batch {
         [x, y, z]: [i32; 3],
         height: i32,
         planted_width: Option<f32>,
+        scattered: bool,
     ) -> [Entity; 2] {
         let mut instances = Vec::with_capacity(1);
-        let width = planted_width.unwrap_or_else(|| (height as f32 * 0.61).min(18.));
+        let width = planted_width.unwrap_or_else(|| range_fringes::crown::forest_width(height, scattered));
         let base = Vec3::new(x as f32, y as f32, z as f32);
         let anchor = if planted_width.is_some() { base } else { base + Vec3::new(0.5, -0.65, 0.5) };
         plant_pine(&mut instances, anchor, width, height as f32, pine_variation(x, z));
@@ -624,15 +625,19 @@ impl Batch {
         entities.try_into().expect("paired crown and trunk")
     }
 
-    /// Roots already drawn by interactive near meshes, including stumps.
-    pub(super) fn tree_cells(&self) -> impl Iterator<Item = [i32; 2]> + '_ {
+    /// Only a live, paired conifer can hand its silhouette to the map.
+    /// Planted broadleaf trees and stumps keep their interactive slot.
+    pub(super) fn tree_cells(&self) -> impl Iterator<Item = ([i32; 2], Option<[Entity; 2]>)> + '_ {
         self.slots.iter().filter_map(|s| {
             if s.entities.is_empty() {
                 return None;
             }
             match s.spec {
-                SlotSpec::ForestCell { cx, cz, .. } => Some([cx, cz]),
-                SlotSpec::PlantedTree { origin, .. } => Some([-origin[0], -origin[2]]),
+                SlotSpec::ForestCell { cx, cz, stump, .. } => {
+                    let pair = if stump { None } else { s.entities.as_slice().try_into().ok() };
+                    Some(([cx, cz], pair))
+                }
+                SlotSpec::PlantedTree { origin, .. } => Some(([-origin[0], -origin[2]], None)),
                 _ => None,
             }
         })
@@ -1597,6 +1602,20 @@ struct ForestEval {
     rows: Vec<([i32; 3], i32)>,
 }
 
+impl ForestEval {
+    // Keep the physical footprint and the remaining-leaf fraction. Only
+    // expand the drawing to meet the survey silhouette on mature trees.
+    fn with_crown(mut self, map: Option<&RangeLayout>) -> Self {
+        if map.is_some_and(|m| m.scattered_forest) {
+            let width = range_fringes::crown::forest_width;
+            let ratio = width(self.tree_height, true) / width(self.tree_height, false);
+            self.inst.pose.scale.x *= ratio;
+            self.inst.pose.scale.z *= ratio;
+        }
+        self
+    }
+}
+
 fn eval_forest_cell(
     mask: &Mask,
     tops: &[u16],
@@ -1654,6 +1673,7 @@ fn eval_forest_cell(
         root += 1;
     }
     eval_forest_slot_standing(mask, [x, z], seed, [ax, root, az], base, h, top, clipped)
+        .map(|ev| ev.with_crown(map))
 }
 
 /// Evaluate a standing procedural pine against its immutable original `anchor`, `base_y`,
@@ -1710,7 +1730,8 @@ fn eval_forest_slot_standing(
     if expected <= 0 || leaves * (if clipped { 4 } else { 2 }) < expected {
         return None;
     }
-    let width = (tree_height as f32 * 0.61).min(18.) * (leaves as f32 / expected as f32).sqrt();
+    let width = range_fringes::crown::forest_width(tree_height, false)
+        * (leaves as f32 / expected as f32).sqrt();
     let var = pine_variation(ax, az);
     let mut tmp = Vec::with_capacity(1);
     plant_pine(
@@ -2388,6 +2409,7 @@ fn launch_falling_pine(
         commands
             .entity(entity)
             .remove::<Plant>()
+            .insert(Visibility::Inherited)
             .insert(FallingPine {
                 pivot,
                 axis,
@@ -2652,6 +2674,7 @@ fn rebuild_damaged_slot(
                 *top_y,
                 *clipped,
             ) {
+                let ev = ev.with_crown(sim.layout.as_ref());
                 if mask_fits_rows(mask, &ev.rows) {
                     *leaves = ev.leaves;
                     *width = ev.width;
@@ -4922,7 +4945,7 @@ mod tests {
         assert!(!batch.elevated_tree(310, 1800, true));
         assert_eq!(batch.elevated_budget(), MAX_PROPS / 2);
         let mut world = World::new();
-        let [crown, trunk] = batch.spawn_elevated_tree(&mut world.commands(), root, 38, None);
+        let [crown, trunk] = batch.spawn_elevated_tree(&mut world.commands(), root, 38, None, false);
         world.flush();
         assert_eq!(world.get::<Transform>(crown).unwrap(), world.get::<Transform>(trunk).unwrap());
         assert!(world.get::<Plant>(crown).unwrap().pine);
@@ -5846,7 +5869,14 @@ mod tests {
         app.init_resource::<Batch>();
         app.init_resource::<Assets<Mesh>>();
         app.init_resource::<Assets<StandardMaterial>>();
-        app.add_systems(Update, (publish, animate).chain());
+        if scattered {
+            app.init_resource::<streaming::Streaming>()
+                .init_resource::<Assets<Image>>()
+                .init_resource::<Assets<grass::FoliageMaterial>>()
+                .add_systems(Update, (publish, range_woods::publish, animate).chain());
+        } else {
+            app.add_systems(Update, (publish, animate).chain());
+        }
         app.world_mut().spawn((
             GasCamera,
             Transform::from_xyz(160.0, 90.0, 260.0).looking_at(Vec3::new(160.0, 20.0, 160.0), Vec3::Y),
@@ -5885,6 +5915,42 @@ mod tests {
             (anchor, leaf_row)
         };
 
+        if scattered {
+            let cards = |app: &mut App| {
+                let w = app.world_mut();
+                let mut q = w.query_filtered::<&Mesh3d, With<MeshMaterial3d<grass::FoliageMaterial>>>();
+                let meshes = w.resource::<Assets<Mesh>>();
+                q.iter(w).map(|h| meshes.get(&h.0).unwrap().indices().unwrap().len()).sum::<usize>()
+            };
+            let baseline = cards(&mut app);
+            let revision = app.world().resource::<GasInput>().prop_revision;
+            let mut last = 0;
+            for step in [0, 8, 16, 24, 32, 16, 0, 32] {
+                app.world_mut().resource_mut::<streaming::Streaming>().canopy_steps = step;
+                app.update();
+                let w = app.world();
+                let batch = w.resource::<Batch>();
+                let mut hidden = 0;
+                let mut total = 0;
+                for (_, pair) in batch.tree_cells() {
+                    let Some([a, b]) = pair else { continue };
+                    let vis = w.get::<Visibility>(a).unwrap();
+                    assert_eq!(vis, w.get::<Visibility>(b).unwrap(), "orphan trunk");
+                    hidden += usize::from(*vis == Visibility::Hidden);
+                    total += 1;
+                }
+                assert!(total > 0);
+                assert_eq!(w.resource::<GasInput>().prop_revision, revision);
+                if step == 0 { assert_eq!(hidden, 0); }
+                if step == 32 { assert!(hidden > 0); }
+                if step == 16 {
+                    if last > 0 { assert_eq!(hidden, last); }
+                    last = hidden;
+                }
+                assert_eq!(cards(&mut app), baseline + hidden * 30);
+            }
+        }
+
         // 1. Grazing 1 canopy voxel must keep the tree standing (0 FallingPine).
         {
             let mut g = app.world_mut().resource_mut::<GasInput>();
@@ -5920,6 +5986,9 @@ mod tests {
             .iter(app.world())
             .collect();
         assert!(!falling_now.is_empty(), "crushed pine must launch FallingPine animation");
+        for &entity in &falling_now {
+            assert_eq!(app.world().get::<Visibility>(entity), Some(&Visibility::Inherited));
+        }
 
         // Verify strict mask invariant: severed air voxel at `cut` must NOT be masked!
         {

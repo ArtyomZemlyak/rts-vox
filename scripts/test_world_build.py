@@ -103,6 +103,24 @@ class PaintedSurvey(unittest.TestCase):
             self.assertEqual(data["scene_sha256"], wb.digest(b"fixture"))
             self.assertEqual(data["zone"], 7)
 
+    def test_same_pose_records_previous_frame_in_the_single_flight(self):
+        route = wb.world_proof.route_for(["widepan", "widenearest", "wideout"])
+        def record(*args, **kwargs):
+            self.out.mkdir(exist_ok=True)
+            for i, key in enumerate(route):
+                Image.new("RGB", (8, 8), (0, i*5, 0)).save(self.out/f"{key}.png")
+        with patch.object(wb.world_capture, "capture_scene", side_effect=record), \
+             patch.object(wb.subprocess, "run"):
+            wb.capture_views(self.scene, self.scene, self.out, "golden", route, 1, self.scene)
+        def meta(key):
+            return json.loads((self.out/f"{key}.view.json").read_bytes())
+        self.assertNotIn("return_delta", meta("widenearest"))
+        previous = meta("wideout")["return_delta"]
+        self.assertEqual(previous["previous"], "widepan")
+        self.assertEqual(previous["previous_sha256"], meta("widepan")["image_sha256"])
+        self.assertEqual(previous["above_9"], 64)
+        self.assertEqual(previous["centre_above_9"], 16)
+
     def test_rejects_pack_changed_while_taking_picture(self):
         path = self.root / "survey.bin"
         path.write_bytes(b"terrain")

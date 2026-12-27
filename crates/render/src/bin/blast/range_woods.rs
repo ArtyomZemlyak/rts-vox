@@ -259,6 +259,7 @@ pub(super) struct Woods {
     elevated_tiles: BTreeSet<[i32; 2]>,
     near_cells: HashSet<[i32; 2]>,
     bindings_active: bool,
+    canopy_steps: u8,
     built_initial: bool,
     revision: u64,
     tick: u32,
@@ -305,6 +306,16 @@ fn paint_scattered_tree(
 pub(super) fn stock_pine(cx: i32, cz: i32) -> (i32, i32, u32) {
     let seed = (cx as u32).wrapping_mul(73_856_093) ^ (cz as u32).wrapping_mul(19_349_663);
     (cx * 28 + 8 + (seed % 11) as i32, cz * 28 + 8 + ((seed >> 7) % 11) as i32, seed)
+}
+
+/// Select whole trees in a stable world order. The crown and trunk
+/// change hands together. An interactive stump never takes this path.
+fn use_silhouette([cx, cz]: [i32; 2], steps: u8) -> bool {
+    if steps == 0 || cx < 0 || cz < 0 {
+        return false;
+    }
+    let seed = (cx as u32).rotate_left(16) ^ cz as u32 ^ 0x66cc_8faf;
+    range_landscape::hash(seed) % u32::from(streaming::CANOPY_STEPS) < u32::from(steps)
 }
 
 fn tile_of_tree_key([kx, kz]: [i32; 2]) -> [i32; 2] {
@@ -600,6 +611,7 @@ pub(super) fn publish(
     scene: Res<Scene>,
     mut gas: ResMut<GasInput>,
     batch: Res<world_bindings::Batch>,
+    mut plant_visibility: Query<&mut Visibility, With<world_bindings::Plant>>,
     streaming: Res<streaming::Streaming>,
     camera: Query<&Projection, With<GasCamera>>,
     mut woods: Local<Woods>,
@@ -686,8 +698,10 @@ pub(super) fn publish(
     // Zooming out can suspend an empty mask without incrementing prop_revision.
     // Revisit old elevated pages even while the scene is paused, in both directions.
     let bindings_active = !streaming.props_suspended && batch.active_in(scene.generation);
+    let scattered = scene.sim.layout.as_ref().is_some_and(|map| map.scattered_forest);
+    let steps = if scattered && bindings_active { streaming.canopy_steps } else { 0 };
     let changed = reset || cut || woods.revision != gas.prop_revision
-        || woods.bindings_active != bindings_active;
+        || woods.bindings_active != bindings_active || woods.canopy_steps != steps;
     woods.bindings_active = bindings_active;
     if !changed && !damaged && !paused_edit && current {
         woods.last_edits = stamp;
@@ -734,9 +748,33 @@ pub(super) fn publish(
     let full_damage_scan = (damaged || paused_edit) && (missed || dirty.is_empty());
     let full_sweep = !woods.built_initial || full_damage_scan;
     let near = (changed || full_sweep).then(|| {
-        if bindings_active { batch.tree_cells().collect() } else { HashSet::new() }
+        if !bindings_active {
+            return HashSet::new();
+        }
+        let switching = steps != 0 || woods.canopy_steps != 0;
+        batch.tree_cells().filter_map(|(key, pair)| {
+            let Some(pair) = pair.filter(|_| switching) else { return Some(key) };
+            // A surviving slot can extend outside the seed bounds or
+            // belong to a clipped stem. Keep it until a live card exists.
+            let card = use_silhouette(key, steps)
+                && woods.tiles.get(&tile_of_tree_key(key)).is_some_and(|page| {
+                    page.trees.iter().any(|tree| tree.key == key && tree.is_standing)
+                });
+            let next = if card { Visibility::Hidden } else { Visibility::Inherited };
+            for entity in pair {
+                if let Ok(mut visibility) = plant_visibility.get_mut(entity) {
+                    if *visibility != next {
+                        *visibility = next;
+                    }
+                }
+            }
+            (!card).then_some(key)
+        }).collect()
     });
-    let mut budget = if bindings_active { batch.elevated_budget() } else { 0 };
+    woods.canopy_steps = steps;
+    let mut budget = if bindings_active && steps < streaming::CANOPY_STEPS {
+        batch.elevated_budget()
+    } else { 0 };
     if !changed && !full_sweep {
         let reserved: usize = woods
             .elevated_tiles
@@ -776,8 +814,8 @@ pub(super) fn publish(
             let visible = !woods.near_cells.contains(&tree.key) && tree.is_standing;
             let was_card = tree.visible && tree.elevated.is_none();
             let [x, _, z] = tree.root;
-            let detailed =
-                visible && budget > 0 && batch.elevated_tree(x, z, !cut && tree.elevated.is_some());
+            let detailed = visible && budget > 0 && !use_silhouette(tree.key, steps)
+                && batch.elevated_tree(x, z, !cut && tree.elevated.is_some());
             budget -= usize::from(detailed);
             tile_has_elevated |= detailed;
             if detailed && tree.elevated.is_none() {
@@ -786,6 +824,7 @@ pub(super) fn publish(
                     tree.root,
                     tree.height,
                     tree.planted_width,
+                    scattered,
                 ));
             } else if !detailed {
                 if let Some(pair) = tree.elevated.take() {
@@ -1206,6 +1245,30 @@ mod tests {
         check(false, Some(3), true);
         check(false, None, false);
         check(false, Some(3), true);
+    }
+
+    #[test]
+    fn canopy_zoom_keeps_each_elevated_tree_on_exactly_one_representation() {
+        let (mut app, roots) = paused_forest(true);
+        let window = TerrainWindow { origin: [0, 900, 0], dims: [1280, 192, 1280] };
+        app.insert_resource(world_bindings::Batch::canopy_fixture(window, Some(3)));
+        for step in [0, 8, 16, 24, 32, 24, 16, 8, 0] {
+            app.world_mut().resource_mut::<streaming::Streaming>().canopy_steps = step;
+            app.update();
+            let world = app.world_mut();
+            let mut q = world.query::<(&Mesh3d, Has<world_bindings::Plant>)>();
+            let meshes = world.resource::<Assets<Mesh>>();
+            let mut parts = 0;
+            let mut indices = 0;
+            for (mesh, plant) in q.iter(world) {
+                if plant { parts += 1; }
+                else { indices += meshes.get(&mesh.0).unwrap().indices().unwrap().len(); }
+            }
+            let cards = roots.iter()
+                .filter(|&&[x, _, z]| use_silhouette([x/28, z/28], step)).count();
+            assert_eq!(indices, 30 * cards);
+            assert_eq!(parts, 2 * (roots.len() - cards));
+        }
     }
 
     fn check_paused_felling(scattered: bool) {
