@@ -135,6 +135,52 @@ impl Deck {
 mod tests {
     use super::*;
     #[test]
+    fn cloud_cookie_keeps_its_light_index_without_painting_a_red_decal() {
+        use bevy::{
+            ecs::system::RunSystemOnce,
+            light::{ClusteredDecal, DirectionalLightTexture},
+            pbr::decal::clustered::{extract_decals, RenderClusteredDecals},
+            render::{sync_world::RenderEntity, MainWorld},
+        };
+
+        // Exercise Bevy's actual extraction order, including a light spawned
+        // before a material decal, then hide each in successive frames.
+        let mut render = World::new();
+        render.init_resource::<RenderClusteredDecals>();
+        let sun = render.spawn_empty().id();
+        let mark = render.spawn_empty().id();
+        let mut main = MainWorld::default();
+        let mut images = Assets::<Image>::default();
+        let projector = main.spawn((
+            RenderEntity::from(sun),
+            DirectionalLightTexture { image: images.add(cookie()), tiled: true },
+            ViewVisibility::VISIBLE,
+        )).id();
+        let patch = main.spawn((
+            RenderEntity::from(mark),
+            ClusteredDecal {
+                base_color_texture: Some(images.add(Image::default())),
+                ..default()
+            },
+            ViewVisibility::VISIBLE,
+        )).id();
+        render.insert_resource(main);
+
+        for (hide, material, total) in [(None, 1, 2), (Some(patch), 0, 1), (Some(projector), 0, 0)] {
+            if let Some(e) = hide {
+                render.resource_mut::<MainWorld>().entity_mut(e).insert(ViewVisibility::HIDDEN);
+            }
+            render.run_system_once(extract_decals).unwrap();
+            let records = render.resource::<RenderClusteredDecals>();
+            assert_eq!(records.material_decal_count(), material);
+            assert_eq!(records.get(mark), (material > 0).then_some(0));
+            assert_eq!(records.get(sun), (total > 0).then_some(material));
+            assert_eq!(records.len(), total);
+            assert_eq!(records.binding_index_to_textures.len(), total);
+        }
+    }
+
+    #[test]
     fn daylight_has_clear_and_shaded_ground_and_wraps_seamlessly() {
         let data = pixels();
         let mean = data.iter().map(|&v| v as u64).sum::<u64>() as f64 / (data.len() as f64 * 255.);

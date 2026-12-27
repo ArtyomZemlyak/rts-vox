@@ -76,6 +76,9 @@ pub struct RenderClusteredDecals {
     texture_to_binding_index: HashMap<AssetId<Image>, i32>,
     /// The information concerning each decal that we provide to the shader.
     decals: Vec<RenderClusteredDecal>,
+    /// Only this prefix is geometry. The remaining records are light textures
+    /// that share the same bindings and are addressed directly by light index.
+    material_decal_count: usize,
     /// Maps the [`bevy_render::sync_world::RenderEntity`] of each decal to the
     /// index of that decal in the [`Self::decals`] list.
     entity_to_decal_index: EntityHashMap<usize>,
@@ -88,6 +91,7 @@ impl RenderClusteredDecals {
         self.binding_index_to_textures.clear();
         self.texture_to_binding_index.clear();
         self.decals.clear();
+        self.material_decal_count = 0;
         self.entity_to_decal_index.clear();
     }
 
@@ -122,12 +126,17 @@ impl RenderClusteredDecals {
         self.entity_to_decal_index.get(&entity).copied()
     }
 
-    /// Returns the number of clustered decals in the scene.
+    /// Number of material projectors to include in GPU cluster assignment.
+    pub fn material_decal_count(&self) -> usize {
+        self.material_decal_count
+    }
+
+    /// Returns the number of records, including light textures.
     pub fn len(&self) -> usize {
         self.decals.len()
     }
 
-    /// Returns true if there are no clustered decals in the scene.
+    /// Returns true if there are neither material decals nor light textures.
     pub fn is_empty(&self) -> bool {
         self.decals.is_empty()
     }
@@ -273,6 +282,10 @@ pub fn extract_decals(
     render_decals.clear();
 
     extract_clustered_decals(&decals, &mut render_decals);
+    // Keep material projectors first, matching the CPU's With<ClusteredDecal>
+    // query. Light cookies must remain addressable, but must never paint PBR
+    // albedo inside their projection volume.
+    render_decals.material_decal_count = render_decals.len();
     extract_spot_light_textures(&spot_light_textures, &mut render_decals);
     extract_point_light_textures(&point_light_textures, &mut render_decals);
     extract_directional_light_textures(&directional_light_textures, &mut render_decals);
