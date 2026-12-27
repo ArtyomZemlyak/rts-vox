@@ -258,6 +258,7 @@ pub(super) struct Woods {
     tiles: BTreeMap<[i32; 2], Tile>,
     elevated_tiles: BTreeSet<[i32; 2]>,
     near_cells: HashSet<[i32; 2]>,
+    bindings_active: bool,
     built_initial: bool,
     revision: u64,
     tick: u32,
@@ -682,7 +683,12 @@ pub(super) fn publish(
         && gas.window == woods.last_window;
     let paused_edit = edits_flushed || revision_flushed || (!reset && world_epoch != woods.last_world_mutation_epoch);
     let cut = streaming.rebase_lod(gas.window);
-    let changed = reset || cut || woods.revision != gas.prop_revision;
+    // Zooming out can suspend an empty mask without incrementing prop_revision.
+    // Revisit old elevated pages even while the scene is paused, in both directions.
+    let bindings_active = !streaming.props_suspended && batch.active_in(scene.generation);
+    let changed = reset || cut || woods.revision != gas.prop_revision
+        || woods.bindings_active != bindings_active;
+    woods.bindings_active = bindings_active;
     if !changed && !damaged && !paused_edit && current {
         woods.last_edits = stamp;
         woods.last_world_mutation_epoch = world_epoch;
@@ -727,8 +733,10 @@ pub(super) fn publish(
     }
     let full_damage_scan = (damaged || paused_edit) && (missed || dirty.is_empty());
     let full_sweep = !woods.built_initial || full_damage_scan;
-    let near: Option<HashSet<[i32; 2]>> = (changed || full_sweep).then(|| batch.tree_cells().collect());
-    let mut budget = batch.elevated_budget();
+    let near = (changed || full_sweep).then(|| {
+        if bindings_active { batch.tree_cells().collect() } else { HashSet::new() }
+    });
+    let mut budget = if bindings_active { batch.elevated_budget() } else { 0 };
     if !changed && !full_sweep {
         let reserved: usize = woods
             .elevated_tiles
@@ -1100,7 +1108,7 @@ mod tests {
         check_paused_felling(false);
     }
 
-    fn check_paused_felling(scattered: bool) {
+    fn paused_forest(scattered: bool) -> (App, Vec<[i32; 3]>) {
         let mut layout = super::canopy_fixture();
         layout.scattered_forest = scattered;
         let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
@@ -1160,6 +1168,48 @@ mod tests {
             .init_resource::<Assets<Image>>()
             .add_systems(Update, publish);
 
+        (app, roots)
+    }
+
+    #[test]
+    fn paused_zoom_replaces_mesh_pairs_with_cards_and_restores_them_without_a_mask_change() {
+        let (mut app, roots) = paused_forest(true);
+        let window = TerrainWindow { origin: [0, 900, 0], dims: [1280, 192, 1280] };
+        let batch = |generation| world_bindings::Batch::canopy_fixture(window, generation);
+        let revision = app.world().resource::<GasInput>().prop_revision;
+        let mut check = |suspended, generation, detailed| {
+            app.world_mut().resource_mut::<streaming::Streaming>().props_suspended = suspended;
+            app.insert_resource(batch(generation));
+            app.update();
+            let world = app.world_mut();
+            assert_eq!(world.resource::<GasInput>().prop_revision, revision);
+            assert_eq!(world.resource::<Scene>().sim.tick, 0);
+            let mut query = world.query::<(&Mesh3d, Has<world_bindings::Plant>)>();
+            let meshes = world.resource::<Assets<Mesh>>();
+            let mut parts = 0;
+            let mut cards = 0;
+            for (handle, plant) in query.iter(world) {
+                if plant {
+                    parts += 1;
+                } else if let Some(mesh) = meshes.get(&handle.0) {
+                    cards += mesh.indices().unwrap().len();
+                }
+            }
+            assert_eq!(parts, if detailed { 2 * roots.len() } else { 0 });
+            assert_eq!(cards, if detailed { 0 } else { 30 * roots.len() });
+        };
+        check(false, Some(3), true);
+        check(true, Some(3), false);
+        check(true, None, false);
+        check(false, None, false);
+        check(false, Some(2), false);
+        check(false, Some(3), true);
+        check(false, None, false);
+        check(false, Some(3), true);
+    }
+
+    fn check_paused_felling(scattered: bool) {
+        let (mut app, roots) = paused_forest(scattered);
         let total_indices = |app: &mut App| -> usize {
             let world = app.world_mut();
             let mut q = world.query::<(&Mesh3d, Has<bevy::light::NotShadowCaster>)>();

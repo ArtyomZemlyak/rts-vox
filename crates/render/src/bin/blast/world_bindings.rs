@@ -560,17 +560,39 @@ impl Batch {
         self.window
     }
 
+    /// A dormant batch retains the asset library and its last horizontal
+    /// window. Neither gives the canopy permission to respawn mesh pairs.
+    pub(super) fn active_in(&self, generation: u64) -> bool {
+        self.generation == Some(generation)
+    }
+
     /// Full mesh representation when a tree is horizontally near the camera,
     /// but the scrolling voxel window clips its roots or its crown. The
     /// interactive slot still has priority, including when it holds a stump.
     pub(super) fn elevated_budget(&self) -> usize {
-        if !self.range_library || !self.library.contains_key("pine")
+        if self.generation.is_none() || !self.range_library || !self.library.contains_key("pine")
             || !self.library.contains_key("pine_trunk")
         {
             return 0;
         }
         let active = self.slots.iter().map(|s| s.entities.len()).sum::<usize>();
         MAX_PROPS.saturating_sub(active + self.entities.len()) / 2
+    }
+
+    #[cfg(test)]
+    pub(super) fn canopy_fixture(window: TerrainWindow, generation: Option<u64>) -> Self {
+        let mut batch = Self { window, generation, range_library: true, ..default() };
+        for name in ["pine", "pine_trunk"] {
+            batch.library.insert(name.into(), LibraryAsset {
+                mesh: Handle::default(),
+                material: Handle::default(),
+                foliage_tones: None,
+                arch_variants: None,
+                cast_shadow: true,
+                is_window: false,
+            });
+        }
+        batch
     }
 
     pub(super) fn elevated_tree(&self, x: i32, z: i32, previous: bool) -> bool {
@@ -4887,20 +4909,11 @@ mod tests {
 
     #[test]
     fn elevated_trees_follow_horizontal_window_with_hysteresis() {
-        let mut batch = Batch::default();
-        batch.window = TerrainWindow { origin: [400, 200, 320], dims: [1280, 192, 1280] };
-        batch.range_library = true;
-        assert_eq!(batch.elevated_budget(), 0);
-        for name in ["pine", "pine_trunk"] {
-            batch.library.insert(name.into(), LibraryAsset {
-                mesh: Handle::default(),
-                material: Handle::default(),
-                foliage_tones: None,
-                arch_variants: None,
-                cast_shadow: true,
-                is_window: false,
-            });
-        }
+        let window = TerrainWindow { origin: [400, 200, 320], dims: [1280, 192, 1280] };
+        let empty = Batch { window, generation: Some(3), range_library: true, ..default() };
+        assert_eq!(empty.elevated_budget(), 0);
+        assert_eq!(Batch::canopy_fixture(window, None).elevated_budget(), 0);
+        let batch = Batch::canopy_fixture(window, Some(3));
         let root = [411, 610, 380];
         assert!(!batch.window.holds(root));
         assert!(batch.elevated_tree(root[0], root[2], false));
