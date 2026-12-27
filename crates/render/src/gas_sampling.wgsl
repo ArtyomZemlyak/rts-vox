@@ -12,6 +12,24 @@ fn plume_camera_skip(origin:vec3<f32>,rd:vec3<f32>)->f32 {
     return select(0.0,max(0.0,dot(p.camera.xyz-origin,rd)),dot(w,w)<0.25);
 }
 
+// A bright point emitter and the visible slope must agree on the first
+// few decimetres of the ray. The original columns can stand above the
+// reconstructed surface. Starting a raw shadow ray inside such a column
+// leaves parallel black cuts even on the sun-facing bank.
+fn impact_visible(ro:vec3<f32>,rd:vec3<f32>,limit:f32,actors:bool)->bool {
+    if limit<=0.0 {return true;}
+    if p.world_quality.z<=1.5 || !local_contains_safe(ro) || limit>165.0 {
+        return trace_shadow_voxel(ro,rd,limit,actors);
+    }
+    let near_len=min(limit,mix(9.0,4.0,smoothstep(.15,.80,abs(rd.y))));
+    if !local_contains_safe(ro+rd*near_len) {
+        return trace_shadow_voxel(ro,rd,limit,actors);
+    }
+    if trace_local(ro,rd,near_len,true,actors).material!=0u {return false;}
+    if near_len>=limit {return true;}
+    return trace_shadow_voxel(ro+rd*near_len,rd,limit-near_len,actors);
+}
+
 fn visibility_potential(m:vec4<f32>)->f32 {
     return (m.w*1.1+m.y*0.22)*1.55;
 }
@@ -364,7 +382,9 @@ fn shade_organic_plume_sample_lit(
     let sky_amb=sky_up*(0.48+0.52*up_w);
     let ground_amb=sky_down*(1.0-0.82*up_w);
 
-    let dust=1.0-smoothstep(24.0,50.0,world_pos.y);
+    // The survey ground can be tens of metres above world zero. Dust
+    // remains near the foot of the plume on a plateau as in the lowlands.
+    let dust=1.0-smoothstep(2.0,26.0,world_pos.y-source_xyz.y);
     // Deep charcoal-grey pyroclastic soot mantle aloft with cauliflower crevice depth,
     // transitioning to warm kicked-up earth dust near ground.
     let cavity=mix(0.58,1.08,worley);
@@ -387,7 +407,11 @@ fn shade_organic_plume_sample_lit(
     let dense_core=smoothstep(0.14,0.68,sample.detail.w);
     var fire_phase=1.0;
     if weapon_x<=0.5 {
-        let flame_pattern=smoothstep(0.42,0.82,billow*0.35+fissure*0.65)*dense_core;
+        // Start with a hot compressed interior. Break the cooled mantle
+        // into fissures only as the gas expands through its first few ticks.
+        let ignition=(1.0-smoothstep(.03,.38,age))*smoothstep(.38,1.30,sample.matter.x);
+        let vents=smoothstep(.37,.84,billow*.40+fissure*.60);
+        let flame_pattern=mix(vents,.86+.14*fine,ignition)*dense_core;
         let fire_end=mix(0.62,1.15,clamp((source_w-24.0)/56.0,0.0,1.0));
         fire_phase=(1.0-smoothstep(0.05,fire_end,age+(fine-0.5)*0.34))*flame_pattern;
     }
@@ -400,7 +424,7 @@ fn shade_organic_plume_sample_lit(
         +dyn_light*0.065
         +inner_colour*interior_glow*exp(-age*0.45)*fire_phase;
 
-    let core_heat=sample.matter.x*1.55+0.15+(fissure-0.52)*0.85;
+    let core_heat=sample.matter.x*1.32+0.12+(fissure-0.52)*0.72;
     let temperature=select(core_heat,sample.matter.x*1.6+0.3+(billow-0.45)*0.8,weapon_x>0.5);
     let energy_mottle=smoothstep(0.36,0.79,billow*0.55+fine*0.45);
     let glow=select(smoothstep(0.95,1.65,temperature)*fire_phase,

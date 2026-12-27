@@ -805,6 +805,54 @@ mod tests {
     }
 
     #[test]
+    fn gravel_patch_keys_and_weights_match_across_the_diagonal_and_axis_edges() {
+        const DRAW: &str = include_str!("../gas_draw.wgsl");
+        // Check both the patch identities and the relief weighting. Matching
+        // colours alone can hide a discontinuity in a coincident light.
+        fn patches(
+            cell: [i32; 2],
+            f: [f32; 2],
+            upper: bool,
+        ) -> std::collections::BTreeMap<[i32; 2], f32> {
+            let [x, y] = cell;
+            let [u, v] = f;
+            let (corner, bary) = if upper {
+                ([x + 1, y + 1], [u + v - 1., 1. - v, 1. - u])
+            } else {
+                ([x, y], [1. - u - v, u, v])
+            };
+            let mut out = std::collections::BTreeMap::new();
+            for (k, b) in [corner, [x + 1, y], [x, y + 1]].into_iter().zip(bary) {
+                assert!(b >= 0.);
+                let height = ((k[0] * 43 + k[1] * 17).rem_euclid(16)) as f32 / 16.;
+                if b > 0. {
+                    out.insert(k, b * b * (0.55 + height));
+                }
+            }
+            let total: f32 = out.values().sum();
+            assert!(total >= 0.18);
+            for weight in out.values_mut() {
+                *weight /= total;
+            }
+            out
+        }
+        for i in 0..=32 {
+            let f = i as f32 / 32.;
+            let q = [-3, 7];
+            assert_eq!(
+                patches(q, [f, 1. - f], false),
+                patches(q, [f, 1. - f], true)
+            );
+            assert_eq!(patches(q, [1., f], true), patches([-2, 7], [0., f], false));
+            assert_eq!(patches(q, [f, 1.], true), patches([-3, 8], [f, 0.], false));
+        }
+        assert!(DRAW.contains("turn*uv+shift,turn*dx,turn*dy"));
+        assert!(DRAW.contains("(transpose(turn)*(chip.normal_xy*tangent))*tangent"));
+        assert!(DRAW.contains("vec3(-g,vec2(1.)-f.yx)"));
+        assert!(DRAW.contains("let z=base*base*(.55+vec3(a.height,b.height,c.height))"));
+    }
+
+    #[test]
     fn sha256_matches_nist_vectors() {
         assert_eq!(
             hex(&sha256(b"")),

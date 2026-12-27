@@ -316,7 +316,15 @@ fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
     let r = sqrt(r2);
     let edge = 1.0 - r2;
     let dome_z = sqrt(max(0.0, edge));
-    let radial_env = edge * edge * exp(-r2 * 1.15);
+    var radial_env = edge * edge * exp(-r2 * 1.15);
+    if arch == ARCH_FIREBALL {
+        // Break the density contour before tone mapping. Modulating only
+        // colour leaves a row of white discs at a close camera distance.
+        let folds = noise2d(p * 4.85 + vec2<f32>(phase, -t * 2.45));
+        let v = 0.62 * b_c + 0.38 * folds;
+        let mantle = clamp(edge + (v - 0.65) * 0.91, 0.0, 1.0);
+        radial_env = edge * mantle * exp(-r2 * 1.07) * mix(0.52, 1.18, folds);
+    }
 
     // Organic billow erosion: wispy rounded edges, dense cauliflower core.
     let erode = mix(0.26, 0.04, smoothstep(0.0, 0.65, radial_env));
@@ -402,17 +410,21 @@ fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
     if arch == ARCH_FUEL {
         let tip = smoothstep(-0.72, 0.89, uv.x);
         let core = (1.0 - r) * (1.0 - 0.38 * tip);
-        let front = 0.16 + 0.56 * core + 0.54 * (b_c - 0.5) + 0.16 * (1.0 - tip);
+        let fold = noise2d(vec2<f32>(uv.x * 2.6 - t * 1.76, uv.y * 4.2 + phase) + b_c);
+        let front = 0.09 + 0.49 * core + 0.48 * (b_c - 0.5) + 0.18 * (1.0 - tip)
+            + 0.40 * (fold - 0.5);
         let cool = 1.0 - smoothstep(0.10, 0.90, t);
         let heat = clamp(front * cool, 0.0, 0.92);
         let light = blackbody_fire(heat) * (0.42 + 0.56 * dome_z);
         radiance = mix(radiance * 0.65, light, smoothstep(0.035, 0.38, heat));
     } else if arch == ARCH_FIREBALL {
-        let fissure = smoothstep(0.24, 0.82, (1.0 - b_c) * 0.62 + (1.0 - r) * 0.58);
-        let heat = clamp((1.0 - smoothstep(0.06, 0.88, t)) * (0.55 + 0.75 * fissure), 0.0, 1.0);
-        let fire_col = blackbody_fire(heat) * (0.65 + 0.35 * dome_z);
-        let fire_mix = smoothstep(0.08, 0.55, heat);
-        radiance = mix(radiance, fire_col, fire_mix);
+        // A brief hot vent rolls into an absorbing shell. Phase is a
+        // stable spawn property, so pausing also freezes the fissures.
+        let pockets = noise2d(p * 3.8 + vec2<f32>(phase * 2.91, -t * 1.8) + b_c);
+        let flame = clamp(0.23 + 0.44 * (1.0 - r) + 0.56 * pockets - 0.24 * b_c, 0.0, 1.0);
+        let heat = (1.0 - smoothstep(0.08, 0.76, t)) * flame;
+        let fire_col = blackbody_fire(heat) * (0.38 + 0.59 * dome_z);
+        radiance = mix(radiance * 0.70, fire_col, smoothstep(0.12, 0.50, heat));
     } else if arch == ARCH_DENSE_SMOKE && t < 0.34 {
         let warm = (1.0 - smoothstep(0.0, 0.34, t));
         let crack = smoothstep(0.45, 0.88, (1.0 - b_c) * dome_z);
@@ -457,13 +469,19 @@ fn fs_vfx_add(in: VsOut) -> @location(0) vec4<f32> {
     var rgb = in.base_color.rgb;
     var alpha = in.base_color.a * kernel * depth_fade;
     if arch == ARCH_HOT_SPARK {
-        // Two-stage blackbody cooling curve: white-gold -> hot orange -> cherry ember.
-        let heat = clamp(1.0 - t * 0.92, 0.0, 1.0);
-        let bb = blackbody_fire(heat);
-        let core = 1.0 + 0.45 * kernel * kernel;
-        rgb = mix(rgb, bb, 0.65) * core;
-        let fade = 1.0 - smoothstep(0.42, 1.0, t);
-        alpha = alpha * fade;
+        // +X follows projected velocity. A small incandescent head
+        // fades into the much dimmer trail behind it. Keep the centre
+        // of the head on the particle and inside the existing cull box.
+        let variability = 0.5 + 0.5 * cos(in.state.w * 7.0);
+        let aft = max(0.0, -p.x);
+        let span = mix(5.4, 1.8, variability);
+        let lateral = p.y * p.y;
+        let head = exp(-p.x * p.x * 32.0 - 15.0 * lateral);
+        let trail = exp(-aft * aft * span - 29.0 * lateral) * (1.0 - smoothstep(-0.15, 0.04, p.x));
+        let heat = clamp(0.79 + 0.19 * variability - t * 0.90 - aft * 0.32, 0.0, 1.0);
+        rgb = mix(rgb, blackbody_fire(heat), 0.87);
+        let fade = 1.0 - smoothstep(0.36, 1.0, t);
+        alpha = in.base_color.a * depth_fade * edge * edge * (head + trail * 0.60) * fade;
     } else {
         let core = 1.0 + 0.35 * kernel * kernel * kernel;
         rgb = rgb * core;

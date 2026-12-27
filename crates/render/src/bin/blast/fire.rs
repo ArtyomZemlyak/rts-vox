@@ -3,7 +3,8 @@
 use super::*;
 #[path = "fire/wreck.rs"]
 mod wreck;
-pub(super) use wreck::{charge_this_tick, legacy_ejecta};
+pub(super) use render::gas::impact::charge_this_tick;
+pub(super) use wreck::legacy_ejecta;
 #[path = "fire/spall.rs"]
 mod spall;
 #[path = "fire/trails.rs"]

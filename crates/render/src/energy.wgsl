@@ -178,12 +178,20 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
         let age=e.control.y/60.0;
         if age<0.55 {
             let grow=sin(min(age/0.55,1.0)*3.14159);
-            let r=3.0+11.0*grow;
-            let d=energy_segment(ro,rd,e.energy.xyz,e.energy.xyz,limit);
-            if d<3.2*r {
-                let u2=(d-1.15*r)/max(0.3*r,1e-4);
-                out.x=max(out.x,(1.0-smoothstep(0.6*r,r,d))*grow);
-                out.y=max(out.y,exp(-u2*u2)*grow);
+            let r=2.8+10.6*grow;
+            let closest_t=clamp(dot(e.energy.xyz-ro,rd),0.,limit);
+            let local=ro+rd*closest_t-e.energy.xyz;
+            let d=length(local);
+            if d<1.8*r {
+                let v=local/r;
+                let drift=e.energy.xyz*.071+age*vec3(1.7,-1.2,2.1);
+                let folds=energy_noise(v*1.65+drift);
+                let threads=energy_noise(v*4.3-drift*.6+vec3(folds));
+                let edge=d/r+.37*(folds-.5)+.19*(threads-.5);
+                let filament=1.-smoothstep(.0,.23,abs(edge-1.04));
+                let live=smoothstep(.35,.76,threads*.64+folds*.36);
+                out.x=max(out.x,(1.-smoothstep(.51,1.08,edge))*grow);
+                out.y=max(out.y,filament*live*live*grow*.54);
             }
         }
     }
@@ -193,6 +201,44 @@ fn anni_absorb_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->f32 {
     if e.weapon.x<1.5 || e.weapon.x>2.5 {return 0.0;}
     return anni_core_one(ro,rd,limit,e).x*0.97;
 }
+// A torn ionised front outside the imploding core. March a bounded chord
+// in world space with the same depth stop as the bolt. The air breaks
+// open along lobes that follow the source, including at a grazing angle.
+fn anni_front(ro:vec3<f32>,rd:vec3<f32>,centre:vec3<f32>,limit:f32,age:f32)->vec3<f32> {
+    let radius=7.5+35.*(1.-exp(-3.2*age));
+    let eye=centre-ro;
+    let along=dot(eye,rd);
+    let ortho=rd*along-eye;
+    let bound=radius*1.34;
+    let h=bound*bound-dot(ortho,ortho);
+    if h<=0. {return vec3(0.);}
+    let enter=max(0.,along-sqrt(h));
+    let leave=min(limit,along+sqrt(h));
+    if leave<=enter {return vec3(0.);}
+    let seed=centre*.094;
+    let drift=age*vec3(1.05,-1.65,.34);
+    let step_len=(leave-enter)/12.;
+    let start=(ortho+rd*(enter-along+.5*step_len))/radius;
+    let step_dir=rd*(step_len/radius);
+    var radiance=vec3(0.);
+    for(var i=0;i<12;i++){
+        let q=start+f32(i)*step_dir;
+        // The breach spreads further across the ground than upwards.
+        let v=q*vec3(1.,1.24,1.);
+        let r=length(v);
+        if r>=1.30 || r<=.26 {continue;}
+        let curl=energy_noise(v*1.64+seed+drift);
+        let flakes=energy_noise(v*4.8+seed.yzx-drift*.75+vec3(curl*1.4));
+        let offset=r+.44*(curl-.5)+.23*(flakes-.5)-.81;
+        let edge=1.-smoothstep(.0,.24,abs(offset));
+        let veil=smoothstep(.33,.79,.43*curl+.57*flakes);
+        let flow=veil*edge;
+        radiance+=vec3(.46,.20,1.12)*flow*flow
+                 +vec3(1.4,1.8,2.2)*flow*flow*flow*flow;
+    }
+    return radiance*(step_len/radius)*4.0*exp(-age*3.1)*(1.-smoothstep(.60,1.,age));
+}
+
 fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f32> {
     if e.weapon.x<0.5 || e.weapon.x>2.5 {return vec3(0.0);}
     var colour=vec3(0.0);let time=e.weapon.y;
@@ -211,19 +257,28 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
             if age<1.0 {
                 let centre=e.energy.xyz;
                 let distance=energy_segment(ro,rd,centre,centre,limit);
-                if distance<=99.0 {
-                    let ring_radius=3.0+age*46.0;
-                    let ring_width=1.6+age*3.5;
-                    let u_ring=(distance-ring_radius)/max(ring_width,1e-4);
-                    let ring=exp(-u_ring*u_ring);
-                    let flash=exp(-age*15.0)*exp(-distance*distance/130.0);
-                    colour+=vec3(3.4,1.5,8.0)*ring*exp(-age*2.8);
-                    colour+=vec3(5.0,3.0,9.0)*flash;
-                    for(var j=0;j<11;j++) {
-                        let a=f32(j)*2.39996+0.2*sin(f32(j)*9.7);
-                        let spread=11.0+age*53.0+6.0*sin(f32(j)*7.13);
-                        let end=centre+vec3(cos(a),0.3+0.5*abs(sin(a*3.0)),sin(a))*spread;
-                        colour+=energy_path(ro,rd,centre,end,limit,time+f32(j))*vec3(1.6,0.7,2.2)*exp(-age*4.0)*0.7;
+                if distance<=68.0 {
+                    let flash=exp(-age*18.)*exp(-distance*distance/138.);
+                    colour+=vec3(3.2,2.25,5.5)*flash;
+                    colour+=anni_front(ro,rd,centre,limit,age);
+                    // Branches snap back to the impact at different times.
+                    // Stable seeds from the actual impact keep volleys distinct.
+                    if age<.63 && distance<54. {
+                        let key=vec3<i32>(floor(centre*2.0));
+                        for(var j=0;j<7;j++) {
+                            let s=energy_hash(key+vec3(j*17,23,11));
+                            let v=energy_hash(key+vec3(3,j*97,43));
+                            let burn=age/(.23+.40*s);
+                            if burn>=1. {continue;}
+                            let a=f32(j)*2.39996+energy_hash(key)*6.28319+1.9*(v-.5);
+                            let length_dm=(15.+21.*v)*(.65+.35*sin(3.14159*burn));
+                            let heading=energy_unit(vec3(cos(a),1.21*s-.47,sin(a)),vec3(0.,1.,0.));
+                            let start=centre+heading*mix(3.,.5,burn);
+                            let tip=centre+heading*length_dm;
+                            let falloff=exp(-2.2*burn)*(1.-smoothstep(.55,1.,burn));
+                            colour+=energy_path(ro,rd,start,tip,limit,time+s*6.28)
+                                    *vec3(.62,.44,.91)*falloff;
+                        }
                     }
                 }
             }

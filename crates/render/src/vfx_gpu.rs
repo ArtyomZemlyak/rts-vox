@@ -783,7 +783,7 @@ impl Plugin for GpuVfxPlugin {
             "render/src/vfx_sim.wgsl",
         ));
         let draw = shaders.add(Shader::from_wgsl(
-            include_str!("vfx_draw.wgsl"),
+            crate::gas::world_shader_source("vfx_draw.wgsl", include_str!("vfx_draw.wgsl")),
             "render/src/vfx_draw.wgsl",
         ));
 

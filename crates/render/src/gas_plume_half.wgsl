@@ -90,10 +90,9 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let is_steam = reg.weapon.x < -0.5;
     let age = reg.control.y / 60.0;
     let edge = max(reg.charge.z, 0.5);
-    let step_base = edge * mix(0.95, 1.55, smoothstep(180.0, 900.0, seg_start));
+    let sampling = plume_steps(fp, edge, seg_end-seg_start, age, smoothstep(180.0, 900.0, seg_start), is_steam);
+    let step_base = sampling.x;
     let reg_noise_off = plume_region_noise_offset(reg.source.xyz);
-    // Spatial-only interleaved gradient jitter eliminates slice banding while freezing 100% on pause.
-    let ign = fract(52.9829189 * fract(dot(vec2<f32>(fp), vec2(0.06711056, 0.00583715))));
     let reg_cells = max(vec3(1), vec3<i32>(round(vec3(f32(N) * reg.origin.w / edge))));
     let ro_rel = ro - reg.origin.xyz;
     let light_mask = plume_ray_energy_mask(ro, rd, t, seg_end);
@@ -108,7 +107,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     var light = vec3(0.0);
     var transmit = 1.0;
     var rim_exposure = 0.0;
-    t += ign * min(step_base * 0.65, (seg_end - t) * 0.5);
+    t += min(step_base * sampling.y, (seg_end - t) * 0.5);
 
     var empty_run = 0u;
     var last_empty_stride = 0.0;
@@ -153,27 +152,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         last_empty_stride = 0.0;
         let world_pos = ro + rd * sample_t;
         let gas_pos = pos_rel / reg.origin.w;
-        let cw_coarse = textureSampleLevel(
-            curl_worley_3d,
-            vfx_sampler,
-            world_pos * 0.011 + reg_noise_off + vec3(0.0, -p.world_quality.y * 0.025, 0.0),
-            0.0,
-        ).rg;
-        // Distance-faded second micro-billow octave sharpens close cauliflower curls
-        // with unit-sum normalized weights clamped to [0, 1] so mean luminance/density
-        // matches the full-res depth-discontinuity fallback in `gas_draw.wgsl`.
-        let detail_w = smoothstep(420.0, 95.0, sample_t) * 0.25;
-        var cw = cw_coarse;
-        if detail_w > 0.01 {
-            let cw_fine = textureSampleLevel(
-                curl_worley_3d,
-                vfx_sampler,
-                world_pos * 0.027 + reg_noise_off * 1.7 + vec3(0.37, -p.world_quality.y * 0.058, 0.71),
-                0.0,
-            ).rg;
-            let cw_blend = clamp(cw_coarse * 0.64 + cw_fine * 0.36, vec2<f32>(0.0), vec2<f32>(1.0));
-            cw = mix(cw_coarse, cw_blend, detail_w);
-        }
+        let cw = plume_eddies(world_pos, reg.source.xyz, reg_noise_off, sample_t, age, !is_steam && reg.weapon.x < .5);
         let sample_sun = surface_sun(scene_sky, world_pos, sun) * cloud_light(world_pos);
         let shaded = shade_organic_plume_sample_lit(
             sample,
@@ -196,9 +175,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             plume_sky_down,
         );
         if shaded.w > 0.0015 {
-            // Gentle depth-contact feathering softens terrain intersections without
-            // diverging sharply from the full-res depth-discontinuity fallback in `gas_draw.wgsl`.
-            let contact_fade = mix(0.65, 1.0, smoothstep(0.0, max(edge * 0.35, 0.35), maxdist - sample_t));
+            let contact_fade = plume_contact(edge, maxdist - sample_t);
             let ext_scale = select(select(0.58, 0.78, reg.weapon.x > 0.5), 0.36, is_steam);
             let opacity = 1.0 - exp(-shaded.w * contact_fade * dt * reg.control.z * ext_scale * p.weapon.w);
             light += transmit * shaded.xyz * opacity;

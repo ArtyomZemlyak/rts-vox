@@ -5,46 +5,13 @@ use sim_core::blast::{battle::Impact, RangeUnit};
 
 const RECENT: u32 = sim_core::TICKS_PER_SECOND as u32 / 3;
 
-pub(super) fn cold(c: &ExplosionConfig) -> bool {
-    c.delivery == Delivery::Blast
-        && c.material_energy_j == 0
-        && c.heat_units == 0
-        && c.gas_fuel_milli == 0
-}
+use render::gas::impact::cold;
 
 /// The old range gun can dress an impact with extra block meshes. In
 /// a battle its global impact is a placed charge, already represented by
 /// the simulation's fragments. Annihilation never creates solid debris.
 pub(crate) fn legacy_ejecta(sim: &BlastRange) -> bool {
     !sim.battle_mode() && !cold(&sim.config)
-}
-
-/// A scenario charge can be planted between two steps, including before
-/// the first step of a save. It has no actor and no battle impact record.
-pub(crate) fn charge_this_tick(sim: &BlastRange) -> Option<(Impact, ExplosionConfig)> {
-    if !sim.battle_mode()
-        || sim.config.delivery != Delivery::Blast
-        || sim.impact_tick.checked_add(1) != Some(sim.tick)
-    {
-        return None;
-    }
-    let at = sim.impact?;
-    let mut c = sim.config;
-    let weapon = if cold(&c) {
-        BattleWeapon::Annihilation
-    } else if c.motion == modding::explosion::ProjectileMotion::Direct {
-        BattleWeapon::Energy
-    } else {
-        BattleWeapon::Blast
-    };
-    if let Some(pressure) = sim.impact_pressure() {
-        let milli = (u64::from(pressure) * 1000 / u64::from(c.energy.max(1)))
-            .clamp(1, 1_000_000_000) as u32;
-        c.gas_source_radius = c.gas_radius_at_power(milli);
-        c.energy = pressure;
-    }
-    let from = [at[0], at[1] + 1, at[2]];
-    Some((Impact { weapon, at, from }, c))
 }
 
 #[derive(Clone, Copy)]
@@ -365,17 +332,26 @@ impl Effects {
             }
             return;
         }
-        let theta = now * 4.8 + 2.6 * (sample(11) - 0.5);
+        // A shared root follows the real spill. Only the smaller tongues
+        // wander sideways as successive emissions rise into the wind.
+        let theta = now * 4.8 + 1.8 * (sample(11) - 0.5);
         let side = Vec3::new(theta.cos(), 0., theta.sin());
         let wind = Vec3::new(1.7, 0., 0.9);
         let above = at + Vec3::Y * (0.62 * scale);
         let lobes = if amount >= 500 { 2 } else { 1 };
         for i in 0..lobes {
             let k = i * 7;
-            let drift = side * if i == 0 { 1. } else { -1. };
-            let root = above + drift * ((0.45 + sample(k + 3) * 1.13) * scale);
-            let edge = (3.22 + sample(k + 4) * 1.88) * scale * if i == 0 { 1. } else { 0.72 };
-            let vel = wind + drift * (0.65 + sample(k) * 3.) + Vec3::Y * (8.5 + sample(k + 1) * 9.);
+            let drift = side * if i == 0 { 0.42 } else { -1. };
+            let root = above + drift * ((0.14 + sample(k + 3) * 0.77) * scale);
+            let size = if i == 0 {
+                1.
+            } else {
+                0.38 + 0.33 * sample(k + 6)
+            };
+            let edge = (3.22 + sample(k + 4) * 1.88) * scale * size;
+            let lift = if i == 0 { 10.2 } else { 5.3 };
+            let vel =
+                wind + drift * (0.65 + sample(k) * 3.) + Vec3::Y * (lift + sample(k + 1) * 8.);
             let idx = self.particles.len();
             self.add(root, vel, now, 0.26 + sample(k + 2) * 0.27, edge, false);
             if let Some(p) = self.particles.get_mut(idx) {
@@ -411,6 +387,7 @@ mod tests {
         fx.burning_fuel(&sim, at, 3.0, 1000);
         let flames: Vec<_> = fx.particles.iter().filter(|p| p.fuel).collect();
         assert_eq!(flames.len(), 2);
+        assert!(flames[0].at.distance(flames[1].at) < 1.3);
         for p in flames {
             assert!(is_gpu_vfx_particle(p) && !p.smoke && !p.burst_flame && !p.burst_flash);
             assert!(p.at.distance(at) < 2. && p.velocity.y > 0. && p.life < 0.55);
@@ -504,10 +481,36 @@ mod tests {
             assert!(charge_this_tick(&sim).is_none());
             let mut fx = Effects::default();
             fx.before(&sim);
+            let mut detail = render::gas::ground_detail::GroundDetail::default();
+            detail.observe_sim(&sim, 1);
+            let burns = |d: &render::gas::ground_detail::GroundDetail| {
+                d.stamps()
+                    .iter()
+                    .filter(|s| s.kind == render::gas::ground_detail::StampKind::Blast)
+                    .count()
+            };
+            assert_eq!(burns(&detail), 0);
             let before = (sim.impact, sim.impact_tick);
             sim.step();
             let (event, actual) = charge_this_tick(&sim).unwrap();
             assert_eq!(before, (sim.impact, sim.impact_tick));
+            detail.observe_sim(&sim, 1);
+            let count = burns(&detail);
+            if !ice {
+                assert_eq!(count, 1);
+                let mut first = render::gas::ground_detail::GroundDetail::default();
+                first.observe_sim(&sim, 2);
+                assert_eq!(burns(&first), 1);
+                let s = first
+                    .stamps()
+                    .iter()
+                    .find(|s| s.kind == render::gas::ground_detail::StampKind::Blast)
+                    .unwrap();
+                assert!(s.extent > 26.0);
+                assert!((s.pos.y - hit[1] as f32).abs() <= 14.);
+            }
+            detail.observe_sim(&sim, 1);
+            assert_eq!(burns(&detail), count);
             assert!(sim.battle.impacts.is_empty());
             assert_eq!(event.at, hit);
             assert_eq!(actual.energy, config.at_power(power).energy);
@@ -538,6 +541,8 @@ mod tests {
             fx.before(&sim);
             sim.step();
             assert!(charge_this_tick(&sim).is_none());
+            detail.observe_sim(&sim, 1);
+            assert_eq!(burns(&detail), count);
             emit_battle_impacts_to_gas(&sim, &mut gas);
             assert_eq!(gas.atmosphere.peak_pending, 1);
             fx.capture(&sim);

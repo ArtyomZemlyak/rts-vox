@@ -2704,6 +2704,17 @@ fn needs_entering_lab_rebuild(
         || !matches_pristine_body(&unit.body, pristine)
 }
 
+// A fully erased unit has no replacement geometry. Do not retain an
+// intact silhouette over the new crater until a mesh worker returns an
+// empty bundle. A surviving disconnected segment owns its own draw until
+// the simulator hands it off, even when the central hull is already gone.
+fn shell_erased(body: &voxel::unit::UnitBody, gone: &[bool]) -> bool {
+    body.vol.cols.iter().all(|&bits| bits == 0)
+        && body.segments.iter().enumerate().all(|(i, segment)| {
+            gone.get(i) == Some(&true) || segment.body.vol.cols.iter().all(|&bits| bits == 0)
+        })
+}
+
 pub(super) fn update(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -2865,6 +2876,19 @@ pub(super) fn update(
 
         art.emitted[id] = removed;
         cache.seg_emitted[id] = scene.sim.units.get(id).map_or(0, |u| u.seg_removed.len());
+        if unit.revision.dead && art.seen[id] != Some(unit.revision)
+            && scene.sim.units.get(id).is_some_and(|u| shell_erased(&u.body, &u.seg_gone))
+        {
+            if art.pending[id].take().is_some() {
+                active -= 1;
+            }
+            if replaced.is_empty() {
+                replaced.resize(count, false);
+            }
+            replaced[id] = true;
+            art.seen[id] = Some(unit.revision);
+            continue;
+        }
         let kind_idx = unit.revision.kind.index();
         let mut custom = None;
         let pristine_ready = art.seen[id] != Some(unit.revision)
@@ -3517,6 +3541,25 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn empty_hull_retires_immediately_but_live_segment_and_last_cell_survive() {
+        let mut tank = stock_body(RangeUnitKind::Tank);
+        assert!(!shell_erased(&tank, &[]));
+        tank.vol.cols.fill(0);
+        let gone = vec![true; tank.segments.len()];
+        assert!(shell_erased(&tank, &gone));
+        tank.vol.cols[0] = 1;
+        assert!(!shell_erased(&tank, &gone));
+        let mut walker = stock_body(RangeUnitKind::Strider);
+        walker.vol.cols.fill(0);
+        let mut detached = vec![true; walker.segments.len()];
+        assert!(!detached.is_empty());
+        assert!(shell_erased(&walker, &detached));
+        detached[0] = false;
+        assert!(!shell_erased(&walker, &detached));
+        assert!(!shell_erased(&walker, &[]));
+    }
+
     #[cfg(test)]
     #[test]
     fn work_cost_change_refreshes_visible_dents_without_new_damage() {

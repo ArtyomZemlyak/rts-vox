@@ -5,6 +5,8 @@ mod bounds;
 mod bricks;
 #[cfg(test)]
 mod frag_layout_tests;
+#[cfg(test)]
+mod impact_optics_tests;
 mod hinterland;
 mod terrain_cast;
 #[cfg(test)]
@@ -15,6 +17,7 @@ pub mod distant_mip;
 pub mod solar;
 pub mod radiance_cache;
 pub mod ground_detail;
+pub mod impact;
 pub mod water_waves;
 pub mod sky_mask;
 pub mod canopy;

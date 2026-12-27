@@ -1,3 +1,42 @@
+// The depth fallback and the half grid see the same structures. Lookup
+// coordinates move outwards with a new blast and roll upwards as its
+// front stalls. Never change the position used for pressure or occlusion.
+fn plume_eddies(world:vec3<f32>,source:vec3<f32>,offset:vec3<f32>,t:f32,age:f32,hot:bool)->vec2<f32> {
+    let drift=p.world_quality.y;
+    let near=1.0-smoothstep(220.,730.,t);
+    let resolve=select(0.,near,hot && p.world_quality.z>1.5);
+    let spread=1.0-exp(-max(age,0.)*4.6);
+    let offset_flow=(world-source)*(.20*spread)+vec3(1.,8.,.3)*min(max(age,0.),1.8);
+    let q=world-offset_flow*resolve;
+    let cw=textureSampleLevel(curl_worley_3d,vfx_sampler,
+        q*.011+offset+vec3(0.,-drift*.025,0.),0.).rg;
+    let amount=max(.09*(1.0-smoothstep(95.,420.,t)),.34*resolve);
+    if amount<.004 {return cw;}
+    let fine=textureSampleLevel(curl_worley_3d,vfx_sampler,
+        q*.027+offset*1.7+vec3(.37,-drift*.058,.71)+vec3(cw-.5,.0)*(.18*resolve),0.).rg;
+    // Both channels are UNORM. Keep the product bounded while retaining
+    // contrast in the small folds through the main heating interval.
+    let baseline=mix(cw,vec2(.5),resolve*.68);
+    return clamp(cw+(fine-baseline)*amount,vec2(0.),vec2(1.));
+}
+fn plume_contact(edge:f32,distance_left:f32)->f32 {
+    return mix(.65,1.,smoothstep(0.,max(edge*.35,.35),distance_left));
+}
+
+// Share the ray step and the phase between the half-size volume and
+// the full-resolution geometry fallback. Sampling every second pixel of
+// the full-size interleave creates coherent lines across a bright lobe.
+// Use the actual integration grid. Spend samples on the near heated front
+// and leave at least twelve iterations for sparse-stride refinement.
+fn plume_steps(px:vec2<i32>,edge:f32,span:f32,age:f32,far:f32,steam:bool)->vec2<f32> {
+    let high=select(0.,1.,p.world_quality.z>1.5 && !steam);
+    let resolve=high*(1.0-far)*(1.0-smoothstep(0.7,1.8,age));
+    let stride=max(span/148.,edge*mix(0.95,1.55,far)*mix(1.,.44,resolve));
+    let hp=vec2<f32>(vec2<u32>(px)>>vec2(1u));
+    let phase=fract(52.9829189*fract(dot(hp,vec2(.06711056,.00583715))));
+    return vec2(stride,phase*mix(.65,.38,resolve));
+}
+
 // Shared by the half-resolution pass and depth-discontinuity fallback.
 // A negative density flags the original coarse skip (longer ray step).
 fn cached_corner(base:u32,side:u32,q:vec3<i32>,cells:vec3<i32>)->DisplayCell {

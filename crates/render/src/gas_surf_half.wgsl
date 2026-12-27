@@ -88,7 +88,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
                     * max(0.05, dot(world_normal, safe_direction(delta)));
                 let peak = max(direct.x, max(direct.y, direct.z)) * reg.control.z * fog_atten;
                 if needs_soot || peak > SURF_IMPACT_EPS {
-                    let vis = length(delta)<=0.25 || trace_shadow_voxel(world_pos + world_normal * 0.45, safe_direction(delta), max(0.0, length(delta) - 5.0), true);
+                    let vis = length(delta)<=0.25 || impact_visible(world_pos + world_normal * 0.45, safe_direction(delta), max(0.0, length(delta) - 5.0), true);
                     vis_bits = 0x4000u | select(0u, 0x8000u, vis);
                 }
             } else if reg.weapon.z > 0.5 {

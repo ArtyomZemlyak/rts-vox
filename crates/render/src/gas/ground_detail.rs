@@ -529,6 +529,14 @@ impl GroundDetail {
             Self::observe_unit(&sim.world, &sim.gun, &mut self.gun_cursor, &mut pending);
         }
 
+        // Planted charges have no weapon actor. Use the same one-step
+        // signal as the plume; unlike a saved global hit it cannot repeat
+        // on the next step. This also covers a capture that starts at t+1.
+        if let Some((event, config)) = super::impact::charge_this_tick(sim) {
+            if let Some(stamp) = Self::charge_stamp(&sim.world, &event, config.gas_source_radius) {
+                pending.push(stamp);
+            }
+        }
         if !first_observation {
             if sim.battle_mode() {
                 for impact in &sim.battle.impacts {
@@ -721,6 +729,21 @@ impl GroundDetail {
             }
             ChassisClass::None => {}
         }
+    }
+
+    fn charge_stamp(
+        world: &voxel::World,
+        impact: &sim_core::blast::battle::Impact,
+        source_radius: i32,
+    ) -> Option<GroundStamp> {
+        use sim_core::blast::battle::Weapon;
+        if impact.weapon != Weapon::Blast {
+            return Self::blast_stamp_for_battle(world, impact);
+        }
+        // Gas radius follows the cube root of the actual charge power.
+        // Leave the soot only on dry surfaces within reach of the event.
+        let scale = (source_radius as f32 / 32.0).clamp(0.55, 2.0);
+        Self::make_blast_stamp(world, impact.at, 7.5 * scale, 26.0 * scale, 0.86, 0.0)
     }
 
     fn blast_stamp_for_battle(
