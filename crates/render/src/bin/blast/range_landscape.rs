@@ -755,7 +755,13 @@ fn place(
             });
         }
     }
-    let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, outcrop: bool| -> bool {
+    #[derive(PartialEq)]
+    enum Site {
+        Loose,
+        Outcrop,
+        Headland,
+    }
+    let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, site: Site| -> bool {
         let y = ground(sim, x, z);
         let anchor = [x, y, z];
         if y < 1 || !natural(sim, anchor) {
@@ -793,7 +799,11 @@ fn place(
             (tilt * turn, size)
         };
         let margin = fields.channel(x, z, 4, 2);
-        let tone = if !face && r(169) < 0.16 + 0.53 * margin {
+        let tone = if face && site == Site::Headland {
+            // The sandstone lens carries through the exposed plate. The
+            // sheltered pockets retain a darker patina in either light.
+            if fields.filtered(x, z, 8, 3) < 0.75 { 5 } else { 1 }
+        } else if !face && r(169) < 0.16 + 0.53 * margin {
             4 + (hash(seed ^ 202) % 2) as usize
         } else if fields.channel(x, z, 5, 3) > 0.64 {
             (hash(seed) % 2) as usize
@@ -807,7 +817,7 @@ fn place(
         };
         // A visible edge breaks the skyline. A flush plate merely adds a
         // draw call and risks fighting the terrain when viewed along strike.
-        if outcrop && face {
+        if site != Site::Loose && face {
             let profile = &profiles[kind];
             let floor = |p: Vec3| ground(sim, p.x.floor() as i32, p.z.floor() as i32) as f32;
             if !profile.exposed(centre, rotation, scale, floor)
@@ -835,20 +845,24 @@ fn place(
                 && !grass::on_layout_road(Some(map), x, z)
                 && !grass::on_rail_corridor(sim, x, z)
         };
-        let mut place_bed = |x, z, size, seed, face| {
+        let mut place_bed = |x, z, size, seed, face, site| {
             open(x, z)
                 && beds::intact(map, x, z, ground(sim, x, z))
-                && fit(x, z, size, seed, face, true)
+                && fit(x, z, size, seed, face, site)
         };
-        beds::scatter(fields, sim.ground_level(), &mut place_bed);
-        beds::headland(fields, map, place_bed);
+        beds::scatter(fields, sim.ground_level(), |x, z, size, seed, face| {
+            place_bed(x, z, size, seed, face, Site::Outcrop)
+        });
+        beds::headland(fields, map, |x, z, size, seed, face| {
+            place_bed(x, z, size, seed, face, Site::Headland)
+        });
         cutbanks::scatter(fields, map, |x, z, size, seed, face| {
             open(x, z)
                 && cutbanks::bed_y(map, x, z) == Some(ground(sim, x, z))
-                && fit(x, z, size, seed, face, true)
+                && fit(x, z, size, seed, face, Site::Outcrop)
         });
     }
-    let mut stone = |x, z, length, seed, face| fit(x, z, length, seed, face, false);
+    let mut stone = |x, z, length, seed, face| fit(x, z, length, seed, face, Site::Loose);
     if !pg_authored {
         place_survey_rocks(sim, fields, &mut stone);
         return;
