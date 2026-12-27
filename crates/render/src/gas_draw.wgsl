@@ -595,11 +595,6 @@ fn gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
     for(var j=1;j<=7;j++) {density+=field_at(reg.offsets.x,(pos+sun*f32(j)*9.0-reg.origin.xyz)/reg.origin.w).w;}
     return exp(-density*0.46);
 }
-struct VoxelGiSun {
-    sky_filter:vec3<f32>,
-    bounce:vec3<f32>,
-    sun_vis:f32,
-};
 fn sample_voxel_gi(
     px:vec2<i32>,
     full_dims:vec2<i32>,
@@ -609,90 +604,7 @@ fn sample_voxel_gi(
     m:u32,
     footprint:f32,
 )->VoxelGiSun {
-    let gi_dims=vec2<i32>(textureDimensions(gi_sky_tex));
-    let pitch=gi_pitch(full_dims,gi_dims);
-    let hp_base=px/pitch;
-    let odd=vec2<f32>(px-hp_base*pitch)/f32(pitch);
-    let sun_phase=odd*2.;
-    let plane_tol=max(1.5,1.5*footprint);
-    let dist_sq_tol=max(12.0,16.0*footprint*footprint);
-    var sky_acc=vec3(0.0);
-    var bounce_acc=vec3(0.0);
-    var w_sum=0.0;
-    var fb_sky=vec3(0.0);
-    var fb_bounce=vec3(0.0);
-    var fb_w=0.0;
-    var sun_acc=0.0;
-    var sun_w_sum=0.0;
-    for(var oy=0;oy<2;oy++) {
-        let wy=select(1.0-odd.y,odd.y,oy==1);
-        let sy=mix(select(0.70,0.30,oy==1),0.50,sun_phase.y);
-        for(var ox=0;ox<2;ox++) {
-            let wx=select(1.0-odd.x,odd.x,ox==1);
-            let sx=mix(select(0.70,0.30,ox==1),0.50,sun_phase.x);
-            let bw=wx*wy;
-            let sw=sx*sy;
-            let hp_k=clamp(hp_base+vec2(ox,oy),vec2(0),gi_dims-vec2(1));
-            let s_sky=textureLoad(gi_sky_tex,hp_k,0);
-            if s_sky.w<0.5 {continue;}
-            let s_bounce=textureLoad(gi_bounce_tex,hp_k,0);
-            if u32(round(s_bounce.w))!=m {continue;}
-            let has_sun=s_sky.w>=0.95;
-            let s_sun=clamp(s_sky.w-1.0,0.0,1.0);
-            let fp_k=min(hp_k*pitch,full_dims-vec2(1));
-            if all(fp_k==px) {
-                sky_acc+=s_sky.xyz*bw;
-                bounce_acc+=s_bounce.xyz*bw;
-                w_sum+=bw;
-                fb_sky+=s_sky.xyz;
-                fb_bounce+=s_bounce.xyz;
-                fb_w+=1.0;
-                if has_sun {
-                    sun_acc+=s_sun*sw;
-                    sun_w_sum+=sw;
-                }
-                continue;
-            }
-            let n_k=textureLoad(normals,fp_k,0).xyz*2.0-vec3(1.0);
-            let ndot=dot(n_k,normal);
-            if ndot<=0.90 {continue;}
-            let d_k=textureLoad(depth,fp_k,0);
-            if d_k<=0.0 {continue;}
-            let uv_k=(vec2<f32>(fp_k)+vec2(0.5))/vec2<f32>(full_dims);
-            let ndc_k=vec2(uv_k.x*2.0-1.0,1.0-uv_k.y*2.0);
-            let op_k=p.world_from_clip*vec4(ndc_k,d_k,1.0);
-            let delta_p=op_k.xyz/op_k.w-pos;
-            let plane_err=abs(dot(delta_p,normal));
-            let dsq=dot(delta_p,delta_p);
-            if plane_err>plane_tol || dsq>dist_sq_tol {continue;}
-            let qual=(ndot*ndot)*(1.0-0.5*plane_err/plane_tol);
-            let w=bw*qual;
-            sky_acc+=s_sky.xyz*w;
-            bounce_acc+=s_bounce.xyz*w;
-            w_sum+=w;
-            fb_sky+=s_sky.xyz*qual;
-            fb_bounce+=s_bounce.xyz*qual;
-            fb_w+=qual;
-            if has_sun {
-                let sun_w=sw*qual;
-                sun_acc+=s_sun*sun_w;
-                sun_w_sum+=sun_w;
-            }
-        }
-    }
-    let out_sun=select(-1.0,sun_acc/max(sun_w_sum,1e-4),sun_w_sum>1e-4 && p.world_quality.x>0.5);
-    if w_sum>1e-4 {
-        let inv_w=1.0/w_sum;
-        return VoxelGiSun(sky_acc*inv_w,bounce_acc*inv_w,out_sun);
-    }
-    if fb_w>1e-4 {
-        let inv_fb=1.0/fb_w;
-        return VoxelGiSun(fb_sky*inv_fb,fb_bounce*inv_fb,out_sun);
-    }
-    // A subpixel gun barrel need not pay for a full GI march on a miss.
-    if m==0u {return VoxelGiSun(vec3(1.0),vec3(0.0),-1.0);}
-    let gi=voxel_sky_and_bounce(pos,normal,sun,m);
-    return VoxelGiSun(gi.sky_filter,gi.bounce,-1.0);
+    return resolve_voxel_gi(px,full_dims,pos,normal,sun,m,footprint,gi_sky_tex,gi_bounce_tex,normals,depth);
 }
 fn hash2_u(q:vec2<i32>)->f32 {
     var h=u32(q.x)*374761393u+u32(q.y)*668265263u;
@@ -2352,6 +2264,19 @@ fn grass_transmission(xz:vec2<f32>,n:vec3<f32>,fp:f32,pressed:f32)->f32 {
     return 1.-.85*weight*(1.-transmission);
 }
 
+// The same 7.6 m road-cut datum as proving_ground.heightfield.
+// Components are relative elevation in dm and its derivative in XZ.
+fn cut_datum(xz:vec2<f32>)->vec3<f32> {
+    let course=vec2(1./183.,1./427.);
+    let cross_bed=vec2(-1./289.,1./95.);
+    let a=dot(xz,course);
+    let b=dot(xz,cross_bed);
+    let gradient=vec2(.043,-.051);
+    let plane=dot(xz,gradient)+5.*(sin(a)+.47*cos(b));
+    let slope=gradient+5.*(cos(a)*course-.47*sin(b)*cross_bed);
+    return vec3(plane,slope);
+}
+
 fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDerivs,
     footprint:f32,grain:f32,wet:f32,track_contact:vec2<f32>,rain:f32)->TerrainPbr {
     var s=src;
@@ -2376,9 +2301,13 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     let in_play=1.0-smoothstep(12.0,95.0,out_play);
     let verge=field.x*144.0-64.0;
     let scuff=ragged+0.38*(swale-0.5)+0.26*(valley-0.5);
-    let road=(1.0-smoothstep(-17.0,14.0,verge+58.0*scuff))*in_play;
-    let shoulder=(1.0-smoothstep(-4.0,46.0,verge+77.0*scuff))*(1.0-road)*in_play;
     let land=survey_at(xy,5);
+    let surveyed=textureNumLayers(range_ground_tex)>=23u;
+    let road_cut=select(0.,smoothstep(.127,.390,1.-n.y)*smoothstep(5.,29.,pos.y-(p.terrain_wrap.w-1.))
+        *smoothstep(0.,19.,verge)*(1.-smoothstep(68.,120.,verge))*in_play*(1.-land.y),surveyed);
+    let plain=(1.-road_cut)*in_play;
+    let road=(1.0-smoothstep(-17.0,14.0,verge+58.0*scuff))*plain;
+    let shoulder=(1.0-smoothstep(-4.0,46.0,verge+77.0*scuff))*(1.0-road)*plain;
     var lane=0.0;
     var lane_use=1.;
     var wander_lane=0.;
@@ -2399,7 +2328,7 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     let rolling=smoothstep(0.065,0.33,1.0-n.y);
     let wall=smoothstep(0.20,0.54,1.0-n.y);
     let exposed=smoothstep(0.23,0.77,plant.g+ragged*0.63+rolling*0.34);
-    let rock=max(wall,exposed*(1.0-drive));
+    let rock=max(road_cut,max(wall,exposed*(1.0-drive)));
     let moisture=saturate(plant.b+0.13*ragged);
     let shore=saturate(max(wet,flow.z+0.25*ragged));
     let wash=flow.w;
@@ -2530,6 +2459,35 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         s.roughness=max(s.roughness,rock*mix(0.71,0.89,broken));
         s.ao*=mix(1.0,0.72+0.28*fracture,rock);
         s.roughness=clamp(s.roughness+0.09*(flake-0.45)*rock,0.18,0.97);
+        // Weathered joint faces on the two high banks. Project the same
+        // scalar field across the roof and the shear face. A changing
+        // normal only selects a view of the joint, never its position.
+        let shear_rock=smoothstep(.15,.55,1.-n.y)*rock;
+        let slab=max(road_cut,.65*shear_rock)*in_play*(1.-land.y);
+        if surveyed && slab>.012 && textureNumLayers(terrain_albedo_h)>=18u {
+            let at=cut_datum(xy);
+            let scaled=vec3(local.x,local.y-at.x,local.z);
+            let dx=derivs.dpos_dx;
+            let dy=derivs.dpos_dy;
+            let scale=2.84;
+            let sx=vec3(dx.x,dx.y-dot(dx.xz,at.yz),dx.z);
+            let sy=vec3(dy.x,dy.y-dot(dy.xz,at.yz),dy.z);
+            let joints=divide_rock(scaled*scale,n,WorldDerivs(sx*scale,sy*scale));
+            let slope=joints.slope-vec3(at.y,0.,at.z)*joints.slope.y;
+            let tangent=slope-n*dot(n,slope);
+            let recess=saturate(.51-1.42*joints.hollow+.18*(valley-.5));
+            let cement=mix(vec3(.79,.49,.32),vec3(1.59,1.15,.88),recess);
+            let block=joints.albedo*cement*(.88+.21*swale);
+            let split=abs(fract(scaled.y/76.+.5)-.5)*76.;
+            let pixel=max(abs(sx.y),abs(sy.y));
+            let bed_contact=1.-smoothstep(.0,2.1+pixel,split);
+            let scarp=slab*(1.-smoothstep(27.,49.,footprint));
+            s.albedo=mix(s.albedo,block,.74*scarp)
+                 *(1.-.24*scarp*bed_contact*min(1.,2.1/max(pixel,.01)));
+            s.normal=safe_direction(mix(s.normal,safe_direction(n+1.16*tangent),.83*scarp));
+            s.roughness=mix(s.roughness,clamp(joints.rough,.63,.94),scarp);
+            s.ao=mix(s.ao,joints.ao,scarp);
+        }
     }
     // Fine gravel at the track edge, deposited silt and short green
     // verges. Noise is in metres, independent of the survey cell grid.
@@ -2539,7 +2497,7 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     let bank=land.y*smoothstep(1.0,8.0,pos.y-(p.terrain_wrap.w-1.0));
     let fan=max(shoulder,max(talus,max(rolling*(1.0-rock)*0.72,bank*(.56+.31*broken))));
     let deposited=max(shore, max(wash, watercourse*0.44));
-    let gravel=max(stones_below,saturate(max(fan+drive,0.88*deposited)-rock*(0.68-0.61*talus)));
+    let gravel=(1.-road_cut)*max(stones_below,saturate(max(fan+drive,0.88*deposited)-rock*(0.68-0.61*talus)));
     if gravel>0.012 {
         let sc=1.0/33.0;
         let aggregate=sample_pbr_layer_broken(4u,xy*sc,derivs.dpos_dx.xz*sc,derivs.dpos_dy.xz*sc,swale,footprint);
@@ -2578,13 +2536,25 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     // is steep, and progressively buried in fine deposits on the wet side.
     let bank_strip=max(.93*stones_below,saturate(max(biome.z,shore*.74)*1.24+ragged*.26-.11));
     if bank_strip>.04 && textureNumLayers(terrain_albedo_h)>=20u {
-        let pebbles=sample_pbr_layer(19u,xy*.05,derivs.dpos_dx.xz*.05,derivs.dpos_dy.xz*.05);
+        // Two area-preserving shears bend the bar along the wash. Apply
+        // their exact Jacobian to the texture footprint and its transpose
+        // to the slope. The normal and stones stay locked at every zoom.
+        let crossflow=noise2_grad(vec2(xy.y*.026,16.91));
+        let ax=xy.x+13.*(crossflow.x-.5);
+        let backflow=noise2_grad(vec2(ax*.019,2.13));
+        let bent=vec2(ax,xy.y+17.*(backflow.x-.5));
+        let a=crossflow.y*(13.*.026);
+        let b=backflow.y*(17.*.019);
+        let jac=mat2x2<f32>(vec2(1.,b),vec2(a,1.+a*b));
+        let pebbles=sample_pbr_layer(19u,rot_anti_tile(bent)*.049,
+            rot_anti_tile(jac*derivs.dpos_dx.xz)*.049,rot_anti_tile(jac*derivs.dpos_dy.xz)*.049);
+        let pebbles_slope=transpose(jac)*inv_rot_anti_tile(pebbles.normal_xy*vec2(1.,-1.));
         let bar=smoothstep(.13,.76,.53*swale+.47*broken+.41*rolling+.20*(valley-.5));
         let stones=smoothstep(.36,.74,pebbles.height+.56*(bar-.38)+ragged*.36);
         let part=bank_strip*stones*(1.-drive)*(1.-wall);
         let cobble=mix(vec3(1.04,.96,.93),vec3(1.24,1.31,1.35),stones_below);
         s.albedo=mix(s.albedo,pebbles.albedo*cobble,part);
-        s.normal=safe_direction(s.normal+vec3(pebbles.normal_xy.x,0.,-pebbles.normal_xy.y)*part*.96);
+        s.normal=safe_direction(s.normal+vec3(pebbles_slope.x,0.,pebbles_slope.y)*part*.93);
         s.ao=select(s.ao*mix(1.,pebbles.ao*.84,part),mix(s.ao,pebbles.ao*.84,part),transfer);
         s.roughness=mix(s.roughness,pebbles.roughness,part);
     }
@@ -4319,6 +4289,9 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
         gi_bounce_raw=gi.bounce;
         gi_sun_vis=gi.sun_vis;
     }
+    // The achromatic horizon limits irradiance, not the hue of nearby
+    // transmittance that drives the understorey material.
+    let canopy_transmission=sky_vis;
     if use_survey>0.0 {
         let direct=survey_at(pos.xz,3);
         let openness=survey_at(pos.xz,2).w;
@@ -4344,7 +4317,8 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     // Pine canopy transmittance leaves a green-tinted shaded signature in sky_vis;
     // use it to transition forest ground cleanly to pine needles & dark humus (layer 2).
     let canopy_w=clamp(
-        smoothstep(0.04,0.22,sky_vis.g-sky_vis.r)*(1.0-smoothstep(0.55,0.92,sky_vis.r)),
+        smoothstep(0.04,0.22,canopy_transmission.g-canopy_transmission.r)
+            *(1.0-smoothstep(0.55,0.92,canopy_transmission.r)),
         0.0,
         1.0,
     );
@@ -4700,6 +4674,21 @@ fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
     return false;
 }
 
+// The depth prepass can see a finite backdrop below the survey. Require
+// the ray's datum crossing AND any finite hit to clear the entire apron.
+// Both passes use this classification so sky won't pick up mesh lighting.
+fn past_survey(ro:vec3<f32>,rd:vec3<f32>,d:f32,hit:vec3<f32>)->bool {
+    if rd.y>=0. || p.world_quality.z<=1.5 || p.terrain_wrap.w<=0. ||
+        any(p.survey_grid.xy<=vec2(0.)) || dot(p.section.xyz,p.section.xyz)>.5 {return false;}
+    let datum=p.terrain_wrap.w-1.;
+    if d>0. {
+        let q=hit.xz*p.survey_grid.xy;
+        if hit.y>=datum || (all(q>=vec2(-2.)) && all(q<=vec2(3.))) {return false;}
+    }
+    let foot=(ro.xz+rd.xz*((ro.y-datum)/max(-rd.y,1e-6)))*p.survey_grid.xy;
+    return any(foot<vec2(-2.)) || any(foot>vec2(3.));
+}
+
 @fragment fn fragment(input:In)->@location(0) vec4<f32> {
     var bg=textureSampleLevel(scene,scene_sampler,input.uv,0.0);
     if u32(p.look.y)!=0u {return bg;}
@@ -4765,7 +4754,8 @@ fn mesh_in_sun_cascade(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>)->bool {
     let map_size=select(p.terrain.xz,p.distant_bounds.xz,p.distant.w>=0.5);
     let map_low=select(p.terrain_origin.xz,vec2(0.0),p.distant.w>=0.5);
     let outside=any(world_pos.xz<map_low) || any(world_pos.xz>=map_low+map_size);
-    let beyond_map=pilot_ground && m==0u && outside && world_pos.y<ground_y;
+    let beyond_map=(pilot_ground && m==0u && outside && world_pos.y<ground_y) ||
+        (is_ortho && !wet_pixel && d>0. && m==0u && past_survey(clip_base,rd,d,world_pos));
     let mesh=!wet_pixel && d>0.0 && (m==0u || m==15u) && !beyond_map;
     let mesh_pos=world_pos;
     if mesh {
@@ -5340,14 +5330,11 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     let ro=near.xyz/near.w;
     let rd=safe_direction(far.xyz/far.w-ro);
     if is_ortho {
-        // Outer ring samples occupy [-2,3] times the map size. Keep real
-        // terrain, water and geometry at all depths. This runs before
-        // transparent objects. Parallel rays share the same horizon.
-        if d>0. || rd.y>=0. || p.world_quality.z<=1.5 ||
-            any(p.survey_grid.xy<=vec2(0.)) || dot(p.section.xyz,p.section.xyz)>.5 {discard;}
-        let datum=p.terrain_wrap.w-1.;
-        let foot=(ro.xz+rd.xz*((ro.y-datum)/max(-rd.y,1e-6)))*p.survey_grid.xy;
-        if all(foot>=vec2(-2.)) && all(foot<=vec2(3.)) {discard;}
+        // Preserve all water, terrain and props. Only replace empty sky or
+        // a depth-only backdrop below the datum beyond the outer ring.
+        if wet_pixel || (d>0. && surface_material(px)!=0u) {discard;}
+        let hit=p.world_from_clip*vec4(ndc,d,1.);
+        if !past_survey(ro,rd,d,hit.xyz/hit.w) {discard;}
         return vec4(horizon_sky_radiance(rd,safe_direction(p.sun.xyz),p.sun.w),1.);
     }
     let d_pos=select(0.00001,d,d>0.0);

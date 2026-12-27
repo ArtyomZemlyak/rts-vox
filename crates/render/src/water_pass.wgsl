@@ -337,12 +337,6 @@ fn physical_aerial_haze(
     return lit*h.transmittance+h.inscatter;
 }
 
-struct VoxelGiSun {
-    sky_filter:vec3<f32>,
-    bounce:vec3<f32>,
-    sun_vis:f32,
-};
-
 fn sample_voxel_gi(
     px:vec2<i32>,
     full_dims:vec2<i32>,
@@ -352,89 +346,7 @@ fn sample_voxel_gi(
     m:u32,
     footprint:f32,
 )->VoxelGiSun {
-    let gi_dims=vec2<i32>(textureDimensions(gi_sky_tex));
-    let pitch=gi_pitch(full_dims,gi_dims);
-    let hp_base=px/pitch;
-    let odd=vec2<f32>(px-hp_base*pitch)/f32(pitch);
-    let sun_phase=odd*2.;
-    let plane_tol=max(1.5,1.5*footprint);
-    let dist_sq_tol=max(12.0,16.0*footprint*footprint);
-    var sky_acc=vec3(0.0);
-    var bounce_acc=vec3(0.0);
-    var w_sum=0.0;
-    var fb_sky=vec3(0.0);
-    var fb_bounce=vec3(0.0);
-    var fb_w=0.0;
-    var sun_acc=0.0;
-    var sun_w_sum=0.0;
-    for(var oy=0;oy<2;oy++) {
-        let wy=select(1.0-odd.y,odd.y,oy==1);
-        let sy=mix(select(0.70,0.30,oy==1),0.50,sun_phase.y);
-        for(var ox=0;ox<2;ox++) {
-            let wx=select(1.0-odd.x,odd.x,ox==1);
-            let sx=mix(select(0.70,0.30,ox==1),0.50,sun_phase.x);
-            let bw=wx*wy;
-            let sw=sx*sy;
-            let hp_k=clamp(hp_base+vec2(ox,oy),vec2(0),gi_dims-vec2(1));
-            let s_sky=textureLoad(gi_sky_tex,hp_k,0);
-            if s_sky.w<0.5 {continue;}
-            let s_bounce=textureLoad(gi_bounce_tex,hp_k,0);
-            if u32(round(s_bounce.w))!=m {continue;}
-            let has_sun=s_sky.w>=0.95;
-            let s_sun=clamp(s_sky.w-1.0,0.0,1.0);
-            let fp_k=min(hp_k*pitch,full_dims-vec2(1));
-            if all(fp_k==px) {
-                sky_acc+=s_sky.xyz*bw;
-                bounce_acc+=s_bounce.xyz*bw;
-                w_sum+=bw;
-                fb_sky+=s_sky.xyz;
-                fb_bounce+=s_bounce.xyz;
-                fb_w+=1.0;
-                if has_sun {
-                    sun_acc+=s_sun*sw;
-                    sun_w_sum+=sw;
-                }
-                continue;
-            }
-            let n_k=textureLoad(normals,fp_k,0).xyz*2.0-vec3(1.0);
-            let ndot=dot(n_k,normal);
-            if ndot<=0.90 {continue;}
-            let d_k=textureLoad(depth,fp_k,0);
-            if d_k<=0.0 {continue;}
-            let uv_k=(vec2<f32>(fp_k)+vec2(0.5))/vec2<f32>(full_dims);
-            let ndc_k=vec2(uv_k.x*2.0-1.0,1.0-uv_k.y*2.0);
-            let op_k=p.world_from_clip*vec4(ndc_k,d_k,1.0);
-            let delta_p=op_k.xyz/op_k.w-pos;
-            let plane_err=abs(dot(delta_p,normal));
-            let dsq=dot(delta_p,delta_p);
-            if plane_err>plane_tol || dsq>dist_sq_tol {continue;}
-            let qual=(ndot*ndot)*(1.0-0.5*plane_err/plane_tol);
-            let w=bw*qual;
-            sky_acc+=s_sky.xyz*w;
-            bounce_acc+=s_bounce.xyz*w;
-            w_sum+=w;
-            fb_sky+=s_sky.xyz*qual;
-            fb_bounce+=s_bounce.xyz*qual;
-            fb_w+=qual;
-            if has_sun {
-                let sun_w=sw*qual;
-                sun_acc+=s_sun*sun_w;
-                sun_w_sum+=sun_w;
-            }
-        }
-    }
-    let out_sun=select(-1.0,sun_acc/max(sun_w_sum,1e-4),sun_w_sum>1e-4 && p.world_quality.x>0.5);
-    if w_sum>1e-4 {
-        let inv_w=1.0/w_sum;
-        return VoxelGiSun(sky_acc*inv_w,bounce_acc*inv_w,out_sun);
-    }
-    if fb_w>1e-4 {
-        let inv_fb=1.0/fb_w;
-        return VoxelGiSun(fb_sky*inv_fb,fb_bounce*inv_fb,out_sun);
-    }
-    if m==0u {return VoxelGiSun(vec3(1.0),vec3(0.0),-1.0);}
-    let gi=voxel_sky_and_bounce(pos,normal,sun,m);
-    return VoxelGiSun(gi.sky_filter,gi.bounce,-1.0);
+    return resolve_voxel_gi(px,full_dims,pos,normal,sun,m,footprint,gi_sky_tex,gi_bounce_tex,normals,depth);
 }
 
 fn mesh_edge_sun(origin:vec3<f32>,sun:vec3<f32>)->f32 {

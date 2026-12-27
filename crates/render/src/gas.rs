@@ -5248,6 +5248,35 @@ mod lighting_tests {
     }
 
     #[test]
+    fn gi_visibility_is_registered_to_the_same_pixel_as_bounce_on_land_and_under_water() {
+        let build = include_str!("voxel_gi.wgsl");
+        let common = include_str!("voxel_gi_common.wgsl");
+        assert!(build.contains("hp * gi_pitch(full_dims, half_dims)"));
+        for surface in [include_str!("gas_draw.wgsl"), include_str!("water_pass.wgsl")] {
+            assert!(surface.contains("return resolve_voxel_gi(px,full_dims,pos,normal,sun,m,footprint,"));
+            assert!(!surface.contains("sun_phase"));
+        }
+        // The soft disk is integrated at the producer. Keep exact bilinear
+        // centres, including at a clamped, incomplete final row or column.
+        assert!(common.contains("sun_acc+=s_sun*bw;"));
+        assert!(common.contains("sun_acc+=s_sun*w;"));
+        assert!(common.contains("u32(round(s_bounce.w))!=m"));
+        assert!(common.contains("select(sun_fb,vec2(sun_acc,sun_w_sum)"));
+        for pitch in [2,3] {
+            for length in 1..=31 {
+                let last = (length-1)/pitch*pitch;
+                for px in 0..length {
+                    let a = px/pitch*pitch;
+                    let b = (a+pitch).min(last);
+                    let t = (px-a) as f32 / pitch as f32;
+                    let sample = a as f32 * (1.-t) + b as f32 * t;
+                    assert!((sample-px.min(last) as f32).abs() < 1.0e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gi_layout_and_preset_match_every_uniform_header() {
         let sc = crate::look::scene();
         assert_eq!(
@@ -5410,6 +5439,12 @@ mod lighting_tests {
             composite_fn_body.contains("horizon_dist=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);"),
             "Composite must still clip volumetric effects at the horizon plane"
         );
+        // A finite depth below the survey beyond its outer ring can be
+        // visible through the alpine saddle. A depth-only rejection leaves
+        // a straight stripe there. Lighting and sky must agree at the edge.
+        assert!(sky_bg_body.contains("past_survey("));
+        assert!(composite_fn_body.contains("past_survey("));
+        assert!(sky_bg_body.contains("wet_pixel || (d>0. && surface_material(px)!=0u)"));
         assert!(sky_bg_body.contains("range_sky(rd,sun,bg.rgb)"));
         assert!(sky_bg_body.contains("surface_sun(scene_sky"));
         assert!(sky_bg_body.contains("surface_irradiance(scene_sky"));
@@ -6605,8 +6640,9 @@ mod lighting_tests {
         assert!(draw.contains("trace_ground_sun_hier(mesh_pos+world_normal*0.25,sun,240.0)"));
         assert!(draw.contains("if p.survey_grid.x>0.0 && p.world_quality.x>0.5 {\n                    sun_vis=mesh_edge_sun("));
         assert!(draw.contains("if visible_material(q,m)==0u {continue;}"));
-        assert!(draw.contains("struct VoxelGiSun"));
-        assert!(draw.contains("let s_sun=clamp(s_sky.w-1.0,0.0,1.0);"));
+        let gi = include_str!("voxel_gi_common.wgsl");
+        assert!(gi.contains("struct VoxelGiSun"));
+        assert!(gi.contains("let s_sun=clamp(s_sky.w-1.0,0.0,1.0);"));
         assert!(draw.contains("mesh_sun_visibility_soft(pos,normal,vec2<f32>(px),crevice_occ)"));
         assert!(mesh_sh.contains("fn mesh_sun_visibility_soft("));
         assert!(mesh_sh.contains("clamp(1.0-crevice_occ,0.0,1.0)"));

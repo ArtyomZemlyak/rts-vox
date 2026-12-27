@@ -191,3 +191,114 @@ fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code:
     }
     return VoxelGi(sky_sum, bounce * select(vec3(1.0),p.key_rgb.rgb*0.78,p.world_quality.z>0.5) * (p.gi_knobs.z / 0.54));
 }
+
+// One cross-bilateral reconstruction for the exposed surface and the bed below water.
+struct VoxelGiSun {
+    sky_filter:vec3<f32>,
+    bounce:vec3<f32>,
+    sun_vis:f32,
+};
+fn resolve_voxel_gi(
+    px:vec2<i32>,
+    full_dims:vec2<i32>,
+    pos:vec3<f32>,
+    normal:vec3<f32>,
+    sun:vec3<f32>,
+    m:u32,
+    footprint:f32,
+    gi_sky_input:texture_2d<f32>,
+    gi_bounce_input:texture_2d<f32>,
+    encoded_normals:texture_2d<f32>,
+    surface_depth:texture_depth_2d,
+)->VoxelGiSun {
+    let gi_dims=vec2<i32>(textureDimensions(gi_sky_input));
+    let pitch=gi_pitch(full_dims,gi_dims);
+    let hp_base=px/pitch;
+    let odd=vec2<f32>(px-hp_base*pitch)/f32(pitch);
+    // The reduced pass samples hp * pitch, without a half-texel offset.
+    // Reconstruct visibility at that same location as sky and bounce.
+    // Filtering the disk is done by the two penumbra rays, not by shifting
+    // this four-tap footprint towards positive screen coordinates.
+    let plane_tol=max(1.5,1.5*footprint);
+    let dist_sq_tol=max(12.0,16.0*footprint*footprint);
+    var sky_acc=vec3(0.0);
+    var bounce_acc=vec3(0.0);
+    var w_sum=0.0;
+    var fb_sky=vec3(0.0);
+    var fb_bounce=vec3(0.0);
+    var fb_w=0.0;
+    var sun_acc=0.0;
+    var sun_w_sum=0.0;
+    var sun_fb=vec2(0.0);
+    for(var oy=0;oy<2;oy++) {
+        let wy=select(1.0-odd.y,odd.y,oy==1);
+        for(var ox=0;ox<2;ox++) {
+            let wx=select(1.0-odd.x,odd.x,ox==1);
+            let bw=wx*wy;
+            let hp_k=clamp(hp_base+vec2(ox,oy),vec2(0),gi_dims-vec2(1));
+            let s_sky=textureLoad(gi_sky_input,hp_k,0);
+            if s_sky.w<0.5 {continue;}
+            let s_bounce=textureLoad(gi_bounce_input,hp_k,0);
+            if u32(round(s_bounce.w))!=m {continue;}
+            let has_sun=s_sky.w>=0.95;
+            let s_sun=clamp(s_sky.w-1.0,0.0,1.0);
+            let fp_k=min(hp_k*pitch,full_dims-vec2(1));
+            if all(fp_k==px) {
+                sky_acc+=s_sky.xyz*bw;
+                bounce_acc+=s_bounce.xyz*bw;
+                w_sum+=bw;
+                fb_sky+=s_sky.xyz;
+                fb_bounce+=s_bounce.xyz;
+                fb_w+=1.0;
+                if has_sun {
+                    sun_acc+=s_sun*bw;
+                    sun_w_sum+=bw;
+                    sun_fb+=vec2(s_sun,1.0);
+                }
+                continue;
+            }
+            let n_k=textureLoad(encoded_normals,fp_k,0).xyz*2.0-vec3(1.0);
+            let ndot=dot(n_k,normal);
+            if ndot<=0.90 {continue;}
+            let d_k=textureLoad(surface_depth,fp_k,0);
+            if d_k<=0.0 {continue;}
+            let uv_k=(vec2<f32>(fp_k)+vec2(0.5))/vec2<f32>(full_dims);
+            let ndc_k=vec2(uv_k.x*2.0-1.0,1.0-uv_k.y*2.0);
+            let op_k=p.world_from_clip*vec4(ndc_k,d_k,1.0);
+            let delta_p=op_k.xyz/op_k.w-pos;
+            let plane_err=abs(dot(delta_p,normal));
+            let dsq=dot(delta_p,delta_p);
+            if plane_err>plane_tol || dsq>dist_sq_tol {continue;}
+            let qual=(ndot*ndot)*(1.0-0.5*plane_err/plane_tol);
+            let w=bw*qual;
+            sky_acc+=s_sky.xyz*w;
+            bounce_acc+=s_bounce.xyz*w;
+            w_sum+=w;
+            fb_sky+=s_sky.xyz*qual;
+            fb_bounce+=s_bounce.xyz*qual;
+            fb_w+=qual;
+            if has_sun {
+                sun_acc+=s_sun*w;
+                sun_w_sum+=w;
+                sun_fb+=vec2(s_sun,1.0)*qual;
+            }
+        }
+    }
+    // At a material edge the only accepted neighbouring tap can have
+    // zero bilinear weight. Preserve the same-plane fallback in that case.
+    let visibility=select(sun_fb,vec2(sun_acc,sun_w_sum),sun_w_sum>1e-4);
+    let out_sun=select(-1.0,visibility.x/max(visibility.y,1e-4),
+                       visibility.y>1e-4 && p.world_quality.x>0.5);
+    if w_sum>1e-4 {
+        let inv_w=1.0/w_sum;
+        return VoxelGiSun(sky_acc*inv_w,bounce_acc*inv_w,out_sun);
+    }
+    if fb_w>1e-4 {
+        let inv_fb=1.0/fb_w;
+        return VoxelGiSun(fb_sky*inv_fb,fb_bounce*inv_fb,out_sun);
+    }
+    // A subpixel gun barrel need not pay for a full GI march on a miss.
+    if m==0u {return VoxelGiSun(vec3(1.0),vec3(0.0),-1.0);}
+    let gi=voxel_sky_and_bounce(pos,normal,sun,m);
+    return VoxelGiSun(gi.sky_filter,gi.bounce,-1.0);
+}

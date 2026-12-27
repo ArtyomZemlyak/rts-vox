@@ -28,7 +28,7 @@ def unpack(raw):
         raise ValueError("Truncated header")
     magic, width, length, pitch, count, rx, rz, _, digest, *_ = survey.HEADER.unpack_from(raw)
     if (magic, count) not in ((b"RTSVGS05", 14), (b"RTSVGS06", 16), (b"RTSVGS07", 18), (b"RTSVGS08", 22), (b"RTSVGS09", 23)) or rx or rz:
-        raise ValueError("Expected an unshifted V05, V06, V07 or V08 survey")
+        raise ValueError("Expected an unshifted V05, V06, V07, V08 or V09 survey")
     if pitch != survey.PITCH or min(width, length) < pitch or width % pitch or length % pitch:
         raise ValueError("Invalid survey grid")
     shape = count, length // pitch, width // pitch, 4
@@ -89,7 +89,7 @@ def repeat(field, step, radius):
     signal = signal - gaussian_filter(signal, radius/step)
     rms = float(np.sqrt(np.mean(signal**2)))
     if rms < 1.e-5:
-        return dict(rms=0., axes={}, peaks=[])
+        return dict(rms=0., axes={}, peaks=[], shingle={})
 
     numerator = fftconvolve(signal, signal[::-1, ::-1], mode="full")
     integral = np.pad((signal*signal).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
@@ -103,7 +103,7 @@ def repeat(field, step, radius):
 
     # Nominal world periods (rotated or displaced layers can have off-axis peaks).
     axes = {}
-    for period in (22, 40, 101, 132, 150):
+    for period in (20, 22, 33, 40, 101, 132, 150):
         off = period/step
         if off <= lag and off.is_integer():
             i = lag+int(off)
@@ -111,6 +111,16 @@ def repeat(field, step, radius):
     x, z = step*dx, step*dz
     dist = np.hypot(x, z)
     valid = (dist >= max(18, radius)) & (dist <= lag*step) & ((x > 0) | ((x == 0) & (z > 0)))
+    # A pure rotation can hide an axial repeat. Also report the strongest
+    # translation at any angle around the two nominal shingle periods in dm.
+    shingle = {}
+    for period, half_width in ((20, 2), (33, 3)):
+        if period + half_width > lag*step or period - half_width < radius:
+            continue
+        band = valid & (np.abs(dist - period) <= half_width)
+        if band.any():
+            j, i = np.unravel_index(np.argmax(np.where(band, values, -np.inf)), valid.shape)
+            shingle[period] = [int(x[j, i]), int(z[j, i]), round(float(values[j, i]), 4)]
     peaks = []
     for _ in range(4):
         if not valid.any():
@@ -118,7 +128,7 @@ def repeat(field, step, radius):
         j, i = np.unravel_index(np.argmax(np.where(valid, values, -np.inf)), valid.shape)
         peaks.append([int(x[j, i]), int(z[j, i]), round(float(values[j, i]), 4)])
         valid &= np.hypot(x-x[j, i], z-z[j, i]) > max(7., radius*.65)
-    return dict(rms=round(rms, 4), axes=axes, peaks=peaks)
+    return dict(rms=round(rms, 4), axes=axes, peaks=peaks, shingle=shingle)
 
 
 def analyze(image, layers, camera, rect, step=2):
@@ -141,8 +151,12 @@ def analyze(image, layers, camera, rect, step=2):
     fields = dict(brightness=.24*r+.68*g+.08*b, green_minus_red=g-r,
                   grass=surface(layers[2, :, :, 0]), stone=surface(layers[2, :, :, 1]),
                   moisture=surface(layers[2, :, :, 2]), elevation=surface(heights))
-    return {k: {"fine": repeat(a, step, 10), "broad": repeat(a, step, 32)}
-            for k, a in fields.items()}
+    result = {k: {"fine": repeat(a, step, 10), "broad": repeat(a, step, 32)}
+              for k, a in fields.items()}
+    # A shorter high-pass is sensitive to individual pebbles. It provides
+    # a contrast control alongside the annular peaks at 2 and 3.3 metres.
+    result["brightness"]["micro"] = repeat(fields["brightness"], step, 5)
+    return result
 
 
 def band_profile(samples, radius=8):

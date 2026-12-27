@@ -178,6 +178,19 @@ class RepeatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tiles.repeat(tex[:13], 2, 10)
 
+    def test_shingle_repeat_survives_a_rotation_and_ignores_short_rectangles(self):
+        field = np.random.default_rng(38).normal(size=(168, 160))
+        # Copy a noise tile obliquely without toroidal wrap. The axes
+        # stay quiet, but the 12/16 displacement is exactly two metres.
+        field[16:,12:] += field[:-16,:-12].copy()
+        result = tiles.repeat(field, 1, 5)
+        self.assertEqual(result["shingle"][20][:2], [12,16])
+        self.assertGreater(result["shingle"][20][2], .40)
+        self.assertLess(max(map(abs, result["axes"][20])), .07)
+        self.assertNotIn(33, tiles.repeat(field[:91], 1, 5)["shingle"])
+        self.assertEqual(tiles.repeat(field, 1, 32)["shingle"], {})
+        self.assertEqual(tiles.repeat(field*0, 1, 5)["shingle"], {})
+
     def test_no_wrap_even_in_asymmetric_patch(self):
         x = np.random.default_rng(2).normal(size=(90, 101))
         x[:, :22] *= 90
@@ -194,5 +207,7 @@ class RepeatTests(unittest.TestCase):
         with Image.new("RGB", (192, 108), "white") as image:
             r = tiles.analyze(image, data, camera, (16, 16, 232, 224))
             self.assertEqual(r["brightness"]["fine"]["peaks"], [])
+            self.assertEqual(r["brightness"]["micro"]["rms"], 0.)
+            self.assertEqual(r["brightness"]["micro"]["shingle"], {})
             with self.assertRaises(ValueError):
                 tiles.analyze(image, data, camera, (16, 16, 292, 224))
