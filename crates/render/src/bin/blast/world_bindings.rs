@@ -213,6 +213,7 @@ pub(super) fn witness(
             scaling_mode: bevy::camera::ScalingMode::FixedVertical {
                 viewport_height: c[6],
             },
+            near: 1.,
             far: 20000.,
             ..OrthographicProjection::default_3d()
         })

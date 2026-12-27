@@ -187,6 +187,7 @@ impl Laboratory {
             if let Some((pose, height)) = self.training_watch.support_camera {
                 *transform = pose;
                 *projection = Projection::Orthographic(OrthographicProjection {
+                    near: 1.0,
                     scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: height },
                     ..OrthographicProjection::default_3d()
                 });
@@ -205,6 +206,7 @@ impl Laboratory {
                 .is_ok_and(|s| s.starts_with("metric-") && s != "metric-live")
         {
             *projection = Projection::Orthographic(OrthographicProjection {
+                near: 1.0,
                 scaling_mode: bevy::camera::ScalingMode::FixedVertical {
                     viewport_height: if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref()
                         == Ok("metric-fragment")

@@ -52,6 +52,49 @@ fn ridge_clearance_survives_a_reverse_orbit_at_play_zoom() {
 }
 
 #[test]
+fn section_pass_preserves_framing_clearance_at_the_western_headwall() {
+    // The 280 m forest view after the capture camera clears its aim plane.
+    // The near bottom corner still intersects rock unless survey_clip runs
+    // and its result survives the following laboratory system.
+    let tr = Transform::from_xyz(3192.6, 1655.26, 6205.147)
+        .looking_at(Vec3::new(2908.041, 439.738, 8154.902), Vec3::Y);
+    let mut gas = GasInput::default();
+    gas.ground_survey = Some(world_quality::built_in().clone());
+    gas.params.section = Vec4::X;
+    let mut app = App::new();
+    app.init_gizmo_group::<DefaultGizmoConfigGroup>()
+        .insert_resource(gas)
+        .add_systems(
+            Update,
+            (
+                |gas: Res<GasInput>, mut cameras: Query<(&Transform, &mut Projection), With<GasCamera>>| {
+                    for (pose, mut p) in &mut cameras {
+                        survey_clip(pose, &mut p, gas.ground_survey.as_deref(), 10000, 16. / 9.);
+                    }
+                },
+                laboratory::section_camera,
+            )
+                .chain(),
+        );
+    let id = app.world_mut().spawn((
+        GasCamera,
+        tr,
+        Projection::Orthographic(OrthographicProjection {
+            near: 1.,
+            far: 20000.,
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: 2800. },
+            ..OrthographicProjection::default_3d()
+        }),
+    )).id();
+    app.world_mut().run_schedule(Update);
+    let Projection::Orthographic(p) = app.world().get::<Projection>(id).unwrap() else {
+        panic!("lost orthographic camera")
+    };
+    assert!(p.near < -400., "near plane cuts the western cliffs: {}", p.near);
+    assert_eq!(app.world().resource::<GasInput>().params.section, Vec4::ZERO);
+}
+
+#[test]
 fn survey_overview_keeps_the_far_side_of_the_valley() {
     // At 31.7 degrees pitch the far end of this survey falls beyond
     // the original 2 km witness plane even at the middle of the frame.

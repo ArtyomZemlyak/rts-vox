@@ -756,15 +756,11 @@ pub fn shift(lab: &mut Laboratory, delta: i32) {
 /// Upload the fixed plane for both orthographic and live perspective views.
 pub fn camera(
     lab: Option<Res<Laboratory>>,
-    mut cameras: Query<(&Transform, &mut Projection), With<GasCamera>>,
     mut gas: ResMut<GasInput>,
     mut gizmos: Gizmos,
 ) {
-    for (_, mut projection) in &mut cameras {
-        if let Projection::Orthographic(p) = &mut *projection {
-            p.near = 1.0;
-        }
-    }
+    // Framing has already fitted the view to the terrain. The laboratory
+    // cut lives in world space and must not overwrite camera clip planes.
     gas.params.section = Vec4::ZERO;
     if let Some(lab) = lab
         .as_ref()
