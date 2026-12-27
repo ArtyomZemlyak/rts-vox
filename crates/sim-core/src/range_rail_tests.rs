@@ -2701,6 +2701,37 @@ fn carbon_v3_solid_6connected_bridges_bore_reset_trail_and_derail_factory() {
             "P0-1: finished diagonal bridge section must remain Operational after CollapseLayer"
         );
     }
+    // NEW-P1-1: Verify zero duplicate piers in `DynamicSpan.piers` across section junctions
+    // AND after running `Command::RepairRail` on the bridge edge!
+    let span_idx = diag.rails.as_ref().unwrap().edges[0]
+        .as_ref()
+        .unwrap()
+        .dynamic_span_idx
+        .expect("diagonal bridge dynamic span");
+    let piers_before = diag.dynamic_spans[span_idx].piers.clone();
+    assert!(!piers_before.is_empty());
+    for (i, p) in piers_before.iter().enumerate() {
+        assert!(
+            !piers_before[..i].contains(p),
+            "NEW-P1-1: bridge DynamicSpan.piers must never contain duplicate pier blocks"
+        );
+    }
+    diag.rails.as_mut().unwrap().sections[0]
+        .as_mut()
+        .unwrap()
+        .state = SectionState::Damaged;
+    assert_eq!(
+        diag.execute_command(Command::RepairRail { edge: 0 }),
+        Outcome::Applied
+    );
+    for _ in 0..10 {
+        diag.step();
+    }
+    assert_eq!(
+        diag.dynamic_spans[span_idx].piers.len(),
+        piers_before.len(),
+        "NEW-P1-1: RepairRail must NOT duplicate piers in DynamicSpan.piers"
+    );
 
     // 4. P2-1: `couple_trains` and `uncouple_tail` preserve `poff + lanes <= pe.lanes` on `trail`.
     let mut r_tr = flat_rail_range([1024, 128, 1024], Vec::new(), Vec::new());
