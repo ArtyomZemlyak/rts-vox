@@ -272,15 +272,18 @@ impl Surface {
                     // and inverted centroids exactly as in ray_surface.wgsl.
                     for y in 0..8 {
                         for i in 0..(15 - 2 * y) {
-                            let d = if i & 1 == 0 { 1. / 3. } else { 2. / 3. };
-                            let u = ((i / 2) as f32 + d) / 8.;
-                            let v = (y as f32 + d) / 8.;
-                            let w = 1. - u - v;
-                            let p = ua * w + ub * u + uc * v;
+                            // Keep exact integer weights out of 24 until the last
+                            // divide. Rounded thirds can lose an opaque sample
+                            // exactly on the threshold, even with unit vertex alpha.
+                            let d = 1 + (i & 1);
+                            let u = (3 * (i / 2) + d) as f32;
+                            let v = (3 * y + d) as f32;
+                            let w = 24. - u - v;
+                            let p = (ua * w + ub * u + uc * v) / 24.;
                             if !p.is_finite() {
                                 return None;
                             }
-                            let a = alpha(p) * va.dot(Vec3::new(w, u, v));
+                            let a = alpha(p) * (va.dot(Vec3::new(w, u, v)) / 24.);
                             if !a.is_finite() {
                                 return None;
                             }
@@ -290,7 +293,7 @@ impl Surface {
                             let bit = y * (16 - y) + i;
                             mask[bit >> 5] |= 1u32 << (bit & 31);
                             hits += 1;
-                            lit += sample(p).rgb * (ca * w + cb * u + cc * v);
+                            lit += sample(p).rgb * ((ca * w + cb * u + cc * v) / 24.);
                         }
                     }
                     sampled_cutout = true;

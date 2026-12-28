@@ -187,13 +187,16 @@ fn cutout_cells_sample_real_alpha_and_skip_transparent_primitives() {
                 assert_eq!(bit, n);
                 found |= 1u64 << bit;
                 let b = mask[(bit >> 5) as usize] & (1u32 << (bit & 31)) != 0;
-                let u = (p.x + p.y * 0.5) / 8.;
-                assert!(b == (u >= 0.5) || (u - 0.5).abs() < 1e-6);
+                // The exact UV test 2*u + v >= 1 in units of 1/24.
+                let d = inv + 1;
+                assert_eq!(b, 2 * (3 * x + d) + 3 * y + d >= 24);
                 n += 1;
             }
         }
     }
     assert_eq!(found, u64::MAX);
+    let solid = Surface::read_cutout(&cutout_mesh(), 1., read, |_| 1.).unwrap();
+    assert_eq!(solid.masks[0], [u32::MAX; 2]);
     assert!(Surface::read_cutout(&tri(), 0.5, read, |_| 1.).is_none());
     assert!(Surface::read_cutout(&cutout_mesh(), 0.5, read, |_| f32::NAN).is_none());
     assert!(Surface::read_cutout(&cutout_mesh(), -1., read, |_| 1.).is_none());
