@@ -4130,11 +4130,15 @@ impl BlastRange {
                 a.target = None;
                 continue;
             }
+            // Only the convoy has a restricted automatic engagement list.
+            // An explicit Attack can still designate a distant reserve.
+            let convoy = self.expedition.is_some() && self.allied(id)
+                && matches!(a.order, Order::Auto | Order::Move);
             let actor_prepass = prepass
                 .as_ref()
                 .and_then(|list| list[id].as_ref())
                 .filter(|pre| {
-                    self.world.mutation_epoch() == prepass_world_epoch
+                    !convoy && self.world.mutation_epoch() == prepass_world_epoch
                         && live_alive_bits == prepass_alive_bits
                         && a.order == pre.actor_order
                 });
@@ -4149,7 +4153,7 @@ impl BlastRange {
                     hostile(i).then_some(i)
                 } else {
                     (0..self.units.len())
-                        .filter(|&i| hostile(i))
+                        .filter(|&i| hostile(i) && (!convoy || self.expedition_contact(i, distance(i))))
                         .min_by_key(|&i| (distance(i), i))
                 };
                 (target, target.map(distance))
@@ -4386,7 +4390,7 @@ impl BlastRange {
                 // The player's commander defends from its position by default.
                 // Only an explicit attack may turn a distant target into pursuit;
                 // AI-controlled commanders retain their ordinary behaviour.
-                if kind == RangeUnitKind::Commander && self.allied(id)
+                if (kind == RangeUnitKind::Commander || convoy) && self.allied(id)
                     && !b.autonomous && a.order == Order::Auto {
                     continue;
                 }

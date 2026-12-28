@@ -279,6 +279,13 @@ fn expedition_playthrough() {
     sim.set_navigation_workers(1);
     sim.start_battle().unwrap();
     assert!(!sim.battle_order(m.carrier, Order::Dig(m.face(map)), None));
+    sim.step();
+    assert!(sim.battle.actors[..m.first_guard]
+        .iter()
+        .all(|a| a.target.is_none()));
+    assert!(sim.units[..m.first_guard]
+        .iter()
+        .all(|u| u.motion.destination.is_none()));
     let mut previous = None;
     let mut saved = false;
     let mut returned = false;
