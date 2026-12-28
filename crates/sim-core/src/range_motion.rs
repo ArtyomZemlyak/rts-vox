@@ -9337,7 +9337,10 @@ impl Motion {
         true
     }
     fn has_recovery_goal(&self) -> bool {
-        self.destination.is_some() || self.cursor < self.path.len()
+        // A refused manoeuvre drops its path prefix before trying the
+        // other gear. Preserve that finite sequence even for a waypoint
+        // without a long-term destination. An explicit stop clears it.
+        self.escape > 0 || self.destination.is_some() || self.cursor < self.path.len()
     }
     /// A refused route owns the hull until its bounded escape sequence ends.
     /// Changing the goal meanwhile resets the attempt counter and prevents
