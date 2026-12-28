@@ -519,7 +519,7 @@ pub(super) struct WorldProp;
 
 // LF in the high bits of MeshTag opts only cutout foliage into lens
 // clearance (low bits in dm). This tag belongs on leaves, never wood.
-const CROWN_TAG: u32 = 0x4c46_0000 | 24;
+pub(super) const CROWN_TAG: u32 = 0x4c46_0000 | 24;
 
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub(super) struct BreachRubble;
@@ -3000,16 +3000,25 @@ pub(super) fn publish(
         if let Some(ref mut imgs) = images {
             pack::attach_surfaces(&mut lib, imgs, hardware_bc, active_mood);
             if range {
-                let leaves = imgs.add(foliage_cutout(include_bytes!(
+                // The ray scene only samples one small CPU mip per cutout.
+                // Keep both source images readable through cache eviction
+                // and world switches, including a late first tree.
+                let crown_image = |mut image: Image| {
+                    if render::gas::water_rays::requested() {
+                        image.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
+                    }
+                    image
+                };
+                let leaves = imgs.add(crown_image(foliage_cutout(include_bytes!(
                     "../../../../../data/asset-studio/world/range-leaves.rgba"
-                )));
-                let needles = imgs.add(render::tex::tile_image(render::look::Tile {
+                ))));
+                let needles = imgs.add(crown_image(render::tex::tile_image(render::look::Tile {
                     size: 1024,
                     mips: 11,
                     rgba: super::grass::twig_mips(include_bytes!(
                         "../../../../../data/asset-studio/world/range-needles.rgba"
                     )),
-                }, true));
+                }, true)));
                 // The bark uses the trunk's arc length in metres. Only the
                 // colour is sRGB. ARM and the tangent-space normal are linear.
                 let mut bark_map = |rgba: &[u8], srgb| {

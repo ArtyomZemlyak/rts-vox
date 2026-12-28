@@ -1,4 +1,4 @@
-//! Collect the same visible, opaque shells and bank rocks as the camera.
+//! Collect visible shells, bank rocks and alpha-tested tree crowns.
 //! Screen frustum culling would defeat reflections just outside the image.
 use super::{model_atlas::ShellBase, GasInput, Witness};
 use bevy::{
@@ -52,6 +52,7 @@ pub(super) struct Cache {
     paint: paint::Paint,
     blocked: Option<&'static str>,
     seen: bool,
+    crowns_seen: bool,
     regions: BTreeMap<[u32; 3], Patch>,
     shapes: HashMap<ShapeKey, Option<Arc<rays::Surface>>>,
 }
@@ -95,6 +96,9 @@ impl Cache {
             if !used.contains(&id) {
                 free = free.checked_sub(surface.len()).ok_or("face_limit")?;
                 used.insert(id);
+            }
+            if surface.is_empty() {
+                continue;
             }
             let obj = rays::Object::new(surface.clone(), pose, tint).ok_or("invalid_instance")?;
             list.push(obj);
@@ -170,6 +174,7 @@ pub(super) fn publish(
     images: Res<Assets<Image>>,
     mut pixels: MessageReader<AssetEvent<Image>>,
     materials: Res<Assets<StandardMaterial>>,
+    foliage: Option<Res<Assets<super::grass::FoliageMaterial>>>,
     mut events: MessageReader<AssetEvent<Mesh>>,
     query: Query<
         (
@@ -182,11 +187,14 @@ pub(super) fn publish(
             Option<&ShellBase>,
             Option<&Witness>,
             Option<&BankRock>,
+            Option<&bevy::mesh::MeshTag>,
+            Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
         ),
         Or<(
             With<Witness>,
             With<BankRock>,
             With<super::world_bindings::WorldProp>,
+            With<super::range_woods::CrownPage>,
             With<super::fragments::Piece>,
             With<super::fragments::Surface>,
         )>,
@@ -210,7 +218,7 @@ pub(super) fn publish(
         }
     }
     if images.is_changed() || materials.is_changed() {
-        cache.paint.collect(&images, &materials);
+        cache.paint.collect(&images, &materials, foliage.as_deref());
     }
     if gas.params.look.y != 0.
         || !gas.terrain_valid
@@ -218,6 +226,7 @@ pub(super) fn publish(
     {
         cache.blocked = None;
         cache.seen = false;
+        cache.crowns_seen = false;
         cache.regions.clear();
         cache.shapes.clear();
         gas.water_objects.set(Vec::new());
@@ -242,17 +251,27 @@ pub(super) fn publish(
     }
     let mut visible = Vec::new();
     let mut rock_count = 0usize;
-    for (entity, mesh, pose, inherited, bounds, material, shell, witness, rock) in &query {
+    let mut crowns = 0usize;
+    let mut groups = 0usize;
+    for (entity, mesh, pose, inherited, bounds, material, shell, witness, rock, tag, page) in &query
+    {
         if !inherited.get() {
             continue;
         }
         let Some(material) = material
             .or_else(|| shell.map(|v| &v.0))
             .and_then(|m| materials.get(m.0.id()))
+            .or_else(|| Some(&foliage.as_ref()?.get(page?.0.id())?.base))
         else {
             continue;
         };
-        if material.alpha_mode != AlphaMode::Opaque {
+        // A crown has a separate opaque trunk. Do not treat blended glass
+        // or arbitrary masked grass as solid billboards in the ray scene.
+        let crown = (page.is_some()
+            || tag.is_some_and(|t| t.0 == super::world_bindings::CROWN_TAG))
+            && matches!(material.alpha_mode, AlphaMode::Mask(_))
+            && material.base_color_texture.is_some();
+        if material.alpha_mode != AlphaMode::Opaque && !crown {
             continue;
         }
         let (centre, radius) = if let Some(a) = bounds {
@@ -266,7 +285,7 @@ pub(super) fn publish(
             if eye.is_some_and(|(pose, projection)| !in_view(pose, projection, centre, radius)) {
                 continue;
             }
-        } else if (witness.is_none() && rock.is_none())
+        } else if (witness.is_none() && rock.is_none() && !crown)
             || !cache.regions.values().any(|p| p.near(centre, radius))
         {
             continue;
@@ -278,6 +297,8 @@ pub(super) fn publish(
             tint *= rock.0;
             rock_count += 1;
         }
+        crowns += usize::from(crown && page.is_none());
+        groups += usize::from(page.is_some());
         visible.push((
             witness.map_or(usize::MAX, |w| w.0),
             entity.to_bits(),
@@ -316,7 +337,14 @@ pub(super) fn publish(
             list.len().saturating_sub(actors+rock_count),t0.elapsed().as_micros());
         cache.seen = true;
     }
-    if opaque && visible.is_empty() && cache.blocked.is_none() {
+    if crowns + groups > 0 && !cache.crowns_seen && cache.blocked.is_none() {
+        println!(
+            "RT_WATER cutouts crowns={crowns} groups={groups} mask_cells=64 instances={}",
+            list.len()
+        );
+        cache.crowns_seen = true;
+    }
+    if opaque && list.is_empty() && cache.blocked.is_none() {
         gas.water_objects.terrain_only();
     } else {
         gas.water_objects.set(list);

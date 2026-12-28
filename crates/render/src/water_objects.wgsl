@@ -1,9 +1,6 @@
-// Optional secondary ray. The existing screen trace still owns the
-// resolved part of the reflection. The hardware structure only contains
-// opaque, drawable meshes. The live voxel field has final say on cover.
-@group(1) @binding(0) var reflected_objects: acceleration_structure;
-@group(1) @binding(1) var<storage, read> reflected_faces: array<vec2<u32>>;
-
+// Optional secondary ray. The screen trace owns resolved reflections.
+// The shared scene handles opaque meshes and cutout crowns. The live
+// voxel field has final say on cover.
 const WATER_RAY_REACH:f32 = 600.;
 
 struct ReflectedTriangle {
@@ -21,27 +18,10 @@ fn trace_opaque(origin:vec3<f32>, ray:vec3<f32>)->ReflectedTriangle {
     if !(all(abs(origin)<vec3(1e6)) && square>.998 && square<1.002 && ray.y>0.) {
         return miss;
     }
-    var query: ray_query;
-    // Force opaque triangles. There are no AABBs or any-hit candidates.
-    rayQueryInitialize(&query, reflected_objects, RayDesc(1u,255u,1.5,reach,origin,ray));
-    if rayQueryProceed(&query) {return miss;}
-    let hit = rayQueryGetCommittedIntersection(&query);
-    if hit.kind != 1u {return miss;}
-    let t = hit.t;
-    let tag = hit.instance_custom_data;
-    let count = arrayLength(&reflected_faces);
-    if !(t>=1.5 && t<reach) || tag>=count {return miss;}
-    let instance = reflected_faces[tag];
-    let face = instance.x + hit.primitive_index;
-    if face>=count {return miss;}
-
-    let record = reflected_faces[face];
-    let local_n = unpack4x8snorm(record.x).xyz;
-    let n0 = safe_direction((local_n*hit.world_to_object).xyz);
-    let n = select(n0,-n0,dot(n0,ray)>0.);
-    let root = unpack4x8unorm(record.y).rgb * unpack4x8unorm(instance.y).rgb;
-
-    return ReflectedTriangle(t,n,root*root);
+    let hit = ray_surface(origin, ray, 1.5, reach, false);
+    if !(hit.t > 0. && hit.t < reach) { return miss; }
+    let root = unpack4x8unorm(hit.face.y).rgb * unpack4x8unorm(hit.tint).rgb;
+    return ReflectedTriangle(hit.t,hit.normal,root*root);
 }
 
 fn reflect_opaque(origin:vec3<f32>, ray:vec3<f32>, sun:vec3<f32>,

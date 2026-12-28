@@ -83,6 +83,74 @@ fn reflected_poses_store_real_affine_rows_and_share_only_unchanged_scenes() {
     assert!(scene.0.is_empty());
 }
 
+fn cutout_mesh() -> Mesh {
+    let mut m = tri();
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0., 0.], [1., 0.], [0.5, 1.]]);
+    m
+}
+
+#[test]
+fn cutout_cells_sample_real_alpha_and_skip_transparent_primitives() {
+    let read = |uv: Vec2| Coating::diffuse(if uv.x >= 0.5 { Vec3::Y } else { Vec3::X });
+    let s = Surface::read_cutout(&cutout_mesh(), 0.5, read, |p| p.x).unwrap();
+    assert_eq!(s.faces[0][1].to_le_bytes(), [0, 255, 0, 0]);
+    let mask = s.masks[0];
+    assert_eq!(mask[0].count_ones() + mask[1].count_ones(), 36);
+    // Each upright and inverted centroid must address exactly its own bit.
+    let mut found = 0u64;
+    let mut n = 0;
+    for y in 0..8 {
+        for x in 0..(8 - y) {
+            for inv in 0..=u32::from(x + y < 7) {
+                let d = if inv == 0 { 1. / 3. } else { 2. / 3. };
+                let p = Vec2::new(x as f32 + d, y as f32 + d);
+                let j = (p.y as u32).min(7);
+                let i = (p.x as u32).min(7 - j);
+                let reverse = i + j < 7 && (p.x.fract() + p.y.fract() > 1.);
+                let bit = j * (16 - j) + i * 2 + u32::from(reverse);
+                assert_eq!(bit, n);
+                found |= 1u64 << bit;
+                let b = mask[(bit >> 5) as usize] & (1u32 << (bit & 31)) != 0;
+                let u = (p.x + p.y * 0.5) / 8.;
+                assert!(b == (u >= 0.5) || (u - 0.5).abs() < 1e-6);
+                n += 1;
+            }
+        }
+    }
+    assert_eq!(found, u64::MAX);
+    assert!(Surface::read_cutout(&tri(), 0.5, read, |_| 1.).is_none());
+    assert!(Surface::read_cutout(&cutout_mesh(), 0.5, read, |_| f32::NAN).is_none());
+    assert!(Surface::read_cutout(&cutout_mesh(), -1., read, |_| 1.).is_none());
+    let mut m = cutout_mesh();
+    m.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-2., -2., 1.],
+            [2., -2., 1.],
+            [0., 2., 1.],
+            [-2., -2., 2.],
+            [2., -2., 2.],
+            [0., 2., 2.],
+        ],
+    );
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.8, 0.]; 6]);
+    m.insert_attribute(
+        Mesh::ATTRIBUTE_COLOR,
+        vec![
+            [1., 1., 1., 0.],
+            [1., 1., 1., 0.],
+            [1., 1., 1., 0.],
+            [1., 1., 1., 1.],
+            [1., 1., 1., 1.],
+            [1., 1., 1., 1.],
+        ],
+    );
+    let s = Surface::read_cutout(&m, 0.5, read, |p| p.x).unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s.vertices[0][2], 2.);
+    assert_eq!(s.masks, vec![[u32::MAX; 2]]);
+}
+
 fn kernel() -> String {
     let prefix = OBJECTS.split_once("fn reflect_opaque(").unwrap().0;
     let compute = r#"
@@ -92,10 +160,12 @@ fn safe_direction(p:vec3<f32>)->vec3<f32>{return normalize(p);}
 fn probe(@builtin(global_invocation_id) id:vec3<u32>){
     let h=trace_opaque(vec3(f32(id.x)*6.,0.,0.),vec3(0.,0.6,0.8));
     output[id.x*2u]=vec4(h.t,h.normal);
-    output[id.x*2u+1u]=vec4(h.albedo,1.);
+    let blocker = ray_surface(vec3(f32(id.x)*6.,0.,0.),vec3(0.,0.6,0.8),1.5,600.,true);
+    let same = blocker.t >= 0. && ((h.t > 0.) == (blocker.t > 0.));
+    output[id.x*2u+1u]=vec4(h.albedo,select(0.,1.,same));
 }
 "#;
-    format!("enable wgpu_ray_query;\n{prefix}\n{compute}")
+    format!("enable wgpu_ray_query;\n{RAY_SURFACE}\n{prefix}\n{compute}")
 }
 
 #[test]
@@ -300,6 +370,28 @@ fn reflected_triangle_moves_reuses_blas_and_retires_on_vulkan() {
     assert_eq!(id, objects.current.as_ref().unwrap().faces.id());
     assert_eq!(objects.meshes.len(), 1);
     read(&objects, [Vec3::ZERO, Vec3::Z, Vec3::X]);
+    // A masked triangle admits the left ray through its open half,
+    // blocks the middle ray, and reveals an opaque blue object behind
+    // a nearer cutout. Reuse one BLAS with three instance transforms.
+    let leaf =
+        Surface::read_cutout(&cutout_mesh(), 0.5, |_| Coating::diffuse(Vec3::Y), |p| p.x).unwrap();
+    let crown = |x, scale| {
+        Object::new(
+            leaf.clone(),
+            &GlobalTransform::from(Transform::from_xyz(x, 6. * scale, 8. * scale)),
+            Vec3::ONE,
+        )
+        .unwrap()
+    };
+    scene.set(vec![
+        crown(0.65, 1.),
+        crown(5.35, 1.),
+        crown(12.65, 0.5),
+        instance(12., Vec3::Z),
+    ]);
+    objects.prepare(&device, &queue, &bind, &scene);
+    assert_eq!(objects.meshes.len(), 2);
+    read(&objects, [Vec3::ZERO, Vec3::Y, Vec3::Z]);
     scene.set(vec![instance(6., Vec3::Y)]);
     objects.prepare(&device, &queue, &bind, &scene);
     read(&objects, [Vec3::ZERO, Vec3::Y, Vec3::ZERO]);

@@ -1,4 +1,4 @@
-//! Capture only opaque render geometry. The simulation owns no handles and
+//! Capture opaque surfaces and alpha-tested geometry. The simulation owns no handles and
 //! the ray scene is never used for hits, visibility of enemies or movement.
 
 use bevy::{mesh::VertexAttributeValues, prelude::*, render::render_resource::PrimitiveTopology};
@@ -16,6 +16,8 @@ pub const REACH: f32 = 600.0; // dm, shared with water_objects.wgsl
 pub struct Surface {
     pub(super) vertices: Vec<[f32; 3]>,
     pub(super) faces: Vec<[u32; 2]>,
+    // Populated only on cutout meshes. Sequence follows surviving BLAS primitives.
+    pub(super) masks: Vec<[u32; 2]>,
 }
 
 fn tint(v: Vec3) -> u32 {
@@ -114,6 +116,35 @@ impl Surface {
         constant: Coating,
         sample: impl Fn(Vec2) -> Coating,
     ) -> Option<Arc<Self>> {
+        Self::triangles(mesh, constant, sample, None)
+    }
+
+    /// Approximate the real alpha test on 64 equal-area cells per triangle.
+    /// This is a compact shader mask, not a dependency on vendor OMM support.
+    /// Fully transparent faces never enter the BVH.
+    pub fn read_cutout(
+        mesh: &Mesh,
+        threshold: f32,
+        sample: impl Fn(Vec2) -> Coating,
+        alpha: impl Fn(Vec2) -> f32,
+    ) -> Option<Arc<Self>> {
+        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+            return None;
+        }
+        Self::triangles(
+            mesh,
+            Coating::diffuse(Vec3::ONE),
+            sample,
+            Some((threshold, &alpha)),
+        )
+    }
+
+    fn triangles(
+        mesh: &Mesh,
+        constant: Coating,
+        sample: impl Fn(Vec2) -> Coating,
+        cut: Option<(f32, &dyn Fn(Vec2) -> f32)>,
+    ) -> Option<Arc<Self>> {
         let n = 3 * Self::face_capacity(mesh)?;
         let VertexAttributeValues::Float32x3(v) =
             mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).ok()?
@@ -135,9 +166,21 @@ impl Surface {
             Some(VertexAttributeValues::Float32x2(u)) => Some(u),
             _ => None,
         };
+        let opacity = |i: usize| -> Option<f32> {
+            Some(match colors {
+                Some(VertexAttributeValues::Float32x4(v)) => v.get(i)?[3],
+                Some(VertexAttributeValues::Unorm8x4(v)) => f32::from(v.get(i)?[3]) / 255.,
+                _ => 1.,
+            })
+        };
+        if cut.is_some() && uv.is_none() {
+            return None;
+        }
         let indices = mesh.try_indices_option().ok()?;
         let mut vertices = Vec::with_capacity(n);
         let mut faces = Vec::with_capacity(n / 3);
+        let mut masks = Vec::new();
+        let mut sampled_cutout = false;
         let mut triangle = |a, b, c| -> Option<()> {
             let p = Vec3::from(*v.get(a)?);
             let q = Vec3::from(*v.get(b)?);
@@ -152,7 +195,7 @@ impl Surface {
                 // Compact both streams together. primitive_index must stay aligned.
                 return Some(());
             };
-            let rgb = (color(a)? + color(b)? + color(c)?) / 3.;
+            let mut rgb = (color(a)? + color(b)? + color(c)?) / 3.;
             let mut coat = constant;
             if let Some(uv) = uv {
                 let ua = Vec2::from(*uv.get(a)?);
@@ -162,16 +205,60 @@ impl Surface {
                 if !mid.is_finite() {
                     return None;
                 }
-                let [r, s, t] = [ua, ub, uc].map(|p| sample(p.lerp(mid, 0.5)));
-                let roughness2 = r.roughness * r.roughness
-                    + s.roughness * s.roughness
-                    + t.roughness * t.roughness;
-                coat = Coating {
-                    rgb: (r.rgb + s.rgb + t.rgb) / 3.,
-                    roughness: (roughness2 / 3.).sqrt(),
-                    metallic: (r.metallic + s.metallic + t.metallic) / 3.,
-                    emission: (r.emission + s.emission + t.emission) / 3.,
-                };
+                if let Some((threshold, alpha)) = cut {
+                    let va = Vec3::new(opacity(a)?, opacity(b)?, opacity(c)?);
+                    if !va.is_finite() {
+                        return None;
+                    }
+                    let (ca, cb, cc) = (color(a)?, color(b)?, color(c)?);
+                    let mut mask = [0u32; 2];
+                    let mut lit = Vec3::ZERO;
+                    let mut hits = 0u32;
+                    // Rows hold 15,13,11,...,1 triangles. Interleave upright
+                    // and inverted centroids exactly as in ray_surface.wgsl.
+                    for y in 0..8 {
+                        for i in 0..(15 - 2 * y) {
+                            let d = if i & 1 == 0 { 1. / 3. } else { 2. / 3. };
+                            let u = ((i / 2) as f32 + d) / 8.;
+                            let v = (y as f32 + d) / 8.;
+                            let w = 1. - u - v;
+                            let p = ua * w + ub * u + uc * v;
+                            if !p.is_finite() {
+                                return None;
+                            }
+                            let a = alpha(p) * va.dot(Vec3::new(w, u, v));
+                            if !a.is_finite() {
+                                return None;
+                            }
+                            if a < threshold {
+                                continue;
+                            }
+                            let bit = y * (16 - y) + i;
+                            mask[bit >> 5] |= 1u32 << (bit & 31);
+                            hits += 1;
+                            lit += sample(p).rgb * (ca * w + cb * u + cc * v);
+                        }
+                    }
+                    sampled_cutout = true;
+                    if hits == 0 {
+                        return Some(());
+                    }
+                    masks.push(mask);
+                    rgb = lit / hits as f32;
+                    coat = sample(mid);
+                    coat.rgb = Vec3::ONE;
+                } else {
+                    let [r, s, t] = [ua, ub, uc].map(|p| sample(p.lerp(mid, 0.5)));
+                    let roughness2 = r.roughness * r.roughness
+                        + s.roughness * s.roughness
+                        + t.roughness * t.roughness;
+                    coat = Coating {
+                        rgb: (r.rgb + s.rgb + t.rgb) / 3.,
+                        roughness: (roughness2 / 3.).sqrt(),
+                        metallic: (r.metallic + s.metallic + t.metallic) / 3.,
+                        emission: (r.emission + s.emission + t.emission) / 3.,
+                    };
+                }
             }
             if !rgb.is_finite() {
                 return None;
@@ -190,7 +277,15 @@ impl Surface {
                 triangle(a, a + 1, a + 2)?;
             }
         }
-        (!faces.is_empty()).then(|| Arc::new(Self { vertices, faces }))
+        // A fully transparent, valid image has no geometry. Keep it
+        // distinct from a missing texture or malformed triangle stream.
+        (sampled_cutout || !faces.is_empty()).then(|| {
+            Arc::new(Self {
+                vertices,
+                faces,
+                masks,
+            })
+        })
     }
 }
 
@@ -204,7 +299,8 @@ pub struct Object {
 impl Object {
     pub fn new(surface: Arc<Surface>, pose: &GlobalTransform, albedo: Vec3) -> Option<Self> {
         let m = pose.to_matrix();
-        if !albedo.is_finite()
+        if surface.is_empty()
+            || !albedo.is_finite()
             || !m.is_finite()
             || m.determinant().abs() < 1e-8
             || m.to_cols_array().iter().any(|t| t.abs() > 1e6)

@@ -153,13 +153,27 @@ fn path_lighting_keeps_fallback_and_uses_bounded_active_terrain() {
         "if !(ground.t >= PT_NEAR) { return pt_empty(-1.); }",
         "0.5 * (*light).sun_disk_angular_size",
         "(u32(lamp.color_flags.w) & 1u) == 0u",
-        "select(0u, RAY_FLAG_TERMINATE_ON_FIRST_HIT, shadow)",
-        "hit.primitive_index >= count - instance.x",
         "material == 0u || material == 15u",
         "cycles * samples + i",
+        "ray_surface(ro, rd, PT_NEAR, reach, shadow)",
     ] {
         assert!(PATH.contains(needle), "missing path guard: {needle}");
     }
+    let shared = include_str!("../ray_surface.wgsl");
+    for guard in [
+        "select(0u, RAY_FLAG_TERMINATE_ON_FIRST_HIT, shadow)",
+        "primitive >= (count - base) / step",
+        "const RAY_LEAF_LIMIT: u32 = 24u;",
+        "if n == RAY_LEAF_LIMIT { return ray_empty(-1.); }",
+        "rayQueryGetCandidateIntersection(&query)",
+        "rayQueryConfirmIntersection(&query)",
+    ] {
+        assert!(
+            shared.contains(guard),
+            "missing shared surface guard: {guard}"
+        );
+    }
+    assert!(!shared.contains("RAY_FLAG_FORCE_OPAQUE"));
 }
 
 // CPU mirror of the integer permutation, excluding only the initial hash.

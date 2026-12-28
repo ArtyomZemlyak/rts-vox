@@ -14,8 +14,6 @@
 @group(0) @binding(34) var path_survey: texture_2d_array<f32>;
 // Frame, max segments, packed samples (low byte) and glossy period, tile width.
 @group(0) @binding(48) var<uniform> path_state: vec4<u32>;
-@group(1) @binding(0) var path_objects: acceleration_structure;
-@group(1) @binding(1) var<storage, read> path_faces: array<vec2<u32>>;
 
 const PT_MAX_SEGMENTS: u32 = 2u;
 const PT_MAX_SAMPLES: u32 = 4u;
@@ -262,34 +260,9 @@ fn pt_mesh(ro: vec3<f32>, rd: vec3<f32>, reach: f32, shadow: bool) -> PtHit {
         return pt_empty(-1.);
     }
 
-    // All geometries are opaque triangles. Early termination is legal only
-    // for a binary blocker. Radiance always needs the closest triangle.
-    let flags = RAY_FLAG_FORCE_OPAQUE | select(0u, RAY_FLAG_TERMINATE_ON_FIRST_HIT, shadow);
-    var query: ray_query;
-    rayQueryInitialize(&query, path_objects, RayDesc(flags, 255u, PT_NEAR, reach, ro, rd));
-    if rayQueryProceed(&query) { return pt_empty(-1.); }
-    let hit = rayQueryGetCommittedIntersection(&query);
-    if hit.kind == RAY_QUERY_INTERSECTION_NONE { return pt_empty(0.); }
-    if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE
-        || !(hit.t >= PT_NEAR && hit.t <= reach) {
-        return pt_empty(-1.);
-    }
-    if shadow { return pt_empty(hit.t); }
-
-    let tag = hit.instance_custom_data;
-    let count = arrayLength(&path_faces);
-    if tag >= count { return pt_empty(-1.); }
-    let instance = path_faces[tag];
-    // Check before addition so an invalid record cannot wrap into another ID.
-    if instance.x >= count || hit.primitive_index >= count - instance.x {
-        return pt_empty(-1.);
-    }
-    let record = path_faces[instance.x + hit.primitive_index];
-    let local_n = unpack4x8snorm(record.x).xyz;
-    let n0 = safe_direction((local_n * hit.world_to_object).xyz);
-    if !(dot(n0,n0) > 0.99) { return pt_empty(-1.); }
-    let normal = select(n0, -n0, dot(rd, n0) > 0.);
-    return PtHit(hit.t, normal, pt_mesh_surface(instance.y, record), 1.);
+    let hit = ray_surface(ro, rd, PT_NEAR, reach, shadow);
+    if hit.t <= 0. || shadow { return pt_empty(hit.t); }
+    return PtHit(hit.t, hit.normal, pt_mesh_surface(hit.tint, hit.face), 1.);
 }
 
 // Check only the part of the ray nearer than the closest mesh. The live

@@ -24,7 +24,8 @@ pub(super) fn compose(
     {
         return None;
     }
+    let surfaces = include_str!("../ray_surface.wgsl");
     Some(format!(
-        "enable wgpu_ray_query;\n{common}\n{shadows}\n{gi}\n{irradiance}\n{transport}\n{path}"
+        "enable wgpu_ray_query;\n{common}\n{shadows}\n{gi}\n{irradiance}\n{transport}\n{surfaces}\n{path}"
     ))
 }

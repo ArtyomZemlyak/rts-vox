@@ -280,6 +280,11 @@ fn edit_stamp(edits: &[voxel::Edit]) -> EditStamp {
     )
 }
 
+/// Only grouped, planted crowns. Grass and distant backdrop sprites use
+/// the same shader but must not be added to the physical grove twice.
+#[derive(Component)]
+pub(super) struct CrownPage;
+
 #[derive(Default)]
 pub(super) struct Woods {
     fringe: range_fringes::Patches,
@@ -661,14 +666,18 @@ pub(super) fn publish(
         return;
     }
     let canopy = woods.canopy.get_or_insert_with(|| {
-        let tex = images.add(render::tex::tile_image(
+        let mut atlas = render::tex::tile_image(
             render::look::Tile {
                 size: 1024,
                 mips: 11,
                 rgba: grass::atlas_mips(PINES, 0.42),
             },
             true,
-        ));
+        );
+        if render::gas::water_rays::requested() {
+            atlas.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
+        }
+        let tex = images.add(atlas);
         let base = StandardMaterial {
             base_color_texture: Some(tex),
             reflectance: 0.08,
@@ -860,10 +869,15 @@ pub(super) fn publish(
             commands.entity(old).despawn();
         }
         if !geo.indices.is_empty() {
+            let mut cards = geo.into_mesh();
+            if render::gas::water_rays::requested() {
+                cards.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
+            }
             t.entity = Some(
                 commands
                     .spawn((
-                        Mesh3d(meshes.add(geo.into_mesh())),
+                        CrownPage,
+                        Mesh3d(meshes.add(cards)),
                         MeshMaterial3d(canopy.clone()),
                         Transform::IDENTITY,
                     ))

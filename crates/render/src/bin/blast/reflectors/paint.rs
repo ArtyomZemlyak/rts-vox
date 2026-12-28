@@ -87,9 +87,17 @@ impl Tile {
         None
     }
 
-    pub(super) fn sample(&self, uv: Vec2) -> Vec3 {
+    fn index(&self, uv: Vec2) -> usize {
         let at = |q: f32, n: usize| ((q.clamp(0., 1.) * n as f32) as usize).min(n - 1);
-        let i = 4 * (at(uv.y, self.height) * self.width + at(uv.x, self.width));
+        4 * (at(uv.y, self.height) * self.width + at(uv.x, self.width))
+    }
+
+    fn alpha(&self, uv: Vec2) -> f32 {
+        f32::from(self.bytes[self.index(uv) + 3]) / 255.
+    }
+
+    pub(super) fn sample(&self, uv: Vec2) -> Vec3 {
+        let i = self.index(uv);
         let [r, g, b] = [self.bytes[i], self.bytes[i + 1], self.bytes[i + 2]];
         if self.srgb {
             let c = Color::srgb_u8(r, g, b).to_linear();
@@ -114,11 +122,23 @@ impl Paint {
         self.tiles.get(&id?)
     }
 
-    pub(super) fn collect(&mut self, images: &Assets<Image>, materials: &Assets<StandardMaterial>) {
-        let ids: HashSet<_> = materials
-            .iter()
-            .filter(|(_, m)| m.alpha_mode == AlphaMode::Opaque)
-            .flat_map(|(_, m)| {
+    pub(super) fn collect(
+        &mut self,
+        images: &Assets<Image>,
+        materials: &Assets<StandardMaterial>,
+        foliage: Option<&Assets<super::super::grass::FoliageMaterial>>,
+    ) {
+        // Preserve the actual atlas of the grouped pages through LOD
+        // changes. The individual crowns use ordinary StandardMaterials.
+        let layers = || {
+            foliage
+                .into_iter()
+                .flat_map(|f| f.iter().map(|(_, m)| &m.base))
+                .chain(materials.iter().map(|(_, m)| m))
+                .filter(|m| matches!(m.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)))
+        };
+        let ids: HashSet<_> = layers()
+            .flat_map(|m| {
                 [
                     &m.base_color_texture,
                     &m.metallic_roughness_texture,
@@ -133,10 +153,7 @@ impl Paint {
         }
         // Preserve the albedo of the entire fleet before optional maps.
         for channel in 0..3 {
-            for (_, m) in materials.iter() {
-                if m.alpha_mode != AlphaMode::Opaque {
-                    continue;
-                }
+            for m in layers() {
                 let Some(id) = [
                     &m.base_color_texture,
                     &m.metallic_roughness_texture,
@@ -167,6 +184,7 @@ impl Paint {
 pub(super) struct Recipe {
     pub maps: [Option<Id>; 3],
     scales: [u32; 3],
+    cutout: Option<[u32; 2]>,
 }
 
 impl Recipe {
@@ -194,6 +212,12 @@ impl Recipe {
         Self {
             maps,
             scales: [m.perceptual_roughness, m.metallic, emission].map(f32::to_bits),
+            cutout: match m.alpha_mode {
+                AlphaMode::Mask(cut) => {
+                    Some([cut.to_bits(), m.base_color.to_linear().alpha.to_bits()])
+                }
+                _ => None,
+            },
         }
     }
     pub fn read(self, source: &Mesh, bank: &Paint) -> Option<Arc<rays::Surface>> {
@@ -205,7 +229,7 @@ impl Recipe {
             metallic,
             emission: if emit.is_some() { 0. } else { emission },
         };
-        rays::Surface::read_coated(source, coat, |p| {
+        let sample = |p| {
             let properties = orm.map_or(Vec3::ONE, |tile| tile.sample(p));
             rays::Coating {
                 rgb: albedo.map_or(Vec3::ONE, |tile| tile.sample(p)),
@@ -213,7 +237,15 @@ impl Recipe {
                 metallic: metallic * properties.z,
                 emission: emission * emit.map_or(1., |tile| tile.sample(p).max_element()),
             }
-        })
+        };
+        if let Some([threshold, scale]) = self.cutout {
+            let layer = albedo?;
+            rays::Surface::read_cutout(source, f32::from_bits(threshold), sample, |p| {
+                f32::from_bits(scale) * layer.alpha(p)
+            })
+        } else {
+            rays::Surface::read_coated(source, coat, sample)
+        }
     }
 }
 
@@ -250,6 +282,52 @@ mod tests {
         img.data = None;
         assert!((tile.sample(Vec2::ONE).x - 0.21586).abs() < 0.001);
         assert_eq!(tile.sample(Vec2::ZERO).y, 0.);
+    }
+
+    #[test]
+    fn coverage_respects_linear_texture_alpha_and_material_threshold() {
+        let mut images = Assets::<Image>::default();
+        let texture = images.add(slab(
+            2,
+            TextureFormat::Rgba8UnormSrgb,
+            [155, 110, 30, 128].repeat(4),
+        ));
+        let mut materials = Assets::<StandardMaterial>::default();
+        let leaf = StandardMaterial {
+            base_color_texture: Some(texture.clone()),
+            alpha_mode: AlphaMode::Mask(0.42),
+            ..default()
+        };
+        let handle = materials.add(leaf.clone());
+        let mut bank = Paint::default();
+        bank.collect(&images, &materials, None);
+        let sample = bank.get(Some(texture.id())).unwrap();
+        assert_eq!(sample.alpha(Vec2::ZERO), 128. / 255.);
+        assert!(sample.sample(Vec2::ONE).y < 0.2);
+        let recipe = Recipe::from_material(&leaf, &bank, false);
+        assert!(recipe.cutout.is_some());
+        let mut mesh = Mesh::new(
+            bevy::render::render_resource::PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0., 0.], [1., 0.], [0., 1.]]);
+        assert_eq!(recipe.read(&mesh, &bank).unwrap().len(), 1);
+        let mut dark = leaf;
+        dark.base_color = Color::srgba(1., 1., 1., 0.6);
+        let tinted = Recipe::from_material(&dark, &bank, false);
+        assert_ne!(recipe, tinted);
+        assert!(tinted.read(&mesh, &bank).unwrap().is_empty());
+        dark.alpha_mode = AlphaMode::Mask(0.2);
+        assert!(Recipe::from_material(&dark, &bank, false)
+            .read(&mesh, &bank)
+            .is_some());
+        bank.evict(texture.id());
+        assert!(recipe.read(&mesh, &bank).is_none());
+        drop(handle);
     }
 
     #[test]

@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 mod geometry;
 pub use geometry::{Coating, Object, Scene, Surface, MAX_FACES, MAX_INSTANCES, REACH};
 
+const RAY_SURFACE: &str = include_str!("../ray_surface.wgsl");
+const CUTOUT: u32 = 1 << 31;
+const MAX_SURFACE_BYTES: u64 = (8 * (2 * MAX_FACES + MAX_INSTANCES)) as u64;
+
 pub fn requested() -> bool {
     super::path_lighting::requested()
         || std::env::var_os("RTS_VOX_RT_WATER").is_some_and(|s| s == "1")
@@ -25,6 +29,8 @@ pub fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> bool {
         && limits.max_acceleration_structures_per_shader_stage >= 1
         && limits.max_bind_groups >= 2
         && limits.max_storage_buffers_per_shader_stage >= 5
+        && limits.max_storage_buffer_binding_size >= MAX_SURFACE_BYTES
+        && limits.max_buffer_size >= MAX_SURFACE_BYTES
 }
 
 // Keep the stock pass byte for byte on other devices. The only splice is
@@ -38,7 +44,7 @@ pub(super) fn shader(source: &str, objects: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "enable wgpu_ray_query;\n{objects}\n{}",
+        "enable wgpu_ray_query;\n{RAY_SURFACE}\n{objects}\n{}",
         source.replacen(SITE, PICK, 1)
     ))
 }
@@ -82,7 +88,11 @@ impl Shape {
             vertex_count: source.vertices.len() as u32,
             index_count: None,
             index_format: None,
-            flags: AccelerationStructureGeometryFlags::OPAQUE,
+            flags: if source.masks.is_empty() {
+                AccelerationStructureGeometryFlags::OPAQUE
+            } else {
+                AccelerationStructureGeometryFlags::empty()
+            },
         }
     }
 
@@ -160,15 +170,24 @@ impl Objects {
         // change. The remaining BLASes are referenced directly. Wgpu 29
         // rebuilds even with PreferUpdate, so keep a static TLAS intact.
         let mut offsets = BTreeMap::<usize, u32>::new();
-        let mut faces = objects.len();
+        let mut rows = objects.len();
+        let mut faces = 0;
         for object in objects.iter() {
-            offsets.entry(mesh_id(&object.surface)).or_insert_with(|| {
-                let base = faces as u32;
-                faces += object.surface.len();
-                base
-            });
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                offsets.entry(mesh_id(&object.surface))
+            {
+                let mesh = &object.surface;
+                let cutout = !mesh.masks.is_empty();
+                if mesh.len() > MAX_FACES - faces || (cutout && mesh.masks.len() != mesh.len()) {
+                    faces = MAX_FACES + 1;
+                    break;
+                }
+                slot.insert(rows as u32 | if cutout { CUTOUT } else { 0 });
+                rows += mesh.len() + mesh.masks.len();
+                faces += mesh.len();
+            }
         }
-        if faces - objects.len() > MAX_FACES {
+        if faces > MAX_FACES {
             *self = Self {
                 previous: scene.clone(),
                 ..default()
@@ -226,13 +245,23 @@ impl Objects {
         let data = if let Some(active) = self.current.as_ref().filter(|_| !geometry_changed) {
             active.faces.clone()
         } else {
-            let mut rows = vec![[0u32; 2]; faces.max(1)];
+            let mut rows = vec![[0u32; 2]; rows.max(1)];
             for (i, o) in objects.iter().enumerate() {
                 rows[i] = [offsets[&mesh_id(&o.surface)], o.tint];
             }
             for (id, base) in offsets {
-                let src = &self.meshes[&id].surface.faces;
-                rows[base as usize..base as usize + src.len()].copy_from_slice(src);
+                let mesh = &self.meshes[&id].surface;
+                let offset = (base & !CUTOUT) as usize;
+                if mesh.masks.is_empty() {
+                    rows[offset..offset + mesh.len()].copy_from_slice(&mesh.faces);
+                } else {
+                    for (dst, (face, mask)) in rows[offset..]
+                        .chunks_exact_mut(2)
+                        .zip(mesh.faces.iter().zip(&mesh.masks))
+                    {
+                        dst.copy_from_slice(&[*face, *mask]);
+                    }
+                }
             }
             device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some("water triangle attributes"),
@@ -256,10 +285,11 @@ impl Objects {
         );
         if self.current.is_none() {
             println!(
-                "RT_WATER prepared instances={} shapes={} triangles={}",
+                "RT_WATER prepared instances={} shapes={} triangles={} masked_triangles={}",
                 objects.len(),
                 self.meshes.len(),
-                faces - objects.len()
+                faces,
+                rows - objects.len() - faces
             );
         }
         self.current = Some(Bound {
