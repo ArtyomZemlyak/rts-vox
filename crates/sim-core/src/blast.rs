@@ -3881,8 +3881,13 @@ impl Generator for RangeTerrain {
     /// `(x, z)` is worked out once instead of once a voxel. Building a
     /// world asks for every voxel of it, and that is where the time goes.
     fn column(&self, x: u32, z: u32, y0: u32, out: &mut [u16]) {
+        let n = self.column_prefix(x, z, y0, out);
+        out[n..].fill(0);
+    }
+
+    fn column_prefix(&self, x: u32, z: u32, y0: u32, out: &mut [u16]) -> usize {
         if out.is_empty() {
-            return;
+            return out.len();
         }
         let y_end = y0.saturating_add(out.len() as u32);
         let bin = self.index.at(x, z);
@@ -3973,7 +3978,7 @@ impl Generator for RangeTerrain {
             if !blocks.is_empty() {
                 overlay_blocks(out, y0, blocks);
             }
-            return;
+            return out.len();
         }
 
         let in_zone = self.layout.as_ref().is_some_and(|r| {
@@ -4028,7 +4033,7 @@ impl Generator for RangeTerrain {
             if !blocks.is_empty() {
                 overlay_blocks(out, y0, blocks);
             }
-            return;
+            return out.len();
         }
 
         let shift = if self.extended { 160 } else { 0 };
@@ -4057,7 +4062,7 @@ impl Generator for RangeTerrain {
             if !blocks.is_empty() {
                 overlay_blocks(out, y0, blocks);
             }
-            return;
+            return out.len();
         }
         let lane = stock && (322..351).contains(&z) && x < 254 + shift;
         if y_end == ground {
@@ -4080,7 +4085,7 @@ impl Generator for RangeTerrain {
             if !blocks.is_empty() {
                 overlay_blocks(out, y0, blocks);
             }
-            return;
+            return out.len();
         }
 
         let road = self.road_at_bin(bin, x, z, 0);
@@ -4129,7 +4134,7 @@ impl Generator for RangeTerrain {
             top = top.max(ground.saturating_add(2 + stone % 3));
         }
         let live = top.saturating_sub(y0).min(out.len() as u32) as usize;
-        let (material, sky) = out.split_at_mut(live);
+        let material = &mut out[..live];
         let soil = ground
             .saturating_sub(1)
             .saturating_sub(y0)
@@ -4163,7 +4168,9 @@ impl Generator for RangeTerrain {
         for (i, o) in material.iter_mut().enumerate().skip(soil) {
             *o = self.at(&c, x, y0 + i as u32, z);
         }
-        sky.fill(0);
+        // top includes structures, foliage, ramps and loose rock. No
+        // material above this bound is visible to a paged occupancy build.
+        live
     }
     fn material(&self, x: u32, y: u32, z: u32) -> u16 {
         if let Some(b) = self
@@ -8288,6 +8295,13 @@ impl BlastRange {
         })
     }
 
+    fn initial_navigation() -> modding::navigation::Navigation {
+        modding::navigation::Navigation::from_ron(include_str!(
+            "../../../data/range-navigation.ron"
+        ))
+        .expect("navigation")
+    }
+
     fn build_scene(
         config: ExplosionConfig,
         layout: Option<RangeLayout>,
@@ -8296,12 +8310,11 @@ impl BlastRange {
         init_rails: bool,
     ) -> Result<Self, String> {
         let size = layout.as_ref().map_or(SIZE, |r| r.size);
-        let world = World::new(
-            size[0],
-            size[1],
-            size[2],
+        let world = World::new_for_navigation(
+            size,
             config.edits_per_tick,
             Box::new(RangeTerrain::new(extended, layout.clone()).with_tree_cache(size)),
+            Self::initial_navigation().fell.materials,
         );
         Self::build_in_world_observed_for(
             config,
@@ -8343,10 +8356,7 @@ impl BlastRange {
         init_rails: bool,
         completed: &mut impl FnMut(&'static str),
     ) -> Result<Self, String> {
-        let navigation = modding::navigation::Navigation::from_ron(include_str!(
-            "../../../data/range-navigation.ron"
-        ))
-        .expect("navigation");
+        let navigation = Self::initial_navigation();
         world.prepare_navigation(navigation.fell.materials);
         completed("navigation");
         let size = [world.nx, world.ny, world.nz];
@@ -20989,6 +20999,10 @@ mod tests {
         let mut actual = [0u16; 192];
         for (x, z) in columns {
             plain.column(x, z, 0, &mut expected);
+            actual.fill(0xffff);
+            let end = cached.column_prefix(x, z, 0, &mut actual);
+            assert_eq!(actual[..end], expected[..end], "prefix {x},{z}");
+            assert!(expected[end..].iter().all(|&m| m == 0), "sky {x},{z}");
             cached.column(x, z, 0, &mut actual);
             assert_eq!(actual, expected, "cached column {x},{z}");
             // Material reads use the independent per-voxel path.

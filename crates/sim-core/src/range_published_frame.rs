@@ -408,7 +408,10 @@ impl BlastRange {
     /// Creates a lightweight client read-replica without building a duplicate
     /// world-scale `CollapseLayer` or spawning Rayon pools.
     pub fn build_replica(&self) -> Result<Self, String> {
-        let mut replica = if let Some(world) = self.world.pristine_reader(self.config.edits_per_tick) {
+        let mut replica = if let Some(world) = self.world.pristine_reader_for_navigation(
+            self.config.edits_per_tick,
+            Self::initial_navigation().fell.materials,
+        ) {
             Self::build_in_world_observed_for(
                 self.config,
                 self.layout.clone(),
