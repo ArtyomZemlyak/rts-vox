@@ -150,8 +150,8 @@ impl Instance {
 
 /// Register against the immutable 200 mm source once, never against a damaged
 /// body. Otherwise a lost fitting could jump sideways onto a surviving cell.
-/// The bank builder samples odd coordinates of the 100 mm motor. Deck steel
-/// has its own constant-width perimeter in coarse cells.
+/// The bank builder samples odd coordinates of the 100 mm motor. Decks
+/// instead have independently authored flanges and recessed side panels.
 struct Coarse {
     size: Cell,
     cells: Vec<Option<Cell>>,
@@ -171,6 +171,25 @@ impl Coarse {
         self.cells[self.index(p.map(|v| v / 2))]
     }
 
+    /// Probe the two outer half-lanes of the real wide deck. At a recessed
+    /// panel the nominal edge is air; the web supporting the fitting is one
+    /// cell inboard. Keep the same station and height, never an adjacent rib.
+    fn deck_mount(deck: &UnitBody, size: Cell, [x, y, z]: Cell) -> Option<Cell> {
+        let x = x.clamp(2, size[0] - 3);
+        let y = y.max(3);
+        let z = z.clamp(1, size[2] - 2);
+        let (offset, inner) = if z < size[2] / 2 {
+            (0, z + 1)
+        } else {
+            (deck.vol.nz - size[2], z - 1)
+        };
+        [z, inner].into_iter().find_map(|k| {
+            deck.vol
+                .get(x.into(), y.into(), (k + offset).into())
+                .then_some([x, y, k])
+        })
+    }
+
     fn get(kind: RangeUnitKind, pack: &Pack) -> &'static Self {
         static ENGINES: OnceLock<Coarse> = OnceLock::new();
         static DECK: OnceLock<Coarse> = OnceLock::new();
@@ -183,41 +202,40 @@ impl Coarse {
                 cells: vec![None; size.into_iter().map(usize::from).product()],
                 reverse: Vec::new(),
             };
-            let original = loco.then(voxel::unit::rail_loco);
+            // Seven lanes is the first 200 mm variant. Both wide decks
+            // repeat the same two 6 m bays and share the same end margins.
+            let original = if loco {
+                voxel::unit::rail_loco()
+            } else {
+                voxel::unit::rail_deck(7, 2)
+            };
             for &(p, _) in &pack.groups[0].cells {
                 let centre = p.map(|v| v / 2);
                 let idx = atlas.index(centre);
                 if atlas.cells[idx].is_some() {
                     continue;
                 }
-                atlas.cells[idx] = match &original {
-                    None => {
-                        let [x, y, z] = centre;
-                        Some([x.clamp(2, size[0] - 3), y.max(3), z.clamp(1, size[2] - 2)])
-                    }
-                    Some(motor) => {
-                        // Distance ties follow the native X-fastest cell order.
-                        let mut best = None;
-                        for z in centre[2].saturating_sub(1)..=(centre[2] + 1).min(size[2] - 1) {
-                            for y in centre[1].saturating_sub(1)..=(centre[1] + 1).min(size[1] - 1)
+                atlas.cells[idx] = if !loco {
+                    Self::deck_mount(&original, size, centre)
+                } else {
+                    // Distance ties follow the native X-fastest cell order.
+                    let mut best = None;
+                    for z in centre[2].saturating_sub(1)..=(centre[2] + 1).min(size[2] - 1) {
+                        for y in centre[1].saturating_sub(1)..=(centre[1] + 1).min(size[1] - 1) {
+                            for x in centre[0].saturating_sub(1)..=(centre[0] + 1).min(size[0] - 1)
                             {
-                                for x in
-                                    centre[0].saturating_sub(1)..=(centre[0] + 1).min(size[0] - 1)
-                                {
-                                    let cell = [x, y, z];
-                                    let [a, b, c] = cell.map(|k| 2 * usize::from(k) + 1);
-                                    if motor.vol.get(a, b, c) {
-                                        let d =
-                                            (0..3).map(|i| cell[i].abs_diff(centre[i])).sum::<u8>();
-                                        if best.is_none_or(|(prev, _)| d < prev) {
-                                            best = Some((d, cell));
-                                        }
+                                let cell = [x, y, z];
+                                let [a, b, c] = cell.map(|k| 2 * usize::from(k) + 1);
+                                if original.vol.get(a, b, c) {
+                                    let d = (0..3).map(|i| cell[i].abs_diff(centre[i])).sum::<u8>();
+                                    if best.is_none_or(|(prev, _)| d < prev) {
+                                        best = Some((d, cell));
                                     }
                                 }
                             }
                         }
-                        best.map(|(_, cell)| cell)
                     }
+                    best.map(|(_, cell)| cell)
                 };
             }
             for &(p, _) in &pack.groups[0].cells {
@@ -430,6 +448,47 @@ mod tests {
         out
     }
 
+    fn compare_chip(kind: RangeUnitKind, body: &UnitBody, sample: Cell) {
+        let chip = |p| p == sample;
+        let full_scan = render(kind, body, chip, None);
+        let sparse = render(kind, body, chip, Some(&[sample]));
+        assert!(
+            sparse.iter().any(|b| !b.idx.is_empty()),
+            "{kind:?} missing chip {sample:?}"
+        );
+        for (a, b) in full_scan.iter().zip(&sparse) {
+            assert_eq!(a.idx, b.idx);
+            assert_eq!(a.pos, b.pos);
+            assert_eq!(a.col, b.col);
+        }
+    }
+
+    #[test]
+    fn rail_studio_recessed_sills_retain_both_sides_of_the_coarse_registration() {
+        let pack = &assemblies(RailDeck)[0].pack;
+        let map = Coarse::get(RailDeck, pack);
+        // Two fine rows on each web must have the same coarse owner,
+        // including both sets of slices in the detached-fragment index.
+        for x in [8, 68] {
+            for (z, inner) in [(2, 2), (33, 15)] {
+                let owner = [x / 2, 5, inner];
+                for y in [10, 11] {
+                    let p = [x, y, z];
+                    assert_eq!(map.mount(p), Some(owner));
+                    assert!(map.reverse.binary_search(&(owner, p)).is_ok());
+                }
+            }
+        }
+        let body = rail_deck(8, 3);
+        let width = body.vol.nz;
+        // A repeated middle bay and a shifted nose bay on opposite sides.
+        for (x, edge, web) in [(34, 1, 2), (64, width - 2, width - 3)] {
+            assert!(!body.vol.get(x.into(), 5, edge.into()));
+            assert!(body.vol.get(x.into(), 5, web.into()));
+            compare_chip(RailDeck, &body, [x, 5, web]);
+        }
+    }
+
     #[test]
     fn rail_studio_fragments_follow_fine_and_coarse_owners() {
         for (kind, body) in [
@@ -450,19 +509,7 @@ mod tests {
                     .iter()
                     .find_map(|&(p, _)| instance.owner(p, coarse));
             });
-            let sample = sample.unwrap();
-            let chip = |p| p == sample;
-            let full_scan = render(kind, &body, chip, None);
-            let sparse = render(kind, &body, chip, Some(&[sample]));
-            assert!(
-                sparse.iter().any(|b| !b.idx.is_empty()),
-                "{kind:?} missing chip {sample:?}"
-            );
-            for (a, b) in full_scan.iter().zip(&sparse) {
-                assert_eq!(a.idx, b.idx);
-                assert_eq!(a.pos, b.pos);
-                assert_eq!(a.col, b.col);
-            }
+            compare_chip(kind, &body, sample.unwrap());
             assert!(render(kind, &body, |_| false, None)
                 .iter()
                 .all(|b| b.pos.is_empty()));
