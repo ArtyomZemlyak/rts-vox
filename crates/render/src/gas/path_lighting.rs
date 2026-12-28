@@ -109,6 +109,18 @@ impl Budget {
         self.cost(size) + extra
     }
 
+    // On still geometry one glossy sample can be scheduled every
+    // stride^2 * period frames. Never borrow that lifetime in motion.
+    fn reflection_age(self, period: u32, history_cap: u32, age: u32) -> u32 {
+        if period == 0 || history_cap == 0 {
+            0
+        } else if history_cap <= 3 {
+            age
+        } else {
+            age.max(self.stride * self.stride * period)
+        }
+    }
+
     fn bounded(mut self, size: UVec2) -> Option<Self> {
         if size.min_element() == 0 || u64::from(size.x) * u64::from(size.y) > 1_280_000 {
             return None;
@@ -175,7 +187,7 @@ struct Reprojection {
     previous_world: Mat4,
     // Full dimensions, maximum sample count (0 disables history), max age.
     extent: UVec4,
-    // Tile span, flags (1 L1, 2 forward), radius cap, samples per lane.
+    // Tile span, flags (L1, forward, gloss age from bit 2), radius, samples.
     flags: UVec4,
 }
 
@@ -531,6 +543,11 @@ impl Pass {
 
     pub(super) fn begin_frame(&mut self) {
         if !self.dispatched {
+            // ShadeTerrain can be absent while the view or its depth
+            // prepass is unavailable. Do not retain a stale "active" log.
+            if matches!(self.status, Some("tracing" | "tracing_without_forward")) {
+                self.fallback("missed_dispatch");
+            }
             self.previous = None;
         }
         self.dispatched = false;
@@ -655,7 +672,9 @@ pub(super) fn encode(
         extent: UVec4::new(size.x, size.y, cap, age),
         flags: UVec4::new(
             budget.stride,
-            (flags.w & 1) | (u32::from(forward.is_some()) << 1),
+            (flags.w & 1)
+                | (u32::from(forward.is_some()) << 1)
+                | (budget.reflection_age(period, cap, age) << 2),
             2,
             budget.samples,
         ),
@@ -773,9 +792,14 @@ pub(super) fn encode(
     });
     pt.lane_clock = pt.lane_clock.wrapping_add(1);
     pt.dispatched = true;
-    if pt.status != Some("tracing") {
+    let active = if forward.is_some() {
+        "tracing"
+    } else {
+        "tracing_without_forward"
+    };
+    if pt.status != Some(active) {
         println!("PT_LIGHT pass=path_trace+temporal+spatial size={}x{} steps={} spp={} stride={} query_ceiling={} forward_pbr={} gloss_period={}",dims.x,dims.y,budget.segments,budget.samples,budget.stride,budget.total_cost(dims, period), forward.is_some(), period);
-        pt.status = Some("tracing");
+        pt.status = Some(active);
     }
 }
 
@@ -1001,8 +1025,13 @@ mod tests {
             }
             for age in 0u32..=32 {
                 for mat in 0u32..16 {
-                    let tag = (mat | stored << 4 | age << 6) as f32 as u32;
-                    assert_eq!((tag & 15, tag >> 4 & 3, tag >> 6), (mat, code, age));
+                    for gloss in 0u32..=64 {
+                        let tag = (mat | stored << 4 | age << 6 | gloss << 12) as f32 as u32;
+                        assert_eq!(
+                            (tag & 15, tag >> 4 & 3, tag >> 6 & 63, tag >> 12),
+                            (mat, code, age, gloss)
+                        );
+                    }
                 }
             }
         }
@@ -1011,6 +1040,33 @@ mod tests {
         assert!(filter.contains("((u32(own.w) ^ u32(guide.w)) & 48u) == 0u"));
         assert!(filter.contains("saturate(face_reflection.w)+2.*band"));
         assert!(include_str!("../path_lighting.wgsl").contains("primary_mesh && band < 3u"));
+    }
+
+    #[test]
+    fn path_lighting_diffuse_fill_cannot_keep_a_stale_reflection_alive() {
+        for stride in 1..=4 {
+            let b = Budget {
+                stride,
+                samples: 1,
+                segments: 2,
+            };
+            let cycle = stride * stride;
+            assert_eq!(b.reflection_age(0, 20, 2 * cycle), 0);
+            for period in [1, 2, 4] {
+                assert_eq!(b.reflection_age(period, 0, 0), 0);
+                assert_eq!(b.reflection_age(period, 2, 2), 2);
+                assert_eq!(b.reflection_age(period, 3, 3), 3);
+                let still = b.reflection_age(period, 20, 2 * cycle);
+                assert!((period * cycle..=64).contains(&still));
+            }
+        }
+        let filter = include_str!("../path_filter.wgsl");
+        let trace = include_str!("../path_lighting.wgsl");
+        assert!(trace.contains("vec4(bounce / accepted, accepted)"));
+        assert!(filter.contains("min(sample_gi.w, f32(reprojection.flags.w))"));
+        assert!(filter.contains("reflection_age <= reflection_limit"));
+        assert!(filter.contains("(reflection_age << 12u)"));
+        assert_eq!(filter.matches("guide.w) >> 6u) & 63u").count(), 2);
     }
 
     #[test]

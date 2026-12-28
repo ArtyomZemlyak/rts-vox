@@ -58,11 +58,12 @@ struct PtHistory {
     bounce: vec4<f32>,
     reflection: vec4<f32>,
     age: u32,
+    reflection_age: u32,
 };
 fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, band: u32, pitch:i32,
                 dim:vec2<i32>, width:f32) -> PtHistory {
     let missing = vec4(0., 0., 0., -1.);
-    let empty = PtHistory(missing, vec4(0.), missing, 0u);
+    let empty = PtHistory(missing, vec4(0.), missing, 0u, 0u);
     if reprojection.extent.z == 0u {return empty;}
     let projected = reprojection.previous_clip * vec4(pos, 1.);
     if !(projected.w > 1e-8 && projected.z > 0. && projected.z <= projected.w) {return empty;}
@@ -73,7 +74,7 @@ fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, band: u32, pitc
     if any(q < vec2(0)) || any(q >= dim) {return empty;}
     let guide = textureLoad(history_guide, q, 0);
     if !(guide.x > 0.) || (u32(guide.w) & 15u) != material {return empty;}
-    let age = (u32(guide.w) >> 6u) + 1u;
+    let age = ((u32(guide.w) >> 6u) & 63u) + 1u;
     if age > reprojection.extent.w {return empty;}
     let old_n = pt_open_normal(guide.yz);
     if dot(normal, old_n) < .953 {return empty;}
@@ -86,8 +87,12 @@ fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, band: u32, pitc
     if !(indirect.w > 0.) {return empty;}
     // The diffuse term survives a pan. Reflection also depends on the
     // direction to the eye, and on smaller changes of the normal.
+    // Diffuse samples are interleaved more frequently. A diffuse update
+    // must not renew an old highlight on a moving or demolished surface.
     var reflection = missing;
-    if material == 0u && band < 3u && ((u32(guide.w) >> 4u) & 3u) == band
+    let reflection_age = (u32(guide.w) >> 12u) + 1u;
+    let reflection_limit = reprojection.flags.y >> 2u;
+    if reflection_age <= reflection_limit && material == 0u && band < 3u && ((u32(guide.w) >> 4u) & 3u) == band
        && dot(old_n,normal) > .986 {
         let c = p.world_from_clip[2];
         let h = reprojection.previous_world[2];
@@ -97,7 +102,8 @@ fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, band: u32, pitc
             reflection = textureLoad(history_reflection,q,0);
         }
     }
-    return PtHistory(textureLoad(history_sky, q, 0), indirect, reflection, age);
+    return PtHistory(textureLoad(history_sky, q, 0), indirect, reflection, age,
+                     select(0u, reflection_age, reflection.w >= 0.));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -129,13 +135,16 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
     let sample_gi = textureLoad(base_bounce,hp,0);
     var sky = old.sky;
     var bounce = old.bounce.xyz;
-    let cap = max(1.,f32(reprojection.extent.z));
+    let cap = f32(max(reprojection.flags.w, reprojection.extent.z));
     var count = min(old.bounce.w,cap);
     var age = old.age;
+    var reflection_age = old.reflection_age;
     var reflected = old.reflection;
     if sample_gi.w > 0. {
         let sample_vis = textureLoad(base_sky,hp,0);
-        let add = min(cap,f32(reprojection.flags.w));
+        // Failed traversals provide no evidence. Count the accepted
+        // samples even on the first frame after a history reset.
+        let add = min(sample_gi.w, f32(reprojection.flags.w));
         count = min(count + add, cap);
         let blend = add/count;
         var sun = sky.w;
@@ -148,14 +157,15 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
         if gloss.w >= 0. {
             let f = select(1.,max(blend,.22),reflected.w>=0.);
             reflected = mix(reflected,gloss,f);
+            reflection_age = 0u;
         }
         age = 0u;
     }
     textureStore(updated_reflection,hp,reflected);
     textureStore(filtered_sky,hp,sky);
     textureStore(filtered_bounce,hp,vec4(bounce,count));
-    // RGBA32F. Four material bits, two reflection band bits, then age.
-    let tag = material | (band << 4u) | (age << 6u);
+    // RGBA32F. 4 material bits, 2 lobe bits, 6 diffuse and 7 gloss age bits.
+    let tag = material | (band << 4u) | (age << 6u) | (reflection_age << 12u);
     textureStore(updated_guide,hp,vec4(depth_value,pt_pack_normal(n),f32(tag)));
 }
 
@@ -208,7 +218,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
                 if !(plane < 1. && dsq < 28.) {continue;}
                 let spatial = 1. / (1. + .24*dsq);
                 let guide_weight = (1.-plane*plane) * smoothstep(.89,.99,alignment);
-                let age = f32(u32(guide.w) >> 6u) / max(1., f32(reprojection.extent.w));
+                let age = f32((u32(guide.w) >> 6u) & 63u) / max(1., f32(reprojection.extent.w));
                 let quality = spatial * guide_weight * (1.-.55*age);
                 let w = quality * min(4.,sqrt(light.w));
                 let visible = textureLoad(history_sky,q,0);

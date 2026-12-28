@@ -574,5 +574,5 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     textureStore(path_reflection, hp, local);
     textureStore(path_sky, hp, vec4(sky / accepted, sun_visibility));
-    textureStore(path_bounce, hp, vec4(bounce / accepted, 1.));
+    textureStore(path_bounce, hp, vec4(bounce / accepted, accepted));
 }
