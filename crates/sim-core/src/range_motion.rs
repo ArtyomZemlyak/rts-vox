@@ -1150,6 +1150,55 @@ fn hull_contact_blocks(previous: &Obstacle, candidate: &Obstacle, other: &Obstac
     };
     distance(candidate) <= distance(previous)
 }
+/// A chunk can settle inside the conservative hull box after a burst.
+/// Once there is a route to follow, try a normal straight gear that moves
+/// the chassis away. Admission still checks the original SAT depths.
+fn depart_lodged_wreck(
+    previous: Obstacle,
+    wreck: &Obstacle,
+    old: Drive,
+    speed: Fx,
+    lim: &Limits,
+    factor: Fx,
+) -> Option<(Drive, drive::Move, Obstacle)> {
+    if !wreck.wreck || wreck.moving {
+        return None;
+    }
+    let before = previous.penetration(wreck);
+    if before <= HULL_CONTACT_SLOP {
+        return None;
+    }
+    let x = previous.pos[0].sub(wreck.pos[0]);
+    let z = previous.pos[2].sub(wreck.pos[2]);
+    let c = angle::cos(old.head);
+    let s = angle::sin(old.head);
+    let along = x.mul(c).add(z.mul(s));
+    let gear = if along < Fx::ZERO { speed.neg() } else { speed };
+    let (drive, mut step) = drive::advance(old, old.head, gear, lim, factor, Fx::from_ratio(1, TICKS));
+    if drive.head != old.head || x.mul(step.dx).add(z.mul(step.dz)) <= Fx::ZERO {
+        return None;
+    }
+    let mut candidate = previous;
+    candidate.pos[0] = previous.pos[0].add(step.dx);
+    candidate.pos[2] = previous.pos[2].add(step.dz);
+    let after = candidate.penetration(wreck);
+    if after > before {
+        // Q32.32 rounds the drive vector and both terms of the separation
+        // projection down independently. A tangent can gain up to three
+        // low bits. Round the endpoint outward and retest, keeping the
+        // physical contact threshold and the no-deepening rule unchanged.
+        if after.raw() - before.raw() > 3 {
+            return None;
+        }
+        let side = z.mul(c).sub(x.mul(s));
+        let outward = Fx(8 * side.raw().signum());
+        step.dx = step.dx.sub(s.mul(outward));
+        step.dz = step.dz.add(c.mul(outward));
+        candidate.pos[0] = previous.pos[0].add(step.dx);
+        candidate.pos[2] = previous.pos[2].add(step.dz);
+    }
+    (!hull_contact_blocks(&previous, &candidate, wreck)).then_some((drive, step, candidate))
+}
 /// Manoeuvres in one escape cycle: astern, ahead, then each turning both ways.
 const ESCAPES: u32 = 6;
 // One spider edge probes a much wider footprint than a tank edge. The shared
@@ -9287,11 +9336,14 @@ impl Motion {
         self.coarse = Some(std::sync::Arc::new(CoarsePending { search, waited }));
         true
     }
+    fn has_recovery_goal(&self) -> bool {
+        self.destination.is_some() || self.cursor < self.path.len()
+    }
     /// A refused route owns the hull until its bounded escape sequence ends.
     /// Changing the goal meanwhile resets the attempt counter and prevents
     /// the unit from ever finishing a manoeuvre on difficult terrain.
     pub fn recovering(&self) -> bool {
-        self.escape_left > 0 || (self.blocked && self.escape < ESCAPES)
+        self.escape_left > 0 || (self.blocked && self.escape < ESCAPES && self.has_recovery_goal())
     }
     /// Diagnostic state for movement traces: attempts begun and ticks left
     /// in the current manoeuvre.
@@ -12052,6 +12104,9 @@ impl Motion {
             if alive
                 && engine
                 && !actively_yielding
+                // Recovery serves a route. A wreck landing on a parked
+                // hull must not restart its motor while it holds position.
+                && self.has_recovery_goal()
                 && self.blocked_ticks >= self.navigation.recovery_ticks
                 && self.escape_left == 0
                 && !self.searching()
@@ -13478,6 +13533,51 @@ impl Motion {
                 }
             }
         }
+        let mut clearing_wreck = false;
+        if let Some(i) = collision.filter(|_| {
+            alive && engine && self.pilot.is_none() && self.rigs.is_empty()
+                && self.destination.is_some() && !actively_yielding
+                && self.needs_recovery && self.path.is_empty()
+                && self.shove == V3::ZERO && self.escape_left == 0
+        }) {
+            let cap = Fx::from_int(self.speed)
+                .mul(response.engine)
+                .mul(response.traction)
+                .mul(Fx::from_ratio(self.navigation.escape_speed_pct, 100));
+            if let Some((drive, movement, alternate)) =
+                depart_lodged_wreck(previous, &others[i], old, cap, &lim, drive_factor)
+            {
+                let at = [alternate.pos[0], alternate.pos[2]];
+                let [x, z] = at.map(Fx::to_int_trunc);
+                if x >= EDGE && z >= EDGE && x < w.nx as i32 - EDGE && z < w.nz as i32 - EDGE
+                    && self.contact_candidates.first(&previous, &alternate, others).is_none()
+                {
+                    let pose = ground.pose(at, drive.head, shape);
+                    if !pose.refused() && TransitionProof::geometry(
+                        [self.pos[0], self.pos[2]], at, current, pose, shape,
+                        TransitionPolicy::motor(shape, current.steep, true),
+                    ).accepted() {
+                        // A dry plan must not count motion away from a
+                        // lodged chunk as another tick standing still.
+                        clearing_wreck = true;
+                        if !alternate.blocks_route(&others[i]) {
+                            self.next_plan = self.next_plan.min(tick.saturating_add(1));
+                        }
+                        self.drive = drive;
+                        delta = movement;
+                        nx = at[0];
+                        nz = at[1];
+                        target = pose;
+                        self.contact_velocity = V3::new(
+                            delta.dx.mul(Fx::from_int(TICKS)), Fx::ZERO,
+                            delta.dz.mul(Fx::from_int(TICKS)),
+                        );
+                        terrain_allowed = true;
+                        collision = None;
+                    }
+                }
+            }
+        }
         if alive && engine && self.pilot.is_none() && self.escape_left == 0
             && self.shove == V3::ZERO && collision.is_some() {
             // At a hull edge, try two feasible tangents before giving up
@@ -13938,6 +14038,7 @@ impl Motion {
             && self.escape_left == 0
             && tick < self.next_plan;
         if self.needs_recovery
+            && !clearing_wreck
             && (self.may_start || self.escape == 0 || waiting_after_escape)
             && !self.searching()
             && self.destination.is_some()
@@ -16780,6 +16881,98 @@ mod tests {
         }
         assert!(touching > 1000 && apart > 1000);
     }
+    #[test]
+    fn tracked_recovery_slides_out_of_a_fallen_chunk_without_deepening_contact() {
+        let w = ground(0);
+        let body = voxel::unit::crawler();
+        let mut m = Motion::new([300, 16, 300], RangeUnitKind::Crawler, &body);
+        m.enabled = true;
+        // Fractional centre and contact bounds from a crawler left astride
+        // wreckage. Preserve the low bits when translating onto the small map.
+        m.pos[0] = Fx::from_int(300).add(Fx(187117900));
+        m.pos[2] = Fx::from_int(300).add(Fx(4193668222));
+        m.drive.head = 18447;
+        let piece = Obstacle {
+            wreck: true,
+            pos: [
+                m.pos[0].sub(Fx(160813377927)),
+                Fx::from_int(16),
+                m.pos[2].sub(Fx(51541761093)),
+            ],
+            height: Fx::from_int(10),
+            half: [Fx(13408040072), Fx(21784580129)],
+            ..Obstacle::default()
+        };
+        let mut depth = Obstacle::of(&m, &body).penetration(&piece);
+        assert!(depth > HULL_CONTACT_SLOP);
+        let start = m.pos;
+        let goal = [350, 328];
+        assert!(m.queue_move(&w, goal));
+        m.escape = ESCAPES;
+        m.recovery_origin = [start[0], start[2]];
+        m.blocked = true;
+        m.needs_recovery = true;
+        m.blocked_ticks = 15000;
+        m.next_plan = 60;
+        let mut departed = false;
+        for tick in 0..180 {
+            step(&mut m, &w, &body, &[piece], tick);
+            if tick == 0 {
+                assert!(!m.blocked, "clearing a lodged piece counted as another standstill");
+                assert!(m.pos[2] > start[2]);
+            }
+            let next = Obstacle::of(&m, &body).penetration(&piece);
+            assert!(next <= depth.max(HULL_CONTACT_SLOP), "deepened contact at {tick}");
+            depth = next;
+            if depth <= HULL_CONTACT_SLOP {
+                departed = true;
+                break;
+            }
+        }
+        assert!(departed, "crawler stayed in contact at {:?}", m.pos);
+        assert_ne!([m.pos[0], m.pos[2]], [start[0], start[2]]);
+    }
+
+    #[test]
+    fn tracked_recovery_keeps_an_idle_crawler_at_the_bore_under_debris() {
+        let w = ground(0);
+        let body = voxel::unit::crawler();
+        let mut m = Motion::new([300, 16, 300], RangeUnitKind::Crawler, &body);
+        m.enabled = true;
+        m.drive.head = angle::QUARTER + 242;
+        let held = [m.pos[0], m.pos[2]];
+        let half = Obstacle::of(&m, &body).half;
+        // A freshly settled chunk intersects the conservative collision box
+        // while the drill is down. The actual support under both tracks is flat.
+        let piece = Obstacle {
+            wreck: true,
+            pos: [
+                held[0].sub(half[1].div(Fx::from_int(2))),
+                Fx::from_int(16),
+                held[1].sub(half[0].mul(Fx::from_ratio(2, 3))),
+            ],
+            height: Fx::from_int(10),
+            half: [Fx::from_int(3), Fx::from_int(5)],
+            ..Obstacle::default()
+        };
+        assert!(Obstacle::of(&m, &body).blocks_route(&piece));
+        let threshold = m.navigation.recovery_ticks;
+        for tick in 0..threshold * 3 {
+            step(&mut m, &w, &body, &[piece], tick);
+            assert_eq!([m.pos[0], m.pos[2]], held);
+            assert_eq!(m.drive.head, angle::QUARTER + 242);
+            assert_eq!(m.recovery_state(), [0, 0]);
+            assert_eq!(m.drive.vel, Fx::ZERO);
+            assert!(!m.recovering(), "contact hid the next AI order");
+        }
+        // Once the obstruction has fallen clear, normal movement resumes.
+        assert!(m.queue_move(&w, [300, 490]));
+        for tick in threshold * 3..threshold * 3 + 60 {
+            step(&mut m, &w, &body, &[], tick);
+        }
+        assert!(m.pos[2] > held[1].add(Fx::from_int(10)));
+    }
+
     #[test]
     fn tracked_recovery_advances_between_exhausted_searches_without_a_start_slot() {
         let w = ground(0);
