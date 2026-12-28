@@ -153,7 +153,10 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
         }
         bricks[MAX_TILE+tile.x+tiles.x*tile.y]=bounds.x|scar_any|(bounds.y<<16u);
     }
-    let centre=bricks[RAW_HEIGHT+id];
+    // Only the surface, material and scar survive into FIT_HEIGHT. Bits
+    // 21..31 store the excavated depth in RAW_HEIGHT but the sub-voxel
+    // fit and flat-patch flag here. OR-ing the loss into the fit lifts pits.
+    let centre=bricks[RAW_HEIGHT+id]&0x1fffffu;
     let h=i32(centre&65535u);
     let dims=config.xz;
     let q=(v+dims-relief_window.origin.xz%dims)%dims;

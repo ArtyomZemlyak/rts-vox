@@ -406,6 +406,30 @@ mod tests {
     }
 
     #[test]
+    fn repacking_a_cut_never_lifts_the_fit_or_flattens_a_slope() {
+        let relief = include_str!("../terrain_relief.wgsl");
+        let surface = include_str!("../terrain_surface.wgsl");
+        assert!(relief.contains("let centre=bricks[RAW_HEIGHT+id]&0x1fffffu;"));
+        assert!(relief.contains("select(0u,centre|encoded|select(0u,0x80000000u,flat_tile),valid)"));
+        assert!(surface.contains("i32((code>>21u)&1023u)-512"));
+        // The crater floor can be planar while its neighbouring column
+        // has a different removed thickness. Exercise all eleven raw bits.
+        for loss in 0..=2047u32 {
+            let surface_word = 249 | (7 << 16) | (u32::from(loss != 0) << 20);
+            let raw = surface_word | (loss << 21);
+            for offset in [-371i32, -128, -1, 0, 1, 128, 371, 486] {
+                for flat in [false, true] {
+                    let encoded = ((offset + 512) as u32) << 21;
+                    let fit = (raw & 0x1f_ffff) | encoded | (u32::from(flat) << 31);
+                    assert_eq!(fit & 0x1f_ffff, surface_word);
+                    assert_eq!(((fit >> 21) & 1023) as i32 - 512, offset);
+                    assert_eq!(fit >> 31 != 0, flat);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reference_and_relief_use_disjoint_bits_and_preserve_the_old_lip() {
         let wgsl = include_str!("../terrain_relief.wgsl");
         let draw = include_str!("../gas_draw.wgsl");
