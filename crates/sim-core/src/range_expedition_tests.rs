@@ -361,7 +361,7 @@ fn expedition_playthrough() {
             bore_started = true;
         }
         if !intercepted && now.intruder.is_some() && p.ticks > 0 && !returned {
-            capture("defend", &sim);
+            capture("intruder", &sim);
             intercepted = true;
         }
         if sim.tick % (hz * 30) == 0 {
@@ -411,9 +411,16 @@ fn expedition_playthrough() {
             capture("delivery", &sim);
         }
         previous = now.next_guard;
-        fought_back |= sim.battle.actors[m.waves[0].first..]
+        // A successful defence can intercept every raider outside the
+        // exclusion circle. Record actual return fire independently of a
+        // breach so the checkpoint does not rely on a particular route.
+        if !fought_back && sim.battle.actors[m.waves[0].first..]
             .iter()
-            .any(|actor| actor.fired > 0);
+            .any(|actor| actor.fired > 0)
+        {
+            capture("defend", &sim);
+            fought_back = true;
+        }
         sim.step();
     }
     capture(
