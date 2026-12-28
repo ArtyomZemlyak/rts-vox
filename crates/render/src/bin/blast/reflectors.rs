@@ -53,6 +53,7 @@ pub(super) struct Cache {
     blocked: Option<&'static str>,
     seen: bool,
     crowns_seen: bool,
+    overview_seen: bool,
     regions: BTreeMap<[u32; 3], Patch>,
     shapes: HashMap<ShapeKey, Option<Arc<rays::Surface>>>,
 }
@@ -231,6 +232,7 @@ pub(super) fn publish(
         cache.blocked = None;
         cache.seen = false;
         cache.crowns_seen = false;
+        cache.overview_seen = false;
         cache.regions.clear();
         cache.shapes.clear();
         gas.water_objects.set(Vec::new());
@@ -347,6 +349,20 @@ pub(super) fn publish(
             list.len()
         );
         cache.crowns_seen = true;
+    }
+    // The strategic camera can see many repetitions of a single rock.
+    // Report the first large gather separately from the unique BLAS count.
+    if list.len() > 4096 && !cache.overview_seen {
+        let actors = visible
+            .iter()
+            .take_while(|entry| entry.0 != usize::MAX)
+            .count();
+        let other = visible.len().saturating_sub(actors + rock_count + crowns + groups);
+        println!(
+            "RT_WATER overview candidates={} rocks={rock_count} actors={actors} crowns={crowns} pages={groups} other={other} instances={}",
+            visible.len(), list.len(),
+        );
+        cache.overview_seen = true;
     }
     if opaque && list.is_empty() && cache.blocked.is_none() {
         gas.water_objects.terrain_only();
