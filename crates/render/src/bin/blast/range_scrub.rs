@@ -480,6 +480,15 @@ fn bank_growth(floodplain: bool, reach: f32, shore: f32, wash: f32, fringe: f32)
 // A stable lottery per 1.6 m cell replaces overlapping rectangular plots.
 // Children of a colony can cross any number of render-tile boundaries.
 // Editing one gully must not perturb the random sequence in another.
+// Fine deposits retain damp soil at the toe of a slope. A fresh
+// break with no cover leaves little room for shrubs. Inputs are
+// independent, overlapping fractions, including a zero legacy value.
+fn rooting_bias([scarp, fresh, blocks, silt]: [f32; 4], moisture: f32, shelter: f32) -> f32 {
+    let pioneer = silt * (0.18 + 0.41 * moisture + 0.19 * shelter);
+    let bare = (fresh * 0.54 + scarp * 0.19 + blocks * 0.36).min(1.);
+    pioneer * (1. - bare) - 0.61 * bare
+}
+
 fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thicket)) {
     const PITCH: i32 = modding::ground_survey::PITCH as i32;
     let [nx, _] = fields.grid().map(|n| n as usize);
@@ -534,10 +543,16 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
             let habitat = grass::habitat(x, z);
             let lowland = (0.25 + moisture - 0.62 * rock).clamp(0., 1.);
             let scree = fields.filtered(x, z, 4, 1);
+            let rooting = if pg_authored && fields.layers() >= render::ground_survey::SCREE_LAYERS {
+                let deposit = fields.cell(x, z, render::ground_survey::SCREE_LAYERS - 1).unwrap();
+                rooting_bias(deposit.map(|v| f32::from(v) / 255.), moisture, sheltered)
+            } else {
+                0.
+            };
             let patch =
                 (0.58 * habitat.cover + 0.32 * habitat.clump + 0.54 * lowland + 0.31 * wind
                     - 0.27
-                    - 0.39 * scree)
+                    - 0.39 * scree + rooting)
                     .clamp(0., 1.);
             let chance = 0.028 + 0.61 * patch * patch + 0.13 * shore + 0.06 * habitat.edge + 0.26 * shelf;
             if roll(seed, 3) <= chance {
@@ -1037,6 +1052,16 @@ mod tests {
         assert_eq!(barrier[2 * w + 29], 0.);
         assert_eq!(flat[2 * w + 19], barrier[2 * w + 19]);
         assert!(barrier.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn rooting_favours_sheltered_silt_and_retreats_from_bare_ledges() {
+        assert_eq!(rooting_bias([0.; 4], 0.8, 1.), 0.);
+        let tail = [0., 0., 0., 1.];
+        assert!(rooting_bias(tail, 0.85, 1.) > rooting_bias(tail, 0.1, 0.));
+        assert!(rooting_bias(tail, 0.1, 0.) > 0.);
+        assert!(rooting_bias([0., 0., 1., 0.], 0.8, 1.) < 0.);
+        assert!(rooting_bias([1.; 4], 1., 1.) < 0.);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Surface dressing for the two escarpments on the proving ground.
+//! Surface dressing for the escarpments and deposits on the proving ground.
 //! The collision surface and gameplay remain the deformable heightfield.
 //! A scar that takes out an anchor also takes its visual relief with it.
 use super::*;
@@ -21,6 +21,8 @@ mod rim;
 mod scarp;
 #[path = "range_landscape/talus.rs"]
 mod talus;
+#[path = "range_landscape/weathered.rs"]
+mod weathered;
 
 const STONE: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-rocks.bin");
 const DIFFUSE: &[u8] =
@@ -760,8 +762,14 @@ fn place(
         Loose,
         Outcrop,
         Headland,
+        Weathered,
     }
+    let weathering = pg_authored && fields.layers() >= render::ground_survey::SCREE_LAYERS;
+    let mut cover = weathered::Cover::default();
     let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, site: Site| -> bool {
+        if site == Site::Weathered && !cover.clear(x, z, length) {
+            return false;
+        }
         let y = ground(sim, x, z);
         let anchor = [x, y, z];
         if y < 1 || !natural(sim, anchor) {
@@ -830,6 +838,9 @@ fn place(
         }
         if !face && !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
             return false;
+        }
+        if weathering {
+            cover.mark(x, z, length);
         }
         emit(Placement {
             anchor,
@@ -1154,6 +1165,17 @@ fn place(
                 false,
             );
         }
+    }
+    if let Some(map) = sim.layout.as_ref().filter(|_| weathering) {
+        weathered::scatter(fields, map, |x, z, width, seed, face| {
+            if !in_cleared_zone(Some(map), x, z)
+                && !grass::on_layout_road(Some(map), x, z)
+                && !grass::on_rail_corridor(sim, x, z)
+                && beds::intact(map, x, z, ground(sim, x, z))
+            {
+                fit(x, z, width, seed, face, Site::Weathered);
+            }
+        });
     }
 }
 

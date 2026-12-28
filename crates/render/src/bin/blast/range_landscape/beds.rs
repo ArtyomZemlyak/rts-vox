@@ -72,13 +72,13 @@ fn elevation(s: &GroundSurvey, x: i32, z: i32) -> i32 {
     i32::from(u16::from_le_bytes([v[2], v[3]]))
 }
 
-fn fall(s: &GroundSurvey, x: i32, z: i32) -> Vec2 {
+pub(super) fn fall(s: &GroundSurvey, x: i32, z: i32) -> Vec2 {
     let dx = elevation(s, x - 32, z) - elevation(s, x + 32, z);
     let dz = elevation(s, x, z - 32) - elevation(s, x, z + 32);
     Vec2::new(dx as f32, dz as f32) / 64.
 }
 
-fn unoccupied(s: &GroundSurvey, p: Vec2, axis: Vec2, size: f32) -> bool {
+pub(super) fn unoccupied(s: &GroundSurvey, p: Vec2, axis: Vec2, size: f32) -> bool {
     // Guard both ends and the runout, including the road's soft shoulder.
     for offset in [
         Vec2::ZERO,
@@ -236,7 +236,7 @@ fn wall_span(s: &GroundSurvey, p: Vec2, axis: Vec2) -> f32 {
 
 // Match the candidate positions used by both the near and far forest.
 // A crown can reach over fallen stone, but its trunk needs a clear root.
-fn clear_stems(map: &modding::range::RangeLayout, x: i32, z: i32, width: f32) -> bool {
+pub(super) fn clear_stems(map: &modding::range::RangeLayout, x: i32, z: i32, width: f32) -> bool {
     let r = (width * 0.53).ceil() as i32 + 2;
     for j in (z - r) / 28..=(z + r) / 28 {
         for i in (x - r) / 28..=(x + r) / 28 {
