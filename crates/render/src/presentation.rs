@@ -437,6 +437,130 @@ pub(crate) fn sync_ssao(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aerial_table_reproduces_optical_length_and_has_no_jumps_at_slice_boundaries() {
+        let map = include_str!("../../../patches/bevy_pbr/src/atmosphere/aerial_view_lut.wgsl");
+        let read = include_str!("../../../patches/bevy_pbr/src/atmosphere/functions.wgsl");
+        let sky = include_str!("../../../patches/bevy_pbr/src/atmosphere/render_sky.wgsl");
+        for shader in [map, sky] {
+            assert!(shader.contains("get_aerial_origin("));
+        }
+        assert!(map.contains("unit_length * (2.*k + 1.)"));
+        assert!(map.contains("log(max(total_inscattering"));
+        let host = include_str!("../../../patches/bevy_pbr/src/atmosphere/resources.rs");
+        assert!(host.contains("aerial_size.depth_or_array_layers *= 2;"));
+        assert!(map.contains("total_depth += sample_optical_depth;"));
+        assert!(map.contains("slice_i + settings.aerial_view_lut_size.z"));
+        assert!(read.contains("let radiance = exp(sample.rgb) * ramp;"));
+        assert!(read.contains("exp(-tau.rgb * ramp)"));
+        assert!(read.contains("let tz = n + min("));
+        assert!(read.contains("if depth < 2.*n"));
+        assert!(sky.contains("transmittance = column.transmittance;"));
+        assert!(read.contains("min(delta.z, 0.0)"));
+        assert!(!read.contains("length(p_atmo - cam_atmo)"));
+
+        // Analytic homogeneous column, unit scattering source per metre.
+        // Match the table's midpoint quadrature and the hardware LOD 0
+        // interpolation of log cumulative radiance, excluding f16 rounding.
+        const N: usize = 32;
+        let range = 24_000.0f64;
+        let unit = range / (N * N) as f64;
+        for extinction in [5e-6f64, 18e-6, 52e-6, 110e-6, 240e-6] {
+            let exact = |d: f64| -(-d * extinction).exp_m1() / extinction;
+            let mut rows = [0.0f64; N];
+            let mut radiance = 0.;
+            let mut transmission = 1.;
+            for (i, s) in rows.iter_mut().enumerate() {
+                let step = unit * ((2 * i + 1) as f64) / 10.;
+                let tau = step * extinction;
+                let integral = if tau < 0.005 {
+                    step * (1. - tau * (0.5 - tau / 6.))
+                } else {
+                    exact(step)
+                };
+                for _ in 0..10 {
+                    radiance += transmission * integral;
+                    transmission *= (-tau).exp();
+                }
+                let boundary = ((i + 1) * (i + 1)) as f64;
+                assert!((radiance / exact(unit * boundary) - 1.).abs() < 1e-8);
+                *s = radiance.ln();
+            }
+            let sample = |d: f64| {
+                let x = d.clamp(0., range) / unit;
+                let k = (x.sqrt().floor() as usize).max(1);
+                let f = ((x.sqrt() / k as f64).max(1.).log2() / (1. + 1. / k as f64).log2())
+                    .clamp(0., 1.);
+                (rows[k - 1] + f * (rows[k.min(N - 1)] - rows[k - 1])).exp() * x.min(1.)
+            };
+            assert_eq!(sample(0.), 0.);
+            let mut previous = 0.;
+            for i in 1..=24000 {
+                let d = i as f64;
+                let y = sample(d);
+                assert!(y > previous && (y / exact(d) - 1.).abs() < 0.003);
+                previous = y;
+            }
+            for i in 1..=N {
+                let d = unit * (i * i) as f64;
+                assert!((sample(d + 0.0001) - sample(d - 0.0001)).abs() < 0.001);
+            }
+            assert_eq!(sample(range), sample(10. * range));
+        }
+    }
+
+    #[test]
+    fn aerial_rgb_optical_depth_is_monotone_and_never_blends_the_two_volumes() {
+        // Approximate storage in binary16, including subnormal spacing. The
+        // attenuation oracle is analytic for both constant and exponential density.
+        fn rounded(x: f64) -> f64 {
+            let quantum = 2.0_f64.powf((x.log2().floor() - 10.).max(-24.));
+            (x / quantum).round() * quantum
+        }
+        let unit = 24_000.0 / (32.0 * 32.0);
+        for (sigma, decay) in [
+            (5e-6_f64, 0.0_f64),
+            (18e-6, 0.),
+            (52e-6, 0.),
+            (110e-6, 0.),
+            (240e-6, 0.),
+            (52e-6, 1. / 1200.),
+            (52e-6, 1. / 8000.),
+            (52e-6, -0.06 / 1200.),
+        ] {
+            let mut rows = [0.; 32];
+            let mut tau = 0.;
+            for (i, row) in rows.iter_mut().enumerate() {
+                let step = (2 * i + 1) as f64 * unit / 10.;
+                for j in 0..10 {
+                    let t = (i * i) as f64 * unit + step * (0.5 + j as f64);
+                    tau += sigma * step * (-decay * t).exp();
+                }
+                *row = rounded(tau);
+            }
+            let mut prev = 1.;
+            for d in 0..=24_000 {
+                let d = d as f64;
+                let x = d / unit;
+                let k = (x.sqrt().floor() as usize).max(1);
+                let f = ((x - (k * k) as f64) / (2 * k + 1) as f64).clamp(0., 1.);
+                let z = 32. + (k as f64 - 0.5 + f).min(31.5);
+                assert!((32.5..=63.5).contains(&z));
+                let depth = rows[k - 1] + f * (rows[k.min(31)] - rows[k - 1]);
+                let transmission = (-depth * x.min(1.)).exp();
+                let exact = if decay == 0. {
+                    sigma * d
+                } else {
+                    sigma * -(-decay * d).exp_m1() / decay
+                };
+                assert!(transmission <= prev);
+                assert!((transmission - (-exact).exp()).abs() < 0.0004);
+                prev = transmission;
+            }
+        }
+    }
+
     #[test]
     fn pilot_round_trip_keeps_contact_and_prepasses() {
         let mut app = App::new();

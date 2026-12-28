@@ -404,11 +404,18 @@ pub fn sync(
     }
 }
 
-/// An RTS orthographic zoom changes magnification, not the weather. Keep the
-/// authored near-view atmosphere and continuously rescale its optical distance
-/// as the camera backs away. Never remove/reinsert the sky/IBL components.
+// Keep the physical medium fixed in the world. The old showcase lighting
+// uses an exaggerated scale, where the original zoom compensation matters.
+fn atmosphere_scale(metres: f32, height: f32, legacy: bool) -> f32 {
+    let zoom = if legacy { (height / 420.).max(1.) } else { 1. };
+    zoom / metres
+}
+
+/// Changing magnification preserves the optical path between two fixed
+/// points, including the angular and elevation terms in surface_sun.
 pub fn atmosphere(
     scene: Res<Scene>,
+    mood: Res<render::world_light::Mood>,
     camera: Query<&Transform, With<GasCamera>>,
     mut atmospheres: Query<&mut GlobalTransform, With<bevy::light::Atmosphere>>,
 ) {
@@ -416,8 +423,11 @@ pub fn atmosphere(
         return;
     };
     let ground = scene.sim.ground_level() as f32;
-    let zoom = ((camera.translation.y - ground) / 420.0).max(1.0);
-    let k = zoom / look::scene().haze_metres_per_voxel;
+    let k = atmosphere_scale(
+        look::scene().haze_metres_per_voxel,
+        camera.translation.y - ground,
+        *mood == render::world_light::Mood::Legacy,
+    );
     for mut transform in &mut atmospheres {
         *transform = GlobalTransform::from(
             Transform::from_scale(Vec3::splat(k)).with_translation(Vec3::new(
@@ -432,6 +442,14 @@ pub fn atmosphere(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aerial_range_preserves_the_world_scale_as_the_camera_climbs() {
+        for height in [-2., 4., 420., 1132., 5615., 9300.] {
+            assert_eq!(atmosphere_scale(0.1, height, false), 10.);
+            assert_eq!(atmosphere_scale(3.6, height, true), (height / 420.).max(1.) / 3.6);
+        }
+    }
     fn material(words: &[u32], height: u32, y: u32) -> u32 {
         for chunk in words.chunks_exact(if height > 255 { 2 } else { 1 }) {
             let (bottom, top, body, cap, boundary) = if height > 255 {

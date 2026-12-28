@@ -443,11 +443,24 @@ pub(super) fn prepare_atmosphere_textures(
             },
         );
 
+        // Share one binding between accumulated sky radiance and RGB
+        // optical depth. Keep the existing layout for oversized custom
+        // tables. The normal 32^3 volume adds 256 KiB per view.
+        let mut aerial_size = lut_settings.aerial_view_lut_size.to_extents();
+        let voxels = u64::from(aerial_size.width)
+            .saturating_mul(u64::from(aerial_size.height))
+            .saturating_mul(u64::from(aerial_size.depth_or_array_layers));
+        if voxels <= 1_048_576
+            && aerial_size.depth_or_array_layers
+                <= render_device.limits().max_texture_dimension_3d / 2
+        {
+            aerial_size.depth_or_array_layers *= 2;
+        }
         let aerial_view_lut = texture_cache.get(
             &render_device,
             TextureDescriptor {
                 label: Some("aerial_view_lut"),
-                size: lut_settings.aerial_view_lut_size.to_extents(),
+                size: aerial_size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D3,

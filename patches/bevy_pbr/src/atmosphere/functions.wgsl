@@ -127,16 +127,25 @@ fn sample_transmittance_lut_segment(r: f32, mu: f32, t: f32) -> vec3<f32> {
     let r_t = get_local_r(r, mu, t);
     let mu_t = clamp((r * mu + t) / r_t, -1.0, 1.0);
 
+    var numerator: vec3<f32>;
+    var denominator: vec3<f32>;
     if ray_intersects_ground(r, mu) {
-        return min(
-            sample_transmittance_lut(r_t, -mu_t) / sample_transmittance_lut(r, -mu),
-            vec3(1.0)
-        );
+        numerator = sample_transmittance_lut(r_t, -mu_t);
+        denominator = sample_transmittance_lut(r, -mu);
     } else {
-        return min(
-            sample_transmittance_lut(r, mu) / sample_transmittance_lut(r_t, mu_t), vec3(1.0)
-        );
+        numerator = sample_transmittance_lut(r, mu);
+        denominator = sample_transmittance_lut(r_t, mu_t);
     }
+    let ratio = min(numerator / max(denominator, MIN_EXTINCTION), vec3(1.));
+    if any(denominator < vec3(1e-6)) {
+        // Both half-precision endpoints can vanish near the horizon.
+        // Fall back to the midpoint density only in the affected bands.
+        let mid = get_local_r(r, mu, .5*t);
+        let extinction = sample_density_lut(mid, ABSORPTION_DENSITY)
+                       + sample_density_lut(mid, SCATTERING_DENSITY);
+        return select(ratio, exp(-t*extinction), denominator < vec3(1e-6));
+    }
+    return ratio;
 }
 
 fn sample_multiscattering_lut(r: f32, mu: f32) -> vec3<f32> {
@@ -151,39 +160,65 @@ fn sample_sky_view_lut(r: f32, ray_dir_as: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(sky_view_lut, atmosphere_lut_sampler, uv, 0.0).rgb;
 }
 
-fn ndc_to_camera_dist(ndc: vec3<f32>) -> f32 {
-    let view_pos = view.view_from_clip * vec4(ndc, 1.0);
-    let p_view = view_pos.xyz / view_pos.w;
-    if view.clip_from_view[3].w == 1.0 {
-        let delta_ws = (view.world_from_view * vec4(0.0, 0.0, p_view.z, 0.0)).xyz;
-        let delta_atmo = (atmosphere.world_to_atmosphere * vec4(delta_ws, 0.0)).xyz;
-        return length(delta_atmo);
+// Parallel rays start at their own position on the eye plane. Camera
+// translation can be millions of metres from the planet centre, so
+// transform the displacement, not two absolute positions to subtract.
+fn get_aerial_origin(uv: vec2<f32>) -> vec3<f32> {
+    if view.clip_from_view[3].w != 1.0 {
+        return get_view_position();
     }
-    let p_world = (view.world_from_view * vec4(p_view, 1.0)).xyz;
-    let p_atmo = (atmosphere.world_to_atmosphere * vec4(p_world, 1.0)).xyz;
-    let cam_atmo = (atmosphere.world_to_atmosphere * vec4(view.world_position, 1.0)).xyz;
-    return length(p_atmo - cam_atmo);
+    let h = view.view_from_clip * vec4(uv_to_ndc(uv), 1.0, 1.0);
+    let offset = (view.world_from_view * vec4(h.xy / h.w, 0.0, 0.0)).xyz;
+    let point = (atmosphere.world_to_atmosphere * vec4(view.world_position + offset, 1.0)).xyz;
+    return clamp_to_surface(atmosphere, point);
 }
 
-// RGB channels: total inscattered light along the camera ray to the current sample.
-// A channel: average transmittance across all wavelengths to the current sample.
-fn sample_aerial_view_lut(uv: vec2<f32>, t: f32) -> vec3<f32> {
-    let t_max = settings.aerial_view_lut_max_distance;
-    let num_slices = f32(settings.aerial_view_lut_size.z);
-    // Each texel stores the value of the scattering integral over the whole slice,
-    // which requires us to offset the w coordinate by half a slice. For
-    // example, if we wanted the value of the integral at the boundary between slices,
-    // we'd need to sample at the center of the previous slice, and vice-versa for
-    // sampling in the center of a slice.
-    let uvw = vec3(uv, saturate(t / t_max - 0.5 / num_slices));
-    let sample = textureSampleLevel(aerial_view_lut, atmosphere_lut_sampler, uvw, 0.0);
-    // Since sampling anywhere between w=0 and w=t_slice will clamp to the first slice,
-    // we need to do a linear step over the first slice towards zero at the camera's
-    // position to recover the correct integral value.
-    let t_slice = t_max / num_slices;
-    let fade = saturate(t / t_slice);
-    // Recover the values from log space
-    return exp(sample.rgb) * fade;
+fn ndc_to_camera_dist(ndc: vec3<f32>) -> f32 {
+    let h = view.view_from_clip * vec4(ndc, 1.0);
+    var delta = h.xyz / h.w;
+    if view.clip_from_view[3].w == 1.0 {
+        // A negative near plane may reveal objects behind the eye.
+        // They have no forward column. Magnifying the map must not
+        // turn a lateral offset into additional optical distance.
+        delta = vec3(0.0, 0.0, min(delta.z, 0.0));
+    }
+    let ws = (view.world_from_view * vec4(delta, 0.0)).xyz;
+    return length((atmosphere.world_to_atmosphere * vec4(ws, 0.0)).xyz);
+}
+
+// Slice k ends at t_max * (k/N)^2, k in [1,N]. The logarithm of
+// the cumulative radiance is interpolated in log distance. This is
+// exact for a linear ramp and monotone even at high optical depth.
+// The first interval fades continuously to zero at the camera.
+fn sample_aerial_view_lut(uv: vec2<f32>, t: f32, radius: f32, mu: f32) -> RaymarchResult {
+    let n = f32(settings.aerial_view_lut_size.z);
+    let x = saturate(t / max(settings.aerial_view_lut_max_distance, 1e-6)) * n * n;
+    let r = sqrt(x);
+    let k = max(1., floor(r));
+    let weight = saturate(log2(max(1., r/k)) / log2(1. + 1./k));
+    let depth = f32(textureDimensions(aerial_view_lut, 0).z);
+    // Keep both trilinear footprints inside their half of the 3D texture.
+    let z = min(k - .5 + weight, n - .5);
+    let sample = textureSampleLevel(aerial_view_lut, atmosphere_lut_sampler, vec3(uv, z/depth), 0.);
+    let ramp = min(1., x);
+    let radiance = exp(sample.rgb) * ramp;
+    if depth < 2.*n {
+        return RaymarchResult(radiance, sample_transmittance_lut_segment(radius, mu, t));
+    }
+
+    // Optical depth is additive and linear in length in a uniform medium.
+    // Read the same two intervals as the radiance, with linear weights.
+    let frac = saturate((x - k*k) / (2.*k + 1.));
+    let tz = n + min(k - .5 + frac, n - .5);
+    let tau = textureSampleLevel(aerial_view_lut, atmosphere_lut_sampler, vec3(uv, tz/depth), 0.);
+    var transmission = exp(-tau.rgb * ramp);
+    let limit = settings.aerial_view_lut_max_distance;
+    if t > limit {
+        let endpoint = get_local_r(radius, mu, limit);
+        let slope = clamp((radius*mu + limit) / endpoint, -1., 1.);
+        transmission *= sample_transmittance_lut_segment(endpoint, slope, t-limit);
+    }
+    return RaymarchResult(radiance, transmission);
 }
 
 // ATMOSPHERE SAMPLING
