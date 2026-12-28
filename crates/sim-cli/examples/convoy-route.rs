@@ -3,7 +3,8 @@
 //! order is issued at that checkpoint. Orders change only with the guard.
 //! With --verify before the paths, run a second, continuous copy serially
 //! and check all navigation decisions and the complete command boundaries.
-//! The final hash at the first active drill tick must match drill.bin.
+//! Add --expect-drill FILE to also require byte equality with a full
+//! playthrough checkpoint at the first active drill tick.
 #[path = "../src/fixture.rs"]
 mod fixture;
 
@@ -17,33 +18,9 @@ use std::{
     path::PathBuf,
 };
 
-// Issue identical player orders to the fresh and the restored state. The
-// observation points do not mutate either vehicle or issue corrections.
-fn orders(game: &mut BlastRange, setup: &modding::range::RangeLayout, last: Option<usize>) {
-    let m = setup.expedition.as_ref().unwrap();
-    let now = game.expedition_situation().unwrap();
-    if last != now.next_guard {
-        if let Some(guard) = now.next_guard {
-            for id in 0..m.first_guard {
-                if id != m.carrier && id != m.base && game.units[id].status.alive {
-                    game.battle_order(id, Order::Attack(guard), None);
-                }
-            }
-        } else {
-            assert!(game.battle_order(m.carrier, Order::Dig(m.face(setup)), None));
-            for id in 0..m.first_guard {
-                if id != m.carrier && id != m.base && game.units[id].status.alive {
-                    let spread = (id as i32 - 5) * 110;
-                    game.battle_order(
-                        id,
-                        Order::Move,
-                        Some([m.site[0] + 320 + spread, m.site[1] + 320]),
-                    );
-                }
-            }
-        }
-    }
-}
+#[path = "../../expedition_opening.rs"]
+mod expedition_opening;
+
 fn same_tick(fresh: &BlastRange, loaded: &BlastRange, full: bool, folder: &std::path::Path) {
     assert_eq!(fresh.tick, loaded.tick);
     let tick = fresh.tick;
@@ -115,6 +92,9 @@ fn same_tick(fresh: &BlastRange, loaded: &BlastRange, full: bool, folder: &std::
 fn main() {
     let mut args = env::args_os().skip(1).peekable();
     let check = args.next_if(|a| a == "--verify").is_some();
+    let reference = args
+        .next_if(|a| a == "--expect-drill")
+        .map(|_| PathBuf::from(args.next().expect("--expect-drill requires a file")));
     let [source, folder]: [PathBuf; 2] = args
         .map(PathBuf::from)
         .collect::<Vec<_>>()
@@ -124,6 +104,7 @@ fn main() {
     let mut game =
         BlastRange::restore(fixture::config(), &bytes).expect("wrong simulation or catalogue");
     assert!(game.snapshot() == bytes);
+    drop(bytes);
     let setup = modding::range_expedition::layout().unwrap();
     let m = setup.expedition.as_ref().unwrap();
     assert_eq!(game.expedition().unwrap().0, m);
@@ -160,9 +141,11 @@ fn main() {
             break;
         }
         if let Some(live) = continuous.as_mut() {
-            orders(live, &setup, last);
+            let guard = live.expedition_situation().unwrap().next_guard;
+            assert_eq!(guard, now.next_guard, "guard choice at tick {}", game.tick);
+            expedition_opening::issue(live, &setup, last, guard);
         }
-        orders(&mut game, &setup, last);
+        expedition_opening::issue(&mut game, &setup, last, now.next_guard);
         if last.is_some() && now.next_guard.is_none() {
             began = game.tick
         }
@@ -219,4 +202,21 @@ fn main() {
     );
     assert!(began > 0 && game.expedition_situation().unwrap().cutting);
     assert!(game.matter.economy.ledger.balanced());
+    if let Some(path) = reference {
+        let expected = fs::read(&path).expect("read playthrough drill checkpoint");
+        let actual = game.snapshot();
+        if actual != expected {
+            let byte = actual
+                .iter()
+                .zip(&expected)
+                .position(|(a, b)| a != b)
+                .unwrap_or(actual.len().min(expected.len()));
+            panic!(
+                "drill checkpoint {path:?} differs at byte {byte}, lengths {}/{}",
+                actual.len(),
+                expected.len()
+            );
+        }
+        println!("verified drill bytes={}", actual.len());
+    }
 }

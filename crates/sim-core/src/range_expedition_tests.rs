@@ -2,6 +2,9 @@ use super::*;
 use crate::blast::placement::Validator;
 use modding::range::RangeLayout;
 
+#[path = "../../expedition_opening.rs"]
+mod expedition_opening;
+
 fn mission() -> &'static RangeLayout {
     static MAP: std::sync::OnceLock<RangeLayout> = std::sync::OnceLock::new();
     MAP.get_or_init(|| modding::range_expedition::layout().unwrap())
@@ -372,26 +375,8 @@ fn expedition_playthrough() {
                 .count();
             eprintln!("tick={} escorts={} order={:?} intruder={:?} cutting={} destination={:?} block={:?} at={:?} hold={} sample={} retaliation={}",sim.tick,armed,sim.battle.actors[m.carrier].order,now.intruder,now.cutting,carrier.motion.destination,carrier.motion.blocked,carrier.at,p.ticks,p.core_mass,fought_back);
         }
-        if let Some(guard) = now.next_guard {
-            if previous != Some(guard) {
-                for i in 0..m.first_guard {
-                    if i != m.carrier && i != m.base && sim.units[i].status.alive {
-                        sim.battle_order(i, Order::Attack(guard), None);
-                    }
-                }
-            }
-        } else if previous.is_some() {
-            assert!(sim.battle_order(m.carrier, Order::Dig(m.face(map)), None));
-            for i in 0..m.first_guard {
-                if i != m.carrier && i != m.base && sim.units[i].status.alive {
-                    let spread = (i as i32 - 5) * 110;
-                    sim.battle_order(
-                        i,
-                        Order::Move,
-                        Some([m.site[0] + 320 + spread, m.site[1] + 320 - spread]),
-                    );
-                }
-            }
+        if now.next_guard.is_some() || previous.is_some() {
+            expedition_opening::issue(&mut sim, map, previous, now.next_guard);
         } else if !saved && p.ticks >= m.ticks() / 2 {
             capture("midpoint", &sim);
             let bytes = sim.snapshot();
