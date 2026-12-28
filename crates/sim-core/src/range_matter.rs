@@ -15,6 +15,9 @@ use phys::V3;
 use std::collections::BTreeSet;
 use voxel::{store::AIR, World};
 
+#[path = "range_fragment_stock.rs"]
+mod fragment_stock;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RebakeAllowance<'a> {
     pub resting_threshold: usize,
@@ -2968,6 +2971,8 @@ impl Matter {
                 return None;
             }
         }
+        let body_stock = (self.density_history && self.body_densities.iter().any(|&d| d > 0))
+            .then(|| fragment_stock::Stock::for_roster(self, units));
         let mut ids = std::collections::BTreeSet::new();
         for f in &self.debris.fragments {
             let c = l.try_get(f.held)?;
@@ -2979,10 +2984,8 @@ impl Matter {
                     .mats
                     .get(f.material)
                     .is_some_and(|d| d.density != 0)
-                    && if f.paint.is_some() && self.body_densities.iter().any(|&d| d > 0) {
-                        c.held >= u64::from(f.count)
-                            && c.held <= u64::from(f.count) * u64::from(modding::MAX_DENSITY) * 512
-                            && f.mass_g == c.held.saturating_mul(u64::from(self.tuning.density_kg_m3_per_density))
+                    && if let Some(stock) = body_stock.as_ref().filter(|_| f.paint.is_some()) {
+                        stock.accepts(self, f, c.held)
                     } else if f.paint.is_some() {
                         c.held == u64::from(f.count) * u64::from(self.source_density(f.material))
                     } else {
