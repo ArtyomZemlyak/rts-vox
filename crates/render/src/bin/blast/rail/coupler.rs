@@ -45,7 +45,7 @@ impl Socket {
         let x = sign * (length * 0.5 - inset);
         let cell = |p: f32| (p / s).floor() as usize;
         let supported = |offset| {
-            v.get(
+            v.try_get(
                 cell(length * 0.5 + x - 0.5 * sign),
                 cell(y),
                 cell(width * 0.5 + offset),
@@ -357,6 +357,8 @@ mod tests {
                 assert_eq!(end.pivot.x > 0., front);
             }
         }
+        let missing = UnitBody::new(1, 1, 1, 1);
+        assert!(Socket::mount(RailLoco, &missing, false, Vec3::ZERO, Quat::IDENTITY).is_none());
         let mut deck = rail_deck(2, 1);
         deck.vol.set(0, 10, 18, false);
         assert!(Socket::mount(RailDeck, &deck, false, Vec3::ZERO, Quat::IDENTITY).is_none());
