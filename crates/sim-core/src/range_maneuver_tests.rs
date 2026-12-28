@@ -96,7 +96,12 @@ fn adjacent_parked_hulls_get_a_bounded_local_cluster_bypass() {
 fn tracked_recovery_checks_the_bypass_itself_when_the_wreck_sheds_debris() {
     let w = World::new(2000, 96, 2000, 65536, Box::new(Flat));
     w.prepare_navigation([4, 5]);
-    for kind in [RangeUnitKind::Tank, RangeUnitKind::Crawler] {
+    for (kind, attempts) in [
+        (RangeUnitKind::Tank, 0),
+        (RangeUnitKind::Crawler, 0),
+        (RangeUnitKind::Tank, 3),
+        (RangeUnitKind::Crawler, 3),
+    ] {
         let actor = super::super::RangeUnit::of_kind(kind, [300, 16, 800]);
         let (mut m, body) = (actor.motion, actor.body);
         let own = Obstacle::of(&m, &body);
@@ -115,7 +120,7 @@ fn tracked_recovery_checks_the_bypass_itself_when_the_wreck_sheds_debris() {
         };
         let goal = [1150, 800];
         assert!(m.queue_move(&w, goal));
-        m.escape = 3;
+        m.escape = attempts;
         m.recovery_origin = [m.pos[0], m.pos[2]];
         let mut rubble = nav::vehicle::Rubble::new();
         // A tall column at the centre of the wreck overlaps the enclosing
@@ -143,7 +148,10 @@ fn tracked_recovery_checks_the_bypass_itself_when_the_wreck_sheds_debris() {
             m.partial_path
         );
         assert!(m.path.is_empty());
-        assert!(detour(&mut m, &rubble), "{kind:?} ignored an open bypass");
+        assert!(
+            detour(&mut m, &rubble),
+            "{kind:?} ignored an open bypass, attempts={attempts}"
+        );
         assert_eq!(m.destination, Some(goal));
         assert!(!m.searching());
         assert!(m.path.iter().any(|p| (p[1] - 800).abs() > 20));
@@ -180,6 +188,44 @@ fn tracked_recovery_checks_the_bypass_itself_when_the_wreck_sheds_debris() {
             m.pos,
             m.path
         );
+    }
+}
+
+#[test]
+fn tracked_recovery_rounds_a_diagonal_wreck_in_one_visible_corner() {
+    let w = World::new(2000, 96, 2000, 65536, Box::new(Flat));
+    w.prepare_navigation([4, 5]);
+    for kind in [RangeUnitKind::Tank, RangeUnitKind::Crawler] {
+        let actor = super::super::RangeUnit::of_kind(kind, [300, 16, 800]);
+        let (mut m, body) = (actor.motion, actor.body);
+        let own = Obstacle::of(&m, &body);
+        let radius = own.half[0]
+            .mul(own.half[0])
+            .add(own.half[1].mul(own.half[1]))
+            .sqrt();
+        m.pos[0] = Fx::from_int(800 - 24 - 40).sub(radius);
+        m.pos[2] = m.pos[0];
+        let wreck = Obstacle {
+            moving: false,
+            pos: [800, 16, 800].map(Fx::from_int),
+            height: Fx::ZERO,
+            head: 0,
+            half: [24, 20].map(Fx::from_int),
+            ..Obstacle::default()
+        };
+        let goal = [1150, 1150];
+        assert!(m.queue_move(&w, goal));
+        let mut debris = nav::vehicle::Rubble::new();
+        debris.insert([800, 800], 79);
+        assert!(m.flat_hull_detour(&w, goal, &body, &[wreck], &debris));
+        assert!(m.partial_path);
+        assert_eq!(m.path.len(), 1, "{kind:?} bypass {:?}", m.path);
+        let [x, z] = m.path[0];
+        assert!(
+            (x < 776 && z > 820) || (x > 824 && z < 780),
+            "{kind:?} wrong corner at {x} {z}"
+        );
+        assert_eq!(m.destination, Some(goal));
     }
 }
 

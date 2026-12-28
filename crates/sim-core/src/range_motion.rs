@@ -6722,7 +6722,7 @@ impl Motion {
             })
             .collect()
     }
-    /// A flat local yard needs two corners around a hull, not an oriented
+    /// Local routes can round a hull in one or two corners before a full
     /// voxel search. Tracked hulls reserve their whole turning radius;
     /// bipeds translate along these legs while turning.
     /// A tracked recovery can also prove a dirty yard one leg at a time.
@@ -6732,11 +6732,12 @@ impl Motion {
         // One broken hull often leaves loose cells inside its own bounds.
         // The rectangle around an entire detour covers those cells even
         // when neither turn visits them. Keep the normal search budget and
-        // prove the legs against actual debris after backing off.
-        let tracked_retry = self.rigs.is_empty()
-            && self.escape > 0
+        // prove both legs against actual debris on the approach, while
+        // there is still room to turn. Retries can try the other axis too.
+        let tracked_probe = self.rigs.is_empty()
             && self.path.is_empty()
             && !self.fine_unwalked;
+        let tracked_retry = tracked_probe && self.escape > 0;
         if !self.flat_detours
             || (!self.omnidirectional_walk() && self.escape >= 2 && !tracked_retry)
         {
@@ -6849,7 +6850,12 @@ impl Motion {
         let axis = if orientation == 0 { axis } else { 1 - axis };
         let side = 1 - axis;
         let forward = usize::from(end[axis] >= from[axis]);
-        for edge in 0..2 {
+        // On a diagonal approach, a single visible corner may suffice.
+        // Test both edges before spending the remaining local pose
+        // budget on the two-corner routes. Walkers retain their order.
+        let short = tracked_probe && !clustered && orientation == 0;
+        for candidate in 0..if short { 4 } else { 2 } {
+            let edge = candidate % 2;
             // Round outwards so conversion to grid coordinates cannot put a
             // corner back into the expanded obstacle.
             let rounded = |value: Fx, high: bool| {
@@ -6874,7 +6880,18 @@ impl Motion {
             if interior && from[axis] >= box_[axis][0] && from[axis] <= box_[axis][1] {
                 a[axis] = from[axis].to_int_trunc();
             }
-            let mut path = if already_along_flank && !interior {
+            let mut path = if short && candidate < 2 {
+                if already_along_flank { continue; }
+                // Both entry and exit must clear the padded hull. Check
+                // support, turns, other obstacles and rubble below exactly
+                // like the ordinary route along the flank.
+                let Some(corner) = [a, z].into_iter().find(|&p| {
+                    let c = p.map(Fx::from_int);
+                    intersects(from, c, single_box).is_none()
+                        && intersects(c, end, single_box).is_none()
+                }) else { continue; };
+                vec![corner]
+            } else if already_along_flank && !interior {
                 vec![z]
             } else {
                 vec![a, z]
@@ -6888,7 +6905,7 @@ impl Motion {
             // destination is retained; its continuation uses normal routing.
             if (0..2).all(|axis| (to[axis] - path.last().unwrap()[axis]).abs() <= self.navigation.global_min_distance) {
                 path.push(to);
-            } else if tracked_retry {
+            } else if tracked_probe {
                 // A partial route along the near face can be clear all the
                 // way to its last corner but still lead straight back into
                 // this hull. Test the exit against the original blocker.
@@ -7005,7 +7022,7 @@ impl Motion {
                 && !self.fine_unwalked
                 && walker_pose_budget > 0
                 && (if self.rigs.is_empty() {
-                    !has_debris || tracked_retry
+                    !has_debris || tracked_probe
                 } else {
                     floor_flat || has_debris || self.blocked || self.escape > 0
                 })
