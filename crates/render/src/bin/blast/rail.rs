@@ -33,7 +33,9 @@ use std::collections::BTreeMap;
 
 const RAIL_GAUGE_HALF: f32 = 10.0; // 1.0 m half-gauge inside each 4.0 m lane
 const RAIL_HEAD_W: f32 = 1.6;
-const RAIL_HEAD_H: f32 = 1.4;
+// Path samples are at the bottom of the physical tyres. Leave enough
+// steel above the sleeper and the 1.75 dm crossing deck for a visible head.
+const RAIL_HEAD_H: f32 = render::model::polygon::series::RAIL_HEAD_Y - 0.35 - SLEEPER_H;
 const SLEEPER_H: f32 = 0.9;
 const SLEEPER_W_PAD: f32 = 15.0;
 

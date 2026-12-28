@@ -42,6 +42,63 @@ fn loose(body: &UnitBody) -> Chunk {
     Chunk::new(0, 0, cells, [frame; 2], Shape::from_body(body)).with_turret_y(body.turret_y)
 }
 
+#[test]
+fn detached_rail_wheel_keeps_the_live_tread_and_only_its_own_hub() {
+    use polygon::series;
+    use RangeUnitKind::*;
+    for (kind, body, xs, ys, zs) in [
+        (RailLoco, voxel::unit::rail_loco(), 21..30, 0..8, 26..32),
+        (RailDeck, voxel::unit::rail_deck(7, 1), 4..7, 0..3, 12..16),
+    ] {
+        // Cut the outside wheel at the axle. Its real detached frame is
+        // centred on the subset, not the centre of the original consist.
+        let mut wheel = body.clone();
+        wheel.vol.cols.fill(0);
+        for x in xs {
+            for y in ys.clone() {
+                for z in zs.clone() {
+                    wheel.vol.set(x, y, z, body.vol.get(x, y, z));
+                }
+            }
+        }
+        let piece = loose(&wheel);
+        let offset = Vec3::from([piece.centre.x, piece.centre.y, piece.centre.z]
+            .map(|v| v.raw() as f32 / fx::ONE_RAW as f32));
+        let tint = [0.2; 3];
+        let pivot = root_centre(&body);
+        let scale = f32::from(body.mm) / voxel::unit::WORLD_MM as f32;
+        let mut live = std::array::from_fn(|_| MeshBuf::default());
+        let _ = unit_to_mesh(&wheel, tint, (0, body.vol.ny.into()), pivot, &mut live,
+            stock_paint(kind, None), |_| 0.);
+        let base: usize = live.iter().map(|b| b.pos.len()).sum();
+        series::draw(kind, &body, None, false, pivot, tint, &mut live,
+            |[x, y, z]| wheel.vol.get(x.into(), y.into(), z.into()), |_| 0., None);
+        let hub = live.iter().map(|b| b.pos.len()).sum::<usize>() - base;
+        assert!(hub > 0);
+        let cells = section_with_art(&body, &piece, tint, SectionArt::Stock(kind));
+        let loose = section_with_art(&body, &piece, tint, SectionArt::Equipped(kind));
+        let count = |mesh: &[(usize, MeshBuf)]| mesh.iter().map(|(_, b)| b.pos.len()).sum::<usize>();
+        assert_eq!(count(&loose), count(&cells) + hub);
+        let bounds = |bufs: Vec<&MeshBuf>, s: f32, at: Vec3| {
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = -min;
+            for p in bufs.iter().flat_map(|b| &b.pos) {
+                let v: Vec3 = Vec3::from(*p) * s + at;
+                min = min.min(v);
+                max = max.max(v);
+            }
+            (min, max)
+        };
+        let (raw, _) = bounds(cells.iter().map(|(_, b)| b).collect(), 1., offset);
+        let (low, high) = bounds(loose.iter().map(|(_, b)| b).collect(), 1., offset);
+        let (a, b) = bounds(live.iter().collect(), scale, Vec3::ZERO);
+        assert!(raw.y.abs() < 0.001, "physical wheel moved in inspection");
+        assert!((low.y - series::RAIL_HEAD_Y).abs() < 0.001, "{kind:?} {low:?}");
+        assert!(low.distance(a) < 0.001 && high.distance(b) < 0.001);
+        assert!(high.x - low.x < 12. && high.z - low.z < 10.);
+    }
+}
+
 // Compare to the live mesh, not a stored triangle count. A shape redesign
 // must carry through to large pieces and persistently saved wrecks.
 #[test]

@@ -78,6 +78,17 @@ impl Trim<'_> {
         start: [f32; 2],
         profile: &[(f32, f32, Finish, [f32; 2])],
     ) {
+        self.turn_profile(axis, sides, start, profile, std::convert::identity);
+    }
+
+    fn turn_profile(
+        &mut self,
+        axis: Axis,
+        sides: usize,
+        start: [f32; 2],
+        profile: &[(f32, f32, Finish, [f32; 2])],
+        project: impl Fn(Vec3) -> Vec3,
+    ) {
         for i in 0..sides {
             let a = TAU * i as f32 / sides as f32;
             let b = TAU * ((i + 1) % sides) as f32 / sides as f32;
@@ -92,7 +103,8 @@ impl Trim<'_> {
                             axis.at(b, last[0], last[1]),
                             axis.at(b, r, h),
                             axis.at(a, r, h),
-                        ],
+                        ]
+                        .map(&project),
                         finish,
                     );
                 }
@@ -101,7 +113,8 @@ impl Trim<'_> {
         }
     }
 
-    fn wheels(&mut self, x: f32, z: f32, wide: bool) {
+    fn wheels(&mut self, x: f32, z: f32, roof: f32) {
+        let wide = roof == 6.;
         // A wide transport has 200 mm cells and a lower journal axis.
         for dx in [-6., 6.] {
             for sign in [-1., 1.] {
@@ -110,8 +123,16 @@ impl Trim<'_> {
                     u: Vec3::X * sign,
                     v: Vec3::Y,
                 };
+                // Project the visible profile after choosing each physical
+                // owner. Uniform radial scale keeps the revolved face round.
+                let rim = |mut p: Vec3| {
+                    let k = 1. - super::RAIL_HEAD_Y / roof;
+                    p.x = axle.centre.x + (p.x - axle.centre.x) * k;
+                    p.y = super::RAIL_HEAD_Y + p.y * k;
+                    p
+                };
                 if wide {
-                    self.turn(
+                    self.turn_profile(
                         axle,
                         12,
                         [2.92, 13.7],
@@ -122,9 +143,10 @@ impl Trim<'_> {
                             (1.34, 14.7, Copper, [0.65, 13.]),
                             (0., 14.7, Steel, [0., 13.]),
                         ],
+                        rim,
                     );
                 } else {
-                    self.turn(
+                    self.turn_profile(
                         axle,
                         16,
                         [4.48, 11.67],
@@ -143,6 +165,7 @@ impl Trim<'_> {
                             (0.57, 14.50, Alloy, [0., 13.5]),
                             (0., 14.50, Steel, [0., 13.5]),
                         ],
+                        rim,
                     );
                 }
             }
@@ -260,6 +283,80 @@ impl Trim<'_> {
     }
 }
 
+// Bogie centres, first lane centre and the underside of the actual
+// underframe, in dm. Only the running gear below that plane can move.
+fn gear(kind: RangeUnitKind, body: &UnitBody) -> Option<(f32, f32, f32, f32)> {
+    use RangeUnitKind::*;
+    let scale = body.mm / 100;
+    Some(match kind {
+        RailLoco => (31.5, 97.5, 18., 8.),
+        RailWagon => (26.5, 94.5, 18., 8.),
+        RailDeck => {
+            let length = f32::from(body.vol.nx) * f32::from(scale);
+            if scale == 1 {
+                (17.5, length - 16.5, 18., 7.)
+            } else {
+                (17., length - 17., 18., 6.)
+            }
+        }
+        RailBorer => (27.5, 87.5, 19., 8.),
+        _ => return None,
+    })
+}
+
+/// The physical grid starts at path level, but there is ballast, a sleeper
+/// and a rail above it. Fit just the lower wheel castings between the rail
+/// and the frame. Never displace the hull, pilot, mounted units or sockets.
+/// Mesh units are native cells on a live train, world dm on a loose chunk.
+pub(crate) fn seat_rail_treads(
+    kind: RangeUnitKind,
+    body: &UnitBody,
+    pivot: [f32; 3],
+    mesh_scale: f32,
+    buffers: &mut [MeshBuf; look::FINISHES],
+) {
+    let Some((a, b, z, roof)) = gear(kind, body) else {
+        return;
+    };
+    let native = f32::from(body.mm) / 100.;
+    let dm = native / mesh_scale;
+    let origin = Vec3::from_array(pivot) * native;
+    for buf in buffers {
+        for (i, p) in buf.pos.iter_mut().enumerate() {
+            let y = p[1] * dm + origin.y;
+            if y >= roof {
+                continue;
+            }
+            let x = p[0] * dm + origin.x;
+            let w = p[2] * dm + origin.z;
+            let lateral = (w - z + 20.).rem_euclid(40.) - 20.;
+            // The very edge of a tyre can share the boundary plane
+            // of a recessed deck sill. Leave its lower flange fixed.
+            let stop = if kind == RangeUnitKind::RailDeck
+                && w.min(f32::from(body.vol.nz) * native - w) <= 4.
+            {
+                roof - native
+            } else {
+                roof
+            };
+            if y >= stop || (x - a).abs().min((x - b).abs()) > 11.1 || lateral.abs() > 14. {
+                continue;
+            }
+            let slope = 1. - super::RAIL_HEAD_Y / stop;
+            p[1] += (stop - y) * (1. - slope) / dm;
+            // Under a vertical scale the inverse transpose acts on the
+            // normals, while the tangent follows the vertex transform.
+            let n = &mut buf.nrm[i];
+            n[1] /= slope;
+            *n = Vec3::from_array(*n).normalize_or_zero().to_array();
+            if let Some(t) = buf.tan.get_mut(i) {
+                let v = Vec3::new(t[0], t[1] * slope, t[2]).normalize_or_zero();
+                *t = v.extend(t[3]).to_array();
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     kind: RangeUnitKind,
@@ -275,20 +372,10 @@ pub(super) fn draw(
     // The series adapter already matched the exact carrier and pitch.
     let scale = body.mm / 100;
     let lanes = (u16::from(body.vol.nz) * scale + 4) / 40;
-    let (a, b, z) = match kind {
-        RailLoco => (31.5, 97.5, 18.),
-        RailWagon => (26.5, 94.5, 18.),
-        RailDeck => {
-            let length = f32::from(body.vol.nx) * f32::from(scale);
-            if scale == 1 {
-                (17.5, length - 16.5, 18.)
-            } else {
-                (17., length - 17., 18.)
-            }
-        }
-        RailBorer => (27.5, 87.5, 19.),
-        _ => return,
+    let Some((a, b, z, roof)) = gear(kind, body) else {
+        return;
     };
+    seat_rail_treads(kind, body, pivot, 1., buffers);
     let clip = selected.map(|cells| {
         let mut lo = [u8::MAX; 3];
         let mut hi = [0; 3];
@@ -334,9 +421,88 @@ pub(super) fn draw(
         if lane == 0 || lane + 1 == lanes {
             for x in [a, b] {
                 if overlaps([x - 11., 0., at - 15.], [x + 11., 9., at + 15.]) {
-                    trim.wheels(x, at, scale == 2 && kind == RailDeck);
+                    trim.wheels(x, at, roof);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use RangeUnitKind::*;
+
+    #[test]
+    fn rail_projection_keeps_pilot_sills_and_underside_fixed() {
+        for (kind, body, points) in [
+            (
+                RailLoco,
+                voxel::unit::rail_loco(),
+                [
+                    [25.5, 0., 8.],
+                    [25.5, 8., 8.],
+                    [133., 3., 18.],
+                    [68., 6., 18.],
+                ],
+            ),
+            (
+                RailWagon,
+                voxel::unit::rail_wagon(),
+                [
+                    [20.5, 0., 28.],
+                    [20.5, 8., 28.],
+                    [45., 6., 10.],
+                    [0., 10., 18.],
+                ],
+            ),
+            (
+                RailBorer,
+                voxel::unit::rail_borer(),
+                [
+                    [21.5, 0., 29.],
+                    [21.5, 8., 29.],
+                    [123., 7., 19.],
+                    [4., 9., 19.],
+                ],
+            ),
+            (
+                RailDeck,
+                voxel::unit::rail_deck(3, 3),
+                [
+                    [11.5, 0., 8.],
+                    [11.5, 7., 8.],
+                    [11., 6., 4.],
+                    [11., 6., 112.],
+                ],
+            ),
+            (
+                RailDeck,
+                voxel::unit::rail_deck(8, 1),
+                [
+                    [11., 0., 288.],
+                    [11., 6., 288.],
+                    [11., 4., 4.],
+                    [11., 4., 312.],
+                ],
+            ),
+        ] {
+            let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+            let buf = &mut bufs[0];
+            buf.pos.extend(points);
+            let n = Vec3::new(1., 1., 0.).normalize();
+            let t = Vec3::new(-1., 1., 0.).normalize();
+            buf.nrm.resize(4, n.to_array());
+            buf.tan.resize(4, t.extend(-1.).to_array());
+            seat_rail_treads(kind, &body, [0.; 3], f32::from(body.mm) / 100., &mut bufs);
+            let buf = &bufs[0];
+            assert!((buf.pos[0][1] - super::super::RAIL_HEAD_Y).abs() < 1e-5);
+            assert_eq!(buf.pos[1..], points[1..]);
+            let [x, y, z, sign] = buf.tan[0];
+            let t = Vec3::new(x, y, z);
+            let n = Vec3::from_array(buf.nrm[0]);
+            assert!(n.is_normalized() && t.is_normalized() && n.dot(t).abs() < 1e-6);
+            assert_eq!(sign, -1.);
         }
     }
 }

@@ -14,6 +14,10 @@ mod hardware;
 #[path = "series/rail.rs"]
 mod rail;
 
+pub(crate) use hardware::seat_rail_treads;
+/// Top of the rendered rail above the simulation path, in world dm.
+pub const RAIL_HEAD_Y: f32 = 2.;
+
 const HULL: u8 = 254;
 const UPPER: u8 = 255;
 const PAD: u8 = 4;

@@ -940,6 +940,11 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
         // array. Apply their damage before joining the per-finish batches.
         let mut equipment: [MeshBuf; crate::look::FINISHES] = std::array::from_fn(|_| MeshBuf::default());
         if let SectionArt::Equipped(kind) = art {
+            // Detached base vertices already include the body scale. The
+            // separately generated equipment still uses native cell units.
+            if model.is_none() && chunk.segment.is_none() && layer == 0 && kind.rail_car() {
+                polygon::series::seat_rail_treads(kind, source, centre, scale, &mut buffers);
+            }
             polygon::series::draw(kind, source, chunk.segment.map(usize::from), layer == 1,
                 centre, tint, &mut equipment, present, dent,
                 corpse.is_none().then_some(chunk.cells.as_slice()));
