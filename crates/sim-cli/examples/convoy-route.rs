@@ -89,13 +89,26 @@ fn same_tick(fresh: &BlastRange, loaded: &BlastRange, full: bool, folder: &std::
                 .unwrap_or(a.len().min(b.len()));
             fs::write(folder.join("live.bin"), &a).unwrap();
             fs::write(folder.join("restored.bin"), &b).unwrap();
+            eprintln!("first difference tick={tick} byte={first}");
+            let mut section = None;
+            let mut next = None;
+            let _ = BlastRange::restore_observed(fixture::config(), &a, |name, offset, id| {
+                if offset <= first {
+                    section = Some((name, offset, id));
+                } else if next.is_none() {
+                    next = Some((name, offset, id));
+                }
+            });
+            eprintln!("section={section:?} next={next:?}");
             panic!(
                 "divergence tick={tick} byte={first} len={}/{}",
                 a.len(),
                 b.len()
             );
         }
-        eprintln!("snapshot match tick={tick} bytes={}", a.len())
+        if tick > 100 || tick == 1 || tick % 20 == 0 {
+            eprintln!("snapshot match tick={tick} bytes={}", a.len())
+        }
     }
 }
 
@@ -139,7 +152,7 @@ fn main() {
             same_tick(
                 live,
                 &game,
-                game.tick == 1 || now.cutting || last != now.next_guard || game.tick % 600 == 0,
+                game.tick <= 100 || now.cutting || last != now.next_guard || game.tick % 600 == 0,
                 &folder,
             );
         }
