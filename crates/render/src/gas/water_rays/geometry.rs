@@ -2,18 +2,59 @@
 //! the ray scene is never used for hits, visibility of enemies or movement.
 
 use bevy::{mesh::VertexAttributeValues, prelude::*, render::render_resource::PrimitiveTopology};
+use bevy::{platform::collections::HashMap, render::render_resource::IndexFormat};
 use std::sync::Arc;
 
 // Shared by the water and opaque transport passes. A bounded envelope keeps
 // BLAS construction predictable, including during simultaneous disassembly.
-pub const MAX_FACES: usize = 1_048_576;
+pub const MAX_FACES: usize = 1_048_576; // per BLAS
+
+// Preserve the former worst case for the total input (three XYZ
+// positions, one material row and one coverage row per triangle).
+// Also cap total primitives independently of how well they compress.
+pub const MAX_SCENE_BYTES: usize = 52 * MAX_FACES;
+pub const MAX_SCENE_FACES: usize = 2 * MAX_FACES;
 // The proving ground alone can submit more than 512 shoreline stones.
 pub const MAX_INSTANCES: usize = 4096;
 pub const REACH: f32 = 600.0; // dm, shared with water_objects.wgsl
 
-// One unindexed Float32x3 stream per mesh. Material colour is per instance,
-// triangle colours and geometric normals are shared with the BLAS.
+// Lossless weld of positions only. UV, normal and colour discontinuities
+// belong to the per-primitive records. Never reorder surviving triangles.
+pub(super) enum Corners {
+    Direct,
+    Small(Vec<u16>),
+    Large(Vec<u32>),
+}
+
+impl Corners {
+    pub(super) fn data(&self) -> Option<(&[u8], IndexFormat)> {
+        match self {
+            Self::Direct => None,
+            Self::Small(v) => Some((bytemuck::cast_slice(v), IndexFormat::Uint16)),
+            Self::Large(v) => Some((bytemuck::cast_slice(v), IndexFormat::Uint32)),
+        }
+    }
+
+    fn compact(vertices: &mut Vec<[f32; 3]>, indices: Vec<u32>) -> Self {
+        let small = vertices.len() <= u16::MAX as usize + 1;
+        let size = (indices.len() * if small { 2 } else { 4 }).next_multiple_of(4);
+        if vertices.len() * 12 + size >= indices.len() * 12 {
+            // Isolated triangles can be cheaper without an index stream.
+            if vertices.len() != indices.len() {
+                *vertices = indices.iter().map(|&i| vertices[i as usize]).collect();
+            }
+            return Self::Direct;
+        }
+        if small {
+            Self::Small(indices.into_iter().map(|i| i as u16).collect())
+        } else {
+            Self::Large(indices)
+        }
+    }
+}
+
 pub struct Surface {
+    pub(super) corners: Corners,
     pub(super) vertices: Vec<[f32; 3]>,
     pub(super) faces: Vec<[u32; 2]>,
     // Populated only on cutout meshes. Sequence follows surviving BLAS primitives.
@@ -83,6 +124,17 @@ impl Surface {
     }
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty()
+    }
+
+    /// GPU input size, including the upload padding for odd u16 triples.
+    /// The driver allocates additional memory for BVH nodes and scratch.
+    pub fn payload_bytes(&self) -> usize {
+        self.vertices.len() * 12
+            + self
+                .corners
+                .data()
+                .map_or(0, |(s, _)| s.len().next_multiple_of(4))
+            + (self.faces.len() + self.masks.len()) * 8
     }
 
     /// Inspect the draw count without walking the vertex data. A busy
@@ -177,7 +229,9 @@ impl Surface {
             return None;
         }
         let indices = mesh.try_indices_option().ok()?;
-        let mut vertices = Vec::with_capacity(n);
+        let mut vertices = Vec::with_capacity(v.len().min(n / 3));
+        let mut corners = Vec::with_capacity(n);
+        let mut weld = HashMap::<[u32; 3], u32>::with_capacity(v.len().min(n / 3));
         let mut faces = Vec::with_capacity(n / 3);
         let mut masks = Vec::new();
         let mut sampled_cutout = false;
@@ -263,7 +317,16 @@ impl Surface {
             if !rgb.is_finite() {
                 return None;
             }
-            vertices.extend([p.to_array(), q.to_array(), r.to_array()]);
+            for pt in [p, q, r] {
+                let xyz = pt.to_array();
+                let key = xyz.map(|x| if x == 0. { 0 } else { x.to_bits() });
+                let id = *weld.entry(key).or_insert_with(|| {
+                    let i = vertices.len() as u32;
+                    vertices.push(xyz);
+                    i
+                });
+                corners.push(id);
+            }
             faces.push(coat.encode(norm, rgb)?);
             Some(())
         };
@@ -280,7 +343,13 @@ impl Surface {
         // A fully transparent, valid image has no geometry. Keep it
         // distinct from a missing texture or malformed triangle stream.
         (sampled_cutout || !faces.is_empty()).then(|| {
+            drop(weld);
+            let corners = Corners::compact(&mut vertices, corners);
+            vertices.shrink_to_fit();
+            faces.shrink_to_fit();
+            masks.shrink_to_fit();
             Arc::new(Self {
+                corners,
                 vertices,
                 faces,
                 masks,

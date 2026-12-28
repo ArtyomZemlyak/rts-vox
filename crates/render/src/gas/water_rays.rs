@@ -5,11 +5,14 @@ use bevy::render::renderer::RenderAdapterInfo;
 use std::collections::BTreeMap;
 
 mod geometry;
-pub use geometry::{Coating, Object, Scene, Surface, MAX_FACES, MAX_INSTANCES, REACH};
+pub use geometry::{
+    Coating, Object, Scene, Surface, MAX_FACES, MAX_INSTANCES, MAX_SCENE_BYTES, MAX_SCENE_FACES,
+    REACH,
+};
 
 const RAY_SURFACE: &str = include_str!("../ray_surface.wgsl");
 const CUTOUT: u32 = 1 << 31;
-const MAX_SURFACE_BYTES: u64 = (8 * (2 * MAX_FACES + MAX_INSTANCES)) as u64;
+const MAX_SURFACE_BYTES: u64 = (8 * (2 * MAX_SCENE_FACES + MAX_INSTANCES)) as u64;
 
 pub fn requested() -> bool {
     super::path_lighting::requested()
@@ -86,8 +89,8 @@ impl Shape {
         BlasTriangleGeometrySizeDescriptor {
             vertex_format: VertexFormat::Float32x3,
             vertex_count: source.vertices.len() as u32,
-            index_count: None,
-            index_format: None,
+            index_count: source.corners.data().map(|_| (3 * source.len()) as u32),
+            index_format: source.corners.data().map(|(_, format)| format),
             flags: if source.masks.is_empty() {
                 AccelerationStructureGeometryFlags::OPAQUE
             } else {
@@ -99,7 +102,12 @@ impl Shape {
     fn upload(
         device: &RenderDevice,
         source: &Arc<Surface>,
-    ) -> (Self, Buffer, BlasTriangleGeometrySizeDescriptor) {
+    ) -> (
+        Self,
+        Buffer,
+        Option<Buffer>,
+        BlasTriangleGeometrySizeDescriptor,
+    ) {
         let size = Self::size(source);
         let blas = device.wgpu_device().create_blas(
             &CreateBlasDescriptor {
@@ -116,12 +124,20 @@ impl Shape {
             contents: bytemuck::cast_slice(&source.vertices),
             usage: BufferUsages::BLAS_INPUT,
         });
+        let indices = source.corners.data().map(|(bytes, _)| {
+            device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("ray mesh indices"),
+                contents: bytes,
+                usage: BufferUsages::BLAS_INPUT,
+            })
+        });
         (
             Self {
                 surface: source.clone(),
                 blas,
             },
             vertices,
+            indices,
             size,
         )
     }
@@ -133,6 +149,7 @@ struct Objects {
     meshes: BTreeMap<usize, Shape>,
     // Retain the handles as well as the group until the scene changes.
     current: Option<Bound>,
+    peak_bucket: usize,
 }
 
 struct Bound {
@@ -172,22 +189,33 @@ impl Objects {
         let mut offsets = BTreeMap::<usize, u32>::new();
         let mut rows = objects.len();
         let mut faces = 0;
+        let mut bytes = 0;
+        let mut indexed = 0;
         for object in objects.iter() {
             if let std::collections::btree_map::Entry::Vacant(slot) =
                 offsets.entry(mesh_id(&object.surface))
             {
                 let mesh = &object.surface;
                 let cutout = !mesh.masks.is_empty();
-                if mesh.len() > MAX_FACES - faces || (cutout && mesh.masks.len() != mesh.len()) {
-                    faces = MAX_FACES + 1;
+                let size = mesh.payload_bytes();
+                if mesh.len() > MAX_FACES
+                    || mesh.len() > MAX_SCENE_FACES - faces
+                    || size > MAX_SCENE_BYTES - bytes
+                    || (cutout && mesh.masks.len() != mesh.len())
+                {
+                    faces = MAX_SCENE_FACES + 1;
                     break;
                 }
                 slot.insert(rows as u32 | if cutout { CUTOUT } else { 0 });
                 rows += mesh.len() + mesh.masks.len();
                 faces += mesh.len();
+                bytes += size;
+                if mesh.corners.data().is_some() {
+                    indexed += mesh.len();
+                }
             }
         }
-        if faces > MAX_FACES {
+        if faces > MAX_SCENE_FACES {
             *self = Self {
                 previous: scene.clone(),
                 ..default()
@@ -212,23 +240,23 @@ impl Objects {
         for (i, o) in objects.iter().enumerate() {
             let id = mesh_id(&o.surface);
             let shape = self.meshes.entry(id).or_insert_with(|| {
-                let (shape, vertices, size) = Shape::upload(device, &o.surface);
-                fresh.push((id, vertices, size));
+                let (shape, vertices, indices, size) = Shape::upload(device, &o.surface);
+                fresh.push((id, vertices, indices, size));
                 shape
             });
             tlas[i] = Some(TlasInstance::new(&shape.blas, o.transform, i as u32, 0xff));
         }
         let entries: Vec<_> = fresh
             .iter()
-            .map(|(id, buffer, size)| BlasBuildEntry {
+            .map(|(id, buffer, indices, size)| BlasBuildEntry {
                 blas: &self.meshes[id].blas,
                 geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
                     size,
                     vertex_buffer: buffer,
                     first_vertex: 0,
                     vertex_stride: 12,
-                    index_buffer: None,
-                    first_index: None,
+                    index_buffer: indices.as_deref(),
+                    first_index: indices.as_ref().map(|_| 0),
                     transform_buffer: None,
                     transform_buffer_offset: None,
                 }]),
@@ -283,9 +311,12 @@ impl Objects {
                 },
             ],
         );
-        if self.current.is_none() {
+        // Report only the first crossing of each quarter-million threshold.
+        let bucket = faces / (MAX_FACES / 4);
+        if self.current.is_none() || bucket > self.peak_bucket {
+            self.peak_bucket = self.peak_bucket.max(bucket);
             println!(
-                "RT_WATER prepared instances={} shapes={} triangles={} masked_triangles={}",
+                "RT_WATER prepared instances={} shapes={} triangles={} masked_triangles={} indexed={indexed} input_bytes={bytes}",
                 objects.len(),
                 self.meshes.len(),
                 faces,

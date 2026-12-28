@@ -73,7 +73,8 @@ impl Cache {
         if visible.len() > rays::MAX_INSTANCES {
             return Err("instance_limit");
         }
-        let mut free = budget;
+        let mut free = budget.min(rays::MAX_SCENE_FACES);
+        let mut bytes = rays::MAX_SCENE_BYTES;
         let mut list = Vec::with_capacity(visible.len());
         for &(_, _, id, pose, tint) in visible {
             let source = meshes.get(id.0).ok_or("missing_mesh")?;
@@ -95,6 +96,9 @@ impl Cache {
             };
             if !used.contains(&id) {
                 free = free.checked_sub(surface.len()).ok_or("face_limit")?;
+                bytes = bytes
+                    .checked_sub(surface.payload_bytes())
+                    .ok_or("input_bytes")?;
                 used.insert(id);
             }
             if surface.is_empty() {
@@ -315,7 +319,7 @@ pub(super) fn publish(
     }
     // A view change must not reorder the TLAS. Revisit only changed resources.
     visible.sort_unstable_by_key(|&(unit, entity, ..)| (unit, entity));
-    let list = cache.complete(&meshes, &visible, rays::MAX_FACES);
+    let list = cache.complete(&meshes, &visible, rays::MAX_SCENE_FACES);
     if let Some(t0) = watch.filter(|_| !list.is_empty()) {
         let actors = visible
             .iter()

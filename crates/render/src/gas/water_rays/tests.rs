@@ -28,6 +28,82 @@ fn triangle() -> Arc<Surface> {
     Surface::read(&tri()).unwrap()
 }
 
+fn fan() -> Mesh {
+    // The first face crosses the test ray. The adjacent faces share
+    // positions with it across independent painted vertices.
+    let mut m = tri();
+    m.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-2., -2., 0.],
+            [2., -2., 0.],
+            [0., 2., 0.],
+            [-0., 2., -0.],
+            [2., -2., 0.],
+            [3., 2., 0.],
+            [3., 2., 0.],
+            [2., -2., 0.],
+            [3., 0., 0.],
+        ],
+    );
+    m
+}
+
+#[test]
+fn welding_preserves_winding_paint_and_odd_index_counts() {
+    use geometry::Corners;
+    let mut mesh = fan();
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_COLOR,
+        [Vec3::X, Vec3::Y, Vec3::Z]
+            .into_iter()
+            .flat_map(|c| [c.extend(1.).to_array(); 3])
+            .collect::<Vec<_>>(),
+    );
+    let s = Surface::read(&mesh).unwrap();
+    let Corners::Small(ref ids) = s.corners else {
+        panic!("expected shared positions")
+    };
+    assert_eq!(ids, &[0, 1, 2, 2, 1, 3, 3, 1, 4]);
+    assert_eq!(s.vertices.len(), 5);
+    assert_eq!(s.payload_bytes(), 5 * 12 + 20 + 3 * 8); // nine u16 + two padding bytes
+    assert_eq!(
+        s.faces,
+        [
+            [0x147f0000, 0xff],
+            [0x147f0000, 0xff00],
+            [0x147f0000, 0xff0000]
+        ]
+    );
+    let desc = Shape::size(&s);
+    assert_eq!(desc.index_count, Some(9));
+    assert_eq!(desc.index_format, Some(IndexFormat::Uint16));
+    let raw = triangle();
+    assert_eq!(Shape::size(&raw).index_count, None);
+    assert_eq!(raw.payload_bytes(), 44);
+}
+
+#[test]
+fn large_surfaces_never_truncate_the_last_corner() {
+    // 65537 positions including the shared pivot. Deliberately keep
+    // the last triangle above the Uint16 boundary.
+    let mut m = tri();
+    let mut pts = vec![[0., 0., 0.]];
+    pts.extend((0..65536).map(|i| [i as f32, 1., 0.]));
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pts);
+    m.insert_indices(bevy::mesh::Indices::U32(
+        (1..65536).flat_map(|i| [0, i, i + 1]).collect(),
+    ));
+    let s = Surface::read(&m).unwrap();
+    let geometry::Corners::Large(ref ids) = s.corners else {
+        panic!("high corner id must fit")
+    };
+    assert_eq!(ids.last(), Some(&65536));
+    assert_eq!(s.len(), 65535);
+    assert_eq!(Shape::size(&s).index_format, Some(IndexFormat::Uint32));
+    assert!(s.payload_bytes() < 44 * s.len());
+}
+
 #[test]
 fn missing_or_degenerate_faces_do_not_shift_the_hardware_primitive_index() {
     use bevy::mesh::Indices;
@@ -345,7 +421,8 @@ fn reflected_triangle_moves_reuses_blas_and_retires_on_vulkan() {
     };
     let mut objects = Objects::default();
     let mut scene = Scene::default();
-    let surface = triangle();
+    let surface = Surface::read(&fan()).unwrap();
+    assert_eq!(Shape::size(&surface).index_count, Some(9));
     let instance = |x, color| {
         Object::new(
             surface.clone(),
