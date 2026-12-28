@@ -489,3 +489,78 @@ fn expedition_restore_checkpoint() {
         sim.state_hash()
     );
 }
+
+/// Replay the order already present in a delivery checkpoint. No new
+/// commands, nudges or changes to the units or their navigation profile.
+#[test]
+#[ignore = "set RTS_VOX_EXPEDITION_SAVE to a live delivery checkpoint"]
+fn expedition_resume_delivery() {
+    let config =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
+            .unwrap();
+    let mut sim = restore_with_section(
+        config,
+        &std::fs::read(std::env::var_os("RTS_VOX_EXPEDITION_SAVE").unwrap()).unwrap(),
+    );
+    sim.set_physics_workers(1);
+    sim.set_navigation_workers(1);
+    let (m, p) = sim.expedition().unwrap();
+    assert_eq!(p.ticks, m.ticks());
+    assert!(p.core_mass > 0);
+    let (carrier, dock) = (m.carrier, m.dock);
+    assert_eq!(sim.units[carrier].motion.destination, Some(dock));
+    let start = sim.tick;
+    let mut last = sim.units[carrier].at;
+    let mut still = 0;
+    let mut longest = 0;
+    eprintln!(
+        "replay delivery tick={start} hash={:016x}",
+        sim.state_hash()
+    );
+    while sim.tick - start < 300 * modding::clock::HZ && sim.battle.phase == Phase::Fighting {
+        let u = &sim.units[carrier];
+        let state = &u.motion;
+        if (u.at[0] - last[0]).abs() + (u.at[2] - last[2]).abs() > 3 {
+            last = u.at;
+            still = 0;
+        } else {
+            still += 1;
+            longest = longest.max(still);
+        }
+        if still == 80 || sim.tick % 160 == 0 || (81..=88).contains(&still) {
+            eprintln!("delivery tick={} at={:?} centre={:?} yaw={} rate={} vel={} still={} enabled={} blocked={} pending={:?} recovery={:?} wait={:?} path={}/{} partial={} next={:?}",
+                sim.tick,u.at,state.pos.map(|v|v.raw()>>22),state.drive.head,state.drive.yaw_rate,state.drive.vel.raw()>>22,
+                still,state.enabled,state.blocked,state.search_pending(),state.recovery_state(),state.route_wait_evidence(),state.cursor,state.path.len(),state.partial_path,state.path.iter().skip(state.cursor).take(3).collect::<Vec<_>>());
+        }
+        if still == 80 {
+            eprintln!(
+                "body {:?} floors {:?} step={} speed={} engine={} alive={}",
+                state.obstacle_footprint(&u.body),
+                state.floors,
+                state.step,
+                state.speed,
+                u.status.engine,
+                u.status.alive,
+            );
+            for (id, v) in sim.units.iter().enumerate() {
+                if id != carrier && (u.at[0] - v.at[0]).abs().max((u.at[2] - v.at[2]).abs()) < 220 {
+                    eprintln!(
+                        "neighbour {id} kind={:?} at={:?} alive={} target={:?}",
+                        v.kind, v.at, v.status.alive, v.motion.destination
+                    );
+                }
+            }
+        }
+        assert!(still < 1200, "one minute without leaving a 30 cm patch");
+        sim.step();
+    }
+    eprintln!(
+        "dock tick={} phase={:?} longest_pause={} hash={:016x}",
+        sim.tick,
+        sim.battle.phase,
+        longest,
+        sim.state_hash()
+    );
+    assert_eq!(sim.battle.phase, Phase::Victory);
+    assert!(sim.matter.economy.ledger.balanced());
+}
