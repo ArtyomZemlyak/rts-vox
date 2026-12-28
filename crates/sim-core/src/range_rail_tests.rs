@@ -3613,3 +3613,151 @@ fn carbon_v3_solid_6connected_bridges_bore_reset_trail_and_derail_factory() {
         "P2-2: mounted RailFieldFactory during TrainState::Derailing must NOT draw base store!"
     );
 }
+
+#[test]
+fn rail_preview_prices_and_builds_the_physical_joint_seen_on_the_replica() {
+    use super::rail::{RailPlanIssue::*, TrackFault};
+    let mut r = flat_rail_range([640, 128, 640], vec![], vec![]);
+    r.add_prebuilt_rail_for_test(&[[96, 16, 304], [512, 16, 304]], 1, true)
+        .unwrap();
+    let command = |[p, q]: [[i32; 3]; 2]| Command::BuildRail {
+        waypoints: [p, q, [0; 3]],
+        count: 2,
+        lanes: 1,
+        allied: true,
+        prebuilt: false,
+    };
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut client = BlastRange::restore(cfg.clone(), &r.snapshot()).unwrap();
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    client.set_replica_mode(true);
+    client.apply_published_frame(&mut frame);
+    assert!(client.rails.is_none());
+    let before = r.state_hash();
+    let branch = [[288, 16, 287], [288, 16, 96]];
+    let from_node = [[530, 16, 310], [512, 16, 512]];
+    for (p, start) in [(branch, [288, 16, 304]), (from_node, [512, 16, 304])] {
+        let local = r.rail_preview(&p, 1);
+        let remote = client.rail_preview(&p, 1);
+        assert_eq!(local.issue, None);
+        assert_eq!(local.issue, remote.issue);
+        assert!(local.cost_iu > 0);
+        assert_eq!(local.cost_iu, remote.cost_iu);
+        assert_eq!(local.bridge, remote.bridge);
+        assert_eq!(local.samples, remote.samples);
+        assert_eq!(local.samples[0].pos, start.map(Fx::from_int));
+    }
+    for (p, issue) in [
+        ([[112, 16, 311], [480, 16, 304]], StartOverlap),
+        ([[320, 16, 320], [438, 16, 321]], StartOverlap),
+        ([[96, 16, 320], [96, 16, 292]], Geometry(TrackFault::Loop)),
+    ] {
+        assert_eq!(r.rail_preview(&p, 1).issue, Some(issue));
+        assert_eq!(client.rail_preview(&p, 1).issue, Some(issue));
+        assert_eq!(r.execute_command(command(p)), Outcome::Rejected);
+        assert_eq!(r.state_hash(), before);
+    }
+    let near_edge = [[32, 16, 72], [32, 16, 512]];
+    assert_eq!(
+        r.rail_preview(&near_edge, 3).issue,
+        Some(Geometry(TrackFault::Bounds))
+    );
+    let quote = r.rail_preview(&branch, 1);
+    assert_eq!(r.execute_command(command(branch)), Outcome::Applied);
+    let net = r.rails.as_ref().unwrap();
+    let node = net
+        .nodes
+        .iter()
+        .flatten()
+        .find(|n| n.pos == [288, 16, 304])
+        .unwrap();
+    assert_eq!(node.edges.len(), 3);
+    for &eid in &node.edges {
+        let table = &net.chord_luts[&eid];
+        let point = node.pos.map(Fx::from_int);
+        assert!(table.first().unwrap().pos == point || table.last().unwrap().pos == point);
+    }
+    let (&id, _) = net
+        .chord_luts
+        .iter()
+        .find(|(_, lut)| **lut == quote.samples)
+        .expect("the same centreline reaches the crew");
+    let billed = net.edges[id as usize]
+        .as_ref()
+        .unwrap()
+        .sections
+        .iter()
+        .map(|&sid| net.sections[sid as usize].as_ref().unwrap().total_cost)
+        .sum::<u64>();
+    assert_eq!(billed, quote.cost_iu);
+    let restore = BlastRange::restore(cfg, &r.snapshot()).expect("valid split graph");
+    assert_eq!(restore.state_hash(), r.state_hash());
+}
+
+#[test]
+fn rail_preview_refuses_partial_or_damaged_junctions_without_losing_a_slot() {
+    use super::rail::{RailPlanIssue::*, SectionState};
+    let mut r = flat_rail_range([640, 128, 640], vec![], vec![]);
+    for z in [160, 432] {
+        r.add_prebuilt_rail_for_test(&[[80, 16, z], [560, 16, z]], 1, true)
+            .unwrap();
+    }
+    let route = [[276, 16, 165], [276, 16, 444]];
+    let cmd = Command::BuildRail {
+        waypoints: [route[0], route[1], [0; 3]],
+        count: 2,
+        lanes: 1,
+        allied: true,
+        prebuilt: false,
+    };
+    let defaults = r.rail_tuning().clone();
+    for (kind, issue) in [
+        (0, EdgeLimit),
+        (1, SectionLimit),
+        (2, NodeLimit),
+        (3, Unavailable),
+    ] {
+        let n = r.rails.as_mut().unwrap();
+        n.tuning = defaults.clone();
+        match kind {
+            0 => n.tuning.max_edges = 4, // two host splits plus the new edge would need five
+            1 => n.tuning.max_sections = n.sections.iter().flatten().count() + 2,
+            2 => n.tuning.max_nodes = 5,
+            _ => {
+                n.sections
+                    .iter_mut()
+                    .flatten()
+                    .find(|s| s.edge == 1)
+                    .unwrap()
+                    .state = SectionState::Damaged;
+            }
+        }
+        let before = r.state_hash();
+        assert_eq!(r.rail_preview(&route, 1).issue, Some(issue));
+        assert_eq!(r.execute_command(cmd.clone()), Outcome::Rejected);
+        assert_eq!(r.state_hash(), before);
+        let net = r.rails.as_ref().unwrap();
+        assert_eq!(net.edges.iter().flatten().count(), 2);
+        assert_eq!(net.nodes.iter().flatten().count(), 4);
+    }
+    let n = r.rails.as_mut().unwrap();
+    n.sections
+        .iter_mut()
+        .flatten()
+        .find(|s| s.edge == 1)
+        .unwrap()
+        .state = SectionState::Operational;
+    assert_eq!(r.rail_preview(&route, 1).issue, None);
+    assert_eq!(r.execute_command(cmd), Outcome::Applied);
+    let n = r.rails.as_ref().unwrap();
+    assert_eq!(n.edges.iter().flatten().count(), 5);
+    assert_eq!(
+        n.nodes
+            .iter()
+            .flatten()
+            .filter(|n| n.edges.len() == 3)
+            .count(),
+        2
+    );
+}

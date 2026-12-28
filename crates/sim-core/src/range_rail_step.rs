@@ -3542,14 +3542,7 @@ impl BlastRange {
                 if !allied || prebuilt || !(2..=3).contains(&count) {
                     return Outcome::Rejected;
                 }
-                let tuning = self.rail_tuning();
-                let Ok(track) = super::rail::track_geometry(
-                    self.size, tuning, &waypoints[..usize::from(count)], lanes,
-                ) else { return Outcome::Rejected; };
-                if super::rail::check_track_headroom_clear(
-                    self.size, tuning, &track.samples, track.length, lanes, false,
-                    |x, y, z| self.world.solid(x, y, z),
-                ) {
+                if self.rail_preview(&waypoints[..usize::from(count)], lanes).issue.is_none() {
                     Outcome::Applied
                 } else {
                     Outcome::Rejected

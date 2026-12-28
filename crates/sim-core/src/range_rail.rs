@@ -48,6 +48,9 @@ pub const ENVELOPE_TAG: u32 = 99;
 pub(crate) mod clearance;
 #[path = "range_rail_berth.rs"]
 mod berth;
+#[path = "range_rail_plan.rs"]
+mod plan;
+pub use plan::{RailPlanIssue, RailPreview};
 /// Non-overlapping `voxel::Edit.by` high-word tag for confirmed post-flush
 /// `RailBorer` tunnel excavation (low 16 bits = `train_id`).
 pub const RAIL_BORER_DIG_TAG: u32 = 0xfff8_0000;
@@ -183,8 +186,7 @@ pub fn quote_track(
     (price, any_bridge)
 }
 
-/// Share the same chord table with the planner and both command paths. Only
-/// the authoritative network checks live junctions and claims capacity.
+/// Shared chord table after resolving physical attachments to the network.
 pub struct TrackGeometry {
     curves: Vec<TrackCurve>,
     pub length: Fx,
@@ -210,9 +212,9 @@ impl TrackFault {
     }
 }
 
-pub fn track_geometry(
+fn validate_points(
     size: [u32; 3], tuning: &RailTuning, waypoints: &[[i32; 3]], lanes: u8,
-) -> Result<TrackGeometry, TrackFault> {
+) -> Result<(), TrackFault> {
     if lanes == 0 || lanes > tuning.max_lanes || lanes > MAX_RAIL_LANES {
         return Err(TrackFault::Width);
     }
@@ -226,6 +228,13 @@ pub fn track_geometry(
             return Err(TrackFault::Bounds);
         }
     }
+    Ok(())
+}
+
+pub fn track_geometry(
+    size: [u32; 3], tuning: &RailTuning, waypoints: &[[i32; 3]], lanes: u8,
+) -> Result<TrackGeometry, TrackFault> {
+    validate_points(size, tuning, waypoints, lanes)?;
     let a = waypoints[0];
     let b = waypoints[waypoints.len() - 1];
     let delta = (0..3).map(|i| (i64::from(a[i])-i64::from(b[i])).pow(2)).sum::<i64>();
@@ -783,6 +792,7 @@ pub struct RailLoaderState {
 /// Read-only published snapshot for the renderer (`PublishedFrame` -> `render`).
 #[derive(Clone, Debug, Default)]
 pub struct PublishedRail {
+    planning: std::sync::Arc<plan::PlanningGraph>,
     pub(crate) foundations: std::sync::Arc<clearance::Index>,
     pub sections: Vec<PublishedRailSection>,
     pub trains: Vec<PublishedTrain>,
@@ -1203,110 +1213,13 @@ impl RailNetwork {
         limit
     }
 
-    /// Read-only lookup of an existing node within snap radius (`<= 24` cells)
-    /// belonging to `allied`. Never mutates `self.nodes`.
-    fn find_existing_node(&self, pos: [i32; 3], allied: bool) -> Option<u16> {
-        let snap_r2 = 24i64 * 24i64;
-        for (idx, n_opt) in self.nodes.iter().enumerate() {
-            let Some(n) = n_opt else { continue };
-            if n.allied != allied {
-                continue;
-            }
-            let dx = i64::from(n.pos[0] - pos[0]);
-            let dy = i64::from(n.pos[1] - pos[1]);
-            let dz = i64::from(n.pos[2] - pos[2]);
-            if dx * dx + dy * dy + dz * dz <= snap_r2 {
-                return Some(idx as u16);
-            }
-        }
-        None
-    }
+    /// Apply the exact frozen split chosen by the same planner as the ribbon.
+    fn split_edge(&mut self, world: &World, cut: plan::Cut) -> Option<u16> {
+        let old_eid = cut.edge;
+        let cs = cut.at;
+        let allied = self.edges.get(usize::from(old_eid))?.as_ref()?.allied;
 
-    /// True if `out_tan` (pointing away from `node_id`) overlaps an existing
-    /// outgoing branch at `node_id` within ~15 degrees (`dot > 0.965`).
-    fn branch_overlaps_node(&self, node_id: u16, out_tan: [Fx; 3]) -> bool {
-        let Some(Some(node)) = self.nodes.get(usize::from(node_id)) else {
-            return false;
-        };
-        let thresh = Fx::from_ratio(965, 1000);
-        for &eid in &node.edges {
-            let Some(Some(edge)) = self.edges.get(usize::from(eid)) else {
-                continue;
-            };
-            let Some(lut) = self.chord_luts.get(&eid) else {
-                continue;
-            };
-            let ex_tan = if edge.a == node_id {
-                let Some(s0) = lut.first() else { continue };
-                s0.tangent
-            } else if edge.b == node_id {
-                let Some(s1) = lut.last() else { continue };
-                [s1.tangent[0].neg(), s1.tangent[1].neg(), s1.tangent[2].neg()]
-            } else {
-                continue;
-            };
-            let dot = out_tan[0]
-                .mul(ex_tan[0])
-                .add(out_tan[1].mul(ex_tan[1]))
-                .add(out_tan[2].mul(ex_tan[2]));
-            if dot > thresh {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Attempt to split an existing straight, unoccupied, passable allied edge
-    /// when a new track endpoint lands within 24 cells of its interior, creating
-    /// a live junction node at the snapped centerline point (`P1-16`).
-    fn try_split_edge_at(&mut self, world: &World, pos: [i32; 3], allied: bool) -> Option<u16> {
-        let snap_h2 = 24i64 * 24i64;
-        let mut best: Option<(i64, u16, Fx, ChordSample)> = None;
-        for (eid_usize, edge_opt) in self.edges.iter().enumerate() {
-            let Some(edge) = edge_opt else { continue };
-            let eid = eid_usize as u16;
-            if edge.allied != allied
-                || edge.dynamic_span_idx.is_some()
-                || edge.curves.len() != 1
-                || !matches!(edge.curves[0], TrackCurve::Line { .. })
-                || edge.total_len < Fx::from_int(72)
-                || !self.edge_passable(eid)
-            {
-                continue;
-            }
-            // Never split an edge that any live train is currently using or routed over.
-            let in_use = self.trains.iter().flatten().any(|t| {
-                !matches!(t.state, TrainState::DerailSettled)
-                    && (t.edge == eid
-                        || t.trail.iter().any(|&(pe, _, _)| pe == eid)
-                        || t.route.iter().any(|rs| rs.edge == eid)
-                        || t.schedule.iter().any(|st| st.edge == eid))
-            });
-            if in_use {
-                continue;
-            }
-            let Some(lut) = self.chord_luts.get(&eid) else {
-                continue;
-            };
-            let margin = Fx::from_int(32);
-            for (idx, cs) in lut.iter().enumerate() {
-                let s = Fx::from_int((idx as i32).saturating_mul(CHORD_STEP_CELLS))
-                    .min(edge.total_len);
-                if s < margin || edge.total_len.sub(s) < margin {
-                    continue;
-                }
-                let dx = i64::from(cs.pos[0].to_int_trunc() - pos[0]);
-                let dy = i64::from(cs.pos[1].to_int_trunc() - pos[1]).abs();
-                let dz = i64::from(cs.pos[2].to_int_trunc() - pos[2]);
-                let d2 = dx * dx + dz * dz;
-                if dy <= 12 && d2 <= snap_h2 && best.is_none_or(|(bd, _, _, _)| d2 < bd) {
-                    best = Some((d2, eid, s, *cs));
-                }
-            }
-        }
-        let (_, old_eid, split_s, cs) = best?;
-
-        let (old_a, old_b, lanes, smooth_grade, start, end, old_len, old_secs) = {
+        let (old_a, old_b, lanes, smooth_grade, start, end, old_secs) = {
             let e = self.edges[usize::from(old_eid)].as_ref()?;
             let TrackCurve::Line {
                 start,
@@ -1323,15 +1236,25 @@ impl RailNetwork {
                 smooth_grade,
                 start,
                 end,
-                e.total_len,
                 e.sections.clone(),
             )
         };
-        let len_a = split_s;
-        let len_b = old_len.sub(split_s);
+        let curve_a = vec![TrackCurve::Line {
+            start,
+            end: cs.pos,
+            smooth_grade,
+        }];
+        let curve_b = vec![TrackCurve::Line {
+            start: cs.pos,
+            end,
+            smooth_grade,
+        }];
+        let step = Fx::from_int(CHORD_STEP_CELLS);
+        let (actual_len_a, lut_a) = bake_chain(&curve_a, step);
+        let (actual_len_b, lut_b) = bake_chain(&curve_b, step);
         let sec_len_i = self.tuning.section_len_cells.max(16);
-        let cnt_a = ((len_a.to_int_trunc() + sec_len_i - 1) / sec_len_i).max(1) as usize;
-        let cnt_b = ((len_b.to_int_trunc() + sec_len_i - 1) / sec_len_i).max(1) as usize;
+        let cnt_a = track_sections(actual_len_a, sec_len_i).len();
+        let cnt_b = track_sections(actual_len_b, sec_len_i).len();
         let free_nodes = self.nodes.iter().filter(|n| n.is_none()).count()
             + self.tuning.max_nodes.saturating_sub(self.nodes.len());
         let free_edges = self.edges.iter().filter(|e| e.is_none()).count()
@@ -1356,20 +1279,6 @@ impl RailNetwork {
                 switch_target: 0,
             },
         )? as u16;
-
-        let curve_a = vec![TrackCurve::Line {
-            start,
-            end: cs.pos,
-            smooth_grade,
-        }];
-        let curve_b = vec![TrackCurve::Line {
-            start: cs.pos,
-            end,
-            smooth_grade,
-        }];
-        let step = Fx::from_int(CHORD_STEP_CELLS);
-        let (actual_len_a, lut_a) = bake_chain(&curve_a, step);
-        let (actual_len_b, lut_b) = bake_chain(&curve_b, step);
 
         let block_id = self.next_block_id;
         self.next_block_id = self.next_block_id.wrapping_add(1).max(1);
@@ -1449,6 +1358,7 @@ impl RailNetwork {
         let secs_a = build_secs(old_eid, &lut_a, actual_len_a, cnt_a);
         let secs_b = build_secs(new_eid, &lut_b, actual_len_b, cnt_b);
 
+        if secs_a.len() != cnt_a || secs_b.len() != cnt_b { return None; }
         if let Some(Some(ea)) = self.edges.get_mut(usize::from(old_eid)) {
             ea.a = old_a;
             ea.b = mid_node;
@@ -1509,79 +1419,44 @@ impl RailNetwork {
         allied: bool,
         prebuilt: bool,
     ) -> Result<u16, &'static str> {
-        let TrackGeometry { curves, length: total_len, samples: lut } =
-            track_geometry([world.nx, world.ny, world.nz], &self.tuning, waypoints, lanes)
-                .map_err(TrackFault::message)?;
-        let wp_start = waypoints[0];
-        let wp_end = waypoints[waypoints.len() - 1];
-        let existing_a = self.find_existing_node(wp_start, allied);
-        let existing_b = self.find_existing_node(wp_end, allied);
-        if existing_a.is_some() && existing_a == existing_b {
-            return Err("zero-length loop edge");
+        let plan = self.planning_graph()
+            .plan(world, &self.tuning, waypoints, lanes, allied, prebuilt)
+            .map_err(RailPlanIssue::message)?;
+        if let Some(issue) = plan.issue { return Err(issue.message()); }
+        // Only an actual junction edit needs a transaction. Preview, rejected
+        // commands and ordinary construction never clone the rail network.
+        if plan.ends.iter().any(|e| e.cut.is_some()) {
+            let mut staged = self.clone();
+            let id = staged.install_line(world, dynamic_spans, plan, lanes, allied, prebuilt)?;
+            *self = staged;
+            Ok(id)
+        } else {
+            self.install_line(world, dynamic_spans, plan, lanes, allied, prebuilt)
         }
+    }
 
-        // Reject overlapping duplicate branches at existing junctions (`P1-16`).
-        let start_tan = lut.first().unwrap().tangent;
-        let end_tan = lut.last().unwrap().tangent;
-        let end_out_tan = [end_tan[0].neg(), end_tan[1].neg(), end_tan[2].neg()];
-        if let Some(na) = existing_a {
-            if self.branch_overlaps_node(na, start_tan) {
-                return Err("track overlaps existing branch at start junction");
-            }
-        }
-        if let Some(nb) = existing_b {
-            if self.branch_overlaps_node(nb, end_out_tan) {
-                return Err("track overlaps existing branch at end junction");
-            }
-        }
-
-        if !check_track_headroom_clear(
-            [world.nx, world.ny, world.nz], &self.tuning, &lut, total_len, lanes, prebuilt,
-            |x, y, z| world.solid(x, y, z),
-        ) {
-            return Err("track headroom obstructed — excavate trench or tunnel first");
-        }
-
-        // Pre-validate slot capacities BEFORE mutating `self.nodes`/`self.edges` (`P1-04`).
+    fn install_line(
+        &mut self,
+        world: &mut World,
+        dynamic_spans: &mut Vec<DynamicSpan>,
+        plan: plan::Plan,
+        lanes: u8,
+        allied: bool,
+        prebuilt: bool,
+    ) -> Result<u16, &'static str> {
+        let TrackGeometry { curves, length: total_len, samples: lut } = plan.track;
+        let [wp_start, wp_end] = plan.ends.map(|e| e.pos);
+        let start_tan = lut[0].tangent;
+        let end_tan = lut[lut.len() - 1].tangent;
         let sections = track_sections(total_len, self.tuning.section_len_cells);
         let count = sections.len();
-        let need_nodes = usize::from(existing_a.is_none()) + usize::from(existing_b.is_none());
-        let free_nodes = self.nodes.iter().filter(|n| n.is_none()).count()
-            + self.tuning.max_nodes.saturating_sub(self.nodes.len());
-        let free_edges = self.edges.iter().filter(|e| e.is_none()).count()
-            + self.tuning.max_edges.saturating_sub(self.edges.len());
-        let free_sections = self.sections.iter().filter(|s| s.is_none()).count()
-            + self.tuning.max_sections.saturating_sub(self.sections.len());
-        if free_nodes < need_nodes {
-            return Err("node capacity reached");
-        }
-        if free_edges < 1 {
-            return Err("edge capacity reached");
-        }
-        if free_sections < count {
-            return Err("section capacity reached");
-        }
-
-        // Support mid-edge junction splitting when an endpoint lands cleanly on the
-        // interior of an existing straight passable edge (`P1-16`), provided spare slots exist.
-        let mut resolved_a = existing_a;
-        let mut resolved_b = existing_b;
-        if resolved_a.is_none() && free_edges >= 2 && free_sections >= count + 2 {
-            resolved_a = self.try_split_edge_at(world, wp_start, allied);
-        }
-        if resolved_b.is_none() {
-            let cur_free_edges = self.edges.iter().filter(|e| e.is_none()).count()
-                + self.tuning.max_edges.saturating_sub(self.edges.len());
-            let cur_free_secs = self.sections.iter().filter(|s| s.is_none()).count()
-                + self.tuning.max_sections.saturating_sub(self.sections.len());
-            if cur_free_edges >= 2 && cur_free_secs >= count + 2 {
-                resolved_b = self.try_split_edge_at(world, wp_end, allied);
+        let mut resolved = plan.ends.map(|e| e.existing);
+        for (id, end) in resolved.iter_mut().zip(plan.ends) {
+            if let Some(cut) = end.cut {
+                *id = Some(self.split_edge(world, cut).ok_or(RailPlanIssue::Unavailable.message())?);
             }
         }
-        if resolved_a.is_some() && resolved_a == resolved_b {
-            return Err("zero-length loop edge");
-        }
-
+        let [resolved_a, resolved_b] = resolved;
         let node_a = match resolved_a {
             Some(id) => {
                 if let Some(Some(n)) = self.nodes.get_mut(usize::from(id)) {
@@ -4192,6 +4067,7 @@ impl RailNetwork {
         owner: Option<&super::BlastRange>,
     ) -> PublishedRail {
         let mut out = PublishedRail {
+            planning: std::sync::Arc::new(self.planning_graph()),
             foundations: self.foundations.clone(),
             tuning: self.tuning.clone(),
             ..PublishedRail::default()
