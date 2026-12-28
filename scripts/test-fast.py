@@ -49,7 +49,29 @@ TUNING_FILTERS = [
     "wet_ground_wakes_once_across_a_full_scene_snapshot",
 ]
 
+# Keep both footprints and both voxel pitches in the impulse replay.
+HULL_IMPULSE_FILTERS = [
+    "hull_pressure_uses_body_volume_for_equal_regions_and_preserves_point_samples",
+    "a_shell_beside_a_target_shoves_it_and_the_snapshot_keeps_the_shove",
+    "blast_shove_reaches_the_next_tank_and_replays_after_a_snapshot",
+    "head_on_driving_contact_is_slot_independent",
+    "a_driving_tank_pushes_a_parked_tank_without_overlap_or_replay_drift",
+    "passive_convoy_contact_uses_the_targets_velocity_before_its_brakes",
+    "two_refused_hulls_price_the_same_closing_speed_only_once",
+    "a_convoy_contact_uses_its_closing_speed",
+    "solo_shooter_and_target_exchange_contact_shove",
+    "a_damaged_tank_shoved_into_a_crater_lands_without_entering_another_hull",
+    "tracked_motor_gain_does_not_spend_external_momentum",
+    "a_burst_beside_a_parked_tank_shoves_and_rocks_it",
+    "a_concrete_wall_spends_the_shove_without_a_hull_contact",
+    "pre_47_active_bursts_restore_with_their_legacy_contact_semantics",
+]
+
 SUITES = {
+    "hull-impulse": [
+        ("sim-core", "lib", HULL_IMPULSE_FILTERS),
+        ("sim-core", "lib", HULL_IMPULSE_FILTERS, ("foundry",)),
+    ],
     "tuning-snapshots": [
         ("sim-core", "lib", TUNING_FILTERS),
         ("sim-core", "lib", TUNING_FILTERS, ("foundry",)),

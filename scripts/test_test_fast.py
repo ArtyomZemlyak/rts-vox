@@ -129,6 +129,18 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(filters.count("a_burst_beside_a_parked_tank_shoves_and_rocks_it"), 1)
             self.assertEqual(filters.count("a_concrete_wall_spends_the_shove_without_a_hull_contact"), 1)
 
+    def test_hull_impulse_covers_both_pitches_and_contact_replay(self):
+        entries = fast.suite_entries(["hull-impulse", "hull-impulse"])
+        self.assertEqual(len(entries), 2)
+        groups = {(p, t, f): names for p, t, names, f in entries}
+        names = groups["sim-core", "lib", ()]
+        self.assertEqual(names, groups["sim-core", "lib", ("foundry",)])
+        self.assertEqual(len(names), len(set(names)))
+        self.assertIn("hull_pressure_uses_body_volume_for_equal_regions_and_preserves_point_samples", names)
+        self.assertIn("a_shell_beside_a_target_shoves_it_and_the_snapshot_keeps_the_shove", names)
+        self.assertIn("blast_shove_reaches_the_next_tank_and_replays_after_a_snapshot", names)
+        self.assertIn("head_on_driving_contact_is_slot_independent", names)
+
     def test_expedition_checks_orders_in_both_catalogues_and_the_client(self):
         suite = fast.suite_entries(["expedition"])
         groups = {(p, t, f): names for p, t, names, f in suite}
