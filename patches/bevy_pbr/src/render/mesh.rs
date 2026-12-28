@@ -3466,6 +3466,12 @@ impl SpecializedMeshPipeline for MeshPipeline {
 
         if key.contains(MeshPipelineKey::NORMAL_PREPASS) && key.msaa_samples() == 1 && is_opaque {
             shader_defs.push("LOAD_PREPASS_NORMALS".into());
+            if self.view_layouts.uses_surface_lighting()
+                && key.contains(MeshPipelineKey::DEPTH_PREPASS)
+                && !key.contains(MeshPipelineKey::DEFERRED_PREPASS)
+            {
+                shader_defs.push("LIVE_SURFACE_LIGHTING".into());
+            }
         }
 
         let view_projection = key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);

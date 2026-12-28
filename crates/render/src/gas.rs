@@ -1938,6 +1938,15 @@ impl Plugin for GasPlugin {
         let Some(r) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        if paths.is_some() {
+            r.insert_resource(bevy::pbr::EnableSurfaceLighting).add_systems(
+                Render,
+                path_lighting::prepare_surfaces
+                    .in_set(RenderSystems::PrepareBindGroups)
+                    .after(prepare)
+                    .before(bevy::pbr::prepare_mesh_view_bind_groups),
+            );
+        }
         r.insert_resource(Shaders {
             bounds,
             bricks,

@@ -881,6 +881,16 @@ mod tests {
 
     #[test]
     fn armor_ext_shader_cache_naga_vulkan() {
+        validate_armor_pipeline(false);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan adapter with experimental ray queries and the extended view layout"]
+    fn armor_incident_field_compiles_both_cameras_without_affecting_blend_on_vulkan() {
+        validate_armor_pipeline(true);
+    }
+
+    fn validate_armor_pipeline(incident: bool) {
         // Use the real forward mesh specialization, bind group layouts, shader
         // defs and imports. PipelineCache invokes ShaderCache and Naga validation
         // for BOTH opaque (layered_mode=0.0 VXM2, 1.0 VXM1) and AlphaMode::Blend
@@ -964,6 +974,12 @@ mod tests {
         .add_plugins(ArmorPlugin)
         .init_resource::<SwapState>()
         .add_systems(Last, swap_in_last);
+        if incident {
+            // Exercise the new layout without giving these views a producer.
+            // Every one must be able to bind and safely skip the fallback.
+            app.sub_app_mut(RenderApp)
+                .insert_resource(bevy::pbr::EnableSurfaceLighting);
+        }
         while app.plugins_state() == bevy::app::PluginsState::Adding {
             bevy::tasks::tick_global_task_pools_on_main_thread();
         }
@@ -983,6 +999,23 @@ mod tests {
             TextureFormat::Rgba8UnormSrgb,
             None,
         ));
+        let probe = incident.then(|| {
+            use bevy::render::render_resource::{
+                Extent3d, TextureDimension, TextureViewDescriptor, TextureViewDimension,
+            };
+            let mut image = Image::new_fill(
+                Extent3d { width: 4, height: 4, depth_or_array_layers: 6 },
+                TextureDimension::D2,
+                &[0; 8],
+                TextureFormat::Rgba16Float,
+                bevy::asset::RenderAssetUsages::all(),
+            );
+            image.texture_view_descriptor = Some(TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::Cube),
+                ..default()
+            });
+            images.add(image)
+        });
         let target_ortho_prepass = images.add(Image::new_target_texture(
             32,
             32,
@@ -1153,21 +1186,33 @@ mod tests {
             RenderTarget::Image(target_plain.into()),
             Transform::from_xyz(0., 0., 4.0).looking_at(Vec3::ZERO, Vec3::Y),
         ));
-        world.spawn((
+        let perspective = world.spawn((
             Camera3d::default(),
             Camera { order: 1, ..default() },
             bevy::core_pipeline::prepass::DepthPrepass,
             RenderTarget::Image(target_persp_prepass.into()),
             Transform::from_xyz(0., 0.5, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
-        world.spawn((
+        )).id();
+        let ortho = world.spawn((
             Camera3d::default(),
             Camera { order: 2, ..default() },
             Projection::Orthographic(OrthographicProjection::default_3d()),
             bevy::core_pipeline::prepass::DepthPrepass,
             RenderTarget::Image(target_ortho_prepass.into()),
             Transform::from_xyz(0., 1.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
+        )).id();
+        if let Some(probe) = probe {
+            for id in [ortho, perspective] {
+                world.entity_mut(id).insert((Msaa::Off, bevy::core_pipeline::prepass::NormalPrepass));
+            }
+            world.entity_mut(ortho).insert(bevy::light::EnvironmentMapLight {
+                diffuse_map: probe.clone(),
+                specular_map: probe,
+                intensity: 1.0,
+                ..default()
+            });
+        }
+        let mut checked_incident = [false; 2];
         let mut opaque_ok = false;
         let mut blend_plain_ok = false;
         let mut blend_depth_persp_ok = false;
@@ -1187,8 +1232,17 @@ mod tests {
                                 .first()
                                 .and_then(|t| t.as_ref())
                                 .is_some_and(|t| t.blend.is_some());
+                            let defs = format!("{:?}", frag.shader_defs);
+                            let field = defs.contains("LIVE_SURFACE_LIGHTING");
+                            assert!(!field || incident && !is_blend && defs.contains("DEPTH_PREPASS"));
+                            if field {
+                                if defs.contains("VIEW_PROJECTION_ORTHOGRAPHIC") {
+                                    checked_incident[1] |= defs.contains("ENVIRONMENT_MAP");
+                                } else {
+                                    checked_incident[0] = true;
+                                }
+                            }
                             if is_blend {
-                                let defs = format!("{:?}", frag.shader_defs);
                                 let has_depth = defs.contains("DEPTH_PREPASS");
                                 let is_ortho = defs.contains("VIEW_PROJECTION_ORTHOGRAPHIC");
                                 if !has_depth {
@@ -1208,6 +1262,7 @@ mod tests {
                 }
             }
             if opaque_ok
+                && (!incident || checked_incident == [true; 2])
                 && blend_plain_ok
                 && blend_depth_persp_ok
                 && blend_depth_ortho_ok
@@ -1217,7 +1272,7 @@ mod tests {
             }
         }
         panic!(
-            "missing compiled ArmorExt pipelines: opaque={opaque_ok} blend_plain={blend_plain_ok} \
+            "missing compiled ArmorExt pipelines: field={checked_incident:?} opaque={opaque_ok} blend_plain={blend_plain_ok} \
              blend_depth_persp={blend_depth_persp_ok} blend_depth_ortho={blend_depth_ortho_ok}"
         );
     }

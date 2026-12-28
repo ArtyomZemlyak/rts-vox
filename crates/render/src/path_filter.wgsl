@@ -16,9 +16,13 @@ struct PtReprojection {
 @group(0) @binding(10) var history_sky: texture_2d<f32>;
 @group(0) @binding(11) var history_bounce: texture_2d<f32>;
 @group(0) @binding(12) var history_guide: texture_2d<f32>;
+@group(0) @binding(13) var history_reflection: texture_2d<f32>;
+@group(0) @binding(14) var raw_reflection: texture_2d<f32>;
 @group(0) @binding(15) var filtered_sky: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(16) var filtered_bounce: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(17) var updated_guide: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(18) var forward_light: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(19) var updated_reflection: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(49) var<uniform> reprojection: PtReprojection;
 
 fn pt_fold(v: vec2<f32>) -> vec2<f32> {
@@ -52,11 +56,13 @@ fn pt_footprint(ndc:vec2<f32>, d:f32, pos:vec3<f32>, pitch:i32) -> f32 {
 struct PtHistory {
     sky: vec4<f32>,
     bounce: vec4<f32>,
+    reflection: vec4<f32>,
     age: u32,
 };
 fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, pitch:i32,
                 dim:vec2<i32>, width:f32) -> PtHistory {
-    let empty = PtHistory(vec4(0., 0., 0., -1.), vec4(0.), 0u);
+    let missing = vec4(0., 0., 0., -1.);
+    let empty = PtHistory(missing, vec4(0.), missing, 0u);
     if reprojection.extent.z == 0u {return empty;}
     let projected = reprojection.previous_clip * vec4(pos, 1.);
     if !(projected.w > 1e-8 && projected.z > 0. && projected.z <= projected.w) {return empty;}
@@ -78,7 +84,19 @@ fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, pitch:i32,
     }
     let indirect = textureLoad(history_bounce, q, 0);
     if !(indirect.w > 0.) {return empty;}
-    return PtHistory(textureLoad(history_sky, q, 0), indirect, age);
+    // The diffuse term survives a pan. Reflection also depends on the
+    // direction to the eye, and on smaller changes of the normal.
+    var reflection = missing;
+    if material == 0u && dot(old_n,normal) > .986 {
+        let c = p.world_from_clip[2];
+        let h = reprojection.previous_world[2];
+        let eye = safe_direction(c.xyz - pos*c.w);
+        let last = safe_direction(h.xyz - (pos+delta)*h.w);
+        if dot(eye,last) > .996 {
+            reflection = textureLoad(history_reflection,q,0);
+        }
+    }
+    return PtHistory(textureLoad(history_sky, q, 0), indirect, reflection, age);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -100,6 +118,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(filtered_sky, hp, vec4(0.,0.,0.,-1.));
         textureStore(filtered_bounce, hp, vec4(0.));
         textureStore(updated_guide, hp, vec4(0.));
+        textureStore(updated_reflection, hp, vec4(0.,0.,0.,-1.));
         return;
     }
     let width = pt_footprint(ndc,depth_value,pos,pitch);
@@ -110,6 +129,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
     let cap = max(1.,f32(reprojection.extent.z));
     var count = min(old.bounce.w,cap);
     var age = old.age;
+    var reflected = old.reflection;
     if sample_gi.w > 0. {
         let sample_vis = textureLoad(base_sky,hp,0);
         let add = min(cap,f32(reprojection.flags.w));
@@ -121,8 +141,14 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         sky = vec4(mix(sky.xyz,sample_vis.xyz,blend),sun);
         bounce = mix(bounce,sample_gi.xyz,blend);
+        let gloss = textureLoad(raw_reflection,hp,0);
+        if gloss.w >= 0. {
+            let f = select(1.,max(blend,.22),reflected.w>=0.);
+            reflected = mix(reflected,gloss,f);
+        }
         age = 0u;
     }
+    textureStore(updated_reflection,hp,reflected);
     textureStore(filtered_sky,hp,sky);
     textureStore(filtered_bounce,hp,vec4(bounce,count));
     textureStore(updated_guide,hp,vec4(depth_value,pt_pack_normal(n),f32(material + age*16u)));
@@ -141,8 +167,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     let own = textureLoad(history_guide,hp,0);
     var result_sky = original_sky;
     var result_gi = original_gi;
+    let forward = (reprojection.flags.y & 2u) != 0u;
+    let pitch = gi_pitch(vec2<i32>(reprojection.extent.xy),dim);
+    var face_sky = vec4(1.,1.,1.,-1.);
+    var face_bounce = vec4(0.);
+    var face_reflection = vec4(0.);
     if original_sky.w >= .5 && own.x > 0. {
-        let pitch = gi_pitch(vec2<i32>(reprojection.extent.xy),dim);
         let ndc = pt_ndc(hp,pitch);
         let pos = pt_unproject(ndc,own.x,p.world_from_clip);
         let n = pt_open_normal(own.yz);
@@ -150,6 +180,8 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         let width = pt_footprint(ndc,own.x,pos,pitch);
         let radius = min(i32(reprojection.flags.z),2);
         var sky_sum = vec3(0.);
+        var reflected = vec4(0.);
+        var reflect_w = 0.;
         var sun_sum = vec2(0.);
         var sum = vec4(0.);
         var total = 0.;
@@ -175,6 +207,14 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
                 let quality = spatial * guide_weight * (1.-.55*age);
                 let w = quality * min(4.,sqrt(light.w));
                 let visible = textureLoad(history_sky,q,0);
+                if forward && m == 0u && alignment > .97 {
+                    let gloss = textureLoad(history_reflection,q,0);
+                    if gloss.w >= 0. {
+                        let amount = w * spatial * smoothstep(.97,.999,alignment);
+                        reflected += amount * gloss;
+                        reflect_w += amount;
+                    }
+                }
                 sky_sum += visible.xyz * w;
                 total += w;
                 support += quality * light.w;
@@ -192,7 +232,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         if total > 1e-4 && sum.w > 1e-5 {
             var sky = clamp(sky_sum/total, vec3(0.), vec3(1.));
             var bounce = sum.xyz/sum.w;
-            if m == 0u && reprojection.flags.y != 0u {
+            if m == 0u && (reprojection.flags.y & 1u) != 0u && !forward {
                 // Bevy already integrated the L1 volume in this material.
                 sky = mix(vec3(1.),sky,.55);
                 bounce *= .55;
@@ -209,10 +249,38 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
                     sun = 1. + observed;
                 }
             }
+            if forward && m == 0u {
+                // Bevy will apply these values once, before exposure and
+                // emissive. Only the residual stock term reaches composite.
+                let solar = select(-1., saturate(sun_sum.x/max(sun_sum.y,.001)),sun_sum.y>.55);
+                face_sky = vec4(sky,solar);
+                face_bounce = vec4(bounce,weight);
+                face_reflection = reflected / max(1.5,reflect_w);
+                sky = vec3(1.);
+                bounce = vec3(0.);
+                sun = original_sky.w;
+                if solar >= 0. && sun >= .95 {
+                    sun = 1. + mix(saturate(sun-1.),1.,weight);
+                }
+            }
             result_sky = vec4(mix(original_sky.xyz,sky,weight),sun);
             // Binary16 can represent m, m+.25 and all intervening
             // confidence steps. Rounding still gives the material code.
             result_gi = vec4(mix(original_gi.xyz,bounce,weight),original_gi.w + .25*weight);
+        }
+    }
+    if forward {
+        // A zero confidence clears a reused pixel, including disocclusions.
+        // Split reverse Z before half conversion to preserve small details
+        // in orthographic views. Reserve the first guide as a validity tag.
+        textureStore(forward_light,hp,1,face_bounce);
+        if all(hp==vec2(0)) {
+            textureStore(forward_light,hp,2,vec4(-1.,f32(pitch),0.,0.));
+        } else if face_bounce.w > 0. {
+            let scaled = own.x*1024.;
+            textureStore(forward_light,hp,0,face_sky);
+            textureStore(forward_light,hp,2,vec4(floor(scaled),fract(scaled),own.yz));
+            textureStore(forward_light,hp,3,face_reflection);
         }
     }
     textureStore(filtered_sky,hp,result_sky);

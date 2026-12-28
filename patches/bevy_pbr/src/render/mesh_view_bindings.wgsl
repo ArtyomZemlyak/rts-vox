@@ -130,6 +130,10 @@ const VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE: u32 = 64u;
 @group(0) @binding(38) var dfg_lut_sampler: sampler;
 #endif // DFG_LUT
 
+#ifdef LIVE_SURFACE_LIGHTING
+@group(0) @binding(39) var surface_lighting: texture_2d_array<f32>;
+#endif
+
 #ifdef ENVIRONMENT_MAP
 #ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
 @group(1) @binding(0) var diffuse_environment_maps: binding_array<texture_cube<f32>, 8u>;

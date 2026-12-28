@@ -68,6 +68,16 @@ use bevy_render::render_resource::binding_types::texture_cube;
 #[cfg(debug_assertions)]
 use {crate::MESH_PIPELINE_VIEW_LAYOUT_SAFE_MAX_TEXTURES, bevy_utils::once, tracing::warn};
 
+/// Opt into a per-view field of local incident light. Set before RenderStartup.
+/// The default mesh layout is unchanged when the producer is absent.
+#[derive(Resource)]
+pub struct EnableSurfaceLighting;
+
+/// Reduced grid of incident sky, indirect, receiver guide and local reflections.
+/// The render graph must write it before the opaque forward pass.
+#[derive(Component)]
+pub struct SurfaceLighting(pub TextureView);
+
 pub const TONEMAPPING_LUT_TEXTURE_BINDING_INDEX: u32 = 18;
 pub const TONEMAPPING_LUT_SAMPLER_BINDING_INDEX: u32 = 19;
 
@@ -246,6 +256,7 @@ fn layout_entries(
         irradiance_volume_entries,
         clustered_decal_entries,
         is_oit_supported,
+        surface_lighting,
     }: &MeshPipelineViewLayoutParams,
 ) -> [Vec<BindGroupLayoutEntry>; 2] {
     let mut entries = DynamicBindGroupLayoutEntries::new_with_indices(
@@ -487,6 +498,13 @@ fn layout_entries(
         ));
     }
 
+    if surface_lighting {
+        entries = entries.extend_with_indices(((
+            39,
+            texture_2d_array(TextureSampleType::Float { filterable: false }),
+        ),));
+    }
+
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
         binding_array_entries = binding_array_entries.extend_with_indices((
@@ -527,6 +545,7 @@ struct MeshPipelineViewLayoutParams {
     irradiance_volume_entries: [BindGroupLayoutEntryBuilder; 2],
     clustered_decal_entries: Option<[BindGroupLayoutEntryBuilder; 3]>,
     is_oit_supported: bool,
+    surface_lighting: bool,
 }
 
 /// Stores the view layouts entries for creating bind group layouts of pipeline keys.
@@ -539,6 +558,7 @@ pub fn init_mesh_pipeline_view_layouts(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
     render_adapter: Res<RenderAdapter>,
+    surface_lighting: Option<Res<EnableSurfaceLighting>>,
 ) {
     let clustered_forward_buffer_binding_type =
         render_device.get_supported_read_only_binding_type(CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT);
@@ -561,6 +581,9 @@ pub fn init_mesh_pipeline_view_layouts(
                 &render_device,
                 &render_adapter,
             ),
+            surface_lighting: surface_lighting.is_some()
+                && render_device.features().contains(WgpuFeatures::EXPERIMENTAL_RAY_QUERY)
+                && render_device.limits().max_sampled_textures_per_shader_stage >= 32,
             is_oit_supported: bevy_core_pipeline::oit::resolve::is_oit_supported(
                 &render_adapter,
                 &render_device,
@@ -573,6 +596,11 @@ pub fn init_mesh_pipeline_view_layouts(
 }
 
 impl MeshPipelineViewLayouts {
+    /// Whether a local lighting producer reserved a sampled image at startup.
+    pub fn uses_surface_lighting(&self) -> bool {
+        self.params.surface_lighting
+    }
+
     /// Get view bind group layout for the given key.
     pub fn get_view_layout(&self, layout_key: MeshPipelineViewLayoutKey) -> MeshPipelineViewLayout {
         let mut entries = layout_entries(layout_key, &self.params);
@@ -652,6 +680,7 @@ pub fn prepare_mesh_view_bind_groups(
         (
             Option<&RenderViewLightProbes<EnvironmentMapLight>>,
             Option<&RenderViewLightProbes<IrradianceVolume>>,
+            Option<&SurfaceLighting>,
         ),
         Has<ExtractedAtmosphere>,
         (
@@ -730,7 +759,7 @@ pub fn prepare_mesh_view_bind_groups(
             transmission_texture,
             atmosphere_textures,
             tonemapping,
-            (render_view_environment_maps, render_view_irradiance_volumes),
+            (render_view_environment_maps, render_view_irradiance_volumes, surface_lighting),
             has_atmosphere,
             (
                 view_uniform_offset,
@@ -863,6 +892,13 @@ pub fn prepare_mesh_view_bind_groups(
                     .screen_space_ambient_occlusion_texture
                     .default_view;
                 entries = entries.extend_with_indices(((17, ssao_view),));
+            }
+
+            if mesh_pipeline.view_layouts.uses_surface_lighting() {
+                let light_view = surface_lighting
+                    .map(|field| &field.0)
+                    .unwrap_or(&fallback_image.d2_array.texture_view);
+                entries = entries.extend_with_indices(((39, light_view),));
             }
 
             let transmission_view = transmission_texture

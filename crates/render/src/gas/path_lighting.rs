@@ -5,6 +5,8 @@ use super::*;
 use bevy::render::renderer::RenderAdapterInfo;
 use std::sync::OnceLock;
 
+const MAX_QUERIES: u64 = 450_000;
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Select before creating the Bevy app so geometry extraction and device
@@ -87,11 +89,31 @@ impl Budget {
             * u64::from(1 + self.samples * (2 * self.segments + 1))
     }
 
+    // The local reflection consumes a ray and a sun test, once per
+    // selected *mesh* lane, even at four diffuse samples. Cycle a subset
+    // of tile columns if the whole grid would exceed the original cap.
+    fn gloss_period(self, size: UVec2) -> u32 {
+        [1, 2, 4]
+            .into_iter()
+            .find(|&period| self.total_cost(size, period) <= MAX_QUERIES)
+            .unwrap_or(0)
+    }
+
+    fn total_cost(self, size: UVec2, period: u32) -> u64 {
+        let extra = if period > 0 {
+            2 * u64::from(size.x.div_ceil(self.stride).div_ceil(period))
+                * u64::from(size.y.div_ceil(self.stride))
+        } else {
+            0
+        };
+        self.cost(size) + extra
+    }
+
     fn bounded(mut self, size: UVec2) -> Option<Self> {
         if size.min_element() == 0 || u64::from(size.x) * u64::from(size.y) > 1_280_000 {
             return None;
         }
-        while self.cost(size) > 450_000 {
+        while self.cost(size) > MAX_QUERIES {
             if self.stride < 4 {
                 self.stride += 1;
             } else if self.samples > 1 {
@@ -123,6 +145,7 @@ fn trace_layout() -> BindGroupLayoutDescriptor {
             ),
             comp_entry(15, output()),
             comp_entry(16, output()),
+            comp_entry(17, output()),
             comp_entry(21, texture_2d(TextureSampleType::Uint)),
             comp_entry(24, texture_2d_array(filtered)),
             comp_entry(26, texture_2d_array(filtered)),
@@ -152,7 +175,7 @@ struct Reprojection {
     previous_world: Mat4,
     // Full dimensions, maximum sample count (0 disables history), max age.
     extent: UVec4,
-    // Tile span, Bevy volume share, spatial radius cap, samples per lane.
+    // Tile span, flags (1 L1, 2 forward), radius cap, samples per lane.
     flags: UVec4,
 }
 
@@ -166,6 +189,7 @@ fn filter_layout(temporal: bool) -> BindGroupLayoutDescriptor {
         comp_entry(10, input()),
         comp_entry(11, input()),
         comp_entry(12, input()),
+        comp_entry(13, input()),
         comp_entry(15, output()),
         comp_entry(16, output()),
         comp_entry(49, uniform_buffer::<Reprojection>(false)),
@@ -174,12 +198,19 @@ fn filter_layout(temporal: bool) -> BindGroupLayoutDescriptor {
         entries.extend([
             comp_entry(2, texture_depth_2d()),
             comp_entry(6, input()),
+            comp_entry(14, input()),
+            comp_entry(19, output()),
             comp_entry(
                 17,
                 texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::WriteOnly),
             ),
             comp_entry(21, texture_2d(TextureSampleType::Uint)),
         ]);
+    } else {
+        entries.push(comp_entry(
+            18,
+            texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+        ));
     }
     BindGroupLayoutDescriptor::new(
         if temporal {
@@ -204,11 +235,13 @@ struct Pair {
 }
 struct Layer {
     light: Pair,
+    reflection: Field,
     guide: Field,
 }
 struct Images {
     dims: UVec2,
     raw: Pair,
+    raw_reflection: Field,
     history: [Layer; 2],
     filtered: Pair,
 }
@@ -241,11 +274,13 @@ impl Images {
         };
         let layer = || Layer {
             light: pair(),
+            reflection: field("path glossy history", TextureFormat::Rgba16Float),
             guide: field("path depth normal material age", TextureFormat::Rgba32Float),
         };
         Self {
             dims,
             raw: pair(),
+            raw_reflection: field("path glossy sample", TextureFormat::Rgba16Float),
             history: [layer(), layer()],
             filtered: pair(),
         }
@@ -295,6 +330,113 @@ impl Previous {
     }
 }
 
+/// Only one GasCamera owns the uniform buffers and the resolve target.
+/// Clear its marker *before* all render passes. Even when every terrain
+/// pipeline is warming, a reused view cannot consume the previous frame.
+pub(super) fn prepare_surfaces(
+    mut commands: Commands,
+    mut pipeline: ResMut<Pipeline>,
+    layouts: Option<Res<bevy::pbr::MeshPipelineViewLayouts>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    views: Query<
+        (Entity, &ViewPrepassTextures, &Msaa),
+        (
+            With<GasCamera>,
+            With<DepthPrepass>,
+            With<NormalPrepass>,
+            Without<bevy::core_pipeline::prepass::DeferredPrepass>,
+        ),
+    >,
+    attached: Query<(Entity, &bevy::pbr::SurfaceLighting)>,
+) {
+    let Some(pt) = &mut pipeline.paths else {
+        return;
+    };
+    let slot = views
+        .single()
+        .ok()
+        .filter(|(_, _, msaa)| **msaa == Msaa::Off)
+        .filter(|_| layouts.as_ref().is_some_and(|l| l.uses_surface_lighting()))
+        .map(|(entity, tex, _)| (entity, voxel_gi_dimensions(tex.size)))
+        .filter(|(_, dims)| pt.budget.bounded(*dims).is_some());
+    for (entity, _) in &attached {
+        if slot.map(|x| x.0) != Some(entity) {
+            commands
+                .entity(entity)
+                .remove::<bevy::pbr::SurfaceLighting>();
+        }
+    }
+    let Some((entity, dims)) = slot else {
+        pt.surface = None;
+        return;
+    };
+    if pt
+        .surface
+        .as_ref()
+        .is_none_or(|(e, size, _)| *e != entity || *size != dims)
+    {
+        pt.surface = Some((entity, dims, Field::surface(&device, dims)));
+    }
+    let field = &pt.surface.as_ref().unwrap().2;
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            texture: &field._texture,
+            mip_level: 0,
+            origin: Origin3d { x: 0, y: 0, z: 2 },
+            aspect: TextureAspect::All,
+        },
+        &[0u8; 8],
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: None,
+            rows_per_image: None,
+        },
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    if !attached
+        .get(entity)
+        .is_ok_and(|(_, v)| v.0.id() == field.view.id())
+    {
+        commands
+            .entity(entity)
+            .insert(bevy::pbr::SurfaceLighting(field.view.clone()));
+    }
+}
+
+impl Field {
+    fn surface(device: &RenderDevice, size: UVec2) -> Self {
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some("path lighting at the forward BRDF"),
+            size: Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 4,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::STORAGE_BINDING
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        });
+        Self {
+            _texture: texture,
+            view,
+        }
+    }
+}
+
 struct Kernel {
     layout: BindGroupLayoutDescriptor,
     id: CachedComputePipelineId,
@@ -308,6 +450,9 @@ pub(super) struct Pass {
     state: UniformBuffer<UVec4>,
     reprojection: UniformBuffer<Reprojection>,
     images: Option<Images>,
+    surface: Option<(Entity, UVec2, Field)>,
+    dummy: Field,
+    lane_clock: u32,
     previous: Option<Previous>,
     dispatched: bool,
     status: Option<&'static str>,
@@ -323,7 +468,7 @@ impl Pass {
         let programs = programs?;
         let limits = device.limits();
         if !water_rays::supported(device, adapter)
-            || limits.max_storage_textures_per_shader_stage < 3
+            || limits.max_storage_textures_per_shader_stage < 4
             || limits.max_sampled_textures_per_shader_stage < 11
             || limits.max_uniform_buffers_per_shader_stage < 5
             || limits.max_bindings_per_bind_group < 50
@@ -375,6 +520,9 @@ impl Pass {
             state: default(),
             reprojection: default(),
             images: None,
+            surface: None,
+            dummy: Field::surface(device, UVec2::ONE),
+            lane_clock: 0,
             previous: None,
             dispatched: false,
             status: None,
@@ -483,10 +631,21 @@ pub(super) fn encode(
     let prev = pt.previous.as_ref();
     let dest = &img.history[(index & 1) as usize];
     let history = &img.history[((index ^ 1) & 1) as usize];
+    let forward = pt
+        .surface
+        .as_ref()
+        .filter(|(owner, size, _)| *owner == entity && *size == dims);
+    let output = forward.map_or(&pt.dummy, |(_, _, f)| f);
+    let period = if forward.is_some() {
+        budget.gloss_period(dims)
+    } else {
+        0
+    };
+    // A light flash resets history but must not pin the same active lane.
     pt.state.set(UVec4::new(
-        index,
+        pt.lane_clock,
         budget.segments,
-        budget.samples,
+        budget.samples | (period << 8),
         budget.stride,
     ));
     pt.state.write_buffer(device, queue);
@@ -494,7 +653,12 @@ pub(super) fn encode(
         previous_clip: prev.map_or(p.clip_from_world, |old| old.clip),
         previous_world: prev.map_or(p.world_from_clip, |old| old.world),
         extent: UVec4::new(size.x, size.y, cap, age),
-        flags: UVec4::new(budget.stride, flags.w, 2, budget.samples),
+        flags: UVec4::new(
+            budget.stride,
+            (flags.w & 1) | (u32::from(forward.is_some()) << 1),
+            2,
+            budget.samples,
+        ),
     });
     pt.reprojection.write_buffer(device, queue);
 
@@ -511,6 +675,7 @@ pub(super) fn encode(
             bg_entry(13, rc.combat_lights_buf.as_entire_binding()),
             bg_entry(15, &img.raw.sky.view),
             bg_entry(16, &img.raw.bounce.view),
+            bg_entry(17, &img.raw_reflection.view),
             bg_entry(21, &targets.surface_id),
             bg_entry(24, &pbr.albedo_h_view),
             bg_entry(26, &pbr.rough_ao_view),
@@ -541,9 +706,12 @@ pub(super) fn encode(
             bg_entry(10, &history.light.sky.view),
             bg_entry(11, &history.light.bounce.view),
             bg_entry(12, &history.guide.view),
+            bg_entry(13, &history.reflection.view),
+            bg_entry(14, &img.raw_reflection.view),
             bg_entry(15, &dest.light.sky.view),
             bg_entry(16, &dest.light.bounce.view),
             bg_entry(17, &dest.guide.view),
+            bg_entry(19, &dest.reflection.view),
             bg_entry(21, &targets.surface_id),
             bg_entry(49, pt.reprojection.binding().unwrap()),
         ],
@@ -558,8 +726,10 @@ pub(super) fn encode(
             bg_entry(10, &dest.light.sky.view),
             bg_entry(11, &dest.light.bounce.view),
             bg_entry(12, &dest.guide.view),
+            bg_entry(13, &dest.reflection.view),
             bg_entry(15, &img.filtered.sky.view),
             bg_entry(16, &img.filtered.bounce.view),
+            bg_entry(18, &output.view),
             bg_entry(49, pt.reprojection.binding().unwrap()),
         ],
     );
@@ -601,9 +771,10 @@ pub(super) fn encode(
         world: p.world_from_clip,
         index,
     });
+    pt.lane_clock = pt.lane_clock.wrapping_add(1);
     pt.dispatched = true;
     if pt.status != Some("tracing") {
-        println!("PT_LIGHT pass=path_trace+temporal+spatial size={}x{} steps={} spp={} stride={} query_ceiling={}",dims.x,dims.y,budget.segments,budget.samples,budget.stride,budget.cost(dims));
+        println!("PT_LIGHT pass=path_trace+temporal+spatial size={}x{} steps={} spp={} stride={} query_ceiling={} forward_pbr={} gloss_period={}",dims.x,dims.y,budget.segments,budget.samples,budget.stride,budget.total_cost(dims, period), forward.is_some(), period);
         pt.status = Some("tracing");
     }
 }
@@ -689,10 +860,50 @@ mod tests {
                         assert!(actual.stride >= stride && actual.stride <= 4);
                         assert!(actual.samples <= samples && actual.samples >= 1);
                         assert_eq!(actual.segments, segments);
-                        assert!(actual.cost(size) <= 450_000);
+                        let period = actual.gloss_period(size);
+                        assert!(actual.total_cost(size, period) <= 450_000);
+                        assert!([0, 1, 2, 4].contains(&period));
                     }
                     assert!(b.bounded(UVec2::MAX).is_none());
                     assert!(b.bounded(UVec2::ZERO).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn path_lighting_specular_budget_includes_the_edge_tile_and_its_shadow() {
+        let base = Budget {
+            segments: 2,
+            samples: 1,
+            stride: 2,
+        };
+        for size in [UVec2::new(960, 540), UVec2::new(1280, 720)] {
+            let b = base.bounded(size).unwrap();
+            assert_eq!(b.gloss_period(size), 2);
+            assert!(b.total_cost(size, 1) > MAX_QUERIES);
+            assert_eq!(b.total_cost(size, 2), 403200);
+        }
+        let small = UVec2::new(641, 361);
+        let b = base.bounded(small).unwrap();
+        assert_eq!(b.total_cost(small, 2) - b.cost(small), 2 * 161 * 181);
+        for x in 1u32..=53 {
+            for y in 1..=23 {
+                for period in [1, 2, 4] {
+                    let mut visits = vec![0; x as usize];
+                    for frame in 0..period {
+                        for row in 0..y {
+                            let mut extra = 0;
+                            for col in 0..x {
+                                if (col + row + frame) & (period - 1) == 0 {
+                                    extra += 1;
+                                    visits[col as usize] += 1;
+                                }
+                            }
+                            assert!(extra <= x.div_ceil(period));
+                        }
+                    }
+                    assert!(visits.into_iter().all(|n| n == y));
                 }
             }
         }

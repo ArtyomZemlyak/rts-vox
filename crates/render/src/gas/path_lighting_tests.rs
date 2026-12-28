@@ -55,7 +55,7 @@ fn path_lighting_shader_cache_and_reachable_bindings() {
         groups[slot.group as usize].push(slot.binding);
         let kind = &module.types[var.ty].inner;
         match (slot.group, slot.binding) {
-            (0, 15 | 16) => assert!(matches!(
+            (0, 15..=17) => assert!(matches!(
                 kind,
                 TypeInner::Image {
                     dim: ImageDimension::D2, arrayed: false,
@@ -80,8 +80,8 @@ fn path_lighting_shader_cache_and_reachable_bindings() {
     assert_eq!(
         groups[0],
         [
-            2, 3, 5, 6, 7, 11, 13, 15, 16, 21, 24, 26, 28, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44,
-            47, 48
+            2, 3, 5, 6, 7, 11, 13, 15, 16, 17, 21, 24, 26, 28, 34, 35, 36, 37, 38, 40, 41, 42, 43,
+            44, 47, 48
         ]
     );
     assert_eq!(groups[1], [0, 1]);
@@ -140,7 +140,9 @@ fn path_lighting_keeps_fallback_and_uses_bounded_active_terrain() {
         "const PT_MAX_SAMPLES: u32 = 4u;",
         "const PT_MAX_STRIDE: u32 = 4u;",
         "clamp(path_state.y, 1u, PT_MAX_SEGMENTS)",
-        "clamp(path_state.z, 1u, PT_MAX_SAMPLES)",
+        "clamp(path_state.z & 255u, 1u, PT_MAX_SAMPLES)",
+        "primary_mesh && period > 0u",
+        "textureStore(path_reflection, hp, local)",
         "clamp(path_state.w, 1u, PT_MAX_STRIDE)",
         "rc_trace_local(ro, rd, limit, PT_LOCAL_STEPS)",
         "rc_trace_distant_hier(ro, rd, ground.t, PT_DISTANT_STEPS)",

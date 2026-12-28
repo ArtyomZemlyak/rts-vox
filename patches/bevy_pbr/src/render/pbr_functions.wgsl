@@ -335,6 +335,82 @@ fn calculate_contact_shadow(
 #endif
 #endif
 
+#ifdef LIVE_SURFACE_LIGHTING
+// Rendered incident light before the material response. Keep it separate
+// from emissive light, exposed display colour and the diffuse albedo.
+struct SurfaceSample {
+    sky: vec3<f32>,
+    sun: f32,
+    bounce: vec3<f32>,
+    weight: f32,
+    reflection: vec4<f32>,
+}
+
+fn surface_normal(encoded: vec2<f32>) -> vec3<f32> {
+    let z = 1.0 - abs(encoded.x) - abs(encoded.y);
+    let unfolded = (vec2(1.) - abs(encoded.yx)) * select(vec2(-1.),vec2(1.),encoded>=vec2(0.));
+    return normalize(vec3(select(encoded,unfolded,z<0.),z));
+}
+
+fn local_incident(pixel: vec2<f32>, position: vec3<f32>, normal: vec3<f32>) -> SurfaceSample {
+    let empty = SurfaceSample(vec3(1.), -1., vec3(0.), 0., vec4(0.));
+    let dims = vec2<i32>(textureDimensions(view_bindings::surface_lighting));
+    if any(dims <= vec2(1)) || textureNumLayers(view_bindings::surface_lighting)<4u {return empty;}
+    // The marker is cleared by the producer before any pass in this frame.
+    // It turns valid only with the spatial resolve, including after a resize.
+    let marker = textureLoad(view_bindings::surface_lighting,vec2(0),2,0);
+    if marker.x != -1. {return empty;}
+    let extent = view_bindings::view.viewport.zw;
+    let pitch = i32(marker.y);
+    if pitch < 2 || pitch > 3 || any((vec2<i32>(extent)+vec2(pitch-1))/pitch!=dims) {return empty;}
+    let fp = vec2<i32>(pixel-view_bindings::view.viewport.xy);
+    let base = fp / pitch;
+    let tail = vec2<f32>(fp - base*pitch)/f32(pitch);
+    var sky = vec3(0.);
+    var sun = vec2(0.);
+    var bounce = vec3(0.);
+    var reflected = vec4(0.);
+    var support = 0.;
+    let view_clip = view_bindings::view.clip_from_world * vec4(position,1.);
+    let width = 2.*f32(pitch)*abs(view_clip.w) /
+        max(abs(view_bindings::view.clip_from_view[1].y)*extent.y,1e-5);
+    for (var y=0;y<2;y++) {
+        for (var x=0;x<2;x++) {
+            let slot = min(base+vec2(x,y),dims-vec2(1));
+            let axis = select(vec2(1.)-tail,tail,vec2(x==1,y==1));
+            let w = axis.x*axis.y;
+            if w<=0. {continue;}
+            let history = textureLoad(view_bindings::surface_lighting,slot,1,0);
+            if history.w<=0. {continue;}
+            let guide = textureLoad(view_bindings::surface_lighting,slot,2,0);
+            if guide.x < 0. {continue;}
+            let alignment = dot(normal,surface_normal(guide.zw));
+            if alignment < .89 {continue;}
+            let d = (guide.x+guide.y)/1024.;
+            let ndc = (vec2<f32>(slot*pitch)+vec2(.5))/extent*vec2(2.,-2.)+vec2(-1.,1.);
+            let world = view_bindings::view.world_from_clip*vec4(ndc,d,1.);
+            if !(abs(world.w)>1e-8) {continue;}
+            let delta = world.xyz/world.w-position;
+            if !(abs(dot(normal,delta)) < .16+.43*width && dot(delta,delta) < .24+4.*width*width) {continue;}
+            let sample_weight = w*history.w*smoothstep(.89,.99,alignment);
+            let visible = textureLoad(view_bindings::surface_lighting,slot,0,0);
+            sky += visible.xyz*sample_weight;
+            if visible.w>=0. {sun+=vec2(visible.w,1.)*sample_weight;}
+            bounce += history.xyz*sample_weight;
+            reflected += textureLoad(view_bindings::surface_lighting,slot,3,0)*sample_weight;
+            support += sample_weight;
+        }
+    }
+    if support<=.001 {return empty;}
+    let visibility = select(-1.,sun.x/max(.001,sun.y),sun.y>.2*support);
+    // The integration pass shares the exposed terrain frame. Undo exposure
+    // once here so scene light units match the forward BRDF and its probes.
+    let scale = 1./(max(view_bindings::view.exposure,1e-8)*support);
+    return SurfaceSample(sky/support,visibility,bounce*scale,min(1.,support),
+        vec4(reflected.rgb*scale,reflected.a/support));
+}
+#endif  // LIVE_SURFACE_LIGHTING
+
 #ifndef PREPASS_FRAGMENT
 fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
@@ -350,6 +426,9 @@ fn apply_pbr_lighting_with_solar_scatter(
     solar_scatter: vec3<f32>,
 ) -> vec4<f32> {
     var output_color: vec4<f32> = in.material.base_color;
+#ifdef LIVE_SURFACE_LIGHTING
+    let incident = local_incident(in.frag_coord.xy, in.world_position.xyz, in.N);
+#endif
 
     let emissive = in.material.emissive;
 
@@ -641,6 +720,12 @@ fn apply_pbr_lighting_with_solar_scatter(
 #endif
 #endif
 
+#ifdef LIVE_SURFACE_LIGHTING
+        if i == 0u && incident.sun >= 0. && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u {
+            // A cascade can still see masked leaves beyond a short ray.
+            shadow = mix(shadow, min(shadow,incident.sun), incident.weight);
+        }
+#endif
         let scatter = select(vec3(0.0), solar_scatter, i == 0u && enable_diffuse);
         var light_contrib = lighting::directional_light_with_scatter(i, &lighting_input, enable_diffuse, scatter);
 
@@ -731,7 +816,11 @@ fn apply_pbr_lighting_with_solar_scatter(
             indirect_light += iv_query.baked_irradiance * diffuse_color * diffuse_occlusion;
             found_diffuse_indirect = true;
         } else {
+#ifdef LIVE_SURFACE_LIGHTING
+            indirect_light += iv_query.live_bounce * diffuse_color * diffuse_occlusion * (1.-incident.weight);
+#else
             indirect_light += iv_query.live_bounce * diffuse_color * diffuse_occlusion;
+#endif
             live_clipmap_sky_vis_scale = iv_query.sky_vis_scale;
         }
     }
@@ -758,6 +847,17 @@ fn apply_pbr_lighting_with_solar_scatter(
     let environment_map_lighting_input = &lighting_input;
 #endif  // STANDARD_MATERIAL_ANISOTROPY
 
+#ifdef LIVE_SURFACE_LIGHTING
+    let sky_scale = mix(vec3(live_clipmap_sky_vis_scale),incident.sky,incident.weight);
+    let spec_weight = incident.weight * (1.-smoothstep(.31,.67,perceptual_roughness));
+    let environment_light = environment_map::environment_map_light_incident(
+        environment_map_lighting_input,
+        &clusterable_object_index_ranges,
+        found_diffuse_indirect,
+        sky_scale, incident.bounce*incident.weight, incident.reflection*spec_weight,
+    );
+    indirect_light += environment_light.diffuse * diffuse_occlusion;
+#else
     let environment_light = environment_map::environment_map_light(
         environment_map_lighting_input,
         &clusterable_object_index_ranges,
@@ -765,11 +865,19 @@ fn apply_pbr_lighting_with_solar_scatter(
     );
 
     indirect_light += environment_light.diffuse * live_clipmap_sky_vis_scale * diffuse_occlusion;
+#endif
     if (!use_ssr) {
         indirect_light += environment_light.specular * specular_occlusion;
     }
 #endif  // ENVIRONMENT_MAP
 
+#ifdef LIVE_SURFACE_LIGHTING
+#ifndef ENVIRONMENT_MAP
+    if !found_diffuse_indirect {
+        indirect_light += incident.bounce * incident.weight * diffuse_color * diffuse_occlusion;
+    }
+#endif
+#endif
     // Ambient light (indirect)
     // If we are lightmapped, disable the ambient contribution if requested.
     // This is to avoid double-counting ambient light. (It might be part of the lightmap)

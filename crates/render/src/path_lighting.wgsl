@@ -7,11 +7,12 @@
 @group(0) @binding(15) var path_sky: texture_storage_2d<rgba16float, write>;
 // RGB: bounced irradiance / pi, prior to receiver albedo. A: sample validity.
 @group(0) @binding(16) var path_bounce: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(17) var path_reflection: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(24) var path_albedo_h: texture_2d_array<f32>;
 @group(0) @binding(26) var path_rough_ao: texture_2d_array<f32>;
 @group(0) @binding(28) var path_pbr_sampler: sampler;
 @group(0) @binding(34) var path_survey: texture_2d_array<f32>;
-// Frame index, max transport segments, samples per active lane, tile width.
+// Frame, max segments, packed samples (low byte) and glossy period, tile width.
 @group(0) @binding(48) var<uniform> path_state: vec4<u32>;
 @group(1) @binding(0) var path_objects: acceleration_structure;
 @group(1) @binding(1) var<storage, read> path_faces: array<vec2<u32>>;
@@ -546,9 +547,36 @@ fn pt_sample(origin: vec3<f32>, n: vec3<f32>, sun: vec3<f32>,
     return PtEstimate(sky_visibility, clamp(radiance, vec3(0.), vec3(24.)), 1.);
 }
 
+// Reflection is incident radiance, not a second diffuse term. Sample a
+// narrow visible GGX lobe once on eligible mesh receivers. The forward
+// BRDF applies true roughness, metallic, Fresnel and energy compensation.
+// Alpha < 0: no observation. 0: keep the environment. 1: replace it.
+fn pt_reflect(origin: vec3<f32>, n: vec3<f32>, v: vec3<f32>, sun: vec3<f32>,
+              key: u32, sequence: u32) -> vec4<f32> {
+    let absent = vec4(0.,0.,0.,-1.);
+    if !(dot(n, v) > .001) { return absent; }
+    let glossy = PtSurface(vec3(1.), .28, 1., vec3(0.));
+    let uv = pt_pair(key, sequence, vec2(0x9e3779b9u, 0x7f4a7c15u));
+    let scatter = pt_scatter(glossy, n, v, uv, 0.);
+    if !any(scatter.weight > vec3(0.)) { return absent; }
+    let hit = pt_segment(origin, scatter.direction, 180., false);
+    if hit.t < 0. { return absent; }
+    if hit.t == 0. { return vec4(0.); }
+    let pos = origin + scatter.direction * hit.t;
+    let secondary = pos + hit.normal * .08;
+    let disk = pt_pair(key, sequence, vec2(0x8c67942bu, 0x8d42d70bu));
+    let source = hit.surface.emission + pt_tail(pos, hit.normal, hit.surface) +
+        pt_solar(secondary, hit.normal, -scatter.direction, hit.surface,
+                 sun, pt_sun_direction(sun,disk));
+    let light = scatter.weight * source * hit.transmittance;
+    if !all(abs(light) < vec3(1e20)) { return absent; }
+    return vec4(clamp(light,vec3(0.),vec3(24.)), 1.);
+}
+
 fn pt_skip(pixel: vec2<i32>) {
     textureStore(path_sky, pixel, vec4(0., 0., 0., -1.));
     textureStore(path_bounce, pixel, vec4(0.));
+    textureStore(path_reflection, pixel, vec4(0.,0.,0.,-1.));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -604,7 +632,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sky = vec3(0.);
     var bounce = vec3(0.);
     let max_segments = clamp(path_state.y, 1u, PT_MAX_SEGMENTS);
-    let samples = clamp(path_state.z, 1u, PT_MAX_SAMPLES);
+    let samples = clamp(path_state.z & 255u, 1u, PT_MAX_SAMPLES);
     for (var i = 0u; i < samples; i++) {
         let estimate = pt_sample(origin, normal, sun, key, cycles * samples + i, max_segments);
         sky += estimate.visibility;
@@ -615,6 +643,16 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         pt_skip(hp);
         return;
     }
+    var local = vec4(0.,0.,0.,-1.);
+    let period = path_state.z >> 8u;
+    let tile = gid.xy / vec2(stride);
+    if primary_mesh && period > 0u && ((tile.x + tile.y + cycles) & (period - 1u)) == 0u {
+        // d(world)/d(reverse depth) points toward the viewer for both cameras.
+        let column = p.world_from_clip[2];
+        let to_eye = safe_direction(column.xyz - pos * column.w);
+        local = pt_reflect(origin, normal, to_eye, sun, key, cycles / max(1u,period));
+    }
+    textureStore(path_reflection, hp, local);
     textureStore(path_sky, hp, vec4(sky / accepted, sun_visibility));
     textureStore(path_bounce, hp, vec4(bounce / accepted, 1.));
 }
