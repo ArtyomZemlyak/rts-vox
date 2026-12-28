@@ -1251,6 +1251,9 @@ pub struct Motion {
     /// First-line local yard detours for ground vehicles.
     /// Reconstructed capability, not saved state or a movement-speed setting.
     flat_detours: bool,
+    /// Drive-only brake gain installed by the tracked roster at spawn.
+    /// Rebuilt from the template on restore, like the motor limits.
+    motor_brake_gain: i32,
     pub pos: [Fx; 3],
     pub drive: Drive,
     pub hull: Chassis,
@@ -2286,6 +2289,7 @@ impl Motion {
             walker_turn_guard: rigs.len() == 2 || matches!(kind, modding::range::RangeUnitKind::Walker04 | modding::range::RangeUnitKind::Commander),
             leg_side_guard: rigs.len()==2,
             flat_detours: !kind.emplacement() && kind != modding::range::RangeUnitKind::SkobaDrone,
+            motor_brake_gain: if tracked { packs.tracked_motion.brake_multiplier } else { 1 },
             step_cycle: Default::default(),
             pos: [Fx::from_int(at[0]), init_y, Fx::from_int(at[2])],
             drive: Drive {
@@ -2645,7 +2649,16 @@ impl Motion {
             return;
         }
         let len = len2.sqrt();
-        let left = len.sub(lim.brake).max(Fx::ZERO);
+        // ADR-874 increases commanded speed and braking together. The
+        // speed imparted by a pressure wave or contact is already in
+        // physical units. Keep the load response, remove only the gain
+        // on the motor, for both passive slides and driven motion.
+        let drag = if self.motor_brake_gain > 1 {
+            lim.brake.div(Fx::from_int(self.motor_brake_gain))
+        } else {
+            lim.brake
+        };
+        let left = len.sub(drag).max(Fx::ZERO);
         self.shove = if left == Fx::ZERO {
             V3::ZERO
         } else {
@@ -17292,6 +17305,25 @@ mod tests {
             "did not sink"
         );
         assert!(m.pos[0] > Fx::from_int(300), "did not walk: {:?}", m.pos);
+    }
+    #[test]
+    fn tracked_motor_gain_does_not_spend_external_momentum() {
+        let body = voxel::unit::tank();
+        for kind in [RangeUnitKind::Tank, RangeUnitKind::Crawler] {
+            let mut m = Motion::new([300, 16, 300], kind, &body);
+            let powered = Limits::of(&m.chassis, TICKS);
+            let passive = Limits::of(&stock_packs().sim.tracked, TICKS);
+            assert!(powered.brake > passive.brake);
+            m.shove = V3::new(Fx::from_int(20), Fx::ZERO, Fx::ZERO);
+            let mut expected = m.shove.x;
+            for _ in 0..8 {
+                m.brake_shove(&powered);
+                expected = expected.sub(passive.brake).max(Fx::ZERO);
+                assert!(m.shove.x.sub(expected).abs() < Fx::from_ratio(1, 100_000));
+                assert_eq!(m.shove.z, Fx::ZERO);
+            }
+            assert_eq!(m.shove, V3::ZERO);
+        }
     }
     #[test]
     fn a_burst_beside_a_parked_tank_shoves_and_rocks_it() {
