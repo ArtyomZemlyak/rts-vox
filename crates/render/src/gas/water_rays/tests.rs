@@ -452,7 +452,7 @@ fn reflected_triangle_moves_reuses_blas_and_retires_on_vulkan() {
     // a nearer cutout. Reuse one BLAS with three instance transforms.
     let leaf =
         Surface::read_cutout(&cutout_mesh(), 0.5, |_| Coating::diffuse(Vec3::Y), |p| p.x).unwrap();
-    let crown = |x, scale| {
+    let crown = |x: f32, scale: f32| {
         Object::new(
             leaf.clone(),
             &GlobalTransform::from(Transform::from_xyz(x, 6. * scale, 8. * scale)),
