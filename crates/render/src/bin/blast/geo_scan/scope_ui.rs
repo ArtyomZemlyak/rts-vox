@@ -1,0 +1,405 @@
+//! Stationary probe display. The mining dock owns visibility, hit testing,
+//! camera and quarry actions. This child owns only the two charts and cuts.
+use super::*;
+
+const SIDE: f32 = 176.0;
+const CONTENT: f32 = SIDE * 2.0 + 8.0;
+const WIDTH: f32 = CONTENT + 23.0;
+const HEIGHT: f32 = 252.0;
+const SHORT: f32 = 840.0;
+
+pub(crate) fn card_width() -> f32 {
+    WIDTH
+}
+
+#[derive(Component)]
+pub(crate) struct Scope;
+
+#[derive(Component, Clone, Copy)]
+pub(crate) enum Label {
+    Tab(Control),
+    Probe,
+    Bed(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Stamp {
+    generation: u64,
+    beacon: u16,
+    revision: u64,
+    reveal: f32,
+    slice: Slice,
+    focus: Option<usize>,
+}
+
+fn text(
+    parent: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    label: &str,
+    size: f32,
+    height: f32,
+    ink: Color,
+    dynamic: Option<Label>,
+) {
+    let mut entity = parent.spawn((
+        Text::new(label),
+        Node {
+            height: px(height),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        TextFont {
+            font_size: FontSize::Px(size),
+            ..font.clone()
+        },
+        TextColor(ink),
+        TextLayout::no_wrap(),
+        Pickable::IGNORE,
+    ));
+    if let Some(tag) = dynamic {
+        entity.insert(tag);
+    }
+}
+
+fn control(parent: &mut ChildSpawnerCommands, font: &TextFont, action: Control) {
+    parent
+        .spawn((
+            Button,
+            action,
+            theme::Style::Optical,
+            Node {
+                height: px(24),
+                flex_basis: px(0),
+                flex_grow: 1.0,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect {
+                    bottom: px(2),
+                    ..UiRect::all(px(1))
+                },
+                ..default()
+            },
+            BorderColor::all(theme::FRAME),
+            BackgroundColor(theme::OPTICAL.button),
+        ))
+        .with_children(|p| {
+            text(
+                p,
+                font,
+                "",
+                12.5,
+                16.,
+                theme::TEXT,
+                Some(Label::Tab(action)),
+            )
+        });
+}
+
+fn chart(parent: &mut ChildSpawnerCommands, chart: Chart, height: f32) {
+    parent.spawn((
+        chart,
+        Button,
+        ImageNode::default(),
+        RelativeCursorPosition::default(),
+        Node {
+            width: px(SIDE),
+            height: px(height),
+            flex_shrink: 0.,
+            overflow: Overflow::clip(),
+            ..default()
+        },
+    ));
+}
+
+pub(crate) fn build(parent: &mut ChildSpawnerCommands, data: &TextFont) {
+    parent
+        .spawn((
+            Scope,
+            panel::HitIsland,
+            RelativeCursorPosition::default(),
+            Node {
+                display: Display::None,
+                width: px(WIDTH),
+                height: px(HEIGHT),
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.,
+                padding: UiRect::axes(px(10), px(5)),
+                row_gap: px(4),
+                border: UiRect {
+                    left: px(2),
+                    ..UiRect::all(px(1))
+                },
+                ..default()
+            },
+            BackgroundColor(theme::OPTICAL.panel.with_alpha(0.94)),
+            BorderColor {
+                left: theme::CYAN,
+                ..BorderColor::all(theme::OPTICAL.frame)
+            },
+        ))
+        .with_children(|scope| {
+            let row = |gap| Node {
+                width: px(CONTENT),
+                column_gap: px(gap),
+                ..default()
+            };
+            scope
+                .spawn((row(4.), Pickable::IGNORE))
+                .with_children(|buttons| {
+                    for slice in Slice::TABS {
+                        control(buttons, data, Control::Filter(slice));
+                    }
+                    control(buttons, data, Control::Peak);
+                });
+            scope
+                .spawn((row(8.), Pickable::IGNORE))
+                .with_children(|plots| {
+                    let column = || Node {
+                        width: px(SIDE),
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    };
+                    plots
+                        .spawn((column(), Pickable::IGNORE))
+                        .with_children(|p| {
+                            text(
+                                p,
+                                data,
+                                "ПЛАН   ·   СЕВЕР СВЕРХУ",
+                                11.5,
+                                16.,
+                                theme::INSTRUMENT,
+                                None,
+                            );
+                            chart(p, Chart::Plan, SIDE);
+                        });
+                    plots
+                        .spawn((column(), Pickable::IGNORE))
+                        .with_children(|p| {
+                            text(
+                                p,
+                                data,
+                                "З    РАЗРЕЗ ОТ ПОВЕРХНОСТИ    В",
+                                11.5,
+                                16.,
+                                theme::INSTRUMENT,
+                                None,
+                            );
+                            chart(p, Chart::Section, 98.);
+                            text(p, data, "", 12., 20., theme::TEXT, Some(Label::Probe));
+                            for j in 0..3 {
+                                text(p, data, "", 13., 19., theme::TEXT, Some(Label::Bed(j)));
+                            }
+                        });
+                });
+            text(
+                scope,
+                data,
+                "ЛКМ на плане — проба    ·    Разрез или PgUp / PgDn — срез",
+                12.,
+                16.,
+                theme::INSTRUMENT,
+                None,
+            );
+        });
+}
+
+pub(crate) fn subtitle(b: &GeoBeacon) -> String {
+    format!(
+        "Радиус {} м   ·   Помехи после {} м   ·   Оценка всей зоны",
+        b.radius_cells / 10,
+        b.clear_radius_f as i32 / 10
+    )
+}
+
+fn tab(view: View, action: Control) -> String {
+    let Control::Filter(slice) = action else {
+        return if view.peak.is_some() {
+            "К пику"
+        } else {
+            "К зонду"
+        }
+        .into();
+    };
+    if slice == Slice::All || !view.calibrated {
+        return slice.name().into();
+    }
+    let from = (slice as i32 - 1) * view.grid.interval / 10;
+    format!("{}–{} м", from, from + view.grid.interval / 10)
+}
+
+fn readout(view: View, label: Label) -> (String, Color) {
+    if let Label::Tab(action) = label {
+        return (tab(view, action), theme::TEXT);
+    }
+    let Some((i, col)) = view.focus.and_then(|i| view.visible(i).map(|c| (i, c))) else {
+        return (
+            if matches!(label, Label::Probe) {
+                "Нет пробы".into()
+            } else {
+                String::new()
+            },
+            theme::MUTED,
+        );
+    };
+    let fringe = col.dist > view.clear;
+    if matches!(label, Label::Probe) {
+        let kind = if Some(i) == view.peak {
+            "Пик"
+        } else {
+            "Проба"
+        };
+        let status = if fringe {
+            "помехи"
+        } else {
+            "сверху вниз"
+        };
+        return (
+            format!("{kind}   ·   {status}"),
+            if fringe { theme::AMBER } else { theme::TEXT },
+        );
+    }
+    let Label::Bed(j) = label else { unreachable!() };
+    let Some((mat, bed)) = view.beds(i, *col).nth(j) else {
+        let no_ore = j == 0 && !fringe;
+        return (
+            if no_ore {
+                "Пластов не видно".into()
+            } else {
+                String::new()
+            },
+            theme::MUTED,
+        );
+    };
+    let from = col.surface - bed.y_hi;
+    let to = col.surface - bed.y_lo;
+    let depth = if view.calibrated && !fringe {
+        format!("~{:.1}–{:.1} м", from as f32 * 0.1, to as f32 * 0.1).replace('.', ",")
+    } else {
+        view.grid.level(from).name().to_lowercase()
+    };
+    let ink = if view.slice.includes(view.grid.layers(col.surface, bed)) {
+        stratum_color(mat)
+    } else {
+        theme::MUTED
+    };
+    (format!("{}   {depth}", stratum_short_name_ru(mat)), ink)
+}
+
+fn layout(viewport: Vec2, drawer: bool) -> Option<(PositionType, Val, Val)> {
+    if viewport.y >= SHORT {
+        Some((PositionType::Relative, Val::Auto, Val::Auto))
+    } else if drawer && viewport.x < 16. + WIDTH * 2. + 8. + 368. {
+        None
+    } else {
+        Some((PositionType::Absolute, px(WIDTH + 8.), px(0)))
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn refresh(
+    geo: Res<GeoScanState>,
+    mining: Res<mining_regions::ToolState>,
+    scene: Res<Scene>,
+    panel: Option<Res<panel::Panel>>,
+    scale: Option<Res<UiScale>>,
+    windows: Query<&Window>,
+    mut roots: Query<&mut Node, With<Scope>>,
+    mut charts: Query<(&Chart, &mut ImageNode)>,
+    mut buttons: Query<(
+        &Control,
+        &Interaction,
+        &mut BorderColor,
+        &mut BackgroundColor,
+    )>,
+    mut labels: Query<(&Label, &mut Text, &mut TextColor)>,
+    mut images: ResMut<Assets<Image>>,
+    mut stamp: Local<Option<Stamp>>,
+) {
+    let Ok(mut root) = roots.single_mut() else {
+        return;
+    };
+    let size = windows
+        .iter()
+        .next()
+        .map_or(Vec2::new(1920., 1080.), |w| w.size());
+    let viewport = size / scale.map_or(1., |s| s.0.max(0.01));
+    let active = geo
+        .selected()
+        .filter(|_| !geo.placing_beacon && !mining.active_tool);
+    let place = layout(viewport, panel.is_some_and(|p| p.drawer != 0));
+    let (Some(b), Some((position, left, bottom))) = (active, place) else {
+        if root.display != Display::None {
+            root.display = Display::None;
+        }
+        return;
+    };
+    if root.display != Display::Flex
+        || root.position_type != position
+        || root.left != left
+        || root.bottom != bottom
+    {
+        root.display = Display::Flex;
+        root.position_type = position;
+        root.left = left;
+        root.bottom = bottom;
+    }
+    let view = View::new(b);
+    for (control, &interaction, mut border, mut bg) in &mut buttons {
+        let on = *control == Control::Filter(view.slice);
+        let frame = BorderColor {
+            bottom: if on {
+                theme::CYAN
+            } else {
+                theme::OPTICAL.frame
+            },
+            ..BorderColor::all(if interaction == Interaction::None {
+                theme::OPTICAL.frame
+            } else {
+                theme::CYAN
+            })
+        };
+        if *border != frame {
+            *border = frame;
+        }
+        let fill = theme::Style::Optical.button(interaction, on);
+        if bg.0 != fill {
+            bg.0 = fill;
+        }
+    }
+    let next = Stamp {
+        generation: scene.generation,
+        beacon: b.id,
+        revision: b.scope.revision,
+        reveal: b.reveal_r,
+        slice: view.slice,
+        focus: view.focus,
+    };
+    if *stamp == Some(next) {
+        return;
+    }
+    for (&chart, mut node) in &mut charts {
+        let image = plot::render(view, chart);
+        // ImageNode defaults to Bevy's shared transparent texture. Never
+        // overwrite that built-in when publishing the first pair of charts.
+        if stamp.is_some() && images.contains(&node.image) {
+            *images.get_mut(&node.image).unwrap() = image;
+        } else {
+            node.image = images.add(image);
+        }
+    }
+    *stamp = Some(next);
+    for (&tag, mut text, mut color) in &mut labels {
+        let (value, ink) = readout(view, tag);
+        if text.0 != value {
+            text.0 = value;
+        }
+        if color.0 != ink {
+            color.0 = ink;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "scope_tests.rs"]
+mod tests;

@@ -110,6 +110,30 @@ class CaptureTest(unittest.TestCase):
                     invoke(**bad)
             self.assertEqual(run.call_count, 3)
 
+    def test_geological_slices_keep_same_camera_save_and_battle_hud(self):
+        from unittest.mock import patch
+        root = self.log.parent
+        pose = (1177, 441, 823, 842, 32, 427, 0, 41)
+        def capture_slice(tier, layer):
+            capture.capture_scene(root/"physical.bin", "client", root/"out", "golden",
+                                  {"cut": pose}, "1920,1080", load_snapshot=True, hud=True,
+                                  geo_tier=tier, geo_slice=layer)
+        with patch.object(capture, "run_capture", side_effect=RuntimeError("captured")) as run:
+            for layer in ("top", "mid", "deep"):
+                with self.assertRaisesRegex(RuntimeError, "^captured$"):
+                    capture_slice(2, layer)
+                cmd, env, _ = run.call_args.args
+                self.assertEqual(env["RTS_VOX_WORLD_CAMERA"], ",".join(map(str, pose)))
+                self.assertIn("--load", cmd)
+                self.assertIn("--paused", cmd)
+                self.assertIn("--geo-beacon-demo-t2", cmd)
+                self.assertNotIn("--clean-capture", cmd)
+                self.assertEqual(cmd[cmd.index("--geo-slice")+1], layer)
+            for tier, layer in [(0, "top"), (1, "other")]:
+                with self.assertRaises(ValueError):
+                    capture_slice(tier, layer)
+            self.assertEqual(run.call_count, 3)
+
     def test_rail_views_record_the_same_save_and_reject_a_moving_source(self):
         import json
         import struct
