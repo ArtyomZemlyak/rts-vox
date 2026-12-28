@@ -170,6 +170,67 @@ fn certify_half(g: &dyn Generator, lo: [u32; 3], hi: [u32; 3]) -> Option<bool> {
     mat.map(|m| m != AIR)
 }
 
+/// During a paged build, 64 by 32 columns share one scratch buffer.
+/// Retain a proof for each aligned 8 by 8 floor tile while materials
+/// are live. A missing point leaves its entire tile for the exact reader.
+pub(super) type FloorPass<'a> = ([super::Mat; 2], &'a [OnceLock<super::FloorTile>]);
+
+#[derive(Clone, Copy)]
+struct FloorSpan {
+    bounds: [u16; 2],
+    bare: bool,
+    points: u8,
+}
+
+impl FloorSpan {
+    const EMPTY: Self = Self {
+        bounds: [u16::MAX, 0],
+        bare: true,
+        points: 0,
+    };
+
+    #[inline]
+    fn record(&mut self, base: usize, filled: &[super::Mat], yielding: [super::Mat; 2]) {
+        // The prefix ends at the highest solid cell, or is empty.
+        // A buried solid below base may yield. Do not guess its material.
+        let mut n = filled.len();
+        while n > 0 && (filled[n - 1] == AIR || yielding.contains(&filled[n - 1])) {
+            n -= 1;
+        }
+        if n == 0 && base != 0 {
+            return;
+        }
+        let y = (base + n) as u16;
+        self.bounds = [self.bounds[0].min(y), self.bounds[1].max(y)];
+        self.bare &= n == filled.len();
+        self.points += 1;
+    }
+}
+
+#[inline]
+fn publish_floors(
+    (key, slots): FloorPass<'_>,
+    spans: &[FloorSpan; 8 * (MACRO_Z / 8)],
+    origin: [usize; 2],
+    extent: [usize; 2],
+    stride: usize,
+) {
+    let [x0, z0] = origin;
+    let [width, depth] = extent;
+    for z in (0..depth).step_by(8) {
+        for x in (0..width).step_by(8) {
+            let span = spans[z + x / 8];
+            if usize::from(span.points) != (width - x).min(8) * (depth - z).min(8) {
+                continue;
+            }
+            let flat = (span.bare && span.bounds[0] == span.bounds[1]).then_some(span.bounds[0]);
+            let slot = (z0 + z) / 8 * stride + (x0 + x) / 8;
+            let result = slots[slot].set((key, span.bounds, flat, span.bare));
+            debug_assert!(result.is_ok(), "overlapping floor tiles");
+        }
+    }
+}
+
 struct BandOut {
     l1_band: Vec<u32>,
     macros: Vec<Arc<MacroBlock>>,
@@ -326,6 +387,7 @@ impl Pages {
         [nx, ny, nz]: [u32; 3],
         g: &(dyn Generator + Send + Sync),
         threads: usize,
+        floor: Option<FloorPass<'_>>,
     ) -> (Self, Vec<u16>) {
         let [nxu, nyu, nzu] = [nx as usize, ny as usize, nz as usize];
         let mut ceiling = vec![0u16; nxu * nzu];
@@ -440,6 +502,8 @@ impl Pages {
                         row[..z_len].fill(0);
                     }
 
+                    let mut spans = [FloorSpan::EMPTY; 8 * (MACRO_Z / 8)];
+                    let mut highest_top = sy0;
                     // Fill each 32-voxel X half across `[common_lo .. common_hi)`.
                     let halves: [(usize, usize, usize, usize, usize); 2] = [
                         (x0, w0, 0, lo0, hi0),
@@ -449,6 +513,7 @@ impl Pages {
                     {
                         let hmask = ((1u64 << hw) - 1) << hshift;
                         let cert_solid_end = (hlo * MACRO_Y).min(sy1);
+                        highest_top = highest_top.max(cert_solid_end);
                         for row in &mut scratch[sy0..cert_solid_end] {
                             for w in &mut row[..z_len] {
                                 *w |= hmask;
@@ -466,30 +531,43 @@ impl Pages {
                             let hy0 = hlo * MACRO_Y;
                             let hy1 = (hhi * MACRO_Y).min(nyu);
                             let hlen = hy1 - hy0;
-                            let base_top = hy0 as u16;
                             for lz in 0..z_len {
                                 let z = z0 + lz;
                                 let ceil_row = (z - band_z0) * nxu;
                                 for lx in 0..hw {
                                     let x = hx0 + lx;
                                     let bit = 1u64 << (hshift + lx);
-                                    g.column(x as u32, z as u32, hy0 as u32, &mut col[..hlen]);
+                                    let n = g.column_prefix(
+                                        x as u32, z as u32, hy0 as u32, &mut col[..hlen],
+                                    );
+                                    let written = &col[..hlen][..n];
                                     let mut highest: Option<usize> = None;
-                                    for (dy, &m) in col[..hlen].iter().enumerate() {
+                                    for (dy, &m) in written.iter().enumerate() {
                                         if m != AIR {
                                             scratch[hy0 + dy][lz] |= bit;
                                             highest = Some(dy);
                                         }
                                     }
-                                    ceil_band[ceil_row + x] =
-                                        highest.map_or(base_top, |dy| (hy0 + dy + 1) as u16);
+                                    let used = highest.map_or(0, |dy| dy + 1);
+                                    let top = hy0 + used;
+                                    highest_top = highest_top.max(top);
+                                    ceil_band[ceil_row + x] = top as u16;
+                                    if let Some((key, _)) = floor {
+                                        let tile = lz / 8 * 8 + (hshift + lx) / 8;
+                                        spans[tile].record(hy0, &written[..used], key);
+                                    }
                                 }
                             }
                         }
                     }
 
+                    if let Some(pass) = floor {
+                        publish_floors(pass, &spans, [x0, z0], [x_len, z_len], nxu.div_ceil(8));
+                    }
+
+                    // Slots start empty. Do not pack known air again.
                     let mut prev_mixed: Option<(usize, Arc<MacroBlock>)> = None;
-                    for my_idx in common_lo..common_hi {
+                    for my_idx in common_lo..highest_top.div_ceil(MACRO_Y) {
                         let y_base = my_idx * MACRO_Y;
                         let y_len = (nyu - y_base).min(MACRO_Y);
                         let slot = (local_mz * my + my_idx) * wx + xw;
@@ -1234,8 +1312,9 @@ impl Occupancy {
         size: [u32; 3],
         g: &(dyn Generator + Send + Sync),
         threads: usize,
+        floor: Option<FloorPass<'_>>,
     ) -> (Self, Vec<u16>) {
-        let (pages, ceiling) = Pages::build_with_ceiling(size, g, threads);
+        let (pages, ceiling) = Pages::build_with_ceiling(size, g, threads, floor);
         (Self::Paged(Box::new(pages)), ceiling)
     }
 
@@ -1521,8 +1600,8 @@ mod tests {
         threads: usize,
     ) -> World {
         let gen: Arc<dyn Generator + Send + Sync> = Arc::from(g);
-        let (bits, ceiling) = Occupancy::build_paged([nx, ny, nz], gen.as_ref(), threads);
-        World::with_occupancy([nx, ny, nz], max_edits, gen, bits, ceiling)
+        let (bits, ceiling) = Occupancy::build_paged([nx, ny, nz], gen.as_ref(), threads, None);
+        World::with_occupancy([nx, ny, nz], max_edits, gen, bits, ceiling, None)
     }
 
     fn assert_matches(world: &World, other: &World) {
@@ -1733,6 +1812,138 @@ mod tests {
         }
     }
 
+    fn paged_with_floors<G: Generator + Send + Sync + 'static>(
+        size: [u32; 3],
+        field: G,
+        key: [Mat; 2],
+        threads: usize,
+    ) -> World {
+        let gen: Arc<dyn Generator + Send + Sync> = Arc::new(field);
+        let floors = World::empty_floor_tiles(size[0], size[2]);
+        let (bits, ceiling) =
+            Occupancy::build_paged(size, gen.as_ref(), threads, Some((key, floors.as_slice())));
+        World::with_occupancy(size, 128, gen, bits, ceiling, Some(floors))
+    }
+
+    #[test]
+    fn occupied_prefix_reuses_complete_tiles_without_reusing_sky_or_another_profile() {
+        struct Sparse(OverhangTerrain);
+        impl Generator for Sparse {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                self.0.material(x, y, z)
+            }
+            fn column_prefix(&self, x: u32, z: u32, y0: u32, out: &mut [Mat]) -> usize {
+                self.column(x, z, y0, out);
+                let end = out.iter().rposition(|&m| m != AIR).map_or(0, |i| i + 1);
+                // Recycled scratch may contain solids all the way to the sky.
+                out[end..].fill(9);
+                end
+            }
+            fn uniform_chunk(&self, a: [u32; 3], b: [u32; 3]) -> Option<Mat> {
+                self.0.uniform_chunk(a, b)
+            }
+        }
+        let [nx, ny, nz] = [149, 131, 69];
+        let key = [2, 4];
+        let dense = World::new(
+            nx,
+            ny,
+            nz,
+            128,
+            Box::new(OverhangTerrain { certify: false }),
+        );
+        dense.prepare_navigation(key);
+        for threads in [1, 3] {
+            let paged = paged_with_floors(
+                [nx, ny, nz],
+                Sparse(OverhangTerrain { certify: true }),
+                key,
+                threads,
+            );
+            assert_matches(&dense, &paged);
+            // No solid prefix was certified, so every material down to
+            // y=0 was available. Partial border tiles also get an answer.
+            for tz in 0..nz.div_ceil(8) {
+                for tx in 0..nx.div_ceil(8) {
+                    let p = paged.prepared_floor_tile_detail(tx, tz, key);
+                    assert_eq!(
+                        p,
+                        dense.prepared_floor_tile_detail(tx, tz, key),
+                        "{tx} {tz}"
+                    );
+                    assert!(p.is_some());
+                }
+            }
+            paged.prepare_navigation(key);
+            let cold = paged.pristine_reader_for_navigation(128, [1, 4]).unwrap();
+            assert!(cold.prepared_floor_tile(0, 0, key).is_none());
+            cold.prepare_navigation([1, 4]);
+            assert_eq!(
+                cold.prepared_floor_tile(0, 0, [1, 4]),
+                dense.floor_tile(0, 0, [1, 4])
+            );
+
+            let mut reader = paged.pristine_reader_for_navigation(128, key).unwrap();
+            let old = paged.prepared_floor_tile_detail(7, 3, key);
+            assert_eq!(reader.prepared_floor_tile_detail(7, 3, key), old);
+            reader.prepare_navigation(key);
+            reader.queue_edit(Edit::put(63, 113, 31, 3));
+            reader.flush();
+            reader.refresh_dirty_floor_tiles(key);
+            assert_eq!(reader.prepared_floor_tile(7, 3, key).unwrap()[1], 114);
+            assert_eq!(paged.prepared_floor_tile_detail(7, 3, key), old);
+            assert!(!paged.solid(63, 113, 31));
+            assert!(reader.pristine_reader_for_navigation(128, key).is_none());
+        }
+    }
+
+    #[test]
+    fn occupied_prefix_never_guesses_a_floor_below_the_material_interval() {
+        struct Slab;
+        impl Generator for Slab {
+            fn material(&self, x: u32, y: u32, _: u32) -> Mat {
+                match (x, y) {
+                    (_, 0..=31) => 1,
+                    (0..=7, 32..=41) => 4,
+                    (8..=15, 32..=37) => 2,
+                    (8..=15, 41) => 4,
+                    _ => AIR,
+                }
+            }
+            fn uniform_box(&self, a: [u32; 3], b: [u32; 3]) -> Option<Mat> {
+                if b[1] <= 32 {
+                    Some(1)
+                } else if a[0] >= 32 || a[1] >= 64 {
+                    Some(AIR)
+                } else {
+                    None
+                }
+            }
+        }
+        let key = [4, 5];
+        let paged = paged_with_floors([129, 129, 35], Slab, key, 2);
+        // The first 8 columns fully cover certified ground in yielding
+        // material. In the second eight the stone was generated explicitly.
+        assert_eq!(paged.prepared_floor_tile(0, 0, key), None);
+        assert_eq!(
+            paged.prepared_floor_tile_detail(1, 0, key),
+            Some(([38, 38], false))
+        );
+        assert_eq!(paged.prepared_floor_tile(4, 0, key), None);
+        paged.prepare_navigation(key);
+        let dense = World::new(129, 129, 35, 128, Box::new(Slab));
+        dense.prepare_navigation(key);
+        assert_matches(&dense, &paged);
+        for z in 0..35u32.div_ceil(8) {
+            for x in 0..129u32.div_ceil(8) {
+                assert_eq!(
+                    dense.prepared_floor_tile_detail(x, z, key),
+                    paged.prepared_floor_tile_detail(x, z, key)
+                );
+            }
+        }
+    }
+
     #[test]
     fn fill_bits_paged_is_bit_exact_across_thread_counts_and_certificates() {
         // Deliberately non-multiple of 64 (X), 32/4 (Y), and 32/8 (Z):
@@ -1813,7 +2024,7 @@ mod tests {
         let nz = size[2] as usize;
 
         // 1. Empty -> Mixed -> Full/Tail -> Mixed -> Empty + free-list slot recycling!
-        let (mut occ, _) = Occupancy::build_paged(size, &AllAir, 2);
+        let (mut occ, _) = Occupancy::build_paged(size, &AllAir, 2, None);
         let baseline_empty_bytes = occ.bytes();
         {
             let Occupancy::Paged(p) = &occ else { panic!() };
@@ -1890,7 +2101,7 @@ mod tests {
         }
 
         // 2. Solid (TAG_FULL & TAG_TAIL) -> Mixed -> Solid recompaction, plus 4-aligned plane!
-        let (mut solid_occ, _) = Occupancy::build_paged(size, &AllRock, 2);
+        let (mut solid_occ, _) = Occupancy::build_paged(size, &AllRock, 2, None);
         {
             let Occupancy::Paged(p) = &solid_occ else { panic!() };
             assert_eq!(p.live_macro_blocks(), 0);

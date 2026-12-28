@@ -185,6 +185,14 @@ pub trait Generator: Send + Sync {
         false
     }
 
+    /// As in column(), but the suffix after the returned length is
+    /// guaranteed AIR. That suffix may still contain a previous column.
+    /// Paged builders need only the written prefix, including any holes.
+    fn column_prefix(&self, x: u32, z: u32, y0: u32, out: &mut [Mat]) -> usize {
+        self.column(x, z, y0, out);
+        out.len()
+    }
+
     /// Отрезок колонки разом. По умолчанию — повоксельный обход, чтобы
     /// простой генератор оставался в одну строку; настоящий генератор
     /// обязан её переопределить и вынести всё, что зависит только от
@@ -1923,6 +1931,27 @@ impl World {
         max_edits_per_tick: usize,
         g: Box<dyn Generator + Send + Sync>,
     ) -> World {
+        Self::generate([nx, ny, nz], max_edits_per_tick, g, None)
+    }
+
+    /// Same physical world as new(). Capture any exact 8x8 floor proofs
+    /// available during paged construction. prepare_navigation completes
+    /// the unknown tiles, neighbouring joins and capability blocks.
+    pub fn new_for_navigation(
+        size: [u32; 3],
+        max_edits_per_tick: usize,
+        g: Box<dyn Generator + Send + Sync>,
+        yielding: [Mat; 2],
+    ) -> World {
+        Self::generate(size, max_edits_per_tick, g, Some(yielding))
+    }
+
+    fn generate(
+        [nx, ny, nz]: [u32; 3],
+        max_edits_per_tick: usize,
+        g: Box<dyn Generator + Send + Sync>,
+        yielding: Option<[Mat; 2]>,
+    ) -> World {
         let threads = if u64::from(nx) * u64::from(nz) < FILL_PARALLEL_FROM {
             1
         } else {
@@ -1930,8 +1959,12 @@ impl World {
         };
         if Occupancy::should_page([nx, ny, nz]) {
             let gen: Arc<dyn Generator + Send + Sync> = Arc::from(g);
-            let (bits, ceiling) = Occupancy::build_paged([nx, ny, nz], gen.as_ref(), threads);
-            return Self::with_occupancy([nx, ny, nz], max_edits_per_tick, gen, bits, ceiling);
+            let slots = yielding.filter(|_| u16::try_from(ny).is_ok())
+                .map(|_| Self::empty_floor_tiles(nx, nz));
+            let floors = yielding.zip(slots.as_deref());
+            let (bits, ceiling) =
+                Occupancy::build_paged([nx, ny, nz], gen.as_ref(), threads, floors);
+            return Self::with_occupancy([nx, ny, nz], max_edits_per_tick, gen, bits, ceiling, slots);
         }
         let wx = nx.div_ceil(64);
         let bits = fill_bits(nx, ny, nz, wx, g.as_ref(), threads);
@@ -1977,7 +2010,7 @@ impl World {
         }
         let ceiling = fill_ceiling(nx, ny, nz, wx, &bits);
         let occ = Occupancy::from_dense_or_paged([nx, ny, nz], bits);
-        Self::with_occupancy([nx, ny, nz], max_edits_per_tick, Arc::from(g), occ, ceiling)
+        Self::with_occupancy([nx, ny, nz], max_edits_per_tick, Arc::from(g), occ, ceiling, None)
     }
 
     /// Build just the unchanged procedural base of a second reader, with
@@ -1994,7 +2027,29 @@ impl World {
             self.gen.clone(),
             self.bits.copy_for_reader(size),
             self.ceiling.clone(),
+            None,
         ))
+    }
+
+    /// A pristine replica may reuse exact bounds for the requested
+    /// yielding materials. Each OnceLock belongs to just one world so
+    /// later edits invalidate its own tiles only. Leave probe state,
+    /// joins, dirty queues and the completion flag to the new reader.
+    pub fn pristine_reader_for_navigation(
+        &self,
+        max_edits_per_tick: usize,
+        yielding: [Mat; 2],
+    ) -> Option<World> {
+        let reader = self.pristine_reader(max_edits_per_tick)?;
+        if self.floor_prepared.get().is_some() && self.dirty_floor_tiles.is_empty() {
+            for (slot, old) in reader.floor_tiles.iter().zip(&self.floor_tiles) {
+                if let Some(tile) = old.get().filter(|tile| tile.0 == yielding) {
+                    let installed = slot.set(*tile);
+                    debug_assert!(installed.is_ok());
+                }
+            }
+        }
+        Some(reader)
     }
 
     /// Optional, one-time conversion after loading a reader from a snapshot.
@@ -2003,12 +2058,19 @@ impl World {
         self.bits.compact([self.nx, self.ny, self.nz]);
     }
 
+    fn empty_floor_tiles(nx: u32, nz: u32) -> Vec<std::sync::OnceLock<FloorTile>> {
+        (0..nx.div_ceil(8) as usize * nz.div_ceil(8) as usize)
+            .map(|_| std::sync::OnceLock::new())
+            .collect()
+    }
+
     fn with_occupancy(
         [nx, ny, nz]: [u32; 3],
         max_edits_per_tick: usize,
         gen: Arc<dyn Generator + Send + Sync>,
         bits: Occupancy,
         ceiling: Vec<u16>,
+        floors: Option<Vec<std::sync::OnceLock<FloorTile>>>,
     ) -> World {
         let (cx, cy, cz) = (
             nx.div_ceil(CS as u32),
@@ -2037,9 +2099,7 @@ impl World {
             cy,
             bits,
             ceiling,
-            floor_tiles: (0..nx.div_ceil(8) as usize * nz.div_ceil(8) as usize)
-                .map(|_| std::sync::OnceLock::new())
-                .collect(),
+            floor_tiles: floors.unwrap_or_else(|| Self::empty_floor_tiles(nx, nz)),
             probe_floor_tiles: (0..nx.div_ceil(8) as usize * nz.div_ceil(8) as usize)
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
