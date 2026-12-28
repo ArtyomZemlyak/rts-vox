@@ -53,6 +53,49 @@ fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: V
 }
 
 #[test]
+fn rail_low_fall_rechecks_far_end_and_reopens_below_a_roof() {
+    use super::rail::SectionState;
+    let mut r = flat_rail_range([576, 128, 480], vec![], vec![]);
+    r.add_prebuilt_rail_for_test(&[[100, 16, 256], [420, 16, 256]], 1, true)
+        .unwrap();
+    let state = |r: &BlastRange, i: usize| {
+        r.rails.as_ref().unwrap().sections[i].as_ref().unwrap().state
+    };
+    let mut changed = nav::vehicle::Changed::default();
+    // Only the last 5.6 m of the 16 m section, far from the index corner.
+    changed.columns((200..256).flat_map(|x| (246..=266).map(move |z| [x, z])));
+    let layer = |r: &mut BlastRange, y: u32, add: bool| {
+        for x in 200..256 {
+            for z in 246..=266 {
+                if add {
+                    r.world.queue_edit(voxel::Edit::put(x, y, z, 6));
+                } else {
+                    r.world.queue_dig(x, y, z);
+                }
+            }
+        }
+        while r.world.has_pending_edits() {
+            r.world.flush();
+        }
+        r.invalidate_rail_from_changes(&changed);
+    };
+    layer(&mut r, 62, true);
+    assert_eq!(state(&r, 0), SectionState::Operational);
+    // Simulate a slab deposited after the spawning tick. The old isolated
+    // probes at +8 and +22 miss an obstacle filling cells +1 through +5.
+    for y in 17..=21 {
+        layer(&mut r, y, true);
+    }
+    assert_eq!(state(&r, 0), SectionState::Broken);
+    assert_eq!(state(&r, 1), SectionState::Operational);
+    for y in (17..=21).rev() {
+        layer(&mut r, y, false);
+    }
+    assert!(r.world.solid(232, 62, 256));
+    assert_eq!(state(&r, 0), SectionState::Operational);
+}
+
+#[test]
 fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
     use super::rail::{DepotOrder, RailDepotState, RailNetwork};
     use modding::range_economy::{MAX_BUILD_SECS, RangeEconomy};

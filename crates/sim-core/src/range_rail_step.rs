@@ -803,6 +803,9 @@ impl BlastRange {
                             sec.bbox_min[1].max(0) as u32 / cs,
                             sec.bbox_min[2].max(0) as u32 / cs,
                         ];
+                        // A single index key selects the section. invalidate_chunks
+                        // then walks every lane over [s0, s1]. Deposits from later
+                        // body landings reach this branch via world_changed.
                         dirty_chunks.insert(cmin);
                     }
                 }

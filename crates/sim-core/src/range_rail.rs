@@ -2485,11 +2485,17 @@ impl RailNetwork {
                         {
                             solid_bed += 1;
                         }
-                        // Check if rock cave-in or rubble blocked the tunnel/rail clearance envelope!
-                        let y_check = (cy + 8).min(world.ny as i32 - 1);
-                        let y_top = (cy + clear_h / 2).min(world.ny as i32 - 1);
-                        if world.solid(wx as u32, y_check as u32, wz as u32)
-                            || world.solid(wx as u32, y_top as u32, wz as u32)
+                        // Probe the running envelope continuously from the same
+                        // four-cell sill as track_headroom_clear. Use the cached
+                        // ceiling in the open and an exact bit query under roofs.
+                        let x = wx as u32;
+                        let z = wz as u32;
+                        let bottom = (cy + 4) as u32;
+                        let top = (cy + (clear_h / 2).max(8)) as u32;
+                        let ceiling = world.column_ceiling(x, z);
+                        if ceiling > bottom
+                            && (ceiling <= top + 1
+                                || world.any_solid_box([x, bottom, z], [x, top, z]))
                         {
                             blocked_clearance += 1;
                         }
