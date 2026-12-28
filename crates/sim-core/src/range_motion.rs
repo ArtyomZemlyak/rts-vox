@@ -17,6 +17,9 @@ mod flight;
 mod steering;
 #[path = "range_visibility.rs"]
 mod visibility;
+#[path = "range_route_smoothing.rs"]
+mod route_smoothing;
+pub(super) use route_smoothing::RouteHulls;
 #[path = "range_traffic.rs"]
 mod traffic_index;
 pub(super) use traffic_index::{HullNeighbors, LiveHulls, TrafficIndex};
@@ -7333,7 +7336,6 @@ impl Motion {
                         ) {
                             self.take_plan(plan);
                             self.smooth_accepted_path(w, b, others, rubble);
-                            self.sanitize_walker_waypoints(w, b, rubble);
                             return true;
                         }
                         if let Some(wp) = self.corridor_bypass_goal(
@@ -7384,7 +7386,6 @@ impl Motion {
                 ) {
                     self.take_plan(plan);
                     self.smooth_accepted_path(w, b, others, rubble);
-                    self.sanitize_walker_waypoints(w, b, rubble);
                     return !self.blocked;
                 }
             }
@@ -8021,207 +8022,6 @@ impl Motion {
         self.cursor = 0;
         self.unsmoothed_plan = false;
     }
-    fn smooth_accepted_path(
-        &mut self,
-        w: &World,
-        b: &UnitBody,
-        others: &[Obstacle],
-        rubble: &nav::vehicle::Rubble,
-    ) {
-        self.unsmoothed_plan = false;
-        self.segment_proofs.clear();
-        if self.cursor > 0 && self.cursor < self.path.len() {
-            self.path.drain(..self.cursor);
-            self.cursor = 0;
-        }
-        if self.path.len() < 2 {
-            return;
-        }
-        let mut shape = self.shape(b);
-        if !self.rigs.is_empty()
-            && !shape.wide_high_belly()
-            && (shape.half[0] < shape.support[0] || shape.half[1] < shape.support[1])
-        {
-            let pad = self.navigation.plan_margin;
-            for a in 0..2 {
-                shape.half[a] = shape.half[a].max(shape.support[a] + pad);
-            }
-        }
-        let own = Obstacle::of(self, b);
-        nav::vehicle::coarse::smooth_corridor_path_underpass(
-            w,
-            rubble,
-            shape,
-            self.coarse_config(),
-            self.underpass_ref,
-            [self.pos[0], self.pos[2]],
-            &mut self.path,
-            48,
-            |a, b_pt| {
-                let af = a.map(Fx::from_int);
-                let bf = b_pt.map(Fx::from_int);
-                !others.iter().any(|o| {
-                    if o.moving || !own.overlaps_obstacle(o) {
-                        return false;
-                    }
-                    let s_eff = own.effective_half(o);
-                    let radius = s_eff[0]
-                        .mul(s_eff[0])
-                        .add(s_eff[1].mul(s_eff[1]))
-                        .sqrt()
-                        .add(Fx::from_int(self.navigation.plan_margin));
-                    let mut o_box = *o;
-                    o_box.half = o.effective_half(&own);
-                    steering::near_preview_box(
-                        &o_box,
-                        [angle::cos(o.head), angle::sin(o.head)],
-                        af,
-                        bf,
-                        radius,
-                    )
-                })
-            },
-        );
-        if !others.is_empty() {
-            self.sanitize_walker_waypoints(w, b, rubble);
-        }
-        self.skip_ankle_waypoints();
-    }
-    fn smooth_coarse_path(
-        &mut self,
-        w: &World,
-        b: &UnitBody,
-        rubble: &nav::vehicle::Rubble,
-    ) {
-        self.unsmoothed_plan = false;
-        self.segment_proofs.clear();
-        if self.cursor > 0 && self.cursor < self.path.len() {
-            self.path.drain(..self.cursor);
-            self.cursor = 0;
-        }
-        if self.path.len() < 2 {
-            self.sanitize_walker_waypoints(w, b, rubble);
-            return;
-        }
-        let shape = self.shape(b);
-        nav::vehicle::coarse::smooth_corridor_path_underpass(
-            w,
-            rubble,
-            shape,
-            self.coarse_config(),
-            self.underpass_ref,
-            [self.pos[0], self.pos[2]],
-            &mut self.path,
-            48,
-            |_, _| true,
-        );
-        self.sanitize_walker_waypoints(w, b, rubble);
-        self.skip_ankle_waypoints();
-    }
-    fn sanitize_walker_waypoints(
-        &mut self,
-        w: &World,
-        b: &UnitBody,
-        rubble: &nav::vehicle::Rubble,
-    ) {
-        if self.rigs.is_empty() || self.path.is_empty() {
-            return;
-        }
-        let shape = self.shape(b);
-        if !shape.wide_high_belly() {
-            return;
-        }
-        let check_hip_cliff = self.leg_side_guard && shape.half[1] >= 120;
-        if !check_hip_cliff {
-            return;
-        }
-        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble).with_underpass_ref_opt(self.underpass_ref);
-        let max_drop = shape.step + 4;
-        let in_bounds = |p: [i32; 2]| {
-            p[0] >= EDGE
-                && p[1] >= EDGE
-                && p[0] < w.nx as i32 - EDGE
-                && p[1] < w.nz as i32 - EDGE
-        };
-        let has_hip_cliff = |p: [i32; 2], probe: &mut nav::vehicle::Probe<'_>| -> bool {
-            let c_fl = probe.floor(p[0], p[1]);
-            for [ox, oz] in [[-44, 0], [44, 0], [0, -44], [0, 44]] {
-                let sx = (p[0] + ox).clamp(1, w.nx as i32 - 2);
-                let sz = (p[1] + oz).clamp(1, w.nz as i32 - 2);
-                if c_fl - probe.floor(sx, sz) > max_drop {
-                    return true;
-                }
-            }
-            false
-        };
-        let nudges = [
-            [0, -16],
-            [0, 16],
-            [-16, 0],
-            [16, 0],
-            [0, -24],
-            [0, 24],
-            [-24, 0],
-            [24, 0],
-            [-16, -16],
-            [16, -16],
-            [-16, 16],
-            [16, 16],
-            [0, -32],
-            [0, 32],
-            [-32, 0],
-            [32, 0],
-        ];
-        let last_idx = self.path.len() - 1;
-        for i in self.cursor..last_idx {
-            let wp = self.path[i];
-            let refused = !in_bounds(wp)
-                || probe
-                    .geometry_pose(wp.map(Fx::from_int), self.drive.head, shape)
-                    .refused();
-            if !refused && !has_hip_cliff(wp, &mut probe) {
-                continue;
-            }
-            for [ox, oz] in nudges {
-                let alt = [wp[0] + ox, wp[1] + oz];
-                if in_bounds(alt)
-                    && !probe
-                        .geometry_pose(alt.map(Fx::from_int), self.drive.head, shape)
-                        .refused()
-                    && !has_hip_cliff(alt, &mut probe)
-                {
-                    self.path[i] = alt;
-                    break;
-                }
-            }
-        }
-    }
-    fn skip_ankle_waypoints(&mut self) {
-        if self.rigs.is_empty() || self.drive.vel <= Fx::from_int(2) {
-            return;
-        }
-        let here = [self.pos[0], self.pos[2]];
-        let reach = Fx::from_int(self.navigation.cell_units + 6);
-        let reach_sq = reach.mul(reach);
-        while self.cursor + 1 < self.path.len() {
-            let wp0 = self.path[self.cursor].map(Fx::from_int);
-            let wp1 = self.path[self.cursor + 1].map(Fx::from_int);
-            let dx = here[0].sub(wp0[0]);
-            let dz = here[1].sub(wp0[1]);
-            let leg_x = wp1[0].sub(wp0[0]);
-            let leg_z = wp1[1].sub(wp0[1]);
-            if dx.mul(dx).add(dz.mul(dz)) > reach_sq
-                || dx.mul(leg_x).add(dz.mul(leg_z)) < Fx::ZERO
-            {
-                break;
-            }
-            self.cursor += 1;
-        }
-        if self.cursor > 0 && self.cursor < self.path.len() {
-            self.path.drain(..self.cursor);
-            self.cursor = 0;
-        }
-    }
     pub(super) fn can_retarget_in_stride(&self, to: [i32; 2]) -> bool {
         if !self.enabled
             || self.pilot.is_some()
@@ -8529,11 +8329,11 @@ impl Motion {
     /// `budget`, and take the answer up. Returns the work spent. The
     /// first call of a tick counts the tick as waited; a second round of
     /// the range's leftover passes no changes and counts nothing.
-    /// The terrain-only planner needs hull obstacles only on a fine fallback.
-    /// Build them at most once from this phase's frozen positions; a
-    /// fallback the range sets up unwalked needs none (ADR-691).
+    /// Successful paths only borrow frozen hulls for shortcut checks.
+    /// Materialise an owned obstacle list at most once on fine fallback
+    /// and never if the fallback is deferred (ADR-691).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn continue_coarse(
+    pub(super) fn continue_coarse_in(
         &mut self,
         w: &World,
         b: &UnitBody,
@@ -8544,6 +8344,7 @@ impl Motion {
         budget: u64,
         first: bool,
         full_tick_budget: bool,
+        hulls: RouteHulls<'_>,
     ) -> u64 {
         let Some(mut pending) = self.coarse.take() else {
             return 0;
@@ -8592,7 +8393,7 @@ impl Motion {
             CoarseAdvance::Planned(plan, from) => {
                 self.take_plan(plan);
                 self.take_up(from);
-                self.smooth_coarse_path(w, b, rubble);
+                self.smooth_corridor(w, b, rubble, hulls);
             }
             CoarseAdvance::Refused(entry) => {
                 // A refusal hands the order to the fine planner, exactly as
@@ -8607,6 +8408,24 @@ impl Motion {
         }
         spent
     }
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn continue_coarse(
+        &mut self,
+        w: &World,
+        b: &UnitBody,
+        others: impl FnOnce() -> Vec<Obstacle>,
+        rubble: &nav::vehicle::Rubble,
+        tick: u32,
+        changed: &nav::vehicle::Changed,
+        budget: u64,
+        first: bool,
+        full_tick_budget: bool,
+    ) -> u64 {
+        self.continue_coarse_in(
+            w, b, others, rubble, tick, changed, budget, first, full_tick_budget, RouteHulls::default(),
+        )
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_coarse_round0(
         &mut self,
@@ -8617,6 +8436,7 @@ impl Motion {
         changed: &nav::vehicle::Changed,
         budget: u64,
         full_tick_budget: bool,
+        hulls: RouteHulls<'_>,
     ) -> PreparedCoarse {
         let Some(mut pending) = self.coarse.take() else {
             return PreparedCoarse::Done { spent: 0 };
@@ -8662,7 +8482,7 @@ impl Motion {
             CoarseAdvance::Planned(plan, from) => {
                 self.take_plan(plan);
                 self.take_up(from);
-                self.smooth_coarse_path(w, b, rubble);
+                self.smooth_corridor(w, b, rubble, hulls);
                 PreparedCoarse::Done { spent }
             }
             CoarseAdvance::Refused(entry) => PreparedCoarse::HandOver {

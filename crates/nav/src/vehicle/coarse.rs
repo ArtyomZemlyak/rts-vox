@@ -194,7 +194,20 @@ pub fn corridor_segment_clear(
     a: [i32; 2],
     b: [i32; 2],
 ) -> bool {
-    let mut ground = Ground::new(world, rubble, shape, cfg);
+    corridor_segment_clear_underpass(world, rubble, shape, cfg, None, a, b)
+}
+
+/// Use the planner's floor when testing a correction near a bridge or tunnel.
+pub fn corridor_segment_clear_underpass(
+    world: &World,
+    rubble: &Rubble,
+    shape: Shape,
+    cfg: Config,
+    underpass_ref: Option<(u32, u32)>,
+    a: [i32; 2],
+    b: [i32; 2],
+) -> bool {
+    let mut ground = Ground::new(world, rubble, shape, cfg).with_underpass_ref(underpass_ref);
     chord_clear(&mut ground, cfg, a, b)
 }
 

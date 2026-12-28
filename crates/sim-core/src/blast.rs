@@ -12758,6 +12758,9 @@ impl BlastRange {
                                         &changed,
                                         budget,
                                         full_tick_budget,
+                                        motion::RouteHulls::frozen(
+                                            &positions, id, gun_id, gun_obstacle.as_ref(),
+                                        ),
                                     );
                                     (id, out)
                                 })
@@ -12765,18 +12768,10 @@ impl BlastRange {
                         });
                     drop(unit_refs);
                     for (id, outcome) in outcomes {
-                        let others = || {
-                            let mut others = Vec::with_capacity(positions.len() + 1);
-                            others.extend(
-                                positions
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(i, _)| id == gun_id || *i != id)
-                                    .map(|(_, p)| *p)
-                                    .chain(gun_obstacle.filter(|_| id != gun_id)),
-                            );
-                            others
-                        };
+                        let hulls = motion::RouteHulls::frozen(
+                            &positions, id, gun_id, gun_obstacle.as_ref(),
+                        );
+                        let others = || hulls.fine_obstacles();
                         let u = if id == gun_id {
                             &mut self.gun
                         } else {
@@ -12824,20 +12819,12 @@ impl BlastRange {
                     if round == 1 && (budget == 0 || u.motion.coarse_waited().is_none()) {
                         continue;
                     }
-                    // No hull has committed motion yet. Only a fine fallback
-                    // reads this exact snapshot, with the same slot order.
-                    let others = || {
-                        let mut others = Vec::with_capacity(positions.len() + 1);
-                        others.extend(
-                            positions
-                                .iter()
-                                .enumerate()
-                                .filter(|(i, _)| id == gun_id || *i != id)
-                                .map(|(_, p)| *p)
-                                .chain(gun_obstacle.filter(|_| id != gun_id)),
-                        );
-                        others
-                    };
+                    // Both smoother and fine fallback see the same frozen
+                    // slots. Only a started fine fallback allocates a list.
+                    let hulls = motion::RouteHulls::frozen(
+                        &positions, id, gun_id, gun_obstacle.as_ref(),
+                    );
+                    let others = || hulls.fine_obstacles();
                     let u = if id == gun_id {
                         &mut self.gun
                     } else {
@@ -12847,7 +12834,7 @@ impl BlastRange {
                     // the tick's start allowance holds a whole slice, and
                     // sets it up unwalked past it (ADR-691).
                     u.motion.defer_fine(start_left < start_slice);
-                    let spent = u.motion.continue_coarse(
+                    let spent = u.motion.continue_coarse_in(
                         &self.world,
                         &u.body,
                         others,
@@ -12857,6 +12844,7 @@ impl BlastRange {
                         budget,
                         round == 0,
                         budget == self.navigation.global_work_per_tick,
+                        hulls,
                     );
                     if u.motion.walked_start() {
                         start_left -= start_slice;
