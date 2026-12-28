@@ -13856,8 +13856,17 @@ impl Motion {
         // A dry search is a block even if its tiny reachable pocket contains
         // several cells. Only recovery can change the next search start.
         // A search still walking is not a block: the hull is waiting.
+        // A tracked vehicle that already backed off can exhaust its search
+        // from the new position. The shared scheduler grants no start slot
+        // during the retry delay. Count that standstill against the remaining
+        // manoeuvres without starting a search or spending the queue's turn.
+        let waiting_after_escape = self.rigs.is_empty()
+            && self.escape > 0
+            && self.escape < ESCAPES
+            && self.escape_left == 0
+            && tick < self.next_plan;
         if self.needs_recovery
-            && (self.may_start || self.escape == 0)
+            && (self.may_start || self.escape == 0 || waiting_after_escape)
             && !self.searching()
             && self.destination.is_some()
             && self.path.is_empty()
@@ -16699,6 +16708,41 @@ mod tests {
         }
         assert!(touching > 1000 && apart > 1000);
     }
+    #[test]
+    fn tracked_recovery_advances_between_exhausted_searches_without_a_start_slot() {
+        let w = ground(0);
+        let body = voxel::unit::tank();
+        let mut m = Motion::new([200, 16, 300], RangeUnitKind::Tank, &body);
+        m.enabled = true;
+        m.destination = Some([430, 300]);
+        let delay = 4 * m.replan;
+        let threshold = m.navigation.recovery_ticks;
+        assert!(threshold + 1 < delay);
+        m.seed_recovery_for_test(1, false, true, delay);
+        m.recovery_origin = [Fx::from_int(140), m.pos[2]];
+        let mut saved = Blob::new();
+        m.save(&mut saved);
+        let mut restored = Motion::new([200, 16, 300], RangeUnitKind::Tank, &body);
+        assert!(restored.load(&mut Scan::new(&saved.v)));
+        let from = m.pos;
+        for tick in 0..=threshold + 1 {
+            for vehicle in [&mut m, &mut restored] {
+                assert!(!vehicle.wants_start(tick));
+                vehicle.allow_start(false);
+                step(vehicle, &w, &body, &[], tick);
+                assert!(!vehicle.started_search());
+                assert!(!vehicle.searching());
+                assert_eq!(vehicle.destination, Some([430, 300]));
+            }
+            assert_eq!(m.pos, restored.pos);
+            assert_eq!(m.search_pending(), restored.search_pending());
+            assert_eq!(m.recovery_state(), restored.recovery_state());
+        }
+        assert_eq!(m.escape, 2);
+        assert!(m.escape_left > 0);
+        assert!(m.pos[0] > from[0]);
+    }
+
     #[test]
     fn a_dry_reachable_pocket_resumes_recovery_after_loading() {
         let w = ground(0);
