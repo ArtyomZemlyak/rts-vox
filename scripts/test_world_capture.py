@@ -58,6 +58,43 @@ class CaptureTest(unittest.TestCase):
                     capture.capture_scene("scene", "exe", self.log.parent, "golden",
                                           {"zone": None}, "1920,1080", battle_frames=frames)
 
+    def test_linear_readback_requires_all_files_and_their_own_records(self):
+        size = 8*1280*720
+        folder = self.log.parent
+        paths = [folder / f"{index:04}.rgba16f" for index in range(2)]
+        proof = [f"METER_LINEAR index={index} stage=main rgba16f=1280x720 bytes={size}"
+                 for index in range(2)]
+        for path in paths:
+            with path.open("wb") as file:
+                file.truncate(size)
+        # Completion order may differ from capture order.
+        log = "\n".join(reversed(proof))
+        self.assertEqual(capture.linear_frames(folder, log, 2), paths)
+        for incomplete in ("", proof[1], "\n".join([proof[0]]*2), log+"\nMETER_LINEAR write failed"):
+            with self.assertRaises(ValueError):
+                capture.linear_frames(folder, incomplete, 2)
+        paths[1].write_bytes(b"short")
+        with self.assertRaises(ValueError):
+            capture.linear_frames(folder, log, 2)
+        paths[1].unlink()
+        with self.assertRaises(ValueError):
+            capture.linear_frames(folder, log, 2)
+
+    def test_linear_capture_is_explicit_and_needs_the_reference_card(self):
+        from unittest.mock import patch
+        output = self.log.parent
+        cam = (500, 530, 499, 500, 300, 500, 128)
+        basic = ("scene", "exe", output, "golden", {"a": cam, "b": cam}, "1280,720")
+        with self.assertRaises(ValueError):
+            capture.capture_scene(*basic, linear=True)
+        for enabled in (False, True):
+            with patch.dict(os.environ, {"RTS_VOX_METER_LINEAR": "1"}), \
+                    patch.object(capture, "run_capture", side_effect=RuntimeError("captured")) as run:
+                with self.assertRaisesRegex(RuntimeError, "captured"):
+                    capture.capture_scene(*basic, linear=enabled, meter=(500, 300, 500))
+                env = run.call_args.args[1]
+                self.assertEqual(env.get("RTS_VOX_METER_LINEAR"), "1" if enabled else None)
+
     def test_charge_replay_keeps_orders_weapon_and_one_tick_per_image(self):
         from unittest.mock import patch
         root = self.log.parent

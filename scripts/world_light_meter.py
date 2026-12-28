@@ -2,7 +2,8 @@
 
 Place the target on a flat 14.4 m wide and 9.6 m deep patch of natural terrain, clear of vegetation
 and existing shadows. Numbers are from the game's display-referred PNG after
-grading. They measure visible disagreement and are not an irradiance reading.
+grading. Add --linear for a second, simultaneous reading before gas, local
+exposure and tone mapping. Both are camera measurements. Neither is lux.
 """
 import argparse
 from hashlib import sha256
@@ -84,7 +85,7 @@ def chip_sampler(rgb, camera, centre):
     return sample
 
 
-def measure(rgb, camera=None, centre=None):
+def measure(rgb, camera=None, centre=None, *, decimals=2):
     h, w, channels = rgb.shape
     if w * 2 < 3 * h or channels != 3 or h < 256:
         raise ValueError(f"Expected a 3:2 or wider RGB capture at least 256 px high, got {rgb.shape}")
@@ -103,8 +104,8 @@ def measure(rgb, camera=None, centre=None):
         a = pixels(x, z)
         colour = np.median(a, axis=0)
         brightness = a @ [.2126, .7152, .0722]
-        return dict(pixels=len(a), rgb=colour.tolist(), y=round(float(np.median(brightness)), 2),
-                    spread=round(float(np.ptp(np.percentile(brightness, [10, 90]))), 2))
+        return dict(pixels=len(a), rgb=colour.tolist(), y=round(float(np.median(brightness)), decimals),
+                    spread=round(float(np.ptp(np.percentile(brightness, [10, 90]))), decimals))
 
     rows = []
     for side, z in (("lit", -24), ("shade", 24)):
@@ -113,11 +114,42 @@ def measure(rgb, camera=None, centre=None):
             soil, mesh = sample(x, z), sample(-x, z)
             fragment = sample(-48-x, z)
             rows.append(dict(side=side, reflectance=reflectance, terrain=soil, mesh=mesh,
-                             fragment=fragment, fragment_delta_y=round(fragment["y"]-mesh["y"], 2),
+                             fragment=fragment, fragment_delta_y=round(fragment["y"]-mesh["y"], decimals),
                              fragment_delta_rgb=[a-b for a, b in zip(fragment["rgb"], mesh["rgb"])],
-                             delta_y=round(soil["y"]-mesh["y"], 2),
+                             delta_y=round(soil["y"]-mesh["y"], decimals),
                              delta_rgb=[a-b for a, b in zip(soil["rgb"], mesh["rgb"])]))
     return rows
+
+
+def linear_card(rgb, camera=None, centre=None):
+    """Return full-range medians and a scale-independent inter-surface gap."""
+    if not np.isfinite(rgb).all():
+        raise ValueError("Nonfinite HDR light card")
+    rows = measure(rgb, camera, centre, decimals=8)
+    for row in rows:
+        y = [row[name]["y"] for name in ("terrain", "mesh", "fragment")]
+        if min(y) <= 0.:
+            raise ValueError("Cannot compare unlit or missing HDR samples")
+        row["gap_ev"] = round(float(np.log2(max(y)/min(y))), 6)
+    return dict(rows=rows, max_gap_ev=max(row["gap_ev"] for row in rows))
+
+
+def linear_report(folder, route, centre):
+    """The perspective pose is a visual check, not an orthographic chip ROI."""
+    frames, checks = {}, {}
+    for key, camera in route.items():
+        data = (folder / f"{key}.rgba16f").read_bytes()
+        if len(data) != 8 * 1280 * 720:
+            raise ValueError(f"{key} has the wrong HDR frame size")
+        frames[key] = sha256(data).hexdigest()
+        rgb = np.frombuffer(data, dtype="<f2").reshape(720, 1280, 4)[:, :, :3]
+        if key == "target":
+            checks[key] = linear_card(rgb)
+        elif key != "perspective":
+            checks[key] = linear_card(rgb, camera, centre)
+    return dict(frames=frames, cards=checks, stage="main_pass_before_gas",
+                format="1280x720 RGBA16F LE, top-left, tightly packed",
+                units="linear exposed scene RGB, inter-surface log2(max Y / min Y) in stops")
 
 
 def inspect(rows):
@@ -158,6 +190,8 @@ def options(argv=None):
     parser.add_argument("--survey", type=Path)
     parser.add_argument("--sweep", action="store_true",
                         help="Measure the same card at game pitch with matched eye and zoom pairs")
+    parser.add_argument("--linear", action="store_true",
+                        help="Also save the main pass RGBA16F and compare unclipped chip medians in stops")
     parser.add_argument("--path-tracing", action="store_true",
                         help="Require a live hardware path-lighting pass throughout each still route")
     parser.add_argument("--looks", choices=LIGHTS, nargs="+", default=LIGHTS)
@@ -188,7 +222,7 @@ def main():
     warnings = []
     for look in args.looks:
         capture_scene(scene, exe, out / look, look, route, "1280,720", zone=args.zone,
-                      meter=args.centre, survey=survey, path_tracing=args.path_tracing)
+                      meter=args.centre, survey=survey, path_tracing=args.path_tracing, linear=args.linear)
         png = out / look / "target.png"
         with Image.open(png) as img:
             rows = measure(np.asarray(img.convert("RGB")))
@@ -198,6 +232,10 @@ def main():
             result["path_lighting"] = path_evidence(log, len(route))
         result["images"] = {name: sha256((out / look / f"{name}.png").read_bytes()).hexdigest()
                             for name in route}
+        if args.linear:
+            result["linear"] = linear_report(out / look, route, args.centre)
+            for key, card in result["linear"]["cards"].items():
+                print(look, key, "worst linear spread (EV)", card["max_gap_ev"])
         report["looks"][look] = result
         warnings.extend(f"{look} {issue}" for issue in result["warnings"])
         for row in rows:

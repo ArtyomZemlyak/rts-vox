@@ -29,6 +29,28 @@ class TestLightMeter(unittest.TestCase):
         self.assertEqual(normal.centre, check.centre)
         self.assertEqual(meter.play_views(normal.centre), meter.play_views(check.centre))
 
+    def test_linear_card_accepts_values_above_display_white(self):
+        self.assertFalse(meter.options([]).linear)
+        self.assertTrue(meter.options(["--linear", "--path-tracing"]).linear)
+        # Uniform grey references across the entire range. World +X is on
+        # the left in the overhead frame. The rightmost strip is debris.
+        image = np.full((384, 640, 3), 2., np.float16)
+        image[:, 320:464] = 4.
+        image[:, 464:] = 8.
+        result = meter.linear_card(image)
+        self.assertEqual(len(result["rows"]), 6)
+        self.assertEqual(result["max_gap_ev"], 2.)
+        for row in result["rows"]:
+            self.assertEqual(row["terrain"]["y"], 2.)
+            self.assertEqual(row["mesh"]["y"], 4.)
+            self.assertEqual(row["fragment"]["y"], 8.)
+        scaled = meter.linear_card(image/1024.)
+        self.assertEqual(scaled["max_gap_ev"], 2.)
+        for bad in [0., -1., np.nan, np.inf]:
+            image[:, 464:] = bad
+            with self.assertRaises(ValueError):
+                meter.linear_card(image)
+
     def test_sweep_uses_open_road_and_honours_explicit_site(self):
         self.assertEqual(meter.options([]).centre, (5660, 272, 3220))
         self.assertEqual(meter.options(["--sweep"]).centre, (6256, 272, 3250))

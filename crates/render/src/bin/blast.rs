@@ -85,6 +85,8 @@ mod interaction_tests;
 mod knobs;
 #[path = "blast/light_meter.rs"]
 mod light_meter;
+#[path = "blast/meter_linear.rs"]
+mod meter_linear;
 #[path = "blast/water_probe.rs"]
 mod water_probe;
 #[path = "blast/world_aa.rs"]
@@ -2050,6 +2052,7 @@ fn main() {
     laboratory::training_spatial_register(&mut app);
     laboratory::register_support_markers(&mut app);
     if let Some(meter) = meter {
+        meter_linear::install(&mut app);
         app.insert_resource(meter).add_systems(
             PostUpdate,
             light_meter::publish

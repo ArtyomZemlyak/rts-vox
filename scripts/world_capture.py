@@ -129,11 +129,25 @@ def path_evidence(data, views):
     return state
 
 
+def linear_frames(folder, log, count):
+    """Match the native pre-composite readback with each paused card index."""
+    size = 8 * 1280 * 720
+    frames = sorted(Path(folder).glob("*.rgba16f"))
+    expected = [f"{i:04}" for i in range(count)]
+    records = [line for line in log.splitlines() if line.startswith("METER_LINEAR ")]
+    proof = [f"METER_LINEAR index={i} stage=main rgba16f=1280x720 bytes={size}"
+             for i in range(count)]
+    if (sorted(records) != sorted(proof) or [p.stem for p in frames] != expected
+            or any(p.stat().st_size != size for p in frames)):
+        raise ValueError("Missing or incomplete linear light card readback")
+    return frames
+
+
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
                   battle_frames=None, materials=None, water_contact=None,
                   load_snapshot=False, geo_tier=0, replay=None, geo_slice="all",
-                  path_tracing=False):
+                  path_tracing=False, linear=False):
     """Run one native load per light rig and verify every new PNG.
 
     With load_snapshot the path is a physical save. It owns its layout,
@@ -141,6 +155,10 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     replay=(ticks, weapon) advances an existing save once per captured
     image. A fresh battle would reset the stored orders and charges.
     """
+    if type(linear) is not bool or (linear and (
+            meter is None or dimensions != "1280,720" or len(route) < 2 or
+            battle_frames is not None or replay is not None or interval is not None)):
+        raise ValueError("Linear readback needs the paused 1280x720 light meter route")
     if type(path_tracing) is not bool or (path_tracing and (battle_frames is not None or replay is not None)):
         raise ValueError("Verified path lighting requires a still camera route")
     if load_snapshot and battle_frames is not None:
@@ -165,6 +183,9 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         fps, workers = min(15, fps), 1
     env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RTS_VOX_MODEL="mesh")
     env.pop("RTS_VOX_SHADER_DIR", None)
+    env.pop("RTS_VOX_METER_LINEAR", None)
+    if linear:
+        env["RTS_VOX_METER_LINEAR"] = "1"
     env.pop("RTS_VOX_RT_WATER", None)
     env.pop("RTS_VOX_PT", None)
     env.pop("RTS_VOX_PT_STEPS", None)
@@ -274,5 +295,11 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         for src in files:
             if png_size(src) != tuple(map(int, dimensions.split(","))):
                 raise ValueError(f"Unexpected resolution {png_size(src)} in {src}")
+        if linear:
+            raw = linear_frames(folder, data, len(files))
+            if [f.stem for f in files] != [p.stem for p in raw]:
+                raise ValueError("Linear light frames and PNGs came from different indices")
+            for src, name in zip(raw, names, strict=True):
+                src.replace(out / f"{name}.rgba16f")
         for src, name in zip(files, names, strict=True):
             src.replace(out / f"{name}.png")
