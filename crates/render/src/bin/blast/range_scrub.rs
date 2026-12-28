@@ -189,14 +189,18 @@ impl Bush {
     }
 }
 
-/// Broad, short bunches remain resident outside the fine 96 m ring. Two
-/// oblique fans rather than a camera-facing quad keep the footprint readable
-/// from the RTS view. The crown tilts with the surface at its root.
-fn emit_bunch(geo: &mut grass::TileGeometry, site: &Bush, fields: &GroundSurvey) {
-    emit_bunch_at(geo,site,plant_grade(fields,site.base[0],site.base[2]));
+/// Low scrub stays visible beyond the 96 m fine grass ring. The first
+/// branch sets the same heading as the ground contact stamp.
+fn emit_bunch(
+    geo: &mut grass::TileGeometry,
+    site: &Bush,
+    fields: &GroundSurvey,
+    floodplain: bool,
+) {
+    emit_bunch_at(geo, site, plant_grade(fields, site.base[0], site.base[2]), floodplain);
 }
 
-fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
+fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodplain: bool) {
     let r = |i| roll(site.seed, i);
     let [x, y, z] = site.base;
     let base = Vec3::new(x as f32 + 0.5, y as f32 - 0.84, z as f32 + 0.5);
@@ -231,17 +235,44 @@ fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
         0.91 + width * (0.41 + 0.42 * r(4))
     };
     let heading = site.bunch_heading();
-    let fans = if broad && site.radius>5.5 {3} else {2};
+    let fans = if broad && site.radius > 5.5 { 3 } else { 2 };
+    // Three equally tilted sprays close into a triangular rim from above.
+    // Keep an upright heart over the root and let two lower branches lean
+    // different distances. All three still use four vertices each.
+    let crown = floodplain && fans == 3;
     for i in 0..fans {
-        let angle = heading + (i as f32) * (1.91 + 0.74 * r(6));
+        let angle = heading + if crown {
+            match i {
+                0 => 0.,
+                1 => 1.31 + 1.14 * r(24),
+                _ => 3.52 + 1.54 * r(25),
+            }
+        } else {
+            i as f32 * (1.91 + 0.74 * r(6))
+        };
+        let rise = 0.84 + 0.33 * r(11 + i);
+        let lean = if i == 0 { 0.08 + 0.16 * r(26) } else { 0.39 + 0.25 * r(27 + i) };
+        let twist = (r(31 + i) - 0.5) * 0.34;
+        let reach = 0.58 + 0.23 * r(36 + i);
         let axis = Vec3::new(angle.sin(), 0., angle.cos());
         let wind = Vec3::new(-axis.z, 0., axis.x);
         let j = geo.positions.len() as u32;
         for (u, t) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
             let side = axis * (u * 2. - 1.);
-            let offset = width * (side * (0.27 + 0.52 * t) + wind * (0.033 + 0.49 * t));
+            let offset = if crown {
+                let lateral = (u * 2. - 1.) * (0.18 + (reach - 0.18) * t);
+                let bend = (lean + twist * (2. * u - 1.)) * t;
+                width * (axis * lateral + wind * bend)
+            } else {
+                width * (side * (0.27 + 0.52 * t) + wind * (0.033 + 0.49 * t))
+            };
             let slope_y = grade.dot(offset.xz());
-            let lift = height * t * (0.84 + 0.33 * r(11 + i)) + slope_y;
+            let lift = if crown {
+                let scale = [1.06, 0.89, 0.73][i as usize];
+                height * t * (rise + 0.39 * twist * (1. - 2. * u)) * scale + slope_y
+            } else {
+                height * t * rise + slope_y
+            };
             let pos = base + offset + Vec3::Y * lift;
             let above_ground = (pos.y - (y as f32 + slope_y)).max(0.0);
             let normal = (Vec3::Y + side * 0.44 + wind * 0.59 * t).normalize();
@@ -785,7 +816,7 @@ pub(super) fn publish(
             if roll(site.seed,19)<0.14 && site.size>4.9 {
                 bush.emit_on(geo, site.grade, false);
             } else {
-                emit_bunch_at(geo,&bush,site.grade);
+                emit_bunch_at(geo, &bush, site.grade, false);
             }
             // Small satellite tufts follow the cove instead of a uniform dot field.
             for k in 0..1+(site.seed>>24)%3 {
@@ -803,7 +834,7 @@ pub(super) fn publish(
                     radius:site.size*(0.62+0.31*roll(key,19)),
                     seed:key, moisture:site.moisture,
                 };
-                emit_bunch_at(geo,&child,slope);
+                emit_bunch_at(geo, &child, slope, false);
             }
         });
     if !reset && !damage && !paused_edit && (current || edits.is_empty()) {
@@ -864,7 +895,7 @@ pub(super) fn publish(
                         b.emit(&mut geo, fields, floodplain);
                     }
                     for b in &t.bunches {
-                        emit_bunch(&mut geo, b, fields);
+                        emit_bunch(&mut geo, b, fields, floodplain);
                     }
                 }
             }
@@ -1043,6 +1074,56 @@ mod tests {
     }
 
     #[test]
+    fn broad_scrub_keeps_a_central_spray_at_the_contact_stamp() {
+        let mut tested = 0;
+        for seed in 0..512 {
+            let b = Bush {
+                base: [6512, 523, 8056],
+                radius: 8.4,
+                moisture: 0.08,
+                seed,
+            };
+            let root = Vec3::new(6512.5, 523. - 0.84, 8056.5);
+            let mut reference = grass::TileGeometry::default();
+            emit_bunch_at(&mut reference, &b, Vec2::ZERO, false);
+            if reference.triangle_count() != 6 {
+                continue;
+            }
+            tested += 1;
+            for grade in [Vec2::ZERO, Vec2::new(0.55, -0.39), Vec2::new(-0.31, 0.62)] {
+                let mut g = grass::TileGeometry::default();
+                emit_bunch_at(&mut g, &b, grade, true);
+                assert_eq!(g.indices, reference.indices);
+                assert_eq!(g.uvs, reference.uvs);
+                let at = |i: usize| Vec3::from_array(g.positions[i]) - root;
+                let half = |i| (at(i) + at(i + 1)) * 0.5;
+                let (s, c) = b.bunch_heading().sin_cos();
+                let tangent = (at(1) - at(0)).xz().normalize();
+                assert!(tangent.dot(Vec2::new(s, c)) > 0.999);
+                let core = half(2).xz().length();
+                assert!(core > 0.1);
+                for i in [0, 4, 8] {
+                    assert!(half(i).length() < 0.002, "all sprays share the root");
+                    for j in i..i + 4 {
+                        let p = at(j);
+                        let height = p.y - grade.dot(p.xz());
+                        if j < i + 2 {
+                            assert!(height.abs() < 0.002);
+                        } else {
+                            assert!(height > 0.85);
+                        }
+                        assert!((g.uvs_b[j][0] - (height - 0.84).max(0.)).abs() < 0.002);
+                    }
+                    if i != 0 {
+                        assert!(half(i + 2).xz().length() > core * 1.59);
+                    }
+                }
+            }
+        }
+        assert!(tested >= 16);
+    }
+
+    #[test]
     fn perennial_bunches_are_stable_bounded_and_clear_the_road() {
         let map = world_quality::built_in();
         let generate = || {
@@ -1071,7 +1152,7 @@ mod tests {
                 moisture: 0.3,
                 seed,
             };
-            emit_bunch(&mut g, &bunch, &map);
+            emit_bunch(&mut g, &bunch, &map, true);
             assert_eq!(g.triangle_count(), 4);
             assert!(g.positions.iter().flatten().all(|v| v.is_finite()));
             assert!(g.uvs.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
