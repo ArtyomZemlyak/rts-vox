@@ -286,6 +286,27 @@ fn expedition_playthrough() {
     assert!(sim.units[..m.first_guard]
         .iter()
         .all(|u| u.motion.destination.is_none()));
+    // Opt-in evidence for native HUD, camera, replay and save-compatibility
+    // checks. Re-running a playthrough must never overwrite an old fixture.
+    let output = std::env::var_os("RTS_VOX_EXPEDITION_PROOF").map(std::path::PathBuf::from);
+    if let Some(path) = &output {
+        std::fs::create_dir(path).expect("choose a fresh parented proof directory");
+    }
+    let capture = |label: &str, game: &BlastRange| {
+        use std::io::Write;
+        let Some(path) = &output else { return };
+        let mut f = std::fs::File::create_new(path.join(format!("{label}.bin"))).unwrap();
+        f.write_all(&game.snapshot()).unwrap();
+        eprintln!(
+            "checkpoint {label} tick={} hash={:016x}",
+            game.tick,
+            game.state_hash()
+        );
+    };
+    capture("assembly", &sim);
+    let mut bore_started = false;
+    let mut intercepted = false;
+    let mut guarded = false;
     let mut previous = None;
     let mut saved = false;
     let mut returned = false;
@@ -304,6 +325,26 @@ fn expedition_playthrough() {
                 p.core_mass,
                 sim.units[m.carrier].at
             );
+        }
+        if !guarded && now.guards == 2 {
+            capture("breakthrough", &sim);
+            guarded = true;
+        }
+        if !bore_started && now.cutting {
+            capture("drill", &sim);
+            bore_started = true;
+        }
+        if !intercepted && now.intruder.is_some() && p.ticks > 0 && !returned {
+            capture("defend", &sim);
+            intercepted = true;
+        }
+        if sim.tick % (hz * 30) == 0 {
+            let carrier = &sim.units[m.carrier];
+            let armed = sim.units[2..m.first_guard]
+                .iter()
+                .filter(|u| u.status.alive && u.status.weapon)
+                .count();
+            eprintln!("tick={} escorts={} order={:?} intruder={:?} cutting={} destination={:?} block={:?} at={:?} hold={} sample={} retaliation={}",sim.tick,armed,sim.battle.actors[m.carrier].order,now.intruder,now.cutting,carrier.motion.destination,carrier.motion.blocked,carrier.at,p.ticks,p.core_mass,fought_back);
         }
         if let Some(guard) = now.next_guard {
             if previous != Some(guard) {
@@ -326,6 +367,7 @@ fn expedition_playthrough() {
                 }
             }
         } else if !saved && p.ticks >= m.ticks() / 2 {
+            capture("midpoint", &sim);
             let bytes = sim.snapshot();
             drop(sim);
             sim = BlastRange::restore(config, &bytes).unwrap();
@@ -340,6 +382,7 @@ fn expedition_playthrough() {
             assert!(p.core_mass > 0);
             assert!(sim.battle_order(m.carrier, Order::Move, Some(m.dock)));
             returned = true;
+            capture("delivery", &sim);
         }
         previous = now.next_guard;
         fought_back |= sim.battle.actors[m.waves[0].first..]
@@ -347,6 +390,15 @@ fn expedition_playthrough() {
             .any(|actor| actor.fired > 0);
         sim.step();
     }
+    capture(
+        if sim.battle.phase == Phase::Victory {
+            "victory"
+        } else {
+            "incomplete"
+        },
+        &sim,
+    );
+    eprintln!("terminal tick={} phase={:?} guarded={} cutting={} intercepted={} returned={} fought_back={} sample={}",sim.tick,sim.battle.phase,guarded,bore_started,intercepted,returned,fought_back,sim.expedition().unwrap().1.core_mass);
     assert_eq!(
         sim.battle.phase,
         Phase::Victory,
