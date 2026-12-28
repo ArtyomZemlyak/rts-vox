@@ -2261,9 +2261,7 @@ fn write_window_in_for(
     // the terrain's shadow rays (reserved presentation material 15): the root
     // and every segment in the frames the simulation posed them in (ADR-282).
     if had.is_none() {
-        for i in moving::cells(sim, &window) {
-            words[i / 8] = (words[i / 8] & !(15 << ((i % 8) * 4))) | (15 << ((i % 8) * 4));
-        }
+        moving::write_initial_shadows(sim, window, words, tops, &mut highest);
     }
     gas.window = window;
     // Occupancy restores moving bodies after a shift; only the newly exposed

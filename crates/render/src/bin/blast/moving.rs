@@ -2630,6 +2630,28 @@ pub(super) fn cells(sim: &BlastRange, window: &TerrainWindow) -> Vec<usize> {
     out.dedup();
     out
 }
+/// Populate both limits from the same clipped rows as material 15, including
+/// the range gun. A rotated segment can exceed its forward-mapped box.
+pub(super) fn write_initial_shadows(
+    sim: &BlastRange,
+    window: TerrainWindow,
+    words: &mut [u32],
+    tops: &mut [u16],
+    highest: &mut i32,
+) {
+    let index = WindowIndex::new(window);
+    let mut row = WindowRow::default();
+    for i in cells(sim, &window) {
+        if i >= row.end {
+            row = index.row(i);
+            *highest = (*highest).max(row.world_y + 1);
+        }
+        let top = &mut tops[row.column_base + (i - row.start)];
+        *top = (*top).max((row.world_y + 1) as u16);
+        let shift = (i % 8) * 4;
+        words[i / 8] = (words[i / 8] & !(15 << shift)) | (15 << shift);
+    }
+}
 fn radix_pass(input: &[usize], output: &mut [usize], counts: &mut [usize], shift: usize) {
     counts.fill(0);
     for &v in input {
@@ -2679,6 +2701,7 @@ struct WindowRow {
 
 impl WindowIndex {
     fn new(window: TerrainWindow) -> Self {
+        debug_assert!(window.origin.iter().all(|&a| a >= 0));
         Self {
             reciprocal: window.dims.map(|d| {
                 if d == 0 {
@@ -2983,17 +3006,6 @@ pub(super) fn finish_occupancy(
     let PreparedOccupancy { next, shifted } = prepared;
     gas.terrain_column_top
         .resize((window.dims[0] * window.dims[2]) as usize, 0);
-    // The moving bodies share the terrain volume. Keep its conservative top
-    // above their highest occupied cell so a later toroidal window shift can
-    // clear old shadows without scanning the rest of the empty sky.
-    for unit in &sim.units {
-        let (_, hi) = unit.bounds();
-        gas.params.terrain_origin.w = gas
-            .params
-            .terrain_origin
-            .w
-            .max((hi[1] + 1).min(window.span(1).end) as f32);
-    }
     if !shifted && next == v.occupied {
         v.scratch = next;
         return;
@@ -3005,12 +3017,16 @@ pub(super) fn finish_occupancy(
     // The mask merge visits ascending addresses. A whole row shares its
     // world Y/Z and column-top offset even when the window wraps in X.
     let mut row = WindowRow::default();
+    // The ceiling can only rise until the volume is replaced. A replacement
+    // forces shifted=true, visiting every occupied cell even at the same origin.
+    let mut ceiling = gas.params.terrain_origin.w as i32;
     packed::visit_changes(&v.occupied, &next, shifted, |i, occupied| {
         if i >= row.end {
             row = index.row(i);
         }
         let x = i - row.start;
         let m = if occupied {
+            ceiling = ceiling.max(row.world_y + 1);
             let top = &mut tops[row.column_base + x];
             *top = (*top).max((row.world_y + 1) as u16);
             15
@@ -3028,6 +3044,7 @@ pub(super) fn finish_occupancy(
         // Changed addresses are already ordered, including duplicates.
         append_dirty_word(&mut spans, i / 8);
     });
+    gas.params.terrain_origin.w = ceiling as f32;
     gas.publish_terrain(spans);
     v.scratch = std::mem::replace(&mut v.occupied, next);
 }
@@ -4629,6 +4646,56 @@ mod tests {
             })
             .collect();
         sim
+    }
+
+    #[test]
+    fn clipped_gun_sets_exact_shadow_ceiling_and_leaves_no_actor_on_exit() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.battle = false;
+        layout.unit_yaws = vec![0; layout.units.len()];
+        let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        sim.units.clear();
+        sim.gun = RangeUnit::of_kind(RangeUnitKind::Strider, [176, 48, 304]);
+        let window = TerrainWindow {
+            origin: [120, 32, 248],
+            dims: [120, 88, 104],
+        };
+        let mut gas = GasInput::default();
+        gas.window = window;
+        gas.terrain_words = Arc::new(vec![0; window.words()]);
+        let mut visual = Visual::default();
+        let indices = cells(&sim, &window);
+        let ceiling = indices
+            .iter()
+            .map(|&i| window.position(i)[1] + 1)
+            .max()
+            .unwrap();
+        assert!(ceiling > window.origin[1] + 1);
+        let mut tops = vec![0; (window.dims[0] * window.dims[2]) as usize];
+        let mut words = vec![0; window.words()];
+        let mut highest = 0;
+        write_initial_shadows(&sim, window, &mut words, &mut tops, &mut highest);
+        assert_eq!(highest, ceiling);
+        occupancy(&sim, &mut gas, &mut visual);
+        assert_eq!(gas.params.terrain_origin.w, ceiling as f32);
+        assert_eq!(*gas.terrain_words, words);
+        assert_eq!(gas.terrain_column_top, tops);
+        assert_eq!(i32::from(*tops.iter().max().unwrap()), ceiling);
+
+        // A raw window can replace the old one at the same origin.
+        gas.params.terrain_origin.w = 0.;
+        gas.terrain_words = Arc::new(vec![0; window.words()]);
+        replace_terrain(&mut visual);
+        occupancy(&sim, &mut gas, &mut visual);
+        assert_eq!(gas.params.terrain_origin.w, ceiling as f32);
+        assert_eq!(*gas.terrain_words, words);
+        sim.gun = RangeUnit::of_kind(RangeUnitKind::Strider, [320, 48, 304]);
+        occupancy(&sim, &mut gas, &mut visual);
+        assert!(visual.occupied.is_empty());
+        for i in indices {
+            assert_ne!((gas.terrain_words[i / 8] >> (4 * (i % 8))) & 15, 15);
+        }
     }
 
     #[test]
