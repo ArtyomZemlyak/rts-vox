@@ -36,7 +36,16 @@ pub(super) fn lead_eye(
     // Limit errors under braking by capping the advance to one tenth
     // of the frame. The actual demand still owns the horizontal axes.
     let frames = TERRAIN_WINDOW[2] as f32 / PREFETCH_STAGE_ROWS as f32;
-    Some(pose.translation + (slide * frames).clamp_length_max(0.10 * height))
+    let step = (slide * frames).clamp_length_max(0.10 * height);
+    // Sliding the orthographic view downhill can put the predicted ray
+    // origin inside the mountain. Extend that same ray back to eye level
+    // so the leading slope is still eligible. Keep the screen-space cap.
+    let lift = if step.y < 0. && ray.y <= -0.15 {
+        -ray * (step.y / ray.y)
+    } else {
+        Vec3::ZERO
+    };
+    Some(pose.translation + step + lift)
 }
 
 /// A replacement already in progress may cross another band before it
@@ -149,6 +158,19 @@ fn over_relief(
         }
         lo = hi;
     }
+    // A grazing first-person ray can skim right above a high plateau.
+    // Keep the ground under the camera in that case, without following
+    // distant mountains or discarding the horizontal look-ahead. Limit
+    // the gap so both eye and ground fit even after quantization.
+    if perspective {
+        if let Some(h) = height(eye) {
+            let room = (TERRAIN_WINDOW[1] as i32 - BAND) / 2;
+            if h >= low && (0.0..room as f32).contains(&(eye.y - h)) {
+                let rise = h.round() as i32 - base;
+                return [plain[0], base + (rise + BAND / 2) / BAND * BAND, plain[2]];
+            }
+        }
+    }
     plain
 }
 
@@ -246,6 +268,39 @@ mod tests {
             over_relief(eye, ray, true, old, 1024, |_| Some(600.)),
             [74, 592, 120]
         );
+    }
+
+    #[test]
+    fn horizon_above_a_plateau_keeps_its_floor_until_the_eye_is_clear() {
+        let eye = Vec3::new(900., 620., 340.);
+        let plain = [1320, 272, 340];
+        for pitch in [-0.015, 0., 0.04] {
+            let ray = Vec3::new(1., pitch, 0.).normalize();
+            let at = over_relief(eye, ray, true, plain, 1024, |_| Some(600.));
+            assert_eq!(at, [1320, 592, 340]);
+            assert_eq!(
+                over_relief(eye, ray, true, plain, 1024, |_| Some(500.)),
+                plain
+            );
+            assert_eq!(
+                over_relief(eye, ray, false, plain, 1024, |_| Some(600.)),
+                plain
+            );
+        }
+    }
+
+    #[test]
+    fn projected_descent_traces_the_same_ray_from_above_the_crest() {
+        let current = Vec3::new(900., 1000., 500.);
+        let ray = Vec3::new(3_f32.sqrt(), -1., 0.).normalize();
+        let pan = Transform::from_translation(current);
+        let last = Some((current + Vec3::X * 80., Quat::IDENTITY, -4000.));
+        let next = lead_eye(last, &pan, ray, 4000.).unwrap();
+        assert!((next.y - current.y).abs() < 0.001);
+        assert!(next.distance(current - Vec3::X * 800.) < 0.001);
+        let target = over_relief(next, ray, false, [0, 272, 0], 1024, |_| Some(760.));
+        assert_eq!(target[1], 784);
+        assert!((target[0] - 516).abs() <= 2);
     }
 
     #[test]
