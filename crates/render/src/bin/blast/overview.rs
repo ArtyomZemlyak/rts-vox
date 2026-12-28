@@ -78,7 +78,25 @@ fn dirty_column(
     z: u32,
 ) -> [u32; distant::MAX_COLUMN_WORDS] {
     sim.world.column(x, z, 0, column);
-    encode_column(column, x, z, |p, m| surface_material(sim, p, m) as u16)
+    encode_live_column(sim, column, x, z)
+}
+
+fn encode_live_column(
+    sim: &BlastRange,
+    column: &mut [u16],
+    x: u32,
+    z: u32,
+) -> [u32; distant::MAX_COLUMN_WORDS] {
+    let mut words = encode_column(column, x, z, |p, m| surface_material(sim, p, m) as u16);
+    if column.len() > 255 {
+        if let Some(y) = sim.world.soil_height(x, z) {
+            // Hiding a rendered roof must not excavate the ground beneath it.
+            if y != 0 && !sim.world.solid(x, y - 1, z) {
+                distant::mark_excavation(&mut words, y);
+            }
+        }
+    }
+    words
 }
 
 fn build_rows(
@@ -107,12 +125,18 @@ fn build_rows(
                 return;
             }
             let wx = (x as u32 * step + step / 2).min(size[0] - 1);
-            source.columns.column(wx, z, &mut column);
-            let encoded = if default_remap {
+            let original = source
+                .columns
+                .column_with_reference(wx, z, &mut column)
+                .filter(|&y| y > 0 && column.get(y as usize - 1) == Some(&0));
+            let mut encoded = if default_remap {
                 distant::encode(&column)
             } else {
                 encode_column(&mut column, wx, z, |p, m| source.palette.map(p, m))
             };
+            if let Some(y) = original {
+                distant::mark_excavation(&mut encoded[..stride], y);
+            }
             dst.copy_from_slice(&encoded[..stride]);
         }
     }
@@ -352,6 +376,11 @@ pub fn sync(
     if far.upload == far.words.len() && far.dirty.is_empty() {
         gas.params.distant.w = 1.0;
     }
+    // Preserve the existing readiness threshold. A second ready state
+    // enables the four-column cut lookup on maps with terrain edits.
+    if gas.params.distant.w > 0.5 && size[1] > 255 && scene.sim.world.touched_chunks() != 0 {
+        gas.params.distant.w = 2.0;
+    }
 }
 
 /// An RTS orthographic zoom changes magnification, not the weather. Keep the
@@ -497,6 +526,9 @@ mod tests {
         use voxel::world::{Edit, Generator, World};
         struct Deep(u32);
         impl Generator for Deep {
+            fn soil_height(&self, _: u32, _: u32) -> Option<u32> {
+                Some(self.0)
+            }
             fn material(&self, _: u32, y: u32, _: u32) -> u16 {
                 if y + 1 < self.0 {
                     1
@@ -515,6 +547,9 @@ mod tests {
             let size = [64, height, 64];
             let mut world = World::new(64, height, 64, 10000, Box::new(Deep(level)));
             world.queue_edit(Edit::dig(22, level + 9, 22));
+            for y in level - 9..level {
+                world.queue_edit(Edit::dig(30, y, 22));
+            }
             world.flush();
             let words = build(
             OverviewSource {
@@ -529,6 +564,8 @@ mod tests {
             for z in 0..nz {
                 for x in 0..nx {
                     let i = (x + nx * z) as usize * stride;
+                    let excavated = x * step + step / 2 == 30 && z * step + step / 2 == 22;
+                    assert_eq!((words[i + 1] >> 26) & 31, if excavated { 5 } else { 0 });
                     for y in 0..height {
                         assert_eq!(
                             material(&words[i..i + stride], height, y),

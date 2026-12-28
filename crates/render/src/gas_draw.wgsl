@@ -3886,6 +3886,29 @@ fn cut_receiver(pos:vec3<f32>,n:vec3<f32>,amount:f32)->vec3<f32> {
     let shape=mix(local,floor_fit.xyz,floor_fit.w);
     return safe_direction(mix(n,shape,.99*amount));
 }
+// Wide overview columns carry the interval removed from the original
+// ground span. Fade in height as well as in plan so an intact ledge
+// above a tunnel does not inherit the colour of the floor below it.
+fn distant_loss(q:vec2<i32>,y:f32)->f32 {
+    if any(q<vec2(0)) || any(q>=vec2<i32>(p.distant.xy)) {return 0.;}
+    let pair=distant_word(vec2<u32>(q),0u);
+    let loss=(pair.y>>26u)&31u;
+    if loss==0u {return 0.;}
+    let dy=y-f32(pair.x>>16u);
+    let gap=max(-dy,dy-2.*f32(loss));
+    return 1.-smoothstep(3.,10.,gap);
+}
+
+fn distant_excavation(pos:vec3<f32>)->f32 {
+    let uv=pos.xz/p.distant.z-vec2(.5);
+    let q=vec2<i32>(floor(uv));
+    let offset=vec2<i32>(1,0);
+    let weight=smoothstep(vec2(0.),vec2(1.),fract(uv));
+    let s0=mix(distant_loss(q,pos.y),distant_loss(q+offset,pos.y),weight.x);
+    let s1=mix(distant_loss(q+offset.yx,pos.y),distant_loss(q+vec2(1),pos.y),weight.x);
+    return smoothstep(.02,.92,mix(s0,s1,weight.y));
+}
+
 // Convolve the true footprint of an excavation with a short ejecta skirt.
 // MAX_TILE carries the union of the 3x3 neighbourhood of eight-voxel tiles.
 // The disk fits that halo, so untouched ground never pays for a disk scan.
@@ -4468,7 +4491,10 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
         let up=safe_direction(vec3(xz.x,sqrt(max(0.001,1.0-dot(xz,xz))),xz.y));
         let height=dot(survey.zw,vec2(255.0,65280.0));
         let tolerance=1.6+6.0*(1.0-up.y);
-        let cut=excavation_weight(pos);
+        var cut=excavation_weight(pos);
+        if p.world_quality.z>1.5 && p.distant.w>1.5 && p.distant_bounds.y>255. && !local_contains(pos) {
+            cut=distant_excavation(pos);
+        }
         let deposit=range_ejecta(pos,cut,height-pos.y);
         ejecta=deposit.x;
         use_survey=(1.0-smoothstep(tolerance,tolerance+3.0,abs(pos.y-height)))*(1.0-cut);

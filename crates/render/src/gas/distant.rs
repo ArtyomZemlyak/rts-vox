@@ -270,6 +270,37 @@ fn encode_inner(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
 /// Never attach it to the compact format, walls, or a suspended roof.
 pub const AUTHORED_SURFACE: u32 = 1 << 31;
 
+// Wide columns use bits 26..30 in the first material word for the
+// excavated interval (two dm per code, rounded up). The lower 24 bits,
+// two-bit run index and high continuity bit retain their old meanings.
+const LOSS_MASK: u32 = 31 << 26;
+
+pub fn mark_excavation(words: &mut [u32], height: u32) {
+    if words.len() != MAX_COLUMN_WORDS || height == 0 {
+        return;
+    }
+    let top = words[0] >> 16;
+    let m = words[1];
+    if top < 3
+        || top >= height
+        || words[0] & 65535 != 0
+        || !is_ground(m & 15)
+        || !is_ground((m >> 4) & 15)
+        || m & AUTHORED_SURFACE != 0
+    {
+        return;
+    }
+    // A tunnel below an intact roof is not a pit in the hillside.
+    if words[2..].chunks_exact(2).any(|p| {
+        let start = p[0] & 65535;
+        start > 0 && start < height && (is_ground(p[1] & 15) || is_ground((p[1] >> 4) & 15))
+    }) {
+        return;
+    }
+    let steps = (height - top).div_ceil(2).min(31);
+    words[1] = (m & !LOSS_MASK) | (steps << 26);
+}
+
 pub fn mark_surface(words: &mut [u32], height: u32) {
     if words.len() != MAX_COLUMN_WORDS || height == 0 {
         return;
@@ -277,7 +308,12 @@ pub fn mark_surface(words: &mut [u32], height: u32) {
     for pair in words.chunks_exact_mut(2) {
         let y = pair[0];
         let m = pair[1];
-        if y >> 16 == height && y & 65535 == 0 && is_ground(m & 15) && is_ground((m >> 4) & 15) {
+        if y >> 16 == height
+            && y & 65535 == 0
+            && m & LOSS_MASK == 0
+            && is_ground(m & 15)
+            && is_ground((m >> 4) & 15)
+        {
             pair[1] |= AUTHORED_SURFACE;
             break;
         }
@@ -309,6 +345,40 @@ mod tests {
         }
         0
     }
+    #[test]
+    fn damage_bits_survive_a_high_roof_without_changing_or_exposing_it() {
+        let mut column = [0; 1024];
+        column[..470].fill(1);
+        column[469] = 6;
+        column[570..575].fill(2);
+        let mut words = encode_presentation(&column);
+        let initial = words;
+        for original in [0, 369, 470] {
+            mark_excavation(&mut words, original);
+            assert_eq!(initial, words);
+        }
+        for (original, code) in [(471, 1), (513, 22), (540, 31)] {
+            mark_excavation(&mut words, original);
+            assert_eq!(words[1], initial[1] | code << 26);
+            assert_eq!((words[1] >> 24) & 3, 1);
+            assert_eq!(words[1] & AUTHORED_SURFACE, 0);
+            assert_eq!(words[0], initial[0]);
+            assert_eq!(words[2..], initial[2..]);
+            mark_surface(&mut words, 470);
+            assert_eq!(words[1] & AUTHORED_SURFACE, 0);
+        }
+        column[505..513].fill(6);
+        let mut roof = encode_presentation(&column);
+        let old = roof;
+        mark_excavation(&mut roof, 513);
+        assert_eq!(roof, old);
+
+        let mut compact = encode_presentation(&[1; 100]);
+        let old = compact;
+        mark_excavation(&mut compact[..SPANS], 120);
+        assert_eq!(compact, old);
+    }
+
     #[test]
     fn only_a_matching_supported_top_receives_the_continuity_bit() {
         let mut column = [0; 1024];

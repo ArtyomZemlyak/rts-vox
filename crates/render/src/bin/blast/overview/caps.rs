@@ -1,6 +1,6 @@
 //! Clip only the distant voxels owned by a live mesh. The overview keeps the
 //! original column, so atlas resets, edits and mesh removals are independent.
-use super::{distant, encode_column, surface_material, BlastRange, GasInput};
+use super::{distant, BlastRange, GasInput};
 use std::collections::BTreeMap;
 
 type Spans = Vec<[i32; 2]>;
@@ -107,5 +107,5 @@ fn encode(
             column[clamp(lo)..clamp(hi)].fill(0);
         }
     }
-    encode_column(column, x, z, |p, m| surface_material(sim, p, m) as u16)
+    super::encode_live_column(sim, column, x, z)
 }
