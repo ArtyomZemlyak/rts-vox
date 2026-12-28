@@ -6,6 +6,9 @@ use super::*;
 use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, Task};
 use sim_core::blast::read_model::terrain::{Budget, Changes, Header, Request, Row as TerrainRow};
 
+#[path = "streaming/upland.rs"]
+mod upland;
+
 #[cfg(test)]
 const ROWS_PER_FRAME: i32 = 8;
 const PARALLEL_ROW_SLOTS: i32 = 32;
@@ -910,12 +913,19 @@ pub fn camera(
     } else {
         transform.translation + ray * distance
     };
-    let want = TerrainWindow::around(
-        scene.sim.size(),
-        [p.x as i32, scene.sim.ground_level(), p.z as i32],
-        TERRAIN_WINDOW,
-        WINDOW_STEP,
-    );
+    let plain = [p.x as i32, scene.sim.ground_level(), p.z as i32];
+    let focus = if gas.params.world_quality.z > 1.5 && gas.ground_survey.is_some() {
+        upland::focus(
+            &scene.sim,
+            transform.translation,
+            ray,
+            matches!(*projection, Projection::Perspective(_)),
+            plain,
+        )
+    } else {
+        plain
+    };
+    let want = TerrainWindow::around(scene.sim.size(), focus, TERRAIN_WINDOW, WINDOW_STEP);
     let prev_want = stream.prev_want.replace(want);
     let max_shift = WINDOW_STEP
         * if at_map_scale {
