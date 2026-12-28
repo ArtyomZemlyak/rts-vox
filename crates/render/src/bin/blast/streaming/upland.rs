@@ -10,7 +10,7 @@ const BAND: i32 = WINDOW_STEP * 8;
 const FIRST_RISE: i32 = BAND;
 const MAX_STEPS: i32 = 160;
 
-/// Estimate the position at the end of a staged load. Only continuous
+/// Estimate the position just beyond a staged load. Only continuous
 /// orthographic translation qualifies. Travel along the view ray does not
 /// pan the map. Reject cuts, zoom, orbit and NaNs before extrapolating.
 pub(super) fn lead_eye(
@@ -32,11 +32,11 @@ pub(super) fn lead_eye(
     if !slide.is_finite() || slide.length_squared() < 0.01 || slide.length() > height * 0.03 {
         return None;
     }
-    // A wide-view transfer spans ten frames at the standard size.
-    // Limit errors under braking by capping the advance to one tenth
-    // of the frame. The actual demand still owns the horizontal axes.
-    let frames = TERRAIN_WINDOW[2] as f32 / PREFETCH_STAGE_ROWS as f32;
-    let step = (slide * frames).clamp_length_max(0.10 * height);
+    // Ten stages at map scale plus two frames for a direction change.
+    // Bound the look-ahead to an eighth of the viewport, including
+    // after a dropped frame. Only Y can use the forecast.
+    let frames = TERRAIN_WINDOW[2] as f32 / PREFETCH_STAGE_ROWS as f32 + 2.;
+    let step = (slide * frames).clamp_length_max(0.125 * height);
     // Sliding the orthographic view downhill can put the predicted ray
     // origin inside the mountain. Extend that same ray back to eye level
     // so the leading slope is still eligible. Keep the screen-space cap.
@@ -46,6 +46,32 @@ pub(super) fn lead_eye(
         Vec3::ZERO
     };
     Some(pose.translation + step + lift)
+}
+
+/// Begin staging a little early only if two samples agree on the
+/// direction and the first one is just one band away. The window
+/// containing the current ray is still the target for readiness.
+pub(super) fn plan(live: i32, wanted: i32, sample: impl Fn(f32) -> i32) -> (i32, i32) {
+    let later = sample(1.);
+    if wanted == live && later != live {
+        let near = sample(1. / 3.);
+        let first = near - live;
+        if first.abs() == BAND && first.signum() == (later - live).signum() {
+            return (near, later);
+        }
+    }
+    (wanted, later)
+}
+
+/// Drop an advance after two consecutive contrary observations. A
+/// single paused frame must not spend the one permitted retarget.
+/// A load already overtaken by the camera can still reduce the lag.
+pub(super) fn braking(misses: &mut u8, live: i32, queued: i32, wanted: i32, forecast: i32) -> bool {
+    let ahead = (queued - wanted).signum();
+    let wrong =
+        ahead != 0 && ahead == (queued - live).signum() && ahead != (forecast - wanted).signum();
+    *misses = if wrong { misses.saturating_add(1) } else { 0 };
+    *misses >= 2
 }
 
 /// A replacement already in progress may cross another band before it
@@ -195,8 +221,54 @@ mod tests {
         let turn = pan.with_rotation(Quat::from_rotation_y(0.1));
         assert_eq!(lead_eye(prior, &turn, Vec3::NEG_Z, 720.), None);
         let p = ahead(Vec3::new(5., 0., 10.)).unwrap();
-        assert_eq!(p, eye + Vec3::new(55., 0., 10.));
-        assert_eq!(ahead(Vec3::X * 20.).unwrap(), eye + Vec3::X * 92.);
+        assert_eq!(p, eye + Vec3::new(65., 0., 10.));
+        assert_eq!(ahead(Vec3::X * 20.).unwrap(), eye + Vec3::X * 110.);
+    }
+
+    #[test]
+    fn only_a_near_crossing_confirmed_further_ahead_starts_a_load() {
+        for d in [-64, 64] {
+            let y = 304;
+            let sample = |t: f32| if t < 0.5 { y + d } else { y + 2 * d };
+            let (request, later) = plan(y, y, sample);
+            assert_eq!(request, y + d);
+            assert_eq!(landing(y, request, later), y + 2 * d);
+            assert_eq!(plan(y, y, |_| y + 2 * d).0, y);
+            assert_eq!(plan(y, y, |t| if t < 0.5 { y + d } else { y - d }).0, y);
+            assert_eq!(plan(y, y - d, sample).0, y - d);
+        }
+        let same = plan(304, 304, |t| {
+            assert_eq!(t, 1.);
+            304
+        });
+        assert_eq!(same, (304, 304));
+    }
+
+    #[test]
+    fn retarget_only_an_advance_after_sustained_braking_or_reversal() {
+        for d in [-64, 64] {
+            let live = 304;
+            let queued = live + 2 * d;
+            let wanted = live + d;
+            let mut misses = 0;
+            assert!(!braking(&mut misses, live, queued, wanted, wanted));
+            assert!(!braking(&mut misses, live, queued, wanted, queued));
+            assert_eq!(misses, 0);
+            assert!(!braking(&mut misses, live, queued, wanted, live));
+            assert!(braking(&mut misses, live, queued, wanted, wanted));
+            assert!(!braking(&mut misses, live, queued, queued, live));
+            assert_eq!(misses, 0);
+            // Do not restart a slow load to chase an accelerating camera.
+            for _ in 0..10 {
+                assert!(!braking(
+                    &mut misses,
+                    live,
+                    queued,
+                    queued + d,
+                    queued + 2 * d
+                ));
+            }
+        }
     }
 
     #[test]
@@ -297,10 +369,10 @@ mod tests {
         let last = Some((current + Vec3::X * 80., Quat::IDENTITY, -4000.));
         let next = lead_eye(last, &pan, ray, 4000.).unwrap();
         assert!((next.y - current.y).abs() < 0.001);
-        assert!(next.distance(current - Vec3::X * 800.) < 0.001);
+        assert!(next.distance(current - Vec3::X * 960.) < 0.001);
         let target = over_relief(next, ray, false, [0, 272, 0], 1024, |_| Some(760.));
         assert_eq!(target[1], 784);
-        assert!((target[0] - 516).abs() <= 2);
+        assert!((target[0] - 356).abs() <= 2);
     }
 
     #[test]

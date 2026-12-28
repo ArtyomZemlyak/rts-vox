@@ -223,6 +223,7 @@ struct Job {
     generation: u64,
     row: i32,
     retargeted: bool,
+    forecast_misses: u8,
     words: Vec<u32>,
     tops: Vec<u16>,
     highest: i32,
@@ -427,6 +428,7 @@ impl Job {
             generation,
             row: window.origin[2],
             retargeted: false,
+            forecast_misses: 0,
             words,
             tops,
             highest: 0,
@@ -458,6 +460,7 @@ impl Job {
             self.retargeted = true;
         }
         self.window = window;
+        self.forecast_misses = 0;
         self.generation = generation;
         self.row = window.origin[2];
         self.highest = 0;
@@ -929,6 +932,21 @@ pub fn camera(
     };
     let want = TerrainWindow::around(scene.sim.size(), focus, TERRAIN_WINDOW, WINDOW_STEP);
     let prev_want = stream.prev_want.replace(want);
+    let live_y = gas.window.origin[1];
+    let actual_y = want.origin[1];
+    let mut request = want;
+    let mut later = actual_y;
+    if at_map_scale && upland && !stream.invalid && ray.y <= -0.15 {
+        if let Some(lead) = viewport_height.and_then(|h| upland::lead_eye(previous_view, &transform, ray, h)) {
+            let (early, future) = upland::plan(live_y, actual_y, |t| {
+                let eye = transform.translation.lerp(lead, t);
+                let centre = upland::focus(&scene.sim, eye, ray, false, plain);
+                TerrainWindow::around(scene.sim.size(), centre, TERRAIN_WINDOW, WINDOW_STEP).origin[1]
+            });
+            request.origin[1] = early;
+            later = future;
+        }
+    }
     let max_shift = WINDOW_STEP
         * if at_map_scale {
             PREFETCH_SHIFT_STEPS
@@ -954,7 +972,7 @@ pub fn camera(
         });
     }
     if !stream.invalid {
-        if let Some(step_want) = glide_step_window(gas.window, want, max_shift) {
+        if let Some(step_want) = glide_step_window(gas.window, request, max_shift) {
             if stream.allocation.is_some() || stream.job.is_some() {
                 work.measure(3, || {
                     stream.allocation = None;
@@ -987,17 +1005,10 @@ pub fn camera(
     }
     work.kind = "staging";
     let invalid = stream.invalid;
-    let lead = if at_map_scale && upland && want.origin[1] != gas.window.origin[1] {
-        viewport_height.and_then(|h| upland::lead_eye(previous_view, &transform, ray, h))
-    } else {
-        None
-    };
     if let Some(job) = &mut stream.job {
         let started_rows = job.row > job.window.origin[2];
-        // If a glide stops early, correct its forecast before swapping
-        // buffers. Like a long horizontal retarget this is allowed once.
-        let settled = !invalid && upland && lead.is_none() && !job.retargeted
-            && prev_want == Some(want) && job.window.origin[1] != want.origin[1];
+        let settled = !invalid && upland && !job.retargeted
+            && upland::braking(&mut job.forecast_misses, live_y, job.window.origin[1], actual_y, later);
         if settled || should_retarget_job(
             invalid,
             job.window,
@@ -1011,17 +1022,10 @@ pub fn camera(
         }
     }
     if stream.job.is_none() {
-        // Only the staging destination can look ahead. Readiness, cuts,
-        // ordinary XZ glides and scene switches all use the current ray.
-        let mut destination = want;
-        if let Some(eye) = lead {
-            let predicted = upland::focus(&scene.sim, eye, ray, false, plain);
-            let future = TerrainWindow::around(scene.sim.size(), predicted, TERRAIN_WINDOW, WINDOW_STEP);
-            destination.origin[1] = upland::landing(
-                gas.window.origin[1], want.origin[1], future.origin[1],
-            );
-        }
-        let want = destination;
+        // Only the staging destination may use the projected band.
+        // Cuts, camera readiness and XZ tracking use the actual focus.
+        let mut want = want;
+        want.origin[1] = upland::landing(live_y, request.origin[1], later);
         work.measure(0, || {
             if let Some(allocation) = &mut stream.allocation {
                 if let Some(mut job) = block_on(poll_once(&mut allocation.task)) {
@@ -1214,21 +1218,7 @@ mod tests {
         let work = sim_core::blast::material_work(3, &sim.config) / 2;
         sim.surface_work.insert([72, 24, 82], work);
         let previous = vec![0; window.words()];
-        let mut job = Job {
-            window,
-            generation: 7,
-            row: 80,
-            retargeted: false,
-            words: previous.clone(),
-            tops: vec![0; 4096],
-            highest: 0,
-            dirty: default(),
-            repairs: default(),
-            aliases: PatchUnion::new(window.words()),
-            rows: default(),
-            changes: default(),
-            costs: None,
-        };
+        let mut job = Job::new(window, 7, previous.clone());
         assert!(!job.step_in(&sim, &previous, None));
         let i = window.index([72, 24, 82]).unwrap();
         let before = (job.words[i / 8] >> ((i % 8) * 4)) & 15;
@@ -1297,21 +1287,7 @@ mod tests {
                 dims: [64, 64, 64],
             };
             let mut previous = vec![0; window.words()];
-            let mut job = Job {
-                window,
-                generation: 0,
-                row: window.origin[2],
-                retargeted: false,
-                words: previous.clone(),
-                tops: vec![0; (window.dims[0] * window.dims[2]) as usize],
-                highest: 0,
-                dirty: default(),
-                repairs: default(),
-                aliases: PatchUnion::new(window.words()),
-                rows: default(),
-                changes: default(),
-                costs: None,
-            };
+            let mut job = Job::new(window, 0, previous.clone());
             assert!(!job.step_in(&sim, &previous, Some(&pool)));
             // Both additions/removals and a cosmetic-only surface change on
             // a completed row must replay. Future/outside rows must not queue.
@@ -1480,21 +1456,7 @@ mod tests {
         // This window excludes all units, so the terrain alone must match.
         assert!(moving::cells(&sim, &window).is_empty());
         let before = vec![0x77777777; window.words()];
-        let mut job = Job {
-            window,
-            generation: 0,
-            row: window.origin[2],
-            retargeted: false,
-            words: before.clone(),
-            tops: vec![0; (window.dims[0] * window.dims[2]) as usize],
-            highest: 0,
-            dirty: Vec::new(),
-            repairs: default(),
-            aliases: PatchUnion::new(window.words()),
-            rows: default(),
-            changes: default(),
-            costs: None,
-        };
+        let mut job = Job::new(window, 0, before.clone());
         let mut steps = 1;
         while !job.step(&sim, &before) {
             steps += 1;
