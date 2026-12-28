@@ -826,8 +826,22 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
     };
     let color = pigment * (0.72 + 0.41 * roll(4));
     let heading = roll(5) * std::f32::consts::TAU;
+    let tuft = arched && !spreading;
     for j in 0..3 {
-        let angle = heading + 2.0944 * (j as f32) + 0.63 * roll(10+j);
+        // Three identical broad fans at 120 degrees leave an empty
+        // triangle from the command camera. Let a dense crown and two
+        // finer stems grow through one another at the soil surface.
+        let card = if !tuft || j == 0 {
+            herb
+        } else {
+            const STEMS: [[u32; 2]; 4] = [[1, 2], [2, 1], [1, 2], [2, 1]];
+            STEMS[herb as usize][(j - 1) as usize]
+        };
+        let angle = heading + if tuft {
+            [0., 1.48, 3.78][j as usize] + 0.98 * roll(10 + j)
+        } else {
+            2.0944 * (j as f32) + 0.63 * roll(10 + j)
+        };
         let (s, c) = angle.sin_cos();
         let axis = Vec3::new(s, 0.0, c);
         let along = Vec3::new(-c, 0.0, s);
@@ -845,7 +859,8 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
         // Pin the stem before mirroring. Keep flower spikes more upright
         // than the lateral fern fronds and the streamside sedges.
         let bow = arched && spreading;
-        let twist = if bow { roll(58 + j) - 0.5 } else { 0. };
+        let twist = if bow || tuft { roll(58 + j) - 0.5 } else { 0. };
+        let run = (if j == 0 { 0.41 } else { 0.65 }) + 0.42 * roll(67 + j);
         let (stem, reach) = if bow {
             let shoot = (herb - 4) as usize;
             let tx = SHOOT_STEM_U[shoot];
@@ -872,6 +887,20 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
                     let normal = Vec3::Y + axis * (0.49 * x + twist * t * 0.34)
                         + along * (0.85 - 0.69 * t);
                     (base + offset + Vec3::Y * height_t, normal.normalize())
+                } else if tuft {
+                    // Anchor the midline at t = 0.51 / height. Keep the
+                    // two tips at different pitch, height and azimuth.
+                    let root = 0.51 / height;
+                    let blade = axis * (0.27 * twist) + along * run;
+                    let lift = height * t * (1. - 0.38 * twist * x);
+                    let slope = along * (0.90 * twist * x * t);
+                    let span = extent * (0.26 + 0.55 * t);
+                    let p = at - Vec3::Y * 0.51 + Vec3::Y * lift
+                        + (blade * (t - root) + slope) * height
+                        + axis * (x * span);
+                    let normal = Vec3::Y + axis * (0.52 * x + 0.34 * twist)
+                        + along * (0.53 - 0.36 * t);
+                    (p, normal.normalize())
                 } else {
                     let span = width0 + (0.85-width0)*t;
                     let lift = t*height*(1.0-edge*(0.23+0.21*roll(56+j)));
@@ -880,9 +909,15 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
                     let normal = (Vec3::Y + axis * (0.45*x) + along*(0.36*t)).normalize();
                     (p, normal)
                 };
-                let follow = grade.dot((pos - at).xz()) * if bow {
-                    1. - 0.29 * t
-                } else if t < 0.5 { 1. } else { 0.65 };
+                let soil = grade.dot((pos - at).xz());
+                let follow = if tuft {
+                    // A tall upslope corner must not force a short
+                    // blade back below the ground on a steep shelf.
+                    let cap = height * 0.30 * t;
+                    soil - (soil * 0.35).clamp(-cap, cap)
+                } else {
+                    soil * if bow { 1. - 0.29 * t } else if t < 0.5 { 1. } else { 0.65 }
+                };
                 pos.y += follow;
                 let above_ground = (pos.y - (at.y + follow)).max(0.0);
                 out.positions.push(pos.to_array());
@@ -891,8 +926,8 @@ fn emit_meadow(out: &mut TileGeometry, at: Vec3, grade: Vec2, site: MeadowSite) 
                 out.colors.push((color*light).extend(1.0).to_array());
                 let tx = if mirror {1.-u} else {u};
                 let u_in = MEADOW_GUTTER + (1. - 2. * MEADOW_GUTTER) * tx;
-                out.uvs.push([((herb%4) as f32 + u_in)*0.25,
-                    ((herb/4) as f32 + 0.006 + 0.988*(1.-t))*0.5]);
+                out.uvs.push([((card % 4) as f32 + u_in) * 0.25,
+                    ((card / 4) as f32 + 0.006 + 0.988 * (1. - t)) * 0.5]);
                 out.uvs_b.push([above_ground, height]);
             }
             if column>0 {
@@ -1759,7 +1794,35 @@ mod tests {
             assert_eq!(fan.indices, old.indices);
             assert_eq!(fan.positions.len(), old.positions.len());
             if fan.triangle_count() == 6 {
-                assert_eq!(fan.positions, old.positions);
+                // Three crossing sprays still fit the old mesh budget.
+                // Each must sample one card, with fine secondary stems
+                // distinct from the main bunch.
+                let species = meadow_species(site, grade);
+                assert!(species < 4);
+                for (i, uv) in fan.uvs.chunks_exact(4).enumerate() {
+                    let card = (4. * uv[0][0]) as u32;
+                    if i == 0 {
+                        assert_eq!(card, species);
+                    } else {
+                        assert!(matches!(card, 1 | 2));
+                    }
+                    if i == 1 {
+                        assert_ne!(card, species);
+                    }
+                    assert!(uv.iter().all(|[u,v]| (4. * u) as u32 == card && *v < 0.5));
+                    let d = |k| Vec3::from_array(fan.positions[i * 4 + k]) - root;
+                    let above = |p: Vec3| p.y - grade.dot(p.xz());
+                    for k in [0, 2] {
+                        assert!((above(d(k)) + 0.51).abs() < 0.0001);
+                        assert_eq!(fan.uvs_b[i * 4 + k][0], 0.);
+                        assert!(above(d(k + 1)) > 0.);
+                    }
+                    let foot = (d(0) + d(2)) * 0.5;
+                    let tip = (d(1) + d(3)) * 0.5;
+                    let emergence = foot.lerp(tip, 0.51 / fan.uvs_b[i * 4][1]);
+                    assert!(emergence.xz().length() < 0.0001);
+                }
+                assert!(fan.normals.iter().all(|&n| Vec3::from_array(n).is_normalized()));
                 continue;
             }
             assert_eq!(fan.triangle_count(), 12);
