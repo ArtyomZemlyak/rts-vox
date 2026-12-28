@@ -37,6 +37,7 @@ RAIL_SIM_FILTERS = [
     "rail_tests::", "rail_placement_tests::", "rail_command_checkpoint_tests::", "rail::clearance::",
     "survey_disc::", "hopper_moves_change_available_ore", "beacon_excludes_corner_ore",
     "autonomous_quarry_region", "strata_conversions_energy_boost_and_train_hopper",
+    "rail_preview_grades_keep_the_parent_ramp_on_both_sides_of_a_switch",
 ]
 
 SUITES = {
@@ -49,8 +50,15 @@ SUITES = {
         ("sim-core", "lib", RAIL_SIM_FILTERS, ("foundry",)),
         ("render", "lib", ["registered_foundry_models_bind_validate_and_render_damaged",
                            "fleet_mounts_match_exact_occupied_cells_on_the_correct_rigid_body"]),
-        ("render", "bin:blast", ["rail::tests::", "beacon_and_quarry_use_the_actual_range",
+        ("render", "bin:blast", ["rail::tests::", "rail::controls::", "rail_shell_",
+                                  "fixed_catalogue_has_one_owner_independent_of_projection",
+                                  "beacon_and_quarry_use_the_actual_range",
                                   "depot_timer_advances_without_faking"]),
+    ],
+    "expedition": [
+        ("sim-core", "lib", ["expedition::tests::"]),
+        ("sim-core", "lib", ["expedition::tests::"], ("foundry",)),
+        ("render", "bin:blast", ["expedition_"]),
     ],
     "ml-ui": [("render", "bin:blast", ["training::"])],
     "geo-scan": [("render", "bin:blast", ["geo_scan::", "beacon_and_quarry_use_the_actual_range"])],
@@ -70,6 +78,7 @@ SUITES = {
                  ("nav", "lib", ["vehicle::support::tests::"]),
                  ("modding", "lib", ["walking_terrain::tests::"])],
     "movement-quick": [("sim-core", "lib", ["gait::tests::",
+                    "tracked_recovery_", "a_hull_refused_astern_escapes_ahead",
                     "commander_reverses_through_forest_pebbles_and_a_gentle_hill",
                     "walkers_cross_small_stairs_both_ways_and_still_start_immediately",
                     "walkers_keep_moving_across_small_reclaim_and_a_new_crater"]),
@@ -79,6 +88,7 @@ SUITES = {
               ("harness", "test:architecture", [""]),
               ("harness", "test:docs", [""])],
     "movement": [("sim-core", "lib", ["height_tests::", "tracked_motion_tests::",
+                    "tracked_recovery_", "a_hull_refused_astern_escapes_ahead",
                     "traffic_index::tests::", "gait::tests::", "biped_support_tests::",
                     "body_inertia_tests::", "leg_clearance_tests::",
                     "prepared_ground_and_deferred_feet_match_serial_motion_across_workers"]),

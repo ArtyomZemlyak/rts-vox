@@ -120,6 +120,15 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(entries[0][2].count("gait::tests::"), 1)
         self.assertIn("walkers_keep_moving_across_small_reclaim_and_a_new_crater", entries[0][2])
 
+        self.assertIn("tracked_recovery_", entries[0][2])
+
+    def test_expedition_checks_orders_in_both_catalogues_and_the_client(self):
+        suite = fast.suite_entries(["expedition"])
+        groups = {(p, t, f): names for p, t, names, f in suite}
+        self.assertIn("expedition::tests::", groups["sim-core", "lib", ()])
+        self.assertEqual(groups["sim-core", "lib", ()], groups["sim-core", "lib", ("foundry",)])
+        self.assertIn("expedition_", groups["render", "bin:blast", ()])
+
     def test_railway_runs_the_same_transactions_with_both_catalogs(self):
         entries = fast.suite_entries(["railway", "railway", "ui-animation"])
         groups = {(p, t, f): names for p, t, names, f in entries}
@@ -129,6 +138,9 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("rail_command_checkpoint_tests::", classic)
         self.assertIn("rail_placement_tests::", classic)
         self.assertIn("rail::clearance::", classic)
+        self.assertIn("rail_preview_grades_keep_the_parent_ramp_on_both_sides_of_a_switch", classic)
+        self.assertIn("rail::controls::", groups["render", "bin:blast", ()])
+        self.assertIn("rail_shell_", groups["render", "bin:blast", ()])
         self.assertIn("survey_disc::", classic)
         self.assertEqual(groups["render", "bin:blast", ()].count("rail::tests::"), 1)
         self.assertIn("ui_motion::", groups["render", "bin:blast", ()])
