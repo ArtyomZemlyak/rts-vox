@@ -122,10 +122,16 @@ fn short_viewports_keep_both_instruments_clear_of_radar_header_and_drawer() {
         let viewport = window / panel::hud::scale(window);
         let compact = construction::is_compact_dock(viewport);
         let bottom = if compact { 214. } else { 232. };
-        let (position, left, _) = layout(viewport, false).unwrap();
+        let (position, left, _) = layout(viewport, false, 44.).unwrap();
         let other_rows = if position == PositionType::Absolute {
-            assert_eq!(left, px(WIDTH + 8.));
-            assert!(16. + 2. * WIDTH + 8. < viewport.x);
+            let Val::Px(offset) = left else {
+                panic!("missing edge")
+            };
+            assert!(offset >= WIDTH + 8.);
+            let inside = 16. + offset;
+            assert_eq!(inside + WIDTH, viewport.x - 16.);
+            assert!(inside >= viewport.x * 0.5 + 72., "must clear the probe");
+            assert!(16. + WIDTH <= viewport.x * 0.5 - 72.);
             0.
         } else {
             // Reserve two launcher rows and the full-height survey/actions.
@@ -133,8 +139,21 @@ fn short_viewports_keep_both_instruments_clear_of_radar_header_and_drawer() {
         };
         assert!(viewport.y - bottom - HEIGHT - other_rows >= 74.);
     }
-    assert!(layout(Vec2::new(960., 540.), true).is_none());
-    assert!(layout(Vec2::new(1280., 720.), true).is_some());
+    let tiny = Vec2::new(960., 540.);
+    assert!(layout(tiny, true, 44.).is_none());
+    assert!(layout(tiny, false, 140.).is_none());
+    let hd = Vec2::new(1280., 720.);
+    for (drawer, height, occupied) in [
+        (true, 44., 336.),
+        (false, 280., construction::production_hud::panel_width(hd)),
+        (true, 280., construction::production_hud::panel_width(hd)),
+    ] {
+        let (_, Val::Px(offset), _) = layout(hd, drawer, height).unwrap() else {
+            panic!("missing edge")
+        };
+        assert!(offset >= WIDTH + 8.);
+        assert!(16. + offset + WIDTH <= hd.x - 16. - occupied - 8.);
+    }
 }
 
 #[test]

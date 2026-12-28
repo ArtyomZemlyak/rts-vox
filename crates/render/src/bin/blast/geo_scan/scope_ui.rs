@@ -368,14 +368,22 @@ fn readout(view: View, label: Label) -> (String, Color) {
     (format!("{}   {depth}", stratum_short_name_ru(mat)), ink)
 }
 
-fn layout(viewport: Vec2, drawer: bool) -> Option<(PositionType, Val, Val)> {
+fn layout(viewport: Vec2, drawer: bool, queue_height: f32) -> Option<(PositionType, Val, Val)> {
     if viewport.y >= SHORT {
-        Some((PositionType::Relative, Val::Auto, Val::Auto))
-    } else if drawer && viewport.x < 16. + WIDTH * 2. + 8. + 368. {
-        None
-    } else {
-        Some((PositionType::Absolute, px(WIDTH + 8.), px(0)))
+        return Some((PositionType::Relative, Val::Auto, Val::Auto));
     }
+    // A neighbouring panel at x=407 covers the selected drill on 720p.
+    // Keep the plan and the section at native size, on the opposite edge.
+    // The parent starts 16px from the left. The inspector may lift its
+    // bottom to 232px. Include the queue's actual height, as the drawer does.
+    let compact = construction::is_compact_dock(viewport);
+    let dock = if compact { 214. } else { 232. };
+    let mut reserve: f32 = if drawer { 336. + 8. } else { 0. };
+    if 12. + queue_height + 8. + HEIGHT > viewport.y - dock {
+        reserve = reserve.max(construction::production_hud::panel_width(viewport) + 8.);
+    }
+    let left = viewport.x - 32. - reserve - WIDTH;
+    (left >= WIDTH + 8.).then_some((PositionType::Absolute, px(left), px(0)))
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -386,6 +394,7 @@ pub(crate) fn refresh(
     panel: Option<Res<panel::Panel>>,
     scale: Option<Res<UiScale>>,
     windows: Query<&Window>,
+    queues: Query<&ComputedNode, With<construction::production_hud::Root>>,
     mut roots: Query<&mut Node, With<Scope>>,
     mut charts: Query<(&Chart, &mut ImageNode)>,
     mut buttons: Query<(
@@ -409,7 +418,11 @@ pub(crate) fn refresh(
     let active = geo
         .selected()
         .filter(|_| !geo.placing_beacon && !mining.active_tool);
-    let place = layout(viewport, panel.is_some_and(|p| p.drawer != 0));
+    let queue_height = queues
+        .iter()
+        .map(|node| node.size().y * node.inverse_scale_factor())
+        .fold(0., f32::max);
+    let place = layout(viewport, panel.is_some_and(|p| p.drawer != 0), queue_height);
     let (Some(b), Some((position, left, bottom))) = (active, place) else {
         if root.display != Display::None {
             root.display = Display::None;
