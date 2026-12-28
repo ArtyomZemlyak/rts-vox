@@ -248,26 +248,41 @@ fn a_new_order_cancels_the_search_in_flight() {
     order_all(&mut r);
     step(&mut r);
     step(&mut r);
-    let m = &r.units[0].motion;
+    // The centre tank has a clear departure while both neighbours
+    // advance. Its replacement search must start at zero.
+    let m = &r.units[2].motion;
     assert!(m.coarse_waited() == Some(2) && m.coarse_work().unwrap() > 0);
     let other = [700, 650];
-    assert!(r.battle_order(0, Order::Move, Some(other)));
-    let m = &r.units[0].motion;
+    assert!(r.battle_order(2, Order::Move, Some(other)));
+    let m = &r.units[2].motion;
     assert_eq!(m.coarse_waited(), Some(0));
     assert_eq!(m.coarse_work(), Some(0));
     assert_eq!(m.destination, Some(other));
+
+    // On the flank, a turn across the formation can hand the new order
+    // to the local planner. Neither planner may keep the old frontier.
+    let m = &r.units[0].motion;
+    assert!(m.coarse_waited() == Some(2) && m.coarse_work().unwrap() > 0);
+    assert!(r.battle_order(0, Order::Move, Some(other)));
+    let m = &r.units[0].motion;
+    assert_eq!(m.destination, Some(other));
+    assert!(m.searching());
+    assert!(matches!(m.coarse_work(), None | Some(0)));
+    // Stop a real request in flight. Repeating an order which has already
+    // completed its search would intentionally reuse its route.
+    assert!(r.battle_order(0, Order::Hold, None));
+    let m = &r.units[0].motion;
+    assert!(!m.searching() && m.coarse_waited().is_none());
+    assert!(m.destination.is_none());
     for _ in 0..400 {
         step(&mut r);
-        if !r.units[0].motion.searching() {
+        if !r.units[2].motion.searching() {
             break;
         }
     }
-    assert_eq!(r.units[0].motion.path.last(), Some(&other));
-    // A stop drops it as well.
-    assert!(r.battle_order(1, Order::Move, Some(goal(1))));
-    assert!(r.units[1].motion.searching());
-    assert!(r.battle_order(1, Order::Hold, None));
-    assert!(r.units[1].motion.coarse_waited().is_none());
+    let m = &r.units[2].motion;
+    assert!(!m.searching());
+    assert_eq!(m.path.last(), Some(&other));
 }
 
 /// **A range saved mid-search restores to the same run** (ADR-680): the
