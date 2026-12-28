@@ -7,15 +7,21 @@ pub struct Tuning {
     pub speed_multiplier: i32,
     pub acceleration_multiplier: i32,
     pub brake_multiplier: i32,
+    /// Kinetic resistance as a percentage of nominal (unboosted) braking.
+    /// Legacy stock profiles retain their full mechanical resistance.
+    #[serde(default = "full_resistance")]
+    pub skid_brake_pct: i32,
     pub tier2_speed_pct: i32,
     pub crawler_speed_pct: i32,
 }
+fn full_resistance() -> i32 { 100 }
 impl Tuning {
     pub fn from_ron(text:&str)->Result<Self,String> {
         let t:Self=ron::from_str(text).map_err(|e|e.to_string())?;
         if !(1..=10).contains(&t.speed_multiplier)
             || !(1..=100).contains(&t.acceleration_multiplier)
             || !(1..=100).contains(&t.brake_multiplier)
+            || !(1..=100).contains(&t.skid_brake_pct)
             || !(1..=100).contains(&t.tier2_speed_pct)
             || !(1..=100).contains(&t.crawler_speed_pct) {
             return Err("invalid tracked mobility balance".into());
@@ -44,6 +50,9 @@ mod tests {
     fn stock_tracks_have_tier_and_cargo_roles_with_bounded_data() {
         let text=include_str!("../../../data/tracked-motion.ron");
         let t=Tuning::from_ron(text).unwrap();
+        assert_eq!(t.skid_brake_pct, 50);
+        let legacy = text.replace("skid_brake_pct: 50,", "");
+        assert_eq!(Tuning::from_ron(&legacy).unwrap().skid_brake_pct, 100);
         use RangeUnitKind::*;
         for kind in [Tank,EidolonTank,Artillery] {assert_eq!(t.speed(kind,40),Some(120));}
         for kind in [LightningTank,ArtilleryT2] {assert_eq!(t.speed(kind,40),Some(109));}
@@ -52,6 +61,8 @@ mod tests {
         for (a,b) in [("speed_multiplier: 3","speed_multiplier: 0"),
             ("acceleration_multiplier: 9","acceleration_multiplier: 101"),
             ("brake_multiplier: 9","brake_multiplier: 0"),
+            ("skid_brake_pct: 50","skid_brake_pct: 0"),
+            ("skid_brake_pct: 50","skid_brake_pct: 101"),
             ("tier2_speed_pct: 91","tier2_speed_pct: 101"),
             ("crawler_speed_pct: 90","crawler_speed_pct: 0")] {
             assert!(Tuning::from_ron(&text.replace(a,b)).is_err());

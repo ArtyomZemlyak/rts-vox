@@ -168,6 +168,16 @@ impl CollisionCandidates {
         others: &[Obstacle]) -> Option<usize> {
         self.ids.iter().copied().find(|&id| hull_contact_blocks(previous, candidate, &others[id]))
     }
+    /// The motor may graze the outer navigation box. A forced slide
+    /// transfers momentum at first contact, including on parked tanks.
+    pub(super) fn for_shove(&self, previous: &Obstacle, candidate: &Obstacle,
+        others: &[Obstacle]) -> Option<usize> {
+        self.ids.iter().copied().find(|&id| {
+            let other = &others[id];
+            let depth = if other.wreck { HULL_CONTACT_SLOP } else { Fx::ZERO };
+            blocks_at_depth(previous, candidate, other, depth)
+        })
+    }
 }
 impl HullNeighbors {
     pub(in crate::blast) fn new(capacity: usize) -> Self {

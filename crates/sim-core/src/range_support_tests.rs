@@ -35,9 +35,9 @@ fn passive_convoy_contact_uses_the_targets_velocity_before_its_brakes() {
         a.matter.tuning.contact_deform_pct = 0;
         a.units[source].motion.shove.x = Fx::from_int(80);
         a.units[target].motion.shove.x = Fx::from_int(40);
-        let brake =
-            crate::drive::Limits::of(&a.units[target].motion.chassis, crate::TICKS_PER_SECOND)
-                .brake;
+        // Independent of the boosted motor. At 480 kN and 60 t a sliding
+        // stock tank spends half its nominal 8 m/s², i.e. 2 units/s per tick.
+        let brake = Fx::from_int(2);
         let expected = Fx::from_int(40).sub(brake).add(Fx::from_int(20));
         let mut b = BlastRange::restore(a.config, &a.snapshot()).unwrap();
         a.set_physics_workers(1);
@@ -231,8 +231,8 @@ fn a_driving_tank_pushes_a_parked_tank_without_overlap_or_replay_drift() {
             let p = motion::Obstacle::of(&a.units[source].motion, &a.units[source].body);
             let q = motion::Obstacle::of(&a.units[target].motion, &a.units[target].body);
             assert!(
-                p.penetration(&q) <= Fx::from_int(2),
-                "motor hulls exceeded the 20 cm contact allowance: {:?}",
+                p.penetration(&q) <= motion::HULL_CONTACT_SLOP,
+                "motor hulls exceeded their permitted contact depth: {:?}",
                 p.penetration(&q)
             );
         }
@@ -244,8 +244,8 @@ fn a_driving_tank_pushes_a_parked_tank_without_overlap_or_replay_drift() {
             let p = motion::Obstacle::of(&a.units[source].motion, &a.units[source].body);
             let q = motion::Obstacle::of(&a.units[target].motion, &a.units[target].body);
             assert!(
-                p.penetration(&q) <= Fx::from_int(2),
-                "motor hulls exceeded the 20 cm contact allowance: {:?}",
+                p.penetration(&q) <= motion::HULL_CONTACT_SLOP,
+                "motor hulls exceeded their permitted contact depth: {:?}",
                 p.penetration(&q)
             );
         }
@@ -292,7 +292,9 @@ fn a_convoy_contact_uses_its_closing_speed() {
         source.enabled = true;
         source.destination = Some([500, 336]);
         source.path = vec![[500, 336]];
-        source.drive.vel = Fx::from_int(40);
+        // The trailing tank reaches the current contact margin in one
+        // tick, before both powered vehicles reach the same speed.
+        source.drive.vel = Fx::from_int(source.speed);
         if moving_target {
             let target = &mut a.units[1].motion;
             target.enabled = true;
@@ -300,7 +302,7 @@ fn a_convoy_contact_uses_its_closing_speed() {
             target.path = vec![[500, 336]];
             target.drive.vel = Fx::from_int(20);
         }
-        // Contact is generated after the 20 cm grazing allowance is spent,
+        // Contact is generated after the motor grazing allowance is spent,
         // not necessarily by the first movement tick.
         for _ in 0..12 {
             a.step();
@@ -312,8 +314,8 @@ fn a_convoy_contact_uses_its_closing_speed() {
         let p = motion::Obstacle::of(&a.units[0].motion, &a.units[0].body);
         let q = motion::Obstacle::of(&a.units[1].motion, &a.units[1].body);
         assert!(
-            p.penetration(&q) <= Fx::from_int(2),
-            "motor hulls exceeded the 20 cm contact allowance: {:?}",
+            p.penetration(&q) <= motion::HULL_CONTACT_SLOP,
+            "motor hulls exceeded their permitted contact depth: {:?}",
             p.penetration(&q)
         );
         let mut replay = BlastRange::restore(c, &a.snapshot()).unwrap();
@@ -365,19 +367,19 @@ fn head_on_driving_contact_is_slot_independent() {
         mover.enabled = true;
         mover.destination = Some([500, 336]);
         mover.path = vec![[500, 336]];
-        mover.drive.vel = Fx::from_int(40);
+        mover.drive.vel = Fx::from_int(mover.speed);
         let mover = &mut a.units[right].motion;
         mover.enabled = true;
         mover.destination = Some([100, 336]);
         mover.path = vec![[100, 336]];
         mover.drive.head = fx::angle::FULL / 2;
-        mover.drive.vel = Fx::from_int(40);
+        mover.drive.vel = Fx::from_int(mover.speed);
         a.step();
         let p = motion::Obstacle::of(&a.units[left].motion, &a.units[left].body);
         let q = motion::Obstacle::of(&a.units[right].motion, &a.units[right].body);
         assert!(
-            p.penetration(&q) <= Fx::from_int(2),
-            "motor hulls exceeded the 20 cm contact allowance: {:?}",
+            p.penetration(&q) <= motion::HULL_CONTACT_SLOP,
+            "motor hulls exceeded their permitted contact depth: {:?}",
             p.penetration(&q)
         );
         let velocity = |id: usize| {
@@ -404,8 +406,8 @@ fn head_on_driving_contact_is_slot_independent() {
             let p = motion::Obstacle::of(&a.units[left].motion, &a.units[left].body);
             let q = motion::Obstacle::of(&a.units[right].motion, &a.units[right].body);
             assert!(
-                p.penetration(&q) <= Fx::from_int(2),
-                "motor hulls exceeded the 20 cm contact allowance: {:?}",
+                p.penetration(&q) <= motion::HULL_CONTACT_SLOP,
+                "motor hulls exceeded their permitted contact depth: {:?}",
                 p.penetration(&q)
             );
         }

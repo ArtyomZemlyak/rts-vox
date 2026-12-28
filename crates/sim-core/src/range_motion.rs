@@ -1134,10 +1134,13 @@ impl Obstacle {
 }
 // Allow up to 40 cm of hull-edge contact for both moving units and
 // emplacements; beyond it, an existing penetration may only decrease.
-const HULL_CONTACT_SLOP: Fx = Fx::from_int(4);
+pub(super) const HULL_CONTACT_SLOP: Fx = Fx::from_int(4);
 fn hull_contact_blocks(previous: &Obstacle, candidate: &Obstacle, other: &Obstacle) -> bool {
+    blocks_at_depth(previous, candidate, other, HULL_CONTACT_SLOP)
+}
+fn blocks_at_depth(previous: &Obstacle, candidate: &Obstacle, other: &Obstacle, allowed: Fx) -> bool {
     let penetration = candidate.penetration(other);
-    if penetration <= HULL_CONTACT_SLOP { return false; }
+    if penetration <= allowed { return false; }
     let before = previous.penetration(other);
     if penetration != before { return penetration > before; }
     // A hull already touching a long side must be able to slide out along it.
@@ -1251,9 +1254,8 @@ pub struct Motion {
     /// First-line local yard detours for ground vehicles.
     /// Reconstructed capability, not saved state or a movement-speed setting.
     flat_detours: bool,
-    /// Drive-only brake gain installed by the tracked roster at spawn.
     /// Rebuilt from the template on restore, like the motor limits.
-    motor_brake_gain: i32,
+    tracked_drive: bool,
     pub pos: [Fx; 3],
     pub drive: Drive,
     pub hull: Chassis,
@@ -2289,7 +2291,7 @@ impl Motion {
             walker_turn_guard: rigs.len() == 2 || matches!(kind, modding::range::RangeUnitKind::Walker04 | modding::range::RangeUnitKind::Commander),
             leg_side_guard: rigs.len()==2,
             flat_detours: !kind.emplacement() && kind != modding::range::RangeUnitKind::SkobaDrone,
-            motor_brake_gain: if tracked { packs.tracked_motion.brake_multiplier } else { 1 },
+            tracked_drive: tracked,
             step_cycle: Default::default(),
             pos: [Fx::from_int(at[0]), init_y, Fx::from_int(at[2])],
             drive: Drive {
@@ -2646,15 +2648,20 @@ impl Motion {
     fn brake_shove(&mut self, lim: &Limits) {
         let len2 = self.shove.len_sq();
         if len2 == Fx::ZERO {
+            // Fixed-point projection can leave a sub-grid vector whose
+            // squared length rounds to zero. It must not keep a hull active.
+            self.shove = V3::ZERO;
             return;
         }
         let len = len2.sqrt();
         // ADR-874 increases commanded speed and braking together. The
         // speed imparted by a pressure wave or contact is already in
-        // physical units. Keep the load response, remove only the gain
-        // on the motor, for both passive slides and driven motion.
-        let drag = if self.motor_brake_gain > 1 {
-            lim.brake.div(Fx::from_int(self.motor_brake_gain))
+        // physical units. Apply the kinetic resistance of sliding tracks
+        // to the nominal brake force with the current load response.
+        let drag = if self.tracked_drive {
+            let t = &stock_packs().tracked_motion;
+            lim.brake.div(Fx::from_int(t.brake_multiplier))
+                .mul(Fx::from_ratio(t.skid_brake_pct, 100))
         } else {
             lim.brake
         };
@@ -2837,7 +2844,7 @@ impl Motion {
         candidate.pos[2] = nz;
         self.contact_candidates.rebuild(&previous,
             self.shove.x.abs().max(self.shove.z.abs()).div(Fx::from_int(TICKS)), others);
-        let collision = self.contact_candidates.first(&previous, &candidate, others);
+        let collision = self.contact_candidates.for_shove(&previous, &candidate, others);
         let (x, z) = (nx.to_int_trunc(), nz.to_int_trunc());
         let mut transition=TransitionProof::geometry([self.pos[0],self.pos[2]],[nx,nz],current,target,shape,
             TransitionPolicy::passive(shape,true,target.blocked<current.blocked));
@@ -13375,7 +13382,11 @@ impl Motion {
         let travel = old.vel.abs().add(lim.accel.mul(drive_factor))
             .add(self.shove.x.abs().max(self.shove.z.abs())).div(Fx::from_int(TICKS));
         self.contact_candidates.rebuild(&previous, travel, others);
-        let mut collision = self.contact_candidates.first(&previous, &candidate, others);
+        let mut collision = if self.shove == V3::ZERO {
+            self.contact_candidates.first(&previous, &candidate, others)
+        } else {
+            self.contact_candidates.for_shove(&previous, &candidate, others)
+        };
         // A hull never enters a pose that leans it past its limit or
         // grounds more of its belly. The contact grade is a softer rule: a
         // rise the hull already stands in may be left through another such
@@ -13482,7 +13493,11 @@ impl Motion {
                 candidate.pos[0] = ux;
                 candidate.pos[2] = uz;
                 candidate.head = previous.head;
-                let hull_clear = self.contact_candidates.first(&previous, &candidate, others).is_none();
+                let hull_clear = if self.shove == V3::ZERO {
+                    self.contact_candidates.first(&previous, &candidate, others)
+                } else {
+                    self.contact_candidates.for_shove(&previous, &candidate, others)
+                }.is_none();
                 let (x, z) = (ux.to_int_trunc(), uz.to_int_trunc());
                 let unturned_belly_clear = unturned.blocked == 0
                     || unturned.blocked < current.blocked
@@ -14658,7 +14673,16 @@ mod tests {
             }
         }
         let mut w = World::new(256, 64, 256, 65536, Box::new(Level));
-        for kind in [RangeUnitKind::Tank, RangeUnitKind::Strider] {
+        // Include a walker on the already lowered floor, then repeat
+        // with new terrain so it also experiences a real cut at tick 40.
+        for (kind, reset) in [
+            (RangeUnitKind::Tank, false),
+            (RangeUnitKind::Strider, false),
+            (RangeUnitKind::Strider, true),
+        ] {
+            if reset {
+                w = World::new(256, 64, 256, 65536, Box::new(Level));
+            }
             let body = if kind == RangeUnitKind::Tank {
                 voxel::unit::tank()
             } else {
@@ -14696,13 +14720,18 @@ mod tests {
                     &[],
                     Some(&changed),
                 );
-                fresh.passive(
+                // 'None' means every column changed. That cancels the
+                // walker's pending landing even on quiet ticks. Evict
+                // derived reads but deliver the same real edits to both.
+                fresh.invalidate_support_fresh_for_test();
+                fresh.passive_changed(
                     &w,
                     &rubble,
                     &body,
                     98,
                     crate::mobility::Mobility::intact(true),
                     &[],
+                    Some(&changed),
                 );
                 assert_eq!(
                     motion_bytes(&cached),
@@ -17316,9 +17345,12 @@ mod tests {
             assert!(powered.brake > passive.brake);
             m.shove = V3::new(Fx::from_int(20), Fx::ZERO, Fx::ZERO);
             let mut expected = m.shove.x;
-            for _ in 0..8 {
+            let skid = passive.brake.mul(Fx::from_ratio(
+                stock_packs().tracked_motion.skid_brake_pct, 100,
+            ));
+            for _ in 0..20 {
                 m.brake_shove(&powered);
-                expected = expected.sub(passive.brake).max(Fx::ZERO);
+                expected = expected.sub(skid).max(Fx::ZERO);
                 assert!(m.shove.x.sub(expected).abs() < Fx::from_ratio(1, 100_000));
                 assert_eq!(m.shove.z, Fx::ZERO);
             }
