@@ -373,6 +373,39 @@ mod tests {
     }
 
     #[test]
+    fn through_cut_can_dust_a_lip_without_creating_a_floor_or_support() {
+        let relief = include_str!("../terrain_relief.wgsl");
+        let draw = include_str!("../gas_draw.wgsl");
+        assert!(relief.contains("if original>max(wy,top) && original<=y_ceil"));
+        assert!(relief.contains("word=min(original-wy,2047u)<<21u;"));
+        assert!(draw.contains("select(f32(col&65535u),p.terrain_origin.y,through)"));
+        assert!(draw.contains("covered+=select(scar,w,through)"));
+        assert!(draw.contains("nearby+=scar*"));
+        let clipped = |original: u32, top: u32, shallow_soil: bool| {
+            let wy = 64;
+            if (top <= wy || (shallow_soil && top <= wy + 3))
+                && original > top.max(wy)
+                && original <= wy + 192
+            {
+                (original - wy) << 21
+            } else {
+                0
+            }
+        };
+        let span = clipped(72, 58, false);
+        assert_eq!(span & 0x1f_ffff, 0); // no height, material or fitted-floor scar
+        assert_eq!(span >> 21, 8);
+        let gap = |y: i32| (64 - y).max(y - 64 - (span >> 21) as i32).max(0);
+        assert_eq!((gap(68), gap(72), gap(86)), (0, 0, 14));
+        assert_eq!(clipped(72, 66, true), span);
+        assert_eq!(clipped(72, 66, false), 0); // non-soil roof
+        assert_eq!(clipped(66, 66, true), 0); // intact slope
+        assert_eq!(clipped(64, 58, false), 0); // cut entirely below
+        assert_eq!(clipped(257, 58, false), 0); // actual roof unknown
+        assert_eq!(clipped(0, 58, false), 0); // absent reference
+    }
+
+    #[test]
     fn reference_and_relief_use_disjoint_bits_and_preserve_the_old_lip() {
         let wgsl = include_str!("../terrain_relief.wgsl");
         let draw = include_str!("../gas_draw.wgsl");

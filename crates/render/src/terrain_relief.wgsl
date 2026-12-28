@@ -76,6 +76,7 @@ fn relief_columns(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_i
     let world_xz=relief_window.origin.xz+q_xz;
     var top=y_ceil;
     var word=0u;
+    var shallow_base=false;
     while top>wy {
         let y=top-1u;
         let fine=config.xyz>>vec3(3u);
@@ -107,10 +108,23 @@ fn relief_columns(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_i
                 if loss>0u {atomicOr(&tile_scar,0x8000u);}
                 // 16-bit top, 4-bit material, 1-bit cut, 11-bit lost height.
                 word=top|(m<<16u)|select(0u,0x100000u,loss>0u)|(min(loss,2047u)<<21u);
+            } else if top<=wy+3u && soil(m) {
+                shallow_base=true;
             }
             break;
         }
         top=y;
+    }
+    // A cut may cross the lower clip plane. An empty column cannot
+    // support a fitted surface, a material or a shadow. Preserve only
+    // the vertical interval used for debris on neighbouring ground.
+    // Require an in-window original: no evidence above a cave ceiling.
+    if wy>0u && (top<=wy || shallow_base) && (relief_window.origin.w&2u)!=0u {
+        let original=generated_soil_height(world_xz);
+        if original>max(wy,top) && original<=y_ceil {
+            word=min(original-wy,2047u)<<21u;
+            atomicOr(&tile_scar,0x8000u);
+        }
     }
     bricks[at]=word;
     workgroupBarrier();

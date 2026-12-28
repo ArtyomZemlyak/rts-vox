@@ -1228,7 +1228,7 @@ fn planar_neighbor_material(nx:i32,by:i32,nz:i32)->u32 {
         let dims=vec3<u32>(p.terrain.xyz);
         let v=wrap_voxel(vec3<u32>(q),dims);
         let raw_w=bricks[1059200u+v.x+dims.x*v.z];
-        if raw_w!=0u {
+        if (raw_w&65535u)!=0u {
             let top_y=i32(raw_w&65535u)-1;
             if abs(top_y-by)<=4 {
                 return (raw_w>>16u)&15u;
@@ -3941,12 +3941,13 @@ fn range_ejecta(pos:vec3<f32>,cut:f32,depth:f32)->vec2<f32> {
             let at=vec2<u32>(vec2<f32>(v.xz+dims.xz)+offset)%dims.xz;
             let col=bricks[1059200u+at.x+at.y*dims.x];
             let w=1.0-t*0.56;
+            let through=(col&65535u)==0u && (col>>21u)!=0u;
             let scar=w*f32((col>>20u)&1u);
             // The lip can be metres above its new floor. Confine deposition to
             // the span actually excavated, with a soft tail at either end.
-            let dy=pos.y-f32(col&65535u);
+            let dy=pos.y-select(f32(col&65535u),p.terrain_origin.y,through);
             let gap=max(-dy,dy-f32(col>>21u));
-            covered+=scar*(1.-smoothstep(6.,14.,gap));
+            covered+=select(scar,w,through)*(1.-smoothstep(6.,14.,gap));
             nearby+=scar*(1.-smoothstep(6.,14.,abs(dy)));
             mass+=w;
         }
