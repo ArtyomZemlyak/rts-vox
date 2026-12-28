@@ -5905,6 +5905,18 @@ impl Motion {
             return false;
         };
         let blockers = self.local_blockers(from, shape, others);
+        self.clear_departure(from, own, wp0, &blockers)
+    }
+
+    /// Check the turn and first 9.6 m under the live contact rule. A hull
+    /// within detection range in the next lane need not prevent a departure.
+    fn clear_departure(
+        &self,
+        from: [Fx; 2],
+        own: &Obstacle,
+        wp0: [i32; 2],
+        blockers: &[Obstacle],
+    ) -> bool {
         if !blockers.iter().any(|o| !o.moving) {
             return true;
         }
@@ -5918,7 +5930,7 @@ impl Motion {
             self.drive.head
         };
         if !self.omnidirectional_walk()
-            && !self.in_place_rotation_clear(own, from, self.drive.head, way0, &blockers, false)
+            && !self.in_place_rotation_clear(own, from, self.drive.head, way0, blockers, false)
         {
             return false;
         }
@@ -7164,7 +7176,8 @@ impl Motion {
             && self.route.is_empty();
         // A fresh destination supersedes the recovery cycle of the old
         // order. Replanning the same destination preserves its attempt count.
-        if self.destination != Some(to) {
+        let changed_destination = self.destination != Some(to);
+        if changed_destination {
             self.escape = 0;
             self.blocked_ticks = 0;
             self.needs_recovery = false;
@@ -7220,7 +7233,30 @@ impl Motion {
         let avoid = if self.rigs.is_empty() {
             self.escape > 0
                 || terrain_block
-                || self.flat_detours && !self.local_blockers(from, shape, others).is_empty()
+                || self.flat_detours && {
+                    let near = self.local_blockers(from, shape, others);
+                    // A parked neighbour is alongside only while its centre
+                    // lies between our nose and stern. Preserve the local
+                    // planner for obstacles ahead and for traffic or recovery.
+                    let alongside = |other: &Obstacle| {
+                        let [dx, dz] = self.travel_direction();
+                        let along = other.pos[0]
+                            .sub(from[0])
+                            .mul(dx)
+                            .add(other.pos[2].sub(from[1]).mul(dz));
+                        !other.moving
+                            && !other.has_goal
+                            && !other.wreck
+                            && along.abs() <= own.half[0]
+                    };
+                    !near.is_empty()
+                        && (!changed_destination
+                            || self.destination.is_none()
+                            || self.blocked
+                            || self.needs_recovery
+                            || !near.iter().all(alongside)
+                            || !self.clear_departure(from, &own, to, &near))
+                }
         } else {
             let mut padded = own;
             padded.half = padded.half.map(|h| h.add(HULL_CONTACT_SLOP));
