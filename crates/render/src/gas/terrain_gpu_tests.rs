@@ -29,6 +29,15 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
         probes[20000u]=vec4(ridge.normal.yz,ridge.t,f32(ridge.material));
         let bed=trace_distant(vec3(22.0,510.0,6.0),rd,60.0);
         probes[20034u]=vec4(bed.normal.x,bed.normal.y,bed.t,f32(bed.material));
+        let q=vec2(2u,5u);
+        let roof=distant_word(q,1u);
+        let floor_run=distant_word(q,0u);
+        probes[20035u]=vec4(f32(distant_surface(q).x>>16u),
+            f32(visible_run(q,1u,roof).x==roof.x),
+            f32(visible_run(q,0u,floor_run).x==floor_run.x),
+            f32(distant_surface(vec2(3u,5u)).x>>16u));
+        probes[20036u]=vec4(distant_loss(vec2(4,5),270.),distant_loss(vec2(4,5),283.),
+            distant_loss(vec2(5,5),470.),distant_loss(vec2(5,5),483.));
         let leaf=trace_terrain(vec3(2.5,27.0,2.5),rd,30.0,false);
         let pane=trace_terrain(vec3(18.5,27.0,2.5),rd,30.0,false);
         probes[20001u]=vec4(f32(leaf.material&15u), f32(pane.material&15u),
@@ -175,7 +184,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         (window.words() + 8 * 16 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let bytes = 320000 + 32 + 33 * 16;
+    let bytes = 320000 + 32 + 35 * 16;
     let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
     let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
@@ -200,6 +209,9 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     let mut previous = vec![0u32; window.words()];
     let mut forest = canopy::CanopyGrid::new(window.dims);
     forest.paint([0,0], [4,4], 4, true);
+    for m in [4,5] {
+        forest.paint([8,20], [16,24], m, true);
+    }
     // Last pass retires the tree mesh with no voxel upload. Both the
     // visibility test and fitted bound must restore its solid immediately.
     for (cut, covered, shifted) in [
@@ -242,6 +254,25 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
                 let offset = (x + 8*z) * distant::MAX_COLUMN_WORDS;
                 ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
             }
+        }
+        // A cave roof or a deck below two separate canopy runs.
+        // Removing the mesh must expose the top foliage immediately.
+        for x in 2..6 {
+            let mut column = [0; 1024];
+            if x < 4 {
+                column[..256].fill(1);
+                column[264..272].fill(if x==2 {6} else {2});
+                column[284..288].fill(4);
+                column[290..294].fill(5);
+            } else {
+                column[..192].fill(1);
+            }
+            let mut record = distant::encode_presentation(&column);
+            if x >= 4 {
+                distant::mark_excavation(&mut record, if x==4 {272} else {472});
+            }
+            let offset = (x + 8*5) * distant::MAX_COLUMN_WORDS;
+            ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
         }
         for z in 8..14 {
             let mut column = [0; 1024];
@@ -323,7 +354,16 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         let (local, far) = data.split_at(320000);
         let (hit,rest) = bytemuck::cast_slice::<u8, f32>(far).split_at(4);
         let (visibility,more) = rest.split_at(4);
-        let (edge,bed) = more.split_at(32 * 4);
+        let (edge,tail) = more.split_at(32 * 4);
+        let (bed,checks) = tail.split_at(4);
+        let (roof,loss) = checks.split_at(4);
+        let expected_roof = if covered {
+            [272., 1., 0., 272.]
+        } else {
+            [294., 0., 0., 294.]
+        };
+        assert_eq!(roof, expected_roof, "covered={covered}");
+        assert_eq!(loss, &[1., 0., 1., 0.]);
         if cut {
             assert_eq!(bed, &[0., 1., 26., 6.]);
         } else {

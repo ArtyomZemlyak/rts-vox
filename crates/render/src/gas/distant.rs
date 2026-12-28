@@ -270,9 +270,11 @@ fn encode_inner(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
 /// Never attach it to the compact format, walls, or a suspended roof.
 pub const AUTHORED_SURFACE: u32 = 1 << 31;
 
-// Wide columns use bits 26..30 in the first material word for the
-// excavated interval (two dm per code, rounded up). The lower 24 bits,
-// two-bit run index and high continuity bit retain their old meanings.
+// A wide column uses bits 26..30 of its first material word for the
+// excavated interval (two dm per step, rounded up). A prefix of 31
+// extends into the spare five bits of each remaining material word,
+// even when the bounds word for that run is zero. Match distant_loss.
+// The decoded bounds, palette, run index and continuity bit stay intact.
 const LOSS_MASK: u32 = 31 << 26;
 
 pub fn mark_excavation(words: &mut [u32], height: u32) {
@@ -297,8 +299,16 @@ pub fn mark_excavation(words: &mut [u32], height: u32) {
     }) {
         return;
     }
-    let steps = (height - top).div_ceil(2).min(31);
-    words[1] = (m & !LOSS_MASK) | (steps << 26);
+    let steps = (height - top).div_ceil(2);
+    words[1] = (m & !LOSS_MASK) | (steps.min(31) << 26);
+    if steps > 31 || m & LOSS_MASK == LOSS_MASK {
+        // The extra 15 bits cover the entire 16-bit vertical range.
+        let mut extra = steps.saturating_sub(31);
+        for tail in words[3..].iter_mut().step_by(2) {
+            *tail = (*tail & !LOSS_MASK) | ((extra & 31) << 26);
+            extra >>= 5;
+        }
+    }
 }
 
 pub fn mark_surface(words: &mut [u32], height: u32) {
@@ -402,7 +412,9 @@ mod tests {
             assert_eq!((words[1] >> 24) & 3, 1);
             assert_eq!(words[1] & AUTHORED_SURFACE, 0);
             assert_eq!(words[0], initial[0]);
-            assert_eq!(words[2..], initial[2..]);
+            assert_eq!(words[2], initial[2]);
+            assert_eq!(words[3], initial[3] | (original - 470).div_ceil(2).saturating_sub(31) << 26);
+            assert_eq!(words[4..], initial[4..]);
             mark_surface(&mut words, 470);
             assert_eq!(words[1] & AUTHORED_SURFACE, 0);
         }
@@ -416,6 +428,42 @@ mod tests {
         let old = compact;
         mark_excavation(&mut compact[..SPANS], 120);
         assert_eq!(compact, old);
+    }
+
+    #[test]
+    fn exposed_depth_at_a_lip_never_wraps_or_creates_a_solid_run() {
+        let read = |words: &[u32; MAX_COLUMN_WORDS]| {
+            let code = |i: usize| (words[2 * i + 1] >> 26) & 31;
+            let steps = if code(0) == 31 {
+                31 + code(1) + (code(2) << 5) + (code(3) << 10)
+            } else {
+                code(0)
+            };
+            2 * steps
+        };
+        // Include a column with a suspended deck and both canopy runs,
+        // plus one in which the overflow words belong to empty slots.
+        for runs in 1..=4 {
+            let mut column = [0; 1024];
+            column[..192].fill(1);
+            column[190..192].fill(6);
+            for j in 1..runs {
+                column[290 + j * 10..295 + j * 10].fill([0, 2, 4, 5][j]);
+            }
+            let initial = encode_presentation(&column);
+            let mut words = initial;
+            for dy in (1..=65535 - 192).rev() {
+                mark_excavation(&mut words, 192 + dy);
+                assert_eq!(read(&words), dy + (dy & 1));
+                for (i, (&a, &b)) in initial.iter().zip(&words).enumerate() {
+                    let allowed = if i & 1 == 1 { LOSS_MASK } else { 0 };
+                    assert_eq!((a ^ b) & !allowed, 0);
+                }
+                if dy <= 62 {
+                    assert_eq!(words[2..], initial[2..]);
+                }
+            }
+        }
     }
 
     #[test]

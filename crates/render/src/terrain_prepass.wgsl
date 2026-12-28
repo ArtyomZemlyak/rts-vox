@@ -213,15 +213,7 @@ fn trace_distant_hier(ro: vec3<f32>, rd: vec3<f32>, limit: f32) -> TerrainHit {
                && all(q > vec2(0)) && all(vec2<u32>(q) + vec2(1u) < cols)
                && stop > t && (ro.y + rd.y * t) > y_lo && y_hi - y_lo >= 2.0 * edge {
                 if min(ro.y + rd.y * t, ro.y + rd.y * stop) > y_hi + distant_headroom(edge) { continue; }
-                var exposed = k == ((word.y >> 24u) & 3u);
-                if !exposed && p.distant_bounds.y > 255.0 && k == 0u {
-                    let upper = distant_word(vec2<u32>(q), (word.y >> 24u) & 3u);
-                    exposed = canopy_cell(vec2<u32>(lo + edge * 0.5), (upper.y >> 4u) & 15u);
-                }
-                if p.distant_bounds.y <= 255.0 {
-                    exposed = k == 3u || distant_word(vec2<u32>(q), k + 1u).x == 0u;
-                }
-                if exposed {
+                if visible_run(vec2<u32>(q), k, word).x == word.x {
                     let c = distant_cap(vec2<u32>(q), y_lo, y_hi, ro + rd * t, rd, stop - t, cap, cap_continuity(word));
                     if c.t > -1.5 {
                         if c.material != 0u && !local_contains(ro + rd * (t + c.t)) { best = TerrainHit(t + c.t, c.normal, c.material); }

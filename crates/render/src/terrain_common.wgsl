@@ -307,25 +307,59 @@ fn distant_tile_step(
     return DistantSkip(0u,t,q);
 }
 
-// Wide columns publish the exposed slot in the spare byte. Compact columns
-// have no spare bits, so walk the contiguous prefix only in that format.
-fn distant_surface(q:vec2<u32>)->vec2<u32> {
-    var w=distant_word(q,0u);
+// Get the highest interface at or above k after removing the runs
+// replaced by tree meshes. There may be a roof, a ledge or a second
+// canopy between that mesh and the floor. Runs have distinct bounds.
+fn visible_run(q:vec2<u32>,k:u32,base:vec2<u32>)->vec2<u32> {
+    let centre=vec2<u32>((vec2<f32>(q)+.5)*p.distant.z);
     if p.distant_bounds.y>255.0 {
-        let slot=(w.y>>24u)&3u;
-        if slot!=0u {
-            let top=distant_word(q,slot);
-            if !canopy_cell(vec2<u32>((vec2<f32>(q)+0.5)*p.distant.z),(top.y>>4u)&15u) {w=top;}
+        // The last run is stored in each material word. A single
+        // natural run never has to fetch another word from the atlas.
+        var slot=(base.y>>24u)&3u;
+        for(var i=0u;i<3u;i++) {
+            if slot<=k {break;}
+            let upper=distant_word(q,slot);
+            if !canopy_cell(centre,(upper.y>>4u)&15u) {return upper;}
+            slot-=1u;
         }
     } else {
-        for(var i=1u;i<4u;i++) {
+        // Compact columns have no index, only a contiguous prefix.
+        var last=base;
+        for(var i=k+1u;i<4u;i++) {
             let next=distant_word(q,i);
             if next.x==0u {break;}
-            w=next;
+            if !canopy_cell(centre,(next.y>>4u)&15u) {last=next;}
+        }
+        if last.x!=base.x {return last;}
+    }
+    if canopy_cell(centre,(base.y>>4u)&15u) {return vec2(0u);}
+    return base;
+}
+
+fn distant_surface(q:vec2<u32>)->vec2<u32> {
+    return visible_run(q,0u,distant_word(q,0u));
+}
+
+// The first five bits cover all ordinary cuts. A saturated prefix
+// borrows the same spare bits from the three other material words.
+// No extra reads for an untouched surface or a shallow cut.
+fn distant_loss(q:vec2<i32>,y:f32)->f32 {
+    if any(q<vec2(0)) || any(q>=vec2<i32>(p.distant.xy)) {return 0.;}
+    let cell=vec2<u32>(q);
+    let pair=distant_word(cell,0u);
+    var steps=(pair.y>>26u)&31u;
+    if steps==0u {return 0.;}
+    if steps==31u {
+        for(var i=1u;i<4u;i++) {
+            let more=(distant_word(cell,i).y>>26u)&31u;
+            steps+=more<<(5u*(i-1u));
         }
     }
-    return w;
+    let dy=y-f32(pair.x>>16u);
+    let gap=max(-dy,dy-2.*f32(steps));
+    return 1.-smoothstep(3.,10.,gap);
 }
+
 fn distant_natural(m:u32)->bool {return m==1u || (m>=6u && m<=9u) || m==11u || m==14u;}
 
 // A damaged height patch must remain distinguishable from pristine
@@ -478,15 +512,7 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
                && all(q>vec2(0)) && all(vec2<u32>(q)+vec2(1u)<cols)
                && stop>t && (ro.y+rd.y*t)>y_lo && y_hi-y_lo>=2.0*edge {
                 if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+distant_headroom(edge) {continue;}
-                var exposed=k==((word.y>>24u)&3u);
-                if !exposed && p.distant_bounds.y>255.0 && k==0u {
-                    let upper=distant_word(vec2<u32>(q),(word.y>>24u)&3u);
-                    exposed=canopy_cell(vec2<u32>(lo+edge*0.5),(upper.y>>4u)&15u);
-                }
-                if p.distant_bounds.y<=255.0 {
-                    exposed=k==3u || distant_word(vec2<u32>(q),k+1u).x==0u;
-                }
-                if exposed {
+                if visible_run(vec2<u32>(q),k,word).x==word.x {
                     let c=distant_cap(vec2<u32>(q),y_lo,y_hi,ro+rd*t,rd,stop-t,cap,cap_continuity(word));
                     if c.t> -1.5 {
                         if c.material!=0u && !local_contains(ro+rd*(t+c.t)) {best=TerrainHit(t+c.t,c.normal,c.material);}
