@@ -6,6 +6,8 @@ param(
     [switch]$Settings,
     [switch]$Battle,
     [switch]$Caldera,
+    [switch]$ProvingGround,
+    [switch]$PathTracing,
     [switch]$Laboratory,
     [ValidateRange(1, 16)][int]$Zone = 1,
     [ValidateSet('energy', 'shell', 'kinetic', 'anni', 'laser', 'flame', 'machine-gun')][string]$Weapon = 'energy',
@@ -13,9 +15,16 @@ param(
 )
 # ASCII only: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
 $ErrorActionPreference = 'Stop'
+if ($ProvingGround) {
+    if ($Caldera -or $LayoutPath -or $Battle -or $Laboratory -or $Settings) {
+        throw 'Use -ProvingGround without another map or menu mode.'
+    }
+    if ($Zone -gt 7) { throw 'Proving Ground has zones 1 to 7.' }
+    $LayoutPath = 'data/range-proving-ground-v2.ron'
+}
 if ($Caldera) {
     if ($Battle -or $Laboratory -or $Settings -or $LayoutPath -or $AutoFire) {
-        throw 'Use -Caldera on its own or with -Build and -Zone.'
+        throw 'Use -Caldera without another map or menu mode, and without -AutoFire.'
     }
     if ($Zone -gt 11) { throw 'Caldera has zones 1 to 11.' }
     $LayoutPath = 'data/range-caldera.ron'
@@ -62,9 +71,16 @@ if ($Caldera) {
     if ($Laboratory) { $rangeArgs += '--laboratory' }
     if ($Battle) { $rangeArgs += @('--battle', '--edit') }
 }
-if ($Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
+if ($ProvingGround) { $rangeArgs += '--skip-menu' }
+if ($ProvingGround -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
+if ($PathTracing) {
+    $rangeArgs += @('--path-tracing', '--fps-limit', '60')
+    Write-Output 'Experimental path lighting requested. Check PT_LIGHT in the launch log for the active mode.'
+}
 $env:WGPU_BACKEND = 'vulkan'
-if ($Caldera) {
+if ($ProvingGround) {
+    Write-Output "Proving Ground v2 | Zone $Zone | F10 returns to the menu."
+} elseif ($Caldera) {
     Write-Output 'Caldera | 1 km x 1 km | 20 vs 20. F10 returns to the menu.'
 } else {
     Write-Output 'RTS VOX: choose the range, a battle against AI, or the laboratory in the main menu. F10 returns to the menu and pauses the session.'

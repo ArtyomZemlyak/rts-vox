@@ -50,9 +50,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 .\scripts\play-range.cmd -Settings
 .\scripts\play-range.cmd -LayoutPath data/range-slab.ron
 
+# Полигон v2 · южная база и затопленный карьер
+.\scripts\play-range.cmd -ProvingGround -Zone 5
+.\scripts\play-range.cmd -ProvingGround -Zone 7 -PathTracing
+
 # Кальдера · 1 × 1 км · сразу начать бой против ИИ
 .\scripts\play-range.cmd -Caldera
 ```
+
+На Полигоне без `-Zone` открывается броневой щит (зона 1). Для [экспериментальной
+трассировки путей](docs/analysis/750-rtx-water-and-lighting-20261228.md)
+добавьте `-PathTracing` к команде лаунчера. Он запросит аппаратные лучи Vulkan
+и ограничит частоту кадров до 60. В журнале последнего запуска в `out/launch-logs`
+ищите `PT_LIGHT pass=path_trace+temporal+spatial`. При отказе проверьте
+последующие сообщения `fallback` или `disabled`. Игра сохраняет базовое
+освещение на неподдерживаемом устройстве. Параметр передаётся только этому запуску.
 
 На [«Кальдере»](docs/caldera.jpg) у каждой стороны по 20 юнитов, включая базу. Вы начинаете
 на западе. В [центре](docs/caldera-battle.jpg) можно обойти разрушенную печь с двух сторон. Северная
@@ -67,6 +79,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 Прямые запуски уже собранного бинарника:
 
 ```powershell
+# Полигон v2 · зона 1, гибридное освещение с трассировкой
+.\target\release\blast.exe --scene data/range-proving-ground-v2.ron --zone 1 --skip-menu --drive --path-tracing --fps-limit 60
+
 # Расстановка обычного боя
 .\target\release\blast.exe --range data/range-km.ron --battle --realtime
 
