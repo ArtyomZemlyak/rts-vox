@@ -365,7 +365,7 @@ fn rc_trace_sun_visible(ro: vec3<f32>, sun: vec3<f32>, limit: f32) -> f32 {
     if hit.material > 0u || hit.exhausted != 0u {
         return 0.0;
     }
-    return hit.canopy_trans;
+    return min(hit.canopy_trans, ridge_sun(ro, sun, limit));
 }
 
 fn rc_eval_sky_sh(n: vec3<f32>) -> vec3<f32> {

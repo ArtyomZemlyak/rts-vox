@@ -370,7 +370,10 @@ fn pt_combat(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface, key: u32
 fn pt_solar(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface,
             sun: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     if p.sun.w <= 0. || sun.y <= 0. || dot(n, direction) <= 0. { return vec3(0.); }
-    let visible = pt_visibility(ro, direction, PT_SUN_REACH);
+    let near_light = pt_visibility(ro, direction, PT_SUN_REACH);
+    if near_light <= 0. { return vec3(0.); }
+    let distant_light = ridge_sun(ro, direction, PT_SUN_REACH);
+    let visible = min(near_light, distant_light);
     if visible <= 0. { return vec3(0.); }
     var clouds = 1.;
     if projected_light() { clouds = projected_sun(scene_sky, ro); }
@@ -550,7 +553,11 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sun_visibility = -1.;
     if sun.y > 0. && p.sun.w > 0. && dot(normal, sun) > 0. {
         let disk = pt_pair(key, cycles, vec2(0x6a09e667u, 0xbb67ae85u));
-        sun_visibility = pt_visibility(origin, pt_sun_direction(sun, disk), PT_SUN_REACH);
+        let direction = pt_sun_direction(sun, disk);
+        sun_visibility = pt_visibility(origin, direction, PT_SUN_REACH);
+        if primary_mesh && sun_visibility > 0. {
+            sun_visibility = min(sun_visibility, ridge_sun(origin, direction, PT_SUN_REACH));
+        }
     }
 
     var accepted = 0.;

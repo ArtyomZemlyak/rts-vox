@@ -42,7 +42,9 @@ fn reflect_opaque(origin:vec3<f32>, ray:vec3<f32>, sun:vec3<f32>,
     let key = max(dot(n,sun),0.);
     var direct = vec3(0.);
     if key>0. && sun.y>0. && p.sun.w>0. {
-        let visibility = mesh_sun_visibility(pos+n*.28,n);
+        // A reflection can be outside the camera's cascades.
+        let source = pos+n*.28;
+        let visibility = min(mesh_sun_visibility(source,n),ridge_sun(source,sun,240.));
         direct = surface_sun(scene_sky,pos,sun) * (cloud_light(pos)*visibility)
             * pt_response(mat,n,-ray,sun);
     }

@@ -30,6 +30,8 @@ fn path_lighting_shader_cache_and_reachable_bindings() {
     // Includes dead bindings from the shared modules. What matters for wgpu
     // is the reachable set of the actual entry point after composition.
     let src = compose(CACHE, PATH).unwrap();
+    assert!(CACHE.contains("ridge_sun(ro, sun, limit)"));
+    assert_eq!(src.matches("fn ridge_sun(").count(), 1);
     let module =
         naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     let info = naga::valid::Validator::new(
@@ -163,6 +165,8 @@ fn path_lighting_keeps_fallback_and_uses_bounded_active_terrain() {
         "(u32(lamp.color_flags.w) & 1u) == 0u",
         "material == 0u || material == 15u",
         "cycles * samples + i",
+        "ridge_sun(ro, direction, PT_SUN_REACH)",
+        "ridge_sun(origin, direction, PT_SUN_REACH)",
         "probe_radiance(scene_sky, rd, 0.)",
         "ray_surface(ro, rd, PT_NEAR, reach, shadow)",
     ] {

@@ -370,6 +370,43 @@ fn distant_loss(q:vec2<i32>,y:f32)->f32 {
 
 fn distant_natural(m:u32)->bool {return m==1u || (m>=6u && m<=9u) || m==11u || m==14u;}
 
+// The near DDA covers props, foliage and the exact local volume. A ridge
+// can occlude the solar disk hundreds of metres beyond that local reach.
+// Sample the updated, solid, bottom-connected run only. Never promote a
+// detached bridge, a tree or a moving vehicle to a distant mountain.
+// Intervals grow in world space. A failed sample is not a permanent cache.
+fn ridge_sun(ro: vec3<f32>, sun: vec3<f32>, after: f32) -> f32 {
+    if p.world_quality.x < .5 || p.distant.w < .5 || p.survey_grid.x <= 0.
+        || p.distant_bounds.y <= 255. || sun.y < .025 || p.distant.z < 1. {
+        return 1.;
+    }
+    let extent = p.distant_bounds.xyz;
+    let edge = p.distant.z;
+    let limit = min(6000., (extent.y - ro.y) / sun.y);
+    let cols = vec2<u32>(p.distant.xy);
+    var t = after + edge;
+    var visibility = 1.;
+    for (var hop = 0u; hop < 32u; hop++) {
+        if t >= limit { break; }
+        let pos = ro + sun * t;
+        if any(pos.xz < vec2(0.)) || any(pos.xz >= extent.xz) { break; }
+        let cell = vec2<u32>(pos.xz / edge);
+        if any(cell >= cols) { break; }
+        let run = distant_word(cell, 0u);
+        let roof = f32(run.x >> 16u);
+        let bias = .38 * edge;
+        let y = pos.y + bias;
+        let width = max(.42 * edge, .003 * t);
+        if (run.x & 65535u) == 0u && roof > y - width
+            && distant_natural(span_material(run, min(roof-1., y))) {
+            visibility = min(visibility, smoothstep(-width, width, y - roof));
+            if visibility <= .001 { return 0.; }
+        }
+        t *= 1.084;
+    }
+    return visibility;
+}
+
 // A damaged height patch must remain distinguishable from pristine
 // ground. Above the first upland band the local volume moves in Y.
 // Allow a supported, open cut to join its neighbours during that handoff.

@@ -38,6 +38,13 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
             f32(distant_surface(vec2(3u,5u)).x>>16u));
         probes[20036u]=vec4(distant_loss(vec2(4,5),270.),distant_loss(vec2(4,5),283.),
             distant_loss(vec2(5,5),470.),distant_loss(vec2(5,5),483.));
+        // Scale the near interval to this 32 dm fixture. Row 6 is a
+        // live cut. Row 5 contains both a cave roof and a separate deck.
+        let sun=normalize(vec3(1.,.10,0.));
+        probes[20037u]=vec4(ridge_sun(vec3(2.,200.,26.),sun,4.),
+            ridge_sun(vec3(2.,276.,26.),sun,4.),
+            ridge_sun(vec3(2.,264.,22.),sun,4.),
+            ridge_sun(vec3(2.,220.,22.),sun,4.));
         let leaf=trace_terrain(vec3(2.5,27.0,2.5),rd,30.0,false);
         let pane=trace_terrain(vec3(18.5,27.0,2.5),rd,30.0,false);
         probes[20001u]=vec4(f32(leaf.material&15u), f32(pane.material&15u),
@@ -189,7 +196,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         (window.words() + 8 * 16 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let bytes = 320000 + 32 + 35 * 16;
+    let bytes = 320000 + 32 + 36 * 16;
     let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
     let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
@@ -198,6 +205,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         world_quality: Vec4::X,
         distant: grid,
         distant_bounds: bounds,
+        survey_grid: Vec4::new(1. / 32., 1. / 64., 0., 0.),
         ..default()
     });
     params.write_buffer(&device, &queue);
@@ -279,6 +287,17 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             let offset = (x + 8*5) * distant::MAX_COLUMN_WORDS;
             ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
         }
+        // Open a path to the sun on the next upload. The old top is
+        // still marked as excavated, never used as the new occluder.
+        let mut column = [0; 1024];
+        let top = if cut { 192 } else { 258 };
+        column[..top].fill(1);
+        let mut face = distant::encode_presentation(&column);
+        if cut {
+            distant::mark_excavation(&mut face, 258);
+        }
+        let offset = (4 + 8 * 6) * distant::MAX_COLUMN_WORDS;
+        ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&face);
         for z in 8..14 {
             let mut column = [0; 1024];
             column[..(8*z+4-56).max(16)].fill(1);
@@ -361,7 +380,10 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         let (visibility,more) = rest.split_at(4);
         let (edge,tail) = more.split_at(32 * 4);
         let (bed,checks) = tail.split_at(4);
-        let (roof,loss) = checks.split_at(4);
+        let (roof,more) = checks.split_at(4);
+        let (loss,solar) = more.split_at(4);
+        assert_eq!(solar, &[if cut { 1. } else { 0. }, 1., 1., 0.], "cut={cut}");
+        println!("Vulkan horizon cut={cut} visibility={solar:?}");
         let expected_roof = if covered {
             [272., 1., 0., 272.]
         } else {
