@@ -25,8 +25,12 @@ const RIDGE_MAGIC: &[u8; 8] = b"RTSVGS08";
 /// A ground-space RGBA field for woodland succession, seeps, shingle and sage.
 pub const FLOODPLAIN_LAYERS: u32 = RIDGE_LAYERS + 1;
 const FLOODPLAIN_MAGIC: &[u8; 8] = b"RTSVGS09";
+/// Optional ground-space RGBA field for exposed walls, fresh breaks,
+/// coarse scree and the finer fraction deposited farther down each draw.
+pub const SCREE_LAYERS: u32 = FLOODPLAIN_LAYERS + 1;
+const SCREE_MAGIC: &[u8; 8] = b"RTSVGS10";
 pub const HEADER: usize = 80;
-pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * FLOODPLAIN_LAYERS as usize * 4;
+pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * SCREE_LAYERS as usize * 4;
 const MAGIC: &[u8; 8] = b"RTSVGS05";
 const EXTERIOR_MAGIC: &[u8; 8] = b"RTSVGS04";
 const TRACK_MAGIC: &[u8; 8] = b"RTSVGS03";
@@ -59,6 +63,7 @@ impl GroundSurvey {
             return Err("truncated ground survey header".into());
         }
         let layers = match &bytes[..8] {
+            v if v == SCREE_MAGIC => SCREE_LAYERS,
             v if v == FLOODPLAIN_MAGIC => FLOODPLAIN_LAYERS,
             v if v == RIDGE_MAGIC => RIDGE_LAYERS,
             v if v == RETURN_MAGIC => RETURN_LAYERS,
@@ -473,6 +478,24 @@ mod tests {
         assert_eq!(latest.layers(), FLOODPLAIN_LAYERS);
         assert_eq!(latest.exterior, s.exterior);
         assert_eq!(latest.cell(3, 5, RIDGE_LAYERS), Some([255; 4]));
+        let mut scree = bytes.clone();
+        scree[..8].copy_from_slice(SCREE_MAGIC);
+        seal(&mut scree);
+        assert!(GroundSurvey::decode(scree.clone().into()).is_err());
+        scree[20..24].copy_from_slice(&SCREE_LAYERS.to_le_bytes());
+        seal(&mut scree);
+        assert!(GroundSurvey::decode(scree.clone().into()).is_err());
+        scree.resize(HEADER + cells * SCREE_LAYERS as usize * 4, 97);
+        seal(&mut scree);
+        let extended = GroundSurvey::decode(scree.clone().into()).unwrap();
+        assert_eq!(extended.layers(), SCREE_LAYERS);
+        assert_eq!(extended.cell(3, 5, RIDGE_LAYERS), Some([255; 4]));
+        assert_eq!(extended.cell(3, 5, FLOODPLAIN_LAYERS), Some([97; 4]));
+        assert_eq!(extended.cell(3, 5, SCREE_LAYERS), None);
+        assert_eq!(extended.exterior, s.exterior);
+        assert_eq!(extended.exterior_surface(512., -360.), s.exterior_surface(512., -360.));
+        *scree.last_mut().unwrap() ^= 1;
+        assert!(GroundSurvey::decode(scree.into()).is_err());
         assert_eq!(latest.exterior_surface(512., -360.), s.exterior_surface(512., -360.));
         *bytes.last_mut().unwrap() = 0;
         assert!(GroundSurvey::decode(bytes.into()).is_err());
