@@ -273,6 +273,14 @@ impl Catalog {
         self.page.saturating_add_signed(delta as isize).min(self.pages.saturating_sub(1))
     }
 
+    pub(super) fn rail_access(&self) -> bool {
+        matches!(self.context, Context::Sandbox | Context::Engineer(_))
+    }
+
+    pub(super) fn rail_tab(&self) -> bool {
+        self.category == RAIL_CATEGORY && self.context != Context::Hidden
+    }
+
     pub(super) fn filtered(&self) -> bool {
         self.tier != 0 || self.category != 0
     }
@@ -597,6 +605,18 @@ fn tier_available_in_context(context: Context, sim: &BlastRange, t: u8) -> bool 
     }
 }
 
+const RAIL_CATEGORY: u8 = 4;
+
+fn in_category(kind: RangeUnitKind, category: u8) -> bool {
+    match category {
+        1 => !kind.emplacement() && !kind.is_rail(),
+        2 => kind.emplacement() && !kind.is_rail(),
+        3 => kind.studio_chassis() || kind.fleet_tank(),
+        RAIL_CATEGORY => kind.is_rail(),
+        _ => true,
+    }
+}
+
 fn choices(c: &Catalog, sim: &BlastRange) -> Vec<RangeUnitKind> {
     let kinds = match c.context {
         Context::Hidden => vec![],
@@ -618,16 +638,12 @@ fn choices(c: &Catalog, sim: &BlastRange) -> Vec<RangeUnitKind> {
             }
         }
     };
+    let mission = sim.expedition().is_some();
     kinds
         .into_iter()
         .filter(|k| {
-            (c.tier == 0 || tier(*k) == c.tier)
-                && match c.category {
-                    1 => !k.emplacement(),
-                    2 => k.emplacement(),
-                    3 => k.studio_chassis() || k.fleet_tank(),
-                    _ => true,
-                }
+            (!mission || !k.is_rail()) && (c.tier == 0 || tier(*k) == c.tier)
+                && in_category(*k, c.category)
         })
         .collect()
 }
@@ -1392,7 +1408,8 @@ fn execute_recipe_choice(
         // Only a deck widens the consist on coupling. Alt always requests a separate train.
         let modular = matches!(kind, RangeUnitKind::RailDeck | RangeUnitKind::RailLoco);
         let width = if modular { deck_lanes } else { 1 };
-        let couple_train = if force_new_train { None } else { parked[usize::from(width - 1)] };
+        let separate = force_new_train || rail_planner.is_some_and(|p| p.separate_train);
+        let couple_train = if separate { None } else { parked[usize::from(width - 1)] };
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
             let cmd = if is_rail_depot {
@@ -1566,7 +1583,10 @@ pub fn input(
         c.hover = None;
         c.hover_tick = None;
         c.tier = 0;
-        c.category = 0;
+        c.category = if matches!(next, Context::Factory(id)
+            if scene.sim.units.get(id).is_some_and(|u| u.kind == RangeUnitKind::RailDepot)) {
+            RAIL_CATEGORY
+        } else { 0 };
         if next == Context::Sandbox && scene.out.is_some() {
             match std::env::var("RTS_BUILD_CAPTURE_CASE").as_deref() {
                 Ok("fleet") => c.category = 3,
@@ -1628,6 +1648,12 @@ pub fn input(
             }
             Action::Category(t) => {
                 c.category = if t == 0 || c.category == t { 0 } else { t };
+                if c.rail_tab() {
+                    c.tier = 0;
+                    c.pending = None;
+                    c.hover = None;
+                    panel.construction_kind = None;
+                }
                 c.page = 0;
             }
             Action::Page(delta) => {
@@ -2109,6 +2135,7 @@ fn spawn_page_arrow(p: &mut ChildSpawnerCommands, font: &TextFont, delta: i32, g
 
 pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
     production_hud::build(commands, camera, font);
+    rail::controls::build(commands, camera, font);
 
     // Floating quote: readable wrapping title, quiet key annotation and native telemetry.
     commands
@@ -2402,7 +2429,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             BorderColor::all(Color::NONE),
         ))
         .with_children(|p| {
-            // Category tabs ("Техника" | "Постройки") with clean 2px CYAN underline + contextual queue cancel.
+            // Shared type filter for the sandbox, engineer and production docks.
             p.spawn((
                 CatalogPart::Filters,
                 panel::HitIsland,
@@ -2462,7 +2489,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         }
                     });
                 });
-                for (cat_id, cat_name) in [(0u8, "Все"), (1, "Техника"), (2, "Постройки"), (3, "Новые")] {
+                for (cat_id, cat_name) in [(0u8, "Все"), (1, "Техника"), (2, "Постройки"), (RAIL_CATEGORY, "Поезда"), (3, "Новые")] {
                     p.spawn((
                         Button,
                         theme::Style::Pixel,
@@ -2494,7 +2521,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         ));
                     });
                 }
-
+                rail::controls::launcher(p, font);
             });
 
             // Main horizontal row: [Vertical Tier Column] [‹] [Recipe Slots 104x96] [›] [× Cancel].
@@ -3004,10 +3031,12 @@ pub(super) struct FactoryLine;
 pub fn sync_visibility(
     catalog: Res<Catalog>,
     _spatial: Res<spatial_ui::State>,
+    planner: Option<Res<rail::RailPlanner>>,
     mut roots: Query<(Has<AuxRoot>, Has<FactoryLine>, &mut Node), Or<(With<Root>, With<AuxRoot>, With<FactoryLine>)>>,
 ) {
     for (aux, line, mut node) in &mut roots {
         let next = if catalog.legacy_requested
+            && !planner.as_ref().is_some_and(|p| p.active)
             && (!line || matches!(catalog.context, Context::Factory(_)))
             && (!aux || (catalog.context != Context::Hidden && catalog.aux_visible))
         {
@@ -3124,8 +3153,9 @@ pub fn responsive(
                 if node.padding != UiRect::axes(px(6), px(2)) {
                     node.padding = UiRect::axes(px(6), px(2));
                 }
-                if node.column_gap != px(10) {
-                    node.column_gap = px(10);
+                let gap = px(if compact { 4. } else { 10. });
+                if node.column_gap != gap {
+                    node.column_gap = gap;
                 }
             }
             Some(CatalogPart::QueuePreview) => {
@@ -3830,14 +3860,15 @@ pub fn refresh(
         }
 
         if let Some(&CategoryTab(cat)) = cat_tab {
-            if cat == 3 {
-                let display = if matches!(c.context, Context::Sandbox | Context::Factory(_)) {
-                    Display::Flex
-                } else {
-                    Display::None
-                };
-                if node.display != display { node.display = display; }
-            }
+            let visible = !(cat == RAIL_CATEGORY && scene.sim.expedition().is_some()) && match c.context {
+                Context::Factory(_) if depot => matches!(cat, 0 | RAIL_CATEGORY),
+                Context::Factory(_) => cat != RAIL_CATEGORY,
+                Context::Engineer(_) => matches!(cat, 0 | 2 | RAIL_CATEGORY),
+                Context::Sandbox => true,
+                Context::Hidden => false,
+            };
+            let display = if visible { Display::Flex } else { Display::None };
+            if node.display != display { node.display = display; }
             let active = c.category == cat;
             if let Some(mut tgt) = motion_target {
                 if tgt.active != Some(active) {
@@ -4437,7 +4468,11 @@ pub fn refresh(
                     "ЛКМ — разместить · Shift — очередь построек · ПКМ / Esc — закрыть размещение".into()
                 } else if let Context::Factory(actor) = context {
                     if scene.sim.units[actor].kind == RangeUnitKind::RailDepot {
-                        "Ж/Д Депо: ЛКМ — сцепка к стоящему составу · Alt+ЛКМ — новый · [/] — ширина · Shift+[/] — длина (2..4 секц.).".into()
+                        if rail_planner.as_ref().is_some_and(|p| p.separate_train) {
+                            "ЛКМ по машине — собрать отдельный состав".into()
+                        } else {
+                            "ЛКМ — присоединить к стоящему составу · Alt+ЛКМ — новый".into()
+                        }
                     } else if scene.sim.units[actor].kind == RangeUnitKind::RailFieldFactory {
                         if scene.sim.is_mounted_on_rail(actor) {
                             "Полевой цех на платформе: питается от бортовых вагонов, выпуск готовых машин на стоянке.".into()

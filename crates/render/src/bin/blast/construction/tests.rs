@@ -319,7 +319,7 @@ fn fleet_catalog_pages_select_and_place_every_kind_for_both_sides() {
         click(&mut app, Action::Category(category));
         click(&mut app, Action::Side(allied));
         let expected: Vec<_> = RangeUnitKind::ALL.into_iter()
-            .filter(|k| category == 0 || k.emplacement() == (category == 2)).collect();
+            .filter(|k| category == 0 || (!k.is_rail() && k.emplacement() == (category == 2))).collect();
         let per_page = catalogue_page_size(Vec2::new(1600., 900.));
         {
             let mut catalog = app.world_mut().resource_mut::<Catalog>();
@@ -1181,6 +1181,7 @@ fn construction_systems_initialize_without_ecs_aliasing_and_avoid_forbidden_glyp
     assert!(!texts.iter().any(|t| t == "Всё"));
     assert!(texts.iter().any(|t| t == "Техника"));
     assert!(texts.iter().any(|t| t == "Постройки"));
+    assert!(texts.iter().any(|t| t == "Поезда"));
     for &(_, hk) in &SLOT_HOTKEYS {
         assert!(texts.iter().any(|t| t == hk), "missing slot hotkey label {hk}");
     }
@@ -1673,4 +1674,22 @@ fn slot_e_hotkey_respects_sandbox_reservation_across_card_tooltip_and_input() {
         .resource_mut::<ButtonInput<KeyCode>>()
         .reset_all();
     assert_eq!(app.world().resource::<Catalog>().pending, Some(want_match));
+}
+
+#[test]
+fn rail_ui_category_keeps_vehicles_structures_and_rail_distinct() {
+    let mut cars = 0;
+    let mut stations = 0;
+    for kind in RangeUnitKind::ALL {
+        assert!(in_category(kind, 0));
+        assert_eq!(in_category(kind, RAIL_CATEGORY), kind.is_rail());
+        assert_eq!(in_category(kind, 1), !kind.is_rail() && !kind.emplacement());
+        assert_eq!(in_category(kind, 2), !kind.is_rail() && kind.emplacement());
+        if in_category(kind, RAIL_CATEGORY) {
+            assert!(!in_category(kind, 3));
+            cars += usize::from(kind.rail_car());
+            stations += usize::from(kind.rail_structure());
+        }
+    }
+    assert_eq!((cars, stations), (4, 3));
 }

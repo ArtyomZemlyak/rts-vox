@@ -9,6 +9,8 @@
 //!   `sim.tank_fill(id)` without mutating simulation state.
 //! - Player interactions commit exclusively via authoritative `Command::*`.
 
+#[path = "rail/controls.rs"]
+pub(super) mod controls;
 #[path = "rail/coupler.rs"]
 mod coupler;
 #[path = "rail/turnout.rs"]
@@ -24,7 +26,9 @@ use fx::{
     rail::lane_center_offset,
     Fx,
 };
-use modding::rail::{RailTuning, MAX_RAIL_LANES};
+use modding::rail::MAX_RAIL_LANES;
+#[cfg(test)]
+use modding::rail::RailTuning;
 use sim_core::blast::{
     battle::commands::Command,
     rail::{PublishedRail, PublishedRailSection, SectionKind, SectionState, TrainState},
@@ -62,6 +66,13 @@ struct RailPlannerPreviewMesh;
 pub struct RailPlanner {
     pub active: bool,
     pub lanes: u8,
+    pub separate_train: bool,
+    tool: controls::Tool,
+    end: Option<[i32; 3]>,
+    samples: Vec<[f32; 3]>,
+    last_checked: Option<u32>,
+    links: [bool;2],
+    message: Option<&'static str>,
     /// Optional explicit width override for `RailDepot` rolling-stock orders (`None` = match depot lanes, `P0-10`).
     pub depot_lanes_override: Option<u8>,
     /// Selected flatbed length in 6m slots (`2..=4`) for `RailDeck` orders (`P1-12`).
@@ -80,6 +91,13 @@ impl Default for RailPlanner {
         Self {
             active: false,
             lanes: 1,
+            separate_train: false,
+            tool: controls::Tool::Track,
+            end: None,
+            samples: Vec::new(),
+            last_checked: None,
+            links: [false;2],
+            message: None,
             depot_lanes_override: None,
             depot_len_slots: 3,
             tunnel_plane_lock: false,
@@ -110,6 +128,57 @@ impl RailPlanner {
         self.reason = "";
         self.est_cost_iu = 0;
         self.tunnel_plane_lock = false;
+        self.tool = controls::Tool::Track;
+        self.end = None;
+        self.samples.clear();
+        self.last_checked = None;
+        self.links = [false;2];
+        self.message = None;
+    }
+
+    fn ready(&self) -> bool {
+        self.tool == controls::Tool::Track && self.waypoints.len() >= 2 && self.valid
+    }
+
+    fn preview_points(&self) -> Vec<[i32; 3]> {
+        let mut points = self.waypoints.clone();
+        // Show a tentative cost after the first point. The second click
+        // freezes the exact straight-line quote until a third click forms
+        // a curve. Crossing the HUD cannot silently alter the order.
+        if points.len() == 1 {
+            if let Some(p) = self.hover.filter(|p| Some(p) != points.last()) {
+                points.push(p);
+            }
+        }
+        points
+    }
+
+    fn evaluate_live(&mut self, sim: &BlastRange) {
+        self.last_checked = Some(sim.tick);
+        let points = self.preview_points();
+        self.samples.clear();
+        self.valid = false;
+        self.est_cost_iu = 0;
+        self.reason = "";
+        self.links = [
+            points.first().is_some_and(|&a|controls::on_network(sim,a)),
+            points.len()>=2 && points.last().is_some_and(|&b|controls::on_network(sim,b)),
+        ];
+        if points.len() < 2 { return; }
+        let preview = sim.rail_preview(&points, self.lanes);
+        self.valid = preview.issue.is_none();
+        self.est_cost_iu = preview.cost_iu;
+        self.reason = match preview.issue {
+            Some(error) => controls::issue(error),
+            None if preview.bridge => "Мост с опорами",
+            None if points.len() == 3 => "Поворот",
+            None => "Прямой путь",
+        };
+        self.samples.extend(preview.samples.iter().map(|c|
+            c.pos.map(|v| v.to_f64_lossy() as f32)));
+        if self.samples.is_empty() && !self.valid {
+            self.samples.extend(points.into_iter().map(|p| p.map(|v| v as f32)));
+        }
     }
 
     /// Evaluate prospective track curve validity and approximate matter cost.
@@ -121,6 +190,7 @@ impl RailPlanner {
     /// Full planner preview evaluation against live voxel terrain: shares the exact bounds,
     /// loop, turn radius, grade, and multi-lane headroom validator with `add_track_line` (`P1-3`),
     /// and prices bridges using `bridge_cost_iu_per_lane_cell` without double-counting piers (`P2-1`).
+    #[cfg(test)]
     pub fn evaluate_preview_with_world(
         &mut self,
         world_size: [u32; 3],
@@ -188,31 +258,12 @@ impl RailPlanner {
     }
 
     pub fn notice_text(&self) -> String {
-        let lock_tag = if self.tunnel_plane_lock {
-            " · ТУННЕЛЬ[Y]"
+        if self.ready() {
+            format!("{} · {} · Enter — построить", self.reason, economy_display::mass(self.est_cost_iu))
+        } else if self.waypoints.len() < 2 {
+            controls::instruction(self).into()
         } else {
-            ""
-        };
-        if self.waypoints.is_empty() {
-            format!(
-                "Ж/Д планировщик ({} пут.{lock_tag}) · ЛКМ: точка, [/]: ширина, C: уровень туннеля, R: ремонт, Del: снос, X: переезд",
-                self.lanes
-            )
-        } else if self.valid {
-            format!(
-                "Ж/Д ({} пут., {} тчк{lock_tag}) · {} · ~{} · Enter: построить, C: туннель, ПКМ: назад",
-                self.lanes,
-                self.waypoints.len(),
-                self.reason,
-                economy_display::mass(self.est_cost_iu),
-            )
-        } else {
-            format!(
-                "Ж/Д ({} пут., {} тчк{lock_tag}) · {} · [/]: ширина, C: туннель, ПКМ: назад",
-                self.lanes,
-                self.waypoints.len(),
-                self.reason
-            )
+            self.reason.into()
         }
     }
 }
@@ -317,6 +368,7 @@ pub fn install(app: &mut App) {
                     .before(construction::input)
                     .before(workbench::input)
                     .before(audio::toggle_mute_input),
+                controls::refresh.after(sync_rail_meshes).after(construction::refresh),
                 sync_rail_meshes
                     .run_if(frontend::in_session)
                     .after(advance),
@@ -338,11 +390,6 @@ struct RawTriBuf {
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
-}
-
-// The ghost and the click handler must quote the same support gaps as construction.
-fn preview_ground_y(sim: &BlastRange, x: i32, y: i32, z: i32) -> i32 {
-    sim_core::blast::rail::rail_support_y(&sim.world, sim.rail_tuning(), x, y, z)
 }
 
 impl RawTriBuf {
@@ -1086,9 +1133,8 @@ fn sync_rail_meshes(
         state.last_vfx_tick = None;
         state.prev_train_vel.clear();
         state.prev_wagon_held.clear();
-        if planner.active {
-            planner.active = false;
-            planner.clear();
+        if planner.active || planner.separate_train || planner.depot_lanes_override.is_some() {
+            *planner = RailPlanner::default();
         }
     }
     if !has_rail && !planner.active && !state.spawned {
@@ -1224,26 +1270,11 @@ fn sync_rail_meshes(
         let mut preview = RawTriBuf::default();
         if planner.active {
             let tuning = scene.sim.rail_tuning();
-            let mut copy = planner.clone();
-            let [nx, ny, nz] = scene.sim.size();
-            let pts = copy.evaluate_preview_with_world(
-                [nx, ny, nz],
-                tuning,
-                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                |x, y, z| {
-                    x >= 0
-                        && y >= 0
-                        && z >= 0
-                        && x < nx as i32
-                        && y < ny as i32
-                        && z < nz as i32
-                        && scene.sim.world.solid(x as u32, y as u32, z as u32)
-                },
-            );
-            let hw = (f32::from(copy.lanes.clamp(1, MAX_RAIL_LANES))
+            let pts = &planner.samples;
+            let hw = (f32::from(planner.lanes.clamp(1, MAX_RAIL_LANES))
                 * tuning.lane_pitch_cells as f32)
                 * 0.5;
-            let col = if copy.valid {
+            let col = if planner.valid {
                 [0.24, 1.45, 0.78, 0.58]
             } else {
                 [1.80, 0.30, 0.22, 0.66]
@@ -1255,6 +1286,16 @@ fn sync_rail_meshes(
                 // Right-handed horizontal right = fwd × +Y = (-fwd.z, 0, fwd.x).
                 let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
                 preview.push_beam(a, b, right, hw, 1.0, col);
+            }
+            // The cursor has its own short amber cross. The fixed anchors
+            // stay tall and cyan, including on an invalid red segment.
+            if planner.tool == controls::Tool::Track && planner.waypoints.len() < 3 {
+                if let Some(wp) = planner.hover {
+                    let at = Vec3::from(wp.map(|v|v as f32)) + Vec3::Y * 4.;
+                    for size in [Vec3::new(9.,1.5,1.5),Vec3::new(1.5,1.5,9.)] {
+                        preview.push_box(at, size, [1.65, 0.87, 0.25, 0.83]);
+                    }
+                }
             }
             // Highlight placed waypoints as tall cyan markers.
             for &wp in &planner.waypoints {
@@ -1696,7 +1737,7 @@ fn handle_rail_planner_input(
     edit: Res<Workshop>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<GasCamera>>,
-    ui_hits: Query<&Interaction, With<Node>>,
+    ui_hits: Query<(Ref<Interaction>, Option<&controls::Bind>), With<Node>>,
     lab: Option<Res<laboratory::Laboratory>>,
     pilot: Option<Res<pilot::Pilot>>,
     catalog: Option<Res<construction::Catalog>>,
@@ -1705,6 +1746,15 @@ fn handle_rail_planner_input(
     mut mining: Option<ResMut<mining_regions::ToolState>>,
     mut geo: Option<ResMut<geo_scan::GeoScanState>>,
 ) {
+    // The expedition owns its order buttons and replay keys. Never steal
+    // Enter or R, even on the frame that replaces a planner scene.
+    if scene.sim.expedition().is_some() {
+        if planner.active {
+            planner.active = false;
+            planner.clear();
+        }
+        return;
+    }
     if lab.is_some_and(|l| l.active())
         || pilot.is_some_and(|p| p.active())
         || knobs.is_some_and(|k| k.editing.is_some())
@@ -1718,19 +1768,30 @@ fn handle_rail_planner_input(
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let no_mods = !ctrl && !alt;
     let placing_building = catalog.as_deref().is_some_and(|c| c.placing());
-    let toggle = no_mods && !placing_building && keys.just_pressed(KeyCode::KeyJ);
+    use controls::Act;
+    let click = if mouse.just_pressed(MouseButton::Left) {
+        ui_hits.iter().find_map(|(i, bind)| {
+            let bind = bind?;
+            (i.is_changed() && *i == Interaction::Pressed && !bind.1).then_some(bind.0)
+        })
+    } else { None };
+    if click.is_some() { mouse.reset(MouseButton::Left); }
+    let toggle = !placing_building && (click == Some(Act::Open)
+        || (no_mods && keys.just_pressed(KeyCode::KeyJ)));
     let switch = no_mods && keys.just_pressed(KeyCode::KeyT);
-    let unmount = !ctrl && keys.just_pressed(KeyCode::KeyU);
+    let unmount = click == Some(Act::Unmount) || (!ctrl && keys.just_pressed(KeyCode::KeyU));
     // K has no recipe slot. A mounted factory may show its production
     // palette while selected, but a pending foundation still owns input.
-    let coupler = no_mods && !placing_building && keys.just_pressed(KeyCode::KeyK);
+    let coupler = !placing_building && (matches!(click, Some(Act::Couple | Act::Uncouple))
+        || (no_mods && keys.just_pressed(KeyCode::KeyK)));
+    let uncouple = click == Some(Act::Uncouple) || (click.is_none() && shift);
     let pointer = mouse.just_pressed(MouseButton::Right);
     if !toggle && placing_mining_tool(mining.as_deref(), geo.as_deref()) {
         // In particular, RMB cancels the draft or beacon. It must not
         // dispatch a previously selected train underneath that operation.
         return;
     }
-    if !planner.active && !toggle && !pointer && !switch && !unmount
+    if click.is_none() && !planner.active && !toggle && !pointer && !switch && !unmount
         && !(no_mods && keys.any_just_pressed([
             KeyCode::KeyM, KeyCode::KeyL, KeyCode::KeyB, KeyCode::KeyK,
             KeyCode::BracketLeft, KeyCode::BracketRight,
@@ -1740,7 +1801,7 @@ fn handle_rail_planner_input(
         return;
     }
     let ui_captured = panel.as_deref().is_some_and(|p| p.blocked)
-        || ui_hits.iter().any(|i| *i != Interaction::None);
+        || ui_hits.iter().any(|(i, _)| *i != Interaction::None);
     let ground_mode = ground_order(panel.as_deref());
     let catalog_ctx = if switch || unmount {
         panel.as_deref().map_or(construction::Context::Hidden, |p| {
@@ -1778,7 +1839,7 @@ fn handle_rail_planner_input(
             );
             planner.clear();
             planner.hover = hover_pt;
-            scene.notice = planner.notice_text();
+            scene.notice = controls::instruction(&planner).into();
         } else {
             planner.clear();
             scene.notice = "Планировщик ж/д закрыт".into();
@@ -1787,196 +1848,31 @@ fn handle_rail_planner_input(
         return;
     }
 
-    let tuning = scene.sim.rail_tuning().clone();
-
     if planner.active {
-        fn preview_solid(sim: &BlastRange, x: i32, y: i32, z: i32) -> bool {
-            let [nx, ny, nz] = sim.size();
-            x >= 0
-                && y >= 0
-                && z >= 0
-                && x < nx as i32
-                && y < ny as i32
-                && z < nz as i32
-                && sim.world.solid(x as u32, y as u32, z as u32)
-        }
-        let wsize = scene.sim.size();
-        if planner.hover != hover_pt {
-            planner.hover = hover_pt;
-            let _ = planner.evaluate_preview_with_world(
-                wsize,
-                &tuning,
-                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                |x, y, z| preview_solid(&scene.sim, x, y, z),
-            );
-            scene.notice = planner.notice_text();
-        }
-        if keys.just_pressed(KeyCode::Escape) {
-            planner.active = false;
-            planner.clear();
-            scene.notice = "Планировщик ж/д отменён".into();
-            keys.reset(KeyCode::Escape);
-            return;
-        }
-        if no_mods && keys.just_pressed(KeyCode::KeyC) {
-            planner.tunnel_plane_lock = !planner.tunnel_plane_lock;
-            let _ = planner.evaluate_preview_with_world(
-                wsize,
-                &tuning,
-                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                |x, y, z| preview_solid(&scene.sim, x, y, z),
-            );
-            scene.notice = planner.notice_text();
-            keys.reset(KeyCode::KeyC);
-            return;
-        }
-        if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
-            planner.adjust_lanes(-1);
-            let _ = planner.evaluate_preview_with_world(
-                wsize,
-                &tuning,
-                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                |x, y, z| preview_solid(&scene.sim, x, y, z),
-            );
-            scene.notice = planner.notice_text();
-            keys.reset(KeyCode::BracketLeft);
-        } else if no_mods && keys.just_pressed(KeyCode::BracketRight) {
-            planner.adjust_lanes(1);
-            let _ = planner.evaluate_preview_with_world(
-                wsize,
-                &tuning,
-                |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                |x, y, z| preview_solid(&scene.sim, x, y, z),
-            );
-            scene.notice = planner.notice_text();
-            keys.reset(KeyCode::BracketRight);
-        }
-        // `KeyR` inside planner: repair hovered damaged/broken allied track (`P1-11`).
-        if no_mods && keys.just_pressed(KeyCode::KeyR) {
-            if let Some((edge, _)) = hover_pt.and_then(|p| nearest_track_edge_s(&scene.sim, p, 96))
-            {
-                let out = scene.sim.execute_command(Command::RepairRail { edge });
-                scene.notice = if out.accepted() {
-                    format!("Ветка #{edge} поставлена в ремонт")
-                } else {
-                    format!("Ветка #{edge}: ремонт не требуется или путь занят")
-                };
-            } else {
-                scene.notice = "Наведите курсор на повреждённый путь для ремонта".into();
-            }
-            keys.reset(KeyCode::KeyR);
-            return;
-        }
-        // `Delete` inside planner: demolish hovered unoccupied allied track (`P1-11`).
-        if no_mods && keys.just_pressed(KeyCode::Delete) {
-            if let Some((edge, _)) = hover_pt.and_then(|p| nearest_track_edge_s(&scene.sim, p, 96))
-            {
-                let out = scene.sim.execute_command(Command::DemolishRail { edge });
-                scene.notice = if out.accepted() {
-                    format!("Ветка #{edge} демонтирована")
-                } else {
-                    format!("Не удалось демонтировать ветку #{edge}: освободите путь/депо")
-                };
-            } else {
-                scene.notice = "Наведите курсор на союзный путь для демонтажа".into();
-            }
-            keys.reset(KeyCode::Delete);
-            return;
-        }
-        if no_mods && keys.just_pressed(KeyCode::KeyX) {
-            if let Some((edge, s)) = hover_pt.and_then(|p| nearest_track_edge_s(&scene.sim, p, 80))
-            {
-                let out = scene
-                    .sim
-                    .execute_command(Command::AddRailCrossing { edge, s });
-                scene.notice = if out.accepted() {
-                    format!("Ж/д переезд установлен на ветке #{edge}")
-                } else {
-                    "Не удалось установить переезд в этой точке".into()
-                };
-            } else {
-                scene.notice = "Наведите курсор на существующий путь для установки переезда".into();
-            }
-            keys.reset(KeyCode::KeyX);
-            return;
-        }
-        if !ui_captured && mouse.just_pressed(MouseButton::Left) {
-            if let Some(p) = hover_pt {
-                if planner.waypoints.len() < 3 && planner.waypoints.last().copied() != Some(p) {
-                    planner.waypoints.push(p);
-                    let _ = planner.evaluate_preview_with_world(
-                        wsize,
-                        &tuning,
-                        |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                        |x, y, z| preview_solid(&scene.sim, x, y, z),
-                    );
-                    scene.notice = planner.notice_text();
-                }
-            }
-            mouse.reset(MouseButton::Left);
-            return;
-        }
-        if (!ui_captured && mouse.just_pressed(MouseButton::Right))
-            || (no_mods && keys.just_pressed(KeyCode::Backspace))
+        // Avoid rebuilding GPU preview buffers for a stationary pointer.
+        let refresh = planner.tool == controls::Tool::Track
+            && (planner.hover != hover_pt || (!planner.waypoints.is_empty()
+                && planner.last_checked.is_none_or(|tick| scene.sim.tick.wrapping_sub(tick) >= 12)));
+        if click.is_some() || refresh || mouse.any_just_pressed([MouseButton::Left, MouseButton::Right])
+            || keys.get_just_pressed().next().is_some()
         {
-            if planner.waypoints.pop().is_none() {
-                planner.active = false;
-                planner.clear();
-                scene.notice = "Планировщик ж/д закрыт".into();
-            } else {
-                let _ = planner.evaluate_preview_with_world(
-                    wsize,
-                    &tuning,
-                    |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                    |x, y, z| preview_solid(&scene.sim, x, y, z),
-                );
-                scene.notice = planner.notice_text();
-            }
-            mouse.reset(MouseButton::Right);
-            keys.reset(KeyCode::Backspace);
-            return;
-        }
-        if no_mods
-            && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter))
-        {
-            keys.reset(KeyCode::Enter);
-            keys.reset(KeyCode::NumpadEnter);
-            if planner.waypoints.len() >= 2 {
-                // Validate strictly the committed waypoints against live terrain & rock (`P1-3`)!
-                let saved_hover = planner.hover.take();
-                let _ = planner.evaluate_preview_with_world(
-                    wsize,
-                    &tuning,
-                    |x, y, z| preview_ground_y(&scene.sim, x, y, z),
-                    |x, y, z| preview_solid(&scene.sim, x, y, z),
-                );
-                planner.hover = saved_hover;
-                if planner.valid {
-                    let mut wps = [[0i32; 3]; 3];
-                    let count = planner.waypoints.len().min(3) as u8;
-                    for (i, &p) in planner.waypoints.iter().take(3).enumerate() {
-                        wps[i] = p;
-                    }
-                    let out = scene.sim.execute_command(Command::BuildRail {
-                        waypoints: wps,
-                        count,
-                        lanes: planner.lanes,
-                        allied: true,
-                        prebuilt: false,
-                    });
-                    if out.accepted() {
-                        scene.notice = format!("Ж/д ветка ({} пут.) поставлена в постройку", planner.lanes);
-                        planner.clear();
-                    } else {
-                        scene.notice = "Постройка ветки отклонена: проверьте рельеф, габарит туннеля и радиус".into();
-                    }
-                } else {
-                    scene.notice = planner.notice_text();
-                }
-            }
+            controls::plan(&mut scene, &mut planner, click, &mut mouse, &mut keys,
+                hover_pt, ui_captured, no_mods);
         }
         return;
     }
+
+    if let Some(Act::Tool(tool @ controls::Tool::Route { .. })) = click {
+        mining_regions::take_map_cursor(
+            mining.as_deref_mut(), geo.as_deref_mut(), panel.as_deref_mut(),
+        );
+        planner.clear();
+        planner.active = true;
+        planner.tool = tool;
+        scene.notice = controls::instruction(&planner).into();
+        return;
+    }
+    let tuning = scene.sim.rail_tuning().clone();
 
     // Outside track planner: live railway operational controls!
     let selected = edit.battle_selected_ids(&scene.sim);
@@ -1998,30 +1894,34 @@ fn handle_rail_planner_input(
     });
     // Adjust RailDepot build width (`[`/`]`) and flatbed length slots (`Shift+[/]`, `P0-10`, `P1-12`).
     if let Some(max_depot_lanes) = selected_depot_lanes {
-        if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
-            if shift {
-                planner.adjust_depot_slots(-1);
-                scene.notice = format!("Длина платформы депо: {} секц.", planner.depot_len_slots);
-            } else {
-                let cur = planner.depot_lanes_override.unwrap_or(max_depot_lanes);
-                let next = cur.saturating_sub(1).clamp(1, max_depot_lanes);
-                planner.depot_lanes_override = Some(next);
-                scene.notice = format!("Ширина сборки депо: {next} / {max_depot_lanes} пут.");
-            }
+        let width_key = if no_mods && keys.just_pressed(KeyCode::BracketLeft) {
             keys.reset(KeyCode::BracketLeft);
-            return;
+            Some(-1)
         } else if no_mods && keys.just_pressed(KeyCode::BracketRight) {
-            if shift {
-                planner.adjust_depot_slots(1);
-                scene.notice = format!("Длина платформы депо: {} секц.", planner.depot_len_slots);
-            } else {
-                let cur = planner.depot_lanes_override.unwrap_or(max_depot_lanes);
-                let next = cur.saturating_add(1).clamp(1, max_depot_lanes);
-                planner.depot_lanes_override = Some(next);
-                scene.notice = format!("Ширина сборки депо: {next} / {max_depot_lanes} пут.");
-            }
             keys.reset(KeyCode::BracketRight);
-            return;
+            Some(1)
+        } else { None };
+        let action = click.or_else(|| width_key.map(|n| if shift { Act::Length(n) } else { Act::Width(n) }));
+        match action {
+            Some(Act::Width(n)) => {
+                let cur = planner.depot_lanes_override.unwrap_or(max_depot_lanes);
+                let next = cur.saturating_add_signed(n).clamp(1, max_depot_lanes.max(1));
+                planner.depot_lanes_override = Some(next);
+                scene.notice = format!("Ширина сборки · {next} из {max_depot_lanes} пут.");
+                return;
+            }
+            Some(Act::Length(n)) => {
+                planner.adjust_depot_slots(n);
+                scene.notice = format!("Длина платформы · {} м", planner.depot_len_slots * 6);
+                return;
+            }
+            Some(Act::Separate) => {
+                planner.separate_train = !planner.separate_train;
+                scene.notice = if planner.separate_train { "Каждый заказ создаст новый состав" }
+                    else { "Сцепка со стоящим составом подходящей ширины" }.into();
+                return;
+            }
+            _ => {}
         }
     }
 
@@ -2093,32 +1993,8 @@ fn handle_rail_planner_input(
                 }
                 if pure_rail_selection {
                     if let Some(train) = selected_train {
-                        if let Some((target_edge, target_s)) =
-                            nearest_track_edge_s(&scene.sim, p, 96)
-                        {
-                            let out = if shift {
-                                scene.sim.execute_command(Command::AppendRailStop {
-                                    train,
-                                    edge: target_edge,
-                                    s: target_s,
-                                    action: 0,
-                                })
-                            } else {
-                                scene.sim.execute_command(Command::DispatchTrain {
-                                    train,
-                                    target_edge,
-                                    target_s,
-                                })
-                            };
-                            scene.notice = if out.accepted() {
-                                if shift {
-                                    format!("Состав #{train}: добавлена челночная остановка на ветке #{target_edge}")
-                                } else {
-                                    format!("Состав #{train} отправлен на ветку #{target_edge}")
-                                }
-                            } else {
-                                "Маршрут недоступен: проверьте ширину колеи и целостность пути".into()
-                            };
+                        if let Some(notice) = controls::dispatch(&mut scene.sim, train, p, shift) {
+                            scene.notice = notice;
                             mouse.reset(MouseButton::Right);
                             return;
                         }
@@ -2141,7 +2017,9 @@ fn handle_rail_planner_input(
                     && !scene.sim.unit_under_construction(uid)
             })
         });
-    if no_mods && scene.sim.battle_mode() && all_stationary_mountable && keys.just_pressed(KeyCode::KeyM) {
+    if scene.sim.battle_mode() && all_stationary_mountable
+        && (click == Some(Act::Mount) || (no_mods && keys.just_pressed(KeyCode::KeyM)))
+    {
         let b_uid = selected[0];
         let bu = &scene.sim.units[b_uid];
         let b_origin = bu.motion.pos.map(Fx::to_int_trunc);
@@ -2178,7 +2056,7 @@ fn handle_rail_planner_input(
         }),
         _ => true,
     };
-    if unmount && !placing_building && unmount_shortcut(ctrl, alt, slot_used) {
+    if unmount && !placing_building && (click == Some(Act::Unmount) || unmount_shortcut(ctrl, alt, slot_used)) {
         if let Some(b_uid) = selected.iter().copied().find(|&uid| {
             scene.sim.units.get(uid).is_some_and(|u| {
                 u.status.alive && scene.sim.allied(uid) && scene.sim.is_mounted_on_rail(uid)
@@ -2199,7 +2077,7 @@ fn handle_rail_planner_input(
     }
 
     // `Shift+K` uncouples the last car off a stopped allied consist (`P0-10`).
-    if coupler && shift {
+    if coupler && uncouple {
         if let Some(tid) = selected_train {
             let out = scene.sim.execute_command(Command::UncoupleTrain { train: tid });
             scene.notice = if out.accepted() {
@@ -2213,7 +2091,7 @@ fn handle_rail_planner_input(
     }
 
     // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 220 cells, `P0-10`).
-    if coupler && !shift {
+    if coupler && !uncouple {
         if let Some(lead) = selected_train {
             let mut rear = selected.iter().find_map(|&uid| {
                 let tid = scene.sim.consist_of(uid)?;
@@ -2262,11 +2140,14 @@ fn handle_rail_planner_input(
                 keys.reset(KeyCode::KeyK);
                 return;
             }
+            scene.notice = "Выберите второй состав или подведите его ближе".into();
+            keys.reset(KeyCode::KeyK);
+            return;
         }
     }
 
     // `KeyL` toggles a selected `RailLoader` between `LoadToTrain` and `UnloadFromTrain`.
-    if no_mods && keys.just_pressed(KeyCode::KeyL) {
+    if click == Some(Act::Loader) || (no_mods && keys.just_pressed(KeyCode::KeyL)) {
         if let Some(loader_uid) = selected.iter().copied().find(|&uid| {
             scene.sim.units.get(uid).is_some_and(|u| {
                 u.status.alive && scene.sim.allied(uid) && u.kind == RangeUnitKind::RailLoader
@@ -2334,7 +2215,7 @@ fn handle_rail_planner_input(
     }
 
     // `KeyB` on a selected train with a `RailBorer` toggles horizontal tunnel boring.
-    if no_mods && keys.just_pressed(KeyCode::KeyB) {
+    if click == Some(Act::Bore) || (no_mods && keys.just_pressed(KeyCode::KeyB)) {
         if let Some(train) = selected_train {
             let (has_borer, currently_boring) = if let Some(r) = scene.sim.rails.as_ref() {
                 r.trains

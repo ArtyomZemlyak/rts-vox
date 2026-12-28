@@ -1,0 +1,1210 @@
+//! One cursor owner and one set of commands for all rail buttons and keys.
+//! The same dock presents track design, depot configuration and train routing.
+use super::*;
+use bevy::ui::RelativeCursorPosition;
+use panel::theme;
+use sim_core::blast::rail::{RailPlanIssue, TrackFault};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum Tool {
+    #[default]
+    Track,
+    Repair,
+    Crossing,
+    Switch,
+    Remove,
+    Route {
+        train: u16,
+        append: bool,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Act {
+    Open,
+    Close,
+    Commit,
+    Continue,
+    Undo,
+    Width(i8),
+    Level,
+    Tool(Tool),
+    Length(i8),
+    Separate,
+    Couple,
+    Uncouple,
+    Bore,
+    Loader,
+    Unmount,
+    Mount,
+}
+
+#[derive(Component)]
+pub(super) struct Bind(pub(super) Act, pub(super) bool);
+
+pub(super) fn issue(fault: RailPlanIssue) -> &'static str {
+    match fault {
+        RailPlanIssue::Geometry(TrackFault::Width) => "Уменьшите число параллельных путей",
+        RailPlanIssue::Geometry(TrackFault::MissingPoints) => "Укажите начало и конец пути",
+        RailPlanIssue::Geometry(TrackFault::Bounds) => "Отступите от границы карты",
+        RailPlanIssue::Geometry(TrackFault::Loop) => "Точки совпали или образуют петлю",
+        RailPlanIssue::Geometry(TrackFault::TooShort) => "Разнесите точки дальше друг от друга",
+        RailPlanIssue::Geometry(TrackFault::Radius) => "Крутой поворот. Увеличьте радиус дуги",
+        RailPlanIssue::Geometry(TrackFault::Grade) => "Крутой уклон. Удлините подъём",
+        RailPlanIssue::Headroom => "Мало места над путём. Очистите трассу буром",
+        RailPlanIssue::StartOverlap => "Начало перекрывает путь. Сместите первую точку",
+        RailPlanIssue::EndOverlap => "Конец перекрывает путь. Сместите последнюю точку",
+        RailPlanIssue::NodeLimit => "На карте достигнут предел узлов",
+        RailPlanIssue::EdgeLimit => "На карте достигнут предел веток",
+        RailPlanIssue::SectionLimit => "Лимит секций. Сократите длину участка",
+        RailPlanIssue::Unavailable => "Нужен узел или свободная прямая без повреждений",
+        RailPlanIssue::BattleEnded => "Бой завершён. Строительство закрыто",
+    }
+}
+
+pub(super) fn instruction(p: &RailPlanner) -> &'static str {
+    match p.tool {
+        Tool::Repair => "ЛКМ по повреждённому пути — поставить в ремонт",
+        Tool::Remove => "ЛКМ по свободному пути — снести всю ветку",
+        Tool::Crossing => "ЛКМ по пути — установить переезд",
+        Tool::Switch => "ЛКМ по развилке — перевести стрелку",
+        Tool::Route { append: false, .. } => "ЛКМ по пути — отправить состав к этой точке",
+        Tool::Route { append: true, .. } => "ЛКМ по пути — добавить челночную остановку",
+        Tool::Track => match p.waypoints.len() {
+            0 if p.end.is_some() => "Новая ветка — ЛКМ. От конца пути — «Продолжить»",
+            0 => "ЛКМ по земле или рельсам — начало пути",
+            1 => "ЛКМ — конец прямой. ПКМ — убрать начало",
+            2 => "ЛКМ — добавить поворот. ПКМ — убрать точку",
+            _ => "Три точки заданы. ПКМ — изменить конец",
+        },
+    }
+}
+
+pub(super) fn on_network(sim: &BlastRange, p: [i32; 3]) -> bool {
+    nearest_track_edge_s(sim, p, 24).is_some()
+}
+
+fn send_train(
+    sim: &mut BlastRange,
+    train: u16,
+    target_edge: u16,
+    target_s: i32,
+    append: bool,
+) -> String {
+    let command = if append {
+        Command::AppendRailStop {
+            train,
+            edge: target_edge,
+            s: target_s,
+            action: 0,
+        }
+    } else {
+        Command::DispatchTrain {
+            train,
+            target_edge,
+            target_s,
+        }
+    };
+    if !sim.execute_command(command).accepted() {
+        "Нет маршрута. Проверьте стыки, ширину и целостность пути".into()
+    } else if append {
+        format!("Состав {train} · добавлена остановка на ветке {target_edge}")
+    } else {
+        format!("Состав {train} следует к ветке {target_edge}")
+    }
+}
+
+pub(super) fn dispatch(
+    sim: &mut BlastRange,
+    train: u16,
+    p: [i32; 3],
+    append: bool,
+) -> Option<String> {
+    let (edge, s) = nearest_track_edge_s(sim, p, 96)?;
+    Some(send_train(sim, train, edge, s, append))
+}
+
+fn service(sim: &mut BlastRange, tool: Tool, point: Option<[i32; 3]>) -> Option<String> {
+    let point = point?;
+    if let Tool::Route { train, append } = tool {
+        return dispatch(sim, train, point, append);
+    }
+    if tool == Tool::Switch {
+        let node = nearest_junction_node(sim, point, 120)?;
+        let out = sim.execute_command(Command::ToggleRailSwitch { node, branch: None });
+        return Some(if out.accepted() {
+            format!("Стрелка узла {node} переведена")
+        } else {
+            "Стрелка занята проходящим составом".into()
+        });
+    }
+    let (edge, s) = nearest_track_edge_s(sim, point, if tool == Tool::Crossing { 80 } else { 96 })?;
+    let (cmd, success, rejected) = match tool {
+        Tool::Repair => (
+            Command::RepairRail { edge },
+            "Ветка поставлена в ремонт",
+            "Ремонт не требуется или путь занят",
+        ),
+        Tool::Remove => (
+            Command::DemolishRail { edge },
+            "Ветка разобрана",
+            "Для сноса освободите ветку и депо",
+        ),
+        Tool::Crossing => (
+            Command::AddRailCrossing { edge, s },
+            "Переезд установлен",
+            "Здесь нельзя поставить переезд. Выберите другую точку",
+        ),
+        _ => return None,
+    };
+    Some(
+        if sim.execute_command(cmd).accepted() {
+            success
+        } else {
+            rejected
+        }
+        .into(),
+    )
+}
+
+fn commit(p: &mut RailPlanner, scene: &mut Scene) {
+    if p.waypoints.len() < 2 {
+        scene.notice = instruction(p).into();
+        return;
+    }
+    // Always quote committed points again against current simulation state.
+    p.evaluate_live(&scene.sim);
+    if !p.ready() {
+        scene.notice = p.reason.into();
+        return;
+    }
+    let mut waypoints = [[0; 3]; 3];
+    let count = p.waypoints.len();
+    waypoints[..count].copy_from_slice(&p.waypoints);
+    let result = scene.sim.execute_command(Command::BuildRail {
+        waypoints,
+        count: count as u8,
+        lanes: p.lanes,
+        allied: true,
+        prebuilt: false,
+    });
+    if result.accepted() {
+        let last = p
+            .samples
+            .last()
+            .map(|sample| sample.map(|v| v.round() as i32))
+            .or_else(|| p.waypoints.last().copied());
+        let locked = p.tunnel_plane_lock;
+        p.clear();
+        p.end = last;
+        p.tunnel_plane_lock = locked;
+        scene.notice = "Ветка в очереди. Оплата по мере строительства".into();
+    } else {
+        p.evaluate_live(&scene.sim);
+        let reason = if p.valid {
+            "Заказ не принят. Проверьте подключение пути"
+        } else {
+            p.reason
+        };
+        p.message = Some(reason);
+        scene.notice = reason.into();
+    }
+}
+
+pub(super) fn close(p: &mut RailPlanner, scene: &mut Scene) {
+    p.active = false;
+    p.clear();
+    scene.notice = "Управление путями закрыто".into();
+}
+
+pub(super) fn plan(
+    scene: &mut Scene,
+    p: &mut RailPlanner,
+    click: Option<Act>,
+    mouse: &mut ButtonInput<MouseButton>,
+    keys: &mut ButtonInput<KeyCode>,
+    hover: Option<[i32; 3]>,
+    captured: bool,
+    plain: bool,
+) {
+    let left = !captured && mouse.just_pressed(MouseButton::Left);
+    let right = !captured && mouse.just_pressed(MouseButton::Right);
+    if left {
+        mouse.reset(MouseButton::Left);
+    }
+    if right {
+        mouse.reset(MouseButton::Right);
+    }
+    let action = click.or_else(|| {
+        if keys.just_pressed(KeyCode::Escape) {
+            keys.reset(KeyCode::Escape);
+            return Some(Act::Close);
+        }
+        if right {
+            return Some(Act::Undo);
+        }
+        if !plain {
+            return None;
+        }
+        let bindings = [
+            (KeyCode::Backspace, Act::Undo),
+            (KeyCode::KeyC, Act::Level),
+            (KeyCode::BracketLeft, Act::Width(-1)),
+            (KeyCode::BracketRight, Act::Width(1)),
+            (KeyCode::Enter, Act::Commit),
+            (KeyCode::NumpadEnter, Act::Commit),
+            (KeyCode::KeyR, Act::Tool(Tool::Repair)),
+            (KeyCode::Delete, Act::Tool(Tool::Remove)),
+            (KeyCode::KeyX, Act::Tool(Tool::Crossing)),
+            (KeyCode::KeyT, Act::Tool(Tool::Switch)),
+        ];
+        let (key, action) = bindings
+            .into_iter()
+            .find(|(key, _)| keys.just_pressed(*key))?;
+        keys.reset(key);
+        Some(action)
+    });
+    if action == Some(Act::Close) {
+        close(p, scene);
+        return;
+    }
+    if let Some(Act::Tool(tool)) = action {
+        if click.is_some() {
+            p.tool = tool;
+            p.message = None;
+            p.hover = None;
+            p.samples.clear();
+            scene.notice = instruction(p).into();
+        } else {
+            scene.notice = service(&mut scene.sim, tool, hover)
+                .unwrap_or_else(|| "Наведите курсор на свой путь или стрелку".into());
+        }
+        return;
+    }
+    if p.tool != Tool::Track {
+        if action == Some(Act::Undo) {
+            if matches!(p.tool, Tool::Route { .. }) {
+                close(p, scene);
+            } else {
+                p.tool = Tool::Track;
+                p.message = None;
+                p.evaluate_live(&scene.sim);
+                scene.notice = instruction(p).into();
+            }
+        } else if left {
+            if let Some(notice) = service(&mut scene.sim, p.tool, hover) {
+                if matches!(p.tool, Tool::Route { .. }) {
+                    close(p, scene);
+                } else {
+                    p.tool = Tool::Track;
+                    p.message = None;
+                }
+                scene.notice = notice;
+            } else {
+                p.message = Some("Цель не найдена. Выберите свой путь или развилку");
+                scene.notice = p.message.unwrap().into();
+            }
+        }
+        return;
+    }
+    let changed_hover = p.hover != hover;
+    if changed_hover {
+        p.hover = hover;
+    }
+    if left || action.is_some() {
+        p.message = None;
+    }
+    match action {
+        Some(Act::Undo) => {
+            if p.waypoints.pop().is_none() {
+                close(p, scene);
+                return;
+            }
+        }
+        Some(Act::Width(delta)) => p.adjust_lanes(delta),
+        Some(Act::Level) => p.tunnel_plane_lock = !p.tunnel_plane_lock,
+        Some(Act::Commit) => {
+            commit(p, scene);
+            return;
+        }
+        Some(Act::Continue) if p.waypoints.is_empty() => {
+            if let Some(end) = p.end.take() {
+                p.waypoints.push(end);
+            }
+        }
+        None if left => match hover {
+            None => p.message = Some("Укажите точку на карте"),
+            Some(_) if p.waypoints.len() >= 3 => {
+                p.message = Some("Не больше трёх точек. Уберите последнюю")
+            }
+            Some(point) if p.waypoints.last() == Some(&point) => {
+                p.message = Some("Точка уже задана. Выберите другую")
+            }
+            Some(point) => {
+                p.end = None;
+                p.waypoints.push(point);
+            }
+        },
+        _ => {}
+    }
+    let periodic = !p.waypoints.is_empty()
+        && p.last_checked
+            .is_none_or(|tick| scene.sim.tick.wrapping_sub(tick) >= 12);
+    if action.is_some() || left || (changed_hover && p.waypoints.len() == 1) || periodic {
+        p.evaluate_live(&scene.sim);
+        if action.is_some() || left {
+            scene.notice = p.notice_text();
+        }
+    }
+}
+
+struct Item {
+    title: &'static str,
+    action: Act,
+    on: bool,
+    disabled: bool,
+}
+#[derive(Default)]
+struct Sheet {
+    title: String,
+    hint: String,
+    detail: String,
+    alert: bool,
+    items: [Vec<Item>; 2],
+}
+impl Sheet {
+    fn add(&mut self, row: usize, title: &'static str, action: Act, on: bool, disabled: bool) {
+        self.items[row].push(Item {
+            title,
+            action,
+            on,
+            disabled,
+        });
+    }
+}
+
+fn money(cost: u64, held: Option<u64>, draft: bool) -> (String, bool) {
+    let approx = if draft { "≈ " } else { "" };
+    let amount = economy_display::mass(cost);
+    match held {
+        Some(h) if h < cost => (
+            format!(
+                "{approx}{amount} материи · не хватает {} · оплата частями",
+                economy_display::mass(cost - h)
+            ),
+            true,
+        ),
+        _ => (
+            format!("{approx}{amount} материи · оплата по мере стройки"),
+            false,
+        ),
+    }
+}
+
+fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
+    let mut view = Sheet {
+        hint: instruction(p).into(),
+        ..default()
+    };
+    if p.tool != Tool::Track {
+        view.title = match p.tool {
+            Tool::Repair => "РЕМОНТ ПУТИ".into(),
+            Tool::Remove => "СНОС ВЕТКИ".into(),
+            Tool::Crossing => "ПЕРЕЕЗД".into(),
+            Tool::Switch => "СТРЕЛКА".into(),
+            Tool::Route { train, append } => format!(
+                "СОСТАВ {train}  /  {}",
+                if append {
+                    "НОВАЯ ОСТАНОВКА"
+                } else {
+                    "ОТПРАВЛЕНИЕ"
+                }
+            ),
+            Tool::Track => unreachable!(),
+        };
+        view.detail = p
+            .message
+            .unwrap_or("ПКМ или Esc — отменить выбор цели")
+            .into();
+        view.alert = p.message.is_some() || p.tool == Tool::Remove;
+        view.add(0, "Отмена", Act::Undo, false, false);
+        return view;
+    }
+    let count = p.waypoints.len();
+    let level = if p.tunnel_plane_lock {
+        "Тоннель"
+    } else {
+        "Рельеф"
+    };
+    let kind = if p.valid { p.reason } else { level };
+    let link = match p.links {
+        [true, true] => " · у сети с двух сторон",
+        [true, false] => " · старт у пути",
+        [false, true] => " · конец у пути",
+        [false, false] => "",
+    };
+    view.title = format!("ПУТЬ  {count}/3  ·  Ширина {}  ·  {kind}{link}", p.lanes);
+    if let Some(message) = p.message {
+        view.detail = message.into();
+        view.alert = true;
+    } else if p.valid {
+        (view.detail, view.alert) = money(p.est_cost_iu, held, count < 2);
+    } else if !p.reason.is_empty() {
+        view.detail = p.reason.into();
+        view.alert = true;
+    } else if p.end.is_some() {
+        view.detail = "Участок в очереди. Материя списывается частями".into();
+    } else {
+        view.detail = if p.tunnel_plane_lock {
+            "Горизонт по первой точке. Сначала расчистите тоннель"
+        } else {
+            "2 точки — прямая · 3 — дуга · [ ] — ширина"
+        }
+        .into();
+    }
+    view.add(0, "− путь", Act::Width(-1), false, p.lanes <= 1);
+    view.add(0, "+ путь", Act::Width(1), false, p.lanes >= MAX_RAIL_LANES);
+    view.add(0, "Тоннель C", Act::Level, p.tunnel_plane_lock, false);
+    if count > 0 {
+        view.add(0, "Назад", Act::Undo, false, false);
+    }
+    view.add(0, "Выход Esc", Act::Close, false, false);
+    if count == 0 {
+        if p.end.is_some() {
+            view.add(1, "Продолжить", Act::Continue, true, false);
+        }
+        view.add(1, "Ремонт", Act::Tool(Tool::Repair), false, false);
+        view.add(1, "Переезд", Act::Tool(Tool::Crossing), false, false);
+        view.add(1, "Стрелка", Act::Tool(Tool::Switch), false, false);
+        view.add(1, "Снос", Act::Tool(Tool::Remove), false, false);
+    } else {
+        view.add(
+            1,
+            if count == 1 {
+                "Укажите конец пути"
+            } else if p.valid {
+                "Построить   Enter"
+            } else {
+                "Устраните препятствие"
+            },
+            Act::Commit,
+            p.ready(),
+            !p.ready(),
+        );
+    }
+    view
+}
+
+fn depot_sheet(p: &RailPlanner, sim: &BlastRange, id: usize) -> Sheet {
+    let mut view = Sheet::default();
+    view.add(0, "Путь J", Act::Open, false, false);
+    if let Some((lanes, station)) = sim.rail_depot_options(id) {
+        let width = p
+            .depot_lanes_override
+            .unwrap_or(lanes)
+            .clamp(1, lanes.max(1));
+        let slots = p.depot_len_slots.clamp(2, 4);
+        view.title = format!(
+            "ДЕПО  ·  Ширина {width} из {lanes}  ·  Платформа {} м",
+            slots * 6
+        );
+        view.hint = "Выберите машину внизу. Ширина для тягача и платформы".into();
+        view.detail = if p.separate_train {
+            "Каждый заказ — новый состав".into()
+        } else if let Some(tid) = station[usize::from(width - 1)] {
+            format!("Сцепка по ширине · ждёт состав {tid} · Alt — новый")
+        } else {
+            "Сцепка по ширине · нет подходящего состава".into()
+        };
+        view.add(0, "Новый состав", Act::Separate, p.separate_train, false);
+        view.add(1, "− ширина", Act::Width(-1), false, width == 1);
+        view.add(1, "+ ширина", Act::Width(1), false, width == lanes);
+        view.add(1, "− 6 м", Act::Length(-1), false, slots == 2);
+        view.add(1, "+ 6 м", Act::Length(1), false, slots == 4);
+    } else {
+        view.title = "ДЕПО  /  НЕТ ПОДКЛЮЧЕНИЯ".into();
+        view.hint = "Проложите путь рядом с депо".into();
+        view.detail = "После подключения выберите локомотив внизу".into();
+        view.alert = true;
+    }
+    view
+}
+
+fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
+    let mut view = Sheet::default();
+    let borer = |uid: usize| {
+        sim.units
+            .get(uid)
+            .is_some_and(|u| u.kind == RangeUnitKind::RailBorer)
+    };
+    let state = if let Some(net) = sim.rails.as_ref() {
+        net.trains
+            .get(usize::from(train))
+            .and_then(Option::as_ref)
+            .map(|t| {
+                (
+                    t.cars.len(),
+                    t.lanes,
+                    t.state,
+                    t.cars.iter().any(|car| borer(car.unit_id)),
+                )
+            })
+    } else {
+        sim.published_rail
+            .as_ref()
+            .and_then(|frame| frame.trains.iter().find(|t| t.id == train))
+            .map(|t| {
+                (
+                    t.car_units.len(),
+                    t.lanes,
+                    t.state,
+                    t.car_units.iter().copied().any(borer),
+                )
+            })
+    };
+    let (cars, lanes, status, has_borer) = state.unwrap_or((1, 1, TrainState::Idle, false));
+    view.title = format!("СОСТАВ {train}  ·  Машин {cars}  ·  Ширина {lanes}");
+    view.hint = "ПКМ по пути — ехать · Shift+ПКМ — добавить остановку".into();
+    view.detail = match status {
+        TrainState::Moving => "В пути. Для сцепки остановите составы рядом",
+        TrainState::WaitingSignal => "Ожидание сигнала. Проверьте свободный путь",
+        TrainState::Boring => "Идёт проходка тоннеля",
+        TrainState::Loading => "Идёт погрузка",
+        TrainState::Unloading => "Идёт выгрузка",
+        TrainState::Bracing => "Состав на опорах",
+        TrainState::Derailing | TrainState::DerailSettled => "Сход с рельсов. Проверьте путь",
+        TrainState::Idle => "Сцепка двух стоящих рядом составов · K",
+    }
+    .into();
+    view.add(0, "Путь J", Act::Open, false, false);
+    view.add(
+        0,
+        "Отправить",
+        Act::Tool(Tool::Route {
+            train,
+            append: false,
+        }),
+        true,
+        false,
+    );
+    view.add(
+        0,
+        "+ остановка",
+        Act::Tool(Tool::Route {
+            train,
+            append: true,
+        }),
+        false,
+        false,
+    );
+    view.add(1, "Сцепить", Act::Couple, false, false);
+    view.add(1, "Отцепить", Act::Uncouple, false, cars < 2);
+    if has_borer {
+        let boring = status == TrainState::Boring;
+        view.add(
+            1,
+            if boring {
+                "Остановить бур"
+            } else {
+                "Бурить B"
+            },
+            Act::Bore,
+            boring,
+            false,
+        );
+    }
+    if sim.is_mounted_on_rail(id) {
+        view.add(1, "Снять", Act::Unmount, false, false);
+    }
+    view
+}
+
+fn selection(
+    p: &RailPlanner,
+    sim: &BlastRange,
+    edit: &Workshop,
+    cat: &construction::Catalog,
+    held: Option<u64>,
+) -> Option<Sheet> {
+    if p.active {
+        return Some(planning(p, held));
+    }
+    let selected = edit
+        .controlled
+        .or_else(|| edit.selected_units.first().copied())
+        .filter(|&id| {
+            sim.units
+                .get(id)
+                .is_some_and(|u| u.status.alive && sim.allied(id))
+        });
+    let mut view = Sheet::default();
+    view.add(0, "Путь J", Act::Open, true, false);
+    if let Some(id) = selected {
+        let kind = sim.units[id].kind;
+        if kind == RangeUnitKind::RailDepot {
+            return Some(depot_sheet(p, sim, id));
+        }
+        if kind.rail_car() || sim.is_mounted_on_rail(id) {
+            if let Some(train) = sim.consist_of(id) {
+                return Some(train_sheet(sim, id, train));
+            }
+            view.title = "ВНЕ СОСТАВА".into();
+            view.hint = "Соберите локомотив в подключённом депо".into();
+            view.detail = "Составу нужен целый путь подходящей ширины".into();
+            return Some(view);
+        }
+        if kind == RangeUnitKind::RailLoader {
+            view.title = "Ж/Д ПОГРУЗЧИК".into();
+            view.hint = "Установите у пути рядом со складом".into();
+            view.detail = "Режим выбирает направление передачи руды".into();
+            view.add(0, "Сменить режим L", Act::Loader, false, false);
+            return Some(view);
+        }
+        if kind == RangeUnitKind::RailFieldFactory && sim.battle_mode() {
+            view.title = "ПОЛЕВОЙ ЦЕХ".into();
+            view.hint = "Подведите пустую платформу и остановите состав".into();
+            view.detail = "ПКМ по платформе — установить цех".into();
+            view.add(0, "На платформу M", Act::Mount, false, false);
+            return Some(view);
+        }
+    }
+    if cat.rail_tab() {
+        view.title = "ЖЕЛЕЗНАЯ ДОРОГА".into();
+        view.hint = "1. Проложите путь.  2. Поставьте рядом депо.".into();
+        view.detail = "3. Выберите депо и закажите локомотив".into();
+        return Some(view);
+    }
+    // Keep one discoverable entry point when no construction palette is up.
+    if selected.is_none() && cat.is_hidden() && sim.battle_mode() {
+        view.items[0][0].title = "Проложить путь  J";
+        return Some(view);
+    }
+    None
+}
+
+#[derive(Component, Clone, Copy)]
+pub(super) enum Part {
+    Console,
+    Row(usize),
+    Button(usize, usize),
+    Launcher,
+}
+
+#[derive(Component, Clone, Copy)]
+pub(super) enum Line {
+    Title,
+    Hint,
+    Detail,
+    Button(usize, usize),
+}
+
+fn text(p: &mut ChildSpawnerCommands, font: &TextFont, line: Line, size: f32, color: Color) {
+    p.spawn((
+        line,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(size),
+            ..font.clone()
+        },
+        TextColor(color),
+        TextLayout::no_wrap(),
+        Pickable::IGNORE,
+    ));
+}
+
+/// Lives in the existing catalogue's filter strip and uses its hit island.
+pub(crate) fn launcher(p: &mut ChildSpawnerCommands, font: &TextFont) {
+    p.spawn((
+        Part::Launcher,
+        Bind(Act::Open, false),
+        Button,
+        theme::Style::Pixel,
+        optical_ui::Finish::pixel_filter(4),
+        RelativeCursorPosition::default(),
+        Node {
+            display: Display::None,
+            height: px(24.),
+            padding: UiRect::axes(px(7.), px(2.)),
+            border: UiRect::bottom(px(2.)),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(theme::CYAN.with_alpha(0.10)),
+        BorderColor::all(theme::CYAN.with_alpha(0.42)),
+    ))
+    .with_children(|p| {
+        p.spawn((
+            Text::new("Путь J"),
+            TextFont {
+                font_size: FontSize::Px(13.),
+                ..font.clone()
+            },
+            TextColor(theme::CYAN),
+            TextLayout::no_wrap(),
+            Pickable::IGNORE,
+        ));
+    });
+}
+
+const SLOTS: usize = 5;
+pub(crate) fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
+    commands
+        .spawn((
+            Part::Console,
+            panel::PanelRoot,
+            panel::HitIsland,
+            UiTargetCamera(camera),
+            RelativeCursorPosition::default(),
+            Interaction::default(),
+            GlobalZIndex(21),
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                flex_direction: FlexDirection::Column,
+                row_gap: px(3.),
+                padding: UiRect::axes(px(10.), px(6.)),
+                border: UiRect::new(px(2.), px(1.), px(1.), px(1.)),
+                ..default()
+            },
+            BackgroundColor(theme::PANEL_SHEET),
+            BorderColor::all(theme::CYAN.with_alpha(0.44)),
+        ))
+        .with_children(|p| {
+            text(p, font, Line::Title, 14., theme::CYAN);
+            text(p, font, Line::Hint, 13., theme::TEXT);
+            text(p, font, Line::Detail, 13., theme::INSTRUMENT);
+            for row in 0..2 {
+                p.spawn((
+                    Part::Row(row),
+                    Pickable::IGNORE,
+                    Node {
+                        width: percent(100),
+                        column_gap: px(4.),
+                        height: px(27.),
+                        flex_shrink: 0.,
+                        align_items: AlignItems::Stretch,
+                        ..default()
+                    },
+                ))
+                .with_children(|p| {
+                    for slot in 0..SLOTS {
+                        p.spawn((
+                            Part::Button(row, slot),
+                            Bind(Act::Close, false),
+                            Button,
+                            theme::Style::Pixel,
+                            optical_ui::Finish::pixel_filter(slot as u8),
+                            RelativeCursorPosition::default(),
+                            Node {
+                                display: Display::None,
+                                flex_grow: 1.,
+                                flex_shrink: 0.,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::bottom(px(2.)),
+                                padding: UiRect::axes(px(3.), px(1.)),
+                                ..default()
+                            },
+                            BackgroundColor(theme::BUTTON),
+                            BorderColor::all(theme::FRAME),
+                        ))
+                        .with_children(|p| {
+                            text(p, font, Line::Button(row, slot), 13., theme::TEXT)
+                        });
+                    }
+                });
+            }
+        });
+}
+
+fn bounds(viewport: Vec2, raised: bool, small: bool) -> (f32, f32, f32) {
+    let compact = construction::is_compact_dock(viewport);
+    let start = construction::catalogue_left(viewport);
+    let end = viewport.x - if compact { 320. } else { 226. };
+    let available = (end - start).max(0.);
+    let width = if small {
+        184.
+    } else {
+        available.clamp(390., 540.)
+    }
+    .min((viewport.x - 12.).max(0.));
+    let left = (start + (available - width) * 0.5).clamp(6., (viewport.x - width - 6.).max(6.));
+    let base = if compact { 72. } else { 16. };
+    let bottom = if raised || width > available {
+        base + construction::dock_height(viewport) + 6.
+    } else {
+        base
+    };
+    (left, bottom.min((viewport.y - 144.).max(0.)), width)
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(super) fn refresh(
+    planner: Res<RailPlanner>,
+    scene: Res<Scene>,
+    edit: Res<Workshop>,
+    catalog: Option<Res<construction::Catalog>>,
+    windows: Query<&Window>,
+    scale: Option<Res<UiScale>>,
+    (menu, lab, pilot, panel): (
+        Option<Res<frontend::Menu>>,
+        Option<Res<laboratory::Laboratory>>,
+        Option<Res<pilot::Pilot>>,
+        Option<Res<panel::Panel>>,
+    ),
+    (mining, geo, publication): (
+        Option<Res<mining_regions::ToolState>>,
+        Option<Res<geo_scan::GeoScanState>>,
+        Option<Res<ui_snapshot::UiSnapshot>>,
+    ),
+    mut nodes: Query<(
+        &Part,
+        &mut Node,
+        Option<&mut Bind>,
+        Option<&Interaction>,
+        Option<&mut BackgroundColor>,
+        Option<&mut BorderColor>,
+    )>,
+    mut labels: Query<(&Line, &mut Text, &mut TextColor, &mut Node), Without<Part>>,
+) {
+    let (Some(cat), Ok(window)) = (catalog, windows.single()) else {
+        return;
+    };
+    let viewport = window.size() / scale.as_ref().map_or(1., |s| s.0.max(0.01));
+    let allowed = scene.sim.expedition().is_none()
+        && edit.layout.is_some()
+        && edit.pending.is_none()
+        && !edit.editing
+        && !menu.is_some_and(|m| m.shown())
+        && !lab.is_some_and(|l| l.active())
+        && !pilot.is_some_and(|p| p.active())
+        && !cat.placing()
+        && !panel.as_ref().is_some_and(|p| p.scenarios_open)
+        && !ground_order(panel.as_deref())
+        && !placing_mining_tool(mining.as_deref(), geo.as_deref())
+        && !geo
+            .as_ref()
+            .is_some_and(|g| g.demo_active() || (!planner.active && g.selected_beacon.is_some()));
+    let launch = allowed && cat.rail_access() && !planner.active && !cat.rail_tab();
+    let view = if allowed {
+        let held = if planner.active && planner.valid {
+            publication
+                .as_ref()
+                .and_then(|p| p.matter_total)
+                .or_else(|| scene.sim.side_store(true))
+                .map(|(held, _)| held)
+        } else {
+            None
+        };
+        selection(&planner, &scene.sim, &edit, &cat, held)
+    } else {
+        None
+    };
+    let (left, bottom, width) = bounds(
+        viewport,
+        !cat.is_hidden() && !planner.active,
+        view.as_ref().is_some_and(|v| v.title.is_empty()),
+    );
+    let item = |r: usize, i: usize| view.as_ref()?.items[r].get(i);
+    for (part, mut node, bind, interaction, bg, border) in &mut nodes {
+        let visible = match *part {
+            Part::Launcher => launch,
+            Part::Console => view.is_some(),
+            Part::Row(r) => item(r, 0).is_some(),
+            Part::Button(r, i) => item(r, i).is_some(),
+        };
+        let display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if !visible {
+            continue;
+        }
+        if matches!(part, Part::Console) {
+            if node.left != px(left) {
+                node.left = px(left);
+            }
+            if node.width != px(width) {
+                node.width = px(width);
+            }
+            if node.bottom != px(bottom) {
+                node.bottom = px(bottom);
+            }
+            if let Some(mut border) = border {
+                let color = if view.as_ref().is_some_and(|v| v.alert) {
+                    theme::AMBER
+                } else {
+                    theme::CYAN
+                };
+                let wanted = BorderColor::all(color.with_alpha(0.58));
+                if *border != wanted {
+                    *border = wanted;
+                }
+            }
+            continue;
+        }
+        let slot = match *part {
+            Part::Button(r, i) => item(r, i),
+            Part::Launcher => None,
+            _ => continue,
+        };
+        if let (Some(slot), Some(mut bind)) = (slot, bind) {
+            if bind.0 != slot.action {
+                bind.0 = slot.action;
+            }
+            if bind.1 != slot.disabled {
+                bind.1 = slot.disabled;
+            }
+        }
+        let disabled = slot.is_some_and(|s| s.disabled);
+        let active = slot.is_none_or(|s| s.on);
+        let danger = slot.is_some_and(|s| s.action == Act::Tool(Tool::Remove));
+        let accent = if danger { theme::DANGER } else { theme::CYAN };
+        let over = interaction.is_some_and(|i| *i == Interaction::Hovered);
+        let color = if disabled {
+            theme::FRAME.with_alpha(0.16)
+        } else if interaction.is_some_and(|i| *i == Interaction::Pressed) {
+            theme::PRESSED
+        } else if over {
+            accent.with_alpha(0.28)
+        } else if active {
+            accent.with_alpha(0.18)
+        } else {
+            theme::BUTTON.with_alpha(0.58)
+        };
+        if let Some(mut bg) = bg {
+            if bg.0 != color {
+                bg.0 = color;
+            }
+        }
+        if let Some(mut border) = border {
+            let color = if disabled {
+                theme::FRAME
+            } else if over || active {
+                accent
+            } else {
+                accent.with_alpha(0.26)
+            };
+            let wanted = BorderColor::all(color);
+            if *border != wanted {
+                *border = wanted;
+            }
+        }
+    }
+    let Some(view) = view.as_ref() else { return };
+    for (line, mut text, mut color, mut node) in &mut labels {
+        let (value, ink) = match *line {
+            Line::Title => (view.title.as_str(), theme::CYAN),
+            Line::Hint => (view.hint.as_str(), theme::TEXT),
+            Line::Detail => (
+                view.detail.as_str(),
+                if view.alert {
+                    theme::AMBER
+                } else {
+                    theme::INSTRUMENT
+                },
+            ),
+            Line::Button(r, i) => {
+                let Some(button) = view.items[r].get(i) else {
+                    continue;
+                };
+                (
+                    button.title,
+                    if button.disabled {
+                        theme::MUTED
+                    } else if button.on {
+                        theme::CYAN
+                    } else if button.action == Act::Tool(Tool::Remove) {
+                        theme::DANGER_TEXT
+                    } else {
+                        theme::TEXT
+                    },
+                )
+            }
+        };
+        let display = if value.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if text.0 != value {
+            text.0 = value.into();
+        }
+        if color.0 != ink {
+            color.0 = ink;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rail_ui_separates_a_cursor_quote_from_orders_and_preserves_locked_points() {
+        let mut p = RailPlanner::default();
+        p.active = true;
+        p.waypoints = vec![[24, 16, 100]];
+        p.hover = Some([480, 16, 100]);
+        p.est_cost_iu = 10_000;
+        p.valid = true;
+        assert_eq!(p.preview_points().len(), 2);
+        assert!(!p.ready());
+        assert!(!p.notice_text().contains("Enter"));
+        let draft = planning(&p, Some(0));
+        assert!(
+            draft.alert && draft.detail.contains("не хватает") && draft.detail.contains("частями")
+        );
+        assert!(draft.items[1][0].disabled);
+        p.waypoints.push(p.hover.take().unwrap());
+        p.hover = Some([256, 216, 256]);
+        assert_eq!(p.preview_points(), p.waypoints);
+        assert!(p.ready());
+        assert!(p.notice_text().contains("Enter"));
+        let straight = planning(&p, Some(20_000));
+        assert!(!straight.alert && !straight.items[1][0].disabled);
+        p.valid = false;
+        p.reason = issue(RailPlanIssue::Geometry(TrackFault::Grade));
+        let blocked = planning(&p, None);
+        assert!(blocked.alert && blocked.detail.contains("уклон"));
+        assert!(blocked.items[1][0].disabled);
+        assert!(issue(RailPlanIssue::Unavailable).contains("без повреждений"));
+    }
+
+    #[test]
+    fn rail_ui_layout_clears_the_catalogue_minimap_and_command_column() {
+        for viewport in [
+            Vec2::new(800., 450.),
+            Vec2::new(960., 540.),
+            Vec2::new(1280., 720.),
+            Vec2::new(1920., 1080.),
+            Vec2::new(3840., 2160.) / 2.,
+        ] {
+            let compact = construction::is_compact_dock(viewport);
+            let base = if compact { 72. } else { 16. };
+            let dock = base + construction::dock_height(viewport);
+            for raised in [false, true] {
+                let (left, bottom, width) = bounds(viewport, raised, false);
+                assert!(left >= 0. && left + width <= viewport.x);
+                assert!(width >= 390. && bottom + 134. <= viewport.y);
+                if raised {
+                    assert!(bottom > dock);
+                }
+                if bottom < dock {
+                    assert!(left >= construction::catalogue_left(viewport));
+                    assert!(left + width <= viewport.x - if compact { 320. } else { 226. });
+                }
+            }
+        }
+        use bevy::ecs::system::{IntoSystem, System};
+        let mut w = World::new();
+        IntoSystem::into_system(refresh).initialize(&mut w);
+        IntoSystem::into_system(super::super::handle_rail_planner_input).initialize(&mut w);
+    }
+
+    // A flat 64 m field exercises the real command path without a full map.
+    fn scene() -> Scene {
+        use modding::range::{RangeLayout, RangeUnitDef};
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../../data/range-cover.ron")).unwrap();
+        layout.size = [640, 128, 640];
+        layout.clear_min = [16, 16];
+        layout.clear_max = [624, 624];
+        layout.ground_level = 16;
+        layout.blocks.clear();
+        layout.shields.clear();
+        layout.course = None;
+        layout.battle = true;
+        layout.endless_battle = true;
+        layout.units = [(true, [100, 16, 100]), (false, [540, 16, 540])]
+            .into_iter()
+            .map(|(allied, at)| RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                allied,
+                at,
+                weapon: None,
+            })
+            .collect();
+        let mut economy = modding::range_economy::RangeEconomy::stock();
+        if let Some(balance) = economy.balance.as_mut() {
+            balance.ai = None;
+        }
+        layout.economy = Some(economy);
+        let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../../../../data/energy-cannon.ron"
+        ))
+        .unwrap();
+        let mut sim = BlastRange::with_layout(cfg, layout.clone()).unwrap();
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        sim.start_battle().unwrap();
+        panel::hud::tests::app_with_scene(sim, Workshop::new(Some(layout), false))
+            .world_mut()
+            .remove_resource::<Scene>()
+            .unwrap()
+    }
+
+    #[test]
+    fn rail_ui_mouse_build_undo_continue_and_close_without_enter() {
+        let mut scene = scene();
+        let mut p = RailPlanner::default();
+        p.active = true;
+        let mut input = |p: &mut RailPlanner, act: Option<Act>, point: Option<[i32; 3]>| {
+            let mut mouse = ButtonInput::<MouseButton>::default();
+            let mut keys = ButtonInput::<KeyCode>::default();
+            if point.is_some() {
+                mouse.press(MouseButton::Left);
+            }
+            plan(
+                &mut scene,
+                p,
+                act,
+                &mut mouse,
+                &mut keys,
+                point,
+                act.is_some(),
+                true,
+            );
+            assert!(!mouse.just_pressed(MouseButton::Left));
+        };
+        input(&mut p, Some(Act::Width(1)), None);
+        assert_eq!(p.lanes, 2);
+        input(&mut p, Some(Act::Width(-1)), None);
+        input(&mut p, None, Some([96, 16, 304]));
+        assert_eq!(p.waypoints.len(), 1);
+        assert!(!p.ready());
+        input(&mut p, None, Some([192, 98, 304]));
+        assert!(!p.ready());
+        input(&mut p, Some(Act::Commit), None);
+        assert_eq!(p.waypoints.len(), 2);
+        input(&mut p, Some(Act::Undo), None);
+        input(&mut p, None, Some([512, 16, 304]));
+        assert!(p.ready() && p.est_cost_iu > 0, "{}", p.reason);
+        input(&mut p, Some(Act::Commit), None);
+        assert_eq!(p.end, Some([512, 16, 304]));
+        assert!(p.waypoints.is_empty());
+        input(&mut p, Some(Act::Continue), None);
+        assert_eq!(&p.waypoints, &[[512, 16, 304]]);
+        input(&mut p, Some(Act::Close), None);
+        assert!(!p.active && p.waypoints.is_empty());
+        assert_eq!(
+            scene
+                .sim
+                .rails
+                .as_ref()
+                .unwrap()
+                .edges
+                .iter()
+                .flatten()
+                .count(),
+            1
+        );
+    }
+}
