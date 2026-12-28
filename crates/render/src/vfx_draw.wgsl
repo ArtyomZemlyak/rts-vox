@@ -44,6 +44,7 @@ const ARCH_DEBRIS_TRAIL: u32 = 4u;
 const ARCH_STEAM_VAPOR: u32 = 5u;
 const ARCH_COLD_VAPOR: u32 = 6u;
 const ARCH_FUEL: u32 = 7u;
+const ARCH_WRECK_JET: u32 = 8u;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -55,6 +56,8 @@ struct VsOut {
     @location(5) base_color: vec4<f32>,
     // x = life_t in [0,1], y = radius, z = archetype as f32, w = seed_phase
     @location(6) state: vec4<f32>,
+    // Vent axis and ratio of the semi-axes. Only used for a ruptured hull.
+    @location(7) @interpolate(flat) jet: vec4<f32>,
 };
 
 fn unit_vec3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -87,6 +90,7 @@ fn vs_vfx(
     out.view_fwd = vec3<f32>(0.0, 0.0, 1.0);
     out.base_color = vec4<f32>(0.0);
     out.state = vec4<f32>(0.0);
+    out.jet = vec4<f32>(0.0);
 
     let vis_len = arrayLength(&visible_indices);
     let part_len = arrayLength(&particles);
@@ -140,7 +144,24 @@ fn vs_vfx(
     // Velocity-aligned stretching for sparks, tracers, and fast directional wisps.
     let v_perp = vel - view_fwd * dot(vel, view_fwd);
     let speed_perp = sqrt(dot(v_perp, v_perp));
-    if stretch_max > 1.05 && speed_perp > 0.25 {
+    if arch == ARCH_WRECK_JET {
+        // The quad only bounds the ray queries. Project an ellipsoid
+        // aligned to the actual exhaust velocity, including end-on views.
+        let axis = unit_vec3(vel, vec3(0., 1., 0.));
+        let aspect = min(stretch_max, 1. + 0.032 * length(vel) * (1. - t));
+        let along = clamp(dot(axis, view_fwd), -1., 1.);
+        let projected = sqrt(1. + (aspect * aspect - 1.) * (1. - along * along));
+        if speed_perp > 0.001 {
+            right = v_perp / speed_perp;
+            up = unit_vec3(cross(view_fwd, right), up);
+        }
+        let distance_to_eye = length(draw.camera_pos_ortho.xyz - center);
+        let guard = select(clamp(distance_to_eye / max(0.01, distance_to_eye - aspect * radius), 1., 2.),
+            1., draw.camera_pos_ortho.w > 0.5);
+        semi_x = radius * projected * guard;
+        semi_y = radius * guard;
+        out.jet = vec4(axis, aspect);
+    } else if stretch_max > 1.05 && speed_perp > 0.25 {
         let major = v_perp * (1.0 / speed_perp);
         let minor = unit_vec3(cross(view_fwd, major), up);
         let stretch_gain = select(0.032, 0.085, arch == ARCH_HOT_SPARK || arch == ARCH_FUEL);
@@ -185,6 +206,13 @@ fn vs_vfx(
     out.view_fwd = view_fwd;
     out.base_color = unpack_color(p.color_meta.xy);
     out.state = vec4<f32>(t, radius, f32(arch), seed_phase);
+    if arch == ARCH_WRECK_JET {
+        // Supply the two offsets in units of the minor radius. Consecutive
+        // emitter serials should not get nearly identical turbulence.
+        out.right_world = right * (semi_x / radius);
+        out.up_world = up * (semi_y / radius);
+        out.state.w = hash21(vec2<i32>(i32(seed & 65535u), i32(seed >> 16u))) * 6.2831853;
+    }
     return out;
 }
 
@@ -233,20 +261,21 @@ fn unproject_point(m: mat4x4<f32>, ndc: vec2<f32>, z: f32) -> vec3<f32> {
     return h.xyz / w;
 }
 
-// Soft depth fade against ViewDepthTexture (reverse-Z, exact for perspective and orthographic).
-fn soft_depth_fade(frag_xy: vec2<f32>, world_pos: vec3<f32>, radius: f32) -> f32 {
+// Signed distance along the reconstructed view ray. The volume uses
+// the solid hit directly, while thin particles retain a soft contact.
+fn scene_gap(frag_xy: vec2<f32>, world_pos: vec3<f32>) -> f32 {
     if draw.viewport_bucket.w == 0u {
-        return 1.0;
+        return 1e15;
     }
     let dims = vec2<i32>(textureDimensions(depth_tex));
     if dims.x <= 0 || dims.y <= 0 {
-        return 1.0;
+        return 1e15;
     }
     let px = clamp(vec2<i32>(floor(frag_xy)), vec2<i32>(0), dims - vec2<i32>(1));
     let scene_depth = textureLoad(depth_tex, px, 0);
     // Reverse-Z infinite sky is strictly 0.0; preserve distant ridges past 15 km.
     if scene_depth <= 0.0 {
-        return 1.0;
+        return 1e15;
     }
     let vp_origin = draw.viewport_rect.xy;
     let vp_size = max(draw.viewport_rect.zw, vec2<f32>(1.0));
@@ -260,7 +289,11 @@ fn soft_depth_fade(frag_xy: vec2<f32>, world_pos: vec3<f32>, radius: f32) -> f32
 
     let scene_dist = dot(scene_p - ro, rd);
     let frag_dist = dot(world_pos - ro, rd);
-    let diff = scene_dist - frag_dist;
+    return scene_dist - frag_dist;
+}
+
+fn soft_depth_fade(frag_xy: vec2<f32>, world_pos: vec3<f32>, radius: f32) -> f32 {
+    let diff = scene_gap(frag_xy, world_pos);
     let feather = max(radius * 0.85, 0.75);
     return smoothstep(-feather * 0.18, feather, diff);
 }
@@ -276,12 +309,101 @@ fn blackbody_fire(heat: f32) -> vec3<f32> {
     return mix(lo, hi, smoothstep(0.42, 0.74, heat));
 }
 
+// Motion is integrated in world space in vfx_sim. Evaluate one
+// continuous noise field inside each moving ellipsoid, so orbiting
+// reveals the sides of the plume and pausing freezes its folds.
+fn vent_noise(p: vec3<f32>) -> f32 {
+    let k = floor(p.z);
+    let z = p.z - k;
+    let offset = vec2(37., 17.);
+    return mix(noise2d(p.xy + offset * k), noise2d(p.xy + offset * (k + 1.)),
+        z * z * (3. - 2. * z));
+}
+
+fn vent_local(v: vec3<f32>, jet: vec4<f32>) -> vec3<f32> {
+    return v + jet.xyz * (dot(v, jet.xyz) * (1. / jet.w - 1.));
+}
+
+// Intersect the actual sight line with the ellipsoid, then with the
+// opaque scene and Laboratory cut. The parameter increases towards the eye.
+fn wreck_vent(in: VsOut) -> vec4<f32> {
+    let radius = in.state.y;
+    let t = in.state.x;
+    let axis = in.jet.xyz;
+    let offset = in.right_world * in.quad_uv.x + in.up_world * in.quad_uv.y;
+    let sight = select(unit_vec3(draw.camera_pos_ortho.xyz - in.world_pos, in.view_fwd),
+        in.view_fwd, draw.camera_pos_ortho.w > 0.5);
+    let p = vent_local(offset, in.jet);
+    let d = vent_local(sight, in.jet);
+    let a = dot(d, d);
+    let b = dot(p, d);
+    let discriminant = b * b - a * (dot(p, p) - 1.);
+    if discriminant <= 0. {discard;}
+    let chord = sqrt(discriminant);
+    var first = (-b + chord) / a;
+    var last = (-b - chord) / a;
+    last = max(last, -scene_gap(in.clip_pos.xy, in.world_pos) / radius);
+    if dot(draw.section.xyz, draw.section.xyz) > 0.5 {
+        let start = dot(in.world_pos, draw.section.xyz) + draw.section.w;
+        let rate = dot(sight, draw.section.xyz) * radius;
+        if rate > 1e-5 {
+            last = max(last, -start / rate);
+        } else if rate < -1e-5 {
+            first = min(first, -start / rate);
+        } else if start < 0. {discard;}
+    }
+    if first <= last {discard;}
+
+    let phase = in.state.w;
+    let shift = vec3(cos(phase), sin(phase), cos(phase * 2.4)) * 3.21;
+    let key = unit_vec3(draw.sun_dir_intensity.xyz, vec3(0., 1., 0.));
+    let sky = 0.64 * draw.sky_up.rgb + 0.24 * draw.sky_down.rgb;
+    let lit = draw.key_rgb.rgb * draw.sun_dir_intensity.w;
+    let warm = 1. - smoothstep(0.06, 0.84, t);
+    let cloud = (1. - smoothstep(0.43, 1., t)) * (0.46 + 0.54 * smoothstep(0., 0.12, t));
+    let fade = in.base_color.a * cloud;
+    // Scene vertices project to clip w=1 in orthographic mode. Drop
+    // sub-pixel folds in a wide view, retaining a continuous hot core.
+    let m = draw.clip_from_world;
+    let pixels = radius * 0.5 * draw.viewport_rect.w * in.clip_pos.w * length(vec3(m[0].y, m[1].y, m[2].y));
+    let detail = smoothstep(3., 15., pixels);
+    let step = (first - last) * 0.2;
+    var transmission = 1.;
+    var emitted = vec3(0.);
+    for(var i=0u;i<5u;i++) {
+        let pos = p + d * (first - (f32(i) + 0.5) * step);
+        let r2 = dot(pos, pos);
+        let along = dot(pos, axis);
+        let radial = pos - axis * along;
+        // The middle travels faster than its cooler boundary. Advect
+        // folds around the leading edge and let denser soot obscure them.
+        let shear = along - t * (1.76 - 1.12 * dot(radial, radial));
+        let q = radial * (1.75 + 0.48 * along) + axis * shear * 1.63 + shift;
+        let fold = vent_noise(q);
+        let fine = vent_noise(q.yzx * 2.51 + vec3(fold, -0.83 * t, 0.39));
+        let warp = (fold - 0.5) * 0.92 + (fine - 0.5) * detail * 0.53;
+        let body = 1. - r2;
+        let mass = smoothstep(0.02, 0.47, body) * smoothstep(0.08, 0.81, body + warp);
+        let alpha = 1. - exp(-step * fade * 2.18 * mass);
+        let exit_heat = 0.31 + 0.53 * body + 0.72 * warp - 0.14 * along;
+        let heat = clamp(exit_heat * warm - 0.18 * t, 0., 1.);
+        let burn = smoothstep(0.06, 0.39, heat);
+        let soot = in.base_color.rgb * (sky + lit * clamp(0.36 + 0.50 * dot(pos, key), 0.06, 0.88));
+        let glow = blackbody_fire(heat) * (0.33 + 0.56 * heat);
+        emitted += transmission * alpha * mix(soot, glow, burn);
+        transmission *= 1. - alpha;
+    }
+    if transmission >= 0.997 {discard;}
+    return vec4(emitted, 1. - transmission);
+}
+
 @fragment
 fn fs_vfx_lit(in: VsOut) -> @location(0) vec4<f32> {
     let t = in.state.x;
     let radius = in.state.y;
     let arch = u32(in.state.z + 0.5);
     let phase = in.state.w;
+    if arch == ARCH_WRECK_JET {return wreck_vent(in);}
     let uv = in.quad_uv;
     var p = uv;
     if arch == ARCH_FUEL {

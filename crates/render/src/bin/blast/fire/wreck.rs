@@ -293,19 +293,36 @@ impl Effects {
         // A short additive core, separate from the shell's volumetric plume.
         self.add(at, Vec3::Y * 8., now, 0.145, 13. * scale, false);
         self.particles.last_mut().unwrap().contact = Some(ContactKind::Flash);
+        // A brief pressure release from the compartment, accounted for
+        // inside the original ten flames. The three broad jets emerge
+        // first, close to the breach. Faster narrow tongues break away.
+        // None of these is a continuing source of heat or fuel.
         for i in 0..10u32 {
             let k = i * 23;
             let dir = fan(k);
-            let vent = if i < 3 { 1. } else { 0.46 };
-            let velocity =
-                dir * (9. + sample(k + 2) * 26.) + Vec3::Y * (14. + vent * sample(k + 3) * 27.);
+            let (out, up, life, edge) = if i < 3 {
+                (
+                    9. + 19. * sample(k + 2),
+                    33. + 26. * sample(k + 3),
+                    0.48 + 0.21 * sample(k + 4),
+                    9.4 + 4.6 * sample(k + 5),
+                )
+            } else {
+                (
+                    29. + 41. * sample(k + 2),
+                    14. + 38. * sample(k + 3),
+                    0.26 + 0.19 * sample(k + 4),
+                    4.6 + 4.1 * sample(k + 5),
+                )
+            };
             self.add_burst_flame(
-                at + dir * ((2. + sample(k + 1) * 4.) * scale),
-                velocity * scale,
+                at + dir * ((1.2 + sample(k + 1) * 3.6) * scale),
+                (dir * out + Vec3::Y * up) * scale,
                 now,
-                0.17 + vent * (0.21 + 0.23 * sample(k + 4)),
-                (3. + vent * 8. * sample(k + 5)) * scale,
+                life,
+                edge * scale,
             );
+            self.particles.last_mut().unwrap().motion = Motion::Vent;
         }
         // Lighter sparks outrun the lobes. Wide plates tumble along a
         // shorter arc and can rebound on dry surfaces. Both have gravity.
@@ -356,6 +373,27 @@ impl Effects {
             );
         }
     }
+}
+
+/// A short pressure pulse uses the same floor and clock as other hot
+/// particles. Fuel flames use their own emitter, lifetime and material.
+pub(super) fn jet(p: &Particle, floor: f32) -> render::vfx_gpu::GpuParticle {
+    use render::vfx_gpu::{GpuParticle, ParticleArchetype, ParticleBlend};
+    GpuParticle::new(
+        p.at,
+        p.velocity,
+        p.life,
+        p.edge * 0.65,
+        p.edge * 1.36,
+        floor,
+        0.76,
+        [0.072, 0.055, 0.047, 0.94],
+        ParticleArchetype::WreckJet,
+        ParticleBlend::AlphaLit,
+        1.86,
+        0.0,
+        p.seed,
+    )
 }
 
 impl Effects {
@@ -562,6 +600,28 @@ mod tests {
         assert_eq!(count(ContactKind::Chip), 8);
         assert_eq!(fx.particles.iter().filter(|p| p.smoke).count(), 10);
         assert_eq!(fx.particles.iter().filter(|p| p.burst_flame).count(), 10);
+        let mut jets = 0;
+        for p in &fx.particles {
+            let vent = matches!(p.motion, Motion::Vent);
+            assert_eq!(p.burst_flame, vent);
+            if vent {
+                jets += 1;
+                assert!(!p.fuel && !p.smoke && p.contact.is_none() && is_gpu_vfx_particle(p));
+                assert!(p.velocity.y >= 14. && p.life < 0.70);
+                assert!(p.at.distance(fx.deaths[0].at) < 5.);
+                let gp = jet(p, 0.);
+                let kind = render::vfx_gpu::ParticleArchetype::WreckJet as u32;
+                assert_eq!(gp.color_meta[2] & 255, kind);
+                assert_eq!(gp.color_meta[3], p.seed);
+                assert!(gp.size_phys[0] > 0. && gp.size_phys[0] < gp.size_phys[1]);
+                let first = gp.advance_for_age(0., 98.1).unwrap();
+                assert_eq!(first.pos_age, p.at.extend(0.).to_array());
+                let halfway = gp.advance_for_age(p.life * 0.5, 98.1).unwrap();
+                assert!(halfway.pos_age[1] > first.pos_age[1]);
+                assert!(gp.advance_for_age(p.life, 98.1).is_none());
+            }
+        }
+        assert_eq!(jets, 10);
         assert!(!fx.particles.iter().any(|p| p.burst_flash));
         let mut other = Effects::default();
         other.serial = u32::MAX - 5;

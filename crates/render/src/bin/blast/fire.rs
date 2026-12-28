@@ -2041,6 +2041,12 @@ fn emit_particle_to_gpu(
             }
             return;
         }
+        if matches!(p.motion, Motion::Vent) {
+            if let Some(gp) = wreck::jet(p, eff_floor).advance_for_age(age, gravity) {
+                queue.push(gp);
+            }
+            return;
+        }
         // Burst flame and short-lived impact fire.
         let r0 = (p.edge * 0.65).max(0.55);
         let r1 = (p.edge * 1.45).max(1.2);

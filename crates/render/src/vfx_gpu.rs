@@ -59,6 +59,7 @@ pub enum ParticleArchetype {
     SteamVapor = 5,
     ColdVapor = 6,
     FuelFlame = 7,
+    WreckJet = 8,
 }
 
 /// GPU particle blend bucket selection.
@@ -177,6 +178,7 @@ impl GpuParticle {
                 7.2 + (2.1 - 7.2) * t
             } else if arch == ParticleArchetype::Fireball as u32
                 || arch == ParticleArchetype::FuelFlame as u32
+                || arch == ParticleArchetype::WreckJet as u32
             {
                 14.5 + (3.2 - 14.5) * t
             } else if arch == ParticleArchetype::HotSpark as u32 {
@@ -1755,6 +1757,10 @@ mod tests {
             |_, _, _| Ok(()),
         );
         for (i, (name, src)) in sources.iter().enumerate() {
+            assert!(src.contains(&format!(
+                "const ARCH_WRECK_JET: u32 = {}u;",
+                ParticleArchetype::WreckJet as u8
+            )));
             for banned in ["#import", "#ifdef", "#ifndef", "#{", "i64", "%", "normalize("] {
                 assert!(
                     !src.contains(banned),

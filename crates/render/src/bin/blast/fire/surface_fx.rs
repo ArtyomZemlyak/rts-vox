@@ -12,6 +12,8 @@ pub(super) enum Motion {
     },
     Front(f32),
     Spray,
+    // Short, pressure-driven exhaust from a ruptured hull.
+    Vent,
     Track,
     Vortex(Vec3),
     Muzzle {
