@@ -1,0 +1,334 @@
+//! Optional opaque reflections past the screen trace. Hardware traversal
+//! is used only for the surface meshes. Terrain stays on the live DDA.
+use super::*;
+use bevy::render::renderer::RenderAdapterInfo;
+use std::collections::BTreeMap;
+
+mod geometry;
+pub use geometry::{Object, Scene, Surface, MAX_FACES, MAX_INSTANCES, REACH};
+
+pub fn requested() -> bool {
+    std::env::var_os("RTS_VOX_RT_WATER").is_some_and(|s| s == "1")
+}
+
+pub fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> bool {
+    let limits = device.limits();
+    bevy::render::settings::Backends::from(adapter.backend)
+        == bevy::render::settings::Backends::VULKAN
+        && device
+            .features()
+            .contains(WgpuFeatures::EXPERIMENTAL_RAY_QUERY)
+        && limits.max_blas_geometry_count >= 1
+        && limits.max_blas_primitive_count >= MAX_FACES as u32
+        && limits.max_tlas_instance_count >= MAX_INSTANCES as u32
+        && limits.max_acceleration_structures_per_shader_stage >= 1
+        && limits.max_bind_groups >= 2
+        && limits.max_storage_buffers_per_shader_stage >= 5
+}
+
+// Keep the stock pass byte for byte on other devices. The only splice is
+// the fallback for a screen-space miss, before Fresnel and the solar lobe.
+pub(super) fn shader(source: &str, objects: &str) -> Option<String> {
+    const SITE: &str = "// WATER_OBJECT_FALLBACK";
+    const PICK: &str = "if ssr.weight<.99 && p.world_quality.x>.5 {
+            env_refl=reflect_opaque(pw,refl,sun,water_rough,env_refl);
+        }";
+    if source.matches(SITE).count() != 1 {
+        return None;
+    }
+    Some(format!(
+        "enable wgpu_ray_query;\n{objects}\n{}",
+        source.replacen(SITE, PICK, 1)
+    ))
+}
+
+fn layout(stage: ShaderStages) -> BindGroupLayoutDescriptor {
+    let mut faces = frag_entry(1, storage_buffer_read_only::<Vec<UVec2>>(false));
+    faces.visibility = stage;
+    BindGroupLayoutDescriptor::new(
+        "water reflection objects",
+        &[
+            BindGroupLayoutEntry {
+                binding: 0,
+                visibility: stage,
+                ty: BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
+                count: None,
+            },
+            faces,
+        ],
+    )
+}
+
+struct Shape {
+    surface: Arc<Surface>,
+    blas: Blas,
+}
+
+impl Shape {
+    fn size(source: &Surface) -> BlasTriangleGeometrySizeDescriptor {
+        BlasTriangleGeometrySizeDescriptor {
+            vertex_format: VertexFormat::Float32x3,
+            vertex_count: source.vertices.len() as u32,
+            index_count: None,
+            index_format: None,
+            flags: AccelerationStructureGeometryFlags::OPAQUE,
+        }
+    }
+
+    fn upload(
+        device: &RenderDevice,
+        source: &Arc<Surface>,
+    ) -> (Self, Buffer, BlasTriangleGeometrySizeDescriptor) {
+        let size = Self::size(source);
+        let blas = device.wgpu_device().create_blas(
+            &CreateBlasDescriptor {
+                label: Some("water mesh"),
+                flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: AccelerationStructureUpdateMode::Build,
+            },
+            BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![size.clone()],
+            },
+        );
+        let vertices = device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("water vertex positions"),
+            contents: bytemuck::cast_slice(&source.vertices),
+            usage: BufferUsages::BLAS_INPUT,
+        });
+        (
+            Self {
+                surface: source.clone(),
+                blas,
+            },
+            vertices,
+            size,
+        )
+    }
+}
+
+#[derive(Default)]
+struct Objects {
+    previous: Scene,
+    meshes: BTreeMap<usize, Shape>,
+    // Retain the handles as well as the group until the scene changes.
+    current: Option<Bound>,
+}
+
+struct Bound {
+    group: BindGroup,
+    _tlas: Tlas,
+    faces: Buffer,
+}
+
+fn mesh_id(surface: &Arc<Surface>) -> usize {
+    // All keys retain an owning Arc for their entire lifetime.
+    Arc::as_ptr(surface) as usize
+}
+
+impl Objects {
+    fn prepare(
+        &mut self,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        layout: &BindGroupLayout,
+        scene: &Scene,
+    ) {
+        if Arc::ptr_eq(&self.previous.0, &scene.0) {
+            return;
+        }
+        let objects = &scene.0;
+        if objects.is_empty() || objects.len() > MAX_INSTANCES {
+            *self = Self {
+                previous: scene.clone(),
+                ..default()
+            };
+            return;
+        }
+
+        // Recreate only shapes that were replaced by damage or an LOD
+        // change. The remaining BLASes are referenced directly. Wgpu 29
+        // rebuilds even with PreferUpdate, so keep a static TLAS intact.
+        let mut offsets = BTreeMap::<usize, u32>::new();
+        let mut faces = objects.len();
+        for object in objects.iter() {
+            offsets.entry(mesh_id(&object.surface)).or_insert_with(|| {
+                let base = faces as u32;
+                faces += object.surface.len();
+                base
+            });
+        }
+        if faces - objects.len() > MAX_FACES {
+            *self = Self {
+                previous: scene.clone(),
+                ..default()
+            };
+            return;
+        }
+        self.meshes.retain(|id, _| offsets.contains_key(id));
+        let geometry_changed = self.previous.0.len() != objects.len()
+            || self
+                .previous
+                .0
+                .iter()
+                .zip(objects.iter())
+                .any(|(a, b)| !Arc::ptr_eq(&a.surface, &b.surface) || a.tint != b.tint);
+        let mut fresh = Vec::new();
+        let mut tlas = device.wgpu_device().create_tlas(&CreateTlasDescriptor {
+            label: Some("water instances"),
+            flags: AccelerationStructureFlags::PREFER_FAST_BUILD,
+            update_mode: AccelerationStructureUpdateMode::Build,
+            max_instances: objects.len() as u32,
+        });
+        for (i, o) in objects.iter().enumerate() {
+            let id = mesh_id(&o.surface);
+            let shape = self.meshes.entry(id).or_insert_with(|| {
+                let (shape, vertices, size) = Shape::upload(device, &o.surface);
+                fresh.push((id, vertices, size));
+                shape
+            });
+            tlas[i] = Some(TlasInstance::new(&shape.blas, o.transform, i as u32, 0xff));
+        }
+        let entries: Vec<_> = fresh
+            .iter()
+            .map(|(id, buffer, size)| BlasBuildEntry {
+                blas: &self.meshes[id].blas,
+                geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+                    size,
+                    vertex_buffer: buffer,
+                    first_vertex: 0,
+                    vertex_stride: 12,
+                    index_buffer: None,
+                    first_index: None,
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                }]),
+            })
+            .collect();
+
+        let mut cmd = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("water ray scene"),
+        });
+        cmd.build_acceleration_structures(&entries, [&tlas]);
+        queue.submit([cmd.finish()]);
+
+        // Pure transform updates reuse all triangle attributes on the GPU.
+        let data = if let Some(active) = self.current.as_ref().filter(|_| !geometry_changed) {
+            active.faces.clone()
+        } else {
+            let mut rows = vec![[0u32; 2]; faces];
+            for (i, o) in objects.iter().enumerate() {
+                rows[i] = [offsets[&mesh_id(&o.surface)], o.tint];
+            }
+            for (id, base) in offsets {
+                let src = &self.meshes[&id].surface.faces;
+                rows[base as usize..base as usize + src.len()].copy_from_slice(src);
+            }
+            device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("water triangle attributes"),
+                contents: bytemuck::cast_slice(&rows),
+                usage: BufferUsages::STORAGE,
+            })
+        };
+        let group = device.create_bind_group(
+            "water reflection objects",
+            layout,
+            &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tlas.as_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: data.as_entire_binding(),
+                },
+            ],
+        );
+        if self.current.is_none() {
+            println!(
+                "RT_WATER prepared instances={} shapes={} triangles={}",
+                objects.len(),
+                self.meshes.len(),
+                faces - objects.len()
+            );
+        }
+        self.current = Some(Bound {
+            group,
+            _tlas: tlas,
+            faces: data,
+        });
+        self.previous = scene.clone();
+    }
+}
+
+pub(super) struct Pass {
+    variants: Variants<RenderPipeline, GasSpecializer>,
+    layout: BindGroupLayoutDescriptor,
+    objects: Objects,
+    first: std::sync::atomic::AtomicBool,
+}
+
+impl Pass {
+    pub(super) fn new(
+        device: &RenderDevice,
+        adapter: &RenderAdapterInfo,
+        standard: &RenderPipelineDescriptor,
+        shader: Option<&Handle<Shader>>,
+    ) -> Option<Self> {
+        let shader = shader?;
+        if !supported(device, adapter) {
+            println!("RT_WATER disabled reason=unsupported_device");
+            return None;
+        }
+        let layout = layout(ShaderStages::FRAGMENT);
+        let mut desc = standard.clone();
+        desc.label = Some("water with offscreen opaque reflections".into());
+        desc.layout.push(layout.clone());
+        desc.fragment.as_mut()?.shader = shader.clone();
+        Some(Self {
+            variants: Variants::new(GasSpecializer, desc),
+            layout,
+            objects: default(),
+            first: std::sync::atomic::AtomicBool::new(true),
+        })
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        cache: &PipelineCache,
+        input: &GasInput,
+    ) {
+        self.objects.prepare(
+            device,
+            queue,
+            &cache.get_bind_group_layout(&self.layout),
+            &input.water_objects,
+        );
+    }
+
+    pub(super) fn specialize(
+        &mut self,
+        cache: &PipelineCache,
+        key: Key,
+    ) -> Result<CachedRenderPipelineId, BevyError> {
+        self.variants.specialize(cache, key)
+    }
+
+    pub(super) fn binding(&self) -> Option<&BindGroup> {
+        let bound = self.objects.current.as_ref()?;
+        if self.first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            println!(
+                "RT_WATER pass=hardware_ray_query instances={} shapes={}",
+                self.objects.previous.0.len(),
+                self.objects.meshes.len()
+            );
+        }
+        Some(&bound.group)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -25,6 +25,8 @@ struct PolygonModels(bool);
 mod world_bindings;
 #[path = "blast/range_landscape.rs"]
 mod range_landscape;
+#[path = "blast/reflectors.rs"]
+mod reflectors;
 #[path = "blast/range_fringes.rs"]
 mod range_fringes;
 #[path = "blast/range_woods.rs"]
@@ -2057,6 +2059,12 @@ fn main() {
                 camera.is_active = false;
             }
         });
+    }
+    if render::gas::water_rays::requested() {
+        app.add_systems(
+            PostUpdate,
+            reflectors::publish.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+        );
     }
     app.run();
 }

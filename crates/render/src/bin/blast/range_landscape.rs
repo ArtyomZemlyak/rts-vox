@@ -1223,6 +1223,12 @@ pub(super) fn publish(
             grass::classify_biome(scene.sim.layout.as_ref()),
             &mut materials,
         );
+        let reflection_tint = render::gas::water_rays::requested().then(|| {
+            // The rock atlas contains the complete 1024..1 mip chain.
+            let px = &DIFFUSE[DIFFUSE.len() - 4..];
+            let avg = Color::srgb_u8(px[0], px[1], px[2]).to_linear();
+            Vec3::new(avg.red, avg.green, avg.blue)
+        });
         place(&scene.sim, fields, &lib.profiles, pg_authored, |rock| {
             if state.gravel.take_on(&scene.sim, rock) {
                 return;
@@ -1243,6 +1249,9 @@ pub(super) fn publish(
                     Visibility::Inherited,
                 ))
                 .id();
+            if let Some(rgb) = reflection_tint {
+                commands.entity(entity).insert(super::reflectors::BankRock(rgb));
+            }
             state.rocks.push(Stone {
                 entity,
                 footing,

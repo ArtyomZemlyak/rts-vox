@@ -120,6 +120,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         fps, workers = min(15, fps), 1
     env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RTS_VOX_MODEL="mesh")
     env.pop("RTS_VOX_SHADER_DIR", None)
+    env.pop("RTS_VOX_RT_WATER", None)
     env.pop("RTS_VOX_WORLD_FOV", None)
     env.pop("RTS_VOX_WORLD_INTERVAL", None)
     env.pop("RTS_VOX_WORLD_INSPECT", None)

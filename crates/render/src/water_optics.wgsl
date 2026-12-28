@@ -598,6 +598,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
             let ridge=water_relief(pw,refl,dims,irrad);
             env_refl=mix(sky_refl,ridge.rgb,ridge.weight);
         }
+        // WATER_OBJECT_FALLBACK
         env_refl=mix(env_refl,ssr.rgb,ssr.weight);
     }
     var surface_rgb=mix(body,env_refl,f);

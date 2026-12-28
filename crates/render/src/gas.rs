@@ -18,6 +18,7 @@ pub mod solar;
 pub mod radiance_cache;
 pub mod ground_detail;
 pub mod impact;
+pub mod water_rays;
 pub mod water_waves;
 pub mod sky_mask;
 pub mod canopy;
@@ -318,6 +319,7 @@ pub struct GasInput {
     /// Persistent bounded ring buffer of world-space ground stamps + water shoreline map.
     pub ground_detail: ground_detail::GroundDetail,
     pub water_regions: Arc<crate::water_optics::Regions>,
+    pub water_objects: water_rays::Scene,
     pub water_waves: water_waves::Snapshot,
     pub sky_mask: sky_mask::Field,
     /// Conservative occupied height per toroidal x/z slot. Main-world only;
@@ -395,6 +397,7 @@ impl Default for GasInput {
             metric_revision: 0,
             ground_detail: ground_detail::GroundDetail::default(),
             water_regions: default(),
+            water_objects: default(),
             water_waves: default(),
             sky_mask: default(),
             terrain_column_top: Vec::new(),
@@ -496,6 +499,7 @@ impl ExtractResource for GasInput {
             metric_revision: source.metric_revision,
             ground_detail: source.ground_detail.extract_snapshot(),
             water_regions: source.water_regions.clone(),
+            water_objects: source.water_objects.clone(),
             water_waves: source.water_waves.clone(),
             sky_mask: source.sky_mask.clone(),
             terrain_column_top: Vec::new(),
@@ -1715,6 +1719,7 @@ struct Shaders {
     compute: Handle<Shader>,
     draw: Handle<Shader>,
     water: Handle<Shader>,
+    water_ray_shader: Option<Handle<Shader>>,
     terrain_cast: Handle<Shader>,
     terrain: Handle<Shader>,
     tile_lights: Handle<Shader>,
@@ -1795,14 +1800,20 @@ impl Plugin for GasPlugin {
             ),
             "render/src/gas_draw.wgsl",
         ));
-        let water = assets.add(Shader::from_wgsl(
-            format!(
-                "{common}\n{shadow_src}\n{gi_common}\n{world_irradiance}\n{}\n{}",
-                source("water_pass.wgsl", include_str!("water_pass.wgsl")),
-                source("water_optics.wgsl", include_str!("water_optics.wgsl")),
-            ),
-            "render/src/water_pass.wgsl",
-        ));
+        let water_source = format!(
+            "{common}\n{shadow_src}\n{gi_common}\n{world_irradiance}\n{}\n{}",
+            source("water_pass.wgsl", include_str!("water_pass.wgsl")),
+            source("water_optics.wgsl", include_str!("water_optics.wgsl")),
+        );
+        let water_ray_shader = if water_rays::requested() {
+            let objects = source("water_objects.wgsl", include_str!("water_objects.wgsl"));
+            water_rays::shader(&water_source, &objects).map(|src| {
+                assets.add(Shader::from_wgsl(src, "render/src/water_objects.wgsl"))
+            })
+        } else {
+            None
+        };
+        let water = assets.add(Shader::from_wgsl(water_source, "render/src/water_pass.wgsl"));
         let terrain_cast = assets.add(Shader::from_wgsl(
             format!("{common}\n{}\n{}",
                 shadows::source(&source("mesh_shadows.wgsl", include_str!("mesh_shadows.wgsl"))),
@@ -1899,6 +1910,7 @@ impl Plugin for GasPlugin {
             compute,
             draw,
             water,
+            water_ray_shader,
             terrain_cast,
             terrain,
             tile_lights,
@@ -2284,6 +2296,7 @@ struct Pipeline {
     step: CachedComputePipelineId,
     draws: Variants<RenderPipeline, GasSpecializer>,
     waters: Variants<RenderPipeline, GasSpecializer>,
+    ray_water: Option<water_rays::Pass>,
     sky_bgs: Variants<RenderPipeline, GasSpecializer>,
     colours: Variants<RenderPipeline, GasSpecializer>,
     sampler: Sampler,
@@ -2445,6 +2458,7 @@ impl Specializer<RenderPipeline> for GasSpecializer {
 struct DrawId {
     gas: CachedRenderPipelineId,
     water: CachedRenderPipelineId,
+    ray_water: Option<CachedRenderPipelineId>,
     sky_bg: CachedRenderPipelineId,
     terrain: CachedRenderPipelineId,
 }
@@ -2790,6 +2804,7 @@ fn init(
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     shaders: Res<Shaders>,
+    adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
     fullscreen: Res<FullscreenShader>,
     preview: Option<ResMut<terrain_pbr::MaterialPreview>>,
 ) {
@@ -3063,6 +3078,7 @@ fn init(
         init,
         step,
         draws: Variants::new(GasSpecializer, desc),
+        ray_water: water_rays::Pass::new(&device, &adapter, &water_desc, shaders.water_ray_shader.as_ref()),
         waters: Variants::new(GasSpecializer, water_desc),
         sky_bgs: Variants::new(GasSpecializer, sky_bg_desc),
         colours: Variants::new(GasSpecializer, colour_desc),
@@ -3176,6 +3192,9 @@ fn prepare(
         targets.shaded = None;
     }
     pipeline.water.prepare(&device,&queue,&input.water_regions);
+    if let Some(rt) = &mut pipeline.ray_water {
+        rt.prepare(&device, &queue, &cache, &input);
+    }
     // The local contact pages follow the shoreline atlas in the same buffer.
     // Header zero retires old data. No copy for identical paused frames.
     if input.water_waves.changed(&pipeline.last_water_waves) {
@@ -3367,11 +3386,13 @@ fn prepare(
         };
         let gas = pipeline.draws.specialize(&cache, key)?;
         let water = pipeline.waters.specialize(&cache, key)?;
+        let ray_water = pipeline.ray_water.as_mut().map(|rt| rt.specialize(&cache, key)).transpose()?;
         let sky_bg = pipeline.sky_bgs.specialize(&cache, key)?;
         let terrain = pipeline.colours.specialize(&cache, key)?;
         commands.entity(entity).insert(DrawId {
             gas,
             water,
+            ray_water,
             sky_bg,
             terrain,
         });
@@ -4883,7 +4904,17 @@ fn draw_water(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-    pass.set_pipeline(draw);
+    // A cold ray pipeline or an empty scene always resolves through
+    // the stock water shader, even on a ray-query capable adapter.
+    if let Some((rays, objects)) = id.ray_water
+        .and_then(|v| cache.get_render_pipeline(v))
+        .and_then(|p| pipeline.ray_water.as_ref()?.binding().map(|group| (p, group)))
+    {
+        pass.set_pipeline(rays);
+        pass.set_bind_group(1, objects, &[]);
+    } else {
+        pass.set_pipeline(draw);
+    }
     pass.set_bind_group(0, group, &[offset.offset, ssr_offset]);
     pass.draw(0..3, 0..1);
     drop(pass);

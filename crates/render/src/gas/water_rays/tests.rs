@@ -1,0 +1,309 @@
+use super::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    render::{
+        pipelined_rendering::PipelinedRenderingPlugin,
+        settings::{Backends, WgpuSettings},
+        RenderPlugin,
+    },
+    window::ExitCondition,
+    winit::WinitPlugin,
+};
+
+const OBJECTS: &str = include_str!("../../water_objects.wgsl");
+
+fn tri() -> Mesh {
+    let mut m = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    m.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[-2., -2., 0.], [2., -2., 0.], [0., 2., 0.]],
+    );
+    m
+}
+
+fn triangle() -> Arc<Surface> {
+    Surface::read(&tri()).unwrap()
+}
+
+#[test]
+fn missing_or_degenerate_faces_do_not_shift_the_hardware_primitive_index() {
+    use bevy::mesh::Indices;
+    let mut m = tri();
+    m.insert_indices(Indices::U16(vec![1, 0, 1, 1, 2, 0]));
+    let surface = Surface::read(&m).unwrap();
+    assert_eq!(surface.len(), 1);
+    assert_eq!(
+        surface.vertices,
+        [[2., -2., 0.], [0., 2., 0.], [-2., -2., 0.]]
+    );
+    assert_eq!(surface.faces[0], [0x007f0000, 0xffffffff]);
+    m.insert_indices(Indices::U32(vec![0, 1, 23]));
+    assert!(Surface::read(&m).is_none());
+    m.insert_indices(Indices::U32(vec![0, 1, 2, 2]));
+    assert!(Surface::read(&m).is_none());
+    m.insert_indices(Indices::U32(vec![0, 1, 2]));
+    m.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[f32::NAN, 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+    );
+    assert!(Surface::read(&m).is_none());
+    assert!(Object::new(
+        surface,
+        &GlobalTransform::from(Transform::from_scale(Vec3::ZERO)),
+        Vec3::ONE
+    )
+    .is_none());
+}
+
+#[test]
+fn reflected_poses_store_real_affine_rows_and_share_only_unchanged_scenes() {
+    let mut scene = Scene::default();
+    let surface = triangle();
+    let pose = Transform::from_xyz(8., 6., 5.).with_scale(Vec3::new(2., 3., 4.));
+    let instance = Object::new(surface.clone(), &GlobalTransform::from(pose), Vec3::ONE).unwrap();
+    assert_eq!(
+        instance.transform,
+        [2., 0., 0., 8., 0., 3., 0., 6., 0., 0., 4., 5.]
+    );
+    scene.set(vec![instance.clone()]);
+    let first = scene.clone();
+    scene.set(vec![instance]);
+    assert!(Arc::ptr_eq(&first.0, &scene.0));
+    scene.set(vec![Object::new(
+        surface,
+        &GlobalTransform::from(pose),
+        Vec3::Y,
+    )
+    .unwrap()]);
+    assert!(!Arc::ptr_eq(&first.0, &scene.0));
+    scene.set(Vec::new());
+    assert!(scene.0.is_empty());
+}
+
+fn kernel() -> String {
+    let prefix = OBJECTS.split_once("fn reflect_opaque(").unwrap().0;
+    let compute = r#"
+@group(0) @binding(0) var<storage,read_write> output:array<vec4<f32>>;
+fn safe_direction(p:vec3<f32>)->vec3<f32>{return normalize(p);}
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id:vec3<u32>){
+    let h=trace_opaque(vec3(f32(id.x)*6.,0.,0.),vec3(0.,0.6,0.8));
+    output[id.x*2u]=vec4(h.t,h.normal);
+    output[id.x*2u+1u]=vec4(h.albedo,1.);
+}
+"#;
+    format!("enable wgpu_ray_query;\n{prefix}\n{compute}")
+}
+
+#[test]
+fn optional_water_compiles_alongside_the_normal_16_sampled_texture_pass() {
+    use bevy::shader::{Shader, ShaderCache, ValidateShader};
+    let standard = [
+        include_str!("../../terrain_common.wgsl"),
+        include_str!("../../terrain_surface.wgsl"),
+        &shadows::source(include_str!("../../mesh_shadows.wgsl")),
+        include_str!("../../voxel_gi_common.wgsl"),
+        include_str!("../../world_irradiance.wgsl"),
+        include_str!("../../water_pass.wgsl"),
+        include_str!("../../water_optics.wgsl"),
+    ]
+    .join("\n");
+    assert!(!standard.contains("rayQueryInitialize"));
+    assert!(shader("", OBJECTS).is_none());
+    assert!(OBJECTS.contains(&format!("const WATER_RAY_REACH:f32 = {REACH}.;")));
+    let active = shader(&standard, OBJECTS).unwrap();
+    let mut cache = ShaderCache::<(), ()>::new(
+        (),
+        WgpuFeatures::EXPERIMENTAL_RAY_QUERY,
+        DownlevelFlags::all(),
+        |_, _, _| Ok(()),
+    );
+    for (i, (path, src)) in [("reflect.wgsl", active), ("water_ray_probe.wgsl", kernel())]
+        .into_iter()
+        .enumerate()
+    {
+        let m = naga::front::wgsl::parse_str(&src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&m)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        assert_eq!(
+            m.global_variables
+                .iter()
+                .filter(|(_, v)| v.binding.as_ref().is_some_and(|b| b.group == 1))
+                .count(),
+            2
+        );
+        let id = AssetId::<Shader>::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(0x728a7000 + i as u128),
+        };
+        let mut candidate = Shader::from_wgsl(src, path);
+        candidate.validate_shader = ValidateShader::Enabled;
+        cache.set_shader(id, candidate);
+        cache
+            .get(i, id, &[])
+            .unwrap_or_else(|e| panic!("{path}: {e:?}"));
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with experimental ray queries"]
+fn reflected_triangle_moves_reuses_blas_and_retires_on_vulkan() {
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                render_creation: WgpuSettings {
+                    backends: Some(Backends::VULKAN),
+                    ..default()
+                }
+                .into(),
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+            .disable::<PipelinedRenderingPlugin>()
+            .disable::<bevy::log::LogPlugin>(),
+    );
+    while app.plugins_state() == bevy::app::PluginsState::Adding {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+
+    let probe = app
+        .world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .add(Shader::from_wgsl(kernel(), "mirror_probe.wgsl"));
+    let world = app.sub_app(RenderApp).world();
+    let device = world.resource::<RenderDevice>().clone();
+    let queue = world.resource::<RenderQueue>().clone();
+    let cache = world.resource::<PipelineCache>();
+    let adapter = world.resource::<RenderAdapterInfo>();
+    assert!(
+        supported(&device, adapter),
+        "missing ray support: {} {:?} {:?}",
+        adapter.name,
+        device.features(),
+        device.limits()
+    );
+    let target_layout = BindGroupLayoutDescriptor::new(
+        "probe",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (storage_buffer::<Vec<Vec4>>(false),),
+        ),
+    );
+    let scene_layout = layout(ShaderStages::COMPUTE);
+    let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        layout: vec![target_layout.clone(), scene_layout.clone()],
+        shader: probe,
+        entry_point: Some("probe".into()),
+        ..default()
+    });
+    for _ in 0..8 {
+        app.update();
+    }
+    let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+    let pipeline = cache.get_compute_pipeline(id).expect("water ray pipeline");
+    let bytes = 3 * 32;
+    let buffer = |usage| {
+        device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: bytes,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let output = buffer(BufferUsages::STORAGE | BufferUsages::COPY_SRC);
+    let staging = buffer(BufferUsages::MAP_READ | BufferUsages::COPY_DST);
+    let target = device.create_bind_group(
+        "probe",
+        &cache.get_bind_group_layout(&target_layout),
+        &BindGroupEntries::single(output.as_entire_binding()),
+    );
+    let bind = cache.get_bind_group_layout(&scene_layout);
+    let read = |objects: &Objects, expected: [Vec3; 3]| {
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &target, &[]);
+            pass.set_bind_group(1, &objects.current.as_ref().unwrap().group, &[]);
+            pass.dispatch_workgroups(3, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, bytes);
+        queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        {
+            let data = slice.get_mapped_range();
+            for (hit, tint) in bytemuck::cast_slice::<u8, f32>(&data)
+                .chunks_exact(8)
+                .zip(expected)
+            {
+                let want = if tint == Vec3::ZERO {
+                    Vec4::ZERO
+                } else {
+                    Vec4::new(10., 0., 0., -1.)
+                };
+                assert!(
+                    Vec4::from_slice(hit).abs_diff_eq(want, 1e-4),
+                    "unexpected geometry {hit:?}"
+                );
+                assert!(
+                    Vec4::from_slice(&hit[4..]).abs_diff_eq(tint.extend(1.), 1e-4),
+                    "unexpected colour {hit:?}"
+                );
+            }
+        }
+        staging.unmap();
+    };
+    let mut objects = Objects::default();
+    let mut scene = Scene::default();
+    let surface = triangle();
+    let instance = |x, color| {
+        Object::new(
+            surface.clone(),
+            &GlobalTransform::from(Transform::from_xyz(x, 6., 8.)),
+            color,
+        )
+        .unwrap()
+    };
+    // Two poses of one BLAS with different materials. The middle ray
+    // stays blue as the red object moves from left to right.
+    scene.set(vec![instance(0., Vec3::X), instance(6., Vec3::Z)]);
+    objects.prepare(&device, &queue, &bind, &scene);
+    read(&objects, [Vec3::X, Vec3::Z, Vec3::ZERO]);
+    let first = objects.current.as_ref().unwrap();
+    let id = first.faces.id();
+    let group = first.group.id();
+    assert_eq!(objects.meshes.len(), 1);
+    objects.prepare(&device, &queue, &bind, &scene);
+    assert_eq!(group, objects.current.as_ref().unwrap().group.id());
+    scene.set(vec![instance(12., Vec3::X), instance(6., Vec3::Z)]);
+    objects.prepare(&device, &queue, &bind, &scene);
+    assert_eq!(id, objects.current.as_ref().unwrap().faces.id());
+    assert_eq!(objects.meshes.len(), 1);
+    read(&objects, [Vec3::ZERO, Vec3::Z, Vec3::X]);
+    scene.set(vec![instance(6., Vec3::Y)]);
+    objects.prepare(&device, &queue, &bind, &scene);
+    read(&objects, [Vec3::ZERO, Vec3::Y, Vec3::ZERO]);
+    scene.set(Vec::new());
+    objects.prepare(&device, &queue, &bind, &scene);
+    assert!(objects.current.is_none() && objects.meshes.is_empty());
+}

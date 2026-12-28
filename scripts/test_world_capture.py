@@ -66,7 +66,8 @@ class CaptureTest(unittest.TestCase):
             capture.capture_scene(root/"physical.bin", "client", root/"out", "golden",
                                   route, "1600,900", **kwargs)
         with patch.dict(os.environ, {"RTS_VOX_CAPTURE_FPS":"200", "RTS_VOX_CAPTURE_WORKERS":"2",
-                                     "RTS_VOX_FX_SHOTS":"battle","RTS_VOX_SHADER_DIR":"old"}), \
+                                     "RTS_VOX_FX_SHOTS":"battle","RTS_VOX_SHADER_DIR":"old",
+                                     "RTS_VOX_RT_WATER":"1"}), \
                 patch.object(capture,"run_capture",side_effect=RuntimeError("captured")) as run:
             with self.assertRaisesRegex(RuntimeError, "^captured$"):
                 invoke(load_snapshot=True, replay=(45,"anni"))
@@ -78,7 +79,7 @@ class CaptureTest(unittest.TestCase):
             self.assertTrue({"--scene","--zone","--start-battle","--paused","--ai-vs-ai"}.isdisjoint(cmd))
             self.assertTrue({"--mute","--profile-background","--skip-menu"}.issubset(cmd))
             self.assertEqual(env["RTS_VOX_CAPTURE_VERIFY_STATE"], "1")
-            self.assertTrue({"RTS_VOX_FX_SHOTS","RTS_VOX_SHADER_DIR"}.isdisjoint(env))
+            self.assertTrue({"RTS_VOX_FX_SHOTS","RTS_VOX_SHADER_DIR","RTS_VOX_RT_WATER"}.isdisjoint(env))
             self.assertEqual(env["RTS_VOX_WORLD_CAMERA"], "1,25,30,0,0,0,128,40")
             self.assertEqual(env["RAYON_NUM_THREADS"], "1")
             for bad in [dict(load_snapshot=False),dict(battle_frames=12),dict(interval=3),
