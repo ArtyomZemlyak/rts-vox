@@ -104,7 +104,8 @@ fn near([x, z]: [i32; 2], [tx, tz]: [i32; 2], radius: i32) -> bool {
 
 impl BlastRange {
     pub fn expedition(&self) -> Option<(&Objective, Progress)> {
-        Some((self.layout.as_ref()?.expedition.as_ref()?, self.expedition?))
+        let progress = self.expedition?;
+        Some((self.layout.as_ref()?.expedition.as_ref()?, progress))
     }
 
     fn intruder(&self, objective: &Objective) -> Option<usize> {
@@ -128,6 +129,7 @@ impl BlastRange {
         let base = &self.units[m.base];
         let mut guards = m.guards().filter(|&i| self.units[i].status.alive);
         let next_guard = guards.next();
+        let intruder = self.intruder(m);
         let loss = if !base.status.alive {
             Some(Loss::Base)
         } else if !crawler.status.alive {
@@ -136,7 +138,7 @@ impl BlastRange {
             Some(Loss::Drive)
         } else if p.ticks < m.ticks() && !crawler.crawler_tool_intact() {
             Some(Loss::Tool)
-        } else if next_guard.is_some()
+        } else if (next_guard.is_some() || (p.ticks < m.ticks() && intruder.is_some()))
             && !(0..m.first_guard).any(|i| {
                 i != m.base
                     && i != m.carrier
@@ -151,7 +153,7 @@ impl BlastRange {
         Some(Situation {
             guards: guards.count() + usize::from(next_guard.is_some()),
             next_guard,
-            intruder: self.intruder(m),
+            intruder,
             ordered: self.battle.actors[m.carrier].order
                 == Order::Dig(m.face(self.layout.as_ref()?)),
             cutting: self.crawler_bore_cutting(m.carrier),

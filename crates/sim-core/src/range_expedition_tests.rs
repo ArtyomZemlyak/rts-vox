@@ -187,6 +187,82 @@ fn expedition_loss_precedes_delivery_and_progress_round_trips() {
     }
 }
 
+/// Small field integration check. The first ore is deliberately exposed here.
+/// Real deployed drill, edit queue, tank credit, pause and replicated result.
+#[test]
+fn expedition_live_drill_orders_tank_and_replica() {
+    use modding::range::RangeBlock;
+    let stock = mission();
+    let mut map = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    map.size = [640, 192, 640];
+    map.ground_level = 48;
+    map.battle = true;
+    map.gun_point = true;
+    map.course = None;
+    map.authored_surface = true;
+    map.procedural_relief = false;
+    map.forest_regions = Some(Vec::new());
+    map.strata = stock.strata;
+    map.economy = stock.economy.clone();
+    map.blocks = vec![RangeBlock {
+        min: [345, 47, 290],
+        max: [405, 48, 350],
+        material: MAT_ORE_RICH,
+    }];
+    map.units = [0, 1, 2, 9, 12].map(|i| stock.units[i].clone()).to_vec();
+    for (unit, [x, z]) in
+        map.units
+            .iter_mut()
+            .zip([[150, 120], [280, 320], [240, 470], [530, 120], [530, 510]])
+    {
+        unit.at = [x, 48, z];
+    }
+    let mut m = stock.expedition.clone().unwrap();
+    m.first_guard = 3;
+    m.waves.truncate(1);
+    m.waves[0].first = 4;
+    m.site = [375, 320];
+    m.dock = [230, 120];
+    m.home_radius = 120;
+    m.contest_radius = 130;
+    let drill = Order::Dig(m.face(&map));
+    map.expedition = Some(m);
+    let config =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
+            .unwrap();
+    let mut sim = BlastRange::with_layout(config, map).unwrap();
+    sim.start_battle().unwrap();
+    assert!(sim.idle_enemy(4));
+    assert!(!sim.battle_order(1, drill, None));
+    let bytes = sim.snapshot();
+    sim = BlastRange::restore(config, &bytes).expect("expedition snapshot");
+    assert!(sim.snapshot() == bytes);
+    sim.units[3].status.alive = false;
+    assert!(!sim.battle_order(1, Order::Dig([300, 47, 320]), None));
+    assert!(sim.battle_order(1, drill, None));
+    assert!(sim.battle_order(2, Order::Hold, None));
+    for _ in 0..(4 * modding::clock::HZ) {
+        sim.step();
+        if sim.expedition.unwrap().core_mass > 0 {
+            break;
+        }
+    }
+    let progress = sim.expedition.unwrap();
+    assert!(progress.core_mass > 0 && progress.ticks > 0, "{progress:?}");
+    assert!(sim.tank_held(1).unwrap() >= progress.core_mass);
+    assert!(sim.matter.economy.ledger.balanced());
+    assert!(sim.battle_order(1, Order::Hold, None));
+    sim.step();
+    assert_eq!(sim.expedition.unwrap().ticks, progress.ticks);
+    let replica = sim.build_replica().unwrap();
+    assert_eq!(replica.expedition(), sim.expedition());
+    assert_eq!(replica.expedition_situation(), sim.expedition_situation());
+    sim.units[1].status.alive = false;
+    sim.advance_expedition();
+    assert_eq!(sim.expedition.unwrap().loss, Some(Loss::Crawler));
+    assert_eq!(sim.battle.phase, Phase::Defeat);
+}
+
 /// Deliberately explicit opt-in. No teleports, damage shortcuts or timer skips.
 /// Uses only normal attack, drill and move orders and takes a mid-bore save.
 #[test]
@@ -246,7 +322,10 @@ fn expedition_playthrough() {
             let bytes = sim.snapshot();
             drop(sim);
             sim = BlastRange::restore(config, &bytes).unwrap();
-            assert_eq!(sim.snapshot(), bytes);
+            assert!(
+                sim.snapshot() == bytes,
+                "mid-drill snapshot did not round-trip"
+            );
             sim.set_physics_workers(1);
             sim.set_navigation_workers(1);
             saved = true;

@@ -69,7 +69,7 @@ impl Stage {
                 Loss::Crawler => "Краулер уничтожен. Второго носителя нет.",
                 Loss::Drive => "Краулер потерял ход и не может доставить керн.",
                 Loss::Tool => "Бур разрушен до завершения отбора керна.",
-                Loss::Escort => "Эскорт потерян. Оборона противника удерживает дорогу.",
+                Loss::Escort => "Эскорт потерян. Очистить путь к скважине некому.",
                 Loss::Sample => "Керн потерян. База принимает только пробу из этой жилы.",
             }.into(),
         }
@@ -395,8 +395,36 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
         .with_children(|p| line(p, font, Label::Beacon, 14., theme::AMBER));
 }
 
+/// Clamp to the playable part of the screen. A clipped target has an
+/// explicit direction so it cannot be mistaken for a nearby ground point.
+fn beacon(pos: Vec2, viewport: Vec2) -> (Vec2, &'static str) {
+    let raw = pos - Vec2::new(59., 24.);
+    let min = Vec2::new(16., 98.);
+    let max = (viewport - Vec2::new(134., 200.)).max(min);
+    let mut at = raw.clamp(min, max);
+    if at.x < 450. && at.y < 274. {
+        at.y = 274.0_f32.min(max.y);
+    }
+    let delta = raw - at;
+    let arrow = if delta.length_squared() < 1. {
+        ""
+    } else if delta.x.abs() > delta.y.abs() {
+        if delta.x > 0. {
+            "→ "
+        } else {
+            "← "
+        }
+    } else if delta.y > 0. {
+        "↓ "
+    } else {
+        "↑ "
+    };
+    (at, arrow)
+}
+
 pub fn refresh(
     snapshot: Res<ui_snapshot::UiSnapshot>,
+    lab: Option<Res<laboratory::Laboratory>>,
     pilot: Option<Res<pilot::Pilot>>,
     menu: Option<Res<frontend::Menu>>,
     scale: Res<UiScale>,
@@ -406,7 +434,9 @@ pub fn refresh(
     mut labels: Query<(&Label, &mut Text, &mut TextColor)>,
 ) {
     let report = snapshot.expedition.filter(|_| {
-        !pilot.as_ref().is_some_and(|p| p.active()) && !menu.as_ref().is_some_and(|m| m.shown())
+        !pilot.as_ref().is_some_and(|p| p.active())
+            && !menu.as_ref().is_some_and(|m| m.shown())
+            && !lab.as_ref().is_some_and(|l| l.active())
     });
     for mut node in &mut card {
         let display = if report.is_some() {
@@ -429,16 +459,19 @@ pub fn refresh(
             .world_to_viewport(&GlobalTransform::from(*tr), point)
             .ok()?
             / scale.0;
-        Some((pos - Vec2::new(59., 24.)).clamp(
-            Vec2::new(16., 98.),
-            (viewport - Vec2::new(134., 200.)).max(Vec2::new(16., 98.)),
-        ))
+        Some(beacon(pos, viewport))
     });
     for mut node in &mut marker {
-        if let Some(p) = anchor {
-            node.display = Display::Flex;
-            node.left = px(p.x);
-            node.top = px(p.y);
+        if let Some((p, _)) = anchor {
+            if node.display != Display::Flex {
+                node.display = Display::Flex;
+            }
+            if node.left != px(p.x) {
+                node.left = px(p.x);
+            }
+            if node.top != px(p.y) {
+                node.top = px(p.y);
+            }
         } else if node.display != Display::None {
             node.display = Display::None;
         }
@@ -461,13 +494,16 @@ pub fn refresh(
             Label::Hint => r.stage.hint(r.started),
             Label::Telemetry => r.telemetry(snapshot.paused),
             Label::Task => r.stage.task().into(),
-            Label::Beacon => match r.stage {
-                Stage::Assault(..) => "ТУРЕЛЬ",
-                Stage::Contested(_) => "ПРОРЫВ",
-                Stage::Return => "БАЗА",
-                _ => "СКВАЖИНА",
-            }
-            .into(),
+            Label::Beacon => format!(
+                "{}{}",
+                anchor.map_or("", |(_, arrow)| arrow),
+                match r.stage {
+                    Stage::Assault(..) => "ТУРЕЛЬ",
+                    Stage::Contested(_) => "ПРОРЫВ",
+                    Stage::Return => "БАЗА",
+                    _ => "СКВАЖИНА",
+                }
+            ),
         };
         if text.0 != next {
             text.0 = next;
@@ -478,6 +514,17 @@ pub fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expedition_beacon_is_visible_inside_the_play_area_at_either_ui_scale() {
+        for scale in [1., 2.] {
+            let size = (Vec2::new(1920., 1080.) * scale) / scale;
+            assert_eq!(beacon(size * 0.5, size).1, "");
+            assert_eq!(beacon(Vec2::new(4000., 600.), size).1, "→ ");
+            assert_eq!(beacon(Vec2::new(600., -20.), size).1, "↑ ");
+            assert!(beacon(Vec2::ZERO, size).0.y >= 274.);
+        }
+    }
 
     #[test]
     fn expedition_hud_rounds_up_and_replaces_the_active_order_at_each_gate() {

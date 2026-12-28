@@ -11,7 +11,7 @@
         ],
     ),
     // Укороченный радиус автообнаружения. Дальние резервы не утягивают конвой с дороги.
-    acquisition: 1450,
+    acquisition: 1200,
     // Независимый герметичный бак. Промышленной сети выгрузки здесь нет.
     economy: (
         dig_edits_in_flight: 256,
@@ -23,7 +23,7 @@
         seed: 143, symmetric: false, overburden: 6, bed_period: 56,
         tilt_x_milli: 18, tilt_z_milli: -14, fold_period: 640, fold_amp: 0,
         lens_period: 720, ferrite_band: 14, ferrite_cutoff: 108, energy_band: 10, energy_cutoff: 124,
-        rich_depth: 16, rich_band: 10, rich_cutoff: 0,
+        rich_depth: 16, rich_band: 10, rich_cutoff: 175,
     ),
     units: [
         (kind: Base, allied: true, at: (1450,272,1450)),

@@ -1206,6 +1206,7 @@ impl BlastRange {
         let u = self.units.get(id)?;
         if u.kind != modding::range::RangeUnitKind::Crawler || !u.status.alive
             || !u.status.engine || !u.crawler_tool_intact() { return None; }
+        if self.expedition_dig_blocked() { return None; }
         let mining = self.mining.as_ref()?;
         if mining.hauling(id) { return None; }
         let tank = mining.tank(id)?;
@@ -1835,7 +1836,10 @@ impl BlastRange {
             e.ledger.reveal(e.ground, amount);
             let moved = e.ledger.transfer(e.ground, tank, amount);
             if let Some(progress) = self.expedition.as_mut() {
-                super::expedition::credit(progress, previous, moved);
+                if self.layout.as_ref().and_then(|l| l.expedition.as_ref())
+                    .is_some_and(|mission| mission.carrier == slot) {
+                    super::expedition::credit(progress, previous, moved);
+                }
             }
             m.mined += moved;
             m.regions
