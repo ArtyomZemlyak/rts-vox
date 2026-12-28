@@ -78,6 +78,17 @@ pub struct EnableSurfaceLighting;
 #[derive(Component)]
 pub struct SurfaceLighting(pub TextureView);
 
+impl SurfaceLighting {
+    /// Share the same valid-pixel checks and reconstruction with standalone
+    /// material shaders. Omit only the shader library's import path.
+    pub fn shader_source() -> &'static str {
+        include_str!("surface_lighting.wgsl")
+            .strip_prefix("#define_import_path bevy_pbr::surface_lighting")
+            .expect("surface lighting shader library path")
+            .trim_start()
+    }
+}
+
 pub const TONEMAPPING_LUT_TEXTURE_BINDING_INDEX: u32 = 18;
 pub const TONEMAPPING_LUT_SAMPLER_BINDING_INDEX: u32 = 19;
 

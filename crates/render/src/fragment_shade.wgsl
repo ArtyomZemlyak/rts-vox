@@ -27,6 +27,7 @@ struct GpuMeshVertex {
 @group(0) @binding(16) var prelight_ao_contact: texture_2d<f32>;
 @group(0) @binding(24) var mineral_colour: texture_2d_array<f32>;
 @group(0) @binding(28) var mineral_sampler: sampler;
+@group(0) @binding(39) var incident_field: texture_2d_array<f32>;
 
 struct ShadeVertexOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -308,6 +309,15 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     // The solar term includes the diffuse 1/pi. Undo it exactly once
     // for the microfacet lobe. The composite only handles fallback clouds.
     let scatter = select(1.0, diffuse_scatter(normal, view_dir, sun, roughness), shared_light);
+    // The local path field is already in terrain/debris exposure units.
+    // The same lookup in StandardMaterial converts to unexposed units.
+    // Rejecting a sample must restore the existing ambient and solar path.
+    let clip_w = (p.clip_from_world * vec4(in.world_pos,1.)).w;
+    let incident = local_incident(incident_field, in.clip_pos.xy, in.world_pos,
+        normal, roughness, p.viewport, p.world_from_clip, clip_w, p.camera.w, 1.);
+    if incident.sun >= 0. {
+        visibility = mix(visibility, min(visibility,incident.sun), incident.weight);
+    }
     let direct_vis = select(mix(0.04, 1.0, visibility), visibility, shared_light);
     let direct_diff = kd * albedo * sun_colour * (n_dot_l * direct_vis * scatter);
     let direct_spec = spec_brdf * specular_sun(sun_colour, shared_light) * (n_dot_l * visibility);
@@ -317,8 +327,11 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let refl_dir = reflect(-view_dir, bent_normal);
     let refl_hemi = 0.5 + 0.5 * refl_dir.y;
     let env_sky = select(mix(ground_hemi, sky_hemi * 1.15, refl_hemi), eval_sky_sh(refl_dir), use_sh);
-    let env_diff = albedo * (1.0 - metallic) * ambient;
-    let env_spec = select(f_env * env_sky * mix(1.0, 0.35, roughness * roughness), vec3(0.), neutral);
+    let diffuse = mix(ambient, ambient * incident.sky + incident.bounce, incident.weight);
+    let glossy = incident.reflection * (incident.weight * (1.-smoothstep(.31,.67,roughness)));
+    let probe = env_sky * (1.-saturate(glossy.w)) + glossy.rgb;
+    let env_diff = albedo * (1.0 - metallic) * diffuse;
+    let env_spec = select(f_env * probe * mix(1.0, 0.35, roughness * roughness), vec3(0.), neutral);
 
     var lit = env_diff + env_spec + direct_diff + direct_spec;
 

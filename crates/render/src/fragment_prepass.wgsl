@@ -37,6 +37,7 @@ struct PrepassOut {
     @location(0) world_normal: vec3<f32>,
     @location(1) world_pos: vec3<f32>,
     @location(2) prev_world_pos: vec3<f32>,
+    @location(3) @interpolate(flat) band: f32,
 };
 
 struct PrepassMotionOut {
@@ -71,6 +72,7 @@ fn eval_vertex(
     out_pos: ptr<function, vec3<f32>>,
     out_prev_pos: ptr<function, vec3<f32>>,
     out_nrm: ptr<function, vec3<f32>>,
+    out_band: ptr<function, f32>,
 ) -> bool {
     let vis_len = arrayLength(&visible_meshlets);
     let slots_len = arrayLength(&slots);
@@ -127,6 +129,11 @@ fn eval_vertex(
     *out_pos = pos + quat_rotate(rot, local_scaled);
     *out_prev_pos = prev_pos + quat_rotate(prev_rot, local_scaled);
     *out_nrm = safe_normalize_v3(quat_rotate(rot, v.normal_pad.xyz));
+    // Nominal widths of tumbled steel (0.37) and scorched steel (0.60).
+    // Only the colour pass needs per-pixel grain. Rocks and neutral test
+    // chips keep the broad environment, with no local reflection ray.
+    let m = slot.packed_meta.y >> 16u;
+    *out_band = select(1., 2./3., m == 3u || m == 9u || m == 10u);
     return true;
 }
 
@@ -138,16 +145,18 @@ fn vs_prepass(
     var world_pos: vec3<f32>;
     var prev_world_pos: vec3<f32>;
     var world_nrm: vec3<f32>;
-    if !eval_vertex(vertex_index, instance_index, &world_pos, &prev_world_pos, &world_nrm) {
+    var band = 1.;
+    if !eval_vertex(vertex_index, instance_index, &world_pos, &prev_world_pos, &world_nrm, &band) {
         return PrepassOut(
             vec4<f32>(0.0, 0.0, 0.0, 0.0),
             vec3<f32>(0.0, 1.0, 0.0),
             vec3<f32>(0.0),
             vec3<f32>(0.0),
+            1.,
         );
     }
     let clip_pos = view_uni.clip_from_world * vec4<f32>(world_pos, 1.0);
-    return PrepassOut(clip_pos, world_nrm, world_pos, prev_world_pos);
+    return PrepassOut(clip_pos, world_nrm, world_pos, prev_world_pos, band);
 }
 
 @fragment
@@ -158,7 +167,7 @@ fn fs_prepass(in: PrepassOut) -> @location(0) vec4<f32> {
         }
     }
     let n = safe_normalize_v3(in.world_normal);
-    return vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0);
+    return vec4<f32>(n * 0.5 + vec3<f32>(0.5), in.band);
 }
 
 @fragment
@@ -175,7 +184,7 @@ fn fs_prepass_motion(in: PrepassOut) -> PrepassMotionOut {
     if curr_clip.w > 1e-6 && prev_clip.w > 1e-6 {
         motion = (curr_clip.xy / curr_clip.w - prev_clip.xy / prev_clip.w) * vec2<f32>(0.5, -0.5);
     }
-    return PrepassMotionOut(vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0), motion);
+    return PrepassMotionOut(vec4<f32>(n * 0.5 + vec3<f32>(0.5), in.band), motion);
 }
 
 @vertex
@@ -186,7 +195,8 @@ fn vs_shadow(
     var world_pos: vec3<f32>;
     var prev_world_pos: vec3<f32>;
     var world_nrm: vec3<f32>;
-    if !eval_vertex(vertex_index, instance_index, &world_pos, &prev_world_pos, &world_nrm) {
+    var band = 1.;
+    if !eval_vertex(vertex_index, instance_index, &world_pos, &prev_world_pos, &world_nrm, &band) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     var clip_pos = view_uni.clip_from_world * vec4<f32>(world_pos, 1.0);

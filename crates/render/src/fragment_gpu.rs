@@ -1074,7 +1074,8 @@ const SHADE_HEADER_WGSL: &str = r#"
 struct FragmentShadeParams {
     world_from_clip: mat4x4<f32>,
     clip_from_world: mat4x4<f32>,
-    camera: vec4<f32>,
+    camera: vec4<f32>,  // xyz = position, w = vertical projection scale
+    viewport: vec4<f32>,
     sun: vec4<f32>,
     sky: vec4<f32>,
     key_rgb: vec4<f32>,
@@ -1090,10 +1091,11 @@ struct FragmentShadeParams {
 
 pub(crate) fn shade_shader_source() -> String {
     format!(
-        "{SHADE_HEADER_WGSL}\n{}\n{}\n{}",
+        "{SHADE_HEADER_WGSL}\n{}\n{}\n{}\n{}",
+        bevy::pbr::SurfaceLighting::shader_source(),
         include_str!("world_irradiance.wgsl"),
         shadows::source(include_str!("mesh_shadows.wgsl")),
-        include_str!("fragment_shade.wgsl")
+        crate::gas::world_shader_source("fragment_shade.wgsl", include_str!("fragment_shade.wgsl"))
     )
 }
 
@@ -1149,6 +1151,7 @@ struct FragmentShadeParams {
     world_from_clip: Mat4,
     clip_from_world: Mat4,
     camera: Vec4,
+    viewport: Vec4,
     sun: Vec4,
     sky: Vec4,
     key_rgb: Vec4,
@@ -1245,7 +1248,7 @@ struct FragmentGpuPipeline {
     cached_cull_group: Option<([BufferId; 6], BindGroup)>,
     cached_geom_group: Option<([BufferId; 6], BindGroup)>,
     sky_filter: Sampler,
-    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 6], [SamplerId; 2], BindGroup)>>,
+    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 7], [SamplerId; 2], BindGroup)>>,
 
     slots_revision: u64,
     active_revision: u64,
@@ -1391,6 +1394,11 @@ fn fragment_shade_layout() -> BindGroupLayoutDescriptor {
                 (
                     37,
                     sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT),
+                ),
+                (
+                    39,
+                    texture_2d_array(TextureSampleType::Float { filterable: false })
+                        .visibility(ShaderStages::FRAGMENT),
                 ),
                 (40, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
             ),
@@ -2311,7 +2319,8 @@ fn prepare_fragments(
         let shade_params = FragmentShadeParams {
             world_from_clip,
             clip_from_world,
-            camera: view.world_from_view.translation().extend(1.0),
+            camera: view.world_from_view.translation().extend(sampled.y_axis.y),
+            viewport: view.viewport.as_vec4(),
             sun: sun_vec,
             sky: sky_vec,
             key_rgb: gas_params.map_or(Vec4::ONE, |p| p.key_rgb),
@@ -2664,6 +2673,7 @@ fn fragments_shade(
             Option<&AtmosphereTextures>,
             Option<&RenderEnvironmentMap>,
             Option<&crate::gas::hiz::ViewPrelightAo>,
+            Option<&bevy::pbr::SurfaceLighting>,
         ),
         With<GasCamera>,
     >,
@@ -2679,7 +2689,7 @@ fn fragments_shade(
     if pipeline.high_water == 0 {
         return;
     }
-    let (target, depth, shadows, lights_offset, draw_info, luts, environment, prelight_ao) =
+    let (target, depth, shadows, lights_offset, draw_info, luts, environment, prelight_ao, surface) =
         view.into_inner();
     let (
         Some(shade_pipe),
@@ -2718,12 +2728,16 @@ fn fragments_shade(
     let prelight_ao_view = prelight_ao
         .filter(|ao| ao.prelight_ao_valid)
         .map_or(&fallback.d2.texture_view, |ao| &ao.prelight_ao_view);
+    // GasSystems::ShadeTerrain resolves the field before CastTerrain.
+    // The single-layer fallback cannot accidentally expose a previous view.
+    let incident = surface.map_or(&fallback.d2_array.texture_view, |field| &field.0);
     let tex_id = [
         shadows.directional_light_depth_texture_view.id(),
         prelight_ao_view.id(),
         transmission.id(),
         irradiance.id(),
         colour.id(),
+        incident.id(),
         solar.id(),
     ];
     let samp_id = [samplers.directional_light_comparison_sampler.id(), tiling.id()];
@@ -2758,6 +2772,7 @@ fn fragments_shade(
                     (35, transmission),
                     (36, irradiance),
                     (37, &pipeline.sky_filter),
+                    (39, incident),
                     (40, solar),
                 )),
             );
@@ -2834,7 +2849,17 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(sampled_textures, 6, "fragment_shade sampled textures");
+        assert_eq!(sampled_textures, 7, "fragment_shade sampled textures");
+        let incident = layout.entries.iter().find(|e| e.binding == 39).unwrap();
+        assert_eq!(incident.visibility, ShaderStages::FRAGMENT);
+        assert!(matches!(
+            incident.ty,
+            BindingType::Texture {
+                view_dimension: TextureViewDimension::D2Array,
+                sample_type: TextureSampleType::Float { filterable: false },
+                multisampled: false,
+            }
+        ));
         assert!(sampled_textures <= 16);
         assert_eq!(storage_buffers, 6, "fragment_shade storage buffers");
         assert!(storage_buffers <= 8);
@@ -2842,6 +2867,39 @@ mod tests {
             layout.entries.iter().any(|e| e.binding == 16),
             "prelight_ao_contact binding 16 must be present in fragment_shade"
         );
+    }
+
+    #[test]
+    fn debris_and_armor_share_the_receiver_without_relighting_emission() {
+        let combined = shade_shader_source();
+        assert_eq!(combined.matches("fn local_incident(").count(), 1);
+        let source = bevy::pbr::SurfaceLighting::shader_source();
+        assert!(combined.contains(source));
+        assert!(source.contains("textureNumLayers(field)<4u"));
+        assert!(source.contains("marker.x != -1."));
+        let shade = include_str!("fragment_shade.wgsl");
+        let (before, after) = shade.split_once("let incident = local_incident(").unwrap();
+        assert!(before.contains("if metric_mode > 0u"));
+        assert!(after.contains("p.world_from_clip, clip_w, p.camera.w, 1.)"));
+        assert!(after.contains("min(visibility,incident.sun)"));
+        assert!(after.contains("ambient * incident.sky + incident.bounce"));
+        assert!(after.contains("env_sky * (1.-saturate(glossy.w)) + glossy.rgb"));
+        let (_, emission) = after.split_once("lit += molten_blackbody(").unwrap();
+        assert!(!emission.contains("incident."));
+        let pre = include_str!("fragment_prepass.wgsl");
+        assert_eq!(pre.matches("vec3<f32>(0.5), in.band)").count(), 2);
+        assert!(pre.contains("m == 3u || m == 9u || m == 10u"));
+        // Strength 0 always returns the old receiver. For a fully matched
+        // sample only the reflected fraction replaces the probe, once.
+        for weight in [0_f32, 0.3, 0.95, 1.] {
+            for cover in [0_f32, 0.25, 0.5, 1.] {
+                let probe = Vec3::new(0.44, 0.73, 1.4);
+                let radiance = Vec3::new(4.2, 0.6, 0.21);
+                let premul = radiance * cover;
+                let lit = probe * (1. - weight * cover) + weight * premul;
+                assert!((lit - probe.lerp(radiance, weight * cover)).length() < 1e-6);
+            }
+        }
     }
 
     #[test]
