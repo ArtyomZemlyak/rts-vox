@@ -19,6 +19,7 @@ pub(crate) struct Scope;
 pub(crate) enum Label {
     Tab(Control),
     Probe,
+    Tick(i32),
     Bed(usize),
 }
 
@@ -95,20 +96,75 @@ fn control(parent: &mut ChildSpawnerCommands, font: &TextFont, action: Control) 
         });
 }
 
-fn chart(parent: &mut ChildSpawnerCommands, chart: Chart, height: f32) {
+fn chart(parent: &mut ChildSpawnerCommands, chart: Chart, width: f32, height: f32) {
     parent.spawn((
         chart,
         Button,
         ImageNode::default(),
         RelativeCursorPosition::default(),
         Node {
-            width: px(SIDE),
+            width: px(width),
             height: px(height),
             flex_shrink: 0.,
             overflow: Overflow::clip(),
             ..default()
         },
     ));
+}
+
+fn profile(parent: &mut ChildSpawnerCommands, data: &TextFont) {
+    // The labels sit next to the button. Normalised cursor coordinates
+    // must continue to refer to samples, including the first column.
+    const HEIGHT_PX: f32 = 98.;
+    const SCALE: f32 = 32.;
+    parent
+        .spawn((
+            Node {
+                width: px(SIDE),
+                height: px(HEIGHT_PX),
+                flex_shrink: 0.,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|line| {
+            line.spawn((
+                Node {
+                    width: px(SCALE),
+                    height: px(HEIGHT_PX),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|scale| {
+                for i in 0..=3 {
+                    let top = (HEIGHT_PX * i as f32 / 3.0 - 7.).clamp(0., HEIGHT_PX - 14.);
+                    scale
+                        .spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                top: px(top),
+                                right: px(3.),
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|p| {
+                            text(
+                                p,
+                                data,
+                                "",
+                                11.5,
+                                14.,
+                                theme::INSTRUMENT,
+                                Some(Label::Tick(i)),
+                            );
+                        });
+                }
+            });
+            chart(line, Chart::Section, SIDE - SCALE, HEIGHT_PX);
+        });
 }
 
 pub(crate) fn build(parent: &mut ChildSpawnerCommands, data: &TextFont) {
@@ -171,7 +227,7 @@ pub(crate) fn build(parent: &mut ChildSpawnerCommands, data: &TextFont) {
                                 theme::INSTRUMENT,
                                 None,
                             );
-                            chart(p, Chart::Plan, SIDE);
+                            chart(p, Chart::Plan, SIDE, SIDE);
                         });
                     plots
                         .spawn((column(), Pickable::IGNORE))
@@ -179,13 +235,13 @@ pub(crate) fn build(parent: &mut ChildSpawnerCommands, data: &TextFont) {
                             text(
                                 p,
                                 data,
-                                "З    РАЗРЕЗ ОТ ПОВЕРХНОСТИ    В",
+                                "РАЗРЕЗ    ·    ЗАПАД — ВОСТОК",
                                 11.5,
                                 16.,
                                 theme::INSTRUMENT,
                                 None,
                             );
-                            chart(p, Chart::Section, 98.);
+                            profile(p, data);
                             text(p, data, "", 12., 20., theme::TEXT, Some(Label::Probe));
                             for j in 0..3 {
                                 text(p, data, "", 13., 19., theme::TEXT, Some(Label::Bed(j)));
@@ -232,6 +288,25 @@ fn readout(view: View, label: Label) -> (String, Color) {
     if let Label::Tab(action) = label {
         return (tab(view, action), theme::TEXT);
     }
+    if let Label::Tick(i) = label {
+        let value = if view.calibrated {
+            format!("{} м", i * view.grid.interval / 10)
+        } else {
+            // A basic scan cannot claim metric precision.
+            match i {
+                0 => "Верх".into(),
+                3 => "Низ".into(),
+                _ => String::new(),
+            }
+        };
+        let selected = view.slice as i32;
+        let ink = if selected > 0 && (i == selected || i == selected - 1) {
+            theme::CYAN
+        } else {
+            theme::INSTRUMENT
+        };
+        return (value, ink);
+    }
     let Some((i, col)) = view.focus.and_then(|i| view.visible(i).map(|c| (i, c))) else {
         return (
             if matches!(label, Label::Probe) {
@@ -251,8 +326,15 @@ fn readout(view: View, label: Label) -> (String, Color) {
         };
         let status = if fringe {
             "помехи"
+        } else if view.slice == Slice::All {
+            "от поверхности"
+        } else if view
+            .beds(i, *col)
+            .any(|(_, bed)| view.slice.includes(view.grid.layers(col.surface, bed)))
+        {
+            "руда в срезе"
         } else {
-            "сверху вниз"
+            "в срезе нет сигнала"
         };
         return (
             format!("{kind}   ·   {status}"),

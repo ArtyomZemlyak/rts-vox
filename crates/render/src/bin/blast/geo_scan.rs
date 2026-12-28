@@ -1605,9 +1605,9 @@ fn draw_geo_scan_gizmos(
         };
 
         // 1. Crisp inner high-accuracy core ring (`clear_radius`) + broken/noisy outer fringe perimeter (`radius`).
-        let core_c = theme::CYAN.with_alpha(if is_sel { 0.62 } else { 0.34 });
+        let core_c = theme::CYAN.with_alpha(if inspecting { 0.48 } else { 0.17 });
         draw_dashed_terrain_circle(&mut giz, ground, cx, cz, clear_f, 72, 0.25, core_c);
-        let outer_c = theme::CYAN.with_alpha(if is_sel { 0.44 } else { 0.24 });
+        let outer_c = theme::CYAN.with_alpha(if inspecting { 0.28 } else { 0.11 });
         for seg in 0..96usize {
             let h = hash_2d(seg as i32, flicker_bucket as i32, 521);
             if seg % 3 == 2 || h < 0.22 {
@@ -1624,8 +1624,8 @@ fn draw_geo_scan_gizmos(
             }
             let y0 = ground.ceiling(x0.round() as i32, z0.round() as i32) as f32 + 0.80;
             let y1 = ground.ceiling(x1.round() as i32, z1.round() as i32) as f32 + 0.80;
-            let c = if h > 0.86 && is_sel {
-                Color::WHITE.with_alpha(0.55)
+            let c = if h > 0.86 && inspecting {
+                theme::CYAN.with_alpha(0.39)
             } else {
                 outer_c
             };
@@ -1646,8 +1646,8 @@ fn draw_geo_scan_gizmos(
             if !in_map_bounds(&scene.sim, p0x, p0z) || !in_map_bounds(&scene.sim, p1x, p1z) {
                 continue;
             }
-            let tick_c = if cardinal && is_sel {
-                Color::WHITE.with_alpha(0.82)
+            let tick_c = if cardinal && inspecting {
+                theme::CYAN.with_alpha(0.68)
             } else {
                 outer_c
             };
@@ -1739,62 +1739,19 @@ fn draw_geo_scan_gizmos(
             }
         }
 
-        // 4. Sweeping Acoustic Wavefront (crisp white leading ring + harmonic cyan echo + polar sweep arcs).
-        if !static_mode && b.wave_r > 8.0 && b.wave_r <= rad_f + 26.0 {
-            let wave_fade = 1.0 - smoothstep(rad_f - 36.0, rad_f + 24.0, b.wave_r);
-            let r_main = b.wave_r.min(rad_f);
+        // One advancing front. Once surveyed, the fixed boundary between
+        // measured and uncertain ground remains the primary range cue.
+        if !static_mode && b.wave_r > 8.0 && b.wave_r < rad_f + 24.0 {
+            let fade = 1.0 - smoothstep(rad_f - 36.0, rad_f + 24.0, b.wave_r);
+            let alpha = if inspecting {
+                if reveal_limit < rad_f { 0.62 } else { 0.38 }
+            } else {
+                0.16
+            };
             draw_terrain_circle(
-                &mut giz,
-                ground,
-                cx,
-                cz,
-                r_main,
-                84,
-                0.45,
-                Color::WHITE.with_alpha(0.90 * wave_fade),
+                &mut giz, ground, cx, cz, b.wave_r.min(rad_f), 96, 0.45,
+                theme::CYAN.with_alpha(alpha * fade),
             );
-            if r_main > 18.0 {
-                draw_terrain_circle(
-                    &mut giz,
-                    ground,
-                    cx,
-                    cz,
-                    r_main - 14.0,
-                    72,
-                    0.35,
-                    theme::CYAN.with_alpha(0.58 * wave_fade),
-                );
-            }
-            if r_main > 42.0 {
-                draw_dashed_terrain_circle(
-                    &mut giz,
-                    ground,
-                    cx,
-                    cz,
-                    r_main - 36.0,
-                    64,
-                    0.28,
-                    theme::CYAN.with_alpha(0.30 * wave_fade),
-                );
-            }
-            for k in 0..24 {
-                let ang = k as f32 * (std::f32::consts::TAU / 24.0);
-                let dir = Vec2::new(ang.cos(), ang.sin());
-                let r0 = (r_main - if k % 2 == 0 { 36.0 } else { 12.0 }).max(16.0);
-                let r1 = (r_main + 4.0).min(rad_f);
-                let p0x = cx + dir.x * r0;
-                let p0z = cz + dir.y * r0;
-                let p1x = cx + dir.x * r1;
-                let p1z = cz + dir.y * r1;
-                if !in_map_bounds(&scene.sim, p0x, p0z) || !in_map_bounds(&scene.sim, p1x, p1z) {
-                    continue;
-                }
-                giz.line(
-                    Vec3::new(p0x, ground.ceiling(p0x as i32, p0z as i32) as f32 + 0.95, p0z),
-                    Vec3::new(p1x, ground.ceiling(p1x as i32, p1z as i32) as f32 + 0.95, p1z),
-                    theme::CYAN.with_alpha((if k % 2 == 0 { 0.36 } else { 0.68 }) * wave_fade),
-                );
-            }
         }
 
         // 5. Sleek 3D Vertical Depth Calipers strictly on the #1 primary & optional #2 secondary seam peaks.

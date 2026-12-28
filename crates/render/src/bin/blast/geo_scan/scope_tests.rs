@@ -285,3 +285,27 @@ fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera()
         "Пластов не видно"
     );
 }
+
+#[test]
+fn depth_scale_respects_calibration_and_empty_cuts() {
+    let grid = stacked();
+    let mut view = center(&grid);
+    let ticks = |v| [0, 1, 2, 3].map(|i| readout(v, Label::Tick(i)).0);
+    assert_eq!(ticks(view), ["0 м", "3 м", "6 м", "9 м"]);
+    view.calibrated = false;
+    assert_eq!(ticks(view), ["Верх", "", "", "Низ"]);
+    view.slice = Slice::Deep;
+    assert!(readout(view, Label::Probe).0.contains("руда в срезе"));
+    let mut shallow = Grid::new(5, 40);
+    shallow.record(
+        12,
+        0.,
+        80,
+        [bed(0, 9), BandSpan::default(), BandSpan::default()],
+    );
+    let mut other = center(&shallow);
+    other.slice = Slice::Deep;
+    assert!(readout(other, Label::Probe).0.contains("нет сигнала"));
+    other.clear = -1.;
+    assert!(readout(other, Label::Probe).0.contains("помехи"));
+}
