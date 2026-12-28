@@ -68,6 +68,7 @@ pub struct RailPlanner {
     pub lanes: u8,
     pub separate_train: bool,
     tool: controls::Tool,
+    target: Option<controls::Target>,
     end: Option<[i32; 3]>,
     samples: Vec<[f32; 3]>,
     last_checked: Option<u32>,
@@ -93,6 +94,7 @@ impl Default for RailPlanner {
             lanes: 1,
             separate_train: false,
             tool: controls::Tool::Track,
+            target: None,
             end: None,
             samples: Vec::new(),
             last_checked: None,
@@ -129,6 +131,7 @@ impl RailPlanner {
         self.est_cost_iu = 0;
         self.tunnel_plane_lock = false;
         self.tool = controls::Tool::Track;
+        self.target = None;
         self.end = None;
         self.samples.clear();
         self.last_checked = None;
@@ -1273,10 +1276,13 @@ fn sync_rail_meshes(
         if planner.active {
             let tuning = scene.sim.rail_tuning();
             let pts = &planner.samples;
-            let hw = (f32::from(planner.lanes.clamp(1, MAX_RAIL_LANES))
+            let width = planner.target.map_or(planner.lanes, |t| t.lanes);
+            let hw = (f32::from(width.clamp(1, MAX_RAIL_LANES))
                 * tuning.lane_pitch_cells as f32)
                 * 0.5;
-            let col = if planner.valid {
+            let col = if planner.tool == controls::Tool::Repair {
+                [1.65, 0.87, 0.25, 0.52]
+            } else if planner.valid && planner.tool == controls::Tool::Track {
                 [0.24, 1.45, 0.78, 0.58]
             } else {
                 [1.80, 0.30, 0.22, 0.66]
@@ -1288,6 +1294,17 @@ fn sync_rail_meshes(
                 // Right-handed horizontal right = fwd × +Y = (-fwd.z, 0, fwd.x).
                 let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
                 preview.push_beam(a, b, right, hw, 1.0, col);
+            }
+            if let Some(target) = planner.target {
+                let at = Vec3::from(target.at.map(|v|v as f32)) + Vec3::Y * 8.;
+                let marker = if planner.tool == controls::Tool::Remove {
+                    [1.8, 0.32, 0.22, 0.95]
+                } else {
+                    [0.30, 1.40, 1.80, 0.95]
+                };
+                for size in [Vec3::new(16.,2.,2.),Vec3::new(2.,2.,16.),Vec3::new(2.,15.,2.)] {
+                    preview.push_box(at, size, marker);
+                }
             }
             // The cursor has its own short amber cross. The fixed anchors
             // stay tall and cyan, including on an invalid red segment.
@@ -1631,6 +1648,14 @@ fn nearest_track_edge_s(sim: &BlastRange, pos: [i32; 3], max_dist: i32) -> Optio
         if !sec.allied {
             continue;
         }
+        // Also used by live hover. Cull a distant section before inspecting
+        // its sample list, keeping the same full-distance tie break below.
+        let [x0, z0, x1, z1] = sec.bbox_xz;
+        if pos[0] < x0.saturating_sub(max_dist) || pos[0] > x1.saturating_add(max_dist)
+            || pos[2] < z0.saturating_sub(max_dist) || pos[2] > z1.saturating_add(max_dist)
+        {
+            continue;
+        }
         let stride = sec.sample_stride_cells.max(1);
         for (i, &(sp, _)) in sec.samples.iter().enumerate() {
             let dx = i64::from(sp[0] - pos[0]);
@@ -1852,9 +1877,9 @@ fn handle_rail_planner_input(
 
     if planner.active {
         // Avoid rebuilding GPU preview buffers for a stationary pointer.
-        let refresh = planner.tool == controls::Tool::Track
-            && (planner.hover != hover_pt || (!planner.waypoints.is_empty()
-                && planner.last_checked.is_none_or(|tick| scene.sim.tick.wrapping_sub(tick) >= 12)));
+        let refresh = planner.hover != hover_pt
+            || ((!planner.waypoints.is_empty() || planner.tool != controls::Tool::Track)
+                && planner.last_checked.is_none_or(|tick| scene.sim.tick.wrapping_sub(tick) >= 12));
         if click.is_some() || refresh || mouse.any_just_pressed([MouseButton::Left, MouseButton::Right])
             || keys.get_just_pressed().next().is_some()
         {
@@ -2048,6 +2073,11 @@ fn handle_rail_planner_input(
             keys.reset(KeyCode::KeyM);
             return;
         }
+    }
+
+    if click == Some(Act::Mount) {
+        scene.notice = "Выберите один цех и подведите свободную платформу ближе".into();
+        return;
     }
 
     // The short depot and mobile factory menus do not bind U. Alt+U

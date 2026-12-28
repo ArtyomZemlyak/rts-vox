@@ -84,13 +84,106 @@ pub(super) fn on_network(sim: &BlastRange, p: [i32; 3]) -> bool {
     nearest_track_edge_s(sim, p, 24).is_some()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Target {
+    id: u16,
+    s: i32,
+    pub(super) at: [i32; 3],
+    pub(super) lanes: u8,
+}
+
+fn target(sim: &BlastRange, tool: Tool, point: Option<[i32; 3]>) -> Option<Target> {
+    let point = point?;
+    if tool == Tool::Switch {
+        let id = nearest_junction_node(sim, point, 120)?;
+        let (at, lanes) = if let Some(r) = &sim.rails {
+            let n = r.nodes.get(usize::from(id))?.as_ref()?;
+            (n.pos, n.lanes)
+        } else {
+            let n = sim
+                .published_rail
+                .as_ref()?
+                .rail_nodes
+                .iter()
+                .find(|n| n.id == id)?;
+            (n.pos, n.lanes)
+        };
+        return Some(Target {
+            id,
+            s: 0,
+            at,
+            lanes,
+        });
+    }
+    let (id, s) = nearest_track_edge_s(sim, point, if tool == Tool::Crossing { 80 } else { 96 })?;
+    let (at, lanes) = if let Some(r) = &sim.rails {
+        let lanes = r.edges.get(usize::from(id))?.as_ref()?.lanes;
+        let at = r
+            .sample_edge_center(id, Fx::from_int(s))?
+            .pos
+            .map(Fx::to_int_trunc);
+        (at, lanes)
+    } else {
+        let sec = sim
+            .published_rail
+            .as_ref()?
+            .sections
+            .iter()
+            .find(|sec| sec.edge == id && (sec.s0_cells..=sec.s1_cells).contains(&s))?;
+        let index = ((s - sec.s0_cells) / sec.sample_stride_cells.max(1)) as usize;
+        let sample = if s == sec.s1_cells {
+            sec.samples.last()
+        } else {
+            sec.samples.get(index)
+        }?;
+        (sample.0, sec.lanes)
+    };
+    Some(Target { id, s, at, lanes })
+}
+
+// A repair or demolition affects the entire edge. Show both ends and the
+// full width so the player can see which of two close tracks will change.
+fn highlight(sim: &BlastRange, p: &mut RailPlanner) {
+    p.samples.clear();
+    let Some(t) = p.target else { return };
+    if !matches!(p.tool, Tool::Repair | Tool::Remove) {
+        return;
+    }
+    if let Some(r) = &sim.rails {
+        let Some(edge) = r.edges.get(usize::from(t.id)).and_then(Option::as_ref) else {
+            return;
+        };
+        let end = edge.total_len.to_int_trunc();
+        let step = (end / 512).max(8) as usize;
+        p.samples.extend(
+            (0..end)
+                .step_by(step)
+                .chain(std::iter::once(end))
+                .filter_map(|s| r.sample_edge_center(t.id, Fx::from_int(s)))
+                .map(|c| c.pos.map(|v| v.to_f64_lossy() as f32)),
+        );
+    } else if let Some(frame) = &sim.published_rail {
+        let mut parts: Vec<_> = frame
+            .sections
+            .iter()
+            .filter(|sec| sec.edge == t.id)
+            .collect();
+        parts.sort_unstable_by_key(|sec| sec.s0_cells);
+        for sec in parts {
+            p.samples
+                .extend(sec.samples.iter().map(|(at, _)| at.map(|v| v as f32)));
+        }
+        p.samples.dedup();
+    }
+}
+
 fn send_train(
     sim: &mut BlastRange,
     train: u16,
     target_edge: u16,
     target_s: i32,
     append: bool,
-) -> String {
+) -> Result<String, &'static str> {
     let command = if append {
         Command::AppendRailStop {
             train,
@@ -106,11 +199,13 @@ fn send_train(
         }
     };
     if !sim.execute_command(command).accepted() {
-        "Нет маршрута. Проверьте стыки, ширину и целостность пути".into()
+        Err("Нет маршрута. Проверьте стыки, ширину и целостность пути")
     } else if append {
-        format!("Состав {train} · добавлена остановка на ветке {target_edge}")
+        Ok(format!(
+            "Состав {train} · добавлена остановка на ветке {target_edge}"
+        ))
     } else {
-        format!("Состав {train} следует к ветке {target_edge}")
+        Ok(format!("Состав {train} следует к ветке {target_edge}"))
     }
 }
 
@@ -121,24 +216,25 @@ pub(super) fn dispatch(
     append: bool,
 ) -> Option<String> {
     let (edge, s) = nearest_track_edge_s(sim, p, 96)?;
-    Some(send_train(sim, train, edge, s, append))
+    Some(send_train(sim, train, edge, s, append).unwrap_or_else(String::from))
 }
 
-fn service(sim: &mut BlastRange, tool: Tool, point: Option<[i32; 3]>) -> Option<String> {
-    let point = point?;
+fn service(sim: &mut BlastRange, tool: Tool, hit: Option<Target>) -> Result<String, &'static str> {
+    let Target { id: edge, s, .. } = hit.ok_or("Наведите курсор на свой путь или стрелку")?;
     if let Tool::Route { train, append } = tool {
-        return dispatch(sim, train, point, append);
+        return send_train(sim, train, edge, s, append);
     }
     if tool == Tool::Switch {
-        let node = nearest_junction_node(sim, point, 120)?;
-        let out = sim.execute_command(Command::ToggleRailSwitch { node, branch: None });
-        return Some(if out.accepted() {
-            format!("Стрелка узла {node} переведена")
-        } else {
-            "Стрелка занята проходящим составом".into()
+        let out = sim.execute_command(Command::ToggleRailSwitch {
+            node: edge,
+            branch: None,
         });
+        return if out.accepted() {
+            Ok(format!("Стрелка узла {edge} переведена"))
+        } else {
+            Err("Стрелка занята проходящим составом")
+        };
     }
-    let (edge, s) = nearest_track_edge_s(sim, point, if tool == Tool::Crossing { 80 } else { 96 })?;
     let (cmd, success, rejected) = match tool {
         Tool::Repair => (
             Command::RepairRail { edge },
@@ -155,16 +251,13 @@ fn service(sim: &mut BlastRange, tool: Tool, point: Option<[i32; 3]>) -> Option<
             "Переезд установлен",
             "Здесь нельзя поставить переезд. Выберите другую точку",
         ),
-        _ => return None,
+        _ => return Err("Выберите действие с путём"),
     };
-    Some(
-        if sim.execute_command(cmd).accepted() {
-            success
-        } else {
-            rejected
-        }
-        .into(),
-    )
+    if sim.execute_command(cmd).accepted() {
+        Ok(success.into())
+    } else {
+        Err(rejected)
+    }
 }
 
 fn commit(p: &mut RailPlanner, scene: &mut Scene) {
@@ -273,36 +366,59 @@ pub(super) fn plan(
             p.tool = tool;
             p.message = None;
             p.hover = None;
+            p.target = None;
             p.samples.clear();
             scene.notice = instruction(p).into();
         } else {
-            scene.notice = service(&mut scene.sim, tool, hover)
-                .unwrap_or_else(|| "Наведите курсор на свой путь или стрелку".into());
+            let hit = target(&scene.sim, tool, hover);
+            scene.notice = service(&mut scene.sim, tool, hit).unwrap_or_else(String::from);
         }
         return;
     }
     if p.tool != Tool::Track {
-        if action == Some(Act::Undo) {
-            if matches!(p.tool, Tool::Route { .. }) {
-                close(p, scene);
+        let route = matches!(p.tool, Tool::Route { .. });
+        let mut done = action == Some(Act::Undo);
+        if !done {
+            p.hover = hover;
+            let hit = target(&scene.sim, p.tool, hover);
+            let changed = hit.map(|t| (t.id, t.lanes)) != p.target.map(|t| (t.id, t.lanes));
+            if changed {
+                p.message = None;
+            }
+            p.target = hit;
+            if changed
+                || p.last_checked
+                    .is_none_or(|tick| scene.sim.tick.wrapping_sub(tick) >= 12)
+            {
+                p.last_checked = Some(scene.sim.tick);
+                highlight(&scene.sim, p);
+            }
+            if left {
+                match service(&mut scene.sim, p.tool, hit) {
+                    Ok(notice) => {
+                        done = true;
+                        scene.notice = notice;
+                    }
+                    Err(reason) => {
+                        p.message = Some(reason);
+                        scene.notice = reason.into();
+                    }
+                }
+            }
+        }
+        if done {
+            if route {
+                p.active = false;
+                p.clear();
             } else {
                 p.tool = Tool::Track;
                 p.message = None;
+                p.target = None;
+                p.hover = None;
                 p.evaluate_live(&scene.sim);
-                scene.notice = instruction(p).into();
             }
-        } else if left {
-            if let Some(notice) = service(&mut scene.sim, p.tool, hover) {
-                if matches!(p.tool, Tool::Route { .. }) {
-                    close(p, scene);
-                } else {
-                    p.tool = Tool::Track;
-                    p.message = None;
-                }
-                scene.notice = notice;
-            } else {
-                p.message = Some("Цель не найдена. Выберите свой путь или развилку");
-                scene.notice = p.message.unwrap().into();
+            if action == Some(Act::Undo) {
+                scene.notice = "Выбор цели отменён".into();
             }
         }
         return;
@@ -434,10 +550,20 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
             ),
             Tool::Track => unreachable!(),
         };
-        view.detail = p
-            .message
-            .unwrap_or("ПКМ или Esc — отменить выбор цели")
-            .into();
+        view.detail = match (p.message, p.target) {
+            (Some(reason), _) => reason.into(),
+            (None, Some(t)) if p.tool == Tool::Switch => format!("Стрелка {} · ПКМ — отмена", t.id),
+            (None, Some(t)) if matches!(p.tool, Tool::Repair | Tool::Remove) => {
+                format!("Вся ветка {} · Ширина {} · ПКМ — отмена", t.id, t.lanes)
+            }
+            (None, Some(t)) => format!(
+                "Ветка {} · {} м · Ширина {} · ПКМ — отмена",
+                t.id,
+                t.s / 10,
+                t.lanes
+            ),
+            _ => "ПКМ или Esc — отменить выбор цели".into(),
+        };
         view.alert = p.message.is_some() || p.tool == Tool::Remove;
         view.add(0, "Отмена", Act::Undo, false, false);
         return view;
@@ -673,9 +799,41 @@ fn selection(
         }
         if kind == RangeUnitKind::RailLoader {
             view.title = "Ж/Д ПОГРУЗЧИК".into();
-            view.hint = "Установите у пути рядом со складом".into();
-            view.detail = "Режим выбирает направление передачи руды".into();
-            view.add(0, "Сменить режим L", Act::Loader, false, false);
+            use sim_core::blast::rail::LoaderMode;
+            let mode = sim
+                .rails
+                .as_ref()
+                .and_then(|net| net.loaders.iter().find(|l| l.unit_id == id).map(|l| l.mode))
+                .or_else(|| {
+                    sim.published_rail.as_ref().and_then(|frame| {
+                        frame
+                            .loaders
+                            .iter()
+                            .find(|l| l.unit_id == id)
+                            .map(|l| l.mode)
+                    })
+                });
+            let (hint, detail, action) = match mode {
+                Some(LoaderMode::LoadToTrain) => (
+                    "Погрузка руды в состав",
+                    "Подведите пустой вагон к порталу",
+                    "На выгрузку L",
+                ),
+                Some(LoaderMode::UnloadFromTrain) => (
+                    "Выгрузка руды на склад",
+                    "Подведите полный вагон к порталу",
+                    "На погрузку L",
+                ),
+                None => (
+                    "Нет подключения к пути",
+                    "Проложите путь рядом с погрузчиком",
+                    "Сменить режим L",
+                ),
+            };
+            view.hint = hint.into();
+            view.detail = detail.into();
+            view.alert = mode.is_none();
+            view.add(0, action, Act::Loader, false, mode.is_none());
             return Some(view);
         }
         if kind == RangeUnitKind::RailFieldFactory && sim.battle_mode() {
@@ -1385,7 +1543,28 @@ mod tests {
         assert_eq!(&planner(&app).waypoints, &[end]);
         button(&mut app, Act::Close, false);
         assert!(!planner(&app).active && planner(&app).waypoints.is_empty());
-        let scene = app.world().resource::<Scene>();
+        button(&mut app, Act::Open, false);
+        button(&mut app, Act::Tool(Tool::Remove), false);
+        // A miss leaves target mode armed, with no accidental demolition.
+        pick(&mut app, 624.);
+        assert_eq!(planner(&app).tool, Tool::Remove);
+        assert!(planner(&app).message.is_some() && planner(&app).target.is_none());
+        let hover = Transform::from_xyz(304.5, 800., 309.5).looking_to(-Vec3::Y, -Vec3::Z);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from(hover));
+        app.update();
+        let p = planner(&app);
+        let aimed = p.target.expect("target marker for demolition");
+        assert_eq!(aimed.at[2], 304);
+        assert!(p.samples.len() > 2 && p.message.is_none());
+        assert_eq!(p.samples.first().unwrap()[0].round(), 96.);
+        assert_eq!(p.samples.last().unwrap()[0].round(), 512.);
+        assert!(planning(p, None).detail.contains("Вся ветка"));
+        button(&mut app, Act::Undo, false);
+        assert!(planner(&app).target.is_none() && planner(&app).samples.is_empty());
+        button(&mut app, Act::Close, false);
+        let mut scene = app.world_mut().resource_mut::<Scene>();
         assert_eq!(
             scene
                 .sim
@@ -1398,5 +1577,14 @@ mod tests {
                 .count(),
             1
         );
+        scene.sim.set_replica_mode(true);
+        let mut p = RailPlanner::default();
+        p.tool = Tool::Repair;
+        p.target = target(&scene.sim, p.tool, Some([304, end[1], 309]));
+        assert_eq!(p.target.map(|t| t.id), Some(aimed.id));
+        highlight(&scene.sim, &mut p);
+        assert!(p.samples.len() > 2);
+        assert_eq!(p.samples.first().unwrap()[0].round(), 96.);
+        assert_eq!(p.samples.last().unwrap()[0].round(), 512.);
     }
 }
