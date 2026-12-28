@@ -33,7 +33,7 @@
     mesh_functions,
     mesh_view_bindings as view_bindings,
     pbr_fragment::pbr_input_with_base_color_bias,
-    pbr_functions::{alpha_discard, apply_pbr_lighting_with_solar_scatter, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting_with_canopy, main_pass_post_lighting_processing},
     view_transformations::position_world_to_clip,
 }
 #endif
@@ -608,6 +608,13 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     var vert_above_ground = max(foliage.canopy.w, 0.5) * h;
 #ifdef VERTEX_UVS_B
     out.uv_b = vertex.uv_b;
+    // Only the static woodland stores three packed visibility channels
+    // in the optional height lane. Decode before raster interpolation.
+    if foliage.canopy.w > 10.0 && vertex.uv_b.y < -0.5 {
+        let tr = unpack4x8unorm(u32(-vertex.uv_b.y - 1.0)).rgb;
+        let solar = saturate(1.0 - dot(vec2(1.0) - tr.xy, foliage.ring_fade.xy));
+        out.uv_b = vec2(solar, -1.0 - tr.z);
+    }
     vert_above_ground = max(vertex.uv_b.x, 0.0);
 #endif
 
@@ -713,7 +720,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     var out: FragmentOutput;
-    let lit = apply_pbr_lighting_with_solar_scatter(p, sss);
+    var sun_limit = 1.0;
+#ifdef VERTEX_UVS_B
+    if foliage.canopy.w > 10.0 && in.uv_b.y < -0.5 {
+        sun_limit = saturate(in.uv_b.x);
+        let sky = saturate(-in.uv_b.y - 1.0);
+        p.diffuse_occlusion *= sky;
+        p.specular_occlusion *= sky;
+    }
+#endif
+    let lit = apply_pbr_lighting_with_canopy(p, sss, sun_limit);
     out.color = main_pass_post_lighting_processing(p, lit);
     return out;
 }

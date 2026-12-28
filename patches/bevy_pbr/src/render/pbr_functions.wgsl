@@ -378,6 +378,16 @@ fn apply_pbr_lighting_with_solar_scatter(
     in: pbr_types::PbrInput,
     solar_scatter: vec3<f32>,
 ) -> vec4<f32> {
+    return apply_pbr_lighting_with_canopy(in, solar_scatter, 1.);
+}
+
+// Static terrain visibility is an upper bound on the same sun as
+// cascades and local rays. Apply once, including thin-leaf transmission.
+fn apply_pbr_lighting_with_canopy(
+    in: pbr_types::PbrInput,
+    solar_scatter: vec3<f32>,
+    sun_limit: f32,
+) -> vec4<f32> {
     var output_color: vec4<f32> = in.material.base_color;
 #ifdef LIVE_SURFACE_LIGHTING
     let clip_w = (view_bindings::view.clip_from_world * in.world_position).w;
@@ -684,6 +694,9 @@ fn apply_pbr_lighting_with_solar_scatter(
             shadow = mix(shadow, min(shadow,incident.sun), incident.weight);
         }
 #endif
+        if i == 0u {
+            shadow = min(shadow, sun_limit);
+        }
         let scatter = select(vec3(0.0), solar_scatter, i == 0u && enable_diffuse);
         var light_contrib = lighting::directional_light_with_scatter(i, &lighting_input, enable_diffuse, scatter);
 

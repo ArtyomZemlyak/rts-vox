@@ -254,8 +254,12 @@ impl Patches {
             let key = ([x.div_euclid(tile), z.div_euclid(tile)], casts_sun(s, layer, x, z));
             emit(tiles.entry(key).or_default(), site);
         });
-        for ((_, casts), geometry) in tiles {
+        self.light = exposure.map(|light| light.finish(s.clone()));
+        for ((_, casts), mut geometry) in tiles {
             if !geometry.indices.is_empty() {
+                if let Some(light) = &self.light {
+                    crown::illuminate(light, &mut geometry);
+                }
                 let mut entity = commands.spawn((
                     Mesh3d(meshes.add(geometry.into_mesh())),
                     MeshMaterial3d(material.clone()),
@@ -267,7 +271,6 @@ impl Patches {
                 self.entities.push(entity.id());
             }
         }
-        self.light = exposure.map(|light| light.finish(s.clone()));
         self.installed = Some(s.clone());
     }
 }

@@ -689,6 +689,7 @@ struct FoliageSyncKey {
     prev_wind_speed_bits: u32,
     prev_sim_time_bits: u32,
     ring_center_bits: [u32; 2],
+    survey_bits: [u32; 2],
     pressure_bits: [[u32; 4]; 8],
     pressure_age_bits: [[u32; 4]; 2],
     prev_pressure_bits: [[u32; 4]; 8],
@@ -700,8 +701,10 @@ impl FoliageSyncKey {
         curr: FoliageFrameMotion,
         prev: FoliageFrameMotion,
         ring_center_xz: [f32; 2],
+        survey: Vec2,
     ) -> Self {
         Self {
+            survey_bits: survey.to_array().map(f32::to_bits),
             biome: curr.biome,
             sim_time_bits: curr.sim_time.to_bits(),
             prev_wind_speed_bits: prev.biome.wind_speed().to_bits(),
@@ -904,14 +907,15 @@ pub(crate) fn sync_foliage_env(
         .handles
         .retain(|&(_, id)| materials.contains(id));
 
-    let key = FoliageSyncKey::from_inputs(curr_motion, prev_motion, ring_center_xz);
+    let survey = gas.params.survey_grid.zw();
+    let key = FoliageSyncKey::from_inputs(curr_motion, prev_motion, ring_center_xz, survey);
     if shared.last_sync_key == Some(key) && !shared.dirty_handles {
         return;
     }
 
     let handles = shared.handles.clone();
     for (layer, id) in handles {
-        let next_env = FoliageEnv::for_layer(
+        let mut next_env = FoliageEnv::for_layer(
             layer,
             biome,
             sim_time,
@@ -925,6 +929,11 @@ pub(crate) fn sync_foliage_env(
             prev_motion.pressure,
             prev_motion.pressure_age,
         );
+        if layer == FoliageLayer::Woods {
+            // Woods bypass the grass ring. Zero radius keeps that path
+            // inactive while XY carry the live slider between the two suns.
+            next_env.ring_fade = Vec4::new(survey.x, survey.y, 0., 0.);
+        }
         if let Some(mat) = materials.get(id) {
             if mat.extension.env == next_env {
                 continue;
@@ -1002,10 +1011,13 @@ mod tests {
         assert!(wgsl.contains("MAX_BEND_RAD"));
         assert!(wgsl.contains("min(foliage.sss_tint.a, 0.35)"));
         assert!(wgsl.contains("min(sss_raw, 0.35)"));
-        assert!(wgsl.contains("apply_pbr_lighting_with_solar_scatter(p, sss)"));
+        assert!(wgsl.contains("apply_pbr_lighting_with_canopy(p, sss, sun_limit)"));
+        assert!(wgsl.contains("unpack4x8unorm(u32(-vertex.uv_b.y - 1.0))"));
+        assert!(wgsl.contains("p.diffuse_occlusion *= sky"));
         assert!(!wgsl.contains("lit.rgb + sss") && !wgsl.contains("sun_l.color.rgb"));
         let functions = include_str!("../../../../../../patches/bevy_pbr/src/render/pbr_functions.wgsl");
         let lights = include_str!("../../../../../../patches/bevy_pbr/src/render/pbr_lighting.wgsl");
+        assert!(functions.contains("shadow = min(shadow, sun_limit)"));
         let pass = functions.split_once("lighting::directional_light_with_scatter(").unwrap().1;
         assert!(pass.contains("direct_light += light_contrib * shadow;"));
         assert!(functions.contains("i == 0u && enable_diffuse"));

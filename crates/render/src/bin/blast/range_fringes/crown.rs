@@ -304,9 +304,184 @@ impl Exposure {
     }
 }
 
+// Mirror gas_draw::exterior_address. Sample the combined terrain and
+// canopy field at the same texel centres as the receiver on the ground.
+// Layer zero is the broad survey. Layer one contains four fine strips.
+impl Grid {
+    fn transmission(&self, pixels: &[u8], world: Vec2) -> Vec3 {
+        let map = world / self.size;
+        let edge = (-map).max(map - Vec2::ONE);
+        let r = edge.max_element();
+        let dim = vec2(self.nx as f32, self.nz as f32);
+        let ring = r * dim.max_element();
+        let rows = self.nz / 4;
+        let (uv, base, last) = if r > 0. && rows >= 12 && ring < (rows - 1) as f32 {
+            let (side, along) = if edge.x >= edge.y {
+                (2 + usize::from(map.x > 1.), map.y)
+            } else {
+                (usize::from(map.y > 1.), map.x)
+            };
+            let x = (along + r) / (1. + 2. * r) * (dim.x - 1.);
+            (vec2(x, ring), self.nz + side * rows, rows - 1)
+        } else {
+            (
+                (map * 0.2 + Vec2::splat(0.4)) * dim - Vec2::splat(0.5),
+                0,
+                self.nz - 1,
+            )
+        };
+        let p = uv.clamp(Vec2::ZERO, vec2(dim.x - 1., last as f32));
+        let [x, z] = p.as_uvec2().to_array().map(|q| q as usize);
+        let [tx, tz] = p.fract().to_array();
+        let row = |j: usize| {
+            let load = |i: usize| {
+                let k: usize = 4 * (i + self.nx * (base + j));
+                Vec3::new(pixels[k] as f32, pixels[k + 1] as f32, pixels[k + 2] as f32)
+            };
+            load(x).lerp(load((x + 1).min(self.nx - 1)), tx)
+        };
+        row(z).lerp(row((z + 1).min(last)), tz) * (1. / 255.)
+    }
+}
+
+// One-time vertex transfer for the non-interactive woodland only. No
+// additional bindings or mip-chain lookups in the foliage pixel stage.
+pub(super) fn illuminate(light: &FringeLight, mesh: &mut super::grass::TileGeometry) {
+    let [nx, nz] = light.source.grid().map(|v| v as usize);
+    if nx < 2
+        || nz < 48
+        || light.source.layers() < HORIZON_LAYERS
+        || light.bytes.len() != 8 * nx * nz
+    {
+        return;
+    }
+    let grid = Grid {
+        nx,
+        nz,
+        size: Vec2::from_array(light.source.size.map(|v| v as f32)),
+    };
+    let direction = light
+        .source
+        .suns
+        .map(|[el, az]| -vec2(az.sin(), az.cos()) / el.tan().clamp(0.11, 12.));
+    let ground = &light.source.pixels()[14 * nx * nz * 4..16 * nx * nz * 4];
+    for (&[x, _, z], uv) in mesh.positions.iter().zip(&mut mesh.uvs_b) {
+        let h = uv[1];
+        if h <= 0. || !h.is_finite() {
+            continue;
+        }
+        let world = vec2(x, z);
+        let floor = grid.transmission(&light.bytes, world);
+        // Project a vertex along each baked sun onto the plane at its
+        // root. Sample terrain alone at that receiver to avoid counting
+        // this tree's own shadow near the crown. This is approximate on
+        // steep slopes, so only lift the sun from below, and cap travel.
+        let mut upper = floor.xy();
+        if uv[0] > 0. {
+            for i in 0..2 {
+                let p = world + (direction[i] * uv[0]).clamp_length_max(410.);
+                let sample = if p == p.clamp(Vec2::ZERO, grid.size) {
+                    // This footprint has crossed into live terrain.
+                    Vec3::ONE
+                } else {
+                    grid.transmission(ground, p)
+                };
+                upper[i] = upper[i].max(sample[i]);
+            }
+        }
+        uv[1] = encode_light(floor, upper, uv[0] / h);
+    }
+}
+
+fn encode_light(cover: Vec3, upper: Vec2, height: f32) -> f32 {
+    let t = height.clamp(0., 1.);
+    let sky = 0.19 + 0.81 * cover.z;
+    let open = t * (0.66 + 0.17 * t);
+    let through = cover.xy().lerp(upper, open);
+    let transfer = through.extend(sky + (1. - sky) * t * 0.54);
+    let [a, b, c] = (transfer.clamp(Vec3::ZERO, Vec3::ONE) * 255.)
+        .round()
+        .as_uvec3()
+        .to_array();
+    // Exactly representable as a negative f32. Decode in the forward
+    // vertex shader, before interpolation. The wind pivot remains in X.
+    -(((a | b << 8 | c << 16) + 1) as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canopy_light_packing_preserves_independent_suns_and_sky() {
+        let decode = |packed: f32| {
+            assert!(packed >= -16777216. && packed < 0.);
+            let [a, b, c, zero] = ((-packed - 1.) as u32).to_le_bytes();
+            assert_eq!(zero, 0);
+            Vec3::new(a as f32, b as f32, c as f32) / 255.
+        };
+        let open = encode_light(Vec3::ONE, Vec2::ONE, 1.);
+        assert_eq!(open, -16777216.);
+        assert_eq!(decode(open), Vec3::ONE);
+        let shade = Vec3::new(0.06, 0.82, 0.21);
+        let low = decode(encode_light(shade, Vec2::ONE, 0.));
+        let high = decode(encode_light(shade, Vec2::ONE, 1.));
+        assert!(low.xy().abs_diff_eq(shade.xy(), 0.002));
+        assert!(low.z > shade.z && high.z < 1.);
+        assert!(high.cmpgt(low).all() && high.x < high.y);
+        assert!(decode(encode_light(Vec3::ZERO, Vec2::ZERO, 0.99)).xy() == Vec2::ZERO);
+    }
+
+    #[test]
+    fn canopy_light_matches_the_four_belts_and_switches_to_coarse_at_the_edge() {
+        let grid = Grid {
+            nx: 64,
+            nz: 48,
+            size: vec2(640., 480.),
+        };
+        let mut bytes = vec![0u8; grid.plane() * 8];
+        for (i, p) in bytes.chunks_exact_mut(4).enumerate() {
+            let row = i / grid.nx;
+            let colour = if row < grid.nz {
+                [231, 20, 255, 170]
+            } else {
+                let y = row - grid.nz;
+                [
+                    32 * (1 + y / 12) as u8,
+                    10 * (y % 12) as u8,
+                    (i % grid.nx) as u8,
+                    0,
+                ]
+            };
+            p.copy_from_slice(&colour);
+        }
+        let sample = |p| grid.transmission(&bytes, p) * 255.;
+        for (i, p) in [
+            vec2(320., -18.75),
+            vec2(320., 498.75),
+            vec2(-25., 240.),
+            vec2(665., 240.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                sample(p).abs_diff_eq(vec3(32. * (i as f32 + 1.), 25., 31.5), 0.001),
+                "{i} {:?}",
+                sample(p)
+            );
+        }
+        for p in [
+            vec2(-110., 240.),
+            vec2(320., 480.),
+            vec2(-5000., -5000.),
+            vec2(640., 2600.),
+        ] {
+            assert!(sample(p).abs_diff_eq(vec3(231., 20., 255.), 0.001));
+        }
+        // Diagonal tie follows the lateral strip in exterior_address.
+        assert!((sample(vec2(-20., -15.)).x - 96.).abs() < 0.001);
+    }
 
     #[test]
     fn canopy_spread_respects_painted_forest_gaps_and_unpainted_layouts() {
@@ -405,6 +580,15 @@ mod tests {
             exposure.pine(&pack, site)
         });
         let result = exposure.finish(pack.clone());
+        let mut tile = super::super::grass::TileGeometry::default();
+        tile.positions = vec![[-73., 0., 320.], [-73., 44., 320.], [-69., 27., 320.]];
+        tile.uvs_b = vec![[0., 44.], [44., 44.], [27., 44.]];
+        illuminate(&result, &mut tile);
+        for (&[wind, transfer], expected) in tile.uvs_b.iter().zip([0., 44., 27.]) {
+            assert_eq!(wind, expected);
+            assert!((-16777216.0..=-1.0).contains(&transfer));
+            assert_eq!(transfer.fract(), 0.);
+        }
         let src = &pack.pixels()[14 * plane * 4..16 * plane * 4];
         assert_eq!(result.bytes.len(), src.len());
         let mut count = [0; 3];
