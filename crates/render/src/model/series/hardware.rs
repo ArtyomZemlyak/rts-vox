@@ -312,10 +312,7 @@ pub(super) fn draw(
     let keep = |p: Cell| {
         clip.is_none_or(|(lo, hi)| (0..3).all(|j| lo[j] <= p[j] && p[j] <= hi[j])) && present(p)
     };
-    let palette = look::FINISH_ALL.map(|f| {
-        let [r, g, b] = look::to_linear(look::finish_srgb(f, tint));
-        [r, g, b, 1.]
-    });
+    let palette = look::FINISH_ALL.map(|f| look::to_linear(look::finish_srgb(f, tint)));
     let mut trim = Trim {
         hull: body,
         scale: f32::from(scale),
