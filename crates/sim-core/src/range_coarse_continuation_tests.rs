@@ -87,10 +87,61 @@ fn one_call(r: &BlastRange) -> Vec<(Vec<[i32; 2]>, u64)> {
                 m.coarse_config(),
             )
             .unwrap();
+            let mut sliced = search.clone();
             let (answer, work) = search.advance(&r.world, &rubble, u64::MAX);
-            (answer.unwrap().expect("a route around the wall").path, work)
+            let path = answer.unwrap().expect("a route around the wall").path;
+            // Compare the two raw answers at the same pose, before a hull
+            // takes up its prefix and smooths the route against live traffic.
+            let budget = r.navigation.global_work_per_search.max(sliced.max_test());
+            let mut spent = 0;
+            loop {
+                let (answer, cost) = sliced.advance(&r.world, &rubble, budget);
+                spent += cost;
+                assert!(cost <= budget && spent <= work);
+                if let Some(answer) = answer {
+                    assert_eq!(answer.unwrap().path, path, "tank {k}");
+                    assert_eq!(spent, work, "tank {k}");
+                    break;
+                }
+                assert!(cost > 0, "tank {k} did not advance");
+            }
+            (path, work)
         })
         .collect()
+}
+
+/// The live route may skip waypoints but never reorder them, invent a
+/// different turn, cut through the wall, or omit the goal. The first
+/// chord starts where the tank is when it takes the answer.
+fn check_live_route(r: &BlastRange, k: usize, mut raw: &[[i32; 2]]) {
+    let m = &r.units[k].motion;
+    let rubble = r.current_rubble();
+    let shape = m.probe_shape(&r.units[k].body);
+    let mut from = [m.pos[0].to_int_trunc(), m.pos[2].to_int_trunc()];
+    assert_eq!(m.path.last(), Some(&goal(k)), "tank {k}");
+    assert!(
+        m.path.len() < raw.len(),
+        "tank {k} did not smooth its route"
+    );
+    for &to in &m.path {
+        let index = raw
+            .iter()
+            .position(|&p| p == to)
+            .unwrap_or_else(|| panic!("tank {k}: {to:?} missing from {raw:?}"));
+        assert!(
+            nav::vehicle::coarse::corridor_segment_clear(
+                &r.world,
+                &rubble,
+                shape,
+                m.coarse_config(),
+                from,
+                to
+            ),
+            "tank {k} cut a blocked corner from {from:?} to {to:?}"
+        );
+        raw = &raw[index + 1..];
+        from = to;
+    }
 }
 
 /// **Orders are answered over ticks, with the routes of one call**, and no
@@ -126,19 +177,7 @@ fn budgeted_orders_get_the_routes_of_one_call_without_starving() {
         for k in 0..5 {
             if answered[k].is_none() && r.units[k].motion.coarse_waited().is_none() {
                 answered[k] = Some(tick);
-                let m = &r.units[k].motion;
-                assert_eq!(
-                    m.path,
-                    expected[k].0,
-                    "tank {k} tick {tick} phase={:?} order={:?} hunting={} last_plan={:?} dest={:?} blocked={} pos={:?}",
-                    r.battle.phase,
-                    r.battle.actors[k].order,
-                    m.searching(),
-                    m.last_plan,
-                    m.destination,
-                    m.blocked,
-                    m.pos
-                );
+                check_live_route(&r, k, &expected[k].0);
             }
         }
         if answered.iter().all(Option::is_some) {
@@ -160,8 +199,44 @@ fn budgeted_orders_get_the_routes_of_one_call_without_starving() {
     order_all(&mut fast);
     step(&mut fast);
     for (k, (path, _)) in expected.iter().enumerate() {
-        assert_eq!(&fast.units[k].motion.path, path, "tank {k}");
+        assert_eq!(fast.units[k].motion.coarse_waited(), None);
+        check_live_route(&fast, k, path);
     }
+}
+
+/// Mirror the same tank from the adjacent lane into ours. The radius
+/// test sees both positions, but only one obstructs the departure.
+#[test]
+fn a_parked_hull_in_the_next_lane_can_be_left_to_the_corridor() {
+    let r = walled();
+    let u = &r.units[0];
+    let side = motion::Obstacle::of(&r.units[1].motion, &r.units[1].body);
+    let mut front = side;
+    front.pos[0] = side.pos[0].add(side.pos[2].sub(u.motion.pos[2]));
+    front.pos[2] = u.motion.pos[2];
+    let mut wreck = side;
+    wreck.wreck = true;
+    let mut yielding = side;
+    yielding.has_goal = true;
+    let rubble = r.current_rubble();
+    for (obstacle, wait) in [
+        (side, Some(0)),
+        (front, None),
+        (wreck, None),
+        (yielding, None),
+    ] {
+        let mut m = u.motion.clone();
+        m.allow_coarse(Some(0));
+        assert!(m.move_to(&r.world, [880, 120], &u.body, &[obstacle], &rubble));
+        assert_eq!(m.coarse_waited(), wait);
+        assert!(m.searching() || !m.path.is_empty());
+        assert_eq!(m.destination, Some([880, 120]));
+    }
+    // Rejected targets are outside the distance bounds of the fixed-point
+    // departure probe. A nearby parked tank must not change that refusal.
+    let mut m = u.motion.clone();
+    assert!(!m.move_to(&r.world, [50_000, 120], &u.body, &[side], &rubble));
+    assert!(m.destination.is_none());
 }
 
 /// **A new order cancels the search in flight**: its work stops, the new
@@ -220,6 +295,7 @@ fn a_range_restored_mid_search_steps_as_the_continuing_one() {
     back.navigation.global_work_per_tick = r.navigation.global_work_per_tick;
     back.navigation.global_work_per_search = r.navigation.global_work_per_search;
     let mut searching = true;
+    let mut completed = false;
     for tick in 0..120 {
         step(&mut r);
         step(&mut back);
@@ -230,22 +306,22 @@ fn a_range_restored_mid_search_steps_as_the_continuing_one() {
         );
         let now = (0..5).any(|k| r.units[k].motion.coarse_waited().is_some());
         if searching && !now {
-            // The last answer: the snapshot falls back to its plain version.
-            assert_ne!(
-                crate::blast::snapshot_economy_version(&r.snapshot()),
-                66
-            );
+            // The last answer in this batch restores the plain version.
+            // Queuing at the gap can trigger further searches in this run.
+            completed = true;
+            assert_ne!(crate::blast::snapshot_economy_version(&r.snapshot()), 66);
         }
         searching = now;
     }
-    assert!(!searching, "searches never ended");
+    assert!(completed, "the first batch of searches never ended");
     assert!(
         (0..5).all(|k| r.units[k].at[0] > 150),
         "the tanks never set out"
     );
     // A version-66 header with no search in it is not a snapshot.
     let mut forged = plain.clone();
-    forged.splice(8..8, 66u32.to_le_bytes());
+    let pos = crate::blast::snapshot_payload_offset(&forged);
+    forged.splice(pos..pos, 66u32.to_le_bytes());
     forged.extend(0u32.to_le_bytes());
     assert!(BlastRange::restore(r.config, &forged).is_none());
 }

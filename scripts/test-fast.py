@@ -45,7 +45,7 @@ RAIL_SIM_FILTERS = [
 TUNING_FILTERS = [
     "material_tuning::tests::", "motion_tuning::tests::", "debris_tuning::tests::",
     "weapon_configuration_snapshot_owns", "weapon_configuration_applied_snapshot_rejects",
-    "a_range_restored_mid_search", "a_corridor_larger_than_a_full_tick",
+    "coarse_continuation_tests::", "coarse_budget_tests::",
     "wet_ground_wakes_once_across_a_full_scene_snapshot",
 ]
 
