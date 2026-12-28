@@ -237,7 +237,9 @@ fn expedition_live_drill_orders_tank_and_replica() {
     let drill = Order::Dig(m.face(&map));
     map.expedition = Some(m);
     map.validate().expect("compact expedition layout");
-    Validator::default().validate(&map).expect("drill placement");
+    Validator::default()
+        .validate(&map)
+        .expect("drill placement");
     let config =
         modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
             .unwrap();
@@ -248,9 +250,23 @@ fn expedition_live_drill_orders_tank_and_replica() {
     let bytes = sim.snapshot();
     sim = BlastRange::restore(config, &bytes).expect("expedition snapshot");
     assert!(sim.snapshot() == bytes);
-    sim.units[3].status.alive = false;
+    let near_lip = Order::Dig([376, 42, 320]);
+    assert!(
+        !sim.queued_order_admitted(1, near_lip, None),
+        "turret is still armed"
+    );
+    sim.units[3].status.weapon = false;
+    assert_eq!(sim.expedition_situation().unwrap().guards, 0);
+    assert!(sim.queued_order_admitted(1, near_lip, None));
     assert!(!sim.battle_order(1, Order::Dig([300, 47, 320]), None));
-    assert!(sim.battle_order(1, drill, None));
+    assert!(!sim.battle_order(1, Order::Dig([375, -1, 320]), None));
+    assert!(!sim.battle_order(1, Order::Dig([400, 47, 320]), None));
+    assert!(sim.battle_order(1, near_lip, None));
+    assert_eq!(
+        sim.battle.actors[1].order, drill,
+        "queue and application must use the same column"
+    );
+    sim.units[3].status.alive = false;
     assert!(sim.battle_order(2, Order::Hold, None));
     for _ in 0..(4 * modding::clock::HZ) {
         sim.step();
@@ -279,10 +295,9 @@ fn expedition_live_drill_orders_tank_and_replica() {
 #[test]
 #[ignore = "full Proving Ground v2 campaign; sim-test only"]
 fn expedition_playthrough() {
-    let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
-        "../../../data/explosion.ron"
-    ))
-    .unwrap();
+    let config =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
+            .unwrap();
     let map = mission();
     let m = map.expedition.as_ref().unwrap();
     let mut sim = BlastRange::with_layout(config, map.clone()).unwrap();
@@ -381,7 +396,7 @@ fn expedition_playthrough() {
             capture("midpoint", &sim);
             let bytes = sim.snapshot();
             drop(sim);
-            sim = BlastRange::restore(config, &bytes).unwrap();
+            sim = restore_with_section(config, &bytes);
             assert!(
                 sim.snapshot() == bytes,
                 "mid-drill snapshot did not round-trip"
@@ -420,4 +435,50 @@ fn expedition_playthrough() {
     );
     assert!(saved && returned && fought_back);
     assert!(sim.matter.economy.ledger.balanced());
+}
+
+fn restore_with_section(config: modding::explosion::ExplosionConfig, bytes: &[u8]) -> BlastRange {
+    let mut section = ("start", 0, None);
+    BlastRange::restore_observed(config, bytes, |name, offset, unit| {
+        section = (name, offset, unit)
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "checkpoint failed in {} starting at byte {} of {}, slot {:?}",
+            section.0,
+            section.1,
+            bytes.len(),
+            section.2
+        )
+    })
+}
+
+/// Inspect a checkpoint made by the live test without having to replay
+/// its entire approach. Only local test artifacts from the same build.
+#[test]
+#[ignore = "set RTS_VOX_EXPEDITION_SAVE to an expedition_playthrough capture"]
+fn expedition_restore_checkpoint() {
+    let path = std::env::var_os("RTS_VOX_EXPEDITION_SAVE").expect("path to saved checkpoint");
+    let config =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
+            .unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    let sim = restore_with_section(config, &bytes);
+    let p = sim.expedition().unwrap().1;
+    let second = sim.snapshot();
+    let err = bytes.iter().zip(&second).position(|(a, b)| a != b);
+    assert!(
+        err.is_none() && bytes.len() == second.len(),
+        "checkpoint diverged at {err:?}, lengths {} and {}",
+        bytes.len(),
+        second.len()
+    );
+    eprintln!(
+        "restored tick={} phase={:?} drill={} mass={} hash={:016x}",
+        sim.tick,
+        sim.battle.phase,
+        p.ticks,
+        p.core_mass,
+        sim.state_hash()
+    );
 }

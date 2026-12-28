@@ -108,6 +108,31 @@ impl BlastRange {
         Some((self.layout.as_ref()?.expedition.as_ref()?, progress))
     }
 
+    fn armed_guard(&self, id: usize) -> bool {
+        let status = &self.units[id].status;
+        status.alive && status.weapon
+    }
+
+    /// Within one cutter footprint, treat clicks on the marker, the lip
+    /// and the exposed bottom as a request for the same surveyed column.
+    /// This runs before queue validation and route calculation. Off-map
+    /// inputs must still fail normal admission, even at an edge bore.
+    pub(super) fn expedition_snap(&self, id: usize, order: Order) -> Order {
+        let Order::Dig(p) = order else {
+            return order;
+        };
+        let Some((m, _)) = self.expedition() else {
+            return order;
+        };
+        if m.carrier != id
+            || (0..3).any(|k| p[k] < 0 || p[k] >= self.size[k] as i32)
+            || !near([p[0], p[2]], m.site, voxel::unit::CRAWLER_BORE_RADIUS)
+        {
+            return order;
+        }
+        Order::Dig(m.face(self.layout.as_ref().unwrap()))
+    }
+
     fn intruder(&self, objective: &Objective) -> Option<usize> {
         (objective.first_guard..self.units.len()).find(|&i| {
             let unit = &self.units[i];
@@ -137,7 +162,7 @@ impl BlastRange {
         let (m, p) = self.expedition()?;
         let crawler = &self.units[m.carrier];
         let base = &self.units[m.base];
-        let mut guards = m.guards().filter(|&i| self.units[i].status.alive);
+        let mut guards = m.guards().filter(|&i| self.armed_guard(i));
         let next_guard = guards.next();
         let intruder = self.intruder(m);
         let loss = if !base.status.alive {
@@ -148,7 +173,8 @@ impl BlastRange {
             Some(Loss::Drive)
         } else if p.ticks < m.ticks() && !crawler.crawler_tool_intact() {
             Some(Loss::Tool)
-        } else if (next_guard.is_some() || (p.ticks < m.ticks() && intruder.is_some()))
+        } else if p.ticks < m.ticks()
+            && (next_guard.is_some() || intruder.is_some())
             && !(0..m.first_guard).any(|i| {
                 i != m.base
                     && i != m.carrier
@@ -186,14 +212,14 @@ impl BlastRange {
             && id == m.carrier
             && p.ticks < m.ticks()
             && order == Order::Dig(m.face(self.layout.as_ref().unwrap()))
-            && !m.guards().any(|i| self.units[i].status.alive)
+            && !m.guards().any(|i| self.armed_guard(i))
     }
 
     pub(super) fn expedition_dig_blocked(&self) -> bool {
         self.expedition().is_some_and(|(m, p)| {
             self.battle.phase != Phase::Fighting
                 || p.ticks >= m.ticks()
-                || m.guards().any(|i| self.units[i].status.alive)
+                || m.guards().any(|i| self.armed_guard(i))
                 || self.intruder(m).is_some()
         })
     }

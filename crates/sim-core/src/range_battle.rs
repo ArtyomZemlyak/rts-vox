@@ -2734,6 +2734,7 @@ impl BlastRange {
         self.execute_command(command)
     }
     pub(super) fn queued_order_admitted(&self,actor:usize,order:Order,destination:Option<[i32;2]>)->bool {
+        let order = self.expedition_snap(actor, order);
         !matches!(self.manual_order_admission(self.battle.phase,orders::Request{actor,order,destination}),orders::Admission::Rejected)
     }
     pub(super) fn execute_order_continuation(&mut self,command:commands::Command)->commands::Outcome {
@@ -3003,6 +3004,7 @@ impl BlastRange {
                 fallback,
             } => (actor, Order::Move, Some(destination), Some(fallback)),
         };
+        let order = self.expedition_snap(id, order);
         let request = orders::Request {
             actor: id,
             order,
