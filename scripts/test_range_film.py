@@ -86,6 +86,22 @@ class FilmTests(unittest.TestCase):
             self.assertEqual(plans["blast"]["camera"], plans["annihilation"]["camera"])
             self.assertNotEqual(plans["walk"]["camera"], plans["blast"]["camera"])
 
+    def test_ridge_frames_follow_the_high_cut_and_have_no_drive_suffix(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            (root/"start.bin").write_bytes(b"synthetic")
+            proof = ("case Ridge\nrate 20\nstart a123456789012345\n"
+                     "frame 6 c123456789012345\nfinal 6 c123456789012345\n")
+            (root/"verified.txt").write_text(proof, encoding="utf-8")
+            (root/"ticks.csv").write_text("tick\n"+"".join(f"{i}\n" for i in range(7)), encoding="utf-8")
+            for name, span in [("detail",247), ("opening",590.256), ("command",1416.615)]:
+                plan = film.fixture_plan(root, name)
+                self.assertEqual((plan["weapon"], plan["ticks"]), ("anni",6))
+                self.assertEqual(plan["camera"][3:], [6440,513,7960,span,40])
+            (root/"verified.txt").write_text(proof.replace("final 6","final 326"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duration"):
+                film.fixture_plan(root)
+
     def test_a_missing_tick_or_a_mismatched_hash_stops_the_film_before_capture(self):
         from unittest.mock import patch
         with TemporaryDirectory() as td:

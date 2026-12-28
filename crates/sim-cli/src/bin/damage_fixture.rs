@@ -6,6 +6,8 @@
 //! Cases: salvo (three weapons), blast and annihilation (charges at a
 //! tank's core), open (empty control lane), walk and shin (the same
 //! Strider move, with a charge on the shin only in the second case).
+//! Ridge restores the stock layout, cuts the north wall and records
+//! the original ground or its loss there. end.bin is the settled frame.
 //! --drive applies to the two tank charges and their open control.
 //! Walk and shin distinguish a foot being planted, the hull's contact,
 //! the target speed requested by the controller and the actual speed.
@@ -33,6 +35,7 @@ enum Case {
     Open,
     Walk,
     Shin,
+    Ridge,
 }
 
 impl Case {
@@ -44,11 +47,12 @@ impl Case {
             "open" => Self::Open,
             "walk" => Self::Walk,
             "shin" => Self::Shin,
-            _ => panic!("expected salvo, blast, annihilation, open, walk or shin"),
+            "ridge" => Self::Ridge,
+            _ => panic!("expected salvo, blast, annihilation, open, walk, shin or ridge"),
         }
     }
     fn preset(self) -> ExplosionConfig {
-        let source = if self == Case::Annihilation {
+        let source = if matches!(self, Self::Annihilation | Self::Ridge) {
             include_str!("../../../../data/anni-cannon.ron")
         } else {
             include_str!("../../../../data/explosion.ron")
@@ -59,7 +63,9 @@ impl Case {
         matches!(self, Self::Walk | Self::Shin)
     }
     fn duration(self) -> u32 {
-        if self.walker() {
+        if self == Case::Ridge {
+            6
+        } else if self.walker() {
             92
         } else if self == Case::Salvo {
             110
@@ -75,6 +81,16 @@ impl Case {
             }
         } else {
             r.start_free_control().expect("open range");
+            if self == Case::Ridge {
+                let [x, z] = RIDGE;
+                let top = bed(r, x, z);
+                assert_eq!(
+                    top, 514,
+                    "update the camera when resculpting the north ridge"
+                );
+                assert!(r.scenario_charge([x, top - 1, z], 1000));
+                return;
+            }
             if self.walker() {
                 assert!(r.battle_order(4, Order::Move, Some([5560, 3750])));
                 let u = &r.units[4];
@@ -116,6 +132,10 @@ fn place(case: Case) -> RangeLayout {
     let y = raw.ground_level.max(FLOOR + editor.subsoil_units);
     let mut map = raw.with_ground_level(y).expect("playable ground");
     let key = modding::ground_survey::terrain_key(&map);
+    if case == Case::Ridge {
+        println!("Terrain {key:016x}");
+        return map;
+    }
     map.units.clear();
     map.unit_yaws.clear();
     map.unit_bodies.clear();
@@ -304,6 +324,7 @@ fn height_patch(s: &BlastRange, case: Case, rows: &mut String) {
     // The leftmost target in the camera (the high-X lane) receives the
     // annihilation round in the salvo. The walker starts in the middle.
     let (x, z0) = match case {
+        Case::Ridge => (RIDGE[0], RIDGE[1]),
         Case::Salvo => (5720, 3920),
         Case::Walk | Case::Shin => (5560, 3890),
         _ => (5400, 3920),
@@ -318,7 +339,12 @@ fn height_patch(s: &BlastRange, case: Case, rows: &mut String) {
     for z in z0 - 64..z0 + 64 {
         write!(rows, "{},{z}", s.tick).unwrap();
         for i in x - 64..x + 64 {
-            write!(rows, ",{}", surface(s, i, z)).unwrap();
+            let y = if case == Case::Ridge {
+                bed(s, i, z)
+            } else {
+                surface(s, i, z)
+            };
+            write!(rows, ",{y}").unwrap();
         }
         rows.push('\n');
     }
@@ -342,11 +368,70 @@ struct TerrainLog {
     patch: String,
 }
 
+const RIDGE: [i32; 2] = [6440, 7960];
+
+// Only measure the original bed or its loss. Trees and deposits above
+// it must not change the height reference used by the terrain shader.
+fn bed(s: &BlastRange, x: i32, z: i32) -> i32 {
+    let (x, z) = (x as u32, z as u32);
+    let mut y = s.world.soil_height(x, z).expect("ridge on surveyed ground");
+    while y > 0 && !s.world.solid(x, y - 1, z) {
+        y -= 1;
+    }
+    y as i32
+}
+
+fn ridge_trace(s: &mut BlastRange, mut terrain: TerrainLog) -> (u64, u64, String, TerrainLog) {
+    let [x, z] = RIDGE;
+    let mut trace = String::from("tick,removed,queued,surface_dm,quiet_ticks\n");
+    let mut quiet = 0;
+    for tick in 0..=Case::Ridge.duration() {
+        if tick > 0 {
+            let removed = s.removed;
+            s.step();
+            let finished = s
+                .explosion
+                .as_ref()
+                .is_none_or(|e| !e.capturing() && e.wave.finished());
+            if finished && s.removed == removed && s.world.queued() == 0 {
+                quiet += 1;
+            } else {
+                quiet = 0;
+            }
+        }
+        assert_eq!(s.tick, tick);
+        writeln!(
+            &mut trace,
+            "{tick},{},{},{},{quiet}",
+            s.removed,
+            s.world.queued(),
+            bed(s, x, z),
+        )
+        .unwrap();
+        if tick <= 1 || tick == Case::Ridge.duration() {
+            height_patch(s, Case::Ridge, &mut terrain.patch);
+            for i in x - 64..x + 64 {
+                writeln!(&mut terrain.profiles, "{tick},{i},{z},{}", bed(s, i, z)).unwrap();
+            }
+        }
+    }
+    assert!(
+        s.removed > 0 && quiet >= 4,
+        "ridge must settle within capture"
+    );
+    let hash = s.state_hash();
+    (hash, hash, trace, terrain)
+}
+
 fn flight(s: &mut BlastRange, case: Case, drive: bool) -> (u64, u64, String, TerrainLog) {
     let mut terrain = TerrainLog {
         profiles: String::from("tick,x_dm,z_dm,surface_dm\n"),
         patch: String::new(),
     };
+    if case == Case::Ridge {
+        assert!(!drive);
+        return ridge_trace(s, terrain);
+    }
     let impact_tick = if case == Case::Salvo { 84 } else { 1 };
     cross_sections(s, &mut terrain.profiles);
     height_patch(s, case, &mut terrain.patch);
@@ -436,6 +521,14 @@ fn main() {
         "per-tick damage or movement changed after loading"
     );
     assert!(ground == check, "ground changed after loading");
+    if case == Case::Ridge {
+        let settled = replay.snapshot();
+        drop(replay);
+        replay = BlastRange::restore(config, &settled).expect("restore the cut ridge");
+        assert_eq!(replay.state_hash(), end);
+        assert!(replay.snapshot() == settled, "end snapshot is not stable");
+        fs::write(out.join("end.bin"), settled).expect("write the cut ridge");
+    }
     fs::write(out.join("ground.csv"), ground.profiles).expect("write cross sections");
     fs::write(out.join("surface.csv"), ground.patch).expect("write native heights");
     fs::write(out.join("ticks.csv"), rows).expect("write observations");

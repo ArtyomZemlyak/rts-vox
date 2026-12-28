@@ -109,6 +109,7 @@ DAMAGE = {
     "salvo": ((5652,670,3308,5560,295,3900,262,40), "shell", 110),
     "walk": (STRIDE_CAMERA, "shell", 92),
     "shin": (STRIDE_CAMERA, "shell", 92),
+    "ridge": ((6572,989,7408,6440,513,7960,247,40), "anni", 6),
 }
 
 
@@ -126,10 +127,12 @@ def fixture_plan(root, framing="detail"):
     camera, weapon, count = DAMAGE[key]
     if framing == "opening":
         # Calibrated against the zone-1 HUD, including the screen-up offset.
-        camera = PLAY_VIEWS["shooter"][1]
+        camera = (at_play_angle("shooter", camera[3:6]) if key == "ridge"
+                  else PLAY_VIEWS["shooter"][1])
     elif framing == "command":
         # Centre the area between the six starting vehicles at base zoom.
-        camera = at_play_angle("playhome", (5560, 291, 3760))
+        target = camera[3:6] if key == "ridge" else (5560, 291, 3760)
+        camera = at_play_angle("playhome", target)
     elif framing != "detail":
         raise ValueError(f"Unknown replay framing {framing}")
     last = int(match[5])
