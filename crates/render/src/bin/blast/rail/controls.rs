@@ -383,10 +383,22 @@ impl Sheet {
     }
 }
 
+// Rail construction draws only from the allied store. The header total
+// also includes commander tanks, which cannot pay for a track section.
+fn bank(sim: &BlastRange, snapshot: Option<&ui_snapshot::UiSnapshot>) -> Option<u64> {
+    snapshot
+        .and_then(|s| s.matter_breakdown.map(|(held, ..)| held))
+        .or_else(|| sim.side_store(true).map(|(held, _)| held))
+}
+
 fn money(cost: u64, held: Option<u64>, draft: bool) -> (String, bool) {
     let approx = if draft { "≈ " } else { "" };
     let amount = economy_display::mass(cost);
     match held {
+        None => (
+            format!("{approx}{amount} материи · без склада стройка не начнётся"),
+            true,
+        ),
         Some(h) if h < cost => (
             format!(
                 "{approx}{amount} материи · не хватает {} · оплата частями",
@@ -453,7 +465,13 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
         view.detail = p.reason.into();
         view.alert = true;
     } else if p.end.is_some() {
-        view.detail = "Участок в очереди. Материя списывается частями".into();
+        view.alert = held.is_none();
+        view.detail = if view.alert {
+            "Участок в очереди. Для стройки нужен склад материи"
+        } else {
+            "Участок в очереди. Материя списывается частями"
+        }
+        .into();
     } else {
         view.detail = if p.tunnel_plane_lock {
             "Горизонт по первой точке. Сначала расчистите тоннель"
@@ -887,12 +905,8 @@ pub(super) fn refresh(
             .is_some_and(|g| g.demo_active() || (!planner.active && g.selected_beacon.is_some()));
     let launch = allowed && cat.rail_access() && !planner.active && !cat.rail_tab();
     let view = if allowed {
-        let held = if planner.active && planner.valid {
-            publication
-                .as_ref()
-                .and_then(|p| p.matter_total)
-                .or_else(|| scene.sim.side_store(true))
-                .map(|(held, _)| held)
+        let held = if planner.active && (planner.valid || planner.end.is_some()) {
+            bank(&scene.sim, publication.as_deref())
         } else {
             None
         };
@@ -1068,6 +1082,8 @@ mod tests {
         assert_eq!(p.preview_points(), p.waypoints);
         assert!(p.ready());
         assert!(p.notice_text().contains("Enter"));
+        let missing = planning(&p, None);
+        assert!(missing.alert && missing.detail.contains("без склада"));
         let straight = planning(&p, Some(20_000));
         assert!(!straight.alert && !straight.items[1][0].disabled);
         p.valid = false;
@@ -1153,47 +1169,111 @@ mod tests {
 
     #[test]
     fn rail_ui_mouse_build_undo_continue_and_close_without_enter() {
-        let mut scene = scene();
-        let mut p = RailPlanner::default();
-        p.active = true;
-        let mut input = |p: &mut RailPlanner, act: Option<Act>, point: Option<[i32; 3]>| {
-            let mut mouse = ButtonInput::<MouseButton>::default();
-            let mut keys = ButtonInput::<KeyCode>::default();
-            if point.is_some() {
-                mouse.press(MouseButton::Left);
-            }
-            plan(
-                &mut scene,
-                p,
-                act,
-                &mut mouse,
-                &mut keys,
-                point,
-                act.is_some(),
-                true,
-            );
-            assert!(!mouse.just_pressed(MouseButton::Left));
+        use bevy::camera::{CameraProjection, RenderTargetInfo};
+        let scene = scene();
+        let snapshot = ui_snapshot::UiSnapshot {
+            matter_total: Some((9_000, 15_000)),
+            matter_breakdown: Some((2_000, 5_000, 7_000, 10_000, 1_000)),
+            ..default()
         };
-        input(&mut p, Some(Act::Width(1)), None);
-        assert_eq!(p.lanes, 2);
-        input(&mut p, Some(Act::Width(-1)), None);
-        input(&mut p, None, Some([96, 16, 304]));
-        assert_eq!(p.waypoints.len(), 1);
-        assert!(!p.ready());
-        input(&mut p, None, Some([192, 98, 304]));
-        assert!(!p.ready());
-        input(&mut p, Some(Act::Commit), None);
-        assert_eq!(p.waypoints.len(), 2);
-        input(&mut p, Some(Act::Undo), None);
-        input(&mut p, None, Some([512, 16, 304]));
+        assert_eq!(bank(&scene.sim, Some(&snapshot)), Some(2_000));
+        let mut app = App::new();
+        app.insert_resource(Workshop::new(scene.sim.layout.clone(), false))
+            .insert_resource(scene)
+            .insert_resource(snapshot)
+            .init_resource::<construction::Catalog>()
+            .init_resource::<RailPlanner>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, (handle_rail_planner_input, refresh).chain());
+        let mut window = Window {
+            resolution: bevy::window::WindowResolution::new(960, 540)
+                .with_scale_factor_override(1.),
+            focused: true,
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(480., 270.)));
+        app.world_mut().spawn(window);
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(960, 540),
+            scale_factor: 1.,
+        });
+        let mut projection = OrthographicProjection::default_3d();
+        projection.update(960., 540.);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        let camera = app.world_mut().spawn((camera, GasCamera)).id();
+        build(
+            &mut app.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+        );
+        app.world_mut().flush();
+        app.update();
+
+        fn button(app: &mut App, act: Act, disabled: bool) {
+            let world = app.world_mut();
+            let id = world
+                .query::<(Entity, &Bind, &Node)>()
+                .iter(world)
+                .find(|(_, bind, node)| {
+                    bind.0 == act && bind.1 == disabled && node.display == Display::Flex
+                })
+                .unwrap_or_else(|| panic!("missing visible {act:?} disabled={disabled}"))
+                .0;
+            world.entity_mut(id).insert(Interaction::Pressed);
+            world
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            app.update();
+            app.world_mut().entity_mut(id).insert(Interaction::None);
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .reset(MouseButton::Left);
+        }
+        let pick = |app: &mut App, x: f32| {
+            let tr = Transform::from_xyz(x + 0.5, 800., 304.5).looking_to(-Vec3::Y, -Vec3::Z);
+            app.world_mut()
+                .entity_mut(camera)
+                .insert(GlobalTransform::from(tr));
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            app.update();
+            assert!(!app
+                .world()
+                .resource::<ButtonInput<MouseButton>>()
+                .just_pressed(MouseButton::Left));
+        };
+        fn planner(app: &App) -> &RailPlanner {
+            app.world().resource::<RailPlanner>()
+        }
+        button(&mut app, Act::Open, false);
+        assert!(planner(&app).active);
+        button(&mut app, Act::Width(1), false);
+        assert_eq!(planner(&app).lanes, 2);
+        button(&mut app, Act::Width(-1), false);
+        pick(&mut app, 96.);
+        assert_eq!(planner(&app).waypoints.len(), 1);
+        assert!(!planner(&app).ready());
+        pick(&mut app, 108.);
+        assert!(!planner(&app).ready());
+        button(&mut app, Act::Commit, true);
+        assert_eq!(planner(&app).waypoints.len(), 2);
+        button(&mut app, Act::Undo, false);
+        pick(&mut app, 512.);
+        let p = planner(&app);
         assert!(p.ready() && p.est_cost_iu > 0, "{}", p.reason);
-        input(&mut p, Some(Act::Commit), None);
-        assert_eq!(p.end, Some([512, 16, 304]));
-        assert!(p.waypoints.is_empty());
-        input(&mut p, Some(Act::Continue), None);
-        assert_eq!(&p.waypoints, &[[512, 16, 304]]);
-        input(&mut p, Some(Act::Close), None);
-        assert!(!p.active && p.waypoints.is_empty());
+        let end = p.waypoints[1];
+        assert_eq!((end[0], end[2]), (512, 304));
+        button(&mut app, Act::Commit, false);
+        assert_eq!(planner(&app).end, Some(end));
+        assert!(planner(&app).waypoints.is_empty());
+        button(&mut app, Act::Continue, false);
+        assert_eq!(&planner(&app).waypoints, &[end]);
+        button(&mut app, Act::Close, false);
+        assert!(!planner(&app).active && planner(&app).waypoints.is_empty());
+        let scene = app.world().resource::<Scene>();
         assert_eq!(
             scene
                 .sim

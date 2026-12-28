@@ -1133,7 +1133,9 @@ fn sync_rail_meshes(
         state.last_vfx_tick = None;
         state.prev_train_vel.clear();
         state.prev_wagon_held.clear();
-        if planner.active || planner.separate_train || planner.depot_lanes_override.is_some() {
+        // Clear the previous map's width and length even after the dock closed.
+        // On first mount, preserve a tool already opened by startup input.
+        if state.generation.is_some() {
             *planner = RailPlanner::default();
         }
     }
@@ -1904,7 +1906,8 @@ fn handle_rail_planner_input(
         let action = click.or_else(|| width_key.map(|n| if shift { Act::Length(n) } else { Act::Width(n) }));
         match action {
             Some(Act::Width(n)) => {
-                let cur = planner.depot_lanes_override.unwrap_or(max_depot_lanes);
+                let cur = planner.depot_lanes_override.unwrap_or(max_depot_lanes)
+                    .clamp(1, max_depot_lanes.max(1));
                 let next = cur.saturating_add_signed(n).clamp(1, max_depot_lanes.max(1));
                 planner.depot_lanes_override = Some(next);
                 scene.notice = format!("Ширина сборки · {next} из {max_depot_lanes} пут.");
