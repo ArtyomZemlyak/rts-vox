@@ -139,6 +139,17 @@ fn has_glossy_probe(view_sky:WorldSky)->bool {
     return p.world_quality.z>.5 && view_sky.info.w>0.;
 }
 
+// A stochastic path already chose its outgoing direction. It needs the
+// incoming radiance along that ray, with no second convolution of the BRDF.
+fn probe_radiance(view_sky:WorldSky,sample_dir:vec3<f32>,lod:f32)->vec4<f32> {
+    if !has_glossy_probe(view_sky) {return vec4(0.);}
+    let local=(view_sky.probe_from_world*vec4(sample_dir,0.)).xyz;
+    if dot(local,local)<1.e-10 {return vec4(0.);}
+    let incoming=textureSampleLevel(sky_specular,sky_filter,local*vec3(1.,1.,-1.),lod).rgb;
+    if all(incoming<=vec3(0.)) {return vec4(0.);}
+    return vec4(max(incoming,vec3(0.))*view_sky.info.w,1.);
+}
+
 fn reflected_probe(view_sky:WorldSky,n:vec3<f32>,ray:vec3<f32>,perceptual:f32)->vec4<f32> {
     if !has_glossy_probe(view_sky) {return vec4(0.);}
     // Match Bevy's specular dominant direction, handedness and mip chain.
@@ -147,12 +158,7 @@ fn reflected_probe(view_sky:WorldSky,n:vec3<f32>,ray:vec3<f32>,perceptual:f32)->
     let alpha=width*width;
     let smoothness=1.-alpha;
     let sample_dir=mix(n,ray,smoothness*(sqrt(smoothness)+alpha));
-    let local=(view_sky.probe_from_world*vec4(sample_dir,0.)).xyz;
-    if dot(local,local)<1.e-10 {return vec4(0.);}
-    let lod=width*f32(textureNumLevels(sky_specular)-1u);
-    let incoming=textureSampleLevel(sky_specular,sky_filter,local*vec3(1.,1.,-1.),lod).rgb;
-    if all(incoming<=vec3(0.)) {return vec4(0.);}
-    return vec4(max(incoming,vec3(0.))*view_sky.info.w,1.);
+    return probe_radiance(view_sky,sample_dir,width*f32(textureNumLevels(sky_specular)-1u));
 }
 
 // Same analytic split-sum approximation as bevy_pbr's F_AB without

@@ -425,9 +425,14 @@ fn pt_sample(origin: vec3<f32>, n: vec3<f32>, sun: vec3<f32>,
                 // raster material. Do not copy sky into bounced energy.
                 sky_visibility = weight * horizon;
             } else {
-                // The renderer supplies diffuse sky probes, not a directional
-                // environment map. This is a low-frequency sky approximation.
-                let sky = surface_irradiance(scene_sky, rd, rc_eval_sky_sh(rd));
+                // The second segment was already drawn from the BSDF.
+                // The sky cube contains no solar disk. Explicit sampling of
+                // the sun above the preceding surface handles it once.
+                let background = probe_radiance(scene_sky, rd, 0.);
+                var sky = background.rgb;
+                if background.w <= 0. {
+                    sky = surface_irradiance(scene_sky, rd, rc_eval_sky_sh(rd));
+                }
                 radiance += weight * sky * horizon;
             }
             break;

@@ -4669,7 +4669,7 @@ fn shade_terrain(
         let radiance = environment.map_or(&fallback.cube.texture_view, |v| &v.specular_map.texture_view);
         path_lighting::encode(
             &mut ctx, &mut pipeline, &rc, &input, &cache, &queue, &lights, offset, entity,
-            depth, normals, transmission, irradiance, &pbr,
+            depth, normals, transmission, irradiance, radiance, &pbr,
         );
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
         let col_tex = [

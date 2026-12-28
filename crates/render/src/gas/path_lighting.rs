@@ -177,6 +177,7 @@ fn trace_layout() -> BindGroupLayoutDescriptor {
                 uniform_buffer::<radiance_cache::RadianceCacheParams>(false),
             ),
             comp_entry(48, uniform_buffer::<UVec4>(false)),
+            comp_entry(50, texture_cube(filtered)),
         ],
     )
 }
@@ -315,6 +316,8 @@ struct Epoch {
     sun: Vec4,
     key: Vec4,
     sky: Vec4,
+    environment: Vec4,
+    probe_from_world: Mat4,
 }
 
 struct Previous {
@@ -481,7 +484,7 @@ impl Pass {
         let limits = device.limits();
         if !water_rays::supported(device, adapter)
             || limits.max_storage_textures_per_shader_stage < 4
-            || limits.max_sampled_textures_per_shader_stage < 11
+            || limits.max_sampled_textures_per_shader_stage < 12
             || limits.max_uniform_buffers_per_shader_stage < 5
             || limits.max_bindings_per_bind_group < 50
         {
@@ -577,6 +580,7 @@ pub(super) fn encode(
     normals: &TextureView,
     transmission: &TextureView,
     irradiance: &TextureView,
+    radiance: &TextureView,
     pbr: &terrain_pbr::TerrainPbrGpu,
 ) {
     let Some(pt) = pipeline.paths.as_mut() else {
@@ -635,6 +639,8 @@ pub(super) fn encode(
         sun: p.sun,
         key: p.key_rgb,
         sky: p.sky,
+        environment: pipeline.terrain_sky.get().info,
+        probe_from_world: pipeline.terrain_sky.get().probe_from_world,
     };
     let combat = rc.active_combat_lights != 0;
     let (cap, age) = pt.previous.as_ref().map_or((0, 0), |last| {
@@ -711,6 +717,7 @@ pub(super) fn encode(
             bg_entry(44, &rc.toroidal_sampler),
             bg_entry(47, rc.params_uniform.binding().unwrap()),
             bg_entry(48, pt.state.binding().unwrap()),
+            bg_entry(50, radiance),
         ],
     );
     let temporal_group = device.create_bind_group(
@@ -945,6 +952,8 @@ mod tests {
             sun: Vec4::ONE,
             key: Vec4::ONE,
             sky: Vec4::ONE,
+            environment: Vec4::ONE,
+            probe_from_world: Mat4::IDENTITY,
         };
         let prior = Previous {
             epoch,
@@ -963,6 +972,14 @@ mod tests {
             },
             Epoch {
                 terrain: 3,
+                ..epoch
+            },
+            Epoch {
+                environment: Vec4::Z,
+                ..epoch
+            },
+            Epoch {
+                probe_from_world: Mat4::from_rotation_y(0.2),
                 ..epoch
             },
             Epoch { props: 6, ..epoch },

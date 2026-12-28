@@ -62,6 +62,14 @@ fn path_lighting_shader_cache_and_reachable_bindings() {
                     class: ImageClass::Storage { format: StorageFormat::Rgba16Float, access },
                 } if *access == StorageAccess::STORE
             )),
+            (0, 50) => assert!(matches!(
+                kind,
+                TypeInner::Image {
+                    dim: ImageDimension::Cube,
+                    arrayed: false,
+                    class: ImageClass::Sampled { .. },
+                }
+            )),
             (0, 3 | 11 | 38 | 47 | 48) => assert_eq!(var.space, AddressSpace::Uniform),
             (0, 5 | 7 | 13 | 41) | (1, 1) => assert!(matches!(
                 var.space, AddressSpace::Storage { access } if access == StorageAccess::LOAD
@@ -81,7 +89,7 @@ fn path_lighting_shader_cache_and_reachable_bindings() {
         groups[0],
         [
             2, 3, 5, 6, 7, 11, 13, 15, 16, 17, 21, 24, 26, 28, 34, 35, 36, 37, 38, 40, 41, 42, 43,
-            44, 47, 48
+            44, 47, 48, 50
         ]
     );
     assert_eq!(groups[1], [0, 1]);
@@ -155,6 +163,7 @@ fn path_lighting_keeps_fallback_and_uses_bounded_active_terrain() {
         "(u32(lamp.color_flags.w) & 1u) == 0u",
         "material == 0u || material == 15u",
         "cycles * samples + i",
+        "probe_radiance(scene_sky, rd, 0.)",
         "ray_surface(ro, rd, PT_NEAR, reach, shadow)",
     ] {
         assert!(PATH.contains(needle), "missing path guard: {needle}");

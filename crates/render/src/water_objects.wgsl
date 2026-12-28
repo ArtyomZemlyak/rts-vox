@@ -48,9 +48,13 @@ fn reflect_opaque(origin:vec3<f32>, ray:vec3<f32>, sun:vec3<f32>,
     }
     let sky = surface_irradiance(scene_sky,n,eval_sky_sh(n));
     let lobe = reflect(ray,n);
-    let ambient = surface_irradiance(scene_sky,lobe,eval_sky_sh(lobe));
-    let ks = pt_fresnel(pt_f0(mat),dot(-ray,n));
-    let highlight = mix(ambient,sky,mat.roughness*mat.roughness)*ks;
+    let env = reflected_probe(scene_sky,n,lobe,mat.roughness);
+    let nv = dot(-ray,n);
+    var highlight = env.rgb*probe_fresnel(pt_f0(mat),nv,mat.roughness);
+    if env.w<=0. {
+        let ambient = surface_irradiance(scene_sky,lobe,eval_sky_sh(lobe));
+        highlight = mix(ambient,sky,mat.roughness*mat.roughness)*pt_fresnel(pt_f0(mat),nv);
+    }
     var lit = pt_diffuse(mat)*sky+highlight+direct+mat.emission;
     if p.energy_count.x > 0. {
         let mask = reflected_flash_mask(pos,n);

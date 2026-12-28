@@ -478,6 +478,9 @@ fn check_probe(){
     actual[5]=reflected_probe(view,x,x,.25);
     view.probe_from_world=mat4x4(vec4(-z,0.),vec4(y,0.),vec4(x,0.),vec4(0.,0.,0.,1.));
     actual[6]=reflected_probe(view,x,x,.5);
+    actual[9]=probe_radiance(view,x,0.);
+    actual[10]=probe_radiance(view,-x,0.);
+    actual[11]=probe_radiance(view,vec3(0.),0.);
     actual[7]=vec4(probe_fresnel(vec3(0.),.08,.32),1.);
     actual[8]=vec4(probe_fresnel(vec3(.04,.20,.80),.5,.5),1.);
 }
@@ -597,7 +600,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
         ..default()
     });
     let sampler = WorldSky::sampler(&device);
-    let bytes = 9 * 16;
+    let bytes = 12 * 16;
     let buf = |usage| {
         device.create_buffer(&BufferDescriptor {
             label: None,
@@ -650,6 +653,9 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
         (4, encoded(48., 160.)),
         (5, encoded(16., 64.)),
         (6, encoded(80., 96.)),
+        // A sampled path needs the two opposite, unblurred faces.
+        (9, encoded(80., 32.)),
+        (10, encoded(96., 32.)),
     ] {
         assert!(
             read(row).abs_diff_eq(want, 0.005),
@@ -658,6 +664,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
         );
     }
     assert_eq!(read(7), Vec4::W);
+    assert_eq!(read(11), Vec4::ZERO);
     let a = 2_f32.powf(-4.64) * 0.5 + 0.0425 - 0.0275 * 0.5;
     let scale = 1.04 - 0.572 * 0.5 - 1.04 * a;
     let bias = 0.022 * 0.5 - 0.04 + 1.04 * a;
