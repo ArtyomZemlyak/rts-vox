@@ -13,6 +13,8 @@
 pub(super) mod controls;
 #[path = "rail/coupler.rs"]
 mod coupler;
+#[path = "rail/deck_pick.rs"]
+mod deck_pick;
 #[path = "rail/turnout.rs"]
 mod turnout;
 
@@ -273,6 +275,7 @@ impl RailPlanner {
 
 #[derive(Resource, Default)]
 struct RailRenderState {
+    pick_decks: deck_pick::DeckHits,
     generation: Option<u64>,
     last_geom_sig: u64,
     last_signal_sig: u64,
@@ -1179,6 +1182,7 @@ fn sync_rail_meshes(
 
         let mut signals = RawTriBuf::default();
         if geom_dirty {
+            state.pick_decks.rebuild(pr_ref, lane_pitch);
             let mut bed = RawTriBuf::default();
             let mut steel = RawTriBuf::default();
             let mut xray = RawTriBuf::default();
@@ -1549,7 +1553,9 @@ fn emit_rail_vfx(
 /// the horizontal plane `y = target_y` so players can lay tracks inside excavated rock tunnels beneath
 /// solid mountain roofs! Also auto-detects open tunnel headroom at `wp0_y` when the surface hit is
 /// above an excavated gallery.
+#[allow(clippy::too_many_arguments)]
 fn cursor_terrain_point(
+    decks: Option<&deck_pick::DeckHits>,
     sim: &BlastRange,
     window: &Window,
     camera: &Camera,
@@ -1617,6 +1623,12 @@ fn cursor_terrain_point(
                 }
             }
         }
+    }
+
+    // Height lock and automatic gallery projection always win. Otherwise
+    // an elevated deck may be in front of the first terrain voxel.
+    if let Some(point) = decks.and_then(|d| d.pick(ray.origin, *ray.direction, raw)) {
+        return Some(point);
     }
 
     let y = if from_voxel_hit
@@ -1757,6 +1769,7 @@ fn find_target_deck_and_slot(
 /// - `[`/`]` (`Shift+[/]`) with a `RailDepot` selected: adjust car lanes (`1..=depot`) & deck slots (`2..=4`)
 #[allow(clippy::too_many_arguments)]
 fn handle_rail_planner_input(
+    rendered: Option<Res<RailRenderState>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut planner: ResMut<RailPlanner>,
@@ -1852,7 +1865,12 @@ fn handle_rail_planner_input(
             .single()
             .ok()
             .zip(cameras.single().ok())
-            .and_then(|(w, (cam, tf))| cursor_terrain_point(&scene.sim, w, cam, tf, lock_y, auto_tunnel_y))
+            .and_then(|(w, (cam, tf))| {
+                let hits = rendered.as_deref()
+                    .filter(|state| state.generation == Some(scene.generation))
+                    .map(|state| &state.pick_decks);
+                cursor_terrain_point(hits, &scene.sim, w, cam, tf, lock_y, auto_tunnel_y)
+            })
     } else {
         None
     };
