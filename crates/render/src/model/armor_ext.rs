@@ -1068,12 +1068,16 @@ mod tests {
         if incident {
             // Exercise the textured roughness and both alpha-mask passes on
             // the tagged crown, alongside opaque armor and a blended shield.
-            let leaves = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-                base_color_texture: Some(grain.clone()),
-                metallic_roughness_texture: Some(faction_orm.clone()),
-                alpha_mode: AlphaMode::Mask(0.42),
-                ..default()
-            });
+            // Both slots in StandardMaterial require a 2D view. The
+            // faction ORM is an array reserved for ArmorExt's own slots.
+            let leaves = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color_texture: Some(grain.clone()),
+                    metallic_roughness_texture: Some(grain.clone()),
+                    alpha_mode: AlphaMode::Mask(0.42),
+                    ..default()
+                });
             world.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(leaves),
@@ -1236,6 +1240,7 @@ mod tests {
         let mut blend_depth_ortho_ok = false;
         for frame in 0..20 {
             app.update();
+            assert!(app.should_exit().is_none(), "renderer exited at frame {frame}");
             let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
             for pipeline in cache.pipelines() {
                 let PipelineDescriptor::RenderPipelineDescriptor(d) = &pipeline.descriptor else {
