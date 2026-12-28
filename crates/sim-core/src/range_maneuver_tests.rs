@@ -138,13 +138,20 @@ fn tracked_recovery_checks_the_bypass_itself_when_the_wreck_sheds_debris() {
         }
         assert!(
             !detour(&mut m, &spill),
-            "{kind:?} accepted both obstructed turns"
+            "{kind:?} accepted a blocked bypass {:?}, partial={}",
+            m.path,
+            m.partial_path
         );
         assert!(m.path.is_empty());
         assert!(detour(&mut m, &rubble), "{kind:?} ignored an open bypass");
         assert_eq!(m.destination, Some(goal));
         assert!(!m.searching());
         assert!(m.path.iter().any(|p| (p[1] - 800).abs() > 20));
+        assert!(
+            m.path.last().is_some_and(|p| p[0] > 824),
+            "{kind:?} stopped on the near side of the wreck {:?}",
+            m.path
+        );
         for tick in 0..1200 {
             m.allow_start(false);
             m.step(

@@ -6888,6 +6888,13 @@ impl Motion {
             // destination is retained; its continuation uses normal routing.
             if (0..2).all(|axis| (to[axis] - path.last().unwrap()[axis]).abs() <= self.navigation.global_min_distance) {
                 path.push(to);
+            } else if tracked_retry {
+                // A partial route along the near face can be clear all the
+                // way to its last corner but still lead straight back into
+                // this hull. Test the exit against the original blocker.
+                // Other obstacles on a long order remain for the next plan.
+                let exit = path.last().unwrap().map(Fx::from_int);
+                if intersects(exit, end, single_box).is_some() { continue; }
             }
             if path.iter().any(|p| p[0] < EDGE || p[1] < EDGE
                 || p[0] >= w.nx as i32 - EDGE || p[1] >= w.nz as i32 - EDGE) { continue; }
