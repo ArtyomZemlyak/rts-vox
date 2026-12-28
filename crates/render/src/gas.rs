@@ -481,7 +481,11 @@ impl ExtractResource for GasInput {
             metric_words: source.metric_words.clone(),
             prop_mask: source.prop_mask.clone(),
             canopy: source.canopy.clone(),
-            ground_history: source.ground_history.extracted(),
+            ground_history: if source.terrain_valid {
+                source.ground_history.extracted()
+            } else {
+                default()
+            },
             ground_survey: source.ground_survey.clone(),
             fringe_light: source.fringe_light.clone(),
             sun_rows: source.sun_rows.clone(),
@@ -595,6 +599,7 @@ impl GasInput {
 
     pub fn invalidate_terrain(&mut self) {
         self.terrain_valid = false;
+        self.ground_history = default();
     }
 
     pub fn publish_terrain(&mut self, spans: impl IntoIterator<Item = std::ops::Range<usize>>) {

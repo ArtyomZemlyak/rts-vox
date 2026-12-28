@@ -286,6 +286,15 @@ mod tests {
         let last = h.extracted();
         h.sync(&other, 1, v, false);
         assert_eq!(delta(&h, &last), [(BASE, 2)]);
+
+        // A load can spend several frames waiting for the new window.
+        let mut gas = crate::gas::GasInput {
+            ground_history: last.clone(),
+            ..Default::default()
+        };
+        gas.invalidate_terrain();
+        assert!(!gas.ground_history.active());
+        assert_eq!(delta(&gas.ground_history, &last), [(BASE, 2)]);
     }
 
     #[test]
@@ -348,6 +357,19 @@ mod tests {
                 "{i} -> {x} {z}"
             );
         }
+    }
+
+    #[test]
+    fn high_cut_exposes_only_the_visible_depth_below_the_window_ceiling() {
+        let wgsl = include_str!("../terrain_relief.wgsl");
+        assert!(wgsl.contains("let ceiling=min(original,y_ceil);"));
+        assert!(wgsl.contains("if top<ceiling {loss=ceiling-top;}"));
+        let visible = |base: u32, top: u32, end| base.min(end).saturating_sub(top);
+        assert_eq!(visible(70, 64, 64), 0);
+        assert_eq!(visible(70, 50, 64), 14);
+        assert_eq!(visible(64, 50, 64), 14);
+        assert_eq!(visible(70, 50, 96), 20);
+        assert_eq!(visible(48, 50, 64), 0);
     }
 
     #[test]

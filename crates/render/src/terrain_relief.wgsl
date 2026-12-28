@@ -92,9 +92,11 @@ fn relief_columns(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_i
                 let original=generated_soil_height(world_xz);
                 var loss=0u;
                 if original!=0u {
-                    // Absolute, including the first frame after a load or a
-                    // camera jump. Ignore sections clipped by this Y window.
-                    if original<=y_ceil && top<original {loss=original-top;}
+                    // An uncut slope clipped at the top of the window
+                    // has no exposed loss. A cut reaching down into it
+                    // still exposes the part below the clipping plane.
+                    let ceiling=min(original,y_ceil);
+                    if top<ceiling {loss=ceiling-top;}
                 } else {
                     // No reference page yet, or a non-surveyed generator.
                     let old=bricks[at];
