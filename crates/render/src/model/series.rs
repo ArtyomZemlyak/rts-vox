@@ -9,6 +9,11 @@ use crate::look;
 use modding::range::RangeUnitKind;
 use std::sync::OnceLock;
 
+#[path = "series/hardware.rs"]
+mod hardware;
+#[path = "series/rail.rs"]
+mod rail;
+
 const HULL: u8 = 254;
 const UPPER: u8 = 255;
 const PAD: u8 = 4;
@@ -22,14 +27,14 @@ struct Assembly {
 }
 
 #[cfg(feature = "foundry")]
-fn data(_kind: RangeUnitKind) -> &'static [u8] {
-    // Under Foundry every playable unit is served by external VXM1/VXM2 packs;
-    // omitting the legacy 32.40 MB VXF series keeps blast.exe lean.
+fn fleet_data(_kind: RangeUnitKind) -> &'static [u8] {
+    // Foundry replaces the original Classic fleet, but the variable-width
+    // rolling stock keeps its procedural bodies in both builds.
     &[]
 }
 
 #[cfg(not(feature = "foundry"))]
-fn data(kind: RangeUnitKind) -> &'static [u8] {
+fn fleet_data(kind: RangeUnitKind) -> &'static [u8] {
     macro_rules! assets {
         ($($tag:ident),* $(,)?) => {
             match kind {
@@ -81,6 +86,10 @@ fn data(kind: RangeUnitKind) -> &'static [u8] {
         Crawler,
         SkobaDrone,
     )
+}
+
+fn data(kind: RangeUnitKind) -> &'static [u8] {
+    rail::asset(kind).unwrap_or_else(|| fleet_data(kind))
 }
 
 /// Coarse-to-fine coordinates on a signed, 1/256-cell subgrid. Padding
@@ -223,6 +232,12 @@ pub fn draw(
     dent: impl Fn(Cell) -> f32,
     selected: Option<&[Cell]>,
 ) {
+    if rail::asset(kind).is_some() {
+        if segment.is_none() && !upper {
+            rail::draw(kind, body, pivot, tint, buffers, present, dent, selected);
+        }
+        return;
+    }
     let tag = match segment {
         Some(255) => HULL,
         Some(i) => i as u8,
@@ -275,11 +290,14 @@ mod tests {
                 assert!(pack.matches(&u.body));
                 continue;
             }
-            if kind.is_rail() {
-                // Modular railway rolling stock & custom-width decks/depots are procedural
-                // voxel templates (`voxel::unit::rail_*`), not static foundry GLB assemblies.
+            if kind.is_rail() && rail::asset(kind).is_none() {
+                // Rail buildings have no VXF. Check the four moving bodies below
+                // as well as their variable-width variants in rail::tests.
                 let u = RangeUnit::of_kind(kind, [0; 3]);
-                assert!(u.body.solid_count() > 0, "{kind:?} procedural template is empty");
+                assert!(
+                    u.body.solid_count() > 0,
+                    "{kind:?} procedural template is empty"
+                );
                 continue;
             }
             let unit = RangeUnit::of_kind(kind, [0; 3]);

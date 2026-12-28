@@ -212,8 +212,8 @@ def encode(group, pieces, used, report):
     return data
 
 
-def build(root, out, kind, glb_out=None, glb_in=None):
-    if kind not in ART:
+def build(root, out, kind, glb_out=None, glb_in=None, *, artist=sculpt):
+    if artist is sculpt and kind not in ART:
         raise ValueError(f"No registered rig for {kind}")
     groups = []
     rig = list(load(root, kind))
@@ -225,10 +225,12 @@ def build(root, out, kind, glb_out=None, glb_in=None):
         drawing = []
         proposal = {"designed": 0, "out_of_bounds": 0, "unseated": 0}
         for group in rig:
-            pieces, _ = anchored(group, sculpt(kind, group), proposal)
+            pieces, _ = anchored(group, artist(kind, group), proposal)
             loose = fleet_mounts.unsupported(pieces, group.cells)
             proposal["unseated"] += len(loose)
             drawing.append((group, [p for i, p in enumerate(pieces) if i not in loose]))
+        if artist is not sculpt and (proposal["out_of_bounds"] or proposal["unseated"]):
+            raise ValueError(f"{kind}: incomplete equipment registration {proposal}")
         fleet_glb.export(path, spec, drawing)
         print(
             f"{kind}: {proposal['out_of_bounds']} outside, {proposal['unseated']} loose culled",
