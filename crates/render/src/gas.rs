@@ -6137,6 +6137,14 @@ mod lighting_tests {
         assert!(draw.contains("fn horizon_sky_radiance("));
         assert!(draw.contains("smoothstep(0.0,0.018,-rd.y)"));
         assert!(draw.contains("let stride=3.5;"));
+        let terrain = draw.split_once("@fragment fn terrain_fragment(").unwrap().1;
+        let kernel = terrain.find("geometric_kernel(normal,sid_raw)").unwrap();
+        assert!(kernel < terrain.find("discard;").unwrap());
+        assert!(draw.contains("f32(sid&47u)"));
+        assert!(draw.contains("select(0.,dot(dx.xyz,dx.xyz),dx.w==0.)"));
+        assert!(draw.contains("select(0.,dot(dy.xyz,dy.xyz),dy.w==0.)"));
+        assert!(draw.contains("sqrt(sqrt(clamp(base*base+normal_variance"));
+        assert!(terrain.contains("normal_variance,terrain_reflection);"));
         assert!(draw.contains("terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light)"));
         assert!(draw.contains("specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.)"));
         assert!(include_str!("fragment_shade.wgsl").contains("spec_brdf * specular_sun(sun_colour, shared_light)"));

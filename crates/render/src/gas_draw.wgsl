@@ -3595,17 +3595,21 @@ fn terrain_pbr_specular(
     px_fp:f32,
     sky_occ:f32,
     solar:vec3<f32>,
+    normal_variance:f32,
     local_hit:vec4<f32>,
 )->TerrainSpecular {
     if m==4u || pbr.f0<=0. {return TerrainSpecular(vec3(0.),0.,vec2(0.));}
     let n=pbr.normal;
     let nl=saturate(dot(n,sun));
     let nv=max(0.04,saturate(dot(n,v)));
-    // Broaden roughness with true projected pixel footprint and raise the distant floor
-    // so wet puddles and rocky slopes never strobe during camera motion.
-    let fp_var=clamp(px_fp*0.032,0.0,0.42);
-    let dist_floor=mix(0.10,0.24,smoothstep(0.35,2.0,px_fp));
-    let perc_r=max(sqrt(clamp(pbr.roughness*pbr.roughness+fp_var,0.014,0.96)),dist_floor);
+    // The texture pyramid already includes the distribution of unresolved
+    // normal-map slopes. Filter only the additional geometric variation
+    // in the pixel. A flat steel plate should remain steel at any zoom.
+    let base=pbr.roughness*pbr.roughness;
+    let filtered=sqrt(sqrt(clamp(base*base+normal_variance,.0016,1.)));
+    let legacy=max(sqrt(clamp(base+clamp(px_fp*.032,0.,.42),.014,.96)),
+                   mix(.10,.24,smoothstep(.35,2.,px_fp)));
+    let perc_r=select(legacy,filtered,p.world_quality.z>.5);
     let alpha=perc_r*perc_r;
     let a2=max(alpha*alpha,0.0016);
 
@@ -4220,7 +4224,7 @@ fn divide_rock(pos:vec3<f32>,normal:vec3<f32>,d:WorldDerivs)->DivideRock {
 // A separate, sunlit backdrop. No dynamic terrain stamps, live sky rays,
 // material IDs from the scene or recycled pages outside of play.
 fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
-                    px:vec2<i32>,foot:f32,d:WorldDerivs)->vec3<f32> {
+                    px:vec2<i32>,foot:f32,d:WorldDerivs,normal_variance:f32)->vec3<f32> {
     let size=vec2(1.)/p.survey_grid.xy;
     let away=length(pos.xz-clamp(pos.xz,vec2(0.),size));
     let fp=max(.05,foot)/sqrt(max(.09,-dot(n,rd)));
@@ -4514,7 +4518,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         let material=TerrainPbr(albedo,lit_n,roughness,f0,ao,0.,micro_sh,0.);
         let key=specular_sun(solar,scene_sky.info.x>0.);
         let spec=terrain_pbr_specular(8u,material,-rd,sun,spec_vis*cloud_vis,
-                                      ambient,near_fp,sky_access,key,vec4(0.));
+                                      ambient,near_fp,sky_access,key,normal_variance,vec4(0.));
         let sun_lit=albedo*(solar*direct*scatter*cloud_vis);
         let indirect=max(radiance-sun_lit,vec3(0.));
         radiance-=indirect*spec.reflected.x+sun_lit*spec.reflected.y;
@@ -4538,16 +4542,29 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     return vec3(a)/(vec3(1.)-(1.-a)*reflectance);
 }
 
+// Tokuyoshi & Kaplanyan (JCGT 2021), isotropic projected NDF.
+fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
+    // All four lanes evaluate before any discard. Do not mix the normal
+    // across material, sky, or inner/outer terrain boundaries.
+    let current=vec4(n,f32(sid&47u));
+    let dx=dpdxFine(current);
+    let dy=dpdyFine(current);
+    let spread=select(0.,dot(dx.xyz,dx.xyz),dx.w==0.)
+             +select(0.,dot(dy.xyz,dy.xyz),dy.w==0.);
+    return min(.18,.15915494*spread);
+}
+
 @fragment fn terrain_fragment(input:In)->TerrainOut {
     let px=vec2<i32>(input.position.xy);
     let d=textureLoad(depth,px,0);
+    let normal=textureLoad(normals,px,0).xyz*2.0-vec3(1.0);
+    let sid_raw=textureLoad(surface_id,px,0).x;
+    let normal_variance=geometric_kernel(normal,sid_raw);
     if d<=0.0 {discard;}
     let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
     let near=p.world_from_clip*vec4(ndc,1.0,1.0);
     let opaque=p.world_from_clip*vec4(ndc,d,1.0);
     let pos=opaque.xyz/opaque.w;
-    let normal=textureLoad(normals,px,0).xyz*2.0-vec3(1.0);
-    let sid_raw=textureLoad(surface_id,px,0).x;
     let m=sid_raw&15u;
     if m==0u || m==15u {discard;}
     let metric_mode=u32(p.look.y);
@@ -4575,7 +4592,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     let v=safe_direction(ray_origin-pos);
     if (sid_raw&32u)!=0u {
         let deriv=world_plane_derivs(near,opaque,pos,normal,full_dims,gi_footprint);
-        let raw=exterior_surface(pos,safe_direction(normal),-v,sun,px,gi_footprint,deriv);
+        let raw=exterior_surface(pos,safe_direction(normal),-v,sun,px,gi_footprint,deriv,normal_variance);
         let w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
         let plan=dot(w,w)<.25;
         var outside=physical_aerial_haze(raw,pos,ray_origin,sun,p.sun.w,p.sky,vertical_scale,plan);
@@ -4891,7 +4908,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     var lit=c*(ambient+gi_bounce+solar*(diffuse*scatter));
     var film_gain=0.;
     if !section_face {
-        let spec=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light),terrain_reflection);
+        let spec=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light),normal_variance,terrain_reflection);
         lit+=spec.radiance-c*((ambient+gi_bounce)*spec.reflected.x
             +solar*(diffuse*scatter*spec.reflected.y));
         film_gain=spec.film_gain;
@@ -5844,7 +5861,7 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
         let solar_h=surface_sun(scene_sky,plain,sun);
         let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0,0.0,1.0,0.);
         let spec=terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,
-            specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.),vec4(0.));
+            specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.),0.,vec4(0.));
         let lit=albedo*(ambient*(1.-spec.reflected.x)
             +solar_h*max(0.0,sun.y)*vis_h*(1.-spec.reflected.y))+spec.radiance;
         let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
