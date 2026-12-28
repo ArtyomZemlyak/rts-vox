@@ -799,10 +799,12 @@ impl Plugin for FoliagePlugin {
         if !app.world().contains_resource::<Assets<Shader>>() {
             app.init_asset::<Shader>();
         }
-        let mut shader = Shader::from_wgsl(
+        // Use the same opt-in inspection path as the terrain and mist passes.
+        let source = render::gas::world_shader_source(
+            "bin/blast/grass/foliage_ext.wgsl",
             include_str!("foliage_ext.wgsl"),
-            "embedded/foliage_ext.wgsl",
         );
+        let mut shader = Shader::from_wgsl(source, "embedded/foliage_ext.wgsl");
         shader.validate_shader = ValidateShader::Enabled;
         app.world_mut()
             .resource_mut::<Assets<Shader>>()

@@ -5143,6 +5143,17 @@ fn capture(
         scene.wait += 1;
         if scene.captured < world_bindings::camera_count() {
             if scene.wait as usize >= world_bindings::camera_delay(scene.captured) {
+                if std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
+                    let [x, y, z] = gas.window.origin;
+                    println!(
+                        "TERRAIN_FRAME index={} origin={x},{y},{z} high={} ready={} distant={} quality={}",
+                        scene.captured,
+                        gas.window.span(1).end,
+                        streaming.at_camera_target(gas.window),
+                        gas.params.distant.w,
+                        gas.params.world_quality.z,
+                    );
+                }
                 let path = format!("{dir}/{:04}.png", scene.captured);
                 commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
                 scene.captured += 1;
