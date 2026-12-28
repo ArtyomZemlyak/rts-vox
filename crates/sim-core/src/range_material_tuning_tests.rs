@@ -133,7 +133,7 @@ fn material_properties_hash_and_restore_with_all_motion_and_debris_combinations(
                     );
                     assert_ne!(r.state_hash(), stock_hash);
                     let bytes = r.snapshot();
-                    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 56);
+                    assert_eq!(crate::blast::snapshot_economy_version(&bytes), 56);
                     let restored = BlastRange::restore(r.config, &bytes).unwrap();
                     assert_eq!(bytes, restored.snapshot());
                     assert_eq!(
@@ -150,7 +150,8 @@ fn material_properties_hash_and_restore_with_all_motion_and_debris_combinations(
 
 #[cfg(test)]
 fn prefix(bytes: &[u8]) -> usize {
-    let mut s = Scan::new(&bytes[8..]);
+    let start = crate::blast::snapshot_payload_offset(bytes);
+    let mut s = Scan::new(&bytes[start..]);
     s.u32();
     s.bool();
     s.bool();
@@ -194,7 +195,7 @@ fn density_changes_preserve_stock_validate_inputs_and_keep_history_after_reset()
         r.matter.save(&mut after);
         assert_eq!(matter.v, after.v, "command must not revalue or sink stock");
         let bytes = r.snapshot();
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 57);
+        assert_eq!(crate::blast::snapshot_economy_version(&bytes), 57);
         assert_eq!(
             bytes,
             BlastRange::restore(r.config, &bytes).unwrap().snapshot()
@@ -228,7 +229,8 @@ fn density_prelude_rejects_invalid_density_masks_and_legacy_reinterpretation() {
         assert!(BlastRange::restore(r.config, &bad).is_none());
     }
     let mut old = bytes.clone();
-    old[8..12].copy_from_slice(&56u32.to_le_bytes());
+    let version = crate::blast::snapshot_payload_offset(&old);
+    old[version..version + 4].copy_from_slice(&56u32.to_le_bytes());
     assert!(BlastRange::restore(r.config, &old).is_none());
     for end in at..at + 13 {
         assert!(BlastRange::restore(r.config, &bytes[..end]).is_none());
@@ -511,7 +513,10 @@ fn density_body_melt_fracture_and_annihilation_use_original_stock_quantities_and
         assert_eq!(r.matter.debris.fragments.len(), 2);
         for f in &r.matter.debris.fragments {
             assert_eq!(r.matter.economy.ledger.held(f.held), 785);
-            assert_eq!(f.mass_g, 7850);
+            // The stock ledger accounts per cell, but physical mass scales
+            // with the source volume. Foundry and classic have different pitches.
+            assert_eq!(f.mm, r.units[0].body.mm);
+            assert_eq!(f.mass_g, 7850 * u64::from(f.mm).pow(3) / 1_000_000);
         }
         assert_eq!(
             r.matter

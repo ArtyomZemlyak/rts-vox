@@ -40,7 +40,20 @@ RAIL_SIM_FILTERS = [
     "rail_preview_grades_keep_the_parent_ramp_on_both_sides_of_a_switch",
 ]
 
+# The optional Foundry catalog adds a header and can change the physical
+# voxel pitch. Exercise the same byte corruption and mass tests with both.
+TUNING_FILTERS = [
+    "material_tuning::tests::", "motion_tuning::tests::", "debris_tuning::tests::",
+    "weapon_configuration_snapshot_owns", "weapon_configuration_applied_snapshot_rejects",
+    "a_range_restored_mid_search", "a_corridor_larger_than_a_full_tick",
+    "wet_ground_wakes_once_across_a_full_scene_snapshot",
+]
+
 SUITES = {
+    "tuning-snapshots": [
+        ("sim-core", "lib", TUNING_FILTERS),
+        ("sim-core", "lib", TUNING_FILTERS, ("foundry",)),
+    ],
     "railway": [
         ("fx", "lib", ["rail::tests::"]),
         ("modding", "lib", ["rail::"]),

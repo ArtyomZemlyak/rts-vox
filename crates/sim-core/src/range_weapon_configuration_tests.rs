@@ -146,7 +146,7 @@ fn weapon_configuration_snapshot_owns_constructor_and_live_config_with_every_tun
                     Outcome::Applied
                 );
                 let bytes = r.snapshot();
-                assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 58);
+                assert_eq!(crate::blast::snapshot_economy_version(&bytes), 58);
                 let mut wrong = stock();
                 wrong.edits_per_tick = 1;
                 wrong.unit_ablation_resistance = 0;
@@ -208,31 +208,38 @@ fn weapon_configuration_applied_snapshot_rejects_bad_configs_prefixes_and_trunca
     c.energy += 1;
     r.execute_command(Command::ConfigureWeapon { config: c });
     let bytes = r.snapshot();
-    let mut s = Scan::new(&bytes[18..]);
-    load(&mut s).unwrap();
-    let current = bytes.len() - s.left();
-    load(&mut s).unwrap();
+    let start = crate::blast::snapshot_payload_offset(&bytes);
+    let mut s = Scan::new(&bytes[start..]);
+    assert_eq!(s.u32(), 58);
+    s.bool();
+    s.bool();
+    s.u32();
+    let first = bytes.len() - s.left();
+    for expected in [r.weapon_initial, r.config] {
+        let begin = bytes.len() - s.left();
+        let mut decoded = load(&mut s).unwrap();
+        assert_eq!(decoded, expected);
+        // Reserializing only this field's owner handles all optional soil
+        // and material extensions while preserving the rest of the snapshot.
+        decoded.energy = 0;
+        assert!(decoded.validate().is_err());
+        let mut invalid = Blob::new();
+        save(&decoded, &mut invalid);
+        let mut bad = bytes.clone();
+        bad[begin..bytes.len() - s.left()].copy_from_slice(&invalid.v);
+        assert!(BlastRange::restore(stock(), &bad).is_none());
+    }
     let after_configs = bytes.len() - s.left();
     assert!(s.bool());
     s.u8s();
+    assert!(s.ok());
     let prefix = bytes.len() - s.left();
-    let depth_prefix = if c.soil_depth_cost == 0 && c.soil_fracture_milli == 1000 {
-        0
-    } else {
-        9
-    };
-    for at in [18 + depth_prefix + 18, current + depth_prefix + 18] {
-        // energy is a gameplay value.
-        let mut bad = bytes.clone();
-        bad[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
-        assert!(BlastRange::restore(stock(), &bad).is_none());
-    }
     for at in [prefix, prefix + 1, prefix + 2] {
         let mut bad = bytes.clone();
         bad[at] = 2;
         assert!(BlastRange::restore(stock(), &bad).is_none(), "prefix {at}");
     }
-    for end in 18..=after_configs {
+    for end in first..=after_configs {
         assert!(BlastRange::restore(stock(), &bytes[..end]).is_none());
     }
 }
