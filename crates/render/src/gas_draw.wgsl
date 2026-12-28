@@ -3595,6 +3595,7 @@ fn terrain_pbr_specular(
     px_fp:f32,
     sky_occ:f32,
     solar:vec3<f32>,
+    local_hit:vec4<f32>,
 )->TerrainSpecular {
     if m==4u || pbr.f0<=0. {return TerrainSpecular(vec3(0.),0.,vec2(0.));}
     let n=pbr.normal;
@@ -3670,6 +3671,10 @@ fn terrain_pbr_specular(
     }
     let env_gain=fresnel*pbr.ao*sky_occ;
     spec_out+=env_col*env_gain;
+    if local_hit.w>0. {
+        let delta=local_reflection_delta(local_hit,env_col,planar_sky,film_share,sky_occ,perc_r);
+        spec_out+=delta*(fresnel*pbr.ao);
+    }
     return TerrainSpecular(spec_out,film_share*env_gain*planar_y,energy);
 }
 
@@ -4509,7 +4514,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         let material=TerrainPbr(albedo,lit_n,roughness,f0,ao,0.,micro_sh,0.);
         let key=specular_sun(solar,scene_sky.info.x>0.);
         let spec=terrain_pbr_specular(8u,material,-rd,sun,spec_vis*cloud_vis,
-                                      ambient,near_fp,sky_access,key);
+                                      ambient,near_fp,sky_access,key,vec4(0.));
         let sun_lit=albedo*(solar*direct*scatter*cloud_vis);
         let indirect=max(radiance-sun_lit,vec3(0.));
         radiance-=indirect*spec.reflected.x+sun_lit*spec.reflected.y;
@@ -4668,6 +4673,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     var gi_bounce_raw=vec3(0.0);
     var gi_sun_vis= -1.0;
     var path_weight=0.;
+    var terrain_reflection=vec4(0.);
     var terrain_visibility=1.0;
     var bounce_sky=vec3(0.);
     var bounce_sun=vec3(0.);
@@ -4679,6 +4685,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
         gi_bounce_raw=gi.bounce;
         gi_sun_vis=gi.sun_vis;
         path_weight=gi.path_weight;
+        terrain_reflection=gi.reflection;
     }
     // The achromatic horizon limits irradiance, not the hue of nearby
     // transmittance that drives the understorey material.
@@ -4884,7 +4891,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     var lit=c*(ambient+gi_bounce+solar*(diffuse*scatter));
     var film_gain=0.;
     if !section_face {
-        let spec=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light));
+        let spec=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light),terrain_reflection);
         lit+=spec.radiance-c*((ambient+gi_bounce)*spec.reflected.x
             +solar*(diffuse*scatter*spec.reflected.y));
         film_gain=spec.film_gain;
@@ -5837,7 +5844,7 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
         let solar_h=surface_sun(scene_sky,plain,sun);
         let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0,0.0,1.0,0.);
         let spec=terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,
-            specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.));
+            specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.),vec4(0.));
         let lit=albedo*(ambient*(1.-spec.reflected.x)
             +solar_h*max(0.0,sun.y)*vis_h*(1.-spec.reflected.y))+spec.radiance;
         let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;

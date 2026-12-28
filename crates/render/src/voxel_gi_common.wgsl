@@ -193,11 +193,33 @@ fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code:
 }
 
 // One cross-bilateral reconstruction for the exposed surface and the bed below water.
+// Meshes use their prepass roughness band. The terrain prepass only has
+// the physical voxel material. Choose a proposal here and keep continuous
+// roughness, surface normals and Fresnel at the final shaded sample.
+fn gi_reflection_band(m:u32,packed:f32)->u32 {
+    if m == 0u || m == 15u {return u32(round(saturate(packed)*3.));}
+    if m == 4u || m == 5u {return 3u;}
+    if m == 3u || m == 9u || m == 10u || m == 11u {return 1u;}
+    return 2u;
+}
+
+// Incoming local radiance is premultiplied by hit coverage. Leave the
+// exact planar placeholder for the full-resolution wet-film pass and
+// subtract only the non-planar environment displaced by the hit.
+fn local_reflection_delta(hit:vec4<f32>,env:vec3<f32>,planar:vec3<f32>,
+                          share:f32,sky_occ:f32,rough:f32)->vec3<f32> {
+    let fraction=1.-saturate(share);
+    let sky=max(vec3(0.),env-planar*share);
+    let weight=1.-smoothstep(.42,.70,rough);
+    return weight*(fraction*hit.rgb-sky*sky_occ*saturate(hit.w));
+}
+
 struct VoxelGiSun {
     sky_filter:vec3<f32>,
     bounce:vec3<f32>,
     sun_vis:f32,
     path_weight:f32,
+    reflection:vec4<f32>,
 };
 fn resolve_voxel_gi(
     px:vec2<i32>,
@@ -230,6 +252,10 @@ fn resolve_voxel_gi(
     // A quarter of a material code encodes trust in the traced light.
     // The base producer writes integer codes, including for all diagnostics.
     var path_acc=vec2(0.);
+    // The ordinary GI field ends at layer 1. Only a completed path
+    // resolve binds the third, premultiplied local reflection layer.
+    let specular=textureNumLayers(gi_input)>2u && m!=0u && m!=15u;
+    var local=vec4(0.);
     var sun_acc=0.0;
     var sun_w_sum=0.0;
     var sun_fb=vec2(0.0);
@@ -251,6 +277,9 @@ fn resolve_voxel_gi(
                 sky_acc+=s_sky.xyz*bw;
                 bounce_acc+=s_bounce.xyz*bw;
                 path_acc+=confidence*vec2(bw,1.);
+                if specular && confidence>0. {
+                    local+=textureLoad(gi_input,hp_k,2,0)*bw;
+                }
                 w_sum+=bw;
                 fb_sky+=s_sky.xyz;
                 fb_bounce+=s_bounce.xyz;
@@ -279,6 +308,10 @@ fn resolve_voxel_gi(
             sky_acc+=s_sky.xyz*w;
             bounce_acc+=s_bounce.xyz*w;
             path_acc+=confidence*vec2(w,qual);
+            if specular && confidence>0. && ndot>.978 {
+                let w_normal=smoothstep(.978,.999,ndot);
+                local+=textureLoad(gi_input,hp_k,2,0)*(w*w_normal);
+            }
             w_sum+=w;
             fb_sky+=s_sky.xyz*qual;
             fb_bounce+=s_bounce.xyz*qual;
@@ -297,14 +330,15 @@ fn resolve_voxel_gi(
                        visibility.y>1e-4 && p.world_quality.x>0.5);
     if w_sum>1e-4 {
         let inv_w=1.0/w_sum;
-        return VoxelGiSun(sky_acc*inv_w,bounce_acc*inv_w,out_sun,saturate(path_acc.x*inv_w));
+        return VoxelGiSun(sky_acc*inv_w,bounce_acc*inv_w,out_sun,saturate(path_acc.x*inv_w),
+                          local/max(.5,w_sum));
     }
     if fb_w>1e-4 {
         let inv_fb=1.0/fb_w;
-        return VoxelGiSun(fb_sky*inv_fb,fb_bounce*inv_fb,out_sun,saturate(path_acc.y*inv_fb));
+        return VoxelGiSun(fb_sky*inv_fb,fb_bounce*inv_fb,out_sun,saturate(path_acc.y*inv_fb),vec4(0.));
     }
     // A subpixel gun barrel need not pay for a full GI march on a miss.
-    if m==0u {return VoxelGiSun(vec3(1.0),vec3(0.0),-1.0,0.);}
+    if m==0u {return VoxelGiSun(vec3(1.0),vec3(0.0),-1.0,0.,vec4(0.));}
     let gi=voxel_sky_and_bounce(pos,normal,sun,m);
-    return VoxelGiSun(gi.sky_filter,gi.bounce,-1.0,0.);
+    return VoxelGiSun(gi.sky_filter,gi.bounce,-1.0,0.,vec4(0.));
 }

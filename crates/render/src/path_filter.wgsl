@@ -92,7 +92,7 @@ fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, band: u32, pitc
     var reflection = missing;
     let reflection_age = (u32(guide.w) >> 12u) + 1u;
     let reflection_limit = reprojection.flags.y >> 2u;
-    if reflection_age <= reflection_limit && material == 0u && band < 3u && ((u32(guide.w) >> 4u) & 3u) == band
+    if reflection_age <= reflection_limit && band < 3u && ((u32(guide.w) >> 4u) & 3u) == band
        && dot(old_n,normal) > .986 {
         let c = p.world_from_clip[2];
         let h = reprojection.previous_world[2];
@@ -120,7 +120,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
     let material = select(surface, 0u, surface == 15u);
     let normal_sample = textureLoad(temporal_normals, fp, 0);
     let n = safe_direction(normal_sample.xyz * 2. - vec3(1.));
-    let band = u32(round(saturate(normal_sample.w)*3.));
+    let band = gi_reflection_band(material,normal_sample.w);
     let ndc = pt_ndc(hp,pitch);
     let pos = pt_unproject(ndc,depth_value,p.world_from_clip);
     if !(depth_value > 0.) || (encoded & 32u) != 0u || !all(abs(pos) < vec3(1e6)) || !(dot(n,n) > .99) {
@@ -187,6 +187,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     var face_sky = vec4(1.,1.,1.,-1.);
     var face_bounce = vec4(0.);
     var face_reflection = vec4(0.);
+    var ground_reflection = vec4(0.);
     if original_sky.w >= .5 && own.x > 0. {
         let ndc = pt_ndc(hp,pitch);
         let pos = pt_unproject(ndc,own.x,p.world_from_clip);
@@ -222,7 +223,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
                 let quality = spatial * guide_weight * (1.-.55*age);
                 let w = quality * min(4.,sqrt(light.w));
                 let visible = textureLoad(history_sky,q,0);
-                if forward && m == 0u && alignment > .97
+                if (forward || m != 0u) && alignment > .97 && ((u32(own.w) >> 4u) & 3u) < 3u
                    && ((u32(own.w) ^ u32(guide.w)) & 48u) == 0u {
                     let gloss = textureLoad(history_reflection,q,0);
                     if gloss.w >= 0. {
@@ -265,6 +266,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
                     sun = 1. + observed;
                 }
             }
+            if m != 0u {
+                // Coverage stays premultiplied through both filters. A
+                // single isolated sample cannot replace the entire sky.
+                ground_reflection = reflected * (weight / max(1.5, reflect_w));
+            }
             if forward && m == 0u {
                 // Bevy will apply these values once, before exposure and
                 // emissive. Only the residual stock term reaches composite.
@@ -303,6 +309,8 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
             textureStore(forward_light,hp,3,lobe);
         }
     }
+    // Also overwrite misses. Never carry a lobe across a disocclusion.
+    textureStore(updated_reflection,hp,ground_reflection);
     textureStore(filtered_sky,hp,result_sky);
     textureStore(filtered_bounce,hp,result_gi);
 }

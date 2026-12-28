@@ -458,11 +458,14 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     }
 }
 
-// Write two independent layers in one dispatch. In the next dispatch read
-// the same pair and the production probe in exactly one command buffer.
+// Write three independent layers in one dispatch. In the next dispatch
+// read the layers and the production probe in the same command buffer.
 fn shared_specular_kernel() -> String {
     let source = include_str!("../world_irradiance.wgsl");
     let header = source.split_once("@group(").unwrap().0;
+    let common = include_str!("../voxel_gi_common.wgsl");
+    let locals = &common[common.find("fn gi_reflection_band(").unwrap()
+        ..common.find("struct VoxelGiSun {").unwrap()];
     let functions = source.split_once("// Radiance and irradiance").unwrap().1;
     let functions = &functions[functions.find("fn has_glossy_probe(").unwrap()..];
     let bindings = source
@@ -475,6 +478,7 @@ struct Settings { world_quality:vec4<f32> }
 const p=Settings(vec4(1.,0.,2.,0.));
 @group(0) @binding(1) var sky:texture_storage_2d<rgba16float,write>;
 @group(0) @binding(2) var bounce:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(19) var local:texture_storage_2d<rgba16float,write>;
 @group(0) @binding(3) var<storage,read_write> actual:array<vec4<f32>>;
 @group(0) @binding(15) var field:texture_2d_array<f32>;
 
@@ -482,12 +486,24 @@ const p=Settings(vec4(1.,0.,2.,0.));
 fn write_layers(){
     textureStore(sky,vec2(0),vec4(.25,.5,.75,1.5));
     textureStore(bounce,vec2(0),vec4(3.,.125,7.,8.25));
+    textureStore(local,vec2(0),vec4(.25,.5,1.5,.5));
 }
 
 @compute @workgroup_size(1)
 fn check_probe(){
     actual[0]=textureLoad(field,vec2(0),0,0);
     actual[1]=textureLoad(field,vec2(0),1,0);
+    let hit=textureLoad(field,vec2(0),2,0);
+    actual[12]=hit;
+    let film=vec3(.75);
+    let env=vec3(2.);
+    actual[13]=vec4(local_reflection_delta(hit,env,film,0.,.5,.28),1.);
+    actual[14]=vec4(local_reflection_delta(hit,mix(env,film,.5),film,.5,.5,.28),1.);
+    actual[15]=vec4(local_reflection_delta(hit,film,film,1.,.5,.28),1.);
+    actual[16]=vec4(local_reflection_delta(hit,env,film,0.,.5,.82),1.);
+    actual[17]=vec4<f32>(vec4(gi_reflection_band(3u,1.),gi_reflection_band(8u,1.),
+                                  gi_reflection_band(4u,0.),gi_reflection_band(15u,0.)));
+    actual[18]=vec4(local_reflection_delta(vec4(0.),env,film,0.,.5,.28),1.);
     let z=vec3(0.,0.,1.);
     let x=vec3(1.,0.,0.);
     let y=vec3(0.,1.,0.);
@@ -507,7 +523,7 @@ fn check_probe(){
     actual[8]=vec4(probe_fresnel(vec3(.04,.20,.80),.5,.5),1.);
 }
 "#;
-    [header, &bindings, sample, functions].join("\n")
+    [header, &bindings, sample, functions, locals].join("\n")
 }
 
 #[test]
@@ -549,7 +565,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
     let queue = world.resource::<RenderQueue>().clone();
     let cache = world.resource::<PipelineCache>();
     let write = BindGroupLayoutDescriptor::new(
-        "two GI outputs",
+        "sky, bounce and local specular",
         &[
             comp_entry(
                 1,
@@ -557,6 +573,10 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
             ),
             comp_entry(
                 2,
+                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+            comp_entry(
+                19,
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
             ),
         ],
@@ -589,7 +609,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
         app.update();
     }
     let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
-    let fields = IncidentLayers::new(&device, UVec2::ONE, "test");
+    let (fields, reflection) = IncidentLayers::traced(&device, UVec2::ONE);
     let mut pixels = Vec::new();
     for level in 0..3 {
         for face in 0..6 {
@@ -622,7 +642,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
         ..default()
     });
     let sampler = WorldSky::sampler(&device);
-    let bytes = 12 * 16;
+    let bytes = 19 * 16;
     let buf = |usage| {
         device.create_buffer(&BufferDescriptor {
             label: None,
@@ -636,7 +656,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
     let writer = device.create_bind_group(
         "write layers",
         &cache.get_bind_group_layout(&write),
-        &[bg_entry(1, &fields.sky), bg_entry(2, &fields.bounce)],
+        &[bg_entry(1, &fields.sky), bg_entry(2, &fields.bounce), bg_entry(19, &reflection)],
     );
     let reader = device.create_bind_group(
         "read layers",
@@ -687,6 +707,13 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
     }
     assert_eq!(read(7), Vec4::W);
     assert_eq!(read(11), Vec4::ZERO);
+    assert_eq!(read(12), Vec4::new(0.25, 0.5, 1.5, 0.5));
+    assert_eq!(read(13), Vec4::new(-0.25, 0., 1., 1.));
+    assert_eq!(read(14), Vec4::new(-0.125, 0., 0.5, 1.));
+    assert_eq!(read(15), Vec4::W);
+    assert_eq!(read(16), Vec4::W);
+    assert_eq!(read(17), Vec4::new(1., 2., 3., 0.));
+    assert_eq!(read(18), Vec4::W);
     let a = 2_f32.powf(-4.64) * 0.5 + 0.0425 - 0.0275 * 0.5;
     let scale = 1.04 - 0.572 * 0.5 - 1.04 * a;
     let bias = 0.022 * 0.5 - 0.04 + 1.04 * a;

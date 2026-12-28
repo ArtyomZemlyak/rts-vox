@@ -205,6 +205,9 @@ fn filter_layout(temporal: bool) -> BindGroupLayoutDescriptor {
         comp_entry(13, input()),
         comp_entry(15, output()),
         comp_entry(16, output()),
+        // Temporal history and spatial ground reflection have disjoint
+        // lifetimes at the same slot. Each pass still writes four textures.
+        comp_entry(19, output()),
         comp_entry(49, uniform_buffer::<Reprojection>(false)),
     ];
     if temporal {
@@ -212,7 +215,6 @@ fn filter_layout(temporal: bool) -> BindGroupLayoutDescriptor {
             comp_entry(2, texture_depth_2d()),
             comp_entry(6, input()),
             comp_entry(14, input()),
-            comp_entry(19, output()),
             comp_entry(
                 17,
                 texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::WriteOnly),
@@ -257,6 +259,7 @@ struct Images {
     raw_reflection: Field,
     history: [Layer; 2],
     filtered: super::IncidentLayers,
+    ground_reflection: TextureView,
 }
 impl Images {
     fn allocate(device: &RenderDevice, dims: UVec2) -> Self {
@@ -290,12 +293,14 @@ impl Images {
             reflection: field("path glossy history", TextureFormat::Rgba16Float),
             guide: field("path depth normal material age", TextureFormat::Rgba32Float),
         };
+        let (filtered, ground_reflection) = super::IncidentLayers::traced(device, dims);
         Self {
             dims,
             raw: pair(),
             raw_reflection: field("path glossy sample", TextureFormat::Rgba16Float),
             history: [layer(), layer()],
-            filtered: super::IncidentLayers::new(device, dims, "path filtered sky and bounce"),
+            filtered,
+            ground_reflection,
         }
     }
 }
@@ -486,7 +491,7 @@ impl Pass {
             || limits.max_storage_textures_per_shader_stage < 4
             || limits.max_sampled_textures_per_shader_stage < 12
             || limits.max_uniform_buffers_per_shader_stage < 5
-            || limits.max_bindings_per_bind_group < 50
+            || limits.max_bindings_per_bind_group < 51
         {
             println!("PT_LIGHT disabled reason=unsupported_device");
             return None;
@@ -659,11 +664,9 @@ pub(super) fn encode(
         .as_ref()
         .filter(|(owner, size, _)| *owner == entity && *size == dims);
     let output = forward.map_or(&pt.dummy, |(_, _, f)| f);
-    let period = if forward.is_some() {
-        budget.gloss_period(dims)
-    } else {
-        0
-    };
+    // A terrain receiver uses the third filtered layer even on a view
+    // without the optional Bevy mesh binding. It shares the same ray cap.
+    let period = budget.gloss_period(dims);
     // A light flash resets history but must not pin the same active lane.
     pt.state.set(UVec4::new(
         pt.lane_clock,
@@ -756,6 +759,7 @@ pub(super) fn encode(
             bg_entry(15, &img.filtered.sky),
             bg_entry(16, &img.filtered.bounce),
             bg_entry(18, &output.view),
+            bg_entry(19, &img.ground_reflection),
             bg_entry(49, pt.reprojection.binding().unwrap()),
         ],
     );
@@ -1053,7 +1057,11 @@ mod tests {
         assert!(filter.contains("((u32(guide.w) >> 4u) & 3u) == band"));
         assert!(filter.contains("((u32(own.w) ^ u32(guide.w)) & 48u) == 0u"));
         assert!(filter.contains("saturate(face_reflection.w)+2.*band"));
-        assert!(include_str!("../path_lighting.wgsl").contains("primary_mesh && band < 3u"));
+        let trace = include_str!("../path_lighting.wgsl");
+        assert!(trace.contains("gi_reflection_band(sid & 15u,normal_sample.w)"));
+        assert!(filter.contains("gi_reflection_band(material,normal_sample.w)"));
+        assert!(filter.contains("textureStore(updated_reflection,hp,ground_reflection)"));
+        assert!(trace.contains("band < 3u && period > 0u"));
     }
 
     #[test]

@@ -2183,12 +2183,27 @@ struct IncidentLayers {
 
 impl IncidentLayers {
     fn new(device: &RenderDevice, dims: UVec2, label: &'static str) -> Self {
+        Self::allocate(device, dims, label, 2)
+    }
+
+    fn traced(device: &RenderDevice, dims: UVec2) -> (Self, TextureView) {
+        let lit = Self::allocate(device, dims, "path sky, bounce and local specular", 3);
+        let specular = lit._texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2),
+            base_array_layer: 2,
+            array_layer_count: Some(1),
+            ..default()
+        });
+        (lit, specular)
+    }
+
+    fn allocate(device: &RenderDevice, dims: UVec2, label: &'static str, layers: u32) -> Self {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some(label),
             size: Extent3d {
                 width: dims.x,
                 height: dims.y,
-                depth_or_array_layers: 2,
+                depth_or_array_layers: layers,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -2197,7 +2212,8 @@ impl IncidentLayers {
             usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let [a, b, pair, _] = paired_views();
+        let [a, b, mut pair, _] = paired_views();
+        pair.array_layer_count = Some(layers);
         Self {
             sky: texture.create_view(&a),
             bounce: texture.create_view(&b),

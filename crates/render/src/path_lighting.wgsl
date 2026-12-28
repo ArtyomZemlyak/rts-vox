@@ -529,7 +529,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let world = p.world_from_clip * vec4(ndc, depth_sample, 1.);
     let normal_sample = textureLoad(path_normals, fp, 0);
     let normal = safe_direction(normal_sample.xyz * 2. - vec3(1.));
-    let band = u32(round(saturate(normal_sample.w)*3.));
+    let band = gi_reflection_band(sid & 15u,normal_sample.w);
     if !(abs(world.w) > 1e-8 && dot(normal,normal) > 0.99) {
         pt_skip(hp);
         return;
@@ -578,7 +578,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     var local = vec4(0.,0.,0.,-1.);
     let period = path_state.z >> 8u;
     let tile = gid.xy / vec2(stride);
-    if primary_mesh && band < 3u && period > 0u && ((tile.x + tile.y + cycles) & (period - 1u)) == 0u {
+    if band < 3u && period > 0u && ((tile.x + tile.y + cycles) & (period - 1u)) == 0u {
         // d(world)/d(reverse depth) points toward the viewer for both cameras.
         let column = p.world_from_clip[2];
         let to_eye = safe_direction(column.xyz - pos * column.w);
