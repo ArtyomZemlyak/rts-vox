@@ -600,6 +600,23 @@ fn gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
     for(var j=1;j<=7;j++) {density+=field_at(reg.offsets.x,(pos+sun*f32(j)*9.0-reg.origin.xyz)/reg.origin.w).w;}
     return exp(-density*0.46);
 }
+// Two rays on the solar disk leave an alternating pattern in broad
+// penumbras. A cheap visibility check avoids the more expensive plane,
+// material and normal comparisons on uniform, fully shadowed or lit rock.
+fn sun_transition(px:vec2<i32>,full:vec2<i32>,current:f32)->bool {
+    if current>.001 && current<.999 {return true;}
+    let size=vec2<i32>(textureDimensions(gi_sky_tex));
+    let base=px/gi_pitch(full,size);
+    for(var j=-1;j<=1;j++){
+        for(var i=-1;i<=1;i++){
+            let at=clamp(base+vec2(i,j),vec2(0),size-vec2(1));
+            let light=textureLoad(gi_sky_tex,at,0).w;
+            if light>.95 && abs(light-1.-current)>.1 {return true;}
+        }
+    }
+    return false;
+}
+
 // The sun pass records two disk rays on a reduced grid. An excavation
 // exposes sharp differences in the original face normals. Here use the
 // reconstructed surface to reject other receivers, while keeping only
@@ -3801,6 +3818,86 @@ fn physical_aerial_haze(
     return lit*h.transmittance+h.inscatter;
 }
 
+// Weighted height moments are common to a broad pressure cut and a
+// smaller intact scarp. Across a cliff, measure error normal to the
+// plane. A small vertical displacement alone would reject steep faces.
+fn relief_plane(first:vec4<f32>,second:vec3<f32>,cross_h:vec3<f32>,scarp:bool)->vec4<f32> {
+    if first.w<=select(214.,6.5,scarp) {return vec4(0.);}
+    let mean=first.xyz/first.w;
+    let a=second/first.w-mean.xxy*mean.xyy;
+    let b=cross_h/first.w-mean*mean.z;
+    let det=a.x*a.z-a.y*a.y;
+    if det<select(.25,.046,scarp) {return vec4(0.);}
+    let slope=(a.zx*b.xy-a.yy*b.yx)/det;
+    let fit=safe_direction(vec3(-slope.x,1.,-slope.y));
+    let residual=b.z-dot(slope,b.xy);
+    let dist=abs(mean.z-dot(slope,mean.xy))*fit.y;
+    if scarp {
+        let trust=smoothstep(6.5,11.,first.w)*(1.-smoothstep(.6,1.8,dist))
+            *(1.-smoothstep(.35,1.8,residual*fit.y*fit.y));
+        return vec4(fit,trust);
+    }
+    let trust=smoothstep(214.,250.,first.w)*smoothstep(.59,.79,fit.y)
+        *(1.-smoothstep(.8,2.4,dist))*(1.-smoothstep(.97,2.12,residual));
+    return vec4(fit,trust);
+}
+
+// Fit a plane to the local rock, rejecting unsupported columns, other
+// shelves and recent cuts. Tent weights vanish at the moving boundary.
+fn raw_scarp(pos:vec3<f32>)->vec4<f32> {
+    let q=pos.xz-p.terrain_origin.xz;
+    if any(p.terrain.xz>vec2(1280.)) || any(q<vec2(2.)) || any(q>=p.terrain.xz-vec2(2.)) {
+        return vec4(0.);
+    }
+    let grid=pos.xz-vec2(.5);
+    let at=vec2<u32>(floor(grid))-vec2(1u);
+    let phase=fract(grid)+vec2(1.);
+    var first=vec4(0.);
+    var second=vec3(0.);
+    var cross_h=vec3(0.);
+    for(var j=0u;j<4u;j++){
+        for(var i=0u;i<4u;i++){
+            let xz=at+vec2(i,j);
+            let v=wrap_voxel(vec3(xz.x,u32(p.terrain_origin.y),xz.y),vec3<u32>(p.terrain.xyz));
+            let code=bricks[1059200u+v.x+u32(p.terrain.x)*v.z];
+            let h=f32(code&65535u)-pos.y;
+            if code>=0x100000u {return vec4(0.);}
+            if code==0u || abs(h)>18. {continue;}
+            let delta=vec2(f32(i),f32(j))-phase;
+            let w=vec2(2.)-abs(delta);
+            let k=w.x*w.y;
+            first+=k*vec4(delta,h,1.);
+            second+=k*delta.xxy*delta.xyy;
+            cross_h+=k*h*vec3(delta,h);
+        }
+    }
+    return relief_plane(first,second,cross_h,true);
+}
+
+// At a vertical clip plane the local height fit loses one side of its
+// neighbourhood. Recover the tangent of the continuous 40 cm patch.
+// Require the whole natural cap. Never bridge a hole, roof or cut.
+fn surveyed_rock(pos:vec3<f32>)->vec4<f32> {
+    let edge=p.distant.z;
+    let u=pos.xz/edge;
+    if any(u<vec2(1.)) || any(u>=p.distant.xy-vec2(1.)) {return vec4(0.);}
+    let q=vec2<u32>(u);
+    var h:mat3x3<f32>;
+    for(var i=0u;i<9u;i++) {
+        let row=i/3u;
+        let col=i-3u*row;
+        let w=distant_surface(q+vec2(col,row)-vec2(1u));
+        if (w.y&0x80000000u)==0u || (w.x&65535u)!=0u {return vec4(0.);}
+        let dy=(f32(w.x>>16u)-pos.y)/edge;
+        if abs(dy)>10.0 {return vec4(0.);}
+        h[row][col]=dy;
+    }
+    let g=patch_field(vec3(fract(u.x),0.,fract(u.y)),h);
+    let tangent=safe_direction(vec3(g.x,1.,g.z));
+    let distance=abs(g.y)*edge*tangent.y;
+    return vec4(tangent,1.-smoothstep(1.4,4.0,distance));
+}
+
 // For unbroken terrain, two four-sample box filters give the tent below.
 // The fit uses both sides of the short terraces made by a 20 cm pressure
 // grid. A second zero in its response at periods two and four also keeps
@@ -3830,19 +3927,7 @@ fn cut_floor(pos:vec3<f32>)->vec4<f32> {
             cross_h+=k*h*vec3(delta,h);
         }
     }
-    if first.w<=214. {return vec4(0.);}
-    let mean=first.xyz/first.w;
-    let a=second/first.w-mean.xxy*mean.xyy;
-    let b=cross_h/first.w-mean*mean.z;
-    let det=a.x*a.z-a.y*a.y;
-    if det<.25 {return vec4(0.);}
-    let slope=(a.zx*b.xy-a.yy*b.yx)/det;
-    let fit=safe_direction(vec3(-slope.x,1.,-slope.y));
-    let residual=b.z-dot(slope,b.xy);
-    let dist=abs(mean.z-dot(slope,mean.xy))*fit.y;
-    let trust=smoothstep(214.,250.,first.w)*smoothstep(.59,.79,fit.y)
-        *(1.-smoothstep(.8,2.4,dist))*(1.-smoothstep(.97,2.12,residual));
-    return vec4(fit,trust);
+    return relief_plane(first,second,cross_h,false);
 }
 // The wave samples two terrain cells at once. Light the newly exposed cut
 // from the gradient of a compact density field. This remains defined while
@@ -4486,6 +4571,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     var ejecta=0.0;
     var shade_geo=normal;
     var cut_light=0.;
+    var rim_light=0.;
     if p.survey_grid.x>0.0 && metric_mode==0u && natural_ground(m) && !section_face {
         survey=survey_at(pos.xz,0);
         let xz=survey.xy*2.0-vec2(1.0);
@@ -4516,6 +4602,29 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
             let scar=max(deposit.y,smoothstep(3.+tolerance,8.+tolerance,height-pos.y)*smoothstep(.55,.9,up.y));
             shade_geo=cut_receiver(pos,shade_geo,scar);
             cut_light=scar;
+        }
+        // A 3 x 3 height patch reverts to the density stencil at the
+        // lower/upper face of a streaming volume. On steep rock this
+        // produces a light/dark stripe at every newly exposed cell.
+        // Keep the true hit and recover only the shading tangent.
+        if p.world_quality.z>1.5 && p.distant.w>.5 && p.distant_bounds.y>255.
+            && local_contains(pos) && cut_light<=.01 && use_survey>.01 {
+            let from_floor=pos.y-p.terrain_origin.y;
+            let clip=min(from_floor,p.terrain.y-from_floor);
+            let weight=use_survey*(1.-smoothstep(10.,28.,clip))*smoothstep(.06,.32,1.-up.y);
+            if weight>.005 {
+                let local=raw_scarp(pos);
+                var face=safe_direction(mix(up,local.xyz,.70));
+                var confidence=local.w;
+                if local.w<.999 {
+                    let coarse=surveyed_rock(pos);
+                    let slope=safe_direction(mix(up,coarse.xyz,.73*coarse.w));
+                    face=safe_direction(mix(slope,face,local.w));
+                    confidence=max(confidence,coarse.w);
+                }
+                rim_light=weight*confidence;
+                shade_geo=safe_direction(mix(shade_geo,face,rim_light*.982));
+            }
         }
     }
     let footprint=gi_footprint/max(0.18,abs(dot(shade_geo,v)));
@@ -4666,9 +4775,16 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
         // The half-resolution GI pass may reject a back-facing cell
         // before it casts any ray. Recheck a disputed cut from its
         // fitted normal, using the same horizon and a real occlusion ray.
-        if cut_light>.01 && gi_sun_vis>=0. && geom_facing>.08 {
-            let disk=cut_penumbra(px,full_dims,pos,shade_geo,sun,m,gi_footprint,sun_vis);
-            sun_vis=mix(sun_vis,disk,cut_light);
+        if gi_sun_vis>=0. && geom_facing>.08 {
+            var soften=cut_light;
+            if soften<=.01 && use_survey>.01 && p.world_quality.z>1.5 && gi_footprint<.60
+                && sun_transition(px,full_dims,sun_vis) {
+                soften=use_survey*(1.-smoothstep(.20,.60,gi_footprint));
+            }
+            if soften>.01 {
+                let disk=cut_penumbra(px,full_dims,pos,shade_geo,sun,m,gi_footprint,sun_vis);
+                sun_vis=mix(sun_vis,disk,soften);
+            }
         }
         if cut_light>.01 && sun_vis<.99 && geom_facing>.08 {
             let disagree=smoothstep(.015,.38,geom_facing-dot(normal,sun));
@@ -4677,6 +4793,10 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
                 let hit=trace_ground_sun_hier(pos+shade_geo*bias,sun,240.);
                 if hit.material==0u {sun_vis=max(sun_vis,disagree*cut_light);}
             }
+        }
+        if rim_light>.02 && sun_vis<.99 && geom_facing>.08 {
+            let hit=trace_ground_sun_hier(pos+shade_geo*.73,sun,240.);
+            if hit.material==0u {sun_vis=max(sun_vis,rim_light);}
         }
         if sun_vis>0.001 {
             visibility=min(sun_vis,terrain_visibility)*mesh_sun_visibility_soft(pos,normal,vec2<f32>(px),crevice_occ)*smoothstep(-0.08,0.08,geom_facing);

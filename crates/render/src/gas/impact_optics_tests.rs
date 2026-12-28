@@ -252,5 +252,48 @@ fn the_solar_disk_resolve_is_normalized_and_rejects_other_receivers() {
     assert!(DRAW.contains("light<.95 || u32(round(textureLoad(gi_bounce_tex,halfpos,0).w))!=m"));
     assert!(DRAW.contains("dot(original,sun)<= -.08 || dot(original,n)<.38"));
     assert!(DRAW.contains("smoothstep(.38,1.35,along/extent)"));
-    assert!(DRAW.contains("sun_vis=mix(sun_vis,disk,cut_light)"));
+    assert!(DRAW.contains("var soften=cut_light;"));
+    assert!(DRAW.contains("sun_vis=mix(sun_vis,disk,soften)"));
+    assert!(DRAW.contains("if soften<=.01 && use_survey>.01"));
+    assert!(DRAW.contains("sun_transition(px,full_dims,sun_vis)"));
+}
+
+#[test]
+fn clipped_scarp_preserves_the_tangent_when_one_row_is_outside_the_window() {
+    // At phases where three rows still provide a full fit, clipping
+    // the fourth row may change the mean but must not tilt the wall.
+    for phase in 0..=32 {
+        let f = phase as f64 / 32.;
+        let mut moments = [0.; 9];
+        for i in 0..4 {
+            for j in 1..4 {
+                let x = i as f64 - 1. - f;
+                let z = j as f64 - 1. - f;
+                let w = (2. - x.abs()) * (2. - z.abs());
+                let h = 2. * x + 5. * z - 0.1;
+                for (m, q) in
+                    moments
+                        .iter_mut()
+                        .zip([1., x, z, h, x * x, x * z, z * z, h * x, h * z])
+                {
+                    *m += w * q;
+                }
+            }
+        }
+        let [w, x, z, h, xx, xz, zz, hx, hz] = moments;
+        assert!(w >= 11.);
+        let a = (xx - x * x / w) / w;
+        let b = (xz - x * z / w) / w;
+        let c = (zz - z * z / w) / w;
+        let dx = (hx - h * x / w) / w;
+        let dz = (hz - h * z / w) / w;
+        let det = a * c - b * b;
+        assert!(det > 0.046);
+        assert!(((dx * c - dz * b) / det - 2.).abs() < 1e-8);
+        assert!(((dz * a - dx * b) / det - 5.).abs() < 1e-8);
+    }
+    assert!(DRAW.contains("if code>=0x100000u {return vec4(0.);}"));
+    assert!(DRAW.contains("relief_plane(first,second,cross_h,true)"));
+    assert!(DRAW.contains("relief_plane(first,second,cross_h,false)"));
+    assert!(DRAW.contains("local_contains(pos) && cut_light<=.01 && use_survey>.01"));
 }
