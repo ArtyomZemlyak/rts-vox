@@ -1806,7 +1806,9 @@ pub fn actions(
                     scene.notice = "Выберите свой действующий танк".into();
                 }
             }
-            Action::Expedition => match edit.expedition(scene.sim.config) {
+            // The mission uses the same stock shell as --expedition even
+            // after visiting a range with a custom weapon or charge.
+            Action::Expedition => match edit.expedition(super::config(false, false)) {
                 Ok(()) => {
                     panel.battle_name = expedition::TITLE.into();
                     panel.battle_launch = true;

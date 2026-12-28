@@ -269,7 +269,7 @@ fn expedition_live_drill_orders_tank_and_replica() {
 #[ignore = "full Proving Ground v2 campaign; sim-test only"]
 fn expedition_playthrough() {
     let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
-        "../../../data/energy-cannon.ron"
+        "../../../data/explosion.ron"
     ))
     .unwrap();
     let map = mission();
