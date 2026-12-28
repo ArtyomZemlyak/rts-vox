@@ -1,13 +1,13 @@
 ---
 name: foundry-3d
-description: Author, verify, capture, and package parametric 3D Foundry VXM1 fleet models (scripts/foundry/*.py -> model.glb, model.vxm, body.json) for rts-vox. Use for the registered catalog, kinematic segments, articulated legs, and SkobaDrone form sets.
+description: Author, verify, capture, and package parametric 3D Foundry bodies, VXM1 development models and VXM2 v3 fleet shells (scripts/foundry/*.py -> model.glb, model.vxm, body.json) for rts-vox. Use for the registered catalog, kinematic segments, articulated legs, and SkobaDrone form sets.
 ---
 
-# Foundry 3D (`VXM1` Parametric Fleet)
+# Foundry 3D · physical frames and registered fleet
 
-Child skill of [`voxel-studio`](../voxel-studio/SKILL.md). Use this pipeline for the registered parametric 3D fleet (`--features foundry`, default in modern 3D builds) where one closed-solid Python script produces both the `VXM1` faceted surface mesh (`model.glb`, `model.vxm`) and the integer-pitch physical occupancy grid (`body.json`, `stats.json`).
+Child skill of [`voxel-studio`](../voxel-studio/SKILL.md). Use this pipeline for registered bodies with integer-pitch occupancy, kinematic attachments and mechanical links. A parametric source can generate a VXM1 model in a scratch directory. Check the actual published model before selecting a surface workflow. The current fleet uses VXM2 v3 with the approved physical grids.
 
-For ultra-detailed smooth/organic meshes with 4096x4096 baked PBR textures (`albedo`, `normal`, `ORM`, `emissive` + HDR Bloom), use [`aaa-3d-pbr`](../aaa-3d-pbr/SKILL.md) (`VXM2`) instead. For classic voxel/image-unit/terrain workflows, see [`voxel-studio`](../voxel-studio/SKILL.md).
+Use [model production](../../docs/voxel-studio/production-models.md) to freeze physical dimensions and check VXM2 v3 intact, sliced and material data. See [AAA](../aaa-3d-pbr/SKILL.md) for PBR authoring. For classic voxel/image-unit/terrain workflows, see [`voxel-studio`](../voxel-studio/SKILL.md).
 
 See also [full-3D Foundry guide](../../docs/voxel-studio/full-3d.md) (Russian reference).
 
@@ -22,7 +22,7 @@ python -B -c "import sys; sys.path.insert(0,'scripts'); import foundry_fleet as 
 
 The output gives kinds, compiled bodies and modules in that order.
 - **Compile-time embedding:** Registered kinds embed `data/asset-studio/foundry/catalog.in` and `<Kind>/body.json` via `crates/sim-core/src/foundry.rs` and guard snapshots with `catalog_fingerprint()`.
-- **Integer pitch.** The Foundry fleet requires `mm >= 200`. Studio VXM2 v1/v2 accepts 100 or 200 mm. Keep rigid motion and joint metadata.
+- **Integer pitch.** Read `mm` from the exact published body. The original Studio authoring path uses 100 or 200 mm. The VXM2 frame reader also accepts 250, 300, 400 and 500 mm for fleet models. Keep rigid motion and joint metadata.
 - **Strict authoring API (`scripts/foundry/form.py`):**
   - `Model` and `Frame`: `core=(x, y, z, side)` auto-places role `2` (`CORE`) on `base` without straddling `split`.
   - `segment(...)`: creates motion frames (`parent` for kinematics, `carrier` for physical support, `pads`, `faces`, `hold`, `drive`).
@@ -32,41 +32,44 @@ The output gives kinds, compiled bodies and modules in that order.
   - `SkobaDrone` `validate_form_set` enforces exact `670` solid cells across all 3 forms at `200` mm pitch with no extra segments.
   - `--from-glb` supports read-only GLB ingestion (incompatible with `--registry-only`).
 
-The 35 kinds include 31 parametric kinds plus four imported VXM2 packs.
-`EXTERNAL_VXM2_KINDS` are checked against their single-frame bodies and stats.
-Import with `scripts/vxm2_to_foundry.py` before rebuilding the full registry.
-Keep the existing catalog intact on external validation failure.
+Read `EXTERNAL_VXM2_KINDS`, `REMASTERED` and `_published_vxm2` in
+[foundry_fleet.py](../../scripts/foundry_fleet.py). The driver also detects
+published VXM2 by its header. A fresh scratch build of a parametric kind
+can produce VXM1 while the shipped model uses VXM2 on the same body.
+The four-project importer in `scripts/vxm2_to_foundry.py` is for legacy
+single-frame Studio projects. Preserve the existing catalog during validation.
+A procedural rail body with VXF equipment lives outside this registry.
 
 ## Standard Commands
 
 Bound `--jobs` to `1..3` (default occupancy `--threshold 0.18`):
 
 ```powershell
-# 1. Stage single unit or full fleet and verify
-python scripts/foundry_fleet.py Spider --out out/foundry-stage --jobs 2
-# Stage the four external imports first for a full rebuild.
-python -B scripts/foundry_fleet.py --verify
-python scripts/foundry_fleet.py --out out/foundry-stage --verify
-python scripts/foundry_fleet.py --out out/foundry-stage --registry-only --verify
+# 1. Stage and verify one parameterized unit. Check the published catalog separately.
+python -B scripts/foundry_fleet.py Spider --out out/foundry-stage --jobs 1
+python -B scripts/foundry_fleet.py Spider --out out/foundry-stage --jobs 1 --verify
+python -B scripts/foundry_fleet.py --verify --jobs 1
+python -B scripts/pack_fleet_vpak.py --verify
 
 # 2. Focused Rust & joint trial checks
-cargo test --locked --profile sim-test -j 2 --features foundry -p sim-core --lib
+cargo test --locked --profile sim-test -j 1 --features foundry -p sim-core --lib -- foundry
 cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- Spider list
 cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- ALL rep --powers 2450,4900,9800 --steps 40
 
-# 3. Stock Classic baseline (before Foundry comparison in Refit.html — pass `--no-default-features` in the shared cache)
-cargo run --locked --profile sim-test -j 2 --no-default-features -p render --example studio-volume -- out/volumes-classic --fleet --joints
-cargo build --release --locked -j 2 --no-default-features -p render --bin blast
+# 3. Classic volume export for Refit. Only Foundry supports --joints.
+cargo run --locked --profile sim-test -j 1 --no-default-features -p render --example studio-volume -- out/volumes-classic --fleet
+cargo build --profile sim-test --locked -j 1 --no-default-features -p render --bin blast --target-dir target/classic
 
 # 4. Foundry volume/joint export, assemblies, replay, comparison & gallery
 cargo build --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-assemblies
-cargo build --release --locked -j 2 --features foundry -p render --bin blast
+cargo build --profile sim-test --locked -j 1 --features foundry -p render --bin blast
 cargo run --locked --profile sim-test -j 2 --features foundry -p render --example studio-volume -- out/volumes-foundry --fleet --joints
-python scripts/assembly_capture.py --foundry --root D:/ShowFoundry --sim target/sim-test/examples/studio-assemblies.exe --game target/release/blast.exe --resume
+python scripts/assembly_capture.py --foundry --root D:/ShowFoundry --sim target/sim-test/examples/studio-assemblies.exe --game target/sim-test/blast.exe --resume
 python scripts/assembly_films.py --manifest D:/ShowFoundry/manifest.json --frames D:/ShowFoundry/frames --out D:/ShowFoundry/video --reel
 python scripts/assembly_replay.py --manifest D:/ShowFoundry/manifest.json --bindings out/volumes-foundry/attachments.json --out D:/ShowFoundry/Parts.html --embed
-python scripts/assembly_compare.py --root D:/ShowFoundry --old target/classic/release/blast.exe --new target/release/blast.exe --grid out/volumes-classic --resume
+python scripts/assembly_compare.py --root D:/ShowFoundry --old target/classic/sim-test/blast.exe --new target/sim-test/blast.exe --grid out/volumes-classic --resume
 python scripts/fleet_gallery.py --grid out/volumes-foundry --out D:/ShowFoundry/Gallery.html --foundry data/asset-studio/foundry
+# Stage the release only after visual acceptance and the final release build.
 python scripts/fleet_release.py --binary target/release/blast.exe --foundry data/asset-studio/foundry --grid out/volumes-foundry --assemblies D:/ShowFoundry --out D:/ReleaseFoundry --zip
 ```
 

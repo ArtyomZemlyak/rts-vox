@@ -27,6 +27,8 @@ try:
     import asset_studio_wrap as wrap
     import asset_studio_pipeline as pipeline
     import asset_studio_terrain as maps
+    import asset_studio_model as models
+    import asset_studio_survey as surveys
 except ModuleNotFoundError:
     from scripts import asset_studio_image_unit as image_unit
     from scripts import asset_studio_rooms as rooms
@@ -40,6 +42,8 @@ except ModuleNotFoundError:
     from scripts import asset_studio_wrap as wrap
     from scripts import asset_studio_pipeline as pipeline
     from scripts import asset_studio_terrain as maps
+    from scripts import asset_studio_model as models
+    from scripts import asset_studio_survey as surveys
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -988,12 +992,26 @@ def main():
     subs = parser.add_subparsers(dest="action", required=True)
     world_sub = subs.add_parser(
         "world-build",
-        help="compile a RON map and explicit owner assignments into a verified WKM2 world kit",
+        help="compile a RON map and explicit owner assignments into a verified WKM3 world kit",
     )
     world_sub.add_argument("recipe", type=Path, help="path to *-kit.json recipe")
     world_sub.add_argument("--out", type=Path, required=True, help="output package directory")
     world_sub.add_argument("--verify", action="store_true", help="check 1-vs-2 worker byte-exact parity")
     world_sub.add_argument("--jobs", choices=(1, 2), type=int, default=1, help="worker thread count")
+    survey = subs.add_parser("survey-check", help="check a world_build folder against its scene and optional WKM3 kit")
+    survey.add_argument("scene", type=Path)
+    survey.add_argument("--survey", type=Path, required=True, help="directory with build.json, manifest.json and survey.bin")
+    survey.add_argument("--kit", type=Path, help="read back this world-build directory against the same RON")
+    survey.add_argument("--compare", type=Path, help="report changes from an earlier survey folder")
+    survey.add_argument("--only", nargs="+", help="require a paint-only change within these editable channels")
+    model = subs.add_parser("model-check", help="check physical frames, contacts and optional VXF1 surfaces")
+    model.add_argument("body", type=Path, help="studio-volume JSON with sibling .bin, or Foundry body.json")
+    model.add_argument("--mounts", type=Path, help="named attachment points in local millimetres")
+    model.add_argument("--vxf", type=Path, action="append", default=[], help="check one surface, repeat for each LOD")
+    model.add_argument("--vxm", type=Path, help="compare a VXM2 shell with every Foundry body frame")
+    lock = model.add_mutually_exclusive_group()
+    lock.add_argument("--save-reference", type=Path, help="write a new physical reference without overwriting")
+    lock.add_argument("--reference", type=Path, help="fail if dimensions, occupancy or attachments drift")
     styles = subs.add_parser("styles", help="find local visual references by form, surface, light or motion")
     styles.add_argument("query", nargs="*", help="style id or visual keywords")
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
@@ -1083,6 +1101,17 @@ def main():
         if args.action == "world-build":
             import world_kit
             return world_kit.build(args.recipe, args.out, args.jobs, args.verify)
+        if args.action == "survey-check":
+            report = surveys.check(args.scene, args.survey, kit=args.kit, compare=args.compare, only=args.only)
+            print(json.dumps(report, indent=2))
+            return
+        if args.action == "model-check":
+            rig, surfaces = models.check(args.body, mounts=args.mounts, vxf=args.vxf, vxm=args.vxm,
+                                         reference=args.reference, save_reference=args.save_reference)
+            root = rig["frames"][0]
+            print(json.dumps(dict(kind=rig["kind"], frames=len(rig["frames"]), size=root["size"],
+                                  mm=root["mm"], mounts=rig["mounts"], surfaces=surfaces), indent=2))
+            return
         if args.action == "styles":
             if hasattr(sys.stdout, "reconfigure"):
                 sys.stdout.reconfigure(encoding="utf-8")

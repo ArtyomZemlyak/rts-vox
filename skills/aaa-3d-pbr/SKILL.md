@@ -1,14 +1,37 @@
 ---
 name: aaa-3d-pbr
-description: Build and verify Blender hero units with VXM2 v2 and v1 voxel ownership, Cycles PBR atlases, independent Studio readback, native fracture captures and an offline showcase.
+description: Build and verify VXM2 v3 fleet shells and Blender hero units with VXM2 v2 and v1 voxel ownership, Cycles PBR atlases, independent Studio readback, native fracture captures and an offline showcase.
 ---
 
-# AAA 3D PBR · V8 and V9
+# AAA 3D PBR · VXM2 v3 and Studio sources
 
 Use [Voxel Studio](../voxel-studio/SKILL.md) for shared capture rules, Classic and VXP.
 [Foundry](../foundry-3d/SKILL.md) owns fleet registration. Loading a Studio VXM2
 does not register it. The renderer reads the simulation. Never infer collision,
 damage, fuel or weapon reach from decorative geometry.
+
+## Current fleet models
+
+First read [model production](../../docs/voxel-studio/production-models.md).
+Keep the approved Foundry body and its frame-local grids. A published VXM2 v3
+stores an intact stream and a sliced stream. Keep their material flags aligned.
+Use `scripts/aaa_fleet_p10b.py` as a worked example for multiple frames and
+`scripts/aaa_heroes.py` for the four V9 heroes. Each has a fixed input list.
+Review the write targets before running a phase script. Hero export, upgrade
+and the fleet `--finish` path write to the live catalog.
+
+For a proposed shell, check the candidate against the **approved** body before
+replacing any files. Supply the actual candidate path as `$vxm`.
+
+```powershell
+python -B scripts/asset-studio.py model-check data/asset-studio/foundry/Tank/body.json --vxm $vxm
+```
+
+The VXM2 check uses the independent frame reader. Follow with texture inspection,
+GLB binding checks, fleet verification and in-game damage review. Preserve
+physical roles, the seam above the bearing, owner-local cuts, neutral interior
+faces and the drive chain. Atlas dimensions and budgets depend on the authoring
+recipe. The following commands describe the four original Studio projects.
 
 ## Run
 
@@ -72,7 +95,7 @@ own directory. Run `scripts/test_vxm2_compile.py` and
   measurements. Reserve the palette strip for verified constant emitters only.
   Use 256² emission for verified swatches, preserve full resolution for mixed art.
   The standalone compiler inherits `--tex-size` unless `--emissive-size` is set.
-  Only in v1, the four streams share 16,777,216 decoded pixels and a 64 MiB package limit.
+  In v1 the four streams share 16,777,216 decoded pixels. The runtime pack limit is 64 MiB.
 
 ## Bespoke exterior finish
 
@@ -127,7 +150,7 @@ for the exact source contract, cache, readback and Foundry commands.
    scorch, dent seams, cross-cell alignment and real openings. Verify no tint,
    emission or hidden role indicators on cut faces. Keep legacy scars independent.
 
-## V8 and world rendering
+## V8 hero textures and world rendering
 
 VXM2 v2 uses 4096x4096 KTX2 BC7 sRGB albedo, BC5 tangent normal and BC7
 linear ORM, with 256x256 QOI emission and a 2048x2048 BC7 burned ORM.
