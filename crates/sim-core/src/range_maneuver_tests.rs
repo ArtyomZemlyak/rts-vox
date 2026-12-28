@@ -93,6 +93,90 @@ fn adjacent_parked_hulls_get_a_bounded_local_cluster_bypass() {
 }
 
 #[test]
+fn tracked_recovery_checks_the_bypass_itself_when_the_wreck_sheds_debris() {
+    let w = World::new(2000, 96, 2000, 65536, Box::new(Flat));
+    w.prepare_navigation([4, 5]);
+    for kind in [RangeUnitKind::Tank, RangeUnitKind::Crawler] {
+        let actor = super::super::RangeUnit::of_kind(kind, [300, 16, 800]);
+        let (mut m, body) = (actor.motion, actor.body);
+        let own = Obstacle::of(&m, &body);
+        let radius = own.half[0]
+            .mul(own.half[0])
+            .add(own.half[1].mul(own.half[1]))
+            .sqrt();
+        m.pos[0] = Fx::from_int(800 - 24 - 40).sub(radius);
+        let wreck = Obstacle {
+            moving: false,
+            pos: [800, 16, 800].map(Fx::from_int),
+            height: Fx::ZERO,
+            head: 0,
+            half: [24, 20].map(Fx::from_int),
+            ..Obstacle::default()
+        };
+        let goal = [1150, 800];
+        assert!(m.queue_move(&w, goal));
+        m.escape = 3;
+        m.recovery_origin = [m.pos[0], m.pos[2]];
+        let mut rubble = nav::vehicle::Rubble::new();
+        // A tall column at the centre of the wreck overlaps the enclosing
+        // rectangle of either detour, but neither vehicle visits this column.
+        rubble.insert([800, 800], 79);
+        let detour = |m: &mut Motion, debris: &nav::vehicle::Rubble| {
+            m.flat_hull_detour(&w, goal, &body, &[wreck], debris)
+        };
+        m.defer_fine(true);
+        assert!(
+            !detour(&mut m, &rubble),
+            "{kind:?} bypassed the search budget"
+        );
+        m.defer_fine(false);
+        let mut spill = nav::vehicle::Rubble::new();
+        for x in 790..=810 {
+            for z in 480..=1120 {
+                spill.insert([x, z], 79);
+            }
+        }
+        assert!(
+            !detour(&mut m, &spill),
+            "{kind:?} accepted both obstructed turns"
+        );
+        assert!(m.path.is_empty());
+        assert!(detour(&mut m, &rubble), "{kind:?} ignored an open bypass");
+        assert_eq!(m.destination, Some(goal));
+        assert!(!m.searching());
+        assert!(m.path.iter().any(|p| (p[1] - 800).abs() > 20));
+        for tick in 0..1200 {
+            m.allow_start(false);
+            m.step(
+                &w,
+                &body,
+                true,
+                true,
+                crate::mobility::Mobility::intact(true),
+                &[wreck],
+                tick,
+                98,
+                &rubble,
+                &Default::default(),
+            );
+            assert!(
+                Obstacle::of(&m, &body).penetration(&wreck) <= HULL_CONTACT_SLOP,
+                "{kind:?} clipped the wreck at {tick}"
+            );
+            if m.destination.is_none() {
+                break;
+            }
+        }
+        assert!(
+            m.destination.is_none(),
+            "{kind:?} failed to cross the yard at {:?} path {:?}",
+            m.pos,
+            m.path
+        );
+    }
+}
+
+#[test]
 fn dense_cluster_falls_back_without_losing_the_order() {
     let w = World::new(1200, 96, 1200, 65536, Box::new(Flat));
     w.prepare_navigation([4, 5]);

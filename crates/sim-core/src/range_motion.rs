@@ -6725,10 +6725,21 @@ impl Motion {
     /// A flat local yard needs two corners around a hull, not an oriented
     /// voxel search. Tracked hulls reserve their whole turning radius;
     /// bipeds translate along these legs while turning.
-    /// Mixed terrain/rubble or a second obstructed corridor falls back to A*.
+    /// A tracked recovery can also prove a dirty yard one leg at a time.
+    /// A blocked turn or an exhausted local budget falls back to A*.
     fn flat_hull_detour(&mut self, w: &World, to: [i32; 2], b: &UnitBody,
         others: &[Obstacle], rubble: &nav::vehicle::Rubble) -> bool {
-        if !self.flat_detours || (!self.omnidirectional_walk() && self.escape >= 2) {
+        // One broken hull often leaves loose cells inside its own bounds.
+        // The rectangle around an entire detour covers those cells even
+        // when neither turn visits them. Keep the normal search budget and
+        // prove the legs against actual debris after backing off.
+        let tracked_retry = self.rigs.is_empty()
+            && self.escape > 0
+            && self.path.is_empty()
+            && !self.fine_unwalked;
+        if !self.flat_detours
+            || (!self.omnidirectional_walk() && self.escape >= 2 && !tracked_retry)
+        {
             return false;
         }
         let from = [self.pos[0], self.pos[2]];
@@ -6834,7 +6845,7 @@ impl Motion {
             let limits = bounds(o, HULL_CONTACT_SLOP.neg());
             (0..2).all(|a| end[a] >= limits[a][0] && end[a] <= limits[a][1])
         }) { break; }
-        for orientation in 0..if interior { 2 } else { 1 } {
+        for orientation in 0..if interior || tracked_retry { 2 } else { 1 } {
         let axis = if orientation == 0 { axis } else { 1 - axis };
         let side = 1 - axis;
         let forward = usize::from(end[axis] >= from[axis]);
@@ -6979,16 +6990,17 @@ impl Motion {
                     floor = Some([min, max]);
                 }
             }
-            if !floor_flat || rubble.touches(lo, hi) {
+            let has_debris = rubble.touches(lo, hi);
+            if !floor_flat || has_debris {
                 clear = false;
             }
             if !clear
                 && !self.fine_unwalked
                 && walker_pose_budget > 0
                 && (if self.rigs.is_empty() {
-                    !rubble.touches(lo, hi)
+                    !has_debris || tracked_retry
                 } else {
-                    floor_flat || rubble.touches(lo, hi) || self.blocked || self.escape > 0
+                    floor_flat || has_debris || self.blocked || self.escape > 0
                 })
             {
                 let mut seg_ok = true;
