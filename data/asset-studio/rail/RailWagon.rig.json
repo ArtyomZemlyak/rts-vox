@@ -1,0 +1,40 @@
+{
+  "frames": [
+    {
+      "axes": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mm": 100,
+      "occupancy_sha256": "914c7b3ec1a8f72152b53d9b9db83dea3e24a6d0ec710e383f45ce3b8c6d9873",
+      "origin": [
+        -60.0,
+        0.0,
+        -18.0
+      ],
+      "parent": 0,
+      "size": [
+        120,
+        32,
+        36
+      ],
+      "split": 32
+    }
+  ],
+  "kind": "RailWagon",
+  "mounts": {},
+  "schema": "studio-rig/1"
+}

@@ -1,0 +1,97 @@
+{
+  "RailBorer": {
+    "bytes": 3257982,
+    "designed": 318,
+    "glb_sha256": "0c0ad2dec6713b3e56e0044d3540fac1c33297d2b93961508f0ad3a5349b4f1e",
+    "max_cell_offset_sq": 5,
+    "out_of_bounds": 0,
+    "owner_sha256": "efd3339ef739e80243eada7deaef83a063ecb2829a23f17a9afc5e1fc693aee7",
+    "owners": 15947,
+    "sections": 1,
+    "solids": 318,
+    "solids_by_finish": {
+      "1": 26,
+      "10": 8,
+      "12": 1,
+      "13": 57,
+      "14": 11,
+      "2": 90,
+      "4": 3,
+      "6": 74,
+      "8": 2,
+      "9": 46
+    },
+    "triangles": 7884,
+    "vxf_sha256": "fd31c1543e61948d7a7215d76d2ea923e80c0bb4e7eefe676c6138eff22cfc3f"
+  },
+  "RailDeck": {
+    "bytes": 975223,
+    "designed": 112,
+    "glb_sha256": "78ff5b9ee46383f30e488d9a7cada9c72c0b707b3234a58d5a548dc386cb7394",
+    "max_cell_offset_sq": 4,
+    "out_of_bounds": 0,
+    "owner_sha256": "066251322d45b0216b68d45d9a7cf4edd9443e0503c452c5ae18098ddee5fae0",
+    "owners": 3500,
+    "sections": 1,
+    "solids": 112,
+    "solids_by_finish": {
+      "1": 8,
+      "13": 36,
+      "14": 8,
+      "2": 36,
+      "6": 16,
+      "9": 8
+    },
+    "triangles": 4640,
+    "vxf_sha256": "6c3d18962153ef3557f8a28351fa164a53cc866e80cc61e0bc8d16167eedea11"
+  },
+  "RailLoco": {
+    "bytes": 2192669,
+    "designed": 155,
+    "glb_sha256": "db93d62df86e3d98613759818c4300004358f5a0cb84bea76614642c91716507",
+    "max_cell_offset_sq": 5,
+    "out_of_bounds": 0,
+    "owner_sha256": "1efe96421dbd4d9a2d8a2020abf56343e1718243d4aa74d0654946221478e35f",
+    "owners": 10819,
+    "sections": 1,
+    "solids": 155,
+    "solids_by_finish": {
+      "1": 7,
+      "10": 8,
+      "11": 7,
+      "12": 5,
+      "13": 10,
+      "14": 18,
+      "2": 31,
+      "4": 15,
+      "5": 2,
+      "6": 42,
+      "8": 4,
+      "9": 6
+    },
+    "triangles": 5890,
+    "vxf_sha256": "a10590a01bd9d99a6fd9c7a5ae3ad8c2e9cdf0087f3e2e3abe6b8f7ff21a5052"
+  },
+  "RailWagon": {
+    "bytes": 1391252,
+    "designed": 95,
+    "glb_sha256": "45394827e9e697b10d04434ab3967e15cc2761adb75e808af28dba0517bf492e",
+    "max_cell_offset_sq": 4,
+    "out_of_bounds": 0,
+    "owner_sha256": "be5ad7570d8d07d815c5dc6866385b97dbc694f2d3c1d0dae68af426611446ab",
+    "owners": 6920,
+    "sections": 1,
+    "solids": 95,
+    "solids_by_finish": {
+      "1": 12,
+      "13": 29,
+      "14": 14,
+      "2": 10,
+      "6": 20,
+      "8": 2,
+      "9": 8
+    },
+    "triangles": 3820,
+    "vxf_sha256": "d4cce4b47adf31ef1e4f7872720028fa7e827abe7766fbf06c3cf45cca65a75d"
+  }
+}
