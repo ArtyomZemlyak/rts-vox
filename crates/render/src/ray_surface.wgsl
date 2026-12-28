@@ -74,3 +74,59 @@ fn ray_surface(ro: vec3<f32>, rd: vec3<f32>, near_t: f32, reach: f32, shadow: bo
     if !(dot(n0,n0) > .99) { return ray_empty(-1.); }
     return RaySurface(hit.t, select(n0, -n0, dot(rd, n0) > 0.), face, ray_faces[hit.instance_custom_data].y);
 }
+
+struct PtSurface {
+    albedo: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    emission: vec3<f32>,
+}
+
+fn pt_mesh_surface(instance_tint: u32, face: vec2<u32>) -> PtSurface {
+    let face_colour = unpack4x8unorm(face.y);
+    let root = face_colour.xyz * unpack4x8unorm(instance_tint).xyz;
+    let colour = root * root;
+    // Material alpha packs 5 bits perceptual roughness and 3 bits metal.
+    // A nonzero face byte takes precedence over the shared instance byte.
+    let override_byte = face.x >> 24u;
+    let code = select(instance_tint >> 24u, override_byte, override_byte != 0u);
+    let rough = select(0.64, max(0.09, f32(code & 31u) / 31.), code != 0u);
+    let metal = f32(code >> 5u) / 7.;
+    let peak = max(0.0001, max(colour.r, max(colour.g, colour.b)));
+    let emit = colour * ((16. * face_colour.w * face_colour.w) / peak);
+    return PtSurface(colour, rough, metal, emit);
+}
+
+fn pt_f0(mat: PtSurface) -> vec3<f32> {
+    return mix(vec3(0.04), mat.albedo, mat.metallic);
+}
+
+fn pt_diffuse(mat: PtSurface) -> vec3<f32> {
+    return mat.albedo * (1. - mat.metallic) * (vec3(1.) - pt_f0(mat));
+}
+
+fn pt_fresnel(f0: vec3<f32>, cosine: f32) -> vec3<f32> {
+    let edge = 1. - saturate(cosine);
+    let square = edge * edge;
+    return f0 + (vec3(1.) - f0) * (edge * square * square);
+}
+
+fn pt_smith(cosine: f32, a2: f32) -> f32 {
+    let projected = sqrt(max(0., a2 + (1. - a2) * cosine * cosine));
+    return (2. * cosine) / max(cosine + projected, 1e-6);
+}
+
+// The renderer stores exposed incident flux divided by pi. Multiply by
+// pi * BSDF * N.L for both the solar disk and the finite-radius lights.
+fn pt_response(mat: PtSurface, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let nl = saturate(dot(n, l));
+    if nl <= 0. { return vec3(0.); }
+    let nv = clamp(dot(n, v), 0.0001, 1.);
+    let h = safe_direction(l + v);
+    let nh = saturate(dot(n, h));
+    let alpha = mat.roughness * mat.roughness;
+    let a2 = alpha * alpha;
+    let denom = nh * nh * (a2 - 1.) + 1.;
+    let spec = a2 / (denom * denom) * pt_smith(nv, a2) * pt_smith(nl, a2) / (4. * nv);
+    return pt_diffuse(mat) * nl + pt_fresnel(pt_f0(mat), dot(v, h)) * spec;
+}

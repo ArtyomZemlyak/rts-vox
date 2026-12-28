@@ -36,16 +36,25 @@ pub fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> bool {
         && limits.max_buffer_size >= MAX_SURFACE_BYTES
 }
 
-// Keep the stock pass byte for byte on other devices. The only splice is
-// the fallback for a screen-space miss, before Fresnel and the solar lobe.
+// Preserve the regular shaders on other devices. Puddles can be far from
+// all water regions. Only a complete land scene can reflect them safely.
 pub(super) fn shader(source: &str, objects: &str) -> Option<String> {
+    compose_optics(source, objects, super::path_lighting::requested())
+}
+
+fn compose_optics(source: &str, objects: &str, land: bool) -> Option<String> {
     const SITE: &str = "// WATER_OBJECT_FALLBACK";
     const PICK: &str = "if ssr.weight<.99 && p.world_quality.x>.5 {
             env_refl=reflect_opaque(pw,refl,sun,water_rough,env_refl);
         }";
-    if source.matches(SITE).count() != 1 {
+    const FILM: &str = "// FILM_OBJECT_FALLBACK";
+    const PUDDLE: &str = "if hit.weight<.99 && p.world_quality.x>.5 {
+        reflected=reflect_opaque(at,mirror,sun,.19,reflected);
+    }";
+    if source.matches(SITE).count() != 1 || (land && source.matches(FILM).count() != 1) {
         return None;
     }
+    let source = source.replacen(FILM, if land { PUDDLE } else { "" }, 1);
     Some(format!(
         "enable wgpu_ray_query;\n{RAY_SURFACE}\n{objects}\n{}",
         source.replacen(SITE, PICK, 1)

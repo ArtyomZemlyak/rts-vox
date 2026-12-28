@@ -717,6 +717,7 @@ fn film_reflection(base:vec3<f32>,at:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,packe
         let ridge=water_relief(at,mirror,dims,sky);
         reflected=mix(reflected,ridge.rgb,ridge.weight);
     }
+    // FILM_OBJECT_FALLBACK
     reflected=mix(reflected,hit.rgb,hit.weight);
     // Contact occlusion has a weak chromatic term. Bound each subtraction
     // by the amount that actually survived in that channel.

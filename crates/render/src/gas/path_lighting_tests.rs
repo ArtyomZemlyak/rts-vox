@@ -104,7 +104,7 @@ fn path_lighting_shader_cache_and_reachable_bindings() {
 #[test]
 fn path_lighting_scans_are_guarded_by_layer_counts_and_live_damage() {
     let start = PATH.find("fn pt_ground(").unwrap();
-    let end = PATH.find("fn pt_mesh_surface(").unwrap();
+    let end = PATH.find("fn pt_mesh(").unwrap();
     let ground = &PATH[start..end];
     let before = |test: &str, action: &str| {
         assert!(ground.find(test).unwrap() < ground.find(action).unwrap());

@@ -241,7 +241,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>){
     output[id.x*2u]=vec4(h.t,h.normal);
     let blocker = ray_surface(vec3(f32(id.x)*6.,0.,0.),vec3(0.,0.6,0.8),1.5,600.,true);
     let same = blocker.t >= 0. && ((h.t > 0.) == (blocker.t > 0.));
-    output[id.x*2u+1u]=vec4(h.albedo,select(0.,1.,same));
+    output[id.x*2u+1u]=vec4(h.material.albedo,select(0.,1.,same));
 }
 "#;
     format!("enable wgpu_ray_query;\n{RAY_SURFACE}\n{prefix}\n{compute}")
@@ -263,16 +263,29 @@ fn optional_water_compiles_alongside_the_normal_16_sampled_texture_pass() {
     assert!(!standard.contains("rayQueryInitialize"));
     assert!(shader("", OBJECTS).is_none());
     assert!(OBJECTS.contains(&format!("const WATER_RAY_REACH:f32 = {REACH}.;")));
-    let active = shader(&standard, OBJECTS).unwrap();
+    let active = compose_optics(&standard, OBJECTS, false).unwrap();
+    let landscape = compose_optics(&standard, OBJECTS, true).unwrap();
+    assert!(active.contains("env_refl=reflect_opaque("));
+    assert!(!active.contains("reflected=reflect_opaque("));
+    assert!(landscape.contains("reflected=reflect_opaque("));
+    assert!(landscape.contains("pt_mesh_surface(hit.tint,hit.face)"));
+    assert!(landscape.contains("pt_response(mat,n,-ray,sun)"));
+    let old = standard.replace("// FILM_OBJECT_FALLBACK", "");
+    assert!(compose_optics(&old, OBJECTS, true).is_none());
+    assert!(compose_optics(&old, OBJECTS, false).is_some());
     let mut cache = ShaderCache::<(), ()>::new(
         (),
         WgpuFeatures::EXPERIMENTAL_RAY_QUERY,
         DownlevelFlags::all(),
         |_, _, _| Ok(()),
     );
-    for (i, (path, src)) in [("reflect.wgsl", active), ("water_ray_probe.wgsl", kernel())]
-        .into_iter()
-        .enumerate()
+    for (i, (path, src)) in [
+        ("reflect.wgsl", active),
+        ("reflect_film.wgsl", landscape),
+        ("water_ray_probe.wgsl", kernel()),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let m = naga::front::wgsl::parse_str(&src)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
