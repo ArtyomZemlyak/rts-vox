@@ -95,8 +95,29 @@ fn encode_live_column(
                 distant::mark_excavation(&mut words, y);
             }
         }
+        if let Some(field) = sim.layout.as_ref().and_then(|map| map.heightfield.as_ref()) {
+            remark_relief(&mut words, field, x as i32, z as i32);
+        }
     }
     words
+}
+
+// A tree or an adjacent edit can dirty an otherwise pristine column.
+// Keep that column identical to the full rebuild, including after reload.
+fn remark_relief(
+    words: &mut [u32],
+    field: &modding::range::RangeHeightfield,
+    x: i32,
+    z: i32,
+) {
+    if field.interpolated && field.relief.iter().any(|patch| {
+        let [lo, hi] = patch.node_bounds();
+        x >= lo[0] && z >= lo[1] && x <= hi[0] && z <= hi[1]
+    }) {
+        if let Some(y) = field.height(x, z) {
+            distant::mark_surface(words, y as u32);
+        }
+    }
 }
 
 fn build_rows(
@@ -197,7 +218,7 @@ fn build(source: OverviewSource, size: [u32; 3], cancel: &AtomicBool) -> Vec<u32
 
 // A pristine height patch provides stronger evidence of continuity than
 // the diagonal slope of nine distant cells. Tag its matching surface only.
-// Updates come from dirty_column without this tag, including crater cuts.
+// Sparse updates repeat this check. A changed elevation loses the tag.
 fn mark_relief(
     words: &mut [u32],
     size: [u32; 3],
@@ -463,12 +484,24 @@ mod tests {
         for (i, w) in words.chunks_exact(stride).enumerate() {
             let in_patch = (i % 8) < 3 && i / 8 < 3;
             assert_eq!(w[1] & distant::AUTHORED_SURFACE != 0, in_patch && i != 9);
+            let mut live = distant::encode_presentation(&column);
+            remark_relief(&mut live, &field, (i as i32 % 8) * 4 + 2, (i as i32 / 8) * 4 + 2);
+            assert_eq!(w, live.as_slice(), "sparse vs complete rebuild at {i}");
         }
         let k = 9 * stride;
         column[421..424].fill(6);
         words[k..k + stride].copy_from_slice(&distant::encode_presentation(&column));
         mark_relief(&mut words, size, &field, &cancel);
         assert_ne!(words[k + 1] & distant::AUTHORED_SURFACE, 0);
+        let mut live = distant::encode_presentation(&column);
+        remark_relief(&mut live, &field, 6, 6);
+        assert_eq!(&words[k..k + stride], live.as_slice());
+        column[421..424].fill(0);
+        let mut cut = distant::encode_presentation(&column);
+        distant::mark_excavation(&mut cut, 424);
+        let expected = cut;
+        remark_relief(&mut cut, &field, 6, 6);
+        assert_eq!(cut, expected);
     }
 
     #[test]

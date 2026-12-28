@@ -222,7 +222,7 @@ fn trace_distant_hier(ro: vec3<f32>, rd: vec3<f32>, limit: f32) -> TerrainHit {
                     exposed = k == 3u || distant_word(vec2<u32>(q), k + 1u).x == 0u;
                 }
                 if exposed {
-                    let c = distant_cap(vec2<u32>(q), y_lo, y_hi, ro + rd * t, rd, stop - t, cap, (word.y & 0x80000000u) != 0u);
+                    let c = distant_cap(vec2<u32>(q), y_lo, y_hi, ro + rd * t, rd, stop - t, cap, cap_continuity(word));
                     if c.t > -1.5 {
                         if c.material != 0u && !local_contains(ro + rd * (t + c.t)) { best = TerrainHit(t + c.t, c.normal, c.material); }
                         continue;

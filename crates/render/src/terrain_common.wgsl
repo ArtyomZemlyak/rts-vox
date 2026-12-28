@@ -328,17 +328,31 @@ fn distant_surface(q:vec2<u32>)->vec2<u32> {
 }
 fn distant_natural(m:u32)->bool {return m==1u || (m>=6u && m<=9u) || m==11u || m==14u;}
 
+// A damaged height patch must remain distinguishable from pristine
+// ground. Above the first upland band the local volume moves in Y.
+// Allow a supported, open cut to join its neighbours during that handoff.
+// A second solid run, buried span, flat-range cut or compact map retains
+// the original shelf and sheer-edge vetoes in distant_cap.
+fn cap_continuity(w:vec2<u32>)->bool {
+    if (w.y&0x80000000u)!=0u {return true;}
+    if p.world_quality.z<=1.5 || p.distant.w<=1.5 || p.distant_bounds.y<=255. || p.terrain_wrap.w<=0. {
+        return false;
+    }
+    let elevated=f32(w.x>>16u)>=p.terrain_wrap.w-1.+64.;
+    return elevated && (w.x&65535u)==0u && (w.y&0x03000000u)==0u && (w.y&0x7c000000u)!=0u;
+}
+
 // Fit only the exposed natural interface. The solids must overlap below
 // both caps, so a nearby roof across a void cannot become a slope.
-fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32,authored:bool)->TerrainHit {
+fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32,supported:bool)->TerrainHit {
     let edge=p.distant.z;
-    var continuous=authored;
+    var continuous=supported;
     let fallback=TerrainHit(-2.0,vec3(0.0),0u);
     var h:mat3x3<f32>;var low=0.0;var high=0.0;
     for(var i=0u;i<9u;i++) {
         if i==4u {h[1][1]=0.0;continue;}
         let w=distant_surface(q+vec2(i%3u,i/3u)-vec2(1u));
-        continuous=continuous && (w.y&0x80000000u)!=0u;
+        continuous=continuous && cap_continuity(w);
         let y=f32(w.x>>16u);
         let dh=(y-top)/edge;
         let base=f32(w.x&65535u);
@@ -473,7 +487,7 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
                     exposed=k==3u || distant_word(vec2<u32>(q),k+1u).x==0u;
                 }
                 if exposed {
-                    let c=distant_cap(vec2<u32>(q),y_lo,y_hi,ro+rd*t,rd,stop-t,cap,(word.y&0x80000000u)!=0u);
+                    let c=distant_cap(vec2<u32>(q),y_lo,y_hi,ro+rd*t,rd,stop-t,cap,cap_continuity(word));
                     if c.t> -1.5 {
                         if c.material!=0u && !local_contains(ro+rd*(t+c.t)) {best=TerrainHit(t+c.t,c.normal,c.material);}
                         continue;

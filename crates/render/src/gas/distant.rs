@@ -346,6 +346,45 @@ mod tests {
         0
     }
     #[test]
+    fn only_a_single_supported_upland_cut_can_cross_the_distant_shelf_guard() {
+        let common = include_str!("../terrain_common.wgsl");
+        assert!(common.contains("continuous=continuous && cap_continuity(w);"));
+        assert!(common.contains("p.terrain_wrap.w-1.+64."));
+        assert!(common.contains("(w.y&0x03000000u)==0u && (w.y&0x7c000000u)!=0u"));
+        for src in [common, include_str!("../terrain_prepass.wgsl"), include_str!("../gas_draw.wgsl")] {
+            assert!(src.contains("cap_continuity(word)"));
+        }
+        let eligible = |words: [u32; MAX_COLUMN_WORDS], ground: u32| {
+            let w = words[0];
+            let m = words[1];
+            (m & AUTHORED_SURFACE != 0)
+                || (w >> 16 >= ground + 64
+                    && w & 65535 == 0
+                    && m & (3 << 24) == 0
+                    && m & LOSS_MASK != 0)
+        };
+        let mut column = [0; 1024];
+        column[..470].fill(6);
+        let mut rock = encode_presentation(&column);
+        assert!(!eligible(rock, 272));
+        mark_excavation(&mut rock, 513);
+        assert_eq!(rock[1] & AUTHORED_SURFACE, 0);
+        assert!(eligible(rock, 272));
+        assert!(eligible(rock, 406));
+        assert!(!eligible(rock, 407));
+        column[580..585].fill(2);
+        let mut roof = encode_presentation(&column);
+        mark_excavation(&mut roof, 513);
+        assert_ne!(roof[1] & LOSS_MASK, 0);
+        assert!(!eligible(roof, 272));
+        column[580..585].fill(0);
+        column[..30].fill(0);
+        let mut bridge = encode_presentation(&column);
+        mark_excavation(&mut bridge, 513);
+        assert!(!eligible(bridge, 272));
+    }
+
+    #[test]
     fn damage_bits_survive_a_high_roof_without_changing_or_exposing_it() {
         let mut column = [0; 1024];
         column[..470].fill(1);
