@@ -15,9 +15,9 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from .world_capture import EXE, ROOT, capture_scene
+    from .world_capture import EXE, ROOT, capture_scene, path_evidence
 else:
-    from world_capture import EXE, ROOT, capture_scene
+    from world_capture import EXE, ROOT, capture_scene, path_evidence
 
 LIGHTS = ("golden", "dusk", "overcast")
 CHIPS = (.06, .18, .54)
@@ -158,6 +158,8 @@ def options(argv=None):
     parser.add_argument("--survey", type=Path)
     parser.add_argument("--sweep", action="store_true",
                         help="Measure the same card at game pitch with matched eye and zoom pairs")
+    parser.add_argument("--path-tracing", action="store_true",
+                        help="Require a live hardware path-lighting pass throughout each still route")
     parser.add_argument("--looks", choices=LIGHTS, nargs="+", default=LIGHTS)
     parser.add_argument("--out", type=Path, default=ROOT / "out/proving-ground-v2/meter")
     parser.add_argument("--exe", type=Path, default=EXE)
@@ -180,16 +182,20 @@ def main():
     sweep = play_views(args.centre) if args.sweep else {}
     route.update(sweep)
     report = dict(centre=args.centre, zone=args.zone, cameras=route, looks={}, max_gap_limit=args.max_gap,
+                  path_tracing=args.path_tracing,
                   inputs={p.name: sha256(p.read_bytes()).hexdigest() for p in (scene, exe, survey) if p},
                   units="median display RGB and luma code values (0..255), terrain/fragment minus mesh")
     warnings = []
     for look in args.looks:
         capture_scene(scene, exe, out / look, look, route, "1280,720", zone=args.zone,
-                      meter=args.centre, survey=survey)
+                      meter=args.centre, survey=survey, path_tracing=args.path_tracing)
         png = out / look / "target.png"
         with Image.open(png) as img:
             rows = measure(np.asarray(img.convert("RGB")))
         result = assessment(rows, args.max_gap)
+        if args.path_tracing:
+            log = (out / look / "capture.log").read_text(encoding="utf-8", errors="replace")
+            result["path_lighting"] = path_evidence(log, len(route))
         result["images"] = {name: sha256((out / look / f"{name}.png").read_bytes()).hexdigest()
                             for name in route}
         report["looks"][look] = result

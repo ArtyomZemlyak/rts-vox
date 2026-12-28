@@ -89,10 +89,51 @@ def capture_limits(env, paused):
     return fps, workers
 
 
+def path_evidence(data, views):
+    """Require a recorded dispatch before the first shot and no fallback during the series.
+
+    This proves the selected render path. Per-pixel light coverage is measured
+    separately because sky, diagnostic views and failed samples can have none.
+    """
+    state = None
+    complete = False
+    count = 0
+    for line in data.splitlines():
+        if line.startswith("PT_LIGHT "):
+            if line.startswith("PT_LIGHT pass=path_trace+temporal+spatial "):
+                values = dict(re.findall(r"([a-z_]+)=([^ ]+)", line))
+                if (values.get("forward_pbr") != "true"
+                        or not re.fullmatch(r"[1-9][0-9]*x[1-9][0-9]*", values.get("size", ""))
+                        or values.get("steps") not in {"1", "2"}
+                        or values.get("stride") not in {"1", "2", "3", "4"}
+                        or values.get("spp") not in {"1", "2", "3", "4"}
+                        or values.get("gloss_period") not in {"0", "1", "2", "4"}
+                        or not re.fullmatch(r"[1-9][0-9]{0,5}", values.get("query_ceiling", ""))
+                        or not 1 <= int(values["query_ceiling"]) <= 450_000):
+                    raise ValueError(f"Unverified forward lighting: {line}")
+                state = values
+            elif count:
+                raise ValueError(f"Path lighting interrupted during capture: {line}")
+            else:
+                state = None  # A pipeline may be compiling during warm-up.
+        elif line.startswith("TERRAIN_FRAME "):
+            if (not state or f"index={count}" not in line.split()
+                    or "ready=true" not in line.split()):
+                raise ValueError(f"Missing path lighting or terrain for view {count}")
+            count += 1
+        elif line.startswith("CAPTURE complete"):
+            complete = line.rstrip() == f"CAPTURE complete: {views} images"
+            break
+    if not complete or not state or count != views or count < 1:
+        raise ValueError(f"Expected {views} verified path views, got {count}")
+    return state
+
+
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
                   battle_frames=None, materials=None, water_contact=None,
-                  load_snapshot=False, geo_tier=0, replay=None, geo_slice="all"):
+                  load_snapshot=False, geo_tier=0, replay=None, geo_slice="all",
+                  path_tracing=False):
     """Run one native load per light rig and verify every new PNG.
 
     With load_snapshot the path is a physical save. It owns its layout,
@@ -100,6 +141,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     replay=(ticks, weapon) advances an existing save once per captured
     image. A fresh battle would reset the stored orders and charges.
     """
+    if type(path_tracing) is not bool or (path_tracing and (battle_frames is not None or replay is not None)):
+        raise ValueError("Verified path lighting requires a still camera route")
     if load_snapshot and battle_frames is not None:
         raise ValueError("A physical save cannot be combined with a fresh battle")
     ticks = battle_frames
@@ -174,6 +217,9 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             cmd.extend(["--skip-menu", "--weapon", weapon, "--frames", str(ticks + 1)])
         else:
             cmd.extend(["--paused", "--frames", "5"])
+        if path_tracing:
+            env["RTS_VOX_CAPTURE_VERIFY_STATE"] = "1"
+            cmd.append("--path-tracing")
         if geo_tier:
             cmd.append("--geo-beacon-demo-t2" if geo_tier == 2 else "--geo-beacon-demo")
             if geo_slice != "all":
@@ -204,6 +250,11 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         data = log.read_text(encoding="utf-8", errors="replace")
         if "CAPTURE complete" not in data:
             raise RuntimeError(f"Incomplete native capture. See {log}")
+        if path_tracing:
+            try:
+                path_evidence(data, len(route))
+            except ValueError as exc:
+                raise RuntimeError(f"{exc}. See {log}") from exc
         if replay is not None and "CLOCK realtime=false" not in data:
             raise RuntimeError(f"Replay did not advance at fixed simulation steps. See {log}")
         if meter is not None and "LIGHT_METER centre=" not in data:

@@ -21,6 +21,14 @@ def test_card():
 
 
 class TestLightMeter(unittest.TestCase):
+    def test_path_lighting_is_explicit_and_keeps_the_same_camera(self):
+        normal = meter.options(["--sweep"])
+        check = meter.options(["--sweep", "--path-tracing"])
+        self.assertFalse(normal.path_tracing)
+        self.assertTrue(check.path_tracing)
+        self.assertEqual(normal.centre, check.centre)
+        self.assertEqual(meter.play_views(normal.centre), meter.play_views(check.centre))
+
     def test_sweep_uses_open_road_and_honours_explicit_site(self):
         self.assertEqual(meter.options([]).centre, (5660, 272, 3220))
         self.assertEqual(meter.options(["--sweep"]).centre, (6256, 272, 3250))

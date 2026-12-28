@@ -177,6 +177,55 @@ class CaptureTest(unittest.TestCase):
                 rail.capture(save, exe, root/"bad", tier=2, hud=True)
         self.assertFalse((root/"bad/index.html").exists())
 
+    def test_path_lighting_requires_continuous_forward_receivers(self):
+        dispatch = ("PT_LIGHT pass=path_trace+temporal+spatial size=640x360 steps=2 spp=1 "
+                    "stride=3 query_ceiling=205440 forward_pbr=true gloss_period=1\n")
+        fallback = "PT_LIGHT fallback reason=compiling\n"
+        first = "TERRAIN_FRAME index=0 ready=true\n"
+        last = "TERRAIN_FRAME index=1 ready=true\n"
+        finish = "CAPTURE complete: 2 images\n"
+        live = fallback + dispatch + first + last + finish
+        proof = capture.path_evidence(live, 2)
+        self.assertEqual(proof["query_ceiling"], "205440")
+        self.assertEqual(proof["size"], "640x360")
+        for broken in (first + dispatch + last + finish, fallback + first + last + finish,
+                       dispatch + fallback + first + last + finish,
+                       dispatch + first + fallback + dispatch + last + finish,
+                       live.replace("ready=true", "ready=false"),
+                       live.replace("index=1", "index=0"), live.replace(finish, ""),
+                       live.replace("forward_pbr=true", "forward_pbr=false"),
+                       live.replace("205440", "450001"), live.replace("205440", "0"),
+                       live.replace("size=640x360", "size=640,360"), live.replace("steps=2", "steps=0")):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                capture.path_evidence(broken, 2)
+        with self.assertRaises(ValueError):
+            capture.path_evidence(live, 1)
+
+    def test_path_proof_never_publishes_a_silent_fallback(self):
+        from unittest.mock import patch
+        out = self.log.parent / "result"
+        def shoot(**kw):
+            capture.capture_scene("scene", "exe", out, "golden", {"card": None},
+                                  "1280,720", path_tracing=True, **kw)
+        def record(args, env, log):
+            self.assertIn("--paused", args)
+            self.assertIn("--path-tracing", args)
+            self.assertIn("--profile-background", args)
+            self.assertEqual(env["RTS_VOX_CAPTURE_VERIFY_STATE"], "1")
+            self.assertFalse(any(k.startswith("RTS_VOX_PT") for k in env))
+            self.assertNotIn("RTS_VOX_RT_WATER", env)
+            self.assertEqual(args[args.index("--fps-limit") + 1], "12")
+            log.write_text("PT_LIGHT disabled reason=unsupported_device\n"
+                           "TERRAIN_FRAME index=0 ready=true\nCAPTURE complete: 1 images\n")
+        env = dict(RTS_VOX_PT="1", RTS_VOX_PT_SPP="4", RTS_VOX_RT_WATER="1", RTS_VOX_CAPTURE_FPS="12")
+        with patch.dict(os.environ, env), patch.object(capture, "run_capture", record):
+            for wrong in ({"battle_frames": 20}, {"load_snapshot": True, "replay": (20, "shell")}):
+                with self.assertRaisesRegex(ValueError, "still camera"):
+                    shoot(**wrong)
+            with self.assertRaisesRegex(RuntimeError, "Missing path lighting"):
+                shoot()
+            self.assertFalse((out / "card.png").exists())
+
     def test_material_proof_requires_uploaded_manifest_and_preserves_input(self):
         from unittest.mock import patch
         import hashlib
