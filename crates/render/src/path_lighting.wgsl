@@ -547,15 +547,16 @@ fn pt_sample(origin: vec3<f32>, n: vec3<f32>, sun: vec3<f32>,
     return PtEstimate(sky_visibility, clamp(radiance, vec3(0.), vec3(24.)), 1.);
 }
 
-// Reflection is incident radiance, not a second diffuse term. Sample a
-// narrow visible GGX lobe once on eligible mesh receivers. The forward
-// BRDF applies true roughness, metallic, Fresnel and energy compensation.
+// Reflection supplies incident radiance. Use the material's prepass band
+// for the visible GGX sample. The forward BRDF retains continuous
+// roughness, metallic, Fresnel and energy compensation.
 // Alpha < 0: no observation. 0: keep the environment. 1: replace it.
 fn pt_reflect(origin: vec3<f32>, n: vec3<f32>, v: vec3<f32>, sun: vec3<f32>,
-              key: u32, sequence: u32) -> vec4<f32> {
+              key: u32, sequence: u32, band: u32) -> vec4<f32> {
     let absent = vec4(0.,0.,0.,-1.);
     if !(dot(n, v) > .001) { return absent; }
-    let glossy = PtSurface(vec3(1.), .28, 1., vec3(0.));
+    let widths = vec3(.135, .28, .47);
+    let glossy = PtSurface(vec3(1.), widths[min(band,2u)], 1., vec3(0.));
     let uv = pt_pair(key, sequence, vec2(0x9e3779b9u, 0x7f4a7c15u));
     let scatter = pt_scatter(glossy, n, v, uv, 0.);
     if !any(scatter.weight > vec3(0.)) { return absent; }
@@ -601,7 +602,9 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let ndc = (vec2<f32>(fp) + vec2(0.5)) / vec2<f32>(full) * vec2(2., -2.) + vec2(-1., 1.);
     let world = p.world_from_clip * vec4(ndc, depth_sample, 1.);
-    let normal = safe_direction(textureLoad(path_normals, fp, 0).xyz * 2. - vec3(1.));
+    let normal_sample = textureLoad(path_normals, fp, 0);
+    let normal = safe_direction(normal_sample.xyz * 2. - vec3(1.));
+    let band = u32(round(saturate(normal_sample.w)*3.));
     if !(abs(world.w) > 1e-8 && dot(normal,normal) > 0.99) {
         pt_skip(hp);
         return;
@@ -646,11 +649,11 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     var local = vec4(0.,0.,0.,-1.);
     let period = path_state.z >> 8u;
     let tile = gid.xy / vec2(stride);
-    if primary_mesh && period > 0u && ((tile.x + tile.y + cycles) & (period - 1u)) == 0u {
+    if primary_mesh && band < 3u && period > 0u && ((tile.x + tile.y + cycles) & (period - 1u)) == 0u {
         // d(world)/d(reverse depth) points toward the viewer for both cameras.
         let column = p.world_from_clip[2];
         let to_eye = safe_direction(column.xyz - pos * column.w);
-        local = pt_reflect(origin, normal, to_eye, sun, key, cycles / max(1u,period));
+        local = pt_reflect(origin, normal, to_eye, sun, key, cycles / max(1u,period), band);
     }
     textureStore(path_reflection, hp, local);
     textureStore(path_sky, hp, vec4(sky / accepted, sun_visibility));

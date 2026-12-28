@@ -1065,6 +1065,22 @@ mod tests {
             .resource_mut::<Assets<ShaderBuffer>>()
             .add(kin_buf);
 
+        if incident {
+            // Exercise the textured roughness and both alpha-mask passes on
+            // the tagged crown, alongside opaque armor and a blended shield.
+            let leaves = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color_texture: Some(grain.clone()),
+                metallic_roughness_texture: Some(faction_orm.clone()),
+                alpha_mode: AlphaMode::Mask(0.42),
+                ..default()
+            });
+            world.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(leaves),
+                bevy::mesh::MeshTag(0x4c46_0018),
+                Transform::from_xyz(0.0, -0.75, 0.0),
+            ));
+        }
         let legacy_material = world
             .resource_mut::<Assets<ArmorMaterial>>()
             .add(ArmorMaterial {
@@ -1213,6 +1229,7 @@ mod tests {
             });
         }
         let mut checked_incident = [false; 2];
+        let mut checked_widths = [false; 2];
         let mut opaque_ok = false;
         let mut blend_plain_ok = false;
         let mut blend_depth_persp_ok = false;
@@ -1224,6 +1241,19 @@ mod tests {
                 let PipelineDescriptor::RenderPipelineDescriptor(d) = &pipeline.descriptor else {
                     continue;
                 };
+                if let Some(frag) = &d.fragment {
+                    let defs = format!("{:?}", frag.shader_defs);
+                    if defs.contains("SURFACE_REFLECTION_BAND") {
+                        assert!(incident && defs.contains("NORMAL_PREPASS") && defs.contains("DEPTH_PREPASS"));
+                        match &pipeline.state {
+                            CachedPipelineState::Ok(_) => {
+                                checked_widths[usize::from(defs.contains("MAY_DISCARD"))] = true;
+                            }
+                            CachedPipelineState::Err(e) => panic!("material prepass: {e:?}"),
+                            _ => (),
+                        }
+                    }
+                }
                 if let Some(frag) = d.fragment.as_ref().filter(|f| f.shader == SHADER) {
                     match &pipeline.state {
                         CachedPipelineState::Ok(_) => {
@@ -1262,7 +1292,7 @@ mod tests {
                 }
             }
             if opaque_ok
-                && (!incident || checked_incident == [true; 2])
+                && (!incident || (checked_incident == [true; 2] && checked_widths == [true; 2]))
                 && blend_plain_ok
                 && blend_depth_persp_ok
                 && blend_depth_ortho_ok
@@ -1272,7 +1302,7 @@ mod tests {
             }
         }
         panic!(
-            "missing compiled ArmorExt pipelines: field={checked_incident:?} opaque={opaque_ok} blend_plain={blend_plain_ok} \
+            "missing compiled ArmorExt pipelines: field={checked_incident:?} bands={checked_widths:?} opaque={opaque_ok} blend_plain={blend_plain_ok} \
              blend_depth_persp={blend_depth_persp_ok} blend_depth_ortho={blend_depth_ortho_ok}"
         );
     }

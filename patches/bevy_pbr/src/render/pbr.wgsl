@@ -1,6 +1,6 @@
 #import bevy_pbr::{
     pbr_types,
-    pbr_functions::alpha_discard,
+    pbr_functions::{alpha_discard, camera_foliage_cutout},
     pbr_fragment::pbr_input_from_standard_material,
     decal::clustered::apply_decals,
 }
@@ -61,6 +61,8 @@ fn fragment(
     in.world_position = forward_decal_info.world_position;
     in.uv = forward_decal_info.uv;
 #endif
+
+    camera_foliage_cutout(in);
 
     // generate a PbrInput struct from the StandardMaterial bindings
     var pbr_input = pbr_input_from_standard_material(in, is_front);

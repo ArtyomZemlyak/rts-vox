@@ -4,6 +4,7 @@
     pbr_types,
     pbr_bindings,
     mesh_view_bindings as view_bindings,
+    mesh_bindings::mesh,
     mesh_view_types,
     lighting,
     lighting::{LAYER_BASE, LAYER_CLEARCOAT},
@@ -103,6 +104,30 @@ fn visibility_range_dither(frag_coord: vec4<f32>, dither: i32) {
     }
 }
 #endif
+
+// Masked crowns may intersect a close perspective camera. The two camera
+// passes must reject exactly the same samples. Normal-less shadow views,
+// solid objects, orthographic maps and untagged masks keep full coverage.
+fn camera_foliage_cutout(in: VertexOutput) {
+#ifdef NORMAL_PREPASS
+#ifdef MAY_DISCARD
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+#ifndef MESHLET_MESH_MATERIAL_PASS
+    if abs(view_bindings::view.clip_from_view[3].w) > .5 { return; }
+    let code = mesh[in.instance_index].tag;
+    if (code >> 16u) != 0x4c46u { return; }
+    let limit = f32(code & 65535u);
+    let rel = in.world_position.xyz - view_bindings::view.world_position;
+    let d2 = dot(rel,rel);
+    if d2 >= limit * limit { return; }
+    let keep = smoothstep(.60 * limit, limit, sqrt(d2));
+    let noise = fract(52.9829189 * fract(dot(floor(in.position.xy), vec2(.06711056,.00583715))));
+    if keep <= noise { discard; }
+#endif
+#endif
+#endif
+#endif
+}
 
 fn alpha_discard(material: pbr_types::StandardMaterial, output_color: vec4<f32>) -> vec4<f32> {
     var color = output_color;
@@ -352,7 +377,8 @@ fn surface_normal(encoded: vec2<f32>) -> vec3<f32> {
     return normalize(vec3(select(encoded,unfolded,z<0.),z));
 }
 
-fn local_incident(pixel: vec2<f32>, position: vec3<f32>, normal: vec3<f32>) -> SurfaceSample {
+fn local_incident(pixel: vec2<f32>, position: vec3<f32>, normal: vec3<f32>,
+                  roughness: f32) -> SurfaceSample {
     let empty = SurfaceSample(vec3(1.), -1., vec3(0.), 0., vec4(0.));
     let dims = vec2<i32>(textureDimensions(view_bindings::surface_lighting));
     if any(dims <= vec2(1)) || textureNumLayers(view_bindings::surface_lighting)<4u {return empty;}
@@ -397,7 +423,16 @@ fn local_incident(pixel: vec2<f32>, position: vec3<f32>, normal: vec3<f32>) -> S
             sky += visible.xyz*sample_weight;
             if visible.w>=0. {sun+=vec2(visible.w,1.)*sample_weight;}
             bounce += history.xyz*sample_weight;
-            reflected += textureLoad(view_bindings::surface_lighting,slot,3,0)*sample_weight;
+            // The four irradiance taps can straddle two coplanar finishes.
+            // Keep diffuse and sun support, discard only a mismatched lobe.
+            let lobe = textureLoad(view_bindings::surface_lighting,slot,3,0);
+            let band = floor(.5*lobe.a);
+            let slot_id = min(3u,u32(band));
+            let bounds = vec4(0.,.20,.36,.62);
+            let top = vec4(.20,.36,.62,1.);
+            let error_r = abs(roughness-clamp(roughness,bounds[slot_id],top[slot_id]));
+            let agree = 1.-smoothstep(.012,.115,error_r);
+            reflected += vec4(lobe.rgb,saturate(lobe.a-2.*band))*(sample_weight*agree);
             support += sample_weight;
         }
     }
@@ -427,7 +462,8 @@ fn apply_pbr_lighting_with_solar_scatter(
 ) -> vec4<f32> {
     var output_color: vec4<f32> = in.material.base_color;
 #ifdef LIVE_SURFACE_LIGHTING
-    let incident = local_incident(in.frag_coord.xy, in.world_position.xyz, in.N);
+    let incident = local_incident(in.frag_coord.xy, in.world_position.xyz, in.N,
+                                   in.material.perceptual_roughness);
 #endif
 
     let emissive = in.material.emissive;

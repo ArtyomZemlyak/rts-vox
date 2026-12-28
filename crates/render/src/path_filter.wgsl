@@ -59,7 +59,7 @@ struct PtHistory {
     reflection: vec4<f32>,
     age: u32,
 };
-fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, pitch:i32,
+fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, band: u32, pitch:i32,
                 dim:vec2<i32>, width:f32) -> PtHistory {
     let missing = vec4(0., 0., 0., -1.);
     let empty = PtHistory(missing, vec4(0.), missing, 0u);
@@ -73,7 +73,7 @@ fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, pitch:i32,
     if any(q < vec2(0)) || any(q >= dim) {return empty;}
     let guide = textureLoad(history_guide, q, 0);
     if !(guide.x > 0.) || (u32(guide.w) & 15u) != material {return empty;}
-    let age = (u32(guide.w) >> 4u) + 1u;
+    let age = (u32(guide.w) >> 6u) + 1u;
     if age > reprojection.extent.w {return empty;}
     let old_n = pt_open_normal(guide.yz);
     if dot(normal, old_n) < .953 {return empty;}
@@ -87,7 +87,8 @@ fn pt_reproject(pos: vec3<f32>, normal:vec3<f32>, material: u32, pitch:i32,
     // The diffuse term survives a pan. Reflection also depends on the
     // direction to the eye, and on smaller changes of the normal.
     var reflection = missing;
-    if material == 0u && dot(old_n,normal) > .986 {
+    if material == 0u && band < 3u && ((u32(guide.w) >> 4u) & 3u) == band
+       && dot(old_n,normal) > .986 {
         let c = p.world_from_clip[2];
         let h = reprojection.previous_world[2];
         let eye = safe_direction(c.xyz - pos*c.w);
@@ -111,7 +112,9 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
     let encoded = textureLoad(surface_id, fp, 0).x;
     let surface = encoded & 15u;
     let material = select(surface, 0u, surface == 15u);
-    let n = safe_direction(textureLoad(temporal_normals, fp, 0).xyz * 2. - vec3(1.));
+    let normal_sample = textureLoad(temporal_normals, fp, 0);
+    let n = safe_direction(normal_sample.xyz * 2. - vec3(1.));
+    let band = u32(round(saturate(normal_sample.w)*3.));
     let ndc = pt_ndc(hp,pitch);
     let pos = pt_unproject(ndc,depth_value,p.world_from_clip);
     if !(depth_value > 0.) || (encoded & 32u) != 0u || !all(abs(pos) < vec3(1e6)) || !(dot(n,n) > .99) {
@@ -122,7 +125,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let width = pt_footprint(ndc,depth_value,pos,pitch);
-    let old = pt_reproject(pos,n,material,pitch,dim,width);
+    let old = pt_reproject(pos,n,material,band,pitch,dim,width);
     let sample_gi = textureLoad(base_bounce,hp,0);
     var sky = old.sky;
     var bounce = old.bounce.xyz;
@@ -151,7 +154,9 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(updated_reflection,hp,reflected);
     textureStore(filtered_sky,hp,sky);
     textureStore(filtered_bounce,hp,vec4(bounce,count));
-    textureStore(updated_guide,hp,vec4(depth_value,pt_pack_normal(n),f32(material + age*16u)));
+    // RGBA32F. Four material bits, two reflection band bits, then age.
+    let tag = material | (band << 4u) | (age << 6u);
+    textureStore(updated_guide,hp,vec4(depth_value,pt_pack_normal(n),f32(tag)));
 }
 
 // A guide is written even at receivers without a new sample. The spatial
@@ -203,11 +208,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
                 if !(plane < 1. && dsq < 28.) {continue;}
                 let spatial = 1. / (1. + .24*dsq);
                 let guide_weight = (1.-plane*plane) * smoothstep(.89,.99,alignment);
-                let age = f32(u32(guide.w) >> 4u) / max(1., f32(reprojection.extent.w));
+                let age = f32(u32(guide.w) >> 6u) / max(1., f32(reprojection.extent.w));
                 let quality = spatial * guide_weight * (1.-.55*age);
                 let w = quality * min(4.,sqrt(light.w));
                 let visible = textureLoad(history_sky,q,0);
-                if forward && m == 0u && alignment > .97 {
+                if forward && m == 0u && alignment > .97
+                   && ((u32(own.w) ^ u32(guide.w)) & 48u) == 0u {
                     let gloss = textureLoad(history_reflection,q,0);
                     if gloss.w >= 0. {
                         let amount = w * spatial * smoothstep(.97,.999,alignment);
@@ -280,7 +286,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
             let scaled = own.x*1024.;
             textureStore(forward_light,hp,0,face_sky);
             textureStore(forward_light,hp,2,vec4(floor(scaled),fract(scaled),own.yz));
-            textureStore(forward_light,hp,3,face_reflection);
+            // Coverage in [0,1] and the two-bit lobe index are disjoint
+            // even after conversion to binary16. Layer 3 is read unfiltered.
+            let band = f32((u32(own.w) >> 4u) & 3u);
+            let lobe = vec4(face_reflection.rgb,saturate(face_reflection.w)+2.*band);
+            textureStore(forward_light,hp,3,lobe);
         }
     }
     textureStore(filtered_sky,hp,result_sky);

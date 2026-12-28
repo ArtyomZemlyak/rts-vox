@@ -970,6 +970,50 @@ mod tests {
     }
 
     #[test]
+    fn path_lighting_roughness_stays_separate_from_material_and_age() {
+        // RGB10A2 normal prepass, then the RGBA32F reprojection guide.
+        assert_eq!(
+            bevy::core_pipeline::prepass::NORMAL_PREPASS_FORMAT,
+            TextureFormat::Rgb10a2Unorm
+        );
+        let thresholds = [0.20_f32, 0.36, 0.62];
+        for (r, expected) in [
+            (0., 0u32),
+            (0.19, 0),
+            (0.2, 1),
+            (0.35, 1),
+            (0.36, 2),
+            (0.61, 2),
+            (0.62, 3),
+            (1., 3),
+        ] {
+            let code = thresholds.iter().filter(|&&t| r >= t).count() as u32;
+            let stored = ((code as f32 / 3.) * 3.).round() as u32;
+            assert_eq!(stored, expected);
+            // The forward field is read with textureLoad. Simulate the
+            // coarsest half lattice below 8 (1/256 per step).
+            for i in 0..=100 {
+                let coverage = i as f32 * 0.01;
+                let half = ((2. * stored as f32 + coverage) * 256.).round() / 256.;
+                let decoded = (half * 0.5).floor() as u32;
+                assert_eq!(decoded, stored);
+                assert!((half - 2. * decoded as f32 - coverage).abs() <= 1. / 512. + 1e-6);
+            }
+            for age in 0u32..=32 {
+                for mat in 0u32..16 {
+                    let tag = (mat | stored << 4 | age << 6) as f32 as u32;
+                    assert_eq!((tag & 15, tag >> 4 & 3, tag >> 6), (mat, code, age));
+                }
+            }
+        }
+        let filter = include_str!("../path_filter.wgsl");
+        assert!(filter.contains("((u32(guide.w) >> 4u) & 3u) == band"));
+        assert!(filter.contains("((u32(own.w) ^ u32(guide.w)) & 48u) == 0u"));
+        assert!(filter.contains("saturate(face_reflection.w)+2.*band"));
+        assert!(include_str!("../path_lighting.wgsl").contains("primary_mesh && band < 3u"));
+    }
+
+    #[test]
     fn path_lighting_confidence_preserves_the_material_code() {
         // Half-precision ULP is at most 1/128 throughout this range.
         for m in 0..16 {

@@ -517,6 +517,10 @@ fn casts_shadow(kind: &str, authored: bool, range_library: bool) -> bool {
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub(super) struct WorldProp;
 
+// LF in the high bits of MeshTag opts only cutout foliage into lens
+// clearance (low bits in dm). This tag belongs on leaves, never wood.
+const CROWN_TAG: u32 = 0x4c46_0000 | 24;
+
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub(super) struct BreachRubble;
 
@@ -1311,6 +1315,9 @@ fn spawn_instances(
             spawn_pose,
             Visibility::Inherited,
         ));
+        if bark.is_some() {
+            entity.insert(bevy::mesh::MeshTag(CROWN_TAG));
+        }
         if bark.is_some() && library.contains_key("range_fir") {
             entity.insert(bevy::light::TransmittedShadowReceiver);
         }
@@ -4998,6 +5005,8 @@ mod tests {
         world.flush();
         assert_eq!(world.get::<Transform>(crown).unwrap(), world.get::<Transform>(trunk).unwrap());
         assert!(world.get::<Plant>(crown).unwrap().pine);
+        assert_eq!(world.get::<bevy::mesh::MeshTag>(crown).unwrap().0, CROWN_TAG);
+        assert!(world.get::<bevy::mesh::MeshTag>(trunk).is_none());
         assert!(world.get::<Plant>(trunk).unwrap().trunk);
     }
 

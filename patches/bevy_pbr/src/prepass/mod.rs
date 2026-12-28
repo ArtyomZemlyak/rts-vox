@@ -485,6 +485,13 @@ impl PrepassPipeline {
         }
         if mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) {
             shader_defs.push("NORMAL_PREPASS".into());
+            if mesh_key.msaa_samples() == 1
+                && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
+                && !mesh_key.intersects(MeshPipelineKey::DEFERRED_PREPASS)
+                && self.material_pipeline.mesh_pipeline.view_layouts.uses_surface_lighting()
+            {
+                shader_defs.push("SURFACE_REFLECTION_BAND".into());
+            }
         }
         if mesh_key.intersects(MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::DEFERRED_PREPASS)
         {

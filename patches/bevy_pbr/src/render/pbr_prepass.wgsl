@@ -50,6 +50,7 @@ fn fragment(
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
 #endif  // VISIBILITY_RANGE_DITHER
 
+    pbr_functions::camera_foliage_cutout(in);
     pbr_prepass_functions::prepass_alpha_discard(in);
 #endif  // MESHLET_MESH_MATERIAL_PASS
 
@@ -127,7 +128,46 @@ fn fragment(
 #endif  // VERTEX_TANGENTS
 #endif  // VERTEX_UVS
 
-        out.normal = vec4(normal * 0.5 + vec3(0.5), 1.0);
+        var band = 1.0;
+#ifdef SURFACE_REFLECTION_BAND
+#ifndef MESHLET_MESH_MATERIAL_PASS
+        // RGB10A2 leaves two bits after the world normal. Pass the lobe
+        // width as a proposal to the incident-light pass. The final material
+        // still uses continuous roughness including its own detail layers.
+#ifdef BINDLESS
+        var width = pbr_bindings::material_array[material_indices[slot].material].perceptual_roughness;
+#else
+        var width = pbr_bindings::material.perceptual_roughness;
+#endif
+#ifdef VERTEX_UVS
+        if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_METALLIC_ROUGHNESS_TEXTURE_BIT) != 0u {
+#ifdef STANDARD_MATERIAL_METALLIC_ROUGHNESS_UV_B
+            let map_uv = (uv_transform * vec3(in.uv_b, 1.)).xy;
+#else
+#ifdef VERTEX_UVS_A
+            let map_uv = (uv_transform * vec3(in.uv, 1.)).xy;
+#else
+            let map_uv = (uv_transform * vec3(in.uv_b, 1.)).xy;
+#endif
+#endif
+            width *= textureSampleBias(
+#ifdef BINDLESS
+                bindless_textures_2d[material_indices[slot].metallic_roughness_texture],
+                bindless_samplers_filtering[material_indices[slot].metallic_roughness_sampler],
+#else
+                pbr_bindings::metallic_roughness_texture,
+                pbr_bindings::metallic_roughness_sampler,
+#endif
+                map_uv, view.mip_bias,
+            ).g;
+        }
+#endif
+        // The last code is also the default for unlit / custom shaders.
+        let bins = step(vec3(.20, .36, .62), vec3(width));
+        band = dot(bins, vec3(1./3.));
+#endif
+#endif
+        out.normal = vec4(normal * 0.5 + vec3(0.5), band);
     } else {
         out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
     }
@@ -146,6 +186,7 @@ fn fragment(
 #else
 @fragment
 fn fragment(in: prepass_io::VertexOutput) {
+    pbr_functions::camera_foliage_cutout(in);
     pbr_prepass_functions::prepass_alpha_discard(in);
 }
 #endif // PREPASS_FRAGMENT
