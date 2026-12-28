@@ -790,7 +790,8 @@ pub fn refresh_markers(
             let z = |v: f32| percent(100.0 * v / view.size[2] as f32);
             let dark = Color::srgba(0.012, 0.028, 0.044, 0.92);
             if *i == waypoint_id {
-                let (p, _) = panel.mission.as_ref()?.waypoint()?;
+                let p = snapshot.expedition.map(|e| e.goal)
+                    .or_else(|| panel.mission.as_ref()?.waypoint().map(|(p, _)| p))?;
                 return Some((x(p[0] as f32), z(p[1] as f32), 7.0, false, false, theme::ACCENT, dark));
             }
             let gun = *i == modding::range::MAX_RANGE_UNITS;

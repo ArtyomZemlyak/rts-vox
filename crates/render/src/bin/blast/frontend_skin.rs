@@ -12,11 +12,12 @@ const LIGHT: Color = tokens::CYAN;
 const NOTICE_INK: Color = tokens::AMBER;
 const CLEAR: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
 
-pub(super) const ITEMS: [(Action, &str, &str); 8] = [
+pub(super) const ITEMS: [(Action, &str, &str); 9] = [
     (Action::Resume, "ПРОДОЛЖИТЬ", "Вернуться к текущей сессии. Мир ждёт вашего приказа."),
     (Action::Start(Destination::Battle), "СХВАТКА", "Настройте сражение и начните бой с командиром."),
     (Action::Start(Destination::Range), "ПОЛИГОН", "Техника, оружие и готовые боевые испытания. Свободное управление."),
     (Action::Start(Destination::Laboratory), "ЛАБОРАТОРИЯ", "Материалы, физика и разрушения. Собирайте и записывайте свои эксперименты."),
+    (Action::Start(Destination::Expedition), "МИССИЯ «ЯНТАРЬ»", "Прорвите оборону. Защитите краулер на пять минут бурения и верните редкий керн на базу."),
     (Action::Settings, "НАСТРОЙКИ", "Интерфейс, эффекты отображения и параметры стенда симуляции."),
     (Action::Help, "КАК ИГРАТЬ", "Клавиши командования, производства, камеры и режимов."),
     (Action::Start(Destination::Spectate), "НАБЛЮДАТЬ / ИИ × ИИ", "Наблюдайте за боем двух армий под управлением ИИ."),
@@ -516,7 +517,7 @@ pub(super) fn home(p: &mut ChildSpawnerCommands, a: &DeckAssets, fallback: &Text
                 BackgroundColor(FRAME),
                 Pickable::IGNORE,
             ));
-            for i in 5..8 {
+            for i in 5..ITEMS.len() {
                 row(p, a, i, false);
             }
             p.spawn((
@@ -589,7 +590,7 @@ pub fn sync(
     mut arrows: Query<(&HomeArrow, &mut ImageNode)>,
     mut labels: Query<(&HomeLabel, &mut TextColor), Without<ShellBrand>>,
     time: Res<Time>,
-    mut focus: Local<[f32; 8]>,
+    mut focus: Local<[f32; ITEMS.len()]>,
     mut pulses: Query<&mut BackgroundColor, (With<SyncPulse>, Without<HomeRow>, Without<HomeMarker>)>,
     mut transition: Local<(Option<Page>, bool, f32)>,
     effects: Option<Res<ui_motion::Settings>>,

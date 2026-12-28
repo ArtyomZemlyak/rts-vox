@@ -66,6 +66,8 @@ mod combat_lights;
 mod fragments;
 #[path = "blast/battle_maps.rs"]
 mod battle_maps;
+#[path = "blast/expedition.rs"]
+mod expedition;
 #[path = "blast/frontend.rs"]
 mod frontend;
 #[path = "blast/construction.rs"]
@@ -735,6 +737,7 @@ fn main() {
     let mut battle_eight = false;
     let mut world_battle = false;
     let mut commander_battle = false;
+    let mut start_expedition = false;
     let mut ai_vs_ai = false;
     let mut skirmish = None;
     let mut hud_drawer = 0;
@@ -945,6 +948,7 @@ fn main() {
             "--battle" => battle_preset = true,
             "--world-battle" => world_battle = true,
             "--commander-battle" => commander_battle = true,
+            "--expedition" => start_expedition = true,
             "--ai-vs-ai" => ai_vs_ai = true,
             "--battle-weapon" => {
                 i += 1;
@@ -1377,6 +1381,19 @@ fn main() {
         drive = true;
     }
     let mut battle_briefing = String::new();
+    if start_expedition {
+        assert!(loaded.is_none() && !edit && !battle_preset && !world_battle && !commander_battle
+            && skirmish.is_none() && !map_studio && !ai_vs_ai && layout_file.is_none(),
+            "--expedition requires a direct, player-controlled campaign");
+        workshop.expedition(config(false, false)).expect("Amber expedition layout");
+        workshop.pending = None;
+        battle_preset = true;
+        drive = true;
+        energy = false;
+        anni = false;
+        view = 1;
+        repeat = false;
+    }
     if world_battle {
         battle_briefing = workshop
             .battle_world(config(false, false))
@@ -1414,7 +1431,12 @@ fn main() {
         view = 1;
     }
     let mut hud = panel::Panel::new(drive, demo);
-    hud.sandbox = !battle_preset && !world_battle && skirmish.is_none() && !start_layout_battle;
+    let expedition_session = workshop.layout.as_ref().is_some_and(|l| l.expedition.is_some());
+    if expedition_session && !start_expedition {
+        workshop.expedition_focus();
+        repeat = false;
+    }
+    hud.sandbox = !expedition_session && !battle_preset && !world_battle && skirmish.is_none() && !start_layout_battle;
     hud.script = skirmish
         .and_then(|id| modding::range_skirmish::stock(id as usize).ok())
         .map_or_else(Vec::new, |preset| preset.script);
@@ -1423,7 +1445,9 @@ fn main() {
         .and_then(|id| modding::range_skirmish::stock(id as usize).ok())
         .and_then(|s| s.mission)
         .map(panel::MissionRun::new);
-    hud.battle_name = if commander_battle {
+    hud.battle_name = if expedition_session {
+        expedition::TITLE.into()
+    } else if commander_battle {
         if ai_vs_ai { "Командиры · ИИ × ИИ".into() } else { "Бой командиров".into() }
     } else if world_battle {
         if ai_vs_ai {
@@ -2013,6 +2037,7 @@ fn main() {
                             panel::minimap::update_view,
                             panel::hud::grow_roster_pool,
                             panel::hud::refresh,
+                            expedition::refresh,
                         ).chain().run_if(panel::chrome_visible),
                         (panel::hud::resource_graphs::refresh, construction::refresh, construction::responsive).chain(),
                         knobs::refresh,

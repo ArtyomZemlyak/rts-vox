@@ -9,6 +9,7 @@ pub(super) struct UiSnapshot {
     pub inspection: Option<Inspection>,
     pub parameters: Option<Parameters>,
     pub paused: bool,
+    pub expedition: Option<expedition::Report>,
     pub fps: f32,
     pub power: u32,
     pub weapon: u8,
@@ -125,6 +126,7 @@ pub(super) fn publish(
         output.parameters = None;
     }
     output.paused = scene.paused;
+    output.expedition = expedition::Report::read(&scene.sim);
     output.fps = scene.fps;
     output.power = scene.power;
     output.weapon = panel::weapon_of(&scene);

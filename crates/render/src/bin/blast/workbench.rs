@@ -555,6 +555,28 @@ impl Workshop {
         self.pitch = 0.0;
         Ok(preset.briefing)
     }
+    pub fn expedition(&mut self, config: ExplosionConfig) -> Result<(), String> {
+        self.commit_inner(modding::range_expedition::layout()?, config, false)?;
+        self.expedition_focus();
+        Ok(())
+    }
+    /// Keep the authored survey's camera datum and centre on the actual carrier.
+    pub fn expedition_focus(&mut self) {
+        self.leave_studio();
+        let Some(map) = &self.layout else { return };
+        let Some(m) = &map.expedition else { return };
+        let [x, _, z] = map.units[m.carrier].at;
+        self.zone = map.zones.iter().position(|zone| zone.contains([x, z], 0)).unwrap_or(0);
+        self.controlled = Some(m.carrier);
+        self.selected = Some(Selection::Unit(m.carrier));
+        self.selected_units = vec![m.carrier];
+        self.editing = false;
+        self.allied = true;
+        self.pan = Vec2::ZERO;
+        self.zoom = 1.0;
+        self.orbit = 0.0;
+        self.pitch = 0.0;
+    }
     /// Experimental standard start: one commander per side on the current map.
     pub fn commander_battle(&mut self, config: ExplosionConfig) -> Result<String, String> {
         self.commander_battle_with_setup(config, super::frontend::BattleSetup::default(), false)
@@ -630,6 +652,10 @@ impl Workshop {
         self.preview = None;
         self.clear_rmb_drag();
         self.pending = Some((config, layout.clone()));
+        if layout.expedition.is_some() {
+            self.expedition_focus();
+            return Ok(());
+        }
         self.editing = false;
         self.controlled = layout
             .units
@@ -3556,6 +3582,13 @@ pub fn overlay(
         || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
     let flat = Quat::from_rotation_arc(Vec3::Z, Vec3::Y);
     if !pilot_active {
+        if let Some((m, progress)) = scene.sim.expedition() {
+            let home = progress.ticks == m.ticks();
+            let base = scene.sim.units[m.base].at;
+            let centre = if home { [base[0], base[2]] } else { m.site };
+            let radius = if home { m.home_radius } else { m.contest_radius };
+            ground_range(&mut giz, &scene.sim, centre, radius, panel::theme::AMBER);
+        }
         if let Some((point, radius)) = panel.mission.as_ref().and_then(panel::MissionRun::waypoint) {
             ground_range(
                 &mut giz,

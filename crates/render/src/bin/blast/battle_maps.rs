@@ -122,6 +122,7 @@ pub fn prepare_with_doctrines(
     layout.size[1] = layout.size[1].max(sim_core::blast::placement::catalogue_height(y));
     layout.battle = true;
     layout.endless_battle = false;
+    layout.expedition = None;
     layout.idle_enemies = false;
     layout.units.clear();
     layout.clear_unit_bodies();

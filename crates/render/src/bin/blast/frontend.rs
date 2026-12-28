@@ -45,6 +45,7 @@ pub enum Destination {
     Battle,
     CommanderBattle,
     CommanderSpectate,
+    Expedition,
     SandboxMap,
     Laboratory,
     Spectate,
@@ -56,6 +57,7 @@ impl Destination {
             Self::Battle => panel::Action::BattleWorld,
             Self::CommanderBattle => panel::Action::BattleCommanders,
             Self::CommanderSpectate => panel::Action::BattleCommandersAuto,
+            Self::Expedition => panel::Action::Expedition,
             Self::SandboxMap => panel::Action::SandboxMap,
             Self::Laboratory => panel::Action::Laboratory,
             Self::Spectate => panel::Action::BattleWorldAuto,
@@ -277,6 +279,7 @@ pub fn requested(args: &[String]) -> bool {
                 | "--battle-eight"
                 | "--world-battle"
                 | "--commander-battle"
+                | "--expedition"
                 | "--skirmish"
                 | "--drive-demo"
                 | "--move"
@@ -1980,6 +1983,7 @@ mod tests {
             "--skip-menu",
             "--studio",
             "--skirmish",
+            "--expedition",
             "--load",
         ] {
             assert!(!requested(&args(&["blast.exe", flag])), "{flag}");
@@ -2243,6 +2247,25 @@ mod tests {
     }
 
     #[test]
+    fn expedition_menu_uses_the_prepared_survey_and_resets_sandbox_state() {
+        let mut app = app(true);
+        let mut panel = app.world_mut().resource_mut::<panel::Panel>();
+        panel.free_placement = true;
+        panel.battle_auto = true;
+        drop(panel);
+        assert!(skin::ITEMS.iter().any(|item| item.0 == Action::Start(Destination::Expedition)));
+        click(&mut app, Action::Start(Destination::Expedition));
+        let panel = app.world().resource::<panel::Panel>();
+        assert!(panel.battle_launch && !panel.sandbox && !panel.battle_auto && !panel.free_placement);
+        let edit = app.world().resource::<Workshop>();
+        let map = &edit.pending.as_ref().unwrap().1;
+        assert!(world_bindings::proving_ground(map));
+        assert_eq!(edit.controlled, Some(map.expedition.as_ref().unwrap().carrier));
+        assert!(!edit.editing && !edit.studio.active);
+        assert!(!requested(&["blast.exe".into(), "--expedition".into()]));
+    }
+
+    #[test]
     fn battle_room_proving_ground_v2_sandbox_preserves_survey_and_cycles_lighting() {
         let mut app = app(true);
         app.insert_resource(render::world_light::Mood::Golden);
@@ -2477,7 +2500,7 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::ArrowUp);
         app.update();
-        assert_eq!(app.world().resource::<Menu>().focus, 7);
+        assert_eq!(app.world().resource::<Menu>().focus, skin::ITEMS.len() - 1);
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -2491,8 +2514,8 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<Menu>().page, Page::BattleRoom);
         assert!(app.world().resource::<Workshop>().pending.is_none());
-        assert_eq!(skin::step_focus(0, -1, true), 7);
-        assert_eq!(skin::step_focus(7, 1, true), 0);
+        assert_eq!(skin::step_focus(0, -1, true), skin::ITEMS.len() - 1);
+        assert_eq!(skin::step_focus(skin::ITEMS.len() - 1, 1, true), 0);
     }
     #[test]
     fn optical_menu_capture_pages_use_the_normal_page_state() {
@@ -2537,7 +2560,7 @@ mod tests {
                 .query_filtered::<Entity, With<skin::HomeRow>>()
                 .iter(world)
                 .count(),
-            8
+            skin::ITEMS.len()
         );
         assert_eq!(
             world
@@ -2559,6 +2582,7 @@ mod tests {
         let labels: Vec<_> = world.query::<&Text>().iter(world).map(|t| t.0.clone()).collect();
         assert!(labels.iter().any(|t| t == "ПЕРИМЕТР"));
         assert!(labels.iter().any(|t| t == "ЛАБОРАТОРИЯ"));
+        assert!(labels.iter().any(|t| t == "МИССИЯ «ЯНТАРЬ»"));
         assert!(labels
             .iter()
             .any(|t| t.contains("СТРЕЛКИ — ВЫБОР") && t.contains("ENTER — ОТКРЫТЬ")));

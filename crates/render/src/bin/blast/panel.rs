@@ -494,6 +494,8 @@ pub enum Action {
     BattleWorldAuto,
     BattleCommanders,
     BattleCommandersAuto,
+    Expedition,
+    ExpeditionOrder(expedition::Dispatch),
     SandboxMap,
     CycleMood,
     RangeMode,
@@ -806,6 +808,7 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
     strategic_icons::setup(&mut commands, camera, &faces.pixel);
     knobs::build(&mut commands, camera, &faces.pixel);
     hud::build_with_icons(&mut commands, camera, &faces.pixel, Some(&faces.data), Some(&mut images));
+    expedition::build(&mut commands, camera, &faces.pixel);
     pilot::build(&mut commands, camera, &faces.pixel);
     minimap::build(&mut commands, camera, &faces.pixel);
     laboratory::build(&mut commands, camera, &faces.service);
@@ -1519,6 +1522,14 @@ pub fn actions(
     // Combat command matrix hotkeys: M (Move), T/F (Attack), S (Stop), P (Patrol), D/A (Fire-at-will), I (More).
     let mut hotkey_actions: Vec<Action> = Vec::new();
     let rail_planning = rail_planner.as_ref().is_some_and(|r| r.active);
+    if !rail_planning && scene.sim.expedition().is_some() && navigation.is_none() {
+        for code in [KeyCode::KeyR, KeyCode::Enter, KeyCode::F5] {
+            if keys.just_pressed(code) {
+                keys.clear_just_pressed(code);
+                hotkey_actions.push(Action::BattleReplay);
+            }
+        }
+    }
     let command_keys = !rail_planning
         && command_keys_enabled(scene.sim.battle_mode(), &edit, pilot.as_deref(), overrides.as_deref(), catalog.as_deref());
     let catalog_open = catalog.as_ref().is_some_and(|c| !c.is_hidden());
@@ -1557,6 +1568,23 @@ pub fn actions(
     {
         if matches!(action, Action::DrawerTab(id) if panel.drawer == id) { continue; }
         scene.notice.clear();
+        let action = if scene.sim.expedition().is_some() {
+            match action {
+                Action::FreePlacement | Action::FreeControl | Action::Edit => {
+                    scene.notice = "Состав экспедиции фиксирован. Для расстановки откройте полигон.".into();
+                    continue;
+                }
+                Action::CrawlerMode(CrawlerMode::Drill | CrawlerMode::Reclaim)
+                | Action::MiningRegionTool | Action::CrawlerUnload => {
+                    scene.notice = "В миссии доступна только отмеченная скважина. Бурение запускается на панели «Янтарь».".into();
+                    continue;
+                }
+                Action::Reset => Action::BattleReplay,
+                Action::ExpeditionOrder(expedition::Dispatch::Task)
+                    if expedition::finished(&scene.sim) => Action::BattleReplay,
+                _ => action,
+            }
+        } else { action };
         if scene.sim.battle_mode()
             && scene.sim.battle.phase == sim_core::blast::battle::Phase::Setup
             && matches!(
@@ -1608,6 +1636,7 @@ pub fn actions(
             action,
             Action::BattleWorld
                 | Action::BattleWorldAuto
+                | Action::Expedition
                 | Action::BattleCommanders
                 | Action::BattleCommandersAuto
                 | Action::SandboxMap
@@ -1629,6 +1658,7 @@ pub fn actions(
                 | Action::FreeControl
                 | Action::BattleStart
                 | Action::BattleReplay
+                | Action::Expedition
                 | Action::BattleWorld
                 | Action::BattleWorldAuto
                 | Action::BattleCommanders
@@ -1648,6 +1678,7 @@ pub fn actions(
         match action {
             Action::BattleWorld
             | Action::BattleWorldAuto
+            | Action::Expedition
             | Action::BattleCommanders
             | Action::BattleCommandersAuto
             | Action::BattlePreset
@@ -1775,6 +1806,25 @@ pub fn actions(
                     scene.notice = "Выберите свой действующий танк".into();
                 }
             }
+            Action::Expedition => match edit.expedition(scene.sim.config) {
+                Ok(()) => {
+                    panel.battle_name = expedition::TITLE.into();
+                    panel.battle_launch = true;
+                    panel.drawer = 0;
+                    panel.pending = None;
+                    panel.drive = true;
+                    panel.demo = false;
+                    panel.clear_ground_modes();
+                    panel.roster_grouped = None;
+                    panel.roster_page = 0;
+                    panel.crawler_mode = CrawlerMode::Move;
+                    panel.construction_kind = None;
+                    scene.repeat = false;
+                    scene.view = 1;
+                }
+                Err(e) => scene.notice = e,
+            },
+            Action::ExpeditionOrder(order) => expedition::dispatch(order, &mut scene, &mut edit, &mut panel),
             Action::Skirmish(id) => match edit.skirmish(id, scene.sim.config.clone()) {
                 Ok(briefing) => {
                     panel.battle_name = edit.sector().map_or_else(String::new, |z| z.name.clone());
@@ -1987,6 +2037,10 @@ pub fn actions(
             },
             Action::BattleReplay => match edit.replay_battle(scene.sim.config.clone()) {
                 Ok(()) => {
+                    if scene.sim.expedition().is_some() {
+                        scene.view = 1;
+                        panel.crawler_mode = CrawlerMode::Move;
+                    }
                     panel.battle_launch = true;
                     panel.battle_auto = scene.sim.battle.autonomous;
                     if panel.mission.is_none() {

@@ -2271,6 +2271,7 @@ pub fn refresh(
         } else if matches!(action, Some(Action::CrawlerMode(_) | Action::CrawlerUnload)) {
             Some(
                 battle
+                    && scene.expedition.is_none()
                     && !edit.editing
                     && selected_ids.iter().any(|&id| {
                         view.units.get(id).is_some_and(|u| {
@@ -2315,7 +2316,7 @@ pub fn refresh(
                             }))),
             )
         } else if matches!(action, Some(Action::FreePlacement)) {
-            Some(battle && !panel.sandbox)
+            Some(battle && !panel.sandbox && scene.expedition.is_none())
         } else if matches!(action, Some(Action::BattleReplay)) {
             Some(battle && view.phase != sim_core::blast::battle::Phase::Setup)
         } else if matches!(action, Some(Action::BattleChoose)) {
