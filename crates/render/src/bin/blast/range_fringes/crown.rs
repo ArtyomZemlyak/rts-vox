@@ -14,6 +14,25 @@ pub(crate) fn forest_width(height: i32, scattered: bool) -> f32 {
     (height as f32 * 0.61).min(if scattered { 28. } else { 18. })
 }
 
+/// Root-stable width for a scattered stand. Use the same authored
+/// density as planting, before a road, a clearcut or a fallen neighbour
+/// removes any trees. Sample other cells at the same within-cell phase.
+/// This drives both shadow-casting geometry and its distant silhouette.
+pub(crate) fn stand_spread(map: &modding::range::RangeLayout, x: i32, z: i32) -> f32 {
+    let Some(regions) = map.forest_regions.as_ref().filter(|_| map.scattered_forest) else {
+        return 1.;
+    };
+    let cover = |i, j| regions.iter().filter_map(|r| r.habitat_density(i, j)).max();
+    let Some(centre) = cover(x, z) else { return 1.; };
+    let sides: u32 = [(28, 0), (-28, 0), (0, 28), (0, -28)].into_iter()
+        .map(|(i, j)| cover(x + i, z + j).unwrap_or(0))
+        .sum();
+    let density = (4 * centre + sides) as f32 * 0.125;
+    // Keep summed projected crown area close to the source atlas.
+    let f = ((density - 24.) / 51.).clamp(0., 1.);
+    0.78 + 0.3042 * (f * f * (3. - 2. * f))
+}
+
 /// The upright cards are sunk 0.65 dm into the ground. Restore that much
 /// length so the tip meets the local mesh even on a tall, mature pine.
 pub(crate) fn forest_card(
@@ -288,6 +307,36 @@ impl Exposure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canopy_spread_respects_painted_forest_gaps_and_unpainted_layouts() {
+        let mut map = crate::range_woods::canopy_fixture();
+        map.scattered_forest = true;
+        assert_eq!(stand_spread(&map, 144, 144), 1.);
+        {
+            let r = &mut map.forest_regions.as_mut().unwrap()[0];
+            // [64,224) touches cells 2 through 7 in both directions.
+            r.habitat = "f".repeat(36);
+            assert_eq!(r.habitat_density(144, 144), Some(100));
+            assert_eq!(r.habitat_density(63, 144), None);
+            assert_eq!(r.habitat_density(224, 144), None);
+            assert_eq!(r.habitat_density(64, 64), None);
+        }
+        let dense = stand_spread(&map, 144, 144);
+        assert!(dense > 1.);
+        assert_eq!(stand_spread(&map, 0, 0), 1.);
+        let r = &mut map.forest_regions.as_mut().unwrap()[0];
+        r.habitat = "0".repeat(36);
+        assert_eq!(r.habitat_density(144, 144), Some(0));
+        let sparse = stand_spread(&map, 144, 144);
+        assert!(sparse > 0.6 && sparse < 1.);
+        let r = &mut map.forest_regions.as_mut().unwrap()[0];
+        r.habitat.replace_range(21..22, "f");
+        let island = stand_spread(&map, 144, 144);
+        assert!(sparse < island && island < dense);
+        map.scattered_forest = false;
+        assert_eq!(stand_spread(&map, 144, 144), 1.);
+    }
 
     #[test]
     fn coverage_conserves_area_without_wrapping_into_play_or_other_sides() {

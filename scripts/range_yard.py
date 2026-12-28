@@ -7,8 +7,8 @@ road to pathfinding, moves the ground, or reserves a future building site.
 import numpy as np
 
 
-# Cross the yard once, with both ends under loading aprons. The crew leaves
-# two disconnected, worn approaches behind the collector. No continuous loop.
+# The haul road ends at the eastern sentry. A worn track diverges near
+# the factory and passes behind the parked vehicles to the northern post.
 HAUL = (
     (888, 1142), (888, 1196), (914, 1330), (985, 1502), (1096, 1594),
     (1271, 1618), (1436, 1660), (1510, 1696), (1605, 1667), (1720, 1555),
@@ -31,6 +31,17 @@ NORTH = SOUTH[:2] + (
       (2034, 2512)), 137, 421),
     (((1644, 1491), (1710, 1580), (1860, 1640), (2103, 1786),
       (2498, 1996)), 92, 361),
+)
+
+
+# These tracks are shared between the two bases. Spur ends fade *along*
+# the road so a circular cap is never painted next to a parked machine.
+SERVICE = (
+    (((1672, 1688), (1580, 1774), (1470, 1825), (1330, 1850),
+      (1264, 1925), (1301, 2020), (1394, 2118), (1401, 2203)), 96, 82),
+    (((2164, 1426), (2103, 1547), (2072, 1690), (1991, 1870),
+      (1973, 2016), (2014, 2149)), 103, 158),
+    (((952, 1473), (1025, 1595), (1070, 1756), (1093, 1906)), 136, 126),
 )
 
 
@@ -83,19 +94,41 @@ def sweep(x, z, path, fades=None):
 
 
 def hardstands(x,z):
-    # Centre, half lengths and apron corner radius. Gravel continues under
-    # a building and remains after its destruction. No new solid geometry.
+    # The surface under a vehicle outlives the vehicle. Keep clearance at
+    # fixtures but merge the shoulders into the surrounding wheel paths.
+    if __package__:
+        from .range_escarpments import weather
+    else:
+        from range_escarpments import weather
+    _, drift, gravel, grit, _ = weather(x, z)
+    wash = np.clip(10.*drift + 9.*gravel + 6.*grit, -23., 23.)
     result = np.zeros_like(x, dtype=np.float64)
     for cx,cz,sx,sz,radius in (
         (900,1032,220,181,64), (1900,1032,217,201,57),
-        (1450,1450,112,117,50), (1900,1700,117,79,32),
-        (1100,1900,122,91,36), (1593,1893,181,64,28),
-        (1910,2100,176,77,32), (2200,1400,68,71,30), (1400,2200,70,62,31),
+        (1450,1450,107,115,41), (1900,1700,107,82,32),
+        (1100,1900,114,92,28), (1593,1893,183,78,32),
+        (1910,2100,172,78,34), (2200,1400,57,51,19), (1400,2200,49,56,19),
     ):
         dx, dz = abs(x-cx)-sx+radius, abs(z-cz)-sz+radius
         d = np.hypot(np.maximum(dx,0.),np.maximum(dz,0.)) - radius
         d += np.minimum(0., np.maximum(dx,dz))
-        result = np.maximum(result, 1.-ease(-21.,32.,d))
+        # Weather only the fringe. The centre remains free of growth.
+        ragged = wash*ease(-56.,-18.,d)
+        result = np.maximum(result, 1.-ease(-32.,47.,d + ragged))
+
+    # Rubble spreads along the edge of two loading areas. A long tail of
+    # worn ground joins the departure apron and the service tracks.
+    for path, weight, end in (
+        (((1133,1910),(1336,1888),(1507,1856),(1699,1880),
+          (1806,1965),(1896,2081),(2051,2133)), .92, 161),
+        (((1793,1138),(1835,1228),(1794,1321),(1634,1488),
+          (1645,1658),(1601,1898)), .80, 146),
+        (((1884,1520),(2028,1506),(2141,1440),(2198,1401)), .83, 55),
+        (((1276,1903),(1310,2024),(1390,2130),(1400,2200)), .76, 64),
+    ):
+        d, fade = sweep(x,z,path,(100,end))
+        packed = ease(0.,.66,d + wash*.006*d)*fade
+        result = np.maximum(result, weight*packed)
     return result
 
 
@@ -111,9 +144,10 @@ def service_fields(x, z, side):
         lane, _ = sweep(a,b,HAUL)
         turnout = np.zeros_like(a)
         reach = np.zeros_like(a)
-        for path,front,back in spurs:
+        for path,front,back in spurs + SERVICE:
             value, fade = sweep(a,b,path,(front,back))
-            closer = value > turnout
+            # The end of a worn spur must not punch a hole through its neighbour.
+            closer = value*fade > turnout*reach
             reach[closer] = fade[closer]
             turnout[closer] = value[closer]
         masks[hit] = np.stack((lane,turnout,reach,hardstands(a,b)),axis=-1)

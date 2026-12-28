@@ -604,6 +604,13 @@ impl RangeForest {
             && self.habitat.as_bytes().iter().all(u8::is_ascii_hexdigit))
     }
 
+    /// Density (0..=100) in a painted habitat, before thinning,
+    /// exclusions or optional edge fade. A missing map stays distinct
+    /// from a deliberately cleared cell. Never index outside the patch.
+    pub fn habitat_density(&self, x: i32, z: i32) -> Option<u32> {
+        (!self.habitat.is_empty() && self.contains(x, z)).then(|| self.local_density(x, z))
+    }
+
     fn local_density(&self, x: i32, z: i32) -> u32 {
         if self.habitat.is_empty() {
             return self.density;

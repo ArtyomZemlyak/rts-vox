@@ -124,11 +124,12 @@ struct Tree {
     visible: bool,
     elevated: Option<[Entity; 2]>,
     planted_width: Option<f32>,
+    spread: f32,
 }
 
 enum CrownSite<'a> {
     Stock,
-    Scattered,
+    Scattered(f32),
     Exterior(&'a render::ground_survey::GroundSurvey, f32),
 }
 
@@ -148,7 +149,7 @@ impl Tree {
 
     fn emit(&self, geo: &mut grass::TileGeometry, scattered: bool) {
         let site = if scattered && self.planted_width.is_none() {
-            CrownSite::Scattered
+            CrownSite::Scattered(self.spread)
         } else {
             CrownSite::Stock
         };
@@ -162,7 +163,7 @@ impl Tree {
         seed: u32,
         site: CrownSite<'_>,
     ) {
-        let var = if matches!(site, CrownSite::Scattered) {
+        let var = if matches!(site, CrownSite::Scattered(_)) {
             grove_variation(x, z)
         } else {
             pine_variation(x, z)
@@ -175,13 +176,16 @@ impl Tree {
                 let tint = Vec3::new(0.87,0.83,0.58).lerp(Vec3::new(0.54,0.73,0.65),wet);
                 (h,1.08+0.29*wet,tint)
             },
-            CrownSite::Scattered | CrownSite::Stock => {
+            CrownSite::Scattered(_) | CrownSite::Stock => {
                 (y as f32, 1., Vec3::new(0.68, 0.79, 0.69))
             }
         };
         let base = Vec3::new(px,floor + var.base_sink - 0.65,pz);
         let (width, height) = match site {
-            CrownSite::Scattered => range_fringes::crown::forest_card(height, &var),
+            CrownSite::Scattered(scale) => {
+                let (w, h) = range_fringes::crown::forest_card(height, &var);
+                (w * scale, h)
+            }
             _ => range_fringes::crown::dimensions(height, spread, &var),
         };
         let rot = var.rest_rotation();
@@ -570,6 +574,7 @@ impl Woods {
                     is_standing: true,
                     visible: false,
                     elevated: None,
+                    spread: range_fringes::crown::stand_spread(map, xi, zi),
                     planted_width: None,
                 });
             }
@@ -592,6 +597,7 @@ impl Woods {
                 is_standing: true,
                 visible: false,
                 elevated: None,
+                spread: 1.,
                 planted_width: Some((b[1].max[0] - b[1].min[0]) as f32),
             });
         }
@@ -826,7 +832,7 @@ pub(super) fn publish(
                     tree.root,
                     tree.height,
                     tree.planted_width,
-                    scattered,
+                    scattered.then_some(tree.spread),
                 ));
             } else if !detailed {
                 if let Some(pair) = tree.elevated.take() {
@@ -1056,6 +1062,39 @@ mod tests {
     }
 
     #[test]
+    fn canopy_spread_follows_each_stem_across_silhouettes_and_leaves_plantings_alone() {
+        let t = Tree {
+            key: [2025 / 28, 3122 / 28],
+            root: [2025, 272, 3122],
+            height: 65,
+            stem_height: None,
+            seed: 1 << 18,
+            is_standing: true,
+            visible: true,
+            elevated: None,
+            planted_width: None,
+            spread: 1.,
+        };
+        let draw = |tree: Tree| {
+            let mut geo = grass::TileGeometry::default();
+            tree.emit(&mut geo, true);
+            geo
+        };
+        let span = |g: &grass::TileGeometry| {
+            Vec3::from_array(g.positions[1]).distance(Vec3::from_array(g.positions[0]))
+        };
+        let neutral = draw(t);
+        for spread in [0.79, 1.23] {
+            let g = draw(Tree { spread, ..t });
+            assert!((span(&g) - span(&neutral) * spread).abs() < 0.002);
+            assert_eq!(g.indices, neutral.indices);
+            assert_eq!(g.uvs, neutral.uvs);
+            let planted = Tree { planted_width: Some(23.), ..t };
+            assert_eq!(draw(planted).positions, draw(Tree { spread, ..planted }).positions);
+        }
+    }
+
+    #[test]
     fn canopy_height_retains_tall_scattered_pines_at_the_mesh_handoff() {
         // A 6.5 m tree on the proving ground reaches 8.32 m in its stand.
         // Measure the crown along its own tilted stem.
@@ -1069,6 +1108,7 @@ mod tests {
             visible: true,
             elevated: None,
             planted_width: None,
+            spread: 1.,
         };
         let var = grove_variation(2025, 3122);
         let single = pine_variation(2025, 3122);
@@ -1111,6 +1151,7 @@ mod tests {
                 visible: true,
                 elevated: None,
                 planted_width: None,
+                spread: 1.,
             };
             let offset = batch.positions.len();
             tree.emit(&mut batch, false);

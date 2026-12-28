@@ -618,10 +618,13 @@ impl Batch {
         [x, y, z]: [i32; 3],
         height: i32,
         planted_width: Option<f32>,
-        scattered: bool,
+        stand: Option<f32>,
     ) -> [Entity; 2] {
         let mut instances = Vec::with_capacity(1);
-        let width = planted_width.unwrap_or_else(|| range_fringes::crown::forest_width(height, scattered));
+        let scattered = stand.is_some();
+        let width = planted_width.unwrap_or_else(|| {
+            range_fringes::crown::forest_width(height, scattered) * stand.unwrap_or(1.)
+        });
         let base = Vec3::new(x as f32, y as f32, z as f32);
         let anchor = if planted_width.is_some() { base } else { base + Vec3::new(0.5, -0.65, 0.5) };
         let var = if scattered && planted_width.is_none() {
@@ -1620,12 +1623,13 @@ impl ForestEval {
     // Match the distant crown even after an edit leaves only part of
     // the canopy. Keep the physical footprint and surviving leaf fraction.
     fn with_crown(mut self, map: Option<&RangeLayout>) -> Self {
-        if map.is_some_and(|m| m.scattered_forest) {
+        if let Some(map) = map.filter(|m| m.scattered_forest) {
             let width = range_fringes::crown::forest_width;
             let [x, _, z] = self.anchor;
             let single = pine_variation(x, z);
             let stand = grove_variation(x, z);
-            let spread = stand.width_scale / single.width_scale;
+            let spread = stand.width_scale / single.width_scale
+                * range_fringes::crown::stand_spread(map, x, z);
             let ratio = spread * width(self.tree_height, true) / width(self.tree_height, false);
             self.inst.pose.scale.x *= ratio;
             self.inst.pose.scale.y *= stand.height_scale / single.height_scale;
@@ -4990,7 +4994,7 @@ mod tests {
         assert!(!batch.elevated_tree(310, 1800, true));
         assert_eq!(batch.elevated_budget(), MAX_PROPS / 2);
         let mut world = World::new();
-        let [crown, trunk] = batch.spawn_elevated_tree(&mut world.commands(), root, 38, None, false);
+        let [crown, trunk] = batch.spawn_elevated_tree(&mut world.commands(), root, 38, None, None);
         world.flush();
         assert_eq!(world.get::<Transform>(crown).unwrap(), world.get::<Transform>(trunk).unwrap());
         assert!(world.get::<Plant>(crown).unwrap().pine);

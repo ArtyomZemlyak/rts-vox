@@ -60,6 +60,26 @@ class ServiceRoads(unittest.TestCase):
         self.assertFalse(growth[clear==1.].any())
         self.assertFalse(growth[(x>2830)&(x<7170)].any())
 
+    def test_sentry_access_and_tank_departure_have_no_isolated_aprons(self):
+        # Four-way connectivity over the baked grid. All paths must lead
+        # back to the loading yard at both ends of the valley.
+        from scipy.ndimage import label
+
+        z,x = np.indices((160,160),dtype='f') * 16 + 8
+        for sign in [1,-1]:
+            a,b = (x,z) if sign == 1 else (10000-x,10000-z)
+            lane,spur,fade,apron = np.moveaxis(yard.service_fields(a,b,10000),-1,0)
+            joined = np.maximum.reduce((apron,lane,spur*fade))
+            zones,_ = label(joined > .36)
+            home = zones[1000//16,900//16]
+            self.assertNotEqual(home,0)
+            for u,v in [(1900,1000),(1100,1900),(1500,1900),(1600,1900),
+                        (1700,1900),(1800,2100),(2000,2100),(2200,1400),(1400,2200)]:
+                self.assertEqual(zones[v//16,u//16],home,(sign,u,v))
+                self.assertEqual(apron[v//16,u//16],1.,(sign,u,v))
+            self.assertGreater(float((spur*fade)[2088//16,1368//16]),.52)
+            self.assertEqual(float(joined[550//16,1200//16]),0.)
+
 
 if __name__ == "__main__":
     unittest.main()
