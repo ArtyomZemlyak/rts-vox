@@ -6,6 +6,9 @@ param(
     [switch]$Settings,
     [switch]$Battle,
     [switch]$Caldera,
+    [switch]$Rail,
+    [switch]$Expedition,
+    [switch]$ShowCommand,
     [switch]$ProvingGround,
     [switch]$PathTracing,
     [switch]$Laboratory,
@@ -15,6 +18,17 @@ param(
 )
 # ASCII only: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
 $ErrorActionPreference = 'Stop'
+if ($Expedition -or $Rail) {
+    if (($Expedition -and $Rail) -or $Caldera -or $ProvingGround -or $LayoutPath -or
+        $AutoFire -or $Laboratory -or $Settings -or $PSBoundParameters.ContainsKey('Weapon') -or
+        $PSBoundParameters.ContainsKey('Chassis')) {
+        throw 'Choose just -Expedition or -Rail without other scenes, weapons or menu modes.'
+    }
+    if ($Expedition -and ($Battle -or $Zone -ne 1)) {
+        throw 'Expedition has its own opening camera and battle.'
+    }
+    if ($Rail -and $Zone -gt 3) { throw 'Rail has zones 1 to 3.' }
+}
 if ($ProvingGround) {
     if ($Caldera -or $LayoutPath -or $Battle -or $Laboratory -or $Settings) {
         throw 'Use -ProvingGround without another map or menu mode.'
@@ -31,8 +45,8 @@ if ($Caldera) {
 }
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $binary = Join-Path $repoRoot 'target/release/blast.exe'
-if ($Build -or $Classic -or !(Test-Path -LiteralPath $binary)) {
-    $buildArgs = @('build', '--release', '-p', 'render', '--bin', 'blast')
+if (!$ShowCommand -and ($Build -or $Classic -or !(Test-Path -LiteralPath $binary))) {
+    $buildArgs = @('build', '--release', '-j1', '-p', 'render', '--bin', 'blast')
     if ($Classic) {
         $buildArgs += '--no-default-features'
         Write-Output 'Building the range window (release, classic voxel roster, local MSVC)...'
@@ -48,7 +62,7 @@ if ($Build -or $Classic -or !(Test-Path -LiteralPath $binary)) {
 }
 # An in-use Windows executable cannot always be replaced. A separately built
 # release can be used by the same launcher until the normal build is newer.
-if (!$Build) {
+if (!$Build -and !$Classic -and !$ShowCommand -and !$Expedition -and !$Rail -and !$PathTracing) {
     foreach ($candidate in @('target/release/blast-staged.exe', 'target/release/blast-section.exe', 'target/release/blast-hot.exe', 'target/release/blast-crawler.exe', 'target/release/blast-dune.exe', 'target/release/blast-thermal.exe', 'target/release/blast-melt.exe', 'target/release/blast-vapor.exe', 'target/release/blast-water.exe', 'target/release/blast-waterflow.exe', 'target/release/blast-metrics.exe', 'target/release/blast-metrics5.exe', 'target/release/blast-metrics8.exe', 'target/release/blast-metrics9.exe', 'target/release/blast-replay.exe', 'target/release/blast-replay2.exe', 'target/release/blast-replay3.exe', 'target/release/blast-replay4.exe', 'target/release/blast-support.exe', 'target/release/blast-support2.exe', 'target/release/blast-support3.exe', 'target/release/blast-melt-settle.exe', 'target/release/blast-overview.exe', 'target/release/blast-global-metrics3.exe', 'target/release/blast-cubic.exe')) {
         $stagedBinary = Join-Path $repoRoot $candidate
         if ((Test-Path -LiteralPath $stagedBinary) -and
@@ -60,7 +74,12 @@ if (!$Build) {
 if (!$LayoutPath) {
     $LayoutPath = 'data/range-km.ron'
 }
-if ($Caldera) {
+if ($Expedition) {
+    $rangeArgs = @('--expedition')
+} elseif ($Rail) {
+    $rangeArgs = @('--scene', 'data/range-rail-frontline.ron', '--skip-menu', '--drive')
+    if ($Battle) { $rangeArgs += '--start-battle' }
+} elseif ($Caldera) {
     $rangeArgs = @('--range', $LayoutPath, '--skip-menu', '--start-battle', '--drive', '--realtime')
     # Show both vanguards as well as the kiln on the opening frame.
     if ($Zone -eq 1) { $rangeArgs += @('--zoom', '2.45') }
@@ -72,13 +91,25 @@ if ($Caldera) {
     if ($Battle) { $rangeArgs += @('--battle', '--edit') }
 }
 if ($ProvingGround) { $rangeArgs += '--skip-menu' }
-if ($ProvingGround -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
+if ($ProvingGround -or $Rail -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
+if ($PathTracing) { $rangeArgs += '--path-tracing' }
+if ($PathTracing -or $Expedition -or $Rail) {
+    $rangeArgs += @('--fps-limit', '60', '--compute-workers', '1', '--physics-workers', '1', '--nav-workers', '1')
+}
+# Side-effect free, even on a fresh checkout without a release binary.
+if ($ShowCommand) {
+    Write-Output ('.\target\release\blast.exe ' + ($rangeArgs -join ' '))
+    return
+}
 if ($PathTracing) {
-    $rangeArgs += @('--path-tracing', '--fps-limit', '60')
     Write-Output 'Experimental path lighting requested. Check PT_LIGHT in the launch log for the active mode.'
 }
 $env:WGPU_BACKEND = 'vulkan'
-if ($ProvingGround) {
+if ($Expedition) {
+    Write-Output 'Amber | Clear the road, hold the drill for five minutes and bring the sample home.'
+} elseif ($Rail) {
+    Write-Output "Rail | Zone $Zone | Press J to lay track or select Trains in construction. F10 returns to the menu."
+} elseif ($ProvingGround) {
     Write-Output "Proving Ground v2 | Zone $Zone | F10 returns to the menu."
 } elseif ($Caldera) {
     Write-Output 'Caldera | 1 km x 1 km | 20 vs 20. F10 returns to the menu.'

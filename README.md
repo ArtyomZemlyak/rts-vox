@@ -17,6 +17,10 @@ GPU-рендером. Целевой масштаб — **5000+ материал
 материальных юнитов остаётся целью. Ходовую, сохранения и производительность
 проверяют отдельные стенды. [Ведомость повторной проверки ревью 732–739](docs/analysis/740-kimi-review-verification-20261130.md).
 
+Для Полигона v2 доступны [обход с игровой высоты](docs/analysis/751-global-visual-review-20261228.md),
+[сравнение методов рендера](docs/analysis/746-realism-methods-20261226.md) и
+[проверка попаданий и разрушений](docs/analysis/749-light-and-destruction-20261227.md).
+
 ## Игровые модели и импорт GLB
 
 [31 модель в основной игре](docs/voxel-studio/fleet.md) · [Снимки всего каталога](docs/voxel-studio/fleet/roster.jpg) · [Своя модель Studio](docs/voxel-studio/glb.md) · [Масштаб и форма ячеек](docs/voxel-studio/adaptive-grid.md) · [Разрушение по деталям](docs/voxel-studio/parts-physics.md)
@@ -50,6 +54,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 .\scripts\play-range.cmd -Settings
 .\scripts\play-range.cmd -LayoutPath data/range-slab.ron
 
+# Янтарь · прорваться, удержать скважину пять минут и вернуть пробу
+.\scripts\play-range.cmd -Expedition
+
+# Железная дорога · укладка пути у депо или бой на готовой линии
+.\scripts\play-range.cmd -Rail
+.\scripts\play-range.cmd -Rail -Battle -Zone 2
+
 # Полигон v2 · южная база и затопленный карьер
 .\scripts\play-range.cmd -ProvingGround -Zone 5
 .\scripts\play-range.cmd -ProvingGround -Zone 7 -PathTracing
@@ -57,6 +68,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 # Кальдера · 1 × 1 км · сразу начать бой против ИИ
 .\scripts\play-range.cmd -Caldera
 ```
+
+Двойной щелчок по [play-amber.cmd](scripts/play-amber.cmd) открывает миссию,
+а [play-rail.cmd](scripts/play-rail.cmd) ведёт к железнодорожному депо.
+У [миссии «Янтарь»](docs/amber-expedition.md) есть собственный набор команд.
+В [железнодорожном режиме](docs/16-ui.md#железная-дорога-и-разметка-добычи)
+клавиша **J** включает укладку пути. Добавьте `-ShowCommand` к любой команде
+лаунчера, чтобы увидеть аргументы без сборки и запуска. Для «Янтаря», железной
+дороги и режима с лучами лаунчер задаёт предел 60 кадров в секунду и по одному
+рабочему потоку для вычислений, физики и навигации.
 
 На Полигоне без `-Zone` открывается броневой щит (зона 1). Для [экспериментальной
 трассировки путей](docs/analysis/750-rtx-water-and-lighting-20261228.md)

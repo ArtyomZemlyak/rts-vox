@@ -1,8 +1,10 @@
 # Миссия «Янтарь»
 
-В главном меню выберите **МИССИЯ «ЯНТАРЬ»**. Прямой запуск открывает ту же расстановку на [Полигоне v2](20-proving-ground-v2.md).
+В главном меню выберите **МИССИЯ «ЯНТАРЬ»**. Обе команды открывают ту же расстановку на [Полигоне v2](20-proving-ground-v2.md).
 
 ```powershell
+.\scripts\play-range.cmd -Expedition
+# Та же миссия через собранный клиент
 .\target\release\blast.exe --expedition --fps-limit 60 --compute-workers 1 --physics-workers 1 --nav-workers 1
 ```
 
