@@ -46,6 +46,10 @@ class TestLightMeter(unittest.TestCase):
             self.assertEqual(row["fragment"]["y"], 8.)
         scaled = meter.linear_card(image/1024.)
         self.assertEqual(scaled["max_gap_ev"], 2.)
+        dark = np.ldexp(image, -25)
+        self.assertEqual(dark.dtype, np.float16)
+        self.assertGreater(dark.min(), 0.)
+        self.assertEqual(meter.linear_card(dark)["max_gap_ev"], 2.)
         for bad in [0., -1., np.nan, np.inf]:
             image[:, 464:] = bad
             with self.assertRaises(ValueError):

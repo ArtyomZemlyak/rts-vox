@@ -100,12 +100,17 @@ def measure(rgb, camera=None, centre=None, *, decimals=2):
         raise ValueError("Provide both a camera and the centre of the card")
     pixels = target if camera is None else chip_sampler(rgb, camera, centre)
 
+    # Rounding an HDR luminance before the logarithm makes the measured
+    # energy ratio exposure-dependent, especially in the darkest chips.
+    def display(value):
+        return float(value) if decimals is None else round(float(value), decimals)
+
     def sample(x, z):
         a = pixels(x, z)
         colour = np.median(a, axis=0)
         brightness = a @ [.2126, .7152, .0722]
-        return dict(pixels=len(a), rgb=colour.tolist(), y=round(float(np.median(brightness)), decimals),
-                    spread=round(float(np.ptp(np.percentile(brightness, [10, 90]))), decimals))
+        return dict(pixels=len(a), rgb=colour.tolist(), y=display(np.median(brightness)),
+                    spread=display(np.ptp(np.percentile(brightness, [10, 90]))))
 
     rows = []
     for side, z in (("lit", -24), ("shade", 24)):
@@ -114,9 +119,9 @@ def measure(rgb, camera=None, centre=None, *, decimals=2):
             soil, mesh = sample(x, z), sample(-x, z)
             fragment = sample(-48-x, z)
             rows.append(dict(side=side, reflectance=reflectance, terrain=soil, mesh=mesh,
-                             fragment=fragment, fragment_delta_y=round(fragment["y"]-mesh["y"], decimals),
+                             fragment=fragment, fragment_delta_y=display(fragment["y"]-mesh["y"]),
                              fragment_delta_rgb=[a-b for a, b in zip(fragment["rgb"], mesh["rgb"])],
-                             delta_y=round(soil["y"]-mesh["y"], decimals),
+                             delta_y=display(soil["y"]-mesh["y"]),
                              delta_rgb=[a-b for a, b in zip(soil["rgb"], mesh["rgb"])]))
     return rows
 
@@ -125,7 +130,7 @@ def linear_card(rgb, camera=None, centre=None):
     """Return full-range medians and a scale-independent inter-surface gap."""
     if not np.isfinite(rgb).all():
         raise ValueError("Nonfinite HDR light card")
-    rows = measure(rgb, camera, centre, decimals=8)
+    rows = measure(rgb, camera, centre, decimals=None)
     for row in rows:
         y = [row[name]["y"] for name in ("terrain", "mesh", "fragment")]
         if min(y) <= 0.:
