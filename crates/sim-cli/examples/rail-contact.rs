@@ -65,6 +65,12 @@ fn main() {
         .map(|(id, u)| (id, u.body.solid_count()))
         .collect();
     assert!(!roster.is_empty(), "expected live rolling stock");
+    // Pair an uncut opening with the first contact and both continuations.
+    println!(
+        "RAIL_PROOF start tick={} hash={:016x}",
+        r.tick,
+        r.state_hash()
+    );
     for &(id, count) in &roster {
         report(&r, id, count);
     }
