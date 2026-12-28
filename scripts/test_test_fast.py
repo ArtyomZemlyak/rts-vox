@@ -122,6 +122,13 @@ class SelectionTests(unittest.TestCase):
 
         self.assertIn("tracked_recovery_", entries[0][2])
 
+    def test_both_movement_suites_keep_the_external_impulse_checks(self):
+        for name in ("movement-quick", "movement"):
+            filters = fast.suite_entries([name])[0][2]
+            self.assertEqual(filters.count("tracked_motor_gain_does_not_spend_external_momentum"), 1)
+            self.assertEqual(filters.count("a_burst_beside_a_parked_tank_shoves_and_rocks_it"), 1)
+            self.assertEqual(filters.count("a_concrete_wall_spends_the_shove_without_a_hull_contact"), 1)
+
     def test_expedition_checks_orders_in_both_catalogues_and_the_client(self):
         suite = fast.suite_entries(["expedition"])
         groups = {(p, t, f): names for p, t, names, f in suite}
