@@ -973,7 +973,17 @@ pub fn camera(
     }
     if !stream.invalid {
         if let Some(step_want) = glide_step_window(gas.window, request, max_shift) {
-            if stream.allocation.is_some() || stream.job.is_some() {
+            let paused_early = at_map_scale && upland && previous_view.is_some()
+                && previous_view == stream.last_view && prev_want == Some(want);
+            let held = stream.job.as_mut().is_some_and(|job| {
+                !job.retargeted && upland::hold_early(
+                    &mut job.forecast_misses,
+                    paused_early,
+                    job.window.origin[1],
+                    live_y,
+                )
+            });
+            if !held && (stream.allocation.is_some() || stream.job.is_some()) {
                 work.measure(3, || {
                     stream.allocation = None;
                     if let Some(job) = stream.job.take() {

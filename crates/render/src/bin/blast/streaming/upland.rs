@@ -74,6 +74,17 @@ pub(super) fn braking(misses: &mut u8, live: i32, queued: i32, wanted: i32, fore
     *misses >= 2
 }
 
+/// An early transfer can be in flight while the requested band still
+/// equals the live one. On an identical frame, keep (but do not publish)
+/// that job once. A real cut or a second stationary frame cancels it.
+pub(super) fn hold_early(misses: &mut u8, same_view: bool, queued: i32, live: i32) -> bool {
+    if !same_view || queued == live || *misses > 0 {
+        return false;
+    }
+    *misses = 1;
+    true
+}
+
 /// A replacement already in progress may cross another band before it
 /// becomes visible. Never take more than one extra step, or reverse a pan.
 pub(super) fn landing(current: i32, requested: i32, later: i32) -> i32 {
@@ -123,6 +134,22 @@ fn over_relief(
     {
         return plain;
     }
+    let under_eye = || {
+        // A grazing first-person ray can skim right above a high plateau.
+        // Keep the ground under the camera in that case, without following
+        // distant mountains or discarding the horizontal look-ahead. Limit
+        // the gap so both eye and ground fit even after quantization.
+        if perspective {
+            if let Some(h) = height(eye) {
+                let room = (TERRAIN_WINDOW[1] as i32 - BAND) / 2;
+                if h >= low && (0.0..room as f32).contains(&(eye.y - h)) {
+                    let rise = h.round() as i32 - base;
+                    return [plain[0], base + (rise + BAND / 2) / BAND * BAND, plain[2]];
+                }
+            }
+        }
+        plain
+    };
     let down = -ray.y;
     let (near, far) = if down > 0.01 {
         let start = ((eye.y - world_height as f32) / down).max(0.);
@@ -139,7 +166,7 @@ fn over_relief(
         (0., PERSPECTIVE_FORWARD_LEAD)
     };
     if far < near || !far.is_finite() {
-        return plain;
+        return under_eye();
     }
     // A long ray crosses roughly one survey cell per step. Only the
     // first sign change needs refinement; these are generator reads,
@@ -184,20 +211,7 @@ fn over_relief(
         }
         lo = hi;
     }
-    // A grazing first-person ray can skim right above a high plateau.
-    // Keep the ground under the camera in that case, without following
-    // distant mountains or discarding the horizontal look-ahead. Limit
-    // the gap so both eye and ground fit even after quantization.
-    if perspective {
-        if let Some(h) = height(eye) {
-            let room = (TERRAIN_WINDOW[1] as i32 - BAND) / 2;
-            if h >= low && (0.0..room as f32).contains(&(eye.y - h)) {
-                let rise = h.round() as i32 - base;
-                return [plain[0], base + (rise + BAND / 2) / BAND * BAND, plain[2]];
-            }
-        }
-    }
-    plain
+    under_eye()
 }
 
 #[cfg(test)]
@@ -340,6 +354,26 @@ mod tests {
             over_relief(eye, ray, true, old, 1024, |_| Some(600.)),
             [74, 592, 120]
         );
+    }
+
+    #[test]
+    fn one_stationary_frame_can_hold_an_early_job_but_never_a_cut() {
+        let mut n = 0;
+        assert!(!hold_early(&mut n, false, 304, 432));
+        assert!(!hold_early(&mut n, true, 432, 432));
+        assert!(hold_early(&mut n, true, 304, 432));
+        assert!(!hold_early(&mut n, true, 304, 432));
+        assert!(!braking(&mut n, 432, 304, 432, 304));
+        assert!(hold_early(&mut n, true, 304, 432));
+    }
+
+    #[test]
+    fn grazing_ray_above_the_map_ceiling_misses_before_its_first_sample() {
+        let eye = Vec3::new(900., 620., 340.);
+        let plain = [1320, 272, 340];
+        let ray = Vec3::new(1., -0.015, 0.).normalize();
+        let at = over_relief(eye, ray, true, plain, 610, |_| Some(600.));
+        assert_eq!(at, [1320, 592, 340]);
     }
 
     #[test]

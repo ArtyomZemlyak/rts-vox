@@ -278,28 +278,25 @@ pub const AUTHORED_SURFACE: u32 = 1 << 31;
 const LOSS_MASK: u32 = 31 << 26;
 
 pub fn mark_excavation(words: &mut [u32], height: u32) {
-    if words.len() != MAX_COLUMN_WORDS || height == 0 {
+    if words.len() != MAX_COLUMN_WORDS {
         return;
     }
     let top = words[0] >> 16;
     let m = words[1];
-    if top < 3
-        || top >= height
-        || words[0] & 65535 != 0
-        || !is_ground(m & 15)
-        || !is_ground((m >> 4) & 15)
-        || m & AUTHORED_SURFACE != 0
-    {
-        return;
-    }
-    // A tunnel below an intact roof is not a pit in the hillside.
-    if words[2..].chunks_exact(2).any(|p| {
-        let start = p[0] & 65535;
-        start > 0 && start < height && (is_ground(p[1] & 15) || is_ground((p[1] >> 4) & 15))
-    }) {
-        return;
-    }
-    let steps = (height - top).div_ceil(2);
+    // Reclassifying the same wide column can also *remove* a previous cut.
+    // In that case write zero through the same path, including the tail.
+    let exposed = top >= 3
+        && top < height
+        && words[0] & 65535 == 0
+        && is_ground(m & 15)
+        && is_ground((m >> 4) & 15)
+        && m & AUTHORED_SURFACE == 0
+        // Leave tunnels beneath a natural roof unmarked.
+        && !words[2..].chunks_exact(2).any(|p| {
+            let start = p[0] & 65535;
+            start > 0 && start < height && (is_ground(p[1] & 15) || is_ground((p[1] >> 4) & 15))
+        });
+    let steps = if exposed { (height - top).div_ceil(2) } else { 0 };
     words[1] = (m & !LOSS_MASK) | (steps.min(31) << 26);
     if steps > 31 || m & LOSS_MASK == LOSS_MASK {
         // The extra 15 bits cover the entire 16-bit vertical range.
@@ -428,6 +425,26 @@ mod tests {
         let old = compact;
         mark_excavation(&mut compact[..SPANS], 120);
         assert_eq!(compact, old);
+    }
+
+    #[test]
+    fn reclassifying_a_cut_clears_all_depth_bits_before_reusing_the_record() {
+        let clean = [200 << 16, 17, 0, 0, 0, 0, 0, 0];
+        for depth in [1, 62, 80, 65000] {
+            for reference in [0, 190, 200] {
+                let mut words = clean;
+                mark_excavation(&mut words, 200 + depth);
+                assert_ne!(words[1] & LOSS_MASK, 0);
+                mark_excavation(&mut words, reference);
+                assert_eq!(words, clean);
+            }
+        }
+        let mut ledge = [200 << 16, 17 | (1 << 24), 310 << 16 | 300, 17 | (1 << 24), 0, 0, 0, 0];
+        let before = ledge;
+        mark_excavation(&mut ledge, 280);
+        assert_ne!(ledge, before);
+        mark_excavation(&mut ledge, 311);
+        assert_eq!(ledge, before);
     }
 
     #[test]
