@@ -1,11 +1,55 @@
 //! Position the existing vertical terrain window on the visible part of a ridge.
 //! The generator is a stable reference: a cut through the crest must not
 //! immediately move the high resolution volume away from the impact.
-use super::{BlastRange, Vec3, PERSPECTIVE_FORWARD_LEAD, TERRAIN_WINDOW, WINDOW_STEP};
+use super::{
+    BlastRange, Quat, Transform, Vec3, PERSPECTIVE_FORWARD_LEAD, PREFETCH_STAGE_ROWS,
+    TERRAIN_WINDOW, WINDOW_STEP,
+};
 
 const BAND: i32 = WINDOW_STEP * 8;
 const FIRST_RISE: i32 = BAND;
 const MAX_STEPS: i32 = 160;
+
+/// Estimate the position at the end of a staged load. Only continuous
+/// orthographic translation qualifies. Travel along the view ray does not
+/// pan the map. Reject cuts, zoom, orbit and NaNs before extrapolating.
+pub(super) fn lead_eye(
+    previous: Option<(Vec3, Quat, f32)>,
+    pose: &Transform,
+    ray: Vec3,
+    height: f32,
+) -> Option<Vec3> {
+    let (eye, rotation, scale) = previous?;
+    if !height.is_finite()
+        || height <= 0.
+        || scale != -height
+        || rotation.dot(pose.rotation).abs() < 0.999_999_8
+    {
+        return None;
+    }
+    let move_by = pose.translation - eye;
+    let slide = move_by - ray * move_by.dot(ray);
+    if !slide.is_finite() || slide.length_squared() < 0.01 || slide.length() > height * 0.03 {
+        return None;
+    }
+    // A wide-view transfer spans ten frames at the standard size.
+    // Limit errors under braking by capping the advance to one tenth
+    // of the frame. The actual demand still owns the horizontal axes.
+    let frames = TERRAIN_WINDOW[2] as f32 / PREFETCH_STAGE_ROWS as f32;
+    Some(pose.translation + (slide * frames).clamp_length_max(0.10 * height))
+}
+
+/// A replacement already in progress may cross another band before it
+/// becomes visible. Never take more than one extra step, or reverse a pan.
+pub(super) fn landing(current: i32, requested: i32, later: i32) -> i32 {
+    let direction = (requested - current).signum();
+    let extra = later - requested;
+    if extra.abs() == BAND && extra.signum() == direction {
+        later
+    } else {
+        requested
+    }
+}
 
 pub(super) fn focus(
     sim: &BlastRange,
@@ -112,6 +156,36 @@ fn over_relief(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn pan_lead_ignores_zoom_orbit_dolly_and_large_cuts() {
+        let eye = Vec3::new(600., 800., 400.);
+        let prior = Some((eye, Quat::IDENTITY, -720.));
+        let shift = |v| Transform::from_translation(eye + v);
+        let ahead = |v| lead_eye(prior, &shift(v), Vec3::NEG_Z, 720.);
+        assert_eq!(ahead(Vec3::ZERO), None);
+        assert_eq!(ahead(Vec3::Z * 20.), None);
+        assert_eq!(ahead(Vec3::X * 100.), None);
+        assert_eq!(ahead(Vec3::NAN), None);
+        let pan = shift(Vec3::X * 8.);
+        assert_eq!(lead_eye(None, &pan, Vec3::NEG_Z, 720.), None);
+        assert_eq!(lead_eye(prior, &pan, Vec3::NEG_Z, 740.), None);
+        let turn = pan.with_rotation(Quat::from_rotation_y(0.1));
+        assert_eq!(lead_eye(prior, &turn, Vec3::NEG_Z, 720.), None);
+        let p = ahead(Vec3::new(5., 0., 10.)).unwrap();
+        assert_eq!(p, eye + Vec3::new(55., 0., 10.));
+        assert_eq!(ahead(Vec3::X * 20.).unwrap(), eye + Vec3::X * 92.);
+    }
+
+    #[test]
+    fn landing_can_advance_once_without_chasing_a_reversal() {
+        assert_eq!(landing(432, 368, 304), 304);
+        assert_eq!(landing(304, 368, 432), 432);
+        assert_eq!(landing(432, 368, 432), 368);
+        assert_eq!(landing(432, 368, 240), 368);
+        assert_eq!(landing(432, 432, 496), 432);
+        assert_eq!(landing(432, 368, 368), 368);
+    }
 
     #[test]
     fn resolves_the_crest_before_the_plain_and_preserves_a_deep_cut() {

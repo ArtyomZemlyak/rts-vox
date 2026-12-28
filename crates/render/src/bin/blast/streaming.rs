@@ -826,6 +826,7 @@ pub fn camera(
     let Ok((mut transform, mut projection, camera)) = camera.single_mut() else {
         return;
     };
+    let previous_view = stream.last_view;
     stream.observe_view(gas.window, *transform, &projection);
     let started = profile.camera_tour.then(std::time::Instant::now);
     let mut work = profile::CameraWork {
@@ -914,7 +915,8 @@ pub fn camera(
         transform.translation + ray * distance
     };
     let plain = [p.x as i32, scene.sim.ground_level(), p.z as i32];
-    let focus = if gas.params.world_quality.z > 1.5 && gas.ground_survey.is_some() {
+    let upland = gas.params.world_quality.z > 1.5 && gas.ground_survey.is_some();
+    let focus = if upland {
         upland::focus(
             &scene.sim,
             transform.translation,
@@ -985,9 +987,18 @@ pub fn camera(
     }
     work.kind = "staging";
     let invalid = stream.invalid;
+    let lead = if at_map_scale && upland && want.origin[1] != gas.window.origin[1] {
+        viewport_height.and_then(|h| upland::lead_eye(previous_view, &transform, ray, h))
+    } else {
+        None
+    };
     if let Some(job) = &mut stream.job {
         let started_rows = job.row > job.window.origin[2];
-        if should_retarget_job(
+        // If a glide stops early, correct its forecast before swapping
+        // buffers. Like a long horizontal retarget this is allowed once.
+        let settled = !invalid && upland && lead.is_none() && !job.retargeted
+            && prev_want == Some(want) && job.window.origin[1] != want.origin[1];
+        if settled || should_retarget_job(
             invalid,
             job.window,
             started_rows,
@@ -1000,6 +1011,17 @@ pub fn camera(
         }
     }
     if stream.job.is_none() {
+        // Only the staging destination can look ahead. Readiness, cuts,
+        // ordinary XZ glides and scene switches all use the current ray.
+        let mut destination = want;
+        if let Some(eye) = lead {
+            let predicted = upland::focus(&scene.sim, eye, ray, false, plain);
+            let future = TerrainWindow::around(scene.sim.size(), predicted, TERRAIN_WINDOW, WINDOW_STEP);
+            destination.origin[1] = upland::landing(
+                gas.window.origin[1], want.origin[1], future.origin[1],
+            );
+        }
+        let want = destination;
         work.measure(0, || {
             if let Some(allocation) = &mut stream.allocation {
                 if let Some(mut job) = block_on(poll_once(&mut allocation.task)) {
