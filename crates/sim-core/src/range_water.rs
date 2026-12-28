@@ -78,6 +78,7 @@ pub struct Water {
     thermal_cursor: Option<Pos>,
     absorbed: u64,
     vapor: u64,
+    /// Scratch for a single tick. All simulation consumers must run before saving.
     pub wet_changed: Vec<Pos>,
     /// Bounded, presentation-only evaporation contacts for the current tick.
     pub vapor_events: Vec<(Pos, u32)>,
@@ -609,6 +610,7 @@ impl Water {
     }
     pub fn step(&mut self, w: &World, obstacles: &[Obstacle]) {
         let index = ObstacleIndex::new(obstacles.to_vec());
+        self.wet_changed.clear();
         self.step_indexed(w, obstacles, &index);
     }
     pub(super) fn step_indexed(
@@ -620,7 +622,7 @@ impl Water {
         self.flux.clear();
         self.checks = 0;
         self.transfers = 0;
-        self.wet_changed.clear();
+        // The range also gathers cooling and grain transfers before flow.
         self.dry(w);
         let size = [w.nx, w.ny, w.nz];
         self.wake_obstacles(size, obstacles);

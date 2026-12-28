@@ -651,6 +651,34 @@ fn explosion_thermal_pulse_evaporates_water_without_crossing_a_wall() {
     }
 }
 #[test]
+fn wet_ground_wakes_once_across_a_full_scene_snapshot() {
+    let mut live = lab();
+    live.set_physics_workers(1);
+    live.set_navigation_workers(1);
+    for z in 58..71 {
+        for x in 58..71 {
+            live.world.queue_transfer(voxel::Edit::put(x, 16, z, 1));
+        }
+    }
+    live.world.flush_transfers();
+    assert!(live.water.edit_volume([64, 17, 64], true));
+    live.step();
+    assert!(live.water.has_wet());
+    assert!(!live.water.wet_changed.is_empty());
+    let checkpoint = live.snapshot();
+    let mut copy = BlastRange::restore(live.config, &checkpoint).expect("wet terrain");
+    copy.set_physics_workers(1);
+    copy.set_navigation_workers(1);
+    assert!(copy.water.wet_changed.is_empty());
+    for _ in 0..4 {
+        live.step();
+        copy.step();
+        assert_eq!(live.state_hash(), copy.state_hash());
+        assert!(live.snapshot() == copy.snapshot(), "tick {}", live.tick);
+    }
+}
+
+#[test]
 fn pending_water_heat_survives_full_scene_snapshot() {
     let mut r = lab();
     r.set_physics_workers(1);

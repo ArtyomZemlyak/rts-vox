@@ -777,73 +777,80 @@ impl BlastRange {
         self.matter.economy.ledger.retire_empty(cid)
     }
 
-    /// Phase 2b: incrementally re-check rail sections overlapping dirty terrain
-    /// columns from `refresh_rubble`'s `&changed`, water changes, or detached bodies.
+    /// Terrain columns are persistent inputs to the next rubble refresh.
     pub(crate) fn invalidate_rail_from_changes(&mut self, changed: &nav::vehicle::Changed) {
-        if self.rails.is_none() {
-            return;
-        }
-        let has_water_change = !self.water.wet_changed.is_empty();
-        let has_fresh_bodies = !self.bodies.spawned.is_empty();
-        if changed.is_empty() && !has_water_change && !has_fresh_bodies {
+        let Some(r) = &self.rails else { return };
+        if changed.is_empty() {
             return;
         }
         let cs = CS as u32;
-        let mut dirty_chunks: BTreeSet<[u32; 3]> = BTreeSet::new();
-        if let Some(r) = &self.rails {
-            if !changed.is_empty() {
-                for sec_opt in &r.sections {
-                    let Some(sec) = sec_opt else { continue };
-                    if changed.touches(
-                        [sec.bbox_min[0], sec.bbox_min[2]],
-                        [sec.bbox_max[0], sec.bbox_max[2]],
-                    ) {
-                        let cmin = [
-                            sec.bbox_min[0].max(0) as u32 / cs,
-                            sec.bbox_min[1].max(0) as u32 / cs,
-                            sec.bbox_min[2].max(0) as u32 / cs,
-                        ];
-                        // A single index key selects the section. invalidate_chunks
-                        // then walks every lane over [s0, s1]. Deposits from later
-                        // body landings reach this branch via world_changed.
-                        dirty_chunks.insert(cmin);
-                    }
-                }
+        let mut dirty_chunks = BTreeSet::new();
+        for sec_opt in &r.sections {
+            let Some(sec) = sec_opt else { continue };
+            if changed.touches(
+                [sec.bbox_min[0], sec.bbox_min[2]],
+                [sec.bbox_max[0], sec.bbox_max[2]],
+            ) {
+                let cmin = [
+                    sec.bbox_min[0].max(0) as u32 / cs,
+                    sec.bbox_min[1].max(0) as u32 / cs,
+                    sec.bbox_min[2].max(0) as u32 / cs,
+                ];
+                // A single index key selects the section. invalidate_chunks
+                // then walks every lane over [s0, s1]. Deposits from later
+                // body landings reach this branch via world_changed.
+                dirty_chunks.insert(cmin);
             }
-            for &p in &self.water.wet_changed {
-                dirty_chunks.insert([p[0] / cs, p[1] / cs, p[2] / cs]);
-            }
-            // Mark the full chunk AABB of every freshly detached body (`NEW-P1-2`)
-            // so wide collapsed bridge slabs invalidate every overlapping rail section.
-            for &bid in &self.bodies.spawned {
-                if let Some(b) = self.bodies.list.iter().find(|b| b.id == bid) {
-                    let max_vy = b
-                        .voxels
-                        .iter()
-                        .fold(0i64, |acc, v| acc.max(i64::from(v.y)));
-                    let x0 = b.ox.max(0) as u32 / cs;
-                    let y0 = b.oy.max(0) as u32 / cs;
-                    let z0 = b.oz.max(0) as u32 / cs;
-                    let x1 = (b.ox + i64::from(b.sx)).max(0) as u32 / cs;
-                    let y1 = (b.oy + max_vy).max(0) as u32 / cs;
-                    let z1 = (b.oz + i64::from(b.sz)).max(0) as u32 / cs;
-                    for cy in y0..=y1 {
-                        for cz in z0..=z1 {
-                            for cx in x0..=x1 {
-                                dirty_chunks.insert([cx, cy, cz]);
-                            }
+        }
+        self.recheck_rail_chunks(&dirty_chunks);
+    }
+
+    /// These event lists are transient. Consume them before the snapshot boundary.
+    pub(super) fn invalidate_rail_contacts(&mut self) {
+        if self.rails.is_none()
+            || (self.water.wet_changed.is_empty() && self.bodies.spawned.is_empty())
+        {
+            return;
+        }
+        let cs = CS as u32;
+        let mut dirty_chunks = BTreeSet::new();
+        for &p in &self.water.wet_changed {
+            dirty_chunks.insert([p[0] / cs, p[1] / cs, p[2] / cs]);
+        }
+        // Mark the full chunk AABB of every freshly detached body (`NEW-P1-2`)
+        // so wide collapsed bridge slabs invalidate every overlapping rail section.
+        for &bid in &self.bodies.spawned {
+            if let Some(b) = self.bodies.list.iter().find(|b| b.id == bid) {
+                let max_vy = b
+                    .voxels
+                    .iter()
+                    .fold(0i64, |acc, v| acc.max(i64::from(v.y)));
+                let x0 = b.ox.max(0) as u32 / cs;
+                let y0 = b.oy.max(0) as u32 / cs;
+                let z0 = b.oz.max(0) as u32 / cs;
+                let x1 = (b.ox + i64::from(b.sx)).max(0) as u32 / cs;
+                let y1 = (b.oy + max_vy).max(0) as u32 / cs;
+                let z1 = (b.oz + i64::from(b.sz)).max(0) as u32 / cs;
+                for cy in y0..=y1 {
+                    for cz in z0..=z1 {
+                        for cx in x0..=x1 {
+                            dirty_chunks.insert([cx, cy, cz]);
                         }
                     }
                 }
             }
         }
+        self.recheck_rail_chunks(&dirty_chunks);
+    }
+
+    fn recheck_rail_chunks(&mut self, dirty_chunks: &BTreeSet<[u32; 3]>) {
         if dirty_chunks.is_empty() {
             return;
         }
         let mut rails = self.rails.take().unwrap();
         let size = self.size;
         let water_ref = &self.water;
-        rails.invalidate_chunks(&self.world, &dirty_chunks, |x, y0, z| {
+        rails.invalidate_chunks(&self.world, dirty_chunks, |x, y0, z| {
             if !water_ref.has_free_water()
                 || x < 0
                 || z < 0

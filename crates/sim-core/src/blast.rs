@@ -12357,6 +12357,7 @@ impl BlastRange {
         self.surface_changed.clear();
         self.shield_hits.clear();
         self.water.vapor_events.clear();
+        self.water.wet_changed.clear();
         self.matter.pulverized_visual.clear();
         self.step_upheaval();
         if self.water.has_free_water() {
@@ -14568,8 +14569,6 @@ impl BlastRange {
                 self.water
                     .transfer_wet(&self.world, from, to, mat, from_vacated, self.size);
             }
-            self.granular
-                .observe_positions(&self.water.wet_changed, self.size);
         }
         self.world_changed.columns(
             self.world.edits()[contact_begin..]
@@ -14788,9 +14787,11 @@ impl BlastRange {
             }
             self.water.observe(erosion_edits, self.size);
             self.granular.observe(erosion_edits, self.size);
-            self.granular
-                .observe_positions(&self.water.wet_changed, self.size);
         }
+        // Wake each patch once for all moisture changes this tick. Reusing
+        // last tick's notifications would make saves alter the granular queue.
+        self.granular
+            .observe_positions(&self.water.wet_changed, self.size);
         completed("water_flow");
         self.matter.step_unit_sections(&mut self.units);
         detail("debris_sections");
@@ -15000,6 +15001,7 @@ impl BlastRange {
         if self.expedition.is_some() {
             self.advance_expedition();
         }
+        self.invalidate_rail_contacts();
         self.debris_env_tracker.last_world_sig = Some(DebrisEnvTracker::world_sig(&self.world));
         self.tick += 1;
         self.world
