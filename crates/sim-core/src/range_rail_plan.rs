@@ -38,6 +38,7 @@ pub struct RailPreview {
     pub cost_iu: u64,
     pub bridge: bool,
     pub issue: Option<RailPlanIssue>,
+    pub issue_at: Option<[i32; 3]>,
 }
 
 type Point = [i32; 3];
@@ -173,6 +174,7 @@ pub(super) struct Plan {
     pub track: TrackGeometry,
     pub ends: [Endpoint; 2],
     pub issue: Option<RailPlanIssue>,
+    pub issue_at: Option<[i32; 3]>,
 }
 
 fn dot(a: Axis, b: Axis) -> Fx {
@@ -372,7 +374,7 @@ impl PlanningGraph {
         ];
         points[0] = ends[0].pos;
         points[last] = ends[1].pos;
-        let track = track_geometry(size, t, &points, lanes).map_err(Geometry)?;
+        let track = measure_track(size, t, &points, lanes).map_err(Geometry)?;
         let lut = &track.samples;
         let cuts = ends.iter().filter_map(|e| e.cut);
         let nodes = ends.iter().filter(|e| e.existing.is_none()).count();
@@ -382,23 +384,39 @@ impl PlanningGraph {
         // construction must fit even along the outside of a fillet.
         let reach = Fx::from_int(16)
             .add(lane_center_offset(lanes, 1, 0, Fx::from_int(t.lane_pitch_cells)).abs());
-        let clipped = !prebuilt
-            && lut.iter().any(|c| {
-                [0, 2].into_iter().any(|axis| {
-                    let span = c.right[axis].abs().mul(reach);
-                    c.pos[axis] < span || c.pos[axis].add(span) >= Fx::from_int(size[axis] as i32)
+        let clipped = (!prebuilt)
+            .then(|| {
+                lut.iter().find(|c| {
+                    [0, 2].into_iter().any(|axis| {
+                        let span = c.right[axis].abs().mul(reach);
+                        c.pos[axis] < span
+                            || c.pos[axis].add(span) >= Fx::from_int(size[axis] as i32)
+                    })
                 })
-            });
-        let issue = if clipped {
+            })
+            .flatten();
+        let mut issue_at = None;
+        let issue = if let Some(steep) = steep_point(&track, t) {
+            issue_at = Some(steep);
+            Some(Geometry(TrackFault::Grade))
+        } else if let Some(outside) = clipped {
+            issue_at = Some(outside.pos.map(Fx::to_int_trunc));
             Some(Geometry(TrackFault::Bounds))
-        } else if let Some(why) = cuts.clone().find_map(|c| c.issue) {
+        } else if let Some((why, at)) = ends
+            .iter()
+            .find_map(|end| end.cut.and_then(|c| c.issue).map(|why| (why, end.pos)))
+        {
+            issue_at = Some(at);
             Some(why)
         } else if self.overlaps(ends[0], lut[0].tangent) {
+            issue_at = Some(ends[0].pos);
             Some(StartOverlap)
         } else if self.overlaps(ends[1], lut[lut.len() - 1].tangent.map(Fx::neg)) {
+            issue_at = Some(ends[1].pos);
             Some(EndOverlap)
         } else if matches!((ends[0].cut,ends[1].cut),(Some(a),Some(b)) if a.edge==b.edge) {
             // Do not apply a second split using a stale ID on the same host.
+            issue_at = Some(ends[1].pos);
             Some(Unavailable)
         } else if self.nodes.len() + nodes > t.max_nodes {
             Some(NodeLimit)
@@ -406,20 +424,20 @@ impl PlanningGraph {
             Some(EdgeLimit)
         } else if self.sections + count + cuts.map(|c| c.extra).sum::<usize>() > t.max_sections {
             Some(SectionLimit)
-        } else if !check_track_headroom_clear(
-            size,
-            t,
-            lut,
-            track.length,
-            lanes,
-            prebuilt,
-            |x, y, z| world.solid(x, y, z),
-        ) {
-            Some(Headroom)
         } else {
-            None
+            let (clear, at) =
+                checked_headroom(size, t, lut, track.length, lanes, prebuilt, |x, y, z| {
+                    world.solid(x, y, z)
+                });
+            issue_at = at;
+            (!clear).then_some(Headroom)
         };
-        Ok(Plan { track, ends, issue })
+        Ok(Plan {
+            track,
+            ends,
+            issue,
+            issue_at,
+        })
     }
 }
 
@@ -428,6 +446,15 @@ impl BlastRange {
         use RailPlanIssue::*;
         let reject = |reason| RailPreview {
             issue: Some(reason),
+            issue_at: match reason {
+                Geometry(TrackFault::Radius) if waypoints.len() == 3 => Some(waypoints[1]),
+                Geometry(TrackFault::TooShort | TrackFault::Loop) => waypoints.last().copied(),
+                Geometry(TrackFault::Bounds) => waypoints
+                    .iter()
+                    .copied()
+                    .find(|&p| !track_point_inside(self.size, p)),
+                _ => None,
+            },
             ..Default::default()
         };
         if self.battle_mode()
@@ -468,6 +495,7 @@ impl BlastRange {
             cost_iu,
             bridge,
             issue: plan.issue,
+            issue_at: plan.issue_at,
         }
     }
 }

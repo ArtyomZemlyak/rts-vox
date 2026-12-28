@@ -53,6 +53,55 @@ fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: V
 }
 
 #[test]
+fn rail_preview_marker_uses_the_failing_lane_and_keeps_the_curve_on_grade_rejection() {
+    use super::rail::{RailPlanIssue, TrackFault};
+    // The centre stays clear, but one of three lanes meets a rock face.
+    let wall = RangeBlock {
+        min: [260, 16, 290],
+        max: [382, 64, 304],
+        material: 6,
+    };
+    let mut r = flat_rail_range([608, 128, 512], vec![wall], vec![]);
+    let segment = [[100, 16, 256], [500, 16, 256]];
+    let clear = r.rail_preview(&segment, 1);
+    assert_eq!((clear.issue, clear.issue_at), (None, None));
+    let blocked = r.rail_preview(&segment, 3);
+    assert_eq!(blocked.issue, Some(RailPlanIssue::Headroom));
+    let [x, y, z] = blocked.issue_at.expect("the occupied column");
+    assert_eq!(z, 296);
+    assert!(r.world.solid(x as u32, y as u32, z as u32));
+    let steep = [[100, 16, 256], [336, 88, 256]];
+    let bad = r.rail_preview(&steep, 1);
+    assert_eq!(bad.issue, Some(RailPlanIssue::Geometry(TrackFault::Grade)));
+    let limit = Fx::from_ratio(r.rail_tuning().max_grade_permille as i32, 1000);
+    let first = bad
+        .samples
+        .iter()
+        .find(|s| s.tangent[1].abs() > limit)
+        .unwrap();
+    assert_eq!(bad.issue_at, Some(first.pos.map(Fx::to_int_trunc)));
+    for (points, lanes) in [(segment, 3), (steep, 1)] {
+        assert!(!r
+            .execute_command(Command::BuildRail {
+                waypoints: [points[0], points[1], [0; 3]],
+                count: 2,
+                lanes,
+                allied: true,
+                prebuilt: false,
+            })
+            .accepted());
+        assert!(r.rails.is_none());
+    }
+    let arc = [[100, 16, 256], [128, 16, 256], [128, 16, 400]];
+    let rejected = r.rail_preview(&arc, 1);
+    assert_eq!(
+        rejected.issue,
+        Some(RailPlanIssue::Geometry(TrackFault::Radius))
+    );
+    assert_eq!(rejected.issue_at, Some(arc[1]));
+}
+
+#[test]
 fn rail_low_fall_rechecks_far_end_and_reopens_below_a_roof() {
     use super::rail::SectionState;
     let mut r = flat_rail_range([576, 128, 480], vec![], vec![]);

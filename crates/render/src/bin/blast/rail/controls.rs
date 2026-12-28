@@ -25,6 +25,7 @@ pub(super) enum Act {
     Close,
     Commit,
     Continue,
+    Bend,
     Undo,
     Width(i8),
     Level,
@@ -74,7 +75,8 @@ pub(super) fn instruction(p: &RailPlanner) -> &'static str {
             0 if p.end.is_some() => "Новая ветка — ЛКМ. От конца пути — «Продолжить»",
             0 => "ЛКМ по земле или рельсам — начало пути",
             1 => "ЛКМ — конец прямой. ПКМ — убрать начало",
-            2 => "ЛКМ — добавить поворот. ПКМ — убрать точку",
+            2 if p.bend => "ЛКМ — закрепить конец дуги. ПКМ — прямая",
+            2 => "«Поворот» — примерить дугу. ПКМ — убрать точку",
             _ => "Три точки заданы. ПКМ — изменить конец",
         },
     }
@@ -261,7 +263,7 @@ fn service(sim: &mut BlastRange, tool: Tool, hit: Option<Target>) -> Result<Stri
 }
 
 fn commit(p: &mut RailPlanner, scene: &mut Scene) {
-    if p.waypoints.len() < 2 {
+    if p.waypoints.len() < 2 || p.bend {
         scene.notice = instruction(p).into();
         return;
     }
@@ -364,6 +366,8 @@ pub(super) fn plan(
     if let Some(Act::Tool(tool)) = action {
         if click.is_some() {
             p.tool = tool;
+            p.bend = false;
+            p.issue_at = None;
             p.message = None;
             p.hover = None;
             p.target = None;
@@ -431,6 +435,8 @@ pub(super) fn plan(
         p.message = None;
     }
     match action {
+        Some(Act::Bend) if p.waypoints.len() == 2 => p.bend = !p.bend,
+        Some(Act::Undo) if p.bend => p.bend = false,
         Some(Act::Undo) => {
             if p.waypoints.pop().is_none() {
                 close(p, scene);
@@ -458,6 +464,7 @@ pub(super) fn plan(
             }
             Some(point) => {
                 p.end = None;
+                p.bend = false;
                 p.waypoints.push(point);
             }
         },
@@ -466,7 +473,8 @@ pub(super) fn plan(
     let periodic = !p.waypoints.is_empty()
         && p.last_checked
             .is_none_or(|tick| scene.sim.tick.wrapping_sub(tick) >= 12);
-    if action.is_some() || left || (changed_hover && p.waypoints.len() == 1) || periodic {
+    if action.is_some() || left || (changed_hover && (p.waypoints.len() == 1 || p.bend)) || periodic
+    {
         p.evaluate_live(&scene.sim);
         if action.is_some() || left {
             scene.notice = p.notice_text();
@@ -574,7 +582,13 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
     } else {
         "Рельеф"
     };
-    let kind = if p.valid { p.reason } else { level };
+    let kind = if p.bend {
+        "Примерка дуги"
+    } else if p.valid {
+        p.reason
+    } else {
+        level
+    };
     let link = match p.links {
         [true, true] => " · у сети с двух сторон",
         [true, false] => " · старт у пути",
@@ -585,8 +599,10 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
     if let Some(message) = p.message {
         view.detail = message.into();
         view.alert = true;
+    } else if p.bend && (p.hover.is_none() || p.hover.as_ref() == p.waypoints.last()) {
+        view.detail = "Ведите курсор за вторую точку. Заказ ещё не отправлен".into();
     } else if p.valid {
-        (view.detail, view.alert) = money(p.est_cost_iu, held, count < 2);
+        (view.detail, view.alert) = money(p.est_cost_iu, held, count < 2 || p.bend);
     } else if !p.reason.is_empty() {
         view.detail = p.reason.into();
         view.alert = true;
@@ -624,7 +640,9 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
     } else {
         view.add(
             1,
-            if count == 1 {
+            if p.bend {
+                "Закрепите дугу"
+            } else if count == 1 {
                 "Укажите конец пути"
             } else if p.valid {
                 "Построить   Enter"
@@ -635,6 +653,19 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
             p.ready(),
             !p.ready(),
         );
+        if count == 2 {
+            view.add(
+                1,
+                if p.bend {
+                    "Вернуть прямую"
+                } else {
+                    "Поворот"
+                },
+                Act::Bend,
+                p.bend,
+                false,
+            );
+        }
     }
     view
 }
@@ -910,7 +941,7 @@ pub(crate) fn capture(
 ) {
     if !matches!(
         case,
-        "rail" | "rail-plan" | "rail-blocked" | "rail-train" | "rail-depot"
+        "rail" | "rail-plan" | "rail-bend" | "rail-blocked" | "rail-train" | "rail-depot"
     ) {
         return;
     }
@@ -919,20 +950,30 @@ pub(crate) fn capture(
     panel.sandbox = case == "rail";
     panel.free_placement = panel.sandbox;
     match case {
-        "rail-plan" | "rail-blocked" => {
+        "rail-plan" | "rail-bend" | "rail-blocked" => {
             preview_at(
                 sim,
                 p,
                 world_bindings::profile_camera(),
                 case == "rail-blocked",
             );
+            if case == "rail-bend" {
+                if let Some([x, y, z]) = p.waypoints.last().copied() {
+                    p.hover = Some([x + 16, y, z + 296]);
+                    p.bend = true;
+                    p.evaluate_live(sim);
+                }
+            }
             println!(
-                "RAIL_UI {case} points={:?} samples={} valid={} cost={} reason={}",
+                "RAIL_UI {case} points={:?} samples={} valid={} cost={} reason={} marker={:?} draft={} ready={}",
                 p.waypoints,
                 p.samples.len(),
                 p.valid,
                 p.est_cost_iu,
-                p.reason
+                p.reason,
+                p.issue_at,
+                p.bend,
+                p.ready(),
             );
         }
         "rail-train" | "rail-depot" => {
@@ -1445,6 +1486,7 @@ mod tests {
         assert!(!witness.samples.is_empty());
         preview_at(&scene.sim, &mut witness, None, true);
         assert!(!witness.ready() && !witness.reason.is_empty());
+        assert!(witness.issue_at.is_some());
         assert!(!witness.samples.is_empty());
         assert!(scene.sim.rails.is_none());
         let mut app = App::new();
@@ -1535,7 +1577,31 @@ mod tests {
         let p = planner(&app);
         assert!(p.ready() && p.est_cost_iu > 0, "{}", p.reason);
         let end = p.waypoints[1];
+        let straight_price = p.est_cost_iu;
         assert_eq!((end[0], end[2]), (512, 304));
+        button(&mut app, Act::Bend, false);
+        let aim = Transform::from_xyz(576.5, 800., 416.5).looking_to(-Vec3::Y, -Vec3::Z);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from(aim));
+        app.update();
+        let p = planner(&app);
+        assert!(p.bend && !p.ready());
+        assert_eq!(p.preview_points().len(), 3);
+        assert_eq!(p.waypoints.len(), 2);
+        assert!(planning(p, None).items[1][0].disabled);
+        // The old shortcut is still reachable when its button is disabled.
+        button(&mut app, Act::Commit, true);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        app.update();
+        assert!(app.world().resource::<Scene>().sim.rails.is_none());
+        button(&mut app, Act::Undo, false);
+        let p = planner(&app);
+        assert!(!p.bend && p.ready());
+        assert_eq!(p.waypoints.last(), Some(&end));
+        assert_eq!(p.est_cost_iu, straight_price);
         button(&mut app, Act::Commit, false);
         assert_eq!(planner(&app).end, Some(end));
         assert!(planner(&app).waypoints.is_empty());

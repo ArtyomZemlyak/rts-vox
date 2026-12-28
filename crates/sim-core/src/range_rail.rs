@@ -68,15 +68,36 @@ pub(crate) fn sample_lut(lut: &[ChordSample], total_len: Fx, s: Fx) -> ChordSamp
 /// Keep the legacy coverage threshold for prebuilt lines. For new construction
 /// also require each lane to clear consecutive solid vertical columns.
 pub fn track_headroom_clear(
-    tuning: &RailTuning, lanes: u8, lut: &[ChordSample], total_len: Fx,
-    prebuilt: bool, solid: impl Fn(i32, i32, i32) -> Option<bool>,
+    tuning: &RailTuning,
+    lanes: u8,
+    lut: &[ChordSample],
+    total_len: Fx,
+    prebuilt: bool,
+    solid: impl Fn(i32, i32, i32) -> Option<bool>,
 ) -> bool {
+    headroom_probe(tuning, lanes, lut, total_len, prebuilt, solid).0
+}
+
+// A failure marker must come from the same occupied column as the worker's
+// decision, including the selected lane and clipping at the world ceiling.
+fn headroom_probe(
+    tuning: &RailTuning,
+    lanes: u8,
+    lut: &[ChordSample],
+    total_len: Fx,
+    prebuilt: bool,
+    solid: impl Fn(i32, i32, i32) -> Option<bool>,
+) -> (bool, Option<[i32; 3]>) {
     if lanes == 0 || lanes > tuning.max_lanes || lanes > MAX_RAIL_LANES || lut.is_empty() {
-        return false;
+        return (false, None);
     }
+    let mut first_hit = None;
     let pitch = Fx::from_int(tuning.lane_pitch_cells);
-    let height = if lanes == 1 { tuning.clearance_height_cells.min(36) }
-        else { tuning.wide_clearance_height_cells.min(48) };
+    let height = if lanes == 1 {
+        tuning.clearance_height_cells.min(36)
+    } else {
+        tuning.wide_clearance_height_cells.min(48)
+    };
     let (mut samples, mut blocked) = (0u32, 0u32);
     let mut wall = [false; MAX_RAIL_LANES as usize];
     let mut s = Fx::ZERO;
@@ -88,24 +109,35 @@ pub fn track_headroom_clear(
             let x = c.pos[0].add(c.right[0].mul(lat)).to_int_trunc();
             let z = c.pos[2].add(c.right[2].mul(lat)).to_int_trunc();
             let mut consecutive = 0;
-            let mut deep = false;
+            let mut deep = None;
             for dy in (4..height).step_by(4) {
                 if let Some(hit) = solid(x, y + dy, z) {
                     samples += 1;
                     blocked += u32::from(hit);
                     consecutive = if hit { consecutive + 1 } else { 0 };
-                    deep |= consecutive >= 4;
+                    if hit {
+                        first_hit.get_or_insert([x, y + dy, z]);
+                    }
+                    if consecutive == 4 {
+                        deep.get_or_insert([x, y + dy, z]);
+                    }
                 }
             }
-            if !prebuilt && wall[usize::from(lane)] && deep {
-                return false;
+            if !prebuilt && wall[usize::from(lane)] && deep.is_some() {
+                return (false, deep);
             }
-            wall[usize::from(lane)] = deep;
+            wall[usize::from(lane)] = deep.is_some();
         }
-        if s >= total_len { break; }
+        if s >= total_len {
+            break;
+        }
         s = s.add(Fx::from_int(12)).min(total_len);
     }
-    blocked * 4 <= samples
+    if blocked * 4 > samples {
+        (false, first_hit)
+    } else {
+        (true, None)
+    }
 }
 
 fn track_sections(total: Fx, cells: i32) -> impl ExactSizeIterator<Item = (Fx, Fx)> {
@@ -212,8 +244,15 @@ impl TrackFault {
     }
 }
 
+fn track_point_inside(size: [u32; 3], p: [i32; 3]) -> bool {
+    p[0] >= 8 && p[1] >= 4 && p[2] >= 8 && (0..3).all(|a| (p[a] as u32) < size[a].saturating_sub(8))
+}
+
 fn validate_points(
-    size: [u32; 3], tuning: &RailTuning, waypoints: &[[i32; 3]], lanes: u8,
+    size: [u32; 3],
+    tuning: &RailTuning,
+    waypoints: &[[i32; 3]],
+    lanes: u8,
 ) -> Result<(), TrackFault> {
     if lanes == 0 || lanes > tuning.max_lanes || lanes > MAX_RAIL_LANES {
         return Err(TrackFault::Width);
@@ -222,9 +261,7 @@ fn validate_points(
         return Err(TrackFault::MissingPoints);
     }
     for &p in waypoints {
-        if p[0] < 8 || p[1] < 4 || p[2] < 8
-            || (0..3).any(|axis| p[axis] as u32 >= size[axis].saturating_sub(8))
-        {
+        if !track_point_inside(size, p) {
             return Err(TrackFault::Bounds);
         }
     }
@@ -232,36 +269,83 @@ fn validate_points(
 }
 
 pub fn track_geometry(
-    size: [u32; 3], tuning: &RailTuning, waypoints: &[[i32; 3]], lanes: u8,
+    size: [u32; 3],
+    tuning: &RailTuning,
+    waypoints: &[[i32; 3]],
+    lanes: u8,
+) -> Result<TrackGeometry, TrackFault> {
+    let track = measure_track(size, tuning, waypoints, lanes)?;
+    if steep_point(&track, tuning).is_some() {
+        return Err(TrackFault::Grade);
+    }
+    Ok(track)
+}
+
+fn steep_point(track: &TrackGeometry, tuning: &RailTuning) -> Option<[i32; 3]> {
+    let max_grade = Fx::from_ratio(tuning.max_grade_permille as i32, 1000);
+    track
+        .samples
+        .iter()
+        .find(|s| s.tangent[1].abs() > max_grade)
+        .map(|s| s.pos.map(Fx::to_int_trunc))
+}
+
+// Keep rejected ramp samples for the ribbon. Both admission paths apply
+// steep_point before accepting a line or cutting an existing junction.
+fn measure_track(
+    size: [u32; 3],
+    tuning: &RailTuning,
+    waypoints: &[[i32; 3]],
+    lanes: u8,
 ) -> Result<TrackGeometry, TrackFault> {
     validate_points(size, tuning, waypoints, lanes)?;
     let a = waypoints[0];
     let b = waypoints[waypoints.len() - 1];
-    let delta = (0..3).map(|i| (i64::from(a[i])-i64::from(b[i])).pow(2)).sum::<i64>();
+    let delta = (0..3)
+        .map(|i| (i64::from(a[i]) - i64::from(b[i])).pow(2))
+        .sum::<i64>();
     if delta <= 24 * 24 {
         return Err(TrackFault::Loop);
     }
     let radius = Fx::from_int(tuning.min_turn_radius(lanes));
     let curves = build_curves_from_waypoints(waypoints, radius)
-        .filter(|c| !c.is_empty()).ok_or(TrackFault::Radius)?;
+        .filter(|c| !c.is_empty())
+        .ok_or(TrackFault::Radius)?;
     let (length, samples) = bake_chain(&curves, Fx::from_int(CHORD_STEP_CELLS));
     if length < Fx::from_int(16) || samples.len() < 2 {
         return Err(TrackFault::TooShort);
     }
-    let max_grade = Fx::from_ratio(tuning.max_grade_permille as i32, 1000);
-    if samples.iter().any(|s| s.tangent[1].abs() > max_grade) {
-        return Err(TrackFault::Grade);
-    }
-    Ok(TrackGeometry { curves, length, samples })
+    Ok(TrackGeometry {
+        curves,
+        length,
+        samples,
+    })
 }
 
 /// Sample only cells that exist in the world. The UI and worker must use
 /// identical denominators near the world ceiling and side limits.
 pub fn check_track_headroom_clear(
-    size: [u32; 3], tuning: &RailTuning, lut: &[ChordSample], total_len: Fx,
-    lanes: u8, prebuilt: bool, solid_at: impl Fn(u32, u32, u32) -> bool,
+    size: [u32; 3],
+    tuning: &RailTuning,
+    lut: &[ChordSample],
+    total_len: Fx,
+    lanes: u8,
+    prebuilt: bool,
+    solid_at: impl Fn(u32, u32, u32) -> bool,
 ) -> bool {
-    track_headroom_clear(tuning, lanes, lut, total_len, prebuilt, |x, y, z| {
+    checked_headroom(size, tuning, lut, total_len, lanes, prebuilt, solid_at).0
+}
+
+fn checked_headroom(
+    size: [u32; 3],
+    tuning: &RailTuning,
+    lut: &[ChordSample],
+    total_len: Fx,
+    lanes: u8,
+    prebuilt: bool,
+    solid_at: impl Fn(u32, u32, u32) -> bool,
+) -> (bool, Option<[i32; 3]>) {
+    headroom_probe(tuning, lanes, lut, total_len, prebuilt, |x, y, z| {
         ((x as u32) < size[0] && (z as u32) < size[2] && (y as u32) < size[1].saturating_sub(1))
             .then(|| solid_at(x as u32, y as u32, z as u32))
     })

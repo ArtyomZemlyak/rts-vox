@@ -73,6 +73,8 @@ pub struct RailPlanner {
     pub separate_train: bool,
     tool: controls::Tool,
     target: Option<controls::Target>,
+    issue_at: Option<[i32; 3]>,
+    bend: bool,
     end: Option<[i32; 3]>,
     samples: Vec<[f32; 3]>,
     last_checked: Option<u32>,
@@ -99,6 +101,8 @@ impl Default for RailPlanner {
             separate_train: false,
             tool: controls::Tool::Track,
             target: None,
+            issue_at: None,
+            bend: false,
             end: None,
             samples: Vec::new(),
             last_checked: None,
@@ -136,6 +140,8 @@ impl RailPlanner {
         self.tunnel_plane_lock = false;
         self.tool = controls::Tool::Track;
         self.target = None;
+        self.issue_at = None;
+        self.bend = false;
         self.end = None;
         self.samples.clear();
         self.last_checked = None;
@@ -144,15 +150,15 @@ impl RailPlanner {
     }
 
     fn ready(&self) -> bool {
-        self.tool == controls::Tool::Track && self.waypoints.len() >= 2 && self.valid
+        self.tool == controls::Tool::Track && self.waypoints.len() >= 2 && !self.bend && self.valid
     }
 
     fn preview_points(&self) -> Vec<[i32; 3]> {
         let mut points = self.waypoints.clone();
         // Show a tentative cost after the first point. The second click
-        // freezes the exact straight-line quote until a third click forms
-        // a curve. Crossing the HUD cannot silently alter the order.
-        if points.len() == 1 {
+        // freezes the straight quote. Explicit bend preview can borrow the
+        // cursor as a third point but can never send it as a build order.
+        if points.len() == 1 || (self.bend && points.len() == 2) {
             if let Some(p) = self.hover.filter(|p| Some(p) != points.last()) {
                 points.push(p);
             }
@@ -162,6 +168,7 @@ impl RailPlanner {
 
     fn evaluate_live(&mut self, sim: &BlastRange) {
         self.last_checked = Some(sim.tick);
+        self.issue_at = None;
         let points = self.preview_points();
         self.samples.clear();
         self.valid = false;
@@ -173,6 +180,7 @@ impl RailPlanner {
         ];
         if points.len() < 2 { return; }
         let preview = sim.rail_preview(&points, self.lanes);
+        self.issue_at = preview.issue_at;
         self.valid = preview.issue.is_none();
         self.est_cost_iu = preview.cost_iu;
         self.reason = match preview.issue {
@@ -267,7 +275,7 @@ impl RailPlanner {
     pub fn notice_text(&self) -> String {
         if self.ready() {
             format!("{} · {} · Enter — построить", self.reason, economy_display::mass(self.est_cost_iu))
-        } else if self.waypoints.len() < 2 {
+        } else if self.waypoints.len() < 2 || self.bend {
             controls::instruction(self).into()
         } else {
             self.reason.into()
@@ -399,6 +407,43 @@ struct RawTriBuf {
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
+}
+
+fn mark_rejected_cell(preview: &mut RawTriBuf, planner: &RailPlanner, sim: &BlastRange) {
+    // The rejected sample can be buried under an embankment. Raise
+    // the locator over the surface, with its stem at the true XZ.
+    if planner.tool == controls::Tool::Track {
+        if let Some([x, y, z]) = planner.issue_at {
+            let size = sim.size();
+            if (x as u32) < size[0] && (z as u32) < size[2] {
+                let ground = sim_core::blast::motion::floor(&sim.world, x, z);
+                let foot = Vec3::new(x as f32, y.max(ground) as f32 + 4., z as f32);
+                let alarm = [2.35, 0.32, 0.09, 0.97];
+                let rim = [2.10, 1.15, 0.31, 0.96];
+                // An interrupted ring and a gap below the dot keep
+                // this distinct from an anchor even without colour.
+                for i in 0..24 {
+                    if i % 6 == 0 {
+                        continue;
+                    }
+                    let theta = i as f32 * std::f32::consts::TAU / 24.;
+                    let point = |t: f32| Vec3::new(t.cos(), 0., t.sin());
+                    let a = point(theta);
+                    let b = point(theta + std::f32::consts::TAU / 24.);
+                    preview.push_beam(
+                        foot + 17. * a,
+                        foot + 17. * b,
+                        (a + b).normalize_or(Vec3::X),
+                        1.5,
+                        2.,
+                        rim,
+                    );
+                }
+                preview.push_box(foot + Vec3::Y * 6., Vec3::splat(2.9), rim);
+                preview.push_box(foot + Vec3::Y * 23., Vec3::new(2.7, 9., 2.7), alarm);
+            }
+        }
+    }
 }
 
 impl RawTriBuf {
@@ -1329,8 +1374,10 @@ fn sync_rail_meshes(
                     }
                 }
             }
+            mark_rejected_cell(&mut preview, &planner, &scene.sim);
             // Highlight placed waypoints as tall cyan markers.
             for &wp in &planner.waypoints {
+                if planner.issue_at == Some(wp) { continue; }
                 let p = Vec3::new(wp[0] as f32, wp[1] as f32 + 12.0, wp[2] as f32);
                 preview.push_box(p, Vec3::new(3.5, 12.0, 3.5), [0.30, 1.40, 1.80, 0.78]);
             }
