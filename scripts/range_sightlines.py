@@ -137,6 +137,80 @@ def skyline_margin(terrain, angle, ground=272.):
                 clearance_m=round(-.1*float(excess[remote].max()),2))
 
 
+def solar_paths(height, pitch, x, z, elevation, azimuth, *, reach=240., hops=32, ratio=1.084):
+    """Compare the near sun ray with mountain cover beyond its end.
+
+    Ray lengths, receiver heights and pitch are in dm. This tests bilinear
+    terrain within the play area. A live voxel, a canopy and the exterior
+    landscape can each change the answer. Count them separately in game.
+    """
+    from scipy.ndimage import map_coordinates
+
+    if (height.ndim != 2 or not height.size or x.shape != z.shape or not x.size
+            or not np.isfinite(height).all() or not np.isfinite((pitch, elevation,
+            azimuth, reach, ratio)).all() or not 0.02 <= elevation <= np.pi/2
+            or pitch <= 0 or reach < 8 or not 1 <= hops <= 64 or ratio <= 1
+            or x.min() < 0 or z.min() < 0 or x.max() >= height.shape[1]
+            or z.max() >= height.shape[0]):
+        raise ValueError("Invalid solar path sampling")
+    h = height.astype(np.float64, copy=False)
+    dx = np.cos(elevation)*np.sin(azimuth)/pitch
+    dz = np.cos(elevation)*np.cos(azimuth)/pitch
+    dy = np.sin(elevation)
+    start = h[z, x] + .095*pitch
+
+    def clearance(d):
+        y = map_coordinates(h, [z+dz*d, x+dx*d], order=1, mode="constant", cval=-np.inf)
+        return y-start-d*dy
+
+    # A regular 0.8 m control walk avoids aliasing two exponential schedules.
+    near = np.full(x.shape, -np.inf)
+    far, approx = near.copy(), near.copy()
+    at = np.zeros(x.shape)
+    end = int(np.ceil((h.max()-h.min()+32)/dy)) + 8
+    for d in range(8, end+1, 8):
+        diff = clearance(d)
+        if d <= reach:
+            near = np.maximum(near, diff)
+        else:
+            at = np.where(diff > far, d, at)
+            far = np.maximum(far, diff)
+    for i in range(hops):
+        d = (reach + 4.)*ratio**i
+        if d > min(end, 6000.):
+            break
+        approx = np.maximum(approx, clearance(d))
+
+    result = []
+    for altitude in (0, 30, 90):
+        clear = near <= altitude
+        hidden = clear & (far > altitude)
+        certain = clear & (far > altitude+pitch)
+        missed = hidden & (approx <= altitude)
+        result.append(dict(
+            height_dm=altitude, near_clear=int(clear.sum()), distant_shadow=int(hidden.sum()),
+            deep_shadow=int(certain.sum()), deep_missed=int((certain & missed).sum()),
+            missed=int(missed.sum()),
+            false_deep=int((clear & (far <= altitude-pitch) & (approx > altitude)).sum()),
+            peak_distance_dm=np.percentile(at[hidden], [10, 50, 90]).tolist() if hidden.any() else [],
+        ))
+    return result
+
+
+def solar_review(path):
+    raw = Path(path).read_bytes()
+    _, terrain, _ = atlas.read_relief(raw)
+    header = atlas.world_survey.HEADER.unpack_from(raw)
+    pitch = atlas.world_survey.PITCH
+    field = terrain.inside
+    x, z = np.meshgrid(np.arange(4, field.shape[1]-1, 4), np.arange(4, field.shape[0]-1, 4))
+    return dict(survey=sha256(raw).hexdigest(), samples_per_sun=x.size, spacing_dm=pitch*4,
+                reference_step_dm=8, interior_only=True, reach_dm=240, hops=32, ratio=1.084,
+                solar=[dict(elevation=e, azimuth=a,
+                            receivers=solar_paths(field, pitch, x, z, e, a))
+                       for e, a in (header[9:11], header[11:13])])
+
+
 def review(path):
     raw = Path(path).read_bytes()
     _, terrain, top = atlas.read_relief(raw)
@@ -171,5 +245,6 @@ def review(path):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("survey", type=Path)
+    parser.add_argument("--sun", action="store_true", help="Audit solar reach for indirect light")
     args = parser.parse_args()
-    print(json.dumps(review(args.survey), indent=2))
+    print(json.dumps((solar_review if args.sun else review)(args.survey), indent=2))

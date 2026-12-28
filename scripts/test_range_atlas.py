@@ -13,6 +13,25 @@ else:
 
 
 class SpatialReview(unittest.TestCase):
+    def test_solar_reach_distinguishes_near_cover_and_distant_ridges(self):
+        h = np.full((96, 96), 272.)
+        x, z = np.array([3]), np.array([1])
+
+        def sample(angle=0.):
+            return sight.solar_paths(h, 16., x, z, .2, angle)
+
+        self.assertEqual(sample()[0]["peak_distance_dm"], [])
+        h[32:36, :] = 448.  # 49.6-54.4 m, shadows the ground and 3 m, not 9 m.
+        rows = sample()
+        self.assertEqual([r["distant_shadow"] for r in rows], [1, 1, 0])
+        self.assertEqual([r["missed"] for r in rows], [0, 0, 0])
+        self.assertEqual(sample(np.pi)[0]["distant_shadow"], 0)
+        h[9:13, :] = 356.
+        self.assertEqual(sample()[0]["near_clear"], 0)
+        self.assertEqual(sample()[0]["distant_shadow"], 0)
+        with self.assertRaises(ValueError):
+            sight.solar_paths(h, 16., x, z, 0., 0.)
+
     def test_sector_route_rotates_only_azimuth_and_covers_the_playable_basin(self):
         sector = sight.range_views.SECTOR_VIEWS
         self.assertEqual(len(sector),26)
