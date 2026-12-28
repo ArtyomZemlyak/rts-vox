@@ -18,7 +18,8 @@ use bevy::{
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         render_resource::{
             binding_types::{
-                sampler, texture_2d, texture_2d_array, texture_depth_2d, texture_storage_2d, uniform_buffer,
+                sampler, texture_2d, texture_2d_array, texture_3d, texture_depth_2d,
+                texture_storage_2d, texture_storage_3d, uniform_buffer,
             },
             AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
             BindGroupLayoutEntries, BufferId, CachedComputePipelineId, CachedRenderPipelineId,
@@ -47,11 +48,11 @@ mod basins;
 
 /// Shader binding slot counts for `volumetric_mist.wgsl` (asserted in tests).
 #[cfg(test)]
-pub(super) const RAYMARCH_SAMPLED_TEXTURES: usize = 6;
+pub(super) const RAYMARCH_SAMPLED_TEXTURES: usize = 7;
 #[cfg(test)]
 pub(super) const RAYMARCH_STORAGE_BUFFERS: usize = 0;
 #[cfg(test)]
-pub(super) const UPSAMPLE_SAMPLED_TEXTURES: usize = 5;
+pub(super) const UPSAMPLE_SAMPLED_TEXTURES: usize = 6;
 #[cfg(test)]
 pub(super) const UPSAMPLE_STORAGE_BUFFERS: usize = 0;
 
@@ -300,7 +301,7 @@ impl Specializer<RenderPipeline> for UpsampleSpecializer {
 
 #[derive(PartialEq, Eq)]
 struct MarchBindings {
-    textures: [TextureViewId; 8],
+    textures: [TextureViewId; 10],
     uniforms: [BufferId; 2],
     shadow_sampler: SamplerId,
 }
@@ -313,6 +314,8 @@ struct ViewVolumetricMist {
     mist_views: [TextureView; 2],
     _depth_tex: [Texture; 2],
     depth_views: [TextureView; 2],
+    _meter: Texture,
+    meter_view: TextureView,
     read_idx: usize,
     frame_index: u32,
     history_valid: bool,
@@ -324,7 +327,17 @@ struct ViewVolumetricMist {
     uniform_offset: u32,
     upsample_pipe: CachedRenderPipelineId,
     cached_raymarch_bg: [Option<(MarchBindings, BindGroup)>; 2],
-    cached_upsample_bg: [Option<([TextureViewId; 5], BufferId, BindGroup)>; 2],
+    cached_upsample_bg: [Option<([TextureViewId; 6], BufferId, BindGroup)>; 2],
+}
+
+/// One group of half-size mist rays covers sixteen full-resolution pixels
+/// on each axis. The eight range slices are rebuilt for each frame.
+fn exposure_extent(full: Extent3d) -> Extent3d {
+    Extent3d {
+        width: full.width.max(1).div_ceil(16),
+        height: full.height.max(1).div_ceil(16),
+        depth_or_array_layers: 8,
+    }
 }
 
 impl ViewVolumetricMist {
@@ -368,6 +381,20 @@ impl ViewVolumetricMist {
         let (mist_tex, mist_views) = make_pair("volumetric_mist_half", TextureFormat::Rgba16Float);
         let (depth_tex, depth_views) =
             make_pair("volumetric_mist_depth_half", TextureFormat::R32Float);
+        let meter = device.create_texture(&TextureDescriptor {
+            label: Some("scene_exposure_grid"),
+            size: exposure_extent(full_size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D3,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let meter_view = meter.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D3),
+            ..default()
+        });
         Self {
             full_size,
             half_size,
@@ -375,6 +402,8 @@ impl ViewVolumetricMist {
             mist_views,
             _depth_tex: depth_tex,
             depth_views,
+            _meter: meter,
+            meter_view,
             read_idx: 0,
             frame_index: 0,
             history_valid: false,
@@ -447,6 +476,11 @@ fn init_volumetric_mist_gpu(
                 (9, texture_2d_array(TextureSampleType::Depth)),
                 (10, sampler(SamplerBindingType::Comparison)),
                 (11, uniform_buffer::<GpuLights>(true)),
+                (12, texture_2d(TextureSampleType::Float { filterable: true })),
+                (
+                    17,
+                    texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
             ),
         ),
     );
@@ -469,6 +503,7 @@ fn init_volumetric_mist_gpu(
                 (14, texture_2d(TextureSampleType::Float { filterable: false })),
                 (15, texture_2d(TextureSampleType::Float { filterable: false })),
                 (16, uniform_buffer::<VolumetricMistUniform>(true)),
+                (18, texture_3d(TextureSampleType::Float { filterable: true })),
                 (5, sampler(SamplerBindingType::Filtering)),
                 (8, texture_2d(TextureSampleType::Float { filterable: true })),
             ),
@@ -793,7 +828,9 @@ fn draw_volumetric_mist(
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "volumetric-mist");
 
-    // 1. Half-res temporal volumetric raymarch compute pass.
+    // 1. The source must be the same HDR image for both passes. Acquire it
+    // only after all fallible resource and pipeline checks.
+    let post = target.post_process_write();
     let key = MarchBindings {
         textures: [
             view_depth.view().id(),
@@ -804,6 +841,8 @@ fn draw_volumetric_mist(
             vm.mist_views[write_i].id(),
             vm.depth_views[write_i].id(),
             shadow_map.id(),
+            post.source.id(),
+            vm.meter_view.id(),
         ],
         uniforms: [u_buf_id, shadow_buffer.id()],
         shadow_sampler: shadow_sampler.id(),
@@ -828,6 +867,8 @@ fn draw_volumetric_mist(
                 (9, shadow_map),
                 (10, shadow_sampler),
                 (11, shadow_binding),
+                (12, post.source),
+                (17, &vm.meter_view),
             )),
         );
         vm.cached_raymarch_bg[read_i] = Some((key, bg));
@@ -849,10 +890,10 @@ fn draw_volumetric_mist(
         );
     }
 
-    // 2. Depth-aware bilateral upsample + linear HDR composite onto ViewTarget.
-    let post = target.post_process_write();
+    // 2. Depth-aware bilateral upsample and local exposure in scene-linear HDR.
     let up_tex_key = [
         post.source.id(),
+        vm.meter_view.id(),
         gpu.basins.view.id(),
         view_depth.view().id(),
         vm.mist_views[write_i].id(),
@@ -871,6 +912,7 @@ fn draw_volumetric_mist(
                 (14, &vm.mist_views[write_i]),
                 (15, &vm.depth_views[write_i]),
                 (16, u_binding),
+                (18, &vm.meter_view),
                 (5, &gpu.linear_clamp),
                 (8, &gpu.basins.view),
             )),
@@ -1327,6 +1369,74 @@ mod tests {
                 "half-res reprojection drift for full_w={full_w}, hp={hp}: {prev_half_uv} vs {expected}"
             );
         }
+    }
+
+    #[test]
+    fn exposure_grid_covers_odd_and_tiny_views_exactly_once() {
+        for (w, h) in [
+            (0, 0),
+            (1, 7),
+            (15, 17),
+            (31, 32),
+            (33, 63),
+            (1279, 721),
+            (1920, 1080),
+            (3840, 2160),
+            (7680, 4320),
+        ] {
+            let frame = Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            };
+            let grid = exposure_extent(frame);
+            assert_eq!(grid.depth_or_array_layers, 8);
+            for (dim, groups) in [(w, grid.width), (h, grid.height)] {
+                let pixels = dim.max(1);
+                assert_eq!(groups, pixels.div_ceil(2).div_ceil(8));
+                assert!((groups - 1) * 16 < pixels && pixels <= groups * 16);
+            }
+        }
+        let src = include_str!("volumetric_mist.wgsl");
+        let body = src.split_once("fn raymarch_mist(").unwrap().1;
+        let meter = body.find("meter_tile(").unwrap();
+        let exit = body.find("return;").unwrap();
+        assert!(
+            meter < exit,
+            "all lanes have to participate in the exposure reduction"
+        );
+        assert!(src.contains("@workgroup_size(8, 8, 1)"));
+        assert_eq!(src.matches("return exposure_meter(").count(), 2);
+    }
+
+    #[test]
+    fn exposure_slices_preserve_a_uniform_field_and_reject_a_bright_neighbour() {
+        // Mirror the range kernel for two equal areas. Interpolate sums
+        // before division, or a distant flash would contaminate the shade.
+        let slice = |target: f32, samples: &[f32]| {
+            let bin = target.clamp(-4., 3.);
+            let mut s = Vec2::ZERO;
+            for (v, interp) in [
+                (bin.floor(), 1. - (bin - bin.floor())),
+                (bin.floor() + 1., bin - bin.floor()),
+            ] {
+                for &ev in samples {
+                    let k = (1. + 0.53 * (ev - v).powi(2)).recip();
+                    s += Vec2::new(ev, 1.) * (interp * k * k);
+                }
+            }
+            s.x / s.y.max(1e-8)
+        };
+        for i in -28..=16 {
+            let ev = i as f32 * 0.25;
+            assert!((slice(ev, &[ev; 64]) - ev).abs() < 2e-5);
+        }
+        let edge = [-2.5, 3.5];
+        assert!((slice(edge[0], &edge) - edge[0]).abs() < 0.03);
+        assert!((slice(edge[1], &edge) - edge[1]).abs() < 0.04);
+        let source = include_str!("volumetric_mist.wgsl");
+        assert!(source.contains("const METER_ZERO: f32 = -4.;"));
+        assert!(source.contains("let k = 1. / (1. + .53 * r * r);"));
     }
 
     #[test]

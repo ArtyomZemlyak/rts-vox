@@ -4,7 +4,7 @@
 //    dual-lobe Henyey-Greenstein forward scattering, temporal disocclusion clamp).
 // 2) Full-resolution depth-aware 4-tap bilateral upsample & HDR composite pass.
 // Shared shadow declarations from mesh_shadows.wgsl: zero #import directives, zero shader defs, zero signed %,
-// guarded normalizations, <= 6/16 sampled textures, 0/8 storage buffers.
+// guarded normalizations, <= 7/16 sampled textures, 0/8 storage buffers.
 
 struct VolumetricMistUniform {
     world_from_clip: mat4x4<f32>,
@@ -268,17 +268,70 @@ fn local_mist(pos: vec3<f32>, wisp: vec2<f32>, uv: vec4<f32>, datum: f32,
     return mix(1.0, valley_factor(water, pos.y - datum, wisp, sun, key), edge);
 }
 
+// The march and the exposure meter use the same 8x8 group of 2x2 footprints.
+// One signed exposure stop per slice. The range dimension suppresses halos
+// where a bright field meets the dark side of a vehicle. No history or
+// screen average is carried across a camera cut or a flash.
+@group(0) @binding(17) var meter_store: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(18) var meter_grid: texture_3d<f32>;
+
+const METER_ZERO: f32 = -4.;
+const LUMA: vec3<f32> = vec3(.2126, .7152, .0722);
+var<workgroup> log_rows: array<vec2<f32>, 64>;
+var<workgroup> log_bins: array<vec4<f32>, 64>;
+
+fn meter_tile(group: vec2<u32>, lane: vec2<u32>, fp: vec2<i32>, valid: bool, d: f32) {
+    // All lanes (including partial edge tiles) reach both barriers.
+    let index = lane.y * 8u + lane.x;
+    let dims = vec2<f32>(textureDimensions(scene_tex));
+    let uv = (vec2<f32>(fp) + vec2(1.)) / dims;
+    let luma = dot(textureSampleLevel(scene_tex, linear_clamp, uv, 0.).rgb, LUMA);
+    let useful = valid && d > 0. && luma > .00002 && luma < 6.;
+    let value = select(.18, luma, useful);
+    let ev = clamp(log2(value / .18), -7., 4.);
+    log_rows[index] = vec2(ev, select(0., 1., useful));
+    workgroupBarrier();
+
+    // Each lane splats one row into one range slice. Moments are relative
+    // to the slice to retain half-float precision near black.
+    let centre = METER_ZERO + f32(lane.x);
+    var row = vec4(0.);
+    for (var i = 0u; i < 8u; i++) {
+        let other = log_rows[lane.y * 8u + i];
+        let r = other.x - centre;
+        let k = 1. / (1. + .53 * r * r);
+        let w = k * k * other.y;
+        row += vec4(r*w, w, r*r*w, other.y);
+    }
+    log_bins[index] = row;
+    workgroupBarrier();
+
+    if lane.y == 0u {
+        var tile = vec4(0.);
+        for (var i = 0u; i < 8u; i++) {
+            tile += log_bins[i * 8u + lane.x];
+        }
+        // Restore absolute EV moments before trilinear interpolation.
+        tile.z += 2. * centre * tile.x + centre * centre * tile.y;
+        tile.x += centre * tile.y;
+        textureStore(meter_store, vec3<i32>(vec3(group, lane.x)), tile * (1. / 64.));
+    }
+}
+
 @compute @workgroup_size(8, 8, 1)
-fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>) {
+fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>,
+                 @builtin(local_invocation_id) lane: vec3<u32>,
+                 @builtin(workgroup_id) group: vec3<u32>) {
     let half_dims = vec2<i32>(textureDimensions(out_mist));
     let hp = vec2<i32>(i32(id.x), i32(id.y));
-    if hp.x >= half_dims.x || hp.y >= half_dims.y {
-        return;
-    }
-
+    let valid = all(hp < half_dims);
     let full_dims = vec2<i32>(textureDimensions(view_depth));
     let fp = clamp(hp * 2, vec2<i32>(0), full_dims - vec2<i32>(1));
     let d_cur = textureLoad(view_depth, fp, 0);
+    if u.temporal_cfg.w > 1.5 {
+        meter_tile(group.xy, lane.xy, fp, valid, d_cur);
+    }
+    if !valid { return; }
 
     if u.mist_cfg.z < 0.5 || u.mist_cfg.x <= 1e-7 {
         textureStore(out_mist, hp, vec4<f32>(0.0, 0.0, 0.0, 1.0));
@@ -561,6 +614,38 @@ fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<
     return vec4(haze.rgb * scale, 1.0 - (1.0 - haze.a) * scale);
 }
 
+fn exposure_meter(input: In, pre: vec4<f32>, depth_value:f32) -> vec4<f32> {
+    if up_u.temporal_cfg.w <= 1.5 || !(depth_value > 0.) { return pre; }
+    let source = max(pre.rgb, vec3(0.));
+    let value = dot(source, LUMA);
+    if !(value > .002 && value < 3.2) { return pre; }
+    let here = log2(value / .18);
+    let unlit = textureLoad(scene_tex, vec2<i32>(input.position.xy), 0).rgb;
+    let anchor = dot(unlit, LUMA);
+    let guide = log2(select(value, anchor, anchor > .00002 && anchor < 6.) / .18);
+    let grid = vec3<f32>(textureDimensions(meter_grid));
+    let uvw = vec3(input.position.xy / 16., guide - METER_ZERO + .5) / grid;
+    let sums = textureSampleLevel(meter_grid, linear_clamp, uvw, 0.);
+    let average = sums.x / max(sums.y, .0001);
+    let spread = max(0., sums.z / max(sums.y, .0001) - average * average);
+    let confidence = smoothstep(.035,.31,sums.y) * smoothstep(.05,.46,sums.w);
+    let detail = (guide-average) * confidence * smoothstep(.008,.11,spread);
+    let base_value = here - detail;
+    let low_sun = 1. - smoothstep(.26, .41, up_u.sun.y);
+    // Do not crush the forest interior or make already bright metal
+    // and the solar disk bloom. A single stop offset preserves chroma.
+    let toe = smoothstep(-4.3, -1.52, here);
+    let highlight = 1. - smoothstep(1.7, 3.8, here);
+    let pivot = mix(.05, -.75, low_sun);
+    let c = base_value-pivot;
+    let dark = 1. - smoothstep(-2.2,0.,base_value);
+    let shape = mix(.465,.302,smoothstep(-.8,.78,c));
+    let reserve = .10*(1.-smoothstep(-3.,-1.6,base_value));
+    let gain = c*shape/(1.+.49*abs(c)) + clamp(detail*.255,-.20,.22) +
+        reserve + .11*low_sun*dark;
+    return vec4(source*exp2(clamp(gain,-.50,.50)*toe*highlight),pre.a);
+}
+
 @fragment
 fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     let px = vec2<i32>(input.position.xy);
@@ -578,7 +663,7 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
     if all((px & vec2<i32>(1)) == vec2<i32>(0)) {
         let tap = textureLoad(mist_half, px / 2, 0);
         let rgb = max(base.rgb * clamp(tap.a, 0.0, 1.0) + max(tap.rgb, vec3(0.0)), vec3(0.0));
-        return vec4(rgb, base.a);
+        return exposure_meter(input, vec4(rgb,base.a),d_full);
     }
 
     // Depth-aware 4-tap bilateral upsample across the surrounding half-res texels.
@@ -659,5 +744,5 @@ fn upsample_mist(input: In) -> @location(0) vec4<f32> {
         mist = edge_mist(px, d_full, mist, missing);
     }
     let out_rgb = max(base.rgb * clamp(mist.a, 0.0, 1.0) + max(mist.rgb, vec3<f32>(0.0)), vec3<f32>(0.0));
-    return vec4<f32>(out_rgb, base.a);
+    return exposure_meter(input,vec4(out_rgb,base.a),d_full);
 }
