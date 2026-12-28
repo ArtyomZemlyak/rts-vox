@@ -475,6 +475,53 @@ fn expedition_restore_checkpoint() {
     );
 }
 
+/// Keep the existing drill order through a raid or forced repositioning.
+/// Only send the player home once a full sample has actually been credited.
+#[test]
+#[ignore = "set RTS_VOX_EXPEDITION_SAVE to an interrupted drill checkpoint"]
+fn expedition_resume_drill() {
+    let config =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
+            .unwrap();
+    let mut sim = restore_with_section(
+        config,
+        &std::fs::read(std::env::var_os("RTS_VOX_EXPEDITION_SAVE").unwrap()).unwrap(),
+    );
+    sim.set_physics_workers(1);
+    sim.set_navigation_workers(1);
+    let (m, p) = sim.expedition().unwrap();
+    let (goal, carrier, dock) = (m.ticks(), m.carrier, m.dock);
+    assert!(p.ticks > 0 && p.ticks < goal);
+    assert!(sim.expedition_situation().unwrap().ordered);
+    let start = sim.tick;
+    let mut progress = p.ticks;
+    let mut first = None;
+    while sim.battle.phase == Phase::Fighting && progress < goal {
+        assert!(sim.tick - start < goal - p.ticks + 120 * modding::clock::HZ);
+        sim.step();
+        let after = sim.expedition().unwrap().1;
+        assert!((progress..=progress + 1).contains(&after.ticks));
+        if after.ticks > progress {
+            let site = sim.expedition_situation().unwrap();
+            assert_eq!(site.guards, 0);
+            assert_eq!(site.intruder, None);
+            if first.is_none() {
+                first = Some(sim.tick);
+                eprintln!(
+                    "drill resumed tick={} hold={} at={:?}",
+                    sim.tick, after.ticks, sim.units[carrier].at
+                );
+            }
+        }
+        progress = after.ticks;
+    }
+    assert!(first.is_some());
+    assert_eq!(progress, goal);
+    assert!(sim.expedition().unwrap().1.core_mass > 0);
+    assert!(sim.battle_order(carrier, Order::Move, Some(dock)));
+    check_return(sim);
+}
+
 /// Replay the order already present in a delivery checkpoint. No new
 /// commands, nudges or changes to the units or their navigation profile.
 #[test]
@@ -489,6 +536,10 @@ fn expedition_resume_delivery() {
     );
     sim.set_physics_workers(1);
     sim.set_navigation_workers(1);
+    check_return(sim);
+}
+
+fn check_return(mut sim: BlastRange) {
     let (m, p) = sim.expedition().unwrap();
     assert_eq!(p.ticks, m.ticks());
     assert!(p.core_mass > 0);
