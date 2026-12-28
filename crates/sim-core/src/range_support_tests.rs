@@ -1,5 +1,15 @@
 use super::*;
 
+/// Place two live stock hulls, including Foundry variants, without
+/// embedding either before the first tick. Distances use world cells.
+fn tank_centres(gap: i32) -> [i32; 2] {
+    let tank = RangeUnit::of_kind(RangeUnitKind::Tank, [300, FLOOR, 336]);
+    let half = motion::Obstacle::of(&tank.motion, &tank.body).half[0];
+    let length = half.add(half);
+    assert_eq!(length, Fx::from_int(length.to_int_trunc()));
+    [300, 300 + length.to_int_trunc() + gap]
+}
+
 fn contact_pair(reverse: bool) -> BlastRange {
     let c = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
     let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
@@ -7,7 +17,7 @@ fn contact_pair(reverse: bool) -> BlastRange {
     layout.blocks.clear();
     layout.clear_min = [64, 64];
     layout.clear_max = [600, 600];
-    layout.units = [300, 361]
+    layout.units = tank_centres(1)
         .map(|x| modding::range::RangeUnitDef {
             weapon: None,
             allied: false,
@@ -139,7 +149,7 @@ fn blast_shove_reaches_the_next_tank_and_replays_after_a_snapshot() {
     layout.blocks.clear();
     layout.clear_min = [64, 64];
     layout.clear_max = [600, 600];
-    layout.units = [300, 361]
+    layout.units = tank_centres(1)
         .map(|x| modding::range::RangeUnitDef {
             weapon: None,
             allied: false,
@@ -175,7 +185,7 @@ fn blast_shove_reaches_the_next_tank_and_replays_after_a_snapshot() {
             let q = motion::Obstacle::of(&a.units[target].motion, &a.units[target].body);
             assert!(
                 q.pos[0].sub(p.pos[0]) >= p.half[0].add(q.half[0]),
-                "tanks entered each other"
+                "tanks entered each other at {:?} and {:?}", p.pos, q.pos
             );
         }
         assert!(
@@ -201,7 +211,7 @@ fn a_driving_tank_pushes_a_parked_tank_without_overlap_or_replay_drift() {
     layout.blocks.clear();
     layout.clear_min = [64, 64];
     layout.clear_max = [600, 600];
-    layout.units = [300, 361]
+    layout.units = tank_centres(1)
         .map(|x| modding::range::RangeUnitDef {
             weapon: None,
             allied: false,
@@ -272,7 +282,7 @@ fn a_convoy_contact_uses_its_closing_speed() {
     layout.blocks.clear();
     layout.clear_min = [64, 64];
     layout.clear_max = [600, 600];
-    layout.units = [300, 360]
+    layout.units = tank_centres(0)
         .map(|x| modding::range::RangeUnitDef {
             weapon: None,
             allied: false,
@@ -340,11 +350,11 @@ fn head_on_driving_contact_is_slot_independent() {
     layout.blocks.clear();
     layout.clear_min = [64, 64];
     layout.clear_max = [600, 600];
-    // Bring the two 60-cell boxes exactly to first touch. At 20 Hz a
+    // Bring the two hulls exactly to first touch. At 20 Hz a
     // braking tank can travel just over the four-cell motor margin in
     // this tick. A fifth cell lets the first steer past the contact
     // plane and turns this into a glancing, one-sided impact.
-    layout.units = [300, 360]
+    layout.units = tank_centres(0)
         .map(|x| modding::range::RangeUnitDef {
             weapon: None,
             allied: false,
@@ -435,9 +445,10 @@ fn solo_shooter_and_target_exchange_contact_shove() {
         layout.blocks.clear();
         layout.clear_min = [64, 64];
         layout.clear_max = [600, 600];
-        layout.gun = [if gun_is_source { 300 } else { 361 }, FLOOR, 336];
+        let [near, far] = tank_centres(1);
+        layout.gun = [if gun_is_source { near } else { far }, FLOOR, 336];
         layout.units.truncate(1);
-        layout.units[0].at = [if gun_is_source { 361 } else { 300 }, FLOOR, 336];
+        layout.units[0].at = [if gun_is_source { far } else { near }, FLOOR, 336];
         let mut r = BlastRange::with_layout(c, layout).unwrap();
         r.control();
         r.patrols_running = false;

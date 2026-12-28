@@ -190,9 +190,9 @@ pub struct RangeUnit {
     pub body: UnitBody,
     pub at: [i32; 3],
     pub removed: Vec<[u8; 3]>,
-    /// Wave pressure the body took this tick (ADR-297); the range turns it
-    /// into a push on the hull and clears it. A cell the wave breaks off
-    /// counts too: the plate took the blow before it went. Transient.
+    /// Sum of accepted pressure in world-voxel equivalents (ADR-297).
+    /// Includes plates that break off. Converted to hull impulse and
+    /// cleared after the wave step. Transient.
     pub absorbed: u32,
     /// The last push: the burst, the point it went through, the pressure
     /// absorbed and the newton-seconds. Diagnostics, not state.
@@ -2409,6 +2409,25 @@ impl RangeUnit {
     pub fn annihilated_mm3(&self) -> u64 {
         (self.removed.len() - self.detached) as u64 * u64::from(self.body.mm).pow(3)
     }
+}
+
+/// Integrate the pressure field over the hit body volume in units of
+/// one world voxel. The wave visits each root/segment voxel once at its
+/// centre. Eight 100 mm voxels and one 200 mm voxel occupy the same volume.
+/// Legacy point contacts sample the world grid directly. Armour penetration
+/// and fracture work always use the original, unweighted pressure.
+#[inline]
+fn hull_pressure(pressure: u32, mm: u16, point_contact: bool) -> u32 {
+    if point_contact || mm == voxel::unit::WORLD_MM {
+        return pressure;
+    }
+    let world = u64::from(voxel::unit::WORLD_MM).pow(3);
+    // Round once per accepted cell. If the product overflows u64, even
+    // after division the result is above the u32 accumulator ceiling.
+    let weighted = u64::from(pressure)
+        .saturating_mul(u64::from(mm).pow(3))
+        .saturating_add(world / 2);
+    (weighted / world).min(u64::from(u32::MAX)) as u32
 }
 
 pub fn unit_work(body: &UnitBody, p: [usize; 3], c: &ExplosionConfig) -> u32 {
@@ -5864,7 +5883,9 @@ impl Explosion {
                                         if apply {
                                             self.step_mutated = true;
                                             u.receive_cell(cell, hit.pressure, c);
-                                            u.absorbed = u.absorbed.saturating_add(hit.pressure);
+                                            u.absorbed = u.absorbed.saturating_add(hull_pressure(
+                                                hit.pressure, u.body.mm, self.point_contacts,
+                                            ));
                                         }
                                     }
                                 }
@@ -5906,7 +5927,11 @@ impl Explosion {
                                     if apply {
                                         self.step_mutated = true;
                                         u.receive_seg_cell(seg, cell, hit.pressure, c);
-                                        u.absorbed = u.absorbed.saturating_add(hit.pressure);
+                                        u.absorbed = u.absorbed.saturating_add(hull_pressure(
+                                            hit.pressure,
+                                            u.body.segments[seg].body.mm,
+                                            self.point_contacts,
+                                        ));
                                     }
                                 }
                             }
@@ -18055,6 +18080,21 @@ mod tests {
         );
         assert!(a.matter.economy.ledger.balanced());
     }
+    #[test]
+    fn hull_pressure_uses_body_volume_for_equal_regions_and_preserves_point_samples() {
+        // A uniformly loaded 600 mm cube, sampled at five body resolutions.
+        for mm in [50u16, 100, 150, 200, 300] {
+            let count = (600 / u32::from(mm)).pow(3);
+            assert_eq!(count * hull_pressure(1200, mm, false), 216 * 1200);
+            assert_eq!(hull_pressure(1200, mm, true), 1200);
+            assert_eq!(hull_pressure(0, mm, false), 0);
+        }
+        assert_eq!(hull_pressure(1, 150, false), 3);
+        assert_eq!(hull_pressure(2, 150, false), 7);
+        assert_eq!(hull_pressure(u32::MAX, u16::MAX, false), u32::MAX);
+        assert_eq!(hull_pressure(u32::MAX, 100, false), u32::MAX);
+    }
+
     /// A shell landing beside a parked tank on the range shoves it, hops
     /// it, and the snapshot mid-shove restores tick for tick (ADR-286).
     #[test]
@@ -18084,14 +18124,20 @@ mod tests {
         impact.expect("no impact");
         // The push arrives with the wave, a few ticks after the impact,
         // and only once the wave has pressed on the body (ADR-297).
-        let mut pushed = false;
+        let mut replay: Option<BlastRange> = None;
         for _ in 0..8 {
             a.step();
-            pushed |= a.units[0].motion.shove.len_sq() > Fx::ZERO;
+            if let Some(b) = &mut replay {
+                b.step();
+                assert_eq!(a.state_hash(), b.state_hash());
+            } else if a.units[0].motion.shove.len_sq() > Fx::ZERO {
+                // The stock skid can already be over on tick eight.
+                let b = BlastRange::restore(a.config, &a.snapshot()).unwrap();
+                assert_eq!(a.units[0].motion.shove, b.units[0].motion.shove);
+                replay = Some(b);
+            }
         }
-        assert!(pushed, "no shove from the wave");
-        let mut b = BlastRange::restore(a.config, &a.snapshot()).unwrap();
-        assert_eq!(a.units[0].motion.shove, b.units[0].motion.shove);
+        let mut b = replay.expect("no shove from the wave");
         let level = a.units[0].motion.hull.y;
         let mut hopped = Fx::ZERO;
         for _ in 0..90 {
