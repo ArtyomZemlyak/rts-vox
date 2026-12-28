@@ -17466,7 +17466,17 @@ mod tests {
     }
     #[test]
     fn a_damaged_tank_shoved_into_a_crater_lands_without_entering_another_hull() {
-        let w = ground(12);
+        // A 50-cell belt bridges the two lips of a narrow cut. Keep both
+        // track supports on the near face for the whole slide, so the
+        // motion actually exercises lowering the damaged hull into a cut.
+        struct WideCrater;
+        impl voxel::Generator for WideCrater {
+            fn material(&self, x: u32, y: u32, _z: u32) -> u16 {
+                let height = (1 + x.abs_diff(332) / 5).min(16);
+                u16::from(y < height)
+            }
+        }
+        let w = World::new(640, 64, 640, 100, Box::new(WideCrater));
         let mut body = voxel::unit::tank();
         let original = crate::burst::chunk::Shape::from_body(&body);
         let mut m = Motion::new([290, 16, 300], RangeUnitKind::Tank, &body);
@@ -17495,7 +17505,7 @@ mod tests {
             pos: [
                 Fx::from_int(290)
                     .add(half[0].mul(Fx::from_int(2)))
-                    .add(Fx::from_int(8)),
+                    .add(Fx::from_int(11)),
                 Fx::from_int(16),
                 Fx::from_int(300),
             ],
@@ -17506,6 +17516,7 @@ mod tests {
         let origin = m.pos;
         m.impulse(&body, [264, 8, 300], 240_000);
         let mut peak = m.pos[1];
+        let mut touched = false;
         for tick in 90..300 {
             let previous = Obstacle::of(&m, &body);
             m.passive(
@@ -17517,11 +17528,14 @@ mod tests {
                 &[neighbour],
             );
             peak = peak.max(m.pos[1]);
+            if let Some((id, v)) = m.take_contact() {
+                assert_eq!(id, 0);
+                assert!(v.x > Fx::ZERO);
+                touched = true;
+            }
             let candidate = Obstacle::of(&m, &body);
-            // Range hulls intentionally permit the existing 40 cm edge
-            // contact. Validate against the full admission oracle as well,
-            // rather than requiring a stricter zero-contact legacy contract.
-            assert!(candidate.penetration(&neighbour) <= HULL_CONTACT_SLOP);
+            // An external shove must spend its normal speed on first touch.
+            assert!(candidate.penetration(&neighbour) <= Fx::ZERO);
             if candidate.pos[0] != previous.pos[0] || candidate.pos[2] != previous.pos[2] {
                 assert!(!hull_contact_blocks(&previous, &candidate, &neighbour));
             }
@@ -17533,11 +17547,12 @@ mod tests {
             .sub(half[0].mul(Fx::from_int(2)));
         let step = Fx::from_ratio(m.speed, crate::TICKS_PER_SECOND);
         assert!(
-            gap >= HULL_CONTACT_SLOP.neg() && gap < step,
-            "missed contact by more than one motion step: {gap:?}"
+            touched && gap >= Fx::ZERO && gap < step,
+            "missed contact by {gap:?}, touched {touched}, at {:?}", m.pos
         );
         assert!(peak > origin[1], "no hop: {peak:?}");
-        assert!(m.pos[1] < origin[1].sub(Fx::ONE), "missed crater slope");
+        assert!(m.pos[1] < origin[1].sub(Fx::ONE),
+            "missed crater slope: {origin:?} -> {:?}, floors {:?}", m.pos, m.floors);
         assert!(m.hull.load > Fx::ZERO, "no landing: {:?}", m.hull);
         assert!(m.hull.vy.abs() < Fx::ONE, "still falling: {:?}", m.hull);
         assert!(m.hull.up.y > Fx::from_ratio(95, 100), "did not settle");

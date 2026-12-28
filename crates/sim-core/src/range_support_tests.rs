@@ -340,7 +340,11 @@ fn head_on_driving_contact_is_slot_independent() {
     layout.blocks.clear();
     layout.clear_min = [64, 64];
     layout.clear_max = [600, 600];
-    layout.units = [300, 361]
+    // Bring the two 60-cell boxes exactly to first touch. At 20 Hz a
+    // braking tank can travel just over the four-cell motor margin in
+    // this tick. A fifth cell lets the first steer past the contact
+    // plane and turns this into a glancing, one-sided impact.
+    layout.units = [300, 360]
         .map(|x| modding::range::RangeUnitDef {
             weapon: None,
             allied: false,
@@ -391,9 +395,10 @@ fn head_on_driving_contact_is_slot_independent() {
         let epsilon = Fx::from_ratio(1, 100_000);
         assert!(
             velocity(left) <= epsilon && velocity(right) >= epsilon.neg(),
-            "the head-on pair kept closing: {:?} {:?}",
+            "the head-on pair kept closing: {:?} {:?} at {:?} {:?}, impulses {:?} {:?}",
             velocity(left),
-            velocity(right)
+            velocity(right),
+            p.pos, q.pos, a.units[left].motion.shove, a.units[right].motion.shove
         );
         assert!(
             a.units[left].motion.shove.x < Fx::ZERO || a.units[right].motion.shove.x > Fx::ZERO
