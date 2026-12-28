@@ -1491,11 +1491,11 @@ pub fn input(
     >,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
-    (streaming, menu, knobs, rail_planner): (
+    (streaming, menu, knobs, mut rail_planner): (
         Option<Res<streaming::Streaming>>,
         Option<Res<frontend::Menu>>,
         Option<Res<knobs::Overrides>>,
-        Option<Res<rail::RailPlanner>>,
+        Option<ResMut<rail::RailPlanner>>,
     ),
 ) {
     if !lab.active() && !pilot.active() {
@@ -1535,6 +1535,11 @@ pub fn input(
     if scene.out.is_some() && !c.capture_initialized {
         c.capture_initialized = true;
         let case = std::env::var("RTS_BUILD_CAPTURE_CASE").unwrap_or_default();
+        if case.starts_with("rail") && scene.sim.expedition().is_none() {
+            if let Some(p) = rail_planner.as_deref_mut() {
+                rail::controls::capture(&case, &scene.sim, &mut edit, &mut panel, p);
+            }
+        }
         let want = match case.as_str() {
             "factory" => Some(RangeUnitKind::KilFactoryT1),
             "engineer" => Some(RangeUnitKind::SkobaDrone),
@@ -1589,6 +1594,7 @@ pub fn input(
         } else { 0 };
         if next == Context::Sandbox && scene.out.is_some() {
             match std::env::var("RTS_BUILD_CAPTURE_CASE").as_deref() {
+                Ok("rail") if scene.sim.expedition().is_none() => c.category = RAIL_CATEGORY,
                 Ok("fleet") => c.category = 3,
                 Ok("fleet-ghost") => {
                     c.category = 3;

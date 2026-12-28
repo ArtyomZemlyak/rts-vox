@@ -700,6 +700,110 @@ fn selection(
     None
 }
 
+/// A fixed witness camera can inspect an ordinary draft without sending
+/// commands, moving units or modifying the saved track. Aim across the cut
+/// at (620, 32, 1040) in rail-frontline for a bridge or a steep descent.
+fn preview_at(sim: &BlastRange, p: &mut RailPlanner, view: Option<[f32; 8]>, blocked: bool) {
+    let size = sim.size();
+    let (x, z, span) = view.map_or(
+        (size[0] as i32 / 2, size[2] as i32 / 2, 216),
+        |[_, _, _, x, _, z, height, _]| {
+            (
+                x.round() as i32,
+                z.round() as i32,
+                if height > 0. {
+                    (height * 0.5).clamp(64., 224.) as i32
+                } else {
+                    216
+                },
+            )
+        },
+    );
+    let point = |x: i32, z: i32| {
+        let snap = |value: i32, axis: usize| {
+            (value / 4 * 4).clamp(8, size[axis].saturating_sub(9).max(8) as i32)
+        };
+        let x = snap(x, 0);
+        let z = snap(z, 2);
+        let y = sim_core::blast::motion::floor(&sim.world, x, z)
+            .clamp(4, size[1].saturating_sub(9).max(4) as i32);
+        [x, y, z]
+    };
+    p.clear();
+    p.active = true;
+    p.lanes = 1;
+    p.waypoints.push(point(x.saturating_sub(span), z));
+    p.waypoints
+        .push(point(if blocked { x } else { x.saturating_add(span) }, z));
+    p.evaluate_live(sim);
+    if blocked && p.valid {
+        // On flat ground use an actual short-radius bend as the failure.
+        p.waypoints.push(point(x, z.saturating_add(80)));
+        p.evaluate_live(sim);
+    }
+}
+
+pub(crate) fn capture(
+    case: &str,
+    sim: &BlastRange,
+    edit: &mut Workshop,
+    panel: &mut panel::Panel,
+    p: &mut RailPlanner,
+) {
+    if !matches!(
+        case,
+        "rail" | "rail-plan" | "rail-blocked" | "rail-train" | "rail-depot"
+    ) {
+        return;
+    }
+    edit.editing = false;
+    edit.select_battle_group(sim, &[], false);
+    panel.sandbox = case == "rail";
+    panel.free_placement = panel.sandbox;
+    match case {
+        "rail-plan" | "rail-blocked" => {
+            preview_at(
+                sim,
+                p,
+                world_bindings::profile_camera(),
+                case == "rail-blocked",
+            );
+            println!(
+                "RAIL_UI {case} points={:?} samples={} valid={} cost={} reason={}",
+                p.waypoints,
+                p.samples.len(),
+                p.valid,
+                p.est_cost_iu,
+                p.reason
+            );
+        }
+        "rail-train" | "rail-depot" => {
+            let candidate = sim
+                .units
+                .iter()
+                .enumerate()
+                .filter_map(|(id, unit)| {
+                    if !unit.status.alive || !sim.allied(id) {
+                        return None;
+                    }
+                    if case == "rail-depot" && unit.kind == RangeUnitKind::RailDepot {
+                        Some((0, id))
+                    } else if case == "rail-train" && unit.kind == RangeUnitKind::RailLoco {
+                        Some((sim.consist_of(id)?, id))
+                    } else {
+                        None
+                    }
+                })
+                .min();
+            if let Some((_, id)) = candidate {
+                edit.select_battle_unit(sim, id, false);
+            }
+            println!("RAIL_UI {case} actor={:?}", edit.controlled);
+        }
+        _ => {}
+    }
+}
+
 #[derive(Component, Clone, Copy)]
 pub(super) enum Part {
     Console,
@@ -1177,6 +1281,14 @@ mod tests {
             ..default()
         };
         assert_eq!(bank(&scene.sim, Some(&snapshot)), Some(2_000));
+        let mut witness = RailPlanner::default();
+        preview_at(&scene.sim, &mut witness, None, false);
+        assert!(witness.ready() && witness.est_cost_iu > 0);
+        assert!(!witness.samples.is_empty());
+        preview_at(&scene.sim, &mut witness, None, true);
+        assert!(!witness.ready() && !witness.reason.is_empty());
+        assert!(!witness.samples.is_empty());
+        assert!(scene.sim.rails.is_none());
         let mut app = App::new();
         app.insert_resource(Workshop::new(scene.sim.layout.clone(), false))
             .insert_resource(scene)
