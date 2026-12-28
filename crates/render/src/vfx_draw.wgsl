@@ -76,6 +76,29 @@ fn unpack_color(c: vec2<u32>) -> vec4<f32> {
     return vec4<f32>(r, g, b, a);
 }
 
+// Tight NDC bounds of an ellipsoid. After removing the projected
+// centre, a tangent through coordinate t satisfies
+// dot(r - t*w, r - t*w) = t*t*centre.w*centre.w.
+fn vent_corner(centre: vec4<f32>, jet: vec4<f32>, radius: f32, corner: vec2<f32>) -> vec2<f32> {
+    let m = transpose(draw.clip_from_world);
+    let elong = (jet.w - 1.) * jet.xyz;
+    let w = radius * (m[3].xyz + elong * dot(jet.xyz, m[3].xyz));
+    let safe = centre.w * centre.w - dot(w, w);
+    // Geometry crossing the eye plane has unbounded projected extent.
+    // The fragment shader clips the integral to the near plane.
+    if centre.w <= 0. || safe <= 1e-5 * centre.w * centre.w {return corner;}
+    let c = centre.xy / centre.w;
+    let x = radius * (m[0].xyz + elong * dot(jet.xyz, m[0].xyz)) - c.x * w;
+    let y = radius * (m[1].xyz + elong * dot(jet.xyz, m[1].xyz)) - c.y * w;
+    // Solve the smaller root by the product of the roots. Subtracting
+    // almost equal full-screen extents can otherwise lose a visible edge.
+    let b = vec2(dot(x, w), dot(y, w));
+    let xx = vec2(dot(x, x), dot(y, y));
+    let q = sqrt(b * b + safe * xx) + abs(b);
+    let extent = select(q / safe, xx / max(q, vec2(1e-20)), corner * b > vec2(0.));
+    return clamp(c + corner * extent, vec2(-1.), vec2(1.));
+}
+
 @vertex
 fn vs_vfx(
     @builtin(vertex_index) vertex_index: u32,
@@ -155,11 +178,8 @@ fn vs_vfx(
             right = v_perp / speed_perp;
             up = unit_vec3(cross(view_fwd, right), up);
         }
-        let distance_to_eye = length(draw.camera_pos_ortho.xyz - center);
-        let guard = select(clamp(distance_to_eye / max(0.01, distance_to_eye - aspect * radius), 1., 2.),
-            1., draw.camera_pos_ortho.w > 0.5);
-        semi_x = radius * projected * guard;
-        semi_y = radius * guard;
+        semi_x = radius * projected;
+        semi_y = radius;
         out.jet = vec4(axis, aspect);
     } else if stretch_max > 1.05 && speed_perp > 0.25 {
         let major = v_perp * (1.0 / speed_perp);
@@ -211,6 +231,18 @@ fn vs_vfx(
         // emitter serials should not get nearly identical turbulence.
         out.right_world = right * (semi_x / radius);
         out.up_world = up * (semi_y / radius);
+        if draw.camera_pos_ortho.w <= 0.5 {
+            let at = draw.clip_from_world * vec4(center, 1.);
+            let xy = vent_corner(at, out.jet, radius, corner);
+            out.clip_pos = vec4(xy, 0.5, 1.);
+            out.quad_uv = xy;
+            out.world_pos = center;
+            out.right_world = vec3(1. / max(at.w, 0.05), 0., 0.);
+        } else {
+            // The centre plane can be behind the near plane while the
+            // far end of the volume is still in view (reverse Z).
+            out.clip_pos.z = min(out.clip_pos.z, out.clip_pos.w);
+        }
         out.state.w = hash21(vec2<i32>(i32(seed & 65535u), i32(seed >> 16u))) * 6.2831853;
     }
     return out;
@@ -330,9 +362,30 @@ fn wreck_vent(in: VsOut) -> vec4<f32> {
     let radius = in.state.y;
     let t = in.state.x;
     let axis = in.jet.xyz;
-    let offset = in.right_world * in.quad_uv.x + in.up_world * in.quad_uv.y;
-    let sight = select(unit_vec3(draw.camera_pos_ortho.xyz - in.world_pos, in.view_fwd),
-        in.view_fwd, draw.camera_pos_ortho.w > 0.5);
+    var offset = in.right_world * in.quad_uv.x + in.up_world * in.quad_uv.y;
+    var sight = in.view_fwd;
+    var plane = in.world_pos;
+    var until_near: f32;
+    var inverse_w = 1.;
+    if draw.camera_pos_ortho.w <= 0.5 {
+        let eye = draw.camera_pos_ortho.xyz;
+        let near_point = unproject_point(draw.world_from_clip, in.quad_uv, 1.);
+        let ray = unit_vec3(near_point - eye, -in.view_fwd);
+        // Use the nearest point to the centre as the origin to avoid
+        // subtracting nearly equal roots for small volumes far away.
+        let delta = in.world_pos - eye;
+        let t_plane = dot(delta, ray);
+        let side = ray * t_plane - delta;
+        sight = -ray;
+        offset = side / radius;
+        plane += side;
+        until_near = (t_plane - dot(near_point - eye, ray)) / radius;
+        inverse_w = in.right_world.x;
+    } else {
+        // All orthographic sight lines have the same near-plane normal.
+        let near_center = unproject_point(draw.world_from_clip, vec2(0.), 1.);
+        until_near = dot(near_center - plane, sight) / radius;
+    }
     let p = vent_local(offset, in.jet);
     let d = vent_local(sight, in.jet);
     let a = dot(d, d);
@@ -340,11 +393,11 @@ fn wreck_vent(in: VsOut) -> vec4<f32> {
     let discriminant = b * b - a * (dot(p, p) - 1.);
     if discriminant <= 0. {discard;}
     let chord = sqrt(discriminant);
-    var first = (-b + chord) / a;
+    var first = min(until_near, (-b + chord) / a);
     var last = (-b - chord) / a;
-    last = max(last, -scene_gap(in.clip_pos.xy, in.world_pos) / radius);
+    last = max(last, -scene_gap(in.clip_pos.xy, plane) / radius);
     if dot(draw.section.xyz, draw.section.xyz) > 0.5 {
-        let start = dot(in.world_pos, draw.section.xyz) + draw.section.w;
+        let start = dot(plane, draw.section.xyz) + draw.section.w;
         let rate = dot(sight, draw.section.xyz) * radius;
         if rate > 1e-5 {
             last = max(last, -start / rate);
@@ -365,12 +418,13 @@ fn wreck_vent(in: VsOut) -> vec4<f32> {
     // Scene vertices project to clip w=1 in orthographic mode. Drop
     // sub-pixel folds in a wide view, retaining a continuous hot core.
     let m = draw.clip_from_world;
-    let pixels = radius * 0.5 * draw.viewport_rect.w * in.clip_pos.w * length(vec3(m[0].y, m[1].y, m[2].y));
+    let pixels = radius * 0.5 * draw.viewport_rect.w * inverse_w * length(vec3(m[0].y, m[1].y, m[2].y));
     let detail = smoothstep(3., 15., pixels);
-    let step = (first - last) * 0.2;
+    let count = select(5u, 7u, pixels > 18. && until_near > 2.);
+    let step = (first - last) / f32(count);
     var transmission = 1.;
     var emitted = vec3(0.);
-    for(var i=0u;i<5u;i++) {
+    for(var i=0u;i<count;i++) {
         let pos = p + d * (first - (f32(i) + 0.5) * step);
         let r2 = dot(pos, pos);
         let along = dot(pos, axis);
@@ -378,20 +432,30 @@ fn wreck_vent(in: VsOut) -> vec4<f32> {
         // The middle travels faster than its cooler boundary. Advect
         // folds around the leading edge and let denser soot obscure them.
         let shear = along - t * (1.76 - 1.12 * dot(radial, radial));
-        let q = radial * (1.75 + 0.48 * along) + axis * shear * 1.63 + shift;
-        let fold = vent_noise(q);
-        let fine = vent_noise(q.yzx * 2.51 + vec3(fold, -0.83 * t, 0.39));
-        let warp = (fold - 0.5) * 0.92 + (fine - 0.5) * detail * 0.53;
+        // Turbulent mixing: the coarse curl carves into the edge, finer
+        // folds roll across the resulting facets of the combustion front.
+        let q = radial * (2.26 + 0.63 * along) + axis * shear * 2.12 + shift;
+        let fold = vent_noise(q) - 0.5;
+        let swirl = vec3(fold, -0.75 * fold - t * 0.9, t - 0.58 * fold);
+        let fine = vent_noise(q.yzx * 2.38 + swirl * 2.41) - 0.5;
+        let edge = mix(0.18, 1., detail);
+        var warp = fold * 1.24 + fine * (edge * 1.01);
+        if pixels > 11. {
+            let wisps = vent_noise(q.zxy * 5.47 + swirl.yzx * 3.2 + fine * 1.62);
+            warp += (wisps - 0.5) * 0.69 * smoothstep(11., 32., pixels);
+        }
         let body = 1. - r2;
-        let mass = smoothstep(0.02, 0.47, body) * smoothstep(0.08, 0.81, body + warp);
-        let alpha = 1. - exp(-step * fade * 2.18 * mass);
-        let exit_heat = 0.31 + 0.53 * body + 0.72 * warp - 0.14 * along;
-        let heat = clamp(exit_heat * warm - 0.18 * t, 0., 1.);
-        let burn = smoothstep(0.06, 0.39, heat);
+        let skin = body + warp * 0.82;
+        let mass = smoothstep(0.015, 0.27, body) * smoothstep(0.12, 0.76, skin);
+        let alpha = 1. - exp(-step * fade * 2.42 * mass);
+        let exit_heat = 0.17 + 0.66 * body + 0.91 * warp - 0.11 * along;
+        let heat = clamp(exit_heat * warm - 0.14 * t, 0., 1.);
+        let burn = smoothstep(0.10, 0.41, heat);
         let soot = in.base_color.rgb * (sky + lit * clamp(0.36 + 0.50 * dot(pos, key), 0.06, 0.88));
         let glow = blackbody_fire(heat) * (0.33 + 0.56 * heat);
         emitted += transmission * alpha * mix(soot, glow, burn);
         transmission *= 1. - alpha;
+        if transmission < 0.012 {break;}
     }
     if transmission >= 0.997 {discard;}
     return vec4(emitted, 1. - transmission);
