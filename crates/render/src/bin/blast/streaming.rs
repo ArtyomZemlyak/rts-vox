@@ -59,6 +59,27 @@ fn glide_step_window(
     })
 }
 
+/// A stopped cut inside the glide radius can take longer to settle than a
+/// larger teleport. Keep gliding while the view moves. Use the existing row
+/// budget and staging buffer only if the remaining shifts exceed twice
+/// the row budget in frames plus a margin for cold allocation.
+fn stage_stopped_cut(
+    had: TerrainWindow,
+    want: TerrainWindow,
+    stopped_cut: bool,
+    max_shift: i32,
+    stage_rows: i32,
+) -> bool {
+    if !stopped_cut || had.dims != want.dims || had.origin[1] != want.origin[1] {
+        return false;
+    }
+    let distance = (want.origin[0] - had.origin[0])
+        .abs()
+        .max((want.origin[2] - had.origin[2]).abs());
+    let frames = (want.dims[2] as i32 + stage_rows - 1) / stage_rows;
+    distance > max_shift * (2 * frames + 2)
+}
+
 fn should_retarget_job(
     invalid: bool,
     job_window: TerrainWindow,
@@ -976,7 +997,18 @@ pub fn camera(
             stream.spare_tops = job.tops;
         });
     }
-    if !stream.invalid {
+    let stage_rows = if at_map_scale {
+        PREFETCH_STAGE_ROWS
+    } else {
+        ACTIVE_STAGE_ROWS
+    };
+    let stopped_cut = stream.cut_pending
+        && previous_view == stream.last_view
+        && prev_want == Some(want)
+        && request == want;
+    if !stream.invalid
+        && !stage_stopped_cut(gas.window, request, stopped_cut, max_shift, stage_rows)
+    {
         if let Some(step_want) = glide_step_window(gas.window, request, max_shift) {
             let paused_early = at_map_scale && upland && previous_view.is_some()
                 && previous_view == stream.last_view && prev_want == Some(want);
@@ -1077,11 +1109,6 @@ pub fn camera(
             }
         });
     }
-    let stage_rows = if at_map_scale {
-        PREFETCH_STAGE_ROWS
-    } else {
-        ACTIVE_STAGE_ROWS
-    };
     if work.measure(1, || {
         stream
             .job
@@ -1406,6 +1433,31 @@ mod tests {
         assert!(!stream.rebase_lod(target));
         stream.observe_view(target, next, &Projection::Orthographic(OrthographicProjection::default_3d()));
         assert!(stream.rebase_lod(target));
+    }
+
+    #[test]
+    fn stopped_camera_cut_uses_the_shorter_bounded_route() {
+        let start = TerrainWindow { origin: [840, 176, 1176], dims: [1280, 192, 1280] };
+        let mut target = start;
+        target.origin[2] = 608;
+        for (rows, steps) in [
+            (PREFETCH_STAGE_ROWS, PREFETCH_SHIFT_STEPS),
+            (ACTIVE_STAGE_ROWS, ACTIVE_SHIFT_STEPS),
+        ] {
+            let shift = WINDOW_STEP * steps;
+            assert!(glide_step_window(start, target, shift).is_some());
+            assert!(!stage_stopped_cut(start, target, false, shift, rows));
+            assert!(stage_stopped_cut(start, target, true, shift, rows));
+            let mut short = start;
+            short.origin[0] += 3 * shift;
+            assert!(!stage_stopped_cut(start, short, true, shift, rows));
+            let mut above = target;
+            above.origin[1] += WINDOW_STEP;
+            assert!(!stage_stopped_cut(start, above, true, shift, rows));
+            let mut shorter = target;
+            shorter.dims[2] /= 2;
+            assert!(!stage_stopped_cut(start, shorter, true, shift, rows));
+        }
     }
 
     #[test]
