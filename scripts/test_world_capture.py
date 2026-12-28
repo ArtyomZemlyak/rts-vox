@@ -205,7 +205,7 @@ class CaptureTest(unittest.TestCase):
         from unittest.mock import patch
         out = self.log.parent / "result"
         def shoot(**kw):
-            capture.capture_scene("scene", "exe", out, "golden", {"card": None},
+            capture.capture_scene("scene", "exe", out, "golden", {"card": (1, 5, 8, 2, 2, 0, 0, 45)},
                                   "1280,720", path_tracing=True, **kw)
         def record(args, env, log):
             self.assertIn("--paused", args)
