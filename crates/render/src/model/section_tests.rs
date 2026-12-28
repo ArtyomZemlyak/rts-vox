@@ -96,6 +96,25 @@ fn detached_rail_wheel_keeps_the_live_tread_and_only_its_own_hub() {
         assert!((low.y - series::RAIL_HEAD_Y).abs() < 0.001, "{kind:?} {low:?}");
         assert!(low.distance(a) < 0.001 && high.distance(b) < 0.001);
         assert!(high.x - low.x < 12. && high.z - low.z < 10.);
+
+        let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../../data/explosion.ron"
+        )).unwrap();
+        let equipped = range_section_geometry(
+            &body, &piece, tint, SectionArt::Equipped(kind), &config, None,
+        );
+        assert!(equipped.iter().all(|(s,_)| matches!(s,
+            Surface::Shell(series::rolling::ATLAS) | Surface::Cut)));
+        assert!(equipped.iter().any(|(s,_)| *s == Surface::Cut));
+        let (lo, hi) = bounds(equipped.iter()
+            .filter(|(s,_)| *s == Surface::Shell(series::rolling::ATLAS))
+            .map(|(_,b)| b).collect(), 1., offset);
+        assert!((lo.y - series::RAIL_HEAD_Y).abs() < 0.05, "{kind:?} {lo:?}");
+        assert!(hi.x - lo.x < 17. && hi.z - lo.z < 15.);
+        let physical = range_section_geometry(
+            &body, &piece, tint, SectionArt::Stock(kind), &config, None,
+        );
+        assert!(physical.iter().all(|(s,_)| matches!(s, Surface::Finish(_))));
     }
 }
 

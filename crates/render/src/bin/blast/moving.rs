@@ -957,6 +957,23 @@ struct ActorFrame {
 }
 impl ActorFrame {
     fn transform(&self, witness: &Witness, rigs: &[Vec<LegRig>]) -> Transform {
+        use render::model::polygon::series::rolling as rail;
+        let wheel = |axle: f32| {
+            let radius = 4.49 * (1. - render::model::polygon::series::RAIL_HEAD_Y / axle);
+            Quat::from_rotation_z(-self.track_distance / radius)
+        };
+        let rotation = match witness.2 {
+            Some(rail::WHEEL) => Some(wheel(8.)),
+            Some(rail::LOW_WHEEL) => Some(wheel(7.)),
+            Some(rail::WIDE_WHEEL) => Some(wheel(6.)),
+            Some(rail::FAN) => Some(Quat::from_rotation_y(self.cutter.1)),
+            Some(rail::CUTTER) => Some(Quat::from_rotation_x(self.cutter.1)),
+            _ => None,
+        };
+        if let Some(rotation) = rotation {
+            return Transform::from_translation(self.pos + self.hull * witness.1.translation)
+                .with_rotation(self.hull * rotation);
+        }
         if self.kind == RangeUnitKind::Crawler.index() {
             match witness.2 {
                 Some(crate::witness::FOUNDRY_CRAWLER_DRUM_SEG) => {
@@ -3376,6 +3393,29 @@ pub fn animate(
                 }
             }
             idle
+        } else if u.kind.rail_car() && cur_pose.alive {
+            // Use the same interpolated simulation clock as the crawler.
+            // A stopped borer holds its angle. Pausing freezes both drives.
+            let rate = match u.kind {
+                RangeUnitKind::RailLoco => 5.0,
+                RangeUnitKind::RailBorer => {
+                    use sim_core::blast::rail::TrainState;
+                    let boring = scene.sim.consist_of(i).is_some_and(|tid| {
+                        if let Some(rails) = &scene.sim.rails {
+                            rails.trains.get(usize::from(tid)).and_then(Option::as_ref)
+                                .is_some_and(|t| t.state == TrainState::Boring)
+                        } else {
+                            scene.sim.published_rail.as_ref().is_some_and(|rails| {
+                                rails.trains.iter().any(|t| t.id == tid && t.state == TrainState::Boring)
+                            })
+                        }
+                    });
+                    if boring { 1.55 } else { 0. }
+                }
+                _ => 0.,
+            };
+            cutters[i].1 = (cutters[i].1 + rate * dt).rem_euclid(std::f32::consts::TAU);
+            rate == 0. || dt == 0.
         } else {
             true
         };
@@ -3740,7 +3780,7 @@ pub fn animate(
         frame.suspension_heave = susp.heave_units;
         frame.load_heat = susp.load_heat;
         let base_track_dist = track_distances.get(i).copied().unwrap_or(0.0);
-        let step_track = if susp_enabled && pose_interpolating {
+        let step_track = if (susp_enabled || u.kind.rail_car()) && pose_interpolating {
             prev_pose_opt
                 .filter(|pr| pr.alive && cur_pose.alive)
                 .map_or(0.0, |pr| {
@@ -3757,7 +3797,7 @@ pub fn animate(
         frame.foundry_bore_pivot = foundry_bore_pivot;
         frame.barrel_recoil = barrel_recoil;
         frame.has_foundry_cannons = has_foundry_cannons;
-        if u.kind == RangeUnitKind::Crawler {
+        if u.kind == RangeUnitKind::Crawler || u.kind.rail_car() {
             frame.cutter = cutters[i];
             frame.cutter_depth = cutter_depths[i];
             frame.cutter_offset = cutter_offsets[i];
@@ -4211,6 +4251,28 @@ mod tests {
         assert_eq!(mid.translation, raised.translation);
         assert!((mid.rotation * Vec3::X).y > 0.3);
         assert!((raised.rotation * Vec3::X).y > 0.7);
+    }
+
+    #[test]
+    fn rail_shell_drives_keep_local_pivots_and_roll_about_the_correct_axis() {
+        use render::model::polygon::series::rolling;
+        let mut frame = ActorFrame::default();
+        frame.kind = RangeUnitKind::RailBorer.index();
+        frame.pos = Vec3::new(21., 7., 8.);
+        frame.hull = Quat::from_rotation_y(0.37);
+        frame.track_distance = 4.49 * 0.75 * std::f32::consts::FRAC_PI_2;
+        frame.cutter = (0., std::f32::consts::FRAC_PI_2);
+        let local = Transform::from_translation(Vec3::new(-6., 3., 1.));
+        for (drive, axis, spoke, rotated) in [
+            (rolling::WHEEL, Vec3::Z, Vec3::X, Vec3::NEG_Y),
+            (rolling::CUTTER, Vec3::X, Vec3::Y, Vec3::Z),
+            (rolling::FAN, Vec3::Y, Vec3::Z, Vec3::X),
+        ] {
+            let t = frame.transform(&Witness(0, local, Some(drive), false), &[]);
+            assert!(t.translation.distance(frame.pos + frame.hull * local.translation) < 0.001);
+            assert!((t.rotation * axis).distance(frame.hull * axis) < 0.001);
+            assert!((t.rotation * spoke).distance(frame.hull * rotated) < 0.001);
+        }
     }
 
     #[test]

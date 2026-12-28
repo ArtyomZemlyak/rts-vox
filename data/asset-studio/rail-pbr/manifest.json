@@ -1,0 +1,84 @@
+{
+  "Bogie.rsh": {
+    "bytes": 497804,
+    "sha256": "1d5a1eee1ab8139ca2cb3b3fd5c667780e04ff65edc00accfdc6ee1513369041",
+    "triangles": 11056,
+    "vertices": 18256
+  },
+  "RailBorer.rsh": {
+    "bytes": 1444432,
+    "grid_sha256": "32c93bd21dca2fc87531b5fb4d90c0c2871649e586eb31ddd6b7a7820e0f48b4",
+    "max_support_squared": 29,
+    "occupied": 94148,
+    "sha256": "7ffbd738ce5c6886f21d016807cdd0513ea7c29a43af6d2683b08b63a145e451",
+    "size": [
+      132,
+      42,
+      38
+    ],
+    "triangles": 29480,
+    "vertices": 54533
+  },
+  "RailDeck.rsh": {
+    "bytes": 357832,
+    "grid_sha256": "230b8e8121fea6d8c49d3f20e49ca268421b3c29088867a8291cf312ce2c9501",
+    "max_support_squared": 10,
+    "occupied": 39224,
+    "sha256": "df81fcc374adf4a08ff807be653e64835410764ac967a941431d1371ac595e7e",
+    "size": [
+      120,
+      16,
+      36
+    ],
+    "triangles": 7280,
+    "vertices": 13523
+  },
+  "RailLoco.rsh": {
+    "bytes": 1219012,
+    "grid_sha256": "1124fa6796ca22b655ac5aeed0e22b3a1b4ea20ab57b0fab7a4eddbfd7b960f9",
+    "max_support_squared": 25,
+    "occupied": 93128,
+    "sha256": "2c9a8beab8911d1b7a0bc0d16f0b197ea4d38fffc75ab23521e49020678ad532",
+    "size": [
+      136,
+      40,
+      36
+    ],
+    "triangles": 23300,
+    "vertices": 46970
+  },
+  "RailWagon.rsh": {
+    "bytes": 915336,
+    "grid_sha256": "37424ac8ace458043de763d7ec38c77aa001a129807d229f1477df96b31bc0b8",
+    "max_support_squared": 25,
+    "occupied": 38608,
+    "sha256": "91feba6ec933673894a1b6696ad08dbba1b95166b036794058446d4327046b8c",
+    "size": [
+      120,
+      32,
+      36
+    ],
+    "triangles": 18812,
+    "vertices": 34479
+  },
+  "albedo.ktx2": {
+    "bytes": 2529465,
+    "sha256": "4a0e93e13268f28d342c244c4bb5f57584d2bbd7b71bb410f782c196175d5fbf"
+  },
+  "burned_orm.ktx2": {
+    "bytes": 415704,
+    "sha256": "37ef0e4cd84af48abf9874f22ad8fc38315e87bf2cab85729be624a3765ac3a4"
+  },
+  "normal.ktx2": {
+    "bytes": 3315117,
+    "sha256": "c8a839a234601223d3c89c06ec2c2d4b41f42db602e1b14b18c94191f94ee822"
+  },
+  "orm.ktx2": {
+    "bytes": 2855382,
+    "sha256": "df44bcccfff0c30f9e13405805c32d058e095e9b0eab58de45939a808518db53"
+  },
+  "signal.qoi": {
+    "bytes": 1973,
+    "sha256": "3d14a0dd7c699c4981b154016d42bfcb88db56650c4654b5eb8c542d42ec92b4"
+  }
+}

@@ -19,15 +19,15 @@ pub(super) fn asset(kind: RangeUnitKind) -> Option<&'static [u8]> {
 }
 
 #[derive(Clone, Copy)]
-struct Layout {
-    scale: u8,
-    lanes: u8,
-    slots: u8,
+pub(super) struct Layout {
+    pub(super) scale: u8,
+    pub(super) lanes: u8,
+    pub(super) slots: u8,
     template: Cell,
 }
 
 impl Layout {
-    fn new(kind: RangeUnitKind, body: &UnitBody) -> Option<Self> {
+    pub(super) fn new(kind: RangeUnitKind, body: &UnitBody) -> Option<Self> {
         use RangeUnitKind::*;
         let scale = match body.mm {
             100 => 1u8,

@@ -147,7 +147,12 @@ fn section_geometry(
         (body.as_ref(), art)
     } else {
         let kind = section_kind(chunk, unit.kind);
-        (stock, if polygonal { SectionArt::Equipped(kind) } else { SectionArt::Stock(kind) })
+        // A rebuilt train may carry more lanes than the stock example. A
+        // preserved wreck retains its own layout even after a later refit.
+        let source = render::model::polygon::series::rolling::original(
+            kind, chunk.body.as_deref().unwrap_or(&unit.body),
+        ).unwrap_or(stock);
+        (source, if polygonal { SectionArt::Equipped(kind) } else { SectionArt::Stock(kind) })
     };
     let model = section_picture(&scene.sim, chunk).map(|pack| SectionModel {
         pack, view: render::model::polygon::View::select(polygonal, atlas),

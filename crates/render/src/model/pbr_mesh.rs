@@ -707,7 +707,7 @@ pub(crate) fn cut_uv_quadrant(role: u8, depth: u8) -> (f32, f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_scar_quad(
+pub(super) fn emit_scar_quad(
     buf: &mut MeshBuf,
     cell: Cell,
     side_idx: usize,

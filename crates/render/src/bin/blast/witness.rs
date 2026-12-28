@@ -1,6 +1,7 @@
 //! Damage meshing runs off the frame thread; a bounded job per changed unit.
 use super::*;
 use render::model::polygon;
+use render::model::polygon::series::rolling;
 use render::model::pbr_cut::Surface;
 use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, Task};
 pub(super) use sim_core::blast::read_model::geometry::Revision;
@@ -1816,6 +1817,23 @@ pub(super) fn split_crawler_cutter(
     (hull, head)
 }
 
+fn rail_pieces(pieces: Vec<rolling::Piece>, dead: bool) -> Vec<Built> {
+    pieces.into_iter().map(|mut piece| {
+        if dead && matches!(piece.surface, Surface::Shell(_)) {
+            wreck::charred_pbr(&mut piece.buf);
+        }
+        Built {
+            mesh: model_atlas::into_pbr_mesh(piece.buf),
+            finish: piece.surface,
+            local: Transform::from_translation(piece.offset),
+            segment: piece.motion,
+            turret: false,
+            // A shared atlas doesn't identify a particular lane count or axle.
+            intact: false,
+        }
+    }).collect()
+}
+
 fn build_pristine(
     kind: RangeUnitKind,
     tint_bucket: u8,
@@ -1825,6 +1843,14 @@ fn build_pristine(
 ) -> Vec<Built> {
     let tint = tint_of_bucket(tint_bucket);
     let centre = Vec3::from(render::model::root_centre(pristine));
+    if detailed && kind.rail_car() {
+        if let Some(parts) = rolling::pieces(
+            kind, pristine, centre.to_array(), tint, rolling::State::Intact { moving: true },
+            |_| true, |_| 0.,
+        ) {
+            return rail_pieces(parts, false);
+        }
+    }
     let mut result = Vec::new();
     let draw = |result: &mut Vec<Built>,
                 body: &voxel::unit::UnitBody,
@@ -2058,6 +2084,29 @@ fn build_body(
     let id = unit.id;
     let mut result = Vec::new();
     let centre = Vec3::from(render::model::root_centre(&unit.body));
+    if view == StockView::Equipped && unit.revision.kind.rail_car() && model.is_none() {
+        let body = &unit.body;
+        let intact = unit.revision.removed == 0 && unit.dents.is_empty()
+            && rolling::original(unit.revision.kind, body)
+                .is_some_and(|base| base.vol.cols == body.vol.cols);
+        let state = if intact {
+            rolling::State::Intact { moving: !unit.revision.dead }
+        } else if unit.revision.dead {
+            rolling::State::Damaged
+        } else {
+            rolling::State::Struck
+        };
+        if let Some(parts) = rolling::pieces(
+            unit.revision.kind, body, centre.to_array(), body_tint(unit.allied, id), state,
+            |[x, y, z]| body.vol.get(x.into(), y.into(), z.into()),
+            |cell| unit.dents.get(&cell).map_or(0., |&work| {
+                let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
+                (work as f32 / cost.max(1) as f32).clamp(0., 1.)
+            }),
+        ) {
+            return rail_pieces(parts, unit.revision.dead);
+        }
+    }
     let split_tools = model.and_then(|plan| {
         select_foundry_crawler_tools(
             pristine,
@@ -3223,6 +3272,7 @@ mod tests {
             RangeUnitKind::ArtilleryTurretT2 => voxel::unit::artillery_turret_t2(),
             RangeUnitKind::ArtilleryTurretT3 => voxel::unit::artillery_turret_t3(),
             RangeUnitKind::NuclearSilo => voxel::unit::nuclear_silo(),
+            RangeUnitKind::RailLoco => voxel::unit::rail_loco(),
             other => unreachable!("unsupported stock unit kind: {other:?}"),
         }
     }
@@ -3252,6 +3302,38 @@ mod tests {
         };
         (snap, pristine, skins)
     }
+    #[test]
+    fn rail_shell_replaces_the_body_in_both_caches_and_leaves_f3_physical() {
+        let kind = RangeUnitKind::RailLoco;
+        let (mut snap, pristine, skins) = stock_snapshot(kind);
+        let by_kind = build_pristine(kind, 0, &pristine, &skins, true);
+        let build = |s: &Snapshot, v| build_body(s, &pristine, &skins, None, v, None);
+        let by_body = build(&snap, StockView::Equipped);
+        assert_eq!(by_kind.len(), by_body.len());
+        for parts in [&by_kind, &by_body] {
+            assert!(parts.iter().all(|p| p.finish == Surface::Shell(rolling::ATLAS)));
+            assert_eq!(parts.iter().filter(|p| p.segment == Some(rolling::WHEEL)).count(), 4);
+            assert_eq!(parts.iter().filter(|p| p.segment == Some(rolling::FAN)).count(), 2);
+            for p in parts {
+                assert!(p.mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+                assert!(p.mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+            }
+        }
+        assert!(build(&snap, StockView::Cells).iter()
+            .all(|p| matches!(p.finish, Surface::Finish(_))));
+        assert!(snap.body.remove(25, 4, 28));
+        // Even checkpoint damage without a fresh removal journal must clip.
+        let hit = build(&snap, StockView::Equipped);
+        assert!(hit.iter().any(|p| p.finish == Surface::Cut));
+        assert!(hit.iter().all(|p| !matches!(p.finish, Surface::Finish(_))));
+        let wheels = hit.iter().filter(|p| p.segment == Some(rolling::WHEEL)).count();
+        assert!(wheels > 0 && wheels < 4);
+        snap.revision.dead = true;
+        let wreck = build(&snap, StockView::Equipped);
+        assert!(wreck.iter().all(|p| p.segment.is_none()));
+        assert!(wreck.iter().any(|p| p.finish == Surface::Cut));
+    }
+
     #[test]
     fn crawler_cutter_is_a_separate_damage_aware_picture() {
         let (mut snap, pristine, skins) = stock_snapshot(RangeUnitKind::Crawler);

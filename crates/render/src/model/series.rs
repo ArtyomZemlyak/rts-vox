@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 mod hardware;
 #[path = "series/rail.rs"]
 mod rail;
+#[path = "series/rolling.rs"]
+pub mod rolling;
 
 pub(crate) use hardware::seat_rail_treads;
 /// Top of the rendered rail above the simulation path, in world dm.

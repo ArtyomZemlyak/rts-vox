@@ -2079,6 +2079,15 @@ type DecodeWorker = std::thread::JoinHandle<(Vec<(u8, PreparedMaps)>, Option<Her
 #[derive(Resource, Default)]
 pub struct StudioMaps(Vec<DecodeWorker>);
 
+fn atlas_textures(id: u8) -> Option<&'static render::model::polygon::pbr_mesh::PbrTextures> {
+    use render::model::polygon::series::rolling;
+    if id == rolling::ATLAS {
+        Some(rolling::textures())
+    } else {
+        render::model::polygon::catalog_pack(id)?.pbr_textures()
+    }
+}
+
 impl StudioMaps {
     pub fn scene(sim: &BlastRange, requested: Option<u8>) -> Self {
         let mut templates = std::collections::BTreeSet::new();
@@ -2098,6 +2107,10 @@ impl StudioMaps {
         #[cfg(feature = "foundry")]
         let mut skoba_variants_queued = false;
         for (id, unit) in sim.units.iter().enumerate() {
+            if unit.kind.rail_car() && unit.authored_template().is_none() {
+                ids.push(render::model::polygon::series::rolling::ATLAS);
+                continue;
+            }
             let Some(template) = unit.authored_template() else {
                 continue;
             };
@@ -2140,7 +2153,7 @@ impl StudioMaps {
     fn start(ids: impl IntoIterator<Item = u8>) -> Self {
         let mut batches = [Vec::new(), Vec::new()];
         for (i, id) in ids.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().enumerate() {
-            if let Some(tex) = render::model::polygon::catalog_pack(id).and_then(|p| p.pbr_textures()) {
+            if let Some(tex) = atlas_textures(id) {
                 batches[i & 1].push((id, tex));
             }
         }
@@ -2182,7 +2195,7 @@ impl StudioMaps {
                     .get_or_insert((shield_albedo, shield_emissive));
             }
             for (id, maps) in packs {
-                let Some(tex) = render::model::polygon::catalog_pack(id).and_then(|p| p.pbr_textures()) else { continue };
+                let Some(tex) = atlas_textures(id) else { continue };
                 let hardware_bc = bank.hardware_bc;
                 bank.get_or_insert_with(id, PbrState::Powered, || {
                     PbrMaterialBank::publish(tex, maps, images, materials, hardware_bc)
@@ -2347,8 +2360,7 @@ impl PbrMaterialBank {
     ) -> Option<Handle<StandardMaterial>> {
         let hardware_bc = self.hardware_bc;
         self.get_or_insert_with(pack_index, state, || {
-            let pack = render::model::polygon::catalog_pack(pack_index)?;
-            let tex = pack.pbr_textures()?;
+            let tex = atlas_textures(pack_index)?;
             Self::publish(tex, PreparedMaps::decode(tex)?, images, materials, hardware_bc)
         })
     }

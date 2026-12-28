@@ -559,7 +559,7 @@ pub fn section_with_art(
     tint: [f32; 3],
     art: SectionArt<'_>,
 ) -> Vec<(usize, MeshBuf)> {
-    section_to_mesh_impl::<true>(template, chunk, tint, art, None)
+    section_to_mesh_impl::<true, false>(template, chunk, tint, art, None)
         .into_iter().map(|(surface,buf)| {
             let Surface::Finish(k)=surface else { unreachable!("no model requested") };
             (k,buf)
@@ -573,7 +573,7 @@ pub fn range_section(
     art: SectionArt<'_>,
     config: &modding::explosion::ExplosionConfig,
 ) -> Vec<(usize, MeshBuf)> {
-    range_section_geometry(template, chunk, tint, art, config, None)
+    section_to_mesh_impl::<true, false>(template, chunk, tint, art, Some((config, None)))
         .into_iter().map(|(surface,buf)| {
             let Surface::Finish(k)=surface else { unreachable!("no model requested") };
             (k,buf)
@@ -596,7 +596,7 @@ pub fn range_section_geometry(
     config: &modding::explosion::ExplosionConfig,
     model: Option<SectionModel<'_>>,
 ) -> Vec<(Surface, MeshBuf)> {
-    section_to_mesh_impl::<true>(template, chunk, tint, art, Some((config, model)))
+    section_to_mesh_impl::<true, true>(template, chunk, tint, art, Some((config, model)))
 }
 
 /// A surface can be empty when an interior owner separates. It must not
@@ -702,7 +702,7 @@ pub fn attached_section_frames<'a>(
         })
 }
 
-fn section_to_mesh_impl<const BOUNDED: bool>(
+fn section_to_mesh_impl<const BOUNDED: bool, const PBR: bool>(
     template: &UnitBody,
     chunk: &sim_core::burst::chunk::Chunk,
     tint: [f32; 3],
@@ -728,8 +728,13 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
     let mut out = Vec::new();
     let corpse = chunk.body.as_deref();
     let source = corpse.unwrap_or(template);
+    let rolling = match art {
+        SectionArt::Equipped(kind) if PBR && model.is_none() && chunk.segment.is_none()
+            && kind.rail_car() && polygon::series::rolling::original(kind, source).is_some() => Some(kind),
+        _ => None,
+    };
     let mut removed = std::collections::BTreeSet::new();
-    if corpse.is_some() && model.is_none() {
+    if corpse.is_some() && model.is_none() && rolling.is_none() {
         for z in 0..source.vol.nz {
             for y in 0..source.vol.ny {
                 for x in 0..source.vol.nx {
@@ -808,7 +813,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
         };
         // The caller has already rebased imported face samples onto the segment.
         // Stock tower artwork, in contrast, is valid only on the root.
-        let (surfaced, mut owners) = if model.is_some() {
+        let (surfaced, mut owners) = if model.is_some() || rolling.is_some() {
             (true, None)
         } else if chunk.segment.is_none() || matches!(art, SectionArt::Raster(_)) {
             section_surface(art, source, chunk, layer, centre, tint, &mut buffers, dent)
@@ -846,6 +851,19 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     source.vol.get(p[0], p[1], p[2])
                 }
         };
+        if let Some(kind) = rolling {
+            use polygon::series::rolling::{pieces, State};
+            let state = if corpse.is_some() { State::Damaged } else { State::Chip(&chunk.cells) };
+            for mut piece in pieces(kind, source, centre, tint, state, present, dent)
+                .expect("registered rail frame")
+            {
+                // RSH1 already uses world units. Freeze running gear into the
+                // original frame so both halves of a split share the same cut.
+                transform(&mut piece.buf, basis, offset);
+                out.push((piece.surface, piece.buf));
+            }
+            return out;
+        }
         if let Some(model) = model {
             if model.pack.is_pbr() && model.view != polygon::View::Cells {
                 for (surface, mut buf) in model.pack.pbr_surfaces(
@@ -1595,14 +1613,14 @@ mod tests {
                     chunk = chunk.in_segment((part - 1) as u8);
                 }
                 let tint = crate::look::side_tint()[1];
-                let sparse = super::section_to_mesh_impl::<true>(
+                let sparse = super::section_to_mesh_impl::<true, false>(
                     &unit.body,
                     &chunk,
                     tint,
                     super::SectionArt::Plain,
                     None,
                 );
-                let full = super::section_to_mesh_impl::<false>(
+                let full = super::section_to_mesh_impl::<false, false>(
                     &unit.body,
                     &chunk,
                     tint,

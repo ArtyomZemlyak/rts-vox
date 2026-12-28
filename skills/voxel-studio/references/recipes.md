@@ -1,5 +1,7 @@
 ## Other assets and existing recipes
 
+For the four playable train families use [the rail production workflow](rail-stock.md). It covers the registered modular shells, shared materials, coupler sockets, wheel pivots, cut ownership and in-game checks.
+
 For a new design in those workflows, search the [local style cards](../../../data/asset-studio/styles.md) with `python scripts/asset-studio.py styles "VISUAL CLUES" --json`. Use a few concrete shape, surface, lighting or motion cues. Inspect the preview and the indicated source function. Transfer the chosen technique to the new subject. Record the original inputs and compare alternatives at the same camera and scale. For a from-scratch stock redesign, use the [two tower studies](../../../data/asset-studio/turrets/README.md) as an example. Keep the simulation authoritative, verify the visual attachment across moving sections and disclose any difference in outlines.
 
 1. Pick a distinct asset id and a recipe under `out/asset-studio/`. Translate the user's prompt into the recipe. For existing unit recipes and buildings, use the multipass workflow below. For cuboid recipes, explicitly assign physical roles and materials. For supplied top-down height and material rasters use `raster-map`.
