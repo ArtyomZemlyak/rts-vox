@@ -5,6 +5,7 @@
 pub(super) mod draft;
 use self::draft::Draft;
 use super::*;
+use geo_scan::scope;
 use bevy::text::LetterSpacing;
 use bevy::ui::FocusPolicy;
 use panel::theme;
@@ -97,6 +98,7 @@ enum RegionText {
     WorkersLabel,
     PauseLabel,
     AssignLabel,
+    QuarryTarget,
 }
 
 #[derive(Component)]
@@ -112,6 +114,16 @@ struct MinimapBeaconRing(usize);
 pub struct MiningInputSet;
 
 pub fn install(app: &mut App) {
+    install_panel(app);
+    app.add_systems(
+        Update,
+        draw_world_gizmos
+            .run_if(frontend::in_session)
+            .after(construction::plans::update),
+    );
+}
+
+pub(super) fn install_panel(app: &mut App) {
     app.init_resource::<ToolState>()
         .add_systems(PostStartup, setup_ui)
         .add_systems(
@@ -122,9 +134,6 @@ pub fn install(app: &mut App) {
                     .run_if(frontend::in_session)
                     .after(panel::actions)
                     .before(workbench::input),
-                draw_world_gizmos
-                    .run_if(frontend::in_session)
-                    .after(construction::plans::update),
                 refresh_ui.after(ui_snapshot::publish),
             ),
         );
@@ -465,7 +474,7 @@ fn setup_ui(
                         &data,
                         "Карьер здесь",
                         RegionButton::CreateQuarryFromBeacon,
-                        None,
+                        Some(RegionText::QuarryTarget),
                     );
                     spawn_text_button(
                         row,
@@ -478,6 +487,8 @@ fn setup_ui(
                     spawn_text_button(row, &data, "Снять", RegionButton::RemoveBeacon, None);
                 });
             });
+
+            scope::build(root, &data);
 
             // Compact Launcher Pills (`[G] УЧАСТОК` + `[H] ГЕОЗОНД`) + Active Region Chips row
             root.spawn((
@@ -926,6 +937,9 @@ fn handle_ui_and_world_input(
     cameras: Query<(&Camera, &GlobalTransform), With<workbench::EditorCamera>>,
     buttons: Query<(&RegionButton, &Interaction), Changed<Interaction>>,
     all_interactions: Query<&Interaction, With<RegionButton>>,
+    charts: Query<(&scope::Chart, &Interaction, &bevy::ui::RelativeCursorPosition)>,
+    controls: Query<(&scope::Control, &Interaction), Changed<Interaction>>,
+    scopes: Query<&Node, With<scope::Scope>>,
 ) {
     let lab_active = lab.as_ref().is_some_and(|l| l.active());
     let menu_shown = menu.as_ref().is_some_and(|m| m.shown());
@@ -967,7 +981,9 @@ fn handle_ui_and_world_input(
     }
 
     // Mark `panel.blocked` whenever any mining_regions button is hovered/pressed.
-    let ui_hot = all_interactions.iter().any(|i| *i != Interaction::None);
+    let ui_hot = all_interactions.iter().any(|i| *i != Interaction::None)
+        || charts.iter().any(|(_, i, _)| *i != Interaction::None)
+        || controls.iter().any(|(_, i)| *i != Interaction::None);
     if ui_hot {
         if let Some(p) = panel.as_mut() {
             p.blocked = true;
@@ -1198,9 +1214,7 @@ fn handle_ui_and_world_input(
                         state.selected_region = new_id;
                         geo.selected_beacon = None;
                         let id_num = new_id.map_or(1, |id| id + 1);
-                        scene.notice = format!(
-                            "Участок #{id_num:02} заложен по эпицентру сейсмомаяка"
-                        );
+                        scene.notice = format!("Участок #{id_num:02} заложен по рекомендации зонда");
                     } else {
                         scene.notice =
                             "Проверьте запас породы, разгрузку и лимит участков"
@@ -1263,6 +1277,15 @@ fn handle_ui_and_world_input(
                 keys.clear_just_pressed(key);
             }
         }
+    }
+    if !state.active_tool && !geo.placing_beacon && geo.selected_beacon.is_some()
+        && !overrides.as_ref().is_some_and(|o| o.open)
+        && !pilot.as_ref().is_some_and(|p| p.active())
+        && scopes.iter().any(|root| root.display != Display::None)
+    {
+        let shortcuts = hotkeys_ok && !ctrl && !keys.pressed(KeyCode::AltLeft)
+            && !keys.pressed(KeyCode::AltRight);
+        scope::input(&mut geo, &mut keys, shortcuts, &charts, &controls);
     }
     if (state.active_tool || geo.placing_beacon || geo.selected_beacon.is_some())
         && keys.just_pressed(KeyCode::Tab)
@@ -2145,15 +2168,16 @@ fn refresh_ui(
     geo: Res<geo_scan::GeoScanState>,
     scene: Res<Scene>,
     edit: Res<Workshop>,
-    (menu, lab, pilot, ui_scale): (
+    (menu, lab, pilot, ui_scale, overrides): (
         Option<Res<frontend::Menu>>,
         Option<Res<laboratory::Laboratory>>,
         Option<Res<pilot::Pilot>>,
         Option<Res<UiScale>>,
+        Option<Res<knobs::Overrides>>,
     ),
     windows: Query<&Window>,
     mut dock_q: Query<&mut Node, (With<RegionDockRoot>, Without<RegionCardRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
-    mut card_q: Query<(&mut Node, &mut BorderColor), (With<RegionCardRoot>, Without<RegionDockRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
+    mut card_q: Query<(&mut Node, &mut BorderColor, &mut BackgroundColor), (With<RegionCardRoot>, Without<RegionDockRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
     mut btn_q: Query<(&RegionButton, &Interaction, &mut Node, &mut BackgroundColor, &mut BorderColor), (Without<RegionDockRoot>, Without<RegionCardRoot>, Without<StratumBar>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
     mut bar_q: Query<(&StratumBar, &mut Node), (Without<RegionDockRoot>, Without<RegionCardRoot>, Without<RegionButton>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
     mut map_q: Query<(&MinimapRegionBox, &mut Node, &mut BorderColor, &mut BackgroundColor), (Without<RegionDockRoot>, Without<RegionCardRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapBeaconRing>)>,
@@ -2185,7 +2209,8 @@ fn refresh_ui(
     let want_dock_gap = px(if compact_dock { 4.0 } else { 6.0 });
 
     for mut node in &mut dock_q {
-        let want = if shown { Display::Flex } else { Display::None };
+        let visible = shown && !overrides.as_ref().is_some_and(|o| o.open);
+        let want = if visible { Display::Flex } else { Display::None };
         if node.display != want {
             node.display = want;
         }
@@ -2288,7 +2313,7 @@ fn refresh_ui(
         return;
     }
 
-    let selected_beacon = geo.selected();
+    let selected_beacon = geo.selected().filter(|_| !geo.placing_beacon && !state.active_tool);
     let selected_reg = if selected_beacon.is_some() || geo.placing_beacon {
         None
     } else {
@@ -2323,19 +2348,25 @@ fn refresh_ui(
         right: theme::OPTICAL.frame,
         bottom: theme::OPTICAL.frame,
     };
-    let want_card_width = px(if compact_dock { 276.0 } else { 296.0 });
+    let want_card_width = px(if beacon_inspect {
+        scope::card_width()
+    } else if compact_dock { 276.0 } else { 296.0 });
     let want_card_pad = if compact_dock {
         UiRect::axes(px(8.0), px(5.0))
     } else {
         UiRect::axes(px(10.0), px(8.0))
     };
     let want_card_gap = px(if compact_dock { 3.0 } else { 5.0 });
-    for (mut node, mut border) in &mut card_q {
+    for (mut node, mut border, mut bg) in &mut card_q {
         let want = if card_visible { Display::Flex } else { Display::None };
         if node.display != want {
             node.display = want;
         }
         if card_visible {
+            let glass = theme::OPTICAL.panel.with_alpha(if beacon_inspect { 0.96 } else { 0.86 });
+            if bg.0 != glass {
+                bg.0 = glass;
+            }
             if node.width != want_card_width {
                 node.width = want_card_width;
             }
@@ -2508,7 +2539,9 @@ fn refresh_ui(
     ];
     let sum_raw = seg_raw.into_iter().fold(0u64, u64::saturating_add);
     for (seg, mut node) in &mut bar_q {
-        let pct = if sum_raw == 0 {
+        let pct = if geo.placing_beacon {
+            0.0
+        } else if sum_raw == 0 {
             [0.0, 0.0, 0.0, 100.0][seg.0]
         } else {
             (seg_raw[seg.0] as f64 * 100.0 / sum_raw as f64) as f32
@@ -2599,6 +2632,14 @@ fn refresh_ui(
                     (String::new(), theme::TEXT)
                 }
             }
+            RegionText::QuarryTarget => {
+                let target = if selected_beacon.is_some_and(|b| b.hotspot.is_some()) {
+                    "Карьер у пика"
+                } else {
+                    "Карьер у зонда"
+                };
+                (target.into(), theme::TEXT)
+            }
             RegionText::CardBadge => {
                 if state.active_tool {
                     let m = match state.draft_mode {
@@ -2662,35 +2703,7 @@ fn refresh_ui(
                         theme::MUTED,
                     )
                 } else if let Some(b) = selected_beacon {
-                    let r_m = b.radius_cells as f32 * 0.1;
-                    let c_m = b.clear_radius_f * 0.1;
-                    if let Some(hot) = b.hotspot {
-                        let depth_m = hot.depth_vox as f32 * 0.1;
-                        let ore = geo_scan::stratum_short_name_ru(hot.mat);
-                        let depth_label = if hot.depth_vox <= 2 {
-                            "у верх.".to_string()
-                        } else if b.is_calibrated_t2() {
-                            format!("гл. {depth_m:.1} м")
-                        } else {
-                            format!("~{depth_m:.0} м")
-                        };
-                        if b.is_calibrated_t2() {
-                            (
-                                format!("R {r_m:.0} м (чётко {c_m:.0} м) · Пик: {ore} ({depth_label})"),
-                                theme::TEXT,
-                            )
-                        } else {
-                            (
-                                format!("R {r_m:.0} м (шум >{c_m:.0} м) · Пик: {ore} ({depth_label})"),
-                                theme::TEXT,
-                            )
-                        }
-                    } else {
-                        (
-                            format!("R {r_m:.0} м · Промышленных жил не обнаружено"),
-                            theme::MUTED,
-                        )
-                    }
+                    (scope::subtitle(b), theme::INSTRUMENT)
                 } else if let Some(ref r) = selected_reg {
                     let w = (r.max[0] - r.min[0]) as f32 * 0.1;
                     let d = (r.max[1] - r.min[1]) as f32 * 0.1;
@@ -2712,7 +2725,9 @@ fn refresh_ui(
                 let val = seg_raw.get(idx).copied().unwrap_or(0);
                 let qualitative_t1 =
                     beacon_inspect && selected_beacon.is_some_and(|b| !b.is_calibrated_t2());
-                let display = if qualitative_t1 {
+                let display = if geo.placing_beacon {
+                    "—".to_string()
+                } else if qualitative_t1 {
                     geo_scan::qualitative_band_ru(val, idx == 3).to_string()
                 } else {
                     economy_display::mass(val)
@@ -2760,7 +2775,7 @@ fn refresh_ui(
                     } else if !b.is_calibrated_t2() {
                         (
                             format!(
-                                "Оценка: {} · Т2 покажет объёмы",
+                                "Оценка: {} · Т2 покажет глубину и объёмы",
                                 geo_scan::qualitative_sector_rating_ru(&b.survey)
                             ),
                             theme::CYAN,

@@ -53,6 +53,7 @@ SUITES = {
                                   "depot_timer_advances_without_faking"]),
     ],
     "ml-ui": [("render", "bin:blast", ["training::"])],
+    "geo-scan": [("render", "bin:blast", ["geo_scan::", "beacon_and_quarry_use_the_actual_range"])],
     "ui-animation": [("render", "bin:blast", ["ui_motion::", "optical_ui::tests::",
                        "construction::production_hud::tests::"])],
     "walking-render": [("render", "lib", ["gait::tests::"]),

@@ -1,0 +1,287 @@
+use super::*;
+
+fn bed(from: i32, to: i32) -> BandSpan {
+    BandSpan {
+        y_lo: 80 - to,
+        y_hi: 80 - from,
+        count: (to - from) as u16,
+    }
+}
+
+fn stacked() -> Grid {
+    let mut grid = Grid::new(5, 40);
+    // Material order differs from depth order.
+    grid.record(12, 0., 80, [bed(64, 77), bed(31, 45), bed(6, 15)]);
+    grid
+}
+
+fn center(grid: &Grid) -> View<'_> {
+    View {
+        grid,
+        clear: 60.,
+        reveal: 80.,
+        peak: Some(12),
+        focus: Some(12),
+        slice: Slice::All,
+        calibrated: true,
+    }
+}
+
+#[test]
+fn depth_cuts_are_relative_to_the_local_surface_and_intersect_real_thickness() {
+    let grid = stacked();
+    assert_eq!(grid.interval, 30);
+    let at = |surface, bed| Slice::LEVELS.map(|s| s.includes(grid.layers(surface, bed)));
+    assert_eq!(at(80, bed(24, 30)), [true, false, false]);
+    assert_eq!(at(80, bed(30, 60)), [false, true, false]);
+    assert_eq!(at(80, bed(60, 79)), [false, false, true]);
+    assert_eq!(at(80, bed(24, 66)), [true, true, true]);
+    assert_eq!(at(50, bed(30, 60)), [true, false, false]);
+    assert_eq!(
+        at(80, bed(12, 17)),
+        [false; 3],
+        "trace below field threshold"
+    );
+    assert_eq!(Slice::All.step(-1), Slice::Deep);
+    assert_eq!(Slice::Deep.step(1), Slice::All);
+    assert_eq!(Slice::parse("mid"), Some(Slice::Mid));
+    assert!(Slice::parse("4").is_none());
+}
+
+#[test]
+fn both_plots_share_x_and_skip_clipped_unrevealed_and_missing_samples() {
+    let mut grid = stacked();
+    grid.record(7, 40., 80, [BandSpan::default(); 3]);
+    grid.record(8, 56.6, 80, [BandSpan::default(); 3]);
+    let cursor = |x, y| RelativeCursorPosition {
+        cursor_over: true,
+        normalized: Some(Vec2::new(x, y)),
+    };
+    let mut view = center(&grid);
+    assert_eq!(
+        view.pick(Chart::Plan, &cursor(0., -0.2)),
+        Some((7, Slice::All))
+    );
+    view.focus = Some(7);
+    for (y, slice) in [(-0.49, Slice::Top), (0., Slice::Mid), (0.49, Slice::Deep)] {
+        assert_eq!(view.pick(Chart::Section, &cursor(0.2, y)), Some((8, slice)));
+    }
+    assert_eq!(view.pick(Chart::Section, &cursor(-0.2, 0.)), None);
+    view.reveal = 40.;
+    assert_eq!(view.pick(Chart::Section, &cursor(0.2, 0.)), None);
+    assert_eq!(view.pick(Chart::Plan, &cursor(0.2, -0.2)), None);
+    for x in [0.5, -0.6, f32::NAN] {
+        assert_eq!(view.pick(Chart::Plan, &cursor(x, 0.)), None);
+    }
+    let clipped = RelativeCursorPosition {
+        cursor_over: false,
+        ..cursor(0., 0.)
+    };
+    assert_eq!(view.pick(Chart::Plan, &clipped), None);
+    assert_eq!(grid.nearest([-320, 0]), None);
+    assert_eq!(grid.nearest([32, 0]), Some(13), "T1 probe snaps to T2 grid");
+}
+
+#[test]
+fn ordered_profile_distinguishes_qualitative_weak_and_calibrated_readings() {
+    let grid = stacked();
+    let mut view = center(&grid);
+    let labels = |view| [0, 1, 2].map(|i| readout(view, Label::Bed(i)).0);
+    let result = labels(view);
+    assert!(result[0].contains("Феррит") && result[0].contains("0,6–1,5 м"));
+    assert!(result[1].contains("Энерго") && result[1].contains("3,1–4,5 м"));
+    assert!(result[2].contains("Жила") && result[2].contains("6,4–7,7 м"));
+    assert_eq!(tab(view, Control::Filter(Slice::Mid)), "3–6 м");
+    view.calibrated = false;
+    assert_eq!(tab(view, Control::Filter(Slice::Mid)), "Середина");
+    assert!(labels(view)
+        .iter()
+        .all(|s| !s.chars().any(|c| c.is_ascii_digit())));
+    let mut weak = stacked();
+    weak.record(13, 61., 80, grid.column(12).unwrap().bands);
+    let view = View {
+        focus: Some(13),
+        ..center(&weak)
+    };
+    assert!(readout(view, Label::Probe).0.contains("помехи"));
+    assert!(labels(view)
+        .iter()
+        .all(|s| !s.chars().any(|c| c.is_ascii_digit())));
+}
+
+#[test]
+fn short_viewports_keep_both_instruments_clear_of_radar_header_and_drawer() {
+    for size in [
+        (960., 540.),
+        (1280., 720.),
+        (1600., 900.),
+        (1920., 1080.),
+        (3840., 2160.),
+    ] {
+        let window = Vec2::new(size.0, size.1);
+        let viewport = window / panel::hud::scale(window);
+        let compact = construction::is_compact_dock(viewport);
+        let bottom = if compact { 214. } else { 232. };
+        let (position, left, _) = layout(viewport, false).unwrap();
+        let other_rows = if position == PositionType::Absolute {
+            assert_eq!(left, px(WIDTH + 8.));
+            assert!(16. + 2. * WIDTH + 8. < viewport.x);
+            0.
+        } else {
+            // Reserve two launcher rows and the full-height survey/actions.
+            275.
+        };
+        assert!(viewport.y - bottom - HEIGHT - other_rows >= 74.);
+    }
+    assert!(layout(Vec2::new(960., 540.), true).is_none());
+    assert!(layout(Vec2::new(1280., 720.), true).is_some());
+}
+
+#[test]
+fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera() {
+    use modding::range::RangeBlock;
+    let mut layout =
+        RangeLayout::from_ron(include_str!("../../../../../../data/fixture-drive.ron")).unwrap();
+    layout.size = [640, 256, 640];
+    layout.procedural_relief = false;
+    layout.ground_level = 80;
+    layout.units.clear();
+    layout.gun = [64, 80, 64];
+    layout.target = [320, 80, 320];
+    layout.clear_min = [1, 1];
+    layout.clear_max = [639, 639];
+    layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+    layout.blocks = [
+        (0, 80, 1),
+        (5, 19, MAT_ORE_RICH),
+        (32, 46, MAT_ORE_ENERGY),
+        (58, 72, MAT_ORE_FERRITE),
+    ]
+    .map(|(lo, hi, material)| RangeBlock {
+        min: [260, lo, 260],
+        max: [380, hi, 380],
+        material,
+    })
+    .to_vec();
+    let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+    let mut app = panel::hud::tests::app_with_scene(sim, Workshop::new(Some(layout), false));
+    app.init_resource::<Assets<Image>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .insert_resource(theme::Fonts::load(&mut Assets::default()))
+        .insert_resource(GeoScanState::with_demo_mode(2, Slice::All));
+    app.world_mut().spawn(Camera2d);
+    mining_regions::install_panel(&mut app);
+    install_probe(&mut app);
+    app.update();
+    let scene = app.world().resource::<Scene>();
+    let camera = (scene.view, app.world().resource::<Workshop>().zoom);
+    let epoch = scene.sim.world.mutation_epoch();
+    let probe = app.world().resource::<GeoScanState>().selected().unwrap();
+    assert_eq!([probe.pos[0], probe.pos[2]], [320, 320]);
+    let grid = &probe.scope.grid;
+    let sample = grid.column(grid.nearest([0, 0]).unwrap()).unwrap();
+    assert_eq!(
+        sample.ordered().map(|(mat, _)| mat).collect::<Vec<_>>(),
+        [MAT_ORE_FERRITE, MAT_ORE_ENERGY, MAT_ORE_RICH]
+    );
+    assert!(grid.column(grid.nearest([-320, 0]).unwrap()).is_none());
+    let charts: Vec<_> = app
+        .world_mut()
+        .query::<(Entity, &Chart, &ImageNode)>()
+        .iter(app.world())
+        .map(|(e, c, node)| (e, *c, node.image.clone()))
+        .collect();
+    assert_eq!(charts.len(), 2);
+    assert_ne!(charts[0].2, charts[1].2);
+    let plan = charts
+        .iter()
+        .find(|(_, c, _)| matches!(c, Chart::Plan))
+        .unwrap();
+    let before = app
+        .world()
+        .resource::<Assets<Image>>()
+        .get(&plan.2)
+        .unwrap()
+        .data
+        .clone();
+    app.world_mut().entity_mut(plan.0).insert((
+        Interaction::Pressed,
+        RelativeCursorPosition {
+            cursor_over: true,
+            normalized: Some(Vec2::ZERO),
+        },
+    ));
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::PageDown);
+    app.update();
+    let probe = app.world().resource::<GeoScanState>().selected().unwrap();
+    assert_eq!(probe.scope.manual, Some([0, 0]));
+    assert!(app.world().resource::<panel::Panel>().blocked);
+    assert_eq!(probe.scope.slice, Slice::Top);
+    assert!(!app
+        .world()
+        .resource::<ButtonInput<KeyCode>>()
+        .just_pressed(KeyCode::PageDown));
+    assert_ne!(
+        before,
+        app.world()
+            .resource::<Assets<Image>>()
+            .get(&plan.2)
+            .unwrap()
+            .data
+    );
+    assert_eq!(app.world().resource::<Assets<Image>>().len(), 2);
+    let mesh = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(&probe.field_mesh)
+        .unwrap();
+    let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        panic!()
+    };
+    let mut hidden = 0;
+    for (kind, rgba) in probe.vertex_meta.iter().zip(colors) {
+        if matches!(kind, VertexKind::Stratum { layers,.. } if !Slice::Top.includes(*layers)) {
+            assert_eq!(rgba[3], 0.);
+            hidden += 1;
+        }
+    }
+    assert!(hidden > 0);
+    let button = app
+        .world_mut()
+        .query::<(Entity, &Control)>()
+        .iter(app.world())
+        .find(|(_, c)| **c == Control::Filter(Slice::Deep))
+        .unwrap()
+        .0;
+    app.world_mut()
+        .entity_mut(button)
+        .insert(Interaction::Pressed);
+    app.update();
+    let probe = app.world().resource::<GeoScanState>().selected().unwrap();
+    assert_eq!(probe.scope.slice, Slice::Deep);
+    let scene = app.world().resource::<Scene>();
+    assert_eq!(scene.sim.world.mutation_epoch(), epoch);
+    assert_eq!(
+        camera,
+        (scene.view, app.world().resource::<Workshop>().zoom)
+    );
+    {
+        let mut scene = app.world_mut().resource_mut::<Scene>();
+        for y in 1..80 {
+            scene.sim.world.queue_dig(320, y, 320);
+        }
+        scene.sim.world.flush();
+    }
+    app.update();
+    let probe = app.world().resource::<GeoScanState>().selected().unwrap();
+    assert!(probe.scope.revision > 0);
+    assert_eq!(
+        readout(View::new(probe), Label::Bed(0)).0,
+        "Пластов не видно"
+    );
+}

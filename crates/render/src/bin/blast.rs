@@ -770,12 +770,18 @@ fn main() {
     let mut gas_cell_mm = None;
     let mut verify_packs = false;
     let mut geo_beacon_demo: u8 = 0;
+    let mut geo_slice = geo_scan::Slice::All;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--geo-beacon-demo" => geo_beacon_demo = 1,
             "--geo-beacon-demo-t2" => geo_beacon_demo = 2,
+            "--geo-slice" => {
+                i += 1;
+                geo_slice = args.get(i).and_then(|value| geo_scan::Slice::parse(value))
+                    .expect("--geo-slice all|top|mid|deep");
+            }
             "--look" => {
                 i += 1;
                 mood = knobs::world_mood(&args[i]);
@@ -1246,6 +1252,8 @@ fn main() {
             std::process::exit(2);
         })
     });
+    assert!(geo_slice == geo_scan::Slice::All || geo_beacon_demo > 0,
+        "--geo-slice needs --geo-beacon-demo or --geo-beacon-demo-t2");
     let start_menu = frontend::requested(&args);
     if start_menu {
         drive = true;
@@ -1909,7 +1917,7 @@ fn main() {
         .add_plugins(mining_regions::install)
         .add_plugins(rail::install)
         .add_plugins(geo_scan::install)
-        .insert_resource(geo_scan::GeoScanState::with_demo_mode(geo_beacon_demo))
+        .insert_resource(geo_scan::GeoScanState::with_demo_mode(geo_beacon_demo, geo_slice))
         .add_systems(Startup, (setup, workbench::setup, panel::setup, range_clouds::detect))
         .add_systems(
             PreUpdate,

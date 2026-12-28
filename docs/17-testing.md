@@ -33,6 +33,21 @@
 | `ml` | Контроллеры походки и тактического ИИ, их Rust/данные и ограничения GPU-конфигурации |
 | `scenes` | Проверка штатных сцен и фикстур |
 | `ui-animation` | Изолированный контракт `ui_motion`, `optical_ui` и `production_hud` на фиксированном `Time` без GPU |
+| `geo-scan` | Пробы геозонда, границы срезов, ввод и пересчёт после копки в настоящем `BlastRange` без GPU |
+
+Для нативной проверки геозонда используйте один боевой снимок с добычей и одинаковую камеру.
+Например, при наличии `out/rail-frontline/fixture.bin` эта команда снимает нижний срез Т2 с HUD.
+Второй кадр можно получить с `geo_slice='all'` и отдельной выходной папкой.
+
+```powershell
+python -B -c "from pathlib import Path as P; from scripts.world_capture import capture_scene; capture_scene(P('out/rail-frontline/fixture.bin'), P('target/release/blast.exe'), P('out/geo/deep'), 'golden', {'cut':(1177,441,823,842,32,427,0,41)}, '1920,1080', load_snapshot=True, hud=True, geo_tier=2, geo_slice='deep')"
+python scripts/image-preview.py out/geo/deep/cut.png
+```
+
+Для прямого запуска клиента к `--geo-beacon-demo` или `--geo-beacon-demo-t2` добавляется
+`--geo-slice all|top|mid|deep`. Эти режимы фиксируют возраст зонда для повторяемости кадров.
+Живую калибровку проверяйте в обычном бою через `H`, ЛКМ по земле и кнопку «Т2 томограф».
+На Т1 и в зоне помех численные границы пластов в пробе скрыты. Паузный кадр не измеряет боевой FPS.
 
 Набор `docs` проверяет обычные относительные Markdown-ссылки из корневых
 руководств и `docs/`, включая заголовки и явные якоря. Локальные артефакты

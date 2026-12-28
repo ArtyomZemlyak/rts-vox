@@ -146,6 +146,7 @@ impl Ground<'_> {
 /// and explicitly drop the last stamp, even if the scanner is paused.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pulse {
+    pub slice: super::Slice,
     pub wave: f32,
     pub reveal: f32,
     pub flicker: u32,

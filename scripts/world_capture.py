@@ -92,7 +92,7 @@ def capture_limits(env, paused):
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
                   battle_frames=None, materials=None, water_contact=None,
-                  load_snapshot=False, geo_tier=0, replay=None):
+                  load_snapshot=False, geo_tier=0, replay=None, geo_slice="all"):
     """Run one native load per light rig and verify every new PNG.
 
     With load_snapshot the path is a physical save. It owns its layout,
@@ -113,6 +113,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         ticks, weapon = replay
     if type(geo_tier) is not int or geo_tier not in (0, 1, 2):
         raise ValueError("Geological showcase tier must be 0, 1 or 2")
+    if geo_slice not in ("all", "top", "mid", "deep") or (geo_slice != "all" and not geo_tier):
+        raise ValueError("Geological slice needs a beacon and all, top, mid or deep")
     out.mkdir(parents=True, exist_ok=True)
     # Replays have a fixed simulation step regardless of the capture cap.
     fps, workers = capture_limits(os.environ, battle_frames is None)
@@ -170,6 +172,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             cmd.extend(["--paused", "--frames", "5"])
         if geo_tier:
             cmd.append("--geo-beacon-demo-t2" if geo_tier == 2 else "--geo-beacon-demo")
+            if geo_slice != "all":
+                cmd.extend(["--geo-slice", geo_slice])
         if aa != "spatial":
             cmd.extend(["--world-aa", aa])
         if meter is not None:

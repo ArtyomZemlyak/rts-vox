@@ -7,6 +7,9 @@
 use super::*;
 #[path = "geo_scan/domain.rs"]
 mod domain;
+#[path = "geo_scan/scope.rs"]
+pub(super) mod scope;
+pub(super) use scope::Slice;
 use domain::{Domain, Ground, Pulse};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -40,6 +43,7 @@ const T1_STRATA_HALF: i32 = 20;
 const T1_STRATA_STEP: i32 = 32; // 3.2 m tomographic voxel column
 const T2_STRATA_HALF: i32 = 21;
 const T2_STRATA_STEP: i32 = 40; // 4.0 m tomographic voxel column
+const COHERENT: u16 = 6;
 
 const INITIAL_SWEEP_S: f32 = 2.1;
 const PULSE_INTERVAL_S: f32 = 5.2;
@@ -76,6 +80,7 @@ struct BandSpan {
 
 #[derive(Clone, Copy, Debug)]
 struct RimEdge {
+    layers: u8,
     a: Vec3,
     b: Vec3,
     dist: f32,
@@ -90,6 +95,7 @@ enum VertexKind {
         noise_hash: f32,
     },
     Stratum {
+        layers: u8,
         dist: f32,
         mat: u16,
         strength: f32,
@@ -115,6 +121,7 @@ pub struct GeoBeacon {
     pub survey: GeologicalSurvey,
     pub hotspot: Option<HotspotSample>,
     pub secondary_hotspot: Option<HotspotSample>,
+    scope: scope::Probe,
     vertex_meta: Vec<VertexKind>,
     rim_edges: Vec<RimEdge>,
     domain: Domain,
@@ -172,15 +179,17 @@ pub struct GeoScanState {
     pub pending_deploy: Option<[i32; 2]>,
     pub pending_remove: Option<u16>,
     pub demo_mode: u8, // 0 = off, 1 = T1 showcase, 2 = T2 calibrated showcase
+    demo_slice: Slice,
     demo_spawned: bool,
     next_id: u16,
     last_generation: Option<u64>,
 }
 
 impl GeoScanState {
-    pub fn with_demo_mode(demo_mode: u8) -> Self {
+    pub fn with_demo_mode(demo_mode: u8, demo_slice: Slice) -> Self {
         Self {
             demo_mode,
+            demo_slice,
             ..Self::default()
         }
     }
@@ -280,15 +289,23 @@ impl BeaconArt {
 }
 
 pub fn install(app: &mut App) {
+    install_probe(app);
+    app.add_systems(
+        Update,
+        draw_geo_scan_gizmos
+            .run_if(frontend::in_session)
+            .after(update_beacons_and_meshes),
+    );
+}
+
+fn install_probe(app: &mut App) {
     app.init_resource::<GeoScanState>().add_systems(
         Update,
         (
             update_beacons_and_meshes
                 .run_if(frontend::in_session)
                 .after(mining_regions::MiningInputSet),
-            draw_geo_scan_gizmos
-                .run_if(frontend::in_session)
-                .after(update_beacons_and_meshes),
+            scope::refresh.after(update_beacons_and_meshes),
         ),
     );
 }
@@ -336,6 +353,14 @@ fn stratum_rgb(mat: u16) -> [f32; 3] {
 fn stratum_color(mat: u16) -> Color {
     let [r, g, b] = stratum_rgb(mat);
     Color::srgb(r, g, b)
+}
+
+fn stratum_noise(gx: i32, gz: i32, layer: usize) -> f32 {
+    hash_2d(gx, gz, 37 + layer as u32 * 13)
+}
+
+fn dropped_signal(attenuation: f32, jitter: f32) -> bool {
+    attenuation > 0.02 && jitter < attenuation * 0.80
 }
 
 pub fn stratum_short_name_ru(mat: u16) -> &'static str {
@@ -495,6 +520,15 @@ fn push_quad(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+struct Tomogram {
+    mesh: Mesh,
+    vertex_meta: Vec<VertexKind>,
+    rim_edges: Vec<RimEdge>,
+    hotspot: Option<HotspotSample>,
+    secondary_hotspot: Option<HotspotSample>,
+    grid: scope::Grid,
+}
+
 /// Builds the unified 3D X-Ray Tomography mesh for a Seismic Beacon:
 /// 1. Smoked-glass surface X-ray aperture lens (`terrain_y + 0.35`, drawn FIRST),
 /// 2. True 3D volumetric subterranean ore bodies ordered DEEP → MID → SHALLOW
@@ -507,7 +541,7 @@ fn build_xray_tomography(
     radius_cells: i32,
     clear_radius_f: f32,
     tier: u8,
-) -> (Mesh, Vec<VertexKind>, Vec<RimEdge>, Option<HotspotSample>, Option<HotspotSample>) {
+) -> Tomogram {
     let size = ground.sim.size();
     let max_x = size[0] as i32 - 2;
     let max_z = size[2] as i32 - 2;
@@ -577,9 +611,7 @@ fn build_xray_tomography(
         (T1_STRATA_HALF, T1_STRATA_STEP)
     };
     let side = (half * 2 + 1) as usize;
-    let mut grid_surf = vec![0i32; side * side];
-    let mut grid_dist = vec![f32::MAX; side * side];
-    let mut grid_bands = vec![[BandSpan::default(); 3]; side * side];
+    let mut grid = scope::Grid::new(side, step);
 
     let mut best_primary: Option<(u64, HotspotSample)> = None;
     let mut best_by_mat: [Option<(u64, HotspotSample)>; 3] = [None, None, None];
@@ -601,15 +633,13 @@ fn build_xray_tomography(
             {
                 continue;
             }
-            grid_dist[idx] = dist;
             let (surf_y, bands) = scan_column_bands(ground, raw_x, raw_z);
-            grid_surf[idx] = surf_y;
-            grid_bands[idx] = bands;
+            grid.record(idx, dist, surf_y, bands);
 
             if dist <= clear_radius_f + 80.0 {
                 for (li, &mat) in LAYER_MATS.iter().enumerate() {
                     let b = bands[li];
-                    if b.count < 6 {
+                    if b.count < COHERENT {
                         continue;
                     }
                     let tier_w: u64 = match mat {
@@ -648,20 +678,18 @@ fn build_xray_tomography(
 
     // --- 3. Emit Edge-Lit Glassy 3D Subsurface Strata Slabs (DEEP 18 -> MID 19 -> SHALLOW 17) ---
     // Require `band.count >= 6` so only genuine coherent mineral seams render instead of trace noise.
-    let min_band_vox = 6u16;
     let half_cell = step as f32 * 0.49;
     for (li, &mat) in LAYER_MATS.iter().enumerate() {
         for rz in 0..side {
             for rx in 0..side {
                 let idx = rz * side + rx;
-                let dist = grid_dist[idx];
-                if dist > radius_f - step as f32 * 0.35 {
+                let Some(column) = grid.column(idx) else { continue };
+                let dist = column.dist;
+                let band = column.bands[li];
+                if band.count < COHERENT {
                     continue;
                 }
-                let band = grid_bands[idx][li];
-                if band.count < min_band_vox {
-                    continue;
-                }
+                let layers = grid.layers(column.surface, band);
                 let gx = rx as i32 - half;
                 let gz = rz as i32 - half;
                 let wx = (center_xz[0] + gx * step) as f32;
@@ -671,10 +699,10 @@ fn build_xray_tomography(
                 let z0 = wz - half_cell;
                 let z1 = wz + half_cell;
 
-                let noise_hash = hash_2d(gx, gz, 37 + li as u32 * 13);
+                let noise_hash = stratum_noise(gx, gz, li);
                 let atten = smoothstep(clear_radius_f, radius_f, dist);
                 let wobble = (noise_hash - 0.5) * 10.0 * atten;
-                let max_y = (grid_surf[idx] as f32 - 1.5).max(6.0);
+                let max_y = (column.surface as f32 - 1.5).max(6.0);
                 let y_hi = (band.y_hi as f32 + wobble).min(max_y);
                 let y_lo = (band.y_lo as f32 + wobble).min(y_hi - 4.0).max(2.0);
                 let strength = (f32::from(band.count) / 18.0).clamp(0.24, 1.0);
@@ -689,6 +717,7 @@ fn build_xray_tomography(
                     [[x0, y_hi, z0], [x0, y_hi, z1], [x1, y_hi, z1], [x1, y_hi, z0]],
                     [0.0, 1.0, 0.0],
                     VertexKind::Stratum {
+                        layers,
                         dist,
                         mat,
                         strength,
@@ -703,9 +732,8 @@ fn build_xray_tomography(
                         return None;
                     }
                     let ni = nz as usize * side + nx as usize;
-                    let nb = grid_bands[ni][li];
-                    (nb.count >= min_band_vox && grid_dist[ni] <= radius_f - step as f32 * 0.35)
-                        .then_some(nb.y_hi as f32)
+                    let nb = grid.column(ni)?.bands[li];
+                    (nb.count >= COHERENT).then_some(nb.y_hi as f32)
                 };
 
                 let wall_faces = [
@@ -764,6 +792,7 @@ fn build_xray_tomography(
                             qv,
                             nrm,
                             VertexKind::Stratum {
+                                layers,
                                 dist,
                                 mat,
                                 strength,
@@ -774,6 +803,7 @@ fn build_xray_tomography(
                         );
                         if rim_edges.len() < 900 {
                             rim_edges.push(RimEdge {
+                                layers,
                                 a: ea,
                                 b: eb,
                                 dist,
@@ -783,6 +813,7 @@ fn build_xray_tomography(
                             // Also add crisp vertical 3D thickness edge on deep exposed seam flanks (`>= 8` vox).
                             if y_hi - drop_lo >= 8.0 && rim_edges.len() < 900 {
                                 rim_edges.push(RimEdge {
+                                    layers,
                                     a: ea,
                                     b: Vec3::new(ea.x, drop_lo, ea.z),
                                     dist,
@@ -805,7 +836,7 @@ fn build_xray_tomography(
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
-    (mesh, meta, rim_edges, primary, secondary)
+    Tomogram { mesh, vertex_meta: meta, rim_edges, hotspot: primary, secondary_hotspot: secondary, grid }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -874,6 +905,7 @@ fn compute_vertex_rgba(
             [r, g, b, (a * edge).clamp(0.0, 0.34)]
         }
         VertexKind::Stratum {
+            layers: _,
             dist,
             mat,
             strength,
@@ -902,7 +934,7 @@ fn compute_vertex_rgba(
                 } else {
                     hash_2d((noise_hash * 8192.0) as i32, flicker_bucket as i32, 131)
                 };
-                if jitter < atten * 0.80 {
+                if dropped_signal(atten, jitter) {
                     0.06 * (1.0 - atten)
                 } else {
                     1.0 - atten * 0.45
@@ -981,7 +1013,7 @@ fn deploy_beacon(
     let clear_radius_f = if tier >= 2 { T2_CLEAR_RADIUS_F } else { T1_CLEAR_RADIUS_F };
     let survey = sim.survey_geology_disc([cx, cz], radius_cells, 3);
     let domain = Domain::new(sim, [cx, cz], radius_cells);
-    let (mesh, vertex_meta, rim_edges, hotspot, secondary_hotspot) =
+    let Tomogram { mesh, vertex_meta, rim_edges, hotspot, secondary_hotspot, grid } =
         build_xray_tomography(domain.ground(sim), [cx, cz], radius_cells, clear_radius_f, tier);
     let field_mesh = meshes.add(mesh);
 
@@ -1112,6 +1144,7 @@ fn deploy_beacon(
         survey,
         hotspot,
         secondary_hotspot,
+        scope: scope::Probe::new(grid),
         vertex_meta,
         rim_edges,
         domain,
@@ -1238,6 +1271,10 @@ fn update_beacons_and_meshes(
         );
         mining.selected_region = None;
         mining.cancel_tool();
+        let slice = geo.demo_slice;
+        if let Some(b) = geo.beacons.last_mut() {
+            b.scope.slice = slice;
+        }
     }
 
     let want_vis = if in_battle {
@@ -1266,6 +1303,7 @@ fn update_beacons_and_meshes(
     }
 
     let mut expired = Vec::new();
+    let inspecting = geo.selected_beacon.filter(|_| !geo.placing_beacon && !mining.active_tool);
     for b in &mut geo.beacons {
         b.age_s += dt;
         if b.age_s >= b.lifetime_s {
@@ -1296,20 +1334,21 @@ fn update_beacons_and_meshes(
         if needs_rebuild || (due && b.domain.refresh(&scene.sim, xz, b.radius_cells)) {
             b.last_pulse = None;
             b.survey = scene.sim.survey_geology_disc(xz, b.radius_cells, 3);
-            let (new_mesh, meta, edges, hot1, hot2) = build_xray_tomography(
+            let scan = build_xray_tomography(
                 b.domain.ground(&scene.sim),
                 xz,
                 b.radius_cells,
                 b.clear_radius_f,
                 b.tier,
             );
-            b.vertex_meta = meta;
-            b.rim_edges = edges;
-            b.hotspot = hot1;
-            b.secondary_hotspot = hot2;
+            b.vertex_meta = scan.vertex_meta;
+            b.rim_edges = scan.rim_edges;
+            b.hotspot = scan.hotspot;
+            b.secondary_hotspot = scan.secondary_hotspot;
+            b.scope.replace_grid(scan.grid);
             b.pos[1] = sim_core::blast::motion::floor(&scene.sim.world, b.pos[0], b.pos[2]);
             if let Some(mut mesh) = meshes.get_mut(&b.field_mesh) {
-                *mesh = new_mesh;
+                *mesh = scan.mesh;
             }
         }
 
@@ -1387,6 +1426,7 @@ fn update_beacons_and_meshes(
             (b.age_s * 6.0) as u32
         };
         let pulse = Pulse {
+            slice: if inspecting == Some(b.id) { b.scope.slice } else { Slice::All },
             wave: b.wave_r, reveal: b.reveal_r, flicker: flicker_bucket, still: static_mode,
         };
         if b.last_pulse == Some(pulse) {
@@ -1398,6 +1438,10 @@ fn update_beacons_and_meshes(
             {
                 b.last_pulse = Some(pulse);
                 for (dst, &kind) in cols.iter_mut().zip(&b.vertex_meta) {
+                    if matches!(kind, VertexKind::Stratum { layers, .. } if !pulse.slice.includes(layers)) {
+                        *dst = [0.0; 4];
+                        continue;
+                    }
                     *dst = compute_vertex_rgba(
                         kind,
                         rad_f,
@@ -1543,6 +1587,8 @@ fn draw_geo_scan_gizmos(
     for b in &geo.beacons {
         let ground = b.domain.ground(&scene.sim);
         let is_sel = geo.selected_beacon == Some(b.id);
+        let inspecting = is_sel && !geo.placing_beacon;
+        let slice = if inspecting { b.scope.slice } else { Slice::All };
         let cx = b.pos[0] as f32;
         let cz = b.pos[2] as f32;
         let rad_f = b.radius_f();
@@ -1633,7 +1679,7 @@ fn draw_geo_scan_gizmos(
 
         // 2. Crisp 3D X-Ray Wireframe Contours tracing exposed top edges of underground ore bodies!
         for e in &b.rim_edges {
-            if e.dist > reveal_limit {
+            if e.dist > reveal_limit || !slice.includes(e.layers) {
                 continue;
             }
             let atten = smoothstep(clear_f, rad_f, e.dist);
@@ -1752,13 +1798,16 @@ fn draw_geo_scan_gizmos(
         }
 
         // 5. Sleek 3D Vertical Depth Calipers strictly on the #1 primary & optional #2 secondary seam peaks.
-        if let Some(hot) = b.hotspot {
+        if inspecting {
+            scope::draw_cursor(&mut giz, b);
+        }
+        if let Some(hot) = b.hotspot.filter(|h| b.scope.contains(slice, *h)) {
             let hd = (((hot.xz[0] - b.pos[0]).pow(2) + (hot.xz[1] - b.pos[2]).pow(2)) as f32).sqrt();
             if hd <= reveal_limit {
                 draw_depth_caliper(&mut giz, hot, true);
             }
         }
-        if let Some(sec) = b.secondary_hotspot {
+        if let Some(sec) = b.secondary_hotspot.filter(|h| b.scope.contains(slice, *h)) {
             let sd = (((sec.xz[0] - b.pos[0]).pow(2) + (sec.xz[1] - b.pos[2]).pow(2)) as f32).sqrt();
             if sd <= reveal_limit {
                 draw_depth_caliper(&mut giz, sec, false);
@@ -1815,6 +1864,7 @@ mod tests {
     #[test]
     fn xray_vertex_rgba_respects_wavefront_clear_core_and_outer_attenuation() {
         let core_wall = VertexKind::Stratum {
+            layers: 1,
             dist: 180.0,
             mat: MAT_ORE_RICH,
             strength: 0.85,
@@ -1823,6 +1873,7 @@ mod tests {
             noise_hash: 0.42,
         };
         let core_top = VertexKind::Stratum {
+            layers: 1,
             dist: 180.0,
             mat: MAT_ORE_RICH,
             strength: 0.85,
@@ -1866,6 +1917,7 @@ mod tests {
         );
 
         let fringe_wall = VertexKind::Stratum {
+            layers: 1,
             dist: 605.0,
             mat: MAT_ORE_RICH,
             strength: 0.85,
