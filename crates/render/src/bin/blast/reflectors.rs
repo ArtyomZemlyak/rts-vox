@@ -419,6 +419,26 @@ mod tests {
     }
 
     #[test]
+    fn overview_has_room_for_survey_stones_and_keeps_one_blas_per_shape() {
+        let mut cache = Cache::default();
+        let mut meshes = Assets::default();
+        let rock = meshes.add(patch());
+        let pose = GlobalTransform::IDENTITY;
+        let key = (rock.id(), paint::Recipe::default());
+        let seen: Vec<_> = (0..12_000)
+            .map(|id| (usize::MAX, id, key, &pose, Vec3::ONE))
+            .collect();
+        assert_eq!(cache.complete(&meshes, &seen, 1).len(), seen.len());
+        assert_eq!(cache.shapes.len(), 1);
+        assert!(cache.blocked.is_none());
+        let first = cache.shapes[&key].clone().unwrap();
+        assert_eq!(cache.complete(&meshes, &seen[..1], 1).len(), 1);
+        assert!(Arc::ptr_eq(&first, cache.shapes[&key].as_ref().unwrap()));
+        assert_eq!(cache.complete(&meshes, &seen, 1).len(), seen.len());
+        assert!(Arc::ptr_eq(&first, cache.shapes[&key].as_ref().unwrap()));
+    }
+
+    #[test]
     fn too_many_or_malformed_instances_cannot_leave_ghosts() {
         let mut cache = Cache::default();
         let mut meshes = Assets::default();

@@ -150,6 +150,7 @@ struct Objects {
     // Retain the handles as well as the group until the scene changes.
     current: Option<Bound>,
     peak_bucket: usize,
+    instance_bucket: usize,
 }
 
 struct Bound {
@@ -311,10 +312,14 @@ impl Objects {
                 },
             ],
         );
-        // Report only the first crossing of each quarter-million threshold.
+        // Record the high-water marks separately. A landscape full of
+        // repeated boulders can cross the old 4096-instance ceiling
+        // without adding a single new triangle to the BLASes.
         let bucket = faces / (MAX_FACES / 4);
-        if self.current.is_none() || bucket > self.peak_bucket {
+        let instances = objects.len() / 4096;
+        if self.current.is_none() || bucket > self.peak_bucket || instances > self.instance_bucket {
             self.peak_bucket = self.peak_bucket.max(bucket);
+            self.instance_bucket = self.instance_bucket.max(instances);
             println!(
                 "RT_WATER prepared instances={} shapes={} triangles={} masked_triangles={} indexed={indexed} input_bytes={bytes}",
                 objects.len(),

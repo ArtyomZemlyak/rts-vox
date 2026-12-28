@@ -14,8 +14,12 @@ pub const MAX_FACES: usize = 1_048_576; // per BLAS
 // Also cap total primitives independently of how well they compress.
 pub const MAX_SCENE_BYTES: usize = 52 * MAX_FACES;
 pub const MAX_SCENE_FACES: usize = 2 * MAX_FACES;
-// The proving ground alone can submit more than 512 shoreline stones.
-pub const MAX_INSTANCES: usize = 4096;
+// Full-map views include the survey's 12,000-stone budget, bank rocks,
+// crown pages, actors and damage fragments. Count repeated placements
+// separately from unique geometry. At most 2 MiB of Vulkan instance
+// records and 256 KiB of shader headers, allocated for the live count only.
+pub const MAX_INSTANCES: usize = 32_768;
+const _: () = assert!(MAX_INSTANCES < 1 << 24); // Vulkan custom index
 pub const REACH: f32 = 600.0; // dm, shared with water_objects.wgsl
 
 // Lossless weld of positions only. UV, normal and colour discontinuities
