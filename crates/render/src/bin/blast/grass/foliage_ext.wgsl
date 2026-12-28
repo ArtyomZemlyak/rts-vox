@@ -32,7 +32,7 @@
     forward_io::{Vertex, VertexOutput, FragmentOutput},
     mesh_functions,
     mesh_view_bindings as view_bindings,
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_fragment::pbr_input_with_base_color_bias,
     pbr_functions::{alpha_discard, apply_pbr_lighting_with_solar_scatter, main_pass_post_lighting_processing},
     view_transformations::position_world_to_clip,
 }
@@ -57,6 +57,8 @@ struct FoliageEnv {
     prev_pressure: array<vec4<f32>, 8>,
     // Previous-frame GasParams::pressure_age slots for MOTION_VECTOR_PREPASS.
     prev_pressure_age: array<vec4<f32>, 2>,
+    // Detail bias magnitude, UV area of a card and two pixel-area thresholds.
+    spray: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> foliage: FoliageEnv;
@@ -88,6 +90,24 @@ fn foliage_unit3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 fn foliage_ign(frag_xy: vec2<f32>) -> f32 {
     let f = 52.9829189 * fract(dot(frag_xy, vec2<f32>(0.06711056, 0.00583715)));
     return fract(f);
+}
+
+// The two 4 x 2 cutout atlases lose the fine openings between stems
+// under steep views. Only sharpen sprays with enough projected area.
+// Approaching a grazing angle or a distant view restores normal mip
+// selection before individual blades can flicker. The main and depth
+// passes must evaluate the same bias before any fragment is discarded.
+fn spray_detail(in: VertexOutput) -> f32 {
+#ifdef VERTEX_UVS_A
+    if foliage.spray.x <= 0.0 { return 0.0; }
+    let x = dpdx(in.uv);
+    let y = dpdy(in.uv);
+    let uv_area = abs(x.x * y.y - x.y * y.x);
+    let pixels = foliage.spray.y / max(uv_area, 1e-8);
+    return foliage.spray.x * smoothstep(foliage.spray.z, foliage.spray.w, pixels);
+#else
+    return 0.0;
+#endif
 }
 
 fn foliage_height_weight(uv: vec2<f32>) -> f32 {
@@ -458,6 +478,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 
 fn foliage_prepass_alpha_discard(in: VertexOutput) {
 #ifdef MAY_DISCARD
+    let detail = spray_detail(in);
 #ifdef BINDLESS
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     var output_color: vec4<f32> = pbr_bindings::material_array[material_indices[slot].material].base_color;
@@ -491,7 +512,7 @@ fn foliage_prepass_alpha_discard(in: VertexOutput) {
             pbr_bindings::base_color_sampler,
 #endif
             uv,
-            view.mip_bias,
+            view.mip_bias - detail,
         );
     }
 #endif
@@ -636,7 +657,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    var p = pbr_input_from_standard_material(in, is_front);
+    let detail = spray_detail(in);
+    var p = pbr_input_with_base_color_bias(in, is_front, -detail);
 
     // Smooth radial ring-edge alpha fade (42..48 m on grass.rs) + crater blast defoliation.
     let ring = foliage_ring_fade(in.world_position.xz);

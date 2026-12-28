@@ -76,6 +76,16 @@ fn pbr_input_from_standard_material(
     in: VertexOutput,
     is_front: bool,
 ) -> pbr_types::PbrInput {
+    return pbr_input_with_base_color_bias(in, is_front, 0.0);
+}
+
+// A cutout extension can select the same base-color mip for depth and
+// forward shading. Keep one texture lookup and leave all other maps alone.
+fn pbr_input_with_base_color_bias(
+    in: VertexOutput,
+    is_front: bool,
+    base_color_bias: f32,
+) -> pbr_types::PbrInput {
 #ifdef MESHLET_MESH_MATERIAL_PASS
     let slot = in.material_bind_group_slot;
 #else   // MESHLET_MESH_MATERIAL_PASS
@@ -213,7 +223,7 @@ pbr_input.material.uv_transform = uv_transform;
                 bias.ddx_uv,
                 bias.ddy_uv,
 #else   // MESHLET_MESH_MATERIAL_PASS
-                bias.mip_bias,
+                bias.mip_bias + base_color_bias,
 #endif  // MESHLET_MESH_MATERIAL_PASS
         );
 

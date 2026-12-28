@@ -236,6 +236,8 @@ pub struct FoliageEnv {
     pub prev_pressure: [Vec4; 8],
     /// Previous-frame `GasParams::pressure_age` for `MOTION_VECTOR_PREPASS`.
     pub prev_pressure_age: [Vec4; 2],
+    /// Bias magnitude, UV area of one spray, then its start and full screen areas in pixels.
+    pub spray: Vec4,
 }
 
 impl Default for FoliageEnv {
@@ -282,6 +284,11 @@ impl FoliageEnv {
             prev_wind: wind,
             prev_pressure: pressure,
             prev_pressure_age: pressure_age,
+            spray: match (biome, layer) {
+                (BiomeKind::ProvingGround, FoliageLayer::GrassMeadow) => Vec4::new(1.37, 0.121, 68., 488.),
+                (BiomeKind::ProvingGround, FoliageLayer::Scrub) => Vec4::new(1.08, 0.121, 68., 488.),
+                _ => Vec4::ZERO,
+            },
         }
     }
 
@@ -947,6 +954,34 @@ mod tests {
         window::ExitCondition,
         winit::WinitPlugin,
     };
+
+    #[test]
+    fn only_projected_sprays_on_the_range_request_finer_cutouts() {
+        let detail = |layer, biome| {
+            FoliageEnv::for_layer(
+                layer, biome, 0., [0.; 2], [Vec4::ZERO; 8], [Vec4::ZERO; 2],
+            ).spray
+        };
+        use BiomeKind::{ProvingGround, TemperateLimestone};
+        use FoliageLayer::{GrassBlades, GrassMeadow, Scrub, Woods};
+        for layer in [GrassMeadow, Scrub] {
+            let rule = detail(layer, ProvingGround);
+            assert!((1.0..1.5).contains(&rule.x));
+            assert!((rule.y - 0.976 * 0.25 * 0.494).abs() < 0.001);
+            assert!(rule.z > 64. && rule.w > rule.z);
+            assert_eq!(detail(layer, TemperateLimestone), Vec4::ZERO);
+        }
+        for layer in [GrassBlades, Woods] {
+            assert_eq!(detail(layer, ProvingGround), Vec4::ZERO);
+        }
+        let source = include_str!("foliage_ext.wgsl");
+        assert_eq!(source.matches("let detail = spray_detail(in);").count(), 2);
+        assert!(source.contains("view.mip_bias - detail,"));
+        assert!(source.contains("pbr_input_with_base_color_bias(in, is_front, -detail)"));
+        let pbr = include_str!("../../../../../../patches/bevy_pbr/src/render/pbr_fragment.wgsl");
+        assert!(pbr.contains("pbr_input_with_base_color_bias(in, is_front, 0.0)"));
+        assert_eq!(pbr.matches("bias.mip_bias + base_color_bias").count(), 1);
+    }
 
     #[test]
     fn foliage_ext_shader_static_invariants() {
