@@ -42,10 +42,122 @@ impl Patch {
     }
 }
 
+#[path = "reflectors/paint.rs"]
+mod paint;
+
+type ShapeKey = (AssetId<Mesh>, paint::Recipe);
+
 #[derive(Default)]
 pub(super) struct Cache {
+    paint: paint::Paint,
+    blocked: Option<&'static str>,
+    seen: bool,
     regions: BTreeMap<[u32; 3], Patch>,
-    shapes: HashMap<AssetId<Mesh>, Option<Arc<rays::Surface>>>,
+    shapes: HashMap<ShapeKey, Option<Arc<rays::Surface>>>,
+}
+
+type Candidate<'a> = (usize, u64, ShapeKey, &'a GlobalTransform, Vec3);
+
+impl Cache {
+    // All or nothing. In particular a late rock must never be dropped
+    // while still reflecting a hull that it hides. Count unique geometries
+    // once, but charge one instance even for a repeated mesh.
+    fn assemble(
+        &mut self,
+        meshes: &Assets<Mesh>,
+        visible: &[Candidate<'_>],
+        budget: usize,
+        used: &mut HashSet<ShapeKey>,
+    ) -> Result<Vec<rays::Object>, &'static str> {
+        if visible.len() > rays::MAX_INSTANCES {
+            return Err("instance_limit");
+        }
+        let mut free = budget;
+        let mut list = Vec::with_capacity(visible.len());
+        for &(_, _, id, pose, tint) in visible {
+            let source = meshes.get(id.0).ok_or("missing_mesh")?;
+            let paint = &self.paint;
+            if !self.shapes.contains_key(&id) {
+                let cap = rays::Surface::face_capacity(source).ok_or("unsupported_mesh")?;
+                if cap > free {
+                    return Err("face_limit");
+                }
+            }
+            let surface = self
+                .shapes
+                .entry(id)
+                .or_insert_with(|| id.1.read(source, paint))
+                .as_ref();
+            let Some(surface) = surface else {
+                used.insert(id);
+                return Err("invalid_mesh");
+            };
+            if !used.contains(&id) {
+                free = free.checked_sub(surface.len()).ok_or("face_limit")?;
+                used.insert(id);
+            }
+            let obj = rays::Object::new(surface.clone(), pose, tint).ok_or("invalid_instance")?;
+            list.push(obj);
+        }
+        Ok(list)
+    }
+
+    fn complete(
+        &mut self,
+        meshes: &Assets<Mesh>,
+        visible: &[Candidate<'_>],
+        budget: usize,
+    ) -> Vec<rays::Object> {
+        // Release stale references even if the remaining set is over budget.
+        // Keep the accepted prefix cached so that an overloaded bank never
+        // regenerates its triangle arrays on every render frame.
+        let mut keep = HashSet::new();
+        let data = self.assemble(meshes, visible, budget, &mut keep);
+        self.shapes.retain(|id, _| keep.contains(id));
+        match data {
+            Ok(list) => {
+                self.blocked = None;
+                list
+            }
+            Err(reason) => {
+                if self.blocked != Some(reason) {
+                    println!(
+                        "RT_WATER fallback reason={reason} visible={}",
+                        visible.len()
+                    );
+                    self.blocked = Some(reason);
+                }
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// A primary can see a secondary up to 18 + 9.6 metres away, which can
+/// itself see a shadow caster another 24 m distant. Water has a 60 m leg.
+/// Expand the actual frustum in world units so offscreen blockers stay live.
+fn in_view(pose: &GlobalTransform, projection: &Projection, centre: Vec3, radius: f32) -> bool {
+    if !centre.is_finite() || !radius.is_finite() {
+        return false;
+    }
+    let d = pose.rotation().inverse() * (centre - pose.translation());
+    let margin = radius + rays::REACH + 2.;
+    if d.z > margin {
+        return false;
+    }
+    match projection {
+        Projection::Orthographic(p) if p.area.width() > 0. && p.area.height() > 0. => {
+            (d.truncate() - d.truncate().clamp(p.area.min, p.area.max)).length_squared()
+                <= margin * margin
+        }
+        Projection::Perspective(p) => {
+            let fy = (p.fov * 0.5).tan();
+            let fx = fy * p.aspect_ratio;
+            d.y.abs() <= -d.z * fy + margin * (1. + fy * fy).sqrt()
+                && d.x.abs() <= -d.z * fx + margin * (1. + fx * fx).sqrt()
+        }
+        _ => true,
+    }
 }
 
 pub(super) fn publish(
@@ -53,7 +165,10 @@ pub(super) fn publish(
     adapter: Res<RenderAdapterInfo>,
     mut gas: ResMut<GasInput>,
     mut cache: Local<Cache>,
+    views: Query<(&GlobalTransform, &Projection), With<super::GasCamera>>,
     meshes: Res<Assets<Mesh>>,
+    images: Res<Assets<Image>>,
+    mut pixels: MessageReader<AssetEvent<Image>>,
     materials: Res<Assets<StandardMaterial>>,
     mut events: MessageReader<AssetEvent<Mesh>>,
     query: Query<
@@ -68,14 +183,41 @@ pub(super) fn publish(
             Option<&Witness>,
             Option<&BankRock>,
         ),
-        Or<(With<Witness>, With<BankRock>)>,
+        Or<(
+            With<Witness>,
+            With<BankRock>,
+            With<super::world_bindings::WorldProp>,
+            With<super::fragments::Piece>,
+            With<super::fragments::Surface>,
+        )>,
     >,
 ) {
-    if gas.params.world_quality.w < 0.5
-        || gas.params.look.y != 0.
-        || gas.water_regions.is_empty()
-        || !rays::supported(&device, &adapter)
+    if !rays::supported(&device, &adapter) {
+        gas.water_objects.set(Vec::new());
+        return;
+    }
+    let watch = (!cache.seen).then(std::time::Instant::now);
+    let opaque = render::gas::path_lighting::requested() && gas.params.world_quality.x > 0.5;
+    let eye = views.single().ok();
+    // Render-only assets leave the CPU after extraction. Keep the small
+    // albedo mip even when no pond is currently present in the view.
+    for event in pixels.read() {
+        if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
+            cache.paint.evict(*id);
+            cache
+                .shapes
+                .retain(|key, _| !key.1.maps.contains(&Some(*id)));
+        }
+    }
+    if images.is_changed() || materials.is_changed() {
+        cache.paint.collect(&images, &materials);
+    }
+    if gas.params.look.y != 0.
+        || !gas.terrain_valid
+        || (!opaque && (gas.params.world_quality.w < 0.5 || gas.water_regions.is_empty()))
     {
+        cache.blocked = None;
+        cache.seen = false;
         cache.regions.clear();
         cache.shapes.clear();
         gas.water_objects.set(Vec::new());
@@ -83,7 +225,7 @@ pub(super) fn publish(
     }
     for event in events.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
-            cache.shapes.remove(id);
+            cache.shapes.retain(|key, _| key.0 != *id);
         }
     }
     cache
@@ -99,6 +241,7 @@ pub(super) fn publish(
         }
     }
     let mut visible = Vec::new();
+    let mut rock_count = 0usize;
     for (entity, mesh, pose, inherited, bounds, material, shell, witness, rock) in &query {
         if !inherited.get() {
             continue;
@@ -119,7 +262,13 @@ pub(super) fn publish(
         } else {
             (pose.translation(), 128.)
         };
-        if !cache.regions.values().any(|p| p.near(centre, radius)) {
+        if opaque {
+            if eye.is_some_and(|(pose, projection)| !in_view(pose, projection, centre, radius)) {
+                continue;
+            }
+        } else if (witness.is_none() && rock.is_none())
+            || !cache.regions.values().any(|p| p.near(centre, radius))
+        {
             continue;
         }
         let c = material.base_color.to_linear();
@@ -127,55 +276,140 @@ pub(super) fn publish(
         // Use the last mip of the same rock albedo as the forward pass.
         if let Some(rock) = rock {
             tint *= rock.0;
+            rock_count += 1;
         }
         visible.push((
             witness.map_or(usize::MAX, |w| w.0),
             entity.to_bits(),
-            mesh.0.id(),
+            (
+                mesh.0.id(),
+                paint::Recipe::from_material(material, &cache.paint, rock.is_some()),
+            ),
             pose,
             tint,
         ));
+        if visible.len() > rays::MAX_INSTANCES {
+            break;
+        }
     }
     // A view change must not reorder the TLAS. Revisit only changed resources.
     visible.sort_unstable_by_key(|&(unit, entity, ..)| (unit, entity));
-    let mut used = HashSet::new();
-    let mut faces = 0;
-    let mut list = Vec::with_capacity(visible.len().min(rays::MAX_INSTANCES));
-    for (_, _, id, pose, tint) in visible {
-        if list.len() >= rays::MAX_INSTANCES {
-            break;
-        }
-        let Some(source) = meshes.get(id) else {
-            continue;
-        };
-        if !cache.shapes.contains_key(&id) {
-            let Some(cap) = rays::Surface::face_capacity(source) else {
-                continue;
-            };
-            if cap > rays::MAX_FACES - faces {
-                continue;
-            }
-        }
-        let Some(surface) = cache
-            .shapes
-            .entry(id)
-            .or_insert_with(|| rays::Surface::read(source))
-            .as_ref()
-        else {
-            // Cache unsupported vertex layouts until a mesh event arrives.
-            used.insert(id);
-            continue;
-        };
-        if !used.contains(&id) && faces + surface.len() > rays::MAX_FACES {
-            continue;
-        }
-        if let Some(obj) = rays::Object::new(surface.clone(), pose, tint) {
-            if used.insert(id) {
-                faces += surface.len();
-            }
-            list.push(obj);
-        }
+    let list = cache.complete(&meshes, &visible, rays::MAX_FACES);
+    if let Some(t0) = watch.filter(|_| !list.is_empty()) {
+        let actors = visible
+            .iter()
+            .take_while(|entry| entry.0 != usize::MAX)
+            .count();
+        let painted = visible
+            .iter()
+            .filter(|entry| (entry.2).1.maps[0].is_some())
+            .count();
+        let orm = visible
+            .iter()
+            .filter(|entry| (entry.2).1.maps[1].is_some())
+            .count();
+        let glow = visible
+            .iter()
+            .filter(|entry| (entry.2).1.maps[2].is_some())
+            .count();
+        println!("RT_WATER geometry actors={actors} painted={painted} rocks={rock_count} others={} orm={orm} emissive={glow} first_collect_us={}",
+            list.len().saturating_sub(actors+rock_count),t0.elapsed().as_micros());
+        cache.seen = true;
     }
-    cache.shapes.retain(|id, _| used.contains(id));
-    gas.water_objects.set(list);
+    if opaque && visible.is_empty() && cache.blocked.is_none() {
+        gas.water_objects.terrain_only();
+    } else {
+        gas.water_objects.set(list);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{asset::RenderAssetUsages, render::render_resource::PrimitiveTopology};
+
+    fn patch() -> Mesh {
+        let mut m = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        m.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+        );
+        m
+    }
+
+    #[test]
+    fn late_rock_blocks_the_whole_over_budget_scene_and_recovers() {
+        let mut cache = Cache::default();
+        let mut meshes = Assets::default();
+        let hull = meshes.add(patch());
+        let rock = meshes.add(patch());
+        let pose = GlobalTransform::IDENTITY;
+        let a = (
+            0,
+            0,
+            (hull.id(), paint::Recipe::default()),
+            &pose,
+            Vec3::ONE,
+        );
+        let b = (
+            usize::MAX,
+            1,
+            (rock.id(), paint::Recipe::default()),
+            &pose,
+            Vec3::ONE,
+        );
+        assert_eq!(cache.complete(&meshes, &[a, a], 1).len(), 2);
+        let saved = cache.shapes[&(hull.id(), paint::Recipe::default())]
+            .clone()
+            .unwrap();
+        assert!(cache.complete(&meshes, &[a, b], 1).is_empty());
+        assert_eq!(cache.blocked, Some("face_limit"));
+        assert!(!cache
+            .shapes
+            .contains_key(&(rock.id(), paint::Recipe::default())));
+        assert_eq!(cache.complete(&meshes, &[a, b], 2).len(), 2);
+        assert_eq!(cache.blocked, None);
+        assert!(Arc::ptr_eq(
+            &saved,
+            cache.shapes[&(hull.id(), paint::Recipe::default())]
+                .as_ref()
+                .unwrap()
+        ));
+        // The cached path must also fail closed, regardless of sorting.
+        assert!(cache.complete(&meshes, &[b, a], 1).is_empty());
+        assert_eq!(cache.complete(&meshes, &[b], 1).len(), 1);
+        assert!(!cache
+            .shapes
+            .contains_key(&(hull.id(), paint::Recipe::default())));
+    }
+
+    #[test]
+    fn too_many_or_malformed_instances_cannot_leave_ghosts() {
+        let mut cache = Cache::default();
+        let mut meshes = Assets::default();
+        let obj = meshes.add(patch());
+        let pose = GlobalTransform::IDENTITY;
+        let entry = (0, 0, (obj.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        assert_eq!(
+            cache
+                .complete(&meshes, &vec![entry; rays::MAX_INSTANCES], 1)
+                .len(),
+            rays::MAX_INSTANCES
+        );
+        assert!(cache
+            .complete(&meshes, &vec![entry; rays::MAX_INSTANCES + 1], 1)
+            .is_empty());
+        assert_eq!(cache.blocked, Some("instance_limit"));
+        let invalid = (0, 1, (obj.id(), paint::Recipe::default()), &pose, Vec3::NAN);
+        assert!(cache.complete(&meshes, &[entry, invalid], 1).is_empty());
+        assert_eq!(cache.blocked, Some("invalid_instance"));
+        meshes.remove(obj.id());
+        assert!(cache.complete(&meshes, &[entry], 1).is_empty());
+        assert_eq!(cache.blocked, Some("missing_mesh"));
+        assert!(cache.complete(&meshes, &[], 1).is_empty());
+        assert!(cache.shapes.is_empty());
+    }
 }

@@ -19,6 +19,10 @@ pub mod radiance_cache;
 pub mod ground_detail;
 pub mod impact;
 pub mod water_rays;
+pub mod path_lighting;
+mod path_source;
+#[cfg(test)]
+mod path_lighting_tests;
 pub mod water_waves;
 pub mod sky_mask;
 pub mod canopy;
@@ -343,6 +347,9 @@ pub struct GasInput {
     /// queued for GPU upload, preventing gas replay from consuming deposits
     /// against the previous scene's occupancy mask.
     pub terrain_valid: bool,
+    /// The detailed window is parked for a strategic view. Its old contents
+    /// are still useful on zoom-in, but no longer own depth or shadow hits.
+    pub distant_only: bool,
     /// The scene can wait for actual shader readiness before advancing capture.
     pub ready: Arc<AtomicBool>,
     pub timings: Arc<GasTimings>,
@@ -410,6 +417,7 @@ impl Default for GasInput {
             compacted_dirty_cursor: 0,
             window: TerrainWindow::default(),
             terrain_valid: true,
+            distant_only: false,
             ready: Arc::new(AtomicBool::new(false)),
             timings: Arc::new(GasTimings::default()),
             uploaded: Arc::new(AtomicU64::new(0)),
@@ -516,6 +524,7 @@ impl ExtractResource for GasInput {
             compacted_dirty_cursor: 0,
             window: source.window,
             terrain_valid: source.terrain_valid,
+            distant_only: source.distant_only,
             ready: source.ready.clone(),
             timings: source.timings.clone(),
             uploaded: source.uploaded.clone(),
@@ -601,8 +610,15 @@ impl GasInput {
         }
     }
 
+    fn parked_window(&self) -> bool {
+        // Never skip the only copy of the ground, or an active prop mask.
+        self.distant_only && self.terrain_valid && self.params.distant.w > 0.5
+            && self.prop_mask.is_empty()
+    }
+
     pub fn invalidate_terrain(&mut self) {
         self.terrain_valid = false;
+        self.distant_only = false;
         self.ground_history = default();
     }
 
@@ -991,6 +1007,26 @@ mod window_tests {
             }
         }
     }
+    #[test]
+    fn overview_only_while_an_uploaded_distant_field_owns_the_map() {
+        let mut gas = GasInput { distant_only: true, ..default() };
+        gas.params.distant.w = 0.0;
+        assert!(!gas.parked_window());
+        gas.params.distant.w = 1.0;
+        assert!(GasInput::extract_resource(&gas).parked_window());
+        assert_eq!(gas.params.terrain.w, 0.0);
+        gas.prop_mask = Arc::new(vec![1]);
+        assert!(!gas.parked_window());
+        gas.prop_mask = default();
+        gas.distant_only = false;
+        assert!(!GasInput::extract_resource(&gas).parked_window());
+        gas.distant_only = true;
+        gas.invalidate_terrain();
+        assert!(!gas.parked_window());
+        gas.terrain_valid = true;
+        assert!(!gas.parked_window());
+    }
+
     #[test]
     fn paused_frames_retain_unacknowledged_terrain_edits() {
         let mut source = GasInput {
@@ -1720,6 +1756,7 @@ struct Shaders {
     draw: Handle<Shader>,
     water: Handle<Shader>,
     water_ray_shader: Option<Handle<Shader>>,
+    paths: Option<path_lighting::Programs>,
     terrain_cast: Handle<Shader>,
     terrain: Handle<Shader>,
     tile_lights: Handle<Shader>,
@@ -1805,6 +1842,7 @@ impl Plugin for GasPlugin {
             source("water_pass.wgsl", include_str!("water_pass.wgsl")),
             source("water_optics.wgsl", include_str!("water_optics.wgsl")),
         );
+        let paths = path_lighting::shaders(&mut assets, &common, &shadow_src, &gi_common, &world_irradiance);
         let water_ray_shader = if water_rays::requested() {
             let objects = source("water_objects.wgsl", include_str!("water_objects.wgsl"));
             water_rays::shader(&water_source, &objects).map(|src| {
@@ -1911,6 +1949,7 @@ impl Plugin for GasPlugin {
             draw,
             water,
             water_ray_shader,
+            paths,
             terrain_cast,
             terrain,
             tile_lights,
@@ -2102,6 +2141,7 @@ struct HalfResTargets {
     gi_sky_view: TextureView,
     _gi_bounce: Texture,
     gi_bounce_view: TextureView,
+    filtered: Option<(TextureView, TextureView)>,
     _plume_half: Texture,
     plume_half_view: TextureView,
     _surf_half: Texture,
@@ -2125,6 +2165,12 @@ fn bed_views() -> [TextureViewDescriptor<'static>; 4] {
 }
 
 impl HalfResTargets {
+    fn light_sky(&self) -> &TextureView {
+        self.filtered.as_ref().map_or(&self.gi_sky_view, |pair| &pair.0)
+    }
+    fn light_bounce(&self) -> &TextureView {
+        self.filtered.as_ref().map_or(&self.gi_bounce_view, |pair| &pair.1)
+    }
     fn new(device: &RenderDevice, half_dims: UVec2, full_size: Extent3d) -> Self {
         let bed = device.create_texture(&TextureDescriptor {
             label: Some("terrain surface id and film reflection gain"),
@@ -2189,6 +2235,7 @@ impl HalfResTargets {
             gi_sky_view,
             _gi_bounce: gi_bounce,
             gi_bounce_view,
+            filtered: None,
             _plume_half: plume_half,
             plume_half_view,
             _surf_half: surf_half,
@@ -2297,6 +2344,7 @@ struct Pipeline {
     draws: Variants<RenderPipeline, GasSpecializer>,
     waters: Variants<RenderPipeline, GasSpecializer>,
     ray_water: Option<water_rays::Pass>,
+    paths: Option<path_lighting::Pass>,
     sky_bgs: Variants<RenderPipeline, GasSpecializer>,
     colours: Variants<RenderPipeline, GasSpecializer>,
     sampler: Sampler,
@@ -3078,6 +3126,7 @@ fn init(
         init,
         step,
         draws: Variants::new(GasSpecializer, desc),
+        paths: path_lighting::Pass::new(&device, &adapter, &cache, shaders.paths.as_ref()),
         ray_water: water_rays::Pass::new(&device, &adapter, &water_desc, shaders.water_ray_shader.as_ref()),
         waters: Variants::new(GasSpecializer, water_desc),
         sky_bgs: Variants::new(GasSpecializer, sky_bg_desc),
@@ -3190,6 +3239,10 @@ fn prepare(
     if let Some(targets) = &mut pipeline.half_targets {
         targets.prepassed = None;
         targets.shaded = None;
+        targets.filtered = None;
+    }
+    if let Some(paths) = &mut pipeline.paths {
+        paths.begin_frame();
     }
     pipeline.water.prepare(&device,&queue,&input.water_regions);
     if let Some(rt) = &mut pipeline.ray_water {
@@ -3356,7 +3409,11 @@ fn prepare(
     if params.terrain_pbr.w <= 0.0 {
         params.terrain_pbr.w = 1.0 / 48.0;
     }
-    if !input.prop_mask.is_empty() && params.world_quality.x > 0.5 {
+    // terrain.w is checked as a positive prop bit by the decoration path.
+    // Write the negative mode only on the extracted copy for this view.
+    if input.parked_window() {
+        params.terrain.w = -1.0;
+    } else if !input.prop_mask.is_empty() && params.world_quality.x > 0.5 {
         params.terrain.w = 1.0;
         if input.prop_revision != pipeline.prop_revision {
             queue.write_buffer(&pipeline.bricks.buffer, (crate::world_props::damage::BASE * 4) as u64,
@@ -4578,6 +4635,10 @@ fn shade_terrain(
         }
         let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
         let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
+        path_lighting::encode(
+            &mut ctx, &mut pipeline, &rc, &input, &cache, &queue, &lights, offset, entity,
+            depth, normals, transmission, irradiance, &pbr,
+        );
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
         let col_tex = [
             pbr.albedo_h_view.id(),
@@ -4593,8 +4654,8 @@ fn shade_terrain(
             depth.id(),
             normals.id(),
             shadows.directional_light_depth_texture_view.id(),
-            half_targets.gi_sky_view.id(),
-            half_targets.gi_bounce_view.id(),
+            half_targets.light_sky().id(),
+            half_targets.light_bounce().id(),
         ];
         let col_smp = [samplers.directional_light_comparison_sampler.id(), pbr.sampler.id()];
         let col_buf = [
@@ -4627,8 +4688,8 @@ fn shade_terrain(
                     bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(13, pipeline.metric.as_entire_binding()),
-                    bg_entry(15, &half_targets.gi_sky_view),
-                    bg_entry(16, &half_targets.gi_bounce_view),
+                    bg_entry(15, half_targets.light_sky()),
+                    bg_entry(16, half_targets.light_bounce()),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
                     bg_entry(24, &pbr.albedo_h_view),
@@ -4825,8 +4886,8 @@ fn draw_water(
             depth.id(),
             normals.id(),
             shadows.directional_light_depth_texture_view.id(),
-            half_targets.gi_sky_view.id(),
-            half_targets.gi_bounce_view.id(),
+            half_targets.light_sky().id(),
+            half_targets.light_bounce().id(),
             hiz_view.id(),
             bed.id(),
             pipeline.water.view.id(),
@@ -4868,8 +4929,8 @@ fn draw_water(
                     bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(12, ssr_binding),
-                    bg_entry(15, &half_targets.gi_sky_view),
-                    bg_entry(16, &half_targets.gi_bounce_view),
+                    bg_entry(15, half_targets.light_sky()),
+                    bg_entry(16, half_targets.light_bounce()),
                     bg_entry(17, hiz_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
@@ -5167,8 +5228,8 @@ fn composite(
             post.source.id(),
             depth.id(),
             normals.id(),
-            half_targets.gi_sky_view.id(),
-            half_targets.gi_bounce_view.id(),
+            half_targets.light_sky().id(),
+            half_targets.light_bounce().id(),
             half_targets.plume_half_view.id(),
             half_targets.surf_half_view.id(),
         ];
@@ -5215,8 +5276,8 @@ fn composite(
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(12, pipeline.bounds_pool.as_entire_binding()),
                     bg_entry(14, pipeline.regions_uniform.binding().unwrap()),
-                    bg_entry(15, &half_targets.gi_sky_view),
-                    bg_entry(16, &half_targets.gi_bounce_view),
+                    bg_entry(15, half_targets.light_sky()),
+                    bg_entry(16, half_targets.light_bounce()),
                     bg_entry(17, &half_targets.plume_half_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(19, &half_targets.surf_half_view),
@@ -6027,7 +6088,8 @@ mod lighting_tests {
         assert!(draw.contains("let solar=surface_sun(scene_sky,pos,sun)"));
         assert!(draw.contains("surface_irradiance(scene_sky,sky_n,eval_sky_sh(sky_n))"));
         assert!(draw.contains("exchanged=use_survey>0.0 && textureNumLayers(range_ground_tex)>=11u"));
-        assert!(draw.contains("gi_bounce_raw=mix(gi_bounce_raw,max(gi_bounce_raw,coupled),use_survey)"));
+        assert!(draw.contains("let survey_floor=use_survey*(1.-path_weight);"));
+        assert!(draw.contains("gi_bounce_raw=mix(gi_bounce_raw,max(gi_bounce_raw,coupled),survey_floor)"));
         assert!(draw.contains("sky_shift*use_survey"));
         assert!(draw.contains("bounce_sun*solar*cloud_vis+bounce_sky*sky_energy"));
 

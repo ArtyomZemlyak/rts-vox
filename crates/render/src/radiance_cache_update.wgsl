@@ -129,6 +129,9 @@ struct RcRayHit {
 };
 
 fn rc_trace_local(ro: vec3<f32>, rd: vec3<f32>, limit: f32, max_steps: i32) -> RcRayHit {
+    if overview_only() {
+        return RcRayHit(limit, vec3(0., 1., 0.), 0u, 1., 0u);
+    }
     var canopy_trans = 1.0;
     let inv = 1.0 / select(vec3(1e-30), rd, rd != vec3(0.0));
     let aa = (p.terrain_origin.xyz - ro) * inv;

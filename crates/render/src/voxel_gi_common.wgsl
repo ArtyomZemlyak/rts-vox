@@ -197,6 +197,7 @@ struct VoxelGiSun {
     sky_filter:vec3<f32>,
     bounce:vec3<f32>,
     sun_vis:f32,
+    path_weight:f32,
 };
 fn resolve_voxel_gi(
     px:vec2<i32>,
@@ -227,6 +228,9 @@ fn resolve_voxel_gi(
     var fb_sky=vec3(0.0);
     var fb_bounce=vec3(0.0);
     var fb_w=0.0;
+    // A quarter of a material code encodes trust in the traced light.
+    // The base producer writes integer codes, including for all diagnostics.
+    var path_acc=vec2(0.);
     var sun_acc=0.0;
     var sun_w_sum=0.0;
     var sun_fb=vec2(0.0);
@@ -240,12 +244,14 @@ fn resolve_voxel_gi(
             if s_sky.w<0.5 {continue;}
             let s_bounce=textureLoad(gi_bounce_input,hp_k,0);
             if u32(round(s_bounce.w))!=m {continue;}
+            let confidence=saturate(4.*(s_bounce.w-f32(m)));
             let has_sun=s_sky.w>=0.95;
             let s_sun=clamp(s_sky.w-1.0,0.0,1.0);
             let fp_k=min(hp_k*pitch,full_dims-vec2(1));
             if all(fp_k==px) {
                 sky_acc+=s_sky.xyz*bw;
                 bounce_acc+=s_bounce.xyz*bw;
+                path_acc+=confidence*vec2(bw,1.);
                 w_sum+=bw;
                 fb_sky+=s_sky.xyz;
                 fb_bounce+=s_bounce.xyz;
@@ -273,6 +279,7 @@ fn resolve_voxel_gi(
             let w=bw*qual;
             sky_acc+=s_sky.xyz*w;
             bounce_acc+=s_bounce.xyz*w;
+            path_acc+=confidence*vec2(w,qual);
             w_sum+=w;
             fb_sky+=s_sky.xyz*qual;
             fb_bounce+=s_bounce.xyz*qual;
@@ -291,14 +298,14 @@ fn resolve_voxel_gi(
                        visibility.y>1e-4 && p.world_quality.x>0.5);
     if w_sum>1e-4 {
         let inv_w=1.0/w_sum;
-        return VoxelGiSun(sky_acc*inv_w,bounce_acc*inv_w,out_sun);
+        return VoxelGiSun(sky_acc*inv_w,bounce_acc*inv_w,out_sun,saturate(path_acc.x*inv_w));
     }
     if fb_w>1e-4 {
         let inv_fb=1.0/fb_w;
-        return VoxelGiSun(fb_sky*inv_fb,fb_bounce*inv_fb,out_sun);
+        return VoxelGiSun(fb_sky*inv_fb,fb_bounce*inv_fb,out_sun,saturate(path_acc.y*inv_fb));
     }
     // A subpixel gun barrel need not pay for a full GI march on a miss.
-    if m==0u {return VoxelGiSun(vec3(1.0),vec3(0.0),-1.0);}
+    if m==0u {return VoxelGiSun(vec3(1.0),vec3(0.0),-1.0,0.);}
     let gi=voxel_sky_and_bounce(pos,normal,sun,m);
-    return VoxelGiSun(gi.sky_filter,gi.bounce,-1.0);
+    return VoxelGiSun(gi.sky_filter,gi.bounce,-1.0,0.);
 }

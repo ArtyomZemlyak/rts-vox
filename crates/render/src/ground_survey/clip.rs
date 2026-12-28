@@ -215,6 +215,16 @@ impl Frustum {
     }
 }
 
+// At a tactical pitch, including high peaks behind the camera can
+// obscure the selected unit. On the strategic map the bottom edge of
+// the image itself can be below ground. Start clearing its actual
+// terrain bounds earlier as the projection expands to the whole map.
+fn clearance_blend(down: f32, span: f32, field: u32) -> f32 {
+    let wide = smooth((span / field.max(1) as f32 - 0.39) / 0.28);
+    let start = 0.46 - 0.13 * wide;
+    smooth((down - start) / 0.055)
+}
+
 impl GroundSurvey {
     /// Near distance for a downward orthographic view with world Y up.
     /// The caller supplies the unit backwards vector and half sizes in dm.
@@ -229,9 +239,8 @@ impl GroundSurvey {
             return None;
         }
         let down = back[1];
-        // At grazing angles distant peaks can project onto playable ground.
-        // Leave those peaks behind the eye. Fade to full clearance by 31°.
-        if down <= 0.46 {
+        let clearance = clearance_blend(down, 2. * half_height, self.size[0].max(self.size[1]));
+        if clearance <= 0. {
             return Some(1.);
         }
         let level = back[0].hypot(back[2]);
@@ -256,7 +265,7 @@ impl GroundSurvey {
             }
             first = end;
         }
-        Some(1. - smooth((down - 0.46) / 0.055) * best)
+        Some(1. - clearance * best)
     }
 }
 
@@ -299,6 +308,26 @@ mod tests {
         );
         let outside = v.extension(Column { x: 236., ..cliff }, 0.);
         assert!((outside - 200.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn survey_frame_clears_the_downhill_edge_without_shifting_the_commander() {
+        // Looking down a 510:1110 slope at the kilometre field, the
+        // bottom of the view plane is only 201 dm above the origin.
+        let down = 510_f32 / 510_f32.hypot(1110.);
+        let level = (1. - down * down).sqrt();
+        let bottom = 3762.918 - 7839.032 * 0.5 * level;
+        assert!(bottom < 272.);
+        assert_eq!(clearance_blend(down, 7839., 10000), 1.);
+        assert_eq!(clearance_blend(down, 1417., 10000), 0.);
+        assert_eq!(clearance_blend(0.16, 20000., 10000), 0.);
+        assert_eq!(clearance_blend(0.53, 590., 10000), 1.);
+        for i in 1..=200 {
+            let span = i as f32 * 50.;
+            let w = clearance_blend(down, span, 10000);
+            let d = w - clearance_blend(down, span - 50., 10000);
+            assert!((0.0..0.11).contains(&d));
+        }
     }
 
     #[test]

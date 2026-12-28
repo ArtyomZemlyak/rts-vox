@@ -2860,7 +2860,10 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         if max(work.r,max(work.g*work.b,work.a))>.002 && n.y>.68 {
             let on_ground=smoothstep(.70,.95,n.y)*in_play;
             let d=(1.-work.rg)*64.;
-            let apron=1.-smoothstep(.38,.97,work.a);
+            // Compacted gravel keeps a faint tread path through each apron.
+            // A joint in the hardstand must not erase the approach.
+            let wear=clamp(.61*swale+.39*valley+ragged*.51,0.,1.);
+            let apron=1.-mix(.48,.16,wear)*smoothstep(.43,1.,work.a);
             let age=vec2(apron,work.b)*on_ground;
             let lanes=(1.-smoothstep(vec2(19.),vec2(49.),d+vec2(26.*ragged+8.*(swale-.5))))*age;
             yard_run=1.-(1.-lanes.x)*(1.-lanes.y);
@@ -2873,8 +2876,9 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             // the older wash reaches the yard. Keep the two haul lanes legible.
             let weathering=saturate(.31+.39*shingle+.48*sediment+.24*decay+.94*ragged);
             let remnant=mix(1.,.84*weathering+.16,floodplain);
-            let hard=smoothstep(.14,.92,stone)*remnant;
-            let gravel_band=clamp(max(hard*1.10,yard_run*.92)+.55*grit_edge,0.,1.);
+            let hard=smoothstep(.11,1.14,stone)*remnant;
+            let yard_shoulder=grit_edge*(1.-yard_run*.61);
+            let gravel_band=clamp(max(hard*(.38+.39*wear),yard_run*.71)+.64*yard_shoulder,0.,1.);
             let scale=1./23.;
             let gravel_uv=rot_anti_tile(xy)*scale;
             let slag=sample_pbr_layer_broken(4u,gravel_uv,rot_anti_tile(derivs.dpos_dx.xz)*scale,
@@ -2883,11 +2887,15 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             let grade=saturate(.6*swale+.49*broken+.28*valley+.28*ragged-.18);
             let fines=mix(vec3(.055,.041,.030),vec3(.222,.154,.095),grade);
             let shale=mix(vec3(.78,.76,.74),vec3(.93,.83,.72),floodplain);
-            let pallor=mix(vec3(.92,.73,.60),shale,hard);
-            let crushed=mix(fines,slag.albedo*pallor,.23+.47*chips)*(1.21-.48*decay);
+            let pallor=mix(vec3(.82,.71,.64),shale,hard);
+            let chip_mix=clamp(.21+.41*chips+.29*yard_shoulder-.19*yard_run,.12,.91);
+            let crushed=mix(fines,slag.albedo*pallor,chip_mix)*(1.16-.46*decay);
             let grit=clamp(gravel_band*(.83+.35*chips+.65*ragged),0.,1.)*
                 (1.-.33*floodplain*(1.-yard_run));
-            s.albedo=mix(s.albedo,crushed,grit);
+            // Retain the former channel and dark mineral colour under traffic.
+            let settled=clamp(.61*hard+.34*yard_run,0.,1.);
+            let compact=mix(s.albedo,s.albedo*vec3(.69,.66,.64),settled);
+            s.albedo=mix(compact,crushed,grit);
             let normals=inv_rot_anti_tile(vec2(slag.normal_xy.x,-slag.normal_xy.y));
             s.normal=safe_direction(s.normal+vec3(normals.x,0.,normals.y)*grit*(1.17-.43*hard));
             s.roughness=mix(s.roughness,slag.roughness,grit);
@@ -2899,7 +2907,9 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             let track_cut=(1.-smoothstep(vec2(1.82),vec2(5.16+footprint),dist+vec2(ragged)))*age;
             let passage=.3*swale+.27*broken+.33*valley+.16*flake+.43*ragged;
             let polish=smoothstep(.33,.74,passage);
-            let strength=age*vec2(.06+.91*polish,.22+.77*smoothstep(.18,.58,.96-passage))*(1.-packed*.67);
+            // The through route carries a wider chassis. Old service
+            // tracks disappear first in refill and under windblown fines.
+            let strength=age*vec2(.38+.61*polish,.21+.68*smoothstep(.18,.58,.96-passage))*(1.-packed*.53);
             let pad_weight=vec2(.75,.85)*track_cut*strength;
             let cut=1.-(1.-pad_weight.x)*(1.-pad_weight.y);
             let age_offset=abs(ax-vec2(20.3-7.*(valley-.5),9.2+11.8*(swale-.5)));
@@ -2921,9 +2931,21 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
                     -smoothstep(vec2(3.1),vec2(6.7),dist))*(1.-smoothstep(.75,3.,footprint));
                 s.normal=safe_direction(s.normal+vec3(dot(du,slope),0.,dot(dv,slope))*2.07);
             }
+            // Only within the old traffic envelope. Where the stone
+            // breaks through, a dry high shoulder borders patches of
+            // compacted, cooler silt. Vary at 25 m, 7 m and aggregate scale.
+            let yard_fines=clamp(.21+.41*valley+.48*swale+.35*ragged+.08*(flake-.5),0.,1.);
+            let scraped=smoothstep(.35,.76,1.-yard_fines+.26*(chips-.5));
+            let quarry_edge=grit_edge*(1.-.6*yard_run);
+            let strip=clamp(.91*hard+.65*yard_run+.49*quarry_edge,0.,1.);
+            let churn=strip*scraped;
+            let grit_tail=smoothstep(.15,.80,quarry_edge*(.81+.72*ragged))*(1.-scraped);
+            let bed_load=mix(vec3(.84,.80,.77),vec3(.46,.51,.55),scraped);
+            s.albedo*=mix(vec3(1.),bed_load,strip)*(1.+.18*grit_tail);
+            s.roughness=clamp(s.roughness-.09*churn+.08*grit_tail,.31,.94);
             let repair=smoothstep(.41,.70,grade*.73+.47*slag.height+.42*ragged-.23);
             let puddled=hard*(1.-repair)*smoothstep(.59,.87,1.-valley+.39*ragged);
-            wet_rut=tread_pad+.74*puddled;
+            wet_rut=tread_pad+.74*puddled+.53*churn;
             yard_run=max(yard_run,saturate(hard*1.16));
         }
     }
@@ -3879,7 +3901,14 @@ fn surveyed_rock(pos:vec3<f32>)->vec4<f32> {
         let row=i/3u;
         let col=i-3u*row;
         let w=distant_surface(q+vec2(col,row)-vec2(1u));
-        if (w.y&0x80000000u)==0u || (w.x&65535u)!=0u {return vec4(0.);}
+        // Bit 31 identifies hand-authored *fine* patches. Ordinary
+        // heightfield slopes can also cross this window. Accept their
+        // tangent only for a continuous, unexcavated natural column.
+        if (w.x&65535u)!=0u {return vec4(0.);}
+        if (w.y&0x80000000u)==0u && ((w.y&0x7f000000u)!=0u
+            || !distant_natural(w.y&15u) || !distant_natural((w.y>>4u)&15u)) {
+            return vec4(0.);
+        }
         let dy=(f32(w.x>>16u)-pos.y)/edge;
         if abs(dy)>10.0 {return vec4(0.);}
         h[row][col]=dy;
@@ -4590,9 +4619,14 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
         // produces a light/dark stripe at every newly exposed cell.
         // Keep the true hit and recover only the shading tangent.
         if p.world_quality.z>1.5 && p.distant.w>.5 && p.distant_bounds.y>255.
-            && local_contains(pos) && cut_light<=.01 && use_survey>.01 {
+            && cut_light<=.01 && use_survey>.01
+            && !overview_only() && all(pos.xz>=p.terrain_origin.xz)
+            && all(pos.xz<p.terrain_origin.xz+p.terrain.xz) {
+            // Both the local and the 40 cm hit can be selected in the
+            // handoff. Fit the same receiving plane on BOTH sides of
+            // each height limit, even one millimetre below the window.
             let from_floor=pos.y-p.terrain_origin.y;
-            let clip=min(from_floor,p.terrain.y-from_floor);
+            let clip=min(abs(from_floor),abs(p.terrain.y-from_floor));
             let weight=use_survey*(1.-smoothstep(10.,28.,clip))*smoothstep(.06,.32,1.-up.y);
             if weight>.005 {
                 let local=raw_scarp(pos);
@@ -4615,6 +4649,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     var sky_vis=vec3(1.0);
     var gi_bounce_raw=vec3(0.0);
     var gi_sun_vis= -1.0;
+    var path_weight=0.;
     var terrain_visibility=1.0;
     var bounce_sky=vec3(0.);
     var bounce_sun=vec3(0.);
@@ -4625,6 +4660,7 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
         sky_vis=gi.sky_filter;
         gi_bounce_raw=gi.bounce;
         gi_sun_vis=gi.sun_vis;
+        path_weight=gi.path_weight;
     }
     // The achromatic horizon limits irradiance, not the hue of nearby
     // transmittance that drives the understorey material.
@@ -4781,7 +4817,12 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
             if hit.material==0u {sun_vis=max(sun_vis,rim_light);}
         }
         if sun_vis>0.001 {
-            visibility=min(sun_vis,terrain_visibility)*mesh_sun_visibility_soft(pos,normal,vec2<f32>(px),crevice_occ)*smoothstep(-0.08,0.08,geom_facing);
+            // The path already tested triangle blockers. The cascade
+            // also sees cutouts and distant casters, so retain its minimum
+            // without multiplying two estimates of the same penumbra.
+            let mesh_vis=mesh_sun_visibility_soft(pos,normal,vec2<f32>(px),crevice_occ);
+            let ground_vis=min(sun_vis,terrain_visibility);
+            visibility=mix(ground_vis*mesh_vis,min(ground_vis,mesh_vis),path_weight)*smoothstep(-0.08,0.08,geom_facing);
         }
     }
     let cloud_vis=cloud_light(pos);
@@ -4813,7 +4854,10 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
         let sky_energy=surface_irradiance(scene_sky,zenith,eval_sky_sh(zenith));
         let diffuse_return=bounce_sun*solar*cloud_vis+bounce_sky*sky_energy;
         let coupled=diffuse_return*contact_ambient;
-        gi_bounce_raw=mix(gi_bounce_raw,max(gi_bounce_raw,coupled),use_survey);
+        // At high confidence the sampled return supersedes the static
+        // diffuse floor. This allows blocked receivers to remain dark.
+        let survey_floor=use_survey*(1.-path_weight);
+        gi_bounce_raw=mix(gi_bounce_raw,max(gi_bounce_raw,coupled),survey_floor);
     }
     let gi_bounce=gi_bounce_raw*access;
     let sky_occ=dot(sky_vis,vec3(1.0/3.0))*contact_ambient;
@@ -5213,6 +5257,24 @@ fn past_survey(ro:vec3<f32>,rd:vec3<f32>,d:f32,hit:vec3<f32>)->bool {
         bg=vec4(physical_aerial_haze(bg.rgb,world_pos,clip_base,sun,p.sun.w,p.sky,vertical_scale,is_ortho),bg.a);
     } else if !wet_pixel && pilot_ground && (d<=0.0 || beyond_map) {
         horizon_dist=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);
+    }
+    // At strategic altitude only, let non-playable hills recede into an
+    // extra band of air. Use the same light as the land being set back.
+    // Keep silhouettes in the playable field and map-edge ticks intact.
+    if is_ortho && d>0. && p.world_quality.z>1.5 && all(p.survey_grid.xy>vec2(0.)) {
+        let span=2./max(1e-6,vertical_scale);
+        let wide=smoothstep(.42,.93,span*max(p.survey_grid.x,p.survey_grid.y));
+        let end=vec2(1.)/p.survey_grid.xy;
+        let setback=length(world_pos.xz-clamp(world_pos.xz,vec2(0.),end));
+        let apron=wide*smoothstep(80.,1600.,setback);
+        if apron>0. {
+            let up_dir=vec3(0.,1.,0.);
+            let sky_fill=surface_irradiance(scene_sky,up_dir,eval_sky_sh(up_dir));
+            let sun_fill=surface_sun(scene_sky,world_pos,sun)*max(0.,sun.y)*cloud_light(world_pos);
+            let alpine=smoothstep(530.,1610.,world_pos.y-p.terrain_wrap.w+1.);
+            let slope_light=vec3(.096,.099,.109)*(sky_fill+.52*sun_fill);
+            bg=vec4(mix(bg.rgb,slope_light,(.18+.27*alpine)*apron),bg.a);
+        }
     }
     // Restrict ray-based effects and smoke to the retained half-space, just
     // as the terrain prepass does. The underlying simulation is untouched.

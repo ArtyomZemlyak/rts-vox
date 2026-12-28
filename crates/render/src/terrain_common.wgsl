@@ -127,11 +127,18 @@ fn visible_material(q:vec3<i32>, material:u32)->u32 {
     let bit=(cell.x&7u)+8u*((cell.y&7u)+8u*(cell.z&7u));
     return select(material,0u,(bricks[4387200u+addr+(bit>>5u)]&(1u<<(bit&31u)))!=0u);
 }
+// The streaming window is intentionally parked at strategic scale. It
+// must not carve a hole in the distant field, even when it contains
+// valid data from a previous view. Distant depth and shadow tests
+// have to agree about which representation owns each position.
+fn overview_only()->bool {
+    return p.terrain.w< -0.5 && p.distant.w>0.5;
+}
 fn local_contains(pos:vec3<f32>)->bool {
-    return all(pos>=p.terrain_origin.xyz) && all(pos<p.terrain_origin.xyz+p.terrain.xyz);
+    return !overview_only() && all(pos>=p.terrain_origin.xyz) && all(pos<p.terrain_origin.xyz+p.terrain.xyz);
 }
 fn local_contains_safe(pos:vec3<f32>)->bool {
-    return all(pos>=p.terrain_origin.xyz+vec3(0.25)) && all(pos<p.terrain_origin.xyz+p.terrain.xyz-vec3(0.25));
+    return !overview_only() && all(pos>=p.terrain_origin.xyz+vec3(0.25)) && all(pos<p.terrain_origin.xyz+p.terrain.xyz-vec3(0.25));
 }
 fn distant_word(q:vec2<u32>,span:u32)->vec2<u32> {
     let wide=p.distant_bounds.y>255.0;
@@ -164,6 +171,7 @@ fn surface_material(pixel:vec2<i32>)->u32 {
 }
 struct TerrainHit { t:f32, normal:vec3<f32>, material:u32 };
 fn trace_local_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->TerrainHit {
+    if overview_only() {return TerrainHit(limit,vec3(0.,1.,0.),0u);}
     let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
     let aa=(p.terrain_origin.xyz-ro)*inv;
     let bb=(p.terrain_origin.xyz+p.terrain.xyz-ro)*inv;

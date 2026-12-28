@@ -2588,9 +2588,16 @@ pub fn into_mesh(mut b: MeshBuf) -> Mesh {
 
 /// Build a Bevy `Mesh` preserving authored 0..1 UVs (for `VXM2` PBR models).
 pub fn into_pbr_mesh(b: MeshBuf) -> Mesh {
+    // The optional ray scene can encounter this surface long after its
+    // initial upload. Only retain triangle data when a consumer needs it.
+    let usage = if render::gas::water_rays::requested() {
+        RenderAssetUsages::default()
+    } else {
+        RenderAssetUsages::RENDER_WORLD
+    };
     Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
+        usage,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.pos)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.nrm)

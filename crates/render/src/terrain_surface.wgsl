@@ -211,6 +211,7 @@ fn excavation_weight(pos:vec3<f32>)->f32 {
     return smoothstep(0.0,0.82,sum);
 }
 fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->TerrainHit {
+    if overview_only() {return TerrainHit(limit,vec3(0.,1.,0.),0u);}
     if p.world_quality.x<0.5 || any(p.terrain_origin.xyz<vec3(0.0)) || any((vec3<u32>(p.terrain_origin.xyz)&vec3(7u))!=vec3(0u)) || any((vec3<u32>(p.terrain.xyz)&vec3(7u))!=vec3(0u)) || any(p.terrain.xz>vec2(1280.0)) {return trace_local_voxel(ro,rd,limit,shadow,actors);}
     let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
     let lo=p.terrain_origin.xyz;

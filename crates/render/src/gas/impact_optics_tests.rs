@@ -295,5 +295,38 @@ fn clipped_scarp_preserves_the_tangent_when_one_row_is_outside_the_window() {
     assert!(DRAW.contains("if code>=0x100000u {return vec4(0.);}"));
     assert!(DRAW.contains("relief_plane(first,second,cross_h,true)"));
     assert!(DRAW.contains("relief_plane(first,second,cross_h,false)"));
-    assert!(DRAW.contains("local_contains(pos) && cut_light<=.01 && use_survey>.01"));
+    assert!(DRAW.contains("cut_light<=.01 && use_survey>.01"));
+    assert!(DRAW.contains("all(pos.xz>=p.terrain_origin.xz)"));
+    assert!(DRAW.contains("all(pos.xz<p.terrain_origin.xz+p.terrain.xz)"));
+    assert!(DRAW.contains("min(abs(from_floor),abs(p.terrain.y-from_floor))"));
+    // Both representations may own a fragment at the handoff. No
+    // discontinuity in shading support at either vertical clip face.
+    let support = |dy: f32| {
+        let d = dy.abs().min((192. - dy).abs());
+        let t = ((d - 10.) / 18.).clamp(0., 1.);
+        1. - t * t * (3. - 2. * t)
+    };
+    for edge in [0., 192.] {
+        for step in 0..=120 {
+            let d = step as f32 * 0.25;
+            assert_eq!(support(edge + d), support(edge - d));
+            if d <= 10. {
+                assert_eq!(support(edge - d), 1.);
+            } else if d >= 28. {
+                assert_eq!(support(edge - d), 0.);
+            }
+        }
+    }
+    assert!(DRAW.contains("!overview_only() && all(pos.xz>="));
+    assert!(DRAW.contains("if (w.x&65535u)!=0u {return vec4(0.);}"));
+    assert!(DRAW.contains("!distant_natural(w.y&15u) || !distant_natural((w.y>>4u)&15u)"));
+    assert!(DRAW.contains("(w.y&0x7f000000u)!=0u"));
+    let common = include_str!("../terrain_common.wgsl");
+    let surface = include_str!("../terrain_surface.wgsl");
+    let probes = include_str!("../radiance_cache_update.wgsl");
+    assert_eq!(common.matches("return !overview_only() &&").count(), 2);
+    for ray in [common, surface, probes] {
+        assert!(ray.contains("if overview_only() {return TerrainHit(")
+            || ray.contains("if overview_only() {\n        return RcRayHit("));
+    }
 }

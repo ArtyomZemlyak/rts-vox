@@ -5,10 +5,11 @@ use bevy::render::renderer::RenderAdapterInfo;
 use std::collections::BTreeMap;
 
 mod geometry;
-pub use geometry::{Object, Scene, Surface, MAX_FACES, MAX_INSTANCES, REACH};
+pub use geometry::{Coating, Object, Scene, Surface, MAX_FACES, MAX_INSTANCES, REACH};
 
 pub fn requested() -> bool {
-    std::env::var_os("RTS_VOX_RT_WATER").is_some_and(|s| s == "1")
+    super::path_lighting::requested()
+        || std::env::var_os("RTS_VOX_RT_WATER").is_some_and(|s| s == "1")
 }
 
 pub fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> bool {
@@ -42,7 +43,15 @@ pub(super) fn shader(source: &str, objects: &str) -> Option<String> {
     ))
 }
 
-fn layout(stage: ShaderStages) -> BindGroupLayoutDescriptor {
+pub(super) fn surface_stages() -> ShaderStages {
+    let mut stages = ShaderStages::FRAGMENT;
+    if super::path_lighting::requested() {
+        stages |= ShaderStages::COMPUTE;
+    }
+    stages
+}
+
+pub(super) fn layout(stage: ShaderStages) -> BindGroupLayoutDescriptor {
     let mut faces = frag_entry(1, storage_buffer_read_only::<Vec<UVec2>>(false));
     faces.visibility = stage;
     BindGroupLayoutDescriptor::new(
@@ -135,11 +144,11 @@ impl Objects {
         layout: &BindGroupLayout,
         scene: &Scene,
     ) {
-        if Arc::ptr_eq(&self.previous.0, &scene.0) {
+        if self.previous.same_snapshot(scene) {
             return;
         }
         let objects = &scene.0;
-        if objects.is_empty() || objects.len() > MAX_INSTANCES {
+        if (objects.is_empty() && !scene.1) || objects.len() > MAX_INSTANCES {
             *self = Self {
                 previous: scene.clone(),
                 ..default()
@@ -179,7 +188,7 @@ impl Objects {
             label: Some("water instances"),
             flags: AccelerationStructureFlags::PREFER_FAST_BUILD,
             update_mode: AccelerationStructureUpdateMode::Build,
-            max_instances: objects.len() as u32,
+            max_instances: objects.len().max(1) as u32,
         });
         for (i, o) in objects.iter().enumerate() {
             let id = mesh_id(&o.surface);
@@ -217,7 +226,7 @@ impl Objects {
         let data = if let Some(active) = self.current.as_ref().filter(|_| !geometry_changed) {
             active.faces.clone()
         } else {
-            let mut rows = vec![[0u32; 2]; faces];
+            let mut rows = vec![[0u32; 2]; faces.max(1)];
             for (i, o) in objects.iter().enumerate() {
                 rows[i] = [offsets[&mesh_id(&o.surface)], o.tint];
             }
@@ -281,7 +290,7 @@ impl Pass {
             println!("RT_WATER disabled reason=unsupported_device");
             return None;
         }
-        let layout = layout(ShaderStages::FRAGMENT);
+        let layout = layout(surface_stages());
         let mut desc = standard.clone();
         desc.label = Some("water with offscreen opaque reflections".into());
         desc.layout.push(layout.clone());
@@ -317,7 +326,16 @@ impl Pass {
         self.variants.specialize(cache, key)
     }
 
+    // All ray effects consume exactly the same geometry from this frame.
+    // Accessing it from compute does not imply a rendered water pixel.
+    pub(super) fn path_binding(&self) -> Option<&BindGroup> {
+        self.objects.current.as_ref().map(|b| &b.group)
+    }
+
     pub(super) fn binding(&self) -> Option<&BindGroup> {
+        if self.objects.previous.0.is_empty() {
+            return None;
+        }
         let bound = self.objects.current.as_ref()?;
         if self.first.swap(false, std::sync::atomic::Ordering::Relaxed) {
             println!(

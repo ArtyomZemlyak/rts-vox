@@ -921,6 +921,7 @@ fn main() {
                 i += 1;
                 profile_seconds = args[i].parse().expect("profile seconds");
             }
+            "--path-tracing" => render::gas::path_lighting::enable(),
             "--profile-background" => profile_background = true,
             "--mute" => audio_muted = true,
             "--fps-limit" => {
@@ -4505,7 +4506,13 @@ fn sector_frame_with_top(
     )
 }
 
-fn whole_map_frame(size: [u32; 3], ground: i32, offset: Vec3, aspect: f32) -> (Vec3, f32) {
+fn fit_map_frame(
+    size: [u32; 3],
+    ground: i32,
+    offset: Vec3,
+    aspect: f32,
+    drawable: Vec2,
+) -> (Vec3, f32) {
     let aim = Vec3::new(
         size[0] as f32 * 0.5,
         ground as f32 + 18.0,
@@ -4518,17 +4525,31 @@ fn whole_map_frame(size: [u32; 3], ground: i32, offset: Vec3, aspect: f32) -> (V
     let up = rotation * Vec3::Y;
     let mut extent = Vec2::ZERO;
     for x in [0.0, size[0] as f32] {
-        for y in [(ground - 16) as f32, size[1] as f32] {
+        for y in [0.0, size[1] as f32] {
             for z in [0.0, size[2] as f32] {
                 let p = Vec3::new(x, y, z) - aim;
                 extent = extent.max(Vec2::new(right.dot(p), up.dot(p)).abs());
             }
         }
     }
-    (
-        aim,
-        (extent.y * 2.0).max(extent.x * 2.0 / aspect.max(0.1)) + 80.0,
-    )
+    // Top and bottom bars do not consume horizontal space. Fit both
+    // projections independently, keeping the logical focus at ground
+    // level so a subsequent edge pan or zoom retains its anchor.
+    let height = (extent.y * 2.0 + 80.0) / drawable.y.max(0.2);
+    let width = (extent.x * 2.0 / aspect.max(0.1) + 80.0) / drawable.x.max(0.2);
+    (aim, height.max(width))
+}
+
+#[cfg(test)]
+fn whole_map_frame(size: [u32; 3], ground: i32, offset: Vec3, aspect: f32) -> (Vec3, f32) {
+    fit_map_frame(size, ground, offset, aspect, Vec2::ONE)
+}
+
+fn proving_map_offset(zone: usize) -> Vec3 {
+    // Stay on the player's side when switching to the overview. Align
+    // with the valley so that the oblique projection uses the wide axis.
+    let eye_z = if matches!(zone, 0..=2 | 6) { -1110.0 } else { 1110.0 };
+    Vec3::new(0.0, 692.0, eye_z)
 }
 
 #[cfg(test)]
@@ -4799,6 +4820,9 @@ fn framing(
                 if workshop.sector().is_some() {
                     offset.y = 420.0;
                 }
+                let map_only = scene.view == 6 && !workshop.editing && laboratory.is_none()
+                    && world_bindings::proving_ground(layout);
+                let former_map_eye = offset;
                 // Face the open rim of the quarry. The default eye behind
                 // the west wall hides the banks at low pitch. This is only
                 // the starting orbit. Zoom, panning and clearance still apply.
@@ -4808,6 +4832,8 @@ fn framing(
                         0..=2 => Vec3::new(162.0, 692.0, -1110.0),
                         _ => offset,
                     };
+                } else if map_only {
+                    offset = proving_map_offset(workshop.zone);
                 }
                 offset = orbit_offset_mode(
                     offset,
@@ -4829,10 +4855,6 @@ fn framing(
                     |z| sector_frame_with_top(z, offset, aspect, sector_top),
                 );
                 aim = fitted;
-                if scene.view == 6 {
-                    (aim, height) =
-                        whole_map_frame(scene.sim.size(), scene.sim.ground_level(), offset, aspect);
-                }
                 if scene.view == 2 || scene.view == 3 {
                     let id = if scene.view == 3 { 1 } else { 0 };
                     let unit_top = scene
@@ -4902,16 +4924,18 @@ fn framing(
                 let lab_margins = laboratory
                     .as_ref()
                     .and_then(|lab| lab.viewport_margins(viewport));
-                let panel_fraction = lab_margins.map_or(
-                    310.0 * ui_scale / viewport.y.max(1.0),
-                    |[top, bottom, left, right]| {
-                        ((top + bottom) / viewport.y.max(1.0))
-                            .max((left + right) / viewport.x.max(1.0))
-                            .min(0.8)
-                    },
+                let [top, bottom, left, right] = lab_margins.unwrap_or([
+                    72.0 * ui_scale, 238.0 * ui_scale, 0.0, 0.0,
+                ]);
+                let drawable = Vec2::ONE - (Vec2::new(left + right, top + bottom)
+                    / viewport.max(Vec2::ONE)).clamp(Vec2::ZERO, Vec2::splat(0.8));
+                let (whole_aim, full_height) = fit_map_frame(
+                    scene.sim.size(), scene.sim.ground_level(), offset, aspect, drawable,
                 );
-                if scene.view == 1 || scene.view == 6 {
-                    height /= 1.0 - panel_fraction;
+                if scene.view == 6 {
+                    (aim, height) = (whole_aim, full_height);
+                } else if scene.view == 1 {
+                    height /= drawable.min_element();
                 }
                 let screen_up = Transform::from_translation(offset)
                     .looking_at(Vec3::ZERO, Vec3::Y)
@@ -4951,18 +4975,30 @@ fn framing(
                         height * zoom
                     };
                 if scene.view == 1 && height > local_limit * 1.25 {
-                    let (whole_aim, whole_height) =
-                        whole_map_frame(scene.sim.size(), scene.sim.ground_level(), offset, aspect);
-                    let full = whole_height / (1.0 - panel_fraction);
                     let start = local_limit * 1.25;
-                    let t = ((height - start) / (full - start).max(1.0)).clamp(0.0, 1.0);
+                    let t = ((height - start) / (full_height - start).max(1.0)).clamp(0.0, 1.0);
                     let progress = t * t * (3.0 - 2.0 * t);
                     aim = aim.lerp(whole_aim, progress);
                 }
-                let full_height =
-                    whole_map_frame(scene.sim.size(), scene.sim.ground_level(), offset, aspect).1
-                        / (1.0 - panel_fraction);
-                height = height.min(full_height * 1.1);
+                // The first strategic view now fits more tightly. Keep
+                // the previous manual wheel range at the same orbit.
+                let mut zoom_limit = full_height;
+                if height > full_height || profile.camera_tour {
+                    let outer = if map_only {
+                        orbit_offset_mode(
+                            former_map_eye,
+                            workshop.orbit,
+                            workshop.pitch,
+                            false,
+                            scene.sim.battle_mode(),
+                        )
+                    } else { offset };
+                    let prior = fit_map_frame(
+                        scene.sim.size(), scene.sim.ground_level(), outer, aspect, Vec2::ONE,
+                    ).1 / drawable.min_element();
+                    zoom_limit = zoom_limit.max(prior);
+                }
+                height = height.min(zoom_limit * 1.1);
                 let tour = profile.camera_sample(time.elapsed_secs_f64(), scene.sim.size());
                 if let Some(tour) = tour {
                     aim = Vec3::new(
@@ -4970,7 +5006,7 @@ fn framing(
                         scene.sim.ground_level() as f32 + 18.0,
                         tour.focus.y,
                     );
-                    height = tour.height.min(full_height * 1.1);
+                    height = tour.height.min(zoom_limit * 1.1);
                 }
                 // The nuclear test range's default overview follows the rising
                 // cloud. Explicit views, zoom and pan keep the player's framing.

@@ -1,0 +1,773 @@
+//! Optional hybrid path lighting for the same opaque prepass as terrain,
+//! water and mesh GI. The ordinary GI pass remains valid on every frame.
+//! Only a completed trace + denoise redirects later readers.
+use super::*;
+use bevy::render::renderer::RenderAdapterInfo;
+use std::sync::OnceLock;
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Select before creating the Bevy app so geometry extraction and device
+/// selection agree about whether we need the shared ray scene.
+pub fn enable() {
+    ENABLED.store(true, Ordering::Relaxed);
+}
+
+pub fn requested() -> bool {
+    static FROM_ENV: OnceLock<bool> = OnceLock::new();
+    ENABLED.load(Ordering::Relaxed)
+        || *FROM_ENV.get_or_init(|| std::env::var_os("RTS_VOX_PT").is_some_and(|s| s == "1"))
+}
+
+pub(super) struct Programs {
+    trace: Handle<Shader>,
+    denoise: Handle<Shader>,
+}
+
+pub(super) fn shaders(
+    assets: &mut Assets<Shader>,
+    common: &str,
+    shadow: &str,
+    gi: &str,
+    sky: &str,
+) -> Option<Programs> {
+    if !requested() {
+        return None;
+    }
+    let source = world_shader_source;
+    let rc = source(
+        "radiance_cache_update.wgsl",
+        include_str!("../radiance_cache_update.wgsl"),
+    );
+    let pt = source("path_lighting.wgsl", include_str!("../path_lighting.wgsl"));
+    let filter = source("path_filter.wgsl", include_str!("../path_filter.wgsl"));
+    let Some(program) = path_source::compose(common, shadow, gi, sky, &rc, &pt) else {
+        println!("PT_LIGHT disabled reason=incompatible_sources");
+        return None;
+    };
+    Some(Programs {
+        trace: assets.add(Shader::from_wgsl(program, "render/src/path_lighting.wgsl")),
+        denoise: assets.add(Shader::from_wgsl(
+            format!("{common}\n{gi}\n{filter}"),
+            "render/src/path_filter.wgsl",
+        )),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Budget {
+    segments: u32,
+    samples: u32,
+    stride: u32,
+}
+
+impl Budget {
+    fn new() -> Self {
+        let read = |key, default, max| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(default)
+                .clamp(1, max)
+        };
+        Self {
+            segments: read("RTS_VOX_PT_STEPS", 2, 2),
+            samples: read("RTS_VOX_PT_SPP", 1, 4),
+            stride: read("RTS_VOX_PT_STRIDE", 2, 4),
+        }
+    }
+
+    // One lane per (possibly incomplete) tile. A receiver can query the
+    // sun, each segment and its solar visibility, and one combat light.
+    // Increase sparsity before reducing SPP. Never request an unbounded
+    // dispatch when switching from a small window to a UHD monitor.
+    fn cost(self, size: UVec2) -> u64 {
+        u64::from(size.x.div_ceil(self.stride))
+            * u64::from(size.y.div_ceil(self.stride))
+            * u64::from(1 + self.samples * (2 * self.segments + 1))
+    }
+
+    fn bounded(mut self, size: UVec2) -> Option<Self> {
+        if size.min_element() == 0 || u64::from(size.x) * u64::from(size.y) > 1_280_000 {
+            return None;
+        }
+        while self.cost(size) > 450_000 {
+            if self.stride < 4 {
+                self.stride += 1;
+            } else if self.samples > 1 {
+                self.samples -= 1;
+            } else {
+                return None;
+            }
+        }
+        Some(self)
+    }
+}
+
+fn trace_layout() -> BindGroupLayoutDescriptor {
+    let filtered = TextureSampleType::Float { filterable: true };
+    let output = || texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly);
+    let read = || storage_buffer_read_only::<Vec<u32>>(false);
+    BindGroupLayoutDescriptor::new(
+        "live path lighting",
+        &[
+            comp_entry(2, texture_depth_2d()),
+            comp_entry(3, uniform_buffer::<GasParams>(false)),
+            comp_entry(5, read()),
+            comp_entry(6, texture_2d(filtered)),
+            comp_entry(7, read()),
+            comp_entry(11, uniform_buffer::<GpuLights>(true)),
+            comp_entry(
+                13,
+                storage_buffer_read_only::<radiance_cache::GpuCombatLightBuffer>(false),
+            ),
+            comp_entry(15, output()),
+            comp_entry(16, output()),
+            comp_entry(21, texture_2d(TextureSampleType::Uint)),
+            comp_entry(24, texture_2d_array(filtered)),
+            comp_entry(26, texture_2d_array(filtered)),
+            comp_entry(28, sampler(SamplerBindingType::Filtering)),
+            comp_entry(34, texture_2d_array(filtered)),
+            comp_entry(35, texture_2d(filtered)),
+            comp_entry(36, texture_cube(filtered)),
+            comp_entry(37, sampler(SamplerBindingType::Filtering)),
+            comp_entry(38, uniform_buffer::<WorldSky>(false)),
+            comp_entry(40, texture_2d(filtered)),
+            comp_entry(41, read()),
+            comp_entry(42, texture_3d(filtered)),
+            comp_entry(43, texture_3d(filtered)),
+            comp_entry(44, sampler(SamplerBindingType::Filtering)),
+            comp_entry(
+                47,
+                uniform_buffer::<radiance_cache::RadianceCacheParams>(false),
+            ),
+            comp_entry(48, uniform_buffer::<UVec4>(false)),
+        ],
+    )
+}
+
+#[derive(Clone, Copy, ShaderType, Default)]
+struct Reprojection {
+    previous_clip: Mat4,
+    previous_world: Mat4,
+    // Full dimensions, maximum sample count (0 disables history), max age.
+    extent: UVec4,
+    // Tile span, Bevy volume share, spatial radius cap, samples per lane.
+    flags: UVec4,
+}
+
+fn filter_layout(temporal: bool) -> BindGroupLayoutDescriptor {
+    let input = || texture_2d(TextureSampleType::Float { filterable: false });
+    let output = || texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly);
+    let mut entries = vec![
+        comp_entry(3, uniform_buffer::<GasParams>(false)),
+        comp_entry(8, input()),
+        comp_entry(9, input()),
+        comp_entry(10, input()),
+        comp_entry(11, input()),
+        comp_entry(12, input()),
+        comp_entry(15, output()),
+        comp_entry(16, output()),
+        comp_entry(49, uniform_buffer::<Reprojection>(false)),
+    ];
+    if temporal {
+        entries.extend([
+            comp_entry(2, texture_depth_2d()),
+            comp_entry(6, input()),
+            comp_entry(
+                17,
+                texture_storage_2d(TextureFormat::Rgba32Float, StorageTextureAccess::WriteOnly),
+            ),
+            comp_entry(21, texture_2d(TextureSampleType::Uint)),
+        ]);
+    }
+    BindGroupLayoutDescriptor::new(
+        if temporal {
+            "path reprojection"
+        } else {
+            "path spatial resolve"
+        },
+        &entries,
+    )
+}
+
+// Float32 for depth and encoded normals. Retain the source texture for
+// each view on both backends, including during a resize.
+struct Field {
+    _texture: Texture,
+    view: TextureView,
+}
+
+struct Pair {
+    sky: Field,
+    bounce: Field,
+}
+struct Layer {
+    light: Pair,
+    guide: Field,
+}
+struct Images {
+    dims: UVec2,
+    raw: Pair,
+    history: [Layer; 2],
+    filtered: Pair,
+}
+impl Images {
+    fn allocate(device: &RenderDevice, dims: UVec2) -> Self {
+        let field = |name: &'static str, format| {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some(name),
+                size: Extent3d {
+                    width: dims.x,
+                    height: dims.y,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            Field {
+                _texture: texture,
+                view,
+            }
+        };
+        let pair = || Pair {
+            sky: field("path sky and sun", TextureFormat::Rgba16Float),
+            bounce: field("path indirect and weight", TextureFormat::Rgba16Float),
+        };
+        let layer = || Layer {
+            light: pair(),
+            guide: field("path depth normal material age", TextureFormat::Rgba32Float),
+        };
+        Self {
+            dims,
+            raw: pair(),
+            history: [layer(), layer()],
+            filtered: pair(),
+        }
+    }
+}
+
+// Keep topology and time separate. Reprojection handles a translating
+// camera. A new level, excavation, weather cut or an interrupted chain
+// must not inherit light from a previous surface at the same pixel.
+#[derive(Clone, Copy, PartialEq)]
+struct Epoch {
+    entity: Entity,
+    full_size: UVec2,
+    generation: u64,
+    terrain: u64,
+    props: u64,
+    flash: u32,
+    parked: bool,
+    rc_mode: (bool, bool),
+    sun: Vec4,
+    key: Vec4,
+    sky: Vec4,
+}
+
+struct Previous {
+    epoch: Epoch,
+    geometry: water_rays::Scene,
+    combat: bool,
+    clip: Mat4,
+    world: Mat4,
+    index: u32,
+}
+impl Previous {
+    fn history(&self, epoch: Epoch, input: &GasInput, combat: bool, cycle: u32) -> (u32, u32) {
+        if self.epoch != epoch {
+            return (0, 0);
+        }
+        // New light sources and transforms invalidate the old irradiance
+        // earlier than the geometry. Restrict shadow trails to a few frames.
+        if self.combat || combat {
+            return (2, 2);
+        }
+        if !self.geometry.same_snapshot(&input.water_objects) {
+            return (3, 3);
+        }
+        (20, 2 * cycle)
+    }
+}
+
+struct Kernel {
+    layout: BindGroupLayoutDescriptor,
+    id: CachedComputePipelineId,
+}
+
+pub(super) struct Pass {
+    budget: Budget,
+    trace: Kernel,
+    temporal: Kernel,
+    spatial: Kernel,
+    state: UniformBuffer<UVec4>,
+    reprojection: UniformBuffer<Reprojection>,
+    images: Option<Images>,
+    previous: Option<Previous>,
+    dispatched: bool,
+    status: Option<&'static str>,
+}
+
+impl Pass {
+    pub(super) fn new(
+        device: &RenderDevice,
+        adapter: &RenderAdapterInfo,
+        cache: &PipelineCache,
+        programs: Option<&Programs>,
+    ) -> Option<Self> {
+        let programs = programs?;
+        let limits = device.limits();
+        if !water_rays::supported(device, adapter)
+            || limits.max_storage_textures_per_shader_stage < 3
+            || limits.max_sampled_textures_per_shader_stage < 11
+            || limits.max_uniform_buffers_per_shader_stage < 5
+            || limits.max_bindings_per_bind_group < 50
+        {
+            println!("PT_LIGHT disabled reason=unsupported_device");
+            return None;
+        }
+        let kernel = |name: &'static str,
+                      entry: &'static str,
+                      shader: &Handle<Shader>,
+                      layout: BindGroupLayoutDescriptor,
+                      ray: bool| {
+            let mut layouts = vec![layout.clone()];
+            if ray {
+                layouts.push(water_rays::layout(water_rays::surface_stages()));
+            }
+            let id = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                label: Some(name.into()),
+                layout: layouts,
+                shader: shader.clone(),
+                entry_point: Some(entry.into()),
+                ..default()
+            });
+            Kernel { layout, id }
+        };
+        Some(Self {
+            budget: Budget::new(),
+            trace: kernel(
+                "trace opaque indirect",
+                path_source::ENTRY,
+                &programs.trace,
+                trace_layout(),
+                true,
+            ),
+            temporal: kernel(
+                "reproject paths",
+                "accumulate",
+                &programs.denoise,
+                filter_layout(true),
+                false,
+            ),
+            spatial: kernel(
+                "resolve paths",
+                "resolve",
+                &programs.denoise,
+                filter_layout(false),
+                false,
+            ),
+            state: default(),
+            reprojection: default(),
+            images: None,
+            previous: None,
+            dispatched: false,
+            status: None,
+        })
+    }
+
+    pub(super) fn begin_frame(&mut self) {
+        if !self.dispatched {
+            self.previous = None;
+        }
+        self.dispatched = false;
+    }
+
+    fn fallback(&mut self, reason: &'static str) {
+        if self.status != Some(reason) {
+            println!("PT_LIGHT fallback reason={reason}");
+        }
+        self.status = Some(reason);
+        self.previous = None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode(
+    ctx: &mut RenderContext,
+    pipeline: &mut Pipeline,
+    rc: &radiance_cache::RadianceCache,
+    input: &GasInput,
+    cache: &PipelineCache,
+    queue: &RenderQueue,
+    lights: &LightMeta,
+    offset: &ViewLightsUniformOffset,
+    entity: Entity,
+    depth: &TextureView,
+    normals: &TextureView,
+    transmission: &TextureView,
+    irradiance: &TextureView,
+    pbr: &terrain_pbr::TerrainPbrGpu,
+) {
+    let Some(pt) = pipeline.paths.as_mut() else {
+        return;
+    };
+    let targets = pipeline.half_targets.as_mut().expect("prepared GI targets");
+    targets.filtered = None;
+    let p = pipeline.uniform.get();
+    // A second view would see the last write to a shared queue uniform.
+    if pt.dispatched {
+        return;
+    }
+    if !input.terrain_valid
+        || p.look.y != 0.
+        || p.world_quality.x < 0.5
+        || p.section.truncate().length_squared() > 0.5
+    {
+        pt.fallback("diagnostic_or_incomplete");
+        return;
+    }
+    let Some(scene) = pipeline.ray_water.as_ref().and_then(|rt| rt.path_binding()) else {
+        pt.fallback("missing_scene");
+        return;
+    };
+    let (Some(trace), Some(temporal), Some(spatial)) = (
+        cache.get_compute_pipeline(pt.trace.id),
+        cache.get_compute_pipeline(pt.temporal.id),
+        cache.get_compute_pipeline(pt.spatial.id),
+    ) else {
+        pt.fallback("compiling");
+        return;
+    };
+    let dims = targets.gi_dims;
+    let Some(budget) = pt.budget.bounded(dims) else {
+        pt.fallback("view_budget");
+        return;
+    };
+    let device = ctx.render_device();
+    let size = UVec2::new(targets.full_size.width, targets.full_size.height);
+    if pt.images.as_ref().is_none_or(|t| t.dims != dims) {
+        pt.images = Some(Images::allocate(device, dims));
+        pt.previous = None;
+        pt.status = None;
+    }
+    let img = pt.images.as_ref().expect("path targets");
+    let flags = rc.params_uniform.get().frame_flags;
+    let epoch = Epoch {
+        entity,
+        full_size: size,
+        generation: input.combat_lights.generation,
+        terrain: input.terrain_revision,
+        props: input.prop_revision,
+        flash: input.combat_lights.spike_counter,
+        parked: input.distant_only,
+        rc_mode: (flags.x != 0, flags.w != 0),
+        sun: p.sun,
+        key: p.key_rgb,
+        sky: p.sky,
+    };
+    let combat = rc.active_combat_lights != 0;
+    let (cap, age) = pt.previous.as_ref().map_or((0, 0), |last| {
+        last.history(epoch, input, combat, budget.stride * budget.stride)
+    });
+    let index = pt
+        .previous
+        .as_ref()
+        .filter(|_| cap > 0)
+        .map_or(0, |t| t.index.wrapping_add(1));
+    let prev = pt.previous.as_ref();
+    let dest = &img.history[(index & 1) as usize];
+    let history = &img.history[((index ^ 1) & 1) as usize];
+    pt.state.set(UVec4::new(
+        index,
+        budget.segments,
+        budget.samples,
+        budget.stride,
+    ));
+    pt.state.write_buffer(device, queue);
+    pt.reprojection.set(Reprojection {
+        previous_clip: prev.map_or(p.clip_from_world, |old| old.clip),
+        previous_world: prev.map_or(p.world_from_clip, |old| old.world),
+        extent: UVec4::new(size.x, size.y, cap, age),
+        flags: UVec4::new(budget.stride, flags.w, 2, budget.samples),
+    });
+    pt.reprojection.write_buffer(device, queue);
+
+    let ray_group = device.create_bind_group(
+        "opaque path lighting",
+        &cache.get_bind_group_layout(&pt.trace.layout),
+        &[
+            bg_entry(2, depth),
+            bg_entry(3, pipeline.uniform.binding().unwrap()),
+            bg_entry(5, pipeline.terrain.as_entire_binding()),
+            bg_entry(6, normals),
+            bg_entry(7, pipeline.bricks.buffer.as_entire_binding()),
+            bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
+            bg_entry(13, rc.combat_lights_buf.as_entire_binding()),
+            bg_entry(15, &img.raw.sky.view),
+            bg_entry(16, &img.raw.bounce.view),
+            bg_entry(21, &targets.surface_id),
+            bg_entry(24, &pbr.albedo_h_view),
+            bg_entry(26, &pbr.rough_ao_view),
+            bg_entry(28, &pbr.sampler),
+            bg_entry(34, &pipeline.range_ground),
+            bg_entry(35, transmission),
+            bg_entry(36, irradiance),
+            bg_entry(37, &pipeline.sky_filter),
+            bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
+            bg_entry(40, &pipeline.clouds.0),
+            bg_entry(41, pipeline.distant_mip.buffer.as_entire_binding()),
+            bg_entry(42, &rc.l0_curr_view),
+            bg_entry(43, &rc.l1_curr_view),
+            bg_entry(44, &rc.toroidal_sampler),
+            bg_entry(47, rc.params_uniform.binding().unwrap()),
+            bg_entry(48, pt.state.binding().unwrap()),
+        ],
+    );
+    let temporal_group = device.create_bind_group(
+        "path temporal reuse",
+        &cache.get_bind_group_layout(&pt.temporal.layout),
+        &[
+            bg_entry(2, depth),
+            bg_entry(3, pipeline.uniform.binding().unwrap()),
+            bg_entry(6, normals),
+            bg_entry(8, &img.raw.sky.view),
+            bg_entry(9, &img.raw.bounce.view),
+            bg_entry(10, &history.light.sky.view),
+            bg_entry(11, &history.light.bounce.view),
+            bg_entry(12, &history.guide.view),
+            bg_entry(15, &dest.light.sky.view),
+            bg_entry(16, &dest.light.bounce.view),
+            bg_entry(17, &dest.guide.view),
+            bg_entry(21, &targets.surface_id),
+            bg_entry(49, pt.reprojection.binding().unwrap()),
+        ],
+    );
+    let spatial_group = device.create_bind_group(
+        "path spatial resolve",
+        &cache.get_bind_group_layout(&pt.spatial.layout),
+        &[
+            bg_entry(3, pipeline.uniform.binding().unwrap()),
+            bg_entry(8, &targets.gi_sky_view),
+            bg_entry(9, &targets.gi_bounce_view),
+            bg_entry(10, &dest.light.sky.view),
+            bg_entry(11, &dest.light.bounce.view),
+            bg_entry(12, &dest.guide.view),
+            bg_entry(15, &img.filtered.sky.view),
+            bg_entry(16, &img.filtered.bounce.view),
+            bg_entry(49, pt.reprojection.binding().unwrap()),
+        ],
+    );
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    for (name, kernel, group, ray) in [
+        ("path-trace", trace, &ray_group, true),
+        ("path-reproject", temporal, &temporal_group, false),
+        ("path-resolve", spatial, &spatial_group, false),
+    ] {
+        let span = diagnostics.time_span(ctx.command_encoder(), name);
+        {
+            let mut compute = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some(name),
+                    timestamp_writes: None,
+                });
+            compute.set_pipeline(kernel);
+            if ray {
+                compute.set_bind_group(0, group, &[offset.offset]);
+                compute.set_bind_group(1, scene, &[]);
+            } else {
+                compute.set_bind_group(0, group, &[]);
+            }
+            compute.dispatch_workgroups(dims.x.div_ceil(8), dims.y.div_ceil(8), 1);
+        }
+        span.end(ctx.command_encoder());
+    }
+    targets.filtered = Some((
+        img.filtered.sky.view.clone(),
+        img.filtered.bounce.view.clone(),
+    ));
+    pt.previous = Some(Previous {
+        epoch,
+        geometry: input.water_objects.clone(),
+        combat,
+        clip: p.clip_from_world,
+        world: p.world_from_clip,
+        index,
+    });
+    pt.dispatched = true;
+    if pt.status != Some("tracing") {
+        println!("PT_LIGHT pass=path_trace+temporal+spatial size={}x{} steps={} spp={} stride={} query_ceiling={}",dims.x,dims.y,budget.segments,budget.samples,budget.stride,budget.cost(dims));
+        pt.status = Some("tracing");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn path_lighting_filter_shader_reaches_only_its_declared_resources() {
+        let src = concat!(
+            include_str!("../terrain_common.wgsl"),
+            "\n",
+            include_str!("../terrain_surface.wgsl"),
+            "\n",
+            include_str!("../voxel_gi_common.wgsl"),
+            "\n",
+            include_str!("../path_filter.wgsl")
+        );
+        let module = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        assert_eq!(module.entry_points.len(), 2);
+        for (i, entry) in module.entry_points.iter().enumerate() {
+            assert_eq!(entry.workgroup_size, [8, 8, 1]);
+            assert_eq!(entry.stage, naga::ShaderStage::Compute);
+            let uses = info.get_entry_point(i);
+            let mut used = Vec::new();
+            for (id, var) in module.global_variables.iter() {
+                if uses[id].is_empty() {
+                    continue;
+                }
+                let Some(slot) = &var.binding else {
+                    continue;
+                };
+                assert_eq!(slot.group, 0);
+                if slot.binding == 49 {
+                    let naga::TypeInner::Struct { span, .. } = module.types[var.ty].inner else {
+                        panic!()
+                    };
+                    assert_eq!(u64::from(span), Reprojection::min_size().get());
+                }
+                used.push(slot.binding);
+            }
+            used.sort_unstable();
+            let temporal = match entry.name.as_str() {
+                "accumulate" => true,
+                "resolve" => false,
+                _ => panic!(),
+            };
+            let mut declared: Vec<u32> = filter_layout(temporal)
+                .entries
+                .iter()
+                .map(|e| e.binding)
+                .collect();
+            declared.sort_unstable();
+            assert_eq!(used, declared);
+        }
+    }
+
+    #[test]
+    fn path_lighting_budget_bounds_odd_tiles_and_resize() {
+        for segments in 1..=2 {
+            for samples in 1..=4 {
+                for stride in 1..=4 {
+                    let b = Budget {
+                        segments,
+                        samples,
+                        stride,
+                    };
+                    for size in [
+                        UVec2::ONE,
+                        UVec2::new(768, 432),
+                        UVec2::new(961, 541),
+                        UVec2::new(1280, 720),
+                        UVec2::new(1201, 966),
+                    ] {
+                        let actual = b.bounded(size).expect("native resolution");
+                        assert!(actual.stride >= stride && actual.stride <= 4);
+                        assert!(actual.samples <= samples && actual.samples >= 1);
+                        assert_eq!(actual.segments, segments);
+                        assert!(actual.cost(size) <= 450_000);
+                    }
+                    assert!(b.bounded(UVec2::MAX).is_none());
+                    assert!(b.bounded(UVec2::ZERO).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn path_lighting_history_expires_on_terrain_flash_and_scene_change() {
+        let mut input = GasInput::default();
+        let epoch = Epoch {
+            entity: Entity::PLACEHOLDER,
+            full_size: UVec2::new(1600, 900),
+            generation: 3,
+            terrain: 2,
+            props: 5,
+            flash: 11,
+            parked: false,
+            rc_mode: (true, true),
+            sun: Vec4::ONE,
+            key: Vec4::ONE,
+            sky: Vec4::ONE,
+        };
+        let prior = Previous {
+            epoch,
+            geometry: input.water_objects.clone(),
+            combat: false,
+            clip: Mat4::IDENTITY,
+            world: Mat4::IDENTITY,
+            index: 14,
+        };
+        assert_eq!(prior.history(epoch, &input, false, 4), (20, 8));
+        assert_eq!(prior.history(epoch, &input, true, 4), (2, 2));
+        for change in [
+            Epoch {
+                generation: 4,
+                ..epoch
+            },
+            Epoch {
+                terrain: 3,
+                ..epoch
+            },
+            Epoch { props: 6, ..epoch },
+            Epoch { flash: 12, ..epoch },
+            Epoch {
+                parked: true,
+                ..epoch
+            },
+            Epoch {
+                rc_mode: (true, false),
+                ..epoch
+            },
+            Epoch {
+                full_size: UVec2::new(1600, 901),
+                ..epoch
+            },
+            Epoch {
+                sun: Vec4::Y,
+                ..epoch
+            },
+        ] {
+            assert_eq!(prior.history(change, &input, false, 4), (0, 0));
+        }
+        input.water_objects.terrain_only();
+        assert_eq!(prior.history(epoch, &input, false, 4), (3, 3));
+    }
+
+    #[test]
+    fn path_lighting_confidence_preserves_the_material_code() {
+        // Half-precision ULP is at most 1/128 throughout this range.
+        for m in 0..16 {
+            for k in 0..=100 {
+                let v = m as f32 + 0.25 * k as f32 / 100.;
+                let packed = (v * 128.).round() / 128.;
+                assert_eq!(packed.round() as u32, m);
+                assert!(((packed - m as f32) * 4. - k as f32 / 100.).abs() <= 1. / 64. + 1e-6);
+            }
+        }
+    }
+}

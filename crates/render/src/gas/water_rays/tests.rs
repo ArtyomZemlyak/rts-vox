@@ -39,7 +39,7 @@ fn missing_or_degenerate_faces_do_not_shift_the_hardware_primitive_index() {
         surface.vertices,
         [[2., -2., 0.], [0., 2., 0.], [-2., -2., 0.]]
     );
-    assert_eq!(surface.faces[0], [0x007f0000, 0xffffffff]);
+    assert_eq!(surface.faces[0], [0x147f0000, 0x00ffffff]);
     m.insert_indices(Indices::U32(vec![0, 1, 23]));
     assert!(Surface::read(&m).is_none());
     m.insert_indices(Indices::U32(vec![0, 1, 2, 2]));
@@ -306,4 +306,58 @@ fn reflected_triangle_moves_reuses_blas_and_retires_on_vulkan() {
     scene.set(Vec::new());
     objects.prepare(&device, &queue, &bind, &scene);
     assert!(objects.current.is_none() && objects.meshes.is_empty());
+    scene.terrain_only();
+    objects.prepare(&device, &queue, &bind, &scene);
+    read(&objects, [Vec3::ZERO; 3]);
+    assert!(objects.meshes.is_empty());
+    scene.set(Vec::new());
+    objects.prepare(&device, &queue, &bind, &scene);
+    assert!(objects.current.is_none());
+}
+
+#[test]
+fn material_samples_follow_each_indexed_triangle() {
+    use bevy::mesh::Indices;
+    let mut m = tri();
+    m.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        vec![[0.9f32, 0.1], [0.8, 0.4], [0.95, 0.9]],
+    );
+    m.insert_indices(Indices::U16(vec![1, 0, 2]));
+    let surface =
+        Surface::read_painted(&m, |p| if p.x > 0.75 { Vec3::Y } else { Vec3::X }).unwrap();
+    assert_eq!(surface.faces[0][1].to_le_bytes(), [0, 255, 0, 0]);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[f32::NAN, 0.]; 3]);
+    assert!(Surface::read_painted(&m, |_| Vec3::X).is_none());
+}
+
+#[test]
+fn secondary_material_packing_reserves_zero_for_missing_data() {
+    let coat = Coating {
+        rgb: Vec3::new(1., 0.25, 0.),
+        roughness: 0.25,
+        metallic: 0.7,
+        emission: 4.,
+    };
+    let mut m = tri();
+    let s = Surface::read_coated(&m, coat, |_| unreachable!()).unwrap();
+    let [n, rgb] = s.faces[0];
+    assert_eq!(n >> 24, 8 | (5 << 5));
+    assert_eq!(n & 0x00ff_ffff, 0x007f0000);
+    assert_eq!(rgb.to_le_bytes(), [255, 128, 0, 128]);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.4f32, 0.2]; 3]);
+    let high = Surface::read_coated(&m, coat, |_| Coating {
+        emission: 999.,
+        roughness: 0.,
+        metallic: 0.,
+        ..coat
+    })
+    .unwrap();
+    assert_eq!(high.faces[0][0] >> 24, 1);
+    assert_eq!(high.faces[0][1] >> 24, 255);
+    assert!(Surface::read_coated(&m, coat, |_| Coating {
+        metallic: f32::NAN,
+        ..coat
+    })
+    .is_none());
 }

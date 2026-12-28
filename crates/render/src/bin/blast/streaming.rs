@@ -115,6 +115,10 @@ pub(super) fn map_scale(
     }
 }
 
+fn suspend_window(map: bool, height: Option<f32>, prefetch: f32) -> bool {
+    map && height.is_some_and(|h| h > prefetch)
+}
+
 // The expensive batch may stay warm beyond tactical zoom. Finish
 // handing crowns to the map renderer before the *return* boundary so
 // the same projection has the same owner from both zoom directions.
@@ -875,7 +879,8 @@ pub fn camera(
     // per edge (< 1.5 px across their 45-degree diagonal); suspend streaming so
     // whole-map pans cost nothing. Below `prefetch_limit`, keep `stream.map_scale`
     // for far-plane framing while pre-staging the 1x1 voxel window around focus.
-    if at_map_scale && viewport_height.is_some_and(|h| h > prefetch_limit) {
+    gas.distant_only = suspend_window(at_map_scale, viewport_height, prefetch_limit);
+    if gas.distant_only {
         work.measure(3, || {
             stream.allocation = None;
             if let Some(job) = stream.job.take() {
@@ -1173,6 +1178,14 @@ pub(super) fn bench(sim: &BlastRange, gas: &GasInput, focus: [i32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_window_resumes_on_approach_and_in_perspective() {
+        assert!(suspend_window(true, Some(7200.), 6000.));
+        assert!(!suspend_window(false, Some(7200.), 6000.));
+        assert!(!suspend_window(true, Some(6000.), 6000.));
+        assert!(!suspend_window(true, None, 6000.));
+    }
 
     #[cfg(test)]
     #[test]

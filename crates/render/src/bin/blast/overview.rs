@@ -611,6 +611,52 @@ mod tests {
         }
     }
     #[test]
+    fn survey_frame_uses_each_axis_and_keeps_all_eight_corners_out_of_the_hud() {
+        let size = [10000, 1024, 10000];
+        for zone in [0, 1, 3, 6] {
+            let start = proving_map_offset(zone);
+            assert_eq!(start.z.is_sign_negative(), matches!(zone, 0..=2 | 6));
+            for (width, height) in [(1280.,720.),(1600.,900.),(1920.,1080.),(2560.,1080.),(1024.,1024.),(1000.,1440.)] {
+                let viewport = Vec2::new(width,height);
+                let scale = panel::hud::scale(viewport);
+                let aspect = width/height;
+                for [top,bottom,left,right] in [
+                    [72.*scale,238.*scale,0.,0.],
+                    [68.,128.,265.,140.],
+                ] {
+                    let room = Vec2::ONE - Vec2::new(left+right,top+bottom)/viewport;
+                    for (yaw,pitch) in [(0.,0.),(0.7,-0.3),(1.6,0.2),(3.8,0.6)] {
+                        let offset=orbit_offset_mode(start,yaw,pitch,false,true);
+                        let (aim,span)=fit_map_frame(size,272,offset,aspect,room);
+                        let rotation=Transform::from_translation(offset).looking_at(Vec3::ZERO,Vec3::Y).rotation;
+                        let up=rotation*Vec3::Y;
+                        let across=rotation*Vec3::X;
+                        let centre=Vec2::new(width+left-right,height+top-bottom)*0.5;
+                        for x in [0.,10000.] {
+                            for y in [0.,1024.] {
+                                for z in [0.,10000.] {
+                                    let delta=Vec3::new(x,y,z)-aim;
+                                    let xy=centre+Vec2::new(delta.dot(across),-delta.dot(up))*height/span;
+                                    assert!(xy.x>=left&&xy.x<=width-right, "horizontal {xy:?}");
+                                    assert!(xy.y>=top&&xy.y<=height-bottom, "vertical {xy:?}");
+                                }
+                            }
+                        }
+                        if width==1920. && top==72. && yaw==0. {
+                            let area=1e8 * offset.normalize().y / (span*span*aspect);
+                            assert!((0.34..0.36).contains(&area),"{area}");
+                        }
+                        if width==1000. && yaw==0. && left==0. {
+                            let horizontal=span*aspect;
+                            assert!(horizontal>=10000. && horizontal<10100., "{horizontal}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn full_map_fits_at_each_orbit_and_pitch() {
         let size = [10_000, 192, 10_000];
         let aspect = 16.0 / 9.0;
