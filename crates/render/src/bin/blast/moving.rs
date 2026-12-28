@@ -78,6 +78,19 @@ pub struct Visual {
 }
 
 impl Visual {
+    /// Final render-space hull, after the same Hermite blend as the witnesses.
+    /// A link must not reuse a pose from a previous scene or a recycled unit.
+    pub(super) fn displayed_hull(
+        &self,
+        id: usize,
+        kind: RangeUnitKind,
+        generation: u64,
+    ) -> Option<(Vec3, Quat)> {
+        let stamp = self.pose_caches.get(id)?.stamp.as_ref()?;
+        let frame = self.frame_poses.get(id)?;
+        (stamp.generation == generation && stamp.kind == kind).then_some((frame.pos, frame.hull))
+    }
+
     /// Pack live opaque-vehicle kinematics (`track_distance`, `load_heat`, `hull_base_y = 0.0`)
     /// into the shared `@binding(109)` slot (`layered_mode < 1.5`), or return
     /// [`render::model::armor_ext::SHIELD_IMPACT_IDLE`] for non-vehicles / out-of-range units.

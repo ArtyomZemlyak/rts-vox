@@ -9,6 +9,8 @@
 //!   `sim.tank_fill(id)` without mutating simulation state.
 //! - Player interactions commit exclusively via authoritative `Command::*`.
 
+#[path = "rail/coupler.rs"]
+mod coupler;
 #[path = "rail/turnout.rs"]
 mod turnout;
 
@@ -316,6 +318,7 @@ pub fn install(app: &mut App) {
                 sync_rail_meshes
                     .run_if(frontend::in_session)
                     .after(advance),
+                coupler::sync.after(moving::animate),
                 sync_rail_hoppers
                     .run_if(frontend::in_session)
                     .after(moving::animate),
@@ -2388,7 +2391,7 @@ fn handle_rail_planner_input(
 mod tests {
     use super::*;
 
-    fn assert_strictly_outward_winding(buf: &RawTriBuf, label: &str) {
+    pub(super) fn assert_strictly_outward_winding(buf: &RawTriBuf, label: &str) {
         assert!(!buf.indices.is_empty(), "{label} emitted zero triangles");
         for tri in buf.indices.chunks_exact(3) {
             let v0 = Vec3::from_array(buf.positions[tri[0] as usize]);
