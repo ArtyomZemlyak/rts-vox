@@ -30,7 +30,7 @@ const TEAM_TINT_FLAG: u8 = 1;
 pub const ENERGY_SHIELD_FLAG: u8 = 2;
 /// Vertices emitted per exposed breach face (1 recessed bulkhead + 4 torn-armor lip quads).
 const SCAR_FACE_VERTS: usize = 20;
-const SCAR_FACE_QUADS: usize = 5;
+pub(super) const SCAR_FACE_QUADS: usize = 5;
 
 pub struct PbrTextures {
     /// Present only on v2. First three slots then carry KTX2, in the same order as v1.

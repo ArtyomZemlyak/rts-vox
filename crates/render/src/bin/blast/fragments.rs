@@ -1,6 +1,7 @@
 //! Read-only view of actual matter; no lifetime, random velocity or gravity here.
 use super::*;
 use render::model::pbr_cut::Surface as MaterialSurface;
+use render::model::polygon::series::rolling;
 use bevy::platform::collections::HashMap;
 use std::collections::BTreeMap;
 #[path = "fragments/batches.rs"]
@@ -149,7 +150,7 @@ fn section_geometry(
         let kind = section_kind(chunk, unit.kind);
         // A rebuilt train may carry more lanes than the stock example. A
         // preserved wreck retains its own layout even after a later refit.
-        let source = render::model::polygon::series::rolling::original(
+        let source = rolling::original(
             kind, chunk.body.as_deref().unwrap_or(&unit.body),
         ).unwrap_or(stock);
         (source, if polygonal { SectionArt::Equipped(kind) } else { SectionArt::Stock(kind) })
@@ -367,6 +368,23 @@ fn piece_material(
 const MAX_PBR_BYTES_PER_FRAME: usize = 6 * 1024 * 1024;
 const MAX_HEAVY_SECTIONS_PER_FRAME: usize = 4;
 const MAX_SECTION_BUILD_TIME_US: u64 = 1_500;
+
+// A rail cut is generated from the live selected cells. There is no
+// pre-sliced VXM2 triangle list to count. Reserve a full frame for a
+// detached body or the exposed face budget for a chip, then charge the
+// actual shell and cut buffers before admitting any further uploads.
+fn rail_reservation(cells: usize, whole_body: bool) -> usize {
+    if whole_body {
+        MAX_PBR_BYTES_PER_FRAME
+    } else {
+        cells.max(1).saturating_mul(rolling::MAX_CAP_BYTES_PER_CELL)
+            .min(MAX_PBR_BYTES_PER_FRAME)
+    }
+}
+
+fn rail_upload_bytes(surfaces: &[(MaterialSurface, MeshBuf)]) -> usize {
+    surfaces.iter().map(|(_, b)| b.pos.len() * 64 + b.idx.len() * 4).sum()
+}
 
 #[derive(Default)]
 struct SectionBudget {
@@ -757,11 +775,17 @@ pub fn draw(
             .map_or(0, |(c, p)| p.pbr_section_bytes(
                 c.segment, &c.cells, c.body.as_deref(),
             ));
-        let heavy_section = bytes > 0 || handoff.is_some();
+        let rail = f.chunk.as_ref().filter(|c| {
+            polygonal && equipped && picture.is_none()
+                && scene.sim.units.get(usize::from(c.template))
+                    .is_some_and(|unit| section_kind(c, unit.kind).rail_car())
+        });
+        let reserve = rail.map_or(bytes, |c| rail_reservation(c.cells.len(), c.body.is_some()));
+        let heavy_section = reserve > 0 || handoff.is_some();
         let time_budget_us = (!scene.paused && scene.out.is_none())
             .then_some(MAX_SECTION_BUILD_TIME_US);
         let deferred = f.chunk.is_some()
-            && section_budget.exceeds_frame_cap(bytes, heavy_section, switch, time_budget_us);
+            && section_budget.exceeds_frame_cap(reserve, heavy_section, switch, time_budget_us);
         let swapping = !deferred && switch && f.chunk.as_ref().is_some_and(|c| section_budget.swap(c.cells.len()));
         if deferred || (!swapping && f.chunk.is_some() && !section_budget.admit(mesh_work, handoff)) {
             if switch {
@@ -798,6 +822,7 @@ pub fn draw(
             );
             let mut handles = Vec::new();
             let mut children = Vec::new();
+            let mut uploaded = bytes;
             let mut appearance = slots::Appearance { polygonal, colours: Vec::new(), materials: Vec::new() };
             let entity = commands
                 .spawn((
@@ -813,6 +838,9 @@ pub fn draw(
                     let mut surfaces = section_geometry(
                         &scene, chunk, template, tint, polygonal, batch.is_some(),
                     );
+                    if rail.is_some() {
+                        uploaded = rail_upload_bytes(&surfaces);
+                    }
                     if dead {
                         for (finish, buf) in &mut surfaces {
                             match *finish {
@@ -894,7 +922,7 @@ pub fn draw(
                 commands.entity(entity).insert(model_grid::Section(f.id));
             }
             chunks.insert(f.id, handles);
-            section_budget.record_section_build(bytes, heavy_section, build_start.elapsed());
+            section_budget.record_section_build(uploaded, heavy_section, build_start.elapsed());
             continue;
         }
         let variant = rubble_variant(f);
@@ -1101,6 +1129,27 @@ mod tests {
     }
     fn phys_v3_zero() -> sim_core::damage::V3 {
         phys_v3(0, 0, 0)
+    }
+
+    #[test]
+    fn rail_shell_fragments_reserve_early_and_charge_both_pbr_buffers() {
+        let mut shell = MeshBuf::default();
+        shell.pos.resize(3, [0.; 3]);
+        shell.idx.extend([0, 1, 2]);
+        let mut cut = MeshBuf::default();
+        cut.pos.resize(20, [0.; 3]);
+        cut.idx.resize(30, 0);
+        let surfaces = [(MaterialSurface::Shell(rolling::ATLAS), shell), (MaterialSurface::Cut, cut)];
+        let uploaded = rail_upload_bytes(&surfaces);
+        assert_eq!(uploaded, 204 + 5 * 280);
+        let mut budget = SectionBudget::default();
+        let body = rail_reservation(0, true);
+        let chip = rail_reservation(1, false);
+        assert!(!budget.exceeds_frame_cap(body, true, true, None));
+        assert!(chip > uploaded && chip < body);
+        budget.record_section_build(uploaded, true, std::time::Duration::ZERO);
+        assert!(budget.exceeds_frame_cap(body, true, true, None));
+        assert!(!budget.exceeds_frame_cap(chip, true, true, None));
     }
 
     #[test]

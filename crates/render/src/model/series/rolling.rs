@@ -4,7 +4,7 @@
 //! Only triangles around the cut are sliced. The intact path stays indexed.
 use super::super::{
     bc,
-    pbr_mesh::{emit_scar_quad, PbrTextures},
+    pbr_mesh::{emit_scar_quad, PbrTextures, SCAR_FACE_QUADS},
 };
 use super::{rail::Layout, Cell, MeshBuf, RangeUnitKind, Reader, UnitBody, RAIL_HEAD_Y};
 use crate::{look, model::Surface};
@@ -20,6 +20,10 @@ macro_rules! asset {
 // Studio uses at most 8 overrides, 3 shipped bodies and 1 preload. Foundry
 // starts at 160. Only material handles are shared across train dimensions.
 pub const ATLAS: u8 = 159;
+
+/// Six exposed faces per isolated voxel, with 64-byte PBR vertices and
+/// 32-bit indices. Used only for reserving space before the live clip.
+pub const MAX_CAP_BYTES_PER_CELL: usize = 6 * SCAR_FACE_QUADS * (4 * 64 + 6 * 4);
 
 pub fn textures() -> &'static PbrTextures {
     static MAPS: OnceLock<PbrTextures> = OnceLock::new();
