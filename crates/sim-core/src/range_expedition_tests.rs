@@ -200,6 +200,15 @@ fn expedition_live_drill_orders_tank_and_replica() {
     map.gun_point = true;
     map.course = None;
     map.authored_surface = true;
+    map.heightfield = Some(modding::range::RangeHeightfield {
+        origin: [0, 0],
+        cell: 16,
+        size: [40, 40],
+        heights: vec![map.ground_level; 40 * 40],
+        materials: vec![0; 40 * 40],
+        interpolated: true,
+        relief: Vec::new(),
+    });
     map.procedural_relief = false;
     map.forest_regions = Some(Vec::new());
     map.strata = stock.strata;
@@ -227,6 +236,8 @@ fn expedition_live_drill_orders_tank_and_replica() {
     m.contest_radius = 130;
     let drill = Order::Dig(m.face(&map));
     map.expedition = Some(m);
+    map.validate().expect("compact expedition layout");
+    Validator::default().validate(&map).expect("drill placement");
     let config =
         modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
             .unwrap();
