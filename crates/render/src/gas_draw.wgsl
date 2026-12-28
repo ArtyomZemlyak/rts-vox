@@ -19,8 +19,7 @@ struct GasRegions {
     regions:array<GasRegionDraw,8>,
 };
 @group(0) @binding(14) var<uniform> gas_regions:GasRegions;
-@group(0) @binding(15) var gi_sky_tex:texture_2d<f32>;
-@group(0) @binding(16) var gi_bounce_tex:texture_2d<f32>;
+@group(0) @binding(15) var gi_field:texture_2d_array<f32>;
 @group(0) @binding(17) var plume_half_tex:texture_2d_array<f32>;
 @group(0) @binding(18) var<storage,read> tile_lights:array<vec4<u32>>;
 @group(0) @binding(19) var surf_half_tex:texture_2d<u32>;
@@ -597,12 +596,12 @@ fn gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
 // material and normal comparisons on uniform, fully shadowed or lit rock.
 fn sun_transition(px:vec2<i32>,full:vec2<i32>,current:f32)->bool {
     if current>.001 && current<.999 {return true;}
-    let size=vec2<i32>(textureDimensions(gi_sky_tex));
+    let size=vec2<i32>(textureDimensions(gi_field));
     let base=px/gi_pitch(full,size);
     for(var j=-1;j<=1;j++){
         for(var i=-1;i<=1;i++){
             let at=clamp(base+vec2(i,j),vec2(0),size-vec2(1));
-            let light=textureLoad(gi_sky_tex,at,0).w;
+            let light=textureLoad(gi_field,at,0,0).w;
             if light>.95 && abs(light-1.-current)>.1 {return true;}
         }
     }
@@ -615,7 +614,7 @@ fn sun_transition(px:vec2<i32>,full:vec2<i32>,current:f32)->bool {
 // the scalar visibility of the sun. Never reuse their sky or bounce.
 fn cut_penumbra(px:vec2<i32>,full:vec2<i32>,pos:vec3<f32>,n:vec3<f32>,sun:vec3<f32>,m:u32,
     footprint:f32,current:f32)->f32 {
-    let size=vec2<i32>(textureDimensions(gi_sky_tex));
+    let size=vec2<i32>(textureDimensions(gi_field));
     let pitch=gi_pitch(full,size);
     if pitch<2 || footprint>.88 || current<0. {return current;}
     let base=px/pitch;
@@ -630,8 +629,8 @@ fn cut_penumbra(px:vec2<i32>,full:vec2<i32>,pos:vec3<f32>,n:vec3<f32>,sun:vec3<f
             let w=tent.x*tent.y;
             let halfpos=base+at;
             if w<=0. || any(halfpos<vec2(0)) || any(halfpos>=size) {continue;}
-            let light=textureLoad(gi_sky_tex,halfpos,0).w;
-            if light<.95 || u32(round(textureLoad(gi_bounce_tex,halfpos,0).w))!=m {continue;}
+            let light=textureLoad(gi_field,halfpos,0,0).w;
+            if light<.95 || u32(round(textureLoad(gi_field,halfpos,1,0).w))!=m {continue;}
             let fp=min(halfpos*pitch,full-vec2(1));
             let original=textureLoad(normals,fp,0).xyz*2.-vec3(1.);
             if dot(original,sun)<= -.08 || dot(original,n)<.38 {continue;}
@@ -658,7 +657,7 @@ fn sample_voxel_gi(
     m:u32,
     footprint:f32,
 )->VoxelGiSun {
-    return resolve_voxel_gi(px,full_dims,pos,normal,sun,m,footprint,gi_sky_tex,gi_bounce_tex,normals,depth);
+    return resolve_voxel_gi(px,full_dims,pos,normal,sun,m,footprint,gi_field,normals,depth);
 }
 fn hash2_u(q:vec2<i32>)->f32 {
     var h=u32(q.x)*374761393u+u32(q.y)*668265263u;
@@ -3572,8 +3571,7 @@ fn evaluate_terrain_pbr(
     return TerrainPbr(albedo,n_world,roughness,f0,clamp(ao,0.48,1.0),crevice,micro_shadow,film);
 }
 
-// Toksvig-broadened GGX solar micro-specular + Schlick grazing Fresnel sky reflection,
-// matching AAAA PBR armor reflections across tactical overview and V cockpit views.
+// Projected footprint for the solar lobe and the filtered sky reflection.
 fn perspective_view()->bool {
     let w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
     return dot(w,w)>=.25;
@@ -3583,6 +3581,8 @@ struct TerrainSpecular {
     radiance:vec3<f32>,
     // Fraction of the planar sky term replaceable by the optical pass.
     film_gain:f32,
+    // Specular share of the diffuse environment and direct sun.
+    reflected:vec2<f32>,
 }
 
 fn terrain_pbr_specular(
@@ -3596,7 +3596,7 @@ fn terrain_pbr_specular(
     sky_occ:f32,
     solar:vec3<f32>,
 )->TerrainSpecular {
-    if m==4u {return TerrainSpecular(vec3(0.),0.);}
+    if m==4u || pbr.f0<=0. {return TerrainSpecular(vec3(0.),0.,vec2(0.));}
     let n=pbr.normal;
     let nl=saturate(dot(n,sun));
     let nv=max(0.04,saturate(dot(n,v)));
@@ -3609,6 +3609,7 @@ fn terrain_pbr_specular(
     let a2=max(alpha*alpha,0.0016);
 
     var spec_out=vec3(0.0);
+    var solar_f=0.;
     if nl>0.0 && shadow_vis>0.0 {
         let h=safe_direction(sun+v);
         let nh=saturate(dot(n,h));
@@ -3617,6 +3618,7 @@ fn terrain_pbr_specular(
         let d_ggx=a2/(3.14159265*denom*denom);
         let f_sun=pbr.f0+(1.0-pbr.f0)*pow(1.0-vh,5.0);
         let vis_smith=0.5/(nl*sqrt(nv*nv*(1.0-a2)+a2)+nv*sqrt(nl*nl*(1.0-a2)+a2));
+        solar_f=f_sun;
         let brdf=min(d_ggx*vis_smith*f_sun,2.6);
         spec_out+=solar*(brdf*nl*shadow_vis);
     }
@@ -3629,6 +3631,7 @@ fn terrain_pbr_specular(
     var env_col:vec3<f32>;
     var film_share=0.;
     var planar_y=0.;
+    var planar_sky=vec3(0.);
     if p.world_quality.z>0.5 && p.sky_sh[6].w>0.5 {
         var sh_refl=eval_sky_sh(safe_direction(refl_dir));
         if pbr.film>.54 && p.world_quality.w>.5
@@ -3643,6 +3646,7 @@ fn terrain_pbr_specular(
                 *(1.-smoothstep(.29,.50,perc_r))*smoothstep(.03,.16,v.y)*resolution;
             let mirror=vec3(-v.x,v.y,-v.z);
             let planar=eval_sky_sh(mirror);
+            planar_sky=planar;
             planar_y=dot(planar,vec3(.2126,.7152,.0722));
             sh_refl=mix(sh_refl,planar,film_share);
         }
@@ -3654,9 +3658,19 @@ fn terrain_pbr_specular(
         let env_horizon=mix(vec3(0.28,0.38,0.50),vec3(0.46,0.38,0.28),sun_align*0.55);
         env_col=mix(env_horizon*0.55,sky_ambient*2.35+env_horizon*0.35,up_w);
     }
-    let env_gain=f_env*(0.35+0.65*gloss)*pbr.ao*sky_occ;
+    var energy=vec2(0.);
+    var fresnel=f_env*(0.35+0.65*gloss);
+    let probe=reflected_probe(scene_sky,n,refl_dir,perc_r);
+    if probe.w>0. {
+        fresnel=probe_fresnel(vec3(pbr.f0),nv,perc_r).x;
+        energy=vec2(fresnel,solar_f);
+        // Keep the exact planar placeholder subtracted by film_reflection.
+        // Never stack the old SH highlight on the filtered HDR sky.
+        env_col=mix(probe.rgb,planar_sky,film_share);
+    }
+    let env_gain=fresnel*pbr.ao*sky_occ;
     spec_out+=env_col*env_gain;
-    return TerrainSpecular(spec_out,film_share*env_gain*planar_y);
+    return TerrainSpecular(spec_out,film_share*env_gain*planar_y,energy);
 }
 
 fn cloud_light(pos:vec3<f32>)->f32 {
@@ -4344,7 +4358,8 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     }
     var micro_sh=1.0;
     var continuity=0.;
-    var f0=0.;
+    let sky_gloss=rock_range && has_glossy_probe(scene_sky);
+    var f0=select(0.,mix(.020,.033,ledge),sky_gloss);
     let near_fp=foot/max(.18,abs(dot(n,rd)));
     if away<170. {
         let seam_noise=clamp(.58*(breakage-.5)+.42*(flecks.x-.5),-.36,.36);
@@ -4354,7 +4369,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             let near=evaluate_terrain_pbr(8u,pos,n,near_fp,blank,0.,0.,d,0.,-rd);
             continuity=select(0.,join,rock_range);
             roughness=mix(roughness,near.roughness,continuity);
-            f0=near.f0;
+            f0=mix(f0,near.f0,select(1.,continuity,sky_gloss));
             albedo=mix(albedo,near.albedo,join);
             lit_n=safe_direction(mix(lit_n,near.normal,join));
             ao=mix(ao,near.ao,join);
@@ -4490,12 +4505,15 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         let bounce=transfer.sun*solar*cloud_vis+transfer.sky*sky_energy;
         radiance+=continuity*albedo*bounce*ao;
     }
-    if continuity>0. {
+    if continuity>0. || sky_gloss {
         let material=TerrainPbr(albedo,lit_n,roughness,f0,ao,0.,micro_sh,0.);
         let key=specular_sun(solar,scene_sky.info.x>0.);
         let spec=terrain_pbr_specular(8u,material,-rd,sun,spec_vis*cloud_vis,
-                                      ambient,near_fp,sky_access,key).radiance;
-        radiance+=continuity*spec;
+                                      ambient,near_fp,sky_access,key);
+        let sun_lit=albedo*(solar*direct*scatter*cloud_vis);
+        let indirect=max(radiance-sun_lit,vec3(0.));
+        radiance-=indirect*spec.reflected.x+sun_lit*spec.reflected.y;
+        radiance+=select(continuity,1.,sky_gloss)*spec.radiance;
     }
     return radiance;
 }
@@ -4867,7 +4885,8 @@ fn pore_access(ao:f32, albedo:vec3<f32>)->vec3<f32> {
     var film_gain=0.;
     if !section_face {
         let spec=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ,specular_sun(solar,shared_light));
-        lit+=spec.radiance;
+        lit+=spec.radiance-c*((ambient+gi_bounce)*spec.reflected.x
+            +solar*(diffuse*scatter*spec.reflected.y));
         film_gain=spec.film_gain;
         let bounce_tint=select(vec3(0.06,0.042,0.025),vec3(0.012,0.008,0.0045)*sky_vis,p.world_quality.z>0.5);
         lit+=c*bounce_tint*(1.0-saturate(shade_n.y))*access*contact_ambient;
@@ -5817,9 +5836,10 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
         let vis_h=cloud_light(plain);
         let solar_h=surface_sun(scene_sky,plain,sun);
         let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0,0.0,1.0,0.);
-        let lit=albedo*(ambient+solar_h*max(0.0,sun.y)*vis_h)
-            +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,
-                specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.)).radiance;
+        let spec=terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0,
+            specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.));
+        let lit=albedo*(ambient*(1.-spec.reflected.x)
+            +solar_h*max(0.0,sun.y)*vis_h*(1.-spec.reflected.y))+spec.radiance;
         let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
         let horizon_col=horizon_sky_radiance(rd,sun,p.sun.w);
         let far_trans=exp(-max(distance-1400.0,0.0)*0.00028);

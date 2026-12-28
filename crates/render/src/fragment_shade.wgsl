@@ -326,12 +326,20 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * fresnel_v;
     let refl_dir = reflect(-view_dir, bent_normal);
     let refl_hemi = 0.5 + 0.5 * refl_dir.y;
-    let env_sky = select(mix(ground_hemi, sky_hemi * 1.15, refl_hemi), eval_sky_sh(refl_dir), use_sh);
+    var env_sky = select(mix(ground_hemi, sky_hemi * 1.15, refl_hemi), eval_sky_sh(refl_dir), use_sh);
+    var specular_share = f_env * mix(1.0, 0.35, roughness * roughness);
+    var diffuse_share = vec3(1.);
+    let filtered = reflected_probe(p.scene_sky, normal, reflect(-view_dir,normal), roughness);
+    if filtered.w > 0. {
+        env_sky = filtered.rgb;
+        specular_share = probe_fresnel(f0, n_dot_v, roughness);
+        diffuse_share -= specular_share;
+    }
     let diffuse = mix(ambient, ambient * incident.sky + incident.bounce, incident.weight);
     let glossy = incident.reflection * (incident.weight * (1.-smoothstep(.31,.67,roughness)));
     let probe = env_sky * (1.-saturate(glossy.w)) + glossy.rgb;
-    let env_diff = albedo * (1.0 - metallic) * diffuse;
-    let env_spec = select(f_env * probe * mix(1.0, 0.35, roughness * roughness), vec3(0.), neutral);
+    let env_diff = albedo * (1.0 - metallic) * diffuse * diffuse_share;
+    let env_spec = select(specular_share * probe, vec3(0.), neutral);
 
     var lit = env_diff + env_spec + direct_diff + direct_spec;
 

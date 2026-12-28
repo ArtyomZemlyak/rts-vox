@@ -207,12 +207,11 @@ fn resolve_voxel_gi(
     sun:vec3<f32>,
     m:u32,
     footprint:f32,
-    gi_sky_input:texture_2d<f32>,
-    gi_bounce_input:texture_2d<f32>,
+    gi_input:texture_2d_array<f32>,
     encoded_normals:texture_2d<f32>,
     surface_depth:texture_depth_2d,
 )->VoxelGiSun {
-    let gi_dims=vec2<i32>(textureDimensions(gi_sky_input));
+    let gi_dims=vec2<i32>(textureDimensions(gi_input));
     let pitch=gi_pitch(full_dims,gi_dims);
     let hp_base=px/pitch;
     let odd=vec2<f32>(px-hp_base*pitch)/f32(pitch);
@@ -240,9 +239,9 @@ fn resolve_voxel_gi(
             let wx=select(1.0-odd.x,odd.x,ox==1);
             let bw=wx*wy;
             let hp_k=clamp(hp_base+vec2(ox,oy),vec2(0),gi_dims-vec2(1));
-            let s_sky=textureLoad(gi_sky_input,hp_k,0);
+            let s_sky=textureLoad(gi_input,hp_k,0,0);
             if s_sky.w<0.5 {continue;}
-            let s_bounce=textureLoad(gi_bounce_input,hp_k,0);
+            let s_bounce=textureLoad(gi_input,hp_k,1,0);
             if u32(round(s_bounce.w))!=m {continue;}
             let confidence=saturate(4.*(s_bounce.w-f32(m)));
             let has_sun=s_sky.w>=0.95;

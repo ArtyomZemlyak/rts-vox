@@ -255,7 +255,7 @@ struct Images {
     raw: Pair,
     raw_reflection: Field,
     history: [Layer; 2],
-    filtered: Pair,
+    filtered: super::IncidentLayers,
 }
 impl Images {
     fn allocate(device: &RenderDevice, dims: UVec2) -> Self {
@@ -294,7 +294,7 @@ impl Images {
             raw: pair(),
             raw_reflection: field("path glossy sample", TextureFormat::Rgba16Float),
             history: [layer(), layer()],
-            filtered: pair(),
+            filtered: super::IncidentLayers::new(device, dims, "path filtered sky and bounce"),
         }
     }
 }
@@ -740,14 +740,14 @@ pub(super) fn encode(
         &cache.get_bind_group_layout(&pt.spatial.layout),
         &[
             bg_entry(3, pipeline.uniform.binding().unwrap()),
-            bg_entry(8, &targets.gi_sky_view),
-            bg_entry(9, &targets.gi_bounce_view),
+            bg_entry(8, &targets.gi.sky),
+            bg_entry(9, &targets.gi.bounce),
             bg_entry(10, &dest.light.sky.view),
             bg_entry(11, &dest.light.bounce.view),
             bg_entry(12, &dest.guide.view),
             bg_entry(13, &dest.reflection.view),
-            bg_entry(15, &img.filtered.sky.view),
-            bg_entry(16, &img.filtered.bounce.view),
+            bg_entry(15, &img.filtered.sky),
+            bg_entry(16, &img.filtered.bounce),
             bg_entry(18, &output.view),
             bg_entry(49, pt.reprojection.binding().unwrap()),
         ],
@@ -778,10 +778,7 @@ pub(super) fn encode(
         }
         span.end(ctx.command_encoder());
     }
-    targets.filtered = Some((
-        img.filtered.sky.view.clone(),
-        img.filtered.bounce.view.clone(),
-    ));
+    targets.filtered = Some(img.filtered.both.clone());
     pt.previous = Some(Previous {
         epoch,
         geometry: input.water_objects.clone(),

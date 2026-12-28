@@ -9,7 +9,12 @@ struct WaterSsrHit {
     weight:f32,
 };
 
-fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
+fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>,
+        normal:vec3<f32>,roughness:f32)->vec3<f32> {
+    // The filtered HDR dome contains the cloud bank. Leave the solar disk
+    // to the finite GGX glitter below. The old sky is the cold-start path.
+    let probe=reflected_probe(scene_sky,normal,refl,roughness);
+    if probe.w>0. {return probe.rgb;}
     let time=p.world_quality.y;
     let modern=p.world_quality.z>0.5 && p.sky_sh[6].w>0.5;
     let up_t=saturate(refl.y);
@@ -587,8 +592,8 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let body=mix(water_scatter,floor_wet,absorption);
 
     // 28-step 150 m reverse-Z Hi-Z SSR blended cleanly into sky + horizon + cloud-glow fallback.
-    let sky_refl=water_sky_reflection(refl,pw,sun);
     let water_rough=sqrt(clamp(0.062*0.062+clamp(water_fp*0.024,0.0,0.28)+dot(wave,wave)*0.32,0.004,0.45));
+    let sky_refl=water_sky_reflection(refl,pw,sun,n,water_rough);
     var env_refl=sky_refl;
     if above {
         let ssr=trace_water_ssr(pw,refl,rd,size,dims,water_rough);
@@ -604,7 +609,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     var surface_rgb=mix(body,env_refl,f);
     if !above {
         let snell_dir=safe_direction(vec3(transmitted.x,max(transmitted.y,0.02),transmitted.z));
-        let sky_snell=water_sky_reflection(snell_dir,pw,sun)*vec3(0.68,0.84,0.90);
+        let sky_snell=water_sky_reflection(snell_dir,pw,sun,snell_dir,water_rough)*vec3(0.68,0.84,0.90);
         let tir_under=mix(water_scatter,floor_wet,0.32);
         surface_rgb=mix(sky_snell,tir_under,f);
     }
@@ -709,7 +714,7 @@ fn film_reflection(base:vec3<f32>,at:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,packe
     // The full 8.0 HDR SSR hit changes a channel by <0.001 here.
     if gain<.00012 {return base;}
     let sun=safe_direction(p.sun.xyz);
-    var reflected=water_sky_reflection(mirror,at,sun);
+    var reflected=water_sky_reflection(mirror,at,sun,vec3(0.,1.,0.),.19);
     let hit=trace_water_ssr(at,mirror,rd,size,dims,.19);
     if hit.weight<.99 && p.world_quality.x>.5 {
         let up=vec3(0.,1.,0.);

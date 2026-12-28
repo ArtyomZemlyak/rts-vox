@@ -249,7 +249,7 @@ fn the_solar_disk_resolve_is_normalized_and_rejects_other_receivers() {
             assert!((sum[1] / weight - 0.5).abs() < 0.005);
         }
     }
-    assert!(DRAW.contains("light<.95 || u32(round(textureLoad(gi_bounce_tex,halfpos,0).w))!=m"));
+    assert!(DRAW.contains("light<.95 || u32(round(textureLoad(gi_field,halfpos,1,0).w))!=m"));
     assert!(DRAW.contains("dot(original,sun)<= -.08 || dot(original,n)<.38"));
     assert!(DRAW.contains("smoothstep(.38,1.35,along/extent)"));
     assert!(DRAW.contains("var soften=cut_light;"));

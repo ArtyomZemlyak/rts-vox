@@ -16,8 +16,7 @@ struct WaterSsrUniform {
 @group(0) @binding(2) var depth:texture_depth_2d;
 @group(0) @binding(6) var normals:texture_2d<f32>;
 @group(0) @binding(12) var<uniform> water_ssr:WaterSsrUniform;
-@group(0) @binding(15) var gi_sky_tex:texture_2d<f32>;
-@group(0) @binding(16) var gi_bounce_tex:texture_2d<f32>;
+@group(0) @binding(15) var gi_field:texture_2d_array<f32>;
 @group(0) @binding(17) var hiz_depth:texture_2d<f32>;
 @group(0) @binding(18) var<storage,read> tile_lights:array<vec4<u32>>;
 @group(0) @binding(20) var<storage,read> ground_detail:array<u32>;
@@ -346,7 +345,7 @@ fn sample_voxel_gi(
     m:u32,
     footprint:f32,
 )->VoxelGiSun {
-    return resolve_voxel_gi(px,full_dims,pos,normal,sun,m,footprint,gi_sky_tex,gi_bounce_tex,normals,depth);
+    return resolve_voxel_gi(px,full_dims,pos,normal,sun,m,footprint,gi_field,normals,depth);
 }
 
 fn mesh_edge_sun(origin:vec3<f32>,sun:vec3<f32>)->f32 {

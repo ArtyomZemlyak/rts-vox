@@ -82,9 +82,7 @@ fn reference(x: f64, z: f64, cut: bool) -> f64 {
     y
 }
 
-#[test]
-#[ignore = "requires a native Vulkan adapter"]
-fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
+fn vulkan_app() -> App {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -111,6 +109,13 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     }
     app.finish();
     app.cleanup();
+    app
+}
+
+#[test]
+#[ignore = "requires a native Vulkan adapter"]
+fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
+    let mut app = vulkan_app();
     let mut assets = app.world_mut().resource_mut::<Assets<Shader>>();
     let build = assets.add(Shader::from_wgsl(
         concat!(
@@ -429,4 +434,235 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         drop(data);
         staging.unmap();
     }
+}
+
+// Write two independent layers in one dispatch. In the next dispatch read
+// the same pair and the production probe in exactly one command buffer.
+fn shared_specular_kernel() -> String {
+    let source = include_str!("../world_irradiance.wgsl");
+    let header = source.split_once("@group(").unwrap().0;
+    let functions = source.split_once("// Radiance and irradiance").unwrap().1;
+    let functions = &functions[functions.find("fn has_glossy_probe(").unwrap()..];
+    let bindings = source
+        .lines()
+        .filter(|s| s.contains(" var sky_specular:") || s.contains(" var sky_filter:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sample = r#"
+struct Settings { world_quality:vec4<f32> }
+const p=Settings(vec4(1.,0.,2.,0.));
+@group(0) @binding(1) var sky:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(2) var bounce:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(3) var<storage,read_write> actual:array<vec4<f32>>;
+@group(0) @binding(15) var field:texture_2d_array<f32>;
+
+@compute @workgroup_size(1)
+fn write_layers(){
+    textureStore(sky,vec2(0),vec4(.25,.5,.75,1.5));
+    textureStore(bounce,vec2(0),vec4(3.,.125,7.,8.25));
+}
+
+@compute @workgroup_size(1)
+fn check_probe(){
+    actual[0]=textureLoad(field,vec2(0),0,0);
+    actual[1]=textureLoad(field,vec2(0),1,0);
+    let z=vec3(0.,0.,1.);
+    let x=vec3(1.,0.,0.);
+    let y=vec3(0.,1.,0.);
+    var view:WorldSky;
+    view.probe_from_world=mat4x4(vec4(x,0.),vec4(y,0.),vec4(z,0.),vec4(0.,0.,0.,1.));
+    actual[2]=reflected_probe(view,z,z,.5);
+    view.info.w=2.;
+    actual[3]=reflected_probe(view,z,z,.5);
+    actual[4]=reflected_probe(view,y,z,1.);
+    actual[5]=reflected_probe(view,x,x,.25);
+    view.probe_from_world=mat4x4(vec4(-z,0.),vec4(y,0.),vec4(x,0.),vec4(0.,0.,0.,1.));
+    actual[6]=reflected_probe(view,x,x,.5);
+    actual[7]=vec4(probe_fresnel(vec3(0.),.08,.32),1.);
+    actual[8]=vec4(probe_fresnel(vec3(.04,.20,.80),.5,.5),1.);
+}
+"#;
+    [header, &bindings, sample, functions].join("\n")
+}
+
+#[test]
+fn shared_specular_shader_preserves_both_gi_outputs_and_view_scale() {
+    let source = shared_specular_kernel();
+    let module = naga::front::wgsl::parse_str(&source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    let common = include_str!("../voxel_gi_common.wgsl");
+    assert!(common.contains("textureLoad(gi_input,hp_k,0,0)"));
+    assert!(common.contains("textureLoad(gi_input,hp_k,1,0)"));
+    for shader in [
+        include_str!("../gas_draw.wgsl"),
+        include_str!("../water_optics.wgsl"),
+        include_str!("../fragment_shade.wgsl"),
+    ] {
+        assert!(shader.contains("reflected_probe("));
+    }
+}
+
+#[test]
+#[ignore = "requires a native Vulkan adapter"]
+fn shared_specular_and_separate_gi_layers_on_vulkan() {
+    let mut app = vulkan_app();
+    let probe = app
+        .world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .add(Shader::from_wgsl(
+            shared_specular_kernel(),
+            "sky_probe_test.wgsl",
+        ));
+    let world = app.sub_app(RenderApp).world();
+    let device = world.resource::<RenderDevice>().clone();
+    let queue = world.resource::<RenderQueue>().clone();
+    let cache = world.resource::<PipelineCache>();
+    let write = BindGroupLayoutDescriptor::new(
+        "two GI outputs",
+        &[
+            comp_entry(
+                1,
+                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+            comp_entry(
+                2,
+                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+        ],
+    );
+    let check = BindGroupLayoutDescriptor::new(
+        "sample both and probe",
+        &[
+            comp_entry(3, storage_buffer::<Vec<Vec4>>(false)),
+            comp_entry(
+                15,
+                texture_2d_array(TextureSampleType::Float { filterable: false }),
+            ),
+            comp_entry(37, sampler(SamplerBindingType::Filtering)),
+            comp_entry(
+                50,
+                texture_cube(TextureSampleType::Float { filterable: true }),
+            ),
+        ],
+    );
+    let [write_id, read_id] =
+        [("write_layers", &write), ("check_probe", &check)].map(|(entry, layout)| {
+            cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                layout: vec![layout.clone()],
+                shader: probe.clone(),
+                entry_point: Some(entry.into()),
+                ..default()
+            })
+        });
+    for _ in 0..8 {
+        app.update();
+    }
+    let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+    let fields = IncidentLayers::new(&device, UVec2::ONE, "test");
+    let mut pixels = Vec::new();
+    for level in 0..3 {
+        for face in 0..6 {
+            for _ in 0..(4u32 >> level).pow(2) {
+                pixels.extend_from_slice(&[16u8 + face * 16, 32 + 64 * level, 64, 255]);
+            }
+        }
+    }
+    let cube = device.create_texture_with_data(
+        &queue,
+        &TextureDescriptor {
+            label: Some("direction and roughness"),
+            size: Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 3,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        TextureDataOrder::MipMajor,
+        &pixels,
+    );
+    let view = cube.create_view(&TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    let sampler = WorldSky::sampler(&device);
+    let bytes = 9 * 16;
+    let buf = |usage| {
+        device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: bytes,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let output = buf(BufferUsages::STORAGE | BufferUsages::COPY_SRC);
+    let staging = buf(BufferUsages::COPY_DST | BufferUsages::MAP_READ);
+    let writer = device.create_bind_group(
+        "write layers",
+        &cache.get_bind_group_layout(&write),
+        &[bg_entry(1, &fields.sky), bg_entry(2, &fields.bounce)],
+    );
+    let reader = device.create_bind_group(
+        "read layers",
+        &cache.get_bind_group_layout(&check),
+        &[
+            bg_entry(3, output.as_entire_binding()),
+            bg_entry(15, &fields.both),
+            bg_entry(37, &sampler),
+            bg_entry(50, &view),
+        ],
+    );
+    let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+    for (id, group) in [(write_id, &writer), (read_id, &reader)] {
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+        pass.set_pipeline(cache.get_compute_pipeline(id).expect("sky test pipeline"));
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, bytes);
+    queue.submit([encoder.finish()]);
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+    device.poll(PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let data = slice.get_mapped_range();
+    let read = |i: usize| Vec4::from_slice(&bytemuck::cast_slice::<u8, f32>(&data)[4 * i..][..4]);
+    assert_eq!(read(0), Vec4::new(0.25, 0.5, 0.75, 1.5));
+    assert_eq!(read(1), Vec4::new(3., 0.125, 7., 8.25));
+    assert_eq!(read(2), Vec4::ZERO);
+    let encoded = |red: f32, green: f32| (Vec3::new(red, green, 64.) * (2. / 255.)).extend(1.);
+    // World +Z uses the -Z cube face. High roughness favours the normal.
+    // Row 5 interpolates two mips, row 6 rotates +X onto the +Z face.
+    for (row, want) in [
+        (3, encoded(96., 96.)),
+        (4, encoded(48., 160.)),
+        (5, encoded(16., 64.)),
+        (6, encoded(80., 96.)),
+    ] {
+        assert!(
+            read(row).abs_diff_eq(want, 0.005),
+            "row {row}: {:?} vs {want:?}",
+            read(row)
+        );
+    }
+    assert_eq!(read(7), Vec4::W);
+    let a = 2_f32.powf(-4.64) * 0.5 + 0.0425 - 0.0275 * 0.5;
+    let scale = 1.04 - 0.572 * 0.5 - 1.04 * a;
+    let bias = 0.022 * 0.5 - 0.04 + 1.04 * a;
+    let want = (Vec3::new(0.04, 0.20, 0.80) * scale + Vec3::splat(bias)).extend(1.);
+    assert!(read(8).abs_diff_eq(want, 1e-5));
+    drop(data);
+    staging.unmap();
 }

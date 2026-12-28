@@ -1248,7 +1248,7 @@ struct FragmentGpuPipeline {
     cached_cull_group: Option<([BufferId; 6], BindGroup)>,
     cached_geom_group: Option<([BufferId; 6], BindGroup)>,
     sky_filter: Sampler,
-    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 7], [SamplerId; 2], BindGroup)>>,
+    cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], [TextureViewId; 8], [SamplerId; 2], BindGroup)>>,
 
     slots_revision: u64,
     active_revision: u64,
@@ -1401,6 +1401,7 @@ fn fragment_shade_layout() -> BindGroupLayoutDescriptor {
                         .visibility(ShaderStages::FRAGMENT),
                 ),
                 (40, texture_2d(sky_sample).visibility(ShaderStages::FRAGMENT)),
+                (50, texture_cube(sky_sample).visibility(ShaderStages::FRAGMENT)),
             ),
         ),
     )
@@ -2720,6 +2721,7 @@ fn fragments_shade(
     ];
     let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
+    let radiance = environment.map_or(&fallback.cube.texture_view, |v| &v.specular_map.texture_view);
     // Standalone fragment viewers may omit GasPlugin and the shared PBR pack.
     // The fallback has one layer, so the shader keeps the original palette.
     let colour = pbr.as_ref().map_or(&fallback.d2_array.texture_view, |v| &v.albedo_h_view);
@@ -2739,6 +2741,7 @@ fn fragments_shade(
         colour.id(),
         incident.id(),
         solar.id(),
+        radiance.id(),
     ];
     let samp_id = [samplers.directional_light_comparison_sampler.id(), tiling.id()];
 
@@ -2774,6 +2777,7 @@ fn fragments_shade(
                     (37, &pipeline.sky_filter),
                     (39, incident),
                     (40, solar),
+                    (50, radiance),
                 )),
             );
             *guard = Some((buf_key, tex_id, samp_id, bg.clone()));
@@ -2849,7 +2853,16 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(sampled_textures, 7, "fragment_shade sampled textures");
+        assert_eq!(sampled_textures, 8, "fragment_shade sampled textures");
+        let probe = layout.entries.iter().find(|e| e.binding == 50).unwrap();
+        assert!(matches!(
+            probe.ty,
+            BindingType::Texture {
+                view_dimension: TextureViewDimension::Cube,
+                sample_type: TextureSampleType::Float { filterable: true },
+                multisampled: false,
+            }
+        ));
         let incident = layout.entries.iter().find(|e| e.binding == 39).unwrap();
         assert_eq!(incident.visibility, ShaderStages::FRAGMENT);
         assert!(matches!(

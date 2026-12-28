@@ -2146,19 +2146,18 @@ struct HalfResTargets {
     shaded: Option<(Entity, TextureViewId)>,
     half_dims: UVec2,
     gi_dims: UVec2,
-    _gi_sky: Texture,
-    gi_sky_view: TextureView,
-    _gi_bounce: Texture,
-    gi_bounce_view: TextureView,
-    filtered: Option<(TextureView, TextureView)>,
+    gi: IncidentLayers,
+    filtered: Option<TextureView>,
     _plume_half: Texture,
     plume_half_view: TextureView,
     _surf_half: Texture,
     surf_half_view: TextureView,
 }
-// ShadeTerrain samples layer 0 while writing the disjoint subresource 1.
-// Water reads both in a later pass, with one texture slot for the pair.
-fn bed_views() -> [TextureViewDescriptor<'static>; 4] {
+
+// The two single-layer views do not overlap. The water bed and GI
+// producers use independent outputs. Consumers can fetch the matching
+// pair with a single texture binding, without a GPU copy.
+fn paired_views() -> [TextureViewDescriptor<'static>; 4] {
     let single = |base_array_layer| TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2),
         base_array_layer,
@@ -2173,12 +2172,44 @@ fn bed_views() -> [TextureViewDescriptor<'static>; 4] {
     [single(0), single(1), array(2), array(1)]
 }
 
-impl HalfResTargets {
-    fn light_sky(&self) -> &TextureView {
-        self.filtered.as_ref().map_or(&self.gi_sky_view, |pair| &pair.0)
+// Sky transmission and indirect radiance stay RGBA16F at identical
+// resolution. Use the same packing for the base and path-filtered fields.
+struct IncidentLayers {
+    _texture: Texture,
+    sky: TextureView,
+    bounce: TextureView,
+    both: TextureView,
+}
+
+impl IncidentLayers {
+    fn new(device: &RenderDevice, dims: UVec2, label: &'static str) -> Self {
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: dims.x,
+                height: dims.y,
+                depth_or_array_layers: 2,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let [a, b, pair, _] = paired_views();
+        Self {
+            sky: texture.create_view(&a),
+            bounce: texture.create_view(&b),
+            both: texture.create_view(&pair),
+            _texture: texture,
+        }
     }
-    fn light_bounce(&self) -> &TextureView {
-        self.filtered.as_ref().map_or(&self.gi_bounce_view, |pair| &pair.1)
+}
+
+impl HalfResTargets {
+    fn lighting(&self) -> &TextureView {
+        self.filtered.as_ref().unwrap_or(&self.gi.both)
     }
     fn new(device: &RenderDevice, half_dims: UVec2, full_size: Extent3d) -> Self {
         let bed = device.create_texture(&TextureDescriptor {
@@ -2189,7 +2220,7 @@ impl HalfResTargets {
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let [surface_id, film_gain, water_bed, bare_bed] = bed_views().map(|view| bed.create_view(&view));
+        let [surface_id, film_gain, water_bed, bare_bed] = paired_views().map(|view| bed.create_view(&view));
         let gi_dims = voxel_gi_dimensions(full_size);
         let make_2d = |label: &'static str, format: TextureFormat, size: UVec2| {
             let tex = device.create_texture(&TextureDescriptor {
@@ -2213,9 +2244,6 @@ impl HalfResTargets {
             });
             (tex, view)
         };
-        let (gi_sky, gi_sky_view) = make_2d("voxel gi sky", TextureFormat::Rgba16Float, gi_dims);
-        let (gi_bounce, gi_bounce_view) =
-            make_2d("voxel gi bounce", TextureFormat::Rgba16Float, gi_dims);
         let (surf_half, surf_half_view) =
             make_2d("gas surface shadow half-res", TextureFormat::Rgba32Uint, half_dims);
         let plume_half = device.create_texture(&TextureDescriptor {
@@ -2240,10 +2268,7 @@ impl HalfResTargets {
         Self {
             full_size, surface_id, film_gain, water_bed, bare_bed,
             prepassed: None, shaded: None, half_dims, gi_dims,
-            _gi_sky: gi_sky,
-            gi_sky_view,
-            _gi_bounce: gi_bounce,
-            gi_bounce_view,
+            gi: IncidentLayers::new(device, gi_dims, "voxel GI sky and bounce"),
             filtered: None,
             _plume_half: plume_half,
             plume_half_view,
@@ -2383,10 +2408,10 @@ struct Pipeline {
         BindGroup,
     )>,
     cached_water_group: Option<([TextureViewId; 16], SamplerId, [BufferId; 8], BindGroup)>,
-    cached_sky_bg_group: Option<([TextureViewId; 9], [BufferId; 3], BindGroup)>,
+    cached_sky_bg_group: Option<([TextureViewId; 10], [BufferId; 3], BindGroup)>,
     cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
     cached_plume_half_group: Option<([TextureViewId; 6], [BufferId; 9], BindGroup)>,
-    cached_composite_groups: [Option<([TextureViewId; 11], [BufferId; 11], BindGroup)>; 2],
+    cached_composite_groups: [Option<([TextureViewId; 10], [BufferId; 11], BindGroup)>; 2],
     composite_cursor: usize,
     metric: Buffer,
     metric_bytes: usize,
@@ -2613,8 +2638,7 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
             frag_entry(11, uniform_buffer::<GpuLights>(true)),
             frag_entry(12, storage_buffer_read_only::<Vec<u32>>(false)),
             frag_entry(14, uniform_buffer::<GpuRegionsUniform>(false)),
-            frag_entry(15, texture_2d(TextureSampleType::Float { filterable: false })),
-            frag_entry(16, texture_2d(TextureSampleType::Float { filterable: false })),
+            frag_entry(15, texture_2d_array(TextureSampleType::Float { filterable: false })),
             frag_entry(
                 17,
                 texture_2d_array(TextureSampleType::Float { filterable: false }),
@@ -2654,6 +2678,7 @@ fn sky_bg_layout() -> BindGroupLayoutDescriptor {
             frag_entry(37, sampler(SamplerBindingType::Filtering)),
             frag_entry(38, uniform_buffer::<WorldSky>(false)),
             frag_entry(40, texture_2d(TextureSampleType::Float { filterable: true })),
+            frag_entry(50, texture_cube(TextureSampleType::Float { filterable: true })),
         ],
     )
 }
@@ -2672,8 +2697,7 @@ fn water_layout() -> BindGroupLayoutDescriptor {
             frag_entry(10, sampler(SamplerBindingType::Comparison)),
             frag_entry(11, uniform_buffer::<GpuLights>(true)),
             frag_entry(12, uniform_buffer::<hiz::WaterSsrUniform>(true)),
-            frag_entry(15, texture_2d(TextureSampleType::Float { filterable: false })),
-            frag_entry(16, texture_2d(TextureSampleType::Float { filterable: false })),
+            frag_entry(15, texture_2d_array(TextureSampleType::Float { filterable: false })),
             frag_entry(17, texture_2d(TextureSampleType::Float { filterable: false })),
             frag_entry(18, storage_buffer_read_only::<Vec<UVec4>>(false)),
             frag_entry(20, storage_buffer_read_only::<Vec<u32>>(false)),
@@ -2691,6 +2715,7 @@ fn water_layout() -> BindGroupLayoutDescriptor {
             frag_entry(38, uniform_buffer::<WorldSky>(false)),
             frag_entry(40, texture_2d(TextureSampleType::Float { filterable: true })),
             frag_entry(46, texture_2d_array(TextureSampleType::Uint)),
+            frag_entry(50, texture_cube(TextureSampleType::Float { filterable: true })),
         ],
     )
 }
@@ -2744,11 +2769,7 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (13, storage_buffer_read_only::<Vec<u32>>(false)),
                 (
                     15,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
-                ),
-                (
-                    16,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
                 ),
                 (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
                 (20, storage_buffer_read_only::<Vec<u32>>(false)),
@@ -2781,6 +2802,7 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (39, texture_2d(TextureSampleType::Float { filterable: true })),
                 (40, texture_2d(TextureSampleType::Float { filterable: true })),
                 (41, storage_buffer_read_only::<Vec<u32>>(false)),
+                (50, texture_cube(TextureSampleType::Float { filterable: true })),
             ),
         ),
     )
@@ -4577,8 +4599,8 @@ fn shade_terrain(
                 half_targets.surface_id.id(),
                 depth.id(),
                 normals.id(),
-                half_targets.gi_sky_view.id(),
-                half_targets.gi_bounce_view.id(),
+                half_targets.gi.sky.id(),
+                half_targets.gi.bounce.id(),
                 rc.l0_curr_view.id(),
                 rc.l1_curr_view.id(),
             ];
@@ -4603,8 +4625,8 @@ fn shade_terrain(
                         (5, pipeline.terrain.as_entire_binding()),
                         (6, normals),
                         (7, pipeline.bricks.buffer.as_entire_binding()),
-                        (15, &half_targets.gi_sky_view),
-                        (16, &half_targets.gi_bounce_view),
+                        (15, &half_targets.gi.sky),
+                        (16, &half_targets.gi.bounce),
                         (42, &rc.l0_curr_view),
                         (43, &rc.l1_curr_view),
                         (44, &rc.toroidal_sampler),
@@ -4644,6 +4666,7 @@ fn shade_terrain(
         }
         let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
         let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
+        let radiance = environment.map_or(&fallback.cube.texture_view, |v| &v.specular_map.texture_view);
         path_lighting::encode(
             &mut ctx, &mut pipeline, &rc, &input, &cache, &queue, &lights, offset, entity,
             depth, normals, transmission, irradiance, &pbr,
@@ -4663,8 +4686,8 @@ fn shade_terrain(
             depth.id(),
             normals.id(),
             shadows.directional_light_depth_texture_view.id(),
-            half_targets.light_sky().id(),
-            half_targets.light_bounce().id(),
+            half_targets.lighting().id(),
+            radiance.id(),
         ];
         let col_smp = [samplers.directional_light_comparison_sampler.id(), pbr.sampler.id()];
         let col_buf = [
@@ -4697,8 +4720,7 @@ fn shade_terrain(
                     bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(13, pipeline.metric.as_entire_binding()),
-                    bg_entry(15, half_targets.light_sky()),
-                    bg_entry(16, half_targets.light_bounce()),
+                    bg_entry(15, half_targets.lighting()),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
                     bg_entry(24, &pbr.albedo_h_view),
@@ -4713,6 +4735,7 @@ fn shade_terrain(
                     bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
                     bg_entry(39, &pipeline.plant_cover.view),
                     bg_entry(40, &pipeline.clouds.0),
+                    bg_entry(50, radiance),
                     bg_entry(41, pipeline.distant_mip.buffer.as_entire_binding()),
                 ],
             );
@@ -4880,6 +4903,7 @@ fn draw_water(
         .map_or(&fallback.d2.texture_view, |vh| &vh.prev_hdr_view);
     let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
+    let radiance = environment.map_or(&fallback.cube.texture_view, |v| &v.specular_map.texture_view);
     {
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
         // The colour pipeline can still be compiling while the water
@@ -4895,8 +4919,8 @@ fn draw_water(
             depth.id(),
             normals.id(),
             shadows.directional_light_depth_texture_view.id(),
-            half_targets.light_sky().id(),
-            half_targets.light_bounce().id(),
+            half_targets.lighting().id(),
+            radiance.id(),
             hiz_view.id(),
             bed.id(),
             pipeline.water.view.id(),
@@ -4938,8 +4962,7 @@ fn draw_water(
                     bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(12, ssr_binding),
-                    bg_entry(15, half_targets.light_sky()),
-                    bg_entry(16, half_targets.light_bounce()),
+                    bg_entry(15, half_targets.lighting()),
                     bg_entry(17, hiz_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(20, pipeline.ground_detail_buf.as_entire_binding()),
@@ -4954,6 +4977,7 @@ fn draw_water(
                     bg_entry(37, &pipeline.sky_filter),
                     bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
                     bg_entry(40, &pipeline.clouds.0),
+                    bg_entry(50, radiance),
                     bg_entry(46, bed),
                 ],
             );
@@ -5127,6 +5151,7 @@ fn draw_sky_background(
     let scene_copy_view = target.main_texture_other_view();
     let transmission = luts.map_or(&fallback.d2.texture_view, |v| &v.transmittance_lut.default_view);
     let irradiance = environment.map_or(&fallback.cube.texture_view, |v| &v.diffuse_map.texture_view);
+    let radiance = environment.map_or(&fallback.cube.texture_view, |v| &v.specular_map.texture_view);
     {
         let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
         let sky_tex = [
@@ -5138,6 +5163,7 @@ fn draw_sky_background(
             pipeline.range_sky.id(),
             transmission.id(),
             irradiance.id(),
+            radiance.id(),
             pipeline.clouds.0.id(),
         ];
         let sky_bufs = [u_buf.id(), lights_buf.id(), sky_buf.id()];
@@ -5164,6 +5190,7 @@ fn draw_sky_background(
                     bg_entry(37, &pipeline.sky_filter),
                     bg_entry(38, pipeline.terrain_sky.binding().unwrap()),
                     bg_entry(40, &pipeline.clouds.0),
+                    bg_entry(50, radiance),
                 ],
             );
             pipeline.cached_sky_bg_group = Some((sky_tex, sky_bufs, bg));
@@ -5237,8 +5264,7 @@ fn composite(
             post.source.id(),
             depth.id(),
             normals.id(),
-            half_targets.light_sky().id(),
-            half_targets.light_bounce().id(),
+            half_targets.lighting().id(),
             half_targets.plume_half_view.id(),
             half_targets.surf_half_view.id(),
         ];
@@ -5285,8 +5311,7 @@ fn composite(
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(12, pipeline.bounds_pool.as_entire_binding()),
                     bg_entry(14, pipeline.regions_uniform.binding().unwrap()),
-                    bg_entry(15, half_targets.light_sky()),
-                    bg_entry(16, half_targets.light_bounce()),
+                    bg_entry(15, half_targets.lighting()),
                     bg_entry(17, &half_targets.plume_half_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
                     bg_entry(19, &half_targets.surf_half_view),
@@ -5473,7 +5498,7 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 31, 32, 35, 36, 37, 38, 40, 41]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 17, 18, 19, 21, 23, 31, 32, 35, 36, 37, 38, 40, 41]);
         let stores = layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
         })).map(|e| e.binding).collect::<Vec<_>>();
@@ -5483,26 +5508,26 @@ mod lighting_tests {
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(comp_textures, 13, "composite_layout must stay <= 16 sampled textures after SkyBackground split");
+        assert_eq!(comp_textures, 12, "composite_layout must stay <= 16 sampled textures after SkyBackground split");
         assert!(comp_textures <= 16);
 
         let sb_layout = sky_bg_layout();
         assert_eq!(
             sb_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 2, 3, 6, 11, 21, 23, 32, 33, 35, 36, 37, 38, 40]
+            [0, 2, 3, 6, 11, 21, 23, 32, 33, 35, 36, 37, 38, 40, 50]
         );
         let sb_textures = sb_layout
             .entries
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(sb_textures, 9, "sky_bg_layout must stay <= 16 sampled textures");
+        assert_eq!(sb_textures, 10, "sky_bg_layout must stay <= 16 sampled textures");
         assert!(sb_textures <= 16);
 
         let w_layout = water_layout();
         assert_eq!(
             w_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 15, 16, 17, 18, 20, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40, 46]
+            [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 15, 17, 18, 20, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40, 46, 50]
         );
         let w_stores = w_layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
@@ -5552,17 +5577,26 @@ mod lighting_tests {
                 ..
             }
         ));
-        for e in layout.entries.iter().filter(|e| matches!(e.binding, 15 | 16)) {
-            assert_eq!(e.visibility, ShaderStages::FRAGMENT);
-            assert!(matches!(e.ty, BindingType::Texture {
+        let terrain_layout = terrain_colour_layout();
+        for group in [&layout, &w_layout, &terrain_layout] {
+            let input = group.entries.iter().find(|e| e.binding == 15).unwrap();
+            assert_eq!(input.visibility, ShaderStages::FRAGMENT);
+            assert!(matches!(input.ty, BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: false },
-                view_dimension: TextureViewDimension::D2, multisampled: false,
+                view_dimension: TextureViewDimension::D2Array, multisampled: false,
             }));
         }
-        let terrain_layout = terrain_colour_layout();
+        for group in [&w_layout, &terrain_layout, &sb_layout] {
+            let sky = group.entries.iter().find(|e| e.binding == 50).unwrap();
+            assert_eq!(sky.visibility, ShaderStages::FRAGMENT);
+            assert!(matches!(sky.ty, BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::Cube, multisampled: false,
+            }));
+        }
         assert_eq!(
             terrain_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38, 39, 40, 41]
+            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 18, 20, 21, 23, 24, 25, 26, 27, 28, 34, 35, 36, 37, 38, 39, 40, 41, 50]
         );
         let terrain_textures = terrain_layout
             .entries
@@ -5667,7 +5701,7 @@ mod lighting_tests {
 
     #[test]
     fn wet_ground_uses_separate_read_write_layers_and_keeps_fallback_on_dry_pixels() {
-        let [id, gain, both, bare] = bed_views();
+        let [id, gain, both, bare] = paired_views();
         assert_eq!(bare.dimension, Some(TextureViewDimension::D2Array));
         assert_eq!((bare.base_array_layer, bare.array_layer_count), (0, Some(1)));
         assert_eq!(id.base_array_layer, 0);

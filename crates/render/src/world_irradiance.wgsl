@@ -10,6 +10,7 @@ struct WorldSky {
 @group(0) @binding(36) var sky_diffuse:texture_cube<f32>;
 @group(0) @binding(37) var sky_filter:sampler;
 @group(0) @binding(40) var solar_transmission:texture_2d<f32>;
+@group(0) @binding(50) var sky_specular:texture_cube<f32>;
 
 // Only replace the composite approximation when Bevy attached the
 // projector to the same sun. Other sites and unsupported adapters keep
@@ -129,4 +130,39 @@ fn surface_irradiance_with_l1(
     if w<=0.001 {return sky;}
     let l1=eval_l1_radiance_volume(l1_tex,l1_smp,world_pos,normal,origin_spacing,dims_inv);
     return sky*mix(1.0,mix(0.28,1.0,l1.a),w)+l1.rgb*w;
+}
+
+// Radiance and irradiance are different parts of the same view probe.
+// Sample the former for a glossy lobe. The fallback stays available until
+// the atmosphere has generated a valid cubemap, including after a resize.
+fn has_glossy_probe(view_sky:WorldSky)->bool {
+    return p.world_quality.z>.5 && view_sky.info.w>0.;
+}
+
+fn reflected_probe(view_sky:WorldSky,n:vec3<f32>,ray:vec3<f32>,perceptual:f32)->vec4<f32> {
+    if !has_glossy_probe(view_sky) {return vec4(0.);}
+    // Match Bevy's specular dominant direction, handedness and mip chain.
+    // The camera exposure and light intensity are already in info.w.
+    let width=clamp(perceptual,.089,1.);
+    let alpha=width*width;
+    let smoothness=1.-alpha;
+    let sample_dir=mix(n,ray,smoothness*(sqrt(smoothness)+alpha));
+    let local=(view_sky.probe_from_world*vec4(sample_dir,0.)).xyz;
+    if dot(local,local)<1.e-10 {return vec4(0.);}
+    let lod=width*f32(textureNumLevels(sky_specular)-1u);
+    let incoming=textureSampleLevel(sky_specular,sky_filter,local*vec3(1.,1.,-1.),lod).rgb;
+    if all(incoming<=vec3(0.)) {return vec4(0.);}
+    return vec4(max(incoming,vec3(0.))*view_sky.info.w,1.);
+}
+
+// Same analytic split-sum approximation as bevy_pbr's F_AB without
+// a DFG texture. F0=0 probes used as diffuse light meters stay diffuse.
+fn probe_fresnel(f0:vec3<f32>,nv:f32,perceptual:f32)->vec3<f32> {
+    let width=clamp(perceptual,.089,1.);
+    let edge=1.-width;
+    let a=min(edge*edge,exp2(-9.28*saturate(nv)))*edge+.0425-.0275*width;
+    let scale=max(.00005,1.04-.572*width-1.04*a);
+    let bias=max(.00005,.022*width-.04+1.04*a);
+    let spec=saturate(dot(f0,vec3(50.*.33)));
+    return clamp(f0*scale+vec3(spec*bias),vec3(0.),vec3(1.));
 }
