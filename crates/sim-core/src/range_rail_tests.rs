@@ -3761,3 +3761,101 @@ fn rail_preview_refuses_partial_or_damaged_junctions_without_losing_a_slot() {
         2
     );
 }
+
+#[test]
+fn rail_preview_splits_an_approach_without_erasing_the_curve_or_far_leg() {
+    use super::rail::{RailPlanIssue, TrackFault};
+    use fx::rail::TrackCurve;
+    let mut r = flat_rail_range([1152, 128, 1152], vec![], vec![]);
+    let route = [[112, 16, 288], [864, 16, 288], [864, 16, 920]];
+    r.add_prebuilt_rail_for_test(&route, 1, true).unwrap();
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let old = r
+        .rails
+        .as_ref()
+        .unwrap()
+        .edges
+        .iter()
+        .flatten()
+        .next()
+        .unwrap()
+        .curves
+        .clone();
+    assert!(matches!(
+        old.as_slice(),
+        [
+            TrackCurve::Line { .. },
+            TrackCurve::Arc { .. },
+            TrackCurve::Line { .. }
+        ]
+    ));
+    let with_arc = |r: &BlastRange| {
+        r.rails
+            .as_ref()
+            .unwrap()
+            .edges
+            .iter()
+            .flatten()
+            .flat_map(|e| e.curves.iter().copied())
+            .filter(|c| matches!(c, TrackCurve::Arc { .. }))
+            .collect::<Vec<_>>()
+    };
+    let mut replica = BlastRange::restore(cfg.clone(), &r.snapshot()).unwrap();
+    replica.set_replica_mode(true);
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    let old_hash = r.state_hash();
+    let loopback = [[95, 16, 288], [480, 16, 616], [130, 16, 288]];
+    assert_eq!(
+        r.rail_preview(&loopback, 1).issue,
+        Some(RailPlanIssue::Geometry(TrackFault::Loop))
+    );
+    assert_eq!(r.state_hash(), old_hash);
+    for (branch, joint) in [
+        ([[360, 16, 299], [360, 16, 616]], [360, 16, 288]),
+        ([[877, 16, 736], [520, 16, 736]], [864, 16, 736]),
+    ] {
+        r.export_published_frame(&mut frame);
+        replica.apply_published_frame(&mut frame);
+        let q = r.rail_preview(&branch, 1);
+        let copy = replica.rail_preview(&branch, 1);
+        assert_eq!(q.issue, None);
+        assert_eq!(q.issue, copy.issue);
+        assert_eq!(q.samples, copy.samples);
+        assert_eq!(q.cost_iu, copy.cost_iu);
+        assert_eq!(q.samples[0].pos, joint.map(Fx::from_int));
+        assert_eq!(
+            r.execute_command(Command::BuildRail {
+                waypoints: [branch[0], branch[1], [0; 3]],
+                count: 2,
+                lanes: 1,
+                allied: true,
+                prebuilt: false,
+            }),
+            Outcome::Applied
+        );
+        let net = r.rails.as_ref().unwrap();
+        let n = net.nodes.iter().flatten().find(|n| n.pos == joint).unwrap();
+        assert_eq!(n.edges.len(), 3);
+        for id in &n.edges {
+            let table = &net.chord_luts[id];
+            assert!(
+                table[0].pos == q.samples[0].pos || table.last().unwrap().pos == q.samples[0].pos
+            );
+        }
+        assert_eq!(with_arc(&r), vec![old[1]]);
+        assert_eq!(
+            BlastRange::restore(cfg.clone(), &r.snapshot())
+                .unwrap()
+                .state_hash(),
+            r.state_hash()
+        );
+    }
+    assert!(r
+        .rails
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .flatten()
+        .any(|n| n.pos == route[2] && n.edges.len() == 1));
+}

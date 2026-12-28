@@ -1219,36 +1219,9 @@ impl RailNetwork {
         let cs = cut.at;
         let allied = self.edges.get(usize::from(old_eid))?.as_ref()?.allied;
 
-        let (old_a, old_b, lanes, smooth_grade, start, end, old_secs) = {
-            let e = self.edges[usize::from(old_eid)].as_ref()?;
-            let TrackCurve::Line {
-                start,
-                end,
-                smooth_grade,
-            } = e.curves[0]
-            else {
-                return None;
-            };
-            (
-                e.a,
-                e.b,
-                e.lanes,
-                smooth_grade,
-                start,
-                end,
-                e.sections.clone(),
-            )
-        };
-        let curve_a = vec![TrackCurve::Line {
-            start,
-            end: cs.pos,
-            smooth_grade,
-        }];
-        let curve_b = vec![TrackCurve::Line {
-            start: cs.pos,
-            end,
-            smooth_grade,
-        }];
+        let e = self.edges[usize::from(old_eid)].as_ref()?;
+        let (old_a, old_b, lanes, old_secs) = (e.a, e.b, e.lanes, e.sections.clone());
+        let [curve_a, curve_b] = plan::split_curves(&e.curves, cut.part, cut.u, cs.pos)?;
         let step = Fx::from_int(CHORD_STEP_CELLS);
         let (actual_len_a, lut_a) = bake_chain(&curve_a, step);
         let (actual_len_b, lut_b) = bake_chain(&curve_b, step);

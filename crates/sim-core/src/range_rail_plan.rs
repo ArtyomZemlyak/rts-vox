@@ -55,7 +55,7 @@ struct Junction {
 struct Straight {
     edge: u16,
     allied: bool,
-    curve: TrackCurve,
+    parts: std::ops::Range<usize>,
     sections: usize,
     available: bool,
 }
@@ -65,6 +65,7 @@ pub(super) struct PlanningGraph {
     nodes: Vec<Junction>,
     tangents: Vec<Axis>,
     lines: Vec<Straight>,
+    curves: Vec<TrackCurve>,
     edges: usize,
     sections: usize,
 }
@@ -118,8 +119,10 @@ impl RailNetwork {
         for (id, e) in self.edges.iter().enumerate() {
             let Some(e) = e else { continue };
             g.edges += 1;
-            if e.curves.len() != 1
-                || !matches!(e.curves[0], TrackCurve::Line { .. })
+            if !e
+                .curves
+                .iter()
+                .any(|c| matches!(c, TrackCurve::Line { .. }))
                 || e.total_len < Fx::from_int(72)
             {
                 continue;
@@ -135,10 +138,12 @@ impl RailNetwork {
                         .and_then(Option::as_ref)
                         .is_some_and(|s| s.state == SectionState::Operational)
                 });
+            let first = g.curves.len();
+            g.curves.extend_from_slice(&e.curves);
             g.lines.push(Straight {
                 edge,
                 allied: e.allied,
-                curve: e.curves[0],
+                parts: first..g.curves.len(),
                 sections: e.sections.len(),
                 available,
             });
@@ -152,7 +157,9 @@ pub(super) struct Cut {
     pub edge: u16,
     pub at: ChordSample,
     extra: usize,
-    blocked: bool,
+    pub part: usize,
+    pub u: Fx,
+    issue: Option<RailPlanIssue>,
 }
 
 #[derive(Clone, Copy)]
@@ -170,6 +177,72 @@ pub(super) struct Plan {
 
 fn dot(a: Axis, b: Axis) -> Fx {
     a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2]))
+}
+
+/// Reuse every untouched interval, including its circular fillets. The two
+/// new endpoints meet at an integer simulation cell. Sampling a grade in
+/// its original parameter avoids introducing a second S-curve on either
+/// side of the switch. Spread the sub-cell correction over the whole leg.
+pub(super) fn split_curves(
+    chain: &[TrackCurve],
+    part: usize,
+    u: Fx,
+    at: Axis,
+) -> Option<[Vec<TrackCurve>; 2]> {
+    let curve = chain.get(part)?;
+    let TrackCurve::Line {
+        start,
+        end,
+        smooth_grade,
+    } = *curve
+    else {
+        return None;
+    };
+    let (on, _) = fx::rail::eval_curve(curve, u);
+    let mut left = chain[..part].to_vec();
+    let mut right = Vec::new();
+    let bend = smooth_grade && start[1] != end[1];
+    let half = |out: &mut Vec<TrackCurve>, a: Axis, b: Axis, before: bool| {
+        if a == b {
+            return;
+        }
+        let mut last = a;
+        // Bound chord error on long ramps while retaining exact planar lines.
+        let pieces = if bend {
+            (end[1].sub(start[1]).abs().to_int_trunc() / 5 + 5).clamp(5, 24)
+        } else {
+            1
+        };
+        for k in 1..=pieces {
+            let next = if k == pieces {
+                b
+            } else {
+                let f = Fx::from_ratio(k, pieces);
+                let t = if before {
+                    u.mul(f)
+                } else {
+                    u.add(Fx::ONE.sub(u).mul(f))
+                };
+                let (point, _) = fx::rail::eval_curve(curve, t);
+                let weight = if before { f } else { Fx::ONE.sub(f) };
+                std::array::from_fn(|dim| point[dim].add(at[dim].sub(on[dim]).mul(weight)))
+            };
+            if last != next {
+                out.push(TrackCurve::Line {
+                    start: last,
+                    end: next,
+                    smooth_grade: false,
+                });
+            }
+            last = next;
+        }
+    };
+    half(&mut left, start, at, true);
+    half(&mut right, at, end, false);
+    right.extend_from_slice(&chain[part + 1..]);
+    // The snapshot decoder accepts at most 256 curves per edge.
+    (left.len() <= 256 && right.len() <= 256 && !left.is_empty() && !right.is_empty())
+        .then_some([left, right])
 }
 
 impl PlanningGraph {
@@ -193,75 +266,74 @@ impl PlanningGraph {
         if ep.existing.is_some() {
             return ep;
         }
-        // Projection in XZ, then the analytic grade at u. Snap to the nearest
-        // world cell so the node and ALL three physical legs share an endpoint.
+        // Check only line intervals. A tangent on an arc or a crossing at
+        // a different height is not necessarily a connected switch.
         let mut best = None;
-        for l in self.lines.iter().filter(|l| l.allied == allied) {
-            let TrackCurve::Line { start, end, .. } = l.curve else {
-                continue;
-            };
-            if [0, 2].iter().any(|&i| {
-                p[i] < start[i].min(end[i]).to_int_trunc() - 24
-                    || p[i] > start[i].max(end[i]).to_int_trunc() + 25
-            }) {
-                continue;
-            }
-            let a = start.map(Fx::to_int_trunc);
-            let b = end.map(Fx::to_int_trunc);
-            let dx = b[0] - a[0];
-            let dz = b[2] - a[2];
-            let den = i64::from(dx).pow(2) + i64::from(dz).pow(2);
-            let num =
-                i64::from(dx) * i64::from(p[0] - a[0]) + i64::from(dz) * i64::from(p[2] - a[2]);
-            if num <= 0 || num >= den {
-                continue;
-            }
-            let u = Fx(((i128::from(num) << 32) / i128::from(den)) as i64);
-            let (pos, _) = fx::rail::eval_curve(&l.curve, u);
-            let q = pos.map(|f| f.add(Fx::from_ratio(1, 2)).to_int_trunc());
-            let d = i64::from(q[0] - p[0]).pow(2) + i64::from(q[2] - p[2]).pow(2);
-            if d >= closest || (q[1] - p[1]).abs() > 12 {
-                continue;
-            }
-            closest = d;
-            best = Some((l, q));
-        }
-        if let Some((line, q)) = best {
-            if let TrackCurve::Line {
-                start,
-                end,
-                smooth_grade,
-            } = line.curve
-            {
-                let middle = q.map(Fx::from_int);
-                let half = |start, end| {
-                    bake_chain(
-                        &[TrackCurve::Line {
-                            start,
-                            end,
-                            smooth_grade,
-                        }],
-                        Fx::from_int(CHORD_STEP_CELLS),
-                    )
+        for line in self.lines.iter().filter(|l| l.allied == allied) {
+            let chain = &self.curves[line.parts.clone()];
+            for (index, curve) in chain.iter().enumerate() {
+                let TrackCurve::Line { start, end, .. } = *curve else {
+                    continue;
                 };
-                let (la, a) = half(start, middle);
-                let (lb, b) = half(middle, end);
+                if [0, 2].iter().any(|&i| {
+                    p[i] < start[i].min(end[i]).to_int_trunc() - 24
+                        || p[i] > start[i].max(end[i]).to_int_trunc() + 25
+                }) {
+                    continue;
+                }
+                // Preserve the sub-cell endpoints of fillets in the projection.
+                let delta = |i: usize| i128::from(end[i].sub(start[i]).0 >> 22);
+                let point = |i: usize| i128::from(Fx::from_int(p[i]).sub(start[i]).0 >> 22);
+                let (dx, dz) = (delta(0), delta(2));
+                let den = dx * dx + dz * dz;
+                let num = dx * point(0) + dz * point(2);
+                if den == 0 || num < 0 || num > den {
+                    continue;
+                }
+                let u = Fx(((num << 32) / den) as i64);
+                let (pos, _) = fx::rail::eval_curve(curve, u);
+                let q = pos.map(|v| v.add(Fx::from_ratio(1, 2)).to_int_trunc());
+                let d = i64::from(q[0] - p[0]).pow(2) + i64::from(q[2] - p[2]).pow(2);
+                if d >= closest || (q[1] - p[1]).abs() > 12 {
+                    continue;
+                }
+                closest = d;
+                best = Some((line, index, u, q));
+            }
+        }
+        if let Some((line, part, u, q)) = best {
+            let middle = q.map(Fx::from_int);
+            let curves = &self.curves[line.parts.clone()];
+            let mut cut = Cut {
+                edge: line.edge,
+                part,
+                u,
+                at: fx::rail::frame_from_tangent(middle, [Fx::ONE, Fx::ZERO, Fx::ZERO]),
+                extra: 0,
+                issue: Some(RailPlanIssue::Unavailable),
+            };
+            if let Some([left, right]) = split_curves(curves, part, u, middle) {
+                let step = Fx::from_int(CHORD_STEP_CELLS);
+                let (la, a) = bake_chain(&left, step);
+                let (lb, b) = bake_chain(&right, step);
                 let limit = Fx::from_ratio(tuning.max_grade_permille as i32, 1000);
-                let blocked = !line.available
-                    || la.min(lb) < Fx::from_int(32)
-                    || a.iter().chain(&b).any(|c| c.tangent[1].abs() > limit);
+                let issue = if !line.available || la.min(lb) < Fx::from_int(32) {
+                    Some(RailPlanIssue::Unavailable)
+                } else if a.iter().chain(&b).any(|c| c.tangent[1].abs() > limit) {
+                    Some(RailPlanIssue::Geometry(TrackFault::Grade))
+                } else {
+                    None
+                };
                 if let Some(cs) = a.last() {
                     let len = tuning.section_len_cells.max(16);
                     let need = track_sections(la, len).len() + track_sections(lb, len).len();
-                    ep.pos = q;
-                    ep.cut = Some(Cut {
-                        edge: line.edge,
-                        at: ChordSample { pos: middle, ..*cs },
-                        extra: need.saturating_sub(line.sections),
-                        blocked,
-                    });
+                    cut.at = ChordSample { pos: middle, ..*cs };
+                    cut.extra = need.saturating_sub(line.sections);
+                    cut.issue = issue;
                 }
             }
+            ep.pos = q;
+            ep.cut = Some(cut);
         }
         ep
     }
@@ -319,8 +391,8 @@ impl PlanningGraph {
             });
         let issue = if clipped {
             Some(Geometry(TrackFault::Bounds))
-        } else if cuts.clone().any(|c| c.blocked) {
-            Some(Unavailable)
+        } else if let Some(why) = cuts.clone().find_map(|c| c.issue) {
+            Some(why)
         } else if self.overlaps(ends[0], lut[0].tangent) {
             Some(StartOverlap)
         } else if self.overlaps(ends[1], lut[lut.len() - 1].tangent.map(Fx::neg)) {
@@ -397,5 +469,40 @@ impl BlastRange {
             bridge,
             issue: plan.issue,
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rail_preview_grades_keep_the_parent_ramp_on_both_sides_of_a_switch() {
+    let a = [80, 16, 128].map(Fx::from_int);
+    let b = [1080, 68, 128].map(Fx::from_int);
+    let line = TrackCurve::Line {
+        start: a,
+        end: b,
+        smooth_grade: true,
+    };
+    let split = [330, 24, 128].map(Fx::from_int);
+    let [l, r] = split_curves(&[line], 0, Fx::from_ratio(1, 4), split).unwrap();
+    let mut legs = Vec::from(l.as_slice());
+    legs.extend_from_slice(&r);
+    let step = Fx::from_int(CHORD_STEP_CELLS);
+    let allowed = Fx::from_ratio(80, 1000);
+    let steep = TrackCurve::Line {
+        start: split,
+        end: b,
+        smooth_grade: true,
+    };
+    assert!(bake_chain(&[steep], step)
+        .1
+        .iter()
+        .any(|v| v.tangent[1] > allowed));
+    assert_eq!(bake_chain(&l, step).1.last().unwrap().pos, split);
+    assert_eq!(bake_chain(&r, step).1[0].pos, split);
+    for s in bake_chain(&legs, step).1 {
+        let u = s.pos[0].sub(a[0]).div(Fx::from_int(1000));
+        let (ideal, _) = fx::rail::eval_curve(&line, u);
+        assert!(s.pos[1].sub(ideal[1]).abs() < Fx::from_ratio(1, 2));
+        assert!(s.tangent[1].abs() <= allowed);
     }
 }
