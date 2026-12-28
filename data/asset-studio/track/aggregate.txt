@@ -1,0 +1,14 @@
+Track slab aggregate · generated 28 December 2026 for RTS Vox
+ImageGen generated the original colour texture.
+Source SHA-256 05134d66285177b357a310ba6ef3f0b498c3d2121b9d0891ba9dac87ee95c96c
+
+The 3.6 m world-space tile modulates the slab, piers and sleepers. The measured
+albedo and roughness of real concrete are unknown. Fine normals and ORM are
+an artistic estimate from the generated colour field. The running head uses
+its own metallic response. All collision positions stay in simulation units.
+
+Rebuild with python -B scripts/rail_bed.py and verify with --verify.
+
+Image prompt
+
+Generate a square seamless game material texture, a physically plausible flat albedo scan of one continuous surface of dense weathered precast concrete with finely exposed crushed granite aggregate, made for a heavy railway track bed in a dry alpine-industrial valley. A strict orthographic view exactly perpendicular to an area 3.6 metres across. Seamlessly repeating tile in X and Y, every pixel concrete. Realistic weathering, cool neutral medium grey Portland cement, extremely fine salt-and-pepper mineral chips in charcoal and ivory, a little pale warm sand dust, a few muted sienna iron specks, tiny irregular air pinholes, patchy dark mineral mottling and subtle differential water absorption marks, irregular micro porosity. Cohesive neutral tone across the whole image, very detailed stone grains with varied sizes from sand to small 15 mm sharp particles embedded flush in the surface. Subdued natural low contrast, medium lightness, not white. Dry surface, de-lit, fully diffuse neutral illumination, NO cast shadows or occlusion gradient, NO specular highlight, NO directional light, NO perspective, NO large stones, NO gravel pile, NO puddle, NO cracks or seams or joints, NO panels, NO forms or lines, NO rails or metal parts, NO objects, NO plants, NO letters or graphic marks. A single continuous photorealistic tileable albedo texture for an original game. Fill the square edge to edge with fine-grain material.

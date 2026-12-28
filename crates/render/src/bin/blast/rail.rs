@@ -15,6 +15,8 @@ pub(super) mod controls;
 mod coupler;
 #[path = "rail/deck_pick.rs"]
 mod deck_pick;
+#[path = "rail/finish.rs"]
+mod finish;
 #[path = "rail/turnout.rs"]
 mod turnout;
 
@@ -392,6 +394,7 @@ pub fn install(app: &mut App) {
 
 #[derive(Default)]
 struct RawTriBuf {
+    finish: finish::Finish,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
@@ -566,12 +569,15 @@ impl RawTriBuf {
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; 3]);
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0f32, 0.0, 0.0, 1.0]; 3]);
             mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
         } else {
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors.clone());
             mesh.insert_indices(Indices::U32(self.indices.clone()));
+            finish::apply(self, &mut mesh);
         }
         mesh
     }
@@ -842,6 +848,9 @@ fn build_section_geometry(
 
         // Ballast / concrete deck slab (continuous interpolated right vectors across curves!).
         bed.push_beam_tapered(a, b, right0, right1, Vec3::Y, total_hw, SLEEPER_H, bed_color, false);
+        if !is_building && seg_idx % 3 == 0 {
+            finish::joint(bed, a, b, right0, total_hw);
+        }
 
         // Bridge steel side-girders aligned down to `cy - 8` + concrete support piers.
         if sec.kind == SectionKind::Bridge {
@@ -925,6 +934,9 @@ fn build_section_geometry(
                 [0.24, 0.23, 0.22, 1.0],
                 true,
             );
+            if !is_building && turnout.is_none() && sec.state != SectionState::Broken {
+                finish::plates(steel, mid, fwd, r_mid);
+            }
         }
 
         // Underground X-ray silhouette on RenderLayers::layer(1) strictly for roofed Tunnels!
@@ -961,6 +973,8 @@ fn build_section_geometry(
 }
 
 fn ensure_rail_entities(
+    images: &mut Assets<Image>,
+    compressed: bool,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -977,19 +991,9 @@ fn ensure_rail_entities(
     let hopper_h = meshes.add(empty.clone());
     let prev_h = meshes.add(empty);
 
-    // Pure `Color::WHITE` base_color on all vertex-colored materials prevents double multiplication.
-    let bed_mat = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        metallic: 0.08,
-        perceptual_roughness: 0.88,
-        ..default()
-    });
-    let steel_mat = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        metallic: 0.82,
-        perceptual_roughness: 0.30,
-        ..default()
-    });
+    let (bed_finish, head_finish) = finish::materials(images, compressed);
+    let bed_mat = materials.add(bed_finish);
+    let steel_mat = materials.add(head_finish);
     let sig_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         unlit: true,
@@ -1123,6 +1127,8 @@ fn set_mesh_and_vis(
 }
 
 fn sync_rail_meshes(
+    mut images: ResMut<Assets<Image>>,
+    bank: Option<Res<model_atlas::PbrMaterialBank>>,
     mut commands: Commands,
     scene: Res<Scene>,
     mut planner: ResMut<RailPlanner>,
@@ -1149,7 +1155,10 @@ fn sync_rail_meshes(
         state.generation = Some(scene.generation);
         return;
     }
-    ensure_rail_entities(&mut commands, &mut meshes, &mut materials, &mut state);
+    ensure_rail_entities(
+        &mut images, bank.is_some_and(|b| b.hardware_bc),
+        &mut commands, &mut meshes, &mut materials, &mut state,
+    );
 
     let (geom_sig, signal_sig) = sig_opt.unwrap_or((0, 0));
     let geom_dirty = gen_changed || state.last_geom_sig != geom_sig;
@@ -1183,8 +1192,8 @@ fn sync_rail_meshes(
         let mut signals = RawTriBuf::default();
         if geom_dirty {
             state.pick_decks.rebuild(pr_ref, lane_pitch);
-            let mut bed = RawTriBuf::default();
-            let mut steel = RawTriBuf::default();
+            let mut bed = RawTriBuf { finish: finish::Finish::Bed, ..default() };
+            let mut steel = RawTriBuf { finish: finish::Finish::Steel, ..default() };
             let mut xray = RawTriBuf::default();
             if let Some(pr) = pr_ref {
                 let ground_y = |x: i32, pier_top_i: i32, z: i32| -> f32 {

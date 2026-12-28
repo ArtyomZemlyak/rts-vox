@@ -442,7 +442,18 @@ def encode(maps, *, side=None):
         else:
             with Image.open(maps["albedo"]) as im:
                 side = im.width
-    spec = profile(side)
+    return _encode_pbr(maps, side, profile(side))
+
+
+def encode_surface(maps, *, side):
+    """Static scenery shares the material codec but has no burned variant."""
+    if type(side) is not int or not 4 <= side <= 4096 or side & (side - 1):
+        raise ValueError("A surface map must be a power of two from 4 to 4096")
+    spec = {name: (PROFILE[name][0], side) for name in ("albedo", "normal", "orm")}
+    return _encode_pbr(maps, side, spec)
+
+
+def _encode_pbr(maps, side, spec):
     def load(key):
         if isinstance(maps[key], np.ndarray):
             image = maps[key]
@@ -456,11 +467,11 @@ def encode(maps, *, side=None):
     def quant(a):
         return np.clip(a*255+.5,0,255).astype('u1')
     albedo,norm,orm = map(load,("albedo","normal","orm"))
-    levels = {k:[] for k in PROFILE}
+    levels = {k:[] for k in spec}
     while True:
         for name,base in (("albedo",albedo),("normal",norm),("orm",orm)):
             levels[name].append(compress(base,name=="normal"))
-        if len(orm)<=spec["burned_orm"][1]:
+        if "burned_orm" in spec and len(orm)<=spec["burned_orm"][1]:
             cold = orm.copy()
             cold[:,:,1] = np.maximum(200,cold[:,:,1])
             cold[:,:,2] //= 2
