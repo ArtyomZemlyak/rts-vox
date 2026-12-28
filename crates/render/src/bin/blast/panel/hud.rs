@@ -569,7 +569,9 @@ pub fn build_with_icons(
         .insert((
             HeaderIsland,
             optical_ui::Rail,
-            BackgroundColor(theme::PANEL_GLASS.with_alpha(0.28)),
+            // Keep the telemetry readable against open sky and white flashes.
+            // Only the small numeric island uses this denser backing.
+            BackgroundColor(theme::PANEL_GLASS.with_alpha(0.88)),
         ))
         .with_children(|p| {
             theme::corners_sized(p, 4., theme::INSTRUMENT.with_alpha(0.18));
@@ -4839,6 +4841,20 @@ pub(crate) mod tests {
             .unwrap()
             .border;
         assert_eq!(briefing_border, UiRect::left(px(2)));
+
+        // A sky or flash behind the header can reach display white. Check
+        // linear light before the optional display finish and antialiasing.
+        let backing = ui
+            .world_mut()
+            .query_filtered::<&BackgroundColor, With<HeaderIsland>>()
+            .single(ui.world())
+            .unwrap()
+            .0
+            .to_linear();
+        let luma = |c: LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
+        let brightest = 1.0 - backing.alpha * (1.0 - luma(backing));
+        assert!((luma(theme::TEXT.to_linear()) + 0.05) / (brightest + 0.05) >= 4.5);
+        assert!((luma(theme::CYAN.to_linear()) + 0.05) / (brightest + 0.05) >= 3.0);
 
         let econ_display = ui
             .world_mut()
