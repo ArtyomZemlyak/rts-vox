@@ -1,0 +1,51 @@
+// «Янтарь» • центральный тракт Полигона v2. X/Z и радиусы в мировых единицах.
+// Все резервы присутствуют с самого начала. Разведка и упреждающий удар допустимы.
+(
+    objective: (
+        base: 0, carrier: 1, first_guard: 9,
+        site: (4440,4440), dock: (1650,1650), home_radius: 350, contest_radius: 450,
+        hold_seconds: 300,
+        waves: [
+            (first: 12, seconds: 15), (first: 14, seconds: 102),
+            (first: 16, seconds: 200), (first: 18, seconds: 275),
+        ],
+    ),
+    // Укороченный радиус автообнаружения. Дальние резервы не утягивают конвой с дороги.
+    acquisition: 1450,
+    // Независимый герметичный бак. Промышленной сети выгрузки здесь нет.
+    economy: (
+        dig_edits_in_flight: 256,
+        kinds: [(kind: Crawler, tank: 160000000, dig_reach: 120, dig_radius: 28,
+                 dig_edits_per_tick: 32, body_density: 210)],
+    ),
+    // Уникальность керна определяется местом отбора в богатой жиле (материал 18).
+    strata: (
+        seed: 143, symmetric: false, overburden: 6, bed_period: 56,
+        tilt_x_milli: 18, tilt_z_milli: -14, fold_period: 640, fold_amp: 0,
+        lens_period: 720, ferrite_band: 14, ferrite_cutoff: 108, energy_band: 10, energy_cutoff: 124,
+        rich_depth: 16, rich_band: 10, rich_cutoff: 0,
+    ),
+    units: [
+        (kind: Base, allied: true, at: (1450,272,1450)),
+        (kind: Crawler, allied: true, at: (1710,272,1710)),
+        (kind: Tank, allied: true, at: (1880,272,2040)),
+        (kind: Tank, allied: true, at: (2040,272,1880)),
+        (kind: Tank, allied: true, at: (2060,272,2170)),
+        (kind: Tank, allied: true, at: (2170,272,2060)),
+        (kind: Spider, allied: true, at: (1900,272,1820)),
+        (kind: Artillery, allied: true, at: (1620,272,1930)),
+        (kind: LightningTank, allied: true, at: (1770,272,2180)),
+        // Охрана двух рубежей и скважины.
+        (kind: TurretT1, at: (3080,272,3080)),
+        (kind: TurretT1, at: (3660,272,3660)),
+        (kind: TurretT1, at: (4250,272,4250)),
+        (kind: Tank, at: (5780,272,5780)),
+        (kind: Tank, at: (5990,272,5990)),
+        (kind: Tank, at: (6190,272,6190)),
+        (kind: Strider, at: (6410,272,6410)),
+        (kind: Tank, at: (6630,272,6630)),
+        (kind: Tank, at: (6850,272,6850)),
+        (kind: LightningTank, at: (7070,272,7070)),
+        (kind: Tank, at: (7290,272,7290)),
+    ],
+)

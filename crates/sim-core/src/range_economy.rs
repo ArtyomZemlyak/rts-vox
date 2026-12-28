@@ -1390,6 +1390,7 @@ impl BlastRange {
     /// the world's frame are passed over.
     pub(super) fn dig_phase(&mut self) {
         if !matches!(self.battle.phase,battle::Phase::Setup|battle::Phase::Fighting) {return;}
+        if self.expedition_dig_blocked() { return; }
         // A corpse can become a free chunk after accepting the order, or an
         // excavated borehole can shift a crawler's clear rim standoff. Reacquire
         // a stopped or post-recovery approach without interrupting an active
@@ -1833,6 +1834,9 @@ impl BlastRange {
             let amount = e.per_voxel(previous);
             e.ledger.reveal(e.ground, amount);
             let moved = e.ledger.transfer(e.ground, tank, amount);
+            if let Some(progress) = self.expedition.as_mut() {
+                super::expedition::credit(progress, previous, moved);
+            }
             m.mined += moved;
             m.regions
                 .record_mined_for_slot(slot, tank, previous, moved, &m.data);

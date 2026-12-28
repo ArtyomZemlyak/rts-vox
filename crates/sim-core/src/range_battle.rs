@@ -2084,7 +2084,8 @@ impl BlastRange {
         commands::Outcome::Applied
     }
     pub(super) fn idle_enemy(&self, id: usize) -> bool {
-        self.layout.as_ref().is_some_and(|l| l.idle_enemies) && !self.allied(id)
+        (self.layout.as_ref().is_some_and(|l| l.idle_enemies) && !self.allied(id))
+            || self.expedition().is_some_and(|(m,p)| m.reserve(id,p.ticks))
     }
     pub fn enemy_ai_tuning(&self) -> &modding::battle_ai::Tuning {
         &self.battle.ai.tuning
@@ -3447,7 +3448,7 @@ impl BlastRange {
             }
         }
         completed("battle_damage");
-        if battle.phase == Phase::Fighting && !self.layout.as_ref().is_some_and(|layout| layout.endless_battle) {
+        if battle.phase == Phase::Fighting && self.expedition.is_none() && !self.layout.as_ref().is_some_and(|layout| layout.endless_battle) {
             // Commander-start scenarios use their authored commanders as the
             // objectives even after factories and other units are constructed.
             let commanders = self.layout.as_ref().and_then(|layout| {

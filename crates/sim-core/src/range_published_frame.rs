@@ -276,6 +276,7 @@ pub struct PublishedSimFrame {
     layout_units: Option<(Vec<RangeUnitDef>, Vec<u8>)>,
     unloading_bays: Vec<(u16, usize, [i32; 2])>,
     battle_phase: Option<battle::Phase>,
+    expedition: Option<super::expedition::Progress>,
     battle_autonomous: bool,
     battle_ai_tuning: Option<modding::battle_ai::Tuning>,
     battle_ai_next_tick: u32,
@@ -575,6 +576,7 @@ impl BlastRange {
         }
 
         out.battle_phase = Some(self.battle.phase);
+        out.expedition = self.expedition;
         out.battle_autonomous = self.battle.autonomous;
         out.battle_ai_tuning = Some(self.battle.ai.tuning);
         out.battle_ai_next_tick = self.battle.ai.next_tick;
@@ -1065,6 +1067,7 @@ impl BlastRange {
             self.battle.phase = phase;
         }
         self.battle.autonomous = frame.battle_autonomous;
+        self.expedition = frame.expedition;
         if let Some(ai_tuning) = frame.battle_ai_tuning {
             self.battle.ai.tuning = ai_tuning;
         }

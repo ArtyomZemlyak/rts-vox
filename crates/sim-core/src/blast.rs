@@ -26,6 +26,8 @@ mod debris_tuning;
 pub mod economy;
 #[path = "range_economic_ai.rs"]
 mod economic_ai;
+#[path = "range_expedition.rs"]
+pub mod expedition;
 #[path = "range_formation.rs"]
 mod formation;
 #[path = "range_granular.rs"]
@@ -7571,6 +7573,7 @@ pub struct BlastRange {
     debris_defaults: modding::tuning::Blast,
     material_defaults: Vec<material_tuning::DefaultValues>,
     pub battle: battle::Battle,
+    expedition: Option<expedition::Progress>,
     pub combustion: fire::Combustion,
     pub heat_exchange: heat_exchange::Exchange,
     pub thermals: thermal::Thermals,
@@ -8485,6 +8488,7 @@ impl BlastRange {
             motion_defaults,
             debris_defaults: matter.tuning,
             material_defaults: material_tuning::defaults(&matter.economy.mats),
+            expedition: layout.as_ref().and_then(|l| l.expedition.as_ref()).map(|_| expedition::Progress::default()),
             battle,
             combustion,
             streams,
@@ -9278,6 +9282,9 @@ impl BlastRange {
             b.u32(96);
             b.u64(crate::blast::foundry::catalog_fingerprint());
         }
+        if let Some(progress) = self.expedition {
+            progress.save(&mut b);
+        }
         let owned_shields = self.owned_shield_records();
         let custom_bodies = self.custom_rail_body_records();
         if self.rails.is_some()
@@ -10048,6 +10055,11 @@ impl BlastRange {
         if version == 96 {
             return None;
         }
+        let saved_expedition = if version == expedition::TAG {
+            let saved = expedition::Progress::read(&mut s)?;
+            version = s.u32();
+            Some(saved)
+        } else { None };
         let saved_rails = if version == rail::ENVELOPE_TAG {
             let saved = rail::SavedRailEnvelope::read(&mut s, modding::rail::RailTuning::stock())?;
             version = s.u32();
@@ -11303,6 +11315,7 @@ impl BlastRange {
                 &r.units,
             )?;
         }
+        r.restore_expedition(saved_expedition)?;
         if r.battle_mode() && r.units.len() >= 16 {
             r.set_navigation_workers(default_navigation_workers(r.units.len()));
         }
@@ -14986,6 +14999,9 @@ impl BlastRange {
         // Production pays, and finished units join the roster last of all:
         // no phase of the tick sees a half-grown roster (ADR-675).
         self.production_phase();
+        if self.expedition.is_some() {
+            self.advance_expedition();
+        }
         self.debris_env_tracker.last_world_sig = Some(DebrisEnvTracker::world_sig(&self.world));
         self.tick += 1;
         self.world

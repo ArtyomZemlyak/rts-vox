@@ -113,6 +113,7 @@ pub(super) fn validate(
     // range's to derive, not the caller's to give (ADR-672).
     if let Order::Dig(p) | Order::Reclaim(p) = order {
         if (0..3).any(|a| p[a] < 0 || p[a] >= range.size[a] as i32)
+            || !range.expedition_dig_allowed(id, order)
             || destination.is_some()
             || !range.mining().is_some_and(|m| m.digs(range.units[id].kind))
         {

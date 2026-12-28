@@ -1182,6 +1182,9 @@ pub struct RangeLayout {
     /// Passive hostile targets keep their positions and never acquire orders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idle_enemies: bool,
+    /// Optional authored extraction objectives. Ordinary maps keep their exact RON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expedition: Option<crate::range_expedition::Objective>,
     /// Side, height and side of the world this layout is laid out in,
     /// world units (ADR-315). A layout without one keeps the stock
     /// range, so that every preset written before the size moved into
@@ -1919,6 +1922,9 @@ impl RangeLayout {
             {
                 return Err("course exceeds supported bounds".into());
             }
+        }
+        if let Some(mission) = &r.expedition {
+            mission.validate(r)?;
         }
         if let Some(e) = &r.economy {
             e.validate()?;
