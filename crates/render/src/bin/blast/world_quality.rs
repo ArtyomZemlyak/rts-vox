@@ -101,6 +101,26 @@ fn select_survey(map: &RangeLayout, custom: Option<&SurveyOverride>) -> Option<A
     Some(synthesized)
 }
 
+/// select_survey already validated the full layout key and dimensions at
+/// scene entry. Reuse them here. A block prefix, sun pair or apron can
+/// survive a height edit and cannot identify a fixed placement.
+pub(super) fn reference_terrain(pack: &GroundSurvey) -> bool {
+    let original = built_in();
+    pack.size == original.size && pack.key == original.key
+}
+
+fn surface_quality(modern: bool, visible: bool, pack: Option<&GroundSurvey>) -> f32 {
+    use render::gas::GasParams;
+    if !modern {
+        return GasParams::SURFACE_LEGACY;
+    }
+    match pack.filter(|_| visible) {
+        Some(pack) if reference_terrain(pack) => GasParams::SURFACE_REFERENCE,
+        Some(pack) if pack.layers() >= render::ground_survey::SCREE_LAYERS => GasParams::SURFACE_LANDSCAPE,
+        _ => GasParams::SURFACE_STANDARD,
+    }
+}
+
 fn survey_uniforms(pack: &GroundSurvey, sun: Vec3) -> (Vec4, Vec4) {
     // Only use a mask near its captured direction. A change in azimuth matters
     // just as much as elevation. Fade out over the first degree of motion.
@@ -151,12 +171,8 @@ pub fn sync_lighting(
             .and_then(|map| select_survey(map, custom.as_deref()));
     }
     let mood_changed = last.is_some_and(|(_, prev, _)| prev != *mood);
-    let active = *mood != Mood::Legacy
-        && scene
-            .sim
-            .layout
-            .as_ref()
-            .is_some_and(world_bindings::proving_ground);
+    let directions = gas.ground_survey.as_ref().map_or(render::auto_survey::STOCK_SUNS, |s| s.suns);
+    let active = *mood != Mood::Legacy && directions != render::auto_survey::STOCK_SUNS;
     let was_active = last.is_some_and(|(_, _, enabled)| enabled);
     *last = Some((scene.generation, *mood, active));
     if !active && !was_active && !mood_changed {
@@ -173,7 +189,7 @@ pub fn sync_lighting(
             look::override_scene(Some(mood.for_site(look::scene(), &mut scratch, false)));
         }
     }
-    let sc = mood.for_site(look::scene(), &mut gas.params, active);
+    let sc = mood.for_survey(look::scene(), &mut gas.params, directions);
     for (mut sun, mut pose) in &mut suns {
         sun.color = Color::srgb(sc.sun_srgb[0], sc.sun_srgb[1], sc.sun_srgb[2]);
         sun.illuminance = sc.sun_lux;
@@ -238,19 +254,7 @@ pub fn publish(scene: Res<Scene>, mood: Res<Mood>, mut gas: ResMut<GasInput>) {
         .map_or((Vec4::ZERO, Vec4::ZERO), |pack| {
             survey_uniforms(pack, p.sun.truncate())
         });
-    p.world_quality.z = if !modern {
-        0.0
-    } else if p.world_quality.x > 0.5
-        && scene
-            .sim
-            .layout
-            .as_ref()
-            .is_some_and(world_bindings::proving_ground)
-    {
-        2.0
-    } else {
-        1.0
-    };
+    p.world_quality.z = surface_quality(modern, p.world_quality.x > 0.5, gas.ground_survey.as_deref());
     if gas.terrain_valid {
         let world = &scene.sim.world;
         let surveyed = gas.ground_survey.as_ref().is_some_and(|s| s.size == [world.nx, world.nz]);
@@ -292,6 +296,9 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &edited));
         assert_eq!(edited.suns, render::auto_survey::RANGE_SUNS);
         edited.validate_for(&map).unwrap();
+        assert!(reference_terrain(&first));
+        assert!(world_bindings::proving_ground(&map)); // Same blocks, different physical terrain.
+        assert!(!reference_terrain(&edited));
         assert!(Arc::ptr_eq(&edited, &select_survey(&map, None).unwrap()));
 
         // Non-PG battle maps (e.g. Alpine Pass) synthesize a cached 14-layer survey with stock suns.
@@ -307,6 +314,41 @@ mod tests {
             &alpine_survey,
             &select_survey(&alpine, None).unwrap()
         ));
+    }
+
+    #[test]
+    fn a_sun_pair_and_apron_do_not_identify_a_layout() {
+        use render::gas::GasParams;
+        let source = built_in();
+        use render::ground_survey::{HEADER, SCREE_LAYERS};
+        let mut bytes = vec![0; HEADER + 8*8*4*SCREE_LAYERS as usize];
+        bytes[..8].copy_from_slice(b"RTSVGS10");
+        for (slot, n) in [128u32, 128, 16, SCREE_LAYERS].into_iter().enumerate() {
+            bytes[8+slot*4..12+slot*4].copy_from_slice(&n.to_le_bytes());
+        }
+        bytes[32..40].copy_from_slice(&(source.key ^ 1).to_le_bytes());
+        for (slot, n) in [64f32, 20., 15., 31.].into_iter().enumerate() {
+            bytes[64+slot*4..68+slot*4].copy_from_slice(&n.to_le_bytes());
+        }
+        let sum = modding::ground_survey::checksum([&bytes[..40], &bytes[48..]]);
+        bytes[40..48].copy_from_slice(&sum.to_le_bytes());
+        let mut variant = GroundSurvey::decode(bytes.into()).unwrap();
+        assert!(!reference_terrain(&variant));
+        assert_eq!(surface_quality(true, true, Some(source)), GasParams::SURFACE_REFERENCE);
+        assert_eq!(surface_quality(false, true, Some(source)), GasParams::SURFACE_LEGACY);
+        assert_eq!(surface_quality(true, false, Some(source)), GasParams::SURFACE_STANDARD);
+        assert_eq!(surface_quality(true, true, Some(&variant)), GasParams::SURFACE_LANDSCAPE);
+        for pair in [render::auto_survey::RANGE_SUNS, render::auto_survey::STOCK_SUNS, [[0.32, 0.72], [0.24, -1.62]]] {
+            variant.suns = pair;
+            for (i, mood) in [Mood::Golden, Mood::Dusk].into_iter().enumerate() {
+                let mut p = GasParams::default();
+                let scene = mood.for_survey(look::scene(), &mut p, pair);
+                assert_eq!([scene.sun_elevation, scene.sun_azimuth], pair[i]);
+                let (weights, _) = survey_uniforms(&variant, p.sun.truncate());
+                assert!(weights[2+i] > 0.999 && weights[3-i] == 0.0);
+                assert!(p.sky_sh.iter().all(|v| v.is_finite()));
+            }
+        }
     }
 
     #[test]

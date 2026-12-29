@@ -183,7 +183,23 @@ impl Mood {
     /// Keep mesh and voxel photometry in lockstep. This range faces north:
     /// the daytime key rakes across the three lanes, and the low evening
     /// sun falls into the saddle beyond the tower.
-    pub fn for_site(self, mut s: Scene, gas: &mut crate::gas::GasParams, range: bool) -> Scene {
+    pub fn for_site(self, s: Scene, gas: &mut crate::gas::GasParams, range: bool) -> Scene {
+        self.for_survey(s, gas, if range {
+            crate::auto_survey::RANGE_SUNS
+        } else {
+            crate::auto_survey::STOCK_SUNS
+        })
+    }
+
+    /// A validated survey carries both directional solutions. Only the
+    /// established range pair has its own calibrated exposure and palette.
+    pub fn for_survey(
+        self,
+        mut s: Scene,
+        gas: &mut crate::gas::GasParams,
+        suns: [[f32; 2]; 2],
+    ) -> Scene {
+        let range = suns == crate::auto_survey::RANGE_SUNS;
         let (e, a, lux, ev, ibl, rgb, sun_srgb, fill, cloud) = match self {
             Self::Legacy => {
                 gas.sun = (-Vec3::from(crate::look::sun_dir_at(s.sun_elevation, s.sun_azimuth)))
@@ -195,8 +211,8 @@ impl Mood {
                 return s;
             }
             Self::Golden if range => (
-                0.448,
-                -1.18,
+                suns[0][0],
+                suns[0][1],
                 109000.,
                 12.03,
                 1.96,
@@ -206,8 +222,8 @@ impl Mood {
                 0.29,
             ),
             Self::Dusk if range => (
-                0.245,
-                -0.75,
+                suns[1][0],
+                suns[1][1],
                 47700.,
                 11.43,
                 2.46,
@@ -217,8 +233,8 @@ impl Mood {
                 0.30,
             ),
             Self::Golden => (
-                0.42,
-                -2.24,
+                suns[0][0],
+                suns[0][1],
                 92000.,
                 13.00,
                 1.08,
@@ -239,8 +255,8 @@ impl Mood {
                 0.42,
             ),
             Self::Dusk => (
-                0.19,
-                -2.60,
+                suns[1][0],
+                suns[1][1],
                 33000.,
                 11.40,
                 0.98,
