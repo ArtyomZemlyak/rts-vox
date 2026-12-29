@@ -6,6 +6,77 @@ use bevy::image::Image;
 
 pub const SIDE: usize = 128;
 
+// WKM3 shares one 2×2 chart between branches, shrubs and tufts. Take
+// just the 64..1 mip tail of a registered small-leaf spray at compile
+// time. No embedded second 512px image, file I/O or RGBA decompression.
+const SPRAY_BYTES: usize = (SIDE * SIDE - 1) / 3 * 4;
+static SPRAY: [u8; SPRAY_BYTES] = *include_bytes!(
+    "../../../../data/asset-studio/world/range-leaves.rgba"
+)
+.last_chunk::<SPRAY_BYTES>()
+.unwrap();
+
+fn foliage_mips() -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((4 * SIDE * SIDE - 1) / 3 * 4);
+    let mut src = SPRAY.as_slice();
+    let mut areas = [0u32; 4];
+    let mut n = SIDE / 2;
+    while n >= 2 {
+        let (mip, rest) = src.split_at(4 * n * n);
+        src = rest;
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let p = 4 * (y * n + x);
+            mip[p..p + 4].try_into().unwrap()
+        };
+        for y in 0..2 * n {
+            for x in 0..2 * n {
+                let u = x % n;
+                let v = y % n;
+                let chart = (y / n) * 2 + x / n;
+                // nature._uv starts at the stem (v=0), the photograph
+                // starts at the tip. Match both tuft and bent bough UVs.
+                let root = at(u, n - 1 - v);
+                let pixel = match chart {
+                    0 => root,
+                    1 => at(n - 1 - u, n - 1 - v),
+                    2 => {
+                        // Upward-facing whorl, two crossing sprays.
+                        let cross = at(v, u);
+                        if cross[3] > root[3] {
+                            cross
+                        } else {
+                            root
+                        }
+                    }
+                    _ => {
+                        // Narrow lower twig. Keep the dilated edge RGB
+                        // outside the stem, without inventing alpha.
+                        let q = (3 * u + 1) / 2;
+                        let mut twig = at(q.saturating_sub(n / 4).min(n - 1), n - 1 - v);
+                        if q < n / 4 || q >= n + n / 4 {
+                            twig[3] = 0;
+                        }
+                        twig
+                    }
+                };
+                if n == SIDE / 2 && pixel[3] >= 108 {
+                    areas[chart] += 1;
+                }
+                rgba.extend_from_slice(&pixel);
+            }
+        }
+        n /= 2;
+    }
+    // The source 1×1 alpha barely passes Mask(0.42). Repeating it across
+    // an atlas turns every subpixel card opaque. Use area coverage instead.
+    let pixels = (SIDE * SIDE / 4) as u32;
+    let alpha = |hits: u32| ((255 * hits + pixels / 2) / pixels) as u8;
+    for count in areas.into_iter().chain([areas.iter().sum::<u32>() / 4]) {
+        rgba.extend_from_slice(&[src[0], src[1], src[2], alpha(count)]);
+    }
+    rgba
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum SurfaceKind {
@@ -248,7 +319,12 @@ fn build_mip_tile(level0: Vec<u8>, space: MipSpace) -> look::Tile {
 }
 
 /// Sample height, albedo detail `[r, g, b]`, AO `[0..1]`, roughness `[0..1]`, and optional emissive `[r, g, b]`.
-fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f32, [f32; 3]) {
+fn eval_surface(
+    kind: SurfaceKind,
+    x: usize,
+    y: usize,
+    texel: &[u8],
+) -> (f32, [f32; 3], f32, f32, [f32; 3]) {
     let u = (x as f32 + 0.5) / SIDE as f32;
     let v = (y as f32 + 0.5) / SIDE as f32;
     match kind {
@@ -360,20 +436,15 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
             )
         }
         SurfaceKind::FoliageCards => {
-            let fan = ((u - 0.5) * 32.0 + (v * 11.0).sin() * 1.8).cos() * 0.5 + 0.5;
-            let sprig = value_noise(u, v, 24, 32, 613);
-            let clump = fbm(u, v, 10, 619);
-            let h = 0.54 * fan + 0.28 * sprig + 0.18 * clump;
-            let ao = (0.56 + 0.44 * h).clamp(0.0, 1.0);
-            let lum = 0.78 + 0.18 * fan + 0.10 * clump;
-            let rough = (0.88 - 0.14 * fan + 0.08 * sprig).clamp(0.55, 1.0);
-            (
-                h * 0.85,
-                [lum * 0.94, lum * 1.04, lum * 0.92],
-                ao,
-                rough,
-                [0.0; 3],
-            )
+            // Follow the photographed edges and veins with a shallow relief.
+            let rgb = [texel[0], texel[1], texel[2]].map(srgb_to_lin);
+            let light = 0.26 * rgb[0] + 0.64 * rgb[1] + 0.10 * rgb[2];
+            let coverage = f32::from(texel[3]) / 255.0;
+            let grain = value_noise(u, v, 24, 32, 613);
+            let h = 0.21 * coverage + 0.15 * light + 0.05 * grain;
+            let ao = 1.0 - 0.22 * coverage * (1.0 - light);
+            let rough = 0.89 - 0.09 * coverage - 0.08 * light;
+            (h, rgb, ao, rough, [0.0; 3])
         }
         SurfaceKind::RockGranite => {
             let strata =
@@ -655,8 +726,17 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
 }
 
 pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
+    build_surface_with_rays(kind, crate::gas::water_rays::requested())
+}
+
+fn build_surface_with_rays(kind: SurfaceKind, rays: bool) -> SurfaceSet {
+    let cards = kind == SurfaceKind::FoliageCards;
     let mut heights = vec![0.0f32; SIDE * SIDE];
-    let mut albedo = vec![0u8; SIDE * SIDE * 4];
+    let mut albedo = if cards {
+        foliage_mips()
+    } else {
+        vec![0u8; SIDE * SIDE * 4]
+    };
     let mut orm = vec![0u8; SIDE * SIDE * 4];
     let has_emissive = kind == SurfaceKind::WindowInterior;
     let mut emissive = if has_emissive {
@@ -668,17 +748,19 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
     for y in 0..SIDE {
         for x in 0..SIDE {
             let idx = y * SIDE + x;
-            let (h, rgb, ao, rough, em) = eval_surface(kind, x, y);
-            heights[idx] = h;
             let p = idx * 4;
-            albedo[p] = lin_to_srgb(rgb[0]);
-            albedo[p + 1] = lin_to_srgb(rgb[1]);
-            albedo[p + 2] = lin_to_srgb(rgb[2]);
-            albedo[p + 3] = 255;
+            let (h, rgb, ao, rough, em) = eval_surface(kind, x, y, &albedo[p..p + 4]);
+            heights[idx] = h;
+            if !cards {
+                albedo[p] = lin_to_srgb(rgb[0]);
+                albedo[p + 1] = lin_to_srgb(rgb[1]);
+                albedo[p + 2] = lin_to_srgb(rgb[2]);
+                albedo[p + 3] = 255;
+            }
             // glTF / Bevy StandardMaterial ORM channel contract: R = Occlusion, G = Roughness, B = Metallic
             orm[p] = (ao * 255.0).round().clamp(0.0, 255.0) as u8;
             orm[p + 1] = (rough * 255.0).round().clamp(0.0, 255.0) as u8;
-            orm[p + 2] = 255;
+            orm[p + 2] = if cards { 0 } else { 255 };
             orm[p + 3] = 255;
             if has_emissive {
                 emissive[p] = lin_to_srgb(em[0]);
@@ -718,12 +800,122 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
         }
     }
 
-    SurfaceSet {
-        albedo: tex::tile_image(build_mip_tile(albedo, MipSpace::Srgb), true),
+    let color_tile = if cards {
+        look::Tile {
+            size: SIDE as u32,
+            mips: SIDE.ilog2() + 1,
+            rgba: albedo,
+        }
+    } else {
+        build_mip_tile(albedo, MipSpace::Srgb)
+    };
+    let mut set = SurfaceSet {
+        albedo: tex::tile_image(color_tile, true),
         normal: tex::tile_image(build_mip_tile(normal, MipSpace::Normal), false),
         orm: tex::tile_image(build_mip_tile(orm, MipSpace::Linear), false),
         emissive: has_emissive
             .then(|| tex::tile_image(build_mip_tile(emissive, MipSpace::Srgb), true)),
+    };
+    // Reflectors::paint may need to read the same textures again after
+    // GPU extraction, e.g. when a different tree enters the ray scene.
+    if rays && matches!(kind, SurfaceKind::FoliageCards | SurfaceKind::Bark) {
+        for image in [&mut set.albedo, &mut set.orm] {
+            image.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
+        }
+    }
+    set
+}
+
+#[test]
+fn world_props_fallback_leaf_islands_keep_holes_and_live_stems() {
+    let set = build_surface_with_rays(SurfaceKind::FoliageCards, false);
+    let bytes = set.albedo.data.as_deref().unwrap();
+    let mut start = 0;
+    for (n, expected) in [(64usize, 896), (32, 224), (16, 56), (8, 15)] {
+        let visible = |chart: usize, x: usize, y: usize| {
+            let col = x + n * (chart % 2);
+            let row = y + n * (chart / 2);
+            bytes[start + 4 * (row * 2 * n + col) + 3] >= 108
+        };
+        let mut counts = [0usize; 4];
+        for y in 0..n {
+            for x in 0..n {
+                assert_eq!(visible(0, x, y), visible(1, n - 1 - x, y));
+                for (chart, count) in counts.iter_mut().enumerate() {
+                    *count += usize::from(visible(chart, x, y));
+                }
+            }
+        }
+        assert_eq!(counts[0], expected);
+        assert!(counts[2] >= counts[0]);
+        assert!(counts.iter().all(|&hits| hits > 0 && hits < n * n / 2));
+        if n == 64 {
+            // v=0 touches the stem. At v=1 the tip has a clear gutter.
+            let occupied = |y| (0..n).any(|x| visible(0, x, y));
+            assert!((0..4).any(occupied));
+            assert!(!(n - 4..n).any(occupied));
+        }
+        start += 16 * n * n;
+    }
+    assert!(bytes[bytes.len() - 20..].chunks_exact(4).all(|p| p[3] < 108));
+    assert!(set.orm.data.as_deref().unwrap().chunks_exact(4).all(|p| p[2] == 0));
+}
+
+#[test]
+fn world_props_fallback_retains_small_ray_inputs_without_changing_bark_alpha() {
+    use bevy::asset::RenderAssetUsages as Usage;
+
+    for kind in [SurfaceKind::FoliageCards, SurfaceKind::Bark] {
+        for rays in [false, true] {
+            let set = build_surface_with_rays(kind, rays);
+            for image in [&set.albedo, &set.orm] {
+                assert!(image.asset_usage.contains(Usage::RENDER_WORLD));
+                assert_eq!(image.asset_usage.contains(Usage::MAIN_WORLD), rays);
+            }
+            assert!(!set.normal.asset_usage.contains(Usage::MAIN_WORLD));
+            if kind == SurfaceKind::Bark {
+                let data = set.albedo.data.as_deref().unwrap();
+                assert!(data.chunks_exact(4).all(|p| p[3] == 255));
+            }
+        }
+    }
+}
+
+#[test]
+fn world_props_fallback_cutouts_survive_ray_sampling_on_wkm3_meshes() {
+    use crate::gas::water_rays::{Coating, Surface};
+    use crate::world_props::pack;
+    use bevy::prelude::{AlphaMode, Vec3};
+    use std::cell::Cell;
+
+    let lib = pack::decode(pack::SHAPES).unwrap();
+    let set = build_surface_with_rays(SurfaceKind::FoliageCards, true);
+    let data = set.albedo.data.as_deref().unwrap();
+    for name in ["pine", "pine_mid", "pine_far", "shrub", "grass"] {
+        let entry = &lib[name];
+        assert_eq!(entry.surface, SurfaceKind::FoliageCards);
+        let AlphaMode::Mask(threshold) = entry.material.alpha_mode else {
+            panic!("{name} requires a masked material");
+        };
+        let hits = Cell::new(0usize);
+        let samples = Cell::new(0usize);
+        let surface = Surface::read_cutout(
+            &entry.mesh,
+            threshold,
+            |_| Coating::diffuse(Vec3::ONE),
+            |uv| {
+                // reflectors::paint::Tile selects the first mip <=128.
+                let at = |v: f32| ((v.clamp(0.0, 1.0) * SIDE as f32) as usize).min(SIDE - 1);
+                let p = 4 * (at(uv.y) * SIDE + at(uv.x));
+                let alpha = f32::from(data[p + 3]) / 255.0;
+                samples.set(samples.get() + 1);
+                hits.set(hits.get() + usize::from(alpha >= threshold));
+                alpha
+            },
+        )
+        .unwrap();
+        assert!(!surface.is_empty(), "{name} vanished");
+        assert!(hits.get() > 0 && hits.get() < samples.get(), "{name}");
     }
 }
 
