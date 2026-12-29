@@ -40,6 +40,7 @@
     }
     const fields = ["kind","points","radius","strength","delta","level","material"];
     if (k === "forest") fields.push("model");
+    if (["raise","lower","flatten","smooth","ridge"].includes(k) && c.edge === "soft") fields.push("edge");
     if (k === "river" && c.bank === "natural") fields.push("bank");
     return keys(c,fields) && Array.isArray(c.points)
       && numeric(c.points.length,k === "river" ? 2 : 1,POINTS)
@@ -626,6 +627,7 @@
       if (kind==="forest") c.model=tree;
       if (kind==="ridge") c.material=6;
       if (kind==="river" && value().natural) c.bank="natural";
+      if (["raise","lower","flatten","smooth","ridge"].includes(kind)) c.edge="soft";
       return c;
     }
     function preview() {

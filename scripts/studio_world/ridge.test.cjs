@@ -43,6 +43,26 @@ test("failed input cannot leak the preceding uplift or material assignment",()=>
   assert.ok(t.materials.every(v=>v===7));
 });
 
+test("height tools meet an existing foundation without cutting its outline",()=>{
+  const n=17*project.cols+31;
+  const f={...cmd,kind:"flatten",strength:100,level:310};
+  const soft={...f,edge:"soft"},s=state(project);
+  s.protected[n]=1;
+  apply(s,project,[soft,soft]);
+  assert.equal(s.base[n],80);
+  assert.ok(s.base[n+1]<=89);
+  for(let i=1;i<=8;i++) assert.ok(s.base[n+i]>s.base[n+i-1]);
+  assert.equal(s.base[n+8],310);
+  assert.ok(s.base[n+project.cols+1]>s.base[n+1]);
+  const orig=structuredClone(s);
+  for(const bad of [{...soft,kind:"paint"},{...soft,edge:null},{...soft,edge:"hard"}]) {
+    assert.throws(()=>apply(s,project,[f,bad]),/№2/);
+    assert.deepEqual(s,orig);
+  }
+  apply(s,project,[f]);
+  assert.equal(s.base[n+1],310);
+});
+
 if(process.argv.includes("--vectors")) {
   const lines=require("node:fs").readFileSync(0,"utf8").trim().split(/\r?\n/);
   assert.equal(lines.length,7,"incomplete Python fixture stream");

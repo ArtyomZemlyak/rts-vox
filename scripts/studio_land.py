@@ -132,8 +132,46 @@ def _strike(points):
     return x/length, z/length
 
 
+def _setback(mask, cell):
+    """Exact squared distance to a protected sample up to eight grid steps.
+
+    Work once per edit history, in the coarse grid. The untouched square
+    around a tree or a foundation must not turn into a vertical cutout.
+    """
+    if mask is None or not mask.any():
+        return None
+    x = np.full(mask.shape, 64, dtype=np.uint8)
+    x[mask] = 0
+    for d in range(1, 8):
+        np.minimum(x[:, d:], np.uint8(d*d), out=x[:, d:], where=mask[:, :-d])
+        np.minimum(x[:, :-d], np.uint8(d*d), out=x[:, :-d], where=mask[:, d:])
+    dist = x.copy()
+    for d in range(1, 8):
+        np.minimum(dist[d:], x[:-d]+d*d, out=dist[d:])
+        np.minimum(dist[:-d], x[d:]+d*d, out=dist[:-d])
+    # Fixed point lengths in 1/8 dm. Only 65 possible slopes.
+    ramp = np.floor((np.sqrt(np.arange(65))-.5)*cell*8+.5).astype(np.int32)
+    ramp[0] = 0
+    return dist, ramp*8
+
+
+def _tie_in(grade, index, before, proposed):
+    if grade is None:
+        return proposed
+    ground, distance, weights = grade
+    d = distance[index].astype(np.int32)
+    origin = ground[index].astype(np.int32)
+    delta = proposed-origin
+    weight = weights[d]
+    denom = np.maximum(1, weight+abs(delta)*(64-d))
+    change = (abs(delta)*weight+denom//2)//denom
+    # Do not undo previous hand-work when reducing an existing slope.
+    return np.clip(origin+np.sign(delta)*change, np.minimum(before, proposed),
+                   np.maximum(before, proposed))
+
+
 def _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
-           radius, strength, delta, material, top):
+           radius, strength, delta, material, top, grade=None):
     """A fractured divide with a steep scarp, dip slope and alluvial toes.
 
     Distances use a one-sample stencil. No layer is read from the partially
@@ -205,6 +243,7 @@ def _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
                                    dtype=np.int32, count=len(i))
             room = np.minimum(room, np.maximum(0, room-detail_y))
         rise = np.minimum(rise, room)
+        rise = _tie_in(grade, (j, i), old, old+rise)-old
         base[j, i] = old+rise
         # Expose fresh faces and ribs only. Unbroken toe, fans and gullies
         # inherit the ground material instead of a painted constant-width band.
@@ -235,7 +274,7 @@ def _details(mask, xs, zs, offset):
 
 
 def _brush(h, m, window, xs, zs, d2, allowed, offset, kind, radius, strength,
-           delta, level, material, top):
+           delta, level, material, top, grade=None):
     patch = h[window]
     hit = allowed & (d2 <= radius*radius)
     if kind == "paint":
@@ -250,7 +289,7 @@ def _brush(h, m, window, xs, zs, d2, allowed, offset, kind, radius, strength,
         target = (_mean(h, window)[hit] if kind == "smooth" else
                   level-_details(hit, xs, zs, offset))
         new = (old*(100-strength)+target*strength)//100
-    patch[hit] = np.clip(new, 1, top)
+    patch[hit] = _tie_in(grade, hit, old, np.clip(new, 1, top))
 
 
 def _natural(h, m, labels, owner, window, xs, zs, d2, allowed, offset,
@@ -596,14 +635,19 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
     h, m = heights.copy(), materials.copy()
     density = None if grass is None else grass.copy()
     basins, labels = [], None
+    setback = None
     for index, cmd in enumerate(commands):
         try:
+            soft = isinstance(cmd, dict) and "edge" in cmd
+            if soft and (cmd.get("kind") not in ("ridge", "raise", "lower", "smooth", "flatten")
+                         or cmd["edge"] != "soft"):
+                raise ValueError("edge='soft' requires a height brush")
             natural = isinstance(cmd, dict) and "bank" in cmd
             if natural and (cmd.get("kind") != "river" or cmd["bank"] != "natural"):
                 raise ValueError("bank='natural' is only valid on a river")
             if isinstance(cmd, dict) and cmd.get("kind") in ("forest", "place"):
                 continue
-            if (not isinstance(cmd, dict) or set(cmd)-(_FIELDS | {"bank"} if natural else _FIELDS)
+            if (not isinstance(cmd, dict) or set(cmd)-(_FIELDS | {"edge", "bank"})
                     or not isinstance(cmd.get("kind"), str) or cmd["kind"] not in _KINDS):
                 raise ValueError("unknown terrain command or field")
             kind, points = cmd["kind"], cmd.get("points")
@@ -638,9 +682,16 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
                 reach += cell
             window, xs, zs, d2 = _distance(points, reach, cell, h.shape)
             allowed = True if protected is None else ~protected[window]
+            grade = None
+            if soft:
+                if setback is None:
+                    setback = _setback(protected, cell) or False
+                if setback:
+                    dist, weights = setback
+                    grade = heights[window], dist[window], weights
             if kind == "ridge":
                 _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
-                       radius, strength, delta, material, top)
+                       radius, strength, delta, material, top, grade)
             elif kind == "grass":
                 if density is None:
                     raise ValueError("grass needs a uint8 override grid")
@@ -657,7 +708,7 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
                            offset, points, radius, cell, level, delta, material, top)
             else:
                 _brush(h, m, window, xs, zs, d2, allowed, offset, kind, radius,
-                       strength, delta, level, material, top)
+                       strength, delta, level, material, top, grade)
         except ValueError as error:
             raise ValueError(f"terrain command {index} ({cmd.get('kind') if isinstance(cmd, dict) else '?'}): "
                              f"{error}") from error

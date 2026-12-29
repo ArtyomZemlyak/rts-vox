@@ -120,7 +120,7 @@
   const sat=v=>clamp(v,0,1);
   const smooth=v=>{const t=sat(v);return t*t*(3-2*t);};
   const snap=v=>Math.floor(v*65536+.5)/65536;
-  function ridge(grid,points,field,radius,strength,delta,material) {
+  function ridge(grid,points,field,radius,strength,delta,material,grade) {
     const [tx,tz]=strike(points);
     const {left,top,right,bottom,dist}=field;
     const {cols,cell,half,ceiling,locked,base,materials,ox,oz}=grid;
@@ -159,7 +159,8 @@
         const fan=detail*erosion*.068*cut*sat(1-Math.abs(q-.68)*4.5);
         const relief=sat((rock+fan)*smooth((1-d)/.31));
         const room=ceiling-base[n],detailY=grid.relief.length?offset(grid,x+ox,z+oz):0;
-        const rise=Math.min(Math.floor(snap(relief)*delta+.5),room,Math.max(0,room-detailY));
+        const rawRise=Math.min(Math.floor(snap(relief)*delta+.5),room,Math.max(0,room-detailY));
+        const rise=tie(grade,n,base[n],base[n]+rawRise)-base[n];
         base[n]+=rise;
         const exposure=snap(core-.32-.24*erosion*cut+.13*bed+.12*face-.16*fracture);
         if(rise>0&&rise*5>=delta&&exposure>0) materials[n]=material;
@@ -220,11 +221,53 @@
     }
   }
 
+  // Like studio_land._setback. Horizontal nearest-sample distances and a
+  // vertical pass give the exact radial falloff out to eight cells. Keep it
+  // with this replay only. The next history may protect different anchors.
+  function setback({locked,cols,rows,cell,original}) {
+    if(!locked.some(Boolean)) return false;
+    const x=new Uint8Array(locked.length);
+    for(let j=0;j<rows;j++) {
+      const start=j*cols,end=start+cols;
+      let d=8;
+      for(let n=start;n<end;n++) {
+        d=locked[n]?0:Math.min(8,d+1);
+        x[n]=d*d;
+      }
+      d=8;
+      for(let n=end-1;n>=start;n--) {
+        d=locked[n]?0:Math.min(8,d+1);
+        x[n]=Math.min(x[n],d*d);
+      }
+    }
+    const dist=x.slice(),weights=new Uint16Array(65);
+    for(let j=1;j<Math.min(rows,8);j++) {
+      const offset=cols*j;
+      for(let n=offset;n<x.length;n++) {
+        dist[n]=Math.min(dist[n],x[n-offset]+j*j);
+        dist[n-offset]=Math.min(dist[n-offset],x[n]+j*j);
+      }
+    }
+    for(let d=1;d<=64;d++) weights[d]=8*Math.floor((Math.sqrt(d)-.5)*cell*8+.5);
+    return {dist,weights,original};
+  }
+
+  function tie(grade,n,before,proposed) {
+    if(!grade||grade.dist[n]>=64) return proposed;
+    const d=grade.dist[n],w=grade.weights[d],origin=grade.original[n];
+    const delta=proposed-origin,denom=Math.max(1,w+Math.abs(delta)*(64-d));
+    const step=Math.floor((Math.abs(delta)*w+Math.floor(denom/2))/denom);
+    return clamp(origin+Math.sign(delta)*step,Math.min(before,proposed),Math.max(before,proposed));
+  }
+
   function stroke(a,cmd,basins) {
     const kind=cmd?.kind,riverbank=cmd!=null&&Object.prototype.hasOwnProperty.call(cmd,"bank");
+    const soft=cmd!=null&&Object.prototype.hasOwnProperty.call(cmd,"edge");
+    if(soft) requireLand(["raise","lower","flatten","smooth","ridge"].includes(kind)&&cmd.edge==="soft",
+                         "Проверьте режим сопряжения рельефа.");
     if(riverbank) requireLand(kind==="river"&&cmd.bank==="natural","Проверьте режим берегов реки.");
     if(kind==="place"||kind==="forest") return;
-    requireLand(kinds.has(kind)&&Object.keys(cmd).every(k=>fields.has(k)||(riverbank&&k==="bank")),
+    requireLand(kinds.has(kind)&&Object.keys(cmd).every(k=>fields.has(k)||(riverbank&&k==="bank")||(soft&&k==="edge")),
                 "Неизвестный инструмент или параметр кисти.");
     const water=kind==="pond"||kind==="river";
     const {cell:c,half,base,cols,rows,ceiling,materials,grass,locked}=a;
@@ -243,7 +286,9 @@
     });
     if(kind==="river") requireLand(points.some(p=>p[0]!==points[0][0]||p[1]!==points[0][1]),
                                   "Нужны хотя бы две разные точки русла.");
-    if(kind==="ridge") return ridge(a,points,distance(a,points,radius+c),radius,strength,cmd.delta,material);
+    if(soft&&a.grade===undefined) a.grade=setback(a);
+    const grade=soft&&a.grade;
+    if(kind==="ridge") return ridge(a,points,distance(a,points,radius+c),radius,strength,cmd.delta,material,grade);
     const reach=riverbank?Math.ceil(165*radius/100)+4*c+Math.floor((radius+half)/c)*c:
       water?Math.ceil(12*radius/10)+4*c:radius;
     const field=distance(a,points,reach);
@@ -282,17 +327,17 @@
         else if(kind==="grass") grass[n]=strength||255;
         else if(kind==="raise"||kind==="lower") {
           const step=Math.max(1,Math.floor((rr-d)*cmd.delta*strength/(100*rr)));
-          base[n]=clamp(h+(kind==="raise"?step:-step),1,ceiling);
+          base[n]=tie(grade,n,h,clamp(h+(kind==="raise"?step:-step),1,ceiling));
         } else if(kind==="smooth") {
           let sum=h,count=1;
           if(i>0) {sum+=base[n-1];count++;}
           if(i+1<cols) {sum+=base[n+1];count++;}
           if(j>0) {sum+=base[n-cols];count++;}
           if(j+1<rows) {sum+=base[n+cols];count++;}
-          smoothed[k]=Math.floor((h*(100-strength)+Math.floor(sum/count)*strength)/100);
+          smoothed[k]=tie(grade,n,h,Math.floor((h*(100-strength)+Math.floor(sum/count)*strength)/100));
         } else {
           const target=cmd.level-offset(a,x+a.ox,z+a.oz);
-          base[n]=clamp(Math.floor((h*(100-strength)+target*strength)/100),1,ceiling);
+          base[n]=tie(grade,n,h,clamp(Math.floor((h*(100-strength)+target*strength)/100),1,ceiling));
         }
       }
     }
@@ -528,7 +573,7 @@
     }
     const a={cols,rows,cell,half:Math.floor(cell/2),ceiling,ox,oz,
       width:Math.min(cols*cell,dx-ox),height:Math.min(rows*cell,dz-oz),
-      base:state.base.slice(),materials:state.materials.slice(),grass:state.grass.slice(),
+      original:state.base,base:state.base.slice(),materials:state.materials.slice(),grass:state.grass.slice(),
       locked:state.protected,relief:(project.relief??[]).map(decode),
       waterBudget:integer(project.waterBudget,0,Number.MAX_SAFE_INTEGER,"Остаток объёма воды"),
       blockBudget:integer(project.blockBudget,0,Number.MAX_SAFE_INTEGER,"Остаток блоков")};

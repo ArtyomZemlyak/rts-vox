@@ -79,6 +79,29 @@ class Ridge(unittest.TestCase):
         self.assertTrue((h[mask] == 80).all() and (m[mask] == 7).all())
         self.assertTrue((h[~mask] > 80).any())
 
+    def test_soft_height_edit_preserves_anchors_and_legacy_history(self):
+        h, m = flat(17, 29)
+        mask = np.zeros_like(h, bool)
+        mask[7:10, 10:13] = True
+        old = dict(ridge([[184, 136]], r=320, erosion=100), kind="flatten", level=310)
+        eased = dict(old, edge="soft")
+        land.apply(h, m, 16, [eased, eased], protected=mask)
+        self.assertTrue((h[mask] == 80).all())
+        self.assertTrue(80 < h[8, 13] <= 89)
+        self.assertTrue((np.diff(h[8, 12:21]) > 0).all())
+        self.assertEqual(h[8, 20], 310)
+        self.assertGreater(h[6, 13], h[7, 13])
+        for levels, value in (([old], 310), ([old, eased], 310),
+                              ([old, dict(eased, level=300)], 300)):
+            copy, mat = flat(*h.shape)
+            land.apply(copy, mat, 16, levels, protected=mask)
+            self.assertEqual(copy[8, 13], value)
+        unchanged = h.copy()
+        for bad in (dict(old, edge=False), dict(old, edge="hard"), dict(eased, kind="paint")):
+            with self.assertRaises(ValueError):
+                land.apply(h, m, 16, [old, bad], protected=mask)
+            np.testing.assert_array_equal(h, unchanged)
+
 
 def vectors():
     # Every case has a shifted origin, mixed base materials, protected cells,
@@ -112,6 +135,10 @@ def vectors():
             ridge(path[::-1], r=max(2, r//2), height=22, erosion=40),
             dict(ridge([path[0]], r=2*cell), kind="smooth"),
         ]
+        if cell in (5, 8, 32) or rows == 1:
+            commands[0]["edge"] = commands[2]["edge"] = "soft"
+            commands += [dict(commands[0], kind=kind, level=104, delta=12)
+                         for kind in ("raise", "lower", "flatten")]
         land.apply(h, m, cell, commands, protected=mask, offset=fn, ceiling=189,
                    extent=(width, depth))
         visible = h + np.array([[fn(x*cell+cell//2, z*cell+cell//2)
