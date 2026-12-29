@@ -45,7 +45,8 @@ const RAIL_GAUGE_HALF: f32 = 10.0; // 1.0 m half-gauge inside each 4.0 m lane
 const RAIL_HEAD_W: f32 = 1.6;
 // Path samples are at the bottom of the physical tyres. Leave enough
 // steel above the sleeper and the 1.75 dm crossing deck for a visible head.
-const RAIL_HEAD_H: f32 = render::model::polygon::series::RAIL_HEAD_Y - 0.35 - SLEEPER_H;
+const DECK_LIFT: f32 = 0.35;
+const RAIL_HEAD_H: f32 = render::model::polygon::series::RAIL_HEAD_Y - DECK_LIFT - SLEEPER_H;
 const SLEEPER_H: f32 = 0.9;
 const SLEEPER_W_PAD: f32 = 15.0;
 
@@ -885,15 +886,15 @@ fn build_section_geometry(
     for seg_idx in 0..(sec.samples.len() - 1).min(max_segs) {
         let (p0, r0_raw) = sec.samples[seg_idx];
         let (p1, r1_raw) = sec.samples[seg_idx + 1];
-        let a = Vec3::new(p0[0] as f32, p0[1] as f32 + 0.35, p0[2] as f32);
-        let b = Vec3::new(p1[0] as f32, p1[1] as f32 + 0.35, p1[2] as f32);
+        let support = [p0, p1].map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
+        let [a, b] = support.map(|p| p + Vec3::Y * DECK_LIFT);
         let right0 = Vec3::new(r0_raw[0] as f32, 0.0, r0_raw[2] as f32).normalize_or(Vec3::Z);
         let right1 = Vec3::new(r1_raw[0] as f32, 0.0, r1_raw[2] as f32).normalize_or(right0);
         let r_mid = (right0 + right1).normalize_or(right0);
 
         // Ballast / concrete deck slab (continuous interpolated right vectors across curves!).
         let top_hw = if shoulder {
-            finish::foundation(bed, [a, b], [right0, right1], total_hw, bed_color)
+            finish::foundation(bed, support, [right0, right1], total_hw, bed_color)
         } else {
             bed.push_beam_tapered(a, b, right0, right1, Vec3::Y, total_hw, SLEEPER_H, bed_color, false);
             total_hw

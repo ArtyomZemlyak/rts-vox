@@ -167,13 +167,14 @@ pub(super) fn foundation(
     bed: &mut RawTriBuf, path: [Vec3; 2], axes: [Vec3; 2], hw: f32, mineral: [f32; 4],
 ) -> f32 {
     // The 300 mm margin outside the lanes contains the complete batter.
-    // Drop the toe by the authored 35 mm deck lift to meet the support.
+    // Keep the toe on the actual integer support. Reversing a 35 mm deck
+    // lift in f32 puts it below the terrain at 32 dm and near power-of-two seams.
     let width = hw - 1.85;
     if path[0].distance_squared(path[1]) < 1e-6 {
         return width;
     }
-    let l = ring(path, axes, hw, -0.35);
-    let h = ring(path, axes, width, SLEEPER_H);
+    let l = ring(path, axes, hw, 0.);
+    let h = ring(path.map(|p| p + Vec3::Y * DECK_LIFT), axes, width, SLEEPER_H);
     bed.push_quad(h, Vec3::Y, mineral);
     bed.push_quad([l[1], l[0], l[3], l[2]], -Vec3::Y, shade(mineral, 0.52));
     let lip = shade(mineral, 0.83);
@@ -297,6 +298,18 @@ pub(super) fn joint(bed: &mut RawTriBuf, a: Vec3, b: Vec3, axis: Vec3, width: f3
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rail_planner_foundation_keeps_both_integer_ends_exact_on_a_grade() {
+        for y in [16., 32., 64., 128., 256., 512., 1024.] {
+            let mut bed = RawTriBuf::default();
+            let foot = [Vec3::new(0., y, 0.), Vec3::new(16., y + 1., 0.)];
+            foundation(&mut bed, foot, [Vec3::Z; 2], 23., [1.; 4]);
+            for &[x, contact, _] in &bed.positions[4..8] {
+                assert_eq!(contact, if x == 0. { y } else { y + 1. });
+            }
+        }
+    }
+
     #[test]
     fn rail_planner_deck_has_mipmaps_for_both_hardware_paths() {
         for (src, vk) in [(BASE, 146), (NORMAL, 141), (ORM, 145)] {
