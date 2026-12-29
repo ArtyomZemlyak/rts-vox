@@ -118,7 +118,7 @@ fn main() {
             active += usize::from(n.live);
             connected += usize::from(n.connected);
             let parent = n.parent.map_or(-1, i64::from);
-            let key = (n.live, n.connected, parent, n.strength / 128);
+            let key = (n.at, n.live, n.connected, parent, n.strength / 128);
             if last.get(id) != Some(&key) {
                 if id == last.len() {
                     last.push(key);
