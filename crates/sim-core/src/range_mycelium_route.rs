@@ -20,6 +20,7 @@ pub(super) struct Route {
     pub path: VecDeque<Cell>,
     pub seen: BTreeMap<Cell, Mark>,
     pub open: BTreeSet<(u32, u32, Cell)>,
+    pub deferred: BTreeSet<(u32, u32, Cell)>,
 }
 
 impl Route {
@@ -38,6 +39,7 @@ impl Route {
                 },
             )]),
             open: BTreeSet::new(),
+            deferred: BTreeSet::new(),
         };
         route.open.insert(route.queue_key(start, start, 0));
         route
@@ -101,6 +103,39 @@ impl Route {
         (rank.0, preference, rank.2)
     }
 
+    // Keep the original search through fresh cells first. A cut across
+    // the only supported bridge must not become a permanent wall just
+    // because there are still unused IDs. Both queues share the same
+    // marks, visit limit and expansion budget. No second search.
+    pub(super) fn enqueue(&mut self, start: Cell, p: Cell, cost: u32, defer: bool) {
+        let entry = self.queue_key(start, p, cost);
+        if defer {
+            self.deferred.insert(entry);
+        } else {
+            self.open.insert(entry);
+        }
+    }
+
+    // A different front may restore the same point or fill the last
+    // fresh slot. Keep the derived frontier identical to a reload.
+    fn readmit(&mut self, net: &Network) {
+        if self.deferred.is_empty() {
+            return;
+        }
+        if net.nodes.len() == net.cfg.max_nodes as usize {
+            self.open.append(&mut self.deferred);
+            return;
+        }
+        self.deferred.retain(|&entry| {
+            let p = key(entry.2);
+            if net.dead_at(p).is_some() {
+                return true;
+            }
+            self.open.insert(entry);
+            false
+        });
+    }
+
     pub(super) fn reached(&self, p: Cell) -> bool {
         if self.rescue {
             p == self.goal
@@ -119,7 +154,7 @@ impl Route {
         let start = net.nodes[self.tip as usize].at;
         while *budget != 0 && self.path.is_empty() {
             *budget -= 1;
-            let Some((_, _, k)) = self.open.pop_first() else {
+            let Some((_, _, k)) = self.open.pop_first().or_else(|| self.deferred.pop_first()) else {
                 return false;
             };
             let at = key(k);
@@ -139,19 +174,18 @@ impl Route {
                     p = self.seen[&p].from;
                 }
                 self.open.clear();
+                self.deferred.clear();
                 self.seen.clear();
                 return !self.path.is_empty();
             }
             for [dx, dz] in NEIGHBOURS {
                 for dy in [0, -1, 1] {
                     let p = [at[0] + dx, at[1] + dy, at[2] + dz];
-                    if !supported(w, p)
-                        || !clear(w, at, p)
-                        || net
-                            .index
-                            .get(&p)
-                            .is_some_and(|&i| !net.nodes[i as usize].live && !slots.contains(i))
-                    {
+                    if !supported(w, p) || !clear(w, at, p) {
+                        continue;
+                    }
+                    let dead = net.dead_at(p);
+                    if dead.is_some_and(|id| !slots.contains(id)) {
                         continue;
                     }
                     let next = cost + distance(at, p);
@@ -162,7 +196,10 @@ impl Route {
                         {
                             continue;
                         }
-                        self.open.remove(&self.queue_key(start, p, old.cost));
+                        let old_key = self.queue_key(start, p, old.cost);
+                        if !self.open.remove(&old_key) {
+                            self.deferred.remove(&old_key);
+                        }
                     } else if self.seen.len() >= MAX_VISITED {
                         return false;
                     }
@@ -174,11 +211,11 @@ impl Route {
                             open: true,
                         },
                     );
-                    self.open.insert(self.queue_key(start, p, next));
+                    self.enqueue(start, p, next, dead.is_some() && !slots.relocate);
                 }
             }
         }
-        !self.open.is_empty() || !self.path.is_empty()
+        !self.open.is_empty() || !self.deferred.is_empty() || !self.path.is_empty()
     }
 
     fn extend(
@@ -210,6 +247,14 @@ impl Route {
                 }
                 self.tip = id;
             } else {
+                // A queued fill or removal owns this old support until
+                // drain. Do not send cargo through it on the repair tick.
+                if previous.is_some() {
+                    let [x, y, z] = p.map(|v| v as u32);
+                    if w.has_pending_edit_at(x, y, z) || w.has_pending_edit_at(x, y - 1, z) {
+                        return false;
+                    }
+                }
                 self.tip = if previous.is_none() && net.nodes.len() < net.cfg.max_nodes as usize {
                     net.nodes.len() as Id
                 } else if let Some(id) = slots.take(previous) {
@@ -220,11 +265,15 @@ impl Route {
                 net.append(w, p, self.tip);
             }
         }
-        !self.path.is_empty() || !self.open.is_empty()
+        !self.path.is_empty() || !self.open.is_empty() || !self.deferred.is_empty()
     }
 }
 
 impl Network {
+    pub(super) fn dead_at(&self, p: Cell) -> Option<Id> {
+        self.index.get(&p).copied().filter(|&id| !self.nodes[id as usize].live)
+    }
+
     fn begin(&self, goal: Cell, rescue: bool) -> Route {
         let (i, start) = self
             .nodes
@@ -333,6 +382,9 @@ impl Network {
             let left = (count - i) as u32;
             let quota = search.div_ceil(left);
             let mut room = quota;
+            if slots.changed && !slots.relocate {
+                route.readmit(self);
+            }
             let ok = route.expand(w, self, &mut room, slots);
             search -= quota - room;
             if !ok {
@@ -349,8 +401,16 @@ impl Network {
         }
         // A later front may have spent the last vacancy. There is no room
         // for earlier searches to grow, and the next cut invalidates them.
-        if slots.changed && !slots.available() {
+        if slots.relocate && slots.changed && !slots.available() {
             self.routes.clear();
+        } else if !slots.relocate
+            && (slots.changed || self.nodes.len() == self.cfg.max_nodes as usize)
+        {
+            let mut kept = std::mem::take(&mut self.routes);
+            for route in &mut kept {
+                route.readmit(self);
+            }
+            self.routes = kept;
         }
         self.routes.sort_unstable_by_key(|r| key(r.goal));
     }

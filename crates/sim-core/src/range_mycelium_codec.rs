@@ -287,6 +287,7 @@ impl Route {
             path: VecDeque::new(),
             seen: BTreeMap::new(),
             open: BTreeSet::new(),
+            deferred: BTreeSet::new(),
         };
         let mut prev = start.at;
         for _ in 0..count(s, MAX_VISITED)? {
@@ -312,10 +313,13 @@ impl Route {
                 return None;
             }
             if mark.open {
-                route.open.insert(route.queue_key(start.at, p, mark.cost));
+                let defer = net.nodes.len() < net.cfg.max_nodes as usize && net.dead_at(p).is_some();
+                route.enqueue(start.at, p, mark.cost, defer);
             }
         }
-        if route.open.is_empty() || !route.seen.contains_key(&start.at) {
+        if (route.open.is_empty() && route.deferred.is_empty())
+            || !route.seen.contains_key(&start.at)
+        {
             return None;
         }
         for (&p, m) in &route.seen {

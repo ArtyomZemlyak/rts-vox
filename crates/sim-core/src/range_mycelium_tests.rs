@@ -379,6 +379,156 @@ fn shorter_gate_wins_and_loaded_packet_returns_through_second_gate_after_collaps
     assert!(net.cargo().next().is_none());
 }
 
+fn narrow_bridge() -> (World, Network) {
+    struct Span;
+    impl Generator for Span {
+        fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+            match (x, y, z) {
+                (12..=27, 3, 12) => 2,
+                (28, 3, 12) => 17,
+                _ => 0,
+            }
+        }
+    }
+    let world = World::new(32, 32, 32, 128, Box::new(Span));
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            max_nodes: 32,
+            search_budget: 1,
+            growth_budget: 1,
+            ..config()
+        },
+    )
+    .unwrap();
+    reach(&world, &mut net, ORE);
+    assert_eq!(net.nodes().len(), 16);
+    (world, net)
+}
+
+#[test]
+fn narrow_bridge_reclaims_two_cuts_before_capacity_and_delivers_once_after_reload() {
+    let (mut world, mut net) = narrow_bridge();
+    world.queue_edit(Edit::dig_if(28, 3, 12, 17));
+    world.flush();
+    assert_eq!(world.material(28, 3, 12), 0);
+    assert!(net.resolve(ORE, 17, 420));
+    let ids = net.index.clone();
+    for x in [19, 20] {
+        assert!(net.cut([x, 4, 12]));
+    }
+    let mut copy = replay(&net);
+    let mut repaired = 0;
+    for _ in 0..64 {
+        net.grow(&world, &[]);
+        copy.grow(&world, &[]);
+        assert_eq!(net, copy);
+        assert_eq!(net.index, ids);
+        assert_eq!(net.nodes().len(), 16);
+        assert_eq!(net.cargo().count(), 1);
+        assert!(net.take_stranded().is_none());
+        let live = net.nodes().iter().filter(|n| n.live).count();
+        assert!((14 + repaired..=15 + repaired).contains(&live));
+        repaired = live - 14;
+        // Include a frontier with only the cut left, then a half-repaired path.
+        copy = replay(&net);
+        if net.delivery().is_some() {
+            break;
+        }
+    }
+    assert_eq!(repaired, 2);
+    assert_eq!(net.delivery(), Some((17, 420)));
+    assert!(net.accept(420));
+    let mut copy = replay(&net);
+    assert!(!copy.accept(420));
+    assert!(copy.cargo().next().is_none());
+}
+
+#[test]
+fn narrow_bridge_rechecks_occupied_and_missing_support_before_rejoining_ore() {
+    let (mut world, mut net) = narrow_bridge();
+    assert!(net.resolve(ORE, 0, 0));
+    let p = [19, 4, 12];
+    let id = net.index[&p] as usize;
+    assert!(net.cut(p));
+    net.grow(&world, &[ORE]);
+    let mut net = replay(&net);
+    // Block the opening after the search starts. A two-cell wall is too high.
+    for y in [4, 5] {
+        world.queue_edit(Edit::put(19, y, 12, 2));
+    }
+    world.flush();
+    for _ in 0..40 {
+        net.grow(&world, &[ORE]);
+        assert!(!net.nodes()[id].live && net.request().is_none());
+    }
+    // Clearing both the wall and the support leaves a genuine gap.
+    for y in [5, 4, 3] {
+        world.queue_edit(Edit::dig_if(19, y, 12, 2));
+    }
+    world.flush();
+    assert!(!world.solid(19, 3, 12));
+    for _ in 0..40 {
+        net.grow(&world, &[ORE]);
+        assert!(!net.nodes()[id].live && net.request().is_none());
+    }
+    world.queue_edit(Edit::put(19, 3, 12, 2));
+    world.flush();
+    // Another producer has already reserved the clear air cell.
+    world.queue_edit(Edit::put(19, 4, 12, 2));
+    for _ in 0..40 {
+        net.grow(&world, &[ORE]);
+        assert!(!net.nodes()[id].live && net.request().is_none());
+    }
+    world.flush();
+    world.queue_edit(Edit::dig_if(19, 4, 12, 2));
+    world.flush();
+    let mut net = replay(&net);
+    for _ in 0..64 {
+        net.grow(&world, &[ORE]);
+        if net.collector(ORE).is_some() {
+            break;
+        }
+    }
+    assert_eq!(net.request(), Some(ORE));
+    assert_eq!(net.nodes()[id].at, p);
+    assert!(net.nodes()[id].live && net.nodes()[id].connected);
+    replay(&net);
+}
+
+#[test]
+fn narrow_bridge_second_search_resumes_after_another_front_repairs_the_gate() {
+    let (mut world, mut net) = narrow_bridge();
+    assert!(net.resolve(ORE, 0, 0));
+    let ids = net.index.clone();
+    let near = [19, 3, 13];
+    world.queue_edit(Edit::put(19, 3, 13, 17));
+    world.flush();
+    assert!(net.cut([19, 4, 12]));
+    // Open the second search just before the first crosses the cut.
+    for _ in 0..4 {
+        net.grow(&world, &[near]);
+    }
+    assert!(net.collector(near).is_none());
+    for _ in 0..8 {
+        net.grow(&world, &[near, ORE]);
+        if net.collector(near).is_some() {
+            break;
+        }
+    }
+    assert!(net.collector(near).is_some() && net.collector(ORE).is_some());
+    assert!(net.seeking(ORE));
+    let mut restored = replay(&net);
+    for _ in 0..4 {
+        net.grow(&world, &[near, ORE]);
+        restored.grow(&world, &[near, ORE]);
+        assert_eq!(net, restored);
+        assert_eq!(net.index, ids);
+    }
+    assert!(net.request().is_some());
+    assert_eq!(net.request(), None);
+}
+
 fn saturated_line(world: &World) -> Network {
     let mut net = Network::new(
         ROOT,
@@ -715,6 +865,7 @@ fn contact_estimate_matches_all_twelve_physical_receivers() {
         path: VecDeque::new(),
         seen: BTreeMap::new(),
         open: BTreeSet::new(),
+        deferred: BTreeSet::new(),
     };
     for x in 14..=26 {
         for z in 14..=26 {

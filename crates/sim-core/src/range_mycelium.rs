@@ -124,19 +124,23 @@ pub struct Network {
     last_source: Option<Cell>,
 }
 
-// Derived for one growth pass only. Below the high-water mark the normal
-// append path is untouched. At saturation, at most 1024 bytes suffice for
-// all 8192 IDs. A live but isolated node is never a vacancy.
+// Derived for one growth pass only. A dead ID may regrow on its original
+// support if ordinary routes fail. Only a saturated network can move it
+// elsewhere. A live but isolated node is never a vacancy.
 #[derive(Default)]
 struct Vacancies {
     bits: Vec<u64>,
     first: usize,
     changed: bool,
+    relocate: bool,
 }
 
 impl Vacancies {
-    fn at_capacity(net: &Network) -> Self {
-        let mut slots = Self::default();
+    fn for_pass(net: &Network) -> Self {
+        let mut slots = Self {
+            relocate: net.nodes.len() == net.cfg.max_nodes as usize,
+            ..Self::default()
+        };
         for (i, n) in net.nodes.iter().enumerate().skip(1) {
             if !n.live {
                 if slots.bits.is_empty() {
@@ -176,7 +180,7 @@ impl Vacancies {
     }
 
     fn available(&self) -> bool {
-        self.first < self.bits.len()
+        self.relocate && self.first < self.bits.len()
     }
 
     fn take(&mut self, previous: Option<Id>) -> Option<Id> {
@@ -184,6 +188,7 @@ impl Vacancies {
         let id = match previous {
             Some(id) if self.contains(id) => id,
             Some(_) => return None,
+            None if !self.relocate => return None,
             None => {
                 let word = *self.bits.get(self.first)?;
                 (self.first * 64) as Id + word.trailing_zeros()
@@ -587,11 +592,7 @@ impl Network {
         let sites = Sites::new(self.root(), &goals);
         let old = self.nodes.len();
         let full = old == self.cfg.max_nodes as usize;
-        let mut slots = if full {
-            Vacancies::at_capacity(self)
-        } else {
-            Vacancies::default()
-        };
+        let mut slots = Vacancies::for_pass(self);
         if !full || slots.available() {
             self.advance(world, &goals, &sites, &mut slots);
         }
