@@ -251,3 +251,34 @@ kbd{padding:1px 4px}
   #generator{padding:13px}.options{gap:7px}.seedBox{margin-top:0}}
 
 #manual .after, #manual details{font-size:13px;margin:12px 0 0;color:var(--muted)}#manual details summary{cursor:pointer;color:var(--key)}#manual details p{margin-top:7px}
+
+/* Available only when the companion map editor is in the same package. */
+header:has(.studioViews) .brand{width:auto;margin-right:5px}
+.studioViews{align-self:stretch;display:flex;align-items:center;flex:none;gap:2px;padding-inline:9px;border-left:1px solid var(--line)}
+.studioViews>*{display:flex;align-items:center;gap:7px;position:relative;color:#c5d4db;font-weight:500;
+  text-decoration:none;border-radius:6px;padding:7px 10px;white-space:nowrap}
+.studioViews svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.studioViews .jump{width:14px;height:14px;margin-left:-4px}
+.studioViews a:hover{background:#2d3d45;color:white}
+.studioViews a:focus-visible{outline:2px solid var(--key);outline-offset:-2px}
+.studioViews [aria-current]{color:var(--key)}
+.studioViews [aria-current]::after{content:"";position:absolute;bottom:-15px;left:7px;right:7px;height:2px;background:var(--key)}
+@media(max-height:740px),(max-width:740px){.studioViews [aria-current]::after{bottom:-10px}}
+@media(max-width:1260px){
+  header:has(.studioViews) #make span,header:has(.studioViews) #assets span{display:none}
+  .studioViews{padding-inline:5px}
+}
+@media(max-width:1100px){
+  .studioViews [aria-current],.studioViews .jump{display:none}
+  header:has(.studioViews) #import span{display:none}
+}
+@media(max-width:890px){
+  header:has(.studioViews) h1{display:none}
+  .studioViews{padding-inline:0}
+}
+@media(max-width:600px){
+  .studioViews a{font-size:0;gap:0;padding:6px}
+  header:has(.studioViews) .brand{display:none}
+  header:has(.studioViews) .project{flex:1;min-width:0}
+  .studioViews{border-left:none}
+}

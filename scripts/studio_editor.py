@@ -5,6 +5,7 @@ import base64
 import json
 from pathlib import Path
 import sys
+from urllib.parse import quote
 
 if __package__:
     from . import studio_library as library
@@ -180,14 +181,38 @@ def catalogue():
     }
 
 
-def document(data):
+def paired_page(out, world):
+    """The map opens Voxel-Studio.html beside itself. Check that edge too."""
+    if out.name != "Voxel-Studio.html":
+        raise ValueError("--world-page requires --out ending in Voxel-Studio.html")
+    if world.suffix.lower() != ".html" or not world.is_file():
+        raise ValueError("--world-page must name an existing HTML map editor")
+    if world.parent.resolve() != out.parent.resolve() or world.is_symlink() or out.is_symlink():
+        raise ValueError("--world-page and --out must be regular files in the same directory")
+    if out.exists() and out.samefile(world):
+        raise ValueError("--world-page cannot be the model editor output")
+    # A gallery or the unpacked shell is not an exported world editor.
+    # Bound the read to the header, before the large JSON payload.
+    with world.open("rb") as stream:
+        header = stream.read(96 * 1024).split(b'<script id="project" type="application/json">', 1)
+    if len(header) != 2 or b'<a id="models"' not in header[0] or b'<canvas id="world"' not in header[0]:
+        raise ValueError("--world-page must be a Studio World editor export")
+    return world.name
+
+
+def document(data, *, world_name=None):
     """All content is local. JSON is data, including a title containing </script>."""
     def read(filename):
         return (UI / filename).read_text(encoding="utf-8")
 
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     js = "\n".join(read(f"{src}.js") for src in ("layout", "recipes", "body_preview", "earth", "viewport", "panel"))
-    return (read("index.html")
+    before, navigation, after = read("index.html").split("<!--WORLD_LINK-->")
+    if world_name is None:
+        navigation = ""
+    else:
+        navigation = navigation.replace("WORLD_HREF", "./" + quote(world_name, safe=""))
+    return ((before + navigation + after)
             .replace("/*STYLE*/", read("studio.css"))
             .replace("/*APP*/", js)
             .replace("/*ITEMS*/", payload.replace("<", r"\u003c")))
@@ -197,6 +222,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("out/Voxel-Studio.html"),
                         help="Standalone .html file, default out/Voxel-Studio.html")
+    parser.add_argument("--world-page", type=Path,
+                        help="Existing Studio World HTML next to the Voxel-Studio.html output")
     parser.add_argument("--previews", action="store_true",
                         help="Add offline renders from GLB and RSH1 (asset-tools Python)")
     parser.add_argument("--surfaces", type=Path, help="Optional WPK3 surfaces for terrain, trees and built structures")
@@ -206,6 +233,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.out.suffix.lower() != ".html":
         parser.error("--out must end in .html")
+    try:
+        world_name = paired_page(args.out, args.world_page) if args.world_page else None
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     data = catalogue()
     if args.body_dir or args.stock_bodies:
         if __package__:
@@ -222,7 +253,7 @@ def main(argv=None):
                                  cache_dir=args.cache_dir or args.out.parent / "studio-previews")
     if args.surfaces:
         data["surfaces"] = read_surfaces(args.surfaces)
-    page = document(data)
+    page = document(data, world_name=world_name)
     args.out.parent.mkdir(exist_ok=True, parents=True)
     args.out.write_text(page, encoding="utf-8")
     print(f'{len(data["items"])} models, {len(data["scenes"])} layouts: {args.out}')
