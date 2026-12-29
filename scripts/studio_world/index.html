@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Карта · Voxel Studio</title>
+<!--STYLE-->
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" width="0" height="0"><defs>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="m2 5 7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17M15 5v17"/></symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></symbol>
+  <symbol id="i-kit" viewBox="0 0 24 24"><path d="m2 5 5-3 5 3-5 3zM2 5v6l5 3V8m5-3v4M11 14l5-3 6 3-6 3zM11 14v5l5 3 6-3v-5m-6 3v5"/></symbol>
+  <symbol id="i-terrain" viewBox="0 0 24 24"><path d="M1.8 19 10 4l5 9 3-5 5 11H1.8zm5-9 3 2 2.8-2M15 13l-3 6"/></symbol>
+  <symbol id="i-paint" viewBox="0 0 24 24"><path d="m10 11 8-8c3-2 5 1 3 3l-8 8zM10 11c-7-1-3 8-8 9 8 2 11-2 11-6M7 14l3 3"/></symbol>
+  <symbol id="i-water" viewBox="0 0 24 24"><path d="M2 11q3-3 6 0t6 0 7 0M2 15q3-3 6 0t6 0 7 0M2 19q3-3 6 0t6 0 7 0M9 7l3-5 3 5"/></symbol>
+  <symbol id="i-forest" viewBox="0 0 24 24"><path d="m9 2-5 8h2l-4 7h14l-4-7h2zM9 17v5m7-12 2-4 4 7h-2l3 5h-5m0 0v3"/></symbol>
+  <symbol id="i-grass" viewBox="0 0 24 24"><path d="M3 20h18M7 20q0-7-5-11 6 1 8 6-1-6 3-13 2 6 0 13 3-6 9-8-5 5-6 13"/></symbol>
+  <symbol id="i-erase" viewBox="0 0 24 24"><path d="m3 13 10-10q1-1 2 0l6 6q1 1 0 2l-9 9H8l-5-5q-1-1 0-2zM7 9l9 7m-5 4h11"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 8V5h7l2 2h8v3M3 7v12h15l4-8H7l-4 8"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6m-6-6h10q8 0 8 8"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3q-1 .5-1 2m0 2.5v.2"/></symbol>
+  <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="i-in" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5M9 9h6v6H9z"/></symbol>
+  <symbol id="i-top" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 9h18M3 15h18M9 3v18m6-18v18"/></symbol>
+  <symbol id="i-turn" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+  <symbol id="i-fold" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM9 4v16m8-11-3 3 3 3"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-raise" viewBox="0 0 24 24"><path d="M2 19q4-9 10-9t10 9M12 9V2M8 6l4-4 4 4"/></symbol>
+  <symbol id="i-lower" viewBox="0 0 24 24"><path d="M2 11q4 9 10 9t10-9M12 3v10M8 9l4 4 4-4"/></symbol>
+  <symbol id="i-flatten" viewBox="0 0 24 24"><path d="M2 19l5-6h10l5 6M3 9h18M12 2v4M9 4l3 3 3-3"/></symbol>
+  <symbol id="i-smooth" viewBox="0 0 24 24"><path d="m2 11 4-5 5 6 5-3 6 3M2 18q6-4 10-2t10 2"/></symbol>
+  <symbol id="i-river" viewBox="0 0 24 24"><path d="M7 2c-8 12 14 7 1 20M15 2c-8 12 14 7 1 20"/></symbol>
+  <symbol id="i-pond" viewBox="0 0 24 24"><ellipse cx="12" cy="13" rx="10" ry="6"/><path d="M6 14q4-3 6-1t6-1"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 24 24"><path d="M12 21v-8M8 17a5 5 0 0 1-2-9 6 6 0 0 1 12 0 5 5 0 0 1-2 9M12 14l3-3"/></symbol>
+  <symbol id="i-wall" viewBox="0 0 24 24"><path d="M2 5h20v15H2zM2 10h20M2 15h20M12 5v5m0 5v5M7 10v5m10-5v5"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M7 12V6a1.6 1.6 0 0 1 3.2 0v5-7a1.6 1.6 0 0 1 3.2 0v7-6a1.6 1.6 0 0 1 3.2 0v7-4a1.6 1.6 0 0 1 3.2 0v6c0 4-2 8-7 8-3 0-5-1-7-4l-3-5c-1-2 1-3 2-2l2 2z"/></symbol>
+  <symbol id="i-cursor" viewBox="0 0 24 24"><path d="m4 3 16 9-7 1-3 7z"/></symbol>
+  <symbol id="i-go" viewBox="0 0 24 24"><path d="M7 7h10v10M6 18 17 7"/></symbol>
+</defs></svg>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 38 38" aria-hidden="true"><path fill="#c7ffef" d="M2 10 19 1l17 9-17 9z"/><path fill="#78dbca" d="M2 13l15 8v16L2 29z"/><path fill="#3f9b99" d="M21 21l15-8v8l-15 8z"/><path fill="#77e1cc" d="M21 32l8-4v5l-8 4z"/></svg>
+    <h1>Voxel <span>Studio</span></h1>
+  </div>
+  <nav aria-label="Разделы студии">
+    <span aria-current="page"><svg><use href="#i-map"/></svg>Карта</span>
+    <a id="models" target="_blank" rel="noopener"><svg><use href="#i-cube"/></svg>Модели<svg class="mini"><use href="#i-go"/></svg></a>
+  </nav>
+  <div class="project"><strong id="name"></strong><span id="dirty" title="Изменения не сохранены" hidden>●</span><span id="dimensions"></span></div>
+  <div class="actions">
+    <button id="undo" title="Отменить · Ctrl Z" aria-label="Отменить" disabled><svg><use href="#i-undo"/></svg></button>
+    <button id="redo" title="Повторить · Ctrl Shift Z" aria-label="Повторить" disabled><svg class="flip"><use href="#i-undo"/></svg></button>
+    <button id="help" title="Управление · F1" aria-label="Справка"><svg><use href="#i-help"/></svg></button>
+    <button id="open" class="edge" title="Открыть план JSON · Ctrl O"><svg><use href="#i-open"/></svg><span>Открыть</span></button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+    <button id="save" class="primary" title="Сохранить план JSON · Ctrl S"><svg><use href="#i-save"/></svg><span>Сохранить план</span></button>
+    <button id="export" class="edge" hidden>Собрать карту</button>
+  </div>
+</header>
+<main id="workspace">
+  <aside id="rail" aria-label="Инструменты">
+    <div id="tools"></div>
+    <button id="fold" aria-label="Скрыть настройки" title="Скрыть настройки · I" aria-controls="panel" aria-expanded="true"><svg><use href="#i-fold"/></svg></button>
+  </aside>
+  <section id="panel" aria-label="Настройки инструмента">
+    <div class="heading"><h2 id="title"></h2><span id="count" hidden></span></div>
+    <div id="switches"></div>
+    <div id="filter" hidden>
+      <label><svg><use href="#i-zoom"/></svg><input id="find" type="search" autocomplete="off" placeholder="Найти элемент" aria-label="Найти элемент"></label>
+      <select id="family" aria-label="Категория"></select>
+    </div>
+    <div id="library" tabindex="0" aria-label="Доступные элементы" hidden></div>
+    <section id="properties" aria-label="Параметры"></section>
+  </section>
+  <section id="viewport" aria-label="Рабочая область">
+    <canvas id="world" tabindex="0" aria-label="3D-карта. Управление и клавиши по F1"></canvas>
+    <div class="float modes">
+      <button id="draw" title="Работать с картой · V" aria-pressed="true"><svg><use href="#i-cursor"/></svg><span id="active">Кисть</span></button>
+      <button id="pan" title="Перемещение камеры · H" aria-label="Перемещение камеры" aria-pressed="false"><svg><use href="#i-hand"/></svg></button>
+    </div>
+    <div class="float cameras">
+      <button id="home" title="Общий вид · F"><svg><use href="#i-fit"/></svg>Обзор</button>
+      <button id="top" title="Вид сверху · G"><svg><use href="#i-top"/></svg>Сверху</button>
+    </div>
+    <div class="float zoom">
+      <button id="closer" aria-label="Приблизить" title="Приблизить"><svg><use href="#i-in"/></svg></button>
+      <button id="farther" aria-label="Отдалить" title="Отдалить"><svg><use href="#i-out"/></svg></button>
+    </div>
+    <div id="scale"><span></span><i></i></div>
+    <div id="draft" class="float" hidden>
+      <span id="length"></span>
+      <button id="back" title="Убрать последнюю точку · Backspace" aria-label="Убрать последнюю точку"><svg><use href="#i-undo"/></svg></button>
+      <button id="finish" class="primary" title="Завершить реку · Enter">Готово</button>
+      <button id="cancel" title="Отменить реку · Esc" aria-label="Отменить реку"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div id="notice" class="float" hidden><div role="status"><span id="message"></span><code id="command" hidden></code></div><button id="dismiss" title="Закрыть" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button></div>
+  </section>
+</main>
+<footer>
+  <div id="history"><svg><use href="#i-undo"/></svg><span id="usage"></span></div>
+  <span id="hint"></span><span id="navigation">ПКМ · орбита　 Колесо · масштаб</span>
+  <output id="coords">X —　 Z —　 Y —</output>
+</footer>
+<dialog id="helpSheet" aria-labelledby="helpTitle">
+  <div class="heading"><h2 id="helpTitle">Управление картой</h2><button id="closeHelp" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button></div>
+  <dl>
+    <dt>ЛКМ</dt><dd>Посадить, установить или провести кистью</dd>
+    <dt>ПКМ</dt><dd>Вращать камеру</dd>
+    <dt>Пробел + ЛКМ / СКМ</dt><dd>Сдвигать карту</dd>
+    <dt>Колесо</dt><dd>Масштаб у указателя</dd>
+    <dt>[ ]</dt><dd>Радиус кисти или размер элемента</dd>
+    <dt>R / Shift + R</dt><dd>Повернуть элемент на 90°</dd>
+    <dt>1 – 7</dt><dd>Выбрать инструмент слева</dd>
+    <dt>V / H / I</dt><dd>Правка, перемещение, боковая панель</dd>
+    <dt>F / G</dt><dd>Обзор карты, вид сверху</dd>
+    <dt>Enter / Backspace</dt><dd>Завершить реку, убрать последнюю точку</dd>
+    <dt>Esc</dt><dd>Отменить текущий жест или линию</dd>
+    <dt>Ctrl + Z / Ctrl + Y</dt><dd>Отменить, повторить</dd>
+    <dt>Ctrl + O / Ctrl + S</dt><dd>Открыть или сохранить план JSON</dd>
+  </dl>
+  <p>Карта собирается из исходного мира и ваших правок. Сохраните план, затем выполните в корне проекта</p>
+  <code>python scripts/asset-studio.py world build ПЛАН --out out/map</code>
+</dialog>
+<!--SCRIPTS-->
+</body>
+</html>
