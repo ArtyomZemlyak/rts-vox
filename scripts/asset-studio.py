@@ -1033,6 +1033,13 @@ def find_styles(query, limit=3, *, pipeline=None, material=None, damage=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
+    subs.add_parser("world", help="edit a complete map, shape terrain and rivers, place physical parts")
+    if sys.argv[1:2] == ["world"]:
+        if __package__:
+            from . import studio_world_cli
+        else:
+            import studio_world_cli
+        return studio_world_cli.main(sys.argv[2:])
     subs.add_parser("library", help="browse models, edit layouts and export Studio plans")
     if sys.argv[1:2] == ["library"]:
         if __package__:
