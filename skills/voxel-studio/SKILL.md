@@ -39,6 +39,16 @@ procedural body needs a matching runtime binding. Keep a separate physical
 reference for each size. A change to a visual finish must preserve contact,
 role codes, matter, weapons and navigation.
 
+For a new relief and forest variant on the existing kilometre map, use
+`scripts/world_seed.py --seed 431 --biome granite --out out/granite-431`.
+For an interactive Windows preview,
+`scripts/play-range.cmd -WorldFolder out/granite-431 -Zone 7`
+pairs the scene and its survey. Add `-ShowCommand` for an offline check
+without launching a window or building.
+See [the variant workflow](../../docs/voxel-studio/playable-map.md#варианты-полигона-с-теми-же-игровыми-связями)
+for the two other presets, protected footprints and the required survey check.
+Keep the generated scene and its matching surface together.
+
 ## Shared checks
 
 - The simulation owns matter, collision, role codes, support and damage. Keep the CPU

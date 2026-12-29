@@ -83,10 +83,10 @@ def erode():
     return zlib.compress(payload, 9)
 
 
-def forest_floor(x,z,verge):
+def forest_floor(x,z,verge, *, scene=None):
     """Old needle beds follow stand history, not the current trunk count."""
     layer = np.zeros_like(x)
-    masks = re.findall(rb'habitat: "([0-9a-f]+)"', pg.MAP.read_bytes())
+    masks = re.findall(rb'habitat: "([0-9a-f]+)"', pg.MAP.read_bytes() if scene is None else scene)
     for (u,v,u1,v1,d), mask in zip(pg.WOODS,masks,strict=True):
         x0,z0 = u//28, v//28
         w = (u1+27)//28-x0
@@ -417,10 +417,13 @@ def road_cut(height, verge, wet, embankment):
     return np.where(wet,0.,cut*(1.-embankment))
 
 
-def art_fields(terrain, x, z, verge):
+def art_fields(terrain, x, z, verge, *, scene=None, drainage_masks=None):
     height = terrain.height
-    _, masks = pg.erosion_for(bytes.fromhex(pg.heightfield(apply_erosion=False)))
-    wear, deposit = np.frombuffer(masks, 'u1').reshape(N,N,2).astype('f').transpose(2,0,1)/255.
+    if drainage_masks is None:
+        _, masks = pg.erosion_for(bytes.fromhex(pg.heightfield(apply_erosion=False)))
+        wear, deposit = np.frombuffer(masks, 'u1').reshape(N,N,2).astype('f').transpose(2,0,1)/255.
+    else:
+        wear, deposit = drainage_masks
     # Grassed shoulders and the intermittent spring hollow feeding the lake.
     west = (x>2650)&(x<4000)&(z>3850)&(z<4610)
     shore = np.where(west,clip(1-abs(height-pg.LAKE_Y)/9),
@@ -456,7 +459,7 @@ def art_fields(terrain, x, z, verge):
     mineral = (1.-ease(3875.,4460.,x))*ease(3690.,3990.,z)*(1.-ease(4680.,5120.,z))
     extinction = [a + (b-a)*mineral for a,b in zip((2.18,1.33,1.09),(6.9,5.1,3.6))]
     outer, detail = weathered_backdrop(height)
-    litter = forest_floor(x,z,verge)
+    litter = forest_floor(x,z,verge,scene=scene)
     shore = np.maximum(shore, base["shore"])
     zone = grassland(height, verge, shore, wash, litter, service, terrain.water > 0)
     shelf = shelf_soil(height, zone, litter, deposit)

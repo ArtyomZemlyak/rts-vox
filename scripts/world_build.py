@@ -80,6 +80,16 @@ def apply_masks(layers, masks):
 def select_recipe(scene, terrain, mode, local_sampler):
     if mode == "auto":
         mode = "proving-ground" if scene == ws.ROOT / "data/range-proving-ground-v2.ron" else "generic"
+        if mode == "generic" and scene.is_file():
+            with scene.open("rb") as source:
+                if source.read(15) == b"// RTS_SEED_V1 ":
+                    mode = "seed"
+    if mode == "seed":
+        if __package__:
+            from . import world_seed
+        else:
+            import world_seed
+        return world_seed.recipe(scene)
     if mode == "generic":
         return dict(suns=ws.SUNS, recipe=ws.ecological_fields, apron=ws.NO_APRON, inputs=())
     if mode != "proving-ground":
@@ -212,7 +222,7 @@ def main():
     parser.add_argument("scene", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sampler", type=Path)
-    parser.add_argument("--recipe", choices=("auto", "generic", "proving-ground"), default="auto")
+    parser.add_argument("--recipe", choices=("auto", "generic", "proving-ground", "seed"), default="auto")
     parser.add_argument("--paint", type=Path)
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--verify", action="store_true")
