@@ -115,6 +115,13 @@ impl Recipes {
         {
             return Err("world-kit missing required nature/structural meshes".into());
         }
+        // Print a positive receipt only after checking the manifest, external
+        // parts, the active layout and their required mesh bindings.
+        let digest = laboratory::replay_digest::sha256(&raw_manifest)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        println!("WORLD_KIT loaded manifest_sha256={digest}");
         Ok((kit, shapes))
     }
 }
