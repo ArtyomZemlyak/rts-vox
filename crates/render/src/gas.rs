@@ -178,7 +178,7 @@ pub struct GasParams {
     /// Canopy transmission, sky occlusion, indirect gain and horizon material.
     pub gi_knobs: Vec4,
     pub key_rgb: Vec4, // linear RGB and cloud amplitude
-    pub world_quality: Vec4, // smooth, simulation seconds, lighting (0 legacy / 1 modern / 2 range), optical water
+    pub world_quality: Vec4, // smooth, simulation seconds, SURFACE_* tier, optical water
     /// xz centre, age and amplitude. Zero amplitude terminates the active prefix.
     pub ripples: [Vec4; 8],
     pub pressure: [Vec4; 8],
@@ -198,6 +198,23 @@ pub struct GasParams {
     pub stable_from_clip: Mat4,
     pub previous_from_clip: Mat4,
 }
+impl GasParams {
+    /// Keep the original uniform layout. Both full material tiers sample
+    /// the same atlas. Only the reference terrain owns fixed world anchors.
+    pub const SURFACE_LEGACY: f32 = 0.;
+    pub const SURFACE_STANDARD: f32 = 1.;
+    pub const SURFACE_REFERENCE: f32 = 2.;
+    pub const SURFACE_LANDSCAPE: f32 = 3.;
+
+    pub fn reference_layout(&self) -> bool {
+        self.world_quality.z == Self::SURFACE_REFERENCE
+    }
+
+    pub fn detailed_surface(&self) -> bool {
+        self.world_quality.z >= Self::SURFACE_REFERENCE
+    }
+}
+
 impl Default for GasParams {
     fn default() -> Self {
         let sc = crate::look::scene();
@@ -2343,7 +2360,7 @@ impl WorldSky {
     }
 
     pub(crate) fn with_cloud_pivot(mut self, p: &GasParams) -> Self {
-        let pivot = if p.world_quality.z > 1.5 {
+        let pivot = if p.reference_layout() {
             clouds::PIVOT
         } else {
             let ground_y = if p.terrain_wrap.w > 0.0 {

@@ -2558,6 +2558,12 @@ fn exposed_break(src:TerrainPbr,local:vec3<f32>,n:vec3<f32>,d:WorldDerivs,
     return s;
 }
 
+// Mirrors GasParams::reference_layout. Surface detail is also valid on
+// other layouts, but the two plateau ends belong to the original alone.
+fn reference_ground_layout()->bool {
+    return p.world_quality.z == 2.0;
+}
+
 fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDerivs,
     footprint:f32,grain:f32,wet:f32,track_contact:vec2<f32>,rain:f32)->TerrainPbr {
     var s=src;
@@ -3030,10 +3036,14 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     var sediment=0.;
     var shingle=0.;
     if textureNumLayers(range_ground_tex)>=18u {
-        let extent=min(max(xy.x,xy.y),max(map_sz.x-xy.x,map_sz.y-xy.y));
-        let terrace=pos.y-p.terrain_wrap.w+1.;
-        floodplain=(1.-smoothstep(2230.,2760.,extent))*(1.-smoothstep(7.,54.,abs(terrace)))*
-            in_play*(1.-drive)*(1.-wall)*(1.-shore);
+        if reference_ground_layout() {
+            let extent=min(max(xy.x,xy.y),max(map_sz.x-xy.x,map_sz.y-xy.y));
+            let terrace=pos.y-p.terrain_wrap.w+1.;
+            floodplain=(1.-smoothstep(2230.,2760.,extent))*(1.-smoothstep(7.,54.,abs(terrace)))*
+                in_play*(1.-drive)*(1.-wall)*(1.-shore);
+        } else {
+            floodplain=max(succession.g,succession.b)*(1.-wall);
+        }
         if floodplain>.001 {
             let wet_bank=smoothstep(.22,.64,plant.b+.14*ragged);
             let outwash=smoothstep(.065,.34,plant.g+.18*ragged+.08*(valley-.5));

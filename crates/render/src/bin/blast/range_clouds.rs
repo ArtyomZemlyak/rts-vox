@@ -32,7 +32,7 @@ pub(super) struct Projection {
 }
 
 fn active_pivot(p: &render::gas::GasParams, scene: Option<&super::Scene>) -> Vec3 {
-    if p.world_quality.z > 1.5 {
+    if p.reference_layout() {
         return clouds::PIVOT;
     }
     let ground_y = if p.terrain_wrap.w > 0. {

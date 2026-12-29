@@ -493,7 +493,7 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
     const PITCH: i32 = modding::ground_survey::PITCH as i32;
     let [nx, _] = fields.grid().map(|n| n as usize);
     let [w, d] = fields.size.map(|n| n as i32);
-    let floodplain = pg_authored && fields.layers() >= render::ground_survey::FLOODPLAIN_LAYERS;
+    let floodplain = fields.layers() >= render::ground_survey::FLOODPLAIN_LAYERS;
     for (i, reach) in margin(fields).into_iter().enumerate() {
         let u = (i % nx) as i32 * PITCH;
         let v = (i / nx) as i32 * PITCH;
@@ -543,7 +543,7 @@ fn thickets(fields: &GroundSurvey, pg_authored: bool, mut plant: impl FnMut(Thic
             let habitat = grass::habitat(x, z);
             let lowland = (0.25 + moisture - 0.62 * rock).clamp(0., 1.);
             let scree = fields.filtered(x, z, 4, 1);
-            let rooting = if pg_authored && fields.layers() >= render::ground_survey::SCREE_LAYERS {
+            let rooting = if fields.layers() >= render::ground_survey::SCREE_LAYERS {
                 let deposit = fields.cell(x, z, render::ground_survey::SCREE_LAYERS - 1).unwrap();
                 rooting_bias(deposit.map(|v| f32::from(v) / 255.), moisture, sheltered)
             } else {
@@ -759,7 +759,7 @@ pub(super) fn publish(
         .cloned();
     let fields = fields.as_deref();
     let active = fields.is_some();
-    let pg_authored = gas.params.world_quality.z > 1.5;
+    let pg_authored = gas.params.reference_layout();
     let generation = active.then_some((scene.generation, pg_authored));
     let reset = generation != state.generation || scene.sim.tick < state.last_tick;
     if reset {
@@ -898,7 +898,7 @@ pub(super) fn publish(
         changed.push(coord);
         dirty_chunks.insert(render_chunk(coord));
     }
-    let floodplain = pg_authored && fields.layers() >= render::ground_survey::FLOODPLAIN_LAYERS;
+    let floodplain = fields.layers() >= render::ground_survey::FLOODPLAIN_LAYERS;
     for chunk_coord in dirty_chunks {
         let mut geo = grass::TileGeometry::default();
         let base_tx = chunk_coord[0] * RENDER_CHUNK_TILES;
@@ -935,7 +935,7 @@ pub(super) fn publish(
             Arc::make_mut(cover).repaint(&changed, |coord, bed| {
                 if let Some(t) = state.tiles.get(&coord) {
                     let mut stamp = |b: &Bush, woody: bool| {
-                        if !pg_authored {
+                        if !pg_authored && !floodplain {
                             bed.root(b.base, b.radius, woody);
                             return;
                         }

@@ -779,7 +779,10 @@ pub(super) fn synchronize(
     >,
 ) {
     let use_probe = match *mood {
-        Mood::Golden | Mood::Dusk => gas.params.world_quality.z > 1.5,
+        // This prefiltered probe uses the range solar pair in both GPU and
+        // CPU paths. Keep Bevy's live sky for other survey directions.
+        Mood::Golden | Mood::Dusk => gas.params.detailed_surface()
+            && gas.ground_survey.as_ref().is_none_or(|s| s.suns == render::auto_survey::RANGE_SUNS),
         Mood::Overcast => gas.params.world_quality.x > 0.5,
         Mood::Legacy => false,
     };

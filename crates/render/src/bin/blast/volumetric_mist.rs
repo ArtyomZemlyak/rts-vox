@@ -134,7 +134,7 @@ pub(super) fn mist_profile(
 /// Match `range_clouds::active_pivot` so volumetric god-rays lock onto the exact
 /// projected cloud shadow deck across PG and non-PG maps.
 pub(super) fn mist_cloud_pivot(p: &GasParams, world_size: [u32; 3], ground_y: f32) -> Vec3 {
-    if p.world_quality.z > 1.5 {
+    if p.reference_layout() {
         return clouds::PIVOT;
     }
     if p.distant.w >= 0.5 && p.distant_bounds.x > 0.0 && p.distant_bounds.z > 0.0 {

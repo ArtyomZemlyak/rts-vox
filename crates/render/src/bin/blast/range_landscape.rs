@@ -466,6 +466,13 @@ fn permuted_grid_index(
     (gx, gz)
 }
 
+/// Same fresh-fracture and runout terms as weathered::scatter, scored
+/// within the existing quotas rather than emitting a second set of stones.
+fn transported_stone(sample: Option<[u8; 4]>) -> (f32, f32) {
+    let [face, fresh, blocks, silt] = sample.unwrap_or_default().map(|v| f32::from(v) / 255.);
+    (fresh * (0.6 + 0.4 * face), blocks * (1. - 0.52 * silt))
+}
+
 /// Survey-driven cliff outcrop, talus skirt, and scree-fan rock placement for all non-PG maps.
 /// Uses map-relative elevation (`sim.ground_level()`), separate cliff vs scree budgets, per-tile
 /// quotas, and 2D coprime grid permutations so 1 km² rocky maps receive uniform coverage across
@@ -553,6 +560,8 @@ fn place_survey_rocks(
             let x = x0 + (r(1) * (cliff_step - 4) as f32) as i32;
             let z = z0 + (r(2) * (cliff_step - 4) as f32) as i32;
             let rock = fields.channel(x, z, 2, 1);
+            let (fracture, _) = transported_stone(fields.cell(x, z, render::ground_survey::SCREE_LAYERS - 1));
+            let rock = rock.max(fracture);
             if rock < 0.34 {
                 continue;
             }
@@ -662,7 +671,8 @@ fn place_survey_rocks(
             let r = |i| roll(key, i);
             let x = x0 + (r(1) * scree_step as f32) as i32;
             let z = z0 + (r(2) * scree_step as f32) as i32;
-            let scree = fields.channel(x, z, 4, 1);
+            let (_, coarse) = transported_stone(fields.cell(x, z, render::ground_survey::SCREE_LAYERS - 1));
+            let scree = fields.channel(x, z, 4, 1).max(coarse);
             let rock = fields.channel(x, z, 2, 1);
             let fringe = fields.channel(x, z, 4, 2);
             let y = ground(sim, x, z);
@@ -1202,12 +1212,8 @@ pub(super) fn publish(
         && gas.params.world_quality.x > 0.5
         && gas.params.look.y == 0.0
         && gas.params.section.truncate().length_squared() < 0.5;
-    let pg_authored = gas.params.world_quality.z > 1.5
-        || scene
-            .sim
-            .layout
-            .as_ref()
-            .is_some_and(world_bindings::proving_ground);
+    // Metric overlays change the shading tier, not the location of a bed.
+    let pg_authored = survey.is_some_and(|pack| world_quality::reference_terrain(pack));
     let state = &mut *state;
     // Mirror `range_fringes::Patches::sync`: keep boulders, gravel, and talus
     // installed when `world_quality::publish` drops `world_quality.x` to `0.0`
@@ -2499,6 +2505,16 @@ mod tests {
                 s.blue >= s.red
             });
         assert!(cool_granite, "AlpineGranite rock palette must use cool granite/slate tints");
+    }
+
+    #[test]
+    fn transported_deposits_separate_fracture_from_coarse_talus() {
+        assert_eq!(transported_stone(None), (0., 0.));
+        assert_eq!(transported_stone(Some([255, 255, 0, 0])), (1., 0.));
+        assert_eq!(transported_stone(Some([0, 0, 255, 0])), (0., 1.));
+        let fine = transported_stone(Some([0, 0, 255, 255]));
+        assert_eq!(fine.0, 0.);
+        assert!((fine.1 - 0.48).abs() < 1.0e-5_f32);
     }
 
     #[test]
