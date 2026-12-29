@@ -1,0 +1,129 @@
+"""Small CPU acceptance and --vectors stream for studio_world/ridge.test.cjs."""
+import json
+import sys
+import unittest
+
+import numpy as np
+
+if __package__:
+    from . import studio_land as land, studio_map
+else:
+    import studio_land as land
+    import studio_map
+
+
+def ridge(points, r=176, height=150, erosion=70, mat=6):
+    return dict(kind="ridge", points=points, radius=r, delta=height, strength=erosion,
+                level=85, material=mat)
+
+
+def flat(rows=41, cols=109):
+    return np.full((rows, cols), 80, np.int32), np.full((rows, cols), 7, np.uint8)
+
+
+class Ridge(unittest.TestCase):
+    def test_reversal_retrace_and_disjoint_ground(self):
+        points = [[56, 104], [704, 439], [813, 318], [1271, 310], [1402, 0]]
+        reference = flat()
+        land.apply(*reference, 16, [ridge(points)])
+        for path in [points[::-1], points + points[::-1], points[:2] + points[1:]]:
+            other = flat()
+            land.apply(*other, 16, [ridge(path)])
+            for a, b in zip(other, reference):
+                np.testing.assert_array_equal(a, b)
+        self.assertTrue((reference[0][:, 100:] == 80).all())
+        self.assertTrue((reference[1][:, 100:] == 7).all())
+
+    def test_no_uniform_tube_and_real_erosion(self):
+        # Horizontal trace through sample centres, many broad changes along strike.
+        def sculpt(power):
+            h, m = flat()
+            land.apply(h, m, 16, [ridge([[184, 328], [1560, 328]], erosion=power)])
+            return h-80, m
+
+        shape, material = sculpt(80)
+        initial, _ = sculpt(1)
+        self.assertTrue(0 <= shape.min() <= shape.max() <= 150)
+        self.assertGreater(np.ptp(shape[20, 12:97]), 14)
+        self.assertGreater(np.mean(shape[14:19, 12:97]), np.mean(shape[22:27, 12:97]))
+        self.assertLess(shape.sum(), initial.sum())
+        self.assertGreater((shape < initial).sum(), 100)
+        self.assertTrue((material[shape == 0] == 7).all())
+        self.assertTrue((material[shape >= 30] == 6).any())
+        self.assertTrue((material[(shape > 0) & (shape < 30)] == 7).all())
+        self.assertTrue((shape[:10] == 0).all() and (shape[31:] == 0).all())
+
+    def test_detail_is_retained_and_room_is_checked_before_lifting(self):
+        h, m = flat(9, 9)
+        cmd = ridge([[72, 72]], r=88, height=96)
+        del cmd["material"]
+        land.apply(h, m, 16, [cmd], ceiling=97, offset=lambda x, z: 5 if x == 72 else -3)
+        self.assertEqual(int(h[4, 4]), 91)
+        self.assertLessEqual(h.max(), 96)
+        self.assertEqual(int(m[4, 4]), 7)  # Under 20% of designed rise.
+        h, m = flat(9, 9)
+        land.apply(h, m, 16, [cmd])
+        self.assertIn(6, m)
+
+    def test_protection_overlap_and_atomic_rejection(self):
+        cmd = ridge([[72, 72]], r=84, height=64, mat=10)
+        h, m = flat(9, 9)
+        mask = np.eye(9, dtype=bool)
+        with self.assertRaises(ValueError):
+            land.apply(h, m, 16, [cmd, dict(cmd, material=11)], protected=mask)
+        self.assertTrue((h == 80).all() and (m == 7).all())
+        land.apply(h, m, 16, [cmd], protected=mask)
+        first = h.copy()
+        land.apply(h, m, 16, [cmd], protected=mask)
+        np.testing.assert_array_equal(h-80, 2*(first-80))
+        self.assertTrue((h[mask] == 80).all() and (m[mask] == 7).all())
+        self.assertTrue((h[~mask] > 80).any())
+
+
+def vectors():
+    # Every case has a shifted origin, mixed base materials, protected cells,
+    # a real signed residual tile and a clipped final row/column. Coordinates
+    # enter the JS API in world space and the Python brush in grid space.
+    for cell, rows, cols, path, erosion, r, mat in (
+        (16, 38, 57, [[0, 1], [294, 372], [587, 348], [890, 230]], 86, 198, 6),
+        (8, 34, 39, [[120, 150]], 31, 97, 10),
+        (5, 19, 32, [[15, 18], [97, 61], [31, 76], [2, 43]], 100, 48, 0),
+        (4, 39, 26, [[71, 3], [10, 125], [71, 3]], 1, 21, 8),
+        (2, 32, 48, [[72, 2], [3, 55], [70, 50]], 61, 25, 7),
+        (32, 13, 25, [[8, 50], [262, 189], [772, 389]], 75, 132, 6),
+        (16, 1, 21, [[0, 0], [332, 4]], 91, 22, 6),
+    ):
+        ox, oz = 11, 15
+        width, depth = cols*cell-1, rows*cell-1
+        h, m = flat(rows, cols)
+        i, j = np.indices(h.shape)
+        h += (3*i+7*j) % 23
+        m[(i+3*j) % 7 == 1] = 0
+        mask = (i*7+j) % 19 == 0
+        tile = np.zeros((13, 15), np.int8)
+        tile[1:-1, 1:-1] = np.arange(143).reshape(11, 13) % 17-8
+        patch = dict(origin=[ox, oz], size=[15, 13], cell=4, offsets=tile.tobytes().hex())
+        p = dict(cell=cell, cols=cols, rows=rows, size=[ox+width, 189, oz+depth], origin=[ox, oz],
+                 relief=[patch], waterBudget=0, blockBudget=0)
+        fn = studio_map.residual(p)
+        initial = [v.ravel().tolist() for v in (h, m, mask)]
+        commands = [
+            ridge(path, r=r, height=126, erosion=erosion, mat=mat),
+            ridge(path[::-1], r=max(2, r//2), height=22, erosion=40),
+            dict(ridge([path[0]], r=2*cell), kind="smooth"),
+        ]
+        land.apply(h, m, cell, commands, protected=mask, offset=fn, ceiling=189,
+                   extent=(width, depth))
+        visible = h + np.array([[fn(x*cell+cell//2, z*cell+cell//2)
+                                 for x in range(cols)] for z in range(rows)])
+        world = [dict(cmd, points=[[x+ox, z+oz] for x, z in cmd["points"]]) for cmd in commands]
+        yield dict(project=p, initial=initial, commands=world,
+                   expected=[v.ravel().tolist() for v in (h, m, visible)])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--vectors"]:
+        for row in vectors():
+            print(json.dumps(row, separators=(",", ":")))
+    else:
+        unittest.main()

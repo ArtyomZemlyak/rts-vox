@@ -4,7 +4,7 @@
 (function(host) {
   const patches=new WeakMap();
   const fields=new Set(["kind","points","radius","strength","delta","level","material"]);
-  const kinds=new Set(["paint","grass","raise","lower","flatten","smooth","pond","river"]);
+  const kinds=new Set(["paint","grass","raise","lower","ridge","flatten","smooth","pond","river"]);
   const dry=new Set([0,6,7,8,10]);
   const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
   function requireLand(condition,message) {
@@ -87,6 +87,86 @@
     return {left,top,right,bottom,dist};
   }
 
+  // Same snapped field, lattice hash and strike frame as studio_land._ridge.
+  function jointSample(x,z,salt) {
+    let h=Math.imul(x,0x9e3779b1)^Math.imul(z,0x85ebca77)^salt;
+    h=Math.imul(h^(h>>>16),0x7feb352d);
+    h=Math.imul(h^(h>>>15),0x846ca68b);
+    return (h>>>16)/32768-1;
+  }
+
+  function strata(u,v,salt) {
+    const i=Math.floor(u),j=Math.floor(v);
+    let a=u-i,b=v-j;
+    a=a*(.5+a*(1.5-a));
+    b=b*(.5+b*(1.5-b));
+    return (jointSample(i,j,salt)*(1-a)+jointSample(i+1,j,salt)*a)*(1-b)
+          +(jointSample(i,j+1,salt)*(1-a)+jointSample(i+1,j+1,salt)*a)*b;
+  }
+
+  function strike(points) {
+    let [l,t]=points[0],r=l,b=t;
+    for(const [x,z] of points) {l=Math.min(l,x);t=Math.min(t,z);r=Math.max(r,x);b=Math.max(b,z);}
+    const k=Number(b-t>r-l);
+    let lo=points[0],hi=lo;
+    for(const p of points) {
+      if(p[k]<lo[k]||(p[k]===lo[k]&&p[1-k]<lo[1-k])) lo=p;
+      if(p[k]>hi[k]||(p[k]===hi[k]&&p[1-k]>hi[1-k])) hi=p;
+    }
+    const x=hi[0]-lo[0],z=hi[1]-lo[1],len=Math.sqrt(x*x+z*z);
+    return len?[x/len,z/len]:[.8,.6];
+  }
+
+  const sat=v=>clamp(v,0,1);
+  const smooth=v=>{const t=sat(v);return t*t*(3-2*t);};
+  const snap=v=>Math.floor(v*65536+.5)/65536;
+  function ridge(grid,points,field,radius,strength,delta,material) {
+    const [tx,tz]=strike(points);
+    const {left,top,right,bottom,dist}=field;
+    const {cols,cell,half,ceiling,locked,base,materials,ox,oz}=grid;
+    const erosion=strength*.01,density=radius/cell,detail=sat((density-2)/6);
+    const spacing=clamp(density*.31,1,4.3),stride=right-left;
+    for(let j=top,k=0;j<bottom;j++) {
+      const z=j*cell+half;
+      for(let i=left,n=j*cols+left;i<right;i++,n++,k++) {
+        if(locked[n]||dist[k]>=radius*radius) continue;
+        const x=i*cell+half;
+        const a=snap((x*tx+z*tz)/radius),b=snap((z*tx-x*tz)/radius);
+        const d=snap(Math.sqrt(dist[k])/radius);
+        const gx=dist[i+1<right?k+1:k]-dist[i>left?k-1:k];
+        const gz=dist[j+1<bottom?k+stride:k]-dist[j>top?k-stride:k];
+        const side=clamp(snap((gz*tx-gx*tz)/(4*cell*radius)),-d,d);
+        const plate=strata(1.13*a+.31*b,.78*b-.16*a,0x164a81);
+        const joint=strata(2.24*a-.57*b,1.41*b+.36*plate,0x63b08d);
+        const lean=detail*(.156*plate+.082*joint),cross=side-lean;
+        const radial=Math.sqrt(Math.max(0,d*d-side*side+cross*cross));
+        const face=sat(.5+.5*cross/(radial+.085));
+        const q=radial*(.84+.51*face-.17*joint);
+        const crest=.81+.22*plate+.126*joint;
+        const rib=strata(spacing*(a+.22*b)+.51*joint,1.23*b+.19*a,0xd55e31);
+        const bed=strata(1.54*a+.81*b,spacing*b-.76*a+.41*rib,0x1f6733);
+        const lip=.28+.17*joint+.085*bed+.055*rib;
+        const edge=smooth((q-lip)/(.16-.07*detail));
+        const wall=detail*(.055+.185*face)*edge;
+        const core=crest*(1-.91*q)-wall+detail*(.073*bed+.067*rib);
+        const apron=(.96-q)*(.43+.11*joint+.05*bed);
+        const fracture=sat(1-Math.abs(joint)*3.5);
+        const gully=sat(1-Math.abs(rib)*(4.6-2*sat(q)));
+        const fork=sat(1-Math.abs(rib+.42*bed+.18)*5.2);
+        const cut=Math.max(gully,.65*fork)*smooth((q+.015)/.29);
+        const erosionDepth=detail*erosion*(.26*(fracture*fracture)+.33*cut);
+        const rock=Math.max(core,apron)*(1-erosionDepth);
+        const fan=detail*erosion*.068*cut*sat(1-Math.abs(q-.68)*4.5);
+        const relief=sat((rock+fan)*smooth((1-d)/.31));
+        const room=ceiling-base[n],detailY=grid.relief.length?offset(grid,x+ox,z+oz):0;
+        const rise=Math.min(Math.floor(snap(relief)*delta+.5),room,Math.max(0,room-detailY));
+        base[n]+=rise;
+        const exposure=snap(core-.32-.24*erosion*cut+.13*bed+.12*face-.16*fracture);
+        if(rise>0&&rise*5>=delta&&exposure>0) materials[n]=material;
+      }
+    }
+  }
+
   function stroke(a,cmd,basins) {
     const kind=cmd?.kind;
     if(kind==="place"||kind==="forest") return;
@@ -96,12 +176,12 @@
     const {cell:c,half,base,cols,rows,ceiling,materials,grass,locked}=a;
     const radius=integer(cmd.radius,water?c:1,2147483647,"Радиус, дм");
     const strength=integer(cmd.strength===undefined?100:cmd.strength,kind==="grass"?0:1,100,"Сила кисти");
-    if(water||kind==="raise"||kind==="lower") integer(cmd.delta,1,4095,"Шаг, дм");
+    if(water||kind==="raise"||kind==="lower"||kind==="ridge") integer(cmd.delta,1,4095,"Шаг, дм");
     if(water||kind==="flatten") integer(cmd.level,1,ceiling,"Уровень, дм");
     if(water) requireLand(cmd.delta<cmd.level&&cmd.level<=ceiling-2,
                           "Не хватает высоты для дна или берега.");
-    const material=water&&cmd.material===undefined?10:cmd.material;
-    if(water||kind==="paint") requireLand(dry.has(material),"Неизвестное покрытие грунта.");
+    const material=cmd.material===undefined?(water?10:kind==="ridge"?6:undefined):cmd.material;
+    if(water||kind==="paint"||kind==="ridge") requireLand(dry.has(material),"Неизвестное покрытие грунта.");
     requireLand(Array.isArray(cmd.points)&&cmd.points.length>0,"Кисти нужны точки на карте.");
     const points=cmd.points.map(p=>{
       requireLand(Array.isArray(p)&&p.length===2,"Укажите две координаты точки.");
@@ -109,6 +189,7 @@
     });
     if(kind==="river") requireLand(points.some(p=>p[0]!==points[0][0]||p[1]!==points[0][1]),
                                   "Нужны хотя бы две разные точки русла.");
+    if(kind==="ridge") return ridge(a,points,distance(a,points,radius+c),radius,strength,cmd.delta,material);
     const reach=water?Math.ceil(12*radius/10)+4*c:radius;
     const {left,top,right,bottom,dist}=distance(a,points,reach);
     const owner=water?basins.push({left,top,right,bottom,points,level:cmd.level}):0;

@@ -1,0 +1,64 @@
+/* node --test scripts/studio_world/ridge.test.cjs
+ * python -B scripts/test_studio_ridge.py --vectors | node scripts/studio_world/ridge.test.cjs --vectors */
+"use strict";
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const {apply}=require("./land.js");
+
+function state({rows,cols}) {
+  const n=rows*cols;
+  return {base:new Int32Array(n).fill(80),heights:new Float32Array(n).fill(80),
+          materials:new Uint8Array(n).fill(7),grass:new Uint8Array(n),
+          protected:new Uint8Array(n),water:[]};
+}
+
+const project={rows:35,cols:63,cell:16,size:[1008,512,560],origin:[0,0],waterBudget:0,blockBudget:0};
+const cmd={kind:"ridge",points:[[120,280],[840,280]],radius:167,delta:132,strength:81,level:80};
+
+test("a reversed and retraced stroke keeps the rock fabric and adds height only once",()=>{
+  const a=apply(state(project),project,[cmd]);
+  const reverse=cmd.points.slice().reverse();
+  for(const points of [reverse,[...cmd.points,...reverse]]) {
+    assert.deepEqual(apply(state(project),project,[{...cmd,points}]),a);
+  }
+  assert.ok(a.materials.includes(6));
+  assert.ok(a.base.every(v=>v>=80&&v<=212));
+  assert.ok(a.base.slice(0,6*63).every(v=>v===80));
+  assert.ok(new Set(a.base.slice(17*63+9,17*63+51)).size>6);
+  const low=apply(state(project),project,[{...cmd,strength:1}]);
+  assert.ok(a.base.some((v,i)=>v<low.base[i]));
+});
+
+test("failed input cannot leak the preceding uplift or material assignment",()=>{
+  for(const bad of [{delta:0},{strength:0},{material:11}]) {
+    const s=state(project);
+    assert.throws(()=>apply(s,project,[cmd,{...cmd,...bad}]),/№2/);
+    assert.deepEqual(s,state(project));
+  }
+  const t=state(project);
+  t.protected.fill(1);
+  const old=t.base.slice();
+  apply(t,project,[cmd]);
+  assert.deepEqual(t.base,old);
+  assert.ok(t.materials.every(v=>v===7));
+});
+
+if(process.argv.includes("--vectors")) {
+  const lines=require("node:fs").readFileSync(0,"utf8").trim().split(/\r?\n/);
+  assert.equal(lines.length,7,"incomplete Python fixture stream");
+  for(const line of lines) {
+    const {project:p,commands,initial,expected}=JSON.parse(line);
+    test("packed and visible heights match Python: "+p.cols+"x"+p.rows+" at "+p.cell+" dm",()=>{
+      const s=state(p);
+      [s.base,s.materials,s.protected].forEach((grid,i)=>grid.set(initial[i]));
+      apply(s,p,commands);
+      for(const [slot,key] of ["base","materials","heights"].entries()) {
+        const field=s[key];
+        assert.equal(field.length,expected[slot].length);
+        for(let i=0;i<field.length;i++) assert.equal(field[i],expected[slot][i],key+"["+i+"]");
+      }
+      assert.deepEqual(s.water,[]);
+      assert.ok(s.grass.every(v=>v===0));
+    });
+  }
+}

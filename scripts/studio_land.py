@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from heapq import heappop, heappush
 from importlib import import_module
 from itertools import count
+from math import sqrt
 
 import numpy as np
 
@@ -14,7 +15,7 @@ WATER = 11
 WATER_BUDGET = 262144
 BLOCK_BUDGET = 384
 _FIELDS = {"kind", "points", "radius", "delta", "level", "material", "strength"}
-_KINDS = {"raise", "lower", "smooth", "flatten", "paint", "pond", "river", "grass"}
+_KINDS = {"ridge", "raise", "lower", "smooth", "flatten", "paint", "pond", "river", "grass"}
 
 
 def _integer(value, lo, hi, name):
@@ -96,6 +97,120 @@ def _distance(points, radius, cell, shape):
         np.minimum(dist[k:l, i:j], value, out=dist[k:l, i:j])
         a, b = c, d
     return (sz, sx), xs, zs, dist
+
+
+def _strata(u, v, salt):
+    """Continuous joint fields in the rock frame, shared exactly with land.js."""
+    i, j = np.floor(u), np.floor(v)
+    a, b = u-i, v-j
+    # Keep some angularity at the joints, softening only half of the slope.
+    a, b = a*(.5+a*(1.5-a)), b*(.5+b*(1.5-b))
+    i, j = i.astype(np.int64).astype(np.uint32), j.astype(np.int64).astype(np.uint32)
+
+    def sample(x, z):
+        h = x*np.uint32(0x9e3779b1) ^ z*np.uint32(0x85ebca77) ^ np.uint32(salt)
+        h = (h ^ (h >> 16))*np.uint32(0x7feb352d)
+        h = (h ^ (h >> 15))*np.uint32(0x846ca68b)
+        return (h >> 16).astype(float)/32768-1
+
+    x1, z1 = i+np.uint32(1), j+np.uint32(1)
+    return ((sample(i, j)*(1-a)+sample(x1, j)*a)*(1-b)
+            + (sample(i, z1)*(1-a)+sample(x1, z1)*a)*b)
+
+
+def _strike(points):
+    # The same geological fabric for both directions of a stroke. Bends
+    # change the contour while the rock still splits along a shared strike.
+    xs, zs = zip(*points)
+    axis = int(max(zs)-min(zs) > max(xs)-min(xs))
+    lo = min(points, key=lambda p: (p[axis], p[1-axis]))
+    hi = max(points, key=lambda p: (p[axis], p[1-axis]))
+    x, z = hi[0]-lo[0], hi[1]-lo[1]
+    if x == z == 0:
+        return .8, .6
+    length = sqrt(x*x+z*z)
+    return x/length, z/length
+
+
+def _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
+           radius, strength, delta, material, top):
+    """A fractured divide with a steep scarp, dip slope and alluvial toes.
+
+    Distances use a one-sample stencil. No layer is read from the partially
+    edited result. The shared public relief detail remains additive.
+    """
+    tx, tz = _strike(points)
+    erosion = strength*.01
+    density = radius/cell
+    detail = min(1., max(0., (density-2)/6))
+    spacing = max(1., min(4.3, density*.31))
+    rows, cols = d2.shape
+    jj, ii = np.nonzero(allowed & (d2 < radius*radius))
+    base, mats = h[window], m[window]
+
+    def sat(v):
+        return np.clip(v, 0., 1.)
+
+    def smooth(v):
+        t = sat(v)
+        return t*t*(3-2*t)
+
+    def snap(v):
+        return np.floor(v*65536+.5)/65536
+
+    for start in range(0, len(ii), 32768):
+        i, j = ii[start:start+32768], jj[start:start+32768]
+        x, z = xs[i], zs[j]
+        a = snap((x*tx+z*tz)/radius)
+        b = snap((z*tx-x*tz)/radius)
+        d = snap(np.sqrt(d2[j, i])/radius)
+        # A smoothed signed cross-slope distance from the derivative of
+        # squared distance. Unlike segment IDs, it blends at polyline joints.
+        gx = d2[j, np.minimum(i+1, cols-1)]-d2[j, np.maximum(i-1, 0)]
+        gz = d2[np.minimum(j+1, rows-1), i]-d2[np.maximum(j-1, 0), i]
+        side = snap((gz*tx-gx*tz)/(4*cell*radius))
+        side = np.clip(side, -d, d)
+
+        # Large breaks displace the crest and change exposure along strike.
+        plate = _strata(1.13*a+.31*b, .78*b-.16*a, 0x164a81)
+        joint = _strata(2.24*a-.57*b, 1.41*b+.36*plate, 0x63b08d)
+        lean = detail*(.156*plate+.082*joint)
+        cross = side-lean
+        radial = np.sqrt(np.maximum(0., d*d-side*side+cross*cross))
+        face = sat(.5+.5*cross/(radial+.085))
+        q = radial*(.84+.51*face-.17*joint)
+        crest = .81+.22*plate+.126*joint
+        rib = _strata(spacing*(a+.22*b)+.51*joint, 1.23*b+.19*a, 0xd55e31)
+        bed = _strata(1.54*a+.81*b, spacing*b-.76*a+.41*rib, 0x1f6733)
+        # Tilted rock lips vary in position and throw. Incision follows
+        # oblique joints, forks, then broadens into a fan at the slope foot.
+        lip = .28+.17*joint+.085*bed+.055*rib
+        edge = smooth((q-lip)/(.16-.07*detail))
+        wall = detail*(.055+.185*face)*edge
+        core = crest*(1-.91*q)-wall+detail*(.073*bed+.067*rib)
+        apron = (.96-q)*(.43+.11*joint+.05*bed)
+        break_ = sat(1-abs(joint)*3.5)
+        gully = sat(1-abs(rib)*(4.6-2*sat(q)))
+        fork = sat(1-abs(rib+.42*bed+.18)*5.2)
+        cut = np.maximum(gully, .65*fork)*smooth((q+.015)/.29)
+        erosion_depth = detail*erosion*(.26*break_**2+.33*cut)
+        rock = np.maximum(core, apron)*(1-erosion_depth)
+        fan = detail*erosion*.068*cut*sat(1-abs(q-.68)*4.5)
+        relief = sat((rock+fan)*smooth((1-d)/.31))
+        rise = np.floor(snap(relief)*delta+.5).astype(np.int32)
+        old = base[j, i]
+        room = top-old
+        if offset is not None:
+            detail_y = np.fromiter((_offset(offset, a, b) for a, b in zip(x, z)),
+                                   dtype=np.int32, count=len(i))
+            room = np.minimum(room, np.maximum(0, room-detail_y))
+        rise = np.minimum(rise, room)
+        base[j, i] = old+rise
+        # Expose fresh faces and ribs only. Unbroken toe, fans and gullies
+        # inherit the ground material instead of a painted constant-width band.
+        exposure = snap(core-.32-.24*erosion*cut+.13*bed+.12*face-.16*break_)
+        bare = (rise > 0) & (rise*5 >= delta) & (exposure > 0)
+        mats[j[bare], i[bare]] = material
 
 
 def _mean(h, window):
@@ -417,20 +532,26 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
             radius = _integer(cmd.get("radius"), cell if water else 1, 2**31-1, "radius")
             strength = _integer(cmd.get("strength", 100), 0 if kind == "grass" else 1, 100, "strength")
             delta, level, material = None, None, None
-            if water or kind in ("raise", "lower"):
+            if water or kind in ("raise", "lower", "ridge"):
                 delta = _integer(cmd.get("delta"), 1, 4095, "delta")
             if water or kind == "flatten":
                 level = _integer(cmd.get("level"), 1, top, "level")
-            if water or kind == "paint":
-                material = cmd.get("material", surfaces["sand"] if water else None)
+            if water or kind in ("paint", "ridge"):
+                default = surfaces["sand"] if water else surfaces["rock"] if kind == "ridge" else None
+                material = cmd.get("material", default)
                 if type(material) is not int or material not in surfaces.values():
                     raise ValueError("unknown dry terrain material")
             if water and not delta < level <= top-2:
                 raise ValueError("water needs room below the surface and above its bank")
             reach = (12*radius+9)//10+4*cell if water else radius
+            if kind == "ridge":
+                reach += cell
             window, xs, zs, d2 = _distance(points, reach, cell, h.shape)
             allowed = True if protected is None else ~protected[window]
-            if kind == "grass":
+            if kind == "ridge":
+                _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
+                       radius, strength, delta, material, top)
+            elif kind == "grass":
                 if density is None:
                     raise ValueError("grass needs a uint8 override grid")
                 density[window][allowed & (d2 <= radius*radius)] = strength or 255
