@@ -233,6 +233,11 @@ dd{margin:3px 0 0;font-size:clamp(16px,1.22vw,23px);font-weight:640;line-height:
 .legend{flex-wrap:wrap;justify-content:center;gap:7px 21px;font-size:12px;color:#495d55}
 .legend span{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
 .legend i{display:inline-block}
+.legend #cargo[aria-pressed]{gap:6px;min-height:24px;padding:3px 8px;border:1px solid #ccd8ce;border-radius:20px;background:var(--paper);color:inherit;box-shadow:none}
+.legend #cargo:hover{border-color:var(--key);background:#e4ede5}
+.legend #cargo[aria-pressed=false]{color:var(--muted);text-decoration:line-through}
+#cargo i{background:#ffca37;border-color:#8b5909}
+#cargo[aria-pressed=false] i{background:transparent;border-color:var(--muted)}
 .swatch{width:12px;height:10px;border:1px solid #192f2d40;border-radius:3px}
 .circle{width:10px;height:10px;border:2px solid #096858;border-radius:100%;background:var(--paper)}
 .line{width:23px;height:4px;border-radius:2px;background:#075c51}
@@ -311,8 +316,8 @@ dialog .row{justify-content:space-between}
 <div class="foot"><span>Пробел · воспроизведение　 ← → · такт　 1 / 2 / 3 · развернуть　 Esc · сравнение</span><span>Колесо · масштаб　 Перетаскивание · сдвиг</span></div></main>
 <dialog id="about"><div class="row"><h2>Как читать карту</h2><button id="dismiss" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
 <p>Общий такт показывает три независимых прогона. Ствол идёт от корня к самому далёкому по длине пути подключённому узлу. У развилки есть минимум два дочерних узла. Статистика развилок исключает сам корень.</p>
-<p>Цвет возраста отмечает такт первого появления в этой точке. Поток выделяет рёбра, по которым груз шёл в данном такте. Масса указана в единицах учёта, 100 000 единиц составляют 1 М.</p>
-<p>Освоение начинается с первой подтверждённой выемки. На раскрытой карте выберите жилу для приближения. Глубина указана по вертикали блока залежи. Горизонтали интерполированы между измеренными высотами при старте.</p>
+<p>Цвет возраста отмечает такт первого появления в этой точке. Поток выделяет рёбра, по которым груз шёл в данном такте. На общем плане близкие грузы показаны одной меткой. Нажмите «Груз» или G, чтобы скрыть или показать метки. Масса указана в единицах учёта, 100 000 единиц составляют 1 М.</p>
+<p>Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Глубина указана по вертикали блока залежи. Горизонтали интерполированы между измеренными высотами при старте.</p>
 <p id="hashes"></p></dialog>
 <script>/*APP*/</script></body></html>`;
 
@@ -345,7 +350,21 @@ async function browser(payload) {
     side.id="side";
     side.innerHTML='<div class="side-title"><h3>Залежи</h3><button class="edge" id="toNet">К сети</button></div><div id="list"></div><div class="subtle" id="sideNote"></div>';
     const chosen=[...new Set(cases.flatMap(c=>c.regions.map(b=>b[7])))].sort();
-    const milestones=[...new Set(cases.flatMap(c=>c.regions.map(b=>b[9]).filter(t=>t>=0)))].sort((a,b)=>a-b);
+    const ordered=times=>[...new Set(times)].sort((a,b)=>a-b);
+    const byCase=cases.map(c=>ordered(c.regions.map(b=>b[9]).filter(t=>t>=0)));
+    const allEvents=ordered(byCase.flat());
+    const events=()=>open<0?allEvents:byCase[open];
+    const cargo=document.createElement("button");
+    cargo.id="cargo";
+    cargo.innerHTML='<i class="circle" aria-hidden="true"></i>Груз';
+    cargo.setAttribute("aria-keyshortcuts","G");
+    let showCargo=true;
+    function cargoLabel(){
+      cargo.setAttribute("aria-pressed",String(showCargo));
+      cargo.title=(showCargo?"Скрыть":"Показать")+" метки груза · G";
+    }
+    cargoLabel();
+    cargo.onclick=()=>{showCargo=!showCargo;cargoLabel();dirty();};
     put($("sub"),"Колония  ·  "+fraction.format(w/10)+" × "+metre(d)+"  ·  "+hz+" тактов/с");
     put($("hashes"),cases.map(c=>phr(c.regions.length)+"  ·  "+c.hash).join("\n"));
     function legend(){
@@ -369,7 +388,7 @@ async function browser(payload) {
       }
       mark("Развилка","circle","");
       mark("Рост","circle","background:#2b9883;border:2px solid white;box-shadow:0 0 0 1px #2b9883");
-      mark("Груз","circle","background:#ffca37;border-color:#8b5909");
+      root.append(cargo);
       for(const m of chosen)mark(ore(m),"swatch","background:"+dye(m));
     }
     function contours(g) {
@@ -618,9 +637,26 @@ async function browser(payload) {
         if(p.role&1)dot(ctx,x,z,3.7*fat,"#2b9883","white",1.45);
         if((p.role&2) && mode==="flow")dot(ctx,x,z,2.2*fat,"#c47732","white",1);
       }
-      const packet=c.f[tick].c;
-      for(let j=0;j<packet.length;j+=5){
-        dot(ctx,X(packet[j]),Z(packet[j+2]),2.4*fat,"#ffcf43","#7b530b",.85);
+      if(showCargo && c.f[tick].c.length){
+        // At overview scale only paint actual packet centres that clear the
+        // previous symbols. A screen grid bounds the overlap checks per item.
+        const packet=c.f[tick].c, gap=9*fat, radius=clamp(1.72+.4*s,1.8,2.4)*fat;
+        const stride=Math.ceil(width/gap)+3, buckets=new Map();
+        packets: for(let j=0;j<packet.length;j+=5){
+          const x=X(packet[j]),z=Z(packet[j+2]);
+          if(x<0 || z<0 || x>width || z>height)continue;
+          const key=Math.floor(x/gap)+stride*Math.floor(z/gap);
+          for(let dz=-1;dz<=1;dz++){
+            for(let dx=-1;dx<=1;dx++){
+              const near=buckets.get(key+dx+dz*stride);
+              if(!near)continue;
+              for(const p of near)if((x-p[0])**2+(z-p[1])**2<gap*gap)continue packets;
+            }
+          }
+          if(!buckets.has(key))buckets.set(key,[]);
+          buckets.get(key).push([x,z]);
+          dot(ctx,x,z,radius,"#ffcf43","#7b530b",.8);
+        }
       }
       const root=nodes[0];
       if(root?.state===3){
@@ -665,7 +701,10 @@ async function browser(payload) {
       $("forward").disabled=tick>=end;
       $("minusBtn").disabled=cam.zoom<=1;
       $("plusBtn").disabled=cam.zoom>=32;
-      $("event").disabled=!milestones.length;
+      $("event").disabled=!events().length;
+      $("event").title=events().length
+        ? "Следующая первая выемка "+(open<0?"на любой карте":"на открытой карте")
+        : "В записи ещё нет выемок";
     }
     function dirty(){if(!pending)pending=requestAnimationFrame(fresh);}
     function move(t){
@@ -812,7 +851,10 @@ async function browser(payload) {
     $("play").onclick=play;
     $("forward").onclick=()=>jump(tick+1);
     $("back").onclick=()=>jump(tick-1);
-    $("event").onclick=()=>jump(milestones.find(t=>t>tick)??milestones[0]);
+    $("event").onclick=()=>{
+      const times=events();
+      if(times.length)jump(times.find(t=>t>tick)??times[0]);
+    };
     $("home").onclick=reset;
     $("plusBtn").onclick=()=>zoom(1.5);
     $("minusBtn").onclick=()=>zoom(1/1.5);
@@ -828,6 +870,7 @@ async function browser(payload) {
     document.addEventListener("visibilitychange",()=>{if(document.hidden)pause();});
     window.addEventListener("keydown",e=>{
       if(e.ctrlKey||e.altKey||e.metaKey||$("about").open || e.target instanceof HTMLSelectElement)return;
+      if(e.code==="Space" && e.target===cargo)return;
       switch(e.code){
         case "Space": if(!e.repeat)play(); break;
         case "ArrowLeft":jump(tick-(e.shiftKey?hz:1));break;
@@ -837,6 +880,7 @@ async function browser(payload) {
         case "Digit1":case "Digit2":case "Digit3":expand(Number(e.code.at(-1))-1);break;
         case "Escape":expand(-1);break;
         case "KeyF":reset();break;
+        case "KeyG":if(!e.repeat)cargo.click();break;
         default:return;
       }
       e.preventDefault();
