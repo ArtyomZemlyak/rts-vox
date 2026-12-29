@@ -349,7 +349,7 @@ def build(raw, layers, plan, out, checker, sampler):
         status = validate_files(stage)
         record = dict(schema="studio-export/1", editing="studio-source/1",
                       source=project["source"], state=state,
-                      commands=len(plan["commands"]), blocks=len(rows),
+                      commands=len(plan["commands"]), blocks=len(rows), zones=project["zoneCount"],
                       owners=sum(map(len, spec["owners"].values())),
                       water=sum((u-x)*(v-y)*(w-z) for x,y,z,u,v,w,m,*_ in rows if m == 11),
                       survey=status["survey_sha256"], layers=status["layers"], files=file_hashes(stage))

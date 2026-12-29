@@ -57,6 +57,29 @@ Assert-LaunchRejection @{WorldFolder=$world;Mycelium=$true} 'without another sce
 Assert-LaunchRejection @{WorldFolder=$world;Expedition=$true} 'without another scene'
 Assert-LaunchRejection @{WorldFolder='  '} 'Provide a map folder'
 Assert-LaunchRejection @{WorldFolder='bad"name'} 'Provide a map folder'
+# A Studio export has its own mesh assignments. Blank foundations have no
+# firing zone. ShowCommand must never invent one or start a game.
+$probe = Join-Path ([IO.Path]::GetTempPath()) ('rts studio ' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+$manifest = Join-Path $probe 'world.json'
+try {
+    $studioScene = Join-Path $probe 'scene.ron'
+    $surface = Join-Path (Join-Path $probe 'surface') 'survey.bin'
+    $kit = Join-Path (Join-Path $probe 'kit') 'manifest.json'
+    $argsBase = '--scene "{0}" --ground-survey "{1}"' -f $studioScene, $surface
+    '{"schema":"studio-export/1","owners":0,"zones":0}' | Set-Content -LiteralPath $manifest -Encoding ASCII
+    Assert-LaunchArguments @{WorldFolder=$probe} "$argsBase --view overview --skip-menu $limits"
+    Assert-LaunchRejection @{WorldFolder=$probe;Zone=1} 'does not have zone'
+    '{"schema":"studio-export/1","owners":2,"zones":3}' | Set-Content -LiteralPath $manifest -Encoding ASCII
+    $mapped = $argsBase + (' --world-kit "{0}" --drive --skip-menu' -f $kit)
+    Assert-LaunchArguments @{WorldFolder=$probe;Zone=3;PathTracing=$true} "$mapped --zone 3 --path-tracing $limits"
+    Assert-LaunchRejection @{WorldFolder=$probe;Zone=4} 'does not have zone'
+    '{"schema":"studio-export/1","owners":3}' | Set-Content -LiteralPath $manifest -Encoding ASCII
+    Assert-LaunchArguments @{WorldFolder=$probe} ($argsBase + (' --world-kit "{0}" --view overview --skip-menu ' -f $kit) + $limits)
+} finally {
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) { Remove-Item -LiteralPath $manifest }
+    [IO.Directory]::Delete($probe, $false)
+}
 if ($env:OS -eq 'Windows_NT') {
     $quarry = Join-Path $PSScriptRoot 'play-rt.cmd'
     $line = @(& $quarry -ShowCommand)
@@ -66,4 +89,4 @@ if ($env:OS -eq 'Windows_NT') {
     }
 }
 if ($env:WGPU_BACKEND -cne $initialBackend) { throw 'Preview changed process settings.' }
-Write-Output 'Launch preview passed (12 commands, 13 invalid combinations).'
+Write-Output 'Launch preview passed for generated terrain, Voxel Studio, rail, colony and expedition.'

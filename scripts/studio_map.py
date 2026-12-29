@@ -189,6 +189,7 @@ def prepare(data, source, owners=None):
         materials=[dict(id=i, name=s) for i, s in PALETTE.items()],
         blockBudget=data["blockLimit"]-len(physical),
         waterBudget=data["waterLimit"]-data["waterCells"],
+        zoneCount=len(data.get("zones", [])),
         roads=data.get("roads", []), trees=data.get("trees", []),
         scatteredForest=data.get("scatteredForest", False))
     if min(project["blockBudget"], project["waterBudget"]) < 0:

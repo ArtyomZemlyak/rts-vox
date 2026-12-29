@@ -50,6 +50,9 @@ if ($Caldera) {
     $LayoutPath = 'data/range-caldera.ron'
 }
 $repoRoot = Split-Path $PSScriptRoot -Parent
+$studioMap = $false
+$studioKit = $null
+$studioZones = 0
 if ($PSBoundParameters.ContainsKey('WorldFolder')) {
     if ([string]::IsNullOrWhiteSpace($WorldFolder) -or $WorldFolder.Contains('"')) {
         throw 'Provide a map folder without embedded quotes.'
@@ -59,13 +62,32 @@ if ($PSBoundParameters.ContainsKey('WorldFolder')) {
         $PSBoundParameters.ContainsKey('Chassis')) {
         throw 'Use -WorldFolder without another scene, weapon or menu mode.'
     }
-    if ($Zone -gt 7) { throw 'Generated terrain has zones 1 to 7.' }
     # Relative map paths follow the game working directory, not the shell.
     $root = [IO.Path]::GetFullPath([IO.Path]::Combine($repoRoot, $WorldFolder))
     $worldScene = Join-Path $root 'world.ron'
     $worldSurface = Join-Path (Join-Path $root 'surface') 'survey.bin'
+    $inputs = @($worldSurface)
+    $manifest = Join-Path $root 'world.json'
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+        $meta = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifest | ConvertFrom-Json
+        if ($meta.schema -ceq 'studio-export/1') {
+            $studioMap = $true
+            $worldScene = Join-Path $root 'scene.ron'
+            # Never take a path or launch argument from a user map.
+            if ([int]$meta.owners -gt 0) {
+                $studioKit = Join-Path (Join-Path $root 'kit') 'manifest.json'
+                $inputs += $studioKit
+            }
+            $studioZones = [int]$meta.zones
+            if ($PSBoundParameters.ContainsKey('Zone') -and $Zone -gt $studioZones) {
+                throw "Studio map does not have zone $Zone. Omit -Zone to use its starting view."
+            }
+        }
+    }
+    if (!$studioMap -and $Zone -gt 7) { throw 'Generated terrain has zones 1 to 7.' }
     if (!$ShowCommand) {
-        foreach ($item in @($worldScene, $worldSurface)) {
+        $inputs += $worldScene
+        foreach ($item in $inputs) {
             if (!(Test-Path -LiteralPath $item -PathType Leaf)) { throw "Missing generated map input $item" }
         }
     }
@@ -102,7 +124,13 @@ if (!$LayoutPath) {
     $LayoutPath = 'data/range-km.ron'
 }
 if ($WorldFolder) {
-    $rangeArgs = @('--scene', ('"{0}"' -f $worldScene), '--ground-survey', ('"{0}"' -f $worldSurface), '--drive', '--skip-menu')
+    $rangeArgs = @('--scene', ('"{0}"' -f $worldScene), '--ground-survey', ('"{0}"' -f $worldSurface))
+    if ($studioKit) { $rangeArgs += @('--world-kit', ('"{0}"' -f $studioKit)) }
+    if ($studioMap -and $studioZones -eq 0) {
+        $rangeArgs += @('--view', 'overview', '--skip-menu')
+    } else {
+        $rangeArgs += @('--drive', '--skip-menu')
+    }
 } elseif ($Mycelium) {
     $networkMap = if ($Battle) { 'data/range-mycelium-skirmish.ron' } else { 'data/range-mycelium.ron' }
     $rangeArgs = @('--scene', $networkMap, '--skip-menu', '--start-battle', '--realtime')
@@ -123,7 +151,9 @@ if ($WorldFolder) {
     if ($Battle) { $rangeArgs += @('--battle', '--edit') }
 }
 if ($ProvingGround) { $rangeArgs += '--skip-menu' }
-if ($WorldFolder -or $ProvingGround -or $Rail -or $Mycelium -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
+if (($WorldFolder -and (!$studioMap -or $studioZones -gt 0)) -or $ProvingGround -or $Rail -or $Mycelium -or $Zone -gt 1) {
+    $rangeArgs += @('--zone', $Zone.ToString())
+}
 if ($PathTracing) { $rangeArgs += '--path-tracing' }
 if ($fieldPreset) {
     $rangeArgs += @('--fps-limit', '60', '--compute-workers', '1', '--physics-workers', '1', '--nav-workers', '1')
@@ -137,7 +167,9 @@ if ($PathTracing) {
     Write-Output 'Path lighting requested. Check PT beside FPS in the window title or PT_LIGHT in the launch log.'
 }
 $env:WGPU_BACKEND = 'vulkan'
-if ($WorldFolder) {
+if ($studioMap) {
+    Write-Output "Voxel Studio | $worldScene"
+} elseif ($WorldFolder) {
     Write-Output "Generated terrain | Zone $Zone | $worldScene"
 } elseif ($Mycelium) {
     if ($Battle) {
