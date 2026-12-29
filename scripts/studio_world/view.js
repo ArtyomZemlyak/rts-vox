@@ -6,7 +6,31 @@
   const clamp=(v,a,b)=>Math.max(a,Math.min(v,b));
   const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
   const unit=a=>a.map(x=>x/Math.hypot(...a));
-  const sun=unit([-.52,.88,.31]);
+  // Raking light crosses both the ground and the camera axis. A projection
+  // aligned with the eye hides almost the entire cast shadow behind each tree.
+  const sun=unit([-.92,.79,-.57]);
+  const colors={
+    0:[112,124,78],1:[131,111,79],2:[148,151,149],
+    6:[114,127,139],7:[75,111,62],8:[156,95,65],10:[207,178,131]};
+  // Beer-Lambert extinction per dm in shallow, mineral-rich water.
+  const extinction=[.49,.291,.227];
+  function shoreField(p,heights,boxes,weights) {
+    const [x0,z0]=fieldStart(p),c=p.cell;
+    for(const o of boxes) {
+      const u=o.dx*.5,w=o.dz*.5,y=o.y+o.dy;
+      const a=Math.max(0,Math.floor((o.x-u-x0)/c)-1);
+      const b=Math.min(p.cols-1,Math.ceil((o.x+u-x0)/c)+1);
+      const d=Math.max(0,Math.floor((o.z-w-z0)/c)-1);
+      const e=Math.min(p.rows-1,Math.ceil((o.z+w-z0)/c)+1);
+      for(let j=d;j<=e;j++)for(let i=a;i<=b;i++){
+        const k=j*p.cols+i;
+        const dx=Math.max(0,Math.abs(x0+c*i-o.x)-u),dz=Math.max(0,Math.abs(z0+c*j-o.z)-w);
+        const rim=Math.max(0,1-Math.hypot(dx,dz)/(c+4));
+        const near=Math.max(0,1-Math.max(0,heights[k]-y)/5);
+        weights[4*k]=Math.max(weights[4*k],Math.round(255*rim*near));
+      }
+    }
+  }
   const fieldStart=p=>(p.origin||[0,0]).map(v=>v+Math.floor(p.cell/2));
   const number=(v,fallback)=>Number.isFinite(v)?v:fallback;
 
@@ -348,8 +372,17 @@ void main(){
   wp=vec3(clamp(pos.x,0.,extent.x),y,clamp(pos.y,0.,extent.y));
   float a=terrain(id-ivec2(1,0)),b=terrain(id+ivec2(1,0));
   float c=terrain(id-ivec2(0,1)),d=terrain(id+ivec2(0,1));
-  N=normalize(vec3(a-b,2.*cell,c-d));
-  cavity=clamp((a+b+c+d-4.*y)/cell,0.,1.);
+  float tl=terrain(id+ivec2(-1,-1)),tr=terrain(id+ivec2(1,-1));
+  float bl=terrain(id+ivec2(-1,1)),br=terrain(id+ivec2(1,1));
+  // Smoothed height gradients retain crests without the diagonal of a quad.
+  N=normalize(vec3(3.*(a-b)+tl+bl-tr-br,10.*cell,3.*(c-d)+tl+tr-bl-br));
+  float inner=(a+b+c+d-4.*y)/cell;
+  float rim=terrain(id+ivec2(4,0))+terrain(id-ivec2(4,0))+
+    terrain(id+ivec2(0,4))+terrain(id-ivec2(0,4));
+  float horizon=terrain(id+ivec2(11,0))+terrain(id-ivec2(11,0))+
+    terrain(id+ivec2(0,11))+terrain(id-ivec2(0,11));
+  float valley=.38*inner+.48*(rim-4.*y)/(4.*cell)+.41*(horizon-4.*y)/(11.*cell);
+  cavity=clamp(valley,-.46,1.);
   gl_Position=clip*vec4(wp,1.);
 }
 `;
@@ -395,7 +428,8 @@ void main(){
   const lighting=`
 uniform mat4 lightClip;
 uniform vec3 sun,eye;
-uniform float footprint,depthScale;
+uniform float footprint,depthScale,airSpan;
+uniform vec3 pivot;
 uniform sampler2DShadow shadowMap;
 uniform sampler2D weather;
 in vec3 wp;
@@ -403,15 +437,17 @@ layout(location=0) out vec4 colour;
 layout(location=1) out vec4 hit;
 float shade(vec3 p,vec3 n){
   float face=clamp(dot(n,sun),0.,1.);
-  vec3 uv=(lightClip*vec4(p+footprint*(n*.56+sun*.24),1.)).xyz*.5+.5;
+  vec3 uv=(lightClip*vec4(p+footprint*(n*.58+sun*.19),1.)).xyz*.5+.5;
   vec2 edge=min(uv.xy,1.-uv.xy);
   if(min(edge.x,edge.y)<=0.)return 1.;
-  uv.z-=footprint*(.36+.95*(1.-face))*depthScale;
-  vec2 u=vec2(.82,.39)/vec2(textureSize(shadowMap,0));
+  uv.z-=footprint*(.19+.78*(1.-face))*depthScale;
+  vec2 u=vec2(1.02,.38)/vec2(textureSize(shadowMap,0));
   vec2 v=vec2(-u.y,u.x);
-  float vis=(texture(shadowMap,uv)+texture(shadowMap,uv+vec3(u,0.))+
+  float vis=(4.*texture(shadowMap,uv)+2.*(texture(shadowMap,uv+vec3(u,0.))+
     texture(shadowMap,uv-vec3(u,0.))+texture(shadowMap,uv+vec3(v,0.))+
-    texture(shadowMap,uv-vec3(v,0.)))*.2;
+    texture(shadowMap,uv-vec3(v,0.)))+texture(shadowMap,uv+vec3(u+v,0.))+
+    texture(shadowMap,uv-vec3(u+v,0.))+texture(shadowMap,uv+vec3(u-v,0.))+
+    texture(shadowMap,uv-vec3(u-v,0.)))/16.;
   return mix(1.,vis,smoothstep(0.,.045,min(edge.x,edge.y)));
 }
 vec3 light(vec3 rgb,vec3 n,float rough,float metal,float ao,float leaf){
@@ -427,15 +463,20 @@ vec3 light(vec3 rgb,vec3 n,float rough,float metal,float ao,float leaf){
   vec3 f=f0+(1.-f0)*pow(1.-clamp(dot(h,eye),0.,1.),5.);
   vec3 spec=f*d/(4.*mix(nv,1.,k)*mix(max(0.,ndl),1.,k));
   float direct=max(0.,ndl)+leaf*.35*max(0.,-ndl);
-  vec3 incident=vec3(1.12,1.035,.87)*direct*shade(wp,n);
+  vec3 incident=vec3(1.59,1.48,1.29)*direct*shade(wp,n);
   vec3 diffuse=base*(1.-metal*.78);
-  vec3 ambient=mix(vec3(.18,.149,.124),vec3(.38,.465,.565),sky);
-  vec3 radiance=(diffuse*ambient+f0*(.12+.35*sky))*ao+
+  vec3 ambient=mix(vec3(.125,.098,.073),vec3(.258,.347,.477),sky);
+  vec3 radiance=(diffuse*ambient+f0*(.057+.136*sky+.23*metal))*ao+
      (diffuse+min(spec,vec3(1.9)))*incident*(.7+.3*ao);
   return radiance;
 }
 void finish(vec3 v,float cmd){
   // Gentle shoulder in linear light. Encode a 16-bit depth and a 16-bit owner.
+  // Distance to the terrain along the view axis, evaluated before the display
+  // shoulder. Keep the clear foreground and reserve haze for distant slopes.
+  float travel=max(0.,dot(pivot-wp,eye)+.32*airSpan);
+  float air=.185*(1.-exp(-.00034*travel));
+  v=mix(v,vec3(.238,.342,.467),air);
   vec3 srgb=sqrt(max(vec3(0.),v*1.13/(1.+.78*v)));
   colour=vec4(srgb,1.);
   vec2 code=vec2(floor(gl_FragCoord.z*65535.+.5),cmd+1.);
@@ -452,36 +493,53 @@ in float cavity;
 void main(){
   vec3 n=normalize(N);
   vec2 x=wp.xz;
-  vec3 field=texture(weather,x/3350.).rgb-.5;
-  vec3 patchy=texture(weather,x/540.).rgb-.5;
+  vec3 district=texture(weather,x/31700.).rgb-.5;
+  vec3 field=texture(weather,(x+89.*district.xz)/6970.).rgb-.5;
+  vec3 patchy=texture(weather,x/1230.).rgb-.5;
   vec2 uv=((x-first+min(5.,cell*.35)*(field.xy+patchy.yz))/cell+.5)/vec2(textureSize(grid,0));
   vec4 soil=texture(ground,uv);
-  float cliff=1.-smoothstep(.55,.91,n.y);
-  vec2 rockUV=(x+wp.y*vec2(.38,.81)+9.*field.xz)/48.;
+  vec4 m=texture(weights,uv);
+  float wet=m.r;
+  float rockMask=clamp(m.b+m.a,0.,1.);
+  float cliff=1.-smoothstep(.49,.939,n.y+field.g*.075);
+  // Project sediment detail up the rock face as well as across the plateau.
+  vec2 rockUV=(x+wp.y*vec2(.38,.81)+12.*field.xz)/64.;
   vec3 chip=texture(stone,rockUV).rgb;
   float variation=texture(dust,(x+patchy.xy*2.)/30.).g-.5;
   float blade=texture(weather,x/113.).r-.5;
   vec3 grain=(chip-.5)*.22+variation*.15;
   vec3 detail=vec3(0.);
   if(scans) {
-    vec4 m=texture(weights,uv);
-    vec2 tu=(x+6.*field.xy+2.*patchy.xz)/41.;
+    vec2 tu=(x+8.*field.xy+2.*patchy.xz)/46.;
     vec3 peat=texture(loam,tu).rgb-vec3(.39,.337,.248);
     vec3 turf=texture(grassland,tu.yx+vec2(.24,.86)).rgb-vec3(.407,.425,.29);
     vec3 sand=texture(sandstone,tu).rgb-vec3(.597,.527,.419);
     vec3 quarry=texture(basalt,tu).rgb-vec3(.324,.313,.322);
     vec3 face=texture(cliffFace,rockUV).rgb;
-    detail=mix(peat,turf,m.r)*(1.-clamp(m.g+m.b+m.a,0.,1.))+
+    detail=mix(peat,turf,soil.a)*(1.-clamp(m.g+m.b+m.a,0.,1.))+
       sand*m.g+(face-vec3(.47,.453,.418))*m.b+quarry*m.a;
-    chip=mix(chip,face,.66);
+    vec2 wall=vec2(dot(x,vec2(.72,.69)),wp.y+3.*patchy.z);
+    vec3 basaltFace=texture(basalt,(wall+district.xy*20.)/63.).rgb;
+    chip=mix(chip,mix(face,basaltFace,.38+.24*district.r),.72);
     grain*=.58;
   }
-  vec3 earth=max(vec3(.03),soil.rgb+.69*detail)*(1.+.25*field.x+.22*patchy.g+.12*blade+grain);
+  vec3 earth=max(vec3(.025),soil.rgb+.74*detail);
+  earth*=1.+.32*district.x+.21*field.z+.125*patchy.g+.087*blade+grain;
   float cover=soil.a*(1.-cliff);
-  earth+=cover*vec3(.033,.064,.006)*(.7+patchy.x+field.z);
-  float band=sin(wp.y*.63+field.y*4.+patchy.z*2.);
-  vec3 rock=(chip*.62+vec3(.16,.156,.149))*(.92+.065*band+.21*field.x);
-  vec3 base=mix(earth,rock,cliff);
+  float turfMix=smoothstep(-.44,.48,field.x+district.z+.28*patchy.r);
+  earth+=cover*mix(vec3(-.038,-.018,.018),vec3(.086,.067,.004),turfMix);
+  // Irregular outcrops follow long, tilted beds. No periodic height stripes.
+  float bedding=wp.y+.115*x.x-.21*x.y+11.*field.x;
+  vec2 planes=vec2(dot(x,vec2(.68,.72)),bedding);
+  vec3 seam=texture(weather,planes/vec2(10920.,1820.)).rgb-.5;
+  float stratum=smoothstep(-.22,.28,seam.x+district.y*.51+.17*patchy.z);
+  float mineral=dot(chip,vec3(.213,.715,.072));
+  vec3 cold=vec3(.291,.351,.399),warm=vec3(.545,.512,.467);
+  vec3 rock=mix(cold,warm,stratum)*(.63+mineral*.91+.17*seam.y+.19*field.x);
+  rock*=1.+.21*district.z+.096*patchy.x;
+  float exposed=cliff*(1.-.64*m.a);
+  vec3 base=mix(earth,rock,exposed);
+  base*=mix(vec3(1.),vec3(.71,.793,.827),wet*(1.-rockMask*.6));
   float shoulder=1.4*(1.-texture(roadField,wp.xz/extent).r);
   float way=shoulder+patchy.x*.065+blade*.042;
   float edge=max(.065,.67*fwidth(way));
@@ -493,11 +551,11 @@ void main(){
   vec3 road=paved?mix(wear,chips,.38+.42*smoothstep(.63,1.,way)):
     vec3(.47,.428,.366)*(1.+grain);
   base=mix(base,road*(1.+.14*field.z-.16*rut+.07*patchy.y),lane);
-  vec3 geo=normalize(cross(dFdx(wp),dFdy(wp)));
-  if(geo.y<0.)geo=-geo;
-  n=normalize(mix(n,geo,.15+cliff*.23));
-  n=normalize(n+vec3(grain.x,0.,grain.z+blade*.06)*1.4);
-  finish(light(base,n,.91,.0,1.-.32*cavity,0.),-1.);
+  vec2 relief=mix(.08*patchy.xz+.17*detail.xz,.265*seam.yz+.1*field.xz,cliff);
+  n=normalize(n+vec3(relief.x,0.,relief.y));
+  float occlusion=clamp(1.-.55*cavity,.44,1.14);
+  float sunlight=1.-.18*smoothstep(.07,.48,district.y+.29*field.g);
+  finish(light(base,n,.91-.36*wet,.0,occlusion,0.)*sunlight,-1.);
 }
 `;
   const objectFS=lighting+`
@@ -550,21 +608,56 @@ void main(){
 `;
   const waterFS=world+lighting+`
 flat in float command;
-uniform sampler2D bed;
+uniform sampler2D bed,bank;
+uniform vec3 absorption;
+// Estimate the reflected bank from the current map, including off-screen ground.
+vec3 reflectedBank(vec3 ray,vec3 sky){
+  float stepSize=max(2.,cell*.34);
+  vec3 colour=sky;
+  for(int i=0;i<10;i++){
+    vec3 q=wp+ray*stepSize;
+    if(any(lessThan(q.xz,vec2(0.)))||any(greaterThan(q.xz,extent)))break;
+    float height=levelAt(q.xz);
+    if(height>q.y){
+      vec2 tuv=((q.xz-first)/cell+.5)/vec2(textureSize(grid,0));
+      vec3 earth=textureLod(bank,tuv,0.).rgb;
+      colour=mix(earth*earth*.68,sky,smoothstep(175.,520.,stepSize));
+      break;
+    }
+    stepSize=stepSize*1.54+1.;
+  }
+  return colour;
+}
 void main(){
   float depth=max(0.,wp.y-levelAt(wp.xz));
-  vec3 waves=texture(weather,wp.xz/247.).rgb+texture(weather,wp.xz/763.).gbr-1.;
-  vec3 n=normalize(vec3(waves.x*.115,1.,waves.y*.086));
-  float fresnel=.026+.87*pow(1.-clamp(dot(n,eye),0.,1.),4.);
+  vec2 surface=wp.xz;
+  vec2 flow=mat2(.87,.494,-.494,.87)*surface;
+  vec3 swell=texture(weather,flow/vec2(2080.,807.)).rgb-.5;
+  vec3 waves=swell+texture(weather,flow/vec2(700.,248.)).gbr-.5;
+  vec2 ripple=vec2(.095*waves.x,.124*waves.z)*smoothstep(0.,1.,depth);
+  vec3 n=normalize(vec3(ripple.x,1.,ripple.y));
+  float nv=clamp(dot(n,eye),0.,1.);
+  float fresnel=.033+.91*pow(1.-nv,4.);
   float vis=shade(wp,n);
-  vec3 sky=mix(vec3(.21,.41,.61),vec3(.65,.76,.84),1.-eye.y);
-  vec3 trans=exp(-vec3(.083,.054,.044)*depth/max(eye.y,.23));
+  vec3 ray=reflect(-eye,n);
+  vec3 dome=mix(vec3(.163,.362,.625),vec3(.64,.77,.85),pow(1.-max(.0,ray.y),2.));
+  vec3 sky=reflectedBank(ray,dome);
+  // Thickness matters in dm: a wadeable stream can be only two samples deep.
+  // Account for the incident sunlight and the outgoing refracted path.
+  float path=depth*(1./sqrt(.44+.56*nv*nv)+.85/sqrt(.44+.56*sun.y*sun.y));
+  vec3 trans=exp(-absorption*path);
   vec3 floorRGB=texelFetch(bed,ivec2(gl_FragCoord.xy),0).rgb;
   vec3 floorLight=floorRGB*floorRGB/max(vec3(.28),1.13-.78*floorRGB*floorRGB);
-  vec3 colourDeep=vec3(.016,.099,.113)*(.56+.52*vis);
-  vec3 c=mix(mix(colourDeep,floorLight,trans),sky*(.72+.28*vis),fresnel);
-  float glare=pow(max(0.,dot(reflect(-sun,n),eye)),120.);
-  finish(c+vis*glare*vec3(.54,.47,.37),command);
+  vec3 body=mix(vec3(.013,.248,.286),vec3(.004,.077,.123),smoothstep(.3,10.,depth));
+  body*=mix(vec3(.33,.45,.62),vec3(.97,1.04,1.08),vis);
+  body*=1.+.18*swell.g+.12*waves.r;
+  vec3 underwater=mix(body,floorLight*.8,trans);
+  vec3 c=mix(underwater,sky,fresnel);
+  float glare=pow(clamp(dot(ray,sun),0.,1.),162.);
+  c+=vis*glare*vec3(.86,.78,.58);
+  // Top rectangles enclose their wet set. Dry corners remain on the terrain.
+  if(depth<.055)discard;
+  finish(mix(floorLight,c,smoothstep(.04,.54,depth)),command);
 }
 `;
   const fullVS=`
@@ -804,9 +897,7 @@ void main(){
     function upload(s) {
       lo=Infinity;hi=-Infinity;maxShift=0;
       if(!before)before=s.originalHeights||s.heights.slice();
-      const colors={
-        0:[107,119,74],1:[131,114,81],2:[154,149,139],
-        6:[118,121,121],7:[93,117,65],8:[147,115,88],10:[200,174,127]};
+      // Keep the grass mask and moist bank coverage in separate channels.
       for(let i=0,j=0;i<p.cols*p.rows;i++,j+=4) {
         const h=s.heights[i];
         if(!Number.isFinite(h))throw Error("Неверная высота поля.");
@@ -823,11 +914,12 @@ void main(){
         const t=(g&&g!==255) ? .83*density : 0;
         for(let k=0;k<3;k++)pixels[j+k]=Math.round(cover[k]*(1-t)+colors[7][k]*t);
         pixels[j+3]=Math.round(255*density);
-        terrainBlend[j]=pixels[j+3];
+        terrainBlend[j]=0;
         terrainBlend[j+1]=mat===10?255:0;
         terrainBlend[j+2]=mat===6||mat===2?255:0;
         terrainBlend[j+3]=mat===8?255:0;
       }
+      shoreField(p,s.heights,water,terrainBlend);
       for(const o of placed) hi=Math.max(hi,o.y+o.dy);
       if(wood.tiles.length) {
         for(const t of wood.tiles)hi=Math.max(hi,t.hi+maxShift);
@@ -846,6 +938,7 @@ void main(){
     }
     function light(prog,f,l) {
       prog.mat("lightClip",l.matrix);prog.v3("sun",sun);prog.v3("eye",f.back);
+      prog.v3("pivot",f.center);prog.f("airSpan",f.span);
       prog.f("footprint",l.step);prog.f("depthScale",.5/f.range);
       prog.tex("shadowMap",1,sunDepth);prog.tex("weather",2,weather);
     }
@@ -973,7 +1066,8 @@ void main(){
       const rows=[];
       for(const o of water) if(visible(f,o))rows.push(o.x,o.y,o.z,o.index,o.dx,o.dy,o.dz,0);
       if(!rows.length)return;
-      bindField(lake,f.matrix);light(lake,f,l);lake.tex("bed",3,bed);
+      bindField(lake,f.matrix);light(lake,f,l);lake.tex("bank",4,ground);
+      lake.v3("absorption",extinction);lake.tex("bed",3,bed);
       g.copyTexSubImage2D(T,0,0,0,0,0,width,heightPX);
       issue(waterArray,rows);
       g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,rows.length/8);
@@ -988,7 +1082,12 @@ void main(){
       const l=lightFrame(f,side,lo,hi);
       g.bindFramebuffer(FB,shadow);g.viewport(0,0,side,side);
       g.clear(g.DEPTH_BUFFER_BIT);
-      terrainPass(f,l,true);drawObjects(f,l,placed,"shadow");
+      // Apply slope bias only to the heightfield caster. Thin needles and
+      // bearing feet still meet the ground at the base of each object.
+      g.enable(g.POLYGON_OFFSET_FILL);g.polygonOffset(1.5,1.);
+      terrainPass(f,l,true);
+      g.disable(g.POLYGON_OFFSET_FILL);
+      drawObjects(f,l,placed,"shadow");
       g.bindFramebuffer(FB,scene);g.viewport(0,0,w,h);
       g.clearBufferfv(g.COLOR,0,[.112,.16,.189,1]);
       g.clearBufferfv(g.COLOR,1,[1,0,1,0]);

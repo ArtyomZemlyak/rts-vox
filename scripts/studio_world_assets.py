@@ -47,7 +47,26 @@ def _id(name):
 
 
 def _finish(name):
-    return kit._ALL_MATERIALS[_ALIAS.get(name, name)]
+    rough, metal, surface, flags = kit._ALL_MATERIALS[_ALIAS.get(name, name)]
+    # Match render/world_props/pack.rs::remap_legacy_surface. Legacy stone and
+    # piers are not vertical brick façades. Keep every explicit modern slot.
+    if name == "stone" and surface == 1:
+        surface = 11
+    elif ((name == "pier" and surface == 1) or
+          (name in ("deck", "deck_center", "deck_line", "deck_edge") and surface == 4)):
+        surface = 12
+    return rough, metal, surface, flags
+
+
+def _granite(rgba):
+    # studio_editor/viewport.js, sRGB before vertex tint, direct lighting and AO.
+    # The 1.15 opaque factor is applied in each renderer after sampling.
+    lifted = rgba.copy()
+    rgb = rgba[..., :3].astype("f")
+    luma = np.sum(rgb * np.array([.2126, .7152, .0722], "f"), axis=-1, keepdims=True)
+    result = .14*rgb + np.array([.84, .86, .96], "f")*luma
+    lifted[..., :3] = np.rint(result).clip(0, 255).astype("u1")
+    return lifted
 
 
 @lru_cache(maxsize=256)
@@ -85,6 +104,8 @@ def _surfaces(path):
         colors[tag] = props.decode_level(records[i][0], mip)
         if colors[tag].shape != (128, 128, 4):
             raise ValueError(f"Wrong WPK3 colour profile for {tag}")
+        if tag == "stone":
+            colors[tag] = _granite(colors[tag])
         if i not in (6, 8):
             xy = props.decode_level(records[i][1], mip)
             orm = props.decode_level(records[i][2], mip)
@@ -247,6 +268,7 @@ def _raster(screen, data, albedo, size):
     tint = data[:, 8:11] * (np.array([.54, .61, .68], "f") +
                            np.array([.93, .84, .67], "f") * lighting[:, None])
     i = 0
+    tint[data[:, 11] == 7] *= 1.15
     while i < len(active):
         stop = np.searchsorted(end, end[i]+112_000, side="right")
         lengths = area[i:stop]
