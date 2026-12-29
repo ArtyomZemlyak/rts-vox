@@ -188,6 +188,34 @@ def packed(layers):
                 blocks=rows, focus=focus(p, rows, base))
 
 
+def examples(args):
+    """Commands for the checkout root. Keep machine-specific paths out of shared HTML."""
+    pieces = ["python scripts/asset-studio.py world build \"__PLAN__\""]
+    for option in ("scene", "owners", "base"):
+        item = getattr(args, option, None)
+        if item is None:
+            continue
+        path = item.resolve()
+        if not path.is_relative_to(ROOT):
+            return {}
+        relative = path.relative_to(ROOT).as_posix()
+        # These hints can be pasted in PowerShell and cmd.exe. Fall back to
+        # the editable template for metacharacters or an unusual filename.
+        if not re.fullmatch(r"[\w. /()\-]+", relative) or "__PLAN__" in relative:
+            return {}
+        pieces.append(f'--{option} "{relative}"')
+    target = "out/map"
+    if (ROOT / target).exists():
+        target = "out/map-next"
+        serial = 2
+        while (ROOT / target).exists():
+            target = f"out/map-next-{serial}"
+            serial += 1
+    pieces.append(f'--out "{target}"')
+    return dict(buildExample=" ".join(pieces),
+                verifyExample=f'python scripts/asset-studio.py world verify "{target}"')
+
+
 def editor(args, layers):
     if __package__:
         from . import studio_world_assets as assets
@@ -200,7 +228,7 @@ def editor(args, layers):
         patch, edited, _ = maps.compile_plan(maps.wrap(project, commands), *layers)
         final = np.asarray(patch["heights"]).reshape(project["rows"], project["cols"])
         overview["focus"] = focus(project, edited, final)
-    project.update(overview, name=args.name or args.scene.stem,
+    project.update(overview, **examples(args), name=args.name or args.scene.stem,
                    href="Voxel-Studio.html", commands=commands)
     if args.focus:
         project["focus"] = args.focus
