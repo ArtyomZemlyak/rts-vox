@@ -163,6 +163,7 @@ pub enum Field {
     Credited,
     Lost,
     Contacts,
+    Cameras,
     Id(usize),
     Mode(usize),
     Percent(usize),
@@ -270,6 +271,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                 });
                 p.spawn(horizontal(20.)).with_children(|p| {
                     line(p, f, 12., theme::LAVENDER, "", Some(Field::Contacts));
+                    line(p, f, 12., theme::INSTRUMENT, "", Some(Field::Cameras));
                 });
                 for i in 0..ROWS {
                     p.spawn((Slot::Row(i), horizontal(ROW))).with_children(|p| {
@@ -400,6 +402,7 @@ pub fn refresh(
             pressed,
             generation: scene.generation,
             selected: edit.controlled,
+            cameras: scene.sim.layout.as_ref().is_some_and(colony_camera::available),
         },
         nodes,
         text,
@@ -408,6 +411,7 @@ pub fn refresh(
 }
 
 struct Screen {
+    cameras: bool,
     viewport: Vec2,
     top: f32,
     scanning: bool,
@@ -425,6 +429,7 @@ fn draw(
     mut state: Local<State>,
 ) {
     let Screen {
+        cameras,
         viewport,
         top,
         scanning,
@@ -525,6 +530,10 @@ fn draw(
             Field::Credited => (mass(data.delivered), theme::TEXT),
             Field::Lost => (mass(data.lost), theme::AMBER),
             Field::Contacts => (title.clone(), theme::LAVENDER),
+            Field::Cameras => (
+                if cameras { "Alt+1/2/3   Обзор · Техника · Руда".into() } else { String::new() },
+                theme::INSTRUMENT,
+            ),
             Field::Id(i) | Field::Mode(i) | Field::Percent(i) => {
                 let Some(c) = rows[i] else {
                     if !label.0.is_empty() {
@@ -707,6 +716,7 @@ mod tests {
                 pressed: source.2,
                 generation: source.1,
                 selected: None,
+                cameras: false,
             },
             nodes,
             text,

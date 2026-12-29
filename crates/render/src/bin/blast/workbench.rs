@@ -192,6 +192,7 @@ pub struct Workshop {
     pub(super) initial_commander_focus: Option<[i32; 3]>,
     pub zoom: f32,
     pub zone: usize,
+    pub(super) colony_recall: u64,
     pub orbit: f32,
     pub pitch: f32,
     rotate: bool,
@@ -250,6 +251,7 @@ impl Workshop {
             pan: Vec2::ZERO,
             pan_frame: None,
             initial_commander_focus: None,
+            colony_recall: 0,
             zoom: 1.0,
             rotate: false,
             history: Vec::new(),
@@ -555,6 +557,37 @@ impl Workshop {
         self.pitch = 0.0;
         Ok(preset.briefing)
     }
+    pub(super) fn trial(
+        &mut self,
+        trial: frontend::Trial,
+        config: ExplosionConfig,
+    ) -> Result<&'static str, String> {
+        use frontend::Trial;
+        // These are complete authored worlds, not sectors of the current range.
+        let (title, source) = match trial {
+            Trial::Contacts => ("Колония · 3 контакта", include_str!("../../../../../data/range-mycelium.ron")),
+            Trial::Skirmish => ("Колония · бой 3 × 3", include_str!("../../../../../data/range-mycelium-skirmish.ron")),
+            Trial::Survey => ("Рудничный узел · Геосканер [H]", include_str!("../../../../../data/range-ore-junction.ron")),
+        };
+        let layout = super::playable_layout(source)?;
+        self.commit_inner(layout, config, false)?;
+        self.leave_studio();
+        self.editing = false;
+        self.allied = true;
+        self.controlled = None;
+        self.selected = None;
+        self.selected_units.clear();
+        if trial != Trial::Survey {
+            colony_camera::select(self, 0);
+        } else {
+            self.zone = 0;
+            self.pan = Vec2::ZERO;
+            self.zoom = 1.0;
+            self.orbit = 0.0;
+            self.pitch = 0.0;
+        }
+        Ok(title)
+    }
     pub fn expedition(&mut self, config: ExplosionConfig) -> Result<(), String> {
         self.commit_inner(modding::range_expedition::layout()?, config, false)?;
         self.expedition_focus();
@@ -710,6 +743,11 @@ impl Workshop {
         self.layout.as_ref()?.zones.get(self.zone)
     }
     pub fn change_zone(&mut self, step: i32) {
+        if !self.editing && self.layout.as_ref().is_some_and(colony_camera::available) {
+            let index = (self.zone as i32 + step).rem_euclid(3) as usize;
+            colony_camera::select(self, index);
+            return;
+        }
         let count = self.layout.as_ref().map_or(0, |r| r.zones.len());
         if count == 0 {
             return;
@@ -2503,6 +2541,9 @@ pub fn input(
         }
     }
     if !lab_active && keys.just_pressed(KeyCode::Home) {
+        if !edit.editing && scene.sim.layout.as_ref().is_some_and(colony_camera::available) {
+            colony_camera::select(&mut edit, 0);
+        }
         edit.pan = Vec2::ZERO;
         edit.zoom = 1.0;
         scene.view = 1;
@@ -2588,6 +2629,15 @@ pub fn input(
         let pending_build = panel.as_ref().is_some_and(|p| p.construction_kind.is_some());
         for (idx, key) in CONTROL_GROUP_KEYS.into_iter().enumerate() {
             if !keys.just_pressed(key) {
+                continue;
+            }
+            if scene.sim.layout.as_ref().is_some_and(colony_camera::available)
+                && colony_camera::shortcut(&keys, idx, !active_groups.0[idx].is_empty(), pending_build)
+            {
+                colony_camera::select(&mut edit, idx);
+                scene.view = 1;
+                group_state.last_recall = None;
+                keys.clear_just_pressed(key);
                 continue;
             }
             if ctrl {

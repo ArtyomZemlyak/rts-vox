@@ -19,6 +19,12 @@ pub struct Distant {
     cursor: Option<[u32; 2]>,
 }
 
+impl Distant {
+    pub(super) fn staging_started(&self) -> bool {
+        self.upload != 0
+    }
+}
+
 fn pop_next_dirty(
     dirty: &mut BTreeSet<[u32; 2]>,
     cursor: &mut Option<[u32; 2]>,

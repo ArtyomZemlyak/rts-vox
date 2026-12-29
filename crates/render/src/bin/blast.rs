@@ -23,6 +23,8 @@ struct PolygonModels(bool);
 
 #[path = "blast/world_bindings.rs"]
 mod world_bindings;
+#[path = "blast/colony_camera.rs"]
+mod colony_camera;
 #[path = "blast/range_landscape.rs"]
 mod range_landscape;
 #[path = "blast/reflectors.rs"]
@@ -37,6 +39,12 @@ mod range_scrub;
 mod model_grid;
 #[path = "blast/model_atlas.rs"]
 mod model_atlas;
+#[path = "blast/studio_models.rs"]
+mod studio_models;
+#[path = "blast/mycelium.rs"]
+mod mycelium;
+#[path = "blast/symbiosis.rs"]
+mod symbiosis;
 
 use render::model::weather;
 use render::occlusion::OcclusionPlugin;
@@ -306,19 +314,19 @@ fn weapon_code(energy: bool, anni: bool) -> f32 {
         0.0
     }
 }
+fn playable_layout(source: &str) -> Result<RangeLayout, String> {
+    let layout = RangeLayout::from_ron(source)?;
+    let editor = modding::range::RangeEditor::from_ron(include_str!(
+        "../../../../data/range-editor.ron"
+    ))?;
+    let level = layout
+        .ground_level
+        .max(sim_core::blast::FLOOR + editor.subsoil_units);
+    layout.with_ground_level(level)
+}
 fn read_layout(file: Option<&str>) -> Result<Option<RangeLayout>, String> {
-    file.map(|file| {
-        let layout =
-            RangeLayout::from_ron(&std::fs::read_to_string(file).map_err(|e| e.to_string())?)?;
-        let editor = modding::range::RangeEditor::from_ron(include_str!(
-            "../../../../data/range-editor.ron"
-        ))?;
-        let level = layout
-            .ground_level
-            .max(sim_core::blast::FLOOR + editor.subsoil_units);
-        layout.with_ground_level(level)
-    })
-    .transpose()
+    file.map(|path| playable_layout(&std::fs::read_to_string(path).map_err(|e| e.to_string())?))
+        .transpose()
 }
 /// A range snapshot written by `BlastRange::snapshot` (the `sim-cli`
 /// fixtures, ADR-671). The file is read here, in the render binary; the
@@ -689,9 +697,12 @@ fn model_shortcut_toggles_on_pause_and_replaces_then_expires_the_badge() {
     assert_eq!(badges(&mut app), 0);
 }
 
+#[path = "blast/startup_marks.rs"]
+mod startup_marks;
+
 /// Optional wall-clock landmarks. Only the initial client reports them.
 /// The first captured frame and battle throughput are separate measures.
-#[derive(Clone, Copy)]
+#[derive(Resource, Clone, Copy)]
 struct StartupClock(Option<std::time::Instant>);
 
 impl StartupClock {
@@ -711,6 +722,7 @@ impl StartupClock {
         if self.0.is_none() {
             return;
         }
+        startup_marks::install(app, self);
         app.add_systems(PreStartup, move || self.record("renderer"))
             .add_systems(PostStartup, move || self.record("startup"))
             .add_systems(
@@ -734,10 +746,37 @@ impl StartupClock {
                         .run_if(run_once),
                 ),
             )
-            .add_systems(Last, move |mut round: Local<u32>| {
-                if *round < 4 {
-                    *round += 1;
+            .add_systems(Last, move |
+                mut round: Local<u32>,
+                mut seen: Local<u8>,
+                scene: Res<Scene>,
+                gas: Res<GasInput>,
+                far: Res<overview::Distant>,
+                streaming: Res<streaming::Streaming>,
+            | {
+                *round = (*round).saturating_add(1);
+                if *round <= 4 {
                     self.record(&format!("update-{}", *round));
+                }
+                // Observe the first paused camera only. These are independent
+                // milestones, never waits or changes to capture eligibility.
+                if *seen & 32 != 0 || !scene.paused || scene.out.is_none()
+                    || world_bindings::camera_count() == 0
+                {
+                    return;
+                }
+                for (flag, label, reached) in [
+                    (1u8, "far-staging", far.staging_started()),
+                    (2, "far-published", gas.params.distant.w >= 0.5),
+                    (4, "gas-ready", gas.ready.load(Ordering::Relaxed)),
+                    (8, "target", streaming.at_camera_target(gas.window)),
+                    (16, "settling", scene.wait > 0),
+                    (32, "shot-queued", scene.captured > 0),
+                ] {
+                    if reached && *seen & flag == 0 {
+                        *seen |= flag;
+                        self.record(&format!("{}-update-{}", label, *round));
+                    }
                 }
             });
     }
@@ -788,6 +827,7 @@ fn main() {
     let mut survey_file = None;
     let mut material_folder = None;
     let mut studio_dir = None;
+    let mut studio_models_dir = None;
     let mut world_kit = None;
     let mut load_file: Option<String> = None;
     let mut play_recording: Option<String> = None;
@@ -860,8 +900,8 @@ fn main() {
             "--main-menu" | "--skip-menu" => {},
             "--menu-page" => {
                 i += 1;
-                let page = args.get(i).expect("--menu-page home, room, help or settings");
-                assert!(["home", "room", "help", "settings"].contains(&page.as_str()), "invalid --menu-page");
+                let page = args.get(i).expect("--menu-page home, trials, room, help or settings");
+                assert!(["home", "trials", "room", "help", "settings"].contains(&page.as_str()), "invalid --menu-page");
                 settings |= page == "settings";
                 menu_capture_page = Some(page.clone());
             },
@@ -1126,6 +1166,7 @@ fn main() {
                 i += 1;
                 world_kit = Some(std::path::PathBuf::from(&args[i]));
             }
+            "--studio-models" => studio_models::parse_arg(&args, &mut i, &mut studio_models_dir),
             "--studio" => {
                 i += 1;
                 let Some(dir) = args.get(i).filter(|s| !s.starts_with("--")) else {
@@ -1253,6 +1294,11 @@ fn main() {
             _ => panic!("unknown argument {}", args[i]),
         };
         i += 1;
+    }
+    studio_models::check_args(studio_dir.is_some(), studio_models_dir.as_deref());
+    if verify_packs && studio_models_dir.is_some() {
+        eprintln!("--verify-packs does not load a scene. Run --studio-models with --scene instead.");
+        std::process::exit(2);
     }
     if verify_packs {
         match render::model::vpak::verify_default_fleet_pack() {
@@ -1399,16 +1445,19 @@ fn main() {
         );
         let sim = read_snapshot(file, weapon_config(energy, anni, power, delivery))
             .expect("--load snapshot");
+        boot.record("snapshot");
         // Hash the authoritative save here, before any presentation replica
         // exists. Paused checkpoint views need the same proof as active film.
         if out.is_some() && std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
             println!("REPLAY_STATE start tick={} hash={:016x}", sim.tick, sim.state_hash());
         }
+        boot.record("snapshot-verify");
         layout = sim.layout.clone();
         view = 1;
         drive = sim.player;
         sim
     });
+    let colony_zone = colony_camera::initial(layout.as_ref(), edit, &mut zone, &mut view);
     if let Some(id) = zone {
         let r = layout.as_mut().expect("--zone needs --range");
         let z = r
@@ -1424,6 +1473,9 @@ fn main() {
         layout.as_mut().expect("--chassis needs --range").gun_kind = kind;
     }
     let mut workshop = Workshop::new(layout, edit);
+    if let Some(index) = colony_zone {
+        colony_camera::select(&mut workshop, index);
+    }
     if battle_preset {
         workshop
             .battle_preset(config(false, false))
@@ -1573,6 +1625,7 @@ fn main() {
     };
     boot.record("simulation");
     let polygon_models = std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels");
+    studio_models::preload(&sim, studio_models_dir.as_deref(), polygon_models);
     let studio_maps = if polygon_models || requested_pack.is_some() {
         model_atlas::StudioMaps::scene(&sim, requested_pack)
     } else {
@@ -2135,7 +2188,7 @@ fn main() {
                             panel::hud::grow_roster_pool,
                             panel::hud::refresh,
                         ).chain().run_if(panel::chrome_visible),
-                        expedition::refresh,
+                        (expedition::refresh, panel::colony::refresh).chain(),
                         (panel::hud::resource_graphs::refresh, construction::refresh, construction::responsive).chain(),
                         knobs::refresh,
                         pilot::hud,
@@ -2202,6 +2255,8 @@ fn main() {
                 .after(bevy::asset::AssetEventSystems),
         );
     }
+    mycelium::install(&mut app);
+    symbiosis::install(&mut app);
     boot.observe(&mut app);
     boot.record("launch");
     app.run();
@@ -2606,6 +2661,7 @@ struct PreloadedFactionPbr(Option<std::thread::JoinHandle<render::model::vpak::F
 
 fn setup(
     mut commands: Commands,
+    boot: Option<Res<StartupClock>>,
     device: Res<bevy::render::renderer::RenderDevice>,
     mut studio_maps: ResMut<model_atlas::StudioMaps>,
     mut preloaded_faction: ResMut<PreloadedFactionPbr>,
@@ -2619,6 +2675,8 @@ fn setup(
     models: Res<PolygonModels>,
     grid: Res<model_grid::Grid>,
 ) {
+    let boot = boot.as_deref().copied().unwrap_or(StartupClock(None));
+    boot.record("setup");
     frontend::setup_menu_target(&mut commands, &mut images);
     let finishes = render::unit_surface::materials(&mut images, &mut materials);
     let bound = |&i: &usize| unit_names::picture(&scene.sim, i).is_some();
@@ -2642,6 +2700,7 @@ fn setup(
     };
     pbr_bank.hardware_bc = device.features().contains(
         bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_BC);
+    boot.record("unit-materials");
     let faction_handles = match preloaded_faction
         .0
         .take()
@@ -2658,12 +2717,14 @@ fn setup(
         }
         None => model_atlas::FactionPbrHandles::load(&mut images, pbr_bank.hardware_bc),
     };
+    boot.record("faction");
     commands.insert_resource(faction_handles);
     let [meridian, iris, fumarole, eclipse, aegis, behemoth, nimbus] =
         [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole,
          RangeUnitKind::EclipseT1, RangeUnitKind::AegisVortexT1,
          RangeUnitKind::BehemothT3, RangeUnitKind::NimbusT4]
             .map(|kind| sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body);
+    boot.record("preset-bodies");
     commands.insert_resource(WitnessArt {
         materials: finishes.clone(),
         burned_materials: wreck::materials(&finishes, &mut materials),
@@ -2757,10 +2818,12 @@ fn setup(
         next_mesh: 0,
         generation: scene.generation,
     });
+    boot.record("witness");
     // Join background scene-pbr workers after WitnessArt construction so skin
     // binding preparation overlaps with remaining KTX2/QOI decoding, while
     // guaranteeing all PBR materials are published before frame 0 captures.
     studio_maps.finish(&mut pbr_bank, &mut images, &mut materials);
+    boot.record("atlas-finish");
     gun_art::spawn(
         &mut commands,
         &mut meshes,
@@ -4842,8 +4905,28 @@ fn landscape_clip(
     ortho.far = ortho.far.max(travel.min(limit));
 }
 
+// frontend::sync restores the window after framing. On the first visible
+// frame the camera can still report the menu's 32x32 atmosphere target.
+fn framing_viewport(
+    menu_target: Option<&frontend::MenuTarget>,
+    window: Option<&Window>,
+    camera: Option<Vec2>,
+) -> Vec2 {
+    let size = if menu_target.is_some_and(|target| target.original.is_some()) {
+        window.map(|w| Vec2::new(w.width(), w.height()))
+    } else {
+        camera
+    };
+    size.unwrap_or(Vec2::new(1600.0, 900.0))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn framing(
+    (mut colony_focus, menu_target, windows): (
+        Local<colony_camera::Focus>,
+        Option<Res<frontend::MenuTarget>>,
+        Query<&Window, With<bevy::window::PrimaryWindow>>,
+    ),
     studio: Option<Res<StudioCamera>>,
     gas: Option<Res<GasInput>>,
     parts: Query<(&Witness, &Transform), Without<GasCamera>>,
@@ -4874,9 +4957,12 @@ fn framing(
     let survey = gas.as_ref().and_then(|g| g.ground_survey.as_deref());
     let span = scene.sim.size()[0].max(scene.sim.size()[2]);
     for (mut transform, mut projection, camera) in &mut camera {
-        let aspect = camera
-            .logical_viewport_size()
-            .map_or(16.0 / 9.0, |v| v.x / v.y.max(1.0));
+        let viewport = framing_viewport(
+            menu_target.as_deref(),
+            windows.single().ok(),
+            camera.logical_viewport_size(),
+        );
+        let aspect = viewport.x / viewport.y.max(1.0);
         if laboratory
             .as_ref()
             .is_some_and(|l| l.tool_camera(&mut transform, &mut projection, aspect))
@@ -4947,9 +5033,6 @@ fn framing(
                     centre.z,
                 );
                 let mut offset = Vec3::new(-155.0, 250.0, 320.0);
-                let aspect = camera
-                    .logical_viewport_size()
-                    .map_or(16.0 / 9.0, |v| v.x / v.y.max(1.0));
                 if workshop.sector().is_some() {
                     offset.y = 420.0;
                 }
@@ -4967,6 +5050,16 @@ fn framing(
                     };
                 } else if map_only {
                     offset = proving_map_offset(workshop.zone);
+                }
+                let colony_frame = if !profile.camera_tour
+                    && !laboratory.as_ref().is_some_and(|lab| lab.active())
+                {
+                    colony_focus.frame(layout, &scene, &workshop, viewport)
+                } else {
+                    None
+                };
+                if let Some(frame) = colony_frame {
+                    offset = frame.offset;
                 }
                 offset = orbit_offset_mode(
                     offset,
@@ -5050,9 +5143,6 @@ fn framing(
                 }
                 // Reserve the top bar and command deck; the map stays centred
                 // in the usable field instead of beside the old left sidebar.
-                let viewport = camera
-                    .logical_viewport_size()
-                    .unwrap_or(Vec2::new(1600.0, 900.0));
                 let ui_scale = panel::hud::scale(viewport);
                 let lab_margins = laboratory
                     .as_ref()
@@ -5067,6 +5157,8 @@ fn framing(
                 );
                 if scene.view == 6 {
                     (aim, height) = (whole_aim, full_height);
+                } else if let Some(frame) = colony_frame {
+                    (aim, height) = (frame.aim, frame.height);
                 } else if scene.view == 1 {
                     height /= drawable.min_element();
                 }

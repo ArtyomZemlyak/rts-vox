@@ -12,6 +12,8 @@ use workbench::{Selection, Tool};
 
 #[path = "panel/hud.rs"]
 pub mod hud;
+#[path = "panel/colony.rs"]
+pub mod colony;
 #[path = "panel/scrolling.rs"]
 pub mod scrolling;
 #[path = "panel/minimap.rs"]
@@ -495,6 +497,7 @@ pub enum Action {
     BattleCommanders,
     BattleCommandersAuto,
     Expedition,
+    Trial(frontend::Trial),
     ExpeditionOrder(expedition::Dispatch),
     SandboxMap,
     CycleMood,
@@ -809,6 +812,7 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
     knobs::build(&mut commands, camera, &faces.pixel);
     hud::build_with_icons(&mut commands, camera, &faces.pixel, Some(&faces.data), Some(&mut images));
     expedition::build(&mut commands, camera, &faces.pixel);
+    colony::build(&mut commands, camera, &faces.pixel);
     pilot::build(&mut commands, camera, &faces.pixel);
     minimap::build(&mut commands, camera, &faces.pixel);
     laboratory::build(&mut commands, camera, &faces.service);
@@ -1637,6 +1641,7 @@ pub fn actions(
             Action::BattleWorld
                 | Action::BattleWorldAuto
                 | Action::Expedition
+                | Action::Trial(_)
                 | Action::BattleCommanders
                 | Action::BattleCommandersAuto
                 | Action::SandboxMap
@@ -1659,6 +1664,7 @@ pub fn actions(
                 | Action::BattleStart
                 | Action::BattleReplay
                 | Action::Expedition
+                | Action::Trial(_)
                 | Action::BattleWorld
                 | Action::BattleWorldAuto
                 | Action::BattleCommanders
@@ -1679,6 +1685,7 @@ pub fn actions(
             Action::BattleWorld
             | Action::BattleWorldAuto
             | Action::Expedition
+            | Action::Trial(_)
             | Action::BattleCommanders
             | Action::BattleCommandersAuto
             | Action::BattlePreset
@@ -1806,26 +1813,32 @@ pub fn actions(
                     scene.notice = "Выберите свой действующий танк".into();
                 }
             }
-            // The mission uses the same stock shell as --expedition even
-            // after visiting a range with a custom weapon or charge.
-            Action::Expedition => match edit.expedition(super::config(false, false)) {
-                Ok(()) => {
-                    panel.battle_name = expedition::TITLE.into();
-                    panel.battle_launch = true;
-                    panel.drawer = 0;
-                    panel.pending = None;
-                    panel.drive = true;
-                    panel.demo = false;
-                    panel.clear_ground_modes();
-                    panel.roster_grouped = None;
-                    panel.roster_page = 0;
-                    panel.crawler_mode = CrawlerMode::Move;
-                    panel.construction_kind = None;
-                    scene.repeat = false;
-                    scene.view = 1;
+            // Authored missions use stock charges even after a custom sandbox.
+            Action::Expedition | Action::Trial(_) => {
+                let config = super::config(false, false);
+                let result = match action {
+                    Action::Trial(trial) => edit.trial(trial, config),
+                    _ => edit.expedition(config).map(|()| expedition::TITLE),
+                };
+                match result {
+                    Ok(title) => {
+                        panel.battle_name = title.into();
+                        panel.battle_launch = true;
+                        panel.drawer = 0;
+                        panel.pending = None;
+                        panel.drive = true;
+                        panel.demo = false;
+                        panel.clear_ground_modes();
+                        panel.roster_grouped = None;
+                        panel.roster_page = 0;
+                        panel.crawler_mode = CrawlerMode::Move;
+                        panel.construction_kind = None;
+                        scene.repeat = false;
+                        scene.view = 1;
+                    }
+                    Err(e) => scene.notice = e,
                 }
-                Err(e) => scene.notice = e,
-            },
+            }
             Action::ExpeditionOrder(order) => expedition::dispatch(order, &mut scene, &mut edit, &mut panel),
             Action::Skirmish(id) => match edit.skirmish(id, scene.sim.config.clone()) {
                 Ok(briefing) => {
