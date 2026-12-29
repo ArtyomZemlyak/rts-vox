@@ -309,6 +309,13 @@ def read_spawn(folder):
     return at
 
 
+def read_zone_count(checker, path):
+    raw = run(checker, path, "--zone-count")
+    if not re.fullmatch(r"[0-9]{1,2}", raw) or int(raw) > 16:
+        raise ValueError("Invalid authored zone count")
+    return int(raw)
+
+
 def args_for(folder, checker=None):
     result = ["--scene", str(folder / "scene.ron"), "--ground-survey", str(folder / "surface/survey.bin")]
     if (folder / "kit.json").is_file():
@@ -319,10 +326,7 @@ def args_for(folder, checker=None):
     if "zones" not in record and checker is not None:
         # Old distributions without the checker can still preview the
         # overview. The build and verify commands always supply the parser.
-        raw = run(checker, folder / "scene.ron", "--zone-count")
-        if not re.fullmatch(r"[0-9]{1,2}", raw):
-            raise ValueError("Invalid authored zone count")
-        zones = int(raw)
+        zones = read_zone_count(checker, folder / "scene.ron")
     if type(zones) is not int or not 0 <= zones <= 16:
         raise ValueError("Invalid Studio zone count")
     if zones or (folder / "source/spawn.json").is_file():
@@ -368,6 +372,9 @@ def verify(folder, checker, sampler, *, replay=True):
         raise ValueError("Survey provenance mismatch")
     if replay:
         path = folder / "scene.ron"
+        if "zones" in record and (type(record["zones"]) is not int
+                                  or record["zones"] != read_zone_count(checker, path)):
+            raise ValueError("Studio zone count differs from the published scene")
         run(sampler, path, "--check", folder / "surface/survey.bin")
         if check_scene(checker, path, spawn) != record["state"]:
             raise ValueError("Simulation state diverged after loading the published map")

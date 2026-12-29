@@ -145,6 +145,19 @@ class Roundtrip(unittest.TestCase):
         self.assertEqual(direct[1], restored[1])
         self.assertEqual(restored[0]["commands"], self.plan["commands"])
 
+    def test_replay_checks_zones_before_starting_the_simulation(self):
+        self.publish()
+        path = self.folder / "world.json"
+        record = json.loads(path.read_bytes())
+        record["state"] = "1234567890abcdef"
+        for wrong in (0, True, "1", 1.0, 2, 17):
+            path.write_text(cli.encoded(dict(record, zones=wrong)))
+            with patch.object(cli, "run", return_value="1"), self.assertRaisesRegex(ValueError, "zone count"):
+                cli.verify(self.folder, "checker", "sampler")
+        path.write_text(cli.encoded(dict(record, zones=1)))
+        with patch.object(cli, "run", side_effect=["1", "", "tick and restore " + record["state"]]):
+            self.assertEqual(cli.verify(self.folder, "checker", "sampler")["zones"], 1)
+
     def test_legacy_zone_count_is_read_from_the_published_scene(self):
         self.publish(legacy=True)
         for count in ("0", "1", "7"):
