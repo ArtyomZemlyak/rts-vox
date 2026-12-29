@@ -35,6 +35,7 @@ def cargo_local_command():
 # Run the same command, save and ore-exclusion cases against both catalogs.
 RAIL_SIM_FILTERS = [
     "rail_tests::", "rail_placement_tests::", "rail_command_checkpoint_tests::", "rail::clearance::",
+    "rail::berth::tests::",
     "survey_disc::", "hopper_moves_change_available_ore", "beacon_excludes_corner_ore",
     "autonomous_quarry_region", "strata_conversions_energy_boost_and_train_hopper",
     "rail_preview_grades_keep_the_parent_ramp_on_both_sides_of_a_switch",
@@ -94,7 +95,8 @@ SUITES = {
         ("render", "bin:blast", ["rail::tests::", "rail::controls::", "rail_shell_",
                                   "fixed_catalogue_has_one_owner_independent_of_projection",
                                   "beacon_and_quarry_use_the_actual_range",
-                                  "depot_timer_advances_without_faking"]),
+                                  "depot_timer_advances_without_faking", "depot_card_tracks_the_actual_host",
+                                  "depot_wait_replaces_the_timer"]),
     ],
     "expedition": [
         ("sim-core", "lib", ["expedition::tests::"]),
