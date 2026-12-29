@@ -941,7 +941,11 @@ mod tests {
         assert_eq!(count(compute, &[&trace_layout(), &rays]), [12, 3, 5, 5, 3, 1]);
         assert_eq!(count(compute, &[&filter_layout(true)]), [10, 4, 0, 2, 0, 0]);
         assert_eq!(count(compute, &[&filter_layout(false)]), [6, 4, 0, 2, 0, 0]);
-        assert_eq!(count(fragment, &[&water_layout(), &rays]), [16, 0, 5, 4, 3, 1]);
+        // Gas regions (binding 14) carry locally shadowed impacts into the water pass.
+        let water = water_layout();
+        assert!(water.entries.iter().any(|e| e.binding == 14
+            && matches!(e.ty, BindingType::Buffer { ty: BufferBindingType::Uniform, .. })));
+        assert_eq!(count(fragment, &[&water, &rays]), [16, 0, 5, 5, 3, 1]);
         assert_eq!(count(fragment, &[&terrain_colour_layout()]), [16, 0, 6, 3, 3, 0]);
     }
 

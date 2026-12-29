@@ -6212,7 +6212,10 @@ mod lighting_tests {
         assert!(water.contains("textureLoad(hiz_depth,cell,mip)"));
         assert!(water.contains("textureNumLayers(range_ground_tex)<7u"));
         assert!(water.contains("water_relief(pw,refl,dims,irrad)"));
-        assert_eq!(water.matches("trace_shadow_voxel(").count(), 1);
+        // Separate occlusion for finite blast lights and the directional sun.
+        assert_eq!(water.matches("trace_shadow_voxel(").count(), 2);
+        assert!(water.contains("w>0. && (dist<=.6 || trace_shadow_voxel(pos+n*.25,l,dist-.55,true))"));
+        assert!(water.contains("direct>0. && !trace_shadow_voxel(pw+base_n*.22,sun,240.,true)"));
         assert!(water.contains("cloud_vis=incident*mix(1.,direct,select(wake_weight,1.,calm))"));
         assert!(water.contains("col_depth+irregular"));
         assert!(water.contains("let incoming=specular_sun(solar,p.world_quality.z>0.5 && scene_sky.info.x>0.);"));
