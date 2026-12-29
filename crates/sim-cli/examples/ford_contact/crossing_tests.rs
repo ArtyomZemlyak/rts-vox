@@ -1,4 +1,61 @@
-use super::{Crossing, Route};
+use super::{column_liquid, Crossing, Route};
+
+#[test]
+fn ford_walker_uses_only_the_wet_top_face_within_one_dm() {
+    let wet = |y, floor| {
+        column_liquid(y, 128, floor, |h| h < 76, |h| match h {
+            76 => 240,
+            77 => 120,
+            78 => 60,
+            _ => 0,
+        })
+    };
+    // The original upper bound is still y + 2. It must not reach 78 at y=75.
+    assert_eq!(wet(75, Some(76)), 360);
+    assert_eq!(wet(76, Some(76)), 420);
+    assert_eq!(wet(77, Some(76)), 420);
+    assert_eq!(wet(74, Some(76)), 0);
+    assert_eq!(wet(75, None), 0); // tracked or unsupported
+    // Detached spray one cell above a dry bed cannot lift the reference.
+    assert_eq!(column_liquid(75, 128, Some(76), |h| h < 76, |h| u32::from(h == 77)), 0);
+}
+
+#[test]
+fn ford_walker_cannot_see_water_through_a_one_voxel_deck() {
+    for y in [75, 76, 77] {
+        let under = |h| u32::from(h == 74);
+        assert_eq!(column_liquid(y, 128, Some(76), |h| h == 75, under), 0);
+    }
+    // Even when the top face is wet, count none of the water underneath.
+    let both = |h| match h {
+        74 => 4096,
+        76 => 5,
+        _ => 0,
+    };
+    assert_eq!(column_liquid(75, 128, Some(76), |h| h == 75, both), 5);
+    // A roof above an embedded reference precludes the top-face correction.
+    assert_eq!(column_liquid(75, 128, Some(79), |h| h == 75 || h == 78, both), 0);
+}
+
+#[test]
+fn ford_one_dm_crouch_after_the_middle_still_requires_real_water_on_exit() {
+    // Sampled Z and walking reference over a 76 dm bed on a shallow reach.
+    let proof = |wet_exit| {
+        let mut check = Crossing::new(79, 114);
+        for (tick, z, y) in [
+            (36, 805, 76), (37, 809, 76), (38, 813, 76),
+            (39, 817, 76), (40, 821, 75), (41, 825, 75),
+        ] {
+            let liquid = column_liquid(y, 128, Some(76), |h| h < 76, |h| {
+                u32::from((wet_exit || tick < 40) && (76..78).contains(&h))
+            });
+            let _ = check.observe(tick, Some((z - 720, 0)), -4..4, liquid > 0, Vec::new);
+        }
+        check.proof()
+    };
+    assert_eq!(proof(true), Some((36, 39, 41)));
+    assert_eq!(proof(false), None);
+}
 
 #[test]
 fn ford_line_interpolates_large_coordinates_both_ways() {

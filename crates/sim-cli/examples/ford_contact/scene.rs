@@ -298,6 +298,36 @@ struct Frame {
     vapor: u64,
 }
 
+/// Keep the original contact band relative to Motion::ground_pos. Under
+/// suspension load a walker's truncated reference can sit in the top voxel
+/// of the bed. Only its exposed, actually wet upper face can bridge that
+/// single decimetre. A deck still blocks every sample below it.
+fn column_liquid(
+    y: i32,
+    height: i32,
+    walker_floor: Option<i32>,
+    solid: impl Fn(i32) -> bool,
+    amount: impl Fn(i32) -> u32,
+) -> u64 {
+    let contact = if walker_floor == Some(y + 1)
+        && y + 1 < height
+        && solid(y)
+        && amount(y + 1) > 0
+    {
+        y + 1
+    } else {
+        y
+    };
+    let mut liquid = 0;
+    for h in (y - 4).max(0)..=(y + 2).min(height - 1) {
+        let n = amount(h);
+        if n > 0 && !(h.min(contact)..=h.max(contact)).any(&solid) {
+            liquid += u64::from(n);
+        }
+    }
+    liquid
+}
+
 fn frame(sim: &BlastRange, id: usize, route: Route, initial: u64) -> Result<Frame, String> {
     let unit = sim.units.get(id).ok_or("probe unit missing")?;
     let m = &unit.motion;
@@ -312,14 +342,15 @@ fn frame(sim: &BlastRange, id: usize, route: Route, initial: u64) -> Result<Fram
             sim.tick
         ));
     }
-    // A deck over a shallow channel must not register water through a solid.
-    let mut liquid = 0_u64;
-    for h in (y - 4).max(0)..=(y + 2).min(sim.size()[1] as i32 - 1) {
-        let n = sim.water.amount([x as u32, h as u32, z as u32]);
-        if n > 0 && !(h.min(y)..=h.max(y)).any(|k| sim.world.solid(x as u32, k as u32, z as u32)) {
-            liquid += u64::from(n);
-        }
-    }
+    let walker_floor = (!m.rigs().is_empty() && m.hull.grounded())
+        .then(|| sim_core::blast::motion::floor(&sim.world, x, z));
+    let liquid = column_liquid(
+        y,
+        sim.size()[1] as i32,
+        walker_floor,
+        |k| sim.world.solid(x as u32, k as u32, z as u32),
+        |k| sim.water.amount([x as u32, k as u32, z as u32]),
+    );
     let s = sim.water.stats();
     if s.units != initial || s.initial_units != initial {
         return Err(format!(
