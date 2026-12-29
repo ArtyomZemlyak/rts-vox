@@ -113,6 +113,7 @@ SUITES = {
                  ("nav", "lib", ["vehicle::support::tests::"]),
                  ("modding", "lib", ["walking_terrain::tests::"])],
     "movement-quick": [("sim-core", "lib", ["gait::tests::",
+                    "walker_finishes_the_last_clear_metres_",
                     "tracked_recovery_", "a_hull_refused_astern_escapes_ahead",
                     "tracked_motor_gain_does_not_spend_external_momentum",
                     "a_burst_beside_a_parked_tank_shoves_and_rocks_it",

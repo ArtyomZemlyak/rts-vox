@@ -11386,6 +11386,30 @@ impl Motion {
                     } else {
                     self.cursor += 1;
                     self.escape = 0;
+                    // A fine search can end on a neighbouring standable tile.
+                    // Keep the player's last few metres if the walking motor
+                    // now has an unobstructed corridor to the actual order.
+                    // The direct probe never starts a search or moves the hull.
+                    if self.cursor == self.path.len()
+                        && !self.partial_path
+                        && !self.rigs.is_empty()
+                        && self.route.is_empty()
+                        && self.damage_detour.is_none()
+                        && !self.searching()
+                    {
+                        if let Some(d) = self.destination {
+                            let ring = 4 * self.navigation.cell_units;
+                            let gap = [0, 1].map(|a| {
+                                Fx::from_int(d[a]).sub(self.pos[2 * a]).abs()
+                            });
+                            if d != goal
+                                && (0..2).all(|a| (d[a] - goal[a]).abs() <= ring)
+                                && gap[0].max(gap[1]) > Fx::from_int(self.arrival)
+                            {
+                                self.direct_walker_path(w, d, b, others, rubble);
+                            }
+                        }
+                    }
                     if self.cursor == self.path.len()
                         && !self.partial_path
                         && self.rigs.is_empty()
@@ -15715,6 +15739,50 @@ mod tests {
         m.save(&mut blob);
         blob.v
     }
+    #[test]
+    fn walker_finishes_the_last_clear_metres_but_respects_an_occupied_goal() {
+        let world = World::new(512, 64, 512, 160, Box::new(Ground { depth: 0 }));
+        let body = voxel::unit::strider();
+        let goal = [272, 256];
+        for occupied in [false, true] {
+            let mut m = Motion::new([256, 16, 256], RangeUnitKind::Strider, &body);
+            m.enabled = true;
+            m.destination = Some(goal);
+            m.path = vec![[256, 256]];
+            let mut obstacle = Obstacle::of(&m, &body);
+            obstacle.pos[0] = Fx::from_int(goal[0] - 2)
+                .add(obstacle.half[0])
+                .add(obstacle.half[0]);
+            obstacle.has_goal = false;
+            obstacle.moving = false;
+            let others = if occupied { vec![obstacle] } else { vec![] };
+            m.allow_start(false);
+            step(&mut m, &world, &body, &others, 1);
+            assert!(!m.started_search());
+            if occupied {
+                assert_eq!(m.destination, None);
+                assert_eq!(m.pos[0], Fx::from_int(256));
+                continue;
+            }
+            assert_eq!(m.destination, Some(goal));
+            assert_eq!(m.path.get(m.cursor), Some(&goal));
+            let mut saved = Blob::new();
+            m.save(&mut saved);
+            let mut resumed = Motion::new([256, 16, 256], RangeUnitKind::Strider, &body);
+            assert!(resumed.load(&mut Scan::new(&saved.v)));
+            for tick in 2..=60 {
+                for unit in [&mut m, &mut resumed] {
+                    unit.allow_start(false);
+                    step(unit, &world, &body, &[], tick);
+                    assert!(!unit.started_search());
+                }
+                assert_eq!(motion_bytes(&m), motion_bytes(&resumed));
+            }
+            assert!(m.destination.is_none());
+            assert!(m.pos[0].sub(Fx::from_int(goal[0])).abs() <= Fx::from_int(m.arrival));
+        }
+    }
+
     #[test]
     fn fresh_spider_search_matches_serial_across_workers_and_live_blockers() {
         let body = voxel::unit::spider();
