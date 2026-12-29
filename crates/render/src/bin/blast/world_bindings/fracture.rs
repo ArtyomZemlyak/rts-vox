@@ -9,6 +9,9 @@ use bevy::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "fracture/surface.rs"]
+mod surface;
+
 const MAX_CELLS: usize = 262_144;
 const MAX_REGIONS: usize = 512;
 const MAX_TRIANGLES: usize = 4096;
@@ -79,6 +82,30 @@ impl Cells {
     // A surviving corner can be entirely outside the pristine bevel.
     // Never mask a detached physical island which contributes no surface.
     fn represented(&self, cuts: &[Vec<usize>; 3], mut visible: BTreeSet<[usize; 3]>) -> bool {
+        // A connected neighbour cannot stand in for the exposed edge of
+        // a different region. Check *before* filling the interior by flood.
+        // Closed undamaged bevels can of course lie outside the source.
+        for &z in std::iter::once(&0).chain(&cuts[2]) {
+            for &y in std::iter::once(&0).chain(&cuts[1]) {
+                for &x in std::iter::once(&0).chain(&cuts[0]) {
+                    let p = [x, y, z];
+                    if !self.at(p) || visible.contains(&p) {
+                        continue;
+                    }
+                    for axis in 0..3 {
+                        let row = &cuts[axis];
+                        let i = row.partition_point(|&t| t <= p[axis]);
+                        for t in [p[axis].checked_sub(1), row.get(i).copied()].into_iter().flatten() {
+                            let mut q = p;
+                            q[axis] = t;
+                            if !self.at(q) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut pending: Vec<_> = visible.iter().copied().collect();
         while let Some(p) = pending.pop() {
             for axis in 0..3 {
@@ -580,7 +607,12 @@ fn assemble(vertices: &[Vertex]) -> Option<Mesh> {
 pub(super) fn carve(source: &Mesh, cells: &Cells) -> Option<Mesh> {
     let cuts = cells.cuts();
     let count = cuts.iter().map(|row| row.len() + 1).product::<usize>();
-    if !(2..=MAX_REGIONS).contains(&count) || cells.rows().take(MAX_ROWS + 1).count() > MAX_ROWS {
+    // Only complexity can select the sampled contour path. A failed
+    // topology/coverage check must still leave all cells with DDA.
+    if count > MAX_REGIONS {
+        return surface::reconstruct(source, cells, cuts);
+    }
+    if count < 2 || cells.rows().take(MAX_ROWS + 1).count() > MAX_ROWS {
         return None;
     }
     let original = expand(source)?;
@@ -840,6 +872,20 @@ mod tests {
             .all(|v| v.p.x >= 0.375 || v.p.y <= 0.5 || v.p.z <= 0.125));
         let split = Cells::sample([8; 3], |[_, _, z]| z != 4).unwrap();
         check(&source, &split, 0.875);
+    }
+
+    #[test]
+    fn fracture_rejects_hidden_live_edge_beside_a_fresh_hole() {
+        // Bevel x+y >= .6 entirely omits the lower left quarter column.
+        // Its neighbour on +Y is visible. +X has just been knocked away.
+        let cells = Cells::sample([4; 3], |[x, y, _]| x != 1 || y != 0).unwrap();
+        let cuts = cells.cuts();
+        let mut visible = BTreeSet::from([[0, 1, 0], [1, 1, 0], [2, 0, 0], [2, 1, 0]]);
+        assert!(!cells.represented(&cuts, visible.clone()));
+        visible.insert([0; 3]);
+        assert!(cells.represented(&cuts, visible));
+        visible.remove(&[2, 0, 0]);
+        assert!(!cells.represented(&cuts, visible));
     }
 
     #[test]
