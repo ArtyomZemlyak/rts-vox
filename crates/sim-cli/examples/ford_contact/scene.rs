@@ -282,7 +282,8 @@ fn bank(map: &mut RangeLayout, id: usize, point: Point) -> Result<[i32; 3], Stri
 mod support;
 
 const CSV_HEADER: &str = "tick,x,ground_y,z,speed_raw,blocked,near_liquid,mass,cells,active,absorbed,vapor,\
-    bed_y,bed_liquid,axis_liquid,grounded,sole_supported,sole_wet,wet_sole_x,wet_sole_y_raw,wet_sole_z,contact,bed_column,units_per_voxel";
+    bed_y,bed_liquid,axis_liquid,grounded,sole_supported,sole_wet,wet_sole_x,wet_sole_y_raw,wet_sole_z,contact,bed_column,units_per_voxel,\
+    bed_end,tread_columns,tread_x,tread_y_raw,tread_z,tread_bed,tread_cell,tread_liquid";
 
 // Preserve the original centre measurement separately from sole evidence.
 // Both are compared again after restoring the wet checkpoint.
@@ -310,16 +311,18 @@ impl Frame {
     }
 
     fn dry(&self) -> bool {
-        self.liquid == 0 && self.support.bed_liquid == 0 && self.support.sole_wet == 0
+        self.liquid == 0 && self.support.bed_liquid == 0
+            && self.support.sole_wet == 0 && self.support.tread_columns == 0
     }
 
     fn csv(&self, log: &mut impl Write) -> std::io::Result<()> {
         let [x, y, z] = self.at;
         let s = &self.support;
         let [sx, sy, sz] = s.first_wet.unwrap_or([-1; 3]);
+        let [tx, ty, tz, bottom, cell, amount] = s.tread.unwrap_or([-1; 6]);
         writeln!(
             log,
-            "{},{x},{y},{z},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{sx},{sy},{sz},{},{},{}",
+            "{},{x},{y},{z},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{sx},{sy},{sz},{},{},{},{},{},{tx},{ty},{tz},{bottom},{cell},{amount}",
             self.tick,
             self.speed,
             u8::from(self.blocked),
@@ -338,6 +341,8 @@ impl Frame {
             u8::from(self.wet()),
             s.bed_column,
             s.units_per_voxel,
+            s.bed_end,
+            s.tread_columns,
         )
     }
 }
@@ -374,7 +379,7 @@ fn frame(sim: &BlastRange, id: usize, route: Route, initial: u64) -> Result<Fram
             sim.tick
         ));
     }
-    let support = support::measure(sim, m, route, at);
+    let support = support::measure(sim, unit, route, at);
     let liquid = column_liquid(
         y,
         sim.size()[1] as i32,

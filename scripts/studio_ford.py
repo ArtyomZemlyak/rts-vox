@@ -11,7 +11,8 @@ import json
 
 _HEADER = ("tick,x,ground_y,z,speed_raw,blocked,near_liquid,mass,cells,active,absorbed,vapor,"
            "bed_y,bed_liquid,axis_liquid,grounded,sole_supported,sole_wet,wet_sole_x,"
-           "wet_sole_y_raw,wet_sole_z,contact,bed_column,units_per_voxel")
+           "wet_sole_y_raw,wet_sole_z,contact,bed_column,units_per_voxel,"
+           "bed_end,tread_columns,tread_x,tread_y_raw,tread_z,tread_bed,tread_cell,tread_liquid")
 _RECEIPT = re.compile(
     r"(Tank|Strider) terrain=([0-9a-f]{16}) start=\[(\d+), (\d+), (\d+)\] "
     r"goal=\[(\d+), (\d+), (\d+)\] entered=(\d+) wet_save=(\d+) last_wet=(\d+) "
@@ -20,7 +21,7 @@ _RECEIPT = re.compile(
     r"axis=([01]) footprint=(-?\d+)\.\.(-?\d+) radius=(\d+)\r?\n"
     r"route=(\d+,\d+,\d+,\d+) scene_sha256=([0-9a-f]{64}) "
     r"csv_sha256=([0-9a-f]{64}) wet_sha256=([0-9a-f]{64})(?:\r?\n)?")
-_ROW = re.compile(r"-?(?:0|[1-9]\d{0,19})(?:,-?(?:0|[1-9]\d{0,19})){23}")
+_ROW = re.compile(r"-?(?:0|[1-9]\d{0,19})(?:,-?(?:0|[1-9]\d{0,19})){31}")
 
 
 def _check(ok, where):
@@ -72,7 +73,7 @@ def load_trip(folder: Path, *, terrain: str, scene_sha256: str) -> dict:
     data = _member(folder, "contact.csv", 512 * (end+2)).read_bytes()
     _check(sha256(data).hexdigest() == m[26], "contact.csv hash")
     lines = data.decode("ascii").replace("\r\n", "\n").removesuffix("\n").split("\n")
-    _check(len(lines) == end+2 and lines[0] == _HEADER, "CSV schema or length")
+    _check(len(lines) == end+2 and lines[0] == _HEADER, "CSV schema or length, rebuild ford-contact and rerun")
     walk = m[1] == "Strider"
     track, samples, wet = [], [], []
     side = 1-axis
@@ -81,7 +82,7 @@ def load_trip(folder: Path, *, terrain: str, scene_sha256: str) -> dict:
         _check(_ROW.fullmatch(line), f"CSV row {t}")
         (tick, x, y, z, speed, blocked, near, mass, cells, active, absorbed, vapor,
          bed, water, axis_water, grounded, supported, soles, sx, sy, sz, contact,
-         column, full) = map(int, line.split(","))
+         column, full, top, tread_columns, tx, ty, tz, bottom, cell, fill) = map(int, line.split(","))
         if t == 0:
             capacity = full
             _check((x, y, z) == (x0, y0, z0) and not (absorbed or vapor), "start")
@@ -98,6 +99,19 @@ def load_trip(folder: Path, *, terrain: str, scene_sha256: str) -> dict:
                f"pose {t}")
         _check((0 <= min(sx, sy, sz) and max(sx, sz, sy >> 32) < 16384) if soles else
                (sx, sy, sz) == (-1, -1, -1), f"sole {t}")
+        # Consecutive occupied cells, not a height inferred from compressed volume.
+        layers = top - bed
+        _check(bed <= top <= 16384 and bool(layers) == bool(water)
+               and water + max(0, layers-1) <= column <= water + max(0, layers-1)*1_000_000,
+               f"connected column {t}")
+        _check(0 <= tread_columns <= 16384**2 and not (walk and tread_columns),
+               f"tread samples {t}")
+        tread = (tx, ty, tz, bottom, cell, fill) != (-1,)*6
+        if tread:
+            gap = ty - (cell << 32)
+            _check(tread_columns and 0 <= min(tx, tz) and max(tx, tz) < 16384
+                   and 0 < bottom <= cell < 16384 and 0 < fill <= min(free, 1_000_000)
+                   and 0 <= gap*full <= min(fill, full) << 32, f"tread contact {t}")
         # Minimum clock rate is 20 Hz. Allow integer cell quantization.
         px, pz, v = previous
         _check(max(abs(x-px), abs(z-pz)) <= 1 + max(abs(speed), abs(v)) // (20 << 32),
@@ -108,11 +122,11 @@ def load_trip(folder: Path, *, terrain: str, scene_sha256: str) -> dict:
         offset = lane - (x, z)[side]
         _check((offset != 0 or axis_water == water) if 0 <= p <= length else axis_water == 0,
                f"axis {t}")
-        touching = grounded and soles > 0 if walk else near > 0 and y >= bed
+        touching = grounded and (soles > 0 if walk else tread and near > 0 and y >= bed and y-4 < top)
         _check(contact == (4*min(water, axis_water) >= full and touching), f"contact {t}")
         if contact:
             wet.append(t)
-        dry = not (near or water or soles)
+        dry = not (near or water or soles or tread_columns)
         _check((t != 0 or dry) and (dry and max(abs(x-x1), abs(z-z1)) <= radius) == (t == end),
                f"dry start or arrival {t}")
         samples.append((p-a, contact and lo <= offset < hi))

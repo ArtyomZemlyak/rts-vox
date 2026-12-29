@@ -31,7 +31,8 @@ class TestFord(unittest.TestCase):
             row = [t, x, bed-4*sole, z, 20 << 32 if t else 0, 0, 0 if walk else 25*wet,
                    1000, 10, 5, 0, 0, bed, 25*wet, 25*wet, 1, int(walk)*3, sole,
                    x if sole else -1, 78 << 32 if sole else -1, z if sole else -1,
-                   wet, 25*wet, 100]
+                   wet, 25*wet, 100, bed+wet, int(wet and not walk)]
+            row.extend([x+1, 78 << 32, z, 78, 78, 25] if wet and not walk else [-1]*6)
             if edit:
                 edit(t, row)
             rows.append(",".join(map(str, row)))
@@ -157,6 +158,21 @@ class TestFord(unittest.TestCase):
                     if t == 8:
                         row[col] = value
                 self.write(walk=walk, edit=edit)
+                self.assertRaises(ValueError, self.load)
+
+    def test_tread_surface_gap_and_dry_exit(self):
+        def surface(t, row):
+            if row[21]:
+                row[27] += 1 << 30  # exact surface of a quarter-filled voxel
+        self.write(edit=surface)
+        self.assertEqual(self.load()["save"], 8)
+        for tick, field, value in [(8, 27, (78 << 32)+(1 << 30)+1), (8, 2, 83),
+                                   (8, 24, 78), (8, 25, 0), (8, 31, 0), (16, 25, 1)]:
+            with self.subTest(field=field, value=value):
+                def edit(t, row):
+                    if t == tick:
+                        row[field] = value
+                self.write(edit=edit)
                 self.assertRaises(ValueError, self.load)
 
     def test_wet_neighbours_footprint_and_distinct_majority(self):
