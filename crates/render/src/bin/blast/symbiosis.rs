@@ -11,7 +11,8 @@ const SKIN: usize = 0;
 const WAX: usize = 1;
 const SAP: usize = 2;
 const LAYERS: usize = 3;
-const MAX_CONTACTS: usize = 12;
+// Assaults::views appends up to 12 recent confirmations to 12 active attacks.
+const MAX_CONTACTS: usize = 12 + 12;
 const MAX_SURFACE: usize = 128;
 const CLOSE: f32 = 205.;
 
@@ -865,6 +866,38 @@ mod tests {
         for i in 0..LAYERS {
             assert_eq!(after[i].positions, same[i].positions);
             assert_eq!(after[i].indices, same[i].indices);
+        }
+    }
+
+    #[test]
+    fn mycelium_thirteenth_contact_follows_moving_armour_after_capture() {
+        // The simulation can publish 12 active attacks followed by receipts.
+        let mut contacts: Vec<_> = (0..13)
+            .map(|unit| {
+                let mut a = attack(AttackKind::Bind, 12);
+                a.unit = unit;
+                a
+            })
+            .collect();
+        contacts[12].kind = AttackKind::Seize;
+        contacts[12].captured = true;
+        contacts[12].anchor = contacts[12].surface[0];
+        let a = contacts.iter().take(MAX_CONTACTS).find(|a| a.captured).unwrap();
+        assert_eq!(a.unit, 12);
+        let before = render(a, true);
+        check(&before);
+        let mut moved = (*a).clone();
+        for p in &mut moved.surface {
+            p[0] += 1024;
+            p[2] += 512;
+        }
+        moved.anchor = moved.surface[0];
+        let shifted = assemble(&moved, 7, true, Vec3::splat(0.22),
+            Vec3::new(1024., 0., 512.), 2., plane);
+        // Local mesh must stay on the same plate under a large translation.
+        for (local, translated) in before.iter().zip(&shifted) {
+            assert_eq!(local.indices, translated.indices);
+            assert_eq!(local.positions, translated.positions);
         }
     }
 

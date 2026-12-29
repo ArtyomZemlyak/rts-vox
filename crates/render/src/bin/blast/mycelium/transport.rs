@@ -228,6 +228,75 @@ mod tests {
     }
 
     #[test]
+    fn mycelium_reused_slot_moves_between_pages_without_a_cargo_trail() {
+        use sim_core::blast::mycelium::{Config, Network};
+        use voxel::{Edit, Generator};
+        struct Site;
+        impl Generator for Site {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                match (x, y, z) {
+                    (116, 3, 12) | (12, 3, 14) => 17,
+                    (_, 0..=3, _) => 2,
+                    _ => 0,
+                }
+            }
+        }
+        let mut grid = voxel::World::new(128, 32, 32, 128, Box::new(Site));
+        let root = [12, 4, 12];
+        let mut net = Network::new(root, Config {
+            max_nodes: 104, search_budget: 512, growth_budget: 128, packet_limit: 4,
+            hops_per_tick: 1, reinforcement: 8, decay: 1,
+        }).unwrap();
+        let mut collect = |net: &mut Network, source: Cell| {
+            for _ in 0..32 {
+                net.grow(&grid, &[source]);
+                if net.request() == Some(source) {
+                    let [x,y,z] = source.map(|v| v as u32);
+                    grid.queue_edit(Edit::dig_if(x, y, z, 17));
+                    grid.flush();
+                    assert_eq!(grid.material(x, y, z), 0);
+                    assert!(net.resolve(source, 17, 420));
+                    return;
+                }
+            }
+            panic!("source never reached");
+        };
+        let snapshot = |net: &Network, tick, mined| ColonyView {
+            root, nodes: net.nodes().to_vec(), sources: vec![],
+            cargo: net.cargo().collect(), delivered: 0, mined, tick, attacks: vec![],
+        };
+        collect(&mut net, [116, 3, 12]);
+        let old = snapshot(&net, 10, 420);
+        let slot = 103;
+        assert_eq!(old.nodes[slot].at, [115, 4, 12]);
+        let mut world = bevy::prelude::World::new();
+        let mut stream = Stream::default();
+        stream.prepare(&old, false, &mut world.commands());
+        assert_eq!(stream.previous[0].id, slot);
+        assert!(net.cut(old.nodes[slot].at));
+        assert_eq!(net.take_stranded(), Some(([115, 4, 12], 17, 420)));
+        collect(&mut net, [12, 3, 14]);
+        net.grow(&grid, &[]);
+        let now = snapshot(&net, 11, 840);
+        assert_eq!(now.nodes[slot].at, [12, 4, 13]);
+        assert!(now.nodes[slot].flow);
+        assert_eq!(now.nodes[slot].parent, Some(0));
+        assert_eq!(now.cargo, [(root, 17, 420)]);
+        assert!(slot >= veins::PATCH);
+        for page in [0, slot / veins::PATCH] {
+            assert_ne!(veins::signature(&old, page), veins::signature(&now, page));
+        }
+        let skin = veins::patch(&now, slot / veins::PATCH);
+        assert!(!skin.xyz.is_empty());
+        assert!(skin.xyz.iter().all(|p| p[0] < 20. || (100.0..115.25).contains(&p[0])));
+        // Deliberately present these snapshots as adjacent. The new flow
+        // carries the same amount and material, but has a different origin.
+        stream.prepare(&now, true, &mut world.commands());
+        assert_eq!(stream.shown, 1);
+        assert_eq!(stream.pulses[0].route, [veins::center(&now, 0)]);
+    }
+
+    #[test]
     fn mycelium_pulse_rounds_the_actual_corner_instead_of_crossing_a_gap() {
         let mut pulse = Pulse {
             route: vec![Vec3::ZERO, Vec3::X, Vec3::X+Vec3::Z],
