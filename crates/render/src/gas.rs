@@ -6434,7 +6434,8 @@ mod lighting_tests {
 
         assert!(surface.contains("abs(dy_xm)>18"));
         assert!(surface.contains("abs(dy)>18"));
-        assert!(surface.contains("if dy>3 && !solid && min_ray_y>card_high+2.5"));
+        assert!(surface.contains("let fit_high=max(card_high,0.75*card_high+5.5)"));
+        assert!(surface.contains("if dy>3 && !solid && min_ray_y>fit_high"));
         // The fit can reach the last two rows. A 3D stencil must never
         // wrap through that ceiling into the bottom of the scrolling cache.
         assert!(surface.contains("let complete=qf.y<hi.y-2.0;"));
@@ -7033,7 +7034,8 @@ mod lighting_tests {
         assert!(prepass.contains("limit=min(limit,mesh_t+0.02);"));
         assert!(surface.contains("for(var i=0u;i<4u;i++)"));
         assert!(surface.contains("b=clamp(a+(b-a)*(fa/denom),a,b);"));
-        assert!(surface.contains("if dy>3 && !solid && min_ray_y>card_high+2.5"));
+        assert!(surface.contains("let fit_high=max(card_high,0.75*card_high+5.5)"));
+        assert!(surface.contains("if dy>3 && !solid && min_ray_y>fit_high"));
         assert!(draw.contains("if strength<=0.01 || px_fp>2.2"));
         assert!(draw.contains("let p0_clip=p.clip_from_world*vec4(p0,1.0);"));
         assert!(draw.contains("let sun_clip=p.clip_from_world*vec4(probe_dir,0.0);"));

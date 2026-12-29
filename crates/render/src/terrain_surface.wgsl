@@ -20,7 +20,7 @@ fn earth_field(u:vec3<f32>,bits:u32)->vec4<f32> {
 }
 // The wrapped physical row is contiguous except at lane zero and seven.
 // Never carry a wrapped X word into the next row or across the world edge.
-fn stencil(q:vec3<i32>)->u32 {
+fn stencil_lanes(q:vec3<i32>,keep:u32)->u32 {
     let dims=vec3<u32>(p.terrain.xyz);
     let v=wrap_voxel(vec3<u32>(q),dims);
     var bits=0u;
@@ -40,24 +40,30 @@ fn stencil(q:vec3<i32>)->u32 {
             triplet|=(terrain[row+(next>>3u)]&15u)<<8u;
         }
         var m=(vec3(triplet)>>vec3(0u,4u,8u))&vec3(15u);
-        // Natural WKM3 owners (rock, sand and ore) are also earth
-        // coefficients. A masked neighbour must not rebuild its physical
-        // box in the air cell just outside a fitted face. Keep ordinary
-        // soil rows and non-earth barriers on the packed fast path.
-        if p.terrain.w>0.5 && any((m>=vec3(6u)) & (m<vec3(15u))) {
+        // A hidden owner is air for the whole volume kernel. Canopies
+        // have an independent grid and can be replaced without a prop mask.
+        let trees=any((m==vec3(4u)) | (m==vec3(5u)));
+        if trees || (p.terrain.w>0.5 && any((m>=vec3(2u)) & (m<vec3(15u)))) {
             let at=q+vec3(-1,i32(j/3u)-1,i32(j%3u)-1);
             for(var i=0u;i<3u;i++) {
-                if m[i]>=6u && earth(m[i]) {
+                if m[i]>=2u && m[i]<15u {
                     m[i]=visible_material(at+vec3(i32(i),0,0),m[i]);
                 }
             }
         }
         let solid=vec3(earth(m.x),earth(m.y),earth(m.z));
-        if any((m!=vec3(0u)) & (m!=vec3(15u)) & !solid) {return 0x80000000u;}
+        let barrier=(m!=vec3(0u)) & (m!=vec3(15u)) & !solid;
+        if any(barrier) {
+            let group=select(vec3(0u),vec3(1u,2u,4u),barrier);
+            if (((group.x|group.y|group.z)<<(3u*j))&keep)!=0u {return 0x80000000u;}
+        }
         let mask=select(vec3(0u),vec3(1u,2u,4u),solid);
         bits|=(mask.x|mask.y|mask.z)<<(3u*j);
     }
     return bits;
+}
+fn stencil(q:vec3<i32>)->u32 {
+    return stencil_lanes(q,0x7ffffffu);
 }
 // At the surveyed map perimeter the last two rows have no 9x9 fit.
 // Reuse the ordinary volume kernel, never a neighbour from the other
@@ -72,7 +78,14 @@ fn perimeter_stencil(q:vec3<i32>,lo:vec3<f32>,hi:vec3<f32>)->u32 {
         return 0x80000000u;
     }
     let c=clamp(q.xz,first+vec2(1),last-vec2(1));
-    var b=stencil(vec3(c.x,q.y,c.y));
+    // A barrier in the discarded slice is outside the replicated
+    // neighbourhood. Only veto smoothing on lanes that survive both axes.
+    var keep=0x7ffffffu;
+    if q.x<c.x {keep&=~0x4924924u;}
+    if q.x>c.x {keep&=~0x1249249u;}
+    if q.z<c.y {keep&=~0x70381c0u;}
+    if q.z>c.y {keep&=~0x01c0e07u;}
+    var b=stencil_lanes(vec3(c.x,q.y,c.y),keep);
     if b==0x80000000u {return b;}
     // X groups are triplets of bits, Z groups are triplets of rows.
     if q.x<c.x {b=((b&~0x4924924u)<<1u)|(b&0x1249249u);}
@@ -149,9 +162,20 @@ fn visible_relief_at(q:vec2<u32>)->u32 {
     let m=(col>>16u)&15u;
     if p.terrain.w>0.5 && m>=6u {
         let top=vec3<i32>(i32(q.x),i32(col&65535u)-1,i32(q.y));
-        if visible_material(top,m)==0u {return 0u;}
+        let start=i32(p.terrain_origin.y);
+        if top.y<start || top.y>=start+i32(p.terrain.y) || visible_material(top,m)==0u {return 0u;}
     }
     return col;
+}
+// A height fit represents an upper surface only. When entering a
+// vaulted column from below we must hit the underside in the volume,
+// even if an invisible rock or a skipped actor occupies the air gap.
+fn fit_supported(q:vec3<i32>,dy:i32,solid:bool,actors:bool)->bool {
+    if dy>=0 {return true;}
+    if !solid {return false;}
+    let below=q-vec3(0,1,0);
+    let m=visible_material(below,packed_material(below).y);
+    return m!=0u && (m!=15u || actors);
 }
 fn patch_field(u:vec3<f32>,h:mat3x3<f32>)->vec3<f32> {
     let x=bw(u.x);let z=bw(u.z);let row=h*z;
@@ -327,7 +351,7 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
             let solid=m>0u && (m!=15u || actors);
             var bits=0x80000000u;
             let complete=qf.y<hi.y-2.0;
-            if all(qf>=lo+vec3(2.0)) && all(qf.xz<hi.xz-vec2(2.0)) && (complete || p.distant.w>0.5) && (raw==0u || (solid && earth(raw))) {
+            if all(qf>=lo+vec3(2.0)) && all(qf.xz<hi.xz-vec2(2.0)) && (complete || p.distant.w>0.5) && (!solid || earth(m)) {
                 if any(q.xz!=cache_xz) {
                     cache_xz=q.xz;
                     cache_col=visible_relief_at(vec2<u32>(q.xz));
@@ -340,7 +364,7 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                 if (col&0x80000000u)!=0u && dy>= -2 {
                     use_volume=false;
                     if solid {bits=0x80000000u;} else {bits=0u;}
-                } else if col!=0u && ((dy>= -4 || (dy>= -14 && solid && packed_material(q-vec3(0,1,0)).y!=0u)) && dy<=14) {
+                } else if col!=0u && abs(dy)<=14 && fit_supported(q,dy,solid,actors) {
                     let span_t=max(0.0,next-t);
                     let u0=clamp(pos-qf,vec3(0.0),vec3(1.0));
                     let rel_y=f32(dy)+u0.y;
@@ -368,7 +392,11 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                             let v_zm=f32(dy_zm)+f32(i32((c_zm>>21u)&1023u)-512)/128.0;
                             let v_zp=f32(dy_zp)+f32(i32((c_zp>>21u)&1023u)-512)/128.0;
                             let card_high=max(v_c,max(max(v_xm,v_xp),max(v_zm,v_zp)));
-                            if dy>3 && !solid && min_ray_y>card_high+2.5 {
+                            // Quadratic B-spline side weights sum to <=1/2
+                            // on each axis. All four unseen corners together
+                            // contribute <=1/4, each below 18 + 512/128.
+                            let fit_high=max(card_high,0.75*card_high+5.5);
+                            if dy>3 && !solid && min_ray_y>fit_high {
                                 skipped_high=true;
                                 use_volume=false;
                                 bits=0u;
@@ -416,7 +444,7 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                 }
                 if complete && use_volume && (!shadow || t<=3.5) {bits=stencil(q);}
             } else if complete && qf.y>=lo.y+2.0 && p.distant.w>0.5 &&
-                      p.survey_grid.x>0.0 && (raw==0u || (solid && earth(raw))) && (!shadow || t<=3.5) {
+                      p.survey_grid.x>0.0 && (!solid || earth(m)) && (!shadow || t<=3.5) {
                 bits=perimeter_stencil(q,lo,hi);
             }
             if bits==0x80000000u || protected_cell(bits) || bits==0x7ffffffu || bits==0x3ffffu || bits==0x1ffu {
