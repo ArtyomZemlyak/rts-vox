@@ -11,16 +11,18 @@ captures and a reproducibility check. To compare mesh and voxel lighting,
 use the neutral target in `scripts/world_light_meter.py`.
 
 ```powershell
-$py = 'D:\rts-vox-tools\venv\Scripts\python.exe'
+# Use the active project Python environment.
+$py = 'python'
+$bin = if ($env:CARGO_TARGET_DIR) { "$env:CARGO_TARGET_DIR/sim-test" } else { 'target/sim-test' }
 $env:OPENBLAS_NUM_THREADS = '1'
 $env:OMP_NUM_THREADS = '1'
-$env:RAYON_NUM_THREADS = '2'
+$env:RAYON_NUM_THREADS = '1'
 $out = 'out/terrain-v6/a'
 & $py -B scripts/test_terrain_relief_v6.py
 & $py -B scripts/terrain_relief_v6.py --demo --seed 42 --out $out
-# Build the native checker if absent.
-powershell -NoProfile -File scripts/cargo-local.ps1 build --locked --offline --profile sim-test -j 2 -p sim-cli --bin asset-studio-check
-& $py -B scripts/asset-studio.py build "$out/recipe.json" --out "$out/scene.ron"
+# If missing or stale, build the same tools used by the full world editor.
+cargo build --locked --offline --profile sim-test -j1 -p sim-cli --features foundry --bin asset-studio-check --bin landscape-sample
+& $py -B scripts/asset-studio.py build "$out/recipe.json" --out "$out/scene.ron" --checker "$bin/asset-studio-check.exe"
 python scripts/image-preview.py "$out/pilot-sheet.png"
 ```
 
@@ -32,7 +34,7 @@ original PNGs. Repeat from those bytes or supply registered orthographic images.
 $src = "$out/inputs"
 $again = 'out/terrain-v6/b'
 & $py -B scripts/terrain_relief_v6.py --depth "$src/depth.png" --normal "$src/normal.png" --layout "$src/layout.png" --protected "$src/protected.png" --samples 1250 --cell 8 --ground 256 --ceiling 1024 --hmin-cells 170 --hmax-cells 944 --out $again
-& $py -B scripts/asset-studio.py build "$again/recipe.json" --out "$again/scene.ron"
+& $py -B scripts/asset-studio.py build "$again/recipe.json" --out "$again/scene.ron" --checker "$bin/asset-studio-check.exe"
 foreach ($file in 'manifest.json','elevation.r16','material-ids.u8','scene.ron') {
     if ((Get-FileHash "$out/$file").Hash -ne (Get-FileHash "$again/$file").Hash) { throw $file }
 }
@@ -72,7 +74,12 @@ foreach ($file in 'manifest.json','elevation.r16','material-ids.u8','scene.ron')
   height limits, layout and protection. Mass diagnostics are sums of normalized
   height changes before and after masking. Wear, deposit, flow and openness
   are visual sidecars. Flow never implies water. ID 11 requires a separate
-  block pass with the 262,144-cell budget in [range-water.ron](../../../data/range-water.ron).
+  block pass. This V6 exporter caps water at 262,144 cells and blocks at
+  384 in [studio_land.py](../../../scripts/studio_land.py). For subsequent
+  [full map edits](editable-worlds.md), open `$out/scene.ron` with `world editor`.
+  Read the remaining water and block budgets in the build panel. They come
+  from the native checker after deducting the original scene. The combined
+  map limit uses [authoring_limit](../../../crates/modding/src/water.rs).
 
 ## Small ponds
 

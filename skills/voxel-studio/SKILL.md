@@ -16,7 +16,8 @@ art sources and rights, pitch, target views and one pass/fail case for damage.
 | Design playable routes or tune survey fields | [Map production](../../docs/voxel-studio/playable-map.md) | RON, survey version, rock faces and deposition below them, trees, water, moving shadows and skyline |
 | Existing map blocks and destructible props | [World kits](references/world-kits.md) | WKM3 owners, air cuts, same scene and tree LOD |
 | Depth, normals and layout | [Terrain V6](references/terrain-v6.md) | Protect roads and pads, then sample the graded RON |
-| Existing physics, new 3D shell or train | [Model production](../../docs/voxel-studio/production-models.md) | Lock the grid and mounts, test each moving frame, LOD and failure state |
+| Existing physics, new 3D shell | [Model production](../../docs/voxel-studio/production-models.md) | Lock the grid and mounts, test each moving frame, LOD and failure state |
+| Working locomotive, wagon, deck or borer | [Rolling stock](references/rail-stock.md) | RSH1 shells, bogies, couplers, cargo space, wheel pivots and cut ownership |
 | Parametric fleet solids and articulated segments | [Foundry](../foundry-3d/SKILL.md) | Physical body, carrier, joints, catalog and published VXM2 v3 |
 | Textured hero or fleet refinish | [AAA](../aaa-3d-pbr/SKILL.md) | Registered maps, intact and sliced geometry, GLB binding and replay |
 | Concept sheet or silhouette | [image-unit](references/image-unit.md) | Classic cells, Studio RON, masks and contact poses |
@@ -105,12 +106,31 @@ python -B scripts/asset-studio.py library place data/asset-studio/library/harbor
 python -B scripts/asset-studio.py library verify out/port-study
 ```
 
-Use fresh output directories. The plan anchor is the minimum XZ after turning,
+To check an individual reusable gate, stage it alone, then assemble its saved
+plan with the WKM3 shell. Use the same checker and fresh paths as above.
+
+```powershell
+python -B scripts/asset-studio.py library model gate --yaw 1 --out out/gate-a --checker "$bin/asset-studio-check.exe"
+python -B scripts/asset-studio.py library assemble out/gate-a/plan.json --out out/gate-b --checker "$bin/asset-studio-check.exe"
+python -B scripts/asset-studio.py library verify out/gate-b --require-assembly
+```
+
+On a full map select `studio_gate` from [the shared catalogue](../../scripts/studio_parts.py)
+or use `{"kind":"place","model":"studio_gate","x":320,"z":224,"yaw":1,"scale":1}`
+in that map's own plan. Choose a clear site there. For a new independent
+prop define ordered half-open boxes and owners in [field parts](../../scripts/world_recipes/field_parts.py),
+preserve buried feet, and check all four turns with `python -B -m unittest scripts.test_studio_parts`.
+Catalogue changes affect full-map source fingerprints. Keep the original catalogue for existing plans.
+
+Use fresh output directories. The library plan anchor is the minimum XZ after turning,
 in decimetres. The exporter centres bodies and rotates object blocks. Preserve
 the four ordered pine blocks, the unclipped gate and the protected corridor.
 Scale changes physical volume. Check body pitch and equipment again after resizing.
 Use `library stock KIND` to stage an existing Foundry rig including articulated
-parts. Keep scenery separate from functional rails and moving equipment.
+parts. The rail catalogue contains static props. For moving trains use
+`library resources --family rail`, follow [Rolling stock](references/rail-stock.md)
+and check a working consist in the rail scenario. Preview its launch arguments
+with `scripts/play-range.cmd -Rail -Zone 2 -ShowCommand`.
 
 Verify the exported RON with a matching `asset-studio-check` before native review.
 Pass `--checker PATH` during export to make this a publication gate. The Python
@@ -173,7 +193,8 @@ reference for each size. A change to a visual finish must preserve contact,
 role codes, matter, weapons and navigation.
 
 For a seeded relief and forest variant on the existing kilometre map, use
-`scripts/world_seed.py --seed 431 --biome granite --out out/granite-431`.
+`python -B scripts/world_seed.py --seed 431 --biome granite --out out/granite-431`.
+Repeat with `--verify` before editing the generated `world.ron`.
 For an interactive Windows preview,
 `scripts/play-range.cmd -WorldFolder out/granite-431 -Zone 7`
 pairs the scene and its survey. Add `-ShowCommand` for an offline check
