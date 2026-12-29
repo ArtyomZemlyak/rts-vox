@@ -295,10 +295,18 @@ impl Water {
         let Some(l) = layout else {
             return;
         };
-        for b in &l.blocks {
+        let mut overlays: Vec<&modding::range::RangeBlock> = Vec::new();
+        for (i, b) in l.blocks.iter().enumerate() {
             if b.material != MATERIAL {
                 continue;
             }
+            // Every sampled point is already inside b. Only later blocks can
+            // override it. Keep reverse authoring order, including later
+            // water that fills an air cut again, and leave queue order alone.
+            overlays.clear();
+            overlays.extend(l.blocks[i + 1..].iter().rev().filter(|other| {
+                (0..3).all(|a| b.min[a] < other.max[a] && other.min[a] < b.max[a])
+            }));
             for z in b.min[2] as u32..b.max[2] as u32 {
                 for y in b.min[1] as u32..b.max[1] as u32 {
                     for x in b.min[0] as u32..b.max[0] as u32 {
@@ -306,11 +314,10 @@ impl Water {
                         if w.on_frame(x, y, z)
                             || w.solid(x, y, z)
                             || self.amount(p) > 0
-                            || l.blocks
+                            || overlays
                                 .iter()
-                                .rev()
                                 .find(|b| b.contains(p.map(|v| v as i32)))
-                                .is_none_or(|b| b.material != MATERIAL)
+                                .is_some_and(|b| b.material != MATERIAL)
                         {
                             continue;
                         }
@@ -1076,6 +1083,34 @@ mod pressure_regressions {
             }
         }
     }
+    #[test]
+    fn authored_water_keeps_last_writer_and_original_wake_order() {
+        use modding::range::{RangeBlock, RangeLayout};
+        let world = World::new(64, 64, 64, 65536, Box::new(Floor));
+        let mut map = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        let row = |left, right, material| RangeBlock {
+            min: [left, 4, 10], max: [right, 5, 11], material,
+        };
+        map.blocks = vec![
+            row(9, 16, 0), row(10, 16, MATERIAL), row(11, 14, 0),
+            row(12, 13, MATERIAL), row(16, 17, 0), row(15, 16, 2),
+        ];
+        let mut water = Water::new();
+        water.seed(&world, Some(&map));
+        // x=12 belongs to the first volume's scan even though a later
+        // water block overrules a cut. Re-adding it at the end changes FIFO.
+        let expected = [[10, 4, 10], [12, 4, 10], [14, 4, 10]];
+        assert!(water.queue.iter().copied().eq(expected));
+        assert_eq!(water.stats().units, 3 * u64::from(water.tuning.units_per_voxel));
+        for x in 9..=16 {
+            let p = [x, 4, 10];
+            let reference = map.blocks.iter().rev()
+                .find(|b| b.contains(p.map(|v| v as i32)))
+                .is_some_and(|b| b.material == MATERIAL);
+            assert_eq!(water.amount(p) > 0, reference);
+        }
+    }
+
     #[test]
     fn transfer_to_the_same_cell_does_not_create_water() {
         let mut water = Water::new();

@@ -419,7 +419,7 @@ impl BlastRange {
                 self.witness,
                 world,
                 true,
-                false, // The first authoritative frame supplies the roster and rail poses.
+                super::SceneInit::Published, // The worker supplies rails, roster and water.
                 &mut |_| {},
             )?
         } else {
@@ -934,8 +934,8 @@ impl BlastRange {
     }
 
     /// Applies a published frame onto the client read-replica (`Main`),
-    /// swapping `fragments` in `O(1)` so `frame` carries the old buffer back
-    /// to `SimWorker` for chunk recycling.
+    /// swapping fragments and active water in constant time so the single-use
+    /// frame carries the previous client buffers back to the worker.
     pub fn apply_published_frame(&mut self, frame: &mut PublishedSimFrame) {
         self.apply_published_frame_inner(frame, false);
     }
@@ -1246,13 +1246,15 @@ impl BlastRange {
         self.spawned.clone_from(&frame.spawned);
 
         if frame.water_idle {
-            if !self.water.is_empty() || self.water.has_state() {
+            if !self.water.is_empty() || self.water.has_state() || self.water.revision() != 0 {
                 self.water = water::Water::new();
             }
             self.water.vapor_events.clear();
             self.water.wet_changed.clear();
-        } else if let Some(w) = &frame.water {
-            self.water.clone_from(w);
+        } else if let Some(w) = &mut frame.water {
+            // Export already cloned the authoritative grid, queues and events.
+            // No water state is retained by revision across exports.
+            std::mem::swap(&mut self.water, w);
         }
     }
 }
@@ -1306,6 +1308,38 @@ mod tests {
             },
         ];
         BlastRange::with_layout(config, layout).unwrap()
+    }
+
+    #[test]
+    fn published_water_moves_once_and_reused_frames_get_fresh_events() {
+        let mut worker = small_battle_arena();
+        let p = [240, 44, 245];
+        assert!(worker.water.edit_volume(p, true));
+        let mut reader = worker.build_replica().unwrap();
+        let full = worker.water.tuning.units_per_voxel;
+        assert_eq!(reader.water.amount(p), full);
+        let mut frame = PublishedSimFrame::new();
+        for (epoch, fill) in [(1, false), (1, true), (2, false)] {
+            assert!(worker.water.edit_volume(p, fill));
+            worker.water.vapor_events = vec![(p, epoch as u32)];
+            let old = reader.water.amount(p);
+            worker.export_published_frame_for_epoch(epoch, &mut frame);
+            let events = frame.water.as_ref().unwrap().vapor_events.as_ptr();
+            reader.apply_published_frame(&mut frame);
+            assert_eq!(reader.water.vapor_events.as_ptr(), events);
+            assert_eq!(reader.water.vapor_events, worker.water.vapor_events);
+            assert_eq!(reader.water.amount(p), if fill { full } else { 0 });
+            assert_eq!(reader.water.revision(), worker.water.revision());
+            assert_eq!(frame.water.as_ref().unwrap().amount(p), old);
+        }
+        assert!(reader.water.is_empty() && !reader.water.has_state());
+        assert_ne!(reader.water.revision(), 0);
+        worker.water = water::Water::new();
+        worker.export_published_frame_for_epoch(2, &mut frame);
+        reader.apply_published_frame(&mut frame);
+        assert!(reader.water.is_empty());
+        assert_eq!(reader.water.revision(), worker.water.revision());
+        assert!(reader.water.vapor_events.is_empty());
     }
 
     #[test]

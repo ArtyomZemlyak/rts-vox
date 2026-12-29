@@ -3115,6 +3115,47 @@ impl RangeTerrain {
                 .flatten()
         })
     }
+    /// On an unlayered authored patch, the only possible solid interval
+    /// is the soil and its painted cap. Evaluate the interpolated height
+    /// (including signed relief) once. Keep the general path for any bin
+    /// with overlapping geometry and for every actual tree column.
+    fn authored_soil_prefix(
+        &self,
+        bin: &range_index::Bin,
+        x: u32,
+        z: u32,
+        y0: u32,
+        out: &mut [u16],
+    ) -> Option<usize> {
+        let map = self.layout.as_ref()?;
+        if !map.authored_surface || map.strata.is_some() || map.course.is_some()
+            || !bin.foundations.is_empty() || !bin.blocks.is_empty()
+            || !bin.zones.is_empty() || !bin.canyons.is_empty()
+            || !bin.canyon_ramps.is_empty() || !bin.mounds.is_empty()
+            || !bin.peaks.is_empty() || !bin.ridges.is_empty()
+        {
+            return None;
+        }
+        let field = map.heightfield.as_ref()?;
+        if self.tree_for_column(x, z).is_some() {
+            return None;
+        }
+        let natural = field.height(x as i32, z as i32)? as u32;
+        let ground = self.road_ground_bin(bin, x, z, natural);
+        let depth = ground.saturating_sub(y0) as usize;
+        let live = depth.min(out.len());
+        out[..live].fill(map.subsoil_material);
+        if depth > 0 && depth <= out.len() {
+            out[depth - 1] = if self.road_at_bin(bin, x, z, 0) {
+                8
+            } else if ground == natural {
+                field.material(x as i32, z as i32).unwrap_or(7)
+            } else {
+                7
+            };
+        }
+        Some(live)
+    }
     fn canyon_floor_bin(&self, bin: &range_index::Bin, x: u32, z: u32) -> Option<i32> {
         self.layout.as_ref().and_then(|r| {
             if bin.necks.iter().any(|&i| r.necks[i].contains(x as i32, z as i32)) {
@@ -3925,6 +3966,9 @@ impl Generator for RangeTerrain {
         }
         let y_end = y0.saturating_add(out.len() as u32);
         let bin = self.index.at(x, z);
+        if let Some(n) = self.authored_soil_prefix(bin, x, z, y0, out) {
+            return n;
+        }
         let (xi, zi) = (x as i32, z as i32);
         let mut inline_blocks = [(0i32, 0i32, 0u16); 8];
         let mut block_len = 0usize;
@@ -7805,6 +7849,15 @@ fn default_navigation_workers(units: usize) -> usize {
     }
 }
 
+/// A local reset still needs all authored placement, even on a reader.
+/// Only a fresh published reader immediately receives a complete water grid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneInit {
+    Layout,
+    Restore,
+    Published,
+}
+
 impl BlastRange {
     /// Physics and route workers of this scene, both fixed pools.
     pub fn worker_counts(&self) -> [usize; 2] {
@@ -8173,7 +8226,7 @@ impl BlastRange {
     pub fn new(config: ExplosionConfig) -> Self {
         let extended = config.motion == ProjectileMotion::Direct;
         let witness = config.unit_ablation_resistance > 0;
-        Self::build_scene(config, None, extended, witness, false)
+        Self::build_scene(config, None, extended, witness, SceneInit::Layout, &mut |_| {})
             .expect("no authored rail or ready state in an empty range")
     }
     pub fn with_layout(
@@ -8184,31 +8237,39 @@ impl BlastRange {
         Self::with_saved_layout(config, layout)
     }
 
+    /// Phase names only. The caller owns any clock and diagnostics.
+    pub fn with_layout_observed(
+        config: ExplosionConfig,
+        mut layout: RangeLayout,
+        mut completed: impl FnMut(&'static str),
+    ) -> Result<Self, String> {
+        economy::produce::starting_crews(&mut layout);
+        Self::with_saved_layout_inner(config, layout, SceneInit::Layout, &mut completed)
+    }
+
     /// A snapshot already records its complete starting roster. Reapplying
     /// today's scenario defaults here would silently change older saves.
     fn with_saved_layout(config: ExplosionConfig, layout: RangeLayout) -> Result<Self, String> {
-        Self::with_saved_layout_inner(config, layout, true)
+        Self::with_saved_layout_inner(config, layout, SceneInit::Layout, &mut |_| {})
     }
 
     fn with_saved_layout_for_restore(
         config: ExplosionConfig,
         layout: RangeLayout,
     ) -> Result<Self, String> {
-        Self::with_saved_layout_inner(config, layout, false)
+        Self::with_saved_layout_inner(config, layout, SceneInit::Restore, &mut |_| {})
     }
 
     fn with_saved_layout_inner(
         mut config: ExplosionConfig,
         layout: RangeLayout,
-        init_rails: bool,
+        init: SceneInit,
+        completed: &mut impl FnMut(&'static str),
     ) -> Result<Self, String> {
-        placement::Validator::default()
-            .validate(&layout)
-            .map_err(|e| e.to_string())?;
         config.unit_ablation_resistance = layout.unit_resistance;
         let extended = true;
         let witness = config.unit_ablation_resistance > 0;
-        Self::build_scene(config, Some(layout), extended, witness, init_rails)
+        Self::build_scene(config, Some(layout), extended, witness, init, completed)
     }
 
     /// Replace an experiment in place. All recoverable validation happens
@@ -8292,7 +8353,7 @@ impl BlastRange {
                 witness,
                 world,
                 self.replica_mode,
-                true,
+                SceneInit::Layout,
                 &mut completed,
             )?;
             next.configure_enemy_ai(ai_tuning)
@@ -8319,7 +8380,7 @@ impl BlastRange {
             witness,
             world,
             self.replica_mode,
-            true,
+            SceneInit::Layout,
             &mut completed,
         )?;
         next.configure_enemy_ai(ai_tuning)
@@ -8347,15 +8408,26 @@ impl BlastRange {
         layout: Option<RangeLayout>,
         extended: bool,
         witness: bool,
-        init_rails: bool,
+        init: SceneInit,
+        completed: &mut impl FnMut(&'static str),
     ) -> Result<Self, String> {
         let size = layout.as_ref().map_or(SIZE, |r| r.size);
+        let terrain = match &layout {
+            Some(map) => placement::Validator::default()
+                .prepare(map)
+                .map_err(|e| e.to_string())?,
+            None => RangeTerrain::new(extended, None),
+        };
+        completed("validate");
+        let terrain = terrain.with_tree_cache(size);
+        completed("trees");
         let world = World::new_for_navigation(
             size,
             config.edits_per_tick,
-            Box::new(RangeTerrain::new(extended, layout.clone()).with_tree_cache(size)),
+            Box::new(terrain),
             Self::initial_navigation().fell.materials,
         );
+        completed("world");
         Self::build_in_world_observed_for(
             config,
             layout,
@@ -8363,8 +8435,8 @@ impl BlastRange {
             witness,
             world,
             false,
-            init_rails,
-            &mut |_| {},
+            init,
+            completed,
         )
     }
     fn build_in_world(
@@ -8381,7 +8453,7 @@ impl BlastRange {
             witness,
             world,
             false,
-            true,
+            SceneInit::Layout,
             &mut |_| {},
         ).expect("generated walking arenas have no authored trains or ready state")
     }
@@ -8393,7 +8465,7 @@ impl BlastRange {
         witness: bool,
         world: World,
         replica: bool,
-        init_rails: bool,
+        init: SceneInit,
         completed: &mut impl FnMut(&'static str),
     ) -> Result<Self, String> {
         let navigation = Self::initial_navigation();
@@ -8527,7 +8599,9 @@ impl BlastRange {
             .map(|u| motion_tuning::values(&u.motion))
             .collect();
         let mut water = water::Water::new();
-        water.seed(&world, layout.as_ref());
+        if init != SceneInit::Published {
+            water.seed(&world, layout.as_ref());
+        }
         let mut granular = granular::Flow::new();
         granular.seed(layout.as_ref());
         let mut result = Self {
@@ -8631,7 +8705,7 @@ impl BlastRange {
         result.turret = crate::turret::Traverse::new(result.aim_angle());
         result.gun.update_pose(result.turret.angle);
         result.sync_ground_admission();
-        if init_rails {
+        if init == SceneInit::Layout && result.layout.is_some() {
             result.init_layout_rails()?;
         }
         if let Some(layout) = result
@@ -10480,7 +10554,7 @@ impl BlastRange {
         let mut r = if let Some(layout) = layout {
             Self::with_saved_layout_for_restore(config, layout).ok()?
         } else {
-            Self::build_scene(config, None, extended, witness, false).ok()?
+            Self::build_scene(config, None, extended, witness, SceneInit::Restore, &mut |_| {}).ok()?
         };
         // Clear any layout-initialized railway state so snapshots without Envelope 99
         // never inherit stale `init_layout_rails()` networks or spans (`P0-04`).

@@ -405,6 +405,41 @@ fn measure_road_membership() {
 }
 
 #[test]
+fn authored_soil_prefix_matches_points_on_road_shoulder_relief_and_air() {
+    let mut map = modding::map_studio::plain(512, 80).unwrap();
+    map.authored_surface = true;
+    map.scattered_forest = true;
+    map.roads.push(RangeRoad { width: 16, points: vec![[80, 160], [440, 160]] });
+    map.blocks.push(RangeBlock { min: [390, 90, 260], max: [400, 98, 268], material: 0 });
+    let f = map.heightfield.as_mut().unwrap();
+    f.interpolated = true;
+    f.heights.fill(112);
+    f.materials.fill(10);
+    f.relief = vec![modding::range::ReliefPatch::new(
+        [159, 301], [3, 3], 4, vec![0, 0, 0, 0, -41, 0, 0, 0, 0],
+    ).unwrap()];
+    let size = map.size;
+    let terrain = RangeTerrain::new(true, Some(map)).with_tree_cache(size);
+    for (x, z) in [(161, 160), (161, 198), (161, 251), (163, 305), (0, 0), (511, 511)] {
+        for y0 in [0, 66, 71, 79, 80, 111, 112, 150] {
+            for len in [1, 7, 127] {
+                let mut out = vec![65535; len];
+                let n = terrain.authored_soil_prefix(terrain.index.at(x, z), x, z, y0, &mut out)
+                    .expect("unlayered column");
+                for (i, &m) in out.iter().enumerate() {
+                    let expected = terrain.material(x, y0 + i as u32, z);
+                    assert_eq!(if i < n { m } else { 0 }, expected, "{x},{z} y0={y0} i={i}");
+                }
+            }
+        }
+    }
+    let mut out = [0; 128];
+    assert!(terrain.authored_soil_prefix(terrain.index.at(391, 265), 391, 265, 0, &mut out).is_none());
+    terrain.column(391, 265, 0, &mut out);
+    assert_eq!([out[89], out[90], out[97], out[98]], [1, 0, 0, 1]);
+}
+
+#[test]
 fn heightfield_columns_match_point_material_for_raise_lower_and_paint() {
     let mut layout = modding::map_studio::plain(512, 80).unwrap();
     let field = layout.heightfield.as_mut().unwrap();
