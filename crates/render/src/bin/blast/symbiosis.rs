@@ -89,7 +89,7 @@ impl Attachment {
                 continue;
             }
             let mesh = skin.mesh();
-            if let Some(live) = slot.as_ref().and_then(|(_, handle)| meshes.get_mut(handle)) {
+            if let Some(mut live) = slot.as_ref().and_then(|(_, handle)| meshes.get_mut(handle)) {
                 *live = mesh;
                 continue;
             }
