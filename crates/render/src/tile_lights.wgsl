@@ -66,6 +66,17 @@ var<workgroup> out_gas_recv: atomic<u32>;
 var<workgroup> out_combat_lo: atomic<u32>;
 var<workgroup> out_combat_hi: atomic<u32>;
 
+// Receiver-relative support of the trilinear density field along a solar ray.
+// Parallel axes either exclude the ray or impose no finite distance bound.
+fn smoke_span(lo:vec3<f32>,hi:vec3<f32>,sun:vec3<f32>)->vec2<f32> {
+    let parallel=abs(sun)<vec3(1.e-8);
+    if any(parallel & ((lo>vec3(0.)) | (hi<vec3(0.)))) {return vec2(0.);}
+    let inv=vec3(1.)/select(sun,vec3(1.),parallel);
+    let a=select(min(lo*inv,hi*inv),vec3(-1.e12),parallel);
+    let b=select(max(lo*inv,hi*inv),vec3(1.e12),parallel);
+    return vec2(max(.25,max(a.x,max(a.y,a.z))),min(b.x,min(b.y,b.z)));
+}
+
 fn safe_dir(v: vec3<f32>) -> vec3<f32> {
     return v * inverseSqrt(max(dot(v, v), 1e-10));
 }
@@ -389,14 +400,9 @@ fn build(
                     var hit_recv = false;
                     if has_bounds {
                         let sun = safe_dir(p.sun.xyz);
-                        let s0 = min(sun * 9.0, sun * 63.0);
-                        let s1 = max(sun * 9.0, sun * 63.0);
-                        let min_seg = (tmin - reg.origin.xyz) + s0;
-                        let max_seg = (tmax - reg.origin.xyz) + s1;
-                        let pad = reg.origin.w * 0.5 + 2.5;
-                        if all(max_seg > low - vec3(pad)) && all(min_seg < high + vec3(pad)) {
-                            hit_recv = true;
-                        }
+                        let pad = vec3(reg.origin.w * 0.5 + 2.5);
+                        let span = smoke_span(low + reg.origin.xyz - tmax - pad, high + reg.origin.xyz - tmin + pad, sun);
+                        hit_recv = sun.y > 0.0 && span.y > span.x;
                     }
                     if !hit_recv && atomicLoad(&has_surf) != 0u && reg.weapon.x >= -0.5 {
                         let near_xz = clamp(reg.source.xz, tmin.xz, tmax.xz);

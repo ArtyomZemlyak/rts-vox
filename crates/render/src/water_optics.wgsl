@@ -413,6 +413,61 @@ fn capillary_density(n:vec3<f32>,h:vec3<f32>,nh:f32,cov:vec3<f32>)->vec2<f32> {
 // Local shallow water consumes the same sky, shadow, BRDF and absorption
 // as a quiet lake. Optional solver data occupies two bounded pages at the
 // end of ground_detail. Old fixtures without the tail read as still water.
+// A finite flash is broader near the source. The surface, froth and water
+// column receive the same pulse. All three are in linear scene units.
+fn wet_pulse_lobe(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,rough:f32,solid_angle:f32,
+                  foam:f32,silt:f32)->vec3<f32> {
+    let nl=clamp(dot(n,l),0.,1.);
+    let nv=clamp(dot(n,v),.012,1.);
+    if nl<=0. || dot(n,v)<=0. {return vec3(0.);}
+    let bisector=l+v;
+    let h=bisector*inverseSqrt(max(1.e-6,dot(bisector,bisector)));
+    let nh=clamp(dot(n,h),0.,1.);
+    let vh=clamp(dot(v,h),0.,1.);
+    let fresnel=.0204+.9796*pow(1.-vh,5.);
+    let a=rough*rough;
+    let a2=clamp(a*a+.25*solid_angle,.0016,.58);
+    let denom=1.-nh*nh*(1.-a2);
+    let d=a2/(denom*denom);
+    let vis=.5/(nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
+    let spec=d*fresnel*vis;
+    let scatter=mix(vec3(.011,.032,.030),vec3(.041,.038,.022),silt);
+    let clear=vec3(spec/(1.+spec*.80))+scatter*(1.-fresnel);
+    return nl*mix(clear,vec3(.66,.68,.69),foam);
+}
+fn wet_flashes(pos:vec3<f32>,n:vec3<f32>,v:vec3<f32>,rough:f32,foam:f32,silt:f32)->vec3<f32> {
+    var light=vec3(0.);
+    let count=min(gas_regions.count.x,8u);
+    for(var i=0u;i<count;i++){
+        let reg=gas_regions.regions[i];
+        if reg.control.z<.001 || reg.weapon.x< -0.5 {continue;}
+        let power=min(reg.source.w/32.,1.);
+        let age=reg.control.y/60.;
+        let gain=reg.control.z*select(1.,power*power,reg.charge.w>=.5)*
+            exp(-age*select(1.15,4.,reg.weapon.x>.5));
+        let radius=clamp(.28*reg.source.w,3.,16.);
+        let delta=reg.source.xyz-pos;
+        // Treat the emitting gas as a finite cap. A submerged impact fades
+        // as its last luminous cap disappears below the surface.
+        let cap=smoothstep(-radius,radius*.45,delta.y);
+        let ray=delta+vec3(0.,radius*.62,0.);
+        let r2=dot(ray,ray);
+        if cap<=0. || ray.y<=0. || r2>90000. || gain*cap<.0005 {continue;}
+        let dist=sqrt(max(r2,1.e-5));
+        let l=ray/dist;
+        var tint=select(vec3(5.,.75,.065),vec3(1.2,1.65,2.7),reg.weapon.x>.5);
+        if reg.weapon.x>1.5 {tint=vec3(1.1,.55,2.1);}
+        let flux=tint*(gain*cap*select(950.,400.,reg.weapon.x>1.5)/(110.+r2));
+        let angle2=radius*radius/(radius*radius+r2);
+        let lit=flux*wet_pulse_lobe(n,v,l,rough,angle2,foam,silt);
+        let w=impact_light_weight(lit)*(1.-smoothstep(22500.,90000.,r2));
+        if w>0. && (dist<=.6 || trace_shadow_voxel(pos+n*.25,l,dist-.55,true)) {
+            light+=lit*w;
+        }
+    }
+    return light;
+}
+
 const WAKE_STRIDE:u32=65540u;
 
 fn wake_sample(base:u32,xz:vec2<f32>)->mat2x4<f32> {
@@ -774,7 +829,10 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         mix(vec3(1.),bank_tint*bank_mud*.61,thin_wet),bed_mesh);
     let wet_bank_rgb=select(classic_bank,under*dark_silt+meniscus*(env_refl*(f*.29)+glitter*.35),p.survey_grid.x>0. && horiz_top);
     let water_lit=mix(wet_bank_rgb,surface_rgb+glitter,shore_feather);
-    let lit=mix(water_lit,foam_lit,foam_alpha);
+    var lit=mix(water_lit,foam_lit,foam_alpha);
+    if above && gas_regions.count.x>0u {
+        lit+=wet_flashes(pw,n,v_w,water_rough,foam_alpha,sediment)*mix(.35,1.,shore_feather);
+    }
     if !horiz_top || col_depth>2.6 || p.survey_grid.x<=0. {return lit;}
     let pore=noise2_grad(pw.xz*.57+vec2(.81,3.8)).x;
     let sand=noise2_grad(pw.xz*.21+vec2(4.3,1.3)).x;

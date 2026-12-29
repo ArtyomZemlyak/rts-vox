@@ -2424,9 +2424,9 @@ struct Pipeline {
         [BufferId; 8],
         BindGroup,
     )>,
-    cached_water_group: Option<([TextureViewId; 16], SamplerId, [BufferId; 8], BindGroup)>,
+    cached_water_group: Option<([TextureViewId; 16], SamplerId, [BufferId; 9], BindGroup)>,
     cached_sky_bg_group: Option<([TextureViewId; 10], [BufferId; 3], BindGroup)>,
-    cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
+    cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 6], BindGroup)>,
     cached_plume_half_group: Option<([TextureViewId; 6], [BufferId; 9], BindGroup)>,
     cached_composite_groups: [Option<([TextureViewId; 10], [BufferId; 11], BindGroup)>; 2],
     composite_cursor: usize,
@@ -2714,6 +2714,7 @@ fn water_layout() -> BindGroupLayoutDescriptor {
             frag_entry(10, sampler(SamplerBindingType::Comparison)),
             frag_entry(11, uniform_buffer::<GpuLights>(true)),
             frag_entry(12, uniform_buffer::<hiz::WaterSsrUniform>(true)),
+            frag_entry(14, uniform_buffer::<GpuRegionsUniform>(false)),
             frag_entry(15, texture_2d_array(TextureSampleType::Float { filterable: false })),
             frag_entry(17, texture_2d(TextureSampleType::Float { filterable: false })),
             frag_entry(18, storage_buffer_read_only::<Vec<UVec4>>(false)),
@@ -3001,6 +3002,7 @@ fn init(
                 (5, storage_buffer_read_only::<Vec<u32>>(false)),
                 (6, texture_2d(TextureSampleType::Float { filterable: true })),
                 (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (12, storage_buffer_read_only::<Vec<u32>>(false)),
                 (14, uniform_buffer::<GpuRegionsUniform>(false)),
                 (
                     19,
@@ -4403,6 +4405,7 @@ fn draw_gas(
                 pipeline.gas_pools[0].id(),
                 pipeline.terrain.id(),
                 pipeline.bricks.buffer.id(),
+                pipeline.bounds_pool.id(),
                 r_id,
             ];
             if pipeline
@@ -4421,6 +4424,7 @@ fn draw_gas(
                         (5, pipeline.terrain.as_entire_binding()),
                         (6, normals),
                         (7, pipeline.bricks.buffer.as_entire_binding()),
+                        (12, pipeline.bounds_pool.as_entire_binding()),
                         (14, pipeline.regions_uniform.binding().unwrap()),
                         (19, &half_targets.surf_half_view),
                     )),
@@ -4958,6 +4962,7 @@ fn draw_water(
             pipeline.bricks.buffer.id(),
             lights_buf.id(),
             ssr_buf.id(),
+            pipeline.regions_uniform.buffer().expect("regions uniform").id(),
             pipeline.tile_lights.id(),
             pipeline.ground_detail_buf.id(),
         ];
@@ -4980,6 +4985,7 @@ fn draw_water(
                     bg_entry(10, &samplers.directional_light_comparison_sampler),
                     bg_entry(11, lights.view_gpu_lights.binding().unwrap()),
                     bg_entry(12, ssr_binding),
+                    bg_entry(14, pipeline.regions_uniform.binding().unwrap()),
                     bg_entry(15, half_targets.lighting()),
                     bg_entry(17, hiz_view),
                     bg_entry(18, pipeline.tile_lights.as_entire_binding()),
@@ -5545,7 +5551,7 @@ mod lighting_tests {
         let w_layout = water_layout();
         assert_eq!(
             w_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 15, 17, 18, 20, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40, 46, 50]
+            [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 14, 15, 17, 18, 20, 23, 29, 30, 32, 33, 34, 35, 36, 37, 38, 40, 46, 50]
         );
         let w_stores = w_layout.entries.iter().filter(|e| matches!(e.ty, BindingType::Buffer {
             ty: bevy::render::render_resource::BufferBindingType::Storage { read_only: true }, ..
@@ -5700,6 +5706,20 @@ mod lighting_tests {
         assert!(water_pass.contains("return WaterOut(vec4(out_rgb,1.0),water_d);"));
         assert!(water_pass.contains("@fragment fn water_fragment("));
         assert!(water_pass.contains("if !wet_pixel {discard;}"));
+        let emitter = include_str!("water_optics.wgsl");
+        assert!(emitter.contains("lit+=wet_flashes("));
+        let half = include_str!("gas_surf_half.wgsl");
+        let sample = include_str!("gas_sampling.wgsl");
+        let draw = include_str!("gas_draw.wgsl");
+        let tiles = include_str!("tile_lights.wgsl");
+        let span = &sample[sample.find("fn smoke_span(").unwrap()..];
+        assert!(tiles.contains(span.split_once("\n}").unwrap().0));
+        for source in [half, draw] {
+            assert!(source.contains("return smoke_transmission("));
+        }
+        assert!(draw.contains("let front=effect_ro+rd*absorber.y;"));
+        let uniform = &water_pass[water_pass.find("struct GasRegionDraw {").unwrap()..];
+        assert!(draw.contains(uniform.split_once("@group(0) @binding(15)").unwrap().0));
         assert!(water_pass.contains("liquid_light("));
         assert!(water_pass.contains("fn shade_bed_mesh("));
         assert!(water_optics.contains("if any(tap!=px)"));

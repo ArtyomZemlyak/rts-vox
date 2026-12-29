@@ -54,6 +54,37 @@ fn field_at(base:u32,v:vec3<f32>)->vec4<f32> {
     return mix(mix(mix(mat_at(base,b),mat_at(base,b+vec3(1,0,0)),f.x),mix(mat_at(base,b+vec3(0,1,0)),mat_at(base,b+vec3(1,1,0)),f.x),f.y),
         mix(mix(mat_at(base,b+vec3(0,0,1)),mat_at(base,b+vec3(1,0,1)),f.x),mix(mat_at(base,b+vec3(0,1,1)),mat_at(base,b+vec3(1,1,1)),f.x),f.y),f.z);
 }
+// Receiver-relative support of the trilinear density field along a solar ray.
+// Parallel axes either exclude the ray or impose no finite distance bound.
+fn smoke_span(lo:vec3<f32>,hi:vec3<f32>,sun:vec3<f32>)->vec2<f32> {
+    let parallel=abs(sun)<vec3(1.e-8);
+    if any(parallel & ((lo>vec3(0.)) | (hi<vec3(0.)))) {return vec2(0.);}
+    let inv=vec3(1.)/select(sun,vec3(1.),parallel);
+    let a=select(min(lo*inv,hi*inv),vec3(-1.e12),parallel);
+    let b=select(max(lo*inv,hi*inv),vec3(1.e12),parallel);
+    return vec2(max(.25,max(a.x,max(a.y,a.z))),min(b.x,min(b.y,b.z)));
+}
+
+// Average along the occupied extent, not a fixed run of seven taps at the
+// receiver. Keep the calibrated extinction per world unit (0.46 per 9 units).
+fn smoke_transmission(base:u32,origin:vec4<f32>,pos:vec3<f32>,sun:vec3<f32>,
+                      low:vec3<f32>,high:vec3<f32>)->f32 {
+    if sun.y<=0. || origin.w<=0. {return 1.;}
+    let start=pos-origin.xyz;
+    let pad=vec3(.5*origin.w);
+    let segment=smoke_span(low-start-pad,high-start+pad,sun);
+    let chord=segment.y-segment.x;
+    if chord<=0. {return 1.;}
+    let count=u32(clamp(ceil(chord/max(1.,1.45*origin.w)),3.,12.));
+    let stride=chord/f32(count);
+    var sum=0.;
+    for(var j=0u;j<count;j++){
+        let t=segment.x+(f32(j)+.5)*stride;
+        sum+=max(0.,field_at(base,(start+sun*t)/origin.w).w);
+    }
+    return exp(-sum*stride*(.46/9.));
+}
+
 fn field(v:vec3<f32>)->vec4<f32> {return field_at(0u,v);}
 fn hash(q:vec3<i32>)->f32 {
     var h=u32(q.x)*73856093u^u32(q.y)*19349663u^u32(q.z)*83492791u;

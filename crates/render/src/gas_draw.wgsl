@@ -581,15 +581,12 @@ fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f
     return c*select(0.73,1.0,normal.y>0.5);
 }
 fn gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
-    if reg.control.z<0.001 {return 1.0;}
-    let first=(pos+sun*9.0-reg.origin.xyz)/reg.origin.w;
-    let last=(pos+sun*63.0-reg.origin.xyz)/reg.origin.w;
-    // All seven taps lie on this segment. An axis separating the complete
-    // segment from the field proves the shadow is exactly empty.
-    if any(max(first,last)<=vec3(-0.5)) || any(min(first,last)>=vec3(f32(N)+0.5)) {return 1.0;}
-    var density=0.0;
-    for(var j=1;j<=7;j++) {density+=field_at(reg.offsets.x,(pos+sun*f32(j)*9.0-reg.origin.xyz)/reg.origin.w).w;}
-    return exp(-density*0.46);
+    if reg.control.z<.001 {return 1.;}
+    let k=reg.offsets.z;
+    if k+5u>=arrayLength(&gas_bounds) || gas_bounds[k+3u]==0u {return 1.;}
+    let lo=vec3<f32>(vec3(48u-gas_bounds[k],48u-gas_bounds[k+1u],48u-gas_bounds[k+2u]));
+    let hi=vec3<f32>(vec3(gas_bounds[k+3u],gas_bounds[k+4u],gas_bounds[k+5u]));
+    return smoke_transmission(reg.offsets.x,reg.origin,pos,sun,lo*reg.origin.w,hi*reg.origin.w);
 }
 // Two rays on the solar disk leave an alternating pattern in broad
 // penumbras. A cheap visibility check avoids the more expensive plane,
@@ -5537,7 +5534,14 @@ fn past_survey(ro:vec3<f32>,rd:vec3<f32>,d:f32,hit:vec3<f32>)->bool {
     // The annihilation bolt swallows what is behind its core before any
     // light is added (ADR-289).
     if effect_length>0.0 && (p.weapon.x>1.5 || (p.energy_count.x>0.0 && (p.energy_count.w<0.5 || tile_masks.z!=0u))) {
-        bg=vec4(bg.rgb*(1.0-anni_absorb_masked(effect_ro,rd,effect_length,tile_masks.z)),bg.a);
+        let absorber=anni_absorb_masked(effect_ro,rd,effect_length,tile_masks.z);
+        if absorber.x>0. {
+            // Only radiance behind the core is absorbed. Fog in front of a
+            // near bolt covers a shorter segment than fog at the receiver.
+            let front=effect_ro+rd*absorber.y;
+            let air=aerial_haze_factors(front,clip_base,sun,p.sun.w,p.sky,vertical_scale,is_ortho);
+            bg=vec4(bg.rgb-max(vec3(0.),bg.rgb-air.inscatter)*absorber.x,bg.a);
+        }
     }
     if effect_length>0.0 && (p.energy_count.w<0.5 || tile_masks.z!=0u) {
         bg=vec4(bg.rgb+energy_effect_masked(effect_ro,rd,effect_length,tile_masks.z),1.0);
@@ -5578,9 +5582,9 @@ fn past_survey(ro:vec3<f32>,rd:vec3<f32>,d:f32,hit:vec3<f32>)->bool {
             if max(effect_start,max(a.x,max(a.y,a.z)))<min(effect_end,min(b.x,min(b.y,b.z))) {
                 volumes|=bit;
             }
-            let first=rel+sun*9.0;let last=rel+sun*63.0;
-            let pad=reg.origin.w*0.5+2.0;
-            if d>0.0 && !beyond_map && all(max(first,last)>low-vec3(pad)) && all(min(first,last)<high+vec3(pad)) {
+            let pad=vec3(reg.origin.w*0.5+2.0);
+            let span=smoke_span(low-rel-pad,high-rel+pad,sun);
+            if d>0.0 && !beyond_map && sun.y>0. && span.y>span.x {
                 receivers|=bit;
             }
         }

@@ -16,6 +16,19 @@ struct WaterSsrUniform {
 @group(0) @binding(2) var depth:texture_depth_2d;
 @group(0) @binding(6) var normals:texture_2d<f32>;
 @group(0) @binding(12) var<uniform> water_ssr:WaterSsrUniform;
+struct GasRegionDraw {
+    origin:vec4<f32>,
+    source:vec4<f32>,
+    weapon:vec4<f32>,
+    charge:vec4<f32>,
+    control:vec4<f32>,
+    offsets:vec4<u32>,
+};
+struct GasRegions {
+    count:vec4<u32>,
+    regions:array<GasRegionDraw,8>,
+};
+@group(0) @binding(14) var<uniform> gas_regions:GasRegions;
 @group(0) @binding(15) var gi_field:texture_2d_array<f32>;
 @group(0) @binding(17) var hiz_depth:texture_2d<f32>;
 @group(0) @binding(18) var<storage,read> tile_lights:array<vec4<u32>>;

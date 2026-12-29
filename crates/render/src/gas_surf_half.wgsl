@@ -3,6 +3,7 @@
 // `terrain_common.wgsl` and `gas_sampling.wgsl` are prepended by the host.
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(6) var normals: texture_2d<f32>;
+@group(0) @binding(12) var<storage,read> gas_bounds:array<u32>;
 struct GasRegionDraw {
     origin: vec4<f32>,
     source: vec4<f32>,
@@ -26,16 +27,13 @@ fn surf_light_gain_for(charge_w: f32, source_w: f32) -> f32 {
     return radius * radius;
 }
 
-fn surf_gas_shadow_at(reg: GasRegionDraw, pos: vec3<f32>, sun: vec3<f32>) -> f32 {
-    if reg.control.z < 0.001 { return 1.0; }
-    let first = (pos + sun * 9.0 - reg.origin.xyz) / reg.origin.w;
-    let last = (pos + sun * 63.0 - reg.origin.xyz) / reg.origin.w;
-    if any(max(first, last) <= vec3(-0.5)) || any(min(first, last) >= vec3(f32(N) + 0.5)) { return 1.0; }
-    var density = 0.0;
-    for (var j = 1; j <= 7; j++) {
-        density += field_at(reg.offsets.x, (pos + sun * f32(j) * 9.0 - reg.origin.xyz) / reg.origin.w).w;
-    }
-    return exp(-density * 0.46);
+fn surf_gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
+    if reg.control.z<.001 {return 1.;}
+    let k=reg.offsets.z;
+    if k+5u>=arrayLength(&gas_bounds) || gas_bounds[k+3u]==0u {return 1.;}
+    let lo=vec3<f32>(vec3(48u-gas_bounds[k],48u-gas_bounds[k+1u],48u-gas_bounds[k+2u]));
+    let hi=vec3<f32>(vec3(gas_bounds[k+3u],gas_bounds[k+4u],gas_bounds[k+5u]));
+    return smoke_transmission(reg.offsets.x,reg.origin,pos,sun,lo*reg.origin.w,hi*reg.origin.w);
 }
 
 @compute @workgroup_size(8, 8, 1)

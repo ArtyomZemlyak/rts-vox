@@ -148,15 +148,17 @@ fn anni_warp_one(uv:vec2<f32>,e:EnergySource)->vec2<f32> {
 // Annihilation bolt (ADR-289): a dark elongated core that swallows the
 // picture behind it, a cold violet rim, and after the strike a dark
 // implosion that grows and fades. `x` is absorption, `y` the rim.
-fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> {
-    var out=vec2(0.0);let time=e.weapon.y;
+// x absorption, y luminous rim, z camera distance of the strongest absorber.
+fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f32> {
+    var out=vec3(0.0);let time=e.weapon.y;
     if e.beam.w>0.01 {
         // The charge: a small dark sphere growing at the muzzle.
         let r=0.5+e.beam.w*1.6;
         let d=energy_segment(ro,rd,e.beam.xyz,e.beam.xyz,limit);
         if d<3.2*r {
             let u0=(d-1.05*r)/max(0.3*r,1e-4);
-            out.x=max(out.x,(1.0-smoothstep(0.5*r,0.9*r,d))*e.beam.w);
+            let opacity=(1.0-smoothstep(0.5*r,0.9*r,d))*e.beam.w;
+            if opacity>out.x {out.x=opacity;out.z=clamp(dot(e.beam.xyz-ro,rd),0.,limit);}
             out.y=max(out.y,exp(-u0*u0)*e.beam.w);
         }
     }
@@ -169,7 +171,8 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
         if d<3.2*r {
             let pulse=0.85+0.15*sin(time*47.0);
             let u1=(d-1.1*r)/max(0.28*r,1e-4);
-            out.x=max(out.x,1.0-smoothstep(0.55*r*pulse,0.95*r*pulse,d));
+            let opacity=1.0-smoothstep(0.55*r*pulse,0.95*r*pulse,d);
+            if opacity>out.x {out.x=opacity;out.z=clamp(dot(e.energy.xyz-ro,rd),0.,limit);}
             out.y=max(out.y,exp(-u1*u1));
         }
     }
@@ -190,16 +193,18 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
                 let edge=d/r+.37*(folds-.5)+.19*(threads-.5);
                 let filament=1.-smoothstep(.0,.23,abs(edge-1.04));
                 let live=smoothstep(.35,.76,threads*.64+folds*.36);
-                out.x=max(out.x,(1.-smoothstep(.51,1.08,edge))*grow);
+                let opacity=(1.-smoothstep(.51,1.08,edge))*grow;
+                if opacity>out.x {out.x=opacity;out.z=closest_t;}
                 out.y=max(out.y,filament*live*live*grow*.54);
             }
         }
     }
     return out;
 }
-fn anni_absorb_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->f32 {
-    if e.weapon.x<1.5 || e.weapon.x>2.5 {return 0.0;}
-    return anni_core_one(ro,rd,limit,e).x*0.97;
+fn anni_sample_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> {
+    if e.weapon.x<1.5 || e.weapon.x>2.5 {return vec2(0.);}
+    let core=anni_core_one(ro,rd,limit,e);
+    return vec2(core.x*.97,core.z);
 }
 // A torn ionised front outside the imploding core. March a bounded chord
 // in world space with the same depth stop as the bolt. The air breaks
@@ -360,23 +365,21 @@ fn anni_warp_depth(uv:vec2<f32>,dims:vec2<f32>)->vec3<f32> {
 fn anni_warp(uv:vec2<f32>)->vec2<f32> {
     return anni_warp_depth(uv,vec2(1920.0,1080.0)).xy;
 }
-fn anni_absorb(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->f32 {
-    if p.energy_count.w<0.5 {return anni_absorb_one(ro,rd,limit,solo_energy());}
-    var opacity=0.0;
-    for(var i=0u;i<min(u32(p.energy_count.x),24u);i++) {opacity=max(opacity,anni_absorb_one(ro,rd,limit,p.energy_sources[i]));}
-    return opacity;
-}
-fn anni_absorb_masked(ro:vec3<f32>,rd:vec3<f32>,limit:f32,vol_mask:u32)->f32 {
-    if p.energy_count.w<0.5 {return anni_absorb_one(ro,rd,limit,solo_energy());}
+fn anni_absorb_masked(ro:vec3<f32>,rd:vec3<f32>,limit:f32,vol_mask:u32)->vec2<f32> {
+    if p.energy_count.w<0.5 {return anni_sample_one(ro,rd,limit,solo_energy());}
     let count=min(u32(p.energy_count.x),24u);
     var m=vol_mask&((1u<<count)-1u);
-    var opacity=0.0;
+    var hit=vec2(0.);
     while m!=0u {
         let i=firstTrailingBit(m);
         m&=m-1u;
-        opacity=max(opacity,anni_absorb_one(ro,rd,limit,p.energy_sources[i]));
+        let sample=anni_sample_one(ro,rd,limit,p.energy_sources[i]);
+        if sample.x>hit.x || (sample.x==hit.x && sample.y<hit.y) {hit=sample;}
     }
-    return opacity;
+    return hit;
+}
+fn anni_absorb(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->f32 {
+    return anni_absorb_masked(ro,rd,limit,0xffffffu).x;
 }
 fn energy_effect(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->vec3<f32> {
     if p.energy_count.w<0.5 {return energy_effect_one(ro,rd,limit,solo_energy());}

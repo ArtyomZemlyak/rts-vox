@@ -881,7 +881,38 @@ fn submerged_wake_reaches_optics_and_survives_tiling_on_vulkan() {
     let optics =
         &src[src.find("const WAKE_STRIDE:").unwrap()..src.find("fn liquid_light(").unwrap()];
     let solar =
-        &src[src.find("fn capillary_density(").unwrap()..src.find("const WAKE_STRIDE:").unwrap()];
+        &src[src.find("fn capillary_density(").unwrap()..src.find("fn wet_pulse_lobe(").unwrap()];
+    let water = include_str!("../water_pass.wgsl");
+    let regions = &water[water.find("struct GasRegionDraw {").unwrap()
+        ..water.find("@group(0) @binding(14)").unwrap()];
+    let weight = &water
+        [water.find("fn impact_light_weight(").unwrap()..water.find("fn flash_mask(").unwrap()];
+    let pulse =
+        &src[src.find("fn wet_pulse_lobe(").unwrap()..src.find("const WAKE_STRIDE:").unwrap()];
+    let sampling = include_str!("../gas_sampling.wgsl");
+    let smoke =
+        &sampling[sampling.find("fn smoke_span(").unwrap()..sampling.find("fn field(v:").unwrap()];
+    let fixture = format!(
+        r#"
+{regions}
+var<private> gas_regions:GasRegions;
+var<private> blocked:bool;
+const IMPACT_LIGHT_EPSILON:f32=0.00025;
+fn trace_shadow_voxel(ro:vec3<f32>,rd:vec3<f32>,span:f32,actors:bool)->bool {{
+    return !blocked && span>0. && actors;
+}}
+fn field_at(base:u32,v:vec3<f32>)->vec4<f32> {{
+    return vec4(0.,0.,0.,select(.2,0.,base>0u));
+}}
+{weight}
+{pulse}
+{smoke}
+fn flash_case()->vec3<f32> {{
+    let up=vec3(0.,1.,0.);
+    return wet_flashes(vec3(0.),up,up,.25,0.,0.);
+}}
+"#
+    );
     let reader = shaders.add(Shader::from_wgsl(
         format!(
             r#"
@@ -889,10 +920,43 @@ fn submerged_wake_reaches_optics_and_survives_tiling_on_vulkan() {
 @group(0) @binding(1) var<storage,read_write> samples:array<vec4<f32>>;
 {optics}
 {solar}
+{fixture}
 @compute @workgroup_size(8,8)
 fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
     let p=vec2<f32>(id.xy)-vec2(127.5);
     let slot=id.y*256u+id.x;
+    if slot==0u {{
+        gas_regions.count.x=1u;
+        gas_regions.regions[0].control.z=1.;
+        gas_regions.regions[0].source=vec4(0.,12.,0.,20.);
+        let hot=flash_case();
+        gas_regions.regions[0].weapon.x=1.;
+        let plasma=flash_case();
+        gas_regions.regions[0].weapon.x=-1.;
+        let steam=flash_case();
+        gas_regions.regions[0].weapon.x=0.;
+        blocked=true;
+        let hidden=flash_case();
+        blocked=false;
+        gas_regions.regions[0].source.y=-10.;
+        let deep=flash_case();
+        gas_regions.regions[0].source.y=12.;
+        gas_regions.count.x=0u;
+        let quiet=flash_case();
+        samples[262144u]=vec4(hot,plasma.z);
+        samples[262145u]=vec4(length(steam),length(hidden),length(deep),length(quiet));
+        let up=vec3(0.,1.,0.);
+        let high=vec4(0.,123.,0.,2.);
+        let a=vec3(2.,2.,2.);
+        let b=vec3(10.,20.,10.);
+        let pos=vec3(5.,0.,5.);
+        // 20 units of constant density, entirely beyond the old 6.3 m cutoff.
+        let far=smoke_transmission(0u,high,pos,up,a,b);
+        let near=smoke_transmission(0u,high-vec4(0.,115.,0.,0.),pos,up,a,b);
+        let miss=smoke_transmission(0u,high,pos+vec3(13.,0.,0.),up,a,b);
+        let empty=smoke_transmission(1u,high,pos,up,a,b);
+        samples[262146u]=vec4(far,near,miss,empty);
+    }}
     samples[slot]=wake_surface(p*5.,1.);
     samples[slot+65536u]=wake_surface(p*20.,16.);
     samples[slot+131072u]=wake_surface(p*20.,55.);
@@ -1068,7 +1132,7 @@ fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
                 pass.dispatch_workgroups(32, 32, 1);
             }
         }
-        let bytes = 4 * 65536 * 16;
+        let bytes = (4 * 65536 + 3) * 16;
         let out = mk(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
         let staging = mk(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ);
         let readback = device.create_bind_group(
@@ -1097,6 +1161,16 @@ fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
     };
     let calm = sample(false, false);
     let (still, distribution) = calm.split_at(3 * 65536);
+    let (distribution, checks) = distribution.split_at(65536);
+    let [r, g, b, plasma] = checks[0];
+    println!("surface pulse and smoke chord {checks:?}");
+    assert!(r.is_finite() && r > g && g > b && b > 0. && plasma > b);
+    assert_eq!(checks[1], [0.; 4], "steam/hidden/submerged/quiet");
+    let [far, near, miss, empty] = checks[2];
+    let expected = (-20f32 * 0.2 * 0.46 / 9.).exp();
+    assert!((near - expected).abs() < 1e-5 && (far - near).abs() < 1e-5);
+    assert_eq!([miss, empty], [1., 1.]);
+
     assert!(still.iter().flatten().all(|x| *x == 0.));
     let mut moments = [0.0f64; 4];
     for pixel in distribution {
