@@ -65,7 +65,7 @@ impl Route {
             (Some(a), Some(b)) => (a, b),
             (None, None) if window.is_some() => {
                 let mut a = lo;
-                a[1 - axis] = (lo[1 - axis] + hi[1 - axis]) / 2;
+                a[1 - axis] = lo[1 - axis] + (hi[1 - axis] - lo[1 - axis]) / 2;
                 let mut b = a;
                 b[axis] = hi[axis] - 1;
                 (a, b)
@@ -110,17 +110,23 @@ impl Route {
             }
     }
 
-    // The nominal line chooses a column for the wet checkpoint. Only Move
-    // determines the actual trajectory, which may steer around obstacles.
-    fn on_line(self, at: Point) -> Option<usize> {
-        let t = self.progress(at);
-        let n = self.progress(self.to);
+    // Signed transverse distance to the rounded centre line. Endpoints
+    // are nonnegative, but a long diagonal can overflow a 32-bit product.
+    fn line_offset(self, at: Point) -> Option<(usize, i32)> {
+        let t = i64::from(self.progress(at));
+        let n = i64::from(self.progress(self.to));
         let side = 1 - self.axis;
         if !(0..=n).contains(&t) {
             return None;
         }
-        let lane = (self.from[side] * (n - t) + self.to[side] * t + n / 2) / n;
-        (lane == at[side]).then_some(t as usize)
+        let lane =
+            (i64::from(self.from[side]) * (n - t) + i64::from(self.to[side]) * t + n / 2) / n;
+        Some((t as usize, lane as i32 - at[side]))
+    }
+
+    fn on_line(self, at: Point) -> Option<usize> {
+        let (progress, offset) = self.line_offset(at)?;
+        (offset == 0).then_some(progress)
     }
 }
 
@@ -143,6 +149,94 @@ fn wet_span(line: &[bool]) -> Result<(usize, usize), String> {
         return Err("no initial liquid across the requested line".into());
     }
     Ok(best)
+}
+
+// The seeded line chooses a channel, not the vehicle trajectory. Count
+// actual contacts only while that line lies under the transverse footprint.
+// Repeated ticks at the same coordinate must not turn a puddle into a ford.
+struct Crossing {
+    start: usize,
+    stations: Vec<u8>, // unseen, traversed dry/off-line, traversed wet
+    // These counters cover the entire CSV, including runoff and other pools.
+    all_wet: Option<(u32, u32)>,
+    wet_ticks: u32,
+    entry: Option<u32>,
+    previous: bool,
+    pending: Option<(u32, Vec<u8>)>,
+    saved: Option<u32>,
+    exit: Option<u32>,
+}
+
+impl Crossing {
+    fn new(a: usize, b: usize) -> Self {
+        Self {
+            start: a,
+            stations: vec![0; b - a],
+            all_wet: None,
+            wet_ticks: 0,
+            entry: None,
+            previous: false,
+            pending: None,
+            saved: None,
+            exit: None,
+        }
+    }
+
+    // Only keep the middle snapshot once the next sample is also wet.
+    // A dry stone invalidates this candidate and allows another attempt.
+    fn observe(
+        &mut self,
+        tick: u32,
+        sample: Option<(usize, i32)>,
+        footprint: std::ops::Range<i32>,
+        wet: bool,
+        snapshot: impl FnOnce() -> Vec<u8>,
+    ) -> Option<Vec<u8>> {
+        if wet {
+            self.all_wet.get_or_insert((tick, tick)).1 = tick;
+            self.wet_ticks += 1;
+        }
+        let n = self.stations.len();
+        let contact = sample.and_then(|(progress, offset)| {
+            let i = progress.checked_sub(self.start)?;
+            let station = self.stations.get_mut(i)?;
+            let hit = wet && footprint.contains(&offset);
+            *station = (*station).max(if hit { 2 } else { 1 });
+            hit.then_some(i)
+        });
+        let Some(i) = contact else {
+            self.previous = false;
+            self.pending = None;
+            return None;
+        };
+        let bank = n.div_ceil(3);
+        if i < bank {
+            self.entry.get_or_insert(tick);
+        }
+        let confirmed = self.pending.take().map(|(save, data)| {
+            self.saved = Some(save);
+            data
+        });
+        // Keep the last qualifying contact in the exit third. Later runoff
+        // outside the interval or footprint only changes the global counters.
+        if self.saved.is_some_and(|mid| mid < tick) && i >= n - bank {
+            self.exit = Some(tick);
+        }
+        if self.saved.is_none() && self.entry.is_some() && self.previous && i >= n / 2 {
+            self.pending = Some((tick, snapshot()));
+        }
+        self.previous = true;
+        confirmed
+    }
+
+    fn proof(&self) -> Option<(u32, u32, u32)> {
+        let (entry, save, exit) = (self.entry?, self.saved?, self.exit?);
+        // Require both outer thirds in order and a wet majority among
+        // distinct sampled positions. Allow skips from speed and small rocks.
+        let wet = self.stations.iter().filter(|&&s| s == 2).count();
+        let dry = self.stations.iter().filter(|&&s| s == 1).count();
+        (entry < save && save < exit && wet > dry).then_some((entry, save, exit))
+    }
 }
 
 // Use the same validator as scene construction at both banks. The only
@@ -334,7 +428,9 @@ pub(super) fn run(
         ));
     }
     let (a, b) = wet_span(&line)?;
-    let centre = ((a + b) / 2) as i32;
+    let mut crossing = Crossing::new(a, b);
+    let side = 2 * (1 - route.axis);
+    let footprint = lo[side]..hi[side];
     println!(
         "scene={path:?} terrain={key:016x} ground={ground} original_battle={battle} \
               probe={id}:{kind:?} start={start:?} goal={goal:?} route={route:?} \
@@ -362,10 +458,6 @@ pub(super) fn run(
     )
     .map_err(io_error)?;
     let mut rows = Vec::new();
-    let mut mid = None;
-    let mut first = None;
-    let mut last = 0;
-    let mut wet = 0;
     let mut reached = false;
     for tick in 0..=route.limit {
         if tick != 0 {
@@ -389,15 +481,14 @@ pub(super) fn run(
         if row.tick != tick || (tick == 0 && row.liquid > 0) {
             return Err(format!("invalid clock or wet spawn {row:?}"));
         }
-        if row.liquid > 0 {
-            let progress = route.progress([x, z]);
-            first.get_or_insert(tick);
-            last = tick;
-            wet += 1;
-            if mid.is_none() && wet > 1 && (centre..b as i32).contains(&progress) {
-                fs::write(&file, sim.snapshot()).map_err(io_error)?;
-                mid = Some(tick);
-            }
+        if let Some(bytes) = crossing.observe(
+            tick,
+            route.line_offset([x, z]),
+            footprint.clone(),
+            row.liquid > 0,
+            || sim.snapshot(),
+        ) {
+            fs::write(&file, bytes).map_err(io_error)?;
         }
         // No destination clearing by the probe. Require the original goal
         // within the vehicle's own arrival radius plus integer quantization.
@@ -411,22 +502,19 @@ pub(super) fn run(
     }
     log.flush().map_err(io_error)?;
     let end = sim.tick;
-    let (entry, mid) = first
-        .zip(mid)
-        .filter(|&(entry, save)| {
-            reached
-                && entry < save
-                && save < last
-                && rows[save as usize - 1].liquid > 0
-                && rows[save as usize + 1].liquid > 0
-        })
-        .ok_or_else(|| {
+    let wet = crossing.wet_ticks;
+    let (channel_entered, mid, channel_last_wet) =
+        crossing.proof().filter(|_| reached).ok_or_else(|| {
             format!(
-                "incomplete crossing: reached={reached} first={first:?} mid={mid:?} \
-                              last={last} wet={wet} end={end} at={:?}",
+                "incomplete crossing: reached={reached} span={a}..{b} first={:?} mid={:?} \
+             last={:?} wet={wet} end={end} at={:?}",
+                crossing.entry,
+                crossing.saved,
+                crossing.exit,
                 rows.last().unwrap().at
             )
         })?;
+    let (entered, last_wet) = crossing.all_wet.ok_or("missing water contacts")?;
     let tail = sim.state_hash();
     drop(sim);
 
@@ -454,14 +542,19 @@ pub(super) fn run(
     }
     let result = format!(
         "{kind:?} terrain={key:016x} start={start:?} goal={goal:?} \
-        entered={} wet_save={mid} last_wet={last} wet_ticks={wet} arrived={end} \
-        units={initial} restored_tail={tail:016x} workers=1\n",
-        entry
+        entered={entered} wet_save={mid} last_wet={last_wet} wet_ticks={wet} arrived={end} \
+        units={initial} restored_tail={tail:016x} workers=1 \
+        channel_entered={channel_entered} channel_last_wet={channel_last_wet} \
+        seeded_span_dm={a}..{b}\n"
     );
     fs::write(dir.join("verified.txt"), &result).map_err(io_error)?;
     print!("{result}");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "crossing_tests.rs"]
+mod crossing_tests;
 
 #[cfg(test)]
 mod tests {

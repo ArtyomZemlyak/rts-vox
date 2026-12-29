@@ -106,22 +106,29 @@ def _clearance(p, heights, rows, routes):
                                offset=offset).astype(np.int32, copy=False)
         if y.min() < 1 or y.max() >= p["size"][1]:
             raise ValueError(f"Ground outside world at {rect}")
-        water = np.zeros_like(y)
-        top = y.copy()
+        # A ford admits the two layers immediately above each local bed.
+        # Union their occupancy independently of box order and overlap.
+        if mode != "dry":
+            lower = np.zeros_like(y, dtype=bool)
+            upper = np.zeros_like(y, dtype=bool)
         for a, bottom, c, r, end, b, material, *_ in rows:
             if not _overlap(rect, (a, c, r, b)):
                 continue
             if material != 11 or mode == "dry":
                 raise ValueError(f"Occupied route at {rect}")
             part = np.s_[max(c, z)-z:min(b, w)-z, max(a, x)-x:min(r, u)-x]
-            water[part] += np.maximum(0, end-np.maximum(bottom, y[part]))
-            np.maximum(top[part], end, out=top[part])
+            bed = y[part]
+            if np.any(end > bed + 2):
+                raise ValueError(f"Ford depths outside 1..2 dm at {rect}")
+            lower[part] |= (bottom <= bed) & (bed < end)
+            upper[part] |= (bottom <= bed + 1) & (bed + 1 < end)
         if mode == "dry":
             if y.max() != y.min():
                 raise ValueError(f"Dry route is not level at {rect}")
             continue
-        if np.any(top-y != water):
+        if np.any(upper & ~lower):
             raise ValueError(f"Discontinuous water above the bed at {rect}")
+        water = np.add(lower, upper, dtype=np.int32)
         if mode == "ford_x":
             water, y = water.T, y.T
         lanes = water.max(axis=0)
