@@ -283,6 +283,25 @@ fn pt_ground(m: u32, pos: vec3<f32>, n: vec3<f32>, distance_dm: f32) -> PtSurfac
     }
     let influence = max(max(road, shore), max(apron, max(rock, max(forest, grass))));
     scan = mix(scan, biome_scan, trust * (0.50 + 0.50 * influence));
+    // A secondary cone sees the compacted bed and its broken margins.
+    // Only hits inside the service footprint need the extra gravel scan.
+    // Fine tread, live marks and normal relief remain primary-only.
+    if survey_layers >= 13u && p.world_quality.z > 1.5 && up_y > .70 {
+        let work = textureSampleLevel(path_survey, path_pbr_sampler, uv, 12, 0.);
+        if max(work.r, max(work.g*work.b, work.a)) > .002 {
+            let floodplain = max(succession.g, succession.b);
+            let support = smoothstep(.70, .95, up_y);
+            let route = service_route(work, support, .5, .5, 0., 1.-.42*floodplain);
+            if max(route.hard, max(route.edge, route.run)) > .001 {
+                // The camera projects layer 4 on a 2.3 m tile rotated by 37 degrees.
+                let at = vec2(xy.x*.7986355-xy.y*.601815, xy.x*.601815+xy.y*.7986355);
+                let gravel = pt_scan(4u, at, 23., width);
+                // Mean exposure and sorting instead of sub-cone noise at each bounce.
+                let coating = service_bed(scan, gravel, route, .87, .5, .505, .57, 0., .22, floodplain);
+                scan = mix(scan, vec4(coating.material.rgb, clamp(coating.material.w, .31, .94)), trust);
+            }
+        }
+    }
     let hue = valley_pigment(scan.rgb, field, plant, biome, land, succession, rock, trust * field_weight);
     return PtSurface(hue, scan.w, 0., vec3(0.));
 }

@@ -252,3 +252,69 @@ fn valley_pigment(rgb: vec3<f32>, field: vec4<f32>, plant: vec4<f32>,
     let reflected = balanced * (1.0 - cover - flint) + value * (cover * leaf + flint * mineral);
     return min(vec3(0.96), mix(rgb, reflected, clamp(permeability, 0., 1.)));
 }
+
+// Service routes carry the same compacted fines and sorted aggregate in
+// the camera and secondary rays. Inputs are the filtered layer 12 of the
+// survey and linear TPBR (albedo, roughness). No dependence on live stamps.
+struct ServiceRoute {
+    distance_dm: vec2<f32>,
+    age: vec2<f32>,
+    lanes: vec2<f32>,
+    run: f32,
+    edge: f32,
+    hard: f32,
+    wear: f32,
+};
+
+fn service_route(work: vec4<f32>, support: f32, swale: f32, valley: f32,
+    ragged: f32, remnant: f32) -> ServiceRoute {
+    let d = (1. - work.rg) * 64.;
+    let wear = clamp(.61*swale + .39*valley + .51*ragged, 0., 1.);
+    let apron = 1. - mix(.48, .16, wear) * smoothstep(.43, 1., work.a);
+    let age = vec2(apron, work.b) * support;
+    let lanes = (1. - smoothstep(vec2(19.), vec2(49.), d + vec2(26.*ragged + 8.*(swale-.5)))) * age;
+    let run = 1. - (1.-lanes.x)*(1.-lanes.y);
+    let rims = smoothstep(vec2(22.), vec2(41.), d) * (1.-smoothstep(vec2(42.), vec2(62.), d)) * age;
+    let stone = work.a * (1. + .75*ragged + .42*(swale-.5)) * support;
+    let hard = smoothstep(.11, 1.14, stone) * remnant;
+    return ServiceRoute(d, age, lanes, run, max(rims.x, rims.y), hard, wear);
+}
+
+struct ServiceBed {
+    material: vec4<f32>,
+    aggregate: f32,
+    churn: f32,
+};
+
+fn service_bed(base: vec4<f32>, gravel: vec4<f32>, route: ServiceRoute,
+    exposed: f32, chips: f32, grade: f32, decay: f32, ragged: f32,
+    scraped: f32, floodplain: f32) -> ServiceBed {
+    let run = route.run * exposed;
+    let shoulder = route.edge * exposed * (1. - route.run*.61);
+    let band = max(route.hard*(.38+.39*route.wear), run*.71) + .64*shoulder;
+    let grit = clamp(min(1., band)*(.83+.35*chips+.65*ragged), 0., 1.)
+        * (1.-.33*floodplain*(1.-route.run));
+    let settled = clamp(.61*route.hard + .34*run, 0., 1.);
+    let compact = base.rgb * mix(vec3(1.), vec3(.69,.66,.64), settled);
+
+    // Dust retains the value variation of the soil below it. Gravel colour,
+    // normal detail, occlusion and roughness share the exposed stone fraction.
+    let value = min(.29, dot(base.rgb, vec3(.2126,.7152,.0722)));
+    let soil = mix(vec3(1.22,.94,.68)*value, base.rgb, .28);
+    let fines = mix(vec3(.055,.041,.030), vec3(.222,.154,.095), grade);
+    let dust = mix(fines, soil, .58);
+    let shale = mix(vec3(.78,.76,.74), vec3(.93,.83,.72), floodplain);
+    let pallor = mix(vec3(.82,.71,.64), shale, route.hard);
+    let fraction = clamp(.21+.45*chips+.29*shoulder-.15*run, .12, .91);
+    let crushed = mix(dust, gravel.rgb*pallor, fraction) * (1.16-.46*decay);
+    let aggregate = grit * fraction;
+    let rough = mix(base.w, gravel.w, aggregate);
+
+    // Scraped silt and dry, raised shoulders within the traffic envelope.
+    let strip = clamp(.91*route.hard+.65*run+.49*shoulder, 0., 1.);
+    let churn = strip * scraped;
+    let tail = smoothstep(.15, .80, shoulder*(.81+.72*ragged)) * (1.-scraped);
+    let load = mix(vec3(.84,.80,.77), vec3(.46,.51,.55), scraped);
+    let rgb = mix(compact, crushed, grit) * mix(vec3(1.), load, strip) * (1.+.18*tail);
+    return ServiceBed(vec4(rgb, rough-.09*churn+.08*tail), aggregate, churn);
+}

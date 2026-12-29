@@ -122,6 +122,11 @@ fn path_lighting_scans_are_guarded_by_layer_counts_and_live_damage() {
     before("p.terrain_pbr.x < 0.5 || layers < 12u", "pt_scan(layer,");
     before("p.world_quality.x < 0.5", "pt_scan(layer,");
     before("survey_layers < 6u", "textureSampleLevel(path_survey,");
+    before("survey_layers >= 13u", "path_pbr_sampler, uv, 12,");
+    before("if trust <= 0.001", "path_pbr_sampler, uv, 12,");
+    before("path_pbr_sampler, uv, 12,", "service_route(");
+    before("service_route(", "service_bed(");
+    before("service_bed(", "valley_pigment(");
     before("survey_layers >= 23u", "path_pbr_sampler, uv, 22,");
     before("survey_layers >= 24u", "path_pbr_sampler, uv, 23,");
     before("if trust <= 0.001", "path_pbr_sampler, uv, 23,");

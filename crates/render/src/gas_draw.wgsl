@@ -3071,52 +3071,49 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         let work=survey_at(xy,12);
         if max(work.r,max(work.g*work.b,work.a))>.002 && n.y>.68 {
             let on_ground=smoothstep(.70,.95,n.y)*in_play;
-            let d=(1.-work.rg)*64.;
-            // Compacted gravel keeps a faint tread path through each apron.
-            // A joint in the hardstand must not erase the approach.
-            let wear=clamp(.61*swale+.39*valley+ragged*.51,0.,1.);
-            let apron=1.-mix(.48,.16,wear)*smoothstep(.43,1.,work.a);
-            let age=vec2(apron,work.b)*on_ground;
-            let lanes=(1.-smoothstep(vec2(19.),vec2(49.),d+vec2(26.*ragged+8.*(swale-.5))))*age;
-            yard_run=1.-(1.-lanes.x)*(1.-lanes.y);
-            let rims=smoothstep(vec2(22.),vec2(41.),d)*(1.-smoothstep(vec2(42.),vec2(62.),d))*age;
-            let grit_edge=max(rims.x,rims.y);
+            // The apron and haul lanes retain their surveyed clearance.
             let decay=smoothstep(.22,.74,.57*valley+.28*swale+.16*broken+.45*ragged);
-            let stone=work.a*(1.+ragged*.75+.42*(swale-.5))*on_ground;
-            // Hardstands keep their actual vegetation clearance. The visible
-            // gravel survives unevenly where wheels turn, sand drifts or
-            // the older wash reaches the yard. Keep the two haul lanes legible.
+            // Sand drifts, weathering and older washes interrupt the surface.
             let weathering=saturate(.31+.39*shingle+.48*sediment+.24*decay+.94*ragged);
             let remnant=mix(1.,.84*weathering+.16,floodplain);
-            let hard=smoothstep(.11,1.14,stone)*remnant;
-            let yard_shoulder=grit_edge*(1.-yard_run*.61);
-            let gravel_band=clamp(max(hard*(.38+.39*wear),yard_run*.71)+.64*yard_shoulder,0.,1.);
+            let route=service_route(work,on_ground,swale,valley,ragged,remnant);
+            yard_run=route.run;
+            let hard=route.hard;
+            let age=route.age;
+            let lanes=route.lanes;
             let scale=1./23.;
             let gravel_uv=rot_anti_tile(xy)*scale;
             let slag=sample_pbr_layer_broken(4u,gravel_uv,rot_anti_tile(derivs.dpos_dx.xz)*scale,
                 rot_anti_tile(derivs.dpos_dy.xz)*scale,1.-valley,footprint);
             let chips=smoothstep(.27,.75,slag.height+.59*ragged);
             let grade=saturate(.6*swale+.49*broken+.28*valley+.28*ragged-.18);
-            let fines=mix(vec3(.055,.041,.030),vec3(.222,.154,.095),grade);
-            let shale=mix(vec3(.78,.76,.74),vec3(.93,.83,.72),floodplain);
-            let pallor=mix(vec3(.82,.71,.64),shale,hard);
-            let chip_mix=clamp(.21+.41*chips+.29*yard_shoulder-.19*yard_run,.12,.91);
-            let crushed=mix(fines,slag.albedo*pallor,chip_mix)*(1.16-.46*decay);
-            let grit=clamp(gravel_band*(.83+.35*chips+.65*ragged),0.,1.)*
-                (1.-.33*floodplain*(1.-yard_run));
-            // Retain the former channel and dark mineral colour under traffic.
-            let settled=clamp(.61*hard+.34*yard_run,0.,1.);
-            let compact=mix(s.albedo,s.albedo*vec3(.69,.66,.64),settled);
-            s.albedo=mix(compact,crushed,grit);
+            // Read burial across beds (7 m), pockets (1.6 m) and the
+            // filtered scan. Never put a high-frequency mask on the ruts.
+            let high=mix(slag.height,.5,smoothstep(1.,5.,footprint));
+            let refill=smoothstep(.39,.72,.51*swale+.31*(1.-broken)+.18*high);
+            // Limit the broadened edge to half the track spacing and
+            // conserve contrast per area once the footprint exceeds 1 dm.
+            let feather=min(footprint,8.);
+            let imprint=(1.-.81*refill)*(8./(8.+max(0.,footprint-1.)));
+            // Let existing root litter and sediment show through on the
+            // soft margin, preserving the hardstand and physical clearances.
+            let fringe=route.edge*(1.-route.run);
+            let visible=1.-(1.-hard)*(.39*refill+.43*litter*fringe);
+            let yard_fines=clamp(.21+.41*valley+.48*swale+.35*ragged+.08*(flake-.5),0.,1.);
+            let scraped=smoothstep(.35,.76,1.-yard_fines+.26*(chips-.5));
+            let coating=service_bed(vec4(s.albedo,s.roughness),vec4(slag.albedo,slag.roughness),
+                route,visible,chips,grade,decay,ragged,scraped,floodplain);
+            let aggregate=coating.aggregate;
+            s.albedo=coating.material.rgb;
             let normals=inv_rot_anti_tile(vec2(slag.normal_xy.x,-slag.normal_xy.y));
-            s.normal=safe_direction(s.normal+vec3(normals.x,0.,normals.y)*grit*(1.17-.43*hard));
-            s.roughness=mix(s.roughness,slag.roughness,grit);
-            s.ao*=mix(1.,slag.ao,grit);
+            s.normal=safe_direction(s.normal+vec3(normals.x,0.,normals.y)*aggregate*(1.17-.43*hard));
+            s.roughness=coating.material.w;
+            s.ao*=mix(1.,slag.ao,aggregate);
 
-            let ax=d+vec2(wander*1.58,2.4*(broken-.5)+5.7*(valley-.5));
+            let ax=route.distance_dm+vec2(wander*1.58,2.4*(broken-.5)+5.7*(valley-.5));
             let offset_rut=ax-vec2(13.6,14.4);
             let dist=abs(offset_rut);
-            let track_cut=(1.-smoothstep(vec2(1.82),vec2(5.16+footprint),dist+vec2(ragged)))*age;
+            let track_cut=(1.-smoothstep(vec2(1.82),vec2(5.16+feather),dist+vec2(ragged)))*age;
             let passage=.3*swale+.27*broken+.33*valley+.16*flake+.43*ragged;
             let polish=smoothstep(.33,.74,passage);
             // The through route carries a wider chassis. Old service
@@ -3125,39 +3122,28 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             let pad_weight=vec2(.75,.85)*track_cut*strength;
             let cut=1.-(1.-pad_weight.x)*(1.-pad_weight.y);
             let age_offset=abs(ax-vec2(20.3-7.*(valley-.5),9.2+11.8*(swale-.5)));
-            let slip=1.-smoothstep(vec2(1.8),vec2(5.1+footprint),age_offset+vec2(1.75*ragged));
+            let slip=1.-smoothstep(vec2(1.8),vec2(5.1+feather),age_offset+vec2(1.75*ragged));
             let erased=saturate(slip.x*lanes.x*.61+slip.y*lanes.y*.78)*(1.-polish)*(.2+.42*broken);
-            let tread_pad=mix(cut*(.54+.46*grade),1.,erased);
-            let lip=(1.-smoothstep(vec2(.52),vec2(2.4+footprint),abs(dist-vec2(5.))))*strength;
+            let tread_pad=mix(cut*(.54+.46*grade),1.,erased)*imprint;
+            let lip=(1.-smoothstep(vec2(.52),vec2(2.4+feather),abs(dist-vec2(5.))))*strength*imprint;
             let torn=max(lip.x,lip.y)*(.63+.44*grade);
-            let rise=saturate(.36*grit_edge*torn+.48*torn+.34*grit_edge*chips);
+            let rise=saturate(.36*route.edge*torn+.48*torn+.34*route.edge*chips*visible);
             s.albedo*=mix(vec3(1.),vec3(.48,.41,.36),tread_pad)*(1.+rise*.35);
             s.normal=safe_direction(mix(s.normal,n,tread_pad*.45));
-            s.roughness=clamp(s.roughness+.04*rise-.18*tread_pad,.31,.93);
+            s.roughness=clamp(s.roughness+.04*rise-.18*tread_pad,.31,.94);
             s.ao*=1.-.13*tread_pad;
             if min(dist.x,dist.y)<10. && footprint<3. {
                 let step=vec2(4.,0.);
                 let du=survey_at(xy+step,12).rg-survey_at(xy-step,12).rg;
                 let dv=survey_at(xy+step.yx,12).rg-survey_at(xy-step.yx,12).rg;
-                let slope=strength*sign(offset_rut)*(smoothstep(vec2(.5),vec2(3.1),dist)
+                let slope=strength*imprint*sign(offset_rut)*(smoothstep(vec2(.5),vec2(3.1),dist)
                     -smoothstep(vec2(3.1),vec2(6.7),dist))*(1.-smoothstep(.75,3.,footprint));
                 s.normal=safe_direction(s.normal+vec3(dot(du,slope),0.,dot(dv,slope))*2.07);
             }
-            // Only within the old traffic envelope. Where the stone
-            // breaks through, a dry high shoulder borders patches of
-            // compacted, cooler silt. Vary at 25 m, 7 m and aggregate scale.
-            let yard_fines=clamp(.21+.41*valley+.48*swale+.35*ragged+.08*(flake-.5),0.,1.);
-            let scraped=smoothstep(.35,.76,1.-yard_fines+.26*(chips-.5));
-            let quarry_edge=grit_edge*(1.-.6*yard_run);
-            let strip=clamp(.91*hard+.65*yard_run+.49*quarry_edge,0.,1.);
-            let churn=strip*scraped;
-            let grit_tail=smoothstep(.15,.80,quarry_edge*(.81+.72*ragged))*(1.-scraped);
-            let bed_load=mix(vec3(.84,.80,.77),vec3(.46,.51,.55),scraped);
-            s.albedo*=mix(vec3(1.),bed_load,strip)*(1.+.18*grit_tail);
-            s.roughness=clamp(s.roughness-.09*churn+.08*grit_tail,.31,.94);
+            // Preserve the wider drainage mask independently of the visible tread.
             let repair=smoothstep(.41,.70,grade*.73+.47*slag.height+.42*ragged-.23);
             let puddled=hard*(1.-repair)*smoothstep(.59,.87,1.-valley+.39*ragged);
-            wet_rut=tread_pad+.74*puddled+.53*churn;
+            wet_rut=tread_pad+.74*puddled+.53*coating.churn;
             yard_run=max(yard_run,saturate(hard*1.16));
         }
     }
