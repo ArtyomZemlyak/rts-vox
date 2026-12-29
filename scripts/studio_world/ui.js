@@ -610,6 +610,7 @@
       return c;
     }
     function preview() {
+      let reason="";
       const q=hovered;
       if (pan || space || (gesture && gesture.type==="nav")) {
         bridge.cursor(null);
@@ -620,12 +621,15 @@
       } else if (!q || kind==="erase") {
         bridge.cursor(null);
       } else if (kind==="place") {
-        bridge.cursor(place(q));
+        reason=bridge.cursor(place(q));
       } else if (gesture?.type==="stroke") {
         bridge.cursor({...gesture.command,points:gesture.command.points.slice()});
       } else {
         bridge.cursor(stroke(level(q),[coord(q)]));
       }
+      const status=el("siteMessage");
+      write(status,reason || "");
+      status.hidden=!reason;
     }
     function locate(q) {
       hovered=q;
@@ -992,6 +996,12 @@
     el("cancel").onclick=endDraft;
     el("back").onclick=popPoint;
     el("fold").onclick=fold;
+    function switchZones() {
+      const visible=el("zones").getAttribute("aria-pressed")!=="true";
+      on(el("zones"),visible);
+      bridge.protectedAreas(visible);
+    }
+    el("zones").onclick=switchZones;
     el("pan").onclick=()=>hand(true);
     el("draw").onclick=()=>hand(false);
     el("top").onclick=()=>camera(()=>bridge.top());
@@ -1054,6 +1064,7 @@
       else if (key==="KeyI") run=fold;
       else if (key==="KeyF") run=()=>camera(()=>bridge.home());
       else if (key==="KeyG") run=()=>camera(()=>bridge.top());
+      else if (key==="KeyL") run=switchZones;
       else if (key==="BracketLeft" || key==="BracketRight") run=()=>adjust(key==="BracketLeft"?-1:1);
       else if (/^Digit[1-7]$/.test(key)) run=()=>choose(tools[Number(key.slice(-1))-1][0]);
       else if (key==="Backspace" && draft) run=popPoint;
