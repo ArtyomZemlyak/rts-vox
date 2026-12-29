@@ -176,6 +176,12 @@ pub(super) fn position(sim: &BlastRange, p: &Particle, age: f32, raw: Vec3) -> O
 }
 
 impl Effects {
+    // Single-vehicle diagnostic only. No effect state or replay cursor changes.
+    pub(crate) fn profile_wake(sim: &BlastRange) -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var("RTS_VOX_PROFILE_WAKE").as_deref() == Ok("1"))
+            && sim.units.len() == 1 && sim.battle_mode()
+    }
     /// Matches the leading ordnance slots in publish_surface. Keep the
     /// physical contact height here even though analytic rings only need XZ.
     pub(crate) fn shell_splashes(&self, now: f32) -> impl Iterator<Item=render::gas::water_waves::Impact> + '_ {
@@ -235,6 +241,7 @@ impl Effects {
                 _ => {}
             }
         }
+        let timeline_slots = rings;
         // A negative radius identifies a live cushion in spare surface slots.
         // Old dust travels independently. A luminous trail must never follow it.
         // Hover units skimming over water emit crisp downdraft ripples into spare
@@ -267,6 +274,22 @@ impl Effects {
                     rings += 1;
                 }
             }
+        }
+        if Self::profile_wake(sim) && self.timeline.tick == Some(sim.tick) {
+            // capture() stamps particles at the beginning of this tick.
+            // Count retained history separately from fresh contacts.
+            let born = timeline::seconds(sim.tick, 0.0);
+            let spray = self.particles.iter()
+                .filter(|p| matches!(p.motion, Motion::Spray) && p.born == born)
+                .count();
+            let events = |kind| self.timeline.events.iter()
+                .filter(|e| e.tick == sim.tick && e.kind == kind)
+                .count();
+            println!(
+                "WAKE_FX tick={} sampled={} pulse={} history={} wake_new={} spray_new={} splash_new={}",
+                sim.tick, u8::from(self.last_dust_tick == Some(sim.tick)), rings - timeline_slots,
+                timeline_slots, events(Kind::Wake), spray, events(Kind::Splash)
+            );
         }
     }
     pub(super) fn water_impact(
@@ -397,7 +420,11 @@ impl Effects {
             if has_recent_wake || remaining < 4 || !hull_wake_speed(speed) {
                 return 0;
             }
+            let before = self.particles.len();
             self.splash(surface, heading * speed.signum(), now, false);
+            if Self::profile_wake(sim) {
+                println!("WAKE_SPRAY tick={} radial=0 contact={}", sim.tick, self.particles.len() - before);
+            }
             return 4;
         }
         if !has_recent_wake {
@@ -432,6 +459,9 @@ impl Effects {
             );
             self.particles.last_mut().unwrap().motion = Motion::Spray;
             emitted += 1;
+        }
+        if Self::profile_wake(sim) {
+            println!("WAKE_SPRAY tick={} radial={emitted} contact=0", sim.tick);
         }
         emitted
     }

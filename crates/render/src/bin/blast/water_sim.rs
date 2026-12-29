@@ -320,6 +320,7 @@ pub(super) struct WaterSimInput {
     pub reset: bool,
     pub ring_live: [bool; 2],
     pub frame_seq: u64,
+    profile_tick: Option<u32>,
     pub sim_time: f32,
     pub sim_dt: f32,
     pub ring0: RingSnapshot,
@@ -334,6 +335,7 @@ impl Default for WaterSimInput {
             reset: true,
             ring_live: [false, false],
             frame_seq: 0,
+            profile_tick: None,
             sim_time: 0.0,
             sim_dt: 0.0,
             ring0: RingSnapshot::default(),
@@ -447,6 +449,17 @@ fn unit_wake(
     Some((wake, is_hover))
 }
 
+// Read the packed page after application of the ordinary emitter budgets.
+fn wake_counts(impulses: &[WaterImpulse]) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for imp in impulses {
+        if let Some(n) = counts.get_mut(imp.vel_meta.z as usize) {
+            *n += 1;
+        }
+    }
+    counts
+}
+
 /// Collect blast splashes, moving-unit Kelvin V-wakes, camera focus rings, and
 /// toroidal wet masks from authoritative read-only simulation state.
 #[allow(clippy::too_many_arguments)]
@@ -466,6 +479,10 @@ fn collect_water_sim_input(
         out.sim_dt = 0.0;
         return;
     };
+    out.profile_tick = (fire::Effects::profile_wake(&scene.sim)
+        && scene.out.is_some() && !scene.paused && !scene.realtime
+        && scene.frame > 0 && scene.frame < scene.finish && water_study.is_none())
+        .then_some(scene.sim.tick);
     let optical = *mood != Mood::Legacy
         && models.is_none_or(|m| m.0)
         && gas.params.world_quality.w > 0.5
@@ -473,6 +490,9 @@ fn collect_water_sim_input(
         && (gas.params.look.y as u32) == 0;
 
     if !optical {
+        if let Some(tick) = out.profile_tick {
+            println!("WAKE_INPUT frame={} tick={tick} optical=0", scene.frame);
+        }
         state.last_sim_time = None;
         state.ring0_origin = None;
         state.ring1_origin = None;
@@ -714,6 +734,15 @@ fn collect_water_sim_input(
     out.sim_time = sim_time;
     out.sim_dt = sim_dt;
     out.impulses = Arc::new(impulses);
+    if let Some(tick) = out.profile_tick {
+        let [blast, kelvin, hover] = wake_counts(&out.impulses);
+        let u = &scene.sim.units[0];
+        println!(
+            "WAKE_INPUT frame={} tick={tick} optical=1 seq={} dt={:.5} wet={} engine={} vel_dm_s={:.3} blast={blast} kelvin={kelvin} hover={hover}",
+            scene.frame, out.frame_seq, sim_dt, u8::from(any_ring_wet),
+            u8::from(u.status.engine), u.motion.drive.vel.to_f64_lossy()
+        );
+    }
 }
 
 #[derive(Resource)]
@@ -1100,6 +1129,17 @@ fn draw_water_sim(
                     }
                 }
                 step_span.end(ctx.command_encoder());
+                // Count encoded positive-dt substeps carrying this page, not
+                // startup clears, dormant rings or a second camera pass.
+                if let Some(tick) = input.profile_tick {
+                    if !*pending_reset && input.sim_dt > 0.0 && !input.impulses.is_empty() {
+                        let steps = |i: usize| if input.ring_live[i] { step_offsets[i].len() } else { 0 };
+                        println!(
+                            "WAKE_DISPATCH tick={tick} seq={} ring0={} ring1={}",
+                            input.frame_seq, steps(0), steps(1)
+                        );
+                    }
+                }
                 *pending_reset = false;
                 *last_stepped_seq = input.frame_seq;
             }
@@ -1505,6 +1545,9 @@ mod tests {
         assert_eq!(wake.vel_meta.w, 28.0);
         let hover = pack_hover_wake(Vec2::new(420.0, 510.0), Vec2::ZERO, 16.0, 24.0, 0.45);
         assert_eq!(hover.vel_meta.z, 2.0);
+        assert_eq!(wake_counts(&[blast, wake, wake, hover]), [1, 2, 1]);
+        assert_eq!(wake_counts(&[wake]), [0, 1, 0]);
+        assert_eq!(wake_counts(&[]), [0; 3]);
         assert_eq!(MAX_BLAST_IMPULSES, 128);
         assert_eq!(MAX_WAKE_EMITTERS, 128);
         assert_eq!(MAX_TOTAL_IMPULSES, 256);
