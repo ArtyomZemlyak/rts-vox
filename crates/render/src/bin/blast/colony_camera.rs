@@ -115,15 +115,14 @@ fn landmark(layout: &RangeLayout, view: &ColonyView, index: usize) -> Landmark {
             let target = branching(view, &mut vec![]).focus;
             return Landmark::Branch(point(target) + Vec3::Y * 2.);
         }
+        // Receipts follow active attacks in chronological order. max_by_key
+        // picks the last equal receipt, so recall shows the newest transfer
+        // even if another takeover is already in progress.
         let hit = view
             .attacks
             .iter()
-            .find(|a| a.kind == AttackKind::Seize)
-            .or_else(|| {
-                view.attacks
-                    .first()
-                    .filter(|_| !matches!(seed.attack, Attack::Mixed))
-            });
+            .filter(|a| !a.surface.is_empty() || !a.bore.is_empty())
+            .max_by_key(|a| (a.captured, a.kind == AttackKind::Seize, a.progress));
         if let Some(p) = hit.and_then(|a| a.surface.first().or_else(|| a.bore.first())) {
             return Landmark::Machine(point(*p) + Vec3::Y * 7.);
         }
@@ -142,8 +141,8 @@ fn landmark(layout: &RangeLayout, view: &ColonyView, index: usize) -> Landmark {
                 return Landmark::Machine(at + toward * 16. + Vec3::Y * 9.);
             }
         }
-        // The third successful attachment in the hollow is the second
-        // vehicle in the roster (east). Team changes must not move it.
+        // No visible contact yet. Use the initial positions only as a
+        // camera landmark, never to predict which vehicle will be captured.
         let machines = || {
             layout.units.iter().filter(|u| {
                 !u.kind.emplacement()
@@ -156,8 +155,16 @@ fn landmark(layout: &RangeLayout, view: &ColonyView, index: usize) -> Landmark {
                     )
             })
         };
-        let rank = if seed.attack == Attack::Mixed { 1 } else { 0 };
-        if let Some(u) = machines().nth(rank).or_else(|| machines().next()) {
+        let target = if seed.attack == Attack::Mixed {
+            machines().min_by_key(|u| {
+                let dx = u64::from(u.at[0].abs_diff(seed.root[0]));
+                let dz = u64::from(u.at[2].abs_diff(seed.root[2]));
+                (u.allied == seed.allied, dx * dx + dz * dz)
+            })
+        } else {
+            machines().next()
+        };
+        if let Some(u) = target {
             let at = point(u.at);
             let toward = (root - at).with_y(0.).normalize_or_zero();
             return Landmark::Machine(at + toward * 8. + Vec3::Y * 10.);
@@ -448,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn colony_camera_opens_on_the_east_capture_and_refreshes_only_on_recall() {
+    fn colony_camera_opens_near_the_seed_and_refreshes_only_on_recall() {
         let layout = map();
         let mut view = sample(&layout);
         let mut edit = Workshop::new(Some(layout.clone()), false);
@@ -459,8 +466,11 @@ mod tests {
             _ => panic!("expected the vehicle close-up"),
         };
         let first = machine(focus.marker(&layout, &view, 7, &edit));
-        let east = Vec3::from(layout.units[1].at.map(|v| v as f32));
-        assert!(first.xz().distance(east.xz()) < 9.);
+        let nearest = Vec3::from(layout.units[0].at.map(|v| v as f32));
+        assert!(first.xz().distance(nearest.xz()) < 9.);
+        let mut shuffled = layout.clone();
+        shuffled.units.swap(0, 2);
+        assert_eq!(machine(landmark(&shuffled, &view, 1)), first);
         view.attacks.push(ContactView {
             unit: 0,
             anchor: [237, 49, 394],
@@ -475,6 +485,33 @@ mod tests {
         select(&mut edit, 1);
         assert_eq!(machine(focus.marker(&layout, &view, 7, &edit)), Vec3::new(237., 56., 394.));
         assert_eq!(edit.pan, Vec2::ZERO);
+    }
+
+    #[test]
+    fn colony_camera_prefers_the_latest_visible_transfer_over_an_unfinished_attack() {
+        let layout = map();
+        let mut view = sample(&layout);
+        let hit = |unit, p, captured| ContactView {
+            unit,
+            anchor: p,
+            kind: AttackKind::Seize,
+            progress: if captured { u16::MAX } else { 639 },
+            captured,
+            surface: vec![p],
+            bore: vec![],
+        };
+        let aim = |v: &ColonyView| {
+            let Landmark::Machine(p) = landmark(&layout, v, 1) else { panic!() };
+            p
+        };
+        view.attacks.push(hit(2, [320, 48, 200], false));
+        view.attacks.push(hit(0, [236, 49, 377], true));
+        assert_eq!(aim(&view), Vec3::new(236., 56., 377.));
+        view.attacks.remove(0);
+        view.attacks.push(hit(2, [321, 49, 200], true));
+        assert_eq!(aim(&view), Vec3::new(321., 56., 200.));
+        view.attacks[1].surface.clear();
+        assert_eq!(aim(&view), Vec3::new(236., 56., 377.));
     }
 
     #[test]
