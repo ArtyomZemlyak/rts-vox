@@ -5,6 +5,9 @@ use bevy::ui::RelativeCursorPosition;
 use panel::theme;
 use sim_core::blast::rail::{DepotWait, RailCouplingIssue, RailPlanIssue, RailTractionIssue, TrackFault};
 
+const NO_STORE: &str = "На карте без склада стройка и ремонт недоступны";
+const RAIL_SCENARIO: &str = "F10 → Колония и испытания → Железная дорога";
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum Tool {
     #[default]
@@ -337,6 +340,11 @@ pub(super) fn dispatch(
 }
 
 fn service(sim: &mut BlastRange, tool: Tool, hit: Option<Target>) -> Result<String, &'static str> {
+    // Repair changes even a passable damaged section to Building. Without
+    // a bank that section could never reopen.
+    if tool == Tool::Repair && sim.side_store(true).is_none() {
+        return Err(NO_STORE);
+    }
     let hit = hit.ok_or("Наведите курсор на свой путь или стрелку")?;
     if let Tool::Route { train, stop } = tool {
         return send_train(sim, train, hit, stop);
@@ -379,6 +387,10 @@ fn service(sim: &mut BlastRange, tool: Tool, hit: Option<Target>) -> Result<Stri
 }
 
 fn commit(p: &mut RailPlanner, scene: &mut Scene) {
+    if scene.sim.side_store(true).is_none() {
+        scene.notice = NO_STORE.into();
+        return;
+    }
     if p.waypoints.len() < 2 || p.bend {
         scene.notice = instruction(p).into();
         return;
@@ -597,7 +609,11 @@ pub(super) fn plan(
     {
         p.evaluate_live(&scene.sim);
         if action.is_some() || left {
-            scene.notice = p.notice_text();
+            scene.notice = if scene.sim.side_store(true).is_none() {
+                NO_STORE.into()
+            } else {
+                p.notice_text()
+            };
         }
     }
 }
@@ -630,19 +646,17 @@ impl Sheet {
 // Rail construction draws only from the allied store. The header total
 // also includes commander tanks, which cannot pay for a track section.
 fn bank(sim: &BlastRange, snapshot: Option<&ui_snapshot::UiSnapshot>) -> Option<u64> {
-    snapshot
-        .and_then(|s| s.matter_breakdown.map(|(held, ..)| held))
-        .or_else(|| sim.side_store(true).map(|(held, _)| held))
+    // The live world (including a worker replica) decides if a bank exists.
+    // A HUD snapshot from the previous map must not enable an order.
+    let (held, _) = sim.side_store(true)?;
+    Some(snapshot.and_then(|s| s.matter_breakdown).map_or(held, |b| b.0))
 }
 
 fn money(cost: u64, held: Option<u64>, draft: bool) -> (String, bool) {
     let approx = if draft { "≈ " } else { "" };
     let amount = economy_display::mass(cost);
     match held {
-        None => (
-            format!("{approx}{amount} материи · без склада стройка не начнётся"),
-            true,
-        ),
+        None => (NO_STORE.into(), true),
         Some(h) if h < cost => (
             format!(
                 "{approx}{amount} материи · не хватает {} · оплата частями",
@@ -742,6 +756,14 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
         }
         .into();
     }
+    let no_store = held.is_none();
+    if no_store {
+        view.hint = RAIL_SCENARIO.into();
+        if p.reason.is_empty() && p.message.is_none() {
+            view.detail = NO_STORE.into();
+        }
+        view.alert = true;
+    }
     view.add(0, "− путь", Act::Width(-1), false, p.lanes <= 1);
     view.add(0, "+ путь", Act::Width(1), false, p.lanes >= MAX_RAIL_LANES);
     view.add(0, "Тоннель C", Act::Level, p.tunnel_plane_lock, false);
@@ -753,14 +775,16 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
         if p.end.is_some() {
             view.add(1, "Продолжить", Act::Continue, true, false);
         }
-        view.add(1, "Ремонт", Act::Tool(Tool::Repair), false, false);
+        view.add(1, "Ремонт", Act::Tool(Tool::Repair), false, no_store);
         view.add(1, "Переезд", Act::Tool(Tool::Crossing), false, false);
         view.add(1, "Стрелка", Act::Tool(Tool::Switch), false, false);
         view.add(1, "Снос", Act::Tool(Tool::Remove), false, false);
     } else {
         view.add(
             1,
-            if p.bend {
+            if no_store {
+                "Нет склада"
+            } else if p.bend {
                 "Закрепите дугу"
             } else if count == 1 {
                 "Укажите конец пути"
@@ -770,8 +794,8 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
                 "Устраните препятствие"
             },
             Act::Commit,
-            p.ready(),
-            !p.ready(),
+            p.ready() && !no_store,
+            !p.ready() || no_store,
         );
         if count == 2 {
             view.add(
@@ -881,7 +905,12 @@ fn depot_advice(
 fn depot_sheet(p: &RailPlanner, sim: &BlastRange, id: usize) -> Sheet {
     let mut view = Sheet::default();
     view.add(0, "Путь J", Act::Open, false, false);
-    if let Some((lanes, station)) = sim.rail_depot_options(id) {
+    if sim.side_store(true).is_none() || sim.mining().is_none_or(|m| m.data().production.is_none()) {
+        view.title = "ДЕПО  /  СБОРКА НЕДОСТУПНА".into();
+        view.hint = RAIL_SCENARIO.into();
+        view.detail = "Для сборки нужен сценарий со складом и производством".into();
+        view.alert = true;
+    } else if let Some((lanes, station)) = sim.rail_depot_options(id) {
         let width = p
             .depot_lanes_override
             .unwrap_or(lanes)
@@ -1134,8 +1163,18 @@ fn selection(
     }
     if cat.rail_tab() {
         view.title = "ЖЕЛЕЗНАЯ ДОРОГА".into();
-        view.hint = "J → ЛКМ на старте и в конце → Enter".into();
-        view.detail = "Поставьте депо у пути и закажите локомотив".into();
+        if sim.side_store(true).is_none() {
+            view.hint = RAIL_SCENARIO.into();
+            view.detail = NO_STORE.into();
+            view.alert = true;
+        } else {
+            view.hint = "J → ЛКМ на старте и в конце → Enter".into();
+            view.detail = if sim.mining().is_some_and(|m| m.data().production.is_some()) {
+                "Поставьте депо у пути и закажите локомотив"
+            } else {
+                "Здесь можно строить путь, но нет производства поездов"
+            }.into();
+        }
         return Some(view);
     }
     // Keep one discoverable entry point when no construction palette is up.
@@ -1465,7 +1504,7 @@ pub(super) fn refresh(
             .is_some_and(|g| g.demo_active() || (!planner.active && g.selected_beacon.is_some()));
     let launch = allowed && cat.rail_access() && !planner.active && !cat.rail_tab();
     let view = if allowed {
-        let held = if planner.active && (planner.valid || planner.end.is_some()) {
+        let held = if planner.active && planner.tool == Tool::Track {
             bank(&scene.sim, publication.as_deref())
         } else {
             None
@@ -1730,6 +1769,10 @@ mod tests {
         assert!(p.notice_text().contains("Enter"));
         let missing = planning(&p, None);
         assert!(missing.alert && missing.detail.contains("без склада"));
+        assert!(missing.items[1][0].disabled && !missing.items[1][0].on);
+        assert!(!missing.items[1][0].title.contains("Enter"));
+        assert_eq!(missing.hint, RAIL_SCENARIO);
+        assert!(!planning(&p, Some(0)).items[1][0].disabled);
         let straight = planning(&p, Some(20_000));
         assert!(!straight.alert && !straight.items[1][0].disabled);
         assert!(straight.hint.contains("Enter") && straight.hint.contains("Поворот"));
@@ -1785,6 +1828,10 @@ mod tests {
     }
 
     fn scene_with_units(with_track: bool, extra: &[(RangeUnitKind, [i32; 3])]) -> Scene {
+        rail_scene(with_track, extra, true)
+    }
+
+    fn rail_scene(with_track: bool, extra: &[(RangeUnitKind, [i32; 3])], economic: bool) -> Scene {
         use modding::range::{RangeLayout, RangeUnitDef};
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../../data/range-cover.ron")).unwrap();
@@ -1824,7 +1871,7 @@ mod tests {
         if let Some(balance) = economy.balance.as_mut() {
             balance.ai = None;
         }
-        layout.economy = Some(economy);
+        layout.economy = economic.then_some(economy);
         let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!(
             "../../../../../../data/energy-cannon.ron"
         ))
@@ -1837,6 +1884,69 @@ mod tests {
             .world_mut()
             .remove_resource::<Scene>()
             .unwrap()
+    }
+
+    #[test]
+    fn rail_ui_no_store_keeps_the_draft_and_rejects_button_and_enter_on_both_worlds() {
+        let mut scene = rail_scene(true, &[], false);
+        let stale = ui_snapshot::UiSnapshot {
+            matter_breakdown: Some((9_000, 10_000, 0, 0, 0)),
+            ..default()
+        };
+        for replica in [false, true] {
+            if replica {
+                scene.sim = scene.sim.build_replica().unwrap();
+            }
+            scene.sim.enable_client_outbox(true);
+            assert_eq!(bank(&scene.sim, Some(&stale)), None);
+            let mut p = RailPlanner { active: true, ..default() };
+            let menu = planning(&p, None);
+            assert_eq!(menu.hint, RAIL_SCENARIO);
+            let disabled = |tool| menu.items[1].iter()
+                .find(|b| b.action == Act::Tool(tool)).unwrap().disabled;
+            assert!(disabled(Tool::Repair));
+            assert!(!disabled(Tool::Switch) && !disabled(Tool::Crossing));
+            let hit = target(&scene.sim, Tool::Repair, Some([304, 16, 304]));
+            assert!(hit.is_some());
+            assert_eq!(service(&mut scene.sim, Tool::Repair, hit), Err(NO_STORE));
+            p.waypoints = vec![[96, 16, 400], [512, 16, 400]];
+            p.evaluate_live(&scene.sim);
+            assert!(p.ready(), "{}", p.reason);
+            let points = p.waypoints.clone();
+            for click in [Some(Act::Commit), None] {
+                let mut keys = ButtonInput::default();
+                if click.is_none() {
+                    keys.press(KeyCode::Enter);
+                }
+                scene.notice.clear();
+                plan(
+                    &mut scene, &mut p, click, &mut ButtonInput::default(),
+                    &mut keys, None, false, true,
+                );
+                assert_eq!(scene.notice, NO_STORE);
+                assert_eq!(p.waypoints, points);
+                assert!(p.active && !keys.just_pressed(KeyCode::Enter));
+                assert!(!scene.sim.has_client_outbox_pending());
+            }
+        }
+    }
+
+    #[test]
+    fn rail_ui_replica_with_empty_store_can_still_queue_paid_track() {
+        let mut scene = scene(false);
+        scene.sim = scene.sim.build_replica().unwrap();
+        scene.sim.enable_client_outbox(true);
+        assert_eq!(bank(&scene.sim, None), Some(0));
+        let mut p = RailPlanner {
+            active: true,
+            waypoints: vec![[96, 16, 304], [512, 16, 304]],
+            ..default()
+        };
+        commit(&mut p, &mut scene);
+        assert!(p.waypoints.is_empty() && p.end.is_some());
+        assert!(matches!(scene.sim.take_client_outbox().as_slice(),
+            [Command::BuildRail { allied: true, prebuilt: false, .. }]
+        ));
     }
 
     #[test]

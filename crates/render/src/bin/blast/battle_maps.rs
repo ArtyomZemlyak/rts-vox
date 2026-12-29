@@ -258,5 +258,34 @@ pub fn prepare_sandbox(
     let mut layout = prepare(layout, field, swap, stock)?;
     layout.endless_battle = true;
     layout.idle_enemies = true;
+    // Track construction draws from the side store, not the commander tank.
+    // Budget one 100 m surface lane at the normal quote. apply_ready funds
+    // this shared store once, through the same ledger as authored scenarios.
+    if let (Some(bank), Some(ready)) = (
+        layout.economy.as_ref().and_then(|e| e.bank),
+        layout.ready.as_mut(),
+    ) {
+        let quote = modding::rail::RailTuning::stock_ref().track_cost_iu_per_lane_cell;
+        ready.store = quote.saturating_mul(1_000).min(bank.base_store);
+    }
     Ok(layout)
+}
+
+#[test]
+fn rail_sandbox_starts_with_a_capped_store_without_changing_battles_or_commander_tanks() {
+    let field = &FIELDS[0];
+    let raw = field.layout().unwrap();
+    let stock = [12_000_000, 9_000_000];
+    let mut battle = prepare(raw.clone(), Some(field), false, stock).unwrap();
+    let sandbox = prepare_sandbox(raw, Some(field), false, stock).unwrap();
+    let ready = sandbox.ready.as_ref().unwrap();
+    let cap = sandbox.economy.as_ref().unwrap().bank.unwrap().base_store;
+    assert!(ready.store > 0 && ready.store <= cap);
+    assert_eq!(ready.commander_stock, stock[0]);
+    assert_eq!(ready.enemy_commander_stock, Some(stock[1]));
+    assert_eq!(battle.ready.as_ref().unwrap().store, 0);
+    battle.endless_battle = true;
+    battle.idle_enemies = true;
+    battle.ready.as_mut().unwrap().store = ready.store;
+    assert!(battle == sandbox);
 }
