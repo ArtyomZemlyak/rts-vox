@@ -1,6 +1,6 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {history,validate,validCommand,writePlan,readPlan}=require("./ui.js");
+const {history,finishEdit,validate,validCommand,writePlan,readPlan}=require("./ui.js");
 const p={size:[453,96,307],cell:5,source:"1".repeat(64),commands:[],
   models:{fir:{family:"tree"},slab:{family:"wall"}},materials:[{id:11}]};
 const wall={kind:"place",model:"slab",x:452,z:306,yaw:3,scale:2};
@@ -15,7 +15,7 @@ test("bounds and material identifiers follow the project",()=>{
   assert.ok(validCommand({...brush,kind:"forest",model:"fir"},p));
   assert.ok(validCommand({...brush,kind:"grass",strength:0},p));
   for(const bad of [{kind:"forest",model:"slab"},{kind:"river",points:[[1,2]]},
-    {kind:"pond",radius:201},{kind:"river",points:[[1,1],[1,1]]},{kind:"erase"},
+    {kind:"pond",radius:201},{kind:"river",points:[[1,1],[1,1]]},{kind:"erase"},{kind:"move"},
     {level:96},{level:0},{radius:701},{strength:0},{delta:0},{material:1},
     {points:Array(513).fill([0,0])},{points:[[0,307]]},{points:[[null,2]]}])
     assert.equal(validCommand({...brush,...bad},p),false);
@@ -46,6 +46,37 @@ test("one stroke, deletion, redo and saved identity survive a rejected renderer 
   assert.equal(h.dirty,false);
   assert.deepEqual(h.plan(),plan([wall]));
 });
+test("safe movement never deletes on click and a completed drag is a single edit",()=>{
+  const log=history(p,{set(){}});
+  log.add(brush);
+  log.transfer({commands:[wall,{...wall,x:310}]});
+  const original=log.current, at=[100,120], hit={index:1};
+  const move={type:"move",index:1,at};
+  const drag={...move,dragged:true,moving:{...wall,x:402,z:301}};
+  const erase={...move,type:"erase"};
+  for(const [g,q,pt] of [
+    [move,hit,at],[move,hit,[105,120]],[move,{index:2},at],
+    [{...move,index:0},{index:0},at],[drag,null,[120,120]],
+    [{...erase,dragged:true},hit,at],[erase,{index:2},at],[erase,hit,[107,120]]
+  ]) finishEdit(log,g,q,pt);
+  assert.equal(log.current,original);
+  finishEdit(log,drag,{index:2},[120,120]);
+  assert.deepEqual(log.plan(),plan([brush,drag.moving,original[2]]));
+  assert.equal(log.current[2],original[2]);
+  log.undo();
+  assert.equal(log.current,original);
+  finishEdit(log,move,hit,at);
+  assert.equal(log.canRedo,true);
+  log.redo();
+  finishEdit(log,erase,hit,at);
+  assert.deepEqual(log.current,[brush,original[2]]);
+  log.undo();
+  assert.deepEqual(log.current[1],drag.moving);
+  log.undo();
+  log.undo();
+  assert.deepEqual(log.current,[brush]);
+});
+
 test("foreign and malformed plans cannot replace a valid world",()=>{
   let calls=0;
   const h=history(p,{set(){calls++;}});

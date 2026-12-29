@@ -53,8 +53,9 @@ in the map editor to load `studio-plan.json`.
 Use one object or all static objects. Review any omitted bodies and explicitly
 confirm omission. Enter the minimum XZ in metres and choose **Перенести на карту**.
 The editor preflights the full group, including gate clearance. Ctrl+Z reverses
-the import in one step. In **Ластик**, drag a single object to move it or click
-to remove it. Save the new `world-plan.json` with Ctrl+S. Reopening keeps
+the import in one step. **Правка → Сдвиг** (M or 7) activates after import.
+Drag one object to move it. A click changes nothing. For deletion, choose
+**Ластик** (E) and click the target. Save the new `world-plan.json` with Ctrl+S. Reopening keeps
 individual actions, with a fresh undo stack. The terminal alternative in the
 same section transfers the whole static group and expects coordinates in dm.
 

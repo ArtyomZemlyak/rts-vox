@@ -5,7 +5,7 @@
   const names = {
     raise:"Поднять", lower:"Опустить", flatten:"Выровнять", smooth:"Сгладить", ridge:"Гребень",
     paint:"Покрытие", pond:"Пруд", river:"Река", grass:"Трава", forest:"Лес",
-    place:"Установка", erase:"Ластик"
+    place:"Установка", move:"Сдвиг", erase:"Ластик"
   };
   const families = {
     tree:"Деревья", rock:"Камни", bank:"Берега", wall:"Стены", plant:"Растения",
@@ -14,8 +14,9 @@
   const tools = [
     ["kit","Элементы",["place"]], ["terrain","Рельеф",["raise","lower","flatten","smooth","ridge"]],
     ["paint","Грунт",["paint"]], ["water","Вода",["pond","river"]],
-    ["grass","Трава",["grass"]], ["forest","Деревья",["forest","place"]], ["erase","Ластик",["erase"]]
+    ["grass","Трава",["grass"]], ["forest","Деревья",["forest","place"]], ["edit","Правка",["move","erase"]]
   ];
+  const isEdit=k=>k==="move" || k==="erase";
   const has = (obj,key) => Object.prototype.hasOwnProperty.call(obj,key);
   const clamp = (n,lo,hi) => Math.max(lo,Math.min(n,hi));
   const water = k => k === "river" || k === "pond";
@@ -30,7 +31,7 @@
     && Object.keys(obj).length === list.length && list.every(key => has(obj,key));
   const inMap = (p,x,z) => numeric(x,0,p.size[0]-1) && numeric(z,0,p.size[2]-1);
   function validCommand(c,p) {
-    if (!c || typeof c.kind !== "string" || !has(names,c.kind) || c.kind === "erase") return false;
+    if (!c || typeof c.kind !== "string" || !has(names,c.kind) || isEdit(c.kind)) return false;
     const k = c.kind;
     if (k === "place" || k === "forest") {
       if (typeof c.model !== "string" || !has(p.models,c.model)) return false;
@@ -130,6 +131,17 @@
         commit(now.slice(0,i).concat(now.slice(i+1)));
       }
     };
+  }
+
+  // Always use the tool and target captured on pointerdown. A drag that
+  // returns to its starting point must never turn into an erase click.
+  function finishEdit(log,g,hit,pt) {
+    if (!hit || !isEdit(g.type)) return;
+    if (g.dragged) {
+      if (g.moving) log.movePlace(g.index,g.moving.x,g.moving.z);
+    } else if (g.type==="erase" && dist(pt,g.at)<=6 && g.index===hit.index) {
+      log.remove(hit.index);
+    }
   }
 
   const PLAN_FILE="world-plan.json", BUILD_LIMIT=8*1024*1024;
@@ -397,9 +409,9 @@
     let previousPan=false, tankIssue="";
     const attached=() => !!draft || !!gesture || tank.picking;
     const modes = tools.map(([key,title],i)=>{
-      const b=button(title+" · "+(i+1),()=>choose(key),key,title);
+      const b=button(title+" · "+(i+1),()=>choose(key),key==="edit"?"move":key,title);
       b.disabled=(key==="kit" && !entries.length) || (key==="forest" && !trees.length)
-        || (!p.materials.length && key!=="kit" && key!=="erase");
+        || (!p.materials.length && key!=="kit" && key!=="edit");
       actions.append(b);
       return b;
     });
@@ -428,7 +440,8 @@
       if (tank.picking) return "ЛКМ · старт танка на грунте　 Esc · отменить";
       if (pan || space) return "ЛКМ · перемещение карты";
       if (kind==="place") return (group==="forest" ? "ЛКМ · посадить" : "ЛКМ · установить")+"　 R · поворот　 [ ] · размер";
-      if (kind==="erase") return "ЛКМ · удалить　 Тянуть · перенести предмет";
+      if (kind==="move") return "Тяните предмет мышью　 E · ластик";
+      if (kind==="erase") return "ЛКМ · удалить　 M · сдвиг";
       if (kind==="river") return draft ? "ЛКМ · добавить точку　 Enter · завершить　 Esc · отменить" : "Укажите начало реки на карте";
       return "ЛКМ · провести кистью　 [ ] · радиус　 Пробел · сдвиг";
     }
@@ -450,7 +463,7 @@
       if (el("workspace").classList.contains("folded")) fold();
       lastLevel=null;
       group=key;
-      kind=chosen || choices[key] || tools[i][2][0];
+      kind=chosen || (key==="edit" ? "move" : choices[key]) || tools[i][2][0];
       choices[key]=kind;
       pan=false;
       modes.forEach((b,j)=>on(b,j===i));
@@ -460,7 +473,8 @@
       switches.className=key;
       if (tools[i][2].length>1) for (const op of tools[i][2]) {
         const title=key==="forest" ? (op==="place" ? "Посадить" : "Лес") : names[op];
-        const b=button(title,()=>choose(key,op),op==="place"?"tree":op,title);
+        const hint=isEdit(op) ? title+(op==="move" ? " · M" : " · E") : title;
+        const b=button(hint,()=>choose(key,op),op==="place"?"tree":op,title);
         on(b,op===kind);
         switches.append(b);
       }
@@ -688,10 +702,13 @@
     function properties() {
       props.replaceChildren();
       if (kind==="place") { placement(); return; }
-      if (kind==="erase") {
-        summary("Правка карты","Перетащите отдельный предмет, чтобы передвинуть его. Щелчок удаляет предмет или мазок. Исходная карта защищена.");
-        const target=make("p","","Выберите правку на карте");
-        target.id="eraseTarget";
+      if (isEdit(kind)) {
+        if (kind==="move")
+          summary("Сдвиг · M","Перетащите предмет левой кнопкой мыши. Щелчок ничего не меняет. Esc отменяет перетаскивание.");
+        else
+          summary("Ластик · E","Щелчок удаляет предмет или весь мазок. Чтобы сдвинуть предмет без риска удаления, нажмите M.");
+        const target=make("p","","Наведите курсор на объект карты");
+        target.id="editTarget";
         props.append(target);
         return;
       }
@@ -775,7 +792,7 @@
       preview();
     }
     function adjust(direction) {
-      if (gesture || kind==="erase") return;
+      if (gesture || isEdit(kind)) return;
       if (kind==="place") { resize(scale+direction); return; }
       const opt=value(), step=Math.max(1,Math.round(opt.radius*0.1));
       opt.radius=clamp(opt.radius+direction*step,water(kind)?p.cell:1,radiusMax(kind));
@@ -808,6 +825,7 @@
     function preview() {
       let reason="";
       const q=hovered;
+      canvas.classList.toggle("movable",kind==="move" && !tank.picking && log.current[q?.index]?.kind==="place");
       if (pan || space || (gesture && gesture.type==="nav")) {
         bridge.cursor(null);
       } else if (tank.picking) {
@@ -817,9 +835,9 @@
         const points=draft.points.slice();
         if (q && points.length<POINTS && !same(coord(q),points[points.length-1])) points.push(coord(q));
         bridge.cursor(stroke(draft.first,points));
-      } else if (gesture?.type==="erase" && gesture.moving) {
+      } else if (isEdit(gesture?.type) && gesture.moving) {
         reason=bridge.cursor({...gesture.moving,moving:gesture.index});
-      } else if (!q || kind==="erase") {
+      } else if (!q || isEdit(kind)) {
         bridge.cursor(null);
       } else if (kind==="place") {
         reason=bridge.cursor(place(q));
@@ -840,11 +858,14 @@
       }
       const coords=q ? "X "+metres(q.x)+"　 Z "+metres(q.z)+"　 Y "+metres(q.y)+" м" : "X —　 Z —　 Y —";
       write(el("coords"),coords);
-      if (!tank.picking && kind==="erase") {
-        const c=q && numeric(q.index,0,log.current.length-1) && log.current[q.index];
-        const what=c && ("№"+(q.index+1)+" · "+(c.model?p.models[c.model].name:names[c.kind]));
-        write(el("eraseTarget"),what || "Выберите правку на карте");
-        showHint(what && !pan && !space ? "Убрать "+what : tip);
+      if (!tank.picking && isEdit(kind)) {
+        const index=isEdit(gesture?.type) ? gesture.index : q?.index;
+        const c=numeric(index,0,log.current.length-1) && log.current[index];
+        const what=c && ("№"+(index+1)+" · "+(c.model?p.models[c.model].name:names[c.kind]));
+        const fixed=kind==="move" && c && c.kind!=="place";
+        write(el("editTarget"),fixed ? "Мазок нельзя передвинуть" : what || "Наведите курсор на объект карты");
+        const action=kind==="move" || gesture?.dragged ? "Тяните " : "Удалить ";
+        showHint(what && !pan && !space ? (fixed ? "Выберите отдельный предмет" : action+what) : tip);
       }
     }
     function change(fn) {
@@ -962,10 +983,11 @@
         return;
       }
       const hit=pick(pt);
-      if (g?.type==="erase" && (g.dragged || dist(pt,g.at)>6)) {
+      if (isEdit(g?.type) && (g.dragged || dist(pt,g.at)>6)) {
         g.dragged=true;
         const old=log.current[g.index];
         if (old?.kind==="place") {
+          canvas.classList.add("dragging");
           const [dx,dz]=bridge.dragOffset(g.at,pt);
           g.moving=hit ? {...old,x:old.x+dx,z:old.z+dz} : null;
         }
@@ -1011,7 +1033,11 @@
         if (tank.picking) {
           if (tank.reason(q)) { preview(); return; }
           gesture={id,type:"spawn",at:pt};
-        } else if (kind==="place" || kind==="erase" || kind==="river") {
+        } else if (isEdit(kind) && (!numeric(q.index,0,log.current.length-1) ||
+                   (kind==="move" && log.current[q.index].kind!=="place"))) {
+          preview();
+          return;
+        } else if (kind==="place" || isEdit(kind) || kind==="river") {
           gesture={id,type:kind,index:q.index,at:pt};
         } else {
           const command=stroke(level(q),[coord(q)]);
@@ -1025,6 +1051,8 @@
     canvas.addEventListener("pointermove",e=>{
       if (!e.isPrimary || (gesture && gesture.id!==e.pointerId)) return;
       pendingMove=local(e);
+      // An excursion and return within a single animation frame is a drag.
+      if (isEdit(gesture?.type) && dist(pendingMove,gesture.at)>6) gesture.dragged=true;
       if (!request) request=requestAnimationFrame(()=>{
         request=0;
         const pt=pendingMove;
@@ -1049,10 +1077,8 @@
       if (g.type==="stroke") change(()=>log.add(g.command));
       else if (hit && g.type==="place") change(()=>log.add(place(hit)));
       else if (hit && g.type==="river") addPoint(hit);
-      else if (g.type==="erase" && g.dragged) {
-        if (g.moving) change(()=>log.movePlace(g.index,g.moving.x,g.moving.z));
-      } else if (hit && g.type==="erase" && dist(pt,g.at)<=6 && g.index===hit.index) {
-        change(()=>log.remove(hit.index));
+      else if (isEdit(g.type) && (g.moving || g.type==="erase")) {
+        change(()=>finishEdit(log,g,hit,pt));
       }
       locate(pick(pt));
       preview();
@@ -1395,13 +1421,13 @@
       clearPending();
       pointer=null;
       locate(null);
-      preview();
+      choose("edit","move");
       updateBuild();
       present();
       camera(()=>bridge.showGroup(group.focus));
       canvas.focus({preventScroll:true});
       notify("Перенесено: "+group.commands.length+(skipped ? ". Пропущено: "+skipped : "")+
-        ". Ластик · тяните предмет для перемещения, щёлкните для удаления. Ctrl + Z отменит весь перенос."+
+        ". Сдвиг включён. Тяните предмет мышью. Ctrl + Z отменит весь перенос."+
         (tankIssue ? " Старт танка · "+tankIssue : ""),!!tankIssue);
     };
     function resetLayout() {
@@ -1498,6 +1524,8 @@
         choose("kit");
         if (!draft) { search.focus(); search.select(); }
       };
+      else if (key==="KeyM") run=()=>choose("edit","move");
+      else if (key==="KeyE") run=()=>choose("edit","erase");
       else if (key==="KeyH") run=()=>hand(true);
       else if (key==="KeyV") run=()=>hand(false);
       else if (key==="KeyR") run=()=>rotate(e.shiftKey?-1:1);
@@ -1526,6 +1554,6 @@
     updateScale();
     return {plan:log.plan};
   }
-  if (typeof module==="object" && module.exports) module.exports={history,writePlan,readPlan,validate,validCommand,maxY,buildCommand,layoutCommand,fordCommand,tankStart,needsUnloadWarning,cardText,matches,dims,waterEstimate,pathLength};
+  if (typeof module==="object" && module.exports) module.exports={history,finishEdit,writePlan,readPlan,validate,validCommand,maxY,buildCommand,layoutCommand,fordCommand,tankStart,needsUnloadWarning,cardText,matches,dims,waterEstimate,pathLength};
   else root.StudioWorldUI={mount};
 })(typeof window==="object" ? window : globalThis);

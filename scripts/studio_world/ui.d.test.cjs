@@ -254,6 +254,18 @@ test("volume in cubic metres uses one pair of caps, even with intermediate point
   assert.ok(Math.abs(waterEstimate(10,10,length)-Math.PI/2-4/3)<1e-12);
 });
 
+test("successful transfer activates safe move before camera focus; erase requires a separate choice",()=>{
+  const js=read("ui.js"), html=read("index.html");
+  const handler=js.slice(js.indexOf("placeLayout.onclick="),js.indexOf("function resetLayout()"));
+  assert.match(handler,/log\.transfer\(group\);[\s\S]*?catch\(e\)[\s\S]*?return;[\s\S]*?choose\("edit","move"\);[\s\S]*?bridge\.showGroup/);
+  assert.match(js,/\["edit","Правка",\["move","erase"\]\]/);
+  assert.match(js,/key==="edit" \? "move" : choices\[key\]/);
+  assert.match(js,/key==="KeyM".*choose\("edit","move"\)/);
+  assert.match(js,/key==="KeyE".*choose\("edit","erase"\)/);
+  assert.match(html,/id="i-move"/);
+  assert.match(html,/M \/ 7/);
+});
+
 test("all guide buttons and UI references are backed by controls in this shell",()=>{
   const html=read("index.html"), js=read("ui.js");
   const ids=Array.from(html.matchAll(/\bid="([^"]+)"/g),m=>m[1]);
