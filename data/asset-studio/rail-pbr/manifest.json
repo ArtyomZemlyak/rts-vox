@@ -1,9 +1,9 @@
 {
   "Bogie.rsh": {
-    "bytes": 436980,
-    "sha256": "17fd64aad6812d87fbafae9ca39c63933cd84a0f471359cac693a3d89add818a",
-    "triangles": 9544,
-    "vertices": 16122
+    "bytes": 428420,
+    "sha256": "acaf158d5674eeecc66c0d695019c8dae8420da730533a4877fa4f17f3bcb44f",
+    "triangles": 9224,
+    "vertices": 15886
   },
   "RailBorer.rsh": {
     "bytes": 1444432,
