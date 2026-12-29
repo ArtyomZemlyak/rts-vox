@@ -196,7 +196,10 @@ use sim_core::blast::BlastRange;
 #[cfg(not(feature = "foundry"))]
 const GOLDEN_600: u64 = 0x6e35_9b49_8a9d_aacd;
 #[cfg(feature = "foundry")]
-const GOLDEN_600: u64 = 0x62bb_5345_7170_b9b2;
+// The interim 62bb_5345_7170_b9b2 run used stale planner scratch.
+// Restoring tick 93 used to change Strider 19's first corner at tick 94.
+// ADR-937 uses the persisted blockage state in both paths.
+const GOLDEN_600: u64 = 0xc896_31df_5e71_91d4;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы
@@ -304,9 +307,14 @@ fn foundry_mid_battle_snapshot_restores_across_coarse_searches() {
     let mut sim = reference();
     sim.set_physics_workers(2);
     sim.set_navigation_workers(2);
+    let mut replay_94 = None;
     for tick in 1..=300 {
         sim.step();
-        if tick == 219 || tick == 300 {
+        if let Some(expected) = replay_94.take() {
+            assert_eq!(tick, 94);
+            assert_eq!(sim.state_hash(), expected, "deferred walker recovery at tick 94");
+        }
+        if matches!(tick, 93 | 219 | 300) {
             let bytes = sim.snapshot();
             let mut last_sec = ("", 0usize, None);
             let restored = BlastRange::restore_observed(sim.config, &bytes, |sec, off, idx| {
@@ -327,6 +335,10 @@ fn foundry_mid_battle_snapshot_restores_across_coarse_searches() {
             restored.set_physics_workers(2);
             restored.set_navigation_workers(2);
             assert_eq!(restored.state_hash(), sim.state_hash(), "hash mismatch at tick {tick}");
+            if tick == 93 {
+                restored.step();
+                replay_94 = Some(restored.state_hash());
+            }
             if tick == 300 {
                 for extra in 1..=10 {
                     sim.step();
