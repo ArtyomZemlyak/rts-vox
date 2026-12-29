@@ -33,6 +33,16 @@ test("only supported unzoned maps can pick or clear a player start",()=>{
     assert.equal(t.options,"");
     assert.doesNotMatch(buildCommand(p).text,/--(?:no-)?spawn/);
   }
+  for(const spawn of [[24,128],[32,480]]) {
+    const t=tankStart({...blank,spawn},()=>assert.fail("cannot probe an invalid pad"));
+    assert.deepEqual(t.at,spawn);
+    assert.match(t.issue,/исходный старт/i);
+    assert.equal(t.options,"");
+    t.clear();
+    assert.equal(t.options," --no-spawn");
+    t.restore();
+    assert.match(t.issue,/исходный старт/i);
+  }
   for(const spawn of [["1 --drive",32],["120",32],[32.5,40],[32,480],[32,100,40]]){
     assert.equal(tankStart({...blank,spawn}).options,"");
   }

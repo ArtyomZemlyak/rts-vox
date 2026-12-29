@@ -162,6 +162,17 @@ test("download alone never confirms, reopening the exact JSON retains undo and r
   }
 });
 
+test("the downloaded plan with Windows text framing preserves undo and redo",()=>{
+  const log=edited();
+  log.add(wall);
+  log.undo();
+  const body=JSON.stringify(log.plan());
+  assert.equal(readPlan(log,p,"\uFEFF"+body+"\r\n"),null);
+  assert.equal(log.dirty,false);
+  assert.equal(log.canUndo,true);
+  assert.equal(log.canRedo,true);
+});
+
 test("untrusted JSON cannot confirm a different or malformed plan",()=>{
   const log=edited(), text=JSON.stringify(log.plan())+"\n";
   for (const raw of ["{",text.replace(p.source,"0".repeat(64)),text.replace('"raise"','"erase"')]) {

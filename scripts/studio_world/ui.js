@@ -170,7 +170,7 @@
     validate(data,p);
     // Match the actual downloaded text, including source and every command.
     // Comparing reserialized input could accept duplicate keys or lossy numbers.
-    if (raw===planText(log.plan())) {
+    if (raw.replace(/^\uFEFF/,"").replace(/\r\n/g,"\n")===planText(log.plan())) {
       log.saved();
       return null;
     }
@@ -181,7 +181,8 @@
   function tankStart(p,checkPad=()=>"") {
     const enabled=p.canSpawn===true && p.zoneCount===0;
     const inside=(x,z)=>numeric(x,32,p.size[0]-33) && numeric(z,32,p.size[2]-33);
-    const original=enabled && Array.isArray(p.spawn) && p.spawn.length===2 && inside(...p.spawn)
+    const original=enabled && Array.isArray(p.spawn) && p.spawn.length===2
+      && p.spawn.every(v=>numeric(v,0,2147483647))
       ? p.spawn.slice() : undefined;
     // Undefined inherits the source. Null explicitly requests --no-spawn.
     let at=original?.slice();
@@ -192,7 +193,11 @@
       get changed(){ return at!==original && !same(at,original); },
       get picking(){ return picking; },
       get at(){ return at; },
-      get issue(){ return at ? checkPad(...at) : ""; },
+      get issue(){
+        if (!at) return "";
+        if (!inside(...at)) return "Исходный старт вне допустимой области. Перенесите танк или уберите его перед сборкой.";
+        return checkPad(...at);
+      },
       begin(){ picking=enabled; },
       cancel(){ picking=false; },
       clear(){ if (enabled) at=null; picking=false; },
@@ -208,7 +213,10 @@
         picking=false;
         return true;
       },
-      get options(){ return at ? " --spawn "+at.join(" ") : at===null ? " --no-spawn" : ""; }
+      get options(){
+        if (at===null) return " --no-spawn";
+        return at && inside(...at) ? " --spawn "+at.join(" ") : "";
+      }
     };
   }
   function needsUnloadWarning(log,tank,draft,gesture) {
@@ -1085,7 +1093,7 @@
           cli.template ? "В примере замените scene.ron и добавьте --owners или --base, если задавали их." :
           "Сборка из корня проекта";
         if (tankIssue) {
-          notify(status+" "+tankIssue+" Проверьте «План и сборка».",true);
+          notify(status+" "+tankIssue+" Проверьте «План и сборка»."+(large ? " "+note : ""),true);
           return;
         }
         const tankNote=tank.options ? "Параметр танка есть только в команде сборки. " : "";
@@ -1113,7 +1121,11 @@
           notify("Файл совпадает с текущим планом. История правок сохранена.");
           return;
         }
-        if (log.dirty && !window.confirm("Заменить несохранённые правки загружаемым планом?")) return;
+        if (log.dirty || log.canUndo || log.canRedo) {
+          const warning=log.dirty ? "Заменить несохранённые правки загружаемым планом?" :
+            "Открыть другой план? История отмены текущего плана очистится.";
+          if (!window.confirm(warning)) return;
+        }
         if (change(()=>log.open(data))) {
           fileAction="План открыт";
           present();
