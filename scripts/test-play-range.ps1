@@ -18,6 +18,14 @@ function Assert-LaunchRejection([hashtable]$Options, [string]$Message) {
     }
     throw "Expected an incompatible mode to fail with $Message"
 }
+Assert-LaunchArguments @{Mycelium=$true} "--scene data/range-mycelium.ron --skip-menu --start-battle --realtime --zone 1 $limits"
+Assert-LaunchArguments @{Mycelium=$true;Zone=3;PathTracing=$true} "--scene data/range-mycelium.ron --skip-menu --start-battle --realtime --zone 3 --path-tracing $limits"
+Assert-LaunchRejection @{Mycelium=$true;Expedition=$true} 'Choose just'
+Assert-LaunchRejection @{Mycelium=$true;Rail=$true} 'Choose just'
+Assert-LaunchRejection @{Mycelium=$true;Zone=4} 'zones 1 to 3'
+Assert-LaunchArguments @{Mycelium=$true;Battle=$true} "--scene data/range-mycelium-skirmish.ron --skip-menu --start-battle --realtime --zone 1 $limits"
+Assert-LaunchArguments @{Mycelium=$true;Battle=$true;PathTracing=$true} "--scene data/range-mycelium-skirmish.ron --skip-menu --start-battle --realtime --zone 1 --path-tracing $limits"
+Assert-LaunchRejection @{Mycelium=$true;Chassis='tank'} 'Choose just'
 Assert-LaunchArguments @{Expedition=$true} "--expedition $limits"
 Assert-LaunchArguments @{Expedition=$true;PathTracing=$true} "--expedition --path-tracing $limits"
 Assert-LaunchArguments @{Rail=$true} "$rail --zone 1 $limits"
@@ -45,6 +53,7 @@ Assert-LaunchArguments @{WorldFolder=$relative} "$worldArgs --zone 1 $limits"
 Assert-LaunchArguments @{WorldFolder=$world;Zone=7;PathTracing=$true} "$worldArgs --zone 7 --path-tracing $limits"
 Assert-LaunchRejection @{WorldFolder=$world;Zone=8} 'zones 1 to 7'
 Assert-LaunchRejection @{WorldFolder=$world;ProvingGround=$true} 'without another scene'
+Assert-LaunchRejection @{WorldFolder=$world;Mycelium=$true} 'without another scene'
 Assert-LaunchRejection @{WorldFolder=$world;Expedition=$true} 'without another scene'
 Assert-LaunchRejection @{WorldFolder='  '} 'Provide a map folder'
 Assert-LaunchRejection @{WorldFolder='bad"name'} 'Provide a map folder'

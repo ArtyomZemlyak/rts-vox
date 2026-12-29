@@ -9,6 +9,7 @@ param(
     [switch]$Caldera,
     [switch]$Rail,
     [switch]$Expedition,
+    [switch]$Mycelium,
     [switch]$ShowCommand,
     [switch]$ProvingGround,
     [switch]$PathTracing,
@@ -19,14 +20,18 @@ param(
 )
 # ASCII only: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
 $ErrorActionPreference = 'Stop'
-if ($Expedition -or $Rail) {
-    if (($Expedition -and $Rail) -or $Caldera -or $ProvingGround -or $LayoutPath -or
+if ($Expedition -or $Rail -or $Mycelium) {
+    if (($Expedition -and $Rail) -or ($Mycelium -and ($Rail -or $Expedition)) -or
+        $Caldera -or $ProvingGround -or $LayoutPath -or
         $AutoFire -or $Laboratory -or $Settings -or $PSBoundParameters.ContainsKey('Weapon') -or
         $PSBoundParameters.ContainsKey('Chassis')) {
-        throw 'Choose just -Expedition or -Rail without other scenes, weapons or menu modes.'
+        throw 'Choose just one of -Expedition, -Rail and -Mycelium without other scenes, weapons or menu modes.'
     }
     if ($Expedition -and ($Battle -or $Zone -ne 1)) {
         throw 'Expedition has its own opening camera and battle.'
+    }
+    if ($Mycelium -and $Zone -gt 3) {
+        throw 'Mycelium has zones 1 to 3.'
     }
     if ($Rail -and $Zone -gt 3) { throw 'Rail has zones 1 to 3.' }
 }
@@ -49,7 +54,7 @@ if ($PSBoundParameters.ContainsKey('WorldFolder')) {
     if ([string]::IsNullOrWhiteSpace($WorldFolder) -or $WorldFolder.Contains('"')) {
         throw 'Provide a map folder without embedded quotes.'
     }
-    if ($Expedition -or $Rail -or $LayoutPath -or $AutoFire -or $Battle -or
+    if ($Expedition -or $Rail -or $Mycelium -or $LayoutPath -or $AutoFire -or $Battle -or
         $Settings -or $Laboratory -or $PSBoundParameters.ContainsKey('Weapon') -or
         $PSBoundParameters.ContainsKey('Chassis')) {
         throw 'Use -WorldFolder without another scene, weapon or menu mode.'
@@ -83,7 +88,7 @@ if (!$ShowCommand -and ($Build -or $Classic -or !(Test-Path -LiteralPath $binary
 }
 # An in-use Windows executable cannot always be replaced. A separately built
 # release can be used by the same launcher until the normal build is newer.
-$fieldPreset = $ProvingGround -or $WorldFolder -or $PathTracing -or $Expedition -or $Rail
+$fieldPreset = $ProvingGround -or $WorldFolder -or $PathTracing -or $Expedition -or $Rail -or $Mycelium
 if (!$Build -and !$Classic -and !$ShowCommand -and !$fieldPreset) {
     foreach ($candidate in @('target/release/blast-staged.exe', 'target/release/blast-section.exe', 'target/release/blast-hot.exe', 'target/release/blast-crawler.exe', 'target/release/blast-dune.exe', 'target/release/blast-thermal.exe', 'target/release/blast-melt.exe', 'target/release/blast-vapor.exe', 'target/release/blast-water.exe', 'target/release/blast-waterflow.exe', 'target/release/blast-metrics.exe', 'target/release/blast-metrics5.exe', 'target/release/blast-metrics8.exe', 'target/release/blast-metrics9.exe', 'target/release/blast-replay.exe', 'target/release/blast-replay2.exe', 'target/release/blast-replay3.exe', 'target/release/blast-replay4.exe', 'target/release/blast-support.exe', 'target/release/blast-support2.exe', 'target/release/blast-support3.exe', 'target/release/blast-melt-settle.exe', 'target/release/blast-overview.exe', 'target/release/blast-global-metrics3.exe', 'target/release/blast-cubic.exe')) {
         $stagedBinary = Join-Path $repoRoot $candidate
@@ -98,6 +103,9 @@ if (!$LayoutPath) {
 }
 if ($WorldFolder) {
     $rangeArgs = @('--scene', ('"{0}"' -f $worldScene), '--ground-survey', ('"{0}"' -f $worldSurface), '--drive', '--skip-menu')
+} elseif ($Mycelium) {
+    $networkMap = if ($Battle) { 'data/range-mycelium-skirmish.ron' } else { 'data/range-mycelium.ron' }
+    $rangeArgs = @('--scene', $networkMap, '--skip-menu', '--start-battle', '--realtime')
 } elseif ($Expedition) {
     $rangeArgs = @('--expedition')
 } elseif ($Rail) {
@@ -115,7 +123,7 @@ if ($WorldFolder) {
     if ($Battle) { $rangeArgs += @('--battle', '--edit') }
 }
 if ($ProvingGround) { $rangeArgs += '--skip-menu' }
-if ($WorldFolder -or $ProvingGround -or $Rail -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
+if ($WorldFolder -or $ProvingGround -or $Rail -or $Mycelium -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
 if ($PathTracing) { $rangeArgs += '--path-tracing' }
 if ($fieldPreset) {
     $rangeArgs += @('--fps-limit', '60', '--compute-workers', '1', '--physics-workers', '1', '--nav-workers', '1')
@@ -131,6 +139,12 @@ if ($PathTracing) {
 $env:WGPU_BACKEND = 'vulkan'
 if ($WorldFolder) {
     Write-Output "Generated terrain | Zone $Zone | $worldScene"
+} elseif ($Mycelium) {
+    if ($Battle) {
+        Write-Output "Iron Narrows | Zone $Zone | Defend the ore route under artillery fire."
+    } else {
+        Write-Output "Mycelium | Zone $Zone | Watch the network feed, drill through armour and take control. F10 returns to the menu."
+    }
 } elseif ($Expedition) {
     Write-Output 'Amber | Clear the road, hold the drill for five minutes and bring the sample home.'
 } elseif ($Rail) {
