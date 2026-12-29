@@ -704,3 +704,139 @@ fn real_parent_forks_and_paid_shipments_across_one_three_and_ten_deposits() {
         }
     }
 }
+
+#[test]
+fn contact_estimate_matches_all_twelve_physical_receivers() {
+    let goal = [20, 10, 20];
+    let route = Route {
+        goal,
+        rescue: false,
+        tip: 0,
+        path: VecDeque::new(),
+        seen: BTreeMap::new(),
+        open: BTreeSet::new(),
+    };
+    for x in 14..=26 {
+        for z in 14..=26 {
+            for y in 7..=15 {
+                let p = [x, y, z];
+                let mut best = u32::MAX;
+                for [dx, dz] in NEIGHBOURS[..4].iter().copied() {
+                    for dy in 0..=2 {
+                        let to = [goal[0] + dx, goal[1] + dy, goal[2] + dz];
+                        best = best.min(distance(p, to));
+                    }
+                }
+                let (score, h, _) = route.rank(p, 37);
+                assert_eq!((score, h), (37 + best, best), "{p:?}");
+                assert_eq!(h == 0, contact(p, goal));
+                for [dx, dz] in NEIGHBOURS {
+                    for dy in -1..=1 {
+                        let q = [x + dx, y + dy, z + dz];
+                        assert!(h <= distance(p, q) + route.rank(q, 0).1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_flat_corridors_do_not_starve_far_mixed_ore() {
+    // Full-length horizontal offsets on a shallow synthetic floor. For the
+    // first far patch alone, the old rank had >50k prefixes ahead of a goal.
+    // Keep the real per-tick budgets and one physical pickup per tick.
+    const PATCHES: [(u32, u32, u32, u32); 10] = [
+        (721, 512, 16, 11),
+        (131, 354, 3, 2),
+        (1130, 320, 3, 2),
+        (176, 769, 3, 2),
+        (1082, 756, 3, 2),
+        (642, 111, 3, 2),
+        (610, 845, 3, 2),
+        (885, 219, 3, 2),
+        (420, 217, 3, 2),
+        (838, 652, 3, 2),
+    ];
+    struct Floor(usize);
+    impl Floor {
+        fn deposit(&self, x: u32, z: u32) -> Option<usize> {
+            PATCHES[..self.0].iter().position(|&(a, b, w, h)| {
+                (a..a + w).contains(&x) && (b..b + h).contains(&z)
+            })
+        }
+    }
+    impl Generator for Floor {
+        fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+            match y {
+                0..=2 => 2,
+                3 => self.deposit(x, z).map_or(2, |i| 17 + (i % 3) as u16),
+                _ => 0,
+            }
+        }
+    }
+    for count in [3, 10] {
+        let mut w = World::new(1216, 8, 896, 128, Box::new(Floor(count)));
+        let mut net = Network::new(
+            [640, 4, 512],
+            Config {
+                max_nodes: 6144,
+                search_budget: 1536,
+                growth_budget: 12,
+                packet_limit: 160,
+                hops_per_tick: 8,
+                ..config()
+            },
+        )
+        .unwrap();
+        let mut goals = Vec::new();
+        for &(x, z, width, depth) in &PATCHES[..count] {
+            for a in x..x + width {
+                for b in z..z + depth {
+                    goals.push([a as i32, 3, b as i32]);
+                }
+            }
+        }
+        assert!(goals.len() <= MAX_TARGETS);
+        let mut hits = vec![0u32; count];
+        let mut initial = vec![None; count];
+        let (mut mined, mut paid, mut lost) = (0u64, 0u64, 0u64);
+        for tick in 1..=720 {
+            let old = net.nodes.len();
+            net.grow(&w, &goals);
+            assert!(net.nodes.len() <= old + 12 && net.routes.len() <= FRONTS);
+            while let Some((_, _, amount)) = net.take_stranded() {
+                lost += amount;
+            }
+            if let Some(p) = net.request() {
+                let [x, y, z] = p.map(|v| v as u32);
+                let i = Floor(count).deposit(x, z).unwrap();
+                let mat = w.material(x, y, z);
+                assert_eq!(mat, 17 + (i % 3) as u16);
+                w.queue_edit(Edit::dig_if(x, y, z, mat));
+                w.flush();
+                assert_eq!(w.material(x, y, z), 0);
+                let amount = [420u64, 640, 300][i % 3];
+                assert!(net.resolve(p, mat, amount));
+                goals.retain(|&other| other != p);
+                hits[i] += 1;
+                initial[i].get_or_insert(tick);
+                mined += amount;
+            }
+            if let Some((_, amount)) = net.delivery() {
+                assert!(net.accept(amount));
+                paid += amount;
+            }
+            assert_eq!(mined, paid + lost + net.cargo().map(|p| p.2).sum::<u64>());
+            if tick == 17 || tick == 91 {
+                net = replay(&net);
+            }
+            if hits.iter().all(|&q| q >= 2) && paid > 0 {
+                break;
+            }
+        }
+        eprintln!("sites={count} first={initial:?} hits={hits:?} paid={paid} lost={lost}");
+        assert!(hits.iter().all(|&q| q >= 2), "starvation: {hits:?}");
+        assert!(paid > 0);
+    }
+}
