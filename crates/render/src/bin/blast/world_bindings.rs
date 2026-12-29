@@ -8,7 +8,6 @@ use render::world_props::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(test)]
 #[path = "world_bindings/fracture.rs"]
 mod fracture;
 #[path = "world_bindings/forest_detail.rs"]
@@ -396,6 +395,10 @@ struct Instance {
     pose: Transform,
     weather_anchor: [i32; 2],
     bay_index: u32,
+    carved: Option<Handle<Mesh>>,
+    // Exact integer box before the module's orientation and weathering.
+    // Rubble, vegetation and single-owner profiles have no segment.
+    segment: Option<Bounds>,
 }
 
 impl Instance {
@@ -408,6 +411,8 @@ impl Instance {
             ],
             pose,
             bay_index: 0,
+            carved: None,
+            segment: None,
         }
     }
 }
@@ -548,6 +553,9 @@ struct Slot {
     footprint_xz: [[i32; 2]; 2],
     out_of_window_y: bool,
     masked_rows: Vec<([i32; 3], i32)>,
+    // Subdivided roofs and off-window wall/deck modules need exact coverage.
+    // Some(empty) means DDA alone, even when a rubble mesh was spawned.
+    distant_segments: Option<Vec<Bounds>>,
     entities: Vec<Entity>,
     visit_stamp: u32,
 }
@@ -943,7 +951,7 @@ fn intact_with_world(
 // A partial bay keeps intact submeshes on either side of a breach.
 // Two edits in one publication can move the opening without changing
 // the material count. Compare the occupied cells exactly, in the same
-// order across window shifts. Only damaged, subdividable bays store
+// order across window shifts. Only bays with partial shape coverage store
 // the bits. Checking an unchanged bay needs no temporary allocation.
 fn bay_occupancy<'a>(
     mask: &'a Mask<'a>,
@@ -952,17 +960,14 @@ fn bay_occupancy<'a>(
     raw_mat: u16,
 ) -> impl Iterator<Item = u64> + 'a {
     let span = mask.window.span(1);
-    let nib = terrain_nibble(raw_mat);
-    let len = (0..3).map(|i| (b.hi[i] - b.lo[i]) as usize).product::<usize>();
+    let len = (0..3)
+        .map(|i| (b.hi[i] - b.lo[i]) as usize)
+        .product::<usize>();
     let mut p = b.lo;
     (0..len.div_ceil(64)).map(move |word| {
         let mut bits = 0u64;
         for bit in 0..(len - word * 64).min(64) {
-            let matches = if span.contains(&p[1]) {
-                mask.cell(p) == nib
-            } else {
-                sim_core::blast::material(world, p) == raw_mat
-            };
+            let matches = owner_cell(mask, world, p, raw_mat, span.contains(&p[1]));
             bits |= u64::from(matches) << bit;
             p[0] += 1;
             if p[0] == b.hi[0] {
@@ -976,6 +981,197 @@ fn bay_occupancy<'a>(
         }
         bits
     })
+}
+
+// Only touched owners can request a new mesh. Limit both the work in one
+// publication and the number of live dynamic assets. IDs are weak references.
+// The entity keeps the mesh alive until it is removed with its physical mask.
+#[derive(Default)]
+pub(super) struct CutBudget {
+    attempted: usize,
+    live: Vec<bevy::asset::AssetId<Mesh>>,
+}
+
+impl CutBudget {
+    fn reserve(&mut self, meshes: &Assets<Mesh>) -> bool {
+        const PER_UPDATE: usize = 3;
+        const MAX_LIVE: usize = 48;
+        if self.attempted >= PER_UPDATE {
+            return false;
+        }
+        if self.live.len() >= MAX_LIVE {
+            self.live.retain(|&id| meshes.contains(id));
+            if self.live.len() >= MAX_LIVE {
+                return false;
+            }
+        }
+        self.attempted += 1;
+        true
+    }
+}
+
+struct Bay<'a> {
+    bounds: Bounds,
+    orig: Bounds,
+    mat: u16,
+    kind: &'a str,
+    along_x: bool,
+    across: i32,
+    lanes: i32,
+}
+
+#[derive(Default)]
+struct BayParts {
+    intact: bool,
+    occupancy: Box<[u64]>,
+    instances: Vec<Instance>,
+    rows: Vec<([i32; 3], i32)>,
+}
+
+fn owner_cell(mask: &Mask, world: &voxel::World, p: [i32; 3], mat: u16, in_window: bool) -> bool {
+    // Ore and sand have the same packed value. In particular the replacement
+    // of a shoreline voxel by ore must open the corresponding mesh and mask.
+    if in_window && mask.cell(p) != terrain_nibble(mat) {
+        return false;
+    }
+    (in_window && mat != 10) || sim_core::blast::material(world, p) == mat
+}
+
+impl Bay<'_> {
+    // One assembly path for first publication, camera re-entry and damage.
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        &self,
+        mask: &mut Mask,
+        world: &voxel::World,
+        tops: &[u16],
+        library: &AssetsByName,
+        meshes: &mut Assets<Mesh>,
+        cuts: &mut CutBudget,
+    ) -> BayParts {
+        let b = self.bounds;
+        let mut parts = BayParts {
+            intact: bay_intact(mask, Some(world), b, self.mat, self.kind),
+            ..default()
+        };
+        if !parts.intact && reserved_profile(self.kind) {
+            self.cut(mask, world, library, meshes, cuts, &mut parts);
+            if std::env::var_os("RTS_VOX_CAPTURE_VERIFY_STATE").is_some()
+                && (self.kind.starts_with("crag_") || self.kind.starts_with("shore_"))
+            {
+                let mesh = parts
+                    .instances
+                    .first()
+                    .and_then(|i| i.carved.as_ref())
+                    .and_then(|handle| meshes.get(handle));
+                println!(
+                    "WORLD_CUT kind={} min={:?} accepted={} triangles={} masked_spans={}",
+                    self.kind,
+                    b.lo,
+                    mesh.is_some(),
+                    mesh.map_or(0, |m| m.count_vertices() / 3),
+                    parts.rows.len()
+                );
+            }
+            return parts;
+        }
+        if !parts.intact {
+            parts.occupancy = bay_occupancy(mask, world, b, self.mat).collect();
+        }
+        segment_with_world(
+            mask,
+            Some(world),
+            b,
+            self.orig,
+            self.mat,
+            self.kind,
+            self.along_x,
+            self.across,
+            self.lanes,
+            &mut parts.instances,
+            Some(&mut parts.rows),
+            0,
+        );
+        if !parts.intact {
+            append_breach_rubble_skirts(
+                library,
+                b,
+                self.mat,
+                self.kind,
+                mask,
+                Some(world),
+                tops,
+                &mut parts.instances,
+            );
+        }
+        parts
+    }
+
+    fn cut(
+        &self,
+        mask: &mut Mask,
+        world: &voxel::World,
+        library: &AssetsByName,
+        meshes: &mut Assets<Mesh>,
+        cuts: &mut CutBudget,
+        parts: &mut BayParts,
+    ) {
+        let b = self.bounds;
+        if b != self.orig
+            || !(self.kind.starts_with("crag_") || self.kind.starts_with("shore_"))
+            || !owner_profile(self.kind).is_some_and(|(m, _)| m == self.mat)
+            || !profile_fits(mask, b)
+            || std::env::var_os("RTS_VOX_PROFILE_CUT").is_some_and(|v| v == "raw")
+        {
+            return;
+        }
+        let Some(asset) = library.get(self.kind) else {
+            return;
+        };
+        let Some(mesh) = meshes.get(&asset.mesh) else {
+            return;
+        };
+        // Only complete horizontal footprints may claim a toroidal row.
+        if [0, 2].into_iter().any(|axis| {
+            let span = mask.window.span(axis);
+            b.lo[axis] < span.start || b.hi[axis] > span.end
+        }) {
+            return;
+        }
+        if !cuts.reserve(meshes) {
+            return;
+        }
+        let width = [0, 1, 2].map(|i| (b.hi[i] - b.lo[i]) as u32);
+        let span = mask.window.span(1);
+        let Some(cells) = fracture::Cells::sample(width, |offset| {
+            let p = [0, 1, 2].map(|i| b.lo[i] + offset[i] as i32);
+            owner_cell(mask, world, p, self.mat, span.contains(&p[1]))
+        }) else {
+            return;
+        };
+        // Failure must leave the entire owner to DDA. In particular, never
+        // stamp a solid box into a tunnel while awaiting a successful cut.
+        let Some(piece) = fracture::carve(mesh, &cells) else {
+            return;
+        };
+        for (p, end) in cells.rows() {
+            let y = b.lo[1] + p[1];
+            if span.contains(&y) {
+                let from = [b.lo[0] + p[0], y, b.lo[2] + p[2]];
+                let end = b.lo[0] + end;
+                parts.rows.push((from, end));
+            }
+        }
+        parts.occupancy = cells.into_words();
+        let handle = meshes.add(piece);
+        cuts.live.push(handle.id());
+        let mut instance = Instance::simple(self.kind, oriented_box_pose(b, BoxYaw::Deg0));
+        instance.carved = Some(handle);
+        parts.instances.push(instance);
+        for &(p, end) in &parts.rows {
+            mask.mark_row(p, end);
+        }
+    }
 }
 
 fn bay_intact(mask: &Mask, world: Option<&voxel::World>, b: Bounds, mat: u16, kind: &str) -> bool {
@@ -1228,12 +1424,17 @@ fn segment_with_world(
             .wrapping_add(by.wrapping_mul(3))
     };
 
+    if !profile_fits(mask, b) {
+        return;
+    }
     cover_clipped_rows(mask, b, recorded_rows);
     out.push(Instance {
         kind: name.into(),
         pose,
         weather_anchor: [orig.lo[0], orig.lo[2]],
         bay_index,
+        carved: None,
+        segment: Some(b),
     });
 }
 
@@ -1467,6 +1668,16 @@ fn spawn_instances(
     instances: Vec<Instance>,
     out_entities: &mut Vec<Entity>,
 ) {
+    spawn_with_segments(commands, library, instances, out_entities, None);
+}
+
+fn spawn_with_segments(
+    commands: &mut Commands,
+    library: &AssetsByName,
+    instances: Vec<Instance>,
+    out_entities: &mut Vec<Entity>,
+    mut segments: Option<&mut Vec<Bounds>>,
+) {
     for i in instances {
         let custom = match (i.kind.as_str(), i.pose.scale.to_array()) {
             ("window", [80.0, 24.0, 80.0]) => library.get("range_cabin"),
@@ -1523,7 +1734,7 @@ fn spawn_instances(
         }
         let mut entity = commands.spawn((
             WorldProp,
-            Mesh3d(asset.mesh.clone()),
+            Mesh3d(i.carved.unwrap_or_else(|| asset.mesh.clone())),
             MeshMaterial3d(material),
             spawn_pose,
             Visibility::Inherited,
@@ -1573,6 +1784,9 @@ fn spawn_instances(
         }
         let owner = entity.id();
         out_entities.push(owner);
+        if let (Some(boxes), Some(b)) = (segments.as_deref_mut(), i.segment) {
+            boxes.push(b);
+        }
         let mut stem = None;
 
         // Pair alpha-masked pine crowns with the opaque solid `pine_trunk` at the exact same base transform & slot.
@@ -2479,6 +2693,127 @@ fn slot_survives_window(slot: &Slot, old_w: TerrainWindow, new_w: TerrainWindow)
     }
 }
 
+struct CapGrid {
+    size: [u32; 3],
+    grid: [u32; 3],
+    span: std::ops::Range<i32>,
+    wanted: BTreeMap<[u32; 2], Vec<[i32; 2]>>,
+}
+
+impl CapGrid {
+    fn new(size: [u32; 3], span: std::ops::Range<i32>) -> Self {
+        Self {
+            size,
+            grid: distant::grid(size),
+            span,
+            wanted: BTreeMap::new(),
+        }
+    }
+
+    fn record(&mut self, spec: &SlotSpec, segments: Option<&[Bounds]>) {
+        if let Some(boxes) = segments {
+            // A solid cell between two emitted segments can still belong to DDA.
+            // Never infer segment ownership from a wall's damage fingerprint.
+            for &b in boxes {
+                self.record_box(b, None, false);
+            }
+            return;
+        }
+        match spec {
+            SlotSpec::ArchBay {
+                bounds,
+                was_intact: true,
+                ..
+            } => {
+                self.record_box(*bounds, None, false);
+            }
+            SlotSpec::ArchBay {
+                bounds,
+                kind,
+                solid_cells,
+                ..
+            } if reserved_profile(kind) && !solid_cells.is_empty() => {
+                self.record_box(*bounds, Some(solid_cells), false);
+            }
+            SlotSpec::PlantedTree {
+                root,
+                crowns,
+                stump: false,
+                ..
+            } => {
+                self.record_box(*root, None, true);
+                for &crown in crowns {
+                    self.record_box(crown, None, true);
+                }
+            }
+            SlotSpec::PitchedRoof { tiers, .. } => {
+                for (piece, _, _, _) in tiers {
+                    self.record_box(*piece, None, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn record_box(&mut self, b: Bounds, cells: Option<&[u64]>, planted: bool) {
+        let [nx, nz, step] = self.grid;
+        let [width, height, depth] = self.size;
+        if !planted && b.lo[1] >= self.span.start && b.hi[1] <= self.span.end {
+            return;
+        }
+        let qx0 = b.lo[0].max(0) as u32 / step;
+        let qx1 = ((b.hi[0] - 1).max(0) as u32 / step).min(nx.saturating_sub(1));
+        let qz0 = b.lo[2].max(0) as u32 / step;
+        let qz1 = ((b.hi[2] - 1).max(0) as u32 / step).min(nz.saturating_sub(1));
+        for qz in qz0..=qz1 {
+            for qx in qx0..=qx1 {
+                let sx = (qx * step + step / 2).min(width - 1) as i32;
+                let sz = (qz * step + step / 2).min(depth - 1) as i32;
+                if !(b.lo[0]..b.hi[0]).contains(&sx) || !(b.lo[2]..b.hi[2]).contains(&sz) {
+                    continue;
+                }
+                let mut push = |range| self.wanted.entry([qx, qz]).or_default().push(range);
+                if planted {
+                    // Crown meshes own the whole column across XYZ window edges.
+                    push([b.lo[1], b.hi[1]]);
+                    continue;
+                }
+                let lo = b.lo[1].max(0);
+                let hi = b.hi[1].min(height as i32);
+                for [a, end] in [[lo, hi.min(self.span.start)], [lo.max(self.span.end), hi]] {
+                    if a >= end {
+                        continue;
+                    }
+                    let Some(bits) = cells else {
+                        push([a, end]);
+                        continue;
+                    };
+                    // Same X-fast layout as fracture::Cells::sample and ::rows.
+                    let dx = (b.hi[0] - b.lo[0]) as usize;
+                    let dy = (b.hi[1] - b.lo[1]) as usize;
+                    let base = (sx - b.lo[0]) as usize + dx * dy * (sz - b.lo[2]) as usize;
+                    let mut start = a;
+                    for y in a..end {
+                        let i = base + dx * (y - b.lo[1]) as usize;
+                        if !bits
+                            .get(i / 64)
+                            .is_some_and(|w| *w & (1u64 << (i % 64)) != 0)
+                        {
+                            if start < y {
+                                push([start, y]);
+                            }
+                            start = y + 1;
+                        }
+                    }
+                    if start < end {
+                        push([start, end]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Mask out-of-window vertical spans (tall cupolas/roof peaks above `w.span(1).end`
 /// and bridge piers below `w.origin[1]`) in `gas.distant_uploads`, and restore retired
 /// `4x4` columns whenever `F3`, `map_scale`, panning, or damage releases them (`P1-1`).
@@ -2490,61 +2825,11 @@ fn sync_distant_vertical_caps(
 ) {
     let size = sim.size();
     let distant_live = gas.params.distant.w > 0.5 && size[0] > 0 && size[1] > 0 && size[2] > 0;
-    let [nx, nz, step] = distant::grid(size);
-    let w = batch.window;
-    let y_span = w.span(1);
-
-    let mut wanted: BTreeMap<[u32; 2], Vec<[i32; 2]>> = BTreeMap::new();
+    let mut caps = CapGrid::new(size, batch.window.span(1));
     if active && distant_live {
         for slot in &batch.slots {
-            if !slot.out_of_window_y || slot.entities.is_empty() {
-                continue;
-            }
-            let planted = matches!(slot.spec, SlotSpec::PlantedTree { .. });
-            let record_box = |b: Bounds, map: &mut BTreeMap<[u32; 2], Vec<[i32; 2]>>| {
-                if !planted && b.lo[1] >= y_span.start && b.hi[1] <= y_span.end {
-                    return;
-                }
-                let qx0 = (b.lo[0].max(0) as u32) / step;
-                let qx1 = ((b.hi[0] - 1).max(0) as u32 / step).min(nx.saturating_sub(1));
-                let qz0 = (b.lo[2].max(0) as u32) / step;
-                let qz1 = ((b.hi[2] - 1).max(0) as u32 / step).min(nz.saturating_sub(1));
-                for qz in qz0..=qz1 {
-                    for qx in qx0..=qx1 {
-                        let sx = (qx * step + step / 2).min(size[0] - 1) as i32;
-                        let sz = (qz * step + step / 2).min(size[2] - 1) as i32;
-                        if sx >= b.lo[0] && sx < b.hi[0] && sz >= b.lo[2] && sz < b.hi[2] {
-                            let entry = map.entry([qx, qz]).or_default();
-                            if planted {
-                                // The same mesh covers a cut crown on both sides
-                                // of the streaming window, in all three axes.
-                                entry.push([b.lo[1], b.hi[1]]);
-                                continue;
-                            }
-                            if b.lo[1] < y_span.start {
-                                entry.push([b.lo[1].max(0), b.hi[1].min(y_span.start)]);
-                            }
-                            if b.hi[1] > y_span.end {
-                                entry.push([b.lo[1].max(y_span.end), b.hi[1].min(size[1] as i32)]);
-                            }
-                        }
-                    }
-                }
-            };
-            match &slot.spec {
-                SlotSpec::ArchBay { bounds, .. } => record_box(*bounds, &mut wanted),
-                SlotSpec::PlantedTree { root, crowns, stump: false, .. } => {
-                    record_box(*root, &mut wanted);
-                    for &crown in crowns {
-                        record_box(crown, &mut wanted);
-                    }
-                }
-                SlotSpec::PitchedRoof { tiers, .. } => {
-                    for (piece, _, _, _) in tiers {
-                        record_box(*piece, &mut wanted);
-                    }
-                }
-                _ => {}
+            if slot.out_of_window_y && !slot.entities.is_empty() {
+                caps.record(&slot.spec, slot.distant_segments.as_deref());
             }
         }
     }
@@ -2557,7 +2842,7 @@ fn sync_distant_vertical_caps(
 
     // Compare the actual vertical intervals. A change of slice height can
     // keep the same x/z key while moving the part covered by a mesh.
-    batch.masked_distant.sync(sim, gas, wanted);
+    batch.masked_distant.sync(sim, gas, caps.wanted);
     batch.distant_ready = true;
 }
 
@@ -2576,7 +2861,7 @@ fn slot_is_unchanged(
             kind,
             ..
         } => {
-            if reserved_profile(kind) {
+            if reserved_profile(kind) && solid_cells.is_empty() {
                 return bay_intact(mask, Some(sim_world), *bounds, *mat, kind) == *was_intact;
             }
             if *was_intact {
@@ -2585,9 +2870,15 @@ fn slot_is_unchanged(
                 bay_occupancy(mask, sim_world, *bounds, *mat).eq(solid_cells.iter().copied())
             }
         }
-        SlotSpec::PitchedRoof { tiers, .. } => tiers
-            .iter()
-            .all(|(piece, _, mat, _)| intact_with_world(mask, Some(sim_world), *piece, *mat)),
+        SlotSpec::PitchedRoof { tiers, .. } => {
+            // Fully repaired tiers must also replace the previous partial
+            // coverage. Whole tiers are emitted in their original order.
+            slot.distant_segments.as_ref().is_none_or(|segments| {
+                segments.iter().eq(tiers.iter().map(|tier| &tier.0))
+            }) && tiers.iter().all(|(piece, _, mat, _)| {
+                intact_with_world(mask, Some(sim_world), *piece, *mat)
+            })
+        }
         SlotSpec::PlantedTree {
             root,
             crowns,
@@ -2694,6 +2985,8 @@ fn launch_falling_pine(
 #[allow(clippy::too_many_arguments)]
 fn rebuild_damaged_slot(
     commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    cuts: &mut CutBudget,
     library: &AssetsByName,
     slot: &mut Slot,
     mask: &mut Mask,
@@ -2803,6 +3096,7 @@ fn rebuild_damaged_slot(
 
     let sim_world = &sim.world;
     let mut instances = Vec::new();
+    slot.distant_segments = None;
     match &mut slot.spec {
         SlotSpec::ArchBay {
             bounds,
@@ -2816,41 +3110,28 @@ fn rebuild_damaged_slot(
             solid_cells,
             ..
         } => {
-            let now_intact = bay_intact(mask, Some(sim_world), *bounds, *mat, kind);
-            *was_intact = now_intact;
-            *solid_cells = if now_intact || reserved_profile(kind) {
-                Box::default()
-            } else {
-                bay_occupancy(mask, sim_world, *bounds, *mat).collect()
-            };
-            segment_with_world(
-                mask,
-                Some(sim_world),
-                *bounds,
-                *orig,
-                *mat,
+            let parts = Bay {
+                bounds: *bounds,
+                orig: *orig,
+                mat: *mat,
                 kind,
-                *bridge_along_x,
-                *across_idx,
-                *across_count,
-                &mut instances,
-                Some(&mut slot.masked_rows),
-                0,
-            );
-            if !now_intact {
-                append_breach_rubble_skirts(
-                    library,
-                    *bounds,
-                    *mat,
-                    kind,
-                    mask,
-                    Some(sim_world),
-                    tops,
-                    &mut instances,
-                );
+                along_x: *bridge_along_x,
+                across: *across_idx,
+                lanes: *across_count,
             }
+            .build(mask, sim_world, tops, library, meshes, cuts);
+            *was_intact = parts.intact;
+            if slot.out_of_window_y && !parts.intact && !reserved_profile(kind) {
+                slot.distant_segments = Some(Vec::new());
+            }
+            *solid_cells = parts.occupancy;
+            instances = parts.instances;
+            slot.masked_rows = parts.rows;
         }
         SlotSpec::PitchedRoof { tiers, .. } => {
+            // Compare the emitted segments again on repair, even if the whole
+            // roof currently fits inside the vertical terrain window.
+            slot.distant_segments = Some(Vec::new());
             // Once any roof tier takes damage, hand back from the merged pitched mesh
             // to localized subdivided roof segments so only the shell breach opens up.
             for (piece, orig, mat, tier_kind) in tiers.iter() {
@@ -2959,7 +3240,9 @@ fn rebuild_damaged_slot(
         }
     }
 
-    spawn_instances(commands, library, instances, &mut slot.entities);
+    spawn_with_segments(
+        commands, library, instances, &mut slot.entities, slot.distant_segments.as_mut(),
+    );
 }
 
 fn teardown_batch(
@@ -3102,6 +3385,7 @@ fn sync_window_emissive(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn publish(
     mut commands: Commands,
+    mut cuts: Local<CutBudget>,
     scene: Res<Scene>,
     recipes: Res<Recipes>,
     stream: Option<Res<streaming::Streaming>>,
@@ -3117,6 +3401,7 @@ pub(super) fn publish(
 ) {
     let active_mood = mood.as_deref().copied().unwrap_or_default();
     let hardware_bc = pbr_bank.as_deref().is_some_and(|b| b.hardware_bc);
+    cuts.attempted = 0;
     sync_window_emissive(&mut batch, &mut materials, active_mood);
 
     // Decouple WKM3 prop visibility from the early `at_map_scale` cliff (`P0-04`/`C05`):
@@ -3265,6 +3550,8 @@ pub(super) fn publish(
                 out_of_window_changed |= slots[sid].out_of_window_y;
                 rebuild_damaged_slot(
                     &mut commands,
+                    &mut meshes,
+                    &mut cuts,
                     library,
                     &mut slots[sid],
                     &mut mask,
@@ -3509,6 +3796,8 @@ pub(super) fn publish(
                 if !slot_is_unchanged(slot, &batch.library, &mask, &scene.sim.world) {
                     rebuild_damaged_slot(
                         &mut commands,
+                        &mut meshes,
+                        &mut cuts,
                         &batch.library,
                         slot,
                         &mut mask,
@@ -3631,6 +3920,8 @@ pub(super) fn publish(
                         pose: oriented_box_pose(envelope, yaw),
                         weather_anchor: [envelope.lo[0], envelope.lo[2]],
                         bay_index: 0,
+                        carved: None,
+                        segment: None,
                     };
                     let out_y = envelope.lo[1] < y_span.start || envelope.hi[1] > y_span.end;
                     let xz = [[envelope.lo[0], envelope.lo[2]], [envelope.hi[0], envelope.hi[2]]];
@@ -3645,6 +3936,7 @@ pub(super) fn publish(
                         footprint_xz: xz,
                         out_of_window_y: out_y,
                         masked_rows: rows,
+                        distant_segments: None,
                         entities: Vec::new(),
                         visit_stamp: 0,
                     });
@@ -3712,42 +4004,28 @@ pub(super) fn publish(
                                 };
                                 let across_idx = [x, y, z][across_axis];
                                 let across_count = count[across_axis];
-                                let mut bay_instances = Vec::new();
-                                let mut bay_rows = Vec::new();
-                                let is_intact =
-                                    bay_intact(&mask, Some(&scene.sim.world), bay, block.material, k);
-                                let solid_cells = if is_intact || profile {
-                                    Box::default()
-                                } else {
-                                    bay_occupancy(&mask, &scene.sim.world, bay, block.material)
-                                        .collect()
-                                };
-                                segment_with_world(
-                                    &mut mask,
-                                    Some(&scene.sim.world),
-                                    bay,
+                                let BayParts {
+                                    intact: is_intact,
+                                    occupancy: solid_cells,
+                                    rows: bay_rows,
+                                    instances: bay_instances,
+                                } = Bay {
+                                    bounds: bay,
                                     orig,
-                                    block.material,
-                                    k,
-                                    bridge_along_x,
-                                    across_idx,
-                                    across_count,
-                                    &mut bay_instances,
-                                    Some(&mut bay_rows),
-                                    0,
-                                );
-                                if !is_intact {
-                                    append_breach_rubble_skirts(
-                                        &batch.library,
-                                        bay,
-                                        block.material,
-                                        k,
-                                        &mask,
-                                        Some(&scene.sim.world),
-                                        &gas.terrain_column_top,
-                                        &mut bay_instances,
-                                    );
+                                    mat: block.material,
+                                    kind: k,
+                                    along_x: bridge_along_x,
+                                    across: across_idx,
+                                    lanes: across_count,
                                 }
+                                .build(
+                                    &mut mask,
+                                    &scene.sim.world,
+                                    &gas.terrain_column_top,
+                                    &batch.library,
+                                    &mut meshes,
+                                    &mut cuts,
+                                );
                                 let out_y = bay.lo[1] < y_span.start || bay.hi[1] > y_span.end;
                                 let xz = [[bay.lo[0], bay.lo[2]], [bay.hi[0], bay.hi[2]]];
                                 let slot_id = slots.len();
@@ -3768,6 +4046,8 @@ pub(super) fn publish(
                                     footprint_xz: xz,
                                     out_of_window_y: out_y,
                                     masked_rows: bay_rows,
+                                    distant_segments: (out_y && !is_intact && !reserved_profile(k))
+                                        .then(Vec::new),
                                     entities: Vec::new(),
                                     visit_stamp: 0,
                                 });
@@ -3856,6 +4136,7 @@ pub(super) fn publish(
                             footprint_xz: xz,
                             out_of_window_y: clipped,
                             masked_rows: rows,
+                            distant_segments: None,
                             entities: Vec::new(),
                             visit_stamp: 0,
                         });
@@ -3918,6 +4199,7 @@ pub(super) fn publish(
                             footprint_xz: xz,
                             out_of_window_y: false,
                             masked_rows: ev.rows,
+                            distant_segments: None,
                             entities: Vec::new(),
                             visit_stamp: 0,
                         });
@@ -3967,6 +4249,7 @@ pub(super) fn publish(
                             footprint_xz: xz,
                             out_of_window_y: false,
                             masked_rows: Vec::new(),
+                            distant_segments: None,
                             entities: Vec::new(),
                             visit_stamp: 0,
                         });
@@ -4005,11 +4288,13 @@ pub(super) fn publish(
     gas.prop_revision = gas.prop_revision.wrapping_add(1);
 
     for (slot_id, list) in pending_instances {
-        spawn_instances(
+        let slot = &mut slots[slot_id];
+        spawn_with_segments(
             &mut commands,
             &batch.library,
             list,
-            &mut slots[slot_id].entities,
+            &mut slot.entities,
+            slot.distant_segments.as_mut(),
         );
     }
 
@@ -4586,6 +4871,193 @@ pub(super) fn sync_village_lights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cap_bay(bounds: Bounds, kind: &str, solid_cells: Box<[u64]>) -> SlotSpec {
+        SlotSpec::ArchBay {
+            block_idx: 0, bounds, orig: bounds, mat: if kind.starts_with("shore_") { 10 } else { 2 },
+            kind: kind.into(), bridge_along_x: true, across_idx: 0, across_count: 1,
+            was_intact: false, solid_cells,
+        }
+    }
+
+    #[test]
+    fn world_bindings_distant_carved_caps_follow_rows_across_vertical_shift_and_repair() {
+        let b = Bounds {
+            lo: [1, 2, 1],
+            hi: [9, 18, 5],
+        };
+        // Centers (2,2), (6,2), (8,2), (2,4), ... include clamped edge samples.
+        let cells = fracture::Cells::sample([8, 16, 4], |[x, y, z]| {
+            (x == 1 && z == 1 && y != 2 && y != 12) || (x == 7 && z == 3)
+        })
+        .unwrap();
+        let mut spec = cap_bay(b, "shore_berm_q1", cells.into_words());
+        let mut caps = CapGrid::new([9, 24, 5], 6..12);
+        caps.record(&spec, None);
+        assert_eq!(caps.wanted.len(), 2);
+        assert_eq!(caps.wanted[&[0, 0]], [[2, 4], [5, 6], [12, 14], [15, 18]]);
+        assert_eq!(caps.wanted[&[2, 1]], [[2, 6], [12, 18]]);
+
+        let mut moved = CapGrid::new([9, 24, 5], 3..16);
+        moved.record(&spec, None);
+        assert_eq!(moved.wanted[&[0, 0]], [[2, 3], [16, 18]]);
+        let mut raw = CapGrid::new([9, 24, 5], 6..12);
+        raw.record(&cap_bay(b, "shore_berm_q1", Box::default()), None);
+        assert!(raw.wanted.is_empty());
+        if let SlotSpec::ArchBay {
+            was_intact,
+            solid_cells,
+            ..
+        } = &mut spec
+        {
+            *was_intact = true;
+            *solid_cells = Box::default();
+        }
+        raw.record(&spec, None);
+        assert_eq!(raw.wanted.len(), 6);
+        assert_eq!(raw.wanted[&[0, 0]], [[2, 6], [12, 18]]);
+    }
+
+    #[test]
+    fn world_bindings_distant_segments_leave_solid_dda_between_wall_and_deck_parts() {
+        struct Wall;
+        impl voxel::Generator for Wall {
+            fn material(&self, x: u32, _: u32, _: u32) -> u16 {
+                if x == 23 {
+                    0
+                } else {
+                    2
+                }
+            }
+        }
+        let world = voxel::World::new(96, 32, 32, 100_000, Box::new(Wall));
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [64, 8, 8],
+        };
+        let b = Bounds {
+            lo: [8, 0, 0],
+            hi: [56, 10, 4],
+        };
+        let mut words = vec![0u32; window.words()];
+        for z in 0..4 {
+            for y in 0..8 {
+                for x in 8..56 {
+                    let i = window.index([x, y, z]).unwrap();
+                    if x != 23 {
+                        words[i / 8] |= terrain_nibble(2) << (4 * (i & 7));
+                    }
+                }
+            }
+        }
+        for kind in ["wall", "deck"] {
+            let mut mask = Mask {
+                window,
+                words: &words,
+                bits: vec![0; DIRECTORY],
+            };
+            let mut instances = Vec::new();
+            let mut rows = Vec::new();
+            segment_with_world(
+                &mut mask,
+                Some(&world),
+                b,
+                b,
+                2,
+                kind,
+                true,
+                0,
+                1,
+                &mut instances,
+                Some(&mut rows),
+                0,
+            );
+            let spec = cap_bay(b, kind, bay_occupancy(&mask, &world, b, 2).collect());
+            let mut library = AssetsByName::default();
+            instances.push(Instance::simple("rubble_skirt", Transform::IDENTITY));
+            for inst in &instances {
+                library.insert(
+                    inst.kind.clone(),
+                    LibraryAsset {
+                        mesh: default(),
+                        material: default(),
+                        foliage_tones: None,
+                        arch_variants: None,
+                        cast_shadow: true,
+                        is_window: false,
+                    },
+                );
+            }
+            let mut missing = Instance::simple("missing", Transform::IDENTITY);
+            missing.segment = Some(b);
+            instances.push(missing);
+            let mut segments = Vec::new();
+            let mut app = App::new();
+            let mut entities = Vec::new();
+            spawn_with_segments(
+                &mut app.world_mut().commands(),
+                &library,
+                instances,
+                &mut entities,
+                Some(&mut segments),
+            );
+            assert_eq!(segments.len(), 2);
+            assert_eq!(entities.len(), 3);
+            let mut caps = CapGrid::new([96, 32, 32], window.span(1));
+            caps.record(&spec, Some(&[]));
+            assert!(caps.wanted.is_empty());
+            caps.record(&spec, Some(&segments));
+            assert_eq!(caps.wanted[&[3, 0]], [[8, 10]]);
+            assert_eq!(caps.wanted[&[9, 0]], [[8, 10]]);
+            // X=26 remains solid in the same unsplittable leaf as X=23.
+            assert_eq!(world.material(26, 9, 2), 2);
+            assert!(!caps.wanted.contains_key(&[6, 0]));
+            for q in 2..14 {
+                let x = (q * 4 + 2) as i32;
+                let near = rows
+                    .iter()
+                    .any(|&([a, y, z], end)| y == 7 && z == 2 && (a..end).contains(&x));
+                assert_eq!(near, caps.wanted.contains_key(&[q, 0]));
+            }
+            let slot = Slot {
+                spec,
+                footprint_xz: [[8, 0], [56, 4]],
+                out_of_window_y: true,
+                masked_rows: rows,
+                distant_segments: Some(segments),
+                entities,
+                visit_stamp: 0,
+            };
+            let shifted = |x| TerrainWindow {
+                origin: [x, 0, 0],
+                ..window
+            };
+            assert!(slot_survives_window(&slot, window, shifted(8)));
+            assert!(!slot_survives_window(&slot, window, shifted(16)));
+            // A restored tier now passes the integrity test, but a previous
+            // subset of that tier must be rebuilt before it can be reused.
+            let full = Bounds {
+                lo: [32, 0, 0],
+                hi: [56, 10, 4],
+            };
+            let mut roof = Slot {
+                spec: SlotSpec::PitchedRoof {
+                    block_idx: 0,
+                    end_idx: 1,
+                    envelope: full,
+                    tiers: vec![(full, full, 2, "roof".into())],
+                },
+                distant_segments: Some(vec![Bounds {
+                    hi: [44, 10, 4],
+                    ..full
+                }]),
+                ..slot
+            };
+            assert!(!slot_is_unchanged(&roof, &library, &mask, &world));
+            roof.distant_segments = Some(vec![full]);
+            assert!(slot_is_unchanged(&roof, &library, &mask, &world));
+        }
+    }
 
     #[test]
     fn world_bindings_camera_list_keeps_single_view_defaults() {
@@ -5183,6 +5655,7 @@ mod tests {
                 footprint_xz: [[3, 6], [60, 13]],
                 out_of_window_y: false,
                 masked_rows: rows,
+                distant_segments: None,
                 entities: Vec::new(),
                 visit_stamp: 0,
             };
@@ -7301,6 +7774,8 @@ mod tests {
                         .with_scale(Vec3::new(72.0, 54.0, 8.0)),
                         weather_anchor: anchor,
                         bay_index: bay,
+                        carved: None,
+                        segment: None,
                     });
                 }
             }
@@ -7375,6 +7850,8 @@ mod tests {
                     .with_scale(Vec3::new(40.0, 24.0, 40.0)),
                     weather_anchor: watchtower_anchor,
                     bay_index: bx + bz * 2,
+                    carved: None,
+                    segment: None,
                 });
             }
         }

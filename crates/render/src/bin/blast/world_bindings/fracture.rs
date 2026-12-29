@@ -21,6 +21,10 @@ pub(super) struct Cells {
 }
 
 impl Cells {
+    pub(super) fn into_words(self) -> Box<[u64]> {
+        self.bits.into_boxed_slice()
+    }
+
     pub(super) fn sample(
         size: [u32; 3],
         mut survives: impl FnMut([u32; 3]) -> bool,
@@ -660,6 +664,137 @@ mod tests {
         result
     }
 
+    fn profile_library(
+        kind: &str,
+        meshes: &mut bevy::asset::Assets<Mesh>,
+    ) -> super::super::AssetsByName {
+        use super::super::{AssetsByName, LibraryAsset};
+        let mut assets = AssetsByName::new();
+        assets.insert(
+            kind.into(),
+            LibraryAsset {
+                mesh: meshes.add(cube()),
+                material: Default::default(),
+                foliage_tones: None,
+                arch_variants: None,
+                cast_shadow: true,
+                is_window: false,
+            },
+        );
+        assets
+    }
+
+    #[test]
+    fn fracture_real_mask_matches_the_two_shells_then_repair_and_ore_replacement() {
+        use super::super::{
+            bay_occupancy, terrain_nibble, Bay, Bounds, CutBudget, Mask, TerrainWindow, DIRECTORY,
+        };
+        use bevy::asset::Assets;
+        struct Slab;
+        impl voxel::Generator for Slab {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                if (8..24).contains(&x) && (8..24).contains(&y) && (8..24).contains(&z) {
+                    10
+                } else {
+                    0
+                }
+            }
+        }
+        let mut world = voxel::World::new(32, 32, 32, 100_000, Box::new(Slab));
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [32; 3],
+        };
+        let b = Bounds {
+            lo: [8; 3],
+            hi: [24; 3],
+        };
+        let bay = Bay {
+            bounds: b,
+            orig: b,
+            kind: "shore_drift_q2",
+            mat: 10,
+            along_x: false,
+            across: 0,
+            lanes: 1,
+        };
+        let mut meshes = Assets::<Mesh>::default();
+        let library = profile_library(bay.kind, &mut meshes);
+        let mut cuts = CutBudget::default();
+        let mut last = None::<Box<[u64]>>;
+        for (start, replacement) in [(10, 0), (17, 0), (17, 8), (0, 10)] {
+            for y in 8..24 {
+                for z in 8..24 {
+                    for x in 8..24 {
+                        let m = if (start..start + 4).contains(&x) {
+                            replacement
+                        } else {
+                            10
+                        };
+                        if world.material(x, y, z) != m {
+                            if m == 0 {
+                                world.queue_dig(x, y, z);
+                            } else {
+                                world.queue_edit(voxel::Edit::put(x, y, z, m));
+                            }
+                        }
+                    }
+                }
+            }
+            while world.has_pending_edits() {
+                world.flush();
+            }
+            let mut words = vec![0u32; window.words()];
+            for y in 8..24 {
+                for z in 8..24 {
+                    for x in 8..24 {
+                        let i = window.index([x, y, z]).unwrap();
+                        let m = world.material(x as u32, y as u32, z as u32);
+                        words[i / 8] |= terrain_nibble(m) << (4 * (i & 7));
+                    }
+                }
+            }
+            let mut mask = Mask {
+                window,
+                words: &words,
+                bits: vec![0; DIRECTORY],
+            };
+            cuts.attempted = 0;
+            let parts = bay.build(&mut mask, &world, &[], &library, &mut meshes, &mut cuts);
+            assert_eq!(parts.intact, start == 0);
+            assert_eq!(parts.instances.len(), 1);
+            assert_eq!(parts.instances[0].carved.is_some(), start != 0);
+            if start != 0 {
+                assert!(bay_occupancy(&mask, &world, b, 10).eq(parts.occupancy.iter().copied()));
+                if let Some(old) = &last {
+                    assert_eq!(old == &parts.occupancy, replacement == 8);
+                }
+            }
+            last = Some(parts.occupancy);
+            let count = mask.bits[DIRECTORY..]
+                .iter()
+                .map(|word| word.count_ones())
+                .sum::<u32>();
+            assert_eq!(count, if start == 0 { 4096 } else { 3072 });
+            for (p, end) in parts.rows {
+                for x in p[0]..end {
+                    assert_eq!(world.material(x as u32, p[1] as u32, p[2] as u32), 10);
+                }
+                mask.clear_row(p, end);
+            }
+            assert!(mask.bits[DIRECTORY..].iter().all(|&word| word == 0));
+        }
+    }
+
+    #[test]
+    fn fracture_bounds_the_number_of_cut_attempts_in_one_publication() {
+        use super::super::CutBudget;
+        let meshes = bevy::asset::Assets::<Mesh>::default();
+        let mut cuts = CutBudget::default();
+        assert!((0..3).all(|_| cuts.reserve(&meshes)));
+        assert!(!cuts.reserve(&meshes));
+    }
+
     #[test]
     fn fracture_through_cut_has_only_four_inner_walls_and_no_covering_faces() {
         let cells = Cells::sample([8; 3], |[x, y, _]| {
@@ -747,6 +882,49 @@ mod tests {
             let cut = expand(&result).unwrap();
             assert!(volume(&cut).unwrap() < original, "{kind}");
             assert!(cut.iter().all(|v| v.p.x <= 12. / 19.), "{kind}");
+            if kind == "crag_blade_q1" {
+                // Same physical profile as the side opening and bore captured
+                // by studio-carve. Both sides of the bore must be clear.
+                let size = [32, 28, 50];
+                for (label, through) in [("notch", false), ("through", true)] {
+                    let cells = Cells::sample(size, |[x, y, z]| {
+                        let inside = (11..21).contains(&y);
+                        !(inside
+                            && if through {
+                                (33..45).contains(&z)
+                            } else {
+                                x < 12 && z >= 33
+                            })
+                    })
+                    .unwrap();
+                    let start = std::time::Instant::now();
+                    let build = carve(&entry.mesh, &cells);
+                    let time = start.elapsed();
+                    let result = build.unwrap_or_else(|| panic!("{label} failed on {kind}"));
+                    let output = expand(&result).unwrap();
+                    let v = volume(&output).unwrap();
+                    assert!(v > 0. && v < original);
+                    for tri in output.chunks_exact(3) {
+                        let p = (tri[0].p + tri[1].p + tri[2].p) / 3.;
+                        let d = p * Vec3::new(32., 28., 50.);
+                        let inside = (11.001..20.999).contains(&d.y);
+                        let cross = (33.001..44.999).contains(&d.z);
+                        assert!(
+                            !(inside
+                                && if through {
+                                    cross
+                                } else {
+                                    d.x < 11.999 && d.z > 33.001
+                                }),
+                            "face in {label} {d:?}"
+                        );
+                    }
+                    println!(
+                        "{kind} {label} triangles={} closed volume={v} elapsed={time:?}",
+                        output.len() / 3
+                    );
+                }
+            }
         }
         assert!(found[0] > 0 && found[1] > 0);
     }
