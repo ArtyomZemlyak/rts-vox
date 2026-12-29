@@ -35,7 +35,7 @@ pub(super) const TRIALS: [(Action, &str, &str); 6] = [
 ];
 
 #[derive(Component)]
-struct SectorCaption;
+pub(crate) struct SectorCaption;
 
 pub(super) fn step_focus(index: usize, direction: i32, session: bool) -> usize {
     let first = usize::from(!session);

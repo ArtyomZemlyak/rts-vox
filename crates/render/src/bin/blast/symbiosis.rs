@@ -4,7 +4,7 @@
 use super::*;
 use sim_core::blast::colony::{AttackKind, ContactView};
 use std::collections::BTreeMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 type Cell = [i32; 3];
 const SKIN: usize = 0;
