@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Переправы · Voxel Studio</title>
+<style>
+*{box-sizing:border-box}html{background:#111715;color:#f6f4ee;--muted:#b5c1b9;--lime:#ccf49d;--blue:#8bd4ea;--line:#3b4741;font-family:"Segoe UI",system-ui,sans-serif;line-height:1.48}
+body{width:min(1480px,94vw);margin:auto;padding-bottom:48px}
+button,a,input{font:inherit}button,a{cursor:pointer;color:inherit}button{background:none;border:none;padding:0}a{color:var(--lime);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:5px}
+nav,header,.tabs,.row,.stats,.links,.time,.keys{display:flex;align-items:center;gap:1rem}
+header{justify-content:space-between;padding:1.2rem 0;border-bottom:1px solid var(--line)}
+nav{font-size:14px;gap:1.5rem;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;font-weight:770;letter-spacing:.05em;text-transform:uppercase;font-size:14px}
+svg{display:block}.mark{width:31px;height:29px;color:var(--lime)}
+h1,h2,h3,p,figure{margin:0}h1{font-size:clamp(28px,4vw,53px);letter-spacing:-.045em;line-height:1.1;font-weight:560}
+h2{font-weight:550;font-size:clamp(22px,2vw,30px);letter-spacing:-.025em}
+p{color:var(--muted)}.k,.tag{font:12px/1.55 ui-monospace,Consolas,monospace;letter-spacing:.075em;text-transform:uppercase;color:var(--muted)}
+.heading{justify-content:space-between;align-items:end;flex-wrap:wrap;margin:2rem 0 1.4rem}
+.heading .k{color:var(--lime);margin:0 0 7px}.tabs{gap:10px;flex-wrap:wrap}
+.btn,.tabs button{padding:.6rem .96rem;border:1px solid var(--line);border-radius:4px;font-size:15px;font-weight:520}
+.btn:hover,.tabs button:hover{background:#2e3d34;text-decoration:none}
+.tabs [aria-pressed=true],.primary{color:#162014;background:var(--lime);border-color:var(--lime)}
+.tabs [aria-pressed=true]:hover,.primary:hover{background:#dcfdb9}
+section,.rule{border-top:1px solid var(--line);margin-top:26px;padding-top:23px}
+.time{display:grid;grid-template-columns:auto minmax(100px,1fr) auto}.time button{color:var(--lime)}
+.graph{padding:12px 0 3px}.graph svg{width:100%;height:148px;background:linear-gradient(0deg,#202e2b,#16201d);margin-bottom:9px}
+.bed{fill:#968061;fill-opacity:.52;stroke:#c5af8c;stroke-width:1.2;vector-effect:non-scaling-stroke}
+.track{fill:var(--blue);fill-opacity:.75}
+.sole{stroke:#ffce7e;fill:none;stroke-width:5;vector-effect:non-scaling-stroke}
+#chart{cursor:crosshair;border:1px solid #39433c}
+#trip small{display:block;color:#c2cfc7;margin-top:3px}
+#chart .lamp{fill:white;stroke:#112019;stroke-width:1.5}
+.legend i{display:inline-block;height:9px;width:9px;margin-right:6px;border-radius:50%}.legend{display:flex;gap:15px;flex-wrap:wrap;font-size:13px;color:#c2cfc7}.cursor{stroke:#fff;stroke-width:1.8;vector-effect:non-scaling-stroke}
+.dash{stroke:var(--lime);stroke-dasharray:4 3;stroke-width:1.4;vector-effect:non-scaling-stroke}
+input{width:100%;accent-color:var(--lime)}output{font-variant-numeric:tabular-nums;white-space:nowrap}
+.hint{display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:14px;color:#bfccc3}
+.hint button{border-bottom:1px dashed;color:var(--blue)}.hint button:nth-child(2){color:var(--lime)}
+#trip{min-height:3.2em;font-size:15px;margin-top:8px}
+#state{font:14px/1.55 Consolas,monospace;color:var(--muted);margin-top:12px}
+#proof{color:var(--muted);font-size:13px;max-width:105ch}
+body{width:min(1280px,93vw)}
+h1{font-size:clamp(30px,4vw,46px)}
+#scene{font-size:14px}
+.layout{display:grid;grid-template-columns:minmax(240px, .84fr) minmax(0,1.52fr);gap:clamp(26px,4vw,70px)}
+#map{display:block;width:100%;aspect-ratio:1;height:auto;background:#16211c;border:1px solid #39433c}
+figcaption{display:flex;gap:.5rem;align-items:center;justify-content:space-between;margin-top:8px}
+#fordtitle{margin-bottom:6px}
+#outcome{font-size:17px;line-height:1.55;max-width:70ch}
+.detail{margin-top:15px;border-top:1px solid var(--line);padding-top:11px;font-size:14px}
+.graph svg{height:174px}
+.hint{margin-top:24px}
+#state{font-size:13px}
+#trip{font-variant-numeric:tabular-nums}
+#trip small{font-size:14px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--lime);outline-offset:4px}
+button:hover{color:#fff}
+@media(max-width:880px){
+ .layout{display:flex;flex-direction:column-reverse}
+ figure{width:min(100%,480px);align-self:center}
+ .tabs{gap:8px}.tabs button{font-size:14px;padding:8px 11px}
+ .graph svg{height:145px}.hint{gap:10px}
+ .time{gap:10px}.legend{gap:9px}
+ header{flex-wrap:wrap;gap:.3rem}#scene{font-size:12px}
+}
+@media(max-width:510px){.time{grid-template-columns:auto 1fr}.time input{grid-column:1/-1;grid-row:2}
+.time output{text-align:right}.heading{margin:18px 0}#outcome{font-size:16px}}
+</style></head><body>
+<header><div class="brand"><svg class="mark" viewBox="0 0 34 30" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="1.6"><path d="M2 23 12 5l7 12 5-8 8 14z"/><path d="M5 27h24M8 12h8l2 3 5-1 5 2"/></g></svg>RTS Vox &nbsp; / &nbsp; Voxel Studio</div>
+<span id="scene" class="k"></span></header>
+<main><div class="heading row"><div><div class="k">Проверка маршрута</div><h1>Переправы</h1></div>
+<div class="tabs" id="drivers" role="group" aria-label="Брод и машина"></div></div>
+<section class="layout">
+<figure>
+<canvas width="920" height="920" id="map" role="img" aria-label="Рельеф карты и положение машины на выбранном маршруте"></canvas>
+<figcaption><span id="size" class="k"></span><span class="k">X → &nbsp; Z ↓</span></figcaption>
+</figure>
+<div>
+<h2 id="fordtitle"></h2><p id="outcome"></p>
+<div class="hint"><button id="enter">Вход в воду</button><button id="save">Момент сохранения</button><button id="exit">Выход</button></div>
+<div class="graph"><svg id="chart" role="img" aria-label="Разрез по пути машины во времени с отметками контакта с водой" viewBox="0 0 800 150" preserveAspectRatio="none"><rect id="channel" fill="#d6f692" fill-opacity=".11" height="150"/><path class="bed" id="floor"/><path class="track" id="wave"/><path class="sole" id="shoe"/><line class="dash" id="mid" y1="0" y2="150"/><line class="cursor" id="pointer" y1="0" y2="150"/><circle id="lamp" class="lamp" r="4"/></svg>
+<div class="legend"><span><i style="background:#c6a676"></i>Дно</span><span><i style="background:var(--blue)"></i>Вода</span><span id="soleKey"><i style="background:#ffce7e"></i>Мокрая опора стопы</span></div><div class="time" style="margin-top:12px"><button id="roll">Проиграть</button><input aria-label="Такт проезда" type="range" id="scrub" min="0" step="1"><output id="timer"></output></div></div>
+
+<div id="trip"></div>
+<p class="detail">На разрезе слева направо идёт время. Под центром машины измерены высота грунта и слой воды от дна до первого воздушного зазора. Светлая полоса отмечает прохождение русла, пунктир — запись состояния игры.</p>
+<p id="state"></p></div>
+</section>
+<footer class="rule"><p id="proof"></p></footer></main>
+<script>
+const data=/*PROOF*/{};
+const $=k=>document.getElementById(k);
+let route=0,playId=0;
+const fmt=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:1});
+function button(holder,text,fn){
+ const n=document.createElement('button');n.type='button';n.textContent=text;n.onclick=fn;$(holder).append(n);return n;
+}
+function mark(holder,idx){
+ Array.from($(holder).children).forEach((b,i)=>b.setAttribute('aria-pressed',i===idx?'true':'false'));
+}
+
+const map=$('map'),ctx=map.getContext('2d'),relief=new Image();
+const [w,h]=data.size,scale=920/Math.max(w,h),left=(920-w*scale)*.5,topPx=(920-h*scale)*.5;
+const X=x=>left+x*scale,Z=z=>topPx+z*scale;
+function position(x,z,wet){
+ if(!relief.naturalWidth)return;
+ ctx.clearRect(0,0,920,920);
+ ctx.drawImage(relief,left,topPx,w*scale,h*scale);
+ ctx.lineJoin='round';
+ ctx.lineCap='round';
+ for(const [i,d] of data.trips.entries()){
+  if(d.ford===data.trips[route].ford||i!==data.trips.findIndex(t=>t.ford===d.ford))continue;
+  const [a,b,c,e]=d.route;
+  ctx.beginPath();ctx.moveTo(X(a),Z(b));ctx.lineTo(X(c),Z(e));
+  ctx.lineWidth=5;ctx.strokeStyle='#dce8d27a';ctx.stroke();
+ }
+ const track=data.trips[route].track;
+ ctx.beginPath();
+ track.forEach(([x,,z],i)=>{if(i)ctx.lineTo(X(x),Z(z));else ctx.moveTo(X(x),Z(z))});
+ ctx.lineWidth=13;ctx.strokeStyle='#172019';ctx.stroke();
+ ctx.lineWidth=7;ctx.strokeStyle='#ccf49d';ctx.stroke();
+ ctx.strokeStyle='#8bd4ea';ctx.lineWidth=10;
+ ctx.beginPath();
+ for(let i=1;i<track.length;i++){
+  const p=track[i-1],q=track[i];
+  if(!p[8]&&!q[8])continue;
+  ctx.moveTo(X(p[0]),Z(p[2]));ctx.lineTo(X(q[0]),Z(q[2]));
+ }
+ ctx.stroke();
+ const dot=(x,z,r,col)=>{
+  ctx.beginPath();ctx.arc(X(x),Z(z),r,0,Math.PI*2);
+  ctx.fillStyle=col;ctx.fill();ctx.lineWidth=4;ctx.strokeStyle='#111715';ctx.stroke();
+ };
+ dot(track[0][0],track[0][2],8,'#ccf49d');
+ const finish=track[track.length-1];dot(finish[0],finish[2],8,'#ffffff');
+ dot(x,z,19,wet?'#8bd4ea':'#ccf49d');dot(x,z,7,'#111715');
+}
+relief.onload=()=>seek(+$('scrub').value);
+relief.src='data:image/png;base64,__RELIEF__';
+$('scene').textContent='Участок '+data.terrain;
+$('size').textContent=fmt(w/10)+' × '+fmt(h/10)+' м';
+$('proof').textContent='Нативная симуляция · '+data.hz+' тактов/с. Отметка машины рассчитана по журналу движения. Для каждого проезда после загрузки проверены все такты до остановки и итоговое состояние мира. Сцена '+data.scene_sha256.slice(0,12)+' · сборка '+data.probe_sha256.slice(0,12)+'.';
+function stop(){
+ if(playId)cancelAnimationFrame(playId);playId=0;$('roll').textContent='Проиграть';
+}
+function at(node,k,lim){
+ const x=800*k/lim;
+ $(node).setAttribute('x1',x);$(node).setAttribute('x2',x);
+}
+let heightAt=v=>0;
+function seek(k){
+ const d=data.trips[route];k=Math.max(0,Math.min(k,d.end));
+ $('scrub').value=k;at('pointer',k,d.end);
+ const [x,,z,,bed,depth,loaded,wet,contact]=d.track[k];
+ position(x,z,contact);
+ const probe=bed+depth;
+ const lamp=$('lamp');lamp.setAttribute('cx',800*k/d.end);lamp.setAttribute('cy',heightAt(probe));
+ const state=contact?'Контакт с водой':depth>0?'Над водой':'Сухой участок';
+ const sec=i=>(i/data.hz).toLocaleString('ru-RU',{maximumFractionDigits:2});
+ $('timer').textContent=sec(k)+' из '+sec(d.end)+' с';
+ $('trip').textContent='Такт '+k+' · '+state+' · X '+fmt(x/10)+' м, Z '+fmt(z/10)+' м';
+ const extra=document.createElement('small');
+ extra.textContent='Грунт '+fmt(bed/10)+' м · Слой воды '+fmt(depth*10)+' см'+(d.walk?' · Мокрые точки опоры '+wet+' из '+loaded:'');
+ $('trip').append(extra);
+ $('scrub').setAttribute('aria-valuetext',$('trip').textContent)
+}
+function choose(i){
+ stop();route=i;const d=data.trips[i];mark('drivers',i);
+ $('scrub').max=d.end;
+ $('fordtitle').textContent=d.actor+' · '+d.name;
+ $('channel').setAttribute('x',800*d.first/d.end);$('channel').setAttribute('width',800*(d.last-d.first)/d.end);
+ $('outcome').textContent='Один приказ движения, '+fmt(d.delta/10)+' м между береговыми точками. В начале проверки ширина воды на этой линии была '+fmt(d.span/10)+' м. На такте '+d.save+' записаны машина и мир. После загрузки машина доехала без нового приказа. До такта '+d.end+' журнал совпал с непрерывным проездом.';
+ $('state').textContent='Итоговый хеш · '+d.tail;
+ const lo=Math.min(...d.track.map(p=>p[4]))-1;
+ const hi=Math.max(lo+4,...d.track.map(p=>p[4]+p[5]))+1;
+ heightAt=v=>149-133*(v-lo)/(hi-lo);
+ const step=800/d.end;
+ const left=i=>Math.max(0,step*(i-.5)).toFixed(2),right=i=>Math.min(800,step*(i+.5)).toFixed(2);
+ const ground=d.track.map((p,i)=>'L'+left(i)+' '+heightAt(p[4]).toFixed(2)+' H'+right(i)).join(' ');
+ $('floor').setAttribute('d','M0 152 '+ground+' V152 Z');
+ $('wave').setAttribute('d',d.track.map((p,i)=>p[5]>0?'M'+left(i)+' '+heightAt(p[4]).toFixed(2)+' V'+heightAt(p[4]+p[5]).toFixed(2)+' H'+right(i)+' V'+heightAt(p[4]).toFixed(2)+' Z':'').join(' '));
+ $('shoe').setAttribute('d',d.track.map((p,i)=>p[7]>0?'M'+left(i)+' 9 H'+right(i):'').join(' '));
+ $('soleKey').hidden=!d.walk;
+ at('mid',d.save,d.end);seek(d.save);
+}
+$('roll').onclick=()=>{
+ if(playId){stop();return}
+ let init=+$('scrub').value;const d=data.trips[route];
+ if(init>=d.end||init===d.save)init=0;
+ let t=performance.now();$('roll').textContent='Пауза';
+ const update=ms=>{
+  const k=init+Math.floor((ms-t)*data.hz/1000);
+  seek(k);if(k>=d.end)stop();else playId=requestAnimationFrame(update)
+ };
+ playId=requestAnimationFrame(update)
+};
+$('scrub').oninput=e=>{stop();seek(+e.target.value)};
+for(const key of ['enter','save','exit'])$(key).onclick=()=>{stop();seek(data.trips[route][key])};
+$('chart').addEventListener('click',e=>{stop();let r=$('chart').getBoundingClientRect();seek(Math.round((e.clientX-r.x)/r.width*data.trips[route].end))});
+for(const [i,r] of data.trips.entries())button('drivers',r.ford+' · '+r.actor,()=>choose(i));
+choose(0);
+</script></body></html>

@@ -12,12 +12,13 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from . import asset_studio_survey as surveys, studio_map as maps, studio_river
+    from . import asset_studio_survey as surveys, studio_map as maps, studio_river, studio_ford
     from . import world_build, world_kit, world_capture, world_proof
 else:
     import asset_studio_survey as surveys
     import studio_map as maps
     import studio_river
+    import studio_ford
     import world_build, world_kit, world_capture, world_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,9 @@ def native(name, override):
         path = target / profile / filename
         if path.is_file():
             return path.resolve()
+    if name == "examples/ford-contact":
+        raise ValueError("Build the ford probe with cargo build --profile sim-test -j1 "
+                         "-p sim-cli --features foundry --example ford-contact")
     raise ValueError("Build the native tools with cargo build --profile sim-test -j1 "
                      "-p sim-cli --features foundry --bin asset-studio-check --bin landscape-sample")
 
@@ -568,10 +572,34 @@ def main(argv=None):
             deployment.add_argument("--no-spawn", action="store_true",
                                     help="drop the Studio tank on republication")
             sub.add_argument("plan", type=Path, nargs="?", help="complete plan, defaults to embedded history")
+    probe = commands.add_parser("ford", help="drive through water and check a midstream restore")
+    probe.add_argument("folder", type=Path)
+    probe.add_argument("--out", type=Path, required=True)
+    probe.add_argument("--probe", type=Path, help="native ford-contact example")
+    probe.add_argument("--vehicle", choices=("tank", "strider", "both"), default="both")
+    probe.add_argument("--ticks", type=int, default=600, help="maximum per crossing")
+    for flag, axis in (("--ford", "Z"), ("--ford-x", "X")):
+        probe.add_argument(flag, type=int, nargs=4, metavar=("X", "Z", "X1", "Z1"), action="append",
+                           help=f"cross a half-open rectangle along {axis} in dm. Repeat for multiple fords")
+    probe.add_argument("--from", dest="start", type=int, nargs=2, metavar=("X", "Z"))
+    probe.add_argument("--to", dest="goal", type=int, nargs=2, metavar=("X", "Z"))
     args = parser.parse_args(argv)
     try:
         if args.action != "verify":
             args.out = output_path(args.out)
+        if args.action == "ford":
+            folder = args.folder.resolve(strict=True)
+            spec = studio_ford.routes(args)
+            if args.out.exists() or args.out.is_relative_to(folder):
+                raise ValueError("Use a new ford report directory outside the published map")
+            record = verify(folder, None, None, replay=False)
+            meta, _, packed, stride, _ = surveys.read_build(folder / "surface", folder / "scene.ron")
+            image = studio_ford.relief(meta, packed[:stride])
+            del packed
+            studio_ford.prove(folder, args.out, record, meta, image, spec, args.vehicle, args.ticks,
+                              native("examples/ford-contact", args.probe), run)
+            print(args.out / "index.html")
+            return
         if args.action == "river":
             if args.out.suffix.lower() != ".json" or args.out.exists():
                 raise ValueError("Use a new .json plan outside the publication")
