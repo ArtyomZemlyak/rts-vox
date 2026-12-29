@@ -45,7 +45,8 @@ pub(super) fn shader(source: &str, objects: &str) -> Option<String> {
 fn compose_optics(source: &str, objects: &str, land: bool) -> Option<String> {
     const SITE: &str = "// WATER_OBJECT_FALLBACK";
     const PICK: &str = "if ssr.weight<.99 && p.world_quality.x>.5 {
-            env_refl=reflect_opaque(pw,refl,sun,water_rough,env_refl);
+            let lobe=water_mesh_lobe(rd,refl,water_rough,horiz_top,wave,cap_wave*gain,water_fp);
+            env_refl=reflect_opaque(pw,lobe.xyz,sun,lobe.w,env_refl);
         }";
     const FILM: &str = "// FILM_OBJECT_FALLBACK";
     const PUDDLE: &str = "if hit.weight<.99 && p.world_quality.x>.5 {

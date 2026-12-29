@@ -248,6 +248,35 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>){
 }
 
 #[test]
+fn one_water_ray_keeps_wake_direction_and_mip_filtered_energy_through_ssr_handover() {
+    // The main colour still uses the full normal. Only the mesh leg
+    // integrates capillary slopes, including beyond the old 0.28 cut.
+    let src = include_str!("../../water_optics.wgsl");
+    assert!(src.contains("trace_water_ssr(pw,refl,rd,size,dims,water_rough)"));
+    assert!(src.contains("let mean_wave=wave-fine;"));
+    assert!(src.contains("water_slope_roughness(water_fp,dot(mean_wave,mean_wave)+dot(fine,fine))"));
+    assert!(src.contains("env_refl=mix(env_refl,ssr.rgb,ssr.weight);"));
+    let base = 0.062_f32.powi(2) + 0.1 * 0.024;
+    let alpha = |slope2: f32| (base + 0.32 * slope2).clamp(0.004, 0.45);
+    for target_roughness in [0.08_f32, 0.35, 0.55] {
+        let wake = ((target_roughness * target_roughness - base) / 0.32).sqrt();
+        for cap in [0., 0.005_f32, 0.024] {
+            let (a, b) = (wake + cap, wake - cap);
+            let rough = alpha(wake * wake + cap * cap).sqrt();
+            assert!((rough.powi(2) - 0.5 * (alpha(a * a) + alpha(b * b))).abs() < 1e-6);
+            assert!((rough - target_roughness).abs() < 0.002);
+            let smooth_ray = |s: f32| 2. * s / (1. + s * s);
+            assert!((smooth_ray(a - cap) - smooth_ray(b + cap)).abs() < 1e-5);
+            for ssr in [0_f32, 0.2, 0.5, 0.85, 1.] {
+                let blend = |probe: f32| (1. - ssr) * probe + ssr * 0.25;
+                let diff = blend(smooth_ray(a - cap)) - blend(smooth_ray(b + cap));
+                assert!(diff.abs() < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
 fn optional_water_compiles_alongside_the_normal_16_sampled_texture_pass() {
     use bevy::shader::{Shader, ShaderCache, ValidateShader};
     let standard = [
@@ -265,6 +294,9 @@ fn optional_water_compiles_alongside_the_normal_16_sampled_texture_pass() {
     assert!(OBJECTS.contains(&format!("const WATER_RAY_REACH:f32 = {REACH}.;")));
     let active = compose_optics(&standard, OBJECTS, false).unwrap();
     let landscape = compose_optics(&standard, OBJECTS, true).unwrap();
+    assert_eq!(standard.matches("water_mesh_lobe(").count(), 1); // no call
+    assert_eq!(active.matches("water_mesh_lobe(").count(), 2);
+    assert_eq!(landscape.matches("water_mesh_lobe(").count(), 2);
     assert!(active.contains("env_refl=reflect_opaque("));
     assert!(!active.contains("reflected=reflect_opaque("));
     assert!(landscape.contains("reflected=reflect_opaque("));

@@ -504,6 +504,27 @@ fn wake_surface(xz:vec2<f32>,footprint:f32)->vec4<f32>{
     return raw*vec4(.5*far,.5*far,1.-smoothstep(19.,54.,footprint),far);
 }
 
+// The footprint, wind and waves share one calibrated perceptual scale.
+// E[|coherent + capillary|²] = |coherent|² + E[|capillary|²] for the
+// zero-mean band. Sample its energy after anisotropic mip filtering.
+fn water_slope_roughness(footprint:f32, slope2:f32)->f32 {
+    return sqrt(clamp(0.062*0.062+clamp(footprint*0.024,0.0,0.28)+0.32*slope2,0.004,0.45));
+}
+
+// Called only by the hardware object query. A single ray cannot integrate
+// a field of capillary normals. Retain swell, wind and wakes at every
+// roughness, including the confidence rolloff. Side faces use their own
+// normals. SSR, refraction and the solar highlight still use all bands.
+fn water_mesh_lobe(rd:vec3<f32>,refl:vec3<f32>,rough:f32,horizontal:bool,
+                   wave:vec2<f32>,fine:vec2<f32>,water_fp:f32)->vec4<f32> {
+    if !horizontal {return vec4(refl,rough);}
+    let mean_wave=wave-fine;
+    let reflected=reflect(rd,safe_direction(vec3(mean_wave.x,1.,mean_wave.y)));
+    let dir=safe_direction(vec3(reflected.x,max(reflected.y,.02),reflected.z));
+    let width=water_slope_roughness(water_fp,dot(mean_wave,mean_wave)+dot(fine,fine));
+    return vec4(dir,width);
+}
+
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
                 rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>,bed_mesh:bool)->vec3<f32> {
     let time=p.world_quality.y;
@@ -716,7 +737,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let body=mix(water_scatter,floor_wet,absorption);
 
     // 28-step 150 m reverse-Z Hi-Z SSR blended cleanly into sky + horizon + cloud-glow fallback.
-    let water_rough=sqrt(clamp(0.062*0.062+clamp(water_fp*0.024,0.0,0.28)+dot(wave,wave)*0.32,0.004,0.45));
+    let water_rough=water_slope_roughness(water_fp,dot(wave,wave));
     let sky_refl=water_sky_reflection(refl,pw,sun,n,water_rough);
     var env_refl=sky_refl;
     if above {
