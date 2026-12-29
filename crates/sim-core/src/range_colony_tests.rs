@@ -330,6 +330,54 @@ fn colony_restored_capture_admits_player_move_and_the_same_hull_travels() {
 }
 
 #[test]
+fn colony_bore_replays_from_a_wounded_live_core_through_physical_destruction() {
+    // The same natural contact as the control-transfer test. Only the attack
+    // mode changes. The probe's authored interval and original hull are used.
+    let mut map =
+        RangeLayout::from_ron(include_str!("../../../data/range-mycelium-probe.ron")).unwrap();
+    map.units.push(map.units[1].clone());
+    map.unit_yaws.push(2);
+    map.units[1].at = [113, 16, 63];
+    map.unit_yaws[1] = 1;
+    map.colony.as_mut().unwrap().attack = Attack::Bore;
+    let mut r = guard_probe(map);
+    let container = r.matter.body_container(1);
+    let initial = r.matter.economy.ledger.held(container);
+    let wounded = |world: &BlastRange| {
+        let u = &world.units[1];
+        u.status.alive && u.integrity.core < fx::Fx::ONE
+            && world.colony_view().unwrap().attacks.iter().any(|a| {
+                a.unit == 1 && a.kind == AttackKind::Bore && !a.captured
+            })
+    };
+    for _ in 0..880 {
+        r.step();
+        if wounded(&r) { break; }
+    }
+    assert!(wounded(&r));
+    let partial = r.matter.economy.ledger.held(container);
+    assert!(partial < initial);
+    let mut saved = restore(&r);
+    guard_projection(&r, &saved);
+    assert!(wounded(&saved));
+    for _ in 0..880 {
+        step_pair(&mut r, &mut saved);
+        if !r.units[1].status.alive { break; }
+    }
+    guard_projection(&r, &saved);
+    for sim in [&r, &saved] {
+        assert!(!sim.units[1].status.alive && !sim.allied(1));
+        assert!(sim.units[2].status.alive);
+        assert!(sim.battle.actors.iter().all(|actor| actor.fired == 0));
+        assert!(sim.matter.economy.ledger.held(container) < partial);
+        assert!(sim.matter.economy.ledger.balanced());
+    }
+    let after = restore(&saved);
+    assert!(!after.units[1].status.alive);
+    guard_projection(&saved, &after);
+}
+
+#[test]
 fn colony_pipeline_survives_replay_across_a_real_ground_shot() {
     use crate::blast::battle::Order;
     use modding::range::{RangeLoadout, RangeUnitKind};

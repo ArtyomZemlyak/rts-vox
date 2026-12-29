@@ -187,6 +187,76 @@ fn bind_and_bore_only_publish_completed_physical_steps() {
 }
 
 #[test]
+fn bore_advances_one_paid_cell_at_a_time_and_kills_without_gunfire_on_either_side() {
+    for side in [true, false] {
+        let mut r = flat();
+        let id = if side { 0 } else { 2 };
+        let (anchor, _) = flank(&r.units[id]);
+        let net = network(anchor);
+        let mut a = Assaults::default();
+        a.configure(2, 4);
+        let container = r.matter.body_container(id);
+        let initial = r.matter.economy.ledger.held(container);
+        let mut last = initial;
+        let mut hits = 0;
+        let mut last_hit = None;
+        let mut in_core_while_alive = false;
+        let max_work = SURFACE + TUNNEL + usize::from(r.units[id].body.core_size).pow(3);
+        for step in 0..=2 * max_work {
+            let before = r.units[id].removed.len();
+            a.step(&mut r, &net, Attack::Bore, side);
+            let u = &r.units[id];
+            let now = r.matter.economy.ledger.held(container);
+            let removed = u.removed.len() - before;
+            assert!(removed <= 1);
+            assert_eq!(removed == 1, now < last);
+            assert!(r.matter.economy.ledger.balanced());
+            if removed == 1 {
+                hits += 1;
+                if let Some(previous) = last_hit {
+                    assert!(step >= previous + usize::from(a.step_ticks));
+                }
+                last_hit = Some(step);
+            }
+            last = now;
+            assert_ne!(r.allied(id), side);
+            if !u.status.alive {
+                break;
+            }
+            if !intact_core(&u.body) {
+                in_core_while_alive = true;
+                assert!(a.active.iter().any(|s| s.id == id && s.drilled < s.route.len()));
+            }
+        }
+        assert!(in_core_while_alive && hits > 1);
+        assert!(!r.units[id].status.alive);
+        assert!(r.battle.actors.iter().all(|actor| actor.fired == 0));
+    }
+}
+
+#[test]
+fn mixed_uses_the_reachable_plate_instead_of_waiting_forever_for_a_pristine_core() {
+    let mut r = flat();
+    let (anchor, _) = flank(&r.units[0]);
+    let net = network(anchor);
+    let core = core_min(&r.units[0].body);
+    assert!(chip(&mut r, 0, 0, core));
+    assert!(r.units[0].status.alive && !intact_core(&r.units[0].body));
+    let mut a = Assaults::default();
+    a.configure(1, 4);
+    a.serial = 2;
+    assert_eq!(a.kind(&Attack::Mixed), AttackKind::Seize);
+    a.step(&mut r, &net, Attack::Seize, true);
+    assert!(a.active.is_empty());
+    a.step(&mut r, &net, Attack::Mixed, true);
+    assert_eq!(a.serial, 3);
+    assert_eq!(a.active.len(), 1);
+    assert_eq!((a.active[0].id, a.active[0].kind), (0, AttackKind::Bore));
+    assert!(!r.allied(0));
+    assert!(a.validate(&r, Attack::Mixed, true));
+}
+
+#[test]
 fn codec_rejects_truncation_and_lateral_jumps() {
     let mut a = Assaults::default();
     let mut p = Strand::make(

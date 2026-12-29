@@ -477,6 +477,46 @@ impl Strand {
         }
     }
 
+    // A bore that has reached the core keeps cutting its connected wall.
+    // Follow the incoming direction first. At the far wall turn into
+    // adjacent material and, if needed, retract to a previous open junction.
+    // Keep just the continuous path from the skin to the next intact cell.
+    // Old cuts stay in the hull, never billed a second time. The existing
+    // decoder can therefore validate every intermediate step unchanged.
+    fn extend_bore(&mut self, u: &RangeUnit) -> bool {
+        let body = &u.body;
+        for i in (0..self.drilled).rev() {
+            let p = self.route[i];
+            if !in_core(body, p) {
+                break;
+            }
+            if i + 1 >= TUNNEL {
+                continue;
+            }
+            let straight = i.checked_sub(1).and_then(|prev| {
+                (0..6).find(|&dir| shift(self.route[prev], dir) == Some(p))
+            });
+            let next = (0..6)
+                .filter_map(|dir| shift(p, dir).map(|q| (dir, q)))
+                .filter(|&(_, q)| {
+                    in_core(body, q)
+                        && same_frame(body, p, q)
+                        && occupied(body, q)
+                        && role(body, q) == Part::Core
+                        && !u.section_holds(0, q)
+                        && !self.skin.iter().any(|f| f.cell == q)
+                })
+                .min_by_key(|&(dir, q)| (Some(dir) != straight, key(q)));
+            if let Some((_, q)) = next {
+                self.drilled = i + 1;
+                self.route.truncate(self.drilled);
+                self.route.push(q);
+                return true;
+            }
+        }
+        false
+    }
+
     fn advance(&mut self, r: &mut BlastRange, side: bool, interval: u16, duration: u16) -> Advance {
         use Advance::*;
         let Some(u) = r.units.get(self.id) else {
@@ -553,7 +593,12 @@ impl Strand {
         self.deferred = 0;
         self.drilled += 1;
         if self.drilled == self.route.len() {
-            Complete
+            let u = &r.units[self.id];
+            if self.kind == AttackKind::Bore && u.status.alive && self.extend_bore(u) {
+                Continue
+            } else {
+                Complete
+            }
         } else if !r.units[self.id].status.alive {
             Abort
         } else {
@@ -730,11 +775,26 @@ impl Assaults {
                 if !r.world.inside(x, y, z) || r.world.solid(x, y, z) {
                     continue;
                 }
-                if kind == AttackKind::Seize && !intact_core(&u.body) {
-                    break;
-                }
-                if let Some((part, face)) = seed_contact(u, p, kind) {
-                    let mut a = Strand::make(id, part, kind, p, face);
+                // A surviving but damaged core cannot be seized. In Mixed
+                // that must not block every later turn of the whole colony.
+                // Prefer a drill on the same plate, or wrap a segment if it
+                // is the only reachable surface. Explicit modes stay strict.
+                let attack = if kind == AttackKind::Seize && !intact_core(&u.body) {
+                    if *mode != Attack::Mixed {
+                        break;
+                    }
+                    AttackKind::Bore
+                } else {
+                    kind
+                };
+                let hit = seed_contact(u, p, attack).map(|hit| (attack, hit)).or_else(|| {
+                    if *mode != Attack::Mixed || attack == AttackKind::Bind {
+                        return None;
+                    }
+                    seed_contact(u, p, AttackKind::Bind).map(|hit| (AttackKind::Bind, hit))
+                });
+                if let Some((actual, (part, face))) = hit {
+                    let mut a = Strand::make(id, part, actual, p, face);
                     a.anchor_node = Some(start + i);
                     self.active.push(a);
                     self.serial = self.serial.wrapping_add(1);
