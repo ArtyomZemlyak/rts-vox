@@ -1094,6 +1094,32 @@ mod pressure_regressions {
         }
     }
     #[test]
+    fn accepted_water_boxes_always_fit_the_sparse_brick_budget() {
+        use modding::range::MAX_RANGE_BLOCKS;
+        let side = bricks::BRICK_SIDE as usize;
+        assert_eq!(side, 8);
+        let worst = |n: usize| (n + side - 1).div_ceil(side);
+        // For a box starting on a brick's last cell, appending eight cells to
+        // one axis adds at most y*z bricks. The expression below thus never
+        // increases. Check one full period, including thin, offset sheets.
+        let mut excess = 0;
+        for x in 1..=side {
+            for y in 1..=side {
+                for z in 1..=side {
+                    let bound = side * worst(x) * worst(y) * worst(z);
+                    excess = excess.max(bound.saturating_sub(x * y * z));
+                }
+            }
+        }
+        assert_eq!(excess, 7 * side);
+        // Different boxes may land in the same brick. Solid blocks and air
+        // cuts only lower the number of bricks required during seeding.
+        let limit = modding::water::Tuning::stock().authoring_limit();
+        let bound = (limit + excess * MAX_RANGE_BLOCKS).div_ceil(side);
+        assert!(bound <= bricks::MAX_BRICKS, "need up to {bound} water bricks");
+    }
+
+    #[test]
     fn authored_water_class_survives_restoring_a_large_basin_with_fixed_tick_cost() {
         use modding::range::{RangeBlock, RangeLayout};
         let world = World::new(128, 64, 128, 65536, Box::new(Floor));
