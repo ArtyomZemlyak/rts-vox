@@ -7952,7 +7952,10 @@ impl Bursts {
         // Components each touched group held before this confirmation.
         let mut held: BTreeMap<ClaimGroup, u32> = BTreeMap::new();
         for &(edit, old) in completed {
-            if edit.mat != AIR || edit.is_pulverize() {
+            if edit.mat != AIR
+                || edit.is_pulverize()
+                || edit.by & voxel::world::RESERVED_BY_MASK == voxel::world::COLONY_DIG_PREFIX
+            {
                 continue;
             }
             let Some(expected) = edit.expected_material() else {

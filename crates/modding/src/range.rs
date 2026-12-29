@@ -1185,6 +1185,9 @@ pub struct RangeLayout {
     /// Optional authored extraction objectives. Ordinary maps keep their exact RON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expedition: Option<crate::range_expedition::Objective>,
+    /// Local, opt-in transport network rooted above a solid terrain cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colony: Option<crate::range_colony::Seed>,
     /// Side, height and side of the world this layout is laid out in,
     /// world units (ADR-315). A layout without one keeps the stock
     /// range, so that every preset written before the size moved into
@@ -1502,6 +1505,9 @@ impl RangeLayout {
         let shift = |p: &mut [i32; 3]| p[1] += dy;
         shift(&mut self.gun);
         shift(&mut self.target);
+        if let Some(seed) = &mut self.colony {
+            shift(&mut seed.root);
+        }
         for u in &mut self.units {
             shift(&mut u.at);
         }
@@ -1922,6 +1928,9 @@ impl RangeLayout {
             {
                 return Err("course exceeds supported bounds".into());
             }
+        }
+        if let Some(seed) = &r.colony {
+            seed.validate(r)?;
         }
         if let Some(mission) = &r.expedition {
             mission.validate(r)?;

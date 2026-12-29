@@ -2617,7 +2617,11 @@ impl Matter {
         // pulverize-if edits always credit `Sink::Pulverised`. Claimed
         // `dig_if` edits belong to debris, not these sinks.
         for &(edit, old) in w.completed() {
-            if edit.mat == AIR && edit.expected_material() == Some(old) && old != AIR {
+            if edit.mat == AIR
+                && edit.by & voxel::world::RESERVED_BY_MASK != voxel::world::COLONY_DIG_PREFIX
+                && edit.expected_material() == Some(old)
+                && old != AIR
+            {
                 if edit.is_pulverize() {
                     self.pulverize_cells(&[([edit.x, edit.y, edit.z], old)]);
                 } else if !self.debris.claimed([edit.x, edit.y, edit.z]) {
@@ -2649,10 +2653,11 @@ impl Matter {
                         | 0xfffc_0000
                         | 0xfffb_0000
                         | super::rail::RAIL_BORER_DIG_TAG
+                        | voxel::world::COLONY_DIG_PREFIX
                 )
                 || super::economy::dig_slot(by).is_some()
             {
-                // Handled by CAS confirmation, lab accounting, rail borer, or digger tank (ADR-672).
+                // Accounted by the associated edit owner, including the colony pipeline.
                 continue;
             } else if !material {
                 Sink::Annihilation

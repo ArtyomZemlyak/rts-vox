@@ -1,0 +1,513 @@
+//! Damageable resource conduits on the range. World coordinates refer to the
+//! first air cell *above* a support. Only the host owns the dig queue and
+//! ledger. A packet records matter already debited to the transit container.
+//! Its location never creates a second store of spendable matter.
+use fx::blob::{Blob, Scan};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use voxel::World;
+
+#[path = "range_mycelium_route.rs"]
+mod route;
+use route::Route;
+#[path = "range_mycelium_codec.rs"]
+mod codec;
+#[cfg(test)]
+#[path = "range_mycelium_tests.rs"]
+mod tests;
+
+pub type Cell = [i32; 3];
+type Id = u32;
+
+// Structural bounds also apply to untrusted save data. Rates come from the host.
+const MAX_TARGETS: usize = 256;
+const FRONTS: usize = 3;
+const MAX_NODES: u32 = 8192;
+const NEIGHBOURS: [[i32; 2]; 8] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [-1, 1],
+    [1, -1],
+    [-1, -1],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub max_nodes: u32,
+    pub search_budget: u32,
+    pub growth_budget: u32,
+    pub packet_limit: u32,
+    pub hops_per_tick: u32,
+    pub reinforcement: u16,
+    pub decay: u16,
+}
+
+impl Config {
+    fn valid(self) -> bool {
+        (1..=MAX_NODES).contains(&self.max_nodes)
+            && (1..=4096).contains(&self.search_budget)
+            && (1..=512).contains(&self.growth_budget)
+            && (1..=1024).contains(&self.packet_limit)
+            && (1..=128).contains(&self.hops_per_tick)
+            && self.reinforcement > 0
+            && self.decay > 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub at: Cell,
+    pub parent: Option<Id>,
+    pub strength: u16,
+    pub live: bool,
+    pub connected: bool,
+    pub front: bool,
+    pub source: bool,
+    /// Positive flow from this node to its parent on the last tick.
+    pub flow: bool,
+    links: Vec<Id>,
+}
+
+impl Node {
+    fn new(at: Cell) -> Self {
+        Self {
+            at,
+            parent: None,
+            strength: 1,
+            live: true,
+            connected: true,
+            front: false,
+            source: false,
+            flow: false,
+            links: Vec::new(),
+        }
+    }
+
+    /// Includes redundant local links, each exposed at both endpoints.
+    pub fn neighbours(&self) -> &[Id] {
+        &self.links
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pickup {
+    source: Cell,
+    id: Id,
+    material: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Packet {
+    id: Id,
+    material: u16,
+    amount: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Network {
+    cfg: Config,
+    nodes: Vec<Node>,
+    index: BTreeMap<Cell, Id>,
+    routes: Vec<Route>,
+    blocked: BTreeSet<Cell>,
+    waiting: BTreeSet<Cell>,
+    offer: Option<Pickup>,
+    pending: Option<Pickup>,
+    packets: VecDeque<Packet>,
+    turn: u32,
+    last_source: Option<Cell>,
+}
+
+// Canonical spatial order for equal costs. X is the fastest axis.
+fn key([x, y, z]: Cell) -> Cell {
+    [z, y, x]
+}
+
+fn valid(p: Cell) -> bool {
+    p.iter().all(|&a| (0..=i32::from(u16::MAX)).contains(&a)) && p[1] > 0
+}
+
+fn solid(w: &World, [x, y, z]: Cell) -> bool {
+    w.solid(x as u32, y as u32, z as u32)
+}
+
+fn supported(w: &World, p @ [x, y, z]: Cell) -> bool {
+    valid(p) && w.inside(x as u32, y as u32, z as u32) && !solid(w, p) && solid(w, [x, y - 1, z])
+}
+
+fn adjacent(a: Cell, b: Cell) -> bool {
+    a[0].abs_diff(b[0]).max(a[2].abs_diff(b[2])) == 1 && a[1].abs_diff(b[1]) <= 1
+}
+
+fn contact(a: Cell, b: Cell) -> bool {
+    a[0].abs_diff(b[0]) + a[2].abs_diff(b[2]) == 1 && a[1].abs_diff(b[1] + 1) <= 1
+}
+
+// Both ends are already supported. No stepping through a ceiling or
+// skipping diagonally across even a single unsupported side cell.
+fn clear(w: &World, a: Cell, b: Cell) -> bool {
+    let y = a[1].max(b[1]);
+    if a[1] != b[1] && (solid(w, [a[0], y, a[2]]) || solid(w, [b[0], y, b[2]])) {
+        return false;
+    }
+    if a[0] == b[0] || a[2] == b[2] {
+        return true;
+    }
+    [[a[0], y, b[2]], [b[0], y, a[2]]]
+        .into_iter()
+        .all(|p| supported(w, p) || (!solid(w, p) && supported(w, [p[0], y - 1, p[2]])))
+}
+
+fn distance(a: Cell, b: Cell) -> u32 {
+    let (dx, dz) = (a[0].abs_diff(b[0]), a[2].abs_diff(b[2]));
+    10 * dx.max(dz) + 4 * dx.min(dz) + 4 * a[1].abs_diff(b[1])
+}
+
+impl Network {
+    pub fn new(root: Cell, config: Config) -> Option<Self> {
+        if !valid(root) || !config.valid() {
+            return None;
+        }
+        Some(Self {
+            cfg: config,
+            nodes: vec![Node::new(root)],
+            index: BTreeMap::from([(root, 0)]),
+            routes: Vec::new(),
+            blocked: BTreeSet::new(),
+            waiting: BTreeSet::new(),
+            offer: None,
+            pending: None,
+            packets: VecDeque::new(),
+            turn: 0,
+            last_source: None,
+        })
+    }
+
+    pub fn root(&self) -> Cell {
+        self.nodes[0].at
+    }
+
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    pub fn config(&self) -> Config {
+        self.cfg
+    }
+
+    pub fn pending(&self) -> Option<Cell> {
+        self.pending.map(|p| p.source)
+    }
+
+    pub fn pending_material(&self) -> Option<u16> {
+        self.pending.map(|p| p.material)
+    }
+
+    /// Permanently destroyed carriers (or a destroyed root) cannot recover.
+    /// The caller moves this packet from transit to a real spill or sink once.
+    /// Live disconnected branches keep their packets and can be reconnected.
+    pub fn take_stranded(&mut self) -> Option<(Cell, u16, u64)> {
+        let i = self
+            .packets
+            .iter()
+            .position(|p| !self.nodes[0].live || !self.nodes[p.id as usize].live)?;
+        let packet = self.packets.remove(i)?;
+        Some((
+            self.nodes[packet.id as usize].at,
+            packet.material,
+            packet.amount,
+        ))
+    }
+
+    /// A single reservation at a time. On failed admission the caller must
+    /// immediately cancel with resolve(source, 0, 0). Never mint on enqueue.
+    pub fn request(&mut self) -> Option<Cell> {
+        if self.pending.is_some() || self.packets.len() >= self.cfg.packet_limit as usize {
+            return None;
+        }
+        let candidate = self.offer.take()?;
+        if !self.nodes[candidate.id as usize].connected {
+            return None;
+        }
+        self.pending = Some(candidate);
+        self.last_source = Some(candidate.source);
+        Some(candidate.source)
+    }
+
+    /// A late successful removal on a severed strand is still real matter.
+    /// Keep its packet in place until a surviving connection reaches it.
+    pub fn resolve(&mut self, source: Cell, material: u16, amount: u64) -> bool {
+        let Some(p) = self.pending else { return false };
+        if p.source != source || (amount != 0 && p.material != material) {
+            return false;
+        }
+        self.pending = None;
+        if amount > 0 {
+            self.waiting.insert(source);
+            self.packets.push_back(Packet {
+                id: p.id,
+                material,
+                amount,
+            });
+        }
+        true
+    }
+
+    pub fn cargo(&self) -> impl Iterator<Item = (Cell, u16, u64)> + '_ {
+        self.packets
+            .iter()
+            .map(|p| (self.nodes[p.id as usize].at, p.material, p.amount))
+    }
+
+    fn arrived(&self) -> Option<usize> {
+        self.nodes[0].connected.then_some(())?;
+        self.packets.iter().position(|p| p.id == 0)
+    }
+
+    /// Peek at the first *arrived* packet. A stalled upstream packet must
+    /// not block independent deliveries. Ledger capacity can split a delivery.
+    pub fn delivery(&self) -> Option<(u16, u64)> {
+        let p = self.packets.get(self.arrived()?)?;
+        Some((p.material, p.amount))
+    }
+
+    pub fn accept(&mut self, amount: u64) -> bool {
+        let Some(i) = self.arrived() else {
+            return false;
+        };
+        if amount == 0 || amount > self.packets[i].amount {
+            return false;
+        }
+        self.packets[i].amount -= amount;
+        if self.packets[i].amount == 0 {
+            self.packets.remove(i);
+        }
+        true
+    }
+
+    fn transfer(&mut self) {
+        for packet in &mut self.packets {
+            for _ in 0..self.cfg.hops_per_tick {
+                let here = &mut self.nodes[packet.id as usize];
+                let Some(parent) = here.parent else { break };
+                here.flow = true;
+                here.strength = here.strength.saturating_add(self.cfg.reinforcement);
+                packet.id = parent;
+            }
+        }
+    }
+
+    fn sever(&mut self, id: Id) {
+        let dead = &mut self.nodes[id as usize];
+        dead.live = false;
+        dead.connected = false;
+        dead.parent = None;
+        dead.front = false;
+        dead.source = false;
+        dead.flow = false;
+        for other in std::mem::take(&mut dead.links) {
+            self.nodes[other as usize].links.retain(|&k| k != id);
+        }
+    }
+
+    pub fn cut(&mut self, at: Cell) -> bool {
+        let Some(&id) = self.index.get(&at) else {
+            return false;
+        };
+        if !self.nodes[id as usize].live {
+            return false;
+        }
+        self.sever(id);
+        self.offer = None;
+        self.routes.clear();
+        self.blocked.clear();
+        self.reconnect();
+        true
+    }
+
+    // Recompute on topology changes only. Prefer a well-fed parent when
+    // two physical routes have the same cost. The gradient always descends.
+    fn reconnect(&mut self) -> Vec<u32> {
+        for n in &mut self.nodes {
+            n.parent = None;
+            n.connected = false;
+            n.flow = false;
+            n.front = false;
+            n.source = false;
+        }
+        let mut costs = vec![u32::MAX; self.nodes.len()];
+        if !self.nodes[0].live {
+            return costs;
+        }
+        let mut queue = BTreeSet::from([(0_u32, key(self.root()), 0_u32)]);
+        costs[0] = 0;
+        while let Some((cost, _, id)) = queue.pop_first() {
+            let i = id as usize;
+            self.nodes[i].connected = true;
+            let from = self.nodes[i].at;
+            for slot in 0..self.nodes[i].links.len() {
+                let j = self.nodes[i].links[slot] as usize;
+                let next = self.nodes[j].at;
+                let candidate = cost + distance(from, next);
+                let rank = |p: Id| {
+                    let n = &self.nodes[p as usize];
+                    (Reverse(n.strength), key(n.at))
+                };
+                if candidate < costs[j] {
+                    queue.remove(&(costs[j], key(next), j as Id));
+                    costs[j] = candidate;
+                    self.nodes[j].parent = Some(id);
+                    queue.insert((candidate, key(next), j as Id));
+                } else if candidate == costs[j]
+                    && self.nodes[j].parent.is_some_and(|p| rank(id) < rank(p))
+                {
+                    self.nodes[j].parent = Some(id);
+                }
+            }
+        }
+        costs
+    }
+
+    fn refresh(&mut self, world: &World) {
+        let mut changed = false;
+        for i in 0..self.nodes.len() {
+            if !self.nodes[i].live {
+                continue;
+            }
+            let at = self.nodes[i].at;
+            if !supported(world, at) {
+                self.sever(i as Id);
+                changed = true;
+                continue;
+            }
+            let mut k = 0;
+            while k < self.nodes[i].links.len() {
+                let j = self.nodes[i].links[k] as usize;
+                if i < j && !clear(world, at, self.nodes[j].at) {
+                    self.nodes[i].links.remove(k);
+                    self.nodes[j].links.retain(|&id| id != i as Id);
+                    changed = true;
+                } else {
+                    k += 1;
+                }
+            }
+            let n = &mut self.nodes[i];
+            n.strength = n.strength.saturating_sub(self.cfg.decay).max(1);
+            n.flow = false;
+            n.front = false;
+            n.source = false;
+        }
+        if changed {
+            self.routes.clear();
+            self.blocked.clear();
+            self.reconnect();
+        }
+    }
+
+    fn append(&mut self, world: &World, at: Cell) {
+        let id = self.nodes.len() as Id;
+        let mut node = Node::new(at);
+        node.strength = self.cfg.reinforcement;
+        for [dx, dz] in NEIGHBOURS {
+            for dy in -1..=1 {
+                let p = [at[0] + dx, at[1] + dy, at[2] + dz];
+                if let Some(&other) = self.index.get(&p) {
+                    let n = &mut self.nodes[other as usize];
+                    if n.live && clear(world, at, p) {
+                        n.links.push(id);
+                        node.links.push(other);
+                    }
+                }
+            }
+        }
+        node.links.sort_unstable();
+        self.nodes.push(node);
+        self.index.insert(at, id);
+    }
+
+    fn collector(&self, target: Cell) -> Option<Id> {
+        let [x, y, z] = target;
+        NEIGHBOURS[..4]
+            .iter()
+            .flat_map(|&[dx, dz]| (0..=2).map(move |dy| [x + dx, y + dy, z + dz]))
+            .filter_map(|p| self.index.get(&p).copied())
+            .filter(|&i| self.nodes[i as usize].connected)
+            .min_by_key(|&i| {
+                let n = &self.nodes[i as usize];
+                (Reverse(n.strength), key(n.at))
+            })
+    }
+
+    fn contacts(&mut self, world: &World, targets: &[Cell]) {
+        let mut best = None;
+        for &source in targets {
+            let Some(id) = self.collector(source) else {
+                continue;
+            };
+            self.nodes[id as usize].source = true;
+            if self.pending.is_some() || self.waiting.len() >= MAX_TARGETS {
+                continue;
+            }
+            let [x, y, z] = source.map(|a| a as u32);
+            if world.has_pending_dig(x, y, z) {
+                continue;
+            }
+            let rank = (
+                self.last_source.is_some_and(|p| key(source) <= key(p)),
+                key(source),
+            );
+            if best.is_none_or(|old| rank < old) {
+                let material = world.material(x, y, z);
+                if material != 0 {
+                    best = Some(rank);
+                    self.offer = Some(Pickup {
+                        source,
+                        id,
+                        material,
+                    });
+                }
+            }
+        }
+    }
+
+    /// One serial step. Supply a spatially distributed shortlist of at most
+    /// 256 exposed solid cells. Material eligibility belongs to the host.
+    pub fn grow(&mut self, world: &World, targets: &[Cell]) {
+        self.offer = None;
+        self.refresh(world);
+        self.waiting.retain(|&p| solid(world, p));
+        if !self.nodes[0].live {
+            return;
+        }
+        let mut goals: Vec<_> = targets
+            .iter()
+            .take(MAX_TARGETS)
+            .copied()
+            .filter(|&p| {
+                valid(p)
+                    && solid(world, p)
+                    && !self.waiting.contains(&p)
+                    && [p[0], p[1] + 1, p[2]] != self.root()
+                    && !world.on_frame(p[0] as u32, p[1] as u32, p[2] as u32)
+            })
+            .collect();
+        goals.sort_unstable_by_key(|&p| key(p));
+        goals.dedup();
+        let old = self.nodes.len();
+        if old < self.cfg.max_nodes as usize {
+            self.advance(world, &goals);
+        }
+        if self.nodes.len() != old {
+            self.reconnect();
+        }
+        for route in &self.routes {
+            self.nodes[route.tip as usize].front = true;
+        }
+        self.contacts(world, &goals);
+        self.transfer();
+        self.turn = self.turn.wrapping_add(1);
+    }
+}

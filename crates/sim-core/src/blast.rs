@@ -28,6 +28,12 @@ pub mod economy;
 mod economic_ai;
 #[path = "range_expedition.rs"]
 pub mod expedition;
+#[path = "range_mycelium.rs"]
+pub mod mycelium;
+#[path = "range_symbiosis.rs"]
+mod symbiosis;
+#[path = "range_colony.rs"]
+pub mod colony;
 #[path = "range_formation.rs"]
 mod formation;
 #[path = "range_granular.rs"]
@@ -7665,6 +7671,8 @@ pub struct BlastRange {
     material_defaults: Vec<material_tuning::DefaultValues>,
     pub battle: battle::Battle,
     expedition: Option<expedition::Progress>,
+    colony: Option<Box<colony::Colony>>,
+    colony_view: Option<std::sync::Arc<colony::ColonyView>>,
     pub combustion: fire::Combustion,
     pub heat_exchange: heat_exchange::Exchange,
     pub thermals: thermal::Thermals,
@@ -8613,6 +8621,8 @@ impl BlastRange {
             debris_defaults: matter.tuning,
             material_defaults: material_tuning::defaults(&matter.economy.mats),
             expedition: layout.as_ref().and_then(|l| l.expedition.as_ref()).map(|_| expedition::Progress::default()),
+            colony: None,
+            colony_view: None,
             battle,
             combustion,
             streams,
@@ -8702,6 +8712,7 @@ impl BlastRange {
             spawned: Vec::new(),
             build_plans: build_plans::Plans::default(),
         };
+        result.init_colony(init)?;
         result.turret = crate::turret::Traverse::new(result.aim_angle());
         result.gun.update_pose(result.turret.angle);
         result.sync_ground_admission();
@@ -9408,6 +9419,9 @@ impl BlastRange {
         }
         if let Some(progress) = self.expedition {
             progress.save(&mut b);
+        }
+        if let Some(colony) = &self.colony {
+            colony.save(&mut b);
         }
         let owned_shields = self.owned_shield_records();
         let custom_bodies = self.custom_rail_body_records();
@@ -10181,6 +10195,11 @@ impl BlastRange {
         }
         let saved_expedition = if version == expedition::TAG {
             let saved = expedition::Progress::read(&mut s)?;
+            version = s.u32();
+            Some(saved)
+        } else { None };
+        let saved_colony = if version == colony::TAG {
+            let saved = colony::Colony::read(&mut s)?;
             version = s.u32();
             Some(saved)
         } else { None };
@@ -11337,6 +11356,9 @@ impl BlastRange {
             r.restore_depot_orders(&mut sr.network)?;
             let mut non_rail_vec: Vec<crate::matter::ContainerId> = Vec::new();
             non_rail_vec.push(r.matter.economy.ground);
+            if let Some(c) = &r.colony {
+                non_rail_vec.push(c.pipeline());
+            }
             non_rail_vec.extend(r.matter.economy.banks.iter().map(|b| b.stock));
             non_rail_vec.extend(r.matter.economy.sites.iter().copied());
             non_rail_vec.extend(r.matter.bodies.iter().copied());
@@ -11440,6 +11462,7 @@ impl BlastRange {
             )?;
         }
         r.restore_expedition(saved_expedition)?;
+        r.restore_colony(saved_colony)?;
         if r.battle_mode() && r.units.len() >= 16 {
             r.set_navigation_workers(default_navigation_workers(r.units.len()));
         }
@@ -13877,6 +13900,9 @@ impl BlastRange {
                 } else if let Some((at, from, last_free, contact)) = impact {
                     self.impact = Some(at);
                     self.impact_tick = self.tick;
+                    if self.colony.is_some() {
+                        self.colony_hit(at);
+                    }
                     if self.config.delivery == modding::explosion::Delivery::Kinetic
                         && self.kinetic_ricochet(at, from)
                     {
@@ -14047,6 +14073,9 @@ impl BlastRange {
         self.step_lab_devices();
         self.regions_pre_dig_phase();
         self.dig_phase();
+        if self.colony.is_some() && (!battle_mode || self.battle.phase == battle::Phase::Fighting) {
+            self.colony_grow();
+        }
         let normal_edit_budget = self.world.max_edits_per_tick;
         if battle_mode && self.battle.autonomous {
             // Pending edits own matter and must not be trapped indefinitely
@@ -14073,6 +14102,9 @@ impl BlastRange {
         self.credit_digs();
         self.credit_lab_edits();
         self.credit_rail_borer_digs();
+        if self.colony.is_some() {
+            self.colony_credit();
+        }
         nuclear_fields.extend(self.battle.nuclear_domains());
         if !nuclear_fields.is_empty() {
             nuclear_fields.sort_unstable();
@@ -15104,6 +15136,9 @@ impl BlastRange {
         }
         // Every death of the tick is in: a dead digger's tank breaches
         // (ADR-674).
+        if self.colony.is_some() && self.battle.phase == battle::Phase::Fighting {
+            self.colony_contacts();
+        }
         self.breach_dead_tanks();
         self.commander_matter_phase();
         self.economic_ai_phase();
@@ -15116,6 +15151,9 @@ impl BlastRange {
             self.advance_expedition();
         }
         self.invalidate_rail_contacts();
+        if self.colony.is_some() {
+            self.publish_colony(self.tick + 1);
+        }
         self.debris_env_tracker.last_world_sig = Some(DebrisEnvTracker::world_sig(&self.world));
         self.tick += 1;
         self.world

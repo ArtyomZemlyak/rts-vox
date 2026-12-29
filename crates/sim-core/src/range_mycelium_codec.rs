@@ -1,0 +1,336 @@
+//! Self-contained versioned stream. The host saves this alongside its world,
+//! dig reservations and ledger. Never reconstruct the frontier from wall time.
+use super::route::{Mark, MAX_VISITED};
+use super::*;
+
+fn put(b: &mut Blob, p: Cell) {
+    for a in p {
+        b.u16(a as u16);
+    }
+}
+
+fn cell(s: &mut Scan<'_>) -> Option<Cell> {
+    let p = [i32::from(s.u16()), i32::from(s.u16()), i32::from(s.u16())];
+    valid(p).then_some(p)
+}
+
+fn bit(s: &mut Scan<'_>) -> Option<bool> {
+    match s.u8() {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+fn count(s: &mut Scan<'_>, limit: usize) -> Option<usize> {
+    let n = s.u32() as usize;
+    (n <= limit && n <= s.left()).then_some(n)
+}
+
+impl Network {
+    pub fn save(&self, b: &mut Blob) {
+        b.u32(u32::from_le_bytes(*b"MYC1"));
+        let c = self.cfg;
+        for a in [
+            c.max_nodes,
+            c.search_budget,
+            c.growth_budget,
+            c.packet_limit,
+            c.hops_per_tick,
+        ] {
+            b.u32(a);
+        }
+        b.u16(c.reinforcement);
+        b.u16(c.decay);
+        b.u32(self.turn);
+        b.u32(self.nodes.len() as u32);
+        for n in &self.nodes {
+            put(b, n.at);
+            b.u32(n.parent.unwrap_or(Id::MAX));
+            b.u16(n.strength);
+            for flag in [n.live, n.connected, n.front, n.source, n.flow] {
+                b.bool(flag);
+            }
+            b.u32s(&n.links);
+        }
+        b.bool(self.last_source.is_some());
+        if let Some(p) = self.last_source {
+            put(b, p);
+        }
+        for pickup in [self.offer, self.pending] {
+            b.bool(pickup.is_some());
+            if let Some(p) = pickup {
+                put(b, p.source);
+                b.u32(p.id);
+                b.u16(p.material);
+            }
+        }
+        b.u32(self.packets.len() as u32);
+        for p in &self.packets {
+            b.u32(p.id);
+            b.u16(p.material);
+            b.u64(p.amount);
+        }
+        for set in [&self.waiting, &self.blocked] {
+            b.u32(set.len() as u32);
+            for &p in set {
+                put(b, p);
+            }
+        }
+        b.u32(self.routes.len() as u32);
+        for r in &self.routes {
+            put(b, r.goal);
+            b.bool(r.rescue);
+            b.u32(r.tip);
+            b.u32(r.path.len() as u32);
+            for &p in &r.path {
+                put(b, p);
+            }
+            b.u32(r.seen.len() as u32);
+            for (&p, m) in &r.seen {
+                put(b, p);
+                b.u32(m.cost);
+                put(b, m.from);
+                b.bool(m.open);
+            }
+        }
+    }
+
+    pub fn load(s: &mut Scan<'_>) -> Option<Self> {
+        if s.u32() != u32::from_le_bytes(*b"MYC1") {
+            return None;
+        }
+        let cfg = Config {
+            max_nodes: s.u32(),
+            search_budget: s.u32(),
+            growth_budget: s.u32(),
+            packet_limit: s.u32(),
+            hops_per_tick: s.u32(),
+            reinforcement: s.u16(),
+            decay: s.u16(),
+        };
+        let turn = s.u32();
+        if !cfg.valid() {
+            return None;
+        }
+        let n = count(s, cfg.max_nodes as usize)?;
+        if n == 0 {
+            return None;
+        }
+        let mut nodes = Vec::with_capacity(n);
+        let mut index = BTreeMap::new();
+        for i in 0..n {
+            let at = cell(s)?;
+            if index.insert(at, i as Id).is_some() {
+                return None;
+            }
+            let parent = match s.u32() {
+                Id::MAX => None,
+                id if (id as usize) < n => Some(id),
+                _ => return None,
+            };
+            let strength = s.u16();
+            let (live, connected, front, source, flow) =
+                (bit(s)?, bit(s)?, bit(s)?, bit(s)?, bit(s)?);
+            let mut links = Vec::new();
+            for _ in 0..count(s, NEIGHBOURS.len() * 3)? {
+                let id = s.u32();
+                if id as usize >= n || links.last().is_some_and(|&last| id <= last) {
+                    return None;
+                }
+                links.push(id);
+            }
+            if strength == 0
+                || (!live && (!links.is_empty() || connected))
+                || (!connected && (front || source || flow || parent.is_some()))
+                || (flow && parent.is_none())
+                || parent.is_some_and(|a| !links.contains(&a))
+            {
+                return None;
+            }
+            nodes.push(Node {
+                at,
+                parent,
+                strength,
+                live,
+                connected,
+                front,
+                source,
+                flow,
+                links,
+            });
+        }
+        for (i, node) in nodes.iter().enumerate() {
+            for &id in &node.links {
+                let other = &nodes[id as usize];
+                if !adjacent(node.at, other.at) || !other.links.contains(&(i as Id)) {
+                    return None;
+                }
+            }
+        }
+        let mut net = Self::new(nodes[0].at, cfg)?;
+        net.turn = turn;
+        net.index = index;
+        net.nodes = nodes.clone();
+        let costs = net.reconnect();
+        for (i, node) in nodes.iter().enumerate() {
+            if net.nodes[i].connected != node.connected {
+                return None;
+            }
+            // Parent ties may have changed strength since the last routing pass.
+            // Enforce a strictly descending shortest-path gradient, allowing ties.
+            match node.parent {
+                Some(id)
+                    if node.connected
+                        && costs[id as usize]
+                            .checked_add(distance(node.at, nodes[id as usize].at))
+                            == Some(costs[i]) => {}
+                None if i == 0 || !node.connected => {}
+                _ => return None,
+            }
+        }
+        net.nodes = nodes;
+        if bit(s)? {
+            net.last_source = Some(cell(s)?);
+        }
+        for slot in [&mut net.offer, &mut net.pending] {
+            if bit(s)? {
+                let p = Pickup {
+                    source: cell(s)?,
+                    id: s.u32(),
+                    material: s.u16(),
+                };
+                let node = net.nodes.get(p.id as usize)?;
+                if p.material == 0 || !contact(node.at, p.source) {
+                    return None;
+                }
+                *slot = Some(p);
+            }
+        }
+        if net
+            .pending
+            .is_some_and(|p| Some(p.source) != net.last_source || net.offer.is_some())
+            || net.offer.is_some_and(|p| !net.nodes[p.id as usize].source)
+        {
+            return None;
+        }
+        let room = cfg.packet_limit as usize - usize::from(net.pending.is_some());
+        let mut total = 0_u64;
+        for _ in 0..count(s, room)? {
+            let p = Packet {
+                id: s.u32(),
+                material: s.u16(),
+                amount: s.u64(),
+            };
+            if p.id as usize >= n || p.amount == 0 || p.material == 0 {
+                return None;
+            }
+            total = total.checked_add(p.amount)?;
+            net.packets.push_back(p);
+        }
+        for (set, max) in [
+            (&mut net.waiting, MAX_TARGETS),
+            (&mut net.blocked, MAX_TARGETS + cfg.packet_limit as usize),
+        ] {
+            for _ in 0..count(s, max)? {
+                if !set.insert(cell(s)?) {
+                    return None;
+                }
+            }
+        }
+        if [net.offer, net.pending]
+            .into_iter()
+            .flatten()
+            .any(|p| net.waiting.contains(&p.source) || net.waiting.len() >= MAX_TARGETS)
+        {
+            return None;
+        }
+        let mut fronts = BTreeSet::new();
+        for _ in 0..count(s, FRONTS)? {
+            let r = Route::load(s, &net)?;
+            if net
+                .routes
+                .last()
+                .is_some_and(|last| key(last.goal) >= key(r.goal))
+                || net.blocked.contains(&r.goal)
+            {
+                return None;
+            }
+            fronts.insert(r.tip);
+            net.routes.push(r);
+        }
+        if net
+            .nodes
+            .iter()
+            .enumerate()
+            .any(|(i, node)| node.front != fronts.contains(&(i as Id)))
+        {
+            return None;
+        }
+        s.ok().then_some(net)
+    }
+}
+
+impl Route {
+    fn load(s: &mut Scan<'_>, net: &Network) -> Option<Self> {
+        let goal = cell(s)?;
+        let rescue = bit(s)?;
+        let tip = s.u32();
+        let start = net.nodes.get(tip as usize)?;
+        if !start.connected {
+            return None;
+        }
+        let mut route = Self {
+            goal,
+            rescue,
+            tip,
+            path: VecDeque::new(),
+            seen: BTreeMap::new(),
+            open: BTreeSet::new(),
+        };
+        let mut prev = start.at;
+        for _ in 0..count(s, MAX_VISITED)? {
+            let next = cell(s)?;
+            if !adjacent(prev, next) {
+                return None;
+            }
+            route.path.push_back(next);
+            prev = next;
+        }
+        let seen = count(s, MAX_VISITED)?;
+        if !route.path.is_empty() {
+            return (seen == 0 && route.reached(prev)).then_some(route);
+        }
+        for _ in 0..seen {
+            let p = cell(s)?;
+            let mark = Mark {
+                cost: s.u32(),
+                from: cell(s)?,
+                open: bit(s)?,
+            };
+            if mark.cost > 18 * MAX_VISITED as u32 || route.seen.insert(p, mark).is_some() {
+                return None;
+            }
+            if mark.open {
+                route.open.insert(route.rank(p, mark.cost));
+            }
+        }
+        if route.open.is_empty() || !route.seen.contains_key(&start.at) {
+            return None;
+        }
+        for (&p, m) in &route.seen {
+            let parent = route.seen.get(&m.from)?;
+            if p == start.at {
+                if m.cost != 0 || m.from != p {
+                    return None;
+                }
+            } else if !adjacent(p, m.from)
+                || parent.open
+                || m.cost != parent.cost + distance(p, m.from)
+            {
+                return None;
+            }
+        }
+        Some(route)
+    }
+}

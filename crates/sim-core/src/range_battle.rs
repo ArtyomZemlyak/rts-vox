@@ -5,6 +5,8 @@ use super::*;
 use fx::blob::{Blob, Scan};
 use modding::{explosion::Delivery, range_battle::Tuning};
 
+#[path = "range_symbiosis_control.rs"]
+mod symbiosis_control;
 #[path = "range_orders.rs"]
 mod orders;
 #[path = "range_razlom.rs"]
@@ -5470,6 +5472,9 @@ impl BlastRange {
                 } else if r.weapon == Weapon::Kinetic {
                     // A solid round glances off or spends its work along
                     // its line, as the single gun's (ADR-454, ADR-456).
+                    if self.colony.is_some() {
+                        self.colony_hit(at);
+                    }
                     b.impacts.push(Impact {
                         at,
                         from: prev,
@@ -5529,6 +5534,9 @@ impl BlastRange {
                         config.heat_units,
                         config.heat_per_cell,
                     );
+                    if self.colony.is_some() {
+                        self.colony_hit(at);
+                    }
                     b.impacts.push(Impact {
                         at,
                         from: prev,
@@ -5542,6 +5550,9 @@ impl BlastRange {
                         self.units[r.owner].at,
                         &b.bullet_config,
                     );
+                    if self.colony.is_some() {
+                        self.colony_hit(at);
+                    }
                     b.impacts.push(Impact {
                         at,
                         from: prev,

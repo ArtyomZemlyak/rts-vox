@@ -1,0 +1,490 @@
+//! Rooted surface transport. The graph owns paths. The matter ledger owns
+//! mass. Conditional edits compete in the same queue as mining and explosions.
+//! Only an actual removal can introduce a packet into the network.
+use super::mycelium::{Config, Network};
+use super::symbiosis::Assaults;
+use super::{BlastRange, SceneInit};
+use crate::matter::{ContainerId, Kind, Sink};
+use fx::blob::{Blob, Scan};
+use modding::range_colony::Seed;
+use voxel::world::{COLONY_DIG_PREFIX, RESERVED_BY_MASK};
+use voxel::{Edit, World};
+
+use super::mycelium::{Cell, Node};
+
+/// A read-only projection of the completed tick. Never used to restore a game.
+#[derive(Clone, Debug)]
+pub struct ColonyView {
+    pub root: Cell,
+    pub nodes: Vec<Node>,
+    /// (cut face, raw material), sorted nearby surface deposits.
+    pub sources: Vec<(Cell, u16)>,
+    /// (position on strand, raw material, amount) for visible in-transit pulses.
+    pub cargo: Vec<(Cell, u16, u64)>,
+    pub delivered: u64,
+    pub mined: u64,
+    pub tick: u32,
+    pub attacks: Vec<ContactView>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContactView {
+    pub unit: usize,
+    pub anchor: Cell,
+    pub kind: AttackKind,
+    pub progress: u16,
+    pub captured: bool,
+    /// World-space centreline of an actual path over armour, in 100 mm world cells.
+    pub surface: Vec<Cell>,
+    /// Centreline of the path through the body. Show only exposed parts in normal view.
+    pub bore: Vec<Cell>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AttackKind {
+    Bind,
+    Bore,
+    Seize,
+}
+
+impl super::BlastRange {
+    pub fn colony_view(&self) -> Option<&ColonyView> {
+        self.colony_view.as_deref()
+    }
+}
+
+pub(super) const TAG: u32 = u32::from_le_bytes(*b"MYC1");
+const MAX_FACES: usize = 256;
+
+pub(super) struct Colony {
+    net: Network,
+    pipe: ContainerId,
+    faces: Vec<Cell>,
+    scan: u32,
+    mined: u64,
+    delivered: u64,
+    lost: u64,
+    assaults: Assaults,
+}
+
+fn settings(s: Seed) -> Config {
+    Config {
+        max_nodes: s.max_nodes,
+        search_budget: s.search_budget,
+        growth_budget: s.growth_budget,
+        packet_limit: s.packet_limit,
+        hops_per_tick: s.hops_per_tick,
+        reinforcement: s.reinforcement,
+        decay: s.decay,
+    }
+}
+
+fn mineral(mat: u16) -> bool {
+    matches!(mat, 17..=19)
+}
+fn inside(world: &World, [x, y, z]: Cell) -> bool {
+    x > 0
+        && y > 0
+        && z > 0
+        && world.inside(x as u32, y as u32, z as u32)
+        && !world.on_frame(x as u32, y as u32, z as u32)
+}
+fn raw(world: &World, [x, y, z]: Cell) -> u16 {
+    world.material(x as u32, y as u32, z as u32)
+}
+fn in_reach(s: Seed, p: Cell) -> bool {
+    let [a, b, c] = std::array::from_fn(|i| i64::from(s.root[i]) - i64::from(p[i]));
+    a * a + b * b + c * c <= i64::from(s.reach).pow(2)
+}
+fn face(world: &World, seed: Seed, p: Cell) -> bool {
+    inside(world, p)
+        && in_reach(seed, p)
+        && mineral(raw(world, p))
+        && !world.solid(p[0] as u32, p[1] as u32 + 1, p[2] as u32)
+}
+fn grid(seed: Seed) -> u32 {
+    seed.reach * 2 + 1
+}
+fn pipe_cap(seed: Seed) -> u64 {
+    u64::from(seed.packet_limit) * u64::from(modding::MAX_DENSITY)
+}
+fn queued(e: &Edit) -> bool {
+    e.by & RESERVED_BY_MASK == COLONY_DIG_PREFIX
+}
+fn cell(e: &Edit) -> Cell {
+    [e.x as i32, e.y as i32, e.z as i32]
+}
+
+impl Colony {
+    fn consider(&mut self, world: &World, seed: Seed, p: Cell) {
+        if self.faces.len() < MAX_FACES && face(world, seed, p) && !self.faces.contains(&p) {
+            self.faces.push(p);
+        }
+    }
+
+    // The authored solid boxes are cheap spatial hints. The live world always
+    // decides whether the sample actually exposes a deposit, including cuts
+    // and higher-priority overlays. No authored paths or target waypoints.
+    fn exposed(&mut self, sim: &BlastRange, seed: Seed) {
+        let Some(map) = sim.layout.as_ref() else {
+            return;
+        };
+        for b in &map.blocks {
+            if !mineral(b.material) {
+                continue;
+            }
+            let x = seed.root[0].clamp(b.min[0], b.max[0] - 1);
+            let z = seed.root[2].clamp(b.min[2], b.max[2] - 1);
+            self.consider(&sim.world, seed, [x, b.max[1] - 1, z]);
+            if self.faces.len() >= MAX_FACES {
+                break;
+            }
+        }
+    }
+
+    // Amortize discovery of edits and exposed geological strata. The stride
+    // is prime and larger than any allowed side, so every column is visited.
+    fn discover(&mut self, w: &World, seed: Seed) {
+        self.faces.retain(|&p| face(w, seed, p));
+        let n = grid(seed);
+        for _ in 0..32 {
+            if self.faces.len() >= MAX_FACES {
+                break;
+            }
+            let x = seed.root[0] + (self.scan % n) as i32 - seed.reach as i32;
+            let z = seed.root[2] + (self.scan / n) as i32 - seed.reach as i32;
+            self.scan = (self.scan + 4099) % (n * n);
+            if !inside(w, [x, seed.root[1], z]) {
+                continue;
+            }
+            let top = w.column_ceiling(x as u32, z as u32) as i32;
+            self.consider(w, seed, [x, top - 1, z]);
+        }
+    }
+
+    fn uncover(&mut self, w: &World, seed: Seed, p: Cell) {
+        self.faces.retain(|&q| q != p);
+        let [x, y, z] = p;
+        for q in [
+            [x, y - 1, z],
+            [x - 1, y, z],
+            [x + 1, y, z],
+            [x, y, z - 1],
+            [x, y, z + 1],
+        ] {
+            self.consider(w, seed, q);
+        }
+    }
+
+    pub(super) fn save(&self, b: &mut Blob) {
+        b.u32(TAG);
+        b.u32(self.pipe);
+        b.u32(self.scan);
+        b.u64(self.mined);
+        b.u64(self.delivered);
+        b.u64(self.lost);
+        b.u32(self.faces.len() as u32);
+        for p in &self.faces {
+            for &v in p {
+                b.i32(v);
+            }
+        }
+        self.net.save(b);
+        self.assaults.save(b);
+    }
+
+    pub(super) fn read(s: &mut Scan<'_>) -> Option<Box<Self>> {
+        let pipe = s.u32();
+        let scan = s.u32();
+        let mined = s.u64();
+        let delivered = s.u64();
+        let lost = s.u64();
+        let count = s.u32() as usize;
+        if count > MAX_FACES {
+            return None;
+        }
+        let mut faces = Vec::with_capacity(count);
+        for _ in 0..count {
+            let p = [s.i32(), s.i32(), s.i32()];
+            if faces.contains(&p) {
+                return None;
+            }
+            faces.push(p);
+        }
+        let net = Network::load(s)?;
+        let assaults = Assaults::load(s)?;
+        s.ok().then(|| {
+            Box::new(Self {
+                net,
+                pipe,
+                faces,
+                scan,
+                mined,
+                delivered,
+                lost,
+                assaults,
+            })
+        })
+    }
+
+    fn destroy_lost_cargo(&mut self, sim: &mut BlastRange) {
+        while let Some((_, _, amount)) = self.net.take_stranded() {
+            let removed = sim
+                .matter
+                .economy
+                .ledger
+                .sink(self.pipe, amount, Sink::ContainerBreach);
+            debug_assert_eq!(removed, amount);
+            self.lost += removed;
+        }
+    }
+}
+
+impl Colony {
+    pub(super) fn pipeline(&self) -> ContainerId {
+        self.pipe
+    }
+}
+
+impl BlastRange {
+    pub(super) fn init_colony(&mut self, init: SceneInit) -> Result<(), String> {
+        let Some(map) = self.layout.as_ref() else {
+            return Ok(());
+        };
+        let Some(seed) = map.colony else {
+            return Ok(());
+        };
+        seed.validate(map)?;
+        let [x, y, z] = seed.root.map(|v| v as u32);
+        if init == SceneInit::Layout
+            && (self.world.solid(x, y, z) || !self.world.solid(x, y - 1, z))
+        {
+            return Err("colony root needs air over a solid surface".into());
+        }
+        let net = Network::new(seed.root, settings(seed)).ok_or("invalid colony network")?;
+        let pipe = self
+            .matter
+            .economy
+            .ledger
+            .create(Kind::Pipeline, 0, pipe_cap(seed));
+        let mut assaults = Assaults::default();
+        assaults.configure(seed.step_ticks, seed.seize_ticks);
+        let mut c = Box::new(Colony {
+            net,
+            pipe,
+            faces: Vec::new(),
+            scan: 0,
+            mined: 0,
+            delivered: 0,
+            lost: 0,
+            assaults,
+        });
+        if init == SceneInit::Layout {
+            c.exposed(self, seed);
+        }
+        self.colony = Some(c);
+        if init == SceneInit::Layout {
+            self.publish_colony(self.tick);
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_colony(&mut self, saved: Option<Box<Colony>>) -> Option<()> {
+        // Unlike a scheduled dig this is one bounded, world-to-body transfer
+        // per step (ADR-431). It may never cross a committed tick boundary.
+        if self
+            .world
+            .queued_edits()
+            .chain(self.world.transfers())
+            .any(queued)
+        {
+            return None;
+        }
+        let Some(mut c) = saved else {
+            return self.colony.is_none().then_some(());
+        };
+        if c.net.pending().is_some() {
+            return None;
+        }
+        let seed = self.layout.as_ref()?.colony?;
+        let expected = self.colony.as_ref()?;
+        if c.pipe != expected.pipe
+            || c.net.root() != seed.root
+            || c.net.config() != settings(seed)
+            || c.scan >= grid(seed).pow(2)
+            || c.faces
+                .iter()
+                .any(|&p| !inside(&self.world, p) || !in_reach(seed, p))
+            || c.net.nodes().iter().any(|n| {
+                let [x, y, z] = n.at.map(|v| v as u32);
+                !self.world.inside(x, y, z)
+            })
+        {
+            return None;
+        }
+        let pipe = self.matter.economy.ledger.try_get(c.pipe)?;
+        let total = c.net.cargo().try_fold(0u64, |sum, (_, m, amount)| {
+            (mineral(m) && (1..=u64::from(modding::MAX_DENSITY)).contains(&amount)).then_some(())?;
+            sum.checked_add(amount)
+        })?;
+        if !pipe.alive
+            || pipe.kind != Kind::Pipeline
+            || pipe.cap != pipe_cap(seed)
+            || pipe.held != total
+            || c.delivered.checked_add(c.lost)?.checked_add(total)? != c.mined
+            || c.mined > u64::from(self.tick) * u64::from(modding::MAX_DENSITY)
+        {
+            return None;
+        }
+        c.assaults.configure(seed.step_ticks, seed.seize_ticks);
+        if !c.assaults.validate(self, seed.attack, seed.allied) {
+            return None;
+        }
+        self.colony = Some(c);
+        self.publish_colony(self.tick);
+        Some(())
+    }
+
+    pub(super) fn publish_colony(&mut self, tick: u32) {
+        let Some(c) = self.colony.as_ref() else {
+            return;
+        };
+        let Some(seed) = self.layout.as_ref().and_then(|m| m.colony) else {
+            return;
+        };
+        let mut sources: Vec<_> = c
+            .faces
+            .iter()
+            .copied()
+            .filter(|&p| face(&self.world, seed, p))
+            .map(|p| (p, raw(&self.world, p)))
+            .collect();
+        sources.sort_unstable();
+        self.colony_view = Some(std::sync::Arc::new(ColonyView {
+            root: c.net.root(),
+            nodes: c.net.nodes().to_vec(),
+            sources,
+            cargo: c.net.cargo().collect(),
+            mined: c.mined,
+            delivered: c.delivered,
+            tick,
+            attacks: c.assaults.views(self),
+        }));
+    }
+
+    // Projectile contact is authoritative. A shot can break a strand itself
+    // without first destroying the rock beneath it. Larger craters disconnect
+    // everything that lost its actual support through the normal refresh.
+    pub(super) fn colony_hit(&mut self, at: Cell) {
+        let Some(mut c) = self.colony.take() else {
+            return;
+        };
+        if c.net.cut(at) || c.net.cut([at[0], at[1] + 1, at[2]]) {
+            c.destroy_lost_cargo(self);
+        }
+        self.colony = Some(c);
+    }
+
+    pub(super) fn colony_grow(&mut self) {
+        let Some(mut c) = self.colony.take() else {
+            return;
+        };
+        let seed = self
+            .layout
+            .as_ref()
+            .and_then(|m| m.colony)
+            .expect("colony seed");
+        c.discover(&self.world, seed);
+        c.net.grow(&self.world, &c.faces);
+        c.destroy_lost_cargo(self);
+        if let Some((_, amount)) = c.net.delivery() {
+            let dest = self
+                .mining
+                .as_ref()
+                .and_then(|m| m.haul())
+                .map(|h| h.store(seed.allied))
+                .unwrap_or(self.matter.economy.banks[0].stock);
+            let moved = self.matter.economy.ledger.transfer(c.pipe, dest, amount);
+            if moved > 0 {
+                let accepted = c.net.accept(moved);
+                debug_assert!(accepted);
+                c.delivered += moved;
+            }
+        }
+        if let Some(p) = c.net.request() {
+            let [x, y, z] = p.map(|v| v as u32);
+            let expected = raw(&self.world, p);
+            let e = &self.matter.economy;
+            let pipe = e.ledger.get(c.pipe);
+            if c.net.pending_material() == Some(expected)
+                && face(&self.world, seed, p)
+                && !self.world.has_pending_edit_at(x, y, z)
+                && !self.world.has_pending_edit_at(x, y + 1, z)
+                && !self.matter.debris.claimed([x, y, z])
+                && pipe.alive
+                && pipe.cap.saturating_sub(pipe.held) >= e.per_voxel(expected)
+            {
+                // All other producers have run. Do not allow a reservation
+                // to outlive the carrier, or mine a later replacement voxel.
+                self.world.queue_transfer(Edit {
+                    x,
+                    y,
+                    z,
+                    mat: 0,
+                    by: COLONY_DIG_PREFIX | u32::from(expected),
+                });
+            } else {
+                let cancelled = c.net.resolve(p, 0, 0);
+                debug_assert!(cancelled);
+            }
+        }
+        self.colony = Some(c);
+    }
+
+    pub(super) fn colony_credit(&mut self) {
+        let Some(c) = self.colony.as_mut() else {
+            return;
+        };
+        let Some(p) = c.net.pending() else { return };
+        let &(edit, old) = self
+            .world
+            .completed()
+            .iter()
+            .find(|(e, _)| queued(e) && cell(e) == p)
+            .expect("colony transfer must drain during the same step");
+        let mut moved = 0;
+        if edit.mat == 0
+            && mineral(old)
+            && edit.expected_material() == Some(old)
+            && c.net.pending_material() == Some(old)
+        {
+            let e = &mut self.matter.economy;
+            let amount = e.per_voxel(old);
+            let revealed = e.ledger.reveal(e.ground, amount);
+            moved = e.ledger.transfer(e.ground, c.pipe, revealed);
+            debug_assert_eq!(moved, amount);
+            c.mined += moved;
+            if let Some(seed) = self.layout.as_ref().and_then(|m| m.colony) {
+                c.uncover(&self.world, seed, p);
+            }
+        }
+        let matched = c.net.resolve(p, old, moved);
+        debug_assert!(matched);
+    }
+
+    pub(super) fn colony_contacts(&mut self) {
+        let Some(mut c) = self.colony.take() else {
+            return;
+        };
+        let seed = self
+            .layout
+            .as_ref()
+            .and_then(|m| m.colony)
+            .expect("colony seed");
+        c.assaults.step(self, &c.net, seed.attack, seed.allied);
+        self.colony = Some(c);
+    }
+}
+#[cfg(test)]
+#[path = "range_colony_tests.rs"]
+mod tests;

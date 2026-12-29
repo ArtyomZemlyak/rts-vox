@@ -62,6 +62,8 @@ pub struct Edit {
     pub by: u32,
 }
 
+/// Reserved for a colony's conditional removal, separate from debris and rail edits.
+pub const COLONY_DIG_PREFIX: u32 = 0xfff7_0000;
 pub const COMPARE_IF_PREFIX: u32 = 0xfffe_0000;
 pub const PULVERIZE_IF_PREFIX: u32 = 0xfffa_0000;
 pub const LEGACY_BODY_SOURCE_BY: u32 = 0xfff9_0000;
@@ -70,7 +72,7 @@ pub const RESERVED_BY_MASK: u32 = 0xffff_0000;
 impl Edit {
     /// Unowned conditional edit. The reserved requester range encodes the
     /// expected material, preserving the existing fixed-width edit wire format.
-    /// Unit requester IDs must stay below 0xfff90000.
+    /// Unit requester IDs must stay below the reserved requester prefixes.
     pub fn dig_if(x: u32, y: u32, z: u32, expected: Mat) -> Edit {
         Edit {
             x,
@@ -101,7 +103,7 @@ impl Edit {
     pub fn expected_material(self) -> Option<Mat> {
         matches!(
             self.by & RESERVED_BY_MASK,
-            COMPARE_IF_PREFIX | PULVERIZE_IF_PREFIX
+            COMPARE_IF_PREFIX | PULVERIZE_IF_PREFIX | COLONY_DIG_PREFIX
         )
         .then_some(self.by as Mat)
     }
@@ -3621,6 +3623,13 @@ impl World {
     /// until drain, but another producer must wait instead of paying twice.
     pub fn has_pending_dig(&self, x: u32, y: u32, z: u32) -> bool {
         self.inside(x, y, z) && self.pending_digs.contains(self.dig_key(x, y, z))
+    }
+
+    /// A new transfer must not overtake an earlier request for this cell,
+    /// even a fill or a remove/refill pair with the original final material.
+    #[inline]
+    pub fn has_pending_edit_at(&self, x: u32, y: u32, z: u32) -> bool {
+        self.inside(x, y, z) && self.pending_cell_edits.get(self.dig_key(x, y, z)).is_some()
     }
 
     #[inline]

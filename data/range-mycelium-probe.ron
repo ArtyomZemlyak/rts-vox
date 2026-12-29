@@ -1,0 +1,26 @@
+// Controlled contact-free transport. One and only one physical ore cell.
+(
+    size:(256,128,208), ground_level:16,
+    battle:true, endless_battle:true, idle_enemies:true, auto_attack_range:1,
+    gun_point:true, gun:(72,28,88), target:(160,15,60), airburst_on_target:false,
+    clear_min:(16,16),clear_max:(240,192),
+    procedural_relief:false, authored_surface:true, forest_regions:Some([]),
+    heightfield:Some((
+        origin:(0,0),cell:64,size:(4,4),
+        heights:[16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16],
+        materials:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+    )),
+    colony:Some((
+        root:(48,16,60), reach:120, allied:true,
+        max_nodes:192, search_budget:160, growth_budget:4,
+        packet_limit:4, hops_per_tick:8, reinforcement:48, decay:1,
+        attack:Off, step_ticks:2, seize_ticks:24,
+    )),
+    units:[
+        (kind:SkobaDrone,allied:true,at:(64,16,151)),
+        (kind:Tank,allied:false,at:(194,16,151)),
+    ],
+    unit_yaws:[0,2],
+    blocks:[(min:(160,15,60),max:(161,16,61),material:17)],
+    power_milli:[1000],unit_resistance:180,
+)

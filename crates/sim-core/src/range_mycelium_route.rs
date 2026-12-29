@@ -1,0 +1,258 @@
+//! Incremental searches share the per-tick expansion and extension budgets.
+//! Their starts lie on the connected graph. An accepted route is followed
+//! one physical edge at a time, rechecking the terrain before every step.
+use super::*;
+
+pub(super) const MAX_VISITED: usize = 16384;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    pub cost: u32,
+    pub from: Cell,
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Route {
+    pub goal: Cell,
+    pub rescue: bool,
+    pub tip: Id,
+    pub path: VecDeque<Cell>,
+    pub seen: BTreeMap<Cell, Mark>,
+    pub open: BTreeSet<(u32, u32, Cell)>,
+}
+
+impl Route {
+    fn new(goal: Cell, rescue: bool, tip: Id, start: Cell) -> Self {
+        let mut route = Self {
+            goal,
+            rescue,
+            tip,
+            path: VecDeque::new(),
+            seen: BTreeMap::from([(
+                start,
+                Mark {
+                    cost: 0,
+                    from: start,
+                    open: true,
+                },
+            )]),
+            open: BTreeSet::new(),
+        };
+        route.open.insert(route.rank(start, 0));
+        route
+    }
+
+    pub(super) fn rank(&self, p: Cell, cost: u32) -> (u32, u32, Cell) {
+        // Nearest contact can be one cardinal step and one elevation
+        // below or above the nominal surface. This is a lower bound.
+        let h = if self.rescue {
+            distance(p, self.goal)
+        } else {
+            let [x, y, z] = self.goal;
+            distance(p, [x, y + 1, z]).saturating_sub(14)
+        };
+        (cost + h, h, key(p))
+    }
+
+    pub(super) fn reached(&self, p: Cell) -> bool {
+        if self.rescue {
+            p == self.goal
+        } else {
+            contact(p, self.goal)
+        }
+    }
+
+    fn expand(&mut self, w: &World, net: &Network, budget: &mut u32) -> bool {
+        while *budget != 0 && self.path.is_empty() {
+            *budget -= 1;
+            let Some((_, _, k)) = self.open.pop_first() else {
+                return false;
+            };
+            let at = key(k);
+            let mark = self
+                .seen
+                .get_mut(&at)
+                .expect("open cell must be discovered");
+            mark.open = false;
+            let cost = mark.cost;
+            if !supported(w, at) {
+                continue;
+            }
+            if self.reached(at) {
+                let mut p = at;
+                while p != net.nodes[self.tip as usize].at {
+                    self.path.push_front(p);
+                    p = self.seen[&p].from;
+                }
+                self.open.clear();
+                self.seen.clear();
+                return !self.path.is_empty();
+            }
+            for [dx, dz] in NEIGHBOURS {
+                for dy in [0, -1, 1] {
+                    let p = [at[0] + dx, at[1] + dy, at[2] + dz];
+                    if !supported(w, p)
+                        || !clear(w, at, p)
+                        || net
+                            .index
+                            .get(&p)
+                            .is_some_and(|&i| !net.nodes[i as usize].live)
+                    {
+                        continue;
+                    }
+                    let next = cost + distance(at, p);
+                    if let Some(old) = self.seen.get(&p) {
+                        if !old.open
+                            || old.cost < next
+                            || (old.cost == next && key(old.from) <= key(at))
+                        {
+                            continue;
+                        }
+                        self.open.remove(&self.rank(p, old.cost));
+                    } else if self.seen.len() >= MAX_VISITED {
+                        return false;
+                    }
+                    self.seen.insert(
+                        p,
+                        Mark {
+                            cost: next,
+                            from: at,
+                            open: true,
+                        },
+                    );
+                    self.open.insert(self.rank(p, next));
+                }
+            }
+        }
+        !self.open.is_empty() || !self.path.is_empty()
+    }
+
+    fn extend(&mut self, w: &World, net: &mut Network, budget: &mut u32) -> bool {
+        while *budget > 0 && net.nodes.len() < net.cfg.max_nodes as usize {
+            let Some(p) = self.path.pop_front() else {
+                break;
+            };
+            *budget -= 1;
+            let at = net.nodes[self.tip as usize].at;
+            if !adjacent(at, p) || !supported(w, p) || !clear(w, at, p) {
+                return false;
+            }
+            if let Some(&id) = net.index.get(&p) {
+                if !net.nodes[id as usize].live {
+                    return false;
+                }
+                // Rejoin a severed component or share another tip's new path.
+                if !net.nodes[self.tip as usize].links.contains(&id) {
+                    for (a, b) in [(self.tip, id), (id, self.tip)] {
+                        let links = &mut net.nodes[a as usize].links;
+                        links.push(b);
+                        links.sort_unstable();
+                    }
+                    net.reconnect();
+                }
+                self.tip = id;
+            } else {
+                self.tip = net.nodes.len() as Id;
+                net.append(w, p);
+            }
+        }
+        !self.path.is_empty() || !self.open.is_empty()
+    }
+}
+
+impl Network {
+    fn begin(&self, goal: Cell, rescue: bool) -> Route {
+        let (i, start) = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.connected)
+            .min_by_key(|(_, n)| (distance(n.at, goal), Reverse(n.strength), key(n.at)))
+            .expect("a live root starts every route");
+        Route::new(goal, rescue, i as Id, start.at)
+    }
+
+    fn choose(&mut self, goals: &[Cell]) {
+        let missing: BTreeSet<_> = goals
+            .iter()
+            .copied()
+            .filter(|&p| self.collector(p).is_none())
+            .collect();
+        let stranded: BTreeSet<_> = self
+            .packets
+            .iter()
+            .map(|p| &self.nodes[p.id as usize])
+            .filter(|n| n.live && !n.connected)
+            .map(|n| n.at)
+            .collect();
+        self.routes.retain(|r| {
+            if r.rescue {
+                stranded.contains(&r.goal)
+            } else {
+                missing.contains(&r.goal)
+            }
+        });
+        self.blocked
+            .retain(|p| missing.contains(p) || stranded.contains(p));
+        if self.routes.is_empty() && self.blocked.len() == missing.len() + stranded.len() {
+            self.blocked.clear();
+        }
+        while self.routes.len() < FRONTS {
+            let available =
+                |p: &Cell| !self.blocked.contains(p) && !self.routes.iter().any(|r| r.goal == *p);
+            if let Some(&p) = stranded
+                .iter()
+                .filter(|p| available(p))
+                .min_by_key(|&&p| key(p))
+            {
+                self.routes.push(self.begin(p, true));
+                continue;
+            }
+            let Some(&goal) = missing.iter().filter(|p| available(p)).min_by_key(|&&p| {
+                // First the nearest site, then geographically distinct branches.
+                let separation = self
+                    .routes
+                    .iter()
+                    .map(|r| distance(r.goal, p))
+                    .min()
+                    .unwrap_or(0);
+                (Reverse(separation), distance(self.root(), p), key(p))
+            }) else {
+                break;
+            };
+            self.routes.push(self.begin(goal, false));
+        }
+    }
+
+    pub(super) fn advance(&mut self, w: &World, goals: &[Cell]) {
+        self.choose(goals);
+        let mut routes = std::mem::take(&mut self.routes);
+        if routes.is_empty() {
+            return;
+        }
+        let count = routes.len();
+        routes.rotate_left(self.turn as usize % count);
+        let mut search = self.cfg.search_budget;
+        let mut growth = self.cfg.growth_budget;
+        for (i, mut route) in routes.into_iter().enumerate() {
+            let left = (count - i) as u32;
+            let quota = search.div_ceil(left);
+            let mut room = quota;
+            let ok = route.expand(w, self, &mut room);
+            search -= quota - room;
+            if !ok {
+                self.blocked.insert(route.goal);
+                continue;
+            }
+            let quota = growth.div_ceil(left);
+            let mut room = quota;
+            let keep = route.extend(w, self, &mut room);
+            growth -= quota - room;
+            if keep && self.nodes.len() < self.cfg.max_nodes as usize {
+                self.routes.push(route);
+            }
+        }
+        self.routes.sort_unstable_by_key(|r| key(r.goal));
+    }
+}

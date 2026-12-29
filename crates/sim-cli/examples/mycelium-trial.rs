@@ -1,0 +1,211 @@
+//! Native, input-free colony trial. The client can open the same snapshot
+//! with --load <out>/t0000.bin --weapon shell. No scripted growth or hits.
+#[path = "../src/fixture.rs"]
+mod fixture;
+
+use modding::range::{RangeEditor, RangeLayout};
+use sim_core::blast::{colony::AttackKind, BlastRange, FLOOR};
+use std::{
+    env, fs,
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
+
+fn serial(r: &mut BlastRange) {
+    assert!(r.set_physics_workers(1) && r.set_navigation_workers(1));
+}
+
+fn save(dir: &Path, r: &BlastRange) -> BlastRange {
+    let bytes = r.snapshot();
+    let mut again = BlastRange::restore(r.config, &bytes)
+        .unwrap_or_else(|| panic!("rejected own save at tick {}", r.tick));
+    serial(&mut again);
+    let hash = r.state_hash();
+    assert_eq!(again.state_hash(), hash, "round trip at tick {}", r.tick);
+    fs::write(dir.join(format!("t{:04}.bin", r.tick)), bytes).expect("write checkpoint");
+    println!("COLONY_PROOF tick={} hash={hash:016x}", r.tick);
+    again
+}
+
+fn main() {
+    let mut args = env::args().skip(1);
+    let out = PathBuf::from(args.next().expect("new output directory"));
+    let ticks: u32 = args.next().map_or(480, |s| s.parse().expect("ticks"));
+    assert!((1..=2000).contains(&ticks));
+    let which = args.next().unwrap_or_else(|| "contact".into());
+    assert!(matches!(which.as_str(), "contact" | "probe" | "inspect") && args.next().is_none());
+    let probe = which == "probe";
+    let file = if probe {
+        "data/range-mycelium-probe.ron"
+    } else {
+        "data/range-mycelium.ron"
+    };
+    let src = fs::read_to_string(file).expect("from repository root");
+    let layout = RangeLayout::from_ron(&src).expect("layout");
+    let editor = RangeEditor::from_ron(include_str!("../../../data/range-editor.ron")).unwrap();
+    let level = layout.ground_level.max(FLOOR + editor.subsoil_units);
+    let map = layout
+        .with_ground_level(level)
+        .expect("client ground level");
+    let gate = sim_core::blast::placement::Validator::default();
+    gate.validate(&map).expect("spawn and support");
+    let mut r = BlastRange::with_layout(fixture::config(), map).unwrap();
+    serial(&mut r);
+    r.start_battle().unwrap();
+    fs::create_dir(&out).expect("a fresh output directory");
+    let mut replay = save(&out, &r);
+    let log = |name: &str| BufWriter::new(fs::File::create_new(out.join(name)).unwrap());
+    let mut timeline = log("ticks.csv");
+    let mut nodes = log("nodes.csv");
+    let mut contacts = log("contacts.csv");
+    let mut drops = log("cargo.csv");
+    writeln!(timeline,"tick,nodes,live,connected,sources,mined,carried,delivered,lost,stock,contacts,damage,changes").unwrap();
+    writeln!(nodes, "tick,id,x,y,z,live,connected,parent,strength").unwrap();
+    writeln!(
+        contacts,
+        "tick,unit,kind,x,y,z,surface,bore,progress,captured,allied,alive,damage"
+    )
+    .unwrap();
+    writeln!(drops, "tick,x,y,z,material,mass").unwrap();
+    let mut last = Vec::new();
+    let mut seen = [None; 3];
+    let mut bites = [0; 3];
+    let mut caught = None;
+    let mut first_delivery = None;
+    let mut first_mined = None;
+    let mut final_hash = 0;
+    let base = r.matter.economy.stock(0);
+    println!(
+        "rate={} ground={level} ticks={ticks} scene={file}",
+        sim_core::TICKS_PER_SECOND
+    );
+    for t in 0..=ticks {
+        if t > 0 {
+            r.step();
+            replay.step();
+        }
+        assert_eq!(r.tick, t);
+        assert!(fixture::balanced(&r) && fixture::balanced(&replay));
+        let v = r.colony_view().expect("colony missing");
+        assert_eq!(v.tick, t);
+        if t % 40 == 0 || t == ticks {
+            final_hash = r.state_hash();
+            assert_eq!(
+                replay.state_hash(),
+                final_hash,
+                "resumed divergence at tick {t}"
+            );
+            if t > 0 {
+                replay = save(&out, &r);
+            }
+        }
+        let mut active = 0;
+        let mut connected = 0;
+        for (id, n) in v.nodes.iter().enumerate() {
+            active += usize::from(n.live);
+            connected += usize::from(n.connected);
+            let parent = n.parent.map_or(-1, i64::from);
+            let key = (n.live, n.connected, parent, n.strength / 128);
+            if last.get(id) != Some(&key) {
+                if id == last.len() {
+                    last.push(key);
+                } else {
+                    last[id] = key;
+                }
+                let [x, y, z] = n.at;
+                writeln!(
+                    nodes,
+                    "{t},{id},{x},{y},{z},{},{},{parent},{}",
+                    n.live as u8, n.connected as u8, n.strength
+                )
+                .unwrap();
+            }
+        }
+        let mut total = 0;
+        for &([x, y, z], m, q) in &v.cargo {
+            writeln!(drops, "{t},{x},{y},{z},{m},{q}").unwrap();
+            total += q;
+        }
+        let mut removed = 0;
+        let mut switched = 0;
+        for (id, u) in r.units.iter().enumerate().take(3) {
+            removed += u.removed.len() + u.seg_removed.len();
+            if !probe && r.allied(id) {
+                switched += 1;
+                assert!(u.status.alive);
+            }
+        }
+        let stock = r.matter.economy.stock(0);
+        let lost = v
+            .mined
+            .checked_sub(total + v.delivered)
+            .expect("minted ore");
+        assert_eq!(stock, base + v.delivered, "bank at {t}");
+        if v.mined > 0 {
+            first_mined.get_or_insert(t);
+        }
+        if v.delivered > 0 {
+            first_delivery.get_or_insert(t);
+        }
+        writeln!(
+            timeline,
+            "{t},{},{active},{connected},{},{},{total},{},{lost},{stock},{},{removed},{switched}",
+            v.nodes.len(),
+            v.sources.len(),
+            v.mined,
+            v.delivered,
+            v.attacks.len()
+        )
+        .unwrap();
+        for a in &v.attacks {
+            let [x, y, z] = a.anchor;
+            let u = &r.units[a.unit];
+            let damage = u.removed.len() + u.seg_removed.len();
+            let i = match a.kind {
+                AttackKind::Bind => 0,
+                AttackKind::Bore => 1,
+                AttackKind::Seize => 2,
+            };
+            seen[i].get_or_insert((t, a.unit));
+            bites[i] = bites[i].max(damage);
+            if a.captured {
+                assert!(r.allied(a.unit));
+                caught.get_or_insert((t, a.unit));
+            }
+            writeln!(
+                contacts,
+                "{t},{},{:?},{x},{y},{z},{},{},{},{},{},{},{damage}",
+                a.unit,
+                a.kind,
+                a.surface.len(),
+                a.bore.len(),
+                a.progress,
+                a.captured as u8,
+                r.allied(a.unit) as u8,
+                u.status.alive as u8
+            )
+            .unwrap();
+        }
+    }
+    for f in [&mut timeline, &mut nodes, &mut contacts, &mut drops] {
+        f.flush().unwrap();
+    }
+    let v = r.colony_view().unwrap();
+    let report=format!("ticks={ticks} nodes={} mined={} delivered={} first={first_mined:?}/{first_delivery:?} contacts={seen:?} damage={bites:?} captured={caught:?} hash={final_hash:016x}",v.nodes.len(),v.mined,v.delivered);
+    println!("{report}");
+    if probe {
+        assert_eq!(v.nodes.len(), 112);
+        assert!(v.nodes.iter().all(|n| n.at[1] == level && n.at[2] == 60));
+        assert_eq!(v.mined, r.matter.economy.per_voxel(17));
+        assert!(v.cargo.is_empty() && v.mined == v.delivered && v.attacks.is_empty());
+    } else if which == "contact" {
+        assert!(
+            first_mined.is_some() && first_delivery > first_mined,
+            "no ore transport"
+        );
+        assert!(seen.iter().all(Option::is_some), "missing physical contact");
+        assert!(bites[0] > 0 && bites[1] > 0, "no damage");
+        assert!(caught.is_some(), "no change of control");
+    }
+    fs::write(out.join("verified.txt"), report + "\n").unwrap();
+}

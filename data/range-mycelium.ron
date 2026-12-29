@@ -1,0 +1,109 @@
+// Trident hollow. Coordinates in decimetres. All exposed deposits replace
+// only the top layer of the hollow. Cliffs and shoulders use physical relief.
+(
+    size:(640,224,640), ground_level:48,
+    battle:true, endless_battle:true, idle_enemies:true, auto_attack_range:1,
+    gun_point:true, gun:(288,64,458), target:(320,48,336), airburst_on_target:false,
+    clear_min:(64,64), clear_max:(576,576),
+    colony:Some((
+        root:(320,48,336), reach:352, allied:true,
+        max_nodes:4096, search_budget:768, growth_budget:6,
+        packet_limit:96, hops_per_tick:6, reinforcement:96, decay:1,
+        attack:Mixed, step_ticks:2, seize_ticks:24,
+    )),
+    // Cross the ground-contact bands of the tracks, not a gun overhang.
+    // The southern service vehicle has no autonomous weapon.
+    units:[
+        (kind:Tank, allied:false, at:(224,48,402)),
+        (kind:Tank, allied:false, at:(454,48,401)),
+        (kind:Tank, allied:false, at:(316,48,184)),
+        (kind:Crawler, allied:true, at:(320,48,538)),
+    ],
+    unit_yaws:[1,3,0,2],
+    procedural_relief:false, authored_surface:true, subsoil_material:1,
+    // The common bench is deliberately ungraded under the four chassis.
+    // The field's zeroes select the native surface material at the sample.
+    heightfield:Some((origin:(0,0),cell:64,size:(10,10),
+        heights:[
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,48,48,
+        ],
+        materials:[
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,
+        ],
+    )),
+    // Eroded double shoulder in the north. The straight axis crosses a
+    // slope steeper than the strand can climb. A low pass remains on its west.
+    mounds:[
+        (min:(302,48,100), max:(350,84,148)),
+        (min:(328,48,97),  max:(380,70,137)),
+        (min:(352,48,115), max:(399,55,149)),
+        // Western and eastern high banks, with separate talus toes.
+        (min:(0,48,0),     max:(266,148,289)),
+        (min:(97,48,80),   max:(284,94,278)),
+        (min:(0,48,126),   max:(202,105,350)),
+        (min:(128,48,215), max:(274,64,327)),
+        (min:(428,48,0),   max:(640,127,272)),
+        (min:(370,48,148), max:(575,85,310)),
+        (min:(476,48,167), max:(637,105,353)),
+        // Broken rim around the mouths of the veins. The seams stay open.
+        (min:(0,48,333),   max:(79,74,504)),
+        (min:(26,48,450),  max:(212,89,636)),
+        (min:(453,48,454), max:(639,100,635)),
+        (min:(586,48,311), max:(640,78,507)),
+        (min:(242,48,8),   max:(295,68,110)),
+        (min:(200,48,245), max:(293,58,348)),
+    ],
+    rock_mounds:[0,1,3,5,7,9,10,12,14],
+    scattered_forest:true,
+    forest_regions:Some([
+        (min:(28,32),max:(244,235),density:78,fade_at_edge:true,tree_height:Some((38,67))),
+        (min:(29,189),max:(171,351),density:62,fade_at_edge:true,tree_height:Some((31,53))),
+        (min:(144,206),max:(253,305),density:45,fade_at_edge:true,tree_height:Some((25,44))),
+        (min:(412,27),max:(605,236),density:74,fade_at_edge:true,tree_height:Some((36,64))),
+        (min:(473,174),max:(620,346),density:67,fade_at_edge:true,tree_height:Some((28,60))),
+        (min:(32,475),max:(181,623),density:64,fade_at_edge:true,tree_height:Some((24,48))),
+        (min:(473,483),max:(621,615),density:61,fade_at_edge:true,tree_height:Some((28,52))),
+    ]),
+    // Each half-open X interval has a different Z envelope. No overlap,
+    // especially at the tips sampled by the initial discovery pass.
+    blocks:[
+        (min:(83,47,418),  max:(91,48,426),  material:17),
+        (min:(91,47,410),  max:(100,48,430), material:17),
+        (min:(100,47,407), max:(110,48,424), material:17),
+        (min:(110,47,398), max:(119,48,416), material:17),
+        (min:(119,47,395), max:(128,48,408), material:17),
+        (min:(128,47,395), max:(134,48,400), material:17),
+
+        (min:(535,47,397), max:(542,48,403), material:18),
+        (min:(542,47,399), max:(551,48,412), material:18),
+        (min:(551,47,401), max:(558,48,419), material:18),
+        (min:(558,47,407), max:(567,48,426), material:18),
+        (min:(567,47,410), max:(575,48,421), material:18),
+        (min:(575,47,410), max:(581,48,415), material:18),
+
+        (min:(313,47,65), max:(317,48,78), material:19),
+        (min:(317,47,62), max:(320,48,83), material:19),
+        (min:(320,47,69), max:(324,48,90), material:19),
+        (min:(324,47,72), max:(329,48,87), material:19),
+        (min:(329,47,75), max:(333,48,82), material:19),
+    ],
+    power_milli:[1000], unit_resistance:180,
+)

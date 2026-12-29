@@ -1,0 +1,305 @@
+use super::*;
+use voxel::{Edit, Generator};
+
+struct Site;
+
+impl Generator for Site {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        if y < 3 {
+            return 2;
+        }
+        if y > 3 {
+            return 0;
+        }
+        match (x, z) {
+            (28, 12) | (218, 12) => 17,
+            (12, 28) => 18,
+            (3, 12) => 19,
+            _ => 2,
+        }
+    }
+}
+
+fn site() -> World {
+    World::new(32, 32, 32, 128, Box::new(Site))
+}
+
+const ROOT: Cell = [12, 4, 12];
+const ORE: Cell = [28, 3, 12];
+
+fn config() -> Config {
+    Config {
+        max_nodes: 2048,
+        growth_budget: 9,
+        search_budget: 240,
+        hops_per_tick: 1,
+        packet_limit: 64,
+        reinforcement: 96,
+        decay: 1,
+    }
+}
+
+fn encode(net: &Network) -> Vec<u8> {
+    let mut b = Blob::new();
+    net.save(&mut b);
+    b.v
+}
+
+fn replay(net: &Network) -> Network {
+    let bytes = encode(net);
+    let mut s = Scan::new(&bytes);
+    let restored = Network::load(&mut s).expect("valid snapshot");
+    assert!(s.ok());
+    assert_eq!(s.left(), 0);
+    assert_eq!(*net, restored);
+    restored
+}
+
+fn reach(world: &World, net: &mut Network, goal: Cell) {
+    for _ in 0..150 {
+        net.grow(world, &[goal]);
+        if net.request() == Some(goal) {
+            return;
+        }
+    }
+    panic!("no physical contact");
+}
+
+#[test]
+fn growing_branches_are_order_independent_and_match_replay() {
+    let world = site();
+    let mut a = Network::new(
+        ROOT,
+        Config {
+            growth_budget: 3,
+            search_budget: 6,
+            ..config()
+        },
+    )
+    .unwrap();
+    let mut b = a.clone();
+    let goals = [ORE, [3, 3, 12], [12, 3, 28]];
+    let mut multiple = false;
+    for tick in 0..48 {
+        let count = a.nodes().len();
+        a.grow(&world, &goals);
+        b.grow(&world, &[goals[2], goals[1], goals[0], goals[1]]);
+        assert!(a.nodes().len() <= count + 3);
+        assert_eq!(encode(&a), encode(&b));
+        if tick == 0 || tick == 11 {
+            b = replay(&a);
+        }
+        multiple |= a.nodes().iter().filter(|n| n.front).count() >= 2;
+    }
+    assert!(multiple);
+    assert!(goals.iter().all(|&g| a.collector(g).is_some()));
+    assert!(a.nodes().iter().filter(|n| n.source).count() >= 3);
+    assert!(a.nodes()[0].neighbours().len() >= 3);
+}
+
+#[test]
+fn flat_two_hundred_cells_first_delivery_within_one_hundred_fifty_steps() {
+    let mut world = World::new(256, 32, 32, 128, Box::new(Site));
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            hops_per_tick: 6,
+            ..config()
+        },
+    )
+    .unwrap();
+    let target = [218, 3, 12];
+    for _ in 0..150 {
+        net.grow(&world, &[target]);
+        if let Some(source) = net.request() {
+            assert_eq!(source, target);
+            world.queue_edit(Edit::dig_if(218, 3, 12, 17));
+            world.flush();
+            assert_eq!(world.material(218, 3, 12), 0);
+            assert!(net.resolve(source, 17, 100));
+        }
+        if net.delivery() == Some((17, 100)) {
+            assert_eq!(net.nodes().len(), 206);
+            assert!(net.accept(100));
+            return;
+        }
+    }
+    panic!("shortest flat route missed its delivery deadline");
+}
+
+#[test]
+fn actual_obstacle_gap_steps_and_diagonals() {
+    let mut world = site();
+    for z in 0..32 {
+        if z != 21 {
+            for y in 4..6 {
+                world.queue_edit(Edit::put(20, y, z, 2));
+            }
+        }
+    }
+    world.queue_edit(Edit::put(20, 4, 21, 2));
+    world.flush();
+    assert!(!clear(&world, [19, 4, 20], [20, 5, 21]));
+    let mut net = Network::new(ROOT, config()).unwrap();
+    reach(&world, &mut net, ORE);
+    assert!(net.nodes().iter().any(|n| n.at == [20, 5, 21]));
+    for n in net.nodes() {
+        assert!(supported(&world, n.at));
+        if let Some(id) = n.parent {
+            let parent = &net.nodes()[id as usize];
+            assert!(adjacent(n.at, parent.at) && clear(&world, n.at, parent.at));
+        }
+    }
+    // A real support disappears while the reservation is still outstanding.
+    world.queue_edit(Edit::dig(20, 4, 21));
+    world.flush();
+    net.grow(&world, &[]);
+    assert!(!net.nodes()[net.index[&[20, 5, 21]] as usize].live);
+    assert_eq!(net.pending(), Some(ORE));
+    assert!(net.resolve(ORE, 0, 0));
+    assert_eq!(net.cargo().count(), 0);
+}
+
+#[test]
+fn removal_once_partial_capacity_and_flow_decay() {
+    let world = site();
+    let mut net = Network::new(ROOT, config()).unwrap();
+    reach(&world, &mut net, ORE);
+    let mut net = replay(&net);
+    assert_eq!(net.request(), None);
+    assert!(!net.resolve(ROOT, 17, 12));
+    assert!(!net.resolve(ORE, 18, 12));
+    assert!(net.resolve(ORE, 17, 12));
+    assert!(!net.resolve(ORE, 17, 12));
+    assert_eq!(net.delivery(), None);
+    for _ in 0..15 {
+        net.grow(&world, &[ORE]);
+        // Even an obsolete detector snapshot cannot yield a second packet.
+        assert_eq!(net.request(), None);
+        assert_eq!(net.cargo().map(|(_, _, a)| a).sum::<u64>(), 12);
+    }
+    let mut net = replay(&net);
+    assert_eq!(net.delivery(), Some((17, 12)));
+    assert!(!net.accept(0));
+    assert!(!net.accept(13));
+    assert!(net.accept(7));
+    assert_eq!(net.delivery(), Some((17, 5)));
+    assert!(net.accept(5));
+    assert!(!net.accept(5));
+    assert_eq!(net.cargo().count(), 0);
+    let strength = net.nodes()[1].strength;
+    assert!(strength > 1 && net.nodes()[1].flow);
+    net.grow(&world, &[]);
+    assert!(!net.nodes()[1].flow);
+    assert_eq!(net.nodes()[1].strength, strength - 1);
+}
+
+#[test]
+fn severed_packet_waits_then_detours_without_payment_twice() {
+    let world = site();
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            growth_budget: 1,
+            search_budget: 1,
+            ..config()
+        },
+    )
+    .unwrap();
+    reach(&world, &mut net, ORE);
+    let cut = [19, 4, 12];
+    assert!(net.cut(cut));
+    assert!(!net.cut(cut));
+    assert!(net.resolve(ORE, 17, 99));
+    let location = net.cargo().next();
+    net.grow(&world, &[]);
+    assert_eq!(net.cargo().next(), location);
+    assert_eq!(net.delivery(), None);
+    let mut net = replay(&net);
+    for _ in 0..40 {
+        net.grow(&world, &[]);
+        assert_eq!(net.cargo().count(), 1);
+    }
+    assert!(!net.nodes()[net.index[&cut] as usize].live);
+    assert!(net.nodes().iter().any(|n| n.live && n.at[2] != 12));
+    assert_eq!(net.delivery(), Some((17, 99)));
+    assert!(net.accept(99));
+    assert_eq!(net.delivery(), None);
+    assert!(!net.accept(99));
+}
+
+#[test]
+fn disconnected_root_never_accepts_and_caps_hold() {
+    let world = site();
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            max_nodes: 4,
+            ..config()
+        },
+    )
+    .unwrap();
+    for _ in 0..8 {
+        net.grow(&world, &[ORE]);
+    }
+    assert_eq!(net.nodes().len(), 4);
+    assert_eq!(net.request(), None);
+    assert!(net.cut(ROOT));
+    net.grow(&world, &[ORE]);
+    assert!(net.nodes().iter().all(|n| !n.connected));
+    assert!(replay(&net).delivery().is_none());
+}
+
+#[test]
+fn corrupt_snapshot_rejects_lengths_links_and_broken_search_chains() {
+    let world = site();
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            search_budget: 1,
+            ..config()
+        },
+    )
+    .unwrap();
+    net.grow(&world, &[ORE]);
+    let bytes = encode(&net);
+    for i in 0..bytes.len() {
+        assert!(Network::load(&mut Scan::new(&bytes[..i])).is_none());
+    }
+    let mut huge = bytes.clone();
+    huge[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Network::load(&mut Scan::new(&huge)).is_none());
+    let bad = |n: &Network| Network::load(&mut Scan::new(&encode(n))).is_none();
+    let mut invalid = net.clone();
+    invalid.nodes[0].links.push(0);
+    assert!(bad(&invalid));
+    net.routes[0].seen.get_mut(&ROOT).unwrap().cost = u32::MAX;
+    assert!(bad(&net));
+    assert!(Network::new(
+        ROOT,
+        Config {
+            growth_budget: 0,
+            ..config()
+        }
+    )
+    .is_none());
+}
+
+#[test]
+fn permanent_packet_loss_is_explicit_and_recoverable_branches_are_not_spills() {
+    let world = site();
+    let mut net = Network::new(ROOT, config()).unwrap();
+    reach(&world, &mut net, ORE);
+    assert_eq!(replay(&net).pending_material(), Some(17));
+    assert!(net.cut([19, 4, 12]));
+    assert!(net.resolve(ORE, 17, 90));
+    assert_eq!(net.pending_material(), None);
+    assert_eq!(net.take_stranded(), None);
+    let at = net.cargo().next().unwrap().0;
+    assert!(net.cut(at));
+    let mut net = replay(&net);
+    assert_eq!(net.take_stranded(), Some((at, 17, 90)));
+    assert_eq!(net.take_stranded(), None);
+    assert_eq!(net.cargo().count(), 0);
+    assert_eq!(net.delivery(), None);
+}
