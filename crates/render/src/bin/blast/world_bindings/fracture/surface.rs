@@ -521,16 +521,16 @@ mod tests {
 
     // Affine roof height over X. Cube diagonals exercise exact ray-edge ties.
     fn fixture(slope: f32) -> Mesh {
-        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let basis = [Vec3::X, Vec3::Y, Vec3::Z];
         let mut vertices = Vec::new();
         for axis in 0..3 {
             let (u, v) = axes(axis);
             for upper in [false, true] {
-                let a = if upper { axes[axis] } else { Vec3::ZERO };
-                let b = a + axes[u];
-                let c = a + axes[v];
+                let a = if upper { basis[axis] } else { Vec3::ZERO };
+                let b = a + basis[u];
+                let c = a + basis[v];
                 let corners =
-                    [a, b, b + axes[v], c].map(|p| Vec3::new(p.x, p.y * (1. - slope * p.x), p.z));
+                    [a, b, b + basis[v], c].map(|p| Vec3::new(p.x, p.y * (1. - slope * p.x), p.z));
                 let order = if upper {
                     [0, 1, 2, 2, 3, 0]
                 } else {
@@ -544,7 +544,7 @@ mod tests {
                         p,
                         n,
                         color: Vec4::ONE,
-                        tangent: axes[u].extend(1.),
+                        tangent: basis[u].extend(1.),
                         uv: Vec2::new(p[u], p[v]),
                     });
                 }

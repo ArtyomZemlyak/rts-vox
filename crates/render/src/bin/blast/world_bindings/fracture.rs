@@ -883,7 +883,7 @@ mod tests {
         let mut visible = BTreeSet::from([[0, 1, 0], [1, 1, 0], [2, 0, 0], [2, 1, 0]]);
         assert!(!cells.represented(&cuts, visible.clone()));
         visible.insert([0; 3]);
-        assert!(cells.represented(&cuts, visible));
+        assert!(cells.represented(&cuts, visible.clone()));
         visible.remove(&[2, 0, 0]);
         assert!(!cells.represented(&cuts, visible));
     }
