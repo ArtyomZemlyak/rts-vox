@@ -5,6 +5,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use render::model::polygon::bc;
 
 const TILE: f32 = 36.;
+pub(super) const RUNNING: [f32; 4] = [0.56, 0.59, 0.62, 1.];
 const BASE: &[u8] = include_bytes!("../../../../../../data/asset-studio/track/albedo.ktx2");
 const NORMAL: &[u8] = include_bytes!("../../../../../../data/asset-studio/track/normal.ktx2");
 const ORM: &[u8] = include_bytes!("../../../../../../data/asset-studio/track/orm.ktx2");
@@ -23,20 +24,30 @@ pub(super) fn materials(
     let albedo = map(BASE, true);
     let normal = map(NORMAL, false);
     let orm = map(ORM, false);
-    // Two texels let the rail head retain rolling contact polish while
-    // oxidised webs stay matte, using one opaque draw and one material.
+    // Integrate the contact band into the existing linear ORM lookup. A
+    // single broad polish lobe across 160 mm has no along-track repetition.
+    // The last two texels retain the original state and hardware responses.
+    let mut profile = Vec::with_capacity(16 * 4);
+    for i in 0..=12 {
+        let x = (i as f32 - 6.) / 6.;
+        let edge = x * x;
+        profile.extend_from_slice(&[
+            255, (82. + 77. * edge) as u8, (234. - 79. * edge) as u8, 255,
+        ]);
+    }
+    profile.extend_from_slice(&[255, 159, 155, 255, 255, 75, 234, 255, 255, 169, 118, 255]);
     let mut polish = Image::new(
         Extent3d {
-            width: 2,
+            width: 16,
             height: 1,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        vec![255, 75, 234, 255, 255, 169, 118, 255],
+        profile,
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
-    polish.sampler = bevy::image::ImageSampler::nearest();
+    polish.sampler = bevy::image::ImageSampler::linear();
     (
         StandardMaterial {
             base_color: Color::WHITE,
@@ -100,10 +111,19 @@ pub(super) fn apply(buf: &RawTriBuf, mesh: &mut Mesh) {
         Finish::Steel => {
             let mut uv = Vec::with_capacity(buf.positions.len());
             let mut tint = Vec::with_capacity(buf.positions.len());
-            for (&n, &c) in buf.normals.iter().zip(&buf.colors) {
+            for (i, (&n, &c)) in buf.normals.iter().zip(&buf.colors).enumerate() {
                 let polished = n[1] > 0.95 && c[0].max(c[1]).max(c[2]) > 0.46;
                 let side = n[1] < 0.85;
-                uv.push([if polished { 0.25f32 } else { 0.75 }, 0.5]);
+                // Head and blade top quads share the order L R R L. One
+                // complete seat occupies 24 steel vertices (six quads' worth).
+                let texel = if polished && c == RUNNING {
+                    [0.5f32, 12.5, 12.5, 0.5][i % 4]
+                } else if polished {
+                    14.5
+                } else {
+                    15.5
+                };
+                uv.push([texel / 16., 0.5]);
                 tint.push(if side {
                     [c[0] * 0.34, c[1] * 0.28, c[2] * 0.24, c[3]]
                 } else {
@@ -113,6 +133,115 @@ pub(super) fn apply(buf: &RawTriBuf, mesh: &mut Mesh) {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tint);
         }
+    }
+}
+
+// Outward ring order as in push_beam_tapered. Each end keeps its own
+// published lateral so curves close without extending a joint along the line.
+fn ring([a, b]: [Vec3; 2], [mut u, mut v]: [Vec3; 2], width: f32, lift: f32) -> [Vec3; 4] {
+    let right = (b - a).cross(Vec3::Y);
+    if u.dot(right) < 0. { u = -u; }
+    if v.dot(right) < 0. { v = -v; }
+    let dy = Vec3::Y * lift;
+    [a - u * width + dy, a + u * width + dy, b + v * width + dy, b - v * width + dy]
+}
+
+fn shade(mut c: [f32; 4], amount: f32) -> [f32; 4] {
+    for v in &mut c[..3] {
+        *v *= amount;
+    }
+    c
+}
+
+// Profile the flanks of a cast section. Lower vertices are recessed under
+// the wear surface. Each flank gets its own tangent frame at the crease.
+fn flank(buf: &mut RawTriBuf, p: [Vec3; 4], top: [f32; 4], foot: [f32; 4]) {
+    let normal = (p[1] - p[0]).cross(p[3] - p[0]);
+    let first = buf.positions.len();
+    buf.push_quad(p, normal, top);
+    buf.colors[first] = foot;
+    buf.colors[first + 1] = foot;
+}
+
+pub(super) fn foundation(
+    bed: &mut RawTriBuf, path: [Vec3; 2], axes: [Vec3; 2], hw: f32, mineral: [f32; 4],
+) -> f32 {
+    // The 300 mm margin outside the lanes contains the complete batter.
+    // Drop the toe by the authored 35 mm deck lift to meet the support.
+    let width = hw - 1.85;
+    if path[0].distance_squared(path[1]) < 1e-6 {
+        return width;
+    }
+    let l = ring(path, axes, hw, -0.35);
+    let h = ring(path, axes, width, SLEEPER_H);
+    bed.push_quad(h, Vec3::Y, mineral);
+    bed.push_quad([l[1], l[0], l[3], l[2]], -Vec3::Y, shade(mineral, 0.52));
+    let lip = shade(mineral, 0.83);
+    let toe = shade(mineral, 0.37);
+    flank(bed, [l[3], l[0], h[0], h[3]], lip, toe);
+    flank(bed, [l[1], l[2], h[2], h[1]], lip, toe);
+    width
+}
+
+pub(super) fn head(steel: &mut RawTriBuf, path: [Vec3; 2], axes: [Vec3; 2]) {
+    if path[0].distance_squared(path[1]) < 1e-6 {
+        return;
+    }
+    // The foot sits directly in the slab. Reuse its hidden underside
+    // budget for the clamp cheeks. Retain the entire flat running width.
+    let l = ring(path, axes, RAIL_HEAD_W * 0.5, 0.);
+    let h = ring(path, axes, RAIL_HEAD_W * 0.5, RAIL_HEAD_H);
+    steel.push_quad(h, Vec3::Y, RUNNING);
+    let foot = [0.205, 0.144, 0.114, 1.];
+    flank(steel, [l[3], l[0], h[0], h[3]], RUNNING, foot);
+    flank(steel, [l[1], l[2], h[2], h[1]], RUNNING, foot);
+}
+
+const SEAT_Y: f32 = SLEEPER_H + 0.15;
+
+/// Cast, tapered sleeper. Its top is at the original seat height. The lower
+/// 7 mm is keyed into the deck, so a downward face would be buried.
+pub(super) fn seat(
+    bed: &mut RawTriBuf, steel: &mut RawTriBuf, mid: Vec3, fwd: Vec3, right: Vec3,
+) {
+    let axis = right.normalize_or(Vec3::Z);
+    let along = |d: f32| [mid - fwd * d, mid + fwd * d];
+    let l = ring(along(1.4), [axis; 2], SLEEPER_W_PAD, SEAT_Y - 0.32);
+    let h = ring(along(1.17), [axis; 2], SLEEPER_W_PAD - 0.26, SEAT_Y);
+    let top = [0.218, 0.189, 0.157, 1.];
+    let toe = [0.060, 0.052, 0.047, 1.];
+    bed.push_quad(h, (h[1] - h[0]).cross(h[3] - h[0]), top);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        flank(bed, [l[i], l[j], h[j], h[i]], top, toe);
+    }
+    for lateral in [-RAIL_GAUGE_HALF, RAIL_GAUGE_HALF] {
+        let centre = mid + right * lateral + Vec3::Y * SEAT_Y;
+        for side in [-1., 1.] {
+            clamp_shoe(steel, centre, fwd, axis * side);
+        }
+    }
+}
+
+// A forged wedge bears against the web. The toe meets the concrete and
+// its two triangular cheeks meet the rail, leaving the wheel flange clear.
+fn clamp_shoe(steel: &mut RawTriBuf, centre: Vec3, fwd: Vec3, out: Vec3) {
+    let run = (if out.cross(fwd).y < 0. { -fwd } else { fwd }) * 1.07;
+    let foot = centre + out * (RAIL_HEAD_W * 0.5 - 0.025);
+    let inner = foot + Vec3::Y * 0.144;
+    let outer = centre + out * 2.07 - Vec3::Y * 0.01;
+    let base = steel.positions.len() as u32;
+    steel.push_quad(
+        [inner - run, outer - run, outer + run, inner + run],
+        (outer - inner).cross(run),
+        [0.276, 0.206, 0.139, 1.],
+    );
+    for (d, a, b) in [(-run, 1, 0), (run, 3, 2)] {
+        let p = steel.positions.len() as u32;
+        steel.positions.push((foot + d).to_array());
+        steel.normals.push(d.normalize().to_array());
+        steel.colors.push([0.155, 0.132, 0.112, 1.]);
+        steel.indices.extend_from_slice(&[p, base + a, base + b]);
     }
 }
 

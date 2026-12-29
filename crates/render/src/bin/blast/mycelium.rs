@@ -1,0 +1,204 @@
+//! Colony presentation only. Growth, resource transfer, cutting, restoration
+//! and routing are completely owned by the published simulation projection.
+use super::*;
+use bevy::camera::{primitives::Aabb, visibility::NoAutoAabb};
+use sim_core::blast::colony::ColonyView;
+use super::reflectors::Secondary;
+
+#[path = "mycelium/form.rs"]
+mod form;
+#[path = "mycelium/veins.rs"]
+mod veins;
+#[path = "mycelium/transport.rs"]
+mod transport;
+
+use form::{Skin, IVORY, HONEY, BARK, UMBER, GOLD, LIGHT};
+type Cell = [i32; 3];
+
+pub fn install(app: &mut App) {
+    app.init_resource::<DisplayState>().add_systems(Update, sync.after(advance));
+}
+
+#[derive(Resource, Default)]
+struct DisplayState(Option<Colony>);
+
+#[derive(Default)]
+struct Batch {
+    key: Option<u64>,
+    live: Option<(Entity, Handle<Mesh>)>,
+}
+
+impl Batch {
+    fn clear(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        if let Some((entity, mesh)) = self.live.take() {
+            commands.entity(entity).try_despawn();
+            meshes.remove(mesh.id());
+        }
+        self.key = None;
+    }
+
+    fn publish(&mut self, skin: Skin, material: &Handle<StandardMaterial>,
+               secondary: Option<Secondary>, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        if skin.xyz.is_empty() {
+            self.clear(commands, meshes);
+            return;
+        }
+        let (mesh, bounds) = skin.finish();
+        if let Some((entity, handle)) = &self.live {
+            if let Some(mut old) = meshes.get_mut(handle) {
+                *old = mesh;
+                commands.entity(*entity).insert(bounds);
+                return;
+            }
+            commands.entity(*entity).try_despawn();
+        }
+        let handle = meshes.add(mesh);
+        let entity = commands.spawn((
+            Mesh3d(handle.clone()), MeshMaterial3d(material.clone()),
+            Transform::IDENTITY, Visibility::Inherited, bounds, NoAutoAabb,
+        )).id();
+        if let Some(role) = secondary { commands.entity(entity).insert(role); }
+        self.live = Some((entity, handle));
+    }
+}
+
+struct Tissue {
+    dry: Handle<StandardMaterial>,
+    fibre: Handle<StandardMaterial>,
+    cuticle: Handle<StandardMaterial>,
+    nectar: Handle<StandardMaterial>,
+}
+
+impl Tissue {
+    fn new(materials: &mut Assets<StandardMaterial>) -> Self {
+        // Diffuse transmission is a thin-surface approximation to backlight.
+        // The depth buffer remains authoritative through overlapping gills.
+        let mut add = |rough, transmission, reflectance, emissive| {
+            materials.add(StandardMaterial {
+                base_color: Color::WHITE,
+                perceptual_roughness: rough,
+                metallic: 0.,
+                diffuse_transmission: transmission,
+                reflectance,
+                emissive,
+                ..default()
+            })
+        };
+        Self {
+            dry: add(0.68, 0.125, 0.37, LinearRgba::BLACK),
+            fibre: add(0.54, 0.21, 0.43, LinearRgba::BLACK),
+            cuticle: add(0.31, 0.27, 0.48, LinearRgba::rgb(0.09, 0.036, 0.005)),
+            nectar: add(0.24, 0.13, 0.51, LinearRgba::rgb(1.7, 0.53, 0.055)),
+        }
+    }
+
+    fn clear(self, materials: &mut Assets<StandardMaterial>) {
+        for handle in [self.dry, self.fibre, self.cuticle, self.nectar] {
+            materials.remove(handle.id());
+        }
+    }
+}
+
+struct Colony {
+    generation: u64,
+    root: Cell,
+    tick: Option<u32>,
+    fraction: f32,
+    tissue: Tissue,
+    fruit: Batch,
+    veins: Batch,
+    patches: Vec<Batch>,
+    contacts: Batch,
+    active: Batch,
+    stream: transport::Stream,
+}
+
+impl Colony {
+    fn new(generation: u64, root: Cell, materials: &mut Assets<StandardMaterial>) -> Self {
+        Self {
+            generation, root, tick: None, fraction: -1., tissue: Tissue::new(materials),
+            fruit: Batch::default(), veins: Batch::default(), patches: Vec::new(),
+            contacts: Batch::default(), active: Batch::default(), stream: default(),
+        }
+    }
+
+    fn clear(mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>,
+             materials: &mut Assets<StandardMaterial>) {
+        for batch in [&mut self.fruit, &mut self.veins, &mut self.contacts, &mut self.active] {
+            batch.clear(commands, meshes);
+        }
+        for patch in &mut self.patches {
+            patch.clear(commands, meshes);
+        }
+        self.stream.clear(commands, meshes);
+        self.tissue.clear(materials);
+    }
+
+    fn snapshot(&mut self, view: &ColonyView, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        let rooted = view.nodes.first().is_some_and(|n| n.live && n.at == view.root);
+        if rooted && self.fruit.live.is_none() {
+            let (dry, wet) = form::fruit(veins::pos(view.root));
+            self.fruit.publish(dry, &self.tissue.dry, Some(Secondary::Fruit), commands, meshes);
+            self.veins.publish(wet, &self.tissue.cuticle, Some(Secondary::Fruit), commands, meshes);
+        } else if !rooted && self.fruit.live.is_some() {
+            self.fruit.clear(commands, meshes);
+            self.veins.clear(commands, meshes);
+        }
+
+        let count = view.nodes.len().div_ceil(veins::PATCH);
+        while self.patches.len() > count {
+            self.patches.pop().unwrap().clear(commands, meshes);
+        }
+        self.patches.resize_with(count, Batch::default);
+        for (page, batch) in self.patches.iter_mut().enumerate() {
+            let key = veins::signature(view, page);
+            if batch.key == Some(key) { continue; }
+            batch.publish(veins::patch(view, page), &self.tissue.fibre, Some(Secondary::Network), commands, meshes);
+            batch.key = Some(key);
+        }
+
+        let key = veins::active_signature(view);
+        if self.active.key != Some(key) {
+            let (wet, light) = veins::active(view);
+            self.contacts.publish(wet, &self.tissue.cuticle, Some(Secondary::Contact), commands, meshes);
+            self.active.publish(light, &self.tissue.nectar, None, commands, meshes);
+            self.active.key = Some(key);
+        }
+        let adjacent = self.tick.is_some_and(|t| t.wrapping_add(1) == view.tick);
+        self.stream.prepare(view, adjacent, commands);
+        self.tick = Some(view.tick);
+        self.fraction = -1.;
+    }
+}
+
+fn sync(
+    mut commands: Commands,
+    scene: Res<Scene>,
+    menu: Option<Res<frontend::Menu>>,
+    mut state: ResMut<DisplayState>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let view = scene.sim.colony_view()
+        .filter(|v| !v.nodes.is_empty() && !menu.as_ref().is_some_and(|m| m.shown()));
+    let invalid = state.0.as_ref().is_some_and(|c| {
+        c.generation != scene.generation || view.is_none_or(|v| {
+            v.root != c.root || c.tick.is_some_and(|t| t > v.tick)
+        })
+    });
+    if invalid {
+        if let Some(old) = state.0.take() {
+            old.clear(&mut commands, &mut meshes, &mut materials);
+        }
+    }
+    let Some(view) = view else { return };
+    let fraction = if scene.paused { 1. } else { scene.visual_fraction() };
+    let colony = state.0.get_or_insert_with(|| Colony::new(scene.generation, view.root, &mut materials));
+    if colony.tick != Some(view.tick) {
+        colony.snapshot(view, &mut commands, &mut meshes);
+    }
+    if colony.fraction != fraction {
+        colony.stream.display(view.tick, fraction, &mut commands, &mut meshes, &colony.tissue);
+        colony.fraction = fraction;
+    }
+}

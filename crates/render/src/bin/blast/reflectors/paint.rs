@@ -183,11 +183,18 @@ impl Paint {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub(super) struct Recipe {
     pub maps: [Option<Id>; 3],
+    pub repeat: bool,
     scales: [u32; 3],
     cutout: Option<[u32; 2]>,
 }
 
 impl Recipe {
+    fn uv(self, p: Vec2) -> Vec2 {
+        // Rail bed UVs are a world projection in 36 dm tiles. Wrap
+        // after interpolation, including the negative half of the map.
+        if self.repeat { p - p.floor() } else { p }
+    }
+
     pub fn from_material(m: &StandardMaterial, bank: &Paint, rock: bool) -> Self {
         let maps = if rock {
             [None; 3]
@@ -211,6 +218,7 @@ impl Recipe {
         };
         Self {
             maps,
+            repeat: false,
             scales: [m.perceptual_roughness, m.metallic, emission].map(f32::to_bits),
             cutout: match m.alpha_mode {
                 AlphaMode::Mask(cut) => {
@@ -229,7 +237,8 @@ impl Recipe {
             metallic,
             emission: if emit.is_some() { 0. } else { emission },
         };
-        let sample = |p| {
+        let sample = |p: Vec2| {
+            let p = self.uv(p);
             let properties = orm.map_or(Vec3::ONE, |tile| tile.sample(p));
             rays::Coating {
                 rgb: albedo.map_or(Vec3::ONE, |tile| tile.sample(p)),
@@ -265,6 +274,14 @@ mod tests {
         );
         img.data = Some(bytes);
         img
+    }
+
+    #[test]
+    fn secondary_tracks_wrap_world_uvs_but_studio_atlases_keep_their_edges() {
+        let rail = Recipe { repeat: true, ..default() };
+        let p = Vec2::new(-1.25, 106.125);
+        assert_eq!(rail.uv(p), Vec2::new(0.75, 0.125));
+        assert_eq!(Recipe::default().uv(Vec2::ONE), Vec2::ONE);
     }
 
     #[test]

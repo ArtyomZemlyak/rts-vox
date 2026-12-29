@@ -898,13 +898,14 @@ pub fn draw(
                         // Keep the canonical state handle for cooling and metric restore.
                         // sync_armor resolves the final visible shell after these swaps.
                         appearance.materials.push(original_material.clone());
-                        let child = parent.spawn((
+                        let mut child = parent.spawn((
                             Surface,
                             Mesh3d(handle),
                             MeshMaterial3d(diagnostic_material.as_ref().unwrap_or(&original_material).clone()),
                             Transform::default(),
-                        )).id();
-                        children.push(child);
+                        ));
+                        if f.mass_g == 0 { child.insert(super::reflectors::Massless); }
+                        children.push(child.id());
                     }
                 })
                 .id();
@@ -961,6 +962,7 @@ pub fn draw(
                 transform,
             ))
             .id();
+        if f.mass_g == 0 { commands.entity(entity).insert(super::reflectors::Massless); }
         let mut slot = slots::Slot::new(entity, piece_key, f, current, transform);
         slot.diagnostic = diagnostic; slot.colour = colour_key;
         entry.slot = Some(slot);

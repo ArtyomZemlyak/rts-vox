@@ -854,6 +854,11 @@ fn build_section_geometry(
         .ceil()
         .max(1.0) as usize;
     let is_building = matches!(sec.state, SectionState::Planned | SectionState::Building);
+    // Diagnostics retain their original meshes and state colours. A turnout's
+    // blades still replace exactly the published lengths (including short ends).
+    let finished = sec.state == SectionState::Operational;
+    let shoulder = finished && matches!(sec.kind, SectionKind::Surface | SectionKind::Trench);
+    let seated = finished && turnout.is_none();
     let bed_color = match sec.state {
         SectionState::Broken => [0.42, 0.16, 0.14, 1.0],
         SectionState::Damaged => [0.48, 0.36, 0.22, 1.0],
@@ -870,6 +875,8 @@ fn build_section_geometry(
         [0.52, 0.22, 0.18, 1.0]
     } else if is_building {
         [0.36, 0.68, 0.82, 0.85]
+    } else if finished {
+        finish::RUNNING
     } else {
         [0.74, 0.78, 0.82, 1.0]
     };
@@ -885,9 +892,14 @@ fn build_section_geometry(
         let r_mid = (right0 + right1).normalize_or(right0);
 
         // Ballast / concrete deck slab (continuous interpolated right vectors across curves!).
-        bed.push_beam_tapered(a, b, right0, right1, Vec3::Y, total_hw, SLEEPER_H, bed_color, false);
+        let top_hw = if shoulder {
+            finish::foundation(bed, [a, b], [right0, right1], total_hw, bed_color)
+        } else {
+            bed.push_beam_tapered(a, b, right0, right1, Vec3::Y, total_hw, SLEEPER_H, bed_color, false);
+            total_hw
+        };
         if !is_building && seg_idx % 3 == 0 {
-            finish::joint(bed, a, b, right0, total_hw);
+            finish::joint(bed, a, b, right0, top_hw);
         }
 
         // Bridge steel side-girders aligned down to `cy - 8` + concrete support piers.
@@ -946,6 +958,10 @@ fn build_section_geometry(
                 }
                 let off0 = right0 * (lat_c + side) + Vec3::Y * SLEEPER_H;
                 let off1 = right1 * (lat_c + side) + Vec3::Y * SLEEPER_H;
+                if seated {
+                    finish::head(steel, [a + off0, b + off1], [right0, right1]);
+                    continue;
+                }
                 steel.push_beam_tapered(
                     a + off0,
                     b + off1,
@@ -959,6 +975,23 @@ fn build_section_geometry(
                 );
             }
             // Cross-sleeper tie at segment midpoint.
+            if seated {
+                // Match both swept head centre lines at t=0.5. On a bend
+                // normalising the mean lateral here would push the outer
+                // clips away from the actual midsection of the head.
+                let u = a + right0 * lat_c;
+                let v = b + right1 * lat_c;
+                // A short remainder next to a gap cannot carry a 280 mm
+                // sleeper. Keep its slab and running head up to the cut.
+                if (v - u).with_y(0.).length_squared() < 2.8 * 2.8 {
+                    continue;
+                }
+                finish::seat(
+                    bed, steel, u.lerp(v, 0.5) + Vec3::Y * 0.1,
+                    (v - u).normalize_or(Vec3::X), (right0 + right1) * 0.5,
+                );
+                continue;
+            }
             let mid = a.lerp(b, 0.5) + r_mid * lat_c + Vec3::Y * 0.1;
             let fwd = (b - a).normalize_or(Vec3::X);
             bed.push_beam_tapered(
@@ -1054,6 +1087,7 @@ fn ensure_rail_entities(
             .spawn((
                 RailBedMesh,
                 reflectors::Structure,
+                reflectors::Secondary::RailBed,
                 Mesh3d(bed_h.clone()),
                 MeshMaterial3d(bed_mat),
                 Transform::IDENTITY,
@@ -1067,6 +1101,7 @@ fn ensure_rail_entities(
             .spawn((
                 RailSteelMesh,
                 reflectors::Structure,
+                reflectors::Secondary::RailHead,
                 Mesh3d(steel_h.clone()),
                 MeshMaterial3d(steel_mat),
                 Transform::IDENTITY,
@@ -2292,11 +2327,29 @@ mod tests {
             &mut images, true, &mut world.commands(), &mut meshes, &mut materials, &mut state,
         );
         world.flush();
+        // Check the actual rendered owners, not only a separately decoded
+        // reference material. Handles must survive subsequent mesh swaps.
+        let bed_handle = world.get::<MeshMaterial3d<StandardMaterial>>(
+            state.bed_entity.unwrap(),
+        ).unwrap();
+        let concrete = materials.get(&bed_handle.0).unwrap();
+        assert!(concrete.base_color_texture.is_some());
+        assert!(concrete.normal_map_texture.is_some());
+        assert!(concrete.metallic_roughness_texture.is_some());
+        assert_eq!(concrete.occlusion_texture, concrete.metallic_roughness_texture);
+        let steel_handle = world.get::<MeshMaterial3d<StandardMaterial>>(
+            state.steel_entity.unwrap(),
+        ).unwrap();
+        let head = materials.get(&steel_handle.0).unwrap();
+        let polish = images.get(head.metallic_roughness_texture.as_ref().unwrap()).unwrap();
+        assert_eq!((polish.width(), polish.height()), (16, 1));
         for owner in [state.bed_entity, state.steel_entity] {
             assert!(world.get::<reflectors::Structure>(owner.unwrap()).is_some());
+            assert!(world.get::<reflectors::Secondary>(owner.unwrap()).is_some());
         }
         for owner in [state.preview_entity, state.xray_entity, state.signal_entity] {
             assert!(world.get::<reflectors::Structure>(owner.unwrap()).is_none());
+            assert!(world.get::<reflectors::Secondary>(owner.unwrap()).is_none());
         }
         let e = state.bed_entity.unwrap();
         for x in [5000., 400., -1.] {
@@ -2362,6 +2415,105 @@ mod tests {
         );
         buf.push_box(Vec3::new(10.0, 20.0, 10.0), Vec3::splat(3.0), [1.0; 4]);
         assert_strictly_outward_winding(&buf, "push_beam_tapered + push_box");
+    }
+
+    #[test]
+    fn rail_planner_waybed_keeps_contact_and_budget_across_all_lanes() {
+        use bevy::mesh::VertexAttributeValues;
+        let ground = |_: i32, _: i32, _: i32| 32.0f32;
+        for lanes in 1..=MAX_RAIL_LANES {
+            let sec = PublishedRailSection {
+                id: 0, edge: 0, lanes, allied: true, kind: SectionKind::Surface,
+                state: SectionState::Operational, reserved_mask: 0, build_permille: 1000,
+                trench_depth: 0, has_roof: false, s0_cells: 0, s1_cells: 16,
+                sample_stride_cells: 16, bbox_xz: [100, 20, 116, 380],
+                samples: vec![([100, 32, 200], [0, 0, 1000]), ([116, 32, 200], [0, 0, 1000])],
+            };
+            let mut bed = RawTriBuf { finish: finish::Finish::Bed, ..default() };
+            let mut steel = RawTriBuf { finish: finish::Finish::Steel, ..default() };
+            let mut signals = RawTriBuf::default();
+            let mut xray = RawTriBuf::default();
+            build_section_geometry(&sec, None, 40., &ground, &mut bed, &mut steel, &mut signals, &mut xray);
+            let n = usize::from(lanes);
+            // Four slab quads, one joint and a separate 24-vertex mast.
+            // A pair of heads, one sleeper and four clamps per lane.
+            assert_eq!(bed.positions.len() + steel.positions.len(), 20 + 24 + n * 68);
+            assert_eq!(bed.indices.len() + steel.indices.len(), 3 * (10 + 12 + n * 38));
+            assert!(xray.is_empty());
+            for (buf, mast) in [(&bed, 0), (&steel, 24)] {
+                assert_strictly_outward_winding(buf, "slab, sleeper, head and clamps");
+                assert_eq!(buf.positions.len(), buf.colors.len());
+                assert_eq!(buf.positions.len(), buf.normals.len());
+                assert!(buf.positions[..buf.positions.len() - mast].iter().all(|&[x, y, z]| {
+                    (100.0..=116.0).contains(&x) && (32.0..=34.001).contains(&y)
+                        && (z - 200.).abs() <= 20. * n as f32 + 3.001
+                }));
+            }
+            let mesh = steel.into_mesh();
+            let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else { panic!("missing steel UV") };
+            let mut crowns = 0;
+            let mut clips = 0;
+            for (i, &[_, y, _]) in steel.positions.iter().enumerate() {
+                if steel.colors[i] == finish::RUNNING && steel.normals[i][1] > 0.95 {
+                    assert!((y - 34.).abs() < 0.001);
+                    assert_eq!(uv[i][0] * 16., [0.5, 12.5, 12.5, 0.5][crowns % 4]);
+                    crowns += 1;
+                }
+                if i < n * 48 && i % 48 >= 24 {
+                    // The existing crossing apron ends at cy + 1.75.
+                    assert!(y > 33.25 && y < 33.75);
+                    clips += 1;
+                }
+            }
+            assert_eq!(crowns, n * 8);
+            assert_eq!(clips, n * 24);
+            assert!(bed.positions.iter().any(|p| (p[1] - 32.).abs() < 0.001));
+            let mesh = bed.into_mesh();
+            let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else { panic!("missing bed UV") };
+            assert!((uv[3][0] - uv[0][0] - 16. / 36.).abs() < 1e-5);
+            assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+        }
+    }
+
+    #[test]
+    fn rail_planner_waybed_short_end_respects_damage_and_diagnostic_states() {
+        let mut sec = PublishedRailSection {
+            id: 0, edge: 0, lanes: 1, allied: true, kind: SectionKind::Surface,
+            state: SectionState::Operational, reserved_mask: 0, build_permille: 1000,
+            trench_depth: 0, has_roof: false, s0_cells: 0, s1_cells: 2,
+            sample_stride_cells: 16, bbox_xz: [100, 170, 102, 230],
+            samples: vec![([102, 32, 200], [0, 0, -1000]), ([100, 32, 200], [0, 0, -1000])],
+        };
+        let build = |s: &PublishedRailSection| {
+            let mut bed = RawTriBuf::default();
+            let mut steel = RawTriBuf::default();
+            build_section_geometry(
+                s, None, 40., &|_, _, _| 32., &mut bed, &mut steel,
+                &mut RawTriBuf::default(), &mut RawTriBuf::default(),
+            );
+            (bed, steel)
+        };
+        let (bed, steel) = build(&sec);
+        assert_strictly_outward_winding(&bed, "short reverse deck");
+        assert_strictly_outward_winding(&steel, "short reverse head");
+        assert_eq!(bed.positions.len(), 16);
+        assert_eq!(steel.positions.len(), 24 + 24);
+        assert!(bed.positions.iter().chain(&steel.positions[..24])
+            .all(|p| (100.0..=102.0).contains(&p[0])));
+        for (state, expected) in [
+            (SectionState::Broken, [0.42, 0.16, 0.14, 1.]),
+            (SectionState::Damaged, [0.48, 0.36, 0.22, 1.]),
+            (SectionState::Flooded, [0.18, 0.34, 0.44, 1.]),
+            (SectionState::Planned, [0.28, 0.42, 0.48, 0.72]),
+            (SectionState::Building, [0.28, 0.42, 0.48, 0.72]),
+        ] {
+            sec.state = state;
+            let (bed, steel) = build(&sec);
+            assert_eq!(bed.colors[0], expected);
+            assert!(!steel.colors.contains(&finish::RUNNING));
+        }
     }
 
     #[test]

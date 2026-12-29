@@ -20,6 +20,39 @@ pub(super) struct BankRock(pub Vec3);
 #[derive(Component)]
 pub(super) struct Structure;
 
+/// Physical opaque detail admitted only after the mandatory scene fits.
+/// Do not use this on preview meshes, indicators, or moving light sprites.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Secondary {
+    Fruit,
+    RailHead,
+    RailBed,
+    Contact,
+    Network,
+}
+
+/// Keep zero-mass effects out even if they reuse a debris drawing component.
+#[derive(Component)]
+pub(super) struct Massless;
+
+type Eligible = (
+    Without<Massless>,
+    Or<(
+        With<Witness>,
+        With<BankRock>,
+        With<Structure>,
+        With<super::world_bindings::WorldProp>,
+        With<super::range_woods::CrownPage>,
+        With<super::fragments::Surface>,
+        With<Secondary>,
+    )>,
+);
+
+const DETAIL_FACES: usize = 196_608;
+const DETAIL_BYTES: usize = 6 * 1024 * 1024;
+const DETAIL_INSTANCES: usize = 256;
+const TRACK_FACES: usize = 65_536;
+
 struct Patch {
     corners: Arc<Vec<[f32; 4]>>,
     lo: Vec3,
@@ -57,14 +90,17 @@ pub(super) struct Cache {
     paint: paint::Paint,
     blocked: Option<&'static str>,
     seen: bool,
-    crowns_seen: bool,
     structures_seen: bool,
+    accepted_tracks: usize,
+    crowns_seen: bool,
     overview_seen: bool,
+    detail_limited: Option<bool>,
     regions: BTreeMap<[u32; 3], Patch>,
     shapes: HashMap<ShapeKey, Option<Arc<rays::Surface>>>,
 }
 
 type Candidate<'a> = (usize, u64, ShapeKey, &'a GlobalTransform, Vec3);
+type Detail<'a> = (Secondary, Candidate<'a>);
 
 impl Cache {
     // All or nothing. In particular a late rock must never be dropped
@@ -74,6 +110,7 @@ impl Cache {
         &mut self,
         meshes: &Assets<Mesh>,
         visible: &[Candidate<'_>],
+        detail: &[Detail<'_>],
         budget: usize,
         used: &mut HashSet<ShapeKey>,
     ) -> Result<Vec<rays::Object>, &'static str> {
@@ -114,20 +151,81 @@ impl Cache {
             let obj = rays::Object::new(surface.clone(), pose, tint).ok_or("invalid_instance")?;
             list.push(obj);
         }
+        // Always fit units, physical wrecks, masked terrain and all existing
+        // blockers first. Never truncate a BLAS to reach a triangle budget.
+        // Only new, optional detail can be rejected independently.
+        free = free.min(DETAIL_FACES);
+        self.accepted_tracks = 0;
+        bytes = bytes.min(DETAIL_BYTES);
+        let before = (list.len(), free, bytes);
+        let mut rail = TRACK_FACES;
+        let limit = rays::MAX_INSTANCES.min(list.len() + DETAIL_INSTANCES);
+        for &(kind, (_, _, key, pose, tint)) in detail {
+            if list.len() >= limit { break; }
+            let Some(mesh) = meshes.get(key.0) else { continue };
+            let track = matches!(kind, Secondary::RailBed | Secondary::RailHead);
+            let allowance = if track { free.min(rail) } else { free };
+            let fresh = !used.contains(&key);
+            if fresh {
+                let Some(n) = rays::Surface::face_capacity(mesh) else { continue };
+                // Before CPU welding, allow for three separate positions
+                // and U32 indices plus a face record. Avoid repeatedly
+                // expanding an optional mesh that cannot be retained.
+                if n > allowance || n * (3 * 12 + 3 * 4 + 8) > bytes { continue; }
+            }
+            let paint = &self.paint;
+            let Some(surface) = self.shapes.entry(key)
+                .or_insert_with(|| key.1.read(mesh, paint)).as_ref() else { continue };
+            if fresh && (surface.len() > allowance || surface.payload_bytes() > bytes) {
+                continue;
+            }
+            let Some(object) = rays::Object::new(surface.clone(), pose, tint) else { continue };
+            if used.insert(key) {
+                free -= surface.len();
+                bytes -= surface.payload_bytes();
+                if track { rail -= surface.len(); }
+            }
+            list.push(object);
+            self.accepted_tracks += usize::from(track);
+        }
+        if detail.is_empty() {
+            self.detail_limited = None;
+        } else {
+            let accepted = list.len() - before.0;
+            let limited = accepted < detail.len();
+            if self.detail_limited != Some(limited) {
+                println!(
+                    "RT_WATER secondary candidates={} accepted={accepted} triangles={} input_bytes={}",
+                    detail.len(), before.1 - free, before.2 - bytes,
+                );
+                self.detail_limited = Some(limited);
+            }
+        }
         Ok(list)
     }
 
+    #[cfg(test)]
     fn complete(
         &mut self,
         meshes: &Assets<Mesh>,
         visible: &[Candidate<'_>],
         budget: usize,
     ) -> Vec<rays::Object> {
+        self.complete_with_detail(meshes, visible, &[], budget)
+    }
+
+    fn complete_with_detail(
+        &mut self,
+        meshes: &Assets<Mesh>,
+        visible: &[Candidate<'_>],
+        detail: &[Detail<'_>],
+        budget: usize,
+    ) -> Vec<rays::Object> {
         // Release stale references even if the remaining set is over budget.
         // Keep the accepted prefix cached so that an overloaded bank never
         // regenerates its triangle arrays on every render frame.
         let mut keep = HashSet::new();
-        let data = self.assemble(meshes, visible, budget, &mut keep);
+        let data = self.assemble(meshes, visible, detail, budget, &mut keep);
         self.shapes.retain(|id, _| keep.contains(id));
         match data {
             Ok(list) => {
@@ -201,16 +299,10 @@ pub(super) fn publish(
             Has<Structure>,
             Option<&bevy::mesh::MeshTag>,
             Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
+            Option<&Secondary>,
+            Has<super::fragments::Surface>,
         ),
-        Or<(
-            With<Witness>,
-            With<BankRock>,
-            With<Structure>,
-            With<super::world_bindings::WorldProp>,
-            With<super::range_woods::CrownPage>,
-            With<super::fragments::Piece>,
-            With<super::fragments::Surface>,
-        )>,
+        Eligible,
     >,
 ) {
     if !rays::supported(&device, &adapter) {
@@ -239,8 +331,8 @@ pub(super) fn publish(
     {
         cache.blocked = None;
         cache.seen = false;
-        cache.crowns_seen = false;
         cache.structures_seen = false;
+        cache.crowns_seen = false;
         cache.overview_seen = false;
         cache.regions.clear();
         cache.shapes.clear();
@@ -265,6 +357,7 @@ pub(super) fn publish(
         }
     }
     let mut visible = Vec::new();
+    let mut detail = Vec::new();
     let mut rock_count = 0usize;
     let mut structures = 0usize;
     let mut crowns = 0usize;
@@ -282,6 +375,8 @@ pub(super) fn publish(
         structure,
         tag,
         page,
+        secondary,
+        fragment,
     ) in &query
     {
         if !inherited.get() {
@@ -300,7 +395,9 @@ pub(super) fn publish(
             || tag.is_some_and(|t| t.0 == super::world_bindings::CROWN_TAG))
             && matches!(material.alpha_mode, AlphaMode::Mask(_))
             && material.base_color_texture.is_some();
-        if material.alpha_mode != AlphaMode::Opaque && !crown {
+        if (material.alpha_mode != AlphaMode::Opaque && !crown)
+            || (secondary.is_some() && material.unlit)
+        {
             continue;
         }
         let (centre, radius) = if let Some(a) = bounds {
@@ -314,7 +411,7 @@ pub(super) fn publish(
             if eye.is_some_and(|(pose, projection)| !in_view(pose, projection, centre, radius)) {
                 continue;
             }
-        } else if (witness.is_none() && rock.is_none() && !structure && !crown)
+        } else if (witness.is_none() && rock.is_none() && !structure && !crown && !fragment && secondary.is_none())
             || !cache.regions.values().any(|p| p.near(centre, radius))
         {
             continue;
@@ -328,24 +425,29 @@ pub(super) fn publish(
         }
         crowns += usize::from(crown && page.is_none());
         groups += usize::from(page.is_some());
-        structures += usize::from(structure);
-        visible.push((
+        let mut recipe = paint::Recipe::from_material(material, &cache.paint, rock.is_some());
+        recipe.repeat = secondary == Some(&Secondary::RailBed);
+        let candidate = (
             witness.map_or(usize::MAX, |w| w.0),
             entity.to_bits(),
-            (
-                mesh.0.id(),
-                paint::Recipe::from_material(material, &cache.paint, rock.is_some()),
-            ),
+            (mesh.0.id(), recipe),
             pose,
             tint,
-        ));
+        );
+        if let Some(&priority) = secondary.filter(|_| witness.is_none() && !fragment) {
+            detail.push((priority, candidate));
+            continue;
+        }
+        structures += usize::from(structure);
+        visible.push(candidate);
         if visible.len() > rays::MAX_INSTANCES {
             break;
         }
     }
     // A view change must not reorder the TLAS. Revisit only changed resources.
     visible.sort_unstable_by_key(|&(unit, entity, ..)| (unit, entity));
-    let list = cache.complete(&meshes, &visible, rays::MAX_SCENE_FACES);
+    detail.sort_unstable_by_key(|&(role, (_, entity, ..))| (role, entity));
+    let list = cache.complete_with_detail(&meshes, &visible, &detail, rays::MAX_SCENE_FACES);
     if let Some(t0) = watch.filter(|_| !list.is_empty()) {
         let actors = visible
             .iter()
@@ -367,6 +469,7 @@ pub(super) fn publish(
             list.len().saturating_sub(actors+rock_count),t0.elapsed().as_micros());
         cache.seen = true;
     }
+    structures += cache.accepted_tracks;
     if structures > 0 && !cache.structures_seen && !list.is_empty() && cache.blocked.is_none() {
         println!(
             "RT_WATER structural meshes={structures} instances={}",
@@ -419,6 +522,77 @@ mod tests {
             vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
         );
         m
+    }
+
+    #[test]
+    fn secondary_requires_opt_in_and_keeps_solid_fragment_surfaces() {
+        use super::super::fragments::Surface;
+        let mut world = World::new();
+        let hull = world.spawn((Mesh3d::default(), Witness(0, Transform::IDENTITY, None, false))).id();
+        let shell = world.spawn((Mesh3d::default(), Surface)).id();
+        let structure = world.spawn((Mesh3d::default(), Structure)).id();
+        let bed = world.spawn((Mesh3d::default(), Structure, Secondary::RailBed)).id();
+        let fruit = world.spawn((Mesh3d::default(), Secondary::Fruit)).id();
+        let root = world.spawn((Mesh3d::default(), Secondary::Network)).id();
+        let contact = world.spawn((Mesh3d::default(), Secondary::Contact)).id();
+        world.spawn((Mesh3d::default(), Surface, Massless));
+        world.spawn((Mesh3d::default(), Secondary::Contact, Massless));
+        world.spawn((Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default()));
+        let mut query = world.query_filtered::<Entity, (With<Mesh3d>, Eligible)>();
+        let selected: HashSet<_> = query.iter(&world).collect();
+        assert_eq!(selected, HashSet::from([hull, shell, structure, bed, fruit, root, contact]));
+    }
+
+    #[test]
+    fn secondary_cannot_evict_a_hull_and_shares_its_own_geometry() {
+        let mut cache = Cache::default();
+        let mut meshes = Assets::default();
+        let hull = meshes.add(patch());
+        let root = meshes.add(patch());
+        let rail = meshes.add(patch());
+        let pose = GlobalTransform::IDENTITY;
+        let actor = (0, 1, (hull.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let plant = (usize::MAX, 2, (root.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let track = (usize::MAX, 3, (rail.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let extras = [
+            (Secondary::Fruit, plant),
+            (Secondary::Fruit, plant),
+            (Secondary::RailHead, track),
+        ];
+        assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 1).len(), 1);
+        assert!(cache.blocked.is_none());
+        assert!(cache.shapes.contains_key(&actor.2));
+        assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 2).len(), 3);
+        assert_eq!(cache.accepted_tracks, 0);
+        assert!(cache.shapes.contains_key(&plant.2));
+        assert!(!cache.shapes.contains_key(&track.2));
+        assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 3).len(), 4);
+        assert_eq!(cache.accepted_tracks, 1);
+        assert_eq!(cache.detail_limited, Some(false));
+        let many = vec![(Secondary::Network, plant); DETAIL_INSTANCES + 1];
+        assert_eq!(cache.complete_with_detail(&meshes, &[actor], &many, 2).len(), DETAIL_INSTANCES + 1);
+        meshes.remove(root.id());
+        assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 3).len(), 2);
+        assert_eq!(cache.blocked, None);
+        assert!(!cache.shapes.contains_key(&plant.2));
+    }
+
+    #[test]
+    fn secondary_rail_limit_preserves_room_for_root_network() {
+        let mut cache = Cache::default();
+        let mut meshes = Assets::default();
+        let mut long = patch();
+        long.insert_indices(bevy::mesh::Indices::U32([0, 1, 2].repeat(TRACK_FACES + 1)));
+        let rail = meshes.add(long);
+        let root = meshes.add(patch());
+        let pose = GlobalTransform::IDENTITY;
+        let track = (usize::MAX, 1, (rail.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let plant = (usize::MAX, 2, (root.id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let extra = [(Secondary::RailBed, track), (Secondary::Network, plant)];
+        assert_eq!(cache.complete_with_detail(&meshes, &[], &extra, DETAIL_FACES).len(), 1);
+        assert_eq!(cache.blocked, None);
+        assert!(!cache.shapes.contains_key(&track.2));
+        assert!(cache.shapes.contains_key(&plant.2));
     }
 
     #[test]

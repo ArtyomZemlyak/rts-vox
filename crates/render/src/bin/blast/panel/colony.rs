@@ -1,0 +1,770 @@
+//! Colony instrument for the RTS camera. Read the completed tick only.
+//! These rows never send orders or infer a capture from an animation.
+use super::*;
+use sim_core::blast::colony::{AttackKind, ColonyView, ContactView};
+
+const ROWS: usize = 3;
+const WIDTH: f32 = 304.;
+const TITLE: f32 = 32.;
+const BODY: f32 = 92.;
+const ROW: f32 = 24.;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Readout {
+    nodes: usize,
+    isolated: usize,
+    tips: usize,
+    growth: usize,
+    collectors: usize,
+    flowing: bool,
+    transit: u64,
+    delivered: u64,
+    lost: u64,
+}
+
+impl Readout {
+    fn read(view: &ColonyView, parents: &mut Vec<bool>) -> Self {
+        // Terminal branches in the *connected transport tree*. Each parent
+        // can have several children. The root alone isn't a branch.
+        parents.clear();
+        parents.resize(view.nodes.len(), false);
+        let mut out = Self::default();
+        for n in &view.nodes {
+            if !n.live {
+                continue;
+            }
+            if !n.connected {
+                out.isolated += 1;
+                continue;
+            }
+            out.nodes += 1;
+            out.growth += n.front as usize;
+            out.collectors += n.source as usize;
+            out.flowing |= n.flow;
+            if let Some(id) = n.parent {
+                out.tips += 1;
+                if let Some(slot) = parents.get_mut(id as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        let internal = view
+            .nodes
+            .iter()
+            .zip(parents.iter())
+            .filter(|(n, parent)| n.live && n.connected && n.parent.is_some() && **parent)
+            .count();
+        out.tips -= internal;
+        out.transit = view
+            .cargo
+            .iter()
+            .fold(0u64, |sum, c| sum.saturating_add(c.2));
+        out.delivered = view.delivered;
+        out.lost = view
+            .mined
+            .saturating_sub(view.delivered)
+            .saturating_sub(out.transit);
+        out
+    }
+
+    fn phase(&self) -> (String, Color) {
+        if self.nodes == 0 {
+            ("Нет связи".into(), theme::AMBER)
+        } else if self.isolated > 0 {
+            (format!("Отрезано {}", self.isolated), theme::AMBER)
+        } else if self.growth > 0 {
+            (format!("Рост {}", self.growth), theme::CYAN)
+        } else if self.flowing {
+            ("Доставка".into(), theme::CYAN)
+        } else if self.collectors != 0 {
+            ("Добыча".into(), theme::INSTRUMENT)
+        } else {
+            ("Поиск".into(), theme::INSTRUMENT)
+        }
+    }
+}
+
+fn mass(raw: u64) -> String {
+    // The bank unit is 100 000 raw. The generic counter rounds a 420-unit
+    // shipment to <0,01. Keep all significant fractional digits here.
+    match raw {
+        0 => "0".into(),
+        1..=99_999 => format!("0,{raw:05}").trim_end_matches('0').to_owned(),
+        100_000..=999_999_999_999 => economy_display::mass(raw),
+        1_000_000_000_000..=99_999_999_999_999 => format!("{} млн", raw / 100_000_000_000),
+        100_000_000_000_000..=99_999_999_999_999_999 => {
+            format!("{} млрд", raw / 100_000_000_000_000)
+        }
+        _ => format!("{} трлн", raw / 100_000_000_000_000_000),
+    }
+}
+
+fn status(c: &ContactView) -> &'static str {
+    // The cutoffs are the intervals emitted by Strand::view. Reaching the
+    // core only begins the lock. 'captured' confirms the change of side.
+    match c.kind {
+        _ if c.captured => "Под контролем",
+        AttackKind::Bind => "Оплетание",
+        AttackKind::Seize if c.progress >= 49_152 => "Захват ядра",
+        AttackKind::Seize if c.progress >= 16_384 => "Пробой к ядру",
+        AttackKind::Bore if c.progress >= 16_384 => "Бурение брони",
+        AttackKind::Seize => "Охват для захвата",
+        AttackKind::Bore => "Охват для бурения",
+    }
+}
+
+fn progress(c: &ContactView) -> u32 {
+    // A capture in progress must not round up to 100%.
+    let value = u32::from(c.progress) * 100 / u32::from(u16::MAX);
+    if c.kind == AttackKind::Seize && !c.captured {
+        value.min(99)
+    } else {
+        value
+    }
+}
+
+fn page(view: &ColonyView, selected: Option<usize>) -> ([Option<&ContactView>; ROWS], String) {
+    let count = view.attacks.len();
+    let mut rows = [None; ROWS];
+    let mut title = format!("КОНТАКТЫ   {count}");
+    let pinned = selected.and_then(|id| view.attacks.iter().find(|a| a.unit == id));
+    if let Some(c) = pinned {
+        rows[0] = Some(c);
+    }
+    let start = usize::from(pinned.is_some());
+    let slots = ROWS - start;
+    let pages = (count - start).div_ceil(slots).max(1);
+    let current = (view.tick as usize / (sim_core::TICKS_PER_SECOND as usize * 4)) % pages;
+    if pages > 1 {
+        title.push_str(&format!("      {}/{}", current + 1, pages));
+    }
+    let others = view.attacks.iter().filter(|a| Some(a.unit) != selected);
+    for (slot, c) in rows[start..].iter_mut().zip(others.skip(current * slots)) {
+        *slot = Some(c);
+    }
+    (rows, title)
+}
+
+#[derive(Component, Copy, Clone)]
+pub enum Slot {
+    Card,
+    Details,
+    Loss,
+    Row(usize),
+    Bar(usize),
+}
+
+#[derive(Component, Copy, Clone)]
+pub enum Field {
+    Phase,
+    Toggle,
+    Tree,
+    Cargo,
+    Credited,
+    Lost,
+    Contacts,
+    Id(usize),
+    Mode(usize),
+    Percent(usize),
+}
+
+#[derive(Component)]
+pub struct Fold;
+
+fn line(
+    p: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    size: f32,
+    ink: Color,
+    caption: &str,
+    field: Option<Field>,
+) {
+    let mut item = p.spawn((
+        Text::new(caption),
+        TextFont {
+            font_size: FontSize::Px(size),
+            ..font.clone()
+        },
+        TextColor(ink),
+        Pickable::IGNORE,
+    ));
+    if let Some(field) = field {
+        item.insert(field);
+    }
+}
+
+fn horizontal(height: f32) -> Node {
+    Node {
+        height: px(height),
+        width: percent(100),
+        justify_content: JustifyContent::SpaceBetween,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
+pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
+    let f = &theme::data_font(base);
+    commands
+        .spawn((
+            Slot::Card,
+            HitIsland,
+            bevy::ui::RelativeCursorPosition::default(),
+            UiTargetCamera(camera),
+            ZIndex(10),
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                left: px(16),
+                top: px(88),
+                width: px(WIDTH),
+                padding: UiRect::horizontal(px(12)),
+                border: UiRect::left(px(2)),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(theme::PANEL_GLASS.with_alpha(0.88)),
+            BorderColor::all(theme::CYAN),
+        ))
+        .with_children(|p| {
+            theme::corners_sized(p, 4., theme::INSTRUMENT.with_alpha(0.18));
+            p.spawn((Button, Fold, horizontal(TITLE)))
+                .with_children(|p| {
+                    line(p, f, 16., theme::TEXT, "МИЦЕЛИЙ", None);
+                    line(p, f, 14., theme::CYAN, "", Some(Field::Phase));
+                    line(p, f, 12., theme::INSTRUMENT, "", Some(Field::Toggle));
+                });
+            p.spawn((
+                Slot::Details,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    border: UiRect::top(px(1)),
+                    padding: UiRect::bottom(px(7)),
+                    ..default()
+                },
+                BorderColor::all(theme::FRAME),
+            ))
+            .with_children(|p| {
+                p.spawn(horizontal(24.)).with_children(|p| {
+                    line(p, f, 14., theme::INSTRUMENT, "", Some(Field::Tree));
+                });
+                p.spawn(horizontal(40.)).with_children(|p| {
+                    for (title, field, ink) in [
+                        ("В ПУТИ", Field::Cargo, theme::CYAN),
+                        ("ДОСТАВЛЕНО", Field::Credited, theme::TEXT),
+                        ("ПОТЕРИ", Field::Lost, theme::AMBER),
+                    ] {
+                        let mut cell = p.spawn(Node {
+                            width: percent(33),
+                            flex_direction: FlexDirection::Column,
+                            ..default()
+                        });
+                        if matches!(field, Field::Lost) {
+                            cell.insert(Slot::Loss);
+                        }
+                        cell.with_children(|p| {
+                            line(p, f, 12., theme::INSTRUMENT, title, None);
+                            line(p, f, 16., ink, "", Some(field));
+                        });
+                    }
+                });
+                p.spawn(horizontal(20.)).with_children(|p| {
+                    line(p, f, 12., theme::LAVENDER, "", Some(Field::Contacts));
+                });
+                for i in 0..ROWS {
+                    p.spawn((Slot::Row(i), horizontal(ROW))).with_children(|p| {
+                        line(p, f, 14., theme::INSTRUMENT, "", Some(Field::Id(i)));
+                        p.spawn(Node {
+                            width: px(130),
+                            ..default()
+                        })
+                        .with_children(|p| {
+                            line(p, f, 14., theme::TEXT, "", Some(Field::Mode(i)));
+                        });
+                        p.spawn((
+                            Node {
+                                width: px(52),
+                                height: px(2),
+                                ..default()
+                            },
+                            BackgroundColor(theme::FRAME),
+                        ))
+                        .with_children(|p| {
+                            p.spawn((
+                                Slot::Bar(i),
+                                Node {
+                                    height: percent(100),
+                                    width: percent(0),
+                                    ..default()
+                                },
+                                BackgroundColor(theme::CYAN),
+                            ));
+                        });
+                        line(p, f, 14., theme::INSTRUMENT, "", Some(Field::Percent(i)));
+                    });
+                }
+            });
+        });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Frame {
+    generation: u64,
+    tick: u32,
+    selected: Option<usize>,
+    compact: bool,
+    folded: bool,
+    interaction: Interaction,
+}
+
+#[derive(Default)]
+pub struct State {
+    last: Option<Frame>,
+    generation: u64,
+    folded: bool,
+    parents: Vec<bool>,
+}
+
+fn geometry(viewport: Vec2, top: f32, scanning: bool, count: usize) -> Option<bool> {
+    // Reserve the bottom dock, including its lifted position during a scan.
+    let reserve = if scanning { 232. + 252. + 12. } else { 232. };
+    let free = viewport.y - top - reserve;
+    if free < TITLE || viewport.x < WIDTH + 32. {
+        return None;
+    }
+    Some(free < TITLE + BODY + ROW * count.min(ROWS) as f32)
+}
+
+fn display(node: &mut Mut<Node>, visible: bool) {
+    let next = if visible {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if node.display != next {
+        node.display = next;
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn refresh(
+    scene: Res<Scene>,
+    edit: Res<Workshop>,
+    (lab, pilot, menu, settings, geo): (
+        Option<Res<laboratory::Laboratory>>,
+        Option<Res<pilot::Pilot>>,
+        Option<Res<frontend::Menu>>,
+        Option<Res<knobs::Overrides>>,
+        Option<Res<geo_scan::GeoScanState>>,
+    ),
+    windows: Query<&Window>,
+    scale: Res<UiScale>,
+    header: Query<&ComputedNode, With<hud::HeaderIsland>>,
+    expedition: Query<&ComputedNode, With<expedition::Card>>,
+    button: Query<Ref<Interaction>, With<Fold>>,
+    nodes: Query<(&Slot, &mut Node)>,
+    text: Query<(&Field, &mut Text, &mut TextColor)>,
+    state: Local<State>,
+) {
+    let view = scene.sim.colony_view().filter(|_| {
+        !edit.editing
+            && !lab.is_some_and(|v| v.active())
+            && !pilot.is_some_and(|v| v.active())
+            && !menu.is_some_and(|v| v.shown())
+            && !settings.is_some_and(|v| v.open)
+    });
+    let viewport = windows
+        .iter()
+        .next()
+        .map_or(Vec2::new(1920., 1080.), |w| w.size() / scale.0.max(0.01));
+    let height = |n: &ComputedNode| n.size().y * n.inverse_scale_factor();
+    let mut top = (20. + header.iter().map(height).fold(0., f32::max)).max(88.);
+    let task = expedition.iter().map(height).fold(0., f32::max);
+    if task > 0. {
+        top = top.max(108. + task + 8.);
+    }
+    let scanning = geo.is_some_and(|s| !s.placing_beacon && s.selected().is_some());
+    let (interaction, pressed) = button
+        .iter()
+        .next()
+        .map_or((Interaction::None, false), |hit| {
+            (*hit, hit.is_changed() && *hit == Interaction::Pressed)
+        });
+    draw(
+        view,
+        Screen {
+            viewport,
+            top,
+            scanning,
+            interaction,
+            pressed,
+            generation: scene.generation,
+            selected: edit.controlled,
+        },
+        nodes,
+        text,
+        state,
+    );
+}
+
+struct Screen {
+    viewport: Vec2,
+    top: f32,
+    scanning: bool,
+    interaction: Interaction,
+    pressed: bool,
+    generation: u64,
+    selected: Option<usize>,
+}
+
+fn draw(
+    view: Option<&ColonyView>,
+    screen: Screen,
+    mut nodes: Query<(&Slot, &mut Node)>,
+    mut text: Query<(&Field, &mut Text, &mut TextColor)>,
+    mut state: Local<State>,
+) {
+    let Screen {
+        viewport,
+        top,
+        scanning,
+        interaction,
+        pressed,
+        generation,
+        selected,
+    } = screen;
+    if state.generation != generation {
+        state.generation = generation;
+        state.folded = false;
+    }
+    let room = view.and_then(|v| geometry(viewport, top, scanning, v.attacks.len()));
+    let Some(view) = view.filter(|_| room.is_some()) else {
+        if state.last.take().is_some() {
+            for (slot, mut node) in &mut nodes {
+                if matches!(slot, Slot::Card | Slot::Row(_)) {
+                    display(&mut node, false);
+                }
+            }
+            for (field, mut label, _) in &mut text {
+                if matches!(field, Field::Id(_) | Field::Mode(_) | Field::Percent(_)) {
+                    label.0.clear();
+                }
+            }
+        }
+        return;
+    };
+    if room == Some(false) && pressed {
+        state.folded = !state.folded;
+    }
+    let frame = Frame {
+        generation,
+        tick: view.tick,
+        selected,
+        compact: room == Some(true),
+        folded: state.folded || room == Some(true),
+        interaction,
+    };
+    for (slot, mut node) in &mut nodes {
+        if matches!(slot, Slot::Card) {
+            display(&mut node, true);
+            if node.top != px(top) {
+                node.top = px(top);
+            }
+        }
+    }
+    if state.last == Some(frame) {
+        return;
+    }
+    state.last = Some(frame);
+    let data = Readout::read(view, &mut state.parents);
+    let (rows, title) = page(view, frame.selected);
+    for (slot, mut node) in &mut nodes {
+        match *slot {
+            Slot::Card => {}
+            Slot::Details => display(&mut node, !frame.folded),
+            Slot::Loss => display(&mut node, data.lost != 0),
+            Slot::Row(i) => display(&mut node, rows[i].is_some()),
+            Slot::Bar(i) => {
+                let width = percent(rows[i].map_or(0., |c| 100. * f32::from(c.progress) / 65535.));
+                if node.width != width {
+                    node.width = width;
+                }
+            }
+        }
+    }
+    for (field, mut label, mut ink) in &mut text {
+        let (next, color) = match *field {
+            Field::Phase => data.phase(),
+            Field::Toggle => {
+                let caption = if frame.compact {
+                    format!("Целей {}", view.attacks.len())
+                } else if frame.folded {
+                    format!("Развернуть · {}", view.attacks.len())
+                } else {
+                    "Свернуть".into()
+                };
+                let hover = !frame.compact && interaction != Interaction::None;
+                (
+                    caption,
+                    if hover {
+                        theme::CYAN
+                    } else {
+                        theme::INSTRUMENT
+                    },
+                )
+            }
+            _ if frame.folded => continue,
+            Field::Tree => (
+                format!(
+                    "Узлы  {}     Ветви  {}     Сбор  {}",
+                    data.nodes, data.tips, data.collectors
+                ),
+                theme::INSTRUMENT,
+            ),
+            Field::Cargo => (mass(data.transit), theme::CYAN),
+            Field::Credited => (mass(data.delivered), theme::TEXT),
+            Field::Lost => (mass(data.lost), theme::AMBER),
+            Field::Contacts => (title.clone(), theme::LAVENDER),
+            Field::Id(i) | Field::Mode(i) | Field::Percent(i) => {
+                let Some(c) = rows[i] else {
+                    if !label.0.is_empty() {
+                        label.0.clear();
+                    }
+                    continue;
+                };
+                match *field {
+                    Field::Id(_) => (
+                        format!("{:02}", c.unit + 1),
+                        if frame.selected == Some(c.unit) {
+                            theme::CYAN
+                        } else {
+                            theme::INSTRUMENT
+                        },
+                    ),
+                    Field::Mode(_) => (
+                        status(c).into(),
+                        if c.captured { theme::CYAN } else { theme::TEXT },
+                    ),
+                    _ => (format!("{}%", progress(c)), theme::INSTRUMENT),
+                }
+            }
+        };
+        if label.0 != next {
+            label.0 = next;
+        }
+        if ink.0 != color {
+            ink.0 = color;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::blast::mycelium::{Config, Network};
+
+    fn view() -> ColonyView {
+        ColonyView {
+            root: [10, 10, 10],
+            nodes: Vec::new(),
+            sources: Vec::new(),
+            cargo: vec![([9, 10, 10], 17, 120), ([8, 10, 10], 18, 300)],
+            mined: 1000,
+            delivered: 520,
+            tick: 4,
+            attacks: Vec::new(),
+        }
+    }
+
+    fn contact(unit: usize) -> ContactView {
+        ContactView {
+            unit,
+            anchor: [10, 10, 10],
+            kind: AttackKind::Seize,
+            progress: 0,
+            captured: false,
+            surface: vec![[10, 11, 10]],
+            bore: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shipment_precision_and_bank_units() {
+        assert_eq!(mass(0), "0");
+        assert_eq!(mass(1), "0,00001");
+        assert_eq!(mass(420), "0,0042");
+        assert_eq!(mass(20_000), "0,2");
+        assert_eq!(mass(99_999), "0,99999");
+        assert_eq!(mass(100_000), "1");
+        assert_eq!(mass(123_400_000), "1 234");
+        assert_eq!(mass(u64::MAX), "184 трлн");
+        let r = Readout::read(&view(), &mut vec![]);
+        assert_eq!((r.transit, r.delivered, r.lost), (420, 520, 60));
+    }
+
+    #[test]
+    fn live_tips_exclude_root_internal_nodes_and_disconnected_stumps() {
+        let mut v = view();
+        let network = Network::new(
+            v.root,
+            Config {
+                max_nodes: 32,
+                search_budget: 32,
+                growth_budget: 8,
+                packet_limit: 4,
+                hops_per_tick: 1,
+                reinforcement: 2,
+                decay: 1,
+            },
+        )
+        .unwrap();
+        let mut scratch = vec![];
+        v.nodes = network.nodes().to_vec();
+        assert_eq!(Readout::read(&v, &mut scratch).tips, 0);
+        for i in [0, 1, 1, 1, 1] {
+            let mut n = v.nodes[0].clone();
+            n.parent = Some(i);
+            v.nodes.push(n);
+        }
+        v.nodes[2].front = true;
+        v.nodes[3].source = true;
+        v.nodes[4].connected = false;
+        v.nodes[5].live = false;
+        let r = Readout::read(&v, &mut scratch);
+        assert_eq!(
+            (r.nodes, r.tips, r.growth, r.collectors, r.isolated),
+            (4, 2, 1, 1, 1)
+        );
+        v.nodes.truncate(2);
+        assert_eq!(Readout::read(&v, &mut scratch).tips, 1);
+    }
+
+    #[test]
+    fn lock_and_completed_binding_never_fabricate_a_capture() {
+        let mut c = contact(0);
+        assert_eq!(status(&c), "Охват для захвата");
+        c.progress = 16_384;
+        assert_eq!(status(&c), "Пробой к ядру");
+        c.progress = 49_152;
+        assert_eq!(status(&c), "Захват ядра");
+        c.progress = u16::MAX;
+        assert_eq!(progress(&c), 99);
+        c.captured = true;
+        assert_eq!((status(&c), progress(&c)), ("Под контролем", 100));
+        c.captured = false;
+        c.kind = AttackKind::Bind;
+        assert_eq!((status(&c), progress(&c)), ("Оплетание", 100));
+        c.kind = AttackKind::Bore;
+        assert_eq!(status(&c), "Бурение брони");
+    }
+
+    #[test]
+    fn selection_is_pinned_during_rotation_without_duplicate_ids() {
+        let mut v = view();
+        v.attacks = (0..5).map(contact).collect();
+        let ids = |v: &ColonyView| page(v, Some(3)).0.map(|c| c.map(|c| c.unit));
+        assert_eq!(ids(&v), [Some(3), Some(0), Some(1)]);
+        v.tick += 4 * sim_core::TICKS_PER_SECOND as u32;
+        assert_eq!(ids(&v), [Some(3), Some(2), Some(4)]);
+    }
+
+    #[test]
+    fn instrument_clears_dock_or_collapses_while_scanning() {
+        for size in [
+            Vec2::new(960., 540.),
+            Vec2::new(1280., 720.),
+            Vec2::new(3840., 2160.),
+        ] {
+            assert_eq!(
+                geometry(size / hud::scale(size), 108., false, 3),
+                Some(false)
+            );
+        }
+        assert_eq!(geometry(Vec2::new(1280., 720.), 108., true, 3), Some(true));
+        assert_eq!(geometry(Vec2::new(960., 540.), 108., true, 3), None);
+        assert_eq!(
+            geometry(Vec2::new(1920., 1080.), 108., true, 3),
+            Some(false)
+        );
+    }
+
+    #[derive(Resource)]
+    struct Source(Option<ColonyView>, u64, bool);
+
+    fn publish(
+        source: Res<Source>,
+        nodes: Query<(&Slot, &mut Node)>,
+        text: Query<(&Field, &mut Text, &mut TextColor)>,
+        state: Local<State>,
+    ) {
+        draw(
+            source.0.as_ref(),
+            Screen {
+                viewport: Vec2::new(1280., 720.),
+                top: 108.,
+                scanning: false,
+                interaction: Interaction::None,
+                pressed: source.2,
+                generation: source.1,
+                selected: None,
+            },
+            nodes,
+            text,
+            state,
+        );
+    }
+
+    fn check(app: &mut App, card: bool, body: bool, ids: &[&str]) {
+        app.update();
+        let world = app.world_mut();
+        let mut rows = 0;
+        let mut root = false;
+        let mut expanded = false;
+        for (slot, node) in world.query::<(&Slot, &Node)>().iter(world) {
+            match slot {
+                Slot::Card => root = node.display == Display::Flex,
+                Slot::Details => expanded = node.display == Display::Flex,
+                Slot::Row(_) if node.display == Display::Flex => rows += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((root, root && expanded, rows), (card, body, ids.len()));
+        let mut labels = Vec::new();
+        for (field, label) in world.query::<(&Field, &Text)>().iter(world) {
+            if matches!(field, Field::Id(_)) && !label.0.is_empty() {
+                labels.push(label.0.as_str());
+            }
+        }
+        labels.sort();
+        assert_eq!(labels.as_slice(), ids);
+    }
+
+    #[test]
+    fn switching_maps_at_the_same_tick_clears_native_rows_and_resets_fold() {
+        let mut app = App::new();
+        let camera = app.world_mut().spawn(Camera2d).id();
+        build(
+            &mut app.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+        );
+        app.world_mut().flush();
+        let mut first = view();
+        first.attacks = vec![contact(1), contact(2), contact(3)];
+        app.insert_resource(Source(Some(first), 1, false))
+            .add_systems(Update, publish);
+        check(&mut app, true, true, &["02", "03", "04"]);
+        app.world_mut().resource_mut::<Source>().2 = true;
+        check(&mut app, true, false, &["02", "03", "04"]);
+        app.insert_resource(Source(None, 2, false));
+        check(&mut app, false, false, &[]);
+        app.insert_resource(Source(Some(view()), 3, false));
+        check(&mut app, true, true, &[]);
+        let mut other = view();
+        other.attacks.push(contact(0));
+        app.insert_resource(Source(Some(other), 4, false));
+        check(&mut app, true, true, &["01"]);
+        app.insert_resource(Source(Some(view()), 5, false));
+        check(&mut app, true, true, &[]);
+    }
+}
