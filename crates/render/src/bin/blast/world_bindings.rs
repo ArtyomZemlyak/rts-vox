@@ -8,6 +8,8 @@ use render::world_props::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "world_bindings/stone.rs"]
+pub(super) mod stone;
 #[path = "world_bindings/fracture.rs"]
 mod fracture;
 #[path = "world_bindings/forest_detail.rs"]
@@ -569,6 +571,7 @@ struct LibraryAsset {
     material: Handle<StandardMaterial>,
     foliage_tones: Option<[Handle<StandardMaterial>; pack::FOLIAGE_TONE_COUNT]>,
     arch_variants: Option<[Handle<StandardMaterial>; pack::ARCH_WEATHER_COUNT]>,
+    stone: Option<Handle<stone::Material>>,
     cast_shadow: bool,
     is_window: bool,
 }
@@ -673,6 +676,10 @@ fn casts_shadow(kind: &str, authored: bool, detailed_trees: bool) -> bool {
 
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub(super) struct WorldProp;
+/// Ray material for world-projected surfaces. Preserve the WKM3 map handles
+/// without inserting a second draw on the same entity.
+#[derive(Component)]
+pub(super) struct StoneSource(pub Handle<StandardMaterial>);
 
 // LF in the high bits of MeshTag opts only cutout foliage into lens
 // clearance (low bits in dm). This tag belongs on leaves, never wood.
@@ -763,7 +770,7 @@ impl Batch {
                 mesh: Handle::default(),
                 material: Handle::default(),
                 foliage_tones: None,
-                arch_variants: None,
+                arch_variants: None, stone: None,
                 cast_shadow: true,
                 is_window: false,
             });
@@ -1797,10 +1804,14 @@ fn spawn_with_segments(
         let mut entity = commands.spawn((
             WorldProp,
             Mesh3d(i.carved.unwrap_or_else(|| asset.mesh.clone())),
-            MeshMaterial3d(material),
             spawn_pose,
             Visibility::Inherited,
         ));
+        if let Some(handle) = asset.stone.as_ref() {
+            entity.insert((MeshMaterial3d(handle.clone()), StoneSource(material)));
+        } else {
+            entity.insert(MeshMaterial3d(material));
+        }
         if bark.is_some() {
             entity.insert(bevy::mesh::MeshTag(CROWN_TAG));
         }
@@ -3462,6 +3473,7 @@ pub(super) fn publish(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: Option<ResMut<Assets<Image>>>,
+    mut stones: Option<ResMut<Assets<stone::Material>>>,
     mood: Option<Res<render::world_light::Mood>>,
     pbr_bank: Option<Res<model_atlas::PbrMaterialBank>>,
     plant_transforms: Query<&Transform, With<Plant>>,
@@ -3688,8 +3700,9 @@ pub(super) fn publish(
         batch.studio_library = studio_library;
         batch.library.clear();
         batch.range_library = range;
+        let mut scanned = false;
         if let Some(ref mut imgs) = images {
-            pack::attach_surfaces(&mut lib, imgs, hardware_bc, active_mood);
+            scanned = pack::attach_surfaces(&mut lib, imgs, hardware_bc, active_mood);
             if range || studio_library {
                 attach_tree_surfaces(&mut lib, imgs);
             }
@@ -3717,6 +3730,8 @@ pub(super) fn publish(
             (render::world_props::surface::SurfaceKind, u32, u32),
             [Handle<StandardMaterial>; pack::ARCH_WEATHER_COUNT],
         > = BTreeMap::new();
+        let projection = !std::env::var_os("RTS_VOX_STONE_UV").is_some_and(|v| v == "mesh");
+        let mut projected = 0;
         for (k, mut entry) in lib {
             if k == "range_cabin" {
                 // Laminated control-room glass reflects the live environment.
@@ -3758,6 +3773,12 @@ pub(super) fn publish(
             } else {
                 None
             };
+            let stone = if projection {
+                stone::project(&k, entry.surface, &mut entry.material, stones.as_deref_mut(), scanned)
+            } else {
+                None
+            };
+            projected += usize::from(stone.is_some());
             let material = if let Some(ref tones) = foliage_tones {
                 tones[1].clone()
             } else if let Some(ref variants) = arch_variants {
@@ -3777,10 +3798,14 @@ pub(super) fn publish(
                     material,
                     foliage_tones,
                     arch_variants,
+                    stone,
                     cast_shadow,
                     is_window: entry.is_window,
                 },
             );
+        }
+        if std::env::var_os("RTS_VOX_CAPTURE_VERIFY_STATE").is_some() {
+            println!("WORLD_STONE scanned={scanned} projected={projected}");
         }
     }
 
@@ -5127,7 +5152,7 @@ mod tests {
                         mesh: default(),
                         material: default(),
                         foliage_tones: None,
-                        arch_variants: None,
+                        arch_variants: None, stone: None,
                         cast_shadow: true,
                         is_window: false,
                     },
@@ -6005,7 +6030,7 @@ mod tests {
                         mesh: dummy_mesh.clone(),
                         material: dummy_mat.clone(),
                         foliage_tones: None,
-                        arch_variants: None,
+                        arch_variants: None, stone: None,
                         cast_shadow: true,
                         is_window: false,
                     },
@@ -6148,13 +6173,13 @@ mod tests {
         for (name, item) in subset {
             library.insert(name, LibraryAsset {
                 mesh: meshes.add(item.mesh), material: Handle::default(), foliage_tones: None,
-                arch_variants: None, cast_shadow: item.cast_shadow, is_window: false,
+                arch_variants: None, stone: None, cast_shadow: item.cast_shadow, is_window: false,
             });
         }
         for name in ["pine", "pine_mid", "pine_far", "pine_trunk", "range_ash", "range_birch"] {
             library.insert(name.into(), LibraryAsset {
                 mesh: Handle::default(), material: Handle::default(), foliage_tones: None,
-                arch_variants: None, cast_shadow: true, is_window: false,
+                arch_variants: None, stone: None, cast_shadow: true, is_window: false,
             });
         }
         for (form, name) in [(2, "range_veteran"), (1, "range_fir"), (3, "pine_edge")] {
@@ -6198,7 +6223,7 @@ mod tests {
                 let item = pack.remove(name).unwrap();
                 library.insert(name.into(), LibraryAsset {
                     mesh: meshes.add(item.mesh), material: Handle::default(), foliage_tones: None,
-                    arch_variants: None, cast_shadow: item.cast_shadow, is_window: false,
+                    arch_variants: None, stone: None, cast_shadow: item.cast_shadow, is_window: false,
                 });
             }
         }
@@ -6379,7 +6404,7 @@ mod tests {
                         mesh,
                         material: mat,
                         foliage_tones: None,
-                        arch_variants: None,
+                        arch_variants: None, stone: None,
                         cast_shadow: casts_shadow(name, shadow, range),
                         is_window: false,
                     },
@@ -6556,7 +6581,7 @@ mod tests {
                 mesh: Handle::default(),
                 material: win_handle.clone(),
                 foliage_tones: None,
-                arch_variants: None,
+                arch_variants: None, stone: None,
                 cast_shadow: true,
                 is_window: true,
             },
@@ -6567,7 +6592,7 @@ mod tests {
                 mesh: Handle::default(),
                 material: wall_handle.clone(),
                 foliage_tones: None,
-                arch_variants: None,
+                arch_variants: None, stone: None,
                 cast_shadow: true,
                 is_window: false,
             },

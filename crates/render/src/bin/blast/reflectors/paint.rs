@@ -178,6 +178,27 @@ impl Paint {
     }
 }
 
+/// A projected stone keeps its StandardMaterial as a CPU source only.
+/// Sample the existing mesh UVs so shared meshes still share one BLAS.
+pub(super) fn source<'a>(
+    materials: &'a Assets<StandardMaterial>,
+    (material, shell, stone): (
+        Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&ShellBase>,
+        Option<&StoneSource>,
+    ),
+    secondary: Option<&Secondary>,
+) -> (Option<&'a StandardMaterial>, bool) {
+    if let Some(stone) = stone {
+        return (materials.get(stone.0.id()), true);
+    }
+    let base = material
+        .map(|m| m.0.id())
+        .or_else(|| shell.map(|v| v.0.0.id()))
+        .and_then(|id| materials.get(id));
+    (base, secondary == Some(&Secondary::RailBed))
+}
+
 /// Part of the BLAS material key. Transforms and the team tint vary per
 /// instance. Roughness, metal and emissive state belong to the material.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -190,8 +211,7 @@ pub(super) struct Recipe {
 
 impl Recipe {
     fn uv(self, p: Vec2) -> Vec2 {
-        // Rail bed UVs are a world projection in 36 dm tiles. Wrap
-        // after interpolation, including the negative half of the map.
+        // Wrap stone and rail bed UVs after interpolation, including negative coordinates.
         if self.repeat { p - p.floor() } else { p }
     }
 
@@ -274,6 +294,47 @@ mod tests {
         );
         img.data = Some(bytes);
         img
+    }
+
+    #[test]
+    fn stone_source_survives_without_standard_draw_material_and_wraps_uvs() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let handle = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.61, 0.58, 0.52),
+            ..default()
+        });
+        let mut world = World::new();
+        let entity = world
+            .spawn((
+                Mesh3d::default(),
+                super::super::super::world_bindings::WorldProp,
+                StoneSource(handle.clone()),
+            ))
+            .id();
+        let mut query = world.query_filtered::<
+            (
+                Option<&MeshMaterial3d<StandardMaterial>>,
+                Option<&ShellBase>,
+                Option<&StoneSource>,
+            ),
+            (With<Mesh3d>, Eligible),
+        >();
+        let sources = query.get(&world, entity).unwrap();
+        assert!(sources.0.is_none());
+        let (base, repeat) = source(&materials, sources, None);
+        assert!(std::ptr::eq(
+            base.unwrap(),
+            materials.get(handle.id()).unwrap()
+        ));
+        let stone = Recipe { repeat, ..default() };
+        assert_eq!(stone.uv(Vec2::new(-1.25, 2.125)), Vec2::new(0.75, 0.125));
+
+        // A shared StandardMaterial alone must not turn a studio atlas into a tile.
+        let atlas = MeshMaterial3d(handle);
+        let direct = (Some(&atlas), None, None);
+        assert!(!source(&materials, direct, None).1);
+        assert!(source(&materials, direct, Some(&Secondary::RailBed)).1);
+        assert!(!source(&materials, direct, Some(&Secondary::RailHead)).1);
     }
 
     #[test]

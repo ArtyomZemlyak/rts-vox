@@ -1,6 +1,6 @@
 //! Collect visible shells, solid structures, bank rocks and alpha-tested tree crowns.
 //! Screen frustum culling would defeat reflections just outside the image.
-use super::{model_atlas::ShellBase, GasInput, Witness};
+use super::{model_atlas::ShellBase, world_bindings::StoneSource, GasInput, Witness};
 use bevy::{
     camera::primitives::Aabb,
     prelude::*,
@@ -305,8 +305,11 @@ pub(super) fn publish(
             &GlobalTransform,
             &InheritedVisibility,
             Option<&Aabb>,
-            Option<&MeshMaterial3d<StandardMaterial>>,
-            Option<&ShellBase>,
+            (
+                Option<&MeshMaterial3d<StandardMaterial>>,
+                Option<&ShellBase>,
+                Option<&StoneSource>,
+            ),
             Option<&Witness>,
             Option<&BankRock>,
             Has<Structure>,
@@ -388,8 +391,7 @@ pub(super) fn publish(
         pose,
         inherited,
         bounds,
-        material,
-        shell,
+        sources,
         witness,
         rock,
         structure,
@@ -402,9 +404,8 @@ pub(super) fn publish(
         if !inherited.get() {
             continue;
         }
-        let Some(material) = material
-            .or_else(|| shell.map(|v| &v.0))
-            .and_then(|m| materials.get(m.0.id()))
+        let (base, repeat) = paint::source(&materials, sources, secondary);
+        let Some(material) = base
             .or_else(|| Some(&foliage.as_ref()?.get(page?.0.id())?.base))
         else {
             continue;
@@ -446,7 +447,7 @@ pub(super) fn publish(
         crowns += usize::from(crown && page.is_none());
         groups += usize::from(page.is_some());
         let mut recipe = paint::Recipe::from_material(material, &cache.paint, rock.is_some());
-        recipe.repeat = secondary == Some(&Secondary::RailBed);
+        recipe.repeat = repeat;
         let candidate = (
             witness.map_or(usize::MAX, |w| w.0),
             entity.to_bits(),

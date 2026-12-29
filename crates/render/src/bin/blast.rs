@@ -2142,6 +2142,7 @@ fn main() {
             ui_acceptance::AcceptancePlugin,
             audio::plugin(audio::AudioConfig::new(headless_audio_silent, audio_muted)),
             grass::plugin,
+            world_bindings::stone::plugin,
         ))
         .init_resource::<model_atlas::PbrMaterialBank>()
         .add_systems(

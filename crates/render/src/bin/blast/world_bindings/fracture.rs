@@ -709,6 +709,7 @@ mod tests {
                 material: Default::default(),
                 foliage_tones: None,
                 arch_variants: None,
+                stone: None,
                 cast_shadow: true,
                 is_window: false,
             },
@@ -823,7 +824,10 @@ mod tests {
         use super::super::CutBudget;
         let meshes = bevy::asset::Assets::<Mesh>::default();
         let mut cuts = CutBudget::default();
-        assert!((0..3).all(|_| cuts.reserve(&meshes)));
+        assert!(cuts.reserve(&meshes));
+        assert!(!cuts.reserve(&meshes));
+        cuts.attempted = 0;
+        assert!(cuts.reserve(&meshes));
         assert!(!cuts.reserve(&meshes));
     }
 
