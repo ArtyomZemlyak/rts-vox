@@ -1420,6 +1420,36 @@ fn issue_battle_patrol_order(
     }
 }
 
+/// Enter shares the start and replay buttons, never the live tactical order.
+/// Consume it even during drilling: the general range handles Enter as reload.
+fn expedition_shortcut(
+    keys: &mut ButtonInput<KeyCode>,
+    phase: sim_core::blast::battle::Phase,
+    busy: bool,
+) -> Option<Action> {
+    use sim_core::blast::battle::Phase;
+    let mut replay = false;
+    let mut enter = false;
+    for code in [KeyCode::KeyR, KeyCode::F5, KeyCode::Enter, KeyCode::NumpadEnter] {
+        if keys.just_pressed(code) {
+            keys.clear_just_pressed(code);
+            match code {
+                KeyCode::KeyR | KeyCode::F5 => replay = true,
+                _ => enter = true,
+            }
+        }
+    }
+    if busy {
+        None
+    } else if replay {
+        Some(Action::BattleReplay)
+    } else if enter && phase != Phase::Fighting {
+        Some(Action::ExpeditionOrder(expedition::Dispatch::Task))
+    } else {
+        None
+    }
+}
+
 // Bevy injects each resource independently into this system.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn actions(
@@ -1526,13 +1556,10 @@ pub fn actions(
     // Combat command matrix hotkeys: M (Move), T/F (Attack), S (Stop), P (Patrol), D/A (Fire-at-will), I (More).
     let mut hotkey_actions: Vec<Action> = Vec::new();
     let rail_planning = rail_planner.as_ref().is_some_and(|r| r.active);
-    if !rail_planning && scene.sim.expedition().is_some() && navigation.is_none() {
-        for code in [KeyCode::KeyR, KeyCode::Enter, KeyCode::F5] {
-            if keys.just_pressed(code) {
-                keys.clear_just_pressed(code);
-                hotkey_actions.push(Action::BattleReplay);
-            }
-        }
+    if !rail_planning && scene.sim.expedition().is_some() {
+        let busy = navigation.is_some() || panel.battle_launch || edit.pending.is_some()
+            || interactions.iter().any(|(_, i)| *i == Interaction::Pressed);
+        hotkey_actions.extend(expedition_shortcut(&mut keys, scene.sim.battle.phase, busy));
     }
     let command_keys = !rail_planning
         && command_keys_enabled(scene.sim.battle_mode(), &edit, pilot.as_deref(), overrides.as_deref(), catalog.as_deref());
@@ -3394,6 +3421,102 @@ pub fn scroll(
                 pos.y = value;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod expedition_key_tests {
+    use super::*;
+    use sim_core::blast::battle::Phase;
+
+    #[test]
+    fn expedition_shortcuts_consume_reload_keys_once_and_respect_navigation() {
+        let mut keys = ButtonInput::default();
+        for key in [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::KeyR, KeyCode::F5] {
+            keys.press(key);
+            assert!(expedition_shortcut(&mut keys, Phase::Setup, true).is_none());
+            assert!(!keys.just_pressed(key));
+            keys.reset(key);
+            keys.press(key);
+            let action = expedition_shortcut(&mut keys, Phase::Fighting, false);
+            if matches!(key, KeyCode::KeyR | KeyCode::F5) {
+                assert!(action == Some(Action::BattleReplay));
+            } else {
+                assert!(action.is_none());
+            }
+            assert!(!keys.just_pressed(key));
+            keys.reset(key);
+        }
+        keys.press(KeyCode::Enter);
+        keys.press(KeyCode::KeyR);
+        assert!(expedition_shortcut(&mut keys, Phase::Setup, false) == Some(Action::BattleReplay));
+        assert!(expedition_shortcut(&mut keys, Phase::Setup, false).is_none());
+    }
+
+    #[test]
+    fn expedition_enter_starts_once_preserves_live_orders_and_matches_replay_click() {
+        // Same five slots as sim-core's compact drill fixture. No full survey simulation.
+        let stock = modding::range_expedition::layout().unwrap();
+        let mut map = RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        map.size = [640, 192, 640];
+        map.ground_level = 48;
+        map.battle = true;
+        map.gun_point = true;
+        map.course = None;
+        map.authored_surface = true;
+        map.heightfield = Some(modding::range::RangeHeightfield {
+            origin: [0, 0], cell: 16, size: [40, 40],
+            heights: vec![48; 40 * 40], materials: vec![0; 40 * 40],
+            interpolated: true, relief: Vec::new(),
+        });
+        map.procedural_relief = false;
+        map.forest_regions = Some(Vec::new());
+        map.strata = stock.strata;
+        map.economy = stock.economy;
+        map.blocks.clear();
+        map.units = [0, 1, 2, 9, 12].map(|i| stock.units[i].clone()).to_vec();
+        for (u, [x, z]) in map.units.iter_mut().zip([
+            [150, 120], [280, 320], [240, 470], [530, 120], [530, 510],
+        ]) {
+            u.at = [x, 48, z];
+        }
+        let mut goal = stock.expedition.unwrap();
+        goal.first_guard = 3;
+        goal.waves.truncate(1);
+        goal.waves[0].first = 4;
+        goal.site = [375, 320];
+        goal.dock = [230, 120];
+        goal.home_radius = 120;
+        goal.contest_radius = 130;
+        map.expedition = Some(goal);
+        let mut sim = BlastRange::with_layout(super::super::config(false, false), map.clone()).unwrap();
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        let mut app = hud::tests::app_with_scene(sim, Workshop::new(Some(map), false));
+        fn enter(app: &mut App) {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset(KeyCode::Enter);
+            keys.press(KeyCode::Enter);
+            app.update();
+            assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Enter));
+        }
+        assert_eq!(app.world().resource::<Scene>().sim.battle.phase, Phase::Setup);
+        enter(&mut app);
+        assert_eq!(app.world().resource::<Scene>().sim.battle.phase, Phase::Fighting);
+        let order = app.world().resource::<Scene>().sim.battle.actors[1].order;
+        enter(&mut app);
+        assert!(app.world().resource::<Workshop>().pending.is_none());
+        assert_eq!(app.world().resource::<Scene>().sim.battle.actors[1].order, order);
+        for phase in [Phase::Victory, Phase::Defeat, Phase::Draw] {
+            app.world_mut().resource_mut::<Scene>().sim.battle.phase = phase;
+            enter(&mut app);
+            assert!(app.world_mut().resource_mut::<Workshop>().pending.take().is_some());
+            app.world_mut().resource_mut::<Panel>().battle_launch = false;
+        }
+        let task = Action::ExpeditionOrder(expedition::Dispatch::Task);
+        app.world_mut().spawn((task, Interaction::Pressed));
+        app.update();
+        assert!(app.world().resource::<Workshop>().pending.is_some());
     }
 }
 
