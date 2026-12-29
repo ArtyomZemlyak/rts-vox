@@ -178,18 +178,32 @@
     <p>Выберите «Сохранить план» и укажите файл <code>world-plan.json</code>. Если браузер отправил файл в загрузки, откройте его через <kbd>Ctrl + O</kbd>. При точном совпадении редактор подтвердит запись и оставит историю отмены. Для продолжения работы используйте ту же исходную карту и каталог моделей.</p>
     <details id="layoutGuide">
       <summary>Перенести из мастерской</summary>
-      <p>В мастерской нажмите «Сохранить план». Положите <code>studio-plan.json</code> и текущий <code>world-plan.json</code> в корень проекта или поправьте пути в команде.</p>
-      <p>Введите минимальные X и Z всей группы в метрах. Выберите ровный участок. Переносятся предметы окружения с их поворотами и расстояниями. Рельеф остаётся прежним.</p>
+      <p>Сохраните план мастерской. Выберите <code>studio-plan.json</code> и укажите минимальные X и Z выбранных предметов на ровном участке. Рельеф карты не изменится.</p>
+      <div class="inlineActions">
+        <input type="file" id="layoutFile" hidden accept=".json,application/json">
+        <button class="edge" id="chooseLayout">Выбрать файл</button>
+        <select id="layoutItem" aria-label="Переносимые предметы" hidden></select>
+      </div>
+      <p id="layoutName"></p>
       <div class="fordPoints">
         <strong>Угол</strong>
         <label>X, м <input id="layoutX" inputmode="decimal" maxlength="12" aria-label="Минимум X группы, м"></label>
         <label>Z, м <input id="layoutZ" inputmode="decimal" maxlength="12" aria-label="Минимум Z группы, м"></label>
       </div>
       <label class="inlineActions"><input id="objectsOnly" type="checkbox" autocomplete="off">Пропустить технику и игровые здания</label>
+      <div class="inlineActions">
+        <button class="edge" id="placeLayout" disabled>Перенести на карту</button>
+        <span>Ctrl + Z отменит весь перенос</span>
+      </div>
+      <p id="transferStatus" role="status"></p>
+      <details>
+        <summary>Через терминал · вся расстановка</summary>
+      <p>Поместите studio-plan.json и текущий world-plan.json в корень проекта или исправьте пути в команде. Выбор одного предмета доступен в редакторе.</p>
       <p id="layoutFeedback" role="status"></p>
       <code class="example" id="layoutCode" hidden></code>
       <div class="inlineActions"><button type="button" class="edge" id="copyLayout" disabled><svg><use href="#i-copy"/></svg>Копировать команду переноса</button></div>
       <p>Выполните команду из корня проекта. После успешного переноса откройте файл из <code>--out</code> через <kbd>Ctrl + O</kbd>. При сборке укажите этот файл вместо <code>world-plan.json</code>.</p>
+      </details>
     </details>
     <h3>2. Соберите карту</h3>
     <p>Проверьте путь и фактическое имя файла в команде, особенно после повторной загрузки. Используйте ту же исходную сцену и свободную папку назначения.</p>

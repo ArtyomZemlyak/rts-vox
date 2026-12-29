@@ -81,12 +81,12 @@
       for(let j=Math.floor(t/64);j<=Math.floor((b-1)/64);j++)
         for(let i=Math.floor(l/64);i<=Math.floor((r-1)/64);i++) yield i+","+j;
     }
-    blocked(l,t,r,b,gap) {
+    blocked(l,t,r,b,gap,ignore) {
       for(const key of this.keys(l-gap,t-gap,r+gap,b+gap)) {
         const entries=this.buckets.get(key);
         if(!entries) continue;
-        for(const [x,z,u,w] of entries)
-          if(x<r+gap&&l-gap<u&&z<b+gap&&t-gap<w) return true;
+        for(const [x,z,u,w,id] of entries)
+          if(id!==ignore&&x<r+gap&&l-gap<u&&z<b+gap&&t-gap<w) return true;
       }
       return false;
     }
@@ -190,7 +190,7 @@
     const land=host?.StudioWorldLand||(typeof module!=="undefined"&&module.exports&&require("./land.js"));
     check(land?.sampler,"Не подключён расчёт высоты рельефа.");
     const sample=land.sampler(state,project),occupied=new Occupied(),result=[];
-    function put(asset,x,z,yaw,scale,index,growth=100,gap=0,probe=false) {
+    function put(asset,x,z,yaw,scale,index,growth=100,gap=0,probe=false,ignore) {
       let rows=stamp(asset,x,z,0,yaw,scale);
       if(growth!==100) {
         for(const row of rows) for(const k of [1,4]) row[k]=Math.floor((row[k]*growth+50)/100);
@@ -206,13 +206,13 @@
         for(let i=Math.floor((l-ox)/cell);i<=Math.floor((r-ox-1)/cell);i++)
           if(state.protected[j*cols+i]) throw new Unsuitable("Здесь вода или защищённая территория.");
       }
-      if(occupied.blocked(l,t,r,b,gap)) throw new Unsuitable("Место занято другой деталью.");
+      if(occupied.blocked(l,t,r,b,gap,ignore)) throw new Unsuitable("Место занято другой деталью.");
       const rect=[l,t,r,b],level=grade(sample,rect,rows,asset.family,scale);
       if(level<1||rows.some(a=>level+a[1]<0||level+a[4]>ceiling))
         throw new Unsuitable("Деталь выходит за границы высоты карты.");
-      check(result.length+rows.length<=blockBudget,
+      check(result.length+(ignore===undefined ? rows.length : 0)<=blockBudget,
             "Недостаточно свободных блоков. Уменьшите плотность или число объектов.");
-      if(!probe) occupied.add(rect);
+      if(!probe) occupied.add([...rect,index]);
       for(const row of rows) {
         row[1]+=level;row[4]+=level;row.push(index);
         if(!probe) result.push(row);
@@ -257,7 +257,10 @@
         const model=models[cmd.model];
         if(!Object.hasOwn(models,cmd.model)||!model||cmd.kind!=="place")
           throw Error("Выберите элемент.");
-        return put(model,cmd.x,cmd.z,cmd.yaw,cmd.scale,-1,100,0,true);
+        const old=commands[cmd.moving];
+        const ignore=old?.kind==="place" && old.model===cmd.model && old.scale===cmd.scale &&
+          Number.isInteger(cmd.moving) ? cmd.moving : undefined;
+        return put(model,cmd.x,cmd.z,cmd.yaw,cmd.scale,-1,100,0,true,ignore);
       }
     };
   }

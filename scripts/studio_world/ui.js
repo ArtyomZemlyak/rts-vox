@@ -66,8 +66,8 @@
   function history(project,bridge) {
     let now, saved, session=0;
     const past = [], future = [];
-    function apply(next) {
-      bridge.set(next);
+    function apply(next,check) {
+      bridge.set(next,check);
       now = next;
     }
     function open(plan) {
@@ -76,9 +76,9 @@
       saved = now;
       past.length = future.length = 0;
     }
-    function commit(next) {
+    function commit(next,check) {
       const old = now;
-      apply(next);
+      apply(next,check);
       if (past.length === LIMIT) past.shift();
       past.push(old);
       future.length = 0;
@@ -110,6 +110,20 @@
         if (now.length >= LIMIT) throw Error("Лимит действий исчерпан. Удалите ненужную правку.");
         if (!validCommand(c,project)) throw Error("Проверьте положение и параметры инструмента.");
         commit(now.concat(c));
+      },
+      transfer(group) {
+        if (!group.commands.length || group.commands.some(c=>c.kind!=="place" || !validCommand(c,project)))
+          throw Error("Проверьте положение и модели группы.");
+        if (now.length+group.commands.length>LIMIT)
+          throw Error("Свободных мест в плане осталось "+(LIMIT-now.length)+". Выберите отдельный предмет.");
+        commit(now.concat(group.commands),group.check);
+      },
+      movePlace(i,x,z) {
+        if (now[i]?.kind!=="place" || !inMap(project,x,z)) throw Error("Выберите место на карте.");
+        if (now[i].x===x && now[i].z===z) return;
+        const next=now.slice();
+        next[i]={...now[i],x,z};
+        commit(next);
       },
       remove(i) {
         if (!numeric(i,0,now.length-1)) throw Error("Выберите собственную правку на карте.");
@@ -406,7 +420,7 @@
       if (tank.picking) return "ЛКМ · старт танка на грунте　 Esc · отменить";
       if (pan || space) return "ЛКМ · перемещение карты";
       if (kind==="place") return (group==="forest" ? "ЛКМ · посадить" : "ЛКМ · установить")+"　 R · поворот　 [ ] · размер";
-      if (kind==="erase") return "ЛКМ · убрать свою правку целиком";
+      if (kind==="erase") return "ЛКМ · удалить　 Тянуть · перенести предмет";
       if (kind==="river") return draft ? "ЛКМ · добавить точку　 Enter · завершить　 Esc · отменить" : "Укажите начало реки на карте";
       return "ЛКМ · провести кистью　 [ ] · радиус　 Пробел · сдвиг";
     }
@@ -667,7 +681,7 @@
       props.replaceChildren();
       if (kind==="place") { placement(); return; }
       if (kind==="erase") {
-        summary("Удаление правки","Наведите на элемент или мазок и нажмите ЛКМ. Исходная карта защищена.");
+        summary("Правка карты","Перетащите отдельный предмет, чтобы передвинуть его. Щелчок удаляет предмет или мазок. Исходная карта защищена.");
         const target=make("p","","Выберите правку на карте");
         target.id="eraseTarget";
         props.append(target);
@@ -795,6 +809,8 @@
         const points=draft.points.slice();
         if (q && points.length<POINTS && !same(coord(q),points[points.length-1])) points.push(coord(q));
         bridge.cursor(stroke(draft.first,points));
+      } else if (gesture?.type==="erase" && gesture.moving) {
+        reason=bridge.cursor({...gesture.moving,moving:gesture.index});
       } else if (!q || kind==="erase") {
         bridge.cursor(null);
       } else if (kind==="place") {
@@ -938,6 +954,14 @@
         return;
       }
       const hit=pick(pt);
+      if (g?.type==="erase" && (g.dragged || dist(pt,g.at)>6)) {
+        g.dragged=true;
+        const old=log.current[g.index];
+        if (old?.kind==="place") {
+          const [dx,dz]=bridge.dragOffset(g.at,pt);
+          g.moving=hit ? {...old,x:old.x+dx,z:old.z+dz} : null;
+        }
+      }
       if (hit && g?.type==="stroke") appendStroke(g,hit,final);
       locate(hit);
       preview();
@@ -1017,7 +1041,9 @@
       if (g.type==="stroke") change(()=>log.add(g.command));
       else if (hit && g.type==="place") change(()=>log.add(place(hit)));
       else if (hit && g.type==="river") addPoint(hit);
-      else if (hit && g.type==="erase" && dist(pt,g.at)<=6 && g.index===hit.index) {
+      else if (g.type==="erase" && g.dragged) {
+        if (g.moving) change(()=>log.movePlace(g.index,g.moving.x,g.moving.z));
+      } else if (hit && g.type==="erase" && dist(pt,g.at)<=6 && g.index===hit.index) {
         change(()=>log.remove(hit.index));
       }
       locate(pick(pt));
@@ -1269,10 +1295,20 @@
     copy("copyVerify","verifyCode");
     const resetLayoutCopy=copy("copyLayout","layoutCode");
     const layoutFields=[el("layoutX"),el("layoutZ")], objectsOnly=el("objectsOnly");
+    const picker=el("layoutFile"), selection=el("layoutItem"), placeLayout=el("placeLayout");
+    const transferStatus=el("transferStatus");
+    let sourceLayout=null, layoutTicket=0, reading=false;
     function updateLayout() {
       resetLayoutCopy();
-      const cmd=attached() || saving ? {error:"Завершите правку или сохранение карты."} :
-        layoutCommand(p,layoutFields.map(field=>field.value),objectsOnly.checked,log.dirty);
+      const values=layoutFields.map(field=>field.value);
+      const issue=attached() || saving || busy ? "Завершите текущую правку или сохранение." : "";
+      const cmd=issue ? {error:issue} : layoutCommand(p,values,objectsOnly.checked,log.dirty);
+      const missing=sourceLayout?.omitted.length && !objectsOnly.checked;
+      const reason=issue || (reading ? "Проверяем план мастерской…" :
+        !sourceLayout ? "Выберите файл размещений из мастерской." :
+        missing ? "Подтвердите пропуск игровых объектов." : coordinates(p,values).error);
+      placeLayout.disabled=!!reason;
+      transferStatus.textContent=reason || "После переноса сохраните план карты через Ctrl + S.";
       el("layoutFeedback").textContent=cmd.error || (cmd.template ?
         "В образце замените scene.ron и добавьте исходные --owners или --base, если задавали их." :
         "Проверьте имена обоих файлов и выберите свободное имя после --out.");
@@ -1280,7 +1316,72 @@
       el("layoutCode").hidden=el("copyLayout").disabled=!cmd.text;
     }
     for (const field of [...layoutFields,objectsOnly]) field.addEventListener("input",updateLayout);
-    function resetLayout() { objectsOnly.checked=false; updateLayout(); }
+    el("chooseLayout").onclick=()=>picker.click();
+    picker.onchange=async()=>{
+      const file=picker.files[0];
+      picker.value="";
+      if (!file) return;
+      const version=++layoutTicket;
+      reading=true;
+      sourceLayout=null;
+      objectsOnly.checked=false;
+      selection.hidden=true;
+      selection.replaceChildren();
+      el("layoutName").textContent=file.name;
+      updateLayout();
+      try {
+        if (file.size>512*1024) throw Error("План мастерской превышает 512 КиБ. Используйте перенос через терминал.");
+        const source=await root.StudioTransfer.read(p,await file.text());
+        if (version!==layoutTicket || !sheet.open) return;
+        sourceLayout=source;
+        selection.append(new Option("Все предметы · "+source.objects.length,"-1"));
+        source.objects.forEach((item,i)=>selection.append(new Option(item.label,String(i))));
+        selection.hidden=source.objects.length===1;
+        if (source.omitted.length) el("layoutName").textContent+=" · Пропуск по согласию: "+source.omitted.join(", ");
+        reading=false;
+        updateLayout();
+      } catch(e) {
+        if (version!==layoutTicket) return;
+        sourceLayout=null;
+        reading=false;
+        updateLayout();
+        transferStatus.textContent=e.message;
+      }
+    };
+    selection.onchange=updateLayout;
+    placeLayout.onclick=()=>{
+      if (placeLayout.disabled || !sourceLayout || attached() || saving || busy) return;
+      ++ticket; // Supersede an earlier Ctrl+O read before appending to this session.
+      let group;
+      try {
+        const point=coordinates(p,layoutFields.map(field=>field.value));
+        if (point.error) throw Error(point.error);
+        group=root.StudioTransfer.prepare(p,sourceLayout,point.dm,Number(selection.value),objectsOnly.checked);
+        log.transfer(group);
+      } catch(e) {
+        transferStatus.textContent="Перенос отменён. "+e.message;
+        return;
+      }
+      const skipped=sourceLayout.omitted.length;
+      sheet.close();
+      clearPending();
+      pointer=null;
+      locate(null);
+      preview();
+      updateBuild();
+      present();
+      camera(()=>bridge.showGroup(group.focus));
+      canvas.focus({preventScroll:true});
+      notify("Перенесено: "+group.commands.length+(skipped ? ". Пропущено: "+skipped : "")+
+        ". Ластик · тяните предмет для перемещения, щёлкните для удаления. Ctrl + Z отменит весь перенос."+
+        (tankIssue ? " Старт танка · "+tankIssue : ""),!!tankIssue);
+    };
+    function resetLayout() {
+      ++layoutTicket;
+      reading=false;
+      objectsOnly.checked=false;
+      updateLayout();
+    }
     el("layoutGuide").addEventListener("toggle",e=>{ if (!e.target.open) resetLayout(); });
     sheet.addEventListener("close",resetLayout);
     const resetFordCopy=copy("copyFord","fordCode");

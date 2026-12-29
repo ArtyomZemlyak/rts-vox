@@ -88,8 +88,9 @@
     let current=initial;
     const bridge={
       ...view,
-      set(commands) {
+      set(commands,check) {
         const next=commands.length ? resolve(p,input,commands) : initial;
+        check?.(next);
         view.draw(next);
         current=next;
       },

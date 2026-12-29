@@ -46,11 +46,15 @@ python -B scripts/asset-studio.py world editor @src --out out/valley.html
 
 ### Reuse a library layout on any compatible map
 
-In the workshop choose **Сохранить план** for `studio-plan.json`. Save
-`world-plan.json` in the map editor. Open **F1 → План и сборка → Перенести из мастерской**.
-Enter the group minima in metres. The suggested CLI converts to dm. Check
-both file paths before running. Open the `--out` result with Ctrl+O on this
-same map and use that result for the build unless further edits are saved.
+In the workshop choose **Сохранить план** for `studio-plan.json`. In the map
+editor open **F1 → План и сборка → Перенести из мастерской → Выбрать файл**.
+Use one object or all static objects. Review any omitted bodies and explicitly
+confirm omission. Enter the minimum XZ in metres and choose **Перенести на карту**.
+The editor preflights the full group, including gate clearance. Ctrl+Z reverses
+the import in one step. In **Ластик**, drag a single object to move it or click
+to remove it. Save the new `world-plan.json` with Ctrl+S. Reopening keeps
+individual actions, with a fresh undo stack. The terminal alternative in the
+same section transfers the whole static group and expects coordinates in dm.
 
 Use `world import-layout` to append a `studio-plan/1` assembly as ordinary
 editable `place` actions. Reuse the same layout on each target with that

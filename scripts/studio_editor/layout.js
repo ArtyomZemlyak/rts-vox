@@ -41,7 +41,7 @@ function studioLayout(data, plan={}) {
   function turned(s) {
     const depth = s.size[2];
     return {...s, size:[depth, s.size[1], s.size[0]], step:[s.step[1], s.step[0]],
-      boxes:s.boxes.map(([x,y,z,X,Y,Z,m,owner]) => [depth-Z,y,x,depth-z,Y,X,m,owner])};
+      boxes:s.boxes?.map(([x,y,z,X,Y,Z,m,owner]) => [depth-Z,y,x,depth-z,Y,X,m,owner])};
   }
   function model(p) {
     const src = source(p);
@@ -67,8 +67,11 @@ function studioLayout(data, plan={}) {
   }
   const budget = list => list.reduce((b, p) => {
     b.count++;
-    if (byId.get(p.id).type === "object") b.blocks += model(p).boxes.length;
-    else if (byId.get(p.id).type !== "stock") b.bodies++;
+    if (byId.get(p.id).type === "object") {
+      // The world editor carries only dimensions and a count alongside its own physical catalogue.
+      const shape=model(p);
+      b.blocks += shape.blockCount ?? shape.boxes.length;
+    } else if (byId.get(p.id).type !== "stock") b.bodies++;
     return b;
   }, {count:0,blocks:0,bodies:0});
 

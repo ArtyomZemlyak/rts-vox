@@ -258,10 +258,32 @@ def focus(p, rows, heights):
             p["origin"][1]+z*p["cell"], int(scale*.64)]
 
 
+def workshop_items():
+    """Only library layout constraints. Physical parts stay in the world catalogue."""
+    items = []
+    for key, (card, _) in studio_library.MODELS.items():
+        shapes = []
+        try:
+            for variant in card["variants"]:
+                for scale in card["scales"]:
+                    model = studio_library.model(key, variant, scale)
+                    shapes.append(dict(variant=variant, scale=scale, size=model["size"],
+                                       step=model["step"], blockCount=len(model["parts"])))
+        except FileNotFoundError:
+            if card["type"] != "stock":
+                raise
+            # The map editor remains usable without the optional stock body pack.
+            continue
+        if shapes:
+            items.append(dict(id=key, type=card["type"], title=card["title"], models=shapes))
+    return items
+
+
 def document(project):
     def read(name):
         return (UI / name).read_text(encoding="utf8")
-    js = "\n".join(read(name+".js") for name in ("land", "sites", "view", "ui", "bridge"))
+    js = "\n".join(read(name+".js") for name in (
+        "../studio_editor/layout", "../studio_editor/recipes", "land", "sites", "transfer", "view", "ui", "bridge"))
     if "</script" in js.lower():
         raise ValueError("Unexpected script terminator in editor source")
     text = encoded(project).replace("<", r"\u003c")
@@ -329,7 +351,7 @@ def editor(args, layers):
         final = np.asarray(patch["heights"]).reshape(project["rows"], project["cols"])
         overview["focus"] = focus(project, edited, final)
     project.update(overview, **examples(args), name=args.name or args.scene.stem,
-                   href="Voxel-Studio.html", commands=commands)
+                   href="Voxel-Studio.html", commands=commands, workshop=workshop_items())
     if args.focus:
         project["focus"] = args.focus
     project.update(assets.bundle(rows, project["models"], surfaces=args.surfaces))

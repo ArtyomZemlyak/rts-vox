@@ -1,5 +1,7 @@
 """Small CPU checks. Native publish/reload is separate in check_studio_world_roundtrip.py."""
 import json
+import shutil
+import subprocess
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
@@ -308,6 +310,26 @@ class LayoutTransfer(unittest.TestCase):
                                        objects_only=True)
         self.assertIn("ranger-04", note)
         self.assertEqual(len(plan["commands"]), 4)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser transfer parity")
+    def test_browser_import_matches_cli_commands_and_every_physical_row(self):
+        self.layers[0].update(commands=[], interpolated=True)
+        project = dict(self.layers[0], **cli.packed(self.layers), workshop=cli.workshop_items())
+        scatter = dict(schema="studio-plan/1", seed=431, placements=[], scatter=[
+            dict(bounds=[48, 48, 324, 336], count=3, choices=[dict(id="pine"), dict(id="wall")])])
+        mixed = dict(self.layout, placements=self.layout["placements"]+[
+            dict(id="ranger", at=[240, 256], variant="energy")])
+        cases = []
+        for name, layout in (("depot", cli.studio_library.example_plan("depot")),
+                             ("repeat", self.layout), ("scatter", scatter), ("mixed", mixed)):
+            at = [112, 80]
+            plan, _ = cli.import_layout(layout, self.layers, [], at, objects_only=name=="mixed")
+            _, rows, _ = cli.maps.compile_plan(plan, *self.layers)
+            cases.append(dict(name=name, layout=layout, at=at, objectsOnly=name=="mixed", plan=plan, rows=rows))
+        result = subprocess.run(["node", str(cli.UI/"transfer.test.cjs"), "--vectors"],
+                                input=cli.encoded(dict(project=project, cases=cases)).encode("utf8"),
+                                capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, (result.stdout+result.stderr).decode("utf8", "replace")[-3000:])
 
     def test_cli_depot_on_plain_ron_and_refuse_overwrite(self):
         self.layers[0].pop("commands")

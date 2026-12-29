@@ -96,6 +96,11 @@
     }
     return {
       home,frame,
+      showGroup([x,y,z,diameter],aspect) {
+        at=[x,y,z];
+        az=-.48; el=.90;
+        span=Math.max(120,diameter*1.32/Math.min(1,Math.max(.25,aspect)));
+      },
       top(){az=0;el=Math.PI/2;},
       orbit(dx,dy){az-=dx*.006;el=clamp(el+dy*.005,.23,Math.PI/2);},
       pan(dx,dy,f) {
@@ -1568,6 +1573,10 @@ void main(){
     observer?.observe(canvas);
     return {
       draw,pick,
+      dragOffset(a,b) {
+        const f=frame(), start=f.plane(...a), end=f.plane(...b);
+        return [Math.round(end[0]-start[0]),Math.round(end[2]-start[2])];
+      },
       protectedAreas(v){showZones=!!v;redraw(false);},
       cursor(c){brush=c;updateStamp(c);redraw(false);return siteError;},
       pan(dx,dy){cam.pan(dx,dy,frame());redraw();},
@@ -1577,6 +1586,7 @@ void main(){
         const hit=dirty?null:pick(x,y);
         cam.zoom(delta,x,y,f,hit&&[hit.x,hit.y,hit.z]);redraw();
       },
+      showGroup(bounds){cam.showGroup(bounds,canvas.clientWidth/Math.max(1,canvas.clientHeight));redraw();},
       home(){cam.home();redraw();},top(){cam.top();redraw();},
       scale(){return frame().k*10;},
       destroy(){
