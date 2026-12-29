@@ -6,6 +6,12 @@
 //! Optional: tank|strider <new-dir> --mid [--start archive.bin] [--workers N].
 //! Compare a live crossing to its mid-contact restore, then optionally restore
 //! once more with N workers. This separate mode writes only text receipts.
+//!
+//! Studio: tank|strider <new-dir> --scene FILE.ron --ford X Z U W [--ticks N]
+//! Use --ford-x to cross along X. Override the centre line with --from X Z
+//! and --to X Z, or specify just the two points for an unrestricted route.
+#[path = "ford_contact/scene.rs"]
+mod scene;
 #[path = "../src/fixture.rs"]
 mod fixture;
 
@@ -264,6 +270,13 @@ fn main() {
         _ => panic!("expected tank, strider or charge"),
     };
     if let Some(flag) = argv.next() {
+        if flag == "--scene" && which != "charge" {
+            if let Err(error) = scene::run(kind, &dir, argv) {
+                eprintln!("ford-contact: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         assert!(flag == "--mid" && which != "charge", "expected tank|strider <new-dir> --mid");
         return proof(kind, [x, z], ticks, &dir, argv);
     }

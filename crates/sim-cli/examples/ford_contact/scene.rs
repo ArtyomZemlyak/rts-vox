@@ -1,0 +1,517 @@
+//! External scene proof. Set up a single additional player order, never a scripted pose.
+use super::{fixture, serial, BlastRange, Kind, RangeEditor, RangeLayout, RangeUnitDef, FLOOR};
+use sim_core::blast::{
+    battle::Order,
+    placement::{Rejection, Validator},
+    RangeTerrain,
+};
+use std::{
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+type Point = [i32; 2];
+const USAGE: &str = "--scene MAP.ron [--ford|--ford-x X Z U W] [--from X Z --to X Z] [--ticks N]";
+
+#[derive(Clone, Copy, Debug)]
+struct Route {
+    lo: Point,
+    hi: Point,
+    from: Point,
+    to: Point,
+    axis: usize, // 0 = X, 1 = Z
+    limit: u32,
+}
+
+fn pair(args: &mut impl Iterator<Item = String>) -> Result<Point, String> {
+    let mut number = || args.next().and_then(|s| s.parse().ok()).ok_or(USAGE);
+    Ok([number()?, number()?])
+}
+
+impl Route {
+    fn parse(size: [u32; 3], mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let (mut window, mut from, mut to, mut ticks) = (None, None, None, None);
+        while let Some(key) = args.next() {
+            match key.as_str() {
+                "--ford" | "--ford-x" if window.is_none() => {
+                    window = Some((
+                        pair(&mut args)?,
+                        pair(&mut args)?,
+                        usize::from(key == "--ford"),
+                    ));
+                }
+                "--from" if from.is_none() => from = Some(pair(&mut args)?),
+                "--to" if to.is_none() => to = Some(pair(&mut args)?),
+                "--ticks" if ticks.is_none() => {
+                    ticks = Some(
+                        args.next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .filter(|n| (1..=20_000).contains(n))
+                            .ok_or("expected --ticks 1..=20000")?,
+                    );
+                }
+                _ => return Err(USAGE.into()),
+            }
+        }
+        let world = [size[0] as i32, size[2] as i32];
+        let (lo, hi, mut axis) = window.unwrap_or(([0; 2], world, 0));
+        if (0..2).any(|i| lo[i] < 0 || hi[i] > world[i] || lo[i] >= hi[i]) {
+            return Err(format!(
+                "invalid half-open ford {lo:?}..{hi:?} on {world:?}"
+            ));
+        }
+        let (from, to) = match (from, to) {
+            (Some(a), Some(b)) => (a, b),
+            (None, None) if window.is_some() => {
+                let mut a = lo;
+                a[1 - axis] = (lo[1 - axis] + hi[1 - axis]) / 2;
+                let mut b = a;
+                b[axis] = hi[axis] - 1;
+                (a, b)
+            }
+            _ => return Err(USAGE.into()),
+        };
+        if [from, to]
+            .iter()
+            .any(|p| (0..2).any(|i| p[i] < lo[i] || p[i] >= hi[i]))
+        {
+            return Err("both centres must be inside the map and requested ford".into());
+        }
+        let dx = (from[0] - to[0]).abs();
+        let dz = (from[1] - to[1]).abs();
+        if window.is_none() {
+            axis = usize::from(dz > dx);
+        }
+        if (from[axis] - to[axis]).abs() < dx.max(dz).max(1) {
+            return Err("route must advance along the ford axis".into());
+        }
+        Ok(Self {
+            lo,
+            hi,
+            from,
+            to,
+            axis,
+            limit: ticks.unwrap_or(600),
+        })
+    }
+
+    fn progress(self, at: Point) -> i32 {
+        (at[self.axis] - self.from[self.axis])
+            * (self.to[self.axis] - self.from[self.axis]).signum()
+    }
+
+    fn yaw(self) -> u8 {
+        self.axis as u8
+            + if self.to[self.axis] < self.from[self.axis] {
+                2
+            } else {
+                0
+            }
+    }
+
+    // The nominal line chooses a column for the wet checkpoint. Only Move
+    // determines the actual trajectory, which may steer around obstacles.
+    fn on_line(self, at: Point) -> Option<usize> {
+        let t = self.progress(at);
+        let n = self.progress(self.to);
+        let side = 1 - self.axis;
+        if !(0..=n).contains(&t) {
+            return None;
+        }
+        let lane = (self.from[side] * (n - t) + self.to[side] * t + n / 2) / n;
+        (lane == at[side]).then_some(t as usize)
+    }
+}
+
+// The middle of the longest actual crossing, never a dry gap between ponds.
+fn wet_span(line: &[bool]) -> Result<(usize, usize), String> {
+    if line.first() != Some(&false) || line.last() != Some(&false) {
+        return Err("both approaches must start dry".into());
+    }
+    let (mut begin, mut best) = (0, (0, 0));
+    for (i, &wet) in line.iter().enumerate() {
+        if wet {
+            if i + 1 - begin > best.1 - best.0 {
+                best = (begin, i + 1);
+            }
+        } else {
+            begin = i + 1;
+        }
+    }
+    if best.0 == best.1 {
+        return Err("no initial liquid across the requested line".into());
+    }
+    Ok(best)
+}
+
+// Use the same validator as scene construction at both banks. The only
+// vertical adjustment allowed is the actual rise of soil under this body.
+fn bank(map: &mut RangeLayout, id: usize, point: Point) -> Result<[i32; 3], String> {
+    let gates = Validator::default();
+    let [x, z] = point;
+    let (lo, hi) = gates.runtime_bounds(map.units[id].kind, [x, 0, z], map.unit_yaw(id));
+    if [0, 2]
+        .into_iter()
+        .any(|i| lo[i] < 1 || hi[i] >= map.size[i] as i32 - 1)
+    {
+        return Err(format!("vehicle footprint outside world at {point:?}"));
+    }
+    if !(lo[0]..hi[0]).contains(&x) || !(lo[2]..hi[2]).contains(&z) {
+        return Err(format!("vehicle anchor outside its footprint at {point:?}"));
+    }
+    let w = (hi[0] - lo[0]) as u32;
+    let h = (hi[2] - lo[2]) as u32;
+    let cells = RangeTerrain::survey_window(map.clone(), [lo[0] as u32, lo[2] as u32], [w, h])?;
+    let base = cells[((z - lo[2]) as u32 * w + (x - lo[0]) as u32) as usize][0];
+    if base == 0 || cells.iter().any(|c| c[2] > 0) {
+        return Err(format!(
+            "bank {point:?} needs dry soil under the entire vehicle"
+        ));
+    }
+    let top = cells.iter().map(|c| c[0]).max().unwrap();
+    // Bound retries like the stock ford fixture, including highly uneven maps.
+    for y in base..=top.min(base.saturating_add(27)) {
+        map.units[id].at = [x, i32::from(y), z];
+        match gates.validate(map) {
+            Ok(()) => return Ok(map.units[id].at),
+            Err(Rejection::Terrain) => continue,
+            Err(reason) => return Err(format!("bank {point:?}: {reason}")),
+        }
+    }
+    Err(format!(
+        "bank {point:?} intersects terrain or a solid obstacle"
+    ))
+}
+
+// Ground reference from Motion (including the walking crouch). This is
+// liquid at the vehicle centre within the stock ford probe's vertical
+// contact band, not a claim about individual foot voxels or buoyancy.
+#[derive(Debug, PartialEq, Eq)]
+struct Frame {
+    tick: u32,
+    at: [i32; 3],
+    pos: [i64; 3],
+    head: i32,
+    speed: i64,
+    blocked: bool,
+    destination: Option<Point>,
+    liquid: u64,
+    cells: usize,
+    active: usize,
+    mass: u64,
+    absorbed: u64,
+    vapor: u64,
+}
+
+fn frame(sim: &BlastRange, id: usize, route: Route, initial: u64) -> Result<Frame, String> {
+    let unit = sim.units.get(id).ok_or("probe unit missing")?;
+    let m = &unit.motion;
+    let at = m.ground_pos().map(|v| v.to_int_trunc());
+    let [x, y, z] = at;
+    if !unit.status.alive
+        || !(0..sim.size()[1] as i32).contains(&y)
+        || (0..2).any(|i| at[2 * i] < route.lo[i] || at[2 * i] >= route.hi[i])
+    {
+        return Err(format!(
+            "unit lost or centre outside route at t={} {at:?}",
+            sim.tick
+        ));
+    }
+    // A deck over a shallow channel must not register water through a solid.
+    let mut liquid = 0_u64;
+    for h in (y - 4).max(0)..=(y + 2).min(sim.size()[1] as i32 - 1) {
+        let n = sim.water.amount([x as u32, h as u32, z as u32]);
+        if n > 0 && !(h.min(y)..=h.max(y)).any(|k| sim.world.solid(x as u32, k as u32, z as u32)) {
+            liquid += u64::from(n);
+        }
+    }
+    let s = sim.water.stats();
+    if s.units != initial || s.initial_units != initial {
+        return Err(format!(
+            "water balance changed at t={}: {} != {initial}",
+            sim.tick, s.units
+        ));
+    }
+    Ok(Frame {
+        tick: sim.tick,
+        at,
+        pos: m.pos.map(|v| v.raw()),
+        head: m.drive.head,
+        speed: m.drive.vel.raw(),
+        blocked: m.blocked,
+        destination: m.destination,
+        liquid,
+        cells: s.cells,
+        active: s.active,
+        mass: s.units,
+        absorbed: s.absorbed_units,
+        vapor: s.vapor_units,
+    })
+}
+
+fn io_error(error: std::io::Error) -> String {
+    error.to_string()
+}
+
+fn check_output(dir: &Path) -> Result<(), String> {
+    if dir.try_exists().map_err(io_error)? {
+        return Err(format!("choose a new output directory: {}", dir.display()));
+    }
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    for folder in parent.canonicalize().map_err(io_error)?.ancestors() {
+        if folder.join("scene.ron").is_file()
+            && (folder.join("world.json").is_file()
+                || folder.join("source/base.ron").is_file()
+                || (folder.join("plan.json").is_file() && folder.join("surface").is_dir()))
+        {
+            return Err("keep proof files outside the published map".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn run(
+    kind: Kind,
+    dir: &Path,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(), String> {
+    let path = args.next().ok_or(USAGE)?;
+    check_output(dir)?;
+    let raw = RangeLayout::from_ron(&fs::read_to_string(&path).map_err(io_error)?)?;
+    let route = Route::parse(raw.size, args)?;
+    let editor = RangeEditor::from_ron(include_str!("../../../../data/range-editor.ron"))?;
+    let ground = raw.ground_level.max(FLOOR + editor.subsoil_units);
+    let mut map = raw.with_ground_level(ground)?;
+    if map.allow_overlap {
+        return Err("overlap-enabled laboratories cannot prove placement".into());
+    }
+    let key = modding::ground_survey::terrain_key(&map);
+    let seed_cells = map.authored_water_cells();
+    let battle = map.battle;
+    let id = map.units.len();
+    // Freeze existing default headings before switching to free-control mode.
+    map.unit_yaws = (0..id).map(|i| map.unit_yaw(i)).collect();
+    map.battle = true;
+    map.units.push(RangeUnitDef {
+        kind,
+        allied: true,
+        at: [0; 3],
+        weapon: None,
+    });
+    map.unit_yaws.push(route.yaw());
+    let axis = 2 * route.axis;
+    let (lo, hi) = Validator::default().runtime_bounds(kind, [0; 3], route.yaw());
+    if route.progress(route.to) < hi[axis] - lo[axis] {
+        return Err("route shorter than the vehicle".into());
+    }
+    let goal = bank(&mut map, id, route.to)?;
+    let start = bank(&mut map, id, route.from)?;
+    if modding::ground_survey::terrain_key(&map) != key || map.authored_water_cells() != seed_cells
+    {
+        return Err("fixture changed authored terrain or water boxes".into());
+    }
+    let mut sim = BlastRange::with_layout(fixture::config(), map)?;
+    serial(&mut sim);
+    Validator::default()
+        .runtime(&sim, kind, goal, route.yaw())
+        .map_err(|reason| format!("exit occupied in initialized world: {reason}"))?;
+    let initial = sim.water.stats().initial_units;
+    let mut line = vec![false; route.progress(route.to) as usize + 1];
+    let mut free = 0_u64;
+    for ([x, _, z], n) in sim.water.cells() {
+        free += u64::from(n);
+        if let Some(i) = route.on_line([x as i32, z as i32]) {
+            line[i] |= n > 0;
+        }
+    }
+    if initial == 0 || initial != free {
+        return Err(format!(
+            "no seeded water or inconsistent ledger {free}/{initial}"
+        ));
+    }
+    let (a, b) = wet_span(&line)?;
+    let centre = ((a + b) / 2) as i32;
+    println!(
+        "scene={path:?} terrain={key:016x} ground={ground} original_battle={battle} \
+              probe={id}:{kind:?} start={start:?} goal={goal:?} route={route:?} \
+              seeded_span_dm={a}..{b} seed_boxes_dm3={seed_cells} initial_units={initial}"
+    );
+    sim.start_free_control()?;
+    if sim.tick != 0
+        || sim.units.get(id).is_none_or(|u| {
+            u.kind != kind || u.motion.ground_pos().map(|v| v.to_int_trunc()) != start
+        })
+        || !sim.battle_order(id, Order::Move, Some(route.to))
+    {
+        return Err("probe not at requested spawn or Move refused".into());
+    }
+    let radius = sim.units[id].motion.arrival.max(1) + 1;
+    if a as i32 <= radius || route.progress(route.to) - (b as i32 - 1) <= radius {
+        return Err("dry approaches shorter than the arrival tolerance".into());
+    }
+    fs::create_dir(dir).map_err(io_error)?;
+    let file = dir.join("wet.bin");
+    let mut log = BufWriter::new(fs::File::create(dir.join("contact.csv")).map_err(io_error)?);
+    writeln!(
+        log,
+        "tick,x,ground_y,z,speed_raw,blocked,near_liquid,mass,cells,active,absorbed,vapor"
+    )
+    .map_err(io_error)?;
+    let mut rows = Vec::new();
+    let mut mid = None;
+    let mut first = None;
+    let mut last = 0;
+    let mut wet = 0;
+    let mut reached = false;
+    for tick in 0..=route.limit {
+        if tick != 0 {
+            sim.step();
+        }
+        let row = frame(&sim, id, route, initial)?;
+        let [x, y, z] = row.at;
+        writeln!(
+            log,
+            "{tick},{x},{y},{z},{},{},{},{},{},{},{},{}",
+            row.speed,
+            u8::from(row.blocked),
+            row.liquid,
+            row.mass,
+            row.cells,
+            row.active,
+            row.absorbed,
+            row.vapor
+        )
+        .map_err(io_error)?;
+        if row.tick != tick || (tick == 0 && row.liquid > 0) {
+            return Err(format!("invalid clock or wet spawn {row:?}"));
+        }
+        if row.liquid > 0 {
+            let progress = route.progress([x, z]);
+            first.get_or_insert(tick);
+            last = tick;
+            wet += 1;
+            if mid.is_none() && wet > 1 && (centre..b as i32).contains(&progress) {
+                fs::write(&file, sim.snapshot()).map_err(io_error)?;
+                mid = Some(tick);
+            }
+        }
+        // No destination clearing by the probe. Require the original goal
+        // within the vehicle's own arrival radius plus integer quantization.
+        reached = row.liquid == 0
+            && (x - route.to[0]).abs() <= radius
+            && (z - route.to[1]).abs() <= radius;
+        rows.push(row);
+        if reached {
+            break;
+        }
+    }
+    log.flush().map_err(io_error)?;
+    let end = sim.tick;
+    let (entry, mid) = first
+        .zip(mid)
+        .filter(|&(entry, save)| {
+            reached
+                && entry < save
+                && save < last
+                && rows[save as usize - 1].liquid > 0
+                && rows[save as usize + 1].liquid > 0
+        })
+        .ok_or_else(|| {
+            format!(
+                "incomplete crossing: reached={reached} first={first:?} mid={mid:?} \
+                              last={last} wet={wet} end={end} at={:?}",
+                rows.last().unwrap().at
+            )
+        })?;
+    let tail = sim.state_hash();
+    drop(sim);
+
+    // Read back the actual wet save. Resume its order without reissuing it.
+    let bytes = fs::read(&file).map_err(io_error)?;
+    let mut replay = BlastRange::restore(fixture::config(), &bytes).ok_or("wet save rejected")?;
+    if replay.tick != mid || replay.snapshot() != bytes {
+        return Err("wet save changed on restore".into());
+    }
+    drop(bytes);
+    serial(&mut replay);
+    for expected in &rows[mid as usize..] {
+        if expected.tick != mid {
+            replay.step();
+        }
+        let got = frame(&replay, id, route, initial)?;
+        if &got != expected {
+            return Err(format!(
+                "first divergence expected={expected:?} restored={got:?}"
+            ));
+        }
+    }
+    if replay.state_hash() != tail {
+        return Err("final full state diverged after wet restore".into());
+    }
+    let result = format!(
+        "{kind:?} terrain={key:016x} start={start:?} goal={goal:?} \
+        entered={} wet_save={mid} last_wet={last} wet_ticks={wet} arrived={end} \
+        units={initial} restored_tail={tail:016x} workers=1\n",
+        entry
+    );
+    fs::write(dir.join("verified.txt"), &result).map_err(io_error)?;
+    print!("{result}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(args: &str) -> Result<Route, String> {
+        Route::parse([384, 256, 512], args.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn ford_uses_half_open_ground_windows_and_positive_z_heading() {
+        let path = route("--ford 48 80 144 280").unwrap();
+        assert_eq!((path.from, path.to, path.yaw()), ([96, 80], [96, 279], 1));
+        assert_eq!(path.on_line([96, 200]), Some(120));
+        assert_eq!(path.on_line([97, 200]), None);
+        let reverse = route("--ford-x 48 80 344 280 --from 320 220 --to 70 120").unwrap();
+        assert_eq!((reverse.yaw(), reverse.on_line([195, 170])), (2, Some(125)));
+        assert_eq!(reverse.on_line([321, 220]), None);
+        assert_eq!(route("--from 10 200 --to 60 20").unwrap().yaw(), 3);
+        assert_eq!(route("--ford-x 20 110 280 210").unwrap().yaw(), 0);
+    }
+
+    #[test]
+    fn malformed_or_unsafe_routes_fail_before_world_construction() {
+        for args in [
+            "",
+            "--from 1 2",
+            "--from 10 10 --to 10 10",
+            "--from -1 1 --to 10 50",
+            "--ford 0 0 385 512",
+            "--ford 0 0 30 0",
+            "--ford 0 0 120 220 --ticks 0",
+            "--ford 0 0 120 220 --ticks 20001",
+            "--ford 0 0 120 220 --ticks 2 --ticks 4",
+            "--ford 0 0 120 220 --from 30 40 --to 120 215",
+            "--ford 0 0 120 220 --from 30 40 --to 110 41",
+            "--from 0 0 --to 2147483647 -2147483648",
+        ] {
+            assert!(route(args).is_err(), "{args}");
+        }
+    }
+
+    #[test]
+    fn seed_midpoint_never_lands_between_two_pools() {
+        assert!(wet_span(&[false; 6]).is_err());
+        assert!(wet_span(&[true, true, false]).is_err());
+        assert!(wet_span(&[false, true]).is_err());
+        assert_eq!(
+            wet_span(&[false, true, false, false, true, true, true, false]).unwrap(),
+            (4, 7)
+        );
+    }
+}
