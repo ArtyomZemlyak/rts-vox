@@ -227,10 +227,27 @@ fn sample_of(l: Look, f: Finish, u: f32, v: f32) -> Sample {
             let scratches = ((u * 24.0 + broad * 0.25).rem_euclid(1.0) - 0.5).abs();
             let scratch = (1.0 - smoothstep(0.0, 0.045, scratches)) * (med - 0.58).max(0.0) * 2.4;
 
+            // The dark coating scatters skylight. Rubbed machine edges
+            // show more substrate and a narrower reflection. Derive both
+            // from the existing relief, including on detached fragments.
+            let coated = matches!(l, Look::Base | Look::Diorama);
+            let wear = if coated {
+                (ridge * (0.40 + 0.60 * med) + scratch * 0.8 + riv_h.max(0.0) * 0.5)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let patina = if coated {
+                (broad - 0.5) * 0.14 + (p.id - 0.5) * 0.085
+            } else {
+                0.0
+            };
             let val = (0.92 + (broad - 0.5) * 0.08 + (lathe - 0.5) * 0.05 - groove * 0.24
                 + ridge * 0.075
                 + scratch * 0.09
-                - oil * 0.045)
+                - oil * 0.045
+                + patina
+                + wear * 0.045)
                 .clamp(0.55, 1.0);
             let albedo = [
                 (val * 0.985).clamp(0.52, 1.0),
@@ -239,8 +256,9 @@ fn sample_of(l: Look, f: Finish, u: f32, v: f32) -> Sample {
             ];
             let ao_loss = (groove * 0.52 + riv_ao * 0.9 + (1.0 - mill) * 0.04).clamp(0.0, 0.60);
             let d_rough = (lathe - 0.5) * 0.12 + groove * 0.18 - oil * 0.11 - ridge * 0.08
-                - scratch * 0.10;
-            let d_metal = ridge * 0.05 + scratch * 0.05 - groove * 0.12 - oil * 0.06;
+                - scratch * 0.10 - wear * 0.10 + patina * 0.34;
+            let d_metal = ridge * 0.05 + scratch * 0.05 - groove * 0.12 - oil * 0.06
+                + wear * 0.43;
             let height = (lathe - 0.5) * 2.6 + (mill - 0.5) * 1.1 + (broad - 0.5) * 2.0
                 - groove * 5.2
                 + ridge * 1.2
@@ -848,6 +866,29 @@ mod tests {
 
         let (optic_xy, _, _) = stats(Finish::Optic);
         assert!(optic_xy < 0.03, "Optic lens should remain sleek: {optic_xy:.4}");
+    }
+
+    #[test]
+    fn oxide_retains_diffuse_fill_and_polished_rims_in_both_physical_looks() {
+        for l in [Look::Base, Look::Diorama] {
+            let mut body = 0;
+            let mut worn = 0;
+            for y in 0..128 {
+                for x in 0..64 {
+                    let u = (x as f32 + 0.5) / 64.0;
+                    let v = (y as f32 + 0.5) / 128.0;
+                    let s = sample_of(l, Finish::Gun, u, v);
+                    if s.metal < 0.10 && s.ao > 0.8 && s.albedo[1] > 0.76 {
+                        body += 1;
+                    }
+                    if s.metal > 0.26 && s.rough < 0.35 && s.albedo[1] > 0.90 {
+                        worn += 1;
+                    }
+                }
+            }
+            assert!(body > 4096, "{l:?} lost broad diffuse response: {body}");
+            assert!(worn > 32 && worn < body / 2, "{l:?} polished area: {worn}");
+        }
     }
 
     #[test]

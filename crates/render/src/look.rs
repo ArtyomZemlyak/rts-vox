@@ -907,6 +907,10 @@ pub fn finish_srgb(f: Finish, tint: [f32; 3]) -> [f32; 3] {
         Finish::Alloy => [0.76, 0.78, 0.81],
         Finish::Slate => [0.29, 0.35, 0.41],
         Finish::Iris => [0.38, 0.16, 0.67],
+        // Blued steel keeps an oxide layer over the conductor. Under fill
+        // light a nearly black, almost fully metallic lobe loses even the
+        // receiver grooves. Leave the stylised palettes independent.
+        Finish::Gun if matches!(active(), Look::Base | Look::Diorama) => [0.26, 0.28, 0.30],
         Finish::Gun => [0.18, 0.18, 0.20],
         Finish::Optic => [0.88, 0.92, 0.96],
         // Резина чуть теплее стали и заметно темнее краски: трак
@@ -948,7 +952,7 @@ pub fn finish_surface(f: Finish) -> (f32, f32) {
 pub fn finish_surface_of(l: Look, f: Finish) -> (f32, f32) {
     match (l, f) {
         (Look::Base, Finish::Plate) => (0.48, 0.12),
-        (Look::Base, Finish::Gun) => (0.26, 0.96),
+        (Look::Base, Finish::Gun) => (0.37, 0.04),
         // Полный ноль шероховатости даёт блик в один пиксель, который
         // мерцает на движении; 0.07 — гладко, но уже без мерцания.
         (Look::Base, Finish::Optic) => (0.07, 0.00),
@@ -968,7 +972,7 @@ pub fn finish_surface_of(l: Look, f: Finish) -> (f32, f32) {
         // Диорама: краски на модели больше, металла на краске меньше —
         // сатиновая эмаль читается диэлектриком против голой стали и стволов.
         (Look::Diorama, Finish::Plate) => (0.52, 0.10),
-        (Look::Diorama, Finish::Gun) => (0.30, 0.94),
+        (Look::Diorama, Finish::Gun) => (0.41, 0.05),
         (Look::Diorama, Finish::Optic) => (0.06, 0.00),
         (Look::Diorama, Finish::Rubber) => (0.94, 0.00),
         (Look::Diorama, Finish::Core) => (0.42, 0.00),
