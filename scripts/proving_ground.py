@@ -15,8 +15,10 @@ from tempfile import TemporaryDirectory
 import zlib
 
 if __package__:
+    from .world_recipes import field_parts
     from . import world_kit as kit, range_cliffs as cliffs, range_foreland as foreland, range_headland as headland
 else:
+    from world_recipes import field_parts
     import world_kit as kit
     import range_cliffs as cliffs
     import range_foreland as foreland
@@ -809,73 +811,32 @@ def water_boxes(field, basin):
 
 def structures(field):
     blocks, owners = [], {}
+    parts = field_parts.catalog()
 
-    def add(kind, material, x, y, z, u, v, w):
-        if kind:
-            owners.setdefault(kind, []).append(len(blocks))
-        blocks.append([x, GROUND+y, z, u, GROUND+v, w, material])
+    def place(part, x, z, grade=GROUND):
+        for row in field_parts.stamp(part, x, z, grade):
+            if row[7]:
+                owners.setdefault(row[7], []).append(len(blocks))
+            blocks.append(row[:7])
 
-    # Flush concrete pours with 100 mm joints and one painted guide per bay.
-    # Individual slabs keep damage local. Leave a transverse service aisle.
+    # Pad and divider centres. Keep a transverse service aisle.
     for x in (5400, 5560, 5720):
-        for z in range(3460, 3688, 76):
-            add("stone", 2, x-72,-5,z, x-19,0,z+75)
-            add("deck", 2, x-18,-5,z, x+18,0,z+75)
-            add("stone", 2, x+19,-5,z, x+72,0,z+75)
-    for x in (5320,5480,5640,5800):
-        add("wall_plain", 2, x-6,0,3578, x+6,23,3688)
-        add("frame", 3, x-7,23,3577, x+7,26,3689)
-
-    # Armoured faceplates over hollow casemates with a stepped concrete cap.
-    for x, z in ((5400,4030), (5560,4140), (5720,4210)):
-        add("wall_plain", 2, x-48,0,z, x+48,38,z+66)
-        add("", 0, x-38,4,z+10, x+38,38,z+56)
-        add("door", 3, x-24,4,z-5, x+24,32,z)
-        add("frame", 3, x-33,32,z-7, x+33,36,z)
-        add("stone", 2, x-53,38,z-6, x+53,47,z+70)
-        add("stone", 2, x-45,47,z+2, x+45,51,z+62)
-        for dx in (-55,47):
-            add("pier", 2, x+dx,0,z-18, x+dx+8,27,z+4)
-
-    # West observation depot, glazed lantern, roof equipment and aerial.
-    add("masonry", 2, 5150,0,3690, 5250,65,3820)
-    add("", 0, 5157,4,3697, 5243,62,3813)
-    add("door", 3, 5178,0,3687, 5206,36,3690)
-    add("zinc", 3, 5144,65,3684, 5256,71,3826)
-    add("wall_plain", 2, 5166,71,3740, 5234,106,3808)
-    add("frame", 3, 5156,106,3730, 5244,111,3818)
-    add("window", 4, 5160,111,3734, 5240,135,3814)
-    add("zinc", 3, 5152,135,3726, 5248,141,3822)
-    add("rail", 3, 5170,141,3800, 5174,182,3804)
-    add("frame", 3, 5160,170,3799, 5184,173,3805)
-
-    # Staggered sheds, open south portals, standing-seam roofs and clerestories.
-    for x, z, h in ((5900,3750,72), (6120,3830,58)):
-        add("deck", 2, x-6,-4,z-124, x+174,0,z+154)
-        add("hangar", 3, x,0,z, x+168,h,z+148)
-        add("", 0, x+6,0,z+6, x+162,h,z+142)
-        add("", 0, x+42,0,z, x+126,46,z+6)
-        add("frame", 3, x+36,46,z-4, x+132,52,z)
-        for dx in (36,126):
-            add("frame", 3, x+dx,0,z-4, x+dx+6,46,z)
-        add("window", 4, x+12,h-6,z-2, x+156,h-1,z)
-        for i in range(3):
-            add("zinc", 3, x-5+24*i,h+6*i,z-6, x+173-24*i,h+6*i+6,z+154)
-    for x, z in ((5860,3570), (6180,3580), (6290,3660)):
-        add("wall_plain", 2, x,0,z, x+72,25,z+10)
-        add("rail", 3, x,25,z, x+72,28,z+10)
+        for z in (3497, 3573, 3649):
+            place(parts["field_firing_pad"], x, z)
+    for x in (5320, 5480, 5640, 5800):
+        place(parts["field_range_wall"], x, 3633)
+    for x, z in ((5400, 4056), (5560, 4166), (5720, 4236)):
+        place(parts["field_casemate"], x, z)
+    place(parts["field_watchtower"], 5200, 3755)
+    place(parts["field_hangar_high"], 5984, 3765)
+    place(parts["field_hangar_low"], 6204, 3845)
+    for x, z in ((5896, 3575), (6216, 3585), (6326, 3665)):
+        place(parts["field_wall"], x, z)
 
     for basin in BASINS:
         blocks.extend(list(box) for box in water_boxes(field, basin))
     for x, z, h in GROVES:
-        foot = surface_y(field, x, z) - GROUND
-        stem = foot + h*4//10
-        radius = h*27//100
-        add("pine", 5, x-2,foot,z-2, x+2,stem,z+2)
-        for low, high, r in ((stem,foot+h*7//10,radius),
-                             (foot+h*7//10,foot+h*9//10,radius*4//5),
-                             (foot+h*9//10,foot+h,radius//2)):
-            add("pine", 4, x-r,low,z-r, x+r,high,z+r)
+        place(field_parts.pine(h), x, z, surface_y(field, x, z))
     return blocks, owners
 
 
