@@ -388,9 +388,7 @@ def build():
     for i in range(4):
         key = "masonry_windows" + (f"_{i}" if i else "")
         parts.append((key, .3, .25, 8, 2, glazing(i)))
-    for form, family in enumerate(("pine", "range_fir", "range_veteran")):
-        for lod, suffix in enumerate(("", "_mid", "_far")):
-            parts.append((family + suffix, .93, 0, 6, 1, conifers.pine(lod, form)))
+    parts.extend(conifers.modules())
     for name, seed, weeping in (("range_ash", 594, False), ("range_birch", 714, True)):
         bark, leaves = deciduous(seed, weeping)
         parts.append((name + "_bark", .88, 0, 5, 0, bark))

@@ -479,10 +479,38 @@ struct LibraryAsset {
 
 type AssetsByName = BTreeMap<String, LibraryAsset>;
 
-const PINE_FORMS: [[&str; 3]; 3] = [
-    ["pine", "pine_mid", "pine_far"],
-    ["range_fir", "range_fir_mid", "range_fir_far"],
-    ["range_veteran", "range_veteran_mid", "range_veteran_far"],
+/// Geometry pairs share an origin and transform. Only the closest crown has
+/// solid secondary growth. Mid and far forms keep the inexpensive shared bole.
+struct Conifer {
+    crown: [&'static str; 3],
+    limbs: &'static str,
+}
+
+const CONIFERS: [Conifer; 6] = [
+    Conifer {
+        crown: ["pine", "pine_mid", "pine_far"],
+        limbs: "pine_limbs",
+    },
+    Conifer {
+        crown: ["range_fir", "range_fir_mid", "range_fir_far"],
+        limbs: "range_fir_limbs",
+    },
+    Conifer {
+        crown: ["range_veteran", "range_veteran_mid", "range_veteran_far"],
+        limbs: "range_veteran_limbs",
+    },
+    Conifer {
+        crown: ["pine_edge", "pine_edge_mid", "pine_edge_far"],
+        limbs: "pine_edge_limbs",
+    },
+    Conifer {
+        crown: ["range_fir_edge", "range_fir_edge_mid", "range_fir_edge_far"],
+        limbs: "range_fir_edge_limbs",
+    },
+    Conifer {
+        crown: ["range_veteran_edge", "range_veteran_edge_mid", "range_veteran_edge_far"],
+        limbs: "range_veteran_edge_limbs",
+    },
 ];
 
 /// Nearby trees often share a crown habit, but a stand is not a monoculture.
@@ -501,9 +529,37 @@ fn conifer_form(root: Vec3) -> usize {
     }
 }
 
+fn conifer_style(library: &AssetsByName, root: Vec3) -> &'static Conifer {
+    let species = conifer_form(root);
+    let key = (root.x.floor() as u32).rotate_left(16) ^ root.z.floor() as u32;
+    let edge = &CONIFERS[species + 3];
+    if mix32(key ^ 0x65f8_2ab3) & 1 != 0 && library.contains_key(edge.crown[0]) {
+        edge
+    } else if library.contains_key(CONIFERS[species].crown[0]) {
+        &CONIFERS[species]
+    } else {
+        &CONIFERS[0]
+    }
+}
+
 fn conifer_at(library: &AssetsByName, root: Vec3, lod: usize) -> Option<&LibraryAsset> {
-    library.get(PINE_FORMS[conifer_form(root)][lod])
-        .or_else(|| library.get(PINE_FORMS[0][lod]))
+    library.get(conifer_style(library, root).crown[lod])
+        .or_else(|| library.get(CONIFERS[0].crown[lod]))
+}
+
+fn tree_budget(library: &pack::Library) -> [usize; 3] {
+    let mut price = pack::pine_lod_triangles(library);
+    let triangles = |name: &str| library.get(name).map_or(0, |e| pack::mesh_triangles(&e.mesh));
+    // The trunk is present even at the cheapest level. Only pay for the
+    // additional solid branches when the matching crown is promoted.
+    let base = triangles("pine_trunk");
+    for tree in &CONIFERS {
+        for (lod, &name) in tree.crown.iter().enumerate() {
+            let extra = if lod == 0 { triangles(tree.limbs).saturating_sub(base) } else { 0 };
+            price[lod] = price[lod].max(triangles(name) + extra);
+        }
+    }
+    price
 }
 
 /// Decide at library load, so spawning a tree directly at a coarser LOD and
@@ -671,6 +727,8 @@ pub(super) struct Plant {
     base_scale: Vec3,
     lod: usize,
     pine: bool,
+    // Set only for the owner of a stem with near-field branches.
+    stem: Option<Entity>,
     trunk: bool,
     rigid: bool,
     wind_tick: i32,
@@ -1328,18 +1386,6 @@ fn spawn_instances(
             entity.insert(bevy::light::NotShadowCaster);
         }
         let is_boulder = i.kind.starts_with("boulder");
-        if is_boulder || bark.is_some() || matches!(i.kind.as_str(), "grass" | "shrub") {
-            entity.insert(Plant {
-                rest: i.pose.rotation,
-                base_scale,
-                lod: initial_lod,
-                pine: is_pine,
-                trunk: false,
-                rigid: is_boulder,
-                wind_tick: i32::MIN,
-            });
-            PLANT_SPAWN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         // Pair `wall` and `masonry` bays with synthesized `WindowInterior` casement panes
         // as a child entity so transforms, damage teardown, and F3 voxel toggles stay in lockstep.
         if let Some(win_asset) =
@@ -1370,14 +1416,22 @@ fn spawn_instances(
                 }
             });
         }
-        out_entities.push(entity.id());
+        let owner = entity.id();
+        out_entities.push(owner);
+        let mut stem = None;
 
         // Pair alpha-masked pine crowns with the opaque solid `pine_trunk` at the exact same base transform & slot.
         if let Some(name) = bark {
             if let Some(trunk) = library.get(name) {
+                let limbs = if is_pine {
+                    library.get(conifer_style(library, i.pose.translation).limbs)
+                } else {
+                    None
+                };
+                let timber = if initial_lod == 0 { limbs.unwrap_or(trunk) } else { trunk };
                 let mut trunk_entity = commands.spawn((
                     WorldProp,
-                    Mesh3d(trunk.mesh.clone()),
+                    Mesh3d(timber.mesh.clone()),
                     MeshMaterial3d(trunk.material.clone()),
                     i.pose,
                     Visibility::Inherited,
@@ -1386,6 +1440,7 @@ fn spawn_instances(
                         base_scale,
                         lod: 0,
                         pine: false,
+                        stem: None,
                         trunk: true,
                         rigid: false,
                         wind_tick: i32::MIN,
@@ -1394,8 +1449,24 @@ fn spawn_instances(
                 if !trunk.cast_shadow {
                     trunk_entity.insert(bevy::light::NotShadowCaster);
                 }
+                if limbs.is_some() {
+                    stem = Some(trunk_entity.id());
+                }
                 out_entities.push(trunk_entity.id());
             }
+        }
+        if is_boulder || bark.is_some() || matches!(i.kind.as_str(), "grass" | "shrub") {
+            commands.entity(owner).insert(Plant {
+                rest: i.pose.rotation,
+                base_scale,
+                lod: initial_lod,
+                pine: is_pine,
+                stem,
+                trunk: false,
+                rigid: is_boulder,
+                wind_tick: i32::MIN,
+            });
+            PLANT_SPAWN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -3037,10 +3108,12 @@ pub(super) fn publish(
                 let arm = bark_map(include_bytes!(
                     "../../../../../data/asset-studio/world/range-bark-arm.rgba"
                 ), false);
-                for name in ["range_ash_bark", "range_birch_bark", "pine_trunk", "pine_stump"] {
+                for name in ["range_ash_bark", "range_birch_bark", "pine_trunk", "pine_stump"]
+                    .into_iter().chain(CONIFERS.iter().map(|tree| tree.limbs))
+                {
                     let Some(entry) = lib.get_mut(name) else { continue };
                     let mat = &mut entry.material;
-                    mat.base_color = if name.starts_with("pine_") {
+                    mat.base_color = if name.starts_with("pine_") || name.ends_with("_limbs") {
                         Color::srgb(0.57, 0.48, 0.43)
                     } else {
                         Color::srgb(0.78, 0.75, 0.71)
@@ -3075,15 +3148,7 @@ pub(super) fn publish(
                 }
             }
         }
-        batch.pine_tris = pack::pine_lod_triangles(&lib);
-        for names in &PINE_FORMS[1..] {
-            for (lod, &name) in names.iter().enumerate() {
-                if let Some(entry) = lib.get(name) {
-                    batch.pine_tris[lod] =
-                        batch.pine_tris[lod].max(pack::mesh_triangles(&entry.mesh));
-                }
-            }
-        }
+        batch.pine_tris = tree_budget(&lib);
         batch.last_mood = Some(active_mood);
         let shared_window_mat = lib
             .get("window")
@@ -3110,7 +3175,7 @@ pub(super) fn publish(
                 entry.material.reflectance = 0.72;
             }
             let is_foliage = pack::is_woodland_foliage_kind(&k)
-                || PINE_FORMS[1..].iter().any(|form| form.contains(&k.as_str()));
+                || CONIFERS[1..].iter().any(|tree| tree.crown.contains(&k.as_str()));
             let foliage_tones = if matches!(k.as_str(), "range_ash" | "range_birch")
                 || (range && k == "shrub")
             {
@@ -3989,6 +4054,7 @@ pub(super) fn animate(
 
     let mut near_used = 0usize;
     let mut mid_used = 0usize;
+    let mut stem_changes = Vec::new();
 
     for (entity, mut plant, mut pose, mut mesh, mat_opt, mut visibility) in &mut plants {
         let pixels = pixels_at(pose.translation, plant.base_scale.x);
@@ -4027,6 +4093,18 @@ pub(super) fn animate(
                         } else {
                             asset.material.clone()
                         };
+                    }
+                    // Reuse the final decision including any budget demotion. Stem entities
+                    // may be visited first, and must never inherit the leaf scale boost.
+                    if let Some(stem) = plant.stem.filter(|_| (plant.lod == 0) != (lod == 0)) {
+                        let name = if lod == 0 {
+                            conifer_style(&batch.library, pose.translation).limbs
+                        } else {
+                            "pine_trunk"
+                        };
+                        if let Some(wood) = batch.library.get(name) {
+                            stem_changes.push((stem, wood.mesh.clone()));
+                        }
                     }
                     // Apply lateral XZ canopy fullness boost on mid/far LOD crowns while keeping
                     // vertical height and paired opaque `pine_trunk` dimensions unchanged.
@@ -4078,6 +4156,11 @@ pub(super) fn animate(
         if pose.rotation.dot(rotation).abs() < wind_cos_thresh(pixels) {
             plant.wind_tick = wind_tick;
             pose.rotation = rotation;
+        }
+    }
+    for (stem, handle) in stem_changes {
+        if let Ok((_, _, _, mut mesh, _, _)) = plants.get_mut(stem) {
+            mesh.0 = handle;
         }
     }
     anim_cache.lod_key = Some(cur_lod_key);
@@ -4476,6 +4559,7 @@ mod tests {
                     base_scale: Vec3::new(12., 28., 12.),
                     lod: 0,
                     pine: true,
+                    stem: None,
                     trunk: false,
                     rigid: false,
                     wind_tick: i32::MIN,
@@ -4958,29 +5042,42 @@ mod tests {
         let mut pack = pack::decode(include_bytes!(
             "../../../../../data/asset-studio/world/range-industrial.bin"
         )).unwrap();
-        for name in PINE_FORMS.into_iter().flatten() {
-            let item = pack.remove(name).unwrap();
-            library.insert(name.into(), LibraryAsset {
-                mesh: meshes.add(item.mesh), material: Handle::default(), foliage_tones: None,
-                arch_variants: None, cast_shadow: item.cast_shadow, is_window: false,
-            });
+        let prices = tree_budget(&pack);
+        assert!(prices[0] > prices[1] && prices[1] > prices[2]);
+        for tree in &CONIFERS {
+            let wood = &pack[tree.limbs];
+            assert!(wood.cast_shadow && matches!(wood.material.alpha_mode, AlphaMode::Opaque));
+            assert!(pack::mesh_triangles(&wood.mesh) > 96);
+            for (lod, &name) in tree.crown.iter().enumerate() {
+                let extra = if lod == 0 { pack::mesh_triangles(&wood.mesh) } else { 0 };
+                assert!(pack::mesh_triangles(&pack[name].mesh) + extra <= prices[lod]);
+            }
+            for name in tree.crown.into_iter().chain([tree.limbs]) {
+                let item = pack.remove(name).unwrap();
+                library.insert(name.into(), LibraryAsset {
+                    mesh: meshes.add(item.mesh), material: Handle::default(), foliage_tones: None,
+                    arch_variants: None, cast_shadow: item.cast_shadow, is_window: false,
+                });
+            }
         }
-        let mut counts = [0; 3];
-        for i in 0..400 {
+        let mut counts = [0; 6];
+        for i in 0..600 {
             let root = Vec3::new((i*37) as f32, 217., (i*23) as f32);
-            let form = conifer_form(root);
-            counts[form] += 1;
+            let tree = conifer_style(&library, root);
+            let kind = CONIFERS.iter().position(|t| t.limbs == tree.limbs).unwrap();
+            assert_eq!(kind % 3, conifer_form(root));
+            counts[kind] += 1;
             for lod in 0..=2 {
                 let crown = conifer_at(&library, root + Vec3::Y*4., lod).unwrap();
-                assert_eq!(library[PINE_FORMS[form][lod]].mesh, crown.mesh);
+                assert_eq!(library[tree.crown[lod]].mesh, crown.mesh);
                 assert!(crown.cast_shadow);
             }
         }
-        assert!(counts.into_iter().all(|n| n > 40));
-        library.retain(|name, _| name.starts_with("pine"));
+        assert!(counts.into_iter().all(|n| n > 25));
+        library.retain(|name, _| CONIFERS[0].crown.contains(&name.as_str()));
         for lod in 0..=2 {
             let fallback = conifer_at(&library, Vec3::new(415., 20., 504.), lod).unwrap();
-            assert_eq!(fallback.mesh, library[PINE_FORMS[0][lod]].mesh);
+            assert_eq!(fallback.mesh, library[CONIFERS[0].crown[lod]].mesh);
         }
     }
 
@@ -5040,9 +5137,10 @@ mod tests {
                 bevy::asset::RenderAssetUsages::default(),
             ))
         };
-        let (m_pine, m_mid, m_far, m_trunk) = {
+        let (m_pine, m_mid, m_far, m_trunk, m_limbs) = {
             let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
             (
+                mk_mesh(&mut meshes),
                 mk_mesh(&mut meshes),
                 mk_mesh(&mut meshes),
                 mk_mesh(&mut meshes),
@@ -5077,6 +5175,11 @@ mod tests {
                     },
                 );
             }
+            if range {
+                let mut branches = batch.library["pine_trunk"].clone();
+                branches.mesh = m_limbs.clone();
+                batch.library.insert("pine_limbs".into(), branches);
+            }
         }
 
         // Spawn pine via `spawn_instances` -> MUST produce paired crown + trunk with identical pose!
@@ -5097,6 +5200,9 @@ mod tests {
         app.world_mut().flush();
         assert_eq!(spawned.len(), 2, "expected paired pine crown + pine_trunk");
         let (crown, trunk) = (spawned[0], spawned[1]);
+        let near_wood = if range { &m_limbs } else { &m_trunk };
+        assert_eq!(&app.world().get::<Mesh3d>(trunk).unwrap().0, near_wood);
+        assert_eq!(app.world().get::<Plant>(crown).unwrap().stem, range.then_some(trunk));
         assert_eq!(
             *app.world().get::<Transform>(crown).unwrap(),
             *app.world().get::<Transform>(trunk).unwrap()
@@ -5119,6 +5225,7 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 1);
         assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_mid);
+        assert_eq!(&app.world().get::<Mesh3d>(trunk).unwrap().0, &m_trunk);
         assert_eq!(app.world().get::<bevy::light::NotShadowCaster>(crown).is_none(), range);
         let mid_scale = app.world().get::<Transform>(crown).unwrap().scale;
         assert!((mid_scale.x - 12.0 * pine_lod_xz_boost(1)).abs() < 1e-4);
@@ -5136,6 +5243,7 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 2);
         assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_far);
+        assert_eq!(&app.world().get::<Mesh3d>(trunk).unwrap().0, &m_trunk);
         let far_scale = app.world().get::<Transform>(crown).unwrap().scale;
         assert!((far_scale.x - 12.0 * pine_lod_xz_boost(2)).abs() < 1e-4);
         assert!((far_scale.y - 28.0).abs() < 1e-4);
@@ -5165,6 +5273,7 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 0);
         assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_pine);
+        assert_eq!(&app.world().get::<Mesh3d>(trunk).unwrap().0, near_wood);
         assert_eq!(
             app.world().get::<Transform>(crown).unwrap().scale,
             Vec3::new(12.0, 28.0, 12.0),

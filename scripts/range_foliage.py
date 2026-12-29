@@ -317,7 +317,7 @@ def products(home):
         floor.paste(region.resize((248,498), Image.Resampling.LANCZOS), (256*i+4,519))
     for name,img in (("range-leaves",branch(leafs,93151)), ("range-scrub",scrub),
                      ("range-meadow",floor), ("range-pines",atlas["ponderosa"]),
-                     ("range-needles",atlas["boughs"])):
+                     ("range-needles",atlas["highland"])):
         # Needles and the open undersides of old pines have very different
         # fill ratios. A dense bough must not set the cutoff of a bare twig.
         grid = {"range-meadow": (4,2), "range-scrub": (4,2),

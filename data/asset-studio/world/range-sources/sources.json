@@ -71,6 +71,16 @@
         2
       ],
       "image_sha256": "032fd8f27e4dfba4845da0d2fb7382a100ffa2cab97e0d2dd5d101367cf8d59a"
+    },
+    {
+      "id": "highland",
+      "provider": "OpenAI ImageGen (built-in)",
+      "image": "highland.png",
+      "grid": [
+        2,
+        2
+      ],
+      "image_sha256": "63eef03c013224bae18d9a5d3a6407079dfdc11887c69386b79d2a2c789edaa0"
     }
   ]
 }

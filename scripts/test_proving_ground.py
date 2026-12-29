@@ -612,23 +612,61 @@ class ProvingGroundTests(unittest.TestCase):
             from .world_recipes import conifers, nature
         else:
             from world_recipes import conifers, nature
-        budgets = [(624, 324, 48), (702, 354, 48), (396, 210, 36)]
-        for form, counts in enumerate(budgets):
-            for lod, envelope in enumerate(nature.PINE_BOUNDS):
-                x, y, z = envelope
-                scale = (1., .91, .97)[form]
-                bounds = (tuple(c * scale for c in x), ((y[0], .035, .224)[form], y[1]),
-                          tuple(c * scale for c in z))
-                verts = conifers.pine(lod, form)
-                self.assertEqual(len(verts), counts[lod] * 3)
-                for axis, (low, high) in enumerate(bounds):
-                    self.assertAlmostEqual(min(v[axis] for v in verts), low)
-                    self.assertAlmostEqual(max(v[axis] for v in verts), high)
-                for v in verts:
+        # Budgets include both the sheltered and exposed tree. At long
+        # range no extra woody triangles should enter the standing pair.
+        budgets = (
+            ((1182, 348, 48, 951), (1072, 318, 42, 834)),
+            ((1350, 342, 48, 936), (1254, 318, 44, 810)),
+            ((694, 222, 36, 636), (650, 210, 34, 576)),
+        )
+        for form, pair in enumerate(budgets):
+            for variant, counts in enumerate(pair):
+                for lod, (x, y, z) in enumerate(nature.PINE_BOUNDS):
+                    scale = (1., .91, .97)[form]
+                    bounds = (tuple(c * scale for c in x), ((y[0], .035, .224)[form], y[1]),
+                              tuple(c * scale for c in z))
+                    verts = conifers.pine(lod, form, variant)
+                    self.assertEqual(len(verts), counts[lod] * 3)
+                    for axis, (low, high) in enumerate(bounds):
+                        self.assertAlmostEqual(min(v[axis] for v in verts), low)
+                        self.assertAlmostEqual(max(v[axis] for v in verts), high)
+                    for v in verts:
+                        self.assertAlmostEqual(sum(c*c for c in v[3:6]), 1.)
+                        self.assertTrue(all(.0 < c < 1. for c in v[6:8]))
+                    if lod == 0:
+                        cells = {int(p[6]*2) + 2*int(p[7]*2) for p in verts}
+                        self.assertEqual(cells, {1, 2} if form == 1 else {0, 2, 3})
+                stem = conifers.stems(form, variant)
+                trunk = nature.pine_trunk()
+                self.assertEqual(stem[:len(trunk)], trunk)
+                self.assertEqual(len(stem), 3 * counts[3])
+                self.assertLessEqual(counts[0] + counts[3], 2300)
+                for v in stem[len(trunk):]:
                     self.assertAlmostEqual(sum(c*c for c in v[3:6]), 1.)
-                    self.assertTrue(all(.0 < c < 1. for c in v[6:8]))
-        with self.assertRaises(ValueError):
-            conifers.pine(0, 3)
+                    self.assertLessEqual(max(map(abs, v[:3])), 1.037)
+                    self.assertLessEqual(max(map(abs, v[6:8])), 32)
+            self.assertNotEqual(conifers.pine(0, form), conifers.pine(0, form, 1))
+        for params in ((0, 3), (0, 0, 2), (3, 0)):
+            with self.assertRaises(ValueError):
+                conifers.pine(*params)
+
+    def test_secondary_sprays_attach_to_their_parent_branch(self):
+        if __package__:
+            from .world_recipes import conifers
+        else:
+            from world_recipes import conifers
+        for form, tree in enumerate(conifers.habitat.library()[0]):
+            for variant in (0, 1):
+                for arm in conifers._arms(form, variant):
+                    _, _, _, cell, y, angle, reach, drop, _, _ = arm
+                    shoots = list(conifers._shoots(tree, arm, 0))
+                    if cell == 3:
+                        self.assertFalse(shoots)
+                        continue
+                    self.assertEqual(len(shoots), tree.forks)
+                    daughter = shoots[0][0]
+                    joint = conifers._joint(y, reach, drop, angle, .31)
+                    self.assertEqual(daughter(0., 0.), joint)
 
     def test_gallery_pair(self):
         scene, = [s for s in gallery.SCENES if s.path == pg.MAP]

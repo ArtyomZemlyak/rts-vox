@@ -1,99 +1,308 @@
-"""An open, wind-sculpted conifer. Reuse the same main limbs at all distances."""
-from math import cos, sin, tau
+"""Build the same tree for bark, crown, cut silhouette and distance bands.
+
+All geometry lives under the existing physical root. The path of each bough
+is shared between its tapered wood, needle sprays and daughter shoots.
+"""
+
+from functools import lru_cache, partial
+from math import cos, sin, tau, hypot, pi
 from random import Random
 
-from . import nature
-from .geometry import quad, shade
+from . import habitat, nature
+from .geometry import quad, shade, triangle
 
 
 # Spruces in sheltered stands carry long skirts of drooping sprays.
 # An older pine has an open lower bole, with most of its weight to leeward.
 FIR = (
-    (.132, .36, 4, .094), (.208, .45, 6, .128), (.319, .50, 7, .116),
-    (.395, .475, 6, .092), (.488, .435, 7, .096), (.574, .39, 5, .078),
-    (.653, .335, 6, .075), (.736, .243, 5, .056), (.822, .186, 5, .039),
-    (.898, .113, 4, .011), (.947, .069, 3, -.012),
+    (0.132, 0.36, 4, 0.094),
+    (0.208, 0.45, 6, 0.128),
+    (0.319, 0.50, 7, 0.116),
+    (0.395, 0.475, 6, 0.092),
+    (0.488, 0.435, 7, 0.096),
+    (0.574, 0.39, 5, 0.078),
+    (0.653, 0.335, 6, 0.075),
+    (0.736, 0.243, 5, 0.056),
+    (0.822, 0.186, 5, 0.039),
+    (0.898, 0.113, 4, 0.011),
+    (0.947, 0.069, 3, -0.012),
 )
 VETERAN = (
-    (.189, .25, 2, .024), (.327, .22, 3, .04), (.383, .355, 4, .015),
-    (.482, .391, 4, .029), (.568, .51, 6, -.026), (.619, .44, 4, -.032),
-    (.72, .39, 5, -.029), (.799, .348, 5, -.035), (.84, .27, 4, -.045),
-    (.895, .188, 3, -.039), (.927, .16, 3, -.038), (.956, .12, 3, -.024),
+    (0.189, 0.25, 2, 0.024),
+    (0.327, 0.22, 3, 0.04),
+    (0.383, 0.355, 4, 0.015),
+    (0.482, 0.391, 4, 0.029),
+    (0.568, 0.51, 6, -0.026),
+    (0.619, 0.44, 4, -0.032),
+    (0.72, 0.39, 5, -0.029),
+    (0.799, 0.348, 5, -0.035),
+    (0.84, 0.27, 4, -0.045),
+    (0.895, 0.188, 3, -0.039),
+    (0.927, 0.16, 3, -0.038),
+    (0.956, 0.12, 3, -0.024),
 )
 
+PINE = (
+    (0.156, 0.26, 3, 0.044),
+    (0.264, 0.41, 5, 0.067),
+    (0.355, 0.49, 7, 0.082),
+    (0.427, 0.45, 6, 0.052),
+    (0.526, 0.46, 7, 0.052),
+    (0.590, 0.36, 5, 0.041),
+    (0.665, 0.395, 6, 0.031),
+    (0.747, 0.31, 6, 0.022),
+    (0.805, 0.235, 5, 0.012),
+    (0.873, 0.207, 5, -0.008),
+    (0.922, 0.123, 4, -0.015),
+    (0.964, 0.076, 3, -0.012),
+)
 
-def pine(lod, form=0):
-    if lod not in (0, 1, 2) or form not in (0, 1, 2):
-        raise ValueError("Unknown conifer or LOD")
-    # A few broken limbs under the crown, heavy lower boughs, an asymmetric
-    # gap on the lee side, short ascending tips. Coordinates are owner-local.
-    whorls = (
-        (.156, .26, 3, .044), (.264, .41, 5, .067),
-        (.355, .49, 7, .082), (.427, .45, 6, .052),
-        (.526, .46, 7, .052), (.590, .36, 5, .041),
-        (.665, .395, 6, .031), (.747, .31, 6, .022),
-        (.805, .235, 5, .012), (.873, .207, 5, -.008),
-        (.922, .123, 4, -.015), (.964, .076, 3, -.012),
-    )
-    whorls = (whorls, FIR, VETERAN)[form]
-    out = []
-    for tier, (height, radius, count, dip) in enumerate(whorls):
+SUFFIX = ("", "_mid", "_far")
+
+
+def _arms(form, variant):
+    """Emit attachments in whorls, omitting limbs only on the exposed side."""
+    recipe = habitat.library()[0][form]
+    tiers = (PINE, FIR, VETERAN)[form]
+    phase = variant * 1.41 + recipe.seed * 0.017
+    for tier, (height, radius, count, dip) in enumerate(tiers):
         for i in range(count):
-            # Local seeds keep branch directions consistent across LODs.
-            rng = Random(4003 + 5791*form + tier*371 + i)
-            angle = 2.4*tier + tau*(i + rng.uniform(-.14, .14))/count
-            exposure = cos(angle - .4 + tier*.21)
-            if (form == 0 and tier in (2, 3, 5, 6) and exposure < -.75) or (
-                    form == 2 and 1 < tier < 9 and exposure < -.61):
+            key = recipe.seed + 125543 * variant + tier * 371 + i
+            rng = Random(key)
+            theta = 2.4 * tier + tau * (i + rng.uniform(-0.165, 0.165)) / count
+            exposure = cos(theta - 0.4 + tier * 0.21 - phase)
+            if 1 < tier < len(tiers) - 2 and exposure < -1 + recipe.opening * (
+                0.5 + 0.54 * variant + 0.41 * sin(tier * 1.6)
+            ):
                 continue
-            if lod == 2 and (tier in (0, 3, 5, 8, 11) or i%2 == 1):
-                continue
-            y = height + rng.uniform(-.021, .021)
-            reach = radius * rng.uniform(.72, 1.18) * (1. + (.11, .066, .21)[form]*exposure)
-            drop = dip * rng.uniform(.32, 1.25)
-            roll = rng.uniform(-.21, .21)
-            dry = (tier < (1, 0, 3)[form] or (tier < 5 and i%5 == 0 and form != 1))
+            y = height + rng.uniform(-0.022, 0.022)
+            reach = radius * rng.uniform(0.72, 1.18) * (1.0 + recipe.bend * exposure)
+            if variant:
+                reach *= 1 + 0.26 * sin(tier * 1.65 + phase)
+            drop = dip * rng.uniform(0.32, 1.25) + 0.038 * variant * (0.58 - y)
+            roll = rng.uniform(-0.26, 0.26)
+            dry = tier < (1, 0, 3)[form] or (tier < 5 and i % 5 == 0 and form != 1)
             cell = 3 if dry else int(form == 1)
-            tint = (0xE3F0F6, 0xCEDFD7, 0xFFE6BB)[form]
-            colour = shade(tint, rng.uniform(.76, 1.) * (.72 + height*.35))
-            nature._branch(out, cell, y, reach, drop, angle, (3, 2, 1)[lod], colour, roll)
-            if dry or lod == 2:
-                continue
-            # Forked secondary side shoots, crossing the main spray in space
-            # so the branches retain volume when seen from near the ground.
-            for j in range((3, 1)[lod]):
-                t = (.52, .33, .71)[j]
-                side = (1 if (tier+i+j)%2 else -1)
-                root = (t-.035)*reach
-                off = .13*reach*t*t*sin(3*angle + y)
-                x = root*cos(angle) - off*sin(angle)
-                z = root*sin(angle) + off*cos(angle)
-                b = y + .115*reach*sin(t*tau/2) - drop*t**1.55
-                length = reach*rng.uniform(.36, .55)*(1.13-.45*t)
-                a = angle + side*rng.uniform(.45, 1.34)
-                da, dz = cos(a), sin(a)
-                w = length * (.5 if lod == 0 else .7)
-                bank = side*rng.uniform(.22, .39)
-                slope = (-.17, -.41, -.07)[form] + .39*y + rng.uniform(-.21, .19)
-                def point(u, v):
-                    d = (u-.5)*2*w
-                    r = length*v
-                    return (x + da*r - dz*d, b + d*bank + r*slope, z + dz*r + da*d)
-                corners = ((0,0), (1,0), (1,1), (0,1))
-                # A consistently coloured flush along each limb. Let short
-                # twigs turn up on old growth, and hang down on spruces.
-                uv = cell if (i+tier+j) % 7 else 1-cell
-                base, tip = shade(colour,.65), shade(colour,1.08)
-                quad(out, *(point(*q) for q in corners), colour,
-                     uvs=[nature._uv(uv,*q) for q in corners], colors=(base,base,tip,tip))
-    # A narrow, upright leader. Its lateral tips leave gaps around the trunk.
+            tone = shade(int(recipe.needle, 16), rng.uniform(0.80, 1.0) * (0.75 + height * 0.30))
+            yield tier, i, key, cell, y, theta, reach, drop, roll, tone
+
+
+def _joint(y, reach, drop, angle, t):
+    turn = 0.13 * reach * t * t * sin(3 * angle + y)
+    r = reach * t
+    return (
+        r * cos(angle) - turn * sin(angle),
+        y + 0.086 * reach * sin(pi * t) - drop * t**1.5 + 0.042 * reach * t**5,
+        r * sin(angle) + turn * cos(angle),
+    )
+
+
+def _spray(out, point, spans, cell, color, side, *, lift, shade_root):
+    """Transfer the normal of this tuft, retaining the fold across its spine."""
+    dx, dz = side
+    a = len(out)
+    for start, stop in zip(spans, spans[1:]):
+        corners = ((0, start), (1, start), (1, stop), (0, stop))
+        quad(
+            out,
+            *(point(2 * u - 1, t) for u, t in corners),
+            color,
+            uvs=[nature._uv(cell, u, t) for u, t in corners],
+            colors=[shade(color, shade_root + t * (1.09 - shade_root), t) for u, t in corners],
+        )
+    for i in range(a, len(out)):
+        x, y, z, nx, ny, nz, u, v, tint = out[i]
+        # Smooth normals about a bough, not one sphere around the entire
+        # tree. The two sides of a card must both look like lit needles.
+        edge = 2 * ((u - 0.5 * (cell % 2) - 0.008) / 0.484) - 1
+        t = (v - 0.5 * (cell // 2) - 0.008) / 0.484
+        outward = 0.18 + 0.32 * t
+        up = lift + 0.28 * y + 0.17 * t
+        nx, ny, nz = (
+            dx * outward - dz * 0.43 * edge + 0.50 * x,
+            up + 0.15 * abs(ny),
+            dz * outward + dx * 0.43 * edge + 0.50 * z,
+        )
+        r = 1.0 / max(1e-8, hypot(nx, ny, nz))
+        out[i] = x, y, z, nx * r, ny * r, nz * r, u, v, tint
+
+
+def _shoot_point(base, axes, length, bank, droop, rise, width, edge, f):
+    x, h, z = base
+    ax, az = axes
+    a = width * length * edge
+    b = 0.14 * f + bank
+    w = a * cos(b)
+    r = length * f * (1.0 - 0.18 * droop)
+    return (
+        x + ax * r - az * w,
+        h + a * sin(b) + length * (f * rise - droop * f**1.8),
+        z + az * r + ax * w,
+    )
+
+
+def _shoots(recipe, arm, lod):
+    """Root the primary daughter on the elbow shared by wood and needles."""
+    tier, i, key, cell, y, angle, reach, drop, _, tint = arm
+    if cell == 3 or lod == 2:
+        return
+    rng = Random(key + 91)
+    for j in range(recipe.forks if lod == 0 else 1):
+        t = (0.31 if lod == 0 else 0.47, 0.56, 0.70, 0.21, 0.83, 0.46, 0.64, 0.38)[j]
+        base = _joint(y, reach, drop, angle, t)
+        side = 1 if (tier + i + j) % 2 else -1
+        turn = angle + side * rng.uniform(0.51, 1.37)
+        axes = cos(turn), sin(turn)
+        length = reach * recipe.reach * rng.uniform(0.80, 1.26) * (1.16 - 0.46 * t)
+        bank = side * rng.uniform(0.43, 0.95)
+        droop = recipe.hang * (1.15 - y) + rng.uniform(-0.11, 0.13)
+        rise = 0.11 * y + rng.uniform(0.03, 0.14)
+        tip = partial(
+            _shoot_point, base, axes, length, bank, droop, rise, 0.48 if lod == 0 else 0.7
+        )
+        uv = 2 if (i + tier + 3 * j) % 7 == 0 else cell
+        color = shade(tint, rng.uniform(0.86, 1.12))
+        cuts = (0.0, 0.54, 1.0) if lod == 0 and j < 3 else (0.0, 1.0)
+        yield tip, axes, uv, color, cuts
+
+
+def _bough(out, lod, recipe, arm):
+    _, _, _, cell, y, angle, reach, drop, roll, tint = arm
+    d, k = cos(angle), sin(angle)
+
+    def main(edge, t):
+        x, h, z = _joint(y, reach, drop, angle, t)
+        w = (0.365 + 0.19 * sin(pi * t)) * (1, 1.13, 1.26)[lod] * edge * reach
+        return (x - k * w, h + w * roll * (0.4 + 0.6 * t), z + d * w)
+
+    spans = ((0.0, 0.31, 0.70, 1.0), (0.0, 0.47, 1.0), (0.0, 1.0))[lod]
+    _spray(out, main, spans, cell, tint, (d, k), lift=recipe.normal_lift, shade_root=0.63)
+    for tip, axes, uv, color, cuts in _shoots(recipe, arm, lod):
+        _spray(out, tip, cuts, uv, color, axes, lift=recipe.normal_lift - 0.16, shade_root=0.66)
+
+
+def _limb(out, points, radius, tint, rings=4):
+    """Two tapered sections with a closed growing tip. The root enters the bole."""
+    start, mid, tip = points
+    vx, vy, vz = (tip[i] - start[i] for i in range(3))
+    length = hypot(vx, vy, vz)
+    along = vx / length, vy / length, vz / length
+    flat = hypot(vx, vz)
+    side = -vz / flat, 0.0, vx / flat
+    down = (along[1] * side[2], along[2] * side[0] - along[0] * side[2], -along[1] * side[0])
+
+    def ring(p, width):
+        result = []
+        for i in range(rings):
+            angle = tau * i / rings
+            result.append(
+                tuple(
+                    p[j] + width * axis * (cos(angle) * side[j] + sin(angle) * down[j])
+                    for j, axis in enumerate((1.0, 0.48, 1.0))
+                )
+            )
+        return result
+
+    root, fork = ring(start, radius), ring(mid, 0.58 * radius)
+    for i in range(rings):
+        j = (i + 1) % rings
+        lo, hi = i * 0.22 / rings, (i + 1) * 0.22 / rings
+        v0, v1, end = -4 * start[1], -4 * start[1] - length, -4 * start[1] - length * 2
+        quad(
+            out,
+            root[i],
+            root[j],
+            fork[j],
+            fork[i],
+            tint,
+            uvs=((lo, v0), (hi, v0), (hi, v1), (lo, v1)),
+        )
+        triangle(out, fork[i], fork[j], tip, tint, uvs=((lo, v1), (hi, v1), ((lo + hi) / 2, end)))
+
+
+def _frame(bark, arm, transform, recipe):
+    tier, i, key, cell, y, angle, reach, drop, roll, tint = arm
+    if reach < 0.14:
+        return
+    x0, y0, z0 = transform(0.0, y, 0.0)
+
+    def joint(t):
+        return transform(*_joint(y, reach, drop, angle, t))
+
+    radius = min(0.018, 0.009 + 0.016 * reach) * (1.0 - 0.34 * y)
+    _limb(bark, ((x0, y0, z0), joint(0.31), joint(0.70)), radius, 0xCEB8A7)
+    if reach > 0.25 and cell != 3 and (key % 3 != 0):
+        daughter, *_ = next(_shoots(recipe, arm, 0))
+        points = [transform(*daughter(0.0, f)) for f in (0.0, 0.54, 0.88)]
+        _limb(bark, points, 0.52 * radius, 0xC5AA97, 3)
+
+
+def _scale(out, envelope):
+    xs, ys, zs = zip(*(v[:3] for v in out))
+    (a, b), (c, d), (e, f) = envelope
+    sx, sz = (a / min(xs), b / max(xs)), (e / min(zs), f / max(zs))
+    bottom = min(ys)
+    sy = (d - c) / (max(ys) - bottom)
+    return lambda x, y, z: (x * sx[x > 0], c + sy * (y - bottom), z * sz[z > 0])
+
+
+@lru_cache(maxsize=18)
+def _parts(lod, form, variant):
+    if lod not in (0, 1, 2) or form not in (0, 1, 2) or variant not in (0, 1):
+        raise ValueError("Unknown conifer or LOD")
+    recipe = habitat.library()[0][form]
+    out = []
+    arms = list(_arms(form, variant))
+    for arm in arms:
+        tier, i = arm[:2]
+        if lod == 2 and (tier in (0, 3, 5, 8, 11) or i % 2 == 1):
+            continue
+        _bough(out, lod, recipe, arm)
+
+    leader = len(out)
     for i in range(3):
-        nature._tuft(out, i*tau/6, 0, (.051, .043, .063)[form], .924,
-                     (.122, .131, .088)[form]-.012*i, .017, int(form == 1), 0xDDE6CE)
-    bounds = nature.PINE_BOUNDS[lod]
-    if form:
-        # Keep X=Z=0 anchored while changing the crown-to-bole ratio.
-        x, y, z = bounds
-        size = (.91, .97)[form-1]
-        bounds = (tuple(size*v for v in x), ((.035, .224)[form-1], y[1]), tuple(size*v for v in z))
-    return nature._crown(out, bounds, (.266, .326, .47)[form], .56)
+        nature._tuft(
+            out,
+            i * tau / 6 + 0.27 * variant,
+            0,
+            (0.051, 0.043, 0.063)[form],
+            0.924,
+            (0.122, 0.131, 0.088)[form] - 0.012 * i,
+            0.017,
+            int(form == 1),
+            0xDFE8D0,
+        )
+    nature.canopy_normals(out, leader, 0.57, 0.6)
+    x, y, z = nature.PINE_BOUNDS[lod]
+    width = recipe.crown_scale
+    bounds = (
+        tuple(width * v for v in x),
+        (recipe.skirt if form else y[0], y[1]),
+        tuple(width * v for v in z),
+    )
+    transform = _scale(out, bounds)
+    leaves = tuple((*transform(*v[:3]), *v[3:]) for v in out)
+    wood = []
+    if lod == 0:
+        wood = nature.pine_trunk()
+        for arm in arms:
+            _frame(wood, arm, transform, recipe)
+    return leaves, tuple(wood)
+
+
+def pine(lod, form=0, variant=0):
+    return list(_parts(lod, form, variant)[0])
+
+
+def stems(form, variant=0):
+    return list(_parts(0, form, variant)[1])
+
+
+def modules():
+    """Names match the planted-tree fall, motion and shadow paths."""
+    for form, species in enumerate(habitat.library()[0]):
+        for variant in (0, 1):
+            name = species.family + ("_edge" if variant else "")
+            for lod, suffix in enumerate(SUFFIX):
+                yield name + suffix, 0.93, 0, 6, 1, pine(lod, form, variant)
+            yield name + "_limbs", 0.91, 0, 5, 0, stems(form, variant)

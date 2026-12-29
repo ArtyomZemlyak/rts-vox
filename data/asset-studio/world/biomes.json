@@ -1,0 +1,79 @@
+{
+  "schema": "range-biomes/1",
+  "conifers": [
+    {
+      "family": "pine",
+      "seed": 4003,
+      "crown_scale": 1,
+      "skirt": 0.0637000799,
+      "bend": 0.105,
+      "opening": 0.12,
+      "forks": 5,
+      "hang": 0.32,
+      "reach": 0.43,
+      "needle": "e5ecd9",
+      "normal_lift": 0.3
+    },
+    {
+      "family": "range_fir",
+      "seed": 9794,
+      "crown_scale": 0.91,
+      "skirt": 0.035,
+      "bend": 0.06,
+      "opening": 0.065,
+      "forks": 6,
+      "hang": 0.65,
+      "reach": 0.46,
+      "needle": "cbdfd4",
+      "normal_lift": 0.26
+    },
+    {
+      "family": "range_veteran",
+      "seed": 15585,
+      "crown_scale": 0.97,
+      "skirt": 0.224,
+      "bend": 0.21,
+      "opening": 0.24,
+      "forks": 5,
+      "hang": 0.08,
+      "reach": 0.49,
+      "needle": "ffebc5",
+      "normal_lift": 0.25
+    }
+  ],
+  "landscapes": [
+    {
+      "name": "granite",
+      "zone": "headwaters",
+      "cliffs": 0.47,
+      "relief_m": 34,
+      "steps_m": 8.2,
+      "exposure": 0.82,
+      "groves": 0.79,
+      "soil": 0.66,
+      "wash": 0.36
+    },
+    {
+      "name": "sandstone",
+      "zone": "divide",
+      "cliffs": 0.64,
+      "relief_m": 24,
+      "steps_m": 5.7,
+      "exposure": 0.94,
+      "groves": 0.46,
+      "soil": 0.27,
+      "wash": 0.14
+    },
+    {
+      "name": "upland",
+      "zone": "foothills",
+      "cliffs": 0.23,
+      "relief_m": 18,
+      "steps_m": 4.3,
+      "exposure": 0.62,
+      "groves": 0.95,
+      "soil": 0.82,
+      "wash": 0.61
+    }
+  ]
+}
