@@ -19,6 +19,8 @@ mod instancing;
 mod rim;
 #[path = "range_landscape/scarp.rs"]
 mod scarp;
+#[path = "range_landscape/siting.rs"]
+mod siting;
 #[path = "range_landscape/talus.rs"]
 mod talus;
 #[path = "range_landscape/weathered.rs"]
@@ -490,8 +492,13 @@ fn place_survey_rocks(
         return;
     }
     let layout = sim.layout.as_ref();
+    let linked = fields.layers() >= render::ground_survey::SCREE_LAYERS;
     let base_y = sim.ground_level();
-    let volcanic_low = base_y <= 96;
+    let volcanic_low = base_y <= 96
+        && matches!(
+            grass::classify_biome(layout),
+            grass::BiomeKind::VolcanicBasalt | grass::BiomeKind::VolcanicCaldera
+        );
     let tiles_x = ((w + QUOTA_TILE - 1) / QUOTA_TILE).max(1) as usize;
     let tiles_z = ((d + QUOTA_TILE - 1) / QUOTA_TILE).max(1) as usize;
     let tile_count = (tiles_x * tiles_z).max(1);
@@ -584,18 +591,36 @@ fn place_survey_rocks(
                     seed,
                     true,
                 );
-                let step = down.perp() * span * (r(33) - 0.5);
-                try_stone(
-                    &mut cliff_emitted,
-                    MAX_CLIFF_STONES,
-                    &mut cliff_tiles,
-                    cliff_tile_cap,
-                    x + step.x as i32,
-                    z + step.y as i32,
-                    span * (0.42 + 0.30 * r(34)),
-                    hash(seed ^ 220),
-                    true,
-                );
+                let child = span * (0.42 + 0.30 * r(34));
+                // Profile::exposed requires at least 31 dm after fitting.
+                let child = if linked { child.max(31.) } else { child };
+                // A ledge splits across the fall line. Keep the two lips
+                // overlapping, outside the exclusion radius of their cores.
+                let step = if linked {
+                    siting::along_strike(down, span, child, r(33))
+                } else {
+                    down.perp() * span * (r(33) - 0.5)
+                };
+                let (a, b) = (x + step.x as i32, z + step.y as i32);
+                if !linked
+                    || (a >= 8 && b >= 8 && a < w - 8 && b < d - 8
+                        && downhill(sim, a, b, 14).dot(down) > 0.44
+                        && fields.channel(a, b, 2, 1).max(
+                            fields.channel(a, b, render::ground_survey::SCREE_LAYERS - 1, 0),
+                        ) > 0.32)
+                {
+                    try_stone(
+                        &mut cliff_emitted,
+                        MAX_CLIFF_STONES,
+                        &mut cliff_tiles,
+                        cliff_tile_cap,
+                        a,
+                        b,
+                        child,
+                        hash(seed ^ 220),
+                        true,
+                    );
+                }
             }
             // Trace fall line down to the shelf/toe for natural talus boulder skirts.
             let mut centre = Vec2::new(x as f32, z as f32);
@@ -774,7 +799,9 @@ fn place(
         Headland,
         Weathered,
     }
-    let weathering = pg_authored && fields.layers() >= render::ground_survey::SCREE_LAYERS;
+    let weathering = fields.layers() >= render::ground_survey::SCREE_LAYERS;
+    let independent = sim.layout.as_ref().filter(|_| weathering && !pg_authored);
+    let clearance = independent.map(|map| siting::Clearance::new(sim, map));
     let mut cover = weathered::Cover::default();
     let mut fit = |x: i32, z: i32, length: f32, seed: u32, face: bool, site: Site| -> bool {
         if site == Site::Weathered && !cover.clear(x, z, length) {
@@ -784,6 +811,13 @@ fn place(
         let anchor = [x, y, z];
         if y < 1 || !natural(sim, anchor) {
             return false;
+        }
+        if let Some(map) = independent {
+            if grass::is_water_submerged(sim, x, y, z)
+                || (face && !beds::clear_stems(map, x, z, length))
+            {
+                return false;
+            }
         }
         let r = |i| roll(seed, i);
         let slope = downhill(sim, x, z, (length * 0.26).clamp(3., 25.) as i32);
@@ -852,6 +886,16 @@ fn place(
         if !face && !seat_boulder(&mut pose, |u, v| ground(sim, u, v)) {
             return false;
         }
+        if let (Some(map), Some(sites)) = (independent, &clearance) {
+            // The two closed stones are centred unit scans. Open scans
+            // keep their measured asymmetric lips at both mesh LODs.
+            let extent = profiles.get(kind).map_or(Vec3::splat(0.5), |p| p.extent);
+            if !sites.clear(&pose, extent)
+                || (!face && !cutbanks::clear_of_roads(map, pose.translation, rotation, scale * extent))
+            {
+                return false;
+            }
+        }
         if weathering {
             cover.mark(x, z, length);
         }
@@ -886,11 +930,14 @@ fn place(
                 && fit(x, z, size, seed, face, Site::Outcrop)
         });
     }
-    let mut stone = |x, z, length, seed, face| fit(x, z, length, seed, face, Site::Loose);
     if !pg_authored {
-        place_survey_rocks(sim, fields, &mut stone);
+        place_survey_rocks(sim, fields, &mut |x, z, length, seed, face| {
+            let site = if face && weathering { Site::Weathered } else { Site::Loose };
+            fit(x, z, length, seed, face, site)
+        });
         return;
     }
+    let mut stone = |x, z, length, seed, face| fit(x, z, length, seed, face, Site::Loose);
     // The cleft on the west wall and the low northern bench are
     // exposed to the water. Overlap the broken beds along their strike.
     for (x, z, span) in [
@@ -2398,6 +2445,21 @@ mod tests {
             materials: mats.clone(),
             interpolated: true,
             relief: Vec::new(),
+        });
+        // A low valley with authored woodland shares the same datum.
+        // The explicit geological hint selects the volcanic palette.
+        assert_eq!(
+            grass::classify_biome(Some(&basalt)),
+            grass::BiomeKind::TemperateLimestone
+        );
+        basalt.zones.push(modding::range::RangeZone {
+            name: "Базальтовый склон".into(),
+            min: [0, 0],
+            max: [160, 160],
+            spawn: basalt.gun,
+            target: basalt.target,
+            level: None,
+            scenario: None,
         });
         assert_eq!(
             grass::classify_biome(Some(&basalt)),

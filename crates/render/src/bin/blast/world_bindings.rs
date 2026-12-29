@@ -653,8 +653,8 @@ fn tree_budget(library: &pack::Library) -> [usize; 3] {
 /// switching to it later give the same silhouette. The surveyed woodland
 /// replaces its physical canopy in the sun traversal as well as in colour.
 /// Without the matching caster every mid-distance tree shadows only its pole.
-fn casts_shadow(kind: &str, authored: bool, range_library: bool) -> bool {
-    authored && (range_library || !matches!(kind, "pine_mid" | "pine_far"))
+fn casts_shadow(kind: &str, authored: bool, detailed_trees: bool) -> bool {
+    authored && (detailed_trees || !matches!(kind, "pine_mid" | "pine_far"))
 }
 
 #[derive(Component, Default, Clone, Copy, Debug)]
@@ -728,8 +728,12 @@ impl Batch {
     /// but the scrolling voxel window clips its roots or its crown. The
     /// interactive slot still has priority, including when it holds a stump.
     pub(super) fn elevated_budget(&self) -> usize {
-        if self.generation.is_none() || !self.range_library || !self.library.contains_key("pine")
-            || !self.library.contains_key("pine_trunk")
+        // Only promote authored sets with a complete canopy. A partial
+        // external WKM3 may still use grouped silhouettes in this band.
+        let studio = self.studio_library
+            && CONIFERS[0].crown.iter().all(|name| self.library.contains_key(*name));
+        if self.generation.is_none() || !(self.range_library || studio)
+            || !self.library.contains_key("pine") || !self.library.contains_key("pine_trunk")
         {
             return 0;
         }
@@ -3388,7 +3392,7 @@ pub(super) fn publish(
             } else {
                 materials.add(entry.material)
             };
-            let cast_shadow = casts_shadow(&k, entry.cast_shadow, range);
+            let cast_shadow = casts_shadow(&k, entry.cast_shadow, range || studio_library);
             batch.library.insert(
                 k,
                 LibraryAsset {
@@ -5488,6 +5492,28 @@ mod tests {
         assert_eq!(world.get::<bevy::mesh::MeshTag>(crown).unwrap().0, CROWN_TAG);
         assert!(world.get::<bevy::mesh::MeshTag>(trunk).is_none());
         assert!(world.get::<Plant>(trunk).unwrap().trunk);
+    }
+
+    #[test]
+    fn studio_canopy_promotes_only_complete_pairs_with_all_lods() {
+        let window = TerrainWindow { origin: [0; 3], dims: [640, 192, 640] };
+        let mut batch = Batch::canopy_fixture(window, Some(1));
+        batch.range_library = false;
+        batch.studio_library = true;
+        assert_eq!(batch.elevated_budget(), 0);
+        for name in ["pine_mid", "pine_far"] {
+            let mut crown = batch.library["pine"].clone();
+            crown.cast_shadow = casts_shadow(name, true, batch.studio_library);
+            assert!(crown.cast_shadow);
+            assert!(!casts_shadow(name, false, batch.studio_library));
+            batch.library.insert(name.into(), crown);
+        }
+        assert_eq!(batch.elevated_budget(), MAX_PROPS / 2);
+        batch.studio_library = false;
+        assert_eq!(batch.elevated_budget(), 0);
+        batch.studio_library = true;
+        batch.library.remove("pine_trunk");
+        assert_eq!(batch.elevated_budget(), 0);
     }
 
     #[test]

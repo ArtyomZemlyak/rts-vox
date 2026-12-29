@@ -303,11 +303,8 @@ fn biome_weather_for(
         })
     };
 
-    // Volcanic basalt / caldera maps: `range-basalt-rift.ron` (has `солончак` + `forest_regions`
-    // at low `ground_level <= 96`) and `range-caldera.ron` (has `кальдера` / `базальт`).
-    // Never match `range-km.ron` ("Лесной полигон", `ground_level = 16|80`, `forest_regions = None`).
-    let is_volcanic = zone_has(&["базальт", "кальдера", "солончак", "basalt", "caldera", "volcan"])
-        || (map.size[0] >= 4000 && map.ground_level <= 96 && map.forest_regions.is_some());
+    // A low local height datum must not turn woodland mud into volcanic dust.
+    let is_volcanic = zone_has(&["базальт", "кальдера", "солончак", "basalt", "caldera", "volcan"]);
     if is_volcanic {
         return if overcast {
             Vec4::new(0.08, 0.08, 0.09, 0.52)
@@ -5586,6 +5583,10 @@ mod tests {
             is_temperate(biome_weather_for(Some(&crawler_field), Mood::Golden, false)),
             "range-crawler-field.ron must resolve to Temperate"
         );
+
+        let mut authored_lowland = km_battle.clone();
+        authored_lowland.forest_regions = Some(Vec::new());
+        assert!(is_temperate(biome_weather_for(Some(&authored_lowland), Mood::Golden, false)));
 
         // Volcanic: Basalt Rift + Caldera
         let w_basalt = biome_weather_for(Some(&basalt), Mood::Golden, false);

@@ -162,11 +162,12 @@ pub(crate) fn classify_biome(layout: Option<&RangeLayout>) -> BiomeKind {
     {
         return BiomeKind::VolcanicCaldera;
     }
-    if (map.ground_level <= 96 && map.forest_regions.is_some())
-        || map
-            .zones
-            .iter()
-            .any(|z| z.name.contains("солончак") || z.name.contains("Базальт"))
+    // A local height datum and an explicit empty forest are common in
+    // authored valleys. Neither describes the rock. Keep legacy zone hints.
+    if map
+        .zones
+        .iter()
+        .any(|z| z.name.contains("солончак") || z.name.contains("Базальт"))
     {
         return BiomeKind::VolcanicBasalt;
     }
