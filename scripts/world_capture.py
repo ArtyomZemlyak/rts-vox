@@ -161,11 +161,62 @@ def linear_frames(folder, log, count):
     return frames
 
 
+def _kit_loaded(data, stamp):
+    # Recipes::load can reject an external kit and continue with stock geometry.
+    # A later WORLD_KIT origin=... counter says nothing about the manifest.
+    lines = data.splitlines()
+    hits = [i for i, line in enumerate(lines) if line.startswith("WORLD_KIT loaded")]
+    first = next((i for i, line in enumerate(lines)
+                  if line.startswith(("TERRAIN_FRAME ", "CAPTURE complete"))), -1)
+    if (len(hits) != 1 or hits[0] >= first
+            or lines[hits[0]] != f"WORLD_KIT loaded manifest_sha256={stamp}"
+            or any(line.startswith("world-kit ") for line in lines)):
+        raise ValueError("Native capture did not confirm the requested world-kit before the first frame")
+
+
+def _studio_frames(data, views, survey, paths):
+    """Match the exact validated grid and path before accepting streamed shots."""
+    if __package__:
+        from .asset_studio_survey import HEADER, LAYERS
+    else:
+        from asset_studio_survey import HEADER, LAYERS
+    with survey.open("rb") as source:
+        header = source.read(HEADER.size)
+    if len(header) != HEADER.size:
+        raise ValueError("Missing ground survey header")
+    magic, x, z, pitch, layers, _, _, key, *_ = HEADER.unpack(header)
+    if LAYERS.get(magic) != layers or pitch != 16:
+        raise ValueError("Unexpected ground survey format")
+    expected = f"Loaded ground survey {key:016x} [{x//pitch}, {z//pitch}] from {survey}"
+    lines = data.splitlines()
+    loaded = [i for i, line in enumerate(lines) if line.startswith("Loaded ground survey ")]
+    frames = [i for i, line in enumerate(lines) if line.startswith("TERRAIN_FRAME ")]
+    complete = [i for i, line in enumerate(lines) if line.startswith("CAPTURE complete")]
+    if (len(loaded) != 1 or lines[loaded[0]] != expected or len(frames) != views
+            or len(complete) != 1 or not loaded[0] < frames[0] <= frames[-1] < complete[0]):
+        raise ValueError("Expected one matching survey load followed by the requested terrain frames")
+    dispatch = path_evidence(data, views) if paths else None
+    if not paths:
+        control_evidence(data, views)
+    terrain = []
+    for i, at in enumerate(frames):
+        fields = lines[at].split()[1:]
+        values = dict(field.split("=", 1) for field in fields)
+        # V10 maps use the full landscape or exact reference surface. Both
+        # legacy (0) and standard (1) would silently lose this material pass.
+        if (len(values) != len(fields) or values.get("index") != str(i)
+                or values.get("ready") != "true"
+                or values.get("quality") not in ({"2", "3"} if magic == b"RTSVGS10" else {"1", "2", "3"})):
+            raise ValueError(f"Missing native survey surface for frame {i}")
+        terrain.append(values)
+    return dict(terrain=terrain, path_dispatch=dispatch, ground_key=f"{key:016x}")
+
+
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
                   battle_frames=None, materials=None, water_contact=None,
                   load_snapshot=False, geo_tier=0, replay=None, geo_slice="all",
-                  path_tracing=False, linear=False):
+                  path_tracing=False, linear=False, world_kit=None, studio=False):
     """Run one native load per light rig and verify every new PNG.
 
     With load_snapshot the path is a physical save. It owns its layout,
@@ -173,6 +224,15 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     replay=(ticks, weapon) advances an existing save once per captured
     image. A fresh battle would reset the stored orders and charges.
     """
+    if studio and (survey is None or load_snapshot or battle_frames is not None or replay is not None):
+        raise ValueError("Studio evidence requires a published scene, survey and paused frames")
+    if world_kit is not None:
+        world_kit = Path(world_kit).resolve(strict=True)
+        kit_stamp = sha256(world_kit.read_bytes()).hexdigest()
+    if studio:
+        survey = Path(survey).resolve(strict=True)
+        if any(not re.fullmatch(r"overview|view-[0-9]{2,}", key) for key in route):
+            raise ValueError("Use generated Studio frame names")
     if type(linear) is not bool or (linear and (
             meter is None or dimensions != "1280,720" or len(route) < 2 or
             battle_frames is not None or replay is not None or interval is not None)):
@@ -197,7 +257,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     out.mkdir(parents=True, exist_ok=True)
     # Replays have a fixed simulation step regardless of the capture cap.
     fps, workers = capture_limits(os.environ, battle_frames is None)
-    if replay is not None:
+    if replay is not None or studio:
         fps, workers = min(15, fps), 1
     env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RTS_VOX_MODEL="mesh")
     env.pop("RTS_VOX_SHADER_DIR", None)
@@ -236,7 +296,9 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
             raise ValueError("A multi-camera route needs an interval in 1..240 frames")
         env["RTS_VOX_WORLD_INTERVAL"] = str(interval)
         env["RTS_VOX_CAPTURE_VERIFY_STATE"] = "1"
-    if route == {"zone": None}:
+    if studio or world_kit is not None:
+        env["RTS_VOX_CAPTURE_VERIFY_STATE"] = "1"
+    if route == {"zone": None} or (studio and route == {"overview": None}):
         env.pop("RTS_VOX_WORLD_CAMERA", None)
     else:
         env["RTS_VOX_WORLD_CAMERA"] = "|".join(",".join(map(str, c)) for c in route.values())
@@ -244,7 +306,13 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
     print(f"{look} · {len(route)} views · {dimensions} · cap {fps} fps · workers {workers}", flush=True)
     with tempfile.TemporaryDirectory(dir=out) as folder:
         source = (["--load", str(scene)] if load_snapshot else
-                  ["--scene", str(scene), "--zone", str(zone)])
+                  ["--scene", str(scene)])
+        if not load_snapshot and zone is not None:
+            source.extend(["--zone", str(zone)])
+        if world_kit is not None:
+            source.extend(["--world-kit", str(world_kit)])
+        if (studio or world_kit is not None) and replay is None:
+            source.append("--skip-menu")
         cmd = [str(exe), *source, "--view", "overview",
                "--look", look, "--capture", folder,
                "--window", dimensions, "--profile-background", "--fps-limit", str(fps),
@@ -290,11 +358,17 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         data = log.read_text(encoding="utf-8", errors="replace")
         if "CAPTURE complete" not in data:
             raise RuntimeError(f"Incomplete native capture. See {log}")
-        if path_tracing:
-            try:
+        try:
+            if world_kit is not None:
+                _kit_loaded(data, kit_stamp)
+                if sha256(world_kit.read_bytes()).hexdigest() != kit_stamp:
+                    raise ValueError("World-kit manifest changed during capture")
+            if studio:
+                evidence = _studio_frames(data, len(route), survey, path_tracing)
+            elif path_tracing:
                 path_evidence(data, len(route))
-            except ValueError as exc:
-                raise RuntimeError(f"{exc}. See {log}") from exc
+        except ValueError as exc:
+            raise RuntimeError(f"{exc}. See {log}") from exc
         if replay is not None and "CLOCK realtime=false" not in data:
             raise RuntimeError(f"Replay did not advance at fixed simulation steps. See {log}")
         if meter is not None and "LIGHT_METER centre=" not in data:
@@ -309,6 +383,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         names = list(route) if ticks is None else [f"{i:04}" for i in range(1, ticks+1)]
         if len(files) != len(names):
             raise RuntimeError(f"Expected {len(names)} frames, got {len(files)}. See {log}")
+        if studio and [p.name for p in files] != [f"{i:04}.png" for i in range(len(names))]:
+            raise RuntimeError(f"Missing or misnumbered native capture. See {log}")
         if ticks is not None and [p.stem for p in files] != names:
             raise RuntimeError(f"Battle did not produce consecutive ticks. See {log}")
         for src in files:
@@ -323,3 +399,5 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                     src.replace(out / f"{name}.{stage}.rgba16f")
         for src, name in zip(files, names, strict=True):
             src.replace(out / f"{name}.png")
+        if studio:
+            return evidence

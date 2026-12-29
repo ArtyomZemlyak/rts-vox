@@ -12,11 +12,11 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from . import asset_studio_survey as surveys, studio_map as maps, world_build, world_kit
+    from . import asset_studio_survey as surveys, studio_map as maps, world_build, world_kit, world_capture, world_proof
 else:
     import asset_studio_survey as surveys
     import studio_map as maps
-    import world_build, world_kit
+    import world_build, world_kit, world_capture, world_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = Path(__file__).with_name("studio_world")
@@ -359,18 +359,113 @@ def build(raw, layers, plan, out, checker, sampler):
     return record
 
 
+def capture_route(cameras):
+    # Accept the same comma form as world_proof or eight separate CLI numbers.
+    specs = []
+    for values in cameras or ():
+        if len(values) not in (1, 8):
+            raise ValueError("--camera expects eye XYZ, aim XYZ, span and FOV")
+        specs.append(",".join(values))
+    route = world_proof.route_for(cameras=specs) or {"overview": None}
+    for pose in route.values():
+        if pose is None:
+            continue
+        # parse_cameras uses f32. Reject overflow and directions that
+        # collapse to vertical on the client instead of falling back to orbit.
+        with np.errstate(over="ignore", invalid="ignore"):
+            f = np.asarray(pose, dtype=np.float32)
+            dx, dy, dz = f[:3]-f[3:6]
+            horizontal = np.sqrt(dx*dx+dz*dz)
+            distance = np.sqrt(horizontal*horizontal+dy*dy)
+        if (not np.isfinite(f).all() or horizontal <= np.float32(.01)
+                or not .15 < distance < 20000 or pose[6] > 0 and f[6] == 0):
+            raise ValueError("Camera target must be off vertical and within the native 20000 dm view")
+    return route
+
+
+def capture(args, checker, sampler):
+    folder, out = args.folder.resolve(strict=True), output_path(args.out)
+    if out == folder or out.is_relative_to(folder) or out.exists():
+        raise ValueError("Use a new capture directory outside the published map")
+    if not re.fullmatch(r"[1-9][0-9]{2,3},[1-9][0-9]{2,3}", args.size):
+        raise ValueError("Expected --size WIDTH,HEIGHT, for example 1600,900")
+    w, h = map(int, args.size.split(","))
+    if not (960 <= w <= 4096 and 540 <= h <= 4096 and w*h <= 4096*2160):
+        raise ValueError("Use at least 960x540 and at most 4096 pixels per side within a 4096x2160 budget")
+    route = capture_route(args.camera)
+    exe = args.exe.resolve(strict=True)
+    if not exe.is_file():
+        raise ValueError("--exe must be the native blast client")
+    if args.zone is not None and args.zone < 1:
+        raise ValueError("Zone numbers start at 1")
+    manifest = folder / "world.json"
+    fingerprint = world_proof.fingerprint
+    before = fingerprint(manifest)
+    record = verify(folder, checker, sampler)
+    scene, survey = folder / "scene.ron", folder / "surface/survey.bin"
+    kit = folder / "kit/manifest.json" if (folder / "kit.json").is_file() else None
+    if bool(record["owners"]) != (kit is not None):
+        raise ValueError("Missing or unexpected world-kit for the published owners")
+    if args.zone is not None:
+        # Older maps lack a zones count. Check the actual exported RON
+        # rather than the source history or the editable metadata.
+        with TemporaryDirectory() as tmp:
+            land = Path(tmp) / "field.json"
+            run(checker, scene, "--describe-land", land)
+            count = len(json.loads(land.read_bytes())["zones"])
+        if args.zone > count:
+            raise ValueError(f"--zone {args.zone} is unavailable in this map ({count} zones)")
+    binary = fingerprint(exe)
+    # Reserve once for this session. On rejection the log stays available,
+    # but only a complete, rechecked capture receives capture.json.
+    out.mkdir(parents=True)
+    proof = world_capture.capture_scene(
+        scene, exe, out, args.look, route, args.size, survey=survey,
+        zone=args.zone, world_kit=kit, studio=True, path_tracing=args.path_tracing)
+    if (before != fingerprint(manifest) or binary != fingerprint(exe)
+            or file_hashes(folder) != record["files"]):
+        raise ValueError("Published map or native client changed during capture")
+    frames = []
+    for (name, camera), terrain in zip(route.items(), proof["terrain"], strict=True):
+        path = out / f"{name}.png"
+        with Image.open(path) as frame:
+            if frame.format != "PNG" or frame.size != (w, h):
+                raise ValueError(f"Wrong image type or size in {path}")
+            frame.verify()
+        frames.append(dict(file=path.name, image_sha256=fingerprint(path),
+                           camera=camera, terrain=terrain))
+    log = out / "capture.log"
+    result = dict(schema="world-capture/1", world_sha256=before,
+                  scene_sha256=record["files"]["scene.ron"], plan_sha256=record["files"]["plan.json"],
+                  survey_sha256=record["survey"], ground_key=proof["ground_key"],
+                  kit_manifest_sha256=record["files"].get("kit/manifest.json"),
+                  verified_state=record["state"], exe_sha256=binary, look=args.look, zone=args.zone,
+                  dimensions=[w, h], path_dispatch=proof["path_dispatch"], frames=frames,
+                  log=log.name, log_sha256=fingerprint(log))
+    write(out / "capture.json", encoded(result))
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ["new", "editor", "build", "verify"]:
+    for name in ["new", "editor", "build", "verify", "capture"]:
         sub = commands.add_parser(name)
         sub.add_argument("--checker", type=Path)
-        if name in ("build", "verify"):
+        if name in ("build", "verify", "capture"):
             sub.add_argument("--sampler", type=Path)
-        if name == "verify":
+        if name in ("verify", "capture"):
             sub.add_argument("folder", type=Path)
-        else:
+        if name != "verify":
             sub.add_argument("--out", type=Path, required=True)
+        if name == "capture":
+            sub.add_argument("--camera", action="append", nargs="+", metavar="N",
+                             help="eye XYZ, aim XYZ, vertical span (0 = perspective), FOV. Repeat for each view")
+            sub.add_argument("--size", default="1600,900", metavar="WIDTH,HEIGHT")
+            sub.add_argument("--look", choices=tuple(world_proof.LOOKS), default="golden")
+            sub.add_argument("--zone", type=int, help="optional 1-based native map zone")
+            sub.add_argument("--path-tracing", action="store_true")
+            sub.add_argument("--exe", type=Path, default=world_capture.EXE)
         if name == "new":
             sub.add_argument("--side", type=int, default=2048, help="side in dm, multiple of 32")
         if name in ("editor", "build"):
@@ -394,6 +489,10 @@ def main(argv=None):
             run(checker, "--blank", args.side, args.out.resolve())
             print(args.out)
             return
+        if args.action == "capture":
+            result = capture(args, checker, native("landscape-sample", args.sampler))
+            print(args.out / "capture.json", "|", len(result["frames"]), "frames |", args.out / result["log"])
+            return
         if args.action == "verify":
             sampler = native("landscape-sample", args.sampler)
             out = args.folder.resolve(strict=True)
@@ -415,7 +514,7 @@ def main(argv=None):
             record = build(raw, layers, plan, out, checker, sampler)
         print(out, "|", record["blocks"], "blocks |", record["layers"], "layers |", record["state"])
         print(subprocess.list2cmdline(["target/release/blast.exe", *args_for(out)]))
-    except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError) as e:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, RuntimeError, SyntaxError) as e:
         parser.error(str(e))
 
 
