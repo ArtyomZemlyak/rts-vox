@@ -416,11 +416,22 @@ impl Scene {
     }
 }
 
+#[cfg(test)]
 fn range_sim(
     c: ExplosionConfig,
     layout: Option<&RangeLayout>,
     uncovered: bool,
     kind: Option<RangeUnitKind>,
+) -> Result<BlastRange, String> {
+    range_sim_observed(c, layout, uncovered, kind, |_| {})
+}
+
+fn range_sim_observed(
+    c: ExplosionConfig,
+    layout: Option<&RangeLayout>,
+    uncovered: bool,
+    kind: Option<RangeUnitKind>,
+    completed: impl FnMut(&'static str),
 ) -> Result<BlastRange, String> {
     if let Some(layout) = layout {
         let mut layout = layout.clone();
@@ -432,7 +443,7 @@ fn range_sim(
                 u.kind = kind;
             }
         }
-        BlastRange::with_layout(c, layout)
+        BlastRange::with_layout_observed(c, layout, completed)
     } else {
         Ok(BlastRange::new(c))
     }
@@ -1548,11 +1559,12 @@ fn main() {
     boot.record("recipe");
     let mut sim = match loaded {
         Some(sim) => sim,
-        None => range_sim(
+        None => range_sim_observed(
             weapon_config(energy, anni, power, delivery),
             workshop.layout.as_ref(),
             uncovered,
             None,
+            |phase| boot.record(phase),
         )
         .unwrap_or_else(|message| {
             eprintln!("Cannot initialise range: {message}");
@@ -1761,7 +1773,22 @@ fn main() {
             boot.record("kit");
             recipes
         });
-        fill_terrain(&sim, &mut gas);
+        // A paused camera route can start kilometres away from the gun.
+        // Seed the same local window that streaming will request on frame 0.
+        let mut pose = Transform::default();
+        let mut projection = Projection::Perspective(PerspectiveProjection::default());
+        if out.is_some() && pause_at_start && !start_laboratory && studio_camera.is_none()
+            && world_bindings::witness(&mut pose, &mut projection, 1.0, 0)
+        {
+            let centre = streaming::plain_window_focus(
+                sim.size(), sim.ground_level(), &pose, &projection,
+            );
+            let window = TerrainWindow::around(sim.size(), centre, TERRAIN_WINDOW, WINDOW_STEP);
+            fill_terrain_window(&sim, &mut gas, window);
+        } else {
+            fill_terrain(&sim, &mut gas);
+        }
+        boot.record("terrain_window");
         gas.ground_detail.observe_sim(&sim, 0);
         boot.record("terrain");
         (
@@ -2266,7 +2293,10 @@ fn wanted_window(sim: &BlastRange) -> TerrainWindow {
 }
 
 fn fill_terrain(sim: &BlastRange, gas: &mut GasInput) {
-    let window = wanted_window(sim);
+    fill_terrain_window(sim, gas, wanted_window(sim));
+}
+
+fn fill_terrain_window(sim: &BlastRange, gas: &mut GasInput, window: TerrainWindow) {
     gas.terrain_words = Arc::new(vec![0u32; window.words()]);
     gas.terrain_column_top = vec![0; (window.dims[0] * window.dims[2]) as usize];
     write_window(sim, gas, window, None);

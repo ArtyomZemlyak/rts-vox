@@ -223,6 +223,29 @@ pub(super) fn perspective_window_focus(
     )
 }
 
+/// Both startup and live streaming must quantize the same ground crossing.
+/// Elevated terrain is resolved by the live survey once it has been loaded.
+pub(super) fn plain_window_focus(
+    size: [u32; 3],
+    ground: i32,
+    pose: &Transform,
+    projection: &Projection,
+) -> [i32; 3] {
+    let ray = *pose.forward();
+    let p = if matches!(projection, Projection::Perspective(_)) {
+        perspective_window_focus(pose.translation, ray, ground as f32, size)
+    } else {
+        let distance = (ground as f32 - pose.translation.y) / ray.y.min(-0.01);
+        pose.translation + ray * distance
+    };
+    // Clamp before TerrainWindow::around subtracts its half-extent. A valid
+    // orthographic view can have its central crossing far outside the map.
+    let inside = |v: f32, axis: usize| {
+        v.clamp(0.0, size[axis].saturating_sub(1) as f32) as i32
+    };
+    [inside(p.x, 0), ground, inside(p.z, 2)]
+}
+
 #[derive(Resource, Default)]
 pub struct Streaming {
     invalid: bool,
@@ -932,18 +955,7 @@ pub fn camera(
         gas.params.terrain.w = 0.0;
     }
     let ray = *transform.forward();
-    let distance = (scene.sim.ground_level() as f32 - transform.translation.y) / ray.y.min(-0.01);
-    let p = if matches!(*projection, Projection::Perspective(_)) {
-        perspective_window_focus(
-            transform.translation,
-            ray,
-            scene.sim.ground_level() as f32,
-            scene.sim.size(),
-        )
-    } else {
-        transform.translation + ray * distance
-    };
-    let plain = [p.x as i32, scene.sim.ground_level(), p.z as i32];
+    let plain = plain_window_focus(scene.sim.size(), scene.sim.ground_level(), &transform, &projection);
     let upland = gas.params.world_quality.z > 1.5 && gas.ground_survey.is_some();
     let focus = if upland {
         upland::focus(
@@ -1205,6 +1217,33 @@ pub(super) fn bench(sim: &BlastRange, gas: &GasInput, focus: [i32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_route_pose_clamps_off_map_crossings_before_window_arithmetic() {
+        let size = [10000, 1024, 10000];
+        let pose = Transform::from_xyz(-3.0e9, 400., 3.0e9)
+            .looking_at(Vec3::new(-3.0e9 - 1024., 272., 3.0e9), Vec3::Y);
+        let view = Projection::Orthographic(OrthographicProjection::default_3d());
+        let centre = plain_window_focus(size, 272, &pose, &view);
+        assert_eq!(centre, [0, 272, 9999]);
+        let window = TerrainWindow::around(size, centre, TERRAIN_WINDOW, WINDOW_STEP);
+        assert!(window.holds(centre));
+    }
+
+    #[test]
+    fn first_route_pose_targets_the_published_valley_window() {
+        let size = [10000, 1024, 10000];
+        let pose = Transform::from_xyz(4405.366, 673.138, 3931.167)
+            .looking_at(Vec3::new(3447., 313., 4326.), Vec3::Y);
+        let view = Projection::Orthographic(OrthographicProjection::default_3d());
+        let centre = plain_window_focus(size, 272, &pose, &view);
+        let window = TerrainWindow::around(size, centre, TERRAIN_WINDOW, WINDOW_STEP);
+        assert_eq!(window.origin, [2696, 176, 3728]);
+        let lens = Projection::Perspective(PerspectiveProjection::default());
+        let perspective = plain_window_focus(size, 272, &pose, &lens);
+        let p = perspective_window_focus(pose.translation, *pose.forward(), 272., size);
+        assert_eq!(perspective, [p.x as i32, 272, p.z as i32]);
+    }
 
     #[test]
     fn overview_window_resumes_on_approach_and_in_perspective() {
