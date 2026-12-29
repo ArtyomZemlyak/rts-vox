@@ -146,13 +146,15 @@ try {
     New-Item -ItemType Directory -Path $source -ErrorAction Stop | Out-Null
     $spawn = Join-Path $source 'spawn.json'
     try {
-        '[320,224]' | Set-Content -LiteralPath $spawn -Encoding ASCII
+        [IO.File]::WriteAllText($spawn, '[320,224]', [Text.Encoding]::ASCII)
         Assert-LaunchArguments @{WorldFolder=$probe} "$argsBase --drive --skip-menu $limits"
         Assert-LaunchRejection @{WorldFolder=$probe;Zone=1} 'does not have zone'
         '{"schema":"studio-export/1","owners":2,"zones":0}' | Set-Content -LiteralPath $manifest -Encoding ASCII
         $withKit = $argsBase + (' --world-kit "{0}" --drive --skip-menu' -f $kit)
         Assert-LaunchArguments @{WorldFolder=$probe;PathTracing=$true} "$withKit --path-tracing $limits"
-        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $spawn).Hash.ToLowerInvariant()
+        # Exact SHA-256 of the nine ASCII bytes above, independent of line
+        # endings or the host's ability to autoload the file hash module.
+        $digest = '971d1bead8e4296a631d6554c26ab036228adce0f1df0c6894b3fa050f0a8a1f'
         $bound = @{schema='studio-export/1';owners=0;zones=0;files=@{'source/spawn.json'=$digest}}
         $bound | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $manifest -Encoding ASCII
         Assert-LaunchArguments @{WorldFolder=$probe} "$argsBase --drive --skip-menu $limits"
