@@ -1,7 +1,7 @@
 // Resolve the nearest real liquid boundary against immutable opaque depth.
 // Scene HDR already includes contact AO of the *bed*. Only transmission
 // carries that occlusion. Beer-Lambert volume absorption, bounded reverse-Z
-// SSR with sky/cloud fallback, GGX solar glitter, and wet shoreline foam are
+// SSR with sky/cloud fallback, filtered solar glitter, and wet shoreline foam are
 // composed here strictly on `wet_pixel` fragments (0.00 ms on dry pixels).
 
 struct WaterSsrHit {
@@ -350,16 +350,25 @@ fn water_medium(xz:vec2<f32>)->vec4<f32> {
 // advected at group velocity (half the deep-water phase velocity).
 // Differentiate the envelope too, so no regular cross-hatch survives
 // where the wave trains overlap. All coordinates are in world dm.
+struct LakeFacets {
+    slope:vec2<f32>,
+    // Covariance of the unresolved slopes, in world x,z order (xx,zz,xz).
+    cov:vec3<f32>,
+};
+
 fn wind_packet(pos:vec2<f32>,dx:vec2<f32>,dy:vec2<f32>,k:vec2<f32>,
-               rms:f32,phase:f32,seed:vec2<f32>)->vec3<f32> {
+               rms:f32,phase:f32,seed:vec2<f32>)->LakeFacets {
     let ax=dot(dx,k);
     let ay=dot(dy,k);
     let span2=ax*ax+ay*ay;
     let keep=(1.-smoothstep(1.7,9.87,span2))/(1.+span2/24.);
-    let variance=.5*rms*rms*(1.-keep*keep);
-    if keep<=.001 {return vec3(0.,0.,variance);}
     let heading=k*inverseSqrt(dot(k,k));
     let side=vec2(-heading.y,heading.x);
+    // Keep the variance along the actual packet. The moving envelope
+    // contributes a small transverse component. Trace is independent of yaw.
+    let spread=rms*rms*(1.-keep*keep);
+    let cov=spread*(vec3(.08,.08,0.)+.84*heading.xyx*heading.xyy);
+    if keep<=.001 {return LakeFacets(vec2(0.),cov);}
     let u=dot(pos,k);
     let v=dot(pos,vec2(-k.y,k.x));
     let uv=vec2((u-.5*phase)*.137,v*.238)+seed;
@@ -371,17 +380,73 @@ fn wind_packet(pos:vec2<f32>,dx:vec2<f32>,dy:vec2<f32>,k:vec2<f32>,
     let du=.137*(s*a.y+c*b.y);
     let dv=.238*(s*a.z+c*b.z);
     let slope=(heading*(amp+du)+side*dv)*(rms*keep*4.);
-    return vec3(slope,variance);
+    return LakeFacets(slope,cov);
 }
 
-fn lake_facets(pos:vec2<f32>,dx:vec2<f32>,dy:vec2<f32>,time:f32)->vec3<f32> {
+fn lake_facets(pos:vec2<f32>,dx:vec2<f32>,dy:vec2<f32>,time:f32)->LakeFacets {
     // Rad/dm, omega = sqrt(98.1 |k|). Transfer unresolved slope energy
     // to the specular distribution using the two projected pixel axes.
     let a=wind_packet(pos,dx,dy,vec2(.49,.314),.061,7.56*time,vec2(2.4,11.9));
     let b=wind_packet(pos,dx,dy,vec2(.286,.864),.044,9.45*time,vec2(16.1,42.57));
     let c=wind_packet(pos,dx,dy,vec2(1.27,-.23),.048,11.25*time,vec2(51.5,36.1));
     let d=wind_packet(pos,dx,dy,vec2(.92,1.35),.032,12.66*time,vec2(5.5,89.));
-    return a+b+c+d;
+    return LakeFacets(a.slope+b.slope+c.slope+d.slope,a.cov+b.cov+c.cov+d.cov);
+}
+
+// Gaussian slope BRDF (Bruneton, Neyret & Holzschuch 2010). In an
+// orthographic camera an entire flat lake sees the same half vector.
+// Preserve separate principal axes even when crests are narrower than
+// a pixel. The minimum variance represents sun disc and micro-ripples.
+fn capillary_density(n:vec3<f32>,h:vec3<f32>,nh:f32,cov:vec3<f32>)->vec2<f32> {
+    // Rotate n to +Y along the short arc, retaining the world x,z basis.
+    let tangent=h.xz-n.xz*((h.y+nh)/(1.+n.y));
+    let slope=tangent/nh;
+    let v=cov+vec3(.000062,.000062,0.);
+    let det=max(v.x*v.y-v.z*v.z,3.84e-9);
+    let e=dot(v.yxz,vec3(slope*slope,-2.*slope.x*slope.y))/det;
+    let area=sqrt(det);
+    let nh2=nh*nh;
+    let density=exp(-.5*max(e,0.))/(6.2831853*area*nh2*nh2);
+    return vec2(density,area);
+}
+
+// Local shallow water consumes the same sky, shadow, BRDF and absorption
+// as a quiet lake. Optional solver data occupies two bounded pages at the
+// end of ground_detail. Old fixtures without the tail read as still water.
+const WAKE_STRIDE:u32=65540u;
+
+fn wake_sample(base:u32,xz:vec2<f32>)->mat2x4<f32> {
+    if ground_detail[base]!=0x57414b45u {return mat2x4<f32>();}
+    let origin=vec2<f32>(vec2<i32>(bitcast<i32>(ground_detail[base+1u]),bitcast<i32>(ground_detail[base+2u])));
+    let pitch=bitcast<f32>(ground_detail[base+3u]);
+    if pitch!=5. && pitch!=20. {return mat2x4<f32>();}
+    let p_cell=xz/pitch-origin-vec2(.5);
+    let edge=min(min(p_cell.x,p_cell.y),255.-max(p_cell.x,p_cell.y));
+    if edge<=0. {return mat2x4<f32>();}
+    let ij=vec2<u32>(floor(p_cell));
+    let at=base+4u+ij.y*256u+ij.x;
+    let f=fract(p_cell);
+    let a=mix(unpack4x8snorm(ground_detail[at]),unpack4x8snorm(ground_detail[at+1u]),f.x);
+    let b=mix(unpack4x8snorm(ground_detail[at+256u]),unpack4x8snorm(ground_detail[at+257u]),f.x);
+    return mat2x4<f32>(mix(a,b,f.y),vec4(smoothstep(0.,14.,edge),0.,0.,0.));
+}
+
+fn wake_surface(xz:vec2<f32>,footprint:f32)->vec4<f32>{
+    let count=arrayLength(&ground_detail);
+    if count<2u*WAKE_STRIDE {return vec4(0.);}
+    let start=count-2u*WAKE_STRIDE;
+    let a=wake_sample(start,xz);
+    // For a grazing view of the far ring, one pixel can cover several
+    // near cells. Cross-fade at the pitch of each ring so broad swell and
+    // caustics survive the near-field low pass.
+    let fine=a[1].x*(1.-smoothstep(3.5,12.,footprint));
+    var raw=a[0];
+    if fine<1. {
+        let b=wake_sample(start+WAKE_STRIDE,xz);
+        raw=mix(b[0]*b[1].x,a[0],fine);
+    }
+    let far=1.-smoothstep(14.,48.,footprint);
+    return raw*vec4(.5*far,.5*far,1.-smoothstep(19.,54.,footprint),far);
 }
 
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
@@ -474,16 +539,18 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         +b.yz*(0.020*ripple_fade_b)
         +cap_wave
         +vec2(0.018,0.010)*(sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7)*ripple_fade_b);
-    var wind=vec3(0.);
+    var wind=LakeFacets(vec2(0.),vec3(0.));
     let detailed=horiz_top && p.world_quality.z>1.5 && p.survey_grid.x>0.;
     if detailed {
         wind=lake_facets(pw.xz,wx_dx,wx_dy,time);
     }
     let gain=.28+.72*wave_damp;
-    let base_wave=clamp(swell,vec2(-0.45),vec2(0.45))+ambient_wave*gain;
+    var wake=vec4(0.);
+    if horiz_top {wake=wake_surface(pw.xz,water_fp);}
+    let base_wave=clamp(swell+wake.xy*wave_damp,vec2(-0.45),vec2(0.45))+ambient_wave*gain;
     // The sky and scene are filtered over a broad reflection cone.
     // The narrow sun resolves the capillary normals within that cone.
-    let wave=base_wave+wind.xy*(.22*gain);
+    let wave=base_wave+wind.slope*(.22*gain);
 
     var n=safe_direction(vec3(wave.x,1.0,wave.y))*select(-1.0,1.0,base_n.y>=0.0);
     if abs(base_n.y)<0.5 {
@@ -540,7 +607,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     // reflected highlight, suspended sediment and foam. The bottom is already lit.
     let v_w=-rd;
     let glint_gain=.72+.28*wave_damp;
-    let facets=base_wave+wind.xy*glint_gain;
+    let facets=base_wave+wind.slope*glint_gain;
     let glint_n=select(n,safe_direction(vec3(facets.x,1.,facets.y)),detailed);
     let nl_w=saturate(dot(glint_n,sun));
     let nv_w=max(0.04,saturate(dot(glint_n,v_w)));
@@ -550,12 +617,14 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let specular=nl_w>0. && nh_w>.55;
     let daylight=above && p.sun.w>0. && sun.y>0.;
     var direct=1.;
-    if daylight && (calm || specular) {
+    let wake_weight=smoothstep(.012,.09,max(wake.z,length(wake.xy)));
+    let lit_wake=wake_weight>0.;
+    if daylight && (calm || specular || lit_wake) {
         direct=mesh_sun_visibility(pw,vec3(0.,1.,0.));
         if direct>0. && !trace_shadow_voxel(pw+base_n*.22,sun,240.,true) {direct=0.;}
     }
     let incident=cloud_light(pw);
-    let cloud_vis=incident*select(1.,direct,calm);
+    let cloud_vis=incident*mix(1.,direct,select(wake_weight,1.,calm));
     let up_sky=vec3(0.0,1.0,0.0);
     let sky_fb=select(p.sky.rgb,eval_sky_sh(up_sky),p.world_quality.z>0.5 && p.sky_sh[6].w>0.5);
     let sky_irr=surface_irradiance(scene_sky,up_sky,sky_fb);
@@ -573,7 +642,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let c2=sin(dot(cuv,vec2(-0.44,0.71))-time*1.45+b.x*2.9);
         let c_ridge=pow(saturate(1.0-abs(c1+c2)*0.5),3.0);
         let caustic_sun=clamp(solar*0.42,vec3(0.0),vec3(1.25));
-        caustic_mul+=caustic_sun*(0.16*caustic_env*c_ridge*ripple_fade_a);
+        caustic_mul+=caustic_sun*(caustic_env*(0.16*c_ridge*ripple_fade_a+.11*wake.w));
     }
     var sediment=0.0;
     if horiz_top && col_depth<7.0 {
@@ -616,19 +685,29 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
 
     var glitter=vec3(0.0);
     if daylight && specular && direct>0. {
-        // Footprint-broadened GGX solar specular (anti-aliased across distance).
+        // The non-survey path retains its footprint-broadened GGX distribution.
         let r_w=sqrt(clamp(0.062*0.062+clamp(water_fp*0.024,0.0,0.28),0.004,0.45));
         let a_w=r_w*r_w;
-        let filtered=.000111+wind.z*glint_gain*glint_gain+min(.025,water_fp*water_fp*.00006);
-        let a2_w=select(max(a_w*a_w,0.0004),filtered,detailed);
-        let denom_w=1.0+nh_w*nh_w*(a2_w-1.0);
-        let d_ggx_w=a2_w/(3.14159265*denom_w*denom_w);
         let vh_w=saturate(dot(v_w,h_w));
         let f_w=0.02+0.98*pow(1.0-vh_w,5.0);
+        var a2_w=max(a_w*a_w,0.0004);
+        var density=0.;
+        var footprint=1.;
+        if detailed {
+            let cov=wind.cov*(glint_gain*glint_gain);
+            let lobe=capillary_density(glint_n,h_w,nh_w,cov);
+            density=lobe.x;
+            // Apply the highlight shoulder over the contributing part of the
+            // footprint. Subpixel glints otherwise saturate an entire texel.
+            footprint=sqrt(.000062/max(.000062,lobe.y));
+            a2_w=.000124+cov.x+cov.y;
+        } else {
+            let denom_w=1.0+nh_w*nh_w*(a2_w-1.0);
+            density=a2_w/(3.14159265*denom_w*denom_w);
+        }
         let vis_w=0.5/(nl_w*sqrt(nv_w*nv_w*(1.0-a2_w)+a2_w)+nv_w*sqrt(nl_w*nl_w*(1.0-a2_w)+a2_w));
-        // Replace the hard cap with a smooth shoulder on intense glints.
-        let spec=d_ggx_w*vis_w*f_w;
-        let spec_w=select(min(spec,2.2),spec/(1.+.84*spec),detailed);
+        let spec=density*vis_w*f_w;
+        let spec_w=select(min(spec,2.2),spec/(1.+.84*spec/footprint),detailed);
         let incoming=specular_sun(solar,p.world_quality.z>0.5 && scene_sky.info.x>0.);
         glitter=incoming*(direct*incident*nl_w*spec_w);
     }
@@ -675,7 +754,12 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let bubbles=foam_fine*.36+foam_base*.28+a.x*.22+b.x*.14;
     let froth=breaking*(.12+.92*smoothstep(.35,.68,bubbles+.085*breaking));
     let resting=select(1.,.15,calm);
-    let foam_alpha=saturate(resting*shore_foam*(0.10+0.16*sediment)+wake_foam*0.85+froth);
+    // A return wave can be described by both a shell patch and a local
+    // wake. Share one coverage and scatter once in the real incident light.
+    let streak=wake.z*(.035+.71*smoothstep(.33,.71,bubbles+.09*wake.z));
+    let fizz=(1.-exp(-1.24*max(0.,wake_foam)))*(.08+.56*smoothstep(.28,.68,bubbles));
+    let froth_union=max(streak,max(fizz,min(froth,.86)));
+    let foam_alpha=max(resting*shore_foam*(0.10+0.16*sediment),froth_union);
     let foam_lit=vec3(0.78,0.80,0.81)*(sky_irr*0.92+sun_irr*0.42);
 
     let bank_tint=mix(vec3(0.72,0.72,0.69),vec3(0.54,0.55,0.54),sediment);

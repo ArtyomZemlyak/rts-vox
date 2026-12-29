@@ -24,6 +24,7 @@ mod path_source;
 #[cfg(test)]
 mod path_lighting_tests;
 pub mod water_waves;
+pub mod wakes;
 pub mod sky_mask;
 pub mod canopy;
 pub mod ground_history;
@@ -3140,10 +3141,11 @@ fn init(
     });
     let ground_detail_buf = device.create_buffer(&BufferDescriptor {
         label: Some("ground stamps and water shoreline"),
-        size: ((sky_mask::BASE + sky_mask::WORDS) * 4) as u64,
+        size: wakes::TOTAL_BYTES,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    commands.insert_resource(wakes::WakeField(ground_detail_buf.clone()));
     // Upload once. Airborne material and the intact surface share the same texels.
     commands.insert_resource(terrain_pbr::TerrainPbrGpu::with_preview(
         &device, &queue, preview,
@@ -6171,13 +6173,16 @@ mod lighting_tests {
         assert!(water.contains("textureNumLayers(range_ground_tex)<7u"));
         assert!(water.contains("water_relief(pw,refl,dims,irrad)"));
         assert_eq!(water.matches("trace_shadow_voxel(").count(), 1);
-        assert!(water.contains("cloud_vis=incident*select(1.,direct,calm)"));
+        assert!(water.contains("cloud_vis=incident*mix(1.,direct,select(wake_weight,1.,calm))"));
         assert!(water.contains("col_depth+irregular"));
         assert!(water.contains("let incoming=specular_sun(solar,p.world_quality.z>0.5 && scene_sky.info.x>0.);"));
         assert!(water.contains("glitter=incoming*(direct*incident*nl_w*spec_w)"));
         assert!(water.contains("lake_facets(pw.xz,wx_dx,wx_dy,time)"));
         assert!(water.contains("rms*rms*(1.-keep*keep)"));
-        assert!(water.contains("wind.z*glint_gain*glint_gain"));
+        assert!(water.contains("wind.cov*(glint_gain*glint_gain)"));
+        assert!(water.contains("capillary_density(glint_n,h_w,nh_w,cov)"));
+        assert!(water.contains("let det=max(v.x*v.y-v.z*v.z,3.84e-9)"));
+        assert!(water.contains("lobe.y"));
         assert!(!water.contains("pw.x<4000."));
         assert!(!water.contains("pow(align,380.0)"));
 
