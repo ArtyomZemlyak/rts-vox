@@ -1,9 +1,9 @@
 {
   "Bogie.rsh": {
-    "bytes": 497804,
-    "sha256": "1d5a1eee1ab8139ca2cb3b3fd5c667780e04ff65edc00accfdc6ee1513369041",
-    "triangles": 11056,
-    "vertices": 18256
+    "bytes": 436980,
+    "sha256": "17fd64aad6812d87fbafae9ca39c63933cd84a0f471359cac693a3d89add818a",
+    "triangles": 9544,
+    "vertices": 16122
   },
   "RailBorer.rsh": {
     "bytes": 1444432,
@@ -34,18 +34,18 @@
     "vertices": 13523
   },
   "RailLoco.rsh": {
-    "bytes": 1219012,
+    "bytes": 1157440,
     "grid_sha256": "1124fa6796ca22b655ac5aeed0e22b3a1b4ea20ab57b0fab7a4eddbfd7b960f9",
     "max_support_squared": 25,
     "occupied": 93128,
-    "sha256": "2c9a8beab8911d1b7a0bc0d16f0b197ea4d38fffc75ab23521e49020678ad532",
+    "sha256": "5206bd5a4a88bc6bb2cf48d2a6fccc87d813433550383790e6a0f48e2d6a5147",
     "size": [
       136,
       40,
       36
     ],
-    "triangles": 23300,
-    "vertices": 46970
+    "triangles": 22104,
+    "vertices": 44609
   },
   "RailWagon.rsh": {
     "bytes": 915336,
