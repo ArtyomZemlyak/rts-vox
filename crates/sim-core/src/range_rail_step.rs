@@ -1581,6 +1581,16 @@ impl BlastRange {
             dir,
             specs,
             RailUnitFunding::TestUnfunded,
+            None,
+        )
+    }
+
+    pub(super) fn spawn_free_car(
+        &mut self, kind: RangeUnitKind, allied: bool, edge: u16, nose: Fx, dir: i8, lane: u8,
+    ) -> Result<u16, &'static str> {
+        self.spawn_rail_train_funded(
+            allied, 1, edge, nose, dir, &[(kind, 1, 2)],
+            RailUnitFunding::TestUnfunded, Some(lane),
         )
     }
 
@@ -1594,6 +1604,7 @@ impl BlastRange {
         dir: i8,
         specs: &[(RangeUnitKind, u8, u8)],
         funding: RailUnitFunding,
+        requested_lane: Option<u8>,
     ) -> Result<u16, &'static str> {
         if specs.is_empty() {
             return Err("empty train consist");
@@ -1615,7 +1626,7 @@ impl BlastRange {
             if lanes == 0 || lanes > edge.lanes {
                 return Err("train wider than track");
             }
-            if edge.first_free_lane_offset(u16::MAX, lanes).is_none() {
+            if edge.spawn_lane(lanes, requested_lane).is_none() {
                 return Err("track lanes occupied");
             }
             if r.available_train_id().is_none() {
@@ -1650,7 +1661,7 @@ impl BlastRange {
 
         let tid = self
             .ensure_rails()
-            .spawn_train(allied, lanes, edge_id, s, dir, cars)?;
+            .spawn_train_on(allied, lanes, edge_id, s, dir, cars, requested_lane)?;
         // Immediately align all spawned car poses & compute consist mass!
         self.recompute_train_mass_tons(tid);
         self.sync_train_poses_only(tid);
@@ -3048,7 +3059,7 @@ impl BlastRange {
                     .and_then(|e| e.depot_room(s).direction(length));
                 self.rails = Some(net);
                 direction.is_some_and(|dir| self.spawn_rail_train_funded(
-                    allied, lanes_w, edge, s, dir, &[(ord.kind, lanes_w, len_slots)], funding,
+                    allied, lanes_w, edge, s, dir, &[(ord.kind, lanes_w, len_slots)], funding, None,
                 ).is_ok())
             };
             if !delivered {

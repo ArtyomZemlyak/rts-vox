@@ -309,6 +309,10 @@ pub struct Battle {
     cached_target_aims: Vec<Option<CachedTargetAim>>,
     /// Client read-replica command outbox; absent in hashes and snapshots.
     pub(super) client_outbox: Option<Vec<commands::Command>>,
+    // Publication bookkeeping only. None of these fields are saved or hashed.
+    pub(super) rail_receipts: rail::RailReceipts,
+    pub(super) rail_failure: Option<(u64, RangeUnitKind, &'static str)>,
+    pub(super) pending_rail_sites: Vec<rail::PendingSite>,
     /// Published wave progress on a client read-replica; absent in hashes and snapshots.
     pub(super) published_wave_progress: Option<Vec<WaveProgress>>,
 }
@@ -647,6 +651,9 @@ impl Battle {
             wave_ages: Vec::new(),
             cached_target_aims: Vec::new(),
             client_outbox: None,
+            rail_receipts: rail::RailReceipts::default(),
+            rail_failure: None,
+            pending_rail_sites: Vec::new(),
             published_wave_progress: None,
         }
     }
@@ -2716,9 +2723,14 @@ impl BlastRange {
             }
         } else {
             self.battle.client_outbox = None;
+            self.battle.pending_rail_sites.clear();
+            self.battle.rail_failure = None;
         }
     }
     pub fn take_client_outbox(&mut self) -> Vec<commands::Command> {
+        for site in &mut self.battle.pending_rail_sites {
+            site.sent = true;
+        }
         match &mut self.battle.client_outbox {
             Some(outbox) => std::mem::take(outbox),
             None => Vec::new(),
@@ -2919,14 +2931,34 @@ impl BlastRange {
                 at,
                 yaw,
             } => {
-                if self.is_replica() && kind.rail_car() {
-                    if self.sandbox_rail_pose(kind, allied, at, yaw).is_err() {
-                        return commands::Outcome::Rejected;
+                let rail_order = kind.rail_car() || matches!(
+                    kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader
+                );
+                if self.is_replica() && rail_order {
+                    let outcome = match self.preview_rail_order(kind, allied, at, yaw) {
+                        Ok(site) => {
+                            if self.battle.client_outbox.is_some() {
+                                self.battle.pending_rail_sites.push(site);
+                            }
+                            commands::Outcome::Applied
+                        }
+                        Err(_) => commands::Outcome::Rejected,
+                    };
+                    // Rejected replica orders can be captured, but never sent.
+                    if outcome == commands::Outcome::Rejected {
+                        let outbox = self.battle.client_outbox.take();
+                        self.record_player_command(command, outcome);
+                        self.battle.client_outbox = outbox;
+                    } else {
+                        self.record_player_command(command, outcome);
                     }
-                    self.record_player_command(command, commands::Outcome::Applied);
-                    return commands::Outcome::Applied;
+                    return outcome;
                 }
-                let outcome = if self.place_sandbox_unit_inner(kind, allied, at, yaw).is_ok() {
+                let placed = self.place_sandbox_unit_inner(kind, allied, at, yaw);
+                if rail_order {
+                    self.battle.rail_receipts.record((kind, allied, at, yaw), placed.err());
+                }
+                let outcome = if placed.is_ok() {
                     commands::Outcome::Applied
                 } else {
                     commands::Outcome::Rejected
@@ -3388,6 +3420,9 @@ impl BlastRange {
             wave_ages: Vec::new(),
             cached_target_aims: Vec::new(),
             client_outbox: None,
+            rail_receipts: rail::RailReceipts::default(),
+            rail_failure: None,
+            pending_rail_sites: Vec::new(),
             published_wave_progress: None,
         };
         let mut battle = std::mem::replace(&mut self.battle, empty);

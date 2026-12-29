@@ -236,6 +236,7 @@ struct PublishedEconomy {
 #[derive(Default)]
 pub struct PublishedSimFrame {
     cached_epoch: u64,
+    rail_receipts: super::rail::RailReceipts,
     surface_seeded: bool,
     pub tick: u32,
     worker_counts: [usize; 2],
@@ -480,6 +481,7 @@ impl BlastRange {
     pub fn export_published_frame_for_epoch(&self, epoch: u64, out: &mut PublishedSimFrame) {
         out.bind_epoch(epoch);
         out.tick = self.tick;
+        out.rail_receipts.clone_from(&self.battle.rail_receipts);
         out.worker_counts = self.worker_counts();
         out.config = Some(self.config);
         out.weapon_configured = self.weapon_configured;
@@ -943,6 +945,13 @@ impl BlastRange {
     }
 
     fn apply_published_frame_inner(&mut self, frame: &mut PublishedSimFrame, bootstrap: bool) {
+        // A previously queued frame can predate a click, even at the same
+        // tick while paused. Retire only orders consumed by the worker.
+        if let Some(error) = self.battle.rail_receipts.apply(
+            &frame.rail_receipts, &mut self.battle.pending_rail_sites,
+        ) {
+            self.battle.rail_failure = Some(error);
+        }
         self.tick = frame.tick;
         if frame.worker_counts[0] != 0 {
             let _ = self.set_physics_workers(frame.worker_counts[0]);

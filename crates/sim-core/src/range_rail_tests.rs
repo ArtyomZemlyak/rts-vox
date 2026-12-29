@@ -82,18 +82,30 @@ fn rail_sandbox_snaps_the_same_car_on_replica_and_worker_without_orphans() {
     }
     assert_eq!(r.state_hash(), before);
     assert!(replica.take_client_outbox().is_empty());
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    let balance = r.matter.economy.ledger.held(store);
     assert_eq!(replica.execute_command(place(true, point)), Outcome::Applied);
+    assert_eq!(replica.execute_command(place(true, point)), Outcome::Rejected);
     let ingress = replica.take_client_outbox();
     assert_eq!(ingress.len(), 1);
+    // The worker had already published this frame before draining input.
+    r.export_published_frame(&mut frame);
+    replica.apply_published_frame(&mut frame);
+    assert_eq!(replica.rail_placement_failure(), None);
+    assert_eq!(replica.battle.pending_rail_sites.len(), 1, "unrelated rejections cannot confirm a placement");
+    assert_eq!(replica.execute_command(place(true, [630, 16, 400])), Outcome::Rejected);
+    assert!(replica.take_client_outbox().is_empty());
     assert_eq!(replica.units.len(), uid);
     assert_eq!(r.execute_command(ingress[0]), Outcome::Applied);
     assert_eq!(r.units.len(), uid + 1);
+    assert_eq!(r.matter.economy.ledger.held(store), balance);
     let train = r.consist_of(uid).expect("the car belongs to a moving consist");
     assert_eq!(r.units[uid].motion.pos, pose.0);
     assert_eq!(r.units[uid].motion.drive.head, pose.1);
     r.export_published_frame(&mut frame);
     replica.apply_published_frame(&mut frame);
     assert_eq!(replica.consist_of(uid), Some(train));
+    assert!(replica.battle.pending_rail_sites.is_empty());
     let busy = r.state_hash();
     assert_eq!(replica.execute_command(place(true, point)), Outcome::Rejected);
     assert!(replica.take_client_outbox().is_empty());
@@ -157,6 +169,118 @@ fn rail_sandbox_keeps_pending_track_empty_and_places_both_lanes_in_order() {
     assert_ne!(centres[0], centres[1]);
     assert!(r.place_sandbox_unit(kind, true, [480, 16, 524], 0).is_err());
     assert_eq!(r.units.len(), uid + 2);
+}
+
+#[test]
+fn rail_sandbox_respects_clicked_lane_and_orientation_on_the_diagonal() {
+    let mut r = flat_rail_range([1408, 160, 1408], vec![], vec![]);
+    let edge = r.add_prebuilt_rail_for_test(
+        &[[292, 16, 292], [1028, 16, 1028]], 4, true,
+    ).unwrap();
+    // The cursor is above lane 3. Lane 0 is also free, 120 cells away.
+    let unit = RangeUnitKind::RailWagon;
+    let cs = r.rails.as_ref().unwrap().sample_edge_center(edge, Fx::from_int(480)).unwrap();
+    let pitch = Fx::from_int(r.rail_tuning().lane_pitch_cells);
+    let p = |lane| {
+        let lat = fx::rail::lane_center_offset(4, 1, lane, pitch);
+        std::array::from_fn(|i| cs.pos[i].add(cs.right[i].mul(lat)).to_int_trunc())
+    };
+    for lane in [3, 2] {
+        let (ghost, picked) = r.sandbox_rail_preview(unit, true, p(lane), 0).unwrap();
+        assert_eq!(picked, lane);
+        let id = r.place_sandbox_unit(unit, true, p(lane), 0).unwrap();
+        assert_eq!(r.units[id].motion.pos, ghost.pos);
+        let (red, reason) = r.sandbox_car_hint(unit, true, p(lane), 0);
+        assert_eq!(red, Some((ghost, lane)));
+        assert!(reason.is_some());
+        assert!(r.place_sandbox_unit(unit, true, p(lane), 1).is_err(),
+            "a reserved lane cannot redirect the order to its free neighbour");
+        let t = r.consist_of(id).unwrap() as usize;
+        assert_eq!(r.rails.as_ref().unwrap().trains[t].as_ref().unwrap().lane_offset, lane);
+    }
+    let before = r.state_hash();
+    assert!(r.place_sandbox_unit(unit, true, p(3), 0).is_err(), "do not shift two lanes away");
+    let mut below = p(0);
+    below[1] += 64;
+    assert!(r.place_sandbox_unit(unit, true, below, 0).is_err(), "wrong deck");
+    assert_eq!(r.state_hash(), before);
+}
+
+#[test]
+fn rail_sandbox_replica_does_not_allocate_a_portal_before_placement() {
+    let mut r = flat_rail_range([1024, 128, 768], vec![], vec![]);
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [908, 16, 400]], 2, true).unwrap();
+    let mut copy = r.fork_for_worker().unwrap();
+    copy.set_replica_mode(true);
+    copy.enable_client_outbox(true);
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    copy.apply_published_frame(&mut frame);
+    let before = copy.units.len();
+    let station = |kind, at| Command::PlaceSandboxUnit { kind, allied: true, at, yaw: 0 };
+    assert_eq!(copy.execute_command(station(RangeUnitKind::RailDepot, [100,16,100])), Outcome::Rejected);
+    assert!(copy.take_client_outbox().is_empty());
+    for (kind, x) in [(RangeUnitKind::RailLoader, 310), (RangeUnitKind::RailDepot, 676)] {
+        let heading = copy.sandbox_portal_heading(kind, true, [x,16,400]).unwrap();
+        assert_eq!(r.sandbox_portal_heading(kind, true, [x,16,400]), Some(heading));
+        assert_eq!(copy.sandbox_portal_heading(kind, false, [x,16,400]), None);
+        assert_eq!(copy.execute_command(station(kind, [x,16,400])), Outcome::Applied);
+        assert!(copy.sandbox_portal_preview(kind, true, [x,16,400], 0).is_err());
+        assert_eq!(copy.execute_command(station(kind, [x,16,400])), Outcome::Rejected);
+        assert_eq!(copy.units.len(), before);
+        let commands = copy.take_client_outbox();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(r.execute_command(commands[0]), Outcome::Applied);
+        assert_eq!(r.units.last().unwrap().motion.drive.head, heading);
+    }
+    r.export_published_frame(&mut frame);
+    copy.apply_published_frame(&mut frame);
+    assert_eq!(copy.units.len(), before+2);
+    let rail = copy.published_rail.as_ref().unwrap();
+    assert_eq!(rail.loaders[0].unit_id, before);
+    assert_eq!(rail.depots[0].unit_id, before+1);
+    assert_eq!(copy.rail_depot_options(before + 1), r.rail_depot_options(before + 1));
+}
+
+#[test]
+fn rail_sandbox_replica_releases_rejected_orders_without_discarding_later_clicks() {
+    let mut r = flat_rail_range([1024, 128, 768], vec![], vec![]);
+    r.add_prebuilt_rail_for_test(&[[120, 16, 400], [908, 16, 400]], 1, true).unwrap();
+    let mut copy = r.fork_for_worker().unwrap();
+    copy.set_replica_mode(true);
+    copy.enable_client_outbox(true);
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    copy.apply_published_frame(&mut frame);
+    let order = |kind, x| Command::PlaceSandboxUnit { kind, allied: true, at: [x,16,400], yaw: 0 };
+    let car = order(RangeUnitKind::RailWagon, 300);
+    let portal = order(RangeUnitKind::RailDepot, 696);
+    let initial = r.units.len();
+    assert_eq!(copy.execute_command(car), Outcome::Applied);
+    assert_eq!(copy.execute_command(order(RangeUnitKind::RailLoader, 300)), Outcome::Rejected);
+    assert_eq!(copy.execute_command(portal), Outcome::Applied);
+    let ingress = copy.take_client_outbox();
+    assert_eq!(ingress.len(), 2);
+    assert_eq!(copy.units.len(), initial);
+    // A blocker arrives on the authoritative side after the preview.
+    r.place_sandbox_unit(RangeUnitKind::RailLoader, true, [300,16,400], 0).unwrap();
+    let before = r.state_hash();
+    assert_eq!(r.execute_command(ingress[0]), Outcome::Rejected);
+    assert_eq!(r.state_hash(), before);
+    r.export_published_frame(&mut frame);
+    copy.apply_published_frame(&mut frame);
+    assert_eq!(copy.battle.pending_rail_sites.len(), 1);
+    let failure = copy.rail_placement_failure().expect("worker rejection shown");
+    assert_eq!(failure.1, RangeUnitKind::RailWagon);
+    assert!(!failure.2.is_empty());
+    assert_eq!(copy.execute_command(portal), Outcome::Rejected);
+    assert_eq!(r.execute_command(ingress[1]), Outcome::Applied);
+    r.export_published_frame(&mut frame);
+    copy.apply_published_frame(&mut frame);
+    assert!(copy.battle.pending_rail_sites.is_empty());
+    assert_eq!(copy.rail_placement_failure(), Some(failure));
+    assert_eq!(copy.units.len(), initial + 2);
+    assert_eq!(copy.published_rail.as_ref().unwrap().depots[0].unit_id, initial + 1);
 }
 
 #[test]

@@ -525,7 +525,9 @@ impl BlastRange {
     ) -> Result<usize, &'static str> {
         // A read replica cannot assign a live actor slot in advance.
         // Use the command path there and wait for the worker publication.
-        if kind.rail_car() && self.is_replica() {
+        if self.is_replica() && (kind.rail_car() || matches!(
+            kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader
+        )) {
             return Err("Для установки на путь отправьте команду симуляции");
         }
         let res = self.place_sandbox_unit_inner(kind, allied, at, yaw);
@@ -546,18 +548,13 @@ impl BlastRange {
         res
     }
 
-    pub(crate) fn place_sandbox_unit_inner(
-        &mut self,
-        kind: RangeUnitKind,
-        allied: bool,
-        at: [i32; 3],
-        yaw: u8,
-    ) -> Result<usize, &'static str> {
+    /// Check before predicting an actor id or adding any initial matter.
+    /// True means the actor can go directly into the original layout.
+    pub(crate) fn sandbox_static_check(
+        &self, kind: RangeUnitKind, at: [i32; 3], yaw: u8,
+    ) -> Result<bool, &'static str> {
         if self.layout.is_none() || self.occupied_unit_slots() >= MAX_RANGE_UNITS {
             return Err("Достигнут лимит юнитов или нет карты");
-        }
-        if kind.rail_car() {
-            return self.place_sandbox_car(kind, allied, at, yaw);
         }
         // Runtime economic units must keep their existing ledger container IDs.
         // Re-authoring the layout would reconstruct those IDs in a different
@@ -573,9 +570,29 @@ impl BlastRange {
         {
             return Err("Сцена не поддерживает добавление техники");
         }
+        if (0..3).any(|i| at[i] < 0 || at[i] as u32 >= self.size()[i]) {
+            return Err("Место занято или объект выходит за карту");
+        }
         Validator::default()
             .runtime(self, kind, at, yaw)
             .map_err(|_| "Место занято или объект выходит за карту")?;
+        Ok(authored)
+    }
+
+    pub(crate) fn place_sandbox_unit_inner(
+        &mut self,
+        kind: RangeUnitKind,
+        allied: bool,
+        at: [i32; 3],
+        yaw: u8,
+    ) -> Result<usize, &'static str> {
+        if kind.rail_car() {
+            return self.place_sandbox_car(kind, allied, at, yaw);
+        }
+        let authored = self.sandbox_static_check(kind, at, yaw)?;
+        if matches!(kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader) {
+            self.check_portal_rotation(kind, allied, at, yaw)?;
+        }
         let probe = RangeUnit::of_kind(kind, at);
         let cost = self.matter.template_matter(&probe);
         let body = self.matter.economy.ledger.create(Kind::Body, cost, cost);

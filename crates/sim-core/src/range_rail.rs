@@ -50,6 +50,7 @@ pub(crate) mod clearance;
 mod berth;
 #[path = "range_rail_place.rs"]
 mod place;
+pub(super) use place::{PendingSite, RailReceipts};
 type ChordTables = std::sync::Arc<BTreeMap<u16, Vec<ChordSample>>>;
 pub(super) use berth::Traffic;
 pub use berth::RailCouplingIssue;
@@ -671,6 +672,13 @@ impl RailEdge {
             if *slot == Some(train_id) {
                 *slot = None;
             }
+        }
+    }
+
+    pub(super) fn spawn_lane(&self, lanes: u8, requested: Option<u8>) -> Option<u8> {
+        match requested {
+            Some(lane) => self.lanes_free_for(u16::MAX, lane, lanes).then_some(lane),
+            None => self.first_free_lane_offset(u16::MAX, lanes),
         }
     }
 
@@ -2968,6 +2976,14 @@ impl RailNetwork {
         dir: i8,
         cars: Vec<TrainCar>,
     ) -> Result<u16, &'static str> {
+        self.spawn_train_on(allied, lanes, edge_id, s, dir, cars, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_train_on(
+        &mut self, allied: bool, lanes: u8, edge_id: u16, s: Fx, dir: i8,
+        cars: Vec<TrainCar>, requested_lane: Option<u8>,
+    ) -> Result<u16, &'static str> {
         if cars.is_empty() || cars.len() > usize::from(self.tuning.max_cars_per_train) {
             return Err("invalid car count");
         }
@@ -2980,7 +2996,7 @@ impl RailNetwork {
             return Err("train wider than track");
         }
         let lane_offset = edge
-            .first_free_lane_offset(u16::MAX, lanes)
+            .spawn_lane(lanes, requested_lane)
             .ok_or("track lanes occupied")?;
 
         let id = self.available_train_id().ok_or("train capacity reached")?;
