@@ -1,0 +1,108 @@
+// Iron Narrows. One exposed, finite seam, a west-bank defensive line
+// and a live opposing battery. No pre-aimed rounds, scheduled hits or orders.
+(
+    size:(1280,352,1024), ground_level:48,
+    battle:true, endless_battle:false, idle_enemies:false,
+    auto_attack_range:"acquisition",
+    gun_point:true, gun:(198,64,783), target:(394,48,548),
+    airburst_on_target:false,
+    clear_min:(64,64), clear_max:(1216,960),
+    colony:Some((
+        root:(394,48,735), reach:448, allied:true,
+        max_nodes:4096, search_budget:1152, growth_budget:6,
+        packet_limit:96, hops_per_tick:6, reinforcement:96, decay:1,
+        attack:Seize, step_ticks:3, seize_ticks:36,
+    )),
+    // The hostile mobile gun can use the southern passage. All fixed
+    // positions remain where they were built. The player owns 02, 03, 04.
+    units:[
+        (kind:Tank, allied:false, at:(1056,48,742), weapon:Some(Blast)),
+        (kind:Tank, allied:true,  at:(260,48,484),  weapon:Some(Kinetic)),
+        (kind:Tank, allied:true,  at:(300,48,687),  weapon:Some(Blast)),
+        (kind:TurretT1, allied:true, at:(454,48,548)),
+        (kind:ArtilleryTurretT2, allied:false, at:(1060,48,548)),
+        (kind:TurretT1, allied:false, at:(1012,48,340)),
+    ],
+    unit_yaws:[2,0,0,0,2,2],
+    procedural_relief:false, authored_surface:true, subsoil_material:1,
+
+    // Interpolated drift on the flanks of the crag. The outside ring,
+    // the west seam, the firing platforms and both passes stay at grade.
+    heightfield:Some((
+        origin:(480,160), cell:64, size:(8,10), interpolated:true,
+        heights:[
+            48,48,48,48,48,48,48,48,
+            48,51,56,58,53,49,48,48,
+            48,49,52,51,48,48,48,48,
+            48,48,48,48,48,48,48,48,
+            48,50,55,58,55,51,49,48,
+            48,57,68,74,72,63,54,48,
+            48,51,61,69,67,57,51,48,
+            48,48,51,54,55,49,48,48,
+            48,48,48,48,48,48,48,48,
+            48,48,48,48,48,48,48,48,
+        ],
+        materials:[
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+        ],
+    )),
+    mounds:[
+        // Centre. Broken high spine shielding the friendly emplacement
+        // from direct eastern fire, with a lower spur pointing northwest.
+        (min:(633,48,435), max:(863,132,665)),
+        (min:(545,48,414), max:(771,84,569)),
+        (min:(766,48,472), max:(926,91,629)),
+        // Northern wall and the approach to the upper saddle.
+        (min:(435,48,0),   max:(811,171,315)),
+        (min:(535,48,161), max:(744,112,341)),
+        (min:(754,48,0),   max:(1208,139,251)),
+        (min:(75,48,12),   max:(465,126,294)),
+        (min:(285,48,195), max:(470,76,339)),
+        // Low relief around the exposed seam, clear of the tank decks.
+        (min:(0,48,223),   max:(307,103,420)),
+        (min:(0,48,397),   max:(197,95,782)),
+        (min:(46,48,819),  max:(486,128,1024)),
+        // Southern passage. Cover is solid terrain and can be destroyed.
+        (min:(535,48,815), max:(938,162,1024)),
+        (min:(657,48,773), max:(825,90,955)),
+        (min:(866,48,817), max:(1273,119,1024)),
+        (min:(1153,48,648),max:(1280,100,903)),
+        (min:(1121,48,217),max:(1279,93,439)),
+    ],
+    rock_mounds:[0,2,3,4,6,8,10,11,12,14],
+    scattered_forest:true,
+    forest_regions:Some([
+        (min:(35,60),    max:(363,294), density:56,fade_at_edge:true,tree_height:Some((26,52))),
+        (min:(47,222),   max:(198,399), density:42,fade_at_edge:true,tree_height:Some((22,44))),
+        (min:(410,67),   max:(720,287), density:73,fade_at_edge:true,tree_height:Some((38,69))),
+        (min:(795,34),   max:(1112,217),density:66,fade_at_edge:true,tree_height:Some((32,55))),
+        (min:(571,448),  max:(698,555), density:38,fade_at_edge:true,tree_height:Some((20,32))),
+        (min:(812,487),  max:(921,609), density:51,fade_at_edge:true,tree_height:Some((21,40))),
+        (min:(78,840),   max:(418,999), density:64,fade_at_edge:true,tree_height:Some((31,57))),
+        (min:(577,840),  max:(939,1002),density:58,fade_at_edge:true,tree_height:Some((31,51))),
+        (min:(971,876),  max:(1210,996),density:61,fade_at_edge:true,tree_height:Some((27,52))),
+        (min:(1173,693), max:(1260,862),density:41,fade_at_edge:true,tree_height:Some((22,39))),
+    ]),
+    // Each half-open horizontal slice replaces the surface only. No
+    // elevated boxes. Rich centre, ferrite edges, 2,928 cells in all.
+    blocks:[
+        (min:(350,47,376),max:(358,48,395),material:17),
+        (min:(358,47,369),max:(367,48,401),material:17),
+        (min:(367,47,362),max:(379,48,409),material:17),
+        (min:(379,47,364),max:(390,48,417),material:17),
+        (min:(390,47,369),max:(399,48,423),material:18),
+        (min:(399,47,371),max:(409,48,419),material:18),
+        (min:(409,47,378),max:(418,48,408),material:17),
+        (min:(418,47,389),max:(425,48,404),material:17),
+    ],
+    power_milli:[1000], unit_resistance:180,
+)

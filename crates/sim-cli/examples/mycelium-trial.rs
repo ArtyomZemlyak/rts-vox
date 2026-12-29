@@ -33,9 +33,12 @@ fn main() {
     let ticks: u32 = args.next().map_or(480, |s| s.parse().expect("ticks"));
     assert!((1..=2000).contains(&ticks));
     let which = args.next().unwrap_or_else(|| "contact".into());
-    assert!(matches!(which.as_str(), "contact" | "probe" | "inspect") && args.next().is_none());
+    assert!(matches!(which.as_str(), "contact" | "probe" | "inspect" | "skirmish") && args.next().is_none());
     let probe = which == "probe";
-    let file = if probe {
+    let skirmish = which == "skirmish";
+    let file = if skirmish {
+        "data/range-mycelium-skirmish.ron"
+    } else if probe {
         "data/range-mycelium-probe.ron"
     } else {
         "data/range-mycelium.ron"
@@ -55,6 +58,12 @@ fn main() {
     fs::create_dir(&out).expect("a fresh output directory");
     let mut replay = save(&out, &r);
     let log = |name: &str| BufWriter::new(fs::File::create_new(out.join(name)).unwrap());
+    let initial_team: Vec<_> = (0..r.units.len()).map(|id| r.allied(id)).collect();
+    let mut fire = log("fire.csv");
+    let mut hits = log("hits.csv");
+    writeln!(fire, "tick,allied_shots,enemy_shots,impacts,active_rounds,live_friends,live_enemies").unwrap();
+    writeln!(hits, "tick,x,y,z").unwrap();
+    let mut engagements = 0;
     let mut timeline = log("ticks.csv");
     let mut nodes = log("nodes.csv");
     let mut contacts = log("contacts.csv");
@@ -128,13 +137,30 @@ fn main() {
         }
         let mut removed = 0;
         let mut switched = 0;
-        for (id, u) in r.units.iter().enumerate().take(3) {
+        let mut count = [0u32; 2];
+        let mut shots = [0u64; 2];
+        for (id, actor) in r.battle.actors.iter().enumerate() {
+            // Report cumulative counters against the starting roster, even after capture.
+            let side = initial_team.get(id).copied().unwrap_or_else(|| r.allied(id));
+            shots[side as usize] += u64::from(actor.fired);
+        }
+        for (id, u) in r.units.iter().enumerate() {
+            count[r.allied(id) as usize] += u32::from(u.status.alive);
             removed += u.removed.len() + u.seg_removed.len();
-            if !probe && r.allied(id) {
+            if initial_team.get(id).is_some_and(|&side| r.allied(id) != side) {
                 switched += 1;
-                assert!(u.status.alive);
+                if !skirmish {
+                    assert!(u.status.alive);
+                }
             }
         }
+        for impact in &r.battle.impacts {
+            let [x, y, z] = impact.at;
+            writeln!(hits, "{t},{x},{y},{z}").unwrap();
+            engagements += 1;
+        }
+        writeln!(fire, "{t},{},{},{},{},{},{}", shots[1], shots[0],
+            r.battle.impacts.len(), r.battle.rounds.len(), count[1], count[0]).unwrap();
         let stock = r.matter.economy.stock(0);
         let lost = v
             .mined
@@ -193,7 +219,12 @@ fn main() {
     let v = r.colony_view().unwrap();
     let report=format!("ticks={ticks} nodes={} mined={} delivered={} first={first_mined:?}/{first_delivery:?} contacts={seen:?} damage={bites:?} captured={caught:?} hash={final_hash:016x}",v.nodes.len(),v.mined,v.delivered);
     println!("{report}");
-    if probe {
+    fire.flush().unwrap();
+    hits.flush().unwrap();
+    if skirmish {
+        println!("COLONY_COMBAT impacts={engagements}");
+        assert!(engagements > 0, "no recorded impacts");
+    } else if probe {
         assert_eq!(v.nodes.len(), 112);
         assert!(v.nodes.iter().all(|n| n.at[1] == level && n.at[2] == 60));
         assert_eq!(v.mined, r.matter.economy.per_voxel(17));
