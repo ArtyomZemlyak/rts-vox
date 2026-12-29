@@ -116,6 +116,28 @@ impl RailNetwork {
     }
 }
 
+/// UI can localize a refusal without interpreting command error strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailCouplingIssue {
+    SameTrain, Lead, Rear, Hostile, CarLimit, Width, Distance, Level, Space, Tail, Selection,
+}
+
+impl RailCouplingIssue {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::SameTrain => "cannot couple train to itself",
+            Self::Lead => "lead train must be stopped",
+            Self::Rear => "rear train must be stopped",
+            Self::Hostile => "cannot couple hostile trains",
+            Self::CarLimit => "combined consist exceeds max cars",
+            Self::Width => "combined consist wider than track",
+            Self::Distance | Self::Level => "trains too far apart to couple",
+            Self::Space => "no free lanes for coupled consist",
+            Self::Tail | Self::Selection => "no compatible train",
+        }
+    }
+}
+
 /// Both views use the same lane solver. Keep moving occupants and
 /// unoccupied route claims, even when neither can be selected for coupling.
 #[derive(Clone, Copy)]
@@ -198,7 +220,9 @@ impl<'a> Traffic<'a> {
 
     /// Signed distance from the last car to the rear nose. Walk every
     /// retained leg, including the other side of an exact junction.
-    fn rank(self, a: Stopped<'_>, b: Stopped<'_>, explicit: bool) -> Option<(u8, i128)> {
+    fn rank(
+        self, a: Stopped<'_>, b: Stopped<'_>, explicit: bool,
+    ) -> Result<(u8, i128), RailCouplingIssue> {
         let lead = a.run;
         let rear = b.run;
         let mut travelled = Fx::ZERO;
@@ -208,7 +232,7 @@ impl<'a> Traffic<'a> {
         for (i, (edge, dir, lane)) in std::iter::once(head)
             .chain(lead.trail.iter().rev().copied()).enumerate()
         {
-            let track = self.track(edge)?;
+            let track = self.track(edge).ok_or(RailCouplingIssue::Space)?;
             let start = if i == 0 { lead.s } else if dir >= 0 { track.total_len } else { Fx::ZERO };
             let span = if dir >= 0 { start } else { track.total_len.sub(start) };
             if rear.edge == edge {
@@ -231,12 +255,12 @@ impl<'a> Traffic<'a> {
             }
             travelled = travelled.add(span);
         }
-        if shared || !explicit { return best; }
+        if shared || !explicit { return best.ok_or(RailCouplingIssue::Distance); }
 
         let [nose, tail] = a.ends;
         let point = b.ends[0];
         let clearance = Fx::from_int(self.tuning().clearance_height_cells);
-        if tail[1].sub(point[1]).abs() >= clearance { return None; }
+        if tail[1].sub(point[1]).abs() >= clearance { return Err(RailCouplingIssue::Level); }
         let near = |p: [Fx; 3]| -> Option<i128> {
             let dx = i128::from(p[0].0) - i128::from(point[0].0);
             let dz = i128::from(p[2].0) - i128::from(point[2].0);
@@ -249,10 +273,10 @@ impl<'a> Traffic<'a> {
         // A lower nose alone can never lift a wagon onto an upper tail.
         let distance = near(tail).or_else(|| {
             if nose[1].sub(point[1]).abs() < clearance { near(nose) } else { None }
-        })?;
+        }).ok_or(RailCouplingIssue::Distance)?;
         // The lane delta of any through-path match is strictly smaller.
         // Squared horizontal distances only compete with other shunts.
-        Some((MAX_RAIL_LANES, distance))
+        Ok((MAX_RAIL_LANES, distance))
     }
 
     fn tuning(self) -> &'a super::RailTuning {
@@ -266,19 +290,19 @@ impl<'a> Traffic<'a> {
         self.joining_lanes(lead.run, width, length, rear.run.id)
     }
 
-    pub(super) fn join(self, lead: u16, rear: u16) -> Result<LanePlan, &'static str> {
-        if lead == rear { return Err("cannot couple train to itself"); }
-        let lead = self.stopped(lead).ok_or("lead train must be stopped")?;
-        let rear = self.stopped(rear).ok_or("rear train must be stopped")?;
-        if lead.allied != rear.allied { return Err("cannot couple hostile trains"); }
+    pub(super) fn join(self, lead: u16, rear: u16) -> Result<LanePlan, RailCouplingIssue> {
+        if lead == rear { return Err(RailCouplingIssue::SameTrain); }
+        let lead = self.stopped(lead).ok_or(RailCouplingIssue::Lead)?;
+        let rear = self.stopped(rear).ok_or(RailCouplingIssue::Rear)?;
+        if lead.allied != rear.allied { return Err(RailCouplingIssue::Hostile); }
         if lead.cars + rear.cars > usize::from(self.tuning().max_cars_per_train) {
-            return Err("combined consist exceeds max cars");
+            return Err(RailCouplingIssue::CarLimit);
         }
         if lead.run.lanes.max(rear.run.lanes) > self.track(lead.run.edge).map_or(0, |e| e.lanes) {
-            return Err("combined consist wider than track");
+            return Err(RailCouplingIssue::Width);
         }
-        self.rank(lead, rear, true).ok_or("trains too far apart to couple")?;
-        self.plan(lead, rear).ok_or("no free lanes for coupled consist")
+        self.rank(lead, rear, true)?;
+        self.plan(lead, rear).ok_or(RailCouplingIssue::Space)
     }
 
     pub(crate) fn can_join(self, lead: u16, rear: u16) -> bool {
@@ -287,9 +311,16 @@ impl<'a> Traffic<'a> {
 
     /// Empty selection means the shortcut. Never fall back to an unselected
     /// train when the player explicitly chose two or more consists.
-    pub(crate) fn partner(self, lead: u16, selected: &[u16], eligible: impl Fn(usize) -> bool) -> Option<u16> {
-        let a = self.stopped(lead)?;
-        if !a.allied { return None; }
+    pub(crate) fn partner(
+        self, lead: u16, selected: &[u16], eligible: impl Fn(usize) -> bool,
+    ) -> Result<u16, RailCouplingIssue> {
+        let a = self.stopped(lead).ok_or(RailCouplingIssue::Lead)?;
+        if !a.allied { return Err(RailCouplingIssue::Hostile); }
+        // With an explicit pair there is nothing to rank against. Use
+        // the exact command preflight so the caller can explain refusal.
+        if let &[rear] = selected {
+            return self.join(lead, rear).map(|_| rear);
+        }
         let explicit = !selected.is_empty();
         let mut choices = self.runs().filter_map(|r| {
             if r.id == lead || (explicit && !selected.contains(&r.id)) { return None; }
@@ -299,10 +330,11 @@ impl<'a> Traffic<'a> {
             {
                 return None;
             }
-            Some((self.rank(a, b, explicit)?, r.id))
+            Some((self.rank(a, b, explicit).ok()?, r.id))
         }).collect::<Vec<_>>();
         choices.sort_unstable();
         choices.into_iter().find_map(|(_, id)| self.plan(a, self.stopped(id)?).map(|_| id))
+            .ok_or(if explicit { RailCouplingIssue::Selection } else { RailCouplingIssue::Tail })
     }
 
     /// Follow the same signed path as sample_car_point. Never clamp newly
@@ -516,8 +548,8 @@ mod tests {
         rear.run.id = 1;
         rear.run.s = Fx::ZERO;
         rear.ends[0][0] = Fx::from_int(100);
-        assert_eq!(traffic.rank(lead, rear, true), None);
-        assert_eq!(traffic.rank(lead, rear, false), None);
+        assert_eq!(traffic.rank(lead, rear, true), Err(RailCouplingIssue::Distance));
+        assert_eq!(traffic.rank(lead, rear, false), Err(RailCouplingIssue::Distance));
 
         // A reversed entry at the exact joint has zero gap. Advancing the
         // lead by a fraction cannot move the selection to another edge.
@@ -526,11 +558,11 @@ mod tests {
         rear.run.edge = 1;
         rear.run.dir = -1;
         rear.run.lane_offset = 1;
-        assert_eq!(traffic.rank(head, rear, false), Some((0, 0)));
+        assert_eq!(traffic.rank(head, rear, false), Ok((0, 0)));
         head.run.s = head.run.s.add(Fx::from_ratio(1, 4));
         rear.run.s = Fx::from_ratio(3, 4);
-        assert_eq!(traffic.rank(head, rear, false), Some((0, i128::from(Fx::ONE.0))));
+        assert_eq!(traffic.rank(head, rear, false), Ok((0, i128::from(Fx::ONE.0))));
         rear.run.dir = 1;
-        assert_eq!(traffic.rank(head, rear, false), None);
+        assert_eq!(traffic.rank(head, rear, false), Err(RailCouplingIssue::Distance));
     }
 }

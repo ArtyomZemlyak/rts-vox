@@ -904,11 +904,11 @@ fn format_local_status(
                             sim_core::blast::rail::LoaderMode::UnloadFromTrain => "Выгрузка → склад",
                         };
                         format!(
-                            "Портал · {m} · буфер {} · [L] режим",
+                            "Погрузчик · {m} · буфер {} · L сменить режим",
                             economy_display::mass(buf)
                         )
                     }
-                    None => "Портал погрузки · подведите рельсы для активации".into(),
+                    None => "Погрузчик · проложите путь рядом".into(),
                 }
             }
             RangeUnitKind::RailFieldFactory => {

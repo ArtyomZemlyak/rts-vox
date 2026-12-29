@@ -3,7 +3,7 @@
 use super::*;
 use bevy::ui::RelativeCursorPosition;
 use panel::theme;
-use sim_core::blast::rail::{RailPlanIssue, TrackFault};
+use sim_core::blast::rail::{RailCouplingIssue, RailPlanIssue, TrackFault};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum Tool {
@@ -82,6 +82,22 @@ pub(super) fn issue(fault: RailPlanIssue) -> &'static str {
     }
 }
 
+pub(super) fn coupling_hint(issue: RailCouplingIssue) -> &'static str {
+    use RailCouplingIssue::*;
+    match issue {
+        SameTrain | Tail => "Подведите вагон к хвосту по той же колее",
+        Lead => "Остановите ведущий состав на рельсах",
+        Rear => "Остановите второй состав на рельсах",
+        Hostile => "Сцеплять можно только свои составы",
+        CarLimit => "Слишком много машин. Отцепите вагон",
+        Width => "Для сцепки нужен более широкий путь",
+        Distance => "Подведите второй состав ближе к хвосту",
+        Level => "Составы на разных уровнях",
+        Space => "Нужно свободное место под весь состав",
+        Selection => "Среди выбранных нет подходящего состава",
+    }
+}
+
 pub(super) fn instruction(p: &RailPlanner) -> &'static str {
     match p.tool {
         Tool::Repair => "ЛКМ по повреждённому пути — поставить в ремонт",
@@ -99,8 +115,10 @@ pub(super) fn instruction(p: &RailPlanner) -> &'static str {
             0 => "ЛКМ по земле или рельсам — начало пути",
             1 => "ЛКМ — конец прямой. ПКМ — убрать начало",
             2 if p.bend => "ЛКМ — закрепить конец дуги. ПКМ — прямая",
-            2 => "«Поворот» — примерить дугу. ПКМ — убрать точку",
-            _ => "Три точки заданы. ПКМ — изменить конец",
+            2 if p.ready() => "Enter — строить · «Поворот» — задать дугу",
+            2 => "ПКМ — убрать точку · «Поворот» — задать дугу",
+            _ if p.ready() => "Enter — строить · ПКМ — изменить конец",
+            _ => "ПКМ — убрать конец и выбрать точку заново",
         },
     }
 }
@@ -874,7 +892,7 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
         TrainState::Unloading => "Ждёт полной выгрузки. Проверьте погрузчик",
         TrainState::Bracing => "Состав на опорах",
         TrainState::Derailing | TrainState::DerailSettled => "Сход с рельсов. Проверьте путь",
-        TrainState::Idle => "Сцепка двух стоящих рядом составов · K",
+        TrainState::Idle => "K — сцепить с вагоном сзади · Shift+K — отцепить",
     }
     .into();
     view.add(0, "Путь J", Act::Open, false, false);
@@ -895,7 +913,7 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
         false,
         false,
     );
-    view.add(1, "Сцепить", Act::Couple, false, false);
+    view.add(1, "Сцепить K", Act::Couple, false, false);
     view.add(1, "Отцепить", Act::Uncouple, false, cars < 2);
     if has_borer {
         let boring = status == TrainState::Boring;
@@ -1009,7 +1027,7 @@ fn selection(
             let mode = loader_status(sim, id).map(|(mode, _)| mode);
             let (hint, detail, action) = match mode {
                 Some(LoaderMode::LoadToTrain) => (
-                    "Краулер · «Движение» · ПКМ по порталу",
+                    "Краулер · «Движение» · ПКМ по погрузчику",
                     "Смесь из бака → буфер → вагон",
                     "На выгрузку L",
                 ),
@@ -1040,8 +1058,8 @@ fn selection(
     }
     if cat.rail_tab() {
         view.title = "ЖЕЛЕЗНАЯ ДОРОГА".into();
-        view.hint = "1. Проложите путь.  2. Поставьте рядом депо.".into();
-        view.detail = "3. Выберите депо и закажите локомотив".into();
+        view.hint = "J → ЛКМ на старте и в конце → Enter".into();
+        view.detail = "Поставьте депо у пути и закажите локомотив".into();
         return Some(view);
     }
     // Keep one discoverable entry point when no construction palette is up.
@@ -1528,6 +1546,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rail_ui_coupling_hints_explain_the_actual_selection() {
+        use RailCouplingIssue::*;
+        for (issue, clue) in [
+            (Tail, "хвосту"), (Selection, "выбранных"), (Lead, "ведущий"),
+            (Rear, "второй"), (Hostile, "свои"), (CarLimit, "много"),
+            (Distance, "ближе"), (Level, "уровнях"), (Width, "широкий"), (Space, "место"),
+        ] {
+            let hint = coupling_hint(issue);
+            assert!(hint.contains(clue) && hint.chars().count() <= 44, "{issue:?}: {hint}");
+            assert!(!hint.contains("выберите два"));
+        }
+    }
+
+    #[test]
     fn rail_ui_separates_a_cursor_quote_from_orders_and_preserves_locked_points() {
         let mut p = RailPlanner::default();
         p.active = true;
@@ -1539,6 +1571,7 @@ mod tests {
         assert!(!p.ready());
         assert!(!p.notice_text().contains("Enter"));
         let draft = planning(&p, Some(0));
+        assert!(draft.hint.contains("ЛКМ") && !draft.hint.contains("Enter"));
         assert!(
             draft.alert && draft.detail.contains("не хватает") && draft.detail.contains("частями")
         );
@@ -1552,11 +1585,19 @@ mod tests {
         assert!(missing.alert && missing.detail.contains("без склада"));
         let straight = planning(&p, Some(20_000));
         assert!(!straight.alert && !straight.items[1][0].disabled);
+        assert!(straight.hint.contains("Enter") && straight.hint.contains("Поворот"));
+        p.bend = true;
+        assert!(!instruction(&p).contains("Enter"));
+        p.bend = false;
+        p.waypoints.push(p.hover.unwrap());
+        assert!(instruction(&p).contains("Enter"));
+        p.waypoints.pop();
         p.valid = false;
         p.reason = issue(RailPlanIssue::Geometry(TrackFault::Grade));
         let blocked = planning(&p, None);
         assert!(blocked.alert && blocked.detail.contains("уклон"));
         assert!(blocked.items[1][0].disabled);
+        assert!(!blocked.hint.contains("Enter"));
         assert!(issue(RailPlanIssue::Unavailable).contains("без повреждений"));
     }
 
@@ -1662,7 +1703,9 @@ mod tests {
         let mut edit = Workshop::new(sim.layout.clone(), false);
         edit.controlled = Some(3);
         let view = selection(&RailPlanner::default(), &sim, &edit, &construction::Catalog::default(), None).unwrap();
-        assert!(view.hint.contains("ПКМ") && view.detail.contains("из бака"));
+        assert!(view.hint.contains("ПКМ") && view.hint.contains("погрузчику"));
+        assert!(view.detail.contains("из бака"));
+        assert!(view.items[0].iter().any(|b| b.title == "На выгрузку L"));
         edit.controlled = Some(2);
         edit.selected_units = vec![2];
         sim.enable_client_outbox(true);

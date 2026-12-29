@@ -2103,45 +2103,38 @@ fn handle_rail_planner_input(
         }
     }
 
-    // `Shift+K` uncouples the last car off a stopped allied consist (`P0-10`).
-    if coupler && uncouple {
-        if let Some(tid) = selected_train {
-            let out = scene.sim.execute_command(Command::UncoupleTrain { train: tid });
+    // Buttons and K use the same preflight and only submit a valid pair.
+    if coupler {
+        keys.reset(KeyCode::KeyK);
+        let Some(lead) = selected_train else {
+            scene.notice = "Выберите свой состав".into();
+            return;
+        };
+        if uncouple {
+            let out = scene.sim.execute_command(Command::UncoupleTrain { train: lead });
             scene.notice = if out.accepted() {
-                format!("Хвостовой вагон отцеплен от состава #{tid}")
+                format!("Хвостовой вагон отцеплен от состава #{lead}")
             } else {
-                "Остановите состав из двух или более вагонов на прямом участке со свободной соседней колеёй".into()
+                "Остановите состав. Освободите место у хвоста".into()
             };
-            keys.reset(KeyCode::KeyK);
             return;
         }
-    }
-
-    // `KeyK` couples two stopped allied trains (explicit pair, or nearest compatible nose behind the tail, `P0-10`).
-    if coupler && !uncouple {
-        if let Some(lead) = selected_train {
-            let mut partners = selected.iter().filter_map(|&uid| scene.sim.consist_of(uid))
-                .filter(|&tid| tid != lead).collect::<Vec<_>>();
-            partners.sort_unstable();
-            partners.dedup();
-            let rear = scene.sim.rail_partner_in_selection(lead, &partners);
-            if let Some(rear_tid) = rear {
-                let out = scene.sim.execute_command(Command::CoupleTrains {
-                    lead,
-                    rear: rear_tid,
-                });
-                scene.notice = if out.accepted() {
-                    format!("Составы #{lead} и #{rear_tid} сцеплены")
+        let mut partners = selected.iter().filter_map(|&uid| scene.sim.consist_of(uid))
+            .filter(|&tid| tid != lead).collect::<Vec<_>>();
+        partners.sort_unstable();
+        partners.dedup();
+        scene.notice = match scene.sim.rail_coupling_preview(lead, &partners) {
+            Err(issue) => controls::coupling_hint(issue).into(),
+            Ok(rear) => {
+                let out = scene.sim.execute_command(Command::CoupleTrains { lead, rear });
+                if out.accepted() {
+                    format!("Составы #{lead} и #{rear} сцеплены")
                 } else {
-                    "Не удалось сцепить составы: остановите оба рядом на совместимой колее".into()
-                };
-                keys.reset(KeyCode::KeyK);
-                return;
+                    "Команда сцепки отклонена".into()
+                }
             }
-            scene.notice = "Остановите вагон за хвостом или выберите два состава".into();
-            keys.reset(KeyCode::KeyK);
-            return;
-        }
+        };
+        return;
     }
 
     // `KeyL` toggles a selected `RailLoader` between `LoadToTrain` and `UnloadFromTrain`.
@@ -2186,10 +2179,15 @@ fn handle_rail_planner_input(
                     Some(sim_core::blast::rail::LoaderMode::UnloadFromTrain) => "Выгрузка → склад",
                     None => "Режим переключён",
                 };
-                scene.notice = format!("Портал #{}: {mode_str}", loader_uid + 1);
+                scene.notice = format!("Погрузчик #{} · {mode_str}", loader_uid + 1);
             } else {
-                scene.notice = "Портал не привязан к железнодорожному пути".into();
+                scene.notice = "Проверьте подключение погрузчика к пути".into();
             }
+            keys.reset(KeyCode::KeyL);
+            return;
+        }
+        if !placing_building && scene.sim.battle_mode() {
+            scene.notice = "Для смены режима выберите ж/д погрузчик".into();
             keys.reset(KeyCode::KeyL);
             return;
         }

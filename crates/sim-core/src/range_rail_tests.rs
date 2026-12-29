@@ -496,6 +496,12 @@ fn rail_coupling_skips_a_nose_that_cannot_fit_its_full_length() {
         assert_eq!(view.nearest_rail_partner(lead), Some(short));
         assert_eq!(view.rail_partner_in_selection(lead, &[long, short]), Some(short));
         assert_eq!(view.rail_partner_in_selection(lead, &[long]), None);
+        use super::rail::RailCouplingIssue as Issue;
+        assert_eq!(view.rail_coupling_preview(lead, &[short]), Ok(short));
+        assert_eq!(view.rail_coupling_preview(lead, &[long]), Err(Issue::Space));
+        assert_eq!(view.rail_coupling_preview(lead, &[obstacle]), Err(Issue::Rear));
+        assert_eq!(view.rail_coupling_preview(obstacle, &[lead]), Err(Issue::Lead));
+        assert_eq!(view.rail_coupling_preview(lead, &[long, obstacle]), Err(Issue::Selection));
     }
     for view in [&mut replica, &mut r] {
         assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear: long }), Outcome::Rejected);
@@ -518,6 +524,9 @@ fn rail_coupling_checks_long_tail_height_and_width_on_neighbouring_tracks() {
     for view in [&r, &replica] {
         assert_eq!(view.nearest_rail_partner(lead), None);
         assert_eq!(view.rail_partner_in_selection(lead, &[broad, rear]), Some(rear));
+        use super::rail::RailCouplingIssue as Issue;
+        assert_eq!(view.rail_coupling_preview(lead, &[]), Err(Issue::Tail));
+        assert_eq!(view.rail_coupling_preview(lead, &[broad]), Err(Issue::Width));
     }
     for view in [&mut replica, &mut r] {
         assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear: broad }), Outcome::Rejected);
@@ -533,6 +542,7 @@ fn rail_coupling_checks_long_tail_height_and_width_on_neighbouring_tracks() {
     net.trains[usize::from(rear)].as_mut().unwrap().s = Fx::from_int(790);
     let mut raised = r.build_replica().unwrap();
     for view in [&mut raised, &mut r] {
+        assert_eq!(view.rail_coupling_preview(lead, &[rear]), Err(super::rail::RailCouplingIssue::Level));
         assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Rejected);
     }
     let net = r.rails.as_mut().unwrap();

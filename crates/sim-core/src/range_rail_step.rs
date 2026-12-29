@@ -336,10 +336,17 @@ impl BlastRange {
     /// Explicit train IDs restrict shunting to the selected consists.
     /// Only a single selection may search automatically along the trail.
     pub fn rail_partner_in_selection(&self, lead: u16, selected: &[u16]) -> Option<u16> {
-        use super::rail::Traffic;
+        self.rail_coupling_preview(lead, selected).ok()
+    }
+
+    /// Other selected train IDs must be distinct and exclude the lead.
+    pub fn rail_coupling_preview(
+        &self, lead: u16, selected: &[u16],
+    ) -> Result<u16, super::rail::RailCouplingIssue> {
+        use super::rail::{RailCouplingIssue, Traffic};
         let traffic = match &self.rails {
             Some(net) => Traffic::Live(net),
-            None => Traffic::Replica(self.published_rail.as_ref()?),
+            None => Traffic::Replica(self.published_rail.as_ref().ok_or(RailCouplingIssue::Lead)?),
         };
         traffic.partner(lead, selected, |head| {
             self.units.get(head).is_some_and(|u| u.status.alive && u.kind != RangeUnitKind::RailBorer)

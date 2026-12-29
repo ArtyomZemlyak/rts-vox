@@ -49,6 +49,7 @@ pub(crate) mod clearance;
 #[path = "range_rail_berth.rs"]
 mod berth;
 pub(super) use berth::Traffic;
+pub use berth::RailCouplingIssue;
 #[path = "range_rail_plan.rs"]
 mod plan;
 pub use plan::{RailPlanIssue, RailPreview};
@@ -3155,7 +3156,7 @@ impl RailNetwork {
     /// combined consist (`P0-10`). `rear_id`'s cars append onto `lead_id` (with
     /// `TunnelBorer` kept at nose if `lead_id` had none), and `rear_id` is freed.
     pub fn couple_trains(&mut self, lead_id: u16, rear_id: u16) -> Result<(), &'static str> {
-        let plan = Traffic::Live(self).join(lead_id, rear_id)?;
+        let plan = Traffic::Live(self).join(lead_id, rear_id).map_err(RailCouplingIssue::message)?;
         for depot in &mut self.depots {
             for order in &mut depot.queue {
                 if order.target_train == Some(rear_id) {
