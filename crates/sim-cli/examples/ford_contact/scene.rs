@@ -278,9 +278,14 @@ fn bank(map: &mut RangeLayout, id: usize, point: Point) -> Result<[i32; 3], Stri
     ))
 }
 
-// Ground reference from Motion (including the walking crouch). This is
-// liquid at the vehicle centre within the stock ford probe's vertical
-// contact band, not a claim about individual foot voxels or buoyancy.
+#[path = "support.rs"]
+mod support;
+
+const CSV_HEADER: &str = "tick,x,ground_y,z,speed_raw,blocked,near_liquid,mass,cells,active,absorbed,vapor,\
+    bed_y,bed_liquid,axis_liquid,grounded,sole_supported,sole_wet,wet_sole_x,wet_sole_y_raw,wet_sole_z,contact,bed_column,units_per_voxel";
+
+// Preserve the original centre measurement separately from sole evidence.
+// Both are compared again after restoring the wet checkpoint.
 #[derive(Debug, PartialEq, Eq)]
 struct Frame {
     tick: u32,
@@ -291,6 +296,7 @@ struct Frame {
     blocked: bool,
     destination: Option<Point>,
     liquid: u64,
+    support: support::Evidence,
     cells: usize,
     active: usize,
     mass: u64,
@@ -298,30 +304,56 @@ struct Frame {
     vapor: u64,
 }
 
-/// Keep the original contact band relative to Motion::ground_pos. Under
-/// suspension load a walker's truncated reference can sit in the top voxel
-/// of the bed. Only its exposed, actually wet upper face can bridge that
-/// single decimetre. A deck still blocks every sample below it.
+impl Frame {
+    fn wet(&self) -> bool {
+        self.support.wet(self.at[1], self.liquid)
+    }
+
+    fn dry(&self) -> bool {
+        self.liquid == 0 && self.support.bed_liquid == 0 && self.support.sole_wet == 0
+    }
+
+    fn csv(&self, log: &mut impl Write) -> std::io::Result<()> {
+        let [x, y, z] = self.at;
+        let s = &self.support;
+        let [sx, sy, sz] = s.first_wet.unwrap_or([-1; 3]);
+        writeln!(
+            log,
+            "{},{x},{y},{z},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{sx},{sy},{sz},{},{},{}",
+            self.tick,
+            self.speed,
+            u8::from(self.blocked),
+            self.liquid,
+            self.mass,
+            self.cells,
+            self.active,
+            self.absorbed,
+            self.vapor,
+            s.bed_y,
+            s.bed_liquid,
+            s.axis_liquid,
+            u8::from(s.grounded),
+            s.sole_supported,
+            s.sole_wet,
+            u8::from(self.wet()),
+            s.bed_column,
+            s.units_per_voxel,
+        )
+    }
+}
+
+/// The raw centre band does not know where the feet are. Keep it separate
+/// from the contact decision, including when it falls inside the bed.
 fn column_liquid(
     y: i32,
     height: i32,
-    walker_floor: Option<i32>,
     solid: impl Fn(i32) -> bool,
     amount: impl Fn(i32) -> u32,
 ) -> u64 {
-    let contact = if walker_floor == Some(y + 1)
-        && y + 1 < height
-        && solid(y)
-        && amount(y + 1) > 0
-    {
-        y + 1
-    } else {
-        y
-    };
     let mut liquid = 0;
     for h in (y - 4).max(0)..=(y + 2).min(height - 1) {
         let n = amount(h);
-        if n > 0 && !(h.min(contact)..=h.max(contact)).any(&solid) {
+        if n > 0 && !(h.min(y)..=h.max(y)).any(&solid) {
             liquid += u64::from(n);
         }
     }
@@ -342,12 +374,10 @@ fn frame(sim: &BlastRange, id: usize, route: Route, initial: u64) -> Result<Fram
             sim.tick
         ));
     }
-    let walker_floor = (!m.rigs().is_empty() && m.hull.grounded())
-        .then(|| sim_core::blast::motion::floor(&sim.world, x, z));
+    let support = support::measure(sim, m, route, at);
     let liquid = column_liquid(
         y,
         sim.size()[1] as i32,
-        walker_floor,
         |k| sim.world.solid(x as u32, k as u32, z as u32),
         |k| sim.water.amount([x as u32, k as u32, z as u32]),
     );
@@ -367,6 +397,7 @@ fn frame(sim: &BlastRange, id: usize, route: Route, initial: u64) -> Result<Fram
         blocked: m.blocked,
         destination: m.destination,
         liquid,
+        support,
         cells: s.cells,
         active: s.active,
         mass: s.units,
@@ -450,7 +481,15 @@ pub(super) fn run(
     for ([x, _, z], n) in sim.water.cells() {
         free += u64::from(n);
         if let Some(i) = route.on_line([x as i32, z as i32]) {
-            line[i] |= n > 0;
+            // Water under a bridge or separated from the bed cannot
+            // define the target span even if the surface later moves.
+            if !line[i] {
+                let bed = sim_core::blast::motion::floor(&sim.world, x as i32, z as i32);
+                line[i] = bed > 0
+                    && bed < sim.size()[1] as i32
+                    && sim.water.amount([x, bed as u32, z])
+                        >= sim.water.tuning.units_per_voxel.div_ceil(4);
+            }
         }
     }
     if initial == 0 || initial != free {
@@ -483,11 +522,7 @@ pub(super) fn run(
     fs::create_dir(dir).map_err(io_error)?;
     let file = dir.join("wet.bin");
     let mut log = BufWriter::new(fs::File::create(dir.join("contact.csv")).map_err(io_error)?);
-    writeln!(
-        log,
-        "tick,x,ground_y,z,speed_raw,blocked,near_liquid,mass,cells,active,absorbed,vapor"
-    )
-    .map_err(io_error)?;
+    writeln!(log, "{CSV_HEADER}").map_err(io_error)?;
     let mut rows = Vec::new();
     let mut reached = false;
     for tick in 0..=route.limit {
@@ -495,37 +530,24 @@ pub(super) fn run(
             sim.step();
         }
         let row = frame(&sim, id, route, initial)?;
-        let [x, y, z] = row.at;
-        writeln!(
-            log,
-            "{tick},{x},{y},{z},{},{},{},{},{},{},{},{}",
-            row.speed,
-            u8::from(row.blocked),
-            row.liquid,
-            row.mass,
-            row.cells,
-            row.active,
-            row.absorbed,
-            row.vapor
-        )
-        .map_err(io_error)?;
-        if row.tick != tick || (tick == 0 && row.liquid > 0) {
+        let [x, _, z] = row.at;
+        row.csv(&mut log).map_err(io_error)?;
+        if row.tick != tick || (tick == 0 && !row.dry()) {
             return Err(format!("invalid clock or wet spawn {row:?}"));
         }
         if let Some(bytes) = crossing.observe(
             tick,
             route.line_offset([x, z]),
             footprint.clone(),
-            row.liquid > 0,
+            row.wet(),
             || sim.snapshot(),
         ) {
             fs::write(&file, bytes).map_err(io_error)?;
         }
         // No destination clearing by the probe. Require the original goal
         // within the vehicle's own arrival radius plus integer quantization.
-        reached = row.liquid == 0
-            && (x - route.to[0]).abs() <= radius
-            && (z - route.to[1]).abs() <= radius;
+        reached =
+            row.dry() && (x - route.to[0]).abs() <= radius && (z - route.to[1]).abs() <= radius;
         rows.push(row);
         if reached {
             break;
@@ -571,12 +593,16 @@ pub(super) fn run(
     if replay.state_hash() != tail {
         return Err("final full state diverged after wet restore".into());
     }
+    let [x0, z0] = route.from;
+    let [x1, z1] = route.to;
     let result = format!(
         "{kind:?} terrain={key:016x} start={start:?} goal={goal:?} \
         entered={entered} wet_save={mid} last_wet={last_wet} wet_ticks={wet} arrived={end} \
         units={initial} restored_tail={tail:016x} workers=1 \
         channel_entered={channel_entered} channel_last_wet={channel_last_wet} \
-        seeded_span_dm={a}..{b}\n"
+        seeded_span_dm={a}..{b} axis={} footprint={}..{} radius={radius}\n\
+        route={x0},{z0},{x1},{z1}\n",
+        route.axis, footprint.start, footprint.end
     );
     fs::write(dir.join("verified.txt"), &result).map_err(io_error)?;
     print!("{result}");
