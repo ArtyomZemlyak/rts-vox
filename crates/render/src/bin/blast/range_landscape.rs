@@ -807,7 +807,7 @@ fn place(
             (tilt * turn, size)
         };
         let margin = fields.channel(x, z, 4, 2);
-        let tone = if face && site == Site::Headland {
+        let tone = if face && matches!(site, Site::Headland | Site::Weathered) {
             // The sandstone lens carries through the exposed plate. The
             // sheltered pockets retain a darker patina in either light.
             if fields.filtered(x, z, 8, 3) < 0.75 { 5 } else { 1 }
@@ -828,9 +828,12 @@ fn place(
         if site != Site::Loose && face {
             let profile = &profiles[kind];
             let floor = |p: Vec3| ground(sim, p.x.floor() as i32, p.z.floor() as i32) as f32;
-            if !profile.exposed(centre, rotation, scale, floor)
+            if site == Site::Weathered && !weathered::seat(&mut pose, profile.lips, floor) {
+                return false;
+            }
+            if !profile.exposed(pose.translation, rotation, scale, floor)
                 || sim.layout.as_ref().is_some_and(|map| {
-                    !cutbanks::clear_of_roads(map, centre, rotation, scale * profile.extent)
+                    !cutbanks::clear_of_roads(map, pose.translation, rotation, scale * profile.extent)
                 })
             {
                 return false;

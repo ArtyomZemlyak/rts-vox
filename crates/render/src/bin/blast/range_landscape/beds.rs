@@ -250,6 +250,15 @@ pub(super) fn clear_stems(map: &modding::range::RangeLayout, x: i32, z: i32, wid
     true
 }
 
+// Share the exact authored footprint with the later scree pass. Older
+// versions of this same map do not have a northern relief patch.
+pub(super) fn headland_bounds(map: &modding::range::RangeLayout) -> Option<[[i32; 2]; 2]> {
+    map.heightfield
+        .iter()
+        .flat_map(|f| f.relief.iter().map(|p| p.node_bounds()))
+        .find(|&[[x, z], [u, v]]| x <= 6400 && u >= 6400 && z <= 8400 && v >= 8400)
+}
+
 pub(super) fn headland(
     s: &GroundSurvey,
     map: &modding::range::RangeLayout,
@@ -258,14 +267,7 @@ pub(super) fn headland(
     if s.size != [10000, 10000] || s.layers() < render::ground_survey::FLOODPLAIN_LAYERS {
         return;
     }
-    // Older maps lack the headland. Use its actual relief bounds and keep
-    // the same sites when an unrelated slope elsewhere on the map changes.
-    let Some([[x0, z0], [x1, z1]]) = map
-        .heightfield
-        .iter()
-        .flat_map(|f| f.relief.iter().map(|p| p.node_bounds()))
-        .find(|&[[x, z], [u, v]]| x <= 6400 && u >= 6400 && z <= 8400 && v >= 8400)
-    else {
+    let Some([[x0, z0], [x1, z1]]) = headland_bounds(map) else {
         return;
     };
     let mut fractures = Vec::new();

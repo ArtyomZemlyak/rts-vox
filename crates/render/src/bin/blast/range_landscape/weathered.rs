@@ -1,11 +1,46 @@
 //! Eroded shoulders and their aprons inside the playable field, in dm.
 //! Keep the original formations. Fill only the gaps between their footprints.
-use super::{beds, hash, roll, GroundSurvey, Vec2};
+use super::{beds, hash, roll, GroundSurvey, Transform, Vec2, Vec3};
 use modding::range::RangeLayout;
 use render::ground_survey::SCREE_LAYERS;
 
 const PLANE: u32 = SCREE_LAYERS - 1;
 const BIN: i32 = 256;
+
+// The northern wall already has a bed-aligned set of exposures and fans.
+// Use the shoulder reach from beds::unoccupied, including edge overlaps.
+fn on_headland(bounds: Option<[[i32; 2]; 2]>, p: Vec2, width: f32) -> bool {
+    bounds.is_some_and(|[lo, hi]| {
+        let nearest = p.clamp(
+            Vec2::from(lo.map(|v| v as f32)),
+            Vec2::from(hi.map(|v| v as f32)),
+        );
+        p.distance_squared(nearest) <= (0.58 * width).powi(2)
+    })
+}
+
+// The skirt already fits the cliff in both LODs. Lower the complete scan
+// if a high lip reads as a detached boulder. A single protruding third,
+// or two disconnected ends, cannot carry a continuous bed at RTS scale.
+pub(super) fn seat(
+    pose: &mut Transform,
+    lips: [Vec3; 3],
+    floor: impl Fn(Vec3) -> f32,
+) -> bool {
+    let rise = lips.map(|lip| {
+        let p = pose.transform_point(lip);
+        p.y - floor(p)
+    });
+    let height = pose.scale.y;
+    let peak = rise[0].max(rise[1]).max(rise[2]);
+    let sink = (peak - height * 0.32).max(0.);
+    let span = rise[1].min(rise[0].max(rise[2]));
+    if sink > height * 0.14 || span - sink < height * 0.05 {
+        return false;
+    }
+    pose.translation.y -= sink;
+    true
+}
 
 // Purely a spacing check. The live support, exposed face and road checks
 // run in the same placement path as the hand-selected beds.
@@ -57,6 +92,7 @@ pub(super) fn scatter(
     const PITCH: i32 = modding::ground_survey::PITCH as i32;
     const STRIDE: i32 = PITCH * 3;
     const SIDE: i32 = STRIDE * 10;
+    let headland = beds::headland_bounds(map);
     for z0 in (0..10000).step_by(SIDE as usize) {
         for x0 in (0..10000).step_by(SIDE as usize) {
             let mut first = [None; 2];
@@ -122,6 +158,11 @@ pub(super) fn scatter(
                             + lateral * (roll(key, 2) - 0.5) * (1. + k as f32 * 0.58)
                     };
                     let q = (p + offset * span).round();
+                    // Test the final plate, not the parent seed. A neighbour
+                    // can cross the border. Loose stones still reach the toe.
+                    if face && on_headland(headland, q, size) {
+                        continue;
+                    }
                     let (x, z) = (q.x as i32, q.y as i32);
                     let g = beds::fall(s, x, z);
                     let supported = if face {
@@ -150,6 +191,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn authored_wall_keeps_its_edges_without_claiming_older_maps() {
+        let area = Some([[100, 200], [400, 500]]);
+        let inside = Vec2::new(200., 300.);
+        assert!(on_headland(area, inside, 80.));
+        assert!(on_headland(area, Vec2::new(420., 300.), 80.));
+        assert!(!on_headland(area, Vec2::new(440., 540.), 80.));
+        assert!(!on_headland(None, inside, 80.));
+    }
+
+    #[test]
+    fn a_new_bed_must_show_two_adjacent_thirds_after_seating() {
+        let initial = Transform::from_xyz(32., 100., 48.)
+            .with_scale(Vec3::new(80., 40., 30.));
+        let lips = |[a, b, c]: [f32; 3]| {
+            [Vec3::new(-0.3, a, 0.), Vec3::new(0., b, 0.), Vec3::new(0.3, c, 0.)]
+        };
+        for isolated in [
+            [0., 0.22, 0.],    // one tooth
+            [0.19, 0., 0.25],  // separated ends
+            [0.11, 0.40, 0.],  // second lip vanishes after lowering
+            [0.30, 0.50, 0.2], // would need excessive burial
+        ] {
+            let mut pose = initial;
+            assert!(!seat(&mut pose, lips(isolated), |_| 100.));
+            assert_eq!(pose, initial);
+        }
+        for shape in [[0.21, 0.40, -0.1], [-0.1, 0.40, 0.21]] {
+            let mut pose = initial;
+            assert!(seat(&mut pose, lips(shape), |_| 100.));
+            let mut expected = initial;
+            expected.translation.y -= 3.2;
+            assert!(pose.translation.distance(expected.translation) < 0.001);
+            assert_eq!((pose.rotation, pose.scale), (initial.rotation, initial.scale));
+        }
+    }
+
+    #[test]
     fn authored_footprints_exclude_emergent_rocks_across_tile_seams() {
         let mut cover = Cover::default();
         let x = 2 * BIN;
@@ -169,6 +247,8 @@ mod tests {
             "../../../../../../data/range-proving-ground-v2.ron"
         ))
         .unwrap();
+        let headland = beds::headland_bounds(&map);
+        assert!(on_headland(headland, Vec2::new(6400., 8400.), 80.));
         let choices = || {
             let mut v = vec![];
             scatter(s, &map, |x, z, size, key, face| {
@@ -191,6 +271,7 @@ mod tests {
             assert!(s.service_wear(x, z) < 0.03);
             assert!(size >= 12. && size <= 161.);
             if face {
+                assert!(!on_headland(headland, Vec2::new(x as f32, z as f32), size));
                 assert!(s.filtered(x, z, PLANE, 0) > 0.46);
             } else {
                 assert!(s.filtered(x, z, PLANE, 2) > 0.19);
