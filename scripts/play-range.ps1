@@ -84,7 +84,28 @@ if ($PSBoundParameters.ContainsKey('WorldFolder')) {
                 $studioKit = Join-Path (Join-Path $root 'kit') 'manifest.json'
                 $inputs += $studioKit
             }
-            $studioZones = [int]$meta.zones
+            if ($null -ne $meta.PSObject.Properties['zones']) {
+                if (($meta.zones -isnot [int] -and $meta.zones -isnot [long]) -or
+                    $meta.zones -lt 0 -or $meta.zones -gt 16) {
+                    throw 'Invalid Studio zone count.'
+                }
+                $studioZones = [int]$meta.zones
+            } elseif (Test-Path -LiteralPath $worldScene -PathType Leaf) {
+                # Only pre-zone exports need this read. Use the project's own
+                # parser. Never run a program supplied by a map folder.
+                foreach ($profileName in 'sim-test', 'release') {
+                    $checker = Join-Path $repoRoot "target/$profileName/asset-studio-check.exe"
+                    if (Test-Path -LiteralPath $checker -PathType Leaf) {
+                        $count = @(& $checker $worldScene --zone-count)
+                        if ($LASTEXITCODE -ne 0 -or $count.Count -ne 1 -or
+                            $count[0] -notmatch '^[0-9]{1,2}$' -or [int]$count[0] -gt 16) {
+                            throw 'Could not read legacy zones. Rebuild asset-studio-check.'
+                        }
+                        $studioZones = [int]$count[0]
+                        break
+                    }
+                }
+            }
             # Only use the presence of this fixed, hashed package member.
             # The actual coordinates and chassis are already in scene.ron.
             $spawnPath = Join-Path $root 'source/spawn.json'

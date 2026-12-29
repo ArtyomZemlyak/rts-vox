@@ -127,8 +127,7 @@ def source(scene, checker, owners=None, *, base=None):
                 base = None
         elif editing_files(folder):
             raise ValueError("Missing or invalid Studio export manifest. Restore the complete map directory.")
-        elif owners is None and record.get("schema") == "world-kit/1":
-            owners = meta
+
     if base is not None:
         raise ValueError("--base is only for legacy Studio exports")
     raw = scene.read_bytes()
@@ -140,9 +139,17 @@ def source(scene, checker, owners=None, *, base=None):
         out = tmp / "land.json"
         run(checker, base, "--describe-land", out)
         data = json.loads(out.read_bytes())
-    if owners is None:
+    if owners is None and scene.name.casefold() == "scene.ron":
+        # Discover owners against the *resolved base*, including --base
+        # recovery. Keep the same precedence as a directly opened kit.
+        meta = scene.with_name("world.json")
         candidate = scene.with_name("kit.json")
-        if candidate.is_file() and scene.name.casefold() == "scene.ron":
+        info = json.loads(meta.read_bytes()) if meta.is_file() else {}
+        if not isinstance(info, dict):
+            raise ValueError("Invalid world manifest")
+        if info.get("schema") == "world-kit/1":
+            owners = meta
+        elif candidate.is_file():
             owners = candidate
     layers = maps.prepare(data, raw, owners)
     # Only a native checker that knows the player-tank mode may offer it.
@@ -302,13 +309,20 @@ def read_spawn(folder):
     return at
 
 
-def args_for(folder):
+def args_for(folder, checker=None):
     result = ["--scene", str(folder / "scene.ron"), "--ground-survey", str(folder / "surface/survey.bin")]
     if (folder / "kit.json").is_file():
         result.extend(["--world-kit", str(folder / "kit/manifest.json")])
     # Match play-range.ps1 -WorldFolder. Old manifests have no zone count.
     record = json.loads((folder / "world.json").read_bytes())
     zones = record.get("zones", 0)
+    if "zones" not in record and checker is not None:
+        # Old distributions without the checker can still preview the
+        # overview. The build and verify commands always supply the parser.
+        raw = run(checker, folder / "scene.ron", "--zone-count")
+        if not re.fullmatch(r"[0-9]{1,2}", raw):
+            raise ValueError("Invalid authored zone count")
+        zones = int(raw)
     if type(zones) is not int or not 0 <= zones <= 16:
         raise ValueError("Invalid Studio zone count")
     if zones or (folder / "source/spawn.json").is_file():
@@ -591,7 +605,7 @@ def main(argv=None):
                 layers[0].pop("spawn", None)
             record = build(raw, layers, plan, out, checker, sampler)
         print(out, "|", record["blocks"], "blocks |", record["layers"], "layers |", record["state"])
-        print(subprocess.list2cmdline(["target/release/blast.exe", *args_for(out)]))
+        print(subprocess.list2cmdline(["target/release/blast.exe", *args_for(out, checker)]))
     except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, RuntimeError, SyntaxError) as e:
         parser.error(str(e))
 

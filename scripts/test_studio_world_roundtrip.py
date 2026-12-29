@@ -130,6 +130,34 @@ class Roundtrip(unittest.TestCase):
         _, layers = cli.source(self.scene, None, self.recipe, base=self.base)
         self.assertEqual(layers[0]["commands"], self.plan["commands"])
 
+    def test_legacy_base_finds_the_original_world_kit_and_restores_owners(self):
+        self.publish(legacy=True)
+        original = self.root / "original"
+        original.mkdir()
+        scene = original / "scene.ron"
+        scene.write_bytes(self.raw)
+        kit = json.loads(self.recipe.read_bytes())
+        kit["map"] = "scene.ron"
+        cli.write(original / "world.json", cli.encoded(kit))
+        _, direct = cli.source(scene, None)
+        _, restored = cli.source(self.scene, None, base=scene)
+        self.assertEqual(restored[0]["source"], self.plan["source"])
+        self.assertEqual(direct[1], restored[1])
+        self.assertEqual(restored[0]["commands"], self.plan["commands"])
+
+    def test_legacy_zone_count_is_read_from_the_published_scene(self):
+        self.publish(legacy=True)
+        for count in ("0", "1", "7"):
+            with patch.object(cli, "run", return_value=count) as run:
+                args = cli.args_for(self.folder, "checker")
+                run.assert_called_once_with("checker", self.scene, "--zone-count")
+                self.assertEqual("--drive" in args, count != "0")
+                self.assertEqual("--zone" in args, count != "0")
+                self.assertEqual("--view" in args, count == "0")
+        for bad in ("1.5", "-1", "17", ""):
+            with patch.object(cli, "run", return_value=bad), self.assertRaises(ValueError):
+                cli.args_for(self.folder, "checker")
+
     def test_broken_or_missing_source_never_turns_baked_blocks_into_the_new_base(self):
         self.publish()
         (self.folder / "source/base.ron").write_bytes(b"changed")
