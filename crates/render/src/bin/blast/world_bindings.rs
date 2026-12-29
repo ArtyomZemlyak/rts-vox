@@ -585,7 +585,7 @@ struct Conifer {
     limbs: &'static str,
 }
 
-const CONIFERS: [Conifer; 6] = [
+const CONIFERS: [Conifer; 7] = [
     Conifer {
         crown: ["pine", "pine_mid", "pine_far"],
         limbs: "pine_limbs",
@@ -609,6 +609,12 @@ const CONIFERS: [Conifer; 6] = [
     Conifer {
         crown: ["range_veteran_edge", "range_veteran_edge_mid", "range_veteran_edge_far"],
         limbs: "range_veteran_edge_limbs",
+    },
+    // Runtime-only keys. The separator is rejected by WKM3, and these
+    // names exceed the 16-byte name limit of WKM1/2.
+    Conifer {
+        crown: ["studio\x1ffield_pine", "studio\x1ffield_pine_mid", "studio\x1ffield_pine_far"],
+        limbs: "studio\x1ffield_pine_limbs",
     },
 ];
 
@@ -716,6 +722,7 @@ pub(super) struct Batch {
     library: AssetsByName,
     range_library: bool,
     studio_library: bool,
+    field_library: bool,
     studio_trees: studio_trees::Profiles,
     scattered_forest: bool,
     pine_tris: [usize; 3],
@@ -3414,7 +3421,7 @@ fn attach_tree_surfaces(lib: &mut pack::Library, imgs: &mut Assets<Image>) {
         mat.perceptual_roughness = 1.0;
         mat.reflectance = 0.24;
     }
-    // All needle LODs share tones cloned from pine, including the three
+    // All needle LODs share tones cloned from pine, including the
     // planted forms. Shrubs use their own atlas and never enter this loop.
     for name in ["range_ash", "range_birch"].into_iter()
         .chain(CONIFERS.iter().flat_map(|tree| tree.crown))
@@ -3682,11 +3689,16 @@ pub(super) fn publish(
     };
 
     let range = matches!(source, BindingSource::Layout(map, Some(_)) if proving_ground(map));
+    let mut field_library = batch.field_library;
     if batch.generation != generation {
-        batch.studio_trees = studio_trees::scan(source);
+        let stock = !range && studio_trees::stock_core(&recipes.shapes);
+        batch.studio_trees = studio_trees::scan(source, stock);
+        field_library = batch.studio_trees.values().any(|&form| form == studio_trees::FIELD);
     }
     let studio_library = !range && !batch.studio_trees.is_empty();
-    if batch.library.is_empty() || batch.range_library != range || batch.studio_library != studio_library {
+    if batch.library.is_empty() || batch.range_library != range
+        || batch.studio_library != studio_library || batch.field_library != field_library
+    {
         let Some(mut lib) = pack::decode(&recipes.shapes) else {
             return;
         };
@@ -3695,9 +3707,10 @@ pub(super) fn publish(
         if range {
             lib.extend(pack::decode(modules).expect("built-in range industrial modules"));
         } else if studio_library {
-            lib.extend(studio_trees::modules(modules));
+            lib.extend(studio_trees::modules(modules, field_library));
         }
         batch.studio_library = studio_library;
+        batch.field_library = field_library;
         batch.library.clear();
         batch.range_library = range;
         let mut scanned = false;
@@ -3806,6 +3819,11 @@ pub(super) fn publish(
         }
         if std::env::var_os("RTS_VOX_CAPTURE_VERIFY_STATE").is_some() {
             println!("WORLD_STONE scanned={scanned} projected={projected}");
+            if studio_library {
+                let field = batch.studio_trees.values().filter(|&&i| i == studio_trees::FIELD).count();
+                let authored = batch.studio_trees.len() - field;
+                println!("WORLD_TREES authored={authored} field={field} lod_tris={:?}", batch.pine_tris);
+            }
         }
     }
 
@@ -6119,7 +6137,7 @@ mod tests {
         let mut lib = pack::decode(pack::SHAPES).unwrap();
         lib.retain(|k, _| matches!(k.as_str(), "pine" | "pine_trunk" | "shrub"));
         let bytes = include_bytes!("../../../../../data/asset-studio/world/range-industrial.bin");
-        lib.extend(studio_trees::modules(bytes));
+        lib.extend(studio_trees::modules(bytes, true));
         let mut images = Assets::<Image>::default();
         attach_tree_surfaces(&mut lib, &mut images);
         // Only needles, bark, normal, ARM. No unused broadleaf atlas.
@@ -6143,7 +6161,7 @@ mod tests {
             assert_eq!(image.texture_descriptor.format, format);
         }
         assert_eq!(trunk.occlusion_texture, trunk.metallic_roughness_texture);
-        for i in [1, 2, 3] {
+        for i in [1, 2, 3, studio_trees::FIELD] {
             let wood = &lib[CONIFERS[i].limbs].material;
             assert_eq!(wood.normal_map_texture, trunk.normal_map_texture);
             assert_eq!(wood.base_color_texture, trunk.base_color_texture);
@@ -6164,8 +6182,27 @@ mod tests {
     #[test]
     fn studio_planted_forms_keep_their_lods_without_replacing_scattered_pines() {
         let bytes = include_bytes!("../../../../../data/asset-studio/world/range-industrial.bin");
-        let subset = studio_trees::modules(bytes);
-        assert_eq!(subset.len(), 12);
+        assert_eq!(studio_trees::modules(bytes, false).len(), 12);
+        let subset = studio_trees::modules(bytes, true);
+        assert_eq!(subset.len(), 16);
+        assert!(!subset.contains_key("pine") && !subset.contains_key("pine_limbs"));
+        let core = pack::decode_builtin_subset(pack::SHAPES, &CONIFERS[0].crown).unwrap();
+        let envelope = |mesh: &Mesh| {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else { panic!("missing crown positions") };
+            let high = Vec3::splat(f32::INFINITY);
+            points.iter().fold((high, -high), |(lo, hi), &position| {
+                let p = Vec3::from(position);
+                (lo.min(p), hi.max(p))
+            })
+        };
+        for lod in 0..3 {
+            let old = &core[CONIFERS[0].crown[lod]].mesh;
+            let new = &subset[CONIFERS[studio_trees::FIELD].crown[lod]].mesh;
+            assert_eq!(envelope(old), envelope(new));
+            assert!(pack::mesh_triangles(new) > pack::mesh_triangles(old));
+        }
         assert!(pack::decode_builtin_subset(bytes, &["missing_conifer"]).is_none());
         assert!(pack::decode_builtin_subset(&bytes[..bytes.len()-1], &["pine_edge"]).is_none());
         let mut library = AssetsByName::new();
@@ -6182,12 +6219,19 @@ mod tests {
                 arch_variants: None, stone: None, cast_shadow: true, is_window: false,
             });
         }
-        for (form, name) in [(2, "range_veteran"), (1, "range_fir"), (3, "pine_edge")] {
+        for (form, name) in [
+            (2, "range_veteran"),
+            (1, "range_fir"),
+            (3, "pine_edge"),
+            (studio_trees::FIELD, CONIFERS[studio_trees::FIELD].crown[0]),
+        ] {
             let tree = &CONIFERS[form];
             assert_eq!(studio_trees::fixed(name), Some(form));
             assert!(library[tree.limbs].cast_shadow);
+            assert_ne!(library[tree.limbs].mesh, library["pine_trunk"].mesh);
             for lod in 0..3 {
                 assert!(library[tree.crown[lod]].cast_shadow);
+                assert_ne!(library[tree.crown[lod]].mesh, library[CONIFERS[0].crown[lod]].mesh);
             }
             for n in 1..12 {
                 let pose = Transform::from_xyz((n*38) as f32, 30., (n*13) as f32);
@@ -6211,7 +6255,7 @@ mod tests {
         )).unwrap();
         let prices = tree_budget(&pack);
         assert!(prices[0] > prices[1] && prices[1] > prices[2]);
-        for tree in &CONIFERS {
+        for tree in &CONIFERS[..studio_trees::FIELD] {
             let wood = &pack[tree.limbs];
             assert!(wood.cast_shadow && matches!(wood.material.alpha_mode, AlphaMode::Opaque));
             assert!(pack::mesh_triangles(&wood.mesh) > 96);
