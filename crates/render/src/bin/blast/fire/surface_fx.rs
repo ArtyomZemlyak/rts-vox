@@ -58,7 +58,13 @@ pub(super) fn water_at_foot(sim: &BlastRange, at: Vec3) -> Option<Vec3> {
     if sim.water.is_empty() {
         return None;
     }
-    (0..=3).find_map(|i| water_top(sim, at - Vec3::Y * i as f32))
+    // Suspension can place a contact inside the bed by one voxel. In
+    // that case only the exposed top face can be wet. Never sample through
+    // a deck, even if the water underneath is within three decimetres.
+    if solid(sim, at.floor().as_ivec3()) != 0 {
+        return water_top(sim, at + Vec3::Y);
+    }
+    water_below(sim, at, 0, 3)
 }
 /// Scan downward from `at.y + up` to `at.y - down` for exposed water before any
 /// solid roof/bridge. Mirrors `dry_floor`'s probe range for hovering hulls.
@@ -516,6 +522,25 @@ mod tests {
         fx.publish_surface(&sim, &mut params, 4.0);
         assert_eq!(params.ripples, [Vec4::ZERO; 8]);
         assert_eq!(hash, sim.state_hash());
+    }
+
+    #[test]
+    fn foot_probe_sees_the_wet_bed_but_not_water_under_a_deck() {
+        let mut sim = BlastRange::new(config(false, false));
+        let (bed, material) = dry_floor(&sim, point(sim.gun.motion.pos), 3, 12).unwrap();
+        let [x, y, z] = bed.floor().as_uvec3().to_array();
+        assert!(sim.water.edit_volume([x, y, z], true));
+        let top = Some(bed + Vec3::Y);
+        assert_eq!(water_at_foot(&sim, bed - Vec3::Y), top);
+        assert_eq!(water_at_foot(&sim, bed + 3.0 * Vec3::Y), top);
+        assert!(water_at_foot(&sim, bed + 4.0 * Vec3::Y).is_none());
+
+        sim.world
+            .apply_published_edits(&[voxel::Edit::put(x, y + 1, z, material)], 0);
+        assert!(water_at_foot(&sim, bed + Vec3::Y).is_none());
+        assert!(water_at_foot(&sim, bed + 2.0 * Vec3::Y).is_none());
+        assert!(sim.water.edit_volume([x, y + 2, z], true));
+        assert_eq!(water_at_foot(&sim, bed + Vec3::Y), Some(bed + 3.0 * Vec3::Y));
     }
 
     #[test]
