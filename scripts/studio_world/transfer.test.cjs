@@ -102,9 +102,23 @@ test("a moving preview ignores only itself at full block budget",async()=>{
 
 if(process.argv.includes("--vectors")) {
   const {project,cases}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+  for(const [key,item] of Object.entries(project.layoutExamples)) test("offline · "+key,async()=>{
+    const source=await read(project,item.raw,webcrypto);
+    assert.ok(source.objects.length>0);
+    if(source.omitted.length) assert.throws(()=>prepare(project,source,[112,80],0),/пропуск/);
+    for(const [i,object] of source.objects.entries()) {
+      const {commands}=prepare(project,source,[112,80],i,true);
+      assert.equal(commands.length,1);
+      assert.equal(commands[0].model,object.model);
+      assert.equal(commands[0].yaw,object.yaw);
+      assert.equal(commands[0].scale,object.scale);
+    }
+  });
   for(const item of cases) test("CLI parity · "+item.name,async()=>{
     const session=open(project,unpack(project));
-    const source=await read(project,JSON.stringify(item.layout),webcrypto);
+    const fromFile=await read(project,JSON.stringify(item.layout),webcrypto);
+    const source=item.name==="depot" ? await read(project,project.layoutExamples.depot.raw,webcrypto) : fromFile;
+    assert.deepEqual(source,fromFile);
     session.log.transfer(prepare(project,source,item.at,-1,item.objectsOnly));
     assert.deepEqual(session.log.plan(),item.plan);
     assert.deepEqual(session.state.blocks,item.rows);

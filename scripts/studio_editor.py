@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from html import escape
 import json
 from pathlib import Path
 import sys
@@ -15,7 +16,7 @@ else:
 
 
 UI = Path(__file__).with_suffix("")
-EXAMPLES = ("harbor", "depot", "outpost", "fleet", "quay")
+EXAMPLES = tuple(library.LAYOUT_EXAMPLES)
 
 
 def resource_list():
@@ -219,7 +220,10 @@ def document(data, *, world_name=None):
         navigation = ""
     else:
         navigation = navigation.replace("WORLD_HREF", "./" + quote(world_name, safe=""))
+    examples = "\n".join(f'<option value="{key}">{escape(title)}</option>'
+                         for key, title in library.LAYOUT_EXAMPLES.items())
     return ((before + navigation + after)
+            .replace("<!--LAYOUT_EXAMPLES-->", examples)
             .replace("/*STYLE*/", read("studio.css"))
             .replace("/*APP*/", js)
             .replace("/*ITEMS*/", payload.replace("<", r"\u003c")))

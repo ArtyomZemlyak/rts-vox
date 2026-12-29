@@ -46,8 +46,10 @@ python -B scripts/asset-studio.py world editor @src --out out/valley.html
 
 ### Reuse a library layout on any compatible map
 
-In the workshop choose **Сохранить план** for `studio-plan.json`. In the map
-editor open **F1 → План и сборка → Перенести из мастерской → Выбрать файл**.
+In the map editor open **F1 → План и сборка → Перенести из мастерской**.
+Choose **Пример из библиотеки → Грузовое депо** for the embedded offline plan.
+For custom layouts, use **Сохранить план** in the workshop and **Выбрать файл**
+in the map editor to load `studio-plan.json`.
 Use one object or all static objects. Review any omitted bodies and explicitly
 confirm omission. Enter the minimum XZ in metres and choose **Перенести на карту**.
 The editor preflights the full group, including gate clearance. Ctrl+Z reverses

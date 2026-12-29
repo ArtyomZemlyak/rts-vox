@@ -250,14 +250,22 @@
     }
     return {dm};
   }
-  function layoutCommand(p,values,objectsOnly=false,dirty=false) {
+  function layoutExample(p,key) {
+    if (!/^[a-z][a-z0-9_-]*$/.test(key) || !has(p.layoutExamples||{},key)) return null;
+    const item=p.layoutExamples[key];
+    return typeof item?.title==="string" && typeof item.raw==="string" ? item : null;
+  }
+  function layoutCommand(p,values,objectsOnly=false,dirty=false,example="") {
     if (dirty) return {error:"Сохраните текущий план карты. Если файл скачан, подтвердите его через Ctrl + O."};
     const {dm,error}=coordinates(p,values);
     if (error) return {error};
     const template=typeof p.layoutSource!=="string" || !p.layoutSource.startsWith('--scene "');
     const source=template ? '--scene "scene.ron"' : p.layoutSource;
     const out=/^out\/world-layout(?:-next(?:-\d+)?)?\.json$/.test(p.layoutTarget) ? p.layoutTarget : "out/world-layout.json";
-    return {template,text:'python -B scripts/asset-studio.py world import-layout "studio-plan.json" '+
+    if (example && !layoutExample(p,example))
+      return {error:"Выберите доступный пример библиотеки."};
+    const layout=example ? "data/asset-studio/library/"+example+".json" : "studio-plan.json";
+    return {template,text:'python -B scripts/asset-studio.py world import-layout "'+layout+'" '+
       source+' --plan "'+PLAN_FILE+'" --at '+dm.join(" ")+(objectsOnly ? " --objects-only" : "")+' --out "'+out+'"'};
   }
   function fordCommand(p,values) {
@@ -1296,16 +1304,22 @@
     const resetLayoutCopy=copy("copyLayout","layoutCode");
     const layoutFields=[el("layoutX"),el("layoutZ")], objectsOnly=el("objectsOnly");
     const picker=el("layoutFile"), selection=el("layoutItem"), placeLayout=el("placeLayout");
-    const transferStatus=el("transferStatus");
-    let sourceLayout=null, layoutTicket=0, reading=false;
+    const transferStatus=el("transferStatus"), examples=el("layoutExample");
+    for (const key of Object.keys(p.layoutExamples||{})) {
+      const item=layoutExample(p,key);
+      if (item) examples.append(new Option(item.title,key));
+    }
+    examples.hidden=examples.options.length===1;
+    examples.value="";
+    let sourceLayout=null, layoutTicket=0, reading=false, readError="";
     function updateLayout() {
       resetLayoutCopy();
       const values=layoutFields.map(field=>field.value);
       const issue=attached() || saving || busy ? "Завершите текущую правку или сохранение." : "";
-      const cmd=issue ? {error:issue} : layoutCommand(p,values,objectsOnly.checked,log.dirty);
+      const cmd=issue ? {error:issue} : layoutCommand(p,values,objectsOnly.checked,log.dirty,examples.value);
       const missing=sourceLayout?.omitted.length && !objectsOnly.checked;
-      const reason=issue || (reading ? "Проверяем план мастерской…" :
-        !sourceLayout ? "Выберите файл размещений из мастерской." :
+      const reason=issue || readError || (reading ? "Проверяем план мастерской…" :
+        !sourceLayout ? (examples.hidden ? "Выберите файл мастерской." : "Выберите пример или свой studio-plan.json.") :
         missing ? "Подтвердите пропуск игровых объектов." : coordinates(p,values).error);
       placeLayout.disabled=!!reason;
       transferStatus.textContent=reason || "После переноса сохраните план карты через Ctrl + S.";
@@ -1317,37 +1331,51 @@
     }
     for (const field of [...layoutFields,objectsOnly]) field.addEventListener("input",updateLayout);
     el("chooseLayout").onclick=()=>picker.click();
-    picker.onchange=async()=>{
+    picker.onchange=()=>{
       const file=picker.files[0];
       picker.value="";
       if (!file) return;
+      examples.value="";
+      return loadLayout(file.name,()=>{
+        if (file.size>512*1024) throw Error("План мастерской превышает 512 КиБ. Используйте перенос через терминал.");
+        return file.text();
+      });
+    };
+    examples.onchange=()=>{
+      const item=layoutExample(p,examples.value);
+      return loadLayout("",item ? ()=>item.raw : null);
+    };
+    async function loadLayout(name,readText) {
       const version=++layoutTicket;
-      reading=true;
+      readError="";
+      reading=!!readText;
       sourceLayout=null;
       objectsOnly.checked=false;
       selection.hidden=true;
       selection.replaceChildren();
-      el("layoutName").textContent=file.name;
+      el("layoutName").textContent=name;
       updateLayout();
+      if (!readText) return;
       try {
-        if (file.size>512*1024) throw Error("План мастерской превышает 512 КиБ. Используйте перенос через терминал.");
-        const source=await root.StudioTransfer.read(p,await file.text());
+        const raw=await readText();
+        if (version!==layoutTicket || !sheet.open) return;
+        const source=await root.StudioTransfer.read(p,raw);
         if (version!==layoutTicket || !sheet.open) return;
         sourceLayout=source;
         selection.append(new Option("Все предметы · "+source.objects.length,"-1"));
         source.objects.forEach((item,i)=>selection.append(new Option(item.label,String(i))));
         selection.hidden=source.objects.length===1;
-        if (source.omitted.length) el("layoutName").textContent+=" · Пропуск по согласию: "+source.omitted.join(", ");
+        if (source.omitted.length) el("layoutName").textContent=(name ? name+" · " : "")+"Пропуск по согласию: "+source.omitted.join(", ");
         reading=false;
         updateLayout();
       } catch(e) {
         if (version!==layoutTicket) return;
         sourceLayout=null;
         reading=false;
+        readError=e.message;
         updateLayout();
-        transferStatus.textContent=e.message;
       }
-    };
+    }
     selection.onchange=updateLayout;
     placeLayout.onclick=()=>{
       if (placeLayout.disabled || !sourceLayout || attached() || saving || busy) return;
@@ -1378,6 +1406,11 @@
     };
     function resetLayout() {
       ++layoutTicket;
+      readError="";
+      if (!sourceLayout) {
+        examples.value="";
+        el("layoutName").textContent="";
+      }
       reading=false;
       objectsOnly.checked=false;
       updateLayout();

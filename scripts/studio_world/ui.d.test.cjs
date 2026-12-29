@@ -13,6 +13,14 @@ test("transfer uses the current source, both plans, exact group corner and expli
   assert.deepEqual(layoutCommand(p,args),{template:false,text:command});
   assert.equal(layoutCommand(p,args,true).text,command.replace(" --out"," --objects-only --out"));
   assert.ok(layoutCommand(p,args,false,true).error);
+  assert.ok(layoutCommand(p,args,false,false,"depot").error);
+  const depot={title:"Грузовое депо",raw:"{}"};
+  p.layoutExamples={depot,"../depot":depot,broken:{title:"!"}};
+  assert.equal(layoutCommand(p,args,false,false,"depot").text,
+    command.replace("studio-plan.json","data/asset-studio/library/depot.json"));
+  assert.equal(layoutCommand(p,args).text,command);
+  for (const key of ["../depot","broken","grove","constructor"])
+    assert.ok(layoutCommand(p,args,false,false,key).error);
   for (const values of [["","2"],["-1","2"],["1","0.01"],["1;exit","5"],["204.8","0"],["0","153,6"]])
     assert.ok(layoutCommand(p,values).error,values.join(" "));
   const sample=layoutCommand({size:p.size,layoutTarget:"x;exit"},["0","0"]);
@@ -254,7 +262,7 @@ test("all guide buttons and UI references are backed by controls in this shell",
     assert.ok(ids.includes(m[1]),m[1]);
   for(const m of js.matchAll(/\bel\("([^"]+)"\)/g))
     assert.ok(ids.includes(m[1]) || js.includes('.id="'+m[1]+'"'),m[1]);
-  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","copyLayout","layoutX","layoutZ","objectsOnly","layoutGuide","top","restoreTank","tankFeedback"])
+  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","copyLayout","layoutX","layoutZ","objectsOnly","layoutGuide","layoutExample","layoutItem","chooseLayout","layoutFile","top","restoreTank","tankFeedback"])
     assert.ok(ids.includes(id),id);
   assert.match(html,/<button type="button"[^>]*id="restoreTank" hidden>/);
   assert.match(html,/world verify "out\/map"/);

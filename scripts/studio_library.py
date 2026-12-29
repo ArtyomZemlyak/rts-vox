@@ -18,6 +18,13 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "data/asset-studio/library"
+LAYOUT_EXAMPLES = {
+    "harbor": "Портовый узел",
+    "depot": "Грузовое депо",
+    "outpost": "Передовой пост",
+    "fleet": "Парк техники",
+    "quay": "Сухой док",
+}
 VERSION = 1
 
 
@@ -35,7 +42,7 @@ def catalog():
 
 
 def example_plan(name="harbor"):
-    if name not in ("harbor", "depot", "outpost", "grove", "fleet", "quay"):
+    if name != "grove" and name not in LAYOUT_EXAMPLES:
         raise ValueError(f"unknown example {name}")
     return json.loads((EXAMPLES / (name + ".json")).read_text("utf-8-sig"))
 

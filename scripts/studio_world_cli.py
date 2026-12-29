@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -279,6 +280,28 @@ def workshop_items():
     return items
 
 
+def workshop_examples(items):
+    """Bundle complete plans for offline use. Keep optional stock dependencies explicit."""
+    available = {item["id"] for item in items}
+    result = {}
+    for key, title in studio_library.LAYOUT_EXAMPLES.items():
+        try:
+            plan = studio_library.example_plan(key)
+            if (not isinstance(plan, dict) or plan.get("schema") != "studio-plan/1"
+                    or not isinstance(plan.get("placements"), list) or not plan["placements"]):
+                raise ValueError("expected a studio-plan/1 layout with placements")
+            if any(not isinstance(row, dict) or row.get("id") not in available for row in plan["placements"]):
+                raise ValueError("required workshop model unavailable")
+            raw = encoded(plan)
+            if len(raw.encode("utf8")) > 512 * 1024:
+                raise ValueError("layout exceeds 512 KiB")
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            print(f"Skipping workshop example {key}: {exc}", file=sys.stderr)
+            continue
+        result[key] = dict(title=title, raw=raw)
+    return result
+
+
 def document(project):
     def read(name):
         return (UI / name).read_text(encoding="utf8")
@@ -352,6 +375,7 @@ def editor(args, layers):
         overview["focus"] = focus(project, edited, final)
     project.update(overview, **examples(args), name=args.name or args.scene.stem,
                    href="Voxel-Studio.html", commands=commands, workshop=workshop_items())
+    project["layoutExamples"] = workshop_examples(project["workshop"])
     if args.focus:
         project["focus"] = args.focus
     project.update(assets.bundle(rows, project["models"], surfaces=args.surfaces))

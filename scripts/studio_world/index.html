@@ -178,9 +178,12 @@
     <p>Выберите «Сохранить план» и укажите файл <code>world-plan.json</code>. Если браузер отправил файл в загрузки, откройте его через <kbd>Ctrl + O</kbd>. При точном совпадении редактор подтвердит запись и оставит историю отмены. Для продолжения работы используйте ту же исходную карту и каталог моделей.</p>
     <details id="layoutGuide">
       <summary>Перенести из мастерской</summary>
-      <p>Сохраните план мастерской. Выберите <code>studio-plan.json</code> и укажите минимальные X и Z выбранных предметов на ровном участке. Рельеф карты не изменится.</p>
+      <p>Укажите минимальные X и Z выбранных предметов на ровном участке. Рельеф карты не изменится.</p>
       <div class="inlineActions">
         <input type="file" id="layoutFile" hidden accept=".json,application/json">
+        <select id="layoutExample" aria-label="Пример из библиотеки" autocomplete="off" hidden>
+          <option value="">Пример из библиотеки…</option>
+        </select>
         <button class="edge" id="chooseLayout">Выбрать файл</button>
         <select id="layoutItem" aria-label="Переносимые предметы" hidden></select>
       </div>
@@ -198,7 +201,7 @@
       <p id="transferStatus" role="status"></p>
       <details>
         <summary>Через терминал · вся расстановка</summary>
-      <p>Поместите studio-plan.json и текущий world-plan.json в корень проекта или исправьте пути в команде. Выбор одного предмета доступен в редакторе.</p>
+      <p>Положите world-plan.json в корень проекта. Для своего плана укажите путь к studio-plan.json. Выбор одного предмета доступен в редакторе.</p>
       <p id="layoutFeedback" role="status"></p>
       <code class="example" id="layoutCode" hidden></code>
       <div class="inlineActions"><button type="button" class="edge" id="copyLayout" disabled><svg><use href="#i-copy"/></svg>Копировать команду переноса</button></div>

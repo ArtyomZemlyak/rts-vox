@@ -311,10 +311,29 @@ class LayoutTransfer(unittest.TestCase):
         self.assertIn("ranger-04", note)
         self.assertEqual(len(plan["commands"]), 4)
 
+    def test_offline_workshop_examples_are_complete_or_unavailable(self):
+        lib = cli.studio_library
+        items = [dict(id=k) for k in lib.MODELS]
+        examples = cli.workshop_examples(items)
+        self.assertEqual(list(examples), ["harbor", "depot", "outpost", "fleet", "quay"])
+        for key, example in examples.items():
+            self.assertEqual(json.loads(example["raw"]), lib.example_plan(key))
+            self.assertEqual(example["title"], lib.LAYOUT_EXAMPLES[key])
+        without_stock = [card for card in items if card["id"] != "nimbus"]
+        errors = StringIO()
+        with redirect_stderr(errors):
+            reduced = cli.workshop_examples(without_stock)
+            with TemporaryDirectory() as folder, patch.object(lib, "EXAMPLES", Path(folder)):
+                self.assertEqual(cli.workshop_examples(items), {})
+        self.assertNotIn("fleet", reduced)
+        self.assertEqual(reduced["depot"], examples["depot"])
+        self.assertIn("fleet", errors.getvalue())
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser transfer parity")
     def test_browser_import_matches_cli_commands_and_every_physical_row(self):
         self.layers[0].update(commands=[], interpolated=True)
         project = dict(self.layers[0], **cli.packed(self.layers), workshop=cli.workshop_items())
+        project["layoutExamples"] = cli.workshop_examples(project["workshop"])
         scatter = dict(schema="studio-plan/1", seed=431, placements=[], scatter=[
             dict(bounds=[48, 48, 324, 336], count=3, choices=[dict(id="pine"), dict(id="wall")])])
         mixed = dict(self.layout, placements=self.layout["placements"]+[

@@ -102,7 +102,10 @@ class StudioEditor(unittest.TestCase):
 
     def test_self_contained_page_cannot_break_out_of_json(self):
         data = {**catalog(), "test": 'A </script><script src="network.js"> & Ё'}
-        page = Page(editor.document(data))
+        html = editor.document(data)
+        for key, title in lib.LAYOUT_EXAMPLES.items():
+            self.assertEqual(html.count(f'<option value="{key}">{title}</option>'), 1)
+        page = Page(html)
         self.assertFalse(page.remotes)
         self.assertEqual(len(page.scripts), 2)
         self.assertEqual(len(page.ids), len(set(page.ids)))
