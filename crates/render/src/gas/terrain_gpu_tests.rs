@@ -537,9 +537,13 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
                 );
             }
         }
+        // trace_local_voxel samples 0.001 past the previous face and
+        // advances by the remaining distance + 0.002. Its hit lies
+        // 0.001 inside this axis-aligned slab, for both owner states.
+        let raw_top_matches = |face: f32| (lid[2] - (face + 0.001)).abs() < 0.00002;
         if cut {
             assert_eq!(top, &[24., 24., 6., 6.], "released column and sun {top:?}");
-            assert_eq!(lid[2..], [3., 6.]);
+            assert!(raw_top_matches(3.) && lid[3] == 6., "{lid:?}");
             // The seven-cell plateau fits toward the neighbouring lower soil.
             // Both rays must land on that same exposed rock (delta <= 2.9).
             assert!(
@@ -557,7 +561,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
                 &[24., 0., 0., 1.],
                 "masked column, visible soil {top:?}"
             );
-            assert_eq!(lid[2..], [11., 1.]);
+            assert!(raw_top_matches(11.) && lid[3] == 1., "{lid:?}");
             assert!(
                 (lid[0] - 11.).abs() < 0.1 && (lid[1] - 11.).abs() < 0.1,
                 "{lid:?}"
