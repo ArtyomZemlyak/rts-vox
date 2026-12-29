@@ -25,6 +25,26 @@ $src = @('--scene', 'out/base.ron')
 python -B scripts/asset-studio.py world editor @src --out out/Valley.html
 ```
 
+## Открыть и переделать готовый план
+
+В [«Старице»](../../data/asset-studio/world/oxbow-plan.json) 36 операций меняют пойму на игровой карте. В [«Теснине»](../../data/asset-studio/world/narrows-plan.json) 79 операций создают долину с двумя бродами на чистом поле. Можно изменить отдельные точки русла, переставить камень, проредить сосны или заменить породу. В редакторе переключите слой, чтобы сверить рельеф с разметкой, затем сохраните собственный план. Отпечаток в файле проверяет, что основа та же. Чтобы перенести приём на другое поле, задайте на нём новые точки и радиусы.
+
+```powershell
+$plans = 'data/asset-studio/world'
+$src = @('--scene', 'data/range-proving-ground-v2.ron')
+python -B scripts/asset-studio.py world editor @src --plan "$plans/oxbow-plan.json" --name 'Старица' --focus 8758 292 7436 910 --out out/Oxbow.html
+python -B scripts/asset-studio.py world build "$plans/oxbow-plan.json" @src --out out/oxbow
+python -B scripts/asset-studio.py world verify out/oxbow
+
+$src = @('--scene', 'out/base.ron')
+python -B scripts/asset-studio.py world editor @src --plan "$plans/narrows-plan.json" --name 'Теснина' --focus 1008 130 974 1570 --out out/Narrows.html
+python -B scripts/asset-studio.py world build "$plans/narrows-plan.json" @src --spawn 1784 896 --out out/narrows
+python -B scripts/asset-studio.py world verify out/narrows
+.\scripts\play-range.cmd -WorldFolder out/narrows -ShowCommand
+```
+
+Для второй карты создайте `out/base.ron` командой `world new --side 2048` из предыдущего раздела. Выберите свободную выходную папку при каждом повторном выпуске. Уберите `-ShowCommand`, чтобы запустить карту с танком. Координаты обоих бродов приведены ниже.
+
 ## Проложить маршрут и собрать окружение
 
 | Задача | Действие |
@@ -81,7 +101,7 @@ python -B scripts/asset-studio.py world verify out/coast-b
 
 В мире, созданном командой `world new`, нажмите `F1` и откройте «План и сборка». Нажмите «Выбрать старт танка» и щёлкните по ровной сухой площадке. Клавиша `Esc` отменяет выбор. Сохраните план и скопируйте команду сборки. Точка старта живёт в параметрах запуска сборщика и в файле `source/spawn.json` выпущенной карты. В скачанном JSON остаются правки мира.
 
-Координаты можно выбрать и при пересборке готового мира. Пример для свободной дороги «Теснины» размещает танк и даёт ему команду проехать 6,4 м по дороге. Сборщик проверяет всю опору после обработки рельефа. Для смены точки повторите `--spawn`, для удаления танка укажите `--no-spawn`. В обоих случаях задайте новую папку.
+Координаты можно выбрать и при пересборке готового мира. Пример для свободной дороги на карте «Теснина» размещает танк и даёт ему команду проехать 6,4 м по дороге. Сборщик проверяет всю опору после обработки рельефа. Для смены точки повторите `--spawn`, для удаления танка укажите `--no-spawn`. В обоих случаях задайте новую папку.
 
 ```powershell
 python -B scripts/asset-studio.py world build --scene out/coast-a/scene.ron --spawn 1784 896 --out out/ride-a
