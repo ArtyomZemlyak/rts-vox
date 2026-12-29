@@ -2281,7 +2281,13 @@ mod tests {
         ).unwrap();
         let head = materials.get(&steel_handle.0).unwrap();
         let polish = images.get(head.metallic_roughness_texture.as_ref().unwrap()).unwrap();
-        assert_eq!((polish.width(), polish.height()), (16, 1));
+        assert_eq!((polish.width(), polish.height()), (16, 2));
+        let texels = polish.data.as_deref().expect("steel finish before GPU upload");
+        assert_eq!(texels.len(), 16 * 2 * 4);
+        let crown = &texels[6 * 4..7 * 4];
+        let web = &texels[22 * 4..23 * 4];
+        assert!(crown[1] < web[1] && crown[2] > web[2],
+            "rolling contact must be smoother and more metallic than the oxidized rail web");
         for owner in [state.bed_entity, state.steel_entity] {
             assert!(world.get::<reflectors::Structure>(owner.unwrap()).is_some());
             assert!(world.get::<reflectors::Secondary>(owner.unwrap()).is_some());
