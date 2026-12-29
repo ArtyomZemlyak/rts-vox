@@ -32,6 +32,25 @@ def write(path, value):
         handle.write(value)
 
 
+def output_path(path):
+    """Guard *before* mkdir or temporary staging, also through directory links."""
+    target = path.resolve()
+    for folder in target.parents:
+        if not (folder / "scene.ron").is_file():
+            continue
+        # Also protect a damaged export whose manifest is no longer readable.
+        package = ((folder / "source/base.ron").is_file() or
+                   ((folder / "plan.json").is_file() and (folder / "surface").is_dir()))
+        manifest = folder / "world.json"
+        if not package and manifest.is_file():
+            record = json.loads(manifest.read_bytes())
+            package = isinstance(record, dict) and record.get("schema") == "studio-export/1"
+        if package:
+            raise ValueError(f"Output inside published map {folder} would invalidate its file list. "
+                             f"Choose a sibling in {folder.parent} or another directory.")
+    return target
+
+
 def native(name, override):
     if override:
         return override.resolve(strict=True)
@@ -53,7 +72,57 @@ def run(*args):
     return result.stdout.decode("utf8", "replace").strip()
 
 
-def source(scene, checker, owners=None):
+def read_plan(path):
+    if path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("Plan exceeds 8 MiB")
+    return json.loads(path.read_bytes())
+
+
+def save_source(stage, raw, rows):
+    """Keep one immutable editing base, never the preceding export tree."""
+    folder = stage / "source"
+    folder.mkdir()
+    (folder / "base.ron").write_bytes(raw)
+    # Store even an empty assignment. A later catalogue scan must never
+    # attach a newly available skin to previously unowned source blocks.
+    write(folder / "kit.json", encoded(maps.kit(rows, "base.ron")))
+
+
+def source(scene, checker, owners=None, *, base=None):
+    """A package reopens its original grid plus the entire editable plan."""
+    history = None
+    folder = scene.parent
+    if scene.name.casefold() == "scene.ron":
+        # The kit's copy has the same physical RON but no separate history.
+        if (folder.name == "kit" and (folder.parent / "kit.json").is_file()
+                and (folder.parent / "world.json").is_file()):
+            folder = folder.parent
+        meta = folder / "world.json"
+        record = json.loads(meta.read_bytes()) if meta.is_file() else {}
+        if not isinstance(record, dict):
+            raise ValueError("Invalid world manifest")
+        if record.get("schema") == "studio-export/1":
+            # Resolve only fixed package members. Never follow a path from JSON.
+            verify(folder, checker, None, replay=False)
+            history = read_plan(folder / "plan.json")
+            if record.get("editing") == "studio-source/1":
+                if base is not None or owners is not None:
+                    raise ValueError("This map includes its base and owners. Omit --base and --owners.")
+                scene = folder / "source/base.ron"
+                owners = folder / "source/kit.json"
+            else:
+                if base is None:
+                    raise ValueError("Legacy Studio export lacks its editable base. "
+                                     "Reopen with --base ORIGINAL.ron and, if needed, --owners ORIGINAL-kit.json")
+                scene = base.resolve(strict=True)
+                base = None
+        elif (folder / "source/base.ron").exists() or (
+                (folder / "plan.json").is_file() and (folder / "surface").is_dir()):
+            raise ValueError("Missing or invalid Studio export manifest. Restore the complete map directory.")
+        elif owners is None and record.get("schema") == "world-kit/1":
+            owners = meta
+    if base is not None:
+        raise ValueError("--base is only for legacy Studio exports")
     raw = scene.read_bytes()
     with TemporaryDirectory() as folder:
         # Describe a private copy of exactly the bytes the editor fingerprints.
@@ -65,13 +134,23 @@ def source(scene, checker, owners=None):
         data = json.loads(out.read_bytes())
     if owners is None:
         candidate = scene.with_name("kit.json")
-        if candidate.is_file() and scene.name == "scene.ron":
+        if candidate.is_file() and scene.name.casefold() == "scene.ron":
             owners = candidate
-    return raw, maps.prepare(data, raw, owners)
+    layers = maps.prepare(data, raw, owners)
+    if history is not None:
+        project = layers[0]
+        if (history["source"] != project["source"]
+                and record.get("editing") == "studio-source/1"):
+            raise ValueError("The archived base and owners passed verification, but the current "
+                             "Studio catalogue or source format differs. Reopen with the original "
+                             "Studio version and model library.")
+        project["commands"] = maps.validate(history, project)
+    return raw, layers
 
 
 def identify(plan, project):
-    return (maps.validate(json.loads(plan.read_bytes()), project) if plan else [])
+    # A user-supplied plan is a complete replacement, including an empty one.
+    return maps.validate(read_plan(plan), project) if plan else project.get("commands", [])
 
 
 def focus(p, rows, heights):
@@ -116,9 +195,12 @@ def editor(args, layers):
         import studio_world_assets as assets
     project, rows, *_ = layers
     commands = identify(args.plan, project)
+    overview = packed(layers)
     if commands:
-        maps.compile_plan(maps.wrap(project, commands), *layers)
-    project.update(packed(layers), name=args.name or args.scene.stem,
+        patch, edited, _ = maps.compile_plan(maps.wrap(project, commands), *layers)
+        final = np.asarray(patch["heights"]).reshape(project["rows"], project["cols"])
+        overview["focus"] = focus(project, edited, final)
+    project.update(overview, name=args.name or args.scene.stem,
                    href="Voxel-Studio.html", commands=commands)
     if args.focus:
         project["focus"] = args.focus
@@ -127,24 +209,17 @@ def editor(args, layers):
     return document(project)
 
 
-def grass_mask(project, grass, folder):
-    """Sample the authored mask at the engine survey centres; never stretch it."""
-    if not grass.any():
+def ground_paint(project, rows, grass, folder):
+    if __package__:
+        from . import studio_ground_paint
+    else:
+        import studio_ground_paint
+    masks = studio_ground_paint.layers(project, rows, grass, world_build.ws.PITCH)
+    if not masks:
         return None
-    pitch = world_build.ws.PITCH
-    ox, oz = project["origin"]
-    side, _, depth = project["size"]
-    x = (np.arange(side//pitch)*pitch+pitch//2-ox)//project["cell"]
-    z = (np.arange(depth//pitch)*pitch+pitch//2-oz)//project["cell"]
-    valid = ((z >= 0) & (z < project["rows"]))[:, None] & ((x >= 0) & (x < project["cols"]))
-    density = grass[np.ix_(z.clip(0, grass.shape[0]-1), x.clip(0, grass.shape[1]-1))]
-    live = valid & (density != 0)
-    if not live.any():
-        raise ValueError("The grass stroke covers no survey sample. Increase its radius.")
-    lum = np.where(density == 255, 0, (density.astype(np.uint16)*255+50)//100)
-    pair = np.stack((lum, live.astype(np.uint8)*255), axis=-1).astype(np.uint8)
     folder.mkdir(parents=True)
-    Image.fromarray(pair).save(folder / "grass.png")
+    for name, pair in masks.items():
+        Image.fromarray(pair).save(folder / (name + ".png"))
     return folder
 
 
@@ -185,8 +260,19 @@ def validate_files(folder):
 
 def verify(folder, checker, sampler, *, replay=True):
     record = json.loads((folder / "world.json").read_bytes())
-    if record.get("schema") != "studio-export/1" or record.get("files") != file_hashes(folder):
+    if (not isinstance(record, dict) or record.get("schema") != "studio-export/1"
+            or record.get("files") != file_hashes(folder)):
         raise ValueError("Scene, terrain, plan or kit files have changed since the export")
+    plan = read_plan(folder / "plan.json")
+    if (not isinstance(plan, dict) or plan.get("schema") != maps.SCHEMA
+            or plan.get("source") != record["source"] or not isinstance(plan.get("commands"), list)
+            or len(plan["commands"]) != record["commands"]):
+        raise ValueError("Map history does not match the export manifest")
+    if "editing" in record or (folder / "source").exists():
+        if (record.get("editing") != "studio-source/1"
+                or not (folder / "source/base.ron").is_file()
+                or not (folder / "source/kit.json").is_file()):
+            raise ValueError("Missing or unsupported Studio editing source")
     if validate_files(folder)["survey_sha256"] != record["survey"]:
         raise ValueError("Survey provenance mismatch")
     if replay:
@@ -198,6 +284,7 @@ def verify(folder, checker, sampler, *, replay=True):
 
 
 def build(raw, layers, plan, out, checker, sampler):
+    out = output_path(out)
     project = layers[0]
     patch, rows, grass = maps.compile_plan(plan, *layers)
     if out.exists():
@@ -207,10 +294,10 @@ def build(raw, layers, plan, out, checker, sampler):
         base = Path(temporary)
         stage = base / "map"
         stage.mkdir()
-        (base / "base.ron").write_bytes(raw)
+        save_source(stage, raw, layers[1])
         write(base / "patch.json", encoded(patch))
         scene = stage / "scene.ron"
-        run(checker, base / "base.ron", "--apply-land", base / "patch.json", scene)
+        run(checker, stage / "source/base.ron", "--apply-land", base / "patch.json", scene)
         # A tick and a real save/load here catch unsupported objects and stale
         # references before the more expensive art and survey bakes.
         state = check_scene(checker, scene)
@@ -218,8 +305,9 @@ def build(raw, layers, plan, out, checker, sampler):
         if spec["owners"]:
             write(stage / "kit.json", encoded(spec))
             world_kit.write_kit(spec, scene.read_bytes(), stage / "kit", 1, False)
-        paint = grass_mask(project, grass, stage / "paint")
-        # Only the checked game payload and binding records travel with the map.
+        paint = ground_paint(dict(project, heights=patch["heights"], originalCount=len(layers[1])),
+                             rows, grass, stage / "paint")
+        # Only the checked game survey and binding records travel with the map.
         # Builder diagnostics reference the temporary source tree.
         work = stage / "work"
         world_build.compile_map(scene, work, exe=sampler, paint=paint, mode="landscape")
@@ -231,7 +319,8 @@ def build(raw, layers, plan, out, checker, sampler):
         work.rename(base / "diagnostics")
         write(stage / "plan.json", encoded(plan))
         status = validate_files(stage)
-        record = dict(schema="studio-export/1", source=project["source"], state=state,
+        record = dict(schema="studio-export/1", editing="studio-source/1",
+                      source=project["source"], state=state,
                       commands=len(plan["commands"]), blocks=len(rows),
                       owners=sum(map(len, spec["owners"].values())),
                       water=sum((u-x)*(v-y)*(w-z) for x,y,z,u,v,w,m,*_ in rows if m == 11),
@@ -259,15 +348,18 @@ def main(argv=None):
         if name in ("editor", "build"):
             sub.add_argument("--scene", type=Path, default=DEFAULT)
             sub.add_argument("--owners", type=Path, help="explicit world-kit/1 recipe")
+            sub.add_argument("--base", type=Path, help="original RON for a legacy Studio export")
         if name == "editor":
             sub.add_argument("--name")
             sub.add_argument("--surfaces", type=Path)
             sub.add_argument("--focus", type=int, nargs=4, metavar=("X", "Y", "Z", "SPAN"))
             sub.add_argument("--plan", type=Path)
         if name == "build":
-            sub.add_argument("plan", type=Path)
+            sub.add_argument("plan", type=Path, nargs="?", help="complete plan, defaults to embedded history")
     args = parser.parse_args(argv)
     try:
+        if args.action != "verify":
+            args.out = output_path(args.out)
         checker = native("asset-studio-check", args.checker)
         if args.action == "new":
             args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -279,7 +371,7 @@ def main(argv=None):
             out = args.folder.resolve(strict=True)
             record = verify(out, checker, sampler)
         else:
-            raw, layers = source(args.scene.resolve(strict=True), checker, args.owners)
+            raw, layers = source(args.scene.resolve(strict=True), checker, args.owners, base=args.base)
             out = args.out.resolve()
             if args.action == "editor":
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -288,9 +380,9 @@ def main(argv=None):
                 write(out, editor(args, layers))
                 print(f"{out} | {len(layers[0]['models'])} objects | {layers[0]['source']}")
                 return
-            if args.plan.stat().st_size > 8*1024*1024:
-                raise ValueError("Plan exceeds 8 MiB")
-            plan = json.loads(args.plan.read_bytes())
+            if args.plan is None and "commands" not in layers[0]:
+                raise ValueError("A plain RON requires a plan. Use world editor to create it first.")
+            plan = maps.wrap(layers[0], identify(args.plan, layers[0]))
             sampler = native("landscape-sample", args.sampler)
             record = build(raw, layers, plan, out, checker, sampler)
         print(out, "|", record["blocks"], "blocks |", record["layers"], "layers |", record["state"])

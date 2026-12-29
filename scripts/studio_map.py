@@ -265,6 +265,7 @@ def compile_plan(plan, project, rows, cells, mats, mask):
     boxes = studio_land.apply(h, m, project["cell"], local, protected=locked,
                               offset=offset, ceiling=project["size"][1],
                               water_budget=project["waterBudget"], grass=grass,
+                              extent=(project["size"][0]-ox, project["size"][2]-oz),
                               block_budget=project["blockBudget"])
     added = []
     for x, y, z, u, v, w, mat in boxes:
