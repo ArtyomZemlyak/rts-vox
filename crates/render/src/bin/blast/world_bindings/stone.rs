@@ -11,10 +11,10 @@ use bevy::{
 use render::world_props::surface::SurfaceKind;
 
 const SHADER: Handle<Shader> = uuid_handle!("7900d737-a1b8-4874-9631-ee0aa752378d");
-pub(super) type Material = ExtendedMaterial<StandardMaterial, Strata>;
+pub(crate) type Material = ExtendedMaterial<StandardMaterial, Strata>;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-pub(super) struct Strata {
+pub(crate) struct Strata {
     #[texture(100)]
     #[sampler(101)]
     albedo: Handle<Image>,
