@@ -3,6 +3,8 @@
 //!     KIT/scene.ron BLOCK_INDEX x|z NEW_DIR [TRANSVERSE_CENTRE HEIGHT_CENTRE]
 //! Index is zero based in the exported layout. Centres are offsets in cells.
 //! The camera looks from the low side of the chosen axis. No simulation ticks.
+//! impact.bin cuts a spherical recess at the centre of that face. Optional
+//! aperture offsets still set the camera and rectangular cuts independently.
 use fx::blob::Blob;
 use modding::{
     explosion::ExplosionConfig,
@@ -19,6 +21,7 @@ enum Stage {
     Notch,
     Through,
     Gone,
+    Impact,
 }
 
 struct Trial {
@@ -73,6 +76,18 @@ impl Trial {
             .flat_map(move |y| (0..width).flat_map(move |s| (0..depth).map(move |d| [d, y, s])))
     }
 
+    // Match fracture::surface's blind crater in local cell coordinates.
+    // On thin owners keep the aperture open at d=0 and leave the rear
+    // and four lateral faces untouched. The nearest rim is one cell
+    // closer on even lengths because the centre rounds toward high indices.
+    fn impact(&self) -> ([i32; 3], i32) {
+        let [depth, height, width] = self.size;
+        let rim = (height.min(width) - 1) / 2;
+        let inset = 3.min((depth - 2) / 2).min(rim - 1);
+        let limit = rim.min(depth - 1 - inset);
+        ([inset, height / 2, width / 2], 27.min(limit.pow(2) - 1))
+    }
+
     fn remove(&self, stage: Stage, [d, y, s]: [i32; 3]) -> bool {
         let inside =
             |i: usize, n| (self.mid[i] - self.half[i]..self.mid[i] + self.half[i]).contains(&n);
@@ -83,6 +98,10 @@ impl Trial {
             }
             Stage::Through => inside(1, y) && inside(2, s),
             Stage::Gone => true,
+            Stage::Impact => {
+                let ([inset, cy, cs], radius2) = self.impact();
+                (d - inset).pow(2) + (y - cy).pow(2) + (s - cs).pow(2) <= radius2
+            }
         }
     }
 
@@ -206,6 +225,7 @@ fn main() -> Result<()> {
         (Stage::Notch, "notch.bin"),
         (Stage::Through, "through.bin"),
         (Stage::Gone, "gone.bin"),
+        (Stage::Impact, "impact.bin"),
     ] {
         let mut sim = restore(&baseline)?;
         trial.check(&sim, Stage::Before)?;
@@ -227,6 +247,10 @@ fn main() -> Result<()> {
         trial.check(&saved, stage)?;
         trial.check(&saved.build_replica()?, stage)?;
         fs::write(dir.join(file), &bytes.v)?;
+        if stage == Stage::Impact {
+            let (local, radius2) = trial.impact();
+            println!("impact cell={:?} radius_squared={radius2}", trial.world(local));
+        }
         println!(
             "{file} tick={} dug={count} bytes={} hash={hash:016x}",
             saved.tick,
