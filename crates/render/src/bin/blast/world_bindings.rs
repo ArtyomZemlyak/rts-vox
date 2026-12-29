@@ -8,6 +8,9 @@ use render::world_props::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[path = "world_bindings/fracture.rs"]
+mod fracture;
 #[path = "world_bindings/forest_detail.rs"]
 mod forest_detail;
 #[path = "world_bindings/studio_trees.rs"]
