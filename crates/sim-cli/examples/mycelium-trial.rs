@@ -33,11 +33,14 @@ fn main() {
     let ticks: u32 = args.next().map_or(480, |s| s.parse().expect("ticks"));
     assert!((1..=2000).contains(&ticks));
     let which = args.next().unwrap_or_else(|| "contact".into());
-    assert!(matches!(which.as_str(), "contact" | "probe" | "inspect" | "skirmish") && args.next().is_none());
+    assert!(matches!(which.as_str(), "contact" | "probe" | "inspect" | "skirmish"));
     let probe = which == "probe";
     let skirmish = which == "skirmish";
+    let candidate = args.next();
+    assert!(candidate.is_none() || skirmish, "custom scenes are for combat trials only");
+    assert!(args.next().is_none());
     let file = if skirmish {
-        "data/range-mycelium-skirmish.ron"
+        candidate.as_deref().unwrap_or("data/range-mycelium-skirmish.ron")
     } else if probe {
         "data/range-mycelium-probe.ron"
     } else {
@@ -58,6 +61,7 @@ fn main() {
     fs::create_dir(&out).expect("a fresh output directory");
     let mut replay = save(&out, &r);
     let log = |name: &str| BufWriter::new(fs::File::create_new(out.join(name)).unwrap());
+    fs::write(out.join("source.ron"), src).unwrap();
     let initial_team: Vec<_> = (0..r.units.len()).map(|id| r.allied(id)).collect();
     let mut fire = log("fire.csv");
     let mut hits = log("hits.csv");
