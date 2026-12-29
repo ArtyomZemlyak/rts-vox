@@ -2537,8 +2537,11 @@ fn exposed_break(src:TerrainPbr,local:vec3<f32>,n:vec3<f32>,d:WorldDerivs,
     let cross_cut=split_plane(start/124.,through/124.,2069,d);
     let chip=clamp(.17+.85*warp.x+.64*(ridge.x-.5),0.,1.);
     let wash=smoothstep(.15,.83,scan.y+.19*ridge.x);
-    let bedding=(.57+.41*wash)*(.36+.64*chip);
-    let split=(.34+.56*wash)*(.94-.45*chip);
+    // Match the wall transition in range_ground. Let fine cover interrupt
+    // transverse joints first on the brow, retaining exposed rock ribs.
+    let brow=smoothstep(.46,.80,n.y)*(1.-.40*smoothstep(.42,.76,ridge.x));
+    let bedding=(.57+.41*wash)*(.36+.64*chip)*(1.-.47*brow);
+    let split=(.34+.56*wash)*(.94-.45*chip)*(1.-.91*brow);
     let crack=bedding*beds.x+split*cross_cut.x;
     let lip=bedding*beds.w+split*cross_cut.w;
     // The local gradient is the negative slope of the two recessed
@@ -4487,7 +4490,10 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         hollow=.58*(.62*strand+.38*ravine)+.19*basin+.17*group+.06*field_patch;
     }
     let grove=smoothstep(.47,.79,hollow)*smoothstep(.72,.93,n.y)*smoothstep(80.,660.,away);
-    let flora=smoothstep(.30,.87,.45*hollow+.54*hummock.x+.26*flecks.x-.085);
+    // Use cool meadow, dry tops and warm clay in the same relief.
+    // The larger habitat field breaks up the greens before the tree line.
+    let field_veg=saturate(.45*hollow+.54*hummock.x+.26*flecks.x-.085);
+    let flora=smoothstep(.30,.87,field_veg);
     let turf=mix(vec3(.184,.102,.049),vec3(.113,.097,.038),flora);
     let strata=noise2_grad(vec2(pos.x*.0061+pos.z*.0058,pos.y*.0241)+vec2(hummock.x,basin*.55)).x;
     let weather=noise2_grad(pos.xz*.023+vec2(pos.y*.017,-pos.y*.018)).x;
@@ -4521,7 +4527,10 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         let hue=mix(vec3(1.48,.88,.59),vec3(.68,.86,.48),flora);
         let seed=smoothstep(.21,.79,stems.w+.35*(flecks.x-.5));
         let loam=mix(earth*vec3(1.,.80,.61),meadow*hue*vec3(.98,.77,.57),.22+.73*flora);
-        let field=mix(loam,stems.rgb*vec3(.85,.76,.41),flora*(.32+.51*seed));
+        let dormant=mix(loam,stems.rgb*vec3(.85,.76,.41),flora*(.32+.51*seed));
+        let pockets=smoothstep(.42,.81,field_veg+.2*(group-.5)+.26*(basin-.5));
+        let groundcoat=mix(meadow*vec3(.71,.85,.51),stems.rgb*vec3(.58,.81,.46),.44*seed);
+        let field=mix(dormant,groundcoat,select(0.,.84*pockets,rock_range));
         // Project across the face normal. A single oblique U direction
         // turns into stripes when it points straight through the wall.
         let grad=plate.y+24.*basin+8.*hummock.x+fracture*(rise-8.*hummock.x);
@@ -4637,16 +4646,24 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     let sky_gloss=rock_range && has_glossy_probe(scene_sky);
     var f0=select(0.,mix(.020,.033,ledge),sky_gloss);
     let near_fp=foot/max(.18,abs(dot(n,rd)));
-    if away<170. {
+    // Keep road paint, yard ruts and baked irradiance on the surveyed side.
+    // Carry the underlying pasture farther along the saddles than across
+    // scarps. Only the soil response travels. Never extrude the last
+    // sample of the horizon shadow beyond the ridge which cast it.
+    let saddle=smoothstep(.68,.97,n.y);
+    let belt=select(115.,mix(263.,690.,saddle),rock_range);
+    if away<belt*1.36 {
         let seam_noise=clamp(.58*(breakage-.5)+.42*(flecks.x-.5),-.36,.36);
-        let join=1.-smoothstep(0.,115.*(1.+seam_noise),away);
+        let geology=clamp(.46*(basin-.5)+.38*(group-.5)+.16*(hummock.x-.5),-.36,.36);
+        let end=belt*(1.+select(seam_noise,geology,rock_range));
+        let join=1.-smoothstep(select(0.,.144*end,rock_range),end,away);
         if join>.001 {
             let blank=GroundStampSample(vec2(0.),1.,0.,0.,0.,vec2(0.));
             let near=evaluate_terrain_pbr(8u,pos,n,near_fp,blank,0.,0.,d,0.,-rd);
-            continuity=select(0.,join,rock_range);
-            roughness=mix(roughness,near.roughness,continuity);
-            f0=mix(f0,near.f0,select(1.,continuity,sky_gloss));
-            albedo=mix(albedo,near.albedo,join);
+            continuity=select(0.,1.-smoothstep(0.,115.*(1.+seam_noise),away),rock_range);
+            roughness=mix(roughness,near.roughness,select(0.,join,rock_range));
+            f0=mix(f0,near.f0,select(1.,join,sky_gloss));
+            albedo=mix(albedo,near.albedo*mix(vec3(1.),vec3(.59,.73,.62),grove),join);
             lit_n=safe_direction(mix(lit_n,near.normal,join));
             ao=mix(ao,near.ao,join);
             micro_sh=mix(1.0,near.micro_shadow,join);
@@ -4879,7 +4896,10 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
             let clear=smoothstep(15.,mix(1310.,2730.,broad),away);
             let grey=dot(outside,vec3(.2126,.7152,.0722));
             let cool=mix(outside,vec3(grey),.17)*vec3(.79,.845,.92);
-            let ink=max(edge,tick)*(.4+.46*broad);
+            // Ease only the connecting line as the view spans the shorter side.
+            let span_dm=min_footprint*f32(full_dims.y);
+            let overview=smoothstep(.40,.84,span_dm*max(p.survey_grid.x,p.survey_grid.y));
+            let ink=max(edge*(1.-.34*overview),tick)*(.4+.46*broad);
             outside=mix(outside,cool,clear)+vec3(.032,.184,.284)*ink;
         }
         return TerrainOut(vec4(outside,1.),0u);
