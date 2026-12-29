@@ -303,3 +303,78 @@ fn permanent_packet_loss_is_explicit_and_recoverable_branches_are_not_spills() {
     assert_eq!(net.cargo().count(), 0);
     assert_eq!(net.delivery(), None);
 }
+
+#[test]
+fn shorter_gate_wins_and_loaded_packet_returns_through_second_gate_after_collapse() {
+    let mut world = site();
+    for z in 0..32 {
+        if z != 9 && z != 20 {
+            for y in 4..6 {
+                world.queue_edit(Edit::put(20, y, z, 2));
+            }
+        }
+    }
+    world.flush();
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            growth_budget: 1,
+            search_budget: 24,
+            ..config()
+        },
+    )
+    .unwrap();
+    reach(&world, &mut net, ORE);
+
+    // A one-cell gate forces two cardinal steps. The cheapest collector
+    // is (27,12). Via z=9 the planar legs cost 4*10+3*14 and 3*10+3*14.
+    // Via z=20 even the nearest contact costs at least 108+20+98.
+    let mut i = net.collector(ORE).expect("connected collector") as usize;
+    assert_eq!(net.nodes()[i].at, [27, 4, 12]);
+    let mut cost = 0;
+    while let Some(parent) = net.nodes()[i].parent {
+        let p = net.nodes()[i].at;
+        i = parent as usize;
+        let q = net.nodes()[i].at;
+        assert_eq!((p[1], q[1]), (4, 4));
+        cost += if p[0] != q[0] && p[2] != q[2] { 14 } else { 10 };
+        assert!(cost <= 174);
+    }
+    assert_eq!((i, cost), (0, 174));
+    assert!(net.nodes().iter().any(|n| n.at == [20, 4, 9]));
+
+    world.queue_edit(Edit::dig_if(28, 3, 12, 17));
+    world.flush();
+    assert_eq!(world.material(28, 3, 12), 0);
+    assert!(net.resolve(ORE, 17, 99));
+    for y in 4..6 {
+        world.queue_edit(Edit::put(20, y, 9, 2));
+    }
+    world.flush();
+    net.grow(&world, &[]);
+    let carrier = net.index[&[27, 4, 12]] as usize;
+    assert!(net.nodes()[carrier].live && !net.nodes()[carrier].connected);
+    assert!(net.take_stranded().is_none());
+    let mut restored = replay(&net);
+    let mut crossed = false;
+    for _ in 0..120 {
+        net.grow(&world, &[]);
+        restored.grow(&world, &[]);
+        assert_eq!(net, restored);
+        assert_eq!(net.cargo().count(), 1);
+        let (at, material, amount) = net.cargo().next().unwrap();
+        assert_eq!((material, amount), (17, 99));
+        if at[0] == 20 {
+            assert_eq!(at, [20, 4, 20]);
+            crossed = true;
+        }
+        if net.delivery().is_some() {
+            break;
+        }
+    }
+    assert!(crossed);
+    assert_eq!(net.delivery(), Some((17, 99)));
+    assert!(net.accept(99));
+    assert!(!net.accept(99));
+    assert!(net.cargo().next().is_none());
+}

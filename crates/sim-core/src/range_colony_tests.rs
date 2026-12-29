@@ -241,3 +241,154 @@ fn colony_probe_reaches_the_only_cell_and_uses_the_short_surface_path() {
     assert_eq!(v.delivered, mass);
     assert!(v.cargo.is_empty() && v.sources.is_empty());
 }
+
+fn guard_probe(m: RangeLayout) -> BlastRange {
+    let mut r = BlastRange::with_layout(cfg(), m).unwrap();
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    r.start_battle().unwrap();
+    r
+}
+
+fn guard_projection(r: &BlastRange, b: &BlastRange) {
+    let (v, w) = (r.colony_view().unwrap(), b.colony_view().unwrap());
+    assert_eq!((v.tick, w.tick), (r.tick, r.tick));
+    assert_eq!(v.root, w.root);
+    assert_eq!(v.nodes, w.nodes);
+    assert_eq!(v.sources, w.sources);
+    assert_eq!(v.cargo, w.cargo);
+    assert_eq!((v.mined, v.delivered), (w.mined, w.delivered));
+    assert_eq!(v.attacks.len(), w.attacks.len());
+    for (a, z) in v.attacks.iter().zip(&w.attacks) {
+        assert_eq!((a.unit, a.anchor, a.kind), (z.unit, z.anchor, z.kind));
+        assert_eq!((a.progress, a.captured), (z.progress, z.captured));
+        assert_eq!(a.surface, z.surface);
+        assert_eq!(a.bore, z.bore);
+    }
+    for sim in [r, b] {
+        let c = sim.colony.as_ref().unwrap();
+        let view = sim.colony_view().unwrap();
+        let held = view.cargo.iter().map(|&(_, _, amount)| amount).sum::<u64>();
+        let ledger = &sim.matter.economy.ledger;
+        assert_eq!(held, ledger.held(c.pipe));
+        assert_eq!(view.mined, held + view.delivered + c.lost);
+        assert!(ledger.balanced());
+    }
+}
+
+#[test]
+fn colony_restored_capture_admits_player_move_and_the_same_hull_travels() {
+    use crate::blast::battle::Order;
+    let mut m =
+        RangeLayout::from_ron(include_str!("../../../data/range-mycelium-probe.ron")).unwrap();
+    // The normal probe strand crosses both tracks. No forced contact,
+    // team mutation or injected movement. Keep the other idle tank as a guard.
+    m.units.push(m.units[1].clone());
+    m.unit_yaws.push(2);
+    m.units[1].at = [113, 16, 63];
+    m.unit_yaws[1] = 1;
+    let seed = m.colony.as_mut().unwrap();
+    seed.attack = Attack::Seize;
+    seed.step_ticks = 1;
+    seed.seize_ticks = 6;
+    let mut r = guard_probe(m);
+    let goal = Some([113, 139]);
+    assert!(!r.battle_order(1, Order::Move, goal));
+    let container = r.matter.body_container(1);
+    let armour = r.matter.economy.ledger.held(container);
+    for _ in 0..440 {
+        r.step();
+        if r.allied(1) {
+            break;
+        }
+    }
+    assert!(r.allied(1) && !r.allied(2));
+    assert!(r.matter.economy.ledger.held(container) < armour);
+    assert!(r.colony_view().unwrap().attacks.iter().any(|a| {
+        a.unit == 1 && a.kind == AttackKind::Seize && a.captured && a.progress == u16::MAX
+    }));
+    let mut b = restore(&r);
+    guard_projection(&r, &b);
+    let before = r.units[1].motion.pos[2].to_int_trunc();
+    for sim in [&mut r, &mut b] {
+        assert_eq!(sim.matter.body_container(1), container);
+        assert_eq!(sim.battle.actors[1].order, Order::Hold);
+        assert!(!sim.battle_order(2, Order::Move, goal));
+        assert!(sim.battle_order(1, Order::Move, goal));
+    }
+    for _ in 0..88 {
+        r.step();
+        b.step();
+    }
+    assert_eq!(r.state_hash(), b.state_hash());
+    guard_projection(&r, &b);
+    assert!(b.colony_view().unwrap().attacks.is_empty());
+    assert!(b.allied(1) && b.units[1].status.alive);
+    assert!(b.units[1].motion.pos[2].to_int_trunc() > before + 4);
+    let saved = restore(&b);
+    assert!(saved.allied(1) && !saved.allied(2));
+}
+
+#[test]
+fn colony_pipeline_survives_replay_across_a_real_ground_shot() {
+    use crate::blast::battle::Order;
+    use modding::range::{RangeLoadout, RangeUnitKind};
+    let mut m =
+        RangeLayout::from_ron(include_str!("../../../data/range-mycelium-probe.ron")).unwrap();
+    m.units[0].kind = RangeUnitKind::Tank;
+    m.units[0].at = [206, 16, 60];
+    m.units[0].weapon = Some(RangeLoadout::Blast);
+    m.unit_yaws[0] = 2;
+    // Keep the finite deposit's only packet in transit during the flight.
+    m.colony.as_mut().unwrap().hops_per_tick = 1;
+    let mut r = guard_probe(m);
+    let amount = r.matter.economy.per_voxel(17);
+    let stock = r.matter.economy.stock(0);
+    for _ in 0..50 {
+        r.step();
+        if r.colony_view().unwrap().mined != 0 {
+            break;
+        }
+    }
+    assert_eq!(r.colony_view().unwrap().mined, amount);
+    assert!(r.battle_order(0, Order::Ground([87, 15, 60]), None));
+    for _ in 0..80 {
+        r.step();
+        if !r.battle.rounds.is_empty() {
+            break;
+        }
+    }
+    assert!(r.battle.rounds.iter().any(|round| round.owner == 0));
+    assert_eq!(r.colony_view().unwrap().cargo.len(), 1);
+    assert!(r.battle_order(0, Order::Hold, None));
+    let mut b = restore(&r);
+    guard_projection(&r, &b);
+    let mut impact_tick = None;
+    for _ in 0..180 {
+        r.step();
+        b.step();
+        guard_projection(&r, &b);
+        if !r.battle.impacts.is_empty() {
+            assert!(impact_tick.is_none());
+            impact_tick = Some(r.tick);
+            assert_eq!(r.state_hash(), b.state_hash());
+            // Restore again after collision, during the damage/recovery phase.
+            b = restore(&r);
+            guard_projection(&r, &b);
+        }
+        if impact_tick.is_some_and(|t| r.tick >= t + 12)
+            && r.colony_view().unwrap().cargo.is_empty()
+        {
+            break;
+        }
+    }
+    assert!(impact_tick.is_some());
+    assert_eq!(r.state_hash(), b.state_hash());
+    assert_eq!(b.battle.actors[0].fired, 1);
+    let v = b.colony_view().unwrap();
+    assert!(v.nodes.iter().any(|n| !n.live && n.at[2] == 60));
+    assert_eq!(v.mined, amount);
+    assert_eq!(b.matter.economy.stock(0), stock + v.delivered);
+    assert!(v.cargo.is_empty());
+    assert_eq!(v.delivered + b.colony.as_ref().unwrap().lost, amount);
+}
