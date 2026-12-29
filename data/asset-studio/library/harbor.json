@@ -1,0 +1,27 @@
+{
+  "schema": "studio-plan/1",
+  "placements": [
+    {"id":"gantry","at":[182,190],"variant":"loaded","scale":2},
+    {"id":"jetty","at":[112,265],"variant":"fender","scale":2,"yaw":1},
+    {"id":"jetty","at":[112,169],"scale":2,"yaw":1},
+    {"id":"pallet","at":[203,271],"variant":"stack","scale":2},
+    {"id":"pallet","at":[254,272],"variant":"ore","scale":2},
+    {"id":"tower","at":[330,106],"variant":"array","scale":2},
+    {"id":"cistern","at":[207,102]},
+    {"id":"signal","at":[311,272]},
+    {"id":"bank","at":[43,94],"variant":"basalt","scale":2,"yaw":1},
+    {"id":"bank","at":[43,190],"variant":"shingle","scale":2,"yaw":1},
+    {"id":"bank","at":[43,286],"scale":2,"yaw":1},
+    {"id":"crag","at":[105,60],"variant":"ore","scale":2},
+    {"id":"pine","at":[213,43],"variant":"fir"},
+    {"id":"pine","at":[247,49],"variant":"young","scale":2},
+    {"id":"platform","at":[353,220],"variant":"shelter","yaw":1},
+    {"id":"platform","at":[353,280],"variant":"cargo","yaw":1},
+    {"id":"platform","at":[353,340],"yaw":1},
+    {"id":"buffer","at":[397,391],"variant":"reinforced","yaw":1},
+    {"id":"ranger","at":[241,341],"scale":2},
+    {"id":"relay","at":[121,377],"variant":"twin"},
+    {"id":"pine","at":[52,389],"scale":2},
+    {"id":"erratic","at":[319,407],"variant":"split","scale":2}
+  ]
+}

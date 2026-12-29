@@ -2202,6 +2202,18 @@ impl StudioMaps {
                 });
             }
         }
+        // Explicit Studio imports must never silently lose their PBR shell.
+        // Cache hits cost one lookup. Failed workers get the normal synchronous
+        // retry before releasing compressed maps. Do not emit a fake draw trace.
+        for slot in render::model::polygon::studio_set::installed() {
+            if bank.material(slot.index(), PbrState::Powered, images, materials).is_none() {
+                eprintln!(
+                    "--studio-models: failed to decode PBR maps for {}/{}/{}",
+                    slot.id, slot.variant, slot.scale
+                );
+                std::process::exit(2);
+            }
+        }
         #[cfg(feature = "foundry")]
         {
             let _ = render::model::polygon::foundry::release_staged_pbr_ktx2();

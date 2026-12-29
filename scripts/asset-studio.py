@@ -51,8 +51,11 @@ ROLES = set(cuboids.ROLES)
 FINISHES = set(cuboids.FINISHES)
 LOADOUTS = {"Blast", "Kinetic", "Energy", "Annihilation"}
 SURFACES = {"natural": 0, "rock": 6, "grass": 7, "ore": 8, "sand": 10}
-SOLIDS = {"soil": 1, "concrete": 2, "steel": 3, "glass": 4,
-          "wood": 5, "rock": 6, "ore": 8, "sand": 10}
+# Legacy Studio recipes use glass=4 and ore=8. Preserve their RON bytes.
+# New library objects distinguish live foliage from window glass, and
+# loose road gravel from a ferrite seam. Heightfields cannot host seams.
+SOLIDS = {"soil": 1, "concrete": 2, "steel": 3, "glass": 4, "foliage": 4,
+          "wood": 5, "rock": 6, "ore": 8, "sand": 10, "vitrified": 12, "ferrite": 17}
 COLORS = {"natural": (128, 128, 128), "rock": (73, 81, 93),
           "grass": (67, 110, 53), "ore": (202, 117, 54), "sand": (226, 200, 145)}
 
@@ -424,6 +427,35 @@ def paint_inputs(paint, directory):
     return local(paint["grid"]), groups
 
 
+def bearing_volume(asset, size, split):
+    """Match RangeBody and studio_rig::check_bearing on the final ordered writes."""
+    body = cuboids.volume_of(asset["parts"])
+    lower, upper = set(), set()
+    for cell, value in body.items():
+        role = cuboids.ROLES[(value & 15)-1]
+        if cell[1] < split:
+            if role == "Weapon":
+                raise ValueError("rotating_at leaves part of the weapon below the bearing")
+            lower.add(cell)
+        else:
+            if role in ("Core", "Engine"):
+                raise ValueError("rotating_at would turn the core or engine")
+            upper.add(cell)
+    if not any((x, split, z) in upper for x,y,z in lower if y == split-1):
+        raise ValueError("rotating_at needs connected cells across the bearing")
+    for layer in (lower, upper):
+        stack = [layer.pop()]
+        while stack:
+            x,y,z = stack.pop()
+            for p in ((x-1,y,z), (x+1,y,z), (x,y-1,z), (x,y+1,z), (x,y,z-1), (x,y,z+1)):
+                if p in layer:
+                    stack.append(p)
+                    layer.remove(p)
+        if layer:
+            raise ValueError("rotating_at leaves a disconnected bearing layer")
+    return cuboids.encode(body, size, {})[0]
+
+
 def body_ron(asset, kind, directory, inspection=None):
     from_raster = "raster" in asset
     size = point(asset["size"], 3, 1, 128 if from_raster else 64)
@@ -496,6 +528,17 @@ def body_ron(asset, kind, directory, inspection=None):
         lo, hi = cuboid(path, size)
         barrel = f",barrel:Some(({ron_tuple(lo)},{ron_tuple(hi)},0))"
     fuel = f",fuel:Some({ron_tuple(point(asset['fuel'], 3, 0, 63))})" if kind == "Tank" else ""
+    if "rotating_at" in asset:
+        split = integer(asset["rotating_at"], 1, size[1]-1, "rotating_at")
+        if (kind != "Tank" or not barrel or lo[1] < split or "paint" in asset
+                or any("cuts" in part for part in asset["parts"])):
+            raise ValueError("rotating_at requires a Tank with an upper barrel and plain cuboids")
+        volume = bearing_volume(asset, size, split)
+        if inspection is not None:
+            inspection.append(dict(inspection_body(asset, volume), comparisons=[], micro=0))
+        # The engine requires an explicit voxel grid for movable assemblies.
+        return (f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}")'
+                f',rotating_at:Some({split}){barrel}{fuel}{cell})')
     if "paint" not in asset and any("cuts" in part for part in asset["parts"]):
         volume, _ = cuboids.encode(cuboids.volume_of(asset["parts"]), size, {})
         if inspection is not None:
@@ -547,7 +590,7 @@ def place_assets(spec, side, ceiling, elevation, directory, inspection):
         if is_body and not from_raster:
             optional += ("barrel", "paint")
         if kind == "unit" and not from_raster:
-            optional += ("loadout",)
+            optional += ("loadout", "rotating_at")
         if kind == "stock":
             fields(asset, ("type", "id", "at", "kind"), ("allied", "yaw"))
         else:
@@ -990,6 +1033,13 @@ def find_styles(query, limit=3, *, pipeline=None, material=None, damage=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
+    subs.add_parser("library", help="browse models, edit layouts and export Studio plans")
+    if sys.argv[1:2] == ["library"]:
+        if __package__:
+            from . import studio_library
+        else:
+            import studio_library
+        return studio_library.main(sys.argv[2:])
     world_sub = subs.add_parser(
         "world-build",
         help="compile a RON map and explicit owner assignments into a verified WKM3 world kit",

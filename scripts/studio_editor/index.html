@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+<title>Voxel Studio · Сборка участка</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" class="symbols"><defs>
+<symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></symbol>
+<symbol id="open" viewBox="0 0 24 24"><path d="M3 7V5h7l2 2h8v3M3 7v12h15l4-8H7l-4 8"/></symbol>
+<symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="back" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6m-6-6h10q8 0 8 8"/></symbol>
+<symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+<symbol id="landform" viewBox="0 0 24 24"><path d="m2 19 7-14 5 9 3-6 5 11H2Zm5-10 2 2 2-2"/></symbol>
+<symbol id="grid" viewBox="0 0 24 24"><path d="M3 3h18v18H3ZM9 3v18m6 0V3M3 9h18M3 15h18"/></symbol>
+<symbol id="fit" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5M9 9h6v6H9z"/></symbol>
+<symbol id="rotate" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><path d="M9 9h12v12H9zM6 15H3V3h12v3"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+<symbol id="flat" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 14h10v7m-3-7V3m0 7h11"/></symbol>
+<symbol id="cursor" viewBox="0 0 24 24"><path d="M5 3l15 10h-7l-4 6z"/></symbol>
+<symbol id="hand" viewBox="0 0 24 24"><path d="M7 13V6a1.5 1.5 0 0 1 3 0v4-6a1.5 1.5 0 0 1 3 0v6-5a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v8l-3 6H9l-6-8q-1-4 4 0"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+<symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+<symbol id="terrain" viewBox="0 0 24 24"><path d="m2 20 8-15 5 9 3-5 5 11Z M7 11l3 2 2-3 M15 14l-3 6"/><circle cx="18" cy="4" r="1.7"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3q-1 .5-1 2m0 2.5v.2"/></symbol>
+<symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+</defs></svg>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 38 38" aria-hidden="true"><path fill="#c7ffef" d="M2 10 19 1l17 9-17 9z"/><path fill="#78dbca" d="M2 13l15 8v16L2 29z"/><path fill="#3f9b99" d="M21 21l15-8v8l-15 8z"/><path fill="#efb767" d="M21 32l8-4v5l-8 4z"/></svg>
+    <h1>Voxel <b>Studio</b></h1>
+  </div>
+  <div class="project">
+    <select id="project" aria-label="Открыть пример">
+      <option value="harbor">Портовый узел</option>
+      <option value="depot">Грузовое депо</option>
+      <option value="outpost">Передовой пост</option>
+      <option value="fleet">Парк техники</option>
+      <option value="quay">Сухой док</option>
+      <option value="grove">Роща на уступе</option>
+      <option value="empty">Пустой участок</option>
+      <option value="own" hidden>Мой участок</option>
+    </select>
+    <span id="dirty" hidden title="Есть несохранённые изменения">●</span>
+  </div>
+  <div class="tools">
+    <button id="make" title="Новый участок по зерну" aria-label="Создать участок"><svg><use href="#terrain"/></svg><span>Создать</span></button>
+    <button id="assets" title="Готовые модели и карты" aria-label="Ресурсы проекта"><svg><use href="#layers"/></svg><span>Ресурсы</span></button>
+    <button id="undo" title="Отменить · Ctrl Z" aria-label="Отменить"><svg><use href="#back"/></svg></button>
+    <button id="redo" title="Повторить · Ctrl Shift Z" aria-label="Повторить"><svg class="flip"><use href="#back"/></svg></button>
+    <button id="how" aria-label="Справка" title="Справка"><svg><use href="#help"/></svg></button>
+    <button id="import" title="Открыть план JSON" aria-label="Открыть план"><svg><use href="#open"/></svg><span>Открыть</span></button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+    <button id="export" class="primary" title="Скачать JSON для Voxel Studio" aria-label="Сохранить план"><svg><use href="#save"/></svg><span>Сохранить план</span></button>
+  </div>
+</header>
+<main>
+  <aside class="catalog">
+    <div class="row heading"><h2>Библиотека</h2><span id="total" class="number"></span></div>
+    <label class="find"><svg><use href="#search"/></svg><input type="search" id="searchBox" placeholder="Найти модель" aria-label="Найти модель"></label>
+    <div id="filters" aria-label="Разделы библиотеки"></div>
+    <div id="items" aria-label="Доступные модели"></div>
+  </aside>
+  <section class="work" aria-label="Монтажный стол">
+    <div class="rail">
+      <div class="seg">
+        <button id="space"><svg><use href="#cube"/></svg>3D</button>
+        <button id="plan"><svg><use href="#flat"/></svg>План</button>
+        <button id="land" title="Кисть рельефа"><svg><use href="#landform"/></svg>Рельеф</button>
+      </div>
+      <div class="seg">
+        <button id="pick" aria-label="Редактировать" title="Редактировать"><svg><use href="#cursor"/></svg></button>
+        <button id="pan" aria-label="Сдвигать камеру" title="Сдвигать камеру"><svg><use href="#hand"/></svg></button>
+      </div>
+      <button id="volumes" aria-label="Показать физическую форму" title="Показать физическую форму"><svg><use href="#cube"/></svg><span>Физика</span></button>
+      <div class="seg right">
+        <button id="mesh" aria-label="Показать сетку" title="Показать сетку"><svg><use href="#grid"/></svg></button>
+        <select id="snap" aria-label="Шаг перемещения" title="Шаг перемещения">
+          <option value="1">0,1 м</option><option value="5" selected>0,5 м</option><option value="10">1 м</option>
+        </select>
+      </div>
+    </div>
+    <div id="viewport">
+      <canvas id="picture" aria-label="Трёхмерный вид размещения"></canvas>
+      <canvas id="overlay" tabindex="0" aria-label="Расстановка. Стрелки перемещают модель, R поворачивает, Delete удаляет"></canvas>
+      <div class="north" aria-hidden="true"><b>С</b><svg viewBox="0 0 24 28"><path fill="#f4c381" d="M12 0 22 26 12 20Z"/><path fill="#ffedd2" d="M12 0 12 20 2 26Z"/></svg></div>
+      <div id="ruler"><i></i><span></span></div>
+      <div class="zoom">
+        <button id="plusButton" aria-label="Приблизить" title="Приблизить"><svg><use href="#plus"/></svg></button>
+        <button id="minusButton" aria-label="Отдалить" title="Отдалить"><svg><use href="#minus"/></svg></button>
+        <button id="fitButton" aria-label="Вписать в окно" title="Вписать в окно · F"><svg><use href="#fit"/></svg></button>
+      </div>
+      <div id="notice" role="status" hidden></div>
+    </div>
+    <div class="foot"><div id="hint"></div><span id="position"></span></div>
+  </section>
+  <aside class="detail">
+    <nav><button id="properties">Свойства</button><button id="stack"><svg><use href="#layers"/></svg>Состав</button></nav>
+    <div id="selection"></div>
+    <div id="sceneList" hidden></div>
+    <div id="groundPanel" hidden>
+      <p id="pitch" class="type">Кисть · шаг 3,2 м</p>
+      <h2>Рельеф участка</h2>
+      <p class="desc">Проведите по плану. Изменения одной линии можно отменить вместе.</p>
+      <label class="variant">Покрытие<select id="surface">
+        <option value="">Сохранить</option>
+      </select></label>
+      <label class="variant">Высота, м<input id="setHeight" type="number" min=".1" max="38.3" step=".1" value="8" disabled></label>
+      <label class="toggle"><input id="heightSwitch" type="checkbox">Задать высоту</label>
+      <div class="quick" id="diameter"></div>
+      <p id="sample" class="dim"></p>
+      <p class="desc">Опоры модели должны оставаться на одной высоте. Для возвышения закрасьте весь её контур за один проход.</p>
+      <button class="primary" id="landDone">Посмотреть в 3D</button>
+    </div>
+    <div id="usage" aria-label="Загрузка участка"></div>
+  </aside>
+</main>
+<dialog id="warehouse" aria-labelledby="whTitle">
+  <div class="row">
+    <h2 id="whTitle">Ресурсы проекта</h2>
+    <button type="button" id="closeShelf" aria-label="Закрыть ресурсы"><svg><use href="#close"/></svg></button>
+  </div>
+  <div class="libraryBar">
+    <div id="libraryTabs" class="seg"></div>
+    <label class="find"><svg><use href="#search"/></svg><input type="search" id="assetSearch" placeholder="Поиск по названию" aria-label="Найти ресурс"></label>
+  </div>
+  <div class="shelves">
+    <div id="results"></div>
+    <div id="assetInfo"></div>
+  </div>
+</dialog>
+<dialog id="generator" aria-labelledby="newTitle">
+  <div class="row">
+    <h2 id="newTitle">Новый участок</h2>
+    <button type="button" id="closeNew" aria-label="Закрыть генератор"><svg><use href="#close"/></svg></button>
+  </div>
+  <div class="build">
+    <div class="panelView">
+      <canvas id="draft" width="760" height="620" aria-label="Предпросмотр участка"></canvas>
+      <div id="numbers"></div>
+    </div>
+    <div class="options">
+      <label class="variant">Ландшафт<select id="biome">
+        <option value="grove">Сосновая долина</option>
+        <option value="spur">Скальный гребень</option>
+        <option value="quarry">Рудный карьер</option>
+        <option value="empty">Ровная площадка</option>
+      </select></label>
+      <label class="variant">Длина стороны<select id="area">
+        <option value="512">51,2 м</option>
+        <option value="1024">102,4 м</option>
+        <option value="2048">204,8 м</option>
+      </select></label>
+      <label class="variant">Зерно</label>
+      <div class="seedBox"><input type="number" id="seed" aria-label="Зерно" min="0" max="4294967295" value="431" step="1">
+        <button id="reroll" aria-label="Другое зерно" title="Другое зерно"><svg><use href="#rotate"/></svg></button></div>
+      <label class="density">Объекты <output id="quantity" for="density"></output>
+        <input type="range" id="density" min="1" max="24" value="18"></label>
+      <div id="reserveLabel">Свободный проезд выделен охрой. При расстановке он останется пустым.</div>
+      <button class="primary" id="applyNew">Открыть в редакторе</button>
+      <button id="recipeFile">Сохранить рецепт</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="manual">
+  <button type="button" id="dismiss" aria-label="Закрыть"><svg><use href="#close"/></svg></button>
+  <section id="helpText">
+    <h2>Собрать участок</h2>
+    <p>Выберите модель в библиотеке и нажмите на свободное место. Либо нажмите «Добавить» в свойствах. Бирюзовая рамка обозначает свободное место, красная показывает пересечение или выход за край.</p>
+    <p>Тяните модель для перемещения. В пустой области перетаскивание вращает вид, а в плане сдвигает камеру. Колесо меняет масштаб. Для сдвига удерживайте Shift.</p>
+    <p><kbd>R</kbd> поворот · <kbd>D</kbd> копия · <kbd>F</kbd> весь участок · <kbd>Esc</kbd> отмена установки · <kbd>Ctrl Z</kbd> шаг назад.</p>
+    <p>В режиме «Рельеф» выберите покрытие и при желании установите высоту. Шаг кисти указан над выбором покрытия. При пересечении подошвы с уступом редактор отменит весь штрих.</p>
+    <p>«Создать» подбирает рельеф и окружение по зерну. Рецепт хранит правила, сохранённый план фиксирует каждое размещение. Зарезервированные проезды видны сверху. Для новых объектов оставляйте 3,2 м от границ участка.</p>
+    <p>«Физика» показывает блоки столкновений и разрушения. Выключите её, чтобы увидеть поверхности окружения и подключённые 3D-модели техники и зданий. Части без внешней модели останутся блоками. Освещение и разрушение проверяйте в игре.</p>
+  </section>
+  <section>
+    <h2>Собрать сцену для игры</h2>
+    <p id="saved">Сохраните план в корень проекта под именем <b>studio-plan.json</b>. Выполните в терминале из этой папки</p>
+    <pre id="compile"></pre>
+    <button id="copyCmd">Скопировать команду</button>
+    <p class="after">Каждый запуск создаёт новую папку в out/studio. Команда выведет нужные параметры запуска, включая --world-kit для окружения и --studio-models для авторской техники и зданий, если они есть в сцене. Игра сама не откроется.</p>
+    <details><summary>Проверка движком</summary><p>Если собран проверяющий модуль с Foundry, добавьте к команде</p>
+    <pre>--checker target/sim-test/asset-studio-check.exe</pre>
+    <p>Дождитесь сообщения «checker passed». Затем добавьте напечатанные параметры сцены к команде запуска игры. Без них клиент откроет другую карту.</p></details>
+  </section>
+</dialog>
+<dialog id="replace">
+  <h2>Заменить текущую расстановку?</h2>
+  <p>В плане есть изменения. Можно вернуться и сохранить их в файл.</p>
+  <div class="row"><button id="stay">Вернуться</button><button id="proceed" class="primary">Заменить</button></div>
+</dialog>
+<script type="application/json" id="bundle">/*ITEMS*/</script>
+<script>/*APP*/</script>
+</body></html>

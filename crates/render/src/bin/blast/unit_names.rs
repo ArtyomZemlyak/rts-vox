@@ -20,7 +20,13 @@ pub fn picture(sim: &sim_core::blast::BlastRange, id: usize) -> Option<&'static 
         return render::model::polygon::bound(source);
     }
     let def = sim.layout.as_ref()?.unit_body(id)?;
-    if !def.micro.is_empty() || def.voxels.is_none() { return None; }
+    if !def.micro.is_empty() { return None; }
+    // Studio's ordered cuboids can be serialized as parts without a voxel
+    // string. Only a verified explicit set admits such a binding.
+    if let Some(pack) = render::model::polygon::studio_set::bound(source, sim.units[id].kind) {
+        return Some(pack);
+    }
+    if def.voxels.is_none() { return None; }
     render::model::polygon::bound(source)
 }
 

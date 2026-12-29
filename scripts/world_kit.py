@@ -12,11 +12,11 @@ import tempfile
 
 if __package__:
     from .world_files import publish
-    from .world_recipes import architecture, nature
+    from .world_recipes import architecture, crags, fabrication, littoral, nature, structures
     from . import world_kit_readback as legacy
 else:
     from world_files import publish
-    from world_recipes import architecture, nature
+    from world_recipes import architecture, crags, fabrication, littoral, nature, structures
     import world_kit_readback as legacy
 
 ALLOWED_OWNER_MATERIALS = legacy.ALLOWED_OWNER_MATERIALS
@@ -77,6 +77,23 @@ NON_OWNER_MODULES = frozenset((
 ))
 
 
+# Keep MATERIALS as the exact published default stream. New owner meshes
+# follow it only in kits that actually use those names.
+_PROFILES = (littoral, structures, fabrication)
+_PROFILE_SOURCE = {name: module for module in _PROFILES for name in module.NAMES}
+_OPTIONAL = {**dict.fromkeys(crags.NAMES, (.91, 0, 7, 0)),
+             **{name: module.MATERIALS[name] for name, module in _PROFILE_SOURCE.items()}}
+_ALL_MATERIALS = {**MATERIALS, **_OPTIONAL}
+
+
+def allowed_owner(kind, material):
+    if kind in _PROFILE_SOURCE:
+        return material == _PROFILE_SOURCE[kind].OWNERS[kind]
+    if kind in crags.NAMES:
+        return material == 6
+    return kind in MATERIALS and kind not in NON_OWNER_MODULES and material in ALLOWED_OWNER_MATERIALS
+
+
 def blocks(scene):
     source = strip_ron_comments(scene.decode("utf8") if isinstance(scene, (bytes, bytearray)) else scene)
     found = re.search(r"\bblocks\s*:\s*\[([^\]]*)\]", source)
@@ -122,7 +139,11 @@ def check_bindings(scene, table):
         u, y, v, a, top, b, mat = bounds
         need = [u, y + dy, v, a, top + dy, b, mat]
         got = physical[i] if i < len(physical) else None
-        if got != need or (kind and mat not in ALLOWED_OWNER_MATERIALS):
+        # Preflight can also receive a legacy table with an external mesh
+        # library. Only the new reserved names require a known profile here.
+        valid = (allowed_owner(kind, mat) if kind.startswith(("crag_", "shore_", "arc_", "fab_"))
+                 else mat in ALLOWED_OWNER_MATERIALS)
+        if got != need or (kind and not valid):
             raise ValueError(f"world-kit owner {i} ({kind!r}) expected {need}, got {got}. "
                              "Recompile the matching world kit before previewing this scene.")
     return len(expected)
@@ -132,6 +153,10 @@ def mesh(name):
     encoded = name.encode("utf8")
     if name in ("pine", "pine_mid", "pine_far"):
         vertices = nature.pine(("pine", "pine_mid", "pine_far").index(name))
+    elif name in crags.NAMES:
+        vertices = crags.vertices(name)
+    elif name in _PROFILE_SOURCE:
+        vertices = _PROFILE_SOURCE[name].vertices(name)
     elif name.startswith("rubble_skirt_"):
         vertices = nature.rubble(int(name[-2:]))
     elif name.startswith("boulder") or name in ("shrub", "grass", "pine_trunk", "pine_stump"):
@@ -140,7 +165,7 @@ def mesh(name):
         vertices = architecture.module(name)
     return (
         struct.pack("<H", len(encoded)) + encoded
-        + struct.pack("<ffBBI", *MATERIALS[name], len(vertices))
+        + struct.pack("<ffBBI", *_ALL_MATERIALS[name], len(vertices))
         # WKM2 colors are little-endian packed 0x00RRGGBB.
         + b"".join(struct.pack("<8fI", *v) for v in vertices)
     )
@@ -163,11 +188,14 @@ def read_meshes(raw):
         rough, metal, surface, flags, n = struct.unpack_from("<ffBBI", raw, at)
         at += 14
         end = at + n * VERTEX_STRIDE
-        if (name not in MATERIALS or name in library or n % 3 or not 0 < n <= 100_000
+        if (name not in _ALL_MATERIALS or name in library or n % 3 or not 0 < n <= 100_000
                 or end > len(raw) or not (0 <= rough <= 1 and 0 <= metal <= 1)
-                or (surface, flags) != MATERIALS[name][2:]):
+                or (surface, flags) != _ALL_MATERIALS[name][2:]):
             raise ValueError(f"invalid mesh {name}")
         vertices = list(struct.iter_unpack("<8fI", raw[at:end]))
+        if name in _OPTIONAL and any((min(p[i] for p in vertices), max(p[i] for p in vertices)) != (0, 1)
+                                     for i in range(3)):
+            raise ValueError(f"owner mesh must span its unit box: {name}")
         for p in vertices:
             if (not all(abs(x) <= 2 for x in p[:6]) or not all(abs(x) <= 32 for x in p[6:8])
                     or abs(math.hypot(*p[3:6]) - 1) > .001):
@@ -184,7 +212,8 @@ def read_meshes(raw):
                 raise ValueError(f"normal/winding in {name}")
         library[name] = vertices
         at = end
-    if library.keys() not in (MATERIALS.keys(), MATERIALS.keys() - {"pine_stump"}):
+    core = library.keys() - _OPTIONAL.keys()
+    if core not in (MATERIALS.keys(), MATERIALS.keys() - {"pine_stump"}):
         raise ValueError("incomplete WKM3 library")
     return library
 
@@ -212,8 +241,7 @@ def verify(folder):
     tiles = {}
     for i, (block, kind) in enumerate(zip(physical, owners["kinds"], strict=True)):
         if any(block[j] >= block[j+3] for j in range(3)) or (
-                kind and (kind not in shapes or kind in NON_OWNER_MODULES
-                          or block[6] not in ALLOWED_OWNER_MATERIALS)):
+                kind and (kind not in shapes or not allowed_owner(kind, block[6]))):
             raise ValueError("invalid owner")
         for x in range(block[0] // 128, math.ceil(block[3] / 128)):
             for z in range(block[2] // 128, math.ceil(block[5] / 128)):
@@ -230,13 +258,13 @@ def compile_kit(spec, scene, jobs):
         raise ValueError("map geometry changed, review owners")
     assigned = {}
     for kind, ids in spec["owners"].items():
-        if kind not in MATERIALS or kind in NON_OWNER_MODULES:
+        if kind not in _ALL_MATERIALS or kind in NON_OWNER_MODULES:
             raise ValueError(f"invalid module {kind!r}")
         for i in ids:
             if type(i) is not int or not 0 <= i < len(physical) or i in assigned:
                 raise ValueError("invalid owner")
-            if physical[i][6] not in ALLOWED_OWNER_MATERIALS:
-                raise ValueError("air opening or terrain cannot own a mesh")
+            if not allowed_owner(kind, physical[i][6]):
+                raise ValueError(f"invalid owner material {physical[i][6]} for {kind}")
             assigned[i] = kind
     if not assigned:
         raise ValueError("empty kit")
@@ -247,8 +275,10 @@ def compile_kit(spec, scene, jobs):
         blocks=physical,
         kinds=[assigned.get(i, "") for i in range(len(physical))],
     )
+    used = set(assigned.values())
+    modules = [*MATERIALS, *(name for name in _OPTIONAL if name in used)]
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        geometry = b"WKM3" + b"".join(pool.map(mesh, MATERIALS))
+        geometry = b"WKM3" + b"".join(pool.map(mesh, modules))
     # Keep an inspectable reverse index, including later air cuts in source order.
     tiles = {}
     rows = []
@@ -285,7 +315,11 @@ def build(path, output, jobs, check):
     source = (ROOT / spec["map"]).resolve()
     if not source.is_relative_to(ROOT) or source.suffix != ".ron":
         raise ValueError("expected a repository RON map")
-    scene = source.read_bytes()
+    write_kit(spec, source.read_bytes(), output, jobs, check)
+
+
+def write_kit(spec, scene, output, jobs=1, check=False):
+    """Encode supplied scene bytes. Also used before an atomic Studio publish."""
     parts = compile_kit(spec, scene, jobs)
     if check and parts != compile_kit(spec, scene, 3 - jobs):
         raise ValueError("non-repeatable world kit")
@@ -314,7 +348,8 @@ def build(path, output, jobs, check):
             # A Windows TemporaryDirectory can have a private ACL. Renaming a file
             # out of it preserves that ACL, making it unreadable by the renderer.
             publish(output / name, (stage / name).read_bytes())
-    print(f"{spec['map']}  {len(blocks(scene))} blocks  {len(MATERIALS)} meshes  {hashes['mesh.bin']}")
+    count = len(MATERIALS) + len(_OPTIONAL.keys() & set(json.loads(parts["owners.bin"])["kinds"]))
+    print(f"{spec['map']}  {len(blocks(scene))} blocks  {count} meshes  {hashes['mesh.bin']}")
 
 
 def main(argv):

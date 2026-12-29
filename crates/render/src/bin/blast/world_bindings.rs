@@ -87,6 +87,11 @@ impl Recipes {
             .map_err(|e| format!("invalid owners.bin: {e}"))?;
         let shapes = verified("mesh.bin")?;
         let lib = pack::decode(&shapes).ok_or_else(|| "invalid world-kit mesh.bin".to_string())?;
+        for (name, entry) in &lib {
+            if reserved_profile(name) && (!shapes.starts_with(b"WKM3") || !profile_mesh(name, entry)) {
+                return Err(format!("invalid physical module {name}"));
+            }
+        }
         let Some(map) = sim.layout.as_ref() else {
             return Err("world-kit requires an active scene layout".into());
         };
@@ -232,6 +237,69 @@ const fn allowed_owner_material(m: i32) -> bool {
     matches!(m, 2..=6 | 8 | 10..=12)
 }
 
+fn reserved_profile(name: &str) -> bool {
+    name.starts_with("crag_") || name.starts_with("shore_")
+        || name.starts_with("arc_") || name.starts_with("fab_")
+}
+
+fn owner_profile(name: &str) -> Option<(u16, render::world_props::surface::SurfaceKind)> {
+    use render::world_props::surface::SurfaceKind;
+    let (profile, "0" | "1" | "2" | "3") = name.rsplit_once("_q")? else { return None };
+    Some(match profile {
+        "crag_bed" | "crag_blade" | "crag_cap" | "crag_chip" => (6, SurfaceKind::RockGranite),
+        "shore_strand" | "shore_drift" | "shore_shoal" | "shore_berm" => (10, SurfaceKind::Stucco),
+        "shore_arm" | "shore_crown" | "shore_spall" => (2, SurfaceKind::ConcretePad),
+        "shore_bollard" | "shore_rim" | "shore_girder" => (3, SurfaceKind::MetalSeam),
+        "shore_log" | "shore_branch" | "shore_root" | "shore_stump" | "shore_snag"
+        | "shore_pile" | "shore_fender" | "shore_boards" => (5, SurfaceKind::Bark),
+        "arc_c_base" | "arc_c_sill" | "arc_c_cap" | "arc_c_foot" | "arc_c_apron"
+        | "arc_c_riser" | "arc_c_pylon" | "arc_c_corner" | "arc_c_pier"
+        | "arc_c_keel" | "arc_c_wall" | "arc_c_strip" | "arc_c_road"
+        | "arc_c_cooler" | "arc_c_focus" | "arc_c_panel_l" | "arc_c_panel_r"
+        | "arc_c_wing_l" | "arc_c_wing_r" | "fab_pad" | "fab_plinth"
+        | "fab_paving" | "fab_track" | "fab_liner" | "fab_brace" => (2, SurfaceKind::ConcretePad),
+        "arc_s_hangar" | "arc_s_door" | "arc_s_gate" | "arc_s_fin" | "arc_s_stay"
+        | "arc_s_yoke" | "arc_s_mast" | "arc_s_post" | "arc_s_beam"
+        | "arc_s_portal" | "arc_s_rail" | "arc_s_roof" | "arc_s_ridge"
+        | "arc_s_canopy" | "arc_s_hub" | "arc_s_vane" | "arc_s_feed" | "arc_s_rim"
+        | "arc_s_skirt" | "fab_tie" | "fab_dome" | "fab_hatch" | "fab_riser"
+        | "fab_header" | "fab_pipe" | "fab_tail" | "fab_bend14" | "fab_bend23"
+        | "fab_rope" | "fab_swivel" | "fab_hook" | "fab_ram" | "fab_buffer"
+        | "fab_strap" | "fab_canopy" | "fab_socket" | "fab_post" | "fab_bridge"
+        | "fab_bearer" | "fab_apron" | "fab_visor" | "fab_crab" | "fab_block"
+        | "fab_saddle" | "fab_skip" | "fab_edge" | "fab_mast" | "fab_head"
+        | "fab_hood" | "fab_stop" | "fab_tray" | "fab_throat" | "fab_gate"
+            => (3, SurfaceKind::MetalSeam),
+        "arc_g_cabin" | "arc_g_lantern" | "arc_g_band" | "arc_g_lamp"
+        | "arc_g_sensor" => (12, SurfaceKind::WindowInterior),
+        "fab_body" | "fab_cheek" | "fab_winch" => (2, SurfaceKind::Stucco),
+        "fab_skid" | "fab_crate" | "fab_sling" => (5, SurfaceKind::Bark),
+        "fab_cab" | "fab_skylight" | "fab_red" | "fab_amber" | "fab_green"
+            => (12, SurfaceKind::MetalSeam),
+        "fab_bed" | "fab_heap" => (17, SurfaceKind::RockGranite),
+        _ => return None,
+    })
+}
+
+fn profile_mesh(name: &str, entry: &pack::MeshEntry) -> bool {
+    use bevy::mesh::VertexAttributeValues;
+    if !owner_profile(name).is_some_and(|(_, surface)| surface == entry.surface)
+        || !entry.cast_shadow || entry.alpha_mask
+        || entry.is_window != name.starts_with("arc_g_")
+    {
+        return false;
+    }
+    let Some(VertexAttributeValues::Float32x3(points)) = entry.mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return false;
+    };
+    (0..3).all(|axis| {
+        points.iter().all(|v| (0.0..=1.0).contains(&v[axis]))
+            && points.iter().any(|v| v[axis] == 0.0)
+            && points.iter().any(|v| v[axis] == 1.0)
+    })
+}
+
 use distant::terrain_nibble;
 
 /// Match both the playable range and the solo kit by their destructible
@@ -267,7 +335,11 @@ fn matches_map(kit: &pack::Kit, map: &RangeLayout) -> bool {
                     && v.checked_add(dy) == Some(b.max[1])
                     && [b.max[0], b.max[2]] == [u, w]
                     && i32::from(b.material) == m
-                    && (k.is_empty() || allowed_owner_material(m))
+                    && if reserved_profile(k) {
+                        owner_profile(k).is_some_and(|(mat, _)| i32::from(mat) == m)
+                    } else {
+                        k.is_empty() || allowed_owner_material(m)
+                    }
             })
 }
 
@@ -872,6 +944,36 @@ fn count_matching_cells(
     count
 }
 
+fn bay_intact(mask: &Mask, world: Option<&voxel::World>, b: Bounds, mat: u16, kind: &str) -> bool {
+    if !intact_with_world(mask, world, b, mat) {
+        return false;
+    }
+    if mat != 10 || !kind.starts_with("shore_") {
+        return true;
+    }
+    // Sand and ore share nibble 8. A material replacement must expose ore
+    // even if occupancy did not change. Only shoreline sand needs this pass.
+    let Some(world) = world else { return false };
+    let span = mask.window.span(1);
+    (b.lo[2]..b.hi[2]).all(|z| {
+        (b.lo[1].max(span.start)..b.hi[1].min(span.end)).all(|y| {
+            (b.lo[0]..b.hi[0]).all(|x| sim_core::blast::material(world, [x, y, z]) == mat)
+        })
+    })
+}
+
+// Reserve a conservative upper bound before the first write. Mask::mark_row
+// stops on exhaustion, which would leave voxels visible through a closed shell.
+fn profile_fits(mask: &Mask, b: Bounds) -> bool {
+    let w = mask.window;
+    let clip = Bounds { lo: w.origin, hi: [0, 1, 2].map(|i| w.span(i).end) };
+    let Some(c) = b.intersection(clip) else {
+        return true;
+    };
+    let bricks = (0..3).map(|i| ((c.hi[i] - 1) / 8 - c.lo[i] / 8 + 1) as usize).product::<usize>();
+    mask.bits.len() + 16 * bricks <= CAP
+}
+
 fn cover_clipped_rows(
     mask: &mut Mask,
     b: Bounds,
@@ -1014,6 +1116,17 @@ fn segment_with_world(
     }
     let extent = [0, 1, 2].map(|i| b.hi[i] - b.lo[i]);
     if extent.iter().any(|&e| e <= 0) {
+        return;
+    }
+    if let Some((required, _)) = owner_profile(k) {
+        // WKM3 vertices already include Studio's quarter turn about the
+        // rotated minimum. A breach exposes the owner's remaining voxels.
+        if raw_mat == required && b == orig && depth == 0 && profile_fits(mask, b)
+            && bay_intact(mask, sim_world, b, raw_mat, k)
+        {
+            cover_clipped_rows(mask, b, recorded_rows);
+            out.push(Instance::simple(k, oriented_box_pose(b, BoxYaw::Deg0)));
+        }
         return;
     }
     if !intact_with_world(mask, sim_world, b, raw_mat) {
@@ -1536,7 +1649,7 @@ fn append_breach_rubble_skirts(
     tops: &[u16],
     out: &mut Vec<Instance>,
 ) {
-    if kind.starts_with("deck") || kind == "rail" || out.len() >= MAX_PROPS {
+    if kind.starts_with("deck") || kind == "rail" || reserved_profile(kind) || out.len() >= MAX_PROPS {
         return;
     }
     let rubble_kinds = breach_rubble_kinds(library);
@@ -2413,8 +2526,12 @@ fn slot_is_unchanged(
             mat,
             was_intact,
             solid_cells,
+            kind,
             ..
         } => {
+            if reserved_profile(kind) {
+                return bay_intact(mask, Some(sim_world), *bounds, *mat, kind) == *was_intact;
+            }
             if *was_intact {
                 intact_with_world(mask, Some(sim_world), *bounds, *mat)
             } else {
@@ -2652,9 +2769,9 @@ fn rebuild_damaged_slot(
             solid_cells,
             ..
         } => {
-            let now_intact = intact_with_world(mask, Some(sim_world), *bounds, *mat);
+            let now_intact = bay_intact(mask, Some(sim_world), *bounds, *mat, kind);
             *was_intact = now_intact;
-            *solid_cells = if now_intact {
+            *solid_cells = if now_intact || reserved_profile(kind) {
                 0
             } else {
                 count_matching_cells(mask, Some(sim_world), *bounds, *mat)
@@ -3487,6 +3604,13 @@ pub(super) fn publish(
                 continue;
             }
             if let Some(pieces) = carve_block_pieces(map, idx, clip_xz) {
+                let profile = reserved_profile(k);
+                // A later air cut or the XZ window boundary can truncate the
+                // owner. Leave those voxels in DDA until the full box is back.
+                if profile && (pieces.len() != 1 || pieces[0] != orig) {
+                    idx += 1;
+                    continue;
+                }
                 let orig_size = [0, 1, 2].map(|a| orig.hi[a] - orig.lo[a]);
                 let bridge_along_x = k == "deck" && orig_size[0] > orig_size[2];
                 for p in pieces {
@@ -3500,7 +3624,7 @@ pub(super) fn publish(
                     } else {
                         72
                     };
-                    let count = size.map(|n| ((n + step - 1) / step).max(1));
+                    let count = if profile { [1; 3] } else { size.map(|n| ((n + step - 1) / step).max(1)) };
                     let across_axis = if bridge_along_x { 2 } else { 0 };
                     for z in 0..count[2] {
                         for y in 0..count[1] {
@@ -3522,8 +3646,8 @@ pub(super) fn publish(
                                 let mut bay_instances = Vec::new();
                                 let mut bay_rows = Vec::new();
                                 let is_intact =
-                                    intact_with_world(&mask, Some(&scene.sim.world), bay, block.material);
-                                let solid_cells = if is_intact {
+                                    bay_intact(&mask, Some(&scene.sim.world), bay, block.material, k);
+                                let solid_cells = if is_intact || profile {
                                     0
                                 } else {
                                     count_matching_cells(
@@ -4412,6 +4536,103 @@ mod tests {
             let input = format!("3950,644,3600,3310,367,4370,{span}");
             assert_eq!(&parse_cameras(&input,40.).unwrap()[0][..3], &[3950.,644.,3600.]);
         }
+    }
+
+    #[test]
+    fn world_bindings_structures_use_real_ore_and_separate_glass_from_signals() {
+        use render::world_props::surface::SurfaceKind;
+        for q in 0..4 {
+            assert_eq!(owner_profile(&format!("fab_heap_q{q}")), Some((17, SurfaceKind::RockGranite)));
+            assert_eq!(owner_profile(&format!("fab_red_q{q}")), Some((12, SurfaceKind::MetalSeam)));
+            assert_eq!(owner_profile(&format!("arc_g_lamp_q{q}")), Some((12, SurfaceKind::WindowInterior)));
+            assert_eq!(owner_profile(&format!("arc_c_base_q{q}")), Some((2, SurfaceKind::ConcretePad)));
+        }
+        for invalid in ["arc_c_base", "fab_bed_q4", "fab_bed_q01", "arc_s_foo_q1"] {
+            assert!(reserved_profile(invalid) && owner_profile(invalid).is_none());
+        }
+        assert!(!allowed_owner_material(17));
+        let window = TerrainWindow { origin: [0; 3], dims: [16; 3] };
+        let words = vec![0xeeee_eeee; window.words()];
+        let mut mask = Mask { window, words: &words, bits: vec![0; DIRECTORY] };
+        let mut out = Vec::new();
+        let b = Bounds { lo: [1, 2, 3], hi: [4, 4, 9] };
+        for mat in [8, 18, 17] {
+            segment_with_world(&mut mask, None, b, b, mat, "fab_heap_q2", false, 0, 1, &mut out, None, 0);
+            assert_eq!(out.len(), usize::from(mat == 17));
+        }
+    }
+
+    #[test]
+    fn world_bindings_shore_distinguishes_sand_from_ore_in_the_same_mask() {
+        use render::world_props::surface::SurfaceKind;
+        assert_eq!(owner_profile("shore_boards_q1"), Some((5, SurfaceKind::Bark)));
+        assert_eq!(owner_profile("shore_arm_q3"), Some((2, SurfaceKind::ConcretePad)));
+        assert_eq!(owner_profile("shore_girder_q1"), Some((3, SurfaceKind::MetalSeam)));
+        assert!(owner_profile("shore_arm_q4").is_none());
+        struct Beach;
+        impl voxel::Generator for Beach {
+            fn material(&self, x: u32, _y: u32, _z: u32) -> u16 {
+                if x == 4 { 8 } else { 10 }
+            }
+        }
+        let world = voxel::World::new(64, 64, 64, 100_000, Box::new(Beach));
+        let window = TerrainWindow { origin: [0; 3], dims: [16; 3] };
+        assert_eq!(terrain_nibble(10), terrain_nibble(8));
+        let words = vec![0x8888_8888; window.words()];
+        let mut mask = Mask { window, words: &words, bits: vec![0; DIRECTORY] };
+        let mut out = Vec::new();
+        let sand = Bounds { lo: [1, 2, 3], hi: [4, 4, 9] };
+        let ore = Bounds { hi: [5, 4, 9], ..sand };
+        for (b, mat) in [(ore, 10), (ore, 8), (sand, 10)] {
+            segment_with_world(&mut mask, Some(&world), b, b, mat, "shore_berm_q1",
+                               false, 0, 1, &mut out, None, 0);
+            assert_eq!(out.len(), usize::from(b == sand));
+        }
+        assert_eq!(out[0].pose.scale, Vec3::new(3., 2., 6.));
+    }
+
+    #[test]
+    fn world_bindings_crag_masks_one_intact_bed_and_releases_the_whole_cut() {
+        let w = TerrainWindow { origin: [16, 8, 24], dims: [32, 8, 32] };
+        let b = Bounds { lo: [19, 9, 27], hi: [24, 14, 49] };
+        let kind = "crag_blade_q3";
+        assert!(owner_profile("crag_bed_q4").is_none());
+        assert!(owner_profile("boulder_tall").is_none());
+        let mut words = vec![0x6666_6666; w.words()];
+        let mut bits = vec![0; DIRECTORY];
+        let mut out = vec![];
+        let mut rows = vec![];
+        {
+            let mut mask = Mask { window: w, words: &words, bits };
+            segment_with_world(&mut mask, None, b, b, 6, kind, false, 0, 1, &mut out, Some(&mut rows), 0);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].kind, kind);
+            assert_eq!(out[0].pose.translation, Vec3::new(19., 9., 27.));
+            assert_eq!(out[0].pose.scale, Vec3::new(5., 5., 22.));
+            assert_eq!(out[0].pose.rotation, Quat::IDENTITY);
+            assert_eq!(rows.len(), 5 * 22);
+            assert_eq!(rows[0], ([19, 9, 27], 24));
+            assert_eq!(rows[109], ([19, 13, 48], 24));
+            assert!(mask.bits[DIRECTORY..].iter().any(|&x| x != 0));
+            for (p, end) in rows.drain(..) {
+                mask.clear_row(p, end);
+            }
+            out.clear();
+            for clipped in [Bounds { lo: [15, 9, 27], ..b }, Bounds { hi: [24, 17, 49], ..b }] {
+                segment(&mut mask, clipped, 6, kind, &mut out, 0);
+            }
+            // A later cut cannot resize the profile to the carved remainder.
+            let part = Bounds { hi: [23, 14, 49], ..b };
+            segment_with_world(&mut mask, None, part, b, 6, kind, false, 0, 1, &mut out, None, 0);
+            assert!(out.is_empty());
+            bits = mask.bits;
+        }
+        let i = w.index([20, 11, 29]).unwrap();
+        words[i / 8] &= !(15 << (4 * (i & 7)));
+        let mut mask = Mask { window: w, words: &words, bits };
+        segment(&mut mask, b, 6, kind, &mut out, 0);
+        assert!(out.is_empty());
+        assert!(mask.bits[DIRECTORY..].iter().all(|&x| x == 0));
     }
 
     #[test]

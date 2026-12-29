@@ -1,0 +1,25 @@
+{
+  "schema": "studio-plan/1",
+  "placements": [
+    {"id":"hopper","at":[110,216]},
+    {"id":"platform","at":[170,182],"variant":"shelter"},
+    {"id":"platform","at":[230,182],"variant":"cargo"},
+    {"id":"platform","at":[290,182]},
+    {"id":"platform","at":[350,182],"variant":"shelter"},
+    {"id":"buffer","at":[405,231],"yaw":2},
+    {"id":"signal","at":[209,271]},
+    {"id":"signal","at":[371,271],"variant":"double"},
+    {"id":"pallet","at":[240,143],"variant":"stack"},
+    {"id":"pallet","at":[270,143],"variant":"ore"},
+    {"id":"tower","at":[98,97],"variant":"array","scale":2},
+    {"id":"conduit","at":[185,97]},
+    {"id":"conduit","at":[217,97]},
+    {"id":"conduit","at":[249,97],"variant":"elbow"},
+    {"id":"cistern","at":[309,71],"scale":2},
+    {"id":"gantry","at":[211,301],"variant":"loaded","scale":2},
+    {"id":"pallet","at":[351,304],"variant":"stack","scale":2},
+    {"id":"crag","at":[72,307],"variant":"ore","scale":2},
+    {"id":"pine","at":[55,174]},
+    {"id":"windfall","at":[146,402],"variant":"snag"}
+  ]
+}

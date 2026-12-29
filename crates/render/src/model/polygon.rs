@@ -20,6 +20,8 @@ pub mod pbr_mesh;
 pub mod qoi;
 #[path = "series.rs"]
 pub mod series;
+#[path = "studio_set.rs"]
+pub mod studio_set;
 
 const OUTSIDE: u16 = u16::MAX;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -1171,17 +1173,28 @@ pub fn bound(template: &Arc<UnitBody>) -> Option<&'static Pack> {
     if let Some((kind, variant)) = sim_core::blast::foundry::variant_of(template) {
         return foundry::bound_variant(kind, variant, template);
     }
-    type Bindings = Vec<(Weak<UnitBody>, Option<&'static Pack>)>;
+    cached_binding(template, None)
+}
+
+// Keep explicit, class-qualified Studio sets out of the generic pictorial
+// search, including when an ordinary import happens to share the same grid.
+fn cached_binding(
+    template: &Arc<UnitBody>,
+    class: Option<modding::range::RangeUnitKind>,
+) -> Option<&'static Pack> {
+    type Bindings = Vec<(Weak<UnitBody>, Option<modding::range::RangeUnitKind>, Option<&'static Pack>)>;
     static CHECKED: Mutex<Bindings> = Mutex::new(Vec::new());
     let packs = MODELS.get_or_init(catalog);
     let mut ids = CHECKED.lock().ok()?;
     let weak = Arc::downgrade(template);
-    if let Some((_, pack)) = ids.iter().find(|(key, _)| key.ptr_eq(&weak)) {
+    if let Some((_, _, pack)) = ids.iter().find(|(key, k, _)| *k == class && key.ptr_eq(&weak)) {
         return *pack;
     }
-    ids.retain(|(key, _)| key.strong_count() > 0);
-    let pack = packs.iter().find(|p| p.matches(template));
-    ids.push((weak, pack));
+    ids.retain(|(key, _, _)| key.strong_count() > 0);
+    let pack = packs.iter().find(|p| {
+        studio_set::slot(p.index).map(|s| s.kind) == class && p.matches(template)
+    });
+    ids.push((weak, class, pack));
     pack
 }
 

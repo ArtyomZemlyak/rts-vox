@@ -1,0 +1,20 @@
+{
+  "schema": "studio-plan/1",
+  "placements": [
+    {"id":"eclipse","at":[180,101]},
+    {"id":"aegis","at":[180,174]},
+    {"id":"behemoth","at":[180,243]},
+    {"id":"nimbus","at":[180,337]},
+    {"id":"hangar","at":[58,84]},
+    {"id":"hangar","at":[58,158]},
+    {"id":"hangar","at":[58,226]},
+    {"id":"hangar","at":[58,321]},
+    {"id":"tower","at":[372,111],"variant":"array","scale":2},
+    {"id":"pallet","at":[352,217],"variant":"ore","scale":2},
+    {"id":"pallet","at":[404,217],"variant":"stack","scale":2},
+    {"id":"relay","at":[363,296],"scale":2},
+    {"id":"pine","at":[89,402],"variant":"fir","scale":2},
+    {"id":"pine","at":[386,404],"variant":"young","scale":2},
+    {"id":"pine","at":[418,60],"variant":"young","scale":2}
+  ]
+}

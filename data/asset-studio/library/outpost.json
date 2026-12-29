@@ -1,0 +1,29 @@
+{
+  "schema": "studio-plan/1",
+  "placements": [
+    {"id":"corner","at":[96,96],"variant":"beacon","scale":2},
+    {"id":"wall","at":[160,96],"variant":"glass","scale":2},
+    {"id":"wall","at":[224,96],"variant":"slit","scale":2},
+    {"id":"wall","at":[288,96],"scale":2},
+    {"id":"corner","at":[352,96],"variant":"beacon","scale":2,"yaw":1},
+    {"id":"wall","at":[96,160],"scale":2,"yaw":3},
+    {"id":"wall","at":[96,224],"variant":"glass","scale":2,"yaw":3},
+    {"id":"wall","at":[96,288],"scale":2,"yaw":3},
+    {"id":"corner","at":[96,352],"variant":"beacon","scale":2,"yaw":3},
+    {"id":"wall","at":[160,396],"variant":"slit","scale":2},
+    {"id":"gate","at":[224,390],"scale":2},
+    {"id":"corner","at":[352,352],"variant":"beacon","scale":2,"yaw":2},
+    {"id":"wall","at":[396,160],"scale":2,"yaw":1},
+    {"id":"wall","at":[396,224],"variant":"glass","scale":2,"yaw":1},
+    {"id":"wall","at":[396,288],"scale":2,"yaw":1},
+    {"id":"hangar","at":[153,160],"scale":2},
+    {"id":"relay","at":[310,167],"scale":2},
+    {"id":"bastion","at":[162,279],"scale":2},
+    {"id":"ranger","at":[265,284],"variant":"energy","yaw":1},
+    {"id":"scout","at":[309,265],"scale":2,"yaw":1},
+    {"id":"pine","at":[36,160],"variant":"fir","scale":2},
+    {"id":"pine","at":[44,227]},
+    {"id":"erratic","at":[42,272],"variant":"flat"},
+    {"id":"pine","at":[433,306],"variant":"young","scale":2}
+  ]
+}

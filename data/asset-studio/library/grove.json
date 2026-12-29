@@ -1,0 +1,94 @@
+{
+  "schema": "studio-plan/1",
+  "version": 1,
+  "seed": 431,
+  "focus": [256, 256],
+  "reserved": [[224, 0, 288, 512]],
+  "terrain": {
+    "cell": 16,
+    "legend": {
+      "A": [140, "rock"], "B": [140, "grass"], "C": [132, "rock"],
+      "D": [121, "grass"], "E": [121, "rock"],
+      "H": [110, "grass"], "F": [110, "rock"],
+      "N": [100, "grass"], "M": [100, "rock"],
+      "h": [90, "grass"], "k": [90, "rock"],
+      "g": [80, "grass"], "p": [80, "natural"], "r": [80, "rock"],
+      "f": [76, "grass"], "s": [76, "sand"],
+      "b": [72, "sand"], "u": [72, "rock"],
+      "t": [68, "sand"], "v": [68, "rock"], "w": [65, "sand"]
+    },
+    "rows": [
+      "hhNNMFFFFMhgggprrggghhNMMkhgfsbb",
+      "hNMFEECCCCFhggprrpghMFFEEFhgsbtb",
+      "NMFECABAAACMkgprrpgEDEEEDDkgfbtt",
+      "HFABBAAAAABEkggrrrgEEEEEEDMfsbtw",
+      "FCAABAAAAAADDggrrpgEDEEEEEMssbtw",
+      "ECAAAAAABAADDrprrpgEEEEEDDMfsbtw",
+      "CEAAAAAAAABDDgprrpgEEEEEDEssssbt",
+      "FCAAAAAAAAADkgprrpgDEEEEDEssssbt",
+      "FEAAABAAAAAEMgprrrgEEEDEEEssssbt",
+      "HEBAAAAAAAAFkgprrrgMFFFFkgssssbt",
+      "NFABAAABAABMgrgrrpgghMkgggghMNNh",
+      "NHHFCEECFEEMkggrrpgghgfsNNNNNNNh",
+      "HHHHHHHHHHHHHggrrpgggsbuNNNNNNNh",
+      "HHHHHHHHHHHHHgprrpgfsbtbNNNNNNMh",
+      "HHHHHHHHHHHHHrprrpgsbtvvkhNNNNhh",
+      "HHHHHHHHHHHHHgprrpgsbtttvhhMNNhh",
+      "NHHHHHHHHHHFkgprrrgrbtttthhMNhgg",
+      "NNNHFFFHHFMhggprrrgubttttbgghhgg",
+      "NNNNNMMMNNhhgggrrpgsbttttuggggff",
+      "hNMMNNMMNNNhhggrrpgsbttttbfgffss",
+      "hNMMMMMMNNNhhggrrpgfbttttbsfsbbt",
+      "hNMMMMMMNNNhhgprrpggsttttubbttww",
+      "hNMMMNMNNNhhggrrrpggfsbttbttwwtb",
+      "hNNMMMMMNNhhggprrpgghgfsbbbbwtbs",
+      "hhMMMMMMNNhhggprrpgghhggbbbbbtbf",
+      "ghNMMMNMNhhggggrrpgghhhgbubbttbs",
+      "ghhNNNNNhhhggggrrpgghhhgfsutwtbs",
+      "ggghhhhhhhhgggprrpghhhhhgsbtwwtb",
+      "ggghhhhhhhggggprrrghhhhhhgsbtwwt",
+      "gggghhhgggggggprrpghhhhhhggsbttw",
+      "ggggggggggggggprrpghhhhhhgggsbtt",
+      "gggggggggggggggrrpggghhhhgggfsbt"
+    ]
+  },
+  "placements": [
+    {"id": "wall", "variant": "slit", "at": [94, 217], "scale": 2, "yaw": 2},
+    {"id": "tower", "variant": "array", "at": [158, 206]},
+    {"id": "crag", "at": [38, 52], "scale": 3},
+    {"id": "crag", "variant": "weathered", "at": [36, 311], "scale": 2, "yaw": 3},
+    {"id": "crag", "at": [310, 45], "scale": 2, "yaw": 1},
+    {"id": "bank", "variant": "shingle", "at": [418, 104], "yaw": 3},
+    {"id": "bank", "at": [336, 243], "scale": 2, "yaw": 1},
+    {"id": "bank", "variant": "basalt", "at": [393, 380], "yaw": 2},
+    {"id": "pine", "variant": "fir", "at": [179, 76]},
+    {"id": "pine", "variant": "fir", "scale": 2, "at": [420, 177]},
+    {"id": "pine", "at": [390, 188]}
+  ],
+  "scatter": [
+    {
+      "bounds": [292, 160, 480, 480],
+      "count": 5,
+      "surfaces": ["sand", "grass", "rock"],
+      "choices": [
+        {"id": "erratic", "variant": "flat", "weight": 3},
+        {"id": "erratic", "variant": "split", "weight": 4},
+        {"id": "erratic", "weight": 2},
+        {"id": "crag", "variant": "weathered", "weight": 2}
+      ]
+    },
+    {
+      "bounds": [32, 184, 219, 480],
+      "count": 8,
+      "surfaces": ["grass"],
+      "choices": [
+        {"id": "pine", "weight": 4},
+        {"id": "pine", "variant": "fir", "weight": 4},
+        {"id": "pine", "variant": "young", "scale": 2, "weight": 3},
+        {"id": "pine", "scale": 2, "weight": 3},
+        {"id": "pine", "variant": "young", "weight": 2},
+        {"id": "windfall", "variant": "snag", "weight": 1}
+      ]
+    }
+  ]
+}
