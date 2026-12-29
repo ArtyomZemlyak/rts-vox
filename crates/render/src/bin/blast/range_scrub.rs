@@ -324,6 +324,20 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                 if roll(seed, 1) > chance {
                     continue;
                 }
+                // An oblique 14 x 6 m band crosses several original colonies.
+                // Thin whole families before placing children so the same gaps
+                // survive in the near mesh and in the distant root shadow.
+                let along = (3 * u + 4 * v).div_euclid(10);
+                let across = (4 * u - 3 * v).div_euclid(4)
+                    + ((site.clump - 0.5) * 54.).round() as i32;
+                let band = range_fringes::patch(along, across, 72, [83, 137]);
+                let shelter = 0.66 * band + 0.19 * site.clump + 0.10 * site.cover
+                    + 0.05 * site.edge + 0.12 * (wet - 0.22);
+                let t = ((shelter - 0.26) / 0.40).clamp(0., 1.);
+                let fill = t * t * (3. - 2. * t);
+                if roll(seed, 52) > 0.10 + 0.90 * fill {
+                    continue;
+                }
                 let x = u - PITCH / 2 + (seed % PITCH as u32) as i32;
                 let z = v - PITCH / 2 + ((seed >> 8) % PITCH as u32) as i32;
                 let drift = Vec2::from_angle(roll(seed, 7) * std::f32::consts::TAU);
@@ -348,7 +362,7 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                         continue;
                     }
                     let size = (3.3 + 4.2 * roll(s, 14) + 1.6 * wet + 2.5 * mass)
-                        * (1. - 0.018 * len);
+                        * (1. - 0.018 * len) * (0.71 + 0.29 * fill);
                     if plant(px, pz, size, s) {
                         used += 1;
                         if used == BUNCH_LIMIT {
