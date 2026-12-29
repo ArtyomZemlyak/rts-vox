@@ -127,8 +127,21 @@ struct Tree {
     spread: f32,
 }
 
+// The 1024 px atlas has four columns of independent trees. At level 7
+// each silhouette still has a calibrated 2 x 4 footprint. At 8 it only
+// has one column and from 9 on a single texel includes several trees.
+// Bound just the Woods sampler. Forward, depth and directional passes
+// continue to use the same coverage mask and linear mip interpolation.
+fn keep_crown_charts(atlas: &mut Image) {
+    if let bevy::image::ImageSampler::Descriptor(sampler) = &mut atlas.sampler {
+        const LAST: u32 = (1024_u32 / (4 * 2)).ilog2();
+        sampler.lod_max_clamp = sampler.lod_max_clamp.min(LAST as f32);
+    }
+}
+
 enum CrownSite<'a> {
     Stock,
+    Planted(f32),
     Scattered(f32),
     Exterior(&'a render::ground_survey::GroundSurvey, f32),
 }
@@ -148,10 +161,10 @@ impl Tree {
     }
 
     fn emit(&self, geo: &mut grass::TileGeometry, scattered: bool) {
-        let site = if scattered && self.planted_width.is_none() {
-            CrownSite::Scattered(self.spread)
-        } else {
-            CrownSite::Stock
+        let site = match self.planted_width {
+            Some(width) => CrownSite::Planted(width),
+            None if scattered => CrownSite::Scattered(self.spread),
+            None => CrownSite::Stock,
         };
         Self::silhouette(geo, self.root, self.height, self.seed, site)
     }
@@ -168,15 +181,18 @@ impl Tree {
         } else {
             pine_variation(x, z)
         };
-        let px = x as f32 + 0.5 + var.jitter_xz.x;
-        let pz = z as f32 + 0.5 + var.jitter_xz.y;
+        // Authored trunks already use the box centre in spawn_elevated_tree
+        // and eval_planted_tree_standing. Only lattice roots use cell centres.
+        let centre = if matches!(site, CrownSite::Planted(_)) { 0. } else { 0.5 };
+        let px = x as f32 + centre + var.jitter_xz.x;
+        let pz = z as f32 + centre + var.jitter_xz.y;
         let (floor, spread, tint) = match site {
             CrownSite::Exterior(surface, wet) => {
                 let Some((h, _)) = surface.exterior_surface(px,pz) else {return;};
                 let tint = Vec3::new(0.87,0.83,0.58).lerp(Vec3::new(0.54,0.73,0.65),wet);
                 (h,1.08+0.29*wet,tint)
             },
-            CrownSite::Scattered(_) | CrownSite::Stock => {
+            CrownSite::Planted(_) | CrownSite::Scattered(_) | CrownSite::Stock => {
                 (y as f32, 1., Vec3::new(0.68, 0.79, 0.69))
             }
         };
@@ -185,6 +201,12 @@ impl Tree {
             CrownSite::Scattered(scale) => {
                 let (w, h) = range_fringes::crown::forest_card(height, &var);
                 (w * scale, h)
+            }
+            CrownSite::Planted(w) => {
+                // Preserve the authored crown diameter, including Studio scale.
+                // The mature height limit is shared with planted_species.
+                let (_, h) = range_fringes::crown::dimensions(height, 1., &var);
+                (w * var.width_scale, h)
             }
             _ => range_fringes::crown::dimensions(height, spread, &var),
         };
@@ -674,6 +696,7 @@ pub(super) fn publish(
             },
             true,
         );
+        keep_crown_charts(&mut atlas);
         if render::gas::water_rays::requested() {
             atlas.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
         }
@@ -1109,6 +1132,43 @@ mod tests {
     }
 
     #[test]
+    fn canopy_planted_cards_share_the_mesh_centre_and_authored_width() {
+        for i in 0..8 {
+            let (x, z) = (421 + i as i32 * 27, 362);
+            let v = pine_variation(x, z);
+            let pivot = root_pivots()[i].x;
+            let tree = Tree {
+                key: [-x, -z],
+                root: [x, 80, z],
+                height: 56,
+                stem_height: Some(22),
+                seed: (i as u32) << 18,
+                is_standing: true,
+                visible: true,
+                elevated: None,
+                planted_width: None,
+                spread: 0.79,
+            };
+            for width in [12., 30., 60.] {
+                let t = Tree { planted_width: Some(width), ..tree };
+                for scattered in [false, true] {
+                    let mut geo = grass::TileGeometry::default();
+                    t.emit(&mut geo, scattered);
+                    assert_eq!(geo.triangle_count(), 10);
+                    for j in [0, 4, 8] {
+                        let a = Vec3::from_array(geo.positions[j]);
+                        let b = Vec3::from_array(geo.positions[j + 1]);
+                        let centre = a.lerp(b, pivot);
+                        assert!((centre.x - (x as f32 + v.jitter_xz.x)).abs() < 0.001);
+                        assert!((centre.z - (z as f32 + v.jitter_xz.y)).abs() < 0.001);
+                        assert!((a.distance(b) - 1.1 * width * v.width_scale).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn canopy_height_retains_tall_scattered_pines_at_the_mesh_handoff() {
         // A 6.5 m tree on the proving ground reaches 8.32 m in its stand.
         // Measure the crown along its own tilted stem.
@@ -1148,6 +1208,23 @@ mod tests {
         assert!((length(&tree, false) - 0.65 - 35. * single.height_scale).abs() < 0.002);
         tree.planted_width = Some(21.);
         assert_eq!(length(&tree, true), length(&tree, false));
+    }
+
+    #[test]
+    fn canopy_sampler_stops_at_the_last_calibrated_two_column_chart() {
+        use bevy::image::ImageSampler;
+        let mut atlas = Image::default();
+        atlas.sampler = ImageSampler::Descriptor(Default::default());
+        keep_crown_charts(&mut atlas);
+        let ImageSampler::Descriptor(sampler) = &mut atlas.sampler else { panic!() };
+        assert_eq!(sampler.lod_min_clamp, 0.);
+        assert_eq!(sampler.lod_max_clamp, 7.);
+        let side = 1024 >> sampler.lod_max_clamp as u32;
+        assert_eq!((side / 4, side / 2), (2, 4));
+        sampler.lod_max_clamp = 6.;
+        keep_crown_charts(&mut atlas);
+        let ImageSampler::Descriptor(sampler) = &atlas.sampler else { panic!() };
+        assert_eq!(sampler.lod_max_clamp, 6.);
     }
 
     #[test]
