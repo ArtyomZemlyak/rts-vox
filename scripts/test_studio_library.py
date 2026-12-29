@@ -282,6 +282,25 @@ class LibraryModels(unittest.TestCase):
                     todo.extend(ridge.pop(todo.pop(), ()))
                 self.assertTrue(any(p[1] > .90 for p in ridge))
 
+    def test_crag_stack_joints_have_no_flared_lips(self):
+        # Contact area cannot detect a knife edge just above the bearing.
+        # Inspect geometric normals before smoothing, in the owner's unit box.
+        for name in world_kit.crags.NAMES:
+            vertices = world_kit.crags.vertices(name)
+            for i in range(0, len(vertices), 3):
+                a, b, c = vertices[i:i+3]
+                lo, hi = min(a[1], b[1], c[1]), max(a[1], b[1], c[1])
+                if lo == hi:
+                    continue
+                u = [b[j]-a[j] for j in range(3)]
+                v = [c[j]-a[j] for j in range(3)]
+                n = [u[j-2]*v[j-1] - u[j-1]*v[j-2] for j in range(3)]
+                ny = n[1] / sum(q*q for q in n)**.5
+                if lo == 0:
+                    self.assertGreater(ny, -.30, (name, i))
+                if hi == 1 and name.startswith(("crag_bed_", "crag_blade_")):
+                    self.assertLess(abs(ny), .50, (name, i))
+
     def test_crag_monolith_bears_on_the_actual_faces_in_each_stack(self):
         # Support is the intersection of the two coplanar triangulations.
         # Overlapping physical boxes alone allow a large hollow under a cap.
