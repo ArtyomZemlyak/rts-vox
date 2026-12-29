@@ -8606,7 +8606,7 @@ impl BlastRange {
             .chain(std::iter::once(&gun))
             .map(|u| motion_tuning::values(&u.motion))
             .collect();
-        let mut water = water::Water::new();
+        let mut water = water::Water::for_layout(layout.as_ref());
         if init != SceneInit::Published {
             water.seed(&world, layout.as_ref());
         }
@@ -11293,7 +11293,7 @@ impl BlastRange {
         if water {
             r.water.load_legacy(&mut s, r.size)?;
         } else {
-            r.water = water::Water::new();
+            r.water = water::Water::for_layout(r.layout.as_ref());
         }
         if upheaval {
             r.upheaval.load(&mut s, r.size, upheaval_scaled)?;

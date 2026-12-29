@@ -291,6 +291,16 @@ impl Water {
         self.wake(p);
         true
     }
+    /// Use the immutable map, never a frame's water count, to choose the
+    /// volume allowance. Ordinary worlds keep identical flow limits and hashes.
+    pub(super) fn for_layout(layout: Option<&modding::range::RangeLayout>) -> Self {
+        let mut water = Self::new();
+        if layout.is_some_and(|m| m.authored_water_cells() > water.tuning.max_cells as u64) {
+            water.tuning.max_cells = water.tuning.max_authored_cells;
+        }
+        water
+    }
+
     pub fn seed(&mut self, w: &World, layout: Option<&modding::range::RangeLayout>) {
         let Some(l) = layout else {
             return;
@@ -1083,6 +1093,36 @@ mod pressure_regressions {
             }
         }
     }
+    #[test]
+    fn authored_water_class_survives_restoring_a_large_basin_with_fixed_tick_cost() {
+        use modding::range::{RangeBlock, RangeLayout};
+        let world = World::new(128, 64, 128, 65536, Box::new(Floor));
+        let mut map = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        let old = Water::new().tuning;
+        map.blocks = vec![RangeBlock {
+            min: [8, 4, 8], max: [104, 36, 104], material: MATERIAL,
+        }];
+        assert!(map.authored_water_cells() > old.max_cells as u64);
+        let mut water = Water::for_layout(Some(&map));
+        assert_eq!(water.tuning.checks_per_tick, old.checks_per_tick);
+        assert_eq!(water.tuning.transfers_per_tick, old.transfers_per_tick);
+        water.seed(&world, Some(&map));
+        assert_eq!(water.cells.len(), 96 * 32 * 96);
+        assert_eq!(water.initial, map.authored_water_cells() * u64::from(old.units_per_voxel));
+        let mut saved = Blob::new();
+        water.save_legacy(&mut saved);
+        let mut restored = Water::for_layout(Some(&map));
+        let size = [128, 64, 128];
+        restored.load_legacy(&mut Scan::new(&saved.v), size).unwrap();
+        let mut again = Blob::new();
+        restored.save_legacy(&mut again);
+        assert!(saved.v == again.v, "water or wake order changed on restore");
+        map.blocks[0].max = [72, 36, 72];
+        let mut smaller = Water::for_layout(Some(&map));
+        assert_eq!(smaller.tuning.max_cells, old.max_cells);
+        assert!(smaller.load_legacy(&mut Scan::new(&saved.v), size).is_none());
+    }
+
     #[test]
     fn authored_water_keeps_last_writer_and_original_wake_order() {
         use modding::range::{RangeBlock, RangeLayout};

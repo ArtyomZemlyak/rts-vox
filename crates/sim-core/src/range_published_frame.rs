@@ -1250,7 +1250,7 @@ impl BlastRange {
 
         if frame.water_idle {
             if !self.water.is_empty() || self.water.has_state() || self.water.revision() != 0 {
-                self.water = water::Water::new();
+                self.water = water::Water::for_layout(self.layout.as_ref());
             }
             self.water.vapor_events.clear();
             self.water.wet_changed.clear();

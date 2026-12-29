@@ -20,6 +20,10 @@ pub struct Tuning {
     pub max_flow: u32,
     pub max_cell_units: u32,
     pub max_cells: usize,
+    /// Larger maps opt in by authoring more water than the ordinary class.
+    /// Zero (including old configs) uses the ordinary class for every map.
+    #[serde(default)]
+    pub max_authored_cells: usize,
     pub checks_per_tick: usize,
     pub transfers_per_tick: usize,
     pub displacement_reach: u32,
@@ -59,7 +63,10 @@ impl Tuning {
         Self::from_ron(include_str!("../../../data/range-water.ron")).expect("water tuning")
     }
     pub fn from_ron(text: &str) -> Result<Self, String> {
-        let t: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        let mut t: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        if t.max_authored_cells == 0 {
+            t.max_authored_cells = t.max_cells;
+        }
         if !(16..=4096).contains(&t.units_per_voxel)
             || !(1024..=131072).contains(&t.motion.checks_per_tick)
             || !(1..=512).contains(&t.motion.column_cells)
@@ -71,6 +78,7 @@ impl Tuning {
             || !(1..=t.units_per_voxel * 4).contains(&t.max_flow)
             || !(t.units_per_voxel * 2..=1_000_000).contains(&t.max_cell_units)
             || !(64..=524288).contains(&t.max_cells)
+            || !(t.max_cells..=1_048_576).contains(&t.max_authored_cells)
             || !(1..=65536).contains(&t.checks_per_tick)
             || !(1..=8192).contains(&t.transfers_per_tick)
             || !(1..=16).contains(&t.displacement_reach)
@@ -110,6 +118,16 @@ fn default_capillary_units() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn authoring_class_is_optional_and_cannot_lower_the_flow_cap() {
+        let stock = include_str!("../../../data/range-water.ron");
+        let old = stock.replace("max_authored_cells:1048576,", "");
+        let default = Tuning::from_ron(&old).unwrap();
+        assert_eq!(default.max_authored_cells, default.max_cells);
+        for bad in ["1", "262143", "1048577"] {
+            assert!(Tuning::from_ron(&stock.replace("1048576", bad)).is_err());
+        }
+    }
     #[test]
     fn capillary_limits_are_optional_bounded_and_can_be_disabled() {
         let stock = include_str!("../../../data/range-water.ron");
