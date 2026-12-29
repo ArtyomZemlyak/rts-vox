@@ -27,22 +27,24 @@ _PROFILES = {
 }
 NAMES = tuple(f"crag_{kind}_q{turn}" for kind in _PROFILES for turn in range(4))
 
-# Main joint stations, bedding direction, and height of the saddle. Lower
-# members retain a real horizontal bearing under the next physical block.
+# Joint stations, lean, and saddle height. Keep mating surfaces broad and
+# approximately concentric. Only exposed crowns have a split skyline.
 _STRATA = {
-    "bed": ((2, 10), (.68, .32), 1.),
-    "blade": ((5, 13), (.31, -.69), 1.),
-    "cap": ((2, 10), (.65, .35), .73),
-    "chip": ((5, 13), (-.57, .43), .58),
+    "bed": ((2, 10), (.34, -.60), 1.),
+    "blade": ((5, 13), (.28, -.70), 1.),
+    "cap": ((2, 10), (.35, -.55), .82),
+    "chip": ((5, 13), (-.57, .43), .78),
 }
 
 _FRACTURE = (.23, .18, .94, .12, .36, .87, .31, .46,
              .14, .42, .73, .31, .26, .91, .23, .52)
 
+_GRANITE = 0xC8C5C2
+
 
 def _core(y, strike):
     dx, dz = strike
-    return .5 + .21*dx*(y-.36), y, .5 + .21*dz*(y-.36)
+    return .5 + .105*dx*(y-.36), y, .5 + .105*dz*(y-.36)
 
 
 def _point(x, z, y, radius, strike):
@@ -63,28 +65,44 @@ def _top_uv(point, strike):
     return .87*(x-cx), .87*(z-cz)
 
 
-def _rib(x, z, crest, joint, strike, saddle, f):
-    # The bedding plane dips independently of the broken skyline. An incised
-    # seam at its lower edge, a projecting lip, then the steep scarp. Each wall
-    # reaches its physical extent at either the toe or lip, never by clipping.
+def _rib(profile, x, z, crest, joint, strike, f):
+    # The outermost point migrates up the wall along strike. A fracture
+    # cuts several faces vertically instead of wrapping a ledge around
+    # the entire owner. Keep every rib strictly ordered in its radial plane.
     dx, dz = strike
     along = .5 + dx*(x-.5) + dz*(z-.5)
-    shoulder = .51 + .35*crest + .05*f - .135*joint
-    lip = shoulder*(.38 + .42*along)
-    seam = lip - .035 - .055*f
-    if saddle == 1:
-        peak, width = 1., .44 + .44*crest
+    edge = x in (0, 1) or z in (0, 1)
+    if profile in ("bed", "blade"):
+        foot = (.972 if profile == "bed" else .836) - .035*f - .039*joint
+        toe = .997 - .115*along - .106*joint
+        face = .901 + .089*along - .21*joint - .048*f
+        ridge = .816 + .163*along + .018*crest - .21*joint
+        if edge:
+            if along < .45:
+                toe = 1.
+            else:
+                ridge = 1.
+        # A short bevel terminates the wall at a nearly full bearing.
+        # Its height varies independently on either side of the joint.
+        rings = ((0., foot, .935),
+                 (.045 + .17*f, toe, .96),
+                 (.29 + .19*along + .085*crest, face, .985),
+                 (.59 + .25*crest - .09*joint, ridge, .995),
+                 (.955 + .033*crest - .12*joint, .824 + .077*along - .068*joint, .99),
+                 (1., .765 + .047*crest - .035*joint, .98))
     else:
-        peak, width = .60 + .40*crest - .13*joint, .41 + .31*crest
-    # Elevation, distance from core, ambient value. The toe recedes on
-    # the tall side, reversing the lean at the chipped edge of the crest.
-    rings = ((0., .96-.12*crest-.06*joint, .79),
-             (seam*(.32+.19*f), 1-.11*max(0, 2*crest-1)-.07*joint, .91),
-             (seam, .95-.045*f-.19*joint, .79-.08*f),
-             (lip, 1-.135*max(0, 1-2*crest)-.16*joint, .98),
-             (shoulder, .80+.19*crest-.30*joint, 1.),
-             (peak, width-.19*joint, 1.))
-    return [(_point(x, z, y, radius, strike), value*(1-.24*joint))
+        # A low toe gives way to a slanted scarp and two uneven crests.
+        # The upper section recedes on all sides, including the cleft.
+        peak = .672 + .328*crest - .164*joint
+        foot = (.88 if profile == "cap" else .944) - .032*f - .025*joint
+        toe = 1. if edge else .89 + .062*crest - .055*joint
+        rings = ((0., foot, .935),
+                 (peak*(.07 + .11*f), toe, .958),
+                 (peak*(.23 + .16*along), .874 + .088*crest - .08*joint, .973),
+                 (peak*(.53 + .17*f), .84 + .114*crest - .105*joint, .99),
+                 (peak*(.79 + .14*along), .743 + .17*crest - .15*joint, .98),
+                 (peak, .451 + .22*crest - .13*joint, 1.))
+    return [(_point(x, z, y, radius, strike), value*(1-.115*joint))
             for y, radius, value in rings]
 
 
@@ -95,7 +113,7 @@ def vertices(name):
     _, profile, turn = name.split("_")
     outline = _PROFILES[profile]
     cuts, strike, saddle = _STRATA[profile]
-    ribs = [_rib(u/100, v/100, crest/100, i in cuts, strike, saddle, _FRACTURE[i])
+    ribs = [_rib(profile, u/100, v/100, crest/100, i in cuts, strike, _FRACTURE[i])
             for i, (u, v, crest) in enumerate(outline)]
     # Three full texture wraps. Measure the broken faces at several heights
     # so the stone grain continues into the fissures and closes at the seam.
@@ -111,18 +129,18 @@ def vertices(name):
     for i, left in enumerate(ribs):
         right = ribs[(i+1) % len(ribs)]
         f = _FRACTURE[i]
-        tint = shade(0xE4E0D9, 1-.11*f, .46-f)
+        tint = shade(_GRANITE, 1-.05*f, .27*(.46-f))
         for k in range(len(left)-1):
             face = (left[k], left[k+1], right[k+1], right[k])
             tex = tuple((uv[j], dip[j]-.81*p[1]) for j, (p, _) in zip(
                 (i, i, i+1, i+1), face, strict=True))
             quad(out, *(p for p, _ in face), tint, uvs=tex,
                  colors=tuple(shade(tint, v) for _, v in face))
-        crown = (left[-1], (_core(saddle, strike), .96 if saddle == 1 else .77), right[-1])
+        crown = (left[-1], (_core(saddle, strike), .98 if saddle == 1 else .91), right[-1])
         triangle(out, *(p for p, _ in crown), tint,
                  uvs=tuple(_top_uv(p, strike) for p, _ in crown),
-                 colors=tuple(shade(0xEAE6DA, v) for _, v in crown))
-        triangle(out, left[0][0], right[0][0], _core(0, strike), 0x877D74)
+                 colors=tuple(shade(_GRANITE, v) for _, v in crown))
+        triangle(out, left[0][0], right[0][0], _core(0, strike), 0xADA9A6)
     weld_normals(out, crease_cos=.945)
     # Studio embeds q0 and rotates it at placement. Rotate the finished
     # shell here too, so the grain on the exposed summit turns with it.

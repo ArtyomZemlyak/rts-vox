@@ -282,6 +282,55 @@ class LibraryModels(unittest.TestCase):
                     todo.extend(ridge.pop(todo.pop(), ()))
                 self.assertTrue(any(p[1] > .90 for p in ridge))
 
+    def test_crag_monolith_bears_on_the_actual_faces_in_each_stack(self):
+        # Support is the intersection of the two coplanar triangulations.
+        # Overlapping physical boxes alone allow a large hollow under a cap.
+        def turn(a, b, p):
+            return (b[0]-a[0])*(p[1]-a[1]) - (b[1]-a[1])*(p[0]-a[0])
+
+        def area(poly):
+            return abs(sum(turn((0, 0), a, b)
+                           for a, b in zip(poly, poly[1:] + poly[:1]))) / 2
+
+        def contact(poly, triangle):
+            for a, b in zip(triangle, triangle[1:] + triangle[:1]):
+                clipped = []
+                for c, d in zip(poly, poly[1:] + poly[:1]):
+                    u, v = turn(a, b, c), turn(a, b, d)
+                    if u >= 0:
+                        clipped.append(c)
+                    if (u >= 0) != (v >= 0):
+                        clipped.append(tuple(x+(y-x)*u/(u-v) for x, y in zip(c, d)))
+                poly = clipped
+            return area(poly)
+
+        def plane(part, height):
+            lo, hi = part["min"], part["max"]
+            vertices = world_kit.crags.vertices(part["owner"])
+            self.assertLessEqual(len(vertices) // 3, 512)
+            for i in range(0, len(vertices), 3):
+                face = vertices[i:i+3]
+                if all(p[1] == height for p in face):
+                    tri = [tuple(lo[j] + p[j]*(hi[j]-lo[j]) for j in (0, 2)) for p in face]
+                    if turn(*tri) < 0:
+                        tri.reverse()
+                    yield tri
+
+        parts = models.source("crag", "default")["parts"]
+        joints = 0
+        for upper in parts:
+            if upper["min"][1] == 0:
+                continue
+            foot = list(plane(upper, 0))
+            bearings = [t for part in parts if part["max"][1] == upper["min"][1]
+                        for t in plane(part, 1)]
+            supported = sum(contact(a, b) for a in foot for b in bearings)
+            total = sum(map(area, foot))
+            self.assertGreater(supported, 0.90 * total, upper["owner"])
+            self.assertLessEqual(supported, total + 1e-6)
+            joints += 1
+        self.assertEqual(joints, 6)
+
     def test_crag_owners_follow_yaw_and_bind_ferrite(self):
         for key, variant in (("crag", "ore"), ("erratic", "split")):
             original = lib.model(key, variant)["parts"]
