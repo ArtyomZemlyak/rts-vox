@@ -4,9 +4,9 @@ $launcher = Join-Path $PSScriptRoot 'play-range.ps1'
 $initialBackend = $env:WGPU_BACKEND
 $limits = '--fps-limit 60 --compute-workers 1 --physics-workers 1 --nav-workers 1'
 $rail = '--scene data/range-rail-frontline.ron --skip-menu --drive'
-function Assert-LaunchArguments([hashtable]$Options, [string]$Expected) {
+function Assert-LaunchArguments([hashtable]$Options, [string]$Expected, [string]$Exe='blast.exe') {
     $line = @(& $launcher @Options -ShowCommand)
-    if ($line.Count -ne 1 -or $line[0] -cne ".\target\release\blast.exe $Expected") {
+    if ($line.Count -ne 1 -or $line[0] -cne ".\target\release\$Exe $Expected") {
         throw "Expected $Expected, got $line"
     }
 }
@@ -38,9 +38,76 @@ Assert-LaunchArguments @{Rail=$true;Battle=$true;Zone=2} "$rail --start-battle -
 Assert-LaunchArguments @{Rail=$true;Zone=3;PathTracing=$true} "$rail --zone 3 --path-tracing $limits"
 Assert-LaunchArguments @{ProvingGround=$true;Zone=7} ('--weapon energy --chassis tank --range "data/range-proving-ground-v2.ron" --drive --skip-menu --zone 7 ' + $limits)
 Assert-LaunchArguments @{ProvingGround=$true;Zone=7;PathTracing=$true} ('--weapon energy --chassis tank --range "data/range-proving-ground-v2.ron" --drive --skip-menu --zone 7 --path-tracing ' + $limits)
-Assert-LaunchArguments @{Caldera=$true} '--range data/range-caldera.ron --skip-menu --start-battle --drive --realtime --zoom 2.45'
-Assert-LaunchArguments @{LayoutPath='dir with space/map.ron'} '--weapon energy --chassis tank --range "dir with space/map.ron" --drive'
-Assert-LaunchArguments @{} '--weapon energy --chassis tank --range "data/range-km.ron" --drive'
+Assert-LaunchRejection @{PathTracing=$true;PathControl=$true} 'Choose either'
+Assert-LaunchArguments @{ProvingGround=$true;Zone=7;PathControl=$true} ('--weapon energy --chassis tank --range "data/range-proving-ground-v2.ron" --drive --skip-menu --zone 7 ' + $limits)
+
+# Keep the developer's real release directory out of timestamp-dependent tests.
+function Test-RangeLaunchSelection {
+    $fixture = Join-Path ([IO.Path]::GetTempPath()) ('rts launch ' + [Guid]::NewGuid().ToString('N'))
+    $scripts = Join-Path $fixture 'scripts'
+    $target = Join-Path $fixture 'target'
+    $release = Join-Path $target 'release'
+    $output = Join-Path $fixture 'out'
+    $logs = Join-Path $output 'launch-logs'
+    $primary = Join-Path $release 'blast.exe'
+    $staged = Join-Path $release 'blast-staged.exe'
+    $hot = Join-Path $release 'blast-hot.exe'
+    $launcher = Join-Path $scripts 'play-range.ps1'
+    $normal = '--weapon energy --chassis tank --range "data/range-km.ron" --drive'
+    $priorPT = $env:RTS_VOX_PT
+    $calls = [Collections.Generic.List[string]]::new()
+    # Stub only in this function's scope. There is no executable in the fixture.
+    function Start-Process {
+        param($FilePath,$WorkingDirectory,$WindowStyle,$ArgumentList,$RedirectStandardOutput,$RedirectStandardError)
+        if ($WorkingDirectory -cne $fixture -or $env:WGPU_BACKEND -cne 'vulkan') { throw 'Wrong launch context' }
+        $calls.Add(('{0}|{1}|{2}' -f [IO.Path]::GetFileName($FilePath), $env:RTS_VOX_PT, ($ArgumentList -join ' ')))
+    }
+    New-Item -ItemType Directory -Path $fixture -ErrorAction Stop | Out-Null
+    try {
+        [void][IO.Directory]::CreateDirectory($scripts)
+        [void][IO.Directory]::CreateDirectory($release)
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'play-range.ps1') -Destination $launcher
+        Assert-LaunchArguments @{Caldera=$true} '--range data/range-caldera.ron --skip-menu --start-battle --drive --realtime --zoom 2.45'
+        Assert-LaunchArguments @{LayoutPath='dir with space/map.ron'} '--weapon energy --chassis tank --range "dir with space/map.ron" --drive'
+        Assert-LaunchArguments @{} '--weapon energy --chassis tank --range "data/range-km.ron" --drive'
+        $date = [DateTime]::UtcNow.AddHours(-2)
+        [IO.File]::WriteAllText($staged, 'fixture')
+        [IO.File]::SetLastWriteTimeUtc($staged, $date)
+        Assert-LaunchArguments @{} $normal # absent primary needs a build
+        [IO.File]::WriteAllText($primary, 'fixture')
+        [IO.File]::SetLastWriteTimeUtc($primary, $date.AddMinutes(1))
+        Assert-LaunchArguments @{} $normal # stale staged
+        [IO.File]::SetLastWriteTimeUtc($staged, $date.AddMinutes(1))
+        Assert-LaunchArguments @{} $normal # tied timestamps prefer primary
+        [IO.File]::SetLastWriteTimeUtc($staged, $date.AddMinutes(2))
+        Assert-LaunchArguments @{} $normal 'blast-staged.exe'
+        [IO.File]::WriteAllText($hot, 'fixture')
+        [IO.File]::SetLastWriteTimeUtc($hot, $date.AddMinutes(3))
+        Assert-LaunchArguments @{} $normal 'blast-hot.exe'
+        Assert-LaunchArguments @{Build=$true} $normal
+        Assert-LaunchArguments @{Classic=$true} $normal
+        Assert-LaunchArguments @{PathControl=$true} "$normal $limits"
+        Assert-LaunchArguments @{PathTracing=$true} "$normal --path-tracing $limits"
+        Assert-LaunchArguments @{Rail=$true} "$rail --zone 1 $limits"
+        if ($calls.Count -or (Test-Path -LiteralPath $output)) { throw 'Preview started the game or wrote logs' }
+        $env:RTS_VOX_PT = '1'
+        & $launcher | Out-Null
+        & $launcher -PathControl | Out-Null
+        & $launcher -PathTracing | Out-Null
+        $expected = @("blast-hot.exe|1|$normal", "blast.exe|0|$normal $limits", "blast.exe|0|$normal --path-tracing $limits")
+        if (($calls -join ';') -cne ($expected -join ';')) { throw "Launch mismatch: $calls" }
+        if ($env:RTS_VOX_PT -cne '1' -or $env:WGPU_BACKEND -cne $initialBackend) { throw 'Launcher leaked process settings' }
+    } finally {
+        $env:RTS_VOX_PT = $priorPT
+        foreach ($file in $primary,$staged,$hot,$launcher) {
+            if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
+        }
+        foreach ($dir in $logs,$output,$release,$target,$scripts,$fixture) {
+            if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir, $false) }
+        }
+    }
+}
+Test-RangeLaunchSelection
 Assert-LaunchRejection @{Rail=$true;Zone=4} 'zones 1 to 3'
 Assert-LaunchRejection @{Expedition=$true;Zone=2} 'own opening camera'
 Assert-LaunchRejection @{Expedition=$true;Battle=$true} 'own opening camera'
@@ -108,6 +175,12 @@ try {
     [IO.Directory]::Delete($probe, $false)
 }
 if ($env:OS -eq 'Windows_NT') {
+    $entry = Join-Path $PSScriptRoot 'play-range.cmd'
+    $line = @(& $entry -PathControl -ShowCommand)
+    $expected = '.\target\release\blast.exe --weapon energy --chassis tank --range "data/range-km.ron" --drive ' + $limits
+    if ($LASTEXITCODE -ne 0 -or $line.Count -ne 1 -or $line[0] -cne $expected) {
+        throw "Control shortcut preview failed: $line"
+    }
     $quarry = Join-Path $PSScriptRoot 'play-rt.cmd'
     $line = @(& $quarry -ShowCommand)
     $expected = '.\target\release\blast.exe --weapon energy --chassis tank --range "data/range-proving-ground-v2.ron" --drive --skip-menu --zone 7 --path-tracing ' + $limits

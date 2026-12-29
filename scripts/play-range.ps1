@@ -14,6 +14,8 @@ param(
     [switch]$ShowCommand,
     [switch]$ProvingGround,
     [switch]$PathTracing,
+    # Same executable and resource limits as -PathTracing, without the PT pass.
+    [switch]$PathControl,
     [switch]$Laboratory,
     [ValidateRange(1, 16)][int]$Zone = 1,
     [ValidateSet('energy', 'shell', 'kinetic', 'anni', 'laser', 'flame', 'machine-gun')][string]$Weapon = 'energy',
@@ -21,6 +23,9 @@ param(
 )
 # ASCII only: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
 $ErrorActionPreference = 'Stop'
+if ($PathControl -and $PathTracing) {
+    throw 'Choose either -PathControl or -PathTracing.'
+}
 $growth = $PSBoundParameters.ContainsKey('Veins')
 if ($growth -and (!$Mycelium -or $Battle)) {
     throw 'Use -Veins with -Mycelium and without -Battle.'
@@ -152,7 +157,8 @@ if ($PSBoundParameters.ContainsKey('WorldFolder')) {
     }
 }
 $binary = Join-Path $repoRoot 'target/release/blast.exe'
-if (!$ShowCommand -and ($Build -or $Classic -or !(Test-Path -LiteralPath $binary))) {
+$needsBuild = $Build -or $Classic -or !(Test-Path -LiteralPath $binary -PathType Leaf)
+if (!$ShowCommand -and $needsBuild) {
     $buildArgs = @('build', '--release', '-j1', '-p', 'render', '--bin', 'blast')
     if ($Classic) {
         $buildArgs += '--no-default-features'
@@ -161,7 +167,7 @@ if (!$ShowCommand -and ($Build -or $Classic -or !(Test-Path -LiteralPath $binary
         Write-Output 'Building the range window (release, 3D Foundry roster by default, local MSVC); a fresh tree takes minutes, an up-to-date one seconds.'
     }
     & powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'cargo-local.ps1') @buildArgs
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary)) {
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) {
         Write-Output 'Build failed; the log is above. Press Enter to close.'
         [void][Console]::ReadLine()
         exit 1
@@ -169,11 +175,13 @@ if (!$ShowCommand -and ($Build -or $Classic -or !(Test-Path -LiteralPath $binary
 }
 # An in-use Windows executable cannot always be replaced. A separately built
 # release can be used by the same launcher until the normal build is newer.
-$fieldPreset = $ProvingGround -or $WorldFolder -or $PathTracing -or $Expedition -or $Rail -or $Mycelium
-if (!$Build -and !$Classic -and !$ShowCommand -and !$fieldPreset) {
+# Preview and launch use the same winner. A requested or necessary build
+# always targets blast.exe; never let an old copy override the fresh build.
+$fieldPreset = $ProvingGround -or $WorldFolder -or $PathTracing -or $PathControl -or $Expedition -or $Rail -or $Mycelium
+if (!$needsBuild -and !$fieldPreset) {
     foreach ($candidate in @('target/release/blast-staged.exe', 'target/release/blast-section.exe', 'target/release/blast-hot.exe', 'target/release/blast-crawler.exe', 'target/release/blast-dune.exe', 'target/release/blast-thermal.exe', 'target/release/blast-melt.exe', 'target/release/blast-vapor.exe', 'target/release/blast-water.exe', 'target/release/blast-waterflow.exe', 'target/release/blast-metrics.exe', 'target/release/blast-metrics5.exe', 'target/release/blast-metrics8.exe', 'target/release/blast-metrics9.exe', 'target/release/blast-replay.exe', 'target/release/blast-replay2.exe', 'target/release/blast-replay3.exe', 'target/release/blast-replay4.exe', 'target/release/blast-support.exe', 'target/release/blast-support2.exe', 'target/release/blast-support3.exe', 'target/release/blast-melt-settle.exe', 'target/release/blast-overview.exe', 'target/release/blast-global-metrics3.exe', 'target/release/blast-cubic.exe')) {
         $stagedBinary = Join-Path $repoRoot $candidate
-        if ((Test-Path -LiteralPath $stagedBinary) -and
+        if ((Test-Path -LiteralPath $stagedBinary -PathType Leaf) -and
             (Get-Item -LiteralPath $stagedBinary).LastWriteTimeUtc -gt (Get-Item -LiteralPath $binary).LastWriteTimeUtc) {
             $binary = $stagedBinary
         }
@@ -222,13 +230,12 @@ if ($fieldPreset) {
 }
 # Side-effect free, even on a fresh checkout without a release binary.
 if ($ShowCommand) {
-    Write-Output ('.\target\release\blast.exe ' + ($rangeArgs -join ' '))
+    Write-Output ('.\target\release\' + [IO.Path]::GetFileName($binary) + ' ' + ($rangeArgs -join ' '))
     return
 }
 if ($PathTracing) {
     Write-Output 'Path lighting requested. Check PT beside FPS in the window title or PT_LIGHT in the launch log.'
 }
-$env:WGPU_BACKEND = 'vulkan'
 if ($studioMap) {
     Write-Output "Voxel Studio | $worldScene"
 } elseif ($WorldFolder) {
@@ -257,4 +264,15 @@ if ($studioMap) {
 $launchLogs = Join-Path $repoRoot 'out/launch-logs'
 New-Item -ItemType Directory -Path $launchLogs -Force | Out-Null
 $launchTag = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
-Start-Process -FilePath $binary -WorkingDirectory $repoRoot -WindowStyle Normal -ArgumentList $rangeArgs -RedirectStandardOutput (Join-Path $launchLogs ($launchTag + '.out.log')) -RedirectStandardError (Join-Path $launchLogs ($launchTag + '.err.log'))
+# Start-Process inherits the process environment on both Windows PowerShell
+# 5.1 and pwsh. Keep explicit PT comparisons independent of a global PT opt-in.
+$previousBackend = $env:WGPU_BACKEND
+$previousPT = $env:RTS_VOX_PT
+try {
+    $env:WGPU_BACKEND = 'vulkan'
+    if ($PathControl -or $PathTracing) { $env:RTS_VOX_PT = '0' }
+    Start-Process -FilePath $binary -WorkingDirectory $repoRoot -WindowStyle Normal -ArgumentList $rangeArgs -RedirectStandardOutput (Join-Path $launchLogs ($launchTag + '.out.log')) -RedirectStandardError (Join-Path $launchLogs ($launchTag + '.err.log'))
+} finally {
+    if ($PathControl -or $PathTracing) { $env:RTS_VOX_PT = $previousPT }
+    $env:WGPU_BACKEND = $previousBackend
+}
