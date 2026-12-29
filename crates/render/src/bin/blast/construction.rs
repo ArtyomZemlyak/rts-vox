@@ -1064,6 +1064,8 @@ pub(super) enum Caption {
     Heading,
     #[cfg_attr(not(test), allow(dead_code))]
     Hint,
+    Rotation,
+    CancelPlacement,
     Item(usize),
     Hotkey(usize),
     EmptyReason,
@@ -1603,7 +1605,14 @@ fn execute_recipe_choice(
         c.pending = Some(kind);
         c.hover = None;
         c.yaw = 0;
-        panel.ground_fire = false;
+        if c.rail_placement().is_some() {
+            // A previous targeting gesture must not hide the placement
+            // sheet or consume the next left click on the railway.
+            panel.clear_ground_modes();
+            panel.electric_support_target = false;
+        } else {
+            panel.ground_fire = false;
+        }
         panel.construction_kind = None;
         edit.drag_start = None;
         edit.drag_current = None;
@@ -2181,10 +2190,14 @@ pub fn input(
     }
     if mouse.just_pressed(MouseButton::Left) {
         if c.hover.is_some_and(|(_, invalid)| invalid) {
-            scene.notice = c
-                .hover_issue
-                .clone()
-                .unwrap_or_else(|| "Здесь разместить нельзя".into());
+            // The live rail sheet already states this exact refusal.
+            // Keep worker acknowledgements and other notices independent.
+            if panel.drawer != 0 || c.rail_placement().is_none_or(|site| site.issue.is_none()) {
+                scene.notice = c
+                    .hover_issue
+                    .clone()
+                    .unwrap_or_else(|| "Здесь разместить нельзя".into());
+            }
             mouse.reset(MouseButton::Left);
             return;
         }
@@ -2319,7 +2332,12 @@ fn button(p: &mut ChildSpawnerCommands, font: &TextFont, text: &str, action: Act
         BorderColor::all(Color::NONE),
     ));
     e.with_children(|p| {
-        label(p, font, text, 13.0);
+        let id = label(p, font, text, 13.0);
+        match action {
+            Action::Rotate => { p.commands().entity(id).insert(Caption::Rotation); }
+            Action::Cancel => { p.commands().entity(id).insert(Caption::CancelPlacement); }
+            _ => {}
+        }
     });
     e.id()
 }
@@ -3308,7 +3326,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 let id = button(p, font, n, Action::Side(side));
                 p.commands().entity(id).insert(SandboxControl(0));
             }
-            let id = button(p, font, "Повернуть · Q/E", Action::Rotate);
+            let id = button(p, font, rotation_label(None), Action::Rotate);
             p.commands().entity(id).insert(SandboxControl(4));
             let id = button(p, font, "Стройка / Техника", Action::GrebenMode);
             p.commands().entity(id).insert(SandboxControl(2));
@@ -3321,6 +3339,18 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
 /// Resolve the catalogue after this frame's world projection is known.
 #[derive(Component)]
 pub struct AuxRoot;
+
+// The action column is 226 px wide (320 in compact mode). Keep placement
+// buttons inside it even if the rail sheet occupies the full centre strip.
+const RAIL_TOOL_WIDTH: f32 = 204.;
+
+fn rotation_label(kind: Option<RangeUnitKind>) -> &'static str {
+    match kind {
+        Some(k) if k.rail_car() => "Развернуть",
+        Some(RangeUnitKind::RailDepot | RangeUnitKind::RailLoader) => "Поворот вне пути",
+        _ => "Повернуть · Q/E",
+    }
+}
 
 #[derive(Component)]
 pub(super) struct FactoryLine;
@@ -3352,6 +3382,7 @@ pub fn sync_visibility(
 pub fn responsive(
     windows: Query<&Window>,
     scale: Res<UiScale>,
+    catalog: Option<Res<Catalog>>,
     mut nodes: Query<
         (
             &mut Node,
@@ -3399,6 +3430,11 @@ pub fn responsive(
             }
         }
         if aux.is_some() {
+            let rail = catalog.as_ref().is_some_and(|c| c.rail_placement().is_some());
+            let width = px(if rail { RAIL_TOOL_WIDTH } else { 440. });
+            if node.max_width != width {
+                node.max_width = width;
+            }
             let bottom = px(if compact { 108. } else { 136. });
             if node.bottom != bottom {
                 node.bottom = bottom;
@@ -4269,6 +4305,16 @@ pub fn refresh(
         }
 
         if let Some(scope) = sandbox_ctrl {
+            // Keep the two sides together and the placement actions below
+            // them. Three small buttons would strand Cancel on its own.
+            let minimum = if context == Context::Sandbox && c.rail_placement().is_some() {
+                px(72.)
+            } else {
+                Val::Auto
+            };
+            if node.min_width != minimum {
+                node.min_width = minimum;
+            }
             let shown =
                 sandbox_scope_shown(scope.0, context, &scene.sim, planning, c.pending.is_some());
             let next_display = if shown { Display::Flex } else { Display::None };
@@ -4651,6 +4697,12 @@ pub fn refresh(
                 }
                 Context::Hidden => String::new(),
             },
+            Caption::Rotation => rotation_label(c.pending).into(),
+            Caption::CancelPlacement => if c.rail_placement().is_some() {
+                "Отмена"
+            } else {
+                "Отмена плана"
+            }.into(),
             Caption::Hotkey(slot) => recipe_shortcut(slot, &c, &panel).map_or_else(
                 || {
                     if c.pending.is_none() && page.get(slot).is_some() {

@@ -43,6 +43,13 @@ pub struct ToolState {
 }
 
 impl ToolState {
+    // A placement borrows the inspector space, never the selection itself.
+    fn inspected_region(&self, catalog: Option<&construction::Catalog>) -> Option<u16> {
+        self.selected_region.filter(|_| {
+            self.active_tool || !catalog.is_some_and(|c| c.rail_placement().is_some())
+        })
+    }
+
     pub fn cancel_tool(&mut self) {
         self.active_tool = false;
         self.drag_anchor = None;
@@ -2250,7 +2257,7 @@ fn refresh_ui(
     geo: Res<geo_scan::GeoScanState>,
     scene: Res<Scene>,
     edit: Res<Workshop>,
-    dock: DockMode,
+    (dock, catalog): (DockMode, Option<Res<construction::Catalog>>),
     ui_scale: Option<Res<UiScale>>,
     windows: Query<&Window>,
     mut dock_q: Query<&mut Node, (With<RegionDockRoot>, Without<RegionCardRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
@@ -2394,7 +2401,7 @@ fn refresh_ui(
         None
     } else {
         state
-            .selected_region
+            .inspected_region(catalog.as_deref())
             .and_then(|rid| scene.sim.mining_regions().iter().find(|r| r.id == rid && r.allied))
             .cloned()
     };
@@ -2943,6 +2950,18 @@ fn refresh_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_ui_folds_the_passive_quarry_without_losing_selection_or_a_draft() {
+        let mut state = ToolState { selected_region: Some(7), ..default() };
+        let car = construction::tests::car_tool(Some(0), None);
+        assert_eq!(state.inspected_region(Some(&car)), None);
+        assert_eq!(state.selected_region, Some(7));
+        assert_eq!(state.inspected_region(Some(&construction::Catalog::default())), Some(7));
+        assert_eq!(state.inspected_region(None), Some(7));
+        state.active_tool = true;
+        assert_eq!(state.inspected_region(Some(&car)), Some(7));
+    }
 
     #[test]
     fn beacon_and_quarry_use_the_actual_range_and_release_other_gestures() {

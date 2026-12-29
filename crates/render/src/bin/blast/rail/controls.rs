@@ -696,9 +696,9 @@ fn placement_sheet(site: &construction::RailPlacement<'_>) -> Sheet {
     } else {
         view.hint = if site.kind.rail_car() {
             if site.lane.is_some() {
-                "ЛКМ — поставить · Q/E — развернуть"
+                "ЛКМ по полосе — поставить · Q/E — разворот"
             } else {
-                "Наведите на свободную полосу"
+                "Наведите курсор на свободные рельсы"
             }
         } else if site.aligned {
             "ЛКМ — поставить вдоль пути"
@@ -1546,6 +1546,7 @@ pub(super) fn refresh(
     edit: Res<Workshop>,
     catalog: Option<Res<construction::Catalog>>,
     windows: Query<&Window>,
+    cards: Query<&Interaction, With<construction::Slot>>,
     scale: Option<Res<UiScale>>,
     (menu, lab, pilot, panel): (
         Option<Res<frontend::Menu>>,
@@ -1581,17 +1582,23 @@ pub(super) fn refresh(
         && !lab.is_some_and(|l| l.active())
         && !pilot.is_some_and(|p| p.active())
         && (!cat.placing() || placement.is_some())
-        && !panel.as_ref().is_some_and(|p| p.scenarios_open)
+        // Recipe tooltips own this strip while the pointer is on a card.
+        // Return it as soon as the player points at the world again.
+        && !(placement.is_some() && cards.iter().any(|i| *i == Interaction::Hovered))
+        // scenarios_open only expands rows inside the drawer. It is true
+        // by default even on a fresh map with the drawer fully closed.
+        && !panel.as_ref().is_some_and(|p| p.drawer != 0)
         && !ground_order(panel.as_deref())
         && !placing_mining_tool(mining.as_deref(), geo.as_deref())
         && !geo
             .as_ref()
-            .is_some_and(|g| g.demo_active() || (!planner.active && g.selected_beacon.is_some()));
+            .is_some_and(|g| g.demo_active()
+                || (placement.is_none() && !planner.active && g.selected_beacon.is_some()));
     let launch = allowed && !cat.placing() && cat.rail_access() && !planner.active && !cat.rail_tab();
     let view = if !allowed {
         None
-    } else if let Some(site) = placement {
-        Some(placement_sheet(&site))
+    } else if let Some(site) = &placement {
+        Some(placement_sheet(site))
     } else {
         let held = if planner.active && planner.tool == Tool::Track {
             bank(&scene.sim, publication.as_deref())
@@ -1699,7 +1706,10 @@ pub(super) fn refresh(
     for (line, mut text, mut color, mut node) in &mut labels {
         let (value, ink) = match *line {
             Line::Title => (view.title.as_str(), theme::CYAN),
-            Line::Hint => (view.hint.as_str(), theme::TEXT),
+            Line::Hint => (
+                view.hint.as_str(),
+                if placement.is_some() && view.alert { theme::AMBER } else { theme::TEXT },
+            ),
             Line::Detail => (
                 view.detail.as_str(),
                 if view.alert {
@@ -1746,6 +1756,79 @@ pub(super) fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_ui_live_panel_keeps_placement_visible_when_scenario_rows_are_expanded() {
+        let scene = scene(true);
+        let panel = panel::Panel::new(false, false);
+        assert!(panel.scenarios_open && panel.drawer == 0);
+        let mut app = App::new();
+        app.insert_resource(Workshop::new(scene.sim.layout.clone(), false))
+            .insert_resource(scene)
+            .insert_resource(panel)
+            .init_resource::<RailPlanner>()
+            .insert_resource(construction::tests::car_tool(Some(0), None))
+            .add_systems(Update, refresh);
+        let camera = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn(Window {
+            resolution: bevy::window::WindowResolution::new(1280, 720)
+                .with_scale_factor_override(1.),
+            ..default()
+        });
+        construction::build(&mut app.world_mut().commands(), camera, &TextFont::default());
+        app.world_mut().flush();
+        let read = |app: &mut App, visible| {
+            app.update();
+            let w = app.world_mut();
+            let mut console = false;
+            for (part, node) in w.query::<(&Part, &Node)>().iter(w) {
+                if matches!(part, Part::Console) {
+                    console = true;
+                    assert_eq!(node.display == Display::Flex, visible);
+                } else {
+                    assert_eq!(node.display, Display::None);
+                }
+            }
+            assert!(console);
+            let mut lines = [String::new(), String::new(), String::new()];
+            for (line, text, node) in w.query::<(&Line, &Text, &Node)>().iter(w) {
+                let index = match line {
+                    Line::Title => 0,
+                    Line::Hint => 1,
+                    Line::Detail => 2,
+                    Line::Button(..) => continue,
+                };
+                if visible { assert_eq!(node.display, Display::Flex); }
+                lines[index].clone_from(&text.0);
+            }
+            lines
+        };
+        let [title, hint, _] = read(&mut app, true);
+        assert!(title.contains("Полоса 1") && hint.contains("ЛКМ по полосе"));
+        let card = {
+            let w = app.world_mut();
+            w.query_filtered::<Entity, With<construction::Slot>>().iter(w).next().unwrap()
+        };
+        app.world_mut().entity_mut(card).insert(Interaction::Hovered);
+        read(&mut app, false);
+        app.world_mut().entity_mut(card).insert(Interaction::None);
+        read(&mut app, true);
+        app.world_mut().resource_mut::<panel::Panel>().drawer = 1;
+        read(&mut app, false);
+        app.world_mut().resource_mut::<panel::Panel>().drawer = 0;
+        for (reason, problem, advice) in [
+            ("Путь занят. Сдвиньте вагон вдоль пути", "Путь занят", "Сдвиньте вагон вдоль пути"),
+            ("Полоса занята. Укажите свободную полосу", "Полоса занята", "Укажите свободную полосу"),
+        ] {
+            app.insert_resource(construction::tests::car_tool(Some(1), Some(reason)));
+            let [title, hint, detail] = read(&mut app, true);
+            assert!(title.contains("Полоса 2"));
+            assert_eq!((hint.as_str(), detail.as_str()), (problem, advice));
+        }
+        app.insert_resource(construction::tests::car_tool(None, None));
+        let [title, hint, _] = read(&mut app, true);
+        assert!(!title.contains("Полоса") && hint.contains("рельсы"));
+    }
 
     #[test]
     fn rail_ui_placement_dock_shows_side_lane_controls_and_refusal_without_stale_buttons() {
@@ -1925,6 +2008,7 @@ mod tests {
             Vec2::new(800., 450.),
             Vec2::new(960., 540.),
             Vec2::new(1280., 720.),
+            Vec2::new(1600., 900.),
             Vec2::new(1920., 1080.),
             Vec2::new(3840., 2160.) / 2.,
         ] {

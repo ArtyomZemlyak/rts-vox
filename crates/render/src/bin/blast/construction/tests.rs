@@ -1,6 +1,47 @@
 use super::*;
 use modding::range::{RangeBlock, RangeLayout, RangeUnitDef};
 
+pub(crate) fn car_tool(lane: Option<u8>, issue: Option<&str>) -> Catalog {
+    Catalog {
+        context: Context::Sandbox,
+        legacy_requested: true,
+        pending: Some(RangeUnitKind::RailLoco),
+        allied: true,
+        hover: lane.map(|_| ([12, 16, 48], issue.is_some())),
+        rail_ghost: lane.map(|id| (Transform::IDENTITY, id)),
+        hover_issue: issue.map(str::to_owned),
+        ..default()
+    }
+}
+
+#[test]
+fn rail_ui_placement_buttons_stay_clear_of_the_catalogue_and_name_the_real_action() {
+    assert_eq!(rotation_label(Some(RangeUnitKind::RailLoco)), "Развернуть");
+    assert_eq!(rotation_label(Some(RangeUnitKind::RailLoader)), "Поворот вне пути");
+    assert_eq!(rotation_label(Some(RangeUnitKind::Commander)), "Повернуть · Q/E");
+    let mut app = App::new();
+    app.insert_resource(car_tool(Some(0), None))
+        .init_resource::<UiScale>()
+        .add_systems(Update, responsive);
+    let tools = app.world_mut().spawn((AuxRoot, Node::default())).id();
+    for (width, height) in [(960u32, 540u32), (1280, 720), (1600, 900)] {
+        let size = Vec2::new(width as f32, height as f32);
+        let win = app.world_mut().spawn(Window {
+            resolution: bevy::window::WindowResolution::new(width, height)
+                .with_scale_factor_override(1.),
+            ..default()
+        }).id();
+        app.update();
+        let Val::Px(max) = app.world().get::<Node>(tools).unwrap().max_width else { panic!() };
+        assert!(size.x - 16. - max >= catalogue_left(size) + catalogue_width(size) + 6.);
+        app.world_mut().despawn(win);
+    }
+    app.world_mut().resource_mut::<Catalog>().pending = None;
+    app.world_mut().spawn(Window::default());
+    app.update();
+    assert_eq!(app.world().get::<Node>(tools).unwrap().max_width, px(440.));
+}
+
 #[test]
 fn fixed_catalogue_has_one_owner_independent_of_projection() {
     let mut app = App::new();
