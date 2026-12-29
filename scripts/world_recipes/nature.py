@@ -36,33 +36,52 @@ def _crown(out, bounds, center, vertical):
 
 
 def pine_trunk():
+    """Shared 96-triangle stem, including the original buried contact rim."""
     out = []
     sides = 12
     rings = []
-    # Four root fins blend into a thicker, gently bowed bole above ground.
-    for y, radius, flare, lean in ((-.045, .053, .014, 0), (.046, .051, .012, .002),
-                                   (.18, .049, .003, .005), (.56, .034, .001, -.005)):
+    # Pull the flare into the visible collar and break the four equal planes.
+    # Keep the planted pivot and the exact published bounds at every LOD.
+    for y, radius, flare, lean, sway, turn in (
+            (-.045, .050, .014, 0, 0, 0),
+            (.016, .049, .014, .0015, -.001, .033),
+            (.151, .042, .004, .004, .002, -.055),
+            (.506, .031, .001, -.006, .004, .046)):
         points = []
         for i in range(sides):
-            a = math.tau * i / sides
-            fin = .5 if i == 6 else 1  # Short root on the negative X side.
-            r = radius + flare * (fin if i % 3 == 0 else -.28)
+            a = math.tau * i / sides + turn
+            fin = (1., .88, .54, .96)[i // 3] if i % 3 == 0 else -.34
+            r = radius * (1 + .043 * math.cos(5*a + y*6)) + flare * fin
             if y < 0 and i % 3 == 0:
                 r = (.07722, .0668744817, .0567480363, .0668744817)[i // 3]
-            points.append((r * math.cos(a) + lean, y, r * math.sin(a)))
+            points.append((r * math.cos(a) + lean, y, r * math.sin(a) + sway))
         rings.append(points)
+
+    def bark(index, h):
+        # Cool the reddish scan in the damp root zone. Continue the dark
+        # grooves along the grain, including across the cylindrical UV seam.
+        a = math.tau * index / sides
+        light = .76 + .23 * min(1., max(0., (h+.045)/.19))
+        grain = .97 + .055 * math.sin(5*a + h*4) + .036 * math.cos(3*a - .4)
+        return shade(0xD0DAD5 if h < .05 else 0xD8D9D4, light * grain)
+
+    # Finer longitudinal grain at the 2:1 planted height-to-width scale.
+    repeats = 6.0
     for i in range(sides):
         j = (i + 1) % sides
         u, v = i / sides, (i + 1) / sides
         for low, high in zip(rings, rings[1:]):
-            a, b = -low[i][1] * 4, -high[i][1] * 4
-            c, d = (shade(0xF5EFE8, min(1, .68 + 1.9*p[1])) for p in (low[i], high[i]))
+            a, b = -low[i][1] * repeats, -high[i][1] * repeats
             quad(out, low[i], high[i], high[j], low[j], 0xFFFFFF,
-                 uvs=((u, a), (u, b), (v, b), (v, a)), colors=(c, d, d, c))
+                 uvs=((u, a), (u, b), (v, b), (v, a)),
+                 colors=(bark(i, low[i][1]), bark(i, high[i][1]),
+                         bark(j, high[j][1]), bark(j, low[j][1])))
+        a = -rings[-1][i][1] * repeats
         triangle(out, rings[-1][i], (0, .98, 0), rings[-1][j], 0xDBD4C7,
-                 uvs=((u, -2.24), ((u+v)/2, -3.92), (v, -2.24)))
+                 uvs=((u, a), ((u+v)/2, -.98 * repeats), (v, a)),
+                 colors=(bark(i, rings[-1][i][1]), 0xC9C6BD, bark(j, rings[-1][j][1])))
         triangle(out, rings[0][i], rings[0][j], (0, -.045, 0), 0x988A76)
-    weld_normals(out, crease_cos=.74)
+    weld_normals(out, crease_cos=.52)
     return out
 
 
@@ -137,6 +156,28 @@ def _uv(cell, u, v):
     return (.5 * (cell % 2) + .008 + .484*u, .5 * (cell // 2) + .008 + .484*v)
 
 
+def folded_spray(out, point, cell, tint, color, two_joints):
+    """Six or eight triangles with a real rib, within one needle chart.
+
+    The two inner vertices match the elbow and tip of a woody branch.
+    Its sides can hang below the axis instead of rolling one rigid plane.
+    """
+    left, right = (0., 0.), (1., 0.)
+    a, b = (0., .52), (1., .52)
+    end_l, end_r = (0., 1.), (1., 1.)
+    fork = (.5, .31 if two_joints else .52)
+    tip = (.5, .70) if two_joints else fork
+    faces = [(left, right, fork), (right, b, fork), (a, left, fork),
+             (b, end_r, tip), (end_r, end_l, tip), (end_l, a, tip)]
+    if two_joints:
+        faces.extend(((fork, b, tip), (fork, tip, a)))
+    for face in faces:
+        triangle(out, *(point(2*u-1, t) for u, t in face), tint,
+                 uvs=[_uv(cell, u, t) for u, t in face],
+                 colors=[shade(color(t), 1 - .07*abs(2*u-1)*math.sin(math.pi*t))
+                         for u, t in face])
+
+
 def _branch(out, cell, y, radius, drop, angle, segments, tint, roll=0):
     dx, dz = math.cos(angle), math.sin(angle)
     # Card width is tangent to the trunk. Arch the spine, curl the ends and
@@ -146,9 +187,15 @@ def _branch(out, cell, y, radius, drop, angle, segments, tint, roll=0):
         w = radius * (.39 + .21*arch + .06*t) * edge
         r = radius * (t - .035)
         h = y + radius*.115*arch - drop*t**1.55 + w*roll*(.4 + .6*t)
+        if segments >= 3:
+            h -= abs(w) * (.11 + .20*arch) * (.84 + .19*math.cos(angle*3))
         sweep = w + .13*radius*t*t*math.sin(3*angle + y)
         return (r*dx - sweep*dz, h, r*dz + sweep*dx)
 
+    if segments in (3, 4):
+        folded_spray(out, lambda edge, t: point(t, edge), cell, tint,
+                     lambda t: shade(tint, .69 + .33*t), segments == 4)
+        return
     for j in range(segments):
         a, b = j / segments, (j+1) / segments
         ca, cb = (shade(tint, .69 + .33*t) for t in (a, b))

@@ -9,7 +9,7 @@ from math import cos, sin, tau, hypot, pi
 from random import Random
 
 from . import habitat, nature
-from .geometry import quad, shade, triangle
+from .geometry import quad, shade, triangle, weld_normals
 
 
 # Spruces in sheltered stands carry long skirts of drooping sprays.
@@ -97,10 +97,15 @@ def _joint(y, reach, drop, angle, t):
     )
 
 
-def _spray(out, point, spans, cell, color, side, *, lift, shade_root):
+def _spray(out, point, spans, cell, color, side, *, lift, shade_root, folded=False):
     """Transfer the normal of this tuft, retaining the fold across its spine."""
     dx, dz = side
     a = len(out)
+    if folded:
+        nature.folded_spray(out, point, cell, color,
+                            lambda t: shade(color, shade_root + t * (1.09 - shade_root), t),
+                            two_joints=True)
+        spans = ()
     for start, stop in zip(spans, spans[1:]):
         corners = ((0, start), (1, start), (1, stop), (0, stop))
         quad(
@@ -118,6 +123,8 @@ def _spray(out, point, spans, cell, color, side, *, lift, shade_root):
         t = (v - 0.5 * (cell // 2) - 0.008) / 0.484
         outward = 0.18 + 0.32 * t
         up = lift + 0.28 * y + 0.17 * t
+        if folded:
+            up += (.09 - .19*abs(edge)) * sin(pi*t)
         nx, ny, nz = (
             dx * outward - dz * 0.43 * edge + 0.50 * x,
             up + 0.15 * abs(ny),
@@ -162,21 +169,31 @@ def _shoots(recipe, arm, lod):
         )
         uv = 2 if (i + tier + 3 * j) % 7 == 0 else cell
         color = shade(tint, rng.uniform(0.86, 1.12))
-        cuts = (0.0, 0.54, 1.0) if lod == 0 and j < 3 else (0.0, 1.0)
+        # Spend one secondary quad on the main rib. Keep the first fork
+        # split at .54 because its elbow also anchors the solid daughter.
+        cuts = (0.0, 0.54, 1.0) if lod == 0 and j < min(3, recipe.forks)-1 else (0.0, 1.0)
         yield tip, axes, uv, color, cuts
 
 
 def _bough(out, lod, recipe, arm):
-    _, _, _, cell, y, angle, reach, drop, roll, tint = arm
+    _, _, key, cell, y, angle, reach, drop, roll, tint = arm
     d, k = cos(angle), sin(angle)
+    folded = lod == 0 and cell != 3
+    # Short, asymmetric fringes on the sheltered side of the rib. Preserve
+    # the attachment itself and leave bare deadwood and far cards alone.
+    fringe = (.08 + .22*recipe.hang) * (.92 + .16*sin(key))
 
     def main(edge, t):
         x, h, z = _joint(y, reach, drop, angle, t)
         w = (0.365 + 0.19 * sin(pi * t)) * (1, 1.13, 1.26)[lod] * edge * reach
+        if folded:
+            w *= (.89 + .075*sin(2*angle + t*4 + edge) - .09*t)
+            h -= abs(w) * fringe * (.36 + .64*sin(pi*t)) * (1 + .24*edge*cos(angle))
         return (x - k * w, h + w * roll * (0.4 + 0.6 * t), z + d * w)
 
     spans = ((0.0, 0.31, 0.70, 1.0), (0.0, 0.47, 1.0), (0.0, 1.0))[lod]
-    _spray(out, main, spans, cell, tint, (d, k), lift=recipe.normal_lift, shade_root=0.63)
+    _spray(out, main, spans, cell, tint, (d, k), lift=recipe.normal_lift, shade_root=0.63,
+           folded=folded)
     for tip, axes, uv, color, cuts in _shoots(recipe, arm, lod):
         _spray(out, tip, cuts, uv, color, axes, lift=recipe.normal_lift - 0.16, shade_root=0.66)
 
@@ -220,7 +237,41 @@ def _limb(out, points, radius, tint, rings=4):
         triangle(out, fork[i], fork[j], tip, tint, uvs=((lo, v1), (hi, v1), ((lo + hi) / 2, end)))
 
 
-def _frame(bark, arm, transform, recipe):
+def _base_growth(seed, variant, form):
+    """Short collar roots, one fork and the scar of a shed lower branch.
+
+    As on the ash/birch, start inside the wood, turn on the soil line and
+    terminate under it. Stay attached to the original moving stem mesh.
+    """
+    rng = Random(seed + 83177*variant)
+    split = rng.randrange(4)
+    for i in range(4):
+        a = .25*tau*i + rng.uniform(-.16, .16)
+        b = a + rng.uniform(-.32, .32)
+        reach = rng.uniform(.144, .214)
+        neck = (.020*cos(a), rng.uniform(.073, .110), .020*sin(a))
+        radius = rng.uniform(.027, .034)
+        knee = (.54*reach*cos(a), rng.uniform(.009, .023), .54*reach*sin(a))
+        end = (reach*cos(b), -.043, reach*sin(b))
+        yield (neck, knee, end), radius, 0xA9B0A8, 4
+        if i == split:
+            heading = a + (.86 if b < a else -.86)
+            x, y, z = knee
+            fork = (x + .045*cos(heading), y*.39, z + .045*sin(heading))
+            foot = (x + .103*cos(heading+.24), -.031, z + .103*sin(heading+.24))
+            yield (knee, fork, foot), .48*radius, 0x959F99, 3
+    a = rng.uniform(0., tau)
+    y = (.145, .111, .188)[form] + rng.uniform(-.014, .018)
+    collar = ((0., y, 0.), (.05*cos(a), y+.010, .05*sin(a)),
+              (.082*cos(a+.10), y+.017, .082*sin(a+.10)))
+    yield collar, .020, 0xCAC6BB, 4
+
+
+def _radius(arm):
+    return min(.018, .009 + .016*arm[6]) * (1 - .34*arm[4])
+
+
+def _frame(bark, arm, transform, recipe, sides):
     tier, i, key, cell, y, angle, reach, drop, roll, tint = arm
     if reach < 0.14:
         return
@@ -229,12 +280,12 @@ def _frame(bark, arm, transform, recipe):
     def joint(t):
         return transform(*_joint(y, reach, drop, angle, t))
 
-    radius = min(0.018, 0.009 + 0.016 * reach) * (1.0 - 0.34 * y)
-    _limb(bark, ((x0, y0, z0), joint(0.31), joint(0.70)), radius, 0xCEB8A7)
+    radius = _radius(arm)
+    _limb(bark, ((x0, y0, z0), joint(0.31), joint(0.70)), radius, 0xCEC8BD, sides)
     if reach > 0.25 and cell != 3 and (key % 3 != 0):
         daughter, *_ = next(_shoots(recipe, arm, 0))
         points = [transform(*daughter(0.0, f)) for f in (0.0, 0.54, 0.88)]
-        _limb(bark, points, 0.52 * radius, 0xC5AA97, 3)
+        _limb(bark, points, 0.52 * radius, 0xBCB7AB, 3)
 
 
 def _scale(out, envelope):
@@ -285,8 +336,19 @@ def _parts(lod, form, variant):
     wood = []
     if lod == 0:
         wood = nature.pine_trunk()
+        growth = list(_base_growth(recipe.seed, variant, form))
+        # _limb emits three triangles per radial side. Move one side from
+        # each of the thinnest primary twigs to the visible base. Every
+        # branch, daughter fork, shadow caster and triangle budget survives.
+        fine = sorted((_radius(arm), arm[2]) for arm in arms if arm[6] >= .14)
+        cost = sum(sides for _, _, _, sides in growth)
+        trim = {key for _, key in fine[:cost]}
+        first = len(wood)
+        for points, radius, tint, sides in growth:
+            _limb(wood, points, radius, tint, sides)
+        weld_normals(wood, start=first, crease_cos=-.10)
         for arm in arms:
-            _frame(wood, arm, transform, recipe)
+            _frame(wood, arm, transform, recipe, 3 if arm[2] in trim else 4)
     return leaves, tuple(wood)
 
 
