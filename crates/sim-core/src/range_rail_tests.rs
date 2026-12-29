@@ -563,6 +563,57 @@ fn rail_coupling_rejects_another_level_without_moving_the_wagon() {
 }
 
 #[test]
+fn rail_coupling_replays_recorded_split_and_rejoin_across_snapshot() {
+    use super::battle::commands::runtime::{read_recorded_command, save_recorded_command};
+    use fx::blob::Blob;
+    let mut world = flat_rail_range([1024, 128, 512], vec![], vec![]);
+    let edge = world
+        .add_prebuilt_rail_for_test(&[[100, 16, 256], [920, 16, 256]], 1, true)
+        .unwrap();
+    let lead = world
+        .spawn_rail_train_at(
+            true, 1, edge, Fx::from_int(680), 1,
+            &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+        )
+        .unwrap();
+    world.step();
+    let before = world.snapshot();
+    world.start_battle_command_capture(2).unwrap();
+    let split = Command::UncoupleTrain { train: lead };
+    assert_eq!(world.execute_command(split), Outcome::Applied);
+    world.step();
+    let rear = world.nearest_rail_partner(lead).expect("detached wagon");
+    let join = Command::CoupleTrains { lead, rear };
+    assert_eq!(world.execute_command(join), Outcome::Applied);
+    let trace = world.finish_battle_command_capture().unwrap();
+    assert_eq!(trace.omitted, 0);
+    assert_eq!(trace.records.len(), 2);
+    assert_eq!(trace.records[0].command, split);
+    assert_eq!(trace.records[1].command, join);
+
+    let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    let mut replay = BlastRange::restore(cfg, &before).expect("stationary train");
+    for event in &trace.records {
+        let mut bytes = Blob::default();
+        save_recorded_command(&mut bytes, event.command);
+        let (cmd, used) = read_recorded_command(&bytes.v).unwrap();
+        assert_eq!(used, bytes.v.len());
+        if replay.tick < event.assigned_tick {
+            replay.step();
+        }
+        assert_eq!(replay.tick, event.assigned_tick);
+        assert_eq!(replay.execute_command(cmd), event.outcome);
+    }
+    assert_eq!(replay.tick, world.tick);
+    assert_eq!(replay.state_hash(), world.state_hash());
+    for _ in 0..3 {
+        world.step();
+        replay.step();
+        assert_eq!(replay.state_hash(), world.state_hash());
+    }
+}
+
+#[test]
 fn rail_failed_coupling_does_not_vacate_the_rear_edge() {
     let mut r = flat_rail_range([768, 96, 768], Vec::new(), Vec::new());
     for z in [300, 490] {
