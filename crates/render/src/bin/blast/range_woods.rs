@@ -200,7 +200,8 @@ impl Tree {
         let (width, height) = match site {
             CrownSite::Scattered(scale) => {
                 let (w, h) = range_fringes::crown::forest_card(height, &var);
-                (w * scale, h)
+                let gain = range_fringes::crown::crown_gain(x, z, scale);
+                (w * scale * gain, h)
             }
             CrownSite::Planted(w) => {
                 // Preserve the authored crown diameter, including Studio scale.
@@ -1135,9 +1136,19 @@ mod tests {
             Vec3::from_array(g.positions[1]).distance(Vec3::from_array(g.positions[0]))
         };
         let neutral = draw(t);
-        for spread in [0.79, 1.23] {
+        for spread in [0.79, 1.0842, 1.23] {
             let g = draw(Tree { spread, ..t });
-            assert!((span(&g) - span(&neutral) * spread).abs() < 0.002);
+            let [x, _, z] = t.root;
+            let gain = range_fringes::crown::crown_gain(x, z, spread);
+            assert!((span(&g) - span(&neutral) * spread * gain).abs() < 0.002);
+            let pivot = root_pivots()[(t.seed >> 18 & 7) as usize].x;
+            for j in [0, 4, 8] {
+                let root = |geo: &grass::TileGeometry| {
+                    Vec3::from_array(geo.positions[j])
+                        .lerp(Vec3::from_array(geo.positions[j + 1]), pivot)
+                };
+                assert!(root(&g).distance(root(&neutral)) < 0.002);
+            }
             assert_eq!(g.indices, neutral.indices);
             assert_eq!(g.uvs, neutral.uvs);
             let planted = Tree { planted_width: Some(23.), ..t };

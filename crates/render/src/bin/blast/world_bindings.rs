@@ -393,6 +393,7 @@ fn oriented_box_pose(b: Bounds, yaw: BoxYaw) -> Transform {
 struct Instance {
     kind: String,
     pose: Transform,
+    crown_gain: f32,
     weather_anchor: [i32; 2],
     bay_index: u32,
     carved: Option<Handle<Mesh>>,
@@ -405,6 +406,7 @@ impl Instance {
     fn simple(kind: impl Into<String>, pose: Transform) -> Self {
         Self {
             kind: kind.into(),
+            crown_gain: 1.,
             weather_anchor: [
                 pose.translation.x.floor() as i32,
                 pose.translation.z.floor() as i32,
@@ -429,6 +431,7 @@ enum SlotSpec {
         across_idx: i32,
         across_count: i32,
         was_intact: bool,
+        cut: CutState,
         solid_cells: Box<[u64]>,
     },
     PitchedRoof {
@@ -797,6 +800,9 @@ impl Batch {
             pine_variation(x, z)
         };
         plant_pine(&mut instances, anchor, width, height as f32, var);
+        if let (None, Some(spread)) = (planted_width, stand) {
+            instances[0].crown_gain = range_fringes::crown::crown_gain(x, z, spread);
+        }
         if planted_width.is_some() {
             let profile = self.studio_trees.get(&[x, y, z]).copied();
             let tree = planted_species(instances.pop().unwrap(), &self.library, profile);
@@ -830,6 +836,7 @@ impl Batch {
 pub(super) struct Plant {
     rest: Quat,
     base_scale: Vec3,
+    crown_gain: f32,
     lod: usize,
     pine: bool,
     fixed_form: Option<usize>,
@@ -838,6 +845,12 @@ pub(super) struct Plant {
     trunk: bool,
     rigid: bool,
     wind_tick: i32,
+}
+
+// Keep wind, branch selection and detail budgets on the original dimensions.
+fn pine_crown_scale(base: Vec3, lod: usize, gain: f32) -> Vec3 {
+    let xz = pine_lod_xz_boost(lod) * gain;
+    Vec3::new(base.x * xz, base.y, base.z * xz)
 }
 
 fn bounds(b: &modding::range::RangeBlock) -> Bounds {
@@ -983,6 +996,15 @@ fn bay_occupancy<'a>(
     })
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum CutState {
+    #[default]
+    None,
+    Pending,
+    Rejected,
+    Drawn,
+}
+
 // Only touched owners can request a new mesh. Limit both the work in one
 // publication and the number of live dynamic assets. IDs are weak references.
 // The entity keeps the mesh alive until it is removed with its physical mask.
@@ -990,13 +1012,15 @@ fn bay_occupancy<'a>(
 pub(super) struct CutBudget {
     attempted: usize,
     live: Vec<bevy::asset::AssetId<Mesh>>,
+    pending: BTreeSet<usize>,
+    cursor: usize,
 }
 
 impl CutBudget {
-    fn reserve(&mut self, meshes: &Assets<Mesh>) -> bool {
-        const PER_UPDATE: usize = 3;
+    fn available(&mut self, meshes: &Assets<Mesh>) -> bool {
         const MAX_LIVE: usize = 48;
-        if self.attempted >= PER_UPDATE {
+        // A single curved cut can already cost several milliseconds.
+        if self.attempted != 0 {
             return false;
         }
         if self.live.len() >= MAX_LIVE {
@@ -1005,8 +1029,43 @@ impl CutBudget {
                 return false;
             }
         }
-        self.attempted += 1;
         true
+    }
+
+    fn reserve(&mut self, meshes: &Assets<Mesh>) -> bool {
+        if !self.available(meshes) {
+            return false;
+        }
+        self.attempted = 1;
+        true
+    }
+
+    fn index(&mut self, id: usize, spec: &SlotSpec) {
+        if matches!(spec, SlotSpec::ArchBay { cut: CutState::Pending, .. }) {
+            self.pending.insert(id);
+        }
+    }
+
+    fn update(&mut self, id: usize, spec: &SlotSpec) {
+        self.pending.remove(&id);
+        self.index(id, spec);
+    }
+
+    // Rebuild alongside the spatial index after eviction and compaction.
+    fn begin_reindex(&mut self) {
+        self.pending.clear();
+    }
+
+    fn next(&mut self, meshes: &Assets<Mesh>) -> Option<usize> {
+        if self.pending.is_empty() || !self.available(meshes) {
+            return None;
+        }
+        // Round-robin so that repeated damage to a low index cannot
+        // indefinitely strand another owner in the physical representation.
+        let id = *self.pending.range(self.cursor..).next().or_else(|| self.pending.first())?;
+        self.pending.remove(&id);
+        self.cursor = id + 1;
+        Some(id)
     }
 }
 
@@ -1023,6 +1082,7 @@ struct Bay<'a> {
 #[derive(Default)]
 struct BayParts {
     intact: bool,
+    cut: CutState,
     occupancy: Box<[u64]>,
     instances: Vec<Instance>,
     rows: Vec<([i32; 3], i32)>,
@@ -1139,6 +1199,7 @@ impl Bay<'_> {
             return;
         }
         if !cuts.reserve(meshes) {
+            parts.cut = CutState::Pending;
             return;
         }
         let width = [0, 1, 2].map(|i| (b.hi[i] - b.lo[i]) as u32);
@@ -1152,8 +1213,13 @@ impl Bay<'_> {
         // Failure must leave the entire owner to DDA. In particular, never
         // stamp a solid box into a tunnel while awaiting a successful cut.
         let Some(piece) = fracture::carve(mesh, &cells) else {
+            // Remember a rejected mask for comparison only. A different
+            // breach on the same still-damaged owner may now be representable.
+            parts.cut = CutState::Rejected;
+            parts.occupancy = cells.into_words();
             return;
         };
+        parts.cut = CutState::Drawn;
         for (p, end) in cells.rows() {
             let y = b.lo[1] + p[1];
             if span.contains(&y) {
@@ -1431,6 +1497,7 @@ fn segment_with_world(
     out.push(Instance {
         kind: name.into(),
         pose,
+        crown_gain: 1.,
         weather_anchor: [orig.lo[0], orig.lo[2]],
         bay_index,
         carved: None,
@@ -1724,13 +1791,8 @@ fn spawn_with_segments(
         };
         let base_scale = i.pose.scale;
         let mut spawn_pose = i.pose;
-        if is_pine && initial_lod > 0 {
-            let xz_boost = pine_lod_xz_boost(initial_lod);
-            spawn_pose.scale = Vec3::new(
-                base_scale.x * xz_boost,
-                base_scale.y,
-                base_scale.z * xz_boost,
-            );
+        if is_pine {
+            spawn_pose.scale = pine_crown_scale(base_scale, initial_lod, i.crown_gain);
         }
         let mut entity = commands.spawn((
             WorldProp,
@@ -1810,6 +1872,7 @@ fn spawn_with_segments(
                     Plant {
                         rest: i.pose.rotation,
                         base_scale,
+                        crown_gain: 1.,
                         lod: 0,
                         pine: false,
                         fixed_form: None,
@@ -1832,6 +1895,7 @@ fn spawn_with_segments(
             commands.entity(owner).insert(Plant {
                 rest: i.pose.rotation,
                 base_scale,
+                crown_gain: i.crown_gain,
                 lod: initial_lod,
                 pine: is_pine,
                 fixed_form,
@@ -2080,8 +2144,9 @@ impl ForestEval {
             let [x, _, z] = self.anchor;
             let single = pine_variation(x, z);
             let stand = grove_variation(x, z);
-            let spread = stand.width_scale / single.width_scale
-                * range_fringes::crown::stand_spread(map, x, z);
+            let habitat = range_fringes::crown::stand_spread(map, x, z);
+            self.inst.crown_gain = range_fringes::crown::crown_gain(x, z, habitat);
+            let spread = stand.width_scale / single.width_scale * habitat;
             let ratio = spread * width(self.tree_height, true) / width(self.tree_height, false);
             self.inst.pose.scale.x *= ratio;
             self.inst.pose.scale.y *= stand.height_scale / single.height_scale;
@@ -2731,6 +2796,7 @@ impl CapGrid {
                 bounds,
                 kind,
                 solid_cells,
+                cut: CutState::Drawn,
                 ..
             } if reserved_profile(kind) && !solid_cells.is_empty() => {
                 self.record_box(*bounds, Some(solid_cells), false);
@@ -3108,6 +3174,7 @@ fn rebuild_damaged_slot(
             across_count,
             was_intact,
             solid_cells,
+            cut,
             ..
         } => {
             let parts = Bay {
@@ -3124,6 +3191,7 @@ fn rebuild_damaged_slot(
             if slot.out_of_window_y && !parts.intact && !reserved_profile(kind) {
                 slot.distant_segments = Some(Vec::new());
             }
+            *cut = parts.cut;
             *solid_cells = parts.occupancy;
             instances = parts.instances;
             slot.masked_rows = parts.rows;
@@ -3431,7 +3499,9 @@ pub(super) fn publish(
             return;
         }
         if gas.window == batch.window {
-            if !gas.prop_dirty {
+            let retry = cuts.next(&meshes);
+            let terrain_changed = gas.prop_dirty;
+            if !terrain_changed && retry.is_none() {
                 if distant_just_finished {
                     sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
                 }
@@ -3443,7 +3513,9 @@ pub(super) fn publish(
             let w = batch.window;
             let mut touched = [0u64; TILE_WORDS];
             let dirty_words: usize = gas.terrain_dirty.iter().map(|r| r.len()).sum();
-            if !vertical_dirty
+            if !terrain_changed {
+                // Only retry the queued owner. No terrain tiles to query.
+            } else if !vertical_dirty
                 && !gas.terrain_dirty.is_empty()
                 && gas.terrain_revision != batch.terrain_revision
                 && dirty_words <= 8192
@@ -3466,7 +3538,9 @@ pub(super) fn publish(
             }
             batch.terrain_revision = gas.terrain_revision;
 
-            if (0..TILE_WORDS).all(|i| (touched[i] & batch.occupied_tiles[i]) == 0) {
+            if retry.is_none()
+                && (0..TILE_WORDS).all(|i| (touched[i] & batch.occupied_tiles[i]) == 0)
+            {
                 if distant_just_finished {
                     sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
                 }
@@ -3476,6 +3550,10 @@ pub(super) fn publish(
             batch.visit_epoch = batch.visit_epoch.wrapping_add(1).max(1);
             let stamp = batch.visit_epoch;
             let mut changed_ids: Vec<usize> = Vec::new();
+            if let Some(id) = retry {
+                batch.slots[id].visit_stamp = stamp;
+                changed_ids.push(id);
+            }
             {
                 let mask_view = Mask {
                     window: w,
@@ -3560,6 +3638,7 @@ pub(super) fn publish(
                     sim_t,
                     &plant_transforms,
                 );
+                cuts.update(sid, &slots[sid].spec);
             }
             let has_any_masked = mask.bits.len() > DIRECTORY
                 && mask.bits[DIRECTORY..].iter().any(|&word| word != 0);
@@ -3917,6 +3996,7 @@ pub(super) fn publish(
                     }
                     let inst = Instance {
                         kind: pitched_kind.clone(),
+                        crown_gain: 1.,
                         pose: oriented_box_pose(envelope, yaw),
                         weather_anchor: [envelope.lo[0], envelope.lo[2]],
                         bay_index: 0,
@@ -4007,6 +4087,7 @@ pub(super) fn publish(
                                 let BayParts {
                                     intact: is_intact,
                                     occupancy: solid_cells,
+                                    cut,
                                     rows: bay_rows,
                                     instances: bay_instances,
                                 } = Bay {
@@ -4041,6 +4122,7 @@ pub(super) fn publish(
                                         across_idx,
                                         across_count,
                                         was_intact: is_intact,
+                                        cut,
                                         solid_cells,
                                     },
                                     footprint_xz: xz,
@@ -4306,7 +4388,9 @@ pub(super) fn publish(
             keep
         });
     }
+    cuts.begin_reindex();
     for (slot_id, slot) in slots.iter().enumerate() {
+        cuts.index(slot_id, &slot.spec);
         register_slot_tiles(
             w,
             slot.footprint_xz,
@@ -4591,12 +4675,7 @@ pub(super) fn animate(
                     }
                     // Apply lateral XZ canopy fullness boost on mid/far LOD crowns while keeping
                     // vertical height and paired opaque `pine_trunk` dimensions unchanged.
-                    let xz_boost = pine_lod_xz_boost(lod);
-                    pose.scale = Vec3::new(
-                        plant.base_scale.x * xz_boost,
-                        plant.base_scale.y,
-                        plant.base_scale.z * xz_boost,
-                    );
+                    pose.scale = pine_crown_scale(plant.base_scale, lod, plant.crown_gain);
                     if asset.cast_shadow {
                         commands
                             .entity(entity)
@@ -4872,11 +4951,77 @@ pub(super) fn sync_village_lights(
 mod tests {
     use super::*;
 
+    #[test]
+    fn world_bindings_deferred_cuts_survive_shift_and_do_not_starve_or_requeue_repairs() {
+        let meshes = Assets::<Mesh>::default();
+        let mut budget = CutBudget::default();
+        let b = Bounds { lo: [0; 3], hi: [4; 3] };
+        let pending = || {
+            let mut spec = cap_bay(b, "crag_blade_q1", Box::default());
+            if let SlotSpec::ArchBay { cut, .. } = &mut spec {
+                *cut = CutState::Pending;
+            }
+            spec
+        };
+        assert!(budget.reserve(&meshes));
+        assert!(!budget.reserve(&meshes));
+        for id in [9, 12, 9, 25] {
+            budget.update(id, &pending());
+        }
+        assert_eq!(budget.pending.len(), 3);
+        assert_eq!(budget.next(&meshes), None);
+        budget.attempted = 0;
+        assert_eq!(budget.next(&meshes), Some(9));
+        assert!(budget.reserve(&meshes));
+        budget.update(9, &pending());
+        assert_eq!(budget.next(&meshes), None);
+        budget.attempted = 0;
+        assert_eq!(budget.next(&meshes), Some(12));
+        let mut repaired = pending();
+        if let SlotSpec::ArchBay { was_intact, cut, .. } = &mut repaired {
+            *was_intact = true;
+            *cut = CutState::None;
+        }
+        budget.update(25, &repaired);
+        assert_eq!(budget.next(&meshes), Some(9));
+        assert_eq!(budget.next(&meshes), None);
+
+        // A shift evicts 73, retains 90 as slot 0, and adds a repaired owner.
+        budget.update(73, &pending());
+        budget.update(90, &pending());
+        budget.begin_reindex();
+        for (id, spec) in [pending(), repaired].iter().enumerate() {
+            budget.index(id, spec);
+        }
+        assert_eq!(budget.next(&meshes), Some(0));
+        assert_eq!(budget.next(&meshes), None);
+    }
+
+    #[test]
+    fn world_bindings_distant_rejected_cells_cannot_erase_the_physical_surface() {
+        let b = Bounds { lo: [0; 3], hi: [4, 12, 4] };
+        let bits = fracture::Cells::sample([4, 12, 4], |[x, _, _]| x != 3).unwrap();
+        let mut spec = cap_bay(b, "crag_blade_q1", bits.into_words());
+        let mut caps = CapGrid::new([8, 16, 8], 4..8);
+        for state in [CutState::Rejected, CutState::Pending, CutState::None] {
+            if let SlotSpec::ArchBay { cut, .. } = &mut spec {
+                *cut = state;
+            }
+            caps.record(&spec, None);
+            assert!(caps.wanted.is_empty());
+        }
+        if let SlotSpec::ArchBay { cut, .. } = &mut spec {
+            *cut = CutState::Drawn;
+        }
+        caps.record(&spec, None);
+        assert_eq!(caps.wanted[&[0, 0]], [[0, 4], [8, 12]]);
+    }
+
     fn cap_bay(bounds: Bounds, kind: &str, solid_cells: Box<[u64]>) -> SlotSpec {
         SlotSpec::ArchBay {
             block_idx: 0, bounds, orig: bounds, mat: if kind.starts_with("shore_") { 10 } else { 2 },
             kind: kind.into(), bridge_along_x: true, across_idx: 0, across_count: 1,
-            was_intact: false, solid_cells,
+            was_intact: false, cut: CutState::Drawn, solid_cells,
         }
     }
 
@@ -5324,6 +5469,7 @@ mod tests {
                 Plant {
                     rest: Quat::IDENTITY,
                     base_scale: Vec3::new(12., 28., 12.),
+                    crown_gain: 1.,
                     lod: 0,
                     pine: true,
                     fixed_form: None,
@@ -5650,6 +5796,7 @@ mod tests {
                     across_idx: 0,
                     across_count: 1,
                     was_intact: false,
+                    cut: CutState::None,
                     solid_cells: bay_occupancy(&mask, &world, b, 2).collect(),
                 },
                 footprint_xz: [[3, 6], [60, 13]],
@@ -6088,6 +6235,52 @@ mod tests {
     }
 
     #[test]
+    fn canopy_dense_elevated_pair_changes_only_needle_width() {
+        let window = TerrainWindow { origin: [0; 3], dims: [256; 3] };
+        let batch = Batch::canopy_fixture(window, Some(1));
+        let mut world = World::new();
+        let mut map = crate::range_woods::canopy_fixture();
+        map.scattered_forest = true;
+        map.forest_regions.as_mut().unwrap()[0].habitat = "f".repeat(36);
+        let mut varied = false;
+        for x in [112, 144, 176] {
+            let [y, z] = [272, 144];
+            let root = [x, y, z];
+            let spread = range_fringes::crown::stand_spread(&map, x, z);
+            let gain = range_fringes::crown::crown_gain(x, z, spread);
+            varied |= (gain - 1.).abs() > 0.001;
+            let [crown, stem] = batch.spawn_elevated_tree(
+                &mut world.commands(), root, 38, None, Some(spread),
+            );
+            world.flush();
+            let c = world.get::<Transform>(crown).unwrap();
+            let s = world.get::<Transform>(stem).unwrap();
+            let var = grove_variation(x, z);
+            let width = range_fringes::crown::forest_width(38, true) * spread * var.width_scale;
+            assert_eq!(s.scale, Vec3::new(width, 38. * var.height_scale, width));
+            assert_eq!(s.translation, c.translation);
+            assert_eq!(s.rotation, c.rotation);
+            assert_eq!(c.scale, Vec3::new(width * gain, s.scale.y, width * gain));
+            assert_eq!(world.get::<Plant>(crown).unwrap().base_scale, s.scale);
+            assert_eq!(world.get::<Plant>(stem).unwrap().crown_gain, 1.);
+            // Local slots reconstruct their pose from the stock envelope.
+            let stock = pine_variation(x, z);
+            let stock_width = range_fringes::crown::forest_width(38, false);
+            let mut instances = Vec::new();
+            plant_pine(&mut instances, Vec3::ZERO, stock_width, 38., stock);
+            let local = ForestEval {
+                inst: instances.pop().unwrap(), anchor: root, centre: [x, z],
+                base_y: y, top_y: y + 38, tree_height: 38, clipped: false,
+                width: stock_width, seed: 0, leaves: 1, rows: Vec::new(),
+            }.with_crown(Some(&map));
+            assert_eq!(local.inst.crown_gain, gain);
+            assert!(local.inst.pose.scale.abs_diff_eq(s.scale, 0.0001));
+            assert!((local.width * stock.width_scale - stock_width * spread * var.width_scale).abs() < 0.0001);
+        }
+        assert!(varied);
+    }
+
+    #[test]
     fn elevated_trees_follow_horizontal_window_with_hysteresis() {
         let window = TerrainWindow { origin: [400, 200, 320], dims: [1280, 192, 1280] };
         let empty = Batch { window, generation: Some(3), range_library: true, ..default() };
@@ -6309,6 +6502,9 @@ mod tests {
             // FixedVertical changes before the camera system has recomputed
             // area. Return to the same paused view from opposite zoom levels.
             app.world_mut().resource_mut::<Batch>().scattered_forest = true;
+            // Introduce a dense crown before changing level. The same
+            // projected-size thresholds must still select the same meshes.
+            app.world_mut().get_mut::<Plant>(crown).unwrap().crown_gain = 1.08;
             let mut at = |px: f32| {
                 let viewport_height = 1080. * 12. / px;
                 *app.world_mut().get_mut::<Projection>(cam).unwrap() =
@@ -6320,6 +6516,8 @@ mod tests {
                 let world = app.world();
                 let tree = world.get::<Plant>(crown).unwrap();
                 let pose = world.get::<Transform>(crown).unwrap();
+                let xz = 12. * pine_lod_xz_boost(tree.lod) * 1.08;
+                assert!(pose.scale.abs_diff_eq(Vec3::new(xz, 28., xz), 0.0001));
                 assert_eq!(
                     world.get::<Transform>(trunk).unwrap().scale,
                     Vec3::new(12.0, 28.0, 12.0)
@@ -7766,6 +7964,7 @@ mod tests {
                 for bay in 0..2u32 {
                     arch_instances.push(Instance {
                         kind: "wall".into(),
+                        crown_gain: 1.,
                         pose: Transform::from_xyz(
                             (anchor[0] + (bay as i32) * 72) as f32,
                             272.0,
@@ -7842,6 +8041,7 @@ mod tests {
             for bx in 0..2u32 {
                 wt_instances.push(Instance {
                     kind: "window".into(),
+                    crown_gain: 1.,
                     pose: Transform::from_xyz(
                         (5160 + bx * 40) as f32,
                         383.0,

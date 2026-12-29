@@ -14,6 +14,8 @@ pub(crate) fn forest_width(height: i32, scattered: bool) -> f32 {
     (height as f32 * 0.61).min(if scattered { 28. } else { 18. })
 }
 
+const DENSE_EXTRA: f32 = 0.3042;
+
 /// Root-stable width for a scattered stand. Use the same authored
 /// density as planting, before a road, a clearcut or a fallen neighbour
 /// removes any trees. Sample other cells at the same within-cell phase.
@@ -30,7 +32,23 @@ pub(crate) fn stand_spread(map: &modding::range::RangeLayout, x: i32, z: i32) ->
     let density = (4 * centre + sides) as f32 * 0.125;
     // Keep summed projected crown area close to the source atlas.
     let f = ((density - 24.) / 51.).clamp(0., 1.);
-    0.78 + 0.3042 * (f * f * (3. - 2. * f))
+    0.78 + DENSE_EXTRA * (f * f * (3. - 2. * f))
+}
+
+/// Vary projected needle area around its previous mean within dense stands.
+/// Reuse the density already sampled for this root. The grid is rotated
+/// relative to the planting lattice and stays fixed across cuts and streaming.
+/// The stem, branch mesh, LOD thresholds and physical owner keep their scale.
+pub(crate) fn crown_gain(x: i32, z: i32, spread: f32) -> f32 {
+    if spread <= 1. {
+        return 1.;
+    }
+    let t = ((spread - 1.) / (0.78 + DENSE_EXTRA - 1.)).min(1.);
+    let dense = t * t * (3. - 2. * t);
+    let u = (3 * x + 4 * z).div_euclid(5);
+    let v = (4 * x - 3 * z).div_euclid(5);
+    let field = super::patch(u, v, 140, [109, 71]) * 2. - 1.;
+    (1. + 0.24 * dense * field).sqrt()
 }
 
 /// The upright cards are sunk 0.65 dm into the ground. Restore that much
@@ -481,6 +499,34 @@ mod tests {
         }
         // Diagonal tie follows the lateral strip in exterior_address.
         assert!((sample(vec2(-20., -15.)).x - 96.).abs() < 0.001);
+    }
+
+    #[test]
+    fn canopy_dense_groups_trade_area_locally_and_preserve_open_edges() {
+        let dense = 0.78 + DENSE_EXTRA;
+        let mut area = 0.;
+        let mut nearby = 0.;
+        let mut distant = 0.;
+        let mut low = 0;
+        let mut high = 0;
+        for i in 0..96 {
+            for j in 0..96 {
+                let (x, z) = (i * 57, j * 59);
+                assert_eq!(crown_gain(x, z, 0.78), 1.);
+                assert_eq!(crown_gain(x, z, 1.), 1.);
+                let g = crown_gain(x, z, dense);
+                assert_eq!(g, crown_gain(x, z, dense));
+                assert!((0.87..=1.115).contains(&g));
+                low += i32::from(g < 0.94);
+                high += i32::from(g > 1.06);
+                area += g * g;
+                nearby += (g - crown_gain(x + 28, z, dense)).powi(2);
+                distant += (g - crown_gain(x + 280, z, dense)).powi(2);
+            }
+        }
+        assert!(low > 200 && high > 200);
+        assert!(nearby < 0.35 * distant);
+        assert!((area / (96. * 96.) - 1.).abs() < 0.03);
     }
 
     #[test]
