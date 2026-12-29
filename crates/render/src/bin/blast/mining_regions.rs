@@ -61,6 +61,34 @@ impl ToolState {
     }
 }
 
+/// The scope and its dock must agree before this frame's UI layout runs.
+/// A covered session keeps the selection, unlike leaving a mining battle.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct DockMode<'w> {
+    menu: Option<Res<'w, frontend::Menu>>,
+    lab: Option<Res<'w, laboratory::Laboratory>>,
+    pilot: Option<Res<'w, pilot::Pilot>>,
+    overrides: Option<Res<'w, knobs::Overrides>>,
+}
+
+impl DockMode<'_> {
+    fn battle_active(&self, scene: &Scene, edit: &Workshop) -> bool {
+        !self.lab.as_ref().is_some_and(|l| l.active())
+            && !self.menu.as_ref().is_some_and(|m| m.shown())
+            && !edit.editing
+            && scene.sim.battle_mode()
+            && scene.sim.mining().is_some()
+    }
+
+    fn show_map(&self, scene: &Scene, edit: &Workshop) -> bool {
+        self.battle_active(scene, edit) && !self.pilot.as_ref().is_some_and(|p| p.active())
+    }
+
+    pub(crate) fn visible(&self, scene: &Scene, edit: &Workshop) -> bool {
+        self.show_map(scene, edit) && !self.overrides.as_ref().is_some_and(|o| o.open)
+    }
+}
+
 #[derive(Component)]
 struct RegionDockRoot;
 
@@ -139,6 +167,9 @@ pub(super) fn install_panel(app: &mut App) {
                     .in_set(MiningInputSet)
                     .run_if(frontend::in_session)
                     .after(panel::actions)
+                    .after(construction::input)
+                    .after(knobs::actions)
+                    .after(pilot::input)
                     .before(workbench::input),
                 refresh_ui.after(ui_snapshot::publish).after(scope::refresh),
             ),
@@ -949,13 +980,7 @@ fn handle_ui_and_world_input(
     mut scene: ResMut<Scene>,
     mut edit: ResMut<Workshop>,
     mut panel: Option<ResMut<panel::Panel>>,
-    (menu, lab, pilot, overrides, catalog): (
-        Option<Res<frontend::Menu>>,
-        Option<Res<laboratory::Laboratory>>,
-        Option<Res<pilot::Pilot>>,
-        Option<Res<knobs::Overrides>>,
-        Option<Res<construction::Catalog>>,
-    ),
+    (dock, catalog): (DockMode, Option<Res<construction::Catalog>>),
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
@@ -966,15 +991,7 @@ fn handle_ui_and_world_input(
     controls: Query<(&scope::Control, &Interaction), Changed<Interaction>>,
     scopes: Query<&Node, With<scope::Scope>>,
 ) {
-    let lab_active = lab.as_ref().is_some_and(|l| l.active());
-    let menu_shown = menu.as_ref().is_some_and(|m| m.shown());
-    let battle_active = !lab_active
-        && !menu_shown
-        && !edit.editing
-        && scene.sim.battle_mode()
-        && scene.sim.mining().is_some();
-
-    if !battle_active {
+    if !dock.battle_active(&scene, &edit) {
         state.cancel_tool();
         state.selected_region = None;
         geo.cancel_placing();
@@ -1005,10 +1022,33 @@ fn handle_ui_and_world_input(
         }
     }
 
-    // Mark `panel.blocked` whenever any mining_regions button is hovered/pressed.
-    let ui_hot = all_interactions.iter().any(|i| *i != Interaction::None)
-        || charts.iter().any(|(_, i, _)| *i != Interaction::None)
-        || controls.iter().any(|(_, i)| *i != Interaction::None);
+    if !dock.visible(&scene, &edit)
+        || dock.pilot.as_ref().is_some_and(|p| p.consumed_escape)
+    {
+        // Do not commit a drag released while another mode owns the cursor.
+        state.drag_anchor = None;
+        state.drag_cursor = None;
+        state.hover_xz = None;
+        geo.hover_xz = None;
+        if let Some(p) = panel.as_mut() {
+            p.mining_region_toggle = false;
+        }
+        return;
+    }
+
+    // A hidden chart can still have an interaction from the previous frame.
+    let scope_visible = scopes.iter().any(|root| root.display != Display::None);
+    let scope_hot = scope_visible
+        && (charts.iter().any(|(_, i, _)| *i != Interaction::None)
+            || controls.iter().any(|(_, i)| *i != Interaction::None));
+    if scope_hot && mouse.just_pressed(MouseButton::Left)
+        && (charts.iter().any(|(_, i, _)| *i == Interaction::Pressed)
+            || controls.iter().any(|(_, i)| *i == Interaction::Pressed))
+    {
+        // Preserve the held state for dragging across samples.
+        mouse.clear_just_pressed(MouseButton::Left);
+    }
+    let ui_hot = scope_hot || all_interactions.iter().any(|i| *i != Interaction::None);
     if ui_hot {
         if let Some(p) = panel.as_mut() {
             p.blocked = true;
@@ -1026,6 +1066,7 @@ fn handle_ui_and_world_input(
         if interaction != Interaction::Pressed {
             continue;
         }
+        mouse.clear_just_pressed(MouseButton::Left);
         match btn {
             RegionButton::ToggleTool => {
                 scene.notice = toggle_placement(
@@ -1277,7 +1318,6 @@ fn handle_ui_and_world_input(
             }
             RegionButton::ShowProfile | RegionButton::ShowBeacon => {
                 state.beacon_card = btn == RegionButton::ShowBeacon;
-                mouse.clear_just_pressed(MouseButton::Left);
                 return;
             }
             RegionButton::CloseCard | RegionButton::CloseProfile => {
@@ -1287,22 +1327,23 @@ fn handle_ui_and_world_input(
                     geo.cancel_placing();
                 } else if geo.selected_beacon.is_some() {
                     geo.selected_beacon = None;
-                    mouse.clear_just_pressed(MouseButton::Left);
-                    return;
                 } else {
                     state.selected_region = None;
                 }
+                return;
             }
         }
     }
 
     // Keyboard shortcuts: `[G]` toggles quarry tool, `[H]` arms seismic geo-beacon,
     // `[Tab]` flips mode while active, `[Esc]` cancels active tool.
-    let hotkeys_ok = !pilot.as_ref().is_some_and(|p| p.active())
-        && !overrides.as_ref().is_some_and(|o| o.editing.is_some())
-        && !catalog.as_ref().is_some_and(|c| c.placing());
-    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    if hotkeys_ok && !ctrl {
+    let shortcuts = !dock.overrides.as_ref().is_some_and(|o| o.editing.is_some())
+        && !catalog.as_ref().is_some_and(|c| c.placing())
+        && !keys.pressed(KeyCode::ControlLeft)
+        && !keys.pressed(KeyCode::ControlRight)
+        && !keys.pressed(KeyCode::AltLeft)
+        && !keys.pressed(KeyCode::AltRight);
+    if shortcuts {
         for (key, tool) in [(KeyCode::KeyG, Placement::Quarry), (KeyCode::KeyH, Placement::Beacon)] {
             if keys.just_pressed(key) {
                 scene.notice = toggle_placement(tool, &mut state, &mut geo, panel.as_deref_mut());
@@ -1310,29 +1351,24 @@ fn handle_ui_and_world_input(
             }
         }
     }
-    if !state.active_tool && !geo.placing_beacon && geo.selected_beacon.is_some()
-        && !overrides.as_ref().is_some_and(|o| o.open)
-        && !pilot.as_ref().is_some_and(|p| p.active())
-    {
-        let shortcuts = hotkeys_ok && !ctrl && !keys.pressed(KeyCode::AltLeft)
-            && !keys.pressed(KeyCode::AltRight);
-        let visible = scopes.iter().any(|root| root.display != Display::None);
-        let single = state.compact_beacon == geo.selected_beacon.map(|id| (scene.generation, id));
-        if single && visible && shortcuts && keys.just_pressed(KeyCode::Backspace) {
+    let inspecting = !state.active_tool && !geo.placing_beacon && geo.selected().is_some();
+    let single = inspecting
+        && state.compact_beacon == geo.selected_beacon.map(|id| (scene.generation, id));
+    if inspecting {
+        if single && scope_visible && shortcuts && keys.just_pressed(KeyCode::Backspace) {
             keys.clear_just_pressed(KeyCode::Backspace);
             state.beacon_card = true;
             return;
         }
-        if visible {
+        if scope_visible {
             scope::input(&mut geo, &mut keys, shortcuts, &charts, &controls);
         } else if single && shortcuts && scope::step_depth(&mut geo, &mut keys) {
             // Hidden chart interactions must not override the new keyboard cut.
             state.beacon_card = false;
         }
     }
-    if (state.active_tool || geo.placing_beacon || geo.selected_beacon.is_some())
-        && keys.just_pressed(KeyCode::Tab)
-    {
+    let mode_card = state.active_tool || (inspecting && (!single || state.beacon_card));
+    if shortcuts && mode_card && !geo.placing_beacon && keys.just_pressed(KeyCode::Tab) {
         state.draft_mode = match state.draft_mode {
             MiningMode::Quarry => MiningMode::OreOnly,
             MiningMode::OreOnly => MiningMode::Quarry,
@@ -1352,7 +1388,7 @@ fn handle_ui_and_world_input(
         return;
     }
 
-    let blocked = panel.as_ref().is_some_and(|p| p.blocked);
+    let blocked = ui_hot || panel.as_ref().is_some_and(|p| p.blocked);
     let Ok(window) = windows.single() else {
         return;
     };
@@ -2211,13 +2247,8 @@ fn refresh_ui(
     geo: Res<geo_scan::GeoScanState>,
     scene: Res<Scene>,
     edit: Res<Workshop>,
-    (menu, lab, pilot, ui_scale, overrides): (
-        Option<Res<frontend::Menu>>,
-        Option<Res<laboratory::Laboratory>>,
-        Option<Res<pilot::Pilot>>,
-        Option<Res<UiScale>>,
-        Option<Res<knobs::Overrides>>,
-    ),
+    dock: DockMode,
+    ui_scale: Option<Res<UiScale>>,
     windows: Query<&Window>,
     mut dock_q: Query<&mut Node, (With<RegionDockRoot>, Without<RegionCardRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
     mut card_q: Query<(&mut Node, &mut BorderColor, &mut BackgroundColor), (With<RegionCardRoot>, Without<RegionDockRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapRegionBox>, Without<MinimapBeaconRing>)>,
@@ -2227,12 +2258,7 @@ fn refresh_ui(
     mut beacon_map_q: Query<(&MinimapBeaconRing, &mut Node, &mut BorderColor, &mut BackgroundColor), (Without<RegionDockRoot>, Without<RegionCardRoot>, Without<RegionButton>, Without<StratumBar>, Without<MinimapRegionBox>)>,
     mut text_q: Query<(&RegionText, &mut Text, &mut TextColor)>,
 ) {
-    let shown = !lab.as_ref().is_some_and(|l| l.active())
-        && !menu.as_ref().is_some_and(|m| m.shown())
-        && !edit.editing
-        && !pilot.as_ref().is_some_and(|p| p.active())
-        && scene.sim.battle_mode()
-        && scene.sim.mining().is_some();
+    let shown = dock.show_map(&scene, &edit);
 
     let scale = ui_scale.as_ref().map_or(1.0, |s| s.0.max(0.01));
     let viewport = windows
@@ -2255,8 +2281,8 @@ fn refresh_ui(
         0.0
     } else if compact_dock { 4.0 } else { 6.0 });
 
+    let visible = dock.visible(&scene, &edit);
     for mut node in &mut dock_q {
-        let visible = shown && !overrides.as_ref().is_some_and(|o| o.open);
         let want = if visible { Display::Flex } else { Display::None };
         if node.display != want {
             node.display = want;

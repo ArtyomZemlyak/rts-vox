@@ -221,6 +221,27 @@ fn scan_app() -> App {
     app
 }
 
+fn shortcut(app: &mut App, key: KeyCode, handled: bool) {
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.reset(key);
+    keys.press(key);
+    app.update();
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    assert_eq!(!keys.just_pressed(key), handled, "{key:?}");
+    keys.reset(key);
+}
+
+fn press_left(app: &mut App) {
+    let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+    mouse.reset(MouseButton::Left);
+    mouse.press(MouseButton::Left);
+    app.update();
+    let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+    assert!(!mouse.just_pressed(MouseButton::Left));
+    assert!(mouse.pressed(MouseButton::Left), "sampling must support a held pointer");
+    mouse.reset(MouseButton::Left);
+}
+
 #[test]
 fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera() {
     let mut app = scan_app();
@@ -266,7 +287,7 @@ fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera()
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::PageDown);
-    app.update();
+    press_left(&mut app);
     let probe = app.world().resource::<GeoScanState>().selected().unwrap();
     assert_eq!(probe.scope.manual, Some([0, 0]));
     assert!(app.world().resource::<panel::Panel>().blocked);
@@ -311,7 +332,7 @@ fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera()
     app.world_mut()
         .entity_mut(button)
         .insert(Interaction::Pressed);
-    app.update();
+    press_left(&mut app);
     let probe = app.world().resource::<GeoScanState>().selected().unwrap();
     assert_eq!(probe.scope.slice, Slice::Deep);
     let scene = app.world().resource::<Scene>();
@@ -356,7 +377,7 @@ fn compact_probe_keeps_real_cuts_and_returns_to_beacon_without_removing_it() {
             at = world.get::<ChildOf>(id).map(ChildOf::parent);
         }
         world.entity_mut(button).insert(Interaction::Pressed);
-        app.update();
+        press_left(app);
         app.world_mut().entity_mut(button).insert(Interaction::None);
     }
     fn key(app: &mut App, key: KeyCode) {
@@ -379,6 +400,9 @@ fn compact_probe_keeps_real_cuts_and_returns_to_beacon_without_removing_it() {
     )).id();
     app.update();
     assert_eq!(placement(&mut app), (Display::Flex, PositionType::Relative));
+    let initial = app.world().resource::<mining_regions::ToolState>().draft_mode;
+    shortcut(&mut app, KeyCode::Tab, false);
+    assert_eq!(app.world().resource::<mining_regions::ToolState>().draft_mode, initial);
     let id = app.world().resource::<GeoScanState>().selected_beacon.unwrap();
     let world = app.world_mut();
     let plan = world.query::<(Entity, &Chart)>().iter(world)
@@ -393,6 +417,8 @@ fn compact_probe_keeps_real_cuts_and_returns_to_beacon_without_removing_it() {
     assert_eq!(app.world().resource::<GeoScanState>().selected().unwrap().scope.slice, Slice::Top);
     click(&mut app, "К маяку · Backspace");
     assert_eq!(placement(&mut app).0, Display::None);
+    shortcut(&mut app, KeyCode::Tab, true);
+    assert_ne!(app.world().resource::<mining_regions::ToolState>().draft_mode, initial);
     key(&mut app, KeyCode::PageDown);
     assert_eq!(placement(&mut app).0, Display::Flex);
     let probe = app.world().resource::<GeoScanState>().selected().unwrap();
@@ -425,6 +451,100 @@ fn compact_probe_keeps_real_cuts_and_returns_to_beacon_without_removing_it() {
     app.update();
     click(&mut app, "Снять маяк");
     assert!(app.world().resource::<GeoScanState>().beacons.is_empty());
+
+    for key in [KeyCode::KeyG, KeyCode::KeyH] {
+        shortcut(&mut app, key, true);
+        click(&mut app, "×");
+        assert!(!app.world().resource::<mining_regions::ToolState>().active_tool);
+        assert!(!app.world().resource::<GeoScanState>().placing_beacon);
+    }
+}
+
+#[test]
+fn covered_scan_does_not_arm_tools_or_edit_the_selected_beacon() {
+    use mining_regions::ToolState;
+    let mut app = scan_app();
+    app.init_resource::<knobs::Overrides>().init_resource::<pilot::Pilot>();
+    app.update();
+    let mode = app.world().resource::<ToolState>().draft_mode;
+    let id = app.world().resource::<GeoScanState>().selected_beacon.unwrap();
+    let world = app.world_mut();
+    let (root, parent) = world.query_filtered::<(Entity, &ChildOf), With<Scope>>()
+        .single(world).map(|(id, parent)| (id, parent.parent())).unwrap();
+    let filter = world.query::<(Entity, &Control)>().iter(world)
+        .find_map(|(id, action)| (*action == Control::Filter(Slice::Deep)).then_some(id)).unwrap();
+
+    for cover in 0..3 {
+        let w = app.world_mut();
+        w.resource_mut::<knobs::Overrides>().open = cover == 0;
+        w.resource_mut::<pilot::Pilot>().actor = (cover == 1).then_some(0);
+        w.resource_mut::<Workshop>().editing = cover == 2;
+        // A UI interaction from the preceding, still visible frame.
+        w.entity_mut(filter).insert(Interaction::Pressed);
+        shortcut(&mut app, KeyCode::Tab, false);
+        app.world_mut().entity_mut(filter).insert(Interaction::None);
+        for key in [KeyCode::KeyG, KeyCode::KeyH, KeyCode::PageDown, KeyCode::Backspace] {
+            shortcut(&mut app, key, false);
+        }
+        let w = app.world();
+        for e in [root, parent] {
+            assert_eq!(w.get::<Node>(e).unwrap().display, Display::None);
+        }
+        let geo = w.resource::<GeoScanState>();
+        assert!(!geo.placing_beacon);
+        assert_eq!(geo.selected_beacon, Some(id));
+        assert_eq!(geo.selected().unwrap().scope.slice, Slice::All);
+        assert!(!w.resource::<ToolState>().active_tool);
+        assert_eq!(w.resource::<ToolState>().draft_mode, mode);
+    }
+    app.world_mut().resource_mut::<Workshop>().editing = false;
+    app.update();
+    for e in [root, parent] {
+        assert_eq!(app.world().get::<Node>(e).unwrap().display, Display::Flex);
+    }
+    for modifier in [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight] {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(modifier);
+        for key in [KeyCode::Tab, KeyCode::KeyG, KeyCode::KeyH, KeyCode::PageDown] {
+            shortcut(&mut app, key, false);
+        }
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(modifier);
+    }
+    assert_eq!(app.world().resource::<ToolState>().draft_mode, mode);
+    shortcut(&mut app, KeyCode::Tab, true);
+    assert_ne!(app.world().resource::<ToolState>().draft_mode, mode);
+    shortcut(&mut app, KeyCode::KeyH, true);
+    shortcut(&mut app, KeyCode::Tab, false);
+    assert!(app.world().resource::<GeoScanState>().placing_beacon);
+    shortcut(&mut app, KeyCode::Escape, true);
+    assert!(!app.world().resource::<GeoScanState>().placing_beacon);
+    shortcut(&mut app, KeyCode::KeyG, true);
+    shortcut(&mut app, KeyCode::Tab, true);
+    assert_eq!(app.world().resource::<ToolState>().draft_mode, mode);
+    shortcut(&mut app, KeyCode::Escape, true);
+    assert!(!app.world().resource::<ToolState>().active_tool);
+}
+
+#[test]
+fn pending_construction_keeps_its_keyboard_context_with_a_selected_beacon() {
+    let mut app = scan_app();
+    app.init_resource::<construction::Catalog>()
+        .insert_resource(laboratory::Laboratory::new(false))
+        .init_resource::<pilot::Pilot>()
+        .add_systems(Update, construction::input.after(panel::actions));
+    app.world_mut().resource_mut::<panel::Panel>().sandbox = true;
+    app.update();
+    let mode = app.world().resource::<mining_regions::ToolState>().draft_mode;
+    let action = app.world_mut().spawn((construction::Action::Choose(0), Interaction::Pressed)).id();
+    shortcut(&mut app, KeyCode::Tab, false);
+    app.world_mut().despawn(action);
+    assert!(app.world().resource::<construction::Catalog>().placing());
+    for key in [KeyCode::Tab, KeyCode::KeyG, KeyCode::KeyH, KeyCode::PageDown] {
+        shortcut(&mut app, key, false);
+    }
+    let world = app.world();
+    assert_eq!(world.resource::<mining_regions::ToolState>().draft_mode, mode);
+    assert_eq!(world.resource::<GeoScanState>().selected().unwrap().scope.slice, Slice::All);
+    assert!(world.resource::<construction::Catalog>().placing());
 }
 
 #[test]

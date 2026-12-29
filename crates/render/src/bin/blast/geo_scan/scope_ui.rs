@@ -459,6 +459,8 @@ pub(crate) fn refresh(
     geo: Res<GeoScanState>,
     mut mining: ResMut<mining_regions::ToolState>,
     scene: Res<Scene>,
+    edit: Res<Workshop>,
+    dock: mining_regions::DockMode,
     panel: Option<Res<panel::Panel>>,
     scale: Option<Res<UiScale>>,
     windows: Query<&Window>,
@@ -478,6 +480,12 @@ pub(crate) fn refresh(
     let Ok(mut root) = roots.single_mut() else {
         return;
     };
+    if !dock.visible(&scene, &edit) {
+        if root.display != Display::None {
+            root.display = Display::None;
+        }
+        return;
+    }
     let size = windows
         .iter()
         .next()
