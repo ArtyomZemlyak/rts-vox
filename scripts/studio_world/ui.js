@@ -62,7 +62,7 @@
   }
   const planOf = (project,commands) => ({schema:SCHEMA,source:project.source,commands});
   function history(project,bridge) {
-    let now, saved;
+    let now, saved, session=0;
     const past = [], future = [];
     function apply(next) {
       bridge.set(next);
@@ -70,6 +70,7 @@
     }
     function open(plan) {
       apply(validate(plan,project));
+      ++session;
       saved = now;
       past.length = future.length = 0;
     }
@@ -94,7 +95,12 @@
       get canUndo(){ return past.length !== 0; },
       get canRedo(){ return future.length !== 0; },
       plan: () => planOf(project,now),
-      saved: () => { saved = now; },
+      get session(){ return session; },
+      saved(commands=now,origin=session) {
+        if (origin!==session) return false;
+        saved=commands;
+        return saved===now;
+      },
       undo: () => move(past,future),
       redo: () => move(future,past),
       open,
@@ -111,21 +117,86 @@
   }
 
   const PLAN_FILE="world-plan.json", BUILD_LIMIT=8*1024*1024;
+  const planText=plan=>JSON.stringify(plan)+"\n";
+  function downloadPlan(file) {
+    const a=document.createElement("a");
+    const url=URL.createObjectURL(file);
+    try {
+      a.href=url;
+      a.download=PLAN_FILE;
+      document.body.append(a);
+      a.click();
+    } finally {
+      a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+    }
+  }
+  async function writePlan(log,browser,download=downloadPlan) {
+    const plan=log.plan(), origin=log.session;
+    const file=new Blob([planText(plan)],{type:"application/json"});
+    let handle;
+    if (typeof browser.showSaveFilePicker==="function") {
+      try {
+        handle=await browser.showSaveFilePicker({
+          suggestedName:PLAN_FILE,
+          types:[{description:"План карты Studio",accept:{"application/json":[".json"]}}]
+        });
+      } catch (e) {
+        if (e.name==="AbortError") return {state:"cancelled"};
+        if (e.name!=="NotSupportedError" && e.name!=="SecurityError") throw e;
+      }
+    }
+    if (!handle) {
+      download(file);
+      return {state:"download",size:file.size};
+    }
+    const stream=await handle.createWritable();
+    try {
+      await stream.write(file);
+      await stream.close();
+    } catch (e) {
+      try { await stream.abort(); } catch (_) { /* already closed */ }
+      throw e;
+    }
+    // This exact revision is on disk. A later edit must still be dirty.
+    const current=log.saved(plan.commands,origin);
+    return {state:current?"saved":"earlier",size:file.size};
+  }
+
+  function readPlan(log,p,raw) {
+    let data;
+    try { data=JSON.parse(raw.replace(/^\uFEFF/,"")); }
+    catch { throw Error("Не удалось прочитать JSON. Проверьте формат файла."); }
+    validate(data,p);
+    // Match the actual downloaded text, including source and every command.
+    // Comparing reserialized input could accept duplicate keys or lossy numbers.
+    if (raw===planText(log.plan())) {
+      log.saved();
+      return null;
+    }
+    return data;
+  }
+
   // This choice belongs to the native build, never to the edit log.
   function tankStart(p,checkPad=()=>"") {
     const enabled=p.canSpawn===true && p.zoneCount===0;
     const inside=(x,z)=>numeric(x,32,p.size[0]-33) && numeric(z,32,p.size[2]-33);
-    let at=enabled && Array.isArray(p.spawn) && p.spawn.length===2 && inside(...p.spawn)
+    const original=enabled && Array.isArray(p.spawn) && p.spawn.length===2 && inside(...p.spawn)
       ? p.spawn.slice() : undefined;
+    // Undefined inherits the source. Null explicitly requests --no-spawn.
+    let at=original?.slice();
     let picking=false;
     return {
       enabled,
+      hasOriginal:!!original,
+      get changed(){ return at!==original && !same(at,original); },
       get picking(){ return picking; },
       get at(){ return at; },
       get issue(){ return at ? checkPad(...at) : ""; },
       begin(){ picking=enabled; },
       cancel(){ picking=false; },
       clear(){ if (enabled) at=null; picking=false; },
+      restore(){ at=original?.slice(); picking=false; },
       reason(q) {
         if (!q?.ground) return "Укажите открытый грунт без воды и объектов.";
         if (!inside(q.x,q.z)) return "Отступите от границы карты на 3,2 м или больше.";
@@ -139,6 +210,9 @@
       },
       get options(){ return at ? " --spawn "+at.join(" ") : at===null ? " --no-spawn" : ""; }
     };
+  }
+  function needsUnloadWarning(log,tank,draft,gesture) {
+    return !!(log.dirty || tank.changed || draft || gesture);
   }
   function buildCommand(p,tank=tankStart(p)) {
     const example=p.buildExample;
@@ -201,9 +275,10 @@
     }
     const on = (button,pressed) => button.setAttribute("aria-pressed",String(pressed));
     const write = (node,s) => { if (node.textContent !== s) node.textContent = s; };
-    let timer;
+    let timer,resetNoticeCopy;
     function notify(message,error=false,command="") {
       clearTimeout(timer);
+      resetNoticeCopy?.();
       el("message").textContent=String(message);
       el("downloadTools").hidden=el("command").hidden=!command;
       el("command").textContent=command;
@@ -213,7 +288,7 @@
     }
     function report(e) { notify(e?.message || String(e),true); }
     el("dismiss").onclick=() => { el("notice").hidden=true; };
-    let log, fileAction="План и сборка";
+    let log, saving=false, fileAction="План и сборка";
     try { log=history(p,bridge); } catch (e) { report(e); throw e; }
     el("name").textContent=p.name;
     el("name").title=p.name;
@@ -269,12 +344,14 @@
       const editing=attached();
       el("undo").disabled=editing || !log.canUndo;
       el("redo").disabled=editing || !log.canRedo;
-      el("save").disabled=el("open").disabled=editing;
+      el("save").disabled=el("open").disabled=editing || saving;
       el("export").disabled=busy || editing;
+      el("pickTank").disabled=el("clearTank").disabled=el("restoreTank").disabled=busy || editing;
       el("dirty").hidden=!log.dirty;
       el("save").classList.toggle("pending",log.dirty);
       write(el("usage"),"Правки  "+log.current.length+" / "+LIMIT);
-      write(el("fileStatus"),busy ? "Сборка…" : tankIssue ? "Проверьте старт" : log.dirty ? "Не сохранено" : fileAction);
+      write(el("fileStatus"),busy ? "Сборка…" : tankIssue ? "Проверьте старт" : log.dirty ? "Не сохранено" :
+        tank.changed ? "Старт изменён" : fileAction);
       measurement();
       el("draft").hidden=!draft;
       if (draft) {
@@ -937,6 +1014,8 @@
     let cli, resetBuildCopy;
     function updateBuild() {
       resetBuildCopy?.();
+      resetNoticeCopy?.();
+      write(el("tankFeedback"),"");
       cli=buildCommand(p,tank);
       el("buildCode").textContent=cli.text;
       if (!tank.enabled) return;
@@ -945,9 +1024,14 @@
       tankIssue=tank.issue;
       el("tankWarning").hidden=!tankIssue;
       write(el("tankWarning"),tankIssue);
-      write(el("tankStatus"),at ? "Старт · X "+metres(at[0])+" м · Z "+metres(at[1])+" м" : "Без танка");
+      write(el("tankStatus"),at ? "Старт · X "+metres(at[0])+" м · Z "+metres(at[1])+" м" :
+        at===null ? "Танк убран" : "Без танка");
       write(el("pickTank"),at ? "Перенести старт" : "Выбрать старт танка");
       el("clearTank").hidden=!at;
+      el("restoreTank").hidden=!tank.changed;
+      write(el("restoreTank"),tank.hasOriginal ? "Вернуть старт карты" : "Сбросить параметр старта");
+      el("restoreTank").title=tank.hasOriginal ? "Восстановить исходные координаты танка" :
+        "Вернуть исходную команду без --spawn и --no-spawn";
     }
     function finishTank() {
       pan=previousPan;
@@ -975,53 +1059,60 @@
       notify(tank.picking ? "Укажите старт или нажмите Esc." : draft ? "Завершите реку по Enter или сбросьте по Esc." : "Завершите жест на карте.");
       return true;
     }
-    function save() {
-      if (locked()) return;
+    let ticket=0;
+    async function save() {
+      if (saving || locked()) return;
+      ++ticket; // Supersede a pending file.text() from an earlier Ctrl+O.
+      saving=true;
+      present();
       try {
-        const a=document.createElement("a");
-        const file=new Blob([JSON.stringify(log.plan())+"\n"],{type:"application/json"});
-        const url=URL.createObjectURL(file);
-        a.href=url;
-        a.download=PLAN_FILE;
-        document.body.append(a);
-        try { a.click(); } finally {
-          a.remove();
-          setTimeout(()=>URL.revokeObjectURL(url),30000);
+        const result=await writePlan(log,window);
+        if (result.state==="cancelled") {
+          notify("Сохранение отменено.");
+          return;
         }
-        log.saved();
-        fileAction="План передан";
-        present();
-        const large=file.size>BUILD_LIMIT;
-        const size=Math.ceil(file.size/1024).toLocaleString("ru-RU")+" КиБ";
+        if (result.state==="earlier") {
+          notify("Сохранена предыдущая версия. В плане уже есть другие правки. Сохраните их отдельно.");
+          return;
+        }
+        const linked=result.state==="download";
+        const status=linked ? "Загрузка запрошена. Проверьте имя файла и откройте его через Ctrl + O, чтобы подтвердить сохранение." :
+          "План записан.";
+        fileAction=linked ? "Проверьте загрузку" : "План сохранён";
+        const large=result.size>BUILD_LIMIT;
+        const size=Math.ceil(result.size/1024).toLocaleString("ru-RU")+" КиБ";
         const note=large ? "Для сборки сократите план до 8 МиБ." :
           cli.template ? "В примере замените scene.ron и добавьте --owners или --base, если задавали их." :
           "Сборка из корня проекта";
         if (tankIssue) {
-          notify("План передан без точки старта. "+tankIssue+" Проверьте «План и сборка».",true);
+          notify(status+" "+tankIssue+" Проверьте «План и сборка».",true);
           return;
         }
         const tankNote=tank.options ? "Параметр танка есть только в команде сборки. " : "";
-        notify(tankNote+"В загрузки браузера передан "+PLAN_FILE+" · "+size+
-          ". Проверьте имя. Перенесите JSON в корень проекта или укажите в команде путь к нему. "+note,large,cli.text);
+        notify(status+" "+size+". "+tankNote+"В команде проверьте путь и имя "+PLAN_FILE+". "+note,
+               large,cli.text);
       } catch(e) { report(e); }
+      finally { saving=false; present(); }
     }
     function browse() {
-      if (!locked()) el("file").click();
+      if (!saving && !locked()) el("file").click();
     }
-    let ticket=0;
     el("file").onchange=async e=>{
       const file=e.target.files[0];
       e.target.value="";
-      if (!file) return;
+      if (!file || saving) return;
       const id=++ticket;
       try {
         if (file.size>16*1024*1024) throw Error("Для открытия нужен JSON до 16 МиБ. Сборщик принимает до 8 МиБ.");
         const raw=await file.text();
         if (ticket!==id || attached()) return;
-        let data;
-        try { data=JSON.parse(raw.replace(/^\uFEFF/,"")); }
-        catch { throw Error("Не удалось прочитать JSON. Проверьте формат файла."); }
-        validate(data,p);
+        const data=readPlan(log,p,raw);
+        if (data===null) {
+          fileAction="План сохранён";
+          present();
+          notify("Файл совпадает с текущим планом. История правок сохранена.");
+          return;
+        }
         if (log.dirty && !window.confirm("Заменить несохранённые правки загружаемым планом?")) return;
         if (change(()=>log.open(data))) {
           fileAction="План открыт";
@@ -1064,7 +1155,6 @@
         present();
         page="filesGuide";
       }
-      el("pickTank").disabled=!!draft || busy;
       hideTip();
       for (const b of chapters) {
         const id=b.getAttribute("aria-controls");
@@ -1087,25 +1177,34 @@
       present();
       canvas.focus({preventScroll:true});
     };
-    el("clearTank").onclick=()=>{
-      tank.clear();
+    function reviseTank(restore) {
+      if (!tank.enabled || attached() || busy) return;
+      if (restore) tank.restore();
+      else tank.clear();
       el("notice").hidden=true;
       updateBuild();
+      if (restore) {
+        const result=tank.hasOriginal ? "Исходный старт восстановлен." : "Восстановлен исходный вариант без старта.";
+        write(el("tankFeedback"),result+(tankIssue ? "" : " Скопируйте обновлённую команду."));
+      }
       present();
       el("pickTank").focus();
-    };
+    }
+    el("clearTank").onclick=()=>reviseTank(false);
+    el("restoreTank").onclick=()=>reviseTank(true);
     function copy(id,output) {
       const b=el(id), node=el(output);
       const text=b.lastChild, caption=text.nodeValue;
-      let reset;
+      let reset,version=0;
       b.onclick=async()=>{
-        const command=node.textContent;
+        const command=node.textContent, request=++version;
         try {
           await navigator.clipboard.writeText(command);
-          if (node.textContent!==command) return;
+          if (request!==version || node.textContent!==command) return;
           text.nodeValue="Скопировано";
+          if (id==="copyBuild") write(el("tankFeedback"),"");
         } catch (_) {
-          if (node.textContent!==command) return;
+          if (request!==version || node.textContent!==command) return;
           // Local HTML may have no Clipboard API. Keep a selectable command.
           const range=document.createRange(), selected=window.getSelection();
           range.selectNodeContents(node);
@@ -1116,9 +1215,9 @@
         clearTimeout(reset);
         reset=setTimeout(()=>{text.nodeValue=caption;},2400);
       };
-      return ()=>{ clearTimeout(reset); text.nodeValue=caption; };
+      return ()=>{ version++; clearTimeout(reset); text.nodeValue=caption; };
     }
-    copy("copyNotice","command");
+    resetNoticeCopy=copy("copyNotice","command");
     resetBuildCopy=copy("copyBuild","buildCode");
     copy("copyVerify","verifyCode");
     el("fileStatus").onclick=el("buildGuide").onclick=()=>help("filesGuide");
@@ -1145,7 +1244,7 @@
     el("undo").onclick=()=>historyMove(false);
     el("redo").onclick=()=>historyMove(true);
     window.addEventListener("beforeunload",e=>{
-      if (!log.dirty && !draft && !gesture) return;
+      if (!needsUnloadWarning(log,tank,draft,gesture)) return;
       e.preventDefault();
       e.returnValue=true;
     });
@@ -1219,6 +1318,6 @@
     updateScale();
     return {plan:log.plan};
   }
-  if (typeof module==="object" && module.exports) module.exports={history,validate,validCommand,maxY,buildCommand,tankStart,cardText,matches,dims,waterEstimate,pathLength};
+  if (typeof module==="object" && module.exports) module.exports={history,writePlan,readPlan,validate,validCommand,maxY,buildCommand,tankStart,needsUnloadWarning,cardText,matches,dims,waterEstimate,pathLength};
   else root.StudioWorldUI={mount};
 })(typeof window==="object" ? window : globalThis);

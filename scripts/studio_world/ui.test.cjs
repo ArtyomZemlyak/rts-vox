@@ -1,6 +1,6 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {history,validate,validCommand}=require("./ui.js");
+const {history,validate,validCommand,writePlan,readPlan}=require("./ui.js");
 const p={size:[453,96,307],cell:5,source:"1".repeat(64),commands:[],
   models:{fir:{family:"tree"},slab:{family:"wall"}},materials:[{id:11}]};
 const wall={kind:"place",model:"slab",x:452,z:306,yaw:3,scale:2};
@@ -58,4 +58,121 @@ test("foreign and malformed plans cannot replace a valid world",()=>{
   assert.throws(()=>h.remove(-1));
   assert.equal(validate(h.plan(),p).length,512);
   assert.equal(calls,2);
+});
+
+function edited() {
+  const log=history(p,{set(){}});
+  log.add(brush);
+  return log;
+}
+
+function picker(stream) {
+  return {async showSaveFilePicker(options) {
+    assert.equal(options.suggestedName,"world-plan.json");
+    return {async createWritable(){ return stream; }};
+  }};
+}
+
+test("only a successful close confirms the selected plan",async()=>{
+  const log=edited();
+  const calls=[];
+  const result=await writePlan(log,picker({
+    async write(blob) {
+      assert.equal(log.dirty,true);
+      assert.deepEqual(JSON.parse(await blob.text()),plan([brush]));
+      calls.push("write");
+    },
+    async close() {
+      assert.equal(log.dirty,true);
+      calls.push("close");
+    }
+  }));
+  assert.deepEqual(calls,["write","close"]);
+  assert.equal(result.state,"saved");
+  assert.equal(log.dirty,false);
+});
+
+test("a cancelled picker never downloads, failures never confirm",async()=>{
+  const log=edited();
+  const noDownload=()=>assert.fail("unexpected fallback download");
+  const cancel={async showSaveFilePicker(){ throw Object.assign(Error(),{name:"AbortError"}); }};
+  assert.equal((await writePlan(log,cancel,noDownload)).state,"cancelled");
+  assert.equal(log.dirty,true);
+  for (const step of ["write","close"]) {
+    const calls=[];
+    const stream={
+      async write(){ calls.push("write"); },
+      async close(){ calls.push("close"); },
+      async abort(){ calls.push("abort"); }
+    };
+    stream[step]=async()=>{ calls.push(step); throw Error("out of space"); };
+    await assert.rejects(writePlan(log,picker(stream),noDownload),/out of space/);
+    assert.deepEqual(calls,step==="write"?["write","abort"]:["write","close","abort"]);
+    assert.equal(log.dirty,true);
+  }
+});
+
+test("a later edit stays dirty and undo returns to the revision actually written",async()=>{
+  const log=edited();
+  const pending=writePlan(log,picker({
+    async write(blob){ assert.deepEqual(JSON.parse(await blob.text()),plan([brush])); },
+    async close(){ assert.equal(log.dirty,true); }
+  }));
+  log.add(wall);
+  assert.equal((await pending).state,"earlier");
+  assert.deepEqual(log.current,[brush,wall]);
+  assert.equal(log.dirty,true);
+  log.undo();
+  assert.equal(log.dirty,false);
+  log.redo();
+  assert.equal(log.dirty,true);
+});
+
+test("a delayed close cannot replace the save point of a different document",async()=>{
+  const log=edited();
+  const pending=writePlan(log,picker({async write(){},async close(){}}));
+  log.open(plan([wall]));
+  assert.equal((await pending).state,"earlier");
+  assert.deepEqual(log.current,[wall]);
+  assert.equal(log.dirty,false);
+});
+
+test("download alone never confirms, reopening the exact JSON retains undo and redo",async()=>{
+  for (const browser of [{},{async showSaveFilePicker(){
+    throw Object.assign(Error(),{name:"SecurityError"});
+  }}]) {
+    const log=edited();
+    let blob;
+    const result=await writePlan(log,browser,file=>{ blob=file; });
+    assert.equal(result.state,"download");
+    assert.equal(log.dirty,true);
+    const text=await blob.text();
+    assert.equal(text,JSON.stringify(plan([brush]))+"\n");
+    log.add(wall);
+    assert.deepEqual(readPlan(log,p,text),plan([brush]));
+    assert.equal(log.dirty,true);
+    log.undo();
+    assert.equal(readPlan(log,p,text),null);
+    assert.equal(log.dirty,false);
+    assert.equal(readPlan(log,p,text),null);
+    assert.equal(log.canUndo,true);
+    assert.equal(log.canRedo,true);
+    log.redo();
+    assert.equal(log.dirty,true);
+  }
+});
+
+test("untrusted JSON cannot confirm a different or malformed plan",()=>{
+  const log=edited(), text=JSON.stringify(log.plan())+"\n";
+  for (const raw of ["{",text.replace(p.source,"0".repeat(64)),text.replace('"raise"','"erase"')]) {
+    assert.throws(()=>readPlan(log,p,raw));
+    assert.equal(log.dirty,true);
+  }
+  // Both parse to the current values in JS. Neither is the file just sent.
+  for (const raw of [text.replace('"level":40','"level":3,"level":40'),
+                     text.replace('"level":40','"level":40.0000000000000001')]) {
+    assert.notEqual(readPlan(log,p,raw),null);
+    assert.equal(log.dirty,true);
+  }
+  assert.deepEqual(log.current,[brush]);
 });

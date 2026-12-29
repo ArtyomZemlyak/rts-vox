@@ -1,7 +1,7 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), path=require("node:path");
-const {buildCommand,tankStart,history,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
+const {buildCommand,tankStart,needsUnloadWarning,history,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
 const read=name=>fs.readFileSync(path.join(__dirname,name),"utf8");
 
 test("generated build command keeps the current scene, owners, base and output verbatim",()=>{
@@ -28,6 +28,8 @@ test("only supported unzoned maps can pick or clear a player start",()=>{
     assert.equal(t.enabled,false);
     assert.equal(t.picking,false);
     t.clear();
+    t.restore();
+    assert.equal(t.changed,false);
     assert.equal(t.options,"");
     assert.doesNotMatch(buildCommand(p).text,/--(?:no-)?spawn/);
   }
@@ -62,6 +64,75 @@ test("terrain picker updates only the copyable build command and cancels cleanly
   assert.deepEqual(log.plan(),{schema:"studio-world/1",source:p.source,commands:[]});
   assert.equal(log.dirty,false);
   assert.equal(tankStart({...p,spawn:undefined}).options,"");
+});
+
+test("restore preserves the original CLI even after a pick and explicit --no-spawn",()=>{
+  const base={size:[512,512,512],canSpawn:true,zoneCount:0,source:"a".repeat(64),
+    buildExample:'world build "__PLAN__" --scene "unchanged/scene.ron" --owners "my kit.json"'};
+  for(const spawn of [undefined,[320,224]]) {
+    const p={...base,spawn};
+    const t=tankStart(p), log=history(p,{set(){}});
+    const original=buildCommand(p);
+    assert.equal(t.hasOriginal,!!spawn);
+    assert.equal(needsUnloadWarning(log,t),false);
+    t.begin();
+    t.cancel();
+    assert.equal(needsUnloadWarning(log,t),false);
+    t.begin();
+    assert.equal(t.accept({x:252,z:209,ground:true}),true);
+    assert.equal(needsUnloadWarning(log,t),true);
+    t.begin();
+    t.cancel();
+    assert.deepEqual(t.at,[252,209]);
+    assert.equal(t.changed,true);
+    log.saved();
+    assert.equal(needsUnloadWarning(log,t),true);
+    t.clear();
+    assert.equal(t.options," --no-spawn");
+    assert.equal(needsUnloadWarning(log,t),true);
+    t.restore();
+    assert.deepEqual(t.at,spawn);
+    assert.deepEqual(buildCommand(p,t),original);
+    assert.equal(needsUnloadWarning(log,t),false);
+    assert.equal(needsUnloadWarning(log,t,{}),true);
+    assert.equal(needsUnloadWarning(log,t,null,{}),true);
+    if(spawn) {
+      t.begin();
+      assert.equal(t.accept({x:spawn[0],z:spawn[1],ground:true}),true);
+      assert.equal(t.changed,false);
+    }
+  }
+});
+
+test("restoring a blocked start rechecks the edited ground without changing undo, redo or JSON",()=>{
+  const p={size:[512,512,512],canSpawn:true,zoneCount:0,spawn:[320,224],
+    source:"a".repeat(64),materials:[{id:11}],models:{shed:{family:"building"}}};
+  let visible;
+  const log=history(p,{set(list){visible=list;}});
+  const t=tankStart(p,(x,z)=>x===320 && z===224 && visible.length ? "Выровняйте площадку" : "");
+  const brush={kind:"raise",points:[[320,224]],radius:64,strength:42,level:40,delta:12,material:11};
+  const shed={kind:"place",model:"shed",x:175,z:180,yaw:1,scale:1};
+  t.begin();
+  assert.equal(t.accept({x:134,z:213,ground:true}),true);
+  log.add(brush);
+  log.add(shed);
+  log.undo();
+  const current=log.current;
+  t.restore();
+  assert.match(t.issue,/Выровняйте/);
+  assert.equal(t.changed,false);
+  assert.equal(log.current,current);
+  assert.deepEqual(log.plan(),{schema:"studio-world/1",source:p.source,commands:[brush]});
+  assert.ok(log.canUndo && log.canRedo && log.dirty && needsUnloadWarning(log,t));
+  log.redo();
+  assert.deepEqual(visible,[brush,shed]);
+  log.undo(); log.undo();
+  assert.equal(t.issue,"");
+  assert.equal(needsUnloadWarning(log,t),false);
+  t.clear();
+  log.open(log.plan());
+  assert.equal(t.options," --no-spawn");
+  assert.equal(needsUnloadWarning(log,t),true);
 });
 
 test("the complete tank pad is checked during picking and again after edits",()=>{
@@ -146,8 +217,9 @@ test("all guide buttons and UI references are backed by controls in this shell",
     assert.ok(ids.includes(m[1]),m[1]);
   for(const m of js.matchAll(/\bel\("([^"]+)"\)/g))
     assert.ok(ids.includes(m[1]) || js.includes('.id="'+m[1]+'"'),m[1]);
-  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","top"])
+  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","top","restoreTank","tankFeedback"])
     assert.ok(ids.includes(id),id);
+  assert.match(html,/<button type="button"[^>]*id="restoreTank" hidden>/);
   assert.match(html,/world verify "out\/map"/);
   assert.ok(html.includes("<!--SCRIPTS-->"));
 });
