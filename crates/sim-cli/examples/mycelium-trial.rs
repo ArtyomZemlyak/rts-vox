@@ -71,6 +71,10 @@ fn main() {
     let mut timeline = log("ticks.csv");
     let mut nodes = log("nodes.csv");
     let mut contacts = log("contacts.csv");
+    // Contacts may expire on the very tick the vehicle dies.
+    let mut states = log("states.csv");
+    writeln!(states, "tick,unit,alive,allied,core_cells,core_capacity,removed").unwrap();
+    let mut previous = Vec::new();
     let mut drops = log("cargo.csv");
     writeln!(timeline,"tick,nodes,live,connected,sources,mined,carried,delivered,lost,stock,contacts,damage,changes").unwrap();
     writeln!(nodes, "tick,id,x,y,z,live,connected,parent,strength").unwrap();
@@ -150,7 +154,33 @@ fn main() {
         }
         for (id, u) in r.units.iter().enumerate() {
             count[r.allied(id) as usize] += u32::from(u.status.alive);
-            removed += u.removed.len() + u.seg_removed.len();
+            let damage = u.removed.len() + u.seg_removed.len();
+            removed += damage;
+            // Count occupied cells in the chassis core envelope. Only the
+            // engine's alive flag determines death, even with material left.
+            let b = &u.body;
+            let (x, y, z) = b.core;
+            let side = b.core_size;
+            let mut cells = 0usize;
+            for i in x..x.saturating_add(side).min(b.vol.nx) {
+                for j in y..y.saturating_add(side).min(b.vol.ny) {
+                    for k in z..z.saturating_add(side).min(b.vol.nz) {
+                        cells += usize::from(b.vol.get(i.into(), j.into(), k.into()));
+                    }
+                }
+            }
+            let capacity = usize::from(side).pow(3);
+            let alive = u.status.alive as u8;
+            let allied = r.allied(id) as u8;
+            let state = (alive, allied, cells, capacity, damage);
+            if previous.get(id) != Some(&state) || t == ticks {
+                writeln!(states, "{t},{id},{alive},{allied},{cells},{capacity},{damage}").unwrap();
+                if id == previous.len() {
+                    previous.push(state);
+                } else {
+                    previous[id] = state;
+                }
+            }
             if initial_team.get(id).is_some_and(|&side| r.allied(id) != side) {
                 switched += 1;
                 if !skirmish {
@@ -217,7 +247,7 @@ fn main() {
             .unwrap();
         }
     }
-    for f in [&mut timeline, &mut nodes, &mut contacts, &mut drops] {
+    for f in [&mut timeline, &mut nodes, &mut contacts, &mut drops, &mut states] {
         f.flush().unwrap();
     }
     let v = r.colony_view().unwrap();
