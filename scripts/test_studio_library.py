@@ -282,6 +282,39 @@ class LibraryModels(unittest.TestCase):
                     todo.extend(ridge.pop(todo.pop(), ()))
                 self.assertTrue(any(p[1] > .90 for p in ridge))
 
+    def test_crag_crest_tapers_without_any_projecting_skirt(self):
+        # Once the base is excluded, every triangle on a free crest must
+        # face upward. Even a small downward-facing flap can read as a lid.
+        def projected(poly):
+            return sum(a[2]*b[0]-a[0]*b[2]
+                       for a, b in zip(poly, poly[1:] + poly[:1])) / 2
+
+        for name in world_kit.crags.NAMES:
+            if not name.startswith(("crag_cap_", "crag_chip_")):
+                continue
+            vertices = world_kit.crags.vertices(name)
+            foot = slopes = tip = 0.
+            for i in range(0, len(vertices), 3):
+                face = vertices[i:i+3]
+                if all(v[1] == 0 for v in face):
+                    foot -= projected(face)
+                    continue
+                self.assertGreater(projected(face), 0., (name, i))
+                slopes += projected(face)
+                # Intersect with the upper tenth. A broad table can have
+                # two distinct peaks and still look flat in silhouette.
+                poly = []
+                for p, q in zip(face, face[1:] + face[:1]):
+                    if p[1] >= .9:
+                        poly.append(p)
+                    if (p[1] >= .9) != (q[1] >= .9):
+                        t = (.9-p[1])/(q[1]-p[1])
+                        poly.append(tuple(p[k]+t*(q[k]-p[k]) for k in range(3)))
+                tip += projected(poly)
+            self.assertAlmostEqual(slopes, foot, places=6)
+            self.assertGreater(tip, 0.)
+            self.assertLess(tip, .15*foot, name)
+
     def test_crag_stack_joints_have_no_flared_lips(self):
         # Contact area cannot detect a knife edge just above the bearing.
         # Inspect geometric normals before smoothing, in the owner's unit box.
@@ -345,10 +378,26 @@ class LibraryModels(unittest.TestCase):
                         for t in plane(part, 1)]
             supported = sum(contact(a, b) for a in foot for b in bearings)
             total = sum(map(area, foot))
-            self.assertGreater(supported, 0.90 * total, upper["owner"])
+            self.assertGreater(supported, 0.94 * total, upper["owner"])
             self.assertLessEqual(supported, total + 1e-6)
+            # Also measure the exposed ledge on the lower member. A small
+            # foot can be fully supported but surrounded by a wide shelf.
+            seat = sum(map(area, bearings))
+            coverage = .75 if upper["owner"].startswith("crag_cap_") else 2/3
+            self.assertGreater(supported, coverage * seat, upper["owner"])
             joints += 1
         self.assertEqual(joints, 6)
+
+        # The split boulder also uses the edge of the rotated lower bed.
+        # Preserve contact under its projecting, off-centre splinter.
+        parts = models.source("erratic", "split")["parts"]
+        chip = next(p for p in parts if p["owner"].startswith("crag_chip_")
+                    and p["min"][1] > 0)
+        foot = list(plane(chip, 0))
+        bearings = [t for p in parts if p["max"][1] == chip["min"][1]
+                    for t in plane(p, 1)]
+        supported = sum(contact(a, b) for a in foot for b in bearings)
+        self.assertGreater(supported, .47 * sum(map(area, foot)))
 
     def test_crag_owners_follow_yaw_and_bind_ferrite(self):
         for key, variant in (("crag", "ore"), ("erratic", "split")):
