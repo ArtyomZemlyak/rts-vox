@@ -1,6 +1,6 @@
 ---
 name: voxel-studio
-description: Author and verify rts-vox maps, reusable library plans, destructible structures, articulated units, rail stock and PBR models. Use for placement, terrain, world surveys, WKM3, VXF1 shells, Foundry, VXM2, LOD, voxel import, attachment checks and native damage review.
+description: Edit and verify full rts-vox maps, Voxel Studio world plans, library assets, destructible structures, units, rail stock and PBR models. Use for terrain and river brushes, fords, forests, published maps, V10 surveys, WKM3 owners, VXF1, Foundry, VXM2, LOD, attachment and damage review.
 ---
 
 # Voxel Studio
@@ -11,8 +11,9 @@ art sources and rights, pitch, target views and one pass/fail case for damage.
 
 | Task | Start here | Check |
 | --- | --- | --- |
+| Create or reopen a physical map, sculpt terrain, paint grass, plant a forest or cut a river | [Editable worlds](references/editable-worlds.md) | Source RON, full brush history, protected routes, owners, survey and native proof |
 | Find a reusable model, assemble a kit or stage a registered unit | [Library](../../docs/voxel-studio/library.md) and [offline editor](../../docs/voxel-studio/editor.md) | Physical grid, rotated footprint, owners, Studio recipe and matching client |
-| New playable map or update | [Map production](../../docs/voxel-studio/playable-map.md) | RON, survey version, rock faces and deposition below them, trees, water, moving shadows and skyline |
+| Design playable routes or tune survey fields | [Map production](../../docs/voxel-studio/playable-map.md) | RON, survey version, rock faces and deposition below them, trees, water, moving shadows and skyline |
 | Existing map blocks and destructible props | [World kits](references/world-kits.md) | WKM3 owners, air cuts, same scene and tree LOD |
 | Depth, normals and layout | [Terrain V6](references/terrain-v6.md) | Protect roads and pads, then sample the graded RON |
 | Existing physics, new 3D shell or train | [Model production](../../docs/voxel-studio/production-models.md) | Lock the grid and mounts, test each moving frame, LOD and failure state |
@@ -21,6 +22,20 @@ art sources and rights, pitch, target views and one pass/fail case for damage.
 | Concept sheet or silhouette | [image-unit](references/image-unit.md) | Classic cells, Studio RON, masks and contact poses |
 | Rigid GLB or connected parts | [GLB and assemblies](references/glb-assembly.md) | VXP with paired RON, every moving frame and attachment |
 | Terrain, prop, building or refinish recipe | [Recipes](references/recipes.md) | Occupancy and changed bounds |
+
+## Edit a full map
+
+Follow [Editable worlds](references/editable-worlds.md) for the
+`python -B scripts/asset-studio.py world` workflow. Start from the real RON
+or a published project's `scene.ron`. Keep the complete `studio-world/1`
+history and original owners. Open the editor, save the plan, optionally
+adapt a river, then build and verify a new sibling publication. Reopen it
+before handing it off. Compare native views of its V10 survey and any WKM3
+kit. Check crossings in the simulation with the intended vehicle.
+
+Use the [map guide](../../docs/voxel-studio/worlds.md) for an operator walkthrough.
+The library workflow below stages individual models and small assemblies.
+Its `studio-plan/1` placements use a different anchor and file format.
 
 ## Build a library scene
 
@@ -157,7 +172,7 @@ procedural body needs a matching runtime binding. Keep a separate physical
 reference for each size. A change to a visual finish must preserve contact,
 role codes, matter, weapons and navigation.
 
-For a new relief and forest variant on the existing kilometre map, use
+For a seeded relief and forest variant on the existing kilometre map, use
 `scripts/world_seed.py --seed 431 --biome granite --out out/granite-431`.
 For an interactive Windows preview,
 `scripts/play-range.cmd -WorldFolder out/granite-431 -Zone 7`
