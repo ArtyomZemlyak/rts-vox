@@ -865,18 +865,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
     staging.unmap();
 }
 
-/// Run the production shallow-water step and the actual surface decoder in one
-/// submission. A lone mover and the same mover in slot 255 must produce the same
-/// highlights even when the signed origin wraps through the toroidal state map.
-#[test]
-#[ignore = "requires a native Vulkan adapter"]
-fn submerged_wake_reaches_optics_and_survives_tiling_on_vulkan() {
-    let mut app = vulkan_app();
-    let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-    let step = shaders.add(Shader::from_wgsl(
-        include_str!("../bin/blast/water_sim.wgsl"),
-        "ford_step.wgsl",
-    ));
+fn wake_decoder_source() -> String {
     let src = include_str!("../water_optics.wgsl");
     let optics =
         &src[src.find("const WAKE_STRIDE:").unwrap()..src.find("fn liquid_light(").unwrap()];
@@ -913,11 +902,16 @@ fn flash_case()->vec3<f32> {{
 }}
 "#
     );
-    let reader = shaders.add(Shader::from_wgsl(
-        format!(
-            r#"
+    // The hardware water lobe shares this exact helper with the surface
+    // pass. Keep the test decoder bound to its production implementation.
+    let common = include_str!("../terrain_common.wgsl");
+    let start = common.find("fn safe_direction(").unwrap();
+    let direction = &common[start..start + common[start..].find('}').unwrap() + 1];
+    format!(
+        r#"
 @group(0) @binding(0) var<storage,read> ground_detail:array<u32>;
 @group(0) @binding(1) var<storage,read_write> samples:array<vec4<f32>>;
+{direction}
 {optics}
 {solar}
 {fixture}
@@ -956,6 +950,14 @@ fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
         let miss=smoke_transmission(0u,high,pos+vec3(13.,0.,0.),up,a,b);
         let empty=smoke_transmission(1u,high,pos,up,a,b);
         samples[262146u]=vec4(far,near,miss,empty);
+        // At a rough crossing the single hardware ray follows the coherent
+        // slope. Reversing the fine band must keep both direction and width.
+        let fine=vec2(.04,-.02);
+        let swell=vec2(.13,.03);
+        let side=vec3(0.,0.,1.);
+        samples[262147u]=water_mesh_lobe(-up,side,.33,true,swell+fine,fine,32.);
+        samples[262148u]=water_mesh_lobe(-up,side,.33,true,swell-fine,-fine,32.);
+        samples[262149u]=water_mesh_lobe(-up,side,.33,false,swell+fine,fine,32.);
     }}
     samples[slot]=wake_surface(p*5.,1.);
     samples[slot+65536u]=wake_surface(p*20.,16.);
@@ -973,9 +975,35 @@ fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
     samples[slot+196608u]=vec4(calm,rough,rough*slope.x*slope.y,
         rough*(slope.x*slope.x-slope.y*slope.y))*jac;
 }}"#
-        ),
-        "ford_decoder.wgsl",
+    )
+}
+
+#[test]
+fn submerged_wake_decoder_validates_with_the_production_water_lobe() {
+    let source = wake_decoder_source();
+    let module = naga::front::wgsl::parse_str(&source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+}
+
+/// Run the production shallow-water step and the actual surface decoder in one
+/// submission. A lone mover and the same mover in slot 255 must produce the same
+/// highlights even when the signed origin wraps through the toroidal state map.
+#[test]
+#[ignore = "requires a native Vulkan adapter"]
+fn submerged_wake_reaches_optics_and_survives_tiling_on_vulkan() {
+    let mut app = vulkan_app();
+    let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+    let step = shaders.add(Shader::from_wgsl(
+        include_str!("../bin/blast/water_sim.wgsl"),
+        "ford_step.wgsl",
     ));
+    let reader = shaders.add(Shader::from_wgsl(wake_decoder_source(), "ford_decoder.wgsl"));
     let world = app.sub_app(RenderApp).world();
     let device = world.resource::<RenderDevice>().clone();
     let queue = world.resource::<RenderQueue>().clone();
@@ -1132,7 +1160,7 @@ fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
                 pass.dispatch_workgroups(32, 32, 1);
             }
         }
-        let bytes = (4 * 65536 + 3) * 16;
+        let bytes = (4 * 65536 + 6) * 16;
         let out = mk(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
         let staging = mk(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ);
         let readback = device.create_bind_group(
@@ -1170,6 +1198,12 @@ fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
     let expected = (-20f32 * 0.2 * 0.46 / 9.).exp();
     assert!((near - expected).abs() < 1e-5 && (far - near).abs() < 1e-5);
     assert_eq!([miss, empty], [1., 1.]);
+    for (a, b) in checks[3].iter().zip(checks[4]) {
+        assert!((*a - b).abs() <= 1e-5, "fine band steered a hardware ray");
+    }
+    let [x, y, z, rough] = checks[3];
+    assert!(x > 0.2 && y > 0.9 && z > 0.04 && rough > 0.5);
+    assert_eq!(checks[5], [0., 0., 1., 0.33]);
 
     assert!(still.iter().flatten().all(|x| *x == 0.));
     let mut moments = [0.0f64; 4];
