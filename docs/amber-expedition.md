@@ -21,6 +21,8 @@
 
 ## Проверка
 
+[Полное прохождение и три контрольных маршрута](analysis/753-amber-route-and-restore-20261228.md) показывают время обороны, загрузку с половины бурения и объезд обломков.
+
 В [сценарии](../data/expedition.ron) указаны состав, позиции, зоны и время. Уникальный керн — проба богатой руды материала 18 из конкретной скважины. Масса из выемки поступает в штатный бак краулера. В снимке хранится доля этой массы, относящаяся к пробе, и счётчик подтверждённых тиков. Для просмотра в клиенте используйте снимок с тем же каталогом моделей и пресетом урона. У штатной сборки это Foundry и `--weapon shell`.
 
 Быстрые проверки включают 300 игровых секунд без ожидания по настенным часам, проверку карты и короткий опыт на малом поле. Включение паузы и продолжение нужно также проверить в клиенте, например с ключом `--paused`.
@@ -38,6 +40,16 @@ cargo test --profile sim-test --offline --locked -j 1 -p sim-core --features fou
 $env:RTS_VOX_EXPEDITION_SAVE = Join-Path $env:RTS_VOX_EXPEDITION_PROOF "midpoint.bin"
 cargo test --profile sim-test --offline --locked -j 1 -p sim-core --features foundry --lib expedition_restore_checkpoint -- --ignored --nocapture --test-threads=1
 .\target\release\blast.exe --load $env:RTS_VOX_EXPEDITION_SAVE --weapon shell --paused --fps-limit 60 --compute-workers 1 --physics-workers 1 --nav-workers 1
+```
+
+Есть отдельная проверка продолжения обороны. Когда противник прорывается в зону при работающем буре, полный прогон создаёт файл `intruder.bin`. Если эскорт отбил все атаки на подходе, используйте `midpoint.bin`. Проверка не выдаёт нового приказа на добычу. Только после 6000 рабочих тактов она отправляет загруженный краулер на базу и проверяет победу и баланс вещества.
+
+```powershell
+$env:RTS_VOX_EXPEDITION_SAVE = Join-Path $env:RTS_VOX_EXPEDITION_PROOF "intruder.bin"
+if (-not (Test-Path -LiteralPath $env:RTS_VOX_EXPEDITION_SAVE)) {
+    $env:RTS_VOX_EXPEDITION_SAVE = Join-Path $env:RTS_VOX_EXPEDITION_PROOF "midpoint.bin"
+}
+cargo test --profile sim-test --offline --locked -j 1 -p sim-core --features foundry --lib expedition_resume_drill -- --ignored --nocapture --test-threads=1
 ```
 
 Проверить отдельно обратную дорогу можно с тем же грузом и уже отданным приказом. При возобновлении не щёлкайте по карте. В отладочном тесте игра сама доводит приказ до победы. Тест ограничивает общую длительность пути и отдельно ловит остановку на минуту в пределах тридцати сантиметров. Для диагностики записываются положение центра машины, поворот, скорость, время на одном участке и очередь точек движения.
