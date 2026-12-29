@@ -570,7 +570,7 @@ impl Workshop {
         self.controlled = None;
         self.selected = None;
         self.selected_units.clear();
-        if trial != Trial::Survey {
+        if trial != frontend::Trial::Survey {
             colony_camera::select(self, 0);
         } else {
             self.zone = 0;
