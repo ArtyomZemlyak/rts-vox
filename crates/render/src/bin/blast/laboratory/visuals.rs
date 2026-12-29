@@ -5,6 +5,10 @@ use modding::laboratory::catalog::Element;
 use workbench::ghost::{Ghost, Templates};
 
 impl Laboratory {
+    pub fn preview_blocks(&self) -> usize {
+        self.constructor.preview.as_ref().map_or(0, |p| p.geometry.blocks.len())
+    }
+
     pub fn ghost_pose(&self, ghost: &Ghost) -> Option<(Transform, bool)> {
         let c = &self.constructor;
         c.hover?;

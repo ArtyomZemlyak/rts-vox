@@ -108,6 +108,35 @@ fn placement_surface(
     out
 }
 
+/// The map may contain thousands of blocks while the cursor shows just
+/// one group. Allocate on demand and release oversized selections.
+#[derive(Resource)]
+pub struct BlockPool {
+    mesh: Handle<Mesh>,
+    slots: Vec<Entity>,
+}
+
+impl BlockPool {
+    fn resize(&mut self, commands: &mut Commands, colour: &Handle<StandardMaterial>, need: usize) {
+        if self.slots.len() > need.saturating_mul(2).max(8) {
+            for entity in self.slots.drain(need..) {
+                commands.entity(entity).despawn();
+            }
+        }
+        for i in self.slots.len()..need {
+            let entity = commands.spawn((
+                Mesh3d(self.mesh.clone()),
+                MeshMaterial3d(colour.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                RenderLayers::layer(1),
+                Ghost::Block(i),
+            )).id();
+            self.slots.push(entity);
+        }
+    }
+}
+
 pub fn setup(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -158,17 +187,10 @@ pub fn setup(
         }
     }
     commands.insert_resource(templates);
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    for i in 0..modding::range::MAX_RANGE_BLOCKS {
-        commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(colours.0[0].clone()),
-            Transform::default(),
-            Visibility::Hidden,
-            RenderLayers::layer(1),
-            Ghost::Block(i),
-        ));
-    }
+    commands.insert_resource(BlockPool {
+        mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        slots: Vec::new(),
+    });
     let sphere = meshes.add(Sphere::new(1.0));
     for i in 0..4 {
         commands.spawn((
@@ -188,6 +210,8 @@ pub fn setup(
 }
 
 pub fn update(
+    mut commands: Commands,
+    mut pool: Option<ResMut<BlockPool>>,
     edit: Res<Workshop>,
     laboratory: Option<Res<laboratory::Laboratory>>,
     colours: Option<Res<Colours>>,
@@ -214,6 +238,13 @@ pub fn update(
             _ => None,
         })
         .unwrap_or_default();
+    if let Some(pool) = pool.as_deref_mut() {
+        let need = laboratory.as_ref().filter(|l| l.active())
+            .map_or(blocks.len(), |l| l.preview_blocks());
+        if need > pool.slots.len() || pool.slots.len() > need.saturating_mul(2).max(8) {
+            pool.resize(&mut commands, &colours.0[0], need);
+        }
+    }
     for (ghost, mut transform, mut visible, mut material) in &mut ghosts {
         if let Some(lab) = laboratory.as_ref().filter(|l| l.active()) {
             if let Some((pose, invalid)) = lab.ghost_pose(ghost) {
@@ -282,6 +313,30 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ghost_pool_tracks_the_selected_group_instead_of_the_whole_map() {
+        let mut app = App::new();
+        let mut pool = BlockPool { mesh: Handle::default(), slots: Vec::new() };
+        let mut resize = |need| {
+            pool.resize(&mut app.world_mut().commands(), &Handle::default(), need);
+            app.world_mut().flush();
+            let world = app.world_mut();
+            let mut ids: Vec<_> = world.query::<&Ghost>().iter(world).map(|g| match g {
+                Ghost::Block(i) => *i,
+                _ => unreachable!(),
+            }).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, (0..pool.slots.len()).collect::<Vec<_>>());
+            ids.len()
+        };
+        assert_eq!(resize(0), 0);
+        assert_eq!(resize(1), 1);
+        assert_eq!(resize(72), 72);
+        assert_eq!(resize(64), 72);
+        assert_eq!(resize(2), 2);
+        assert_eq!(resize(0), 2);
+    }
+
     #[test]
     fn ghost_follows_checked_colour_and_hides_outside_placement() {
         let layout =
