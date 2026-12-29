@@ -61,22 +61,25 @@ class CaptureTest(unittest.TestCase):
     def test_linear_readback_requires_all_files_and_their_own_records(self):
         size = 8*1280*720
         folder = self.log.parent
-        paths = [folder / f"{index:04}.rgba16f" for index in range(2)]
-        proof = [f"METER_LINEAR index={index} stage=main rgba16f=1280x720 bytes={size}"
-                 for index in range(2)]
-        for path in paths:
-            with path.open("wb") as file:
-                file.truncate(size)
-        # Completion order may differ from capture order.
+        paths = {stage: [folder / f"{i:04}.{stage}.rgba16f" for i in range(2)]
+                 for stage in ("main", "composite")}
+        proof = [f"METER_LINEAR index={i} stage={stage} rgba16f=1280x720 bytes={size}"
+                 for stage in paths for i in range(2)]
+        for stage in paths.values():
+            for path in stage:
+                with path.open("wb") as file:
+                    file.truncate(size)
+        # Completion order may differ from capture order, even within a card.
         log = "\n".join(reversed(proof))
         self.assertEqual(capture.linear_frames(folder, log, 2), paths)
-        for incomplete in ("", proof[1], "\n".join([proof[0]]*2), log+"\nMETER_LINEAR write failed"):
+        for incomplete in ("", proof[1], "\n".join(proof[:2]), log+"\nMETER_LINEAR write failed",
+                           log.replace("stage=main", "stage=composite", 1)):
             with self.assertRaises(ValueError):
                 capture.linear_frames(folder, incomplete, 2)
-        paths[1].write_bytes(b"short")
+        paths["composite"][1].write_bytes(b"short")
         with self.assertRaises(ValueError):
             capture.linear_frames(folder, log, 2)
-        paths[1].unlink()
+        paths["composite"][1].unlink()
         with self.assertRaises(ValueError):
             capture.linear_frames(folder, log, 2)
 

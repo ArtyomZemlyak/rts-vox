@@ -16,9 +16,9 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from .world_capture import EXE, ROOT, capture_scene, path_evidence
+    from .world_capture import EXE, LINEAR_STAGES, ROOT, capture_scene, path_evidence
 else:
-    from world_capture import EXE, ROOT, capture_scene, path_evidence
+    from world_capture import EXE, LINEAR_STAGES, ROOT, capture_scene, path_evidence
 
 LIGHTS = ("golden", "dusk", "overcast")
 CHIPS = (.06, .18, .54)
@@ -139,11 +139,13 @@ def linear_card(rgb, camera=None, centre=None):
     return dict(rows=rows, max_gap_ev=max(row["gap_ev"] for row in rows))
 
 
-def linear_report(folder, route, centre):
+def linear_report(folder, route, centre, stage):
     """The perspective pose is a visual check, not an orthographic chip ROI."""
+    if stage not in LINEAR_STAGES:
+        raise ValueError("Expected main or composite light")
     frames, checks = {}, {}
     for key, camera in route.items():
-        data = (folder / f"{key}.rgba16f").read_bytes()
+        data = (folder / f"{key}.{stage}.rgba16f").read_bytes()
         if len(data) != 8 * 1280 * 720:
             raise ValueError(f"{key} has the wrong HDR frame size")
         frames[key] = sha256(data).hexdigest()
@@ -152,7 +154,7 @@ def linear_report(folder, route, centre):
             checks[key] = linear_card(rgb)
         elif key != "perspective":
             checks[key] = linear_card(rgb, camera, centre)
-    return dict(frames=frames, cards=checks, stage="main_pass_before_gas",
+    return dict(frames=frames, cards=checks, stage=stage,
                 format="1280x720 RGBA16F LE, top-left, tightly packed",
                 units="linear exposed scene RGB, inter-surface log2(max Y / min Y) in stops")
 
@@ -196,7 +198,7 @@ def options(argv=None):
     parser.add_argument("--sweep", action="store_true",
                         help="Measure the same card at game pitch with matched eye and zoom pairs")
     parser.add_argument("--linear", action="store_true",
-                        help="Also save the main pass RGBA16F and compare unclipped chip medians in stops")
+                        help="Measure unclipped chip medians in stops before and after the low dust layer")
     parser.add_argument("--path-tracing", action="store_true",
                         help="Require a live hardware path-lighting pass throughout each still route")
     parser.add_argument("--looks", choices=LIGHTS, nargs="+", default=LIGHTS)
@@ -238,9 +240,12 @@ def main():
         result["images"] = {name: sha256((out / look / f"{name}.png").read_bytes()).hexdigest()
                             for name in route}
         if args.linear:
-            result["linear"] = linear_report(out / look, route, args.centre)
-            for key, card in result["linear"]["cards"].items():
-                print(look, key, "worst linear spread (EV)", card["max_gap_ev"])
+            result["linear"] = {}
+            for stage in LINEAR_STAGES:
+                reading = linear_report(out / look, route, args.centre, stage)
+                result["linear"][stage] = reading
+                for key, card in reading["cards"].items():
+                    print(look, stage, key, "worst linear spread (EV)", card["max_gap_ev"])
         report["looks"][look] = result
         warnings.extend(f"{look} {issue}" for issue in result["warnings"])
         for row in rows:

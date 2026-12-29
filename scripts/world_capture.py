@@ -142,16 +142,21 @@ def _route_evidence(data, views, *, paths):
     return state if paths else count
 
 
+LINEAR_STAGES = ("main", "composite")
+
+
 def linear_frames(folder, log, count):
-    """Match the native pre-composite readback with each paused card index."""
+    """Match both native linear readbacks to every paused card index."""
     size = 8 * 1280 * 720
-    frames = sorted(Path(folder).glob("*.rgba16f"))
-    expected = [f"{i:04}" for i in range(count)]
+    frames = {stage: [Path(folder) / f"{i:04}.{stage}.rgba16f" for i in range(count)]
+              for stage in LINEAR_STAGES}
+    required = {p for series in frames.values() for p in series}
     records = [line for line in log.splitlines() if line.startswith("METER_LINEAR ")]
-    proof = [f"METER_LINEAR index={i} stage=main rgba16f=1280x720 bytes={size}"
-             for i in range(count)]
-    if (sorted(records) != sorted(proof) or [p.stem for p in frames] != expected
-            or any(p.stat().st_size != size for p in frames)):
+    proof = [f"METER_LINEAR index={i} stage={stage} rgba16f=1280x720 bytes={size}"
+             for i in range(count) for stage in LINEAR_STAGES]
+    if (count < 1 or sorted(records) != sorted(proof)
+            or set(Path(folder).glob("*.rgba16f")) != required
+            or any(p.stat().st_size != size for p in required)):
         raise ValueError("Missing or incomplete linear light card readback")
     return frames
 
@@ -311,9 +316,10 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                 raise ValueError(f"Unexpected resolution {png_size(src)} in {src}")
         if linear:
             raw = linear_frames(folder, data, len(files))
-            if [f.stem for f in files] != [p.stem for p in raw]:
+            if [f.stem for f in files] != [f"{i:04}" for i in range(len(files))]:
                 raise ValueError("Linear light frames and PNGs came from different indices")
-            for src, name in zip(raw, names, strict=True):
-                src.replace(out / f"{name}.rgba16f")
+            for stage, frames in raw.items():
+                for src, name in zip(frames, names, strict=True):
+                    src.replace(out / f"{name}.{stage}.rgba16f")
         for src, name in zip(files, names, strict=True):
             src.replace(out / f"{name}.png")

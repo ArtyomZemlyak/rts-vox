@@ -987,6 +987,7 @@ impl Plugin for VolumetricMistPlugin {
                 draw_volumetric_mist
                     .after(GasSystems::SkyBackground)
                     .after(GasSystems::Composite)
+                    .after(super::super::meter_linear::CompositeCard)
                     .before(render::nuclear_volume::NuclearVolumetricSystems::Render)
                     .before(Core3dSystems::EarlyPostProcess)
                     .before(bloom)
