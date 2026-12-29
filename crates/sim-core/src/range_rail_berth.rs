@@ -68,9 +68,7 @@ pub(super) struct LanePlan {
 
 impl LanePlan {
     pub(super) fn install(self, t: &mut Train) {
-        // Discard only stale interpolation history on narrower tracks.
-        let expired = t.trail.len() - self.trail.len();
-        t.trail.drain(..expired);
+        debug_assert_eq!(self.trail.len(), t.trail.len());
         t.lanes = self.width;
         t.lane_offset = self.head;
         for (entry, lane) in t.trail.iter_mut().zip(self.trail) {
@@ -431,18 +429,19 @@ impl<'a> Traffic<'a> {
             head: t.lane_offset,
             trail: t.trail.iter().map(|&(_, _, lane)| lane).collect(),
         };
-        // A short prefix may be retained for the lateral transition after
-        // the last bogie leaves a junction. It owns no space or signals.
-        // An older, narrower route cannot describe the new width. End the
-        // interpolation there, retaining a contiguous path to the last car.
+        // The last bogie can clear the switch before its lateral blend is
+        // complete. The remaining path holds no block, but widening must
+        // still fit the interpolated lanes without entering a claimed route.
+        // Only the signal step retires this history when the blend finishes.
         let blend = (t.trail.len() + 1).checked_sub(spans.len())?;
-        for i in (0..blend).rev() {
-            let edge = self.track(t.trail[i].0)?;
-            let Some(last) = edge.lanes.min(MAX_RAIL_LANES).checked_sub(width) else {
-                plan.trail.drain(..=i);
-                break;
-            };
-            plan.trail[i] = plan.trail[i].min(last);
+        for (lane, &(id, _, old)) in plan.trail[..blend].iter_mut().zip(t.trail) {
+            let edge = self.track(id)?;
+            let first = old.saturating_sub(extra);
+            let last = edge.lanes.min(MAX_RAIL_LANES).checked_sub(width)?.min(old);
+            *lane = (first..=last).rev().find(|&off| {
+                extra == 0 || edge.lane_reservations[usize::from(off)..usize::from(off + width)]
+                    .iter().all(|id| id.is_none_or(|owner| owner == t.id || owner == rear))
+            })?;
         }
 
         // Keep route order in the plan. Only the search order changes.
@@ -543,22 +542,26 @@ mod tests {
     }
 
     #[test]
-    fn rail_coupling_ignores_spent_transition_without_widening_the_old_signal() {
-        // The last bogie has left the switch by 60 cells. A short platform
-        // fits on the new edge. Its width never touches the old reservation.
+    fn rail_coupling_waits_for_the_switch_blend_but_never_reserves_a_spent_edge() {
+        // A short platform fits on the new edge. Neither a narrow previous
+        // turnout nor a claimed neighbour may be widened through the blend.
         for old_width in [1, 2] {
             let tracks = route_with_tracks([(old_width, Some(7)), (2, None)]);
             let traffic = Traffic::Replica(&tracks);
-            let t = Run {
+            let mut t = Run {
                 id: 0, edge: 1, dir: 1, lane_offset: 1, lanes: 1, s: Fx::from_int(100),
                 length: Fx::from_int(40), trail: &[(0, 1, 0)],
             };
+            assert!(traffic.joining_lanes(t, 2, Fx::from_int(90), 1).is_none());
+            assert!(traffic.joining_lanes(t, 1, Fx::from_int(90), 1).is_some());
+            // The old lane is no longer a constraint once step_signals
+            // retires the lateral transition, even if its owner is still 7.
+            t.s = Fx::from_int(106);
+            t.trail = &[];
             let plan = traffic.joining_lanes(t, 2, Fx::from_int(90), 1).unwrap();
             assert_eq!(plan.head, 0);
-            assert_eq!(plan.trail.len(), usize::from(old_width == 2));
+            assert!(plan.trail.is_empty());
             assert_eq!(traffic.track(0).unwrap().lane_reservations[0], Some(7));
-            // Even one occupied cell changes the answer on either track.
-            assert!(traffic.joining_lanes(t, 2, Fx::from_int(101), 1).is_none());
         }
     }
 
