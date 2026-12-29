@@ -421,7 +421,7 @@ enum SlotSpec {
         across_idx: i32,
         across_count: i32,
         was_intact: bool,
-        solid_cells: u32,
+        solid_cells: Box<[u64]>,
     },
     PitchedRoof {
         block_idx: usize,
@@ -937,34 +937,42 @@ fn intact_with_world(
     true
 }
 
-fn count_matching_cells(
-    mask: &Mask,
-    sim_world: Option<&voxel::World>,
+// A partial bay keeps intact submeshes on either side of a breach.
+// Two edits in one publication can move the opening without changing
+// the material count. Compare the occupied cells exactly, in the same
+// order across window shifts. Only damaged, subdividable bays store
+// the bits. Checking an unchanged bay needs no temporary allocation.
+fn bay_occupancy<'a>(
+    mask: &'a Mask<'a>,
+    world: &'a voxel::World,
     b: Bounds,
     raw_mat: u16,
-) -> u32 {
-    let w = mask.window;
-    let y_span = w.span(1);
+) -> impl Iterator<Item = u64> + 'a {
+    let span = mask.window.span(1);
     let nib = terrain_nibble(raw_mat);
-    let mut count = 0u32;
-    for z in b.lo[2]..b.hi[2] {
-        for y in b.lo[1]..b.hi[1] {
-            if y >= y_span.start && y < y_span.end {
-                for x in b.lo[0]..b.hi[0] {
-                    if mask.cell([x, y, z]) == nib {
-                        count += 1;
-                    }
-                }
-            } else if let Some(world) = sim_world {
-                for x in b.lo[0]..b.hi[0] {
-                    if sim_core::blast::material(world, [x, y, z]) == raw_mat {
-                        count += 1;
-                    }
+    let len = (0..3).map(|i| (b.hi[i] - b.lo[i]) as usize).product::<usize>();
+    let mut p = b.lo;
+    (0..len.div_ceil(64)).map(move |word| {
+        let mut bits = 0u64;
+        for bit in 0..(len - word * 64).min(64) {
+            let matches = if span.contains(&p[1]) {
+                mask.cell(p) == nib
+            } else {
+                sim_core::blast::material(world, p) == raw_mat
+            };
+            bits |= u64::from(matches) << bit;
+            p[0] += 1;
+            if p[0] == b.hi[0] {
+                p[0] = b.lo[0];
+                p[1] += 1;
+                if p[1] == b.hi[1] {
+                    p[1] = b.lo[1];
+                    p[2] += 1;
                 }
             }
         }
-    }
-    count
+        bits
+    })
 }
 
 fn bay_intact(mask: &Mask, world: Option<&voxel::World>, b: Bounds, mat: u16, kind: &str) -> bool {
@@ -2571,7 +2579,7 @@ fn slot_is_unchanged(
             if *was_intact {
                 intact_with_world(mask, Some(sim_world), *bounds, *mat)
             } else {
-                count_matching_cells(mask, Some(sim_world), *bounds, *mat) == *solid_cells
+                bay_occupancy(mask, sim_world, *bounds, *mat).eq(solid_cells.iter().copied())
             }
         }
         SlotSpec::PitchedRoof { tiers, .. } => tiers
@@ -2808,9 +2816,9 @@ fn rebuild_damaged_slot(
             let now_intact = bay_intact(mask, Some(sim_world), *bounds, *mat, kind);
             *was_intact = now_intact;
             *solid_cells = if now_intact || reserved_profile(kind) {
-                0
+                Box::default()
             } else {
-                count_matching_cells(mask, Some(sim_world), *bounds, *mat)
+                bay_occupancy(mask, sim_world, *bounds, *mat).collect()
             };
             segment_with_world(
                 mask,
@@ -3706,14 +3714,10 @@ pub(super) fn publish(
                                 let is_intact =
                                     bay_intact(&mask, Some(&scene.sim.world), bay, block.material, k);
                                 let solid_cells = if is_intact || profile {
-                                    0
+                                    Box::default()
                                 } else {
-                                    count_matching_cells(
-                                        &mask,
-                                        Some(&scene.sim.world),
-                                        bay,
-                                        block.material,
-                                    )
+                                    bay_occupancy(&mask, &scene.sim.world, bay, block.material)
+                                        .collect()
                                 };
                                 segment_with_world(
                                     &mut mask,
@@ -5090,6 +5094,143 @@ mod tests {
             rev_before,
             "breaching a wall bay must update prop_mask revision"
         );
+    }
+
+    #[test]
+    fn world_bindings_moved_opening_invalidates_a_partly_damaged_wall_and_deck() {
+        struct Panel;
+        impl voxel::Generator for Panel {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                if (3..60).contains(&x)
+                    && (5..14).contains(&y)
+                    && (6..13).contains(&z)
+                    && !(6..25).contains(&x)
+                {
+                    2
+                } else {
+                    0
+                }
+            }
+        }
+        let mut world = voxel::World::new(64, 32, 32, 100_000, Box::new(Panel));
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [64, 32, 32],
+        };
+        let b = Bounds {
+            lo: [3, 5, 6],
+            hi: [60, 14, 13],
+        };
+        let publish_words = |world: &voxel::World| {
+            let mut words = vec![0u32; window.words()];
+            for z in 6..13 {
+                for y in 5..14 {
+                    for x in 3..60 {
+                        let p = [x, y, z];
+                        let i = window.index(p).unwrap();
+                        let mat = world.material(x as u32, y as u32, z as u32);
+                        words[i / 8] |= terrain_nibble(mat) << (4 * (i & 7));
+                    }
+                }
+            }
+            words
+        };
+        let covers = |rows: &[([i32; 3], i32)], x| {
+            rows.iter()
+                .any(|&([a, y, z], end)| y == 8 && z == 9 && (a..end).contains(&x))
+        };
+        let library = AssetsByName::default();
+        let before = publish_words(&world);
+        let mut slots = Vec::new();
+        for kind in ["wall", "deck"] {
+            let mut mask = Mask {
+                window,
+                words: &before,
+                bits: vec![0; DIRECTORY],
+            };
+            let mut rows = Vec::new();
+            segment_with_world(
+                &mut mask,
+                Some(&world),
+                b,
+                b,
+                2,
+                kind,
+                true,
+                0,
+                1,
+                &mut Vec::new(),
+                Some(&mut rows),
+                0,
+            );
+            assert!(!covers(&rows, 15) && covers(&rows, 47));
+            let slot = Slot {
+                spec: SlotSpec::ArchBay {
+                    block_idx: 0,
+                    bounds: b,
+                    orig: b,
+                    mat: 2,
+                    kind: kind.into(),
+                    bridge_along_x: true,
+                    across_idx: 0,
+                    across_count: 1,
+                    was_intact: false,
+                    solid_cells: bay_occupancy(&mask, &world, b, 2).collect(),
+                },
+                footprint_xz: [[3, 6], [60, 13]],
+                out_of_window_y: false,
+                masked_rows: rows,
+                entities: Vec::new(),
+                visit_stamp: 0,
+            };
+            assert!(slot_is_unchanged(&slot, &library, &mask, &world));
+            slots.push(slot);
+        }
+        // A single publication repairs the left opening while cutting
+        // an equal through-section from the previously masked right side.
+        for z in 6..13 {
+            for y in 5..14 {
+                for x in 6..25 {
+                    world.queue_edit(voxel::Edit::put(x, y, z, 2));
+                    world.queue_dig(x + 32, y, z);
+                }
+            }
+        }
+        while world.has_pending_edits() {
+            world.flush();
+        }
+        assert!(!world.any_solid_box([38, 5, 6], [56, 13, 12]));
+        let after = publish_words(&world);
+        let count = |words: &[u32]| words.iter().map(|w| w.count_ones()).sum::<u32>();
+        assert_eq!(count(&before), count(&after));
+        for slot in slots {
+            let SlotSpec::ArchBay { kind, .. } = &slot.spec else {
+                unreachable!()
+            };
+            let mut mask = Mask {
+                window,
+                words: &after,
+                bits: vec![0; DIRECTORY],
+            };
+            assert!(!slot_is_unchanged(&slot, &library, &mask, &world));
+            let mut rows = Vec::new();
+            segment_with_world(
+                &mut mask,
+                Some(&world),
+                b,
+                b,
+                2,
+                kind,
+                true,
+                0,
+                1,
+                &mut Vec::new(),
+                Some(&mut rows),
+                0,
+            );
+            assert!(covers(&rows, 15) && !covers(&rows, 47));
+            assert!(rows.iter().all(|&([x, _, _], end)| end <= 38 || x >= 57));
+        }
     }
 
     #[test]
