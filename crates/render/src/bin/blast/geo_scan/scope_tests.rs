@@ -183,6 +183,10 @@ fn short_viewports_keep_both_instruments_clear_of_radar_header_and_drawer() {
 }
 
 fn scan_app() -> App {
+    scan_app_with(modding::range_economy::RangeEconomy::stock())
+}
+
+fn scan_app_with(economy: modding::range_economy::RangeEconomy) -> App {
     use modding::range::RangeBlock;
     let mut layout =
         RangeLayout::from_ron(include_str!("../../../../../../data/fixture-drive.ron")).unwrap();
@@ -194,7 +198,7 @@ fn scan_app() -> App {
     layout.target = [320, 80, 320];
     layout.clear_min = [1, 1];
     layout.clear_max = [639, 639];
-    layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+    layout.economy = Some(economy);
     layout.blocks = [
         (0, 80, 1),
         (5, 19, MAT_ORE_RICH),
@@ -240,6 +244,108 @@ fn press_left(app: &mut App) {
     assert!(!mouse.just_pressed(MouseButton::Left));
     assert!(mouse.pressed(MouseButton::Left), "sampling must support a held pointer");
     mouse.reset(MouseButton::Left);
+}
+
+fn dock_button(app: &mut App, prefix: &str) -> Entity {
+    let w = app.world_mut();
+    w.query::<(&Text, &ChildOf)>().iter(w)
+        .find_map(|(t, parent)| t.0.starts_with(prefix).then_some(parent.parent()))
+        .unwrap_or_else(|| panic!("missing button {prefix}"))
+}
+
+#[test]
+fn probe_quarry_without_haul_blocks_stale_clicks_and_g_but_keeps_scan_controls() {
+    let economy = modding::range_economy::RangeEconomy::from_ron(
+        "(dig_edits_in_flight:256,kinds:[])",
+    ).unwrap();
+    let mut app = scan_app_with(economy);
+    app.update();
+    let original = app.world().resource::<GeoScanState>().selected_beacon.unwrap();
+    for prefix in ["[G]", "Карьер у ", "Только руда"] {
+        let button = dock_button(&mut app, prefix);
+        assert_eq!(app.world().get::<Node>(button).unwrap().display, Display::None);
+        app.world_mut().entity_mut(button).insert(Interaction::Pressed);
+        press_left(&mut app);
+        app.world_mut().entity_mut(button).insert(Interaction::None);
+        assert!(!app.world().resource::<mining_regions::ToolState>().active_tool);
+        assert_eq!(app.world().resource::<GeoScanState>().selected_beacon, Some(original));
+    }
+    shortcut(&mut app, KeyCode::KeyG, true);
+    assert!(app.world().resource::<Scene>().notice.contains("выгрузки"));
+    assert!(!app.world().resource::<mining_regions::ToolState>().active_tool);
+    shortcut(&mut app, KeyCode::Tab, false);
+    shortcut(&mut app, KeyCode::PageDown, true);
+    let b = app.world().resource::<GeoScanState>().selected().unwrap();
+    assert_eq!(b.scope.slice, Slice::Top);
+    let grid = &b.scope.grid;
+    let column = grid.column(grid.nearest([0, 0]).unwrap()).unwrap();
+    assert!(column.ordered().next().is_some());
+    shortcut(&mut app, KeyCode::KeyH, true);
+    assert!(app.world().resource::<GeoScanState>().placing_beacon);
+}
+
+#[test]
+fn probe_reticle_loses_stale_hit_and_deploys_at_the_same_inset() {
+    let mut app = scan_app();
+    app.update();
+    let size = app.world().resource::<Scene>().sim.size();
+    let corner = beacon_center(size, [20, 635]);
+    assert_eq!(corner, [48, 592]);
+    assert_eq!(beacon_center([800, 256, 500], [798, 4]), [752, 48]);
+    assert_eq!(beacon_center(size, [500, 320]), [500, 320]);
+    {
+        let mut geo = app.world_mut().resource_mut::<GeoScanState>();
+        geo.placing_beacon = true;
+        geo.hover_xz = Some(corner);
+    }
+    app.update(); // No window or hit ray in this fixture.
+    {
+        let mut geo = app.world_mut().resource_mut::<GeoScanState>();
+        assert!(geo.hover_xz.is_none());
+        geo.cancel_placing();
+        geo.pending_deploy = Some(corner);
+    }
+    app.update();
+    let b = app.world().resource::<GeoScanState>().selected().unwrap();
+    assert_eq!([b.pos[0], b.pos[2]], corner);
+}
+
+#[test]
+fn probe_t2_requires_time_and_completes_before_expiry_across_one_frame() {
+    let mut app = scan_app();
+    app.world_mut().resource_mut::<GeoScanState>().demo_mode = 1;
+    app.update();
+    let button = dock_button(&mut app, "Т2 томограф");
+    {
+        let mut geo = app.world_mut().resource_mut::<GeoScanState>();
+        let b = &mut geo.beacons[0];
+        b.age_s = b.lifetime_s - T2_CALIBRATE_S;
+        assert!(!b.start_t2_calibration());
+        b.age_s = b.lifetime_s - 1.;
+    }
+    app.update();
+    assert_eq!(app.world().get::<Node>(button).unwrap().display, Display::None);
+    app.world_mut().entity_mut(button).insert(Interaction::Pressed);
+    press_left(&mut app);
+    assert!(app.world().resource::<Scene>().notice.contains("новый зонд"));
+    let mut geo = app.world_mut().resource_mut::<GeoScanState>();
+    let b = &mut geo.beacons[0];
+    assert!(!b.is_calibrating());
+    let start = b.lifetime_s - T2_CALIBRATE_S - 0.02;
+    b.age_s = start;
+    assert!(b.start_t2_calibration());
+    assert!(!b.start_t2_calibration());
+    assert!(!b.advance_time(0.));
+    assert_eq!((b.age_s, b.calibrating_s), (start, T2_CALIBRATE_S));
+    for _ in 0..25 {
+        assert!(!b.advance_time(0.1));
+    }
+    assert!(!b.advance_time(0.05));
+    assert!(b.advance_time(0.1));
+    assert!(b.is_calibrated_t2());
+    assert_eq!(b.lifetime_s, T1_LIFETIME_S + T2_BONUS_LIFETIME_S);
+    assert!(!b.advance_time(0.1));
+    assert!(!b.start_t2_calibration());
 }
 
 #[test]

@@ -152,11 +152,36 @@ impl GeoBeacon {
         self.tier >= 2 && self.calibrating_s <= 0.0
     }
 
+    pub fn can_calibrate(&self) -> bool {
+        self.tier < 2 && !self.is_calibrating() && self.age_s + T2_CALIBRATE_S < self.lifetime_s
+    }
+
     pub fn start_t2_calibration(&mut self) -> bool {
-        if self.tier >= 2 || self.calibrating_s > 0.0 {
+        if !self.can_calibrate() {
             return false;
         }
         self.calibrating_s = T2_CALIBRATE_S;
+        self.pulse_clock_s = 0.0;
+        self.wave_r = 0.0;
+        true
+    }
+
+    // An admitted calibration finishes before expiry, even if the same
+    // frame crosses both deadlines. A paused probe advances neither clock.
+    fn advance_time(&mut self, dt: f32) -> bool {
+        self.age_s += dt;
+        if !self.is_calibrating() || dt <= 0.0 {
+            return false;
+        }
+        self.calibrating_s = (self.calibrating_s - dt).max(0.0);
+        if self.is_calibrating() && self.age_s < self.lifetime_s {
+            return false;
+        }
+        self.calibrating_s = 0.0;
+        self.tier = 2;
+        self.radius_cells = T2_RADIUS_CELLS;
+        self.clear_radius_f = T2_CLEAR_RADIUS_F;
+        self.lifetime_s += T2_BONUS_LIFETIME_S;
         self.pulse_clock_s = 0.0;
         self.wave_r = 0.0;
         true
@@ -183,6 +208,15 @@ pub struct GeoScanState {
     demo_spawned: bool,
     next_id: u16,
     last_generation: Option<u64>,
+}
+
+// Use the same inset for the reticle, the deployment and the survey centre.
+pub(super) fn beacon_center(size: [u32; 3], [x, z]: [i32; 2]) -> [i32; 2] {
+    let inset = |n: i32, extent: u32| {
+        let edge = (extent as i32 / 2).min(48);
+        n.clamp(edge, extent as i32 - edge)
+    };
+    [inset(x, size[0]), inset(z, size[2])]
 }
 
 impl GeoScanState {
@@ -992,9 +1026,7 @@ fn deploy_beacon(
     initial_tier: u8,
     initial_wave_r: Option<f32>,
 ) -> u16 {
-    let size = sim.size();
-    let cx = xz[0].clamp(48, size[0] as i32 - 48);
-    let cz = xz[1].clamp(48, size[2] as i32 - 48);
+    let [cx, cz] = beacon_center(sim.size(), xz);
     let cy = sim_core::blast::motion::floor(&sim.world, cx, cz);
 
     while state.beacons.len() >= MAX_BEACONS {
@@ -1305,27 +1337,15 @@ fn update_beacons_and_meshes(
     let mut expired = Vec::new();
     let inspecting = geo.selected_beacon.filter(|_| !geo.placing_beacon && !mining.active_tool);
     for b in &mut geo.beacons {
-        b.age_s += dt;
+        let needs_rebuild = b.advance_time(dt);
         if b.age_s >= b.lifetime_s {
             expired.push(b.id);
             continue;
         }
 
-        // Handle Tier 2 calibration completion: expand radius 64m -> 84m, rebuild 3D tomography, extend lifetime.
         let xz = [b.pos[0], b.pos[2]];
-        let mut needs_rebuild = false;
-        if b.calibrating_s > 0.0 {
-            b.calibrating_s = (b.calibrating_s - dt).max(0.0);
-            if b.calibrating_s <= 0.0 {
-                b.tier = 2;
-                b.radius_cells = T2_RADIUS_CELLS;
-                b.clear_radius_f = T2_CLEAR_RADIUS_F;
-                b.lifetime_s += T2_BONUS_LIFETIME_S;
-                b.pulse_clock_s = 0.0;
-                b.wave_r = 0.0;
-                b.domain = Domain::new(&scene.sim, xz, b.radius_cells);
-                needs_rebuild = true;
-            }
+        if needs_rebuild {
+            b.domain = Domain::new(&scene.sim, xz, b.radius_cells);
         }
 
         // Coalesce local excavation ticks, but refresh immediately on pause

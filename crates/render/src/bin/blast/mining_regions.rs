@@ -943,6 +943,21 @@ pub(super) fn take_map_cursor(
     }
 }
 
+// Mirror only map-independent creation gates exposed by the public API.
+// The simulation still owns the survey, rectangle and delivery validation.
+fn quarry_blocker(sim: &BlastRange) -> Option<&'static str> {
+    use sim_core::blast::battle::Phase;
+    if !matches!(sim.battle.phase, Phase::Setup | Phase::Fighting) {
+        return Some("Бой завершён. Новые участки недоступны.");
+    }
+    if sim.side_store(true).is_none() {
+        return Some("Нет сети выгрузки. Для разведки используйте геозонд [H].");
+    }
+    let limit = usize::from(sim.mining()?.data().regions_config().max_per_side);
+    (sim.mining_regions().iter().filter(|r| r.allied).count() >= limit)
+        .then_some("Лимит участков исчерпан. Снимите один из своих участков.")
+}
+
 enum Placement {
     Quarry,
     Beacon,
@@ -950,6 +965,7 @@ enum Placement {
 
 fn toggle_placement(
     target: Placement,
+    quarry_block: Option<&'static str>,
     state: &mut ToolState,
     geo: &mut geo_scan::GeoScanState,
     panel: Option<&mut panel::Panel>,
@@ -964,6 +980,9 @@ fn toggle_placement(
             "Сброс сейсмомаяка отменён".into()
         }
         Placement::Quarry => {
+            if let Some(why) = quarry_block {
+                return why.into();
+            }
             take_map_cursor(Some(state), Some(geo), panel);
             state.active_tool = true;
             geo.selected_beacon = None;
@@ -1005,6 +1024,15 @@ fn handle_ui_and_world_input(
         return;
     }
 
+    // Re-populate only on a valid terrain hit for this frame. A missing
+    // camera, cursor outside the window or a UI capture hides the reticle.
+    if geo.placing_beacon {
+        geo.hover_xz = None;
+    }
+    let quarry_block = quarry_blocker(&scene.sim);
+    if quarry_block.is_some() && state.active_tool {
+        state.cancel_tool();
+    }
     // Prune stale selected_region if it finished & auto-retired.
     if let Some(sel) = state.selected_region {
         if !scene.sim.mining_regions().iter().any(|r| r.id == sel && r.allied) {
@@ -1065,7 +1093,9 @@ fn handle_ui_and_world_input(
         if let Some(p) = panel.as_mut() {
             p.mining_region_toggle = false;
         }
-        scene.notice = toggle_placement(Placement::Quarry, &mut state, &mut geo, panel.as_deref_mut());
+        scene.notice = toggle_placement(
+            Placement::Quarry, quarry_block, &mut state, &mut geo, panel.as_deref_mut(),
+        );
     }
 
     // Handle UI button presses.
@@ -1077,12 +1107,12 @@ fn handle_ui_and_world_input(
         match btn {
             RegionButton::ToggleTool => {
                 scene.notice = toggle_placement(
-                    Placement::Quarry, &mut state, &mut geo, panel.as_deref_mut(),
+                    Placement::Quarry, quarry_block, &mut state, &mut geo, panel.as_deref_mut(),
                 );
             }
             RegionButton::ToggleBeacon => {
                 scene.notice = toggle_placement(
-                    Placement::Beacon, &mut state, &mut geo, panel.as_deref_mut(),
+                    Placement::Beacon, quarry_block, &mut state, &mut geo, panel.as_deref_mut(),
                 );
             }
             RegionButton::SelectChip(idx) => {
@@ -1116,6 +1146,9 @@ fn handle_ui_and_world_input(
             }
             RegionButton::SetMode(mode) => {
                 if state.active_tool || state.selected_region.is_none() {
+                    if quarry_block.is_some() {
+                        continue;
+                    }
                     state.draft_mode = mode;
                 } else if let Some(rid) = state.selected_region {
                     let _ = scene.sim.execute_command(Command::ConfigureMiningRegion {
@@ -1260,6 +1293,10 @@ fn handle_ui_and_world_input(
                 }
             }
             RegionButton::CreateQuarryFromBeacon => {
+                if let Some(why) = quarry_block {
+                    scene.notice = why.into();
+                    continue;
+                }
                 if let Some(beacon) = geo.selected() {
                     let Some((min,max)) = geo_scan::recommended_quarry_rect(&scene.sim, beacon) else {
                         scene.notice = "Слишком мало места для карьера с учётом отступа от края".into();
@@ -1305,6 +1342,8 @@ fn handle_ui_and_world_input(
                                 geo_scan::T2_CALIBRATE_S,
                                 geo_scan::T2_RADIUS_CELLS / 10
                             );
+                        } else if !b.is_calibrating() && !b.is_calibrated_t2() {
+                            scene.notice = "Маяк скоро отключится. Для Т2 установите новый зонд [H].".into();
                         }
                     }
                 }
@@ -1353,7 +1392,7 @@ fn handle_ui_and_world_input(
     if shortcuts {
         for (key, tool) in [(KeyCode::KeyG, Placement::Quarry), (KeyCode::KeyH, Placement::Beacon)] {
             if keys.just_pressed(key) {
-                scene.notice = toggle_placement(tool, &mut state, &mut geo, panel.as_deref_mut());
+                scene.notice = toggle_placement(tool, quarry_block, &mut state, &mut geo, panel.as_deref_mut());
                 keys.clear_just_pressed(key);
             }
         }
@@ -1374,7 +1413,8 @@ fn handle_ui_and_world_input(
             state.beacon_card = false;
         }
     }
-    let mode_card = state.active_tool || (inspecting && (!single || state.beacon_card));
+    let mode_card = state.active_tool
+        || (quarry_block.is_none() && inspecting && (!single || state.beacon_card));
     if shortcuts && mode_card && !geo.placing_beacon && keys.just_pressed(KeyCode::Tab) {
         state.draft_mode = match state.draft_mode {
             MiningMode::Quarry => MiningMode::OreOnly,
@@ -1409,10 +1449,10 @@ fn handle_ui_and_world_input(
 
     // Mode A0: Deployable Seismic Geo-Beacon targeting (`[H] ГЕОЗОНД`).
     if geo.placing_beacon {
-        if let Some((hit, _)) = ray_hit {
-            let xz = [hit[0], hit[2]];
+        if let Some((hit, _)) = ray_hit.filter(|_| !blocked) {
+            let xz = geo_scan::beacon_center(scene.sim.size(), [hit[0], hit[2]]);
             geo.hover_xz = Some(xz);
-            if !blocked && mouse.just_pressed(MouseButton::Left) {
+            if mouse.just_pressed(MouseButton::Left) {
                 mouse.clear_just_pressed(MouseButton::Left);
                 if geo.can_deploy() {
                     geo.pending_deploy = Some(xz);
@@ -2507,11 +2547,12 @@ fn refresh_ui(
             })
     });
 
+    let can_create = quarry_blocker(&scene.sim).is_none();
     for (&btn, &interaction, mut node, mut bg, mut border) in &mut btn_q {
         let (visible, active) = match btn {
             RegionButton::ShowProfile => (single && !profile, false),
             RegionButton::ShowBeacon | RegionButton::CloseProfile => (profile, false),
-            RegionButton::ToggleTool => (!profile, state.active_tool),
+            RegionButton::ToggleTool => (!profile && can_create, state.active_tool),
             RegionButton::ToggleBeacon => (!profile, geo.placing_beacon || beacon_inspect),
             RegionButton::SelectChip(idx) => (
                 !profile && idx < regs.len(),
@@ -2522,7 +2563,10 @@ fn refresh_ui(
                         && state.selected_region == Some(r.id)
                 }),
             ),
-            RegionButton::SetMode(m) => (card_visible && !geo.placing_beacon, active_mode == m),
+            RegionButton::SetMode(m) => (
+                card_visible && !geo.placing_beacon && (inspect_only || can_create),
+                active_mode == m,
+            ),
             RegionButton::CycleDelivery => (card_visible && !geo.placing_beacon && !beacon_inspect, false),
             RegionButton::CloseCard => (card_visible, false),
             RegionButton::FocusCamera => (inspect_only || beacon_inspect, false),
@@ -2535,12 +2579,11 @@ fn refresh_ui(
             RegionButton::TogglePause | RegionButton::FinishRegion | RegionButton::RemoveRegion => {
                 (inspect_only, false)
             }
-            RegionButton::CreateQuarryFromBeacon
-            | RegionButton::PulseBeacon
-            | RegionButton::RemoveBeacon => (beacon_inspect, false),
+            RegionButton::CreateQuarryFromBeacon => (beacon_inspect && can_create, false),
+            RegionButton::PulseBeacon | RegionButton::RemoveBeacon => (beacon_inspect, false),
             RegionButton::UpgradeBeaconT2 => (
                 beacon_inspect
-                    && selected_beacon.is_some_and(|b| !b.is_calibrated_t2() && !b.is_calibrating()),
+                    && selected_beacon.is_some_and(|b| b.can_calibrate()),
                 false,
             ),
         };
@@ -2859,6 +2902,8 @@ fn refresh_ui(
                             ),
                             theme::AMBER,
                         )
+                    } else if !b.is_calibrated_t2() && !b.can_calibrate() {
+                        ("Для Т2 не хватит времени. Новый зонд [H]".into(), theme::AMBER)
                     } else if !b.is_calibrated_t2() {
                         (
                             format!(
@@ -2970,18 +3015,18 @@ mod tests {
         let mut panel = panel::Panel::new(false, false);
         panel.electric_support_target = true;
         panel.ground_patrol = true;
-        toggle_placement(Placement::Quarry, &mut state, &mut geo, Some(&mut panel));
+        toggle_placement(Placement::Quarry, None, &mut state, &mut geo, Some(&mut panel));
         assert!(state.active_tool && !panel.electric_support_target && !panel.ground_patrol);
         state.drag_anchor = Some([40, 100]);
         state.drag_cursor = Some([160, 220]);
-        let notice = toggle_placement(Placement::Beacon, &mut state, &mut geo, None);
+        let notice = toggle_placement(Placement::Beacon, None, &mut state, &mut geo, None);
         assert!(notice.contains(&format!("{} м", geo_scan::T1_RADIUS_CELLS / 10)));
         assert!(geo.placing_beacon && !state.active_tool && state.drag_anchor.is_none());
         assert!(state.drag_cursor.is_none());
         geo.hover_xz = Some([144, 99]);
-        toggle_placement(Placement::Quarry, &mut state, &mut geo, None);
+        toggle_placement(Placement::Quarry, None, &mut state, &mut geo, None);
         assert!(state.active_tool && !geo.placing_beacon && geo.hover_xz.is_none());
-        toggle_placement(Placement::Quarry, &mut state, &mut geo, None);
+        toggle_placement(Placement::Quarry, None, &mut state, &mut geo, None);
         assert!(!state.active_tool && !geo.placing_beacon);
     }
 
