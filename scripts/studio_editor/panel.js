@@ -559,7 +559,9 @@ $("file").onchange=async e=>{
   e.target.value="";
   try {
     if(file.size>512*1024) throw Error("План превышает предел Studio в 512 КБ");
-    requestPlan(await recipes.expand(JSON.parse(await file.text())));
+    const plan=JSON.parse(await file.text());
+    if(plan?.schema==="studio-world/1") throw Error("Это план карты. Откройте его через Ctrl + O в редакторе карты.");
+    requestPlan(await recipes.expand(plan));
   } catch(err) {notice(err instanceof SyntaxError?"Не удалось прочитать JSON":err.message,true);}
 };
 // Resolve the same declarative inputs as the CLI. A late digest must not
@@ -614,10 +616,17 @@ $("recipeFile").onclick=()=>{
 
 function manual(saved) {
   $("helpText").hidden=saved;
-  $("saved").textContent=(saved?"Скачиваем JSON. Поместите его":"Сохраните JSON")+" в корень проекта под именем studio-plan.json. Затем выполните в терминале";
+  const count=state.list.filter(p=>L.byId.get(p.id).type==="object").length;
+  $("transferHint").textContent=count ?
+    (saved?"Проверьте загрузку studio-plan.json. ":"Выберите «Сохранить план». ")+
+    "В редакторе карты откройте F1 → «План и сборка» → «Перенести из мастерской»."+
+    (count<state.list.length?" Для переноса только окружения ("+count+" из "+state.list.length+") подтвердите пропуск игровых объектов.":"") :
+    "В плане нет окружения для переноса. Для техники и игровых зданий соберите отдельную сцену.";
+  $("saved").textContent="Поместите studio-plan.json в корень проекта и выполните команду в терминале из этой папки.";
   $("compile").textContent="python -B scripts/asset-studio.py library assemble studio-plan.json";
   $("copyCmd").textContent="Скопировать команду";
   $("manual").showModal();
+  $("manual").scrollTop=0;
 }
 $("how").onclick=()=>manual(false);
 $("dismiss").onclick=()=>$("manual").close();

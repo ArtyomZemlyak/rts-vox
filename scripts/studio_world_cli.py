@@ -278,12 +278,12 @@ def packed(layers):
                 blocks=rows, focus=focus(p, rows, base))
 
 
-def free_target(name):
-    target = name
+def free_target(name, extension=""):
+    target = name + extension
     serial = 1
     while (ROOT / target).exists() or (ROOT / target).is_symlink():
         suffix = "" if serial == 1 else f"-{serial}"
-        target = f"{name}-next{suffix}"
+        target = f"{name}-next{suffix}{extension}"
         serial += 1
     return target
 
@@ -304,9 +304,11 @@ def examples(args):
         if not re.fullmatch(r"[\w. /()\-]+", relative) or "__PLAN__" in relative:
             return {}
         pieces.append(f'--{option} "{relative}"')
+    layout_source = " ".join(pieces[1:])
     target = free_target("out/map")
     pieces.append(f'--out "{target}"')
     return dict(mapTarget=target, fordTarget=free_target("out/ford-check"),
+                layoutSource=layout_source, layoutTarget=free_target("out/world-layout", ".json"),
                 buildExample=" ".join(pieces),
                 verifyExample=f'python scripts/asset-studio.py world verify "{target}"')
 

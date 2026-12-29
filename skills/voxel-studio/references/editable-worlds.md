@@ -46,6 +46,12 @@ python -B scripts/asset-studio.py world editor @src --out out/valley.html
 
 ### Reuse a library layout on any compatible map
 
+In the workshop choose **Сохранить план** for `studio-plan.json`. Save
+`world-plan.json` in the map editor. Open **F1 → План и сборка → Перенести из мастерской**.
+Enter the group minima in metres. The suggested CLI converts to dm. Check
+both file paths before running. Open the `--out` result with Ctrl+O on this
+same map and use that result for the build unless further edits are saved.
+
 Use `world import-layout` to append a `studio-plan/1` assembly as ordinary
 editable `place` actions. Reuse the same layout on each target with that
 target's own `@src`. [Two-map example and expected centres](../../../docs/voxel-studio/worlds.md#перенести-сборку-из-мастерской-на-две-карты).

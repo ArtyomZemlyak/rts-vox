@@ -1,8 +1,25 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), path=require("node:path");
-const {buildCommand,fordCommand,tankStart,needsUnloadWarning,history,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
+const {validate,layoutCommand,buildCommand,fordCommand,tankStart,needsUnloadWarning,history,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
 const read=name=>fs.readFileSync(path.join(__dirname,name),"utf8");
+
+test("transfer uses the current source, both plans, exact group corner and explicit omission",()=>{
+  const layoutSource='--scene "путь/scene.ron" --owners "части 2.json" --base "base.ron"';
+  const p={size:[2048,512,1536],layoutSource,layoutTarget:"out/world-layout-next-2.json"};
+  const args=["19,2","22.4"];
+  const command='python -B scripts/asset-studio.py world import-layout "studio-plan.json" '+layoutSource+
+    ' --plan "world-plan.json" --at 192 224 --out "out/world-layout-next-2.json"';
+  assert.deepEqual(layoutCommand(p,args),{template:false,text:command});
+  assert.equal(layoutCommand(p,args,true).text,command.replace(" --out"," --objects-only --out"));
+  assert.ok(layoutCommand(p,args,false,true).error);
+  for (const values of [["","2"],["-1","2"],["1","0.01"],["1;exit","5"],["204.8","0"],["0","153,6"]])
+    assert.ok(layoutCommand(p,values).error,values.join(" "));
+  const sample=layoutCommand({size:p.size,layoutTarget:"x;exit"},["0","0"]);
+  assert.equal(sample.template,true);
+  assert.match(sample.text,/--scene "scene\.ron" --plan "world-plan\.json" --at 0 0 --out "out\/world-layout\.json"$/);
+  assert.throws(()=>validate({schema:"studio-plan/1",placements:[]},p),/Перенести из мастерской/);
+});
 
 test("ford coordinates use metres, exact dm and separate destinations",()=>{
   const p={size:[2048,256,1536],mapTarget:"out/map-next-2",fordTarget:"out/ford-check-next"};
@@ -237,7 +254,7 @@ test("all guide buttons and UI references are backed by controls in this shell",
     assert.ok(ids.includes(m[1]),m[1]);
   for(const m of js.matchAll(/\bel\("([^"]+)"\)/g))
     assert.ok(ids.includes(m[1]) || js.includes('.id="'+m[1]+'"'),m[1]);
-  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","top","restoreTank","tankFeedback"])
+  for(const id of ["keysGuide","riverGuide","filesGuide","copyNotice","copyBuild","copyVerify","copyLayout","layoutX","layoutZ","objectsOnly","layoutGuide","top","restoreTank","tankFeedback"])
     assert.ok(ids.includes(id),id);
   assert.match(html,/<button type="button"[^>]*id="restoreTank" hidden>/);
   assert.match(html,/world verify "out\/map"/);

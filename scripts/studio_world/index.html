@@ -176,6 +176,21 @@
   <section id="filesGuide" hidden>
     <h3>1. Сохраните план</h3>
     <p>Выберите «Сохранить план» и укажите файл <code>world-plan.json</code>. Если браузер отправил файл в загрузки, откройте его через <kbd>Ctrl + O</kbd>. При точном совпадении редактор подтвердит запись и оставит историю отмены. Для продолжения работы используйте ту же исходную карту и каталог моделей.</p>
+    <details id="layoutGuide">
+      <summary>Перенести из мастерской</summary>
+      <p>В мастерской нажмите «Сохранить план». Положите <code>studio-plan.json</code> и текущий <code>world-plan.json</code> в корень проекта или поправьте пути в команде.</p>
+      <p>Введите минимальные X и Z всей группы в метрах. Выберите ровный участок. Переносятся предметы окружения с их поворотами и расстояниями. Рельеф остаётся прежним.</p>
+      <div class="fordPoints">
+        <strong>Угол</strong>
+        <label>X, м <input id="layoutX" inputmode="decimal" maxlength="12" aria-label="Минимум X группы, м"></label>
+        <label>Z, м <input id="layoutZ" inputmode="decimal" maxlength="12" aria-label="Минимум Z группы, м"></label>
+      </div>
+      <label class="inlineActions"><input id="objectsOnly" type="checkbox" autocomplete="off">Пропустить технику и игровые здания</label>
+      <p id="layoutFeedback" role="status"></p>
+      <code class="example" id="layoutCode" hidden></code>
+      <div class="inlineActions"><button type="button" class="edge" id="copyLayout" disabled><svg><use href="#i-copy"/></svg>Копировать команду переноса</button></div>
+      <p>Выполните команду из корня проекта. После успешного переноса откройте файл из <code>--out</code> через <kbd>Ctrl + O</kbd>. При сборке укажите этот файл вместо <code>world-plan.json</code>.</p>
+    </details>
     <h3>2. Соберите карту</h3>
     <p>Проверьте путь и фактическое имя файла в команде, особенно после повторной загрузки. Используйте ту же исходную сцену и свободную папку назначения.</p>
     <div id="tankGuide" hidden>

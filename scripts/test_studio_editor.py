@@ -109,6 +109,9 @@ class StudioEditor(unittest.TestCase):
         self.assertEqual(json.loads(page.scripts[0])["test"], data["test"])
         self.assertIn("function studioLayout", page.scripts[1])
         self.assertIn("function studioViewport", page.scripts[1])
+        self.assertIn("transferHint", page.ids)
+        self.assertIn("Перенести из мастерской", page.scripts[1])
+        self.assertIn("studio-plan.json", page.scripts[1])
 
     def test_bundle_written_by_the_public_entry_point(self):
         with tempfile.TemporaryDirectory() as tmp:

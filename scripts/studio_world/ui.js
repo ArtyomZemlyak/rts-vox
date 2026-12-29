@@ -51,6 +51,8 @@
       && Number.isSafeInteger(c.material) && p.materials.some(m => m.id === c.material);
   }
   function validate(plan,p) {
+    if (plan?.schema==="studio-plan/1")
+      throw Error("Это план мастерской. Откройте F1 → «План и сборка» → «Перенести из мастерской».");
     if (!keys(plan,["schema","source","commands"]) || plan.schema !== SCHEMA ||
         !Array.isArray(plan.commands)) throw Error("Откройте план карты Studio World версии 1.");
     if (plan.source !== p.source) throw Error("План относится к другой исходной карте.");
@@ -222,8 +224,8 @@
   function needsUnloadWarning(log,tank,draft,gesture) {
     return !!(log.dirty || tank.changed || draft || gesture);
   }
-  function fordCommand(p,values) {
-    if (values.some(v=>!v.trim())) return {error:"Заполните четыре координаты. Например, 92,7 м — это 927 дм."};
+  function coordinates(p,values) {
+    if (values.some(v=>!v.trim())) return {error:"Заполните все координаты. Например, 92,7 м — это 927 дм."};
     const dm=[];
     for (const [i,value] of values.entries()) {
       const part=/^(\d+)(?:[.,](\d))?$/.exec(value.trim());
@@ -232,6 +234,21 @@
       if (!numeric(n,0,limit-1)) return {error:"Координата "+(i%2===0?"X":"Z")+" должна быть от 0 до "+metres(limit-1)+" м."};
       dm.push(n);
     }
+    return {dm};
+  }
+  function layoutCommand(p,values,objectsOnly=false,dirty=false) {
+    if (dirty) return {error:"Сохраните текущий план карты. Если файл скачан, подтвердите его через Ctrl + O."};
+    const {dm,error}=coordinates(p,values);
+    if (error) return {error};
+    const template=typeof p.layoutSource!=="string" || !p.layoutSource.startsWith('--scene "');
+    const source=template ? '--scene "scene.ron"' : p.layoutSource;
+    const out=/^out\/world-layout(?:-next(?:-\d+)?)?\.json$/.test(p.layoutTarget) ? p.layoutTarget : "out/world-layout.json";
+    return {template,text:'python -B scripts/asset-studio.py world import-layout "studio-plan.json" '+
+      source+' --plan "'+PLAN_FILE+'" --at '+dm.join(" ")+(objectsOnly ? " --objects-only" : "")+' --out "'+out+'"'};
+  }
+  function fordCommand(p,values) {
+    const {dm,error}=coordinates(p,values);
+    if (error) return {error};
     const [x,z,u,v]=dm;
     if (x===u && z===v) return {error:"Выберите разные точки на противоположных берегах."};
     const target=/^out\/map(?:-next(?:-\d+)?)?$/.test(p.mapTarget)?p.mapTarget:"out/map";
@@ -1147,7 +1164,8 @@
           present();
           const large=file.size>BUILD_LIMIT;
           const note=tankIssue ? " Старт танка · "+tankIssue : tank.options ? " Параметр танка в команде сборки оставлен без изменения." : "";
-          notify("План открыт · "+file.name+note+(large ? ". Сборщик принимает JSON до 8 МиБ. Скачайте компактный план и проверьте размер." : ""),large);
+          const pathNote=file.name===PLAN_FILE ? "" : ". В команде сборки замените "+PLAN_FILE+" путём к открытому файлу.";
+          notify("План открыт · "+file.name+pathNote+note+(large ? ". Сборщик принимает JSON до 8 МиБ. Скачайте компактный план и проверьте размер." : ""),large);
           refreshCamera();
         }
       } catch(e) { report(e); }
@@ -1189,6 +1207,7 @@
         el(id).hidden=page!==id;
         on(b,page===id);
       }
+      if (page==="filesGuide") updateLayout();
       if (!sheet.open) sheet.showModal();
       sheet.scrollTop=0;
     }
@@ -1248,6 +1267,22 @@
     resetNoticeCopy=copy("copyNotice","command");
     resetBuildCopy=copy("copyBuild","buildCode");
     copy("copyVerify","verifyCode");
+    const resetLayoutCopy=copy("copyLayout","layoutCode");
+    const layoutFields=[el("layoutX"),el("layoutZ")], objectsOnly=el("objectsOnly");
+    function updateLayout() {
+      resetLayoutCopy();
+      const cmd=attached() || saving ? {error:"Завершите правку или сохранение карты."} :
+        layoutCommand(p,layoutFields.map(field=>field.value),objectsOnly.checked,log.dirty);
+      el("layoutFeedback").textContent=cmd.error || (cmd.template ?
+        "В образце замените scene.ron и добавьте исходные --owners или --base, если задавали их." :
+        "Проверьте имена обоих файлов и выберите свободное имя после --out.");
+      el("layoutCode").textContent=cmd.text||"";
+      el("layoutCode").hidden=el("copyLayout").disabled=!cmd.text;
+    }
+    for (const field of [...layoutFields,objectsOnly]) field.addEventListener("input",updateLayout);
+    function resetLayout() { objectsOnly.checked=false; updateLayout(); }
+    el("layoutGuide").addEventListener("toggle",e=>{ if (!e.target.open) resetLayout(); });
+    sheet.addEventListener("close",resetLayout);
     const resetFordCopy=copy("copyFord","fordCode");
     const fordFields=[el("fordX"),el("fordZ"),el("fordEndX"),el("fordEndZ")];
     function updateFord() {
@@ -1357,6 +1392,6 @@
     updateScale();
     return {plan:log.plan};
   }
-  if (typeof module==="object" && module.exports) module.exports={history,writePlan,readPlan,validate,validCommand,maxY,buildCommand,fordCommand,tankStart,needsUnloadWarning,cardText,matches,dims,waterEstimate,pathLength};
+  if (typeof module==="object" && module.exports) module.exports={history,writePlan,readPlan,validate,validCommand,maxY,buildCommand,layoutCommand,fordCommand,tankStart,needsUnloadWarning,cardText,matches,dims,waterEstimate,pathLength};
   else root.StudioWorldUI={mount};
 })(typeof window==="object" ? window : globalThis);

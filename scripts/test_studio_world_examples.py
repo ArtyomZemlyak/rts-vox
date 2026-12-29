@@ -14,6 +14,7 @@ class Examples(unittest.TestCase):
             root = Path(tmp).resolve()
             for name in ("map", "map-next", "ford-check"):
                 (root / "out" / name).mkdir(parents=True)
+            (root / "out/world-layout.json").touch()
             with patch.object(studio, "ROOT", root):
                 args = SimpleNamespace(scene=root / "out/map/scene.ron",
                                        owners=root / "data/Все сборки.json",
@@ -21,6 +22,9 @@ class Examples(unittest.TestCase):
                 hints = studio.examples(args)
                 self.assertEqual(hints["mapTarget"], "out/map-next-2")
                 self.assertEqual(hints["fordTarget"], "out/ford-check-next")
+                self.assertEqual(hints["layoutTarget"], "out/world-layout-next.json")
+                self.assertEqual(hints["layoutSource"], '--scene "out/map/scene.ron" '
+                                 '--owners "data/Все сборки.json" --base "data/Мир 2.ron"')
                 command = hints["buildExample"]
                 self.assertEqual(command.count("__PLAN__"), 1)
                 for flag in ['--scene "out/map/scene.ron"', '--base "data/Мир 2.ron"',
