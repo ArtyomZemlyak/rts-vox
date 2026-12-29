@@ -101,6 +101,81 @@ class _Occupied:
             self.buckets.setdefault(key, []).append(rect)
 
 
+def _stone_grade(ground, rows, left, top, family, scale):
+    """Seat separate outcrops at their actual toes. Keep vertical joints rigid."""
+    # A cap may span several bases. A shared horizontal face with positive
+    # bearing area joins both stacks. Side contacts can slide along a slope.
+    links = list(range(len(rows)))
+
+    def root(i):
+        while links[i] != i:
+            i = links[i]
+        return i
+
+    def overlap(a, b):
+        return a[0] < b[3] and b[0] < a[3] and a[2] < b[5] and b[2] < a[5]
+
+    for i, a in enumerate(rows):
+        for j in range(i):
+            b = rows[j]
+            if (a[1] == b[4] or b[1] == a[4]) and overlap(a, b):
+                links[root(i)] = root(j)
+    stacks = {}
+    for i, row in enumerate(rows):
+        stacks.setdefault(root(i), []).append(row)
+
+    def sample(row):
+        x, _, z, u, _, w = row[:6]
+        return ground[z-top:w-top, x-left:u-left]
+
+    buried = "Здесь грунт закроет почти весь камень или насыпь. Сместите деталь или выровняйте площадку."
+    levels = []
+    total, visible, profile = 0, 0, 0
+    for group in stacks.values():
+        feet = [sample(r) for r in group if r[1] == 0]
+        if not feet:
+            raise _Unsuitable("У камня нет опоры.")
+        y = min(int(a.min()) for a in feet)
+        levels.append(y)
+        height = max(r[4] for r in group)
+        profile = max(profile, height)
+        # Count exposed dm³ of the actual profile, not of its bounding box.
+        # Low skirts can key into a hill while a tall crest remains exposed.
+        volume, open_ = 0, 0
+        for row in group:
+            ground_y = sample(row).astype(np.int32, copy=False)
+            row[1] += y
+            row[4] += y
+            amount = (row[4]-row[1])*ground_y.size
+            exposed = int(np.maximum(0, row[4]-np.maximum(row[1], ground_y)).sum(dtype=np.int64))
+            if row[6] == 17 and 2*exposed < amount:
+                raise _Unsuitable("Руду закроет склон. Сместите деталь или выровняйте площадку.")
+            volume += amount
+            open_ += exposed
+        # Small loose fragments tolerate a mostly buried heel. Preserve the
+        # mass of the main outcrop, even if one narrow step disappears.
+        threshold = 20 if height <= 4*scale else 34 if family == "bank" else 40
+        if 100*open_ < threshold*volume:
+            raise _Unsuitable(buried)
+        total += volume
+        visible += open_
+    level = min(levels)
+    dimension = min(ground.shape)
+    if (100*visible < (40 if family == "bank" else 50)*total or
+            max(levels)-level > profile+dimension//3):
+        raise _Unsuitable(buried)
+    for i, a in enumerate(rows):
+        for b in rows[:i]:
+            if overlap(a, b) and a[1] < b[4] and b[1] < a[4]:
+                raise _Unsuitable("При посадке камни пересекутся. Сместите деталь.")
+    # The caller adds the common grade exactly once. Work on stamp's fresh
+    # rows, never on catalog items. Keep the original owners and operation order.
+    for row in rows:
+        row[1] -= level
+        row[4] -= level
+    return level
+
+
 def _grade(h, cell, area, interpolated, offset, rows, family, scale):
     # Only feet carry the load. A deck, canopy or lintel may span a hollow.
     # Check every dm under them too, to reject a hillside through the model.
@@ -109,6 +184,8 @@ def _grade(h, cell, area, interpolated, offset, rows, family, scale):
         ground = ground_window(h, cell, l, t, r, b, offset=offset)
     else:
         ground = h[np.arange(t, b)[:, None]//cell, np.arange(l, r)[None, :]//cell]
+    if family in ("rock", "bank") and all(row[6] in (6, 10, 17) for row in rows):
+        return _stone_grade(ground, rows, l, t, family, scale)
     low, high = {}, {}
     for i, (x, y, z, u, v, w, mat, _) in enumerate(rows):
         if not mat:

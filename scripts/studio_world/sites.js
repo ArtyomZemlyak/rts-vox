@@ -96,9 +96,71 @@
     }
   }
 
+  // The same support graph, integer volume test and thresholds as _stone_grade.
+  function stoneGrade(ground,stride,left,top,rows,family,scale) {
+    const links=rows.map((_,i)=>i);
+    function root(i) {
+      while(links[i]!==i) i=links[i];
+      return i;
+    }
+    function overlap(a,b) {
+      return a[0]<b[3]&&b[0]<a[3]&&a[2]<b[5]&&b[2]<a[5];
+    }
+    for(let i=0;i<rows.length;i++) for(let j=0;j<i;j++) {
+      const a=rows[i],b=rows[j];
+      if((a[1]===b[4]||b[1]===a[4])&&overlap(a,b)) links[root(i)]=root(j);
+    }
+    const stacks=new Map();
+    rows.forEach((row,i)=>{
+      const id=root(i);
+      if(!stacks.has(id)) stacks.set(id,[]);
+      stacks.get(id).push(row);
+    });
+    const buried="Здесь грунт закроет почти весь камень или насыпь. Сместите деталь или выровняйте площадку.";
+    let total=0,visible=0,level=Infinity,highest=-Infinity,profile=0;
+    for(const group of stacks.values()) {
+      let y=Infinity,height=0;
+      for(const [x,base,z,u,v,w] of group) {
+        height=Math.max(height,v);
+        if(base!==0) continue;
+        for(let j=z;j<w;j++) for(let i=x,k=(j-top)*stride+x-left;i<u;i++,k++)
+          y=Math.min(y,ground[k]);
+      }
+      if(y===Infinity) throw new Unsuitable("У камня нет опоры.");
+      level=Math.min(level,y);highest=Math.max(highest,y);profile=Math.max(profile,height);
+      let volume=0,open=0;
+      for(const row of group) {
+        row[1]+=y;row[4]+=y;
+        const [x,base,z,u,v,w,mat]=row;
+        const amount=(v-base)*(u-x)*(w-z);
+        let exposed=0;
+        for(let j=z;j<w;j++) for(let i=x,k=(j-top)*stride+x-left;i<u;i++,k++)
+          exposed+=Math.max(0,v-Math.max(base,ground[k]));
+        if(mat===17&&2*exposed<amount)
+          throw new Unsuitable("Руду закроет склон. Сместите деталь или выровняйте площадку.");
+        volume+=amount;open+=exposed;
+      }
+      const threshold=height<=4*scale?20:family==="bank"?34:40;
+      if(100*open<threshold*volume) throw new Unsuitable(buried);
+      total+=volume;visible+=open;
+    }
+    const dimension=Math.min(stride,ground.length/stride);
+    if(100*visible<(family==="bank"?40:50)*total||highest-level>profile+Math.floor(dimension/3))
+      throw new Unsuitable(buried);
+    for(let i=0;i<rows.length;i++) for(let j=0;j<i;j++) {
+      const a=rows[i],b=rows[j];
+      if(overlap(a,b)&&a[1]<b[4]&&b[1]<a[4])
+        throw new Unsuitable("При посадке камни пересекутся. Сместите деталь.");
+    }
+    for(const row of rows) {row[1]-=level;row[4]-=level;}
+    return level;
+  }
+
   function grade(sample,rect,rows,family,scale) {
     const [l,t,r,b]=rect,stride=r-l,ground=new Int32Array(stride*(b-t));
     for(let z=t,k=0;z<b;z++) for(let x=l;x<r;x++,k++) ground[k]=sample(x,z);
+    if((family==="rock"||family==="bank")&&rows.every(r=>r[6]===6||r[6]===10||r[6]===17))
+      return stoneGrade(ground,stride,l,t,rows,family,scale);
     let level=Infinity;
     const tolerance=["rock","tree","plant"].includes(family)?2*scale:1;
     let required=-Infinity;

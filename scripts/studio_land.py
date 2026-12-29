@@ -305,14 +305,14 @@ def _pack(layers, budget, limit):
     return sorted((entry[-1].box() for entry in queue), key=lambda box: (box[1], box[2], box[0]))
 
 
-def _water(h, cell, offset, labels, basins, budget, limit):
+def _water(h, cell, offset, labels, basins, budget, limit, width, height):
     layers = []
     volume = 0
-    height, width = (n*cell for n in h.shape)
     for owner, (window, level, points) in enumerate(basins, 1):
         rows = {}
         mask = labels[window] == owner
         for x, z, u, w in _tiles(mask, cell, window[1].start, window[0].start):
+            u, w = min(u, width), min(w, height)
             # One voxel of real neighbouring terrain, also across tile seams.
             l, t, r, b = max(0, x-1), max(0, z-1), min(width, u+1), min(height, w+1)
             ground = ground_window(h, cell, l, t, r, b, offset=offset).astype(np.int32, copy=False)
@@ -346,13 +346,15 @@ def _water(h, cell, offset, labels, basins, budget, limit):
 
 
 def apply(heights, materials, cell, commands, *, protected=None, offset=None, ceiling=1024,
-          water_budget=WATER_BUDGET, block_budget=BLOCK_BUDGET, grass=None):
+          water_budget=WATER_BUDGET, block_budget=BLOCK_BUDGET, grass=None, extent=None):
     """Apply one ordered batch atomically. Return half-open XYZ water boxes.
 
     A stroke samples its polyline once per grid centre. Points and vertical
     values are integer dm. Water changes the bed immediately and is seeded
     against the final surface, so a later breach aborts the entire edit.
     The caller supplies a sample-space protection mask and remaining budgets.
+    extent=(width, depth) gives the remaining world dm from the field origin,
+    clipping partial cells along the high X/Z limits. Samples stay centred.
     Grass is an optional uint8 override grid. Zero inherits the survey,
     1..100 sets density, 255 clears it. Placement and forest belong to the caller.
     """
@@ -369,6 +371,12 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
     if (materials.shape != heights.shape or np.shares_memory(heights, materials)
             or heights.min() < 1 or heights.max() > top):
         raise ValueError("invalid packed grid shapes, storage or elevations")
+    height, width = (n*cell for n in heights.shape)
+    if extent is not None:
+        if not isinstance(extent, (tuple, list)) or len(extent) != 2:
+            raise ValueError("expected extent=(width, depth) in local dm")
+        width = min(width, _integer(extent[0], width-cell+1, 2**31-1, "width"))
+        height = min(height, _integer(extent[1], height-cell+1, 2**31-1, "depth"))
     if protected is not None and (not isinstance(protected, np.ndarray) or protected.dtype != bool
             or protected.shape != heights.shape or np.shares_memory(protected, heights)
             or np.shares_memory(protected, materials)):
@@ -402,8 +410,8 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
             for point in points:
                 if not isinstance(point, list) or len(point) != 2:
                     raise ValueError("invalid stroke point")
-                _integer(point[0], 0, h.shape[1]*cell-1, "x")
-                _integer(point[1], 0, h.shape[0]*cell-1, "z")
+                _integer(point[0], 0, width-1, "x")
+                _integer(point[1], 0, height-1, "z")
             if kind == "river" and all(p == points[0] for p in points):
                 raise ValueError("river needs a path with distinct endpoints or bends")
             radius = _integer(cmd.get("radius"), cell if water else 1, 2**31-1, "radius")
@@ -438,7 +446,7 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
         except ValueError as error:
             raise ValueError(f"terrain command {index} ({cmd.get('kind') if isinstance(cmd, dict) else '?'}): "
                              f"{error}") from error
-    boxes = _water(h, cell, offset, labels, basins, water_budget, block_budget) if basins else []
+    boxes = _water(h, cell, offset, labels, basins, water_budget, block_budget, width, height) if basins else []
     heights[:] = h
     materials[:] = m
     if density is not None:
