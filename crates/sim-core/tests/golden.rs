@@ -3,7 +3,7 @@
 //! `docs/03-determinism.md` объявляет golden-хеш центральной проверкой
 //! проекта: «изменение любого из перечисленного ломает golden-файлы».
 //! Эталонный сценарий — бой на полигоне (ADR-662): тот же прогон,
-//! что печатает `sim-cli --ticks 600 --dump-hash`, и то же число,
+//! что печатает `sim-cli --ticks 600 --dump-hash` с тем же каталогом, и то же число,
 //! что записано в `docs/11-roadmap.md`.
 //!
 //! **Числа здесь и в каноне обязаны совпадать.** Если этот тест упал,
@@ -189,7 +189,14 @@ use sim_core::blast::BlastRange;
 // Multi-leg gait/IK & deep-bore integration (`bf77334b`) plus sequential `segment_proofs` eviction,
 // 35-unit tactical/economic AI parity, and cell-volume-scaled stream body fracture budgets
 // (`0xb31c_7212_905b_da17`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
-const GOLDEN_600: u64 = 0xb31c_7212_905b_da17;
+// Local detours can take a single checked corner. On the classic map,
+// tank 14 now aims at [3383, 2536] on tick 1 instead of [3383, 2423].
+// ADR-933 changes external impulse response. Body catalogues differ even
+// at tick zero. Both keep the full worker matrix and 300+300 replay below.
+#[cfg(not(feature = "foundry"))]
+const GOLDEN_600: u64 = 0x6e35_9b49_8a9d_aacd;
+#[cfg(feature = "foundry")]
+const GOLDEN_600: u64 = 0x62bb_5345_7170_b9b2;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы
