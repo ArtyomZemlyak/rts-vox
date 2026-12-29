@@ -23,6 +23,8 @@ pub(crate) struct WaterDepth {
     layout: BindGroupLayoutDescriptor,
     pipeline: CachedRenderPipelineId,
     batches: BTreeMap<[u32; 3], Batch>,
+    /// A cold or skipped depth pass must not expose a stale water interface.
+    pub encoded: bool,
     pub view: TextureView,
     size: Extent3d,
 }
@@ -91,12 +93,14 @@ impl WaterDepth {
             layout,
             pipeline,
             batches: default(),
+            encoded: false,
             view: depth(device, size),
             size,
         }
     }
 
     pub fn prepare(&mut self, device: &RenderDevice, queue: &RenderQueue, regions: &Regions) {
+        self.encoded = false;
         self.batches.retain(|key, _| regions.contains_key(key));
         for (&key, source) in regions {
             if self
@@ -150,6 +154,7 @@ impl WaterDepth {
         terrain: &Buffer,
         size: Extent3d,
     ) {
+        self.encoded = false;
         let wet = params.get().world_quality.w > 0.5;
         let wanted = if wet {
             size
@@ -216,6 +221,7 @@ impl WaterDepth {
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..6, 0..batch.quads);
         }
+        self.encoded = !self.batches.is_empty();
     }
 }
 

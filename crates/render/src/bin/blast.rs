@@ -5404,6 +5404,31 @@ fn record(
     }
 }
 
+/// This timeout is local to paused screenshot requests. It must never
+/// participate in Streaming::loading or change a live recording's timeline.
+const WATER_CAPTURE_LIMIT: u32 = 1800;
+
+#[derive(Default)]
+struct WaterCaptureWait(u32);
+
+impl WaterCaptureWait {
+    fn requested(paused: bool, captured: usize, cameras: usize, wait: u32, inspect: bool) -> bool {
+        paused && (captured == 0 || captured < cameras
+            || (inspect && matches!(wait, 12 | 26)))
+    }
+
+    fn poll(&mut self, generation: u64, gas: &GasInput) -> Result<bool, ()> {
+        if gas.water_generation == Some(generation)
+            && gas.water_publication.ready_for_capture(gas.params.look.y)
+        {
+            self.0 = 0;
+            return Ok(true);
+        }
+        self.0 += 1;
+        if self.0 >= WATER_CAPTURE_LIMIT { Err(()) } else { Ok(false) }
+    }
+}
+
 fn capture(
     mut commands: Commands,
     mut recorded_removal: Local<bool>,
@@ -5420,6 +5445,7 @@ fn capture(
     mut material_sequence: ResMut<optical_ui::acceptance::Sequence>,
     mut motion_sequence: ResMut<ui_motion::acceptance::Sequence>,
     mut usability:ResMut<ui_acceptance::Acceptance>,
+    mut water_wait: Local<WaterCaptureWait>,
 ) {
     if catalog.is_some_and(|c| !c.capture_ready()) { return; }
     // A map-scale camera can be ready before the asynchronous world columns.
@@ -5435,6 +5461,27 @@ fn capture(
     let Some(dir) = scene.out.clone() else {
         return;
     };
+    // Wait before starting a camera's settle counter. The F3 A/B/A shortcut
+    // toggles on wait == 6/20, so hold only immediately before shots 13/27,
+    // never on those trigger frames. Leave live frame-indexed events alone.
+    if WaterCaptureWait::requested(
+        scene.paused, scene.captured, world_bindings::camera_count(), scene.wait,
+        matches!(scene.wait, 12 | 26) && std::env::var_os("RTS_VOX_WORLD_INSPECT").is_some(),
+    ) {
+        match water_wait.poll(scene.generation, &gas) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(()) => {
+                eprintln!(
+                    "CAPTURE water timeout after {} frames: scene={} water={:?} publication={:?} regions={}",
+                    water_wait.0, scene.generation, gas.water_generation,
+                    gas.water_publication, gas.water_regions.len(),
+                );
+                exit.write(AppExit::error());
+                return;
+            }
+        }
+    }
     if laboratory
         .as_ref()
         .is_some_and(|lab| !laboratory::capture_ready(lab))
@@ -5473,6 +5520,10 @@ fn capture(
                 streaming.at_camera_target(gas.window),
                 gas.params.distant.w,
                 gas.params.world_quality.z,
+            );
+            println!(
+                "WATER_FRAME index={} generation={} regions={} publication={:?}",
+                scene.generation, gas.water_regions.len(), gas.water_publication
             );
         }
     };

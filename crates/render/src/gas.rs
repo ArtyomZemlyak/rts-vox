@@ -317,6 +317,28 @@ pub struct FringeLight {
     pub bytes: Vec<u8>,
 }
 
+/// Presentation only. Do not fold this into GasInput::ready, which also
+/// controls simulation advancement. Each optical publication has its own
+/// receipt: a delayed render of a previous world cannot release a new one.
+#[derive(Clone, Debug, Default)]
+pub enum WaterPublication {
+    #[default]
+    Ready,
+    Building(usize),
+    Optical(Arc<AtomicBool>),
+}
+
+impl WaterPublication {
+    pub fn ready_for_capture(&self, look_y: f32) -> bool {
+        match self {
+            Self::Ready => true,
+            Self::Building(_) => false,
+            // Match draw_water: the diagnostic view intentionally omits optics.
+            Self::Optical(receipt) => look_y as u32 != 0 || receipt.load(Ordering::Acquire),
+        }
+    }
+}
+
 #[derive(Resource, Clone)]
 pub struct GasInput {
     pub params: GasParams,
@@ -341,6 +363,8 @@ pub struct GasInput {
     /// Persistent bounded ring buffer of world-space ground stamps + water shoreline map.
     pub ground_detail: ground_detail::GroundDetail,
     pub water_regions: Arc<crate::water_optics::Regions>,
+    pub water_generation: Option<u64>,
+    pub water_publication: WaterPublication,
     pub water_objects: water_rays::Scene,
     pub water_waves: water_waves::Snapshot,
     pub sky_mask: sky_mask::Field,
@@ -422,6 +446,8 @@ impl Default for GasInput {
             metric_revision: 0,
             ground_detail: ground_detail::GroundDetail::default(),
             water_regions: default(),
+            water_generation: None,
+            water_publication: default(),
             water_objects: default(),
             water_waves: default(),
             sky_mask: default(),
@@ -525,6 +551,8 @@ impl ExtractResource for GasInput {
             metric_revision: source.metric_revision,
             ground_detail: source.ground_detail.extract_snapshot(),
             water_regions: source.water_regions.clone(),
+            water_generation: source.water_generation,
+            water_publication: source.water_publication.clone(),
             water_objects: source.water_objects.clone(),
             water_waves: source.water_waves.clone(),
             sky_mask: source.sky_mask.clone(),
@@ -4852,7 +4880,8 @@ fn draw_water(
     samplers: Res<ShadowSamplers>,
     mut ctx: RenderContext,
 ) {
-    if pipeline.uniform.get().world_quality.w <= 0.5
+    if !pipeline.water.encoded
+        || pipeline.uniform.get().world_quality.w <= 0.5
         || (pipeline.uniform.get().look.y as u32) != 0
         || !input.water_regions.values().any(|v| !v.is_empty())
     {
@@ -5057,6 +5086,11 @@ fn draw_water(
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
+    // Depth and colour were both encoded for this extracted publication.
+    // Later screenshots are ordered by the same queue. No CPU/GPU fence.
+    if let WaterPublication::Optical(receipt) = &input.water_publication {
+        receipt.store(true, Ordering::Release);
+    }
 }
 
 /// Orthographic rays are parallel. Their intersection with the horizontal

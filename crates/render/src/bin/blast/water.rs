@@ -4,6 +4,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use super::*;
+use render::gas::WaterPublication;
 use bevy::platform::collections::{HashMap, HashSet};
 use sim_core::blast::water::{Water, MESH_SIDE};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +15,11 @@ type Region = [u32; 3];
 const REGION_CHUNKS_SHIFT: u32 = 2;
 const FRAME_CHUNK_BUDGET: usize = 64;
 const FRAME_QUAD_BUDGET: usize = 4096;
+// Share initial construction with the ordinary startup frames. Live views
+// may spend a little longer on meshing, but never drain a whole large lake
+// synchronously. Automated captures retain deterministic per-frame budgets.
+const STARTUP_MESH_TIME: std::time::Duration = std::time::Duration::from_millis(3);
+const STARTUP_BATCHES: usize = 8;
 const WAVE_MAP_SIDE: usize = 128;
 const WAVE_MAP_MIPS: u32 = 4;
 const WAVE_UV_SCALE: f32 = 1.0 / 24.0;
@@ -47,11 +53,15 @@ impl ChunkSurf {
 }
 #[derive(Default)]
 pub struct Cache {
-    generation: u64,
+    generation: Option<u64>,
     water_revision: u64,
     has_pending: bool,
     optical: bool,
     switching: bool,
+    /// Unvisited chunks present at generation or view change. A moving
+    /// shoreline may dirty an already sampled chunk on every physics tick.
+    /// Such edits stay on the normal refresh queue, never extend this set.
+    first_surface: HashSet<Chunk>,
     cursor: Option<Chunk>,
     chunks: HashMap<Chunk, (u64, ChunkSurf)>,
     region_chunks: BTreeMap<Region, BTreeSet<Chunk>>,
@@ -652,7 +662,7 @@ pub fn draw(
 ) {
     let section = lab.as_ref().and_then(|l| l.section_cut());
     let section_changed = cache.section != section;
-    let reset = cache.generation != scene.generation;
+    let reset = cache.generation != Some(scene.generation);
     let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
     let optical = mode==0 && section.is_none() && gas.is_some()
         && mood.is_some_and(|m| *m!=render::world_light::Mood::Legacy)
@@ -660,8 +670,9 @@ pub fn draw(
     let switch_optics=cache.optical!=optical;
     cache.optical=optical;
     if let Some(gas)=gas.as_mut() {
+        gas.water_generation = Some(scene.generation);
         if reset || !optical && !gas.water_regions.is_empty() {gas.water_regions=default();}
-        gas.params.world_quality.w=if optical && !gas.water_regions.is_empty() {1.0} else {0.0};
+        gas.params.world_quality.w=if optical && !cache.switching && !gas.water_regions.is_empty() {1.0} else {0.0};
     }
     let tick = scene.sim.tick / 5;
     let metric_mode_changed = cache.metric != mode;
@@ -706,15 +717,13 @@ pub fn draw(
         cache.chunks.clear();
         cache.region_chunks.clear();
         cache.cursor = None;
-        cache.switching = false;
-        cache.generation = scene.generation;
+        cache.generation = Some(scene.generation);
     }
     if section_changed {
         for (version, _) in cache.chunks.values_mut() {
             *version = u64::MAX;
         }
         cache.section = section;
-        cache.switching = true;
     }
     if metric_changed {
         for (version, _) in cache.chunks.values_mut() {
@@ -722,11 +731,6 @@ pub fn draw(
         }
         cache.metric = mode;
         cache.metric_tick = tick;
-        // Only hide during an actual mode switch; periodic metric-tick refreshes
-        // in modes 6/9 update vertex colours in place without blinking the lake.
-        if metric_mode_changed {
-            cache.switching = true;
-        }
     }
     if switch_optics && !optical {
         // Switching out of optical-only mode (e.g. F3 / Legacy mood): invalidate any
@@ -736,14 +740,16 @@ pub fn draw(
                 *version = u64::MAX;
             }
         }
-        cache.switching = true;
     }
+    // Periodic metric-tick updates (modes 6/9) are ordinary refreshes.
+    let restart = reset || switch_optics || section_changed || metric_mode_changed;
     let Cache {
         ref mut chunks,
         ref mut region_chunks,
         ref mut seen_chunks,
         ref mut pending_scratch,
         ref mut removed_scratch,
+        ref mut first_surface,
         ..
     } = *cache;
     seen_chunks.clear();
@@ -772,6 +778,15 @@ pub fn draw(
         dirty_regions.insert(reg);
     }
     let water_empty = seen_chunks.is_empty();
+    // Prioritise one finite cohort. Even unsampled chunks that disappeared
+    // must be retired; they were never inserted into the regular cache.
+    let pending_total = pending_scratch.len();
+    if restart {
+        first_surface.clear();
+        first_surface.extend(pending_scratch.iter().map(|&(p, _)| p));
+    } else if !first_surface.is_empty() {
+        pending_scratch.retain(|(p, _)| first_surface.contains(p));
+    }
     cache.water_revision = rev;
     if switch_optics {
         if optical {
@@ -785,9 +800,14 @@ pub fn draw(
         dirty_regions.extend(cache.region_chunks.keys().copied());
     }
     if water_empty {
-        if let Some(gas)=gas.as_mut() {gas.water_regions=default();gas.params.world_quality.w=0.0;}
+        if let Some(gas) = gas.as_mut() {
+            gas.water_regions = default();
+            gas.params.world_quality.w = 0.0;
+            gas.water_publication = WaterPublication::Ready;
+        }
         cache.has_pending = false;
         cache.switching = false;
+        cache.first_surface = default();
         cache.region_chunks.clear();
         for batch in cache.regions.values() {
             meshes.remove(batch.mesh.id());
@@ -796,7 +816,8 @@ pub fn draw(
         cache.regions.clear();
         return;
     }
-    if cache.switching {
+    if restart {
+        cache.switching = true;
         // Hide stale region geometry while rebuilding for a new section or
         // metric mode so old and new slices never mix on screen.
         for batch in cache.regions.values() {
@@ -846,8 +867,8 @@ pub fn draw(
             })
             .clone()
     };
-    // Update up to FRAME_CHUNK_BUDGET / FRAME_QUAD_BUDGET dirty chunks per
-    // frame into the per-chunk cache, then re-merge only the touched 32^3
+    // Update one ordinary batch or a bounded startup burst into the
+    // per-chunk cache, then re-merge only the touched 32^3
     // macro-regions via O(region_size) regional index instead of scanning all chunks.
     if cache.pending_scratch.len() > 1 {
         cache.pending_scratch.sort_unstable_by_key(|&(p, _)| p);
@@ -858,11 +879,18 @@ pub fn draw(
         .partition_point(|(p, _)| cache.cursor.is_some_and(|c| *p <= c));
     let mut built_quads = 0usize;
     let mut processed = 0usize;
-    for i in 0..pending_len.min(FRAME_CHUNK_BUDGET) {
-        if processed > 0 && built_quads >= FRAME_QUAD_BUDGET {
+    let burst = (cache.switching && scene.out.is_none()).then(std::time::Instant::now);
+    let batches = if burst.is_some() { STARTUP_BATCHES } else { 1 };
+    for i in 0..pending_len.min(FRAME_CHUNK_BUDGET * batches) {
+        if built_quads >= FRAME_QUAD_BUDGET * batches
+            || (processed > 0 && burst.is_some_and(|t| t.elapsed() >= STARTUP_MESH_TIME))
+        {
             break;
         }
         let (chunk, version) = cache.pending_scratch[(start + i) % pending_len];
+        if cache.switching {
+            cache.first_surface.remove(&chunk);
+        }
         cache.cursor = Some(chunk);
         let surf = if optical {
             ChunkSurf::Optical(surface_for_optical(&scene.sim.water, chunk))
@@ -882,10 +910,20 @@ pub fn draw(
         dirty_regions.insert(reg);
         processed += 1;
     }
-    cache.has_pending = processed < pending_len;
-    let finished_switch = cache.switching && !cache.has_pending;
+    cache.has_pending = processed < pending_total;
+    // Only remaining live dirty chunks of the original set count. Removed
+    // chunks (or chunks already at the right version) cannot hold this up.
+    let finished_switch = cache.switching && processed == pending_len;
     if finished_switch {
         cache.switching = false;
+        cache.first_surface = default();
+    }
+    if let Some(gas) = gas.as_mut() {
+        if cache.switching {
+            gas.water_publication = WaterPublication::Building(pending_len - processed);
+        } else if !optical {
+            gas.water_publication = WaterPublication::Ready;
+        }
     }
     if let Some(gas) = gas.as_mut().filter(|_| optical) {
         if !dirty_regions.is_empty() {
@@ -903,7 +941,17 @@ pub fn draw(
                 }
             }
         }
-        gas.params.world_quality.w = if gas.water_regions.is_empty() { 0.0 } else { 1.0 };
+        // Upload regions incrementally as before, but expose the initial
+        // surface in one frame instead of sweeping a straight cut across it.
+        let wet = !cache.switching && !gas.water_regions.is_empty();
+        gas.params.world_quality.w = if wet { 1.0 } else { 0.0 };
+        if !cache.switching {
+            if !wet {
+                gas.water_publication = WaterPublication::Ready;
+            } else if finished_switch || matches!(gas.water_publication, WaterPublication::Ready) {
+                gas.water_publication = WaterPublication::Optical(default());
+            }
+        }
         return;
     }
     let visible = !cache.switching && !optical;
@@ -983,6 +1031,110 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn water_capture_wait_is_bounded_and_never_replays_inspection_shortcuts() {
+        assert!(!WaterCaptureWait::requested(false, 0, 6, 0, false));
+        assert!(WaterCaptureWait::requested(true, 0, 0, 0, false));
+        assert!(WaterCaptureWait::requested(true, 2, 6, 0, false));
+        for frame in 0..35 {
+            assert_eq!(WaterCaptureWait::requested(true, 1, 1, frame, true),
+                matches!(frame, 12 | 26));
+        }
+        let mut gas = GasInput::default();
+        let mut wait = WaterCaptureWait::default();
+        assert_eq!(wait.poll(0, &gas), Ok(false)); // pre-draw, even generation zero
+        gas.water_generation = Some(0);
+        assert_eq!(wait.poll(0, &gas), Ok(true)); // dry
+        gas.water_publication = WaterPublication::Optical(default());
+        gas.params.look.y = 1.0;
+        assert_eq!(wait.poll(0, &gas), Ok(true)); // diagnostic view skips optics
+        gas.params.look.y = 0.0;
+        for _ in 1..WATER_CAPTURE_LIMIT {
+            assert_eq!(wait.poll(0, &gas), Ok(false));
+        }
+        assert_eq!(wait.poll(0, &gas), Err(()));
+    }
+
+    #[test]
+    fn water_first_surface_handles_live_edits_f3_late_receipts_and_dry_restore() {
+        let mut app = panel::hud::tests::app();
+        app.insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<StandardMaterial>::default())
+            .insert_resource(render::world_light::Mood::Golden)
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, draw);
+        let cell = |i: usize| [4 + i as u32 / 8 * MESH_SIDE, 20, 4 + i as u32 % 8 * MESH_SIDE];
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.out = Some("unused".into()); // deterministic budget, no screenshot system
+            scene.sim.water = Water::new();
+            for i in 0..=FRAME_CHUNK_BUDGET {
+                assert!(scene.sim.water.edit_volume(cell(i), true));
+            }
+        }
+        app.update();
+        let gas = app.world().resource::<GasInput>();
+        assert!(!gas.water_regions.is_empty()); // uploads overlap CPU preparation
+        assert_eq!(gas.params.world_quality.w, 0.0);
+        assert!(matches!(gas.water_publication, WaterPublication::Building(1)));
+        // Invalidate every already sampled chunk. New revisions cannot starve
+        // the remaining one, even with more than a frame's worth of work.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            for i in 0..FRAME_CHUNK_BUDGET {
+                let [x, y, z] = cell(i);
+                assert!(scene.sim.water.edit_volume([x + 1, y, z], true));
+            }
+        }
+        app.update();
+        let gas = app.world().resource::<GasInput>();
+        assert_eq!(gas.params.world_quality.w, 1.0);
+        let WaterPublication::Optical(old) = gas.water_publication.clone() else { panic!() };
+        assert!(!gas.water_publication.ready_for_capture(0.0));
+        old.store(true, Ordering::Release);
+        app.update(); // deferred dirty revisions must not withdraw publication
+        let gas = app.world().resource::<GasInput>();
+        assert!(gas.water_publication.ready_for_capture(0.0));
+        assert_eq!(gas.params.world_quality.w, 1.0);
+
+        // Inspect F3, then restore optics. The warm Full meshes can be reused,
+        // but their old optical receipt must never release a fresh request.
+        app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        app.update();
+        assert!(matches!(app.world().resource::<GasInput>().water_publication,
+            WaterPublication::Building(1)));
+        app.update();
+        assert!(matches!(app.world().resource::<GasInput>().water_publication,
+            WaterPublication::Ready));
+        app.world_mut().resource_mut::<PolygonModels>().0 = true;
+        app.update();
+        let WaterPublication::Optical(late) =
+            app.world().resource::<GasInput>().water_publication.clone() else { panic!() };
+        assert!(!late.load(Ordering::Acquire));
+        app.world_mut().resource_mut::<Scene>().generation += 1;
+        app.update();
+        // Remove the sole not-yet-meshed chunk in the new generation.
+        assert!(app.world_mut().resource_mut::<Scene>().sim.water
+            .edit_volume(cell(FRAME_CHUNK_BUDGET), false));
+        app.update();
+        late.store(true, Ordering::Release);
+        let gas = app.world().resource::<GasInput>();
+        assert_eq!(gas.water_generation, Some(1));
+        assert!(matches!(gas.water_publication, WaterPublication::Optical(_)));
+        assert!(!gas.water_publication.ready_for_capture(0.0));
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.generation += 1;
+            scene.sim.water = Water::new();
+        }
+        app.update();
+        let gas = app.world().resource::<GasInput>();
+        assert_eq!(gas.water_generation, Some(2));
+        assert!(gas.water_regions.is_empty());
+        assert_eq!(gas.params.world_quality.w, 0.0);
+        assert!(gas.water_publication.ready_for_capture(0.0));
+    }
+
     #[test]
     fn falling_water_speed_colours_every_face_in_the_surface_and_section() {
         struct Empty;
