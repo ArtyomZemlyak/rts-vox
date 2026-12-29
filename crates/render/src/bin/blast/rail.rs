@@ -19,6 +19,8 @@ mod deck_pick;
 mod ore;
 #[path = "rail/finish.rs"]
 mod finish;
+#[path = "rail/beacon.rs"]
+mod beacon;
 #[path = "rail/turnout.rs"]
 mod turnout;
 
@@ -401,6 +403,8 @@ struct RawTriBuf {
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    // Sparse starts of lens profiles. None on non-signal meshes.
+    lenses: Option<Vec<usize>>,
 }
 
 fn mark_rejected_cell(preview: &mut RawTriBuf, planner: &RailPlanner, sim: &BlastRange) {
@@ -617,6 +621,11 @@ impl RawTriBuf {
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors.clone());
             mesh.insert_indices(Indices::U32(self.indices.clone()));
             finish::apply(self, &mut mesh);
+            if let Some(starts) = &self.lenses {
+                mesh.insert_attribute(
+                    Mesh::ATTRIBUTE_UV_0, beacon::coordinates(self.positions.len(), starts),
+                );
+            }
         }
         mesh
     }
@@ -719,48 +728,22 @@ fn rail_signature_live(sim: &BlastRange) -> Option<(u64, u64)> {
     Some((hg, hs))
 }
 
-fn build_section_signal_only(
-    sec: &PublishedRailSection,
-    lane_pitch: f32,
-    signals: &mut RawTriBuf,
-) {
-    if sec.samples.len() < 2 {
-        return;
-    }
-    let lanes = sec.lanes.clamp(1, MAX_RAIL_LANES);
-    let total_hw = (f32::from(lanes) * lane_pitch) * 0.5 + 3.0;
-    let (p0, r0_raw) = sec.samples[0];
-    let right = Vec3::new(r0_raw[0] as f32, 0.0, r0_raw[2] as f32).normalize_or(Vec3::Z);
-    let mast_pos = Vec3::new(p0[0] as f32, p0[1] as f32, p0[2] as f32) + right * (total_hw + 5.5);
-    let lamp_color = if sec.state == SectionState::Broken {
-        [2.6, 0.24, 0.18, 1.0]
-    } else if sec.reserved_mask != 0 {
-        [2.4, 0.36, 0.16, 1.0]
-    } else if matches!(sec.state, SectionState::Damaged | SectionState::Flooded) {
-        [2.3, 1.55, 0.22, 1.0]
-    } else {
-        [0.24, 2.25, 1.10, 1.0]
-    };
-    signals.push_box(mast_pos + Vec3::Y * 24.0, Vec3::new(1.8, 2.2, 1.8), lamp_color);
-}
-
 fn build_dynamic_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawTriBuf) {
     for sec in &pr.sections {
-        build_section_signal_only(sec, lane_pitch, signals);
-    }
-    turnout::draw_switch_arrows(pr, signals);
-    // Switch lamps oriented along each junction node's track lateral normal (`P1-20`).
-    for n in &pr.rail_nodes {
-        if n.degree >= 3 {
-            let p = Vec3::new(n.pos[0] as f32, n.pos[1] as f32, n.pos[2] as f32);
-            let fwd = Vec3::new(n.tangent_milli[0] as f32, 0.0, n.tangent_milli[2] as f32)
-                .normalize_or(Vec3::X);
-            let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
-            let off = (f32::from(n.lanes) * lane_pitch) * 0.5 + 8.0;
-            // Fixed locator. Only the arrow on the selected track indicates direction.
-            let col = turnout::SWITCH_COLOR;
-            signals.push_box(p + right * off + Vec3::Y * 17.0, Vec3::new(2.4, 2.4, 2.4), col);
+        if let Some(head) = beacon::Head::section(sec, lane_pitch) {
+            head.lens(signals, beacon::aspect(sec));
         }
+    }
+    build_junction_signals(pr, lane_pitch, signals);
+}
+
+fn build_junction_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawTriBuf) {
+    // Crossing-only networks still need the neutral texel.
+    signals.lenses.get_or_insert_with(Vec::new);
+    turnout::draw_switch_arrows(pr, signals);
+    // Fixed locator. Only the arrow on the selected track indicates direction.
+    for head in beacon::switches(pr, lane_pitch) {
+        head.lens(signals, turnout::SWITCH_COLOR);
     }
     // Level crossing warning beacons + animated gate barrier oriented along track normal (`P1-20`).
     for c in &pr.crossings {
@@ -1032,21 +1015,10 @@ fn build_section_geometry(
         }
     }
 
-    // Trackside block signal aspect post at section start (HDR vertex color blooms cleanly).
-    let (p0, r0_raw) = sec.samples[0];
-    let right = Vec3::new(r0_raw[0] as f32, 0.0, r0_raw[2] as f32).normalize_or(Vec3::Z);
-    let mast_pos = Vec3::new(p0[0] as f32, p0[1] as f32, p0[2] as f32) + right * (total_hw + 5.5);
-    steel.push_box(mast_pos + Vec3::Y * 12.0, Vec3::new(0.8, 12.0, 0.8), [0.22, 0.24, 0.28, 1.0]);
-    let lamp_color = if sec.state == SectionState::Broken {
-        [2.6, 0.24, 0.18, 1.0]
-    } else if sec.reserved_mask != 0 {
-        [2.4, 0.36, 0.16, 1.0]
-    } else if matches!(sec.state, SectionState::Damaged | SectionState::Flooded) {
-        [2.3, 1.55, 0.22, 1.0]
-    } else {
-        [0.24, 2.25, 1.10, 1.0]
-    };
-    signals.push_box(mast_pos + Vec3::Y * 24.0, Vec3::new(1.8, 2.2, 1.8), lamp_color);
+    if let Some(head) = beacon::Head::section(sec, lane_pitch) {
+        head.mast(steel);
+        head.lens(signals, beacon::aspect(sec));
+    }
 }
 
 fn ensure_rail_entities(
@@ -1071,6 +1043,7 @@ fn ensure_rail_entities(
     let bed_mat = materials.add(bed_finish);
     let steel_mat = materials.add(head_finish);
     let sig_mat = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(beacon::diffuser())),
         base_color: Color::WHITE,
         unlit: true,
         ..default()
@@ -1286,7 +1259,6 @@ fn sync_rail_meshes(
                 };
                 let turnouts = turnout::plan(pr, lane_pitch);
                 for sec in &pr.sections {
-                    let mut dummy_sig = RawTriBuf::default();
                     build_section_geometry(
                         sec,
                         turnouts.get(&sec.id),
@@ -1294,25 +1266,13 @@ fn sync_rail_meshes(
                         &ground_y,
                         &mut bed,
                         &mut steel,
-                        &mut dummy_sig,
+                        &mut signals,
                         &mut xray,
                     );
                 }
-                // Static switch mast posts oriented along each junction node's lateral normal (`P1-20`).
-                for n in &pr.rail_nodes {
-                    if n.degree >= 3 {
-                        let p = Vec3::new(n.pos[0] as f32, n.pos[1] as f32, n.pos[2] as f32);
-                        let fwd = Vec3::new(n.tangent_milli[0] as f32, 0.0, n.tangent_milli[2] as f32)
-                            .normalize_or(Vec3::X);
-                        let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
-                        let off = (f32::from(n.lanes) * lane_pitch) * 0.5 + 8.0;
-                        steel.push_box(
-                            p + right * off + Vec3::Y * 8.0,
-                            Vec3::new(1.5, 8.0, 1.5),
-                            [0.24, 0.28, 0.34, 1.0],
-                        );
-                    }
-                }
+                // Both kinds of beacon share fixed PBR fittings. Reservation
+                // changes replace only the glass in the unlit signal batch.
+                beacon::fittings(pr, lane_pitch, &mut steel);
                 // Static crossing gate posts + deck apron along each level crossing normal.
                 for c in &pr.crossings {
                     let p = Vec3::new(c.pos[0] as f32, c.pos[1] as f32, c.pos[2] as f32);
@@ -1343,7 +1303,7 @@ fn sync_rail_meshes(
                         true,
                     );
                 }
-                build_dynamic_signals(pr, lane_pitch, &mut signals);
+                build_junction_signals(pr, lane_pitch, &mut signals);
             }
             set_mesh_and_vis(&mut commands, &mut meshes, state.bed_entity, state.bed_mesh.as_ref(), &bed);
             set_mesh_and_vis(&mut commands, &mut meshes, state.steel_entity, state.steel_mesh.as_ref(), &steel);
