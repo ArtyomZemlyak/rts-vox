@@ -10,6 +10,7 @@ param(
     [switch]$Rail,
     [switch]$Expedition,
     [switch]$Mycelium,
+    [ValidateRange(1, 10)][int]$Veins,
     [switch]$ShowCommand,
     [switch]$ProvingGround,
     [switch]$PathTracing,
@@ -20,6 +21,10 @@ param(
 )
 # ASCII only: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
 $ErrorActionPreference = 'Stop'
+$growth = $PSBoundParameters.ContainsKey('Veins')
+if ($growth -and (!$Mycelium -or $Battle)) {
+    throw 'Use -Veins with -Mycelium and without -Battle.'
+}
 if ($Expedition -or $Rail -or $Mycelium) {
     if (($Expedition -and $Rail) -or ($Mycelium -and ($Rail -or $Expedition)) -or
         $Caldera -or $ProvingGround -or $LayoutPath -or
@@ -132,8 +137,11 @@ if ($WorldFolder) {
         $rangeArgs += @('--drive', '--skip-menu')
     }
 } elseif ($Mycelium) {
-    $networkMap = if ($Battle) { 'data/range-mycelium-skirmish.ron' } else { 'data/range-mycelium.ron' }
+    $networkMap = if ($growth) { 'data/range-mycelium-branches.ron' }
+                  elseif ($Battle) { 'data/range-mycelium-skirmish.ron' }
+                  else { 'data/range-mycelium.ron' }
     $rangeArgs = @('--scene', $networkMap, '--skip-menu', '--start-battle', '--realtime')
+    if ($growth) { $rangeArgs += @('--colony-ore-blocks', $Veins.ToString()) }
 } elseif ($Expedition) {
     $rangeArgs = @('--expedition')
 } elseif ($Rail) {
@@ -172,7 +180,9 @@ if ($studioMap) {
 } elseif ($WorldFolder) {
     Write-Output "Generated terrain | Zone $Zone | $worldScene"
 } elseif ($Mycelium) {
-    if ($Battle) {
+    if ($growth) {
+        Write-Output "Colony | $Veins ore site(s) | Alt+1 overview, Alt+2 branch, Alt+3 ore."
+    } elseif ($Battle) {
         Write-Output "Iron Narrows | Zone $Zone | Defend the ore route under artillery fire."
     } else {
         Write-Output "Mycelium | Zone $Zone | Watch the network feed, drill through armour and take control. F10 returns to the menu."

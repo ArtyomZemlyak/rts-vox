@@ -20,6 +20,11 @@ function Assert-LaunchRejection([hashtable]$Options, [string]$Message) {
 }
 Assert-LaunchArguments @{Mycelium=$true} "--scene data/range-mycelium.ron --skip-menu --start-battle --realtime --zone 1 $limits"
 Assert-LaunchArguments @{Mycelium=$true;Zone=3;PathTracing=$true} "--scene data/range-mycelium.ron --skip-menu --start-battle --realtime --zone 3 --path-tracing $limits"
+foreach ($count in 1, 3, 6, 10) {
+    Assert-LaunchArguments @{Mycelium=$true;Veins=$count;Zone=2;PathTracing=$true} "--scene data/range-mycelium-branches.ron --skip-menu --start-battle --realtime --colony-ore-blocks $count --zone 2 --path-tracing $limits"
+}
+Assert-LaunchRejection @{Veins=3} 'Use -Veins'
+Assert-LaunchRejection @{Mycelium=$true;Veins=3;Battle=$true} 'Use -Veins'
 Assert-LaunchRejection @{Mycelium=$true;Expedition=$true} 'Choose just'
 Assert-LaunchRejection @{Mycelium=$true;Rail=$true} 'Choose just'
 Assert-LaunchRejection @{Mycelium=$true;Zone=4} 'zones 1 to 3'
