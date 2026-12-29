@@ -1,4 +1,8 @@
 * text=auto eol=lf
+# These three GLBs bind the exact CRLF bytes of their physical controls.
+data/asset-studio/foundry/AegisVortexT1/stats.json text eol=crlf
+data/asset-studio/foundry/BehemothT3/stats.json text eol=crlf
+data/asset-studio/foundry/NimbusT4/stats.json text eol=crlf
 *.png binary
 *.vox binary
 *.rgba binary
