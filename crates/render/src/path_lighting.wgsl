@@ -48,6 +48,34 @@ fn pt_remainder(x: u32, divisor: u32) -> u32 {
     return x - (x / divisor) * divisor;
 }
 
+// A 2x2 group of scheduler tiles covers all four quadrants of the unit
+// square, one point in each row and column of a 4x4 grid. The four phases
+// of one tile see the same strata in a different order. Rotate the whole
+// pattern modulo one to hide grid boundaries. Low bits are independent per
+// receiver. Use a separate shift for each pair of path dimensions.
+fn pt_strata(pixel: vec2<u32>, stride: u32, frame: u32, key: u32,
+             axes: vec2<u32>) -> vec2<u32> {
+    let tile = pixel / vec2(stride);
+    let cell = tile >> vec2(1u);
+    let phase = pt_remainder(frame, stride * stride);
+    let block = cell.x ^ (cell.y * 0x9e3779b9u) ^ ((phase >> 2u) * 0x7f4a7c15u);
+    let group_shift = pt_mix(block ^ axes.x);
+    let rotation = vec2(pt_mix(group_shift ^ axes.x), pt_mix(group_shift ^ axes.y));
+    let a = (tile.x ^ phase) & 1u;
+    let b = (tile.y ^ (phase >> 1u)) & 1u;
+    let rank = vec2(((a ^ b) << 1u) | b, (b << 1u) | a);
+    let jitter = vec2(pt_mix(key ^ axes.x), pt_mix(key ^ axes.y)) >> vec2(2u);
+    return rotation + (rank << vec2(30u)) + jitter;
+}
+
+fn pt_sample_pair(start: vec2<u32>, sequence: u32, step: vec2<u32>) -> vec2<f32> {
+    let bits = start + step * sequence;
+    return vec2(pt_unit(bits.x), pt_unit(bits.y));
+}
+
+const PT_COSINE_STEP = vec2(0xc13fa9a9u, 0x91e10da5u);
+const PT_SOLAR_STEP = vec2(0x6a09e667u, 0xbb67ae85u);
+
 // Exactly one lane per complete tile, changing every frame. The shear
 // permutes rows, then each tile rotates the schedule independently. An
 // incomplete edge tile still visits every in-bounds lane once per cycle.
@@ -457,10 +485,10 @@ struct PtEstimate {
 }
 
 fn pt_sample(origin: vec3<f32>, n: vec3<f32>, sun: vec3<f32>,
-             key: u32, sequence: u32, max_segments: u32) -> PtEstimate {
+             key: u32, sequence: u32, max_segments: u32, shift: vec2<u32>) -> PtEstimate {
     // At the primary receiver, cos(theta)/pi is both the irradiance
     // kernel and the sampling density. Material shading is downstream.
-    let first = pt_pair(key, sequence, vec2(0xc13fa9a9u, 0x91e10da5u));
+    let first = pt_sample_pair(shift, sequence, PT_COSINE_STEP);
     var rd = safe_direction(pt_basis(n) * pt_cosine(first));
     var ro = origin;
     var weight = vec3(1.);
@@ -615,7 +643,8 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sun = safe_direction(p.sun.xyz);
     var sun_visibility = -1.;
     if sun.y > 0. && p.sun.w > 0. && dot(normal, sun) > 0. {
-        let disk = pt_pair(key, cycles, vec2(0x6a09e667u, 0xbb67ae85u));
+        let base_disk = pt_strata(gid.xy, stride, path_state.x, key, PT_SOLAR_STEP);
+        let disk = pt_sample_pair(base_disk, cycles, PT_SOLAR_STEP);
         let direction = pt_sun_direction(sun, disk);
         sun_visibility = pt_visibility(origin, direction, PT_SUN_REACH);
         if primary_mesh && sun_visibility > 0. {
@@ -623,13 +652,14 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    let shift = pt_strata(gid.xy, stride, path_state.x, key, PT_COSINE_STEP);
     var accepted = 0.;
     var sky = vec3(0.);
     var bounce = vec3(0.);
     let max_segments = clamp(path_state.y, 1u, PT_MAX_SEGMENTS);
     let samples = clamp(path_state.z & 255u, 1u, PT_MAX_SAMPLES);
     for (var i = 0u; i < samples; i++) {
-        let estimate = pt_sample(origin, normal, sun, key, cycles * samples + i, max_segments);
+        let estimate = pt_sample(origin, normal, sun, key, cycles * samples + i, max_segments, shift);
         sky += estimate.visibility;
         bounce += estimate.indirect;
         accepted += estimate.valid;
