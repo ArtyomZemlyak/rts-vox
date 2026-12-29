@@ -256,7 +256,7 @@ struct VolumetricMistUniform {
     world_from_clip: Mat4,
     prev_clip_from_world: Mat4,
     camera: Vec4,
-    forward: Vec4,
+    forward: Vec4, // xyz: shadow cascade depth axis, w: wet-layer response
     sun: Vec4,
     key_rgb: Vec4,
     sky: Vec4,
@@ -580,6 +580,27 @@ fn temporal_settings(quality: f32, history: bool, frame: u32, reference: bool) -
     }
 }
 
+// Only the low, surveyed aerosol uses this response. The value is fixed
+// before the first history sample and cannot change between camera views.
+fn wet_response(enabled: bool, quality: f32, basin_uv: Vec4) -> f32 {
+    if enabled && quality > 1.5 && basin_uv.x > 0.0 {
+        0.125
+    } else {
+        0.0
+    }
+}
+
+fn mist_depth_enabled() -> bool {
+    static DEPTH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        let enabled = std::env::var("RTS_MIST_DEPTH").as_deref() == Ok("1");
+        if enabled {
+            eprintln!("RTS_MIST_DEPTH=1 surveyed valley moisture response requested");
+        }
+        enabled
+    })
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare_volumetric_mist(
     mut commands: Commands,
@@ -608,6 +629,7 @@ fn prepare_volumetric_mist(
     let basin_uv = gpu.basins.uv;
     gpu.uniforms.clear();
     let params = &gas.params;
+    let wet = wet_response(mist_depth_enabled(), params.world_quality.z, basin_uv);
     let pivot = mist_cloud_pivot(params, mist_ctx.world_size, mist_ctx.ground_y);
     let sun_dir = params.sun.truncate().normalize_or_zero();
     let sun_vis = if params.sun.w > 0.01 && sun_dir.y > 0.02 {
@@ -624,7 +646,7 @@ fn prepare_volumetric_mist(
         }
         let world_from_view = view.world_from_view.to_matrix();
         let view_from_world = world_from_view.inverse();
-        let forward = (-world_from_view.z_axis.truncate()).normalize_or_zero().extend(0.);
+        let forward = (-world_from_view.z_axis.truncate()).normalize_or_zero().extend(wet);
         // The depth stored by this pass came from the jittered projection.
         // Match that exact pixel lattice when reading the next frame.
         let sampled_clip_from_world = sampled_proj * view_from_world;
@@ -999,6 +1021,55 @@ impl Plugin for VolumetricMistPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mist_depth_saturates_only_the_surveyed_low_layer() {
+        assert_eq!(wet_response(false, 2., Vec4::ONE), 0.);
+        assert_eq!(wet_response(true, 1., Vec4::ONE), 0.);
+        assert_eq!(wet_response(true, 2., Vec4::ZERO), 0.);
+        let knee = f64::from(wet_response(true, 2., Vec4::ONE));
+        let density = |humidity: f64, layer: f64, k: f64| {
+            let source = 6.4 * humidity;
+            0.35 + 0.18 * humidity + source / (1. + k * source) * layer
+        };
+        assert_eq!(density(0., 1., knee), density(0., 1., 0.));
+        assert_eq!(density(1., 0., knee), density(1., 0., 0.));
+        let mut last = 0.;
+        for i in 0..=255 {
+            let h = f64::from(i) / 255.;
+            let value = density(h, 1., knee);
+            assert!(value > last && value <= density(h, 1., 0.));
+            last = value;
+        }
+        // Saturated, level 100 m Dusk sightline at mean wisp. Excludes
+        // mineral dust to isolate the low-density layer under test.
+        let opacity = |k| 1. - (-850. * 0.00023 * 0.47 * density(1., 1., k)).exp();
+        assert!(opacity(0.) > 0.44);
+        assert!((0.30..0.34).contains(&opacity(knee)));
+    }
+
+    #[test]
+    fn mist_depth_solar_column_matches_numerical_inversion_area() {
+        for ceiling in [26_f64, 66., 78., 118.] {
+            let bottom = ceiling - 38.;
+            for start in [-20_f64, 0., bottom, ceiling, ceiling + 37., ceiling + 40.] {
+                let t = ((start - bottom) / 76.).clamp(0., 1.);
+                let column = (bottom - start).max(0.) + 38. * (1. - t).powi(3) * (1. + t);
+                let ds = (ceiling + 38. - start).max(0.) / 512.;
+                let reference: f64 = (0..512).map(|i| {
+                    let y = start + ds * (f64::from(i) + 0.5);
+                    let x = ((y - bottom) / 76.).clamp(0., 1.);
+                    ds * (1. - x * x * (3. - 2. * x))
+                }).sum();
+                assert!((reference - column).abs() < 0.001);
+            }
+        }
+        let shader = include_str!("volumetric_mist.wgsl");
+        assert!(shader.contains("u.forward.w, sun_inv_h"));
+        assert!(shader.contains("up_u.forward.w, 0.0"));
+        assert!(shader.contains("sunlight *= exp(-solar_tau)"));
+        assert!(shader.contains("let steps = 16u;"));
+    }
 
     #[test]
     fn optical_pairs_keep_rays_but_never_mix_the_previous_exposure() {

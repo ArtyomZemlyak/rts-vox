@@ -10,7 +10,7 @@ struct VolumetricMistUniform {
     world_from_clip: mat4x4<f32>,
     prev_clip_from_world: mat4x4<f32>,
     camera: vec4<f32>,       // xyz = camera world pos (dm), w = sim_time_s
-    forward: vec4<f32>,      // xyz = view depth axis for shadow cascades
+    forward: vec4<f32>,      // xyz = view depth axis for shadow cascades, w = wet response
     sun: vec4<f32>,          // xyz = sun dir, w = sun strength
     key_rgb: vec4<f32>,      // rgb = direct sun linear RGB, w = cloud shadow amp
     sky: vec4<f32>,          // rgb = sky fill linear RGB, w = haze density
@@ -239,7 +239,11 @@ fn mineral_tau(altitude: f32, direction: f32, distance: f32, sun_y: f32) -> f32 
 // The dry component is regional dust. Only the low, moisture-bearing
 // layer follows the survey. Fade to the old profile at the edge so the
 // extended ridges do not show the playable rectangle.
-fn valley_factor(water: f32, altitude: f32, wisp: vec2<f32>, sun: vec3<f32>, key: vec3<f32>) -> f32 {
+// x = local density factor. y = moisture column toward the sun before
+// applying elevation and extinction. A zero response keeps the original
+// density expression, including its evaluation order.
+fn valley_factor(water: f32, altitude: f32, wisp: vec2<f32>, sun: vec3<f32>, key: vec3<f32>,
+    response: f32, sun_inv_h: f32) -> vec2<f32> {
     // Bracket sin(elevation) for the site's two baked sun directions.
     let dusk = 1.0 - smoothstep(0.243, 0.433, sun.y);
     let rain = smoothstep(0.01, 0.06, key.b - key.r);
@@ -250,7 +254,31 @@ fn valley_factor(water: f32, altitude: f32, wisp: vec2<f32>, sun: vec3<f32>, key
     let ceiling = mix(66.0, 78.0, dusk) + 80.0 * curl;
     let layer = 1.0 - smoothstep(ceiling - 38.0, ceiling + 38.0, altitude);
     let concentration = mix(4.85, 6.4, dusk) + 0.9 * rain;
-    return 0.35 + (0.18 + concentration * layer) * smoothstep(7.0 / 255.0, 202.0 / 255.0, water);
+    let moisture = smoothstep(7.0 / 255.0, 202.0 / 255.0, water);
+    if response <= 0.0 {
+        return vec2(0.35 + (0.18 + concentration * layer) * moisture, 0.0);
+    }
+    // Bank coverage is a source proxy, not an unbounded droplet count.
+    // Keep the weak-source slope. Only the wet fraction below the
+    // inversion saturates. Above it regional haze is unchanged.
+    let source = concentration * moisture;
+    let wet = source / (1.0 + response * source);
+    let density = 0.35 + 0.18 * moisture + wet * layer;
+    if sun_inv_h <= 0.0 || wet <= 0.0 || layer <= 0.0 {
+        return vec2(density, 0.0);
+    }
+    // Exact vertical integral of the smooth inversion at this sample:
+    // full column below the lower shoulder plus the cubic's remaining area.
+    // Locally plane-parallel approximation, no second march or texture tap.
+    let bottom = ceiling - 38.0;
+    let t = clamp((altitude - bottom) / 76.0, 0.0, 1.0);
+    let r = 1.0 - t;
+    let height = max(bottom - altitude, 0.0) + 38.0 * r * r * r * (1.0 + t);
+    // Midpoint estimate of the slowly varying exponential. Reciprocal
+    // quadratic matches exp(-h) up to second order at the valley floor.
+    let h = max(0.0, altitude + 0.5 * height) * sun_inv_h;
+    let column = wet * height / (1.0 + h * (1.0 + 0.5 * h));
+    return vec2(density, column);
 }
 
 fn valley_weight(p: vec2<f32>, uv: vec4<f32>) -> f32 {
@@ -259,13 +287,15 @@ fn valley_weight(p: vec2<f32>, uv: vec4<f32>) -> f32 {
 }
 
 fn local_mist(pos: vec3<f32>, wisp: vec2<f32>, uv: vec4<f32>, datum: f32,
-    sun: vec3<f32>, key: vec3<f32>) -> f32 {
-    if uv.x <= 0.0 { return 1.0; }
+    sun: vec3<f32>, key: vec3<f32>, response: f32, sun_inv_h: f32) -> vec2<f32> {
+    let regional = vec2(1.0, 0.0);
+    if uv.x <= 0.0 { return regional; }
     let edge = valley_weight(pos.xz, uv);
-    if edge <= 0.0 { return 1.0; }
+    if edge <= 0.0 { return regional; }
     let offset = (wisp - vec2(0.5)) * 49.0;
     let water = textureSampleLevel(basin_tex, linear_clamp, (pos.xz + offset) * uv.xy, 0.0).r;
-    return mix(1.0, valley_factor(water, pos.y - datum, wisp, sun, key), edge);
+    let local = valley_factor(water, pos.y - datum, wisp, sun, key, response, sun_inv_h);
+    return vec2(mix(1.0, local.x, edge), local.y * edge);
 }
 
 // The march and the exposure meter use the same 8x8 group of 2x2 footprints.
@@ -388,6 +418,11 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>,
         let inv_scale_h = 1.0 / max(u.valley_cfg.y, 12.0);
         let wisp_amp = u.valley_cfg.z;
         let base_sigma = u.mist_cfg.x * u.mist_cfg.w * select(1.0, BASIN_SCALE, field);
+        // Only direct sunlight travels down through the additional moist
+        // layer. Both legs use the same extinction and scale height.
+        let incident = u.forward.w > 0.0 && u.scatter_cfg.w > 0.0;
+        let sun_inv_h = select(0.0, inv_scale_h, incident);
+        let sun_sigma = base_sigma / max(sun.y, 0.08);
         let sun_color = u.key_rgb.rgb * (u.sun.w * u.scatter_cfg.w * u.scatter_cfg.y);
         let sky_color = u.sky.rgb * u.scatter_cfg.z;
         let drift = vec2<f32>(0.009, 0.005) * u.camera.w;
@@ -413,8 +448,9 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>,
             let n1 = mist_noise(pos.xz * 0.0017 + drift);
             let n2 = mist_noise(pos.xz * 0.0041 - drift * 0.7);
             let wisp = 1.0 + wisp_amp * ((n1 * 0.65 + n2 * 0.35) - 0.5);
-            let medium = local_mist(pos, vec2(n1, n2), u.basin_uv, valley_y, sun, u.key_rgb.rgb);
-            let sigma_t = max(base_sigma * h_falloff * wisp * medium, 0.0);
+            let medium = local_mist(pos, vec2(n1, n2), u.basin_uv, valley_y, sun,
+                u.key_rgb.rgb, u.forward.w, sun_inv_h);
+            let sigma_t = max(base_sigma * h_falloff * wisp * medium.x, 0.0);
             if sigma_t <= 1e-7 {
                 continue;
             }
@@ -428,6 +464,12 @@ fn raymarch_mist(@builtin(global_invocation_id) id: vec3<u32>,
             // source term can be blocked. Never attenuate sky or extinction.
             if sun_id < $DIRECTIONALu && step_tau > 0.000035 {
                 sunlight *= valley_visibility(sun_id, pos);
+            }
+            if incident && medium.y > 0.0 {
+                // Beer-Lambert on the incident leg. The eye leg below
+                // already integrates extinction over its own path.
+                let solar_tau = sun_sigma * medium.y * wisp;
+                sunlight *= exp(-solar_tau);
             }
             let direct_light = sun_color * (sunlight * phase);
 
@@ -571,8 +613,10 @@ fn edge_mist(px: vec2<i32>, depth: f32, haze: vec4<f32>, missing: bool) -> vec4<
             var mean = 0.0;
             for (var k = 0u; k < 4u; k++) {
                 let t = mix(start, end, mist_fraction(path, 0.125 + 0.25 * f32(k)));
+                // Half-res neighbours already contain solar attenuation.
+                // Rebuild extinction only, using the very same wet response.
                 mean += 0.25 * local_mist(ro + rd * t, vec2(0.5), up_u.basin_uv,
-                    up_u.valley_cfg.x, up_u.sun.xyz, up_u.key_rgb.rgb);
+                    up_u.valley_cfg.x, up_u.sun.xyz, up_u.key_rgb.rgb, up_u.forward.w, 0.0).x;
             }
             low_tau *= mean;
         }
