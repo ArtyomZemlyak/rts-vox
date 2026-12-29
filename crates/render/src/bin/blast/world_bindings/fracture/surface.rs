@@ -70,6 +70,51 @@ impl Grid {
         })
     }
 
+    /// A deep bevel sometimes just grazes the lattice at the side of a
+    /// broken face. One to three isolated samples cannot span a tetrahedron,
+    /// yet contouring them produces a separate floating chip. Filter only
+    /// compact groups (at most four physical cells across), never a tip
+    /// connected to a supported surface. Components::check below still
+    /// requires a closed outer surface for EVERY distinct physical body.
+    fn remove_isolated_samples(&mut self) {
+        'seed: for seed in 0..self.inside.len() {
+            if !self.inside[seed] {
+                continue;
+            }
+            let mut group = [seed; 3];
+            let mut len = 1;
+            let mut next = 0;
+            while next < len {
+                let i = group[next];
+                next += 1;
+                // Grid::new excludes the whole outer layer.
+                for s in self.stride {
+                    for j in [i - s, i + s] {
+                        if !self.inside[j] || group[..len].contains(&j) {
+                            continue;
+                        }
+                        if len == group.len() {
+                            continue 'seed;
+                        }
+                        group[len] = j;
+                        len += 1;
+                    }
+                }
+            }
+            for k in 1..len {
+                let p = self.position(group[k]);
+                for &other in &group[..k] {
+                    if ((p - self.position(other)) * self.scale).length_squared() > 16. {
+                        continue 'seed;
+                    }
+                }
+            }
+            for &i in &group[..len] {
+                self.inside[i] = false;
+            }
+        }
+    }
+
     fn coordinate(&self, a: usize, i: usize) -> f32 {
         self.knots[a][i] as f32 / (self.scale[a] * Q as f32)
     }
@@ -342,9 +387,17 @@ impl Shell {
                     break;
                 }
             }
-            // Each triangle loop clips one isolated corner. Multiple larger
-            // loops would need a separate non-intersection proof.
-            if ring.len() > 3 && std::mem::replace(&mut large, true) {
+            // Each triangle loop clips one isolated corner. With two
+            // diagonally opposite parallel live edges the two quads are
+            // strictly separated: in unit box coordinates they lie on
+            // opposite sides of y=z (or y+z=1, permuting axes as needed).
+            // Every crossing is on an OPEN edge. Both triangles stay in
+            // their quad's half space for either choice of diagonal.
+            let opposite = matches!(mask, 0x3c | 0xc3 | 0x5a | 0xa5 | 0x66 | 0x99);
+            if ring.len() > 3
+                && std::mem::replace(&mut large, true)
+                && !(opposite && ring.len() == 4)
+            {
                 return None;
             }
             match ring.as_slice() {
@@ -451,14 +504,15 @@ impl Shell {
             for i in tri {
                 let Point { p, n, color } = self.points[i];
                 let blended = (smooth[i].normalize_or_zero() + n).normalize_or_zero();
-                let aligned = if n == Vec3::ZERO {
-                    (blended / size)
+                // An anisotropic inverse transpose can put two valid world
+                // normals on opposite sides of the original local face.
+                // Retain both hemispheres so winding and lighting agree.
+                let limit = if n == Vec3::ZERO { 0.16 } else { 0.38 };
+                let aligned = blended.dot(face) > limit
+                    && (blended / size)
                         .normalize_or_zero()
                         .dot((face / size).normalize())
-                        > 0.24
-                } else {
-                    blended.dot(face) > 0.38
-                };
+                        > 0.24;
                 let normal = if aligned { blended } else { face };
                 let uv = p * size * 0.1;
                 vertices.push(Vertex {
@@ -559,6 +613,7 @@ pub(super) fn reconstruct(source: &Mesh, cells: &Cells, cuts: [Vec<usize>; 3]) -
     let average = original.iter().fold(Vec4::ZERO, |acc, v| acc + v.color) / original.len() as f32;
     let cut = (average.truncate() * 0.79).extend(1.);
     let rays = Ray::scan(&mut grid, &original)?;
+    grid.remove_isolated_samples();
     let mut shell = Shell {
         edges: vec![[NONE; 3]; grid.inside.len()],
         points: Vec::new(),
@@ -655,6 +710,97 @@ mod tests {
     }
 
     #[test]
+    fn fracture_surface_sparse_samples_never_clip_a_connected_tip_or_a_long_rib() {
+        let cells = Cells::sample([16; 3], |_| true).unwrap();
+        let mut grid = Grid::new(&cells, std::array::from_fn(|_| (1..16).collect())).unwrap();
+        grid.inside.fill(false);
+        let [sx, sy, sz] = grid.stride;
+        let a = 2 * sx + 2 * sy + 2 * sz;
+        let b = a + 5 * sy;
+        let c = a + 8 * sz;
+        let tip = [a, a + sx, a + sx + sz, a + sx + sz + sy];
+        let specks = [b, b + sx, b + sy, c, c + sz, c + 5 * sx];
+        for i in tip.into_iter().chain(specks) {
+            grid.inside[i] = true;
+        }
+        grid.remove_isolated_samples();
+        assert!(tip.into_iter().all(|i| grid.inside[i]));
+        assert!(specks.into_iter().all(|i| !grid.inside[i]));
+        grid.inside.fill(false);
+        // Keep the same normalized spacing but move neighbouring probes
+        // ten physical cells apart on the longer body.
+        grid.scale = Vec3::splat(160.);
+        for knot in grid.knots.iter_mut().flatten() {
+            *knot *= 10;
+        }
+        assert_eq!(
+            ((grid.position(a + sx) - grid.position(a)) * grid.scale).length(),
+            10.
+        );
+        for i in [a, a + sx] {
+            grid.inside[i] = true;
+        }
+        grid.remove_isolated_samples();
+        assert!(grid.inside[a] && grid.inside[a + sx]);
+    }
+
+    #[test]
+    fn fracture_surface_opposite_edges_keep_separate_quad_loops() {
+        for mask in [0x3cu8, 0xc3, 0x5a, 0xa5, 0x66, 0x99] {
+            let grid = Grid {
+                knots: std::array::from_fn(|_| vec![0, Q]),
+                scale: Vec3::ONE,
+                stride: [1, 2, 4],
+                inside: (0..8).map(|i| mask & (1 << i) != 0).collect(),
+            };
+            let mut out = Shell {
+                edges: vec![[NONE; 3]; 8],
+                points: vec![],
+                triangles: vec![],
+            };
+            for i in 0..8 {
+                for a in 0..3 {
+                    let j = i | (1 << a);
+                    if grid.inside[i] == grid.inside[j] {
+                        continue;
+                    }
+                    let p = grid
+                        .position(i)
+                        .lerp(grid.position(j), if i % 2 == 0 { 0.05 } else { 0.68 });
+                    let id = out
+                        .add(Point {
+                            p,
+                            n: Vec3::ZERO,
+                            color: Vec4::ONE,
+                        })
+                        .unwrap();
+                    out.edges[i][a] = id;
+                }
+            }
+            out.contour(&grid, 0, 0).unwrap();
+            assert_eq!(out.triangles.len(), 4);
+            let along = (0..3)
+                .find(|&a| (0..8).all(|i| grid.inside[i] == grid.inside[i ^ (1 << a)]))
+                .unwrap();
+            let (u, v) = axes(along);
+            let signed = |p: Vec3| {
+                if grid.inside[0] {
+                    p[u] + p[v] - 1.
+                } else {
+                    p[u] - p[v]
+                }
+            };
+            let mut counts = [0usize; 2];
+            for (tri, _) in out.triangles {
+                let t = tri.map(|i| signed(out.points[i].p));
+                assert!(t[0] * t[1] > 0. && t[1] * t[2] > 0.);
+                counts[usize::from(t[0] > 0.)] += 1;
+            }
+            assert_eq!(counts, [2, 2]);
+        }
+    }
+
+    #[test]
     fn fracture_surface_breach_normals_follow_matter_in_dm() {
         // A thin, long owner would skew the normal if filtered in mesh UVs.
         let dims = [32, 12, 48];
@@ -726,6 +872,44 @@ mod tests {
         let mut open = expand(&source).unwrap();
         open.truncate(open.len() - 3);
         assert!(carve(&assemble(&open).unwrap(), &crater([20; 3], false)).is_none());
+    }
+
+    #[test]
+    #[ignore = "set RTS_VOX_FRACTURE_KIT to a current Studio kit with all crag profiles"]
+    fn fracture_surface_catalogue_offsets() {
+        let bytes = std::fs::read(std::env::var_os("RTS_VOX_FRACTURE_KIT").unwrap()).unwrap();
+        let library = render::world_props::pack::decode(&bytes).unwrap();
+        let mut passed = 0;
+        let mut peak = 0;
+        for profile in ["bed", "blade", "cap", "chip"] {
+            for q in 0..4 {
+                let name = format!("crag_{profile}_q{q}");
+                let source = &library.get(&name).expect("missing profile").mesh;
+                for through in [false, true] {
+                    for offset in 0..9 {
+                        let cells = Cells::sample([32, 28, 50], |[x, y, z]| {
+                            let r2 = (y as i32 - 14).pow(2) + (z as i32 - 25 - offset).pow(2);
+                            (x as i32 - 3).pow(2) + r2 > 27 && (!through || r2 > 2)
+                        })
+                        .unwrap();
+                        let count = cells
+                            .cuts()
+                            .map(|q| q.len() + 1)
+                            .into_iter()
+                            .product::<usize>();
+                        assert_eq!(count, if through { 847 } else { 968 });
+                        let piece = carve(source, &cells)
+                            .unwrap_or_else(|| panic!("{name} through={through} offset={offset}"));
+                        let vertices = check(source, &cells);
+                        assert_eq!(expand(&piece).unwrap().len(), vertices.len());
+                        peak = peak.max(vertices.len() / 3);
+                        passed += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(passed, 288);
+        eprintln!("Studio mesh cuts verified={passed} max_triangles={peak}");
     }
 
     #[test]
