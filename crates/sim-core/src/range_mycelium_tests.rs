@@ -840,3 +840,94 @@ fn wide_flat_corridors_do_not_starve_far_mixed_ore() {
         assert!(paid > 0);
     }
 }
+
+#[test]
+fn one_pickup_rotates_even_when_each_site_can_have_its_own_front() {
+    for count in [2usize, 3] {
+        let mut goals = Vec::new();
+        for (i, width) in [48, 8, 7].into_iter().take(count).enumerate() {
+            for x in 0..width {
+                goals.push([32 + i as i32 * 96 + x, 3, 48]);
+            }
+        }
+        let mut last = None;
+        let mut hits = vec![0; count];
+        for _ in 0..6 {
+            for _ in 0..count {
+                let sites = Sites::new(ROOT, &goals);
+                assert!(!sites.contended());
+                let p = goals.iter().copied().min_by_key(|&q| sites.order(q, last)).unwrap();
+                goals.retain(|&q| q != p);
+                hits[((p[0] - 32) / 96) as usize] += 1;
+                last = Some(p);
+            }
+            assert!(hits.iter().all(|q| *q == hits[0]), "unbalanced {hits:?}");
+        }
+    }
+}
+
+#[test]
+fn equal_cost_arcs_keep_steps_restore_the_search_and_return_real_cargo() {
+    // 161 by 64 to the ore. A cardinal receiver leaves 160 edges.
+    // Search includes the start, then growth spends seven edges per tick.
+    for (start, goal, side_axis) in [
+        ([57, 4, 76], [218, 3, 12], 2usize),
+        ([189, 4, 76], [28, 3, 12], 2usize),
+        ([76, 4, 189], [12, 3, 28], 0usize),
+    ] {
+        let mut w = World::new(256, 16, 224, 128, Box::new(Site));
+        let mut net = Network::new(
+            start,
+            Config { search_budget: 9, growth_budget: 7, hops_per_tick: 8, ..config() },
+        )
+        .unwrap();
+        let mut twin = net.clone();
+        for tick in 1..=40 {
+            net.grow(&w, &[goal]);
+            twin.grow(&w, &[goal]);
+            assert_eq!(net, twin);
+            if tick == 4 || tick == 25 {
+                twin = replay(&net);
+            }
+            if tick < 40 {
+                assert!(net.collector(goal).is_none());
+            }
+        }
+        assert_eq!(net.request(), Some(goal));
+        assert_eq!(net.nodes.len(), 161);
+        let mut total = 0;
+        for edge in net.nodes.windows(2) {
+            let (p, q) = (edge[0].at, edge[1].at);
+            assert!(adjacent(p, q) && clear(&w, p, q));
+            total += distance(p, q);
+        }
+        assert_eq!(total, 96 * 10 + 64 * 14);
+        // The second half still contains diagonals. The old path spent all
+        // 64 in one straight diagonal followed by 96 cardinal edges.
+        assert_eq!(net.nodes[80].at[side_axis].abs_diff(goal[side_axis]), 16);
+        let [x, y, z] = goal.map(|v| v as u32);
+        let mat = w.material(x, y, z);
+        let mass = match mat {
+            17 => 420,
+            18 => 640,
+            _ => panic!("not ore"),
+        };
+        w.queue_edit(Edit::dig_if(x, y, z, mat));
+        w.flush();
+        assert_eq!(w.material(x, y, z), 0);
+        assert!(net.resolve(goal, mat, mass));
+        twin = replay(&net);
+        for tick in 1..=20 {
+            net.grow(&w, &[]);
+            twin.grow(&w, &[]);
+            assert_eq!(net, twin);
+            if tick < 20 {
+                assert_eq!(net.delivery(), None);
+            }
+        }
+        assert_eq!(net.delivery(), Some((mat, mass)));
+        assert!(net.accept(mass));
+        assert_eq!(net.delivery(), None);
+        assert_eq!(net.cargo().count(), 0);
+    }
+}
