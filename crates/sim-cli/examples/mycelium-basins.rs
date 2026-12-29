@@ -114,13 +114,8 @@ fn extraction(r: &BlastRange, amount: u64) -> Option<(Cell,u16)> {
     candidates.next().is_none().then_some(first)
 }
 
-fn run(dir: &Path, mut map: RangeLayout, ticks: u32, limit: usize) {
-    let mut kept = 0;
-    map.blocks.retain(|b| {
-        if !mineral(b.material) { return true; }
-        kept += 1;
-        kept <= limit
-    });
+fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
+    let map = modding::range_colony::ore_prefix(map, limit).expect("colony ore selection");
     let raw = map.to_ron().expect("serialize selected layout");
     let editor = RangeEditor::from_ron(include_str!("../../../data/range-editor.ron")).unwrap();
     let level = map.ground_level.max(FLOOR + editor.subsoil_units);

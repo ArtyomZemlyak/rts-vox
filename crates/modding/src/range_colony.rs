@@ -33,6 +33,51 @@ pub struct Seed {
     pub seize_ticks: u16,
 }
 
+/// Choose a reproducible resource layout before spawning any colony. N is
+/// the number of authored mineral boxes, not the number of exposed faces.
+/// Preserve edit order, including non-mineral cuts and cover. Discovery,
+/// allocation, support and harvest still run on the resulting world.
+pub fn ore_prefix(mut layout: RangeLayout, count: usize) -> Result<RangeLayout, String> {
+    if layout.colony.is_none() {
+        return Err("selecting colony ore requires a colony layout".into());
+    }
+    let mut total = 0;
+    layout.blocks.retain(|b| {
+        if !matches!(b.material, 17..=19) {
+            return true;
+        }
+        total += 1;
+        total <= count
+    });
+    if total < count {
+        return Err(format!("requested {count} ore blocks but the map has {total}"));
+    }
+    layout.validate()?;
+    Ok(layout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn colony_ore_prefix_preserves_terrain_and_interleaved_edits() {
+        let mut map = RangeLayout::from_ron(include_str!("../../../data/range-mycelium-branches.ron")).unwrap();
+        let mut cover = map.blocks[1].clone();
+        cover.material = 6;
+        map.blocks.insert(1, cover.clone());
+        let mut other = map.blocks[5].clone();
+        other.material = 1;
+        map.blocks.push(other.clone());
+        assert!(ore_prefix(map.clone(), 11).is_err());
+        assert!(ore_prefix(map.clone(), 10).unwrap() == map);
+        let mut expected = map.clone();
+        expected.blocks = vec![map.blocks[0].clone(), cover, other];
+        assert!(ore_prefix(map.clone(), 1).unwrap() == expected);
+        map.colony = None;
+        assert!(ore_prefix(map, 1).is_err());
+    }
+}
+
 impl Seed {
     pub fn validate(&self, map: &RangeLayout) -> Result<(), String> {
         if self
