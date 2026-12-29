@@ -54,6 +54,21 @@ if ($Caldera) {
     if ($Zone -gt 11) { throw 'Caldera has zones 1 to 11.' }
     $LayoutPath = 'data/range-caldera.ron'
 }
+# An embedded Windows PowerShell host may inherit a PSModulePath without
+# the Utility module. Stream the same SHA-256 in either shell.
+function Get-StudioMemberSha256([string] $FileName) {
+    $digest = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($FileName)
+        try {
+            return [System.BitConverter]::ToString($digest.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $digest.Dispose()
+    }
+}
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $studioMap = $false
 $studioKit = $null
@@ -115,11 +130,11 @@ if ($PSBoundParameters.ContainsKey('WorldFolder')) {
             if ($null -ne $meta.files) {
                 $spawnHash = $meta.files.PSObject.Properties['source/spawn.json']
                 if (($null -ne $spawnHash) -ne $studioTank -or
-                    ($studioTank -and (Get-FileHash -Algorithm SHA256 -LiteralPath $spawnPath).Hash -ne $spawnHash.Value)) {
+                    ($studioTank -and (Get-StudioMemberSha256 $spawnPath) -ne $spawnHash.Value)) {
                     throw 'Studio spawn changed. Restore the published map and run world verify.'
                 }
                 if (!$ShowCommand -and (Test-Path -LiteralPath $worldScene -PathType Leaf) -and
-                    (Get-FileHash -Algorithm SHA256 -LiteralPath $worldScene).Hash -ne $meta.files.'scene.ron') {
+                    (Get-StudioMemberSha256 $worldScene) -ne $meta.files.'scene.ron') {
                     throw 'Studio scene changed. Restore the published map and run world verify.'
                 }
             }
