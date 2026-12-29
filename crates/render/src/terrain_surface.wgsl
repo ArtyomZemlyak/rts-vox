@@ -194,19 +194,24 @@ fn excavation_weight(pos:vec3<f32>)->f32 {
     let dims=vec3<u32>(p.terrain.xyz);
     let v=wrap_voxel(vec3<u32>(pos),dims);
     if (bricks[4361600u+(v.x>>3u)+(dims.x>>3u)*(v.z>>3u)]&0x8000u)==0u {return 0.0;}
-    let id=v.x+dims.x*v.z;
-    let raw=bricks[1059200u+id];
-    if abs(f32(raw&65535u)-pos.y)>4.0 {return 0.0;}
-    if (bricks[FIT_HEIGHT+id]&0x80000000u)!=0u {
-        return f32((raw>>20u)&1u);
-    }
-    // Feather the material break independently of the physical column ID.
+    // A flat 9x9 height tile can still have mixed cut IDs. Evaluate
+    // loss across the vertical interval as well as the floor and filter
+    // independently of fit validity, including at the edge of a sky cut.
+    // Clamp in world space *before* wrapping the physical storage slot.
     let x=bw(fract(pos.x));let z=bw(fract(pos.z));
+    let lo=vec2<i32>(p.terrain_origin.xz);
+    let hi=lo+vec2<i32>(dims.xz)-vec2(1);
     var sum=0.0;
     for(var i=0u;i<9u;i++) {
-        let q=(v.xz+dims.xz+vec2(i%3u,i/3u)-vec2(1u))%dims.xz;
-        let w=bricks[1059200u+q.x+q.y*dims.x];
-        sum+=x[i%3u]*z[i/3u]*f32((w>>20u)&1u);
+        let d=vec2<i32>(i32(i%3u)-1,i32(i/3u)-1);
+        let at=vec2<u32>(clamp(vec2<i32>(pos.xz)+d,lo,hi));
+        let q=wrap_voxel(vec3(at.x,u32(pos.y),at.y),dims);
+        let w=bricks[1059200u+q.x+q.z*dims.x];
+        if (w&0x100000u)!=0u {
+            let delta=pos.y-f32(w&65535u);
+            let gap=max(-delta,delta-f32(w>>21u));
+            sum+=x[i%3u]*z[i/3u]*(1.-smoothstep(2.5,6.,gap));
+        }
     }
     return smoothstep(0.0,0.82,sum);
 }

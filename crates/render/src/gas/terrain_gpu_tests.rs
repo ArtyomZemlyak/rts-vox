@@ -45,6 +45,9 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
             ridge_sun(vec3(2.,276.,26.),sun,4.),
             ridge_sun(vec3(2.,264.,22.),sun,4.),
             ridge_sun(vec3(2.,220.,22.),sun,4.));
+        let bowl=trace_distant(vec3(10.,310.,70.),rd,75.);
+        let shaft=trace_distant(vec3(26.,310.,70.),rd,75.);
+        probes[20038u]=vec4(bowl.t,f32(bowl.material),shaft.t,f32(shaft.material));
         let leaf=trace_terrain(vec3(2.5,27.0,2.5),rd,30.0,false);
         let pane=trace_terrain(vec3(18.5,27.0,2.5),rd,30.0,false);
         probes[20001u]=vec4(f32(leaf.material&15u), f32(pane.material&15u),
@@ -190,13 +193,13 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     // the local window. A buried cavity moves one neighbour to slot 1.
     // Beyond the crater, a planar rock face (Y = 2Z - 56) crosses the
     // cache ceiling at Z = 44. Sample its exact height at both cell sizes.
-    let grid = Vec4::new(8., 16., 4., 1.);
-    let bounds = Vec4::new(32., 1024., 64., window.words() as f32);
+    let grid = Vec4::new(8., 20., 4., 1.);
+    let bounds = Vec4::new(32., 1024., 80., window.words() as f32);
     let terrain = buffer(
-        (window.words() + 8 * 16 * distant::MAX_COLUMN_WORDS) as u64 * 4,
+        (window.words() + 8 * 20 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let bytes = 320000 + 32 + 36 * 16;
+    let bytes = 320000 + 32 + 37 * 16;
     let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
     let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
@@ -221,14 +224,17 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     );
     let mut previous = vec![0u32; window.words()];
     let mut forest = canopy::CanopyGrid::new(window.dims);
-    forest.paint([0,0], [4,4], 4, true);
-    for m in [4,5] {
-        forest.paint([8,20], [16,24], m, true);
+    forest.paint([0, 0], [4, 4], 4, true);
+    for m in [4, 5] {
+        forest.paint([8, 20], [16, 24], m, true);
     }
     // Last pass retires the tree mesh with no voxel upload. Both the
     // visibility test and fitted bound must restore its solid immediately.
     for (cut, covered, shifted) in [
-        (false, true, false), (true, true, false), (true, false, false), (true, false, true),
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (true, false, true),
     ] {
         if shifted {
             window.origin[1] = 8;
@@ -236,8 +242,11 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             params.get_mut().terrain_wrap.y = 8.;
             params.write_buffer(&device, &queue);
         }
-        let mut ridge = vec![0u32; 8 * 16 * distant::MAX_COLUMN_WORDS];
-        for (i, top) in [477, 477, 478, 483, 484, 484, 490, 490, 491].into_iter().enumerate() {
+        let mut ridge = vec![0u32; 8 * 20 * distant::MAX_COLUMN_WORDS];
+        for (i, top) in [477, 477, 478, 483, 484, 484, 490, 490, 491]
+            .into_iter()
+            .enumerate()
+        {
             let mut column = [0; 1024];
             column[..top - 1].fill(1);
             column[top - 1] = 6;
@@ -264,7 +273,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
                 if !cut || (x, z) != (4, 0) {
                     distant::mark_surface(&mut record, top as u32);
                 }
-                let offset = (x + 8*z) * distant::MAX_COLUMN_WORDS;
+                let offset = (x + 8 * z) * distant::MAX_COLUMN_WORDS;
                 ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
             }
         }
@@ -274,7 +283,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             let mut column = [0; 1024];
             if x < 4 {
                 column[..256].fill(1);
-                column[264..272].fill(if x==2 {6} else {2});
+                column[264..272].fill(if x == 2 { 6 } else { 2 });
                 column[284..288].fill(4);
                 column[290..294].fill(5);
             } else {
@@ -282,9 +291,9 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             }
             let mut record = distant::encode_presentation(&column);
             if x >= 4 {
-                distant::mark_excavation(&mut record, if x==4 {272} else {472});
+                distant::mark_excavation(&mut record, if x == 4 { 272 } else { 472 });
             }
-            let offset = (x + 8*5) * distant::MAX_COLUMN_WORDS;
+            let offset = (x + 8 * 5) * distant::MAX_COLUMN_WORDS;
             ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
         }
         // Open a path to the sun on the next upload. The old top is
@@ -300,19 +309,43 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&face);
         for z in 8..14 {
             let mut column = [0; 1024];
-            column[..(8*z+4-56).max(16)].fill(1);
+            column[..(8 * z + 4 - 56).max(16)].fill(1);
             let record = distant::encode_presentation(&column);
             for x in 0..8 {
-                let offset = (x + 8*z) * distant::MAX_COLUMN_WORDS;
+                let offset = (x + 8 * z) * distant::MAX_COLUMN_WORDS;
                 ridge[offset..offset + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
             }
         }
-        queue.write_buffer(&terrain, window.words() as u64 * 4, bytemuck::cast_slice(&ridge));
+        // Two visually identical 1.2 m steps near the plain. At left the
+        // lower shelf is real open excavation. At right the middle column
+        // includes a thin roof over a buried void. Never soften that roof.
+        for z in 16..19 {
+            for x in 0..8 {
+                let top = if x % 4 == 3 { 272 } else { 260 };
+                let mut col = [0; 1024];
+                col[..top].fill(1);
+                col[top - 1] = 6;
+                if x == 6 && z == 17 {
+                    col[80..88].fill(0);
+                }
+                let mut record = distant::encode_presentation(&col);
+                if cut {
+                    distant::mark_excavation(&mut record, 272);
+                }
+                let k = (x + 8 * z) * distant::MAX_COLUMN_WORDS;
+                ridge[k..k + distant::MAX_COLUMN_WORDS].copy_from_slice(&record);
+            }
+        }
+        queue.write_buffer(
+            &terrain,
+            window.words() as u64 * 4,
+            bytemuck::cast_slice(&ridge),
+        );
         let mut words = vec![0u32; window.words()];
         for z in window.span(2) {
             for x in window.span(0) {
                 // Leave the wrapped 8-cell halo of the canopy test alone.
-                let ramp = if z < 56 { 2*z-55 } else { 0 };
+                let ramp = if z < 56 { 2 * z - 55 } else { 0 };
                 let top = height(x, z, cut).max(ramp).min(window.span(1).end);
                 for y in window.origin[1]..top {
                     let i = window.index([x, y, z]).unwrap();
@@ -322,9 +355,9 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         }
         // Identical material index. One leaf covered by a mesh, one
         // unmasked pane. Both are off the 100 x 100 crater probe grid.
-        for x in [2,18] {
+        for x in [2, 18] {
             let i = window.index([x, 25, 2]).unwrap();
-            words[i/8] |= 4 << (4 * (i%8));
+            words[i / 8] |= 4 << (4 * (i % 8));
         }
         let mut patches = vec![];
         if cut && !shifted {
@@ -376,12 +409,21 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         let mut max_angle = 0f64;
         let mut max_dt = 0f64;
         let (local, far) = data.split_at(320000);
-        let (hit,rest) = bytemuck::cast_slice::<u8, f32>(far).split_at(4);
-        let (visibility,more) = rest.split_at(4);
-        let (edge,tail) = more.split_at(32 * 4);
-        let (bed,checks) = tail.split_at(4);
-        let (roof,more) = checks.split_at(4);
-        let (loss,solar) = more.split_at(4);
+        let (hit, rest) = bytemuck::cast_slice::<u8, f32>(far).split_at(4);
+        let (visibility, more) = rest.split_at(4);
+        let (edge, tail) = more.split_at(32 * 4);
+        let (bed, checks) = tail.split_at(4);
+        let (roof, more) = checks.split_at(4);
+        let (loss, remaining) = more.split_at(4);
+        let (solar, bowl) = remaining.split_at(4);
+        assert_eq!(&bowl[2..], &[50., 6.], "roof {bowl:?}");
+        if cut {
+            assert_eq!(bowl[1], 22., "open crater {bowl:?}");
+            assert!((bowl[0] - 48.5).abs() < 0.02, "open crater {bowl:?}");
+        } else {
+            assert_eq!(&bowl[..2], &[50., 6.], "shelf {bowl:?}");
+        }
+        println!("Vulkan open plain cut={cut} depth and material {bowl:?}");
         assert_eq!(solar, &[if cut { 1. } else { 0. }, 1., 1., 0.], "cut={cut}");
         println!("Vulkan horizon cut={cut} visibility={solar:?}");
         let expected_roof = if covered {
@@ -403,9 +445,11 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         for (i, ray) in edge.chunks_exact(4).enumerate() {
             let y = 27.125 + i as f32 * 0.25;
             let t = (y + 56.) * 0.5 - 39.5;
-            let cos = (ray[0]-2.*ray[1]) / 5f32.sqrt();
-            assert!(ray[3] == 17. && (ray[2]-t).abs() < 0.03 && cos > 0.999,
-                "shifted={shifted} clipped plane Y={y} t={t} cos={cos} {ray:?}");
+            let cos = (ray[0] - 2. * ray[1]) / 5f32.sqrt();
+            assert!(
+                ray[3] == 17. && (ray[2] - t).abs() < 0.03 && cos > 0.999,
+                "shifted={shifted} clipped plane Y={y} t={t} cos={cos} {ray:?}"
+            );
         }
         println!("Vulkan height seam 32/32 shifted={shifted}");
         if shifted {
@@ -413,8 +457,12 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             staging.unmap();
             continue;
         }
-        let expected = if covered { [1.,4.,16.,26.] } else { [4.,4.,26.,26.] };
-        assert_eq!(visibility,expected);
+        let expected = if covered {
+            [1., 4., 16., 26.]
+        } else {
+            [4., 4., 26., 26.]
+        };
+        assert_eq!(visibility, expected);
         if cut {
             assert_eq!(hit, &[1., 0., 26., 6.]);
         } else {
@@ -464,8 +512,8 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
 fn secondary_light_fixture() -> String {
     let source = include_str!("../path_lighting.wgsl");
     let hash = &source[source.find("fn pt_mix(").unwrap()..source.find("fn pt_pair(").unwrap()];
-    let pick = &source[source.find("fn pt_select_light(").unwrap()
-        ..source.find("fn pt_solar_rgb(").unwrap()];
+    let pick = &source
+        [source.find("fn pt_select_light(").unwrap()..source.find("fn pt_solar_rgb(").unwrap()];
     let scene = r#"
 struct Lamp { pos_radius:vec4<f32>, color_flags:vec4<f32> }
 struct Emitters { header:vec4<u32>, lights:array<Lamp,6> }
@@ -730,7 +778,11 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
     let writer = device.create_bind_group(
         "write layers",
         &cache.get_bind_group_layout(&write),
-        &[bg_entry(1, &fields.sky), bg_entry(2, &fields.bounce), bg_entry(19, &reflection)],
+        &[
+            bg_entry(1, &fields.sky),
+            bg_entry(2, &fields.bounce),
+            bg_entry(19, &reflection),
+        ],
     );
     let reader = device.create_bind_group(
         "read layers",
@@ -811,4 +863,270 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
     assert!(read(8).abs_diff_eq(want, 1e-5));
     drop(data);
     staging.unmap();
+}
+
+/// Run the production shallow-water step and the actual surface decoder in one
+/// submission. A lone mover and the same mover in slot 255 must produce the same
+/// highlights even when the signed origin wraps through the toroidal state map.
+#[test]
+#[ignore = "requires a native Vulkan adapter"]
+fn submerged_wake_reaches_optics_and_survives_tiling_on_vulkan() {
+    let mut app = vulkan_app();
+    let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+    let step = shaders.add(Shader::from_wgsl(
+        include_str!("../bin/blast/water_sim.wgsl"),
+        "ford_step.wgsl",
+    ));
+    let src = include_str!("../water_optics.wgsl");
+    let optics =
+        &src[src.find("const WAKE_STRIDE:").unwrap()..src.find("fn liquid_light(").unwrap()];
+    let solar =
+        &src[src.find("fn capillary_density(").unwrap()..src.find("const WAKE_STRIDE:").unwrap()];
+    let reader = shaders.add(Shader::from_wgsl(
+        format!(
+            r#"
+@group(0) @binding(0) var<storage,read> ground_detail:array<u32>;
+@group(0) @binding(1) var<storage,read_write> samples:array<vec4<f32>>;
+{optics}
+{solar}
+@compute @workgroup_size(8,8)
+fn decode(@builtin(global_invocation_id) id:vec3<u32>) {{
+    let p=vec2<f32>(id.xy)-vec2(127.5);
+    let slot=id.y*256u+id.x;
+    samples[slot]=wake_surface(p*5.,1.);
+    samples[slot+65536u]=wake_surface(p*20.,16.);
+    samples[slot+131072u]=wake_surface(p*20.,55.);
+    // Draw samples in slope space. The projected solid angle is nh^4 ds.
+    // Rotate the normal by 36.87 degrees about Z to catch frame errors.
+    let n=vec3(.6,.8,0.);
+    let t=vec3(.8,-.6,0.);
+    let slope=p/320.;
+    let h=normalize(n+t*slope.x+vec3(0.,0.,slope.y));
+    let nh=dot(h,n);
+    let jac=nh*nh*nh*nh/(320.*320.);
+    let calm=capillary_density(n,h,nh,vec3(0.)).x;
+    let rough=capillary_density(n,h,nh,vec3(.004,.001,.0012)).x;
+    samples[slot+196608u]=vec4(calm,rough,rough*slope.x*slope.y,
+        rough*(slope.x*slope.x-slope.y*slope.y))*jac;
+}}"#
+        ),
+        "ford_decoder.wgsl",
+    ));
+    let world = app.sub_app(RenderApp).world();
+    let device = world.resource::<RenderDevice>().clone();
+    let queue = world.resource::<RenderQueue>().clone();
+    let cache = world.resource::<PipelineCache>();
+    let tex = || texture_2d(TextureSampleType::Float { filterable: false });
+    let solve = BindGroupLayoutDescriptor::new(
+        "step wet cells",
+        &[
+            comp_entry(0, uniform_buffer::<[Vec4; 3]>(false)),
+            comp_entry(1, tex()),
+            comp_entry(2, tex()),
+            comp_entry(3, storage_buffer_read_only::<Vec<Vec4>>(false)),
+            comp_entry(
+                4,
+                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+            comp_entry(5, storage_buffer::<Vec<u32>>(false)),
+        ],
+    );
+    let read = BindGroupLayoutDescriptor::new(
+        "read optical field",
+        &[
+            comp_entry(0, storage_buffer_read_only::<Vec<u32>>(false)),
+            comp_entry(1, storage_buffer::<Vec<Vec4>>(false)),
+        ],
+    );
+    let [si, ri] =
+        [(step, "step_ring", &solve), (reader, "decode", &read)].map(|(shader, entry, layout)| {
+            cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                layout: vec![layout.clone()],
+                shader,
+                entry_point: Some(entry.into()),
+                ..default()
+            })
+        });
+    for _ in 0..8 {
+        app.update();
+    }
+    let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+    let (solve_layout, read_layout) = (
+        cache.get_bind_group_layout(&solve),
+        cache.get_bind_group_layout(&read),
+    );
+    let mk = |size, usage| {
+        device.create_buffer(&BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let desc = |format, usage| TextureDescriptor {
+        label: None,
+        size: Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    };
+    let wet = device
+        .create_texture_with_data(
+            &queue,
+            &desc(
+                TextureFormat::R8Unorm,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            ),
+            TextureDataOrder::MipMajor,
+            &vec![64; 65536],
+        )
+        .create_view(&default());
+    let sample = |last: bool, active: bool| {
+        let mut inputs = vec![0u32; 2048 + 4096];
+        let emit = if last { 255 } else { 0 };
+        let mover: [f32; 8] = [
+            0.,
+            0.,
+            34.,
+            if active { 0.74 } else { 0. },
+            0.,
+            110.,
+            1.,
+            68.,
+        ];
+        inputs[8 * emit..8 * emit + 8].copy_from_slice(&mover.map(f32::to_bits));
+        // Both 32x32 m and 128x128 m footprints around the centre cover
+        // the hull, stern, and full support of the finite-range impulse.
+        for ring in 0..2 {
+            for z in 6..10 {
+                for x in 6..10 {
+                    inputs[2048 + ((ring * 16 + z) * 16 + x) * 8 + 7] = 1u32 << 31;
+                }
+            }
+        }
+        let inp = mk(
+            (inputs.len() * 4) as u64,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
+        queue.write_buffer(&inp, 0, bytemuck::cast_slice(&inputs));
+        let tail = wakes::WakeField(mk(
+            wakes::TOTAL_BYTES,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        ));
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+        for (ring, pitch) in [5f32, 20.].into_iter().enumerate() {
+            let state = [0, 1].map(|_| {
+                device
+                    .create_texture(&desc(
+                        TextureFormat::Rgba16Float,
+                        TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                    ))
+                    .create_view(&default())
+            });
+            let mut params = [0u32; 12];
+            params[..4].fill((-128i32) as u32);
+            params[4..].copy_from_slice(
+                &[
+                    pitch * 0.1,
+                    pitch,
+                    1. / 32.,
+                    0.,
+                    0.,
+                    0.,
+                    (emit + 1) as f32,
+                    ring as f32,
+                ]
+                .map(f32::to_bits),
+            );
+            let u = mk(48, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+            queue.write_buffer(&u, 0, bytemuck::cast_slice(&params));
+            let groups = [0, 1].map(|a| {
+                device.create_bind_group(
+                    "water step",
+                    &solve_layout,
+                    &[
+                        bg_entry(0, u.as_entire_binding()),
+                        bg_entry(1, &state[a]),
+                        bg_entry(2, &wet),
+                        bg_entry(3, inp.as_entire_binding()),
+                        bg_entry(4, &state[1 - a]),
+                        bg_entry(5, tail.binding()),
+                    ],
+                )
+            });
+            for i in 0..32 {
+                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+                pass.set_pipeline(cache.get_compute_pipeline(si).expect("solve pipeline"));
+                pass.set_bind_group(0, &groups[i & 1], &[]);
+                pass.dispatch_workgroups(32, 32, 1);
+            }
+        }
+        let bytes = 4 * 65536 * 16;
+        let out = mk(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
+        let staging = mk(bytes, BufferUsages::COPY_DST | BufferUsages::MAP_READ);
+        let readback = device.create_bind_group(
+            "decode",
+            &read_layout,
+            &[
+                bg_entry(0, tail.0.as_entire_binding()),
+                bg_entry(1, out.as_entire_binding()),
+            ],
+        );
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+            pass.set_pipeline(cache.get_compute_pipeline(ri).expect("decode pipeline"));
+            pass.set_bind_group(0, &readback, &[]);
+            pass.dispatch_workgroups(32, 32, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &staging, 0, bytes);
+        queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range();
+        bytemuck::cast_slice::<u8, [f32; 4]>(&data).to_vec()
+    };
+    let calm = sample(false, false);
+    let (still, distribution) = calm.split_at(3 * 65536);
+    assert!(still.iter().flatten().all(|x| *x == 0.));
+    let mut moments = [0.0f64; 4];
+    for pixel in distribution {
+        for (dst, value) in moments.iter_mut().zip(pixel) {
+            *dst += f64::from(*value);
+        }
+    }
+    println!("solar slope mass, covariance and anisotropy {moments:?}");
+    for (measured, expected) in moments.into_iter().zip([1.0f64, 1.0, 0.0012, 0.003]) {
+        assert!((measured / expected - 1.0).abs() < 0.015);
+    }
+    let live = sample(false, true);
+    let tiled = sample(true, true);
+    assert!(
+        live.iter().zip(&tiled).all(|(a, b)| a == b),
+        "emitter slot changed the surface"
+    );
+    for (ring, field) in live[..3 * 65536].chunks_exact(65536).enumerate() {
+        assert!(field
+            .iter()
+            .flatten()
+            .all(|n| n.is_finite() && n.abs() <= 1.));
+        let angled = field.iter().filter(|v| v[0] != 0. || v[1] != 0.).count();
+        let foamy = field.iter().filter(|v| v[2] > 0.).count();
+        let peak = field.iter().fold(0f32, |p, v| p.max(v[2]));
+        println!("wake {ring} inclined={angled} foam={foamy} peak={peak}");
+        if ring < 2 {
+            assert!(angled > 0 && (1..4096).contains(&foamy) && peak < 0.85);
+        } else {
+            assert!(field.iter().flatten().all(|x| *x == 0.));
+        }
+    }
 }

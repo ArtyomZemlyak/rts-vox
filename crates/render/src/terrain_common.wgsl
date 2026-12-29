@@ -421,6 +421,38 @@ fn cap_continuity(w:vec2<u32>)->bool {
     return elevated && (w.x&65535u)==0u && (w.y&0x03000000u)==0u && (w.y&0x7c000000u)!=0u;
 }
 
+// A level quarry shelf and a hit on level ground used to take the same
+// box-intersection fallback. Only relax that veto if the actual loss marks
+// describe an open patch of soil on one original slope. No bridge, second
+// solid interval, isolated shaft, building foundation or extreme drop.
+fn exposed_bowl(q:vec2<u32>,edge:f32)->bool {
+    if p.distant_bounds.y<=255. || edge<=0. {return false;}
+    var low=65536.;
+    var high=0.;
+    var count=0u;
+    var rows=0u;
+    var cols=0u;
+    for(var i=0u;i<9u;i++) {
+        let cell=q+vec2(i%3u,i/3u)-vec2(1u);
+        let w=distant_word(cell,0u);
+        if (w.x&65535u)!=0u || (w.y&0x03000000u)!=0u {return false;}
+        let steps=(w.y>>26u)&31u;
+        // The continuation represents more than six metres of excavation.
+        // Leave deep shafts to the exact solid interval.
+        if steps==31u {return false;}
+        if steps!=0u {
+            count+=1u;
+            rows|=1u<<(i/3u);
+            cols|=1u<<(i%3u);
+        }
+        let before=f32((w.x>>16u)+2u*steps);
+        low=min(low,before);
+        high=max(high,before);
+    }
+    return count>=3u && (rows&(rows-1u))!=0u && (cols&(cols-1u))!=0u
+        && high-low<=max(3.,1.6*edge);
+}
+
 // Fit only the exposed natural interface. The solids must overlap below
 // both caps, so a nearby roof across a void cannot become a slope.
 fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32,supported:bool)->TerrainHit {
@@ -449,16 +481,18 @@ fn distant_cap(q:vec2<u32>,bottom:f32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f3
     // a continuous incline or a convex ridge with two descending flanks.
     let shelf_x=c_x>=1.5 && min(abs(h[1][0]),abs(h[1][2]))<0.125;
     let shelf_z=c_z>=1.5 && min(abs(h[0][1]),abs(h[2][1]))<0.125;
-    if !continuous && (shelf_x || shelf_z) {return fallback;}
     let c_d1=abs(h[0][0]+h[2][2]);
     let c_d2=abs(h[0][2]+h[2][0]);
     let sheer_x=abs(h[1][0]-h[1][2])>3.5 && c_x>3.8;
     let sheer_z=abs(h[0][1]-h[2][1])>3.5 && c_z>3.8;
     let sheer_d1=abs(h[0][0]-h[2][2])>3.5 && c_d1>3.8;
     let sheer_d2=abs(h[0][2]-h[2][0])>3.5 && c_d2>3.8;
-    // Only nine matching pristine samples may override the curvature veto.
-    // Material, overlap, maximum rise and traversal bounds still apply.
-    if !continuous && (sheer_x || sheer_z || sheer_d1 || sheer_d2) {return fallback;}
+    // A regular shelf stays sharp. A measured bowl has a smooth lip on
+    // the same support on both sides. The overlap and rise guards above
+    // are mandatory in either case, including rays from the shadow pass.
+    if !continuous && (shelf_x || shelf_z || sheer_x || sheer_z || sheer_d1 || sheer_d2) {
+        if !exposed_bowl(q,edge) {return fallback;}
+    }
     let off=org/edge-vec3(f32(q.x),top/edge,f32(q.y));
     let entry=patch_hit(off,rd,span/edge,h,low,high,material|16u);
     if entry.material==0u {return entry;}
