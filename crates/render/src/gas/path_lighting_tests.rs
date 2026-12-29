@@ -123,6 +123,8 @@ fn path_lighting_scans_are_guarded_by_layer_counts_and_live_damage() {
     before("p.world_quality.x < 0.5", "pt_scan(layer,");
     before("survey_layers < 6u", "textureSampleLevel(path_survey,");
     before("survey_layers >= 23u", "path_pbr_sampler, uv, 22,");
+    before("survey_layers >= 24u", "path_pbr_sampler, uv, 23,");
+    before("if trust <= 0.001", "path_pbr_sampler, uv, 23,");
     before("excavation_weight(pos)", "let field = textureSampleLevel");
     before("distant_loss(", "let field = textureSampleLevel");
     before("let extended = layers >= 20u", "select(6u, 15u, extended)");

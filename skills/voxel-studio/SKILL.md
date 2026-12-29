@@ -11,7 +11,7 @@ art sources and rights, pitch, target views and one pass/fail case for damage.
 
 | Task | Start here | Check |
 | --- | --- | --- |
-| New playable map or update | [Map production](../../docs/voxel-studio/playable-map.md) | RON, survey, material scale, trees, water, shadows and horizon in motion |
+| New playable map or update | [Map production](../../docs/voxel-studio/playable-map.md) | RON, survey version, rock faces and deposition below them, trees, water, moving shadows and skyline |
 | Existing map blocks and destructible props | [World kits](references/world-kits.md) | WKM3 owners, air cuts, same scene and tree LOD |
 | Depth, normals and layout | [Terrain V6](references/terrain-v6.md) | Protect roads and pads, then sample the graded RON |
 | Existing physics, new 3D shell or train | [Model production](../../docs/voxel-studio/production-models.md) | Lock the grid and mounts, test each moving frame, LOD and failure state |
@@ -63,6 +63,14 @@ $view = @('--profile-background','--mute','--window','1920,1080','--fps-limit','
 if ($LASTEXITCODE) { throw 'Studio capture failed' }
 python -B scripts/image-preview.py "$shots/0000.png"
 ```
+
+When auditing shared lighting or surface stability, run the paired
+[map measurements](../../docs/voxel-studio/playable-map.md#6-отделите-ошибки-освещения-от-мерцания).
+Compare the linear light meter against the display images. Separate camera travel
+from the stationary hold in `world_motion.py`. For `--path-tracing`, require
+the recorded path pass and ready terrain. Compare the same camera, sun,
+materials and geometry with the regular path. Check one destroyed surface and
+its shadow. Record unsupported hardware or fallback as an unverified run.
 
 Inspect the companion `*.preview.jpg` first. Use a targeted crop only for a specific
 detail. Paused frames show appearance. Compare performance in identical unpaused

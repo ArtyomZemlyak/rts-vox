@@ -10,10 +10,10 @@ import numpy as np
 from scipy.ndimage import gaussian_filter as blur, map_coordinates
 
 if __package__:
-    from . import terrain_runoff as drainage, range_floodplain as flood
+    from . import terrain_runoff as drainage, range_floodplain as flood, range_buttresses as buttresses
     from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 else:
-    import terrain_runoff as drainage, range_floodplain as flood
+    import terrain_runoff as drainage, range_floodplain as flood, range_buttresses as buttresses
     import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock, range_alpine as alpine, range_highlands as highlands, range_fan as fan
 
 DEST = pg.HOME / 'range-ground.bin'
@@ -267,6 +267,13 @@ def weathered_backdrop(ground):
     base = hinterland(ground, mountain=divide, section=section)
     sculpt = drainage_sculpt(base, pg.CELL*5, pg.SIDE, pg.GROUND)
     sculpt -= rock.unsupported_tips(base+sculpt, pg.CELL*5, pg.SIDE)
+    # Both the 4 m quadrants and the 8 m horizon see the same displacements.
+    # Limit formation of isolated pinnacles on already eroded spurs.
+    former = np.clip(base+sculpt, pg.GROUND, pg.GROUND+9650.)
+    sculpt += buttresses.weather(base+sculpt, pg.CELL*5, pg.SIDE, pg.GROUND)
+    sculpt -= rock.unsupported_tips(base+sculpt, pg.CELL*5, pg.SIDE)
+    proposed = np.clip(base+sculpt, pg.GROUND, pg.GROUND+9650.)
+    sculpt += buttresses.outlet_allowance(former, proposed, pg.CELL*5, pg.SIDE)
     def detail(a, b):
         delta = map_coordinates(sculpt, (b, a), mode='nearest', order=1)
         fine = hinterland(ground, a, b, mountain=divide, section=section)
@@ -468,7 +475,7 @@ def art_fields(terrain, x, z, verge):
 
     return dict(hinterland=outer, bake_horizon=True, bake_return=True, exterior_detail=detail,
                 surroundings=True, detailed_ridge=True, snow_line=pg.GROUND+3310.,
-                finish_grassland=finish, floodplain=cover,
+                finish_grassland=finish, floodplain=cover, scree_transport=True,
                 service=service, regrowth=regrowth, clearing=clearing, caprock=caprock,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
                 mineral=mineral, shore=shore, wash=wash, wear=wear, deposit=deposit,
@@ -482,8 +489,9 @@ def recipe():
                 inputs=(Path(__file__), Path(world.terrain_horizon.__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
                         Path(pg.foreland.__file__), Path(pg.headland.__file__), Path(yard.__file__), Path(rock.__file__), Path(drainage.__file__),
                         Path(world.terrain_crags.__file__), Path(world.terrain_belt.__file__),
+                        Path(world.terrain_scree.__file__),
                         Path(fan.__file__), fan.SOURCE,
-                        Path(alpine.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
+                        Path(alpine.__file__), Path(buttresses.__file__), Path(alpine.granite.__file__), alpine.granite.DEST,
                         Path(highlands.__file__), Path(highlands.measured.__file__), Path(relief.__file__),
                         alpine.SOURCE, highlands.SOURCE, highlands.JOINTS, highlands.WALL, highlands.BENCHES, pg.HIGHLANDS,
                         Path(flood.__file__), flood.SOURCE,

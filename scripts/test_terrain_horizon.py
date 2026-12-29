@@ -189,6 +189,14 @@ class Horizon(unittest.TestCase):
         self.assertEqual(layers.shape,(23,52,74,4))
         self.assertEqual(ws.HEADER.unpack_from(ws.encode(t,layers))[:5],
                          (b"RTSVGS09",1184,832,16,23))
+        extended = ws.compile_layers(t, recipe=lambda *a: dict(recipe(*a),scree_transport=True))
+        self.assertEqual(extended.shape,(24,52,74,4))
+        self.assertEqual(ws.HEADER.unpack_from(ws.encode(t,extended))[:5],
+                         (b"RTSVGS10",1184,832,16,24))
+        np.testing.assert_array_equal(extended[:23],layers)
+        self.assertEqual(hz.audit_seams(extended),hz.audit_seams(layers))
+        with self.assertRaisesRegex(ValueError, 'Scree'):
+            ws.compile_layers(t,recipe=lambda *a: dict(recipe(*a),floodplain=None,scree_transport=True))
         np.testing.assert_array_equal(layers[22,4,5],[255,128,64,0])
         self.assertEqual(hz.audit_seams(layers),hz.audit_seams(layers[:22]))
         for changes in (dict(detailed_ridge=False), dict(floodplain=RGBA[1:]),

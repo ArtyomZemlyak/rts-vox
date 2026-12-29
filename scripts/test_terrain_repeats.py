@@ -13,7 +13,7 @@ else:
 
 def pack(n=14):
     ws = tiles.survey
-    magic = {14: b"RTSVGS05", 16: b"RTSVGS06", 18: b"RTSVGS07", 22: b"RTSVGS08", 23: b"RTSVGS09"}[n]
+    magic = {14: b"RTSVGS05", 16: b"RTSVGS06", 18: b"RTSVGS07", 22: b"RTSVGS08", 23: b"RTSVGS09", 24: b"RTSVGS10"}[n]
     header = ws.HEADER.pack(magic, 288, 240, ws.PITCH, n, 0, 0, 1, 0, *(0.,)*8)
     body = bytes(n*(288//ws.PITCH)*(240//ws.PITCH)*4)
     checksum = ws.checksum(header[:40], header[48:], body)
@@ -94,7 +94,7 @@ class RepeatTests(unittest.TestCase):
                     tiles.checked_camera(p, s, img, pose)
 
     def test_survey_lengths_counts_and_digest(self):
-        for count in (14, 16, 18, 22, 23):
+        for count in (14, 16, 18, 22, 23, 24):
             raw = pack(count)
             self.assertEqual(tiles.unpack(raw).shape, (count, 15, 18, 4))
             for bad in (b"", raw[:-1], raw + bytes(8), raw[:-1]+b"!", b"RTSVGS04"+raw[8:]):

@@ -133,15 +133,18 @@ class SurveyReview(unittest.TestCase):
         self.scene.write_bytes(b"()")
         self.base = self.build("base")
 
-    def build(self, name, changed=(), physical="same", pitch=16, sun=0.42):
+    def build(self, name, changed=(), physical="same", pitch=16, sun=0.42, count=23):
         folder = self.root / name
         folder.mkdir()
-        pack = struct.pack("<8s6I2Q8f", b"RTSVGS09", 128, 128, pitch, 23,
+        tag = {23:b"RTSVGS09",24:b"RTSVGS10"}[count]
+        pack = struct.pack("<8s6I2Q8f", tag, 128, 128, pitch, count,
                            0, 0, 42, 0, sun, *([0.] * 7))
-        body = bytearray(8 * 8 * 4 * 23)
-        layout = [[f"field_{i}_{c}" for c in range(4)] for i in range(23)]
+        body = bytearray(8 * 8 * 4 * count)
+        layout = [[f"field_{i}_{c}" for c in range(4)] for i in range(count)]
         layout[2] = ["grass", "bedrock", "moisture", "sky"]
         layout[22] = ["woodland", "seep", "shingle", "sage"]
+        if count == 24:
+            layout[23] = ["scarp", "fresh_break", "block_fan", "silt_fan"]
         for layer, channel in changed:
             body[(layer + 1) * 256 - 4 + channel] = 77
         pack += body
@@ -150,7 +153,7 @@ class SurveyReview(unittest.TestCase):
         key = source.relative_to(surveys.ROOT) if source.is_relative_to(surveys.ROOT) else source
         sources = {key.as_posix(): sha256(source.read_bytes()).hexdigest()}
         manifest = folder / "manifest.json"
-        write_json(manifest, dict(format="RTSVGS09", inputs=sources, scene=self.scene.name,
+        write_json(manifest, dict(format=tag.decode("ascii"), inputs=sources, scene=self.scene.name,
                                  ground_key="000000000000002a", layer_layout=layout,
                                  size_dm=[128, 128], step_dm=16, editable=["grass", "bedrock"],
                                  sha256=sha256(pack).hexdigest()))
@@ -159,6 +162,14 @@ class SurveyReview(unittest.TestCase):
             sources=sources, outputs={"manifest.json": sha256(manifest.read_bytes()).hexdigest(),
                                       "survey.bin": sha256(pack).hexdigest()}))
         return folder
+
+    def test_scree_is_included_in_the_same_channel_diff(self):
+        old = self.build("original", count=24)
+        new = self.build("scree", [(23,3)], count=24)
+        diff = surveys.check(self.scene,new,compare=old)
+        self.assertEqual(diff["changed_channels"],["silt_fan"])
+        with self.assertRaisesRegex(ValueError,"silt_fan"):
+            surveys.check(self.scene,new,compare=old,only=["grass"])
 
     def test_paint_compares_actual_channel_bytes_including_the_last_pixel(self):
         changed = self.build("edited", [(2, 1)])

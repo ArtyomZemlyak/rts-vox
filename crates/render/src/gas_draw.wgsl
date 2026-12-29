@@ -2379,6 +2379,66 @@ fn cut_datum(xz:vec2<f32>)->vec3<f32> {
     return vec3(plane,slope);
 }
 
+// The interval is deliberately irregular. Clamp the outermost profile
+// inside every interval, including the two most displaced neighbours.
+// The projected width fades both facets before either can become a line
+// of undersampled pixels. Coordinates, distances and slopes are in dm.
+fn split_plane(t:f32,axis:vec3<f32>,salt:i32,d:WorldDerivs)->vec4<f32> {
+    let i=i32(floor(t+.5));
+    let offset=(hash2_u(vec2(i,salt))-.5)*.49;
+    let dist=t-f32(i)-offset;
+    let foot=max(abs(dot(d.dpos_dx,axis)),abs(dot(d.dpos_dy,axis)));
+    let sharp=1.-smoothstep(.028,.168,foot);
+    let r=abs(dist);
+    let shoulder=1.-smoothstep(.052,.251,r);
+    let joint=1.-smoothstep(.014,.089,r);
+    let lean=sign(dist)*smoothstep(0.,.041,r)*shoulder;
+    return sharp*vec4(joint,lean,shoulder,smoothstep(.04,.18,dist)*shoulder);
+}
+
+// Intervals follow the same inclined beds as the cut bank. The transverse
+// breaks split those beds at a different angle. Both profiles survive a
+// change of face chart and are absent from ordinary lowland soil.
+fn exposed_break(src:TerrainPbr,local:vec3<f32>,n:vec3<f32>,d:WorldDerivs,
+                 rock:f32,scan:vec4<f32>,moisture:f32,oxide:f32)->TerrainPbr {
+    var s=src;
+    let weight=scan.x*rock;
+    if weight<.005 {return s;}
+    let plane=cut_datum(local.xz);
+    let warp=noise2_grad(local.xz/vec2(679.,411.)+vec2(.73,1.14));
+    let ridge=noise2_grad(local.xz/vec2(164.,229.)+vec2(-.83,6.21));
+    let disp=68.*(warp.x-.5)+9.*(ridge.x-.5);
+    let grad=68.*warp.yz/vec2(679.,411.)+9.*ridge.yz/vec2(164.,229.);
+    let axis=vec3(-plane.y-grad.x,1.,-plane.z-grad.y);
+    let h=local.y-plane.x-disp;
+    let beds=split_plane(h/76.,axis/76.,1583,d);
+    let cross_axis=vec3(.817,.195,-.577);
+    let start=dot(local,cross_axis)+1.35*disp;
+    let through=cross_axis+vec3(grad.x,0.,grad.y)*1.35;
+    let cross_cut=split_plane(start/124.,through/124.,2069,d);
+    let chip=clamp(.17+.85*warp.x+.64*(ridge.x-.5),0.,1.);
+    let wash=smoothstep(.15,.83,scan.y+.19*ridge.x);
+    let bedding=(.57+.41*wash)*(.36+.64*chip);
+    let split=(.34+.56*wash)*(.94-.45*chip);
+    let crack=bedding*beds.x+split*cross_cut.x;
+    let lip=bedding*beds.w+split*cross_cut.w;
+    // The local gradient is the negative slope of the two recessed
+    // planes. Bound it in the tangent plane of the actual surface.
+    let slope=-.64*bedding*axis*beds.y-.74*split*through*cross_cut.y;
+    let tangent=slope-n*dot(n,slope);
+    let m=safe_direction(mix(s.normal,n,.22*weight)+tangent*weight);
+    s.normal=select(s.normal,m,dot(m,n)>.28);
+    let orange=mix(vec3(.71,.64,.59),vec3(1.13,.77,.53),oxide);
+    let fresh=mix(vec3(.87,.86,.84),vec3(1.27,1.18,1.06),chip);
+    let tint=mix(orange,fresh,clamp(wash+lip*.48,0.,1.));
+    let retention=1.-(1.-wash)*(.11+.12*moisture);
+    let pigment=tint*retention*(1.-.39*crack);
+    s.albedo*=mix(vec3(1.),pigment,weight);
+    s.ao*=1.-.32*weight*crack;
+    s.roughness=clamp(s.roughness+.11*weight*(crack-wash),.16,.975);
+    return s;
+}
+
 fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDerivs,
     footprint:f32,grain:f32,wet:f32,track_contact:vec2<f32>,rain:f32)->TerrainPbr {
     var s=src;
@@ -2441,6 +2501,12 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         let eco=survey_at(xy,22);
         let fraction=saturate(1.+.64*ragged+.34*(broken-.5));
         succession=eco*(in_play*fraction*(1.-drive)*(1.-shore)*(1.-rolling));
+    }
+    var scree=vec4(0.);
+    if textureNumLayers(range_ground_tex)>=24u && in_play>.001 {
+        let deposit=survey_at(xy,23);
+        let free=in_play*(1.-drive)*(1.-shore)*(1.-land.y);
+        scree=deposit*free*vec4(1.,1.,1.-.87*road_cut,1.-.87*road_cut);
     }
     let stones_below=succession.b;
     let grove=succession.r*(1.-stones_below);
@@ -2591,14 +2657,21 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
             s.ao=mix(s.ao,joints.ao,scarp);
         }
     }
+    if scree.x>.005 {
+        let fault_pos=pos-vec3(0.,p.terrain_wrap.w-1.,0.);
+        s=exposed_break(s,fault_pos,n,derivs,rock,scree,moisture,land.w);
+    }
     // Fine gravel at the track edge, deposited silt and short green
     // verges. Noise is in metres, independent of the survey cell grid.
     let skirt=max(biome.y,rolling*plant.g*.74);
-    let talus=smoothstep(.060,.56,skirt+.43*ragged)*smoothstep(.625,.85,n.y)
+    let native_talus=smoothstep(.060,.56,skirt+.43*ragged)*smoothstep(.625,.85,n.y)
         *(1.-.94*drive)*(1.-.68*shore);
+    let graded=saturate(scree.b*(.85+.36*broken+.35*ragged))*smoothstep(.44,.81,n.y);
+    let powder=saturate(scree.a*(.78+.61*swale))*(1.-.7*graded)*smoothstep(.63,.9,n.y);
+    let talus=max(native_talus,graded);
     let bank=land.y*smoothstep(1.0,8.0,pos.y-(p.terrain_wrap.w-1.0));
     let fan=max(shoulder,max(talus,max(rolling*(1.0-rock)*0.72,bank*(.56+.31*broken))));
-    let deposited=max(shore, max(wash, watercourse*0.44));
+    let deposited=max(powder,max(shore, max(wash, watercourse*0.44)));
     let gravel=(1.-road_cut)*max(stones_below,saturate(max(fan+drive,0.88*deposited)-rock*(0.68-0.61*talus)));
     if gravel>0.012 {
         let sc=1.0/33.0;
@@ -2648,6 +2721,14 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         s.albedo=mix(s.albedo,sorted,mantle);
         s.normal=safe_direction(s.normal+vec3(chips.normal_xy.x,0.,-chips.normal_xy.y)*talus*.88);
         s.ao=select(s.ao*mix(1.,chips.ao*.83,talus),mix(s.ao,chips.ao*.83,mantle),transfer);
+    }
+    // The last material to settle is a fine, easily wetted mantle.
+    if powder>.01 {
+        let cap=powder*(.66+.23*swale)*(1.-.73*stones_below);
+        let clay=mix(vec3(1.21,.96,.73),vec3(.79,.65,.56),moisture);
+        s.albedo*=mix(vec3(1.),clay*(.77+.52*broken),cap);
+        s.roughness=mix(s.roughness,mix(.92,.66,moisture),cap);
+        s.normal=safe_direction(mix(s.normal,n,.46*cap));
     }
     // Rounded river aggregate is sorted into bars, exposed where the bank
     // is steep, and progressively buried in fine deposits on the wet side.
@@ -4150,8 +4231,44 @@ fn survey_light(xz:vec2<f32>,axis:vec2<f32>)->SurveyLight {
     return SurveyLight(hemi.rgb*hemi.rgb,direct,delta,hemi.a);
 }
 
+// The survey's four pages overlap by a texel. Keep the same coordinates
+// as exterior_vertex on both sides of the two edges through the range.
+fn outcrop_height(xz:vec2<f32>)->f32 {
+    let dim=vec2<f32>(textureDimensions(range_ground_tex,0));
+    let end=dim-1.;
+    let uv=xz*p.survey_grid.xy*.2+vec2(.4);
+    let at=clamp(2.*(uv*dim-.5),vec2(0.),2.*end);
+    let page=select(vec2(0u),vec2(1u),at>=end);
+    let coord=(at-vec2<f32>(page)*end+.5)/dim;
+    let code=textureSampleLevel(range_ground_tex,terrain_pbr_sampler,coord,18u+page.x+2u*page.y,0.);
+    return dot(code.xy,vec2(255.,65280.));
+}
+
 fn exterior_relief(xz:vec2<f32>)->f32 {
-    return dot(exterior_sample(exterior_address(xz),11,13).xy,vec2(255.,65280.));
+    let at=exterior_address(xz);
+    // Keep the 1.6 m transition strips inside the ridge. The half-step
+    // terrain starts only beyond the last, co-registered belt texel.
+    if at.z<.5 && textureNumLayers(range_ground_tex)>=22u {
+        return outcrop_height(xz);
+    }
+    return dot(exterior_sample(at,11,13).xy,vec2(255.,65280.));
+}
+
+// Profile across and along the actual slope at 14 and 22 m. Subtract
+// the central height to remove the linear part, convert vertical relief
+// into displacement normal to the surface. Both values are independent
+// of the viewing direction. An inclined plane produces no weathering.
+fn outcrop_shape(pos:vec3<f32>,n:vec3<f32>,reach:f32)->vec2<f32> {
+    if reach<.001 || textureNumLayers(range_ground_tex)<22u {return vec2(0.);}
+    let down=normalize(select(vec2(.8,.6),n.xz,dot(n.xz,n.xz)>.007));
+    let side=vec2(-down.y,down.x);
+    let h=outcrop_height(pos.xz);
+    let l=outcrop_height(pos.xz+side*142.);
+    let r=outcrop_height(pos.xz-side*142.);
+    let t=outcrop_height(pos.xz-down*217.);
+    let b=outcrop_height(pos.xz+down*217.);
+    let shape=(vec2(h)-.5*vec2(l+r,t+b))*n.y/vec2(65.,91.);
+    return clamp(shape,vec2(-1.),vec2(1.))*reach;
 }
 
 // Transport the two joint systems through a fixed oblique frame. The scan
@@ -4307,7 +4424,20 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     var roughness=.84;
     var joint_depth=0.;
     let ledge=smoothstep(.033,.26,1.-n.y+.102*(breakage-.5));
-    let granite=fracture*smoothstep(730.,1730.,pos.y-p.terrain_wrap.w+176.*(fold.x-.5));
+    // The intrusive contact follows the long structure of the divide.
+    // It cuts through several elevations. A recessed gully keeps colluvium
+    // when the fresher, cooler faces either side are already exposed.
+    let distance_off=abs(pos.xz-clamp(pos.xz,vec2(0.),size));
+    let reach=select(0.,smoothstep(2720.,4310.,max(distance_off.x,distance_off.y)),
+                     rock_range && textureNumLayers(range_ground_tex)>=22u);
+    let form=outcrop_shape(pos,n,reach);
+    let rib=clamp(.83*form.x+.36*form.y,-1.,1.);
+    let strike=vec2(dot(pos.xz,vec2(.837,.547)),dot(pos.xz,vec2(-.547,.837)));
+    let massif=noise2_grad(strike/vec2(3320.,5760.)+vec2(29.3,36.4)).x;
+    let slip_band=noise2_grad((strike+plate.y*vec2(.21,-.37))/vec2(1420.,2940.)+vec2(19.,7.)).x;
+    let uplift=1370.*(massif-.5)+813.*(slip_band-.5)+317.*rib+225.*(shear.x-.5);
+    let strat_height=pos.y-p.terrain_wrap.w+reach*uplift;
+    let granite=fracture*smoothstep(730.,1730.,strat_height+176.*(fold.x-.5));
     // Cross-bedding survives in the lower ironstone. It breaks the belts
     // of fine sediment on the exposed walls, following the same faults
     // through the contact with granite. Do not weather the loose apron.
@@ -4365,6 +4495,18 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             joint_depth=mineral*joints.hollow;
         }
     }
+    // Patina remains in the joints. Fresh shoulders and compact fans
+    // cut through it. The ground beneath the forest retains the old hue.
+    let trench=max(0.,-form.x);
+    let ribbed=max(0.,form.x);
+    let throat=smoothstep(.03,.62,trench)*smoothstep(.15,.64,1.-n.y);
+    let bed=clamp(.67*trench-.66*form.y,0.,1.)*smoothstep(.20,.75,n.y);
+    let oxidized=mix(vec3(.71,.61,.52),vec3(.91,.97,.99),granite);
+    let scree=vec3(.278,.244,.193)*oxidized*(.54+.52*breakage);
+    albedo=mix(albedo,scree,.63*bed);
+    albedo*=1.+.21*ribbed-.24*throat;
+    ao*=1.-.14*throat;
+    roughness=mix(roughness,.89,bed*.75);
     var micro_sh=1.0;
     var continuity=0.;
     let sky_gloss=rock_range && has_glossy_probe(scene_sky);
@@ -4410,7 +4552,7 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
         // Old clay is warm on the scarps. At the high divide the larger,
         // exposed beds weather to muted quartz and blue-grey shale. Favour
         // folds and runoff on these faces over a light band at every course.
-        let high=fracture*smoothstep(710.,1910.,pos.y-p.terrain_wrap.w);
+        let high=fracture*smoothstep(710.,1910.,strat_height);
         let block=smoothstep(.22,.79,.53*fold.x+.33*shear.x+.14*basin+.25*crown);
         let quartz=mix(vec3(.48,.58,.72),vec3(.78,.89,1.08),block);
         let regolith=mix(vec3(.72,.76,.79),vec3(.94,1.,1.05),flora);
@@ -4430,16 +4572,16 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             // face. Melt starts on convex facets. Snow seats on upward
             // ledges inside the clefts, not in a second grid of noise.
             let cleft=clamp(.5+1.63*joint_depth+.39*(.86-surface_ao),0.,1.);
-            let drift=(cleft-.5)*523.+(shear.x-.5)*316.+(fold.x-.5)*234.;
+            let drift=(cleft-.5)*523.+(shear.x-.5)*316.+(fold.x-.5)*234.-393.*rib;
             let packed=above+369.*lee+890.*basin_lip+drift;
             let winter=smoothstep(-860.,970.,packed);
             let up=.745*n.y+.255*clamp(lit_n.y,0.,1.);
             let seat=up+.055*lee+.116*basin_lip+.024*winter;
-            let foot=seat+.176*(cleft-.5)-.12*crown;
+            let foot=seat+.176*(cleft-.5)-.12*crown-.073*rib;
             let precip=winter+.52*foot+.183*(cleft-.5);
             let cover=smoothstep(.555,.815,foot)*smoothstep(.877,1.29,precip);
             let frost=smoothstep(.95,1.108,precip)*smoothstep(.626,.735,foot);
-            let freeze=smoothstep(1510.,3010.,altitude);
+            let freeze=smoothstep(1510.,3010.,altitude+reach*uplift*.42);
             let snow=mix(cover,frost,.53)*smoothstep(-1570.,-550.,above);
             let luma=dot(albedo,vec3(.2126,.7152,.0722));
             let granite=mix(albedo,vec3(.905,.98,1.094)*luma,.77);

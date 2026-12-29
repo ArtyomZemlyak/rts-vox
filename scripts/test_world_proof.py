@@ -228,6 +228,18 @@ class ProofCameras(unittest.TestCase):
         self.assertEqual(np.argwhere(mask).tolist(),[[4,36],[21,5]])
         self.assertEqual(proof.exterior_cameras(t,before,after),{})
 
+        extended = np.concatenate((layers,np.zeros_like(layers[:1])))
+        base = ws.encode(t,extended)
+        extended[23,4,36,:] = (1,2,3,4)
+        extended[22,4,36,0] = 0
+        extended[23,30,51,3] = 120
+        new = ws.encode(t,extended)
+        stats, mask = proof.changes(base,new,t)
+        self.assertEqual(stats["fields"],dict(woodland=1,scarp=1,fresh_break=1,
+                                              block_fan=1,silt_fan=2))
+        self.assertEqual(np.argwhere(mask).tolist(),[[4,36],[30,51]])
+        self.assertEqual(stats["exterior_cells"],0)
+
     def test_quadrants_target_the_real_slope_and_count_shared_samples_once(self):
         shape = (52,58)
         t = ws.Terrain(42,np.full(shape,280.,dtype="f"),np.zeros(shape,"u2"),

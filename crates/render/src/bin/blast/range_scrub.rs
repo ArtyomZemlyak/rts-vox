@@ -34,28 +34,72 @@ impl Bush {
             && !grass::is_water_submerged(sim, x, y, z)
     }
 
-    /// A shared middle pair bends the top of the spray independently
-    /// of the rooted stems. Rushes arch further out than cattails.
-    fn reeds(&self, geo: &mut grass::TileGeometry, grade: Vec2, variant: u32, colour: Vec3) {
+    /// One anchored strip with a turning shoulder per branch. A marsh
+    /// clump keeps more sprays, while a dry plant trades the old flat
+    /// cards for a similar vertex budget spread over fewer curved stems.
+    fn sprays(
+        &self,
+        geo: &mut grass::TileGeometry,
+        grade: Vec2,
+        variant: u32,
+        colour: Vec3,
+        marsh: bool,
+    ) {
         let base = Vec3::from_array(self.base.map(|c| c as f32)) + Vec3::new(0.5, -1.02, 0.5);
         let r = |i| roll(self.seed, i);
-        let count = r(27);
-        let rays = 3 + u32::from(count > 0.35) + u32::from(count > 0.86);
-        let rush = variant == 2;
+        let narrow = matches!(variant, 2..=5 | 7);
+        let rays = if marsh {
+            let count = r(27);
+            3 + u32::from(count > 0.35) + u32::from(count > 0.86)
+        } else if narrow {
+            2
+        } else if self.radius < 4. {
+            3
+        } else {
+            4
+        };
         for i in 0..rays {
             let uid = i * 10 + 91;
-            let (sin, cos) = self.branch_heading(i).sin_cos();
+            let angle = if rays == 2 && i == 1 {
+                self.branch_heading(0) + 1.16 + r(uid) * 0.86
+            } else {
+                self.branch_heading(i)
+            };
+            let (sin, cos) = angle.sin_cos();
             let forward = Vec3::new(sin, 0., cos);
             let across = Vec3::new(-cos, 0., sin);
-            let reach = if rush {
-                0.44 + 0.51 * r(uid + 3)
+            let (reach, h, width) = if marsh {
+                let reach = if variant == 2 {
+                    0.44 + 0.51 * r(uid + 3)
+                } else {
+                    0.13 + 0.48 * r(uid + 3)
+                };
+                let h = self.radius * (1.24 + 0.78 * r(uid + 4) - reach * 0.38);
+                (reach, h, self.radius * (0.32 + r(uid + 2) * 0.37))
             } else {
-                0.13 + 0.48 * r(uid + 3)
+                let spread = if narrow {
+                    0.38
+                } else if variant == 6 {
+                    0.65
+                } else {
+                    1.
+                };
+                // Leave an upright crown. The outer leaves are shorter,
+                // heavier and more exposed to direct sunlight.
+                let reach = if i == 0 {
+                    0.09 + 0.14 * r(uid + 3)
+                } else {
+                    (0.35 + r(uid + 3) * 0.68) * spread
+                };
+                let h = self.radius
+                    * (0.89 + 0.41 * self.moisture)
+                    * (1.31 - reach * 0.51)
+                    * (0.79 + 0.42 * r(uid + 4));
+                (reach, h, self.radius * (0.52 + r(uid + 2) * 0.38))
             };
-            let h = self.radius * (1.24 + 0.78 * r(uid + 4) - reach * 0.38);
-            let width = self.radius * (0.32 + r(uid + 2) * 0.37);
             let sweep = r(uid + 5) * 0.48 - 0.24;
-            let tint = colour * (0.80 + 0.31 * r(uid + 6));
+            let light = if marsh { 1. } else { 0.81 + 0.23 * reach };
+            let tint = colour * ((0.80 + 0.31 * r(uid + 6)) * light);
             let j = geo.positions.len() as u32;
             for (t, lean, span) in [(0., 0., 0.34), (0.53, 0.26, 0.76), (1., 1., 1.)] {
                 let centre = base
@@ -123,69 +167,13 @@ impl Bush {
         } else {
             gold.lerp(olive, (0.53 * r(4) + 0.61 * wet).min(1.0))
         } * (0.74 + r(8) * 0.59);
-        if shore && matches!(variant, 2 | 5) {
-            self.reeds(geo, grade, variant, colour);
-            return;
-        }
-        let base = Vec3::from_array(self.base.map(|c| c as f32)) + Vec3::new(0.5, -1.02, 0.5);
-        let rays = if narrow {
-            3
-        } else if self.radius < 4. {
-            4
-        } else {
-            6
-        };
-        for i in 0..rays {
-            let uid = i * 10 + 91;
-            let phase = self.branch_heading(i);
-            let forward = Vec3::new(phase.sin(), 0., phase.cos());
-            let side = Vec3::new(-forward.z, 0., forward.x);
-            let width = self.radius * (0.43 + r(uid + 2) * 0.44);
-            let spread = if narrow {
-                0.39
-            } else if variant == 6 {
-                0.69
-            } else {
-                1.0
-            };
-            let out = self.radius * (0.32 + r(uid + 3) * 0.88) * spread;
-            let h = self.radius
-                * (0.86 + 0.52 * wet)
-                * (1.27 - out / self.radius * 0.58)
-                * (0.72 + 0.57 * r(uid + 4));
-            let shoulder = base + forward * out + Vec3::Y * h;
-            let j = geo.positions.len() as u32;
-            for (u, v) in [(0., 1.), (1., 1.), (1., 0.), (0., 0.)] {
-                let edge = side * (u * 2. - 1.);
-                let point = if v > 0.5 {
-                    base + edge * (width * 0.46)
-                } else {
-                    shoulder + edge * width
-                };
-                let relative = point - base;
-                let follow = grade.dot(relative.xz()) * if v > 0.5 { 1. } else { 0.49 };
-                let point = point + Vec3::Y * follow;
-                let above_ground = (point.y - (self.base[1] as f32 + follow)).max(0.0);
-                // The outer spray is sunlit while the inner branch is occluded
-                // by both its neighbours and the plant itself.
-                let front = out / (self.radius * spread);
-                let normal = (Vec3::Y + forward * (0.49 + 0.48 * front) + edge * 0.51).normalize();
-                // The cutouts already contain pigment variation. Preserve
-                // some diffuse return at the root where the spray also
-                // receives a real shadow from the adjacent plants.
-                let tint =
-                    colour * (1.03 - 0.66 * v) * (0.74 + 0.28 * r(uid + 6)) * (0.69 + 0.32 * front);
-                geo.positions.push(point.to_array());
-                geo.normals.push(normal.to_array());
-                geo.colors.push(tint.extend(1.).to_array());
-                geo.uvs.push([
-                    ((variant & 3) as f32 + 0.012 + u * 0.976) * 0.25,
-                    (variant / 4) as f32 * 0.5 + 0.003 + v * 0.494,
-                ]);
-                geo.uvs_b.push([above_ground, h.max(0.5)]);
-            }
-            geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
-        }
+        self.sprays(
+            geo,
+            grade,
+            variant,
+            colour,
+            shore && matches!(variant, 2 | 5),
+        );
     }
 }
 
@@ -205,13 +193,17 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
     let [x, y, z] = site.base;
     let base = Vec3::new(x as f32 + 0.5, y as f32 - 0.84, z as f32 + 0.5);
     let wet = site.moisture;
-    let hearty = ((site.radius - 3.2) * 0.29).clamp(0.,1.);
-    let sage = range_fringes::patch(x, z, 90, [17,31]);
-    let dry = (1. - 1.18*wet).clamp(0.19,1.);
+    let hearty = ((site.radius - 3.2) * 0.29).clamp(0., 1.);
+    let sage = range_fringes::patch(x, z, 90, [17, 31]);
+    let dry = (1. - 1.18 * wet).clamp(0.19, 1.);
     let variant = if r(8) < (0.057 + 0.91 * hearty * sage) * dry {
         6u32
     } else if wet > 0.36 && r(66) < wet * 0.91 {
-        if r(67) < 0.46 { 1 } else { 2 }
+        if r(67) < 0.46 {
+            1
+        } else {
+            2
+        }
     } else if r(9) > 0.64 {
         4
     } else if r(5) < 0.47 {
@@ -219,14 +211,11 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
     } else {
         7
     };
-    let tint =
-        if variant==6 {
-            Vec3::new(0.44,0.48,0.33).lerp(Vec3::new(0.18,0.33,0.16),wet)
-                * (0.71+0.59*r(3))
-        } else {
-            Vec3::new(0.65, 0.53, 0.31).lerp(Vec3::new(0.28, 0.43, 0.17), wet)
-                * (0.66 + 0.54 * r(3))
-        };
+    let tint = if variant == 6 {
+        Vec3::new(0.44, 0.48, 0.33).lerp(Vec3::new(0.18, 0.33, 0.16), wet) * (0.71 + 0.59 * r(3))
+    } else {
+        Vec3::new(0.65, 0.53, 0.31).lerp(Vec3::new(0.28, 0.43, 0.17), wet) * (0.66 + 0.54 * r(3))
+    };
     let broad = variant == 6 || variant == 1;
     let width = site.radius * (0.92 + 0.38 * r(17));
     let height = if broad {
@@ -235,58 +224,69 @@ fn emit_bunch_at(geo: &mut grass::TileGeometry, site: &Bush, grade: Vec2, floodp
         0.91 + width * (0.41 + 0.42 * r(4))
     };
     let heading = site.bunch_heading();
+    // Correlate the straw and leaf colours along a bank instead of
+    // sprinkling equally bright individual plants across the scene.
+    let ochre = range_fringes::patch(x, z, 260, [43, 59]);
+    let dye = Vec3::new(0.89, 1.03, 1.16).lerp(Vec3::new(1.11, 0.99, 0.85), ochre);
+    let tint = tint * dye.lerp(Vec3::ONE, 0.47 * wet);
     let fans = if broad && site.radius > 5.5 { 3 } else { 2 };
-    // Three equally tilted sprays close into a triangular rim from above.
-    // Keep an upright heart over the root and let two lower branches lean
-    // different distances. All three still use four vertices each.
     let crown = floodplain && fans == 3;
+    // Root, shoulder and tip. Each spray starts almost upright, then
+    // folds out and turns independently. Stems share the surveyed root
+    // even on a grade. Only the tip reaches the full wind displacement.
     for i in 0..fans {
-        let angle = heading + if crown {
-            match i {
+        let angle = heading
+            + match i {
                 0 => 0.,
+                1 if fans == 2 => 1.21 + 0.95 * r(6),
                 1 => 1.31 + 1.14 * r(24),
                 _ => 3.52 + 1.54 * r(25),
-            }
-        } else {
-            i as f32 * (1.91 + 0.74 * r(6))
-        };
+            };
         let rise = 0.84 + 0.33 * r(11 + i);
-        let lean = if i == 0 { 0.08 + 0.16 * r(26) } else { 0.39 + 0.25 * r(27 + i) };
+        let lean = if i == 0 {
+            0.08 + 0.16 * r(26)
+        } else {
+            0.39 + 0.25 * r(27 + i)
+        };
         let twist = (r(31 + i) - 0.5) * 0.34;
         let reach = 0.58 + 0.23 * r(36 + i);
+        let scale = if crown {
+            [1.06, 0.89, 0.73][i as usize]
+        } else {
+            1. - 0.09 * i as f32
+        };
+        let spread = if broad { 0.2 } else { 0.14 };
         let axis = Vec3::new(angle.sin(), 0., angle.cos());
         let wind = Vec3::new(-axis.z, 0., axis.x);
         let j = geo.positions.len() as u32;
-        for (u, t) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
-            let side = axis * (u * 2. - 1.);
-            let offset = if crown {
-                let lateral = (u * 2. - 1.) * (0.18 + (reach - 0.18) * t);
-                let bend = (lean + twist * (2. * u - 1.)) * t;
-                width * (axis * lateral + wind * bend)
-            } else {
-                width * (side * (0.27 + 0.52 * t) + wind * (0.033 + 0.49 * t))
-            };
-            let slope_y = grade.dot(offset.xz());
-            let lift = if crown {
-                let scale = [1.06, 0.89, 0.73][i as usize];
-                height * t * (rise + 0.39 * twist * (1. - 2. * u)) * scale + slope_y
-            } else {
-                height * t * rise + slope_y
-            };
-            let pos = base + offset + Vec3::Y * lift;
-            let above_ground = (pos.y - (y as f32 + slope_y)).max(0.0);
-            let normal = (Vec3::Y + side * 0.44 + wind * 0.59 * t).normalize();
-            geo.positions.push(pos.to_array());
-            geo.normals.push(normal.to_array());
-            geo.colors
-                .push((tint * (0.45 + t * 0.61)).extend(1.).to_array());
-            geo.uvs.push([
-                ((variant & 3) as f32 + 0.012 + u * 0.976) * 0.25,
-                (variant / 4) as f32 * 0.5 + 0.003 + (1. - t) * 0.494,
-            ]);
-            geo.uvs_b.push([above_ground, height.max(0.5)]);
+        for (t, span, bend, lift) in [
+            (0., spread, 0., 0.),
+            (0.51, reach * 0.73, 0.24, 0.61),
+            (1., reach, 1., 1.),
+        ] {
+            for u in [0., 1.] {
+                let s = u * 2. - 1.;
+                let side = axis * s;
+                let offset = width * (side * span + wind * (lean * bend + twist * s * t));
+                let slope_y = grade.dot(offset.xz());
+                let above = height * lift * (rise - 0.39 * twist * s) * scale;
+                let pos = base + offset + Vec3::Y * (above + slope_y);
+                let normal =
+                    (Vec3::Y + side * (0.24 + 0.17 * t) + wind * (0.19 + 0.72 * bend)).normalize();
+                geo.positions.push(pos.to_array());
+                geo.normals.push(normal.to_array());
+                geo.colors
+                    .push((tint * (0.43 + lift * 0.63)).extend(1.).to_array());
+                geo.uvs.push([
+                    ((variant & 3) as f32 + 0.012 + u * 0.976) * 0.25,
+                    (variant / 4) as f32 * 0.5 + 0.003 + (1. - t) * 0.494,
+                ]);
+                geo.uvs_b.push([(above - 0.84).max(0.0), height.max(0.5)]);
+            }
         }
-        geo.indices.extend([j, j + 1, j + 2, j, j + 2, j + 3]);
+        for a in [j, j + 2] {
+            geo.indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
+        }
     }
 }
 
@@ -973,6 +973,49 @@ mod tests {
     }
 
     #[test]
+    fn upland_sprays_have_curved_centres_and_tapered_roots_on_grades() {
+        let grade = Vec2::new(-0.42, 0.31);
+        for (variant, r, expected) in [(7, 3.7, 2), (6, 3.9, 3), (0, 8.4, 4)] {
+            for seed in 0..32 {
+                let shrub = Bush {
+                    base: [30, 60, 21],
+                    radius: r,
+                    seed,
+                    moisture: 0.19,
+                };
+                let mut g = grass::TileGeometry::default();
+                shrub.sprays(&mut g, grade, variant, Vec3::ONE, false);
+                assert_eq!(g.positions.len(), 6 * expected);
+                assert_eq!(g.triangle_count(), 4 * expected);
+                assert_eq!(g.normals.len(), g.positions.len());
+                let root = Vec3::new(30.5, 60.0 - 1.02, 21.5);
+                let at = |i: usize| Vec3::from_array(g.positions[i]) - root;
+                let center = |i| (at(i) + at(i + 1)) * 0.5;
+                for j in (0..g.positions.len()).step_by(6) {
+                    assert!(center(j).length() < 1e-4);
+                    let neck = center(j + 2).xz();
+                    let tip = center(j + 4).xz();
+                    assert!(tip.length() > r * 0.08);
+                    assert!(neck.distance(tip * 0.26) < 1e-4);
+                    assert!(at(j).distance(at(j + 1)) < at(j + 4).distance(at(j + 5)));
+                    for k in [j, j + 1] {
+                        assert!((at(k).y - grade.dot(at(k).xz())).abs() < 1e-4);
+                        assert_eq!(g.uvs_b[k][0], 0.);
+                        assert!(g.uvs_b[k + 4][0] > 0.);
+                        assert!(g.uvs[k][1] > g.uvs[k + 2][1] && g.uvs[k + 2][1] > g.uvs[k + 4][1]);
+                    }
+                }
+                for tri in g.indices.chunks_exact(3) {
+                    let a = at(tri[0] as usize);
+                    let b = at(tri[1] as usize);
+                    let c = at(tri[2] as usize);
+                    assert!((b - a).cross(c - a).length_squared() > 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wet_stems_share_a_bend_and_stay_rooted_on_a_sloping_bank() {
         let mut observed = [false; 3];
         let mut species = [false; 2];
@@ -1111,7 +1154,7 @@ mod tests {
             let root = Vec3::new(6512.5, 523. - 0.84, 8056.5);
             let mut reference = grass::TileGeometry::default();
             emit_bunch_at(&mut reference, &b, Vec2::ZERO, false);
-            if reference.triangle_count() != 6 {
+            if reference.triangle_count() != 12 {
                 continue;
             }
             tested += 1;
@@ -1125,11 +1168,14 @@ mod tests {
                 let (s, c) = b.bunch_heading().sin_cos();
                 let tangent = (at(1) - at(0)).xz().normalize();
                 assert!(tangent.dot(Vec2::new(s, c)) > 0.999);
-                let core = half(2).xz().length();
+                let core = half(4).xz().length();
                 assert!(core > 0.1);
-                for i in [0, 4, 8] {
+                for i in [0, 6, 12] {
                     assert!(half(i).length() < 0.002, "all sprays share the root");
-                    for j in i..i + 4 {
+                    let middle = half(i + 2).xz();
+                    let tip = half(i + 4).xz();
+                    assert!((middle - 0.24 * tip).length() < 0.002, "stem must bend outwards");
+                    for j in i..i + 6 {
                         let p = at(j);
                         let height = p.y - grade.dot(p.xz());
                         if j < i + 2 {
@@ -1140,7 +1186,7 @@ mod tests {
                         assert!((g.uvs_b[j][0] - (height - 0.84).max(0.)).abs() < 0.002);
                     }
                     if i != 0 {
-                        assert!(half(i + 2).xz().length() > core * 1.59);
+                        assert!(tip.length() > core * 1.59);
                     }
                 }
             }
@@ -1178,7 +1224,12 @@ mod tests {
                 seed,
             };
             emit_bunch(&mut g, &bunch, &map, true);
-            assert_eq!(g.triangle_count(), 4);
+            assert_eq!(g.triangle_count(), 8);
+            assert_eq!(g.positions.len(), 12);
+            assert!(g.indices.iter().all(|&i| (i as usize) < g.positions.len()));
+            for row in g.uvs.chunks_exact(6) {
+                assert!(row[0][1] > row[2][1] && row[2][1] > row[4][1]);
+            }
             assert!(g.positions.iter().flatten().all(|v| v.is_finite()));
             assert!(g.uvs.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
         }
@@ -1188,7 +1239,7 @@ mod tests {
     fn survey_tracks_real_roads_and_wet_banks() {
         let fields = world_quality::built_in();
         assert_eq!(fields.grid(), [625, 625]);
-        assert_eq!(fields.layers(), render::ground_survey::FLOODPLAIN_LAYERS);
+        assert_eq!(fields.layers(), render::ground_survey::SCREE_LAYERS);
         assert_eq!(fields.pixels().len(), 625 * 625 * fields.layers() as usize * 4);
         assert!(fields.channel(3024, 3024, 1, 1) < 0.05);
         assert!(fields.channel(3450, 4420, 2, 2) > 0.42);

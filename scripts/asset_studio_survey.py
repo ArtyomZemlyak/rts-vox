@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # world_survey.encode, little-endian dimensions and sun/apron values
 HEADER = struct.Struct("<8s6I2Q8f")
 LAYERS = {b"RTSVGS05": 14, b"RTSVGS06": 16, b"RTSVGS07": 18,
-          b"RTSVGS08": 22, b"RTSVGS09": 23}
+          b"RTSVGS08": 22, b"RTSVGS09": 23, b"RTSVGS10": 24}
 
 
 def read_build(folder, scene=None):

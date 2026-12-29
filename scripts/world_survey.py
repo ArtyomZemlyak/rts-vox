@@ -22,11 +22,11 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter as blur, map_c
 
 if __package__:
     from .world_files import publish
-    from . import terrain_light, terrain_belt, terrain_horizon, terrain_crags
+    from . import terrain_light, terrain_belt, terrain_horizon, terrain_crags, terrain_scree
     from . import terrain_relief_v6 as relief
 else:
     from world_files import publish
-    import terrain_light, terrain_belt, terrain_horizon, terrain_crags
+    import terrain_light, terrain_belt, terrain_horizon, terrain_crags, terrain_scree
     import terrain_relief_v6 as relief
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,10 +51,11 @@ LAYERS = (
 HORIZON_LAYERS = LAYERS + terrain_horizon.FIELDS
 RETURN_LAYERS = HORIZON_LAYERS + terrain_horizon.RETURN_FIELDS
 RIDGE_LAYERS = RETURN_LAYERS + terrain_crags.FIELDS
-ALL_LAYERS = RIDGE_LAYERS + (("woodland", "seep", "shingle", "sage"),)
+FLOODPLAIN_LAYERS = RIDGE_LAYERS + (("woodland", "seep", "shingle", "sage"),)
+ALL_LAYERS = FLOODPLAIN_LAYERS + (terrain_scree.FIELDS,)
 VERSIONS = {len(LAYERS): b"RTSVGS05", len(HORIZON_LAYERS): b"RTSVGS06",
             len(RETURN_LAYERS): b"RTSVGS07", len(RIDGE_LAYERS): b"RTSVGS08",
-            len(ALL_LAYERS): b"RTSVGS09"}
+            len(FLOODPLAIN_LAYERS): b"RTSVGS09", len(ALL_LAYERS): b"RTSVGS10"}
 NO_APRON = (0., 0., 0., 0.)
 SUNS = ((.42, -2.24), (.19, -2.60))
 EDITABLE = ("grass", "bedrock", "moisture", "wash", "shore", "forest_litter",
@@ -389,6 +390,9 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
                                           PITCH, terrain_belt.rings(height.shape[0]))
         ridge = terrain_crags.decode(quadrants,extra['hinterland'])
     floodplain = extra.get('floodplain')
+    scree = extra.get("scree_transport", False)
+    if scree and floodplain is None:
+        raise ValueError("Scree transport needs the complete floodplain projection")
     if floodplain is not None:
         if quadrants is None:
             raise ValueError("Floodplain layer requires the four ridge quadrants")
@@ -486,7 +490,13 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         parts.append(quadrants)
     if floodplain is not None:
         parts.append(unorm_bytes(floodplain)[None])
-    return np.concatenate(parts)
+    measured = np.concatenate(parts)
+    if not scree:
+        return measured
+    # Derive the new layer from the stored bytes. Re-baking the source
+    # art or switching GPUs cannot desynchronise the two projections.
+    fans = terrain_scree.materials(measured, PITCH)
+    return np.concatenate((measured, unorm_bytes(fans)[None]))
 
 
 def encode(terrain, layers, suns=SUNS, apron=NO_APRON):

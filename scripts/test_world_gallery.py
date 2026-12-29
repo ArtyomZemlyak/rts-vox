@@ -173,7 +173,7 @@ class GalleryTests(unittest.TestCase):
         survey = Path(__file__).resolve().parents[1]/"data/asset-studio/world/range-ground.bin"
         with survey.open("rb") as f:
             header = f.read(64)
-        self.assertEqual(header[:8], b"RTSVGS09")
+        self.assertEqual(header[:8], b"RTSVGS10")
         ge, ga, de, da = struct.unpack_from("<4f", header, 48)
         for key, target, elevation, azimuth in (
             ("suncatch", "suncatch", ge, ga), ("sunlater", "suncatch", de, da),

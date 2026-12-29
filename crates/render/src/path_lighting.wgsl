@@ -202,6 +202,18 @@ fn pt_ground(m: u32, pos: vec3<f32>, n: vec3<f32>, distance_dm: f32) -> PtSurfac
     if survey_layers >= 23u {
         succession = textureSampleLevel(path_survey, path_pbr_sampler, uv, 22, 0.) * field_weight;
     }
+    // The survey stores eroded shoulders and two deposits. Follow the
+    // broad lobe of the visible material here. Individual joints are
+    // smaller than the cone of most secondary rays. Keep the existing
+    // two PBR lookups, using gravel instead of another biome if needed.
+    var shelf = vec4(0.);
+    if survey_layers >= 24u {
+        shelf = textureSampleLevel(path_survey, path_pbr_sampler, uv, 23, 0.)
+            * (field_weight * (1. - land.y));
+    }
+    let blocks = shelf.b * smoothstep(0.44, 0.81, up_y);
+    let silt = shelf.a * (1. - 0.7 * blocks) * smoothstep(0.63, 0.9, up_y);
+    let apron = max(blocks, 0.88 * silt);
     let rock = max(succession.b, smoothstep(0.17, 0.72, plant.g + 1.23 * (1. - up_y)) * (1. - road));
     let forest = max(succession.r, smoothstep(0.18, 0.79, biome.x) * field_weight) * (1. - rock);
     let grass = smoothstep(0.18, 0.74, 0.76 * plant.r + 0.32 * plant.b + 0.19)
@@ -212,6 +224,8 @@ fn pt_ground(m: u32, pos: vec3<f32>, n: vec3<f32>, distance_dm: f32) -> PtSurfac
     var biome_scan: vec4<f32>;
     if road > 0.5 {
         biome_scan = pt_scan(4u, xy, 36., width);
+    } else if apron > max(0.43, 0.68 * max(rock, max(forest, grass))) {
+        biome_scan = pt_scan(4u, xy, 33., width) * vec4(1.12, 0.85, 0.69, 1.);
     } else if max(rock, shore) > max(0.4, max(forest, grass)) {
         if shore > rock {
             biome_scan = pt_scan(3u, xy, 48., width) * vec4(0.72, 0.76, 0.80, 0.75);
@@ -226,7 +240,20 @@ fn pt_ground(m: u32, pos: vec3<f32>, n: vec3<f32>, distance_dm: f32) -> PtSurfac
     } else {
         biome_scan = pt_scan(select(0u, 12u, extended), xy, select(48., 40., extended), width);
     }
-    let influence = max(max(road, shore), max(rock, max(forest, grass)));
+    if max(shelf.x, apron) > 0.001 {
+        // Mean iron staining and fresh fracture under the eroded cover.
+        let coat = mix(vec3(0.71, 0.64, 0.59), vec3(1.13, 0.77, 0.53), land.w);
+        let fresh = smoothstep(0.15, 0.83, shelf.y + 0.095);
+        let split = mix(coat, vec3(1.07, 1.02, 0.95), fresh) * (0.83 + 0.17 * fresh);
+        let face = shelf.x * rock * (1. - apron);
+        let clay = mix(vec3(1.21, 0.96, 0.73), vec3(0.79, 0.65, 0.56), plant.b);
+        let cap = silt * 0.75 * (1. - 0.73 * succession.b);
+        let albedo = biome_scan.rgb * mix(vec3(1.), split, face) * mix(vec3(1.), clay, cap);
+        let polished = biome_scan.w - 0.11 * face * fresh;
+        let rough = mix(polished, mix(0.92, 0.66, plant.b), cap);
+        biome_scan = vec4(albedo, clamp(rough, 0.16, 0.975));
+    }
+    let influence = max(max(road, shore), max(apron, max(rock, max(forest, grass))));
     scan = mix(scan, biome_scan, trust * (0.50 + 0.50 * influence));
     return PtSurface(min(scan.rgb, vec3(0.96)), scan.w, 0., vec3(0.));
 }

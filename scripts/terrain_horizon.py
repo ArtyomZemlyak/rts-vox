@@ -392,7 +392,7 @@ def audit_seams(planes):
     Integer heights are decimetres and light is linear UNORM8. A single
     broken vertex must fail even when the average over the route is fine.
     """
-    if planes.ndim != 4 or planes.shape[0] not in (16,18,22,23) or planes.shape[-1] != 4 or planes.dtype != np.uint8:
+    if planes.ndim != 4 or planes.shape[0] not in (16,18,22,23,24) or planes.shape[-1] != 4 or planes.dtype != np.uint8:
         raise ValueError("Expected a horizon or reflected-light RGBA8 survey")
     nz, nx = planes.shape[1:3]
     rows = terrain_belt.rings(nz) + 1
