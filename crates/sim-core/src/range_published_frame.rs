@@ -452,6 +452,11 @@ impl BlastRange {
         let [physics, navigation] = self.worker_counts();
         copy.set_physics_workers(physics);
         copy.set_navigation_workers(navigation);
+        // Exclusive check-in forks the same world. The original object becomes
+        // the replica, so both ends must continue from its receipt cursor.
+        // Snapshots intentionally omit this transport history. Share the log
+        // only on this in-memory handoff, never the outbox or pending sites.
+        copy.battle.rail_receipts.clone_from(&self.battle.rail_receipts);
         debug_assert_eq!(copy.state_hash(), self.state_hash());
         Ok(copy)
     }
@@ -1320,6 +1325,72 @@ mod tests {
             },
         ];
         BlastRange::with_layout(config, layout).unwrap()
+    }
+
+    #[test]
+    fn rail_sandbox_worker_checkin_keeps_receipt_cursor_without_replaying_orders() {
+        use crate::blast::battle::commands::{Command, Outcome};
+
+        let config =
+            ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.size = [640, 128, 640];
+        layout.ground_level = 16;
+        layout.clear_min = [16, 16];
+        layout.clear_max = [624, 624];
+        layout.blocks.clear();
+        layout.shields.clear();
+        layout.course = None;
+        layout.battle = true;
+        layout.endless_battle = true;
+        layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+        layout.units = [true, false].into_iter().map(|allied| RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied,
+            at: if allied { [100, 16, 100] } else { [540, 16, 540] },
+            weapon: None,
+        }).collect();
+        let mut client = BlastRange::with_layout(config, layout).unwrap();
+        client.start_battle().unwrap();
+        let kind = RangeUnitKind::RailWagon;
+        let at = [320, 16, 320];
+        let order = Command::PlaceSandboxUnit { kind, allied: true, at, yaw: 0 };
+        // A real rejection in the exclusive world, before there is a track.
+        assert_eq!(client.execute_command(order), Outcome::Rejected);
+        client.add_prebuilt_rail_for_test(&[[100, 16, 320], [540, 16, 320]], 1, true).unwrap();
+        let before = client.state_hash();
+        let mut worker = client.fork_for_worker().unwrap();
+        assert_eq!(worker.state_hash(), before);
+        worker.enable_client_outbox(false);
+        client.resume_client_replica(1);
+        assert!(client.take_client_outbox().is_empty());
+
+        // Even an identical order in the pre-click frame cannot settle this
+        // new request. Paused publication does not advance the tick.
+        let mut frame = PublishedSimFrame::new();
+        worker.export_published_frame_for_epoch(1, &mut frame);
+        assert_eq!(client.execute_command(order), Outcome::Applied);
+        let sent = client.take_client_outbox();
+        assert_eq!(sent.len(), 1);
+        client.apply_published_frame(&mut frame);
+        assert_eq!(client.battle.pending_rail_sites.len(), 1);
+        assert_eq!(client.rail_placement_failure(), None);
+        assert!(client.take_client_outbox().is_empty());
+
+        // A newly occupied berth rejects the second order. Without the
+        // handoff the worker emits sequence 1 again and the site stays stuck.
+        worker.place_sandbox_unit(RangeUnitKind::RailLoader, true, at, 0).unwrap();
+        assert_eq!(worker.execute_command(sent[0]), Outcome::Rejected);
+        worker.export_published_frame_for_epoch(1, &mut frame);
+        client.apply_published_frame(&mut frame);
+        assert!(client.battle.pending_rail_sites.is_empty());
+        let failure = client.rail_placement_failure().expect("new rejection");
+        assert_eq!((failure.0, failure.1), (2, kind));
+        assert!(client.take_client_outbox().is_empty());
+        worker.export_published_frame_for_epoch(1, &mut frame);
+        client.apply_published_frame(&mut frame);
+        assert_eq!(client.rail_placement_failure(), Some(failure));
     }
 
     #[test]
