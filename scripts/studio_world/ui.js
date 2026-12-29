@@ -222,6 +222,22 @@
   function needsUnloadWarning(log,tank,draft,gesture) {
     return !!(log.dirty || tank.changed || draft || gesture);
   }
+  function fordCommand(p,values) {
+    if (values.some(v=>!v.trim())) return {error:"Заполните четыре координаты. Например, 92,7 м — это 927 дм."};
+    const dm=[];
+    for (const [i,value] of values.entries()) {
+      const part=/^(\d+)(?:[.,](\d))?$/.exec(value.trim());
+      if (!part) return {error:"Введите целые метры или одну цифру после запятой."};
+      const n=Number(part[1])*10+Number(part[2]||0), limit=p.size[i%2===0?0:2];
+      if (!numeric(n,0,limit-1)) return {error:"Координата "+(i%2===0?"X":"Z")+" должна быть от 0 до "+metres(limit-1)+" м."};
+      dm.push(n);
+    }
+    const [x,z,u,v]=dm;
+    if (x===u && z===v) return {error:"Выберите разные точки на противоположных берегах."};
+    const target=/^out\/map(?:-next(?:-\d+)?)?$/.test(p.mapTarget)?p.mapTarget:"out/map";
+    const out=/^out\/ford-check(?:-next(?:-\d+)?)?$/.test(p.fordTarget)?p.fordTarget:"out/ford-check";
+    return {text:'python scripts/asset-studio.py world ford "'+target+'" --from '+x+' '+z+' --to '+u+' '+v+' --out "'+out+'"'};
+  }
   function buildCommand(p,tank=tankStart(p)) {
     const example=p.buildExample;
     if (typeof example==="string" && example.includes("__PLAN__"))
@@ -1232,6 +1248,17 @@
     resetNoticeCopy=copy("copyNotice","command");
     resetBuildCopy=copy("copyBuild","buildCode");
     copy("copyVerify","verifyCode");
+    const resetFordCopy=copy("copyFord","fordCode");
+    const fordFields=[el("fordX"),el("fordZ"),el("fordEndX"),el("fordEndZ")];
+    function updateFord() {
+      resetFordCopy();
+      const cmd=fordCommand(p,fordFields.map(field=>field.value));
+      el("fordFeedback").textContent=cmd.error||"Команда готова. Обе машины получат один и тот же маршрут.";
+      el("fordCode").textContent=cmd.text||"";
+      el("fordCode").hidden=el("copyFord").disabled=!cmd.text;
+    }
+    for (const field of fordFields) field.addEventListener("input",updateFord);
+    updateFord();
     el("fileStatus").onclick=el("buildGuide").onclick=()=>help("filesGuide");
     el("help").onclick=()=>help();
     el("closeHelp").onclick=()=>sheet.close();
@@ -1330,6 +1357,6 @@
     updateScale();
     return {plan:log.plan};
   }
-  if (typeof module==="object" && module.exports) module.exports={history,writePlan,readPlan,validate,validCommand,maxY,buildCommand,tankStart,needsUnloadWarning,cardText,matches,dims,waterEstimate,pathLength};
+  if (typeof module==="object" && module.exports) module.exports={history,writePlan,readPlan,validate,validCommand,maxY,buildCommand,fordCommand,tankStart,needsUnloadWarning,cardText,matches,dims,waterEstimate,pathLength};
   else root.StudioWorldUI={mount};
 })(typeof window==="object" ? window : globalThis);

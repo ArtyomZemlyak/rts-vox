@@ -41,17 +41,19 @@ class NativeStudioCapture(unittest.TestCase):
         self.plan = self.folder / "plan.json"
         self.plan.write_text(json.dumps(dict(schema=cli.maps.SCHEMA, source="src", commands=[])))
         self.zones = 0
+        self.water = 0
         self.record()
         self.mock = self.enterContext(patch.object(cap, "run_capture", side_effect=self.child))
         self.native = self.enterContext(patch.object(cli, "run", side_effect=self.tools))
         self.enterContext(patch.object(cli, "validate_files", return_value=dict(
             survey_sha256=cli.world_proof.fingerprint(self.survey))))
         self.enterContext(patch.dict(os.environ, RTS_VOX_CAPTURE_FPS="90",
-                                    RTS_VOX_CAPTURE_WORKERS="2", RTS_VOX_WORLD_CAMERA="stale"))
+                                    RTS_VOX_CAPTURE_WORKERS="2", RTS_VOX_WORLD_CAMERA="stale",
+                                    RTS_VOX_WORLD_INSPECT="1"))
         self.change = lambda data: data
 
     def record(self):
-        recipe = dict(schema="studio-export/1", owners=int(self.kit.is_file()), commands=0,
+        recipe = dict(schema="studio-export/1", water=self.water, owners=int(self.kit.is_file()), commands=0,
                       source="src", state="0123456789abcdef", files=cli.file_hashes(self.folder),
                       survey=cli.world_proof.fingerprint(self.survey))
         (self.folder / "world.json").write_text(json.dumps(recipe))
@@ -80,6 +82,7 @@ class NativeStudioCapture(unittest.TestCase):
             self.assertEqual(opt(name), "1")
         self.assertEqual(env["RAYON_NUM_THREADS"], "1")
         self.assertEqual(env["RTS_VOX_CAPTURE_VERIFY_STATE"], "1")
+        self.assertNotIn("RTS_VOX_WORLD_INSPECT", env)
         lines = [f"Loaded ground survey 0000000000001a4f [128, 96] from {self.survey}"]
         if self.kit.is_file():
             self.assertEqual(opt("--world-kit"), str(self.kit))
@@ -91,6 +94,8 @@ class NativeStudioCapture(unittest.TestCase):
         views = env.get("RTS_VOX_WORLD_CAMERA", "").count("|")+1
         for i in range(views):
             lines.append(f"TERRAIN_FRAME index={i} origin=0,0,0 high=256 ready=true distant=1 quality=3")
+            state = "regions=3 publication=Optical(true)" if self.water else "regions=0 publication=Dry"
+            lines.append(f"WATER_FRAME index={i} generation=42 {state}")
             image = Image.new("RGB", tuple(map(int, opt("--window").split(","))))
             image.save(Path(opt("--capture")) / f"{i:04}.png")
         lines.append(f"CAPTURE complete: {views} images")
@@ -113,6 +118,7 @@ class NativeStudioCapture(unittest.TestCase):
         self.assertIsNone(proof["kit_manifest_sha256"])
         self.assertIsNone(proof["path_dispatch"])
         self.assertEqual(proof["frames"][0]["file"], "overview.png")
+        self.assertEqual(proof["frames"][0]["water"]["publication"], "Dry")
         self.assertEqual(proof["verified_state"], "0123456789abcdef")
         self.assertEqual(self.native.call_count, 2)
         with self.assertRaises(SystemExit):
@@ -120,7 +126,16 @@ class NativeStudioCapture(unittest.TestCase):
         self.mock.assert_called_once()
         self.assertEqual(json.loads((self.out / "capture.json").read_bytes()), proof)
 
+    def test_old_runtime_must_be_explicit_and_cannot_certify_water(self):
+        self.change = lambda log: "\n".join(row for row in log.splitlines()
+                                            if not row.startswith("WATER_FRAME"))
+        with self.assertRaises(SystemExit):
+            self.capture()
+        self.out = self.root / "legacy"
+        self.assertIsNone(self.capture("--allow-old-water-log")["frames"][0]["water"])
+
     def test_two_verified_views_and_actual_zone(self):
+        self.water = 100
         self.add_kit()
         self.zones = 2
         proof = self.capture("--zone", "2", "--path-tracing", "--size", "960,540", "--look", "dusk",
@@ -132,6 +147,7 @@ class NativeStudioCapture(unittest.TestCase):
         self.assertEqual(proof["kit_manifest_sha256"], cli.world_proof.fingerprint(self.kit))
         for i, row in enumerate(proof["frames"]):
             self.assertEqual(row["terrain"]["index"], str(i))
+            self.assertEqual(row["water"], dict(index=i, generation=42, regions=3, publication="Optical(true)"))
             self.assertEqual(row["file"], f"view-{i+1:02d}.png")
             self.assertEqual(row["image_sha256"], cli.world_proof.fingerprint(self.out / row["file"]))
         self.assertEqual(len(proof["frames"]), 2)

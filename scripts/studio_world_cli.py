@@ -218,6 +218,16 @@ def packed(layers):
                 blocks=rows, focus=focus(p, rows, base))
 
 
+def free_target(name):
+    target = name
+    serial = 1
+    while (ROOT / target).exists() or (ROOT / target).is_symlink():
+        suffix = "" if serial == 1 else f"-{serial}"
+        target = f"{name}-next{suffix}"
+        serial += 1
+    return target
+
+
 def examples(args):
     """Commands for the checkout root. Keep machine-specific paths out of shared HTML."""
     pieces = ["python scripts/asset-studio.py world build \"__PLAN__\""]
@@ -234,15 +244,10 @@ def examples(args):
         if not re.fullmatch(r"[\w. /()\-]+", relative) or "__PLAN__" in relative:
             return {}
         pieces.append(f'--{option} "{relative}"')
-    target = "out/map"
-    if (ROOT / target).exists():
-        target = "out/map-next"
-        serial = 2
-        while (ROOT / target).exists():
-            target = f"out/map-next-{serial}"
-            serial += 1
+    target = free_target("out/map")
     pieces.append(f'--out "{target}"')
-    return dict(buildExample=" ".join(pieces),
+    return dict(mapTarget=target, fordTarget=free_target("out/ford-check"),
+                buildExample=" ".join(pieces),
                 verifyExample=f'python scripts/asset-studio.py world verify "{target}"')
 
 
@@ -506,19 +511,20 @@ def capture(args, checker, sampler):
     out.mkdir(parents=True)
     proof = world_capture.capture_scene(
         scene, exe, out, args.look, route, args.size, survey=survey,
-        zone=args.zone, world_kit=kit, studio=True, path_tracing=args.path_tracing)
+        zone=args.zone, world_kit=kit, studio=True, path_tracing=args.path_tracing,
+        expect_water=record.get("water", 0) > 0, allow_old_water_log=args.allow_old_water_log)
     if (before != fingerprint(manifest) or binary != fingerprint(exe)
             or file_hashes(folder) != record["files"]):
         raise ValueError("Published map or native client changed during capture")
     frames = []
-    for (name, camera), terrain in zip(route.items(), proof["terrain"], strict=True):
+    for (name, camera), terrain, water in zip(route.items(), proof["terrain"], proof["water"], strict=True):
         path = out / f"{name}.png"
         with Image.open(path) as frame:
             if frame.format != "PNG" or frame.size != (w, h):
                 raise ValueError(f"Wrong image type or size in {path}")
             frame.verify()
         frames.append(dict(file=path.name, image_sha256=fingerprint(path),
-                           camera=camera, terrain=terrain))
+                           camera=camera, terrain=terrain, water=water))
     log = out / "capture.log"
     result = dict(schema="world-capture/1", world_sha256=before,
                   scene_sha256=record["files"]["scene.ron"], plan_sha256=record["files"]["plan.json"],
@@ -550,6 +556,8 @@ def main(argv=None):
             sub.add_argument("--look", choices=tuple(world_proof.LOOKS), default="golden")
             sub.add_argument("--zone", type=int, help="optional 1-based native map zone")
             sub.add_argument("--path-tracing", action="store_true")
+            sub.add_argument("--allow-old-water-log", action="store_true",
+                             help="accept older clients with no WATER_FRAME markers and record water as unverified")
             sub.add_argument("--exe", type=Path, default=world_capture.EXE)
         if name == "new":
             sub.add_argument("--side", type=int, default=2048, help="side in dm, multiple of 32")

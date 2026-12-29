@@ -188,7 +188,12 @@ dialog li{padding-left:2px;margin-bottom:6px}
 dialog li::marker{color:var(--key)}
 #chapters{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;padding:3px;background:var(--well);border-radius:8px}
 #chapters button{font-size:13px;white-space:normal;padding-inline:4px}
-.example{display:block;white-space:pre-wrap;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:9px 11px}
+.fordPoints{display:grid;grid-template-columns:auto repeat(2,minmax(0,1fr));gap:7px 12px;align-items:center;margin:10px 0}
+.fordPoints label{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.fordPoints input{min-width:0;width:100%;font-variant-numeric:tabular-nums}
+#filesGuide summary{cursor:pointer;color:var(--key)}
+.example[hidden]{display:none}
+.example{display:block;overflow-wrap:anywhere;white-space:pre-wrap;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:9px 11px}
 .inlineActions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0 0}
 .inlineActions button{font-size:12px;min-height:28px;padding:4px 8px;color:#c3d5df}
 .inlineActions button svg{width:15px;height:15px}

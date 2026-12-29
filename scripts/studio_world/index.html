@@ -197,6 +197,26 @@
     <code class="example" id="verifyCode">python scripts/asset-studio.py world verify "out/map"</code>
     <div class="inlineActions"><button class="edge" id="copyVerify"><svg><use href="#i-copy"/></svg>Копировать проверку</button></div>
     <p id="budgetGuide"></p>
+    <h3>4. Проверьте брод в симуляции</h3>
+    <p>Выберите две сухие точки по разные стороны воды. Запишите X и Z из строки внизу карты.
+      Введите метры с шагом 0,1 м. Команда переведёт их в дециметры.</p>
+    <div class="fordPoints">
+      <strong>Старт</strong>
+      <label>X, м <input id="fordX" inputmode="decimal" maxlength="12" aria-label="Старт X, м"></label>
+      <label>Z, м <input id="fordZ" inputmode="decimal" maxlength="12" aria-label="Старт Z, м"></label>
+      <strong>Финиш</strong>
+      <label>X, м <input id="fordEndX" inputmode="decimal" maxlength="12" aria-label="Финиш X, м"></label>
+      <label>Z, м <input id="fordEndZ" inputmode="decimal" maxlength="12" aria-label="Финиш Z, м"></label>
+    </div>
+    <p id="fordFeedback" role="status"></p>
+    <code class="example" id="fordCode" hidden></code>
+    <div class="inlineActions"><button type="button" class="edge" id="copyFord" disabled><svg><use href="#i-copy"/></svg>Копировать команду проезда</button></div>
+    <p>Выполните команду из корня проекта. Сверьте папку карты и укажите свободную папку отчёта вне карты.
+      Откройте полученный <code>index.html</code>, чтобы изучить проезды танка и шагохода, сохранение в воде и путь после загрузки.</p>
+    <details><summary>Если не найден ford-contact</summary>
+      <p>Один раз соберите инструмент из корня проекта, затем повторите проверку брода.</p>
+      <code class="example">cargo build --profile sim-test -j1 -p sim-cli --features foundry --example ford-contact</code>
+    </details>
   </section>
 </dialog>
 <!--SCRIPTS-->

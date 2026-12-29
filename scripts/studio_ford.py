@@ -206,6 +206,24 @@ def _bind(folder, scene_sha256):
     receipt.write_bytes(f"{raw} scene_sha256={scene_sha256} csv_sha256={csv} wet_sha256={wet}\n".encode("ascii"))
 
 
+def launch_hint(folder, root, record):
+    """Offer text for PowerShell, never a machine-specific path or executable link."""
+    path = folder.resolve()
+    relative = path.relative_to(root).as_posix() if path.is_relative_to(root) else ""
+    if relative in ("", ".") or not re.fullmatch(r"[\w. /()\-]+", relative):
+        relative = "out/map"
+        note = "Это пример. Замените out/map путём к папке карты с world.json."
+    else:
+        note = "Если карту перенесли, замените путь в команде папкой с world.json."
+    if "source/spawn.json" in record["files"] or record.get("zones", 0):
+        mode = "Карта откроется с управлением машиной на старте карты. Приказ проезда задайте в игре."
+    elif record.get("zones") == 0:
+        mode = "Карта откроется в обзоре. Для управления танком выберите его старт в редакторе и соберите карту заново."
+    else:
+        mode = "При запуске игра использует настройки старта самой карты."
+    return f"./scripts/play-range.ps1 -WorldFolder '{relative}'", note, mode
+
+
 def prove(folder, out, record, meta, overview, paths, vehicle, ticks, probe, run):
     files = record["files"]
     scene = folder / "scene.ron"
@@ -246,7 +264,9 @@ def prove(folder, out, record, meta, overview, paths, vehicle, ticks, probe, run
         (stage / "report.json").write_text(report+"\n", encoding="utf8")
         template = (scripts / "studio_world/ford.html").read_text(encoding="utf8")
         page = template.replace("/*PROOF*/{}", report.replace("<", "\\u003c"))
-        (stage / "index.html").write_text(page.replace("__RELIEF__", overview), encoding="utf8")
+        command, note, mode = launch_hint(folder, scripts.parent, record)
+        page = page.replace("__RELIEF__", overview).replace("__MAP_NOTE__", note).replace("__MAP_MODE__", mode)
+        (stage / "index.html").write_text(page.replace("__MAP_COMMAND__", command), encoding="utf8")
         if out.exists() or out.is_symlink():
             raise ValueError("Ford output already exists")
         stage.rename(out)

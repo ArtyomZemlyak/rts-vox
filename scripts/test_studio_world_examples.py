@@ -12,13 +12,15 @@ class Examples(unittest.TestCase):
     def test_history_with_spaced_paths_and_reserved_destinations(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            for name in ("map", "map-next"):
+            for name in ("map", "map-next", "ford-check"):
                 (root / "out" / name).mkdir(parents=True)
             with patch.object(studio, "ROOT", root):
                 args = SimpleNamespace(scene=root / "out/map/scene.ron",
                                        owners=root / "data/Все сборки.json",
                                        base=root / "data/Мир 2.ron")
                 hints = studio.examples(args)
+                self.assertEqual(hints["mapTarget"], "out/map-next-2")
+                self.assertEqual(hints["fordTarget"], "out/ford-check-next")
                 command = hints["buildExample"]
                 self.assertEqual(command.count("__PLAN__"), 1)
                 for flag in ['--scene "out/map/scene.ron"', '--base "data/Мир 2.ron"',

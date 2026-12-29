@@ -174,7 +174,31 @@ def _kit_loaded(data, stamp):
         raise ValueError("Native capture did not confirm the requested world-kit before the first frame")
 
 
-def _studio_frames(data, views, survey, paths):
+def _studio_water(lines, frames, complete, *, expect_water, allow_old_water_log):
+    """Only the paused Studio route has one optical mode and one generation."""
+    markers = [i for i, line in enumerate(lines) if line.startswith("WATER_FRAME")]
+    if not markers and allow_old_water_log:
+        return [None] * len(frames)
+    if len(markers) != len(frames):
+        raise ValueError("Expected one WATER_FRAME per view. Rebuild blast for water evidence.")
+    water = []
+    for i, at in enumerate(markers):
+        end = frames[i+1] if i+1 < len(frames) else complete
+        match = re.fullmatch(
+            rf"WATER_FRAME index={i} generation=([0-9]{{1,20}}) regions=([0-9]{{1,20}}) "
+            r"publication=(Dry|Optical\(true\))", lines[at])
+        if not match or not frames[i] < at < end:
+            raise ValueError(f"Missing or unready WATER_FRAME for view {i}")
+        generation, regions = map(int, match.group(1, 2))
+        wet = match[3] == "Optical(true)"
+        if (wet != bool(regions) or (expect_water and not wet)
+                or (water and water[0]["generation"] != generation)):
+            raise ValueError(f"Inconsistent WATER_FRAME for view {i}")
+        water.append(dict(index=i, generation=generation, regions=regions, publication=match[3]))
+    return water
+
+
+def _studio_frames(data, views, survey, paths, *, expect_water=False, allow_old_water_log=False):
     """Match the exact validated grid and path before accepting streamed shots."""
     if __package__:
         from .asset_studio_survey import HEADER, LAYERS
@@ -209,14 +233,17 @@ def _studio_frames(data, views, survey, paths):
                 or values.get("quality") not in ({"2", "3"} if magic == b"RTSVGS10" else {"1", "2", "3"})):
             raise ValueError(f"Missing native survey surface for frame {i}")
         terrain.append(values)
-    return dict(terrain=terrain, path_dispatch=dispatch, ground_key=f"{key:016x}")
+    water = _studio_water(lines, frames, complete[0], expect_water=expect_water,
+                          allow_old_water_log=allow_old_water_log)
+    return dict(terrain=terrain, water=water, path_dispatch=dispatch, ground_key=f"{key:016x}")
 
 
 def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                   zone=1, meter=None, survey=None, interval=None, aa="spatial",
                   battle_frames=None, materials=None, water_contact=None,
                   load_snapshot=False, geo_tier=0, replay=None, geo_slice="all",
-                  path_tracing=False, linear=False, world_kit=None, studio=False):
+                  path_tracing=False, linear=False, world_kit=None, studio=False,
+                  expect_water=False, allow_old_water_log=False):
     """Run one native load per light rig and verify every new PNG.
 
     With load_snapshot the path is a physical save. It owns its layout,
@@ -364,7 +391,8 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
                 if sha256(world_kit.read_bytes()).hexdigest() != kit_stamp:
                     raise ValueError("World-kit manifest changed during capture")
             if studio:
-                evidence = _studio_frames(data, len(route), survey, path_tracing)
+                evidence = _studio_frames(data, len(route), survey, path_tracing,
+                                          expect_water=expect_water, allow_old_water_log=allow_old_water_log)
             elif path_tracing:
                 path_evidence(data, len(route))
         except ValueError as exc:

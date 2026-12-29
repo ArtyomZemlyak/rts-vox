@@ -1,8 +1,18 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), path=require("node:path");
-const {buildCommand,tankStart,needsUnloadWarning,history,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
+const {buildCommand,fordCommand,tankStart,needsUnloadWarning,history,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
 const read=name=>fs.readFileSync(path.join(__dirname,name),"utf8");
+
+test("ford coordinates use metres, exact dm and separate destinations",()=>{
+  const p={size:[2048,256,1536],mapTarget:"out/map-next-2",fordTarget:"out/ford-check-next"};
+  const values=["48","72.0","48,0","92,7"];
+  assert.equal(fordCommand(p,values).text,
+    'python scripts/asset-studio.py world ford "out/map-next-2" --from 480 720 --to 480 927 --out "out/ford-check-next"');
+  for (const z of ["","-1","153,6","1e2","72","0.01","5;exit"])
+    assert.ok(fordCommand(p,["48","72","48",z]).error,z);
+  assert.match(fordCommand({...p,mapTarget:"bad;exit"},values).text,/ford "out\/map"/);
+});
 
 test("generated build command keeps the current scene, owners, base and output verbatim",()=>{
   const prefix='python scripts/asset-studio.py world build "';

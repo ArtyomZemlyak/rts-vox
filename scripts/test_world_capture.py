@@ -17,6 +17,30 @@ class CaptureTest(unittest.TestCase):
         self.addCleanup(tree.cleanup)
         self.log = Path(tree.name) / "capture.log"
 
+    def test_paused_studio_water_requires_ordered_complete_publications(self):
+        wet = "WATER_FRAME index=0 generation=7 regions=2 publication=Optical(true)"
+        last = wet.replace("index=0", "index=1")
+        dry = last.replace("regions=2 publication=Optical(true)", "regions=0 publication=Dry")
+        for bad in ["", dry, last.replace("=7", "=8"), last.replace("=2", "=0"),
+                    last.replace("true", "false"), last.replace("Optical(true)", "Legacy"),
+                    last.replace("Optical(true)", "Building(2)"), wet, last+" regions=2"]:
+            with self.subTest(marker=bad), self.assertRaises(ValueError):
+                capture._studio_water(["t", wet, "t", bad], [0, 2], 4,
+                                      expect_water=True, allow_old_water_log=True)
+        for lines in [["t", wet, last, "t"], ["t", wet, "t", last, last]]:
+            with self.assertRaises(ValueError):
+                capture._studio_water(lines, [0, 3] if len(lines) == 4 else [0, 2], len(lines),
+                                      expect_water=True, allow_old_water_log=False)
+
+    def test_inspection_and_live_evidence_are_independent_of_studio_water(self):
+        lines = []
+        for i, mode in enumerate(["Optical(true)", "Legacy", "Optical(true)"]):
+            lines.extend([f"TERRAIN_FRAME index={i} ready=true",
+                          f"WATER_FRAME index={i} generation=3 regions=1 publication={mode}"])
+        self.assertEqual(capture.control_evidence("\n".join(lines + ["CAPTURE complete: 3 images"]), 3), 3)
+        self.assertEqual(capture.control_evidence(
+            "TERRAIN_FRAME index=0 ready=true\nCAPTURE complete: 1 images", 1), 1)
+
     def run_child(self, code, timeout=5):
         # On Windows sys.executable in a venv can be a redirector that
         # spawns a second process holding stdout, unlike the native client.

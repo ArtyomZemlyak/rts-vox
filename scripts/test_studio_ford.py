@@ -84,6 +84,19 @@ class TestFord(unittest.TestCase):
         args.ticks = 0
         self.assertRaises(ValueError, ford.routes, args)
 
+    def test_portable_launch_text_uses_the_map_and_its_own_start(self):
+        root = self.root.resolve()
+        record = dict(zones=0, files={})
+        command, note, mode = ford.launch_hint(root / "out/Моя карта", root, record)
+        self.assertEqual(command, "./scripts/play-range.ps1 -WorldFolder 'out/Моя карта'")
+        self.assertIn("обзоре", mode)
+        for item in (root.parent / "outside", root / "x;exit", root / "a'b", root / "<tag>"):
+            command, note, _ = ford.launch_hint(item, root, record)
+            self.assertTrue(command.endswith("'out/map'"))
+            self.assertIn("пример", note)
+        for record in [dict(files={"source/spawn.json":"hash"}, zones=0), dict(files={}, zones=1)]:
+            self.assertIn("управлением", ford.launch_hint(root / "map", root, record)[2])
+
     def test_release_only_complete_matching_reports(self):
         src, out = self.root / "map", self.root / "report"
         (src / "surface").mkdir(parents=True)
@@ -125,6 +138,11 @@ class TestFord(unittest.TestCase):
         self.assertIn(summary["probe_sha256"], page)
         self.assertNotIn("__RELIEF__", page)
         self.assertNotIn("/*PROOF*/", page)
+        self.assertNotIn(str(src), page)
+        self.assertNotIn("__MAP_", page)
+        self.assertIn("Проиграть запись", page)
+        self.assertIn("./scripts/play-range.ps1 -WorldFolder", page)
+        self.assertNotIn("href=", page)
 
     def test_binding(self):
         for name in ("verified.txt", "contact.csv", "wet.bin"):
