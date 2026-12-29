@@ -16,7 +16,7 @@ pub(super) use skin::{readability, ReadableInk};
 #[derive(Resource, Default)]
 pub struct MenuTarget {
     image: Handle<Image>,
-    original: Option<RenderTarget>,
+    pub(super) original: Option<RenderTarget>,
 }
 pub fn setup_menu_target(commands: &mut Commands, images: &mut Assets<Image>) {
     let image = images.add(Image::new_target_texture(
@@ -39,9 +39,18 @@ pub(super) enum Page {
     Settings,
     Help,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trial {
+    Contacts,
+    Skirmish,
+    Survey,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Destination {
     Range,
+    Trial(Trial),
+    Rail,
     Battle,
     CommanderBattle,
     CommanderSpectate,
@@ -54,6 +63,8 @@ impl Destination {
     fn command(self) -> panel::Action {
         match self {
             Self::Range => panel::Action::RangeMode,
+            Self::Trial(trial) => panel::Action::Trial(trial),
+            Self::Rail => panel::Action::Skirmish(28),
             Self::Battle => panel::Action::BattleWorld,
             Self::CommanderBattle => panel::Action::BattleCommanders,
             Self::CommanderSpectate => panel::Action::BattleCommandersAuto,
@@ -185,6 +196,7 @@ pub struct Menu {
     lab_command: Option<laboratory::LabAction>,
     notice: String,
     battle_setup: BattleSetup,
+    trials: bool,
     focus: usize,
 }
 impl Menu {
@@ -200,8 +212,17 @@ impl Menu {
             lab_command: None,
             notice: String::new(),
             battle_setup: BattleSetup::default(),
+            trials: false,
             focus: if open { 1 } else { 0 },
         }
+    }
+    fn items(&self) -> &'static [(Action, &'static str, &'static str)] {
+        if self.trials { &skin::TRIALS } else { &skin::ITEMS }
+    }
+    fn show_trials(&mut self) {
+        self.trials = true;
+        self.focus = 0;
+        self.notice.clear();
     }
     pub(super) fn signal_key(&self) -> u8 {
         self.page as u8
@@ -215,6 +236,10 @@ impl Menu {
             self = Self::new(true);
             self.page = match page {
                 "home" => Page::Home,
+                "trials" => {
+                    self.show_trials();
+                    Page::Home
+                }
                 "room" => Page::BattleRoom,
                 "help" => Page::Help,
                 "settings" => Page::Settings,
@@ -241,6 +266,7 @@ impl Menu {
             self.scale_before = scale;
         }
         self.page = Page::Home;
+        self.trials = false;
         self.focus = usize::from(!self.has_session);
         self.notice.clear();
         scene.paused = true;
@@ -251,6 +277,7 @@ impl Menu {
             return;
         }
         self.page = Page::Session;
+        self.trials = false;
         scene.paused = self.paused_before;
         scene.acc = 0.0;
         scene.skip_delta = true;
@@ -298,6 +325,7 @@ pub fn can_scroll(menu: Option<Res<Menu>>) -> bool {
 pub enum Action {
     Menu,
     Resume,
+    Trials,
     Start(Destination),
     StartPreparedBattle,
     RoomPosition,
@@ -353,7 +381,7 @@ pub(super) struct RoomSpawnTag(bool);
 pub fn input(
     mut menu: ResMut<Menu>,
     mut scene: ResMut<Scene>,
-    edit: Res<Workshop>,
+    mut edit: ResMut<Workshop>,
     mut knobs: ResMut<knobs::Overrides>,
     mut lab: ResMut<laboratory::Laboratory>,
     mut pilot: ResMut<pilot::Pilot>,
@@ -365,10 +393,13 @@ pub fn input(
     all_buttons: Query<(&Action, &Interaction)>,
     mut cursors: Query<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
-    (catalog, mut mood, rail_planner): (
+    (catalog, mut mood, rail_planner, mut mining, mut geo, mut panel): (
         Option<Res<construction::Catalog>>,
         Option<ResMut<render::world_light::Mood>>,
         Option<Res<rail::RailPlanner>>,
+        Option<ResMut<mining_regions::ToolState>>,
+        Option<ResMut<geo_scan::GeoScanState>>,
+        Option<ResMut<panel::Panel>>,
     ),
 ) {
     menu.panel_command = None;
@@ -411,8 +442,8 @@ pub fn input(
     if menu.page == Page::Home {
         for (action, interaction) in &buttons {
             if *interaction == Interaction::Hovered {
-                if let Some(index) = skin::ITEMS.iter().position(|(a, _, _)| a == action) {
-                    if index > 0 || menu.has_session {
+                if let Some(index) = menu.items().iter().position(|(a, _, _)| a == action) {
+                    if index > 0 || menu.trials || menu.has_session {
                         menu.focus = index;
                     }
                 }
@@ -426,10 +457,14 @@ pub fn input(
             0
         };
         if direction != 0 {
-            menu.focus = skin::step_focus(menu.focus, direction, menu.has_session);
+            menu.focus = if menu.trials {
+                (menu.focus as i32 + direction).rem_euclid(skin::TRIALS.len() as i32) as usize
+            } else {
+                skin::step_focus(menu.focus, direction, menu.has_session)
+            };
         }
         if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
-            action = Some(skin::ITEMS[menu.focus].0);
+            action = Some(menu.items()[menu.focus].0);
         }
     }
     if keys.just_pressed(KeyCode::F10) {
@@ -441,6 +476,7 @@ pub fn input(
     }
     if keys.just_pressed(KeyCode::Escape) && action.is_none() {
         action = match menu.page {
+            Page::Home if menu.trials => Some(Action::Back),
             Page::Home => menu.has_session.then_some(Action::Resume),
             Page::Settings if knobs.editing.is_some() => None,
             Page::Settings | Page::Help | Page::BattleRoom => Some(Action::Back),
@@ -451,6 +487,33 @@ pub fn input(
             }
             Page::Session if catalog.as_ref().is_some_and(|c| c.placing()) || rail_planner.as_ref().is_some_and(|r| r.active) => None,
             Page::Session if pilot.active() || lab.escape_cancels_edit() => None,
+            // The menu sees Escape before scene tools. Consume it here when
+            // cancelling a target, including frames where world input skips.
+            Page::Session if !lab.active() && !edit.editing && scene.sim.battle_mode() => {
+                keys.clear_just_pressed(KeyCode::Escape);
+                // Do not turn a cancelled placement into a selection or order.
+                mouse.reset(MouseButton::Left);
+                mouse.reset(MouseButton::Right);
+                if let Some(tool) = mining.as_deref_mut().filter(|t| t.active_tool) {
+                    tool.cancel_tool();
+                    scene.notice = "Разметка участка отменена".into();
+                    None
+                } else if let Some(beacon) = geo.as_deref_mut().filter(|g| g.placing_beacon) {
+                    beacon.cancel_placing();
+                    scene.notice = "Сброс сейсмомаяка отменён".into();
+                    None
+                } else if let Some(p) = panel.as_deref_mut().filter(|p| p.ground_move || p.ground_patrol) {
+                    p.ground_move = false;
+                    p.ground_patrol = false;
+                    scene.notice.clear();
+                    None
+                } else if edit.rmb_drag_start.is_some() {
+                    edit.clear_rmb_drag();
+                    None
+                } else {
+                    Some(Action::Menu)
+                }
+            }
             Page::Session => Some(Action::Menu),
         };
     }
@@ -472,6 +535,7 @@ pub fn input(
                 knobs.editing = None;
                 menu.resume(&mut scene, &mut scale);
             }
+            Action::Trials => menu.show_trials(),
             Action::Start(destination) => {
                 if destination == Destination::Battle {
                     menu.page = Page::BattleRoom;
@@ -546,6 +610,10 @@ pub fn input(
             Action::Help => menu.page = Page::Help,
             Action::Back => {
                 menu.page = Page::Home;
+                if menu.trials {
+                    menu.trials = false;
+                    menu.focus = skin::ITEMS.iter().position(|item| item.0 == Action::Trials).unwrap();
+                }
                 knobs.open = false;
                 knobs.editing = None;
             }
@@ -574,6 +642,7 @@ pub fn input(
             menu.launching = Some((scene.generation, menu.has_session));
             menu.panel_command = Some(destination.command());
             menu.page = Page::Session;
+            menu.trials = false;
             menu.has_session = true;
             scene.paused = menu.paused_before;
             scene.acc = 0.0;
@@ -1991,6 +2060,87 @@ mod tests {
         }
     }
     #[test]
+    fn escape_cancels_one_session_tool_without_click_through_and_f10_still_pauses() {
+        use bevy::ecs::system::RunSystemOnce;
+        use KeyCode::{Escape, F10};
+        use MouseButton::{Left, Middle, Right};
+        let mut app = app(false);
+        let w = app.world_mut();
+        w.init_resource::<mining_regions::ToolState>();
+        w.init_resource::<geo_scan::GeoScanState>();
+        w.init_resource::<rail::RailPlanner>();
+        w.resource_mut::<Scene>().sim.layout.as_mut().unwrap().battle = true;
+        w.resource_mut::<Scene>().paused = false;
+        let press = |world: &mut World, keys: &[KeyCode]| {
+            let mut input_keys = world.resource_mut::<ButtonInput<KeyCode>>();
+            input_keys.reset_all();
+            for &key in keys {
+                input_keys.press(key);
+            }
+            world.run_system_once(input).unwrap();
+        };
+
+        // Settings consume Escape. Rail owns the next press until disarmed.
+        w.resource_mut::<mining_regions::ToolState>().active_tool = true;
+        w.resource_mut::<mining_regions::ToolState>().drag_anchor = Some([4, 8]);
+        w.resource_mut::<rail::RailPlanner>().active = true;
+        w.resource_mut::<knobs::Overrides>().open = true;
+        press(w, &[Escape]);
+        assert!(!w.resource::<knobs::Overrides>().open);
+        assert!(!w.resource::<ButtonInput<KeyCode>>().just_pressed(Escape));
+        press(w, &[Escape]);
+        assert!(w.resource::<ButtonInput<KeyCode>>().just_pressed(Escape));
+        assert!(w.resource::<mining_regions::ToolState>().active_tool);
+        w.resource_mut::<rail::RailPlanner>().active = false;
+
+        for button in [Left, Middle, Right] {
+            w.resource_mut::<ButtonInput<MouseButton>>().press(button);
+        }
+        w.resource_mut::<ButtonInput<MouseButton>>().release(Right);
+        press(w, &[Escape]);
+        let tool = w.resource::<mining_regions::ToolState>();
+        assert!(!tool.active_tool && tool.drag_anchor.is_none());
+        assert!(!w.resource::<Menu>().shown());
+        assert!(!w.resource::<ButtonInput<KeyCode>>().just_pressed(Escape));
+        let mouse = w.resource::<ButtonInput<MouseButton>>();
+        for button in [Left, Right] {
+            assert!(!mouse.pressed(button) && !mouse.just_pressed(button) && !mouse.just_released(button));
+        }
+        assert!(mouse.pressed(Middle));
+        w.resource_mut::<ButtonInput<MouseButton>>().press(Left);
+        press(w, &[]);
+        assert!(w.resource::<ButtonInput<MouseButton>>().just_pressed(Left));
+
+        w.resource_mut::<geo_scan::GeoScanState>().placing_beacon = true;
+        w.resource_mut::<geo_scan::GeoScanState>().hover_xz = Some([6, 7]);
+        press(w, &[Escape, F10]);
+        assert!(w.resource::<Menu>().shown() && w.resource::<Scene>().paused);
+        press(w, &[F10]);
+        assert!(!w.resource::<Menu>().shown() && !w.resource::<Scene>().paused);
+        assert!(w.resource::<geo_scan::GeoScanState>().placing_beacon);
+        press(w, &[Escape]);
+        let geo = w.resource::<geo_scan::GeoScanState>();
+        assert!(!geo.placing_beacon && geo.hover_xz.is_none());
+
+        for patrol in [false, true] {
+            w.resource_mut::<panel::Panel>().ground_move = !patrol;
+            w.resource_mut::<panel::Panel>().ground_patrol = patrol;
+            press(w, &[Escape]);
+            let panel = w.resource::<panel::Panel>();
+            assert!(!panel.ground_move && !panel.ground_patrol);
+        }
+        w.resource_mut::<Workshop>().rmb_drag_start = Some((Vec2::ZERO, [6, 7, 8]));
+        w.resource_mut::<ButtonInput<MouseButton>>().press(Right);
+        press(w, &[Escape]);
+        assert!(w.resource::<Workshop>().rmb_drag_start.is_none());
+        assert!(!w.resource::<ButtonInput<MouseButton>>().pressed(Right));
+        assert!(!w.resource::<Menu>().shown());
+        press(w, &[Escape]);
+        assert!(w.resource::<Menu>().shown() && w.resource::<Scene>().paused);
+        press(w, &[Escape]);
+        assert!(!w.resource::<Menu>().shown() && !w.resource::<Scene>().paused);
+    }
+    #[test]
     fn menu_preserves_pause_scale_and_clears_held_game_input() {
         let mut app = app(false);
         app.world_mut().resource_mut::<Scene>().paused = false;
@@ -2493,6 +2643,58 @@ mod tests {
         assert!(app.world().resource::<Workshop>().pending.is_none());
     }
     #[test]
+    fn field_trials_keep_the_range_shortcut_and_wrap_without_a_session() {
+        let mut app = app(true);
+        assert!(skin::ITEMS[2].0 == Action::Start(Destination::Range));
+        click(&mut app, Action::Trials);
+        let menu = app.world().resource::<Menu>();
+        assert!(menu.items()[menu.focus].0 == Action::Start(Destination::Trial(Trial::Contacts)));
+        assert!(menu.items().len() <= skin::ITEMS.len());
+        for key in [KeyCode::ArrowUp, KeyCode::Enter] {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+            app.update();
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        }
+        let menu = app.world().resource::<Menu>();
+        assert!(!menu.trials && menu.items()[menu.focus].0 == Action::Trials);
+        assert!(app.world().resource::<Workshop>().pending.is_none());
+        assert!(Destination::Rail.command() == panel::Action::Skirmish(28));
+    }
+
+    #[test]
+    fn colony_trials_commit_authored_maps_and_clear_the_previous_camera() {
+        for trial in [Trial::Contacts, Trial::Skirmish] {
+            let mut app = app(true);
+            click(&mut app, Action::Trials);
+            if trial == Trial::Skirmish {
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ArrowDown);
+                app.update();
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            }
+            app.world_mut().resource_mut::<Workshop>().zone = 2;
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+            app.update();
+            let edit = app.world().resource::<Workshop>();
+            let (_, layout) = edit.pending.as_ref().expect("queued map");
+            assert!(colony_camera::available(layout));
+            assert_eq!(layout.idle_enemies, trial == Trial::Contacts);
+            let name = if trial == Trial::Contacts {
+                "range-mycelium.ron"
+            } else {
+                "range-mycelium-skirmish.ron"
+            };
+            let path = format!("{}/../../data/{name}", env!("CARGO_MANIFEST_DIR"));
+            let cli = super::super::read_layout(Some(&path)).unwrap().unwrap();
+            assert_eq!(layout.ground_level, cli.ground_level, "{name}");
+            assert!(layout == &cli, "pending world differs from --scene {name}");
+            assert!(edit.layout.as_ref() == Some(&cli));
+            assert_eq!(edit.zone, 0);
+            assert!(!edit.editing && edit.selected_units.is_empty());
+            assert!(app.world().resource::<panel::Panel>().battle_launch);
+        }
+    }
+
+    #[test]
     fn optical_menu_keyboard_skips_unavailable_resume_and_opens_the_room() {
         let mut app = app(true);
         assert_eq!(app.world().resource::<Menu>().focus, 1);
@@ -2521,6 +2723,7 @@ mod tests {
     fn optical_menu_capture_pages_use_the_normal_page_state() {
         for (name, page) in [
             ("home", Page::Home),
+            ("trials", Page::Home),
             ("room", Page::BattleRoom),
             ("help", Page::Help),
             ("settings", Page::Settings),
@@ -2529,6 +2732,11 @@ mod tests {
             assert!(menu.shown());
             assert_eq!(menu.page, page);
             assert!(!menu.has_session);
+            assert_eq!(menu.trials, name == "trials");
+            if menu.trials {
+                assert_eq!(menu.focus, 0);
+                assert!(menu.items()[menu.focus].0 == Action::Start(Destination::Trial(Trial::Contacts)));
+            }
             assert!(requested(&[
                 "--shots".into(),
                 "--menu-page".into(),
@@ -2615,6 +2823,14 @@ mod tests {
             "disabled resume must not steal focus"
         );
         *app.world_mut().get_mut::<Interaction>(resume).unwrap() = Interaction::None;
+        click(&mut app, Action::Trials);
+        assert!(*app.world().get::<Action>(resume).unwrap() == Action::Start(Destination::Trial(Trial::Contacts)));
+        assert_eq!(app.world().get::<Node>(resume).unwrap().display, Display::Flex);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        app.update();
+        assert!(*app.world().get::<Action>(resume).unwrap() == Action::Resume);
+        assert_eq!(app.world().get::<Node>(resume).unwrap().display, Display::None);
+        assert!(app.world().resource::<Workshop>().pending.is_none());
         let help = app
             .world_mut()
             .query::<(Entity, &Action)>()

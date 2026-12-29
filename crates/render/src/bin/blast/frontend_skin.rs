@@ -12,7 +12,7 @@ const LIGHT: Color = tokens::CYAN;
 const NOTICE_INK: Color = tokens::AMBER;
 const CLEAR: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
 
-pub(super) const ITEMS: [(Action, &str, &str); 9] = [
+pub(super) const ITEMS: [(Action, &str, &str); 10] = [
     (Action::Resume, "ПРОДОЛЖИТЬ", "Вернуться к текущей сессии. Мир ждёт вашего приказа."),
     (Action::Start(Destination::Battle), "СХВАТКА", "Настройте сражение и начните бой с командиром."),
     (Action::Start(Destination::Range), "ПОЛИГОН", "Техника, оружие и готовые боевые испытания. Свободное управление."),
@@ -21,8 +21,21 @@ pub(super) const ITEMS: [(Action, &str, &str); 9] = [
     (Action::Settings, "НАСТРОЙКИ", "Интерфейс, эффекты отображения и параметры стенда симуляции."),
     (Action::Help, "КАК ИГРАТЬ", "Клавиши командования, производства, камеры и режимов."),
     (Action::Start(Destination::Spectate), "НАБЛЮДАТЬ / ИИ × ИИ", "Наблюдайте за боем двух армий под управлением ИИ."),
+    (Action::Trials, "КОЛОНИЯ И ИСПЫТАНИЯ", "Рост мицелия, бой 3 × 3, железная дорога и геосканер."),
     (Action::Exit, "ВЫХОД", "Завершить работу и выйти из игры."),
 ];
+
+pub(super) const TRIALS: [(Action, &str, &str); 6] = [
+    (Action::Start(Destination::Trial(Trial::Contacts)), "КОЛОНИЯ · 3 КОНТАКТА", "Наблюдайте за ростом сети и захватом машин. Ракурсы — Alt+1/2/3."),
+    (Action::Start(Destination::Trial(Trial::Skirmish)), "КОЛОНИЯ · БОЙ 3 × 3", "Удержите рубеж у жилы под огнём батареи. Ракурсы — Alt+1/2/3."),
+    (Action::Start(Destination::Rail), "ЖЕЛЕЗНАЯ ДОРОГА", "Выберите состав и задайте маршрут правой кнопкой. J открывает строительство путей."),
+    (Action::Start(Destination::Trial(Trial::Survey)), "ГЕОСКАНЕР", "На Рудничном узле нажмите H и поставьте сейсмомаяк левой кнопкой мыши."),
+    (Action::Start(Destination::Range), "ПОЛИГОН", "Вернуться к свободному управлению на полигоне."),
+    (Action::Back, "НАЗАД", "Вернуться в главное меню."),
+];
+
+#[derive(Component)]
+struct SectorCaption;
 
 pub(super) fn step_focus(index: usize, direction: i32, session: bool) -> usize {
     let first = usize::from(!session);
@@ -411,7 +424,7 @@ fn row(p: &mut ChildSpawnerCommands, a: &DeckAssets, index: usize, primary: bool
         ui_motion::Target::tab(7),
         Node {
             width: px(if primary { 560. } else { 420. }),
-            height: px(if primary { 52. } else { 36. }),
+            height: px(if primary { 52. } else { 34. }),
             align_items: AlignItems::Center,
             padding: UiRect { left: px(48.), right: px(22.), ..default() },
             ..default()
@@ -493,12 +506,13 @@ pub(super) fn home(p: &mut ChildSpawnerCommands, a: &DeckAssets, fallback: &Text
         .with_children(|p| {
             label(p, f, "ОПЕРАЦИОННЫЙ РАЙОН", 13., 3.2, tokens::LAVENDER);
             label(p, &TextFont { weight: FontWeight::EXTRA_LIGHT, ..f.clone() }, "С–07", 54., 8., INK);
-            label(p, f, "ЛЕСНОЙ ПОЛИГОН  /  СЕКТОР ДОСТУПЕН", 13., 2.2, DIM);
+            let caption = label(p, f, "ЛЕСНОЙ ПОЛИГОН  /  СЕКТОР ДОСТУПЕН", 13., 2.2, DIM);
+            p.commands().entity(caption).insert(SectorCaption);
         });
         p.spawn(Node {
             position_type: PositionType::Absolute,
             left: px(112),
-            top: px(232),
+            top: px(208),
             flex_direction: FlexDirection::Column,
             row_gap: px(3),
             ..default()
@@ -561,6 +575,7 @@ pub fn sync(
     mut brand: Query<(&mut ReadableInk, &mut TextFont, &mut LetterSpacing), With<ShellBrand>>,
     mut shell_texts: Query<
         (
+            Has<SectorCaption>,
             Has<Description>,
             Has<ShellCrumb>,
             Has<ShellSubhead>,
@@ -570,7 +585,7 @@ pub fn sync(
             Option<&mut TextColor>,
         ),
         (
-            Or<(With<Description>, With<ShellCrumb>, With<ShellSubhead>, With<ShellHint>)>,
+            Or<(With<SectorCaption>, With<Description>, With<ShellCrumb>, With<ShellSubhead>, With<ShellHint>)>,
             Without<ShellBrand>,
             Without<HomeLabel>,
         ),
@@ -578,6 +593,7 @@ pub fn sync(
     mut rows: Query<
         (
             &HomeRow,
+            &mut Action,
             &Interaction,
             &mut Node,
             &mut BackgroundColor,
@@ -588,7 +604,7 @@ pub fn sync(
     >,
     mut markers: Query<(&HomeMarker, &mut BackgroundColor), (Without<HomeRow>, Without<SyncPulse>)>,
     mut arrows: Query<(&HomeArrow, &mut ImageNode)>,
-    mut labels: Query<(&HomeLabel, &mut TextColor), Without<ShellBrand>>,
+    mut labels: Query<(&HomeLabel, &mut TextColor, &mut Text), Without<ShellBrand>>,
     time: Res<Time>,
     mut focus: Local<[f32; ITEMS.len()]>,
     mut pulses: Query<&mut BackgroundColor, (With<SyncPulse>, Without<HomeRow>, Without<HomeMarker>)>,
@@ -711,14 +727,20 @@ pub fn sync(
         Page::Session => ("", "", 13.0, DIM),
     };
     let sub_size = if compact { 12.0 } else { sub_size };
-    for (is_desc, is_crumb, is_sub, is_hint, mut text, ink, color) in &mut shell_texts {
-        if is_desc {
-            let next = ITEMS[menu.focus].2;
+    let items = menu.items();
+    for (caption, is_desc, is_crumb, is_sub, is_hint, mut text, ink, color) in &mut shell_texts {
+        if caption {
+            let next = if menu.trials { "ПОЛЕВЫЕ ИСПЫТАНИЯ  /  ВЫБОР СЦЕНЫ" }
+                       else { "ЛЕСНОЙ ПОЛИГОН  /  СЕКТОР ДОСТУПЕН" };
+            if text.0 != next { text.0 = next.into(); }
+        } else if is_desc {
+            let next = if menu.notice.is_empty() { items[menu.focus].2 } else { "" };
             if text.0 != next {
                 text.0 = next.into();
             }
         } else if is_hint {
             let hint = match menu.page {
+                Page::Home if menu.trials => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ЗАПУСК   ·   ESC — НАЗАД",
                 Page::Home if menu.has_session => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ОТКРЫТЬ   ·   F10 — В ИГРУ",
                 Page::Home => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ОТКРЫТЬ",
                 Page::BattleRoom => "ESC — НАЗАД   ·   ENTER — НАЧАТЬ БОЙ",
@@ -744,8 +766,13 @@ pub fn sync(
         }
     }
 
-    for (row, interaction, mut node, mut color, mut gradient, mut motion) in &mut rows {
-        let visible = row.0 > 0 || menu.has_session;
+    let first_enabled = menu.has_session || menu.trials;
+    for (row, mut action, interaction, mut node, mut color, mut gradient, mut motion) in &mut rows {
+        let item = items.get(row.0);
+        if let Some(&(next, _, _)) = item {
+            if *action != next { *action = next; }
+        }
+        let visible = item.is_some() && (row.0 > 0 || first_enabled);
         let want_display = if visible { Display::Flex } else { Display::None };
         if node.display != want_display {
             node.display = want_display;
@@ -776,21 +803,24 @@ pub fn sync(
         }
     }
     for (marker, mut color) in &mut markers {
-        color.0 = if marker.0 == menu.focus && (marker.0 > 0 || menu.has_session) {
+        color.0 = if marker.0 == menu.focus && (marker.0 > 0 || first_enabled) {
             LIGHT
         } else {
             CLEAR
         };
     }
     for (arrow, mut image) in &mut arrows {
-        image.color = if arrow.0 == menu.focus && (arrow.0 > 0 || menu.has_session) {
+        image.color = if arrow.0 == menu.focus && (arrow.0 > 0 || first_enabled) {
             LIGHT
         } else {
             CLEAR
         };
     }
-    for (label, mut color) in &mut labels {
-        color.0 = if label.0 == 0 && !menu.has_session {
+    for (label, mut color, mut text) in &mut labels {
+        if let Some(&(_, name, _)) = items.get(label.0) {
+            if text.0 != name { text.0 = name.into(); }
+        }
+        color.0 = if label.0 == 0 && !first_enabled {
             Color::srgb(0.25, 0.34, 0.38)
         } else if label.0 == menu.focus {
             Color::WHITE
