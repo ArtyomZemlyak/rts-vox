@@ -77,7 +77,7 @@ button:hover{color:#fff}
 </figure>
 <div>
 <h2 id="fordtitle"></h2><p id="outcome"></p>
-<div class="hint"><button id="enter">Вход в воду</button><button id="save">Момент сохранения</button><button id="exit">Выход</button></div>
+<div class="hint"><button id="enter">Вход в воду</button><button id="save">Момент сохранения</button><button id="exit">Выход на сушу</button></div>
 <div class="graph"><svg id="chart" role="img" aria-label="Разрез по пути машины во времени с отметками контакта с водой" viewBox="0 0 800 150" preserveAspectRatio="none"><rect id="channel" fill="#d6f692" fill-opacity=".11" height="150"/><path class="bed" id="floor"/><path class="track" id="wave"/><path class="sole" id="shoe"/><line class="dash" id="mid" y1="0" y2="150"/><line class="cursor" id="pointer" y1="0" y2="150"/><circle id="lamp" class="lamp" r="4"/></svg>
 <div class="legend"><span><i style="background:#c6a676"></i>Дно</span><span><i style="background:var(--blue)"></i>Вода</span><span id="soleKey"><i style="background:#ffce7e"></i>Мокрая опора стопы</span></div><div class="time" style="margin-top:12px"><button id="roll">Проиграть</button><input aria-label="Такт проезда" type="range" id="scrub" min="0" step="1"><output id="timer"></output></div></div>
 
@@ -138,7 +138,7 @@ relief.onload=()=>seek(+$('scrub').value);
 relief.src='data:image/png;base64,__RELIEF__';
 $('scene').textContent='Участок '+data.terrain;
 $('size').textContent=fmt(w/10)+' × '+fmt(h/10)+' м';
-$('proof').textContent='Нативная симуляция · '+data.hz+' тактов/с. Отметка машины рассчитана по журналу движения. Для каждого проезда после загрузки проверены все такты до остановки и итоговое состояние мира. Сцена '+data.scene_sha256.slice(0,12)+' · сборка '+data.probe_sha256.slice(0,12)+'.';
+$('proof').textContent='Нативная симуляция · '+data.hz+' тактов/с. Отметка машины рассчитана по журналу движения. Для каждого проезда после загрузки проверены все такты до прибытия и итоговое состояние мира. Сцена '+data.scene_sha256.slice(0,12)+' · сборка '+data.probe_sha256.slice(0,12)+'.';
 function stop(){
  if(playId)cancelAnimationFrame(playId);playId=0;$('roll').textContent='Проиграть';
 }
@@ -150,11 +150,12 @@ let heightAt=v=>0;
 function seek(k){
  const d=data.trips[route];k=Math.max(0,Math.min(k,d.end));
  $('scrub').value=k;at('pointer',k,d.end);
- const [x,,z,,bed,depth,loaded,wet,contact]=d.track[k];
- position(x,z,contact);
+ const [x,,z,near,bed,depth,loaded,wet,contact]=d.track[k];
+ position(x,z,contact||wet>0);
  const probe=bed+depth;
  const lamp=$('lamp');lamp.setAttribute('cx',800*k/d.end);lamp.setAttribute('cy',heightAt(probe));
- const state=contact?'Контакт с водой':depth>0?'Над водой':'Сухой участок';
+ const state=contact?'Контакт с водой':wet>0?'Стопы в воде':depth>0?'Вода под машиной':
+  near>0?'Вода у корпуса':'Сухой участок';
  const sec=i=>(i/data.hz).toLocaleString('ru-RU',{maximumFractionDigits:2});
  $('timer').textContent=sec(k)+' из '+sec(d.end)+' с';
  $('trip').textContent='Такт '+k+' · '+state+' · X '+fmt(x/10)+' м, Z '+fmt(z/10)+' м';
@@ -168,7 +169,7 @@ function choose(i){
  $('scrub').max=d.end;
  $('fordtitle').textContent=d.actor+' · '+d.name;
  $('channel').setAttribute('x',800*d.first/d.end);$('channel').setAttribute('width',800*(d.last-d.first)/d.end);
- $('outcome').textContent='Один приказ движения, '+fmt(d.delta/10)+' м между береговыми точками. В начале проверки ширина воды на этой линии была '+fmt(d.span/10)+' м. На такте '+d.save+' записаны машина и мир. После загрузки машина доехала без нового приказа. До такта '+d.end+' журнал совпал с непрерывным проездом.';
+ $('outcome').textContent='Один приказ движения, '+fmt(d.delta/10)+' м между береговыми точками. В начале проверки ширина русла по основной оси была '+fmt(d.span/10)+' м. На такте '+d.save+' записаны машина и мир. После загрузки машина доехала без нового приказа. До такта '+d.end+' журнал совпал с непрерывным проездом.';
  $('state').textContent='Итоговый хеш · '+d.tail;
  const lo=Math.min(...d.track.map(p=>p[4]))-1;
  const hi=Math.max(lo+4,...d.track.map(p=>p[4]+p[5]))+1;
@@ -194,7 +195,14 @@ $('roll').onclick=()=>{
  playId=requestAnimationFrame(update)
 };
 $('scrub').oninput=e=>{stop();seek(+e.target.value)};
-for(const key of ['enter','save','exit'])$(key).onclick=()=>{stop();seek(data.trips[route][key])};
+for(const key of ['enter','save','exit'])$(key).onclick=()=>{
+ stop();
+ const t=data.trips[route];
+ // Centre contact can end while the rear feet are still in the water.
+ if(key!=='exit'){seek(t[key]);return}
+ const dry=t.track.findIndex((p,i)=>i>=t.exit&&!p[3]&&!p[5]&&!p[7]);
+ seek(dry<0?t.end:dry);
+};
 $('chart').addEventListener('click',e=>{stop();let r=$('chart').getBoundingClientRect();seek(Math.round((e.clientX-r.x)/r.width*data.trips[route].end))});
 for(const [i,r] of data.trips.entries())button('drivers',r.ford+' · '+r.actor,()=>choose(i));
 choose(0);
