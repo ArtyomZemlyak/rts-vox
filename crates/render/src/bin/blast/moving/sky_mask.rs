@@ -2,7 +2,14 @@
 //! Read the actual articulated poses *after* animation, never the next sim tick.
 use super::*;
 use render::gas::ground_detail::{classify_chassis, ChassisClass};
-use render::gas::sky_mask::{Blocker, Builder};
+use render::gas::sky_mask::{Blocker, Builder, Sole};
+
+// Read once per process so both halves of the A/B pair use the same
+// cache lifetime. No change to the map format or simulation settings.
+fn contact_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("RTS_GROUNDING").as_deref() == Ok("1"))
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Shape {
@@ -141,9 +148,23 @@ impl Form {
     }
 }
 
+fn underside(body: &voxel::unit::UnitBody, shape: Shape) -> Option<Sole> {
+    let pitch = body.mm as f32 / voxel::unit::WORLD_MM as f32;
+    let v = &body.vol;
+    let cells = [v.nx as usize, v.nz as usize];
+    let y = (shape.centre.y / pitch).round() as usize;
+    if y >= v.ny as usize {
+        return None;
+    }
+    let origin = Vec2::new(v.nx as f32, v.nz as f32) * (-0.5 * pitch)
+        - Vec2::new(shape.centre.x, shape.centre.z);
+    Sole::new(shape.half, origin, pitch, cells, |x, z| v.get(x, y, z))
+}
+
 struct Entry {
-    key: (u64, RangeUnitKind, u64),
+    key: (u64, RangeUnitKind, u64, bool),
     form: Form,
+    sole: Option<Sole>,
 }
 
 #[derive(Default)]
@@ -176,14 +197,16 @@ pub(crate) fn publish(
         if !u.status.alive {
             continue;
         }
-        let key = (scene.generation, u.kind, u.body.edit_rev());
+        let fixed = scene.sim.is_immobile(id);
+        let detailed = fixed && contact_enabled();
+        let key = (scene.generation, u.kind, u.body.edit_rev(), detailed);
         if cached.as_ref().is_none_or(|e| e.key != key) {
-            *cached = Some(Entry {
-                key,
-                form: Form::new(u),
-            });
+            let form = Form::new(u);
+            let sole = form.hull.filter(|_| detailed).and_then(|s| underside(&u.body, s));
+            *cached = Some(Entry { key, form, sole });
         }
-        let form = &cached.as_ref().unwrap().form;
+        let entry = cached.as_ref().unwrap();
+        let form = &entry.form;
         for pad in &form.pads {
             pad.place(builder, frame.pos, frame.hull, 0.86);
         }
@@ -198,11 +221,11 @@ pub(crate) fn publish(
             // A turret travels with its flatcar. It must not stamp the
             // ground even if the car is stopped or the deck runs very low.
             let hull = shape.blocker(frame.pos, frame.hull, weight);
-            builder.push(if scene.sim.is_immobile(id) {
-                hull.map(Blocker::with_foundation)
+            if fixed {
+                builder.push_grounded(hull, entry.sole.as_ref());
             } else {
-                hull
-            });
+                builder.push(hull);
+            }
         }
         if !walking {
             continue;
@@ -259,6 +282,32 @@ mod tests {
             assert_eq!(pad.centre, Vec3::new(-3., 0., [-12., 12.][i]));
             assert_eq!(pad.half, Vec2::new(25., 4.));
         }
+    }
+
+    #[test]
+    fn grounding_first_occupied_slice_excludes_the_overhang_and_follows_yaw() {
+        let mut body = UnitBody::new_scaled(48, 16, 16, 1, 200);
+        // The ledge spans the full building width. Only the offset shoe
+        // touches down, 40 cm above the lower bound of the body's grid.
+        for z in 0..16 {
+            for x in 0..48 {
+                body.set(x, 3, z, Part::Armour);
+                if (6..16).contains(&x) {
+                    body.set(x, 2, z, Part::Armour);
+                }
+            }
+        }
+        let shape = shell(&body).unwrap();
+        let sole = underside(&body, shape).unwrap();
+        let rot = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let pos = Vec3::splat(130.);
+        let mut builder = Builder::default();
+        builder.push_grounded(shape.blocker(pos, rot, 0.9), Some(&sole));
+        let field = builder.finish();
+        let pressure = field.groundings().tile(Vec2::ZERO, Vec2::splat(260.));
+        assert!(pressure(pos + rot * Vec3::new(-26., 4., 0.)) > 0.99);
+        assert_eq!(pressure(pos + rot * Vec3::new(26., 4., 0.)), 0.);
+        assert_eq!(pressure(pos + Vec3::new(-26., 4., 0.)), 0.);
     }
 
     #[test]

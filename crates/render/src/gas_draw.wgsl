@@ -1767,20 +1767,40 @@ fn box_occlusion(q:vec2<f32>,half:vec2<f32>,low:f32,high:f32)->f32 {
 
 const MASK_BASE:u32=WAVE_BASE+1u+WAVE_COUNT*WAVE_STRIDE;
 
-struct BodyContact {sky:f32,joint:f32,shoulder:f32};
+struct BodyContact {sky:f32,joint:f32,shoulder:f32,pressure:f32};
+
+// See gas/sky_mask/grounding.rs. One byte per 12.5 mm distance step.
+// Each 32x32 grid is sampled at its vertices, including both end points.
+fn sole_distance_at(start:u32,k:u32)->f32 {
+    let packed=ground_detail[start+(k>>2u)];
+    return f32((packed>>((k&3u)*8u))&255u)*.125;
+}
+
+fn sole_distance(profile:u32,local:vec2<f32>,half:vec2<f32>)->f32 {
+    let start=MASK_BASE+16385u+ground_detail[MASK_BASE]*12u+(profile-1u)*256u;
+    let xy=clamp((local/(half+vec2(24.))+vec2(1.))*15.5,vec2(0.),vec2(31.));
+    let i=min(vec2<u32>(xy),vec2(30u));
+    let k=i.x+i.y*32u;
+    let f=xy-vec2<f32>(i);
+    let lo=mix(sole_distance_at(start,k),sole_distance_at(start,k+1u),f.x);
+    let hi=mix(sole_distance_at(start,k+32u),sole_distance_at(start,k+33u),f.x);
+    return mix(lo,hi,f.y);
+}
 
 fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->BodyContact {
     if normal.y<=.43 || p.survey_grid.x<=0. || p.world_quality.z<=1.5
-        || any(pos.xz<vec2(0.)) || any(pos.xz>=vec2(16384.)) { return BodyContact(1.,0.,0.); }
-    if arrayLength(&ground_detail)<=MASK_BASE || ground_detail[MASK_BASE]==0u {return BodyContact(1.,0.,0.);}
+        || any(pos.xz<vec2(0.)) || any(pos.xz>=vec2(16384.)) { return BodyContact(1.,0.,0.,0.); }
+    if arrayLength(&ground_detail)<=MASK_BASE || ground_detail[MASK_BASE]==0u {return BodyContact(1.,0.,0.,0.);}
     let tile=vec2<u32>(pos.xz)>>vec2(7u);
     let e=ground_detail[MASK_BASE+1u+tile.x+(tile.y<<7u)];
     let count=e&255u;
     var blocked=0.;
     var joint=0.;
     var shoulder=0.;
+    var pressure=0.;
     for(var i=0u;i<count;i++){
-        let b=MASK_BASE+ground_detail[MASK_BASE+(e>>8u)+i];
+        let entry=ground_detail[MASK_BASE+(e>>8u)+i];
+        let b=MASK_BASE+(entry&65535u);
         let bottom=vec3(bitcast<f32>(ground_detail[b]),bitcast<f32>(ground_detail[b+1u]),bitcast<f32>(ground_detail[b+2u]));
         let height=bitcast<f32>(ground_detail[b+3u]);
         let half=vec2(bitcast<f32>(ground_detail[b+4u]),bitcast<f32>(ground_detail[b+5u]));
@@ -1810,6 +1830,15 @@ fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->BodyContact {
             // No foundation in a hollow below the floor, on a cut wall,
             // or across a newly opened crater. Keep the prism taper C1.
             let touch=(1.-smoothstep(1.8,6.,abs(clearance)))*limit;
+            let profile=entry>>16u;
+            if profile!=0u {
+                let radius=min(clamp(.58*min(half.x,half.y),12.,24.),reach);
+                if touch>.001 && gap<radius {
+                    let dist=sole_distance(profile,local,half);
+                    pressure=max(pressure,touch*(1.-smoothstep(1.8,radius,dist)));
+                }
+                continue;
+            }
             let width=clamp(.34*min(half.x,half.y),5.,23.);
             let shoulder_weight=(1.-smoothstep(.23*width,width+filter_width,gap))*touch;
             shoulder=max(shoulder,shoulder_weight);
@@ -1818,7 +1847,56 @@ fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->BodyContact {
         }
     }
     let on_level=smoothstep(.75,.95,normal.y)*(1.-smoothstep(10.,28.,fp));
-    return BodyContact(1.-blocked*smoothstep(.43,.88,normal.y),joint*on_level,shoulder*on_level);
+    return BodyContact(1.-blocked*smoothstep(.43,.88,normal.y),joint*on_level,shoulder*on_level,pressure*on_level);
+}
+
+// Graded fill is continuous across substrate boundaries. The scanned
+// aggregate beds down on bare soil and lodges in the pores of concrete.
+// Use the actual approach survey and live tread stamps to abrade fines.
+// The grade itself never paints a line or adds a second contact shadow.
+fn settled_grade(base:TerrainPbr,pos:vec3<f32>,d:WorldDerivs,fp:f32,
+    pressure:f32,slab:bool,stamps:GroundStampSample,wet:f32)->TerrainPbr {
+    let buried=max(stamps.blast_fracture,stamps.scorch_matte);
+    let intact=pressure*(1.-smoothstep(.0,.18,buried))*(1.-saturate(wet));
+    if intact<.003 || textureNumLayers(terrain_albedo_h)<5u {return base;}
+    let uv=rot_anti_tile(pos.xz)/23.;
+    let scan=sample_pbr_layer(4u,uv,rot_anti_tile(d.dpos_dx.xz)/23.,rot_anti_tile(d.dpos_dy.xz)/23.);
+    let broad=noise2_grad(pos.xz/32.).x;
+    let wind=mix(noise2_grad(rot_anti_tile(pos.xz)/9.).x,.5,smoothstep(1.7,6.,fp));
+    let fines=.56*broad+.44*wind;
+    let grains=smoothstep(.21,.77,scan.height+.39*(fines-.5));
+    var traffic=0.;
+    if textureNumLayers(range_ground_tex)>=13u {
+        let work=survey_at(pos.xz,12);
+        let width=vec2(64.)*(vec2(1.)-work.rg);
+        let paths=(vec2(1.)-smoothstep(vec2(16.),vec2(44.),width))*vec2(1.,work.b);
+        traffic=max(paths.x,paths.y);
+    }
+    // Preserve the lug pattern and the polished low spot. Loose material
+    // remains mostly on the raised side of a track and in rough pockets.
+    let tread=saturate(stamps.contact.x*1.45);
+    let pushed=saturate(stamps.contact.y*1.35);
+    let access=traffic*(1.-.56*fines);
+    let compact=max(access,tread);
+    let pore=saturate((base.roughness-.38)*1.5+.48*(1.-base.ao));
+    let lodge=smoothstep(.18,.87,.44*fines+.31*grains+.32*intact+.16*pore-.24*compact+.21*pushed);
+    let cover=intact*(.18+.74*lodge)*(1.-.86*tread);
+    let loose=cover*select(.69,.85,slab);
+    let stone=scan.albedo*mix(vec3(.68,.62,.54),vec3(.91,.84,.72),grains);
+    let fines_colour=mix(vec3(.055,.041,.030),vec3(.222,.154,.095),fines);
+    let mineral=mix(fines_colour,stone,(.21+.58*grains)*(1.-.4*compact));
+    var s=base;
+    s.albedo=mix(base.albedo,mineral,loose);
+    // On concrete keep the sheen of exposed aggregate through a thin
+    // deposit. Preserve directional wear on both sides of the threshold.
+    let polish=intact*compact*(1.-pushed)*(1.-.85*tread)*select(.36,1.,slab);
+    let relief=loose*(1.-.67*compact)*mix(.95,.33,smoothstep(.6,3.5,fp));
+    let n=inv_rot_anti_tile(vec2(scan.normal_xy.x,-scan.normal_xy.y));
+    s.normal=safe_direction(base.normal+vec3(n.x,0.,n.y)*relief);
+    s.roughness=clamp(mix(base.roughness,scan.roughness,loose)-.095*polish,.12,.96);
+    s.albedo*=1.-.12*polish;
+    s.ao*=mix(1.,scan.ao,relief);
+    return s;
 }
 
 
@@ -4911,7 +4989,7 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
         1.0,
     );
 
-    var body_contact=BodyContact(1.,0.,0.);
+    var body_contact=BodyContact(1.,0.,0.,0.);
     var shade_m=m;
     var residue=0.;
     var pbr:TerrainPbr;
@@ -4948,7 +5026,9 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
         pbr=evaluate_terrain_pbr(shade_m,pos,shade_geo,footprint,stamps,immersion,wet,derivs,canopy_w,v);
         if metric_mode==0u && p.world_quality.z>1.5 && p.terrain_pbr.y>.01 {
             body_contact=body_visibility(pos,normal,footprint);
-            if body_contact.shoulder>.001 && !submerged && natural_ground(m) {
+            if body_contact.pressure>.001 && !submerged && (m==2u || m==1u || m==7u || m==8u) {
+                pbr=settled_grade(pbr,pos,derivs,footprint,body_contact.pressure,m==2u,stamps,wet);
+            } else if body_contact.shoulder>.001 && !submerged && natural_ground(m) {
                 pbr=foundation_finish(pbr,pos,derivs,footprint,body_contact,stamps,wet);
             }
         }

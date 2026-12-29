@@ -4,6 +4,11 @@
 use bevy::prelude::{Quat, Vec2, Vec3, Vec3Swizzles};
 use std::sync::Arc;
 
+#[path = "sky_mask/grounding.rs"]
+mod grounding;
+pub use grounding::{Groundings, Sole};
+use grounding::{MAX_SOLES, SOLE_WORDS};
+
 const LOG: u32 = 7;
 const SIDE: usize = 128;
 const GRID: usize = SIDE * SIDE;
@@ -116,9 +121,13 @@ impl Blocker {
 }
 
 #[derive(Default, Clone)]
-pub struct Field(Option<Arc<Vec<u32>>>);
+pub struct Field(Option<Arc<Vec<u32>>>, Groundings);
 
 impl Field {
+    pub fn groundings(&self) -> &Groundings {
+        &self.1
+    }
+
     pub(super) fn changed(&self, old: &Self) -> bool {
         match (&self.0, &old.0) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
@@ -138,21 +147,39 @@ impl Field {
 pub struct Builder {
     last: Vec<Blocker>,
     pending: Vec<Blocker>,
+    last_profiles: Vec<(usize, Sole)>,
+    profiles: Vec<(usize, Sole)>,
     links: Vec<(u16, u16)>,
     field: Field,
 }
 
 impl Builder {
+    /// Keep the original AO prism. Its reference gets an optional 1-based
+    /// profile index in the upper half word. Without a profile the old
+    /// foundation path remains available, including in crowded scenes.
+    pub fn push_grounded(&mut self, blocker: Option<Blocker>, sole: Option<&Sole>) {
+        let Some(b) = blocker.filter(|_| self.pending.len() < MAX_SHAPES) else {
+            return;
+        };
+        if let Some(s) = sole.filter(|_| self.profiles.len() < MAX_SOLES) {
+            self.profiles.push((self.pending.len(), s.clone()));
+        }
+        self.pending.push(b.with_foundation());
+    }
+
     pub fn push(&mut self, blocker: Option<Blocker>) {
         if let Some(b) = blocker.filter(|_| self.pending.len() < MAX_SHAPES) {
             self.pending.push(b);
         }
     }
     pub fn finish(&mut self) -> Field {
-        if self.last == self.pending {
+        if self.last == self.pending && self.last_profiles == self.profiles {
             self.pending.clear();
+            self.profiles.clear();
             return self.field.clone();
         }
+        std::mem::swap(&mut self.last_profiles, &mut self.profiles);
+        self.profiles.clear();
         std::mem::swap(&mut self.last, &mut self.pending);
         self.pending.clear();
         let links = &mut self.links;
@@ -173,11 +200,22 @@ impl Builder {
         }
         links.sort_unstable();
         let base = 1 + GRID;
-        let mut words = Vec::with_capacity(base + STRIDE * self.last.len() + links.len());
+        // Shape references occupy at most 16 bits. Reserve ALL original
+        // links before assigning spare space to optional distance fields.
+        const _: () = assert!(GRID + 1 + STRIDE * MAX_SHAPES <= 65536);
+        let reserved = base + STRIDE * self.last.len() + links.len();
+        let count = self.last_profiles.len().min((WORDS - reserved) / SOLE_WORDS);
+        let profiles = &self.last_profiles[..count];
+        let mut words = Vec::with_capacity(reserved + count * SOLE_WORDS);
         words.resize(base, 0);
         words[0] = self.last.len() as u32;
         for b in &self.last {
             b.emit(&mut words);
+        }
+        let mut indices = [0_u8; MAX_SHAPES];
+        for (index, (i, footprint)) in profiles.iter().enumerate() {
+            indices[*i] = index as u8 + 1;
+            words.extend_from_slice(footprint.words());
         }
         for cell in links.chunk_by(|a, b| a.0 == b.0) {
             let address = words.len();
@@ -186,11 +224,15 @@ impl Builder {
             words.extend(
                 cell[..count]
                     .iter()
-                    .map(|&(_, i)| (base + i as usize * STRIDE) as u32),
+                    .map(|&(_, i)| {
+                        let id = i as usize;
+                        (base + id * STRIDE) as u32 | ((indices[id] as u32) << 16)
+                    }),
             );
         }
         debug_assert!(words.len() <= WORDS);
-        self.field = Field(Some(Arc::new(words)));
+        let groundings = self.field.1.refresh(profiles, &self.last);
+        self.field = Field(Some(Arc::new(words)), groundings);
         self.field.clone()
     }
 }
@@ -268,6 +310,75 @@ mod tests {
         assert!(anchored.changed(&mobile));
         b.push(Some(fixed));
         assert!(!anchored.changed(&b.finish()));
+    }
+
+    #[test]
+    fn grounding_packed_profile_changes_without_moving_a_blocker_or_its_shadow() {
+        let profile = |left: bool| {
+            Sole::new(
+                Vec2::new(22., 14.),
+                Vec2::new(-22., -14.),
+                2.,
+                [22, 14],
+                |x, _| (left && x < 4) || x >= 18,
+            ).unwrap()
+        };
+        let both = profile(true);
+        let right = profile(false);
+        let mut b = Builder::default();
+        let mut snapshot = |s: Option<&Sole>, x| {
+            b.push_grounded(at(300., 400.), s);
+            b.push(at(x, 400.));
+            b.finish()
+        };
+        let a = snapshot(None, 307.);
+        let first = snapshot(Some(&both), 307.);
+        let raw = refs(&first, 300, 400);
+        assert_eq!(raw[0] >> 16, 1);
+        assert_eq!(raw[0] & 65535, refs(&a, 300, 400)[0]);
+        assert_eq!(raw[1], refs(&a, 300, 400)[1]);
+        let end = GRID + 1 + STRIDE * 2;
+        assert_eq!(&first.words()[GRID + 1..end], &a.words()[GRID + 1..end]);
+        assert_eq!(&first.words()[end..end + SOLE_WORDS], both.words().as_slice());
+        assert!(!snapshot(Some(&both), 307.).changed(&first));
+        let moving = snapshot(Some(&both), 314.);
+        moving.groundings().changes(first.groundings(), |_, _| panic!("mobile AO dirtied grass"));
+        let damaged = snapshot(Some(&right), 314.);
+        assert!(damaged.changed(&moving));
+        let mut areas = vec![];
+        damaged.groundings().changes(moving.groundings(), |a, b| areas.push((a, b)));
+        assert!(areas.contains(&([254, 362], [346, 438])));
+        let tile = |f: &Field, x, y| {
+            let pressure = f.groundings().tile(Vec2::splat(200.), Vec2::splat(500.));
+            pressure(Vec3::new(x, y, 400.))
+        };
+        assert_eq!(tile(&first, 300., 18.), 0., "the opening between supports stays open");
+        assert!(tile(&first, 282., 18.) > 0.99);
+        assert_eq!(tile(&first, 282., 11.), 0., "no connection through the crater");
+        assert_eq!(tile(&first, 282., 25.), 0., "no contact on a roof");
+        assert_eq!(tile(&damaged, 282., 18.), 0.);
+        assert!(tile(&damaged, 318., 18.) > 0.99);
+        assert!(tile(&damaged, 324., 18.) > tile(&damaged, 329., 18.));
+        assert_eq!(tile(&a, 318., 18.), 0.);
+    }
+
+    #[test]
+    fn grounding_optional_records_cannot_displace_ao_or_overrun_the_mask() {
+        let s = Sole::new(Vec2::ONE, -Vec2::ONE, 2., [1, 1], |_, _| true).unwrap();
+        let mut a = Builder::default();
+        let mut b = Builder::default();
+        for _ in 0..MAX_SHAPES {
+            let wide = Blocker::new(
+                Vec3::splat(900.), Quat::IDENTITY, Vec2::splat(480.), 100., 0.8,
+            );
+            a.push_grounded(wide, None);
+            b.push_grounded(wide, Some(&s));
+        }
+        let baseline = a.finish();
+        let full = b.finish();
+        assert!(full.words().len() <= WORDS);
+        assert_eq!(full.words(), baseline.words());
+        assert_eq!(refs(&full, 900, 900).len(), PER_TILE);
     }
 
     #[test]

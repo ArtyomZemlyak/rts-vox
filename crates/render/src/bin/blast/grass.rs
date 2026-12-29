@@ -83,6 +83,7 @@ struct TileRecord {
 /// Persistent ring state for batched 3D meadow grass & verge weeds.
 #[derive(Resource, Default)]
 pub struct GrassField {
+    groundings: render::gas::sky_mask::Groundings,
     material: Option<Handle<FoliageMaterial>>,
     meadow: bool,
     tiles: BTreeMap<[i32; 2], TileRecord>,
@@ -1061,7 +1062,7 @@ fn emit_tuft(
 /// Vertices are expressed in tile-local XZ (`[0..TILE_SIZE]`) with world Y for crisp f32 precision.
 #[cfg(test)]
 pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
-    build_ring_tile(sim, tx, tz, [0; 2], None)
+    build_ring_tile(sim, tx, tz, [0; 2], None, &Default::default())
 }
 
 // Thin the outer 16 m by a continuous probability at anchored world sites.
@@ -1082,6 +1083,7 @@ fn edge_cover(pos: [i32; 2], edge: [i32; 2]) -> f32 {
 fn build_ring_tile(
     sim: &BlastRange, tx: i32, tz: i32, edge: [i32; 2],
     fields: Option<&render::ground_survey::GroundSurvey>,
+    groundings: &render::gas::sky_mask::Groundings,
 ) -> TileGeometry {
     let mut out = TileGeometry::default();
     let size = sim.size();
@@ -1097,6 +1099,8 @@ fn build_ring_tile(
 
     let layout = sim.layout.as_ref();
     let meadow = fields.is_some();
+    let lo = Vec2::new(origin_x as f32, origin_z as f32);
+    let pressure = groundings.tile(lo, lo + Vec2::splat(TILE_SIZE as f32));
     let step = if meadow { 5 } else { GRID_STEP };
     let cells = TILE_SIZE / step;
 
@@ -1160,6 +1164,7 @@ fn build_ring_tile(
             } else { 0. };
             let mut density = (cover * fertility).max(verge).max(wet_grass);
             let mut pocket = 0.;
+            let mut pressed = 0.;
             if let Some(fields) = fields {
                 let debris = fields.filtered(wx, wz, 4, 1);
                 let turf = fields.filtered(wx, wz, 2, 0);
@@ -1173,6 +1178,10 @@ fn build_ring_tile(
                 let filling = (0.18 + 0.64 * pocket + 0.49 * wet_grass).min(1.);
                 density = stand_density(turf, density, wet_grass, pocket, debris, rooted)
                     * (1. - compacted).powi(2) * filling;
+                // Retain low sheltered tufts in damp pockets. The ongoing
+                // response to passing vehicles belongs to foliage stamps.
+                pressed = pressure(Vec3::new(wx as f32 + 0.5, sample.y as f32, wz as f32 + 0.5));
+                density *= (1. - pressed) * (1. - pressed * (0.74 - 0.49 * pocket));
             }
             if spawn_roll >= density * edge_cover([wx - origin_x, wz - origin_z], edge) {
                 continue;
@@ -1188,8 +1197,8 @@ fn build_ring_tile(
                 let growth = 0.48 * clump.max(wet_grass) + 0.32 * pocket +
                     0.20 * fields.filtered(wx, wz, 2, 0);
                 let site = MeadowSite {
-                    clump: growth,
-                    trimmed: trimmed && border < 0.5,
+                    clump: growth * (1. - 0.68 * pressed),
+                    trimmed: (trimmed && border < 0.5) || pressed > 0.25,
                     seed,
                     ecology,
                     arched: fields.layers() >= 16,
@@ -1450,6 +1459,10 @@ fn sync_grass(
     let was_visible = field.visible;
     set_tiles_visibility(true, &mut field, &mut tile_vis);
 
+    let supports = gas.sky_mask.groundings();
+    let previous = std::mem::replace(&mut field.groundings, supports.clone());
+    supports.changes(&previous, |lo, hi| field.mark_dirty_bounds(lo, hi));
+
     // 3. Detect terrain edits / cratering and mark affected tiles dirty.
     // Pure unit-occupancy updates (`moving::finish_occupancy`, m = 15) bump
     // `gas.terrain_revision` without mutating any `sim.world` voxel read by grass.
@@ -1616,7 +1629,9 @@ fn sync_grass(
 
     for (coord, _) in pending.into_iter().take(budget) {
         let edge = edge_of(coord);
-        let geom = build_ring_tile(&scene.sim, coord[0], coord[1], edge, gas.ground_survey.as_deref());
+        let geom = build_ring_tile(
+            &scene.sim, coord[0], coord[1], edge, gas.ground_survey.as_deref(), supports,
+        );
         let tris = geom.triangle_count();
         let tufts = geom.tuft_count;
         // Bevy cannot allocate a zero-byte mesh. Keep the ring entry so a
