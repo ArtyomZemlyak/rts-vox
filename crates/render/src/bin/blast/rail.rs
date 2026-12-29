@@ -2137,7 +2137,7 @@ fn handle_rail_planner_input(
                 keys.reset(KeyCode::KeyK);
                 return;
             }
-            scene.notice = "Выберите второй состав или подведите его ближе".into();
+            scene.notice = "Остановите вагон за хвостом или выберите два состава".into();
             keys.reset(KeyCode::KeyK);
             return;
         }
