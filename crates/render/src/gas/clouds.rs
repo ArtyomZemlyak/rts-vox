@@ -181,6 +181,30 @@ mod tests {
     }
 
     #[test]
+    fn overcast_uses_one_solar_mask_or_uniform_direct_light() {
+        use crate::world_light::Mood;
+        for range in [false, true] {
+            for mood in [Mood::Golden, Mood::Dusk, Mood::Overcast] {
+                let mut gas = super::super::GasParams::default();
+                mood.for_site(crate::look::scene(), &mut gas, range);
+                assert_eq!(gas.key_rgb.w >= 0.41, mood == Mood::Overcast);
+            }
+        }
+        let common = include_str!("../terrain_common.wgsl");
+        assert!(common.contains("return p.world_quality.x<=0.5 || p.key_rgb.w<0.41;"));
+        for src in [include_str!("../gas_draw.wgsl"), include_str!("../water_pass.wgsl")] {
+            let cloud = src.split_once("fn cloud_light(").unwrap().1;
+            let projected = cloud.find("if projected_light() {return projected_sun(scene_sky,pos);}").unwrap();
+            let uniform = cloud.find("if !analytic_cloud_shadows() {return 1.0;}").unwrap();
+            assert!(projected < uniform && uniform < cloud.find("let track=").unwrap());
+            assert!(src.contains("if !projected_light() && analytic_cloud_shadows() {"));
+        }
+        let pt = include_str!("../path_lighting.wgsl").split_once("fn pt_solar_rgb(").unwrap().1;
+        assert!(pt.contains("var clouds = 1.;"));
+        assert!(pt.contains("if projected_light() { clouds = projected_sun(scene_sky, ro); }"));
+    }
+
+    #[test]
     fn daylight_has_clear_and_shaded_ground_and_wraps_seamlessly() {
         let data = pixels();
         let mean = data.iter().map(|&v| v as u64).sum::<u64>() as f64 / (data.len() as f64 * 255.);
@@ -271,6 +295,7 @@ mod tests {
         for mood in [
             crate::world_light::Mood::Golden,
             crate::world_light::Mood::Dusk,
+            crate::world_light::Mood::Overcast,
         ] {
             let mut gas = super::super::GasParams::default();
             mood.for_site(crate::look::scene(), &mut gas, true);
@@ -310,6 +335,7 @@ mod tests {
             for mood in [
                 crate::world_light::Mood::Golden,
                 crate::world_light::Mood::Dusk,
+                crate::world_light::Mood::Overcast,
             ] {
                 let mut gas = super::super::GasParams::default();
                 mood.for_site(crate::look::scene(), &mut gas, false);

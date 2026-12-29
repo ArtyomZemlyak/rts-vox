@@ -356,7 +356,7 @@ fn plume_noise2(uv:vec2<f32>)->f32 {
 // Analytic moving cloud shadow fallback matching `cloud_light(pos)` in `gas_draw.wgsl`
 // when `projected_light()` is inactive (no Bevy sun cookie decal attached).
 fn plume_cloud_light(pos:vec3<f32>)->f32 {
-    if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
+    if p.key_rgb.w<=0.0 || p.look.y!=0.0 || !analytic_cloud_shadows() {return 1.0;}
     if p.world_quality.z>1.5 {
         let track=pos.xz+vec2(14.0,6.0)*p.world_quality.y;
         let rot=vec2(track.x*0.7986355-track.y*0.6018150,track.x*0.6018150+track.y*0.7986355);

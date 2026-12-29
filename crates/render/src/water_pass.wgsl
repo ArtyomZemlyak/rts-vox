@@ -171,6 +171,7 @@ fn world_plane_derivs(
 fn cloud_light(pos:vec3<f32>)->f32 {
     if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
     if projected_light() {return projected_sun(scene_sky,pos);}
+    if !analytic_cloud_shadows() {return 1.0;}
     if p.world_quality.z>1.5 {
         let track=pos.xz+vec2(14.0,6.0)*p.world_quality.y;
         let banks=noise2_grad(rot_anti_tile(track)*0.0016+vec2(11.9,3.8)).x;
@@ -260,6 +261,7 @@ fn aerial_haze_factors(
         return AerialHaze((horizon+glow)*(1.0-trans),trans);
     }
     if sky_param.w<=0.0 {
+        // Match the air column for terrain, forward meshes and water.
         if is_ortho || p.world_quality.z<=0.5 || dist<=1400.0 {
             return AerialHaze(vec3(0.0),1.0);
         }
@@ -274,8 +276,15 @@ fn aerial_haze_factors(
             valley_int=(exp(-h0)-exp(-h1))/dh;
         }
         let ridge_fade=exp(-h1*0.72);
-        let mist_tau=max(dist-1400.0,0.0)*0.00019*valley_int*(0.40+0.60*ridge_fade);
-        let far_tau=max(dist-1800.0,0.0)*0.00022;
+        // With a view LUT the clear air is already integrated by render_sky.
+        // Keep a local layer of damp air in the hollows and a thinner band
+        // of suspended dust aloft. Coefficients below are per decimetre.
+        let view_air=p.world_quality.x>0.5 && scene_sky.info.x>0.0 && scene_sky.info.y>scene_sky.info.x;
+        let rain=smoothstep(.34,.41,p.key_rgb.w);
+        let valley_ext=select(.00019,mix(.000105,.000157,rain),view_air);
+        let dust_ext=select(.00022,mix(.000042,.000069,rain),view_air);
+        let mist_tau=max(dist-1400.0,0.0)*valley_ext*valley_int*(0.40+0.60*ridge_fade);
+        let far_tau=max(dist-1800.0,0.0)*dust_ext;
         let total_fog=clamp(1.0-exp(-(far_tau+mist_tau)),0.0,0.78);
         let h_rad=horizon_sky_radiance(rd_far,sun_dir,sun_strength);
         let mist_share=mist_tau/max(far_tau+mist_tau,1e-5);
@@ -486,7 +495,7 @@ fn shade_bed_mesh(
         }
     }
     let bounce=armor_albedo(tp_base,tp_normal)*gi.bounce*(1.15*mask);
-    if !projected_light() {
+    if !projected_light() && analytic_cloud_shadows() {
         ambient*=mix(1.0,cloud_light(tp_pos),mask*saturate(facing*1.65));
     }
     var out_under=tp_base*ambient+bounce;

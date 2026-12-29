@@ -1,6 +1,6 @@
 //! Project the cloud deck onto the range's existing sun. Binding-array
-//! support is adapter-specific. The legacy approximation remains active
-//! until Bevy actually extracts a texture index for this sun.
+//! support is adapter-specific. Without a projector, Overcast keeps its
+//! uniform solar term. Golden and Dusk retain their analytical fallback.
 use super::GasInput;
 use bevy::{
     light::{DirectionalLightTexture, SunDisk},
@@ -82,7 +82,7 @@ pub(super) fn synchronize(
         && p.world_quality.x > 0.5
         && p.key_rgb.w > 0.
         && p.sun.y > 0.1
-        && matches!(*mood, Mood::Golden | Mood::Dusk);
+        && matches!(*mood, Mood::Golden | Mood::Dusk | Mood::Overcast);
     let pivot = active.then(|| active_pivot(p, scene.as_deref()));
     for (entity, mut pose, state, other) in &mut suns {
         let Some(pivot) = pivot else {
@@ -240,6 +240,30 @@ mod tests {
         assert!(app.world().get::<DirectionalLightTexture>(entity).is_some());
 
         app.insert_resource(Mood::Overcast);
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            Mood::Overcast.for_site(render::look::scene(), &mut g.params, false);
+            g.params.world_quality.x = 1.;
+        }
+        app.update();
+        let deck = app.world().get::<DirectionalLightTexture>(entity).unwrap();
+        assert!(deck.tiled);
+        assert_eq!(deck.image.id(), image);
+        assert!(app.world().get::<Projection>(entity).is_some());
+        assert_eq!(app.world().get::<Transform>(other), Some(&original));
+        // Diagnostic/section views relinquish the exact original pose.
+        app.world_mut().resource_mut::<GasInput>().params.world_quality.x = 0.;
+        app.update();
+        assert_eq!(app.world().get::<Transform>(entity), Some(&original));
+        assert!(app.world().get::<DirectionalLightTexture>(entity).is_none());
+        app.world_mut().resource_mut::<GasInput>().params.world_quality.x = 1.;
+        app.world_mut().remove_resource::<Supported>();
+        app.update();
+        assert!(app.world().get::<DirectionalLightTexture>(entity).is_none());
+        app.insert_resource(Supported);
+        app.update();
+        assert_eq!(app.world().get::<DirectionalLightTexture>(entity).unwrap().image.id(), image);
+        app.insert_resource(Mood::Legacy);
         app.update();
         assert_eq!(app.world().get::<Transform>(entity), Some(&original));
         assert!(app.world().get::<DirectionalLightTexture>(entity).is_none());

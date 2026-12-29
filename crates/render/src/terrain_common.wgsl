@@ -20,6 +20,13 @@ struct Params {
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(5) var<storage, read> terrain: array<u32>;
 @group(0) @binding(7) var<storage, read> bricks: array<u32>;
+// Overcast already has a softer key and diffuse sky (world_light.rs).
+// Without a shared projector, preserve uniform direct light on every path.
+// 0.41 is the fully overcast endpoint used by overcast_damp.
+fn analytic_cloud_shadows()->bool {
+    return p.world_quality.x<=0.5 || p.key_rgb.w<0.41;
+}
+
 const DISTANT_MIP_BASE: u32 = 624000u;
 fn wrap_voxel(q:vec3<u32>,dims:vec3<u32>)->vec3<u32> {
     // Callers have already proved q lies in [origin, origin+dims).

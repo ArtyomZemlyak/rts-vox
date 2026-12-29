@@ -5855,6 +5855,22 @@ mod lighting_tests {
     }
 
     #[test]
+    fn standard_air_reduces_extinction_with_a_view_lut_but_keeps_the_valley() {
+        let absent = WorldSky::from_view(1., None, None);
+        assert_eq!((absent.info.x, absent.info.y), (0., 0.));
+        let layer = |source: &'static str| {
+            let air = source.split_once("let rd_far=").unwrap().1;
+            air.split_once("return AerialHaze(mist_rad*total_fog").unwrap().0
+                .split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let draw = layer(include_str!("gas_draw.wgsl"));
+        assert_eq!(draw, layer(include_str!("water_pass.wgsl")));
+        assert!(draw.contains("scene_sky.info.y>scene_sky.info.x"));
+        assert!(draw.contains("select(.00019,mix(.000105,.000157,rain),view_air)"));
+        assert!(draw.contains("select(.00022,mix(.000042,.000069,rain),view_air)"));
+    }
+
+    #[test]
     fn aerial_haze_horizon_and_biomes_respect_diagnostic_and_depth_paths() {
         let draw = include_str!("gas_draw.wgsl");
         let (terrain, composite) = draw.split_once("@fragment fn fragment(").unwrap();
