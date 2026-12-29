@@ -591,14 +591,11 @@ fn wet_response(enabled: bool, quality: f32, basin_uv: Vec4) -> f32 {
 }
 
 fn mist_depth_enabled() -> bool {
+    // Saturate the *additional* surveyed moisture, including its incident
+    // solar attenuation. The dry haze, dust and maps without basins are
+    // independent. Set RTS_MIST_DEPTH=0 for a reference capture.
     static DEPTH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DEPTH.get_or_init(|| {
-        let enabled = std::env::var("RTS_MIST_DEPTH").as_deref() == Ok("1");
-        if enabled {
-            eprintln!("RTS_MIST_DEPTH=1 surveyed valley moisture response requested");
-        }
-        enabled
-    })
+    *DEPTH.get_or_init(|| std::env::var("RTS_MIST_DEPTH").as_deref() != Ok("0"))
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
