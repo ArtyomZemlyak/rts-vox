@@ -3193,7 +3193,11 @@ fn init(
     let ground_detail_buf = device.create_buffer(&BufferDescriptor {
         label: Some("ground stamps and water shoreline"),
         size: wakes::TOTAL_BYTES,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | if wakes::profiling() {
+            BufferUsages::COPY_SRC
+        } else {
+            BufferUsages::empty()
+        },
         mapped_at_creation: false,
     });
     commands.insert_resource(wakes::WakeField(ground_detail_buf.clone()));

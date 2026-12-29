@@ -62,41 +62,30 @@ pub(super) fn water_at_foot(sim: &BlastRange, at: Vec3) -> Option<Vec3> {
     // that case only the exposed top face can be wet. Never sample through
     // a deck, even if the water underneath is within three decimetres.
     if solid(sim, at.floor().as_ivec3()) != 0 {
-        return water_top(sim, at + Vec3::Y);
+        return water_below(sim, at + Vec3::Y, 0, 0);
     }
     water_below(sim, at, 0, 3)
 }
 /// Scan downward from `at.y + up` to `at.y - down` for exposed water before any
 /// solid roof/bridge. Mirrors `dry_floor`'s probe range for hovering hulls.
 fn water_below(sim: &BlastRange, at: Vec3, up: i32, down: i32) -> Option<Vec3> {
-    if sim.water.is_empty() {
-        return None;
-    }
-    let q = at.floor().as_ivec3();
-    for h in (-down..=up).rev() {
-        let p = q + IVec3::Y * h;
-        if wet(sim, p) {
-            return water_top(sim, Vec3::new(at.x, p.y as f32, at.z));
-        }
-        if solid(sim, p) != 0 {
-            return None;
-        }
-    }
-    None
+    let p = super::super::water::exposed_water_cell(&sim.world, &sim.water, at, up, down)?;
+    water_top(sim, at.with_y(p.y as f32))
 }
 fn dry_floor(sim: &BlastRange, at: Vec3, up: i32, down: i32) -> Option<(Vec3, u16)> {
     let q = at.floor().as_ivec3();
     for h in (-down..=up).rev() {
         let p = q + IVec3::Y * h;
-        if wet(sim, p) {
-            return None;
-        }
+        // A freshly placed deck takes precedence over pending displacement.
         let m = solid(sim, p);
         if m != 0 {
             if h == up && solid(sim, p + IVec3::Y) != 0 {
                 return None;
             }
             return Some((at.with_y(p.y as f32 + 1.0), m));
+        }
+        if wet(sim, p) {
+            return None;
         }
     }
     None
@@ -178,9 +167,7 @@ pub(super) fn position(sim: &BlastRange, p: &Particle, age: f32, raw: Vec3) -> O
 impl Effects {
     // Single-vehicle diagnostic only. No effect state or replay cursor changes.
     pub(crate) fn profile_wake(sim: &BlastRange) -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var("RTS_VOX_PROFILE_WAKE").as_deref() == Ok("1"))
-            && sim.units.len() == 1 && sim.battle_mode()
+        render::gas::wakes::profiling() && sim.units.len() == 1 && sim.battle_mode()
     }
     /// Matches the leading ordnance slots in publish_surface. Keep the
     /// physical contact height here even though analytic rings only need XZ.
@@ -583,9 +570,21 @@ mod tests {
         sim.world
             .apply_published_edits(&[voxel::Edit::put(x, y + 1, z, material)], 0);
         assert!(water_at_foot(&sim, bed + Vec3::Y).is_none());
-        assert!(water_at_foot(&sim, bed + 2.0 * Vec3::Y).is_none());
+        let hull = bed + 2.0 * Vec3::Y;
+        assert!(water_at_foot(&sim, hull).is_none());
+        assert!(water_below(&sim, hull, 2, 12).is_none());
         assert!(sim.water.edit_volume([x, y + 2, z], true));
-        assert_eq!(water_at_foot(&sim, bed + Vec3::Y), Some(bed + 3.0 * Vec3::Y));
+        let flooded = Some(bed + 3.0 * Vec3::Y);
+        assert_eq!(water_at_foot(&sim, bed + Vec3::Y), flooded);
+        assert_eq!(water_below(&sim, hull, 2, 12), flooded);
+        assert!(dry_floor(&sim, hull, 2, 12).is_none());
+
+        // A second layer is published before the old liquid redistributes.
+        sim.world
+            .apply_published_edits(&[voxel::Edit::put(x, y + 2, z, material)], 0);
+        assert!(water_at_foot(&sim, bed + Vec3::Y).is_none());
+        assert!(water_below(&sim, hull, 2, 12).is_none());
+        assert_eq!(dry_floor(&sim, hull, 2, 12).unwrap().1, material);
     }
 
     #[test]

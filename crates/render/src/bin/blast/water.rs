@@ -85,8 +85,38 @@ pub(super) fn water_sim_time(scene: &Scene) -> f32 {
     fire::timeline::seconds(scene.sim.tick, scene.visual_fraction())
 }
 
-/// Read-only vertical column probe against authoritative finite-volume water
-/// used to gate wading/hover Kelvin V-wake emitters and blast splash impulses.
+/// First liquid cell reachable from a hull or spray probe. Read the live
+/// occupancy, including edited bridge spans. A newly placed solid can
+/// still contain water while the bounded displacement queue catches up.
+#[inline]
+pub(super) fn exposed_water_cell(
+    world: &voxel::World,
+    water: &Water,
+    pos: Vec3,
+    up: i32,
+    down: i32,
+) -> Option<IVec3> {
+    if water.is_empty() {
+        return None;
+    }
+    let q = pos.floor().as_ivec3();
+    for dy in (-down..=up).rev() {
+        let p = q + IVec3::Y * dy;
+        if p.min_element() < 0 {
+            break;
+        }
+        let [x, y, z] = p.as_uvec3().to_array();
+        if world.solid(x, y, z) {
+            return None;
+        }
+        if water.amount([x, y, z]) > 0 {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Blast proximity uses the entire column, including covered water.
 #[inline]
 pub(super) fn has_water_in_column(water: &Water, pos: Vec3, up: i32, down: i32) -> bool {
     if water.is_empty() {

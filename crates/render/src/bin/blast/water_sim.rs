@@ -3,6 +3,9 @@
 //! reflection, up to 128 blast impulses + 128 moving-unit Kelvin V-wake emitters,
 //! and a compact export to the optical water material before shading.
 
+#[path = "wake_meter.rs"]
+mod meter;
+
 use super::super::{fire, water, water_probe, GasCamera, GasInput, PolygonModels, Scene};
 use bevy::{
     core_pipeline::{core_3d::main_opaque_pass_3d, Core3d, Core3dSystems},
@@ -104,6 +107,14 @@ struct WaterSimStepUniform {
     origin: IVec4,
     grid: Vec4,
     flags: Vec4,
+}
+
+impl WaterSimStepUniform {
+    // Match the gate on the actual upload in water_sim.wgsl. A clear,
+    // a paused rebase or an empty page can still issue a dispatch.
+    fn carries_impulses(&self) -> bool {
+        self.flags.x <= 0.5 && self.grid.z > 0.0 && self.flags.z >= 1.0
+    }
 }
 
 #[inline]
@@ -399,6 +410,7 @@ fn unit_in_or_over_water(w: &Water, pos: Vec3, is_hover: bool) -> bool {
 /// reaches the same water column and receives only a velocity-driven wake.
 fn unit_wake(
     u: &sim_core::blast::RangeUnit,
+    world: &voxel::World,
     water: &Water,
     r1_min: Vec2,
     r1_max: Vec2,
@@ -426,9 +438,7 @@ fn unit_wake(
     {
         return None;
     }
-    if !unit_in_or_over_water(water, pos, is_hover) {
-        return None;
-    }
+    water::exposed_water_cell(world, water, pos, 2, if is_hover { 12 } else { 4 })?;
     let xz = Vec2::new(pos.x, pos.z);
     let heading = Vec2::new(
         u.pose.x.x.to_f64_lossy() as f32,
@@ -603,7 +613,9 @@ fn collect_water_sim_input(
             if wake_impulses.len() >= MAX_WAKE_EMITTERS {
                 break;
             }
-            if let Some((wake, is_hover)) = unit_wake(u, &scene.sim.water, r1_min, r1_max) {
+            if let Some((wake, is_hover)) =
+                unit_wake(u, &scene.sim.world, &scene.sim.water, r1_min, r1_max)
+            {
                 if is_hover {
                     hover_positions.push(Vec2::new(wake.pos_rad.x, wake.pos_rad.y));
                 }
@@ -821,6 +833,7 @@ struct WaterSimGpu {
     step_uniforms: DynamicUniformBuffer<WaterSimStepUniform>,
     step_offsets: [Vec<u32>; 2],
     step_is_zero_clear: [bool; 2],
+    step_with_impulses: [usize; 2],
     last_stepped_seq: u64,
     pending_reset: bool,
 }
@@ -882,6 +895,7 @@ fn init_water_sim_gpu(
         step_uniforms: DynamicUniformBuffer::default(),
         step_offsets: [Vec::new(), Vec::new()],
         step_is_zero_clear: [false; 2],
+        step_with_impulses: [0; 2],
         last_stepped_seq: 0,
         pending_reset: true,
     });
@@ -906,6 +920,7 @@ fn prepare_water_sim(
         gpu.rings[0].cleared_zero = false;
         gpu.rings[1].cleared_zero = false;
     }
+    gpu.step_with_impulses = [0; 2];
     if !input.active {
         gpu.step_offsets[0].clear();
         gpu.step_offsets[1].clear();
@@ -1016,6 +1031,7 @@ fn prepare_water_sim(
                     if sub + 1 == steps { ring_idx } else { -1. },
                 ),
             };
+            gpu.step_with_impulses[ri] += usize::from(u.carries_impulses());
             let off = gpu.step_uniforms.push(&u);
             gpu.step_offsets[ri].push(off);
         }
@@ -1070,6 +1086,7 @@ fn draw_water_sim(
                 step_uniforms,
                 step_offsets,
                 step_is_zero_clear,
+                step_with_impulses,
                 last_stepped_seq,
                 pending_reset,
                 ..
@@ -1132,11 +1149,11 @@ fn draw_water_sim(
                 // Count encoded positive-dt substeps carrying this page, not
                 // startup clears, dormant rings or a second camera pass.
                 if let Some(tick) = input.profile_tick {
-                    if !*pending_reset && input.sim_dt > 0.0 && !input.impulses.is_empty() {
-                        let steps = |i: usize| if input.ring_live[i] { step_offsets[i].len() } else { 0 };
+                    let [ring0, ring1] = *step_with_impulses;
+                    if ring0 + ring1 > 0 {
                         println!(
-                            "WAKE_DISPATCH tick={tick} seq={} ring0={} ring1={}",
-                            input.frame_seq, steps(0), steps(1)
+                            "WAKE_DISPATCH tick={tick} seq={} ring0={ring0} ring1={ring1}",
+                            input.frame_seq
                         );
                     }
                 }
@@ -1172,6 +1189,9 @@ impl Plugin for WaterSimPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        if render::gas::wakes::profiling() {
+            meter::install(render_app);
+        }
         render_app
             .insert_resource(WaterSimShader(shader))
             .add_systems(RenderStartup, init_water_sim_gpu)
@@ -1453,6 +1473,82 @@ mod tests {
         );
     }
 
+    fn wake_world() -> voxel::World {
+        struct Bed;
+        impl voxel::Generator for Bed {
+            fn material(&self, _: u32, y: u32, _: u32) -> u16 {
+                if y < 12 {
+                    2
+                } else {
+                    0
+                }
+            }
+        }
+        voxel::World::new(128, 64, 128, 16, Box::new(Bed))
+    }
+
+    #[test]
+    fn unit_wakes_follow_exposed_water_across_deck_edits() {
+        use fx::Fx;
+        use modding::range::RangeUnitKind::{AegisVortexT1, EidolonTank, Tank};
+        use sim_core::blast::RangeUnit;
+        use voxel::Edit;
+
+        let unit = |kind, powered: bool, speed| {
+            let mut u = RangeUnit::of_kind(kind, [60, 20, 60]);
+            u.motion.pos = [60, 20, 60].map(Fx::from_int);
+            u.motion.drive.vel = Fx::from_int(speed);
+            if !powered {
+                u.status.engine = false;
+                u.mobility.engine = Fx::ZERO;
+            }
+            u
+        };
+        let hulls = [
+            unit(AegisVortexT1, true, 0),
+            unit(EidolonTank, false, 8),
+            unit(Tank, true, 8),
+        ];
+        let wakes = |world: &voxel::World, water: &Water| {
+            hulls.each_ref().map(|u| {
+                unit_wake(u, world, water, Vec2::ZERO, Vec2::splat(100.))
+                    .map(|(imp, _)| imp.vel_meta.z)
+            })
+        };
+        let open = [Some(2.), Some(1.), Some(1.)];
+        let mut world = wake_world();
+        let mut water = Water::new();
+        for y in 12..=16 {
+            assert!(water.edit_volume([60, y, 60], true));
+        }
+        assert_eq!(wakes(&world, &water), open);
+
+        // A dry deck above a real pool blocks both thrust and hull wakes.
+        // Adjacent material must not keep blocking a punched-out column.
+        let panel = Edit::put(60, 19, 60, 2);
+        let mut pier = (12..=19).map(|y| Edit::put(61, y, 60, 2)).collect::<Vec<_>>();
+        pier.push(panel);
+        world.apply_published_edits(&pier, 0);
+        assert_eq!(wakes(&world, &water), [None; 3]);
+        let pos = Vec3::new(60., 20., 60.);
+        assert!(unit_in_or_over_water(&water, pos, true));
+        world.apply_published_edits(&[Edit::dig(60, 19, 60)], 0);
+        assert_eq!(wakes(&world, &water), open);
+
+        // Water on top of a repaired span is exposed. When it drains,
+        // water underneath is still present but cannot drive a wake.
+        world.apply_published_edits(&[panel], 0);
+        assert!(water.edit_volume([60, 20, 60], true));
+        assert_eq!(wakes(&world, &water), open);
+        assert!(water.edit_volume([60, 20, 60], false));
+        assert_eq!(wakes(&world, &water), [None; 3]);
+
+        // A new obstacle can arrive before redistribution of old water.
+        world.apply_published_edits(&[Edit::dig(60, 19, 60), Edit::put(60, 16, 60, 3)], 0);
+        assert!(water.amount([60, 16, 60]) > 0);
+        assert_eq!(wakes(&world, &water), [None; 3]);
+    }
+
     #[test]
     fn hover_wake_loses_thrust_but_keeps_coasting_hull_impulses() {
         use fx::Fx;
@@ -1462,7 +1558,8 @@ mod tests {
         let mut water = Water::new();
         // Reachable by a hover hull but outside the tracked probe.
         assert!(water.edit_volume([60, 12, 60], true));
-        let wake = |u: &RangeUnit| unit_wake(u, &water, Vec2::ZERO, Vec2::splat(100.));
+        let world = wake_world();
+        let wake = |u: &RangeUnit| unit_wake(u, &world, &water, Vec2::ZERO, Vec2::splat(100.));
         for kind in [RangeUnitKind::AegisVortexT1, RangeUnitKind::EidolonTank] {
             let mut u = RangeUnit::of_kind(kind, [60, 20, 60]);
             u.motion.pos = [60, 20, 60].map(Fx::from_int);
@@ -1514,7 +1611,8 @@ mod tests {
         assert!(water.edit_volume([60, 17, 60], true));
         let mut u = RangeUnit::of_kind(RangeUnitKind::Tank, [60, 20, 60]);
         u.motion.pos = [60, 20, 60].map(Fx::from_int);
-        let wake = |u: &RangeUnit| unit_wake(u, &water, Vec2::ZERO, Vec2::splat(100.));
+        let world = wake_world();
+        let wake = |u: &RangeUnit| unit_wake(u, &world, &water, Vec2::ZERO, Vec2::splat(100.));
         u.motion.drive.vel = Fx::ZERO;
         assert!(wake(&u).is_none());
         u.status.engine = false;
@@ -1668,6 +1766,20 @@ mod tests {
             final_energy < initial_energy * 0.25,
             "SWE energy failed to decay at Courant 0.42: initial={initial_energy:.3}, final={final_energy:.3}, peak={max_abs_h:.3}"
         );
+    }
+
+    #[test]
+    fn only_positive_steps_with_a_real_impulse_page_count_for_replay() {
+        let mut step = WaterSimStepUniform::default();
+        step.grid.z = 0.05;
+        assert!(!step.carries_impulses());
+        step.flags.z = 1.0;
+        assert!(step.carries_impulses());
+        step.flags.x = 1.0;
+        assert!(!step.carries_impulses());
+        step.flags.x = 0.0;
+        step.grid.z = 0.0;
+        assert!(!step.carries_impulses());
     }
 
     #[test]

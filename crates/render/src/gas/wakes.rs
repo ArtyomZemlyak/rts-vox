@@ -12,6 +12,12 @@ const WORDS: usize = 2 * STRIDE;
 const BASE: usize = (sky_mask::BASE + sky_mask::WORDS).next_multiple_of(64);
 pub(super) const TOTAL_BYTES: u64 = ((BASE + WORDS) * 4) as u64;
 
+/// Replay diagnostic. The storage buffer only permits copy-out when requested.
+pub fn profiling() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("RTS_VOX_PROFILE_WAKE").as_deref() == Ok("1"))
+}
+
 #[derive(Clone, Resource)]
 pub struct WakeField(pub(super) Buffer);
 
