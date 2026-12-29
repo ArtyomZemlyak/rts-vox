@@ -76,8 +76,41 @@ class StockSightLines(unittest.TestCase):
                 sample = surface("Bogie", (0, 1, 2), side, mount)
                 for x, group in ((-6., TREAD_A), (6., TREAD_B)):
                     k = 1-2/mount
-                    hit = sample(x-.46*k, 2+1.22*k)
-                    self.assertEqual(hit["group"], group, (mount, side, x))
+                    phase = np.deg2rad(np.copysign(20., x))
+                    for off, material in ((-.46, "gold"), (.31, "frost")):
+                        dx = off*np.cos(phase)+3.28*np.sin(phase)
+                        dy = off*np.sin(phase)-3.28*np.cos(phase)
+                        hit = sample(x+k*dx, 2+k*(4.5+dy))
+                        self.assertEqual(hit["group"], group, (mount, side, x))
+                        u, v, w, h = bounds(material)
+                        a, b = hit["uv"] * (2048./65535.)
+                        self.assertTrue(u-1 <= a <= u+w+1 and v-1 <= b <= v+h+1,
+                                        (mount, side, x, material, "mark obscured"))
+
+    def test_turning_profile_and_rail_contact_at_all_mounts(self):
+        vertices, faces = read((ROOT / "Bogie.rsh").read_bytes())
+        # Per bogie before the redesign, with the live 64-byte PBR layout.
+        self.assertLessEqual(len(faces), 9544)
+        self.assertLessEqual(64*len(vertices) + 12*len(faces), 64*16122 + 12*9544)
+        angles = np.deg2rad(np.arange(360))
+        vertical = np.stack([np.sin(angles), np.cos(angles)])
+        for mount in (6, 7, 8):
+            k = 1-2/mount
+            p, _ = mounted_bogie(vertices, mount)
+            for group, axis in ((TREAD_A, -6.), (TREAD_B, 6.)):
+                for side in (-1, 1):
+                    for depth, radius in ((7.8, 4.49), (12.05, 4.43)):
+                        strip = p[(vertices["group"] == group) &
+                                  (vertices["position"][:, 2] == side*round(depth*SCALE)), :2]
+                        local = strip-[axis, 2+4.5*k]
+                        # Rotating the wheel by -distance/radius is equivalent
+                        # to rotating the support direction about its pivot.
+                        support = -(local @ vertical).min(axis=0)
+                        self.assertAlmostEqual(support[0], radius*k, delta=.001)
+                        self.assertLessEqual(support.max(), (radius+.004)*k)
+                        self.assertGreaterEqual(support.min(), (radius-.022)*k)
+                        if depth == 7.8:
+                            self.assertAlmostEqual(strip[:, 1].min(), 2+.01*k, delta=.001)
 
     def test_visor_wraps_around_nose(self):
         front = surface("RailLoco", (1, 2, 0))

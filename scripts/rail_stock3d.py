@@ -66,6 +66,32 @@ def port(m, x, sign, y=10.7):
         m.tube(head, add(head, (sign*.25, 0, 0)), .42, "gold", steps=6)
 
 
+def tyre(m, x, side):
+    """Closed turned profile, from the inboard flange to the dished face.
+
+    The 4.49 dm rolling radius also drives the live axle in moving.rs.
+    Keep a vertex on the rail at rest. Use the old tube's winding and
+    circumferential UV direction on both sides of the wagon.
+    """
+    angles = [tau*i/36 for i in range(36)]
+    def ring(d, r):
+        return [(x+side*r*cos(a), 4.5+r*sin(a), side*d) for a in angles]
+
+    back = ring(7.8, 4.49)
+    flange = ring(8.7, 4.49)
+    tread = ring(12.05, 4.43)
+    shoulder = ring(12.05, 3.56)
+    lip = ring(12.18, 3.26)
+    dish = ring(11.79, 3.26)
+    m.cap(back, "iron", reverse=True)
+    m.band(back, flange, "iron", smooth=True)
+    m.band(flange, tread, "rim", smooth=True)
+    m.band(tread, shoulder, "rim")
+    m.band(shoulder, lip, "iron", smooth=True)
+    m.band(lip, dish, "iron", smooth=True)
+    m.cap(dish, "dark")
+
+
 def truck(m):
     """A pair of independent wheelsets. In a Bogie, REAR and FRONT are
     stationary axle ends. Their bearings share the mounted tyre diameter
@@ -94,18 +120,24 @@ def truck(m):
             for side in (-1, 1):
                 def p(d):
                     return x, 4.5, side*d
-                m.tube(p(7.8), p(8.7), 4.49, "iron", 0., 20)
-                m.tube(p(8.56), p(12.05), 4.43, "rim", 3.55, 20)
-                m.tube(p(8.25), p(11.79), 3.62, "dark", steps=20)
-                m.tube(p(11.6), p(12.18), 3.56, "iron", 3.26, 16)
+                tyre(m, x, side)
                 m.tube(p(11.74), p(13.57), 2.48, "iron", steps=16, r2=2.07)
                 # The torque witness belongs to the turning face, never
                 # the stationary bearing cap. Keep it inside the tyre OD.
+                # Clock the factory marks in axle space. Both ends of a
+                # shaft share the phase, including after a fracture.
+                phase = s*pi/9
+                def mark(off, r):
+                    return (x+off*cos(phase)+r*sin(phase),
+                            4.5+off*sin(phase)-r*cos(phase), side*12.16)
                 for off, mat in ((-.46, "gold"), (.31, "frost")):
-                    m.beam((x+off, 1.84, side*12.16), (x+off, .42, side*12.16),
+                    m.beam(mark(off, 2.66), mark(off, 4.08),
                            .63, .32, mat, .07, up=Z)
-                m.tube(p(13.52), p(14.03), 2.06, "seal", steps=16)
-                m.tube(p(13.92), p(14.31), 1.81, "iron", .91, 12)
+                # Behind the journal, match the seal to the 12-sided collar.
+                # The shaft fills its bore. Solid caps avoid two annular
+                # UV seams and a buried return wall per wheel.
+                m.tube(p(13.52), p(14.03), 2.06, "seal", steps=12)
+                m.tube(p(13.92), p(14.31), 1.81, "iron", steps=12)
                 m.tube(p(13.99), p(14.51), .92, "dark", steps=8)
                 m.tube(p(14.42), p(14.59), .46, "seal", steps=6)
 
