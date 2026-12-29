@@ -179,7 +179,7 @@
     return level;
   }
 
-  function apply(state,project,commands) {
+  function prepare(state,project,commands) {
     const {cell,models,blockBudget,cols,rows:nz,origin:[ox,oz],size:[width,ceiling,depth]}=project;
     check(int(cell,2,64)&&int(blockBudget,0,Number.MAX_SAFE_INTEGER)&&
       (project.interpolated===undefined||typeof project.interpolated==="boolean")&&
@@ -188,7 +188,7 @@
     const land=host?.StudioWorldLand||(typeof module!=="undefined"&&module.exports&&require("./land.js"));
     check(land?.sampler,"Не подключён расчёт высоты рельефа.");
     const sample=land.sampler(state,project),occupied=new Occupied(),result=[];
-    function put(asset,x,z,yaw,scale,index,growth=100,gap=0) {
+    function put(asset,x,z,yaw,scale,index,growth=100,gap=0,probe=false) {
       let rows=stamp(asset,x,z,0,yaw,scale);
       if(growth!==100) {
         for(const row of rows) for(const k of [1,4]) row[k]=Math.floor((row[k]*growth+50)/100);
@@ -210,11 +210,12 @@
         throw new Unsuitable("Деталь выходит за границы высоты карты.");
       check(result.length+rows.length<=blockBudget,
             "Недостаточно свободных блоков. Уменьшите плотность или число объектов.");
-      occupied.add(rect);
+      if(!probe) occupied.add(rect);
       for(const row of rows) {
         row[1]+=level;row[4]+=level;row.push(index);
-        result.push(row);
+        if(!probe) result.push(row);
       }
+      return rows;
     }
 
     for(let index=0;index<commands.length;index++) {
@@ -246,10 +247,24 @@
         check(result.length>start,"Нет места для деревьев. "+reason);
       } catch(error) {throw new Error("Действие №"+(index+1)+". "+error.message);}
     }
-    return result;
+    // The cursor uses the same spatial buckets, slope grading and budget as
+    // the next click. A probe must never reserve space or consume a block.
+    return {
+      blocks:result,
+      preview(cmd) {
+        const model=models[cmd.model];
+        if(!Object.hasOwn(models,cmd.model)||!model||cmd.kind!=="place")
+          throw Error("Выберите элемент.");
+        return put(model,cmd.x,cmd.z,cmd.yaw,cmd.scale,-1,100,0,true);
+      }
+    };
   }
 
-  const api={apply,stamp};
+  function apply(state,project,commands) {
+    return prepare(state,project,commands).blocks;
+  }
+
+  const api={apply,prepare,stamp};
   if(host) host.StudioWorldSites=api;
   if(typeof module!=="undefined"&&module.exports) module.exports=api;
 })(typeof window==="undefined"?null:window);

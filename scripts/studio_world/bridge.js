@@ -49,8 +49,9 @@
     land.apply(s,p,commands);
     for(let i=input.water.length;i<s.water.length;i++) reserve(s,p,s.water[i]);
     const budget=p.blockBudget-s.water.length+input.water.length;
-    const newBlocks=sites.apply(s,{...p,blockBudget:budget},commands);
-    s.blocks=input.blocks.concat(newBlocks);
+    const sitesHere=sites.prepare(s,{...p,blockBudget:budget},commands);
+    s.previewSite=sitesHere.preview;
+    s.blocks=input.blocks.concat(sitesHere.blocks);
     s.heightAt=land.sampler(s,p);
     return s;
   }

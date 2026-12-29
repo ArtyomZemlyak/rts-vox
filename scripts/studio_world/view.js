@@ -773,7 +773,7 @@ void main(){
 `;
   const objectFS=lighting+`
 uniform sampler2D surface,normalMap,orm;
-uniform bool cutout,detail,ghost;
+uniform bool cutout,detail,ghost,denied;
 uniform vec2 finishRM;
 uniform float glow;
 in vec3 N,tint;
@@ -803,7 +803,7 @@ void main(){
   }
   vec3 base=tex.rgb*tint*(cutout?1.07:1.15);
   vec3 c=light(base,n,rm.x,rm.y,ao,cutout?1.:0.)+base*base*glow;
-  if(ghost)c=mix(c,vec3(.035,.52,.36),.38);
+  if(ghost)c=denied?mix(c,vec3(.95,.15,.06),.63):mix(c,vec3(.035,.52,.36),.27);
   finish(c,command);
 }
 `;
@@ -887,8 +887,8 @@ void main() {
 }
 `;
   const fullFS=`
-uniform sampler2D source,depthTex;
-uniform vec4 brush;
+uniform sampler2D source,depthTex,reservations;
+uniform vec4 brush,zoneGrid;
 uniform vec3 center,across,up,ray;
 in vec2 uv;
 out vec4 colour;
@@ -902,14 +902,25 @@ void main(){
   float edge=max(length(l-r),length(a-b));
   vec3 avg=length(l-r)>length(a-b)?(a+b)*.5:(l+r)*.5;
   rgb=mix(rgb,avg,smoothstep(.18,.54,edge)*.32);
-  if(brush.z>0.&&d<1.){
-    vec3 worldPos=center+across*(uv.x-.5)+up*(uv.y-.5)+ray*(1.-2.*d);
-    float dist=length(worldPos.xz-brush.xy);
-    float width=max(.035,fwidth(dist));
-    float ring=1.-smoothstep(width*.48,width*1.75,abs(dist-brush.z));
-    float inside=1.-smoothstep(brush.z,brush.z+width,dist);
-    vec3 ink=brush.w>.5?vec3(.28,.77,.98):vec3(.88,.94,.65);
-    rgb=mix(rgb,ink,max(.115*inside,.9*ring));
+  vec3 worldPos=center+across*(uv.x-.5)+up*(uv.y-.5)+ray*(1.-2.*d);
+  float dist=length(worldPos.xz-brush.xy);
+  float width=max(.035,fwidth(dist));
+  if((zoneGrid.w>.5||brush.z>0.)&&d<1.){
+    ivec2 g=ivec2(floor((worldPos.xz-zoneGrid.xy)/zoneGrid.z));
+    ivec2 n=textureSize(reservations,0);
+    bool outside=any(lessThan(g,ivec2(0)))||any(greaterThanEqual(g,n));
+    bool locked=outside||texelFetch(reservations,clamp(g,ivec2(0),n-1),0).r>0.;
+    vec3 warn=vec3(1.,.46,.22);
+    if(locked&&zoneGrid.w>.5){
+      float stripe=abs(fract((gl_FragCoord.x+gl_FragCoord.y)/14.)-.5);
+      rgb=mix(rgb,warn,.18+.29*(1.-smoothstep(.035,.157,stripe)));
+    }
+    if(brush.z>0.){
+      float ring=1.-smoothstep(width*.48,width*1.75,abs(dist-brush.z));
+      float inside=1.-smoothstep(brush.z,brush.z+width,dist);
+      vec3 ink=locked?warn:brush.w>.5?vec3(.28,.77,.98):vec3(.88,.94,.65);
+      rgb=mix(rgb,ink,max((locked?.42:.115)*inside,.9*ring));
+    }
   }
   colour=vec4(rgb,1.);
   gl_FragDepth=d;
@@ -1045,6 +1056,11 @@ void main(){
     g.texParameteri(T,g.TEXTURE_MIN_FILTER,g.LINEAR);
     g.texParameteri(T,g.TEXTURE_MAG_FILTER,g.LINEAR);
     for(const axis of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T])g.texParameteri(T,axis,g.CLAMP_TO_EDGE);
+    const reservations=g.createTexture();textures.add(reservations);
+    g.bindTexture(T,reservations);
+    g.texParameteri(T,g.TEXTURE_MIN_FILTER,g.NEAREST);
+    g.texParameteri(T,g.TEXTURE_MAG_FILTER,g.NEAREST);
+    g.texStorage2D(T,1,g.R8,p.cols,p.rows);
     const offsets=new Uint8Array(pixels.length);
     let before=p.heights?.length===p.cols*p.rows?p.heights:null,maxShift=0;
     const terrainBlend=new Uint8Array(pixels.length);
@@ -1165,6 +1181,7 @@ void main(){
     }
     g.disable(g.DITHER);g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);
     const first=fieldStart(p),size=p.size;
+    let showZones=false,ghostStamp=null,siteError="";
     let state,placed=[],water=[],lo,hi,brush=null,queue=0,dirty=true,lastFrame=null;
     function upload(s) {
       lo=Infinity;hi=-Infinity;maxShift=0;
@@ -1313,7 +1330,10 @@ void main(){
     function drawObjects(f,l,list,mode) {
       const casting=mode==="shadow",prog=casting?shade:asset;
       prog.use();prog.mat("clip",casting?l.matrix:f.matrix);
-      if(!casting){light(prog,f,l);prog.i("ghost",+(mode==="ghost"));}
+      if(!casting){
+        light(prog,f,l);
+        prog.i("ghost",+(mode==="ghost"));prog.i("denied",+!!siteError);
+      }
       prog.i("natural",0);
       prog.tex("shifts",6,shifts);
       prog.v2("first",...first);prog.f("cell",p.cell);
@@ -1403,7 +1423,7 @@ void main(){
         const model=p.models?.[c.model];
         if(!model?.items)return;
         const y=state.heightAt?.(c.x,c.z)??Math.round(sample(p,state,c.x,c.z));
-        const list=objects(stamp(model,c,y),shapes);
+        const list=objects(ghostStamp??stamp(model,c,y),shapes);
         drawObjects(f,lastLight,list,"ghost");
       } else if(c.points?.length>1) {
         const path=[];
@@ -1430,6 +1450,8 @@ void main(){
       g.bindFramebuffer(FB,null);g.viewport(0,0,width,heightPX);
       g.bindVertexArray(null);g.clear(g.DEPTH_BUFFER_BIT);
       present.use();present.tex("source",0,image);present.tex("depthTex",1,depth);
+      present.tex("reservations",2,reservations);
+      present.v4("zoneGrid",[...(p.origin??[0,0]),p.cell,+showZones]);
       const [x,z]=brush?.points?.at(-1)||[0,0];
       present.v4("brush",[x,z,brush?.radius||0,+/^(pond|river)$/.test(brush?.kind)]);
       present.v3("center",f.center);
@@ -1472,16 +1494,30 @@ void main(){
       const ponds=(s.water||[]).map(([x,y,z,u,v,w,,,index=-1])=>({
         x:(x+u)/2,y,z:(z+w)/2,dx:u-x,dy:v-y,dz:w-z,index}));
       placed=list;water=ponds;upload(s);state=s;
+      g.bindTexture(T,reservations);
+      g.pixelStorei(g.UNPACK_ALIGNMENT,1);
+      g.texSubImage2D(T,0,0,0,p.cols,p.rows,g.RED,g.UNSIGNED_BYTE,s.protected);
+      g.pixelStorei(g.UNPACK_ALIGNMENT,4);
+      updateStamp(brush);
       candidates=refinement(p,s);
       cache.clear();
       if(candidates.length){lo-=128;hi+=128;}
       redraw();
     }
+    function updateStamp(c) {
+      ghostStamp=null;
+      siteError="";
+      if(c?.kind==="place"&&state?.previewSite) {
+        try{ghostStamp=state.previewSite(c);}
+        catch(error){siteError=error.message;}
+      }
+    }
     const observer=root.ResizeObserver?new root.ResizeObserver(()=>redraw()):null;
     observer?.observe(canvas);
     return {
       draw,pick,
-      cursor(c){brush=c;redraw(false);},
+      protectedAreas(v){showZones=!!v;redraw(false);},
+      cursor(c){brush=c;updateStamp(c);redraw(false);return siteError;},
       pan(dx,dy){cam.pan(dx,dy,frame());redraw();},
       orbit(dx,dy){cam.orbit(dx,dy);redraw();},
       zoom(delta,x,y){

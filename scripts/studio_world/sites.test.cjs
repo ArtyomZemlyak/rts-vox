@@ -3,7 +3,7 @@
 "use strict";
 const assert=require("node:assert/strict");
 const {test}=require("node:test");
-const {apply,stamp}=require("./sites.js");
+const {apply,prepare,stamp}=require("./sites.js");
 const {sampler}=require("./land.js");
 
 const plate={family:"building",size:[9,9,6],items:[
@@ -22,6 +22,21 @@ function setup() {
           {models:{plate,tree},size:[527,420,531],origin:[15,19],cell:16,cols:32,rows:32,
            interpolated:true,relief:[],blockBudget:384}];
 }
+
+test("ghost matches placement and consumes no budget, including on protected or occupied sites",()=>{
+  const [s,p]=setup();
+  p.blockBudget=plate.items.length;
+  const ground=prepare(s,p,[]);
+  const rows=apply(s,p,[cmd]).map(a=>[...a.slice(0,-1),-1]);
+  for(let i=0;i<3;i++) assert.deepEqual(ground.preview(cmd),rows);
+  assert.deepEqual(ground.blocks,[]);
+  const full=prepare(s,p,[cmd]);
+  assert.throws(()=>full.preview(cmd),/занято/);
+  assert.throws(()=>full.preview({...cmd,x:146}),/блоков/);
+  assert.equal(full.blocks.length,p.blockBudget);
+  s.protected[5*32+5]=1;
+  assert.throws(()=>prepare(s,p,[]).preview(cmd),/защищ/);
+});
 
 test("centre follows scale and yaw, buried pad, rotated profile and ordered cut",()=>{
   const [s,p]=setup();

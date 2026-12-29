@@ -2,7 +2,7 @@
 "use strict";
 const assert=require("node:assert/strict");
 const {test}=require("node:test");
-const {apply}=require("./sites.js");
+const {apply,prepare}=require("./sites.js");
 
 function layers(family="rock",material=6) {
   const feature={family,size:[24,19,10],items:[
@@ -21,6 +21,7 @@ function layers(family="rock",material=6) {
 test("cap stays attached, loose chip follows its own foot, flat catalogue stays immutable",()=>{
   const {s,p,cmd}=layers(),before=JSON.stringify(p.models);
   const [bed,cap,chip]=apply(s,p,[cmd]);
+  assert.deepEqual(prepare(s,p,[]).preview(cmd),[bed,cap,chip].map(row=>[...row.slice(0,-1),-1]));
   assert.equal(bed[4],cap[1]);
   assert.equal(chip[4]-chip[1],4);
   assert.ok(chip[1]>bed[1]+2);
