@@ -6059,6 +6059,15 @@ fn composite_plume(
     return vec4(plume.xyz+back*plume.w,1.0);
 }
 
+// Angular join shared by the atmospheric sky and the upper-hemisphere HDR.
+// At the tangent both must meet the same air as the projected plain below.
+const HORIZON_BLEND_END:f32=0.094;
+
+fn sky_above_plain(rd:vec3<f32>,sun:vec3<f32>,upper:vec3<f32>)->vec3<f32> {
+    let tangent=horizon_sky_radiance(rd,sun,p.sun.w);
+    return mix(tangent,upper,smoothstep(0.0,HORIZON_BLEND_END,rd.y));
+}
+
 // Upper-hemisphere HDR, aligned in azimuth and elevation to the live key.
 // Keep the atmosphere's solar disc and circumsolar glare. The scan has no
 // terrain or horizon geometry. Depth, shadows and fog remain camera-driven.
@@ -6078,10 +6087,7 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     let hdr_sky=sky*tint*mix(1.92,1.13,dusk)+vec3(1.6,0.58,0.17)*dusk*haze;
     let air=open_sky_rgb(hdr_sky,rd.y,blue,dusk,haze);
     let disc=smoothstep(0.9988,0.99997,dot(rd,sun));
-    // The projected plain below the horizon converges to this same
-    // radiance. Match its tangent to the panorama even at high altitudes.
-    let tangent=horizon_sky_radiance(rd,sun,p.sun.w);
-    return mix(tangent,mix(air,max(atmosphere,air),disc),smoothstep(0.0,0.094,rd.y));
+    return sky_above_plain(rd,sun,mix(air,max(atmosphere,air),disc));
 }
 
 // Pre-transparent sky/horizon background pass (`GasSystems::SkyBackground`).
@@ -6116,10 +6122,18 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     let section_face=dot(p.section.xyz,p.section.xyz)>0.5 &&
         abs(dot(world_pos,p.section.xyz)+p.section.w)<0.04 && dot(world_normal,-p.section.xyz)>0.98;
     if section_face {discard;}
-    let use_range_sky=p.world_quality.z>1.5 && d<=0.0 && rd.y>=0.0 && p.key_rgb.r>p.key_rgb.b;
+    let open_sky=d<=0.0 && rd.y>=0.0;
+    let use_range_sky=p.world_quality.z>1.5 && open_sky && p.key_rgb.r>p.key_rgb.b;
     let ground_y=p.terrain_wrap.w-1.0;
-    let pilot_ground=!wet_pixel && rd.y<0.0 && p.terrain_wrap.w>0.0 && ro.y>ground_y &&
-        dot(p.section.xyz,p.section.xyz)<=0.5;
+    let has_plain=p.terrain_wrap.w>0.0 && ro.y>ground_y && dot(p.section.xyz,p.section.xyz)<=0.5;
+    let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
+    // Without a panorama, render_sky supplies the upper hemisphere. Only
+    // join empty rays over a visible plain. Keep finite hits and water intact.
+    if open_sky && !use_range_sky && has_plain && modern_sky && rd.y<HORIZON_BLEND_END {
+        let sky=textureLoad(scene,px,0);
+        return vec4(sky_above_plain(rd,safe_direction(p.sun.xyz),sky.rgb),sky.a);
+    }
+    let pilot_ground=!wet_pixel && rd.y<0.0 && has_plain;
     var use_pilot_ground=false;
     if pilot_ground {
         let m=surface_material(px);
@@ -6154,7 +6168,6 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
             specular_sun(solar_h,p.world_quality.z>0.5 && scene_sky.info.x>0.),0.,vec4(0.));
         let lit=albedo*(ambient*(1.-spec.reflected.x)
             +solar_h*max(0.0,sun.y)*vis_h*(1.-spec.reflected.y))+spec.radiance;
-        let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
         let horizon_col=horizon_sky_radiance(rd,sun,p.sun.w);
         let far_trans=exp(-max(distance-1400.0,0.0)*0.00028);
         let haze=select(
