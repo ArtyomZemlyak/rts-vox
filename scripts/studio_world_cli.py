@@ -126,9 +126,9 @@ def source(scene, checker, owners=None, *, base=None):
     if base is not None:
         raise ValueError("--base is only for legacy Studio exports")
     raw = scene.read_bytes()
-    with TemporaryDirectory() as folder:
+    with TemporaryDirectory() as temporary:
         # Describe a private copy of exactly the bytes the editor fingerprints.
-        tmp = Path(folder)
+        tmp = Path(temporary)
         base = tmp / "base.ron"
         base.write_bytes(raw)
         out = tmp / "land.json"
@@ -147,6 +147,8 @@ def source(scene, checker, owners=None, *, base=None):
                              "Studio catalogue or source format differs. Reopen with the original "
                              "Studio version and model library.")
         project["commands"] = maps.validate(history, project)
+        if (folder / "source/spawn.json").is_file():
+            project["spawn"] = read_spawn(folder)
     return raw, layers
 
 
@@ -271,10 +273,23 @@ def file_hashes(root):
     return listing
 
 
+def read_spawn(folder):
+    # Optional revision metadata, covered by file_hashes. Keep the base
+    # and plan identity independent of the final player spawn.
+    at = read_plan(folder / "source/spawn.json")
+    if (not isinstance(at, list) or len(at) != 2
+            or any(type(v) is not int or not 0 <= v <= 2**31-1 for v in at)):
+        raise ValueError("Invalid source/spawn.json, expected integer X Z in dm")
+    return at
+
+
 def args_for(folder):
     result = ["--scene", str(folder / "scene.ron"), "--ground-survey", str(folder / "surface/survey.bin")]
     if (folder / "kit.json").is_file():
         result.extend(["--world-kit", str(folder / "kit/manifest.json")])
+    if (folder / "source/spawn.json").is_file():
+        result.extend(["--drive", "--skip-menu", "--fps-limit", "60", "--compute-workers", "1",
+                       "--physics-workers", "1", "--nav-workers", "1"])
     return result
 
 
@@ -303,6 +318,8 @@ def verify(folder, checker, sampler, *, replay=True):
                 or not (folder / "source/base.ron").is_file()
                 or not (folder / "source/kit.json").is_file()):
             raise ValueError("Missing or unsupported Studio editing source")
+        if (folder / "source/spawn.json").is_file():
+            read_spawn(folder)
     if validate_files(folder)["survey_sha256"] != record["survey"]:
         raise ValueError("Survey provenance mismatch")
     if replay:
@@ -327,7 +344,12 @@ def build(raw, layers, plan, out, checker, sampler):
         save_source(stage, raw, layers[1])
         write(base / "patch.json", encoded(patch))
         scene = stage / "scene.ron"
-        run(checker, stage / "source/base.ron", "--apply-land", base / "patch.json", scene)
+        deployment = []
+        if "spawn" in project:
+            write(stage / "source/spawn.json", encoded(project["spawn"]))
+            deployment = ["--spawn", *read_spawn(stage)]
+        run(checker, stage / "source/base.ron", "--apply-land", base / "patch.json", scene,
+            *deployment)
         # A tick and a real save/load here catch unsupported objects and stale
         # references before the more expensive art and survey bakes.
         state = check_scene(checker, scene)
@@ -483,6 +505,11 @@ def main(argv=None):
         if name == "river":
             studio_river.options(sub)
         if name == "build":
+            deployment = sub.add_mutually_exclusive_group()
+            deployment.add_argument("--spawn", type=int, nargs=2, metavar=("X", "Z"),
+                                    help="place the player tank on a flat dry pad after edits (dm)")
+            deployment.add_argument("--no-spawn", action="store_true",
+                                    help="drop the Studio tank on republication")
             sub.add_argument("plan", type=Path, nargs="?", help="complete plan, defaults to embedded history")
     args = parser.parse_args(argv)
     try:
@@ -528,6 +555,10 @@ def main(argv=None):
                 print(out, "|", summary)
                 return
             sampler = native("landscape-sample", args.sampler)
+            if args.spawn is not None:
+                layers[0]["spawn"] = args.spawn
+            elif args.no_spawn:
+                layers[0].pop("spawn", None)
             record = build(raw, layers, plan, out, checker, sampler)
         print(out, "|", record["blocks"], "blocks |", record["layers"], "layers |", record["state"])
         print(subprocess.list2cmdline(["target/release/blast.exe", *args_for(out)]))

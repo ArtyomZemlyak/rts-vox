@@ -58,6 +58,7 @@ $repoRoot = Split-Path $PSScriptRoot -Parent
 $studioMap = $false
 $studioKit = $null
 $studioZones = 0
+$studioTank = $false
 if ($PSBoundParameters.ContainsKey('WorldFolder')) {
     if ([string]::IsNullOrWhiteSpace($WorldFolder) -or $WorldFolder.Contains('"')) {
         throw 'Provide a map folder without embedded quotes.'
@@ -84,6 +85,9 @@ if ($PSBoundParameters.ContainsKey('WorldFolder')) {
                 $inputs += $studioKit
             }
             $studioZones = [int]$meta.zones
+            # Only use the presence of this fixed, hashed package member.
+            # The actual coordinates and chassis are already in scene.ron.
+            $studioTank = Test-Path -LiteralPath (Join-Path $root 'source/spawn.json') -PathType Leaf
             if ($PSBoundParameters.ContainsKey('Zone') -and $Zone -gt $studioZones) {
                 throw "Studio map does not have zone $Zone. Omit -Zone to use its starting view."
             }
@@ -131,7 +135,7 @@ if (!$LayoutPath) {
 if ($WorldFolder) {
     $rangeArgs = @('--scene', ('"{0}"' -f $worldScene), '--ground-survey', ('"{0}"' -f $worldSurface))
     if ($studioKit) { $rangeArgs += @('--world-kit', ('"{0}"' -f $studioKit)) }
-    if ($studioMap -and $studioZones -eq 0) {
+    if ($studioMap -and $studioZones -eq 0 -and !$studioTank) {
         $rangeArgs += @('--view', 'overview', '--skip-menu')
     } else {
         $rangeArgs += @('--drive', '--skip-menu')

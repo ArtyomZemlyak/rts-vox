@@ -13,6 +13,7 @@ use std::{path::Path, process::ExitCode};
 
 enum Probe {
     Drive([i32; 2]),
+    Ride([i32; 2]),
     Clear([i32; 3]),
 }
 
@@ -30,7 +31,32 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
         .find(|&id| layout.units[id].allied && matches!(layout.units[id].kind, RangeUnitKind::Tank | RangeUnitKind::Strider));
     let config = ExplosionConfig::from_ron(include_str!("../../../../data/explosion.ron"))?;
     let mut scene = BlastRange::with_layout(config.clone(), layout)?;
-    if let Some(Probe::Drive(target)) = probe {
+    if let Some(Probe::Ride(target)) = probe {
+        let [x, z] = target;
+        let [width, _, depth] = scene.size();
+        if !scene.physical_gun() || scene.gun.kind != RangeUnitKind::Tank
+            || x < 0 || x >= width as i32 || z < 0 || z >= depth as i32
+        {
+            return Err("ride requires a physical player tank and a destination inside the scene".into());
+        }
+        scene.set_physics_workers(1);
+        scene.set_navigation_workers(1);
+        let [x, _, z] = scene.gun.at;
+        scene.control();
+        if !scene.order_move(target) {
+            return Err("player tank order rejected".into());
+        }
+        for _ in 0..180 {
+            scene.step();
+        }
+        let [tx, _, tz] = scene.gun.at;
+        if !scene.gun.status.alive || (tx, tz) == (x, z)
+            || (tx - target[0]).abs().max((tz - target[1]).abs()) > 8
+        {
+            return Err(format!("player tank failed to reach {target:?}, stopped at [{tx}, {tz}]"));
+        }
+        println!("OK | player tank moved from [{x}, {z}] to [{tx}, {tz}]");
+    } else if let Some(Probe::Drive(target)) = probe {
         let [x, z] = target;
         let [width, _, depth] = scene.size();
         if x < 0 || x >= width as i32 || z < 0 || z >= depth as i32 {
@@ -162,7 +188,39 @@ fn export(path: &Path, text: String) -> Result<(), String> {
 }
 
 #[cfg(feature = "foundry")]
-fn exchange(input: &Path, edit: Option<&Path>, out: &Path) -> Result<(), String> {
+fn spawn_tank(mut world: RangeLayout, [x, z]: [i32; 2]) -> Result<RangeLayout, String> {
+    use sim_core::blast::RangeTerrain;
+    // A player tank may replace only the empty sandbox's model-free emitter.
+    if !world.gun_point || world.battle || world.laboratory || world.allow_overlap
+        || !world.units.is_empty() || !world.zones.is_empty() || world.course.is_some()
+        || world.colony.is_some() || world.expedition.is_some() || !world.lab_devices.is_empty()
+        || x < 32 || z < 32 || x >= world.size[0] as i32 - 32 || z >= world.size[2] as i32 - 32
+    {
+        return Err("--spawn requires an empty, unzoned Studio field and an interior position".into());
+    }
+    world.gun_point = false;
+    world.gun_kind = RangeUnitKind::Tank;
+    let (lo, hi) = Validator.runtime_bounds(world.gun_kind, [x, 0, z], 0);
+    // Footprint bounds are half-open. Require solid soil and no seeded
+    // water in every column, including the outer corners of the pad.
+    let pad = RangeTerrain::survey_window(
+        world.clone(), [lo[0] as u32, lo[2] as u32],
+        [(hi[0] - lo[0]) as u32, (hi[2] - lo[2]) as u32],
+    )?;
+    let level = pad[0][0];
+    if level == 0 || pad.iter().any(|&[height, material, water, _]| {
+        height != level || material == 0 || material == modding::water::MATERIAL || water != 0
+    }) {
+        return Err("--spawn requires a flat, dry, solid pad under the entire tank".into());
+    }
+    world.gun = [x, i32::from(level), z];
+    // Independent exact voxel collision test for trees, walls and chassis.
+    Validator.validate(&world).map_err(|e| format!("--spawn at {x},{z}: {e}"))?;
+    Ok(world)
+}
+
+#[cfg(feature = "foundry")]
+fn exchange(input: &Path, edit: Option<&Path>, out: &Path, spawn: Option<[i32; 2]>) -> Result<(), String> {
     use modding::map_studio::exchange;
     let read = |file: &Path| -> Result<String, String> {
         if file.metadata().map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
@@ -172,7 +230,13 @@ fn exchange(input: &Path, edit: Option<&Path>, out: &Path) -> Result<(), String>
     };
     let world = RangeLayout::from_ron(&read(input)?)?;
     let text = match edit {
-        Some(path) => exchange::apply(world, &read(path)?)?.to_ron()?,
+        Some(path) => {
+            let world = exchange::apply(world, &read(path)?)?;
+            match spawn {
+                Some(at) => spawn_tank(world, at)?.to_ron()?,
+                None => world.to_ron()?,
+            }
+        }
         None => {
             let roots = sim_core::blast::RangeTerrain::survey_trees(world.clone());
             exchange::describe(&world, &roots, sim_core::blast::ROAD_GRADE_SHOULDER)?
@@ -198,15 +262,27 @@ fn main() -> ExitCode {
             .and_then(|text| export(Path::new(out), text)),
         #[cfg(feature = "foundry")]
         [input, flag, out] if flag == "--describe-land" && save.is_none() =>
-            exchange(Path::new(input), None, Path::new(out)),
+            exchange(Path::new(input), None, Path::new(out), None),
         #[cfg(feature = "foundry")]
         [input, flag, edits, out] if flag == "--apply-land" && save.is_none() =>
-            exchange(Path::new(input), Some(Path::new(edits)), Path::new(out)),
+            exchange(Path::new(input), Some(Path::new(edits)), Path::new(out), None),
+        #[cfg(feature = "foundry")]
+        [input, flag, edits, out, mode, x, z]
+            if flag == "--apply-land" && mode == "--spawn" && save.is_none() =>
+        {
+            parse(x).zip(parse(z)).ok_or_else(|| "expected integer coordinates after --spawn".to_owned())
+                .and_then(|(x, z)| exchange(Path::new(input), Some(Path::new(edits)),
+                                           Path::new(out), Some([x, z])))
+        }
         [path] => check(Path::new(path), None, save),
         [path, flag, limit] if flag == "--fit-ground" && save.is_none() => {
             parse(limit).ok_or_else(|| "expected a ground lift in dm".to_owned())
                 .and_then(|limit| fit_scene(Path::new(path), limit))
         }
+        [path, flag, x, z] if flag == "--ride" => match (parse(x), parse(z)) {
+            (Some(x), Some(z)) => check(Path::new(path), Some(Probe::Ride([x, z])), save),
+            _ => Err("expected integer coordinates after --ride".into()),
+        },
         [path, flag, x, z] if flag == "--drive" => match (parse(x), parse(z)) {
             (Some(x), Some(z)) => check(Path::new(path), Some(Probe::Drive([x, z])), save),
             _ => Err("expected integer coordinates after --drive".into()),
@@ -218,7 +294,7 @@ fn main() -> ExitCode {
             _ => Err("expected integer coordinates after --clear".into()),
         },
         _ => Err(
-            "usage: asset-studio-check SCENE.ron [--drive X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron"
+            "usage: asset-studio-check SCENE.ron [--drive X Z | --ride X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron [--spawn X Z]"
                 .into(),
         ),
     };
@@ -234,6 +310,26 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn studio_spawn_preserves_terrain_and_requires_a_dry_clear_pad() {
+        use modding::{ground_survey::terrain_key, map_studio::exchange::blank, range::RangeBlock};
+        let start = blank(512, 80).unwrap();
+        let tank = spawn_tank(start.clone(), [300, 224]).unwrap();
+        assert_eq!(tank.gun, [300, 80, 224]);
+        assert!(!tank.gun_point && !tank.battle && tank.zones.is_empty());
+        assert_eq!(terrain_key(&start), terrain_key(&tank));
+        assert!(spawn_tank(tank, [240, 240]).is_err());
+        assert!(spawn_tank(start.clone(), [i32::MAX, 240]).is_err());
+        for (y, material) in [(79, 0), (80, modding::water::MATERIAL), (80, 5)] {
+            let mut obstructed = start.clone();
+            obstructed.blocks.push(RangeBlock {
+                min: [292, y, 216], max: [308, 100, 232], material,
+            });
+            assert!(spawn_tank(obstructed, [300, 224]).is_err());
+        }
+    }
 
     fn floor() -> RangeLayout {
         RangeLayout::from_ron(include_str!("../../../../data/asset-studio/tank-t1/t1.ron")).unwrap()

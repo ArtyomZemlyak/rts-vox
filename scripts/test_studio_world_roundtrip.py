@@ -93,6 +93,27 @@ class Roundtrip(unittest.TestCase):
         cli.write(replacement, cli.encoded(cli.maps.wrap(project, [])))
         self.assertEqual(cli.identify(replacement, project), [])
 
+    def test_optional_spawn_reopens_without_changing_source_or_history(self):
+        self.publish()
+        self.assertNotIn("--drive", cli.args_for(self.folder))
+        spawn = self.folder / "source/spawn.json"
+        cli.write(spawn, "[320,224]")
+        manifest = self.folder / "world.json"
+        data = json.loads(manifest.read_bytes())
+        data["files"] = cli.file_hashes(self.folder)
+        manifest.write_text(cli.encoded(data), encoding="utf8")
+        _, layers = cli.source(self.scene, None)
+        self.assertEqual(layers[0]["spawn"], [320, 224])
+        self.assertEqual(layers[0]["source"], self.plan["source"])
+        self.assertEqual(layers[0]["commands"], self.plan["commands"])
+        self.assertIn("--drive", cli.args_for(self.folder))
+        self.assertNotIn("--zone", cli.args_for(self.folder))
+        spawn.write_text("[true,224]", encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "changed since"):
+            cli.source(self.scene, None)
+        with self.assertRaisesRegex(ValueError, "integer"):
+            cli.read_spawn(self.folder)
+
     def test_legacy_recovery_requires_the_matching_base_and_owner_table(self):
         self.publish(legacy=True)
         with self.assertRaisesRegex(ValueError, "--base"):

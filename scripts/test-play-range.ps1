@@ -75,6 +75,20 @@ try {
     '{"schema":"studio-export/1","owners":0,"zones":0}' | Set-Content -LiteralPath $manifest -Encoding ASCII
     Assert-LaunchArguments @{WorldFolder=$probe} "$argsBase --view overview --skip-menu $limits"
     Assert-LaunchRejection @{WorldFolder=$probe;Zone=1} 'does not have zone'
+    $source = Join-Path $probe 'source'
+    New-Item -ItemType Directory -Path $source -ErrorAction Stop | Out-Null
+    $spawn = Join-Path $source 'spawn.json'
+    try {
+        '[320,224]' | Set-Content -LiteralPath $spawn -Encoding ASCII
+        Assert-LaunchArguments @{WorldFolder=$probe} "$argsBase --drive --skip-menu $limits"
+        Assert-LaunchRejection @{WorldFolder=$probe;Zone=1} 'does not have zone'
+        '{"schema":"studio-export/1","owners":2,"zones":0}' | Set-Content -LiteralPath $manifest -Encoding ASCII
+        $withKit = $argsBase + (' --world-kit "{0}" --drive --skip-menu' -f $kit)
+        Assert-LaunchArguments @{WorldFolder=$probe;PathTracing=$true} "$withKit --path-tracing $limits"
+    } finally {
+        if (Test-Path -LiteralPath $spawn -PathType Leaf) { Remove-Item -LiteralPath $spawn }
+        [IO.Directory]::Delete($source, $false)
+    }
     '{"schema":"studio-export/1","owners":2,"zones":3}' | Set-Content -LiteralPath $manifest -Encoding ASCII
     $mapped = $argsBase + (' --world-kit "{0}" --drive --skip-menu' -f $kit)
     Assert-LaunchArguments @{WorldFolder=$probe;Zone=3;PathTracing=$true} "$mapped --zone 3 --path-tracing $limits"
