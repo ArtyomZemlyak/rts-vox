@@ -1396,8 +1396,8 @@ pub struct Motion {
     /// The last call walked a fine search's start in place. Scratch read
     /// back by the range, which charges its start allowance (ADR-691).
     walked_start: bool,
-    /// The last search ran its open set dry after expanding nodes. Read in
-    /// the same tick it is written, never across one: not state.
+    /// Scratch result for scheduling the just-completed search. Later
+    /// recovery decisions use the saved pair (blocked, needs_recovery).
     dry: bool,
     /// Yielding vegetation this hull fells instead of treating as a wall.
     yielding: Vec<voxel::store::Mat>,
@@ -6710,6 +6710,7 @@ impl Motion {
         completed: impl FnMut(&'static str),
     ) -> bool {
         if self.keeps_move(w, to) {
+            self.dry = false;
             self.enabled = true;
             return true;
         }
@@ -7230,6 +7231,9 @@ impl Motion {
         prepared: Option<&PreparedGround<'_>>,
         mut completed: impl FnMut(&'static str),
     ) -> bool {
+        // A direct route or a deferred search can return without take_plan.
+        // Do not carry the previous search's retry delay into this answer.
+        self.dry = false;
         let from = [self.pos[0], self.pos[2]];
         let shape = self.shape(b);
         let far = [w.nx as i32 - EDGE, w.nz as i32 - EDGE];
@@ -8849,7 +8853,7 @@ impl Motion {
         rubble: &'a nav::vehicle::Rubble,
         preferred_entry: Option<[i32; 2]>,
         avoid_way: Option<i32>,
-        before_plan_due: bool,
+        before_scheduled_search: bool,
         ground: Option<&mut nav::vehicle::Probe<'a>>,
     ) {
         if self.rigs.is_empty()
@@ -8870,10 +8874,15 @@ impl Motion {
         };
         let here = [self.pos[0], self.pos[2]];
         let cur = probe.geometry_pose(here, self.drive.head, shape);
-        if before_plan_due && !cur.refused() && !self.dry {
+        // A walker can wait many ticks for its next search slot. A completed
+        // block survives a save, unlike the last planner call's scratch result.
+        // A route just cut by an edit has needs_recovery but no block yet.
+        // Give it a fresh search before trying a sideways escape on clear ground.
+        let stalled = self.needs_recovery && self.blocked;
+        if before_scheduled_search && !cur.refused() && !stalled {
             return;
         }
-        let stranded_start = self.needs_recovery || self.dry || avoid_way.is_some();
+        let stranded_start = self.needs_recovery || avoid_way.is_some();
         if cur.blocked == 0 && !stranded_start {
             return;
         }
@@ -17119,6 +17128,47 @@ mod tests {
         assert_eq!(m.escape, 2);
         assert!(m.escape_left > 0);
         assert!(m.pos[0] > from[0]);
+    }
+
+    #[test]
+    fn walker_retry_after_loading_uses_saved_block_and_preserves_a_new_cut() {
+        let w = ground(0);
+        let body = voxel::unit::strider();
+        let rubble = nav::vehicle::Rubble::new();
+        let make = || Motion::new([200, 16, 300], RangeUnitKind::Strider, &body);
+        let mut live = make();
+        live.enabled = true;
+        live.destination = Some([430, 300]);
+        live.take_plan(nav::vehicle::Route {
+            path: vec![],
+            partial: false,
+            stranded: false,
+            nodes: 2,
+            poses: 2,
+            exhausted: true,
+            scans: 0,
+            samples: 0,
+        });
+        live.next_plan = 304;
+        live.blocked_ticks = 9;
+        let mut loaded = make();
+        assert!(loaded.load(&mut Scan::new(&motion_bytes(&live))));
+        assert!(live.dry && !loaded.dry);
+        let retry = |m: &mut Motion| {
+            m.try_unwedge_start_inner(&w, &body, &[], &rubble, None, None, true, None);
+        };
+        // A new cut has a safety hold but has not failed a search yet.
+        let mut cut = loaded.clone();
+        cut.blocked = false;
+        cut.dry = true; // stale scratch must not invent an escape
+        retry(&mut cut);
+        assert!(cut.path.is_empty() && cut.needs_recovery);
+
+        retry(&mut live);
+        retry(&mut loaded);
+        assert!(live.partial_path && !live.path.is_empty());
+        assert!(!live.needs_recovery);
+        assert_eq!(motion_bytes(&live), motion_bytes(&loaded));
     }
 
     #[test]
