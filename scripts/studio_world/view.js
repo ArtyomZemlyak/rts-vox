@@ -158,6 +158,11 @@
   // before the first terrain sample. Every finer grid contains its parent
   // vertices, and the same selected grid is used for casters and picking.
   const block=8, pageSize=1024, sampleLimit=294912;
+  function commonStep(step,value) {
+    let n=Math.abs(value);
+    while(n) [step,n]=[n,step%n];
+    return step;
+  }
   function refinement(p,s) {
     if(p.interpolated===false||!s.heightAt)return [];
     const [x0,z0]=fieldStart(p),c=p.cell;
@@ -171,7 +176,7 @@
       for(let j=b;j<=e;j++)for(let i=a;i<=d;i++){
         const key=j*width+i;
         const old=options.get(key);
-        if(old){old.spacing=Math.min(old.spacing,spacing);continue;}
+        if(old){old.spacing=commonStep(old.spacing,spacing);continue;}
         const col=i*block,row=j*block;
         let lo=Infinity,hi=-Infinity;
         for(let r=Math.max(0,row-1);r<=Math.min(row+block-1,p.rows-1);r++)
@@ -187,10 +192,10 @@
     // The native land sampler already decoded, validated and cached the bytes.
     for(const r of p.relief||[]) {
       const [x,z]=r.origin;
-      let pitch=r.cell;
+      let pitch=commonStep(c,r.cell);
       // An odd translation can put actual patch nodes between every other
       // grade sample. Refine until the lattice includes that phase as well.
-      while(pitch>1&&((x-x0)%pitch||(z-z0)%pitch||c%pitch))pitch/=2;
+      pitch=commonStep(commonStep(pitch,x-x0),z-z0);
       cover(x-c,z-c,x+(r.size[0]-1)*r.cell+c,z+(r.size[1]-1)*r.cell+c,pitch);
     }
     // Resolve shallow shore contours even when no residual covers that bank.
@@ -209,11 +214,13 @@
     if(active.size) {
       // Avoid over-tessellating a distant map. On zoom, preserve the original
       // 1, 2, 4 or 8 dm relief spacing as soon as screen size and budget allow.
-      let minSpacing=p.cell;
-      for(const t of active.values())minSpacing=Math.min(minSpacing,t.spacing);
-      const step=Math.max(minSpacing,1.6*f.k);
-      while(factor<Math.min(p.cell,16)&&p.cell/factor>1.3*step) {
-        const next=Math.min(factor*2,p.cell);
+      let spacing=p.cell;
+      for(const t of active.values())spacing=commonStep(spacing,t.spacing);
+      // Complete the last partial subdivision at close range, too. On a
+      // five-dm grid four samples miss every fifth signed relief node.
+      const target=Math.min(p.cell/spacing,16);
+      while(factor<target&&p.cell/factor>1.3*1.6*f.k) {
+        const next=Math.min(factor*2,target);
         if(active.size*(block*next+3)**2>sampleLimit)break;
         factor=next;
       }

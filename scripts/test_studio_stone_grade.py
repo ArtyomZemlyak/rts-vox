@@ -41,17 +41,33 @@ class StoneGrade(unittest.TestCase):
                     actual = studio_sites.apply(h, m, mask, p, commands)
                     original = studio_parts.stamp(models[key], 200, 200, 0, yaw, scale)
                     self.assertEqual(len(actual), len(original))
-                    for r, a in zip(actual, original):
+                    links = [set() for _ in actual]
+                    anchors = set()
+                    for i, (r, a) in enumerate(zip(actual, original)):
                         self.assertEqual((r[0], r[2]), (a[0], a[2]))
                         self.assertEqual((r[3], r[5:8], r[8]), (a[3], a[5:8], 1))
                         self.assertEqual(r[4]-r[1], a[4]-a[1])
                         if a[1] == 0:
                             floor = studio_land.ground_window(h, 8, r[0]-11, r[2]-9, r[3]-11, r[5]-9)
-                            self.assertEqual(r[1], int(floor.min()))
+                            # No foot may float. Two feet under a shared blade
+                            # need one grade, even on differently high ground.
+                            self.assertLessEqual(r[1], int(floor.min()))
+                            if r[1] == int(floor.min()):
+                                anchors.add(i)
                     for i, a in enumerate(original):
                         for j, b in enumerate(original):
                             if a[4] == b[1] and a[0] < b[3] and b[0] < a[3] and a[2] < b[5] and b[2] < a[5]:
                                 self.assertEqual(actual[i][4], actual[j][1])
+                                links[i].add(j)
+                                links[j].add(i)
+                    # Every connected component must contain a foot exactly
+                    # at grade, so indiscriminately sinking all feet also fails.
+                    pending = list(anchors)
+                    while pending:
+                        for j in links[pending.pop()] - anchors:
+                            anchors.add(j)
+                            pending.append(j)
+                    self.assertEqual(anchors, set(range(len(actual))), (key, yaw, scale))
         self.assertEqual(models, self.models)
 
     def test_flat_stamps_and_rigid_structures_unchanged(self):
