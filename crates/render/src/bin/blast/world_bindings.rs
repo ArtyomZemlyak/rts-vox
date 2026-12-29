@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "world_bindings/forest_detail.rs"]
 mod forest_detail;
+#[path = "world_bindings/studio_trees.rs"]
+mod studio_trees;
 
 const TILE_CELLS: i32 = 64;
 const TILE_GRID: usize = 20;
@@ -422,6 +424,7 @@ enum SlotSpec {
     },
     PlantedTree {
         block_idx: usize,
+        profile: Option<usize>,
         root: Bounds,
         crowns: Vec<Bounds>,
         origin: [i32; 3],
@@ -602,6 +605,11 @@ fn conifer_form(root: Vec3) -> usize {
 }
 
 fn conifer_style(library: &AssetsByName, root: Vec3) -> &'static Conifer {
+    // An ordinary kit may have just the three planted forms available.
+    // Keep automatic forest selection confined to a full woodland library.
+    if !library.contains_key(CONIFERS[0].limbs) {
+        return &CONIFERS[0];
+    }
     let species = conifer_form(root);
     let key = (root.x.floor() as u32).rotate_left(16) ^ root.z.floor() as u32;
     let edge = &CONIFERS[species + 3];
@@ -679,6 +687,8 @@ pub(super) struct VillageLightPool {
 pub(super) struct Batch {
     library: AssetsByName,
     range_library: bool,
+    studio_library: bool,
+    studio_trees: studio_trees::Profiles,
     scattered_forest: bool,
     pine_tris: [usize; 3],
     last_mood: Option<render::world_light::Mood>,
@@ -766,7 +776,8 @@ impl Batch {
         };
         plant_pine(&mut instances, anchor, width, height as f32, var);
         if planted_width.is_some() {
-            let tree = planted_species(instances.pop().unwrap(), &self.library);
+            let profile = self.studio_trees.get(&[x, y, z]).copied();
+            let tree = planted_species(instances.pop().unwrap(), &self.library, profile);
             instances.push(tree);
         }
         let mut entities = Vec::with_capacity(2);
@@ -799,6 +810,7 @@ pub(super) struct Plant {
     base_scale: Vec3,
     lod: usize,
     pine: bool,
+    fixed_form: Option<usize>,
     // Set only for the owner of a stem with near-field branches.
     stem: Option<Entity>,
     trunk: bool,
@@ -1398,7 +1410,14 @@ fn facade_window_asset<'a>(
 
 /// Only authored tree slots use the large crowns. A shot through the stem
 /// still drives the original fall/stump transition for both paired meshes.
-fn planted_species(mut inst: Instance, library: &AssetsByName) -> Instance {
+fn planted_species(mut inst: Instance, library: &AssetsByName, profile: Option<usize>) -> Instance {
+    if let Some(form) = profile {
+        let tree = &CONIFERS[form];
+        if library.contains_key(tree.crown[0]) && library.contains_key(tree.limbs) {
+            inst.kind = tree.crown[0].into();
+            return inst;
+        }
+    }
     let [x, z] = inst.weather_anchor;
     let seed = mix32((x as u32).wrapping_mul(0x9e37) ^ z as u32);
     let name = if seed % 5 < 2 { "range_birch" } else { "range_ash" };
@@ -1442,7 +1461,8 @@ fn spawn_instances(
         }) else {
             continue;
         };
-        let is_pine = matches!(i.kind.as_str(), "pine" | "pine_mid" | "pine_far");
+        let fixed_form = studio_trees::fixed(&i.kind);
+        let is_pine = fixed_form.is_some() || matches!(i.kind.as_str(), "pine" | "pine_mid" | "pine_far");
         let bark = match i.kind.as_str() {
             "range_ash" => Some("range_ash_bark"),
             "range_birch" => Some("range_birch_bark"),
@@ -1454,7 +1474,7 @@ fn spawn_instances(
             "pine_far" => 2,
             _ => 0,
         };
-        let asset = if is_pine {
+        let asset = if is_pine && fixed_form.is_none() {
             conifer_at(library, i.pose.translation, initial_lod).unwrap_or(asset)
         } else { asset };
         let material = if let Some(tones) = asset.foliage_tones.as_ref() {
@@ -1537,7 +1557,10 @@ fn spawn_instances(
         if let Some(name) = bark {
             if let Some(trunk) = library.get(name) {
                 let limbs = if is_pine {
-                    library.get(conifer_style(library, i.pose.translation).limbs)
+                    let tree = fixed_form.map_or_else(
+                        || conifer_style(library, i.pose.translation), |form| &CONIFERS[form],
+                    );
+                    library.get(tree.limbs)
                 } else {
                     None
                 };
@@ -1553,6 +1576,7 @@ fn spawn_instances(
                         base_scale,
                         lod: 0,
                         pine: false,
+                        fixed_form: None,
                         stem: None,
                         trunk: true,
                         rigid: false,
@@ -1574,6 +1598,7 @@ fn spawn_instances(
                 base_scale,
                 lod: initial_lod,
                 pine: is_pine,
+                fixed_form,
                 stem,
                 trunk: false,
                 rigid: is_boulder,
@@ -2832,6 +2857,7 @@ fn rebuild_damaged_slot(
             seed,
             leaves,
             stump,
+            profile,
             ..
         } => {
             if *stump {
@@ -2855,7 +2881,7 @@ fn rebuild_damaged_slot(
                         mask.mark_row(p, end);
                         slot.masked_rows.push((p, end));
                     }
-                    instances.push(planted_species(inst, library));
+                    instances.push(planted_species(inst, library, *profile));
                 }
             }
         }
@@ -2943,6 +2969,88 @@ fn teardown_batch(
     }
     gas.params.terrain.w = 0.0;
     sync_distant_vertical_caps(sim, gas, batch, false);
+}
+
+/// Both native libraries use the same twig UVs. The procedural WPK fallback
+/// has solid alpha even on foliage, so bind the coverage-preserving atlas
+/// before cloning material tones, regardless of the presence of a WPK.
+fn attach_tree_surfaces(lib: &mut pack::Library, imgs: &mut Assets<Image>) {
+    // The ray scene only samples one small CPU mip per cutout.
+    // Keep both source images readable through cache eviction
+    // and world switches, including a late first tree.
+    let crown_image = |mut image: Image| {
+        if render::gas::water_rays::requested() {
+            image.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
+        }
+        image
+    };
+    let leaves = ["range_ash", "range_birch"].iter().any(|name| lib.contains_key(*name))
+        .then(|| imgs.add(crown_image(foliage_cutout(include_bytes!(
+            "../../../../../data/asset-studio/world/range-leaves.rgba"
+        )))));
+    let needles = imgs.add(crown_image(render::tex::tile_image(render::look::Tile {
+        size: 1024,
+        mips: 11,
+        rgba: super::grass::twig_mips(include_bytes!(
+            "../../../../../data/asset-studio/world/range-needles.rgba"
+        )),
+    }, true)));
+    // The bark uses the trunk's arc length in metres. Only the
+    // colour is sRGB. ARM and the tangent-space normal are linear.
+    let mut bark_map = |rgba: &[u8], srgb| {
+        imgs.add(render::tex::tile_image(render::look::Tile {
+            size: 512,
+            mips: 10,
+            rgba: rgba.to_vec(),
+        }, srgb))
+    };
+    let bark = bark_map(include_bytes!(
+        "../../../../../data/asset-studio/world/range-bark-diff.rgba"
+    ), true);
+    let normal = bark_map(include_bytes!(
+        "../../../../../data/asset-studio/world/range-bark-nor_gl.rgba"
+    ), false);
+    let arm = bark_map(include_bytes!(
+        "../../../../../data/asset-studio/world/range-bark-arm.rgba"
+    ), false);
+    for name in ["range_ash_bark", "range_birch_bark", "pine_trunk", "pine_stump"]
+        .into_iter().chain(CONIFERS.iter().map(|tree| tree.limbs))
+    {
+        let Some(entry) = lib.get_mut(name) else { continue };
+        let mat = &mut entry.material;
+        mat.base_color = if name.starts_with("pine_") || name.ends_with("_limbs") {
+            Color::srgb(0.57, 0.48, 0.43)
+        } else {
+            Color::srgb(0.78, 0.75, 0.71)
+        };
+        mat.base_color_texture = Some(bark.clone());
+        mat.normal_map_texture = Some(normal.clone());
+        mat.metallic_roughness_texture = Some(arm.clone());
+        mat.occlusion_texture = Some(arm.clone());
+        mat.perceptual_roughness = 1.0;
+        mat.reflectance = 0.24;
+    }
+    // All needle LODs share tones cloned from pine, including the three
+    // planted forms. Shrubs use their own atlas and never enter this loop.
+    for name in ["range_ash", "range_birch"].into_iter()
+        .chain(CONIFERS.iter().flat_map(|tree| tree.crown))
+    {
+        let Some(entry) = lib.get_mut(name) else { continue };
+        let mat = &mut entry.material;
+        let conifer = !matches!(name, "range_ash" | "range_birch");
+        mat.base_color_texture = if conifer { Some(needles.clone()) } else { leaves.clone() };
+        mat.normal_map_texture = None;
+        mat.metallic_roughness_texture = None;
+        mat.occlusion_texture = None;
+        mat.reflectance = 0.19;
+        mat.perceptual_roughness = 0.88;
+        mat.alpha_mode = AlphaMode::Mask(0.42);
+        mat.diffuse_transmission = if conifer { 0.095 } else { 0.115 };
+        mat.base_color = Color::srgb(0.89, 0.94, 0.84);
+        // Soft normals point away from the crown on both faces.
+        mat.cull_mode = None;
+        mat.double_sided = false;
+    }
 }
 
 fn sync_window_emissive(
@@ -3174,89 +3282,28 @@ pub(super) fn publish(
     };
 
     let range = matches!(source, BindingSource::Layout(map, Some(_)) if proving_ground(map));
-    if batch.library.is_empty() || batch.range_library != range {
+    if batch.generation != generation {
+        batch.studio_trees = studio_trees::scan(source);
+    }
+    let studio_library = !range && !batch.studio_trees.is_empty();
+    if batch.library.is_empty() || batch.range_library != range || batch.studio_library != studio_library {
         let Some(mut lib) = pack::decode(&recipes.shapes) else {
             return;
         };
         pack::insert_facade_windows(&mut lib);
+        let modules = include_bytes!("../../../../../data/asset-studio/world/range-industrial.bin");
         if range {
-            let modules = include_bytes!("../../../../../data/asset-studio/world/range-industrial.bin");
             lib.extend(pack::decode(modules).expect("built-in range industrial modules"));
+        } else if studio_library {
+            lib.extend(studio_trees::modules(modules));
         }
+        batch.studio_library = studio_library;
         batch.library.clear();
         batch.range_library = range;
         if let Some(ref mut imgs) = images {
             pack::attach_surfaces(&mut lib, imgs, hardware_bc, active_mood);
-            if range {
-                // The ray scene only samples one small CPU mip per cutout.
-                // Keep both source images readable through cache eviction
-                // and world switches, including a late first tree.
-                let crown_image = |mut image: Image| {
-                    if render::gas::water_rays::requested() {
-                        image.asset_usage |= bevy::asset::RenderAssetUsages::MAIN_WORLD;
-                    }
-                    image
-                };
-                let leaves = imgs.add(crown_image(foliage_cutout(include_bytes!(
-                    "../../../../../data/asset-studio/world/range-leaves.rgba"
-                ))));
-                let needles = imgs.add(crown_image(render::tex::tile_image(render::look::Tile {
-                    size: 1024,
-                    mips: 11,
-                    rgba: super::grass::twig_mips(include_bytes!(
-                        "../../../../../data/asset-studio/world/range-needles.rgba"
-                    )),
-                }, true)));
-                // The bark uses the trunk's arc length in metres. Only the
-                // colour is sRGB. ARM and the tangent-space normal are linear.
-                let mut bark_map = |rgba: &[u8], srgb| {
-                    imgs.add(render::tex::tile_image(render::look::Tile {
-                        size: 512,
-                        mips: 10,
-                        rgba: rgba.to_vec(),
-                    }, srgb))
-                };
-                let bark = bark_map(include_bytes!(
-                    "../../../../../data/asset-studio/world/range-bark-diff.rgba"
-                ), true);
-                let normal = bark_map(include_bytes!(
-                    "../../../../../data/asset-studio/world/range-bark-nor_gl.rgba"
-                ), false);
-                let arm = bark_map(include_bytes!(
-                    "../../../../../data/asset-studio/world/range-bark-arm.rgba"
-                ), false);
-                for name in ["range_ash_bark", "range_birch_bark", "pine_trunk", "pine_stump"]
-                    .into_iter().chain(CONIFERS.iter().map(|tree| tree.limbs))
-                {
-                    let Some(entry) = lib.get_mut(name) else { continue };
-                    let mat = &mut entry.material;
-                    mat.base_color = if name.starts_with("pine_") || name.ends_with("_limbs") {
-                        Color::srgb(0.57, 0.48, 0.43)
-                    } else {
-                        Color::srgb(0.78, 0.75, 0.71)
-                    };
-                    mat.base_color_texture = Some(bark.clone());
-                    mat.normal_map_texture = Some(normal.clone());
-                    mat.metallic_roughness_texture = Some(arm.clone());
-                    mat.occlusion_texture = Some(arm.clone());
-                    mat.perceptual_roughness = 1.0;
-                    mat.reflectance = 0.24;
-                }
-                for name in ["range_ash", "range_birch", "pine", "pine_mid", "pine_far"] {
-                    let mat = &mut lib.get_mut(name).expect("range canopy").material;
-                    let conifer = name.starts_with("pine");
-                    mat.base_color_texture = Some(if conifer { needles.clone() } else { leaves.clone() });
-                    mat.normal_map_texture = None;
-                    mat.metallic_roughness_texture = None;
-                    mat.occlusion_texture = None;
-                    mat.reflectance = 0.19;
-                    mat.perceptual_roughness = 0.88;
-                    mat.alpha_mode = AlphaMode::Mask(0.42);
-                    mat.diffuse_transmission = if conifer { 0.095 } else { 0.115 };
-                    mat.base_color = Color::srgb(0.89, 0.94, 0.84);
-                    // Soft normals point away from the crown on both faces.
-                    mat.double_sided = false;
-                }
+            if range || studio_library {
+                attach_tree_surfaces(&mut lib, imgs);
             }
             // Keep outward/upward foliage normals unflipped on backfaces across all maps.
             for entry in lib.values_mut() {
@@ -3294,7 +3341,7 @@ pub(super) fn publish(
             let is_foliage = pack::is_woodland_foliage_kind(&k)
                 || CONIFERS[1..].iter().any(|tree| tree.crown.contains(&k.as_str()));
             let foliage_tones = if matches!(k.as_str(), "range_ash" | "range_birch")
-                || (range && k == "shrub")
+                || ((range || studio_library) && k == "shrub")
             {
                 Some(pack::foliage_tone_materials(&entry.material)
                     .map(|variant| materials.add(variant)))
@@ -3774,9 +3821,11 @@ pub(super) fn publish(
                         ];
                         let slot_id = slots.len();
                         total_instances += pine_entities;
+                        let profile = batch.studio_trees.get(&origin).copied();
                         slots.push(Slot {
                             spec: SlotSpec::PlantedTree {
                                 block_idx: p_idx,
+                                profile,
                                 root,
                                 crowns,
                                 origin,
@@ -3792,7 +3841,7 @@ pub(super) fn publish(
                             entities: Vec::new(),
                             visit_stamp: 0,
                         });
-                        pending_instances.push((slot_id, vec![planted_species(inst, &batch.library)]));
+                        pending_instances.push((slot_id, vec![planted_species(inst, &batch.library, profile)]));
                     }
                 }
             }
@@ -4205,7 +4254,11 @@ pub(super) fn animate(
                 lod
             };
             if plant.lod != lod {
-                if let Some(asset) = conifer_at(&batch.library, pose.translation, lod) {
+                let next = plant.fixed_form.map_or_else(
+                    || conifer_at(&batch.library, pose.translation, lod),
+                    |form| batch.library.get(CONIFERS[form].crown[lod]),
+                );
+                if let Some(asset) = next {
                     mesh.0 = asset.mesh.clone();
                     if let Some(mut mat) = mat_opt {
                         mat.0 = if let Some(tones) = asset.foliage_tones.as_ref() {
@@ -4222,7 +4275,10 @@ pub(super) fn animate(
                     // may be visited first, and must never inherit the leaf scale boost.
                     if let Some(stem) = plant.stem.filter(|_| (plant.lod == 0) != (lod == 0)) {
                         let name = if lod == 0 {
-                            conifer_style(&batch.library, pose.translation).limbs
+                            plant.fixed_form.map_or_else(
+                                || conifer_style(&batch.library, pose.translation).limbs,
+                                |form| CONIFERS[form].limbs,
+                            )
                         } else {
                             "pine_trunk"
                         };
@@ -4780,6 +4836,7 @@ mod tests {
                     base_scale: Vec3::new(12., 28., 12.),
                     lod: 0,
                     pine: true,
+                    fixed_form: None,
                     stem: None,
                     trunk: false,
                     rigid: false,
@@ -5254,6 +5311,95 @@ mod tests {
             .count();
         assert_eq!(rubble_after_f3, 0, "F3 must despawn all breach rubble skirts");
         assert_eq!(props_after_f3, 0, "F3 must despawn all WorldProp entities");
+    }
+
+    #[test]
+    fn studio_trees_keep_cutout_and_bark_without_deciduous_modules_or_wpk() {
+        use bevy::render::render_resource::TextureFormat;
+        let mut lib = pack::decode(pack::SHAPES).unwrap();
+        lib.retain(|k, _| matches!(k.as_str(), "pine" | "pine_trunk" | "shrub"));
+        let bytes = include_bytes!("../../../../../data/asset-studio/world/range-industrial.bin");
+        lib.extend(studio_trees::modules(bytes));
+        let mut images = Assets::<Image>::default();
+        attach_tree_surfaces(&mut lib, &mut images);
+        // Only needles, bark, normal, ARM. No unused broadleaf atlas.
+        assert_eq!(images.len(), 4);
+        assert!(lib["shrub"].material.base_color_texture.is_none());
+        let pine = &lib["pine"].material;
+        let needle = images.get(pine.base_color_texture.as_ref().unwrap()).unwrap();
+        assert_eq!(needle.texture_descriptor.mip_level_count, 11);
+        assert_eq!(needle.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        let pixels = &needle.data.as_ref().unwrap()[..1024*1024*4];
+        assert!(pixels.chunks_exact(4).any(|rgba| rgba[3] < 107));
+        assert!(pixels.chunks_exact(4).any(|rgba| rgba[3] > 108));
+        let trunk = &lib["pine_trunk"].material;
+        for (texture, format) in [
+            (&trunk.base_color_texture, TextureFormat::Rgba8UnormSrgb),
+            (&trunk.normal_map_texture, TextureFormat::Rgba8Unorm),
+            (&trunk.metallic_roughness_texture, TextureFormat::Rgba8Unorm),
+        ] {
+            let image = images.get(texture.as_ref().unwrap()).unwrap();
+            assert_eq!(image.texture_descriptor.mip_level_count, 10);
+            assert_eq!(image.texture_descriptor.format, format);
+        }
+        assert_eq!(trunk.occlusion_texture, trunk.metallic_roughness_texture);
+        for i in [1, 2, 3] {
+            let wood = &lib[CONIFERS[i].limbs].material;
+            assert_eq!(wood.normal_map_texture, trunk.normal_map_texture);
+            assert_eq!(wood.base_color_texture, trunk.base_color_texture);
+            assert_eq!(wood.occlusion_texture, trunk.occlusion_texture);
+            for name in CONIFERS[i].crown {
+                let mat = &lib[name].material;
+                assert_eq!(mat.base_color_texture, pine.base_color_texture);
+                assert_eq!(mat.alpha_mode, AlphaMode::Mask(0.42));
+                assert!(mat.cull_mode.is_none() && mat.diffuse_transmission > 0.);
+            }
+        }
+        for variant in pack::foliage_tone_materials(pine) {
+            assert_eq!(variant.base_color_texture, pine.base_color_texture);
+            assert_eq!(variant.alpha_mode, AlphaMode::Mask(0.42));
+        }
+    }
+
+    #[test]
+    fn studio_planted_forms_keep_their_lods_without_replacing_scattered_pines() {
+        let bytes = include_bytes!("../../../../../data/asset-studio/world/range-industrial.bin");
+        let subset = studio_trees::modules(bytes);
+        assert_eq!(subset.len(), 12);
+        assert!(pack::decode_builtin_subset(bytes, &["missing_conifer"]).is_none());
+        assert!(pack::decode_builtin_subset(&bytes[..bytes.len()-1], &["pine_edge"]).is_none());
+        let mut library = AssetsByName::new();
+        let mut meshes = Assets::<Mesh>::default();
+        for (name, item) in subset {
+            library.insert(name, LibraryAsset {
+                mesh: meshes.add(item.mesh), material: Handle::default(), foliage_tones: None,
+                arch_variants: None, cast_shadow: item.cast_shadow, is_window: false,
+            });
+        }
+        for name in ["pine", "pine_mid", "pine_far", "pine_trunk", "range_ash", "range_birch"] {
+            library.insert(name.into(), LibraryAsset {
+                mesh: Handle::default(), material: Handle::default(), foliage_tones: None,
+                arch_variants: None, cast_shadow: true, is_window: false,
+            });
+        }
+        for (form, name) in [(2, "range_veteran"), (1, "range_fir"), (3, "pine_edge")] {
+            let tree = &CONIFERS[form];
+            assert_eq!(studio_trees::fixed(name), Some(form));
+            assert!(library[tree.limbs].cast_shadow);
+            for lod in 0..3 {
+                assert!(library[tree.crown[lod]].cast_shadow);
+            }
+            for n in 1..12 {
+                let pose = Transform::from_xyz((n*38) as f32, 30., (n*13) as f32);
+                let src = Instance::simple("pine", pose);
+                let item = planted_species(src.clone(), &library, Some(form));
+                assert_eq!(item.kind.as_str(), name);
+                assert_eq!(item.pose, pose);
+                assert_eq!(conifer_style(&library, pose.translation).crown[0], "pine");
+                assert!(matches!(planted_species(src, &library, None).kind.as_str(),
+                                 "range_ash" | "range_birch"));
+            }
+        }
     }
 
     #[test]

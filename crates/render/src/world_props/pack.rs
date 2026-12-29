@@ -479,7 +479,18 @@ fn bake_architectural_vertex_weathering(
     }
 }
 
-fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<Library> {
+/// Read a named subset from a trusted, built-in, uncounted WKM3 library.
+/// Only selected records allocate meshes. External packs must go through
+/// `decode` so every vertex and every duplicate name is still checked.
+pub fn decode_builtin_subset(bytes: &[u8], names: &[&str]) -> Option<Library> {
+    decode_wkm3_stream(bytes.strip_prefix(b"WKM3")?, Some(names.len()), Some(names))
+}
+
+fn decode_wkm3_stream(
+    mut src: &[u8],
+    expected_meshes: Option<usize>,
+    selected: Option<&[&str]>,
+) -> Option<Library> {
     const STRIDE: usize = 36;
     let mut library = Library::default();
     while !src.is_empty() {
@@ -520,7 +531,12 @@ fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<
         };
         let surface_kind = remap_legacy_surface(name, raw_surface);
         let payload_end = meta_end.checked_add(count.checked_mul(STRIDE)?)?;
-        let mut mesh = decode_vertices(src.get(meta_end..payload_end)?, count, STRIDE)?;
+        let payload = src.get(meta_end..payload_end)?;
+        if selected.is_some_and(|names| !names.contains(&name)) {
+            src = &src[payload_end..];
+            continue;
+        }
+        let mut mesh = decode_vertices(payload, count, STRIDE)?;
 
         let alpha_mask = (mat_flags & MAT_FLAG_ALPHA_MASK) != 0;
         let is_window = (mat_flags & MAT_FLAG_EMISSIVE_WINDOW) != 0;
@@ -567,14 +583,14 @@ fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<
 pub fn decode(bytes: &[u8]) -> Option<Library> {
     if let Some(rest) = bytes.strip_prefix(b"WKM3") {
         // Primary WKM3 layout streams per-mesh headers immediately after `b"WKM3"`, matching `WKM2`.
-        if let Some(lib) = decode_wkm3_stream(rest, None) {
+        if let Some(lib) = decode_wkm3_stream(rest, None, None) {
             return Some(lib);
         }
         // Tolerate an explicit leading `u32` mesh count only when bytes `6..8` are NUL (`count in 1..=256`).
         if rest.len() > 4 && rest[2] == 0 && rest[3] == 0 {
             let count = u32::from_le_bytes(rest[..4].try_into().ok()?) as usize;
             if (1..=256).contains(&count) {
-                return decode_wkm3_stream(&rest[4..], Some(count));
+                return decode_wkm3_stream(&rest[4..], Some(count), None);
             }
         }
         return None;
