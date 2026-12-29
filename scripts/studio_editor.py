@@ -8,8 +8,9 @@ import sys
 from urllib.parse import quote
 
 if __package__:
-    from . import studio_library as library
+    from . import studio_conifers as trees, studio_library as library
 else:
+    import studio_conifers as trees
     import studio_library as library
 
 
@@ -88,6 +89,11 @@ def shape_library():
                 result[key] = flat(pack.vertices(key))
     result["pine"] = flat(nature.pine(1))
     result["pine_trunk"] = flat(nature.pine_trunk())
+    # Single models get real branch wood, populated layouts get the same
+    # mid-distance forms as the renderer, sharing the light central bole.
+    for name in trees.PROFILES.values():
+        for key in (name, name + "_mid", name + "_limbs"):
+            result[key] = flat(trees.vertices(key))
     return result
 
 
@@ -174,6 +180,7 @@ def catalogue():
     return {
         "palette": library.PALETTE,
         "geometry": shape_library(),
+        "conifers": trees.PROFILES,
         "items": entries,
         "resources": resource_list(),
         "groveRecipe": library.example_plan("grove"),

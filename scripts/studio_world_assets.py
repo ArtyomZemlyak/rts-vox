@@ -16,8 +16,9 @@ from PIL import Image, ImageFilter, features
 import zstandard as zstd
 
 if __package__:
-    from . import world_kit as kit, world_props_pack as props
+    from . import studio_conifers as trees, world_kit as kit, world_props_pack as props
 else:
+    import studio_conifers as trees
     import world_kit as kit
     import world_props_pack as props
 
@@ -47,6 +48,8 @@ def _id(name):
 
 
 def _finish(name):
+    if name in trees.PARTS:
+        return kit.MATERIALS["pine_trunk" if name.endswith("_limbs") else "pine"]
     rough, metal, surface, flags = kit._ALL_MATERIALS[_ALIAS.get(name, name)]
     # Match render/world_props/pack.rs::remap_legacy_surface. Legacy stone and
     # piers are not vertical brick façades. Keep every explicit modern slot.
@@ -72,6 +75,8 @@ def _granite(rgba):
 @lru_cache(maxsize=256)
 def _stream(name):
     """Only the 36-byte WKM3 vertex stream crosses the JSON boundary."""
+    if name in trees.PARTS:
+        return b"".join(struct.pack("<8fI", *v) for v in trees.vertices(name))
     actual = _ALIAS.get(name, name)
     raw = kit.mesh(actual)
     at = 2 + len(actual.encode("utf8"))
@@ -85,10 +90,12 @@ def _stream(name):
 def _needed(blocks, models):
     result = set(_BASE)
     for rows in [blocks, *(m["items"] for m in models.values())]:
-        for row in rows:
+        for i, row in enumerate(rows):
             name = row[7] if len(row) > 7 else None
             if name:
                 result.add(_id(name))
+            if name == "pine" and row[6] == 5 and (tree := trees.match(rows, i)):
+                result.update((tree, tree+"_mid", tree+"_far", tree+"_limbs"))
     return sorted(result)
 
 
@@ -142,6 +149,11 @@ def bundle(blocks, models, *, surfaces=None):
             if tag in detail:
                 tex["detail"] = {"maps": [_b64(detail[tag].tobytes())]}
             textures[tag] = tex
+    # Optional, editor-only matching data. The source catalogue, physical
+    # blocks, owner names and the schema of the saved plan remain untouched.
+    profiles = {name: rows for name, rows in trees.templates().items() if name in ids}
+    if profiles:
+        textures["pine"]["profiles"] = profiles
     return dict(shapes={key: _b64(_stream(key)) for key in ids}, textures=textures,
                 finish={key: list(_finish(key)) for key in ids})
 
@@ -172,6 +184,7 @@ def _pieces(rows):
             continue
         name = r[7] or "stone"
         if name == "pine" and r[6] == 5 and i < len(rows):
+            tree = trees.match(rows, i-1)
             first = rows[i]
             last = r
             while i < len(rows) and rows[i][6:8] == [4, "pine"] and rows[i][1] == last[4]:
@@ -179,7 +192,7 @@ def _pieces(rows):
                 i += 1
             if last is not r:
                 b = [first[0], r[1], first[2], first[3], last[4], first[5]]
-                for key in ("pine_trunk", "pine_close"):
+                for key in ((tree + "_limbs", tree) if tree else ("pine_trunk", "pine_close")):
                     yield key, b, 0, True
                 continue
         if name in ("roof", "zinc"):

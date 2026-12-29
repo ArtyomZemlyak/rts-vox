@@ -40,6 +40,8 @@
     const seed=(Math.imul(i,73856093)^Math.imul(j,19349663))>>>0;
     return [i*step+mix(seed^0x2ccc6f21)%step,j*step+mix(seed^0x5d23d40b)%step,seed];
   }
+  const growth=seed=>88+mix(seed^0x63d83595)%25;
+  const treeGrowth=(x,z)=>growth(site(Math.floor(x/step),Math.floor(z/step))[2]);
   function* grove(points,radius,strength,width,depth) {
     const candidates=new Map(),square=radius*radius;
     for(let k=0;k<Math.max(1,points.length-1);k++) {
@@ -238,7 +240,7 @@
         const start=result.length;
         let reason="";
         for(const [x,z,seed] of grove(points,radius,strength,width,depth)) {
-          try {put(asset,x,z,seed%4,1,index,88+mix(seed^0x63d83595)%25,gap);}
+          try {put(asset,x,z,seed%4,1,index,growth(seed),gap);}
           catch(error) {
             if(!(error instanceof Unsuitable)) throw error;
             reason=error.message;
@@ -264,7 +266,7 @@
     return prepare(state,project,commands).blocks;
   }
 
-  const api={apply,prepare,stamp};
+  const api={apply,prepare,stamp,treeGrowth};
   if(host) host.StudioWorldSites=api;
   if(typeof module!=="undefined"&&module.exports) module.exports=api;
 })(typeof window==="undefined"?null:window);

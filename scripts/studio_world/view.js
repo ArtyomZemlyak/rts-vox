@@ -335,7 +335,43 @@
        (b[1]>original[1]+4 || h<26 || Math.max(w,d)<30)) key+="_plain";
     return [key,yaw];
   }
-  function objects(rows,shapes) {
+  // The same four physical blocks survive saving, stamping and map import.
+  // Compare every edge relative to the stem, including material and owner.
+  const sites=root?.StudioWorldSites||(typeof module!=="undefined"&&module.exports&&require("./sites.js"));
+  function conifer(rows,i,templates) {
+    const stem=rows[i],scale=(stem[3]-stem[0])/4;
+    if(!Number.isInteger(scale)||scale<1||scale>3||
+       (rows[i+4]?.[7]==="pine"&&rows[i+4][6]===4))return null;
+    // The grove brush applies one deterministic vertical factor to all
+    // four blocks at unit scale. Test that exact second profile, no epsilon.
+    const grow=scale===1 ? sites?.treeGrowth?.(stem[0]+2,stem[2]+2)??100 : 100;
+    for(const factor of grow===100?[100]:[100,grow])for(const [name,bounds] of templates) {
+      if(bounds.length===4&&bounds.every((b,n)=>{
+        const row=rows[i+n];
+        if(row?.[7]!=="pine"||row[6]!==b[6])return false;
+        for(let j=0;j<6;j++) {
+          const raw=b[j]*scale;
+          const delta=j%3===1?Math.floor((raw*factor+50)/100):raw;
+          if(row[j]!==stem[j%3]+delta)return false;
+        }
+        return true;
+      }))return name;
+    }
+    return null;
+  }
+  function treeKey(o,pixels,shapes) {
+    const name=o.species;
+    if(name) {
+      if(o.key==="pine_trunk")return pixels>104?name+"_limbs":"pine_trunk";
+      return pixels>104?name:pixels<21?name+"_far":name+"_mid";
+    }
+    if(o.key==="pine") {
+      if(pixels<21&&shapes.pine_far)return "pine_far";
+      if(pixels>104&&shapes.pine_close)return "pine_close";
+    }
+    return o.key;
+  }
+  function objects(rows,shapes,templates=[]) {
     const out=[],cuts=[];
     rows.forEach((r,i)=>{if(!r[6]) cuts.push(i);});
     function add(key,b,yaw=0,center=false) {
@@ -352,7 +388,12 @@
         if(last!==r) {
           const b=rows[i+1].slice();b[1]=r[1];b[4]=last[4];b[8]=r[8];
           const yaw=((r[0]*73)^(r[2]*31))&3;
-          add("pine_trunk",b,yaw,true);add("pine",b,yaw,true);i=j-1;
+          add("pine_trunk",b,yaw,true);add("pine",b,yaw,true);
+          if(j===i+4&&templates.length) {
+            const name=conifer(rows,i,templates);
+            if(name)out[out.length-1].species=out[out.length-2].species=name;
+          }
+          i=j-1;
           continue;
         }
       }
@@ -968,6 +1009,8 @@ void main(){
     if(!g) throw Error("Для объёмного вида карты включите WebGL 2.");
     const cam=camera(p);
     const shapes=p.shapes||{}, finish=p.finish||{}, maps=p.textures||{};
+    const templates=Object.entries(maps.pine?.profiles||{}).filter(([name])=>
+      ["","_mid","_far","_limbs"].every(suffix=>shapes[name+suffix]));
     const T=g.TEXTURE_2D, FB=g.FRAMEBUFFER, COLOR=g.COLOR_ATTACHMENT0;
     const textures=new Set(),arrays=[],buffers=[],fbos=[];
     const programs=[];
@@ -1306,11 +1349,7 @@ void main(){
       function push(o) {
         if(mode!=="shadow"&&!visible(f,o))return;
         const pixels=o.dy/f.k;
-        let key=o.key;
-        if(key==="pine") {
-          if(pixels<21&&shapes.pine_far)key="pine_far";
-          else if(pixels>104&&shapes.pine_close)key="pine_close";
-        }
+        const key=treeKey(o,pixels,shapes);
         let b=groups.get(key);
         if(!b) {b={center:o.center,rows:[]};groups.set(key,b);}
         // Reserve 65534 for an existing solid. A stroke behind it cannot
@@ -1430,7 +1469,7 @@ void main(){
         const model=p.models?.[c.model];
         if(!model?.items)return;
         const y=state.heightAt?.(c.x,c.z)??Math.round(sample(p,state,c.x,c.z));
-        const list=objects(ghostStamp??stamp(model,c,y),shapes);
+        const list=objects(ghostStamp??stamp(model,c,y),shapes,templates);
         drawObjects(f,lastLight,list,"ghost");
       } else if(c.points?.length>1) {
         const path=[];
@@ -1496,7 +1535,7 @@ void main(){
     function draw(s) {
       if(!s||s.heights?.length!==p.cols*p.rows||s.materials?.length!==s.heights.length)
         throw Error("Размер поля не совпадает с проектом.");
-      const list=objects(s.blocks||[],shapes);
+      const list=objects(s.blocks||[],shapes,templates);
       for(const o of list)if(!shapes[o.key])throw Error("Нет формы WKM3 для "+o.key);
       const ponds=(s.water||[]).map(([x,y,z,u,v,w,,,index=-1])=>({
         x:(x+u)/2,y,z:(z+w)/2,dx:u-x,dy:v-y,dz:w-z,index}));
@@ -1568,7 +1607,7 @@ void main(){
   }
   root.StudioWorldView={create};
   if(typeof module==="object"&&module.exports)
-    module.exports={camera,lightFrame,windowTiles,sample,stamp,cut,pose,objects,meshData,decodePixel,
+    module.exports={camera,lightFrame,windowTiles,sample,stamp,cut,pose,objects,treeKey,meshData,decodePixel,
       editAt,forestBatch,treeRuns,cluster,roadField,sun,shoreField,colors,extinction,
       refinement,chooseDetail,neighbours,heightsPage,tilesForPass,shoreDetail,sampleLimit};
 })(typeof window==="object"?window:globalThis);

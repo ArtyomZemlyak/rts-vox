@@ -32,7 +32,7 @@ function studioViewport(layout,data) {
   const forms=data.geometry||{};
   const bodies=data.bodies ? studioBodyPreview(data.bodies) : null;
   function instance(objects,index,key,base,scale,yaw,tint,atlas,frames) {
-    const s=scale, mesh=forms[key], twoSided=key==="pine";
+    const s=scale, mesh=forms[key], twoSided=atlas==="pine";
     const tex=textures[atlas], finish=frames && tex?.finish?.[key];
     // Three inverse-transposed normals and tints plus one shared UV tangent.
     // Flat shading remains available in plan and for old colour-only bundles.
@@ -138,8 +138,12 @@ function studioViewport(layout,data) {
       if(visuals && bodies && bodies.place(objects,p,index,[a,offset,b],model.size)) continue;
       if(visuals && p.id==="pine" && forms.pine && forms.pine_trunk) {
         const root=[a+u/2,offset,b+v/2], scale=[u,y,v];
-        instance(objects,index,"pine_trunk",root,scale,0,paint.wood,"bark");
-        instance(objects,index,"pine",root,scale,0,paint.foliage,"pine");
+        const profile=data.conifers?.[p.variant];
+        const detail=list.length<=2;
+        const wood=detail && forms[profile+"_limbs"] ? profile+"_limbs" : "pine_trunk";
+        const leaf=profile+(detail?"":"_mid");
+        instance(objects,index,wood,root,scale,0,paint.wood,"bark");
+        instance(objects,index,forms[leaf]?leaf:"pine",root,scale,0,paint.foliage,"pine");
         continue;
       }
       for (const [x,y,z,X,Y,Z,m,key] of model.boxes) {
