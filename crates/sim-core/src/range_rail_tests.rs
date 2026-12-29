@@ -407,6 +407,23 @@ fn rail_coupling_rejoins_a_long_train_after_the_locomotive_crosses_a_switch() {
     assert!(dx > Fx::from_int(220));
     assert_eq!(r.nearest_rail_partner(lead), Some(rear));
     assert_eq!(r.build_replica().unwrap().nearest_rail_partner(lead), Some(rear));
+
+    // Now the *entire* lead, including the nominal gap, is beyond the
+    // switch. The rear remains on the previous leg, still within 180.
+    let net = r.rails.as_mut().unwrap();
+    let last = net.trains[usize::from(lead)].as_mut().unwrap();
+    let tail = last.cars.last().unwrap();
+    last.s = tail.offset_s.add(Fx::from_int(tail.length_cells / 2 + 12));
+    assert!(last.s < net.edges[1].as_ref().unwrap().total_len);
+    let limit = net.edges[0].as_ref().unwrap().total_len.sub(Fx::from_int(168));
+    net.trains[usize::from(rear)].as_mut().unwrap().s = limit.sub(Fx::from_ratio(1, 4));
+    assert_eq!(r.nearest_rail_partner(lead), None);
+    assert_eq!(r.build_replica().unwrap().nearest_rail_partner(lead), None);
+    r.rails.as_mut().unwrap().trains[usize::from(rear)].as_mut().unwrap().s = limit;
+    assert_eq!(r.nearest_rail_partner(lead), Some(rear));
+    let mut replica = r.build_replica().unwrap();
+    assert_eq!(replica.nearest_rail_partner(lead), Some(rear));
+    assert_eq!(replica.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
     assert_eq!(r.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
     let net = r.rails.as_ref().unwrap();
     assert_eq!(net.trains[usize::from(lead)].as_ref().unwrap().cars, cars);
@@ -434,10 +451,95 @@ fn rail_coupling_single_selection_follows_the_tail_of_long_platforms_in_either_d
         train.allied = true;
         train.dir = -dir;
         assert_eq!(r.nearest_rail_partner(lead), None);
-        r.rails.as_mut().unwrap().trains[usize::from(rear)].as_mut().unwrap().dir = dir;
-        assert_eq!(r.build_replica().unwrap().nearest_rail_partner(lead), Some(rear));
+        // The candidate on the adjacent lane is flush with the tail. The
+        // one on the lead lane sits just two cells back, inside the gap.
+        // Absorbing the adjacent car would displace this nearer-lane car.
+        let net = r.rails.as_mut().unwrap();
+        let tail = Fx::from_int(s - i32::from(dir)*240).add(Fx::from_ratio(1, 4));
+        let same = net.trains[usize::from(rear)].as_mut().unwrap();
+        same.dir = dir;
+        same.s = tail.sub(Fx::from_int(i32::from(dir)*2));
+        net.trains[usize::from(other)].as_mut().unwrap().s = tail;
+        net.trains[usize::from(lead)].as_mut().unwrap().s = Fx::from_int(s).add(Fx::from_ratio(1, 4));
+        let mut replica = r.build_replica().unwrap();
+        for view in [&r, &replica] {
+            assert_eq!(view.nearest_rail_partner(lead), Some(rear));
+            assert_eq!(view.rail_partner_in_selection(lead, &[other, rear]), Some(rear));
+            assert_eq!(view.rail_partner_in_selection(lead, &[other]), None);
+        }
+        assert_eq!(replica.execute_command(Command::CoupleTrains { lead, rear: other }), Outcome::Rejected);
+        assert_eq!(replica.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
         assert_eq!(r.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
         assert!(r.rails.as_ref().unwrap().trains[usize::from(other)].is_some());
+    }
+}
+
+#[test]
+fn rail_coupling_skips_a_nose_that_cannot_fit_its_full_length() {
+    let mut r = flat_rail_range([896, 128, 512], vec![], vec![]);
+    let edge = r.add_prebuilt_rail_for_test(&[[96, 16, 260], [800, 16, 260]], 3, true).unwrap();
+    let wagon = (RangeUnitKind::RailWagon, 1, 2);
+    let lead = r.spawn_rail_train_at(true, 1, edge, Fx::from_int(620), 1,
+        &[(RangeUnitKind::RailLoco, 1, 2), wagon]).unwrap();
+    let long = r.spawn_rail_train_at(true, 1, edge, Fx::from_int(484), 1,
+        &[(RangeUnitKind::RailDeck, 1, 4)]).unwrap();
+    let short = r.spawn_rail_train_at(true, 1, edge, Fx::from_int(480), 1, &[wagon]).unwrap();
+    // A rolling wagon on the lead lane ends at 338. The extended consist
+    // would start at 234 with the long deck, or at 354 with the short car.
+    let net = r.rails.as_mut().unwrap();
+    let obstacle = net.uncouple_tail(lead).unwrap();
+    let moving = net.trains[usize::from(obstacle)].as_mut().unwrap();
+    moving.s = Fx::from_int(338);
+    moving.vel = Fx::ONE;
+    let mut replica = r.build_replica().unwrap();
+    for view in [&r, &replica] {
+        assert_eq!(view.nearest_rail_partner(lead), Some(short));
+        assert_eq!(view.rail_partner_in_selection(lead, &[long, short]), Some(short));
+        assert_eq!(view.rail_partner_in_selection(lead, &[long]), None);
+    }
+    for view in [&mut replica, &mut r] {
+        assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear: long }), Outcome::Rejected);
+        assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear: short }), Outcome::Applied);
+    }
+}
+
+#[test]
+fn rail_coupling_checks_long_tail_height_and_width_on_neighbouring_tracks() {
+    let mut r = flat_rail_range([1024, 192, 640], vec![], vec![]);
+    for (z, width) in [(200, 1), (300, 1), (396, 2)] {
+        r.add_prebuilt_rail_for_test(&[[96, 16, z], [944, 16, z]], width, true).unwrap();
+    }
+    let deck = (RangeUnitKind::RailDeck, 1, 4);
+    let lead = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(790), 1, &[deck, deck]).unwrap();
+    let rear = r.spawn_rail_train_at(true, 1, 1, Fx::from_int(290), 1, &[deck]).unwrap();
+    let broad = r.spawn_rail_train_at(true, 2, 2, Fx::from_int(290), 1,
+        &[(RangeUnitKind::RailDeck, 2, 4)]).unwrap();
+    let mut replica = r.build_replica().unwrap();
+    for view in [&r, &replica] {
+        assert_eq!(view.nearest_rail_partner(lead), None);
+        assert_eq!(view.rail_partner_in_selection(lead, &[broad, rear]), Some(rear));
+    }
+    for view in [&mut replica, &mut r] {
+        assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear: broad }), Outcome::Rejected);
+    }
+
+    // Isolate the deck-height test from construction and grade policy:
+    // lift just the sampled rear half, leave both noses at ground level.
+    let net = r.rails.as_mut().unwrap();
+    let original = net.chord_luts[&0].clone();
+    for cs in net.chord_luts.get_mut(&0).unwrap().iter_mut().take(51) {
+        cs.pos[1] = Fx::from_int(112);
+    }
+    net.trains[usize::from(rear)].as_mut().unwrap().s = Fx::from_int(790);
+    let mut raised = r.build_replica().unwrap();
+    for view in [&mut raised, &mut r] {
+        assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Rejected);
+    }
+    let net = r.rails.as_mut().unwrap();
+    net.chord_luts.insert(0, original);
+    net.trains[usize::from(rear)].as_mut().unwrap().s = Fx::from_int(290);
+    for view in [&mut replica, &mut r] {
+        assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
     }
 }
 
@@ -471,6 +573,9 @@ fn rail_failed_coupling_does_not_vacate_the_rear_edge() {
     let _obstacle = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(450), 1, &single).unwrap();
     let rear = r.spawn_rail_train_at(true, 2, 1, Fx::from_int(450), 1,
         &[(RangeUnitKind::RailDeck, 2, 2)]).unwrap();
+    let mut replica = r.build_replica().unwrap();
+    assert_eq!(replica.rail_partner_in_selection(lead, &[rear]), None);
+    assert_eq!(replica.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Rejected);
     let net = r.rails.as_mut().unwrap();
     let reservations = |n: &super::rail::RailNetwork| {
         n.edges.iter().flatten().map(|edge| edge.lane_reservations).collect::<Vec<_>>()

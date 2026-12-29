@@ -1,7 +1,7 @@
 //! A signal holds one owner for a lane, but after a longitudinal split
 //! several consists occupy disjoint intervals on it. Use their actual
 //! extents when shunting. This is a command-time query with no saved state.
-use super::{Berth, Fx, MAX_RAIL_LANES, RailNetwork, Train, TrainState};
+use super::{Berth, Fx, MAX_RAIL_LANES, PublishedRail, PublishedTrain, RailEdge, RailNetwork, Train, TrainState};
 
 #[derive(Clone, Copy)]
 struct Footprint {
@@ -77,17 +77,244 @@ impl LanePlan {
     }
 }
 
+/// Derived only for the read-only frame. Positions remain in Q32.32,
+/// including on curved track where two truncations can change the gap.
+#[derive(Clone, Debug)]
+pub(super) struct Coupling {
+    s: Fx,
+    length: Fx,
+    trail: Vec<(u16, i8, u8)>,
+    ends: Option<[[Fx; 3]; 2]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Track {
+    lanes: u8,
+    total_len: Fx,
+    lane_reservations: [Option<u16>; MAX_RAIL_LANES as usize],
+}
+
+impl From<&RailEdge> for Track {
+    fn from(e: &RailEdge) -> Self {
+        Self { lanes: e.lanes, total_len: e.total_len, lane_reservations: e.lane_reservations }
+    }
+}
+
 impl RailNetwork {
+    fn ends(&self, t: &Train) -> Option<[[Fx; 3]; 2]> {
+        if !t.on_track() || t.vel != Fx::ZERO { return None; }
+        Some([
+            self.sample_car_point(t, Fx::ZERO)?.0.pos,
+            self.sample_car_point(t, t.occupied_length())?.0.pos,
+        ])
+    }
+
+    pub(super) fn publish_coupling(&self, t: &Train) -> Coupling {
+        Coupling {
+            s: t.s, length: t.occupied_length(), trail: t.trail.clone(), ends: self.ends(t),
+        }
+    }
+}
+
+/// Both views use the same lane solver. Keep moving occupants and
+/// unoccupied route claims, even when neither can be selected for coupling.
+#[derive(Clone, Copy)]
+pub(crate) enum Traffic<'a> {
+    Live(&'a RailNetwork),
+    Replica(&'a PublishedRail),
+}
+
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    id: u16,
+    edge: u16,
+    dir: i8,
+    lane_offset: u8,
+    lanes: u8,
+    s: Fx,
+    length: Fx,
+    trail: &'a [(u16, i8, u8)],
+}
+
+impl<'a> From<&'a Train> for Run<'a> {
+    fn from(t: &'a Train) -> Self {
+        Self { id: t.id, edge: t.edge, dir: t.dir, lane_offset: t.lane_offset,
+            lanes: t.lanes, s: t.s, length: t.occupied_length(), trail: &t.trail }
+    }
+}
+
+impl<'a> From<&'a PublishedTrain> for Run<'a> {
+    fn from(t: &'a PublishedTrain) -> Self {
+        Self { id: t.id, edge: t.edge, dir: t.dir, lane_offset: t.lane_offset,
+            lanes: t.lanes, s: t.coupling.s, length: t.coupling.length, trail: &t.coupling.trail }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Stopped<'a> {
+    run: Run<'a>,
+    allied: bool,
+    cars: usize,
+    first: usize,
+    ends: [[Fx; 3]; 2],
+}
+
+impl<'a> Traffic<'a> {
+    fn track(self, id: u16) -> Option<Track> {
+        let i = usize::from(id);
+        match self {
+            Self::Live(n) => n.edges.get(i)?.as_ref().map(Track::from),
+            Self::Replica(p) => *p.tracks.get(i)?,
+        }
+    }
+
+    fn runs(self) -> impl Iterator<Item = Run<'a>> {
+        let (live, replica) = match self {
+            Self::Live(n) => (n.trains.as_slice(), &[][..]),
+            Self::Replica(p) => (&[][..], p.trains.as_slice()),
+        };
+        live.iter().flatten().filter(|t| t.on_track()).map(Run::from)
+            .chain(replica.iter().filter(|t| !matches!(t.state,
+                TrainState::Derailing | TrainState::DerailSettled)).map(Run::from))
+    }
+
+    fn stopped(self, id: u16) -> Option<Stopped<'a>> {
+        Some(match self {
+            Self::Live(n) => {
+                let t = n.trains.get(usize::from(id))?.as_ref()?;
+                Stopped { run: t.into(), allied: t.allied, cars: t.cars.len(),
+                    first: t.cars.first()?.unit_id, ends: n.ends(t)? }
+            }
+            Self::Replica(p) => {
+                let t = &p.trains[p.trains.binary_search_by_key(&id, |t| t.id).ok()?];
+                if !t.stopped || matches!(t.state, TrainState::Derailing | TrainState::DerailSettled) {
+                    return None;
+                }
+                Stopped { run: t.into(), allied: t.allied, cars: t.car_units.len(),
+                    first: *t.car_units.first()?, ends: t.coupling.ends? }
+            }
+        })
+    }
+
+    /// Signed distance from the last car to the rear nose. Walk every
+    /// retained leg, including the other side of an exact junction.
+    fn rank(self, a: Stopped<'_>, b: Stopped<'_>, explicit: bool) -> Option<(u8, i128)> {
+        let lead = a.run;
+        let rear = b.run;
+        let mut travelled = Fx::ZERO;
+        let mut shared = false;
+        let mut best = None;
+        let head = (lead.edge, lead.dir, lead.lane_offset);
+        for (i, (edge, dir, lane)) in std::iter::once(head)
+            .chain(lead.trail.iter().rev().copied()).enumerate()
+        {
+            let track = self.track(edge)?;
+            let start = if i == 0 { lead.s } else if dir >= 0 { track.total_len } else { Fx::ZERO };
+            let span = if dir >= 0 { start } else { track.total_len.sub(start) };
+            if rear.edge == edge {
+                shared = true;
+                let ds = if dir >= 0 { start.sub(rear.s) } else { rear.s.sub(start) };
+                let offset = travelled.add(ds);
+                let behind = offset.sub(lead.length);
+                let range = Fx::from_int(180);
+                // Explicit shunts also allow neighbours beside the train's
+                // head. A short chord on a folded edge never bypasses arc length.
+                let distance = if explicit {
+                    behind.abs().min(offset.abs())
+                } else {
+                    behind
+                };
+                if (explicit || rear.dir == dir) && distance >= Fx::ZERO && distance <= range {
+                    let key = (lane.abs_diff(rear.lane_offset), i128::from(distance.0));
+                    best = Some(best.map_or(key, |prev: (u8, i128)| prev.min(key)));
+                }
+            }
+            travelled = travelled.add(span);
+        }
+        if shared || !explicit { return best; }
+
+        let [nose, tail] = a.ends;
+        let point = b.ends[0];
+        let clearance = Fx::from_int(self.tuning().clearance_height_cells);
+        if tail[1].sub(point[1]).abs() >= clearance { return None; }
+        let near = |p: [Fx; 3]| -> Option<i128> {
+            let dx = i128::from(p[0].0) - i128::from(point[0].0);
+            let dz = i128::from(p[2].0) - i128::from(point[2].0);
+            let limit = i128::from(Fx::from_int(220).0);
+            if dx.abs() > limit || dz.abs() > limit { return None; }
+            let distance_sq = dx * dx + dz * dz;
+            (distance_sq <= limit * limit).then_some(distance_sq)
+        };
+        // Keep explicit side-by-side shunts on level parallel tracks.
+        // A lower nose alone can never lift a wagon onto an upper tail.
+        let distance = near(tail).or_else(|| {
+            if nose[1].sub(point[1]).abs() < clearance { near(nose) } else { None }
+        })?;
+        // The lane delta of any through-path match is strictly smaller.
+        // Squared horizontal distances only compete with other shunts.
+        Some((MAX_RAIL_LANES, distance))
+    }
+
+    fn tuning(self) -> &'a super::RailTuning {
+        match self { Self::Live(n) => &n.tuning, Self::Replica(p) => &p.tuning }
+    }
+
+    fn plan(self, lead: Stopped<'_>, rear: Stopped<'_>) -> Option<LanePlan> {
+        let width = lead.run.lanes.max(rear.run.lanes);
+        let length = lead.run.length.add(Fx::from_int(self.tuning().coupler_gap_cells))
+            .add(rear.run.length);
+        self.joining_lanes(lead.run, width, length, rear.run.id)
+    }
+
+    pub(super) fn join(self, lead: u16, rear: u16) -> Result<LanePlan, &'static str> {
+        if lead == rear { return Err("cannot couple train to itself"); }
+        let lead = self.stopped(lead).ok_or("lead train must be stopped")?;
+        let rear = self.stopped(rear).ok_or("rear train must be stopped")?;
+        if lead.allied != rear.allied { return Err("cannot couple hostile trains"); }
+        if lead.cars + rear.cars > usize::from(self.tuning().max_cars_per_train) {
+            return Err("combined consist exceeds max cars");
+        }
+        if lead.run.lanes.max(rear.run.lanes) > self.track(lead.run.edge).map_or(0, |e| e.lanes) {
+            return Err("combined consist wider than track");
+        }
+        self.rank(lead, rear, true).ok_or("trains too far apart to couple")?;
+        self.plan(lead, rear).ok_or("no free lanes for coupled consist")
+    }
+
+    pub(crate) fn can_join(self, lead: u16, rear: u16) -> bool {
+        self.stopped(lead).is_some_and(|a| a.allied) && self.join(lead, rear).is_ok()
+    }
+
+    /// Empty selection means the shortcut. Never fall back to an unselected
+    /// train when the player explicitly chose two or more consists.
+    pub(crate) fn partner(self, lead: u16, selected: &[u16], eligible: impl Fn(usize) -> bool) -> Option<u16> {
+        let a = self.stopped(lead)?;
+        if !a.allied { return None; }
+        let explicit = !selected.is_empty();
+        let mut choices = self.runs().filter_map(|r| {
+            if r.id == lead || (explicit && !selected.contains(&r.id)) { return None; }
+            let b = self.stopped(r.id)?;
+            if !b.allied || a.cars + b.cars > usize::from(self.tuning().max_cars_per_train)
+                || (!explicit && !eligible(b.first))
+            {
+                return None;
+            }
+            Some((self.rank(a, b, explicit)?, r.id))
+        }).collect::<Vec<_>>();
+        choices.sort_unstable();
+        choices.into_iter().find_map(|(_, id)| self.plan(a, self.stopped(id)?).map(|_| id))
+    }
+
     /// Follow the same signed path as sample_car_point. Never clamp newly
     /// added rolling stock to the origin of a track with too little room.
-    fn footprints(&self, t: &Train, length: Fx, mut visit: impl FnMut(Footprint)) -> bool {
+    fn footprints(&self, t: Run<'_>, length: Fx, mut visit: impl FnMut(Footprint)) -> bool {
         let mut left = length;
         let head = (t.edge, t.dir, t.lane_offset);
         for (i, (id, dir, lane)) in std::iter::once(head)
             .chain(t.trail.iter().rev().copied())
             .enumerate()
         {
-            let Some(edge) = self.edges.get(usize::from(id)).and_then(Option::as_ref) else {
+            let Some(edge) = self.track(id) else {
                 return false;
             };
             let nose = if i == 0 {
@@ -115,11 +342,7 @@ impl RailNetwork {
     }
 
     fn admits_span(&self, proposed: Footprint, parties: [u16; 2]) -> bool {
-        let Some(edge) = self
-            .edges
-            .get(usize::from(proposed.edge))
-            .and_then(Option::as_ref)
-        else {
+        let Some(edge) = self.track(proposed.edge) else {
             return false;
         };
         let end = usize::from(proposed.lane) + usize::from(proposed.width);
@@ -135,14 +358,9 @@ impl RailNetwork {
         // the owner really stands here, use its interval instead. Also test
         // the bodies that did not win the one-owner signal tie-break.
         let mut claims = edge.lane_reservations;
-        for t in self
-            .trains
-            .iter()
-            .flatten()
-            .filter(|t| t.on_track() && !parties.contains(&t.id))
-        {
+        for t in self.runs().filter(|t| !parties.contains(&t.id)) {
             let mut collision = false;
-            self.footprints(t, t.occupied_length(), |actual| {
+            self.footprints(t, t.length, |actual| {
                 if actual.edge != proposed.edge {
                     return;
                 }
@@ -162,27 +380,11 @@ impl RailNetwork {
             .all(|id| id.is_none_or(|id| parties.contains(&id)))
     }
 
-    /// A signal covers a whole edge. A shunt on a shared edge only needs
-    /// free space alongside this stopped consist. Keep future route claims.
-    pub(super) fn alongside(&self, t: &Train, lane: u8, width: u8) -> bool {
-        let Some(edge) = self.edges.get(usize::from(t.edge)).and_then(Option::as_ref) else {
-            return false;
-        };
-        let room = if t.dir >= 0 {
-            t.s
-        } else {
-            edge.total_len.sub(t.s)
-        };
-        let length = t.occupied_length().min(room);
-        let band = Footprint::new(t.edge, lane, width, t.s, t.dir, length);
-        self.admits_span(band, [t.id; 2])
-    }
-
     /// A wider consist must still cover its old lanes on every edge.
     /// A short piece of trail can remain behind the last bogie while a
     /// junction blends. Its saved offset must also fit after the shunt.
-    pub(super) fn joining_lanes(
-        &self, t: &Train, width: u8, length: Fx, rear: u16,
+    fn joining_lanes(
+        &self, t: Run<'_>, width: u8, length: Fx, rear: u16,
     ) -> Option<LanePlan> {
         let extra = width.checked_sub(t.lanes)?;
         let mut spans = Vec::new();
@@ -197,7 +399,7 @@ impl RailNetwork {
         let path = std::iter::once((t.edge, t.dir, t.lane_offset))
             .chain(t.trail.iter().rev().copied());
         for (index, (id, _, old)) in path.enumerate() {
-            let edge = self.edges.get(usize::from(id))?.as_ref()?;
+            let edge = self.track(id)?;
             let first = old.saturating_sub(extra);
             let last = edge.lanes.min(MAX_RAIL_LANES).checked_sub(width)?.min(old);
             let lane = (first..=last).rev().find(|&lane| {
@@ -225,6 +427,30 @@ impl RailNetwork {
         }
         Some(plan)
     }
+}
+
+impl RailNetwork {
+    pub(super) fn joining_lanes(
+        &self, t: &Train, width: u8, length: Fx, rear: u16,
+    ) -> Option<LanePlan> {
+        Traffic::Live(self).joining_lanes(t.into(), width, length, rear)
+    }
+
+    /// A signal covers a whole edge. A shunt on a shared edge only needs
+    /// free space alongside this stopped consist. Keep future route claims.
+    pub(super) fn alongside(&self, t: &Train, lane: u8, width: u8) -> bool {
+        let Some(edge) = self.edges.get(usize::from(t.edge)).and_then(Option::as_ref) else {
+            return false;
+        };
+        let room = if t.dir >= 0 {
+            t.s
+        } else {
+            edge.total_len.sub(t.s)
+        };
+        let length = t.occupied_length().min(room);
+        let band = Footprint::new(t.edge, lane, width, t.s, t.dir, length);
+        Traffic::Live(self).admits_span(band, [t.id; 2])
+    }
 
     /// Narrowing a stopped train cannot introduce a fresh conflict with a
     /// disjoint occupant of its original lane. A tail spanning a junction
@@ -238,7 +464,7 @@ impl RailNetwork {
             tail.dir,
             length,
         );
-        self.admits_span(span, [train; 2])
+        Traffic::Live(self).admits_span(span, [train; 2])
     }
 
     /// No slot may appear empty between two commands in the same tick.
@@ -252,12 +478,59 @@ impl RailNetwork {
         }
         let mut spans = Vec::new();
         for t in self.trains.iter().flatten().filter(|t| t.on_track()) {
-            self.footprints(t, t.occupied_length(), |p| spans.push((t.id, p)));
+            Traffic::Live(self).footprints(t.into(), t.occupied_length(), |p| spans.push((t.id, p)));
         }
         for (id, p) in spans {
             if let Some(edge) = self.edges[usize::from(p.edge)].as_mut() {
                 edge.reserve_lanes_per_lane(id, p.lane, p.width);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rail_coupling_arc_takes_priority_over_a_short_chord_and_keeps_switch_boundaries() {
+        let track = Track {
+            lanes: 2, total_len: Fx::from_int(700),
+            lane_reservations: [None; MAX_RAIL_LANES as usize],
+        };
+        let published = PublishedRail {
+            tracks: vec![Some(track), Some(track), Some(track)].into(),
+            ..PublishedRail::default()
+        };
+        let traffic = Traffic::Replica(&published);
+        let lead = Stopped {
+            run: Run {
+                id: 0, edge: 2, dir: 1, lane_offset: 0, lanes: 1, s: Fx::from_int(600),
+                length: Fx::from_int(100), trail: &[(1, -1, 1)],
+            },
+            first: 0, cars: 1, allied: true, ends: [[Fx::ZERO; 3]; 2],
+        };
+        // An edge folded back beside itself. Its chord is only 100 cells
+        // but the rear nose is 500 down the arc from the last car.
+        let mut rear = lead;
+        rear.run.id = 1;
+        rear.run.s = Fx::ZERO;
+        rear.ends[0][0] = Fx::from_int(100);
+        assert_eq!(traffic.rank(lead, rear, true), None);
+        assert_eq!(traffic.rank(lead, rear, false), None);
+
+        // A reversed entry at the exact joint has zero gap. Advancing the
+        // lead by a fraction cannot move the selection to another edge.
+        let mut head = lead;
+        head.run.s = head.run.length;
+        rear.run.edge = 1;
+        rear.run.dir = -1;
+        rear.run.lane_offset = 1;
+        assert_eq!(traffic.rank(head, rear, false), Some((0, 0)));
+        head.run.s = head.run.s.add(Fx::from_ratio(1, 4));
+        rear.run.s = Fx::from_ratio(3, 4);
+        assert_eq!(traffic.rank(head, rear, false), Some((0, i128::from(Fx::ONE.0))));
+        rear.run.dir = 1;
+        assert_eq!(traffic.rank(head, rear, false), None);
     }
 }

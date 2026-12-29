@@ -330,35 +330,20 @@ impl BlastRange {
     /// With one train selected, accept a stopped rear on its actual path.
     /// Moving a train from another track requires explicit selection.
     pub fn nearest_rail_partner(&self, lead: u16) -> Option<u16> {
-        let eligible = |id: u16, allied: bool, stopped: bool, state: TrainState, head: usize| {
-            id != lead && allied && stopped
-                && !matches!(state, TrainState::Derailing | TrainState::DerailSettled)
-                && self.units.get(head).is_some_and(|u| u.status.alive
-                    && u.kind != RangeUnitKind::RailBorer)
+        self.rail_partner_in_selection(lead, &[])
+    }
+
+    /// Explicit train IDs restrict shunting to the selected consists.
+    /// Only a single selection may search automatically along the trail.
+    pub fn rail_partner_in_selection(&self, lead: u16, selected: &[u16]) -> Option<u16> {
+        use super::rail::Traffic;
+        let traffic = match &self.rails {
+            Some(net) => Traffic::Live(net),
+            None => Traffic::Replica(self.published_rail.as_ref()?),
         };
-        let best = if let Some(net) = &self.rails {
-            let target = net.coupling_target(net.trains.get(usize::from(lead))?.as_ref()?)?;
-            net.trains.iter().flatten().filter_map(|t| {
-                if !eligible(t.id, t.allied, t.vel == Fx::ZERO, t.state, t.cars.first()?.unit_id) {
-                    return None;
-                }
-                let rank = target.rank(t.edge, t.dir, t.lane_offset, t.s.to_int_trunc(),
-                    t.lanes, t.cars.len())?;
-                Some((rank, t.id))
-            }).min()
-        } else {
-            let trains = &self.published_rail.as_ref()?.trains;
-            let target = trains.iter().find(|t| t.id == lead)?.coupling?;
-            trains.iter().filter_map(|t| {
-                if !eligible(t.id, t.allied, t.stopped, t.state, *t.car_units.first()?) {
-                    return None;
-                }
-                let rank = target.rank(t.edge, t.dir, t.lane_offset, t.s_cells,
-                    t.lanes, t.car_units.len())?;
-                Some((rank, t.id))
-            }).min()
-        };
-        best.map(|(_, id)| id)
+        traffic.partner(lead, selected, |head| {
+            self.units.get(head).is_some_and(|u| u.status.alive && u.kind != RangeUnitKind::RailBorer)
+        })
     }
 
     /// Live fill fraction `(held, cap)` of a `RailWagon`/`RailBorer` hopper car for UI/render.
@@ -3701,59 +3686,7 @@ impl BlastRange {
                 }
             }
             Command::CoupleTrains { lead, rear } => {
-                if lead != rear
-                    && pr.is_some_and(|p| {
-                        let a = p.trains.iter().find(|t| t.id == lead);
-                        let b = p.trains.iter().find(|t| t.id == rear);
-                        let max_cars = usize::from(p.tuning.max_cars_per_train);
-                        match (a, b) {
-                            (Some(t1), Some(t2)) => {
-                                let state_ok = t1.allied
-                                    && t2.allied
-                                    && t1.stopped
-                                    && t2.stopped
-                                    && t1.car_units.len() + t2.car_units.len() <= max_cars
-                                    && !matches!(
-                                        t1.state,
-                                        TrainState::Derailing | TrainState::DerailSettled
-                                    )
-                                    && !matches!(
-                                        t2.state,
-                                        TrainState::Derailing | TrainState::DerailSettled
-                                    );
-                                if !state_ok {
-                                    return false;
-                                }
-                                if t1.coupling.is_some_and(|target| {
-                                    target.rank(t2.edge, t2.dir, t2.lane_offset, t2.s_cells,
-                                        t2.lanes, t2.car_units.len()).is_some()
-                                }) {
-                                    return true;
-                                }
-                                let rear_u = t2.lead_unit.or_else(|| t2.car_units.first().copied());
-                                let close = match rear_u.and_then(|u| self.units.get(u)) {
-                                    Some(ru) => {
-                                        let rp = ru.motion.pos.map(Fx::to_int_trunc);
-                                        let lim_sq: i64 = 260 * 260;
-                                        t1.car_units.iter().any(|&cu| {
-                                            self.units.get(cu).is_some_and(|u| {
-                                                let p1 = u.motion.pos.map(Fx::to_int_trunc);
-                                                let dx = i64::from(p1[0] - rp[0]);
-                                                let dz = i64::from(p1[2] - rp[2]);
-                                                (t1.edge == t2.edge || p1[1].abs_diff(rp[1])
-                                                    < p.tuning.clearance_height_cells as u32)
-                                                    && dx * dx + dz * dz <= lim_sq
-                                            })
-                                        })
-                                    }
-                                    None => true,
-                                };
-                                close
-                            }
-                            _ => false,
-                        }
-                    })
-                {
+                if pr.is_some_and(|p| super::rail::Traffic::Replica(p).can_join(lead, rear)) {
                     Outcome::Applied
                 } else {
                     Outcome::Rejected

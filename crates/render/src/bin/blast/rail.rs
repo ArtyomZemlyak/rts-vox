@@ -2120,10 +2120,11 @@ fn handle_rail_planner_input(
     // `KeyK` couples two stopped allied trains (explicit pair, or nearest compatible nose behind the tail, `P0-10`).
     if coupler && !uncouple {
         if let Some(lead) = selected_train {
-            let rear = selected.iter().find_map(|&uid| {
-                let tid = scene.sim.consist_of(uid)?;
-                (tid != lead).then_some(tid)
-            }).or_else(|| scene.sim.nearest_rail_partner(lead));
+            let mut partners = selected.iter().filter_map(|&uid| scene.sim.consist_of(uid))
+                .filter(|&tid| tid != lead).collect::<Vec<_>>();
+            partners.sort_unstable();
+            partners.dedup();
+            let rear = scene.sim.rail_partner_in_selection(lead, &partners);
             if let Some(rear_tid) = rear {
                 let out = scene.sim.execute_command(Command::CoupleTrains {
                     lead,
