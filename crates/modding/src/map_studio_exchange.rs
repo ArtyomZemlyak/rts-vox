@@ -38,6 +38,17 @@ pub fn allows_player_tank(world: &RangeLayout) -> bool {
 }
 
 pub fn describe(world: &RangeLayout, roots: &[[u32; 4]], shoulder: i32) -> Result<String, String> {
+    describe_with_tank(world, roots, shoulder, None)
+}
+
+/// The simulation owns the chassis dimensions. The authoring client may
+/// preview the same half-open ground rectangle without guessing its size.
+pub fn describe_with_tank(
+    world: &RangeLayout,
+    roots: &[[u32; 4]],
+    shoulder: i32,
+    bounds: Option<([i32; 3], [i32; 3])>,
+) -> Result<String, String> {
     world.validate()?;
     let field = world.heightfield.as_ref().ok_or("this map has no editable heightfield")?;
     let water = Tuning::stock();
@@ -57,6 +68,7 @@ pub fn describe(world: &RangeLayout, roots: &[[u32; 4]], shoulder: i32) -> Resul
         "units": spawns,
         "zones": pads,
         "gun": world.gun,
+        "spawnBounds": bounds,
         "canSpawn": allows_player_tank(world) && world.authored_surface && field.interpolated,
         "target": world.target,
         "roads": world.roads,

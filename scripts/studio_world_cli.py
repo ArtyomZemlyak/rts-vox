@@ -34,6 +34,12 @@ def write(path, value):
         handle.write(value)
 
 
+def editing_files(folder):
+    """Recognise damaged and legacy packages even without world.json."""
+    return ((folder / "source/base.ron").exists() or
+            ((folder / "plan.json").is_file() and (folder / "surface").is_dir()))
+
+
 def output_path(path):
     """Guard *before* mkdir or temporary staging, also through directory links."""
     target = path.resolve()
@@ -41,8 +47,7 @@ def output_path(path):
         if not (folder / "scene.ron").is_file():
             continue
         # Also protect a damaged export whose manifest is no longer readable.
-        package = ((folder / "source/base.ron").is_file() or
-                   ((folder / "plan.json").is_file() and (folder / "surface").is_dir()))
+        package = editing_files(folder)
         manifest = folder / "world.json"
         if not package and manifest.is_file():
             record = json.loads(manifest.read_bytes())
@@ -96,9 +101,11 @@ def source(scene, checker, owners=None, *, base=None):
     folder = scene.parent
     if scene.name.casefold() == "scene.ron":
         # The kit's copy has the same physical RON but no separate history.
-        if (folder.name == "kit" and (folder.parent / "kit.json").is_file()
-                and (folder.parent / "world.json").is_file()):
-            folder = folder.parent
+        parent = folder.parent
+        if (folder.name.casefold() == "kit" and
+                (editing_files(parent) or
+                 ((parent / "kit.json").is_file() and (parent / "world.json").is_file()))):
+            folder = parent
         meta = folder / "world.json"
         record = json.loads(meta.read_bytes()) if meta.is_file() else {}
         if not isinstance(record, dict):
@@ -118,8 +125,7 @@ def source(scene, checker, owners=None, *, base=None):
                                      "Reopen with --base ORIGINAL.ron and, if needed, --owners ORIGINAL-kit.json")
                 scene = base.resolve(strict=True)
                 base = None
-        elif (folder / "source/base.ron").exists() or (
-                (folder / "plan.json").is_file() and (folder / "surface").is_dir()):
+        elif editing_files(folder):
             raise ValueError("Missing or invalid Studio export manifest. Restore the complete map directory.")
         elif owners is None and record.get("schema") == "world-kit/1":
             owners = meta
@@ -143,6 +149,8 @@ def source(scene, checker, owners=None, *, base=None):
     # Keep this UI capability outside the source and command fingerprint.
     if data.get("canSpawn") is True:
         layers[0]["canSpawn"] = True
+        if data.get("spawnBounds") is not None:
+            layers[0]["spawnBounds"] = data["spawnBounds"]
     if history is not None:
         project = layers[0]
         if (history["source"] != project["source"]
@@ -152,6 +160,9 @@ def source(scene, checker, owners=None, *, base=None):
                              "Studio version and model library.")
         project["commands"] = maps.validate(history, project)
         if (folder / "source/spawn.json").is_file():
+            if type(data.get("canSpawn")) is not bool:
+                raise ValueError("This map has a player tank. Rebuild asset-studio-check with "
+                                 "the foundry feature or supply a current --checker.")
             project["spawn"] = read_spawn(folder)
     return raw, layers
 
@@ -230,6 +241,9 @@ def editor(args, layers):
     else:
         import studio_world_assets as assets
     project, rows, *_ = layers
+    if "spawn" in project and not project.get("canSpawn"):
+        raise ValueError("The source does not support moving the player tank in this editor. "
+                         "Rebuild with --no-spawn to remove it or keep the original map.")
     commands = identify(args.plan, project)
     overview = packed(layers)
     if commands:
@@ -259,8 +273,9 @@ def ground_paint(project, rows, grass, folder):
     return folder
 
 
-def check_scene(checker, path):
-    result = run(checker, path)
+def check_scene(checker, path, spawn=None):
+    options = [] if spawn is None else ["--check-spawn", *spawn]
+    result = run(checker, path, *options)
     match = re.search(r"tick and restore ([0-9a-f]{16})\b", result)
     if not match:
         raise ValueError("The scene did not complete its native save and resume check")
@@ -291,9 +306,19 @@ def args_for(folder):
     result = ["--scene", str(folder / "scene.ron"), "--ground-survey", str(folder / "surface/survey.bin")]
     if (folder / "kit.json").is_file():
         result.extend(["--world-kit", str(folder / "kit/manifest.json")])
-    if (folder / "source/spawn.json").is_file():
-        result.extend(["--drive", "--skip-menu", "--fps-limit", "60", "--compute-workers", "1",
-                       "--physics-workers", "1", "--nav-workers", "1"])
+    # Match play-range.ps1 -WorldFolder. Old manifests have no zone count.
+    record = json.loads((folder / "world.json").read_bytes())
+    zones = record.get("zones", 0)
+    if type(zones) is not int or not 0 <= zones <= 16:
+        raise ValueError("Invalid Studio zone count")
+    if zones or (folder / "source/spawn.json").is_file():
+        result.extend(["--drive", "--skip-menu"])
+        if zones:
+            result.extend(["--zone", "1"])
+    else:
+        result.extend(["--view", "overview", "--skip-menu"])
+    result.extend(["--fps-limit", "60", "--compute-workers", "1",
+                   "--physics-workers", "1", "--nav-workers", "1"])
     return result
 
 
@@ -317,19 +342,20 @@ def verify(folder, checker, sampler, *, replay=True):
             or plan.get("source") != record["source"] or not isinstance(plan.get("commands"), list)
             or len(plan["commands"]) != record["commands"]):
         raise ValueError("Map history does not match the export manifest")
+    spawn = None
     if "editing" in record or (folder / "source").exists():
         if (record.get("editing") != "studio-source/1"
                 or not (folder / "source/base.ron").is_file()
                 or not (folder / "source/kit.json").is_file()):
             raise ValueError("Missing or unsupported Studio editing source")
         if (folder / "source/spawn.json").is_file():
-            read_spawn(folder)
+            spawn = read_spawn(folder)
     if validate_files(folder)["survey_sha256"] != record["survey"]:
         raise ValueError("Survey provenance mismatch")
     if replay:
         path = folder / "scene.ron"
         run(sampler, path, "--check", folder / "surface/survey.bin")
-        if check_scene(checker, path) != record["state"]:
+        if check_scene(checker, path, spawn) != record["state"]:
             raise ValueError("Simulation state diverged after loading the published map")
     return record
 
@@ -356,7 +382,7 @@ def build(raw, layers, plan, out, checker, sampler):
             *deployment)
         # A tick and a real save/load here catch unsupported objects and stale
         # references before the more expensive art and survey bakes.
-        state = check_scene(checker, scene)
+        state = check_scene(checker, scene, project.get("spawn"))
         spec = maps.kit(rows, "scene.ron")
         if spec["owners"]:
             write(stage / "kit.json", encoded(spec))

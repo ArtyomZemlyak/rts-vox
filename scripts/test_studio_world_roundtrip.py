@@ -104,8 +104,8 @@ class Roundtrip(unittest.TestCase):
         data = json.loads(manifest.read_bytes())
         data["files"] = cli.file_hashes(self.folder)
         manifest.write_text(cli.encoded(data), encoding="utf8")
-        _, layers = cli.source(self.scene, None)
-        self.assertNotIn("canSpawn", layers[0])
+        with self.assertRaisesRegex(ValueError, "Rebuild asset-studio-check"):
+            cli.source(self.scene, None)
         self.can_spawn = True
         _, layers = cli.source(self.scene, None)
         self.assertIs(layers[0]["canSpawn"], True)

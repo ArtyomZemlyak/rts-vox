@@ -85,6 +85,14 @@ try {
         '{"schema":"studio-export/1","owners":2,"zones":0}' | Set-Content -LiteralPath $manifest -Encoding ASCII
         $withKit = $argsBase + (' --world-kit "{0}" --drive --skip-menu' -f $kit)
         Assert-LaunchArguments @{WorldFolder=$probe;PathTracing=$true} "$withKit --path-tracing $limits"
+        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $spawn).Hash.ToLowerInvariant()
+        $bound = @{schema='studio-export/1';owners=0;zones=0;files=@{'source/spawn.json'=$digest}}
+        $bound | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $manifest -Encoding ASCII
+        Assert-LaunchArguments @{WorldFolder=$probe} "$argsBase --drive --skip-menu $limits"
+        '[320,225]' | Set-Content -LiteralPath $spawn -Encoding ASCII
+        Assert-LaunchRejection @{WorldFolder=$probe} 'Studio spawn changed'
+        Remove-Item -LiteralPath $spawn
+        Assert-LaunchRejection @{WorldFolder=$probe} 'Studio spawn changed'
     } finally {
         if (Test-Path -LiteralPath $spawn -PathType Leaf) { Remove-Item -LiteralPath $spawn }
         [IO.Directory]::Delete($source, $false)

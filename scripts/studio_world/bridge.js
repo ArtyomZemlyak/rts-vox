@@ -56,21 +56,50 @@
     return s;
   }
 
+  // Preview the same half-open XZ rectangle as the native placement
+  // validator. Its precise voxel collisions remain a build-time check.
+  function spawnIssue(p,s,x,z) {
+    const bounds=p.spawnBounds;
+    if (!bounds) return ""; // older checker without a footprint
+    const [a,b]=bounds;
+    const l=x+a[0], t=z+a[2], r=x+b[0], u=z+b[2];
+    if(l<0||t<0||r>p.size[0]||u>p.size[2]) return "Танк выходит за границу карты.";
+    const level=s.heightAt(x,z);
+    if(level==null||level<1) return "Под танком нет грунта.";
+    const crosses=box=>box[0]<r&&box[3]>l&&box[2]<u&&box[5]>t;
+    for(const box of s.water) if(box[4]>level&&crosses(box))
+      return "Под частью танка вода. Выберите сухой участок.";
+    for(let j=t;j<u;j++) for(let i=l;i<r;i++)
+      if(s.heightAt(i,j)!==level) return "Выровняйте площадку под всем танком.";
+    for(const box of s.blocks) if(crosses(box)) {
+      if(box[6]===0 && box[1]<level && box[4]>=level) return "Под танком выемка.";
+      if(box[6]!==0 && box[1]<level+b[1] && box[4]>level+a[1])
+        return "В габаритах танка есть объект. Выберите свободную площадку.";
+    }
+    return "";
+  }
+
   function start(p) {
     const canvas=document.getElementById("world");
     const input=unpack(p);
     const initial=resolve(p,input,[]);
     p.heights=initial.heights;
     const view=host.StudioWorldView.create(canvas,p);
+    let current=initial;
     const bridge={
       ...view,
-      set(commands) { view.draw(commands.length ? resolve(p,input,commands) : initial); },
+      set(commands) {
+        const next=commands.length ? resolve(p,input,commands) : initial;
+        view.draw(next);
+        current=next;
+      },
+      spawnIssue(x,z) { return spawnIssue(p,current,x,z); },
       thumbnail(key) { return p.models[key]?.thumb; }
     };
     return host.StudioWorldUI.mount({canvas,bridge,project:p});
   }
 
-  if (inNode) module.exports={unpack,resolve};
+  if (inNode) module.exports={unpack,resolve,spawnIssue};
   else {
     try {
       start(JSON.parse(document.getElementById("project").textContent));

@@ -87,7 +87,21 @@ if ($PSBoundParameters.ContainsKey('WorldFolder')) {
             $studioZones = [int]$meta.zones
             # Only use the presence of this fixed, hashed package member.
             # The actual coordinates and chassis are already in scene.ron.
-            $studioTank = Test-Path -LiteralPath (Join-Path $root 'source/spawn.json') -PathType Leaf
+            $spawnPath = Join-Path $root 'source/spawn.json'
+            $studioTank = Test-Path -LiteralPath $spawnPath -PathType Leaf
+            # Only fixed local members. Detect a changed mode or scene before
+            # launching. Complete publication checks belong to world verify.
+            if ($null -ne $meta.files) {
+                $spawnHash = $meta.files.PSObject.Properties['source/spawn.json']
+                if (($null -ne $spawnHash) -ne $studioTank -or
+                    ($studioTank -and (Get-FileHash -Algorithm SHA256 -LiteralPath $spawnPath).Hash -ne $spawnHash.Value)) {
+                    throw 'Studio spawn changed. Restore the published map and run world verify.'
+                }
+                if (!$ShowCommand -and (Test-Path -LiteralPath $worldScene -PathType Leaf) -and
+                    (Get-FileHash -Algorithm SHA256 -LiteralPath $worldScene).Hash -ne $meta.files.'scene.ron') {
+                    throw 'Studio scene changed. Restore the published map and run world verify.'
+                }
+            }
             if ($PSBoundParameters.ContainsKey('Zone') -and $Zone -gt $studioZones) {
                 throw "Studio map does not have zone $Zone. Omit -Zone to use its starting view."
             }

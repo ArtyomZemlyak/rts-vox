@@ -112,7 +112,7 @@
 
   const PLAN_FILE="world-plan.json", BUILD_LIMIT=8*1024*1024;
   // This choice belongs to the native build, never to the edit log.
-  function tankStart(p) {
+  function tankStart(p,checkPad=()=>"") {
     const enabled=p.canSpawn===true && p.zoneCount===0;
     const inside=(x,z)=>numeric(x,32,p.size[0]-33) && numeric(z,32,p.size[2]-33);
     let at=enabled && Array.isArray(p.spawn) && p.spawn.length===2 && inside(...p.spawn)
@@ -122,13 +122,14 @@
       enabled,
       get picking(){ return picking; },
       get at(){ return at; },
+      get issue(){ return at ? checkPad(...at) : ""; },
       begin(){ picking=enabled; },
       cancel(){ picking=false; },
       clear(){ if (enabled) at=null; picking=false; },
       reason(q) {
         if (!q?.ground) return "Укажите открытый грунт без воды и объектов.";
         if (!inside(q.x,q.z)) return "Отступите от границы карты на 3,2 м или больше.";
-        return "";
+        return checkPad(q.x,q.z);
       },
       accept(q) {
         if (!picking || this.reason(q)) return false;
@@ -254,8 +255,8 @@
       kind==="paint" ? p.materials.find(m=>m.id===material)?.name || names.paint : names[kind];
     let lastLevel=null;
     const showHint = s => write(el("hint"),s);
-    const tank=tankStart(p);
-    let previousPan=false;
+    const tank=tankStart(p,bridge.spawnIssue);
+    let previousPan=false, tankIssue="";
     const attached=() => !!draft || !!gesture || tank.picking;
     const modes = tools.map(([key,title],i)=>{
       const b=button(title+" · "+(i+1),()=>choose(key),key,title);
@@ -273,7 +274,7 @@
       el("dirty").hidden=!log.dirty;
       el("save").classList.toggle("pending",log.dirty);
       write(el("usage"),"Правки  "+log.current.length+" / "+LIMIT);
-      write(el("fileStatus"),busy ? "Сборка…" : log.dirty ? "Не сохранено" : fileAction);
+      write(el("fileStatus"),busy ? "Сборка…" : tankIssue ? "Проверьте старт" : log.dirty ? "Не сохранено" : fileAction);
       measurement();
       el("draft").hidden=!draft;
       if (draft) {
@@ -708,6 +709,11 @@
       try {
         fn();
         el("notice").hidden=true;
+        if (tank.at) {
+          const previous=tankIssue;
+          updateBuild();
+          if (tankIssue && previous!==tankIssue) notify("Старт танка · "+tankIssue+" Откройте «План и сборка».",true);
+        }
       } catch (e) {
         report(e);
         return false;
@@ -936,6 +942,9 @@
       if (!tank.enabled) return;
       el("tankGuide").hidden=false;
       const at=tank.at;
+      tankIssue=tank.issue;
+      el("tankWarning").hidden=!tankIssue;
+      write(el("tankWarning"),tankIssue);
       write(el("tankStatus"),at ? "Старт · X "+metres(at[0])+" м · Z "+metres(at[1])+" м" : "Без танка");
       write(el("pickTank"),at ? "Перенести старт" : "Выбрать старт танка");
       el("clearTank").hidden=!at;
@@ -987,6 +996,10 @@
         const note=large ? "Для сборки сократите план до 8 МиБ." :
           cli.template ? "В примере замените scene.ron и добавьте --owners или --base, если задавали их." :
           "Сборка из корня проекта";
+        if (tankIssue) {
+          notify("План передан без точки старта. "+tankIssue+" Проверьте «План и сборка».",true);
+          return;
+        }
         const tankNote=tank.options ? "Параметр танка есть только в команде сборки. " : "";
         notify(tankNote+"В загрузки браузера передан "+PLAN_FILE+" · "+size+
           ". Проверьте имя. Перенесите JSON в корень проекта или укажите в команде путь к нему. "+note,large,cli.text);
@@ -1014,7 +1027,7 @@
           fileAction="План открыт";
           present();
           const large=file.size>BUILD_LIMIT;
-          const note=tank.options ? " Параметр танка в команде сборки оставлен без изменения." : "";
+          const note=tankIssue ? " Старт танка · "+tankIssue : tank.options ? " Параметр танка в команде сборки оставлен без изменения." : "";
           notify("План открыт · "+file.name+note+(large ? ". Сборщик принимает JSON до 8 МиБ. Скачайте компактный план и проверьте размер." : ""),large);
           refreshCamera();
         }
@@ -1078,6 +1091,7 @@
       tank.clear();
       el("notice").hidden=true;
       updateBuild();
+      present();
       el("pickTank").focus();
     };
     function copy(id,output) {

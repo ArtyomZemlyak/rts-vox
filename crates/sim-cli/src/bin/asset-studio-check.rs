@@ -14,12 +14,29 @@ use std::{path::Path, process::ExitCode};
 enum Probe {
     Drive([i32; 2]),
     Ride([i32; 2]),
+    CheckSpawn([i32; 2]),
     Clear([i32; 3]),
+}
+
+fn at_destination([x, z]: [i32; 2], [u, w]: [i32; 2]) -> bool {
+    x.abs_diff(u).max(z.abs_diff(w)) <= 8
+}
+
+fn check_spawn(layout: &RangeLayout, [x, z]: [i32; 2]) -> Result<(), String> {
+    if layout.battle || layout.gun_point || layout.gun_kind != RangeUnitKind::Tank
+        || !layout.zones.is_empty() || [layout.gun[0], layout.gun[2]] != [x, z]
+    {
+        return Err("source/spawn.json does not match the player tank in scene.ron".into());
+    }
+    Ok(())
 }
 
 fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let layout = RangeLayout::from_ron(&text)?;
+    if let Some(Probe::CheckSpawn(at)) = probe {
+        check_spawn(&layout, at)?;
+    }
     let editor =
         modding::range::RangeEditor::from_ron(include_str!("../../../../data/range-editor.ron"))?;
     let ground = layout.ground_level.max(FLOOR + editor.subsoil_units);
@@ -42,6 +59,9 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
         scene.set_physics_workers(1);
         scene.set_navigation_workers(1);
         let [x, _, z] = scene.gun.at;
+        if at_destination([x, z], target) {
+            return Err("ride target already within the 8 dm arrival tolerance".into());
+        }
         scene.control();
         if !scene.order_move(target) {
             return Err("player tank order rejected".into());
@@ -50,8 +70,7 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
             scene.step();
         }
         let [tx, _, tz] = scene.gun.at;
-        if !scene.gun.status.alive || (tx, tz) == (x, z)
-            || (tx - target[0]).abs().max((tz - target[1]).abs()) > 8
+        if !scene.gun.status.alive || !at_destination([tx, tz], target)
         {
             return Err(format!("player tank failed to reach {target:?}, stopped at [{tx}, {tz}]"));
         }
@@ -237,7 +256,9 @@ fn exchange(input: &Path, edit: Option<&Path>, out: &Path, spawn: Option<[i32; 2
         }
         None => {
             let roots = sim_core::blast::RangeTerrain::survey_trees(world.clone());
-            exchange::describe(&world, &roots, sim_core::blast::ROAD_GRADE_SHOULDER)?
+            let bounds = exchange::allows_player_tank(&world)
+                .then(|| Validator.runtime_bounds(RangeUnitKind::Tank, [0; 3], 0));
+            exchange::describe_with_tank(&world, &roots, sim_core::blast::ROAD_GRADE_SHOULDER, bounds)?
         }
     };
     export(out, text)
@@ -277,6 +298,10 @@ fn main() -> ExitCode {
             parse(limit).ok_or_else(|| "expected a ground lift in dm".to_owned())
                 .and_then(|limit| fit_scene(Path::new(path), limit))
         }
+        [path, flag, x, z] if flag == "--check-spawn" => match (parse(x), parse(z)) {
+            (Some(x), Some(z)) => check(Path::new(path), Some(Probe::CheckSpawn([x, z])), save),
+            _ => Err("expected integer coordinates after --check-spawn".into()),
+        },
         [path, flag, x, z] if flag == "--ride" => match (parse(x), parse(z)) {
             (Some(x), Some(z)) => check(Path::new(path), Some(Probe::Ride([x, z])), save),
             _ => Err("expected integer coordinates after --ride".into()),
@@ -292,7 +317,7 @@ fn main() -> ExitCode {
             _ => Err("expected integer coordinates after --clear".into()),
         },
         _ => Err(
-            "usage: asset-studio-check SCENE.ron [--drive X Z | --ride X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron [--spawn X Z]"
+            "usage: asset-studio-check SCENE.ron [--drive X Z | --ride X Z | --check-spawn X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron [--spawn X Z]"
                 .into(),
         ),
     };
@@ -316,6 +341,11 @@ mod tests {
         let start = blank(512, 80).unwrap();
         let tank = spawn_tank(start.clone(), [300, 224]).unwrap();
         assert_eq!(tank.gun, [300, 80, 224]);
+        assert!(check_spawn(&tank, [300, 224]).is_ok());
+        assert!(check_spawn(&tank, [300, 225]).is_err());
+        assert!(check_spawn(&start, [256, 256]).is_err());
+        assert!(at_destination([300, 224], [308, 216]));
+        assert!(!at_destination([300, 224], [309, 216]));
         assert!(!tank.gun_point && !tank.battle && tank.zones.is_empty());
         assert_eq!(terrain_key(&start), terrain_key(&tank));
         assert!(spawn_tank(tank, [240, 240]).is_err());

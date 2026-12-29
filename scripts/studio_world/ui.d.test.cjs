@@ -64,6 +64,40 @@ test("terrain picker updates only the copyable build command and cancels cleanly
   assert.equal(tankStart({...p,spawn:undefined}).options,"");
 });
 
+test("the complete tank pad is checked during picking and again after edits",()=>{
+  const {spawnIssue}=require("./bridge.js");
+  const p={size:[512,512,512],canSpawn:true,zoneCount:0,spawn:[180,224],
+    spawnBounds:[[-8,0,-7],[12,16,7]]};
+  const s={heightAt:()=>80,water:[],blocks:[]};
+  const t=tankStart(p,(x,z)=>spawnIssue(p,s,x,z));
+  const q={x:180,z:224,ground:true};
+  assert.equal(t.issue,"");
+  // Water five dm from the centre and a one-dm rise at the furthest corner.
+  s.water=[[185,80,224,186,81,225,11]];
+  t.begin();
+  assert.equal(t.accept(q),false);
+  assert.match(t.issue,/вода/);
+  s.water=[[192,80,224,193,81,225,11]];
+  assert.equal(t.issue,"");
+  s.heightAt=(x,z)=>x===191&&z===230?81:80;
+  assert.equal(t.accept(q),false);
+  assert.match(t.issue,/Выровняйте/);
+  s.heightAt=()=>80;
+  s.blocks=[[172,80,217,173,84,218,5]];
+  assert.match(t.issue,/объект/);
+  s.blocks=[[172,79,217,173,80,218,0]];
+  assert.match(t.issue,/выемка/);
+  s.blocks=[];
+  assert.equal(t.accept(q),true);
+  assert.equal(t.issue,"");
+  s.water=[[180,80,224,181,81,225,11]];
+  assert.match(t.issue,/вода/);
+  assert.deepEqual(t.at,p.spawn);
+  t.clear();
+  assert.equal(t.issue,"");
+  assert.equal(t.options," --no-spawn");
+});
+
 test("old exports get a marked template, never a path guessed from the name",()=>{
   for (const buildExample of [undefined,null,false,"",42,"missing placeholder"]) {
     const result=buildCommand({name:"my export",source:"x".repeat(64),buildExample});
