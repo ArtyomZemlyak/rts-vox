@@ -23,6 +23,7 @@ pub struct Blocker {
     tilt: Vec2,
     weight: f32,
     reach: f32,
+    founded: bool,
 }
 
 impl Blocker {
@@ -57,8 +58,16 @@ impl Blocker {
             axis,
             tilt,
             weight: weight.min(1.),
+            founded: false,
             reach,
         })
+    }
+
+    /// Fixed to the ground. The material pass still tests local clearance,
+    /// slope, water and battle damage before drawing the crushed shoulder.
+    pub fn with_foundation(mut self) -> Self {
+        self.founded = true;
+        self
     }
 
     fn emit(&self, v: &mut Vec<u32>) {
@@ -74,7 +83,13 @@ impl Blocker {
                 self.axis.y,
                 self.tilt.x,
                 self.tilt.y,
-                self.weight,
+                // Weight is strictly positive. Its sign identifies footings
+                // without changing the 12-word stride of the tiled list.
+                if self.founded {
+                    -self.weight
+                } else {
+                    self.weight
+                },
                 self.reach,
             ]
             .map(f32::to_bits),
@@ -229,6 +244,30 @@ mod tests {
         let reset = b.finish();
         assert!(reset.changed(&moved));
         assert!(!reset.changed(&clear));
+    }
+
+    #[test]
+    fn only_foundations_set_the_weight_sign_and_invalidate_the_field() {
+        let shape = at(304., 412.).unwrap();
+        let mut bytes = vec![];
+        shape.emit(&mut bytes);
+        let fixed = shape.with_foundation();
+        fixed.emit(&mut bytes);
+        assert_eq!(bytes.len(), 24);
+        for i in 0..12 {
+            assert_eq!(
+                bytes[i] ^ bytes[i + 12],
+                if i == 10 { 1u32 << 31 } else { 0 }
+            );
+        }
+        let mut b = Builder::default();
+        b.push(Some(shape));
+        let mobile = b.finish();
+        b.push(Some(fixed));
+        let anchored = b.finish();
+        assert!(anchored.changed(&mobile));
+        b.push(Some(fixed));
+        assert!(!anchored.changed(&b.finish()));
     }
 
     #[test]

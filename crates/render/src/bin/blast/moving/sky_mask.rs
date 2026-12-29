@@ -12,14 +12,18 @@ struct Shape {
 }
 
 impl Shape {
-    fn place(self, b: &mut Builder, pos: Vec3, rot: Quat, strength: f32) {
-        b.push(Blocker::new(
+    fn blocker(self, pos: Vec3, rot: Quat, strength: f32) -> Option<Blocker> {
+        Blocker::new(
             pos + rot * self.centre,
             rot,
             self.half,
             self.height,
             strength,
-        ));
+        )
+    }
+
+    fn place(self, b: &mut Builder, pos: Vec3, rot: Quat, strength: f32) {
+        b.push(self.blocker(pos, rot, strength));
     }
 }
 
@@ -160,13 +164,14 @@ pub(crate) fn publish(
         return;
     }
     shells.resize_with(scene.sim.units.len(), || None);
-    for (((u, frame), pose), cached) in scene
+    for (id, (((u, frame), pose), cached)) in scene
         .sim
         .units
         .iter()
         .zip(&visual.frame_poses)
         .zip(&visual.pose_caches)
         .zip(shells)
+        .enumerate()
     {
         if !u.status.alive {
             continue;
@@ -190,7 +195,14 @@ pub(crate) fn publish(
                 ChassisClass::None if walking => 0.60,
                 _ => 0.90,
             };
-            shape.place(builder, frame.pos, frame.hull, weight);
+            // A turret travels with its flatcar. It must not stamp the
+            // ground even if the car is stopped or the deck runs very low.
+            let hull = shape.blocker(frame.pos, frame.hull, weight);
+            builder.push(if scene.sim.is_immobile(id) {
+                hull.map(Blocker::with_foundation)
+            } else {
+                hull
+            });
         }
         if !walking {
             continue;

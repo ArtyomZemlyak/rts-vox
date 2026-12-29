@@ -1770,14 +1770,18 @@ fn box_occlusion(q:vec2<f32>,half:vec2<f32>,low:f32,high:f32)->f32 {
 
 const MASK_BASE:u32=WAVE_BASE+1u+WAVE_COUNT*WAVE_STRIDE;
 
-fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->f32 {
+struct BodyContact {sky:f32,joint:f32,shoulder:f32};
+
+fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->BodyContact {
     if normal.y<=.43 || p.survey_grid.x<=0. || p.world_quality.z<=1.5
-        || any(pos.xz<vec2(0.)) || any(pos.xz>=vec2(16384.)) { return 1.; }
-    if arrayLength(&ground_detail)<=MASK_BASE || ground_detail[MASK_BASE]==0u {return 1.;}
+        || any(pos.xz<vec2(0.)) || any(pos.xz>=vec2(16384.)) { return BodyContact(1.,0.,0.); }
+    if arrayLength(&ground_detail)<=MASK_BASE || ground_detail[MASK_BASE]==0u {return BodyContact(1.,0.,0.);}
     let tile=vec2<u32>(pos.xz)>>vec2(7u);
     let e=ground_detail[MASK_BASE+1u+tile.x+(tile.y<<7u)];
     let count=e&255u;
     var blocked=0.;
+    var joint=0.;
+    var shoulder=0.;
     for(var i=0u;i<count;i++){
         let b=MASK_BASE+ground_detail[MASK_BASE+(e>>8u)+i];
         let bottom=vec3(bitcast<f32>(ground_detail[b]),bitcast<f32>(ground_detail[b+1u]),bitcast<f32>(ground_detail[b+2u]));
@@ -1785,7 +1789,8 @@ fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->f32 {
         let half=vec2(bitcast<f32>(ground_detail[b+4u]),bitcast<f32>(ground_detail[b+5u]));
         let axis=vec2(bitcast<f32>(ground_detail[b+6u]),bitcast<f32>(ground_detail[b+7u]));
         let tilt=vec2(bitcast<f32>(ground_detail[b+8u]),bitcast<f32>(ground_detail[b+9u]));
-        let weight=bitcast<f32>(ground_detail[b+10u]);
+        let encoded=bitcast<f32>(ground_detail[b+10u]);
+        let weight=abs(encoded);
         let reach=bitcast<f32>(ground_detail[b+11u]);
         let rel=pos.xz-bottom.xz;
         let across=vec2(-axis.y,axis.x);
@@ -1804,8 +1809,47 @@ fn body_visibility(pos:vec3<f32>,normal:vec3<f32>,fp:f32)->f32 {
         // The hull, four feet and fittings may overlap significantly. Their
         // projected solid angles must not be added as independent shadows.
         blocked=max(blocked,weight*limit*occ);
+        if encoded<0. {
+            // No foundation in a hollow below the floor, on a cut wall,
+            // or across a newly opened crater. Keep the prism taper C1.
+            let touch=(1.-smoothstep(1.8,6.,abs(clearance)))*limit;
+            let width=clamp(.34*min(half.x,half.y),5.,23.);
+            let shoulder_weight=(1.-smoothstep(.23*width,width+filter_width,gap))*touch;
+            shoulder=max(shoulder,shoulder_weight);
+            let toe=(1.-smoothstep(.35,3.7+filter_width,gap))*touch/(1.+.10*filter_width);
+            joint=max(joint,toe);
+        }
     }
-    return 1.-blocked*smoothstep(.43,.88,normal.y);
+    let on_level=smoothstep(.75,.95,normal.y)*(1.-smoothstep(10.,28.,fp));
+    return BodyContact(1.-blocked*smoothstep(.43,.88,normal.y),joint*on_level,shoulder*on_level);
+}
+
+
+// Local grade adjacent to the actual oriented lower shell. Rain and
+// rolled fines collect against the edge. Further out, crushed stone
+// mixes back into the surveyed yard. Decimetres, as in the sky mask.
+fn foundation_finish(base:TerrainPbr,pos:vec3<f32>,derivs:WorldDerivs,fp:f32,
+    body:BodyContact,stamps:GroundStampSample,wet:f32)->TerrainPbr {
+    // Keep all live ruts, displaced soil, fresh ejecta and scorch on top.
+    let damage=max(max(stamps.blast_fracture,stamps.scorch_matte),max(stamps.contact.x,stamps.contact.y));
+    let keep=(1.-smoothstep(.04,.63,damage))*(1.-.82*saturate(wet));
+    if body.shoulder*keep<.001 || textureNumLayers(terrain_albedo_h)<5u {return base;}
+    let uv=rot_anti_tile(pos.xz)/18.;
+    let stone=sample_pbr_layer(4u,uv,rot_anti_tile(derivs.dpos_dx.xz)/18.,rot_anti_tile(derivs.dpos_dy.xz)/18.);
+    let wash=mix(noise2_grad(pos.xz*.055).x,.5,smoothstep(4.,18.,fp));
+    let grains=smoothstep(.19,.81,.6*stone.height+.4*wash);
+    let coverage=body.shoulder*keep;
+    let blend=coverage*(.16+.52*grains);
+    let grime=body.joint*(.61+.32*wash)*keep;
+    let tone=mix(vec3(.051,.042,.035),stone.albedo*vec3(.67,.70,.72),.35+.47*grains);
+    var surface=base;
+    surface.albedo=mix(base.albedo,tone,blend)*(1.-.21*coverage);
+    surface.albedo*=mix(vec3(1.),vec3(.37,.42,.46),grime);
+    let n=inv_rot_anti_tile(vec2(stone.normal_xy.x,-stone.normal_xy.y));
+    surface.normal=safe_direction(base.normal+vec3(n.x,0.,n.y)*blend*.83);
+    surface.roughness=mix(mix(base.roughness,stone.roughness,blend),.51,grime);
+    surface.ao*=mix(1.,stone.ao,blend)*(1.-.14*grime);
+    return surface;
 }
 
 // 6-step screen-space contact shadow raymarch + 2-tap normal/tangent-offset penumbra
@@ -4886,6 +4930,7 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
         1.0,
     );
 
+    var body_contact=BodyContact(1.,0.,0.);
     var shade_m=m;
     var residue=0.;
     var pbr:TerrainPbr;
@@ -4920,6 +4965,12 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
         // leave glowing grains in a deposit, on dry ground.
         residue=max(stamps.blast_fracture,stamps.scorch_matte)*(1.-max(wet,immersion));
         pbr=evaluate_terrain_pbr(shade_m,pos,shade_geo,footprint,stamps,immersion,wet,derivs,canopy_w,v);
+        if metric_mode==0u && p.world_quality.z>1.5 && p.terrain_pbr.y>.01 {
+            body_contact=body_visibility(pos,normal,footprint);
+            if body_contact.shoulder>.001 && !submerged && natural_ground(m) {
+                pbr=foundation_finish(pbr,pos,derivs,footprint,body_contact,stamps,wet);
+            }
+        }
         // A distant span retains only its body and cap. The turf immediately
         // under a shoulder stone can be absent, so use visible coverage. Three
         // or more turf neighbours distinguish tiny flecks from a long ridge.
@@ -4969,7 +5020,7 @@ fn geometric_kernel(n:vec3<f32>,sid:u32)->f32 {
         contact_vis=contact.x;
         contact_ambient=contact.y;
         crevice_occ=contact.z;
-        contact_ambient=min(contact_ambient,body_visibility(pos,normal,footprint));
+        contact_ambient=min(contact_ambient,body_contact.sky);
     }
     var visibility=0.0;
     // Consume bilateral-upsampled half-res contact-hardening soft sun penumbra when
