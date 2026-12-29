@@ -142,6 +142,17 @@ fn wave_admission_keeps_blocked_contacts_and_resumes_the_saved_turn() {
             b.battle.save(&mut bytes);
             b.battle.save_wave_contacts(&mut bytes);
             b.battle.save_contact_resumes(&mut bytes);
+            // The miniature armour strips require a battle-only round trip.
+            // Include the sleeping bursts normally carried outside it by v92.
+            let waiting = b
+                .battle
+                .collect_wave_hibernations(&b.world, &b.matter, &b.units);
+            assert!(!waiting.is_empty());
+            bytes.u32(waiting.len() as u32);
+            for (id, saved) in waiting {
+                bytes.u32(id);
+                saved.save(&mut bytes);
+            }
             let mut scan = Scan::new(&bytes.v);
             let mut restored = Battle::new(&b.units, 1);
             restored.shell_config = b.battle.shell_config;
@@ -157,6 +168,16 @@ fn wave_admission_keeps_blocked_contacts_and_resumes_the_saved_turn() {
                 .unwrap();
             restored.load_wave_contacts(&mut scan, &b.units).unwrap();
             restored.load_contact_resumes(&mut scan, &b.units).unwrap();
+            let waiting = (0..scan.u32())
+                .map(|_| {
+                    let id = scan.u32() as usize;
+                    let saved = wave_hibernation::WaveHibernationSaved::load(&mut scan).unwrap();
+                    (id, saved)
+                })
+                .collect::<Vec<_>>();
+            restored
+                .restore_wave_hibernations(&waiting, &b.world, &b.matter, &b.units)
+                .unwrap();
             assert!(scan.ok());
             assert_eq!(scan.left(), 0);
             b.battle = restored;
