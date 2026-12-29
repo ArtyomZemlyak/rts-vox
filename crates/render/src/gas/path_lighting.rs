@@ -80,7 +80,8 @@ impl Budget {
     }
 
     // One lane per (possibly incomplete) tile. A receiver can query the
-    // sun, each segment and its solar visibility, and one combat light.
+    // sun, each segment and its sampled light, and a separate local
+    // emitter at the first hit. All later hits share one visibility ray.
     // Increase sparsity before reducing SPP. Never request an unbounded
     // dispatch when switching from a small window to a UHD monitor.
     fn cost(self, size: UVec2) -> u64 {
@@ -89,8 +90,8 @@ impl Budget {
             * u64::from(1 + self.samples * (2 * self.segments + 1))
     }
 
-    // The local reflection consumes a ray and a sun test, once per
-    // selected *mesh* lane, even at four diffuse samples. Cycle a subset
+    // The local reflection consumes a ray and one visibility test per
+    // selected receiver, even at four diffuse samples. Cycle a subset
     // of tile columns if the whole grid would exceed the original cap.
     fn gloss_period(self, size: UVec2) -> u32 {
         [1, 2, 4]

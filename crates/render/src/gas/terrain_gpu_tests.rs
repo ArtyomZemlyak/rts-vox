@@ -458,6 +458,75 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     }
 }
 
+// Exercise the actual weighted sampler with known unoccluded responses.
+// The visibility stub attenuates the green emitter and the far ridge
+// partially obscures the blue sun. Only one shadow request is available.
+fn secondary_light_fixture() -> String {
+    let source = include_str!("../path_lighting.wgsl");
+    let hash = &source[source.find("fn pt_mix(").unwrap()..source.find("fn pt_pair(").unwrap()];
+    let pick = &source[source.find("fn pt_select_light(").unwrap()
+        ..source.find("fn pt_solar_rgb(").unwrap()];
+    let scene = r#"
+struct Lamp { pos_radius:vec4<f32>, color_flags:vec4<f32> }
+struct Emitters { header:vec4<u32>, lights:array<Lamp,6> }
+struct PtSurface { tint:vec3<f32> }
+var<private> combat_lights:Emitters;
+var<private> queries:u32;
+const PT_NEAR = .02;
+const PT_SUN_REACH = 240.;
+fn pt_response(mat:PtSurface,n:vec3<f32>,v:vec3<f32>,l:vec3<f32>)->vec3<f32>{
+    return mat.tint;
+}
+fn pt_visibility(origin:vec3<f32>,l:vec3<f32>,reach:f32)->f32{
+    queries++;
+    if origin.x < 0. {return 0.;}
+    if l.z > .1 {return .75;}
+    if abs(reach-9.96)>.001 {return 0.;}
+    return select(1.,.25,l.x<0.);
+}
+fn ridge_sun(origin:vec3<f32>,l:vec3<f32>,reach:f32)->f32{
+    return select(0.,.5,l.z>.1 && reach==PT_SUN_REACH);
+}
+@compute @workgroup_size(64)
+fn check_lamps(@builtin(local_invocation_index) id:u32){
+    let red = Lamp(vec4(6.,8.,0.,64.),vec4(160.,0.,0.,1.));
+    let green = Lamp(vec4(-6.,8.,0.,64.),vec4(0.,320.,0.,1.));
+    let bright = vec4(1e6,1e6,1e6,1.);
+    let n=vec3(0.,1.,0.);
+    let sun=vec3(0.,0.,3.);
+    let m=PtSurface(vec3(1.));
+    let l=vec3(0.,.8,.6);
+    let zero=vec3(0.);
+    if id==0u {
+        let alone=pt_select_light(zero,n,n,m,0u,sun,l);
+        actual[83]=vec4(alone,f32(queries));
+        queries=0u;
+        let empty=pt_select_light(zero,n,n,m,0u,zero,l);
+        actual[84]=vec4(empty,f32(queries));
+    }
+    combat_lights.header=vec4(6u);
+    combat_lights.lights=array(red,green,
+        Lamp(red.pos_radius,vec4(bright.rgb,0.)),
+        Lamp(vec4(0.,8.,0.,3.),bright),
+        Lamp(vec4(0.,-8.,0.,64.),bright),
+        Lamp(vec4(0.,0.,0.,64.),bright));
+    if id==0u {
+        queries=0u;
+        let blocked=pt_select_light(vec3(-.25,0.,0.),n,n,m,3u,sun,l);
+        actual[85]=vec4(blocked,f32(queries));
+    }
+    queries=0u;
+    var total=vec3(0.);
+    for(var i=0u;i<128u;i++){
+        let key=pt_mix(id*128u+i);
+        total+=pt_select_light(zero,n,n,m,key,sun,l);
+    }
+    actual[19u+id]=vec4(total/128.,f32(queries));
+}
+"#;
+    [hash, scene, pick].join("\n")
+}
+
 // Write three independent layers in one dispatch. In the next dispatch
 // read the layers and the production probe in the same command buffer.
 fn shared_specular_kernel() -> String {
@@ -523,7 +592,8 @@ fn check_probe(){
     actual[8]=vec4(probe_fresnel(vec3(.04,.20,.80),.5,.5),1.);
 }
 "#;
-    [header, &bindings, sample, functions, locals].join("\n")
+    let secondary = secondary_light_fixture();
+    [header, &bindings, sample, functions, locals, &secondary].join("\n")
 }
 
 #[test]
@@ -596,15 +666,19 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
             ),
         ],
     );
-    let [write_id, read_id] =
-        [("write_layers", &write), ("check_probe", &check)].map(|(entry, layout)| {
-            cache.queue_compute_pipeline(ComputePipelineDescriptor {
-                layout: vec![layout.clone()],
-                shader: probe.clone(),
-                entry_point: Some(entry.into()),
-                ..default()
-            })
-        });
+    let [write_id, read_id, direct_id] = [
+        ("write_layers", &write),
+        ("check_probe", &check),
+        ("check_lamps", &check),
+    ]
+    .map(|(entry, layout)| {
+        cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            layout: vec![layout.clone()],
+            shader: probe.clone(),
+            entry_point: Some(entry.into()),
+            ..default()
+        })
+    });
     for _ in 0..8 {
         app.update();
     }
@@ -642,7 +716,7 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
         ..default()
     });
     let sampler = WorldSky::sampler(&device);
-    let bytes = 19 * 16;
+    let bytes = 86 * 16;
     let buf = |usage| {
         device.create_buffer(&BufferDescriptor {
             label: None,
@@ -669,7 +743,11 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
         ],
     );
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
-    for (id, group) in [(write_id, &writer), (read_id, &reader)] {
+    for (id, group) in [
+        (write_id, &writer),
+        (read_id, &reader),
+        (direct_id, &reader),
+    ] {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
         pass.set_pipeline(cache.get_compute_pipeline(id).expect("sky test pipeline"));
         pass.set_bind_group(0, group, &[]);
@@ -714,6 +792,18 @@ fn shared_specular_and_separate_gi_layers_on_vulkan() {
     assert_eq!(read(16), Vec4::W);
     assert_eq!(read(17), Vec4::new(1., 2., 3., 0.));
     assert_eq!(read(18), Vec4::W);
+    assert_eq!(read(83), Vec4::new(0., 0., 1.5, 1.));
+    assert_eq!(read(84), Vec4::ZERO);
+    assert_eq!(read(85), Vec4::W);
+    let mut indirect = Vec3::ZERO;
+    for id in 19..83 {
+        let row = read(id);
+        assert_eq!(row.w, 128.);
+        indirect += row.truncate() / 64.;
+    }
+    let want = Vec3::new(1., 0.5, 1.5);
+    assert!(indirect.abs_diff_eq(want, 0.08), "direct {indirect:?}");
+    println!("8192 direct samples averaged {indirect:?}, expected {want:?}");
     let a = 2_f32.powf(-4.64) * 0.5 + 0.0425 - 0.0275 * 0.5;
     let scale = 1.04 - 0.572 * 0.5 - 1.04 * a;
     let bias = 0.022 * 0.5 - 0.04 + 1.04 * a;

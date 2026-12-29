@@ -355,15 +355,22 @@ fn pt_scatter(mat: PtSurface, n: vec3<f32>, v: vec3<f32>, u: vec2<f32>, choice: 
     return PtScatter(safe_direction(basis * outgoing), weight);
 }
 
-// Sample one live emitter in proportion to its unoccluded RGB contribution.
+// Weighted selection for direct illumination at a secondary hit. Deposit
+// the sun as a candidate only if it shares this segment's visibility ray.
 // Estimate the sum by dividing by the selected probability. Only the winner
 // needs a shadow segment. Nothing survives the frame if a light disappears.
-fn pt_combat(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface, key: u32) -> vec3<f32> {
+fn pt_select_light(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface, key: u32,
+                   sun_rgb: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     let count = min(combat_lights.header.x, 64u);
-    var sum = 0.;
+    var sum = dot(sun_rgb, vec3(1.));
     var unit_rgb = vec3(0.);
-    var light_dir = vec3(0.);
+    var light_dir = direction;
     var reach = 0.;
+    var solar = sum > 0.;
+    if solar {
+        unit_rgb = sun_rgb / sum;
+        reach = PT_SUN_REACH;
+    }
     for (var i = 0u; i < count; i++) {
         let lamp = combat_lights.lights[i];
         // COMBAT_LIGHT_FLAG_BOUNCE. A primary duplicate in the gas pass
@@ -387,11 +394,23 @@ fn pt_combat(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface, key: u32
             unit_rgb = rgb / importance;
             light_dir = l;
             reach = d - 0.04;
+            solar = false;
         }
     }
     if reach <= PT_NEAR { return vec3(0.); }
-    let visible = max(0., pt_visibility(ro, light_dir, reach));
+    var visible = max(0., pt_visibility(ro, light_dir, reach));
+    if solar && visible > 0. {
+        visible = min(visible, ridge_sun(ro, direction, PT_SUN_REACH));
+    }
     return unit_rgb * (sum * visible);
+}
+
+fn pt_solar_rgb(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface,
+                sun: vec3<f32>, direction: vec3<f32>, visibility: f32) -> vec3<f32> {
+    if p.sun.w <= 0. || sun.y <= 0. || dot(n, direction) <= 0. { return vec3(0.); }
+    var clouds = 1.;
+    if projected_light() { clouds = projected_sun(scene_sky, ro); }
+    return surface_sun(scene_sky, ro, sun) * (visibility * clouds) * pt_response(mat, n, v, direction);
 }
 
 fn pt_solar(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface,
@@ -402,10 +421,18 @@ fn pt_solar(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface,
     let distant_light = ridge_sun(ro, direction, PT_SUN_REACH);
     let visible = min(near_light, distant_light);
     if visible <= 0. { return vec3(0.); }
-    var clouds = 1.;
-    if projected_light() { clouds = projected_sun(scene_sky, ro); }
-    let flux = surface_sun(scene_sky, ro, sun) * (visible * clouds);
-    return flux * pt_response(mat, n, v, direction);
+    return pt_solar_rgb(ro, n, v, mat, sun, direction, visible);
+}
+
+// At a second diffuse hit and in the local reflection we have just one
+// visibility ray. Sample the mixture even at night or in a sun-facing cut.
+fn pt_late_direct(ro: vec3<f32>, n: vec3<f32>, v: vec3<f32>, mat: PtSurface,
+                  sun: vec3<f32>, direction: vec3<f32>, key: u32) -> vec3<f32> {
+    if combat_lights.header.x == 0u {
+        return pt_solar(ro, n, v, mat, sun, direction);
+    }
+    let source = pt_solar_rgb(ro, n, v, mat, sun, direction, 1.);
+    return pt_select_light(ro, n, v, mat, key, source, direction);
 }
 
 // Approximate only the unsampled tail. The cache stores indirect light and
@@ -476,10 +503,18 @@ fn pt_sample(origin: vec3<f32>, n: vec3<f32>, sun: vec3<f32>,
         let disk_step = select(vec2(0x3c6ef373u, 0xa54ff53bu),
                                vec2(0x510e527fu, 0x9b05688du), segment != 0u);
         let solar_dir = pt_sun_direction(sun, pt_pair(key, sequence, disk_step));
-        var emitted = mat.emission + pt_solar(ro, normal, v, mat, sun, solar_dir);
-        if segment == 0u && combat_lights.header.x != 0u {
-            let light_key = pt_mix(key ^ (sequence * 0x629a292bu) ^ 0x9159015bu);
-            emitted += pt_combat(ro, normal, v, mat, light_key);
+        var emitted = mat.emission;
+        if segment == 0u {
+            // At the first bounce keep dedicated dimensions and separate
+            // visibility for the sun and a sampled local emitter.
+            emitted += pt_solar(ro, normal, v, mat, sun, solar_dir);
+            if combat_lights.header.x != 0u {
+                let light_key = pt_mix(key ^ (sequence * 0x629a292bu) ^ 0x9159015bu);
+                emitted += pt_select_light(ro, normal, v, mat, light_key, vec3(0.), solar_dir);
+            }
+        } else {
+            let secondary_key = pt_mix(key ^ (sequence * 0xe7d385adu) ^ 0x329cfadbu);
+            emitted += pt_late_direct(ro, normal, v, mat, sun, solar_dir, secondary_key);
         }
         radiance += weight * emitted;
         if segment + 1u >= max_segments {
@@ -519,8 +554,9 @@ fn pt_reflect(origin: vec3<f32>, n: vec3<f32>, v: vec3<f32>, sun: vec3<f32>,
     let secondary = pos + hit.normal * .08;
     let disk = pt_pair(key, sequence, vec2(0x8c67942bu, 0x8d42d70bu));
     let source = hit.surface.emission + pt_tail(pos, hit.normal, hit.surface) +
-        pt_solar(secondary, hit.normal, -scatter.direction, hit.surface,
-                 sun, pt_sun_direction(sun,disk));
+        pt_late_direct(secondary, hit.normal, -scatter.direction, hit.surface,
+                       sun, pt_sun_direction(sun,disk),
+                       pt_mix(key ^ (sequence * 0xa8367049u) ^ 0x634caaf7u));
     let light = scatter.weight * source * hit.transmittance;
     if !all(abs(light) < vec3(1e20)) { return absent; }
     return vec4(clamp(light,vec3(0.),vec3(24.)), 1.);
