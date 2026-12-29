@@ -1,7 +1,7 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), path=require("node:path");
-const {buildCommand,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
+const {buildCommand,tankStart,history,cardText,matches,dims,pathLength,waterEstimate}=require("./ui.js");
 const read=name=>fs.readFileSync(path.join(__dirname,name),"utf8");
 
 test("generated build command keeps the current scene, owners, base and output verbatim",()=>{
@@ -17,6 +17,51 @@ test("generated build command keeps the current scene, owners, base and output v
   assert.match(js,/el\("command"\)\.textContent=command/);
   assert.match(js,/el\("verifyCode"\)\.textContent=p\.verifyExample/);
   assert.doesNotMatch(js,/innerHTML|insertAdjacentHTML/);
+});
+
+test("only supported unzoned maps can pick or clear a player start",()=>{
+  const blank={size:[512,512,512],canSpawn:true,zoneCount:0,spawn:[320,224]};
+  for(const overrides of [{canSpawn:undefined},{canSpawn:false},{canSpawn:1},{zoneCount:7}]){
+    const p={...blank,...overrides};
+    const t=tankStart(p);
+    t.begin();
+    assert.equal(t.enabled,false);
+    assert.equal(t.picking,false);
+    t.clear();
+    assert.equal(t.options,"");
+    assert.doesNotMatch(buildCommand(p).text,/--(?:no-)?spawn/);
+  }
+  for(const spawn of [["1 --drive",32],["120",32],[32.5,40],[32,480],[32,100,40]]){
+    assert.equal(tankStart({...blank,spawn}).options,"");
+  }
+});
+
+test("terrain picker updates only the copyable build command and cancels cleanly",()=>{
+  const p={size:[512,512,512],canSpawn:true,zoneCount:0,spawn:[320,224],
+    source:"a".repeat(64),buildExample:'world build "__PLAN__" --scene "out/base map/scene.ron"'};
+  const log=history(p,{set(){}});
+  const t=tankStart(p);
+  const ground={x:32,z:479,ground:true};
+  assert.equal(t.accept(ground),false);
+  assert.equal(buildCommand(p).text,'world build "world-plan.json" --scene "out/base map/scene.ron" --spawn 320 224');
+  t.begin();
+  for (const q of [null,{...ground,ground:false},{...ground,x:31},{...ground,z:480}]){
+    assert.equal(t.accept(q),false);
+    assert.equal(t.picking,true);
+  }
+  t.cancel();
+  assert.equal(t.accept(ground),false);
+  assert.deepEqual(t.at,[320,224]);
+  t.begin();
+  assert.equal(t.accept(ground),true);
+  assert.equal(t.picking,false);
+  assert.match(buildCommand(p,t).text,/ --spawn 32 479$/);
+  t.clear();
+  assert.match(buildCommand(p,t).text,/scene\.ron" --no-spawn$/);
+  assert.deepEqual(p.spawn,[320,224]);
+  assert.deepEqual(log.plan(),{schema:"studio-world/1",source:p.source,commands:[]});
+  assert.equal(log.dirty,false);
+  assert.equal(tankStart({...p,spawn:undefined}).options,"");
 });
 
 test("old exports get a marked template, never a path guessed from the name",()=>{

@@ -35,6 +35,8 @@ class Roundtrip(unittest.TestCase):
             data = dict(schema="range-land/1", size=[512, 512, 512], level=80,
                         field=field, blockLimit=1024, waterLimit=1024, waterCells=0,
                         blocks=[dict(min=rows[0][:3], max=rows[0][3:6], material=5)])
+            if getattr(self, "can_spawn", False):
+                data["canSpawn"] = True
             cli.write(output, cli.encoded(data))
 
         for hook in (
@@ -103,6 +105,10 @@ class Roundtrip(unittest.TestCase):
         data["files"] = cli.file_hashes(self.folder)
         manifest.write_text(cli.encoded(data), encoding="utf8")
         _, layers = cli.source(self.scene, None)
+        self.assertNotIn("canSpawn", layers[0])
+        self.can_spawn = True
+        _, layers = cli.source(self.scene, None)
+        self.assertIs(layers[0]["canSpawn"], True)
         self.assertEqual(layers[0]["spawn"], [320, 224])
         self.assertEqual(layers[0]["source"], self.plan["source"])
         self.assertEqual(layers[0]["commands"], self.plan["commands"])

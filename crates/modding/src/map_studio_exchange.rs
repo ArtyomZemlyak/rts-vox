@@ -29,6 +29,14 @@ pub fn blank(side: u32, level: i32) -> Result<RangeLayout, String> {
     Ok(world)
 }
 
+/// Eligibility of a scene for the optional player chassis. Actual placement
+/// is checked only after applying all landscape edits.
+pub fn allows_player_tank(world: &RangeLayout) -> bool {
+    world.gun_point && !world.battle && !world.laboratory && !world.allow_overlap
+        && world.units.is_empty() && world.zones.is_empty() && world.course.is_none()
+        && world.colony.is_none() && world.expedition.is_none() && world.lab_devices.is_empty()
+}
+
 pub fn describe(world: &RangeLayout, roots: &[[u32; 4]], shoulder: i32) -> Result<String, String> {
     world.validate()?;
     let field = world.heightfield.as_ref().ok_or("this map has no editable heightfield")?;
@@ -49,6 +57,7 @@ pub fn describe(world: &RangeLayout, roots: &[[u32; 4]], shoulder: i32) -> Resul
         "units": spawns,
         "zones": pads,
         "gun": world.gun,
+        "canSpawn": allows_player_tank(world) && world.authored_surface && field.interpolated,
         "target": world.target,
         "roads": world.roads,
         "shoulder": shoulder,
@@ -105,6 +114,7 @@ mod tests {
             let encoded = describe(&original, &[[100, 80, 300, 52]], 80).unwrap();
             let view: serde_json::Value = serde_json::from_str(&encoded).unwrap();
             assert_eq!(view["trees"][0][3], 52);
+            assert_eq!(view["canSpawn"], !original.battle);
             let unchanged = apply(original.clone(), &patch(&original).to_string()).unwrap();
             assert_eq!(original.to_ron().unwrap(), unchanged.to_ron().unwrap());
             let mut edit = patch(&original);

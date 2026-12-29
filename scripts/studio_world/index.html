@@ -178,6 +178,14 @@
     <p>«Сохранить план» отправляет файл <code>world-plan.json</code> в загрузки браузера. Убедитесь, что файл появился, и проверьте его имя. Чтобы продолжить работу, откройте этот JSON в редакторе той же исходной карты с тем же каталогом.</p>
     <h3>2. Соберите карту</h3>
     <p>Из корня проекта укажите путь к скачанному плану или переместите его в корень. Используйте ту же исходную сцену и свободную папку назначения.</p>
+    <div id="tankGuide" hidden>
+      <div class="inlineActions">
+        <strong id="tankStatus" role="status">Без танка</strong>
+        <button class="edge" id="pickTank">Выбрать старт танка</button>
+        <button class="edge" id="clearTank">Убрать танк</button>
+      </div>
+      <p>Выберите сухую ровную площадку. Сборщик проверит опору и свободное место для танка. Старт задаётся командой сборки и сохраняется в папке карты. В скачанный JSON он не входит.</p>
+    </div>
     <p id="sourceGuide"></p>
     <code class="example" id="buildCode"></code>
     <div class="inlineActions"><button class="edge" id="copyBuild"><svg><use href="#i-copy"/></svg>Копировать команду</button></div>

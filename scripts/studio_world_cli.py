@@ -139,6 +139,10 @@ def source(scene, checker, owners=None, *, base=None):
         if candidate.is_file() and scene.name.casefold() == "scene.ron":
             owners = candidate
     layers = maps.prepare(data, raw, owners)
+    # Only a native checker that knows the player-tank mode may offer it.
+    # Keep this UI capability outside the source and command fingerprint.
+    if data.get("canSpawn") is True:
+        layers[0]["canSpawn"] = True
     if history is not None:
         project = layers[0]
         if (history["source"] != project["source"]

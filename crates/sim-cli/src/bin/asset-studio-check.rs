@@ -191,9 +191,7 @@ fn export(path: &Path, text: String) -> Result<(), String> {
 fn spawn_tank(mut world: RangeLayout, [x, z]: [i32; 2]) -> Result<RangeLayout, String> {
     use sim_core::blast::RangeTerrain;
     // A player tank may replace only the empty sandbox's model-free emitter.
-    if !world.gun_point || world.battle || world.laboratory || world.allow_overlap
-        || !world.units.is_empty() || !world.zones.is_empty() || world.course.is_some()
-        || world.colony.is_some() || world.expedition.is_some() || !world.lab_devices.is_empty()
+    if !modding::map_studio::exchange::allows_player_tank(&world)
         || x < 32 || z < 32 || x >= world.size[0] as i32 - 32 || z >= world.size[2] as i32 - 32
     {
         return Err("--spawn requires an empty, unzoned Studio field and an interior position".into());

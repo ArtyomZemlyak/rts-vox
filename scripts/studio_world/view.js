@@ -816,7 +816,9 @@ void main(){
   n=normalize(n+vec3(relief.x,-.17*cuts,relief.y));
   float occlusion=clamp(1.-.55*cavity,.44,1.14);
   float sunlight=1.-.18*smoothstep(.07,.48,district.y+.29*field.g);
-  finish(light(base,n,.91-.38*wash,.0,occlusion,0.)*sunlight,-1.);
+  // Reserve a distinct code for terrain. Water, grass and existing objects
+  // can also have a negative edit index.
+  finish(light(base,n,.91-.38*wash,.0,occlusion,0.)*sunlight,65531.);
 }
 `;
   const objectFS=lighting+`
@@ -1522,7 +1524,11 @@ void main(){
       g.readPixels(ix,heightPX-1-iy,1,1,g.RGBA,g.UNSIGNED_BYTE,samplePixel);
       g.readBuffer(COLOR);g.bindFramebuffer(FB,null);
       const hit=decodePixel(f,samplePixel,(ix+.5)*f.width/width,(iy+.5)*f.height/heightPX);
-      if(hit?.index===65532){
+      if(hit?.index===65531){
+        hit.ground=true;
+        hit.index=editAt(state.commands,hit.x,hit.z);
+      }
+      else if(hit?.index===65532){
         let t=f.plane(px,py);
         for(let i=0;i<4;i++)t=f.plane(px,py,sample(p,state,t[0],t[2]));
         [hit.x,hit.y,hit.z]=t;
