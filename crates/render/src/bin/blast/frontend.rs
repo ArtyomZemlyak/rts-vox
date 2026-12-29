@@ -42,6 +42,7 @@ pub(super) enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trial {
     Contacts,
+    Growth(u8),
     Skirmish,
     Survey,
 }
@@ -59,6 +60,23 @@ pub enum Destination {
     Laboratory,
     Spectate,
 }
+impl Trial {
+    pub(super) fn layout(self) -> Result<(&'static str, RangeLayout), String> {
+        // These are complete authored worlds, not sectors of the current range.
+        let (title, source) = match self {
+            Trial::Contacts => ("Колония · 3 контакта", include_str!("../../../../../data/range-mycelium.ron")),
+            Trial::Skirmish => ("Колония · бой 3 × 3", include_str!("../../../../../data/range-mycelium-skirmish.ron")),
+            Trial::Growth(_) => ("Рост колонии · Alt+2 ветвь · Alt+3 руда", include_str!("../../../../../data/range-mycelium-branches.ron")),
+            Trial::Survey => ("Рудничный узел · Геосканер [H]", include_str!("../../../../../data/range-ore-junction.ron")),
+        };
+        let mut layout = super::playable_layout(source)?;
+        if let Trial::Growth(count) = self {
+            layout = modding::range_colony::ore_prefix(layout, usize::from(count))?;
+        }
+        Ok((title, layout))
+    }
+}
+
 impl Destination {
     fn command(self) -> panel::Action {
         match self {
@@ -2659,6 +2677,42 @@ mod tests {
         assert!(!menu.trials && menu.items()[menu.focus].0 == Action::Trials);
         assert!(app.world().resource::<Workshop>().pending.is_none());
         assert!(Destination::Rail.command() == panel::Action::Skirmish(28));
+    }
+
+    #[test]
+    fn colony_growth_trials_keep_the_same_physical_ore_as_the_headless_observer() {
+        for count in [1, 3, 10] {
+            let mut app = app(true);
+            click(&mut app, Action::Trials);
+            let index = skin::TRIALS.iter().position(|(action, _, _)| {
+                *action == Action::Start(Destination::Trial(Trial::Growth(count)))
+            }).unwrap();
+            for _ in 0..index {
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ArrowDown);
+                app.update();
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            }
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+            app.update();
+            let edit = app.world().resource::<Workshop>();
+            let (_, layout) = edit.pending.as_ref().expect("growth trial");
+            let map = modding::range::RangeLayout::from_ron(include_str!(
+                "../../../../../data/range-mycelium-branches.ron"
+            )).unwrap();
+            let selected = modding::range_colony::ore_prefix(map, usize::from(count)).unwrap();
+            let expected = super::super::playable_layout(&selected.to_ron().unwrap()).unwrap();
+            assert!(layout == &expected);
+            let source = super::super::LayoutSource::File {
+                path: format!("{}/../../data/range-mycelium-branches.ron", env!("CARGO_MANIFEST_DIR")),
+                ore_blocks: Some(usize::from(count)),
+            };
+            assert!(source.read().unwrap() == expected);
+            let replay = app.world().resource::<Scene>().layout_file.as_ref().unwrap();
+            assert!(replay.read().unwrap() == expected);
+            assert_eq!(layout.blocks.len(), usize::from(count));
+            assert!(colony_camera::available(layout) && layout.idle_enemies);
+            assert!(app.world().resource::<panel::Panel>().battle_launch);
+        }
     }
 
     #[test]

@@ -1849,6 +1849,9 @@ pub fn actions(
                 };
                 match result {
                     Ok(title) => {
+                        if let Action::Trial(trial) = action {
+                            scene.layout_file = Some(super::LayoutSource::Trial(trial));
+                        }
                         panel.battle_name = title.into();
                         panel.battle_launch = true;
                         panel.drawer = 0;

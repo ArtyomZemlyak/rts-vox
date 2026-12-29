@@ -216,7 +216,7 @@ struct Scene {
     realtime: bool,
     live_elapsed: f32,
     last_capture: u32,
-    layout_file: Option<String>,
+    layout_file: Option<LayoutSource>,
     power: u32,
     uncovered: bool,
     unit_override: Option<RangeUnitKind>,
@@ -324,6 +324,33 @@ fn playable_layout(source: &str) -> Result<RangeLayout, String> {
         .max(sim_core::blast::FLOOR + editor.subsoil_units);
     layout.with_ground_level(level)
 }
+/// Remember the exact launch source, including the selected ore layout.
+/// Reopening an embedded trial must not resurrect a previous sandbox.
+enum LayoutSource {
+    File { path: String, ore_blocks: Option<usize> },
+    Trial(frontend::Trial),
+}
+
+impl From<&str> for LayoutSource {
+    fn from(path: &str) -> Self {
+        Self::File { path: path.into(), ore_blocks: None }
+    }
+}
+
+impl LayoutSource {
+    fn read(&self) -> Result<RangeLayout, String> {
+        let (path, ore_blocks) = match self {
+            Self::File { path, ore_blocks } => (path, ore_blocks),
+            Self::Trial(trial) => return trial.layout().map(|(_, layout)| layout),
+        };
+        let map = read_layout(Some(path))?.ok_or("missing scene")?;
+        match *ore_blocks {
+            Some(n) => modding::range_colony::ore_prefix(map, n),
+            None => Ok(map),
+        }
+    }
+}
+
 fn read_layout(file: Option<&str>) -> Result<Option<RangeLayout>, String> {
     file.map(|path| playable_layout(&std::fs::read_to_string(path).map_err(|e| e.to_string())?))
         .transpose()
@@ -814,6 +841,7 @@ fn main() {
     let mut view = 0;
     let mut camera_sweep = false;
     let mut zone = None;
+    let mut colony_ore_blocks = None;
     let mut requested_view = None;
     let mut patrol = None;
     let mut close_view = None;
@@ -1158,6 +1186,13 @@ fn main() {
                 i += 1;
                 record_seconds = args[i].parse().expect("seconds");
             }
+            "--colony-ore-blocks" => {
+                i += 1;
+                colony_ore_blocks = Some(args.get(i).and_then(|n| n.parse::<usize>().ok()).unwrap_or_else(|| {
+                    eprintln!("--colony-ore-blocks requires a non-negative integer");
+                    std::process::exit(2)
+                }));
+            }
             "--zone" => {
                 i += 1;
                 zone = Some(args[i].parse::<usize>().expect("zone number (1-based)"));
@@ -1418,7 +1453,17 @@ fn main() {
         !map_studio || (layout_file.is_none() && load_file.is_none() && zone.is_none()),
         "--map-studio excludes --range, --load and --zone"
     );
-    let mut layout = read_layout(layout_file.as_deref()).unwrap_or_else(|message| {
+    if colony_ore_blocks.is_some() {
+        // A published kit and ground survey are tied to an exact block list.
+        if world_kit.is_some() || survey_file.is_some() || load_file.is_some() || map_studio || edit || layout_file.is_none() {
+            eprintln!("--colony-ore-blocks works with a standalone colony scene");
+            std::process::exit(2);
+        }
+    }
+    let layout_source = layout_file.as_ref().map(|path| LayoutSource::File {
+        path: path.clone(), ore_blocks: colony_ore_blocks,
+    });
+    let mut layout = layout_source.as_ref().map(LayoutSource::read).transpose().unwrap_or_else(|message| {
         eprintln!("Cannot load {}: {message}", layout_file.as_deref().unwrap_or("range"));
         std::process::exit(2);
     });
@@ -1998,7 +2043,7 @@ fn main() {
             realtime,
             live_elapsed: 0.0,
             last_capture: 0,
-            layout_file,
+            layout_file: layout_source,
             power,
             uncovered,
             unit_override: None,
@@ -3649,7 +3694,7 @@ fn advance(
             return;
         }
         let reloaded = if keys.just_pressed(KeyCode::F5) {
-            match read_layout(scene.layout_file.as_deref()) {
+            match scene.layout_file.as_ref().map(LayoutSource::read).transpose() {
                 Ok(r) => r,
                 Err(e) => {
                     sync_exclusive_mode(

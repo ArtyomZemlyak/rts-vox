@@ -562,14 +562,7 @@ impl Workshop {
         trial: frontend::Trial,
         config: ExplosionConfig,
     ) -> Result<&'static str, String> {
-        use frontend::Trial;
-        // These are complete authored worlds, not sectors of the current range.
-        let (title, source) = match trial {
-            Trial::Contacts => ("Колония · 3 контакта", include_str!("../../../../../data/range-mycelium.ron")),
-            Trial::Skirmish => ("Колония · бой 3 × 3", include_str!("../../../../../data/range-mycelium-skirmish.ron")),
-            Trial::Survey => ("Рудничный узел · Геосканер [H]", include_str!("../../../../../data/range-ore-junction.ron")),
-        };
-        let layout = super::playable_layout(source)?;
+        let (title, layout) = trial.layout()?;
         self.commit_inner(layout, config, false)?;
         self.leave_studio();
         self.editing = false;

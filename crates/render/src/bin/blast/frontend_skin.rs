@@ -25,9 +25,12 @@ pub(super) const ITEMS: [(Action, &str, &str); 10] = [
     (Action::Exit, "ВЫХОД", "Завершить работу и выйти из игры."),
 ];
 
-pub(super) const TRIALS: [(Action, &str, &str); 6] = [
+pub(super) const TRIALS: [(Action, &str, &str); 9] = [
     (Action::Start(Destination::Trial(Trial::Contacts)), "КОЛОНИЯ · 3 КОНТАКТА", "Наблюдайте за ростом сети и захватом машин. Ракурсы — Alt+1/2/3."),
     (Action::Start(Destination::Trial(Trial::Skirmish)), "КОЛОНИЯ · БОЙ 3 × 3", "Удержите рубеж у жилы под огнём батареи. Ракурсы — Alt+1/2/3."),
+    (Action::Start(Destination::Trial(Trial::Growth(10))), "РОСТ · 10 ЖИЛ", "Найдите развилку подальше от корня. Alt+2 приближает ветвь, Alt+3 — жилу."),
+    (Action::Start(Destination::Trial(Trial::Growth(3))), "РОСТ · 3 ЖИЛЫ", "Проследите, как три участка снабжают один корень. Пробел ставит рост на паузу."),
+    (Action::Start(Destination::Trial(Trial::Growth(1))), "РОСТ · 1 ЖИЛА", "Посмотрите, как колония находит руду. Alt+3 приближает место добычи."),
     (Action::Start(Destination::Rail), "ЖЕЛЕЗНАЯ ДОРОГА", "Выберите состав и задайте маршрут правой кнопкой. J открывает строительство путей."),
     (Action::Start(Destination::Trial(Trial::Survey)), "ГЕОСКАНЕР", "На Рудничном узле нажмите H и поставьте сейсмомаяк левой кнопкой мыши."),
     (Action::Start(Destination::Range), "ПОЛИГОН", "Вернуться к свободному управлению на полигоне."),
