@@ -1,4 +1,4 @@
-//! Collect visible shells, bank rocks and alpha-tested tree crowns.
+//! Collect visible shells, solid structures, bank rocks and alpha-tested tree crowns.
 //! Screen frustum culling would defeat reflections just outside the image.
 use super::{model_atlas::ShellBase, GasInput, Witness};
 use bevy::{
@@ -14,6 +14,11 @@ use std::{
 
 #[derive(Component)]
 pub(super) struct BankRock(pub Vec3);
+
+/// Independent opaque geometry with no unit owner. Overlays and planning
+/// guides never receive this marker, even if they reuse the same mesh builder.
+#[derive(Component)]
+pub(super) struct Structure;
 
 struct Patch {
     corners: Arc<Vec<[f32; 4]>>,
@@ -53,6 +58,7 @@ pub(super) struct Cache {
     blocked: Option<&'static str>,
     seen: bool,
     crowns_seen: bool,
+    structures_seen: bool,
     overview_seen: bool,
     regions: BTreeMap<[u32; 3], Patch>,
     shapes: HashMap<ShapeKey, Option<Arc<rays::Surface>>>,
@@ -192,12 +198,14 @@ pub(super) fn publish(
             Option<&ShellBase>,
             Option<&Witness>,
             Option<&BankRock>,
+            Has<Structure>,
             Option<&bevy::mesh::MeshTag>,
             Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
         ),
         Or<(
             With<Witness>,
             With<BankRock>,
+            With<Structure>,
             With<super::world_bindings::WorldProp>,
             With<super::range_woods::CrownPage>,
             With<super::fragments::Piece>,
@@ -232,6 +240,7 @@ pub(super) fn publish(
         cache.blocked = None;
         cache.seen = false;
         cache.crowns_seen = false;
+        cache.structures_seen = false;
         cache.overview_seen = false;
         cache.regions.clear();
         cache.shapes.clear();
@@ -257,9 +266,23 @@ pub(super) fn publish(
     }
     let mut visible = Vec::new();
     let mut rock_count = 0usize;
+    let mut structures = 0usize;
     let mut crowns = 0usize;
     let mut groups = 0usize;
-    for (entity, mesh, pose, inherited, bounds, material, shell, witness, rock, tag, page) in &query
+    for (
+        entity,
+        mesh,
+        pose,
+        inherited,
+        bounds,
+        material,
+        shell,
+        witness,
+        rock,
+        structure,
+        tag,
+        page,
+    ) in &query
     {
         if !inherited.get() {
             continue;
@@ -291,7 +314,7 @@ pub(super) fn publish(
             if eye.is_some_and(|(pose, projection)| !in_view(pose, projection, centre, radius)) {
                 continue;
             }
-        } else if (witness.is_none() && rock.is_none() && !crown)
+        } else if (witness.is_none() && rock.is_none() && !structure && !crown)
             || !cache.regions.values().any(|p| p.near(centre, radius))
         {
             continue;
@@ -305,6 +328,7 @@ pub(super) fn publish(
         }
         crowns += usize::from(crown && page.is_none());
         groups += usize::from(page.is_some());
+        structures += usize::from(structure);
         visible.push((
             witness.map_or(usize::MAX, |w| w.0),
             entity.to_bits(),
@@ -343,6 +367,13 @@ pub(super) fn publish(
             list.len().saturating_sub(actors+rock_count),t0.elapsed().as_micros());
         cache.seen = true;
     }
+    if structures > 0 && !cache.structures_seen && !list.is_empty() && cache.blocked.is_none() {
+        println!(
+            "RT_WATER structural meshes={structures} instances={}",
+            list.len()
+        );
+        cache.structures_seen = true;
+    }
     if crowns + groups > 0 && !cache.crowns_seen && cache.blocked.is_none() {
         println!(
             "RT_WATER cutouts crowns={crowns} groups={groups} mask_cells=64 instances={}",
@@ -357,7 +388,9 @@ pub(super) fn publish(
             .iter()
             .take_while(|entry| entry.0 != usize::MAX)
             .count();
-        let other = visible.len().saturating_sub(actors + rock_count + crowns + groups);
+        let other = visible
+            .len()
+            .saturating_sub(actors + rock_count + crowns + groups);
         println!(
             "RT_WATER overview candidates={} rocks={rock_count} actors={actors} crowns={crowns} pages={groups} other={other} instances={}",
             visible.len(), list.len(),

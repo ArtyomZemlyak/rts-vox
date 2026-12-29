@@ -15,6 +15,8 @@ pub(super) mod controls;
 mod coupler;
 #[path = "rail/deck_pick.rs"]
 mod deck_pick;
+#[path = "rail/ore.rs"]
+mod ore;
 #[path = "rail/finish.rs"]
 mod finish;
 #[path = "rail/turnout.rs"]
@@ -58,9 +60,6 @@ struct RailSignalMesh;
 
 #[derive(Component)]
 struct RailXrayMesh;
-
-#[derive(Component)]
-struct RailHopperMesh;
 
 #[derive(Component)]
 struct RailPlannerPreviewMesh;
@@ -289,21 +288,17 @@ struct RailRenderState {
     generation: Option<u64>,
     last_geom_sig: u64,
     last_signal_sig: u64,
-    last_hopper_tick: Option<u32>,
-    last_hopper_had_moving: bool,
     last_vfx_tick: Option<u32>,
     spawned: bool,
     bed_entity: Option<Entity>,
     steel_entity: Option<Entity>,
     signal_entity: Option<Entity>,
     xray_entity: Option<Entity>,
-    hopper_entity: Option<Entity>,
     preview_entity: Option<Entity>,
     bed_mesh: Option<Handle<Mesh>>,
     steel_mesh: Option<Handle<Mesh>>,
     signal_mesh: Option<Handle<Mesh>>,
     xray_mesh: Option<Handle<Mesh>>,
-    hopper_mesh: Option<Handle<Mesh>>,
     preview_mesh: Option<Handle<Mesh>>,
     prev_train_vel: BTreeMap<u16, i32>,
     prev_wagon_held: BTreeMap<usize, u64>,
@@ -389,9 +384,7 @@ pub fn install(app: &mut App) {
                     .run_if(frontend::in_session)
                     .after(advance),
                 coupler::sync.after(moving::animate),
-                sync_rail_hoppers
-                    .run_if(frontend::in_session)
-                    .after(moving::animate),
+                ore::sync.after(moving::animate),
                 emit_rail_vfx
                     .run_if(frontend::in_session)
                     .after(advance)
@@ -1033,7 +1026,6 @@ fn ensure_rail_entities(
     let steel_h = meshes.add(empty.clone());
     let sig_h = meshes.add(empty.clone());
     let xray_h = meshes.add(empty.clone());
-    let hopper_h = meshes.add(empty.clone());
     let prev_h = meshes.add(empty);
 
     let (bed_finish, head_finish) = finish::materials(images, compressed);
@@ -1050,12 +1042,6 @@ fn ensure_rail_entities(
         unlit: true,
         ..default()
     });
-    let hopper_mat = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        metallic: 0.14,
-        perceptual_roughness: 0.90,
-        ..default()
-    });
     let prev_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         alpha_mode: AlphaMode::Blend,
@@ -1067,6 +1053,7 @@ fn ensure_rail_entities(
         commands
             .spawn((
                 RailBedMesh,
+                reflectors::Structure,
                 Mesh3d(bed_h.clone()),
                 MeshMaterial3d(bed_mat),
                 Transform::IDENTITY,
@@ -1079,6 +1066,7 @@ fn ensure_rail_entities(
         commands
             .spawn((
                 RailSteelMesh,
+                reflectors::Structure,
                 Mesh3d(steel_h.clone()),
                 MeshMaterial3d(steel_mat),
                 Transform::IDENTITY,
@@ -1115,18 +1103,6 @@ fn ensure_rail_entities(
             ))
             .id(),
     );
-    state.hopper_entity = Some(
-        commands
-            .spawn((
-                RailHopperMesh,
-                Mesh3d(hopper_h.clone()),
-                MeshMaterial3d(hopper_mat),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                NoFrustumCulling,
-            ))
-            .id(),
-    );
     state.preview_entity = Some(
         commands
             .spawn((
@@ -1147,7 +1123,6 @@ fn ensure_rail_entities(
     state.steel_mesh = Some(steel_h);
     state.signal_mesh = Some(sig_h);
     state.xray_mesh = Some(xray_h);
-    state.hopper_mesh = Some(hopper_h);
     state.preview_mesh = Some(prev_h);
     state.spawned = true;
 }
@@ -1168,6 +1143,19 @@ fn set_mesh_and_vis(
     }
     if let Some(mut m) = handle.and_then(|h| meshes.get_mut(h)) {
         *m = buf.into_mesh();
+        // Track buffers hold world coordinates at an identity transform and
+        // skip frustum culling. Reflectors need actual bounds on each rebuild,
+        // including a shorter span under the same mesh handle after a breach.
+        if matches!(buf.finish, finish::Finish::Bed | finish::Finish::Steel) {
+            use bevy::camera::primitives::MeshAabb;
+            if let Some(e) = entity {
+                if let Some(bounds) = (!buf.is_empty()).then(|| m.compute_aabb()).flatten() {
+                    commands.entity(e).insert(bounds);
+                } else {
+                    commands.entity(e).remove::<bevy::camera::primitives::Aabb>();
+                }
+            }
+        }
     }
 }
 
@@ -1185,8 +1173,6 @@ fn sync_rail_meshes(
     let has_rail = sig_opt.is_some();
     let gen_changed = state.generation != Some(scene.generation);
     if gen_changed {
-        state.last_hopper_tick = None;
-        state.last_hopper_had_moving = false;
         state.last_vfx_tick = None;
         state.prev_train_vel.clear();
         state.prev_wagon_held.clear();
@@ -1390,108 +1376,6 @@ fn sync_rail_meshes(
             &preview,
         );
     }
-}
-
-/// Render dynamic ore fill inside every live open-top `RailWagon` from `sim.tank_fill(id)`,
-/// interpolated smoothly to the rendered wagon hull pose via `moving::visible`.
-fn sync_rail_hoppers(
-    mut commands: Commands,
-    scene: Res<Scene>,
-    visual: Option<Res<moving::Visual>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut state: ResMut<RailRenderState>,
-) {
-    if !state.spawned {
-        return;
-    }
-    let same_tick = state.last_hopper_tick == Some(scene.sim.tick);
-    if same_tick && (!state.last_hopper_had_moving || scene.paused || !scene.realtime) {
-        return;
-    }
-    state.last_hopper_tick = Some(scene.sim.tick);
-    let mut had_moving = false;
-    let mut buf = RawTriBuf::default();
-    for (id, u) in scene.sim.units.iter().enumerate() {
-        if !u.status.alive || u.kind != RangeUnitKind::RailWagon {
-            continue;
-        }
-        let Some((held, cap)) = scene.sim.tank_fill(id) else {
-            continue;
-        };
-        if held == 0 || cap == 0 {
-            continue;
-        }
-        let frac = (held as f32 / cap as f32).clamp(0.05, 1.0);
-        let (pos, fwd, up, right) = if let Some(vis) = visual.as_deref() {
-            let prev = vis.previous.get(id);
-            let cur_pos = Vec3::new(
-                u.motion.pos[0].to_f64_lossy() as f32,
-                u.motion.pos[1].to_f64_lossy() as f32,
-                u.motion.pos[2].to_f64_lossy() as f32,
-            );
-            if prev.is_some_and(|p| p.alive && (p.pos - cur_pos).length_squared() > 1e-4) {
-                had_moving = true;
-            }
-            let p = moving::visible(u, prev, &scene);
-            let rot = render::realtime::hull_rotation(p.up, p.yaw);
-            (
-                p.pos,
-                (rot * Vec3::X).normalize_or(Vec3::X),
-                (rot * Vec3::Y).normalize_or(Vec3::Y),
-                (rot * Vec3::Z).normalize_or(Vec3::Z),
-            )
-        } else {
-            (
-                Vec3::new(
-                    u.motion.pos[0].to_f64_lossy() as f32,
-                    u.motion.pos[1].to_f64_lossy() as f32,
-                    u.motion.pos[2].to_f64_lossy() as f32,
-                ),
-                Vec3::new(
-                    u.pose.x.x.to_f64_lossy() as f32,
-                    u.pose.x.y.to_f64_lossy() as f32,
-                    u.pose.x.z.to_f64_lossy() as f32,
-                )
-                .normalize_or(Vec3::X),
-                Vec3::new(
-                    u.pose.y.x.to_f64_lossy() as f32,
-                    u.pose.y.y.to_f64_lossy() as f32,
-                    u.pose.y.z.to_f64_lossy() as f32,
-                )
-                .normalize_or(Vec3::Y),
-                Vec3::new(
-                    u.pose.z.x.to_f64_lossy() as f32,
-                    u.pose.z.y.to_f64_lossy() as f32,
-                    u.pose.z.z.to_f64_lossy() as f32,
-                )
-                .normalize_or(Vec3::Z),
-            )
-        };
-        // Exact `rail_wagon()` cavity: floor at local y=16, inner x=±46, inner z=±11, walls to y=30.
-        let half_len = 44.0;
-        let half_w = 10.2;
-        let ore_h = 1.5 + 12.5 * frac;
-        let base = pos + up * 16.0;
-        buf.push_beam_tapered(
-            base - fwd * half_len,
-            base + fwd * half_len,
-            right,
-            right,
-            up,
-            half_w,
-            ore_h,
-            [0.48, 0.37, 0.27, 1.0],
-            true,
-        );
-    }
-    state.last_hopper_had_moving = had_moving;
-    set_mesh_and_vis(
-        &mut commands,
-        &mut meshes,
-        state.hopper_entity,
-        state.hopper_mesh.as_ref(),
-        &buf,
-    );
 }
 
 /// Emit steam puffs, braking/boring sparks, and active ore-transfer dust via `fire::Effects`.
@@ -2393,6 +2277,47 @@ mod tests {
                 geo.dot(n) > 0.0,
                 "{label}: inverted/backface-culled triangle! geo={geo:?} vs stored normal={n:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_solid_rail_batches_enter_reflections_and_follow_the_rebuilt_extent() {
+        use bevy::camera::primitives::Aabb;
+        let mut world = bevy::prelude::World::new();
+        let mut images = Assets::default();
+        let mut meshes = Assets::default();
+        let mut materials = Assets::default();
+        let mut state = RailRenderState::default();
+        ensure_rail_entities(
+            &mut images, true, &mut world.commands(), &mut meshes, &mut materials, &mut state,
+        );
+        world.flush();
+        for owner in [state.bed_entity, state.steel_entity] {
+            assert!(world.get::<reflectors::Structure>(owner.unwrap()).is_some());
+        }
+        for owner in [state.preview_entity, state.xray_entity, state.signal_entity] {
+            assert!(world.get::<reflectors::Structure>(owner.unwrap()).is_none());
+        }
+        let e = state.bed_entity.unwrap();
+        for x in [5000., 400., -1.] {
+            let mut bed = RawTriBuf { finish: finish::Finish::Bed, ..default() };
+            if x > 0. {
+                bed.push_box(Vec3::new(x, 30., 4000.), Vec3::new(35., 4., 16.), [1.;4]);
+            }
+            set_mesh_and_vis(
+                &mut world.commands(), &mut meshes, Some(e), state.bed_mesh.as_ref(), &bed,
+            );
+            world.flush();
+            if x > 0. {
+                let bounds = world.get::<Aabb>(e).unwrap();
+                assert_eq!([bounds.center.x, bounds.center.z], [x, 4000.]);
+                assert_eq!(world.get::<Visibility>(e), Some(&Visibility::Visible));
+                let mesh = meshes.get(state.bed_mesh.as_ref().unwrap()).unwrap();
+                assert!(render::gas::water_rays::Surface::read(mesh).is_some());
+            } else {
+                assert_eq!(world.get::<Visibility>(e), Some(&Visibility::Hidden));
+                assert!(world.get::<Aabb>(e).is_none());
+            }
         }
     }
 

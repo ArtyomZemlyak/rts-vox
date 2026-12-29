@@ -104,3 +104,26 @@ forward and reverse rolling, boring and pausing. Use the normal game and close
 cameras. For PNG captures run `python -B scripts/image-preview.py <paths>` and
 inspect the companion previews. Retain exact commands, baseline, frame IDs and
 any gaps in the evidence.
+
+## Fixed structures, couplers and visible loads
+
+The client tracks the two opaque railway batches independently. The bed has
+the same aggregate as the forward pass. Rail heads and webs select different
+roughness and metalness from one image. Preserve the UV and vertex colours on
+both. These batches are in world coordinates, so update the AABB when replacing
+the contents of the mesh. Hiding the last section must remove the old bounds.
+
+Use [the reflector registry](../../../crates/render/src/bin/blast/reflectors.rs)
+for independent opaque geometry with no unit owner. Register the solid bed,
+running surface and real fittings with `reflectors::Structure`. Keep guides,
+selection, signal indicators and tunnel X-ray out of the ray scene. Wait for mesh
+asset events before gathering a changed shape. Verify the first native dispatch
+and the `RT_WATER structural meshes=` line. The geometry log alone does not
+prove the light pass ran or that a particular light reached the receiver.
+
+[Ore](../../../crates/render/src/bin/blast/rail/ore.rs) has a shared mesh and
+one transform per visible load. Leave the cavity clear at local X ±46, Z ±11,
+Y 16 through 30 in decimetres. Keep its origin at the bottom when changing
+height. Read the published amount and the same interpolated pose as the wagon.
+Hiding or emptying the wagon retires its visible load. Do not emit a second
+cargo value, collision body or pile of recoverable material from the model.

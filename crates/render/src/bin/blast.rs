@@ -2170,7 +2170,9 @@ fn main() {
     if render::gas::water_rays::requested() {
         app.add_systems(
             PostUpdate,
-            reflectors::publish.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            reflectors::publish
+                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                .after(bevy::asset::AssetEventSystems),
         );
     }
     boot.observe(&mut app);

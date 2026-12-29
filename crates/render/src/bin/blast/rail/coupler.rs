@@ -240,6 +240,7 @@ pub(super) fn sync(
         for i in batch.allocated..batch.poses.len() {
             commands.spawn((
                 Fitting(k, i),
+                reflectors::Structure,
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(finish.clone()),
                 batch.poses[i],
