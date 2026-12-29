@@ -261,7 +261,10 @@ fn intact_core(b: &UnitBody) -> bool {
 // The last cell belongs to the buried seat. It stays intact in Seize mode.
 fn tunnel(u: &RangeUnit, start: Local) -> Option<Vec<Local>> {
     let body = &u.body;
-    if u.section_holds(0, start) {
+    // The entry must itself be real material. Only an already planned
+    // route can follow an externally opened breach, one supported step at
+    // a time in advance().
+    if !occupied(body, start) || u.section_holds(0, start) {
         return None;
     }
     let lo = core_min(body);
@@ -554,7 +557,10 @@ impl Strand {
             let current = *self.skin.last().expect("contact has a face");
             let at_side = current.dir / 2 != 1 && current.cell[1] >= body.core.1;
             let bind = self.kind == AttackKind::Bind;
-            if self.skin.len() < SURFACE && (bind || !at_side) {
+            // The side-height heuristic only looks for an entry through
+            // the shell. A breach can expose the seat from above or below.
+            // Do not wrap past it and pin further core cells under skin.
+            if self.skin.len() < SURFACE && (bind || (!at_side && !in_core(body, current.cell))) {
                 if let Some(next) = next_face(u, self.part, &self.skin) {
                     self.skin.push(next);
                     if bind {

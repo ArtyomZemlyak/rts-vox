@@ -231,6 +231,26 @@ fn bore_advances_one_paid_cell_at_a_time_and_kills_without_gunfire_on_either_sid
         assert!(in_core_while_alive && hits > 1);
         assert!(!r.units[id].status.alive);
         assert!(r.battle.actors.iter().all(|actor| actor.fired == 0));
+        // A completed fatal cut is a one-tick report, not another active
+        // drill. Retain compatibility with SYM2 saves made on that tick.
+        let completed = a.recent.iter().find(|note| note.id == id).unwrap();
+        assert_eq!((completed.kind, completed.ttl), (AttackKind::Bore, 1));
+        assert_eq!(completed.drilled, completed.route.len());
+        assert!(!completed.captured && completed.anchor_node.is_none());
+        let mut bytes = Blob::new();
+        a.save(&mut bytes);
+        let mut scan = Scan::new(&bytes.v);
+        let mut saved = Assaults::load(&mut scan).unwrap();
+        saved.configure(a.step_ticks, a.seize_ticks);
+        assert!(scan.ok() && scan.left() == 0 && saved.validate(&r, Attack::Bore, side));
+        let mut again = Blob::new();
+        saved.save(&mut again);
+        assert_eq!(bytes.v, again.v);
+        let removed = r.units[id].removed.len();
+        saved.step(&mut r, &net, Attack::Bore, side);
+        assert!(saved.views(&r).iter().all(|view| view.unit != id));
+        assert_eq!(removed, r.units[id].removed.len());
+        assert_eq!(last, r.matter.economy.ledger.held(container));
     }
 }
 
@@ -254,6 +274,77 @@ fn mixed_uses_the_reachable_plate_instead_of_waiting_forever_for_a_pristine_core
     assert_eq!((a.active[0].id, a.active[0].kind), (0, AttackKind::Bore));
     assert!(!r.allied(0));
     assert!(a.validate(&r, Attack::Mixed, true));
+}
+
+#[test]
+fn exposed_core_stops_the_wrap_and_charges_exactly_one_cell_for_a_bore() {
+    let mut r = flat();
+    let cell = core_min(&r.units[0].body);
+    let other = shift(cell, 1).unwrap();
+    assert!(in_core(&r.units[0].body, other));
+    // Open two adjacent underside faces without removing any core. The
+    // old side-height heuristic would walk along these faces before entry.
+    for p in [cell, other] {
+        let below = shift(p, 2).unwrap();
+        if occupied(&r.units[0].body, below) {
+            assert!(chip(&mut r, 0, 0, below));
+        }
+    }
+    let face = Face { cell, dir: 2 };
+    let u = &r.units[0];
+    assert!(exposed(&u.body, face) && intact_core(&u.body));
+    assert!(next_face(u, 0, &[face]).is_some());
+    let at = position(u, 0, cell, Some(face.dir));
+    let container = r.matter.body_container(0);
+    let before = r.matter.economy.ledger.held(container);
+    let removed = u.removed.len();
+
+    let mut seize = Strand::make(0, 0, AttackKind::Seize, at, face);
+    assert_eq!(seize.advance(&mut r, true, 1, 4), Advance::Continue);
+    assert_eq!(seize.skin, vec![face]);
+    assert_eq!(seize.route, vec![cell]);
+    assert_eq!(seize.advance(&mut r, true, 1, 4), Advance::Continue);
+    assert_eq!(seize.lock, 1);
+    assert_eq!(r.matter.economy.ledger.held(container), before);
+
+    let mut bore = Strand::make(0, 0, AttackKind::Bore, at, face);
+    assert_eq!(bore.advance(&mut r, true, 1, 4), Advance::Continue);
+    assert_eq!(bore.skin, vec![face]);
+    assert_eq!(bore.drilled, 1);
+    assert_eq!(bore.route[0], cell);
+    assert_eq!(r.units[0].removed.len(), removed + 1);
+    assert!(!occupied(&r.units[0].body, cell));
+    assert!(occupied(&r.units[0].body, other));
+    assert!(r.matter.economy.ledger.held(container) < before);
+    assert!(r.matter.economy.ledger.balanced());
+    assert!(tunnel(&r.units[0], cell).is_none(), "no fresh entry at an empty core cell");
+}
+
+#[test]
+fn a_bore_needs_unbroken_material_to_plan_and_never_exceeds_the_tunnel_limit() {
+    // A one-cell-wide physical path with the seat exactly at the last
+    // representable step. Moving the seat around a corner costs one more.
+    let mut u = RangeUnit::original_kind(RangeUnitKind::Tank, [300, 16, 300]);
+    let end = TUNNEL - 1;
+    let mut material = UnitBody::new(TUNNEL as u8, 2, 1, 1);
+    material.turret_y = 2;
+    for x in 0..end {
+        material.set(x, 0, 0, Part::Armour);
+    }
+    material.set(end, 0, 0, Part::Core);
+    material.core = (end as u8, 0, 0);
+    u.body = material;
+    let entry = [0, 0, 0];
+    let path = tunnel(&u, entry).expect("exactly at the length bound");
+    assert_eq!(path.len(), TUNNEL);
+    assert!(u.body.remove(end / 2, 0, 0));
+    assert!(tunnel(&u, entry).is_none(), "a gap must break the route");
+    u.body.set(end / 2, 0, 0, Part::Armour);
+    u.body.set(end, 0, 0, Part::Armour);
+    u.body.set(end, 1, 0, Part::Core);
+    u.body.core = (end as u8, 1, 0);
+    assert!(tunnel(&u, entry).is_none());
+    assert_eq!(tunnel(&u, [1, 0, 0]).unwrap().len(), TUNNEL);
 }
 
 #[test]
