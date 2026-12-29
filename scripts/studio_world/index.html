@@ -42,6 +42,8 @@
   <symbol id="i-hand" viewBox="0 0 24 24"><path d="M7 12V6a1.6 1.6 0 0 1 3.2 0v5-7a1.6 1.6 0 0 1 3.2 0v7-6a1.6 1.6 0 0 1 3.2 0v7-4a1.6 1.6 0 0 1 3.2 0v6c0 4-2 8-7 8-3 0-5-1-7-4l-3-5c-1-2 1-3 2-2l2 2z"/></symbol>
   <symbol id="i-cursor" viewBox="0 0 24 24"><path d="m4 3 16 9-7 1-3 7z"/></symbol>
   <symbol id="i-go" viewBox="0 0 24 24"><path d="M7 7h10v10M6 18 17 7"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1" stroke-width="2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
 </defs></svg>
 <header>
   <div class="brand">
@@ -69,10 +71,12 @@
     <button id="fold" aria-label="Скрыть настройки" title="Скрыть настройки · I" aria-controls="panel" aria-expanded="true"><svg><use href="#i-fold"/></svg></button>
   </aside>
   <section id="panel" aria-label="Настройки инструмента">
-    <div class="heading"><h2 id="title"></h2><span id="count" hidden></span></div>
+    <div class="heading"><h2 id="title"></h2><span id="count" aria-live="polite" hidden></span>
+      <button id="compact" aria-pressed="false" aria-controls="library" title="Компактный список" aria-label="Компактный список" hidden><svg><use href="#i-list"/></svg></button>
+    </div>
     <div id="switches"></div>
     <div id="filter" hidden>
-      <label><svg><use href="#i-zoom"/></svg><input id="find" type="search" autocomplete="off" placeholder="Найти элемент" aria-label="Найти элемент"></label>
+      <label title="Поиск по имени, типу и варианту · /"><svg><use href="#i-zoom"/></svg><input id="find" type="search" autocomplete="off" placeholder="Найти элемент" aria-label="Найти элемент" aria-keyshortcuts="/"><kbd>/</kbd></label>
       <select id="family" aria-label="Категория"></select>
     </div>
     <div id="library" tabindex="0" aria-label="Доступные элементы" hidden></div>
@@ -99,33 +103,83 @@
       <button id="finish" class="primary" title="Завершить реку · Enter">Готово</button>
       <button id="cancel" title="Отменить реку · Esc" aria-label="Отменить реку"><svg><use href="#i-close"/></svg></button>
     </div>
-    <div id="notice" class="float" hidden><div role="status"><span id="message"></span><code id="command" hidden></code></div><button id="dismiss" title="Закрыть" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button></div>
+    <div id="notice" class="float" hidden>
+      <div role="status"><span id="message"></span><code id="command" hidden></code>
+        <div id="downloadTools" class="inlineActions" hidden>
+          <button id="copyNotice" class="edge"><svg><use href="#i-copy"/></svg>Копировать команду</button>
+          <button id="buildGuide">Как собрать карту</button>
+        </div>
+      </div>
+      <button id="dismiss" title="Закрыть" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button>
+    </div>
   </section>
 </main>
 <footer>
-  <div id="history"><svg><use href="#i-undo"/></svg><span id="usage"></span></div>
+  <div id="history"><svg><use href="#i-undo"/></svg><span id="usage"></span>
+    <button id="fileStatus" title="План и сборка · F1" aria-label="План и сборка"></button>
+  </div>
   <span id="hint"></span><span id="navigation">ПКМ · орбита　 Колесо · масштаб</span>
   <output id="coords">X —　 Z —　 Y —</output>
 </footer>
+<div id="cardTip" role="tooltip" hidden><strong></strong><span></span></div>
 <dialog id="helpSheet" aria-labelledby="helpTitle">
-  <div class="heading"><h2 id="helpTitle">Управление картой</h2><button id="closeHelp" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button></div>
-  <dl>
-    <dt>ЛКМ</dt><dd>Посадить, установить или провести кистью</dd>
-    <dt>ПКМ</dt><dd>Вращать камеру</dd>
-    <dt>Пробел + ЛКМ / СКМ</dt><dd>Сдвигать карту</dd>
-    <dt>Колесо</dt><dd>Масштаб у указателя</dd>
-    <dt>[ ]</dt><dd>Радиус кисти или размер элемента</dd>
-    <dt>R / Shift + R</dt><dd>Повернуть элемент на 90°</dd>
-    <dt>1 – 7</dt><dd>Выбрать инструмент слева</dd>
-    <dt>V / H / I</dt><dd>Правка, перемещение, боковая панель</dd>
-    <dt>F / G</dt><dd>Обзор карты, вид сверху</dd>
-    <dt>Enter / Backspace</dt><dd>Завершить реку, убрать последнюю точку</dd>
-    <dt>Esc</dt><dd>Отменить текущий жест или линию</dd>
-    <dt>Ctrl + Z / Ctrl + Y</dt><dd>Отменить, повторить</dd>
-    <dt>Ctrl + O / Ctrl + S</dt><dd>Открыть или сохранить план JSON</dd>
-  </dl>
-  <p>Карта собирается из исходного мира и ваших правок. Сохраните план, затем выполните в корне проекта</p>
-  <code>python scripts/asset-studio.py world build ПЛАН --out out/map</code>
+  <div class="heading"><h2 id="helpTitle">Работа с картой</h2><button id="closeHelp" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button></div>
+  <div id="chapters" role="group" aria-label="Разделы справки">
+    <button aria-controls="keysGuide" aria-pressed="true">Клавиши</button>
+    <button aria-controls="riverGuide" aria-pressed="false">Рельеф и вода</button>
+    <button aria-controls="filesGuide" aria-pressed="false">План и сборка</button>
+  </div>
+  <section id="keysGuide">
+    <h3>Камера</h3>
+    <dl>
+      <dt>ПКМ</dt><dd>Удерживайте и ведите мышь для вращения</dd>
+      <dt>Пробел + ЛКМ</dt><dd>Переместить карту. Подойдёт и средняя кнопка</dd>
+      <dt>Колесо</dt><dd>Изменить масштаб у указателя</dd>
+      <dt>F / G</dt><dd>Начальный ракурс / вид сверху</dd>
+      <dt>H / V</dt><dd>Перемещение / правка</dd>
+    </dl>
+    <h3>Правки</h3>
+    <dl>
+      <dt>1 – 7</dt><dd>Инструменты слева, сверху вниз</dd>
+      <dt>I</dt><dd>Скрыть или вернуть панель</dd>
+      <dt>/</dt><dd>Найти элемент в каталоге</dd>
+      <dt>ЛКМ</dt><dd>Щелчок ставит объект. Протяжка наносит мазок</dd>
+      <dt>[ и ]</dt><dd>Уменьшить или увеличить радиус кисти либо размер</dd>
+      <dt>R / Shift + R</dt><dd>Повернуть объект на 90° вперёд или назад</dd>
+      <dt>Esc</dt><dd>Сбросить жест, русло или поиск</dd>
+      <dt>Ctrl + Z / Ctrl + Y</dt><dd>Отменить / повторить правку</dd>
+      <dt>Ctrl + O / Ctrl + S</dt><dd>Открыть / скачать план JSON</dd>
+    </dl>
+    <p>Один мазок считается одной правкой. Ластик удаляет всю выбранную правку. Исходные объекты защищены.</p>
+  </section>
+  <section id="riverGuide" hidden>
+    <h3>Площадка под объект</h3>
+    <p>Выберите «Рельеф» → «Выровнять». При силе 100 % высота первого клика задаёт уровень площадки. Для точного значения снимите флажок и введите Y в метрах. Проведите кистью по всей площади опор с запасом.</p>
+    <p>Для плавного перехода к склону пройдитесь по краю инструментом «Сгладить».</p>
+    <h3>Река с единым уровнем воды</h3>
+    <ol>
+      <li>Выберите «Вода» → «Река». Задайте радиус и глубину. Ширина русла примерно вдвое больше радиуса.</li>
+      <li>Щёлкните в начале русла. Эта точка задаёт уровень всей реки при включённой автоматической высоте.</li>
+      <li>Щелчками добавьте изгибы. Нужны как минимум две разные точки. <kbd>Backspace</kbd> убирает последнюю.</li>
+      <li>Нажмите <kbd>Enter</kbd>, «Готово» или дважды щёлкните в конце. <kbd>Esc</kbd> отменяет всю линию.</li>
+    </ol>
+    <p>Оставляйте место под берега у границы карты и рядом с защищёнными участками. Пересекающиеся ветви задавайте одним руслом. Для пруда щёлкните один раз или проведите кистью.</p>
+    <p id="waterGuide"></p>
+  </section>
+  <section id="filesGuide" hidden>
+    <h3>1. Скачайте план</h3>
+    <p>«Сохранить план» отправляет файл <code>world-plan.json</code> в загрузки браузера. Убедитесь, что файл появился, и проверьте его имя. Чтобы продолжить работу, откройте этот JSON в редакторе той же исходной карты с тем же каталогом.</p>
+    <h3>2. Соберите карту</h3>
+    <p>Из корня проекта укажите путь к скачанному плану или переместите его в корень. Используйте ту же исходную сцену и свободную папку назначения.</p>
+    <p id="sourceGuide"></p>
+    <code class="example" id="buildCode"></code>
+    <div class="inlineActions"><button class="edge" id="copyBuild"><svg><use href="#i-copy"/></svg>Копировать команду</button></div>
+    <h3>3. Проверьте выпуск</h3>
+    <p>Укажите папку, которую выбрали при сборке. Результат содержит сцену для игры и данные её поверхности.</p>
+    <code class="example" id="verifyCode">python scripts/asset-studio.py world verify "out/map"</code>
+    <div class="inlineActions"><button class="edge" id="copyVerify"><svg><use href="#i-copy"/></svg>Копировать проверку</button></div>
+    <p id="budgetGuide"></p>
+  </section>
 </dialog>
 <!--SCRIPTS-->
 </body>

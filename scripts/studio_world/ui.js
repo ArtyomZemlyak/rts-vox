@@ -108,6 +108,41 @@
     };
   }
 
+  const PLAN_FILE="world-plan.json", BUILD_LIMIT=8*1024*1024;
+  function buildCommand(p) {
+    const example=p.buildExample;
+    if (typeof example==="string" && example.includes("__PLAN__"))
+      return {text:example.replace("__PLAN__",PLAN_FILE),template:false};
+    return {text:'python scripts/asset-studio.py world build "world-plan.json" --scene "scene.ron" --out "out/map"',template:true};
+  }
+  const normal=s=>s.toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/,/g,".");
+  function matches(key,m,term) {
+    const text=normal([m.name,key,families[m.family]||""].join(" "));
+    return normal(term.trim()).split(/\s+/).every(word=>text.includes(word));
+  }
+  const dims=(m,k=1,turn=0) => {
+    const [x,y,z]=m.size;
+    return (turn%2 ? [z,y,x] : [x,y,z]).map(v=>metres(v*k)).join(" × ")+" м";
+  };
+  function cardText(m) {
+    const [base,suffix]=m.name.split(" · ",2);
+    const h=metres(m.size[1])+" м", type=families[m.family]||"Элемент";
+    // A short collection label and a long descriptive subtitle trade places.
+    if (suffix && suffix.length>2*base.length && !/\d/.test(suffix))
+      return [suffix[0].toLocaleUpperCase("ru")+suffix.slice(1),base+" · "+h];
+    return [base,suffix || type+" · "+h];
+  }
+  function pathLength(points) {
+    let length=0;
+    for (let i=1;i<points.length;++i) length+=dist(points[i-1],points[i]);
+    return length;
+  }
+  // Ideal parabolic trough with round ends. Bends, shore variation and
+  // the packed water boxes on the final terrain change the real cost.
+  const waterEstimate=(r,d,length)=>(Math.PI*r*r/2+4*r*length/3)*d/1000;
+  const cubic=new Intl.NumberFormat("ru-RU",{maximumFractionDigits:3});
+  const volume=n=>cubic.format(n)+" м³";
+
   function mount({canvas,bridge,project:p}) {
     const el = id => document.getElementById(id);
     const make = (tag,cls="",text="") => {
@@ -139,7 +174,7 @@
     function notify(message,error=false,command="") {
       clearTimeout(timer);
       el("message").textContent=String(message);
-      el("command").hidden=!command;
+      el("downloadTools").hidden=el("command").hidden=!command;
       el("command").textContent=command;
       el("notice").classList.toggle("error",error);
       el("notice").hidden=false;
@@ -147,7 +182,7 @@
     }
     function report(e) { notify(e?.message || String(e),true); }
     el("dismiss").onclick=() => { el("notice").hidden=true; };
-    let log;
+    let log, fileAction="План и сборка";
     try { log=history(p,bridge); } catch (e) { report(e); throw e; }
     el("name").textContent=p.name;
     el("name").title=p.name;
@@ -169,7 +204,7 @@
     const settings={};
     for (const k of Object.keys(names)) {
       settings[k]={
-        radius:water(k)?40 : k==="forest"?160 : 120,
+        radius:water(k)?Math.max(40,p.cell) : k==="forest"?160 : 120,
         strength:k==="forest"?36 : k==="grass"?70 : k==="smooth"?50 : 100,
         delta:Math.min(water(k)?7:10,maxY(p)),level:Math.max(1,Math.round(maxY(p)/2)),auto:true
       };
@@ -183,7 +218,7 @@
     const value = () => settings[kind];
     const label = () => kind==="place" ? p.models[single()]?.name || "Установка" :
       kind==="paint" ? p.materials.find(m=>m.id===material)?.name || names.paint : names[kind];
-    const dims = (m,k=1) => m.size.map(v=>metres(v*k)).join(" × ")+" м";
+    let lastLevel=null;
     const showHint = s => write(el("hint"),s);
     const attached=() => !!draft || !!gesture;
     const modes = tools.map(([key,title],i)=>{
@@ -200,12 +235,15 @@
       el("save").disabled=el("open").disabled=editing;
       el("export").disabled=busy || editing;
       el("dirty").hidden=!log.dirty;
-      write(el("usage"),"Действия  "+log.current.length+" / "+LIMIT);
+      el("save").classList.toggle("pending",log.dirty);
+      write(el("usage"),"Правки  "+log.current.length+" / "+LIMIT);
+      write(el("fileStatus"),busy ? "Сборка…" : log.dirty ? "Не сохранено" : fileAction);
+      measurement();
       el("draft").hidden=!draft;
       if (draft) {
         const pts=draft.points;
-        const length=pts.slice(1).reduce((n,pt,i)=>n+dist(pt,pts[i]),0);
-        write(el("length"),"Река · "+pts.length+" т. · "+metres(length)+" м");
+        const length=pathLength(pts);
+        write(el("length"),pts.length<2 ? "Укажите вторую точку" : "Река · "+pts.length+" т. · "+metres(length)+" м");
         el("finish").disabled=pts.length<2;
       }
     }
@@ -221,6 +259,7 @@
       on(el("pan"),pan);
       canvas.classList.toggle("hand",pan||space);
       write(el("active"),label());
+      el("draw").title=label()+" · правка карты · V";
       tip=toolHint();
       showHint(tip);
     }
@@ -230,6 +269,7 @@
       const i=tools.findIndex(v=>v[0]===key);
       if (i<0 || modes[i].disabled) return;
       if (el("workspace").classList.contains("folded")) fold();
+      lastLevel=null;
       group=key;
       kind=chosen || choices[key] || tools[i][2][0];
       choices[key]=kind;
@@ -258,6 +298,47 @@
       if (entries.some(([,m])=>m.family===key)) family.add(new Option(title,key));
     }
     family.onchange=search.oninput=fillLibrary;
+    const cardTip=el("cardTip");
+    let hoverDelay;
+    function hideTip() {
+      clearTimeout(hoverDelay);
+      cardTip.hidden=true;
+    }
+    function cardHelp(button,m,paint) {
+      button.removeAttribute("title"); // one tooltip for both keyboard and pointer
+      function show() {
+        hideTip();
+        if (!button.isConnected || sheet.open) return;
+        const rect=button.getBoundingClientRect();
+        const panel=el("panel").getBoundingClientRect();
+        write(cardTip.firstElementChild,m.name);
+        write(cardTip.lastElementChild,paint ? "Покрытие грунта" : "X × Y × Z   ·   "+dims(m));
+        cardTip.hidden=false;
+        cardTip.style.left=Math.max(8,Math.min(panel.right+8,window.innerWidth-cardTip.offsetWidth-8))+"px";
+        cardTip.style.top=clamp(rect.top,8,window.innerHeight-cardTip.offsetHeight-8)+"px";
+      }
+      button.onpointerenter=e=>{
+        hideTip();
+        if (e.pointerType!=="touch") hoverDelay=setTimeout(show,320);
+      };
+      button.onfocus=()=>{
+        if(button.matches(":focus-visible")) requestAnimationFrame(()=>{
+          if (button===document.activeElement && button.matches(":focus-visible")) show();
+        });
+      };
+      button.onpointerleave=button.onblur=hideTip;
+    }
+    library.addEventListener("scroll",hideTip);
+    el("panel").addEventListener("scroll",hideTip);
+    window.addEventListener("resize",hideTip);
+    window.addEventListener("blur",hideTip);
+    el("compact").onclick=()=>{
+      hideTip();
+      const compact=library.classList.toggle("compact");
+      on(el("compact"),compact);
+      el("compact").title=compact?"Вернуть плитки":"Компактный список";
+      library.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest"});
+    };
     const pending=new WeakMap();
     function thumbnail(pic) {
       const item=pending.get(pic);
@@ -283,22 +364,33 @@
           }
         },{root:library,rootMargin:"110px"}) : null;
     function fillLibrary() {
+      hideTip();
       observer?.disconnect();
       library.replaceChildren();
       const paint=kind==="paint";
       const show=group==="kit" || group==="forest" || paint;
-      library.hidden=el("count").hidden=!show;
+      library.hidden=el("compact").hidden=el("count").hidden=!show;
       if (!show) return;
-      const term=search.value.trim().toLocaleLowerCase("ru");
+      const term=search.value.trim();
       const rows=paint ? p.materials.map(m=>[m.id,m]) : group==="forest" ? trees :
-        entries.filter(([,m])=>(!family.value || m.family===family.value) &&
-          (!term || m.name.toLocaleLowerCase("ru").includes(term)));
-      write(el("count"),String(rows.length));
-      if (!rows.length) library.append(make("p","","Нет совпадений. Смените категорию или очистите поиск."));
+        entries.filter(([key,m])=>(!family.value || m.family===family.value) &&
+          (!term || matches(key,m,term)));
+      const filtered=group==="kit" && (term || family.value);
+      write(el("count"),rows.length+(filtered ? " / "+entries.length : ""));
+      if (!rows.length) {
+        const reset=button("Очистить фильтры",()=>{
+          search.value=family.value="";
+          fillLibrary();
+          search.focus();
+        },null,"Очистить фильтры");
+        reset.className="edge";
+        library.append(make("p","","Нет совпадений"),reset);
+      }
       const list=document.createDocumentFragment();
       for (const [key,m] of rows) {
         const caption=paint ? m.name : m.name+" · "+dims(m);
         const b=button(caption,()=>{
+          hideTip();
           if (gesture) return;
           if (paint) material=key;
           else if (group==="forest") tree=key;
@@ -316,8 +408,10 @@
         const pic=make("span","art");
         const fallback={tree:"tree",rock:"terrain",plant:"grass",bank:"water",wall:"wall"};
         pic.append(icon(paint ? "paint" : fallback[m.family] || "cube"));
-        b.append(pic,make("span","label",m.name));
-        if (!paint) b.append(make("small","",(families[m.family] || "Элемент")+" · "+metres(m.size[1])+" м"));
+        const [title,detail]=paint ? [m.name] : cardText(m);
+        b.append(pic,make("span","label",title));
+        if (detail) b.append(make("small","",detail));
+        cardHelp(b,m,paint);
         list.append(b);
         pending.set(pic,{key,def:m,paint});
         if (observer) observer.observe(pic); else thumbnail(pic);
@@ -348,6 +442,7 @@
       const change=n=>{
         if (Number.isFinite(n)) opt[key]=clamp(Math.round(n),lo,hi);
         sync();
+        measurement();
         preview();
       };
       range.oninput=()=>change(range.valueAsNumber);
@@ -373,7 +468,7 @@
     }
     function placement() {
       const m=p.models[single()];
-      summary(m.name,dims(m,scale));
+      summary(m.name,"X × Y × Z · "+dims(m,scale,yaw));
       const sizes=row("Размер");
       for (let k=1;k<=3;k++) {
         const b=button("Размер ×"+k,()=>resize(k),null,"×"+k);
@@ -384,6 +479,31 @@
       const left=button("Повернуть на −90° · Shift R",()=>rotate(-1),"turn");
       left.firstChild.classList.add("flip");
       turns.append(left,make("output","",yaw*90+"°"),button("Повернуть на +90° · R",()=>rotate(1),"turn"));
+    }
+    function measurement() {
+      if (!adjustable(kind)) return;
+      const opt=value(), c=gesture?.command;
+      const level=opt.auto ? draft?.first ?? c?.level ?? lastLevel : opt.level;
+      const wet=water(kind);
+      let text=level==null ? "Укажите высоту первым щелчком" :
+        (wet?"Вода":"Площадка")+" · Y "+metres(level)+" м";
+      if (wet && level!=null) text+=" · дно "+metres(level-opt.delta)+" м";
+      const warning=wet && level!=null && (level<=opt.delta || level>p.size[1]-3);
+      const result=el("levelGuide");
+      result.classList.toggle("warn",warning);
+      write(result,text);
+      if (wet) {
+        const length=pathLength(draft?.points ?? c?.points ?? []);
+        const estimate=waterEstimate(opt.radius,opt.delta,length);
+        const width="Ширина ≈ "+metres(opt.radius*2)+" м";
+        write(el("estimate"),width+" · ≈ "+volume(estimate));
+        const issue=el("levelWarning");
+        const message=p.interpolated===false ? "Для воды нужна непрерывная поверхность." :
+          warning ? "Дно должно быть выше нуля. Оставьте 0,2 м для берега сверху." :
+          estimate>p.waterBudget/1000 ? "Оценка выше исходного лимита воды." : "";
+        issue.hidden=!message;
+        write(issue,message);
+      }
     }
     function properties() {
       props.replaceChildren();
@@ -397,7 +517,7 @@
       }
       if (kind==="forest") summary(p.models[tree].name,"Кисть леса");
       if (kind==="paint") props.append(make("h3","",label()));
-      metric("radius","Радиус",1,radiusMax(kind),"м");
+      metric("radius","Радиус",water(kind)?p.cell:1,radiusMax(kind),"м");
       if (kind==="raise" || kind==="lower" || water(kind)) {
         metric("delta",water(kind) ? "Глубина" : "Шаг высоты",1,maxY(p),"м");
       }
@@ -411,15 +531,33 @@
         auto.checked=value().auto;
         auto.onchange=()=>{
           value().auto=auto.checked;
-          if (!auto.checked && draft) value().level=draft.first;
+          if (!auto.checked) value().level=draft?.first ?? lastLevel ?? value().level;
           properties();
           preview();
         };
         field.append(auto,document.createTextNode("Высота по первому клику"));
         props.append(field);
-        if (!auto.checked) metric("level",water(kind) ? "Уровень воды" : "Высота",1,maxY(p),"м");
+        if (!auto.checked) metric("level",water(kind) ? "Уровень воды" : "Высота Y",1,maxY(p),"м");
+        const measure=make("div","levels"), result=make("span");
+        result.id="levelGuide";
+        measure.append(result);
+        if (water(kind)) {
+          const estimate=make("span"), warning=make("span","warn");
+          estimate.id="estimate";
+          warning.id="levelWarning";
+          estimate.title="Приближённый объём одного мазка. Фактический объём зависит от берегов и рельефа.";
+          const paint=p.materials.find(m=>m.id===material);
+          measure.append(estimate,warning,make("span","","Берег · "+paint.name));
+        }
+        props.append(measure);
+        measurement();
+        const tip=kind==="river" ? "Щелчками проложите русло. Enter завершает, Backspace убирает точку." :
+          kind==="pond" ? "Щёлкните для пруда или протяните кисть. Грунт берега выберите в «Грунт»." :
+          "Сила 100 % задаёт ровную площадку. Снимите флажок для ввода Y в метрах.";
+        const guide=button("Рельеф и вода · F1",()=>help("riverGuide"),null,"Подробнее · F1");
+        guide.className="guide";
+        props.append(make("p","",tip),guide);
       }
-      if (kind==="river") props.append(make("p","","Задайте русло точками. Завершите двойным щелчком или клавишей Enter."));
       if (kind==="grass") {
         const wipe=button("Убрать траву кистью",()=>{
           value().strength=value().strength ? 0 : 70;
@@ -447,7 +585,7 @@
       if (gesture || kind==="erase") return;
       if (kind==="place") { resize(scale+direction); return; }
       const opt=value(), step=Math.max(1,Math.round(opt.radius*0.1));
-      opt.radius=clamp(opt.radius+direction*step,1,radiusMax(kind));
+      opt.radius=clamp(opt.radius+direction*step,water(kind)?p.cell:1,radiusMax(kind));
       properties();
       preview();
     }
@@ -491,6 +629,10 @@
     }
     function locate(q) {
       hovered=q;
+      if (adjustable(kind)) {
+        if (q && !draft && !gesture && !pan && !space && value().auto) lastLevel=level(q);
+        measurement();
+      }
       const coords=q ? "X "+metres(q.x)+"　 Z "+metres(q.z)+"　 Y "+metres(q.y)+" м" : "X —　 Z —　 Y —";
       write(el("coords"),coords);
       if (kind==="erase") {
@@ -568,6 +710,7 @@
       camera(()=>bridge.zoom(dy,...(pt || [canvas.clientWidth/2,canvas.clientHeight/2])));
     }
     function fold() {
+      hideTip();
       const folded=el("workspace").classList.toggle("folded");
       el("fold").setAttribute("aria-expanded",String(!folded));
       const name=folded?"Показать настройки":"Скрыть настройки";
@@ -608,8 +751,8 @@
         return;
       }
       const hit=pick(pt);
-      locate(hit);
       if (hit && g?.type==="stroke") appendStroke(g,hit,final);
+      locate(hit);
       preview();
     }
     function clearPending() {
@@ -715,27 +858,51 @@
     if (typeof ResizeObserver==="function") new ResizeObserver(()=>requestAnimationFrame(refreshCamera)).observe(canvas);
     else window.addEventListener("resize",refreshCamera);
 
-    const cli="python scripts/asset-studio.py world build ПЛАН --out out/map";
+    const cli=buildCommand(p);
+    el("buildCode").textContent=cli.text;
+    if (!cli.template && typeof p.verifyExample==="string" && p.verifyExample.trim())
+      el("verifyCode").textContent=p.verifyExample;
+    el("sourceGuide").textContent=cli.template ?
+      "Это пример. Замените scene.ron путём к исходной сцене. Если при открытии задавали --owners или --base, добавьте те же параметры с путями." :
+      "Команда учитывает источник этого проекта. Если загрузка получила другое имя, замените world-plan.json.";
+    const budgets=[];
+    if (Number.isSafeInteger(p.waterBudget)) budgets.push("вода "+volume(p.waterBudget/1000));
+    if (Number.isSafeInteger(p.blockBudget)) budgets.push("блоки "+p.blockBudget.toLocaleString("ru-RU"));
+    const capacity=budgets.length ? "Исходный запас карты · "+budgets.join(" · ")+". " : "";
+    el("budgetGuide").textContent=capacity+"Сборщик принимает JSON до 8 МиБ и до "+LIMIT+" правок.";
+    el("waterGuide").textContent=capacity+"Объём на панели оценивает одно русло без учёта изгибов и рельефа. Расчёт при завершении учитывает все правки. Материал берега задаёт выбор в разделе «Грунт».";
+    function locked() {
+      if (!attached()) return false;
+      notify(draft ? "Завершите реку по Enter или сбросьте по Esc." : "Завершите жест на карте.");
+      return true;
+    }
     function save() {
-      if (attached()) return;
+      if (locked()) return;
       try {
         const a=document.createElement("a");
         const file=new Blob([JSON.stringify(log.plan())+"\n"],{type:"application/json"});
         const url=URL.createObjectURL(file);
         a.href=url;
-        a.download="world-plan.json";
+        a.download=PLAN_FILE;
         document.body.append(a);
         try { a.click(); } finally {
           a.remove();
           setTimeout(()=>URL.revokeObjectURL(url),30000);
         }
         log.saved();
+        fileAction="План передан";
         present();
-        notify("План подготовлен. Команда сборки карты",false,cli);
+        const large=file.size>BUILD_LIMIT;
+        const size=Math.ceil(file.size/1024).toLocaleString("ru-RU")+" КиБ";
+        const note=large ? "Для сборки сократите план до 8 МиБ." :
+          cli.template ? "В примере замените scene.ron и добавьте --owners или --base, если задавали их." :
+          "Сборка из корня проекта";
+        notify("В загрузки браузера передан "+PLAN_FILE+" · "+size+
+          ". Проверьте имя. Перенесите JSON в корень проекта или укажите в команде путь к нему. "+note,large,cli.text);
       } catch(e) { report(e); }
     }
     function browse() {
-      if (!attached()) el("file").click();
+      if (!locked()) el("file").click();
     }
     let ticket=0;
     el("file").onchange=async e=>{
@@ -744,7 +911,7 @@
       if (!file) return;
       const id=++ticket;
       try {
-        if (file.size>16*1024*1024) throw Error("Размер плана превышает 16 МБ.");
+        if (file.size>16*1024*1024) throw Error("Для открытия нужен JSON до 16 МиБ. Сборщик принимает до 8 МиБ.");
         const raw=await file.text();
         if (ticket!==id || attached()) return;
         let data;
@@ -753,7 +920,10 @@
         validate(data,p);
         if (log.dirty && !window.confirm("Заменить несохранённые правки загружаемым планом?")) return;
         if (change(()=>log.open(data))) {
-          notify("План открыт · "+file.name);
+          fileAction="План открыт";
+          present();
+          const large=file.size>BUILD_LIMIT;
+          notify("План открыт · "+file.name+(large ? ". Сборщик принимает JSON до 8 МиБ. Скачайте компактный план и проверьте размер." : ""),large);
           refreshCamera();
         }
       } catch(e) { report(e); }
@@ -778,11 +948,45 @@
       };
     }
     const sheet=el("helpSheet");
-    function help() {
+    const chapters=Array.from(el("chapters").querySelectorAll("button"));
+    function help(page="keysGuide") {
       if (gesture) return;
-      sheet.showModal();
+      hideTip();
+      for (const b of chapters) {
+        const id=b.getAttribute("aria-controls");
+        el(id).hidden=page!==id;
+        on(b,page===id);
+      }
+      if (!sheet.open) sheet.showModal();
+      sheet.scrollTop=0;
     }
-    el("help").onclick=help;
+    for (const b of chapters) b.onclick=()=>help(b.getAttribute("aria-controls"));
+    function copy(id,output) {
+      const b=el(id), node=el(output);
+      const text=b.lastChild, caption=text.nodeValue;
+      let reset;
+      b.onclick=async()=>{
+        const command=node.textContent;
+        try {
+          await navigator.clipboard.writeText(command);
+          text.nodeValue="Скопировано";
+        } catch (_) {
+          // Local HTML may have no Clipboard API. Keep a selectable command.
+          const range=document.createRange(), selected=window.getSelection();
+          range.selectNodeContents(node);
+          selected.removeAllRanges();
+          selected.addRange(range);
+          text.nodeValue="Нажмите Ctrl + C";
+        }
+        clearTimeout(reset);
+        reset=setTimeout(()=>{text.nodeValue=caption;},2400);
+      };
+    }
+    copy("copyNotice","command");
+    copy("copyBuild","buildCode");
+    copy("copyVerify","verifyCode");
+    el("fileStatus").onclick=el("buildGuide").onclick=()=>help("filesGuide");
+    el("help").onclick=()=>help();
     el("closeHelp").onclick=()=>sheet.close();
     el("finish").onclick=finish;
     el("cancel").onclick=endDraft;
@@ -807,9 +1011,16 @@
       if (e.isComposing || sheet.open || e.altKey) return;
       const key=e.code, command=e.ctrlKey||e.metaKey;
       const editing=e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
+      if (key==="F1" && !command) {
+        e.preventDefault();
+        if (!e.repeat) help(adjustable(kind)?"riverGuide":"keysGuide");
+        return;
+      }
       if (key==="Escape") {
+        hideTip();
         if (gesture) cancelGesture();
         else if (draft) endDraft();
+        else if (e.target===search && search.value) { search.value=""; fillLibrary(); }
         else if (editing) e.target.blur();
         else if (!el("notice").hidden) el("notice").hidden=true;
         else hand(false);
@@ -833,7 +1044,10 @@
       let run;
       if (key==="Space" && (pointer || !(e.target instanceof HTMLButtonElement))) {
         run=()=>{ space=true; mode(); preview(); };
-      } else if (key==="F1") run=help;
+      } else if (key==="Slash" && entries.length) run=()=>{
+        choose("kit");
+        if (!draft) { search.focus(); search.select(); }
+      };
       else if (key==="KeyH") run=()=>hand(true);
       else if (key==="KeyV") run=()=>hand(false);
       else if (key==="KeyR") run=()=>rotate(e.shiftKey?-1:1);
@@ -861,6 +1075,6 @@
     updateScale();
     return {plan:log.plan};
   }
-  if (typeof module==="object" && module.exports) module.exports={history,validate,validCommand,maxY};
+  if (typeof module==="object" && module.exports) module.exports={history,validate,validCommand,maxY,buildCommand,cardText,matches,dims,waterEstimate,pathLength};
   else root.StudioWorldUI={mount};
 })(typeof window==="object" ? window : globalThis);
