@@ -34,6 +34,9 @@ pub struct ToolState {
     pub drag_cursor: Option<[i32; 2]>,
     pub hover_xz: Option<[i32; 2]>,
     pub selected_region: Option<u16>,
+    // The same selected probe and cuts survive both pages of a short dock.
+    pub(crate) compact_beacon: Option<(u64, u16)>,
+    pub(crate) beacon_card: bool,
     last_generation: Option<u64>,
     cached_bounds: Option<([i32; 2], [i32; 2], u64)>,
     cached_survey: GeologicalSurvey,
@@ -80,6 +83,9 @@ enum RegionButton {
     UpgradeBeaconT2,
     PulseBeacon,
     RemoveBeacon,
+    ShowProfile,
+    ShowBeacon,
+    CloseProfile,
     FocusCamera,
     CloseCard,
 }
@@ -134,7 +140,7 @@ pub(super) fn install_panel(app: &mut App) {
                     .run_if(frontend::in_session)
                     .after(panel::actions)
                     .before(workbench::input),
-                refresh_ui.after(ui_snapshot::publish),
+                refresh_ui.after(ui_snapshot::publish).after(scope::refresh),
             ),
         );
 }
@@ -423,6 +429,7 @@ fn setup_ui(
                         RegionButton::SetMode(MiningMode::OreOnly),
                         None,
                     );
+                    spawn_text_button(row, &data, "Разрез · PgDn", RegionButton::ShowProfile, None);
                 });
 
                 // Delivery target cycle button (`Сдача: Авто / Гребень / Погрузчик`)
@@ -484,7 +491,7 @@ fn setup_ui(
                         None,
                     );
                     spawn_text_button(row, &data, "Импульс", RegionButton::PulseBeacon, None);
-                    spawn_text_button(row, &data, "Снять", RegionButton::RemoveBeacon, None);
+                    spawn_text_button(row, &data, "Снять маяк", RegionButton::RemoveBeacon, None);
                 });
             });
 
@@ -590,6 +597,24 @@ fn setup_ui(
                 }
             });
         });
+}
+
+/// Shares the scope's existing guide row, without taking pixels from the plots.
+pub(crate) fn profile_navigation(parent: &mut ChildSpawnerCommands, font: &TextFont) {
+    parent.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(10),
+            bottom: px(2),
+            height: px(22),
+            column_gap: px(4),
+            ..default()
+        },
+        Pickable::IGNORE,
+    )).with_children(|row| {
+        spawn_small_button(row, font, "К маяку · Backspace", RegionButton::ShowBeacon);
+        spawn_small_button(row, font, "Закрыть ×", RegionButton::CloseProfile);
+    });
 }
 
 fn spawn_small_button(
@@ -1250,13 +1275,20 @@ fn handle_ui_and_world_input(
                     scene.notice = format!("Сейсмомаяк #{:02} снят", sel + 1);
                 }
             }
-            RegionButton::CloseCard => {
+            RegionButton::ShowProfile | RegionButton::ShowBeacon => {
+                state.beacon_card = btn == RegionButton::ShowBeacon;
+                mouse.clear_just_pressed(MouseButton::Left);
+                return;
+            }
+            RegionButton::CloseCard | RegionButton::CloseProfile => {
                 if state.active_tool {
                     state.cancel_tool();
                 } else if geo.placing_beacon {
                     geo.cancel_placing();
                 } else if geo.selected_beacon.is_some() {
                     geo.selected_beacon = None;
+                    mouse.clear_just_pressed(MouseButton::Left);
+                    return;
                 } else {
                     state.selected_region = None;
                 }
@@ -1281,11 +1313,22 @@ fn handle_ui_and_world_input(
     if !state.active_tool && !geo.placing_beacon && geo.selected_beacon.is_some()
         && !overrides.as_ref().is_some_and(|o| o.open)
         && !pilot.as_ref().is_some_and(|p| p.active())
-        && scopes.iter().any(|root| root.display != Display::None)
     {
         let shortcuts = hotkeys_ok && !ctrl && !keys.pressed(KeyCode::AltLeft)
             && !keys.pressed(KeyCode::AltRight);
-        scope::input(&mut geo, &mut keys, shortcuts, &charts, &controls);
+        let visible = scopes.iter().any(|root| root.display != Display::None);
+        let single = state.compact_beacon == geo.selected_beacon.map(|id| (scene.generation, id));
+        if single && visible && shortcuts && keys.just_pressed(KeyCode::Backspace) {
+            keys.clear_just_pressed(KeyCode::Backspace);
+            state.beacon_card = true;
+            return;
+        }
+        if visible {
+            scope::input(&mut geo, &mut keys, shortcuts, &charts, &controls);
+        } else if single && shortcuts && scope::step_depth(&mut geo, &mut keys) {
+            // Hidden chart interactions must not override the new keyboard cut.
+            state.beacon_card = false;
+        }
     }
     if (state.active_tool || geo.placing_beacon || geo.selected_beacon.is_some())
         && keys.just_pressed(KeyCode::Tab)
@@ -2206,7 +2249,11 @@ fn refresh_ui(
                 .is_some_and(|u| u.status.alive && scene.sim.allied(id))
         });
     let want_dock_bottom = px(dock_bottom_px(compact_dock, unit_inspector_shown));
-    let want_dock_gap = px(if compact_dock { 4.0 } else { 6.0 });
+    // The launcher row is empty on the full-size profile page. Do not charge
+    // its gap against the 252 px available between header and radar at 540p.
+    let want_dock_gap = px(if state.compact_beacon.is_some() && !state.beacon_card {
+        0.0
+    } else if compact_dock { 4.0 } else { 6.0 });
 
     for mut node in &mut dock_q {
         let visible = shown && !overrides.as_ref().is_some_and(|o| o.open);
@@ -2323,6 +2370,8 @@ fn refresh_ui(
             .cloned()
     };
     let beacon_inspect = !state.active_tool && !geo.placing_beacon && selected_beacon.is_some();
+    let single = selected_beacon.is_some_and(|b| state.compact_beacon == Some((scene.generation, b.id)));
+    let profile = single && !state.beacon_card;
     let card_visible =
         state.active_tool || geo.placing_beacon || selected_beacon.is_some() || selected_reg.is_some();
     let card_accent = if state.active_tool || geo.placing_beacon || selected_beacon.is_some() {
@@ -2358,7 +2407,7 @@ fn refresh_ui(
     };
     let want_card_gap = px(if compact_dock { 3.0 } else { 5.0 });
     for (mut node, mut border, mut bg) in &mut card_q {
-        let want = if card_visible { Display::Flex } else { Display::None };
+        let want = if card_visible && !profile { Display::Flex } else { Display::None };
         if node.display != want {
             node.display = want;
         }
@@ -2424,10 +2473,12 @@ fn refresh_ui(
 
     for (&btn, &interaction, mut node, mut bg, mut border) in &mut btn_q {
         let (visible, active) = match btn {
-            RegionButton::ToggleTool => (true, state.active_tool),
-            RegionButton::ToggleBeacon => (true, geo.placing_beacon || beacon_inspect),
+            RegionButton::ShowProfile => (single && !profile, false),
+            RegionButton::ShowBeacon | RegionButton::CloseProfile => (profile, false),
+            RegionButton::ToggleTool => (!profile, state.active_tool),
+            RegionButton::ToggleBeacon => (!profile, geo.placing_beacon || beacon_inspect),
             RegionButton::SelectChip(idx) => (
-                idx < regs.len(),
+                !profile && idx < regs.len(),
                 regs.get(idx).is_some_and(|r| {
                     !state.active_tool
                         && !geo.placing_beacon

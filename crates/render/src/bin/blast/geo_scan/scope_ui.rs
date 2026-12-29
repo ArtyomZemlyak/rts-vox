@@ -320,12 +320,13 @@ pub(crate) fn build(parent: &mut ChildSpawnerCommands, data: &TextFont) {
                 theme::INSTRUMENT,
                 Some(Label::Guide),
             );
+            mining_regions::profile_navigation(scope, data);
         });
 }
 
 pub(crate) fn subtitle(b: &GeoBeacon) -> String {
     format!(
-        "Радиус {} м   ·   Помехи после {} м   ·   Оценка всей зоны",
+        "Радиус {} м · Помехи после {} м · × скрывает карточку",
         b.radius_cells / 10,
         b.clear_radius_f as i32 / 10
     )
@@ -456,7 +457,7 @@ fn layout(viewport: Vec2, drawer: bool, queue_height: f32) -> Option<(PositionTy
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn refresh(
     geo: Res<GeoScanState>,
-    mining: Res<mining_regions::ToolState>,
+    mut mining: ResMut<mining_regions::ToolState>,
     scene: Res<Scene>,
     panel: Option<Res<panel::Panel>>,
     scale: Option<Res<UiScale>>,
@@ -472,7 +473,7 @@ pub(crate) fn refresh(
     )>,
     mut labels: Query<(&Label, &mut Text, &mut TextColor)>,
     mut images: ResMut<Assets<Image>>,
-    mut stamp: Local<Option<(Stamp, Option<Hover>)>>,
+    mut stamp: Local<Option<(Stamp, Option<Hover>, bool)>>,
 ) {
     let Ok(mut root) = roots.single_mut() else {
         return;
@@ -490,17 +491,26 @@ pub(crate) fn refresh(
         .map(|node| node.size().y * node.inverse_scale_factor())
         .fold(0., f32::max);
     let place = layout(viewport, panel.is_some_and(|p| p.drawer != 0), queue_height);
-    let (Some(b), Some((position, left, bottom))) = (active, place) else {
+    // When a second column cannot fit, swap with the left inspector in its
+    // existing dock. Keep the chart at full resolution and the probe in view.
+    let single = place.is_none();
+    let compact_beacon = active.filter(|_| single).map(|b| (scene.generation, b.id));
+    if mining.compact_beacon != compact_beacon {
+        mining.compact_beacon = compact_beacon;
+        mining.beacon_card = false;
+    }
+    let Some(b) = active.filter(|_| !single || !mining.beacon_card) else {
         if root.display != Display::None {
             root.display = Display::None;
         }
         return;
     };
-    if root.display != Display::Flex
+    let (position, left, bottom) = place.unwrap_or((PositionType::Relative, Val::Auto, Val::Auto));
+    let moved = root.display != Display::Flex
         || root.position_type != position
         || root.left != left
-        || root.bottom != bottom
-    {
+        || root.bottom != bottom;
+    if moved {
         root.display = Display::Flex;
         root.position_type = position;
         root.left = left;
@@ -540,10 +550,10 @@ pub(crate) fn refresh(
     let sample = charts
         .iter()
         .find_map(|(&chart, _, cursor)| hover(view, chart, cursor));
-    if *stamp == Some((next, sample)) {
+    if !moved && *stamp == Some((next, sample, single)) {
         return;
     }
-    let redraw = stamp.is_none_or(|(previous, _)| previous != next);
+    let redraw = stamp.is_none_or(|(previous, _, _)| previous != next);
     if redraw {
         for (&chart, mut node, _) in &mut charts {
             let image = plot::render(view, chart);
@@ -556,9 +566,16 @@ pub(crate) fn refresh(
             }
         }
     }
-    *stamp = Some((next, sample));
+    *stamp = Some((next, sample, single));
     for (&tag, mut text, mut color) in &mut labels {
         let (value, ink) = match tag {
+            Label::Guide if single => match sample {
+                Some(Hover::Outside) => ("Нет данных".into(), theme::MUTED),
+                Some(Hover::Sample(i, _)) if view.visible(i).is_some_and(|c| c.dist > view.clear) =>
+                    ("Помехи".into(), theme::AMBER),
+                Some(_) => ("ЛКМ — взять пробу".into(), theme::TEXT),
+                None => ("Проба · PgUp/PgDn".into(), theme::INSTRUMENT),
+            },
             Label::Guide => guide(view, sample),
             _ if redraw => readout(view, tag),
             _ => continue,

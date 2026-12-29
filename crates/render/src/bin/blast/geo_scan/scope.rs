@@ -7,7 +7,7 @@ use bevy::ui::RelativeCursorPosition;
 mod plot;
 #[path = "scope_ui.rs"]
 mod ui;
-pub(super) use ui::refresh;
+pub(crate) use ui::refresh;
 pub(crate) use ui::{build, card_width, subtitle, Scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -262,6 +262,22 @@ pub(crate) enum Control {
     Peak,
 }
 
+pub(crate) fn step_depth(geo: &mut GeoScanState, keys: &mut ButtonInput<KeyCode>) -> bool {
+    let mut stepped = false;
+    for (key, step) in [(KeyCode::PageUp, -1), (KeyCode::PageDown, 1)] {
+        if !keys.just_pressed(key) {
+            continue;
+        }
+        let Some(b) = geo.beacons.iter_mut().find(|b| Some(b.id) == geo.selected_beacon) else {
+            return false;
+        };
+        b.scope.slice = b.scope.slice.step(step);
+        keys.clear_just_pressed(key);
+        stepped = true;
+    }
+    stepped
+}
+
 pub(crate) fn input(
     geo: &mut GeoScanState,
     keys: &mut ButtonInput<KeyCode>,
@@ -269,6 +285,9 @@ pub(crate) fn input(
     charts: &Query<(&Chart, &Interaction, &RelativeCursorPosition)>,
     controls: &Query<(&Control, &Interaction), Changed<Interaction>>,
 ) {
+    if shortcuts {
+        step_depth(geo, keys);
+    }
     let Some(b) = geo
         .beacons
         .iter_mut()
@@ -276,14 +295,6 @@ pub(crate) fn input(
     else {
         return;
     };
-    if shortcuts {
-        for (key, step) in [(KeyCode::PageUp, -1), (KeyCode::PageDown, 1)] {
-            if keys.just_pressed(key) {
-                b.scope.slice = b.scope.slice.step(step);
-                keys.clear_just_pressed(key);
-            }
-        }
-    }
     for (control, interaction) in controls {
         if *interaction != Interaction::Pressed {
             continue;

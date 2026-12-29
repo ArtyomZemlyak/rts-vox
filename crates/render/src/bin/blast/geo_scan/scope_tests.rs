@@ -182,8 +182,7 @@ fn short_viewports_keep_both_instruments_clear_of_radar_header_and_drawer() {
     }
 }
 
-#[test]
-fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera() {
+fn scan_app() -> App {
     use modding::range::RangeBlock;
     let mut layout =
         RangeLayout::from_ron(include_str!("../../../../../../data/fixture-drive.ron")).unwrap();
@@ -219,6 +218,12 @@ fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera()
     app.world_mut().spawn(Camera2d);
     mining_regions::install_panel(&mut app);
     install_probe(&mut app);
+    app
+}
+
+#[test]
+fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera() {
+    let mut app = scan_app();
     app.update();
     let scene = app.world().resource::<Scene>();
     let camera = (scene.view, app.world().resource::<Workshop>().zoom);
@@ -329,6 +334,97 @@ fn real_scan_links_card_clicks_cut_filter_and_excavation_without_moving_camera()
         readout(View::new(probe), Label::Bed(0)).0,
         "Пластов не видно"
     );
+}
+
+#[test]
+fn compact_probe_keeps_real_cuts_and_returns_to_beacon_without_removing_it() {
+    fn window(w: u32, h: u32) -> Window {
+        Window {
+            resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.),
+            focused: true,
+            ..default()
+        }
+    }
+    fn click(app: &mut App, caption: &str) {
+        let world = app.world_mut();
+        let button = world.query::<(&Text, &ChildOf)>().iter(world)
+            .find_map(|(text, parent)| (text.0 == caption).then_some(parent.parent()))
+            .unwrap_or_else(|| panic!("missing button {caption}"));
+        let mut at = Some(button);
+        while let Some(id) = at {
+            assert_ne!(world.get::<Node>(id).unwrap().display, Display::None, "{caption}");
+            at = world.get::<ChildOf>(id).map(ChildOf::parent);
+        }
+        world.entity_mut(button).insert(Interaction::Pressed);
+        app.update();
+        app.world_mut().entity_mut(button).insert(Interaction::None);
+    }
+    fn key(app: &mut App, key: KeyCode) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset(key);
+        keys.press(key);
+        app.update();
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(key));
+    }
+    fn placement(app: &mut App) -> (Display, PositionType) {
+        let w = app.world_mut();
+        let root = w.query_filtered::<&Node, With<Scope>>().single(w).unwrap();
+        (root.display, root.position_type)
+    }
+    let mut app = scan_app();
+    let screen = app.world_mut().spawn(window(960, 540)).id();
+    let queue = app.world_mut().spawn((
+        construction::production_hud::Root,
+        ComputedNode { size: Vec2::new(269., 140.), inverse_scale_factor: 1., ..default() },
+    )).id();
+    app.update();
+    assert_eq!(placement(&mut app), (Display::Flex, PositionType::Relative));
+    let id = app.world().resource::<GeoScanState>().selected_beacon.unwrap();
+    let world = app.world_mut();
+    let plan = world.query::<(Entity, &Chart)>().iter(world)
+        .find_map(|(id, chart)| matches!(chart, Chart::Plan).then_some(id)).unwrap();
+    world.entity_mut(plan).insert((
+        Interaction::Pressed,
+        RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
+    ));
+    app.update();
+    app.world_mut().entity_mut(plan).insert(Interaction::Hovered);
+    key(&mut app, KeyCode::PageDown);
+    assert_eq!(app.world().resource::<GeoScanState>().selected().unwrap().scope.slice, Slice::Top);
+    click(&mut app, "К маяку · Backspace");
+    assert_eq!(placement(&mut app).0, Display::None);
+    key(&mut app, KeyCode::PageDown);
+    assert_eq!(placement(&mut app).0, Display::Flex);
+    let probe = app.world().resource::<GeoScanState>().selected().unwrap();
+    assert_eq!(probe.scope.manual, Some([0, 0]));
+    assert_eq!(probe.scope.slice, Slice::Mid);
+    app.world_mut().despawn(queue);
+    app.world_mut().resource_mut::<panel::Panel>().drawer = 5;
+    app.update();
+    key(&mut app, KeyCode::Backspace);
+    assert_eq!(placement(&mut app).0, Display::None);
+    click(&mut app, "Разрез · PgDn");
+    assert_eq!(placement(&mut app).0, Display::Flex);
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(app.world().resource::<GeoScanState>().selected().unwrap().scope.slice, Slice::Top);
+    click(&mut app, "Закрыть ×");
+    let geo = app.world().resource::<GeoScanState>();
+    assert!(geo.selected_beacon.is_none() && geo.beacons.len() == 1);
+    app.world_mut().resource_mut::<GeoScanState>().selected_beacon = Some(id);
+    for (w, h, position) in [(1280, 720, PositionType::Absolute), (1920, 1080, PositionType::Relative)] {
+        app.world_mut().entity_mut(screen).insert(window(w, h));
+        app.update();
+        assert_eq!(placement(&mut app), (Display::Flex, position));
+        assert!(app.world().resource::<mining_regions::ToolState>().compact_beacon.is_none());
+    }
+    assert_eq!(app.world().resource::<Assets<Image>>().len(), 2);
+    click(&mut app, "×");
+    let geo = app.world().resource::<GeoScanState>();
+    assert!(geo.selected_beacon.is_none() && geo.beacons.len() == 1);
+    app.world_mut().resource_mut::<GeoScanState>().selected_beacon = Some(id);
+    app.update();
+    click(&mut app, "Снять маяк");
+    assert!(app.world().resource::<GeoScanState>().beacons.is_empty());
 }
 
 #[test]
