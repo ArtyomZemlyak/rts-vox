@@ -83,6 +83,19 @@ struct Dome {
     altitude: f32,
 }
 
+/// Colour separation in incident radiance, shared by glossy and diffuse
+/// responses. Keep the direct beam, its halo and the overcast deck separate.
+fn open_sky_rgb(light: Vec3, height: f32, blue: f32, dusk: f32, halo: f32) -> Vec3 {
+    let daylight = Vec3::new(0.52, 1.035, 1.61);
+    let twilight = Vec3::new(0.48, 1.07, 1.72);
+    let shift = light * daylight.lerp(twilight, dusk);
+    let y = Vec3::new(0.2126, 0.7152, 0.0722);
+    let balanced = shift * (light.dot(y) / shift.dot(y).max(1e-8));
+    let clear = blue.max(0.);
+    let gain = (1. - 0.94 * halo) * (0.44 + 0.56 * smooth(0.07, 0.62, height));
+    light.lerp(balanced, gain * (1. - 0.48 * clear * clear))
+}
+
 impl Dome {
     fn new(sun: Vec3) -> Self {
         Self {
@@ -116,7 +129,9 @@ impl Dome {
             self.dusk * (1. - blue.clamp(0., 1.)),
         );
         let haze = rd.dot(self.sun).clamp(0., 1.).powi(16);
-        sky * tint * (1.92 - 0.79 * self.dusk) + Vec3::new(1.6, 0.58, 0.17) * self.dusk * haze
+        let value = sky * tint * (1.92 - 0.79 * self.dusk)
+            + Vec3::new(1.6, 0.58, 0.17) * self.dusk * haze;
+        open_sky_rgb(value, rd.y, blue, self.dusk, haze)
     }
 
     // Irradiance / pi on an unobstructed horizontal receiver. Equal-area
@@ -648,7 +663,7 @@ impl Plugin for RangeProbeGpuPlugin {
             .world_mut()
             .resource_mut::<Assets<Shader>>()
             .add(Shader::from_wgsl(
-                include_str!("range_probe.wgsl"),
+                render::gas::world_shader_source("range_probe.wgsl", include_str!("range_probe.wgsl")),
                 "render/src/bin/blast/range_probe.wgsl",
             ));
         let enabled = RangeProbeGpuEnabled::pending();
@@ -1016,10 +1031,35 @@ mod tests {
     }
 
     #[test]
+    fn incident_colour_retains_photometric_energy_and_the_solar_aureole() {
+        let y = Vec3::new(0.2126, 0.7152, 0.0722);
+        assert_eq!(open_sky_rgb(Vec3::ZERO, 1., 0., 0., 0.), Vec3::ZERO);
+        for el in [0.448_f32, 0.245] {
+            let dome = Dome::new(-Vec3::from(render::look::sun_dir_at(el, -0.75)));
+            for c in [Vec3::ONE, Vec3::new(0.4, 0.6, 1.3), Vec3::new(8., 3., 1.)] {
+                let cold = open_sky_rgb(c, 1., 0.2, dome.dusk, 0.);
+                let halo = open_sky_rgb(c, 1., 0.2, dome.dusk, 1.);
+                assert!(cold.z > c.z && cold.x < c.x);
+                assert!(halo.distance(c) < 0.07 * cold.distance(c));
+                assert!((y.dot(cold) - y.dot(c)).abs() < 2e-6);
+                assert!((y.dot(halo) - y.dot(c)).abs() < 2e-6);
+            }
+            let old_y = if el > 0.3 { 0.6882 } else { 0.3957 };
+            assert!((y.dot(dome.up()) - old_y).abs() < 0.01);
+        }
+        // The standalone compute shader has no terrain bindings.
+        fn transform(src: &str) -> &str {
+            src.split_once("fn open_sky_rgb").unwrap().1.split_once("\n}").unwrap().0
+        }
+        assert_eq!(transform(include_str!("range_probe.wgsl")),
+            transform(include_str!("../../world_irradiance.wgsl")));
+    }
+
+    #[test]
     fn cosine_integral_follows_the_palette_and_cube_is_finite() {
         for (mood, elevation, azimuth, expected) in [
-            (Mood::Golden, 0.448, -1.18, Vec3::new(0.558, 0.686, 1.022)),
-            (Mood::Dusk, 0.245, -0.75, Vec3::new(0.386, 0.381, 0.582)),
+            (Mood::Golden, 0.448, -1.18, Vec3::new(0.425, 0.698, 1.361)),
+            (Mood::Dusk, 0.245, -0.75, Vec3::new(0.282, 0.389, 0.800)),
         ] {
             let sky = Dome::new(-Vec3::from(render::look::sun_dir_at(elevation, azimuth)));
             assert!(
@@ -1192,7 +1232,9 @@ mod tests {
                     dusk * (1.0 - blue.clamp(0.0, 1.0)),
                 );
                 let haze = rd.dot(sun).clamp(0.0, 1.0).powi(16);
-                sky * tint * (1.92 - 0.79 * dusk) + Vec3::new(1.6, 0.58, 0.17) * dusk * haze
+                let value = sky * tint * (1.92 - 0.79 * dusk)
+                    + Vec3::new(1.6, 0.58, 0.17) * dusk * haze;
+                open_sky_rgb(value, rd.y, blue, dusk, haze)
             };
             if d.y < 0.0 {
                 let ground = terrain(d, sun, u.transmitted.truncate(), u.sky_up.truncate());

@@ -283,7 +283,8 @@ fn pt_ground(m: u32, pos: vec3<f32>, n: vec3<f32>, distance_dm: f32) -> PtSurfac
     }
     let influence = max(max(road, shore), max(apron, max(rock, max(forest, grass))));
     scan = mix(scan, biome_scan, trust * (0.50 + 0.50 * influence));
-    return PtSurface(min(scan.rgb, vec3(0.96)), scan.w, 0., vec3(0.));
+    let hue = valley_pigment(scan.rgb, field, plant, biome, land, succession, rock, trust * field_weight);
+    return PtSurface(hue, scan.w, 0., vec3(0.));
 }
 
 fn pt_mesh(ro: vec3<f32>, rd: vec3<f32>, reach: f32, shadow: bool) -> PtHit {

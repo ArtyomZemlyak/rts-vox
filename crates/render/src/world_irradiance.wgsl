@@ -172,3 +172,40 @@ fn probe_fresnel(f0:vec3<f32>,nv:f32,perceptual:f32)->vec3<f32> {
     let spec=saturate(dot(f0,vec3(50.*.33)));
     return clamp(f0*scale+vec3(spec*bias),vec3(0.),vec3(1.));
 }
+
+// Clear-sky light is cooler out of the solar aureole. Preserve each ray's
+// luminance before the diffuse and glossy filters. No offsets at black.
+fn open_sky_rgb(light: vec3<f32>, height: f32, blue: f32, dusk: f32, halo: f32) -> vec3<f32> {
+    let daylight = vec3<f32>(0.52, 1.035, 1.61);
+    let twilight = vec3<f32>(0.48, 1.07, 1.72);
+    let shift = light * mix(daylight, twilight, dusk);
+    let y = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let balanced = shift * (dot(light, y) / max(dot(shift, y), 1e-8));
+    let clear = max(blue, 0.0);
+    let gain = (1.0 - 0.94 * halo) * (0.44 + 0.56 * smoothstep(0.07, 0.62, height));
+    return mix(light, balanced, gain * (1.0 - 0.48 * clear * clear));
+}
+
+// Plant communities and mineral veins are terrain-locked. The same
+// pigment reaches the camera and a neighbour receiving indirect light.
+fn valley_pigment(rgb: vec3<f32>, field: vec4<f32>, plant: vec4<f32>,
+    biome: vec4<f32>, land: vec4<f32>, guild: vec4<f32>,
+    stone: f32, permeability: f32) -> vec3<f32> {
+    let wet = smoothstep(0.24, 0.78, 0.66 * plant.b + 0.37 * field.z + 0.23 * biome.w);
+    let verdure = smoothstep(0.27, 0.78, plant.r + 0.29 * wet);
+    let seep = max(guild.g, wet * (0.33 + 0.67 * verdure));
+    let woodland = max(guild.r, smoothstep(0.12, 0.72, biome.x));
+    // Blue-grey sage, olive in new growth and gold on the dry lee.
+    let straw = mix(vec3(0.97, 1.02, 1.13), vec3(1.15, 1.07, 0.71), verdure);
+    let herbs = mix(straw, vec3(0.51, 1.21, 0.73), seep);
+    let wax = mix(herbs, vec3(0.59, 1.11, 1.25), guild.a);
+    let humus = mix(wax, vec3(0.74, 0.94, 0.79), woodland);
+    // Cool newly exposed stone, rusty edges and pale shingle at the toe.
+    let rind = smoothstep(0.16, 0.71, land.w + 0.26 * biome.y);
+    let rock = mix(vec3(0.82, 1.01, 1.23), vec3(1.19, 0.93, 0.77), rind);
+    let pigment = mix(mix(humus, rock, stone), vec3(0.81, 1.04, 1.19), guild.b);
+    let y = vec3(0.2126, 0.7152, 0.0722);
+    let dyed = rgb * pigment;
+    let balanced = dyed * clamp(dot(rgb, y) / max(1e-7, dot(dyed, y)), 0.82, 1.24);
+    return min(vec3(0.96), mix(rgb, balanced, clamp(permeability, 0., 1.)));
+}

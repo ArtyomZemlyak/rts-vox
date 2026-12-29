@@ -3054,6 +3054,8 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
     s.f0=mix(s.f0,0.0204,film);
     s.film=film;
     s.normal=safe_direction(mix(s.normal,vec3(0.0,1.0,0.0),film*0.92));
+    let porous=in_play*(1.-drive)*(1.-film)*(1.-.85*shore)*(1.-.87*mud);
+    s.albedo=valley_pigment(s.albedo,field,plant,biome,land,succession,rock,porous);
     let undergrowth=1.-.34*biome.x-.14*talus;
     let shade=select(mix(1.,.71+.29*plant.w,1.-film),1.-.55*base_ao,transfer);
     s.ao*=shade*undergrowth;
@@ -3705,7 +3707,11 @@ fn terrain_pbr_specular(
         let f_sun=pbr.f0+(1.0-pbr.f0)*pow(1.0-vh,5.0);
         let vis_smith=0.5/(nl*sqrt(nv*nv*(1.0-a2)+a2)+nv*sqrt(nl*nl*(1.0-a2)+a2));
         solar_f=f_sun;
-        let brdf=min(d_ggx*vis_smith*f_sun,2.6);
+        // Smooth rain films return a fraction of the solar image within
+        // porous mud. Retain the contrast of exposed grains and wet ruts.
+        let raw_brdf=d_ggx*vis_smith*f_sun;
+        let slick=smoothstep(.48,.96,pbr.film);
+        let brdf=mix(min(raw_brdf,2.6),raw_brdf/(1.+6.8*raw_brdf),slick);
         spec_out+=solar*(brdf*nl*shadow_vis);
     }
 
@@ -5928,7 +5934,8 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     let dusk=1.0-smoothstep(0.16,0.37,sun.y);
     let tint=mix(vec3(1.08,1.04,1.0),vec3(1.42,0.76,0.57),dusk*(1.0-saturate(blue)));
     let haze=pow(saturate(dot(rd,sun)),16.0);
-    let air=sky*tint*mix(1.92,1.13,dusk)+vec3(1.6,0.58,0.17)*dusk*haze;
+    let hdr_sky=sky*tint*mix(1.92,1.13,dusk)+vec3(1.6,0.58,0.17)*dusk*haze;
+    let air=open_sky_rgb(hdr_sky,rd.y,blue,dusk,haze);
     let disc=smoothstep(0.9988,0.99997,dot(rd,sun));
     // The projected plain below the horizon converges to this same
     // radiance. Match its tangent to the panorama even at high altitudes.

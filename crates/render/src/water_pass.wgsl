@@ -200,7 +200,8 @@ fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
     let dusk=1.0-smoothstep(0.16,0.37,sun.y);
     let tint=mix(vec3(1.08,1.04,1.0),vec3(1.42,0.76,0.57),dusk*(1.0-saturate(blue)));
     let haze=pow(saturate(dot(rd,sun)),16.0);
-    let air=sky*tint*mix(1.92,1.13,dusk)+vec3(1.6,0.58,0.17)*dusk*haze;
+    let hdr_sky=sky*tint*mix(1.92,1.13,dusk)+vec3(1.6,0.58,0.17)*dusk*haze;
+    let air=open_sky_rgb(hdr_sky,rd.y,blue,dusk,haze);
     let disc=smoothstep(0.9988,0.99997,dot(rd,sun));
     let tangent=horizon_sky_radiance(rd,sun,p.sun.w);
     return mix(tangent,mix(air,max(atmosphere,air),disc),smoothstep(0.0,0.094,rd.y));

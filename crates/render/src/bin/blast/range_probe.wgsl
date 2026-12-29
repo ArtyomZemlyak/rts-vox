@@ -63,6 +63,19 @@ fn eval_sky_sh(n: vec3<f32>) -> vec3<f32> {
     return max(vec3<f32>(r, g, b), vec3<f32>(0.0));
 }
 
+// Clear-sky light is cooler out of the solar aureole. Preserve each ray's
+// luminance before the diffuse and glossy filters. No offsets at black.
+fn open_sky_rgb(light: vec3<f32>, height: f32, blue: f32, dusk: f32, halo: f32) -> vec3<f32> {
+    let daylight = vec3<f32>(0.52, 1.035, 1.61);
+    let twilight = vec3<f32>(0.48, 1.07, 1.72);
+    let shift = light * mix(daylight, twilight, dusk);
+    let y = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let balanced = shift * (dot(light, y) / max(dot(shift, y), 1e-8));
+    let clear = max(blue, 0.0);
+    let gain = (1.0 - 0.94 * halo) * (0.44 + 0.56 * smoothstep(0.07, 0.62, height));
+    return mix(light, balanced, gain * (1.0 - 0.48 * clear * clear));
+}
+
 fn dome_upper(rd: vec3<f32>) -> vec3<f32> {
     let sun = u.sun.xyz;
     let azimuth = atan2(rd.x * sun.z - rd.z * sun.x, rd.x * sun.x + rd.z * sun.z);
@@ -92,7 +105,8 @@ fn dome_upper(rd: vec3<f32>) -> vec3<f32> {
     let c4 = c2 * c2;
     let c8 = c4 * c4;
     let haze = c8 * c8;
-    return sky * tint * (1.92 - 0.79 * dusk) + vec3<f32>(1.6, 0.58, 0.17) * dusk * haze;
+    let light_rgb = sky * tint * (1.92 - 0.79 * dusk) + vec3<f32>(1.6, 0.58, 0.17) * dusk * haze;
+    return open_sky_rgb(light_rgb, rd.y, blue, dusk, haze);
 }
 
 fn clear_horizon(d: vec3<f32>) -> vec3<f32> {
