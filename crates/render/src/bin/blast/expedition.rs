@@ -24,7 +24,7 @@ enum Stage {
     Approach,
     Deploy,
     Defend,
-    Contested(usize),
+    Contested { intruder: usize, ordered: bool },
     Return,
     Victory,
     Defeat(Loss),
@@ -35,7 +35,7 @@ impl Stage {
         match self {
             Self::Ready => "Начать",
             Self::Assault(..) => "Штурм",
-            Self::Contested(_) => "Отбить",
+            Self::Contested { .. } => "Отбить",
             Self::Approach => "Бурить",
             Self::Deploy | Self::Defend => "Стоп",
             Self::Return => "На базу",
@@ -47,7 +47,7 @@ impl Stage {
             Self::Ready | Self::Assault(..) => "1/3   ПРОРЫВ",
             Self::Approach | Self::Deploy => "2/3   К СКВАЖИНЕ",
             Self::Defend => "2/3   БУРЕНИЕ",
-            Self::Contested(_) => "2/3   БУР ОСТАНОВЛЕН",
+            Self::Contested { .. } => "2/3   ВРАГ У СКВАЖИНЫ",
             Self::Return => "3/3   ДОСТАВКА",
             Self::Victory => "ПОБЕДА",
             Self::Defeat(_) => "ПОРАЖЕНИЕ",
@@ -61,7 +61,8 @@ impl Stage {
             Self::Approach => "Путь открыт. «Бурить» отправит краулер к скважине.\nПодведите эскорт и прикройте его от контратак.".into(),
             Self::Deploy => "Краулер идёт к жиле и развернёт бур сам.\nВыберите «Эскорт» и укажите позицию обороны ПКМ.".into(),
             Self::Defend => "Держите врага за янтарным кольцом.\nОтвод краулера приостановит бурение.".into(),
-            Self::Contested(_) => "Враг в кольце. «Отбить» направит эскорт в атаку.\nПосле зачистки бур продолжит работу, если приказ активен.".into(),
+            Self::Contested { ordered: true, .. } => "«Отбить» отправит эскорт к врагу в кольце.\nПриказ на бурение сохранён. Очистите кольцо.".into(),
+            Self::Contested { ordered: false, .. } => "«Отбить» отправит эскорт к врагу в кольце.\nПосле зачистки нажмите «Бурить».".into(),
             Self::Return => "Керн «Янтарь» на борту. Доведите краулер до базы.\n«На базу» отправит его в кольцо приёмки.".into(),
             Self::Victory => "Краулер вернулся. Уникальный керн «Янтарь» доставлен.".into(),
             Self::Defeat(reason) => match reason {
@@ -116,7 +117,10 @@ impl Report {
                 if let Some(id) = now.next_guard {
                     Stage::Assault(id, now.guards)
                 } else if let Some(id) = now.intruder {
-                    Stage::Contested(id)
+                    Stage::Contested {
+                        intruder: id,
+                        ordered: now.ordered,
+                    }
                 } else if !now.ordered {
                     Stage::Approach
                 } else if !now.cutting {
@@ -131,7 +135,7 @@ impl Report {
             [x, z]
         };
         let goal = match stage {
-            Stage::Assault(id, _) | Stage::Contested(id) => at(id),
+            Stage::Assault(id, _) | Stage::Contested { intruder: id, .. } => at(id),
             Stage::Return | Stage::Victory => at(m.base),
             _ => m.site,
         };
@@ -163,18 +167,31 @@ impl Report {
     }
 
     fn telemetry(self, paused: bool) -> String {
-        let state = if paused { "ПАУЗА   ·   " } else { "" };
         match self.stage {
             Stage::Victory | Stage::Defeat(_) => "R — повторить     F10 — главное меню".into(),
-            Stage::Return => format!("{state}До базы {} м    ·    Груз на борту", self.metres),
-            Stage::Defend | Stage::Contested(_) => {
+            Stage::Return if paused => {
+                format!("ПАУЗА · До базы {} м · Пробел — продолжить", self.metres)
+            }
+            Stage::Return => format!("До базы {} м    ·    Груз на борту", self.metres),
+            Stage::Defend | Stage::Contested { .. } => {
+                if paused {
+                    let next = self
+                        .next
+                        .map(|s| format!(" · через {}", clock(s)))
+                        .unwrap_or_default();
+                    return format!(
+                        "ПАУЗА · Волна {}/{}{next} · Пробел — продолжить",
+                        self.waves, self.total_waves
+                    );
+                }
                 let next = self
                     .next
                     .map(|s| format!("    ·    Следующая через {}", clock(s)))
                     .unwrap_or_default();
-                format!("{state}Волна {} / {}{next}", self.waves, self.total_waves)
+                format!("Волна {} / {}{next}", self.waves, self.total_waves)
             }
-            _ => format!("{state}До цели {} м    ·    Пробел — пауза", self.metres),
+            _ if paused => format!("ПАУЗА · До цели {} м · Пробел — продолжить", self.metres),
+            _ => format!("До цели {} м    ·    Пробел — пауза", self.metres),
         }
     }
 }
@@ -231,7 +248,7 @@ pub fn dispatch(
         Dispatch::Task => {
             let sent = match report.stage {
                 Stage::Ready => scene.sim.start_battle().is_ok(),
-                Stage::Assault(id, _) | Stage::Contested(id) => {
+                Stage::Assault(id, _) | Stage::Contested { intruder: id, .. } => {
                     edit.select_battle_group(&scene.sim, &escorts, false);
                     if escorts.is_empty() {
                         scene.notice = "Эскорта нет. Отведите краулер из зоны обстрела.".into();
@@ -480,7 +497,7 @@ pub fn refresh(
     for (role, mut text, mut colour) in &mut labels {
         let next = match role {
             Label::Heading => {
-                let ink = if matches!(r.stage, Stage::Contested(_) | Stage::Defeat(_)) {
+                let ink = if matches!(r.stage, Stage::Contested { .. } | Stage::Defeat(_)) {
                     theme::DANGER_TEXT
                 } else {
                     theme::AMBER
@@ -499,7 +516,7 @@ pub fn refresh(
                 anchor.map_or("", |(_, arrow)| arrow),
                 match r.stage {
                     Stage::Assault(..) => "ТУРЕЛЬ",
-                    Stage::Contested(_) => "ПРОРЫВ",
+                    Stage::Contested { .. } => "ВРАГ",
                     Stage::Return => "БАЗА",
                     _ => "СКВАЖИНА",
                 }
@@ -535,7 +552,13 @@ mod tests {
             (Stage::Assault(9, 3), "Штурм"),
             (Stage::Approach, "Бурить"),
             (Stage::Defend, "Стоп"),
-            (Stage::Contested(12), "Отбить"),
+            (
+                Stage::Contested {
+                    intruder: 12,
+                    ordered: false,
+                },
+                "Отбить",
+            ),
             (Stage::Return, "На базу"),
             (Stage::Victory, "Повторить"),
             (Stage::Defeat(Loss::Drive), "Повторить"),
@@ -543,6 +566,13 @@ mod tests {
             assert_eq!(stage.task(), task);
             assert!(!stage.hint(true).is_empty());
         }
+        let threat = |ordered| Stage::Contested {
+            intruder: 12,
+            ordered,
+        };
+        assert!(threat(false).hint(true).contains("«Бурить»"));
+        assert!(threat(true).hint(true).contains("сохранён"));
+        assert_eq!(threat(true).task(), "Отбить");
     }
 
     #[test]
@@ -583,7 +613,9 @@ mod tests {
         let mut rows = world.query::<(&Label, &Text)>();
         assert!(rows
             .iter(world)
-            .any(|(role, label)| matches!(role, Label::Telemetry) && label.0.contains("ПАУЗА")));
+            .any(|(role, label)| matches!(role, Label::Telemetry)
+                && label.0.contains("ПАУЗА")
+                && label.0.contains("продолжить")));
         assert!(rows
             .iter(world)
             .any(|(role, label)| matches!(role, Label::Timer) && label.0 == "01:00"));

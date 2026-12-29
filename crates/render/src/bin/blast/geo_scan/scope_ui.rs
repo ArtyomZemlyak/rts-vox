@@ -18,9 +18,72 @@ pub(crate) struct Scope;
 #[derive(Component, Clone, Copy)]
 pub(crate) enum Label {
     Tab(Control),
+    Guide,
     Probe,
     Tick(i32),
     Bed(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hover {
+    Outside,
+    Sample(usize, Slice),
+}
+
+// The same pick as a click, including clipping and partial pulse coverage.
+// Hover never moves the pinned probe or requests a new field scan.
+fn hover(view: View, chart: Chart, cursor: &RelativeCursorPosition) -> Option<Hover> {
+    cursor
+        .cursor_over()
+        .then(|| match view.pick(chart, cursor) {
+            Some((i, slice)) => Hover::Sample(i, slice),
+            None => Hover::Outside,
+        })
+}
+
+fn guide(view: View, hover: Option<Hover>) -> (String, Color) {
+    let (i, slice) = match hover {
+        None => {
+            return (
+                "ЛКМ на плане — проба   ·   ЛКМ на разрезе или PgUp / PgDn — срез".into(),
+                theme::INSTRUMENT,
+            )
+        }
+        Some(Hover::Outside) => {
+            return (
+                "Нет данных. Наведите на просканированную область".into(),
+                theme::MUTED,
+            )
+        }
+        Some(Hover::Sample(i, slice)) => (i, slice),
+    };
+    let Some(col) = view.visible(i) else {
+        return ("Нет данных".into(), theme::MUTED);
+    };
+    if col.dist > view.clear {
+        return (
+            "Помехи. Для точной пробы поставьте зонд ближе".into(),
+            theme::AMBER,
+        );
+    }
+    let stratum = view
+        .beds(i, *col)
+        .find(|(_, bed)| slice.includes(view.grid.layers(col.surface, *bed)));
+    let Some((mat, bed)) = stratum else {
+        let level = tab(view, Control::Filter(slice));
+        return (
+            format!("{level}   ·   Нет сигнала   ·   ЛКМ — выбрать пробу"),
+            theme::INSTRUMENT,
+        );
+    };
+    let depth = bed_depth(view, *col, bed);
+    (
+        format!(
+            "{}   {depth}   ·   ЛКМ — выбрать пробу",
+            stratum_short_name_ru(mat)
+        ),
+        stratum_color(mat),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,11 +314,11 @@ pub(crate) fn build(parent: &mut ChildSpawnerCommands, data: &TextFont) {
             text(
                 scope,
                 data,
-                "ЛКМ на плане — проба    ·    Разрез или PgUp / PgDn — срез",
+                "",
                 12.,
                 16.,
                 theme::INSTRUMENT,
-                None,
+                Some(Label::Guide),
             );
         });
 }
@@ -353,19 +416,23 @@ fn readout(view: View, label: Label) -> (String, Color) {
             theme::MUTED,
         );
     };
-    let from = col.surface - bed.y_hi;
-    let to = col.surface - bed.y_lo;
-    let depth = if view.calibrated && !fringe {
-        format!("~{:.1}–{:.1} м", from as f32 * 0.1, to as f32 * 0.1).replace('.', ",")
-    } else {
-        view.grid.level(from).name().to_lowercase()
-    };
+    let depth = bed_depth(view, *col, bed);
     let ink = if view.slice.includes(view.grid.layers(col.surface, bed)) {
         stratum_color(mat)
     } else {
         theme::MUTED
     };
     (format!("{}   {depth}", stratum_short_name_ru(mat)), ink)
+}
+
+fn bed_depth(view: View, col: Column, bed: BandSpan) -> String {
+    let from = col.surface - bed.y_hi;
+    let to = col.surface - bed.y_lo;
+    if view.calibrated && col.dist <= view.clear {
+        format!("~{:.1}–{:.1} м", from as f32 * 0.1, to as f32 * 0.1).replace('.', ",")
+    } else {
+        view.grid.level(from).name().to_lowercase()
+    }
 }
 
 fn layout(viewport: Vec2, drawer: bool, queue_height: f32) -> Option<(PositionType, Val, Val)> {
@@ -396,7 +463,7 @@ pub(crate) fn refresh(
     windows: Query<&Window>,
     queues: Query<&ComputedNode, With<construction::production_hud::Root>>,
     mut roots: Query<&mut Node, With<Scope>>,
-    mut charts: Query<(&Chart, &mut ImageNode)>,
+    mut charts: Query<(&Chart, &mut ImageNode, &RelativeCursorPosition)>,
     mut buttons: Query<(
         &Control,
         &Interaction,
@@ -405,7 +472,7 @@ pub(crate) fn refresh(
     )>,
     mut labels: Query<(&Label, &mut Text, &mut TextColor)>,
     mut images: ResMut<Assets<Image>>,
-    mut stamp: Local<Option<Stamp>>,
+    mut stamp: Local<Option<(Stamp, Option<Hover>)>>,
 ) {
     let Ok(mut root) = roots.single_mut() else {
         return;
@@ -470,22 +537,32 @@ pub(crate) fn refresh(
         slice: view.slice,
         focus: view.focus,
     };
-    if *stamp == Some(next) {
+    let sample = charts
+        .iter()
+        .find_map(|(&chart, _, cursor)| hover(view, chart, cursor));
+    if *stamp == Some((next, sample)) {
         return;
     }
-    for (&chart, mut node) in &mut charts {
-        let image = plot::render(view, chart);
-        // ImageNode defaults to Bevy's shared transparent texture. Never
-        // overwrite that built-in when publishing the first pair of charts.
-        if stamp.is_some() && images.contains(&node.image) {
-            *images.get_mut(&node.image).unwrap() = image;
-        } else {
-            node.image = images.add(image);
+    let redraw = stamp.is_none_or(|(previous, _)| previous != next);
+    if redraw {
+        for (&chart, mut node, _) in &mut charts {
+            let image = plot::render(view, chart);
+            // ImageNode defaults to Bevy's shared transparent texture. Never
+            // overwrite that built-in when publishing the first pair of charts.
+            if stamp.is_some() && images.contains(&node.image) {
+                *images.get_mut(&node.image).unwrap() = image;
+            } else {
+                node.image = images.add(image);
+            }
         }
     }
-    *stamp = Some(next);
+    *stamp = Some((next, sample));
     for (&tag, mut text, mut color) in &mut labels {
-        let (value, ink) = readout(view, tag);
+        let (value, ink) = match tag {
+            Label::Guide => guide(view, sample),
+            _ if redraw => readout(view, tag),
+            _ => continue,
+        };
         if text.0 != value {
             text.0 = value;
         }

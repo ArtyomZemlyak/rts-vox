@@ -15,8 +15,27 @@ pub(super) enum Tool {
     Remove,
     Route {
         train: u16,
-        append: bool,
+        stop: Option<Stop>,
     },
+}
+
+// Command::AppendRailStop uses its own wire codes, distinct from WaitMode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(super) enum Stop {
+    Pause = 0,
+    Load = 1,
+    Unload = 2,
+}
+
+impl Stop {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pause => "Пауза",
+            Self::Load => "Погрузка",
+            Self::Unload => "Выгрузка",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,8 +88,12 @@ pub(super) fn instruction(p: &RailPlanner) -> &'static str {
         Tool::Remove => "ЛКМ по свободному пути — снести всю ветку",
         Tool::Crossing => "ЛКМ по пути — установить переезд",
         Tool::Switch => "ЛКМ по развилке — перевести стрелку",
-        Tool::Route { append: false, .. } => "ЛКМ по пути — отправить состав к этой точке",
-        Tool::Route { append: true, .. } => "ЛКМ по пути — добавить челночную остановку",
+        Tool::Route { stop, .. } => match stop {
+            None => "ЛКМ по пути — заменить маршрут одним рейсом",
+            Some(Stop::Pause) => "ЛКМ по пути — добавить короткую паузу в цикл",
+            Some(Stop::Load) => "ЛКМ по пути — ждать загрузки всех вагонов",
+            Some(Stop::Unload) => "ЛКМ по пути — ждать разгрузки всех вагонов",
+        },
         Tool::Track => match p.waypoints.len() {
             0 if p.end.is_some() => "Новая ветка — ЛКМ. От конца пути — «Продолжить»",
             0 => "ЛКМ по земле или рельсам — начало пути",
@@ -179,19 +202,78 @@ fn highlight(sim: &BlastRange, p: &mut RailPlanner) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RouteInfo {
+    lanes: u8,
+    cargo: bool,
+    derailed: bool,
+}
+
+fn route_info(sim: &BlastRange, train: u16) -> Option<RouteInfo> {
+    let (lanes, state, cargo) = if let Some(net) = &sim.rails {
+        let t = net
+            .trains
+            .get(usize::from(train))?
+            .as_ref()
+            .filter(|t| t.allied)?;
+        (t.lanes, t.state, t.cars.iter().any(|c| c.cargo.is_some()))
+    } else {
+        let frame = sim.published_rail.as_ref()?;
+        let t = frame.trains.iter().find(|t| t.id == train && t.allied)?;
+        let cargo = t.car_units.iter().any(|&uid| {
+            sim.units.get(uid).is_some_and(|u| {
+                u.status.alive
+                    && matches!(u.kind, RangeUnitKind::RailWagon | RangeUnitKind::RailBorer)
+            })
+        });
+        (t.lanes, t.state, cargo)
+    };
+    Some(RouteInfo {
+        lanes,
+        cargo,
+        derailed: matches!(state, TrainState::Derailing | TrainState::DerailSettled),
+    })
+}
+
+fn route_issue(
+    info: Option<RouteInfo>,
+    stop: Option<Stop>,
+    hit: Option<Target>,
+) -> Option<&'static str> {
+    let Some(info) = info else {
+        return Some("Состав недоступен. Выберите другой");
+    };
+    if info.derailed {
+        Some("Состав сошёл с рельсов. Выберите другой")
+    } else if !info.cargo && matches!(stop, Some(Stop::Load | Stop::Unload)) {
+        Some("Нет грузового вагона. Выберите паузу")
+    } else if hit.is_some_and(|t| t.lanes < info.lanes) {
+        Some("Узкий путь. Выберите ветку шириной с состав")
+    } else {
+        None
+    }
+}
+
 fn send_train(
     sim: &mut BlastRange,
     train: u16,
-    target_edge: u16,
-    target_s: i32,
-    append: bool,
+    hit: Target,
+    stop: Option<Stop>,
 ) -> Result<String, &'static str> {
-    let command = if append {
+    if let Some(reason) = route_issue(route_info(sim, train), stop, Some(hit)) {
+        return Err(reason);
+    }
+    let Target {
+        id: target_edge,
+        s: target_s,
+        ..
+    } = hit;
+    let command = if let Some(mode) = stop {
         Command::AppendRailStop {
             train,
             edge: target_edge,
             s: target_s,
-            action: 0,
+            action: mode as u8,
         }
     } else {
         Command::DispatchTrain {
@@ -201,10 +283,11 @@ fn send_train(
         }
     };
     if !sim.execute_command(command).accepted() {
-        Err("Нет маршрута. Проверьте стыки, ширину и целостность пути")
-    } else if append {
+        Err("Нет маршрута. Проверьте стыки и состояние пути")
+    } else if let Some(mode) = stop {
         Ok(format!(
-            "Состав {train} · добавлена остановка на ветке {target_edge}"
+            "Состав {train} · {} · ветка {target_edge}",
+            mode.label()
         ))
     } else {
         Ok(format!("Состав {train} следует к ветке {target_edge}"))
@@ -217,15 +300,17 @@ pub(super) fn dispatch(
     p: [i32; 3],
     append: bool,
 ) -> Option<String> {
-    let (edge, s) = nearest_track_edge_s(sim, p, 96)?;
-    Some(send_train(sim, train, edge, s, append).unwrap_or_else(String::from))
+    let stop = append.then_some(Stop::Pause);
+    let hit = target(sim, Tool::Route { train, stop }, Some(p))?;
+    Some(send_train(sim, train, hit, stop).unwrap_or_else(String::from))
 }
 
 fn service(sim: &mut BlastRange, tool: Tool, hit: Option<Target>) -> Result<String, &'static str> {
-    let Target { id: edge, s, .. } = hit.ok_or("Наведите курсор на свой путь или стрелку")?;
-    if let Tool::Route { train, append } = tool {
-        return send_train(sim, train, edge, s, append);
+    let hit = hit.ok_or("Наведите курсор на свой путь или стрелку")?;
+    if let Tool::Route { train, stop } = tool {
+        return send_train(sim, train, hit, stop);
     }
+    let Target { id: edge, s, .. } = hit;
     if tool == Tool::Switch {
         let out = sim.execute_command(Command::ToggleRailSwitch {
             node: edge,
@@ -385,7 +470,11 @@ pub(super) fn plan(
         if !done {
             p.hover = hover;
             let hit = target(&scene.sim, p.tool, hover);
-            let changed = hit.map(|t| (t.id, t.lanes)) != p.target.map(|t| (t.id, t.lanes));
+            let changed = if route || p.tool == Tool::Crossing {
+                hit != p.target
+            } else {
+                hit.map(|t| (t.id, t.lanes)) != p.target.map(|t| (t.id, t.lanes))
+            };
             if changed {
                 p.message = None;
             }
@@ -548,9 +637,9 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
             Tool::Remove => "СНОС ВЕТКИ".into(),
             Tool::Crossing => "ПЕРЕЕЗД".into(),
             Tool::Switch => "СТРЕЛКА".into(),
-            Tool::Route { train, append } => format!(
+            Tool::Route { train, stop } => format!(
                 "СОСТАВ {train}  /  {}",
-                if append {
+                if stop.is_some() {
                     "НОВАЯ ОСТАНОВКА"
                 } else {
                     "ОТПРАВЛЕНИЕ"
@@ -670,6 +759,43 @@ fn planning(p: &RailPlanner, held: Option<u64>) -> Sheet {
     view
 }
 
+/// Reuse the planner's buttons and hit island. Picking a mode only changes
+/// the cursor until a valid track is clicked, even if the train has moved.
+fn route_sheet(p: &RailPlanner, train: u16, stop: Option<Stop>, info: Option<RouteInfo>) -> Sheet {
+    let mut view = planning(p, None);
+    let cargo = info.is_some_and(|t| t.cargo);
+    if stop.is_some() {
+        view.items[0].clear();
+        for mode in [Stop::Pause, Stop::Load, Stop::Unload] {
+            view.add(
+                0,
+                mode.label(),
+                Act::Tool(Tool::Route {
+                    train,
+                    stop: Some(mode),
+                }),
+                stop == Some(mode),
+                mode != Stop::Pause && !cargo,
+            );
+        }
+        view.add(0, "Отмена", Act::Undo, false, false);
+    }
+    if let Some(reason) = route_issue(info, stop, p.target) {
+        view.detail = reason.into();
+        view.alert = true;
+    } else if p.message.is_none() && p.target.is_none() {
+        view.detail = match stop {
+            Some(Stop::Pause) if !cargo => "Для погрузки и выгрузки нужен грузовой вагон",
+            Some(Stop::Pause) => "Выберите режим остановки и точку на пути",
+            Some(Stop::Load) => "Все вагоны должны быть в зоне погрузки",
+            Some(Stop::Unload) => "Все вагоны должны быть в зоне выгрузки",
+            None => "ПКМ или Esc — отменить выбор цели",
+        }
+        .into();
+    }
+    view
+}
+
 fn depot_sheet(p: &RailPlanner, sim: &BlastRange, id: usize) -> Sheet {
     let mut view = Sheet::default();
     view.add(0, "Путь J", Act::Open, false, false);
@@ -744,8 +870,8 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
         TrainState::Moving => "В пути. Для сцепки остановите составы рядом",
         TrainState::WaitingSignal => "Ожидание сигнала. Проверьте свободный путь",
         TrainState::Boring => "Идёт проходка тоннеля",
-        TrainState::Loading => "Идёт погрузка",
-        TrainState::Unloading => "Идёт выгрузка",
+        TrainState::Loading => "Ждёт полной загрузки. Проверьте погрузчик",
+        TrainState::Unloading => "Ждёт полной выгрузки. Проверьте погрузчик",
         TrainState::Bracing => "Состав на опорах",
         TrainState::Derailing | TrainState::DerailSettled => "Сход с рельсов. Проверьте путь",
         TrainState::Idle => "Сцепка двух стоящих рядом составов · K",
@@ -755,10 +881,7 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
     view.add(
         0,
         "Отправить",
-        Act::Tool(Tool::Route {
-            train,
-            append: false,
-        }),
+        Act::Tool(Tool::Route { train, stop: None }),
         true,
         false,
     );
@@ -767,7 +890,7 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
         "+ остановка",
         Act::Tool(Tool::Route {
             train,
-            append: true,
+            stop: Some(Stop::Pause),
         }),
         false,
         false,
@@ -802,6 +925,9 @@ fn selection(
     held: Option<u64>,
 ) -> Option<Sheet> {
     if p.active {
+        if let Tool::Route { train, stop } = p.tool {
+            return Some(route_sheet(p, train, stop, route_info(sim, train)));
+        }
         return Some(planning(p, held));
     }
     let selected = edit
@@ -1429,7 +1555,7 @@ mod tests {
     }
 
     // A flat 64 m field exercises the real command path without a full map.
-    fn scene() -> Scene {
+    fn scene(with_track: bool) -> Scene {
         use modding::range::{RangeLayout, RangeUnitDef};
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../../data/range-cover.ron")).unwrap();
@@ -1442,6 +1568,14 @@ mod tests {
         layout.course = None;
         layout.battle = true;
         layout.endless_battle = true;
+        if with_track {
+            layout.rails.push(modding::rail::RangeRailLine {
+                waypoints: vec![[96, 16, 304], [512, 16, 304]],
+                lanes: 1,
+                allied: true,
+                prebuilt: true,
+            });
+        }
         layout.units = [(true, [100, 16, 100]), (false, [540, 16, 540])]
             .into_iter()
             .map(|(allied, at)| RangeUnitDef {
@@ -1471,9 +1605,162 @@ mod tests {
     }
 
     #[test]
+    fn rail_ui_stop_choices_explain_missing_cargo_and_narrow_track() {
+        let stop = Some(Stop::Pause);
+        let p = RailPlanner {
+            active: true,
+            tool: Tool::Route { train: 3, stop },
+            ..default()
+        };
+        let info = RouteInfo {
+            lanes: 2,
+            cargo: false,
+            derailed: false,
+        };
+        let view = route_sheet(&p, 3, stop, Some(info));
+        assert!(view.detail.contains("грузовой вагон"));
+        let row = &view.items[0];
+        assert!(row.len() <= SLOTS && row[0].on && !row[0].disabled);
+        assert!(row[1].disabled && row[2].disabled);
+        assert_eq!(row[3].action, Act::Undo);
+        let hit = Target {
+            id: 1,
+            s: 16,
+            at: [0; 3],
+            lanes: 1,
+        };
+        assert!(route_issue(Some(info), Some(Stop::Load), None).is_some());
+        assert!(route_issue(Some(info), None, Some(hit)).is_some());
+        let p = RailPlanner {
+            target: Some(hit),
+            ..p
+        };
+        let view = route_sheet(&p, 3, stop, Some(info));
+        assert!(view.alert && view.detail.contains("Узкий путь"));
+        assert!(route_issue(Some(RouteInfo { lanes: 1, ..info }), stop, Some(hit)).is_none());
+    }
+
+    #[test]
+    fn rail_ui_stop_buttons_set_real_schedule_only_after_target_click() {
+        use sim_core::blast::rail::WaitMode;
+        let mut scene = scene(true);
+        let train = scene
+            .sim
+            .spawn_rail_train_at(
+                true,
+                1,
+                0,
+                Fx::from_int(300),
+                1,
+                &[
+                    (RangeUnitKind::RailLoco, 1, 2),
+                    (RangeUnitKind::RailWagon, 1, 2),
+                ],
+            )
+            .unwrap();
+        let schedule = |s: &Scene| {
+            s.sim.rails.as_ref().unwrap().trains[usize::from(train)]
+                .as_ref()
+                .unwrap()
+                .schedule
+                .iter()
+                .map(|st| st.wait_mode)
+                .collect::<Vec<_>>()
+        };
+        let entry = train_sheet(&scene.sim, 0, train).items[0][2].action;
+        let Act::Tool(tool) = entry else {
+            panic!("missing stop button")
+        };
+        let mut keys = ButtonInput::default();
+        let mut mouse = ButtonInput::default();
+        for (mode, cancel) in [
+            (Stop::Load, true),
+            (Stop::Load, false),
+            (Stop::Unload, false),
+        ] {
+            let mut p = RailPlanner {
+                active: true,
+                tool,
+                ..default()
+            };
+            let Tool::Route { stop, .. } = tool else {
+                unreachable!()
+            };
+            let sheet = route_sheet(&p, train, stop, route_info(&scene.sim, train));
+            let choice = sheet.items[0]
+                .iter()
+                .find(|i| i.title == mode.label())
+                .unwrap();
+            assert!(!choice.disabled);
+            let before = schedule(&scene);
+            plan(
+                &mut scene,
+                &mut p,
+                Some(choice.action),
+                &mut mouse,
+                &mut keys,
+                None,
+                true,
+                true,
+            );
+            assert_eq!(
+                p.tool,
+                Tool::Route {
+                    train,
+                    stop: Some(mode)
+                }
+            );
+            assert_eq!(schedule(&scene), before);
+            if cancel {
+                plan(
+                    &mut scene,
+                    &mut p,
+                    Some(Act::Undo),
+                    &mut mouse,
+                    &mut keys,
+                    None,
+                    true,
+                    true,
+                );
+                assert_eq!(schedule(&scene), before);
+            } else {
+                mouse.press(MouseButton::Left);
+                let x = if mode == Stop::Load { 496 } else { 414 };
+                plan(
+                    &mut scene,
+                    &mut p,
+                    None,
+                    &mut mouse,
+                    &mut keys,
+                    Some([x, 16, 304]),
+                    false,
+                    true,
+                );
+                assert!(!mouse.just_pressed(MouseButton::Left));
+            }
+            assert!(!p.active && p.tool == Tool::Track);
+        }
+        // The first shuttle stop also records a timed return to the origin.
+        assert_eq!(
+            schedule(&scene),
+            [
+                WaitMode::UntilFull,
+                WaitMode::FixedTicks,
+                WaitMode::UntilEmpty
+            ]
+        );
+        dispatch(&mut scene.sim, train, [460, 16, 304], true).unwrap();
+        assert_eq!(schedule(&scene).last(), Some(&WaitMode::FixedTicks));
+        dispatch(&mut scene.sim, train, [480, 16, 304], false).unwrap();
+        assert_eq!(schedule(&scene), [WaitMode::HoldPosition]);
+        scene.sim.set_replica_mode(true);
+        assert!(route_info(&scene.sim, train).unwrap().cargo);
+    }
+
+    #[test]
     fn rail_ui_mouse_build_undo_continue_and_close_without_enter() {
         use bevy::camera::{CameraProjection, RenderTargetInfo};
-        let scene = scene();
+        let scene = scene(false);
         let snapshot = ui_snapshot::UiSnapshot {
             matter_total: Some((9_000, 15_000)),
             matter_breakdown: Some((2_000, 5_000, 7_000, 10_000, 1_000)),

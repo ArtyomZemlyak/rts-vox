@@ -83,6 +83,32 @@ fn both_plots_share_x_and_skip_clipped_unrevealed_and_missing_samples() {
 }
 
 #[test]
+fn geo_hover_previews_visible_beds_without_moving_the_probe() {
+    let mut grid = stacked();
+    grid.record(13, 61., 80, grid.column(12).unwrap().bands);
+    grid.record(11, 40., 80, [BandSpan::default(); 3]);
+    let mut view = center(&grid);
+    let preview = |view, x, y| {
+        let cursor = RelativeCursorPosition {
+            cursor_over: true,
+            normalized: Some(Vec2::new(x, y)),
+        };
+        guide(view, hover(view, Chart::Section, &cursor)).0
+    };
+    let deep = preview(view, 0., 0.32);
+    assert!(deep.contains("Жила") && deep.contains("6,4–7,7 м"));
+    assert!(preview(view, 0., 0.).contains("Энерго"));
+    assert!(preview(view, -0.2, 0.).contains("Нет сигнала"));
+    assert!(preview(view, 0.2, 0.).contains("Помехи"));
+    view.reveal = 40.;
+    assert!(preview(view, 0.2, 0.).contains("Нет данных"));
+    view.calibrated = false;
+    assert!(!preview(view, 0., 0.).chars().any(|c| c.is_ascii_digit()));
+    assert_eq!(view.focus, Some(12));
+    assert_eq!(view.slice, Slice::All);
+}
+
+#[test]
 fn ordered_profile_distinguishes_qualitative_weak_and_calibrated_readings() {
     let grid = stacked();
     let mut view = center(&grid);
