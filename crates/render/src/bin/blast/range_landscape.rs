@@ -468,6 +468,13 @@ fn permuted_grid_index(
     (gx, gz)
 }
 
+// Temporary capture switch. Stone materials are installed once, before
+// either LOD can be seen. RTS_RIM_TONE=0 keeps the previous assignment.
+fn rim_tone_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("RTS_RIM_TONE").as_deref() != Ok("0"))
+}
+
 // Match the geological survey used by range_ground. Sky openness alone
 // cannot distinguish an iron-rich exposure from a pale broken surface.
 fn ledge_tone(oxidation: f32, openness: f32) -> usize {
@@ -814,6 +821,7 @@ fn place(
         Weathered,
     }
     let weathering = fields.layers() >= render::ground_survey::SCREE_LAYERS;
+    let area_tone = rim_tone_enabled() && fields.layers() > 8;
     let independent = sim.layout.as_ref().filter(|_| weathering && !pg_authored);
     let clearance = independent.map(|map| siting::Clearance::new(sim, map));
     let mut cover = weathered::Cover::default();
@@ -911,6 +919,14 @@ fn place(
         if weathering {
             cover.mark(x, z, length);
         }
+        // Open faces all share the same scan basis, including hand-placed
+        // ledges, headlands, road cuts and the independent survey pass.
+        // Only the final fitted footprint is relevant. Never move a lip.
+        let tone = if area_tone && face {
+            profiles[kind].tone(fields, &pose).unwrap_or(tone)
+        } else {
+            tone
+        };
         emit(Placement {
             anchor,
             pose,

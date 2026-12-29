@@ -1,8 +1,9 @@
 //! Seat a scanned rock face at the recessed boundary authored in
 //! scripts/range_rocks.py::fit_face. The projected contour is irregular.
 //! A rectangular probe at the lip misses notches where a gully crosses it.
-use super::{pack, roll, EulerRot, Mesh, Quat, Vec2, Vec3};
+use super::{ledge_tone, pack, roll, EulerRot, GroundSurvey, Mesh, Quat, Transform, Vec2, Vec3};
 use bevy::mesh::VertexAttributeValues;
+use modding::ground_survey::PITCH;
 
 pub(super) struct Profile {
     points: Vec<Vec3>,
@@ -11,7 +12,74 @@ pub(super) struct Profile {
     pub(super) lips: [Vec3; 3],
 }
 
+// Project the recessed contact polygon onto the bedding plane, where
+// (x, t + r, r - t) has r = 0. The final transform has a constant area
+// multiplier in this plane, so the local triangle areas suffice. Do not
+// weight by the XZ projection, which can vanish on near-vertical faces.
+fn bed_mean(
+    contacts: [Vec3; 8],
+    pose: &Transform,
+    size: [u32; 2],
+    mut texel: impl FnMut(i32, i32) -> Option<Vec2>,
+) -> Option<Vec2> {
+    let ring = contacts.map(|p| Vec2::new(p.x, (p.y - p.z) * 0.5));
+    let limit = Vec2::new(size[0] as f32, size[1] as f32);
+    let pitch = PITCH as f32;
+    let mut sum = Vec2::ZERO;
+    let mut weight = 0.;
+    let mut total = 0.;
+    let mut a = ring[7];
+    for b in ring {
+        let area = a.perp_dot(b).abs();
+        // Two adjacent support directions can select the same vertex.
+        if area > 0. {
+            total += 3. * area;
+            // Three interior quadrature points in triangle (0, a, b).
+            // All weights share the same factor 1/6, cancelled below.
+            for uv in [a + b, a * 4. + b, a + b * 4.] {
+                let p = pose.transform_point(Vec3::new(uv.x, uv.y, -uv.y) / 6.);
+                let xz = Vec2::new(p.x, p.z);
+                if !xz.cmpge(Vec2::ZERO).all() || !xz.cmplt(limit).all() {
+                    continue;
+                }
+                // Same texel centres as GroundSurvey::filtered. Drop holes
+                // from both channels together, even inside a bilinear tap.
+                let cell = xz / pitch - Vec2::splat(0.5);
+                let lo = cell.floor();
+                let f = cell - lo;
+                for (dz, wz) in [(0, 1. - f.y), (1, f.y)] {
+                    for (dx, wx) in [(0, 1. - f.x), (1, f.x)] {
+                        let x = (lo.x as i32 + dx) * PITCH as i32;
+                        let z = (lo.y as i32 + dz) * PITCH as i32;
+                        if let Some(sample) = texel(x, z) {
+                            let w = area * wx * wz;
+                            sum += sample * w;
+                            weight += w;
+                        }
+                    }
+                }
+            }
+        }
+        a = b;
+    }
+    // Do not extrapolate from a surviving corner over the entire scan.
+    (weight > 0. && weight >= 0.25 * total).then(|| sum / weight)
+}
+
+// Zero oxidation is a valid pale surface. Zero openness with nonzero
+// bounced light is a valid sheltered surface, too.
+fn face_sample(land: [u8; 4], sky: [u8; 4]) -> Option<Vec2> {
+    (sky != [0; 4]).then(|| Vec2::new(f32::from(land[3]), f32::from(sky[3])) / 255.)
+}
+
 impl Profile {
+    pub(super) fn tone(&self, fields: &GroundSurvey, pose: &Transform) -> Option<usize> {
+        let mean = bed_mean(self.contacts, pose, fields.size, |x, z| {
+            face_sample(fields.cell(x, z, 5)?, fields.cell(x, z, 8)?)
+        })?;
+        Some(ledge_tone(mean.x, mean.y))
+    }
+
     pub(super) fn load(lib: &pack::Library, kind: usize) -> Self {
         let mut points = Vec::new();
         let mut extent = Vec3::ZERO;
@@ -169,6 +237,57 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An off-centre shelf with repeated extreme points and a recessed skirt.
+    fn bed() -> [Vec3; 8] {
+        let p = |x, t: f32| Vec3::new(x, t - 0.115, -t - 0.115);
+        let [a, b, c, d] = [p(0.5, 0.5), p(-0.25, 0.5), p(-0.25, -0.5), p(0.5, -0.5)];
+        [a, a, b, b, c, c, d, d]
+    }
+
+    #[test]
+    fn rim_tone_integrates_the_fitted_plane_and_rotates_with_it() {
+        let mut pose = Transform::from_xyz(136., 0., 136.).with_scale(Vec3::new(192., 64., 96.));
+        let linear = |x: i32, z: i32| Some(Vec2::new(x as f32 + 8., z as f32 + 8.));
+        // Real centroid is 24 dm right of the anchor. Equal triangle
+        // weights or a world-axis square give the wrong answer here.
+        let centre = bed_mean(bed(), &pose, [272; 2], linear).unwrap();
+        assert!(centre.distance(Vec2::new(160., 136.)) < 0.001);
+        pose.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let turned = bed_mean(bed(), &pose, [272; 2], linear).unwrap();
+        assert!(turned.distance(Vec2::new(136., 112.)) < 0.001);
+    }
+
+    #[test]
+    fn rim_tone_rejects_an_isolated_rust_spot_without_bleaching_a_rust_bed() {
+        let pose = Transform::from_xyz(136., 0., 136.).with_scale(Vec3::splat(112.));
+        for (anchor, adjacent, expected) in [(0.96, 0.18, 3), (0.18, 0.96, 1)] {
+            let mean = bed_mean(bed(), &pose, [272; 2], |x, z| {
+                Some(Vec2::new(if [x, z] == [128, 128] { anchor } else { adjacent }, 0.85))
+            }).unwrap();
+            assert_ne!(ledge_tone(anchor, 0.85), expected);
+            assert_eq!(ledge_tone(mean.x, mean.y), expected);
+        }
+    }
+
+    #[test]
+    fn rim_tone_ignores_missing_taps_and_preserves_real_zero_channels() {
+        assert_eq!(face_sample([255; 4], [0; 4]), None);
+        assert_eq!(face_sample([0; 4], [0, 0, 0, 255]), Some(Vec2::Y));
+        assert_eq!(face_sample([255; 4], [1, 1, 1, 0]), Some(Vec2::X));
+        let mut pose = Transform::from_xyz(4., 0., 128.).with_scale(Vec3::splat(96.));
+        let sample = |x, z| (x >= 0 && z >= 128).then_some(Vec2::new(0., 0.84));
+        let edge = bed_mean(bed(), &pose, [256; 2], sample).unwrap();
+        assert!(edge.distance(Vec2::new(0., 0.84)) < 0.0001);
+        assert_eq!(bed_mean(bed(), &pose, [256; 2], |_, _| None), None);
+        assert_eq!(bed_mean([Vec3::ZERO; 8], &pose, [256; 2], sample), None);
+        // Only the two outermost probes on the right edge survive.
+        pose.translation.x = -30.;
+        assert_eq!(bed_mean(bed(), &pose, [256; 2], |_, _| Some(Vec2::ONE)), None);
+        pose.translation.x = -128.;
+        assert_eq!(bed_mean(bed(), &pose, [256; 2], |_, _| panic!("outside survey")), None);
+    }
+
     #[test]
     fn both_scanned_profiles_are_supported_at_every_recessed_vertex() {
         let lib = pack::decode(super::super::STONE).unwrap();
