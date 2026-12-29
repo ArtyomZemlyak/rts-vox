@@ -232,28 +232,12 @@ fn aerial_haze_factors(
     let delta=world_pos-ray_origin;
     let dist=length(delta);
     if p.world_quality.z>1.5 && is_ortho {
-        // Only parallel rays share a forward axis. Use signed axial travel
-        // from the real camera, independent of the arbitrary near clip and
-        // of the ray's horizontal position. Sky and dust occupy separate
-        // height bands. The same integration is used on meshes and water.
-        let span=2.0/max(vertical_scale,.0001);
+        // Measure axial travel from the real camera, independent of near clip.
         let view=delta/max(.001,dist);
         let path=max(0.,dot(world_pos-p.camera.xyz,view));
-        let floor_y=max(0.,p.terrain_wrap.w-1.);
-        let top=max(0.,world_pos.y-floor_y);
-        let scale_height=350.;
-        let fall=abs(view.y)*path/scale_height;
-        let column=exp(-top/scale_height)*(1.-exp(-fall))/max(.0001,fall);
-        let low=mix(exp(-top/scale_height),column,smoothstep(.001,.012,fall));
-        // A 1 km field on a clear afternoon retains deep local shadows.
-        // Leave the dense, low-lying layer to the shadowed volume pass.
-        let dusk=1.-smoothstep(.15,.37,sun_dir.y);
-        let optical=max(0.,path-185.)*(.0000067+.0000118*low)*(1.+.42*dusk);
-        let dust=1.-exp(-min(.34,optical)*smoothstep(80.,660.,span));
-        let solar=pow(saturate(.5+.5*dot(view,sun_dir)),5.);
-        let air=mix(vec3(.187,.248,.356),vec3(.303,.241,.314),dusk)
-            +p.key_rgb.rgb*solar*(.189+.13*dusk);
-        return AerialHaze(air*dust,1.-dust);
+        let top=max(0.,world_pos.y-max(0.,p.terrain_wrap.w-1.));
+        let air=valley_air(view,path,top,vertical_scale,sun_dir,p.key_rgb.rgb);
+        return AerialHaze(air.rgb,air.w);
     }
     if p.world_quality.z>1.5 && !is_ortho {
         if sky_param.w<=0.0 {

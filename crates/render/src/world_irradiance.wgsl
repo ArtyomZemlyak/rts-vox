@@ -186,26 +186,69 @@ fn open_sky_rgb(light: vec3<f32>, height: f32, blue: f32, dusk: f32, halo: f32) 
     return mix(light, balanced, gain * (1.0 - 0.48 * clear * clear));
 }
 
+// Parallel rays share an axis. Split the existing optical column into
+// high, blue air and low aerosol, then weight source colours by extinction.
+// The capped transmission is shared by land, mesh, water and surface film.
+fn valley_air(view:vec3<f32>, path:f32, top:f32, vertical_scale:f32,
+              sun_dir:vec3<f32>, key:vec3<f32>)->vec4<f32> {
+    let span=2.0/max(vertical_scale,.0001);
+    let scale_height=350.;
+    let fall=abs(view.y)*path/scale_height;
+    let column=exp(-top/scale_height)*(1.-exp(-fall))/max(.0001,fall);
+    let low=mix(exp(-top/scale_height),column,smoothstep(.001,.012,fall));
+    let dusk=1.-smoothstep(.15,.37,sun_dir.y);
+    let aerosol=.0000118*low;
+    let extinction=.0000067+aerosol;
+    let optical=max(0.,path-185.)*extinction*(1.+.42*dusk);
+    let trans=exp(-min(.34,optical)*smoothstep(80.,660.,span));
+
+    // The dust carries warmer forward scatter at low sun, while the high
+    // column stays cool across the valley. Cloud cover diffuses this split.
+    let cloudy=smoothstep(.02,.08,key.b-key.r);
+    let solar=pow(saturate(.5+.5*dot(view,sun_dir)),5.);
+    let upper=mix(vec3(.109,.242,.517),vec3(.198,.209,.497),dusk);
+    let lower=mix(vec3(.267,.243,.220),vec3(.409,.221,.206),dusk);
+    let share=aerosol/extinction;
+    let fill=mix(mix(upper,lower,share),vec3(.202,.246,.318),cloudy);
+    let glow=key*solar*(.075+.29*share)*(1.+.68*dusk)*(1.-.81*cloudy);
+    return vec4((fill+glow)*(1.-trans),trans);
+}
+
 // Plant communities and mineral veins are terrain-locked. The same
 // pigment reaches the camera and a neighbour receiving indirect light.
 fn valley_pigment(rgb: vec3<f32>, field: vec4<f32>, plant: vec4<f32>,
     biome: vec4<f32>, land: vec4<f32>, guild: vec4<f32>,
     stone: f32, permeability: f32) -> vec3<f32> {
-    let wet = smoothstep(0.24, 0.78, 0.66 * plant.b + 0.37 * field.z + 0.23 * biome.w);
-    let verdure = smoothstep(0.27, 0.78, plant.r + 0.29 * wet);
-    let seep = max(guild.g, wet * (0.33 + 0.67 * verdure));
+    // Leeward grass stays green along draws. Only let open, grass-bearing
+    // patches cure to ochre. Keep the bare soil between colonies visible.
+    let draw = 0.46 * field.z + 0.32 * field.w + 0.22 * biome.w;
+    let wet = smoothstep(0.24, 0.67, 0.61 * plant.b + 0.68 * draw);
+    let verdure = smoothstep(0.17, 0.68, plant.r + 0.19 * wet);
+    let seep = max(guild.g, wet * (0.26 + 0.74 * verdure));
     let woodland = max(guild.r, smoothstep(0.12, 0.72, biome.x));
     // Blue-grey sage, olive in new growth and gold on the dry lee.
-    let straw = mix(vec3(0.97, 1.02, 1.13), vec3(1.15, 1.07, 0.71), verdure);
-    let herbs = mix(straw, vec3(0.51, 1.21, 0.73), seep);
+    let straw = mix(vec3(0.97, 1.02, 1.13), vec3(1.23, 1.055, 0.60), verdure);
+    let herbs = mix(straw, vec3(0.56, 1.17, 0.91), seep);
     let wax = mix(herbs, vec3(0.59, 1.11, 1.25), guild.a);
     let humus = mix(wax, vec3(0.74, 0.94, 0.79), woodland);
-    // Cool newly exposed stone, rusty edges and pale shingle at the toe.
-    let rind = smoothstep(0.16, 0.71, land.w + 0.26 * biome.y);
-    let rock = mix(vec3(0.82, 1.01, 1.23), vec3(1.19, 0.93, 0.77), rind);
+    // The iron field describes the parent rock across an entire basin.
+    // Water cuts through the crust in gullies even on the iron-rich side.
+    let wash = smoothstep(0.30, 0.73, draw + 0.17 * (1.0 - plant.w));
+    let rind = smoothstep(0.25, 0.88, land.w + 0.16 * biome.y) * (1.0 - wash);
+    let rock = mix(vec3(0.82, 1.01, 1.23), vec3(1.09, 0.98, 0.85), rind);
     let pigment = mix(mix(humus, rock, stone), vec3(0.81, 1.04, 1.19), guild.b);
     let y = vec3(0.2126, 0.7152, 0.0722);
     let dyed = rgb * pigment;
-    let balanced = dyed * clamp(dot(rgb, y) / max(1e-7, dot(dyed, y)), 0.82, 1.24);
-    return min(vec3(0.96), mix(rgb, balanced, clamp(permeability, 0., 1.)));
+    let value = dot(rgb, y);
+    let balanced = dyed * clamp(value / max(1e-7, dot(dyed, y)), 0.82, 1.24);
+    // Mix exposed flint and living ground cover by area in linear light.
+    // Both inherit the scan's value and fine relief. Multiplication alone
+    // cannot give a red sandstone scan a blue-grey fracture face.
+    let flint = stone * (1.0 - rind) * (0.51 + 0.28 * wash);
+    let cover = (1.0 - stone) * (1.0 - guild.b)
+        * max(0.43 * seep, woodland * (0.16 + 0.31 * wet));
+    let leaf = mix(vec3(0.64, 1.13, 0.69), vec3(0.55, 1.15, 0.90), woodland);
+    let mineral = vec3(0.74, 1.046, 1.305);
+    let reflected = balanced * (1.0 - cover - flint) + value * (cover * leaf + flint * mineral);
+    return min(vec3(0.96), mix(rgb, reflected, clamp(permeability, 0., 1.)));
 }
