@@ -163,7 +163,7 @@ impl Profile {
         length: f32,
         seed: u32,
         kind: usize,
-        ground: impl FnMut(Vec3) -> f32,
+        mut ground: impl FnMut(Vec3) -> f32,
     ) -> Option<(Quat, Vec3)> {
         let r = |i| roll(seed, i);
         let steep = slope.length();
@@ -182,14 +182,36 @@ impl Profile {
         // Open scans have no underside. Require a solid back at both
         // shoulders so they never cantilever across a summit or gully.
         let forward = Vec2::new(yaw.sin(), yaw.cos());
-        let roll = (r(5) - 0.5) * 0.12;
+        let jitter = (r(5) - 0.5) * 0.12;
         let pitch = (steep.atan() - (height / depth).atan()).clamp(-0.25, 0.44);
+        let roll = if super::wall::enabled() {
+            let right = Vec3::new(forward.y, 0., -forward.x);
+            let base = *centre;
+            super::wall::strike_roll(length, steep, pitch, jitter, |offset| {
+                ground(base + right * offset)
+            })
+        } else {
+            jitter
+        };
         let rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
         let scale = Vec3::new(length, height, depth);
         centre.y -= height * (0.007 + r(9) * 0.018);
         *centre += Vec3::new(forward.x, 0., forward.y) * depth * 0.018;
-        self.fit(centre, rotation, scale, ground)
-            .map(|s| (rotation, s))
+        let mut original = *centre;
+        let fitted = self.fit(centre, rotation, scale, &mut ground);
+        // A notch can invalidate the tilt inferred from the shoulders. Keep
+        // the original orientation if it supports a broader block. Start
+        // both fits at the same datum so that sinking never accumulates.
+        if roll != jitter && fitted != Some(scale) {
+            let old = Quat::from_euler(EulerRot::YXZ, yaw, pitch, jitter);
+            if let Some(prior) = self.fit(&mut original, old, scale, ground) {
+                if fitted.is_none_or(|new| prior.x > new.x) {
+                    *centre = original;
+                    return Some((old, prior));
+                }
+            }
+        }
+        fitted.map(|s| (rotation, s))
     }
 
     // Try the full scan first. A gully just outside the fitted shelf

@@ -25,6 +25,8 @@ mod siting;
 mod talus;
 #[path = "range_landscape/weathered.rs"]
 mod weathered;
+#[path = "range_landscape/wall.rs"]
+mod wall;
 
 const STONE: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-rocks.bin");
 const DIFFUSE: &[u8] =
@@ -56,6 +58,12 @@ impl Library {
         images: &mut Assets<Image>,
     ) -> Self {
         let mut entries = pack::decode(STONE).expect("baked range outcrops");
+        // Prepare the two open scans before either the support model or the
+        // indexed render prototypes are derived from them. Closed stones,
+        // gravel, talus and world-kit meshes are separate assets.
+        if wall::enabled() {
+            wall::shape(&mut entries);
+        }
         let profiles = std::array::from_fn(|kind| rim::Profile::load(&entries, kind));
         let talus_chip = instancing::PrototypeMesh::register(
             meshes,
