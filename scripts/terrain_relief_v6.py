@@ -11,10 +11,14 @@ from PIL import Image, ImageDraw, ImageFont, __version__ as pillow_version
 import scipy
 from scipy import fft, ndimage as ndi, signal
 
+if __package__:
+    from .studio_land import WATER, WATER_BUDGET, BLOCK_BUDGET, ground_window, water_spills
+else:
+    from studio_land import WATER, WATER_BUDGET, BLOCK_BUDGET, ground_window, water_spills
+
 DRY = {0: (139, 112, 82), 6: (113, 127, 141), 7: (83, 128, 79),
        8: (242, 122, 42), 10: (225, 199, 144)}
 MASKS = ("wear", "deposit", "flow", "openness")
-WATER_BUDGET = 262144  # data/range-water.ron max_cells
 
 
 def _field(a, shape=None):
@@ -374,7 +378,7 @@ def _elevation(h, low, high):
 
 
 def export_water_blocks(elevation_cells, water_mask, water_level_cells, *,
-                        max_budget=WATER_BUDGET, max_blocks=384):
+                        max_budget=WATER_BUDGET, max_blocks=BLOCK_BUDGET):
     """Pack a world-cell mask into half-open RangeLayout cuboids in XYZ order.
 
     Elevations are integer first-free Y, after interpolation and solid grading.
@@ -400,7 +404,7 @@ def export_water_blocks(elevation_cells, water_mask, water_level_cells, *,
         raise ValueError("water touches the world boundary")
     # Water moves through faces. Testing the whole cardinal rim covers every
     # connected component, including internal islands, without a flood fill.
-    if (ndi.binary_dilation(wet) & ~wet & (ground < water_level_cells)).any():
+    if water_spills(ground, wet, water_level_cells):
         raise ValueError("water spill into an unmasked column below the level")
 
     blocks, previous = [], {}
@@ -415,13 +419,13 @@ def export_water_blocks(elevation_cells, water_mask, water_level_cells, *,
                 key = (x, right, y)
                 block = previous.get(key)
                 if block is None:
-                    block = dict(min=[x, y, z], max=[right, water_level_cells, z+1], material=11)
+                    block = dict(min=[x, y, z], max=[right, water_level_cells, z+1], material=WATER)
                     blocks.append(block)
                 else:
                     block["max"][2] = z+1
                 current[key] = block
         previous = current
-    limit = min(384, max_blocks)
+    limit = min(BLOCK_BUDGET, max_blocks)
     if len(blocks) > limit:
         raise ValueError(f"water needs {len(blocks)} blocks for {volume} cells, limit {limit}")
     return blocks
@@ -432,15 +436,7 @@ def water_ground(cells, cell):
     n = len(cells)
     if np.shape(cells) != (n, n) or type(cell) is not int or not 2 <= cell <= 64:
         raise ValueError("expected square v2 samples and integer cell spacing")
-    lo, t = np.divmod(np.clip(np.arange(n*cell)-cell//2, 0, (n-1)*cell), cell)
-    hi = np.minimum(lo+1, n-1)
-    heights = np.asarray(cells, dtype=np.int32)
-    out = np.empty((n*cell, n*cell), dtype=np.uint16)
-    # Keep intermediate products on two rows, even for a kilometre-scale map.
-    for z, (a, b, dz) in enumerate(zip(lo, hi, t)):
-        row = heights[a]*(cell-int(dz)) + heights[b]*int(dz)
-        out[z] = (row[lo]*(cell-t) + row[hi]*t + cell*cell//2)//(cell*cell)
-    return out
+    return ground_window(cells, cell, 0, 0, n*cell, n*cell)
 
 
 def export_asset_studio_v2(height01, materials_u8, out_dir, *, samples, cell, ground,
