@@ -392,3 +392,40 @@ fn colony_pipeline_survives_replay_across_a_real_ground_shot() {
     assert!(v.cargo.is_empty());
     assert_eq!(v.delivered + b.colony.as_ref().unwrap().lost, amount);
 }
+
+#[test]
+fn colony_full_pipeline_reuses_the_same_gap_and_pays_only_once_after_restore() {
+    let mut m = scene();
+    m.colony.as_mut().unwrap().max_nodes = 8;
+    let mut r = guard_probe(m);
+    let bank = r.matter.economy.stock(0);
+    let amount = r.matter.economy.per_voxel(17);
+    let sunk = r.matter.economy.ledger.sunk(Sink::ContainerBreach);
+    r.step();
+    assert_eq!(r.colony_view().unwrap().nodes.len(), 8);
+    for x in (50..=55).rev() {
+        assert_eq!(r.colony_view().unwrap().cargo, vec![([x, 16, 60], 17, amount)]);
+        // Exercise the same collision hook as a ground hit. The separate
+        // ground-shot test covers arrival through the ballistic solver.
+        r.colony_hit([49, 15, 60]);
+        assert!(!r.colony.as_ref().unwrap().net.nodes()[1].live);
+        let mut b = restore(&r);
+        step_pair(&mut r, &mut b);
+        guard_projection(&r, &b);
+        let view = r.colony_view().unwrap();
+        assert_eq!((view.mined, view.delivered), (amount, 0));
+        assert_eq!(view.nodes.len(), 8);
+        assert!(view.nodes.iter().all(|n| n.connected));
+        assert_eq!(r.matter.economy.stock(0), bank);
+    }
+    let mut b = restore(&r);
+    for _ in 0..3 {
+        step_pair(&mut r, &mut b);
+        guard_projection(&r, &b);
+    }
+    let view = r.colony_view().unwrap();
+    assert_eq!((view.mined, view.delivered), (amount, amount));
+    assert!(view.cargo.is_empty());
+    assert_eq!(r.matter.economy.stock(0), bank + amount);
+    assert_eq!(r.matter.economy.ledger.sunk(Sink::ContainerBreach), sunk);
+}

@@ -63,7 +63,13 @@ impl Route {
         }
     }
 
-    fn expand(&mut self, w: &World, net: &Network, budget: &mut u32) -> bool {
+    fn expand(
+        &mut self,
+        w: &World,
+        net: &Network,
+        budget: &mut u32,
+        slots: &Vacancies,
+    ) -> bool {
         while *budget != 0 && self.path.is_empty() {
             *budget -= 1;
             let Some((_, _, k)) = self.open.pop_first() else {
@@ -97,7 +103,7 @@ impl Route {
                         || net
                             .index
                             .get(&p)
-                            .is_some_and(|&i| !net.nodes[i as usize].live)
+                            .is_some_and(|&i| !net.nodes[i as usize].live && !slots.contains(i))
                     {
                         continue;
                     }
@@ -128,8 +134,14 @@ impl Route {
         !self.open.is_empty() || !self.path.is_empty()
     }
 
-    fn extend(&mut self, w: &World, net: &mut Network, budget: &mut u32) -> bool {
-        while *budget > 0 && net.nodes.len() < net.cfg.max_nodes as usize {
+    fn extend(
+        &mut self,
+        w: &World,
+        net: &mut Network,
+        budget: &mut u32,
+        slots: &mut Vacancies,
+    ) -> bool {
+        while *budget > 0 && (net.nodes.len() < net.cfg.max_nodes as usize || slots.available()) {
             let Some(p) = self.path.pop_front() else {
                 break;
             };
@@ -138,10 +150,8 @@ impl Route {
             if !adjacent(at, p) || !supported(w, p) || !clear(w, at, p) {
                 return false;
             }
-            if let Some(&id) = net.index.get(&p) {
-                if !net.nodes[id as usize].live {
-                    return false;
-                }
+            let previous = net.index.get(&p).copied();
+            if let Some(id) = previous.filter(|&i| net.nodes[i as usize].live) {
                 // Rejoin a severed component or share another tip's new path.
                 if !net.nodes[self.tip as usize].links.contains(&id) {
                     for (a, b) in [(self.tip, id), (id, self.tip)] {
@@ -153,8 +163,14 @@ impl Route {
                 }
                 self.tip = id;
             } else {
-                self.tip = net.nodes.len() as Id;
-                net.append(w, p);
+                self.tip = if previous.is_none() && net.nodes.len() < net.cfg.max_nodes as usize {
+                    net.nodes.len() as Id
+                } else if let Some(id) = slots.take(previous) {
+                    id
+                } else {
+                    return false;
+                };
+                net.append(w, p, self.tip);
             }
         }
         !self.path.is_empty() || !self.open.is_empty()
@@ -225,8 +241,15 @@ impl Network {
         }
     }
 
-    pub(super) fn advance(&mut self, w: &World, goals: &[Cell]) {
-        self.choose(goals);
+    pub(super) fn advance(&mut self, w: &World, goals: &[Cell], slots: &mut Vacancies) {
+        // At capacity a new branch must not spend the only available slot
+        // while a packet's return route is still being searched.
+        let rescue = slots.available()
+            && self.packets.iter().any(|p| {
+                let n = &self.nodes[p.id as usize];
+                n.live && !n.connected && !self.blocked.contains(&n.at)
+            });
+        self.choose(if rescue { &[] } else { goals });
         let mut routes = std::mem::take(&mut self.routes);
         if routes.is_empty() {
             return;
@@ -239,7 +262,7 @@ impl Network {
             let left = (count - i) as u32;
             let quota = search.div_ceil(left);
             let mut room = quota;
-            let ok = route.expand(w, self, &mut room);
+            let ok = route.expand(w, self, &mut room, slots);
             search -= quota - room;
             if !ok {
                 self.blocked.insert(route.goal);
@@ -247,11 +270,16 @@ impl Network {
             }
             let quota = growth.div_ceil(left);
             let mut room = quota;
-            let keep = route.extend(w, self, &mut room);
+            let keep = route.extend(w, self, &mut room, slots);
             growth -= quota - room;
-            if keep && self.nodes.len() < self.cfg.max_nodes as usize {
+            if keep && (self.nodes.len() < self.cfg.max_nodes as usize || slots.available()) {
                 self.routes.push(route);
             }
+        }
+        // A later front may have spent the last vacancy. There is no room
+        // for earlier searches to grow, and the next cut invalidates them.
+        if slots.changed && !slots.available() {
+            self.routes.clear();
         }
         self.routes.sort_unstable_by_key(|r| key(r.goal));
     }

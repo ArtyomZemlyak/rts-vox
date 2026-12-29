@@ -378,3 +378,123 @@ fn shorter_gate_wins_and_loaded_packet_returns_through_second_gate_after_collaps
     assert!(!net.accept(99));
     assert!(net.cargo().next().is_none());
 }
+
+fn saturated_line(world: &World) -> Network {
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            max_nodes: 16,
+            ..config()
+        },
+    )
+    .unwrap();
+    reach(world, &mut net, ORE);
+    assert_eq!(net.nodes().len(), 16);
+    net
+}
+
+#[test]
+fn saturated_line_survives_fourteen_cuts_without_renumbering_or_cloning_cargo() {
+    let mut world = site();
+    let mut net = saturated_line(&world);
+    let positions: Vec<_> = net.nodes().iter().map(|n| n.at).collect();
+    world.queue_edit(Edit::dig_if(28, 3, 12, 17));
+    world.flush();
+    assert_eq!(world.material(28, 3, 12), 0);
+    assert!(net.resolve(ORE, 17, 99));
+    for x in (14..=27).rev() {
+        assert_eq!(net.cargo().next(), Some(([x, 4, 12], 17, 99)));
+        assert!(net.cut([13, 4, 12]));
+        assert!(!net.nodes()[2].connected);
+        let mut copy = replay(&net);
+        for n in [&mut net, &mut copy] {
+            // A competing, unrelated deposit cannot waste the only slot.
+            n.grow(&world, &[[12, 3, 28]]);
+            assert_eq!(n.nodes().len(), 16);
+            assert!(n.nodes().iter().map(|p| p.at).eq(positions.iter().copied()));
+            assert!(n.nodes().iter().all(|p| p.live && p.connected));
+            assert!(n.take_stranded().is_none());
+            assert_eq!(n.cargo().count(), 1);
+        }
+        assert_eq!(encode(&net), encode(&copy));
+        replay(&net);
+    }
+    net.grow(&world, &[]);
+    assert_eq!(net.delivery(), Some((17, 99)));
+    assert!(net.accept(99));
+    assert!(!net.accept(99));
+    assert!(net.cargo().next().is_none());
+}
+
+#[test]
+fn saturated_packet_uses_the_changed_terrain_and_sorted_reciprocal_links() {
+    let mut world = site();
+    let mut net = saturated_line(&world);
+    assert!(net.resolve(ORE, 17, 12));
+    // The original coordinate no longer contains air. Its replacement
+    // must climb the new support and rejoin existing IDs on both sides.
+    world.queue_edit(Edit::put(13, 4, 12, 2));
+    world.flush();
+    net.grow(&world, &[]);
+    assert!(!net.index.contains_key(&[13, 4, 12]));
+    assert_eq!(net.index.get(&[13, 5, 12]), Some(&1));
+    assert_eq!(net.nodes()[1].neighbours(), &[0, 2]);
+    assert_eq!(net.nodes()[2].neighbours(), &[1, 3]);
+    assert_eq!(net.cargo().next(), Some(([26, 4, 12], 17, 12)));
+    assert!(net.nodes().iter().all(|n| supported(&world, n.at)));
+    replay(&net);
+}
+
+#[test]
+fn saturated_reservation_and_dead_carrier_pin_an_id_until_the_only_spill() {
+    let world = World::new(256, 32, 32, 128, Box::new(Site));
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            max_nodes: 206,
+            ..config()
+        },
+    )
+    .unwrap();
+    let goal = [218, 3, 12];
+    reach(&world, &mut net, goal);
+    let old = [217, 4, 12];
+    assert_eq!(net.index.get(&old), Some(&205));
+    assert!(net.cut(old));
+    net.grow(&world, &[[12, 3, 28]]);
+    assert!(!net.nodes()[205].live && net.pending() == Some(goal));
+    let mut net = replay(&net);
+    assert!(net.resolve(goal, 17, 100));
+    net.grow(&world, &[[12, 3, 28]]);
+    assert_eq!(net.take_stranded(), Some((old, 17, 100)));
+    assert!(net.take_stranded().is_none());
+    let mut net = replay(&net);
+    net.grow(&world, &[[12, 3, 28]]);
+    assert_eq!(net.nodes()[205].at, [12, 4, 13]);
+    assert!(net.nodes()[205].connected);
+    assert!(!net.index.contains_key(&old));
+    assert!(net.delivery().is_none() && net.cargo().next().is_none());
+    replay(&net);
+}
+
+#[test]
+fn last_unused_id_precedes_reuse_even_with_a_dead_node() {
+    let world = site();
+    let mut net = Network::new(
+        ROOT,
+        Config {
+            max_nodes: 17,
+            ..config()
+        },
+    )
+    .unwrap();
+    reach(&world, &mut net, ORE);
+    assert!(net.resolve(ORE, 17, 9));
+    assert!(net.cut([13, 4, 12]));
+    net.grow(&world, &[]);
+    assert_eq!(net.nodes().len(), 17);
+    assert_eq!(net.nodes()[1].at, [13, 4, 12]);
+    assert!(!net.nodes()[1].live);
+    assert!(net.nodes()[16].live && net.nodes()[16].at[2] != 12);
+    replay(&net);
+}

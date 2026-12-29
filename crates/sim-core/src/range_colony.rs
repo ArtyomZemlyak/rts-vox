@@ -395,6 +395,9 @@ impl BlastRange {
             .and_then(|m| m.colony)
             .expect("colony seed");
         c.discover(&self.world, seed);
+        if c.net.nodes().len() == seed.max_nodes as usize {
+            c.assaults.release_dead_anchors(&c.net);
+        }
         c.net.grow(&self.world, &c.faces);
         c.destroy_lost_cargo(self);
         if let Some((_, amount)) = c.net.delivery() {

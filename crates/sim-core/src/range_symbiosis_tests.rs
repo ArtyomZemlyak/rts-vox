@@ -413,3 +413,22 @@ fn short_wrap_with_only_reserved_neighbours_finishes_and_releases_the_slot() {
     assert!(a.views(&r).is_empty());
     assert!(a.cooldown.iter().any(|&(id, _)| id == 0));
 }
+
+#[test]
+fn old_tether_stays_severed_even_if_the_same_slot_and_position_return() {
+    let mut r = flat();
+    let (anchor, _) = flank(&r.units[0]);
+    let mut net = network(anchor);
+    let mut a = Assaults::default();
+    a.configure(3, 4);
+    a.step(&mut r, &net, Attack::Bind, true);
+    let same_address = net.clone();
+    assert_eq!(a.active[0].anchor_node, Some(0));
+    assert!(net.cut(anchor));
+    a.release_dead_anchors(&net);
+    assert_eq!(a.active[0].anchor_node, None);
+    a.step(&mut r, &same_address, Attack::Bind, true);
+    assert_eq!(a.active[0].anchor_node, None);
+    let view = &a.views(&r)[0];
+    assert_eq!(view.anchor, view.surface[0]);
+}

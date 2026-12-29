@@ -648,6 +648,18 @@ fn eligible(k: RangeUnitKind) -> bool {
 }
 
 impl Assaults {
+    // A hit can sever a node before growth reuses the same ID and cell.
+    // An attached parasite survives, but the original tether is gone.
+    pub(super) fn release_dead_anchors(&mut self, net: &Network) {
+        for a in &mut self.active {
+            if let Some(id) = a.anchor_node {
+                if net.nodes().get(id).is_none_or(|n| !n.live || n.at != a.anchor) {
+                    a.anchor_node = None;
+                }
+            }
+        }
+    }
+
     pub(super) fn configure(&mut self, step_ticks: u16, seize_ticks: u16) {
         self.step_ticks = step_ticks;
         self.seize_ticks = seize_ticks;

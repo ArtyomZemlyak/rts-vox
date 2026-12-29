@@ -121,6 +121,77 @@ pub struct Network {
     last_source: Option<Cell>,
 }
 
+// Derived for one growth pass only. Below the high-water mark the normal
+// append path is untouched. At saturation, at most 1024 bytes suffice for
+// all 8192 IDs. A live but isolated node is never a vacancy.
+#[derive(Default)]
+struct Vacancies {
+    bits: Vec<u64>,
+    first: usize,
+    changed: bool,
+}
+
+impl Vacancies {
+    fn at_capacity(net: &Network) -> Self {
+        let mut slots = Self::default();
+        for (i, n) in net.nodes.iter().enumerate().skip(1) {
+            if !n.live {
+                if slots.bits.is_empty() {
+                    slots.bits = vec![0; net.nodes.len().div_ceil(64)];
+                }
+                slots.bits[i / 64] |= 1u64 << (i % 64);
+            }
+        }
+        if slots.bits.is_empty() {
+            return slots;
+        }
+        slots.clear(0); // Skip leading occupied words, including the permanent root.
+        // A carrier can have died during refresh, before the host debits the
+        // loss. Keep its old address until the last packet or claim is gone.
+        for id in net
+            .packets
+            .iter()
+            .map(|p| p.id)
+            .chain(net.pending.map(|p| p.id))
+        {
+            slots.clear(id);
+        }
+        slots
+    }
+
+    fn contains(&self, id: Id) -> bool {
+        self.bits
+            .get(id as usize / 64)
+            .is_some_and(|&word| word & (1u64 << (id % 64)) != 0)
+    }
+
+    fn clear(&mut self, id: Id) {
+        self.bits[id as usize / 64] &= !(1u64 << (id % 64));
+        while self.bits.get(self.first) == Some(&0) {
+            self.first += 1;
+        }
+    }
+
+    fn available(&self) -> bool {
+        self.first < self.bits.len()
+    }
+
+    fn take(&mut self, previous: Option<Id>) -> Option<Id> {
+        // Reoccupying a supported cell must also consume its old ID.
+        let id = match previous {
+            Some(id) if self.contains(id) => id,
+            Some(_) => return None,
+            None => {
+                let word = *self.bits.get(self.first)?;
+                (self.first * 64) as Id + word.trailing_zeros()
+            }
+        };
+        self.clear(id);
+        self.changed = true;
+        Some(id)
+    }
+}
+
 // Canonical spatial order for equal costs. X is the fastest axis.
 fn key([x, y, z]: Cell) -> Cell {
     [z, y, x]
@@ -407,8 +478,13 @@ impl Network {
         }
     }
 
-    fn append(&mut self, world: &World, at: Cell) {
-        let id = self.nodes.len() as Id;
+    fn append(&mut self, world: &World, at: Cell, id: Id) {
+        let reuse = (id as usize) < self.nodes.len();
+        if reuse {
+            let old = &self.nodes[id as usize];
+            debug_assert!(id != 0 && !old.live && old.links.is_empty());
+            self.index.remove(&old.at);
+        }
         let mut node = Node::new(at);
         node.strength = self.cfg.reinforcement;
         for [dx, dz] in NEIGHBOURS {
@@ -418,13 +494,21 @@ impl Network {
                     let n = &mut self.nodes[other as usize];
                     if n.live && clear(world, at, p) {
                         n.links.push(id);
+                        if reuse {
+                            // The codec requires ascending, reciprocal links.
+                            n.links.sort_unstable();
+                        }
                         node.links.push(other);
                     }
                 }
             }
         }
         node.links.sort_unstable();
-        self.nodes.push(node);
+        if reuse {
+            self.nodes[id as usize] = node;
+        } else {
+            self.nodes.push(node);
+        }
         self.index.insert(at, id);
     }
 
@@ -497,10 +581,16 @@ impl Network {
         goals.sort_unstable_by_key(|&p| key(p));
         goals.dedup();
         let old = self.nodes.len();
-        if old < self.cfg.max_nodes as usize {
-            self.advance(world, &goals);
+        let full = old == self.cfg.max_nodes as usize;
+        let mut slots = if full {
+            Vacancies::at_capacity(self)
+        } else {
+            Vacancies::default()
+        };
+        if !full || slots.available() {
+            self.advance(world, &goals, &mut slots);
         }
-        if self.nodes.len() != old {
+        if self.nodes.len() != old || slots.changed {
             self.reconnect();
         }
         for route in &self.routes {
