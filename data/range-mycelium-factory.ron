@@ -1,0 +1,86 @@
+// Last billet. 1 M = 100,000 IU. Foundry (200 mm Tank, 3,384 solid cells).
+// The player queues one Tank at Kil T1. The stock covers the 40 m connection
+// and the tank except for a single ferrite voxel. No prebuilt production line.
+(
+    size:(832,192,512), ground_level:16,
+    battle:true, endless_battle:true, idle_enemies:true, auto_attack_range:1,
+    gun_point:true, gun:(84,32,204), target:(366,16,180), airburst_on_target:false,
+    clear_min:(16,16), clear_max:(816,496),
+    procedural_relief:false, authored_surface:true, forest_regions:Some([]),
+    heightfield:Some((
+        origin:(0,0), cell:64, size:(13,8),
+        heights:[
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+            16,16,16,16,16,16,16,16,16,16,16,16,16,
+        ],
+        materials:[
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,
+        ],
+    )),
+    colony:Some((
+        root:(412,16,330), reach:200, allied:true,
+        max_nodes:208, search_budget:320, growth_budget:8,
+        packet_limit:4, hops_per_tick:1, reinforcement:48, decay:1,
+        attack:Off, step_ticks:2, seize_ticks:24,
+    )),
+    // Kil opens to -X. The plate ending at Z=300 leaves the whole ore
+    // route clear. The enemy is an idle observer, outside the exit lane.
+    units:[
+        (kind:KilFactoryT1, allied:true,  at:(366,16,180)),
+        (kind:Base,         allied:true,  at:(686,16,420)),
+        (kind:Tank,         allied:false, at:(100,16,432)),
+    ],
+    unit_yaws:[0,0,2],
+    blocks:[(min:(228,15,330), max:(229,16,331), material:17)],
+    power_milli:[1000], unit_resistance:180,
+
+    // Only the relevant kinds and product of data/range-economy.ron.
+    // Base supplies power. No commander, haul orders, crew, income or AI.
+    economy:Some((
+        dig_edits_in_flight:4096,
+        kinds:[
+            (kind:KilFactoryT1, tank:0, dig_radius:0, dig_reach:0, dig_edits_per_tick:0,
+                store:25000000, body_density:9, build_secs:20),
+            (kind:Base, tank:0, dig_radius:0, dig_reach:0, dig_edits_per_tick:0,
+                store:300000000, body_density:490),
+            (kind:Tank, tank:0, dig_radius:0, dig_reach:0, dig_edits_per_tick:0,
+                build_secs:7, body_density:778),
+        ],
+        bank:Some((
+            base_store:50000000, refine_num:4, refine_den:5,
+            unload_reach:160, dock_searches_per_tick:8,
+        )),
+        production:Some((
+            queue:16, supply_radius:2800, pipeline_cost_per_cell:500,
+            producers:[(kind:KilFactoryT1, produces:[Tank])],
+        )),
+        balance:Some((
+            initial_matter:0, commander_matter_per_second:0,
+            print_per_second:5000000, repair_per_second:900000,
+            print_power:1000, repair_power:500, drone_power:20,
+            drone_batch:6500000, drone_service_ticks:16, drone_fly_speed:(13,20),
+            crawler_unload_ticks:20, power_link_reach:1200, commander_supply_reach:900,
+            generation:(1000,2500,1400,7500,28000),
+            factory_power:(200,500,1000,2200),
+            factory_speed_percent:(100,160,250,400),
+            factory_upgrade_speed_percent:(125,160,200),
+            unique_base:true, timed_upgrades:true,
+            queued_crews:true, greben_crew_drones:8, ai:None,
+        )),
+    )),
+    // 400 * 500 + 3384 * 8 * 778 - 420 = 21,261,596 IU.
+    ready:Some((store:21261596)),
+)
