@@ -468,6 +468,20 @@ fn permuted_grid_index(
     (gx, gz)
 }
 
+// Match the geological survey used by range_ground. Sky openness alone
+// cannot distinguish an iron-rich exposure from a pale broken surface.
+fn ledge_tone(oxidation: f32, openness: f32) -> usize {
+    if openness < 0.46 {
+        5 // sheltered damp crevice
+    } else if openness < 0.75 {
+        4 // weathered split
+    } else if oxidation > 0.64 {
+        1 // warm stratum, shared threshold with the adjacent rock
+    } else {
+        3 // exposed, iron-depleted face
+    }
+}
+
 /// Same fresh-fracture and runout terms as weathered::scatter, scored
 /// within the existing quotas rather than emitting a second set of stones.
 fn transported_stone(sample: Option<[u8; 4]>) -> (f32, f32) {
@@ -852,9 +866,7 @@ fn place(
         };
         let margin = fields.channel(x, z, 4, 2);
         let tone = if face && matches!(site, Site::Headland | Site::Weathered) {
-            // The sandstone lens carries through the exposed plate. The
-            // sheltered pockets retain a darker patina in either light.
-            if fields.filtered(x, z, 8, 3) < 0.75 { 5 } else { 1 }
+            ledge_tone(fields.filtered(x, z, 5, 3), fields.filtered(x, z, 8, 3))
         } else if !face && r(169) < 0.16 + 0.53 * margin {
             4 + (hash(seed ^ 202) % 2) as usize
         } else if fields.channel(x, z, 5, 3) > 0.64 {
@@ -1429,6 +1441,14 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ledge_tone_reads_oxidation_before_assigning_a_rust_face() {
+        assert_eq!(ledge_tone(0.12, 0.94), 3);
+        assert_eq!(ledge_tone(0.85, 0.94), 1);
+        assert_eq!(ledge_tone(0.85, 0.64), 4);
+        assert_eq!(ledge_tone(0.12, 0.30), 5);
+    }
 
     #[test]
     fn large_plates_reach_the_apron_and_fines_cluster_near_the_face() {

@@ -213,8 +213,22 @@ impl Tree {
         let rot = var.rest_rotation();
         let tile = (seed >> 18) & 7;
         let pivot = root_pivots()[tile as usize];
-        let tone = 0.66 + (seed & 255) as f32 * (0.50 / 255.);
-        let tone = tint * tone;
+        let tone = if matches!(site, CrownSite::Scattered(_)) {
+            // Match the interactive needles at the same jittered root. The
+            // existing grove age field varies the tint across a stand without
+            // assigning independent brightness jumps to adjacent silhouettes.
+            use render::world_props::pack::{foliage_tone_index, FOLIAGE_TONE_TINTS};
+            let slot = foliage_tone_index(px.floor() as i32, pz.floor() as i32);
+            let needles = Vec3::from_array(FOLIAGE_TONE_TINTS[slot]);
+            let age = ((var.height_scale - 0.72) / 0.56).clamp(0., 1.);
+            // Compensate for the atlas palette mean. Old conifers keep a
+            // cooler underside and young clusters a little more yellow.
+            let young = Vec3::new(0.695, 0.790, 0.672);
+            let old = Vec3::new(0.595, 0.702, 0.768);
+            needles * young.lerp(old, age)
+        } else {
+            tint * (0.66 + (seed & 255) as f32 * (0.50 / 255.))
+        };
         let vertex = |geo: &mut grass::TileGeometry, local: Vec3, normal: Vec3, t: f32, u: f32, v: f32| {
             let world_pos = base + rot * local;
             let above_ground = (world_pos.y - floor).max(0.0);
@@ -1166,6 +1180,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn canopy_scattered_needle_tone_follows_the_root_not_the_atlas_seed() {
+        let draw = |seed| {
+            let mut g = grass::TileGeometry::default();
+            Tree::silhouette(&mut g, [2025, 272, 3122], 65, seed, CrownSite::Scattered(1.));
+            g
+        };
+        // Same atlas island, pivot and jittered anchor. Vary just the eight
+        // low bits that previously selected a second unrelated brightness.
+        let a = draw(1 << 18);
+        let b = draw((1 << 18) | 255);
+        assert_eq!(a.positions, b.positions);
+        assert_eq!(a.indices, b.indices);
+        assert_eq!(a.uvs, b.uvs);
+        assert_eq!(a.colors, b.colors);
+        assert!(a.colors.iter().all(|c| c[3] == 1. && c[..3].iter().all(|&v| v > 0. && v < 1.)));
     }
 
     #[test]
