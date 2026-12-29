@@ -3,7 +3,7 @@
 use super::*;
 use bevy::ui::RelativeCursorPosition;
 use panel::theme;
-use sim_core::blast::rail::{RailCouplingIssue, RailPlanIssue, TrackFault};
+use sim_core::blast::rail::{DepotWait, RailCouplingIssue, RailPlanIssue, RailTractionIssue, TrackFault};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum Tool {
@@ -225,6 +225,16 @@ struct RouteInfo {
     lanes: u8,
     cargo: bool,
     derailed: bool,
+    traction: Option<&'static str>,
+}
+
+fn traction_hint(issue: RailTractionIssue) -> &'static str {
+    match issue {
+        RailTractionIssue::NoLoco => "Нет локомотива. Нужна сцепка",
+        RailTractionIssue::Engine => "Повреждён двигатель локомотива",
+        RailTractionIssue::Power => "Не хватает энергии для тяги",
+        RailTractionIssue::Insufficient => "Мало тяги. Укоротите состав",
+    }
 }
 
 fn route_info(sim: &BlastRange, train: u16) -> Option<RouteInfo> {
@@ -250,6 +260,7 @@ fn route_info(sim: &BlastRange, train: u16) -> Option<RouteInfo> {
         lanes,
         cargo,
         derailed: matches!(state, TrainState::Derailing | TrainState::DerailSettled),
+        traction: sim.rail_traction_issue(train).map(traction_hint),
     })
 }
 
@@ -307,6 +318,8 @@ fn send_train(
             "Состав {train} · {} · ветка {target_edge}",
             mode.label()
         ))
+    } else if let Some(reason) = sim.rail_traction_issue(train) {
+        Ok(format!("Рейс задан · {}", traction_hint(reason)))
     } else {
         Ok(format!("Состав {train} следует к ветке {target_edge}"))
     }
@@ -801,6 +814,10 @@ fn route_sheet(p: &RailPlanner, train: u16, stop: Option<Stop>, info: Option<Rou
     if let Some(reason) = route_issue(info, stop, p.target) {
         view.detail = reason.into();
         view.alert = true;
+    } else if let Some(reason) = info.filter(|_| stop.is_none() && p.message.is_none()).and_then(|i| i.traction) {
+        // Keep the order available. Traction may return after dispatch.
+        view.detail = reason.into();
+        view.alert = true;
     } else if p.message.is_none() && p.target.is_none() {
         view.detail = match stop {
             Some(Stop::Pause) if !cargo => "Для погрузки и выгрузки нужен грузовой вагон",
@@ -812,6 +829,53 @@ fn route_sheet(p: &RailPlanner, train: u16, stop: Option<Stop>, info: Option<Rou
         .into();
     }
     view
+}
+
+fn depot_advice(
+    view: &mut Sheet,
+    wait: Option<DepotWait>,
+    separate: bool,
+    modular: Option<u16>,
+    narrow: Option<u16>,
+    short: Option<(i32, i32)>,
+) {
+    use construction::depot_distance;
+    // An order waiting at the front takes precedence over the next
+    // recipe. Show its recorded host even if a new train is now closer.
+    if let Some(reason) = wait {
+        view.alert = true;
+        match reason {
+            DepotWait::ShortTrack { needed_dm, available_dm } => {
+                view.hint = "Выпуск задержан. До конца пути мало места".into();
+                view.detail = format!("Нужно {} · есть {}", depot_distance(needed_dm), depot_distance(available_dm));
+            }
+            DepotWait::Occupied => {
+                view.hint = "Выпуск задержан. Путь у депо занят".into();
+                view.detail = "Отведите стоящий состав от депо".into();
+            }
+            DepotWait::Coupling { train } => {
+                view.hint = format!("Задержка сцепки с составом #{train}");
+                view.detail = "Остановите его у депо. Оставьте место сзади".into();
+            }
+        }
+    } else if let Some((need, have)) = short {
+        view.alert = true;
+        view.hint = "Мало места для нового локомотива".into();
+        view.detail = format!("От депо нужно {} · есть {}", depot_distance(need), depot_distance(have));
+    } else if separate {
+        view.hint = "Каждый заказ — отдельный состав".into();
+        view.detail = "Для сцепки отключите «Новый состав»".into();
+    } else if modular != narrow {
+        let target = |id: Option<u16>| id.map_or_else(|| "отдельно".into(), |id| format!("к #{id}"));
+        view.hint = format!("Локомотив и платформа — {}", target(modular));
+        view.detail = format!("Вагон и бур — {} · Alt — новый", target(narrow));
+    } else if let Some(train) = modular {
+        view.hint = format!("ЛКМ → состав #{train} · Alt+ЛКМ — новый");
+        view.detail = "Ширина меняется у локомотива и платформы".into();
+    } else {
+        view.hint = "ЛКМ по локомотиву внизу — новый состав".into();
+        view.detail = "Дождитесь его выпуска, затем закажите вагон".into();
+    }
 }
 
 fn depot_sheet(p: &RailPlanner, sim: &BlastRange, id: usize) -> Sheet {
@@ -827,14 +891,13 @@ fn depot_sheet(p: &RailPlanner, sim: &BlastRange, id: usize) -> Sheet {
             "ДЕПО  ·  Ширина {width} из {lanes}  ·  Платформа {} м",
             slots * 6
         );
-        view.hint = "Выберите машину внизу. Ширина для тягача и платформы".into();
-        view.detail = if p.separate_train {
-            "Каждый заказ — новый состав".into()
-        } else if let Some(tid) = station[usize::from(width - 1)] {
-            format!("Сцепка по ширине · ждёт состав {tid} · Alt — новый")
+        let modular = station[usize::from(width - 1)];
+        let short = if p.separate_train || modular.is_none() {
+            sim.rail_depot_room(id, RangeUnitKind::RailLoco, 2).filter(|(need, have)| need > have)
         } else {
-            "Сцепка по ширине · нет подходящего состава".into()
+            None
         };
+        depot_advice(&mut view, sim.rail_depot_wait(id), p.separate_train, modular, station[0], short);
         view.add(0, "Новый состав", Act::Separate, p.separate_train, false);
         view.add(1, "− ширина", Act::Width(-1), false, width == 1);
         view.add(1, "+ ширина", Act::Width(1), false, width == lanes);
@@ -895,6 +958,19 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
         TrainState::Idle => "K — сцепить с вагоном сзади · Shift+K — отцепить",
     }
     .into();
+    if let Some(issue) = sim.rail_traction_issue(train)
+        .filter(|_| matches!(status, TrainState::Moving | TrainState::Idle))
+    {
+        view.hint = if matches!(issue, RailTractionIssue::NoLoco) {
+            "Выберите локомотив впереди · K — сцепить"
+        } else if status == TrainState::Moving {
+            "Маршрут задан. Состав не может тронуться"
+        } else {
+            "ПКМ по пути — задать маршрут"
+        }.into();
+        view.detail = traction_hint(issue).into();
+        view.alert = true;
+    }
     view.add(0, "Путь J", Act::Open, false, false);
     view.add(
         0,
@@ -1546,6 +1622,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rail_ui_depot_explains_the_existing_order_before_the_next_one() {
+        let mut view = Sheet::default();
+        depot_advice(&mut view, None, false, None, None, None);
+        assert!(view.hint.contains("локомотиву") && view.detail.contains("Дождитесь его выпуска"));
+        depot_advice(&mut view, None, false, Some(8), Some(3), None);
+        assert!(view.hint.contains("#8") && view.detail.contains("#3"));
+        depot_advice(&mut view, None, true, Some(8), Some(3), None);
+        assert!(view.hint.contains("отдельный") && !view.detail.contains('#'));
+        depot_advice(&mut view, None, false, None, None, Some((136, 100)));
+        assert!(view.alert && view.detail.contains("13,6 м") && view.detail.contains("10,0 м"));
+        for (reason, clue) in [
+            (DepotWait::Coupling { train: 65535 }, "#65535"),
+            (DepotWait::Occupied, "занят"),
+            (DepotWait::ShortTrack { needed_dm: 240, available_dm: 120 }, "24,0 м"),
+        ] {
+            let mut view = Sheet::default();
+            depot_advice(&mut view, Some(reason), true, Some(9), None, Some((136, 100)));
+            assert!(view.alert && (view.hint.contains(clue) || view.detail.contains(clue)));
+            assert!(!view.detail.contains("13,6"));
+            assert!(view.hint.chars().count() <= 44 && view.detail.chars().count() <= 44);
+        }
+    }
+
+    #[test]
+    fn rail_ui_traction_is_advisory_and_route_errors_take_priority() {
+        let p = RailPlanner {
+            active: true,
+            tool: Tool::Route { train: 1, stop: None },
+            ..default()
+        };
+        for (issue, clue) in [
+            (RailTractionIssue::NoLoco, "локомотива"),
+            (RailTractionIssue::Engine, "двигатель"),
+            (RailTractionIssue::Power, "энергии"),
+            (RailTractionIssue::Insufficient, "тяги"),
+        ] {
+            let info = RouteInfo {
+                lanes: 2, cargo: true, derailed: false, traction: Some(traction_hint(issue)),
+            };
+            let view = route_sheet(&p, 1, None, Some(info));
+            assert!(view.alert && view.detail.contains(clue));
+            assert!(route_issue(Some(info), None, None).is_none());
+            let wreck = RouteInfo { derailed: true, ..info };
+            let view = route_sheet(&p, 1, None, Some(wreck));
+            assert!(view.alert && view.detail.contains("сошёл"));
+        }
+    }
+
+    #[test]
+    fn rail_ui_wagon_keeps_dispatch_and_explains_why_it_cannot_start() {
+        let mut scene = scene(true);
+        let train = scene.sim.spawn_rail_train_at(
+            true, 1, 0, Fx::from_int(240), 1, &[(RangeUnitKind::RailWagon, 1, 2)],
+        ).unwrap();
+        let id = scene.sim.rails.as_ref().unwrap().trains[usize::from(train)]
+            .as_ref().unwrap().cars[0].unit_id;
+        let before = train_sheet(&scene.sim, id, train);
+        assert!(before.alert && before.detail.contains("локомотива"));
+        assert!(!before.items[0][1].disabled);
+        let hit = Target { id: 0, s: 360, at: [0; 3], lanes: 1 };
+        let notice = send_train(&mut scene.sim, train, hit, None).unwrap();
+        assert!(notice.contains("задан") && notice.contains("локомотива"));
+        let after = train_sheet(&scene.sim, id, train);
+        assert!(after.alert && !after.detail.contains("В пути"));
+        scene.sim.rails.as_mut().unwrap().trains[usize::from(train)]
+            .as_mut().unwrap().state = TrainState::WaitingSignal;
+        let signal = train_sheet(&scene.sim, id, train);
+        assert!(signal.detail.contains("сигнала"));
+    }
+
+    #[test]
     fn rail_ui_coupling_hints_explain_the_actual_selection() {
         use RailCouplingIssue::*;
         for (issue, clue) in [
@@ -1791,6 +1938,7 @@ mod tests {
             lanes: 2,
             cargo: false,
             derailed: false,
+            traction: None,
         };
         let view = route_sheet(&p, 3, stop, Some(info));
         assert!(view.detail.contains("грузовой вагон"));

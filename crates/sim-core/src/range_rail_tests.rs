@@ -5,7 +5,7 @@
 
 use super::{
     battle::commands::{Command, Outcome},
-    rail::{LoaderMode, SectionKind, TrainState},
+    rail::{DepotWait, LoaderMode, SectionKind, TrainState},
     BlastRange,
 };
 use fx::Fx;
@@ -186,7 +186,83 @@ fn depot_progress_uses_scenario_seconds_and_preserves_long_orders_in_frames() {
     let ledger = crate::matter::Ledger::new();
     let frame = net.publish_with_economy(&ledger, Some(&custom), None);
     assert_eq!(frame.depots[0].queue, vec![(kind, elapsed, ticks)]);
+    assert_eq!(frame.depots[0].available_dm, None);
+    assert_eq!(frame.depots[0].wait, None);
     assert_eq!(net.publish(&ledger).depots[0].queue, vec![(kind, stock - stock / 2, stock)]);
+}
+
+#[test]
+fn depot_exit_checks_one_side_and_keeps_a_blocked_order_until_release() {
+    let depot = 2;
+    let kind = RangeUnitKind::RailLoco;
+    let mut r = flat_rail_range(
+        [608, 128, 512],
+        vec![],
+        vec![RangeUnitDef {
+            kind: RangeUnitKind::RailDepot,
+            allied: true,
+            at: [300, 16, 256],
+            weapon: None,
+        }],
+    );
+    r.add_prebuilt_rail_for_test(&[[200, 16, 256], [400, 16, 256]], 1, true).unwrap();
+    let net = r.rails.as_mut().unwrap();
+    // Pin the exact midpoint independently of the chord lookup table.
+    net.depots[0].s = Fx::from_int(100);
+    let edge = usize::from(net.depots[0].edge);
+    let track_len = net.edges[edge].as_ref().unwrap().total_len;
+    assert_eq!(r.rail_depot_room(depot, kind, 2), Some((136, 100)));
+    assert_eq!(r.rail_depot_room(depot, RangeUnitKind::Base, 2), None);
+    let slot = r.rail_tuning().deck_slot_len_cells;
+    assert_eq!(r.rail_depot_room(depot, RangeUnitKind::RailDeck, 255), Some((4 * slot, 100)));
+    let store = r.mining.as_ref().unwrap().haul.as_ref().unwrap().store(true);
+    let price = r.rail_car_quote(depot, kind, 1, 2).unwrap().0;
+    r.matter.economy.ledger.generate(store, price);
+    for car in [kind, RangeUnitKind::RailWagon] {
+        assert_eq!(r.execute_command(Command::QueueRailCar {
+            depot, kind: car, lanes_w: 1, len_slots: 2, train: None,
+        }), Outcome::Queued);
+    }
+    assert_eq!(r.rail_depot_wait(depot), None);
+    r.step_rail_depots();
+    let front = &mut r.rails.as_mut().unwrap().depots[0].queue[0];
+    assert!(front.paid_iu > 0);
+    front.ticks_left = 1;
+    let queue = r.rails.as_ref().unwrap().depots[0].queue.clone();
+    let balance = r.matter.economy.ledger.held(store);
+    let short = Some(DepotWait::ShortTrack { needed_dm: 136, available_dm: 100 });
+    assert_eq!(r.rail_depot_wait(depot), short);
+    r.step_rail_depots();
+    assert_eq!(r.rails.as_ref().unwrap().depots[0].queue, queue);
+    assert_eq!(r.matter.economy.ledger.held(store), balance);
+
+    // The renderer would round the bay down and overstate the remaining run.
+    let exact = track_len.sub(Fx::from_int(136));
+    r.rails.as_mut().unwrap().depots[0].s = exact.add(Fx(1));
+    let almost = Some(DepotWait::ShortTrack { needed_dm: 136, available_dm: 135 });
+    assert_eq!(r.rail_depot_wait(depot), almost);
+    let live = r.rails.take().unwrap();
+    r.published_rail = Some(live.publish(&r.matter.economy.ledger));
+    assert_eq!(r.rail_depot_room(depot, kind, 2), Some((136, 135)));
+    assert_eq!(r.rail_depot_wait(depot), almost);
+    r.published_rail = None;
+    r.rails = Some(live);
+
+    let net = r.rails.as_mut().unwrap();
+    net.depots[0].s = exact;
+    assert!(net.edges[edge].as_mut().unwrap().reserve_lanes(7, 0, 1));
+    assert_eq!(r.rail_depot_room(depot, kind, 2), Some((136, 136)));
+    assert_eq!(r.rail_depot_wait(depot), Some(DepotWait::Occupied));
+    r.step_rail_depots();
+    let net = r.rails.as_mut().unwrap();
+    assert_eq!(net.depots[0].queue, queue);
+    net.edges[edge].as_mut().unwrap().release_train(7);
+    assert_eq!(r.rail_depot_wait(depot), None);
+    r.step_rail_depots();
+    let net = r.rails.as_ref().unwrap();
+    assert_eq!(net.depots[0].queue, queue[1..]);
+    assert_eq!(net.trains.iter().flatten().next().unwrap().dir, -1);
+    assert_eq!(r.matter.economy.ledger.held(store), balance - (price - queue[0].paid_iu));
 }
 
 #[test]
@@ -1246,19 +1322,29 @@ fn rail_locomotive_bank_reserves_physical_width_and_bills_each_body_once() {
         assert_eq!(net.trains[i].as_ref().unwrap().lanes, 1);
     };
     stalled(&mut r);
+    assert_eq!(r.rail_depot_wait(depot), None, "only funding is missing");
     assert_eq!(r.matter.economy.ledger.generate(store, 1), 1);
     let blocker = tid + 1;
     assert!(r.rails.as_mut().unwrap().edges[e].as_mut().unwrap().reserve_lanes(blocker, 1, 1));
     stalled(&mut r);
+    let coupling = Some(DepotWait::Coupling { train: tid });
+    assert_eq!(r.rail_depot_wait(depot), coupling);
     r.rails.as_mut().unwrap().edges[e].as_mut().unwrap().release_train(blocker);
     // An order targeting the moving train is not permission to spawn another.
     r.rails.as_mut().unwrap().trains[i].as_mut().unwrap().vel = Fx(1);
     stalled(&mut r);
+    assert_eq!(r.rail_depot_wait(depot), coupling);
     let t = r.rails.as_mut().unwrap().trains[i].as_mut().unwrap();
     t.vel = Fx::ZERO;
     t.s = Fx::from_int(160);
     stalled(&mut r);
+    // A single locomotive would fit, but the tail cannot take another one.
+    r.rails.as_mut().unwrap().depots[0].s = Fx::from_int(160);
+    stalled(&mut r);
+    assert_eq!(r.rail_depot_wait(depot), coupling);
+    r.rails.as_mut().unwrap().depots[0].s = s;
     r.rails.as_mut().unwrap().trains[i].as_mut().unwrap().s = s;
+    assert_eq!(r.rail_depot_wait(depot), None);
     r.step_rail_depots();
 
     let net = r.rails.as_ref().unwrap();
@@ -2026,6 +2112,14 @@ fn rail_crawler_loader_wagon_logistics_and_mounted_artillery_and_factory() {
         }),
         Outcome::Applied
     );
+
+    // A surviving generator on this deck is sufficient even with zero grid power.
+    let power = r.economic_power.replace((r.tick, vec![None; r.units.len()]));
+    assert_eq!(r.rail_traction_issue(tid), None);
+    r.units[plant_uid].status.alive = false;
+    assert_eq!(r.rail_traction_issue(tid), Some(super::rail::RailTractionIssue::Power));
+    r.units[plant_uid].status.alive = true;
+    r.economic_power = power;
 
     // Check in with a complete but soon-to-be outdated local train.
     let mut client = r.fork_for_worker().expect("copy the mounted consist");
@@ -4192,4 +4286,113 @@ fn rail_preview_splits_an_approach_without_erasing_the_curve_or_far_leg() {
         .iter()
         .flatten()
         .any(|n| n.pos == route[2] && n.edges.len() == 1));
+}
+
+#[test]
+fn rail_traction_wagon_keeps_orders_and_can_roll_downhill_or_coast() {
+    use super::rail::{RailTractionIssue::NoLoco, SectionState};
+    let mut r = flat_rail_range([1024, 128, 512], vec![], vec![]);
+    r.add_prebuilt_rail_for_test(&[[100, 16, 320], [900, 16, 320]], 1, true).unwrap();
+    let id = r.spawn_rail_train_at(
+        true, 1, 0, Fx::from_int(400), 1, &[(RangeUnitKind::RailWagon, 1, 2)],
+    ).unwrap();
+    let i = usize::from(id);
+    assert_eq!(r.rail_traction_issue(u16::MAX), None);
+    assert_eq!(r.rail_traction_issue(id), Some(NoLoco));
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain { train: id, target_edge: 0, target_s: 650 }),
+        Outcome::Applied
+    );
+    r.step_rails(&mut [], &mut Vec::new());
+    let t = r.rails.as_ref().unwrap().trains[i].as_ref().unwrap();
+    assert_eq!((t.state, t.vel), (TrainState::Moving, Fx::ZERO));
+    let before = r.state_hash();
+    assert_eq!(r.rail_traction_issue(id), Some(NoLoco));
+    assert_eq!(r.state_hash(), before);
+    assert_eq!(r.build_replica().unwrap().rail_traction_issue(id), Some(NoLoco));
+
+    // Isolate the signed grade from construction policy. The dispatch turns
+    // the wagon to face down a 3% grade. Flood drag still exceeds gravity.
+    let net = r.rails.as_mut().unwrap();
+    for sample in net.chord_luts.get_mut(&0).unwrap() {
+        sample.tangent[1] = Fx::from_ratio(3, 100);
+    }
+    for section in net.sections.iter_mut().flatten() {
+        section.state = SectionState::Flooded;
+    }
+    assert_eq!(r.rail_traction_issue(id), Some(NoLoco));
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain { train: id, target_edge: 0, target_s: 120 }),
+        Outcome::Applied
+    );
+    assert_eq!(r.rail_traction_issue(id), Some(NoLoco));
+    r.step_rails(&mut [], &mut Vec::new());
+    assert_eq!(r.rails.as_ref().unwrap().trains[i].as_ref().unwrap().vel, Fx::ZERO);
+    for section in r.rails.as_mut().unwrap().sections.iter_mut().flatten() {
+        section.state = SectionState::Operational;
+    }
+    assert_eq!(r.rail_traction_issue(id), None);
+    r.step_rails(&mut [], &mut Vec::new());
+    let net = r.rails.as_mut().unwrap();
+    let vel = net.trains[i].as_ref().unwrap().vel;
+    assert!(vel > Fx::ZERO && vel.to_int_trunc() == 0);
+    for sample in net.chord_luts.get_mut(&0).unwrap() {
+        sample.tangent[1] = Fx::ZERO;
+    }
+    assert_eq!(r.rail_traction_issue(id), None, "still rolling on flat ground");
+}
+
+#[test]
+fn rail_traction_counts_every_motor_and_recovers_without_redispatch() {
+    use super::rail::RailTractionIssue::{Engine, Insufficient, Power};
+    let mut r = flat_rail_range([1024, 128, 512], vec![], vec![]);
+    r.add_prebuilt_rail_for_test(&[[100, 16, 320], [900, 16, 320]], 2, true).unwrap();
+    let id = r.spawn_rail_train_at(
+        true, 2, 0, Fx::from_int(350), 1, &[(RangeUnitKind::RailLoco, 2, 2)],
+    ).unwrap();
+    let i = usize::from(id);
+    let motor = r.rails.as_ref().unwrap().trains[i].as_ref().unwrap().cars[0].unit_id;
+    let draw = 2 * r.rail_tuning().loco_power_per_tick;
+    let mut slots = vec![None; r.units.len()];
+    let base = (0..r.units.len())
+        .find(|&u| r.units[u].kind == RangeUnitKind::Base && r.allied(u))
+        .unwrap();
+    for (uid, slot) in slots.iter_mut().enumerate() {
+        if !r.allied(uid) {
+            *slot = Some((draw + 500, 0));
+        }
+    }
+    slots[base] = Some((draw + 19, 20));
+    r.economic_power = Some((r.tick, slots));
+    assert_eq!(
+        r.execute_command(Command::DispatchTrain { train: id, target_edge: 0, target_s: 650 }),
+        Outcome::Applied
+    );
+    assert_eq!(r.rail_traction_issue(id), Some(Power));
+    assert_eq!(r.build_replica().unwrap().rail_traction_issue(id), Some(Power));
+    r.step_rails(&mut [], &mut Vec::new());
+    assert_eq!(r.rails.as_ref().unwrap().trains[i].as_ref().unwrap().vel, Fx::ZERO);
+    r.units[motor].status.engine = false;
+    assert_eq!(r.rail_traction_issue(id), Some(Engine));
+    r.units[motor].status.engine = true;
+    r.economic_power.as_mut().unwrap().1[base] = Some((draw + 20, 20));
+    assert_eq!(r.rail_traction_issue(id), None);
+
+    // A weak powered engine bank still cannot pull 40+ tonnes at 7% grade
+    // against a 200 permille rolling resistance.
+    let net = r.rails.as_mut().unwrap();
+    let stock = net.tuning.clone();
+    net.tuning.loco_tractive_kn = 50;
+    net.tuning.rolling_drag_permille = 200;
+    for sample in net.chord_luts.get_mut(&0).unwrap() {
+        sample.tangent[1] = Fx::from_ratio(7, 100);
+    }
+    assert_eq!(r.rail_traction_issue(id), Some(Insufficient));
+    r.step_rails(&mut [], &mut Vec::new());
+    let net = r.rails.as_mut().unwrap();
+    assert_eq!(net.trains[i].as_ref().unwrap().vel, Fx::ZERO);
+    net.tuning = stock;
+    assert_eq!(r.rail_traction_issue(id), None);
+    r.step_rails(&mut [], &mut Vec::new());
+    assert!(r.rails.as_ref().unwrap().trains[i].as_ref().unwrap().vel > Fx::ZERO);
 }

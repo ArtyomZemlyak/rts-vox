@@ -13,7 +13,7 @@ use super::{
     rail::{
         bore_horizontal_gallery, car_bogie_offsets, derail_impulse, mounted_world_yaw,
         step_longitudinal_speed, CarRole, DepotOrder, LoaderMode, RailNetwork, SectionState,
-        TrainCar, TrainState, WaitMode, RAIL_BORER_DIG_TAG,
+        RailTractionIssue, Train, TrainCar, TrainState, WaitMode, RAIL_BORER_DIG_TAG,
     },
     water, BlastRange, RangeShield, RangeUnit,
 };
@@ -47,6 +47,15 @@ fn car_length(role: CarRole, len_slots: u8, slot_len: i32) -> i32 {
         CarRole::OreWagon => 120,
         CarRole::TunnelBorer => 132,
         CarRole::FlatDeck => i32::from(len_slots) * slot_len,
+    }
+}
+
+impl DepotOrder {
+    /// Width, slots, engine count and physical length for this delivery.
+    pub(super) fn delivery_form(&self, limit: u8, slot_len: i32) -> Option<(u8, u8, u8, i32)> {
+        let role = CarRole::from_kind(self.kind)?;
+        let (lanes, slots, engines) = rail_form(role, limit, self.lanes_w, self.len_slots);
+        Some((lanes, slots, engines, car_length(role, slots, slot_len)))
     }
 }
 
@@ -219,6 +228,66 @@ impl RangeUnit {
     }
 }
 
+/// Observe only live units, including mounted generators on surviving decks.
+/// The rail tick collects these values during its existing mass scan.
+#[derive(Default)]
+struct RailDrive {
+    live_locos: u32,
+    has_onboard_power: bool,
+}
+
+impl RailDrive {
+    fn add_motor(&mut self, car: &TrainCar, u: &RangeUnit) {
+        if car.role == CarRole::Locomotive && u.status.engine {
+            let count = u32::from(car.side_locos.min(car.lanes_w));
+            self.live_locos = self.live_locos.saturating_add(count);
+        }
+    }
+
+    fn add_plant(&mut self, mu: &RangeUnit) {
+        if matches!(
+            mu.kind,
+            RangeUnitKind::PowerPlantT1
+                | RangeUnitKind::PowerPlantT2
+                | RangeUnitKind::PowerPlantT3
+        ) {
+            self.has_onboard_power = true;
+        }
+    }
+}
+
+fn rail_conditions(rails: &RailNetwork, train: &Train) -> (SectionState, Fx) {
+    // Determine worst-case section integrity across ALL cars using exact `(ce, car_s)` (`P1-03`).
+    let mut cur_state = rails
+        .section_state_at(train.edge, train.s)
+        .unwrap_or(SectionState::Operational);
+    for car in &train.cars {
+        if let Some((_, ce, car_s, _, _)) = rails.sample_car_point(train, car.offset_s) {
+            if let Some(st) = rails.section_state_at(ce, car_s) {
+                if st == SectionState::Broken {
+                    cur_state = SectionState::Broken;
+                    break;
+                } else if st == SectionState::Flooded && cur_state != SectionState::Broken {
+                    cur_state = SectionState::Flooded;
+                } else if st == SectionState::Damaged
+                    && !matches!(cur_state, SectionState::Broken | SectionState::Flooded)
+                {
+                    cur_state = SectionState::Damaged;
+                }
+            }
+        }
+    }
+    let mut grade_sin = Fx::ZERO;
+    if let Some(cs) = rails.sample_edge_center(train.edge, train.s) {
+        grade_sin = if train.dir >= 0 {
+            cs.tangent[1]
+        } else {
+            cs.tangent[1].neg()
+        };
+    }
+    (cur_state, grade_sin)
+}
+
 impl BlastRange {
     /// Before placing the first section use the same validated table as ensure_rails.
     pub fn rail_tuning(&self) -> &RailTuning {
@@ -240,6 +309,28 @@ impl BlastRange {
         }
         let d = self.published_rail.as_ref()?.depots.iter().find(|d| d.unit_id == id)?;
         Some((d.lanes, d.parked))
+    }
+
+    /// Required and available decimetres for a separate train. Occupancy
+    /// can change while building. A targeted order uses its own train's tail.
+    pub fn rail_depot_room(&self, id: usize, kind: RangeUnitKind, len_slots: u8) -> Option<(i32, i32)> {
+        let role = CarRole::from_kind(kind)?;
+        let available = if let Some(r) = &self.rails {
+            r.depot_room(r.depots.iter().find(|d| d.unit_id == id)?)?
+        } else {
+            self.published_rail.as_ref()?.depots.iter().find(|d| d.unit_id == id)?.available_dm?
+        };
+        let (_, slots, _) = rail_form(role, 1, 1, len_slots);
+        Some((car_length(role, slots, self.rail_tuning().deck_slot_len_cells), available))
+    }
+
+    /// A known rail constraint on the front order's final tick. A clear
+    /// track alone says nothing about the store balance or roster capacity.
+    pub fn rail_depot_wait(&self, id: usize) -> Option<super::rail::DepotWait> {
+        if let Some(r) = &self.rails {
+            return r.depot_wait(r.depots.iter().find(|d| d.unit_id == id)?);
+        }
+        self.published_rail.as_ref()?.depots.iter().find(|d| d.unit_id == id)?.wait
     }
 
     /// Lazily initialize `RailNetwork` with stock `data/rail.ron` tuning.
@@ -351,6 +442,111 @@ impl BlastRange {
         traffic.partner(lead, selected, |head| {
             self.units.get(head).is_some_and(|u| u.status.alive && u.kind != RangeUnitKind::RailBorer)
         })
+    }
+
+    fn powered_rail_locos(&self, drive: RailDrive, allied: bool, tuning: &RailTuning) -> u32 {
+        let RailDrive { live_locos, has_onboard_power } = drive;
+        if live_locos == 0 {
+            return 0;
+        }
+        let loco_power_each = tuning.loco_power_per_tick;
+        let has_power_economy = self
+            .mining
+            .as_ref()
+            .is_some_and(|m| m.data().balance.is_some());
+        // Check grid power (deduplicated per-island from `economic_power` + `loco_power_per_tick`,
+        // requiring `gen > 0`, `P1-14`) or onboard `PowerPlant` for traction!
+        let loco_draw = u64::from(live_locos).saturating_mul(loco_power_each);
+        let grid_powered = has_onboard_power
+            || !has_power_economy
+            || match self.economic_power.as_ref() {
+                Some((_, slots)) => slots.iter().enumerate().any(|(uid, slot)| {
+                    let Some((g, d)) = slot else { return false };
+                    uid < self.units.len()
+                        && self.units[uid].status.alive
+                        && self.allied(uid) == allied
+                        && matches!(
+                            self.units[uid].kind,
+                            RangeUnitKind::Base
+                                | RangeUnitKind::PowerPlantT1
+                                | RangeUnitKind::PowerPlantT2
+                                | RangeUnitKind::PowerPlantT3
+                                | RangeUnitKind::RailDepot
+                        )
+                        && *g > 0
+                        && *g >= d.saturating_add(loco_draw)
+                }),
+                None => self.units.iter().enumerate().any(|(uid, u)| {
+                    u.status.alive
+                        && self.allied(uid) == allied
+                        && matches!(
+                            u.kind,
+                            RangeUnitKind::Base
+                                | RangeUnitKind::PowerPlantT1
+                                | RangeUnitKind::PowerPlantT2
+                                | RangeUnitKind::PowerPlantT3
+                        )
+                }),
+            };
+        if grid_powered { live_locos } else { 0 }
+    }
+
+    /// Would a positive speed order start this stationary train in its present
+    /// direction? A rolling consist can coast, and a downhill wagon can start
+    /// without an engine. Never use this hint to reject a dispatch or a reversal.
+    pub fn rail_traction_issue(&self, train: u16) -> Option<RailTractionIssue> {
+        let Some(rails) = &self.rails else {
+            let view = self.published_rail.as_ref()?;
+            return view.trains.iter().find(|t| t.id == train)?.traction_issue;
+        };
+        let t = rails.trains.get(usize::from(train))?.as_ref()?;
+        if t.vel != Fx::ZERO
+            || !matches!(t.state, TrainState::Idle | TrainState::Moving | TrainState::Bracing)
+        {
+            return None;
+        }
+        let (state, grade) = rail_conditions(rails, t);
+        if state == SectionState::Broken {
+            return None;
+        }
+        let mut drive = RailDrive::default();
+        for car in &t.cars {
+            let Some(u) = self.units.get(car.unit_id).filter(|u| u.status.alive) else {
+                continue;
+            };
+            drive.add_motor(car, u);
+            for m in &car.mounted {
+                if let Some(mu) = self.units.get(m.unit_id).filter(|mu| mu.status.alive) {
+                    drive.add_plant(mu);
+                }
+            }
+        }
+        let engines = drive.live_locos;
+        let powered = self.powered_rail_locos(drive, t.allied, &rails.tuning);
+        // Use the latest physical mass. Do not recount every voxel column on publication.
+        let next = step_longitudinal_speed(
+            Fx::ZERO,
+            Fx::from_int(rails.tuning.speed_cap(t.lanes)),
+            powered,
+            t.total_mass_tons,
+            grade,
+            state == SectionState::Flooded,
+            false,
+            &rails.tuning,
+        );
+        if next > Fx::ZERO {
+            None
+        } else if engines == 0 {
+            Some(if t.cars.iter().any(|c| c.role == CarRole::Locomotive) {
+                RailTractionIssue::Engine
+            } else {
+                RailTractionIssue::NoLoco
+            })
+        } else if powered == 0 {
+            Some(RailTractionIssue::Power)
+        } else {
+            Some(RailTractionIssue::Insufficient)
+        }
     }
 
     /// Live fill fraction `(held, cap)` of a `RailWagon`/`RailBorer` hopper car for UI/render.
@@ -1753,11 +1949,6 @@ impl BlastRange {
         let ram_min_speed = Fx::from_int(rails.tuning.ram_min_speed_cells_s);
         let scatter_speed = rails.tuning.derail_scatter_speed_cells_s;
         let brace_req = rails.tuning.artillery_brace_ticks;
-        let loco_power_each = u64::from(rails.tuning.loco_power_per_tick);
-        let has_power_economy = self
-            .mining
-            .as_ref()
-            .is_some_and(|m| m.data().balance.is_some());
         let mut need_unit_map_rebuild = false;
 
         // 1. Step every live train consist in deterministic ascending ID order.
@@ -1788,9 +1979,8 @@ impl BlastRange {
 
             // Recompute live cars, locomotives, total mass, onboard power, and heavy artillery brace.
             let mut live_cars = 0u32;
-            let mut live_locos = 0u32;
             let mut mass_tons = 0u32;
-            let mut has_onboard_power = false;
+            let mut drive = RailDrive::default();
             let mut has_heavy_artillery = false;
             let mut has_live_borer = false;
 
@@ -1801,9 +1991,7 @@ impl BlastRange {
                     let u = &self.units[car.unit_id];
                     let hull_tons = Self::rail_car_mass_tons(car, &u.body);
                     mass_tons = mass_tons.saturating_add(hull_tons);
-                    if car.role == CarRole::Locomotive && u.status.engine {
-                        live_locos = live_locos.saturating_add(u32::from(car.side_locos.min(car.lanes_w)));
-                    }
+                    drive.add_motor(car, u);
                     if car.role == CarRole::TunnelBorer && u.status.engine {
                         has_live_borer = true;
                     }
@@ -1829,14 +2017,7 @@ impl BlastRange {
                     if let Some(mu) = self.units.get(m.unit_id) {
                         if mu.status.alive {
                             mass_tons = mass_tons.saturating_add(Self::rail_body_mass_tons(&mu.body, 15, 160));
-                            if matches!(
-                                mu.kind,
-                                RangeUnitKind::PowerPlantT1
-                                    | RangeUnitKind::PowerPlantT2
-                                    | RangeUnitKind::PowerPlantT3
-                            ) {
-                                has_onboard_power = true;
-                            }
+                            drive.add_plant(mu);
                             if matches!(
                                 mu.kind,
                                 RangeUnitKind::ArtilleryTurretT2 | RangeUnitKind::ArtilleryTurretT3
@@ -1864,70 +2045,8 @@ impl BlastRange {
             }
             train.total_mass_tons = mass_tons.max(20);
 
-            // Check grid power (deduplicated per-island from `economic_power` + `loco_power_per_tick`,
-            // requiring `gen > 0`, `P1-14`) or onboard `PowerPlant` for traction!
-            let loco_draw = u64::from(live_locos).saturating_mul(loco_power_each);
-            let grid_powered = has_onboard_power
-                || !has_power_economy
-                || match self.economic_power.as_ref() {
-                    Some((_, slots)) => slots.iter().enumerate().any(|(uid, slot)| {
-                        let Some((g, d)) = slot else { return false };
-                        uid < self.units.len()
-                            && self.units[uid].status.alive
-                            && self.allied(uid) == train.allied
-                            && matches!(
-                                self.units[uid].kind,
-                                RangeUnitKind::Base
-                                    | RangeUnitKind::PowerPlantT1
-                                    | RangeUnitKind::PowerPlantT2
-                                    | RangeUnitKind::PowerPlantT3
-                                    | RangeUnitKind::RailDepot
-                            )
-                            && *g > 0
-                            && *g >= d.saturating_add(loco_draw)
-                    }),
-                    None => self.units.iter().enumerate().any(|(uid, u)| {
-                        u.status.alive
-                            && self.allied(uid) == train.allied
-                            && matches!(
-                                u.kind,
-                                RangeUnitKind::Base
-                                    | RangeUnitKind::PowerPlantT1
-                                    | RangeUnitKind::PowerPlantT2
-                                    | RangeUnitKind::PowerPlantT3
-                            )
-                    }),
-                };
-            let powered_locos = if grid_powered { live_locos } else { 0 };
-
-            // Determine worst-case section integrity across ALL cars using exact `(ce, car_s)` (`P1-03`).
-            let mut cur_state = rails
-                .section_state_at(train.edge, train.s)
-                .unwrap_or(SectionState::Operational);
-            for car in &train.cars {
-                if let Some((_, ce, car_s, _, _)) = rails.sample_car_point(&train, car.offset_s) {
-                    if let Some(st) = rails.section_state_at(ce, car_s) {
-                        if st == SectionState::Broken {
-                            cur_state = SectionState::Broken;
-                            break;
-                        } else if st == SectionState::Flooded && cur_state != SectionState::Broken {
-                            cur_state = SectionState::Flooded;
-                        } else if st == SectionState::Damaged
-                            && !matches!(cur_state, SectionState::Broken | SectionState::Flooded)
-                        {
-                            cur_state = SectionState::Damaged;
-                        }
-                    }
-                }
-            }
-            let mut grade_sin = Fx::ZERO;
-            if let Some(cs) = rails.sample_edge_center(train.edge, train.s) {
-                grade_sin = if train.dir >= 0 {
-                    cs.tangent[1]
-                } else {
-                    cs.tangent[1].neg()
-                };
-            }
+            let powered_locos = self.powered_rail_locos(drive, train.allied, &rails.tuning);
+            let (cur_state, grade_sin) = rail_conditions(&rails, &train);
 
             // Check derailment on broken track!
             if cur_state == SectionState::Broken {
@@ -2897,15 +3016,13 @@ impl BlastRange {
         self.rails = Some(rails);
         for (dep_uid, edge, s, dep_lanes, allied, mut ord) in completed_orders {
             let funding = RailUnitFunding::Deposit { store: side_stores[usize::from(!allied)].expect("depot had a source"), escrow: ord.escrow };
-            let Some(role) = CarRole::from_kind(ord.kind) else { continue };
-            let (lanes_w, len_slots, side_locos) = rail_form(role, dep_lanes, ord.lanes_w, ord.len_slots);
+            let slot_len = self.rail_tuning().deck_slot_len_cells;
+            let Some((lanes_w, len_slots, side_locos, length)) = ord.delivery_form(dep_lanes, slot_len)
+                else { continue };
             let mut net = self.rails.take().expect("network has a depot");
-            let slot_len = net.tuning.deck_slot_len_cells;
-            let length = car_length(role, len_slots, slot_len);
             let delivered = if let Some(tid) = ord.target_train {
                 // A targeted order must never silently turn into a separate train.
-                let at_bay = net.trains.get(usize::from(tid)).and_then(Option::as_ref)
-                    .is_some_and(|t| net.at_bay(t, allied, edge, s));
+                let at_bay = net.target_at_bay(tid, allied, edge, s);
                 let cap = net.tuning.wagon_tank_iu;
                 let done = at_bay && net.sample_edge_center(edge, s).is_some_and(|sample| {
                     net.couple_with(tid, lanes_w, length, || {
@@ -2925,11 +3042,7 @@ impl BlastRange {
                 // Allow depots near either end of a track. The new train's
                 // nose sits at the bay, with all cars extending onto the track.
                 let direction = net.edges.get(usize::from(edge)).and_then(Option::as_ref)
-                    .and_then(|e| {
-                        if s >= Fx::from_int(length) { Some(1) }
-                        else if e.total_len.sub(s) >= Fx::from_int(length) { Some(-1) }
-                        else { None }
-                    });
+                    .and_then(|e| e.depot_room(s).direction(length));
                 self.rails = Some(net);
                 direction.is_some_and(|dir| self.spawn_rail_train_funded(
                     allied, lanes_w, edge, s, dir, &[(ord.kind, lanes_w, len_slots)], funding,

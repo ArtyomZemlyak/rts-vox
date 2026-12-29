@@ -718,6 +718,54 @@ fn deck_form(planner: Option<&super::rail::RailPlanner>, depot_lanes: u8) -> (u8
     (lanes, slots)
 }
 
+/// Resolve the target now, exactly as the order will record it. Narrow
+/// wagons and borers can have a different nearby host than a wide deck.
+#[derive(Clone, Copy)]
+struct DepotChoice {
+    width: u8,
+    slots: u8,
+    train: Option<u16>,
+}
+
+impl DepotChoice {
+    fn new(
+        kind: RangeUnitKind, planner: Option<&rail::RailPlanner>, lanes: u8,
+        parked: &[Option<u16>; modding::rail::MAX_RAIL_LANES as usize], alt: bool,
+    ) -> Self {
+        let (deck_width, deck_slots) = deck_form(planner, lanes);
+        let width = match kind {
+            RangeUnitKind::RailLoco | RangeUnitKind::RailDeck => deck_width,
+            _ => 1,
+        };
+        let slots = if kind == RangeUnitKind::RailDeck { deck_slots } else { 2 };
+        let train = if alt || planner.is_some_and(|p| p.separate_train) {
+            None
+        } else {
+            parked[usize::from(width - 1)]
+        };
+        Self { width, slots, train }
+    }
+
+    fn short_track(self, sim: &BlastRange, actor: usize, kind: RangeUnitKind) -> Option<i32> {
+        if self.train.is_some() {
+            return None;
+        }
+        let (need, have) = sim.rail_depot_room(actor, kind, self.slots)?;
+        (need > have).then_some(need)
+    }
+
+    fn footer(self) -> String {
+        match self.train {
+            Some(id) => format!("ЛКМ к #{id} · ширина {}", self.width),
+            None => format!("ЛКМ — новый состав · ширина {}", self.width),
+        }
+    }
+}
+
+pub(super) fn depot_distance(dm: i32) -> String {
+    format!("{},{} м", dm / 10, dm % 10)
+}
+
 fn live_quote(
     c: &Catalog,
     sim: &BlastRange,
@@ -1034,7 +1082,7 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
         RailDeck => "Модульная бронеплатформа под турели, цеха и реакторы",
         RailBorer => "Проходческий щит «Крот» · горизонтальное бурение тоннелей",
         RailLoader => "Узкий карьерный портал погрузки и разгрузки составов",
-        RailDepot => "Многопутевое ж/д депо сборки и ремонта вагонов",
+        RailDepot => "Сборка поездов · ставьте у конца длинного пути",
         RailFieldFactory => "Компактный полевой цех · монтируется на широкую платформу",
     }
 }
@@ -1090,10 +1138,11 @@ fn recipe_details(
 pub fn tooltip(
     c: Res<Catalog>,
     panel: Res<panel::Panel>,
-    (scene, publication, rail_planner): (
+    (scene, publication, rail_planner, keys): (
         Res<Scene>,
         Option<Res<super::ui_snapshot::UiSnapshot>>,
         Option<Res<super::rail::RailPlanner>>,
+        Option<Res<ButtonInput<KeyCode>>>,
     ),
     time: Res<Time>,
     scale: Res<UiScale>,
@@ -1300,7 +1349,22 @@ pub fn tooltip(
             )
         };
 
-        let (status_str, status_color) = if let Some(req_t) = q.locked_tier {
+        let depot = match c.context {
+            Context::Factory(id) if kind.rail_car() && scene.sim.units
+                .get(id).is_some_and(|u| u.kind == RangeUnitKind::RailDepot) => Some(id),
+            _ => None,
+        };
+        let alt = keys.as_ref().is_some_and(|k| k.pressed(KeyCode::AltLeft) || k.pressed(KeyCode::AltRight));
+        let order = depot.and_then(|id| {
+            let (lanes, parked) = scene.sim.rail_depot_options(id)?;
+            Some(DepotChoice::new(kind, rail_planner.as_deref(), lanes, &parked, alt))
+        });
+        let short = depot.zip(order).and_then(|(id, o)| o.short_track(&scene.sim, id, kind));
+        let (status_str, status_color) = if depot.is_some() && order.is_none() {
+            ("Депо не подключено".into(), SHORTFALL_INK)
+        } else if let Some(need) = short {
+            (format!("Нужно {} от депо", depot_distance(need)), SHORTFALL_INK)
+        } else if let Some(req_t) = q.locked_tier {
             (format!("Нужен завод T{req_t}"), theme::LAVENDER)
         } else if let Some(def) = q.mass_deficit {
             (
@@ -1321,7 +1385,10 @@ pub fn tooltip(
             }
         }
 
+        let order_footer = order.map(DepotChoice::footer);
         let footer_str = match c.context {
+            Context::Factory(_) if depot.is_some() =>
+                order_footer.as_deref().unwrap_or("Проложите путь рядом с депо"),
             Context::Factory(_) if q.locked_tier.is_some() => "Выберите завод нужного уровня",
             Context::Factory(_) if q.mass_deficit.is_some() => "ЛКМ — в очередь · оплата по частям",
             Context::Engineer(_) if q.mass_deficit.is_some() => "ЛКМ — план · нужна доставка массы",
@@ -1404,12 +1471,8 @@ fn execute_recipe_choice(
             (1, [None; modding::rail::MAX_RAIL_LANES as usize])
         };
         let depot_lanes = depot_lanes.clamp(1, modding::rail::MAX_RAIL_LANES);
-        let (deck_lanes, deck_slots) = deck_form(rail_planner, depot_lanes);
-        // Only a deck widens the consist on coupling. Alt always requests a separate train.
-        let modular = matches!(kind, RangeUnitKind::RailDeck | RangeUnitKind::RailLoco);
-        let width = if modular { deck_lanes } else { 1 };
-        let separate = force_new_train || rail_planner.is_some_and(|p| p.separate_train);
-        let couple_train = if separate { None } else { parked[usize::from(width - 1)] };
+        let choice = DepotChoice::new(kind, rail_planner, depot_lanes, &parked, force_new_train);
+        let DepotChoice { width, slots, train: couple_train } = choice;
         let mut accepted = 0usize;
         for _ in 0..batch.max(1) {
             let cmd = if is_rail_depot {
@@ -1417,7 +1480,7 @@ fn execute_recipe_choice(
                     depot: actor,
                     kind,
                     lanes_w: width,
-                    len_slots: if kind == RangeUnitKind::RailDeck { deck_slots } else { 2 },
+                    len_slots: slots,
                     train: couple_train,
                 }
             } else {
@@ -1431,9 +1494,9 @@ fn execute_recipe_choice(
         }
         scene.notice = if is_rail_depot && accepted > 0 {
             let width_tag = if kind == RangeUnitKind::RailDeck {
-                format!(" ({deck_lanes}×{deck_slots})")
-            } else if modular {
-                format!(" ({deck_lanes} пут.)")
+                format!(" ({width}×{slots})")
+            } else if kind == RangeUnitKind::RailLoco {
+                format!(" ({width} пут.)")
             } else {
                 String::new()
             };
@@ -1441,7 +1504,9 @@ fn execute_recipe_choice(
                 Some(tid) => format!(" · сцепка к составу #{tid}"),
                 None => " · новый состав".into(),
             };
-            if accepted > 1 {
+            if let Some(need) = choice.short_track(&scene.sim, actor, kind) {
+                format!("В очереди ×{accepted} · нужно {} от депо", depot_distance(need))
+            } else if accepted > 1 {
                 format!("{}{width_tag} ×{accepted} в очереди депо{couple_tag}", name(kind))
             } else {
                 format!("{}{width_tag} в очереди депо{couple_tag}", name(kind))
@@ -4386,7 +4451,9 @@ pub fn refresh(
             Caption::CancelOrderHint => if page.is_empty() { "Отменить заказ" } else { "" }.into(),
             Caption::LineProgress => if production.is_some() { format!("{progress}%") } else { "—".into() },
             Caption::LineClock => production.map_or_else(String::new, |(ticks,build,paid,cost)| {
-                if depot { production_hud::depot_time(ticks,build) }
+                if depot {
+                    production_hud::depot_time(ticks, build, producer.and_then(|id| scene.sim.rail_depot_wait(id)))
+                }
                 else { production_hud::production_time(ticks,build,paid,cost) }
             }),
             Caption::Item(slot) => page.get(slot).map_or(String::new(), |k| unit_names::names(*k).short.to_owned()),

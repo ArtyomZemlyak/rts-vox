@@ -475,6 +475,16 @@ impl CarRole {
     }
 }
 
+/// Read-only reason a stopped train cannot accelerate in its current direction.
+/// This is independent of route acceptance and is never saved in the simulation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailTractionIssue {
+    NoLoco,
+    Engine,
+    Power,
+    Insufficient,
+}
+
 /// Operating state of a train consist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -579,7 +589,34 @@ pub struct RailEdge {
     pub dynamic_span_idx: Option<usize>,
 }
 
+/// A new train starts nose-first at the bay. The whole car must fit on one side.
+pub(super) struct DepotRoom {
+    before: Fx,
+    after: Fx,
+}
+
+impl DepotRoom {
+    pub(super) fn available_dm(&self) -> i32 {
+        self.before.max(self.after).to_int_trunc()
+    }
+
+    pub(super) fn direction(&self, length: i32) -> Option<i8> {
+        let length = Fx::from_int(length);
+        if self.before >= length {
+            Some(1)
+        } else if self.after >= length {
+            Some(-1)
+        } else {
+            None
+        }
+    }
+}
+
 impl RailEdge {
+    pub(super) fn depot_room(&self, s: Fx) -> DepotRoom {
+        DepotRoom { before: s, after: self.total_len.sub(s) }
+    }
+
     pub fn other_node(&self, node: u16) -> Option<u16> {
         if self.a == node {
             Some(self.b)
@@ -806,6 +843,14 @@ impl Train {
     }
 }
 
+/// Rail constraints on a final-tick delivery. The order keeps its place and escrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepotWait {
+    ShortTrack { needed_dm: i32, available_dm: i32 },
+    Occupied,
+    Coupling { train: u16 },
+}
+
 /// Assembly order queued at a `RailDepot` with per-tick conserved escrow streaming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DepotOrder {
@@ -932,6 +977,7 @@ pub struct PublishedRailSection {
 #[derive(Clone, Debug)]
 pub struct PublishedTrain {
     coupling: berth::Coupling,
+    pub(super) traction_issue: Option<RailTractionIssue>,
     pub id: u16,
     pub allied: bool,
     pub lanes: u8,
@@ -970,6 +1016,9 @@ pub struct PublishedDepot {
     pub queued: u16,
     /// Closest compatible stationary train at the bay per requested width.
     pub parked: [Option<u16>; MAX_RAIL_LANES as usize],
+    /// Longest one-sided run from the bay, truncated after measuring both directions.
+    pub available_dm: Option<i32>,
+    pub wait: Option<DepotWait>,
     /// `(kind, elapsed_ticks, total_ticks)` for live UI queue/progress/cancellation parity.
     pub queue: Vec<(RangeUnitKind, u32, u32)>,
     pub front_paid_iu: u64,
@@ -3110,16 +3159,45 @@ impl RailNetwork {
         self.couple_with(train_id, car.lanes_w, car.length_cells, || Ok(car))
     }
 
-    /// Check all failure paths before the builder can debit a depot. Holding
-    /// the entire network exclusively keeps the selected lane reserved
-    /// across that callback. The builder cannot mutate the train or edge.
-    pub(super) fn couple_with(
-        &mut self,
+    pub(super) fn target_at_bay(&self, id: u16, allied: bool, edge: u16, s: Fx) -> bool {
+        self.trains.get(usize::from(id)).and_then(Option::as_ref)
+            .is_some_and(|t| self.at_bay(t, allied, edge, s))
+    }
+
+    pub(super) fn depot_room(&self, d: &RailDepotState) -> Option<i32> {
+        let edge = self.edges.get(usize::from(d.edge))?.as_ref()?;
+        Some(edge.depot_room(d.s).available_dm())
+    }
+
+    pub(super) fn depot_wait(&self, d: &RailDepotState) -> Option<DepotWait> {
+        let order = d.queue.first()?;
+        if order.ticks_left != 1 {
+            return None;
+        }
+        let edge = self.edges.get(usize::from(d.edge))?.as_ref()?;
+        let (width, _, _, length) = order.delivery_form(d.lanes, self.tuning.deck_slot_len_cells)?;
+        if let Some(train) = order.target_train {
+            let at_bay = self.target_at_bay(train, d.allied, d.edge, d.s);
+            return (!at_bay || self.coupling_plan(train, width, length).is_err())
+                .then_some(DepotWait::Coupling { train });
+        }
+        let room = edge.depot_room(d.s);
+        if room.direction(length).is_none() {
+            return Some(DepotWait::ShortTrack {
+                needed_dm: length,
+                available_dm: room.available_dm(),
+            });
+        }
+        (width <= edge.lanes && edge.first_free_lane_offset(u16::MAX, width).is_none())
+            .then_some(DepotWait::Occupied)
+    }
+
+    fn coupling_plan(
+        &self,
         train_id: u16,
         lanes_w: u8,
         length: i32,
-        build: impl FnOnce() -> Result<TrainCar, &'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<berth::LanePlan, &'static str> {
         self.coupling_lane(train_id, lanes_w).ok_or("no compatible track lanes")?;
         let gap = self.tuning.coupler_gap_cells;
         let t = self.trains[usize::from(train_id)].as_ref().unwrap();
@@ -3130,8 +3208,22 @@ impl RailNetwork {
         if length <= 0 || room < extended {
             return Err("not enough track behind train");
         }
-        let plan = self.joining_lanes(t, new_lanes, extended, train_id)
-            .ok_or("no clearance for new car")?;
+        self.joining_lanes(t, new_lanes, extended, train_id)
+            .ok_or("no clearance for new car")
+    }
+
+    /// Check all failure paths before the builder can debit a depot. Holding
+    /// the entire network exclusively keeps the selected lane reserved
+    /// across that callback. The builder cannot mutate the train or edge.
+    pub(super) fn couple_with(
+        &mut self,
+        train_id: u16,
+        lanes_w: u8,
+        length: i32,
+        build: impl FnOnce() -> Result<TrainCar, &'static str>,
+    ) -> Result<(), &'static str> {
+        let plan = self.coupling_plan(train_id, lanes_w, length)?;
+        let gap = self.tuning.coupler_gap_cells;
         let car = build()?;
         debug_assert_eq!((car.lanes_w, car.length_cells), (lanes_w, length));
         let t_mut = self.trains[usize::from(train_id)].as_mut().unwrap();
@@ -4136,6 +4228,7 @@ impl RailNetwork {
             }
             out.trains.push(PublishedTrain {
                 coupling: self.publish_coupling(t),
+                traction_issue: owner.and_then(|sim| sim.rail_traction_issue(tid as u16)),
                 id: tid as u16,
                 allied: t.allied,
                 lanes: t.lanes,
@@ -4178,6 +4271,8 @@ impl RailNetwork {
                 allied: d.allied,
                 queued: d.queue.len().min(u16::MAX as usize) as u16,
                 parked: self.coupling_targets(d),
+                available_dm: self.depot_room(d),
+                wait: self.depot_wait(d),
                 front_paid_iu: d.queue.first().map_or(0, |o| o.paid_iu),
                 front_form: d.queue.first().map(|o| (o.lanes_w, o.len_slots)),
                 queue: d

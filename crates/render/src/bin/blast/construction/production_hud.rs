@@ -1,6 +1,7 @@
 //! Global production publication. Selection never owns the queue or its screen anchor.
 use super::*;
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
+use sim_core::blast::rail::DepotWait;
 
 const DETAIL_DESKTOP_HEADER: usize = usize::MAX - 5;
 const DETAIL_COMPACT_HEAD: usize = usize::MAX - 4;
@@ -30,6 +31,7 @@ enum Work {
         build: u32,
         paid: u64,
         cost: u64,
+        wait: Option<DepotWait>,
     },
     Construction {
         delivered: u64,
@@ -39,6 +41,11 @@ enum Work {
 impl Work {
     fn detail(&self) -> String {
         match *self {
+            Self::Depot { wait: Some(wait), .. } => match wait {
+                DepotWait::ShortTrack { needed_dm, .. } => format!("От депо нужно {}", depot_distance(needed_dm)),
+                DepotWait::Occupied => "Освободите путь у депо".into(),
+                DepotWait::Coupling { train } => format!("Ждёт сцепки с #{train}"),
+            },
             Self::Depot { paid, cost, .. } => format!(
                 "Оплачено {} / {} массы",
                 economy_display::mass_cost(paid),
@@ -66,7 +73,7 @@ impl Work {
     }
     fn eta(&self) -> String {
         match *self {
-            Self::Depot { ticks, build, .. } => depot_time(ticks, build),
+            Self::Depot { ticks, build, wait, .. } => depot_time(ticks, build, wait),
             Self::Production { ticks, build, paid, cost } => production_time(ticks, build, paid, cost),
             Self::Construction {
                 delivered,
@@ -93,9 +100,14 @@ impl Work {
 
 /// Only funded ticks complete. The last tick waits for a valid bay
 /// and commits the remaining matter when the rolling stock can leave.
-pub(super) fn depot_time(ticks: u32, build: u32) -> String {
+pub(super) fn depot_time(ticks: u32, build: u32, wait: Option<DepotWait>) -> String {
     if ticks.saturating_add(1) >= build {
-        "выдача".into()
+        match wait {
+            Some(DepotWait::ShortTrack { .. }) => "тесно",
+            Some(DepotWait::Occupied) => "занято",
+            Some(DepotWait::Coupling { .. }) => "сцепка",
+            None => "выдача",
+        }.into()
     } else {
         economy_display::seconds_mmss(u64::from(build - ticks), sim_core::TICKS_PER_SECOND as u64)
     }
@@ -197,7 +209,7 @@ pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
             let progress = current.map_or(0, |p| progress_percent(depot, p));
             let work = current.map(|(ticks, build, paid, cost)| {
                 if depot {
-                    Work::Depot { ticks, build, paid, cost }
+                    Work::Depot { ticks, build, paid, cost, wait: sim.rail_depot_wait(actor) }
                 } else {
                     Work::Production { ticks, build, paid, cost }
                 }
@@ -1288,13 +1300,54 @@ pub fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depot_card_tracks_the_actual_host_and_alt_override() {
+        use RangeUnitKind::*;
+        let mut planner = super::super::super::rail::RailPlanner::default();
+        planner.depot_lanes_override = Some(3);
+        planner.depot_len_slots = 4;
+        let mut parked = [None; modding::rail::MAX_RAIL_LANES as usize];
+        parked[0] = Some(2);
+        parked[2] = Some(65535);
+        for (kind, width, slots, host) in [
+            (RailDeck, 3, 4, 65535), (RailLoco, 3, 2, 65535),
+            (RailBorer, 1, 2, 2), (RailWagon, 1, 2, 2),
+        ] {
+            let order = DepotChoice::new(kind, Some(&planner), 3, &parked, false);
+            assert_eq!((order.width, order.slots, order.train), (width, slots, Some(host)));
+            assert!(order.footer().contains(&format!("#{host}")));
+            assert!(order.footer().chars().count() <= 30);
+            let alt = DepotChoice::new(kind, Some(&planner), 3, &parked, true);
+            assert_eq!(alt.train, None);
+            assert!(alt.footer().contains("новый состав"));
+        }
+        planner.separate_train = true;
+        assert_eq!(DepotChoice::new(RailWagon, Some(&planner), 3, &parked, false).train, None);
+    }
+
+    #[test]
+    fn depot_wait_replaces_the_timer_but_does_not_claim_completion() {
+        for (reason, clue) in [
+            (DepotWait::ShortTrack { needed_dm: 136, available_dm: 100 }, "13,6 м"),
+            (DepotWait::Occupied, "Освободите"),
+            (DepotWait::Coupling { train: 17 }, "#17"),
+        ] {
+            let last = Work::Depot { ticks: 999, build: 1000, paid: 99, cost: 100, wait: Some(reason) };
+            assert!(!last.ready() && last.detail().contains(clue));
+            assert_ne!(last.eta(), "выдача");
+            assert!(last.eta().chars().count() <= 6);
+            assert_eq!(depot_time(1, 1000, Some(reason)), depot_time(1, 1000, None));
+        }
+    }
+
     #[test]
     fn depot_timer_advances_without_faking_a_store_payment() {
         let half = (36_000, 72_000, 0, 100);
         assert_eq!(progress_percent(true, half), 50);
         assert_eq!(progress_percent(false, half), 0);
         assert_eq!(progress_percent(false, (36_000, 72_000, 39, 100)), 39);
-        let last = Work::Depot { ticks: 71_999, build: 72_000, paid: 99, cost: 100 };
+        let last = Work::Depot { ticks: 71_999, build: 72_000, paid: 99, cost: 100, wait: None };
         assert_eq!(last.eta(), "выдача");
         assert!(!last.ready());
         assert!(last.detail().contains(&economy_display::mass_cost(99)));
