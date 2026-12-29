@@ -410,7 +410,13 @@ def build(raw, layers, plan, out, checker, sampler):
         surveys.seal_source(work, scene)
         shipment = stage / "surface"
         shipment.mkdir()
-        for name in ("build.json", "manifest.json", "survey.bin"):
+        # The diagnostic index contains the temporary source location. Keep
+        # only hashes of files that actually travel in the sealed package.
+        record = json.loads((work / "build.json").read_bytes())
+        members = ("manifest.json", "survey.bin")
+        record["outputs"] = {name: record["outputs"][name] for name in members}
+        write(shipment / "build.json", encoded(record))
+        for name in members:
             (shipment / name).write_bytes((work / name).read_bytes())
         work.rename(base / "diagnostics")
         write(stage / "plan.json", encoded(plan))

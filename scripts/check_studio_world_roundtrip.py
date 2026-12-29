@@ -52,6 +52,12 @@ def main():
                  "surface/survey.bin"):
         if old["files"][name] != new["files"][name]:
             raise ValueError("Rebuild changed " + name)
+    for package in (first, second):
+        binding = json.loads((package / "surface/build.json").read_bytes())
+        if set(binding["outputs"]) != {"manifest.json", "survey.bin"}:
+            raise ValueError("Portable survey references non-shipped files")
+    if old != new:
+        raise ValueError("Rebuild changed portable world manifest")
     if new["blocks"] != 4 or new["owners"] != 4:
         raise ValueError("Expected one physical pine with one stem and three crown tiers")
     owners = json.loads((second / "kit/owners.bin").read_bytes())
