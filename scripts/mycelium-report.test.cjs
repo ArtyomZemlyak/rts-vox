@@ -1,0 +1,95 @@
+// node --test scripts/mycelium-report.test.cjs
+// Synthetic CSV fixture tests the report contract, not battle outcomes.
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const {spawnSync} = require('node:child_process');
+
+function packageTrial(t, badParent=false) {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'colony-report-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const write=(name,text)=>fs.writeFileSync(path.join(dir,name),text);
+  // Slot 1 was a western leaf. Its replacement is 66 cells east on a
+  // different branch. The third placement occurs without a visible dead tick.
+  const nodes=['tick,id,x,y,z,live,connected,parent,strength',
+    '0,0,0,0,0,1,1,-1,0','0,1,-1,0,0,1,1,0,0'];
+  for(let i=2;i<=65;i++)nodes.push([0,i,i-1,0,0,1,1,i===2?0:i-1,0].join(','));
+  nodes.push('1,1,-1,0,0,0,0,-1,0',
+    [2,1,65,0,0,1,1,badParent?0:65,0].join(','),
+    '3,1,64,1,1,1,1,65,0');
+  write('nodes.csv',nodes.join('\n'));
+  write('cargo.csv','tick,x,y,z,material,mass\n');
+  write('ticks.csv',['tick,nodes,live,connected,sources,mined,carried,delivered,lost,stock,contacts,damage,changes',
+    ...[0,1,2,3,4].map(i=>{
+      const n=i===1?65:66;
+      return [i,66,n,n,0,0,0,0,0,0,i===3?0:1,0,+(i>=1)].join(',');
+    })].join('\n'));
+  write('contacts.csv',['tick,unit,kind,x,y,z,surface,bore,progress,captured,allied,alive,damage',
+    '0,2,Seize,1,0,0,1,3,63000,0,0,1,0',
+    '1,2,Seize,2,0,0,1,3,65535,1,1,1,0',
+    '2,2,Seize,3,0,0,1,3,65535,1,1,1,0',
+    '4,5,Bind,64,1,1,1,0,0,0,0,1,0'].join('\n'));
+  write('verified.txt','ticks=4 nodes=66 mined=0 delivered=0 hash=0000000000000000\n');
+  const out=path.join(dir,'report.html');
+  const result=spawnSync(process.execPath,[path.join(__dirname,'mycelium-report.cjs'),dir,out],
+    {encoding:'utf8',windowsHide:true});
+  if(badParent){
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,/Invalid edge 1 -> 0 at tick 2/);
+    assert.ok(!fs.existsSync(out));
+    return;
+  }
+  assert.equal(result.status,0,result.stderr);
+  return fs.readFileSync(out,'utf8').split('<script>')[1].split('</script>')[0];
+}
+
+// Exercise the embedded viewer itself. Only DOM and drawing calls are stubs.
+function viewer(js) {
+  const arcs=[],labels=[],elements=new Map(),noop=()=>{};
+  const ctx={scale:noop,beginPath:noop,fill:noop,stroke:noop,fillRect:noop,moveTo:noop,lineTo:noop,
+    measureText:()=>({width:30}),fillText:s=>labels.push(s),arc:(x,y,r)=>arcs.push([x,y,r])};
+  const element=()=>({clientWidth:1000,clientHeight:500,style:{},children:[],
+    append(...xs){this.children.push(...xs)},replaceChildren(){this.children=[]},
+    setAttribute:noop,getContext:()=>ctx});
+  const getElementById=id=>{
+    if(!elements.has(id))elements.set(id,element());
+    return elements.get(id);
+  };
+  const sandbox=vm.createContext({document:{getElementById,createElement:element},
+    devicePixelRatio:1,addEventListener:noop,cancelAnimationFrame:noop});
+  vm.runInContext(js,sandbox,{timeout:2000});
+  return tick=>{
+    arcs.length=labels.length=0;
+    getElementById('seek').oninput({target:{value:tick}});
+    const state=vm.runInContext('JSON.stringify([positions[1],net[1][0],data.points[1],data.box,positions.length])',sandbox);
+    return {state:JSON.parse(state),markers:labels.filter(s=>s.startsWith('Танк ')),
+      x:arcs.find(a=>a[2]===14)?.[0],status:getElementById('units').children[0].children[1].textContent};
+  };
+}
+
+test('positions follow slot reuse and rewind without changing the initial snapshot',t=>{
+  const seek=viewer(packageTrial(t));
+  for(const i of [0,1,2,4,2,1,0,3,4,0]){
+    const expected=i<2?[-1,0,0]:i===2?[65,0,0]:[64,1,1];
+    assert.deepEqual(seek(i).state,[expected,+(i!==1),[-1,0,0],[-1,0,65,1],66]);
+  }
+});
+
+test('the current contact follows a vehicle and vanishes on detachment',t=>{
+  const seek=viewer(packageTrial(t));
+  const before=seek(0), first=seek(1), moving=seek(2), gone=seek(3), next=seek(4);
+  assert.deepEqual(before.markers,['Танк 3']);
+  assert.ok(before.x<first.x && first.x<moving.x);
+  assert.equal(moving.status,'Захвачен');
+  assert.equal(gone.x,undefined);
+  assert.deepEqual(gone.markers,[]);
+  assert.match(gone.status,/^Захват · /);
+  assert.deepEqual(next.markers,['Танк 6']);
+  assert.deepEqual(seek(0),before);
+});
+
+test('a stale edge across the map fails closed',t=>packageTrial(t,true));

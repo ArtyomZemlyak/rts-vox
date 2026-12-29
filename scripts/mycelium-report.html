@@ -8,7 +8,7 @@ main{max-width:1440px;margin:0 auto;padding:28px 3vw 20px}header,.tools,.row,nav
 @media(max-width:880px){.board{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr;border-left:0;border-top:1px solid var(--line);padding:16px}#report{grid-row:span 2;border:0;padding:0}canvas{height:56vw}.tools #seek{order:-1;flex-basis:100%}.legend{padding:10px 14px;gap:6px 11px}.mapcap{padding:12px 12px 0}}@media(max-width:590px){main{padding:16px 12px}aside{display:flex}.tools{gap:6px}#stats{font-size:11px}#play{min-width:72px;padding-inline:8px}#total{font-size:30px}button,select{padding:6px 9px}.legend,.mapcap{font-size:11px}.row span{font-size:12px}#state{min-height:auto}canvas{height:72vw;max-height:none}nav{width:100%}nav button{flex-grow:1}}
 </style>
 <main>
-<header><div><p class="over">RTS VOX &nbsp; / &nbsp; Запись симуляции</p><h1>Живая сеть</h1></div><nav role="tablist" aria-label="Запись"><button role="tab" id="mainRun" aria-selected="true">Три танка</button><button role="tab" id="probe" aria-selected="false">Поиск пути</button></nav></header>
+<header><div><p class="over">RTS VOX &nbsp; / &nbsp; Запись симуляции</p><h1>Живая сеть</h1></div><nav role="tablist" aria-label="Запись"><button role="tab" id="mainRun" aria-selected="true">Колония</button><button role="tab" id="probe" aria-selected="false">Поиск пути</button></nav></header>
 <div class="board">
 <section class="map"><div class="row mapcap"><b id="title"></b><span id="scale">Вид сверху</span></div>
 <canvas id="map" role="img" aria-label="Проекция растущей сети с положениями грузов и точками контакта на корпусах"></canvas>
@@ -26,25 +26,24 @@ main{max-width:1440px;margin:0 auto;padding:28px 3vw 20px}header,.tools,.row,nav
 </div>
 <div class="tools"><button id="play">Смотреть</button><output id="time"></output><input type="range" id="seek" min="0" step="1" aria-label="Тик симуляции"><span id="stats"></span><select id="rate" aria-label="Скорость"><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></div>
 <div id="events"></div>
-<footer><span id="notice">Данные игрового движка с частотой 20 тиков/с. Вид сверху показывает узлы и точки контакта. Толщина линии передаёт усиление связи ступенями.</span><code id="hash"></code></footer></main>
+<footer><span id="notice">Данные игрового движка с частотой 20 тиков/с. На карте отмечены узлы и текущие точки контакта с бронёй. Толщина линии передаёт усиление связи ступенями.</span><code id="hash"></code></footer></main>
 <script>
 'use strict';
 const run=/*MYCELIUM_RECORDING*/null;
 const $=id=>document.getElementById(id), fmt=n=>n.toLocaleString('ru'), stamp=t=>(t/20).toFixed(2).replace('.',',')+' с';
 const map=$('map'), ctx=map.getContext('2d');
 const modes={Bind:'Оплетение',Bore:'Пробой',Seize:'Перехват'};
-let data,frame=-1,net,markers,events,changes,time=0,playing=false,probe=false,box,startOver=false;
+let data,frame=-1,net,positions,markers,events,changes,time=0,playing=false,probe=false,box,startOver=false;
 function put(id,str){$(id).textContent=str}
 function eventAt(t,name,line) {if(t>=0)events.push({t,name,line})}
 function load(simple) {
   stop();probe=simple;data=simple?run.probe:run;frame=-1;net=[];markers=[];events=[];changes=new Map();
-  let a=data.frames,points=data.points,controls=$('events');controls.replaceChildren();
+  let a=data.frames,controls=$('events');controls.replaceChildren();
   $('mainRun').setAttribute('aria-selected',!simple);$('probe').setAttribute('aria-selected',simple);
   $('attackLegend').hidden=simple;
   $('seek').max=a.length-1;
-  eventAt(0,'Корень',simple?'Впереди единственная доступная ячейка руды. Сеть ищет путь по поверхности.':'Сеть начинает поиск руды. Три неподвижных танка стоят на пути к залежам.');
+  eventAt(0,'Корень',simple?'Впереди единственная доступная ячейка руды. Сеть ищет путь по поверхности.':'Сеть начинает поиск руды. Отметки машин появятся при контакте с бронёй.');
   eventAt(a.findIndex(f=>f.tick[1]>1),'Рост','Первые отростки прокладывают маршрут над опорными ячейками.');
-  const captured = new Set();
   for (const [kind,name] of Object.entries(modes)) {
     const t=a.findIndex(f=>f.contacts.some(c=>c[1]===kind));
     if(t===-1)continue;
@@ -56,10 +55,10 @@ function load(simple) {
   eventAt(a.findIndex(f=>f.tick[7]>0),'Доставка','Первая партия зачислена в запас стороны.');
   for(const f of a)for(const c of f.contacts){
     const id=c[0];
-    if(!markers[id])markers[id]={t:f.tick[0],p:c.slice(2,5)};
-    if(c[8]&&!captured.has(id)){
-      captured.add(id);changes.set(id,f.tick[0]);
-      eventAt(f.tick[0],'Танк '+(id+1),'Танк '+(id+1)+' перешёл под контроль колонии. Состояние машины сохранено.');
+    if(!markers[id])markers[id]={t:f.tick[0]};
+    if(c[8]&&!changes.has(id)){
+      changes.set(id,f.tick[0]);
+      eventAt(f.tick[0],'Танк '+(id+1),'Танк '+(id+1)+' перешёл под контроль колонии.');
     }
   }
   eventAt(a.length-1,'Итог','Доставлено '+fmt(a.at(-1).tick[7])+' ед. На ветвях осталось '+fmt(a.at(-1).tick[6])+' ед.');
@@ -68,12 +67,11 @@ function load(simple) {
     e.el=document.createElement('button');const tm=document.createElement('small');tm.textContent=stamp(e.t);e.el.append(tm,' '+e.name);
     e.el.onclick=()=>{stop();set(e.t)};controls.append(e.el);
   }
-  const X=points.map(p=>p[0]),Z=points.map(p=>p[2]);
-  box=[Math.min(...X),Math.min(...Z),Math.max(...X),Math.max(...Z)];
-  put('title',simple?'Контрольный маршрут':'Три направления атаки');
+  box=data.box;
+  put('title',simple?'Контрольный маршрут':'Рост сети и контакты');
   put('hash','Состояние на тике '+(a.length-1)+' · '+data.hash);
   startOver=true;put('play','Сначала');
-  set(simple?a.length-1:(events.find(e=>e.name==='Танк 2')?.t??a.length-1));
+  set(simple?a.length-1:(changes.values().next().value??a.length-1));
 }
 function draw() {
   if(frame<0)return;
@@ -93,20 +91,23 @@ function draw() {
   ctx.lineCap='round';
   for(let i=1;i<net.length;i++){
     const [alive,linked,parent,s]=net[i];if(!alive||parent<0||!net[parent]?.[0])continue;
-    const [u,v]=xy(data.points[i]),[a,b]=xy(data.points[parent]);
+    const [u,v]=xy(positions[i]),[a,b]=xy(positions[parent]);
     ctx.strokeStyle=linked?'#78d6b2':'#5d777a';ctx.lineWidth=linked?Math.min(5,1.6+.38*Math.sqrt(s)):1.6;
     ctx.beginPath();ctx.moveTo(u,v);ctx.lineTo(a,b);ctx.stroke();
   }
   for(let i=1;i<net.length;i++){
     const [alive,linked,parent,s]=net[i];if(!alive)continue;
-    const [u,v]=xy(data.points[i]);circle(u,v,probe?2.1:1.05,linked?(s>6?'#b4f1cb':'#91d3b9'):'#94a4ac');
+    const [u,v]=xy(positions[i]);circle(u,v,probe?2.1:1.05,linked?(s>6?'#b4f1cb':'#91d3b9'):'#94a4ac');
   }
   for(const p of f.cargo){let [u,v]=xy(p);circle(u,v,7,'#ffc15f24');circle(u,v,p[4]>500?3.1:2.5,'#ffca75')}
-  const [u,v]=xy(data.points[0]);circle(u,v,19,'#78eeb620');ctx.lineWidth=1.5;circle(u,v,11,'#88e7ba',false);circle(u,v,6,'#c4ffdf');label('Корень',probe?u:u+52,probe?v+27:v-12,'#c4ffdf');
-  markers.forEach(({p,t},i)=>{
-    if(frame<t)return;
-    const c=f.contacts.find(r=>r[0]===i),ok=frame>=changes.get(i),[a,b]=xy(c?c.slice(2,5):p);
-    const ink=ok?'#a7f3c9':c?'#ff9771':'#a3b7b8';
+  if(net[0]?.[0]){
+    const [u,v]=xy(positions[0]);circle(u,v,19,'#78eeb620');ctx.lineWidth=1.5;circle(u,v,11,'#88e7ba',false);circle(u,v,6,'#c4ffdf');label('Корень',probe?u:u+52,probe?v+27:v-12,'#c4ffdf');
+  }
+  // contacts.csv records the current physical attachment, never a tank pose
+  // after it detaches. Keep capture history in the side panel only.
+  f.contacts.forEach(c=>{
+    const i=c[0],[a,b]=xy(c.slice(2,5));
+    const ink=c[8]?'#a7f3c9':'#ff9771';
     ctx.lineWidth=1.7;circle(a,b,14,ink+'28');circle(a,b,9,ink,false);circle(a,b,3,ink);
     label('Танк '+(i+1),b<H*.5?a+51:a,b+(b<H*.5?-4:27),ink);
   });
@@ -115,7 +116,12 @@ function draw() {
 function set(t){
   t=Math.max(0,Math.min(data.frames.length-1,t));
   if(t<frame){net=[];frame=-1}
-  while(frame<t)for(const [id,...s] of data.frames[++frame].edits)net[id]=s;
+  if(frame<0)positions=data.points.slice();
+  while(frame<t){
+    const next=data.frames[++frame];
+    for(const [id,x,y,z] of next.moves??[])positions[id]=[x,y,z];
+    for(const [id,...s] of next.edits)net[id]=s;
+  }
   const f=data.frames[t],r=f.tick,ev=events.filter(e=>t>=e.t).at(-1);
   for(const e of events)e.el.setAttribute('aria-current',String(e===ev));
   put('eventName',ev.name+' · '+stamp(ev.t));put('state',ev.line);
@@ -131,8 +137,9 @@ function set(t){
       const c=f.contacts.find(row=>row[0]===i);
       const row=document.createElement('div'),name=document.createElement('span'),value=document.createElement('b');
       row.className='row';name.textContent='Танк '+(i+1);
-      if(t>=changes.get(i)){value.textContent='Захвачен';value.style.color='#92f3c9'}
+      if(c?.[8]){value.textContent='Захвачен';value.style.color='#92f3c9'}
       else if(c){value.textContent=modes[c[1]]+' · '+(c[6]?'внутри '+c[6]:'снаружи '+c[5]);value.style.color='#ffab89'}
+      else if(t>=changes.get(i)){value.textContent='Захват · '+stamp(changes.get(i));value.style.color='#a3b7b8'}
       else{value.textContent=first>t?'Нет контакта':'Контакт прерван';value.style.color='#a3b7b8'}
       row.append(name,value);units.append(row);
     });
