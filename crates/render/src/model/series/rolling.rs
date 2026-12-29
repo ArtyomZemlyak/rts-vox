@@ -614,10 +614,11 @@ pub fn pieces(
     let centre = Vec3::from(pivot) * scale;
     let moving = matches!(state, State::Intact { moving: true } | State::Struck);
     let peak = tint.into_iter().fold(0.001, f32::max);
-    let team = Vec3::from(look::to_linear(tint.map(|v| {
+    let [r, g, b, _] = look::to_linear(tint.map(|v| {
         let c = (v / peak).clamp(0., 1.);
         0.20 + 0.80 * c * (0.45 + 0.55 * c)
-    })));
+    }));
+    let team = Vec3::new(r, g, b);
     let mut out = vec![Piece::new(None, Vec3::ZERO)];
     let mut scars = MeshBuf::default();
     let cut = if matches!(state, State::Intact { .. }) {
