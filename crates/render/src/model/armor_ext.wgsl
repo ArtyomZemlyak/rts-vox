@@ -1149,6 +1149,39 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 p.material.emissive.a,
             );
         }
+        // Only the Burned VXM2 material owns this layer. Keep the original
+        // side walls, actual fractures and unlit apertures visible. Use the
+        // resting part frame so a loose plate carries its deposits with it.
+        if burned > 0.5 && ln.y > 0.32 {
+            let paint = p.material.base_color.rgb;
+            let value = dot(paint, vec3<f32>(0.2126, 0.7152, 0.0722));
+            var cover = smoothstep(0.32, 0.88, ln.y) * smoothstep(0.001, 0.012, value);
+#ifdef VERTEX_COLORS
+            // charred_pbr writes [s, .94s, .88s]. pbr_cut::scorch mixes in
+            // [.105, .061, .038] by the true fracture weight. The residual
+            // cancels s even across interpolated vertices. Never bleach a lip.
+            let rim_weight = saturate((0.88 * in.color.r - in.color.b) / 0.0544);
+            cover *= 1.0 - smoothstep(0.0, 0.55, rim_weight);
+#endif
+            if cover > 0.001 {
+                // Reuse the filtered fleet deposit map at roughly one hull
+                // length. Occluded recesses retain the darker carbon layer.
+                let deposit = textureSampleGrad(
+                    faction_grime, faction_sampler, lp.xz * 0.016,
+                    dlp_dx.xz * 0.016, dlp_dy.xz * 0.016,
+                ).r;
+                let open_plate = smoothstep(0.28, 0.91, p.diffuse_occlusion.r);
+                let ash = smoothstep(0.26, 0.74, deposit) * mix(0.18, 1.0, open_plate);
+                let carbon = vec3<f32>(0.007, 0.008, 0.009) + vec3<f32>(0.43 * value);
+                let oxide = vec3<f32>(0.077, 0.071, 0.061) + vec3<f32>(0.72 * value);
+                let residue = mix(carbon, oxide, ash);
+                p.material.base_color = vec4<f32>(
+                    mix(paint, residue, 0.84 * cover), p.material.base_color.a,
+                );
+                r_cur = mix(r_cur, max(r_cur, 0.83 + 0.10 * ash), cover);
+                p.material.metallic *= 1.0 - cover * (0.36 + 0.48 * ash);
+            }
+        }
         // Distance roughness floor keeps metallic VXM2 hulls shimmer-free (`pbr_fragment.wgsl`
         // already applied Kaplanyan geometric specular AA to `rough` once).
         let dist_floor2 = mix(0.12, 0.30, smoothstep(0.8, 3.5, px_world2)) * glass_guard;

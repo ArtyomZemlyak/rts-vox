@@ -495,8 +495,11 @@ impl MaterialExtension for ArmorExt {
 pub struct ArmorPlugin;
 impl Plugin for ArmorPlugin {
     fn build(&self, app: &mut App) {
-        let mut shader =
-            Shader::from_wgsl(include_str!("armor_ext.wgsl"), "embedded/armor_ext.wgsl");
+        let source = crate::gas::world_shader_source(
+            "model/armor_ext.wgsl",
+            include_str!("armor_ext.wgsl"),
+        );
+        let mut shader = Shader::from_wgsl(source, "embedded/armor_ext.wgsl");
         shader.validate_shader = ValidateShader::Enabled;
         app.world_mut()
             .resource_mut::<Assets<Shader>>()
@@ -571,6 +574,50 @@ mod tests {
         window::ExitCondition,
         winit::WinitPlugin,
     };
+
+    #[test]
+    fn armor_ext_cold_deposit_is_burned_vxm2_only_and_preserves_sides() {
+        let shader = include_str!("armor_ext.wgsl");
+        let (_, vxm2) = shader.split_once("if params.y < 0.5 {").unwrap();
+        let (before, guarded) = vxm2.split_once("if burned > 0.5 && ln.y > 0.32 {").unwrap();
+        assert!(before.contains("let burned = select(0.0, 1.0, params.z >= 0.5);"));
+        let (layer, _) = guarded.split_once("// Distance roughness floor").unwrap();
+        assert_eq!(shader.matches("let residue = mix(carbon, oxide, ash);").count(), 1);
+        assert!(layer.contains("let residue = mix(carbon, oxide, ash);"));
+        assert!(layer.contains("smoothstep(0.32, 0.88, ln.y)"));
+        assert!(layer.contains("smoothstep(0.001, 0.012, value)"));
+        assert!(layer.contains("mix(paint, residue, 0.84 * cover)"));
+        assert!(layer.contains("p.material.base_color.a"));
+        assert_eq!(layer.matches("textureSampleGrad(").count(), 1);
+        // An allegiance or unpowered transition cannot activate this layer.
+        // Its only input state is the existing Burned material bit.
+        for forbidden in ["get_tag(", "params.", "discard", "p.N =", "emissive", "p.V"] {
+            assert!(!layer.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn armor_ext_cold_deposit_excludes_the_authoritative_fracture_lip() {
+        let shader = include_str!("armor_ext.wgsl");
+        assert!(shader.contains("(0.88 * in.color.r - in.color.b) / 0.0544"));
+        assert!(shader.contains("cover *= 1.0 - smoothstep(0.0, 0.55, rim_weight)"));
+        // Reuse the production cut operation. Its interpolated weights
+        // have to survive even a strong variation in underlying plate wear.
+        let vertex = |s: f32, weight: f32| {
+            let mut rgba = [s, s * 0.94, s * 0.88, 1.0];
+            crate::model::pbr_cut::scorch(&mut rgba, weight);
+            Vec4::from_array(rgba)
+        };
+        let recover = |v: Vec4| ((0.88 * v.x - v.z) / 0.0544).clamp(0., 1.);
+        for soot in [0.42, 0.60, 0.90] {
+            for weight in [0., 0.18, 0.55, 0.74, 1.] {
+                let v = vertex(soot, weight);
+                assert!((recover(v) - weight).abs() < 0.00001);
+                let mid = v.lerp(vertex(0.76, 1.), 0.5);
+                assert!((recover(mid) - (weight + 1.) * 0.5).abs() < 0.00001);
+            }
+        }
+    }
 
     #[test]
     fn armor_cavity_reuses_visibility_before_lighting() {
