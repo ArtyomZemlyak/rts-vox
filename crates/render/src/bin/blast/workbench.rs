@@ -3126,6 +3126,17 @@ pub fn input(
                                             if factories.len() == ids.len() { return; }
                                         }
                                         if let Some(Selection::Unit(target)) = selection {
+                                            // Only an ordinary click by a crawler group targets the portal.
+                                            // A refusal must not turn into an unrelated move or repair order.
+                                            if normal_move && !shift && scene.sim.allied(target)
+                                                && scene.sim.units[target].kind == RangeUnitKind::RailLoader
+                                                && panel.as_ref().is_none_or(|p| !p.ground_move && !p.ground_patrol)
+                                                && ids.iter().all(|&id| scene.sim.units[id].kind == RangeUnitKind::Crawler)
+                                            {
+                                                let notice = rail::controls::unload_at_loader(&mut scene.sim, &ids, target);
+                                                scene.notice = notice;
+                                                return;
+                                            }
                                             if !shift && scene.sim.allied(target) && scene.sim.units[target].kind == RangeUnitKind::GrebenStorage
                                                 && ids.iter().any(|&id| scene.sim.units[id].kind == RangeUnitKind::Crawler) {
                                                 let sent = ids.iter().copied().filter(|&id| scene.sim.execute_command(

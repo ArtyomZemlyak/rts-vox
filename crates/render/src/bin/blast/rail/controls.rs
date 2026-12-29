@@ -917,6 +917,55 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
     view
 }
 
+fn loader_status(sim: &BlastRange, id: usize) -> Option<(sim_core::blast::rail::LoaderMode, bool)> {
+    if let Some(net) = &sim.rails {
+        let loader = net.loaders.iter().find(|l| l.unit_id == id)?;
+        return Some((loader.mode, sim.matter.economy.ledger.room(loader.buffer) > 0));
+    }
+    let frame = sim.published_rail.as_ref()?;
+    let loader = frame.loaders.iter().find(|l| l.unit_id == id)?;
+    Some((loader.mode, loader.buffer_iu < frame.tuning.loader_buffer_iu))
+}
+
+pub(crate) fn unload_at_loader(sim: &mut BlastRange, ids: &[usize], target: usize) -> String {
+    use sim_core::blast::{battle::commands::Command, rail::LoaderMode};
+    if !sim.units[target].status.alive || sim.unit_under_construction(target) {
+        return "Для сдачи нужен готовый погрузчик".into();
+    }
+    match loader_status(sim, target) {
+        None => return "Погрузчик не подключён к пути".into(),
+        Some((LoaderMode::UnloadFromTrain, _)) => {
+            return "Выберите погрузчик и нажмите L для погрузки".into();
+        }
+        Some((_, false)) => return "Буфер полон. Подведите вагон со свободным местом".into(),
+        Some((LoaderMode::LoadToTrain, true)) => {}
+    }
+    let mut loaded = false;
+    let mut sent = 0;
+    for &actor in ids {
+        if sim.tank_fill(actor).is_none_or(|(held, _)| held == 0) {
+            continue;
+        }
+        loaded = true;
+        if !sim.units[actor].status.engine {
+            continue;
+        }
+        let outcome = sim.execute_command(Command::UnloadCrawler { actor, dock: Some(target) });
+        // The replica has no live RailNet. Its local admission can reject while
+        // record_player_command still sends the request to the authority.
+        if outcome.accepted() || (sim.is_replica() && sim.has_client_outbox_pending()) {
+            sent += 1;
+        }
+    }
+    if !loaded {
+        "Бак пуст. Сначала соберите сырьё".into()
+    } else if sent == 0 {
+        "Сдача недоступна. Проверьте двигатель и фазу боя".into()
+    } else {
+        format!("Приказ на сдачу в погрузчик передан · {sent}/{}", ids.len())
+    }
+}
+
 fn selection(
     p: &RailPlanner,
     sim: &BlastRange,
@@ -957,28 +1006,16 @@ fn selection(
         if kind == RangeUnitKind::RailLoader {
             view.title = "Ж/Д ПОГРУЗЧИК".into();
             use sim_core::blast::rail::LoaderMode;
-            let mode = sim
-                .rails
-                .as_ref()
-                .and_then(|net| net.loaders.iter().find(|l| l.unit_id == id).map(|l| l.mode))
-                .or_else(|| {
-                    sim.published_rail.as_ref().and_then(|frame| {
-                        frame
-                            .loaders
-                            .iter()
-                            .find(|l| l.unit_id == id)
-                            .map(|l| l.mode)
-                    })
-                });
+            let mode = loader_status(sim, id).map(|(mode, _)| mode);
             let (hint, detail, action) = match mode {
                 Some(LoaderMode::LoadToTrain) => (
-                    "Погрузка руды в состав",
-                    "Подведите пустой вагон к порталу",
+                    "Краулер · «Движение» · ПКМ по порталу",
+                    "Смесь из бака → буфер → вагон",
                     "На выгрузку L",
                 ),
                 Some(LoaderMode::UnloadFromTrain) => (
-                    "Выгрузка руды на склад",
-                    "Подведите полный вагон к порталу",
+                    "Сырьё из вагона → склад",
+                    "Остановите вагон у погрузчика",
                     "На погрузку L",
                 ),
                 None => (
@@ -1556,6 +1593,10 @@ mod tests {
 
     // A flat 64 m field exercises the real command path without a full map.
     fn scene(with_track: bool) -> Scene {
+        scene_with_units(with_track, &[])
+    }
+
+    fn scene_with_units(with_track: bool, extra: &[(RangeUnitKind, [i32; 3])]) -> Scene {
         use modding::range::{RangeLayout, RangeUnitDef};
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../../data/range-cover.ron")).unwrap();
@@ -1585,6 +1626,12 @@ mod tests {
                 weapon: None,
             })
             .collect();
+        layout.units.extend(extra.iter().map(|&(kind, at)| RangeUnitDef {
+            kind,
+            allied: true,
+            at,
+            weapon: None,
+        }));
         let mut economy = modding::range_economy::RangeEconomy::stock();
         if let Some(balance) = economy.balance.as_mut() {
             balance.ai = None;
@@ -1602,6 +1649,91 @@ mod tests {
             .world_mut()
             .remove_resource::<Scene>()
             .unwrap()
+    }
+
+    #[test]
+    fn rail_ui_crawler_rmb_targets_loader_or_explains_refusal() {
+        use bevy::camera::{CameraProjection, RenderTargetInfo};
+        use sim_core::blast::battle::commands::Command;
+        let mut sim = scene_with_units(true, &[
+            (RangeUnitKind::Crawler, [422, 16, 176]),
+            (RangeUnitKind::RailLoader, [422, 16, 304]),
+        ]).sim;
+        let mut edit = Workshop::new(sim.layout.clone(), false);
+        edit.controlled = Some(3);
+        let view = selection(&RailPlanner::default(), &sim, &edit, &construction::Catalog::default(), None).unwrap();
+        assert!(view.hint.contains("ПКМ") && view.detail.contains("из бака"));
+        edit.controlled = Some(2);
+        edit.selected_units = vec![2];
+        sim.enable_client_outbox(true);
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = OrthographicProjection {
+            area: Rect::from_corners(Vec2::new(-320., -240.), Vec2::new(320., 240.)),
+            near: 1.,
+            far: 1200.,
+            ..OrthographicProjection::default_3d()
+        }.get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1600, 900),
+            scale_factor: 1.,
+        });
+        let gt = GlobalTransform::from(Transform::from_xyz(422., 300., 304.)
+            .looking_at(Vec3::new(422., 0., 304.), Vec3::NEG_Z));
+        // Aim at actual portal steel. A rail vehicle can pass through its centre.
+        let cursor = (-40..=40).step_by(4)
+            .flat_map(|x| (-40..=40).step_by(4).map(move |z| (x, z)))
+            .find_map(|(x, z)| {
+                let p = Vec3::new(422.5 + x as f32, 24., 304.5 + z as f32);
+                let screen = camera.world_to_viewport(&gt, p).ok()?;
+                let ray = camera.viewport_to_world(&gt, screen).ok()?;
+                matches!(workbench::pick(&sim, ray), Some((_, Some(workbench::Selection::Unit(3)))))
+                    .then_some(screen)
+            }).expect("pick a solid loader voxel");
+        let mut window = Window {
+            resolution: bevy::window::WindowResolution::new(1600, 900).with_scale_factor_override(1.),
+            focused: true,
+            ..default()
+        };
+        window.set_cursor_position(Some(cursor));
+        let mut app = panel::hud::tests::app_with_scene(sim, edit);
+        app.init_resource::<ButtonInput<MouseButton>>()
+            .add_message::<bevy::input::mouse::MouseWheel>()
+            .add_systems(Update, workbench::input);
+        app.world_mut().spawn(window);
+        app.world_mut().spawn((camera, gt, GasCamera));
+        fn click(app: &mut App) -> Mut<'_, Scene> {
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.reset(MouseButton::Right);
+            mouse.press(MouseButton::Right);
+            app.update();
+            app.world_mut().resource_mut::<Scene>()
+        }
+        {
+            let mut s = click(&mut app);
+            assert!(s.notice.contains("Бак пуст"), "{}", s.notice);
+            assert!(!s.sim.hauling(2) && !s.sim.has_client_outbox_pending());
+            let tank = s.sim.mining().unwrap().tank(2).unwrap();
+            s.sim.matter.economy.ledger.generate(tank, 2_000_000);
+            assert!(s.sim.execute_command(Command::ToggleRailLoaderMode { loader: 3 }).accepted());
+            let _ = s.sim.take_client_outbox();
+        }
+        {
+            let mut s = click(&mut app);
+            assert!(s.notice.contains("нажмите L"), "{}", s.notice);
+            assert!(!s.sim.hauling(2) && !s.sim.has_client_outbox_pending());
+            assert!(s.sim.execute_command(Command::ToggleRailLoaderMode { loader: 3 }).accepted());
+            let _ = s.sim.take_client_outbox();
+        }
+        for replica in [false, true] {
+            if replica {
+                app.world_mut().resource_mut::<Scene>().sim.set_replica_mode(true);
+            }
+            let mut s = click(&mut app);
+            assert!(s.notice.contains("передан"), "{}", s.notice);
+            assert!(s.sim.hauling(2));
+            assert!(matches!(s.sim.take_client_outbox().as_slice(),
+                [Command::UnloadCrawler { actor: 2, dock: Some(3) }]));
+        }
     }
 
     #[test]
