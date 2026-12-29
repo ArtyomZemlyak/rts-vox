@@ -50,10 +50,57 @@ pub(super) fn shortcut(
         && (!occupied || keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight))
 }
 
+pub(super) fn harvest_only(layout: &RangeLayout) -> bool {
+    layout.colony.is_some_and(|s| s.attack == Attack::Off)
+}
+
+/// Counts and the selected position must refer to the same completed tree.
+/// A severed island, a dead node and the root never count as a fork.
+pub(super) struct Branching {
+    pub tips: usize,
+    pub forks: usize,
+    pub focus: [i32; 3],
+}
+
+pub(super) fn branching(view: &ColonyView, children: &mut Vec<u8>) -> Branching {
+    children.clear();
+    children.resize(view.nodes.len(), 0);
+    for node in &view.nodes {
+        if node.live && node.connected {
+            if let Some(parent) = node.parent.and_then(|p| children.get_mut(p as usize)) {
+                *parent = parent.saturating_add(1);
+            }
+        }
+    }
+    let mut tree = Branching { tips: 0, forks: 0, focus: view.root };
+    let mut best = None;
+    for (node, &count) in view.nodes.iter().zip(children.iter()) {
+        if !node.live || !node.connected || node.parent.is_none() {
+            continue;
+        }
+        tree.tips += usize::from(count == 0);
+        tree.forks += usize::from(count >= 2);
+        if count == 1 {
+            continue;
+        }
+        // Prioritise forks away from the seed. Until one appears, let
+        // the player examine the leading tip, even on single-vein maps.
+        let dx = u64::from(node.at[0].abs_diff(view.root[0]));
+        let dz = u64::from(node.at[2].abs_diff(view.root[2]));
+        let score = (count >= 2, dx * dx + dz * dz, node.flow);
+        if best.is_none_or(|old| score > old) {
+            best = Some(score);
+            tree.focus = node.at;
+        }
+    }
+    tree
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Landmark {
     Overview,
     Machine(Vec3),
+    Branch(Vec3),
     Vein(Vec3),
 }
 
@@ -64,6 +111,10 @@ fn landmark(layout: &RangeLayout, view: &ColonyView, index: usize) -> Landmark {
     let point = |p: [i32; 3]| Vec3::from(p.map(|v| v as f32));
     let root = point(seed.root);
     if index == 1 {
+        if harvest_only(layout) {
+            let target = branching(view, &mut vec![]).focus;
+            return Landmark::Branch(point(target) + Vec3::Y * 2.);
+        }
         let hit = view
             .attacks
             .iter()
@@ -195,6 +246,7 @@ fn fit(root: Vec3, size: [u32; 3], marker: Landmark, viewport: Vec2) -> Frame {
             let pitch = (height / (map.y * 0.86)).clamp(0.42, 0.82);
             (root - Vec3::Z * (map.y * 0.053), height, pitch, Vec2::Y)
         }
+        Landmark::Branch(p) => (p, 190., 0.76, Vec2::new(0.29, 1.).normalize()),
         Landmark::Machine(p) => {
             let toward = (root.xz() - p.xz()).try_normalize().unwrap_or(Vec2::Y);
             let side = Vec2::new(toward.y, -toward.x);
@@ -252,6 +304,36 @@ mod tests {
             tick: 0,
             attacks: vec![],
         }
+    }
+
+    #[test]
+    fn growth_camera_prefers_the_real_fork_and_falls_back_to_a_tip_or_seed() {
+        use sim_core::blast::mycelium::{Config, Network};
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-mycelium-branches.ron"
+        )).unwrap();
+        let mut v = sample(&layout);
+        v.nodes = Network::new(v.root, Config {
+            max_nodes: 16, search_budget: 32, growth_budget: 4, packet_limit: 3,
+            hops_per_tick: 1, reinforcement: 1, decay: 1,
+        }).unwrap().nodes().to_vec();
+        let press = |view: &ColonyView| {
+            let Landmark::Branch(p) = landmark(&layout, view, 1) else { panic!() };
+            p.x - view.root[0] as f32
+        };
+        assert_eq!(press(&v), 0.);
+        for (i, p) in [0, 1, 1, 0].into_iter().enumerate() {
+            let mut child = v.nodes[0].clone();
+            child.parent = Some(p);
+            child.at[0] += (i + 1) as i32;
+            v.nodes.push(child);
+        }
+        let tree = branching(&v, &mut vec![]);
+        assert_eq!((tree.tips, tree.forks, press(&v)), (3, 1, 1.));
+        v.nodes[3].live = false;
+        v.nodes[4].connected = false;
+        assert_eq!(press(&v), 2.);
+        assert_eq!(branching(&v, &mut vec![]).forks, 0);
     }
 
     #[test]

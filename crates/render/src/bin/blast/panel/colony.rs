@@ -14,6 +14,7 @@ struct Readout {
     nodes: usize,
     isolated: usize,
     tips: usize,
+    forks: usize,
     growth: usize,
     collectors: usize,
     flowing: bool,
@@ -23,12 +24,9 @@ struct Readout {
 }
 
 impl Readout {
-    fn read(view: &ColonyView, parents: &mut Vec<bool>) -> Self {
-        // Terminal branches in the *connected transport tree*. Each parent
-        // can have several children. The root alone isn't a branch.
-        parents.clear();
-        parents.resize(view.nodes.len(), false);
-        let mut out = Self::default();
+    fn read(view: &ColonyView, parents: &mut Vec<u8>) -> Self {
+        let tree = colony_camera::branching(view, parents);
+        let mut out = Self { tips: tree.tips, forks: tree.forks, ..Self::default() };
         for n in &view.nodes {
             if !n.live {
                 continue;
@@ -41,20 +39,7 @@ impl Readout {
             out.growth += n.front as usize;
             out.collectors += n.source as usize;
             out.flowing |= n.flow;
-            if let Some(id) = n.parent {
-                out.tips += 1;
-                if let Some(slot) = parents.get_mut(id as usize) {
-                    *slot = true;
-                }
-            }
         }
-        let internal = view
-            .nodes
-            .iter()
-            .zip(parents.iter())
-            .filter(|(n, parent)| n.live && n.connected && n.parent.is_some() && **parent)
-            .count();
-        out.tips -= internal;
         out.transit = view
             .cargo
             .iter()
@@ -324,7 +309,7 @@ pub struct State {
     last: Option<Frame>,
     generation: u64,
     folded: bool,
-    parents: Vec<bool>,
+    parents: Vec<u8>,
 }
 
 fn geometry(viewport: Vec2, top: f32, scanning: bool, count: usize) -> Option<bool> {
@@ -403,6 +388,7 @@ pub fn refresh(
             generation: scene.generation,
             selected: edit.controlled,
             cameras: scene.sim.layout.as_ref().is_some_and(colony_camera::available),
+            growth: scene.sim.layout.as_ref().is_some_and(colony_camera::harvest_only),
         },
         nodes,
         text,
@@ -412,6 +398,7 @@ pub fn refresh(
 
 struct Screen {
     cameras: bool,
+    growth: bool,
     viewport: Vec2,
     top: f32,
     scanning: bool,
@@ -430,6 +417,7 @@ fn draw(
 ) {
     let Screen {
         cameras,
+        growth,
         viewport,
         top,
         scanning,
@@ -529,9 +517,16 @@ fn draw(
             Field::Cargo => (mass(data.transit), theme::CYAN),
             Field::Credited => (mass(data.delivered), theme::TEXT),
             Field::Lost => (mass(data.lost), theme::AMBER),
+            Field::Contacts if growth => (format!("РАЗВИЛКИ   {}", data.forks), theme::LAVENDER),
             Field::Contacts => (title.clone(), theme::LAVENDER),
             Field::Cameras => (
-                if cameras { "Alt+1/2/3   Обзор · Техника · Руда".into() } else { String::new() },
+                if !cameras {
+                    String::new()
+                } else if growth {
+                    "Alt+1/2/3   Обзор · Ветвь · Руда".into()
+                } else {
+                    "Alt+1/2/3   Обзор · Техника · Руда".into()
+                },
                 theme::INSTRUMENT,
             ),
             Field::Id(i) | Field::Mode(i) | Field::Percent(i) => {
@@ -644,6 +639,7 @@ mod tests {
             (r.nodes, r.tips, r.growth, r.collectors, r.isolated),
             (4, 2, 1, 1, 1)
         );
+        assert_eq!(r.forks, 1);
         v.nodes.truncate(2);
         assert_eq!(Readout::read(&v, &mut scratch).tips, 1);
     }
@@ -717,6 +713,7 @@ mod tests {
                 generation: source.1,
                 selected: None,
                 cameras: false,
+                growth: false,
             },
             nodes,
             text,
