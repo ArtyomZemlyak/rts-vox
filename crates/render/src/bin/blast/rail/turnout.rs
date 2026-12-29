@@ -197,6 +197,104 @@ pub(super) fn plan(pr: &PublishedRail, pitch: f32) -> BTreeMap<u32, Turnout> {
     plan
 }
 
+// A fixed amber locator and a directional inlay. These markers describe the
+// manual switch position only. Block colours remain reserved for track status.
+pub(super) const SWITCH_COLOR: [f32; 4] = [2.35, 1.4, 0.19, 1.];
+
+/// Sample the outgoing centreline beyond the rounded blades (3 x 16 dm).
+/// A short last section often ends at the node. Work in edge arc coordinates
+/// so the arrow can fall on the preceding section, in either edge direction.
+fn arrow_frame(
+    node: &sim_core::blast::rail::PublishedRailNode,
+    sections: &[&PublishedRailSection],
+) -> Option<(Vec3, Vec3, f32)> {
+    let first = sections.iter().min_by_key(|s| s.s0_cells)?;
+    let last = sections.iter().max_by_key(|s| s.s1_cells)?;
+    let at_start = first.samples.first()?.0 == node.pos;
+    let at_end = last.samples.last()?.0 == node.pos;
+    if at_start == at_end || first.s0_cells != 0 || last.s1_cells <= 0 {
+        return None;
+    }
+    let length = last.s1_cells as f32;
+    // Adjacent junctions can both select the same short edge. Keep their
+    // arrows on opposite sides of the midpoint, even when they face each other.
+    let reach = (length / 3.).min(72.);
+    let at = if at_end { length - reach } else { reach };
+    let section = sections.iter().find(|s| {
+        s.s0_cells as f32 <= at && at < s.s1_cells as f32
+    })?;
+    if section.allied != node.allied || !section.state.passable() || section.has_roof
+        || section.build_permille != 1000 || section.sample_stride_cells <= 0
+    {
+        return None;
+    }
+    let stride = section.sample_stride_cells as f32;
+    let local = at - section.s0_cells as f32;
+    let i = (local / stride) as usize;
+    let start = i as f32 * stride;
+    let span = stride.min((section.s1_cells - section.s0_cells) as f32 - start);
+    let a = Vec3::from_array(section.samples.get(i)?.0.map(|v| v as f32));
+    let b = Vec3::from_array(section.samples.get(i + 1)?.0.map(|v| v as f32));
+    let direction = if at_end { a - b } else { b - a };
+    if span <= 0. || direction.with_y(0.).length_squared() < 0.01 {
+        return None;
+    }
+    let scale = (length / 120.).min(1.);
+    Some((a.lerp(b, (local - start) / span), direction.normalize(), scale))
+}
+
+fn arrow(signals: &mut RawTriBuf, centre: Vec3, forward: Vec3, scale: f32) {
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    let face = centre + Vec3::Y * (DECK_LIFT + SLEEPER_H + RAIL_HEAD_H + 1.2);
+    let point = |(x, z): (f32, f32)| face + (forward * x + right * z) * scale;
+    // A raised, filled arrow with a dark border stays
+    // legible across concrete, polished heads and strong sunlight alike.
+    let outer = [
+        (-18., -5.), (-18., 5.), (-1., 5.), (-1., 13.),
+        (18., 1.), (18., -1.), (-1., -13.), (-1., -5.),
+    ].map(point);
+    let inner = [
+        (-16., -3.), (-16., 3.), (1., 3.), (1., 9.5),
+        (15., 0.5), (15., -0.5), (1., -9.5), (1., -3.),
+    ].map(point);
+    let rim = [0.039, 0.041, 0.052, 1.];
+    for i in 0..8 {
+        let j = (i + 1) % 8;
+        let a = outer[i];
+        let b = outer[j];
+        signals.push_quad([a, b, inner[j], inner[i]], up, rim);
+        let lift = up * 0.8;
+        signals.push_quad([a - lift, b - lift, b, a], (b - a).cross(up), rim);
+    }
+    for ids in [[0usize, 1, 2, 7], [3, 4, 5, 6]] {
+        signals.push_quad(ids.map(|i| inner[i]), up, SWITCH_COLOR);
+    }
+}
+
+pub(super) fn draw_switch_arrows(pr: &PublishedRail, signals: &mut RawTriBuf) {
+    let mut runs = BTreeMap::new();
+    for node in &pr.rail_nodes {
+        if let Some(id) = node.switch_edge {
+            runs.entry(id).or_insert_with(Vec::new);
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
+    for section in &pr.sections {
+        if let Some(parts) = runs.get_mut(&section.edge) {
+            parts.push(section);
+        }
+    }
+    for node in &pr.rail_nodes {
+        let Some(id) = node.switch_edge else { continue };
+        if let Some((centre, direction, scale)) = arrow_frame(node, &runs[&id]) {
+            arrow(signals, centre, direction, scale);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +310,7 @@ mod tests {
             allied: true,
             degree: 3,
             switch_target: 0,
+            switch_edge: Some(0),
         });
         let sec = |id, edge, xs: &[i32]| PublishedRailSection {
             id,
@@ -256,6 +355,93 @@ mod tests {
         }
         pr.sections.push(fork);
         pr
+    }
+
+    #[test]
+    fn rail_switch_arrows_follow_real_slots_after_demolition_and_on_replica() {
+        let mut layout = modding::range::RangeLayout::from_ron(
+            include_str!("../../../../../../data/range-cover.ron"),
+        ).unwrap();
+        layout.size = [768, 128, 768];
+        layout.ground_level = 16;
+        layout.units.clear();
+        layout.blocks.clear();
+        layout.shields.clear();
+        layout.course = None;
+        layout.clear_min = [16; 2];
+        layout.clear_max = [752; 2];
+        let hub = [384, 16, 384];
+        layout.rails = [
+            [[128, 16, 384], hub], [hub, [640, 16, 384]],
+            [hub, [384, 16, 640]], [[384, 16, 128], hub],
+        ].map(|ends| modding::rail::RangeRailLine {
+            waypoints: ends.to_vec(), lanes: 1, allied: true, prebuilt: true,
+        }).to_vec();
+        let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        let publish = |s: &BlastRange| s.rails.as_ref().unwrap().publish(&s.matter.economy.ledger);
+        let node = publish(&sim).rail_nodes.iter().find(|n| n.pos == hub).unwrap().id;
+        let check = |pr: &PublishedRail, selected: u16, expected: Vec3| {
+            let n = pr.rail_nodes.iter().find(|n| n.id == node).unwrap();
+            assert_eq!(n.switch_edge, Some(selected));
+            let parts: Vec<_> = pr.sections.iter().filter(|s| s.edge == selected).collect();
+            let (centre, dir, _) = arrow_frame(n, &parts).unwrap();
+            let origin = Vec3::from_array(hub.map(|x| x as f32));
+            assert!(dir.dot(expected) > 0.999);
+            assert!((centre - origin - expected * 72.).length() < 1.);
+            let mut buf = RawTriBuf::default();
+            draw_switch_arrows(pr, &mut buf);
+            super::super::tests::assert_strictly_outward_winding(&buf, "manual switch");
+            assert!(buf.positions.iter().all(|&p| (Vec3::from_array(p) - origin).dot(expected) > 50.));
+        };
+        assert!(sim.rails.as_mut().unwrap().toggle_switch(node, Some(0)));
+        let a = rail_signature_live(&sim).unwrap();
+        check(&publish(&sim), 0, Vec3::NEG_X);
+        assert!(sim.rails.as_mut().unwrap().toggle_switch(node, Some(2)));
+        let b = rail_signature_live(&sim).unwrap();
+        assert_eq!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+        let mut pr = publish(&sim);
+        pr.sections.reverse();
+        check(&pr, 2, Vec3::Z);
+        pr.sections.retain(|s| s.edge != 2);
+        let mut missing = RawTriBuf::default();
+        draw_switch_arrows(&pr, &mut missing);
+        assert!(missing.is_empty(), "missing edge must not select a neighbour");
+
+        // Removing slot zero shifts the remaining IDs. Slot 2 now means edge 3.
+        assert!(sim.rails.as_mut().unwrap().demolish_edge(0, true, &mut []));
+        check(&publish(&sim), 3, Vec3::NEG_Z);
+        // Dropping the active edge leaves just two tracks, hence no switch.
+        let mut removed = sim.rails.as_ref().unwrap().clone();
+        assert!(removed.demolish_edge(3, true, &mut []));
+        let two = removed.publish(&sim.matter.economy.ledger);
+        assert!(two.rail_nodes.iter().all(|n| n.switch_edge.is_none()));
+        let mut gone = RawTriBuf::default();
+        draw_switch_arrows(&two, &mut gone);
+        assert!(gone.is_empty());
+
+        sim.set_replica_mode(true);
+        let replica = sim.published_rail.as_ref().unwrap();
+        check(replica, 3, Vec3::NEG_Z);
+    }
+
+    #[test]
+    fn rail_switch_arrows_clear_each_other_on_a_short_shared_grade() {
+        let mut pr = fixture(1, false);
+        let sec = pr.sections.iter_mut().find(|s| s.edge == 1).unwrap();
+        sec.s1_cells = 64;
+        for (i, (p, _)) in sec.samples.iter_mut().enumerate() {
+            p[1] += i as i32;
+        }
+        let mut a = pr.rail_nodes[0].clone();
+        a.switch_edge = Some(1);
+        let mut b = a.clone();
+        b.pos = sec.samples.last().unwrap().0;
+        let parts = [&*sec];
+        let (p, fwd, scale) = arrow_frame(&a, &parts).unwrap();
+        let (q, back, _) = arrow_frame(&b, &parts).unwrap();
+        assert!(fwd.y > 0. && back.y < 0.);
+        assert!(p.x + 18. * scale < q.x - 18. * scale);
     }
 
     #[test]

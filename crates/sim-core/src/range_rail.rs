@@ -952,6 +952,8 @@ pub struct PublishedRailNode {
     pub allied: bool,
     pub degree: u8,
     pub switch_target: u8,
+    /// Edge selected by the manual points. A scheduled train may use another exit.
+    pub switch_edge: Option<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -2671,6 +2673,18 @@ impl RailNetwork {
         }
     }
 
+    /// Resolve the live adjacency slot before publishing the read-only view.
+    /// A branch slot is not an edge ID: demolition compacts the adjacency list.
+    pub fn manual_switch_edge(&self, node_id: u16) -> Option<u16> {
+        let node = self.nodes.get(usize::from(node_id))?.as_ref()?;
+        if node.edges.len() < 3 {
+            return None;
+        }
+        let id = node.edges[usize::from(node.switch_target) % node.edges.len()];
+        let edge = self.edges.get(usize::from(id))?.as_ref()?;
+        (edge.allied == node.allied && (edge.a == node_id || edge.b == node_id)).then_some(id)
+    }
+
     /// Toggle the active outgoing branch at a junction node (`switch_target`).
     /// Refuses toggling while any live train is physically straddling the junction.
     pub fn toggle_switch(&mut self, node_id: u16, branch: Option<u8>) -> bool {
@@ -4156,6 +4170,7 @@ impl RailNetwork {
                 allied: n.allied,
                 degree: n.edges.len().min(255) as u8,
                 switch_target: n.switch_target,
+                switch_edge: self.manual_switch_edge(nid as u16),
             });
         }
         for (sid, sec_opt) in self.sections.iter().enumerate() {

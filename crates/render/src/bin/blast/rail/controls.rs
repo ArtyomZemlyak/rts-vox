@@ -103,7 +103,7 @@ pub(super) fn instruction(p: &RailPlanner) -> &'static str {
         Tool::Repair => "ЛКМ по повреждённому пути — поставить в ремонт",
         Tool::Remove => "ЛКМ по свободному пути — снести всю ветку",
         Tool::Crossing => "ЛКМ по пути — установить переезд",
-        Tool::Switch => "ЛКМ по развилке — перевести стрелку",
+        Tool::Switch => "ЛКМ — перевести. Маршрут важнее стрелки",
         Tool::Route { stop, .. } => match stop {
             None => "ЛКМ по пути — заменить маршрут одним рейсом",
             Some(Stop::Pause) => "ЛКМ по пути — добавить короткую паузу в цикл",
@@ -348,7 +348,7 @@ fn service(sim: &mut BlastRange, tool: Tool, hit: Option<Target>) -> Result<Stri
             branch: None,
         });
         return if out.accepted() {
-            Ok(format!("Стрелка узла {edge} переведена"))
+            Ok(format!("Стрелка #{edge} переведена. Заданный маршрут имеет приоритет"))
         } else {
             Err("Стрелка занята проходящим составом")
         };

@@ -622,6 +622,12 @@ impl RawTriBuf {
     }
 }
 
+// Only the visual signal batch depends on the active edge. The same branch
+// slot may refer to a different edge after a track is demolished or split.
+fn switch_signal_key(node: u16, slot: u8, edge: Option<u16>) -> u64 {
+    u64::from(node) | (u64::from(slot) << 16) | (edge.map_or(0, |id| u64::from(id) + 1) << 24)
+}
+
 /// Split allocation-free signatures `(geom_sig, signal_sig)` over live rail state
 /// so block-signal / switch-lamp / crossing-gate changes rebuild ONLY the lightweight
 /// `signals` mesh without re-tessellating bed, sleepers, piers, steel rails, or x-ray (`P1-17`).
@@ -654,7 +660,7 @@ fn rail_signature_live(sim: &BlastRange) -> Option<(u64, u64)> {
         }
         for n in &pr.rail_nodes {
             mix_g(u64::from(n.id) | (u64::from(n.degree) << 16) | (u64::from(n.lanes) << 24));
-            mix_s(u64::from(n.id) | (u64::from(n.switch_target) << 16));
+            mix_s(switch_signal_key(n.id, n.switch_target, n.switch_edge));
         }
         for c in &pr.crossings {
             let cp = (c.pos[0] as u64) ^ ((c.pos[2] as u64).rotate_left(17));
@@ -701,7 +707,8 @@ fn rail_signature_live(sim: &BlastRange) -> Option<(u64, u64)> {
     for (nid, n_opt) in r.nodes.iter().enumerate() {
         if let Some(n) = n_opt {
             mix_g((nid as u64) | ((n.edges.len() as u64) << 16) | (u64::from(n.lanes) << 24));
-            mix_s((nid as u64) | (u64::from(n.switch_target) << 16));
+            let id = nid as u16;
+            mix_s(switch_signal_key(id, n.switch_target, r.manual_switch_edge(id)));
         }
     }
     for c in r.crossings.iter().flatten() {
@@ -741,6 +748,7 @@ fn build_dynamic_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawT
     for sec in &pr.sections {
         build_section_signal_only(sec, lane_pitch, signals);
     }
+    turnout::draw_switch_arrows(pr, signals);
     // Switch lamps oriented along each junction node's track lateral normal (`P1-20`).
     for n in &pr.rail_nodes {
         if n.degree >= 3 {
@@ -749,11 +757,8 @@ fn build_dynamic_signals(pr: &PublishedRail, lane_pitch: f32, signals: &mut RawT
                 .normalize_or(Vec3::X);
             let right = Vec3::new(-fwd.z, 0.0, fwd.x).normalize_or(Vec3::Z);
             let off = (f32::from(n.lanes) * lane_pitch) * 0.5 + 8.0;
-            let col = if n.switch_target % 2 == 0 {
-                [0.24, 2.20, 1.45, 1.0]
-            } else {
-                [2.40, 1.65, 0.28, 1.0]
-            };
+            // Fixed locator. Only the arrow on the selected track indicates direction.
+            let col = turnout::SWITCH_COLOR;
             signals.push_box(p + right * off + Vec3::Y * 17.0, Vec3::new(2.4, 2.4, 2.4), col);
         }
     }
@@ -2201,7 +2206,7 @@ fn handle_rail_planner_input(
                 .sim
                 .execute_command(Command::ToggleRailSwitch { node, branch: None });
             scene.notice = if out.accepted() {
-                format!("Стрелка узла #{node} переведена")
+                format!("Стрелка #{node} переведена. Заданный маршрут имеет приоритет")
             } else {
                 format!("Стрелка #{node} заблокирована проходящим составом")
             };
@@ -2785,6 +2790,9 @@ mod tests {
             .unwrap();
         let plan = turnout::plan(pr, pitch);
         assert_eq!(plan.len(), 1);
+        let mut indicators = RawTriBuf::default();
+        turnout::draw_switch_arrows(pr, &mut indicators);
+        assert_strictly_outward_winding(&indicators, "frontline switch across short approach");
         let curve = plan.get(&fork.id).expect("curve belongs to the branch");
         assert!(curve.replaces(0, fork.samples.len() - 1));
         assert!(!curve.replaces(3, fork.samples.len() - 1));
