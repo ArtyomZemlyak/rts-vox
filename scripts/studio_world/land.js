@@ -183,7 +183,8 @@
         if(centre>limit*limit) continue;
         const sides=dist[k-Math.min(i-left,step)]+dist[k+Math.min(right-1-i,step)]
           +dist[k-Math.min(j-top,step)*span]+dist[k+Math.min(bottom-1-j,step)*span];
-        const bend=snap(clamp((sides-4*centre)/(2*(step*cell)**2)-1,-1,1));
+        const interior=i-left>=step && j-top>=step && i+step<right && j+step<bottom;
+        const bend=interior?snap(clamp((sides-4*centre)/(2*(step*cell)**2)-1,-1,1)):0;
         const x0=i*cell+half,x=x0/radius,z=z0/radius;
         const run=strata(.21*x+.07*z,.22*z-.08*x,0x4ef8c7);
         const seam=strata(.54*x-.17*z,.48*z+.22*x,0xe3ac18);

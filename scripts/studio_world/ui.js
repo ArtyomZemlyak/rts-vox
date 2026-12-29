@@ -46,7 +46,7 @@
       && numeric(c.points.length,k === "river" ? 2 : 1,POINTS)
       && c.points.every(pt => Array.isArray(pt) && pt.length === 2 && inMap(p,pt[0],pt[1]))
       && (k !== "river" || c.points.some(pt => !same(pt,c.points[0])))
-      && numeric(c.radius,1,radiusMax(k)) && numeric(c.strength,k === "grass" ? 0 : 1,100)
+      && numeric(c.radius,water(k)?p.cell:1,radiusMax(k)) && numeric(c.strength,k === "grass" ? 0 : 1,100)
       && numeric(c.delta,1,maxY(p)) && numeric(c.level,1,maxY(p))
       && Number.isSafeInteger(c.material) && p.materials.some(m => m.id === c.material);
   }
@@ -211,6 +211,7 @@
         delta:Math.min(water(k)?7:10,maxY(p)),level:Math.max(1,Math.round(maxY(p)/2)),auto:true
       };
     }
+    settings.river.natural=true;
     Object.assign(settings.ridge,{
       radius:clamp(13*p.cell,160,radiusMax("ridge")),delta:Math.min(140,maxY(p)),strength:65
     });

@@ -330,6 +330,9 @@ def _natural(h, m, labels, owner, window, xs, zs, d2, allowed, offset,
         sides = (d2[j, np.maximum(i-stride, 0)] + d2[j, np.minimum(i+stride, cols-1)]
                  + d2[np.maximum(j-stride, 0), i] + d2[np.minimum(j+stride, rows-1), i])
         bend = snap(np.clip((sides-4*centre)/(2*(stride*cell)**2)-1, -1., 1.))
+        # A clipped stencil cannot distinguish the map boundary from a bend.
+        interior = (i >= stride) & (j >= stride) & (i+stride < cols) & (j+stride < rows)
+        bend = np.where(interior, bend, 0.)
         x, z = xs[i]/radius, zs[j]/radius
         run = _strata(.21*x+.07*z, .22*z-.08*x, 0x4ef8c7)
         seam = _strata(.54*x-.17*z, .48*z+.22*x, 0xe3ac18)

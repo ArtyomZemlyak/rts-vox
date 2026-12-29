@@ -245,7 +245,7 @@ def validate(plan, p):
         pts = cmd["points"]
         if (type(pts) is not list or not 1 <= len(pts) <= 512 or not all(map(point, pts))
                 or kind == "river" and all(v == pts[0] for v in pts)
-                or not num(cmd["radius"], 1, 200 if kind in WATER else 700)
+                or not num(cmd["radius"], p["cell"] if kind in WATER else 1, 200 if kind in WATER else 700)
                 or not num(cmd["strength"], 0 if kind == "grass" else 1, 100)
                 or not num(cmd["delta"], 1, p["maxLevel"])
                 or not num(cmd["level"], 1, p["maxLevel"])

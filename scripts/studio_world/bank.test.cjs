@@ -21,7 +21,7 @@ const natural={...ordinary,bank:"natural"};
 test("only river accepts an explicit natural bank, history keeps the mode",()=>{
   for(const c of [ordinary,natural]) assert.ok(validCommand(c,p));
   for(const change of [{kind:"pond"},{kind:"paint"},{bank:1},{bank:"plain"},
-                        {bank:null},{other:true}]) {
+                        {bank:null},{other:true},{radius:7}]) {
     assert.ok(!validCommand({...natural,...change},p));
     assert.throws(()=>apply(setup(p),p,[{...natural,...change}]),/№1/);
   }
@@ -65,9 +65,13 @@ test("no partial changes on volume, block, reservation, overlap or boundary fail
   }
 });
 
+test("river cannot lose its bed or its rim",()=>{
+  for(const level of [1,3,318,319]) assert.throws(()=>apply(setup(p),p,[{...natural,level}]));
+});
+
 if(process.argv.includes("--vectors")) {
   const lines=require("node:fs").readFileSync(0,"utf8").trim().split(/\r?\n/);
-  assert.equal(lines.length,7,"missing bank vector");
+  assert.equal(lines.length,9,"missing bank vector");
   for(const line of lines) {
     const {project,commands,expected,initial,name}=JSON.parse(line);
     test("Python / JS exact grids and seeded boxes: "+name,()=>{

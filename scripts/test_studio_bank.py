@@ -57,6 +57,8 @@ def vectors():
     del ordinary["bank"]
     yield vector("unchanged legacy river", [ordinary])
     yield vector("straight and variable", [straight])
+    yield vector("clipped stencil near dry map edge", [river([[143, 64], [553, 64]], 28)])
+    yield vector("single coarse pitch", [river([[1504, 1440], [1952, 1440]], 64)], cell=64)
     bend = river([[110, 145], [212, 145], [255, 216], [244, 296], [389, 264], [582, 286]])
     yield vector("bend and point bars", [bend])
     return_pass = river([[125, 195], [390, 195], [470, 242], [354, 212], [309, 185], [391, 185]])
@@ -75,7 +77,7 @@ class NaturalRiver(unittest.TestCase):
         c = river([[30, 22], [509, 104]])
         self.assertEqual(maps.validate(maps.wrap(p, [c]), p), [c])
         for bad in [dict(c, kind="pond"), dict(c, kind="paint"), dict(c, bank=None),
-                    dict(c, bank=1), dict(c, bank="plain"), dict(c, extra=1)]:
+                    dict(c, bank=1), dict(c, bank="plain"), dict(c, extra=1), dict(c, radius=7)]:
             with self.assertRaises(ValueError):
                 maps.validate(maps.wrap(p, [bad]), p)
 
@@ -107,6 +109,11 @@ class NaturalRiver(unittest.TestCase):
                            protected=locked, water_budget=0 if fault == "volume" else p["waterBudget"],
                            block_budget=0 if fault == "boxes" else p["blockBudget"])
             self.assertTrue(np.all(h == 80) and np.all(m == 7))
+
+    def test_river_rejects_missing_bed_and_rim(self):
+        for level in (1, 3, 318, 319):
+            with self.subTest(level=level), self.assertRaises(ValueError):
+                vector("out of range", [river([[109, 220], [585, 220]], level=level)])
 
     def test_ford_is_connected_and_shallow(self):
         case = next(item for item in vectors() if item["name"] == "shallow crossing")
