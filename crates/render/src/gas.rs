@@ -2245,7 +2245,7 @@ impl HalfResTargets {
     fn lighting(&self) -> &TextureView {
         self.filtered.as_ref().unwrap_or(&self.gi.both)
     }
-    fn new(device: &RenderDevice, half_dims: UVec2, full_size: Extent3d) -> Self {
+    fn new(device: &RenderDevice, half_dims: UVec2, full_size: Extent3d, gi_dims: UVec2) -> Self {
         let bed = device.create_texture(&TextureDescriptor {
             label: Some("terrain surface id and film reflection gain"),
             size: Extent3d { depth_or_array_layers: 2, ..full_size },
@@ -2255,7 +2255,6 @@ impl HalfResTargets {
             view_formats: &[],
         });
         let [surface_id, film_gain, water_bed, bare_bed] = paired_views().map(|view| bed.create_view(&view));
-        let gi_dims = voxel_gi_dimensions(full_size);
         let make_2d = |label: &'static str, format: TextureFormat, size: UVec2| {
             let tex = device.create_texture(&TextureDescriptor {
                 label: Some(label),
@@ -2491,7 +2490,11 @@ impl Pipeline {
             .as_ref()
             .is_none_or(|t| t.full_size != full_size)
         {
-            self.half_targets = Some(HalfResTargets::new(device, wanted, full_size));
+            let gi_dims = self.paths.as_ref().map_or_else(
+                || voxel_gi_dimensions(full_size),
+                |pt| pt.gi_dimensions(full_size),
+            );
+            self.half_targets = Some(HalfResTargets::new(device, wanted, full_size, gi_dims));
         }
         self.half_targets.as_ref().expect("half-res targets")
     }

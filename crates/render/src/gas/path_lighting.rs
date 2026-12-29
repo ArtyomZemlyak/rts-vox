@@ -108,6 +108,17 @@ struct Budget {
 }
 
 impl Budget {
+    // Keep the normal grid (including the existing one-bounce tier) if it
+    // fits. Only try the existing UHD pitch before giving up tracing entirely.
+    fn gi_dimensions(self, full: Extent3d) -> UVec2 {
+        let normal = voxel_gi_dimensions(full);
+        if self.bounded(normal).is_some() {
+            return normal;
+        }
+        let coarse = UVec2::new(full.width.div_ceil(3), full.height.div_ceil(3));
+        if self.bounded(coarse).is_some() { coarse } else { normal }
+    }
+
     fn new() -> Self {
         let read = |key, default, max| {
             std::env::var(key)
@@ -426,7 +437,7 @@ pub(super) fn prepare_surfaces(
         .ok()
         .filter(|(_, _, msaa)| **msaa == Msaa::Off)
         .filter(|_| layouts.as_ref().is_some_and(|l| l.uses_surface_lighting()))
-        .map(|(entity, tex, _)| (entity, voxel_gi_dimensions(tex.size)))
+        .map(|(entity, tex, _)| (entity, pt.gi_dimensions(tex.size)))
         .filter(|(_, dims)| pt.budget.bounded(*dims).is_some());
     for (entity, _) in &attached {
         if slot.map(|x| x.0) != Some(entity) {
@@ -527,6 +538,10 @@ pub(super) struct Pass {
 }
 
 impl Pass {
+    pub(super) fn gi_dimensions(&self, full: Extent3d) -> UVec2 {
+        self.budget.gi_dimensions(full)
+    }
+
     pub(super) fn new(
         device: &RenderDevice,
         adapter: &RenderAdapterInfo,
@@ -985,6 +1000,35 @@ mod tests {
             declared.sort_unstable();
             assert_eq!(used, declared);
         }
+    }
+
+    #[test]
+    fn path_lighting_wide_grid_uses_uhd_pitch_only_before_a_full_fallback() {
+        let b = Budget { segments: 2, samples: 1, stride: 2 };
+        let full = |width, height| Extent3d { width, height, depth_or_array_layers: 1 };
+        for (w, h, ceiling) in [(3840, 1600, 343_040), (5120, 1440, 409_920)] {
+            let size = full(w, h);
+            assert!(b.bounded(voxel_gi_dimensions(size)).is_none());
+            let grid = b.gi_dimensions(size);
+            let active = b.bounded(grid).unwrap();
+            assert_eq!(active.segments, 2);
+            assert_eq!(active.total_cost(grid, active.gloss_period(grid)), ceiling);
+            assert!(ceiling <= MAX_QUERIES);
+        }
+        for (w, h) in [(3841, 1601), (1441, 5121)] {
+            let grid = b.gi_dimensions(full(w, h));
+            assert!(b.bounded(grid).is_some());
+            // Mirror gi_pitch and check coverage of both odd edges.
+            assert!(w > 2 * grid.x || h > 2 * grid.y);
+            for (n, cells) in [(w, grid.x), (h, grid.y)] {
+                assert!((cells - 1) * 3 < n && n <= cells * 3);
+            }
+        }
+        for (w, h) in [(1920, 1080), (3440, 1440), (3840, 2160), (7680, 2160)] {
+            let size = full(w, h);
+            assert_eq!(b.gi_dimensions(size), voxel_gi_dimensions(size));
+        }
+        assert!(b.bounded(b.gi_dimensions(full(7680, 2160))).is_none());
     }
 
     #[test]
