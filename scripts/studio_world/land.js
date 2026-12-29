@@ -167,10 +167,64 @@
     }
   }
 
+  // studio_land._natural. Squared distance has Laplacian two along a
+  // straight reach. Deviations identify the cut and depositional banks.
+  function natural(a,cmd,material,field,owner) {
+    const {left,top,right,bottom,dist}=field;
+    const {cols,cell,half,ceiling,locked,base,materials,ox,oz,labels}=a;
+    const {radius,delta:depth,level}=cmd;
+    const span=right-left,step=Math.floor((radius+half)/cell);
+    const limit=Math.ceil(165*radius/100)+4*cell;
+    for(let j=top,k=0;j<bottom;j++) {
+      const z0=j*cell+half;
+      for(let i=left,n=j*cols+left;i<right;i++,n++,k++) {
+        const centre=dist[k];
+        if(centre>limit*limit) continue;
+        const sides=dist[k-Math.min(i-left,step)]+dist[k+Math.min(right-1-i,step)]
+          +dist[k-Math.min(j-top,step)*span]+dist[k+Math.min(bottom-1-j,step)*span];
+        const bend=snap(clamp((sides-4*centre)/(2*(step*cell)**2)-1,-1,1));
+        const x0=i*cell+half,x=x0/radius,z=z0/radius;
+        const run=strata(.21*x+.07*z,.22*z-.08*x,0x4ef8c7);
+        const seam=strata(.54*x-.17*z,.48*z+.22*x,0xe3ac18);
+        const grain=strata(1.13*x+.17*z,.91*z-.45*x,0x33c56f);
+        const cove=smooth((seam+.52*run-.28)/.46);
+        const profile=.93+.61*run+.29*seam+.13*grain+.36*bend+.24*cove-.50*smooth((bend-.6)/.4);
+        const width=Math.max(cell,snap(radius*clamp(profile,.65+.22*sat(-bend),1.65)));
+        const distance=snap(Math.sqrt(centre)),gap=distance-width;
+        if(gap<=1.5*cell) {
+          requireLand(!locked[n],"Водоём или берег заходит на защищённую территорию.");
+          requireLand(!labels[n],"Берега пересекаются. Объедините русло одним мазком.");
+        }
+        if(gap>=3.5*cell||locked[n]||labels[n]) continue;
+        const beach=snap(sat(.27-.90*bend+.74*seam-.16*run));
+        const ledge=snap(sat(.16+.87*bend-.62*seam+.22*grain));
+        const t=sat((distance-.36*cell)/(width-.36*cell));
+        const section=1-t*t+(.36*ledge-.52*beach)*t*t*(1-t);
+        const f=distance/width;
+        const bar=snap(smooth((width/cell-4)/2)*smooth((beach-.52)/.29)
+          *smooth((f-.26)/.12)*smooth((.69-f)/.13));
+        const bed=Math.max(-depth*section,-depth+(depth+1)*bar);
+        const old=base[n],extra=offset(a,x0+ox,z0+oz);
+        const rock=clamp(old+extra-level-2,0,.65*cell);
+        const rim=Math.min(2,gap/cell*(2.1-1.24*beach+ledge))+rock*ledge*sat(gap/cell);
+        const rise=gap<0?bed:rim,blend=1-smooth((gap/cell-1.5)/2);
+        const next=Math.floor(snap(old+(level+rise-extra-old)*blend)+.5);
+        requireLand(next>=1&&next<=ceiling,"Высота дна или берега выходит за пределы карты.");
+        base[n]=next;
+        if(gap<=1.5*cell) labels[n]=owner;
+        if(gap<=snap(cell*(.36+1.72*beach+1.22*ledge+.36*grain))) {
+          const edge=gap>=-cell,sand=(edge&&beach>=.54)||bar>=.45;
+          materials[n]=sand?10:edge&&ledge>=.56?6:edge?0:material;
+        }
+      }
+    }
+  }
+
   function stroke(a,cmd,basins) {
-    const kind=cmd?.kind;
+    const kind=cmd?.kind,riverbank=cmd!=null&&Object.prototype.hasOwnProperty.call(cmd,"bank");
+    if(riverbank) requireLand(kind==="river"&&cmd.bank==="natural","Проверьте режим берегов реки.");
     if(kind==="place"||kind==="forest") return;
-    requireLand(kinds.has(kind)&&Object.keys(cmd).every(k=>fields.has(k)),
+    requireLand(kinds.has(kind)&&Object.keys(cmd).every(k=>fields.has(k)||(riverbank&&k==="bank")),
                 "Неизвестный инструмент или параметр кисти.");
     const water=kind==="pond"||kind==="river";
     const {cell:c,half,base,cols,rows,ceiling,materials,grass,locked}=a;
@@ -190,10 +244,13 @@
     if(kind==="river") requireLand(points.some(p=>p[0]!==points[0][0]||p[1]!==points[0][1]),
                                   "Нужны хотя бы две разные точки русла.");
     if(kind==="ridge") return ridge(a,points,distance(a,points,radius+c),radius,strength,cmd.delta,material);
-    const reach=water?Math.ceil(12*radius/10)+4*c:radius;
-    const {left,top,right,bottom,dist}=distance(a,points,reach);
+    const reach=riverbank?Math.ceil(165*radius/100)+4*c+Math.floor((radius+half)/c)*c:
+      water?Math.ceil(12*radius/10)+4*c:radius;
+    const field=distance(a,points,reach);
+    const {left,top,right,bottom,dist}=field;
     const owner=water?basins.push({left,top,right,bottom,points,level:cmd.level}):0;
     if(water && !a.labels) a.labels=new Int32Array(base.length);
+    if(riverbank) return natural(a,cmd,material,field,owner);
     const smoothed=kind==="smooth"?new Int32Array(dist.length):null;
     const rr=radius*radius;
     for(let j=top,k=0;j<bottom;j++) {

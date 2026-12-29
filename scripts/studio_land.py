@@ -253,6 +253,91 @@ def _brush(h, m, window, xs, zs, d2, allowed, offset, kind, radius, strength,
     patch[hit] = np.clip(new, 1, top)
 
 
+def _natural(h, m, labels, owner, window, xs, zs, d2, allowed, offset,
+             radius, cell, level, depth, material, top):
+    """Shape one continuous channel from the whole polyline, including overlaps.
+
+    The discrete Laplacian of squared distance to a straight line is two.
+    Positive deviations mark the cut bank, negative ones a depositional bend
+    or the medial seam of overlapping reaches. Use the same stencil in JS.
+    """
+    def sat(v):
+        return np.clip(v, 0., 1.)
+
+    def smooth(v):
+        t = sat(v)
+        return t*t*(3-2*t)
+
+    def snap(v):
+        return np.floor(v*65536+.5)/65536
+
+    base, mats, occupied = h[window], m[window], labels[window]
+    rows, cols = d2.shape
+    stride = (radius+cell//2)//cell
+    limit = (165*radius+99)//100+4*cell
+    jj, ii = np.nonzero(d2 <= limit*limit)
+    for start in range(0, len(ii), 32768):
+        j, i = jj[start:start+32768], ii[start:start+32768]
+        centre = d2[j, i]
+        sides = (d2[j, np.maximum(i-stride, 0)] + d2[j, np.minimum(i+stride, cols-1)]
+                 + d2[np.maximum(j-stride, 0), i] + d2[np.minimum(j+stride, rows-1), i])
+        bend = snap(np.clip((sides-4*centre)/(2*(stride*cell)**2)-1, -1., 1.))
+        x, z = xs[i]/radius, zs[j]/radius
+        run = _strata(.21*x+.07*z, .22*z-.08*x, 0x4ef8c7)
+        seam = _strata(.54*x-.17*z, .48*z+.22*x, 0xe3ac18)
+        grain = _strata(1.13*x+.17*z, .91*z-.45*x, 0x33c56f)
+        cove = smooth((seam+.52*run-.28)/.46)
+        # Protect the medial seam in a lake drawn with several nearby passes.
+        width = .93+.61*run+.29*seam+.13*grain+.36*bend+.24*cove-.50*smooth((bend-.6)/.4)
+        width = np.maximum(cell, snap(radius*np.clip(width, .65+.22*sat(-bend), 1.65)))
+        distance = snap(np.sqrt(centre))
+        gap = distance-width
+        core = gap <= 1.5*cell
+        free = True if allowed is True else allowed[j, i]
+        if (core & np.logical_not(free)).any():
+            raise ValueError("water or dry bank touches protected terrain")
+        if (core & (occupied[j, i] != 0)).any():
+            raise ValueError("water banks overlap, use a continuous stroke")
+        hit = (gap < 3.5*cell) & free & (occupied[j, i] == 0)
+        if not hit.any():
+            continue
+
+        # Preserve the pilot channel at coarse resolution. Expose a gravel
+        # bar only where a wet side channel has room for several samples.
+        beach = snap(sat(.27-.90*bend+.74*seam-.16*run))
+        ledge = snap(sat(.16+.87*bend-.62*seam+.22*grain))
+        t = sat((distance-.36*cell)/(width-.36*cell))
+        section = 1-t*t+(.36*ledge-.52*beach)*t*t*(1-t)
+        f = distance/width
+        bar = snap(smooth((width/cell-4)/2)*smooth((beach-.52)/.29)
+                   *smooth((f-.26)/.12)*smooth((.69-f)/.13))
+        bed = np.maximum(-depth*section, -depth+(depth+1)*bar)
+        j, i = j[hit], i[hit]
+        gap, beach, ledge = gap[hit], beach[hit], ledge[hit]
+        old = base[j, i]
+        extra = 0 if offset is None else np.fromiter(
+            (_offset(offset, xs[a], zs[b]) for a, b in zip(i, j)), dtype=np.int32, count=len(i))
+        # A dry graded collar is retained even below the surrounding grade.
+        rock = np.clip(old+extra-level-2, 0., .65*cell)
+        rim = np.minimum(2., gap/cell*(2.1-1.24*beach+ledge))+rock*ledge*sat(gap/cell)
+        rise = np.where(gap < 0, bed[hit], rim)
+        blend = 1-smooth((gap/cell-1.5)/2)
+        new = np.floor(snap(old+(level+rise-extra-old)*blend)+.5)
+        if new.min() < 1 or new.max() > top:
+            raise ValueError("height of natural bed or bank outside packed range")
+        base[j, i] = new
+        core = gap <= 1.5*cell
+        occupied[j[core], i[core]] = owner
+        # Material under the water is the user's choice. Leave the upland
+        # alone and vary sediment exposure along the actual wet/dry edge.
+        shore = gap <= snap(cell*(.36+1.72*beach+1.22*ledge+.36*grain[hit]))
+        edge = gap >= -cell
+        sand = (edge & (beach >= .54)) | (bar[hit] >= .45)
+        scree = edge & (ledge >= .56)
+        paint = np.where(sand, 10, np.where(scree, 6, np.where(edge, 0, material)))
+        mats[j[shore], i[shore]] = paint[shore]
+
+
 def _carve(h, m, labels, owner, window, xs, zs, d2, allowed, offset, points,
            radius, cell, level, depth, material, top):
     # Widen and pinch the two banks on different wavelengths. The stroke
@@ -513,9 +598,12 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
     basins, labels = [], None
     for index, cmd in enumerate(commands):
         try:
+            natural = isinstance(cmd, dict) and "bank" in cmd
+            if natural and (cmd.get("kind") != "river" or cmd["bank"] != "natural"):
+                raise ValueError("bank='natural' is only valid on a river")
             if isinstance(cmd, dict) and cmd.get("kind") in ("forest", "place"):
                 continue
-            if (not isinstance(cmd, dict) or set(cmd)-_FIELDS
+            if (not isinstance(cmd, dict) or set(cmd)-(_FIELDS | {"bank"} if natural else _FIELDS)
                     or not isinstance(cmd.get("kind"), str) or cmd["kind"] not in _KINDS):
                 raise ValueError("unknown terrain command or field")
             kind, points = cmd["kind"], cmd.get("points")
@@ -544,6 +632,8 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
             if water and not delta < level <= top-2:
                 raise ValueError("water needs room below the surface and above its bank")
             reach = (12*radius+9)//10+4*cell if water else radius
+            if natural:
+                reach = (165*radius+99)//100+4*cell+((radius+cell//2)//cell)*cell
             if kind == "ridge":
                 reach += cell
             window, xs, zs, d2 = _distance(points, reach, cell, h.shape)
@@ -559,8 +649,12 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
                 if labels is None:
                     labels = np.zeros(h.shape, np.int32)
                 basins.append((window, level, points))
-                _carve(h, m, labels, len(basins), window, xs, zs, d2, allowed,
-                       offset, points, radius, cell, level, delta, material, top)
+                if natural:
+                    _natural(h, m, labels, len(basins), window, xs, zs, d2, allowed,
+                             offset, radius, cell, level, delta, material, top)
+                else:
+                    _carve(h, m, labels, len(basins), window, xs, zs, d2, allowed,
+                           offset, points, radius, cell, level, delta, material, top)
             else:
                 _brush(h, m, window, xs, zs, d2, allowed, offset, kind, radius,
                        strength, delta, level, material, top)

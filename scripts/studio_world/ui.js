@@ -40,6 +40,7 @@
     }
     const fields = ["kind","points","radius","strength","delta","level","material"];
     if (k === "forest") fields.push("model");
+    if (k === "river" && c.bank === "natural") fields.push("bank");
     return keys(c,fields) && Array.isArray(c.points)
       && numeric(c.points.length,k === "river" ? 2 : 1,POINTS)
       && c.points.every(pt => Array.isArray(pt) && pt.length === 2 && inMap(p,pt[0],pt[1]))
@@ -524,6 +525,15 @@
       if (kind==="raise" || kind==="lower" || kind==="ridge" || water(kind)) {
         metric("delta",water(kind) ? "Глубина" : kind==="ridge" ? "Подъём" : "Шаг высоты",1,maxY(p),"м");
       }
+      if (kind==="river") {
+        const mode=make("input"), field=make("label","check");
+        mode.type="checkbox";
+        mode.checked=!!value().natural;
+        mode.onchange=()=>{ value().natural=mode.checked; properties(); preview(); };
+        field.title="Изгибы дают отмели и обрывы. Оставьте место для расширения до 1,65 радиуса.";
+        field.append(mode,document.createTextNode("Естественные берега"));
+        props.append(field);
+      }
       if (!water(kind)) {
         const density=kind==="forest" || kind==="grass";
         metric("strength",density?"Плотность":kind==="ridge"?"Эрозия":"Сила",kind==="grass"?0:1,100,"%");
@@ -550,7 +560,8 @@
           warning.id="levelWarning";
           estimate.title="Приближённый объём одного мазка. Фактический объём зависит от берегов и рельефа.";
           const paint=p.materials.find(m=>m.id===material);
-          measure.append(estimate,warning,make("span","","Берег · "+paint.name));
+          const layer=kind==="river"&&value().natural?"Дно":"Берег";
+          measure.append(estimate,warning,make("span","",layer+" · "+paint.name));
         }
         props.append(measure);
         measurement();
@@ -614,6 +625,7 @@
       const c={kind,points,radius,strength,delta,level:adjustable(kind) && auto ? first : level,material};
       if (kind==="forest") c.model=tree;
       if (kind==="ridge") c.material=6;
+      if (kind==="river" && value().natural) c.bank="natural";
       return c;
     }
     function preview() {

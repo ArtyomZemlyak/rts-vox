@@ -235,7 +235,10 @@ def validate(plan, p):
                 continue
             if p["models"][key]["family"] != "tree":
                 raise error
-        if kind not in BRUSHES or set(cmd) != (FIELDS | {"model"} if kind == "forest" else FIELDS):
+        fields = FIELDS | {"model"} if kind == "forest" else FIELDS
+        if kind == "river" and cmd.get("bank") == "natural":
+            fields = fields | {"bank"}
+        if kind not in BRUSHES or set(cmd) != fields:
             raise error
         pts = cmd["points"]
         if (type(pts) is not list or not 1 <= len(pts) <= 512 or not all(map(point, pts))
