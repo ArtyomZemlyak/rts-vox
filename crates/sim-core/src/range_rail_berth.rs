@@ -89,14 +89,15 @@ pub(super) struct Coupling {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Track {
-    lanes: u8,
-    total_len: Fx,
-    lane_reservations: [Option<u16>; MAX_RAIL_LANES as usize],
+    pub(super) allied: bool,
+    pub(super) lanes: u8,
+    pub(super) total_len: Fx,
+    pub(super) lane_reservations: [Option<u16>; MAX_RAIL_LANES as usize],
 }
 
 impl From<&RailEdge> for Track {
     fn from(e: &RailEdge) -> Self {
-        Self { lanes: e.lanes, total_len: e.total_len, lane_reservations: e.lane_reservations }
+        Self { allied: e.allied, lanes: e.lanes, total_len: e.total_len, lane_reservations: e.lane_reservations }
     }
 }
 
@@ -535,7 +536,7 @@ mod tests {
 
     fn route_with_tracks(tracks: impl IntoIterator<Item = (u8, Option<u16>)>) -> PublishedRail {
         let tracks = tracks.into_iter().map(|(lanes, owner)| Some(Track {
-            lanes, total_len: Fx::from_int(200),
+            allied: true, lanes, total_len: Fx::from_int(200),
             lane_reservations: [owner; MAX_RAIL_LANES as usize],
         })).collect::<Vec<_>>();
         PublishedRail { tracks: tracks.into(), ..PublishedRail::default() }
@@ -613,7 +614,7 @@ mod tests {
     #[test]
     fn rail_coupling_arc_takes_priority_over_a_short_chord_and_keeps_switch_boundaries() {
         let track = Track {
-            lanes: 2, total_len: Fx::from_int(700),
+            allied: true, lanes: 2, total_len: Fx::from_int(700),
             lane_reservations: [None; MAX_RAIL_LANES as usize],
         };
         let published = PublishedRail {

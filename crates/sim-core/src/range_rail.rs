@@ -48,6 +48,9 @@ pub const ENVELOPE_TAG: u32 = 99;
 pub(crate) mod clearance;
 #[path = "range_rail_berth.rs"]
 mod berth;
+#[path = "range_rail_place.rs"]
+mod place;
+type ChordTables = std::sync::Arc<BTreeMap<u16, Vec<ChordSample>>>;
 pub(super) use berth::Traffic;
 pub use berth::RailCouplingIssue;
 #[path = "range_rail_plan.rs"]
@@ -924,6 +927,8 @@ pub struct RailLoaderState {
 #[derive(Clone, Debug, Default)]
 pub struct PublishedRail {
     planning: std::sync::Arc<plan::PlanningGraph>,
+    chords: ChordTables,
+    room_for_train: bool,
     tracks: std::sync::Arc<[Option<berth::Track>]>,
     pub(crate) foundations: std::sync::Arc<clearance::Index>,
     pub sections: Vec<PublishedRailSection>,
@@ -1063,7 +1068,7 @@ pub struct RailNetwork {
     pub next_block_id: u16,
 
     // --- Derived caches (NEVER serialized; rebuilt deterministically on restore) ---
-    pub(crate) chord_luts: BTreeMap<u16, Vec<ChordSample>>,
+    pub(crate) chord_luts: ChordTables,
     pub(crate) chunk_index: BTreeMap<[u32; 3], Vec<u32>>,
     pub(crate) foundations: std::sync::Arc<clearance::Index>,
     pub(crate) unit_to_train: BTreeMap<usize, (u16, usize)>,
@@ -1085,7 +1090,7 @@ impl RailNetwork {
             loaders: Vec::new(),
             build_escrow: [None, None],
             next_block_id: 1,
-            chord_luts: BTreeMap::new(),
+            chord_luts: Default::default(),
             chunk_index: BTreeMap::new(),
             foundations: Default::default(),
             unit_to_train: BTreeMap::new(),
@@ -1154,7 +1159,9 @@ impl RailNetwork {
 
     /// Rebuild all derived spatial & lookup caches from authoritative state.
     pub fn rebuild_derived_caches(&mut self) {
-        self.chord_luts.clear();
+        // Retain the previous immutable centre lines while a published
+        // frame still uses them. Only a topology change creates new tables.
+        let mut tables = BTreeMap::new();
         self.chunk_index.clear();
         self.foundations = clearance::Index::build(&self.sections, &self.edges).into();
 
@@ -1162,8 +1169,9 @@ impl RailNetwork {
         for (eid, edge_opt) in self.edges.iter().enumerate() {
             let Some(edge) = edge_opt else { continue };
             let (_total, lut) = bake_chain(&edge.curves, step);
-            self.chord_luts.insert(eid as u16, lut);
+            tables.insert(eid as u16, lut);
         }
+        self.chord_luts = tables.into();
 
         let cs = CS as i32;
         for (sid, sec_opt) in self.sections.iter().enumerate() {
@@ -3660,28 +3668,10 @@ impl RailNetwork {
         allied_filter: Option<bool>,
         max_dist: i32,
     ) -> Option<(u16, Fx)> {
-        let max_d2 = i64::from(max_dist) * i64::from(max_dist);
-        let mut best: Option<(i64, u16, Fx)> = None;
-        for (eid, edge_opt) in self.edges.iter().enumerate() {
-            let Some(edge) = edge_opt else { continue };
-            if allied_filter.is_some_and(|a| edge.allied != a) {
-                continue;
-            }
-            let Some(lut) = self.chord_luts.get(&(eid as u16)) else {
-                continue;
-            };
-            for (idx, cs) in lut.iter().enumerate() {
-                let dx = i64::from(cs.pos[0].to_int_trunc() - pos[0]);
-                let dz = i64::from(cs.pos[2].to_int_trunc() - pos[2]);
-                let d2 = dx * dx + dz * dz;
-                if d2 <= max_d2 && best.is_none_or(|(bd, _, _)| d2 < bd) {
-                    let s = Fx::from_int((idx as i32).saturating_mul(CHORD_STEP_CELLS))
-                        .min(edge.total_len);
-                    best = Some((d2, eid as u16, s));
-                }
-            }
-        }
-        best.map(|(_, eid, s)| (eid, s))
+        place::nearest(&self.chord_luts, pos, |eid| {
+            let e = self.edges.get(usize::from(eid))?.as_ref()?;
+            allied_filter.is_none_or(|a| e.allied == a).then_some((e.total_len, max_dist))
+        })
     }
 
     /// Step block/per-lane reservations and `LevelCrossing` gates (Phase 4b).
@@ -4137,6 +4127,16 @@ impl RailNetwork {
         front: &ChordSample,
         rear: &ChordSample,
     ) -> (Frame, [Fx; 3], i32) {
+        let cs = Self::bogie_sample(front, rear);
+        let center = cs.pos;
+        let head = heading_from_tangent(cs.tangent, 1);
+        let base = phys::V3::new(center[0], center[1], center[2]);
+        let up = phys::V3::new(cs.up[0], cs.up[1], cs.up[2]);
+        let frame = Frame::new(body, base, head, up);
+        (frame, center, head)
+    }
+
+    fn bogie_sample(front: &ChordSample, rear: &ChordSample) -> ChordSample {
         let half = Fx::from_ratio(1, 2);
         let center = [
             front.pos[0].add(rear.pos[0]).mul(half),
@@ -4149,12 +4149,7 @@ impl RailNetwork {
             front.pos[2].sub(rear.pos[2]),
         ];
         let tangent = fx::rail::norm3(diff);
-        let cs = fx::rail::frame_from_tangent(center, tangent);
-        let head = heading_from_tangent(cs.tangent, 1);
-        let base = phys::V3::new(center[0], center[1], center[2]);
-        let up = phys::V3::new(cs.up[0], cs.up[1], cs.up[2]);
-        let frame = Frame::new(body, base, head, up);
-        (frame, center, head)
+        fx::rail::frame_from_tangent(center, tangent)
     }
 
     /// Build the bounded `PublishedRail` view for client replica & rendering.
@@ -4170,6 +4165,8 @@ impl RailNetwork {
     ) -> PublishedRail {
         let mut out = PublishedRail {
             planning: std::sync::Arc::new(self.planning_graph()),
+            chords: self.chord_luts.clone(),
+            room_for_train: self.available_train_id().is_some(),
             tracks: self.edges.iter().map(|e| e.as_ref().map(berth::Track::from)).collect(),
             foundations: self.foundations.clone(),
             tuning: self.tuning.clone(),

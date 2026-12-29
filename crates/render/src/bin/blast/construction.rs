@@ -257,6 +257,7 @@ pub struct Catalog {
     yaw: u8,
     pub hover: Option<([i32; 3], bool)>,
     hover_tick: Option<u32>,
+    rail_ghost: Option<Transform>,
     hover_issue: Option<String>,
     icons: BTreeMap<usize, Handle<Image>>,
     optical_icons: BTreeMap<usize, Handle<Image>>,
@@ -320,6 +321,9 @@ impl Catalog {
             return None;
         }
         let (at, invalid) = self.hover?;
+        if kind.rail_car() && !invalid {
+            return Some((self.rail_ghost?, false));
+        }
         Some((
             Transform::from_translation(Vec3::from(at.map(|v| v as f32))).with_rotation(
                 Quat::from_rotation_y(-f32::from(self.yaw) * std::f32::consts::FRAC_PI_2),
@@ -1406,6 +1410,7 @@ pub fn tooltip(
                     "ЛКМ — план · Shift — очередь · ПКМ — отмена"
                 }
             }
+            _ if c.pending.is_some_and(|k| k.rail_car()) => "ЛКМ по пути · Q/E — развернуть",
             _ if c.pending.is_some() => "Q/E — поворот · ЛКМ — поставить",
             _ => "ЛКМ — выбрать для размещения",
         };
@@ -1970,7 +1975,21 @@ pub fn input(
         if c.hover_issue.as_deref() == Some(scene.notice.as_str()) {
             scene.notice.clear();
         }
-        c.hover_issue = placement_issue(&scene.sim, kind, at, yaw, next != Context::Sandbox);
+        c.rail_ghost = None;
+        c.hover_issue = if next == Context::Sandbox && kind.rail_car() {
+            match scene.sim.sandbox_rail_pose(kind, c.allied, at, yaw) {
+                Err(reason) => Some(reason.to_owned()),
+                Ok((centre, head)) => {
+                    let pos = Vec3::from(centre.map(|v| v.to_f64_lossy() as f32));
+                    let angle = head as f32 * std::f32::consts::TAU / fx::angle::FULL as f32;
+                    c.rail_ghost = Some(Transform::from_translation(pos)
+                        .with_rotation(Quat::from_rotation_y(-angle)));
+                    None
+                }
+            }
+        } else {
+            placement_issue(&scene.sim, kind, at, yaw, next != Context::Sandbox)
+        };
         c.hover = Some((at, c.hover_issue.is_some()));
         c.hover_tick = Some(scene.sim.tick);
     }
@@ -1983,7 +2002,14 @@ pub fn input(
             mouse.reset(MouseButton::Left);
             return;
         }
-        let result = if next == Context::Sandbox {
+        let rail_request = next == Context::Sandbox && kind.rail_car() && scene.sim.is_replica();
+        let result = if rail_request {
+            // A slot number is only known when the worker publishes the
+            // consist. Do not select a guessed id or add a phantom actor.
+            scene.sim.execute_command(Command::PlaceSandboxUnit {
+                kind, allied: c.allied, at, yaw: c.yaw,
+            }).accepted().then_some(()).ok_or("Не удалось разместить вагон на выбранном пути")
+        } else if next == Context::Sandbox {
             scene
                 .sim
                 .place_sandbox_unit(kind, c.allied, at, c.yaw)
@@ -2005,7 +2031,9 @@ pub fn input(
         };
         match result {
             Ok(()) => {
-                scene.notice = if next == Context::Sandbox {
+                scene.notice = if rail_request {
+                    format!("{} · заявка на установку принята. ЛКМ по составу для управления", name(kind))
+                } else if next == Context::Sandbox {
                     format!("Размещён {} · без сброса симуляции", name(kind))
                 } else if edit
                     .controlled
@@ -4465,6 +4493,8 @@ pub fn refresh(
                     c.hover_issue
                         .clone()
                         .unwrap_or_else(|| "Здесь разместить нельзя".into())
+                } else if context == Context::Sandbox && c.pending.is_some_and(|k| k.rail_car()) {
+                    "ЛКМ по свободному пути своей стороны · Q/E — развернуть · ПКМ — отмена".into()
                 } else if !scene.notice.is_empty() {
                     let mut chars = scene.notice.chars();
                     let mut message: String = chars

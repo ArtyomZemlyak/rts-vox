@@ -2919,6 +2919,13 @@ impl BlastRange {
                 at,
                 yaw,
             } => {
+                if self.is_replica() && kind.rail_car() {
+                    if self.sandbox_rail_pose(kind, allied, at, yaw).is_err() {
+                        return commands::Outcome::Rejected;
+                    }
+                    self.record_player_command(command, commands::Outcome::Applied);
+                    return commands::Outcome::Applied;
+                }
                 let outcome = if self.place_sandbox_unit_inner(kind, allied, at, yaw).is_ok() {
                     commands::Outcome::Applied
                 } else {

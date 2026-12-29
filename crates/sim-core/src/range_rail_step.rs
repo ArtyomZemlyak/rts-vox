@@ -41,7 +41,7 @@ fn rail_form(role: CarRole, limit: u8, lanes: u8, slots: u8) -> (u8, u8, u8) {
     }
 }
 
-fn car_length(role: CarRole, len_slots: u8, slot_len: i32) -> i32 {
+pub(super) fn car_length(role: CarRole, len_slots: u8, slot_len: i32) -> i32 {
     match role {
         CarRole::Locomotive => 136,
         CarRole::OreWagon => 120,

@@ -53,6 +53,113 @@ fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: V
 }
 
 #[test]
+fn rail_sandbox_snaps_the_same_car_on_replica_and_worker_without_orphans() {
+    let mut r = flat_rail_range([1024, 128, 768], vec![], vec![]);
+    let kind = RangeUnitKind::RailLoco;
+    let point = [446, 16, 402];
+    let before = r.state_hash();
+    assert!(r.place_sandbox_unit(kind, true, point, 0).is_err());
+    assert_eq!(r.state_hash(), before);
+    let edge = r.add_prebuilt_rail_for_test(&[[100, 16, 400], [920, 16, 400]], 1, true).unwrap();
+    let pose = r.sandbox_rail_pose(kind, true, point, 0).unwrap();
+    let reverse = r.sandbox_rail_pose(kind, true, point, 1).unwrap();
+    assert_eq!(pose.0, reverse.0);
+    assert_ne!(pose.1, reverse.1);
+    let uid = r.units.len();
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    let mut replica = r.fork_for_worker().unwrap();
+    replica.set_replica_mode(true);
+    replica.enable_client_outbox(true);
+    replica.apply_published_frame(&mut frame);
+    assert!(replica.rails.is_none());
+    assert_eq!(replica.sandbox_rail_pose(kind, true, point, 0), Ok(pose));
+    let place = |allied, at| Command::PlaceSandboxUnit { kind, allied, at, yaw: 0 };
+    let before = r.state_hash();
+    for bad in [place(false, point), place(true, [446, 16, 150]), place(true, [i32::MIN, 0, 0])] {
+        assert_eq!(replica.execute_command(bad), Outcome::Rejected);
+        assert_eq!(r.execute_command(bad), Outcome::Rejected);
+    }
+    assert_eq!(r.state_hash(), before);
+    assert!(replica.take_client_outbox().is_empty());
+    assert_eq!(replica.execute_command(place(true, point)), Outcome::Applied);
+    let ingress = replica.take_client_outbox();
+    assert_eq!(ingress.len(), 1);
+    assert_eq!(replica.units.len(), uid);
+    assert_eq!(r.execute_command(ingress[0]), Outcome::Applied);
+    assert_eq!(r.units.len(), uid + 1);
+    let train = r.consist_of(uid).expect("the car belongs to a moving consist");
+    assert_eq!(r.units[uid].motion.pos, pose.0);
+    assert_eq!(r.units[uid].motion.drive.head, pose.1);
+    r.export_published_frame(&mut frame);
+    replica.apply_published_frame(&mut frame);
+    assert_eq!(replica.consist_of(uid), Some(train));
+    let busy = r.state_hash();
+    assert_eq!(replica.execute_command(place(true, point)), Outcome::Rejected);
+    assert!(replica.take_client_outbox().is_empty());
+    assert_eq!(r.execute_command(place(true, point)), Outcome::Rejected);
+    assert_eq!(r.state_hash(), busy);
+    let mut restored = BlastRange::restore(r.config.clone(), &r.snapshot()).expect("placed locomotive");
+    assert_eq!(restored.state_hash(), busy);
+    let send = Command::DispatchTrain { train, target_edge: edge, target_s: 650 };
+    for world in [&mut r, &mut restored] {
+        assert_eq!(world.execute_command(send), Outcome::Applied);
+        for _ in 0..40 {
+            world.step_rails(&mut [], &mut Vec::new());
+        }
+        assert!(world.units[uid].motion.pos[0] > pose.0[0]);
+    }
+    assert_eq!(r.state_hash(), restored.state_hash());
+}
+
+#[test]
+fn rail_sandbox_registers_portals_added_after_track_and_keeps_inventory() {
+    let mut r = flat_rail_range([1024, 128, 768], vec![], vec![]);
+    let edge = r.add_prebuilt_rail_for_test(&[[120, 16, 400], [900, 16, 400]], 2, true).unwrap();
+    let depot = r.place_sandbox_unit(RangeUnitKind::RailDepot, true, [300, 16, 400], 0).unwrap();
+    let loader = r.place_sandbox_unit(RangeUnitKind::RailLoader, true, [662, 16, 400], 0).unwrap();
+    let assert_bays = |world: &BlastRange| {
+        let net = world.rails.as_ref().unwrap();
+        assert_eq!((net.depots.len(), net.loaders.len()), (1, 1));
+        assert_eq!((net.depots[0].unit_id, net.depots[0].edge), (depot, edge));
+        assert_eq!((net.loaders[0].unit_id, net.loaders[0].edge), (loader, edge));
+    };
+    assert_bays(&r);
+    let before = r.state_hash();
+    assert!(r.try_register_rail_structure(depot) && r.try_register_rail_structure(loader));
+    assert_eq!(r.state_hash(), before);
+    let restored = BlastRange::restore(r.config.clone(), &r.snapshot()).unwrap();
+    assert_bays(&restored);
+    assert_eq!(restored.state_hash(), before);
+}
+
+#[test]
+fn rail_sandbox_keeps_pending_track_empty_and_places_both_lanes_in_order() {
+    let mut r = flat_rail_range([1024, 128, 768], vec![], vec![]);
+    let kind = RangeUnitKind::RailWagon;
+    assert_eq!(r.execute_command(Command::BuildRail {
+        waypoints: [[130, 16, 272], [888, 16, 272], [0; 3]],
+        count: 2, lanes: 1, allied: true, prebuilt: false,
+    }), Outcome::Applied);
+    let uid = r.units.len();
+    assert!(r.place_sandbox_unit(kind, true, [400, 16, 272], 0).is_err());
+    assert_eq!(r.units.len(), uid);
+    r.add_prebuilt_rail_for_test(&[[120, 16, 524], [900, 16, 524]], 2, true).unwrap();
+    let mut centres = Vec::new();
+    for yaw in [0, 1] {
+        let p = [480, 16, 524];
+        let pose = r.sandbox_rail_pose(kind, true, p, yaw).unwrap();
+        let id = r.place_sandbox_unit(kind, true, p, yaw).unwrap();
+        assert!(r.is_rail_bound(id));
+        assert_eq!(r.units[id].motion.pos, pose.0);
+        centres.push(pose.0[2]);
+    }
+    assert_ne!(centres[0], centres[1]);
+    assert!(r.place_sandbox_unit(kind, true, [480, 16, 524], 0).is_err());
+    assert_eq!(r.units.len(), uid + 2);
+}
+
+#[test]
 fn rail_preview_marker_uses_the_failing_lane_and_keeps_the_curve_on_grade_rejection() {
     use super::rail::{RailPlanIssue, TrackFault};
     // The centre stays clear, but one of three lanes meets a rock face.
@@ -612,7 +719,7 @@ fn rail_coupling_checks_long_tail_height_and_width_on_neighbouring_tracks() {
     // lift just the sampled rear half, leave both noses at ground level.
     let net = r.rails.as_mut().unwrap();
     let original = net.chord_luts[&0].clone();
-    for cs in net.chord_luts.get_mut(&0).unwrap().iter_mut().take(51) {
+    for cs in std::sync::Arc::make_mut(&mut net.chord_luts).get_mut(&0).unwrap().iter_mut().take(51) {
         cs.pos[1] = Fx::from_int(112);
     }
     net.trains[usize::from(rear)].as_mut().unwrap().s = Fx::from_int(790);
@@ -622,7 +729,7 @@ fn rail_coupling_checks_long_tail_height_and_width_on_neighbouring_tracks() {
         assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Rejected);
     }
     let net = r.rails.as_mut().unwrap();
-    net.chord_luts.insert(0, original);
+    std::sync::Arc::make_mut(&mut net.chord_luts).insert(0, original);
     net.trains[usize::from(rear)].as_mut().unwrap().s = Fx::from_int(290);
     for view in [&mut replica, &mut r] {
         assert_eq!(view.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
@@ -4433,7 +4540,7 @@ fn rail_traction_wagon_keeps_orders_and_can_roll_downhill_or_coast() {
     // Isolate the signed grade from construction policy. The dispatch turns
     // the wagon to face down a 3% grade. Flood drag still exceeds gravity.
     let net = r.rails.as_mut().unwrap();
-    for sample in net.chord_luts.get_mut(&0).unwrap() {
+    for sample in std::sync::Arc::make_mut(&mut net.chord_luts).get_mut(&0).unwrap() {
         sample.tangent[1] = Fx::from_ratio(3, 100);
     }
     for section in net.sections.iter_mut().flatten() {
@@ -4455,7 +4562,7 @@ fn rail_traction_wagon_keeps_orders_and_can_roll_downhill_or_coast() {
     let net = r.rails.as_mut().unwrap();
     let vel = net.trains[i].as_ref().unwrap().vel;
     assert!(vel > Fx::ZERO && vel.to_int_trunc() == 0);
-    for sample in net.chord_luts.get_mut(&0).unwrap() {
+    for sample in std::sync::Arc::make_mut(&mut net.chord_luts).get_mut(&0).unwrap() {
         sample.tangent[1] = Fx::ZERO;
     }
     assert_eq!(r.rail_traction_issue(id), None, "still rolling on flat ground");
@@ -4503,7 +4610,7 @@ fn rail_traction_counts_every_motor_and_recovers_without_redispatch() {
     let stock = net.tuning.clone();
     net.tuning.loco_tractive_kn = 50;
     net.tuning.rolling_drag_permille = 200;
-    for sample in net.chord_luts.get_mut(&0).unwrap() {
+    for sample in std::sync::Arc::make_mut(&mut net.chord_luts).get_mut(&0).unwrap() {
         sample.tangent[1] = Fx::from_ratio(7, 100);
     }
     assert_eq!(r.rail_traction_issue(id), Some(Insufficient));

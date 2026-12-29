@@ -523,6 +523,11 @@ impl BlastRange {
         at: [i32; 3],
         yaw: u8,
     ) -> Result<usize, &'static str> {
+        // A read replica cannot assign a live actor slot in advance.
+        // Use the command path there and wait for the worker publication.
+        if kind.rail_car() && self.is_replica() {
+            return Err("Для установки на путь отправьте команду симуляции");
+        }
         let res = self.place_sandbox_unit_inner(kind, allied, at, yaw);
         let outcome = if res.is_ok() {
             battle::commands::Outcome::Applied
@@ -550,6 +555,9 @@ impl BlastRange {
     ) -> Result<usize, &'static str> {
         if self.layout.is_none() || self.occupied_unit_slots() >= MAX_RANGE_UNITS {
             return Err("Достигнут лимит юнитов или нет карты");
+        }
+        if kind.rail_car() {
+            return self.place_sandbox_car(kind, allied, at, yaw);
         }
         // Runtime economic units must keep their existing ledger container IDs.
         // Re-authoring the layout would reconstruct those IDs in a different
@@ -602,6 +610,10 @@ impl BlastRange {
         self.units[id].motion.drive.head = head;
         self.battle.actors[id].turret = crate::turret::Traverse::new(head);
         self.units[id].update_pose(head);
+        if matches!(kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader) {
+            // A facility can be placed before or after its track.
+            let _ = self.try_register_rail_structure(id);
+        }
         Ok(id)
     }
     /// The roster's definitions in slot order: the layout's units, then
