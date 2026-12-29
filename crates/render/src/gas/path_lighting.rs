@@ -126,8 +126,9 @@ impl Budget {
     // One lane per (possibly incomplete) tile. A receiver can query the
     // sun, each segment and its sampled light, and a separate local
     // emitter at the first hit. All later hits share one visibility ray.
-    // Increase sparsity before reducing SPP. Never request an unbounded
-    // dispatch when switching from a small window to a UHD monitor.
+    // Increase sparsity first, then reduce samples. On a wide GI target
+    // the minimum two-segment workload can still exceed the cap. Retain
+    // one diffuse bounce with visibility before falling back completely.
     fn cost(self, size: UVec2) -> u64 {
         u64::from(size.x.div_ceil(self.stride))
             * u64::from(size.y.div_ceil(self.stride))
@@ -175,6 +176,8 @@ impl Budget {
                 self.stride += 1;
             } else if self.samples > 1 {
                 self.samples -= 1;
+            } else if self.segments > 1 {
+                self.segments -= 1;
             } else {
                 return None;
             }
@@ -853,7 +856,12 @@ pub(super) fn encode(
         "tracing_without_forward"
     };
     if pt.status != Some(active) {
-        println!("PT_LIGHT pass=path_trace+temporal+spatial size={}x{} steps={} spp={} stride={} query_ceiling={} forward_pbr={} gloss_period={}",dims.x,dims.y,budget.segments,budget.samples,budget.stride,budget.total_cost(dims, period), forward.is_some(), period);
+        println!(
+            "PT_LIGHT pass=path_trace+temporal+spatial size={}x{} steps={} spp={} stride={} query_ceiling={} forward_pbr={} gloss_period={} requested_steps={} requested_spp={} requested_stride={} reduced_steps={}",
+            dims.x, dims.y, budget.segments, budget.samples, budget.stride,
+            budget.total_cost(dims, period), forward.is_some(), period, pt.budget.segments,
+            pt.budget.samples, pt.budget.stride, budget.segments < pt.budget.segments,
+        );
         publish_frame(active);
         pt.status = Some(active);
     }
@@ -883,6 +891,43 @@ mod tests {
         for reason in ["missed_dispatch", "unsupported_device", "unknown_reason"] {
             assert!(frame_label(true, report_index(reason)).contains("выкл."));
         }
+    }
+
+    #[test]
+    fn path_and_water_groups_fit_their_declared_stage_budgets() {
+        use bevy::render::render_resource::{BindingType, BufferBindingType};
+        let shared = ShaderStages::COMPUTE | ShaderStages::FRAGMENT;
+        let rays = water_rays::layout(shared);
+        assert!(rays.entries.iter().all(|e| e.visibility == shared));
+        // Match wgpu's per-stage accounting across groups. A 2d-array
+        // texture is one binding. A binding array needs a separate limit.
+        let count = |stage: ShaderStages, groups: &[&BindGroupLayoutDescriptor]| {
+            let mut n = [0u32; 6];
+            for group in groups {
+                for entry in group.entries.iter() {
+                    assert!(entry.binding < 51 && entry.count.is_none());
+                    assert!(entry.visibility.contains(stage));
+                    let slot = match entry.ty {
+                        BindingType::Texture { .. } => 0,
+                        BindingType::StorageTexture { .. } => 1,
+                        BindingType::Buffer { ty: BufferBindingType::Storage { .. }, .. } => 2,
+                        BindingType::Buffer { ty: BufferBindingType::Uniform, .. } => 3,
+                        BindingType::Sampler(_) => 4,
+                        BindingType::AccelerationStructure { .. } => 5,
+                        _ => panic!("unexpected binding {}", entry.binding),
+                    };
+                    n[slot] += 1;
+                }
+            }
+            n
+        };
+        let compute = ShaderStages::COMPUTE;
+        let fragment = ShaderStages::FRAGMENT;
+        assert_eq!(count(compute, &[&trace_layout(), &rays]), [12, 3, 5, 5, 3, 1]);
+        assert_eq!(count(compute, &[&filter_layout(true)]), [10, 4, 0, 2, 0, 0]);
+        assert_eq!(count(compute, &[&filter_layout(false)]), [6, 4, 0, 2, 0, 0]);
+        assert_eq!(count(fragment, &[&water_layout(), &rays]), [16, 0, 5, 4, 3, 1]);
+        assert_eq!(count(fragment, &[&terrain_colour_layout()]), [16, 0, 6, 3, 3, 0]);
     }
 
     #[test]
@@ -940,6 +985,26 @@ mod tests {
             declared.sort_unstable();
             assert_eq!(used, declared);
         }
+    }
+
+    #[test]
+    fn path_lighting_wide_target_keeps_a_real_bounce_within_the_existing_cap() {
+        let requested = Budget { segments: 2, samples: 1, stride: 2 };
+        let wide = UVec2::new(1720, 720);
+        let uhd = UVec2::new(1280, 720);
+        let edge = UVec2::new(1500, 800);
+        let exact = requested.bounded(edge).unwrap();
+        assert_eq!(exact.segments, 2);
+        assert_eq!(exact.cost(edge), MAX_QUERIES);
+        assert_eq!(exact.gloss_period(edge), 0);
+        let actual = requested.bounded(wide).unwrap();
+        assert_eq!(actual, Budget { segments: 1, samples: 1, stride: 4 });
+        assert_eq!(actual.gloss_period(wide), 2);
+        assert_eq!(actual.total_cost(wide, 2), 387_000);
+        assert_eq!(requested.bounded(uhd).unwrap().segments, 2);
+        assert_eq!(requested.bounded(UVec2::new(1600, 750)).unwrap().segments, 1);
+        assert!(requested.bounded(UVec2::new(1720, 745)).is_none());
+        assert_eq!(requested.bounded(wide).unwrap(), actual);
     }
 
     #[test]
