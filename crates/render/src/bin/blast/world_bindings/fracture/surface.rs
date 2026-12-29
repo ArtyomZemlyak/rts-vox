@@ -224,6 +224,47 @@ impl Ray {
     }
 }
 
+// Sample the gradient of *missing* material in physical cells. A tensor
+// cubic B-spline keeps the slope continuous as an edge crosses a cell.
+// Clamp beyond the owner: the original outer wall is already in the scan.
+// The stencil never changes geometry, the visibility mask, or a ray hit.
+fn breach_normal(cells: &Cells, p: Vec3) -> Vec3 {
+    fn taps(coord: f32, length: usize) -> [(usize, f32, f32); 4] {
+        let x = coord - 0.5;
+        let base = x.floor();
+        let t = x - base;
+        let q = 1. - t;
+        // Six times B3 and its derivative. The common scale cancels.
+        let weights = [
+            (q * q * q, -3. * q * q),
+            (4. - (6. - 3. * t) * t * t, (9. * t - 12.) * t),
+            (4. - (6. - 3. * q) * q * q, (12. - 9. * q) * q),
+            (t * t * t, 3. * t * t),
+        ];
+        std::array::from_fn(|i| {
+            let k = (base as i32 + i as i32 - 1).clamp(0, length as i32 - 1);
+            (k as usize, weights[i].0, weights[i].1)
+        })
+    }
+    let [xs, ys, zs] = [0, 1, 2].map(|a| taps(p[a], cells.size[a]));
+    let mut grad = Vec3::ZERO;
+    for (z, wz, dz) in zs {
+        for (y, wy, dy) in ys {
+            for (x, wx, dx) in xs {
+                if !cells.at([x, y, z]) {
+                    grad += Vec3::new(dx * wy * wz, wx * dy * wz, wx * wy * dz);
+                }
+            }
+        }
+    }
+    // An even split between two opposite walls has no reliable gradient.
+    if grad.length_squared() < 1. {
+        Vec3::ZERO
+    } else {
+        grad.normalize()
+    }
+}
+
 struct Shell {
     edges: Vec<[usize; 3]>,
     points: Vec<Point>,
@@ -385,6 +426,17 @@ impl Shell {
             faces.push((normal, p.dot(cross), seed));
         }
         components.check(cells, &self.triangles, &faces)?;
+        // The triangle fan still controls silhouettes, unsupported cuts
+        // and close opposing walls. At reliable cuts filter once per shared
+        // vertex in dm, then undo the owner's inverse-transpose normal matrix.
+        for (sum, point) in smooth.iter_mut().zip(&self.points) {
+            if point.n == Vec3::ZERO {
+                let grad = breach_normal(cells, point.p * size);
+                let fan = (*sum / size).normalize_or_zero();
+                let trust = (grad.dot(fan) * 1.6).clamp(0., 0.83);
+                *sum = fan.lerp(grad, trust) * size;
+            }
+        }
         let mut vertices = Vec::with_capacity(3 * self.triangles.len());
         for ((tri, _), (face, _, _)) in self.triangles.into_iter().zip(faces) {
             let mut axis = 0;
@@ -399,11 +451,15 @@ impl Shell {
             for i in tri {
                 let Point { p, n, color } = self.points[i];
                 let blended = (smooth[i].normalize_or_zero() + n).normalize_or_zero();
-                let normal = if blended.dot(face) > 0.38 {
-                    blended
+                let aligned = if n == Vec3::ZERO {
+                    (blended / size)
+                        .normalize_or_zero()
+                        .dot((face / size).normalize())
+                        > 0.24
                 } else {
-                    face
+                    blended.dot(face) > 0.38
                 };
+                let normal = if aligned { blended } else { face };
                 let uv = p * size * 0.1;
                 vertices.push(Vertex {
                     p,
@@ -599,6 +655,32 @@ mod tests {
     }
 
     #[test]
+    fn fracture_surface_breach_normals_follow_matter_in_dm() {
+        // A thin, long owner would skew the normal if filtered in mesh UVs.
+        let dims = [32, 12, 48];
+        let slope = Cells::sample(dims, |[x, y, z]| x + y + z < 44).unwrap();
+        let p = Vec3::new(12.5, 6.5, 25.5);
+        let expected = Vec3::ONE.normalize();
+        assert!(breach_normal(&slope, p).dot(expected) > 0.999);
+        let wall = Cells::sample(dims, |[x, _, _]| x >= 11).unwrap();
+        for z in [0., 0.5, 7.83, 48.] {
+            let n = breach_normal(&wall, Vec3::new(11.12, 0., z));
+            assert!(n.dot(Vec3::NEG_X) > 0.999);
+        }
+        assert_eq!(breach_normal(&wall, Vec3::ZERO), Vec3::ZERO);
+        assert_eq!(breach_normal(&wall, Vec3::new(31., 6., 22.)), Vec3::ZERO);
+        let hole = crater([20; 3], false);
+        let centre = Vec3::new(3.5, 10.5, 10.5);
+        for dir in [Vec3::X, Vec3::new(4., 3., 0.), Vec3::new(2., -4., 3.)] {
+            let d = dir.normalize();
+            assert!(breach_normal(&hole, centre + d * 5.2).dot(-d) > 0.95);
+        }
+        let a = breach_normal(&hole, Vec3::new(7.4999, 13.6, 10.));
+        let b = breach_normal(&hole, Vec3::new(7.5001, 13.6, 10.));
+        assert!((a - b).length() < 0.001 && a.length() > 0.99);
+    }
+
+    #[test]
     fn fracture_surface_round_hit_and_through_bore_stay_in_live_boxes() {
         let source = fixture(0.);
         for through in [false, true] {
@@ -624,11 +706,9 @@ mod tests {
         let cells = Cells::sample([20; 3], |[x, y, z]| x > 2 || y < 6 || z < 4).unwrap();
         let output = check(&source, &cells);
         assert!(output.iter().all(|v| v.p.y + 0.4 * v.p.x < 1.002));
-        assert!(
-            output
-                .iter()
-                .any(|v| v.p.x > 0.8 && v.p.y + 0.4 * v.p.x > 0.99)
-        );
+        assert!(output
+            .iter()
+            .any(|v| v.p.x > 0.8 && v.p.y + 0.4 * v.p.x > 0.99));
         let missing = Cells::sample([20; 3], |p| p[0] < 12 || p == [19; 3]).unwrap();
         assert!(reconstruct(&source, &missing, missing.cuts()).is_none());
         let split = Cells::sample([20; 3], |p| p[0] < 8 || p[0] > 12).unwrap();
