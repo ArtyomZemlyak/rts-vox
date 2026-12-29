@@ -41,6 +41,16 @@ impl Grid {
             }
             row.sort_unstable();
         }
+        Self::sample(cells, knots)?.support_ribs(cells)
+    }
+
+    // On a cut plane both adjacent cells must be live.
+    fn interior(cells: &Cells, p: [usize; 3]) -> bool {
+        (0..3).all(|a| p[a] > 0 && p[a] < Q * cells.size[a])
+            && (0usize..8).all(|b| cells.at([0, 1, 2].map(|a| (p[a] - ((b >> a) & 1)) / Q)))
+    }
+
+    fn sample(cells: &Cells, knots: [Vec<usize>; 3]) -> Option<Self> {
         let [x, y, z] = knots.each_ref().map(Vec::len);
         if x * y * z > MAX_NODES || x * y + y * z + z * x > MAX_RAYS {
             return None;
@@ -49,16 +59,7 @@ impl Grid {
         for &k in &knots[2] {
             for &j in &knots[1] {
                 for &i in &knots[0] {
-                    let p = [i, j, k];
-                    if (0..3).any(|a| p[a] == 0 || p[a] == Q * cells.size[a]) {
-                        inside.push(false);
-                        continue;
-                    }
-                    // A node on a cut belongs to BOTH adjacent cells.
-                    inside.push(
-                        (0usize..8)
-                            .all(|b| cells.at([0, 1, 2].map(|a| (p[a] - ((b >> a) & 1)) / Q))),
-                    );
+                    inside.push(Self::interior(cells, [i, j, k]));
                 }
             }
         }
@@ -70,13 +71,85 @@ impl Grid {
         })
     }
 
+    // A thin live wall between two cuts can have no interior knot at
+    // all. Detect this on the physical grid, before ray clipping removes
+    // the empty space outside a sculpted owner. Refine once, within the
+    // same limits and before casting any rays.
+    fn support_ribs(self, cells: &Cells) -> Option<Self> {
+        let mut extra: [BTreeSet<usize>; 3] = std::array::from_fn(|_| BTreeSet::new());
+        let [x, y, z] = self.stride;
+        let corners = [0, x, y, x + y, z, x + z, y + z, x + y + z];
+        let covered = |base: usize| corners.iter().any(|&d| self.inside[base + d]);
+        let dims = self.knots.each_ref().map(Vec::len);
+        for base in 0..self.inside.len() {
+            if self.inside[base] {
+                continue;
+            }
+            let index = [0, 1, 2].map(|a| base / self.stride[a] % dims[a]);
+            if (0..3).any(|a| index[a] + 1 == dims[a]) || covered(base) {
+                continue;
+            }
+            let lo = [0, 1, 2].map(|a| self.knots[a][index[a]]);
+            if !cells.at(lo.map(|v| v / Q)) {
+                continue;
+            }
+            let hi = [0, 1, 2].map(|a| self.knots[a][index[a] + 1]);
+            // Keep the one-cell chamfer where two perpendicular sampled
+            // faces meet. A neck with support only at opposite ends is
+            // not such a corner.
+            let supported = |a: usize| {
+                (index[a] > 0 && covered(base - self.stride[a]))
+                    || (index[a] + 2 < dims[a] && covered(base + self.stride[a]))
+            };
+            if (0..3).all(|a| hi[a] - lo[a] <= Q) && (0..3).filter(|&a| supported(a)).count() >= 2 {
+                continue;
+            }
+            // Every transition is a knot. Off-plane endpoints already
+            // sample this interval, even for a gap of one grid unit.
+            let mut p = [0, 1, 2].map(|a| {
+                if lo[a] % Q != 0 {
+                    lo[a]
+                } else if hi[a] % Q != 0 {
+                    hi[a]
+                } else {
+                    lo[a].midpoint(hi[a])
+                }
+            });
+            // Reuse existing coordinates wherever that still leaves a
+            // valid point, even at a diagonal joint.
+            for a in 0..3 {
+                for side in [lo[a], hi[a]] {
+                    let mut q = p;
+                    q[a] = side;
+                    if Self::interior(cells, q) {
+                        p = q;
+                        break;
+                    }
+                }
+                if lo[a] < p[a] && p[a] < hi[a] {
+                    extra[a].insert(p[a]);
+                }
+            }
+        }
+        if extra.iter().all(BTreeSet::is_empty) {
+            return Some(self);
+        }
+        drop(self.inside);
+        let mut knots = self.knots;
+        for (row, add) in knots.iter_mut().zip(extra) {
+            row.extend(add);
+            row.sort_unstable();
+        }
+        Self::sample(cells, knots)
+    }
+
     /// A deep bevel sometimes just grazes the lattice at the side of a
     /// broken face. One to three isolated samples cannot span a tetrahedron,
     /// yet contouring them produces a separate floating chip. Filter only
     /// compact groups (at most four physical cells across), never a tip
     /// connected to a supported surface. Components::check below still
     /// requires a closed outer surface for EVERY distinct physical body.
-    fn remove_isolated_samples(&mut self) {
+    fn remove_isolated_samples(&mut self, physical: &[bool]) -> Option<()> {
         'seed: for seed in 0..self.inside.len() {
             if !self.inside[seed] {
                 continue;
@@ -109,10 +182,24 @@ impl Grid {
                     }
                 }
             }
+            // A group isolated even before clipping can be the only
+            // witness to a physical projection behind a narrow throat.
+            // A surviving root elsewhere does not account for that loss.
+            // Only a group split off by the pristine bevel may be dropped.
+            if !group[..len].iter().any(|&i| {
+                self.stride.into_iter().any(|s| {
+                    [i - s, i + s]
+                        .into_iter()
+                        .any(|j| physical[j] && !self.inside[j])
+                })
+            }) {
+                return None;
+            }
             for &i in &group[..len] {
                 self.inside[i] = false;
             }
         }
+        Some(())
     }
 
     fn coordinate(&self, a: usize, i: usize) -> f32 {
@@ -133,17 +220,24 @@ struct Point {
     color: Vec4,
 }
 
+struct RayHit {
+    point: Point,
+    before_on_tie: bool,
+}
+
 struct Ray {
     first: usize,
     axis: usize,
-    hits: Vec<Point>,
+    hits: Vec<RayHit>,
 }
 
 impl Ray {
-    // Projected half-open triangle test. Referencing the sample as origin
-    // makes edge functions exact opposites on reversed shared edges.
-    fn hit(t: &[Vertex], axis: usize, p: Vec3) -> Option<Point> {
+    // All three scans classify the same symbolic sample p + (e, e², e³).
+    // Sorting the transverse axes gives the first coordinate priority.
+    // Keep the cyclic axes() order for face winding and triangle edges.
+    fn hit(t: &[Vertex], axis: usize, p: Vec3) -> Option<RayHit> {
         let (u, v) = axes(axis);
+        let (u, v) = (u.min(v), u.max(v));
         let xy = |i: usize| {
             let q = t[i].p.as_dvec3() - p.as_dvec3();
             (q[u], q[v])
@@ -162,7 +256,8 @@ impl Ray {
             if w[i] == 0. {
                 let (a, b) = axes(i);
                 let (a, b) = if sum > 0. { (a, b) } else { (b, a) };
-                if q[b].1 < q[a].1 || (q[b].1 == q[a].1 && q[b].0 <= q[a].0) {
+                // For a CCW edge the first nonzero term is -dv, then du.
+                if q[b].1 > q[a].1 || (q[b].1 == q[a].1 && q[b].0 <= q[a].0) {
                     return None;
                 }
             }
@@ -180,7 +275,33 @@ impl Ray {
             hit.color += t[i].color * weight as f32;
         }
         hit.p[axis] = h as f32;
-        Some(hit)
+        // Along the ray the signed distance past a coincident plane is
+        // n·(e, e², e³) / n[axis]. Use geometry, never shading normals.
+        // Reversing the winding flips both signs. Axis-aligned spans are
+        // [lo, hi), but a sloped face can reverse the tie on Y or Z.
+        let [a, b, c] = [0, 1, 2].map(|i| t[i].p.as_dvec3());
+        let n = (b - a).cross(c - a);
+        let leading = if n.x != 0. {
+            n.x
+        } else if n.y != 0. {
+            n.y
+        } else {
+            n.z
+        };
+        Some(RayHit {
+            point: hit,
+            before_on_tie: leading.is_sign_positive() == n[axis].is_sign_positive(),
+        })
+    }
+
+    fn interval(&self, x: f32) -> Option<&[RayHit]> {
+        let before = |hit: &RayHit| {
+            let h = hit.point.p[self.axis];
+            h < x || (h == x && hit.before_on_tie)
+        };
+        self.hits
+            .chunks_exact(2)
+            .find(|ab| before(&ab[0]) && !before(&ab[1]))
     }
 
     fn scan(grid: &mut Grid, source: &[Vertex]) -> Option<Vec<Self>> {
@@ -208,14 +329,18 @@ impl Ray {
                         return None;
                     }
                     total.spend(hits.len())?;
-                    hits.sort_unstable_by(|a, b| a.p[axis].total_cmp(&b.p[axis]));
+                    // Hits at equal depth must stay partitioned around the sample.
+                    hits.sort_unstable_by(|a, b| {
+                        a.point.p[axis]
+                            .total_cmp(&b.point.p[axis])
+                            .then_with(|| b.before_on_tie.cmp(&a.before_on_tie))
+                    });
+                    let ray = Self { first, axis, hits };
                     for k in 1..len - 1 {
                         let x = grid.coordinate(axis, k);
-                        grid.inside[index(k)] &= hits
-                            .chunks_exact(2)
-                            .any(|ab| ab[0].p[axis] < x && x < ab[1].p[axis]);
+                        grid.inside[index(k)] &= ray.interval(x).is_some();
                     }
-                    rays.push(Self { first, axis, hits });
+                    rays.push(ray);
                 }
             }
         }
@@ -238,11 +363,8 @@ impl Ray {
             };
             let start = grid.position(from);
             let end = grid.position(to);
-            let pair = self
-                .hits
-                .chunks_exact(2)
-                .find(|ab| ab[0].p[a] < start[a] && start[a] < ab[1].p[a])?;
-            let hit = pair[usize::from(positive)];
+            let pair = self.interval(start[a])?;
+            let hit = pair[usize::from(positive)].point;
             let delta = end[a] - start[a];
             let t = (hit.p[a] - start[a]) / delta;
             // Keep crossings strictly on the open edge even for a WKM3
@@ -471,24 +593,28 @@ impl Shell {
             let [p, q, r] = [a, b, c].map(|i| self.points[i].p.as_dvec3());
             let cross = (q - p).cross(r - p);
             let normal = cross.try_normalize()?.as_vec3();
+            // Preserve equal face weights after the owner's non-uniform scale.
+            let face_dm = (normal / size).normalize();
             for i in [a, b, c] {
-                smooth[i] += normal;
+                smooth[i] += face_dm;
             }
             components.join(a, b);
             components.join(a, c);
             faces.push((normal, p.dot(cross), seed));
         }
         components.check(cells, &self.triangles, &faces)?;
-        // The triangle fan still controls silhouettes, unsupported cuts
-        // and close opposing walls. At reliable cuts filter once per shared
-        // vertex in dm, then undo the owner's inverse-transpose normal matrix.
+        // The scan stores WKM3 normals in owner space. Blend unit directions
+        // in dm, in the same frame as the physical breach gradient.
         for (sum, point) in smooth.iter_mut().zip(&self.points) {
-            if point.n == Vec3::ZERO {
+            let fan = sum.normalize_or_zero();
+            let mixed = if point.n == Vec3::ZERO {
                 let grad = breach_normal(cells, point.p * size);
-                let fan = (*sum / size).normalize_or_zero();
                 let trust = (grad.dot(fan) * 1.6).clamp(0., 0.83);
-                *sum = fan.lerp(grad, trust) * size;
-            }
+                fan.lerp(grad, trust)
+            } else {
+                fan + (point.n / size).normalize_or_zero()
+            };
+            *sum = mixed.normalize_or_zero();
         }
         let mut vertices = Vec::with_capacity(3 * self.triangles.len());
         for ((tri, _), (face, _, _)) in self.triangles.into_iter().zip(faces) {
@@ -500,20 +626,24 @@ impl Shell {
             }
             let (u, v) = axes(axis);
             let basis = [Vec3::X, Vec3::Y, Vec3::Z];
-            let tangent = basis[u] - basis[axis] * (face[u] / face[axis]);
+            let face_dm = (face / size).normalize();
+            let tangent_dm = (basis[u] - basis[axis] * (face[u] / face[axis])) * size;
             for i in tri {
                 let Point { p, n, color } = self.points[i];
-                let blended = (smooth[i].normalize_or_zero() + n).normalize_or_zero();
+                let blended = (smooth[i] * size).normalize_or_zero();
                 // An anisotropic inverse transpose can put two valid world
                 // normals on opposite sides of the original local face.
                 // Retain both hemispheres so winding and lighting agree.
                 let limit = if n == Vec3::ZERO { 0.16 } else { 0.38 };
-                let aligned = blended.dot(face) > limit
-                    && (blended / size)
-                        .normalize_or_zero()
-                        .dot((face / size).normalize())
-                        > 0.24;
-                let normal = if aligned { blended } else { face };
+                let aligned = blended.dot(face) > limit && smooth[i].dot(face_dm) > 0.24;
+                let (normal, n_dm) = if aligned {
+                    (blended, smooth[i])
+                } else {
+                    (face, face_dm)
+                };
+                // Project +U in dm before undoing the model matrix. Bevy
+                // transforms tangents as vectors and normals by inverse transpose.
+                let tangent = (tangent_dm - n_dm * tangent_dm.dot(n_dm)) / size;
                 let uv = p * size * 0.1;
                 vertices.push(Vertex {
                     p,
@@ -612,8 +742,9 @@ pub(super) fn reconstruct(source: &Mesh, cells: &Cells, cuts: [Vec<usize>; 3]) -
     let before = volume(&original)?;
     let average = original.iter().fold(Vec4::ZERO, |acc, v| acc + v.color) / original.len() as f32;
     let cut = (average.truncate() * 0.79).extend(1.);
+    let physical = grid.inside.clone();
     let rays = Ray::scan(&mut grid, &original)?;
-    grid.remove_isolated_samples();
+    grid.remove_isolated_samples(&physical)?;
     let mut shell = Shell {
         edges: vec![[NONE; 3]; grid.inside.len()],
         points: Vec::new(),
@@ -709,10 +840,146 @@ mod tests {
         vertices
     }
 
+    fn scan_corner(source: &[Vertex]) -> (Grid, Shell) {
+        let cells = Cells::sample([3; 3], |p| p != [0, 0, 2]).unwrap();
+        let mut grid = Grid::new(&cells, cells.cuts()).unwrap();
+        let rays = Ray::scan(&mut grid, source).expect("paired crossings");
+        let mut shell = Shell {
+            edges: vec![[NONE; 3]; grid.inside.len()],
+            points: Vec::new(),
+            triangles: Vec::new(),
+        };
+        for ray in rays {
+            ray.intersections(&grid, Vec4::ZERO, &mut shell)
+                .expect("consistent interval");
+        }
+        (grid, shell)
+    }
+
+    #[test]
+    fn fracture_surface_ray_ties_keep_the_reentrant_ledge() {
+        // Extrude an L over Z. At y=1/2 the X ray must see the wall at
+        // x=0.4 rather than the far end of the lower arm at x=1.
+        let ring = [
+            (0., 0.),
+            (1., 0.),
+            (1., 0.5),
+            (0.4, 0.5),
+            (0.4, 1.),
+            (0., 1.),
+        ]
+        .map(|(x, y)| Vec3::new(x, y, 0.));
+        let mut source = Vec::new();
+        let mut face = |a: Vec3, b: Vec3, c: Vec3| {
+            let n = (b - a).cross(c - a).normalize();
+            source.extend([a, b, c].map(|p| Vertex {
+                p,
+                n,
+                color: Vec4::ONE,
+                tangent: (b - a).normalize().extend(1.),
+                uv: Vec2::ZERO,
+            }));
+        };
+        let z = Vec3::Z;
+        for i in 1..ring.len() - 1 {
+            face(ring[0], ring[i + 1], ring[i]);
+            face(z + ring[0], z + ring[i], z + ring[i + 1]);
+        }
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            face(a, b, b + z);
+            face(a, b + z, a + z);
+        }
+        volume(&source).expect("closed L");
+        let (grid, shell) = scan_corner(&source);
+        let i = (0..grid.inside.len())
+            .find(|&i| grid.position(i) == Vec3::new(1. / 3., 0.5, 0.5))
+            .unwrap();
+        assert!(grid.inside[i]);
+        assert!(!grid.inside[i + 1]);
+        let hit = shell.points[shell.edges[i][0]];
+        assert!((hit.p.x - 0.4).abs() < 1e-6);
+        assert_eq!(hit.n, Vec3::X);
+        assert_eq!(hit.color, Vec4::ONE);
+    }
+
+    #[test]
+    fn fracture_surface_ray_ties_agree_on_slopes_in_either_winding() {
+        // Shear a cube so its upper v face is v=u. At the centre the
+        // sample is just inside: after entry along u, before exit along v,
+        // and on the inside of the projected edge along the remaining axis.
+        for (u, v) in [(0, 1), (0, 2), (1, 2)] {
+            let mut source = expand(&fixture(0.)).unwrap();
+            for vertex in &mut source {
+                let p = &mut vertex.p;
+                p[u] = 0.25 + p[u] * 0.5;
+                p[v] = p[u] + (p[v] - 1.) * 0.25;
+            }
+            for reverse in [false, true] {
+                if reverse {
+                    for tri in source.chunks_exact_mut(3) {
+                        tri.swap(1, 2);
+                    }
+                }
+                let (grid, _) = scan_corner(&source);
+                let i = (0..grid.inside.len())
+                    .find(|&i| grid.position(i) == Vec3::splat(0.5))
+                    .unwrap();
+                assert!(grid.inside[i], "u={u} v={v} reversed={reverse}");
+            }
+        }
+    }
+
+    #[test]
+    fn fracture_surface_keeps_live_walls_on_each_axis() {
+        let source = fixture(0.);
+        for axis in 0..3 {
+            let (_, height) = axes(axis);
+            // An internal wall, an outer rib and a wider unsampled band.
+            for (n, lo, hi) in [(8u32, 3u32, 4u32), (17, 0, 1), (32, 11, 16)] {
+                let mut size = [8; 3];
+                size[axis] = n;
+                let cells =
+                    Cells::sample(size, |p| p[height] < 4 || (lo..hi).contains(&p[axis])).unwrap();
+                let out = check(&source, &cells);
+                for edge in [lo, hi] {
+                    assert!(out.iter().any(|v| {
+                        v.p[height] > 0.8 && (v.p[axis] * n as f32 - edge as f32).abs() < 0.25
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fracture_surface_preserves_the_lobe_beyond_a_single_cell_neck() {
+        let source = fixture(0.);
+        let cells = Cells::sample([8; 3], |[x, y, z]| {
+            z < 3
+                || [x, y, z] == [3; 3]
+                || ((3..5).contains(&x) && (3..5).contains(&y) && (4..6).contains(&z))
+        })
+        .unwrap();
+        let out = check(&source, &cells);
+        assert!(out.iter().any(|v| v.p.z > 0.70));
+    }
+
+    #[test]
+    fn fracture_surface_complex_cut_keeps_the_outlying_wall_in_carve() {
+        // The corner cut forces the sampled path in the real dispatcher.
+        let cells =
+            Cells::sample([12; 3], |[x, y, z]| x + y + z >= 7 && (z < 9 || x == 8)).unwrap();
+        assert!(cells.cuts().iter().map(|v| v.len() + 1).product::<usize>() > MAX_REGIONS);
+        let mesh = carve(&fixture(0.), &cells).expect("representable live wall");
+        let out = expand(&mesh).unwrap();
+        assert!(out.iter().any(|v| v.p.z > 0.95));
+    }
+
     #[test]
     fn fracture_surface_sparse_samples_never_clip_a_connected_tip_or_a_long_rib() {
         let cells = Cells::sample([16; 3], |_| true).unwrap();
         let mut grid = Grid::new(&cells, std::array::from_fn(|_| (1..16).collect())).unwrap();
+        let physical = grid.inside.clone();
         grid.inside.fill(false);
         let [sx, sy, sz] = grid.stride;
         let a = 2 * sx + 2 * sy + 2 * sz;
@@ -723,7 +990,11 @@ mod tests {
         for i in tip.into_iter().chain(specks) {
             grid.inside[i] = true;
         }
-        grid.remove_isolated_samples();
+        // Without a bevel all samples are physical. An isolated group
+        // must invalidate this candidate rather than silently disappear.
+        let unclipped = grid.inside.clone();
+        assert!(grid.remove_isolated_samples(&unclipped).is_none());
+        grid.remove_isolated_samples(&physical).unwrap();
         assert!(tip.into_iter().all(|i| grid.inside[i]));
         assert!(specks.into_iter().all(|i| !grid.inside[i]));
         grid.inside.fill(false);
@@ -740,7 +1011,7 @@ mod tests {
         for i in [a, a + sx] {
             grid.inside[i] = true;
         }
-        grid.remove_isolated_samples();
+        grid.remove_isolated_samples(&physical).unwrap();
         assert!(grid.inside[a] && grid.inside[a + sx]);
     }
 
@@ -827,6 +1098,89 @@ mod tests {
     }
 
     #[test]
+    fn fracture_surface_round_lips_keep_the_existing_grid_budget() {
+        for through in [false, true] {
+            for (size, depth) in [([20; 3], 17), ([32, 28, 50], 19)] {
+                let cells = crater(size, through);
+                let grid = Grid::new(&cells, cells.cuts()).unwrap();
+                let width = if through { 13 } else { 14 };
+                assert_eq!(grid.knots.each_ref().map(Vec::len), [width, 17, depth]);
+            }
+        }
+    }
+
+    #[test]
+    fn fracture_surface_anisotropic_owner_blends_and_projects_in_dm() {
+        let size = Vec3::new(128., 8., 8.);
+        let cells = Cells::sample([128, 8, 8], |[x, y, z]| x > y + z).unwrap();
+        assert!(
+            cells
+                .cuts()
+                .iter()
+                .map(|row| row.len() + 1)
+                .product::<usize>()
+                > MAX_REGIONS
+        );
+        // Closed tetrahedron with its +X/+Y edge split at p. Each face
+        // contributes two triangles there, all in the same live cell.
+        let p = Vec3::new(123.75, 6.75, 4.5);
+        let seed = 123 + 128 * (6 + 8 * 4);
+        let sample = |source_dm: Vec3| {
+            let mut points = [
+                p,
+                p - Vec3::Z * 0.25,
+                p + Vec3::Z * 0.25,
+                p - Vec3::Y * 0.5,
+                p - Vec3::X * 0.5,
+            ]
+            .map(|q| Point {
+                p: q / size,
+                n: Vec3::ZERO,
+                color: Vec4::ONE,
+            });
+            points[0].n = (source_dm * size).normalize_or_zero();
+            let shell = Shell {
+                edges: Vec::new(),
+                points: points.to_vec(),
+                triangles: [
+                    [0, 3, 1],
+                    [0, 2, 3],
+                    [0, 1, 4],
+                    [0, 4, 2],
+                    [1, 3, 4],
+                    [2, 4, 3],
+                ]
+                .map(|tri| (tri, seed))
+                .to_vec(),
+            };
+            let vertices = expand(&shell.finish(&cells, size, 1.).unwrap()).unwrap();
+            // Read the actual mesh attributes using the vertex shader transforms.
+            let at = |i: usize| {
+                let v = vertices[i];
+                assert_eq!(v.p, p / size);
+                let n = (v.n / size).normalize();
+                let t = (v.tangent.truncate() * size).normalize();
+                assert!(n.dot(t).abs() < 1e-5 && v.tangent.w == 1.);
+                (n, t)
+            };
+            (at(0), at(6))
+        };
+        // Uniform material gives no gradient. The physical fan bisects
+        // the edge, but +Y rejects its nearly perpendicular local image.
+        let ((fan, _), (y, _)) = sample(Vec3::ZERO);
+        assert!(fan.dot((Vec3::X + Vec3::Y).normalize()) > 0.99999);
+        assert_eq!(y, Vec3::Y);
+        // Equal mix with (X+Z) gives (2,1,1). Projecting +U = +Y
+        // onto that normal's plane gives (-2,5,-1) in physical space.
+        let ((n, t), _) = sample(Vec3::X + Vec3::Z);
+        assert!(n.dot(Vec3::new(2., 1., 1.).normalize()) > 0.99999);
+        assert!(t.dot(Vec3::new(-2., 5., -1.).normalize()) > 0.99999);
+        // Passes the local +X threshold but fails the physical one.
+        let ((x, _), _) = sample(Vec3::new(-1., 2., 0.));
+        assert_eq!(x, Vec3::X);
+    }
+
+    #[test]
     fn fracture_surface_round_hit_and_through_bore_stay_in_live_boxes() {
         let source = fixture(0.);
         for through in [false, true] {
@@ -869,6 +1223,10 @@ mod tests {
         }
         let noise = Cells::sample([32; 3], |[x, y, z]| (x ^ y ^ z) & 1 == 1).unwrap();
         assert!(Grid::new(&noise, noise.cuts()).is_none());
+        // The initial 19^3 lattice fits. Keeping all isolated cells
+        // would require 28^3 nodes. Never return the partial first grid.
+        let sparse = Cells::sample([18; 3], |[x, y, z]| (x | y | z) & 1 == 0).unwrap();
+        assert!(Grid::new(&sparse, sparse.cuts()).is_none());
         let mut open = expand(&source).unwrap();
         open.truncate(open.len() - 3);
         assert!(carve(&assemble(&open).unwrap(), &crater([20; 3], false)).is_none());
