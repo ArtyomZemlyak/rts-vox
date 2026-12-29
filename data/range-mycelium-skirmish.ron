@@ -9,19 +9,19 @@
     clear_min:(64,64), clear_max:(1216,960),
     colony:Some((
         root:(394,48,735), reach:448, allied:true,
-        max_nodes:4096, search_budget:1152, growth_budget:6,
+        max_nodes:6144, search_budget:1152, growth_budget:6,
         packet_limit:96, hops_per_tick:6, reinforcement:96, decay:1,
         attack:Seize, step_ticks:3, seize_ticks:36,
     )),
-    // The hostile mobile gun can use the southern passage. All fixed
-    // positions remain where they were built. The player owns 02, 03, 04.
+    // J. Two hostile tanks can enter from opposite passes. The player
+    // has one mobile reserve 02 and two batteries 03, 04 west of the vein.
     units:[
-        (kind:Tank, allied:false, at:(1056,48,742), weapon:Some(Blast)),
-        (kind:Tank, allied:true,  at:(260,48,484),  weapon:Some(Kinetic)),
-        (kind:Tank, allied:true,  at:(300,48,687),  weapon:Some(Blast)),
-        (kind:TurretT1, allied:true, at:(454,48,548)),
-        (kind:ArtilleryTurretT2, allied:false, at:(1060,48,548)),
-        (kind:TurretT1, allied:false, at:(1012,48,340)),
+        (kind:Tank, allied:false, at:(1056,48,742), weapon:Some(Kinetic)),
+        (kind:Tank, allied:true,  at:(291,48,456),  weapon:Some(Kinetic)),
+        (kind:ArtilleryTurretT2, allied:true, at:(302,48,700)),
+        (kind:ArtilleryTurretT2, allied:true, at:(327,48,548)),
+        (kind:ArtilleryTurretT2, allied:false, at:(1044,48,548)),
+        (kind:Tank, allied:false, at:(1056,48,360), weapon:Some(Kinetic)),
     ],
     unit_yaws:[2,0,0,0,2,2],
     procedural_relief:false, authored_surface:true, subsoil_material:1,
@@ -82,5 +82,5 @@
         (min:(409,47,378),max:(418,48,408),material:17),
         (min:(418,47,389),max:(425,48,404),material:17),
     ],
-    power_milli:[1000], unit_resistance:180,
+    power_milli:[1000], unit_resistance:1750,
 )
