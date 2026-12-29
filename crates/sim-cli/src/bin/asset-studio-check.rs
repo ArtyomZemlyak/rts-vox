@@ -236,19 +236,20 @@ fn spawn_tank(mut world: RangeLayout, [x, z]: [i32; 2]) -> Result<RangeLayout, S
     Ok(world)
 }
 
+fn read_land(path: &Path) -> Result<String, String> {
+    if path.metadata().map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
+        return Err("landscape input exceeds 64 MiB".into());
+    }
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
 #[cfg(feature = "foundry")]
 fn exchange(input: &Path, edit: Option<&Path>, out: &Path, spawn: Option<[i32; 2]>) -> Result<(), String> {
     use modding::map_studio::exchange;
-    let read = |file: &Path| -> Result<String, String> {
-        if file.metadata().map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
-            return Err("landscape input exceeds 64 MiB".into());
-        }
-        std::fs::read_to_string(file).map_err(|e| e.to_string())
-    };
-    let world = RangeLayout::from_ron(&read(input)?)?;
+    let world = RangeLayout::from_ron(&read_land(input)?)?;
     let text = match edit {
         Some(path) => {
-            let world = exchange::apply(world, &read(path)?)?;
+            let world = exchange::apply(world, &read_land(path)?)?;
             match spawn {
                 Some(at) => spawn_tank(world, at)?.to_ron()?,
                 None => world.to_ron()?,
@@ -293,6 +294,11 @@ fn main() -> ExitCode {
                 .and_then(|(x, z)| exchange(Path::new(input), Some(Path::new(edits)),
                                            Path::new(out), Some([x, z])))
         }
+        // Older Studio maps lack a zone count. Read the actual RON without
+        // building the sandbox, extracting a full terrain grid or ticking it.
+        [input, flag] if flag == "--zone-count" && save.is_none() => read_land(Path::new(input))
+            .and_then(|text| RangeLayout::from_ron(&text))
+            .map(|layout| println!("{}", layout.zones.len())),
         [path] => check(Path::new(path), None, save),
         [path, flag, limit] if flag == "--fit-ground" && save.is_none() => {
             parse(limit).ok_or_else(|| "expected a ground lift in dm".to_owned())
@@ -317,7 +323,7 @@ fn main() -> ExitCode {
             _ => Err("expected integer coordinates after --clear".into()),
         },
         _ => Err(
-            "usage: asset-studio-check SCENE.ron [--drive X Z | --ride X Z | --check-spawn X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron [--spawn X Z]"
+            "usage: asset-studio-check SCENE.ron [--drive X Z | --ride X Z | --check-spawn X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --zone-count | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron [--spawn X Z]"
                 .into(),
         ),
     };
