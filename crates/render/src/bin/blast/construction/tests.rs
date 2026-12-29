@@ -294,6 +294,30 @@ fn fleet_catalog_pages_select_and_place_every_kind_for_both_sides() {
     layout.clear_max = [8191, 8191];
     layout.units.clear();
     layout.blocks.clear();
+    // Cars now need their own side's finished track. The two ordinary tabs
+    // exclude rail stock, so exercise the enemy railway tab as well.
+    let positions = |id: usize| (512 + id as i32 % 10 * 740, 512 + id as i32 / 10 * 740);
+    let pages = [(0, true), (1, false), (2, false), (RAIL_CATEGORY, false)].map(|(category, allied)| {
+        let expected: Vec<_> = RangeUnitKind::ALL.into_iter().filter(|k| match category {
+            0 => true,
+            RAIL_CATEGORY => k.is_rail(),
+            _ => !k.is_rail() && k.emplacement() == (category == 2),
+        }).collect();
+        (category, allied, expected)
+    });
+    layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+    for (id, (kind, allied)) in pages.iter().flat_map(|(_, allied, kinds)| {
+        kinds.iter().map(move |&k| (k, *allied))
+    }).enumerate() {
+        if kind.rail_car() {
+            let (x, z) = positions(id);
+            let y = layout.ground_level;
+            layout.rails.push(modding::rail::RangeRailLine {
+                waypoints: vec![[x - 200, y, z], [x + 200, y, z]],
+                lanes: 1, allied, prebuilt: true,
+            });
+        }
+    }
     let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
     let mut app = app_for_fixture((sim, Workshop::new(Some(layout), false)));
     app.world_mut().resource_mut::<panel::Panel>().sandbox = true;
@@ -315,11 +339,9 @@ fn fleet_catalog_pages_select_and_place_every_kind_for_both_sides() {
     projection.update(1600., 900.);
     camera.computed.clip_from_view = projection.get_clip_from_view();
     let camera_id = app.world_mut().spawn((camera, GasCamera)).id();
-    for (category, allied) in [(0, true), (1, false), (2, false)] {
+    for (category, allied, expected) in pages {
         click(&mut app, Action::Category(category));
         click(&mut app, Action::Side(allied));
-        let expected: Vec<_> = RangeUnitKind::ALL.into_iter()
-            .filter(|k| category == 0 || (!k.is_rail() && k.emplacement() == (category == 2))).collect();
         let per_page = catalogue_page_size(Vec2::new(1600., 900.));
         {
             let mut catalog = app.world_mut().resource_mut::<Catalog>();
@@ -334,9 +356,8 @@ fn fleet_catalog_pages_select_and_place_every_kind_for_both_sides() {
             let c = app.world().resource::<Catalog>();
             assert_eq!((c.pending, c.allied), (Some(kind), allied));
             let id = app.world().resource::<Scene>().sim.units.len();
-            let x = 512 + id as i32 % 10 * 740;
-            let z = 512 + id as i32 / 10 * 740;
-            let view = Transform::from_xyz(x as f32, 800., z as f32).looking_to(-Vec3::Y, -Vec3::Z);
+            let (x, z) = positions(id);
+            let view = Transform::from_xyz(x as f32 + 0.5, 800., z as f32 + 0.5).looking_to(-Vec3::Y, -Vec3::Z);
             app.world_mut().entity_mut(camera_id).insert(GlobalTransform::from(view));
             app.update();
             let c = app.world().resource::<Catalog>();
@@ -350,9 +371,221 @@ fn fleet_catalog_pages_select_and_place_every_kind_for_both_sides() {
             assert_eq!(sim.units.len(), id + 1, "{kind:?}: {}", scene.notice);
             assert_eq!((sim.units[id].kind, sim.allied(id)), (kind, allied));
             assert!(sim.units[id].status.alive);
+            if kind.rail_car() {
+                assert!(sim.consist_of(id).is_some());
+            }
+            if allied {
+                let edit = app.world().resource::<Workshop>();
+                assert_eq!(edit.battle_selected_ids(sim), vec![id]);
+                assert_eq!(edit.controlled, Some(id));
+            }
         }
     }
     assert_eq!(app.world().resource::<Scene>().sim.units.len(), 2 * RangeUnitKind::COUNT);
+}
+
+#[test]
+fn rail_catalogue_ghost_corners_match_the_live_body_on_a_reversed_grade() {
+    use fx::Fx;
+    use sim_core::damage::{Frame, V3};
+    let unit = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::RailLoco, [0; 3]);
+    let pos = [200, 80, 150].map(Fx::from_int);
+    let v = |[x, y, z]: [Fx; 3]| V3::new(x, y, z);
+    let world = |v: V3| Vec3::from_array([v.x, v.y, v.z].map(|x| x.to_f64_lossy() as f32));
+    for sign in [1, -1] {
+        let sample = fx::rail::frame_from_tangent(pos, [3 * sign, sign, 2 * sign].map(Fx::from_int));
+        let preview = rail_ghost_transform(sample);
+        let head = fx::rail::heading_from_tangent(sample.tangent, 1);
+        let frame = Frame::new(&unit.body, v(pos), head, v(sample.up));
+        let vol = &unit.body.vol;
+        for mask in 0..8 {
+            let local = std::array::from_fn(|i| {
+                let extent = [vol.nx, vol.ny, vol.nz][i];
+                if mask & (1 << i) == 0 { Fx::ZERO } else { Fx::from_int(i32::from(extent)) }
+            });
+            let relative = std::array::from_fn(|i| local[i].sub(frame.centre[i]).div(frame.scale));
+            let corner = preview.transform_point(world(v(relative)));
+            assert!(corner.distance(world(frame.world(local))) < 0.001);
+        }
+    }
+}
+
+#[test]
+fn rail_catalogue_replica_waits_for_the_worker_and_keeps_the_selected_unit() {
+    use bevy::camera::{CameraProjection, RenderTargetInfo};
+    use sim_core::blast::published_frame::PublishedSimFrame;
+    use RangeUnitKind::{Base, RailDepot, RailLoader, RailLoco};
+
+    let mut layout = RangeLayout::from_ron(include_str!("../../../../../../data/range-cover.ron")).unwrap();
+    layout.size = [1024, 128, 768];
+    layout.ground_level = 16;
+    layout.clear_min = [16, 16];
+    layout.clear_max = [1008, 752];
+    layout.blocks.clear();
+    layout.shields.clear();
+    layout.course = None;
+    layout.battle = true;
+    layout.endless_battle = true;
+    let mut economy = modding::range_economy::RangeEconomy::stock();
+    if let Some(balance) = economy.balance.as_mut() {
+        balance.ai = None;
+    }
+    layout.economy = Some(economy);
+    layout.units = [(true, [100, 16, 100]), (false, [924, 16, 668])]
+        .map(|(allied, at)| RangeUnitDef { kind: Base, allied, at, weapon: None }).to_vec();
+    layout.rails.push(modding::rail::RangeRailLine {
+        waypoints: vec![[120, 16, 400], [900, 16, 400]],
+        lanes: 2, allied: true, prebuilt: true,
+    });
+    let mut worker = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+    worker.set_physics_workers(1);
+    worker.set_navigation_workers(1);
+    worker.start_battle().unwrap();
+    let mut edit = Workshop::new(Some(layout), false);
+    edit.select_battle_unit(&worker, 0, false);
+    let mut app = app_for_fixture((worker.build_replica().unwrap(), edit));
+    app.world_mut().resource_mut::<panel::Panel>().free_placement = true;
+    let mut window = Window {
+        resolution: bevy::window::WindowResolution::new(960, 540).with_scale_factor_override(1.),
+        focused: true,
+        ..default()
+    };
+    window.set_cursor_position(Some(Vec2::new(480., 270.)));
+    app.world_mut().spawn(window);
+    let mut camera = Camera::default();
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: UVec2::new(960, 540), scale_factor: 1.,
+    });
+    let mut lens = OrthographicProjection::default_3d();
+    lens.update(960., 540.);
+    camera.computed.clip_from_view = lens.get_clip_from_view();
+    let camera = app.world_mut().spawn((camera, GasCamera)).id();
+    app.update();
+    let mut frame = PublishedSimFrame::new();
+    let press = |app: &mut App| {
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset(MouseButton::Left);
+    };
+    // Exercise capture selection against the same real worker snapshot.
+    // No environment changes or second world fixture are required.
+    let view = Transform::from_xyz(480.5, 800., 400.5).looking_to(-Vec3::Y, -Vec3::Z);
+    app.world_mut().entity_mut(camera).insert(GlobalTransform::from(view));
+    for (case, kind) in [("rail-car-ghost", RailLoco), ("rail-loader-ghost", RailLoader)] {
+        let mut panel = panel::Panel::new(false, false);
+        let mut edit = Workshop::new(None, false);
+        let mut scene = app.world_mut().resource_mut::<Scene>();
+        scene.out = None;
+        assert_eq!(setup_rail_capture(case, &scene, &mut panel, &mut edit), None);
+        assert!(!panel.free_placement && edit.layout.is_none());
+        scene.out = Some("unused".into());
+        let target = setup_rail_capture(case, &scene, &mut panel, &mut edit);
+        assert_eq!(target, Some(kind));
+        assert!(panel.free_placement && edit.layout.is_some());
+        app.insert_resource(Catalog {
+            capture_initialized: true,
+            rail_capture: target,
+            ..default()
+        });
+        app.update();
+        press(&mut app);
+        let c = app.world().resource::<Catalog>();
+        assert_eq!(c.pending, Some(kind));
+        assert_eq!(c.category, RAIL_CATEGORY);
+        assert!(c.rail_capture_last.contains(case));
+        assert!(c.rail_capture_last.contains("valid=true"), "{}", c.rail_capture_last);
+        assert!(!app.world().resource::<Scene>().sim.has_client_outbox_pending());
+    }
+    app.world_mut().resource_mut::<Scene>().out = None;
+    app.insert_resource(Catalog::default());
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+    for (kind, x) in [(RailDepot, 300), (RailLoader, 662), (RailLoco, 480)] {
+        let initial = worker.units.len();
+        let z = if kind.rail_car() { 400 + worker.rail_tuning().lane_pitch_cells / 2 } else { 400 };
+        let view = Transform::from_xyz(x as f32 + 0.5, 800., z as f32 + 0.5)
+            .looking_to(-Vec3::Y, -Vec3::Z);
+        app.world_mut().entity_mut(camera).insert(GlobalTransform::from(view));
+        {
+            let mut c = app.world_mut().resource_mut::<Catalog>();
+            c.pending = Some(kind);
+            c.allied = true;
+            c.yaw = u8::from(!kind.rail_car());
+            c.hover = None;
+        }
+        app.update();
+        let catalog = app.world().resource::<Catalog>();
+        assert!(catalog.hover.is_some_and(|(_, invalid)| !invalid), "{kind:?} {:?}", catalog.hover_issue);
+        let (valid, invalid) = catalog.ghost(kind).unwrap();
+        assert!(!invalid);
+        if kind.rail_car() {
+            let (pose, lane) = catalog.rail_ghost.unwrap();
+            assert_eq!(lane, 1);
+            assert!((pose.translation.z - z as f32).abs() < 0.01);
+        } else {
+            // Manual yaw is a quarter turn, but registration follows +X.
+            assert!(catalog.rail_placement().unwrap().aligned);
+            assert!((valid.rotation * Vec3::X).distance(Vec3::X) < 0.001);
+        }
+        press(&mut app);
+        let edit = app.world().resource::<Workshop>();
+        assert_eq!(edit.controlled, Some(0));
+        assert_eq!(edit.selected, Some(Selection::Unit(0)));
+        assert_eq!(edit.selected_units, vec![0]);
+        let scene = app.world().resource::<Scene>();
+        assert!(scene.notice.contains("заявка отправлена"), "{kind:?}: {}", scene.notice);
+        assert_eq!(scene.sim.units.len(), initial);
+        assert_eq!(app.world().resource::<Catalog>().pending, Some(kind));
+        // Shift keeps the tool active. Neither a second click nor draining
+        // the outbox can release the berth before the worker acknowledges it.
+        press(&mut app);
+        let catalog = app.world().resource::<Catalog>();
+        assert!(catalog.hover.is_some_and(|(_, invalid)| invalid));
+        assert_eq!(catalog.ghost(kind), Some((valid, true)));
+        let sent = app.world_mut().resource_mut::<Scene>().sim.take_client_outbox();
+        assert!(matches!(sent.as_slice(), [Command::PlaceSandboxUnit { kind: k, at, .. }]
+            if *k == kind && at[2] == z));
+        press(&mut app);
+        let mut scene = app.world_mut().resource_mut::<Scene>();
+        assert!(scene.sim.take_client_outbox().is_empty());
+        assert_eq!(scene.sim.units.len(), initial);
+        assert!(worker.execute_command(sent[0]).accepted());
+        worker.export_published_frame(&mut frame);
+        scene.sim.apply_published_frame(&mut frame);
+        assert_eq!(scene.sim.units.len(), initial + 1);
+        assert_eq!(scene.sim.units[initial].kind, kind);
+        match kind {
+            RailLoco => assert!(scene.sim.consist_of(initial).is_some()),
+            RailDepot => assert!(scene.sim.rail_depot_options(initial).is_some()),
+            RailLoader => assert!(scene.sim.published_rail.as_ref().is_some_and(|rail| {
+                rail.loaders.iter().any(|loader| loader.unit_id == initial)
+            })),
+            _ => unreachable!(),
+        }
+    }
+
+    // A different placement reaches the worker before the replica's command.
+    // The worker must supply the failure reason exactly once, even on pause.
+    let z = 400 - worker.rail_tuning().lane_pitch_cells / 2;
+    let view = Transform::from_xyz(555.5, 800., z as f32 + 0.5).looking_to(-Vec3::Y, -Vec3::Z);
+    app.world_mut().entity_mut(camera).insert(GlobalTransform::from(view));
+    press(&mut app);
+    let sent = app.world_mut().resource_mut::<Scene>().sim.take_client_outbox();
+    let [Command::PlaceSandboxUnit { kind, allied, at, yaw }] = sent.as_slice() else {
+        panic!("expected a single order for the other lane");
+    };
+    worker.place_sandbox_unit(*kind, *allied, *at, *yaw).unwrap();
+    assert!(!worker.execute_command(sent[0]).accepted());
+    worker.export_published_frame(&mut frame);
+    app.world_mut().resource_mut::<Scene>().sim.apply_published_frame(&mut frame);
+    app.update();
+    let scene = app.world().resource::<Scene>();
+    let (_, failed, reason) = scene.sim.rail_placement_failure().unwrap();
+    assert_eq!(failed, RailLoco);
+    assert!(scene.notice.contains(reason) && scene.notice.contains(name(failed)));
+    app.world_mut().resource_mut::<Scene>().notice = "Следующее действие".into();
+    app.update();
+    assert_eq!(app.world().resource::<Scene>().notice, "Следующее действие");
 }
 
 #[test]

@@ -3,6 +3,13 @@
 //! builder's centreline samples, in both local and published scenes.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    Planner,
+    Car(bool),
+    Portal(bool),
+}
+
 #[derive(Default)]
 pub(super) struct DeckHits {
     spans: Vec<Span>,
@@ -14,6 +21,7 @@ struct Span {
     radius_sq: f32,
     width_sq: f32,
     bridge: bool,
+    allied: bool,
 }
 
 impl DeckHits {
@@ -24,8 +32,7 @@ impl DeckHits {
             return;
         };
         for sec in &rail.sections {
-            if !sec.allied
-                || sec.samples.len() < 2
+            if sec.samples.len() < 2
                 || !matches!(sec.kind, SectionKind::Bridge | SectionKind::Surface)
                 || sec.has_roof
                 || matches!(
@@ -53,6 +60,7 @@ impl DeckHits {
                 radius_sq: radius * radius,
                 width_sq: width * width,
                 bridge: sec.kind == SectionKind::Bridge,
+                allied: sec.allied,
             });
         }
     }
@@ -60,18 +68,42 @@ impl DeckHits {
     // Work in camera space only for picking. The result is a point in
     // integer cells. The normal fixed-point graph still decides admission.
     pub(super) fn pick(&self, origin: Vec3, dir: Vec3, terrain: [i32; 3]) -> Option<[i32; 3]> {
+        self.intersect(origin, dir, Some(terrain), Target::Planner)
+    }
+
+    // A portal straddles the track. Only a car order keeps the lateral
+    // point under the cursor, so the worker can identify the selected lane.
+    pub(super) fn intersect(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        terrain: Option<[i32; 3]>,
+        target: Target,
+    ) -> Option<[i32; 3]> {
+        let allied = match target {
+            Target::Planner => true,
+            Target::Car(side) | Target::Portal(side) => side,
+        };
         if self.spans.is_empty() || !dir.is_normalized() || dir.y > -0.002 {
             return None;
         }
-        let ground = (Vec3::from_array(terrain.map(|i| i as f32)) - origin).dot(dir);
-        if !ground.is_finite() || ground < 0. {
-            return None;
-        }
+        let ground = if let Some(hit) = terrain {
+            let distance = (Vec3::from_array(hit.map(|i| i as f32)) - origin).dot(dir);
+            if !distance.is_finite() || distance < 0. {
+                return None;
+            }
+            distance
+        } else {
+            f32::INFINITY
+        };
         let mut winner = None;
         let mut best = f32::INFINITY;
         let mut depth = ground + 3.;
         let lateral = |p: Vec3| p - dir * p.dot(dir);
         for span in &self.spans {
+            if span.allied != allied {
+                continue;
+            }
             if lateral(span.center - origin).length_squared() > span.radius_sq {
                 continue;
             }
@@ -83,7 +115,21 @@ impl DeckHits {
                 let in_plane = |p: Vec3| p - dir * (p.y / dir.y);
                 let axis = in_plane(d);
                 let norm = axis.length_squared();
-                let t = if norm < 0.0001 {
+                let t = if target != Target::Planner {
+                    // Solve for the cross-section of the ramp hit by the ray.
+                    // Its width runs horizontally, perpendicular to d.xz.
+                    // A projection onto axis alone biases t on oblique grades.
+                    let horizontal = Vec3::new(d.x, 0., d.z);
+                    let denominator = axis.dot(horizontal);
+                    if denominator.abs() < 0.0001 {
+                        continue;
+                    }
+                    let station = -in_plane(a).dot(horizontal) / denominator;
+                    if !(-0.0001..=1.0001).contains(&station) {
+                        continue;
+                    }
+                    station.clamp(0., 1.)
+                } else if norm < 0.0001 {
                     if d.dot(dir) < 0. {
                         1.
                     } else {
@@ -93,7 +139,10 @@ impl DeckHits {
                     (-in_plane(a).dot(axis) / norm).clamp(0., 1.)
                 };
                 let p = pair[0] + d * t;
-                if !span.bridge && p.y - terrain[1] as f32 <= 12. {
+                if target == Target::Planner
+                    && !span.bridge
+                    && terrain.is_some_and(|hit| p.y - hit[1] as f32 <= 12.)
+                {
                     continue;
                 }
                 let v = p - origin;
@@ -116,7 +165,12 @@ impl DeckHits {
                 }
                 best = miss;
                 depth = z;
-                winner = Some(p.round().to_array().map(|x| x as i32));
+                let hit = if matches!(target, Target::Car(_)) {
+                    origin + dir * z
+                } else {
+                    p
+                };
+                winner = Some(hit.round().to_array().map(|x| x as i32));
             }
         }
         winner
@@ -188,6 +242,63 @@ mod tests {
         view.sections[2].has_roof = true;
         picks.rebuild(Some(&view), 40.);
         assert_eq!(picks.pick(top, Vec3::NEG_Y, [137, 18, 200]), None);
+    }
+
+    #[test]
+    fn rail_placement_keeps_lane_height_side_and_the_visible_level() {
+        let mut view = PublishedRail::default();
+        let mut upper = span(80);
+        upper.lanes = 2;
+        let mut lower = span(20);
+        lower.kind = SectionKind::Surface;
+        lower.bbox_xz = [180, 149, 180, 409];
+        lower.samples = vec![
+            ([180, 20, 149], [-1000, 0, 0]),
+            ([180, 20, 409], [-1000, 0, 0]),
+        ];
+        view.sections = vec![lower, upper];
+        let mut picks = DeckHits::default();
+        let o = Vec3::new(180., 240., 59.);
+        let d = Vec3::new(0., -1., 1.).normalize();
+        for allied in [true, false] {
+            for sec in &mut view.sections {
+                sec.allied = allied;
+            }
+            for _ in 0..2 {
+                picks.rebuild(Some(&view), 40.);
+                let terrain = [180, 20, 279];
+                assert_eq!(
+                    picks.intersect(o, d, Some(terrain), Target::Car(allied)),
+                    Some([180, 80, 219])
+                );
+                assert_eq!(picks.intersect(o, d, None, Target::Car(allied)), Some([180, 80, 219]));
+                assert_eq!(picks.intersect(o, d, Some([180, 120, 179]), Target::Car(allied)), None);
+                assert_eq!(picks.intersect(o, d, Some(terrain), Target::Car(!allied)), None);
+                assert_eq!(picks.pick(o, d, terrain), allied.then_some([180, 80, 200]));
+                view.sections.reverse();
+            }
+        }
+        view.sections.truncate(1);
+        picks.rebuild(Some(&view), 40.);
+        assert_eq!(picks.intersect(o, d, Some([180, 20, 279]), Target::Car(false)), Some([180, 20, 279]));
+        assert_eq!(picks.pick(o, d, [180, 20, 279]), None);
+    }
+
+    #[test]
+    fn rail_placement_on_a_grade_uses_the_same_station_for_both_lanes_and_portal() {
+        let mut sec = span(80);
+        sec.samples[1].0[1] = 210;
+        sec.lanes = 2;
+        let mut view = PublishedRail::default();
+        view.sections.push(sec);
+        let mut picks = DeckHits::default();
+        picks.rebuild(Some(&view), 40.);
+        let d = Vec3::new(1., -1., 2.).normalize();
+        for z in [180, 220] {
+            let o = Vec3::new(80., 240., (z - 200) as f32);
+            assert_eq!(picks.intersect(o, d, None, Target::Car(true)), Some([180, 140, z]));
+            assert_eq!(picks.intersect(o, d, None, Target::Portal(true)), Some([180, 140, 200]));
+        }
     }
 
     #[test]

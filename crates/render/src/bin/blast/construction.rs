@@ -257,7 +257,10 @@ pub struct Catalog {
     yaw: u8,
     pub hover: Option<([i32; 3], bool)>,
     hover_tick: Option<u32>,
-    rail_ghost: Option<Transform>,
+    rail_ghost: Option<(Transform, u8)>,
+    portal_heading: Option<i32>,
+    rail_failure_seen: Option<u64>,
+    rail_hover_units: usize,
     hover_issue: Option<String>,
     icons: BTreeMap<usize, Handle<Image>>,
     optical_icons: BTreeMap<usize, Handle<Image>>,
@@ -267,8 +270,33 @@ pub struct Catalog {
     last_factory_exit: Option<(u64, usize, usize)>,
     slot_pulse: Option<(RangeUnitKind, f32)>,
     capture_initialized: bool,
+    rail_capture: Option<RangeUnitKind>,
+    rail_capture_last: String,
     image_ready_frames: u8,
 }
+pub(super) struct RailPlacement<'a> {
+    pub kind: RangeUnitKind,
+    pub allied: bool,
+    pub sandbox: bool,
+    pub lane: Option<u8>,
+    pub aligned: bool,
+    pub issue: Option<&'a str>,
+}
+
+// Match the car's two bogies, including the grade and reverse travel.
+// Converting just the heading leaves the lower end inside the deck.
+fn rail_ghost_transform(pose: fx::rail::ChordSample) -> Transform {
+    let vector = |v: [fx::Fx; 3]| Vec3::from_array(v.map(|x| x.to_f64_lossy() as f32));
+    // damage::Frame projects the quantized horizontal heading onto the
+    // plane of the car. Use that same heading even on a curved ramp.
+    let head = fx::rail::heading_from_tangent(pose.tangent, 1);
+    let flat = vector([fx::angle::cos(head), fx::Fx::ZERO, fx::angle::sin(head)]);
+    let up = vector(pose.up).normalize();
+    let forward = (flat - up * flat.dot(up)).normalize();
+    let basis = Mat3::from_cols(forward, up, forward.cross(up));
+    Transform::from_translation(vector(pose.pos)).with_rotation(Quat::from_mat3(&basis).normalize())
+}
+
 impl Catalog {
     fn target_page(&self, delta: i32) -> usize {
         self.page.saturating_add_signed(delta as isize).min(self.pages.saturating_sub(1))
@@ -316,18 +344,61 @@ impl Catalog {
     pub fn placing(&self) -> bool {
         self.pending.is_some() && self.context != Context::Hidden
     }
+    pub(super) fn rail_placement(&self) -> Option<RailPlacement<'_>> {
+        let kind = self.pending?;
+        if !self.placing() || !(kind.rail_car() || matches!(
+            kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader
+        )) {
+            return None;
+        }
+        let sandbox = self.context == Context::Sandbox;
+        Some(RailPlacement {
+            kind,
+            allied: !sandbox || self.allied,
+            sandbox,
+            lane: self.hover.and(self.rail_ghost).map(|(_, lane)| lane + 1),
+            aligned: self.hover.is_some() && self.portal_heading.is_some(),
+            issue: self.hover.filter(|(_, invalid)| *invalid).and(self.hover_issue.as_deref()),
+        })
+    }
+
+    fn report_rail_failure(&mut self, scene: &mut Scene) {
+        let failure = scene.sim.rail_placement_failure();
+        if self.generation != scene.generation {
+            // Skip any receipt already present when entering a different map.
+            self.rail_failure_seen = failure.map(|(order, _, _)| order);
+            return;
+        }
+        if let Some((order, kind, reason)) = failure {
+            self.rail_failure_seen = Some(order);
+            scene.notice = format!("{} · Не удалось разместить. {reason}", name(kind));
+            // An acknowledgement also unlocks the reserved site on pause.
+            if self.rail_placement().is_some() {
+                self.hover = None;
+            }
+        }
+    }
+
     pub fn ghost(&self, kind: RangeUnitKind) -> Option<(Transform, bool)> {
         if self.pending != Some(kind) {
             return None;
         }
         let (at, invalid) = self.hover?;
-        if kind.rail_car() && !invalid {
-            return Some((self.rail_ghost?, false));
+        if kind.rail_car() {
+            if let Some((pose, _)) = self.rail_ghost {
+                return Some((pose, invalid));
+            }
         }
+        let heading = self.portal_heading.filter(|_| matches!(
+            kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader
+        ));
+        let angle = heading.map_or_else(
+            || f32::from(self.yaw) * std::f32::consts::FRAC_PI_2,
+            |head| head as f32 * std::f32::consts::TAU / fx::angle::FULL as f32,
+        );
         Some((
-            Transform::from_translation(Vec3::from(at.map(|v| v as f32))).with_rotation(
-                Quat::from_rotation_y(-f32::from(self.yaw) * std::f32::consts::FRAC_PI_2),
-            ),
+            Transform::from_translation(Vec3::from(at.map(|v| v as f32)))
+                .with_rotation(Quat::from_rotation_y(-angle)),
             invalid,
         ))
     }
@@ -1081,12 +1152,12 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
         ArtilleryTurretT2 | ArtilleryTurretT3 => "Стационарная дальнобойная батарея",
         NuclearSilo => "Стратегическая шахта ядерного удара",
         Base => "Центральный командный узел сектора",
-        RailLoco => "Тяговый электролокомотив рельсового состава",
-        RailWagon => "Рудный хоппер массовой доставки породы",
+        RailLoco => "Тянет состав. Поставьте на свободную полосу",
+        RailWagon => "Перевозит руду между погрузочными порталами",
         RailDeck => "Модульная бронеплатформа под турели, цеха и реакторы",
         RailBorer => "Проходческий щит «Крот» · горизонтальное бурение тоннелей",
-        RailLoader => "Узкий карьерный портал погрузки и разгрузки составов",
-        RailDepot => "Сборка поездов · ставьте у конца длинного пути",
+        RailLoader => "Загружает и разгружает вагоны у пути",
+        RailDepot => "Собирает поезда. Оставьте место для состава",
         RailFieldFactory => "Компактный полевой цех · монтируется на широкую платформу",
     }
 }
@@ -1410,7 +1481,9 @@ pub fn tooltip(
                     "ЛКМ — план · Shift — очередь · ПКМ — отмена"
                 }
             }
-            _ if c.pending.is_some_and(|k| k.rail_car()) => "ЛКМ по пути · Q/E — развернуть",
+            Context::Sandbox if kind.rail_car() => "ЛКМ — выбрать, затем укажите полосу",
+            Context::Sandbox if matches!(kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader) =>
+                "Укажите место у пути выбранной стороны",
             _ if c.pending.is_some() => "Q/E — поворот · ЛКМ — поставить",
             _ => "ЛКМ — выбрать для размещения",
         };
@@ -1538,6 +1611,76 @@ fn execute_recipe_choice(
     }
 }
 
+// Only offline captures use the screen centre. Select an existing recipe
+// through the regular sandbox handler, without constructing anything.
+fn setup_rail_capture(
+    case: &str,
+    scene: &Scene,
+    panel: &mut panel::Panel,
+    edit: &mut Workshop,
+) -> Option<RangeUnitKind> {
+    let kind = match case {
+        "rail-car-ghost" => RangeUnitKind::RailLoco,
+        "rail-loader-ghost" => RangeUnitKind::RailLoader,
+        _ => return None,
+    };
+    scene.out.as_ref()?;
+    if scene.sim.expedition().is_some() || scene.sim.layout.is_none() {
+        println!("RAIL_UI {case} unavailable: free placement requires a non-expedition map");
+        return None;
+    }
+    if edit.layout.is_none() {
+        edit.layout = scene.sim.layout.clone();
+    }
+    panel.free_placement = true;
+    panel.construction_kind = None;
+    Some(kind)
+}
+
+fn choose_rail_capture(
+    kind: RangeUnitKind,
+    c: &mut Catalog,
+    scene: &mut Scene,
+    panel: &mut panel::Panel,
+    edit: &mut Workshop,
+    per_page: usize,
+) {
+    if scene.out.is_none() || c.context != Context::Sandbox {
+        return;
+    }
+    c.category = RAIL_CATEGORY;
+    let list = choices(c, &scene.sim);
+    let Some(index) = list.iter().position(|k| *k == kind) else {
+        println!("RAIL_UI kind={kind:?} unavailable: recipe missing");
+        return;
+    };
+    c.per_page = per_page.max(1);
+    c.page = index / c.per_page;
+    let slot = index % c.per_page;
+    execute_recipe_choice(slot, 1, c.context, c, scene, panel, edit, false, None);
+    println!("RAIL_UI kind={kind:?} page={} slot={slot} selected={:?}", c.page, c.pending);
+}
+
+fn trace_rail_capture(c: &mut Catalog, scene: &Scene, kind: RangeUnitKind, miss: Option<&str>) {
+    if scene.paused && scene.captured >= world_bindings::camera_count().max(1) {
+        return; // No extra shot during the screenshot writer's drain frames.
+    }
+    let case = if kind == RangeUnitKind::RailLoader { "rail-loader-ghost" } else { "rail-car-ghost" };
+    let pose = c.ghost(kind).map(|(t, _)| (t.translation.to_array(), t.rotation.to_array()));
+    let lane = c.rail_placement().and_then(|site| site.lane);
+    let reason = miss.or(c.hover_issue.as_deref());
+    let resolved = c.hover.is_some() && (c.rail_ghost.is_some() || c.portal_heading.is_some());
+    let line = format!(
+        "RAIL_UI {case} shot={} tick={} kind={kind:?} allied={} at={:?} lane={lane:?} track_aligned={resolved} pose_xyz_quat_xyzw={pose:?} valid={} reason={reason:?}",
+        scene.captured, scene.sim.tick, c.allied, c.hover.map(|(at, _)| at),
+        pose.is_some() && reason.is_none(),
+    );
+    if line != c.rail_capture_last {
+        println!("{line}");
+        c.rail_capture_last = line;
+    }
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn input(
     mut c: ResMut<Catalog>,
@@ -1561,11 +1704,12 @@ pub fn input(
     >,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
-    (streaming, menu, knobs, mut rail_planner): (
+    (streaming, menu, knobs, mut rail_planner, rail_ray): (
         Option<Res<streaming::Streaming>>,
         Option<Res<frontend::Menu>>,
         Option<Res<knobs::Overrides>>,
         Option<ResMut<rail::RailPlanner>>,
+        rail::controls::PlacementRay,
     ),
 ) {
     if !lab.active() && !pilot.active() {
@@ -1605,7 +1749,8 @@ pub fn input(
     if scene.out.is_some() && !c.capture_initialized {
         c.capture_initialized = true;
         let case = std::env::var("RTS_BUILD_CAPTURE_CASE").unwrap_or_default();
-        if case.starts_with("rail") && scene.sim.expedition().is_none() {
+        c.rail_capture = setup_rail_capture(&case, &scene, &mut panel, &mut edit);
+        if c.rail_capture.is_none() && case.starts_with("rail") && scene.sim.expedition().is_none() {
             if let Some(p) = rail_planner.as_deref_mut() {
                 rail::controls::capture(&case, &scene.sim, &mut edit, &mut panel, p);
             }
@@ -1651,6 +1796,11 @@ pub fn input(
     } else {
         view_context(&c, &scene.sim, &panel, &edit)
     };
+    if c.generation != scene.generation || scene.sim.rail_placement_failure()
+        .is_some_and(|(order, _, _)| c.rail_failure_seen != Some(order))
+    {
+        c.report_rail_failure(&mut scene);
+    }
     if next != c.context || c.generation != scene.generation {
         c.context = next;
         c.generation = scene.generation;
@@ -1681,6 +1831,12 @@ pub fn input(
         c.slot_pulse = None;
         panel.construction_kind = None;
         c.costs.clear();
+        if let Some(kind) = c.rail_capture.filter(|_| scene.out.is_some() && next == Context::Sandbox) {
+            let per_page = windows.single().map_or(5, |w| {
+                catalogue_page_size(w.size() / panel::hud::scale(w.size()))
+            });
+            choose_rail_capture(kind, &mut c, &mut scene, &mut panel, &mut edit, per_page);
+        }
         // A card may still depict the previously selected producer this frame.
         // Never interpret that old click using a different actor's recipes.
         return;
@@ -1924,7 +2080,8 @@ pub fn input(
             }
         }
     }
-    if selected || roots.iter().any(|r| r.cursor_over()) {
+    let rail_capture = scene.out.is_some() && c.rail_capture.is_some() && c.rail_capture == c.pending;
+    if selected || (!rail_capture && roots.iter().any(|r| r.cursor_over())) {
         c.hover = None;
         return;
     }
@@ -1932,8 +2089,8 @@ pub fn input(
         return;
     };
     // Background captures have no OS cursor. Use the same ray and placement checks.
-    let cursor = if scene.out.is_some()
-        && std::env::var("RTS_BUILD_CAPTURE_CASE").as_deref() == Ok("fleet-ghost")
+    let cursor = if rail_capture || (scene.out.is_some()
+        && std::env::var("RTS_BUILD_CAPTURE_CASE").as_deref() == Ok("fleet-ghost"))
     {
         Some(window.size() * 0.5)
     } else {
@@ -1943,32 +2100,55 @@ pub fn input(
         c.hover = None;
         return;
     };
+    let kind = c.pending.expect("placement");
     let Ok((camera, transform)) = cameras.single() else {
+        if rail_capture {
+            c.hover = None;
+            trace_rail_capture(&mut c, &scene, kind, Some("expected one GasCamera"));
+        }
         return;
     };
     let Ok(ray) = camera.viewport_to_world(transform, cursor) else {
+        if rail_capture {
+            c.hover = None;
+            trace_rail_capture(&mut c, &scene, kind, Some("camera projection unavailable"));
+        }
         return;
     };
     if ray.direction.y.abs() < 0.001 {
         c.hover = None;
+        if rail_capture {
+            trace_rail_capture(&mut c, &scene, kind, Some("ray parallel to ground"));
+        }
         return;
     }
-    let distance = (scene.sim.ground_level() as f32 - ray.origin.y) / ray.direction.y;
-    if distance < 0.0 {
-        c.hover = None;
-        return;
-    }
-    let p = ray.origin + ray.direction * distance;
-    let x = (p.x / 4.0).round() as i32 * 4;
-    let z = (p.z / 4.0).round() as i32 * 4;
-    let at = [
-        x,
-        sim_core::blast::motion::floor(&scene.sim.world, x, z),
-        z,
-    ];
-    let kind = c.pending.expect("placement");
+    let rail_site = kind.rail_car()
+        || matches!(kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader);
+    let at = if rail_site {
+        let allied = next != Context::Sandbox || c.allied;
+        let Some(point) = rail_ray.point(&scene, ray, allied, kind.rail_car()) else {
+            c.hover = None;
+            if rail_capture {
+                trace_rail_capture(&mut c, &scene, kind, Some("ray missed terrain and track"));
+            }
+            return;
+        };
+        point
+    } else {
+        let distance = (scene.sim.ground_level() as f32 - ray.origin.y) / ray.direction.y;
+        if distance < 0.0 {
+            c.hover = None;
+            return;
+        }
+        let p = ray.origin + ray.direction * distance;
+        let x = (p.x / 4.0).round() as i32 * 4;
+        let z = (p.z / 4.0).round() as i32 * 4;
+        [x, sim_core::blast::motion::floor(&scene.sim.world, x, z), z]
+    };
     if c.hover.is_none_or(|(old, _)| old != at)
         || c.hover_tick != Some(scene.sim.tick)
+        // Paused workers can publish an accepted request without a tick.
+        || (rail_site && c.rail_hover_units != scene.sim.units.len())
         || mouse.just_pressed(MouseButton::Left)
     {
         let yaw = if next == Context::Sandbox { c.yaw } else { 0 };
@@ -1976,22 +2156,28 @@ pub fn input(
             scene.notice.clear();
         }
         c.rail_ghost = None;
+        c.rail_hover_units = scene.sim.units.len();
+        c.portal_heading = if matches!(kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader) {
+            scene.sim.sandbox_portal_heading(kind, next != Context::Sandbox || c.allied, at)
+        } else {
+            None
+        };
         c.hover_issue = if next == Context::Sandbox && kind.rail_car() {
-            match scene.sim.sandbox_rail_pose(kind, c.allied, at, yaw) {
-                Err(reason) => Some(reason.to_owned()),
-                Ok((centre, head)) => {
-                    let pos = Vec3::from(centre.map(|v| v.to_f64_lossy() as f32));
-                    let angle = head as f32 * std::f32::consts::TAU / fx::angle::FULL as f32;
-                    c.rail_ghost = Some(Transform::from_translation(pos)
-                        .with_rotation(Quat::from_rotation_y(-angle)));
-                    None
-                }
-            }
+            let (pose, issue) = scene.sim.sandbox_car_hint(kind, c.allied, at, yaw);
+            c.rail_ghost = pose.map(|(sample, lane)| (rail_ghost_transform(sample), lane));
+            issue.map(str::to_owned)
+        } else if next == Context::Sandbox && rail_site {
+            scene.sim.sandbox_portal_preview(kind, c.allied, at, yaw)
+                .err().map(str::to_owned)
         } else {
             placement_issue(&scene.sim, kind, at, yaw, next != Context::Sandbox)
         };
         c.hover = Some((at, c.hover_issue.is_some()));
         c.hover_tick = Some(scene.sim.tick);
+    }
+    if rail_capture {
+        trace_rail_capture(&mut c, &scene, kind, None);
+        return;
     }
     if mouse.just_pressed(MouseButton::Left) {
         if c.hover.is_some_and(|(_, invalid)| invalid) {
@@ -2002,22 +2188,26 @@ pub fn input(
             mouse.reset(MouseButton::Left);
             return;
         }
-        let rail_request = next == Context::Sandbox && kind.rail_car() && scene.sim.is_replica();
+        let rail_request = next == Context::Sandbox && rail_site && scene.sim.is_replica();
         let result = if rail_request {
             // A slot number is only known when the worker publishes the
-            // consist. Do not select a guessed id or add a phantom actor.
+            // actor. Keep the user's selection until then.
             scene.sim.execute_command(Command::PlaceSandboxUnit {
-                kind, allied: c.allied, at, yaw: c.yaw,
-            }).accepted().then_some(()).ok_or("Не удалось разместить вагон на выбранном пути")
+                kind,
+                allied: c.allied,
+                at,
+                yaw: c.yaw,
+            }).accepted().then_some(()).ok_or("Размещение отклонено. Проверьте занятость пути")
         } else if next == Context::Sandbox {
             scene
                 .sim
                 .place_sandbox_unit(kind, c.allied, at, c.yaw)
                 .map(|id| {
                     edit.layout = scene.sim.layout.clone();
-                    edit.selected = Some(Selection::Unit(id));
                     if c.allied {
-                        edit.controlled = Some(id);
+                        edit.select_battle_unit(&scene.sim, id, false);
+                    } else if !rail_site || edit.editing {
+                        edit.selected = Some(Selection::Unit(id));
                     }
                 })
         } else if engineer_selected(&scene.sim, &edit) {
@@ -2032,7 +2222,9 @@ pub fn input(
         match result {
             Ok(()) => {
                 scene.notice = if rail_request {
-                    format!("{} · заявка на установку принята. ЛКМ по составу для управления", name(kind))
+                    format!("{} · заявка отправлена", name(kind))
+                } else if next == Context::Sandbox && rail_site {
+                    format!("{} · размещение завершено", name(kind))
                 } else if next == Context::Sandbox {
                     format!("Размещён {} · без сброса симуляции", name(kind))
                 } else if edit
@@ -2053,7 +2245,13 @@ pub fn input(
                 }
                 c.hover = None;
             }
-            Err(e) => scene.notice = e.into(),
+            Err(e) => {
+                if rail_request {
+                    c.hover = Some((at, true));
+                    c.hover_issue = Some(e.into());
+                }
+                scene.notice = e.into();
+            }
         }
         mouse.reset(MouseButton::Left);
     }
@@ -4494,7 +4692,7 @@ pub fn refresh(
                         .clone()
                         .unwrap_or_else(|| "Здесь разместить нельзя".into())
                 } else if context == Context::Sandbox && c.pending.is_some_and(|k| k.rail_car()) {
-                    "ЛКМ по свободному пути своей стороны · Q/E — развернуть · ПКМ — отмена".into()
+                    "ЛКМ по полосе · Q/E — развернуть · ПКМ — отмена".into()
                 } else if !scene.notice.is_empty() {
                     let mut chars = scene.notice.chars();
                     let mut message: String = chars

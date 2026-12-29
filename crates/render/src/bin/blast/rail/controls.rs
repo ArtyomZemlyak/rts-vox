@@ -8,6 +8,40 @@ use sim_core::blast::rail::{DepotWait, RailCouplingIssue, RailPlanIssue, RailTra
 const NO_STORE: &str = "На карте без склада стройка и ремонт недоступны";
 const RAIL_SCENARIO: &str = "F10 → Колония и испытания → Железная дорога";
 
+/// Reuse the track renderer's spans only for the current map.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct PlacementRay<'w> {
+    rendered: Option<Res<'w, RailRenderState>>,
+}
+
+impl PlacementRay<'_> {
+    pub(crate) fn point(
+        &self,
+        scene: &Scene,
+        ray: Ray3d,
+        allied: bool,
+        car: bool,
+    ) -> Option<[i32; 3]> {
+        // Only terrain occludes a bridge here. The admission check handles
+        // occupied lanes and vehicles without a unit search at every voxel.
+        let terrain = workbench::visit_pick_ray(scene.sim.size(), ray, |p| {
+            (sim_core::blast::material(&scene.sim.world, p) != 0).then_some(p)
+        });
+        self.rendered
+            .as_deref()
+            .filter(|r| r.generation == Some(scene.generation))
+            .and_then(|r| {
+                let target = if car {
+                    deck_pick::Target::Car(allied)
+                } else {
+                    deck_pick::Target::Portal(allied)
+                };
+                r.pick_decks.intersect(ray.origin, *ray.direction, terrain, target)
+            })
+            .or_else(|| terrain.map(|[x, y, z]| [x, y + 1, z]))
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum Tool {
     #[default]
@@ -92,7 +126,7 @@ pub(super) fn coupling_hint(issue: RailCouplingIssue) -> &'static str {
         Lead => "Остановите ведущий состав на рельсах",
         Rear => "Остановите второй состав на рельсах",
         Hostile => "Сцеплять можно только свои составы",
-        CarLimit => "Слишком много машин. Отцепите вагон",
+        CarLimit => "Слишком много вагонов. Отцепите один",
         Width => "Для сцепки нужен более широкий путь",
         Distance => "Подведите второй состав ближе к хвосту",
         Level => "Составы на разных уровнях",
@@ -103,18 +137,18 @@ pub(super) fn coupling_hint(issue: RailCouplingIssue) -> &'static str {
 
 pub(super) fn instruction(p: &RailPlanner) -> &'static str {
     match p.tool {
-        Tool::Repair => "ЛКМ по повреждённому пути — поставить в ремонт",
+        Tool::Repair => "ЛКМ по повреждённому пути — ремонт",
         Tool::Remove => "ЛКМ по свободному пути — снести всю ветку",
         Tool::Crossing => "ЛКМ по пути — установить переезд",
-        Tool::Switch => "ЛКМ — перевести. Маршрут важнее стрелки",
+        Tool::Switch => "ЛКМ — перевести стрелку. Маршрут важнее",
         Tool::Route { stop, .. } => match stop {
             None => "ЛКМ по пути — заменить маршрут одним рейсом",
-            Some(Stop::Pause) => "ЛКМ по пути — добавить короткую паузу в цикл",
+            Some(Stop::Pause) => "ЛКМ по пути — добавить остановку",
             Some(Stop::Load) => "ЛКМ по пути — ждать загрузки всех вагонов",
             Some(Stop::Unload) => "ЛКМ по пути — ждать разгрузки всех вагонов",
         },
         Tool::Track => match p.waypoints.len() {
-            0 if p.end.is_some() => "Новая ветка — ЛКМ. От конца пути — «Продолжить»",
+            0 if p.end.is_some() => "ЛКМ — новая ветка · «Продолжить» — от конца",
             0 => "ЛКМ по земле или рельсам — начало пути",
             1 => "ЛКМ — конец прямой. ПКМ — убрать начало",
             2 if p.bend => "ЛКМ — закрепить конец дуги. ПКМ — прямая",
@@ -632,6 +666,56 @@ struct Sheet {
     alert: bool,
     items: [Vec<Item>; 2],
 }
+// Reuse the railway dock while the catalogue owns the cursor. It has three
+// unwrapped lines. Keep both button rows empty so no stale order is offered.
+fn placement_sheet(site: &construction::RailPlacement<'_>) -> Sheet {
+    let side = if site.allied { "Союзники" } else { "Противник" };
+    let mut title = format!("{} · {side}", crate::unit_names::names(site.kind).short);
+    if let Some(lane) = site.lane {
+        title.push_str(&format!(" · Полоса {lane}"));
+    }
+    let mut view = Sheet { title, ..default() };
+    if let Some(reason) = site.issue {
+        view.alert = true;
+        let (problem, advice) = reason.split_once(". ").unwrap_or_else(|| {
+            if reason.chars().count() > 44 {
+                let end = reason.char_indices().nth(44).map_or(reason.len(), |(i, _)| i);
+                if let Some(i) = reason[..end].rfind(' ') {
+                    return (&reason[..i], &reason[i + 1..]);
+                }
+            }
+            let help = if site.allied && reason == "Укажите рельсы выбранной стороны" {
+                "ПКМ — отмена · затем J — проложить путь"
+            } else {
+                "ПКМ — отмена"
+            };
+            (reason, help)
+        });
+        view.hint = problem.into();
+        view.detail = advice.into();
+    } else {
+        view.hint = if site.kind.rail_car() {
+            if site.lane.is_some() {
+                "ЛКМ — поставить · Q/E — развернуть"
+            } else {
+                "Наведите на свободную полосу"
+            }
+        } else if site.aligned {
+            "ЛКМ — поставить вдоль пути"
+        } else if site.sandbox {
+            "Вне пути · ЛКМ — поставить · Q/E — поворот"
+        } else {
+            "ЛКМ у пути — начать строительство"
+        }.into();
+        view.detail = if site.sandbox {
+            "Shift+ЛКМ — поставить ещё · ПКМ — отмена"
+        } else {
+            "Shift+ЛКМ — в очередь · ПКМ — отмена"
+        }.into();
+    }
+    view
+}
+
 impl Sheet {
     fn add(&mut self, row: usize, title: &'static str, action: Act, on: bool, disabled: bool) {
         self.items[row].push(Item {
@@ -975,7 +1059,7 @@ fn train_sheet(sim: &BlastRange, id: usize, train: u16) -> Sheet {
     };
     let (cars, lanes, status, has_borer) = state.unwrap_or((1, 1, TrainState::Idle, false));
     view.title = format!("СОСТАВ {train}  ·  Машин {cars}  ·  Ширина {lanes}");
-    view.hint = "ПКМ по пути — ехать · Shift+ПКМ — добавить остановку".into();
+    view.hint = "ПКМ — ехать · Shift+ПКМ — добавить остановку".into();
     view.detail = match status {
         TrainState::Moving => "В пути. Для сцепки остановите составы рядом",
         TrainState::WaitingSignal => "Ожидание сигнала. Проверьте свободный путь",
@@ -1488,30 +1572,33 @@ pub(super) fn refresh(
         return;
     };
     let viewport = window.size() / scale.as_ref().map_or(1., |s| s.0.max(0.01));
+    let placement = cat.rail_placement();
     let allowed = scene.sim.expedition().is_none()
         && edit.layout.is_some()
         && edit.pending.is_none()
-        && !edit.editing
+        && (!edit.editing || placement.is_some())
         && !menu.is_some_and(|m| m.shown())
         && !lab.is_some_and(|l| l.active())
         && !pilot.is_some_and(|p| p.active())
-        && !cat.placing()
+        && (!cat.placing() || placement.is_some())
         && !panel.as_ref().is_some_and(|p| p.scenarios_open)
         && !ground_order(panel.as_deref())
         && !placing_mining_tool(mining.as_deref(), geo.as_deref())
         && !geo
             .as_ref()
             .is_some_and(|g| g.demo_active() || (!planner.active && g.selected_beacon.is_some()));
-    let launch = allowed && cat.rail_access() && !planner.active && !cat.rail_tab();
-    let view = if allowed {
+    let launch = allowed && !cat.placing() && cat.rail_access() && !planner.active && !cat.rail_tab();
+    let view = if !allowed {
+        None
+    } else if let Some(site) = placement {
+        Some(placement_sheet(&site))
+    } else {
         let held = if planner.active && planner.tool == Tool::Track {
             bank(&scene.sim, publication.as_deref())
         } else {
             None
         };
         selection(&planner, &scene.sim, &edit, &cat, held)
-    } else {
-        None
     };
     let (left, bottom, width) = bounds(
         viewport,
@@ -1659,6 +1746,47 @@ pub(super) fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_ui_placement_dock_shows_side_lane_controls_and_refusal_without_stale_buttons() {
+        let mut site = construction::RailPlacement {
+            kind: RangeUnitKind::RailLoco,
+            allied: false,
+            sandbox: true,
+            lane: Some(8),
+            aligned: false,
+            issue: None,
+        };
+        let check = |view: &Sheet| {
+            assert!(view.items.iter().all(Vec::is_empty));
+            for text in [&view.title, &view.hint, &view.detail] {
+                assert!(!text.is_empty() && text.chars().count() <= 44, "{text}");
+            }
+        };
+        let view = placement_sheet(&site);
+        check(&view);
+        assert!(view.title.contains("Противник") && view.title.contains("Полоса 8"));
+        assert!(view.hint.contains("Q/E") && view.hint.contains("ЛКМ"));
+        assert!(view.detail.contains("Shift") && view.detail.contains("ПКМ"));
+        site.issue = Some("Полоса занята. Укажите свободную полосу");
+        let view = placement_sheet(&site);
+        check(&view);
+        assert!(view.alert && view.hint.contains("занята") && view.detail.contains("свободную"));
+        site.lane = None;
+        site.allied = true;
+        site.issue = Some("Укажите рельсы выбранной стороны");
+        let view = placement_sheet(&site);
+        check(&view);
+        assert!(view.detail.contains("ПКМ") && view.detail.contains('J'));
+        site.issue = None;
+        site.kind = RangeUnitKind::RailLoader;
+        for aligned in [true, false] {
+            site.aligned = aligned;
+            let view = placement_sheet(&site);
+            check(&view);
+            assert_eq!(view.hint.contains("Q/E"), !aligned);
+        }
+    }
 
     #[test]
     fn rail_ui_depot_explains_the_existing_order_before_the_next_one() {
