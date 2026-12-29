@@ -240,5 +240,98 @@ class Roundtrip(unittest.TestCase):
             cli.source(self.scene, None, self.recipe, base=self.base)
 
 
+class LayoutTransfer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.models = cli.maps.studio_parts.catalog()
+
+    def setUp(self):
+        # Local field origin differs from world zero. The turned gate has odd depth.
+        self.data = dict(schema="range-land/1", size=[640, 512, 576], level=96, blocks=[],
+                         blockLimit=1024, waterLimit=1024, waterCells=0,
+                         field=dict(size=[32, 32], origin=[64, 32], cell=16,
+                                    heights=[96]*1024, materials=[0]*1024))
+        with patch.object(cli.maps.studio_parts, "catalog", return_value=self.models):
+            self.layers = cli.maps.prepare(self.data, b"target")
+        self.layout = dict(schema="studio-plan/1", placements=[
+            dict(id="gate", at=[64, 64], yaw=1),
+            dict(id="wall", variant="glass", yaw=1, at=[64, 128], repeat=[1, 2]),
+        ])
+        self.history = [dict(kind="place", model="studio_wall", x=420, z=420, yaw=0, scale=1)]
+        self.layers[0]["commands"] = self.history
+
+    def test_turned_gate_touches_repeated_walls_and_preserves_opening_and_history(self):
+        plan, _ = cli.import_layout(self.layout, self.layers, self.history, [160, 128])
+        self.assertEqual(len(self.history), 1)
+        self.assertEqual(plan["source"], self.layers[0]["source"])
+        self.assertEqual(plan["commands"][:1], self.history)
+        self.assertEqual([(p["model"], p["x"], p["z"], p["yaw"]) for p in plan["commands"][1:]],
+                         [("studio_gate", 166, 160, 1), ("studio_wall_glass", 165, 208, 1),
+                          ("studio_wall_glass", 165, 240, 1)])
+        _, rows, _ = cli.maps.compile_plan(plan, *self.layers)
+        gate = [r for r in rows if r[8] == 1]
+        self.assertEqual(max(r[5] for r in gate), min(r[2] for r in rows if r[8] == 2))
+        self.assertTrue(any(r[7] == "arc_s_portal_q1" and r[1] == 124 for r in gate))
+        self.assertFalse(any(r[1] < 124 and r[2] < 184 and r[5] > 136 for r in gate))
+
+    def test_decline_partial_history_conflicts_and_lost_clearance(self):
+        with self.assertRaisesRegex(ValueError, "history"):
+            cli.import_layout(self.layout, self.layers, [], [160, 128])
+        for at in ([48, 128], [420, 400]):
+            with self.subTest(at=at), self.assertRaises(ValueError):
+                cli.import_layout(self.layout, self.layers, self.history, at)
+        # A one-dm bump under the opening, away from the pylons.
+        self.layers[2][(160-32)//16, (160-64)//16] += 1
+        with self.assertRaisesRegex(ValueError, "Uneven footprint"):
+            cli.import_layout(self.layout, self.layers, self.history, [160, 128])
+
+    def test_same_layout_another_target_and_reject_independent_vertical_shift(self):
+        a, _ = cli.import_layout(self.layout, self.layers, self.history, [160, 128])
+        self.data["field"]["heights"] = [112]*1024
+        with patch.object(cli.maps.studio_parts, "catalog", return_value=self.models):
+            other = cli.maps.prepare(self.data, b"second")
+        b, _ = cli.import_layout(self.layout, other, [], [256, 160])
+        self.assertNotEqual(a["source"], b["source"])
+        with self.assertRaises(ValueError):
+            cli.maps.validate(a, other[0])
+        self.assertEqual(b["commands"], [dict(c, x=c["x"]+96, z=c["z"]+32)
+                                         for c in a["commands"][1:]])
+        other[2][(224-32)//16:, :] += 1  # raise both walls after the gate
+        with self.assertRaisesRegex(ValueError, "relative height"):
+            cli.import_layout(self.layout, other, [], [256, 160])
+
+    def test_mixed_scene_requires_explicit_omission_and_lists_instances(self):
+        self.layout["placements"].append(dict(id="ranger", at=[240, 256], variant="energy"))
+        with self.assertRaisesRegex(ValueError, "--objects-only"):
+            cli.import_layout(self.layout, self.layers, self.history, [160, 128])
+        plan, note = cli.import_layout(self.layout, self.layers, self.history, [160, 128],
+                                       objects_only=True)
+        self.assertIn("ranger-04", note)
+        self.assertEqual(len(plan["commands"]), 4)
+
+    def test_cli_depot_on_plain_ron_and_refuse_overwrite(self):
+        self.layers[0].pop("commands")
+        self.layers[0]["interpolated"] = True
+        layout = cli.studio_library.EXAMPLES / "depot.json"
+        with TemporaryDirectory() as tmp, patch.object(cli, "native"), \
+                patch.object(cli, "source", return_value=(b"target", self.layers)):
+            target = Path(tmp)/"result.json"
+            base = Path(tmp)/"source.ron"
+            base.write_bytes(b"target")
+            args = ["import-layout", str(layout), "--scene", str(base), "--at", "112", "80",
+                    "--out", str(target)]
+            cli.main(args)
+            saved = target.read_bytes()
+            commands = cli.maps.validate(json.loads(saved), self.layers[0])
+            self.assertEqual(len(commands), 20)
+            self.assertEqual(commands[5]["yaw"], 2)
+            self.assertEqual(commands[10]["scale"], 2)
+            self.assertEqual(commands[2]["model"], "studio_platform_cargo")
+            self.assertEqual((commands[2]["x"], commands[2]["z"]), (317, 206))
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                cli.main(args)
+            self.assertEqual(saved, target.read_bytes())
+
+
 if __name__ == "__main__":
     unittest.main()

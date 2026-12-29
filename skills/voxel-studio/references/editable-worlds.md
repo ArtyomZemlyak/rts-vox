@@ -44,6 +44,27 @@ python -B scripts/asset-studio.py world editor @src --out out/valley.html
   The kit's copy of the scene shares its parent history.
   Only legacy exports need `--base ORIGINAL.ron` and possibly `--owners`.
 
+### Reuse a library layout on any compatible map
+
+Use `world import-layout` to append a `studio-plan/1` assembly as ordinary
+editable `place` actions. Reuse the same layout on each target with that
+target's own `@src`. [Two-map example and expected centres](../../../docs/voxel-studio/worlds.md#перенести-сборку-из-мастерской-на-две-карты).
+
+```powershell
+python -B scripts/asset-studio.py world import-layout data/asset-studio/library/depot.json @src --at 192 224 --out out/station.json
+python -B scripts/asset-studio.py world editor @src --plan out/station.json --focus 397 80 350 560 --out out/station.html
+```
+
+These coordinates assume the blank 2048 dm map above. On an edited target
+supply `--plan` with the complete target history including unpublished edits.
+The published prefix is mandatory. `--at` gives the static group's minimum XZ
+in dm. Keep the library file. Repeats and seeded scatter become individual
+instances. Source terrain, camera and reserved areas stay behind. Match relative
+grades and level every footprint, including openings. A mixed plan requires
+explicit `--objects-only` and review of each omitted body. Confirm owners,
+clearance, player spawn and access after `world build` and `world verify`.
+Never rewrite a foreign world plan's fingerprint to transfer a layout.
+
 ## 2. Edit real terrain
 
 Open the HTML. Reserve roads, pads, spawns and crossings. Sculpt slopes

@@ -12,10 +12,11 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from . import asset_studio_survey as surveys, studio_map as maps, studio_river, studio_ford
+    from . import asset_studio_survey as surveys, studio_map as maps, studio_river, studio_ford, studio_library
     from . import world_build, world_kit, world_capture, world_proof
 else:
     import asset_studio_survey as surveys
+    import studio_library
     import studio_map as maps
     import studio_river
     import studio_ford
@@ -181,6 +182,65 @@ def source(scene, checker, owners=None, *, base=None):
 def identify(plan, project):
     # A user-supplied plan is a complete replacement, including an empty one.
     return maps.validate(read_plan(plan), project) if plan else project.get("commands", [])
+
+
+def import_layout(layout, layers, history, at, *, objects_only=False):
+    """Translate an expanded library layout as a rigid group of editable place commands."""
+    project = layers[0]
+    previous = project.get("commands", [])
+    if history[:len(previous)] != previous:
+        raise ValueError("The target plan must retain the published history as a prefix")
+    _, scene, report = studio_library.compile_plan(layout)
+    objects = [p for p in report["placements"] if p["type"] == "object"]
+    omitted = [p["instance"] for p in report["placements"] if p["type"] != "object"]
+    if omitted and not objects_only:
+        raise ValueError("Cannot import bodies: " + ", ".join(omitted) +
+                         ". Use --objects-only to explicitly omit them.")
+    if not objects:
+        raise ValueError("No static objects to import")
+    dx = at[0]-min(p["at"][0] for p in objects)
+    dz = at[1]-min(p["at"][2] for p in objects)
+    commands = list(history)
+    for p in objects:
+        variant = "" if p["variant"] == "default" else "_"+p["variant"]
+        key = "studio_"+p["id"]+variant
+        x, _, z = p["at"]
+        w, _, d = p["size"]  # already turned and scaled by the library
+        if key not in project["models"]:
+            raise ValueError(f"Missing map model {key}")
+        commands.append(dict(kind="place", model=key, x=x+dx+w//2, z=z+dz+d//2,
+                             scale=p["scale"], yaw=p["yaw"]))
+    plan = maps.wrap(project, commands)
+    patch, rows, _ = maps.compile_plan(plan, *layers)
+    # Only a common XYZ translation is permitted. Reject even a one-dm
+    # mismatch in an opening, air cut, level, turned profile or block order.
+    blocks = world_kit.blocks(scene)
+    placed = [r for r in rows if r[8] >= len(history)]
+    if len(placed) != len(blocks) or maps.kit(placed, "scene.ron")["owners"] != report["owners"]:
+        raise ValueError("Layout block count or owners changed")
+    dy = placed[0][1]-blocks[0][1]
+    for row, (x, y, z, u, v, w, mat) in zip(placed, blocks, strict=True):
+        if row[:7] != [x+dx, y+dy, z+dz, u+dx, v+dy, w+dz, mat]:
+            raise ValueError("Layout geometry or relative height changed. Check the target grades.")
+    # A lintel can span rising soil. Keep the full source clearance under it.
+    ox, oz = project["origin"]
+    cell = project["cell"]
+    heights = np.asarray(patch["heights"], np.int32).reshape(project["rows"], project["cols"])
+    offset = maps.residual(project)
+    for p in objects:
+        x, y, z = p["at"]
+        w, _, d = p["size"]
+        x, z = x+dx-ox, z+dz-oz
+        if project["interpolated"]:
+            ground = maps.studio_land.ground_window(heights, cell, x, z, x+w, z+d, offset=offset)
+        else:
+            ground = heights[z//cell:(z+d-1)//cell+1, x//cell:(x+w-1)//cell+1]
+        if np.any(ground != y+dy):
+            raise ValueError(f"Uneven footprint under {p['instance']}. Check clearance and support.")
+    summary = f"{len(objects)} objects | translation dm {dx} {dy} {dz} | objects only, no terrain or reservations"
+    if omitted:
+        summary += " | omitted: " + ", ".join(omitted)
+    return plan, summary
 
 
 def focus(p, rows, heights):
@@ -540,7 +600,7 @@ def capture(args, checker, sampler):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ["new", "editor", "build", "verify", "capture", "river"]:
+    for name in ["new", "editor", "build", "verify", "capture", "river", "import-layout"]:
         sub = commands.add_parser(name)
         sub.add_argument("--checker", type=Path)
         if name in ("build", "verify", "capture"):
@@ -561,7 +621,7 @@ def main(argv=None):
             sub.add_argument("--exe", type=Path, default=world_capture.EXE)
         if name == "new":
             sub.add_argument("--side", type=int, default=2048, help="side in dm, multiple of 32")
-        if name in ("editor", "build", "river"):
+        if name in ("editor", "build", "river", "import-layout"):
             sub.add_argument("--scene", type=Path, default=DEFAULT)
             sub.add_argument("--owners", type=Path, help="explicit world-kit/1 recipe")
             sub.add_argument("--base", type=Path, help="original RON for a legacy Studio export")
@@ -569,8 +629,14 @@ def main(argv=None):
             sub.add_argument("--name")
             sub.add_argument("--surfaces", type=Path)
             sub.add_argument("--focus", type=int, nargs=4, metavar=("X", "Y", "Z", "SPAN"))
-        if name in ("editor", "river"):
+        if name in ("editor", "river", "import-layout"):
             sub.add_argument("--plan", type=Path, help="complete plan, defaults to embedded history")
+        if name == "import-layout":
+            sub.add_argument("layout", type=Path, help="studio-plan/1 props only, no terrain or reservations")
+            sub.add_argument("--at", type=int, nargs=2, required=True, metavar=("X", "Z"),
+                             help="target minimum X and Z of the static group in dm")
+            sub.add_argument("--objects-only", action="store_true",
+                             help="explicitly omit bodies and list each skipped instance")
         if name == "river":
             studio_river.options(sub)
         if name == "build":
@@ -608,7 +674,7 @@ def main(argv=None):
                               native("examples/ford-contact", args.probe), run)
             print(args.out / "index.html")
             return
-        if args.action == "river":
+        if args.action in ("river", "import-layout"):
             if args.out.suffix.lower() != ".json" or args.out.exists():
                 raise ValueError("Use a new .json plan outside the publication")
         checker = native("asset-studio-check", args.checker)
@@ -635,11 +701,15 @@ def main(argv=None):
                 write(out, editor(args, layers))
                 print(f"{out} | {len(layers[0]['models'])} objects | {layers[0]['source']}")
                 return
-            if args.plan is None and "commands" not in layers[0]:
+            if args.action != "import-layout" and args.plan is None and "commands" not in layers[0]:
                 raise ValueError("A plain RON requires a plan. Use world editor to create it first.")
             plan = maps.wrap(layers[0], identify(args.plan, layers[0]))
-            if args.action == "river":
-                revised, summary = studio_river.adapt(plan, layers, args)
+            if args.action in ("river", "import-layout"):
+                if args.action == "import-layout":
+                    revised, summary = import_layout(read_plan(args.layout), layers, plan["commands"],
+                                                     args.at, objects_only=args.objects_only)
+                else:
+                    revised, summary = studio_river.adapt(plan, layers, args)
                 value = encoded(revised)
                 if len(value.encode("utf8")) > 8 * 1024 * 1024:
                     raise ValueError("Plan exceeds 8 MiB")
