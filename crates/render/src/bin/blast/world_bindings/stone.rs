@@ -80,14 +80,10 @@ pub(super) fn project(
         orm,
         params: Vec4::new(1. / 4.8, gain, 0.80, 0.),
     };
-    // The secondary pass caches one colour per triangle. Calibrate the
-    // mean of the repeating scan, keeping the original handles shareable.
+    // Instance tint is packed in [0,1]. Only exposure belongs here. The
+    // secondary material remaps each albedo sample before it is packed.
     let c = source.base_color.to_linear();
-    let adjust = if scanned {
-        Vec3::new(0.86, 0.99, 1.39)
-    } else {
-        Vec3::ONE
-    } * gain;
+    let adjust = Vec3::splat(gain);
     source.base_color = Color::linear_rgba(
         c.red * adjust.x,
         c.green * adjust.y,

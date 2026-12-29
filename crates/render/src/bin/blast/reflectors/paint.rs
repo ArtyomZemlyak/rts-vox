@@ -205,11 +205,22 @@ pub(super) fn source<'a>(
 pub(super) struct Recipe {
     pub maps: [Option<Id>; 3],
     pub repeat: bool,
+    pub granite: bool,
     scales: [u32; 3],
     cutout: Option<[u32; 2]>,
 }
 
 impl Recipe {
+    fn albedo(self, rgb: Vec3) -> Vec3 {
+        if !self.granite {
+            return rgb;
+        }
+        // Keep the hue transform in step with stone.wgsl. An instance
+        // tint alone cannot lift the blue channel of a yellow scan.
+        let gray = rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        rgb * 0.17 + Vec3::new(0.76, 0.81, 0.91) * gray
+    }
+
     fn uv(self, p: Vec2) -> Vec2 {
         // Wrap stone and rail bed UVs after interpolation, including negative coordinates.
         if self.repeat { p - p.floor() } else { p }
@@ -239,6 +250,7 @@ impl Recipe {
         Self {
             maps,
             repeat: false,
+            granite: false,
             scales: [m.perceptual_roughness, m.metallic, emission].map(f32::to_bits),
             cutout: match m.alpha_mode {
                 AlphaMode::Mask(cut) => {
@@ -261,7 +273,7 @@ impl Recipe {
             let p = self.uv(p);
             let properties = orm.map_or(Vec3::ONE, |tile| tile.sample(p));
             rays::Coating {
-                rgb: albedo.map_or(Vec3::ONE, |tile| tile.sample(p)),
+                rgb: albedo.map_or(Vec3::ONE, |tile| self.albedo(tile.sample(p))),
                 roughness: roughness * properties.y,
                 metallic: metallic * properties.z,
                 emission: emission * emit.map_or(1., |tile| tile.sample(p).max_element()),
@@ -326,7 +338,15 @@ mod tests {
             base.unwrap(),
             materials.get(handle.id()).unwrap()
         ));
-        let stone = Recipe { repeat, ..default() };
+        let stone = Recipe { repeat, granite: true, ..default() };
+        let plain = Recipe { repeat, ..default() };
+        assert_ne!(stone, plain);
+        // Mean linear RGB of the 128px mip of Rock063 in WPK3.
+        let scan = Vec3::new(0.2392, 0.2056, 0.0503);
+        assert_eq!(plain.albedo(scan), scan);
+        let gray = stone.albedo(scan);
+        assert!((gray.max_element() - gray.min_element()) < 0.012);
+        assert!(gray.min_element() > 0.18 && gray.max_element() < 0.22);
         assert_eq!(stone.uv(Vec2::new(-1.25, 2.125)), Vec2::new(0.75, 0.125));
 
         // A shared StandardMaterial alone must not turn a studio atlas into a tile.

@@ -448,6 +448,7 @@ pub(super) fn publish(
         groups += usize::from(page.is_some());
         let mut recipe = paint::Recipe::from_material(material, &cache.paint, rock.is_some());
         recipe.repeat = repeat;
+        recipe.granite = sources.2.is_some();
         let candidate = (
             witness.map_or(usize::MAX, |w| w.0),
             entity.to_bits(),
