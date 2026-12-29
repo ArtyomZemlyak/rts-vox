@@ -17,7 +17,7 @@ else:
 
 PALETTE = {0: "Природная почва", 6: "Скала", 7: "Дёрн", 8: "Руда", 10: "Песок"}
 SCHEMA = "studio-world/1"
-BRUSHES = frozenset("raise lower flatten smooth paint pond river grass forest".split())
+BRUSHES = frozenset("raise lower flatten smooth ridge paint pond river grass forest".split())
 WATER = frozenset(("pond", "river"))
 FIELDS = {"kind", "points", "radius", "strength", "delta", "level", "material"}
 PACKS = Path(__file__).resolve().parents[1] / "data" / "asset-studio" / "world"

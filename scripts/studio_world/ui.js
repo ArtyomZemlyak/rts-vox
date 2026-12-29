@@ -3,7 +3,7 @@
   "use strict";
   const SCHEMA = "studio-world/1", LIMIT = 512, POINTS = 512;
   const names = {
-    raise:"Поднять", lower:"Опустить", flatten:"Выровнять", smooth:"Сгладить",
+    raise:"Поднять", lower:"Опустить", flatten:"Выровнять", smooth:"Сгладить", ridge:"Гребень",
     paint:"Покрытие", pond:"Пруд", river:"Река", grass:"Трава", forest:"Лес",
     place:"Установка", erase:"Ластик"
   };
@@ -12,7 +12,7 @@
     building:"Здания", industry:"Промышленность", decoration:"Детали"
   };
   const tools = [
-    ["kit","Элементы",["place"]], ["terrain","Рельеф",["raise","lower","flatten","smooth"]],
+    ["kit","Элементы",["place"]], ["terrain","Рельеф",["raise","lower","flatten","smooth","ridge"]],
     ["paint","Грунт",["paint"]], ["water","Вода",["pond","river"]],
     ["grass","Трава",["grass"]], ["forest","Деревья",["forest","place"]], ["erase","Ластик",["erase"]]
   ];
@@ -209,6 +209,9 @@
         delta:Math.min(water(k)?7:10,maxY(p)),level:Math.max(1,Math.round(maxY(p)/2)),auto:true
       };
     }
+    Object.assign(settings.ridge,{
+      radius:clamp(13*p.cell,160,radiusMax("ridge")),delta:Math.min(140,maxY(p)),strength:65
+    });
     let group = model ? "kit" : "terrain", kind=model ? "place" : "raise";
     let scale=1,yaw=0,pan=false,space=false,busy=false;
     let pointer=null, gesture=null, hovered=null, draft=null;
@@ -518,12 +521,12 @@
       if (kind==="forest") summary(p.models[tree].name,"Кисть леса");
       if (kind==="paint") props.append(make("h3","",label()));
       metric("radius","Радиус",water(kind)?p.cell:1,radiusMax(kind),"м");
-      if (kind==="raise" || kind==="lower" || water(kind)) {
-        metric("delta",water(kind) ? "Глубина" : "Шаг высоты",1,maxY(p),"м");
+      if (kind==="raise" || kind==="lower" || kind==="ridge" || water(kind)) {
+        metric("delta",water(kind) ? "Глубина" : kind==="ridge" ? "Подъём" : "Шаг высоты",1,maxY(p),"м");
       }
       if (!water(kind)) {
         const density=kind==="forest" || kind==="grass";
-        metric("strength",density?"Плотность":"Сила",kind==="grass"?0:1,100,"%");
+        metric("strength",density?"Плотность":kind==="ridge"?"Эрозия":"Сила",kind==="grass"?0:1,100,"%");
       }
       if (adjustable(kind)) {
         const auto=make("input"), field=make("label","check");
@@ -568,6 +571,9 @@
         on(wipe,!value().strength);
         props.append(wipe);
       }
+      if (kind==="ridge") {
+        props.append(make("p","","Щёлкните для утёса или проведите линию хребта. Эрозия добавляет ложбины и осыпи."));
+      }
       if (group==="terrain" || group==="paint") props.append(make("p","","Шаг сетки · "+metres(p.cell)+" м"));
     }
     function resize(k) {
@@ -607,6 +613,7 @@
       const {radius,strength,delta,auto,level}=value();
       const c={kind,points,radius,strength,delta,level:adjustable(kind) && auto ? first : level,material};
       if (kind==="forest") c.model=tree;
+      if (kind==="ridge") c.material=6;
       return c;
     }
     function preview() {
