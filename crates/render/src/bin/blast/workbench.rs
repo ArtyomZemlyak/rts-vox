@@ -3616,9 +3616,25 @@ fn shield_field(giz: &mut Gizmos, centre: Vec3, radius: f32, charge: f32, tick: 
         }
     }
 }
+/// The attack radius and the independent 23 dm chassis marker are 3D
+/// gizmos. Disabling a UI camera or just the ranges toggle misses the latter.
+struct GunGuides {
+    attack_range: bool,
+    hull_and_orders: bool,
+}
+
+fn gun_guides(policy: CaptureGuides, physical: bool, armed: bool, ranges: bool, editing: bool) -> GunGuides {
+    let visible = physical && !policy.hide_tactical;
+    GunGuides {
+        attack_range: visible && armed && ranges,
+        hull_and_orders: visible && !editing,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn overlay(
     _spatial: Option<Res<spatial_ui::State>>,
+    guides: Option<Res<CaptureGuides>>,
     pilot: Option<Res<pilot::Pilot>>,
     geometry: Option<Res<PolygonModels>>,
     lab: Option<Res<laboratory::Laboratory>>,
@@ -3632,6 +3648,15 @@ pub fn overlay(
     mut range_outline: Local<ranges::Outline>,
 ) {
     let pilot_active = pilot.as_ref().is_some_and(|p| p.active());
+    let policy = guides.as_deref().copied().unwrap_or_default();
+    let gun = gun_guides(
+        policy,
+        !pilot_active && scene.sim.physical_gun(),
+        scene.sim.gun.status.alive && scene.sim.gun.status.weapon,
+        panel.ranges,
+        edit.editing,
+    );
+    let inspect = !pilot_active && CaptureGuides::inspections_visible(guides);
     let wireframe_shields = geometry.is_some_and(|g| !g.0)
         || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
     let flat = Quat::from_rotation_arc(Vec3::Z, Vec3::Y);
@@ -3653,7 +3678,7 @@ pub fn overlay(
             );
         }
     }
-    if !pilot_active && scene.sim.battle_mode() {
+    if inspect && scene.sim.battle_mode() {
         // Show the exact parking positions used by hauling, rather than an
         // approximate marker at the building centre. Only selected crawlers
         // expose them, keeping large battles uncluttered.
@@ -3905,12 +3930,7 @@ pub fn overlay(
                 }
             }
         }
-    } else if !pilot_active
-        && scene.sim.physical_gun()
-        && scene.sim.gun.status.alive
-        && scene.sim.gun.status.weapon
-        && panel.ranges
-    {
+    } else if gun.attack_range {
         // Unit-target admission uses this same SIM-owned tactical radius.
         ground_range(
             &mut giz,
@@ -3927,7 +3947,7 @@ pub fn overlay(
         .single()
         .map_or(Vec3::ZERO, |camera| camera.translation);
     if !pilot_active && !scene.sim.shields.is_empty() {
-        let selected_battle_units = if scene.sim.battle_mode() {
+        let selected_battle_units = if inspect && scene.sim.battle_mode() {
             edit.battle_selected_ids(&scene.sim)
         } else {
             Vec::new()
@@ -3942,7 +3962,7 @@ pub fn overlay(
                     Vec2::new(up.x - c.x, up.z - c.z).length_squared() <= r * r
                 })
             });
-            let draw_wireframe = wireframe_shields || edit.editing || shield_selected;
+            let draw_wireframe = wireframe_shields || (inspect && (edit.editing || shield_selected));
             let draw_ring = draw_wireframe || unit_selected_inside;
             if !draw_ring {
                 continue;
@@ -4022,10 +4042,11 @@ pub fn overlay(
     flashes.live.retain(|flash| {
         scene.sim.tick.saturating_sub(flash.tick) < if flash.collapsed { 18 } else { 12 }
     });
-    if pilot_active {
+    // Shield hit effects and objective markers above are not selection UI.
+    if !inspect {
         return;
     }
-    if !edit.editing && scene.sim.physical_gun() {
+    if gun.hull_and_orders {
         let p = Vec3::from(scene.sim.gun.motion.pos.map(|v| v.to_f64_lossy() as f32));
         giz.circle(
             Isometry3d::new(p + Vec3::Y * 0.5, flat),
@@ -4069,7 +4090,7 @@ pub fn overlay(
             }
         }
     }
-    if panel.routes {
+    if !policy.hide_tactical && panel.routes {
         if let Some(c) = scene.sim.layout.as_ref().and_then(|l| l.course.as_ref()) {
             for (j, patrol) in c.patrols.iter().enumerate() {
                 for i in 0..patrol.points.len() {
@@ -4249,6 +4270,26 @@ pub fn overlay(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clean_capture_hides_gun_range_and_independent_chassis_circle() {
+        use super::*;
+        let play = CaptureGuides::new(false, false);
+        let normal = gun_guides(play, true, true, true, false);
+        assert!(normal.attack_range && normal.hull_and_orders);
+        let no_ranges = gun_guides(play, true, true, false, false);
+        assert!(!no_ranges.attack_range && no_ranges.hull_and_orders);
+        let editing = gun_guides(play, true, true, true, true);
+        assert!(editing.attack_range && !editing.hull_and_orders);
+        let unarmed = gun_guides(play, true, false, true, false);
+        assert!(!unarmed.attack_range && unarmed.hull_and_orders);
+        let absent = gun_guides(play, false, true, true, false);
+        assert!(!absent.attack_range && !absent.hull_and_orders);
+        for inspect in [false, true] {
+            let clean = gun_guides(CaptureGuides::new(true, inspect), true, true, true, false);
+            assert!(!clean.attack_range && !clean.hull_and_orders);
+        }
+    }
+
     #[test]
     fn crawler_field_opens_as_a_noncombat_economy_scene() {
         use super::*;

@@ -1141,6 +1141,7 @@ pub fn update(
         ),
     >,
     mut giz: Gizmos,
+    guides: Option<Res<CaptureGuides>>,
     (mut bounds, mut hover_foe): (Local<BoundsCache>, Local<HoveredEnemyCache>),
     time: Option<Res<Time>>,
 ) {
@@ -1179,7 +1180,7 @@ pub fn update(
 
     // Ground selection brackets on the terrain for all selected allied units,
     // plus delicate red brackets on hovered enemy hulls under the cursor.
-    if in_battle_hud {
+    if in_battle_hud && CaptureGuides::inspections_visible(guides) {
         let selected_ids = edit.battle_selected_ids(&scene.sim);
         for &sel in &selected_ids {
             let Some(u) = scene.sim.units.get(sel).filter(|u| u.status.alive) else {

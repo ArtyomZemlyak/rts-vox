@@ -1174,6 +1174,7 @@ fn set_mesh_and_vis(
 }
 
 fn sync_rail_meshes(
+    guides: Option<Res<CaptureGuides>>,
     mut images: ResMut<Assets<Image>>,
     bank: Option<Res<model_atlas::PbrMaterialBank>>,
     mut commands: Commands,
@@ -1183,6 +1184,7 @@ fn sync_rail_meshes(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut state: ResMut<RailRenderState>,
 ) {
+    let show_guides = CaptureGuides::inspections_visible(guides);
     let sig_opt = rail_signature_live(&scene.sim);
     let has_rail = sig_opt.is_some();
     let gen_changed = state.generation != Some(scene.generation);
@@ -1307,7 +1309,9 @@ fn sync_rail_meshes(
             }
             set_mesh_and_vis(&mut commands, &mut meshes, state.bed_entity, state.bed_mesh.as_ref(), &bed);
             set_mesh_and_vis(&mut commands, &mut meshes, state.steel_entity, state.steel_mesh.as_ref(), &steel);
-            set_mesh_and_vis(&mut commands, &mut meshes, state.xray_entity, state.xray_mesh.as_ref(), &xray);
+            if show_guides {
+                set_mesh_and_vis(&mut commands, &mut meshes, state.xray_entity, state.xray_mesh.as_ref(), &xray);
+            }
         } else if let Some(pr) = pr_ref {
             // Fast signal-only update (`P1-17`): zero bed/steel/piers/xray rebuild!
             build_dynamic_signals(pr, lane_pitch, &mut signals);
@@ -1318,7 +1322,7 @@ fn sync_rail_meshes(
     // Update planner 3D track preview ribbon ONLY when planner state actually changes.
     if planner.is_changed() {
         let mut preview = RawTriBuf::default();
-        if planner.active {
+        if show_guides && planner.active {
             let tuning = scene.sim.rail_tuning();
             let pts = &planner.samples;
             let width = planner.target.map_or(planner.lanes, |t| t.lanes);

@@ -21,6 +21,35 @@ use render::geom::MeshBuf;
 #[derive(Resource, Clone, Copy, Default)]
 struct PolygonModels(bool);
 
+/// Presentation only. A clean frame still needs the world, mission markers,
+/// scanner fields and combat effects. Explicit UI inspections keep their tools.
+#[derive(Resource, Default, Clone, Copy)]
+struct CaptureGuides {
+    hide_tactical: bool,
+    hide_inspection: bool,
+}
+
+impl CaptureGuides {
+    fn new(clean: bool, inspection: bool) -> Self {
+        Self { hide_tactical: clean, hide_inspection: clean && !inspection }
+    }
+
+    fn inspections_visible(policy: Option<Res<Self>>) -> bool {
+        !policy.is_some_and(|p| p.hide_inspection)
+    }
+}
+
+#[test]
+fn clean_capture_only_omits_unrequested_world_guides() {
+    for inspection in [false, true] {
+        let play = CaptureGuides::new(false, inspection);
+        assert!(!play.hide_tactical && !play.hide_inspection);
+        let capture = CaptureGuides::new(true, inspection);
+        assert!(capture.hide_tactical);
+        assert_eq!(capture.hide_inspection, !inspection);
+    }
+}
+
 #[path = "blast/world_bindings.rs"]
 mod world_bindings;
 #[path = "blast/colony_camera.rs"]
@@ -1635,7 +1664,13 @@ fn main() {
         String::new()
     };
     hud.drawer = hud_drawer;
-    hud.projectile_markers = projectile_markers;
+    let inspect = edit || start_laboratory || object_sequence || object_catalog || object_tools
+        || object_tooltip.is_some() || ui_acceptance_mode.is_some() || motion_sequence.is_some()
+        || (clean_capture && (std::env::var_os("RTS_VOX_WORLD_INSPECT").is_some()
+            || std::env::var_os("RTS_BUILD_CAPTURE_CASE").is_some_and(|v| !v.is_empty())));
+    let guides = CaptureGuides::new(clean_capture, inspect);
+    // Only the screen-sized ammunition dots, never the munition or its trail.
+    hud.projectile_markers = projectile_markers && !guides.hide_tactical;
     if hud.mission.is_none() || args.iter().any(|arg| arg == "--zoom") {
         workshop.zoom = camera_zoom;
     }
@@ -2051,6 +2086,7 @@ fn main() {
             notice: String::new(),
         })
         .insert_resource(surround::Enabled(surround_enabled))
+        .insert_resource(guides)
         .insert_resource(hud)
         .insert_resource(frontend::Menu::new(start_menu).with_capture_page(menu_capture_page.as_deref()))
         .init_resource::<construction::Catalog>()
@@ -2222,7 +2258,8 @@ fn main() {
                     surround::update,
                     laboratory::first_person_draw,
                     (laboratory::collectors_draw, laboratory::locomotion_draw, laboratory::battle_ai_draw).chain(),
-                    (workbench::ghost::update,construction::plans::update).chain(),
+                    (workbench::ghost::update, construction::plans::update)
+                        .chain().run_if(CaptureGuides::inspections_visible),
                     (workbench::overlay, strategic_icons::update).chain(),
                     (
                         ui_snapshot::publish,
@@ -2285,8 +2322,7 @@ fn main() {
         world_aa::configure(&mut app);
     }
     if clean_capture {
-        // Keep the entire scene and simulation running. Suppress only the
-        // transparent panel layer for native reference renders.
+        // Camera2d owns panel chrome. CaptureGuides handles the independent 3D hints.
         app.add_systems(PostStartup, |mut ui: Query<&mut Camera, With<Camera2d>>| {
             for mut camera in &mut ui {
                 camera.is_active = false;

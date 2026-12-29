@@ -1820,6 +1820,7 @@ fn draw_diamond_xz(giz: &mut Gizmos, c: Vec3, radius: f32, color: Color) {
 }
 
 fn draw_world_gizmos(
+    guides: Option<Res<CaptureGuides>>,
     state: Res<ToolState>,
     scene: Res<Scene>,
     lab: Option<Res<laboratory::Laboratory>>,
@@ -1836,7 +1837,9 @@ fn draw_world_gizmos(
     let scan_pulse = time.as_ref().map_or(0.5, |t| (t.elapsed_secs() * 2.4).sin() * 0.5 + 0.5);
 
     // 1. Draw all active allied MiningRegions.
-    for r in scene.sim.mining_regions().iter().filter(|r| r.allied) {
+    // The hopper apron and mounted gauge below belong to the site itself.
+    let show_guides = state.active_tool || CaptureGuides::inspections_visible(guides);
+    for r in scene.sim.mining_regions().iter().filter(|r| show_guides && r.allied) {
         let is_sel = state.selected_region == Some(r.id);
         let (line_c, corner_c) = if r.finishing {
             (theme::AMBER.with_alpha(0.72), theme::AMBER)
@@ -2026,7 +2029,7 @@ fn draw_world_gizmos(
         }
 
         // Subtle dashed amber quarry-train rail corridor preview to linked storage dock.
-        if let Some(dock_slot) = h.linked_dock {
+        if let Some(dock_slot) = h.linked_dock.filter(|_| show_guides) {
             if let Some(u) = scene.sim.units.get(usize::from(dock_slot)).filter(|u| u.status.alive) {
                 let dp = u.motion.pos.map(fx::Fx::to_int_trunc);
                 let src = Vec3::new(h.pos[0] as f32, terrain_y(&scene.sim, h.pos[0], h.pos[2]) + 1.5, h.pos[2] as f32);
