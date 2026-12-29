@@ -4,11 +4,11 @@ use super::*;
 use render::gas::ground_detail::{classify_chassis, ChassisClass};
 use render::gas::sky_mask::{Blocker, Builder, Sole};
 
-// Read once per process so both halves of the A/B pair use the same
-// cache lifetime. No change to the map format or simulation settings.
+// Derive contact from the occupied underside of fixed hulls. The reference
+// switch is process-wide so a cached footprint stays valid between views.
 fn contact_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("RTS_GROUNDING").as_deref() == Ok("1"))
+    *ENABLED.get_or_init(|| std::env::var("RTS_GROUNDING").as_deref() != Ok("0"))
 }
 
 #[derive(Clone, Copy, Debug)]
