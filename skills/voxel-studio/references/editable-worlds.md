@@ -135,6 +135,8 @@ cargo build --offline --locked --profile sim-test -j1 -p sim-cli --features foun
 python -B scripts/asset-studio.py world ford out/map-a --ford 416 720 544 928 --ford 880 1120 1024 1344 --ticks 600 --out out/ford-report
 ```
 
+The editor’s build panel takes bank positions in metres with one decimal place. Its copy button converts them to integer decimetres for `--ford`. The launch command below the replay starts the real map at the authored spawn, which can differ from the probe start.
+
 Open `index.html` for the interactive profile. Preserve `report.json` and
 all trip directories. The tool publishes only when the restored paths
 agree, receipts match the map, and every actor reaches a dry exit.
@@ -202,6 +204,7 @@ in dm (zero for perspective) and FOV 20–90°. Keep the aim off vertical.
 Record the runtime ground lift. Inspect RTS and bank-level preview JPEGs,
 then check damage live. Require `capture.json`, ready terrain at quality
 2 or 3 for V10 and `path_dispatch` evidence for `--path-tracing`.
+Check one matching `WATER_FRAME` per still, with a stable generation and a positive region count plus `Optical(true)` on a wet map. `--allow-old-water-log` is for legacy comparisons only. A null water record gives no evidence of readiness.
 Paused captures establish appearance only.
 
 `-WorldFolder` is a Windows launcher option. `-ShowCommand` previews the
