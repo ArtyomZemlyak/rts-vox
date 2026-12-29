@@ -97,6 +97,9 @@ pub(super) struct Cache {
     detail_limited: Option<bool>,
     regions: BTreeMap<[u32; 3], Patch>,
     shapes: HashMap<ShapeKey, Option<Arc<rays::Surface>>>,
+    // Only the first rejected mandatory mesh needs a retry hint. Never
+    // keep its decoded buffers alive outside the accepted scene budget.
+    rejected: Option<(ShapeKey, usize, usize)>,
 }
 
 type Candidate<'a> = (usize, u64, ShapeKey, &'a GlobalTransform, Vec3);
@@ -112,21 +115,27 @@ impl Cache {
         visible: &[Candidate<'_>],
         detail: &[Detail<'_>],
         budget: usize,
+        byte_budget: usize,
         used: &mut HashSet<ShapeKey>,
     ) -> Result<Vec<rays::Object>, &'static str> {
         if visible.len() > rays::MAX_INSTANCES {
             return Err("instance_limit");
         }
         let mut free = budget.min(rays::MAX_SCENE_FACES);
-        let mut bytes = rays::MAX_SCENE_BYTES;
+        let mut bytes = byte_budget.min(rays::MAX_SCENE_BYTES);
         let mut list = Vec::with_capacity(visible.len());
         for &(_, _, id, pose, tint) in visible {
             let source = meshes.get(id.0).ok_or("missing_mesh")?;
             let paint = &self.paint;
             if !self.shapes.contains_key(&id) {
-                let cap = rays::Surface::face_capacity(source).ok_or("unsupported_mesh")?;
-                if cap > free {
-                    return Err("face_limit");
+                // The draw count bounds one source mesh, not the BLAS.
+                // Degenerate and completely transparent triangles disappear
+                // during conversion. Charge the same count on cold and warm views.
+                rays::Surface::face_capacity(source).ok_or("unsupported_mesh")?;
+                if let Some((_, faces, size)) = self.rejected.filter(|r| r.0 == id) {
+                    if faces > free { return Err("face_limit"); }
+                    if size > bytes { return Err("input_bytes"); }
+                    self.rejected = None;
                 }
             }
             let surface = self
@@ -139,10 +148,14 @@ impl Cache {
                 return Err("invalid_mesh");
             };
             if !used.contains(&id) {
-                free = free.checked_sub(surface.len()).ok_or("face_limit")?;
-                bytes = bytes
-                    .checked_sub(surface.payload_bytes())
-                    .ok_or("input_bytes")?;
+                let faces = surface.len();
+                let size = surface.payload_bytes();
+                if faces > free || size > bytes {
+                    self.rejected = Some((id, faces, size));
+                    return Err(if faces > free { "face_limit" } else { "input_bytes" });
+                }
+                free -= faces;
+                bytes -= size;
                 used.insert(id);
             }
             if surface.is_empty() {
@@ -225,7 +238,7 @@ impl Cache {
         // Keep the accepted prefix cached so that an overloaded bank never
         // regenerates its triangle arrays on every render frame.
         let mut keep = HashSet::new();
-        let data = self.assemble(meshes, visible, detail, budget, &mut keep);
+        let data = self.assemble(meshes, visible, detail, budget, rays::MAX_SCENE_BYTES, &mut keep);
         self.shapes.retain(|id, _| keep.contains(id));
         match data {
             Ok(list) => {
@@ -317,6 +330,9 @@ pub(super) fn publish(
     for event in pixels.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
             cache.paint.evict(*id);
+            if cache.rejected.is_some_and(|(key, _, _)| key.1.maps.contains(&Some(*id))) {
+                cache.rejected = None;
+            }
             cache
                 .shapes
                 .retain(|key, _| !key.1.maps.contains(&Some(*id)));
@@ -336,11 +352,15 @@ pub(super) fn publish(
         cache.overview_seen = false;
         cache.regions.clear();
         cache.shapes.clear();
+        cache.rejected = None;
         gas.water_objects.set(Vec::new());
         return;
     }
     for event in events.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
+            if cache.rejected.is_some_and(|(key, _, _)| key.0 == *id) {
+                cache.rejected = None;
+            }
             cache.shapes.retain(|key, _| key.0 != *id);
         }
     }
@@ -593,6 +613,60 @@ mod tests {
         assert_eq!(cache.blocked, None);
         assert!(!cache.shapes.contains_key(&track.2));
         assert!(cache.shapes.contains_key(&plant.2));
+    }
+
+    #[test]
+    fn overview_charges_compacted_faces_even_on_the_first_camera() {
+        let mut meshes = Assets::default();
+        let mut cliff = patch();
+        cliff.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![
+                [0., 0., 0.], [1., 0., 0.], [0., 1., 0.],
+                [0., 0., 0.], [0., 0., 0.], [1., 0., 0.],
+            ],
+        );
+        assert_eq!(rays::Surface::face_capacity(&cliff), Some(2));
+        let mesh = meshes.add(cliff);
+        let key = (mesh.id(), paint::Recipe::default());
+        let pose = GlobalTransform::IDENTITY;
+        let entry = (0, 0, key, &pose, Vec3::ONE);
+        let mut cold = Cache::default();
+        let mut warm = Cache::default();
+        assert_eq!(warm.complete(&meshes, &[entry], 2).len(), 1);
+        for cache in [&mut cold, &mut warm] {
+            assert_eq!(cache.complete(&meshes, &[entry, entry], 1).len(), 2);
+            assert_eq!(cache.shapes[&key].as_ref().unwrap().len(), 1);
+            assert_eq!(cache.blocked, None);
+        }
+    }
+
+    #[test]
+    fn rejected_overview_keeps_only_cost_until_the_view_has_room() {
+        let mut meshes = Assets::default();
+        let shape = meshes.add(patch());
+        let key = (shape.id(), paint::Recipe::default());
+        let pose = GlobalTransform::IDENTITY;
+        let entry = (0, 0, key, &pose, Vec3::ONE);
+        let mut cache = Cache::default();
+        let mut keep = HashSet::new();
+        assert!(matches!(
+            cache.assemble(&meshes, &[entry], &[], 1, 1, &mut keep),
+            Err("input_bytes")
+        ));
+        cache.shapes.retain(|id, _| keep.contains(id));
+        assert!(cache.shapes.is_empty());
+        let (_, faces, bytes) = cache.rejected.unwrap();
+        assert_eq!(faces, 1);
+        assert!(bytes > 1);
+        assert!(matches!(
+            cache.assemble(&meshes, &[entry], &[], 1, bytes - 1, &mut keep),
+            Err("input_bytes")
+        ));
+        // The second rejection did not decode the mesh into the cache.
+        assert!(cache.shapes.is_empty());
+        assert_eq!(cache.complete(&meshes, &[entry], 1).len(), 1);
+        assert!(cache.rejected.is_none());
     }
 
     #[test]
