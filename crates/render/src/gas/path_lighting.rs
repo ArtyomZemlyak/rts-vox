@@ -21,6 +21,49 @@ pub fn requested() -> bool {
         || *FROM_ENV.get_or_init(|| std::env::var_os("RTS_VOX_PT").is_some_and(|s| s == "1"))
 }
 
+// The render world produces this label. A command-line request by itself
+// must never light the active indicator. Only publish complete status changes,
+// in the same place as the matching PT_LIGHT report. No render data is read
+// by the game thread, so a relaxed atomic index suffices.
+const FRAME_LABELS: &[(&str, &str)] = &[
+    ("", " | PT · подготовка"),
+    ("tracing", " | PT вкл. · с PBR"),
+    ("tracing_without_forward", " | PT вкл. · частично"),
+    ("compiling", " | PT · компиляция"),
+    ("incompatible_sources", " | PT выкл. · шейдеры"),
+    ("unsupported_device", " | PT выкл. · устройство"),
+    ("missing_scene", " | PT выкл. · нет сцены"),
+    ("diagnostic_or_incomplete", " | PT выкл. · режим просмотра"),
+    ("view_budget", " | PT выкл. · лимит кадра"),
+    ("missed_dispatch", " | PT выкл. · нет кадра"),
+];
+static LAST_FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn report_index(status: &str) -> usize {
+    FRAME_LABELS
+        .iter()
+        .position(|(code, _)| *code == status)
+        .unwrap_or(FRAME_LABELS.len())
+}
+
+fn publish_frame(status: &str) {
+    LAST_FRAME.store(report_index(status), Ordering::Relaxed);
+}
+
+fn frame_label(enabled: bool, index: usize) -> &'static str {
+    if !enabled {
+        return "";
+    }
+    FRAME_LABELS
+        .get(index)
+        .map_or(" | PT выкл.", |&(_, label)| label)
+}
+
+/// Most recently encoded view. Startup and fallback have explicit names.
+pub fn window_tag() -> &'static str {
+    frame_label(requested(), LAST_FRAME.load(Ordering::Relaxed))
+}
+
 pub(super) struct Programs {
     trace: Handle<Shader>,
     denoise: Handle<Shader>,
@@ -44,6 +87,7 @@ pub(super) fn shaders(
     let pt = source("path_lighting.wgsl", include_str!("../path_lighting.wgsl"));
     let filter = source("path_filter.wgsl", include_str!("../path_filter.wgsl"));
     let Some(program) = path_source::compose(common, shadow, gi, sky, &rc, &pt) else {
+        publish_frame("incompatible_sources");
         println!("PT_LIGHT disabled reason=incompatible_sources");
         return None;
     };
@@ -494,6 +538,7 @@ impl Pass {
             || limits.max_uniform_buffers_per_shader_stage < 5
             || limits.max_bindings_per_bind_group < 51
         {
+            publish_frame("unsupported_device");
             println!("PT_LIGHT disabled reason=unsupported_device");
             return None;
         }
@@ -564,6 +609,7 @@ impl Pass {
 
     fn fallback(&mut self, reason: &'static str) {
         if self.status != Some(reason) {
+            publish_frame(reason);
             println!("PT_LIGHT fallback reason={reason}");
         }
         self.status = Some(reason);
@@ -808,6 +854,7 @@ pub(super) fn encode(
     };
     if pt.status != Some(active) {
         println!("PT_LIGHT pass=path_trace+temporal+spatial size={}x{} steps={} spp={} stride={} query_ceiling={} forward_pbr={} gloss_period={}",dims.x,dims.y,budget.segments,budget.samples,budget.stride,budget.total_cost(dims, period), forward.is_some(), period);
+        publish_frame(active);
         pt.status = Some(active);
     }
 }
@@ -815,6 +862,29 @@ pub(super) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn path_lighting_title_distinguishes_requested_active_partial_and_fallback() {
+        let active = report_index("tracing");
+        let partial = report_index("tracing_without_forward");
+        let ready = frame_label(true, active);
+        assert_eq!(frame_label(false, active), "");
+        assert!(ready.contains("с PBR"));
+        assert!(frame_label(true, partial).contains("частично"));
+        assert!(frame_label(true, 0).contains("подготовка"));
+        for (id, &(reason, _)) in FRAME_LABELS.iter().enumerate() {
+            assert_eq!(report_index(reason), id);
+            if matches!(reason, "tracing" | "tracing_without_forward") {
+                continue;
+            }
+            let label = frame_label(true, id);
+            assert_ne!(label, ready);
+            assert_ne!(label, frame_label(true, partial));
+        }
+        for reason in ["missed_dispatch", "unsupported_device", "unknown_reason"] {
+            assert!(frame_label(true, report_index(reason)).contains("выкл."));
+        }
+    }
+
     #[test]
     fn path_lighting_filter_shader_reaches_only_its_declared_resources() {
         let src = concat!(

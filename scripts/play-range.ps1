@@ -1,5 +1,6 @@
 param(
     [string]$LayoutPath = '',
+    [string]$WorldFolder = '',
     [switch]$AutoFire,
     [switch]$Build,
     [switch]$Classic,
@@ -44,6 +45,26 @@ if ($Caldera) {
     $LayoutPath = 'data/range-caldera.ron'
 }
 $repoRoot = Split-Path $PSScriptRoot -Parent
+if ($PSBoundParameters.ContainsKey('WorldFolder')) {
+    if ([string]::IsNullOrWhiteSpace($WorldFolder) -or $WorldFolder.Contains('"')) {
+        throw 'Provide a map folder without embedded quotes.'
+    }
+    if ($Expedition -or $Rail -or $LayoutPath -or $AutoFire -or $Battle -or
+        $Settings -or $Laboratory -or $PSBoundParameters.ContainsKey('Weapon') -or
+        $PSBoundParameters.ContainsKey('Chassis')) {
+        throw 'Use -WorldFolder without another scene, weapon or menu mode.'
+    }
+    if ($Zone -gt 7) { throw 'Generated terrain has zones 1 to 7.' }
+    # Relative map paths follow the game working directory, not the shell.
+    $root = [IO.Path]::GetFullPath([IO.Path]::Combine($repoRoot, $WorldFolder))
+    $worldScene = Join-Path $root 'world.ron'
+    $worldSurface = Join-Path (Join-Path $root 'surface') 'survey.bin'
+    if (!$ShowCommand) {
+        foreach ($item in @($worldScene, $worldSurface)) {
+            if (!(Test-Path -LiteralPath $item -PathType Leaf)) { throw "Missing generated map input $item" }
+        }
+    }
+}
 $binary = Join-Path $repoRoot 'target/release/blast.exe'
 if (!$ShowCommand -and ($Build -or $Classic -or !(Test-Path -LiteralPath $binary))) {
     $buildArgs = @('build', '--release', '-j1', '-p', 'render', '--bin', 'blast')
@@ -62,7 +83,8 @@ if (!$ShowCommand -and ($Build -or $Classic -or !(Test-Path -LiteralPath $binary
 }
 # An in-use Windows executable cannot always be replaced. A separately built
 # release can be used by the same launcher until the normal build is newer.
-if (!$Build -and !$Classic -and !$ShowCommand -and !$Expedition -and !$Rail -and !$PathTracing) {
+$fieldPreset = $ProvingGround -or $WorldFolder -or $PathTracing -or $Expedition -or $Rail
+if (!$Build -and !$Classic -and !$ShowCommand -and !$fieldPreset) {
     foreach ($candidate in @('target/release/blast-staged.exe', 'target/release/blast-section.exe', 'target/release/blast-hot.exe', 'target/release/blast-crawler.exe', 'target/release/blast-dune.exe', 'target/release/blast-thermal.exe', 'target/release/blast-melt.exe', 'target/release/blast-vapor.exe', 'target/release/blast-water.exe', 'target/release/blast-waterflow.exe', 'target/release/blast-metrics.exe', 'target/release/blast-metrics5.exe', 'target/release/blast-metrics8.exe', 'target/release/blast-metrics9.exe', 'target/release/blast-replay.exe', 'target/release/blast-replay2.exe', 'target/release/blast-replay3.exe', 'target/release/blast-replay4.exe', 'target/release/blast-support.exe', 'target/release/blast-support2.exe', 'target/release/blast-support3.exe', 'target/release/blast-melt-settle.exe', 'target/release/blast-overview.exe', 'target/release/blast-global-metrics3.exe', 'target/release/blast-cubic.exe')) {
         $stagedBinary = Join-Path $repoRoot $candidate
         if ((Test-Path -LiteralPath $stagedBinary) -and
@@ -74,7 +96,9 @@ if (!$Build -and !$Classic -and !$ShowCommand -and !$Expedition -and !$Rail -and
 if (!$LayoutPath) {
     $LayoutPath = 'data/range-km.ron'
 }
-if ($Expedition) {
+if ($WorldFolder) {
+    $rangeArgs = @('--scene', ('"{0}"' -f $worldScene), '--ground-survey', ('"{0}"' -f $worldSurface), '--drive', '--skip-menu')
+} elseif ($Expedition) {
     $rangeArgs = @('--expedition')
 } elseif ($Rail) {
     $rangeArgs = @('--scene', 'data/range-rail-frontline.ron', '--skip-menu', '--drive')
@@ -91,9 +115,9 @@ if ($Expedition) {
     if ($Battle) { $rangeArgs += @('--battle', '--edit') }
 }
 if ($ProvingGround) { $rangeArgs += '--skip-menu' }
-if ($ProvingGround -or $Rail -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
+if ($WorldFolder -or $ProvingGround -or $Rail -or $Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
 if ($PathTracing) { $rangeArgs += '--path-tracing' }
-if ($PathTracing -or $Expedition -or $Rail) {
+if ($fieldPreset) {
     $rangeArgs += @('--fps-limit', '60', '--compute-workers', '1', '--physics-workers', '1', '--nav-workers', '1')
 }
 # Side-effect free, even on a fresh checkout without a release binary.
@@ -102,10 +126,12 @@ if ($ShowCommand) {
     return
 }
 if ($PathTracing) {
-    Write-Output 'Experimental path lighting requested. Check PT_LIGHT in the launch log for the active mode.'
+    Write-Output 'Path lighting requested. Check PT beside FPS in the window title or PT_LIGHT in the launch log.'
 }
 $env:WGPU_BACKEND = 'vulkan'
-if ($Expedition) {
+if ($WorldFolder) {
+    Write-Output "Generated terrain | Zone $Zone | $worldScene"
+} elseif ($Expedition) {
     Write-Output 'Amber | Clear the road, hold the drill for five minutes and bring the sample home.'
 } elseif ($Rail) {
     Write-Output "Rail | Zone $Zone | Press J to lay track or select Trains in construction. F10 returns to the menu."

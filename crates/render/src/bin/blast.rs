@@ -4478,7 +4478,7 @@ fn animate_energy(
         .map_or("LIVE 1x".to_string(), |l| format!("LAB {}", l.time_scale_label()));
     for mut w in &mut windows {
         w.title = format!(
-            "RTS VOX / FOREST RANGE | {} | {:.0} FPS",
+            "RTS VOX / FOREST RANGE | {} | {:.0} FPS{}",
             if workshop.editing {
                 "EDITOR"
             } else if scene.paused {
@@ -4486,7 +4486,8 @@ fn animate_energy(
             } else {
                 speed_str.as_str()
             },
-            fps
+            fps,
+            render::gas::path_lighting::window_tag(),
         );
     }
 }

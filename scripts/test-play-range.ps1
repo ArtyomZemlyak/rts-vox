@@ -23,6 +23,7 @@ Assert-LaunchArguments @{Expedition=$true;PathTracing=$true} "--expedition --pat
 Assert-LaunchArguments @{Rail=$true} "$rail --zone 1 $limits"
 Assert-LaunchArguments @{Rail=$true;Battle=$true;Zone=2} "$rail --start-battle --zone 2 $limits"
 Assert-LaunchArguments @{Rail=$true;Zone=3;PathTracing=$true} "$rail --zone 3 --path-tracing $limits"
+Assert-LaunchArguments @{ProvingGround=$true;Zone=7} ('--weapon energy --chassis tank --range "data/range-proving-ground-v2.ron" --drive --skip-menu --zone 7 ' + $limits)
 Assert-LaunchArguments @{ProvingGround=$true;Zone=7;PathTracing=$true} ('--weapon energy --chassis tank --range "data/range-proving-ground-v2.ron" --drive --skip-menu --zone 7 --path-tracing ' + $limits)
 Assert-LaunchArguments @{Caldera=$true} '--range data/range-caldera.ron --skip-menu --start-battle --drive --realtime --zoom 2.45'
 Assert-LaunchArguments @{LayoutPath='dir with space/map.ron'} '--weapon energy --chassis tank --range "dir with space/map.ron" --drive'
@@ -35,5 +36,25 @@ Assert-LaunchRejection @{Rail=$true;LayoutPath='a.ron'} 'Choose just'
 Assert-LaunchRejection @{Rail=$true;ProvingGround=$true} 'Choose just'
 Assert-LaunchRejection @{Expedition=$true;Weapon='energy'} 'Choose just'
 Assert-LaunchRejection @{Expedition=$true;Settings=$true} 'Choose just'
+$relative = 'out/granite 431'
+$world = [IO.Path]::GetFullPath([IO.Path]::Combine((Split-Path $PSScriptRoot -Parent), $relative))
+$map = Join-Path $world 'world.ron'
+$survey = Join-Path (Join-Path $world 'surface') 'survey.bin'
+$worldArgs = '--scene "{0}" --ground-survey "{1}" --drive --skip-menu' -f $map, $survey
+Assert-LaunchArguments @{WorldFolder=$relative} "$worldArgs --zone 1 $limits"
+Assert-LaunchArguments @{WorldFolder=$world;Zone=7;PathTracing=$true} "$worldArgs --zone 7 --path-tracing $limits"
+Assert-LaunchRejection @{WorldFolder=$world;Zone=8} 'zones 1 to 7'
+Assert-LaunchRejection @{WorldFolder=$world;ProvingGround=$true} 'without another scene'
+Assert-LaunchRejection @{WorldFolder=$world;Expedition=$true} 'without another scene'
+Assert-LaunchRejection @{WorldFolder='  '} 'Provide a map folder'
+Assert-LaunchRejection @{WorldFolder='bad"name'} 'Provide a map folder'
+if ($env:OS -eq 'Windows_NT') {
+    $quarry = Join-Path $PSScriptRoot 'play-rt.cmd'
+    $line = @(& $quarry -ShowCommand)
+    $expected = '.\target\release\blast.exe --weapon energy --chassis tank --range "data/range-proving-ground-v2.ron" --drive --skip-menu --zone 7 --path-tracing ' + $limits
+    if ($LASTEXITCODE -ne 0 -or $line.Count -ne 1 -or $line[0] -cne $expected) {
+        throw "Quarry shortcut preview failed: $line"
+    }
+}
 if ($env:WGPU_BACKEND -cne $initialBackend) { throw 'Preview changed process settings.' }
-Write-Output 'Launch preview passed (9 commands, 8 invalid combinations).'
+Write-Output 'Launch preview passed (12 commands, 13 invalid combinations).'
