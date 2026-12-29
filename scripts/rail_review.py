@@ -10,23 +10,39 @@ from rail_finish import PALETTE, EMIT, decals
 from rail_sculpt import SCALE, BRIDGE, INNER_REAR, INNER_FRONT, REAR, FRONT, TREAD_A, TREAD_B
 
 
+def mounted_bogie(vertices, axle, *, registration=False):
+    """Mounted coordinates or native-grid lookup. Mirrors rolling::Module.
+
+    The cut faces already lift the rows below the solebar to the rail head.
+    Only the renderer needs the projected tangent frame.
+    """
+    p = vertices["position"].astype("f")/SCALE
+    n = vertices["normal"].astype("f")/127
+    k = 1-2/axle
+    for journal, tread, axis in ((REAR, TREAD_A, -6), (FRONT, TREAD_B, 6)):
+        mounted = (vertices["group"] == journal) | (vertices["group"] == tread)
+        p[mounted, 0] = axis+(p[mounted, 0]-axis)*k
+        n[mounted, 0] /= k
+    lifted = 2+p[:, 1]*k
+    if registration:
+        return np.where((p[:, 1] < axle)[:, None], p,
+                        np.column_stack((p[:, 0], lifted, p[:, 2])))
+    p[:, 1] = lifted
+    n[:, 1] /= k
+    return p, n/np.linalg.norm(n, axis=1, keepdims=True)
+
+
 def assembly(kind, encoded, trucks, slots=2):
     points, triangles = [], []
     count = 0
     def insert(data, x, z=0, yscale=None, keep=None):
         nonlocal count
         v, f = data
-        p = v["position"].astype("f")/SCALE
-        normals = v["normal"].astype("f")/127
         if yscale:
-            k = 1-2/yscale
-            for group, axis in ((TREAD_A, -6), (TREAD_B, 6)):
-                rolling = v["group"] == group
-                p[rolling, 0] = axis+(p[rolling, 0]-axis)*k
-                normals[rolling, 0] /= k
-            p[:, 1] = p[:, 1]*k+2
-            normals[:, 1] /= k
-            normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+            p, normals = mounted_bogie(v, yscale)
+        else:
+            p = v["position"].astype("f")/SCALE
+            normals = v["normal"].astype("f")/127
         p += [x, 0, z]
         info = np.hstack([p, normals, v["uv"].astype("f")/65535,
                           v["ao"][:, None].astype("f")/255, v["team"][:, None].astype("f")/255])

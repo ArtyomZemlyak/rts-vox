@@ -67,8 +67,9 @@ def port(m, x, sign, y=10.7):
 
 
 def truck(m):
-    """A pair of independent wheelsets. Project the tyres to the rail head
-    in the renderer, before skinning wheel caps to their unprojected owners."""
+    """A pair of independent wheelsets. In a Bogie, REAR and FRONT are
+    stationary axle ends. Their bearings share the mounted tyre diameter
+    transform, but only TREAD_A and TREAD_B roll."""
     with m.part("cast bolster", ao=.71):
         m.tube((0., 6.31, 0.), (0., 9.6, 0.), 4.31, "iron", steps=16, bevel=.31)
         m.tube((0., 7.81, 0.), (0., 8.93, 0.), 5.17, "dark", steps=16)
@@ -98,6 +99,11 @@ def truck(m):
                 m.tube(p(8.25), p(11.79), 3.62, "dark", steps=20)
                 m.tube(p(11.6), p(12.18), 3.56, "iron", 3.26, 16)
                 m.tube(p(11.74), p(13.57), 2.48, "iron", steps=16, r2=2.07)
+                # The torque witness belongs to the turning face, never
+                # the stationary bearing cap. Keep it inside the tyre OD.
+                for off, mat in ((-.46, "gold"), (.31, "frost")):
+                    m.beam((x+off, 1.84, side*12.16), (x+off, .42, side*12.16),
+                           .63, .32, mat, .07, up=Z)
                 m.tube(p(13.52), p(14.03), 2.06, "seal", steps=16)
                 m.tube(p(13.92), p(14.31), 1.81, "iron", .91, 12)
                 m.tube(p(13.99), p(14.51), .92, "dark", steps=8)
@@ -623,25 +629,44 @@ def side_sign(m, name, x, y, z, w, h):
     m.quad(p(-1, 1), p(1, 1), p(1, -1), p(-1, -1), name, True)
 
 
+def wheel_guard(m, centre, s):
+    """Closed upper half of the stationary cast guard. The tyre and
+    index marks must be exposed below the bearing, including on low decks.
+    """
+    arcs = []
+    for radius, depth in ((4.46, -1.71), (4.46, -.17), (4.21, .13),
+                          (3.74, .13), (3.52, .36), (3.08, .36), (3.08, -1.71)):
+        arcs.append([add(centre, (radius*cos(t), radius*sin(t), s*depth))
+                     for t in (pi*(i-1)/12 for i in range(15))])
+    for a, b, mat in zip(arcs, arcs[1:]+arcs[:1],
+                         ("seal", "iron", "ink", "iron", "dark", "seal", "dark")):
+        m.band(a, b, mat, loop=False, reverse=s < 0)
+    for i in (0, -1):
+        # The stepped section has a concave corner. Cap on either side of
+        # the step separately rather than fanning through the air.
+        rim = [arc[i] for arc in arcs]
+        reverse = (s < 0) == (i == 0)
+        m.cap(rim[:4]+rim[-1:], "dark", reverse)
+        m.cap(rim[3:], "dark", reverse)
+
+
 def brake(m, x, s, y):
     """Hydraulic reaction arm and axle access through the outer cheek.
     The primary wheel and its mounting surface are separately registered.
     """
     face = mult(Z, s)
-    flank(m, [(x-13.4, y+6.1), (x-10.57, y+1.81), (x-8., y-.61),
-              (x+8., y-.61), (x+12.7, y+2.14), (x+13.68, y+6.31)],
+    flank(m, [(x-13.4, y+6.1), (x-10.57, y+2.81), (x-8., y+1.16),
+              (x+8., y+1.16), (x+12.7, y+3.14), (x+13.68, y+6.31)],
           s*13.61, "dark", 2.08, .21)
     for dx in (-6., 6.):
         p = (x+dx, y+.27, s*14.61)
-        m.tube(sub(p, mult(face, 1.71)), p, 4.48, "seal", 2.94, 24)
-        m.tube(add(p, mult(face, -.41)), add(p, mult(face, .68)), 2.94, "iron", 1.86, 20)
-        m.tube(add(p, mult(face, .44)), add(p, mult(face, .79)), 2.56, "ink", 1.71, 16)
-        m.tube(add(p, mult(face, .1)), add(p, mult(face, .71)), 1.92, "seal", steps=8)
-        m.tube(add(p, mult(face, -.15)), add(p, mult(face, .31)), 3.34, "dark", 3.12, 24)
-        m.tube(add(p, mult(face, -.4)), add(p, mult(face, .14)), 3.77, "iron", 3.41, 20)
-        for i in range(4):
-            a = pi*.25+i*pi*.5
-            screw(m, add(p, (3.62*cos(a), 3.62*sin(a), .1*s)), face, .19)
+        with m.part("fixed journal", REAR if dx < 0 else FRONT):
+            wheel_guard(m, p, s)
+            m.tube(add(p, mult(face, -.41)), add(p, mult(face, .68)), 2.31, "iron", 1.86, 16)
+            m.tube(add(p, mult(face, .44)), add(p, mult(face, .79)), 2.14, "ink", 1.71, 16)
+            m.tube(add(p, mult(face, .1)), add(p, mult(face, .71)), 1.92, "seal", steps=8)
+            for d in (-1, 1):
+                screw(m, add(p, (d*3.96, .16, .14*s)), face, .19)
     # Forged V links and a deep side rail keep the trucks visible below the sill.
     flank(m, [(x-10.43, y+2.71), (x-6.51, y+5.06), (x+6.51, y+5.06),
               (x+10.43, y+2.71), (x+8.96, y+1.41), (x-8.96, y+1.41)], s*15.46, "dark", 2.26, .11)
@@ -650,10 +675,11 @@ def brake(m, x, s, y):
                1.46, 1.46, "iron", .31, .23)
         m.beam((x+d*6.86, y+1.91, s*15.17), (x+d*10., y+3.66, s*15.17),
                1.6, 1.64, "iron", .41, .19)
-        m.tube((x+d*6., y+.27, s*15.26), (x+d*6., y+.27, s*15.91), 1.96,
-               "iron", steps=8)
-        m.tube((x+d*6., y+.27, s*15.81), (x+d*6., y+.27, s*16.11), 1.06, "seal", steps=6)
-        screw(m, (x+d*6., y+.27, s*16.11), face, .49)
+        with m.part("fixed end cap", REAR if d < 0 else FRONT):
+            m.tube((x+d*6., y+.27, s*15.26), (x+d*6., y+.27, s*15.91), 1.96,
+                   "iron", steps=8)
+            m.tube((x+d*6., y+.27, s*15.81), (x+d*6., y+.27, s*16.11), 1.06, "seal", steps=6)
+            screw(m, (x+d*6., y+.27, s*16.11), face, .49)
         def jaw(u, v):
             return x+d*u, y+v
         flank(m, [jaw(.21, 6.96), jaw(.21, 2.83), jaw(3.73, .86),
@@ -732,6 +758,74 @@ def glacis(m):
                    (130.43+i*1.2, 5.71, s*(9.98-i*.71)), .42, .73, "seal")
 
 
+def visor(m):
+    """Raked observation band and its overhanging, split armour.
+
+    Use the same stations for both edges of every pane, gasket and lamp.
+    The two ends of the band turn back into the cab behind the service doors.
+    """
+    def section(y, *xz):
+        return [(x, y, z) for x, z in xz]
+
+    sill = section(25.36, (120.84, 0.), (120.72, .43), (118.61, 7.69),
+                   (114.27, 12.23), (104.12, 14.13), (102.8, 10.))
+    lintel = section(31.88, (115.43, 0.), (115.34, .34), (113.13, 6.86),
+                     (109.16, 10.98), (98.64, 13.29), (97.67, 9.84))
+    lip = section(32.59, (117.63, 0.), (117.49, .42), (115.12, 7.56),
+                  (110.45, 11.98), (98.27, 14.46), (96.58, 9.71))
+    brow = section(33.38, (117.19, 0.), (117.08, .41), (114.8, 7.38),
+                   (110.26, 11.79), (98.22, 14.31), (96.51, 9.36))
+    crown = section(37.44, (109.61, 0.), (109.57, .28), (108.28, 5.34),
+                    (104.05, 8.04), (96.08, 8.35), (95.6, 6.31))
+    skirt = section(22.21, (120.28, 0.), (120.21, .42), (118.12, 7.81),
+                    (114.07, 12.34), (105.53, 13.65), (104.83, 9.81))
+
+    def between(a, b, k):
+        return [mix(p, q, k) for p, q in zip(a, b)]
+
+    for s in (-1, 1):
+        def side(row):
+            return [(x, y, s*z) for x, y, z in row]
+
+        def band(a, b, mat):
+            m.band(side(a), side(b), mat, loop=False, reverse=s > 0)
+
+        band([(x-2.3, 20.61, z*.72) for x, _, z in skirt], skirt, "dark")
+        band(skirt, sill, "iron")
+        # Gasket, smoked glass, inset optical strip, then the shadow of the brow.
+        # These are adjacent surfaces, with a steel centre post at the split.
+        a = sill
+        for t, mat in ((.12, "seal"), (.59, "glass"), (.68, "ice"),
+                       (.86, "glass"), (1., "seal")):
+            b = between(sill, lintel, t)
+            band(a[:2], b[:2], "iron")
+            band(a[1:5], b[1:5], mat)
+            band(a[4:], b[4:], "dark")
+            a = b
+        for i in (2, 3):
+            lo, hi = side(sill)[i], side(lintel)[i]
+            m.beam(lo, hi, .42, .54, "seal", .08)
+        band(lintel, lip, "seal")
+        band(lip, brow, "iron")
+        band(brow, crown, "dark")
+        band(crown, [(x-1., 36.1, z*.74) for x, _, z in crown], "dark")
+
+        # A continuous dark return under the three removable eyebrow plates.
+        # Break at the two corners so the cheek wraps round to the hatch.
+        a, b = side(brow), side(crown)
+        for i, coat in enumerate(("ink", "frost", "ink"), start=1):
+            def panel(u, v):
+                edge = mix(a[i], a[i+1], u)
+                top = mix(b[i], b[i+1], u)
+                return add(mix(edge, top, v), (0., .38, 0.))
+            plate(m, [panel(.018, .01), panel(.982, .01), panel(.982, .98), panel(.018, .98)],
+                  Y, coat, .91, .13, .22, (0, 2) if i != 2 else ())
+            if i == 3:
+                stripe = [add(panel(u, v), (0., .16, 0.))
+                          for u, v in ((.12, .1), (.34, .1), (.56, .9), (.34, .9))]
+                plate(m, stripe, Y, "team", .44, .06)
+
+
 def command(m):
     """A narrow, armoured observation gallery over inclined frontal plates."""
     chine(m, [(77., 17., 28., 9.), (85., 13., 35., 12.43),
@@ -750,10 +844,7 @@ def command(m):
     for u in (88.96, 90.21):
         for s in (-1, 1):
             m.beam((u, 38.16, s*.39), (u+.62, 38.16, s*3.81), .63, .28, "seal", .12)
-    # Central recessed lidar screen.
-    m.beam((108.42, 36.01, -4.5), (108.42, 36.01, 4.5), 7.88, 3.21, "iron", .79)
-    m.beam((112.41, 35.96, -3.21), (112.41, 35.96, 3.21), .84, 1.63, "seal", .22)
-    m.beam((112.87, 35.92, -2.44), (112.87, 35.92, 2.44), .16, .64, "tail")
+    visor(m)
     for s in (-1, 1):
         m.tube((87.02, 36.31, s*5.97), (87.02, 38.57, s*5.97), .92, "dark", steps=10, r2=.63)
         m.tube((87.02, 38.39, s*5.97), (86.66, 39.94, s*5.97), .19, "rim", steps=6)
@@ -763,28 +854,9 @@ def command(m):
                   (103.56, 37.91, s*8.27), (107.67, 35.67, s*10.38),
                   (104.8, 32.1, s*12.03), (86.47, 31.73, s*12.01)],
               mult(Z, s), "red", 1.23, .21, .43)
-        # A slit, not a glass bubble. The surround continues the helmet line.
-        flank(m, [(99., 32.14), (106.44, 32.14), (114.69, 26.82), (104.1, 26.82)],
-              s*12.43, "seal", 1.67, .24)
-        flank(m, [(101.14, 31.32), (106.21, 31.32), (112.74, 27.57), (104.65, 27.57)],
-              s*12.57, "glass", .28, .12)
-        m.beam((102.3, 30.64, s*12.61), (107., 30.64, s*12.61), .26, .38, "tail")
-        m.beam((108.39, 30.61, s*12.61), (112.09, 28.08, s*12.61), .26, .38, "tail")
-        # Tapered center window behind a projecting brow and split glacis.
-        for y, dz, x, beam_h, mat in ((30., 8.87, 115.88, 5.09, "seal"),
-                                     (30., 8.39, 116.27, 3.31, "glass"),
-                                     (30.78, 7.94, 116.92, .37, "tail")):
-            m.beam((x, y, s*.41), (x-3.23, y, s*dz), 1.04, beam_h, mat, .13)
-        m.beam((113.27, 32.69, s*8.67), (116.97, 32.69, 0.), 1.88, 1.1, "iron", .19)
-        plate(m, [(112.51, 36.93, s*.16), (111.17, 36.92, s*5.29),
-                  (107.67, 35.09, s*10.34), (112.82, 32.82, s*8.91),
-                  (116.76, 32.82, s*.16)], Y, "dark", 1.42, .19, .29, (2, 3))
-        plate(m, [(116.79, 27.39, s*.11), (113.27, 27.39, s*8.61),
-                  (118.47, 22.56, s*7.43), (122.79, 20.41, s*.11)], Y,
+        plate(m, [(120.98, 25.34, s*.11), (118.73, 25.34, s*7.59),
+                  (121.48, 21.73, s*7.21), (125.41, 19.27, s*.11)], Y,
               "iron", 1.23, .16, .24, (1, 3))
-        for y in (0., 1.21):
-            m.beam((117.73+y, 26.31-y*1.15, s*1.11),
-                   (116.14+y, 26.31-y*1.15, s*5.23), .51, .51, "seal", .09)
         # Side hatch and deep service seam.
         flank(m, [(82.16, 27.41), (85.41, 32.41), (98.46, 32.41),
                   (104.71, 25.13), (100.61, 15.), (87.5, 15.)], s*13.51, "dark", 2.41, .31)
@@ -810,7 +882,7 @@ def heat_sink(m, x, group):
     def p(y):
         return x, y, .5
     m.tube(p(32.71), p(35.3), 9.58, "seal", steps=24)
-    m.tube(p(34.), p(37.06), 10.17, "dark", 8.1, 12, .17)
+    m.tube(p(34.), p(37.06), 10.17, "dark", 8.24, 12, .17)
     m.tube(p(36.74), p(37.71), 10.15, "iron", 8.31, 12, .21)
     m.tube(p(36.72), p(37.3), 8.31, "iron", 7.96, 24)
     with m.part("buried compressor", group, ao=.82):
@@ -822,10 +894,32 @@ def heat_sink(m, x, group):
                    blade(a+.88, 7.86, 35.41), blade(a+.5, 7.86, 36.29), "iron", True)
         m.tube(p(35.03), p(36.67), 2.63, "dark", steps=16, r2=2.06)
         m.tube(p(36.21), p(36.76), 1.39, "iron", steps=8)
-    for dx in (-6., -3., 0., 3., 6.):
-        q = sqrt(8.12**2-dx**2)
-        m.beam((x+dx-.71, 37.18, .5-q), (x+dx+.71, 37.18, .5+q),
-               1.19, .61, "iron", .16)
+    if group == RIGHT_FAN:
+        # Three swept guards over the forward impeller. The spine clears
+        # the live hub (36.76) and lands on the rim at both ends.
+        m.beam((x-9.36, 37.68, .5), (x+9.36, 37.68, .5), 1.21, 1.12, "iron", .23)
+        for s in (-1, 1):
+            for dx in (-5.41, -.87, 3.67):
+                q = sqrt(8.79**2-(dx+2.39)**2)
+                m.beam((x+dx, 37.88, .5), (x+dx+2.39, 37.63, .5+s*q),
+                       .94, .91, "ink", .17)
+            # Raised diverters lead the air past the command head. Leave
+            # an open throat between them rather than blanking the rotor.
+            def cowl(u, v):
+                return x+u, 38.21+.123*u, .5+s*v
+            plate(m, [cowl(-7.6, 8.16), cowl(4.1, 8.16), cowl(6.73, 10.41),
+                      cowl(-3.44, 10.41)],
+                  Y, "ink", 3.72, .19, .31)
+            plate(m, [cowl(4.32, 8.11), cowl(9.79, 4.11), cowl(11.61, 6.64),
+                      cowl(7.06, 10.41)], Y, "iron", 3.72, .19, .31)
+            plate(m, [add(cowl(u, v), (0., .17, 0.))
+                      for u, v in ((-4.76, 8.53), (3.65, 8.53), (4.34, 9.37), (-3.6, 9.37))],
+                  Y, "team", .42, .09)
+    else:
+        for dx in (-6., -3., 0., 3., 6.):
+            q = sqrt(8.12**2-dx**2)
+            m.beam((x+dx-.71, 37.18, .5-q), (x+dx+.71, 37.18, .5+q),
+                   1.19, .61, "iron", .16)
     for s in (-1, 1):
         for t in (-1, 1):
             screw(m, (x+6.41*t, 37.71, .5+s*6.41), Y, .31)
@@ -887,7 +981,9 @@ def traction(m):
             x, h, w, rake = st
             def point(k, y, z):
                 return (x+dx+k*rake, y, s*z)
-            return (point(0, h-.71, w-5.41), point(.3, h+.67, w-2.43),
+            # Pull the shoulder liner out of the 7.86 dm blade sweep.
+            inset = 4. if 39. < x < 75. else 5.41
+            return (point(0, h-.71, w-inset), point(.3, h+.67, w-2.43),
                     point(.44, h+.31, w+1.41), point(.76, h-2.71, w+3.54),
                     point(1, h-6.41, w+2.97))
         for j in range(len(pts)-1):
@@ -945,21 +1041,20 @@ def loco(m):
 def deckhouse(m):
     """Vertical and horizontal continuations under the segmented shoulder plates."""
     for s in (-1, 1):
-        roof(m, [(29.01, s*7.86), (37.61, s*3.46), (76.61, s*3.46), (82.31, s*8.46),
+        roof(m, [(29.01, s*8.76), (37.61, s*8.51), (76.61, s*8.51), (82.31, s*8.91),
                  (71., s*10.17), (36.91, s*10.17)], 35.4, "dark", 3.6, .17, .41)
         plate(m, [(39.1, 35.88, s*9.76), (72.41, 35.88, s*9.76),
                   (73.28, 31.8, s*13.06), (37.11, 31.8, s*13.06)],
               Y, "iron", .67, .21)
         for x in (46.5, 67.5):
             # Recess the impeller in a shoulder fairing.
-            plate(m, [(x-9.92, 35.76, s*4.41), (x-4.31, 37.87, s*8.07),
-                      (x+4.31, 37.87, s*8.07), (x+9.91, 35.76, s*4.41),
-                      (x+9.91, 35.86, s*10.01), (x-9.91, 35.86, s*10.01)],
+            plate(m, [(x-9.92, 35.76, .5+s*8.26), (x+9.91, 35.76, .5+s*8.26),
+                      (x+9.91, 35.86, .5+s*10.01), (x-9.91, 35.86, .5+s*10.01)],
                   Y, "dark", .84, .19)
-            m.beam((x-5.96, 36.46, s*9.31), (x+5.96, 36.46, s*9.31),
+            m.beam((x-5.96, 36.46, .5+s*9.31), (x+5.96, 36.46, .5+s*9.31),
                    1.64, 1.66, "iron", .36, .21)
             for dx in (-4., 4.):
-                screw(m, (x+dx, 37.31, s*9.31), Y)
+                screw(m, (x+dx, 37.31, .5+s*9.31), Y)
         m.beam((55.13, 36.11, s*7.6), (58.41, 36.11, s*4.79), 1., 1.48, "ink", .21)
         plate(m, [(75., 34.36, s*6.61), (84.21, 36.73, s*3.61),
                   (86.1, 34.02, s*10.47), (77., 31.77, s*11.21)], Y, "ink", 1.61, .27)
@@ -977,18 +1072,6 @@ def deckhouse(m):
                   (26.91, 35.87, s*6.1), (31.13, 33.61, s*8.91),
                   (13.1, 32.11, s*9.49)], Y, "red", 2.73, .21)
         m.beam((16.91, 33.07, s*9.61), (27.41, 34.27, s*9.47), 1.41, 1.78, "team", .33)
-    # Slotted armour over the forward compressor. Only the aft impeller
-    # shows through a circular duct; keep both registered on their own axes.
-    roof(m, [(55.6, -5.31), (60., -9.64), (74.11, -9.64), (79.12, -5.1),
-             (79.12, 5.47), (74.11, 10.), (60., 10.), (55.6, 6.41)],
-         38.14, "dark", 1.41, .26, .36)
-    for s in (-1, 1):
-        roof(m, [(56., .24*s), (56., 5.31*s), (60.41, 9.44*s), (73.8, 9.44*s),
-                 (78.61, 5.16*s), (78.61, .24*s)], 38.51, "ink", .68, .14, .31, (0, 3))
-        for i in range(6):
-            x = 61.+i*2.43
-            m.beam((x, 38.61, s*1.54), (x-.61, 38.61, s*6.67), 1.19, .51, "seal", .11)
-            m.beam((x+.39, 38.87, s*1.79), (x-.22, 38.87, s*6.42), .29, .21, "iron", .07)
     # Cowl around the exhaust. A dark intake behind the chimney.
     roof(m, [(7., -3.), (12.61, -5.54), (15., -4.21), (15., 4.21),
              (12.61, 5.54), (7., 3.)], 34.18, "iron", 2.47, .26)
@@ -1047,12 +1130,14 @@ def export(grid, output, verify=False):
                 x, y, z = p.T
                 if np.any((x > 14) & (x < 106) & (y > 16) & (abs(z) < 11)):
                     raise ValueError("Wagon clips the live ore volume")
-            # Unprojected supports. Coarse and broad layouts use the actual
+            # Registered supports. Coarse and broad layouts use the actual
             # assembled volumes and are verified separately in Rust.
             from scipy.ndimage import distance_transform_edt
+            from rail_review import mounted_bogie
             mounts = {"RailLoco": (31.5, 97.5), "RailWagon": (26.5, 94.5),
                       "RailBorer": (27.5, 87.5), "RailDeck": (17.5, 103.5)}
-            runs = [wheels["position"]/SCALE + [x, 0, 0] for x in mounts[key]]
+            registered = mounted_bogie(wheels, 7 if key == "RailDeck" else 8, registration=True)
+            runs = [registered + [x, 0, 0] for x in mounts[key]]
             if key == "RailDeck":
                 runs.append(p+[60, 0, 0])
             q = np.floor(np.vstack([p, *runs])+[0, 0, nz/2]).astype(np.int32)

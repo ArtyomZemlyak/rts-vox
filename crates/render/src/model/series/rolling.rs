@@ -272,7 +272,9 @@ fn modules(kind: RangeUnitKind, l: Layout, mut visit: impl FnMut(Module)) {
         for x in [rear, front] {
             visit(Module {
                 base: Vec3::new(x, 0., z),
-                mask: 1 | 1 << 11 | 1 << 12,
+                // In Bogie.rsh, REAR/FRONT are fixed journal covers. They
+                // share the wheel projection but never get a drive.
+                mask: 1 | 1 << 1 | 1 << 2 | 1 << 11 | 1 << 12,
                 axle,
             });
         }
@@ -280,18 +282,49 @@ fn modules(kind: RangeUnitKind, l: Layout, mut visit: impl FnMut(Module)) {
 }
 
 impl Module {
+    fn wheel_axis(self, group: u8) -> Option<f32> {
+        match group {
+            1 | 11 if self.axle > 0. => Some(-6.),
+            2 | 12 if self.axle > 0. => Some(6.),
+            _ => None,
+        }
+    }
+
     fn project(self, mut p: Vec3, group: u8) -> Vec3 {
         if self.axle > 0. {
             let k = 1. - RAIL_HEAD_Y / self.axle;
-            // The mount is sampled before projecting to the raised steel.
-            // Beam locations and wheel centres stay pinned to their axles.
             p.y = RAIL_HEAD_Y + p.y * k;
-            if group >= 11 {
-                let axis = if group == 11 { -6. } else { 6. };
+            if let Some(axis) = self.wheel_axis(group) {
                 p.x = axis + (p.x - axis) * k;
             }
         }
         p + self.base
+    }
+
+    /// Coordinates against the native cut grid, in dm. The outer scar
+    /// follows X and Z exactly. Below the solebar its Y already carries
+    /// the rail lift, so cancel that part of the projection for lookup.
+    fn registration(self, p: Vec3, group: u8) -> Vec3 {
+        let mut q = self.project(p, group);
+        if self.axle > 0. && p.y < self.axle {
+            q.y = self.base.y + p.y;
+        }
+        q
+    }
+
+    /// Invert registration on a single axis to split the original RSH1
+    /// triangle. Interpolate UVs and tangent frames before projecting it.
+    fn local_plane(self, axis: usize, group: u8, grid: f32) -> f32 {
+        let d = grid - self.base[axis];
+        if self.axle <= 0. {
+            return d;
+        }
+        let k = 1. - RAIL_HEAD_Y / self.axle;
+        match axis {
+            0 => self.wheel_axis(group).map_or(d, |x| x + (d - x) / k),
+            1 if d > self.axle => (d - RAIL_HEAD_Y) / k,
+            _ => d,
+        }
     }
 
     fn motion(self, group: u8, centre: Vec3) -> Option<(usize, Vec3)> {
@@ -496,7 +529,7 @@ impl Draw {
             let k = 1. - RAIL_HEAD_Y / self.module.axle;
             n.y /= k;
             t.y *= k;
-            if v.group >= 11 {
+            if self.module.wheel_axis(v.group).is_some() {
                 n.x /= k;
                 t.x *= k;
             }
@@ -523,8 +556,9 @@ impl Draw {
             low = low.min(v.p);
             high = high.max(v.p);
         }
-        let a = (low + self.module.base) / c.scale;
-        let b = (high + self.module.base) / c.scale;
+        let group = poly[0].group;
+        let a = self.module.registration(low, group) / c.scale;
+        let b = self.module.registration(high, group) / c.scale;
         if c.chip && !c.touches(a * c.scale, b * c.scale) {
             return;
         }
@@ -534,7 +568,7 @@ impl Draw {
             if mid <= a[axis] + 0.0001 || mid >= b[axis] - 0.0001 {
                 continue;
             }
-            let plane = mid * c.scale - self.module.base[axis];
+            let plane = self.module.local_plane(axis, group, mid * c.scale);
             let mut left = [poly[0]; 12];
             let mut right = left;
             let (mut l, mut r) = (0, 0);
@@ -647,10 +681,23 @@ pub fn pieces(
             (RangeUnitKind::RailDeck, _) => 6.,
             _ => 8.,
         };
-        for p in &mut scars.pos {
-            let h = p[1] + centre.y;
-            if h < stop {
-                p[1] += RAIL_HEAD_Y * (1. - h / stop);
+        // emit_scar_quad gives each bevel its own four vertices. The
+        // solebar is on a cell plane for every pitch. Transform the whole
+        // face together, including endpoints at the change in slope.
+        let k = 1. - RAIL_HEAD_Y / stop;
+        for ((quad, normals), tangents) in scars.pos.chunks_exact_mut(4)
+            .zip(scars.nrm.chunks_exact_mut(4))
+            .zip(scars.tan.chunks_exact_mut(4))
+        {
+            if quad.iter().any(|p| p[1] + centre.y < stop) {
+                for ((p, normal), tangent) in quad.iter_mut().zip(normals).zip(tangents) {
+                    let h = p[1] + centre.y;
+                    p[1] += RAIL_HEAD_Y * (1. - h / stop).max(0.);
+                    let n = Vec3::new(normal[0], normal[1] / k, normal[2]).normalize();
+                    let t = Vec3::new(tangent[0], tangent[1] * k, tangent[2]).normalize();
+                    *normal = n.to_array();
+                    *tangent = t.extend(tangent[3]).to_array();
+                }
             }
         }
         Some(cut)
@@ -658,6 +705,9 @@ pub fn pieces(
     let mut remap = Vec::<u32>::new();
     modules(kind, l, |module| {
         let asset = shell((module.axle == 0.).then_some(kind));
+        let touches = |c: &Cut<'_>, group, lo, hi| {
+            c.touches(module.registration(lo, group), module.registration(hi, group))
+        };
         remap.clear();
         let mut frames = [0usize; 13];
         // A cut freezes the affected drive in its native pose. Never split
@@ -666,7 +716,7 @@ pub fn pieces(
         if moving {
             if let Some(c) = &cut {
                 for patch in &asset.patches {
-                    if patch.group >= 8 && c.touches(patch.lo + module.base, patch.hi + module.base)
+                    if patch.group >= 8 && touches(c, patch.group, patch.lo, patch.hi)
                     {
                         locked |= 1 << patch.group;
                     }
@@ -680,7 +730,7 @@ pub fn pieces(
             }
             let crossing = cut
                 .as_ref()
-                .filter(|c| c.touches(patch.lo + module.base, patch.hi + module.base));
+                .filter(|c| touches(c, group, patch.lo, patch.hi));
             if crossing.is_none() && cut.as_ref().is_some_and(|c| c.chip) {
                 continue;
             }
@@ -706,7 +756,7 @@ pub fn pieces(
             for &f in &asset.tris[patch.first..patch.end] {
                 if let Some(c) = crossing {
                     let [a, b, d] = f.map(|i| asset.v[i].p);
-                    if c.touches(a.min(b).min(d) + module.base, a.max(b).max(d) + module.base) {
+                    if touches(c, group, a.min(b).min(d), a.max(b).max(d)) {
                         draw.sliced(&f.map(|i| asset.v[i]), c, buf);
                         continue;
                     }
@@ -787,7 +837,7 @@ mod tests {
                     p.cmple(high + Vec3::splat(0.001)).all(),
                     "{kind:?} {p:?} exceeds {high:?}"
                 );
-                let q = ((v.p + m.base) / f32::from(l.scale)).floor().as_ivec3();
+                let q = (m.registration(v.p, v.group) / f32::from(l.scale)).floor().as_ivec3();
                 assert!(owner(&b, q).is_some(), "{kind:?} unregistered {q:?}");
             }
         });
@@ -849,6 +899,110 @@ mod tests {
                 s >= 0. && t >= 0. && s + t <= 1.
             })
         })
+    }
+
+    #[test]
+    fn rail_shell_journals_stay_round_and_fixed_at_each_mount() {
+        let bogie = shell(None);
+        for (axle, drive) in [(8., WHEEL), (7., LOW_WHEEL), (6., WIDE_WHEEL)] {
+            let m = Module {
+                base: Vec3::new(31.5, 0., 18.),
+                mask: u16::MAX,
+                axle,
+            };
+            let k = 1. - RAIL_HEAD_Y / axle;
+            for (fixed, rolling) in [(1, 11), (2, 12)] {
+                assert!(m.motion(fixed, Vec3::ZERO).is_none());
+                let (tag, pivot) = m.motion(rolling, Vec3::ZERO).unwrap();
+                assert_eq!(tag, drive);
+                for side in [-1., 1.] {
+                    let mut lo = Vec2::splat(f32::INFINITY);
+                    let mut hi = Vec2::splat(f32::NEG_INFINITY);
+                    let mut count = 0;
+                    for v in bogie.v.iter().filter(|v| {
+                        v.group == fixed && (v.p.z - side * 14.2).abs() < 0.001
+                    }) {
+                        let xy = m.project(v.p, fixed).truncate();
+                        lo = lo.min(xy);
+                        hi = hi.max(xy);
+                        count += 1;
+                    }
+                    assert!(count >= 16, "missing journal in Bogie.rsh");
+                    let diameter = hi - lo;
+                    assert!((diameter.x / diameter.y - 1.).abs() < 0.0001);
+                    assert!((diameter.x - 4.62 * k).abs() < 0.001);
+                    assert!(((hi + lo) * 0.5).distance(pivot.truncate()) < 0.001);
+                }
+                // Wheels and bearings agree on every boundary plane in
+                // their rest pose. A hit freezes the affected drive there.
+                for group in [fixed, rolling] {
+                    for v in bogie.v.iter().filter(|v| v.group == group) {
+                        let q = m.registration(v.p, group);
+                        for i in 0..3 {
+                            assert!((m.local_plane(i, group, q[i]) - v.p[i]).abs() < 0.0001);
+                        }
+                        let mut at = q;
+                        at.y += RAIL_HEAD_Y * (1. - q.y / axle).max(0.);
+                        assert!(at.distance(m.project(v.p, group)) < 0.0001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rail_shell_wheel_cut_meets_both_caps_at_the_mounted_plane() {
+        let body = voxel::unit::rail_loco();
+        // The rear wheel is centred at x=25.5. Removing x>=27 through
+        // its tread used to put the shell edge at 26.625 and cap at 27.
+        let mask = |[x, y, _]: Cell| (27..=29).contains(&x) && y < 7;
+        let mut removed = Vec::new();
+        for z in 0..body.vol.nz {
+            for y in 0..7 {
+                for x in 27..=29 {
+                    if body.vol.get(x, y, z.into()) {
+                        removed.push([x as u8, y as u8, z]);
+                    }
+                }
+            }
+        }
+        let intact = pieces(
+            RailLoco, &body, [0.; 3], TINT, State::Intact { moving: true }, |_| true, |_| 0.,
+        ).unwrap();
+        let hull = pieces(
+            RailLoco, &body, [0.; 3], TINT, State::Struck, |p| !mask(p), |_| 0.,
+        ).unwrap();
+        let chip = pieces(
+            RailLoco, &body, [0.; 3], TINT, State::Chip(&removed), mask, |_| 0.,
+        ).unwrap();
+        assert!(chip.iter().all(|part| part.motion.is_none()));
+        assert!(hull.iter().any(|part| part.motion == Some(WHEEL) && part.offset.x > 90.));
+        assert!(!hull.iter().any(|part| part.motion == Some(WHEEL)
+            && (part.offset.x - 25.5).abs() < 0.001));
+        for parts in [&hull, &chip] {
+            let mut rim = false;
+            let mut cap = false;
+            for part in parts {
+                for (i, pos) in part.buf.pos.iter().enumerate() {
+                    let p = Vec3::from(*pos) + part.offset;
+                    if (p.x - 27.).abs() < 0.001 && (27.0..=29.0).contains(&p.z) {
+                        if part.surface == Surface::Cut {
+                            cap |= (p.y - RAIL_HEAD_Y).abs() < 0.001;
+                        } else {
+                            rim |= (2.2..2.65).contains(&p.y);
+                        }
+                    }
+                    let n = Vec3::from(part.buf.nrm[i]);
+                    let [x, y, z, hand] = part.buf.tan[i];
+                    let t = Vec3::new(x, y, z);
+                    assert!(n.is_normalized() && t.is_normalized());
+                    assert!(n.dot(t).abs() < 0.001 && hand.abs() == 1.);
+                }
+            }
+            assert!(rim && cap, "wheel rim and torn lip must share x=27");
+        }
+        let total = area(&intact);
+        assert!((area(&hull) + area(&chip) - total).abs() < total * 0.0001);
     }
 
     #[test]
