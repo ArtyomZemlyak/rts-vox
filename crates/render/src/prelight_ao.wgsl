@@ -67,10 +67,43 @@ fn view_pos_from_depth(uv: vec2<f32>, d: f32) -> vec3<f32> {
     return p.xyz / p.w;
 }
 
-fn sample_depth_full(uv: vec2<f32>, full_dims: vec2<i32>) -> f32 {
+fn depth_texel(uv: vec2<f32>, full_dims: vec2<i32>) -> vec2<i32> {
     let hi = max(full_dims - vec2<i32>(1), vec2<i32>(0));
-    let p = clamp(vec2<i32>(floor(uv * vec2<f32>(full_dims))), vec2<i32>(0), hi);
-    return textureLoad(depth_tex, p, 0);
+    return clamp(vec2<i32>(floor(uv * vec2<f32>(full_dims))), vec2<i32>(0), hi);
+}
+
+fn sample_depth_full(uv: vec2<f32>, full_dims: vec2<i32>) -> f32 {
+    return textureLoad(depth_tex, depth_texel(uv, full_dims), 0);
+}
+
+// Use the ray through the texel that supplied Z. The nominal slice
+// direction can differ by almost 45 degrees on the first ring.
+fn horizon_delta(uv: vec2<f32>, full_dims: vec2<i32>, view_pos: vec3<f32>) -> vec3<f32> {
+    let texel = depth_texel(uv, full_dims);
+    let z = textureLoad(depth_tex, texel, 0);
+    if z <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let center = (vec2<f32>(texel) + vec2<f32>(0.5)) / vec2<f32>(full_dims);
+    return view_pos_from_depth(center, z) - view_pos;
+}
+
+// Reject a coplanar tap before comparing against the nominal slice
+// horizon. Allow a small angular tolerance for packed prepass normals.
+fn horizon_cos(delta: vec3<f32>, nv: vec3<f32>, view_dir: vec3<f32>,
+               falloff_mul: f32, falloff_add: f32, quant: f32) -> f32 {
+    let dlen = length(delta);
+    // After Rgb10a2 unpack the worst tangent error is sqrt(3)/1023.
+    // Fade near the tangent, where even a sub-degree deviation of the
+    // shading normal could turn a rounded texel into an opaque horizon.
+    let height = dot(nv, delta) - quant;
+    if dlen <= 0.05 || height <= 0.002 * dlen {
+        return -1.0;
+    }
+    let falloff = clamp(dlen * falloff_mul + falloff_add, 0.0, 1.0);
+    let h_cos = clamp(dot(delta / dlen, view_dir), -1.0, 1.0);
+    let gate = smoothstep(0.002 * dlen, 0.0175 * dlen, height);
+    return mix(-1.0, h_cos, falloff * gate);
 }
 
 fn integrate_arc(h: f32, n: f32) -> f32 {
@@ -171,6 +204,9 @@ fn main(
 
     var raw_out = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     var zn_meta = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    var eye_slope = vec2<f32>(0.0);
+    let ortho = cfg.clip_from_view[3][3] > 0.5;
+    let span_z = select(0.0, abs(cfg.view_from_clip[2][2]), ortho);
 
     if in_bounds {
         let d0 = textureLoad(depth_tex, p, 0);
@@ -182,7 +218,11 @@ fn main(
             let nw = safe_normalize(textureLoad(normal_tex, p, 0).xyz * 2.0 - vec3<f32>(1.0));
             let nv = safe_normalize((cfg.view_from_world * vec4<f32>(nw, 0.0)).xyz);
 
-            let is_ortho = cfg.clip_from_view[3][3] > 0.5;
+            let is_ortho = ortho;
+            if !is_ortho {
+                eye_slope = view_pos.xy / min(view_pos.z, -1e-6);
+            }
+            let quant = max(span_z, abs(view_pos.z)) * 1.192093e-7 * abs(nv.z);
             let view_dir = select(safe_normalize(-view_pos), vec3<f32>(0.0, 0.0, 1.0), is_ortho);
 
             // Branch cleanly on ortho vs perspective so radius scales smoothly from
@@ -245,33 +285,15 @@ fn main(
                         // +slice_dir side (full-res depth avoids reverse-Z MAX Hi-Z halo bias)
                         let uv_p = uv + duv;
                         if all(uv_p >= vec2<f32>(0.0)) && all(uv_p <= vec2<f32>(1.0)) {
-                            let dp = sample_depth_full(uv_p, full_dims);
-                            if dp > 0.0 {
-                                let delta = view_pos_from_depth(uv_p, dp) - view_pos;
-                                let dlen = length(delta);
-                                if dlen > 0.05 {
-                                    let falloff = clamp(dlen * falloff_mul + falloff_add, 0.0, 1.0);
-                                    let h_cos = clamp(dot(delta / dlen, view_dir), -1.0, 1.0);
-                                    let weighted = mix(-1.0, h_cos, falloff);
-                                    max_cos_pos = max(max_cos_pos, weighted);
-                                }
-                            }
+                            let delta = horizon_delta(uv_p, full_dims, view_pos);
+                            max_cos_pos = max(max_cos_pos, horizon_cos(delta, nv, view_dir, falloff_mul, falloff_add, quant));
                         }
 
                         // -slice_dir side
                         let uv_m = uv - duv;
                         if all(uv_m >= vec2<f32>(0.0)) && all(uv_m <= vec2<f32>(1.0)) {
-                            let dm = sample_depth_full(uv_m, full_dims);
-                            if dm > 0.0 {
-                                let delta = view_pos_from_depth(uv_m, dm) - view_pos;
-                                let dlen = length(delta);
-                                if dlen > 0.05 {
-                                    let falloff = clamp(dlen * falloff_mul + falloff_add, 0.0, 1.0);
-                                    let h_cos = clamp(dot(delta / dlen, view_dir), -1.0, 1.0);
-                                    let weighted = mix(-1.0, h_cos, falloff);
-                                    max_cos_neg = max(max_cos_neg, weighted);
-                                }
-                            }
+                            let delta = horizon_delta(uv_m, full_dims, view_pos);
+                            max_cos_neg = max(max_cos_neg, horizon_cos(delta, nv, view_dir, falloff_mul, falloff_add, quant));
                         }
                     }
 
@@ -334,7 +356,13 @@ fn main(
     }
     let lx = i32(lid.x);
     let ly = i32(lid.y);
-    let depth_tol = max(0.35, abs(zn_meta.x) * 0.012);
+    // World footprint of a texel in the view plane. In an orthographic
+    // view an eye translation must not soften or darken a ledge.
+    let scale_xy = vec2<f32>(2.0, -2.0) / vec2<f32>(full_dims)
+        / vec2<f32>(cfg.clip_from_view[0][0], cfg.clip_from_view[1][1]);
+    let pitch = abs(scale_xy.y) * select(abs(zn_meta.x), 1.0, ortho);
+    let depth_tol = clamp(0.5 * pitch, 0.03, 0.35);
+    let z_error = max(span_z, abs(zn_meta.x)) * 1.192093e-7;
 
     var ao_sum = raw_out.z * 1.5;
     var sh_sum = raw_out.w * 1.5;
@@ -354,7 +382,16 @@ fn main(
             let nidx = u32(ny * 8 + nx);
             let n_zn = tile_zn[nidx];
             if dot(n_zn.yzw, n_zn.yzw) > 0.25 {
-                let w_d = 1.0 - smoothstep(0.0, depth_tol, abs(zn_meta.x - n_zn.x));
+                // Use the separation of the two tangent planes, not Z.
+                // A very steep face can span several dm per pixel. The
+                // second term accounts for perspective ray divergence.
+                let dz = n_zn.x - zn_meta.x;
+                let step_xy = scale_xy * vec2<f32>(offsets[k]);
+                let xy = step_xy * select(-n_zn.x, 1.0, ortho) + eye_slope * dz;
+                let delta = vec3<f32>(xy, dz);
+                let gap = max(abs(dot(zn_meta.yzw, delta)), abs(dot(n_zn.yzw, delta)));
+                let eps = 0.002 * length(delta) + z_error;
+                let w_d = 1.0 - smoothstep(eps, eps + depth_tol, gap);
                 let w_n = smoothstep(0.75, 0.96, max(0.0, dot(zn_meta.yzw, n_zn.yzw)));
                 let w = w_d * w_n;
                 if w > 1e-4 {

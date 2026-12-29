@@ -1242,6 +1242,82 @@ mod tests {
     }
 
     #[test]
+    fn xegtao_reconstructs_the_ray_at_the_loaded_depth_texel_on_a_slope() {
+        // Reverse-Z is loaded, never filtered. An off-axis tap at +1.54
+        // selects the texel at +2. Its depth came from the centre ray.
+        let src = include_str!("../prelight_ao.wgsl");
+        assert!(src.contains("view_pos_from_depth(center, z) - view_pos"));
+        assert!(src.contains("height <= 0.002 * dlen"));
+        assert_eq!(src.matches("horizon_delta(uv_").count(), 2);
+        assert_eq!(src.matches("horizon_cos(delta, nv,").count(), 2);
+        let tap = 1.54_f32;
+        let loaded = tap.round();
+        for sign in [-1., 1.] {
+            let n = Vec3::new(-sign * 0.6, 0., 0.8);
+            // Match the Rgb10a2Unorm normal prepass, including the
+            // nonzero bin on an axis perpendicular to the plane.
+            let encoded = ((n * 0.5 + Vec3::splat(0.5)) * 1023.).round();
+            let packed = (encoded * (2. / 1023.) - Vec3::ONE).normalize();
+            let blocks = |d: Vec3| d.length() > 0.05 && packed.dot(d) > 0.002 * d.length();
+            for perspective in [false, true] {
+                let depth = 120.0_f32;
+                // Plane equation relative to the receiver at (0, 0, -depth).
+                let rise = -n.x / n.z * sign * loaded;
+                let scale = if perspective { depth / (depth + rise) } else { 1. };
+                let delta = |x: f32| Vec3::new(sign * x * scale, 0., rise * scale);
+                assert!(blocks(delta(tap)), "the mismatched ray invents a lip");
+                assert!(!blocks(delta(loaded)), "an open slope must see the sky");
+                assert!(blocks(delta(loaded) + Vec3::Z), "a real step still occludes");
+                assert!(!blocks(Vec3::ZERO), "a missing depth is neutral");
+            }
+        }
+    }
+
+    #[test]
+    fn xegtao_tangent_filter_keeps_steep_faces_and_splits_steps_at_every_zoom() {
+        let src = include_str!("../prelight_ao.wgsl");
+        assert!(src.contains("let gap = max(abs(dot(zn_meta.yzw, delta)), abs(dot(n_zn.yzw, delta)))"));
+        assert!(!src.contains("abs(zn_meta.x) * 0.012"));
+        let smooth = |q: f32| {
+            let t = q.clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let horizon = |n: Vec3, d: Vec3| smooth((n.dot(d) / d.length() - 0.002) / 0.0155);
+        for degrees in [0_f32, 45., 75., 80.] {
+            let (sn, cs) = degrees.to_radians().sin_cos();
+            let n = Vec3::new(0., sn, cs);
+            let encoded = ((n * 0.5 + Vec3::splat(0.5)) * 1023.).round();
+            let packed = (encoded * (2. / 1023.) - Vec3::ONE).normalize();
+            // A snapped side tap lies across the slope, even when its nominal
+            // slice points uphill. Also perturb beyond one 10-bit bin.
+            assert_eq!(horizon(packed, Vec3::X), 0.);
+            assert!(horizon((n + Vec3::X * 0.005).normalize(), Vec3::X) < 0.11);
+            assert!(horizon(packed, Vec3::X + Vec3::Z) > 0.99);
+
+            for depth in [80_f32, 8000.] {
+                for perspective in [false, true] {
+                    let px = 2. / 1080.;
+                    let pitch = if perspective { px * depth } else { 1. };
+                    let tilt = if perspective { 0.15 } else { 0. };
+                    let dz = -sn * pitch / (cs + sn * (tilt - if perspective { px } else { 0. }));
+                    let delta = |z: f32| {
+                        let y = if perspective { px * (depth - z) } else { 1. };
+                        Vec3::new(0., y + tilt * z, z)
+                    };
+                    let weight = |d: Vec3| {
+                        let gap = packed.dot(d).abs().max(n.dot(d).abs());
+                        let eps = 0.002 * d.length() + depth * f32::EPSILON;
+                        1. - smooth((gap - eps) / (0.5 * pitch).clamp(0.03, 0.35))
+                    };
+                    assert!(weight(delta(dz)) > 0.999);
+                    assert_eq!(weight(delta(dz + 6.)), 0.);
+                    assert_eq!(weight(delta(dz - 20.)), 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn xegtao_horizon_integral_and_octahedral_bent_normal_are_exact_and_nan_free() {
         let half_pi = std::f32::consts::FRAC_PI_2;
         let integrate_arc = |h: f32, n: f32| (-((2.0 * h - n).cos()) + n.cos() + 2.0 * h * n.sin()) * 0.25;
