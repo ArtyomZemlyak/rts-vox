@@ -312,7 +312,7 @@ impl Route {
                 return None;
             }
             if mark.open {
-                route.open.insert(route.rank(p, mark.cost));
+                route.open.insert(route.queue_key(start.at, p, mark.cost));
             }
         }
         if route.open.is_empty() || !route.seen.contains_key(&start.at) {

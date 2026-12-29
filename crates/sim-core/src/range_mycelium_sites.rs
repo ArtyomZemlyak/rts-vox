@@ -9,6 +9,7 @@ const WIDTH: i32 = MAX_TARGETS.isqrt() as i32;
 pub(super) struct Sites {
     tiles: BTreeMap<Tile, Tile>,
     origin: Cell,
+    compete_for_tips: bool,
 }
 
 impl Sites {
@@ -24,7 +25,7 @@ impl Sites {
         // Group adjacent occupied tiles, also across a tile boundary. No
         // scanning between samples, and no assumptions about authored blocks.
         let mut left: BTreeSet<_> = targets.iter().map(|&p| regions.tile(p)).collect();
-        if left.len() <= FRONTS {
+        if left.len() < 2 {
             return regions;
         }
         let mut stack = Vec::new();
@@ -42,20 +43,21 @@ impl Sites {
                 }
             }
         }
-        // If every area can have its own tip, keep the existing route and
-        // extraction order, including the tie breaks in short old recordings.
-        if components <= FRONTS {
+        // The single physical pickup is shared even with enough growth tips
+        // for every area. Keep scheduling of those tips independent.
+        regions.compete_for_tips = components > FRONTS;
+        if components == 1 {
             regions.tiles.clear();
         }
         regions
     }
 
     pub(super) fn contended(&self) -> bool {
-        !self.tiles.is_empty()
+        self.compete_for_tips
     }
 
     pub(super) fn area(&self, p: Cell) -> Tile {
-        if !self.contended() {
+        if self.tiles.is_empty() {
             return [0; 2];
         }
         let tile = self.tile(p);

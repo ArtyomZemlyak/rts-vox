@@ -39,7 +39,7 @@ impl Route {
             )]),
             open: BTreeSet::new(),
         };
-        route.open.insert(route.rank(start, 0));
+        route.open.insert(route.queue_key(start, start, 0));
         route
     }
 
@@ -67,6 +67,40 @@ impl Route {
         (cost + h, h, key(p))
     }
 
+    // Never change the A* cost. On an unobstructed run both a cardinal and
+    // a diagonal step may make the same progress for the same total cost.
+    // Prefer advancing along the long axis, then taper the transverse rate
+    // towards the collector, instead of spending all diagonals at once.
+    // The start is the existing connected tip throughout the search.
+    pub(super) fn queue_key(&self, start: Cell, p: Cell, cost: u32) -> (u32, u32, Cell) {
+        let rank = self.rank(p, cost);
+        if self.rescue {
+            return rank;
+        }
+        let dx = start[0].abs_diff(self.goal[0]);
+        let dz = start[2].abs_diff(self.goal[2]);
+        let span = dx.max(dz).saturating_sub(1);
+        let side = dx.min(dz);
+        if side == 0 || side >= span {
+            return rank;
+        }
+        let (long, short) = if dx > dz { (0, 2) } else { (2, 0) };
+        let left = p[long].abs_diff(self.goal[long]).saturating_sub(1);
+        let across = p[short].abs_diff(self.goal[short]);
+
+        // At t = remaining / span, aim for side*t - bend*t*(1-t).
+        // A slope in [0,1] permits a monotone digital arc using the same
+        // multiset of edges. Keep all products integral for replay.
+        let d = u64::from(span);
+        let r = u64::from(left.min(span));
+        let bend = u64::from(side.min(span - side));
+        let numerator = r * (u64::from(side) * d - bend * (d - r));
+        let wanted = ((numerator + d * d / 2) / (d * d)) as u32;
+        // Both distances fit in 16 bits, like the validated coordinates.
+        let preference = (left << 16) | across.abs_diff(wanted);
+        (rank.0, preference, rank.2)
+    }
+
     pub(super) fn reached(&self, p: Cell) -> bool {
         if self.rescue {
             p == self.goal
@@ -82,6 +116,7 @@ impl Route {
         budget: &mut u32,
         slots: &Vacancies,
     ) -> bool {
+        let start = net.nodes[self.tip as usize].at;
         while *budget != 0 && self.path.is_empty() {
             *budget -= 1;
             let Some((_, _, k)) = self.open.pop_first() else {
@@ -127,7 +162,7 @@ impl Route {
                         {
                             continue;
                         }
-                        self.open.remove(&self.rank(p, old.cost));
+                        self.open.remove(&self.queue_key(start, p, old.cost));
                     } else if self.seen.len() >= MAX_VISITED {
                         return false;
                     }
@@ -139,7 +174,7 @@ impl Route {
                             open: true,
                         },
                     );
-                    self.open.insert(self.rank(p, next));
+                    self.open.insert(self.queue_key(start, p, next));
                 }
             }
         }
