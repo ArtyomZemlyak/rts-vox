@@ -2261,7 +2261,8 @@ fn main() {
                     panel::hud::refresh_selection_box,
                     (panel::release_keys, frontend::sync, frontend::skin_sync, frontend::readability, construction::sync_visibility, construction::production_hud::refresh, construction::tooltip, spatial_ui::update).chain(),
                     record,
-                    capture,
+                    // Keep the same-generation F3 / section publication current.
+                    capture.after(water::draw),
                     profile::render_context,
                     profile::end,
                 )
@@ -5510,6 +5511,7 @@ fn capture(
     }
     // Emit the same terrain witness for standalone cards and camera routes.
     // The marker must correspond to this screenshot, after any streaming wait.
+    let generation = scene.generation;
     let record_terrain = |index: usize| {
         if std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
             let [x, y, z] = gas.window.origin;
@@ -5523,7 +5525,7 @@ fn capture(
             );
             println!(
                 "WATER_FRAME index={} generation={} regions={} publication={:?}",
-                scene.generation, gas.water_regions.len(), gas.water_publication
+                index, generation, gas.water_regions.len(), gas.water_publication
             );
         }
     };
@@ -5555,6 +5557,7 @@ fn capture(
         } else {
             scene.wait += 1;
             if matches!(scene.wait, 13 | 27) && std::env::var_os("RTS_VOX_WORLD_INSPECT").is_some() {
+                record_terrain(scene.captured);
                 let label=if scene.wait==13 {"01-F3"} else {"02-restored"};
                 commands.spawn(Screenshot::primary_window()).observe(save_to_disk(format!("{dir}/{label}.png")));
                 scene.captured+=1;

@@ -14,6 +14,17 @@ const RAY_SURFACE: &str = include_str!("../ray_surface.wgsl");
 const CUTOUT: u32 = 1 << 31;
 const MAX_SURFACE_BYTES: u64 = (8 * (2 * MAX_SCENE_FACES + MAX_INSTANCES)) as u64;
 
+/// A disabled variant, a terminal compile error, or a compiled variant
+/// without any objects all have a valid stock-water path.
+pub(super) fn pipeline_pending(cache: &PipelineCache, id: Option<CachedRenderPipelineId>) -> bool {
+    id.is_some_and(|id| {
+        matches!(
+            cache.get_render_pipeline_state(id),
+            CachedPipelineState::Queued | CachedPipelineState::Creating(_)
+        )
+    })
+}
+
 pub fn requested() -> bool {
     super::path_lighting::requested()
         || std::env::var_os("RTS_VOX_RT_WATER").is_some_and(|s| s == "1")

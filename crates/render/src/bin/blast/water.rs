@@ -56,6 +56,7 @@ pub struct Cache {
     generation: Option<u64>,
     water_revision: u64,
     has_pending: bool,
+    paused: bool,
     optical: bool,
     switching: bool,
     /// Unvisited chunks present at generation or view change. A moving
@@ -697,8 +698,12 @@ pub fn draw(
             }
         }
     }
+    // During live updates a receipt covers one finite sweep. On entering
+    // pause require a render of the final revision, even on the idle path.
+    let entering_pause = scene.paused && !cache.paused;
+    cache.paused = scene.paused;
     // Fast idle path: zero allocations or ECS churn when water is dormant.
-    if !reset && !switch_optics
+    if !reset && !switch_optics && !entering_pause
         && !section_changed
         && !metric_changed
         && !cache.has_pending
@@ -742,7 +747,11 @@ pub fn draw(
         }
     }
     // Periodic metric-tick updates (modes 6/9) are ordinary refreshes.
-    let restart = reset || switch_optics || section_changed || metric_mode_changed;
+    // A map can start dry and receive its first water later, without a
+    // generation change. Only start from a genuinely empty previous cache,
+    // never just because moving water replaced its previous footprint.
+    let restart = reset || switch_optics || section_changed || metric_mode_changed
+        || (!cache.switching && cache.chunks.is_empty());
     let Cache {
         ref mut chunks,
         ref mut region_chunks,
@@ -784,7 +793,9 @@ pub fn draw(
     if restart {
         first_surface.clear();
         first_surface.extend(pending_scratch.iter().map(|&(p, _)| p));
-    } else if !first_surface.is_empty() {
+    } else if !scene.paused && !first_surface.is_empty() {
+        // In motion, stop after one finite sweep. On pause sample the whole
+        // current queue, including new chunks and revisions of visited ones.
         pending_scratch.retain(|(p, _)| first_surface.contains(p));
     }
     cache.water_revision = rev;
@@ -803,7 +814,7 @@ pub fn draw(
         if let Some(gas) = gas.as_mut() {
             gas.water_regions = default();
             gas.params.world_quality.w = 0.0;
-            gas.water_publication = WaterPublication::Ready;
+            gas.water_publication = WaterPublication::Dry;
         }
         cache.has_pending = false;
         cache.switching = false;
@@ -913,20 +924,25 @@ pub fn draw(
     cache.has_pending = processed < pending_total;
     // Only remaining live dirty chunks of the original set count. Removed
     // chunks (or chunks already at the right version) cannot hold this up.
-    let finished_switch = cache.switching && processed == pending_len;
+    let finished_switch = cache.switching && (processed == pending_len
+        || (!scene.paused && cache.first_surface.is_empty()));
     if finished_switch {
         cache.switching = false;
         cache.first_surface = default();
     }
+    // A manual edit can also arrive after publication. Keep the established
+    // lake visible while it updates, but never certify a partial still.
+    let awaiting_surface = cache.switching || (scene.paused && cache.has_pending);
     if let Some(gas) = gas.as_mut() {
-        if cache.switching {
-            gas.water_publication = WaterPublication::Building(pending_len - processed);
+        if awaiting_surface {
+            gas.water_publication = WaterPublication::Building(pending_total - processed);
         } else if !optical {
-            gas.water_publication = WaterPublication::Ready;
+            gas.water_publication = WaterPublication::Legacy;
         }
     }
     if let Some(gas) = gas.as_mut().filter(|_| optical) {
-        if !dirty_regions.is_empty() {
+        let edited = !dirty_regions.is_empty();
+        if edited {
             let regions = Arc::make_mut(&mut gas.water_regions);
             for region in dirty_regions {
                 let corners = cache
@@ -945,10 +961,14 @@ pub fn draw(
         // surface in one frame instead of sweeping a straight cut across it.
         let wet = !cache.switching && !gas.water_regions.is_empty();
         gas.params.world_quality.w = if wet { 1.0 } else { 0.0 };
-        if !cache.switching {
+        if !awaiting_surface {
             if !wet {
-                gas.water_publication = WaterPublication::Ready;
-            } else if finished_switch || matches!(gas.water_publication, WaterPublication::Ready) {
+                gas.water_publication = WaterPublication::Dry;
+            } else if finished_switch || entering_pause || (scene.paused && edited)
+                || !matches!(gas.water_publication, WaterPublication::Optical(_))
+            {
+                // Isolate a late receipt for an earlier edit. Camera motion,
+                // optical waves and screen effects do not edit these regions.
                 gas.water_publication = WaterPublication::Optical(default());
             }
         }
@@ -1067,6 +1087,7 @@ mod tests {
         {
             let mut scene = app.world_mut().resource_mut::<Scene>();
             scene.out = Some("unused".into()); // deterministic budget, no screenshot system
+            scene.paused = false; // live revisions may never come to rest
             scene.sim.water = Water::new();
             for i in 0..=FRAME_CHUNK_BUDGET {
                 assert!(scene.sim.water.edit_volume(cell(i), true));
@@ -1097,6 +1118,11 @@ mod tests {
         assert!(gas.water_publication.ready_for_capture(0.0));
         assert_eq!(gas.params.world_quality.w, 1.0);
 
+        // A live receipt must not certify the final revision on pause.
+        app.world_mut().resource_mut::<Scene>().paused = true;
+        app.update();
+        assert!(!app.world().resource::<GasInput>().water_publication.ready_for_capture(0.0));
+
         // Inspect F3, then restore optics. The warm Full meshes can be reused,
         // but their old optical receipt must never release a fresh request.
         app.world_mut().resource_mut::<PolygonModels>().0 = false;
@@ -1105,12 +1131,12 @@ mod tests {
             WaterPublication::Building(1)));
         app.update();
         assert!(matches!(app.world().resource::<GasInput>().water_publication,
-            WaterPublication::Ready));
+            WaterPublication::Legacy));
         app.world_mut().resource_mut::<PolygonModels>().0 = true;
         app.update();
         let WaterPublication::Optical(late) =
             app.world().resource::<GasInput>().water_publication.clone() else { panic!() };
-        assert!(!late.load(Ordering::Acquire));
+        assert!(!app.world().resource::<GasInput>().water_publication.ready_for_capture(0.0));
         app.world_mut().resource_mut::<Scene>().generation += 1;
         app.update();
         // Remove the sole not-yet-meshed chunk in the new generation.
@@ -1133,6 +1159,35 @@ mod tests {
         assert!(gas.water_regions.is_empty());
         assert_eq!(gas.params.world_quality.w, 0.0);
         assert!(gas.water_publication.ready_for_capture(0.0));
+
+        // Same world, dry to wet. Grow the lake again before its first
+        // sweep finishes, then invalidate a pending receipt with a small edit.
+        assert!(matches!(gas.water_publication, WaterPublication::Dry));
+        app.world_mut().resource_mut::<Scene>().paused = true;
+        for start in [0, FRAME_CHUNK_BUDGET + 1] {
+            {
+                let mut scene = app.world_mut().resource_mut::<Scene>();
+                for i in start..start + FRAME_CHUNK_BUDGET + 1 {
+                    let x = 4 + i as u32 / 12 * MESH_SIDE;
+                    let z = 4 + i as u32 % 12 * MESH_SIDE;
+                    assert!(scene.sim.water.edit_volume([x, 20, z], true));
+                }
+            }
+            app.update();
+            let gas = app.world().resource::<GasInput>();
+            assert!(matches!(gas.water_publication, WaterPublication::Building(_)));
+            assert_eq!(gas.params.world_quality.w, 0.0);
+        }
+        app.update();
+        let WaterPublication::Optical(old) =
+            app.world().resource::<GasInput>().water_publication.clone() else { panic!() };
+        assert!(app.world_mut().resource_mut::<Scene>().sim.water
+            .edit_volume([5, 20, 4], true));
+        app.update();
+        old.store(true, Ordering::Release);
+        let gas = app.world().resource::<GasInput>();
+        assert_eq!(gas.params.world_quality.w, 1.0);
+        assert!(!gas.water_publication.ready_for_capture(0.0));
     }
 
     #[test]

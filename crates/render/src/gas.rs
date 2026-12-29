@@ -323,7 +323,8 @@ pub struct FringeLight {
 #[derive(Clone, Debug, Default)]
 pub enum WaterPublication {
     #[default]
-    Ready,
+    Dry,
+    Legacy,
     Building(usize),
     Optical(Arc<AtomicBool>),
 }
@@ -331,7 +332,7 @@ pub enum WaterPublication {
 impl WaterPublication {
     pub fn ready_for_capture(&self, look_y: f32) -> bool {
         match self {
-            Self::Ready => true,
+            Self::Dry | Self::Legacy => true,
             Self::Building(_) => false,
             // Match draw_water: the diagnostic view intentionally omits optics.
             Self::Optical(receipt) => look_y as u32 != 0 || receipt.load(Ordering::Acquire),
@@ -5089,7 +5090,11 @@ fn draw_water(
     // Depth and colour were both encoded for this extracted publication.
     // Later screenshots are ordered by the same queue. No CPU/GPU fence.
     if let WaterPublication::Optical(receipt) = &input.water_publication {
-        receipt.store(true, Ordering::Release);
+        // A temporary fallback keeps interactive frames moving, but
+        // must not release the first still while the requested variant builds.
+        if !water_rays::pipeline_pending(&cache, id.ray_water) {
+            receipt.store(true, Ordering::Release);
+        }
     }
 }
 
