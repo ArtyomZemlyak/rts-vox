@@ -44,13 +44,25 @@ impl Route {
     }
 
     pub(super) fn rank(&self, p: Cell, cost: u32) -> (u32, u32, Cell) {
-        // Nearest contact can be one cardinal step and one elevation
-        // below or above the nominal surface. This is a lower bound.
         let h = if self.rescue {
             distance(p, self.goal)
         } else {
+            // Distance to the *set* accepted by contact(), ignoring obstacles.
+            // Subtracting a fixed step and climb leaves all shortest prefixes
+            // on flat ground cheaper than the goal. A* then floods the entire
+            // shortest-path corridor before considering a single contact.
             let [x, y, z] = self.goal;
-            distance(p, [x, y + 1, z]).saturating_sub(14)
+            let dx = p[0].abs_diff(x);
+            let dz = p[2].abs_diff(z);
+            let (major, minor) = (dx.max(dz), dx.min(dz));
+            let horizontal = if major == 0 {
+                10 // Directly above the ore, still need a cardinal neighbour.
+            } else if major == minor {
+                14 * major - 4 // One diagonal becomes a cardinal.
+            } else {
+                10 * (major - 1) + 4 * minor
+            };
+            horizontal + 4 * p[1].abs_diff(y + 1).saturating_sub(1)
         };
         (cost + h, h, key(p))
     }
