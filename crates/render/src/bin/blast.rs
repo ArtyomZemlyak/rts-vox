@@ -678,7 +678,62 @@ fn model_shortcut_toggles_on_pause_and_replaces_then_expires_the_badge() {
     assert_eq!(badges(&mut app), 0);
 }
 
+/// Optional wall-clock landmarks. Only the initial client reports them.
+/// The first captured frame and battle throughput are separate measures.
+#[derive(Clone, Copy)]
+struct StartupClock(Option<std::time::Instant>);
+
+impl StartupClock {
+    fn start() -> Self {
+        Self((std::env::var("RTS_VOX_PROFILE_START").as_deref() == Ok("1"))
+            .then(std::time::Instant::now))
+    }
+
+    fn record(self, name: &str) {
+        if let Some(start) = self.0 {
+            eprintln!("BOOT {name} {:.3}s", start.elapsed().as_secs_f64());
+        }
+    }
+
+    fn observe(self, app: &mut App) {
+        use bevy::ecs::schedule::common_conditions::run_once;
+        if self.0.is_none() {
+            return;
+        }
+        app.add_systems(PreStartup, move || self.record("renderer"))
+            .add_systems(PostStartup, move || self.record("startup"))
+            .add_systems(
+                PostUpdate,
+                (
+                    (move || self.record("survey"))
+                        .after(world_quality::publish)
+                        .before(range_probe::synchronize)
+                        .run_if(run_once),
+                    (move || self.record("probe"))
+                        .after(range_clouds::synchronize)
+                        .before(world_bindings::publish)
+                        .run_if(run_once),
+                    (move || self.record("models"))
+                        .after(world_bindings::publish)
+                        .before(range_landscape::publish)
+                        .run_if(run_once),
+                    (move || self.record("landscape"))
+                        .after(range_scrub::publish)
+                        .before(world_bindings::animate)
+                        .run_if(run_once),
+                ),
+            )
+            .add_systems(Last, move |mut round: Local<u32>| {
+                if *round < 4 {
+                    *round += 1;
+                    self.record(&format!("update-{}", *round));
+                }
+            });
+    }
+}
+
 fn main() {
+    let boot = StartupClock::start();
     let mut mood = render::world_light::Mood::default();
     let mut fps_limit = 200u32;
     let mut surround_enabled = true;
@@ -1319,6 +1374,7 @@ fn main() {
     }
     // The save carries its own layout and state. It starts running; R
     // restarts its layout from scratch.
+    boot.record("layout");
     let loaded = load_file.as_deref().map(|file| {
         assert!(
             layout_file.is_none()
@@ -1332,7 +1388,9 @@ fn main() {
         );
         let sim = read_snapshot(file, weapon_config(energy, anni, power, delivery))
             .expect("--load snapshot");
-        if all_frames && out.is_some() && std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
+        // Hash the authoritative save here, before any presentation replica
+        // exists. Paused checkpoint views need the same proof as active film.
+        if out.is_some() && std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
             println!("REPLAY_STATE start tick={} hash={:016x}", sim.tick, sim.state_hash());
         }
         layout = sim.layout.clone();
@@ -1487,6 +1545,7 @@ fn main() {
         eprintln!("Cannot load --ground-survey: {message}");
         std::process::exit(2)
     });
+    boot.record("recipe");
     let mut sim = match loaded {
         Some(sim) => sim,
         None => range_sim(
@@ -1500,12 +1559,14 @@ fn main() {
             std::process::exit(2);
         }),
     };
+    boot.record("simulation");
     let polygon_models = std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels");
     let studio_maps = if polygon_models || requested_pack.is_some() {
         model_atlas::StudioMaps::scene(&sim, requested_pack)
     } else {
         model_atlas::StudioMaps::default()
     };
+    boot.record("atlas");
     let preloaded_faction = PreloadedFactionPbr(
         std::thread::Builder::new()
             .name("faction-pbr".into())
@@ -1688,14 +1749,21 @@ fn main() {
     gas.timings
         .enabled
         .store(profile_output.is_some(), Ordering::Relaxed);
+    boot.record("commands");
     let (replica_sim, world_recipes) = std::thread::scope(|scope| {
         let replica = scope.spawn(|| {
-            sim.build_replica()
-                .expect("initial client replica simulation")
+            let copy = sim.build_replica().expect("initial client replica simulation");
+            boot.record("replica");
+            copy
         });
-        let recipes = scope.spawn(|| world_bindings::Recipes::load(world_kit, &sim));
+        let recipes = scope.spawn(|| {
+            let recipes = world_bindings::Recipes::load(world_kit, &sim);
+            boot.record("kit");
+            recipes
+        });
         fill_terrain(&sim, &mut gas);
         gas.ground_detail.observe_sim(&sim, 0);
+        boot.record("terrain");
         (
             replica.join().expect("client replica worker"),
             recipes.join().expect("world recipes worker"),
@@ -1708,6 +1776,7 @@ fn main() {
             replica_sim.world.bit_bytes()
         );
     }
+    boot.record("scene");
     let lighting = mood.apply(look::scene(), &mut gas.params);
     look::override_scene(Some(lighting));
     if requested_pack.is_some() {
@@ -1808,6 +1877,7 @@ fn main() {
         };
         app.insert_resource(probe);
     }
+    boot.record("plugins");
     let sim_worker_client = sim_worker::SimWorkerClient::spawn(sim, 0);
     let sim = replica_sim;
     app.insert_resource(ClearColor(Color::srgb(0.12, 0.15, 0.19)))
@@ -2103,6 +2173,8 @@ fn main() {
             reflectors::publish.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );
     }
+    boot.observe(&mut app);
+    boot.record("launch");
     app.run();
 }
 #[derive(Default)]
@@ -5219,21 +5291,26 @@ fn capture(
             scene.wait = 0;
         }
     }
+    // Emit the same terrain witness for standalone cards and camera routes.
+    // The marker must correspond to this screenshot, after any streaming wait.
+    let record_terrain = |index: usize| {
+        if std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
+            let [x, y, z] = gas.window.origin;
+            println!(
+                "TERRAIN_FRAME index={} origin={x},{y},{z} high={} ready={} distant={} quality={}",
+                index,
+                gas.window.span(1).end,
+                streaming.at_camera_target(gas.window),
+                gas.params.distant.w,
+                gas.params.world_quality.z,
+            );
+        }
+    };
     if scene.paused && world_bindings::camera_count() > 1 {
         scene.wait += 1;
         if scene.captured < world_bindings::camera_count() {
             if scene.wait as usize >= world_bindings::camera_delay(scene.captured) {
-                if std::env::var("RTS_VOX_CAPTURE_VERIFY_STATE").as_deref() == Ok("1") {
-                    let [x, y, z] = gas.window.origin;
-                    println!(
-                        "TERRAIN_FRAME index={} origin={x},{y},{z} high={} ready={} distant={} quality={}",
-                        scene.captured,
-                        gas.window.span(1).end,
-                        streaming.at_camera_target(gas.window),
-                        gas.params.distant.w,
-                        gas.params.world_quality.z,
-                    );
-                }
+                record_terrain(scene.captured);
                 let path = format!("{dir}/{:04}.png", scene.captured);
                 commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
                 scene.captured += 1;
@@ -5249,6 +5326,7 @@ fn capture(
     // once and give the asynchronous screenshot writer time to finish.
     if scene.paused {
         if scene.captured == 0 {
+            record_terrain(scene.captured);
             commands
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(format!("{dir}/0000.png")));

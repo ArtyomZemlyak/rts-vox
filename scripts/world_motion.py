@@ -15,11 +15,11 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from .world_capture import EXE, ROOT, capture_scene
-    from .range_views import VIEWS, SCENE, LOOKS
+    from .world_capture import EXE, ROOT, capture_scene, control_evidence, path_evidence
+    from .range_views import VIEWS, SCENE, LOOKS, PLAY_VIEWS, CUT_VIEWS
 else:
-    from world_capture import EXE, ROOT, capture_scene
-    from range_views import VIEWS, SCENE, LOOKS
+    from world_capture import EXE, ROOT, capture_scene, control_evidence, path_evidence
+    from range_views import VIEWS, SCENE, LOOKS, PLAY_VIEWS, CUT_VIEWS
 
 
 def track(pose, height, samples, step):
@@ -146,7 +146,55 @@ def fidelity(frame, high):
                 if scale*norm > 1e-6 else None)
 
 
-def main():
+def stopped_metrics(frames):
+    """Include the transition from the last moving pose to its first repeat.
+
+    Compare absolute luma differences both per pixel and after taking signed
+    averages over 4x4 and 16x16 areas. Rapid local noise and coherent pulses
+    need different fixes. No motion compensation is valid in this section.
+    """
+    previous = None
+    samples = []
+
+    def area(delta, edge):
+        h, w = (n // edge for n in delta.shape)
+        cells = delta[:h*edge, :w*edge].reshape(h, edge, w, edge)
+        return float(np.abs(cells.mean(axis=(1, 3))).mean())
+
+    for frame in frames:
+        y = np.asarray(frame, dtype=np.float32)
+        if y.ndim != 2 or min(y.shape) < 16 or not np.isfinite(y).all():
+            raise ValueError("Expected finite 2D luma at least 16x16")
+        if previous is not None:
+            if y.shape != previous.shape:
+                raise ValueError("Different capture sizes")
+            delta = y - previous
+            change = np.abs(delta)
+            samples.append(dict(mean=float(change.mean()), p95=float(np.percentile(change, 95)),
+                                fraction_ge8=float((change >= 8.).mean()),
+                                area4=area(delta, 4), area16=area(delta, 16)))
+        previous = y
+    if not samples:
+        raise ValueError("Stopping requires repeated poses")
+    return dict(pairs=len(samples), first=samples[0],
+                median={k: float(np.median([s[k] for s in samples])) for k in samples[0]},
+                worst={k: max(s[k] for s in samples) for k in samples[0]})
+
+
+def sweep(pose, height, samples, step, hold):
+    moving = track(pose, height, samples, step)
+    last = next(reversed(moving))
+    shutter = {f"h{i:03}": moving[last] for i in range(hold)}
+    return {**moving, **shutter}, list(moving), [last, *shutter]
+
+
+def verified_route(folder, count, paths):
+    log = (folder/"capture.log").read_text(encoding="utf-8", errors="replace")
+    check = path_evidence if paths else control_evidence
+    return check(log, count)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT / "out/proving-ground-v2/motion")
     parser.add_argument("--scene", type=Path, default=SCENE)
@@ -159,20 +207,26 @@ def main():
     parser.add_argument("--step", type=float, default=.25)
     parser.add_argument("--with-reference", action="store_true",
                         help="Also capture the initial frame at twice the width and height")
-    parser.add_argument("--view", choices=VIEWS, default="basin")
+    views = {**CUT_VIEWS, **PLAY_VIEWS, **VIEWS}
+    parser.add_argument("--view", choices=views, default="basin")
+    parser.add_argument("--hold", type=int, choices=range(65), default=0, metavar="0..64",
+                        help="Measure the stationary tail separately, including the first repeat")
+    parser.add_argument("--path-tracing", action="store_true",
+                        help="Require a verified hybrid lighting pass throughout every capture")
     parser.add_argument("--pose", type=float, nargs=8, help="Override the named view for another map")
     parser.add_argument("--aa", nargs="+", choices=("spatial", "temporal"), default=["spatial", "temporal"])
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     out = args.out.resolve()
     scene, exe = (p.resolve(strict=True) for p in (args.scene, args.exe))
     survey = args.survey.resolve(strict=True) if args.survey else None
-    pose = args.pose or VIEWS[args.view][1]
+    pose = args.pose or views[args.view][1]
     w, h = map(int, args.dimensions.split(","))
     if not (320 <= w <= 8192 and 180 <= h <= 8192):
         parser.error("Expected WIDTH,HEIGHT")
-    route = track(pose, h, args.samples, args.step)
+    route, moving, stopped = sweep(pose, h, args.samples, args.step, args.hold)
     report = dict(cameras=route, dimensions=[w,h], step_px=args.step, ortho=pose[6]>0, look=args.look,
-                  zone=args.zone, inputs={p.name: sha256(p.read_bytes()).hexdigest()
+                  zone=args.zone, hold=args.hold, path_tracing=args.path_tracing,
+                  inputs={p.name: sha256(p.read_bytes()).hexdigest()
                                           for p in (scene, exe, survey) if p}, measurements={})
     high = None
     if args.with_reference:
@@ -180,14 +234,25 @@ def main():
             parser.error("Reference would exceed 8192 pixels per axis")
         # Settle the same view for the same 32 frames as the first travel sample.
         capture_scene(scene, exe, out/"reference", args.look, {"first":pose, "hold":pose},
-                      f"{2*w},{2*h}", zone=args.zone, survey=survey, interval=1)
+                      f"{2*w},{2*h}", zone=args.zone, survey=survey, interval=1,
+                      path_tracing=args.path_tracing)
+        if args.hold or args.path_tracing:
+            verified_route(out/"reference", 2, args.path_tracing)
         high = read_luma(out/"reference"/"first.png")
         report["reference"] = dict(aa="spatial", dimensions=[2*w,2*h], grid=sampling_grid(high))
     for aa in dict.fromkeys(args.aa):
         folder = out / aa
         capture_scene(scene, exe, folder, args.look, route, args.dimensions,
-                      zone=args.zone, survey=survey, interval=1, aa=aa)
-        result = metrics(luma(folder, route), args.step, pose[6]>0)
+                      zone=args.zone, survey=survey, interval=1, aa=aa,
+                      path_tracing=args.path_tracing)
+        result = metrics(luma(folder, moving), args.step, pose[6]>0)
+        if args.hold:
+            result["stopped"] = stopped_metrics(luma(folder, stopped))
+        if args.hold or args.path_tracing:
+            proof = verified_route(folder, len(route), args.path_tracing)
+            result["terrain_views"] = len(route)
+            if args.path_tracing:
+                result["path_pass"] = proof
         first = read_luma(folder/"f000.png")
         result["grid"] = sampling_grid(first)
         if high is not None:

@@ -95,11 +95,22 @@ def path_evidence(data, views):
     This proves the selected render path. Per-pixel light coverage is measured
     separately because sky, diagnostic views and failed samples can have none.
     """
+    return _route_evidence(data, views, paths=True)
+
+
+def control_evidence(data, views):
+    """Require the same ready terrain on an untreated motion route."""
+    return _route_evidence(data, views, paths=False)
+
+
+def _route_evidence(data, views, *, paths):
     state = None
     complete = False
     count = 0
     for line in data.splitlines():
-        if line.startswith("PT_LIGHT "):
+        if not paths and line.startswith("PT_LIGHT pass="):
+            raise ValueError("Unexpected path lighting in control")
+        if paths and line.startswith("PT_LIGHT "):
             if line.startswith("PT_LIGHT pass=path_trace+temporal+spatial "):
                 values = dict(re.findall(r"([a-z_]+)=([^ ]+)", line))
                 if (values.get("forward_pbr") != "true"
@@ -117,16 +128,18 @@ def path_evidence(data, views):
             else:
                 state = None  # A pipeline may be compiling during warm-up.
         elif line.startswith("TERRAIN_FRAME "):
-            if (not state or f"index={count}" not in line.split()
+            if ((paths and not state) or f"index={count}" not in line.split()
                     or "ready=true" not in line.split()):
-                raise ValueError(f"Missing path lighting or terrain for view {count}")
+                reason = "path lighting or terrain" if paths else "control terrain"
+                raise ValueError(f"Missing {reason} for view {count}")
             count += 1
         elif line.startswith("CAPTURE complete"):
             complete = line.rstrip() == f"CAPTURE complete: {views} images"
             break
-    if not complete or not state or count != views or count < 1:
-        raise ValueError(f"Expected {views} verified path views, got {count}")
-    return state
+    if not complete or (paths and not state) or count != views or count < 1:
+        kind = "path" if paths else "control"
+        raise ValueError(f"Expected {views} verified {kind} views, got {count}")
+    return state if paths else count
 
 
 def linear_frames(folder, log, count):
@@ -217,6 +230,7 @@ def capture_scene(scene, exe, out, look, route, dimensions, *, hud=False,
         if not (isinstance(interval, int) and 1 <= interval <= 240 and len(route) > 1):
             raise ValueError("A multi-camera route needs an interval in 1..240 frames")
         env["RTS_VOX_WORLD_INTERVAL"] = str(interval)
+        env["RTS_VOX_CAPTURE_VERIFY_STATE"] = "1"
     if route == {"zone": None}:
         env.pop("RTS_VOX_WORLD_CAMERA", None)
     else:

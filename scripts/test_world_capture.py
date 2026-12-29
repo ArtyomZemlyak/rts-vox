@@ -238,6 +238,20 @@ class CaptureTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             capture.path_evidence(live, 1)
 
+    def test_motion_control_requires_ordered_ready_terrain_without_paths(self):
+        log = ("TERRAIN_FRAME index=0 ready=true\nTERRAIN_FRAME index=1 ready=true\n"
+               "CAPTURE complete: 2 images\n")
+        self.assertEqual(capture.control_evidence(log, 2), 2)
+        for broken in ("", log.replace("index=1", "index=0"),
+                       log.replace("ready=true", "ready=false", 1),
+                       log.replace("2 images", "3 images"), "PT_LIGHT pass=path_trace\n" + log):
+            with self.assertRaises(ValueError):
+                capture.control_evidence(broken, 2)
+        with self.assertRaises(ValueError):
+            capture.control_evidence(log, 1)
+        with self.assertRaises(ValueError):
+            capture.path_evidence(log, 2)
+
     def test_path_proof_never_publishes_a_silent_fallback(self):
         from unittest.mock import patch
         out = self.log.parent / "result"
@@ -323,6 +337,7 @@ class CaptureTest(unittest.TestCase):
                 self.assertIn("--paused", cmd)
                 self.assertEqual(cmd[cmd.index("--water-contact")+1], "60,12,64,pair")
                 self.assertEqual(len(env["RTS_VOX_WORLD_CAMERA"].split("|")), 144)
+                self.assertEqual(env["RTS_VOX_CAPTURE_VERIFY_STATE"], "1")
                 log.write_text("CAPTURE complete\nWATER_CONTACT mode=ring pos=[60.5, 12.0, 64.5]")
             run.side_effect = inspect
             with self.assertRaisesRegex(RuntimeError, "No water contact"):

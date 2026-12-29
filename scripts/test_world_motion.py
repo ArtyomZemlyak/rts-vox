@@ -64,3 +64,24 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(pulse["temporal_error"], 18)
         self.assertEqual(pulse["fraction_above_12"], 1)
         self.assertIsNone(pulse["aligned_error"])
+
+    def test_motion_and_stopping_have_distinct_phases(self):
+        for hold in (0, 1, 12):
+            route, moving, stopped = wm.sweep(wm.PLAY_VIEWS["playhome"][1], 720, 16, .5, hold)
+            self.assertEqual(list(route), moving + stopped[1:])
+            self.assertEqual((len(moving), len(stopped)), (16, hold+1))
+            self.assertEqual(stopped[0], moving[-1])
+            self.assertEqual(len(set(route[k] for k in stopped)), 1)
+            self.assertNotEqual(route[moving[-2]], route[stopped[0]])
+
+    def test_stop_separates_coherent_pulses_from_local_grain(self):
+        floor = np.full((33, 35), 48., dtype="f")
+        checker = floor + 8. * (2 * (np.indices(floor.shape).sum(0) % 2) - 1)
+        s = wm.stopped_metrics([floor, checker, checker, checker+2])
+        self.assertEqual(s["pairs"], 3)
+        self.assertEqual(s["first"], dict(mean=8., p95=8., fraction_ge8=1., area4=0., area16=0.))
+        self.assertEqual(s["median"]["mean"], 2.)
+        self.assertEqual(s["worst"]["area16"], 2.)
+        for invalid in ([floor], [floor[:15], floor[:15]], [floor, floor[:-1]], [floor, floor*np.nan]):
+            with self.assertRaises(ValueError):
+                wm.stopped_metrics(invalid)
