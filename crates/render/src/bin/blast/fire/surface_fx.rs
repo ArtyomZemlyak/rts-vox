@@ -248,7 +248,7 @@ impl Effects {
             if waves == params.pressure.len() && rings == params.ripples.len() {
                 break;
             }
-            if !u.status.alive || classify_chassis(u) != ChassisClass::Hover {
+            if !hover_powered(u) || classify_chassis(u) != ChassisClass::Hover {
                 continue;
             }
             let pos = point(u.motion.pos);
@@ -391,6 +391,15 @@ impl Effects {
                 && Vec2::new(e.at.x - surface.x, e.at.z - surface.z).length_squared()
                     <= (width * 0.75).max(4.0).powi(2)
         });
+        if !hover_powered(u) {
+            // An unpowered hull can coast. Use the same four-particle
+            // contact as a wading hull, without radial cushion spray.
+            if has_recent_wake || remaining < 4 || !hull_wake_speed(speed) {
+                return 0;
+            }
+            self.splash(surface, heading * speed.signum(), now, false);
+            return 4;
+        }
         if !has_recent_wake {
             self.timeline.push(
                 Kind::Wake,
@@ -433,10 +442,16 @@ impl Effects {
         now: f32,
         remaining: usize,
     ) -> usize {
+        if !u.status.alive {
+            return 0;
+        }
         let centre = point(u.motion.pos);
         let width = u.body.vol.nz as f32 * u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
         if let Some(surface) = water_below(sim, centre, 2, 12) {
             return self.hover_water(sim, u, surface, width, now, remaining);
+        }
+        if !hover_powered(u) {
+            return 0;
         }
         let Some((floor, _)) = dry_floor(sim, centre, 2, 12) else {
             return 0;
@@ -606,6 +621,34 @@ mod tests {
                 "{kind:?} over water must not emit a dry-ground dust pressure cushion"
             );
 
+            // A real wake must fade on its own timeline. The idle pulse
+            // and the source of fresh spray stop as soon as the engine fails.
+            let speed = sim.units[0].motion.drive.vel;
+            sim.units[0].status.engine = false;
+            sim.units[0].motion.drive.vel = fx::Fx::ZERO;
+            let old_events = fx.timeline.events.len();
+            assert_eq!(fx.hover(&sim, &sim.units[0], 1., 8), 0);
+            assert_eq!(fx.timeline.events.len(), old_events);
+            assert_eq!(fx.particles.len(), emitted);
+            fx.publish_surface(&sim, &mut params, 1.);
+            assert_eq!(params.ripples.iter().filter(|r| r.w > 0.).count(), 1);
+            assert_eq!(params.ripples[0].z, 0.5);
+            fx.publish_surface(&sim, &mut params, 4.);
+            assert_eq!(params.ripples, [Vec4::ZERO; 8]);
+            assert_eq!(params.pressure, [Vec4::ZERO; 8]);
+
+            // A sliding hull still splashes once, without a stationary pulse.
+            let mut drift = Effects::default();
+            sim.units[0].motion.drive.vel = fx::Fx::from_int(-10);
+            assert_eq!(drift.hover(&sim, &sim.units[0], 4., 8), 4);
+            assert_eq!(drift.hover(&sim, &sim.units[0], 4.1, 8), 0);
+            assert_eq!(drift.timeline.events.len(), 1);
+            assert_eq!(drift.timeline.events[0].kind, Kind::Wake);
+            drift.publish_surface(&sim, &mut params, 4.1);
+            assert_eq!(params.ripples.iter().filter(|r| r.w > 0.).count(), 1);
+            sim.units[0].motion.drive.vel = speed;
+            sim.units[0].status.engine = true;
+
             // Moving the same hover unit over dry terrain must restore dry-ground cushion & dust.
             sim.units[0].motion.pos = [
                 fx::Fx::from_int(bx + 16),
@@ -629,6 +672,11 @@ mod tests {
                 "{kind:?} over dry ground must publish a dry cushion pressure slot"
             );
             assert_eq!(dry_params.ripples, [Vec4::ZERO; 8]);
+            sim.units[0].status.engine = false;
+            assert_eq!(dry_fx.hover(&sim, &sim.units[0], 1., 8), 0);
+            dry_fx.publish_surface(&sim, &mut dry_params, 1.);
+            assert_eq!(dry_params.pressure, [Vec4::ZERO; 8]);
+            sim.units[0].status.engine = true;
             sim.units[0].motion.pos = [
                 fx::Fx::from_int(bx),
                 fx::Fx::from_int(by + 4),

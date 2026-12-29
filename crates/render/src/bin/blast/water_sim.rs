@@ -393,6 +393,60 @@ fn unit_in_or_over_water(w: &Water, pos: Vec3, is_hover: bool) -> bool {
     water::has_water_in_column(w, pos, up, down)
 }
 
+/// Keep hull geometry separate from live thrust. A coasting hover still
+/// reaches the same water column and receives only a velocity-driven wake.
+fn unit_wake(
+    u: &sim_core::blast::RangeUnit,
+    water: &Water,
+    r1_min: Vec2,
+    r1_max: Vec2,
+) -> Option<(WaterImpulse, bool)> {
+    use render::gas::ground_detail::{classify_chassis, ChassisClass};
+    let wake_pad = 360.0f32;
+    if !u.status.alive {
+        return None;
+    }
+    let is_hover = classify_chassis(u) == ChassisClass::Hover;
+    let powered = is_hover && fire::hover_powered(u);
+    let speed_dm_s = u.motion.drive.vel.to_f64_lossy() as f32;
+    if !speed_dm_s.is_finite() || (!powered && !fire::hull_wake_speed(speed_dm_s)) {
+        return None;
+    }
+    let pos = Vec3::new(
+        u.motion.pos[0].to_f64_lossy() as f32,
+        u.motion.pos[1].to_f64_lossy() as f32,
+        u.motion.pos[2].to_f64_lossy() as f32,
+    );
+    if pos.x < r1_min.x - wake_pad
+        || pos.x > r1_max.x + wake_pad
+        || pos.z < r1_min.y - wake_pad
+        || pos.z > r1_max.y + wake_pad
+    {
+        return None;
+    }
+    if !unit_in_or_over_water(water, pos, is_hover) {
+        return None;
+    }
+    let xz = Vec2::new(pos.x, pos.z);
+    let heading = Vec2::new(
+        u.pose.x.x.to_f64_lossy() as f32,
+        u.pose.x.z.to_f64_lossy() as f32,
+    )
+    .normalize_or_zero();
+    let vel_xz = heading * speed_dm_s;
+    let scale_dm = u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+    // Radius follows the wetted half beam. Passing the full beam here
+    // used to distribute a single walker across almost the entire cove.
+    let width_dm = (u.body.vol.nz as f32 * scale_dm * 0.5).clamp(4.0, 42.0);
+    let length_dm = (u.body.vol.nx as f32 * scale_dm).clamp(8.0, 96.0);
+    let wake = if powered {
+        pack_hover_wake(xz, vel_xz, width_dm, length_dm, 0.45)
+    } else {
+        pack_kelvin_wake(xz, vel_xz, width_dm, length_dm, 0.74)
+    };
+    Some((wake, is_hover))
+}
+
 /// Collect blast splashes, moving-unit Kelvin V-wakes, camera focus rings, and
 /// toroidal wet masks from authoritative read-only simulation state.
 #[allow(clippy::too_many_arguments)]
@@ -517,11 +571,9 @@ fn collect_water_sim_input(
     let r1_min = Vec2::new(out.ring1.origin[0] as f32, out.ring1.origin[1] as f32) * RING1_CELL_DM;
     let r1_max = r1_min + Vec2::splat(GRID_SIDE as f32 * RING1_CELL_DM);
 
-    use render::gas::ground_detail::{classify_chassis, ChassisClass};
     let mut hover_positions: Vec<Vec2> = Vec::new();
     let mut wake_impulses: Vec<WaterImpulse> = Vec::new();
     if any_ring_wet {
-        let wake_pad = 360.0f32;
         for u in scene
             .sim
             .units
@@ -531,48 +583,11 @@ fn collect_water_sim_input(
             if wake_impulses.len() >= MAX_WAKE_EMITTERS {
                 break;
             }
-            if !u.status.alive {
-                continue;
-            }
-            let is_hover = classify_chassis(u) == ChassisClass::Hover;
-            let speed_dm_s = u.motion.drive.vel.to_f64_lossy() as f32;
-            if !speed_dm_s.is_finite() || (!is_hover && speed_dm_s.abs() < 0.5) {
-                continue;
-            }
-            let pos = Vec3::new(
-                u.motion.pos[0].to_f64_lossy() as f32,
-                u.motion.pos[1].to_f64_lossy() as f32,
-                u.motion.pos[2].to_f64_lossy() as f32,
-            );
-            if pos.x < r1_min.x - wake_pad
-                || pos.x > r1_max.x + wake_pad
-                || pos.z < r1_min.y - wake_pad
-                || pos.z > r1_max.y + wake_pad
-            {
-                continue;
-            }
-            if !unit_in_or_over_water(&scene.sim.water, pos, is_hover) {
-                continue;
-            }
-            let xz = Vec2::new(pos.x, pos.z);
-            if is_hover {
-                hover_positions.push(xz);
-            }
-            let heading = Vec2::new(
-                u.pose.x.x.to_f64_lossy() as f32,
-                u.pose.x.z.to_f64_lossy() as f32,
-            )
-            .normalize_or_zero();
-            let vel_xz = heading * speed_dm_s;
-            let scale_dm = u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
-            // Radius follows the wetted half beam. Passing the full beam here
-            // used to distribute a single walker across almost the entire cove.
-            let width_dm = (u.body.vol.nz as f32 * scale_dm * 0.5).clamp(4.0, 42.0);
-            let length_dm = (u.body.vol.nx as f32 * scale_dm).clamp(8.0, 96.0);
-            if is_hover {
-                wake_impulses.push(pack_hover_wake(xz, vel_xz, width_dm, length_dm, 0.45));
-            } else {
-                wake_impulses.push(pack_kelvin_wake(xz, vel_xz, width_dm, length_dm, 0.74));
+            if let Some((wake, is_hover)) = unit_wake(u, &scene.sim.water, r1_min, r1_max) {
+                if is_hover {
+                    hover_positions.push(Vec2::new(wake.pos_rad.x, wake.pos_rad.y));
+                }
+                wake_impulses.push(wake);
             }
         }
     }
@@ -1396,6 +1411,79 @@ mod tests {
             late_peak < 0.20,
             "outer sponge + drag failed to dissipate late wave energy: {late_peak}"
         );
+    }
+
+    #[test]
+    fn hover_wake_loses_thrust_but_keeps_coasting_hull_impulses() {
+        use fx::Fx;
+        use modding::range::RangeUnitKind;
+        use sim_core::blast::RangeUnit;
+
+        let mut water = Water::new();
+        // Reachable by a hover hull but outside the tracked probe.
+        assert!(water.edit_volume([60, 12, 60], true));
+        let wake = |u: &RangeUnit| unit_wake(u, &water, Vec2::ZERO, Vec2::splat(100.));
+        for kind in [RangeUnitKind::AegisVortexT1, RangeUnitKind::EidolonTank] {
+            let mut u = RangeUnit::of_kind(kind, [60, 20, 60]);
+            u.motion.pos = [60, 20, 60].map(Fx::from_int);
+            u.motion.drive.vel = Fx::ZERO;
+            let (idle, hover) = wake(&u).expect("powered cushion at rest");
+            assert!(hover);
+            assert_eq!(idle.vel_meta.z, 2.);
+            assert_eq!(idle.pos_rad.w, 0.45);
+
+            // Partial damage still leaves a working drive. A missing
+            // transmission and a failed engine each remove the downdraft.
+            let intact = u.mobility;
+            u.mobility.engine = Fx::from_ratio(1, 3);
+            u.mobility.traction = Fx::from_ratio(1, 5);
+            assert_eq!(wake(&u), Some((idle, true)));
+            u.mobility.traction = Fx::ZERO;
+            assert!(wake(&u).is_none());
+            u.mobility = intact;
+            u.mobility.engine = Fx::ZERO;
+            assert!(wake(&u).is_none());
+            u.mobility = intact;
+            u.status.engine = false;
+            assert!(wake(&u).is_none());
+
+            for speed in [-8, 8] {
+                u.motion.drive.vel = Fx::from_int(speed);
+                let (coasting, hover) = wake(&u).expect("coasting over water");
+                assert!(hover);
+                assert_eq!(coasting.pos_rad.truncate(), idle.pos_rad.truncate());
+                assert_eq!(coasting.pos_rad.w, 0.74);
+                assert_eq!(coasting.vel_meta.z, 1.);
+                assert_eq!(coasting.vel_meta.w, idle.vel_meta.w);
+                assert!((coasting.vel_meta.truncate().truncate().length() - 8.).abs() < 1e-4);
+            }
+            u.status.engine = true;
+            assert_eq!(wake(&u).unwrap().0.vel_meta.z, 2.);
+            u.status.alive = false;
+            assert!(wake(&u).is_none());
+        }
+    }
+
+    #[test]
+    fn tracked_wake_remains_velocity_driven_without_engine() {
+        use fx::Fx;
+        use modding::range::RangeUnitKind;
+        use sim_core::blast::RangeUnit;
+
+        let mut water = Water::new();
+        assert!(water.edit_volume([60, 17, 60], true));
+        let mut u = RangeUnit::of_kind(RangeUnitKind::Tank, [60, 20, 60]);
+        u.motion.pos = [60, 20, 60].map(Fx::from_int);
+        let wake = |u: &RangeUnit| unit_wake(u, &water, Vec2::ZERO, Vec2::splat(100.));
+        u.motion.drive.vel = Fx::ZERO;
+        assert!(wake(&u).is_none());
+        u.status.engine = false;
+        u.motion.drive.vel = Fx::from_ratio(49, 100);
+        assert!(wake(&u).is_none());
+        u.motion.drive.vel = Fx::from_ratio(-1, 2);
+        let (imp, hover) = wake(&u).unwrap();
+        assert!(!hover);
+        assert_eq!(imp.vel_meta.z, 1.);
     }
 
     #[test]

@@ -24,6 +24,21 @@ use surface_fx::Motion;
 pub(super) mod timeline;
 use sim_core::blast::battle::Weapon as BattleWeapon;
 use sim_core::blast::thermal::{temperature, Cell as HeatCell};
+// ChassisClass::Hover excludes leg rigs. This is the engine gate in
+// Motion::step_observed_ground / can_drive for these hulls, including
+// the published fractions of connected engine and transmission. Commanded
+// throttle and route state are irrelevant to the cushion at rest.
+pub(super) fn hover_powered(u: &sim_core::blast::RangeUnit) -> bool {
+    u.status.alive
+        && u.status.engine
+        && u.mobility.engine > fx::Fx::ZERO
+        && u.mobility.traction > fx::Fx::ZERO
+}
+
+pub(super) fn hull_wake_speed(speed_dm_s: f32) -> bool {
+    speed_dm_s.is_finite() && speed_dm_s.abs() >= 0.5
+}
+
 const CAP: usize = 2400;
 const BURST_PARTICLES: usize = 57;
 const DEATH_PARTICLES: usize = 41;
