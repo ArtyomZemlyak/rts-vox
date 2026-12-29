@@ -2117,43 +2117,13 @@ fn handle_rail_planner_input(
         }
     }
 
-    // `KeyK` couples two stopped allied trains (either 2 selected trains or selected + nearest within 220 cells, `P0-10`).
+    // `KeyK` couples two stopped allied trains (explicit pair, or nearest compatible nose behind the tail, `P0-10`).
     if coupler && !uncouple {
         if let Some(lead) = selected_train {
-            let mut rear = selected.iter().find_map(|&uid| {
+            let rear = selected.iter().find_map(|&uid| {
                 let tid = scene.sim.consist_of(uid)?;
                 (tid != lead).then_some(tid)
-            });
-            if rear.is_none() {
-                // Find nearest other stopped allied train within 180 cells of lead train's lead unit.
-                let lead_pos = selected
-                    .iter()
-                    .find(|&&uid| scene.sim.consist_of(uid) == Some(lead))
-                    .and_then(|&uid| scene.sim.units.get(uid))
-                    .map(|u| u.motion.pos.map(Fx::to_int_trunc));
-                if let Some(lp) = lead_pos {
-                    let mut best: Option<(i64, u16)> = None;
-                    for (uid, u) in scene.sim.units.iter().enumerate() {
-                        if !u.status.alive || !scene.sim.allied(uid) || !u.kind.rail_car() {
-                            continue;
-                        }
-                        let Some(tid) = scene.sim.consist_of(uid) else {
-                            continue;
-                        };
-                        if tid == lead {
-                            continue;
-                        }
-                        let up = u.motion.pos.map(Fx::to_int_trunc);
-                        let dx = i64::from(up[0] - lp[0]);
-                        let dz = i64::from(up[2] - lp[2]);
-                        let d2 = dx * dx + dz * dz;
-                        if d2 <= 220 * 220 && best.is_none_or(|(bd, _)| d2 < bd) {
-                            best = Some((d2, tid));
-                        }
-                    }
-                    rear = best.map(|(_, tid)| tid);
-                }
-            }
+            }).or_else(|| scene.sim.nearest_rail_partner(lead));
             if let Some(rear_tid) = rear {
                 let out = scene.sim.execute_command(Command::CoupleTrains {
                     lead,

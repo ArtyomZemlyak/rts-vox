@@ -926,8 +926,34 @@ pub struct PublishedRailSection {
     pub has_roof: bool,
 }
 
+/// Position of the next car's nose along the actual route, including
+/// the coupler gap. Derived only for stopped trains, never persisted.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CouplingTarget {
+    edge: u16,
+    dir: i8,
+    lane: u8,
+    s: Fx,
+    room: usize,
+    width: u8,
+    gap: i32,
+}
+
+impl CouplingTarget {
+    pub(super) fn rank(
+        self, edge: u16, dir: i8, lane: u8, s: i32, width: u8, count: usize,
+    ) -> Option<(i32, u8)> {
+        if self.edge != edge || self.dir != dir || width > self.width || count > self.room {
+            return None;
+        }
+        let behind = if dir >= 0 { self.s.to_int_trunc() - s } else { s - self.s.to_int_trunc() };
+        (0..=180 - self.gap).contains(&behind).then_some((behind, lane.abs_diff(self.lane)))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PublishedTrain {
+    pub(super) coupling: Option<CouplingTarget>,
     pub id: u16,
     pub allied: bool,
     pub lanes: u8,
@@ -3148,6 +3174,38 @@ impl RailNetwork {
         Ok(())
     }
 
+    pub(super) fn coupling_target(&self, train: &Train) -> Option<CouplingTarget> {
+        if !train.allied || train.vel != Fx::ZERO
+            || matches!(train.state, TrainState::Derailing | TrainState::DerailSettled)
+        {
+            return None;
+        }
+        let room = usize::from(self.tuning.max_cars_per_train).checked_sub(train.cars.len())?;
+        if room == 0 { return None; }
+        let mut back = train.occupied_length().add(Fx::from_int(self.tuning.coupler_gap_cells));
+        let mut width = MAX_RAIL_LANES;
+        let mut target = None;
+        let head = (train.edge, train.dir, train.lane_offset);
+        for (i, (edge, dir, lane)) in std::iter::once(head)
+            .chain(train.trail.iter().rev().copied()).enumerate()
+        {
+            let track = self.edges.get(usize::from(edge))?.as_ref()?;
+            width = width.min(track.lanes);
+            if target.is_some() { continue; }
+            let start = if i == 0 { train.s } else if dir >= 0 { track.total_len } else { Fx::ZERO };
+            let span = if dir >= 0 { start } else { track.total_len.sub(start) };
+            // At a joint the new car occupies the previous edge.
+            if back < span {
+                let s = if dir >= 0 { start.sub(back) } else { start.add(back) };
+                target = Some((edge, dir, lane, s));
+            } else {
+                back = back.sub(span);
+            }
+        }
+        let (edge, dir, lane, s) = target?;
+        Some(CouplingTarget { edge, dir, lane, s, width, room, gap: self.tuning.coupler_gap_cells })
+    }
+
     /// Couple two stopped friendly consists (`lead_id` + `rear_id`) into one
     /// combined consist (`P0-10`). `rear_id`'s cars append onto `lead_id` (with
     /// `TunnelBorer` kept at nose if `lead_id` had none), and `rear_id` is freed.
@@ -3213,7 +3271,11 @@ impl RailNetwork {
         if new_lanes > edge_lanes {
             return Err("combined consist wider than track");
         }
-        // Check physical proximity (either on the same edge within tail+160 cells, or world distance <= 200 cells).
+        // Explicit two-train shunting across neighbouring tracks remains
+        // legal. Never lift a train off a different level. A long train's
+        // next slot may still be on the previous edge past the switch.
+        let lead = self.trains[usize::from(lead_id)].as_ref().expect("verified lead");
+        let rear = self.trains[usize::from(rear_id)].as_ref().expect("verified rear");
         let close = if lead_edge == rear_edge {
             let tail_s = if lead_dir >= 0 {
                 lead_s.sub(lead_clen)
@@ -3222,21 +3284,25 @@ impl RailNetwork {
             };
             rear_s.sub(tail_s).abs() <= Fx::from_int(180)
                 || rear_s.sub(lead_s).abs() <= Fx::from_int(180)
+        } else if self.coupling_target(lead).is_some_and(|target| {
+            target.rank(rear_edge, rear.dir, rear.lane_offset, rear_s.to_int_trunc(),
+                rear_lanes, rear_cars).is_some()
+        }) {
+            true
         } else if let (Some(lp), Some(rp)) = (
             self.sample_edge_center(lead_edge, lead_s),
             self.sample_edge_center(rear_edge, rear_s),
         ) {
             let dx = i64::from(lp.pos[0].to_int_trunc() - rp.pos[0].to_int_trunc());
             let dz = i64::from(lp.pos[2].to_int_trunc() - rp.pos[2].to_int_trunc());
-            dx * dx + dz * dz <= 220 * 220
+            lp.pos[1].sub(rp.pos[1]).abs() < Fx::from_int(self.tuning.clearance_height_cells)
+                && dx * dx + dz * dz <= 220 * 220
         } else {
             false
         };
         if !close {
             return Err("trains too far apart to couple");
         }
-        let lead = self.trains[usize::from(lead_id)].as_ref().expect("verified lead");
-        let rear = self.trains[usize::from(rear_id)].as_ref().expect("verified rear");
         let extended = lead_clen.add(Fx::from_int(self.tuning.coupler_gap_cells))
             .add(rear.occupied_length());
         let plan = self.joining_lanes(lead, new_lanes, extended, rear_id)
@@ -4218,6 +4284,7 @@ impl RailNetwork {
                 }
             }
             out.trains.push(PublishedTrain {
+                coupling: self.coupling_target(t),
                 id: tid as u16,
                 allied: t.allied,
                 lanes: t.lanes,

@@ -249,6 +249,9 @@ fn rail_staggered_split_can_use_a_clear_siding_ahead_of_a_broad_tail() {
     let lead = r.spawn_rail_train_at(true, 2, 0, nose, 1, &[
         (RangeUnitKind::RailDeck, 2, 2), (RangeUnitKind::RailWagon, 1, 2),
     ]).unwrap();
+    // Disconnected parallel tracks require explicitly selecting both trains.
+    assert_eq!(r.nearest_rail_partner(lead), None);
+    assert_eq!(r.build_replica().unwrap().nearest_rail_partner(lead), None);
     let net = r.rails.as_mut().unwrap();
     net.couple_trains(lead, rear).unwrap();
     let cars = net.trains[usize::from(lead)].as_ref().unwrap().cars.clone();
@@ -382,6 +385,79 @@ fn rail_tail_keeps_platform_and_cargo_when_an_adjacent_lane_is_occupied() {
     assert_eq!(net.depots[0].queue[0].target_train, Some(lead));
     assert_eq!(net.consist_of(platform), Some(lead));
     assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn rail_coupling_rejoins_a_long_train_after_the_locomotive_crosses_a_switch() {
+    let mut r = flat_rail_range([1024, 128, 512], Vec::new(), Vec::new());
+    r.add_prebuilt_rail_for_test(&[[100, 16, 320], [600, 16, 320]], 1, true).unwrap();
+    r.add_prebuilt_rail_for_test(&[[600, 16, 320], [900, 16, 320]], 1, true).unwrap();
+    let wagon = (RangeUnitKind::RailWagon, 1, 2);
+    let lead = r.spawn_rail_train_at(true, 1, 1, Fx::from_int(160), 1,
+        &[(RangeUnitKind::RailLoco, 1, 2), wagon, wagon]).unwrap();
+    let net = r.rails.as_mut().unwrap();
+    let train = net.trains[usize::from(lead)].as_mut().unwrap();
+    train.trail.push((0, 1, 0));
+    let cars = train.cars.clone();
+    let tail = cars.last().unwrap().unit_id;
+    assert_eq!(r.execute_command(Command::UncoupleTrain { train: lead }), Outcome::Applied);
+    let rear = r.consist_of(tail).unwrap();
+    assert_ne!(lead, rear);
+    let dx = r.units[cars[0].unit_id].motion.pos[0].sub(r.units[tail].motion.pos[0]).abs();
+    assert!(dx > Fx::from_int(220));
+    assert_eq!(r.nearest_rail_partner(lead), Some(rear));
+    assert_eq!(r.build_replica().unwrap().nearest_rail_partner(lead), Some(rear));
+    assert_eq!(r.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
+    let net = r.rails.as_ref().unwrap();
+    assert_eq!(net.trains[usize::from(lead)].as_ref().unwrap().cars, cars);
+}
+
+#[test]
+fn rail_coupling_single_selection_follows_the_tail_of_long_platforms_in_either_direction() {
+    let mut r = flat_rail_range([1024, 128, 1024], Vec::new(), Vec::new());
+    let deck = (RangeUnitKind::RailDeck, 1, 4);
+    for (i, (z, dir, s)) in [(280, 1, 680), (680, -1, 140)].into_iter().enumerate() {
+        let edge = r.add_prebuilt_rail_for_test(&[[100, 16, z], [920, 16, z]], 2, true).unwrap();
+        let lead = r.spawn_rail_train_at(true, 1, edge, Fx::from_int(s), dir, &[deck, deck]).unwrap();
+        let other = r.spawn_rail_train_at(true, 1, edge, Fx::from_int(s), dir, &[deck]).unwrap();
+        assert_eq!(r.nearest_rail_partner(lead), None, "the other nose is beside the front");
+        let rear = r.rails.as_mut().unwrap().uncouple_tail(lead).unwrap();
+        assert_eq!(r.nearest_rail_partner(lead), Some(rear), "direction {i}");
+        let train = r.rails.as_mut().unwrap().trains[usize::from(rear)].as_mut().unwrap();
+        train.vel = Fx::ONE;
+        assert_eq!(r.nearest_rail_partner(lead), None);
+        let train = r.rails.as_mut().unwrap().trains[usize::from(rear)].as_mut().unwrap();
+        train.vel = Fx::ZERO;
+        train.allied = false;
+        assert_eq!(r.nearest_rail_partner(lead), None);
+        let train = r.rails.as_mut().unwrap().trains[usize::from(rear)].as_mut().unwrap();
+        train.allied = true;
+        train.dir = -dir;
+        assert_eq!(r.nearest_rail_partner(lead), None);
+        r.rails.as_mut().unwrap().trains[usize::from(rear)].as_mut().unwrap().dir = dir;
+        assert_eq!(r.build_replica().unwrap().nearest_rail_partner(lead), Some(rear));
+        assert_eq!(r.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Applied);
+        assert!(r.rails.as_ref().unwrap().trains[usize::from(other)].is_some());
+    }
+}
+
+#[test]
+fn rail_coupling_rejects_another_level_without_moving_the_wagon() {
+    let mut r = flat_rail_range([1024, 192, 512], Vec::new(), Vec::new());
+    for (y, z) in [(16, 224), (112, 320)] {
+        r.add_prebuilt_rail_for_test(&[[100, y, z], [900, y, z]], 1, true).unwrap();
+    }
+    let lead = r.spawn_rail_train_at(true, 1, 0, Fx::from_int(640), 1,
+        &[(RangeUnitKind::RailLoco, 1, 2)]).unwrap();
+    let rear = r.spawn_rail_train_at(true, 1, 1, Fx::from_int(640), 1,
+        &[(RangeUnitKind::RailWagon, 1, 2)]).unwrap();
+    assert_eq!(r.nearest_rail_partner(lead), None);
+    let mut replica = r.build_replica().unwrap();
+    assert_eq!(replica.nearest_rail_partner(lead), None);
+    assert_eq!(replica.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Rejected);
+    let before = r.state_hash();
+    assert_eq!(r.execute_command(Command::CoupleTrains { lead, rear }), Outcome::Rejected);
+    assert_eq!(r.state_hash(), before);
 }
 
 #[test]
