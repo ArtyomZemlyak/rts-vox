@@ -22,6 +22,16 @@ class WorldArt(unittest.TestCase):
             "studio_crag", "studio_wall_glass", "studio_gantry")}
         cls.blocks = parts.stamp(source["studio_cistern"], 512, 242, 91, yaw=3)
 
+    def test_granite_grade_and_legacy_surfaces(self):
+        import numpy as np
+        old = np.array([[[162, 129, 55, 32], [208, 172, 74, 255]]], dtype="u1")
+        grade = art._granite(old)
+        self.assertTrue(np.array_equal(old[..., 3], grade[..., 3]))
+        self.assertTrue(np.all(grade[..., 2] >= grade[..., 0]))
+        self.assertTrue(np.all(grade[0, 1, :3] > grade[0, 0, :3]))
+        self.assertEqual([art._finish(k)[2] for k in ["stone", "pier", "deck", "masonry"]],
+                         [11, 12, 12, 1])
+
     def test_all_required_modules_use_one_canonical_stream(self):
         pack = art.bundle(self.blocks, self.models)
         self.assertEqual(set(pack), {"finish", "shapes", "textures"})

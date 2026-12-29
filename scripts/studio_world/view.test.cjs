@@ -2,7 +2,128 @@
 const test=require("node:test"), assert=require("node:assert/strict");
 const {camera,lightFrame,windowTiles,sample,stamp,cut,pose,objects,meshData,
   decodePixel,editAt}=require("./view.js");
-const {forestBatch,treeRuns,roadField}=require("./view.js");
+const {forestBatch,treeRuns,roadField,sun,shoreField,colors,extinction,
+  refinement,chooseDetail,neighbours,heightsPage,tilesForPass,shoreDetail,sampleLimit}=require("./view.js");
+const land=require("./land.js");
+
+function reliefField(x,z) {
+  const offsets=Buffer.alloc(49*49);
+  offsets[7*49+6]=22;offsets[9*49+4]=251;
+  const p={size:[384,640,384],cols:24,rows:24,cell:16,origin:[0,0],
+    focus:[170,80,170,96],interpolated:true,
+    relief:[{origin:[x,z],cell:1,size:[49,49],offsets:offsets.toString("hex")}]};
+  const s={base:new Int32Array(24*24).fill(80),heights:new Float32Array(24*24).fill(80)};
+  s.heightAt=land.sampler(s,p);
+  return {p,s};
+}
+test("zoom recovers signed +22 and −5 nodes between unchanged field centres",()=>{
+  const {p,s}=reliefField(145,145),cam=camera(p);
+  const candidates=refinement(p,s);
+  const {active,factor}=chooseDetail(p,cam.frame(800,600),candidates);
+  assert.equal(factor,16);assert.equal(active.size,1);
+  const tile=active.get(5);
+  assert.equal(neighbours(p,tile.key,active),15);
+  const side=8*factor+3;
+  const data=heightsPage(p,s,tile,factor,15,new Float32Array(side*side));
+  const y=(x,z)=>data[(z-120+1)*side+(x-120+1)];
+  assert.equal(sample(p,s,151,152),80);
+  assert.equal(y(151,152),102);
+  assert.equal(y(149,154),75);
+  assert.equal(y(120,151),80);
+  const rows=tilesForPass(p,[0,0,1,1],active);
+  assert.equal(rows.length,15*5);
+  for(let i=0;i<rows.length;i+=5)assert.ok(rows[i]!==8||rows[i+1]!==8);
+  assert.deepEqual(refinement({...p,interpolated:false},s),[]);
+  assert.deepEqual(refinement({...p,relief:[]},s),[]);
+});
+
+test("odd cell steps and displaced patch origins never query fractional dm",()=>{
+  const {p,s}=reliefField(145,145);
+  const q={...p,cell:5,size:[120,600,120],focus:[64,80,64,35],
+    relief:[{origin:[39,41],size:[7,7],cell:2}]};
+  let visits=0;
+  s.heightAt=(a,b)=>{assert.ok(Number.isInteger(a)&&Number.isInteger(b));visits++;return 80;};
+  const c=refinement(q,s);
+  assert.ok(c.every(t=>t.spacing===1));
+  const selected=chooseDetail(q,camera(q).frame(700,580),c);
+  assert.equal(selected.factor,5);
+  for(const factor of [2,4,5]) heightsPage(q,s,c[0],factor,15,new Float32Array((8*factor+3)**2));
+  assert.ok(visits>0);
+});
+
+test("adjacent detail pages use the same edge and one-node normal apron",()=>{
+  const {p,s}=reliefField(242,145);
+  const active=new Map(refinement(p,s).map(t=>[t.key,t]));
+  const side=131;
+  const field=id=>heightsPage(p,s,active.get(id),16,neighbours(p,id,active),new Float32Array(side*side));
+  const a=field(5),b=field(6);
+  assert.equal(neighbours(p,5,active)&2,0);assert.equal(neighbours(p,6,active)&1,0);
+  for(let j=0;j<side;j++)for(let i=0;i<3;i++)assert.equal(a[j*side+128+i],b[j*side+i]);
+  assert.equal(a[33*side+129],102);
+  s.base.fill(89);s.heights.fill(89);
+  assert.equal(field(6)[33*side+1],111);
+});
+
+test("patch window respects the node budget, uses base mesh in orbit and skips off-screen work",()=>{
+  const p={size:[8192,4096,8192],cell:16,cols:512,rows:512,origin:[0,0]};
+  const f={k:.21,matrix:new Float32Array(16)};
+  const candidates=Array.from({length:750},(_,key)=>({x:key,y:0,z:0,spacing:1,half:100,key}));
+  const b=chooseDetail(p,f,candidates);
+  assert.ok(b.factor>1&&b.active.size*(8*b.factor+3)**2<=sampleLimit);
+  assert.equal(chooseDetail(p,{...f,k:11},candidates).active.size,0);
+  f.matrix[12]=2;
+  assert.equal(chooseDetail(p,f,candidates).active.size,0);
+});
+
+test("shoreline detail stays visual and respects explicit grass removal",()=>{
+  const {p,s}=reliefField(145,145);
+  s.grass=new Uint8Array(24*24).fill(255);
+  const levels=new Map(Array.from({length:60},(_,i)=>[i+55,80]));
+  const shapes={grass:true,crag_chip_q0:true,crag_cap_q0:true};
+  const a=shoreDetail(p,s,levels,shapes);
+  assert.ok(a.length);
+  assert.ok(a.every(o=>o.ambient&&o.index===-1&&o.key!=="grass"));
+  assert.deepEqual(a,shoreDetail(p,s,levels,shapes));
+  assert.equal(s.base[0],80);
+  assert.deepEqual(shoreDetail(p,s,new Map(),shapes),[]);
+});
+
+test("shallow water attenuates warm sand on the sun and outgoing paths",()=>{
+  assert.ok(extinction[0]>extinction[1]&&extinction[1]>extinction[2]);
+  const pass=(dm,y)=>extinction.map(c=>Math.exp(-dm*c*(
+    1/Math.sqrt(.44+.56*y*y)+.85/Math.sqrt(.44+.56*sun[1]**2))));
+  const one=pass(1,1),two=pass(2,.78),deep=pass(9,.78);
+  assert.ok(one[0]>.25&&one[2]>.48);
+  assert.ok(two[0]<.17&&two[2]>two[0]*2.6);
+  assert.ok(deep.every(x=>x<.02));
+  assert.deepEqual(pass(0,1),[1,1,1]);
+});
+
+test("wet edge follows moved seed boxes and clamped bank heights without overwriting material",()=>{
+  const p={cols:6,rows:5,cell:10,origin:[16,8]};
+  const y=new Float32Array(30).fill(125), m=new Uint8Array(120);
+  for(let i=0;i<30;i++){m[4*i+1]=255;m[4*i+2]=17;m[4*i+3]=52;}
+  y[2+6*2]=132;
+  const upper={x:41,z:33,dx:28,dz:21,y:125,dy:1};
+  const lower={x:41,z:33,dx:17,dz:14,y:122,dy:3};
+  shoreField(p,y,[upper,lower],m);
+  assert.equal(m[(1+6*2)*4],255);
+  assert.equal(m[(2+6*2)*4],0);
+  assert.equal(m[(5+6*2)*4],0);
+  assert.ok(m[(2+6*4)*4]>0&&m[(2+6*4)*4]<255);
+  for(let k=0;k<30;k++)assert.deepEqual([...m.slice(k*4+1,k*4+4)],[255,17,52]);
+  const second=new Uint8Array(120);shoreField(p,y,[lower,upper],second);
+  for(let k=0;k<30;k++)assert.equal(second[k*4],m[k*4]);
+});
+
+test("native ground pins keep a distinct palette and the sun clears the viewing axis",()=>{
+  assert.equal(new Set([0,6,7,8,10].map(id=>colors[id].join(","))).size,5);
+  assert.ok(colors[6][2]>colors[6][0]&&colors[7][1]>colors[7][0]);
+  assert.ok(colors[8][0]-colors[8][1]>32&&colors[10][1]>colors[8][1]+50);
+  const back=camera({size:[4096,1024,4096]}).frame(800,600).back;
+  const parallel=sun.reduce((s,v,i)=>s+v*back[i],0);
+  assert.ok(parallel<.6&&sun[1]>.5);
+});
 
 test("native roots stored once, view walks patch ranges with near and overview LOD",()=>{
   const p={size:[10000,1024,10000],cell:16,rows:625,cols:625,focus:[140,80,140,200],

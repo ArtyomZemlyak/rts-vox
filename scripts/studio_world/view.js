@@ -14,7 +14,7 @@
     6:[114,127,139],7:[75,111,62],8:[156,95,65],10:[207,178,131]};
   // Beer-Lambert extinction per dm in shallow, mineral-rich water.
   const extinction=[.49,.291,.227];
-  function shoreField(p,heights,boxes,weights) {
+  function shoreField(p,heights,boxes,weights,levels=null) {
     const [x0,z0]=fieldStart(p),c=p.cell;
     for(const o of boxes) {
       const u=o.dx*.5,w=o.dz*.5,y=o.y+o.dy;
@@ -28,10 +28,43 @@
         const rim=Math.max(0,1-Math.hypot(dx,dz)/(c+4));
         const near=Math.max(0,1-Math.max(0,heights[k]-y)/5);
         weights[4*k]=Math.max(weights[4*k],Math.round(255*rim*near));
+        if(levels&&rim>.1&&heights[k]-y<6&&heights[k]-y>-5)
+          levels.set(k,Math.max(y,levels.get(k)??-Infinity));
       }
     }
   }
   const fieldStart=p=>(p.origin||[0,0]).map(v=>v+Math.floor(p.cell/2));
+  function shoreDetail(p,s,levels,shapes) {
+    if(!s.heightAt||!levels.size)return [];
+    const [x0,z0]=fieldStart(p),c=p.cell,half=Math.floor(c/2);
+    const out=[],tries=clamp(Math.round(c*c/23),1,32);
+    // Thin native-scale ground cover anchored on the wet/dry transition.
+    // No new placement commands, solids, artificial trees or hit identities.
+    const stride=Math.ceil(levels.size/3200);
+    let cursor=0;
+    for(const [k,level] of levels) {
+      if((cursor++)%stride!==0)continue;
+      const u=x0+(k%p.cols)*c-half,v=z0+Math.floor(k/p.cols)*c-half;
+      let seed=(Math.imul(u,73856093)^Math.imul(v,19349663))>>>0;
+      const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+      const cover=.22+.75*rand();
+      for(let n=0;n<tries;n++){
+        const x=u+Math.floor(rand()*c),z=v+Math.floor(rand()*c),q=rand();
+        if(q>cover||x<3||z<3||x>=p.size[0]-3||z>=p.size[2]-3)continue;
+        const h=s.heightAt(x,z);
+        if(!Number.isFinite(h)||h<level-1||h>level+3)continue;
+        const grassy=h>=level&&s.grass?.[k]!==255&&rand()<.67;
+        const key=grassy?"grass":rand()>.66?"crag_cap_q0":"crag_chip_q0";
+        if(!shapes[key])continue;
+        const radius=grassy?6.4:3.35,scale=.48+.82*rand();
+        if(Math.abs(h-s.heightAt(x+2,z+2))>2||Math.abs(h-s.heightAt(x-2,z-2))>2)continue;
+        const dy=(grassy?5.6:2.1)*scale;
+        out.push({key,x,z,y:h-(grassy ? .065 : .4)*dy,dx:radius*scale,dy,dz:radius*scale*(.58+.43*rand()),
+          center:grassy,ambient:true,yaw:Math.floor(rand()*4),index:-1,lod:.67+1.92*rand()});
+      }
+    }
+    return out;
+  }
   const number=(v,fallback)=>Number.isFinite(v)?v:fallback;
 
   function camera(p) {
@@ -120,6 +153,109 @@
       }
     }
     return [low[0]*48,low[1]*48,high[0]-low[0],high[1]-low[1]];
+  }
+  // One coarse tile covers 8x8 cells. Node 0 closes the half-cell margin
+  // before the first terrain sample. Every finer grid contains its parent
+  // vertices, and the same selected grid is used for casters and picking.
+  const block=8, pageSize=1024, sampleLimit=294912;
+  function refinement(p,s) {
+    if(p.interpolated===false||!s.heightAt)return [];
+    const [x0,z0]=fieldStart(p),c=p.cell;
+    const width=Math.ceil((p.cols+1)/block),height=Math.ceil((p.rows+1)/block);
+    const options=new Map();
+    function cover(x,z,u,w,spacing) {
+      const a=clamp(Math.floor(((x-x0)/c+1)/block),0,width-1);
+      const b=clamp(Math.floor(((z-z0)/c+1)/block),0,height-1);
+      const d=clamp(Math.floor(((u-x0)/c+1)/block),0,width-1);
+      const e=clamp(Math.floor(((w-z0)/c+1)/block),0,height-1);
+      for(let j=b;j<=e;j++)for(let i=a;i<=d;i++){
+        const key=j*width+i;
+        const old=options.get(key);
+        if(old){old.spacing=Math.min(old.spacing,spacing);continue;}
+        const col=i*block,row=j*block;
+        let lo=Infinity,hi=-Infinity;
+        for(let r=Math.max(0,row-1);r<=Math.min(row+block-1,p.rows-1);r++)
+          for(let k=Math.max(0,col-1);k<=Math.min(col+block-1,p.cols-1);k++){
+            const h=s.heights[r*p.cols+k];lo=Math.min(lo,h);hi=Math.max(hi,h);
+          }
+        options.set(key,{key,col,row,spacing,
+          x:x0+(col+block*.5-1)*c,z:z0+(row+block*.5-1)*c,
+          y:(lo+hi)*.5,half:(hi-lo)*.5+128});
+      }
+    }
+    // The signed patch lattice is node anchored, unlike the primary field.
+    // The native land sampler already decoded, validated and cached the bytes.
+    for(const r of p.relief||[]) {
+      const [x,z]=r.origin;
+      let pitch=r.cell;
+      // An odd translation can put actual patch nodes between every other
+      // grade sample. Refine until the lattice includes that phase as well.
+      while(pitch>1&&((x-x0)%pitch||(z-z0)%pitch||c%pitch))pitch/=2;
+      cover(x-c,z-c,x+(r.size[0]-1)*r.cell+c,z+(r.size[1]-1)*r.cell+c,pitch);
+    }
+    // Resolve shallow shore contours even when no residual covers that bank.
+    for(const [x,,z,u,,w] of s.water||[])cover(x-c,z-c,u+c,w+c,2);
+    return [...options.values()];
+  }
+  function chooseDetail(p,f,candidates) {
+    const a=f.matrix,radius=(.5*block+1)*p.cell;
+    const active=new Map();
+    for(const t of candidates) {
+      const outside=k=>Math.abs(a[k]*t.x+a[k+4]*t.y+a[k+8]*t.z+a[k+12])>
+        1.07+radius*(Math.abs(a[k])+Math.abs(a[k+8]))+Math.abs(a[k+4])*t.half;
+      if(!outside(0)&&!outside(1))active.set(t.key,t);
+    }
+    let factor=1;
+    if(active.size) {
+      // Avoid over-tessellating a distant map. On zoom, preserve the original
+      // 1, 2, 4 or 8 dm relief spacing as soon as screen size and budget allow.
+      let minSpacing=p.cell;
+      for(const t of active.values())minSpacing=Math.min(minSpacing,t.spacing);
+      const step=Math.max(minSpacing,1.6*f.k);
+      while(factor<Math.min(p.cell,16)&&p.cell/factor>1.3*step) {
+        const next=Math.min(factor*2,p.cell);
+        if(active.size*(block*next+3)**2>sampleLimit)break;
+        factor=next;
+      }
+    }
+    if(factor===1)active.clear();
+    return {factor,active};
+  }
+  function neighbours(p,id,active) {
+    const stride=Math.ceil((p.cols+1)/block),column=id%stride;
+    return +(!column||!active.has(id-1))+
+      2*+(column===stride-1||!active.has(id+1))+
+      4*+(!active.has(id-stride))+8*+(!active.has(id+stride));
+  }
+  function heightsPage(p,s,t,factor,mask,out) {
+    const [x0,z0]=fieldStart(p),step=p.cell/factor,n=block*factor;
+    let index=0;
+    for(let j=-1;j<=n+1;j++){
+      const z=clamp(z0+(t.row-1)*p.cell+Math.round(j*step),0,p.size[2]-1);
+      for(let i=-1;i<=n+1;i++){
+        const x=clamp(x0+(t.col-1)*p.cell+Math.round(i*step),0,p.size[0]-1);
+        const h=s.heightAt(x,z);
+        const band=Math.min(mask&1?i:n,mask&2?n-i:n,mask&4?j:n,mask&8?n-j:n);
+        // A two-sample transition to the neighbouring coarse edge, without
+        // adding a second surface, clipping, skirts or changes to physics.
+        if(band>=2&&Number.isFinite(h))out[index++]=h;
+        else {
+          const ref=sample(p,s,x,z);
+          out[index++]=band>0&&Number.isFinite(h)?(ref+h)*.5:ref;
+        }
+      }
+    }
+    return out;
+  }
+  function tilesForPass(p,view,active) {
+    const [x,z,w,h]=view;
+    const right=Math.min(p.cols+1,x+48*w),bottom=Math.min(p.rows+1,z+48*h);
+    const stride=Math.ceil((p.cols+1)/block);
+    const rows=[];
+    for(let j=z;j<bottom;j+=block)for(let i=x;i<right;i+=block){
+      if(!active.has(j/block*stride+i/block))rows.push(i,j,0,0,0);
+    }
+    return rows;
   }
   function sample(p,s,x,z) {
     const [x0,z0]=fieldStart(p);
@@ -358,12 +494,49 @@ float levelAt(vec2 p) {
 `;
   const terrainVS=world+`
 uniform ivec2 start;
-uniform int across;
+uniform int across,subdivision;
+uniform sampler2D pages;
+layout(location=0) in vec4 patchOrigin;
+layout(location=1) in float boundary;
+layout(location=2) in float nodeID;
 out vec3 wp,N;
 out float cavity;
 void main(){
-  ivec2 tile=start+ivec2(gl_InstanceID%across,gl_InstanceID/across)*48;
-  ivec2 id=tile+ivec2(gl_VertexID%49,gl_VertexID/49)-ivec2(1);
+  if(subdivision>1){
+    int n=subdivision*8;
+    ivec2 node=ivec2(int(nodeID)%(n+1),int(nodeID)/(n+1));
+    int bits=int(boundary);
+    bool endX=(node.x==0&&(bits&1)!=0)||(node.x==n&&(bits&2)!=0);
+    bool endZ=(node.y==0&&(bits&4)!=0)||(node.y==n&&(bits&8)!=0);
+    // Collapse hanging nodes onto their shared parent vertices. Neighbours
+    // with equal resolution remain untouched, including across atlas pages.
+    if(endX)node.y=((node.y+subdivision/2)/subdivision)*subdivision;
+    if(endZ)node.x=((node.x+subdivision/2)/subdivision)*subdivision;
+    ivec2 q=ivec2(patchOrigin.zw)+node+ivec2(1);
+    float stepSize=cell/float(subdivision);
+    vec2 pos=first+cell*(patchOrigin.xy-1.)+floor(stepSize*vec2(node)+.5);
+    pos=clamp(pos,vec2(0.),extent);
+    float y=texelFetch(pages,q,0).r;
+    wp=vec3(pos.x,y,pos.y);
+    float a=texelFetch(pages,q-ivec2(1,0),0).r,b=texelFetch(pages,q+ivec2(1,0),0).r;
+    float c=texelFetch(pages,q-ivec2(0,1),0).r,d=texelFetch(pages,q+ivec2(0,1),0).r;
+    float tl=texelFetch(pages,q+ivec2(-1,-1),0).r,tr=texelFetch(pages,q+ivec2(1,-1),0).r;
+    float bl=texelFetch(pages,q+ivec2(-1,1),0).r,br=texelFetch(pages,q+ivec2(1,1),0).r;
+    vec3 micro=vec3(3.*(a-b)+tl+bl-tr-br,10.*stepSize,3.*(c-d)+tl+tr-bl-br);
+    float l=levelAt(pos-vec2(cell,0.)),r=levelAt(pos+vec2(cell,0.));
+    float t=levelAt(pos-vec2(0.,cell)),v=levelAt(pos+vec2(0.,cell));
+    vec3 wide=normalize(vec3(l-r,2.*cell,t-v));
+    N=normalize(mix(wide,normalize(micro),(endX||endZ)?0.:.79));
+    float nearDelta=(a+b+c+d-4.*y)/stepSize;
+    float bowl=(l+r+t+v-4.*y)/cell;
+    cavity=clamp(.14*nearDelta+.32*bowl,-.46,1.);
+    gl_Position=clip*vec4(wp,1.);
+    return;
+  }
+  ivec2 tile=subdivision==0?start+ivec2(gl_InstanceID%across,gl_InstanceID/across)*48:ivec2(patchOrigin.xy);
+  int rowWidth=subdivision==0?49:9;
+  int index=subdivision==0?gl_VertexID:int(nodeID);
+  ivec2 id=tile+ivec2(index%rowWidth,index/rowWidth)-ivec2(1);
   vec2 pos=first+cell*vec2(id);
   ivec2 n=textureSize(grid,0);
   if(id.x<0)pos.x=0.;if(id.y<0)pos.y=0.;
@@ -488,11 +661,31 @@ uniform sampler2D ground,stone,dust,weights,loam,grassland,sandstone,cliffFace,b
 uniform bool scans;
 uniform sampler2D roadField,gravel,asphalt;
 uniform bool paved;
+// Irregular fracture field in deformed world-space coordinates. The two
+// closest joints supply a fading crevice signal, never a drawn cell outline.
+vec3 joints(vec2 p,float footprintPx) {
+  vec2 f=fract(p);
+  ivec2 cellID=ivec2(floor(p));
+  float a=9.,b=9.,m=0.;
+  for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+    ivec2 q=ivec2(i,j);
+    vec3 randoms=texelFetch(weather,(cellID+q)&ivec2(127),0).rgb;
+    vec2 delta=vec2(q)+.063+.874*randoms.xy-f;
+    float d=dot(delta,delta);
+    if(d<a){b=a;a=d;m=randoms.z-.5;}
+    else b=min(b,d);
+  }
+  float split=sqrt(b)-sqrt(a);
+  float seam=1.-smoothstep(.00,.105+footprintPx,split);
+  return vec3(m,seam,a);
+}
 in vec3 N;
 in float cavity;
 void main(){
   vec3 n=normalize(N);
   vec2 x=wp.xz;
+  float pixel=max(length(dFdx(wp)),length(dFdy(wp)));
+  float resolve=1.-smoothstep(.95,5.9,pixel);
   vec3 district=texture(weather,x/31700.).rgb-.5;
   vec3 field=texture(weather,(x+89.*district.xz)/6970.).rgb-.5;
   vec3 patchy=texture(weather,x/1230.).rgb-.5;
@@ -528,18 +721,37 @@ void main(){
   float cover=soil.a*(1.-cliff);
   float turfMix=smoothstep(-.44,.48,field.x+district.z+.28*patchy.r);
   earth+=cover*mix(vec3(-.038,-.018,.018),vec3(.086,.067,.004),turfMix);
-  // Irregular outcrops follow long, tilted beds. No periodic height stripes.
-  float bedding=wp.y+.115*x.x-.21*x.y+11.*field.x;
-  vec2 planes=vec2(dot(x,vec2(.68,.72)),bedding);
-  vec3 seam=texture(weather,planes/vec2(10920.,1820.)).rgb-.5;
-  float stratum=smoothstep(-.22,.28,seam.x+district.y*.51+.17*patchy.z);
+  // Warp both dimensions and combine oblique planes. Repetition along a
+  // horizontal wall exaggerates the integer base field into equal stripes.
+  vec2 planes=mat2(.812,-.584,.584,.812)*x+wp.y*vec2(.41,.63);
+  planes+=47.*field.xz+8.*patchy.zy+76.*district.xy;
+  vec3 seam=texture(weather,planes/vec2(4980.,3840.)).rgb-.5;
+  vec3 crossGrain=texture(weather,(x.yx+wp.y*vec2(-.69,.37)+field.xy*28.)/2270.).rgb-.5;
+  float stratum=smoothstep(-.46,.46,seam.x*.68+field.r*.48+crossGrain.g*.45+district.y*.47);
   float mineral=dot(chip,vec3(.213,.715,.072));
-  vec3 cold=vec3(.291,.351,.399),warm=vec3(.545,.512,.467);
-  vec3 rock=mix(cold,warm,stratum)*(.63+mineral*.91+.17*seam.y+.19*field.x);
-  rock*=1.+.21*district.z+.096*patchy.x;
+  vec3 cold=vec3(.326,.367,.411),warm=vec3(.518,.448,.391);
+  vec3 rock=mix(cold,warm,stratum)*(.56+mineral*.98+.17*seam.y+.19*field.x);
+  rock*=1.+.21*district.z+.116*patchy.x+.21*crossGrain.z;
   float exposed=cliff*(1.-.64*m.a);
+  float groundStone=max(exposed,rockMask);
   vec3 base=mix(earth,rock,exposed);
-  base*=mix(vec3(1.),vec3(.71,.793,.827),wet*(1.-rockMask*.6));
+  float cuts=0.;
+  if(groundStone>.08&&resolve>0.) {
+    vec2 axis=mat2(.837,-.547,.547,.837)*x+wp.y*vec2(-.31,.825);
+    vec3 fracture=joints((axis+field.xy*12.+3.*patchy.yx)/vec2(31.,22.),pixel/26.);
+    float signal=resolve*smoothstep(.08,.79,groundStone);
+    float opening=smoothstep(-.28,.36,crossGrain.y+.45*field.g);
+    cuts=signal*fracture.y*opening;
+    base*=1.+signal*(.19*fracture.x+.071*fracture.z)-.34*cuts;
+  }
+  float wetness=clamp(wet+wet*(1.-wet)*(.86*patchy.y+1.48*crossGrain.z),0.,1.);
+  float wash=smoothstep(.13,.8,wetness)*(1.-groundStone*.56);
+  base*=mix(vec3(1.),vec3(.559,.687,.679),wash);
+  if(wash>.06&&pixel<1.47) {
+    vec3 grains=joints((x+2.*field.zx)/vec2(4.8,3.5),pixel/4.);
+    float opacity=wash*(1.-smoothstep(.47,1.47,pixel));
+    base*=1.+opacity*(.47*grains.x-.24*grains.y);
+  }
   float shoulder=1.4*(1.-texture(roadField,wp.xz/extent).r);
   float way=shoulder+patchy.x*.065+blade*.042;
   float edge=max(.065,.67*fwidth(way));
@@ -551,11 +763,12 @@ void main(){
   vec3 road=paved?mix(wear,chips,.38+.42*smoothstep(.63,1.,way)):
     vec3(.47,.428,.366)*(1.+grain);
   base=mix(base,road*(1.+.14*field.z-.16*rut+.07*patchy.y),lane);
-  vec2 relief=mix(.08*patchy.xz+.17*detail.xz,.265*seam.yz+.1*field.xz,cliff);
-  n=normalize(n+vec3(relief.x,0.,relief.y));
+  vec2 relief=mix(.101*patchy.xz+.27*detail.xz,.208*seam.yz+.136*crossGrain.xz,cliff);
+  relief+=resolve*(.115*patchy.yz*groundStone+.17*crossGrain.zx*wash);
+  n=normalize(n+vec3(relief.x,-.17*cuts,relief.y));
   float occlusion=clamp(1.-.55*cavity,.44,1.14);
   float sunlight=1.-.18*smoothstep(.07,.48,district.y+.29*field.g);
-  finish(light(base,n,.91-.36*wet,.0,occlusion,0.)*sunlight,-1.);
+  finish(light(base,n,.91-.38*wash,.0,occlusion,0.)*sunlight,-1.);
 }
 `;
   const objectFS=lighting+`
@@ -608,7 +821,7 @@ void main(){
 `;
   const waterFS=world+lighting+`
 flat in float command;
-uniform sampler2D bed,bank;
+uniform sampler2D bed,bank,bottomZ;
 uniform vec3 absorption;
 // Estimate the reflected bank from the current map, including off-screen ground.
 vec3 reflectedBank(vec3 ray,vec3 sky){
@@ -629,7 +842,10 @@ vec3 reflectedBank(vec3 ray,vec3 sky){
   return colour;
 }
 void main(){
-  float depth=max(0.,wp.y-levelAt(wp.xz));
+  // Project the visible bottom depth onto Y in this orthographic view.
+  // This includes real signed relief at the chosen adaptive resolution.
+  float z=texelFetch(bottomZ,ivec2(gl_FragCoord.xy),0).r;
+  float depth=clamp((z-gl_FragCoord.z)*eye.y/depthScale,0.,80.);
   vec2 surface=wp.xz;
   vec2 flow=mat2(.87,.494,-.494,.87)*surface;
   vec3 swell=texture(weather,flow/vec2(2080.,807.)).rgb-.5;
@@ -651,8 +867,11 @@ void main(){
   vec3 body=mix(vec3(.013,.248,.286),vec3(.004,.077,.123),smoothstep(.3,10.,depth));
   body*=mix(vec3(.33,.45,.62),vec3(.97,1.04,1.08),vis);
   body*=1.+.18*swell.g+.12*waves.r;
-  vec3 underwater=mix(body,floorLight*.8,trans);
+  vec3 underwater=mix(body,floorLight*.78,trans);
   vec3 c=mix(underwater,sky,fresnel);
+  float rim=1.-smoothstep(.12,1.3,depth);
+  float wash=smoothstep(.04,.52,waves.z+.32*swell.x);
+  c=mix(c,vec3(.34,.445,.406)*(.44+.56*vis),rim*wash*.26);
   float glare=pow(clamp(dot(ray,sun),0.,1.),162.);
   c+=vis*glare*vec3(.86,.78,.58);
   // Top rectangles enclose their wet set. Dry corners remain on the terrain.
@@ -836,15 +1055,16 @@ void main(){
     g.texParameteri(T,g.TEXTURE_COMPARE_FUNC,g.LEQUAL);
     g.framebufferTexture2D(FB,g.DEPTH_ATTACHMENT,T,sunDepth,0);
     g.drawBuffers([g.NONE]);g.readBuffer(g.NONE);checkTarget();
-    const scene=target();
-    let image,hit,depth,bed,width=0,heightPX=0;
+    const scene=target(),bottomTarget=target();
+    let image,hit,depth,bed,floorZ,width=0,heightPX=0;
     function resize(w,h) {
       if(width===w&&heightPX===h)return;
       width=canvas.width=w;heightPX=canvas.height=h;
-      for(const x of [image,hit,depth,bed]) if(x){textures.delete(x);g.deleteTexture(x);}
+      for(const x of [image,hit,depth,bed,floorZ]) if(x){textures.delete(x);g.deleteTexture(x);}
       g.bindFramebuffer(FB,scene);
       image=tex(w,h);hit=tex(w,h,null,g.NEAREST);
-      depth=tex(w,h,null,g.NEAREST,g.DEPTH_COMPONENT24);bed=tex(w,h);
+      depth=tex(w,h,null,g.NEAREST,g.DEPTH_COMPONENT24);
+      bed=null;floorZ=null;
       g.framebufferTexture2D(FB,COLOR,T,image,0);
       g.framebufferTexture2D(FB,COLOR+1,T,hit,0);
       g.framebufferTexture2D(FB,g.DEPTH_ATTACHMENT,T,depth,0);
@@ -861,6 +1081,58 @@ void main(){
     function attr(i,n,stride,offset) {
       g.enableVertexAttribArray(i);
       g.vertexAttribPointer(i,n,g.FLOAT,false,stride,offset);
+    }
+    const pages=tex(pageSize,pageSize,null,g.NEAREST,g.R32F);
+    let candidates=[],plan=null,cacheLevel=0,margin=[];
+    const cache=new Map(),levels=new Map();
+    function detailPlan(f) {
+      const selected=chooseDetail(p,f,candidates);
+      const {active,factor}=selected;
+      if(!active.size)return selected;
+      if(cacheLevel!==factor){cache.clear();cacheLevel=factor;}
+      const stride=block*factor+3,n=Math.floor(pageSize/stride);
+      if(cache.size+active.size>n*n)cache.clear();
+      let scratch;
+      const instances=[];
+      g.activeTexture(g.TEXTURE0+15);g.bindTexture(T,pages);
+      for(const t of active.values()) {
+        const mask=neighbours(p,t.key,active),key=t.key*16+mask;
+        let slot=cache.get(key);
+        if(!slot) {
+          slot=[cache.size%n*stride,Math.floor(cache.size/n)*stride];
+          scratch??=new Float32Array(stride*stride);
+          heightsPage(p,state,t,factor,mask,scratch);
+          g.texSubImage2D(T,0,slot[0],slot[1],stride,stride,g.RED,g.FLOAT,scratch);
+          cache.set(key,slot);
+        }
+        instances.push(t.col,t.row,...slot,mask);
+      }
+      selected.rows=instances;
+      return selected;
+    }
+    function drawChunk(prog,factor,rows) {
+      if(!rows.length)return;
+      const n=block*factor;
+      if(!levels.has(n)) {
+        const id=vao(),vbo=buffer();
+        attr(0,4,20,0);attr(1,1,20,16);
+        g.vertexAttribDivisor(0,1);g.vertexAttribDivisor(1,1);
+        buffer(g.ARRAY_BUFFER,Float32Array.from({length:(n+1)**2},(_,i)=>i));
+        attr(2,1,4,0);
+        const idx=new Uint16Array(n*n*6);
+        for(let j=0,k=0;j<n;j++)for(let i=0;i<n;i++) {
+          const a=j*(n+1)+i;
+          idx[k++]=a;idx[k++]=a+n+1;idx[k++]=a+1;
+          idx[k++]=a+1;idx[k++]=a+n+1;idx[k++]=a+n+2;
+        }
+        buffer(g.ELEMENT_ARRAY_BUFFER,idx);
+        levels.set(n,{id,vbo});
+      }
+      const {id,vbo}=levels.get(n);
+      g.bindVertexArray(id);g.bindBuffer(g.ARRAY_BUFFER,vbo);
+      g.bufferData(g.ARRAY_BUFFER,new Float32Array(rows),g.STREAM_DRAW);
+      prog.i("subdivision",factor);
+      g.drawElementsInstanced(g.TRIANGLES,6*n*n,g.UNSIGNED_SHORT,0,rows.length/5);
     }
     const tile=vao(),indices=new Uint16Array(48*48*6);
     for(let r=0,k=0;r<48;r++)for(let c=0;c<48;c++) {
@@ -919,7 +1191,9 @@ void main(){
         terrainBlend[j+2]=mat===6||mat===2?255:0;
         terrainBlend[j+3]=mat===8?255:0;
       }
-      shoreField(p,s.heights,water,terrainBlend);
+      const levelsNow=new Map();
+      shoreField(p,s.heights,water,terrainBlend,levelsNow);
+      margin=shoreDetail(p,s,levelsNow,shapes);
       for(const o of placed) hi=Math.max(hi,o.y+o.dy);
       if(wood.tiles.length) {
         for(const t of wood.tiles)hi=Math.max(hi,t.hi+maxShift);
@@ -960,8 +1234,15 @@ void main(){
       const [x,z,across,rows]=windowTiles(p,depthOnly?l.matrix:f.matrix,lo,hi);
       if(!across||!rows)return;
       prog.i2("start",x,z);prog.i("across",across);
-      g.bindVertexArray(tile);
-      g.drawElementsInstanced(g.TRIANGLES,indices.length,g.UNSIGNED_SHORT,0,across*rows);
+      prog.tex("pages",15,pages);
+      if(plan.active.size) {
+        drawChunk(prog,1,tilesForPass(p,[x,z,across,rows],plan.active));
+        drawChunk(prog,plan.factor,plan.rows);
+      } else {
+        prog.i("subdivision",0);
+        g.bindVertexArray(tile);
+        g.drawElementsInstanced(g.TRIANGLES,indices.length,g.UNSIGNED_SHORT,0,across*rows);
+      }
     }
     const visible=(f,o)=>{
       const x=o.x-f.center[0],y=o.y+.5*o.dy-f.center[1],z=o.z-f.center[2];
@@ -988,7 +1269,9 @@ void main(){
         const q=row*p.cols+col;
         const t=pixels[q*4+3]/255;
         if((seed>>>24)/255>=t*Math.min(1,4*(1-dist))*Math.min(1,2.6-f.k))continue;
-        const h=sample(p,state,x,z),scale=.7+.57*((seed>>16)&255)/255;
+        if(terrainBlend[q*4]>89)continue;
+        const h=state.heightAt?.(Math.floor(x),Math.floor(z))??sample(p,state,x,z);
+        const scale=.7+.57*((seed>>16)&255)/255;
         if(Math.abs(h-sample(p,state,x+5,z+5))>3)continue;
         emit({key:"grass",x,y:h-.3,z,dx:6*scale,dy:3.9*scale,dz:6*scale,
           yaw:(seed>>19)&3,center:true,index:-1});
@@ -1008,10 +1291,18 @@ void main(){
         if(!b) {b={center:o.center,rows:[]};groups.set(key,b);}
         // Reserve 65534 for an existing solid. A stroke behind it cannot
         // be erased through the front panel. Grass cards inherit the field.
-        const index=o.index<0&&o.key!=="grass"?65533:o.index;
+        const index=o.index<0&&!o.ambient&&o.key!=="grass"?65533:o.index;
         b.rows.push(o.x,o.y,o.z,index,o.dx,o.dy,o.dz,o.yaw);
       }
       for(const o of list) push(o);
+      if(mode!=="ghost"&&f.k<2.6) {
+        let pebbles=0;
+        for(const o of margin) {
+          if(o.lod<f.k||!visible(f,o))continue;
+          if(!o.center&&++pebbles>360)continue;
+          push(o);
+        }
+      }
       if(mode==="scene")foliage(f,push);
       return groups;
     }
@@ -1066,9 +1357,19 @@ void main(){
       const rows=[];
       for(const o of water) if(visible(f,o))rows.push(o.x,o.y,o.z,o.index,o.dx,o.dy,o.dz,0);
       if(!rows.length)return;
+      if(!floorZ) {
+        g.bindFramebuffer(FB,bottomTarget);
+        bed=tex(width,heightPX);floorZ=tex(width,heightPX,null,g.NEAREST,g.DEPTH_COMPONENT24);
+        g.framebufferTexture2D(FB,COLOR,T,bed,0);
+        g.framebufferTexture2D(FB,g.DEPTH_ATTACHMENT,T,floorZ,0);
+        g.drawBuffers([COLOR]);checkTarget();
+      }
+      g.bindFramebuffer(g.READ_FRAMEBUFFER,scene);g.readBuffer(COLOR);
+      g.bindFramebuffer(g.DRAW_FRAMEBUFFER,bottomTarget);
+      g.blitFramebuffer(0,0,width,heightPX,0,0,width,heightPX,g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT,g.NEAREST);
+      g.bindFramebuffer(FB,scene);
       bindField(lake,f.matrix);light(lake,f,l);lake.tex("bank",4,ground);
-      lake.v3("absorption",extinction);lake.tex("bed",3,bed);
-      g.copyTexSubImage2D(T,0,0,0,0,0,width,heightPX);
+      lake.v3("absorption",extinction);lake.tex("bed",3,bed);lake.tex("bottomZ",5,floorZ);
       issue(waterArray,rows);
       g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,rows.length/8);
     }
@@ -1079,6 +1380,7 @@ void main(){
       const w=Math.max(1,Math.round(f.width*dpr)),h=Math.max(1,Math.round(f.height*dpr));
       if(w===width&&h===height&&!dirty)return;
       resize(w,h);
+      plan=detailPlan(f);
       const l=lightFrame(f,side,lo,hi);
       g.bindFramebuffer(FB,shadow);g.viewport(0,0,side,side);
       g.clear(g.DEPTH_BUFFER_BIT);
@@ -1110,7 +1412,8 @@ void main(){
           const n=clamp(Math.ceil(Math.hypot(x-u,z-w)/p.cell),1,128);
           for(let j=i===1?0:1;j<=n;j++){
             const a=x+(u-x)*j/n,b=z+(w-z)*j/n;
-            path.push(a,sample(p,state,a,b)+.8,b);
+            const h=state.heightAt?.(Math.round(a),Math.round(b))??sample(p,state,a,b);
+            path.push(a,h+.8,b);
           }
         }
         stroke.use();stroke.mat("clip",f.matrix);g.bindVertexArray(line);
@@ -1168,7 +1471,11 @@ void main(){
       for(const o of list)if(!shapes[o.key])throw Error("Нет формы WKM3 для "+o.key);
       const ponds=(s.water||[]).map(([x,y,z,u,v,w,,,index=-1])=>({
         x:(x+u)/2,y,z:(z+w)/2,dx:u-x,dy:v-y,dz:w-z,index}));
-      placed=list;water=ponds;upload(s);state=s;redraw();
+      placed=list;water=ponds;upload(s);state=s;
+      candidates=refinement(p,s);
+      cache.clear();
+      if(candidates.length){lo-=128;hi+=128;}
+      redraw();
     }
     const observer=root.ResizeObserver?new root.ResizeObserver(()=>redraw()):null;
     observer?.observe(canvas);
@@ -1218,5 +1525,7 @@ void main(){
   }
   root.StudioWorldView={create};
   if(typeof module==="object"&&module.exports)
-    module.exports={camera,lightFrame,windowTiles,sample,stamp,cut,pose,objects,meshData,decodePixel,editAt,forestBatch,treeRuns,cluster,roadField};
+    module.exports={camera,lightFrame,windowTiles,sample,stamp,cut,pose,objects,meshData,decodePixel,
+      editAt,forestBatch,treeRuns,cluster,roadField,sun,shoreField,colors,extinction,
+      refinement,chooseDetail,neighbours,heightsPage,tilesForPass,shoreDetail,sampleLimit};
 })(typeof window==="object"?window:globalThis);
