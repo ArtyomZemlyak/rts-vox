@@ -251,6 +251,37 @@ class LibraryModels(unittest.TestCase):
                     for a, b in zip((1-p[2], p[1], p[0]), q[:3]):
                         self.assertAlmostEqual(a, b, places=6)
 
+    def test_crag_bearings_and_split_summits(self):
+        for kind in ("bed", "blade", "cap", "chip"):
+            with self.subTest(kind=kind):
+                name = f"crag_{kind}_q0"
+                vertices = world_kit.crags.vertices(name)
+                self.assertEqual(len(vertices), 192*3)
+                self.assertEqual(vertices, world_kit.crags.vertices(name))
+                bearing = [0., 0.]
+                ridge = {}
+                for i in range(0, len(vertices), 3):
+                    a, b, c = (p[:3] for p in vertices[i:i+3])
+                    if a[1] == b[1] == c[1] and a[1] in (0, 1):
+                        bearing[int(a[1])] += abs((b[0]-a[0])*(c[2]-a[2])
+                                                  - (c[0]-a[0])*(b[2]-a[2])) / 2
+                    high = {p for p in (a, b, c) if p[1] > .84}
+                    for p in high:
+                        ridge.setdefault(p, set()).update(high)
+                self.assertGreater(bearing[0], .55)
+                if kind in ("bed", "blade"):
+                    # Broad central support with the outer shoulder cut away.
+                    self.assertGreater(bearing[1], .20)
+                    self.assertLess(bearing[1], .55)
+                    continue
+                self.assertEqual(bearing[1], 0)
+                # Two distinct summits separated by a real saddle, even if
+                # all normal maps, vertex colours and shadows are disabled.
+                todo = [max(ridge, key=lambda p: p[1])]
+                while todo:
+                    todo.extend(ridge.pop(todo.pop(), ()))
+                self.assertTrue(any(p[1] > .90 for p in ridge))
+
     def test_crag_owners_follow_yaw_and_bind_ferrite(self):
         for key, variant in (("crag", "ore"), ("erratic", "split")):
             original = lib.model(key, variant)["parts"]
