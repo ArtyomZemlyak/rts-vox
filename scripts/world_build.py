@@ -77,7 +77,15 @@ def apply_masks(layers, masks):
                 original[:] = ((255-a)*original + a*value + 127)//255
 
 
-def select_recipe(scene, terrain, mode, local_sampler):
+def select_recipe(scene, terrain, mode, local_sampler, *, lighting=None):
+    if mode == "landscape":
+        if __package__:
+            from .world_recipes import landscape
+        else:
+            from world_recipes import landscape
+        return landscape.recipe(lighting=lighting)
+    if lighting is not None:
+        raise ValueError("Explicit lighting requires --recipe landscape")
     if mode == "auto":
         mode = "proving-ground" if scene == ws.ROOT / "data/range-proving-ground-v2.ron" else "generic"
         if mode == "generic" and scene.is_file():
@@ -126,14 +134,14 @@ def matches(out, hashes):
                                 for name, value in hashes.items())
 
 
-def compile_map(scene, out, *, exe=None, verify=False, paint=None, mode="auto"):
+def compile_map(scene, out, *, exe=None, verify=False, paint=None, mode="auto", lighting=None):
     scene = scene.resolve(strict=True)
     out = out.resolve()
     if scene.suffix.lower() != ".ron" or (paint and out == paint.resolve()):
         raise ValueError("Use a .ron scene and separate input paint and output folders")
     exe = ws.sampler(exe)
     terrain = ws.sample(scene, exe)
-    recipe = select_recipe(scene, terrain, mode, exe)
+    recipe = select_recipe(scene, terrain, mode, exe, lighting=lighting)
     masks = read_masks(paint, terrain.height.shape)
     inputs = cache_inputs(terrain, recipe, masks)
     sources = (Path(__file__), *recipe["inputs"], *(m[0] for m in masks.values()))
@@ -222,7 +230,8 @@ def main():
     parser.add_argument("scene", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sampler", type=Path)
-    parser.add_argument("--recipe", choices=("auto", "generic", "proving-ground", "seed"), default="auto")
+    parser.add_argument("--recipe", choices=("auto", "generic", "proving-ground", "seed", "landscape"), default="auto")
+    parser.add_argument("--lighting", choices=("range", "stock"), help="Sun pair for --recipe landscape")
     parser.add_argument("--paint", type=Path)
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--verify", action="store_true")
@@ -241,7 +250,7 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
     compile_map(args.scene, args.out, exe=args.sampler, verify=args.verify,
-                paint=args.paint, mode=args.recipe)
+                paint=args.paint, mode=args.recipe, lighting=args.lighting)
     for look in args.capture or []:
         folder = args.out.resolve() / "frames" / look
         capture_views(args.scene.resolve(), args.exe.resolve(strict=True), folder, look,
