@@ -24,6 +24,47 @@ function rows(dir, kind, header) {
   });
 }
 const head = 'tick,nodes,live,connected,sources,mined,carried,delivered,lost,stock,contacts,damage,changes';
+// Sparse observations are independent of attachment lifetime. Keep only
+// contacted machines in the HTML, but reconcile the complete roster first.
+function observations(dir,frames) {
+  if(!fs.existsSync(path.join(dir,'states.csv')))return null;
+  const states=rows(dir,'states','tick,unit,alive,allied,core_cells,core_capacity,removed');
+  const fire=fs.existsSync(path.join(dir,'fire.csv'))?
+    rows(dir,'fire','tick,allied_shots,enemy_shots,impacts,active_rounds,live_friends,live_enemies'):null;
+  if(fire)assert.equal(fire.length,frames.length);
+  const roster=new Map(),targets=new Map();
+  for(const f of frames)for(const [id] of f.contacts)targets.set(id,[]);
+  let cursor=0,removed=0;
+  const live=[0,0];
+  for(const f of frames){
+    const t=f.tick[0];
+    while(states[cursor]?.[0]===t){
+      const row=states[cursor++], [,id,alive,side,cells,capacity,damage]=row;
+      const old=roster.get(id);
+      assert.ok(id>=0 && (!old || old[0]<t),'duplicate vehicle state');
+      assert.ok([0,1].includes(alive) && [0,1].includes(side) &&
+        cells>=0 && cells<=capacity && damage>=0,'invalid vehicle state');
+      if(old){live[old[3]]-=old[2];removed-=old[6]}
+      live[side]+=alive;removed+=damage;
+      roster.set(id,row);
+      targets.get(id)?.push([t,alive,side,cells,capacity,damage]);
+    }
+    assert.equal(removed,f.tick[11],'vehicle damage at '+t);
+    if(fire){
+      const [time,,,impacts,,friends,enemies]=fire[t];
+      assert.deepEqual([time,enemies,friends],[t,...live],'live roster at '+t);
+      if(impacts)f.impacts=impacts;
+    }
+    for(const c of f.contacts){
+      const state=roster.get(c[0]);
+      assert.ok(state,'missing contacted vehicle at '+t);
+      assert.deepEqual([state[2],state[3],state[6]],[c[10],c[9],c[11]],'vehicle/contact mismatch at '+t);
+    }
+  }
+  assert.equal(cursor,states.length,'unordered or excess vehicle states');
+  for(const state of roster.values())assert.equal(state[0],frames.length-1,'missing final vehicle state');
+  return Object.fromEntries(targets);
+}
 function record(dir) {
   const ticks = rows(dir,'ticks',head);
   const proof = read(dir,'verified.txt').trim();
@@ -61,6 +102,8 @@ function record(dir) {
   }
   for (const [t,...p] of rows(dir,'cargo','tick,x,y,z,material,mass')) frames[t].cargo.push(p);
   for (const [t,...c] of rows(dir,'contacts','tick,unit,kind,x,y,z,surface,bore,progress,captured,allied,alive,damage')) {
+    assert.ok(c[0]>=0 && [c[8],c[9],c[10]].every(v=>v===0||v===1),'invalid contact');
+    assert.ok(!c[8] || c[1]==='Seize','capture outside Seize');
     frames[t].contacts.push(c);
     include(c[2],c[4]);
   }
@@ -85,7 +128,7 @@ function record(dir) {
     assert.equal(f.cargo.reduce((v,row)=>v+row[4],0), f.tick[6]);
     assert.equal(f.contacts.length, f.tick[10]);
   }
-  return {frames, points, box, hash:match[5]};
+  return {frames, points, box, hash:match[5], observations:observations(dir,frames)};
 }
 const data = record(folder);
 if (probe) {
