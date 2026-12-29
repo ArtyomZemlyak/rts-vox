@@ -4,6 +4,10 @@ use crate::range::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "foundry")]
+#[path = "map_studio_exchange.rs"]
+pub mod exchange;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Brush {
     Raise,

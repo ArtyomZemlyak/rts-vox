@@ -154,6 +154,33 @@ fn fit_scene(path: &Path, limit: i32) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "foundry")]
+fn export(path: &Path, text: String) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
+    file.write_all(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "foundry")]
+fn exchange(input: &Path, edit: Option<&Path>, out: &Path) -> Result<(), String> {
+    use modding::map_studio::exchange;
+    let read = |file: &Path| -> Result<String, String> {
+        if file.metadata().map_err(|e| e.to_string())?.len() > 64 * 1024 * 1024 {
+            return Err("landscape input exceeds 64 MiB".into());
+        }
+        std::fs::read_to_string(file).map_err(|e| e.to_string())
+    };
+    let world = RangeLayout::from_ron(&read(input)?)?;
+    let text = match edit {
+        Some(path) => exchange::apply(world, &read(path)?)?.to_ron()?,
+        None => {
+            let roots = sim_core::blast::RangeTerrain::survey_trees(world.clone());
+            exchange::describe(&world, &roots, sim_core::blast::ROAD_GRADE_SHOULDER)?
+        }
+    };
+    export(out, text)
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parse = |v: &std::ffi::OsStr| v.to_str()?.parse::<i32>().ok();
@@ -162,6 +189,19 @@ fn main() -> ExitCode {
         args => (args, None),
     };
     let result = match args {
+        #[cfg(feature = "foundry")]
+        [flag, side, out] if flag == "--blank" && save.is_none() => parse(side)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| "expected a positive side in dm".to_string())
+            .and_then(|side| modding::map_studio::exchange::blank(side, 80))
+            .and_then(|map| map.to_ron())
+            .and_then(|text| export(Path::new(out), text)),
+        #[cfg(feature = "foundry")]
+        [input, flag, out] if flag == "--describe-land" && save.is_none() =>
+            exchange(Path::new(input), None, Path::new(out)),
+        #[cfg(feature = "foundry")]
+        [input, flag, edits, out] if flag == "--apply-land" && save.is_none() =>
+            exchange(Path::new(input), Some(Path::new(edits)), Path::new(out)),
         [path] => check(Path::new(path), None, save),
         [path, flag, limit] if flag == "--fit-ground" && save.is_none() => {
             parse(limit).ok_or_else(|| "expected a ground lift in dm".to_owned())
@@ -178,7 +218,7 @@ fn main() -> ExitCode {
             _ => Err("expected integer coordinates after --clear".into()),
         },
         _ => Err(
-            "usage: asset-studio-check SCENE.ron [--drive X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM"
+            "usage: asset-studio-check SCENE.ron [--drive X Z | --clear X Y Z] [--snapshot FILE] or SCENE.ron --fit-ground DM\nfoundry: --blank SIDE OUT.ron | SCENE.ron --describe-land OUT.json | SCENE.ron --apply-land PATCH.json OUT.ron"
                 .into(),
         ),
     };

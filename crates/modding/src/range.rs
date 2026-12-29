@@ -1816,7 +1816,7 @@ impl RangeLayout {
                     || r.clear_min[a] >= r.clear_max[a]
             })
             || (r.blocks.iter().any(|b| b.material == crate::water::MATERIAL)
-                && r.authored_water_cells() > crate::water::Tuning::stock().max_authored_cells as u64)
+                && r.authored_water_cells() > crate::water::Tuning::stock().authoring_limit() as u64)
             || r.blocks.iter().any(|b| {
                 ![0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 17, 18, 19].contains(&b.material)
                     || (0..3).any(|a| b.min[a] < 0 || b.max[a] > size[a] || b.min[a] >= b.max[a])

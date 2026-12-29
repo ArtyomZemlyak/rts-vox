@@ -2941,6 +2941,24 @@ pub fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> 
 }
 
 impl RangeTerrain {
+    /// Actual seeded tree positions (ground and height, in decimetres).
+    /// Use the same road, clearing and cliff exclusions as terrain generation.
+    pub fn survey_trees(layout: RangeLayout) -> Vec<[u32; 4]> {
+        let size = layout.size;
+        let terrain = Self::new(true, Some(layout));
+        let mut trees = Vec::new();
+        for cz in 0..size[2].div_ceil(28) {
+            for cx in 0..size[0].div_ceil(28) {
+                if let Some((y, height, x, z)) = terrain.tree_cell(cx, cz) {
+                    if x < size[0] && z < size[2] {
+                        trees.push([x, y, z, height]);
+                    }
+                }
+            }
+        }
+        trees
+    }
+
     /// Read-only sampling of the same columns that build the simulation.
     /// No world, actors, simulation clock or rendering resources are needed.
     /// Values are soil height, surface material, highest seeded water plane,

@@ -59,6 +59,12 @@ impl Default for Motion {
     }
 }
 impl Tuning {
+    /// Keep expansion room for banks, craters and displacement in the
+    /// extended class. The original class keeps its full admission budget.
+    pub fn authoring_limit(&self) -> usize {
+        self.max_cells.max(self.max_authored_cells * 3 / 4)
+    }
+
     pub fn stock() -> Self {
         Self::from_ron(include_str!("../../../data/range-water.ron")).expect("water tuning")
     }
