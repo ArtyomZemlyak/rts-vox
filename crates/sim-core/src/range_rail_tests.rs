@@ -14,7 +14,7 @@ use modding::{
     range::{RangeBlock, RangeLayout, RangeUnitDef, RangeUnitKind},
 };
 
-fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: Vec<RangeUnitDef>) -> BlastRange {
+pub(super) fn flat_rail_range(size: [u32; 3], extra_blocks: Vec<RangeBlock>, extra_units: Vec<RangeUnitDef>) -> BlastRange {
     let size = [size[0].max(128), size[1].max(128), size[2].max(128)];
     let cfg = ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
     let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
@@ -204,6 +204,93 @@ fn rail_sandbox_respects_clicked_lane_and_orientation_on_the_diagonal() {
     below[1] += 64;
     assert!(r.place_sandbox_unit(unit, true, below, 0).is_err(), "wrong deck");
     assert_eq!(r.state_hash(), before);
+}
+
+#[test]
+fn rail_sandbox_outer_lane_wins_over_a_nearer_track_axis_even_when_busy() {
+    let mut r = flat_rail_range([800, 128, 1344], vec![], vec![]);
+    let pitch = r.rail_tuning().lane_pitch_cells;
+    let kind = RangeUnitKind::RailWagon;
+    let mut cases = Vec::new();
+    for (z, width) in [(240, 2u8), (448, 3), (688, 4), (1040, 8)] {
+        let border = z + i32::from(width) * pitch / 2;
+        let neighbour = border + pitch / 2;
+        let track = |at| [[156, 16, at], [644, 16, at]];
+        let wide = r.add_prebuilt_rail_for_test(&track(z), width, true).unwrap();
+        r.add_prebuilt_rail_for_test(&track(neighbour), 1, true).unwrap();
+        cases.push((wide, width, border, neighbour));
+    }
+    let mut copy = r.fork_for_worker().unwrap();
+    copy.set_replica_mode(true);
+    copy.enable_client_outbox(true);
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    copy.apply_published_frame(&mut frame);
+    for (wide, width, border, neighbour) in cases {
+        let at = [400, 16, border - 9];
+        let preview = |sim: &BlastRange, p| sim.sandbox_rail_preview(kind, true, p, 0);
+        let (pose, lane) = preview(&r, at).unwrap();
+        assert_eq!(lane, width - 1);
+        assert_eq!(pose.pos[2], Fx::from_int(border - pitch / 2));
+        assert_eq!(preview(&copy, at), Ok((pose, lane)));
+        let order = Command::PlaceSandboxUnit { kind, allied: true, at, yaw: 0 };
+        assert_eq!(copy.execute_command(order), Outcome::Applied);
+        assert_eq!(copy.execute_command(order), Outcome::Rejected);
+        let ingress = copy.take_client_outbox();
+        assert_eq!(ingress.len(), 1);
+        let uid = r.units.len();
+        assert_eq!(r.execute_command(ingress[0]), Outcome::Applied);
+        let train = r.consist_of(uid).unwrap() as usize;
+        assert_eq!(r.rails.as_ref().unwrap().trains[train].as_ref().unwrap().edge, wide);
+        r.export_published_frame(&mut frame);
+        copy.apply_published_frame(&mut frame);
+        assert!(copy.battle.pending_rail_sites.is_empty());
+        for sim in [&r, &copy] {
+            assert!(preview(sim, at).is_err());
+            let (next, lane) = preview(sim, [400, 16, border + 9]).unwrap();
+            assert_eq!((next.pos[2], lane), (Fx::from_int(neighbour), 0));
+        }
+    }
+}
+
+#[test]
+fn rail_sandbox_diagonal_portals_block_the_same_lanes_before_and_after_publication() {
+    let mut r = flat_rail_range([1248, 160, 1248], vec![], vec![]);
+    r.add_prebuilt_rail_for_test(&[[240, 16, 240], [992, 16, 992]], 6, true).unwrap();
+    let mut copy = r.fork_for_worker().unwrap();
+    copy.set_replica_mode(true);
+    copy.enable_client_outbox(true);
+    let mut frame = super::published_frame::PublishedSimFrame::new();
+    r.export_published_frame(&mut frame);
+    copy.apply_published_frame(&mut frame);
+    // At 45 degrees the aligned world box covers a free lane on both sides.
+    for (kind, mid, shift, lane) in [
+        (RangeUnitKind::RailLoader, 428, 42, 4),
+        (RangeUnitKind::RailDepot, 808, 71, 5),
+    ] {
+        let at = [mid, 16, mid];
+        let car = |sim: &BlastRange, d| {
+            sim.sandbox_rail_preview(RangeUnitKind::RailWagon, true, [mid-d, 16, mid+d], 0)
+        };
+        let outside = car(&r, shift).unwrap();
+        assert_eq!(outside.1, lane);
+        assert!(car(&r, 14).is_ok());
+        let check = |sim: &BlastRange| {
+            assert_eq!(car(sim, shift), Ok(outside));
+            assert!(car(sim, 14).is_err());
+        };
+        let order = Command::PlaceSandboxUnit { kind, allied: true, at, yaw: 0 };
+        assert_eq!(copy.execute_command(order), Outcome::Applied);
+        check(&copy);
+        let ingress = copy.take_client_outbox();
+        assert_eq!(ingress.len(), 1);
+        assert_eq!(r.execute_command(ingress[0]), Outcome::Applied);
+        check(&r);
+        r.export_published_frame(&mut frame);
+        copy.apply_published_frame(&mut frame);
+        assert!(copy.battle.pending_rail_sites.is_empty());
+        check(&copy);
+    }
 }
 
 #[test]

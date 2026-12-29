@@ -161,10 +161,14 @@ impl Envelope {
         Self { axes, corners, bounds: (min, max) }
     }
 
-    fn oriented((lo, hi): Bounds, pose: ChordSample) -> Self {
+    fn oriented(bounds: Bounds, pose: ChordSample) -> Self {
         let axes = [pose.tangent, pose.up, pose.right].map(vector);
+        Self::framed(bounds, vector(pose.pos), axes)
+    }
+
+    fn framed((lo, hi): Bounds, base: V3, axes: [V3; 3]) -> Self {
         let corners = std::array::from_fn(|k| {
-            let mut point = vector(pose.pos);
+            let mut point = base;
             for i in 0..3 {
                 let v = if k & (1 << i) == 0 { lo[i] } else { hi[i] };
                 point = point.add(axes[i].scale(Fx::from_int(v)));
@@ -293,27 +297,30 @@ impl BlastRange {
                 })
             }
         };
-        let usable = |id| track(id).is_some_and(|t| t.total_len >= span && passable(id)
-            && t.lane_reservations[..usize::from(t.lanes)].iter().any(Option::is_none));
-        let (_, _, _, edge, s) = nearby.into_iter().filter_map(|id| {
+        // Compare the distance to a lane on each deck. A neighbouring
+        // single track can have a closer axis than a wide mainline even
+        // when the click is well inside the latter's outer lane.
+        let (_, _, _, edge, s, lane, lateral) = nearby.into_iter().filter_map(|id| {
             let t = track(id)?;
             if t.allied != allied { return None; }
             let radius = i32::from(t.lanes) * pitch / 2 + 12;
-            let (height, distance, station) = project_deck(tables.get(&id)?, t.total_len, at, radius)?;
-            Some((height, distance, !usable(id), id, station))
+            let line = tables.get(&id)?;
+            let (height, _, station) = project_deck(line, t.total_len, at, radius)?;
+            let hovered = sample_lut(line, t.total_len, station);
+            let rel = vector(at.map(Fx::from_int)).sub(vector(hovered.pos));
+            let right = vector(hovered.right);
+            let across = rel.dot(right);
+            let centre = |i| lane_center_offset(t.lanes, 1, i, Fx::from_int(pitch));
+            let busy = |i: u8| t.lane_reservations[usize::from(i)].is_some();
+            // Prefer a free neighbour only on an exact tie.
+            let lane = (0..t.lanes).min_by_key(|&i| (centre(i).sub(across).abs(), busy(i), i))?;
+            let lateral = centre(lane);
+            let distance = rel.sub(right.scale(lateral)).len_sq();
+            let usable = t.total_len >= span && !busy(lane) && passable(id);
+            Some((height, distance, !usable, id, station, lane, lateral))
         }).min().ok_or(PICK_TRACK)?;
         let line = tables.get(&edge).ok_or(PICK_TRACK)?;
         let t = track(edge).ok_or(PICK_TRACK)?;
-        // Only a true tie (e.g. a centreline click between two lanes)
-        // may pick a free neighbour. Never teleport a click across a lane.
-        let hovered = sample_lut(line, t.total_len, s);
-        let across = vector(at.map(Fx::from_int)).sub(vector(hovered.pos)).dot(vector(hovered.right));
-        let centre = |i| lane_center_offset(t.lanes, 1, i, Fx::from_int(pitch));
-        let lane = (0..t.lanes)
-            .min_by_key(|&i| (centre(i).sub(across).abs().raw(),
-                t.lane_reservations[usize::from(i)].is_some(), i))
-            .ok_or(PICK_TRACK)?;
-        let lateral = centre(lane);
         if span > t.total_len {
             return Err("Укажите участок длиннее вагона");
         }
@@ -356,6 +363,18 @@ impl BlastRange {
         self.units.iter().chain((!self.battle_mode()).then_some(&self.gun)).any(|u| {
             let bounds = u.bounds();
             if !body.near(bounds) { return false; }
+            if matches!(u.kind, RangeUnitKind::RailDepot | RangeUnitKind::RailLoader) {
+                // Match the occupied template bounds used by portal_body.
+                // Modular depots vary only in Z, with walls at both limits.
+                let (mut lo, mut hi) = Validator::default().runtime_bounds(u.kind, [0; 3], 0);
+                if u.kind == RangeUnitKind::RailDepot {
+                    let half = u.pose.centre[2].div(u.pose.scale).to_int_trunc();
+                    lo[2] = -half;
+                    hi[2] = half;
+                }
+                let axes = [u.pose.x, u.pose.y, u.pose.z];
+                return body.intersects(&Envelope::framed((lo, hi), u.pose.base, axes));
+            }
             if !u.kind.rail_car() {
                 return body.intersects(&Envelope::aligned(bounds));
             }
@@ -428,15 +447,16 @@ impl BlastRange {
             let rise = pose.tangent[1];
             let floor_offset = low[1].div(pose.up[1]).max(Fx::from_int(2));
             let roof_offset = high[1].div(pose.up[1]);
-            // Match the half-open rectangle passed to column_box_ceiling. A
-            // neighbouring solid column on the upper edge belongs to the next site.
+            // Match local_in: the vertical ray passes through the column
+            // centre, and the local footprint excludes its upper edges.
+            let half = Fx::from_ratio(1, 2);
             for z in a[2]..b[2] {
                 for x in a[0]..b[0] {
-                    let vx = Fx::from_int(x).sub(pose.pos[0]);
-                    let vz = Fx::from_int(z).sub(pose.pos[2]);
+                    let vx = Fx::from_int(x).add(half).sub(pose.pos[0]);
+                    let vz = Fx::from_int(z).add(half).sub(pose.pos[2]);
                     let project = |d: [Fx; 3]| vx.mul(d[0]).add(vz.mul(d[2]));
                     let side = project(pose.right);
-                    if side < low[2] || side > high[2] { continue; }
+                    if side < low[2] || side >= high[2] { continue; }
                     // The vertical line through this column crosses the deck
                     // at station u. At h above the deck its local coordinates
                     // are (u + h * rise, h * up.y, side). Clip both ends,
@@ -446,7 +466,7 @@ impl BlastRange {
                     let mut roof = roof_offset;
                     let start = u.add(floor.mul(rise));
                     let stop = u.add(roof.mul(rise));
-                    if start.min(stop) > high[0] || start.max(stop) < low[0] {
+                    if start.min(stop) >= high[0] || start.max(stop) < low[0] {
                         continue;
                     }
                     if rise != Fx::ZERO {
@@ -457,9 +477,10 @@ impl BlastRange {
                             roof = stop.clamp(low[0], high[0]).sub(u).div(rise);
                         }
                     }
+                    if floor >= roof { continue; }
                     let deck = pose.pos[1].add(u.mul(rise));
                     let bottom = deck.add(floor).to_int_trunc().max(a[1]);
-                    let top = (-deck.add(roof).neg().to_int_trunc() - 1).min(b[1]);
+                    let top = (-deck.add(roof).neg().to_int_trunc() - 1).min(b[1] - 1);
                     let cell = |h: i32| [x as u32, h as u32, z as u32];
                     if bottom <= top && self.world.any_solid_box(cell(bottom), cell(top)) {
                         return Err("Над рельсами препятствие. Сдвиньте вагон");
@@ -615,6 +636,62 @@ mod tests {
         assert!(upper_key < lower_key);
         assert_eq!(upper_key.2, Fx::from_int(3));
         assert!(project_deck(&grade, Fx::from_int(6), [103, 16, 320], 48).is_none());
+    }
+
+    #[test]
+    fn rail_sandbox_column_contacts_use_centres_and_exclude_the_top_of_a_grade() {
+        use super::super::super::rail_tests::flat_rail_range;
+        let mut sim = flat_rail_range([640, 160, 640], vec![], vec![]);
+        let kind = RangeUnitKind::RailWagon;
+        let (lo, hi) = Validator::default().runtime_bounds(kind, [0; 3], 0);
+        let half = Fx::from_ratio(1, 2);
+        let centre = Fx::from_int(320).add(half);
+        let mut probe = |pose: ChordSample, y: u32, blocked| {
+            assert!(sim.check_rail_site(kind, &pose).is_ok());
+            sim.world.queue_edit(voxel::Edit::put(320, y, 320, 6));
+            sim.world.flush();
+            assert!(sim.world.solid(320, y, 320));
+            assert_eq!(sim.check_rail_site(kind, &pose).is_err(), blocked);
+            sim.world.queue_dig(320, y, 320);
+            sim.world.flush();
+        };
+        // A ray exactly on the low side belongs to the body. A ray on
+        // the high side does not, including for half-cell translations.
+        for (side, blocked) in [(lo[2], true), (hi[2], false)] {
+            let pos = [centre, Fx::from_int(64), centre.sub(Fx::from_int(side))];
+            probe(frame_from_tangent(pos, [Fx::ONE, Fx::ZERO, Fx::ZERO]), 76, blocked);
+        }
+        for (side, blocked) in [(lo[2], true), (hi[2], false)] {
+            let mut pose = frame_from_tangent(
+                [centre, Fx::from_int(64), centre], [3, 0, -4].map(Fx::from_int),
+            );
+            let offset = Fx::from_int(side).add(Fx::from_ratio(1, 4));
+            for i in [0, 2] {
+                pose.pos[i] = centre.sub(offset.mul(pose.right[i]));
+            }
+            probe(pose, 76, blocked);
+        }
+
+        // Synthetic 3:4 pitch stresses fixed-point rounding independently
+        // of the planner's grade limit. Put the highest corner exactly on
+        // y=136 over the ray. The last occupied voxel below it is y=135.
+        let run = Fx::from_ratio(4, 5);
+        let rise = Fx::from_ratio(3, 5);
+        let x = Fx::from_int(hi[0]);
+        let y = Fx::from_int(hi[1]);
+        let pose = ChordSample {
+            pos: [
+                centre.sub(run.mul(x)).add(rise.mul(y)),
+                Fx::from_int(136).sub(rise.mul(x)).sub(run.mul(y)),
+                centre,
+            ],
+            tangent: [run, rise, Fx::ZERO],
+            up: [rise.neg(), run, Fx::ZERO],
+            right: [Fx::ZERO, Fx::ZERO, Fx::ONE],
+        };
+        assert_eq!(Envelope::oriented((lo, hi), pose).bounds.1[1], 136);
+        probe(pose, 136, false);
+        probe(pose, 135, true);
     }
 
     #[test]
