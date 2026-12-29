@@ -100,6 +100,175 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
 }
 "#;
 
+// Each invocation uses the real camera, ground-only sun, actor shadow and
+// exact DDA queries. No direct reads of interpolation flags or relief nodes.
+const CONTACT_COUNT: usize = 15;
+const CONTACT_PROBE: &str = r#"
+@group(0) @binding(8) var<storage,read_write> probes:array<vec4<f32>>;
+@compute @workgroup_size(16)
+fn probe(@builtin(local_invocation_index) i:u32) {
+    var eyes=array<vec3<f32>,15>(
+        vec3(2.875,18.5,3.5),       // 0: exposed volume step
+        vec3(2.875,18.5,9.5),       // 1: same soil under a masked crag
+        vec3(2.875,18.5,15.5),      // 2: same soil under an actor
+        vec3(10.875,18.5,8.5),      // 3: fitted step
+        vec3(10.875,18.5,14.5),     // 4: covered tree, same fitted step
+        vec3(10.875,18.5,22.5),     // 5: actor, same fitted step
+        vec3(24.5,22.25,7.5),       // 6: one-cell roof above a masked owner
+        vec3(24.5,16.5,15.5),       // 7: deeper vault, different underside material
+        vec3(24.5,16.5,23.5),       // 8: actor in the void
+        vec3(24.5,13.5,15.5),       // 9: reaches soffit beyond short sun stencil
+        vec3(16.015625,17.75,42.015625), // 10: high diagonal, low cardinals
+        vec3(.5,18.,40.),           // 11: wall outside the perimeter footprint
+        vec3(.5,18.,52.),           // 12: wall inside the perimeter footprint
+        vec3(2.875,18.5,21.5),      // 13: volume step with a replaced trunk
+        vec3(2.875,18.5,25.5)       // 14: identical exposed trunk, next canopy cell
+    );
+    if i>=arrayLength(&probes)/3u {return;}
+    let origin=eyes[i];
+    let dir=vec3(0.,select(-1.,1.,i>=6u && i<=9u),0.);
+    let camera=trace_terrain(origin,dir,7.,false);
+    let sun=trace_ground_sun(origin,dir,7.);
+    let actor=trace_terrain(origin,dir,7.,true);
+    let exact=trace_local_voxel(origin,dir,7.,false,false);
+    probes[i*3u]=vec4(camera.t,camera.normal);
+    probes[i*3u+1u]=vec4(sun.t,sun.normal.y,actor.t,exact.t);
+    probes[i*3u+2u]=vec4(f32(camera.material&15u),f32(sun.material&15u),
+        f32(actor.material&15u),f32(exact.material&15u));
+}
+"#;
+
+fn contact_columns(window: TerrainWindow) -> (Vec<u32>, Vec<u32>, canopy::CanopyGrid) {
+    use crate::world_props::damage::{Mask, DIRECTORY};
+    let mut words = vec![0u32; window.words()];
+    let mut forest = canopy::CanopyGrid::new([32, 1024, 80]);
+    forest.paint([8, 12], [12, 16], 5, true);
+    forest.paint([0, 20], [4, 24], 5, true);
+    forest.paint([0, 24], [4, 28], 5, false);
+    for z in window.span(2) {
+        for x in window.span(0) {
+            let top = if z < 32 {
+                match x {
+                    0..=5 => 16 + i32::from(x >= 3),
+                    6..=17 => 16 + i32::from(x >= 11),
+                    _ => 24 + i32::from(x >= 25),
+                }
+            } else if x < 6 {
+                16 + i32::from((40..46).contains(&z) || z >= 52)
+            } else if (x, z) == (15, 41) {
+                31
+            } else {
+                13
+            };
+            for y in 0..top.max(20) {
+                let mut m = u32::from(y < top);
+                if z < 32 && (16..18).contains(&y) {
+                    if x < 3 && (7..12).contains(&z) {
+                        m = 6;
+                    } else if (x == 2 && z == 15) || (x == 10 && z == 22) {
+                        m = 15;
+                    } else if (x == 10 && z == 14) || (x == 2 && matches!(z, 21 | 25)) {
+                        m = 5;
+                    }
+                }
+                if (22..27).contains(&x) {
+                    if (5..10).contains(&z) && (16..23).contains(&y) {
+                        m = 6;
+                    } else if (13..18).contains(&z) && (12..=18).contains(&y) {
+                        m = 6;
+                    } else if (21..26).contains(&z) && (16..=18).contains(&y) {
+                        m = [0, 15, 6][(y - 16) as usize];
+                    }
+                }
+                if ((x == 2 && z == 39) || (x == 1 && z == 51)) && (16..19).contains(&y) {
+                    m = 2;
+                }
+                let i = window.index([x, y, z]).unwrap();
+                words[i / 8] |= m << (4 * (i % 8));
+            }
+        }
+    }
+    let mut mask = Mask { window, words: &words, bits: vec![0; DIRECTORY] };
+    for (xs, ys, zs) in [
+        (0..3, 16..18, 7..12),
+        (22..27, 16..23, 5..10),
+        (22..27, 12..18, 13..18),
+    ] {
+        for z in zs {
+            for y in ys.clone() {
+                mask.mark_row([xs.start, y, z], xs.end);
+            }
+        }
+    }
+    let bits = mask.bits;
+    (words, bits, forest)
+}
+
+fn check_contacts(rays: &[[f32; 12]]) {
+    assert_eq!(rays.len(), CONTACT_COUNT);
+    // [t,nx,ny,nz, sun_t,sun_ny, actor_t,exact_t, material,sun,actor,exact]
+    let near = |a: f32, b: f32| (a - b).abs() < 0.015;
+    let mut failures = Vec::new();
+    let mut require = |idx: usize, ok: bool, case: &str| {
+        if !ok {
+            failures.push(format!("{idx}: {case} {:?}", rays[idx]));
+        }
+    };
+    for (i, r) in rays.iter().enumerate() {
+        println!("Vulkan terrain contact {i} {r:?}");
+    }
+    for i in [0, 1, 2, 3, 4, 5, 13] {
+        let r = rays[i];
+        let control = rays[if (3..=5).contains(&i) { 3 } else { 0 }];
+        let actor = matches!(i, 2 | 5);
+        require(i,
+            r[8] == 1. && r[9] == 1. && r[11] == 1.
+                && near(r[7], 2.5) && (1.7..2.4).contains(&r[0])
+                && r[1] < -0.05 && r[2] > 0.5
+                && near(r[4], r[0]) && near(r[5], r[2])
+                && (0..4).all(|k| near(r[k], control[k]))
+                && if actor { near(r[6], 0.5) && r[10] == 15. }
+                   else { near(r[6], r[0]) && r[10] == 1. },
+            "covered coefficient must agree with the same exposed slope");
+    }
+    let trunk = rays[14];
+    require(14,
+        [0, 4, 6, 7].into_iter().all(|i| near(trunk[i], 0.5))
+            && trunk[8..] == [5., 5., 5., 5.],
+        "the adjacent uncovered trunk must remain a visible barrier");
+    for (i, depth, mat) in [(6, 0.75, 1.), (7, 1.5, 6.), (8, 1.5, 6.), (9, 4.5, 6.)] {
+        let r = rays[i];
+        // A ground-only sun may return the generic shadow material. It must
+        // still enter the underside at the same depth, facing downwards.
+        require(i,
+            near(r[0], depth) && r[2] < -0.99 && r[8] == mat
+                && near(r[4], depth) && r[5] < -0.99 && r[9] > 0.
+                && near(r[7], depth) && r[11] == mat
+                && if i == 8 { near(r[6], 0.5) && r[10] == 15. }
+                   else { near(r[6], depth) && r[10] > 0. },
+            "ceiling must not become the upper face of its column");
+    }
+    // The isolated +18 dm column passes the production 20 dm validity
+    // filter. At offsets 1 and 2 its curvature exceeds the taper, so the
+    // only nonzero elevation term is the product of the two corner weights.
+    let d = 17.75 - (13.0 + 4.5 * (63.0f32 / 64.0).powi(4));
+    let r = rays[10];
+    require(10,
+        near(r[0], d) && near(r[4], d) && near(r[6], d) && near(r[7], 4.75)
+            && r[1] > 0.65 && r[3] > 0.65 && r[2] > 0.
+            && r[8..] == [1., 1., 1., 1.],
+        "grazing a high diagonal must not jump down to the next voxel plane");
+    for (i, d) in [(11, 1.5), (12, 1.)] {
+        let r = rays[i];
+        require(i,
+            near(r[0], d) && near(r[4], d) && near(r[6], d) && near(r[7], 1.)
+                && r[8..] == [1., 1., 1., 1.]
+                && if i == 11 { r[3] < -0.75 } else { near(r[2], 1.) },
+            "only a barrier inside the clamped footprint can veto the edge slope");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 fn height(x: i32, z: i32, cut: bool) -> i32 {
     let r = (x - 16).pow(2) + (z - 16).pow(2);
     if cut {
@@ -163,6 +332,16 @@ fn vulkan_app() -> App {
 #[test]
 #[ignore = "requires a native Vulkan adapter"]
 fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
+    terrain_readback(PROBE, false);
+}
+
+#[test]
+#[ignore = "requires a native Vulkan adapter"]
+fn visible_terrain_masked_contacts_caves_and_diagonals_on_vulkan() {
+    terrain_readback(CONTACT_PROBE, true);
+}
+
+fn terrain_readback(kernel: &str, contacts: bool) {
     let mut app = vulkan_app();
     let mut assets = app.world_mut().resource_mut::<Assets<Shader>>();
     let build = assets.add(Shader::from_wgsl(
@@ -179,7 +358,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
     ));
     let probe = assets.add(Shader::from_wgsl(
         format!(
-            "{}\n{}\n{PROBE}",
+            "{}\n{}\n{kernel}",
             include_str!("../terrain_common.wgsl"),
             include_str!("../terrain_surface.wgsl")
         ),
@@ -237,7 +416,7 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         (window.words() + 8 * 20 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let bytes = 320000 + 32 + (40 + 6 * 2) * 16;
+    let bytes = if contacts { CONTACT_COUNT as u64 * 3 * 16 } else { 320000 + 32 + (40 + 6 * 2) * 16 };
     let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
     let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
@@ -260,6 +439,57 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             (8, output.as_entire_binding()),
         )),
     );
+    let dispatch = |accel: &mut bricks::Bricks, groups| {
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+        assert!(accel.encode(cache, &mut encoder));
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(groups, groups, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, bytes);
+        queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+    };
+    if contacts {
+        let (words, bits, forest) = contact_columns(window);
+        queue.write_buffer(&terrain, 0, bytemuck::cast_slice(&words));
+        queue.write_buffer(
+            &accel.buffer,
+            crate::world_props::damage::BASE as u64 * 4,
+            bytemuck::cast_slice(&bits),
+        );
+        accel.sync_canopy(&forest, &queue);
+        // All probes stay in the local volume. Build the distant hierarchy
+        // against a zeroed, empty span buffer as in a local-only capture.
+        let empty = vec![0u32; 8 * 20 * distant::MAX_COLUMN_WORDS];
+        queue.write_buffer(&terrain, window.words() as u64 * 4, bytemuck::cast_slice(&empty));
+        accel.prepare(
+            window,
+            &default(),
+            &[0..words.len()],
+            true,
+            &[(0, empty.into())],
+            grid,
+            bounds,
+            &terrain,
+            &device,
+            &queue,
+            cache,
+        );
+        dispatch(&mut accel, 1);
+        let slice = staging.slice(..);
+        let data = slice.get_mapped_range();
+        check_contacts(bytemuck::cast_slice(&data));
+        drop(data);
+        staging.unmap();
+        return;
+    }
     let mut previous = vec![0u32; window.words()];
     let mut forest = canopy::CanopyGrid::new(window.dims);
     forest.paint([0, 0], [4, 4], 4, true);
@@ -472,21 +702,8 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             &queue,
             cache,
         );
-        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
-        assert!(accel.encode(cache, &mut encoder));
-        {
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(10, 10, 1);
-        }
-        encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, bytes);
-        queue.submit([encoder.finish()]);
+        dispatch(&mut accel, 10);
         let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(MapMode::Read, move |r| tx.send(r).unwrap());
-        device.poll(PollType::wait_indefinitely()).unwrap();
-        rx.recv().unwrap().unwrap();
         let data = slice.get_mapped_range();
         let mut max_angle = 0f64;
         let mut max_dt = 0f64;
