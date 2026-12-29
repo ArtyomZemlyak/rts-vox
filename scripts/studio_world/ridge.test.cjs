@@ -46,13 +46,13 @@ test("failed input cannot leak the preceding uplift or material assignment",()=>
 test("height tools meet an existing foundation without cutting its outline",()=>{
   const n=17*project.cols+31;
   const f={...cmd,kind:"flatten",strength:100,level:310};
-  const soft={...f,edge:"soft"},s=state(project);
+  const soft={...f,level:138,edge:"soft"},s=state(project);
   s.protected[n]=1;
   apply(s,project,[soft,soft]);
   assert.equal(s.base[n],80);
   assert.ok(s.base[n+1]<=89);
   for(let i=1;i<=8;i++) assert.ok(s.base[n+i]>s.base[n+i-1]);
-  assert.equal(s.base[n+8],310);
+  assert.equal(s.base[n+8],138);
   assert.ok(s.base[n+project.cols+1]>s.base[n+1]);
   const orig=structuredClone(s);
   for(const bad of [{...soft,kind:"paint"},{...soft,edge:null},{...soft,edge:"hard"}]) {
@@ -61,6 +61,18 @@ test("height tools meet an existing foundation without cutting its outline",()=>
   }
   apply(s,project,[f]);
   assert.equal(s.base[n+1],310);
+});
+
+test("a 20 m step on a 20 cm grid rolls out without a cliff at the eighth sample",()=>{
+  for(const [cols,rows] of [[219,1],[1,219]]) {
+    const p={...project,cell:2,cols,rows,size:[cols*2,512,rows*2]};
+    const s=state(p);
+    s.protected[0]=1;
+    apply(s,p,[{...cmd,kind:"flatten",points:[[1,1]],radius:450,strength:100,level:280,edge:"soft"}]);
+    assert.equal(s.base[0],80);
+    for(let n=1;n<s.base.length;n++) assert.ok(s.base[n]>=s.base[n-1]&&s.base[n]-s.base[n-1]<=2);
+    assert.equal(s.base.at(-1),280);
+  }
 });
 
 if(process.argv.includes("--vectors")) {

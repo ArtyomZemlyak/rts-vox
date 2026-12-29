@@ -133,40 +133,49 @@ def _strike(points):
 
 
 def _setback(mask, cell):
-    """Exact squared distance to a protected sample up to eight grid steps.
+    """Horizontal clearance to a protected sample in 1/256 dm.
 
-    Work once per edit history, in the coarse grid. The untouched square
-    around a tree or a foundation must not turn into a vertical cutout.
+    Start each row with its closest lock, then propagate in both vertical
+    directions. The shortest 8-neighbour path is a horizontal run followed
+    by diagonal and vertical steps. No fixed-width ring around a tall edit.
     """
     if mask is None or not mask.any():
-        return None
-    x = np.full(mask.shape, 64, dtype=np.uint8)
-    x[mask] = 0
-    for d in range(1, 8):
-        np.minimum(x[:, d:], np.uint8(d*d), out=x[:, d:], where=mask[:, :-d])
-        np.minimum(x[:, :-d], np.uint8(d*d), out=x[:, :-d], where=mask[:, d:])
-    dist = x.copy()
-    for d in range(1, 8):
-        np.minimum(dist[d:], x[:-d]+d*d, out=dist[d:])
-        np.minimum(dist[:-d], x[d:]+d*d, out=dist[:-d])
-    # Fixed point lengths in 1/8 dm. Only 65 possible slopes.
-    ramp = np.floor((np.sqrt(np.arange(65))-.5)*cell*8+.5).astype(np.int32)
-    ramp[0] = 0
-    return dist, ramp*8
+        return False
+    transpose = mask.shape[0] > mask.shape[1]
+    if transpose:
+        mask = mask.T
+    # Beyond this distance even a 4094 dm edit is already at full strength.
+    dist = np.full(mask.shape, 1 << 21, dtype=np.int32)
+    dist[mask] = 0
+    x = np.arange(dist.shape[1], dtype=np.int32)*256
+    for view in (dist, dist[:, ::-1]):
+        view -= x
+        np.minimum.accumulate(view, axis=1, out=view)
+        view += x
+    for view in (dist, dist[::-1]):
+        for prev, row in zip(view, view[1:]):
+            np.minimum(row, prev+256, out=row)
+            np.minimum(row[1:], prev[:-1]+362, out=row[1:])
+            np.minimum(row[:-1], prev[1:]+362, out=row[:-1])
+    dist -= 128
+    np.maximum(dist, 0, out=dist)
+    dist *= cell
+    return dist.T if transpose else dist
 
 
 def _tie_in(grade, index, before, proposed):
     if grade is None:
         return proposed
-    ground, distance, weights = grade
-    d = distance[index].astype(np.int32)
-    origin = ground[index].astype(np.int32)
+    ground, clearance = grade
+    origin = ground[index]
     delta = proposed-origin
-    weight = weights[d]
-    denom = np.maximum(1, weight+abs(delta)*(64-d))
-    change = (abs(delta)*weight+denom//2)//denom
-    # Do not undo previous hand-work when reducing an existing slope.
-    return np.clip(origin+np.sign(delta)*change, np.minimum(before, proposed),
+    # For a requested change H, ramp from 0 with slope 1 to H with slope 0
+    # over 2H dm. Squared fixed-point lengths fit both int64 and JS Number.
+    gap = np.maximum(0, 512*abs(delta)-clearance[index]).astype(np.int64)
+    denom = 4*256*256*np.maximum(abs(delta).astype(np.int64), 1)
+    penalty = (gap*gap+denom//2)//denom
+    # Preserve any steeper shapes already present in mixed legacy histories.
+    return np.clip(proposed-np.sign(delta)*penalty, np.minimum(before, proposed),
                    np.maximum(before, proposed))
 
 
@@ -685,10 +694,9 @@ def apply(heights, materials, cell, commands, *, protected=None, offset=None, ce
             grade = None
             if soft:
                 if setback is None:
-                    setback = _setback(protected, cell) or False
-                if setback:
-                    dist, weights = setback
-                    grade = heights[window], dist[window], weights
+                    setback = _setback(protected, cell)
+                if setback is not False:
+                    grade = heights[window], setback[window]
             if kind == "ridge":
                 _ridge(h, m, window, xs, zs, d2, allowed, offset, points, cell,
                        radius, strength, delta, material, top, grade)

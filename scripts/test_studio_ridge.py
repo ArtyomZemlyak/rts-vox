@@ -84,14 +84,14 @@ class Ridge(unittest.TestCase):
         mask = np.zeros_like(h, bool)
         mask[7:10, 10:13] = True
         old = dict(ridge([[184, 136]], r=320, erosion=100), kind="flatten", level=310)
-        eased = dict(old, edge="soft")
+        eased = dict(old, level=138, edge="soft")
         land.apply(h, m, 16, [eased, eased], protected=mask)
         self.assertTrue((h[mask] == 80).all())
         self.assertTrue(80 < h[8, 13] <= 89)
         self.assertTrue((np.diff(h[8, 12:21]) > 0).all())
-        self.assertEqual(h[8, 20], 310)
+        self.assertEqual(h[8, 20], 138)
         self.assertGreater(h[6, 13], h[7, 13])
-        for levels, value in (([old], 310), ([old, eased], 310),
+        for levels, value in (([old], 310), ([old, dict(old, edge="soft")], 310),
                               ([old, dict(eased, level=300)], 300)):
             copy, mat = flat(*h.shape)
             land.apply(copy, mat, 16, levels, protected=mask)
@@ -101,6 +101,33 @@ class Ridge(unittest.TestCase):
             with self.assertRaises(ValueError):
                 land.apply(h, m, 16, [old, bad], protected=mask)
             np.testing.assert_array_equal(h, unchanged)
+
+    def test_small_cells_and_large_relief_have_no_eight_cell_cliff(self):
+        # 20 m uplift on a 20 cm grid used to create a 15.7 m vertical
+        # change between samples seven and eight at an anchor.
+        cmd = dict(ridge([[1, 1]], r=450, erosion=100), kind="flatten", level=280, edge="soft")
+        for shape in [(1, 219), (219, 1)]:
+            h, m = flat(*shape)
+            mask = np.zeros_like(h, bool)
+            mask[0, 0] = True
+            land.apply(h, m, 2, [cmd], protected=mask)
+            diff = np.diff(h.ravel())
+            self.assertTrue(((diff >= 0) & (diff <= 2)).all())
+            self.assertEqual(h.flat[0], 80)
+            self.assertEqual(h.flat[-1], 280)
+
+    def test_clearance_finds_the_closest_anchor_even_across_rows(self):
+        for shape in [(9, 40), (22, 13)]:
+            mask = np.zeros(shape, bool)
+            mask[1, 2] = mask[6, 0] = mask[-1, -3] = True
+            j, i = np.indices(shape)
+            costs = []
+            for a, b in zip(*np.nonzero(mask)):
+                x, z = abs(b-i), abs(a-j)
+                costs.append(np.maximum(x, z)*256+np.minimum(x, z)*106)
+            for cell in (2, 17, 64):
+                expected = np.maximum(0, np.minimum.reduce(costs)-128)*cell
+                np.testing.assert_array_equal(land._setback(mask, cell), expected)
 
 
 def vectors():

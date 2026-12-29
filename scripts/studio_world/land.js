@@ -221,43 +221,44 @@
     }
   }
 
-  // Like studio_land._setback. Horizontal nearest-sample distances and a
-  // vertical pass give the exact radial falloff out to eight cells. Keep it
-  // with this replay only. The next history may protect different anchors.
+  // Octile distance in 1/256 dm. See studio_land._setback. Keep one
+  // field per replay, since a new history may protect different anchors.
   function setback({locked,cols,rows,cell,original}) {
     if(!locked.some(Boolean)) return false;
-    const x=new Uint8Array(locked.length);
+    const dist=new Int32Array(locked.length),far=1<<21;
     for(let j=0;j<rows;j++) {
       const start=j*cols,end=start+cols;
-      let d=8;
+      let d=far;
       for(let n=start;n<end;n++) {
-        d=locked[n]?0:Math.min(8,d+1);
-        x[n]=d*d;
+        d=locked[n]?0:Math.min(far,d+256);
+        dist[n]=d;
       }
-      d=8;
+      d=far;
       for(let n=end-1;n>=start;n--) {
-        d=locked[n]?0:Math.min(8,d+1);
-        x[n]=Math.min(x[n],d*d);
+        d=Math.min(dist[n],d+256);
+        dist[n]=d;
       }
     }
-    const dist=x.slice(),weights=new Uint16Array(65);
-    for(let j=1;j<Math.min(rows,8);j++) {
-      const offset=cols*j;
-      for(let n=offset;n<x.length;n++) {
-        dist[n]=Math.min(dist[n],x[n-offset]+j*j);
-        dist[n-offset]=Math.min(dist[n-offset],x[n]+j*j);
+    for(const step of [cols,-cols]) {
+      for(let row=step>0?cols:dist.length-2*cols;row>=0&&row<dist.length;row+=step) {
+        for(let x=0;x<cols;x++) {
+          const n=row+x,p=n-step;
+          dist[n]=Math.min(dist[n],dist[p]+256,x?dist[p-1]+362:far,
+                           x+1<cols?dist[p+1]+362:far);
+        }
       }
     }
-    for(let d=1;d<=64;d++) weights[d]=8*Math.floor((Math.sqrt(d)-.5)*cell*8+.5);
-    return {dist,weights,original};
+    for(let n=0;n<dist.length;n++) dist[n]=Math.max(0,dist[n]-128)*cell;
+    return {dist,original};
   }
 
   function tie(grade,n,before,proposed) {
-    if(!grade||grade.dist[n]>=64) return proposed;
-    const d=grade.dist[n],w=grade.weights[d],origin=grade.original[n];
-    const delta=proposed-origin,denom=Math.max(1,w+Math.abs(delta)*(64-d));
-    const step=Math.floor((Math.abs(delta)*w+Math.floor(denom/2))/denom);
-    return clamp(origin+Math.sign(delta)*step,Math.min(before,proposed),Math.max(before,proposed));
+    if(!grade) return proposed;
+    const delta=proposed-grade.original[n],gap=512*Math.abs(delta)-grade.dist[n];
+    if(gap<=0) return proposed;
+    const denom=4*256*256*Math.abs(delta);
+    const penalty=Math.floor((gap*gap+denom/2)/denom);
+    return clamp(proposed-Math.sign(delta)*penalty,Math.min(before,proposed),Math.max(before,proposed));
   }
 
   function stroke(a,cmd,basins) {
