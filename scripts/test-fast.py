@@ -67,7 +67,13 @@ HULL_IMPULSE_FILTERS = [
     "pre_47_active_bursts_restore_with_their_legacy_contact_semantics",
 ]
 
+COLONY_FILTERS = ["blast::mycelium::", "blast::symbiosis::", "blast::colony::"]
+
 SUITES = {
+    "mycelium": [
+        ("sim-core", "lib", COLONY_FILTERS),
+        ("sim-core", "lib", COLONY_FILTERS, ("foundry",)),
+    ],
     "hull-impulse": [
         ("sim-core", "lib", HULL_IMPULSE_FILTERS),
         ("sim-core", "lib", HULL_IMPULSE_FILTERS, ("foundry",)),
