@@ -12,10 +12,12 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from . import asset_studio_survey as surveys, studio_map as maps, world_build, world_kit, world_capture, world_proof
+    from . import asset_studio_survey as surveys, studio_map as maps, studio_river
+    from . import world_build, world_kit, world_capture, world_proof
 else:
     import asset_studio_survey as surveys
     import studio_map as maps
+    import studio_river
     import world_build, world_kit, world_capture, world_proof
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -449,7 +451,7 @@ def capture(args, checker, sampler):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ["new", "editor", "build", "verify", "capture"]:
+    for name in ["new", "editor", "build", "verify", "capture", "river"]:
         sub = commands.add_parser(name)
         sub.add_argument("--checker", type=Path)
         if name in ("build", "verify", "capture"):
@@ -468,7 +470,7 @@ def main(argv=None):
             sub.add_argument("--exe", type=Path, default=world_capture.EXE)
         if name == "new":
             sub.add_argument("--side", type=int, default=2048, help="side in dm, multiple of 32")
-        if name in ("editor", "build"):
+        if name in ("editor", "build", "river"):
             sub.add_argument("--scene", type=Path, default=DEFAULT)
             sub.add_argument("--owners", type=Path, help="explicit world-kit/1 recipe")
             sub.add_argument("--base", type=Path, help="original RON for a legacy Studio export")
@@ -476,13 +478,19 @@ def main(argv=None):
             sub.add_argument("--name")
             sub.add_argument("--surfaces", type=Path)
             sub.add_argument("--focus", type=int, nargs=4, metavar=("X", "Y", "Z", "SPAN"))
-            sub.add_argument("--plan", type=Path)
+        if name in ("editor", "river"):
+            sub.add_argument("--plan", type=Path, help="complete plan, defaults to embedded history")
+        if name == "river":
+            studio_river.options(sub)
         if name == "build":
             sub.add_argument("plan", type=Path, nargs="?", help="complete plan, defaults to embedded history")
     args = parser.parse_args(argv)
     try:
         if args.action != "verify":
             args.out = output_path(args.out)
+        if args.action == "river":
+            if args.out.suffix.lower() != ".json" or args.out.exists():
+                raise ValueError("Use a new .json plan outside the publication")
         checker = native("asset-studio-check", args.checker)
         if args.action == "new":
             args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -510,6 +518,15 @@ def main(argv=None):
             if args.plan is None and "commands" not in layers[0]:
                 raise ValueError("A plain RON requires a plan. Use world editor to create it first.")
             plan = maps.wrap(layers[0], identify(args.plan, layers[0]))
+            if args.action == "river":
+                revised, summary = studio_river.adapt(plan, layers, args)
+                value = encoded(revised)
+                if len(value.encode("utf8")) > 8 * 1024 * 1024:
+                    raise ValueError("Plan exceeds 8 MiB")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                write(out, value)
+                print(out, "|", summary)
+                return
             sampler = native("landscape-sample", args.sampler)
             record = build(raw, layers, plan, out, checker, sampler)
         print(out, "|", record["blocks"], "blocks |", record["layers"], "layers |", record["state"])

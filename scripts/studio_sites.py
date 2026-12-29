@@ -207,11 +207,14 @@ def _grade(h, cell, area, interpolated, offset, rows, family, scale):
     return level
 
 
-def apply(heights, materials, protected, project, commands, *, offset=None):
+def apply(heights, materials, protected, project, commands, *, offset=None, placements=None):
     """Ordered [x,y,z,u,v,w,material,owner,zero-based command index] rows.
 
     Commands and result boxes are in world space. offset(x,z) works in local
     heightfield coordinates, exactly like studio_land.apply.
+    Optional placements(index, cmd) yields candidate world XZ centres only
+    for individual objects. Each attempt sees the same ordered forest and
+    previously accepted objects. Neither input commands nor masks are edited.
     """
     cell, models, budget = project["cell"], project["models"], project["blockBudget"]
     ox, oz = project["origin"]
@@ -262,7 +265,19 @@ def apply(heights, materials, protected, project, commands, *, offset=None):
                 _check(_int(cmd.get("x"), 0, width-1) and _int(cmd.get("z"), 0, depth-1)
                        and _int(cmd.get("scale"), 1, 3) and _int(cmd.get("yaw"), 0, 3),
                        "Проверьте координаты, размер и поворот.")
-                put(asset, cmd["x"], cmd["z"], cmd["yaw"], cmd["scale"], index)
+                if placements is None:
+                    put(asset, cmd["x"], cmd["z"], cmd["yaw"], cmd["scale"], index)
+                else:
+                    reason = "В пределах сдвига нет свободной позиции вне прохода."
+                    for x, z in placements(index, cmd):
+                        _check(_int(x, 0, width-1) and _int(z, 0, depth-1), "Неверный центр детали.")
+                        try:
+                            put(asset, x, z, cmd["yaw"], cmd["scale"], index)
+                            break
+                        except _Unsuitable as error:
+                            reason = str(error)
+                    else:
+                        raise _Unsuitable(reason)
                 continue
             _check(asset["family"] == "tree", "Для леса выберите дерево.")
             points, radius, strength = cmd.get("points"), cmd.get("radius"), cmd.get("strength")
