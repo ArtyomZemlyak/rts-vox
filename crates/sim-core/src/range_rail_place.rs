@@ -428,8 +428,10 @@ impl BlastRange {
             let rise = pose.tangent[1];
             let floor_offset = low[1].div(pose.up[1]).max(Fx::from_int(2));
             let roof_offset = high[1].div(pose.up[1]);
-            for z in a[2]..=b[2] {
-                for x in a[0]..=b[0] {
+            // Match the half-open rectangle passed to column_box_ceiling. A
+            // neighbouring solid column on the upper edge belongs to the next site.
+            for z in a[2]..b[2] {
+                for x in a[0]..b[0] {
                     let vx = Fx::from_int(x).sub(pose.pos[0]);
                     let vz = Fx::from_int(z).sub(pose.pos[2]);
                     let project = |d: [Fx; 3]| vx.mul(d[0]).add(vz.mul(d[2]));
