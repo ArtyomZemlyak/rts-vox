@@ -67,6 +67,12 @@ mismatch at the source. Limits are 512 actions, 512 points per stroke and 8 MiB.
 For `editor` and `river`, `--plan` replaces the entire embedded history.
 For `build` the replacement plan is positional.
 
+In a system file picker wait for the write to finish. Cancelling or
+keeping a later revision open preserves its unsaved state. With the browser
+download fallback, confirm the exact downloaded JSON with Ctrl+O to mark
+the revision saved without clearing Undo. Use its actual filename in the
+build command, including any suffix added by the browser.
+
 ## 3. Check a river and publish
 
 For a plan with one river, the optional command below tries natural banks
@@ -104,7 +110,10 @@ Compare `world.json` source, state, blocks, water, owners and survey hash
 for the unchanged replay. Supply a new positional plan to `build` for the
 next revision. Pair `scene.ron` with its V10 `surface/survey.bin` (`RTSVGS10`),
 paint masks and optional WKM3 `kit/manifest.json`. `verify` checks files,
-bindings, native survey match and a tick with save/restore.
+bindings, native survey match and a tick with save/restore. For current
+packages it also compares the launch zone count with the native scene.
+A rebuilt portable `surface/build.json` lists only its two shipped outputs.
+The diagnostic index and PNGs stay in the build workspace.
 
 ## 4. Prove water and vehicle contact separately
 
@@ -117,6 +126,21 @@ pore uptake, outflow, peak cells, mass drift and restored hash. This probe
 measures water. To claim a traversable ford, drive the intended vehicle
 across the actual edited reach, confirm wet contact, support and exit on
 the opposite bank. Compare a mid-contact restore to the uninterrupted run.
+Run both chassis on each finished crossing of the Narrows plan in a
+single batch. For a custom world use its measured windows. Supply a new
+report directory outside the map.
+
+```powershell
+cargo build --offline --locked --profile sim-test -j1 -p sim-cli --features foundry --example ford-contact
+python -B scripts/asset-studio.py world ford out/map-a --ford 416 720 544 928 --ford 880 1120 1024 1344 --ticks 600 --out out/ford-report
+```
+
+Open `index.html` for the interactive profile. Preserve `report.json` and
+all trip directories. The tool publishes only when the restored paths
+agree, receipts match the map, and every actor reaches a dry exit.
+Use `--vehicle tank` or `--vehicle strider` for one chassis. For individual
+diagnostics use the native executable directly.
+
 The `ford-contact` example without `--scene` uses the default Proving Ground
 fixture. For an authored crossing use the scene and the actual ford window.
 The numbers below apply to the first Narrows crossing on a 2048 dm field.
@@ -133,12 +157,26 @@ This probe adds one battle actor, tests both dry footprints and samples
 water around the moving chassis centre. It resumes the single original move
 from a wet save. Use the separate player mode below for input testing.
 
+For the stock Narrows plan the second crossing uses
+`--ford 880 1120 1024 1344`. Use each window once per chassis. Compare
+the published terrain key and starting water mass. Each run must
+produce its own wet archive, matching observations through arrival and
+a matching final state hash. A centre height can dip below the bed in
+the walking reference frame. Keep the raw value in `ground_y`. For
+walking contacts inspect the loaded sole probes and the water on the
+bed under both the chassis and the approach line. Exclude swing legs,
+broken legs and water separated by a deck. For a profile, divide
+`bed_column` by `units_per_voxel` to get the equivalent water depth in dm
+up to the first gap. The horizontal axis of a tick plot is time.
+
 ### Put the player in a sandbox
 
 For unzoned, empty fields made with `world new`, use the editor's F1 build
 panel to pick exposed ground on a dry, level pad. Keep every column under
 the chassis clear, including the outer corners. Recheck the start after
-terrain, water and object edits. Esc cancels a pick. Save the plan
+terrain, water and object edits. Esc cancels a pick. Use the restore
+button in the build panel to recover the initial tank choice without
+changing the terrain history. Save the plan
 and copy the generated build command. The optional tank position belongs
 to the command and the published `source/spawn.json`, outside the downloaded
 history. `world build --scene out/map-a/scene.ron --spawn X Z --out out/drive`
