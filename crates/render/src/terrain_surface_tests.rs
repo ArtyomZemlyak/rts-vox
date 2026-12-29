@@ -202,3 +202,63 @@ fn stencil_is_continuous_across_brick_and_ring_boundaries() {
         }
     }
 }
+
+#[test]
+fn perimeter_stencil_replicates_only_the_last_live_column_including_corners() {
+    let source = include_str!("terrain_surface.wgsl");
+    for fragment in [
+        "bits=perimeter_stencil(q,lo,hi)",
+        "hi.xz!=p.distant_bounds.xz",
+        "first!=vec2(0)",
+        "if b==0x80000000u {return b;}",
+        "packed_material(clamp(q+off,first,last))",
+        "((b&~0x4924924u)<<1u)|(b&0x1249249u)",
+        "((b&~0x1249249u)>>1u)|(b&0x4924924u)",
+        "((b&~0x70381c0u)<<3u)|(b&0x01c0e07u)",
+        "((b&~0x01c0e07u)>>3u)|(b&0x70381c0u)",
+    ] {
+        assert!(source.contains(fragment), "{fragment}");
+    }
+    // Compare every basis coefficient with a scalar clamped lookup.
+    // A bit crossing into the next Z row or Y plane fails this test.
+    for dx in -1i32..=1 {
+        for dz in -1i32..=1 {
+            for bit in 0..27 {
+                let mut b = 1u32 << bit;
+                b = match dx {
+                    -1 => ((b & !0x4924924) << 1) | (b & 0x1249249),
+                    1 => ((b & !0x1249249) >> 1) | (b & 0x4924924),
+                    _ => b,
+                };
+                b = match dz {
+                    -1 => ((b & !0x70381c0) << 3) | (b & 0x01c0e07),
+                    1 => ((b & !0x01c0e07) >> 3) | (b & 0x70381c0),
+                    _ => b,
+                };
+                let expected = (0i32..27).fold(0u32, |mask, i| {
+                    let x = (i % 3 + dx).clamp(0, 2);
+                    let z = (i / 3 % 3 + dz).clamp(0, 2);
+                    mask | (u32::from(x + 3 * z + 9 * (i / 9) == bit) << i)
+                });
+                assert_eq!(b, expected, "dx={dx} dz={dz} bit={bit}");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_cell_rise_meets_the_perimeter_with_a_continuous_tangent() {
+    // Earth below y=0 and a single extra layer starting at z=1.
+    // The unsmoothed last rows jump from 0 to 1 at this point.
+    let lower = 0x1ff | (0b111_000_000 << 9);
+    let upper = 0x1ff | (0b111_111_000 << 9);
+    for x in [0., 0.5, 1.] {
+        for (bits, z) in [(lower, 1.), (upper, 0.)] {
+            let t = root(Vec3::new(x, 1., z), Vec3::NEG_Y, 1., bits).unwrap();
+            assert!((t - 0.5).abs() < 0.001);
+            let (normal, field) = evaluate(Vec3::new(x, 0.5, z), bits);
+            assert!(field.abs() < 1e-6);
+            assert!((normal - Vec3::new(0., 0.5, -0.75)).length() < 1e-6);
+        }
+    }
+}

@@ -48,6 +48,22 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
         let bowl=trace_distant(vec3(10.,310.,70.),rd,75.);
         let shaft=trace_distant(vec3(26.,310.,70.),rd,75.);
         probes[20038u]=vec4(bowl.t,f32(bowl.material),shaft.t,f32(shaft.material));
+        // The owner covers an ordinary granite block above a real soil
+        // floor. Probe its lid, vertical wall and the adjacent spline cell.
+        let above=vec3(7.5,27.,32.5);
+        let lid=trace_terrain(above,rd,15.,false);
+        let sun_lid=trace_ground_sun(above,rd,15.);
+        let raw_lid=trace_local_voxel(above,rd,15.,false,false);
+        let across=vec3(1.5,19.5,32.5);
+        let axis=vec3(1.,0.,0.);
+        let wall=trace_local(across,axis,12.,false,false);
+        let sun_wall=trace_ground_sun(across,axis,12.);
+        probes[20039u]=vec4(lid.t,sun_lid.t,raw_lid.t,f32(lid.material&15u));
+        probes[20040u]=vec4(wall.t,sun_wall.t,f32(wall.material&15u),
+            f32(stencil(vec3(2,19,32))!=0u));
+        probes[20041u]=vec4(f32(relief_at(vec2(7u,32u))&65535u),
+            f32(visible_relief_at(vec2(7u,32u))&65535u),
+            f32(visible_material(vec3(7,19,32),6u)),f32(sun_lid.material&15u));
         let leaf=trace_terrain(vec3(2.5,27.0,2.5),rd,30.0,false);
         let pane=trace_terrain(vec3(18.5,27.0,2.5),rd,30.0,false);
         probes[20001u]=vec4(f32(leaf.material&15u), f32(pane.material&15u),
@@ -58,6 +74,28 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
         let y=27.125+f32(id.x)*.25;
         let edge=trace_terrain(vec3(15.5,y,39.5),vec3(0.,0.,1.),16.,false);
         probes[20002u+id.x]=vec4(edge.normal.yz,edge.t,f32(edge.material));
+    }
+    // X=32 ends the map. Z=64 ends only this window (the map reaches 80).
+    // Use the actual terrain and actor-shadow queries, never the stencil helper.
+    if id.y==1u && id.x<6u {
+        var origin=vec3(30.5+f32(id.x),18.,22.);
+        var dir=rd;
+        if id.x==2u {
+            origin.x=32.25;
+            dir=vec3(-.6,-.8,0.);
+        } else if id.x==3u {
+            origin.x=29.875;
+            dir=vec3(.6,-.8,0.);
+        } else if id.x>=4u {
+            origin=vec3(16.,22.,62.5+f32(id.x-4u));
+        }
+        let ground=trace_terrain(origin,dir,8.,false);
+        let unit_shadow=trace_terrain(origin,dir,8.,true);
+        let sun_ground=trace_ground_sun(origin,dir,8.);
+        let raw=trace_local_voxel(origin,dir,8.,false,false);
+        let slot=20042u+2u*id.x;
+        probes[slot]=vec4(ground.t,ground.normal.yz,f32(ground.material));
+        probes[slot+1u]=vec4(unit_shadow.t,f32(unit_shadow.material),sun_ground.t,raw.t);
     }
 }
 "#;
@@ -199,11 +237,11 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         (window.words() + 8 * 20 * distant::MAX_COLUMN_WORDS) as u64 * 4,
         BufferUsages::STORAGE | BufferUsages::COPY_DST,
     );
-    let bytes = 320000 + 32 + 37 * 16;
+    let bytes = 320000 + 32 + (40 + 6 * 2) * 16;
     let output = buffer(bytes, BufferUsages::STORAGE | BufferUsages::COPY_SRC);
     let staging = buffer(bytes, BufferUsages::MAP_READ | BufferUsages::COPY_DST);
     let mut params = UniformBuffer::from(GasParams {
-        terrain: Vec4::new(32., 32., 64., 0.),
+        terrain: Vec4::new(32., 32., 64., 1.),
         terrain_origin: Vec4::W * 32.,
         world_quality: Vec4::X,
         distant: grid,
@@ -346,13 +384,57 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
             for x in window.span(0) {
                 // Leave the wrapped 8-cell halo of the canopy test alone.
                 let ramp = if z < 56 { 2 * z - 55 } else { 0 };
-                let top = height(x, z, cut).max(ramp).min(window.span(1).end);
+                let mut top = height(x, z, cut).max(ramp).min(window.span(1).end);
+                // One rising step at Z=22, outside the crater oracle's
+                // 9x9 fit. Remove a full layer with the sparse crater edit.
+                if x >= 29 && (20..24).contains(&z) {
+                    top = 16 + i32::from(z >= 22) - i32::from(cut);
+                }
+                // The same step turned through 90 degrees at a streaming
+                // cut, with a PBR unit casting onto its higher half.
+                if z >= 61 && (16..19).contains(&x) {
+                    top = 17;
+                    let i = window.index([x, 19, z]).unwrap();
+                    words[i / 8] |= 15 << (4 * (i % 8));
+                }
                 for y in window.origin[1]..top {
                     let i = window.index([x, y, z]).unwrap();
                     words[i / 8] |= 1 << (4 * (i % 8));
                 }
             }
         }
+        // Exercise the real sparse prop directory across X and Z brick
+        // boundaries. A breach at the far corner releases the whole WKM3
+        // owner in this upload, including the intact face under the probe.
+        use crate::world_props::damage::{Mask, BASE, DIRECTORY};
+        for z in 29..36 {
+            for y in 16..24 {
+                for x in 3..10 {
+                    if cut && [x, y, z] == [9, 20, 35] {
+                        continue;
+                    }
+                    let i = window.index([x, y, z]).unwrap();
+                    words[i / 8] |= 6 << (4 * (i % 8));
+                }
+            }
+        }
+        let mut mask = Mask {
+            window,
+            words: &words,
+            bits: vec![0; DIRECTORY],
+        };
+        if !cut {
+            for z in 29..36 {
+                for y in 16..24 {
+                    mask.mark_row([3, y, z], 10);
+                }
+            }
+        }
+        queue.write_buffer(
+            &accel.buffer,
+            BASE as u64 * 4,
+            bytemuck::cast_slice(&mask.bits),
+        );
         // Identical material index. One leaf covered by a mesh, one
         // unmasked pane. Both are off the 100 x 100 crater probe grid.
         for x in [2, 18] {
@@ -415,7 +497,77 @@ fn first_frame_crater_depth_material_and_shadow_agree_on_vulkan() {
         let (bed, checks) = tail.split_at(4);
         let (roof, more) = checks.split_at(4);
         let (loss, remaining) = more.split_at(4);
-        let (solar, bowl) = remaining.split_at(4);
+        let (solar, end) = remaining.split_at(4);
+        let (bowl, owners) = end.split_at(4);
+        let (lid, rest) = owners.split_at(4);
+        let (wall, rest) = rest.split_at(4);
+        let (top, perimeter) = rest.split_at(4);
+        assert_eq!(perimeter.len(), 6 * 8);
+        for (i, ray) in perimeter.chunks_exact(8).enumerate() {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.015;
+            if i < 4 {
+                // At the shared face the quadratic kernel gives height
+                // h+1/2 and gradient (0,1/2,-3/4). Both oblique rays hit
+                // the outer two cells even after the one-layer cut.
+                let speed = if i < 2 { 1. } else { 0.8 };
+                let drop = if cut { 2.5 } else { 1.5 };
+                let t = drop / speed;
+                let cosine = (2. * ray[1] - 3. * ray[2]) / 13f32.sqrt();
+                assert!(
+                    near(ray[0], t)
+                        && cosine > 0.999
+                        && ray[3] == 17.
+                        && near(ray[4], t)
+                        && ray[5] == 1.
+                        && near(ray[6], t)
+                        && near(ray[7], (drop - 0.5) / speed),
+                    "map perimeter ray={i} cut={cut} shifted={shifted} t={t} {ray:?}"
+                );
+            } else {
+                // The moving cut retains exact terrain. Only the actor
+                // shadow sees material 15 two cells below the eye.
+                assert!(
+                    near(ray[0], 5.)
+                        && ray[1..4] == [1., 0., 1.]
+                        && near(ray[4], 2.)
+                        && ray[5] == 15.
+                        && near(ray[6], 5.)
+                        && near(ray[7], 5.),
+                    "streaming cut ray={i} cut={cut} shifted={shifted} {ray:?}"
+                );
+            }
+        }
+        if cut {
+            assert_eq!(top, &[24., 24., 6., 6.], "released column and sun {top:?}");
+            assert_eq!(lid[2..], [3., 6.]);
+            // The seven-cell plateau fits toward the neighbouring lower soil.
+            // Both rays must land on that same exposed rock (delta <= 2.9).
+            assert!(
+                (2.99..=5.91).contains(&lid[0]) && (lid[1] - lid[0]).abs() < 0.01,
+                "{lid:?}"
+            );
+            assert_eq!(wall[2..], [6., 1.]);
+            assert!(
+                (wall[0] - 1.5).abs() < 0.1 && (wall[1] - 1.5).abs() < 0.1,
+                "{wall:?}"
+            );
+        } else {
+            assert_eq!(
+                top,
+                &[24., 0., 0., 1.],
+                "masked column, visible soil {top:?}"
+            );
+            assert_eq!(lid[2..], [11., 1.]);
+            assert!(
+                (lid[0] - 11.).abs() < 0.1 && (lid[1] - 11.).abs() < 0.1,
+                "{lid:?}"
+            );
+            assert_eq!(
+                wall,
+                &[12., 12., 0., 0.],
+                "no shadow or exposed stencil {wall:?}"
+            );
+        }
         assert_eq!(&bowl[2..], &[50., 6.], "roof {bowl:?}");
         if cut {
             assert_eq!(bowl[1], 22., "open crater {bowl:?}");
@@ -1003,7 +1155,10 @@ fn submerged_wake_reaches_optics_and_survives_tiling_on_vulkan() {
         include_str!("../bin/blast/water_sim.wgsl"),
         "ford_step.wgsl",
     ));
-    let reader = shaders.add(Shader::from_wgsl(wake_decoder_source(), "ford_decoder.wgsl"));
+    let reader = shaders.add(Shader::from_wgsl(
+        wake_decoder_source(),
+        "ford_decoder.wgsl",
+    ));
     let world = app.sub_app(RenderApp).world();
     let device = world.resource::<RenderDevice>().clone();
     let queue = world.resource::<RenderQueue>().clone();

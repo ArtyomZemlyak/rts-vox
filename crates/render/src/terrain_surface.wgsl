@@ -39,13 +39,47 @@ fn stencil(q:vec3<i32>)->u32 {
             let next=select(v.x+1u,0u,v.x+1u==dims.x);
             triplet|=(terrain[row+(next>>3u)]&15u)<<8u;
         }
-        let m=(vec3(triplet)>>vec3(0u,4u,8u))&vec3(15u);
+        var m=(vec3(triplet)>>vec3(0u,4u,8u))&vec3(15u);
+        // Natural WKM3 owners (rock, sand and ore) are also earth
+        // coefficients. A masked neighbour must not rebuild its physical
+        // box in the air cell just outside a fitted face. Keep ordinary
+        // soil rows and non-earth barriers on the packed fast path.
+        if p.terrain.w>0.5 && any((m>=vec3(6u)) & (m<vec3(15u))) {
+            let at=q+vec3(-1,i32(j/3u)-1,i32(j%3u)-1);
+            for(var i=0u;i<3u;i++) {
+                if m[i]>=6u && earth(m[i]) {
+                    m[i]=visible_material(at+vec3(i32(i),0,0),m[i]);
+                }
+            }
+        }
         let solid=vec3(earth(m.x),earth(m.y),earth(m.z));
         if any((m!=vec3(0u)) & (m!=vec3(15u)) & !solid) {return 0x80000000u;}
         let mask=select(vec3(0u),vec3(1u,2u,4u),solid);
         bits|=(mask.x|mask.y|mask.z)<<(3u*j);
     }
     return bits;
+}
+// At the surveyed map perimeter the last two rows have no 9x9 fit.
+// Reuse the ordinary volume kernel, never a neighbour from the other
+// end of the ring. At the last cell, shift the packed 3x3x3 by one
+// and replicate the outermost coefficient. The DDA still ends at the
+// physical boundary. A streaming cut is NOT a map perimeter.
+fn perimeter_stencil(q:vec3<i32>,lo:vec3<f32>,hi:vec3<f32>)->u32 {
+    let first=vec2<i32>(lo.xz);
+    let last=vec2<i32>(hi.xz)-vec2(1);
+    if any((q.xz-first<vec2(2)) & (first!=vec2(0))) ||
+       any((last-q.xz<vec2(2)) & (hi.xz!=p.distant_bounds.xz)) {
+        return 0x80000000u;
+    }
+    let c=clamp(q.xz,first+vec2(1),last-vec2(1));
+    var b=stencil(vec3(c.x,q.y,c.y));
+    if b==0x80000000u {return b;}
+    // X groups are triplets of bits, Z groups are triplets of rows.
+    if q.x<c.x {b=((b&~0x4924924u)<<1u)|(b&0x1249249u);}
+    if q.x>c.x {b=((b&~0x1249249u)>>1u)|(b&0x4924924u);}
+    if q.z<c.y {b=((b&~0x70381c0u)<<3u)|(b&0x01c0e07u);}
+    if q.z>c.y {b=((b&~0x01c0e07u)>>3u)|(b&0x70381c0u);}
+    return b;
 }
 fn protected_cell(bits:u32)->bool {
     // Opposite empty neighbours of a solid (or vice versa) are a
@@ -63,7 +97,10 @@ fn surface_code(q:vec3<i32>,u:vec3<f32>,bits:u32)->u32 {
         if weight>best {best=weight;id=i;}
     }
     let off=vec3<i32>(vec3(id%3u,id/9u,(id/3u)%3u))-vec3(1);
-    return packed_material(q+off).y;
+    // A replicated coefficient can win a tie exactly on the border.
+    let first=vec3<i32>(p.terrain_origin.xyz);
+    let last=first+vec3<i32>(p.terrain.xyz)-vec3(1);
+    return packed_material(clamp(q+off,first,last)).y;
 }
 // Find the first entering root on a single closed voxel chord. The derivative
 // bound is valid for binary coefficients because each 1-D difference is <=1.
@@ -103,6 +140,19 @@ fn relief_at(q:vec2<u32>)->u32 {
     let v=wrap_voxel(vec3(q.x,u32(p.terrain_origin.y),q.y),vec3<u32>(p.terrain.xyz));
     return bricks[FIT_HEIGHT+v.x+u32(p.terrain.x)*v.z];
 }
+// FIT_HEIGHT is derived from physical columns and can outlive a mesh
+// replacement or breach. Reject the coefficient at query time, using
+// the same live mask as exact DDA. A missing sample sends the ray to
+// the full volume, including any exposed ground below the owner.
+fn visible_relief_at(q:vec2<u32>)->u32 {
+    let col=relief_at(q);
+    let m=(col>>16u)&15u;
+    if p.terrain.w>0.5 && m>=6u {
+        let top=vec3<i32>(i32(q.x),i32(col&65535u)-1,i32(q.y));
+        if visible_material(top,m)==0u {return 0u;}
+    }
+    return col;
+}
 fn patch_field(u:vec3<f32>,h:mat3x3<f32>)->vec3<f32> {
     let x=bw(u.x);let z=bw(u.z);let row=h*z;
     return vec3(-dot(dbw(u.x),row),u.y-dot(x,row),-dot(x,h*dbw(u.z)));
@@ -116,7 +166,7 @@ fn relief_root(q:vec3<i32>,u:vec3<f32>,rd:vec3<f32>,span:f32,centre:u32)->Terrai
     var low=32.0;var high= -32.0;
     for(var k=0u;k<3u;k++) {
         for(var j=0u;j<3u;j++) {
-            let code=relief_at(vec2<u32>(q.xz)+vec2(j,k)-vec2(1u));
+            let code=visible_relief_at(vec2<u32>(q.xz)+vec2(j,k)-vec2(1u));
             let dy=i32(code&65535u)-y;
             if code==0u || abs(dy)>18 {return fallback;}
             let delta=f32(i32((code>>21u)&1023u)-512)/128.0;
@@ -277,10 +327,10 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
             let solid=m>0u && (m!=15u || actors);
             var bits=0x80000000u;
             let complete=qf.y<hi.y-2.0;
-            if all(qf>=lo+vec3(2.0)) && all(qf.xz<hi.xz-vec2(2.0)) && (complete || p.distant.w>0.5) && (raw==0u || earth(raw)) {
+            if all(qf>=lo+vec3(2.0)) && all(qf.xz<hi.xz-vec2(2.0)) && (complete || p.distant.w>0.5) && (raw==0u || (solid && earth(raw))) {
                 if any(q.xz!=cache_xz) {
                     cache_xz=q.xz;
-                    cache_col=relief_at(vec2<u32>(q.xz));
+                    cache_col=visible_relief_at(vec2<u32>(q.xz));
                     cache_state=0;
                 }
                 let col=cache_col;
@@ -301,10 +351,10 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                         // and the ray stays safely above center/cardinal heights, skip the 4 corner
                         // relief_at loads and patch/stencil work without caching an incomplete cell.
                         let v_c=f32(i32((col>>21u)&1023u)-512)/128.0;
-                        let c_xm=relief_at(vec2<u32>(q.xz+vec2(-1,0)));
-                        let c_xp=relief_at(vec2<u32>(q.xz+vec2(1,0)));
-                        let c_zm=relief_at(vec2<u32>(q.xz+vec2(0,-1)));
-                        let c_zp=relief_at(vec2<u32>(q.xz+vec2(0,1)));
+                        let c_xm=visible_relief_at(vec2<u32>(q.xz+vec2(-1,0)));
+                        let c_xp=visible_relief_at(vec2<u32>(q.xz+vec2(1,0)));
+                        let c_zm=visible_relief_at(vec2<u32>(q.xz+vec2(0,-1)));
+                        let c_zp=visible_relief_at(vec2<u32>(q.xz+vec2(0,1)));
                         let dy_xm=i32(c_xm&65535u)-y0;
                         let dy_xp=i32(c_xp&65535u)-y0;
                         let dy_zm=i32(c_zm&65535u)-y0;
@@ -323,10 +373,10 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                                 use_volume=false;
                                 bits=0u;
                             } else {
-                                let c_mm=relief_at(vec2<u32>(q.xz+vec2(-1,-1)));
-                                let c_pm=relief_at(vec2<u32>(q.xz+vec2(1,-1)));
-                                let c_mp=relief_at(vec2<u32>(q.xz+vec2(-1,1)));
-                                let c_pp=relief_at(vec2<u32>(q.xz+vec2(1,1)));
+                                let c_mm=visible_relief_at(vec2<u32>(q.xz+vec2(-1,-1)));
+                                let c_pm=visible_relief_at(vec2<u32>(q.xz+vec2(1,-1)));
+                                let c_mp=visible_relief_at(vec2<u32>(q.xz+vec2(-1,1)));
+                                let c_pp=visible_relief_at(vec2<u32>(q.xz+vec2(1,1)));
                                 let dy_mm=i32(c_mm&65535u)-y0;
                                 let dy_pm=i32(c_pm&65535u)-y0;
                                 let dy_mp=i32(c_mp&65535u)-y0;
@@ -365,6 +415,9 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                     }
                 }
                 if complete && use_volume && (!shadow || t<=3.5) {bits=stencil(q);}
+            } else if complete && qf.y>=lo.y+2.0 && p.distant.w>0.5 &&
+                      p.survey_grid.x>0.0 && (raw==0u || (solid && earth(raw))) && (!shadow || t<=3.5) {
+                bits=perimeter_stencil(q,lo,hi);
             }
             if bits==0x80000000u || protected_cell(bits) || bits==0x7ffffffu || bits==0x3ffffu || bits==0x1ffu {
                 if solid {
