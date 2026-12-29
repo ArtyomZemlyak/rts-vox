@@ -870,7 +870,8 @@ async function browser(payload) {
     document.addEventListener("visibilitychange",()=>{if(document.hidden)pause();});
     window.addEventListener("keydown",e=>{
       if(e.ctrlKey||e.altKey||e.metaKey||$("about").open || e.target instanceof HTMLSelectElement)return;
-      if(e.code==="Space" && e.target===cargo)return;
+      // Preserve native keyboard activation of every focused control.
+      if(e.code==="Space" && e.target.closest?.("button,a"))return;
       switch(e.code){
         case "Space": if(!e.repeat)play(); break;
         case "ArrowLeft":jump(tick-(e.shiftKey?hz:1));break;
@@ -889,6 +890,22 @@ async function browser(payload) {
     for(const c of views)watch.observe(c.plot);
     $("failure").hidden=true;
     document.querySelector("main").hidden=false;
+    // Match a native movie's displayed tick. Case selection uses the actual
+    // ore count, so a different ordering of recordings cannot swap maps.
+    function fromLink(){
+      const p=new URLSearchParams(location.hash.slice(1));
+      const t=p.get("tick");
+      if(!/^\d{1,8}$/.test(t)||Number(t)>end)return;
+      const index=p.has("veins")?cases.findIndex(c=>String(c.regions.length)===p.get("veins")):-1;
+      jump(Number(t));
+      expand(index);
+      const at=p.get("at");
+      if(index<0||!/^\d{1,7},\d{1,7},\d{1,2}$/.test(at))return;
+      const [x,z,k]=at.split(",").map(Number);
+      if(x<w && z<d && k>=1 && k<=32)setCam(x,z,k);
+    }
+    window.addEventListener("hashchange",fromLink);
+    fromLink();
     legend();
     fresh();
   } catch(e) {
