@@ -2116,7 +2116,9 @@ impl BlastRange {
                             if train.dwell_ticks > 1 {
                                 train.dwell_ticks -= 1;
                             } else if train.dwell_ticks == 1 {
-                                train.dwell_ticks = 0;
+                                // Retry a blocked departure after one dwell, without
+                                // running a fresh route search every tick.
+                                train.dwell_ticks = cur_stop.wait_ticks.max(1);
                                 advance_stop = true;
                             }
                         }
@@ -2183,6 +2185,7 @@ impl BlastRange {
                             train = rails.trains[tid].take().unwrap();
                         }
                         if reversed_ok {
+                            train.dwell_ticks = 0;
                             train.stop_cursor = next_cursor;
                             train.dir = new_route[0].dir;
                             train.route = new_route;

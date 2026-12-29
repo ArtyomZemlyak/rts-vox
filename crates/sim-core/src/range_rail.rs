@@ -2869,6 +2869,12 @@ impl RailNetwork {
                 continue;
             };
             for &eid in &node.edges {
+                // The initial step already traverses this edge. Going back over it
+                // at the bumper would flip direction without reversing the cars.
+                // Let the caller try the other end via reverse_consist_in_place.
+                if eid == start_edge {
+                    continue;
+                }
                 let Some(Some(edge)) = self.edges.get(usize::from(eid)) else {
                     continue;
                 };
@@ -3498,6 +3504,7 @@ impl RailNetwork {
                 wait_ticks: 0,
             }];
             t_mut.stop_cursor = 0;
+            t_mut.dwell_ticks = 0;
             t_mut.target_vel = speed_cap;
             t_mut.state = TrainState::Moving;
             return true;
@@ -3554,10 +3561,20 @@ impl RailNetwork {
         }
         if let Some(Some(t_mut)) = self.trains.get_mut(usize::from(train_id)) {
             // Convert any earlier `HoldPosition` stops into timed dwells so the shuttle cycles.
-            for st in &mut t_mut.schedule {
+            for (i, st) in t_mut.schedule.iter_mut().enumerate() {
                 if st.wait_mode == WaitMode::HoldPosition {
                     st.wait_mode = WaitMode::FixedTicks;
                     st.wait_ticks = 40;
+                    // A completed single trip will not run arrival logic again.
+                    // Never start a dwell at an emergency stop short of the target.
+                    if i == t_mut.stop_cursor
+                        && matches!(t_mut.state, TrainState::Idle | TrainState::Bracing)
+                        && t_mut.edge == st.edge
+                        && t_mut.s == st.s
+                        && t_mut.vel == Fx::ZERO
+                    {
+                        t_mut.dwell_ticks = st.wait_ticks;
+                    }
                 }
             }
             t_mut.schedule.push(TrainStop {

@@ -1804,6 +1804,121 @@ fn rail_untrusted_envelope99_and_rejected_build_determinism() {
 }
 
 #[test]
+fn rail_append_after_arrival_starts_the_shuttle_and_survives_restore() {
+    use super::rail::{Train, WaitMode};
+
+    fn train(r: &BlastRange, id: u16) -> &Train {
+        r.rails.as_ref().unwrap().trains[usize::from(id)].as_ref().unwrap()
+    }
+
+    let mut r = flat_rail_range([608, 128, 512], vec![], vec![]);
+    let edge = r.add_prebuilt_rail_for_test(&[[100, 16, 256], [508, 16, 256]], 1, true).unwrap();
+    let id = r.spawn_rail_train_at(
+        true, 1, edge, Fx::from_int(280), 1, &[(RangeUnitKind::RailLoco, 1, 2)],
+    ).unwrap();
+    let single = Command::DispatchTrain { train: id, target_edge: edge, target_s: 320 };
+    assert_eq!(r.execute_command(single), Outcome::Applied);
+    for _ in 0..80 {
+        r.step();
+        if train(&r, id).state == TrainState::Idle {
+            break;
+        }
+    }
+    let t = train(&r, id);
+    assert_eq!((t.state, t.s), (TrainState::Idle, Fx::from_int(320)));
+    assert_eq!(t.schedule[0].wait_mode, WaitMode::HoldPosition);
+    assert_eq!(t.dwell_ticks, 0);
+    // Leave the one-shot order parked longer than a normal timed stop.
+    for _ in 0..45 {
+        r.step_rails(&mut [], &mut Vec::new());
+    }
+    assert_eq!(train(&r, id).s, Fx::from_int(320));
+    assert_eq!(r.execute_command(Command::AppendRailStop {
+        train: id, edge, s: 150, action: 0,
+    }), Outcome::Applied);
+    assert_eq!(train(&r, id).dwell_ticks, 40);
+    for _ in 0..39 {
+        r.step_rails(&mut [], &mut Vec::new());
+    }
+    let t = train(&r, id);
+    assert_eq!((t.dwell_ticks, t.stop_cursor, t.state), (1, 0, TrainState::Idle));
+    let mut copy = BlastRange::restore(r.config.clone(), &r.snapshot()).unwrap();
+    assert_eq!(copy.state_hash(), r.state_hash());
+    r.step();
+    copy.step();
+    assert_eq!(copy.state_hash(), r.state_hash());
+    let t = train(&r, id);
+    assert_eq!((t.dwell_ticks, t.stop_cursor, t.state), (0, 1, TrainState::Moving));
+    assert_eq!(t.dir, -1);
+
+    // A return trip must re-arm the same timer. Replacing it with a single
+    // dispatch must discard that timer and the rest of the old schedule.
+    for _ in 0..200 {
+        r.step_rails(&mut [], &mut Vec::new());
+        if train(&r, id).stop_cursor == 0 && train(&r, id).dwell_ticks > 0 {
+            break;
+        }
+    }
+    let t = train(&r, id);
+    assert_eq!((t.stop_cursor, t.s, t.dwell_ticks), (0, Fx::from_int(320), 40));
+    assert_eq!(r.execute_command(single), Outcome::Applied);
+    let t = train(&r, id);
+    assert_eq!((t.schedule.len(), t.dwell_ticks), (1, 0));
+    assert_eq!(t.schedule[0].wait_mode, WaitMode::HoldPosition);
+}
+
+#[test]
+fn rail_timed_departure_retries_after_repair_and_respects_occupied_switch_and_loading() {
+    use super::rail::SectionState;
+
+    let mut r = flat_rail_range([896, 128, 512], vec![], vec![]);
+    let a = r.add_prebuilt_rail_for_test(&[[100, 16, 256], [440, 16, 256]], 1, true).unwrap();
+    let b = r.add_prebuilt_rail_for_test(&[[440, 16, 256], [780, 16, 256]], 1, true).unwrap();
+    let id = r.spawn_rail_train_at(
+        true, 1, a, Fx::from_int(280), 1,
+        &[(RangeUnitKind::RailLoco, 1, 2), (RangeUnitKind::RailWagon, 1, 2)],
+    ).unwrap();
+    let i = usize::from(id);
+    let home = Command::DispatchTrain { train: id, target_edge: a, target_s: 280 };
+    assert_eq!(r.execute_command(home), Outcome::Applied);
+    r.step_rails(&mut [], &mut Vec::new());
+    assert_eq!(r.execute_command(Command::AppendRailStop {
+        train: id, edge: b, s: 300, action: 1,
+    }), Outcome::Applied);
+    let net = r.rails.as_mut().unwrap();
+    let sid = net.edges[usize::from(b)].as_ref().unwrap().sections[0] as usize;
+    net.sections[sid].as_mut().unwrap().state = SectionState::Broken;
+    for _ in 0..40 {
+        r.step_rails(&mut [], &mut Vec::new());
+    }
+    let net = r.rails.as_mut().unwrap();
+    let t = net.trains[i].as_ref().unwrap();
+    assert_eq!((t.state, t.stop_cursor, t.dwell_ticks), (TrainState::Idle, 0, 40));
+    net.sections[sid].as_mut().unwrap().state = SectionState::Operational;
+
+    // A return order must not turn a train around while its tail still
+    // occupies the previous edge, or overwrite the valid load order.
+    for _ in 0..180 {
+        r.step_rail_signals();
+        r.step_rails(&mut [], &mut Vec::new());
+        if r.rails.as_ref().unwrap().trains[i].as_ref().unwrap().edge == b {
+            break;
+        }
+    }
+    let t = r.rails.as_ref().unwrap().trains[i].as_ref().unwrap();
+    assert_eq!(t.edge, b);
+    assert!(!t.trail.is_empty());
+    assert_eq!(r.execute_command(home), Outcome::Rejected);
+    for _ in 0..180 {
+        r.step_rail_signals();
+        r.step_rails(&mut [], &mut Vec::new());
+    }
+    let t = r.rails.as_ref().unwrap().trains[i].as_ref().unwrap();
+    assert_eq!((t.state, t.stop_cursor, t.dwell_ticks), (TrainState::Loading, 1, 0));
+    assert_eq!(t.s, Fx::from_int(300));
+}
+
+#[test]
 fn rail_reversal_switch_steering_and_trail_deadlock_freedom() {
     let mut r = flat_rail_range([1024, 96, 1024], Vec::new(), Vec::new());
     // Y-junction at [500, 16, 400]:
@@ -1862,6 +1977,10 @@ fn rail_reversal_switch_steering_and_trail_deadlock_freedom() {
         }),
         Outcome::Applied
     );
+    let t = r.rails.as_ref().unwrap().trains[usize::from(tid)].as_ref().unwrap();
+    assert_eq!((t.dir, t.cars[0].unit_id), (-1, car1));
+    assert_eq!(t.route.len(), 2, "no extra trip to the bumper on edge 1");
+    assert_eq!((t.route[0].edge, t.route[1].edge), (1, 0));
     r.step();
     let dx0 = (r.units[car0].motion.pos[0].to_int_trunc() - pos0_before[0].to_int_trunc()).abs();
     let dx1 = (r.units[car1].motion.pos[0].to_int_trunc() - pos1_before[0].to_int_trunc()).abs();
