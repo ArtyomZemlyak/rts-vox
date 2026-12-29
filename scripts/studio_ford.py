@@ -130,7 +130,7 @@ def load_trip(folder: Path, *, terrain: str, scene_sha256: str) -> dict:
         _check((t != 0 or dry) and (dry and max(abs(x-x1), abs(z-z1)) <= radius) == (t == end),
                f"dry start or arrival {t}")
         samples.append((p-a, contact and lo <= offset < hi))
-        track.append([x, y, z, near, bed, column/full, supported, soles, contact])
+        track.append([x, y, z, near, bed, column/full, supported, soles, contact, tread_columns, int(tread)])
 
     _check(wet and (wet[0], wet[-1], len(wet)) == (enter, leave, count), "wet ticks")
     _proof(samples, b-a, first, save, last)

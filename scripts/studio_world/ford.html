@@ -150,17 +150,18 @@ let heightAt=v=>0;
 function seek(k){
  const d=data.trips[route];k=Math.max(0,Math.min(k,d.end));
  $('scrub').value=k;at('pointer',k,d.end);
- const [x,,z,near,bed,depth,loaded,wet,contact]=d.track[k];
- position(x,z,contact||wet>0);
+ const [x,,z,near,bed,depth,loaded,wet,contact,above,tread]=d.track[k];
+ position(x,z,contact||wet>0||tread);
  const probe=bed+depth;
  const lamp=$('lamp');lamp.setAttribute('cx',800*k/d.end);lamp.setAttribute('cy',heightAt(probe));
- const state=contact?'Контакт с водой':wet>0?'Стопы в воде':depth>0?'Вода под машиной':
+ const state=contact?'Контакт с водой':wet>0?'Стопы в воде':tread?'Гусеница касается воды':
+  depth>0?'Вода под машиной':above?'Вода под гусеницами':
   near>0?'Вода у корпуса':'Сухой участок';
  const sec=i=>(i/data.hz).toLocaleString('ru-RU',{maximumFractionDigits:2});
  $('timer').textContent=sec(k)+' из '+sec(d.end)+' с';
  $('trip').textContent='Такт '+k+' · '+state+' · X '+fmt(x/10)+' м, Z '+fmt(z/10)+' м';
  const extra=document.createElement('small');
- extra.textContent='Грунт '+fmt(bed/10)+' м · Слой воды '+fmt(depth*10)+' см'+(d.walk?' · Мокрые точки опоры '+wet+' из '+loaded:'');
+ extra.textContent='Грунт '+fmt(bed/10)+' м · Слой воды '+fmt(depth*10)+' см'+(d.walk?' · Мокрые точки опоры '+wet+' из '+loaded:above?' · Замеров над водой под гусеницами '+above:'');
  $('trip').append(extra);
  $('scrub').setAttribute('aria-valuetext',$('trip').textContent)
 }
@@ -179,8 +180,8 @@ function choose(i){
  const ground=d.track.map((p,i)=>'L'+left(i)+' '+heightAt(p[4]).toFixed(2)+' H'+right(i)).join(' ');
  $('floor').setAttribute('d','M0 152 '+ground+' V152 Z');
  $('wave').setAttribute('d',d.track.map((p,i)=>p[5]>0?'M'+left(i)+' '+heightAt(p[4]).toFixed(2)+' V'+heightAt(p[4]+p[5]).toFixed(2)+' H'+right(i)+' V'+heightAt(p[4]).toFixed(2)+' Z':'').join(' '));
- $('shoe').setAttribute('d',d.track.map((p,i)=>p[7]>0?'M'+left(i)+' 9 H'+right(i):'').join(' '));
- $('soleKey').hidden=!d.walk;
+ $('shoe').setAttribute('d',d.track.map((p,i)=>(p[7]||p[10])?'M'+left(i)+' 9 H'+right(i):'').join(' '));
+ $('soleKey').lastChild.textContent=d.walk?'Мокрая опора стопы':'Касание гусеницы';
  at('mid',d.save,d.end);seek(d.save);
 }
 $('roll').onclick=()=>{
@@ -200,7 +201,7 @@ for(const key of ['enter','save','exit'])$(key).onclick=()=>{
  const t=data.trips[route];
  // Centre contact can end while the rear feet are still in the water.
  if(key!=='exit'){seek(t[key]);return}
- const dry=t.track.findIndex((p,i)=>i>=t.exit&&!p[3]&&!p[5]&&!p[7]);
+ const dry=t.track.findIndex((p,i)=>i>=t.exit&&!p[3]&&!p[5]&&!p[7]&&!p[9]);
  seek(dry<0?t.end:dry);
 };
 $('chart').addEventListener('click',e=>{stop();let r=$('chart').getBoundingClientRect();seek(Math.round((e.clientX-r.x)/r.width*data.trips[route].end))});

@@ -61,8 +61,8 @@ class TestFord(unittest.TestCase):
             result = self.load()
             track = result.pop("track")
             self.assertEqual(len(track), 17)
-            self.assertEqual(track[8], [30, 74, 28, 0, 78, .25, 3, 1, 1] if walk else
-                             [20, 78, 31, 25, 78, .25, 0, 0, 1])
+            self.assertEqual(track[8], [30, 74, 28, 0, 78, .25, 3, 1, 1, 0, 0] if walk else
+                             [20, 78, 31, 25, 78, .25, 0, 0, 1, 1, 1])
             self.assertEqual(result, dict(actor="Шагоход" if walk else "Танк", walk=walk,
                 delta=405**.5 if walk else 18, first=4, last=12, span=9, enter=4, save=8,
                 exit=13, end=16, tail="abcdef0123456789",
