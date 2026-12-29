@@ -128,6 +128,21 @@ pub(crate) fn snapshot_payload_offset(bytes: &[u8]) -> usize {
 }
 
 #[cfg(test)]
+fn snapshot_payload_tag(bytes: &[u8]) -> u32 {
+    let pos = snapshot_payload_offset(bytes);
+    u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap())
+}
+
+#[cfg(test)]
+fn cover_before_walker_records() -> RangeLayout {
+    // Preserve the cover targets without the patrols or their foot records.
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    layout.course = None;
+    layout.units.truncate(2);
+    layout
+}
+
+#[cfg(test)]
 pub(crate) fn snapshot_economy_version(bytes: &[u8]) -> u32 {
     let pos = snapshot_payload_offset(bytes);
     let mut scan = fx::blob::Scan::new(&bytes[pos..]);
@@ -16491,8 +16506,9 @@ mod tests {
         let mut tail = fx::blob::Blob::new();
         r.save_after(&mut tail, 30);
         bytes.truncate(bytes.len() - tail.v.len());
-        let mut s = fx::blob::Scan::new(&bytes[8..]);
-        s.u32();
+        let pos = snapshot_payload_offset(&bytes);
+        let mut s = fx::blob::Scan::new(&bytes[pos..]);
+        assert_eq!(s.u32(), 48);
         s.bool();
         s.bool();
         s.u32();
@@ -16504,7 +16520,7 @@ mod tests {
         s.usize();
         let offset = bytes.len() - s.left();
         bytes.remove(offset);
-        bytes[8..12].copy_from_slice(&29u32.to_le_bytes());
+        bytes[pos..pos + 4].copy_from_slice(&29u32.to_le_bytes());
         let old = BlastRange::restore(r.config, &bytes).unwrap();
         assert!(!old.auto_attack);
         assert_eq!(old.attack, r.attack);
@@ -18709,7 +18725,9 @@ mod tests {
     /// no change pages, still loads (ADR-427).
     #[test]
     fn range_version_39_restores_without_change_pages() {
-        let mut a = quiet_cover();
+        let c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let mut a = BlastRange::with_layout(c, cover_before_walker_records()).unwrap();
+        a.fire_tick = u32::MAX;
         a.step();
         let mut bytes = a.snapshot();
         let mut tail = fx::blob::Blob::new();
@@ -18718,7 +18736,9 @@ mod tests {
         let mut print = fx::blob::Blob::new();
         print.u64(0x1234);
         bytes.extend_from_slice(&print.v);
-        bytes[8..12].copy_from_slice(&39u32.to_le_bytes());
+        let pos = snapshot_payload_offset(&bytes);
+        assert_eq!(snapshot_payload_tag(&bytes), 48);
+        bytes[pos..pos + 4].copy_from_slice(&39u32.to_le_bytes());
         let b = BlastRange::restore(a.config, &bytes).unwrap();
         // Version 39 did not store explicit ammunition selections; restoring
         // one intentionally returns every actor to target-based automatic ammo.
@@ -23459,7 +23479,7 @@ mod tests {
         // Mid-hibernation snapshot/restore must quietly rebase derived domain digests without waking!
         let snap = hibernated.snapshot();
         assert_eq!(
-            u32::from_le_bytes(snap[8..12].try_into().unwrap()),
+            snapshot_payload_tag(&snap),
             92,
             "hibernated wave must emit envelope 92"
         );
@@ -23912,7 +23932,7 @@ mod tests {
 
         // Snapshot/restore mid-rebake must round-trip `rebake_cursor_id` via envelope `92`!
         let snap = r.snapshot();
-        assert_eq!(u32::from_le_bytes(snap[8..12].try_into().unwrap()), 92);
+        assert_eq!(snapshot_payload_tag(&snap), 92);
         let mut r_restored = BlastRange::restore(c, &snap).unwrap();
         assert_eq!(r_restored.matter.debris.rebake_cursor_id, cursor_1);
         assert_eq!(r_restored.state_hash(), r.state_hash());
@@ -24072,7 +24092,7 @@ mod tests {
         assert!(r.matter.felling_cursor.is_some());
         let saved_cursor = r.matter.felling_cursor;
         let snap = r.snapshot();
-        assert_eq!(u32::from_le_bytes(snap[8..12].try_into().unwrap()), 92);
+        assert_eq!(snapshot_payload_tag(&snap), 92);
         let mut r2 = BlastRange::restore(c, &snap).unwrap();
         r2.navigation.fell.cells_per_tick = 3;
         assert_eq!(r2.matter.felling_cursor, saved_cursor);
@@ -24145,7 +24165,7 @@ mod tests {
         live.world.flush();
         let snap = live.snapshot();
         assert_ne!(
-            u32::from_le_bytes(snap[8..12].try_into().unwrap()),
+            snapshot_payload_tag(&snap),
             92,
             "snapshot after post-wave domain flush must omit invalidated hibernation envelope 92"
         );

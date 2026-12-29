@@ -286,12 +286,7 @@ fn tilted_and_subvoxel_bodies_have_no_missing_or_duplicate_owners() {
 #[test]
 fn pre_47_active_bursts_restore_with_their_legacy_contact_semantics() {
     let c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
-    // The walking course adds foot and support records outside the v46 payload.
-    // Keep the two cover targets and omit the patrols and their newer wrappers.
-    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
-    layout.course = None;
-    layout.units.truncate(2);
-    let mut range = BlastRange::with_layout(c, layout).unwrap();
+    let mut range = BlastRange::with_layout(c, cover_before_walker_records()).unwrap();
     let mut explosion = Explosion::begin(range.units[0].at, &c, &range.units);
     explosion.point_contacts = true;
     range.explosion = Some(explosion);
@@ -304,7 +299,7 @@ fn pre_47_active_bursts_restore_with_their_legacy_contact_semantics() {
         .save_contacts(&mut extension);
     bytes.truncate(bytes.len() - extension.v.len());
     let pos = snapshot_payload_offset(&bytes);
-    assert_eq!(&bytes[pos..pos + 4], &48u32.to_le_bytes());
+    assert_eq!(snapshot_payload_tag(&bytes), 48);
     bytes[pos..pos + 4].copy_from_slice(&46u32.to_le_bytes());
     let restored = BlastRange::restore(c, &bytes).unwrap();
     assert!(restored.explosion.as_ref().unwrap().point_contacts);
