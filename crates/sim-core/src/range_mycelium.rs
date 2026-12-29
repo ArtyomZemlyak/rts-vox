@@ -10,6 +10,9 @@ use voxel::World;
 #[path = "range_mycelium_route.rs"]
 mod route;
 use route::Route;
+#[path = "range_mycelium_sites.rs"]
+mod sites;
+use sites::Sites;
 #[path = "range_mycelium_codec.rs"]
 mod codec;
 #[cfg(test)]
@@ -525,7 +528,11 @@ impl Network {
             })
     }
 
-    fn contacts(&mut self, world: &World, targets: &[Cell]) {
+    pub(super) fn seeking(&self, p: Cell) -> bool {
+        self.routes.iter().any(|r| !r.rescue && r.goal == p)
+    }
+
+    fn contacts(&mut self, world: &World, targets: &[Cell], sites: &Sites) {
         let mut best = None;
         for &source in targets {
             let Some(id) = self.collector(source) else {
@@ -539,10 +546,7 @@ impl Network {
             if world.has_pending_dig(x, y, z) {
                 continue;
             }
-            let rank = (
-                self.last_source.is_some_and(|p| key(source) <= key(p)),
-                key(source),
-            );
+            let rank = sites.order(source, self.last_source);
             if best.is_none_or(|old| rank < old) {
                 let material = world.material(x, y, z);
                 if material != 0 {
@@ -580,6 +584,7 @@ impl Network {
             .collect();
         goals.sort_unstable_by_key(|&p| key(p));
         goals.dedup();
+        let sites = Sites::new(self.root(), &goals);
         let old = self.nodes.len();
         let full = old == self.cfg.max_nodes as usize;
         let mut slots = if full {
@@ -588,7 +593,7 @@ impl Network {
             Vacancies::default()
         };
         if !full || slots.available() {
-            self.advance(world, &goals, &mut slots);
+            self.advance(world, &goals, &sites, &mut slots);
         }
         if self.nodes.len() != old || slots.changed {
             self.reconnect();
@@ -596,7 +601,7 @@ impl Network {
         for route in &self.routes {
             self.nodes[route.tip as usize].front = true;
         }
-        self.contacts(world, &goals);
+        self.contacts(world, &goals, &sites);
         self.transfer();
         self.turn = self.turn.wrapping_add(1);
     }

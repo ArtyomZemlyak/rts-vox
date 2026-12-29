@@ -498,3 +498,209 @@ fn last_unused_id_precedes_reuse_even_with_a_dead_node() {
     assert!(net.nodes()[16].live && net.nodes()[16].at[2] != 12);
     replay(&net);
 }
+
+#[test]
+fn blocked_deposit_reenters_while_another_front_keeps_its_budget() {
+    struct Ledge;
+    impl Generator for Ledge {
+        fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+            if z != 8 || !(2..=152).contains(&x) {
+                return 0;
+            }
+            match (x, y) {
+                (8 | 145, 3) => 17,
+                (20, 4 | 5) | (_, 3) => 2,
+                _ => 0,
+            }
+        }
+    }
+    let mut w = World::new(160, 32, 16, 128, Box::new(Ledge));
+    let mut n = Network::new([24, 4, 8], Config {
+        search_budget: 512,
+        growth_budget: 1,
+        ..config()
+    }).unwrap();
+    let goals = [[8, 3, 8], [145, 3, 8]];
+    n.grow(&w, &goals);
+    assert!(n.blocked.contains(&goals[0]) && n.seeking(goals[1]));
+    for y in [5, 4] {
+        w.queue_edit(Edit::dig_if(20, y, 8, 2));
+    }
+    w.flush();
+    assert!(!w.solid(20, 4, 8));
+    let mut b = replay(&n);
+    for _ in 0..80 {
+        n.grow(&w, &goals);
+        b.grow(&w, &goals);
+        assert_eq!(n, b);
+        if n.collector(goals[0]).is_some() {
+            assert!(n.seeking(goals[1]));
+            return;
+        }
+    }
+    panic!("reopened ledge remained blacklisted");
+}
+
+#[test]
+fn severed_idle_branch_reconnects_to_a_live_resource_without_a_packet() {
+    let world = site();
+    let mut net = Network::new(ROOT, config()).unwrap();
+    for _ in 0..8 {
+        net.grow(&world, &[ORE]);
+    }
+    assert!(net.collector(ORE).is_some());
+    assert!(net.cut([19, 4, 12]));
+    assert_eq!(net.cargo().count(), 0);
+    assert!(net.collector(ORE).is_none());
+    for _ in 0..12 {
+        net.grow(&world, &[ORE]);
+        assert!(net.routes.iter().all(|r| {
+            let n = &net.nodes[r.tip as usize];
+            n.live && n.connected
+        }));
+        if net.collector(ORE).is_some() {
+            assert_eq!(net.request(), Some(ORE));
+            return;
+        }
+    }
+    panic!("an empty cut branch was never joined back up");
+}
+
+#[test]
+fn ten_distant_faces_share_one_reservation_ring_even_beside_a_wide_patch() {
+    let wide: Vec<_> = (0..10)
+        .flat_map(|z| (0..10).map(move |x| [48 + x, 3, 48 + z]))
+        .collect();
+    let mut goals = wide.clone();
+    for i in 1..10 {
+        goals.push([48 + 48 * i, 3, 48]);
+    }
+    let sites = Sites::new(ROOT, &goals);
+    let mut last = None;
+    let mut hits = [0; 10];
+    for _ in 0..40 {
+        let p = goals.iter().copied().min_by_key(|&p| sites.order(p, last)).unwrap();
+        hits[((p[0]-48)/48) as usize] += 1;
+        last = Some(p);
+    }
+    assert_eq!(hits, [4; 10]);
+}
+
+// A large near deposit and nine smaller lenses. Distinct y=3 ore cells are
+// physically removed via the voxel queue. Nothing gives the planner waypoints.
+const LENSES: [(u32, u32, u32, u32); 10] = [
+    (184, 154, 14, 13),
+    (41, 55, 3, 2),
+    (131, 31, 1, 1),
+    (264, 63, 2, 2),
+    (29, 158, 3, 3),
+    (36, 271, 1, 2),
+    (142, 279, 4, 3),
+    (276, 266, 2, 1),
+    (288, 168, 3, 4),
+    (228, 220, 1, 3),
+];
+
+struct Plateau(usize);
+
+impl Plateau {
+    fn lens(&self, x: u32, z: u32) -> Option<usize> {
+        LENSES[..self.0].iter().position(|&(a,b,w,h)| {
+            (a..a+w).contains(&x) && (b..b+h).contains(&z)
+        })
+    }
+}
+
+impl Generator for Plateau {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        match y {
+            0..=2 => 2,
+            3 => self.lens(x,z).map_or(2, |i| 17 + (i % 3) as u16),
+            _ => 0,
+        }
+    }
+}
+
+#[test]
+fn real_parent_forks_and_paid_shipments_across_one_three_and_ten_deposits() {
+    for count in [1, 3, 10] {
+        let mut w = World::new(320, 32, 320, 256, Box::new(Plateau(count)));
+        let mut n = Network::new([160, 4, 160], Config {
+            search_budget: 768,
+            hops_per_tick: 8,
+            ..config()
+        }).unwrap();
+        let mut goals = Vec::new();
+        for &(x,z,width,height) in &LENSES[..count] {
+            for a in x..x+width {
+                for b in z..z+height {
+                    goals.push([a as i32, 3, b as i32]);
+                }
+            }
+        }
+        assert!(goals.len() <= MAX_TARGETS);
+        let mut first = vec![None; count];
+        let (mut mined, mut paid, mut lost) = (0,0,0);
+        let (mut forks, mut far) = (0,0);
+        let mut shadow: Option<Network> = None;
+        for tick in 1..=360 {
+            let old = n.nodes.len();
+            n.grow(&w, &goals);
+            assert!(n.nodes.len() <= old + n.cfg.growth_budget as usize);
+            assert!(n.routes.len() <= FRONTS);
+            if let Some(mut other) = shadow.take() {
+                goals.reverse();
+                other.grow(&w, &goals);
+                assert_eq!(n, other);
+            }
+            let mut children = vec![0u8; n.nodes.len()];
+            for node in n.nodes().iter().filter(|n| n.live && n.connected) {
+                if let Some(parent) = node.parent {
+                    children[parent as usize] += 1;
+                    assert!(node.links.contains(&parent));
+                }
+            }
+            forks = forks.max(children.iter().skip(1).filter(|&&q| q >= 2).count());
+            for (node, &q) in n.nodes.iter().zip(&children) {
+                if q >= 2 {
+                    let p = node.at;
+                    far = far.max(p[0].abs_diff(160).max(p[2].abs_diff(160)));
+                }
+            }
+            while let Some((_, _, amount)) = n.take_stranded() {
+                lost += amount;
+            }
+            if let Some(p) = n.request() {
+                let [x,y,z] = p.map(|v| v as u32);
+                let i = Plateau(count).lens(x,z).unwrap();
+                let mat = w.material(x,y,z);
+                assert_eq!(mat,17+(i%3) as u16);
+                w.queue_edit(Edit::dig_if(x,y,z,mat));
+                w.flush();
+                assert_eq!(w.material(x,y,z),0);
+                let amount = [420u64,640,300][i%3];
+                assert!(n.resolve(p,mat,amount));
+                first[i].get_or_insert(tick);
+                mined += amount;
+                goals.retain(|&g| g != p);
+            }
+            if let Some((_,amount)) = n.delivery() {
+                assert!(n.accept(amount));
+                paid += amount;
+            }
+            assert_eq!(mined, paid + lost + n.cargo().map(|q| q.2).sum::<u64>());
+            if tick == 7 || tick == 60 || tick == 125 {
+                shadow = Some(replay(&n));
+            }
+            if first.iter().all(Option::is_some) && paid > 0 && tick >= 128 {
+                break;
+            }
+        }
+        eprintln!("LENSES={count} first={first:?} mined={mined} delivered={paid} lost={lost} peak_non_root_forks={forks} farthest_fork_dm={far}");
+        assert!(first.iter().all(Option::is_some), "unserved: {first:?}");
+        assert!(paid > 0);
+        if count == 10 {
+            assert!(forks >= 2 && far >= 24, "missing forks away from the root");
+        }
+    }
+}

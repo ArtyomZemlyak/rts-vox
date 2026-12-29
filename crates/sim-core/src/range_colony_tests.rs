@@ -429,3 +429,35 @@ fn colony_full_pipeline_reuses_the_same_gap_and_pays_only_once_after_restore() {
     assert_eq!(r.matter.economy.stock(0), bank + amount);
     assert_eq!(r.matter.economy.ledger.sunk(Sink::ContainerBreach), sunk);
 }
+
+#[test]
+fn colony_full_shortlist_still_discovers_a_distant_face_and_protects_live_goals() {
+    let mut m = scene();
+    let seed = m.colony.unwrap();
+    let far = [22, 15, 60];
+    m.blocks = vec![
+        RangeBlock { min: [59,15,55], max: [75,16,71], material: 17 },
+        RangeBlock { min: far, max: [23,16,61], material: 18 },
+    ];
+    let mut sim = BlastRange::with_layout(cfg(),m).unwrap();
+    let mut c = sim.colony.take().unwrap();
+    c.faces.clear();
+    for x in 59..75 {
+        for z in 55..71 {
+            c.consider(&sim.world, seed, [x,15,z]);
+        }
+    }
+    assert_eq!(c.faces.len(), MAX_FACES);
+    c.net.grow(&sim.world, &c.faces);
+    let seeking: Vec<_> = c.faces.iter().copied().filter(|&p| c.net.seeking(p)).collect();
+    assert!(!seeking.is_empty());
+    let x = (far[0] - seed.root[0] + seed.reach as i32) as u32;
+    let z = (far[2] - seed.root[2] + seed.reach as i32) as u32;
+    let n = grid(seed);
+    c.scan = z*n+x;
+    c.discover(&sim.world, seed);
+    assert_eq!(c.scan, (z*n+x+32*4099)%(n*n));
+    assert_eq!(c.faces.len(),MAX_FACES);
+    assert!(c.faces.contains(&far));
+    assert!(seeking.iter().all(|p| c.faces.contains(p)));
+}

@@ -189,12 +189,19 @@ impl Network {
         Route::new(goal, rescue, i as Id, start.at)
     }
 
-    fn choose(&mut self, goals: &[Cell]) {
-        let missing: BTreeSet<_> = goals
-            .iter()
-            .copied()
-            .filter(|&p| self.collector(p).is_none())
-            .collect();
+    fn choose(&mut self, goals: &[Cell], sites: &Sites) {
+        let mut fed = BTreeSet::new();
+        let mut missing = BTreeSet::new();
+        for &p in goals {
+            if self.collector(p).is_none() {
+                missing.insert(p);
+            } else if sites.contended() {
+                fed.insert(sites.area(p));
+            }
+        }
+        if let Some(last) = self.last_source.filter(|_| sites.contended()) {
+            fed.insert(sites.area(last));
+        }
         let stranded: BTreeSet<_> = self
             .packets
             .iter()
@@ -211,7 +218,11 @@ impl Network {
         });
         self.blocked
             .retain(|p| missing.contains(p) || stranded.contains(p));
-        if self.routes.is_empty() && self.blocked.len() == missing.len() + stranded.len() {
+        // A different tip can keep working indefinitely after an obstacle
+        // disappears. Re-admit failed sites on a bounded, saved-clock cadence.
+        if self.turn.is_multiple_of(32)
+            || (self.routes.is_empty() && self.blocked.len() == missing.len() + stranded.len())
+        {
             self.blocked.clear();
         }
         while self.routes.len() < FRONTS {
@@ -233,7 +244,14 @@ impl Network {
                     .map(|r| distance(r.goal, p))
                     .min()
                     .unwrap_or(0);
-                (Reverse(separation), distance(self.root(), p), key(p))
+                let area = sites.area(p);
+                let busy = sites.contended()
+                    && self.routes.iter().any(|r| !r.rescue && sites.area(r.goal) == area);
+                let cost = distance(self.root(), p);
+                // An uncovered area beats the second face of a working
+                // deposit. begin() attaches to the nearest connected node,
+                // including intermediate nodes of other growing strands.
+                (busy, fed.contains(&area), Reverse(separation), cost, key(p))
             }) else {
                 break;
             };
@@ -241,7 +259,13 @@ impl Network {
         }
     }
 
-    pub(super) fn advance(&mut self, w: &World, goals: &[Cell], slots: &mut Vacancies) {
+    pub(super) fn advance(
+        &mut self,
+        w: &World,
+        goals: &[Cell],
+        sites: &Sites,
+        slots: &mut Vacancies,
+    ) {
         // At capacity a new branch must not spend the only available slot
         // while a packet's return route is still being searched.
         let rescue = slots.available()
@@ -249,7 +273,7 @@ impl Network {
                 let n = &self.nodes[p.id as usize];
                 n.live && !n.connected && !self.blocked.contains(&n.at)
             });
-        self.choose(if rescue { &[] } else { goals });
+        self.choose(if rescue { &[] } else { goals }, sites);
         let mut routes = std::mem::take(&mut self.routes);
         if routes.is_empty() {
             return;

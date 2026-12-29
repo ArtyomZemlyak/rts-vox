@@ -117,8 +117,35 @@ fn cell(e: &Edit) -> Cell {
 
 impl Colony {
     fn consider(&mut self, world: &World, seed: Seed, p: Cell) {
-        if self.faces.len() < MAX_FACES && face(world, seed, p) && !self.faces.contains(&p) {
+        if !face(world, seed, p) || self.faces.contains(&p) {
+            return;
+        }
+        if self.faces.len() < MAX_FACES {
             self.faces.push(p);
+            return;
+        }
+        // Keep sampling when the shortlist fills. Split the reachable square
+        // into at most MAX_FACES bins; prefer the underrepresented ones.
+        // Evict the latest sample from the densest eligible bin. Its earliest
+        // representative and the actual goals of all live fronts survive.
+        const AXIS: usize = MAX_FACES.isqrt();
+        let width = grid(seed).div_ceil(AXIS as u32);
+        let bin = |at: Cell| {
+            let axis = |i: usize| {
+                (at[i] + seed.reach as i32 - seed.root[i]) as u32 / width
+            };
+            axis(2) as usize * AXIS + axis(0) as usize
+        };
+        let mut counts = [0_u16; MAX_FACES];
+        for &at in &self.faces {
+            counts[bin(at)] += 1;
+        }
+        let own = counts[bin(p)];
+        if let Some((i, _)) = self.faces.iter().enumerate()
+            .filter(|&(_, &at)| counts[bin(at)] > own + 1 && !self.net.seeking(at))
+            .max_by_key(|&(_, &at)| counts[bin(at)])
+        {
+            self.faces[i] = p;
         }
     }
 
@@ -136,9 +163,6 @@ impl Colony {
             let x = seed.root[0].clamp(b.min[0], b.max[0] - 1);
             let z = seed.root[2].clamp(b.min[2], b.max[2] - 1);
             self.consider(&sim.world, seed, [x, b.max[1] - 1, z]);
-            if self.faces.len() >= MAX_FACES {
-                break;
-            }
         }
     }
 
@@ -148,9 +172,6 @@ impl Colony {
         self.faces.retain(|&p| face(w, seed, p));
         let n = grid(seed);
         for _ in 0..32 {
-            if self.faces.len() >= MAX_FACES {
-                break;
-            }
             let x = seed.root[0] + (self.scan % n) as i32 - seed.reach as i32;
             let z = seed.root[2] + (self.scan / n) as i32 - seed.reach as i32;
             self.scan = (self.scan + 4099) % (n * n);
