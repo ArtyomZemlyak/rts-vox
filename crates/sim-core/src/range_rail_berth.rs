@@ -68,7 +68,9 @@ pub(super) struct LanePlan {
 
 impl LanePlan {
     pub(super) fn install(self, t: &mut Train) {
-        debug_assert_eq!(self.trail.len(), t.trail.len());
+        // Discard only stale interpolation history on narrower tracks.
+        let expired = t.trail.len() - self.trail.len();
+        t.trail.drain(..expired);
         t.lanes = self.width;
         t.lane_offset = self.head;
         for (entry, lane) in t.trail.iter_mut().zip(self.trail) {
@@ -271,9 +273,9 @@ impl<'a> Traffic<'a> {
         };
         // Keep explicit side-by-side shunts on level parallel tracks.
         // A lower nose alone can never lift a wagon onto an upper tail.
-        let distance = near(tail).or_else(|| {
-            if nose[1].sub(point[1]).abs() < clearance { near(nose) } else { None }
-        }).ok_or(RailCouplingIssue::Distance)?;
+        let by_nose = if nose[1].sub(point[1]).abs() < clearance { near(nose) } else { None };
+        let distance = near(tail).into_iter().chain(by_nose).min()
+            .ok_or(RailCouplingIssue::Distance)?;
         // The lane delta of any through-path match is strictly smaller.
         // Squared horizontal distances only compete with other shunts.
         Ok((MAX_RAIL_LANES, distance))
@@ -412,15 +414,16 @@ impl<'a> Traffic<'a> {
             .all(|id| id.is_none_or(|id| parties.contains(&id)))
     }
 
-    /// A wider consist must still cover its old lanes on every edge.
-    /// A short piece of trail can remain behind the last bogie while a
-    /// junction blends. Its saved offset must also fit after the shunt.
+    /// Every widened window contains the lanes it occupied before the
+    /// shunt. Two overlapping visits to the same edge cannot swap sides.
+    /// Place the higher lane first, as far up as it fits. That maximises
+    /// space for all lower neighbours, even when a loop crosses itself.
     fn joining_lanes(
         &self, t: Run<'_>, width: u8, length: Fx, rear: u16,
     ) -> Option<LanePlan> {
         let extra = width.checked_sub(t.lanes)?;
         let mut spans = Vec::new();
-        if !self.footprints(t, length, |p| spans.push(p)) {
+        if !self.footprints(t, length, |p| spans.push((spans.len(), p))) {
             return None;
         }
         let mut plan = LanePlan {
@@ -428,33 +431,40 @@ impl<'a> Traffic<'a> {
             head: t.lane_offset,
             trail: t.trail.iter().map(|&(_, _, lane)| lane).collect(),
         };
-        let path = std::iter::once((t.edge, t.dir, t.lane_offset))
-            .chain(t.trail.iter().rev().copied());
-        for (index, (id, _, old)) in path.enumerate() {
-            let edge = self.track(id)?;
-            let first = old.saturating_sub(extra);
-            let last = edge.lanes.min(MAX_RAIL_LANES).checked_sub(width)?.min(old);
+        // A short prefix may be retained for the lateral transition after
+        // the last bogie leaves a junction. It owns no space or signals.
+        // An older, narrower route cannot describe the new width. End the
+        // interpolation there, retaining a contiguous path to the last car.
+        let blend = (t.trail.len() + 1).checked_sub(spans.len())?;
+        for i in (0..blend).rev() {
+            let edge = self.track(t.trail[i].0)?;
+            let Some(last) = edge.lanes.min(MAX_RAIL_LANES).checked_sub(width) else {
+                plan.trail.drain(..=i);
+                break;
+            };
+            plan.trail[i] = plan.trail[i].min(last);
+        }
+
+        // Keep route order in the plan. Only the search order changes.
+        if extra > 0 {
+            spans.sort_unstable_by_key(|&(i, p)| (std::cmp::Reverse(p.lane), i));
+        }
+        for k in 0..spans.len() {
+            let (index, span) = spans[k];
+            let edge = self.track(span.edge)?;
+            let first = span.lane.saturating_sub(extra);
+            let last = edge.lanes.min(MAX_RAIL_LANES).checked_sub(width)?.min(span.lane);
             let lane = (first..=last).rev().find(|&lane| {
-                if let Some(span) = spans.get(index) {
-                    let next = Footprint { lane, width, ..*span };
-                    self.admits_span(next, [t.id, rear])
-                        && !spans[..index].iter().any(|&p| next.intersects(p))
-                } else {
-                    // History with no bogies left on it does not reserve
-                    // fresh space. Never widen into a different route claim.
-                    extra == 0 || edge.lane_reservations
-                        [usize::from(lane)..usize::from(lane + width)]
-                        .iter().all(|id| id.is_none_or(|id| id == t.id || id == rear))
-                }
+                let next = Footprint { lane, width, ..span };
+                !spans[..k].iter().any(|&(_, p)| next.intersects(p))
+                    && self.admits_span(next, [t.id, rear])
             })?;
-            if let Some(span) = spans.get_mut(index) {
-                span.lane = lane;
-                span.width = width;
-            }
+            spans[k].1 = Footprint { lane, width, ..span };
             if index == 0 {
                 plan.head = lane;
             } else {
-                plan.trail[t.trail.len() - index] = lane;
+                let j = plan.trail.len().checked_sub(index)?;
+                plan.trail[j] = lane;
             }
         }
         Some(plan)
@@ -523,6 +533,79 @@ impl RailNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn route_with_tracks(tracks: impl IntoIterator<Item = (u8, Option<u16>)>) -> PublishedRail {
+        let tracks = tracks.into_iter().map(|(lanes, owner)| Some(Track {
+            lanes, total_len: Fx::from_int(200),
+            lane_reservations: [owner; MAX_RAIL_LANES as usize],
+        })).collect::<Vec<_>>();
+        PublishedRail { tracks: tracks.into(), ..PublishedRail::default() }
+    }
+
+    #[test]
+    fn rail_coupling_ignores_spent_transition_without_widening_the_old_signal() {
+        // The last bogie has left the switch by 60 cells. A short platform
+        // fits on the new edge. Its width never touches the old reservation.
+        for old_width in [1, 2] {
+            let tracks = route_with_tracks([(old_width, Some(7)), (2, None)]);
+            let traffic = Traffic::Replica(&tracks);
+            let t = Run {
+                id: 0, edge: 1, dir: 1, lane_offset: 1, lanes: 1, s: Fx::from_int(100),
+                length: Fx::from_int(40), trail: &[(0, 1, 0)],
+            };
+            let plan = traffic.joining_lanes(t, 2, Fx::from_int(90), 1).unwrap();
+            assert_eq!(plan.head, 0);
+            assert_eq!(plan.trail.len(), usize::from(old_width == 2));
+            assert_eq!(traffic.track(0).unwrap().lane_reservations[0], Some(7));
+            // Even one occupied cell changes the answer on either track.
+            assert!(traffic.joining_lanes(t, 2, Fx::from_int(101), 1).is_none());
+        }
+    }
+
+    #[test]
+    fn rail_coupling_finds_adjacent_windows_on_a_folded_route_in_both_orders() {
+        // The first and last 150 cells on edge 0 overlap longitudinally.
+        // Visit lanes 1 and 2, then widen. The only windows are 0..2, 2..4.
+        for (front, back) in [(1, 2), (2, 1)] {
+            let path = [(0, 1, back), (1, 1, 0)];
+            let t = Run {
+                id: 0, edge: 0, dir: 1, lane_offset: front, lanes: 1, s: Fx::from_int(150),
+                length: Fx::from_int(450), trail: &path,
+            };
+            let tracks = route_with_tracks([(4, None), (2, None)]);
+            let traffic = Traffic::Replica(&tracks);
+            let plan = traffic.joining_lanes(t, 2, Fx::from_int(500), 1).unwrap();
+            assert_eq!((plan.head, &plan.trail[..]), if front == 1 {
+                (0, &[2, 0][..])
+            } else {
+                (2, &[0, 0][..])
+            });
+            let narrow = route_with_tracks([(3, None), (2, None)]);
+            assert!(Traffic::Replica(&narrow).joining_lanes(t, 2, Fx::from_int(500), 1).is_none());
+        }
+    }
+
+    #[test]
+    fn rail_coupling_ranks_the_nearer_level_end_and_never_lifts_a_car() {
+        let tracks = route_with_tracks([(1, None), (1, None)]);
+        let traffic = Traffic::Replica(&tracks);
+        let mut a = Stopped {
+            run: Run {
+                id: 0, edge: 0, dir: 1, lane_offset: 0, lanes: 1, s: Fx::from_int(200),
+                length: Fx::from_int(200), trail: &[],
+            },
+            first: 0, cars: 1, allied: true, ends: [[Fx::ZERO; 3]; 2],
+        };
+        let mut b = a;
+        b.run.edge = 1;
+        b.run.id = 1;
+        a.ends[0][0] = Fx::from_int(10);
+        a.ends[1][0] = Fx::from_int(210);
+        let near = i128::from(Fx::from_int(10).0);
+        assert_eq!(traffic.rank(a, b, true), Ok((MAX_RAIL_LANES, near * near)));
+        a.ends[1][1] = Fx::from_int(traffic.tuning().clearance_height_cells);
+        assert_eq!(traffic.rank(a, b, true), Err(RailCouplingIssue::Level));
+    }
 
     #[test]
     fn rail_coupling_arc_takes_priority_over_a_short_chord_and_keeps_switch_boundaries() {
