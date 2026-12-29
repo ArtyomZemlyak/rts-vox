@@ -96,8 +96,32 @@ pore uptake, outflow, peak cells, mass drift and restored hash. This probe
 measures water. To claim a traversable ford, drive the intended vehicle
 across the actual edited reach, confirm wet contact, support and exit on
 the opposite bank. Compare a mid-contact restore to the uninterrupted run.
-The `ford-contact` example uses its own proving ground fixture. Its results
-apply only to that fixture.
+The `ford-contact` example without `--scene` uses the default Proving Ground
+fixture. For an authored crossing use the scene and the actual ford window.
+The numbers below apply to the first Narrows crossing on a 2048 dm field.
+
+```powershell
+cargo run --offline --locked --profile sim-test -j1 -p sim-cli --features foundry --example ford-contact -- tank out/wet-probe --scene out/map-a/scene.ron --ford 416 720 544 928 --ticks 600
+```
+
+Use a fresh folder outside the map, then repeat with `strider`. Require
+successful exit and `verified.txt`. `contact.csv` alone cannot confirm arrival.
+This probe adds one battle actor, tests both dry footprints and samples
+water around the moving chassis centre. It resumes the single original move
+from a wet save. Use the separate player mode below for input testing.
+
+### Put the player in a sandbox
+
+For unzoned, empty fields made with `world new`, use the editor's F1 build
+panel to pick a dry pad. Leave room for the whole chassis. Save the plan
+and copy the generated build command. The optional tank position belongs
+to the command and the published `source/spawn.json`, outside the downloaded
+history. `world build --scene out/map-a/scene.ron --spawn X Z --out out/drive`
+places or moves the tank while preserving source and history. Reopen with
+`--no-spawn` on the next build to remove it. The native checker validates
+the footprint after all edits. Run `asset-studio-check out/drive/scene.ron
+--ride X Z` with a nearby clear destination to test the player's move and
+one subsequent save/restore. This mode provides a single player tank.
 
 ## 5. Check the native view
 
@@ -120,7 +144,7 @@ without validating the files, building or launching. Removing it can trigger
 a release build if `target/release/blast.exe` is missing. Pin `--exe`
 on `world capture` to use the cached development client.
 Studio exports with zones use drive mode. With zero zones
-omit `-Zone` and expect overview. Seeded world folders use `world.ron`.
+omit `-Zone`. A published sandbox tank starts in drive mode. Other unzoned maps start in overview. Seeded world folders use `world.ron`.
 For reproducibility give the next agent the checkout revision, exact binaries,
 catalogue, source inputs, ordered plan, package and capture manifests, route
 windows, camera arguments, test results and any unverified steps.
