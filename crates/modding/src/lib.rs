@@ -40,6 +40,7 @@ pub mod range_battle;
 pub mod range_economy;
 pub mod range_colony;
 pub mod range_expedition;
+pub mod range_frontier;
 pub mod range_fire;
 pub mod range_weapon;
 pub mod shield;

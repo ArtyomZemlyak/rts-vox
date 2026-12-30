@@ -841,6 +841,9 @@ impl BlastRange {
                     );
                     h.delivered += delivered;
                     h.unloaded += unloaded;
+                    if is_crawler {
+                        self.replication.credit(h.sides[t.id], delivered);
+                    }
                 }
                 if ledger.held(t.tank) > 0 {
                     // The store is full: the cargo waits at the dock.

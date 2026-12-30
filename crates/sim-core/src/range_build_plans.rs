@@ -403,6 +403,7 @@ impl BlastRange {
         }
         self.set_construction_quota_inner(site, 0);
         self.build_plans.cancelled.insert(site);
+        self.replication.cancel_project(s.allied,site);
         Outcome::Applied
     }
     pub(crate) fn cancel_last_planned_order(&mut self, actor: usize) -> Outcome {

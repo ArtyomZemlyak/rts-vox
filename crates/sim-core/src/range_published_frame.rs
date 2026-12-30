@@ -278,6 +278,7 @@ pub struct PublishedSimFrame {
     unloading_bays: Vec<(u16, usize, [i32; 2])>,
     battle_phase: Option<battle::Phase>,
     expedition: Option<super::expedition::Progress>,
+    frontier: Option<super::frontier::Progress>,
     colony_view: Option<std::sync::Arc<super::colony::ColonyView>>,
     battle_autonomous: bool,
     battle_ai_tuning: Option<modding::battle_ai::Tuning>,
@@ -588,6 +589,7 @@ impl BlastRange {
 
         out.battle_phase = Some(self.battle.phase);
         out.expedition = self.expedition;
+        out.frontier = self.frontier;
         out.colony_view.clone_from(&self.colony_view);
         out.battle_autonomous = self.battle.autonomous;
         out.battle_ai_tuning = Some(self.battle.ai.tuning);
@@ -1087,6 +1089,7 @@ impl BlastRange {
         }
         self.battle.autonomous = frame.battle_autonomous;
         self.expedition = frame.expedition;
+        self.frontier = frame.frontier;
         self.colony_view.clone_from(&frame.colony_view);
         if let Some(ai_tuning) = frame.battle_ai_tuning {
             self.battle.ai.tuning = ai_tuning;

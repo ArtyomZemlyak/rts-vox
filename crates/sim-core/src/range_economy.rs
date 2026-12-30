@@ -1389,9 +1389,69 @@ impl BlastRange {
     /// is alive, ordered to dig, within reach of its face and has room for
     /// the next cell; cells claimed by debris, already reserved, air and
     /// the world's frame are passed over.
+    // Aggregated Greben micro-miners cut exposed columns from above. No
+    // persistent raw tank is needed: only reserve same-drain transfers into
+    // free dock capacity. Existing edits (including fills) retain priority.
+    fn queue_local_miners(&mut self) {
+        if self.battle.phase != battle::Phase::Fighting { return; }
+        for side in [self.tick & 1 == 0, self.tick & 1 != 0] {
+            if self.replication.heads(side).is_empty() { continue; }
+            let Some((held,cap)) = self.side_store(side) else { continue };
+            let mut room = cap.saturating_sub(held);
+            for index in 0..self.replication.heads(side).len() {
+                let h = self.replication.heads(side)[index];
+                let id = usize::from(h.slot);
+                if !h.powered || room == 0 || !self.live_mine(side,id) { continue; }
+                let Some(k) = self.mining().and_then(|m| m.data().kind(modding::range::RangeUnitKind::Commander)).copied() else { continue };
+                let r = k.dig_radius as i32;
+                let [cx,cz] = h.center;
+                if cx <= 0 || cz <= 0 || cx >= self.size[0] as i32-1 || cz >= self.size[2] as i32-1
+                    || !self.clear_industrial_face(id,h.center,r)
+                    || !self.local_air_route(id,h.center) { continue; }
+                let Some(m) = self.mining.as_mut() else { continue };
+                if m.tank(id).is_some() || m.haul.is_none() { continue; }
+                let pool = (m.data.dig_edits_in_flight as usize).min(self.world.max_edits_per_tick.saturating_sub(1));
+                let mut left = pool.saturating_sub(m.reserved.len()).min(k.dig_edits_per_tick as usize);
+                let width = 2*r+1;
+                let cells = (width*width) as usize;
+                let at = self.units[id].at;
+                for i in 0..cells {
+                    if left == 0 || self.world.queued() >= self.world.max_edits_per_tick.saturating_sub(1) { break; }
+                    let rank = ((self.tick as usize).wrapping_mul(271).wrapping_add(i) % cells) as i32;
+                    let (dx,dz) = (rank%width-r,rank/width-r);
+                    if dx*dx+dz*dz > r*r { continue; }
+                    let (x,z) = (cx+dx,cz+dz);
+                    if x <= 0 || z <= 0 || x >= self.size[0] as i32-1 || z >= self.size[2] as i32-1 { continue; }
+                    let (x,z) = (x as u32,z as u32);
+                    let top = self.world.column_ceiling(x,z);
+                    if top <= 1 || top >= self.world.ny { continue; }
+                    let y = top-1;
+                    let cell = [x,y,z];
+                    let distance: i64 = (0..3).map(|a| (i64::from(cell[a])-i64::from(at[a])).pow(2)).sum();
+                    if distance > i64::from(k.dig_reach).pow(2) || self.world.on_frame(x,y,z)
+                        || self.world.has_pending_edit_at(x,y,z) || self.world.has_pending_edit_at(x,top,z)
+                        || self.matter.debris.claimed(cell) || m.reserved.contains_key(&cell) { continue; }
+                    let material = self.world.material(x,y,z);
+                    if !super::replication::mineable(material)
+                        || (h.ore_only && !super::replication::mineral(material)) { continue; }
+                    let amount = self.matter.economy.per_voxel(material);
+                    if amount == 0 || amount > room { continue; }
+                    let period = m.data.dig_periods.iter().find(|d| d.material == material).map_or(1,|d| d.period);
+                    if self.tick.wrapping_add(x).wrapping_add(y).wrapping_add(z) % period != 0 { continue; }
+                    self.world.queue_transfer(voxel::world::Edit { x,y,z,mat:AIR,by:DIG | id as u32 });
+                    m.reserved.insert(cell, Reservation { slot: h.slot, material, amount });
+                    m.inflight[id] += amount;
+                    room -= amount;
+                    left -= 1;
+                }
+            }
+        }
+    }
+
     pub(super) fn dig_phase(&mut self) {
         if !matches!(self.battle.phase,battle::Phase::Setup|battle::Phase::Fighting) {return;}
         if self.expedition_dig_blocked() { return; }
+        self.queue_local_miners();
         // A corpse can become a free chunk after accepting the order, or an
         // excavated borehole can shift a crawler's clear rim standoff. Reacquire
         // a stopped or post-recovery approach without interrupting an active
@@ -1829,21 +1889,44 @@ impl BlastRange {
                 m.misses += 1;
                 continue;
             }
-            let tank = m.tank(slot).expect("digger has a tank");
-            // Volume × density at removal. A density tuned up while the edit
-            // waited may not fit: the rest stays in the ground container.
+            // Only a live station's same-drain transfer can have no tank.
+            // Refine directly into its dock with the same material-specific
+            // losses and energy credit as an unloaded raw cargo.
             let amount = e.per_voxel(previous);
-            e.ledger.reveal(e.ground, amount);
-            let moved = e.ledger.transfer(e.ground, tank, amount);
+            let moved = if let Some(tank) = m.tank(slot) {
+                e.ledger.reveal(e.ground, amount);
+                let moved = e.ledger.transfer(e.ground, tank, amount);
+                m.regions.record_mined_for_slot(slot, tank, previous, moved, &m.data);
+                moved
+            } else {
+                let side = self.replication.owner(slot).expect("reserved local miner");
+                let h = m.haul.as_ref().expect("station has a dock");
+                let store = h.store(side);
+                let (num,den,power) = m.data.conversion_for(previous)
+                    .unwrap_or((h.bank.refine_num,h.bank.refine_den,0));
+                let raw = e.ledger.reveal(e.ground, amount);
+                let fits = (u128::from(e.ledger.room(store))*u128::from(den)/u128::from(num.max(1)))
+                    .min(u128::from(raw)) as u64;
+                let delivered = e.ledger.refine(e.ground,store,fits,num,den);
+                self.replication.credit(side,delivered);
+                let cap = m.data.regions_config().dock_energy_reserve_cap;
+                m.regions.credit_dock_energy(r.slot,fits,power,cap);
+                fits
+            };
             if let Some(progress) = self.expedition.as_mut() {
                 if self.layout.as_ref().and_then(|l| l.expedition.as_ref())
                     .is_some_and(|mission| mission.carrier == slot) {
                     super::expedition::credit(progress, previous, moved);
                 }
             }
+            if let Some(progress) = &mut self.frontier {
+                if self.battle.phase == battle::Phase::Fighting {
+                    let layout = self.layout.as_ref().expect("contest map");
+                    let def = layout.units.get(slot).unwrap_or_else(|| &self.spawned[slot - layout.units.len()].def);
+                    progress.credit(def.allied, previous, moved);
+                }
+            }
             m.mined += moved;
-            m.regions
-                .record_mined_for_slot(slot, tank, previous, moved, &m.data);
             m.cells += 1;
         }
     }

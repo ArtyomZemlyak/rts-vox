@@ -878,7 +878,7 @@ impl MiningRegions {
         }
     }
 
-    fn credit_dock_energy(&mut self, dock_slot: u16, raw: Amount, p_per_m: u64, cap: u64) {
+    pub(super) fn credit_dock_energy(&mut self, dock_slot: u16, raw: Amount, p_per_m: u64, cap: u64) {
         if raw == 0 || p_per_m == 0 || cap == 0 {
             return;
         }

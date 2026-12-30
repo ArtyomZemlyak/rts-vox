@@ -62,7 +62,7 @@ pub(super) struct Colony {
     faces: Vec<Cell>,
     scan: u32,
     mined: u64,
-    delivered: u64,
+    pub(super) delivered: u64,
     lost: u64,
     assaults: Assaults,
 }

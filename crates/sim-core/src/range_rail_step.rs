@@ -2917,6 +2917,11 @@ impl BlastRange {
                                 let econ_data = m.data().clone();
                                 m.regions.record_mined_raw(cid, previous, moved, &econ_data);
                             }
+                            if let Some(progress) = &mut self.frontier {
+                                if self.battle.phase == super::battle::Phase::Fighting {
+                                    progress.credit(train.allied, previous, moved);
+                                }
+                            }
                         }
                     }
                 }

@@ -1,0 +1,12 @@
+// One side drills voxels with machines, the other must carry material home.
+// Quotas are in raw integer matter units. The shorter pipeline carries less.
+(
+    player: Terrans,
+    rival: Mycelium,
+    machine_quota: 410000000,
+    colony_quota: 960000,
+    seconds: 600,
+    terrans: (crawlers: 3, hubs: 2, growth_percent: 30),
+    cybers: (crawlers: 2, hubs: 4, growth_percent: 55),
+    fabricator: (grid_power: 1200, flux_per_second: 6000000, energy_per_mass: 4),
+)

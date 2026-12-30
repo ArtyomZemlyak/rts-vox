@@ -2891,6 +2891,9 @@ impl BlastRange {
             }
             commands::Command::Cancel { actor } => {
                 let outcome = self.cancel_product(actor, true);
+                if outcome.admitted() {
+                    self.replication_manual_order(actor, Order::Hold);
+                }
                 self.record_player_command(command, outcome);
                 return outcome;
             }
@@ -3099,6 +3102,9 @@ impl BlastRange {
         }
         // A new order ends a haul: it decides where to go (ADR-673).
         if outcome.admitted() {
+            if self.replication_manual_order(id, order) && outcome == commands::Outcome::Unchanged {
+                outcome = commands::Outcome::Applied;
+            }
             let had_queue=self.build_plans.queues.contains_key(&(id as u16));
             self.clear_order_queue(id);
             if had_queue && outcome==commands::Outcome::Unchanged {outcome=commands::Outcome::Applied;}
@@ -3494,7 +3500,7 @@ impl BlastRange {
             }
         }
         completed("battle_damage");
-        if battle.phase == Phase::Fighting && self.expedition.is_none() && !self.layout.as_ref().is_some_and(|layout| layout.endless_battle) {
+        if battle.phase == Phase::Fighting && self.expedition.is_none() && self.frontier.is_none() && !self.layout.as_ref().is_some_and(|layout| layout.endless_battle) {
             // Commander-start scenarios use their authored commanders as the
             // objectives even after factories and other units are constructed.
             let commanders = self.layout.as_ref().and_then(|layout| {

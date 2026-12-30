@@ -411,7 +411,9 @@ impl Mining {
 }
 
 pub fn starting_crews(layout: &mut modding::range::RangeLayout) {
-    if !layout.battle || layout.economy.is_none() {
+    // Frontier layouts own their landing roster. No free crawler or drones
+    // are appended behind the scenario author's back.
+    if !layout.battle || layout.economy.is_none() || layout.frontier.is_some() {
         return;
     }
     let stores: Vec<(usize, RangeUnitDef, u8)> = layout
@@ -689,6 +691,11 @@ impl BlastRange {
     pub(super) fn queue_greben_crew(&mut self, home: usize, owned_drones: usize) {
         if !self.units.get(home).is_some_and(|u|u.status.alive && u.kind==RangeUnitKind::GrebenStorage) {return;}
         let side=self.allied(home);
+        // Frontier stations commission their crew through the growth budget.
+        // A mycelial faction never requests an industrial crew.
+        if self.faction(side).is_some_and(|f| f.replicates() || f == modding::range_frontier::Faction::Mycelium) {
+            return;
+        }
         let queued=self.production_queue(home).unwrap_or_default();
         let nearby_crawler=self.units.iter().enumerate().any(|(id,u)|u.kind==RangeUnitKind::Crawler
             && u.status.alive && self.allied(id)==side && [0,2].into_iter().map(|a| {

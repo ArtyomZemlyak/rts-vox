@@ -26,6 +26,10 @@ mod debris_tuning;
 pub mod economy;
 #[path = "range_economic_ai.rs"]
 mod economic_ai;
+#[path = "range_frontier.rs"]
+pub mod frontier;
+#[path = "range_replication.rs"]
+mod replication;
 #[path = "range_expedition.rs"]
 pub mod expedition;
 #[path = "range_mycelium.rs"]
@@ -7689,6 +7693,8 @@ pub struct BlastRange {
     material_defaults: Vec<material_tuning::DefaultValues>,
     pub battle: battle::Battle,
     expedition: Option<expedition::Progress>,
+    frontier: Option<frontier::Progress>,
+    replication: replication::Replication,
     colony: Option<Box<colony::Colony>>,
     colony_view: Option<std::sync::Arc<colony::ColonyView>>,
     pub combustion: fire::Combustion,
@@ -8638,6 +8644,8 @@ impl BlastRange {
             motion_defaults,
             debris_defaults: matter.tuning,
             material_defaults: material_tuning::defaults(&matter.economy.mats),
+            frontier: layout.as_ref().and_then(|l| l.frontier).map(|_| frontier::Progress::default()),
+            replication: replication::Replication::default(),
             expedition: layout.as_ref().and_then(|l| l.expedition.as_ref()).map(|_| expedition::Progress::default()),
             colony: None,
             colony_view: None,
@@ -9435,6 +9443,9 @@ impl BlastRange {
             b.u32(96);
             b.u64(crate::blast::foundry::catalog_fingerprint());
         }
+        if let Some(progress) = self.frontier {
+            progress.save(&mut b, &self.replication);
+        }
         if let Some(progress) = self.expedition {
             progress.save(&mut b);
         }
@@ -10211,6 +10222,11 @@ impl BlastRange {
         if version == 96 {
             return None;
         }
+        let saved_frontier = if version == frontier::TAG {
+            let saved = frontier::Progress::read(&mut s)?;
+            version = s.u32();
+            Some(saved)
+        } else { None };
         let saved_expedition = if version == expedition::TAG {
             let saved = expedition::Progress::read(&mut s)?;
             version = s.u32();
@@ -11481,6 +11497,7 @@ impl BlastRange {
         }
         r.restore_expedition(saved_expedition)?;
         r.restore_colony(saved_colony)?;
+        r.restore_frontier(saved_frontier)?;
         if r.battle_mode() && r.units.len() >= 16 {
             r.set_navigation_workers(default_navigation_workers(r.units.len()));
         }
@@ -15160,6 +15177,7 @@ impl BlastRange {
         self.breach_dead_tanks();
         self.commander_matter_phase();
         self.economic_ai_phase();
+        if self.frontier.is_some() { self.frontier_industry(); }
         self.order_plan_phase();
         self.construction_phase();
         // Production pays, and finished units join the roster last of all:
@@ -15168,6 +15186,7 @@ impl BlastRange {
         if self.expedition.is_some() {
             self.advance_expedition();
         }
+        if self.frontier.is_some() { self.advance_frontier(); }
         self.invalidate_rail_contacts();
         if self.colony.is_some() {
             self.publish_colony(self.tick + 1);

@@ -1187,6 +1187,9 @@ pub struct RangeLayout {
     /// Optional authored extraction objectives. Ordinary maps keep their exact RON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expedition: Option<crate::range_expedition::Objective>,
+    /// Match rules travel with the layout, including replay and saved games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontier: Option<crate::range_frontier::Contest>,
     /// Local, opt-in transport network rooted above a solid terrain cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colony: Option<crate::range_colony::Seed>,
@@ -1936,6 +1939,9 @@ impl RangeLayout {
         }
         if let Some(seed) = &r.colony {
             seed.validate(r)?;
+        }
+        if let Some(contest) = &r.frontier {
+            contest.validate(r)?;
         }
         if let Some(mission) = &r.expedition {
             mission.validate(r)?;

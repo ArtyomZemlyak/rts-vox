@@ -789,10 +789,18 @@ impl Construction {
                     return;
                 };
                 let density = d.site.map_or(1, |site| site_quantum(&self.sites[usize::from(site)]).max(1));
+                let limit = d.site.map_or(u64::MAX, |site| r.growth_payment_limit(allied, usize::from(site)));
+                if limit < density {
+                    self.drones.insert(id, d);
+                    return;
+                }
                 let ledger = &mut r.matter.economy.ledger;
                 let cargo = ledger.create(Kind::Body, 0, d.want);
-                let available = ledger.held(source).min(d.want) / density * density;
+                let available = ledger.held(source).min(d.want).min(limit) / density * density;
                 let moved = ledger.transfer(source, cargo, available);
+                if let Some(site) = d.site {
+                    r.replication.pay_project(allied, usize::from(site), moved);
+                }
                 if moved == 0 {
                     assert!(ledger.retire_empty(cargo));
                     self.drones.insert(id, d);
@@ -2071,6 +2079,8 @@ impl BlastRange {
     fn economic_requests(&self) -> Vec<u64> {
         let n = self.units.len();
         let mut requests = self.production_power_requests();
+        self.replication_power_requests(&mut requests);
+        if self.frontier.is_some() { self.fabricator_requests(&mut requests); }
         for id in 0..n {
             if !self.units[id].status.alive || self.unit_under_construction(id) { continue; }
             let u = &self.units[id];
@@ -2410,6 +2420,7 @@ impl BlastRange {
                 .saturating_sub(s.delivered)
                 .saturating_sub(s.reserved)
                 .min(rate)
+                .min(self.growth_payment_limit(s.allied, site))
                 .min(self.matter.economy.ledger.held(source))
                 / density
                 * density;
@@ -2423,6 +2434,7 @@ impl BlastRange {
             let id = usize::from(s.unit?);
             let body = self.matter.body_container(id);
             let paid = self.matter.economy.ledger.transfer(source, body, available);
+            self.replication.pay_project(s.allied, site, paid);
             let previous = s.delivered;
             s.delivered += paid;
             construction.delivered += paid;
@@ -2727,6 +2739,8 @@ impl BlastRange {
         self.commander_supply_phase();
         let work_requests = self.economic_requests();
         self.economic_power = Some((self.tick, self.construction_power_with_requests(&work_requests)));
+        self.power_local_miners();
+        if self.frontier.is_some() { self.fabricate_subspace(); }
         let Some(mut c) = self.mining.as_mut().and_then(|m| m.construction.take()) else {
             return;
         };

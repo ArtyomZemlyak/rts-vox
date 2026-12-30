@@ -3,7 +3,7 @@
 use super::{battle, motion, BlastRange, RangeUnit, RangeUnitKind};
 use modding::range_economy::AiDoctrine;
 
-const INTERVAL: u32 = 60;
+pub(super) const INTERVAL: u32 = 60;
 const MAX_ARMY: usize = 12;
 const DEFENCE_RADIUS: i64 = 1500;
 
@@ -358,7 +358,7 @@ impl BlastRange {
             .then_some(id)
         });
         let mut greben_queued_miner = false;
-        if let Some(gid) = greben_station {
+        if let Some(gid) = greben_station.filter(|_| !self.faction(side).is_some_and(|f| f.replicates())) {
             let gq = self.production_queue(gid);
             if gq
                 .as_ref()
@@ -453,7 +453,8 @@ impl BlastRange {
                     continue;
                 }
             }
-            let need_miner = dock_exists && miners + queued_miners < target_miners;
+            let need_miner = dock_exists && miners + queued_miners < target_miners
+                && !self.faction(side).is_some_and(|f| f.replicates());
             if virtual_army < limit || (combat_exists && need_miner) {
                 let fkind = self.units[factory].kind;
                 let support_t4 = if fkind == RangeUnitKind::KilFactoryT4 && virtual_army >= 4 {
@@ -870,6 +871,11 @@ impl BlastRange {
     }
 
     fn assign_ai_crawlers(&mut self, side: bool) {
+        if self.faction(side).is_some_and(|f| f.replicates()) {
+            // Frontier crawlers share the player's prospecting policy, including
+            // the protection for explicit orders and manual mining regions.
+            return;
+        }
         let doctrine = self
             .economic_rules()
             .ai
@@ -956,7 +962,51 @@ impl BlastRange {
         }
     }
 
-    fn economic_face(&self, id: usize) -> Option<[i32; 3]> {
+    pub(super) fn blocks_mining_face(&self, x: i32, z: i32, building_pad: i32) -> bool {
+        self.units.iter().enumerate().any(|(u_idx, u)| {
+            if !u.status.alive || !u.kind.emplacement() {
+                return false;
+            }
+            let (lo, hi) = u.bounds();
+            if x >= lo[0] - building_pad
+                && x < hi[0] + building_pad
+                && z >= lo[2] - building_pad
+                && z < hi[2] + building_pad
+            {
+                return true;
+            }
+            if let Some(plan) = super::economy::produce::kil_plan(u.kind) {
+                // A point cut must leave the entire swept doorway intact.
+                // Reserving the width of the whole hall plus 16 m here
+                // starved a commander on the shoulder of a T1 gate.
+                let (bay_lo, bay_hi) = super::economy::produce::factory_bay(u, plan);
+                let axis = if u.pose.x.x.raw().abs() >= u.pose.x.z.raw().abs() { 0 } else { 2 };
+                let lateral = 2 - axis;
+                let p = [x, 0, z];
+                let front = if axis == 0 { u.pose.x.x.raw() } else { u.pose.x.z.raw() };
+                let ahead = if front > 0 {
+                    (lo[axis] - 520..lo[axis]).contains(&p[axis])
+                } else {
+                    (hi[axis]..hi[axis] + 520).contains(&p[axis])
+                };
+                if ahead
+                    && p[lateral] >= bay_lo[lateral] - building_pad
+                    && p[lateral] < bay_hi[lateral] + building_pad
+                {
+                    return true;
+                }
+            }
+            self.greben_crawler_bays(u_idx).is_some_and(|bays| {
+                bays.iter().any(|b| {
+                    let bx = i64::from(x - b[0]);
+                    let bz = i64::from(z - b[1]);
+                    bx * bx + bz * bz < 100 * 100
+                })
+            })
+        })
+    }
+
+    pub(super) fn economic_face(&self, id: usize) -> Option<[i32; 3]> {
         self.economic_face_tethered(id, None)
     }
 
@@ -1037,47 +1087,7 @@ impl BlastRange {
                     continue;
                 }
             }
-            if self.units.iter().enumerate().any(|(u_idx, u)| {
-                if !u.status.alive || !u.kind.emplacement() {
-                    return false;
-                }
-                let (lo, hi) = u.bounds();
-                if x >= lo[0] - building_pad
-                    && x < hi[0] + building_pad
-                    && z >= lo[2] - building_pad
-                    && z < hi[2] + building_pad
-                {
-                    return true;
-                }
-                if let Some(plan) = super::economy::produce::kil_plan(u.kind) {
-                    // A point cut must leave the entire swept doorway intact.
-                    // Reserving the width of the whole hall plus 16 m here
-                    // starved a commander on the shoulder of a T1 gate.
-                    let (bay_lo, bay_hi) = super::economy::produce::factory_bay(u, plan);
-                    let axis = if u.pose.x.x.raw().abs() >= u.pose.x.z.raw().abs() { 0 } else { 2 };
-                    let lateral = 2 - axis;
-                    let p = [x, 0, z];
-                    let front = if axis == 0 { u.pose.x.x.raw() } else { u.pose.x.z.raw() };
-                    let ahead = if front > 0 {
-                        (lo[axis] - 520..lo[axis]).contains(&p[axis])
-                    } else {
-                        (hi[axis]..hi[axis] + 520).contains(&p[axis])
-                    };
-                    if ahead
-                        && p[lateral] >= bay_lo[lateral] - building_pad
-                        && p[lateral] < bay_hi[lateral] + building_pad
-                    {
-                        return true;
-                    }
-                }
-                self.greben_crawler_bays(u_idx).is_some_and(|bays| {
-                    bays.iter().any(|b| {
-                        let bx = i64::from(x - b[0]);
-                        let bz = i64::from(z - b[1]);
-                        bx * bx + bz * bz < 100 * 100
-                    })
-                })
-            }) {
+            if self.blocks_mining_face(x, z, building_pad) {
                 continue;
             }
             // A tree's crown is not the ground. Limit the probe to a short
@@ -1634,6 +1644,10 @@ impl BlastRange {
             return;
         }
         for side in [false, true] {
+            if self.faction(side) == Some(modding::range_frontier::Faction::Mycelium) {
+                // Captured combat units keep their normal tactical controller.
+                continue;
+            }
             if side && !self.battle.autonomous {
                 continue;
             }
@@ -2138,7 +2152,7 @@ impl BlastRange {
                 .then_some(id)
             });
             let mut greben_queued_miner = false;
-            if let Some(gid) = greben_station {
+            if let Some(gid) = greben_station.filter(|_| !self.faction(side).is_some_and(|f| f.replicates())) {
                 let gq = self.production_queue(gid);
                 if gq
                     .as_ref()
@@ -2254,7 +2268,8 @@ impl BlastRange {
                         continue;
                     }
                 }
-                let need_miner = dock_exists && miners + queued_miners < target_miners;
+                let need_miner = dock_exists && miners + queued_miners < target_miners
+                && !self.faction(side).is_some_and(|f| f.replicates());
                 let planned_combat = self.select_combat_product_for_doctrine(
                     factory,
                     virtual_army,
