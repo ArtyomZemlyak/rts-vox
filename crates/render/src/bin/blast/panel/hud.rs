@@ -1828,12 +1828,15 @@ pub fn refresh(
     edit: Res<Workshop>,
     panel: Res<Panel>,
     _spatial: Option<Res<spatial_ui::State>>,
-    (catalog, control_groups, pilot, settings, live_scene): (
+    (catalog, control_groups, pilot, settings, live_scene, mining, geo, planner): (
         Option<Res<construction::Catalog>>,
         Option<Res<workbench::ControlGroups>>,
         Option<Res<pilot::Pilot>>,
         Option<Res<knobs::Overrides>>,
         Option<Res<Scene>>,
+        Option<Res<mining_regions::ToolState>>,
+        Option<Res<geo_scan::GeoScanState>>,
+        Option<Res<rail::RailPlanner>>,
     ),
     windows: Query<&Window>,
     (energy_cells, header_nodes, production_nodes): (
@@ -2055,6 +2058,12 @@ pub fn refresh(
     let has_energy = battle && (scene.matter_total.is_some() || scene.energy_total != (0, 0));
     let has_economy = has_mass || has_energy;
     let show_force = battle && viewport.x >= 1180.;
+    let guide = live_scene.as_deref()
+        .filter(|s| s.generation == view.generation)
+        .and_then(|s| colony::guide::command_base(
+            s, &edit, &panel, mining.as_deref(), geo.as_deref(), catalog.as_deref(),
+            planner.as_ref().is_some_and(|p| p.active),
+        ));
 
     for (
         mut node,
@@ -2220,7 +2229,7 @@ pub fn refresh(
                 }
             }
         } else if fixed.is_some() {
-            Some(true)
+            Some(guide.is_none() || !action.is_some_and(|a| colony::guide::combat_only(*a)))
         } else if deck.is_some() {
             Some(false)
         } else if brand.is_some() {
@@ -2616,9 +2625,6 @@ pub fn refresh(
         .iter()
         .any(|(hud_id, _, _, _, _)| hud_id.is_some_and(|id| id.0 == 11));
 
-    let guide = live_scene.as_deref()
-        .filter(|s| s.generation == view.generation)
-        .and_then(|s| colony::guide::selected(s, &edit));
     for (hud_id, group_badge, auto_fire, mut t, color) in &mut text {
         if let Some(id) = hud_id.filter(|id| matches!(id.0, 93 | 94)) {
             let caption = match (id.0, guide) {

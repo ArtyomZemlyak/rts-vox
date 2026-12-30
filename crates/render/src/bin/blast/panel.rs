@@ -1473,12 +1473,14 @@ pub fn actions(
         Option<Res<frontend::Menu>>,
         Option<ResMut<render::world_light::Mood>>,
     ),
-    (pilot, catalog, rail_planner, mut mouse, cameras): (
+    (pilot, catalog, rail_planner, mut mouse, cameras, mining, geo): (
         Option<Res<pilot::Pilot>>,
         Option<Res<construction::Catalog>>,
         Option<Res<super::rail::RailPlanner>>,
         Option<ResMut<ButtonInput<MouseButton>>>,
         Query<(&Camera, &GlobalTransform), With<GasCamera>>,
+        Option<Res<mining_regions::ToolState>>,
+        Option<Res<geo_scan::GeoScanState>>,
     ),
 ) {
     let navigation = menu.as_ref().and_then(|m| m.panel_command());
@@ -1634,6 +1636,20 @@ pub fn actions(
                 _ => action,
             }
         } else { action };
+        let growth = if colony::guide::combat_only(action)
+            || matches!(action, Action::MoveOrder | Action::Stop)
+        {
+            colony::guide::command_base(
+                &scene, &edit, &panel, mining.as_deref(), geo.as_deref(), catalog.as_deref(), rail_planning,
+            )
+        } else {
+            None
+        };
+        if growth.is_some() && colony::guide::combat_only(action) {
+            // Auto and Ground would overwrite the Base's real Rally order.
+            scene.notice = "Для боя выберите технику · M направить рост".into();
+            continue;
+        }
         if scene.sim.battle_mode()
             && scene.sim.battle.phase == sim_core::blast::battle::Phase::Setup
             && matches!(
@@ -2257,7 +2273,10 @@ pub fn actions(
                 scene.notice = "Ядерный запуск: укажите точку ЛКМ. «Стоп» отменяет подготовку. Взрыв опасен и для своих.".into();
             }
             Action::MoveOrder => {
-                if let Some(id) = colony::guide::selected(&scene, &edit) {
+                if let Some(id) = growth {
+                    if edit.controlled.is_none() {
+                        edit.select_battle_unit(&scene.sim, id, false);
+                    }
                     colony::guide::toggle(&mut panel, &mut scene, &mut edit, id);
                     continue;
                 }
@@ -2395,7 +2414,7 @@ pub fn actions(
             }
             Action::Stop => {
                 edit.clear_rmb_drag();
-                if let Some(id) = colony::guide::selected(&scene,&edit) {
+                if let Some(id) = growth {
                     panel.script.retain(|order| order.actor != id);
                     panel.electric_support_target = false;
                     colony::guide::clear(&mut panel,&mut scene,id);

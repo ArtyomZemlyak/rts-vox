@@ -175,9 +175,7 @@ impl Links {
                 (Missing, "")
             } else {
                 (0..sim.units.len()).find(|&id|sim.local_colony_base(id))
-                    .map_or((Missing,""), |id| (Guide(id), if sim.local_colony_marker(id).is_some() {
-                        "Рост · перенести метку"
-                    } else { "Рост · выбрать точку" }))
+                    .map_or((Missing,""), |id| (Guide(id), ""))
             },
         ];
         Self { attack, targets }
@@ -230,15 +228,26 @@ fn bounds(viewport: Vec2) -> (f32, f32, f32) {
     (left, width, construction::catalogue_bottom(viewport))
 }
 
+fn guide_title(marked: bool, width: f32) -> &'static str {
+    match (marked, width < 540.) {
+        (true, true) => "M  Перенести метку",
+        (false, true) => "M  Направить рост",
+        (true, false) => "M  Рост · перенести метку",
+        (false, false) => "M  Рост · выбрать точку",
+    }
+}
+
 fn label(p: &mut ChildSpawnerCommands, f: &TextFont, field: Label) {
+    let guide = matches!(&field, Label::Hint(Key::Guide));
     p.spawn((
         field,
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(12.),
+            font_size: FontSize::Px(if guide { 14. } else { 12. }),
             ..f.clone()
         },
         TextColor(theme::INSTRUMENT),
+        TextLayout::no_wrap(),
         Pickable::IGNORE,
     ));
 }
@@ -406,11 +415,16 @@ pub fn refresh(
         let target = links.get(key).0;
         let enabled = visible && target != Target::Missing;
         let interaction = if enabled { *hit } else { Interaction::None };
-        let color = theme::Style::Optical.button(interaction, false);
+        let primary = key == Key::Guide && enabled;
+        let color = if primary && interaction == Interaction::None {
+            theme::CYAN.with_alpha(0.16)
+        } else {
+            theme::Style::Optical.button(interaction, false)
+        };
         if background.0 != color {
             background.0 = color;
         }
-        let edge = BorderColor::all(if interaction != Interaction::None {
+        let edge = BorderColor::all(if primary || interaction != Interaction::None {
             theme::CYAN
         } else if enabled {
             theme::FRAME
@@ -439,6 +453,13 @@ pub fn refresh(
             Label::Mode if links.get(Key::Guide).0 != Target::Missing && width < 540. =>
                 ("Боковые ветви", theme::INSTRUMENT),
             Label::Mode => (mode(links.attack), theme::INSTRUMENT),
+            Label::Hint(Key::Guide) => match links.get(Key::Guide).0 {
+                Target::Guide(id) => (
+                    guide_title(scene.sim.local_colony_marker(id).is_some(), width),
+                    theme::TEXT,
+                ),
+                _ => ("", theme::MUTED),
+            },
             Label::Hint(key) => {
                 let (target, hint) = links.get(key);
                 (
@@ -554,6 +575,20 @@ mod tests {
         assert_eq!(read(&panel, &edit, &mining, &geo), Idle::None);
         geo.selected_beacon = None;
         assert_eq!(read(&panel, &edit, &mining, &geo), Idle::Colony);
+    }
+
+    #[test]
+    fn colony_dock_growth_command_adapts_without_changing_hotkey() {
+        for (w, h, short) in [(960.,540.,true), (1280.,720.,false), (1920.,1080.,false)] {
+            let size = Vec2::new(w,h);
+            let (_,width,_) = bounds(size / hud::scale(size));
+            let fresh = guide_title(false,width);
+            let marked = guide_title(true,width);
+            assert_eq!(fresh.contains("выбрать точку"), !short);
+            assert!(fresh.starts_with('M') && marked.starts_with('M'));
+            assert!(marked.contains("метку"));
+            assert_ne!(fresh, marked);
+        }
     }
 
     #[test]

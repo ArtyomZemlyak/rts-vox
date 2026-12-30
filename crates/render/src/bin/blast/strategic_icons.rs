@@ -45,6 +45,9 @@ fn designation(kind: RangeUnitKind) -> &'static str {
 }
 
 fn badge_label(sim: &BlastRange, id: usize, kind: RangeUnitKind, selected: bool) -> &'static str {
+    if kind == RangeUnitKind::Base && sim.local_colony_base(id) {
+        return if selected { "Грибница" } else { "ГРИБ" };
+    }
     if let Some(model) = crate::unit_names::custom_picture(sim, id) {
         let custom: &'static str = if selected {
             model.title.as_ref()
@@ -56,6 +59,13 @@ fn badge_label(sim: &BlastRange, id: usize, kind: RangeUnitKind, selected: bool)
         }
     }
     badge_name(kind, selected)
+}
+
+// A broad cap projects above the centre of its top plane. Use the actual
+// orthographic screen-space extent so orbit, zoom and UI scale agree.
+fn colony_badge(centre: Vec2, top: f32, alpha: f32) -> (Vec2, f32) {
+    let lifted = Vec2::new(centre.x, top.min(centre.y) - 4.);
+    (lifted, ((alpha - 0.01) * 10.).clamp(0., 1.))
 }
 
 const BADGE_HEIGHT: f32 = 18.0;
@@ -453,11 +463,21 @@ pub fn update(
                         / voxel::unit::WORLD_MM as f32;
                     let at = base + Vec3::Y * (height + 4.0);
                     let pixel = camera.world_to_viewport(transform, at).ok()? / ui_scale;
+                    let (pixel, alpha) = if unit.kind == RangeUnitKind::Base && scene.sim.local_colony_base(id) {
+                        let (lo, hi) = unit.bounds();
+                        let top = [lo[0], hi[0]].into_iter().flat_map(|x| {
+                            [lo[2], hi[2]].into_iter().map(move |z| Vec3::new(x as f32, hi[1] as f32, z as f32))
+                        }).filter_map(|corner| camera.world_to_viewport(transform, corner).ok())
+                            .map(|p| p.y / ui_scale).fold(pixel.y, f32::min);
+                        colony_badge(pixel, top, *alpha)
+                    } else {
+                        (pixel, *alpha)
+                    };
                     (pixel.x >= -36.0
                         && pixel.x <= viewport.x + 36.0
                         && pixel.y >= -28.0
                         && pixel.y <= viewport.y + 28.0)
-                        .then_some((unit.kind, scene.sim.allied(id), pixel, *alpha))
+                        .then_some((unit.kind, scene.sim.allied(id), pixel, alpha))
                 })
             else {
                 continue;
@@ -746,6 +766,16 @@ mod tests {
         assert_eq!(filled_segments(100, 100), 10);
         assert_eq!(filled_segments(u64::MAX, 1), 10);
         assert_eq!(filled_segments(0, 0), 0);
+    }
+    #[test]
+    fn colony_badge_clears_projected_crown_and_retains_zoom_fade() {
+        let centre = Vec2::new(602., 340.);
+        let (anchor, ink) = colony_badge(centre, 309., 0.22);
+        assert_eq!(anchor, Vec2::new(602., 305.));
+        assert!(anchor.y - 20. + BADGE_HEIGHT < 309.);
+        assert_eq!(ink, 1.);
+        assert_eq!(colony_badge(centre, 342., 0.).1, 0.);
+        assert!(colony_badge(centre, 348., 0.07).1 < 1.);
     }
     #[test]
     fn icons_fade_with_zoom_and_identify_every_unit() {

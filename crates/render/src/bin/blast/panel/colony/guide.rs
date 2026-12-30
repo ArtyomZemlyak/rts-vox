@@ -14,6 +14,42 @@ pub(crate) fn selected(scene: &Scene, edit: &Workshop) -> Option<usize> {
     .then_some(id)
 }
 
+/// Both the keyboard and the fixed command strip use precisely this context.
+/// An empty selection can direct growth only while the colony owns the dock.
+pub(crate) fn command_base(
+    scene: &Scene,
+    edit: &Workshop,
+    panel: &Panel,
+    mining: Option<&mining_regions::ToolState>,
+    geo: Option<&geo_scan::GeoScanState>,
+    catalog: Option<&construction::Catalog>,
+    planning: bool,
+) -> Option<usize> {
+    if let Some(id) = selected(scene, edit) {
+        return Some(id);
+    }
+    let sim = &scene.sim;
+    if planning
+        || catalog.is_some_and(|c| c.placing() || c.rail_tab())
+        || dock::idle(
+            sim.layout.as_ref(),
+            sim.battle.phase,
+            Some(panel),
+            edit,
+            mining,
+            geo,
+        ) != dock::Idle::Colony
+        || sim.local_colony_root_lost()
+    {
+        return None;
+    }
+    (0..sim.units.len()).find(|&id| sim.local_colony_base(id))
+}
+
+pub(crate) fn combat_only(action: Action) -> bool {
+    matches!(action, Action::Patrol | Action::Fire | Action::AutoAttack)
+}
+
 pub(crate) fn toggle(panel: &mut Panel, scene: &mut Scene, edit: &mut Workshop, id: usize) {
     let armed = panel.ground_move && panel.colony_aim == Some((scene.generation, id));
     panel.clear_ground_modes();
@@ -30,6 +66,10 @@ pub(crate) fn toggle(panel: &mut Panel, scene: &mut Scene, edit: &mut Workshop, 
 
 pub(crate) fn clear(panel: &mut Panel, scene: &mut Scene, id: usize) {
     panel.clear_ground_modes();
+    if scene.sim.local_colony_marker(id).is_none() {
+        scene.notice = "Грибница ищет руду сама · M направить рост".into();
+        return;
+    }
     if scene.sim.battle_order(id, Order::Hold, None) {
         scene.notice = "Метка снята. Грибница продолжает поиск".into();
     }
@@ -330,6 +370,99 @@ mod tests {
         key(&mut app, KeyCode::KeyS);
         assert_eq!(aim(&app), None);
         assert!(app.world().resource::<Panel>().colony_aim.is_none());
+    }
+
+    #[test]
+    fn colony_guidance_empty_selection_starts_and_stops_without_panning() {
+        let mut app = game(true);
+        let mut edit = app.world_mut().resource_mut::<Workshop>();
+        edit.controlled = None;
+        edit.selected = None;
+        edit.selected_units.clear();
+        let before = (edit.pan, edit.zoom, edit.colony_recall);
+        key(&mut app, KeyCode::KeyM);
+        let edit = app.world().resource::<Workshop>();
+        assert_eq!(edit.controlled, Some(0));
+        assert_eq!((edit.pan, edit.zoom, edit.colony_recall), before);
+        assert!(app.world().resource::<Panel>().colony_aim.is_some());
+        key(&mut app, KeyCode::Escape);
+        assert_eq!(aim(&app), None);
+        assert!(app.world().resource::<Panel>().colony_aim.is_none());
+    }
+
+    #[test]
+    fn colony_guidance_combat_keys_cannot_erase_growth() {
+        let mut app = game(true);
+        let point = [430, 384];
+        assert!(app.world_mut().resource_mut::<Scene>().sim.battle_order(
+            0,
+            Order::Rally(point),
+            None
+        ));
+        for k in [
+            KeyCode::KeyD,
+            KeyCode::KeyA,
+            KeyCode::KeyF,
+            KeyCode::KeyT,
+            KeyCode::KeyP,
+        ] {
+            key(&mut app, k);
+            assert_eq!(aim(&app), Some(point));
+            let panel = app.world().resource::<Panel>();
+            assert!(!panel.ground_fire && !panel.ground_patrol);
+        }
+        let mut edit = app.world_mut().resource_mut::<Workshop>();
+        edit.controlled = None;
+        edit.selected = None;
+        edit.selected_units.clear();
+        key(&mut app, KeyCode::KeyS);
+        assert_eq!(aim(&app), None);
+        assert!(app.world().resource::<Workshop>().controlled.is_none());
+    }
+
+    #[test]
+    fn colony_guidance_command_strip_preserves_machine_and_group_commands() {
+        let mut app = game(true);
+        app.add_systems(PostUpdate, hud::refresh);
+        let mut button = |action| {
+            app.world_mut()
+                .spawn((action, hud::FixedCommand, Node::default()))
+                .id()
+        };
+        let growth = [Action::MoveOrder, Action::Stop, Action::Drawer(5)].map(&mut button);
+        let combat = [Action::Fire, Action::Patrol, Action::AutoAttack].map(&mut button);
+        for ids in [vec![0], vec![], vec![0, 3], vec![3], vec![0]] {
+            let mut edit = app.world_mut().resource_mut::<Workshop>();
+            edit.controlled = ids.first().copied();
+            edit.selected_units = ids.clone();
+            app.update();
+            let visible = |e| app.world().get::<Node>(e).unwrap().display != Display::None;
+            assert!(growth.iter().all(|&e| visible(e)));
+            for e in combat {
+                assert_eq!(visible(e), ids.contains(&3), "selection {ids:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn colony_guidance_empty_selection_yields_to_terrain_and_other_seats() {
+        for own in [true, false] {
+            let mut app = game(own);
+            let mut edit = app.world_mut().resource_mut::<Workshop>();
+            edit.controlled = None;
+            edit.selected = None;
+            edit.selected_units.clear();
+            let scene = app.world().resource::<Scene>();
+            let edit = app.world().resource::<Workshop>();
+            let panel = app.world().resource::<Panel>();
+            let current =
+                |geo, planning| command_base(scene, edit, panel, None, geo, None, planning);
+            assert_eq!(current(None, false), own.then_some(0));
+            assert_eq!(current(None, true), None);
+            let mut scan = geo_scan::GeoScanState::default();
+            scan.placing_beacon = true;
+            assert_eq!(current(Some(&scan), false), None);
+        }
     }
 
     #[test]

@@ -1460,6 +1460,7 @@ pub fn update(
                         let next = match i {
                             Interaction::Pressed => panel::theme::PRESSED,
                             Interaction::Hovered => panel::theme::PIXEL.hover,
+                            Interaction::None if base.is_some() => CYAN.with_alpha(0.16),
                             Interaction::None => Color::NONE,
                         };
                         if b.0 != next {
@@ -1489,6 +1490,7 @@ pub fn update(
     for (caption, mut text) in &mut texts {
         let value = match caption {
             Caption::Tooltip => tooltip.clone().unwrap_or_default(),
+            Caption::Title if card_shown && base.is_some() => "ГРИБНИЦА".into(),
             Caption::Title => selected_id.filter(|_| card_shown).map_or_else(String::new, |id| {
                 format!(
                     "{} {:02}",
@@ -1506,9 +1508,9 @@ pub fn update(
                     String::new()
                 }
             }
-            Caption::Status if card_shown && aiming => "Поле или радар · Esc отменить".into(),
+            Caption::Status if card_shown && aiming => "ЛКМ по карте · Esc отмена".into(),
             Caption::Status if card_shown && marked => "ПКМ перенести · S снять".into(),
-            Caption::Status if card_shown && base.is_some() => "Рост ветвей · M или ПКМ".into(),
+            Caption::Status if card_shown && base.is_some() => "Боковые ветви · M или ПКМ".into(),
             Caption::Status => selected_id.filter(|_| card_shown).map_or_else(String::new, |id| {
                 format_local_status(
                     id,
@@ -1574,7 +1576,7 @@ pub fn update(
                         } else if marked {
                             "Снять метку"
                         } else if base.is_some() {
-                            "Рост"
+                            "Направить рост"
                         } else {
                             "Сбор"
                         };

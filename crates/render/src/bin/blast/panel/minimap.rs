@@ -792,7 +792,9 @@ pub fn refresh_markers(
     for (label, mut text, mut color) in &mut labels {
         let (caption,ink) = match (snapshot.survey.active(), label.0) {
             (true,0) => ("РОСТ",theme::CYAN),
-            (true,1) => ("РУДА",theme::LAVENDER),
+            (true,1) if snapshot.survey.dots[colony::guide::SECTORS..colony::guide::SECTORS + colony::guide::ORE]
+                .iter().any(Option::is_some) => ("РУДА",theme::LAVENDER),
+            (true,1) => ("РУДА",theme::MUTED),
             (true,_) if snapshot.survey.dots[colony::guide::DOTS-1].is_some() => ("МЕТКА",Color::WHITE),
             (false,0) => ("РАДАР",theme::INSTRUMENT),
             _ => ("",theme::INSTRUMENT),
