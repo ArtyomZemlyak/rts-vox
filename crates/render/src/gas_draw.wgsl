@@ -3486,25 +3486,41 @@ fn evaluate_terrain_pom(
 // share a folded bed through the top, cut walls and underside (world dm).
 fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,height:f32)->TerrainPbr {
     let uv=pos.xz+pos.y*vec2(.37,-.61);
-    let fold=(noise2_grad(uv*.058).x-.5)*octave_fade(.071,fp);
+    // Change the strike and degree of fracturing over whole outcrops.
+    // Warp the strata in geological space. A cut reveals a continuation
+    // of the same bands, including where the exposed face turns vertical.
+    let warp=noise2_grad(uv*.039+vec2(2.5,-7.8));
+    let fold=(warp.x-.5)*octave_fade(.055,fp);
     let chip=(noise2_grad(uv*.235+vec2(7.8,3.2)).x-.5)*octave_fade(.29,fp);
-    let planes=mat3x3(vec3(.048,.079,-.036),vec3(.054,-.024,.091),vec3(-.148,.116,.127));
-    let phase=pos*planes+fold*vec3(.51,-.68,.83)+chip*vec3(.09,.13,-.28);
+    let strata=noise2_grad((uv+vec2(-4.1,4.6)*fold)*.104+vec2(-7.3,9.4));
+    let split=(strata.x-.5)*octave_fade(.145,fp);
+    let tilt=select(1.,-1.,code==11u);
+    let planes=mat3x3(vec3(.026*tilt,.082,-.031),vec3(.073,-.019,.092*tilt),
+                      vec3(-.135,.114*tilt,.133));
+    let phase=pos*planes+fold*vec3(.89,-.87,1.32)+split*vec3(.44,.32,-.43)
+        +chip*vec3(.12,.24,-.27);
     let u=fract(phase)-.5;
     // Integrate the narrow joints over the pixel, round both changes of
     // slope and lose fine chips first. fp includes grazing foreshortening.
-    let pitch=fp*vec3(.115,.136,.286);
+    let pitch=fp*vec3(.145,.185,.326);
     let fade=vec3(1.)-smoothstep(vec3(.16),vec3(.50),pitch);
     let radius=clamp(.5*pitch,vec3(.009),vec3(.245));
     let gap=.5-abs(u);
     let width=vec3(.043,.026,.031);
     let cracks=fade*(1.-smoothstep(width-radius,width+radius,gap))*min(vec3(1.),width/radius);
-    let joint=max(cracks.x,max(cracks.y*.87,cracks.z*.65));
+    let joint=max(cracks.x,max(cracks.y*smoothstep(-.28,.16,split),cracks.z*.63));
     let facet=fade*sign(u)*smoothstep(vec3(0.),radius,min(gap,abs(u)));
-    let slope=planes*(facet*vec3(5.6,3.1,.90));
+    // Most of an exposure is matte matrix. Fresh cleavage produces small,
+    // directional glints where the two mineral systems intersect. Broad
+    // perfectly planar normals here used to look like a chequered floor.
     let lamina=(.5-2.*abs(u.x))*fade.x;
-    let grade=saturate(.47+.84*lamina+.52*fold+.43*chip+.32*(height-.5));
-    let fresh=smoothstep(.34,.98,grade)*(1.-joint);
+    let stringer=(1.-smoothstep(.018,.14+radius.x,abs(u.x+.06)))*fade.x;
+    let pocket=smoothstep(.02,.38,chip+.57*split-.25*fold);
+    let grade=saturate(.38+.37*lamina+.36*stringer+.58*fold+.64*split+.56*chip+.34*(height-.5));
+    let fresh=smoothstep(.43,.91,grade)*(.24+.76*pocket)*(1.-joint);
+    let grain=warp.yz*octave_fade(.075,fp)+.84*strata.yz*octave_fade(.17,fp);
+    let slope=planes*(facet*vec3(4.1,1.8,1.1))*(.18+.49*fresh+.24*joint)
+        +vec3(grain.x,.37*grain.x-.61*grain.y,grain.y)*.118;
 
     // A ragged collar of host soil on the INSIDE of the mineral. Never
     // substitute a neighbour's material or cover newly excavated air.
@@ -3519,18 +3535,18 @@ fn mineral_outcrop(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,fp:f32,heig
         }
         rim*=smoothstep(.60,.91,n.y)*(1.-smoothstep(2.,6.,fp));
     }
-    let exposure=clamp(.82+.44*fold+.30*chip+.24*lamina-rim,.16,1.);
+    let exposure=clamp(.82+.36*fold+.34*chip+.17*lamina-rim,.28,1.);
     // 17 -> 14 ironstone, 18 -> 9 magnetite, 19 -> 11 green schist.
     var matrix=vec3(.118,.041,.019);
     var vein=vec3(.438,.189,.055);
     if code==9u {matrix=vec3(.050,.075,.099); vein=vec3(.325,.460,.552);}
     if code==11u {matrix=vec3(.032,.079,.064); vein=vec3(.094,.365,.226);}
-    let rock=mix(matrix,vein,grade)*(.78+.44*height)*(1.-.49*joint);
+    let rock=mix(matrix,vein,grade)*(.72+.52*height)*(1.-.53*joint);
     var s=src;
     s.albedo=mix(src.albedo,rock,exposure);
     s.normal=safe_direction(mix(src.normal,n,.42*exposure)+(slope-n*dot(slope,n))*exposure);
-    s.roughness=mix(src.roughness,.78-.46*fresh+.10*joint,exposure);
-    s.f0=mix(src.f0,.046+select(.078,.212,code==9u)*fresh,exposure);
+    s.roughness=mix(max(src.roughness,.54),.79-.51*fresh+.10*joint,exposure);
+    s.f0=mix(min(src.f0,.105),.046+select(.078,.212,code==9u)*fresh,exposure);
     s.ao*=1.-.39*joint*exposure;
     if code==11u {s.crevice=smoothstep(.64,.98,fresh)*.55*exposure;}
     return s;
