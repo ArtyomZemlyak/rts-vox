@@ -1996,7 +1996,7 @@ impl BlastRange {
     pub fn construction_power_networks(&self) -> Vec<Option<(u64, u64)>> {
         self.construction_power_with_requests(&self.economic_requests())
     }
-    pub(super) fn construction_power_with_requests(&self, requests: &[u64]) -> Vec<Option<(u64, u64)>> {
+    pub(in crate::blast) fn construction_power_with_requests(&self, requests: &[u64]) -> Vec<Option<(u64, u64)>> {
         let n = self.units.len();
         let mut roots: Vec<usize> = (0..n).collect();
         let active = |id: usize| self.units[id].status.alive && !self.unit_under_construction(id);
