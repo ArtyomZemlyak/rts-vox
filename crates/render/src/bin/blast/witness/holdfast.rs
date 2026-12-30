@@ -143,10 +143,10 @@ impl Materials {
                 // Opaque thin-surface transmission for the rolled, translucent edge
                 // and pale lamellae. No sorted transparency or scene lights.
                 let (roughness, diffuse, reflectance) = match channel {
-                    CAP => (0.34, 0.09, 0.43),
-                    GILL => (0.57, 0.38, 0.33),
-                    STEM => (0.69, 0.08, 0.36),
-                    LIP => (0.26, 0.43, 0.46),
+                    CAP => (0.72, 0.065, 0.31),
+                    GILL => (0.74, 0.32, 0.27),
+                    STEM => (0.81, 0.045, 0.29),
+                    LIP => (0.56, 0.29, 0.35),
                     _ => (0.81, 0.0, 0.27),
                 };
                 materials.add(StandardMaterial {
@@ -162,7 +162,7 @@ impl Materials {
                     reflectance,
                     metallic: 0.,
                     emissive: if channel == LIP {
-                        LinearRgba::rgb(0.063, 0.027, 0.005)
+                        LinearRgba::rgb(0.014, 0.007, 0.001)
                     } else {
                         LinearRgba::BLACK
                     },
@@ -173,33 +173,54 @@ impl Materials {
     }
 }
 
-/// Rest-space hyphal fibres and shallow pores. All bands are periodic on the
-/// unit square. The two channels share heights, wrap and full filtered mips.
+// Periodic value noise uses the same lattice as the other particle detail.
+// Both dimensions wrap after domain warping, including negative coordinates.
+fn grain(p: Vec2, period: i32, salt: u32) -> f32 {
+    let q = p * period as f32;
+    let cell = q.floor();
+    let a = q - cell;
+    let w = a * a * (Vec2::splat(3.) - 2. * a);
+    let sample = |x: i32, y: i32| {
+        let i = (cell.x as i32 + x).rem_euclid(period);
+        let j = (cell.y as i32 + y).rem_euclid(period);
+        render::dust::frac(render::dust::hash(i, j, 0, salt)) * 2. - 1.
+    };
+    let low = sample(0, 0) * (1. - w.x) + sample(1, 0) * w.x;
+    let high = sample(0, 1) * (1. - w.x) + sample(1, 1) * w.x;
+    low + (high - low) * w.y
+}
+
+fn nap(p: Vec2) -> (f32, f32, f32) {
+    let drift = Vec2::new(grain(p, 5, 51), grain(p, 7, 79));
+    let q = p + drift * 0.021;
+    let body = grain(q, 14, 16);
+    let fur = grain(q, 43, 13);
+    let fleck = grain(q, 58, 17);
+    // A few collapsed pores in the softer tissue, without regular rows.
+    let pit = fade(0.28, 0.93, grain(q, 27, 21) + 0.24 * body);
+    let height = 0.22 * body + 0.12 * fur + 0.045 * fleck - 0.39 * pit;
+    let occlusion = 0.965 + 0.034 * body - 0.30 * pit;
+    let rough = 0.86 + 0.064 * body + 0.045 * fur + 0.016 * fleck;
+    (height, occlusion, rough)
+}
+
+/// One pair of maps across all bodies. Keep the normal and ORM field in
+/// register throughout the mip chain, without additional material samples.
 fn pores() -> [look::Tile; 2] {
     use render::model::polygon::qoi::{build_tile, MipMode, QoiImage};
-    const N: usize = 64;
+    const N: usize = 128;
     let tile = || QoiImage {
         width: N as u32,
         height: N as u32,
         rgba: Vec::with_capacity(N * N * 4),
     };
     let (mut normal, mut orm) = (tile(), tile());
-    let mut heights = [0f32; N * N];
+    let mut heights = vec![0f32; N * N];
     for (i, h) in heights.iter_mut().enumerate() {
-        let step = std::f32::consts::TAU / N as f32;
-        let u = (i % N) as f32 * step;
-        let v = (i / N) as f32 * step;
-        let strand =
-            (11. * u + 2. * v + 1.2 * (2. * v + u).sin() + 0.48 * (3. * u - v).sin()).cos();
-        let grain = (7. * u - 3. * v + 0.61 * (u + 6. * v).sin()).sin() * (5. * v + u).cos();
-        let pit = (0.5
-            + 0.5 * (8. * u + 7. * v + 0.8 * strand).sin() * (11. * v - 6. * u + grain).cos())
-        .powi(6);
-        *h = 0.12 * strand + 0.1 * grain - 0.58 * pit;
-        let ao = 1. - 0.39 * pit;
-        let rough = 0.84 + 0.10 * grain + 0.06 * strand;
-        orm.rgba
-            .extend([(ao * 255.) as u8, (rough * 255.) as u8, 0, 255]);
+        let uv = (Vec2::new((i % N) as f32, (i / N) as f32) + Vec2::splat(0.5)) / N as f32;
+        let (height, ao, rough) = nap(uv);
+        *h = height;
+        orm.rgba.extend([(ao * 255.) as u8, (rough * 255.) as u8, 0, 255]);
     }
     let get = |x: usize, y: usize| heights[x % N + N * (y % N)];
     for y in 0..N {
@@ -208,11 +229,8 @@ fn pores() -> [look::Tile; 2] {
                 get(x + N - 1, y) - get(x + 1, y),
                 get(x, y + N - 1) - get(x, y + 1),
                 2.,
-            )
-            .normalize();
-            normal
-                .rgba
-                .extend(n.to_array().map(|v| (127.5 * v + 127.5).round() as u8));
+            ).normalize();
+            normal.rgba.extend(n.to_array().map(|v| (127.5 * v + 127.5).round() as u8));
             normal.rgba.push(255);
         }
     }
@@ -243,12 +261,46 @@ fn present(body: &UnitBody, p: IVec3) -> bool {
     body.vol.try_get(p.x as usize, p.y as usize, p.z as usize)
 }
 
+const SECTORS: usize = 32;
+
 struct Shelf {
     centre: Vec3,
     radius: Vec3,
+    outline: [f32; SECTORS],
 }
 
 impl Shelf {
+    fn sector(angle: f32) -> f32 {
+        (1. + angle / std::f32::consts::TAU) * SECTORS as f32
+    }
+
+    // Sample the pristine iris outline instead of imposing concentric ellipses.
+    // Neighbouring angles share a low-pass envelope, even at the atan2 seam.
+    fn measure(centre: Vec3, radius: Vec3, cells: &[IVec3]) -> Self {
+        let mut edge = [0f32; SECTORS];
+        for &cell in cells {
+            let d = (cell.as_vec3() + Vec3::splat(0.5) - centre) / radius;
+            let i = Self::sector(d.z.atan2(d.x)).round() as usize % SECTORS;
+            edge[i] = edge[i].max(d.x.hypot(d.z));
+        }
+        let padding = 0.5 / radius.x.min(radius.z).max(1.);
+        let outline = std::array::from_fn(|i| {
+            let sample = |i: usize| {
+                let r = edge[i % SECTORS];
+                if r < 0.42 { 0.91 } else { r }
+            };
+            let r = 0.5 * sample(i) + 0.25 * (sample(i + SECTORS - 1) + sample(i + 1));
+            (1.065 * r + padding).clamp(0.72, 1.42)
+        });
+        Self { centre, radius, outline }
+    }
+
+    fn reach(&self, angle: f32) -> f32 {
+        let sector = Self::sector(angle);
+        let i = sector as usize % SECTORS;
+        self.outline[i] + (self.outline[(i + 1) % SECTORS] - self.outline[i]) * sector.fract()
+    }
+
     // Find the connected iris flesh in the original template, not in the
     // wounded body. Subtracting a bite cannot re-centre the growth rings.
     fn discover(body: &UnitBody) -> Vec<Self> {
@@ -264,14 +316,17 @@ impl Shelf {
             seeds.push(p);
         }
         let mut stack = Vec::new();
+        let mut component = Vec::new();
         let mut shelves = Vec::new();
         for p in seeds {
             if !std::mem::take(&mut iris[index(p, dim)]) {
                 continue;
             }
+            component.clear();
             stack.push(p);
             let (mut lo, mut hi, mut centre, mut count) = (p, p, Vec3::ZERO, 0usize);
             while let Some(q) = stack.pop() {
+                component.push(q);
                 lo = lo.min(q);
                 hi = hi.max(q);
                 centre += q.as_vec3() + Vec3::splat(0.5);
@@ -290,13 +345,7 @@ impl Shelf {
                 continue;
             } // isolated flecks do not seed a cap
             let radius = (hi - lo + IVec3::ONE).as_vec3() * 0.5 + Vec3::ONE;
-            shelves.push((
-                count,
-                Self {
-                    centre: centre / count as f32,
-                    radius,
-                },
-            ));
+            shelves.push((count, Self::measure(centre / count as f32, radius, &component)));
         }
         shelves.sort_by_key(|s| std::cmp::Reverse(s.0));
         shelves
@@ -409,45 +458,59 @@ impl Shell {
     }
 
     fn sculpt(&mut self, shelves: &[Shelf], team: Vec3, foot: Vec3) {
-        // Two local smoothing steps share a welded corner map across materials.
-        // Pin the floor and every cut to the exact voxel boundary. Each other
-        // point stays inside a ball smaller than half a pitch.
+        // Minimise local curvature rather than pulling every point towards
+        // the centre of the body. Subtract the neighbours' mean displacement
+        // so a broad bend moves less than a one-cell stair (bi-Laplacian).
         let mut sums = vec![Vec3::ZERO; self.knots.len()];
-        for _ in 0..2 {
+        let mut delta = vec![Vec3::ZERO; self.knots.len()];
+        for _ in 0..4 {
             sums.fill(Vec3::ZERO);
             for face in &self.faces {
-                let c = face.corners.map(|i| self.knots[i].point);
-                let centre = (c[0] + c[1] + c[2] + c[3]) * 0.25;
-                for i in face.corners {
-                    sums[i] += centre;
+                let [a, b, c, d] = face.corners.map(|i| self.knots[i].point);
+                let centre = (a + b + c + d) * 0.25;
+                for i in face.corners { sums[i] += centre; }
+            }
+            for (i, v) in self.knots.iter().enumerate() {
+                if !v.cut && v.origin.y > 0. {
+                    delta[i] = sums[i] / v.count - v.point;
+                }
+            }
+            sums.fill(Vec3::ZERO);
+            for face in &self.faces {
+                let [a, b, c, d] = face.corners.map(|i| delta[i]);
+                let motion = (a + b + c + d) * 0.25;
+                for i in face.corners { sums[i] += motion; }
+            }
+            for (i, v) in self.knots.iter_mut().enumerate() {
+                if !v.cut && v.origin.y > 0. {
+                    let target = v.point + (delta[i] - sums[i] / v.count);
+                    v.point = v.origin + (target - v.origin).clamp_length_max(0.44);
+                }
+            }
+        }
+
+        // Smooth the normal field before selecting the underside. Ignore
+        // fresh cuts and taper the averaging across opposing sides of a lip.
+        for _ in 0..3 {
+            sums.fill(Vec3::ZERO);
+            for face in &self.faces {
+                if face.wound { continue; }
+                let n = face.corners.map(|i| self.knots[i].normal.normalize_or_zero());
+                let avg = n[0] + n[1] + n[2] + n[3];
+                for (i, local) in face.corners.into_iter().zip(n) {
+                    sums[i] += avg + local * (1. - local.dot(avg) * 0.25);
                 }
             }
             for (v, sum) in self.knots.iter_mut().zip(&sums) {
-                if !v.cut && v.origin.y > 0. {
-                    v.point = v.origin + (*sum / v.count - v.origin).clamp_length_max(0.42);
-                }
+                v.normal = sum.normalize_or_zero();
             }
         }
-        // Smooth the voxel-axis field before selecting the underside. A stair
-        // on an inclined gill should read as one fold, not alternating stripes.
-        sums.fill(Vec3::ZERO);
-        for face in &self.faces {
-            if face.wound {
-                continue;
-            }
-            let n = face
-                .corners
-                .map(|i| self.knots[i].normal.normalize_or_zero());
-            let avg = n[0] + n[1] + n[2] + n[3];
-            for i in face.corners {
-                sums[i] += avg;
-            }
-        }
-        for (v, sum) in self.knots.iter_mut().zip(&sums) {
-            v.normal = sum.normalize_or_zero();
+        for v in &mut self.knots {
             v.pigment /= v.count;
             v.dress(shelves, team, foot);
         }
+        self.protect_faces();
+
         // Recompute area-weighted normals *after* raising folds and depressing
         // impacts. Both halves of a material boundary see the same normal.
         sums.fill(Vec3::ZERO);
@@ -462,7 +525,33 @@ impl Shell {
             }
         }
         for (v, sum) in self.knots.iter_mut().zip(sums) {
-            v.normal = (sum.normalize_or_zero() + 0.72 * v.normal).normalize_or_zero();
+            v.normal = (sum.normalize_or_zero() + 1.52 * v.normal).normalize_or_zero();
+        }
+    }
+
+    fn protect_faces(&mut self) {
+        // The distance cap alone does not guarantee winding on the short
+        // diagonal. Locally back off the relief around a folded triangle.
+        for _ in 0..3 {
+            let mut changed = false;
+            for f in &self.faces {
+                let [a, b, c, d] = f.corners.map(|i| self.knots[i].point);
+                if (b - a).cross(c - a).dot(f.normal) > 0.035
+                    && (c - a).cross(d - a).dot(f.normal) > 0.035
+                { continue; }
+                for i in f.corners {
+                    let knot = &mut self.knots[i];
+                    knot.point = knot.origin.lerp(knot.point, 0.5);
+                }
+                changed = true;
+            }
+            if !changed { return; }
+        }
+        // Pathological edited bodies only. Three projected points cannot
+        // become collinear under shifts below half the shortest altitude
+        // of the original right triangle (1 / sqrt(8)).
+        for v in &mut self.knots {
+            v.point = v.origin + (v.point - v.origin).clamp_length_max(0.31);
         }
     }
 
@@ -538,7 +627,12 @@ impl Shell {
                     u
                 };
                 buf.tan.push(tangent.extend(sign).to_array());
-                buf.uv.push([position.dot(u) / 8., position.dot(w) / 8.]);
+                // A long grain on the stem and finer, round pores underneath.
+                // Positive per-axis scale keeps the projected tangent frame.
+                let tile = match group { 1 => 9.6, 2 => 10.7, _ => 13.6 };
+                let mut rest = position;
+                if group == 2 { rest.y *= 0.29; }
+                buf.uv.push([rest.dot(u) / tile, rest.dot(w) / tile]);
                 buf.pos.push(position.to_array());
                 buf.nrm.push(normal.to_array());
                 buf.col.push(tint.extend(1.).to_array());
@@ -555,11 +649,33 @@ fn fade(start: f32, end: f32, t: f32) -> f32 {
     a * a * (3. - 2. * a)
 }
 
+// Linear reflectances. Broad changes in mineral colour survive the tactical
+// view. The thin, pale front is part of the same continuous growth coordinate.
+const SOIL: Vec3 = Vec3::new(0.071, 0.034, 0.017);
+const WALNUT: Vec3 = Vec3::new(0.147, 0.055, 0.021);
+const SLATE: Vec3 = Vec3::new(0.056, 0.066, 0.069);
+const OCHRE: Vec3 = Vec3::new(0.474, 0.192, 0.044);
+const HONEY: Vec3 = Vec3::new(0.749, 0.377, 0.074);
+const FLAX: Vec3 = Vec3::new(0.819, 0.625, 0.339);
+const BONE: Vec3 = Vec3::new(0.891, 0.773, 0.527);
+
+fn growth_band(t: f32) -> Vec3 {
+    WALNUT
+        .lerp(OCHRE, fade(0.04, 0.23, t))
+        .lerp(SLATE, fade(0.235, 0.36, t))
+        .lerp(FLAX, fade(0.36, 0.425, t))
+        .lerp(WALNUT, fade(0.427, 0.518, t))
+        .lerp(HONEY, fade(0.53, 0.663, t))
+        .lerp(SLATE, fade(0.667, 0.773, t))
+        .lerp(OCHRE, fade(0.80, 0.905, t))
+        .lerp(FLAX, fade(0.90, 1.01, t))
+}
+
 impl Knot {
     fn dress(&mut self, shelves: &[Shelf], team: Vec3, foot: Vec3) {
         let p = self.point;
         let mut nearest = None;
-        let mut score = 2.35;
+        let mut score = 2.65;
         for s in shelves {
             let q = (p - s.centre) / s.radius;
             let d = q.length_squared();
@@ -571,49 +687,53 @@ impl Knot {
         let ivory = self.pigment.x;
         let vein = self.pigment.y;
         let teal = self.pigment.z;
-        let bark = Vec3::new(0.31, 0.124, 0.055);
-        let cream = Vec3::new(0.92, 0.72, 0.425);
-        let amber = Vec3::new(0.81, 0.325, 0.056);
+        // Long pale clefts and darker soil at the foot. Separate the
+        // fine grain from the template's load-bearing ribs and team recesses.
         let angle = (p.z - foot.z).atan2(p.x - foot.x);
-        let fibre = (angle * 23. + p.y * 0.35 + 0.45 * (angle * 7. + p.y * 0.06).sin()).cos();
-        let stem = bark
-            .lerp(cream, 0.62 * ivory)
-            .lerp(team, 0.42 * teal)
-            .lerp(amber, vein)
-            * (0.82 + 0.12 * fibre + 0.06 * (angle * 47. + 0.51 * p.y).cos());
-        let mut relief = 0.064 * fibre;
+        let field = Vec2::new(p.x + p.y * 0.23, p.z - p.y * 0.15) / 73.;
+        let stain = grain(field, 12, 45);
+        let fleck = grain(field, 28, 82);
+        let phase = angle * 12. + p.y * 0.17 + 1.21 * stain + 0.33 * fleck;
+        let channel = fade(0.17, 0.98, phase.cos());
+        let strand = fade(0.39, 0.97, (phase + 0.59 + stain * 0.5).cos());
+        let height = fade(0.1, 15., p.y + 2.1 * stain);
+        let ridge = (0.30 * ivory + 0.68 * vein + 0.16 * strand).min(1.);
+        let recess = SLATE.lerp(team, 0.14);
+        let stem = SOIL.lerp(WALNUT, height)
+            .lerp(recess, 0.78 * teal)
+            .lerp(OCHRE, ridge)
+            .lerp(FLAX, (0.11 * ivory + 0.45 * vein + 0.36 * channel) * (0.38 + 0.62 * height))
+            * (0.43 + 0.48 * height + 0.11 * stain + 0.055 * fleck);
         self.tint = stem;
+        let mut relief = 0.076 * ridge - 0.125 * channel + 0.04 * fleck;
         if let Some((s, q)) = nearest {
             let a = q.z.atan2(q.x);
-            let r = q.x.hypot(q.z);
-            let edge = fade(0.74, 1.03, r);
-            let seat = (1. - fade(1.32, 2.35, score)) * fade(-1.37, -0.72, q.y);
-            let underside = fade(0.14, -0.54, self.normal.y) * (1. - fade(-0.12, 0.39, q.y));
-            let rolled = edge * (0.32 + 0.68 * (ivory + vein)) * (1. - 0.35 * underside);
-            let gills = (s.radius.x * 0.93).round().clamp(8., 26.);
-            let phase = gills * a + r * 2.8 + 0.66 * (a * 3. + q.y).sin();
-            let ribs = (0.5 + 0.5 * phase.cos()).powi(2);
-            let lamella = fade(0.22, 0.78, r) * (1. - rolled);
-            let fold = (0.49 + 0.51 * ribs) * (0.9 + 0.1 * (2. * phase).cos());
-            let gill = bark.lerp(cream, 0.6 + 0.33 * vein).lerp(team, teal * 0.16)
-                * (1. - lamella + lamella * fold);
-            // Alternating chestnut, ochre and pale growth bands drift with
-            // the lobed margin and the local rise of each individual shelf.
-            let arc =
-                r * (1. + 0.043 * (5. * a).cos() + 0.026 * (9. * a + q.y).sin()) - 0.055 * q.y;
-            let rings = 0.5 + 0.5 * (arc * 25. + q.y).cos();
-            let crown = Vec3::new(0.151, 0.041, 0.022)
-                .lerp(Vec3::new(0.58, 0.184, 0.049), 0.27 * r + 0.67 * rings)
-                .lerp(amber, 0.63 * vein)
-                .lerp(cream, 0.42 * ivory)
-                * (0.94 + 0.06 * (arc * 57.).sin());
-            let cap = crown
-                .lerp(gill, underside)
-                .lerp(cream.lerp(amber, 0.57 * vein), rolled);
-            self.tint = stem.lerp(cap, seat);
+            let r = q.x.hypot(q.z) / s.reach(a);
+            let seat = fade(2.65, 1.58, score) * fade(-1.36, -0.71, q.y);
+            let underside = fade(0.15, -0.55, self.normal.y) * fade(0.36, -0.095, q.y);
+            // Fan out from the actual shelf. Integer angular harmonics keep
+            // both sides of the atan2 seam identical. The drift fades at the hub.
+            let ribs = (s.radius.x * 0.83).round().clamp(7., 24.);
+            let ripple = (a * 5. + s.centre.y * 0.21 + q.y).sin();
+            let phase = ribs * a + r * 2.65 + 0.74 * ripple + 0.79 * stain;
+            let groove = fade(0.23, 0.96, phase.cos()) * fade(0.18, 0.61, r);
+            let arc = r * (1. + 0.041 * ripple + 0.057 * stain + 0.018 * fleck)
+                - 0.045 * q.y;
+            let edge = fade(0.862, 0.998, arc + 0.036 * ivory + 0.012 * vein);
+            let rolled = edge * (1. - 0.53 * underside);
+            let fold = (arc * 31.3 + 0.78 * stain).cos();
+            let crown = growth_band(arc)
+                .lerp(HONEY, 0.19 * vein)
+                .lerp(BONE, 0.12 * ivory)
+                * (0.91 + 0.08 * fold + 0.12 * stain + 0.047 * fleck - 0.12 * groove);
+            let gill = WALNUT.lerp(BONE, 0.52 + 0.19 * vein + 0.12 * stain)
+                .lerp(recess, 0.21 * teal) * (0.94 - 0.46 * groove + 0.043 * fleck);
+            let rim = FLAX.lerp(BONE, 0.71 + 0.21 * stain)
+                .lerp(HONEY, 0.26 * vein) * (0.96 + 0.037 * fleck - 0.10 * groove);
+            self.tint = stem.lerp(crown.lerp(gill, underside).lerp(rim, rolled), seat);
             self.weight = Vec3::new(1. - underside, underside, rolled) * seat;
-            let ridges = 0.13 * (rings - 0.5) * (1. - underside)
-                + 0.28 * (ribs - 0.38) * lamella * underside;
+            let ridges = 0.092 * fold * (1. - underside)
+                + 0.083 * rolled + 0.034 * fleck - (0.042 + 0.156 * underside) * groove;
             relief += (ridges - relief) * seat;
         }
         if !self.cut && self.origin.y > 0. {
@@ -623,9 +743,9 @@ impl Knot {
         if self.cut {
             self.tint *= 0.57;
         }
-        self.tint = self
-            .tint
-            .lerp(Vec3::new(0.045, 0.014, 0.009), self.dent * 0.92);
+        self.tint = self.tint
+            .lerp(Vec3::new(0.045, 0.014, 0.009), self.dent * 0.92)
+            .clamp(Vec3::ZERO, Vec3::ONE);
     }
 }
 

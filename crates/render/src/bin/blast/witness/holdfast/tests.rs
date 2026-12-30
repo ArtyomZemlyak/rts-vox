@@ -62,11 +62,19 @@ fn only_explicit_studio_surface_enables_the_polypore() {
     assert!(shelves[0].radius.x > shelves[1].radius.x * 1.4);
     assert!(shelves[0].centre.y > shelves[1].centre.y);
     assert!(shelves[1].centre.distance(shelves[2].centre) > 20.);
+    for shelf in &shelves {
+        let lo = shelf.outline.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = shelf.outline.iter().copied().fold(0f32, f32::max);
+        assert!(lo >= 0.72 && hi <= 1.42 && hi - lo > 0.03);
+        let pi = std::f32::consts::PI;
+        assert!((shelf.reach(-pi) - shelf.reach(pi)).abs() < 1e-5);
+    }
 }
 
 fn check_faces(shell: &Shell, body: &UnitBody) {
     for v in &shell.knots {
         assert!(v.point.distance(v.origin) <= 0.4451);
+        assert!(v.tint.is_finite() && v.tint.min_element() >= 0. && v.tint.max_element() <= 1.);
         if v.cut || v.origin.y == 0. {
             assert_eq!(v.point, v.origin);
         }
@@ -193,11 +201,93 @@ fn palette_is_bounded_opaque_and_dies_without_luminous_tissue() {
         assert_eq!(m.metallic, 0.);
         assert_eq!(m.occlusion_texture, m.metallic_roughness_texture);
         let map = images.get(m.normal_map_texture.as_ref().unwrap()).unwrap();
-        assert_eq!(map.texture_descriptor.mip_level_count, 7);
+        assert_eq!(map.texture_descriptor.mip_level_count, 8);
+        assert_eq!(map.texture_descriptor.size.width, 128);
+        assert!((0.60..=0.96).contains(&m.perceptual_roughness));
         assert_eq!(m.alpha_mode, AlphaMode::Opaque);
     }
     assert!(assets.get(&live[1]).unwrap().diffuse_transmission > 0.3);
+    let cap = assets.get(&live[0]).unwrap();
+    let stem = assets.get(&live[2]).unwrap();
+    let lip = assets.get(&live[3]).unwrap();
+    assert!(lip.perceptual_roughness < cap.perceptual_roughness);
+    assert!(stem.perceptual_roughness > cap.perceptual_roughness);
+    assert!(lip.emissive.red < 0.02);
     assert_eq!(assets.get(&dead).unwrap().emissive, LinearRgba::BLACK);
     assert_eq!(assets.len(), 6);
     assert_eq!(images.len(), 2);
+}
+
+#[test]
+fn polypore_winding_guard_handles_an_inverted_diagonal_inside_the_shift_limit() {
+    // Both triangles keep their voxel. A shift of 0.43 is already enough
+    // to turn one triangle inside out when three corners move independently.
+    let base = Vec3::splat(5.);
+    let shift = Vec3::new(0.304, -0.304, 0.);
+    let mut shell = Shell::default();
+    for (offset, delta) in [
+        (Vec3::ZERO, shift),
+        (Vec3::X, -shift),
+        (Vec3::X + Vec3::Y, shift),
+        (Vec3::Y, Vec3::ZERO),
+    ] {
+        let origin = base + offset;
+        shell.knots.push(Knot { origin, point: origin + delta, ..default() });
+    }
+    shell.faces.push(Face {
+        corners: [0, 1, 2, 3], normal: Vec3::Z, wound: false, core: false,
+    });
+    let areas = |s: &Shell| {
+        let [a, b, c, d] = s.faces[0].corners.map(|i| s.knots[i].point);
+        [(b - a).cross(c - a).z, (c - a).cross(d - a).z]
+    };
+    assert!(areas(&shell)[0] < 0.);
+    shell.protect_faces();
+    assert!(areas(&shell).into_iter().all(|area| area > 0.035));
+    assert_eq!(shell.knots[3].point, shell.knots[3].origin);
+}
+
+#[test]
+fn polypore_nap_wraps_and_has_no_repeated_quadrants() {
+    let mut differences = 0.;
+    for i in 0..64 {
+        let p = Vec2::new(i as f32 * 0.015625 - 0.4, -0.37);
+        let (a, ao, rough) = nap(p);
+        assert!((0.60..=1.).contains(&ao) && (0.71..=1.).contains(&rough));
+        for shift in [Vec2::X, -Vec2::Y, Vec2::ONE] {
+            let (b, r, g) = nap(p + shift);
+            assert!((a - b).abs() + (ao - r).abs() + (rough - g).abs() < 0.0003);
+        }
+        differences += (a - nap(p + Vec2::X * 0.5).0).abs();
+    }
+    assert!(differences > 1.);
+    let maps = pores();
+    for map in &maps {
+        assert_eq!(map.mips, 8);
+        assert_eq!(map.rgba.len(), 4 * (128 * 128 * 4 - 1) / 3);
+    }
+    assert!(maps[0].rgba.chunks_exact(4).all(|pixel| pixel[2] > 210));
+    assert!(maps[1].rgba.chunks_exact(4).all(|pixel| pixel[2] == 0));
+}
+
+#[test]
+fn polypore_dry_centre_cool_band_and_pale_front_survive_distance() {
+    let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let shade = growth_band(0.78);
+    let honey = growth_band(0.665);
+    let rim = growth_band(1.03);
+    assert!(shade.z > shade.x && honey.x > 4. * honey.z);
+    assert!(luma(honey) > 3. * luma(shade) && luma(rim) > luma(honey));
+    let mut base = 0.;
+    let mut upper = 0.;
+    for y in [0., 18.] {
+        for i in 0..32 {
+            let (s, c) = (std::f32::consts::TAU * i as f32 / 32.).sin_cos();
+            let p = Vec3::new(9. * c, y, 9. * s);
+            let mut knot = Knot { point: p, origin: p, pigment: Vec3::X, ..default() };
+            knot.dress(&[], Vec3::ONE, Vec3::ZERO);
+            if y == 0. { base += luma(knot.tint); } else { upper += luma(knot.tint); }
+        }
+    }
+    assert!(upper > base * 1.7 && base > 0.);
 }
