@@ -3462,6 +3462,11 @@ impl BlastRange {
         battle.lightning.clear();
         // A surviving siege head carries its current pulse to the next target.
         for (id, actor) in battle.actors.iter_mut().enumerate() {
+            // Old saves may carry a partial machine-gun burst for a commander.
+            // Preserve bytes on load and honour its existing reload deadline.
+            if actor.burst != 0 && self.units[id].kind == RangeUnitKind::Commander {
+                actor.burst = 0;
+            }
             if !self.units[id].status.alive || !self.units[id].status.weapon {
                 stop_active_beam(actor, self.units[id].kind, self.tick);
                 actor.target = None;
@@ -5086,20 +5091,10 @@ impl BlastRange {
                 }
                 continue;
             }
-            // The three articulated designs fire discrete rounds. Treating
-            // them as a continuous stream skips their firing arc and cooldown.
-            let shell = kind.studio_chassis() || kind.fleet_tank() || matches!(
-                kind,
-                RangeUnitKind::Tank
-                    | RangeUnitKind::EidolonTank
-                    | RangeUnitKind::Artillery
-                    | RangeUnitKind::ArtilleryT2
-                    | RangeUnitKind::ArtilleryTurretT2
-                    | RangeUnitKind::ArtilleryTurretT3
-                    | RangeUnitKind::NuclearSilo
-                    | RangeUnitKind::TurretT1
-                    | RangeUnitKind::TurretT2
-            );
+            // Beam weapons have already returned. Only a machine gun uses
+            // stream timing and spread. A commander fires the same charged
+            // Energy round as a tank, regardless of hull or faction.
+            let shell = weapon != Weapon::MachineGun;
             let muzzles = weapons::muzzles(&self.units[id], a.turret.angle);
             let count = if weapon == Weapon::Canister {
                 b.tuning.canister.pellets
