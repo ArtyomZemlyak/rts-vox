@@ -22,21 +22,24 @@ fn lane(kind: Kind, x: i32) -> BlastRange {
     // clearance for hovering craft (12 dm probe) over the same water.
     let deck = if kind == Kind::Tank { 21 } else { 24 };
     m.units[0].at = [x, deck, 384];
+    // Preserve the 60 wet chunks and the full eight-frame moving window.
+    // A 120 dm/s hull can reach x=345 after the spray-aligned fork.
+    let (entry, exit) = (256, 352);
     let mut block = |min, max, material| m.blocks.push(RangeBlock { min, max, material });
     block([72, 16, 336], [560, 17, 432], 2);
     // Flat, dry approaches. Acceleration pitches the whole bounding box
     // into the pool long before the centre of a long hull reaches it.
-    block([72, 17, 336], [248, deck, 432], 2);
-    block([344, 17, 336], [560, deck, 432], 2);
+    block([72, 17, 336], [entry, deck, 432], 2);
+    block([exit, 17, 336], [560, deck, 432], 2);
     // Track centres at z=372 and 396 interpolate terrain at z=357,373,
     // 389,405 (5 dm detail, 16 dm grid). Both interpolation neighbours
     // must be on each runner. The centre remains open to the water.
     for (a, b) in [(336, 344), (356, 378), (388, 408), (416, 432)] {
-        block([248, 17, a], [344, deck, b], 2);
+        block([entry, 17, a], [exit, deck, b], 2);
     }
     // 12 * (2 + 2 + 1) wet chunks fit a single 64-chunk upload budget.
     for (a, b) in [(344, 356), (378, 388), (408, 416)] {
-        block([248, 17, a], [344, 19, b], modding::water::MATERIAL);
+        block([entry, 17, a], [exit, 19, b], modding::water::MATERIAL);
     }
     m.validate().expect("invalid water lane");
     let mut r = BlastRange::with_layout(fixture::config(), m).expect("lane");
