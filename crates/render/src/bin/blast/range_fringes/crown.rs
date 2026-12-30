@@ -51,13 +51,30 @@ pub(crate) fn crown_gain(x: i32, z: i32, spread: f32) -> f32 {
     (1. + 0.24 * dense * field).sqrt()
 }
 
+/// A painted clearing should lose high outliers before a sheltered stand.
+/// Dampen the existing age offset only towards the physical stem height.
+/// Never move a root or alter branch width, a budget key shared by all LODs.
+/// No painted habitat gives spread == 1, preserving the original silhouette.
+pub(crate) fn stand_height(age: f32, spread: f32) -> f32 {
+    let damping = if spread < 1. && age > 1. {
+        0.90 * ((1. - spread) / (1. - 0.78)).min(1.)
+    } else if spread > 1. && age < 1. {
+        0.50 * ((spread - 1.) / (0.78 + DENSE_EXTRA - 1.)).min(1.)
+    } else {
+        return age;
+    };
+    age + (1. - age) * damping
+}
+
 /// The upright cards are sunk 0.65 dm into the ground. Restore that much
 /// length so the tip meets the local mesh even on a tall, mature pine.
 pub(crate) fn forest_card(
     height: i32,
+    spread: f32,
     var: &render::world_props::instances::PineVariation,
 ) -> (f32, f32) {
-    (forest_width(height, true) * var.width_scale, height as f32 * var.height_scale + 0.65)
+    let length = height as f32 * stand_height(var.height_scale, spread);
+    (forest_width(height, true) * var.width_scale, length + 0.65)
 }
 
 pub(crate) fn dimensions(
@@ -65,7 +82,7 @@ pub(crate) fn dimensions(
     spread: f32,
     var: &render::world_props::instances::PineVariation,
 ) -> (f32, f32) {
-    let (width, height) = forest_card(height, var);
+    let (width, height) = forest_card(height, 1., var);
     (width * spread, height.min(70.))
 }
 
@@ -527,6 +544,24 @@ mod tests {
         assert!(low > 200 && high > 200);
         assert!(nearby < 0.35 * distant);
         assert!((area / (96. * 96.) - 1.).abs() < 0.03);
+    }
+
+    #[test]
+    fn canopy_habitat_only_reduces_deviation_from_physical_height() {
+        for age in [0.72, 0.88, 0.92, 1., 1.10, 1.12, 1.28] {
+            assert_eq!(stand_height(age, 1.), age);
+            let mut previous = 0.;
+            for step in 0..=100 {
+                let spread = 0.78 + DENSE_EXTRA * step as f32 / 100.;
+                let height = stand_height(age, spread);
+                assert!(height >= previous);
+                assert!((height - 1.).abs() <= (age - 1.).abs());
+                assert!((age.min(1.)..=age.max(1.)).contains(&height));
+                previous = height;
+            }
+        }
+        assert!(stand_height(0.8, 1.0842) > 0.89);
+        assert!(stand_height(1.2, 0.78) < 1.03);
     }
 
     #[test]

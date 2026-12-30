@@ -831,6 +831,8 @@ impl Batch {
         };
         plant_pine(&mut instances, anchor, width, height as f32, var);
         if let (None, Some(spread)) = (planted_width, stand) {
+            instances[0].pose.scale.y = height as f32
+                * range_fringes::crown::stand_height(var.height_scale, spread);
             instances[0].crown_gain = range_fringes::crown::crown_gain(x, z, spread);
         }
         if planted_width.is_some() {
@@ -2205,7 +2207,8 @@ impl ForestEval {
             let spread = stand.width_scale / single.width_scale * habitat;
             let ratio = spread * width(self.tree_height, true) / width(self.tree_height, false);
             self.inst.pose.scale.x *= ratio;
-            self.inst.pose.scale.y *= stand.height_scale / single.height_scale;
+            let height = range_fringes::crown::stand_height(stand.height_scale, habitat);
+            self.inst.pose.scale.y *= height / single.height_scale;
             self.inst.pose.scale.z *= ratio;
             // A stump reuses the recorded width with the stock transform.
             self.width *= spread;
@@ -6405,7 +6408,10 @@ mod tests {
             let s = world.get::<Transform>(stem).unwrap();
             let var = grove_variation(x, z);
             let width = range_fringes::crown::forest_width(38, true) * spread * var.width_scale;
-            assert_eq!(s.scale, Vec3::new(width, 38. * var.height_scale, width));
+            let scale = range_fringes::crown::stand_height(var.height_scale, spread);
+            assert_eq!(s.scale, Vec3::new(width, 38. * scale, width));
+            let (_, card) = range_fringes::crown::forest_card(38, spread, &var);
+            assert!((card - 0.65 - s.scale.y).abs() < 0.0001);
             assert_eq!(s.translation, c.translation);
             assert_eq!(s.rotation, c.rotation);
             assert_eq!(c.scale, Vec3::new(width * gain, s.scale.y, width * gain));
@@ -6421,6 +6427,8 @@ mod tests {
                 base_y: y, top_y: y + 38, tree_height: 38, clipped: false,
                 width: stock_width, seed: 0, leaves: 1, rows: Vec::new(),
             }.with_crown(Some(&map));
+            assert_eq!(local.anchor, root);
+            assert_eq!((local.tree_height, local.top_y, local.base_y), (38, y + 38, y));
             assert_eq!(local.inst.crown_gain, gain);
             assert!(local.inst.pose.scale.abs_diff_eq(s.scale, 0.0001));
             assert!((local.width * stock.width_scale - stock_width * spread * var.width_scale).abs() < 0.0001);
@@ -7480,6 +7488,8 @@ mod tests {
         let mut map = super::super::range_woods::canopy_fixture();
         map.scattered_forest = true;
         map.forest_regions.as_mut().unwrap()[0].tree_height = Some([44,44]);
+        // Same physical occupancy as the unpainted 100% stand.
+        map.forest_regions.as_mut().unwrap()[0].habitat = "f".repeat(36);
         let sim = BlastRange::with_layout(super::super::config(false,false), map).unwrap();
         check_crushed_pine(sim, true);
     }
@@ -7555,7 +7565,10 @@ mod tests {
                 };
                 let [x, y, z] = anchor;
                 let grouped = grove_variation(x, z);
-                let height = (top_y - y) as f32 * grouped.height_scale;
+                let map = app.world().resource::<Scene>().sim.layout.as_ref().unwrap();
+                let spread = range_fringes::crown::stand_spread(map, x, z);
+                let scale = range_fringes::crown::stand_height(grouped.height_scale, spread);
+                let height = (top_y - y) as f32 * scale;
                 let crown = app.world().get::<Plant>(slot.entities[0]).unwrap();
                 assert!((crown.base_scale.y - height).abs() < 0.0001);
                 assert_eq!(slot.entities.len(), 2);

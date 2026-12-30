@@ -229,7 +229,7 @@ impl Tree {
         let base = Vec3::new(px,floor + var.base_sink - 0.65,pz);
         let (width, height) = match site {
             CrownSite::Scattered(scale, _) => {
-                let (w, h) = range_fringes::crown::forest_card(height, &var);
+                let (w, h) = range_fringes::crown::forest_card(height, scale, &var);
                 let gain = range_fringes::crown::crown_gain(x, z, scale);
                 (w * scale * gain, h)
             }
@@ -1287,6 +1287,11 @@ mod tests {
         let target = tree.height as f32 * var.height_scale;
         assert!(target > 83.);
         assert!((length(&tree, true) - 0.65 - target).abs() < 0.002);
+        let edge = Tree { spread: 0.78, ..tree };
+        let edge_h = tree.height as f32 * range_fringes::crown::stand_height(var.height_scale, 0.78);
+        assert!((length(&edge, true) - 0.65 - edge_h).abs() < 0.002);
+        assert!(edge_h > tree.height as f32 && edge_h < target);
+        assert_eq!(length(&edge, false), length(&tree, false));
         assert!((length(&tree, false) - 70.).abs() < 0.002);
         tree.planted_width = Some(21.);
         assert!((length(&tree, true) - 70.).abs() < 0.002);
@@ -1296,6 +1301,33 @@ mod tests {
         assert!((length(&tree, false) - 0.65 - 35. * single.height_scale).abs() < 0.002);
         tree.planted_width = Some(21.);
         assert_eq!(length(&tree, true), length(&tree, false));
+    }
+
+    #[test]
+    fn canopy_habitat_ray_cutouts_keep_face_count_and_payload_for_one_tree() {
+        use render::gas::water_rays::{Coating, Object, Surface};
+        let read = |spread| {
+            let mut geo = grass::TileGeometry::default();
+            Tree::silhouette(
+                &mut geo, [2025, 272, 3122], 65, 1 << 18,
+                CrownSite::Scattered(spread, true),
+            );
+            let mesh = crown_page(geo);
+            assert_eq!(Surface::face_capacity(&mesh), Some(10));
+            let shape = Surface::read_cutout(
+                &mesh, 0.42, |_| Coating::diffuse(Vec3::ONE),
+                |uv| {
+                    let texel = (uv * 1024.).as_uvec2();
+                    let i = (texel.y * 1024 + texel.x) as usize;
+                    PINES[i * 4 + 3] as f32 / 255.
+                },
+            ).unwrap();
+            assert!(Object::new(shape.clone(), &GlobalTransform::IDENTITY, Vec3::ONE).is_some());
+            (shape.len(), shape.payload_bytes())
+        };
+        let neutral = read(1.);
+        assert_eq!(read(0.78), neutral);
+        assert_eq!(read(1.0842), neutral);
     }
 
     #[test]
@@ -1472,6 +1504,9 @@ mod tests {
     fn paused_forest(scattered: bool) -> (App, Vec<[i32; 3]>) {
         let mut layout = super::canopy_fixture();
         layout.scattered_forest = scattered;
+        if scattered {
+            layout.forest_regions.as_mut().unwrap()[0].habitat = "f".repeat(36);
+        }
         let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
         let mut probe_woods = Woods::default();
         probe_woods.seed(&sim, &mut CanopyGrid::default());
