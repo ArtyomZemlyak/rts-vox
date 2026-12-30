@@ -494,8 +494,13 @@ impl Network {
             // Reserve space in proportion to the work the sides can do.
             // A fresh carrier joining the paid network must not suddenly
             // reduce the entire scouting allowance at a density threshold.
-            let rim = (room / usize::from(f.tuning.side_stride))
-                .min(f.fan_limit(self.cfg.growth_budget) * usize::from(f.tuning.frond) / 2);
+            let stride = usize::from(f.tuning.side_stride);
+            let shoots = f.fan_limit(self.cfg.growth_budget) * usize::from(f.tuning.frond);
+            // Trunks become potential growth sites as traffic spreads.
+            // Each additional pinned cell beyond the leading share allows
+            // one more lateral cell, preserving a share for new exploration.
+            let rim = (room / stride).min(shoots / 2) + pinned.saturating_sub(cap / stride);
+            let rim = rim.min(room - room / stride);
             room -= rim;
             // A lone searching front is hard to replace. Shared paths are
             // charged once, in order of decreasing separation. Applying the
@@ -529,7 +534,7 @@ impl Network {
         let mut leaves = std::collections::BinaryHeap::new();
         // Withdraw one layer from many tips before folding back again
         // along a single branch. A long dead end may still free multiple
-        // slots if there are no other leaves to share the work.
+        // slots, but only through a bounded number of layers per tick.
         let rank =
             |i: usize, n: &Node, layer: usize| (Reverse(layer), n.idle, Reverse(key(n.at)), i);
         for (i, n) in self.nodes.iter_mut().enumerate().skip(1) {
@@ -545,6 +550,7 @@ impl Network {
                 leaves.push(rank(i, n, 0));
             }
         }
+        let layers = usize::from(f.tuning.side_stride);
         let limit = self.cfg.growth_budget as usize;
         let mut left = limit;
         while let Some((Reverse(layer), _, _, i)) = leaves.pop() {
@@ -558,7 +564,7 @@ impl Network {
             if let Some(parent) = n.parent {
                 let p = parent as usize;
                 children[p] -= 1;
-                if children[p] == 0 && !keep[p] {
+                if layer + 1 < layers && children[p] == 0 && !keep[p] {
                     leaves.push(rank(p, &self.nodes[p], layer + 1));
                 }
             }
@@ -656,16 +662,35 @@ impl Network {
     // Visit a small bounded sample of existing carriers. A fresh bud grows
     // away from its local incoming edge, without consulting the root bearing
     // or the deposit list. No cell appears until sense() admits a real step.
-    fn bud(&mut self, limit: usize) {
+    fn bud(&mut self, limit: usize, mature: bool) {
         let root = self.root();
         let f = self.field.as_mut().unwrap();
         let g = f.tuning;
-        if f.laterals.len() >= limit
-            || f.laterals.iter().filter(|t| t.depth == 1).count() >= limit / 2
-            || !self.turn.is_multiple_of(u32::from(g.bud_ticks))
-        {
+        if !self.turn.is_multiple_of(u32::from(g.bud_ticks)) {
             return;
         }
+        // A mature, fully subscribed fan queue can otherwise leave paid
+        // stems bare indefinitely. Only an established shoot can yield its
+        // turn and only to an actual open site on a fed trunk.
+        let crowded_queue = f.laterals.len() >= limit
+            || f.laterals.iter().filter(|t| t.depth == 1).count() >= limit / 2;
+        let release = if crowded_queue {
+            if !mature {
+                return;
+            }
+            let Some((i, _)) = f
+                .laterals
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| u32::from(t.age) * 3 >= u32::from(t.span) * 2)
+                .max_by_key(|(_, t)| (u32::from(t.age) * 256 / u32::from(t.span), Reverse(t.id)))
+            else {
+                return;
+            };
+            Some(i)
+        } else {
+            None
+        };
         let mut best = None;
         for _ in 0..LATERALS {
             let id = f.rng.below(self.nodes.len() as u32);
@@ -675,6 +700,10 @@ impl Network {
                 || n.links.len() > 3
                 || distance(n.at, root) <= 10 * u32::from(g.smell)
             {
+                continue;
+            }
+            let fed = !n.scout && n.strength >= self.cfg.reinforcement;
+            if crowded_queue && !fed {
                 continue;
             }
             let Some(parent) = n.parent else {
@@ -713,7 +742,9 @@ impl Network {
                 .min()
                 .unwrap_or(u32::MAX);
             let near = gap < 10 * u32::from(g.frond);
-            let fed = !n.scout && n.strength >= self.cfg.reinforcement;
+            if crowded_queue && (crowded || near) {
+                continue;
+            }
             let rank = (
                 crowded,
                 near,
@@ -732,6 +763,9 @@ impl Network {
             }
         }
         if let Some((_, _, _, _, _, _, id, bearing)) = best {
+            if let Some(i) = release {
+                f.laterals.remove(i);
+            }
             f.lateral(id, bearing, 1);
         }
     }
@@ -809,7 +843,6 @@ impl Network {
         {
             self.restart(ground.world);
         }
-        self.bud(limit);
         let f = self.field.as_ref().unwrap();
         let mature = self.nodes.len() == self.cfg.max_nodes as usize
             && (f.leaders.len() < LEADERS / 2
@@ -823,6 +856,7 @@ impl Network {
         // A larger scene budget should buy ramification, not a faster
         // straight advance. Avoid lending unused bud slots to leaders.
         let stride = u32::from(f.tuning.side_stride);
+        self.bud(limit, mature);
         let broad = self.cfg.growth_budget >= 2 * LEADERS as u32;
         let leading = if broad {
             self.cfg.growth_budget.div_ceil(stride)

@@ -497,3 +497,53 @@ fn mycelium_edge_restart_and_reused_slots_replay_from_myc3() {
     assert!(n.field.as_ref().unwrap().sweep > sweep);
     restore(&n);
 }
+
+#[test]
+fn mycelium_pressure_cannot_consume_one_idle_arm_in_a_single_pass() {
+    let w = world(&[]);
+    let (mut n, tips) = three_arms(&w);
+    n.cfg.growth_budget = 20;
+    let f = n.field.as_mut().unwrap();
+    f.leaders.clear();
+    let layers = usize::from(f.tuning.side_stride);
+    n.retire(&[], &tips[1..]);
+    n.restore_tips();
+    assert_eq!(n.nodes.iter().filter(|q| !q.live).count(), layers);
+    assert!(n.nodes[tips[0] as usize - layers].connected);
+    assert!(tips[1..].iter().all(|&i| n.nodes[i as usize].connected));
+    restore(&n);
+}
+
+#[test]
+fn mycelium_paid_trunk_can_bud_even_when_every_side_slot_is_busy() {
+    let w = world(&[]);
+    let (mut n, tips) = three_arms(&w);
+    for q in &mut n.nodes[(tips[1] + 1) as usize..] {
+        q.scout = false;
+        q.strength = n.cfg.reinforcement;
+    }
+    let f = n.field.as_mut().unwrap();
+    f.tuning.frond = 16;
+    let prototype = f.leaders[0];
+    for i in 0..field::LEADERS {
+        f.laterals.push_back(field::Tip {
+            id: tips[0] - i as Id,
+            age: 14,
+            span: 16,
+            depth: 1,
+            ..prototype
+        });
+    }
+    let ground = Surface::new(&w, None, &n);
+    let mut slots = Vacancies::for_pass(&n);
+    assert!(!slots.available());
+    n.explore(ground, &mut slots, 1);
+    let f = n.field.as_ref().unwrap();
+    assert_eq!(f.laterals.len(), field::LEADERS);
+    let bud = f.laterals.back().unwrap();
+    assert_eq!(bud.age, 0);
+    assert!(bud.id > tips[1] && bud.id < tips[2]);
+    assert_eq!(n.nodes.len(), n.cfg.max_nodes as usize);
+    n.restore_tips();
+    restore(&n);
+}
