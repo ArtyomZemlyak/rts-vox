@@ -17,6 +17,8 @@ mod gravel;
 mod instancing;
 #[path = "range_landscape/rim.rs"]
 mod rim;
+#[path = "range_landscape/scan_normals.rs"]
+mod scan_normals;
 #[path = "range_landscape/scarp.rs"]
 mod scarp;
 #[path = "range_landscape/siting.rs"]
@@ -68,6 +70,9 @@ impl Library {
         }
         if strata::trial().tint {
             strata::tint(&mut entries, DIFFUSE);
+        }
+        if std::env::var("RTS_RIM_NORMALS").as_deref() == Ok("1") {
+            scan_normals::prepare(&mut entries);
         }
         let profiles = std::array::from_fn(|kind| rim::Profile::load(&entries, kind));
         let talus_chip = instancing::PrototypeMesh::register(
