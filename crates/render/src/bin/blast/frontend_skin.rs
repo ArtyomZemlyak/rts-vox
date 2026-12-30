@@ -12,18 +12,61 @@ const LIGHT: Color = tokens::CYAN;
 const NOTICE_INK: Color = tokens::AMBER;
 const CLEAR: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
 
-pub(super) const ITEMS: [(Action, &str, &str); 10] = [
+pub(super) const ITEMS: [(Action, &str, &str); 11] = [
     (Action::Resume, "ПРОДОЛЖИТЬ", "Вернуться к текущей сессии. Мир ждёт вашего приказа."),
     (Action::Start(Destination::Battle), "СХВАТКА", "Настройте сражение и начните бой с командиром."),
     (Action::Start(Destination::Range), "ПОЛИГОН", "Техника, оружие и готовые боевые испытания. Свободное управление."),
-    (Action::Start(Destination::Laboratory), "ЛАБОРАТОРИЯ", "Материалы, физика и разрушения. Собирайте и записывайте свои эксперименты."),
+    (Action::Factions, "БОРЬБА ЗА ЖИЛЫ", "Выберите фракцию и соперника. Добудьте минералы или уничтожьте командный центр противника."),
     (Action::Start(Destination::Expedition), "МИССИЯ «ЯНТАРЬ»", "Прорвите оборону. Защитите краулер на пять минут бурения и верните редкий керн на базу."),
+    (Action::Start(Destination::Laboratory), "ЛАБОРАТОРИЯ", "Материалы, физика и разрушения. Собирайте и записывайте свои эксперименты."),
     (Action::Settings, "НАСТРОЙКИ", "Интерфейс, эффекты отображения и параметры стенда симуляции."),
     (Action::Help, "КАК ИГРАТЬ", "Клавиши командования, производства, камеры и режимов."),
     (Action::Start(Destination::Spectate), "НАБЛЮДАТЬ / ИИ × ИИ", "Наблюдайте за боем двух армий под управлением ИИ."),
     (Action::Trials, "КОЛОНИЯ И ИСПЫТАНИЯ", "Рост мицелия, бой 3 × 3, железная дорога и геосканер."),
     (Action::Exit, "ВЫХОД", "Завершить работу и выйти из игры."),
 ];
+
+type MenuEntry = (Action, &'static str, &'static str);
+use Faction::{Aliens, Cybers, Mycelium, Terrans};
+
+pub(super) const FACTIONS: [MenuEntry; 5] = [
+    (Action::Rivals(Terrans), "ЗЕМЛЯНЕ", "Краулеры добывают руду. Гребни направляют часть сырья на строительство соседних узлов."),
+    (Action::Rivals(Cybers), "КИБЕРЫ", "Автономные станции быстрее расширяют сеть. Защищайте энергоснабжение и пути дронов."),
+    (Action::Rivals(Aliens), "ПРИШЕЛЬЦЫ", "Фабрикаторы питаются энергией подпространства. Отправьте краулер за редкой рудой."),
+    (Action::Rivals(Mycelium), "ГРИБНИЦА", "Питайте корень и прикрывайте растущие каналы. Захваченная техника сражается на вашей стороне."),
+    (Action::Back, "НАЗАД", "Вернуться в главное меню."),
+];
+
+const fn duel(a: Faction, b: Faction) -> MenuEntry {
+    let label = match b {
+        Terrans => "ЗЕМЛЯНЕ",
+        Cybers => "КИБЕРЫ",
+        Aliens => "ПРИШЕЛЬЦЫ",
+        Mycelium => "ГРИБНИЦА",
+    };
+    let location = if matches!(a, Mycelium) {
+        "Живые жилы. Удержите корень. Победите добычей или уничтожьте командира высадки."
+    } else if matches!(b, Mycelium) {
+        "Живые жилы. Опередите растущую сеть в добыче или уничтожьте плодовое тело."
+    } else {
+        "Полигон v2. Два командира. Постройте Гребень и начните добычу с помощью краулеров."
+    };
+    (Action::Start(Destination::Trial(Trial::Frontier(a, b))), label, location)
+}
+const BACK: MenuEntry = (Action::Back, "НАЗАД", "Сменить фракцию.");
+const HUMAN_RIVALS: [MenuEntry; 4] = [duel(Terrans, Mycelium), duel(Terrans, Cybers), duel(Terrans, Aliens), BACK];
+const CYBER_RIVALS: [MenuEntry; 4] = [duel(Cybers, Mycelium), duel(Cybers, Terrans), duel(Cybers, Aliens), BACK];
+const ALIEN_RIVALS: [MenuEntry; 4] = [duel(Aliens, Mycelium), duel(Aliens, Terrans), duel(Aliens, Cybers), BACK];
+const LOCAL_RIVALS: [MenuEntry; 4] = [duel(Mycelium, Terrans), duel(Mycelium, Cybers), duel(Mycelium, Aliens), BACK];
+
+pub(super) fn rivals(faction: Faction) -> &'static [MenuEntry] {
+    match faction {
+        Terrans => &HUMAN_RIVALS,
+        Cybers => &CYBER_RIVALS,
+        Aliens => &ALIEN_RIVALS,
+        Mycelium => &LOCAL_RIVALS,
+    }
+}
 
 pub(super) const TRIALS: [(Action, &str, &str); 9] = [
     (Action::Start(Destination::Trial(Trial::Contacts)), "КОЛОНИЯ · 3 КОНТАКТА", "Наблюдайте за ростом сети и захватом машин. Ракурсы — Alt+1/2/3."),
@@ -733,8 +776,15 @@ pub fn sync(
     let items = menu.items();
     for (caption, is_desc, is_crumb, is_sub, is_hint, mut text, ink, color) in &mut shell_texts {
         if caption {
-            let next = if menu.trials { "ПОЛЕВЫЕ ИСПЫТАНИЯ  /  ВЫБОР СЦЕНЫ" }
-                       else { "ЛЕСНОЙ ПОЛИГОН  /  СЕКТОР ДОСТУПЕН" };
+            let next = match menu.list {
+                HomeList::Main => "ЛЕСНОЙ ПОЛИГОН  /  СЕКТОР ДОСТУПЕН",
+                HomeList::Trials => "ПОЛЕВЫЕ ИСПЫТАНИЯ  /  ВЫБОР СЦЕНЫ",
+                HomeList::Factions => "БОРЬБА ЗА ЖИЛЫ  /  ВАША ФРАКЦИЯ",
+                HomeList::Rivals(Terrans) => "ВЫ — ЗЕМЛЯНЕ  /  ВЫБОР СОПЕРНИКА",
+                HomeList::Rivals(Cybers) => "ВЫ — КИБЕРЫ  /  ВЫБОР СОПЕРНИКА",
+                HomeList::Rivals(Aliens) => "ВЫ — ПРИШЕЛЬЦЫ  /  ВЫБОР СОПЕРНИКА",
+                HomeList::Rivals(Mycelium) => "ВЫ — ГРИБНИЦА  /  ВЫБОР СОПЕРНИКА",
+            };
             if text.0 != next { text.0 = next.into(); }
         } else if is_desc {
             let next = if menu.notice.is_empty() { items[menu.focus].2 } else { "" };
@@ -743,7 +793,8 @@ pub fn sync(
             }
         } else if is_hint {
             let hint = match menu.page {
-                Page::Home if menu.trials => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ЗАПУСК   ·   ESC — НАЗАД",
+                Page::Home if menu.list == HomeList::Factions => "СТРЕЛКИ — ВЫБОР   ·   ENTER — СОПЕРНИК   ·   ESC — НАЗАД",
+                Page::Home if menu.list != HomeList::Main => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ЗАПУСК   ·   ESC — НАЗАД",
                 Page::Home if menu.has_session => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ОТКРЫТЬ   ·   F10 — В ИГРУ",
                 Page::Home => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ОТКРЫТЬ",
                 Page::BattleRoom => "ESC — НАЗАД   ·   ENTER — НАЧАТЬ БОЙ",
@@ -769,7 +820,7 @@ pub fn sync(
         }
     }
 
-    let first_enabled = menu.has_session || menu.trials;
+    let first_enabled = menu.has_session || menu.list != HomeList::Main;
     for (row, mut action, interaction, mut node, mut color, mut gradient, mut motion) in &mut rows {
         let item = items.get(row.0);
         if let Some(&(next, _, _)) = item {

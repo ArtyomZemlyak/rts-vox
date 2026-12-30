@@ -101,6 +101,48 @@ impl Skin {
         }
     }
 
+    /// A ground strand in section. The crown carries sap, the ochre shoulders
+    /// flatten into a darker adhesive skirt. Shared rings are mirror symmetric
+    /// so reversing a branch at an allocation boundary cannot open a seam.
+    pub(super) fn mantle(
+        &mut self, ends: [(Vec3, f32, Vec3); 2], joints: [Option<Vec3>; 2],
+    ) {
+        let Some(axis) = (ends[1].0-ends[0].0).try_normalize() else { return };
+        let base = self.xyz.len() as u32;
+        // (distance from axis, height, normal lateral component, normal
+        // vertical component, proportion of the living colour)
+        const HALF: [(f32, f32, f32, f32, f32); 7] = [
+            (0.,    0.68,  0.,  1.,   1.),
+            (0.43,  0.59,  0.4, 0.92, 0.96),
+            (0.77,  0.26,  0.8, 0.6,  0.77),
+            (0.96, -0.11,  0.6, 0.8,  0.34),
+            (1.43, -0.29,  0.5, 0.86, 0.07),
+            (1.50, -0.46,  1., -0.15, 0.),
+            (0.,   -0.65,  0., -1.,   0.),
+        ];
+        const N: u32 = 2 * (HALF.len() as u32 - 1);
+        for (k, (p, r, tint)) in ends.into_iter().enumerate() {
+            let axis = joints[k].unwrap_or(axis);
+            let side = axis.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+            let up = side.cross(axis);
+            for j in 0..N {
+                let (d, y, nx, ny, blend) = HALF[j.min(N-j) as usize];
+                let x = if j <= N/2 { 1. } else { -1. };
+                let n = (side*(nx*x)+up*ny).normalize();
+                self.vertex(p+(side*(d*x)+up*y)*r, n, UMBER.lerp(tint, blend));
+            }
+        }
+        let end = base+N;
+        let start_cap = joints[0].is_none().then(|| self.vertex(ends[0].0, -axis, ends[0].2));
+        let end_cap = joints[1].is_none().then(|| self.vertex(ends[1].0, axis, ends[1].2));
+        for j in 0..N {
+            let k = (j+1)%N;
+            self.quad(base+j, base+k, end+k, end+j);
+            if let Some(i) = start_cap { self.indices.extend_from_slice(&[i, base+k, base+j]); }
+            if let Some(i) = end_cap { self.indices.extend_from_slice(&[i, end+j, end+k]); }
+        }
+    }
+
     /// Capsule-like living knots with a round shoulder and tapered tips.
     pub(super) fn bud(&mut self, center: Vec3, axis: Vec3, r: f32, tint: Vec3, sides: u32) {
         self.strand(&[
@@ -254,6 +296,30 @@ mod tests {
             assert!((Vec3::from(normal).length_squared()-1.).abs() < 0.001);
         }
         assert!(skin.colors.iter().flatten().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn mycelium_mantles_share_seams_and_stay_within_the_link_budget() {
+        let p = Vec3::new(431.5, 8.42, 63.5);
+        let q = p+Vec3::X;
+        let a = (p, 0.55, IVORY);
+        let b = (q, 0.83, GOLD);
+        let mut skin = Skin::default();
+        skin.mantle([a, b], [None; 2]);
+        check_closed(&skin);
+        assert_eq!(skin.xyz.len(), 26);
+        assert_eq!(skin.indices.len()/3, 48);
+        let axis = Vec3::new(1., 0.38, 0.08).normalize();
+        let mut s = Skin::default();
+        s.mantle([a, b], [Some(axis); 2]);
+        s.mantle([b, a], [Some(-axis); 2]);
+        for j in 0..12 {
+            let k = 36+(12-j)%12;
+            assert_eq!(s.xyz[j], s.xyz[k]);
+            assert_eq!(s.normals[j], s.normals[k]);
+            assert_eq!(s.colors[j], s.colors[k]);
+        }
+        assert_eq!(s.indices.len()/3, 48);
     }
 
     #[test]

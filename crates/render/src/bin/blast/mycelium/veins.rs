@@ -23,15 +23,54 @@ fn tier(strength: u16) -> u16 {
     ((power as u16)*2 + half).saturating_sub(11).min(15)
 }
 
-fn radius(strength: u16, linked: bool) -> f32 {
-    if linked { 0.188 + 0.017*tier(strength) as f32 } else { 0.075 }
+fn radius(strength: u16, linked: bool, scout: bool) -> f32 {
+    if !linked { return 0.17; }
+    // Decimetres. The broad adhesive tissue under the ridge is part of the
+    // same strand. A mere connection (including a found but unpaid source)
+    // never gains the diameter of a working transport channel.
+    if scout { 0.52 } else { 0.54 + 0.085*tier(strength) as f32 }
+}
+
+fn breadth(view: &ColonyView, i: usize) -> f32 {
+    let n = &view.nodes[i];
+    let [x, _, z] = n.at;
+    let swell = (x as f32*0.191 + z as f32*0.126).sin()
+        * (x as f32*0.054 - z as f32*0.183).cos();
+    radius(n.strength, n.connected, n.scout)*(1.+0.09*swell)
+}
+
+fn pigment(view: &ColonyView, i: usize) -> Vec3 {
+    let n = &view.nodes[i];
+    if !n.connected { return BARK; }
+    if n.scout {
+        let [x, _, z] = n.at;
+        let edge = (x as f32*0.213 - z as f32*0.105).cos();
+        Vec3::new(0.98, 0.71, 0.09).lerp(LIGHT, 0.24 + 0.19*edge)
+    } else {
+        GOLD.lerp(HONEY, 0.042*tier(n.strength) as f32)
+    }
 }
 
 pub(super) fn center(view: &ColonyView, i: usize) -> Vec3 {
     let n = &view.nodes[i];
     let (s, c) = phase(i).sin_cos();
-    let r = radius(n.strength, n.connected);
-    pos(n.at) + Vec3::new(0.083*c, 0.075 + 0.56*r, 0.083*s)
+    let r = breadth(view, i);
+    let mut p = pos(n.at);
+    // Round a staircase only within its supporting cell. Branches, breaks
+    // and exposed ore anchors remain pinned to their physical nodes.
+    if let &[a, b] = n.neighbours() {
+        if let (Some(u), Some(v)) = (view.nodes.get(a as usize), view.nodes.get(b as usize)) {
+            if u.live && v.live && !n.source && i != 0 {
+                let offset = ((pos(u.at)+pos(v.at))*0.5-p).with_y(0.);
+                p += (offset*0.42).clamp_length_max(0.26);
+            }
+        }
+    }
+    p + Vec3::new(0.059*c, 0.084 + 0.42*r, 0.059*s)
+}
+
+pub(super) fn crown(view: &ColonyView, i: usize) -> Vec3 {
+    center(view, i)+Vec3::Y*(0.73*breadth(view, i))
 }
 
 fn range(view: &ColonyView, page: usize) -> std::ops::Range<usize> {
@@ -43,15 +82,15 @@ pub(super) fn signature(view: &ColonyView, page: usize) -> u64 {
     for i in range(view, page) {
         let n = &view.nodes[i];
         if !n.live { continue; }
-        (i, n.at, tier(n.strength), n.connected, n.parent, n.neighbours().len()).hash(&mut h);
+        (i, n.at, tier(n.strength), n.scout, n.source, n.connected, n.parent, n.neighbours().len()).hash(&mut h);
         for &next in n.neighbours() {
             let j = next as usize;
             if let Some(t) = view.nodes.get(j) {
-                (j, t.at, t.live, tier(t.strength), t.connected, t.parent).hash(&mut h);
+                (j, t.at, t.live, tier(t.strength), t.scout, t.source, t.connected, t.parent, t.neighbours().len()).hash(&mut h);
                 if t.neighbours().len() == 2 {
                     for &id in t.neighbours() {
                         if let Some(adj) = view.nodes.get(id as usize) {
-                            (id, adj.at, adj.parent, adj.live, tier(adj.strength)).hash(&mut h);
+                            (id, adj.at, adj.parent, adj.live, adj.connected, adj.scout, tier(adj.strength)).hash(&mut h);
                         }
                     }
                 }
@@ -76,8 +115,11 @@ fn joint(view: &ColonyView, i: usize, toward: usize) -> Option<Vec3> {
         return None;
     }
     let p = center(view, i);
-    let incoming = (p-center(view, other as usize)).try_normalize()?;
-    let outgoing = (center(view, toward)-p).try_normalize()?;
+    // Keep the shared orientation local. Changes one more hop away may
+    // smooth that segment but can never invalidate the other page’s ring.
+    let incoming = (p-pos(t.at).with_y(t.at[1] as f32+0.084+0.42*breadth(view, other as usize))).try_normalize()?;
+    let next = &view.nodes[toward];
+    let outgoing = (pos(next.at).with_y(next.at[1] as f32+0.084+0.42*breadth(view, toward))-p).try_normalize()?;
     if incoming.dot(outgoing) < -0.32 { return None; }
     (incoming+outgoing).try_normalize()
 }
@@ -88,45 +130,49 @@ pub(super) fn patch(view: &ColonyView, page: usize) -> Skin {
         let node = &view.nodes[i];
         if !node.live { continue; }
         let p = center(view, i);
-        let r = radius(node.strength, node.connected);
-        let tier_i = tier(node.strength);
-        let color = if node.connected { IVORY.lerp(HONEY, 0.044*tier_i as f32) } else { BARK };
+        let r = breadth(view, i);
+        let color = pigment(view, i);
         let degree = node.neighbours().len();
         if degree != 2 {
-            let w = if degree > 2 { 1.22*r } else { r };
-            skin.bud(p, Vec3::Y*w*0.94, w, color, 6);
+            let w = if degree > 2 { 1.04*r } else { r.min(0.54) };
+            skin.bud(p, Vec3::Y*w*0.74, w, color, 6);
         }
         for &id in node.neighbours() {
             let j = id as usize;
-            // One strip per undirected link, no artificial bridge after a cut.
+            // Exactly one mantle per real parent edge. Alternate paths stay
+            // filamentous, even between two fully reinforced main veins.
             if j <= i { continue; }
             let Some(next) = view.nodes.get(j).filter(|n| n.live) else { continue };
             let q = center(view, j);
-            let r2 = radius(next.strength, next.connected);
+            let r2 = breadth(view, j);
             let main = node.parent == Some(id) || next.parent == Some(i as u32);
-            let dir = (q-p).normalize_or_zero();
             if !main {
                 let tint = if node.connected { HONEY.lerp(IVORY, 0.28) } else { UMBER };
-                let w = (r+r2)*0.205;
+                let w = r.min(r2).min(0.82)*0.34;
                 skin.strand(&[(p, w), (q, w*0.9)], 4, tint, tint*0.81);
                 continue;
             }
-            let t = midpoint(p, q, i^j);
-            let width = (r+r2)*0.51;
-            let b = IVORY.lerp(HONEY, 0.044*tier(next.strength) as f32);
+            let dir = (q-p).normalize_or_zero();
             let left = joint(view, i, j);
             let right = joint(view, j, i).map(|axis| -axis);
-            let u = if left.is_some() { p } else { p-dir*r*0.28 };
-            let v = if right.is_some() { q } else { q+dir*r2*0.28 };
-            skin.sweep(&[(u, r), (t, width), (v, r2)], 6, color, b, [left, right]);
-            if tier_i >= 4 || (i+j)%4 == 0 {
-                let v = dir.cross(Vec3::Y).normalize_or_zero();
-                // A meandering companion fibril hugs the outer cuticle.
+            let u = if left.is_some() { p } else { p-dir*0.073 };
+            let v = if right.is_some() { q } else { q+dir*0.073 };
+            let b = pigment(view, j);
+            skin.mantle([(u, r, color), (v, r2, b)], [left, right]);
+            // A raised pale cord appears only on strands that have carried
+            // a packet. Its position is stable when page IDs are recycled.
+            if node.connected && !node.scout && !next.scout {
+                let seam = |x: Vec3, w: f32| {
+                    let drift = (x.x*0.23-x.z*0.32).sin();
+                    x+Vec3::new(drift*0.19, 0.67, drift*0.14)*w
+                };
+                let m = (p+q)*0.5;
+                let w = (r+r2)*0.5;
                 skin.strand(&[
-                    (p+Vec3::Y*r*0.87, r*0.18),
-                    (t+(v*0.69+Vec3::Y*0.72)*width, width*0.135),
-                    (q+Vec3::Y*r2*0.86, r2*0.16),
-                ], 4, LIGHT, GOLD);
+                    (seam(p, r), r*0.23),
+                    (seam(m, w), w*0.21),
+                    (seam(q, r2), r2*0.23),
+                ], 5, LIGHT, GOLD);
             }
         }
     }
@@ -143,9 +189,10 @@ pub(super) fn active_signature(view: &ColonyView) -> u64 {
     let mut h = DefaultHasher::new();
     for (i, n) in view.nodes.iter().enumerate() {
         if n.live && n.connected && (n.front || n.source || n.flow) {
-            (i, n.at, tier(n.strength), n.front, n.source, n.flow, n.parent).hash(&mut h);
-            if let Some(p) = n.parent.and_then(|j| view.nodes.get(j as usize)) {
-                (p.at, p.live, p.connected, tier(p.strength)).hash(&mut h);
+            (i, n.at, tier(n.strength), n.front, n.scout, n.source, n.flow, n.parent, center(view, i).to_array().map(f32::to_bits)).hash(&mut h);
+            if let Some(j) = n.parent.map(|j| j as usize).filter(|&j| j < view.nodes.len()) {
+                let p = &view.nodes[j];
+                (p.at, p.live, p.connected, p.scout, tier(p.strength), center(view, j).to_array().map(f32::to_bits)).hash(&mut h);
             }
             if n.source { contact(view, n.at).hash(&mut h); }
         }
@@ -175,6 +222,32 @@ fn feeding(skin: &mut Skin, p: Vec3, cell: Cell, material: u16) {
     }
 }
 
+/// Short, lobed leading margins are attached solely to active tips. They
+/// never join two graph nodes or appear on a dead or idle endpoint.
+fn fan(skin: &mut Skin, p: Vec3, q: Vec3, id: usize) {
+    let Some(v) = (p-q).with_y(0.).try_normalize() else { return };
+    let side = v.cross(Vec3::Y);
+    let (slant, span) = phase(id).sin_cos();
+    let foot = p - v*0.18;
+    let lip = p + v*(0.41+0.07*span)+side*(0.17*slant);
+    skin.strand(&[(foot, 0.35), (p+Vec3::Y*0.12, 0.43), (lip, 0.29)], 7, HONEY, GOLD);
+    for k in 0..5 {
+        let a = (k as f32-2.)*0.53 + 0.14*slant;
+        let (s, c) = a.sin_cos();
+        let dir = v*c + side*s;
+        let (bob, len) = phase(id.wrapping_mul(7)+k).sin_cos();
+        let toe = lip + dir*(0.83+0.17*len) + Vec3::Y*(0.08*bob - 0.105);
+        let joint = lip.lerp(toe, 0.55)+side*(bob*0.087)+Vec3::Y*0.105;
+        skin.strand(&[(p, 0.21), (joint, 0.155), (toe, 0.047)], 5, GOLD, LIGHT);
+        if k%2 == 0 {
+            let nail = toe - dir*0.145;
+            let end = nail + side*(0.19*len) + v*0.12;
+            skin.strand(&[(joint, 0.085), (end, 0.041)], 4, GOLD, IVORY);
+            skin.bud(toe, dir*0.15, 0.087, LIGHT, 5);
+        }
+    }
+}
+
 pub(super) fn active(view: &ColonyView) -> (Skin, Skin) {
     let mut wet = Skin::default();
     let mut light = Skin::default();
@@ -189,24 +262,14 @@ pub(super) fn active(view: &ColonyView) -> (Skin, Skin) {
         let Some(j) = n.parent.map(|v| v as usize) else { continue };
         if !view.nodes.get(j).is_some_and(|parent| parent.live && parent.connected) { continue; }
         let q = center(view, j);
-        if n.front {
-            let v = (p-q).with_y(0.).normalize_or_zero();
-            let side = v.cross(Vec3::Y);
-            for finger in -2..=2 {
-                let d = finger as f32;
-                let tip = p + v*(0.77-0.19*d.abs()) + side*(0.33*d);
-                let fork = p.lerp(tip, 0.58)+Vec3::Y*0.09;
-                wet.strand(&[(p, 0.12), (fork, 0.064), (tip, 0.029)], 5, GOLD, IVORY);
-                wet.bud(tip, v*0.104, 0.057, IVORY, 5);
-            }
-        }
+        if n.front { fan(&mut wet, p, q, i); }
         if n.flow {
-            let a = radius(n.strength, true);
-            let b = radius(view.nodes[j].strength, true);
+            let a = breadth(view, i);
+            let b = breadth(view, j);
             let mid = if i < j { midpoint(p, q, i^j) } else { midpoint(q, p, i^j) };
-            light.strand(&[(p+Vec3::Y*a*0.88, a*0.23),
-                           (mid+Vec3::Y*(a+b)*0.49, (a+b)*0.12),
-                           (q+Vec3::Y*b*0.88, b*0.23)], 5, GOLD, LIGHT);
+            light.strand(&[(p+Vec3::Y*a*0.82, a*0.29),
+                           (mid+Vec3::Y*(a+b)*0.43, (a+b)*0.154),
+                           (q+Vec3::Y*b*0.82, b*0.29)], 5, GOLD, LIGHT);
         }
     }
     (wet, light)
@@ -219,17 +282,37 @@ mod tests {
 
     #[test]
     fn mycelium_strength_widens_a_live_path_and_dries_detached_links() {
-        let mut previous = radius(1, true);
+        let mut previous = radius(1, true, false);
         let mut steps = 0;
         for n in 2..=u16::MAX {
-            let r = radius(n, true);
-            assert!(r >= previous && r < 0.45);
+            let r = radius(n, true, false);
+            assert!(r >= previous && r < 1.82);
             if r > previous { steps += 1; }
             previous = r;
         }
         assert!(steps <= 15);
-        assert!(radius(96, true)*1.6 < previous);
-        assert!(radius(u16::MAX, false) < radius(1, true));
+        assert!(radius(96, true, false)*2.0 < previous);
+        let scout = radius(1, true, true);
+        assert!(scout*3.0 < previous);
+        assert_eq!(radius(u16::MAX, true, true), scout);
+        assert!(radius(u16::MAX, false, false) < radius(1, true, false));
+    }
+
+    #[test]
+    fn mycelium_front_fills_a_lobed_margin_and_keeps_its_local_support() {
+        let mut skin = Skin::default();
+        let q = Vec3::new(18.5, 3.34, 9.5);
+        let p = q+Vec3::X;
+        fan(&mut skin, p, q, 177);
+        let xs: Vec<Vec3> = skin.xyz.iter().copied().map(Vec3::from).collect();
+        assert!(xs.iter().any(|v| v.z > p.z+0.5));
+        assert!(xs.iter().any(|v| v.z < p.z-0.5));
+        assert!(xs.iter().any(|v| v.x > p.x+0.9));
+        assert!(xs.len() <= 260);
+        assert!(xs.iter().all(|v| v.is_finite() && v.distance(p) < 2.2));
+        let prior = skin.xyz.len();
+        fan(&mut skin, p, p, 101);
+        assert_eq!(skin.xyz.len(), prior);
     }
 
     #[test]

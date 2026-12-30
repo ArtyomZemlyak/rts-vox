@@ -123,6 +123,9 @@ pub fn prepare_with_doctrines(
     layout.battle = true;
     layout.endless_battle = false;
     layout.expedition = None;
+    // A fresh pair of commander starts replaces any authored contest.
+    layout.frontier = None;
+    layout.colony = None;
     layout.idle_enemies = false;
     layout.units.clear();
     layout.clear_unit_bodies();

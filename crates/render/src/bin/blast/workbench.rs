@@ -570,7 +570,13 @@ impl Workshop {
         self.controlled = None;
         self.selected = None;
         self.selected_units.clear();
-        if trial != frontend::Trial::Survey {
+        self.initial_commander_focus = None;
+        if matches!(trial, frontend::Trial::Frontier(_, _)) {
+            if self.layout.as_ref().is_some_and(colony_camera::available) {
+                colony_camera::select(self, 0);
+            }
+            self.frontier_focus();
+        } else if trial != frontend::Trial::Survey {
             colony_camera::select(self, 0);
         } else {
             self.zone = 0;
@@ -580,6 +586,26 @@ impl Workshop {
             self.pitch = 0.0;
         }
         Ok(title)
+    }
+    pub(super) fn frontier_focus(&mut self) {
+        let Some(map) = self.layout.as_ref() else { return };
+        let Some(rules) = map.frontier else { return };
+        let kind = rules.player.objective_unit();
+        let Some(id) = map.units.iter().position(|u| u.allied && u.kind == kind) else { return };
+        // A local colony begins with the colony controls. Selecting its
+        // physical base here would open the machine roster at birth.
+        self.controlled = (rules.player != modding::range_frontier::Faction::Mycelium).then_some(id);
+        self.selected = self.controlled.map(Selection::Unit);
+        self.selected_units.clear();
+        self.selected_units.extend(self.controlled);
+        if !colony_camera::available(map) { self.zone = 0; }
+        self.allied = true;
+        self.editing = false;
+        self.pan = Vec2::ZERO;
+        self.zoom = 1.;
+        self.orbit = 0.;
+        self.pitch = 0.;
+        self.initial_commander_focus = if colony_camera::available(map) { None } else { Some(map.units[id].at) };
     }
     pub fn expedition(&mut self, config: ExplosionConfig) -> Result<(), String> {
         self.commit_inner(modding::range_expedition::layout()?, config, false)?;

@@ -10,6 +10,8 @@ param(
     [switch]$Rail,
     [switch]$Expedition,
     [switch]$Mycelium,
+    [ValidateSet('Terrans', 'Cybers', 'Aliens', 'Mycelium')][string]$Frontier,
+    [ValidateSet('Terrans', 'Cybers', 'Aliens', 'Mycelium')][string]$Rival,
     [ValidateRange(1, 10)][int]$Veins,
     [switch]$ShowCommand,
     [switch]$ProvingGround,
@@ -25,6 +27,19 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($PathControl -and $PathTracing) {
     throw 'Choose either -PathControl or -PathTracing.'
+}
+if ($Rival -and !$Frontier) { throw 'Choose -Frontier before -Rival.' }
+if ($Frontier) {
+    if ($Rail -or $Expedition -or $Mycelium -or $Caldera -or $Battle -or $ProvingGround -or
+        $LayoutPath -or $WorldFolder -or $Laboratory -or $Settings -or $AutoFire -or
+        $PSBoundParameters.ContainsKey('Weapon') -or $PSBoundParameters.ContainsKey('Chassis')) {
+        throw 'Use -Frontier separately from other battle, map and weapon switches.'
+    }
+    if (!$Rival) { $Rival = if ($Frontier -eq 'Mycelium') { 'Terrans' } else { 'Mycelium' } }
+    if ($Rival -eq $Frontier) { throw 'Choose two different factions.' }
+    if ($Zone -gt 3 -or ($Zone -gt 1 -and 'Mycelium' -notin @($Frontier, $Rival))) {
+        throw 'Zones 2 and 3 are for battles involving Mycelium.'
+    }
 }
 $growth = $PSBoundParameters.ContainsKey('Veins')
 if ($growth -and (!$Mycelium -or $Battle)) {
@@ -177,7 +192,7 @@ if (!$ShowCommand -and $needsBuild) {
 # release can be used by the same launcher until the normal build is newer.
 # Preview and launch use the same winner. A requested or necessary build
 # always targets blast.exe; never let an old copy override the fresh build.
-$fieldPreset = $ProvingGround -or $WorldFolder -or $PathTracing -or $PathControl -or $Expedition -or $Rail -or $Mycelium
+$fieldPreset = $Frontier -or $ProvingGround -or $WorldFolder -or $PathTracing -or $PathControl -or $Expedition -or $Rail -or $Mycelium
 if (!$needsBuild -and !$fieldPreset) {
     foreach ($candidate in @('target/release/blast-staged.exe', 'target/release/blast-section.exe', 'target/release/blast-hot.exe', 'target/release/blast-crawler.exe', 'target/release/blast-dune.exe', 'target/release/blast-thermal.exe', 'target/release/blast-melt.exe', 'target/release/blast-vapor.exe', 'target/release/blast-water.exe', 'target/release/blast-waterflow.exe', 'target/release/blast-metrics.exe', 'target/release/blast-metrics5.exe', 'target/release/blast-metrics8.exe', 'target/release/blast-metrics9.exe', 'target/release/blast-replay.exe', 'target/release/blast-replay2.exe', 'target/release/blast-replay3.exe', 'target/release/blast-replay4.exe', 'target/release/blast-support.exe', 'target/release/blast-support2.exe', 'target/release/blast-support3.exe', 'target/release/blast-melt-settle.exe', 'target/release/blast-overview.exe', 'target/release/blast-global-metrics3.exe', 'target/release/blast-cubic.exe')) {
         $stagedBinary = Join-Path $repoRoot $candidate
@@ -198,6 +213,8 @@ if ($WorldFolder) {
     } else {
         $rangeArgs += @('--drive', '--skip-menu')
     }
+} elseif ($Frontier) {
+    $rangeArgs = @('--frontier', $Frontier.ToLowerInvariant(), '--rival', $Rival.ToLowerInvariant(), '--skip-menu', '--realtime')
 } elseif ($Mycelium) {
     $networkMap = if ($growth) { 'data/range-mycelium-branches.ron' }
                   elseif ($Battle) { 'data/range-mycelium-skirmish.ron' }
@@ -240,6 +257,8 @@ if ($studioMap) {
     Write-Output "Voxel Studio | $worldScene"
 } elseif ($WorldFolder) {
     Write-Output "Generated terrain | Zone $Zone | $worldScene"
+} elseif ($Frontier) {
+    Write-Output "Mineral contest | $Frontier vs $Rival | F10 returns to the main menu."
 } elseif ($Mycelium) {
     if ($growth) {
         Write-Output "Colony | $Veins ore site(s) | Alt+1 overview, Alt+2 branch, Alt+3 ore."

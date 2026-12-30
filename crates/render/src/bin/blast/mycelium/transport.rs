@@ -35,10 +35,10 @@ impl Pulse {
         // position and appearance must stay still until the route reopens.
         let wave = if self.isolated { 0. } else { angle.sin() };
         let amount = (self.amount.max(1).ilog2() as f32/24.).min(1.);
-        let r = (0.316 + 0.12*amount)*(1. + 0.13*wave);
+        let r = (0.407 + 0.23*amount)*(1. + 0.13*wave);
         let direction = (b-a).try_normalize().unwrap_or(Vec3::Z);
         Transform {
-            translation: a.lerp(b, t-i as f32) + Vec3::Y*(0.17 + wave*0.026),
+            translation: a.lerp(b, t-i as f32) + Vec3::Y*(0.11 + wave*0.043),
             rotation: Quat::from_rotation_arc(Vec3::Z, direction),
             scale: Vec3::new(r, r*0.91, r * if last == 0 { 1.09 } else { 1.83 }),
         }
@@ -56,12 +56,12 @@ pub(super) struct Stream {
 
 fn add_route(route: &mut Vec<Vec3>, view: &ColonyView, mut id: usize, dest: usize) {
     route.clear();
-    route.push(veins::center(view, id));
+    route.push(veins::crown(view, id));
     for _ in 0..MAX_HOPS {
         if id == dest { return; }
         let Some(j) = view.nodes[id].parent.map(|p| p as usize) else { break };
-        let p = veins::center(view, id);
-        let q = veins::center(view, j);
+        let p = veins::crown(view, id);
+        let q = veins::crown(view, j);
         route.push(if id < j { veins::midpoint(p, q, id^j) } else { veins::midpoint(q, p, id^j) });
         route.push(q);
         id = j;
@@ -138,7 +138,7 @@ impl Stream {
             }
         }
         for (pulse, load) in self.pulses.iter_mut().zip(&self.current) {
-            if pulse.route.is_empty() { pulse.route.push(veins::center(view, load.id)); }
+            if pulse.route.is_empty() { pulse.route.push(veins::crown(view, load.id)); }
         }
         std::mem::swap(&mut self.previous, &mut self.current);
     }
@@ -205,7 +205,7 @@ mod tests {
         world.flush();
         assert_eq!(stream.shown, 1);
         let p = &stream.pulses[0];
-        assert_eq!(p.route, [veins::center(&view, 1)]);
+        assert_eq!(p.route, [veins::crown(&view, 1)]);
         assert_eq!(p.place(0., 5, 0), p.place(0.9, 22, 3));
         let id = p.entity.unwrap();
         let handle = |w: &bevy::prelude::World| {
@@ -293,7 +293,7 @@ mod tests {
         // carries the same amount and material, but has a different origin.
         stream.prepare(&now, true, &mut world.commands());
         assert_eq!(stream.shown, 1);
-        assert_eq!(stream.pulses[0].route, [veins::center(&now, 0)]);
+        assert_eq!(stream.pulses[0].route, [veins::crown(&now, 0)]);
     }
 
     #[test]

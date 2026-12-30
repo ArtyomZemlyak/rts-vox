@@ -5,6 +5,7 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::ui::FocusPolicy;
 use bevy::window::{CursorGrabMode, CursorOptions};
 use panel::theme;
+use modding::range_frontier::{Contest, Faction};
 #[path = "frontend_skin.rs"]
 mod skin;
 pub use skin::sync as skin_sync;
@@ -41,6 +42,7 @@ pub(super) enum Page {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trial {
+    Frontier(Faction, Faction),
     Contacts,
     Growth(u8),
     Skirmish,
@@ -64,6 +66,7 @@ impl Trial {
     pub(super) fn layout(self) -> Result<(&'static str, RangeLayout), String> {
         // These are complete authored worlds, not sectors of the current range.
         let (title, source) = match self {
+            Trial::Frontier(player, rival) => return mineral_field(player, rival),
             Trial::Contacts => ("Колония · 3 контакта", include_str!("../../../../../data/range-mycelium.ron")),
             Trial::Skirmish => ("Колония · бой 3 × 3", include_str!("../../../../../data/range-mycelium-skirmish.ron")),
             Trial::Growth(_) => ("Рост колонии · Alt+2 ветвь · Alt+3 руда", include_str!("../../../../../data/range-mycelium-branches.ron")),
@@ -75,6 +78,47 @@ impl Trial {
         }
         Ok((title, layout))
     }
+}
+
+pub(super) fn faction_arg(word: &str) -> Option<Faction> {
+    match word {
+        "terrans" => Some(Faction::Terrans),
+        "cybers" => Some(Faction::Cybers),
+        "aliens" => Some(Faction::Aliens),
+        "mycelium" => Some(Faction::Mycelium),
+        _ => None,
+    }
+}
+
+pub(super) fn mineral_title(player: Faction) -> &'static str {
+    match player {
+        Faction::Terrans => "Борьба за жилы · Земляне",
+        Faction::Cybers => "Борьба за жилы · Киберы",
+        Faction::Aliens => "Борьба за жилы · Пришельцы",
+        Faction::Mycelium => "Борьба за жилы · Грибница",
+    }
+}
+
+fn mineral_field(player: Faction, rival: Faction) -> Result<(&'static str, RangeLayout), String> {
+    let map = if [player, rival].contains(&Faction::Mycelium) {
+        modding::range_frontier::living_veins(player, rival)?
+    } else {
+        let field = battle_maps::FIELDS.iter().find(|f| f.preserve_terrain)
+            .ok_or("Нет доступной карты с месторождениями")?;
+        let stock = modding::range_economy::Balance::stock().initial_matter;
+        let map = battle_maps::prepare(field.layout()?, Some(field), false, [stock; 2])?;
+        Contest { player, rival, ..Contest::stock() }.deploy(map)?
+    };
+    Ok((mineral_title(player), map))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum HomeList {
+    #[default]
+    Main,
+    Trials,
+    Factions,
+    Rivals(Faction),
 }
 
 impl Destination {
@@ -214,7 +258,7 @@ pub struct Menu {
     lab_command: Option<laboratory::LabAction>,
     notice: String,
     battle_setup: BattleSetup,
-    trials: bool,
+    list: HomeList,
     focus: usize,
 }
 impl Menu {
@@ -230,15 +274,20 @@ impl Menu {
             lab_command: None,
             notice: String::new(),
             battle_setup: BattleSetup::default(),
-            trials: false,
+            list: HomeList::Main,
             focus: if open { 1 } else { 0 },
         }
     }
     fn items(&self) -> &'static [(Action, &'static str, &'static str)] {
-        if self.trials { &skin::TRIALS } else { &skin::ITEMS }
+        match self.list {
+            HomeList::Main => &skin::ITEMS,
+            HomeList::Trials => &skin::TRIALS,
+            HomeList::Factions => &skin::FACTIONS,
+            HomeList::Rivals(player) => skin::rivals(player),
+        }
     }
-    fn show_trials(&mut self) {
-        self.trials = true;
+    fn show_list(&mut self, list: HomeList) {
+        self.list = list;
         self.focus = 0;
         self.notice.clear();
     }
@@ -255,7 +304,15 @@ impl Menu {
             self.page = match page {
                 "home" => Page::Home,
                 "trials" => {
-                    self.show_trials();
+                    self.show_list(HomeList::Trials);
+                    Page::Home
+                }
+                "factions" => {
+                    self.show_list(HomeList::Factions);
+                    Page::Home
+                }
+                "rivals" => {
+                    self.show_list(HomeList::Rivals(Faction::Mycelium));
                     Page::Home
                 }
                 "room" => Page::BattleRoom,
@@ -284,7 +341,7 @@ impl Menu {
             self.scale_before = scale;
         }
         self.page = Page::Home;
-        self.trials = false;
+        self.list = HomeList::Main;
         self.focus = usize::from(!self.has_session);
         self.notice.clear();
         scene.paused = true;
@@ -295,7 +352,7 @@ impl Menu {
             return;
         }
         self.page = Page::Session;
-        self.trials = false;
+        self.list = HomeList::Main;
         scene.paused = self.paused_before;
         scene.acc = 0.0;
         scene.skip_delta = true;
@@ -324,6 +381,7 @@ pub fn requested(args: &[String]) -> bool {
                 | "--battle-eight"
                 | "--world-battle"
                 | "--commander-battle"
+                | "--frontier"
                 | "--expedition"
                 | "--skirmish"
                 | "--drive-demo"
@@ -341,6 +399,8 @@ pub fn can_scroll(menu: Option<Res<Menu>>) -> bool {
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    Factions,
+    Rivals(Faction),
     Menu,
     Resume,
     Trials,
@@ -461,7 +521,7 @@ pub fn input(
         for (action, interaction) in &buttons {
             if *interaction == Interaction::Hovered {
                 if let Some(index) = menu.items().iter().position(|(a, _, _)| a == action) {
-                    if index > 0 || menu.trials || menu.has_session {
+                    if index > 0 || menu.list != HomeList::Main || menu.has_session {
                         menu.focus = index;
                     }
                 }
@@ -475,8 +535,8 @@ pub fn input(
             0
         };
         if direction != 0 {
-            menu.focus = if menu.trials {
-                (menu.focus as i32 + direction).rem_euclid(skin::TRIALS.len() as i32) as usize
+            menu.focus = if menu.list != HomeList::Main {
+                (menu.focus as i32 + direction).rem_euclid(menu.items().len() as i32) as usize
             } else {
                 skin::step_focus(menu.focus, direction, menu.has_session)
             };
@@ -494,7 +554,7 @@ pub fn input(
     }
     if keys.just_pressed(KeyCode::Escape) && action.is_none() {
         action = match menu.page {
-            Page::Home if menu.trials => Some(Action::Back),
+            Page::Home if menu.list != HomeList::Main => Some(Action::Back),
             Page::Home => menu.has_session.then_some(Action::Resume),
             Page::Settings if knobs.editing.is_some() => None,
             Page::Settings | Page::Help | Page::BattleRoom => Some(Action::Back),
@@ -553,7 +613,9 @@ pub fn input(
                 knobs.editing = None;
                 menu.resume(&mut scene, &mut scale);
             }
-            Action::Trials => menu.show_trials(),
+            Action::Trials => menu.show_list(HomeList::Trials),
+            Action::Factions => menu.show_list(HomeList::Factions),
+            Action::Rivals(player) => menu.show_list(HomeList::Rivals(player)),
             Action::Start(destination) => {
                 if destination == Destination::Battle {
                     menu.page = Page::BattleRoom;
@@ -628,9 +690,15 @@ pub fn input(
             Action::Help => menu.page = Page::Help,
             Action::Back => {
                 menu.page = Page::Home;
-                if menu.trials {
-                    menu.trials = false;
-                    menu.focus = skin::ITEMS.iter().position(|item| item.0 == Action::Trials).unwrap();
+                let target = match menu.list {
+                    HomeList::Main => None,
+                    HomeList::Trials => Some((HomeList::Main, Action::Trials)),
+                    HomeList::Factions => Some((HomeList::Main, Action::Factions)),
+                    HomeList::Rivals(player) => Some((HomeList::Factions, Action::Rivals(player))),
+                };
+                if let Some((list, focus)) = target {
+                    menu.show_list(list);
+                    menu.focus = menu.items().iter().position(|item| item.0 == focus).unwrap();
                 }
                 knobs.open = false;
                 knobs.editing = None;
@@ -660,7 +728,7 @@ pub fn input(
             menu.launching = Some((scene.generation, menu.has_session));
             menu.panel_command = Some(destination.command());
             menu.page = Page::Session;
-            menu.trials = false;
+            menu.list = HomeList::Main;
             menu.has_session = true;
             scene.paused = menu.paused_before;
             scene.acc = 0.0;
@@ -2661,6 +2729,86 @@ mod tests {
         assert!(app.world().resource::<Workshop>().pending.is_none());
     }
     #[test]
+    fn frontier_menu_offers_all_ordered_pairs_and_back_preserves_the_player() {
+        use Faction::*;
+        let mut app = app(true);
+        for (word, player) in [
+            ("terrans", Terrans), ("cybers", Cybers),
+            ("aliens", Aliens), ("mycelium", Mycelium),
+        ] {
+            assert_eq!(faction_arg(word), Some(player));
+            click(&mut app, Action::Factions);
+            click(&mut app, Action::Rivals(player));
+            let menu = app.world().resource::<Menu>();
+            assert_eq!(menu.list, HomeList::Rivals(player));
+            assert_eq!(menu.items().len(), 4);
+            assert!(menu.items().last().unwrap().0 == Action::Back);
+            for rival in [Terrans, Cybers, Aliens, Mycelium] {
+                let trial = Trial::Frontier(player, rival);
+                let count = menu.items().iter().filter(|item| {
+                    item.0 == Action::Start(Destination::Trial(trial))
+                }).count();
+                assert_eq!(count, usize::from(player != rival));
+                if player == rival { continue; }
+                let (title, map) = trial.layout().expect("valid mineral contest");
+                let rules = map.frontier.unwrap();
+                assert_eq!((rules.player, rules.rival), (player, rival));
+                assert_eq!(title, mineral_title(player));
+                assert_eq!(map.colony.map(|c| c.allied), match (player, rival) {
+                    (Mycelium, _) => Some(true),
+                    (_, Mycelium) => Some(false),
+                    _ => None,
+                });
+                assert!(map.battle && !map.endless_battle && map.expedition.is_none());
+                map.validate().unwrap();
+            }
+            click(&mut app, Action::Back);
+            let menu = app.world().resource::<Menu>();
+            assert_eq!(menu.list, HomeList::Factions);
+            assert!(menu.items()[menu.focus].0 == Action::Rivals(player));
+            click(&mut app, Action::Back);
+            let menu = app.world().resource::<Menu>();
+            assert_eq!(menu.list, HomeList::Main);
+            assert!(menu.items()[menu.focus].0 == Action::Factions);
+        }
+        assert!(faction_arg("unknown").is_none());
+        assert!(app.world().resource::<Workshop>().pending.is_none());
+    }
+
+    #[test]
+    fn frontier_menu_launch_resets_the_previous_selection_and_field_camera() {
+        use Faction::*;
+        for (player, rival) in [(Mycelium, Cybers), (Terrans, Mycelium), (Aliens, Terrans)] {
+            let mut app = app(true);
+            click(&mut app, Action::Factions);
+            click(&mut app, Action::Rivals(player));
+            {
+                let mut edit = app.world_mut().resource_mut::<Workshop>();
+                edit.zone = 2;
+                edit.pan = Vec2::splat(44.);
+                edit.selected_units = vec![999];
+            }
+            click(&mut app, Action::Start(Destination::Trial(Trial::Frontier(player, rival))));
+            let hud = app.world().resource::<panel::Panel>();
+            assert!(!hud.sandbox && hud.battle_launch && !hud.demo);
+            let edit = app.world().resource::<Workshop>();
+            let map = edit.layout.as_ref().unwrap();
+            assert_eq!(edit.pan, Vec2::ZERO);
+            assert!(edit.pending.is_some());
+            assert_eq!(edit.zone, 0);
+            assert_eq!(edit.initial_commander_focus.is_some(), map.colony.is_none());
+            if player == Mycelium {
+                assert!(edit.selected_units.is_empty() && edit.controlled.is_none());
+            } else {
+                let id = edit.controlled.unwrap();
+                assert!(map.units[id].allied);
+                assert_eq!(map.units[id].kind, player.objective_unit());
+                assert_eq!(edit.selected_units, [id]);
+            }
+        }
+    }
+
+    #[test]
     fn field_trials_keep_the_range_shortcut_and_wrap_without_a_session() {
         let mut app = app(true);
         assert!(skin::ITEMS[2].0 == Action::Start(Destination::Range));
@@ -2674,7 +2822,7 @@ mod tests {
             app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
         }
         let menu = app.world().resource::<Menu>();
-        assert!(!menu.trials && menu.items()[menu.focus].0 == Action::Trials);
+        assert!(menu.list == HomeList::Main && menu.items()[menu.focus].0 == Action::Trials);
         assert!(app.world().resource::<Workshop>().pending.is_none());
         assert!(Destination::Rail.command() == panel::Action::Skirmish(28));
     }
@@ -2778,6 +2926,8 @@ mod tests {
         for (name, page) in [
             ("home", Page::Home),
             ("trials", Page::Home),
+            ("factions", Page::Home),
+            ("rivals", Page::Home),
             ("room", Page::BattleRoom),
             ("help", Page::Help),
             ("settings", Page::Settings),
@@ -2786,8 +2936,10 @@ mod tests {
             assert!(menu.shown());
             assert_eq!(menu.page, page);
             assert!(!menu.has_session);
-            assert_eq!(menu.trials, name == "trials");
-            if menu.trials {
+            assert_eq!(menu.list == HomeList::Trials, name == "trials");
+            assert_eq!(menu.list == HomeList::Factions, name == "factions");
+            assert_eq!(menu.list == HomeList::Rivals(Faction::Mycelium), name == "rivals");
+            if menu.list == HomeList::Trials {
                 assert_eq!(menu.focus, 0);
                 assert!(menu.items()[menu.focus].0 == Action::Start(Destination::Trial(Trial::Contacts)));
             }
@@ -2861,7 +3013,8 @@ mod tests {
             .0;
         *world.get_mut::<Interaction>(lab).unwrap() = Interaction::Hovered;
         app.update();
-        assert_eq!(app.world().resource::<Menu>().focus, 3);
+        let lab_focus = skin::ITEMS.iter().position(|item| item.0 == Action::Start(Destination::Laboratory)).unwrap();
+        assert_eq!(app.world().resource::<Menu>().focus, lab_focus);
         let resume = app
             .world_mut()
             .query::<(Entity, &Action)>()
@@ -2873,7 +3026,7 @@ mod tests {
         app.update();
         assert_eq!(
             app.world().resource::<Menu>().focus,
-            3,
+            lab_focus,
             "disabled resume must not steal focus"
         );
         *app.world_mut().get_mut::<Interaction>(resume).unwrap() = Interaction::None;

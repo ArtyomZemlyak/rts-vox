@@ -901,6 +901,8 @@ fn main() {
     let mut world_battle = false;
     let mut commander_battle = false;
     let mut start_expedition = false;
+    let mut frontier_player = None;
+    let mut frontier_rival = None;
     let mut ai_vs_ai = false;
     let mut skirmish = None;
     let mut hud_drawer = 0;
@@ -957,8 +959,8 @@ fn main() {
             "--main-menu" | "--skip-menu" => {},
             "--menu-page" => {
                 i += 1;
-                let page = args.get(i).expect("--menu-page home, trials, room, help or settings");
-                assert!(["home", "trials", "room", "help", "settings"].contains(&page.as_str()), "invalid --menu-page");
+                let page = args.get(i).expect("--menu-page home, trials, factions, rivals, room, help or settings");
+                assert!(["home", "trials", "factions", "rivals", "room", "help", "settings"].contains(&page.as_str()), "invalid --menu-page");
                 settings |= page == "settings";
                 menu_capture_page = Some(page.clone());
             },
@@ -1111,6 +1113,14 @@ fn main() {
             "--battle" => battle_preset = true,
             "--world-battle" => world_battle = true,
             "--commander-battle" => commander_battle = true,
+            "--frontier" | "--rival" => {
+                let is_player = args[i] == "--frontier";
+                i += 1;
+                let faction = args.get(i).and_then(|v| frontend::faction_arg(v))
+                    .expect("--frontier and --rival take terrans, cybers, aliens or mycelium");
+                let seat = if is_player { &mut frontier_player } else { &mut frontier_rival };
+                assert!(seat.replace(faction).is_none(), "duplicate faction selection");
+            }
             "--expedition" => start_expedition = true,
             "--ai-vs-ai" => ai_vs_ai = true,
             "--battle-weapon" => {
@@ -1489,9 +1499,29 @@ fn main() {
             std::process::exit(2);
         }
     }
-    let layout_source = layout_file.as_ref().map(|path| LayoutSource::File {
-        path: path.clone(), ore_blocks: colony_ore_blocks,
-    });
+    assert!(frontier_rival.is_none() || frontier_player.is_some(), "--rival requires --frontier");
+    let layout_source = if let Some(player) = frontier_player {
+        use modding::range_frontier::Faction;
+        assert!(load_file.is_none() && layout_file.is_none() && !start_expedition && !map_studio
+            && !edit && !battle_preset && !world_battle && !commander_battle && skirmish.is_none()
+            && play_recording.is_none() && !start_laboratory && gun_kind.is_none(),
+            "--frontier is a separate mineral contest");
+        let rival = frontier_rival.unwrap_or(if player == Faction::Mycelium { Faction::Terrans } else { Faction::Mycelium });
+        assert_ne!(player, rival, "choose two distinct factions");
+        assert!(zone.is_none() || [player, rival].contains(&Faction::Mycelium),
+            "automatic commander starts have no colony camera");
+        start_layout_battle = true;
+        drive = true;
+        energy = false;
+        anni = false;
+        repeat = false;
+        view = 1;
+        Some(LayoutSource::Trial(frontend::Trial::Frontier(player, rival)))
+    } else {
+        layout_file.as_ref().map(|path| LayoutSource::File {
+            path: path.clone(), ore_blocks: colony_ore_blocks,
+        })
+    };
     let mut layout = layout_source.as_ref().map(LayoutSource::read).transpose().unwrap_or_else(|message| {
         eprintln!("Cannot load {}: {message}", layout_file.as_deref().unwrap_or("range"));
         std::process::exit(2);
@@ -1626,12 +1656,17 @@ fn main() {
         view = 1;
     }
     let mut hud = panel::Panel::new(drive, demo);
+    let frontier_session = workshop.layout.as_ref().and_then(|l| l.frontier);
+    if frontier_session.is_some() && !edit {
+        workshop.frontier_focus();
+        repeat = false;
+    }
     let expedition_session = workshop.layout.as_ref().is_some_and(|l| l.expedition.is_some());
     if expedition_session && !start_expedition {
         workshop.expedition_focus();
         repeat = false;
     }
-    hud.sandbox = !expedition_session && !battle_preset && !world_battle && skirmish.is_none() && !start_layout_battle;
+    hud.sandbox = frontier_session.is_none() && colony_zone.is_none() && !expedition_session && !battle_preset && !world_battle && skirmish.is_none() && !start_layout_battle;
     hud.script = skirmish
         .and_then(|id| modding::range_skirmish::stock(id as usize).ok())
         .map_or_else(Vec::new, |preset| preset.script);
@@ -1640,7 +1675,9 @@ fn main() {
         .and_then(|id| modding::range_skirmish::stock(id as usize).ok())
         .and_then(|s| s.mission)
         .map(panel::MissionRun::new);
-    hud.battle_name = if expedition_session {
+    hud.battle_name = if let Some(rules) = frontier_session {
+        frontend::mineral_title(rules.player).into()
+    } else if expedition_session {
         expedition::TITLE.into()
     } else if commander_battle {
         if ai_vs_ai { "Командиры · ИИ × ИИ".into() } else { "Бой командиров".into() }
@@ -2271,7 +2308,7 @@ fn main() {
                             panel::hud::grow_roster_pool,
                             panel::hud::refresh,
                         ).chain().run_if(panel::chrome_visible),
-                        (expedition::refresh, panel::colony::refresh).chain(),
+                        (expedition::refresh, panel::colony::refresh, panel::colony::dock::refresh).chain(),
                         (panel::hud::resource_graphs::refresh, construction::refresh, construction::responsive).chain(),
                         knobs::refresh,
                         pilot::hud,
