@@ -1,6 +1,9 @@
 // Shared channels for verified basin and combat recordings. Keep old captures
 // readable, but reject partially copied new recordings and stale slot links.
 'use strict';
+// Two fourteen-bit endpoints per edge, matching range_colony::MAX_NODES.
+// A signed addition or removal still fits within 28 bits.
+const MAX_NODES = 1 << 14;
 const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
@@ -13,12 +16,12 @@ module.exports=function graph(dir,frames,csv){
   const first=(t)=>{assert.ok(frames[t],'invalid graph time');return frames[t]};
   for(const f of frames){f.bits=[];f.links=[];f.sense=[]}
   csv(dir,names[0],'tick,id,mask,band',([t,id,mask,band])=>{
-    assert.ok(id>=0 && id<8192 && mask>=0 && mask<=15 && band>=0 && band<=16);
+    assert.ok(id>=0 && id<MAX_NODES && mask>=0 && mask<=15 && band>=0 && band<=16);
     first(t).bits.push(id*512+band*16+mask);
   });
   csv(dir,names[1],'tick,a,b,present',([t,a,b,live])=>{
-    assert.ok(a>=0 && a<b && b<8192 && (live===0 || live===1));
-    first(t).links.push((8192*a+b)*(live?1:-1));
+    assert.ok(a>=0 && a<b && b<MAX_NODES && (live===0 || live===1));
+    first(t).links.push((MAX_NODES*a+b)*(live?1:-1));
   });
   csv(dir,names[2],'tick,x,y,z,material,present',([t,x,y,z,m,live])=>{
     assert.ok(x>=0 && y>=0 && z>=0 && m>=17 && m<=19 && (live===0 || live===1));
@@ -55,7 +58,7 @@ module.exports=function graph(dir,frames,csv){
       scouts+=(bits>>3)&1;flow+=(bits>>2)&1;fronts+=bits&1;fed+=Number(bits>=32);
     }
     for(const code of edges){
-      const i=code>>13,j=code&8191,a=positions[i],b=positions[j];
+      const i=code>>14,j=code&16383,a=positions[i],b=positions[j];
       if(j>=row[1] || !a || !b)throw Error('missing crossing endpoint');
       const ai=network?network[i][0]+2*network[i][1]:a[4],bj=network?network[j][0]+2*network[j][1]:b[4];
       if(!(ai&1) || ai!==bj || (network?network[i][2]:a[3])===j || (network?network[j][2]:b[3])===i ||

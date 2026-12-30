@@ -71,24 +71,36 @@ struct Basin {
 
 // Count real cells, not declared volume. Avoid whole-world scans on arbitrary
 // custom layouts. Overlapping volumes of the same ore cannot be split reliably.
-fn inventory(r: &BlastRange, block: &RangeBlock) -> u64 {
+// Export only measured ore columns. Empty, overlapped and uncounted
+// blocks must not turn into fictitious reserves in the replay.
+fn inventory(
+    r: &BlastRange,
+    block: &RangeBlock,
+    mut out: Option<(usize, &mut BufWriter<fs::File>)>,
+) -> u64 {
     let [a,b,c] = block.min;
     let [u,v,w] = block.max;
     let mut total = 0;
     for z in c..w {
-        for y in b..v {
-            for x in a..u {
-                total += u64::from(r.world.material(x as u32, y as u32, z as u32) == block.material);
+        for x in a..u {
+            let cells = (b..v).filter(|&y| {
+                r.world.material(x as u32, y as u32, z as u32) == block.material
+            }).count();
+            total += cells as u64;
+            if cells > 0 {
+                if let Some((id, file)) = out.as_mut() {
+                    writeln!(file, "{id},{x},{z},{cells}").expect("write vein columns");
+                }
             }
         }
     }
     total
 }
 
-fn basins(r: &BlastRange) -> Vec<Basin> {
+fn basins(r: &BlastRange, columns: &mut BufWriter<fs::File>) -> Vec<Basin> {
     let blocks = &r.layout.as_ref().unwrap().blocks;
     let mut budget = 1_000_000_u64;
-    blocks.iter().enumerate().filter(|(_, b)| mineral(b.material)).map(|(i,b)| {
+    blocks.iter().enumerate().filter(|(_, b)| mineral(b.material)).enumerate().map(|(id,(i,b))| {
         let volume = (0..3).map(|k| (b.max[k]-b.min[k]) as u64).product::<u64>();
         let overlap = blocks.iter().enumerate().any(|(j,c)| {
             i != j && b.material == c.material
@@ -96,7 +108,7 @@ fn basins(r: &BlastRange) -> Vec<Basin> {
         });
         let initial = (volume <= budget && !overlap).then(|| {
             budget -= volume;
-            inventory(r,b)
+            inventory(r,b,Some((id,&mut *columns)))
         });
         Basin { block:b.clone(), first:None, cells:0, mass:0, initial }
     }).collect()
@@ -132,7 +144,9 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
     fs::write(dir.join("source.ron"), raw).unwrap();
     terrain(dir,&r,level);
     let mut graph = graph::Graph::new(dir,seed);
-    let mut areas = basins(&r);
+    let mut columns = log(dir, "columns.csv", "basin,x,z,cells");
+    let mut areas = basins(&r, &mut columns);
+    columns.flush().expect("write ore columns");
     let mut ticks_out = log(dir,"ticks.csv","tick,nodes,live,connected,sources,mined,carried,delivered,lost,stock,contacts,damage,changes");
     let mut nodes = log(dir,"nodes.csv","tick,id,x,y,z,live,connected,parent,strength");
     let mut cargo = log(dir,"cargo.csv","tick,x,y,z,material,mass");
@@ -290,7 +304,7 @@ fn run(dir: &Path, map: RangeLayout, ticks: u32, limit: usize) {
         let [x,y,z]=a.block.min;
         let [u,b,w]=a.block.max;
         let first=a.first.map_or(-1,i64::from);
-        let remaining=a.initial.map_or(-1,|_| inventory(&r,&a.block) as i64);
+        let remaining=a.initial.map_or(-1,|_| inventory(&r,&a.block,None) as i64);
         let initial=a.initial.map_or(-1,|n| n as i64);
         writeln!(deposits,"{i},{x},{y},{z},{u},{b},{w},{},{initial},{first},{},{},{remaining}",
             a.block.material,a.cells,a.mass).unwrap();

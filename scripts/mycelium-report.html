@@ -205,7 +205,7 @@ function draw() {
     ctx.strokeStyle='#507b68';ctx.lineWidth=.85;
     ctx.beginPath();
     for(const code of bridges){
-      const i=code>>13,j=code&8191;
+      const i=code>>14,j=code&16383;
       if(!net[i][0] || !net[j][0])continue;
       const [u,v]=xy(positions[i]),[a,b]=xy(positions[j]);
       ctx.moveTo(u,v);ctx.lineTo(a,b);

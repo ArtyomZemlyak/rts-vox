@@ -60,6 +60,35 @@ test('a stale bridge is rejected when an endpoint dies',t=>{
   fs.writeFileSync(path.join(dir,'crosslinks.csv'),'tick,a,b,present\n1,1,2,1\n');
   assert.throws(()=>record(dir),/invalid crossing/);
 });
+test('crosslinks round-trip in the highest two slots, including removal',t=>{
+  const graph = require('./mycelium-graph.cjs'), dir=fixture(t);
+  const n=16384, a=n-2, b=n-1;
+  const frames=[0,1].map(t=>({a:[t,n,n,n,0]}));
+  const points=Array.from({length:n},(_,i)=>[i,1,3,i===0?-1:0,3]);
+  const check=graph(dir,frames,(_dir,channel,_schema,emit)=>{
+    if(channel==='strands') for(let id=0;id<n;id++)emit([0,id,0,0]);
+    if(channel==='crosslinks'){emit([0,a,b,1]);emit([1,a,b,0])}
+    if(channel==='canopy'){emit([0,0,1,0,0,0]);emit([1,0,0,0,0,0])}
+  });
+  assert.deepEqual(frames.map(f=>f.links),[[a*n+b],[-a*n-b]]);
+  for(const f of frames)check(f,points);
+  assert.throws(()=>graph(dir,[{}],(_dir,ch,_schema,emit)=>{
+    if(ch==='crosslinks')emit([0,b,n,1]);
+  }));
+});
+test('measured columns of a shaped vein must match the actual reserves',t=>{
+  const dir=fixture(t),p=path.join(dir,'columns.csv');
+  assert.equal(record(dir).columns,null);
+  const put=lines=>fs.writeFileSync(p,'basin,x,z,cells\n'+lines+'\n');
+  put('0,4,3,1');
+  assert.deepEqual(record(dir).columns,[[28,1]]);
+  for(const bad of ['0,4,3,1\n0,4,3,1','0,4,3,2','0,4,4,1','0,4,3,0','9,4,3,1']){
+    put(bad);
+    assert.throws(()=>record(dir),/invalid vein column/);
+  }
+  put('');
+  assert.throws(()=>record(dir));
+});
 test('source counts must match the recorded shortlist',t=>{
   const dir=fixture(t);
   fs.writeFileSync(path.join(dir,'sensed.csv'),'tick,x,y,z,material,present\n');

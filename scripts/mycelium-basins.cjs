@@ -89,6 +89,22 @@ function record(root) {
     assert.ok(a[1]>=0 && a[3]>=0 && a[4]>a[1] && a[6]>a[3] && a[4]<=w && a[6]<=d && a[5]>a[2]);
     regions.push(a);
   });
+  // Older captures store only bounding boxes. New data includes measured
+  // columns. Check uniqueness, depth and mass before publishing a silhouette.
+  let columns=null;
+  if(fs.existsSync(path.join(root,"columns.csv"))){
+    columns=regions.map(b=>b[8]>=0?[]:null);
+    const seen=regions.map(()=>new Set()), sums=regions.map(()=>0);
+    csv(root,"columns","basin,x,z,cells",([id,x,z,cells])=>{
+      const b=regions[id],key=x+z*w;
+      assert.ok(b && columns[id] && x>=b[1] && x<b[4] && z>=b[3] && z<b[6]
+        && cells>0 && cells<=b[5]-b[2] && !seen[id].has(key),"invalid vein column");
+      columns[id].push(key,cells);
+      sums[id]+=cells;
+      seen[id].add(key);
+    });
+    for(const b of regions)if(columns[b[0]])assert.equal(sums[b[0]],b[8],"vein inventory");
+  }
   csv(root,"harvest","tick,basin,x,y,z,material,mass",([t,id,x,y,z,mat,q])=>{
     if(id!==-1){
       const b=regions[id];
@@ -154,7 +170,7 @@ function record(root) {
     g.length=0; // Births have been checked. The sparse node deltas carry them.
   }
   for(const b of regions) assert.deepEqual(removed[b[0]],[b[10],b[11],b[9]]);
-  return {f,regions,info,ground,hash:done[5],detailed:!!graph};
+  return {f,regions,columns,info,ground,hash:done[5],detailed:!!graph};
 }
 
 function main(args){
@@ -319,7 +335,7 @@ dialog .row{justify-content:space-between}
 <dialog id="about"><div class="row"><h2>Как читать карту</h2><button id="dismiss" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
 <p>Общий такт показывает три независимых прогона. Толщина канала зависит от накопленного потока. Светлые тонкие побеги ещё ищут руду. Перемычки образуют петли. У развилки есть минимум два дочерних узла. Статистика развилок исключает сам корень.</p>
 <p>Цвет возраста отмечает такт первого появления в этой точке. Поток выделяет рёбра, по которым груз шёл в данном такте. На общем плане близкие грузы показаны одной меткой. Нажмите «Груз» или G, чтобы скрыть или показать метки. Масса указана в единицах учёта, 100 000 единиц составляют 1 М.</p>
-<p>Пунктир показывает геологию, ещё скрытую от колонии. Цвет появляется после обнаружения. Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Глубина указана по вертикали блока залежи. Горизонтали интерполированы между измеренными высотами при старте.</p>
+<p>Пока отростки ищут руду, скрытые жилы не видны. Нажмите «Геология», чтобы показать их пунктиром. Цвет появляется при первом контакте. Окрашенный контур показывает проекцию исходного запаса. Освоение начинается с первой подтверждённой выемки. Кнопка «К добыче» переходит к следующей первой выемке среди видимых карт. На раскрытой карте выберите жилу для приближения. Высота указана по границам блока. В новых записях снятая доля считается по толщине каждого столбца. Горизонтали интерполированы между измеренными высотами при старте.</p>
 <p id="hashes"></p></dialog>
 <script>/*APP*/</script></body></html>`;
 
@@ -360,7 +376,17 @@ async function browser(payload) {
     cargo.id="cargo";
     cargo.innerHTML='<i class="circle" aria-hidden="true"></i>Груз';
     cargo.setAttribute("aria-keyshortcuts","G");
-    let showCargo=true;
+    let showCargo=true,showGeology=false;
+    const geology=document.createElement("button");
+    geology.textContent="Геология";
+    geology.setAttribute("aria-pressed","false");
+    geology.title="Показать исходные залежи, пока колония их ищет";
+    geology.onclick=()=>{
+      showGeology=!showGeology;
+      geology.setAttribute("aria-pressed",String(showGeology));
+      for(const v of views)v.hint.hidden=true;
+      dirty();
+    };
     function cargoLabel(){
       cargo.setAttribute("aria-pressed",String(showCargo));
       cargo.title=(showCargo?"Скрыть":"Показать")+" метки груза · G";
@@ -394,6 +420,7 @@ async function browser(payload) {
       mark("Развилка","circle","");
       mark("Рост","circle","background:#2b9883;border:2px solid white;box-shadow:0 0 0 1px #2b9883");
       root.append(cargo);
+      if(cases.some(c=>c.detailed))root.append(geology);
       for(const m of chosen)mark(ore(m),"swatch","background:"+dye(m));
     }
     function contours(g) {
@@ -445,6 +472,7 @@ async function browser(payload) {
         ...record, index, card, canvas, plot:find("figure"), action, hint:find(".bubble"),
         metrics:[...card.querySelectorAll("dd")], tag:find(".tag"), bar:find(".bar i"), progress:find("output"),
         details:find(".content"), context:canvas.getContext("2d",{alpha:false}),
+        oreShapes:record.columns?.map(oreShape),
         lines:contours(record.ground), nodes:[],last:-1, hits:[],
         known:record.regions.length>0 && record.regions.every(b=>b[8]>=0 && b[12]>=0 && b[8]-b[10]===b[12]),
         total:record.regions.reduce((s,b)=>s+Math.max(b[8],0),0)
@@ -531,6 +559,20 @@ async function browser(payload) {
       const x=width/2-cam.x*s,z=height/2-5-cam.z*s;
       return {width,height,s,x,z,X:v=>x+(v+.5)*s,Z:v=>z+(v+.5)*s};
     }
+    function oreShape(pairs){
+      if(!pairs)return null;
+      const depths=new Map(),fill=new Path2D(),edge=new Path2D();
+      for(let i=0;i<pairs.length;i+=2)depths.set(pairs[i],pairs[i+1]);
+      for(const cell of depths.keys()){
+        const a=cell%w,b=Math.floor(cell/w);
+        fill.rect(a,b,1,1);
+        if(!a || !depths.has(cell-1)){edge.moveTo(a,b);edge.lineTo(a,b+1);}
+        if(a===w-1 || !depths.has(cell+1)){edge.moveTo(a+1,b);edge.lineTo(a+1,b+1);}
+        if(!depths.has(cell-w)){edge.moveTo(a,b);edge.lineTo(a+1,b);}
+        if(!depths.has(cell+w)){edge.moveTo(a,b+1);edge.lineTo(a+1,b+1);}
+      }
+      return {depths,fill,edge};
+    }
     function world(c,ctx,v) {
       const {width,height,x,z,s,X,Z}=v;
       ctx.fillStyle="#f8f5eb";
@@ -560,34 +602,49 @@ async function browser(payload) {
         const site=c.sites[j], color=dye(b[7]), depth=b[5]-b[2];
         const l=x+b[1]*s,r=x+b[4]*s,u=z+b[3]*s,bottom=z+b[6]*s;
         const area=(b[4]-b[1])*(b[6]-b[3])*depth;
-        const certain=b[8]===area && b[8]===b[10]+b[12] && !c.f[tick].b[7];
+        const shape=c.oreShapes?.[j];
+        const certain=(shape || b[8]===area) && b[8]===b[10]+b[12] && !c.f[tick].b[7];
+        const drawShape=(fill=false)=>{
+          if(!shape){
+            if(fill)ctx.fillRect(l,u,r-l,bottom-u);
+            else ctx.strokeRect(l,u,r-l,bottom-u);
+            return;
+          }
+          ctx.save();ctx.translate(x,z);ctx.scale(s,s);
+          if(fill)ctx.fill(shape.fill);
+          else{ctx.lineWidth/=s;ctx.setLineDash(ctx.getLineDash().map(a=>a/s));ctx.stroke(shape.edge);}
+          ctx.restore();
+        };
         if(c.detailed && site.found===null){
+          if(!showGeology)return;
           ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle="#9b917f";ctx.lineWidth=1;
-          ctx.strokeRect(l,u,r-l,bottom-u);ctx.restore();
+          drawShape();ctx.restore();
           c.hits.push({cx:(l+r)/2,cz:(u+bottom)/2,l,r,u,bottom,j,hidden:true});
           return;
         }
         ctx.globalAlpha=.75;
         ctx.fillStyle=color;
-        ctx.fillRect(l,u,r-l,bottom-u);
+        drawShape(true);
         if(certain){
           ctx.fillStyle="#f3eedf";
           for(const [q,num] of site.holes){
-            ctx.globalAlpha=clamp(num/depth,0,1);
+            const initial=shape?shape.depths.get(q):depth;
+            if(!initial)continue;
+            ctx.globalAlpha=clamp(num/initial,0,1);
             ctx.fillRect(x+(q%w)*s,z+Math.floor(q/w)*s,s+.05,s+.05);
           }
         }
         ctx.globalAlpha=1;
         ctx.strokeStyle=color;
         ctx.lineWidth=1;
-        ctx.strokeRect(l,u,r-l,bottom-u);
+        drawShape();
         const cx=(l+r)/2,cz=(bottom+u)/2;
         if(r-l<5 || bottom-u<5){
-          dot(ctx,cx,cz,3.4,certain && site.n===area?"#f3eedf":color,color,1.1);
+          dot(ctx,cx,cz,3.4,certain && site.n===b[8]?"#f3eedf":color,color,1.1);
         }
         if(site.n && c.f[tick].h[0]===j){
           ctx.strokeStyle=color;ctx.lineWidth=1.6;
-          ctx.strokeRect(l-3,u-3,r-l+6,bottom-u+6);
+          if(shape)drawShape();else ctx.strokeRect(l-3,u-3,r-l+6,bottom-u+6);
         }
         c.hits.push({cx,cz,l,r,u,bottom,j});
       });
@@ -617,7 +674,7 @@ async function browser(payload) {
       ctx.lineCap=ctx.lineJoin="round";
       const layers=new Map(), ages=new Map(), seams=new Path2D(), dormant=new Path2D();
       for(const code of c.bridges){
-        const a=nodes[code>>13],b=nodes[code&8191];
+        const a=nodes[code>>14],b=nodes[code&16383];
         if(!(a.state&1) || !(b.state&1))continue;
         const path=a.state===3?seams:dormant;
         path.moveTo(X(a.x),Z(a.z));path.lineTo(X(b.x),Z(b.z));
@@ -774,6 +831,17 @@ async function browser(payload) {
       const list=$("list");
       for(const b of c.regions){
         const site=c.sites[b[0]], el=list.children[b[0]];
+        const hidden=c.detailed && site.found===null && !showGeology;
+        el.disabled=hidden;
+        el.title=hidden?"Жила ещё не обнаружена":"Приблизить залежь "+(b[0]+1);
+        put(el.querySelector(".kind"),hidden?"Поиск":ore(b[7]));
+        el.querySelector(".num").style.background=hidden?"#817f76":dye(b[7]);
+        if(hidden){
+          put(el.querySelector("output"),"");
+          put(el.querySelector(".subtle"),"");
+          el.querySelector(".bar").hidden=true;
+          continue;
+        }
         const confident=b[8]>0 && b[8]-b[10]===b[12] && !current.b[7];
         const pct=confident?100*site.n/b[8]:0;
         put(el.querySelector("output"),confident ? fraction.format(pct)+"%" : number(site.n)+" шт.");
