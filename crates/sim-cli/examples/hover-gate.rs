@@ -202,6 +202,7 @@ fn witness(dir: &Path, name: &str, mut r: BlastRange, intact: bool, moving: bool
         r.tick,
         r.state_hash()
     );
+    let start_tick = restored.tick;
     let mut valid = 0;
     let mut prev = first.pos;
     let mut speed = first.velocity;
@@ -247,6 +248,12 @@ fn witness(dir: &Path, name: &str, mut r: BlastRange, intact: bool, moving: bool
         }
     }
     assert!(valid > 0, "{name} has no usable post-load frames");
+    if moving {
+        assert!(
+            (1..=valid).any(|i| (start_tick + i).is_multiple_of(restored.streams.tuning.dust.interval_ticks)),
+            "{name} has no spray sample in its live interval"
+        );
+    }
     println!("VALID {name} through={valid}");
 }
 
@@ -322,7 +329,13 @@ fn main() {
             "left lane at tick {}",
             base.tick
         );
-        if u.motion.pos[0] >= start.pos[0] {
+        // A disabled engine leaves only two positive-speed post-load
+        // frames. Fork *both* runs at the first wet position where the
+        // ordinary spray cadence samples inside that shared interval.
+        // One unrecorded physics step settles the damage before saving.
+        let period = base.streams.tuning.dust.interval_ticks;
+        let sampled = (2..=3).any(|offset| (base.tick + offset).is_multiple_of(period));
+        if u.motion.pos[0] >= start.pos[0] && sampled {
             break;
         }
     }
