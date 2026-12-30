@@ -7106,3 +7106,52 @@ fn oblique_kinetic_fire_finishes_surviving_core_and_bores_reactor() {
     );
     assert!(cmd_duel.matter.economy.ledger.balanced());
 }
+
+#[test]
+fn shot_audit_records_real_contacts_and_never_enters_checkpoints() {
+    for (kind, expected) in [
+        (RangeUnitKind::TurretT1, Weapon::Kinetic),
+        (RangeUnitKind::TurretT2, Weapon::Energy),
+    ] {
+        let mut live = arena_of([kind, RangeUnitKind::Tank]);
+        live.start_battle().unwrap();
+        live.battle.actors[1].order = Order::Hold;
+        assert!(live.battle_order(0, Order::Attack(1), None));
+        let mut baseline = restore_checked(&live, "before shot audit", kind);
+        live.battle.trace_shots(true);
+        let mut fired = false;
+        let mut hit = None;
+        for _ in 0..350 {
+            let next = live.tick + live.battle.ai.tuning.decision_ticks;
+            live.battle.ai.next_tick = next;
+            baseline.battle.ai.next_tick = next;
+            live.step();
+            baseline.step();
+            assert!(baseline.battle.shot_events().is_empty());
+            for event in live.battle.shot_events() {
+                match *event {
+                    ShotAudit::Launch { owner: 0, weapon, target: Some(1), count: 1, .. } => {
+                        assert_eq!(weapon, expected);
+                        fired = true;
+                    }
+                    ShotAudit::Contact { owner: 0, weapon, fired_allied, receiver, .. } => {
+                        assert!(fired && fired_allied);
+                        assert_eq!(weapon, expected);
+                        hit = Some(receiver);
+                    }
+                    _ => {}
+                }
+            }
+            if hit.is_some() {
+                break;
+            }
+        }
+        assert_eq!(hit, Some(ContactReceiver::Body { id: 1, allied: false }));
+        assert_eq!(live.state_hash(), baseline.state_hash());
+        assert_eq!(live.snapshot(), baseline.snapshot());
+        let loaded = restore_checked(&live, "after shot audit", kind);
+        assert!(loaded.battle.shot_events().is_empty());
+        live.battle.trace_shots(false);
+        assert!(live.battle.shot_events().is_empty());
+    }
+}

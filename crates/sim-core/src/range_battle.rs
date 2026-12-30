@@ -280,6 +280,34 @@ pub struct Impact {
     pub from: [i32; 3],
     pub weapon: Weapon,
 }
+/// Observed in the serial launch / first-contact path, never inferred from nearby
+/// units. A kinetic ricochet can produce another Contact on a later tick. Beam
+/// damage, penetration, blast propagation and kill credit are separate concepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotAudit {
+    Launch {
+        owner: usize,
+        weapon: Weapon,
+        target: Option<usize>,
+        point: [i32; 3],
+        count: usize,
+    },
+    Contact {
+        owner: usize,
+        weapon: Weapon,
+        fired_allied: bool,
+        at: [i32; 3],
+        receiver: ContactReceiver,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContactReceiver {
+    Terrain,
+    Shield(usize),
+    Body { id: usize, allied: bool },
+}
+
 pub struct Battle {
     pub phase: Phase,
     pub actors: Vec<Actor>,
@@ -307,6 +335,7 @@ pub struct Battle {
     pub autonomous: bool,
     // Derived diagnostics: absent in hashes/snapshots, never read by combat.
     pub(super) fire_trace: Option<Vec<FireGate>>,
+    pub(super) shot_audit: Option<Vec<ShotAudit>>,
     ai_trace: Option<Box<crate::battle_ai_ml::trace::DecisionFrame>>,
     command_capture: Option<Box<commands::Capture>>,
     // Transient phase handoff; the command owner retains the authoritative
@@ -658,6 +687,7 @@ impl Battle {
             autonomous: false,
             ai_trace: None,
             fire_trace: None,
+            shot_audit: None,
             command_capture: None,
             plan_execution: None,
             ai_step: None,
@@ -671,6 +701,13 @@ impl Battle {
             pending_rail_sites: Vec::new(),
             published_wave_progress: None,
         }
+    }
+    /// Local telemetry only. Re-enable after restoring a checkpoint.
+    pub fn trace_shots(&mut self, enabled: bool) {
+        self.shot_audit = enabled.then(Vec::new);
+    }
+    pub fn shot_events(&self) -> &[ShotAudit] {
+        self.shot_audit.as_deref().unwrap_or(&[])
     }
     pub fn trace_fire(&mut self, enabled: bool) {
         self.fire_trace = enabled.then(|| vec![FireGate::NoTarget; self.actors.len()]);
@@ -3439,6 +3476,7 @@ impl BlastRange {
             ai: self.battle.ai.clone(),
             autonomous: self.battle.autonomous,
             fire_trace: None,
+            shot_audit: None,
             ai_trace: None,
             command_capture: None,
             plan_execution: None,
@@ -3455,6 +3493,9 @@ impl BlastRange {
         };
         let mut battle = std::mem::replace(&mut self.battle, empty);
         battle.impacts.clear();
+        if let Some(events) = &mut battle.shot_audit {
+            events.clear();
+        }
         battle.traces.clear();
         battle.lasers.clear();
         battle.walker_lasers.clear();
@@ -5264,6 +5305,15 @@ impl BlastRange {
         };
         let a = &mut b.actors[id];
         record_gate(&mut b.fire_trace, id, FireGate::Fired);
+        if let Some(events) = &mut b.shot_audit {
+            events.push(ShotAudit::Launch {
+                owner: id,
+                weapon,
+                target: a.target,
+                point: p,
+                count,
+            });
+        }
         let speed = config.shell_speed;
         for barrel in 0..count {
             let muzzle = muzzles[if shell && !matches!(kind, RangeUnitKind::EidolonTank | RangeUnitKind::EclipseT1) {
@@ -5482,6 +5532,7 @@ impl BlastRange {
                 * 2;
             let mut hit = None;
             let mut shield = None;
+            let mut body = None;
             let mut prev = r.pos.map(Fx::to_int_trunc);
             let mut last_free = r.pos;
             let mut contact = r.pos;
@@ -5498,7 +5549,12 @@ impl BlastRange {
                 if material(&self.world, p) != 0
                     || near.iter().any(|&id| {
                         let (lo, hi) = boxes[id];
-                        (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a]) && self.units[id].solid(p)
+                        let solid = (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a])
+                            && self.units[id].solid(p);
+                        if solid {
+                            body = Some(id);
+                        }
+                        solid
                     })
                 {
                     hit = Some(p);
@@ -5520,6 +5576,20 @@ impl BlastRange {
                 });
             }
             if let Some(at) = hit {
+                if let Some(events) = &mut b.shot_audit {
+                    let receiver = match (shield, body) {
+                        (Some(i), _) => ContactReceiver::Shield(i),
+                        (_, Some(id)) => ContactReceiver::Body { id, allied: self.allied(id) },
+                        _ => ContactReceiver::Terrain,
+                    };
+                    events.push(ShotAudit::Contact {
+                        owner: r.owner,
+                        weapon: r.weapon,
+                        fired_allied: r.fired_by_allied(self),
+                        at,
+                        receiver,
+                    });
+                }
                 if let Some(i) = shield {
                     let work = if r.weapon == Weapon::MachineGun {
                         stream.work

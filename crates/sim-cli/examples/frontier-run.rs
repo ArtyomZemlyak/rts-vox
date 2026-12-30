@@ -33,6 +33,7 @@ frontier-run [TICKS | --ticks N | --stop N] [--start N] [--checkpoint N]
   --guide SET CLEAR         issue a real Base marker in that sector, then cancel with Hold
                             requires --sector and start <= SET < checkpoint < CLEAR < stop
   --allow-long              required above ten seconds of simulated time
+  --shot-audit              trace projectile launches and contacts through the end of the battle
   --root-audit              trace root support, impacts, supply and HQ on the colony side
   --require-end             fail if the battle is still running at the limit
   --expect-hash HEX         compare the final authoritative hash
@@ -63,6 +64,7 @@ struct Run {
     guide: Option<(u32, u32)>,
     out: Option<PathBuf>,
     root_audit: bool,
+    shot_audit: bool,
     require_end: bool,
     expected: Option<u64>,
 }
@@ -97,6 +99,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
     let mut out = None;
     let mut expected = None;
     let mut root_audit = false;
+    let mut shot_audit = false;
     let mut require_end = false;
     let mut allow_long = false;
     let number = |s: &str| s.parse::<u32>().map_err(|_| format!("invalid tick {s}"));
@@ -142,6 +145,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
             "--guide" if guide.is_none() => guide = Some((number(&value()?)?, number(&value()?)?)),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--root-audit" => root_audit = true,
+            "--shot-audit" => shot_audit = true,
             "--require-end" => require_end = true,
             "--allow-long" => allow_long = true,
             "--expect-hash" => {
@@ -222,6 +226,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Run, String> {
         guide,
         out,
         root_audit,
+        shot_audit,
         require_end,
         expected,
     })
@@ -501,6 +506,7 @@ fn run(opt: Run) -> Result<(), String> {
         return Err("AI refused".into());
     }
     r.start_battle()?;
+    r.battle.trace_shots(opt.shot_audit);
     let sector = helm::Sector::new(&r, &opt, seed, size)?;
     if opt.mode == Mode::Auto && opt.guide.is_some() {
         println!("FRONTIER_GUIDE_NOTE manual_order_disables_allied_ai=true");
@@ -532,6 +538,9 @@ fn run(opt: Run) -> Result<(), String> {
         let progress = mark || (t >= opt.start && (t - opt.start) % opt.every == 0);
         if progress {
             report(&r);
+        }
+        for event in r.battle.shot_events() {
+            println!("FRONTIER_SHOT tick={t} {event:?}");
         }
         if let Some(trace) = &mut audit {
             trace.observe(&r, progress)?;
@@ -859,7 +868,9 @@ mod tests {
     #[test]
     fn root_audit_is_opt_in() {
         assert!(!parse(&["--stop", "10"]).unwrap().root_audit);
+        assert!(!parse(&["--stop", "10"]).unwrap().shot_audit);
         assert!(parse(&["--stop", "10", "--root-audit"]).unwrap().root_audit);
+        assert!(parse(&["--stop", "10", "--shot-audit"]).unwrap().shot_audit);
     }
 
     #[test]

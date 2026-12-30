@@ -296,6 +296,7 @@ pub struct PublishedSimFrame {
     battle_configs: Option<[ExplosionConfig; 9]>,
     battle_wave_progress: Vec<battle::WaveProgress>,
     battle_fire_trace: Option<Vec<battle::FireGate>>,
+    battle_shot_audit: Option<Vec<battle::ShotAudit>>,
     fragments: Vec<Fragment>,
     chunk_cache: Vec<(u64, u64, Box<Chunk>)>,
     reusable_chunks: Vec<(u64, u64, Option<Box<Chunk>>)>,
@@ -621,6 +622,7 @@ impl BlastRange {
         out.battle_wave_progress.clear();
         out.battle_wave_progress.extend(self.battle.wave_progress());
         out.battle_fire_trace.clone_from(&self.battle.fire_trace);
+        out.battle_shot_audit.clone_from(&self.battle.shot_audit);
 
         // Fast-path: within one epoch, `Fragment::id` in `Bursts::fragments` is
         // strictly increasing (appended monotonically, removed only via `retain`),
@@ -1128,6 +1130,7 @@ impl BlastRange {
             .get_or_insert_with(Vec::new);
         published_waves.clone_from(&frame.battle_wave_progress);
         self.battle.fire_trace.clone_from(&frame.battle_fire_trace);
+        self.battle.shot_audit.clone_from(&frame.battle_shot_audit);
 
         std::mem::swap(&mut self.matter.debris.fragments, &mut frame.fragments);
         self.matter.debris.corpses.clone_from(&frame.corpses);
