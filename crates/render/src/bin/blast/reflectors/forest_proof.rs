@@ -1,6 +1,6 @@
 //! Optional capture witness for geometry submitted to the CPU ray scene.
 //! It does not count pixels, ray hits, shader execution or frame time.
-use super::{in_expanded_view, Cache, GlobalTransform, HashSet, Projection, ShapeKey, TreePart, Vec3};
+use super::{in_expanded_view, Cache, GlobalTransform, HashSet, Projection, Secondary, ShapeKey, TreePart, Vec3};
 use super::super::Scene;
 
 type Eye<'a> = Option<(&'a GlobalTransform, &'a Projection)>;
@@ -71,6 +71,8 @@ const TIMBER: usize = 2;
 const STUMP: usize = 3;
 const INSIDE: usize = 4;
 const FRINGE: usize = 5;
+const NETWORK: usize = 6;
+const CONTACT: usize = 7;
 
 impl Frame {
     pub(super) fn observe(&mut self, part: Option<&TreePart>, inherited: bool) {
@@ -88,7 +90,7 @@ impl Frame {
         key: ShapeKey,
         part: Option<&TreePart>,
         page: bool,
-        exterior: bool,
+        role: Option<Secondary>,
         eye: Eye<'_>,
         centre: Vec3,
         radius: f32,
@@ -98,7 +100,9 @@ impl Frame {
             Some(TreePart::Broadleaf) => BROADLEAF,
             Some(TreePart::Timber) => TIMBER,
             Some(TreePart::Stump) => STUMP,
-            None if exterior => FRINGE,
+            None if role == Some(Secondary::Fringe) => FRINGE,
+            None if role == Some(Secondary::Network) => NETWORK,
+            None if role == Some(Secondary::Contact) => CONTACT,
             None if page => INSIDE,
             _ => return,
         };
@@ -109,14 +113,15 @@ impl Frame {
     }
 
     pub(super) fn report(self, cache: &Cache, origin: [i32; 3], pt: bool, instances: usize) {
-        let mut accepted = [0usize; 6];
-        let mut outside = [0usize; 6];
+        let mut accepted = [0usize; 8];
+        let mut outside = [0usize; 8];
+        let mut total = [0usize; 8];
         let mut seen = HashSet::new();
         let mut masked = 0;
-        let mut fringe_candidates = 0;
+        let mut network_faces = 0;
         let mut fringe_bytes = 0;
         for (key, kind, offscreen) in self.candidates {
-            fringe_candidates += usize::from(kind == FRINGE);
+            total[kind] += 1;
             // The mandatory list is all-or-nothing. Each optional fringe
             // batch owns a unique Mesh, retained only after admission.
             if cache.blocked.is_some() { continue; }
@@ -129,17 +134,19 @@ impl Frame {
                     masked += shape.len();
                 }
                 if kind == FRINGE { fringe_bytes += shape.payload_bytes(); }
+                if kind == NETWORK { network_faces += shape.len(); }
             }
         }
         let index = self.index.map_or_else(|| "live".to_owned(), |i| i.to_string());
         let [x, y, z] = origin;
         println!(
-            "FOREST_RAYS index={index} origin={x},{y},{z} mode={} blocked={} instances={instances} needles={}/{}/{} broadleaf={}/{}/{} timber={} stumps={} pages={} fringe={}/{} fringe_bytes={fringe_bytes} masked_unique={masked} outside_needles={} outside_broadleaf={} outside_pages={} outside_fringe={}",
+            "FOREST_RAYS index={index} origin={x},{y},{z} mode={} blocked={} instances={instances} needles={}/{}/{} broadleaf={}/{}/{} timber={} stumps={} pages={} fringe={}/{} fringe_bytes={fringe_bytes} masked_unique={masked} outside_needles={} outside_broadleaf={} outside_pages={} outside_fringe={} network={}/{} network_faces={network_faces} contacts={}/{}",
             if pt { "pt" } else { "water" }, cache.blocked.unwrap_or("none"),
             accepted[NEEDLES], self.inherited[NEEDLES], self.tagged[NEEDLES],
             accepted[BROADLEAF], self.inherited[BROADLEAF], self.tagged[BROADLEAF],
-            accepted[TIMBER], accepted[STUMP], accepted[INSIDE], accepted[FRINGE], fringe_candidates,
+            accepted[TIMBER], accepted[STUMP], accepted[INSIDE], accepted[FRINGE], total[FRINGE],
             outside[NEEDLES], outside[BROADLEAF], outside[INSIDE], outside[FRINGE],
+            accepted[NETWORK], total[NETWORK], accepted[CONTACT], total[CONTACT],
         );
     }
 }

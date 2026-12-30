@@ -126,7 +126,8 @@ fn joint(view: &ColonyView, i: usize, toward: usize) -> Option<Vec3> {
     (incoming+outgoing).try_normalize()
 }
 
-pub(super) fn patch(view: &ColonyView, page: usize) -> Skin {
+pub(super) fn patch(view: &ColonyView, page: usize, mut plan: Option<&mut ray_proxy::Plan>) -> Skin {
+    use ray_proxy::Piece;
     let mut skin = Skin::default();
     for i in range(view, page) {
         let node = &view.nodes[i];
@@ -137,7 +138,11 @@ pub(super) fn patch(view: &ColonyView, page: usize) -> Skin {
         let degree = node.neighbours().len();
         if degree != 2 {
             let w = if degree > 2 { 1.04*r } else { r.min(0.54) };
+            let base = skin.xyz.len();
             skin.bud(p, Vec3::Y*w*0.74, w, color, 6);
+            if let Some(plan) = plan.as_deref_mut() {
+                plan.record(Piece::Bud, skin.xyz.len() - base);
+            }
         }
         for &id in node.neighbours() {
             let j = id as usize;
@@ -155,7 +160,11 @@ pub(super) fn patch(view: &ColonyView, page: usize) -> Skin {
                 let linked = node.connected && next.connected;
                 let tint = if linked { Vec3::new(1., 0.79, 0.12) } else { UMBER };
                 let w = if linked { r.min(r2).min(0.76)*0.53 } else { 0.062 };
+                let base = skin.xyz.len();
                 skin.strand(&[(p, w), (q, w*0.94)], 4, tint, tint*0.93);
+                if let Some(plan) = plan.as_deref_mut() {
+                    plan.record(Piece::Cross, skin.xyz.len() - base);
+                }
                 continue;
             }
             let dir = (q-p).normalize_or_zero();
@@ -164,7 +173,11 @@ pub(super) fn patch(view: &ColonyView, page: usize) -> Skin {
             let u = if left.is_some() { p } else { p-dir*0.073 };
             let v = if right.is_some() { q } else { q+dir*0.073 };
             let b = pigment(view, j);
+            let base = skin.xyz.len();
             skin.mantle([(u, r, color), (v, r2, b)], [left, right]);
+            if let Some(plan) = plan.as_deref_mut() {
+                plan.record(Piece::mantle(left.is_none(), right.is_none()), skin.xyz.len() - base);
+            }
         }
     }
     skin
@@ -439,7 +452,7 @@ mod tests {
         assert_eq!(contact(&view, [20, 10, 10]), Some(([20, 10, 9], 19)));
         assert_eq!(contact(&view, [10, 10, 9]), None);
         assert_eq!(contact(&view, [10, 11, 10]), None);
-        assert!(patch(&view, 0).xyz.is_empty());
+        assert!(patch(&view, 0, None).xyz.is_empty());
         let (wet, lit) = active(&view, |_| true);
         assert!(wet.xyz.is_empty() && lit.xyz.is_empty());
     }

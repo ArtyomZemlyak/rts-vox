@@ -7,6 +7,7 @@ use bevy::{
     render::renderer::{RenderAdapterInfo, RenderDevice},
 };
 use render::gas::water_rays as rays;
+use super::mycelium::ray_proxy::Plan;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -47,8 +48,7 @@ pub(super) enum Secondary {
     RailBed,
     Contact,
     Network,
-    // Always after existing optional geometry. A missing exterior page
-    // may never disable a primary blocker or evict gameplay detail.
+    // Share only the remainder with Network, after actors, rails and contacts.
     Fringe,
 }
 
@@ -127,9 +127,33 @@ pub(super) struct Cache {
 }
 
 type Candidate<'a> = (usize, u64, ShapeKey, &'a GlobalTransform, Vec3);
-type Detail<'a> = (Secondary, Candidate<'a>);
+type Detail<'a> = (Secondary, Candidate<'a>, Option<&'a Plan>);
+
+// One unit of pressure corresponds to a full instance's share of the pool.
+// Repeated geometry is charged once, just as it is in the actual ray scene.
+#[derive(Default)]
+struct Spend {
+    count: usize,
+    faces: usize,
+    bytes: usize,
+}
+
+impl Spend {
+    fn pressure(&self) -> usize {
+        (self.count * (DETAIL_BYTES / DETAIL_INSTANCES))
+            .max(self.faces * (DETAIL_BYTES / DETAIL_FACES))
+            .max(self.bytes)
+    }
+}
 
 impl Cache {
+    fn invalidate_mesh(&mut self, id: AssetId<Mesh>) {
+        if self.rejected.is_some_and(|(key, _, _)| key.0 == id) {
+            self.rejected = None;
+        }
+        self.shapes.retain(|key, _| key.0 != id);
+    }
+
     // All or nothing. In particular a late rock must never be dropped
     // while still reflecting a hull that it hides. Count unique geometries
     // once, but charge one instance even for a repeated mesh.
@@ -196,16 +220,33 @@ impl Cache {
         bytes = bytes.min(DETAIL_BYTES);
         let before = (list.len(), free, bytes);
         let mut rail = TRACK_FACES;
-        let mut fringe = (0usize, 0usize, 0usize);
+        let mut fringe = Spend::default();
+        let mut network = Spend::default();
         let limit = rays::MAX_INSTANCES.min(list.len() + DETAIL_INSTANCES);
-        for &(kind, (_, _, key, pose, tint)) in detail {
-            if list.len() >= limit { break; }
+        let first = detail.partition_point(|(kind, ..)| *kind < Secondary::Network);
+        let ordinary = detail.partition_point(|(kind, ..)| *kind < Secondary::Fringe);
+        let mut priority = detail[..first].iter();
+        let mut pages = detail[first..ordinary].iter();
+        let mut exterior = detail[ordinary..].iter();
+        let mut accepted = Vec::with_capacity(detail.len().min(limit - list.len()));
+        while list.len() + accepted.len() < limit {
+            // Give Network the first slot and roughly three quarters of the
+            // remainder under contention. Whole pages only. A rejection or
+            // exhausted queue cannot strand the other queue's free space.
+            let next = priority.next().or_else(|| {
+                if network.pressure() <= 3 * fringe.pressure() {
+                    pages.next().or_else(|| exterior.next())
+                } else {
+                    exterior.next().or_else(|| pages.next())
+                }
+            });
+            let Some(&(kind, (_, entity, key, pose, tint), plan)) = next else { break };
             let Some(mesh) = meshes.get(key.0) else { continue };
             let track = matches!(kind, Secondary::RailBed | Secondary::RailHead);
             let allowance = if track { free.min(rail) } else { free };
             let fresh = !used.contains(&key);
             if fresh {
-                let Some(n) = rays::Surface::face_capacity(mesh) else { continue };
+                let Some(n) = plan.map(Plan::faces).or_else(|| rays::Surface::face_capacity(mesh)) else { continue };
                 // The weld discards the index stream when it would exceed
                 // three separate positions. Allow an extra mask row for
                 // exterior sheets. Keep the previous opaque preflight.
@@ -214,36 +255,45 @@ impl Cache {
             }
             let paint = &self.paint;
             let Some(surface) = self.shapes.entry(key)
-                .or_insert_with(|| key.1.read(mesh, paint)).as_ref() else { continue };
+                .or_insert_with(|| match plan {
+                    Some(plan) => key.1.read(&plan.build(mesh)?, paint),
+                    None => key.1.read(mesh, paint),
+                }).as_ref() else { continue };
             if fresh && (surface.len() > allowance || surface.payload_bytes() > bytes) {
                 continue;
             }
             let Some(object) = rays::Object::new(surface.clone(), pose, tint) else { continue };
-            if used.insert(key) {
+            let unique = used.insert(key);
+            if unique {
                 free -= surface.len();
                 bytes -= surface.payload_bytes();
                 if track { rail -= surface.len(); }
-                if kind == Secondary::Fringe {
-                    fringe.1 += surface.len();
-                    fringe.2 += surface.payload_bytes();
+            }
+            if matches!(kind, Secondary::Network | Secondary::Fringe) {
+                let spent = if kind == Secondary::Network { &mut network } else { &mut fringe };
+                spent.count += 1;
+                if unique {
+                    spent.faces += surface.len();
+                    spent.bytes += surface.payload_bytes();
                 }
             }
-            fringe.0 += usize::from(kind == Secondary::Fringe);
-            list.push(object);
+            accepted.push(((kind, entity), object));
             self.accepted_tracks += usize::from(track);
         }
-        // Keep the ordinary secondary diagnostic independent of camera
-        // movement across the optional forest. Its audit is opt-in.
-        let ordinary = detail.partition_point(|(kind, _)| *kind != Secondary::Fringe);
+        // Admission follows view priority. Keep TLAS order deterministic
+        // when a moving eye still sees the same set of physical pages.
+        accepted.sort_unstable_by_key(|e| e.0);
+        list.extend(accepted.into_iter().map(|(_, object)| object));
+        // The ordinary secondary diagnostic excludes exterior pages.
         if ordinary == 0 {
             self.detail_limited = None;
         } else {
-            let accepted = list.len() - before.0 - fringe.0;
+            let accepted = list.len() - before.0 - fringe.count;
             let limited = accepted < ordinary;
             if self.detail_limited != Some(limited) {
                 println!(
                     "RT_WATER secondary candidates={} accepted={accepted} triangles={} input_bytes={}",
-                    ordinary, before.1 - free - fringe.1, before.2 - bytes - fringe.2,
+                    ordinary, before.1 - free - fringe.faces, before.2 - bytes - fringe.bytes,
                 );
                 self.detail_limited = Some(limited);
             }
@@ -363,6 +413,7 @@ pub(super) fn publish(
             (
                 Option<&MeshMaterial3d<super::grass::FoliageMaterial>>,
                 Option<&MeshMaterial3d<super::mycelium::tissue::Living>>,
+                Option<&Plan>,
             ),
             Option<&Secondary>,
             Has<super::fragments::Surface>,
@@ -410,10 +461,7 @@ pub(super) fn publish(
     }
     for event in events.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
-            if cache.rejected.is_some_and(|(key, _, _)| key.0 == *id) {
-                cache.rejected = None;
-            }
-            cache.shapes.retain(|key, _| key.0 != *id);
+            cache.invalidate_mesh(*id);
         }
     }
     cache
@@ -446,7 +494,7 @@ pub(super) fn publish(
         rock,
         structure,
         (tag, tree),
-        (page, tissue),
+        (page, tissue, plan),
         secondary,
         fragment,
     ) in &query
@@ -514,10 +562,21 @@ pub(super) fn publish(
             tint,
         );
         if let Some(frame) = &mut proof {
-            frame.candidate(candidate.2, tree, page.is_some(), exterior, eye, centre, radius);
+            frame.candidate(candidate.2, tree, page.is_some(), secondary.copied(), eye, centre, radius);
         }
         if let Some(&priority) = secondary.filter(|_| witness.is_none() && !fragment) {
-            detail.push((priority, candidate));
+            let mut candidate = candidate;
+            // Only the two competing page types use coarse distance bands.
+            // A visible page wins over a page in the off-screen ray margin.
+            if matches!(priority, Secondary::Network | Secondary::Fringe) {
+                if let Some((view, projection)) = eye {
+                    let outside = !in_expanded_view(view, projection, centre, radius, 0.);
+                    let distance = (view.translation().distance(centre) - radius).max(0.);
+                    candidate.0 = (usize::from(outside) << (usize::BITS - 1))
+                        | (distance / 64.) as usize;
+                }
+            }
+            detail.push((priority, candidate, plan.filter(|_| priority == Secondary::Network)));
             continue;
         }
         structures += usize::from(structure);
@@ -528,7 +587,7 @@ pub(super) fn publish(
     }
     // A view change must not reorder the TLAS. Revisit only changed resources.
     visible.sort_unstable_by_key(|&(unit, entity, ..)| (unit, entity));
-    detail.sort_unstable_by_key(|&(role, (_, entity, ..))| (role, entity));
+    detail.sort_unstable_by_key(|&(role, (band, entity, ..), _)| (role, band, entity));
     let list = cache.complete_with_detail(&meshes, &visible, &detail, rays::MAX_SCENE_FACES);
     if let Some(frame) = proof {
         frame.report(&cache, gas.window.origin, opaque, list.len());
@@ -630,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn masked_fringe_is_last_and_cannot_displace_water_blockers_or_detail() {
+    fn masked_fringe_cannot_displace_water_blockers_or_the_first_network_page() {
         use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
         let mut cache = Cache::default();
         let mut images = Assets::default();
@@ -658,7 +717,7 @@ mod tests {
         let body = (0, 1, (hull.id(), paint::Recipe::default()), &pose, Vec3::ONE);
         let network = (usize::MAX, 2, (root.id(), paint::Recipe::default()), &pose, Vec3::ONE);
         let fringe = (usize::MAX, 3, (sheet.id(), recipe), &pose, Vec3::ONE);
-        let extra = [(Secondary::Network, network), (Secondary::Fringe, fringe)];
+        let extra = [(Secondary::Network, network, None), (Secondary::Fringe, fringe, None)];
         assert!(Secondary::Network < Secondary::Fringe);
         assert_eq!(cache.complete_with_detail(&meshes, &[body], &extra, 2).len(), 2);
         assert!(cache.shapes.contains_key(&network.2));
@@ -702,9 +761,9 @@ mod tests {
         let plant = (usize::MAX, 2, (root.id(), paint::Recipe::default()), &pose, Vec3::ONE);
         let track = (usize::MAX, 3, (rail.id(), paint::Recipe::default()), &pose, Vec3::ONE);
         let extras = [
-            (Secondary::Fruit, plant),
-            (Secondary::Fruit, plant),
-            (Secondary::RailHead, track),
+            (Secondary::Fruit, plant, None),
+            (Secondary::Fruit, plant, None),
+            (Secondary::RailHead, track, None),
         ];
         assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 1).len(), 1);
         assert!(cache.blocked.is_none());
@@ -716,12 +775,68 @@ mod tests {
         assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 3).len(), 4);
         assert_eq!(cache.accepted_tracks, 1);
         assert_eq!(cache.detail_limited, Some(false));
-        let many = vec![(Secondary::Network, plant); DETAIL_INSTANCES + 1];
+        let many = vec![(Secondary::Network, plant, None); DETAIL_INSTANCES + 1];
         assert_eq!(cache.complete_with_detail(&meshes, &[actor], &many, 2).len(), DETAIL_INSTANCES + 1);
         meshes.remove(root.id());
         assert_eq!(cache.complete_with_detail(&meshes, &[actor], &extras, 3).len(), 2);
         assert_eq!(cache.blocked, None);
         assert!(!cache.shapes.contains_key(&plant.2));
+    }
+
+    #[test]
+    fn secondary_proxy_is_lazy_and_invalidated_with_its_draw_mesh() {
+        use super::super::mycelium::ray_proxy::sample;
+        let mut cache = Cache::default();
+        let mut meshes = Assets::default();
+        let (source, plan) = sample(10.);
+        let handle = meshes.add(source);
+        let pose = GlobalTransform::IDENTITY;
+        let key = (handle.id(), paint::Recipe::default());
+        let page = (usize::MAX, 1, key, &pose, Vec3::ONE);
+        let old = [(Secondary::Network, page, None)];
+        let new = [(Secondary::Network, page, Some(&plan))];
+        assert!(cache.complete_with_detail(&meshes, &[], &old, 8).is_empty());
+        assert!(cache.complete_with_detail(&meshes, &[], &new, 7).is_empty());
+        assert!(!cache.shapes.contains_key(&key));
+        assert_eq!(cache.complete_with_detail(&meshes, &[], &new, 8).len(), 1);
+        let first = cache.shapes[&key].clone().unwrap();
+        assert_eq!(first.len(), 8);
+        assert_eq!(cache.complete_with_detail(&meshes, &[], &new, 8).len(), 1);
+        assert!(Arc::ptr_eq(&first, cache.shapes[&key].as_ref().unwrap()));
+        *meshes.get_mut(&handle).unwrap() = sample(120.).0;
+        cache.invalidate_mesh(handle.id());
+        assert_eq!(cache.complete_with_detail(&meshes, &[], &new, 8).len(), 1);
+        assert!(!Arc::ptr_eq(&first, cache.shapes[&key].as_ref().unwrap()));
+        meshes.remove(handle.id());
+        assert!(cache.complete_with_detail(&meshes, &[], &new, 8).is_empty());
+        assert!(cache.shapes.is_empty());
+    }
+
+    #[test]
+    fn secondary_network_and_fringe_share_the_remainder_without_reordering_the_tlas() {
+        let mut cache = Cache::default();
+        let mut meshes = Assets::default();
+        let pose = GlobalTransform::IDENTITY;
+        let handles = (0..8).map(|_| meshes.add(patch())).collect::<Vec<_>>();
+        let candidate = |id: usize| (0, id as u64, (handles[id].id(), paint::Recipe::default()), &pose, Vec3::ONE);
+        let mut details = vec![(Secondary::Contact, candidate(1), None)];
+        for i in 2..6 { details.push((Secondary::Network, candidate(i), None)); }
+        for i in 6..8 { details.push((Secondary::Fringe, candidate(i), None)); }
+        let actor = [candidate(0)];
+        assert_eq!(cache.complete_with_detail(&meshes, &actor, &details, 4).len(), 4);
+        for i in [0, 1, 2, 6] { assert!(cache.shapes.contains_key(&candidate(i).2)); }
+        assert_eq!(cache.detail_limited, Some(true));
+        let mut scene = rays::Scene::default();
+        scene.set(cache.complete_with_detail(&meshes, &actor, &details, 8));
+        let previous = scene.clone();
+        details.swap(1, 4);
+        details.swap(5, 6);
+        scene.set(cache.complete_with_detail(&meshes, &actor, &details, 8));
+        assert!(previous.same_snapshot(&scene));
+        assert_eq!(cache.detail_limited, Some(false));
+        // The sole remaining queue may spend the entire residual budget.
+        details.truncate(5);
+        assert_eq!(cache.complete_with_detail(&meshes, &actor, &details, 6).len(), 6);
     }
 
     #[test]
@@ -735,7 +850,7 @@ mod tests {
         let pose = GlobalTransform::IDENTITY;
         let track = (usize::MAX, 1, (rail.id(), paint::Recipe::default()), &pose, Vec3::ONE);
         let plant = (usize::MAX, 2, (root.id(), paint::Recipe::default()), &pose, Vec3::ONE);
-        let extra = [(Secondary::RailBed, track), (Secondary::Network, plant)];
+        let extra = [(Secondary::RailBed, track, None), (Secondary::Network, plant, None)];
         assert_eq!(cache.complete_with_detail(&meshes, &[], &extra, DETAIL_FACES).len(), 1);
         assert_eq!(cache.blocked, None);
         assert!(!cache.shapes.contains_key(&track.2));

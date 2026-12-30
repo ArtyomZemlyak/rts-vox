@@ -9,6 +9,8 @@ use super::reflectors::Secondary;
 mod form;
 #[path = "mycelium/veins.rs"]
 mod veins;
+#[path = "mycelium/ray_proxy.rs"]
+pub(super) mod ray_proxy;
 #[path = "mycelium/transport.rs"]
 mod transport;
 #[path = "mycelium/tissue.rs"]
@@ -114,6 +116,7 @@ struct Colony {
     fruit: Batch,
     veins: Batch,
     patches: Vec<Batch>,
+    plan_rays: bool,
     contacts: Batch,
     active: Batch,
     stream: transport::Stream,
@@ -124,6 +127,7 @@ impl Colony {
         Self {
             generation, root, tick: None, fraction: -1., tissue: Tissue::new(materials),
             fruit: Batch::default(), veins: Batch::default(), patches: Vec::new(),
+            plan_rays: render::gas::water_rays::requested(),
             contacts: Batch::default(), active: Batch::default(), stream: default(),
         }
     }
@@ -159,7 +163,14 @@ impl Colony {
         for (page, batch) in self.patches.iter_mut().enumerate() {
             let key = veins::signature(view, page);
             if batch.key == Some(key) { continue; }
-            batch.publish(veins::patch(view, page), &self.tissue.fibre, Some(Secondary::Network), commands, meshes);
+            let mut plan = self.plan_rays.then(ray_proxy::Plan::default);
+            let skin = veins::patch(view, page, plan.as_mut());
+            batch.publish(skin, &self.tissue.fibre, Some(Secondary::Network), commands, meshes);
+            // The plan and source mesh have exactly the same lifetime.
+            // Batch::clear despawns both on cuts, rewind and generation changes.
+            if let (Some(plan), Some((entity, _))) = (plan, &batch.live) {
+                commands.entity(*entity).insert(plan);
+            }
             batch.key = Some(key);
         }
 
