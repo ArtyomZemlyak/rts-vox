@@ -33,6 +33,39 @@ class Divide(unittest.TestCase):
         high = arms[198+off[0],112+off[1]]>80.
         self.assertGreaterEqual(np.count_nonzero(high & ~np.roll(high,1)),4)
 
+    def test_high_saddle_is_joined_but_deep_valley_stays_open(self):
+        z,x = np.indices((141,161),dtype="f")
+        left = np.exp(-(((x-56)/11.)**2+((z-70)/9.)**2))
+        right = np.exp(-(((x-104)/13.)**2+((z-70)/11.)**2))
+        high = 4000.+1560.*left+1850.*right
+        low = high-3300.*np.exp(-((x-80.)/7.)**2)
+        def section(h):
+            delta = np.zeros_like(h)
+            rg._divide(h,delta,80.,np.ones_like(h))
+            return (h+delta)[70,56:105]
+        ridge = section(high)
+        # The saddle is visible between unequal tops. It joins them on
+        # a continuous inclined crest, retaining no tall intermediate tooth.
+        self.assertGreater(ridge[-1]-ridge[0],350.)
+        self.assertGreater(ridge.min(),high[70,80]+530.)
+        self.assertLess(ridge.min(),ridge[0]-770.)
+        self.assertTrue((np.diff(ridge[:24]) < 0.).all())
+        self.assertTrue((np.diff(ridge[25:]) > 0.).all())
+        # Same summit positions and pitch, but a deep longitudinal gorge.
+        gorge = section(low)
+        np.testing.assert_array_equal(gorge[22:27],low[70,78:83])
+        self.assertGreater(gorge[0],low[70,56]+450.)
+
+    def test_oblique_beds_expose_treads_and_drops_on_a_mild_slope(self):
+        z,x = np.indices((61,75),dtype="f")
+        z,x = (z-30)*80.,(x-37)*80.
+        h = 2290.+.52*x+.033*z
+        delta = rg._shape(h,80.,z,x,np.ones_like(h))
+        grade = np.gradient(h+delta,80.,axis=1)[8:-8,10:-10]
+        self.assertGreater(grade.min(),0.)
+        self.assertGreater(np.count_nonzero(grade < .31),.30*grade.size)
+        self.assertGreater(np.count_nonzero(grade > .86),.14*grade.size)
+
     def test_invalid_or_level_sources(self):
         flat = np.full((161,191),3200.,"f")
         self.assertFalse(rg.uplift(flat,80.,1000.,272.).any())
