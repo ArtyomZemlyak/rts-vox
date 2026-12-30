@@ -28,7 +28,7 @@ impl RangeLayout {
         let profile = self
             .rockbed
             .filter(|bed| bed.massifs || self.rock_mounds.contains(&(index as u16)));
-        mound.sample(x, z, profile)
+        mound.profiled_height(x, z, profile)
     }
 }
 
@@ -36,11 +36,13 @@ impl RangeMound {
     /// Original isolated mound, without any layout-level rock selection.
     #[inline]
     pub fn height(&self, x: i32, z: i32) -> Option<i32> {
-        self.sample(x, z, None)
+        self.profiled_height(x, z, None)
     }
 
+    /// Sample an already selected profile on a detached copy of the mound.
+    /// Layout owners should use RangeLayout::mound_height for membership.
     #[inline]
-    fn sample(&self, x: i32, z: i32, profile: Option<Rockbed>) -> Option<i32> {
+    pub fn profiled_height(&self, x: i32, z: i32, profile: Option<Rockbed>) -> Option<i32> {
         if x < self.min[0] || x >= self.max[0] || z < self.min[2] || z >= self.max[2] {
             return None;
         }

@@ -7,6 +7,8 @@ use voxel::world::columns::Columns;
 
 #[path = "overview/sun.rs"]
 mod sun;
+#[path = "overview/rock_caps.rs"]
+mod rock_caps;
 
 #[derive(Resource, Default)]
 pub struct Distant {
@@ -103,6 +105,9 @@ fn encode_live_column(
         }
         if let Some(field) = sim.layout.as_ref().and_then(|map| map.heightfield.as_ref()) {
             remark_relief(&mut words, field, x as i32, z as i32);
+        }
+        if let Some(map) = &sim.layout {
+            rock_caps::live(&mut words, map, x as i32, z as i32);
         }
     }
     words
@@ -303,6 +308,7 @@ pub fn sync(
             columns: Columns::capture(&scene.sim.world),
             palette: super::SurfacePalette::capture(&scene.sim),
         };
+        let rocks = rock_caps::capture(scene.sim.layout.as_ref());
         let relief = scene.sim.layout.as_ref()
             .and_then(|map| map.heightfield.as_ref())
             .filter(|field| !field.relief.is_empty() && size[1] > 255)
@@ -315,6 +321,7 @@ pub fn sync(
             .spawn(move || {
                 let started = std::time::Instant::now();
                 let mut words = build(source, size, &worker_cancel);
+                rock_caps::install(&mut words, size, &rocks, &worker_cancel);
                 if let Some(field) = relief {
                     mark_relief(&mut words, size, &field, &worker_cancel);
                 }
