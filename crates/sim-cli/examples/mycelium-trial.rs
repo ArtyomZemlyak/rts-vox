@@ -6,7 +6,7 @@ mod fixture;
 mod graph;
 
 use modding::range::{RangeEditor, RangeLayout};
-use sim_core::blast::{colony::AttackKind, BlastRange, FLOOR};
+use sim_core::blast::{battle::Phase, colony::AttackKind, BlastRange, FLOOR};
 use std::{
     env, fs,
     io::{BufWriter, Write},
@@ -27,6 +27,75 @@ fn save(dir: &Path, r: &BlastRange) -> BlastRange {
     fs::write(dir.join(format!("t{:04}.bin", r.tick)), bytes).expect("write checkpoint");
     println!("COLONY_PROOF tick={} hash={hash:016x}", r.tick);
     again
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Observation {
+    tick: u32,
+    phase: Phase,
+    allies: u32,
+    enemies: u32,
+    rounds: usize,
+    waves: usize,
+    mined: u64,
+    delivered: u64,
+    cargo: u64,
+    lost: u64,
+}
+
+#[derive(Default)]
+struct PhaseTrace {
+    previous: Option<Observation>,
+    terminal: Option<Observation>,
+}
+
+impl PhaseTrace {
+    fn observe(&mut self, out: &mut impl Write, now: Observation, last: bool) {
+        if let Some(end) = self.terminal {
+            assert_eq!(now.phase, end.phase, "terminal phase at {}", now.tick);
+            assert_eq!(
+                (now.mined, now.delivered),
+                (end.mined, end.delivered),
+                "colony operated after combat at {}",
+                now.tick
+            );
+        }
+        if matches!(now.phase, Phase::Victory | Phase::Defeat | Phase::Draw) {
+            self.terminal.get_or_insert(now);
+        }
+        let changed = self.previous.is_none_or(|old| {
+            old.phase != now.phase
+                || (old.allies == 0) != (now.allies == 0)
+                || (old.enemies == 0) != (now.enemies == 0)
+                || ((now.allies == 0 || now.enemies == 0)
+                    && ((old.rounds == 0) != (now.rounds == 0)
+                        || (old.waves == 0) != (now.waves == 0)))
+        });
+        self.previous = Some(now);
+        if changed || last {
+            let Observation {
+                tick,
+                phase,
+                allies,
+                enemies,
+                rounds,
+                waves,
+                mined,
+                delivered,
+                cargo,
+                lost,
+            } = now;
+            let growth = match phase {
+                Phase::Fighting => "active",
+                Phase::Setup => "waiting_for_battle",
+                _ => "stopped_terminal_phase",
+            };
+            writeln!(
+                out,
+                "COLONY_PHASE tick={tick} phase={phase:?} growth={growth} allies={allies} enemies={enemies} rounds={rounds} waves={waves} mined={mined} delivered={delivered} cargo={cargo} lost={lost}"
+            ).unwrap();
+        }
+    }
 }
 
 fn main() {
@@ -67,6 +136,8 @@ fn main() {
     let log = |name: &str| BufWriter::new(fs::File::create_new(out.join(name)).unwrap());
     fs::write(out.join("source.ron"), src).unwrap();
     let initial_team: Vec<_> = (0..r.units.len()).map(|id| r.allied(id)).collect();
+    let mut phases = skirmish.then(|| log("phases.txt"));
+    let mut trace = PhaseTrace::default();
     let mut fire = log("fire.csv");
     let mut hits = log("hits.csv");
     writeln!(fire, "tick,allied_shots,enemy_shots,impacts,active_rounds,live_friends,live_enemies").unwrap();
@@ -106,6 +177,9 @@ fn main() {
             replay.step();
         }
         assert_eq!(r.tick, t);
+        if skirmish {
+            assert_eq!(r.battle.phase, replay.battle.phase, "resumed phase at {t}");
+        }
         assert!(fixture::balanced(&r) && fixture::balanced(&replay));
         let v = r.colony_view().expect("colony missing");
         assert_eq!(v.tick, t);
@@ -206,6 +280,24 @@ fn main() {
             .checked_sub(total + v.delivered)
             .expect("minted ore");
         assert_eq!(stock, base + v.delivered, "bank at {t}");
+        if let Some(out) = phases.as_mut() {
+            trace.observe(
+                out,
+                Observation {
+                    tick: t,
+                    phase: r.battle.phase,
+                    allies: count[1],
+                    enemies: count[0],
+                    rounds: r.battle.rounds.len(),
+                    waves: r.battle.wave_progress().len(),
+                    mined: v.mined,
+                    delivered: v.delivered,
+                    cargo: total,
+                    lost,
+                },
+                t == ticks,
+            );
+        }
         if v.mined > 0 {
             first_mined.get_or_insert(t);
         }
@@ -252,6 +344,9 @@ fn main() {
             .unwrap();
         }
     }
+    if let Some(mut phases) = phases {
+        phases.flush().unwrap();
+    }
     graph.finish();
     for f in [&mut timeline, &mut nodes, &mut contacts, &mut drops, &mut states] {
         f.flush().unwrap();
@@ -280,4 +375,79 @@ fn main() {
         assert!(caught.is_some(), "no change of control");
     }
     fs::write(out.join("verified.txt"), report + "\n").unwrap();
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use super::*;
+
+    const LAST_ENEMY: Observation = Observation {
+        tick: 10,
+        phase: Phase::Fighting,
+        allies: 1,
+        enemies: 0,
+        rounds: 1,
+        waves: 0,
+        mined: 840,
+        delivered: 420,
+        cargo: 420,
+        lost: 0,
+    };
+
+    #[test]
+    fn distinguishes_empty_roster_from_terminal_phase_and_residual_loss() {
+        let mut trace = PhaseTrace::default();
+        let mut out = Vec::new();
+        trace.observe(&mut out, LAST_ENEMY, false);
+        let wave = Observation {
+            tick: 11,
+            rounds: 0,
+            waves: 1,
+            ..LAST_ENEMY
+        };
+        trace.observe(&mut out, wave, false);
+        let end = Observation {
+            tick: 12,
+            waves: 0,
+            phase: Phase::Victory,
+            ..wave
+        };
+        trace.observe(&mut out, end, false);
+        trace.observe(
+            &mut out,
+            Observation {
+                tick: 13,
+                cargo: 0,
+                lost: 420,
+                ..end
+            },
+            true,
+        );
+        let log = String::from_utf8(out).unwrap();
+        assert_eq!(log.lines().count(), 4);
+        assert!(log.contains("tick=11 phase=Fighting growth=active"));
+        assert!(log.contains("tick=12 phase=Victory growth=stopped_terminal_phase"));
+        assert!(log.ends_with("cargo=0 lost=420\n"));
+    }
+
+    #[test]
+    #[should_panic(expected = "colony operated after combat")]
+    fn catches_post_terminal_credit() {
+        let mut trace = PhaseTrace::default();
+        let end = Observation {
+            phase: Phase::Defeat,
+            ..LAST_ENEMY
+        };
+        trace.observe(&mut std::io::sink(), end, false);
+        trace.observe(
+            &mut std::io::sink(),
+            Observation {
+                tick: 11,
+                delivered: 840,
+                cargo: 0,
+                ..end
+            },
+            true,
+        );
+    }
 }
