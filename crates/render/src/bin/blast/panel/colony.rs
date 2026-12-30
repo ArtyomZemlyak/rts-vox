@@ -3,6 +3,9 @@
 use super::*;
 use sim_core::blast::colony::{AttackKind, ColonyView, ContactView};
 
+#[path = "colony/frontier.rs"]
+pub mod frontier;
+
 const ROWS: usize = 3;
 const WIDTH: f32 = 304.;
 const TITLE: f32 = 32.;
@@ -26,7 +29,11 @@ struct Readout {
 impl Readout {
     fn read(view: &ColonyView, parents: &mut Vec<u8>) -> Self {
         let tree = colony_camera::branching(view, parents);
-        let mut out = Self { tips: tree.tips, forks: tree.forks, ..Self::default() };
+        let mut out = Self {
+            tips: tree.tips,
+            forks: tree.forks,
+            ..Self::default()
+        };
         for n in &view.nodes {
             if !n.live {
                 continue;
@@ -145,6 +152,7 @@ pub enum Field {
     Toggle,
     Tree,
     Cargo,
+    CreditTitle,
     Credited,
     Lost,
     Contacts,
@@ -191,6 +199,7 @@ fn horizontal(height: f32) -> Node {
 
 pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     let f = &theme::data_font(base);
+    frontier::build(commands, camera, base, f);
     commands
         .spawn((
             Slot::Card,
@@ -249,7 +258,9 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                             cell.insert(Slot::Loss);
                         }
                         cell.with_children(|p| {
-                            line(p, f, 12., theme::INSTRUMENT, title, None);
+                            let heading =
+                                matches!(field, Field::Credited).then_some(Field::CreditTitle);
+                            line(p, f, 12., theme::INSTRUMENT, title, heading);
                             line(p, f, 16., ink, "", Some(field));
                         });
                     }
@@ -296,6 +307,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Frame {
+    quota: Option<u64>,
     generation: u64,
     tick: u32,
     selected: Option<usize>,
@@ -312,10 +324,14 @@ pub struct State {
     parents: Vec<u8>,
 }
 
-fn geometry(viewport: Vec2, top: f32, scanning: bool, count: usize) -> Option<bool> {
+fn free_height(viewport: Vec2, top: f32, scanning: bool) -> f32 {
     // Reserve the bottom dock, including its lifted position during a scan.
     let reserve = if scanning { 232. + 252. + 12. } else { 232. };
-    let free = viewport.y - top - reserve;
+    viewport.y - top - reserve
+}
+
+fn geometry(viewport: Vec2, top: f32, scanning: bool, count: usize) -> Option<bool> {
+    let free = free_height(viewport, top, scanning);
     if free < TITLE || viewport.x < WIDTH + 32. {
         return None;
     }
@@ -337,12 +353,13 @@ fn display(node: &mut Mut<Node>, visible: bool) {
 pub fn refresh(
     scene: Res<Scene>,
     edit: Res<Workshop>,
-    (lab, pilot, menu, settings, geo): (
+    (lab, pilot, menu, settings, geo, mining): (
         Option<Res<laboratory::Laboratory>>,
         Option<Res<pilot::Pilot>>,
         Option<Res<frontend::Menu>>,
         Option<Res<knobs::Overrides>>,
         Option<Res<geo_scan::GeoScanState>>,
+        Option<Res<mining_regions::ToolState>>,
     ),
     windows: Query<&Window>,
     scale: Res<UiScale>,
@@ -352,25 +369,39 @@ pub fn refresh(
     nodes: Query<(&Slot, &mut Node)>,
     text: Query<(&Field, &mut Text, &mut TextColor)>,
     state: Local<State>,
+    mut score: frontier::Instrument,
 ) {
-    let view = scene.sim.colony_view().filter(|_| {
-        !edit.editing
-            && !lab.is_some_and(|v| v.active())
-            && !pilot.is_some_and(|v| v.active())
-            && !menu.is_some_and(|v| v.shown())
-            && !settings.is_some_and(|v| v.open)
-    });
-    let viewport = windows
+    let visible = !edit.editing
+        && !lab.is_some_and(|v| v.active())
+        && !pilot.is_some_and(|v| v.active())
+        && !menu.is_some_and(|v| v.shown())
+        && !settings.is_some_and(|v| v.open);
+    let contest = scene.sim.frontier().filter(|_| visible);
+    let view = scene
+        .sim
+        .colony_view()
+        .filter(|_| visible && contest.is_none_or(|(rules, _)| frontier::own_colony(rules)));
+    let mut viewport = windows
         .iter()
         .next()
         .map_or(Vec2::new(1920., 1080.), |w| w.size() / scale.0.max(0.01));
     let height = |n: &ComputedNode| n.size().y * n.inverse_scale_factor();
-    let mut top = (20. + header.iter().map(height).fold(0., f32::max)).max(88.);
+    let header_height = header.iter().map(height).fold(0., f32::max);
+    let mut top = (20. + header_height).max(88.);
     let task = expedition.iter().map(height).fold(0., f32::max);
     if task > 0. {
         top = top.max(108. + task + 8.);
     }
-    let scanning = geo.is_some_and(|s| !s.placing_beacon && s.selected().is_some());
+    let mut scanning = geo
+        .as_ref()
+        .is_some_and(|s| !s.placing_beacon && s.selected().is_some());
+    if contest.is_some() {
+        let inspector = geo.is_some_and(|s| s.placing_beacon)
+            || mining.is_some_and(|m| m.active_tool || m.selected_region.is_some());
+        (viewport, top, scanning) =
+            frontier::column(viewport, header_height, top, scanning, inspector);
+    }
+    top = score.refresh(contest, viewport, top, scanning, scene.paused);
     let (interaction, pressed) = button
         .iter()
         .next()
@@ -380,6 +411,7 @@ pub fn refresh(
     draw(
         view,
         Screen {
+            quota: contest.map(|(rules, _)| rules.quota(true)),
             viewport,
             top,
             scanning,
@@ -387,8 +419,16 @@ pub fn refresh(
             pressed,
             generation: scene.generation,
             selected: edit.controlled,
-            cameras: scene.sim.layout.as_ref().is_some_and(colony_camera::available),
-            growth: scene.sim.layout.as_ref().is_some_and(colony_camera::harvest_only),
+            cameras: scene
+                .sim
+                .layout
+                .as_ref()
+                .is_some_and(colony_camera::available),
+            growth: scene
+                .sim
+                .layout
+                .as_ref()
+                .is_some_and(colony_camera::harvest_only),
         },
         nodes,
         text,
@@ -397,6 +437,7 @@ pub fn refresh(
 }
 
 struct Screen {
+    quota: Option<u64>,
     cameras: bool,
     growth: bool,
     viewport: Vec2,
@@ -416,6 +457,7 @@ fn draw(
     mut state: Local<State>,
 ) {
     let Screen {
+        quota,
         cameras,
         growth,
         viewport,
@@ -450,6 +492,7 @@ fn draw(
         state.folded = !state.folded;
     }
     let frame = Frame {
+        quota,
         generation,
         tick: view.tick,
         selected,
@@ -515,7 +558,19 @@ fn draw(
                 theme::INSTRUMENT,
             ),
             Field::Cargo => (mass(data.transit), theme::CYAN),
-            Field::Credited => (mass(data.delivered), theme::TEXT),
+            Field::CreditTitle => (
+                if quota.is_some() {
+                    "ДО КВОТЫ"
+                } else {
+                    "ДОСТАВЛЕНО"
+                }
+                .into(),
+                theme::INSTRUMENT,
+            ),
+            Field::Credited => (
+                mass(quota.map_or(data.delivered, |q| q.saturating_sub(data.delivered))),
+                theme::TEXT,
+            ),
             Field::Lost => (mass(data.lost), theme::AMBER),
             Field::Contacts if growth => (format!("РАЗВИЛКИ   {}", data.forks), theme::LAVENDER),
             Field::Contacts => (title.clone(), theme::LAVENDER),
@@ -705,6 +760,7 @@ mod tests {
         draw(
             source.0.as_ref(),
             Screen {
+                quota: None,
                 viewport: Vec2::new(1280., 720.),
                 top: 108.,
                 scanning: false,
