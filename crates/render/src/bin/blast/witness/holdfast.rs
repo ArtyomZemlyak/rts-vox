@@ -297,6 +297,15 @@ struct Shelf {
 }
 
 impl Shelf {
+    // Normalized in the measured, unbroken outline. The outer flesh
+    // tapers above and beyond the lip. Keep the centre free of angle
+    // dependence, including the point where the radial vector vanishes.
+    fn attachment(r: f32, y: f32, outward: f32) -> f32 {
+        let taper = fade(1.22, 1., r) * fade(1.45, 0.95, y + 1.5 * (r - 0.6).max(0.));
+        let inward = fade(0.7, 0.95, r) * fade(0.15, -0.4, outward);
+        taper * (1. - inward)
+    }
+
     fn sector(angle: f32) -> f32 {
         (1. + angle / std::f32::consts::TAU) * SECTORS as f32
     }
@@ -815,8 +824,14 @@ impl Knot {
         let mut relief = 0.086 * ridge - 0.13 * channel + 0.042 * fleck - 0.034 * lace;
         if let Some((s, q)) = nearest {
             let a = q.z.atan2(q.x);
-            let r = q.x.hypot(q.z) / s.reach(a);
-            let seat = fade(2.65, 1.58, score) * fade(-1.36, -0.71, q.y);
+            let radial = q.x.hypot(q.z);
+            let r = radial / s.reach(a);
+            // A vertical stem inside the ellipsoid can face back toward
+            // the growing shelf. Its shaded recess is not a free margin.
+            // Fit colour, displacement and transmitted-light group together.
+            let outward = (q.x * self.normal.x + q.z * self.normal.z) / radial.max(1e-5);
+            let seat = fade(2.65, 1.58, score) * fade(-1.36, -0.71, q.y)
+                * Shelf::attachment(r, q.y, outward);
             let underside = fade(0.15, -0.55, self.normal.y) * fade(0.36, -0.095, q.y);
             // Fan out from the actual shelf. Integer angular harmonics keep
             // both sides of the atan2 seam identical. The drift fades at the hub.

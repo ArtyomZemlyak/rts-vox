@@ -470,3 +470,40 @@ fn polypore_detail_tracks_the_recess_in_the_same_two_tiles() {
     }
     assert!(cavities > 64 && crests > 256 && relief > 256);
 }
+
+#[test]
+fn polypore_margin_distinguishes_inward_stem_from_exposed_shelf() {
+    for r in [0.96, 1.] {
+        assert_eq!(Shelf::attachment(r, 0., -1.), 0.);
+        assert_eq!(Shelf::attachment(r, 0., 1.), 1.);
+        assert_eq!(Shelf::attachment(r, 1., 1.), 0.);
+    }
+    assert_eq!(Shelf::attachment(1.26, 0., 1.), 0.);
+    assert_eq!(Shelf::attachment(0., 0., 0.), 1.);
+    assert_eq!(Shelf::attachment(0.42, 0.91, -1.), 1.);
+    for i in 0..100 {
+        let r = i as f32 / 64.;
+        let front = Shelf::attachment(r, 0., 1.);
+        let back = Shelf::attachment(r, 0., -1.);
+        assert!(0. <= back && back <= front && front <= 1.);
+    }
+}
+
+#[test]
+fn polypore_rim_assignment_follows_a_rotated_asymmetric_contact() {
+    let shelf = Shelf {
+        centre: Vec3::splat(40.),
+        radius: Vec3::new(12., 6., 8.),
+        outline: [1.; SECTORS],
+    };
+    let shelves = [shelf];
+    let weight = |normal: Vec3| {
+        let p = shelves[0].centre + Vec3::Z * shelves[0].radius.z;
+        let mut knot = Knot { point: p, origin: p, normal, pigment: Vec3::X, ..default() };
+        knot.dress(&shelves, Vec3::ONE, Vec3::ZERO);
+        assert!(knot.point.distance(p) <= 0.4451 && knot.tint.is_finite());
+        knot.weight
+    };
+    assert_eq!(weight(-Vec3::Z), Vec3::ZERO);
+    assert!(weight(Vec3::Z).z > 0.47);
+}
