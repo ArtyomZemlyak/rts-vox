@@ -669,12 +669,12 @@ fn draw(
             Field::Connected => (format!("Узлы в сети  {}", data.nodes), theme::INSTRUMENT),
             Field::Disconnected => data.disconnected(),
             Field::Tree if frame.links => (
-                format!("Ветви  {}     Рост  {}     Сбор  {}", data.tips, data.growth, data.collectors),
+                format!("Концы  {}     Рост  {}     Сбор  {}", data.tips, data.growth, data.collectors),
                 theme::INSTRUMENT,
             ),
             Field::Tree => (
                 format!(
-                    "Узлы  {}     Ветви  {}     Сбор  {}",
+                    "Узлы  {}     Концы  {}     Сбор  {}",
                     data.nodes, data.tips, data.collectors
                 ),
                 theme::INSTRUMENT,
