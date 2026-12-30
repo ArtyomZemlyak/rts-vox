@@ -283,7 +283,14 @@ impl Tip {
         let sway = wave(span, phase) + wave(span * 2 + 1, phase / 5) / 2;
         let offset = (at[2] - root[2]) * u - (at[0] - root[0]) * v;
         let correction = if self.depth == 0 {
-            (offset / (4 * i32::from(g.frond))).clamp(-24, 24)
+            // A split keeps drifting across its nominal bearing. Pull back
+            // only once it leaves a corridor whose width grows with range.
+            // The long bend varies per tip, including siblings.
+            let along = ((at[0] - root[0]) * u + (at[2] - root[2]) * v).max(0);
+            let free = along / 8;
+            let excess = offset - offset.clamp(-free, free);
+            let drift = wave(i32::from(g.frond) + span, phase / 3) / 3;
+            (excess / (4 * i32::from(g.frond))).clamp(-24, 24) - drift
         } else {
             0
         };
@@ -483,19 +490,48 @@ impl Network {
             true
         };
         let f = self.field.as_mut().unwrap();
-        let rim = if !pressure {
-            0
-        } else if pinned > cap / 3 {
-            room - room / usize::from(f.tuning.side_stride)
+        if pressure {
+            // Reserve space in proportion to the work the sides can do.
+            // A fresh carrier joining the paid network must not suddenly
+            // reduce the entire scouting allowance at a density threshold.
+            let rim = (room / usize::from(f.tuning.side_stride))
+                .min(f.fan_limit(self.cfg.growth_budget) * usize::from(f.tuning.frond) / 2);
+            room -= rim;
+            // A lone searching front is hard to replace. Shared paths are
+            // charged once, in order of decreasing separation. Applying the
+            // resulting mask leaves the actual growth queue in FIFO order.
+            let mut priority = [(0u32, [0; 3], 0usize); LEADERS];
+            for (i, t) in f.leaders.iter().enumerate() {
+                let at = self.nodes[t.id as usize].at;
+                let separation = f
+                    .leaders
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| i != *j)
+                    .map(|(_, other)| distance(at, self.nodes[other.id as usize].at))
+                    .min()
+                    .unwrap_or(u32::MAX);
+                priority[i] = (u32::MAX - separation, key(at), i);
+            }
+            let order = &mut priority[..f.leaders.len()];
+            order.sort_unstable();
+            let mut admitted = [false; LEADERS];
+            for &(_, _, i) in order.iter() {
+                admitted[i] = admit(&f.leaders[i], &mut room);
+            }
+            let mut decision = admitted.into_iter();
+            f.leaders.retain(|_| decision.next().unwrap());
+            room += rim;
         } else {
-            room / (2 * usize::from(f.tuning.side_stride))
-        };
-        room -= rim;
-        f.leaders.retain(|t| admit(t, &mut room));
-        room += rim;
+            f.leaders.retain(|t| admit(t, &mut room));
+        }
         f.laterals.retain(|t| admit(t, &mut room));
         let mut leaves = std::collections::BinaryHeap::new();
-        let rank = |i: usize, n: &Node| (n.idle, Reverse(key(n.at)), i);
+        // Withdraw one layer from many tips before folding back again
+        // along a single branch. A long dead end may still free multiple
+        // slots if there are no other leaves to share the work.
+        let rank =
+            |i: usize, n: &Node, layer: usize| (Reverse(layer), n.idle, Reverse(key(n.at)), i);
         for (i, n) in self.nodes.iter_mut().enumerate().skip(1) {
             if !n.live {
                 continue;
@@ -506,12 +542,12 @@ impl Network {
             }
             n.idle = n.idle.saturating_add(1);
             if children[i] == 0 && (pressure || n.idle >= timeout) {
-                leaves.push(rank(i, n));
+                leaves.push(rank(i, n, 0));
             }
         }
         let limit = self.cfg.growth_budget as usize;
         let mut left = limit;
-        while let Some((_, _, i)) = leaves.pop() {
+        while let Some((Reverse(layer), _, _, i)) = leaves.pop() {
             if left == 0 {
                 break;
             }
@@ -523,7 +559,7 @@ impl Network {
                 let p = parent as usize;
                 children[p] -= 1;
                 if children[p] == 0 && !keep[p] {
-                    leaves.push(rank(p, &self.nodes[p]));
+                    leaves.push(rank(p, &self.nodes[p], layer + 1));
                 }
             }
             self.sever(i as Id);
@@ -539,21 +575,72 @@ impl Network {
         }
     }
 
-    fn restart(&mut self) {
+    // Score gaps between active sensors on a moving ring. Only the world
+    // bounds and our own live tissue are inputs. The ring is a direction
+    // sample, never a target for the route planner or a remote terrain read.
+    fn restart(&mut self, world: &World) {
         let root = self.root();
         let f = self.field.as_mut().unwrap();
-        let bearing = ((f.sweep.wrapping_mul(7).wrapping_add(1)) % u32::from(BEARINGS)) as u8;
+        let sweep = f.sweep;
         f.sweep = f.sweep.wrapping_add(1);
-        let [dx, dz] = COMPASS[bearing as usize];
         let r = f.reach as i32;
-        let goal = [root[0] + dx * r / 64, root[1], root[2] + dz * r / 64];
+        let radius = r
+            - (r / 2) * ((sweep.wrapping_mul(7) % u32::from(BEARINGS)) as i32)
+                / i32::from(BEARINGS);
+        let bounds = [world.nx as i32, world.nz as i32];
+        let sample = |index: usize| {
+            let [dx, dz] = COMPASS[index];
+            let mut span = radius;
+            for (u, origin, extent) in [(dx, root[0], bounds[0]), (dz, root[2], bounds[1])] {
+                if u != 0 {
+                    let margin = if u > 0 { extent - 1 - origin } else { origin };
+                    span = span.min(64 * margin.max(0) / u.abs());
+                }
+            }
+            [root[0] + dx * span / 64, root[1], root[2] + dz * span / 64]
+        };
+        let stride = u32::from(f.tuning.side_stride);
+        let sector = if sweep.is_multiple_of(stride) {
+            // Keep a fair rotating share for previously sampled sectors.
+            (sweep / stride).wrapping_mul(7) as usize % COMPASS.len()
+        } else {
+            (0..COMPASS.len())
+                .max_by_key(|&i| {
+                    let p = sample(i);
+                    let gap = f
+                        .tips()
+                        .map(|t| distance(p, self.nodes[t.id as usize].at))
+                        .fold(distance(p, root), u32::min);
+                    (gap, Reverse(key(p)))
+                })
+                .unwrap()
+        };
+        let goal = sample(sector);
+        // Regrow from the closest real branch, including distal shoots.
+        // Prefer a short runway to restarting directly on a boundary.
         let start = self
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.connected && distance(root, n.at) < f.reach * 7)
+            .filter(|(_, n)| n.connected)
             .min_by_key(|(_, n)| (distance(n.at, goal), key(n.at)))
             .map_or(0, |(i, _)| i as Id);
+        let at = self.nodes[start as usize].at;
+        let bearing = if distance(at, goal) <= 10 * u32::from(f.tuning.smell) {
+            sector as u8
+        } else {
+            COMPASS
+                .iter()
+                .enumerate()
+                .max_by_key(|(i, v)| {
+                    (
+                        (goal[0] - at[0]) * v[0] + (goal[2] - at[2]) * v[1],
+                        Reverse(*i),
+                    )
+                })
+                .unwrap()
+                .0 as u8
+        };
         f.leaders.push_back(Tip {
             id: start,
             bearing,
@@ -720,7 +807,7 @@ impl Network {
                 && self.turn.is_multiple_of(u32::from(f.tuning.fork_interval))
                 && self.turn != 0)
         {
-            self.restart();
+            self.restart(ground.world);
         }
         self.bud(limit);
         let f = self.field.as_ref().unwrap();

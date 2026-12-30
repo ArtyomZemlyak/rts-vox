@@ -399,3 +399,101 @@ fn mycelium_long_forked_side_branches_cover_unfed_ground() {
     );
     restore(&n);
 }
+
+// Three physically grown arms. The two positive-X tips share a sector,
+// while the opposing one is the sole sensor on its side of the field.
+fn three_arms(w: &World) -> (Network, [Id; 3]) {
+    let mut n = network();
+    let ground = Surface::new(w, None, &n);
+    let tips = [[1, 0], [1, 1], [-1, 0]].map(|[dx, dz]| {
+        for step in 1..=20 {
+            let at = [ROOT[0] + dx * step, ROOT[1], ROOT[2] + dz * step];
+            assert!(ground.supported(at));
+            n.append(ground, at, n.nodes.len() as Id);
+        }
+        (n.nodes.len() - 1) as Id
+    });
+    n.cfg.max_nodes = n.nodes.len() as u32;
+    n.cfg.growth_budget = 3;
+    let leaders = &mut n.field.as_mut().unwrap().leaders;
+    leaders.truncate(tips.len());
+    for (t, &id) in leaders.iter_mut().zip(tips.iter()) {
+        t.id = id;
+    }
+    n.restore_tips();
+    (n, tips)
+}
+
+#[test]
+fn mycelium_pressure_keeps_the_lone_distant_sensor_across_queue_rotations() {
+    let w = world(&[]);
+    let (base, tips) = three_arms(&w);
+    for rotation in 0..tips.len() {
+        let mut n = base.clone();
+        n.field.as_mut().unwrap().leaders.rotate_left(rotation);
+        n.retire(&[], &[]);
+        n.restore_tips();
+        assert!(n.nodes[tips[2] as usize].front);
+        assert!(tips[..2].iter().any(|&id| !n.nodes[id as usize].front));
+        assert!(n.nodes.iter().all(|q| !q.live || q.connected));
+        restore(&n);
+    }
+}
+
+#[test]
+fn mycelium_pressure_retracts_multiple_idle_ends_before_their_stems() {
+    let w = world(&[]);
+    let (mut n, tips) = three_arms(&w);
+    n.field.as_mut().unwrap().leaders.clear();
+    for node in &mut n.nodes[1..=tips[0] as usize] {
+        node.idle = 8;
+    }
+    n.retire(&[], &[]);
+    n.restore_tips();
+    for id in tips {
+        assert!(!n.nodes[id as usize].live);
+        assert!(n.nodes[id as usize - 1].connected);
+    }
+    assert_eq!(n.nodes.iter().filter(|q| !q.live).count(), 3);
+    restore(&n);
+}
+
+#[test]
+fn mycelium_edge_restart_and_reused_slots_replay_from_myc3() {
+    let w = world(&[]);
+    let mut n = Network::foraging(
+        [5, 4, 7],
+        Config {
+            max_nodes: 192,
+            growth_budget: 12,
+            ..network().config()
+        },
+        80,
+    )
+    .unwrap();
+    for _ in 0..48 {
+        n.grow(&w, &[]);
+    }
+    assert_eq!(n.nodes.len(), n.cfg.max_nodes as usize);
+    assert_eq!(&saved(&n)[..4], b"MYC3");
+    let mut twin = restore(&n);
+    let sweep = n.field.as_ref().unwrap().sweep;
+    let mut replaced = 0;
+    for _ in 0..96 {
+        let old: Vec<_> = n.nodes.iter().map(|q| q.at).collect();
+        n.grow(&w, &[]);
+        twin.grow(&w, &[]);
+        assert_eq!(n, twin);
+        for (i, q) in n.nodes.iter().enumerate().skip(1) {
+            if q.live {
+                assert!(q.scout && q.connected && q.strength == 1);
+                assert!(q.at[0] > 0 && q.at[2] > 0);
+                assert!(adjacent(q.at, n.nodes[q.parent.unwrap() as usize].at));
+                replaced += usize::from(old[i] != q.at);
+            }
+        }
+    }
+    assert!(replaced >= n.nodes.len());
+    assert!(n.field.as_ref().unwrap().sweep > sweep);
+    restore(&n);
+}
