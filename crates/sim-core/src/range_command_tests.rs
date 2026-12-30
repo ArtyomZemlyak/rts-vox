@@ -4,7 +4,7 @@ use super::*;
 #[path = "range_command_runtime_tests.rs"]
 mod runtime_tests;
 
-pub(super) fn arena(kind: RangeUnitKind) -> BlastRange {
+fn arena_layout(kind: RangeUnitKind) -> RangeLayout {
     let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
     layout.battle = true;
     layout.size = [640, 192, 640];
@@ -21,23 +21,75 @@ pub(super) fn arena(kind: RangeUnitKind) -> BlastRange {
             allied,
         })
         .to_vec();
-    // Large logistics/factory templates no longer fit the old 64 m arena.
-    let oversized = layout.units.iter().any(|def| {
-        let (lo, hi) = RangeUnit::of_kind(def.kind, def.at).bounds();
-        (0..3).any(|a| lo[a] < 1 || hi[a] >= layout.size[a] as i32 - 1)
+    // Both complete, oppositely facing models must fit the level part
+    // of the range. World bounds alone miss terrain and pair overlap.
+    let validator = crate::blast::placement::Validator;
+    let [(a, b), (c, d)] = [0, 1].map(|id| {
+        validator.runtime_bounds(kind, [0, 16, 0], layout.unit_yaw(id))
     });
-    if oversized {
-        layout.size = [4096, 2048, 4096];
-        layout.units[0].at = [1000, 16, 1600];
-        layout.units[1].at = [3000, 16, 1600];
-        layout.clear_max = [4032, 4032];
-    }
+    let x0 = 170.max(layout.clear_min[0] - a[0]);
+    let x1 = 450.max(x0 + b[0] - c[0] + 16);
+    let z = 336.max(layout.clear_min[1] - a[2].min(c[2]));
+    layout.units[0].at = [x0, 16, z];
+    layout.units[1].at = [x1, 16, z];
+    let grid = |n: i32| (n as u32).next_multiple_of(16);
+    let top = RangeUnit::of_kind(kind, [0, 16, 0]).bounds().1[1];
+    layout.clear_max[0] = layout.clear_max[0].max(x1 + d[0] + 1);
+    layout.clear_max[1] = layout.clear_max[1].max(z + b[2].max(d[2]) + 1);
+    layout.size = [
+        grid(layout.clear_max[0] + 40),
+        grid(192.max(top.max(b[1]).max(d[1]) + 2)),
+        grid(layout.clear_max[1] + 40),
+    ];
+    layout
+}
+
+pub(super) fn arena(kind: RangeUnitKind) -> BlastRange {
+    build_arena(arena_layout(kind))
+}
+
+// Create the actual initial state before allocation, so a restored worker
+// sees exactly the same spawn, support and heading as the reference.
+pub(super) fn approach_arena(kind: RangeUnitKind, x: i32) -> BlastRange {
+    let mut layout = arena_layout(kind);
+    layout.units[0].at[0] = x;
+    build_arena(layout)
+}
+
+fn build_arena(layout: RangeLayout) -> BlastRange {
+    let kind = layout.units[0].kind;
     BlastRange::with_layout(
         ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap(),
         layout,
     )
-    .unwrap()
+    .unwrap_or_else(|err| panic!("arena for {kind:?}: {err}"))
 }
+
+#[test]
+fn command_arena_clears_both_factory_footprints_and_keeps_tank_coordinates() {
+    let tank = arena_layout(RangeUnitKind::Tank);
+    assert_eq!(tank.size, [640, 192, 640]);
+    assert_eq!(tank.units[0].at, [170, 16, 336]);
+    assert_eq!(tank.units[1].at, [450, 16, 336]);
+    let validator = crate::blast::placement::Validator;
+    for kind in [
+        RangeUnitKind::KilFactoryT1,
+        RangeUnitKind::KilFactoryT2,
+        RangeUnitKind::KilFactoryT3,
+        RangeUnitKind::KilFactoryT4,
+        RangeUnitKind::GrebenStorage,
+    ] {
+        let map = arena_layout(kind);
+        let [(a, b), (c, d)] = [0, 1].map(|id| {
+            validator.runtime_bounds(kind, map.units[id].at, map.unit_yaw(id))
+        });
+        assert!(a[0] >= map.clear_min[0] && d[0] < map.clear_max[0], "{kind:?}");
+        assert!(b[0] < c[0], "{kind:?}");
+        assert!(!map.allow_overlap);
+        validator.validate(&map).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
+    }
+}
+
 pub(super) fn order(actor: usize, order: Order, destination: Option<[i32; 2]>) -> Command {
     Command::Order {
         actor,

@@ -173,10 +173,13 @@ fn pilot_tracking_without_fire_does_not_shoot_and_out_of_range_never_pursues() {
         }
         assert_eq!(sim.battle.actors[0].fired, 0, "{kind:?}");
         assert!(sim.units[0].motion.destination.is_none());
+        // Keep the same inset from the opposite corner even when a
+        // larger model required a wider or taller command arena.
+        let [width, height, depth] = sim.size().map(|n| n as i32);
         let far = Order::Pilot {
             throttle: 0,
             turn: 0,
-            aim: [639, 190, 639],
+            aim: [width - 1, height - 2, depth - 1],
             fire: true,
         };
         assert!(
@@ -245,25 +248,34 @@ fn pilot_live_fire_and_aim_updates_keep_charge_then_release_cancels_it() {
 
 #[test]
 fn pilot_workers_match_through_turning_reversing_and_fresh_wall_contact() {
-    let mut a = arena(RangeUnitKind::Tank);
+    // Stock tracks now accelerate nine times as fast and can cover
+    // 60 dm in ten ticks. Leave the full hull a clear approach instead
+    // of materialising the wall behind or inside it.
+    let mut a = command_tests::approach_arena(RangeUnitKind::Tank, 100);
     a.start_free_control().unwrap();
     let mut b = BlastRange::restore(a.config, &a.snapshot()).unwrap();
     a.set_physics_workers(1);
     b.set_physics_workers(4);
     a.set_navigation_workers(1);
     b.set_navigation_workers(4);
+    let mut blocked_at = None;
+    let mut reversed = false;
+    let mut steered = false;
     for tick in 0..150 {
         if tick == 10 {
             for sim in [&mut a, &mut b] {
+                let tank = &sim.units[0];
+                assert!(tank.motion.pos[0] > Fx::from_int(100));
+                assert!(tank.bounds().1[0] < 212, "wall already inside tank at {:?}", tank.motion.pos);
+                assert!(!sim.world.solid(212, 16, 336));
+                // One in-tick transfer batch. A private world.flush() here
+                // would bypass publication of the modified navigation columns.
                 for x in 212..216 {
                     for y in 16..56 {
                         for z in 290..380 {
-                            sim.world.queue_edit(voxel::Edit::put(x, y, z, 2));
+                            sim.world.queue_transfer(voxel::Edit::put(x, y, z, 2));
                         }
                     }
-                }
-                while sim.world.queued() > 0 {
-                    sim.world.flush();
                 }
             }
         }
@@ -281,11 +293,78 @@ fn pilot_workers_match_through_turning_reversing_and_fresh_wall_contact() {
         a.step();
         b.step();
         same(&a, &b);
-        if (30..90).contains(&tick) {
-            assert!(a.units[0].motion.pos[0] < Fx::from_int(212));
+        let motion = &a.units[0].motion;
+        if (10..90).contains(&tick) {
+            for sim in [&a, &b] {
+                assert!(sim.world.solid(212, 16, 336) && sim.world.solid(215, 55, 336));
+            }
+            assert!(motion.pos[0] < Fx::from_int(212), "crossed wall at {tick}");
+            if motion.blocked {
+                blocked_at = Some(motion.pos[0]);
+            }
+        } else if tick >= 90 {
+            let stop = blocked_at.expect("tank never reached a blocking contact");
+            reversed |= motion.pos[0] < stop.sub(Fx::ONE);
+            steered |= tick >= 110 && motion.drive.head != 0;
         }
     }
+    assert!(reversed && steered, "failed to reverse and steer away after contact");
     assert!(a.units[0].motion.destination.is_none());
+}
+
+// The catalogue test above exercises each standalone authored chassis.
+// A deployed consist is rail-bound and must use its own drive instead.
+#[test]
+fn pilot_bound_rolling_stock_waits_for_dispatch_then_replays_on_the_track() {
+    use commands::Command;
+    use RangeUnitKind::{RailBorer, RailDeck, RailLoco, RailWagon};
+
+    let mut sim = crate::blast::rail_tests::flat_rail_range([1472, 128, 640], vec![], vec![]);
+    let edge = sim
+        .add_prebuilt_rail_for_test(&[[100, 16, 336], [1340, 16, 336]], 1, true)
+        .unwrap();
+    let kinds = [RailLoco, RailWagon, RailDeck, RailBorer];
+    assert_eq!(RangeUnitKind::ALL.into_iter().filter(|k| k.rail_car()).count(), kinds.len());
+    let train = sim
+        .spawn_rail_train_at(true, 1, edge, Fx::from_int(700), 1, &kinds.map(|k| (k, 1, 2)))
+        .unwrap();
+    let slots: Vec<_> = sim.rails.as_ref().unwrap().trains[usize::from(train)]
+        .as_ref().unwrap().cars.iter().map(|c| c.unit_id).collect();
+    assert_eq!(slots.len(), kinds.len());
+    let mut starts = vec![];
+    for (&id, kind) in slots.iter().zip(kinds) {
+        assert_eq!(sim.units[id].kind, kind);
+        assert!(sim.is_rail_bound(id));
+        starts.push(sim.units[id].motion.pos);
+        assert!(sim.execute_command(order(id, pilot(1, 1, false), None)).accepted(), "{kind:?}");
+    }
+    for _ in 0..4 {
+        sim.step();
+        for (&id, start) in slots.iter().zip(&starts) {
+            assert_eq!(sim.units[id].motion.pos[0], start[0], "pilot bypassed rail drive");
+            assert_eq!(sim.units[id].motion.pos[2], start[2]);
+        }
+    }
+    assert!(sim.execute_command(Command::DispatchTrain {
+        train,
+        target_edge: edge,
+        target_s: 1080,
+    }).accepted());
+    for _ in 0..24 {
+        sim.step();
+    }
+    let mut copy = BlastRange::restore(sim.config, &sim.snapshot()).expect("moving train");
+    for _ in 0..12 {
+        sim.step();
+        copy.step();
+        same(&sim, &copy);
+    }
+    for (&id, start) in slots.iter().zip(&starts) {
+        let unit = &sim.units[id];
+        assert!(sim.is_rail_bound(id) && copy.is_rail_bound(id));
+        assert!(unit.motion.pos[0] > start[0].add(Fx::ONE), "{:?} did not travel", unit.kind);
+        assert_eq!(unit.motion.pos[2], start[2], "{:?} left the straight track", unit.kind);
+    }
 }
 
 #[test]
