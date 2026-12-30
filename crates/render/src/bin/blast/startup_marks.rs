@@ -1,5 +1,8 @@
 //! Bounded, opt-in landmarks. Never request a pipeline or delay a frame.
 use super::*;
+
+#[path = "startup_marks/pipelines.rs"]
+mod pipelines;
 use bevy::ecs::schedule::common_conditions::run_once;
 use bevy::render::render_resource::PipelineCache;
 use bevy::render::renderer::{RenderGraph, RenderGraphSystems};
@@ -67,13 +70,25 @@ pub(super) fn install(app: &mut App, boot: StartupClock) {
             },
         );
 
+    let sync = app.get_added_plugins::<bevy::render::RenderPlugin>()
+        .first().map(|plugin| plugin.synchronous_pipeline_compilation);
     let Some(render) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
+    render.init_resource::<pipelines::Probe>();
+    render.add_systems(bevy::render::RenderStartup, pipelines::device_info(sync));
     let stamp = move |label: &'static str| {
         move |mut round: Local<u16>| {
             if sample(&mut round) {
                 boot.record(&format!("render-{}-{label}", *round));
+            }
+        }
+    };
+    let measured = move |label: &'static str| {
+        move |mut round: Local<u16>, cache: Res<PipelineCache>, mut probe: ResMut<pipelines::Probe>| {
+            if sample(&mut round) {
+                boot.record(&format!("render-{}-{label}", *round));
+                probe.mark(*round, label, &cache);
             }
         }
     };
@@ -82,8 +97,8 @@ pub(super) fn install(app: &mut App, boot: StartupClock) {
         (
             stamp("begin").before(RenderSystems::ExtractCommands),
             stamp("assets").after(RenderSystems::PrepareAssets).before(RenderSystems::PrepareMeshes),
-            stamp("specialized").after(RenderSystems::Specialize).before(RenderSystems::PrepareViews),
-            stamp("prepared").after(RenderSystems::Prepare).before(RenderSystems::Render),
+            measured("specialized").after(RenderSystems::Specialize).before(RenderSystems::PrepareViews),
+            measured("prepared").after(RenderSystems::Prepare).before(RenderSystems::Render),
             stamp("end").after(RenderSystems::PostCleanup),
         ),
     );
@@ -92,7 +107,7 @@ pub(super) fn install(app: &mut App, boot: StartupClock) {
     // includes scheduler overhead. It is not a GPU timer.
     render.add_systems(
         RenderGraph,
-        (move |mut round: Local<u16>, cache: Res<PipelineCache>| {
+        (move |mut round: Local<u16>, cache: Res<PipelineCache>, mut probe: ResMut<pipelines::Probe>| {
             if sample(&mut round) {
                 boot.record(&format!(
                     "render-{}-graph pipelines={} waiting={}",
@@ -100,6 +115,7 @@ pub(super) fn install(app: &mut App, boot: StartupClock) {
                     cache.pipelines().count(),
                     cache.waiting_pipelines().count()
                 ));
+                probe.mark(*round, "graph", &cache);
             }
         })
         .before(RenderGraphSystems::Begin),
