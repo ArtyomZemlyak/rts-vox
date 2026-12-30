@@ -1066,6 +1066,87 @@ impl Network {
 
     /// Accumulate the transverse error instead of snapping the instantaneous
     /// heading to an axis. Clamp after obstacles to avoid a long forced turn.
+    // A mature leader can spend its remaining life sliding along a wall.
+    // Only steer after a straight run of unpaid cells with saturated lateral
+    // error. No geometry is inserted here. sense() must still pay for and
+    // validate the next step against the current world and vacancies.
+    fn leave_wall(&self, ground: Surface<'_>, tip: &mut Tip) {
+        if tip.depth != 0
+            || tip.error.unsigned_abs() != 64
+            || self.nodes.len() != self.cfg.max_nodes as usize
+            || ground.focus.is_some()
+        {
+            return;
+        }
+        let g = self.field.as_ref().unwrap().tuning;
+        if tip.age < g.frond || !tip.age.is_multiple_of(g.fork_interval) {
+            return;
+        }
+        let mut n = &self.nodes[tip.id as usize];
+        let at = n.at;
+        let Some(parent) = n.parent else { return };
+        let from = self.nodes[parent as usize].at;
+        let (dx, dz) = (at[0] - from[0], at[2] - from[2]);
+        let axis: i32 = match (dx, dz) {
+            (1, 0) => 0,
+            (0, 1) => 6,
+            (-1, 0) => 12,
+            (0, -1) => 18,
+            _ => return,
+        };
+        // Stop at a live carrier or a change of direction. No history
+        // state is added to the codec, and revisiting this costs eight IDs.
+        for _ in 0..8 {
+            if !n.scout || !n.connected || n.source {
+                return;
+            }
+            let Some(id) = n.parent else { return };
+            let p = &self.nodes[id as usize];
+            if p.at != [n.at[0] - dx, n.at[1], n.at[2] - dz] {
+                return;
+            }
+            n = p;
+        }
+        // Residual = dx*heading_z - dz*heading_x. Its sign identifies
+        // the obstructed side. An occupied but walkable cell is not a wall.
+        let sign = i32::from(tip.error.signum());
+        let (sx, sz) = (dz * sign, -dx * sign);
+        let [x, y, z] = at;
+        if [0, -1, 1].into_iter().any(|dy| {
+            let p = [x - sx, y + dy, z - sz];
+            ground.supported(p) && ground.clear(at, p)
+        }) {
+            return;
+        }
+        let out = [x + dx + sx, y, z + dz + sz];
+        if !ground.supported(out)
+            || !ground.clear(at, out)
+            || self.index.get(&out).is_some_and(|&i| self.nodes[i as usize].live)
+        {
+            return;
+        }
+        // Preserve the tip's phase and age. Choose the new bearing after
+        // accounting for its sway, keeping some forward travel. The search
+        // compares integer headings only, never four more terrain samples.
+        let mut best = None;
+        for change in [2, 3, 4, 5] {
+            let bearing = (axis - sign * change).rem_euclid(i32::from(BEARINGS)) as u8;
+            let candidate = Tip { bearing, error: 0, ..*tip };
+            let [u, v] = candidate.heading(self.root(), at, g);
+            let ahead = u * dx + v * dz;
+            let away = u * sx + v * sz;
+            if ahead < 16 || away < 32 {
+                continue;
+            }
+            let rank = ((ahead - 64).pow(2) + (away - 48).pow(2), change, bearing);
+            best = Some(best.map_or(rank, |old| rank.min(old)));
+        }
+        if let Some((_, _, bearing)) = best {
+            tip.bearing = bearing;
+            tip.error = 0;
+        }
+    }
+
     fn sense(&self, ground: Surface<'_>, tip: Tip, slots: &Vacancies) -> Option<(Cell, i16)> {
         let at = self.nodes[tip.id as usize].at;
         let heading = tip.heading(self.root(), at, self.field.as_ref().unwrap().tuning);
@@ -1229,6 +1310,7 @@ impl Network {
             if tip.age >= tip.span {
                 continue;
             }
+            self.leave_wall(ground, &mut tip);
             let f = self.field.as_mut().unwrap();
             f.sprout(&mut tip, limit, spread);
             if tip.depth == 0 {

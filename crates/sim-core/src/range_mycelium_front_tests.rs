@@ -238,3 +238,80 @@ fn mycelium_front_blocked_packet_yields_until_the_next_real_repair() {
     assert!(n.field.as_ref().unwrap().graft.is_none());
     assert_eq!(n.packets[0].amount, 420);
 }
+
+#[test]
+fn mycelium_front_wall_escape_steers_only_a_stalled_unpaid_leader() {
+    struct Edge(bool, bool);
+    impl Generator for Edge {
+        fn material(&self, _: u32, y: u32, z: u32) -> u16 {
+            if y < 4 || (y < 8 && ((self.0 && z < 128) || (self.1 && z > 128))) {
+                2
+            } else {
+                0
+            }
+        }
+    }
+    let wall = World::new(256, 32, 256, 256, Box::new(Edge(true, false)));
+    let plain = World::new(256, 32, 256, 256, Box::new(Edge(false, false)));
+    let slot = World::new(256, 32, 256, 256, Box::new(Edge(true, true)));
+    let mut net = Network::foraging(
+        ROOT,
+        Config {
+            max_nodes: 65,
+            growth_budget: 24,
+            search_budget: 384,
+            packet_limit: 8,
+            hops_per_tick: 4,
+            reinforcement: 96,
+            decay: 1,
+        },
+        124,
+    )
+    .unwrap();
+    let surface = Surface::new(&wall, None, &net);
+    for i in 1..=64 {
+        net.append(surface, [128 + i, 4, 128], i as Id);
+    }
+    let field = net.field.as_ref().unwrap();
+    let age = field.tuning.frond.div_ceil(field.tuning.fork_interval) * field.tuning.fork_interval;
+    let tip = Tip {
+        id: 64, depth: 0, age, error: -64, bearing: 21, phase: 0,
+        ..field.leaders[0]
+    };
+    for w in [&plain, &slot] {
+        let mut stopped = tip;
+        net.leave_wall(Surface::new(w, None, &net), &mut stopped);
+        assert_eq!(stopped, tip);
+    }
+    let mut guided = surface;
+    guided.focus = Some([196, 128]);
+    for (s, mut before) in [
+        (guided, tip),
+        (surface, Tip { depth: 1, ..tip }),
+        (surface, Tip { error: -63, ..tip }),
+        (surface, Tip { error: 64, ..tip }),
+    ] {
+        let old = before;
+        net.leave_wall(s, &mut before);
+        assert_eq!(old, before);
+    }
+    let mut turned = tip;
+    net.leave_wall(surface, &mut turned);
+    assert_eq!(turned.error, 0);
+    assert_eq!(turned.age, tip.age);
+    assert_eq!(turned.phase, tip.phase);
+    let slots = Vacancies::for_pass(&net);
+    let (q, _) = net.sense(surface, turned, &slots).unwrap();
+    assert!(q[2] > 128 && q[0] >= 192);
+    assert!(surface.supported(q) && surface.clear(net.nodes[64].at, q));
+    assert_eq!(net.nodes.len(), 65);
+    net.nodes[60].scout = false;
+    let mut paid = tip;
+    net.leave_wall(surface, &mut paid);
+    assert_eq!(paid, tip);
+    net.nodes[60].scout = true;
+    net.cfg.max_nodes += 1;
+    let mut young = tip;
+    net.leave_wall(surface, &mut young);
+    assert_eq!(young, tip);
+}
