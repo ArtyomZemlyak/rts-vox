@@ -234,6 +234,7 @@ mod tests {
         let mut map =
             RangeLayout::from_ron(include_str!("../../../data/range-mycelium-branches.ron"))
                 .unwrap();
+        map.ore_lenses = None;
         let stock = map.to_ron().unwrap();
         assert!(!stock.contains("ore_lenses"));
         let b = map.blocks[0].clone();

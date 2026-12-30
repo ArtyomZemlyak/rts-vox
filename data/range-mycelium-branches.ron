@@ -47,7 +47,7 @@
     )),
     colony:Some((
         root:(640,48,512), reach:760, allied:true,
-        max_nodes:8192, search_budget:1536, growth_budget:48,
+        max_nodes:16384, search_budget:1536, growth_budget:72,
         packet_limit:160, hops_per_tick:8, reinforcement:96, decay:1,
         attack:Off, step_ticks:2, seize_ticks:24,
     )),
@@ -56,6 +56,7 @@
         (kind:Tank, allied:false, at:(1152,48,884)),
     ],
     unit_yaws:[0,2],
+    ore_lenses:Some((seed:39101,retention:70)),
     blocks:[
         (min:(721,47,512),  max:(762,48,537),  material:17),
         (min:(108,47,322),  max:(134,48,356),  material:18),

@@ -6,16 +6,17 @@
     battle:true, endless_battle:false, idle_enemies:false,
     auto_attack_range:"acquisition", airburst_on_target:false,
     gun_point:true, gun:(956,140,900), target:(1090,112,790),
-    clear_min:(48,48), clear_max:(2384,1488),
+    clear_min:(472,573), clear_max:(2416,989),
+    rooted_colony:true,
     colony:Some((
         root:(928,112,792), reach:752, allied:true,
-        max_nodes:8192, search_budget:1152, growth_budget:48,
+        max_nodes:16384, search_budget:1152, growth_budget:48,
         packet_limit:128, hops_per_tick:8, reinforcement:96, decay:1,
         attack:Seize, step_ticks:3, seize_ticks:36,
     )),
     units:[
         // The living holdfast and its captured machines.
-        (kind:Base,          allied:true,  at:(852,112,790)),
+        (kind:Base,          allied:true,  at:(882,112,790)),
         (kind:Tank,          allied:true,  at:(714,112,483), weapon:Some(Kinetic)),
         (kind:Tank,          allied:true,  at:(680,112,1015), weapon:Some(Kinetic)),
         (kind:TurretT1,      allied:true,  at:(594,112,735)),
@@ -38,6 +39,8 @@
         origin:(192,512), cell:64, size:(6,8),
         packed:"07000700070007000700070007000780082007b007300700070008900a10096007a0070007000a100ad008e007400700070009b00b80091007d007000700085009a008a0076007000700077007e007a007300700070007000700070007000700",
     )),
+    rockbed:Some((seed:4101)),
+    ore_lenses:Some((seed:39101,retention:70)),
     mounds:[
         // Uplift at the west end. The middle bench remains open.
         (min:(0,112,112),    max:(602,297,632)),
@@ -62,17 +65,17 @@
     rock_mounds:[0,2,3,5,7,8,9,10,12,14,15],
     scattered_forest:true,
     forest_regions:Some([
-        (min:(36,223),    max:(458,599),  density:75,fade_at_edge:true,tree_height:Some((30,59))),
-        (min:(284,49),    max:(914,300),  density:62,fade_at_edge:true,tree_height:Some((24,55))),
-        (min:(36,525),    max:(368,1253), density:58,fade_at_edge:true,tree_height:Some((25,65))),
-        (min:(141,1011),  max:(499,1472), density:64,fade_at_edge:true,tree_height:Some((34,68))),
-        (min:(397,1263),  max:(1016,1498),density:66,fade_at_edge:true,tree_height:Some((29,52))),
-        (min:(1001,438),  max:(1177,568), density:33,fade_at_edge:true,tree_height:Some((18,36))),
-        (min:(1223,1030), max:(1430,1163),density:41,fade_at_edge:true,tree_height:Some((18,33))),
-        (min:(978,45),    max:(1408,212), density:71,fade_at_edge:true,tree_height:Some((29,56))),
-        (min:(1383,34),   max:(1827,206), density:51,fade_at_edge:true,tree_height:Some((23,43))),
-        (min:(1027,1356), max:(1533,1512),density:62,fade_at_edge:true,tree_height:Some((28,55))),
-        (min:(2294,298),  max:(2416,714), density:51,fade_at_edge:true,tree_height:Some((27,52))),
+        (min:(36,223),    max:(458,599),  density:75,fade_at_edge:true,tree_height:Some((30,59)),habitat:"000000000000f0ff0000000000000000000000f0000000000000000000f00000000000ffff000000000ff0f0ffffff000000f000ffff0000000000000f0f000000fff000000000000f0ff0f00ff000000000000fffff0000000f00ff00f000000000000f00000000000f00000000000000000f0000000000"),
+        (min:(284,49),    max:(914,300),  density:62,fade_at_edge:true,tree_height:Some((24,55)),habitat:"000000000000000000000000000000000000f0000000000000f0f00f00000f0f000000000000000f00f0ff0f0000000ff0000f0000f00000000000fffffff00f0ff0ff0000000f0ff000ff00ff0ff00f000000000ffff0ff00000000000000000f0f00f000000000f000000000000000000000"),
+        (min:(36,525),    max:(368,1253), density:58,fade_at_edge:true,tree_height:Some((25,65)),habitat:"000f00ff00f000000000f00000000f00000000000000f0000000000f000000000000000000000000000f0f00000000f00f0000000000000ff0000000000ff0f000000f0f000000000ff00ffff0f0f00fffff000f000000ffff0f00000f000f00000000000fff000000f00000f0000f0f00f0f000000f0f000000000000f00f0000000000f000000f000000000000f000000f0f00000000000f0f00f00000000000fff0000000f0ffff00000f0fff0ff"),
+        (min:(141,1011),  max:(499,1472), density:64,fade_at_edge:true,tree_height:Some((34,68)),habitat:"000000000000000f0000000000f000000f0f0000000000f000000f0f00000000000f0f00f00000000000fff0000000f0fffff0000f0fff0ff000000000f0fff000f00f0f0f0f000000f00f00000f00000000000000000f000f0f0f00000ff00000000000000000000000000000000"),
+        (min:(397,1263),  max:(1016,1498),density:66,fade_at_edge:true,tree_height:Some((29,52)),habitat:"f00000000000f0000000000f00000f0ff0ff0000000000000ff0000ff0ff00f0f0000000000f000ffff0fff000000f0f0ff00ffff0f0ff00f00000000f0fff0fff00000000000000f000f00f00000000000000000000000f00000000000000000f0000000000000"),
+        (min:(1001,438),  max:(1177,568), density:86,fade_at_edge:true,tree_height:Some((28,48)),habitat:"0000000000000000000fff000000f0000000000000000000"),
+        (min:(1223,1030), max:(1430,1163),density:70,fade_at_edge:true,tree_height:Some((27,44)),habitat:"000000000000000f0000000f000000000000000ff0000000000000"),
+        (min:(978,45),    max:(1408,212), density:71,fade_at_edge:true,tree_height:Some((29,56)),habitat:"000000000000000000000000000000000000000000fff00f00000000ff0000ff0000000000000000000000000000000000000000000000000000000"),
+        (min:(1383,34),   max:(1827,206), density:51,fade_at_edge:true,tree_height:Some((23,43)),habitat:"0000000000f00000000000f00000000000000000000000000000000000000f00000000f0f0fff000000000000000000000000000000000000000000"),
+        (min:(1027,1356), max:(1533,1512),density:62,fade_at_edge:true,tree_height:Some((28,55)),habitat:"000000000000000000000000000000000000000000000000000000f0000000fff0fff00ff000000000000f0000f00000000000000000000000"),
+        (min:(2294,298),  max:(2416,714), density:51,fade_at_edge:true,tree_height:Some((27,52)),habitat:"00000000000000000000000000000000000000000000000000000000f0000000000000f00000f0000000000000000000"),
     ]),
     blocks:[
         // The nearest three faces lead in separate directions. The broken
