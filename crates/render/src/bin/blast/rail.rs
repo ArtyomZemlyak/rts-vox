@@ -311,15 +311,32 @@ fn unmount_shortcut(ctrl: bool, alt: bool, catalog_open: bool) -> bool {
     !ctrl && (alt || !catalog_open)
 }
 
-fn ground_order(panel: Option<&panel::Panel>) -> bool {
+pub(super) fn ground_order(panel: Option<&panel::Panel>) -> bool {
     panel.is_some_and(|p| p.ground_move || p.ground_fire || p.ground_patrol || p.electric_support_target)
 }
 
-fn placing_mining_tool(
+pub(super) fn placing_mining_tool(
     mining: Option<&mining_regions::ToolState>,
     geo: Option<&geo_scan::GeoScanState>,
 ) -> bool {
     mining.is_some_and(|m| m.active_tool) || geo.is_some_and(|g| g.placing_beacon)
+}
+
+fn match_finished(phase: sim_core::blast::battle::Phase) -> bool {
+    use sim_core::blast::battle::Phase;
+    matches!(phase, Phase::Victory | Phase::Defeat | Phase::Draw)
+}
+
+// The rail sheet and its input must yield together. Keep a draft intact
+// behind an open drawer or settings panel, with no hidden Enter/J actions.
+fn controls_blocked(
+    phase: sim_core::blast::battle::Phase,
+    panel: Option<&panel::Panel>,
+    settings: Option<&knobs::Overrides>,
+) -> bool {
+    match_finished(phase)
+        || panel.is_some_and(|p| p.drawer != 0)
+        || settings.is_some_and(|k| k.open || k.editing.is_some())
 }
 
 /// Run after the other input handlers so a new ground command, quarry, beacon
@@ -332,6 +349,7 @@ fn reset_rail_planner_when_inactive(
     mut commands: Commands,
     mut planner: ResMut<RailPlanner>,
     state: Res<RailRenderState>,
+    scene: Option<Res<Scene>>,
     menu: Option<Res<frontend::Menu>>,
     lab: Option<Res<laboratory::Laboratory>>,
     pilot: Option<Res<pilot::Pilot>>,
@@ -347,7 +365,8 @@ fn reset_rail_planner_when_inactive(
     let blocked = menu.is_some_and(|m| m.shown())
         || lab.is_some_and(|l| l.active())
         || pilot.is_some_and(|p| p.active())
-        || edit.is_some_and(|e| e.editing)
+        || scene.is_some_and(|s| match_finished(s.sim.battle.phase) || s.sim.expedition().is_some())
+        || edit.is_some_and(|e| e.editing || e.pending.is_some())
         || catalog.is_some_and(|c| c.placing())
         || ground_order(panel.as_deref())
         || placing_mining_tool(mining.as_deref(), geo.as_deref());
@@ -1742,7 +1761,8 @@ fn handle_rail_planner_input(
     }
     if lab.is_some_and(|l| l.active())
         || pilot.is_some_and(|p| p.active())
-        || knobs.is_some_and(|k| k.editing.is_some())
+        || controls_blocked(scene.sim.battle.phase, panel.as_deref(), knobs.as_deref())
+        || edit.pending.is_some()
         || edit.editing
     {
         return;

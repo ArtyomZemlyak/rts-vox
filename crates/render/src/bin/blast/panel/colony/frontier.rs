@@ -12,7 +12,8 @@ const SCORE: f32 = 20.;
 const TRACK: f32 = 2.;
 const SUMMARY: f32 = HEADER + 2. * (SCORE + TRACK) + 4.;
 const NOTE: f32 = 18.;
-const FULL: f32 = SUMMARY + 3. * NOTE + 8.;
+const WITH_GOAL: f32 = SUMMARY + NOTE + 8.;
+const FULL: f32 = WITH_GOAL + 2. * NOTE;
 const GAP: f32 = 8.;
 
 pub(super) fn own_colony(rules: Contest) -> bool {
@@ -137,12 +138,15 @@ impl Frame {
         }
         match self.rules.rival {
             Faction::Mycelium => "Добудьте квоту или уничтожьте базу",
-            _ if own_colony(self.rules) => "Квота у корня или гибель командира врага",
+            _ if own_colony(self.rules) => "Доставьте квоту или уничтожьте командира",
             _ => "Выполните квоту или уничтожьте командира",
         }
     }
 
     fn hint(self) -> String {
+        if self.outcome.is_some() {
+            return format!("Доля квоты   ·   Вы {}   ·   Враг {}", self.share(0), self.share(1));
+        }
         match self.rules.player {
             Faction::Terrans | Faction::Cybers => {
                 let industry = self.rules.industry(true).unwrap();
@@ -160,6 +164,7 @@ impl Frame {
 #[derive(Component)]
 enum Part {
     Card,
+    Goal,
     Notes,
     Bar(usize),
 }
@@ -294,7 +299,7 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, base: &TextFont, da
                 });
             }
             p.spawn((
-                Part::Notes,
+                Part::Goal,
                 Node {
                     margin: UiRect::top(px(6)),
                     flex_direction: FlexDirection::Column,
@@ -304,9 +309,9 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, base: &TextFont, da
             .with_children(|p| {
                 p.spawn(horizontal(NOTE))
                     .with_children(|p| label(p, base, 14., Label::Goal));
-                p.spawn(horizontal(NOTE))
+                p.spawn((Part::Notes, horizontal(NOTE)))
                     .with_children(|p| label(p, base, 14., Label::Limit));
-                p.spawn(horizontal(NOTE))
+                p.spawn((Part::Notes, horizontal(NOTE)))
                     .with_children(|p| label(p, data, 14., Label::Hint));
             });
         });
@@ -327,7 +332,15 @@ fn layout(viewport: Vec2, top: f32, scanning: bool, colony: bool) -> Option<f32>
         return None;
     }
     let toggle = if colony { GAP + TITLE } else { 0. };
-    Some(if free >= FULL + toggle { FULL } else { SUMMARY })
+    // Give the objective priority over the
+    // faction hint and tiebreak details. Preserve the colony toggle.
+    Some(if free >= FULL + toggle {
+        FULL
+    } else if free >= WITH_GOAL + toggle {
+        WITH_GOAL
+    } else {
+        SUMMARY
+    })
 }
 
 impl Instrument<'_, '_> {
@@ -365,6 +378,7 @@ impl Instrument<'_, '_> {
                         node.height = px(height);
                     }
                 }
+                Part::Goal => display(&mut node, height >= WITH_GOAL),
                 Part::Notes => display(&mut node, height == FULL),
                 Part::Bar(i) if changed => {
                     let w = percent(frame.tenths(i) as f32 / 10.);
@@ -455,6 +469,7 @@ mod tests {
         let end = Frame::read(rules, p, true);
         assert_eq!(Label::Timer.content(end).0, "00:00");
         assert_eq!(end.title().0, "ПОБЕДА  ·  ВРЕМЯ");
+        assert!(end.hint().starts_with("Доля квоты"));
         p.rival.ore += 1;
         let loss = Frame::read(rules, p, false);
         assert_eq!(loss.title().0, "ПОРАЖЕНИЕ  ·  КВОТА");
@@ -462,6 +477,18 @@ mod tests {
         let draw = Frame::read(rules, p, false);
         assert_eq!(draw.share(0), "100%");
         assert_eq!(draw.title().0, "НИЧЬЯ  ·  КВОТА");
+    }
+
+    #[test]
+    fn frontier_keeps_the_objective_before_secondary_notes() {
+        for colony in [false, true] {
+            let reserved = if colony { GAP + TITLE } else { 0. };
+            let fit = |h| layout(Vec2::new(1280., 108. + 232. + h + reserved), 108., false, colony);
+            assert_eq!(fit(WITH_GOAL - 1.), Some(SUMMARY));
+            assert_eq!(fit(WITH_GOAL), Some(WITH_GOAL));
+            assert_eq!(fit(FULL - 1.), Some(WITH_GOAL));
+            assert_eq!(fit(FULL), Some(FULL));
+        }
     }
 
     #[test]

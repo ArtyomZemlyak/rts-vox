@@ -15,6 +15,47 @@ pub(crate) fn owned(layout: Option<&RangeLayout>, panel: &Panel, edit: &Workshop
         })
 }
 
+/// The catalogue being hidden does not mean its strip is free. Resolve
+/// passive content from this frame's input, before either island is drawn.
+/// Explicit rail planning and selection sheets have their own paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Idle {
+    Colony,
+    Track,
+    None,
+}
+
+pub(crate) fn idle(
+    layout: Option<&RangeLayout>,
+    phase: sim_core::blast::battle::Phase,
+    panel: Option<&Panel>,
+    edit: &Workshop,
+    mining: Option<&mining_regions::ToolState>,
+    geo: Option<&geo_scan::GeoScanState>,
+) -> Idle {
+    if phase != sim_core::blast::battle::Phase::Fighting
+        || !layout.is_some_and(|l| l.battle && l.expedition.is_none())
+        || edit.pending.is_some()
+        || edit.editing
+        || edit.controlled.is_some()
+        || !edit.selected_units.is_empty()
+        || panel.is_some_and(|p| p.drawer != 0)
+        || rail::ground_order(panel)
+        || rail::placing_mining_tool(mining, geo)
+        || mining.is_some_and(|m| m.selected_region.is_some())
+        || geo.is_some_and(|g| g.demo_active() || g.selected_beacon.is_some())
+    {
+        return Idle::None;
+    }
+    if panel.is_some_and(|p| owned(layout, p, edit)) {
+        Idle::Colony
+    } else if panel.is_some_and(|p| p.mission.is_some()) {
+        Idle::None
+    } else {
+        Idle::Track
+    }
+}
+
 #[derive(Component)]
 pub struct Dock;
 
@@ -261,6 +302,11 @@ pub fn refresh(
         Option<Res<knobs::Overrides>>,
         Option<Res<rail::RailPlanner>>,
     ),
+    (mining, geo, catalog): (
+        Option<Res<mining_regions::ToolState>>,
+        Option<Res<geo_scan::GeoScanState>>,
+        Option<Res<construction::Catalog>>,
+    ),
     windows: Query<&Window>,
     scale: Res<UiScale>,
     mut roots: Query<&mut Node, With<Dock>>,
@@ -283,8 +329,15 @@ pub fn refresh(
     let layout = scene.sim.layout.as_ref();
     let links = layout
         .filter(|_| {
-            owned(layout, &panel, &edit)
-                && edit.controlled.is_none()
+            idle(
+                layout,
+                scene.sim.battle.phase,
+                Some(&panel),
+                &edit,
+                mining.as_deref(),
+                geo.as_deref(),
+            ) == Idle::Colony
+                && !catalog.is_some_and(|c| c.placing() || c.rail_tab())
                 && !lab.is_some_and(|l| l.active())
                 && !pilot.is_some_and(|p| p.active())
                 && !menu.is_some_and(|m| m.shown())
@@ -409,6 +462,63 @@ mod tests {
         assert!(!owned(Some(&enemy), &panel, &edit));
         enemy.colony = None;
         assert!(!owned(Some(&enemy), &panel, &edit));
+    }
+
+    #[test]
+    fn colony_dock_idle_priority_covers_both_seats_and_map_tools() {
+        use modding::range_frontier::Contest;
+        use sim_core::blast::battle::Phase;
+        let mut panel = Panel::new(false, false);
+        panel.sandbox = false;
+        let mut edit = Workshop::new(None, false);
+        let mut map = probe();
+        let seed = map.colony.unwrap();
+        for player in Faction::ALL {
+            for rival in Faction::ALL {
+                if player == rival {
+                    continue;
+                }
+                // Only the HUD metadata is needed to choose the owner.
+                map.frontier = Some(Contest { player, rival, ..Contest::stock() });
+                map.colony = [player, rival].contains(&Faction::Mycelium).then_some(seed);
+                if let Some(c) = &mut map.colony {
+                    c.allied = player == Faction::Mycelium;
+                }
+                let expected = if player == Faction::Mycelium { Idle::Colony } else { Idle::Track };
+                assert_eq!(idle(Some(&map), Phase::Fighting, Some(&panel), &edit, None, None), expected);
+                for phase in [Phase::Setup, Phase::Victory, Phase::Defeat, Phase::Draw] {
+                    assert_eq!(idle(Some(&map), phase, Some(&panel), &edit, None, None), Idle::None);
+                }
+            }
+        }
+
+        let map = probe();
+        let mut mining = mining_regions::ToolState::default();
+        let mut geo = geo_scan::GeoScanState::default();
+        let read = |p: &Panel, e: &Workshop, m: &mining_regions::ToolState, g: &geo_scan::GeoScanState| {
+            idle(Some(&map), Phase::Fighting, Some(p), e, Some(m), Some(g))
+        };
+        assert!(panel.scenarios_open);
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::Colony);
+        edit.selected_units.push(0);
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::None);
+        edit.selected_units.clear();
+        panel.ground_move = true;
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::None);
+        panel.clear_ground_modes();
+        mining.active_tool = true;
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::None);
+        mining.active_tool = false;
+        mining.selected_region = Some(1);
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::None);
+        mining.selected_region = None;
+        geo.placing_beacon = true;
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::None);
+        geo.placing_beacon = false;
+        geo.selected_beacon = Some(1);
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::None);
+        geo.selected_beacon = None;
+        assert_eq!(read(&panel, &edit, &mining, &geo), Idle::Colony);
     }
 
     #[test]

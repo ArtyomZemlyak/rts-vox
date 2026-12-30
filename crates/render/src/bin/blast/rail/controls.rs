@@ -1179,6 +1179,7 @@ fn selection(
     edit: &Workshop,
     cat: &construction::Catalog,
     held: Option<u64>,
+    idle: panel::colony::dock::Idle,
 ) -> Option<Sheet> {
     if p.active {
         if let Tool::Route { train, stop } = p.tool {
@@ -1261,8 +1262,9 @@ fn selection(
         }
         return Some(view);
     }
-    // Keep one discoverable entry point when no construction palette is up.
-    if selected.is_none() && cat.is_hidden() && sim.battle_mode() {
+    // Only this passive shortcut competes for the colony's idle dock.
+    // J itself still enters the explicit planner on an uncovered map.
+    if idle == panel::colony::dock::Idle::Track && cat.is_hidden() && sim.side_store(true).is_some() {
         view.items[0][0].title = "Проложить путь  J";
         return Some(view);
     }
@@ -1548,11 +1550,13 @@ pub(super) fn refresh(
     windows: Query<&Window>,
     cards: Query<&Interaction, With<construction::Slot>>,
     scale: Option<Res<UiScale>>,
-    (menu, lab, pilot, panel): (
+    roster: Query<&Node, (With<panel::hud::RosterStrip>, Without<Part>, Without<Line>)>,
+    (menu, lab, pilot, panel, settings): (
         Option<Res<frontend::Menu>>,
         Option<Res<laboratory::Laboratory>>,
         Option<Res<pilot::Pilot>>,
         Option<Res<panel::Panel>>,
+        Option<Res<knobs::Overrides>>,
     ),
     (mining, geo, publication): (
         Option<Res<mining_regions::ToolState>>,
@@ -1587,7 +1591,7 @@ pub(super) fn refresh(
         && !(placement.is_some() && cards.iter().any(|i| *i == Interaction::Hovered))
         // scenarios_open only expands rows inside the drawer. It is true
         // by default even on a fresh map with the drawer fully closed.
-        && !panel.as_ref().is_some_and(|p| p.drawer != 0)
+        && !controls_blocked(scene.sim.battle.phase, panel.as_deref(), settings.as_deref())
         && !ground_order(panel.as_deref())
         && !placing_mining_tool(mining.as_deref(), geo.as_deref())
         && !geo
@@ -1605,11 +1609,22 @@ pub(super) fn refresh(
         } else {
             None
         };
-        selection(&planner, &scene.sim, &edit, &cat, held)
+        let idle = panel::colony::dock::idle(
+            scene.sim.layout.as_ref(),
+            scene.sim.battle.phase,
+            panel.as_deref(),
+            &edit,
+            mining.as_deref(),
+            geo.as_deref(),
+        );
+        selection(&planner, &scene.sim, &edit, &cat, held, idle)
     };
+    // The live roster shares catalogue anchors on every faction. Its
+    // display is resolved by hud::refresh and construction::refresh first.
+    let roster_visible = roster.iter().any(|n| n.display != Display::None);
     let (left, bottom, width) = bounds(
         viewport,
-        !cat.is_hidden() && !planner.active,
+        roster_visible || (!cat.is_hidden() && !planner.active),
         view.as_ref().is_some_and(|v| v.title.is_empty()),
     );
     let item = |r: usize, i: usize| view.as_ref()?.items[r].get(i);
@@ -1629,6 +1644,12 @@ pub(super) fn refresh(
             node.display = display;
         }
         if !visible {
+            // A previous-frame Pressed must not reopen a hidden console.
+            if let Some(mut bind) = bind {
+                if !bind.1 {
+                    bind.1 = true;
+                }
+            }
             continue;
         }
         if matches!(part, Part::Console) {
@@ -1659,15 +1680,17 @@ pub(super) fn refresh(
             Part::Launcher => None,
             _ => continue,
         };
-        if let (Some(slot), Some(mut bind)) = (slot, bind) {
-            if bind.0 != slot.action {
-                bind.0 = slot.action;
+        let disabled = slot.is_some_and(|s| s.disabled);
+        if let Some(mut bind) = bind {
+            if let Some(slot) = slot {
+                if bind.0 != slot.action {
+                    bind.0 = slot.action;
+                }
             }
-            if bind.1 != slot.disabled {
-                bind.1 = slot.disabled;
+            if bind.1 != disabled {
+                bind.1 = disabled;
             }
         }
-        let disabled = slot.is_some_and(|s| s.disabled);
         let active = slot.is_none_or(|s| s.on);
         let danger = slot.is_some_and(|s| s.action == Act::Tool(Tool::Remove));
         let accent = if danger { theme::DANGER } else { theme::CYAN };
@@ -1756,6 +1779,60 @@ pub(super) fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_ui_yields_the_colony_strip_and_disables_hidden_actions() {
+        use panel::colony::dock;
+        use sim_core::blast::battle::Phase;
+        let mut map = RangeLayout::from_ron(include_str!(
+            "../../../../../../data/range-mycelium-probe.ron"
+        )).unwrap();
+        // Supply a real bank so this also exercises the economic colony case.
+        map.economy = Some(modding::range_economy::RangeEconomy::stock());
+        let mut sim = BlastRange::with_layout(config(false, false), map.clone()).unwrap();
+        sim.set_navigation_workers(1);
+        sim.set_physics_workers(1);
+        sim.start_battle().unwrap();
+        assert!(sim.side_store(true).is_some());
+        let mut app = panel::hud::tests::app_with_scene(sim, Workshop::new(Some(map), false));
+        app.init_resource::<RailPlanner>()
+            .init_resource::<construction::Catalog>()
+            .init_resource::<UiScale>()
+            .add_systems(PostUpdate, (dock::refresh, refresh).chain());
+        let world = app.world_mut();
+        world.resource_mut::<panel::Panel>().sandbox = false;
+        let camera = world.spawn_empty().id();
+        world.spawn(Window::default());
+        panel::colony::build(&mut world.commands(), camera, &TextFont::default());
+        build(&mut world.commands(), camera, &TextFont::default());
+        world.flush();
+        let read = |app: &mut App| {
+            app.update();
+            let w = app.world_mut();
+            let colony = w.query_filtered::<&Node, With<dock::Dock>>().single(w).unwrap().display;
+            let mut sheet = false;
+            for (part, n, bind) in w.query::<(&Part, &Node, Option<&Bind>)>().iter(w) {
+                if matches!(part, Part::Console) {
+                    sheet = n.display == Display::Flex;
+                }
+                if let Some(bind) = bind {
+                    assert!(n.display != Display::None || bind.1);
+                }
+            }
+            (colony == Display::Flex, sheet)
+        };
+        assert_eq!(read(&mut app), (true, false));
+        app.world_mut().resource_mut::<RailPlanner>().active = true;
+        assert_eq!(read(&mut app), (false, true));
+        app.world_mut().resource_mut::<panel::Panel>().drawer = 1;
+        assert_eq!(read(&mut app), (false, false));
+        app.world_mut().resource_mut::<panel::Panel>().drawer = 0;
+        assert_eq!(read(&mut app), (false, true));
+        app.world_mut().resource_mut::<RailPlanner>().active = false;
+        assert_eq!(read(&mut app), (true, false));
+        app.world_mut().resource_mut::<Scene>().sim.battle.phase = Phase::Victory;
+        assert_eq!(read(&mut app), (false, false));
+    }
 
     #[test]
     fn rail_ui_live_panel_keeps_placement_visible_when_scenario_rows_are_expanded() {
@@ -2171,7 +2248,10 @@ mod tests {
         ]).sim;
         let mut edit = Workshop::new(sim.layout.clone(), false);
         edit.controlled = Some(3);
-        let view = selection(&RailPlanner::default(), &sim, &edit, &construction::Catalog::default(), None).unwrap();
+        let view = selection(
+            &RailPlanner::default(), &sim, &edit, &construction::Catalog::default(),
+            None, panel::colony::dock::Idle::None,
+        ).unwrap();
         assert!(view.hint.contains("ПКМ") && view.hint.contains("погрузчику"));
         assert!(view.detail.contains("из бака"));
         assert!(view.items[0].iter().any(|b| b.title == "На выгрузку L"));
@@ -2453,6 +2533,18 @@ mod tests {
             &TextFont::default(),
         );
         app.world_mut().flush();
+        app.update();
+
+        // The default (non-colony) battle still offers J. At compact
+        // scale this must be above the roster, even without a catalogue.
+        let roster = app.world_mut().spawn((panel::hud::RosterStrip, Node::default())).id();
+        app.update();
+        let w = app.world_mut();
+        let (_, console) = w.query::<(&Part, &Node)>().iter(w)
+            .find(|(part, _)| matches!(part, Part::Console)).unwrap();
+        assert_eq!(console.display, Display::Flex);
+        assert_eq!(console.bottom, px(bounds(Vec2::new(960., 540.), true, true).1));
+        w.despawn(roster);
         app.update();
 
         fn button(app: &mut App, act: Act, disabled: bool) {

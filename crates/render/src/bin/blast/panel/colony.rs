@@ -12,6 +12,7 @@ const ROWS: usize = 3;
 const WIDTH: f32 = 304.;
 const TITLE: f32 = 32.;
 const BODY: f32 = 92.;
+const LINKS: f32 = 22.;
 const ROW: f32 = 24.;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -61,11 +62,18 @@ impl Readout {
         out
     }
 
-    fn phase(&self) -> (String, Color) {
+    fn disconnected(&self) -> (String, Color) {
+        let ink = if self.isolated == 0 { theme::INSTRUMENT } else { theme::AMBER };
+        (format!("Без связи  {}", self.isolated), ink)
+    }
+
+    fn phase(&self, links_visible: bool) -> (String, Color) {
         if self.nodes == 0 {
             ("Нет связи".into(), theme::AMBER)
-        } else if self.isolated > 0 {
-            (format!("Отрезано {}", self.isolated), theme::AMBER)
+        } else if self.isolated > 0 && !links_visible {
+            self.disconnected()
+        } else if self.growth > 0 && self.collectors > 0 && links_visible {
+            ("Рост и сбор".into(), theme::CYAN)
         } else if self.growth > 0 {
             (format!("Рост {}", self.growth), theme::CYAN)
         } else if self.flowing {
@@ -143,6 +151,7 @@ fn page(view: &ColonyView, selected: Option<usize>) -> ([Option<&ContactView>; R
 pub enum Slot {
     Card,
     Details,
+    Links,
     Loss,
     Row(usize),
     Bar(usize),
@@ -153,6 +162,8 @@ pub enum Field {
     Phase,
     Toggle,
     Tree,
+    Connected,
+    Disconnected,
     Cargo,
     CreditTitle,
     Credited,
@@ -243,6 +254,10 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                 BorderColor::all(theme::FRAME),
             ))
             .with_children(|p| {
+                p.spawn((Slot::Links, horizontal(LINKS))).with_children(|p| {
+                    line(p, f, 14., theme::INSTRUMENT, "", Some(Field::Connected));
+                    line(p, f, 14., theme::INSTRUMENT, "", Some(Field::Disconnected));
+                });
                 p.spawn(horizontal(24.)).with_children(|p| {
                     line(p, f, 14., theme::INSTRUMENT, "", Some(Field::Tree));
                 });
@@ -315,6 +330,7 @@ struct Frame {
     tick: u32,
     selected: Option<usize>,
     compact: bool,
+    links: bool,
     folded: bool,
     interaction: Interaction,
 }
@@ -500,6 +516,10 @@ fn draw(
         tick: view.tick,
         selected,
         compact: room == Some(true),
+        // On short screens keep the contacts and move warnings into
+        // the title instead of consuming another row or folding the card.
+        links: !state.folded && free_height(viewport, top, scanning)
+            >= TITLE + BODY + LINKS + ROW * view.attacks.len().min(ROWS) as f32,
         folded: state.folded || room == Some(true),
         interaction,
     };
@@ -521,6 +541,7 @@ fn draw(
         match *slot {
             Slot::Card => {}
             Slot::Details => display(&mut node, !frame.folded),
+            Slot::Links => display(&mut node, frame.links),
             Slot::Loss => display(&mut node, data.lost != 0),
             Slot::Row(i) => display(&mut node, rows[i].is_some()),
             Slot::Bar(i) => {
@@ -533,10 +554,14 @@ fn draw(
     }
     for (field, mut label, mut ink) in &mut text {
         let (next, color) = match *field {
-            Field::Phase => data.phase(),
+            Field::Phase => data.phase(frame.links),
             Field::Toggle => {
-                let caption = if frame.compact {
+                let caption = if frame.compact && growth {
+                    format!("Узлы {}", data.nodes)
+                } else if frame.compact {
                     format!("Целей {}", view.attacks.len())
+                } else if frame.folded && growth {
+                    "Развернуть".into()
                 } else if frame.folded {
                     format!("Развернуть · {}", view.attacks.len())
                 } else {
@@ -553,6 +578,12 @@ fn draw(
                 )
             }
             _ if frame.folded => continue,
+            Field::Connected => (format!("Узлы в сети  {}", data.nodes), theme::INSTRUMENT),
+            Field::Disconnected => data.disconnected(),
+            Field::Tree if frame.links => (
+                format!("Ветви  {}     Рост  {}     Сбор  {}", data.tips, data.growth, data.collectors),
+                theme::INSTRUMENT,
+            ),
             Field::Tree => (
                 format!(
                     "Узлы  {}     Ветви  {}     Сбор  {}",
@@ -698,6 +729,15 @@ mod tests {
             (4, 2, 1, 1, 1)
         );
         assert_eq!(r.forks, 1);
+        // One severed live node can recover. The dead stump is not
+        // counted, and a partial outage must not erase the current task.
+        assert_eq!(r.phase(true).0, "Рост и сбор");
+        assert_eq!(r.disconnected(), ("Без связи  1".into(), theme::AMBER));
+        assert_eq!(r.phase(false), r.disconnected());
+        v.nodes[4].live = false;
+        let recovered = Readout::read(&v, &mut scratch);
+        assert_eq!(recovered.isolated, 0);
+        assert_eq!(recovered.phase(false).0, "Рост 1");
         v.nodes.truncate(2);
         assert_eq!(Readout::read(&v, &mut scratch).tips, 1);
     }
